@@ -539,9 +539,9 @@
       if (entry === undefined) return BAD_HANDLE;
       const deadline = deadlineOf(timeout);
       for (;;) {
+        if (find(handle, kind) !== entry) return BAD_HANDLE;
         const result = readNow(pointer, operation, entry, maximum);
         if (result !== undefined) return result;
-        if (find(handle, kind) !== entry) return BAD_HANDLE;
         if (timeout === 0n) return PENDING;
         if (!(await sleep(entry, deadline))) return TIMED_OUT;
       }
@@ -598,6 +598,35 @@
       }
     }
 
+    function writeStream(entry, handle, bytes, timeout, ctxPtr) {
+      if (entry.error !== undefined) return failed(entry.error);
+      if (entry.writeShut || entry.socket.destroyed) return named("EPIPE");
+      retain(entry);
+      return new Promise((resolve) => {
+        let settled = false;
+        let timer;
+        const finish = (outcome) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          entry.waiters.delete(onEntry);
+          if (ctxPtr !== 0) removeCtxWaiter(ctxPtr, onCtx);
+          release(entry);
+          resolve(outcome);
+        };
+        const onEntry = () => { if (find(handle, 0) !== entry) finish(BAD_HANDLE); };
+        const onCtx = (why) => finish(why === 1 ? INTERRUPTED : TIMED_OUT);
+        entry.waiters.add(onEntry);
+        if (ctxPtr !== 0) addCtxWaiter(ctxPtr, onCtx);
+        if (timeout >= 0n) timer = setTimeout(() => finish(TIMED_OUT), Number(timeout));
+        try {
+          entry.socket.write(bytes, (error) => finish(error ? failed(error) : 0n));
+        } catch (error) {
+          finish(failed(error));
+        }
+      });
+    }
+
     async function write(operation, handle, data, length, meta, high, low, timeout) {
       data >>>= 0;
       if (operation < 0 || operation > 2 || length < 0n) return INVALID;
@@ -609,14 +638,7 @@
         // A blocking send waits for Node to say how it went.
         return portOf(meta) === 0 ? ZERO_PORT : new Promise((resolve) => sendDatagram(entry, bytes, meta, high, low, resolve));
       }
-      if (entry.error !== undefined) return failed(entry.error);
-      if (entry.writeShut || entry.socket.destroyed) return named("EPIPE");
-      retain(entry);
-      const written = new Promise((resolve) => entry.socket.write(bytes, (error) => resolve(error ? failed(error) : 0n)));
-      if (timeout < 0n) return written.finally(() => release(entry));
-      let timer;
-      const late = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), Number(timeout)); });
-      return Promise.race([written, late]).finally(() => { clearTimeout(timer); release(entry); });
+      return writeStream(entry, handle, bytes, timeout, 0);
     }
 
     function close(operation, handle) {
@@ -705,9 +727,9 @@
       if (initialWhy === 1) return INTERRUPTED;
       if (initialWhy === 2) return TIMED_OUT;
       for (;;) {
+        if (find(handle, kind) !== entry) return BAD_HANDLE;
         const result = readNow(pointer, operation, entry, maximum);
         if (result !== undefined) return result;
-        if (find(handle, kind) !== entry) return BAD_HANDLE;
         const waited = await sleepCtx(entry, ctxPtr);
         if (waited === 1) return INTERRUPTED;
         if (waited === 2) return TIMED_OUT;
@@ -755,19 +777,7 @@
         if (bytes.length > 65536) return named("EMSGSIZE");
         return portOf(meta) === 0 ? ZERO_PORT : new Promise((resolve) => sendDatagram(entry, bytes, meta, high, low, resolve));
       }
-      if (entry.error !== undefined) return failed(entry.error);
-      if (entry.writeShut || entry.socket.destroyed) return named("EPIPE");
-      retain(entry);
-      let onCtx;
-      const cancelled = new Promise((resolve) => {
-        onCtx = (why) => resolve(why === 1 ? INTERRUPTED : TIMED_OUT);
-        addCtxWaiter(ctxPtr, onCtx);
-      });
-      const written = new Promise((resolve) => entry.socket.write(bytes, (error) => resolve(error ? failed(error) : 0n)));
-      return Promise.race([written, cancelled]).finally(() => {
-        removeCtxWaiter(ctxPtr, onCtx);
-        release(entry);
-      });
+      return writeStream(entry, handle, bytes, -1n, ctxPtr);
     }
 
     function snapshotChunks(chunksPtr, chunkCount) {
@@ -797,14 +807,7 @@
       const combined = snapshotChunks(chunksPtr, chunkCount);
       if (combined === undefined) return INVALID;
       if (combined.length === 0) return 0n;
-      if (entry.error !== undefined) return failed(entry.error);
-      if (entry.writeShut || entry.socket.destroyed) return named("EPIPE");
-      retain(entry);
-      const written = new Promise((resolve) => entry.socket.write(combined, (error) => resolve(error ? failed(error) : 0n)));
-      if (timeout < 0n) return written.finally(() => release(entry));
-      let timer;
-      const late = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), Number(timeout)); });
-      return Promise.race([written, late]).finally(() => { clearTimeout(timer); release(entry); });
+      return writeStream(entry, handle, combined, timeout, 0);
     }
 
     async function writeVectoredCtx(operation, handle, chunksPtr, chunkCount, ctxPtr) {
@@ -818,19 +821,7 @@
       const combined = snapshotChunks(chunksPtr, chunkCount);
       if (combined === undefined) return INVALID;
       if (combined.length === 0) return 0n;
-      if (entry.error !== undefined) return failed(entry.error);
-      if (entry.writeShut || entry.socket.destroyed) return named("EPIPE");
-      retain(entry);
-      let onCtx;
-      const cancelled = new Promise((resolve) => {
-        onCtx = (why) => resolve(why === 1 ? INTERRUPTED : TIMED_OUT);
-        addCtxWaiter(ctxPtr, onCtx);
-      });
-      const written = new Promise((resolve) => entry.socket.write(combined, (error) => resolve(error ? failed(error) : 0n)));
-      return Promise.race([written, cancelled]).finally(() => {
-        removeCtxWaiter(ctxPtr, onCtx);
-        release(entry);
-      });
+      return writeStream(entry, handle, combined, -1n, ctxPtr);
     }
 
     const maxSunPath = os.platform() === "darwin" ? 103n : 107n;

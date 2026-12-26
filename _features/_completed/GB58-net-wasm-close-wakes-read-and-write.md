@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | E09・E22・E23・E25 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（グルーの Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおりにする。native と同じ結果になる） |
 | 影響 | `--wasm-feature net` の wasm32（`-O0`〜`-O3`）。A: TCP と Unix ソケットの `read`・`read_ctx`。B: `write`・`write_slice`・`write_vectored` と、それぞれの `_ctx`。native は正しい |
@@ -97,13 +97,27 @@ no answer after 5 s
 
 ## 受け入れ条件
 
-- [ ] 上の手順が、`-O0` と `-O3` で `read: Error, code 9` と `write: Error, code 9` を出す。
-- [ ] 手順 3 のすべての形が、`close` の後に `EBADF` の `Error` を返す（修正前のグルーでは、読み取りは `Ok` の 0 バイトを返す。書き込みは、時間制限が `None` と `Context` の形では答えを返さず、`Some` の形では期限に `ETIMEDOUT` を返す）。
-- [ ] `Net.read` が、相手の送信終了と、自分の `Net.shutdown server Net.Read` の後では、今と同じく `Ok` の 0 バイトを返す。
-- [ ] 時間切れになった `write` と、取り消した `write_ctx` の結果が変わらない。
-- [ ] `node tests/net_wasm.mjs target/debug/tsuzuri` が、足した case を含めて通る（`accept_flood` は、修正前のコンパイラでも macOS で失敗することがある。macOS が 200 件の接続の一部を切ると、200 件を待つこの case が時間切れになるためである。この case だけが失敗したときは、修正前のコンパイラでも失敗することを確かめる）。
+- [x] 上の手順が、`-O0` と `-O3` で `read: Error, code 9` と `write: Error, code 9` を出す。
+- [x] 手順 3 のすべての形が、`close` の後に `EBADF` の `Error` を返す（修正前のグルーでは、読み取りは `Ok` の 0 バイトを返す。書き込みは、時間制限が `None` と `Context` の形では答えを返さず、`Some` の形では期限に `ETIMEDOUT` を返す）。
+- [x] `Net.read` が、相手の送信終了と、自分の `Net.shutdown server Net.Read` の後では、今と同じく `Ok` の 0 バイトを返す。
+- [x] 時間切れになった `write` と、取り消した `write_ctx` の結果が変わらない。
+- [x] `node tests/net_wasm.mjs target/debug/tsuzuri` が、足した case を含めて通る（`accept_flood` は、修正前のコンパイラでも macOS で失敗することがある。macOS が 200 件の接続の一部を切ると、200 件を待つこの case が時間切れになるためである。この case だけが失敗したときは、修正前のコンパイラでも失敗することを確かめる）。
 
 ## 対象外
 
 - `Net.shutdown` の後の、待っている `write`。約束が文書に書かれていない。
 - UDP の `send_to`。Node.js のコールバックは、相手が受け取らなくても呼ばれる。
+
+## 実装と検証（2026-12-27）
+
+- **実装**:
+  - `src/runtime/bindings-net.mjs`: `read` と `readCtx` のループで `if (find(handle, kind) !== entry) return BAD_HANDLE;` を `readNow` の前に移動し、別 tzroutine の `close` 後に `readShut` 由来の `Ok(0 bytes)` ではなく `EBADF` を返すように修正。
+  - `src/runtime/bindings-net.mjs`: `write`・`writeCtx`・`writeVectored`・`writeVectoredCtx` のストリーム書き込み処理を共通関数 `writeStream(entry, handle, bytes, timeout, ctxPtr)` に統合し、`entry.waiters` へ `find(handle, 0) !== entry` で `BAD_HANDLE` を返す待機を登録して、完了時に待機・タイマー・`Context` 待機を外して `release(entry)` を呼ぶように修正。
+  - `tests/net_wasm.mjs`: `gb58_close_wakes_read_and_write` を追加し、TCP・Unix の `read`/`read_ctx`/`write_slice`/`write_slice_ctx`/`write_vectored`/`write_vectored_ctx`（`None` と `Some 5000`）が別 tzroutine の `close` で `EBADF` を返すこと、相手 FIN・`shutdown(Read)` の `Ok(0)`・書き込みタイムアウト `ETIMEDOUT`・`write_slice_ctx` キャンセル `Interrupted` が保たれることを `-O0`・`-O3` で検証。
+- **検証**:
+  - `sh scripts/check-runtime-includes.sh`: pass（73 files）
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - 再現プログラム: `-O0`・`-O3` とも `read: Error, code 9`・`write: Error, code 9`
+  - `node tests/net_wasm.mjs target/debug/tsuzuri`: pass（`Net wasm: sockets on Node.js through JSPI passed at -O0 and -O3`、`gb58_close_wakes_read_and_write` 全ケース含む）
+- **変更ファイル**: `src/runtime/bindings-net.mjs`, `tests/net_wasm.mjs`, `_features/_completed/GB58-net-wasm-close-wakes-read-and-write.md`
