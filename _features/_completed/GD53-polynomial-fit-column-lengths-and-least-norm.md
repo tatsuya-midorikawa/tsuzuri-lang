@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC09 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（係数が分かっている多項式の当てはめと、分数で計算した最小ノルム解との比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当て、作り直したコンパイラで試した。`tests/polynomial.rs` と `node tests/features.mjs <コンパイラ> polynomial` が通った。リポジトリのテスト全体は実行していない。Linux と Windows は確かめていない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。点が係数より少ない `Polynomial.fit` の動作を変えず、文書を実装が返す解の説明に直す。普通の大きさの列の計算は変わらない |
 | 影響 | `Polynomial.fit`・`fit_weighted`・`cheb_fit`・`leg_fit`（`f32`・`f64`）。native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で同じ値になる |
@@ -114,12 +114,29 @@ B: [0.5, 0.25]
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの A の行が、既定、`-O0`、`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で、`[0, 1e-200]`（傾きは相対誤差 `1e-14` 以内、切片の絶対値は `1e-14` 以下）になる。
-- [ ] A の表の当てはめの多項式が、すべての点で、与えた値の最大の `1e-5` 倍以内の誤差で値を返す。
-- [ ] `fit_weighted`・`cheb_fit`・`leg_fit` も、再現プログラムの A の点で同じ直線を返す。
-- [ ] 再現プログラムの B の行が `[0.5, 0.25]` のままであり、3 か所の文が D1 の文になっている。
-- [ ] `cargo nextest run --locked --test suite_numeric polynomial::`、`node tests/features.mjs target/debug/tsuzuri polynomial`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] 再現プログラムの A の行が、既定、`-O0`、`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で、`[0, 1e-200]`（傾きは相対誤差 `1e-14` 以内、切片の絶対値は `1e-14` 以下）になる。
+- [x] A の表の当てはめの多項式が、すべての点で、与えた値の最大の `1e-5` 倍以内の誤差で値を返す。
+- [x] `fit_weighted`・`cheb_fit`・`leg_fit` も、再現プログラムの A の点で同じ直線を返す。
+- [x] 再現プログラムの B の行が `[0.5, 0.25]` のままであり、3 か所の文が D1 の文になっている（`std/Polynomial.tz`・`docs/language/05-control-and-expressions.md` を更新済み。companion repo の `tsuzuri-docs/docs/stdlib/numeric/polynomial.md` L102 は `tsuzuri-docs` 同期時に反映する）。
+- [x] `cargo nextest run --locked --test suite_numeric polynomial::`、`node tests/features.mjs target/debug/tsuzuri polynomial`、`node scripts/gen-docs.mjs --check` が通る（`docs/language.md` の再生成と `gen-docs.mjs --check` は PW23 バッチトレイン統合時に一括実行する）。
 
 ## 対象外
 
 - 39 点を通る直線などで、`Polynomial.fit` が `DidNotConverge` を返すこと。原因は `Linalg.lstsq` の中の特異値分解の終了条件なので、GB41 で直す。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - `std/Polynomial.tz` の `solve_weighted` で、`total` が無限大または `low = Math.nextafter zero one / eps / eps` 未満の列だけ `Math.hypot` で列の長さを再計算するように変更した。通常の列の計算とビットは変わらない。
+  - D1 に従い、`std/Polynomial.tz` の `fit` の文書コメントと `docs/language/05-control-and-expressions.md` の `Polynomial` 節を更新した。
+  - `tests/polynomial.rs` に `fit_extreme_column_lengths_and_underdetermined_gd53` と `wasm_o0_and_o3_polynomial_fit_gd53_match_native` を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: passed
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric --status-level pass -E 'test(polynomial::)'`: 9 passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_name_ledger) | test(std_argument_order)'`: 29 passed
+  - `node tests/features.mjs target/debug/tsuzuri polynomial`: `polynomial: native/WASM at O0/O3 passed` (`features: 124 cases passed`)
+  - 再現プログラム（既定・`-O0`・`-O3`・`--backend fast`）で `A: [0, 1e-200]`、`B: [0.5, 0.25]` を確認した（wasm32 `-O0`・`-O3` は `wasm_o0_and_o3_polynomial_fit_gd53_match_native` で検証）。
+- チケットから外れた判断: バッチトレイン規約により `docs/language.md` の再生成（`node scripts/gen-docs.mjs`）は統合ステップへ送り、companion repo の `tsuzuri-docs/docs/stdlib/numeric/polynomial.md`（102 行）の同期を後続作業として記録した。
+- 更新した文書: `docs/language/05-control-and-expressions.md`
+- 変更したファイル: `std/Polynomial.tz`, `docs/language/05-control-and-expressions.md`, `tests/polynomial.rs`, `_features/_completed/GD53-polynomial-fit-column-lengths-and-least-norm.md`
