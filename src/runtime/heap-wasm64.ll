@@ -1,6 +1,7 @@
 @__heap_base = external global i8
 @tz.heap.end = internal global i64 ptrtoint (ptr @__heap_base to i64)
-@tz.heap.free = internal global i64 0
+@tz.heap.large = internal global [8 x i64] zeroinitializer
+@tz.heap.largemask = internal global i64 0
 @tz.heap.small = internal global [32 x i64] zeroinitializer
 @tz.heap.smallmask = internal global i64 0
 @tz.heap.fast = internal global [32 x i64] zeroinitializer
@@ -8,10 +9,12 @@
 @tz.heap.largest = internal global i64 0
 @tz.heap.skipped = internal global i64 0
 @tz.slab.partial = internal global [4 x i64] zeroinitializer
+@tz.slab.spare = internal global [4 x i64] zeroinitializer
 @tz.slab.dir = internal global [1024 x i64] zeroinitializer
 @tz.slab.counts = internal global [1024 x i32] zeroinitializer
 declare i64 @llvm.wasm.memory.size.i64(i32)
 declare i64 @llvm.wasm.memory.grow.i64(i32, i64)
+declare i64 @llvm.ctlz.i64(i64, i1)
 declare i64 @llvm.cttz.i64(i64, i1)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 
@@ -24,9 +27,11 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 ; capacity, which the block after it reads to find it. Free blocks of capacity 32 to 528 are in the list
 ; of their capacity, @tz.heap.small[capacity / 16 - 2] (last in, first out); @tz.heap.smallmask has a bit
 ; for every list that is not empty, so a request finds the smallest list that serves it with one count of
-; trailing zeros. Larger free blocks are in one list in address order, @tz.heap.free, and a request takes
-; the first that fits, except that a block from which it would cut a rest of 64 KiB or more, and at least
-; four times its own size, is passed over: a hole that has been cut up is no longer the hole of the next
+; trailing zeros. Larger free blocks are segregated into 8 lists in @tz.heap.large with a presence mask
+; @tz.heap.largemask: bins 0..6 cover power-of-two capacity ranges from 544..1023 up to 32768..65535
+; (last in, first out for O(1) release) and bin 7 holds blocks of 64 KiB or more in address order.
+; A request searches from its size bin upward and takes the first block that fits, except that a block
+; from which it would cut a rest of 64 KiB or more, and at least four times its own size, is passed over: a hole that has been cut up is no longer the hole of the next
 ; large request. A block of more than twice the largest recent request is not passed over
 ; (@tz.heap.largest is the largest capacity asked of the lists of large blocks, which loses 1/64 with every
 ; such request): no recent request has come near it. When every block that fits is passed over, the end of
@@ -50,6 +55,40 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 ; touches @tz.heap.end, PREV_FREE is set exactly when the block before is free (a block in
 ; @tz.heap.fast is not free), and every free block is in the list of its capacity once.
 
+; Maps a capacity to its bin in @tz.heap.large (0: < 1 KiB, 1..6: [2^(9+b), 2^(10+b)), 7: >= 64 KiB).
+define internal i64 @tz.heap.large_bin(i64 %size) nounwind {
+entry:
+  %under = icmp ult i64 %size, 1024
+  br i1 %under, label %zero, label %high
+zero:
+  ret i64 0
+high:
+  %big = icmp uge i64 %size, 65536
+  br i1 %big, label %top, label %mid
+top:
+  ret i64 7
+mid:
+  %lz = call i64 @llvm.ctlz.i64(i64 %size, i1 true)
+  %bin = sub i64 54, %lz
+  ret i64 %bin
+}
+
+; Whether any fast-cached block or spare empty slab page is waiting to be flushed.
+define internal i1 @tz.heap.has_cached() nounwind {
+entry:
+  %fm = load i64, ptr @tz.heap.fastmask
+  %s0 = load i64, ptr getelementptr ([4 x i64], ptr @tz.slab.spare, i64 0, i64 0)
+  %s1 = load i64, ptr getelementptr ([4 x i64], ptr @tz.slab.spare, i64 0, i64 1)
+  %s2 = load i64, ptr getelementptr ([4 x i64], ptr @tz.slab.spare, i64 0, i64 2)
+  %s3 = load i64, ptr getelementptr ([4 x i64], ptr @tz.slab.spare, i64 0, i64 3)
+  %o0 = or i64 %fm, %s0
+  %o1 = or i64 %s1, %s2
+  %o2 = or i64 %o0, %o1
+  %all = or i64 %o2, %s3
+  %any = icmp ne i64 %all, 0
+  ret i1 %any
+}
+
 ; Makes the block a free block of the given size, whose neighbours are already merged, and links it in.
 define internal void @tz.heap.insert(i64 %block, i64 %size) nounwind {
 entry:
@@ -65,7 +104,7 @@ entry:
   %marked = or i64 %sflags, 2
   store i64 %marked, ptr %successor
   %binned = icmp ule i64 %size, 528
-  br i1 %binned, label %bin, label %ordered
+  br i1 %binned, label %bin, label %large
 bin:
   %class = lshr i64 %size, 4
   %index = sub i64 %class, 2
@@ -89,8 +128,34 @@ publish:
   %marked_mask = or i64 %mask, %bit
   store i64 %marked_mask, ptr @tz.heap.smallmask
   br label %exit
+large:
+  %lbin = call i64 @tz.heap.large_bin(i64 %size)
+  %is_ordered = icmp eq i64 %lbin, 7
+  br i1 %is_ordered, label %ordered, label %largebin
+largebin:
+  %lslot = getelementptr [8 x i64], ptr @tz.heap.large, i64 0, i64 %lbin
+  %lfirst = load i64, ptr %lslot
+  %lnextp = getelementptr i8, ptr %p, i64 8
+  store i64 %lfirst, ptr %lnextp
+  %lprevp = getelementptr i8, ptr %p, i64 16
+  store i64 0, ptr %lprevp
+  store i64 %block, ptr %lslot
+  %loccupied = icmp ne i64 %lfirst, 0
+  br i1 %loccupied, label %lchain, label %lpublish
+lchain:
+  %lfp = inttoptr i64 %lfirst to ptr
+  %lfprev = getelementptr i8, ptr %lfp, i64 16
+  store i64 %block, ptr %lfprev
+  br label %exit
+lpublish:
+  %lmask = load i64, ptr @tz.heap.largemask
+  %lbit = shl i64 1, %lbin
+  %lmarked = or i64 %lmask, %lbit
+  store i64 %lmarked, ptr @tz.heap.largemask
+  br label %exit
 ordered:
-  %head = load i64, ptr @tz.heap.free
+  %slot7 = getelementptr [8 x i64], ptr @tz.heap.large, i64 0, i64 7
+  %head = load i64, ptr %slot7
   br label %search
 search:
   %current = phi i64 [ %head, %ordered ], [ %following, %advance ]
@@ -112,8 +177,14 @@ link:
   %inner = icmp ne i64 %previous, 0
   br i1 %inner, label %afterprevious, label %athead
 athead:
-  store i64 %block, ptr @tz.heap.free
-  br label %fixnext
+  store i64 %block, ptr %slot7
+  %wasempty = icmp eq i64 %current, 0
+  br i1 %wasempty, label %publish7, label %backlink
+publish7:
+  %lmask7 = load i64, ptr @tz.heap.largemask
+  %marked7 = or i64 %lmask7, 128
+  store i64 %marked7, ptr @tz.heap.largemask
+  br label %exit
 afterprevious:
   %pp = inttoptr i64 %previous to ptr
   %ppn = getelementptr i8, ptr %pp, i64 8
@@ -147,7 +218,17 @@ first:
   %binned = icmp ule i64 %size, 528
   br i1 %binned, label %binhead, label %largehead
 largehead:
-  store i64 %next, ptr @tz.heap.free
+  %lbin = call i64 @tz.heap.large_bin(i64 %size)
+  %lslot = getelementptr [8 x i64], ptr @tz.heap.large, i64 0, i64 %lbin
+  store i64 %next, ptr %lslot
+  %lemptied = icmp eq i64 %next, 0
+  br i1 %lemptied, label %lclear, label %fixnext
+lclear:
+  %lmask = load i64, ptr @tz.heap.largemask
+  %lbit = shl i64 1, %lbin
+  %linverse = xor i64 %lbit, -1
+  %lcleared = and i64 %lmask, %linverse
+  store i64 %lcleared, ptr @tz.heap.largemask
   br label %fixnext
 binhead:
   %class = lshr i64 %size, 4
@@ -276,15 +357,14 @@ exit:
   ret void
 }
 
-; Releases every block of @tz.heap.fast for real. A list may be empty while its bit is set: a request
-; that takes the last block of a list leaves the bit, and the next release of that capacity sets it again.
+; Releases every block of @tz.heap.fast and every spare empty slab page for real.
 define internal void @tz.heap.flush() noinline nounwind {
 entry:
   br label %next
 next:
   %mask = load i64, ptr @tz.heap.fastmask
   %done = icmp eq i64 %mask, 0
-  br i1 %done, label %exit, label %step
+  br i1 %done, label %spares, label %step
 step:
   %index = call i64 @llvm.cttz.i64(i64 %mask, i1 true)
   %bit = shl i64 1, %index
@@ -305,59 +385,31 @@ run:
   %following = load i64, ptr %linkp
   call void @tz.heap.release(i64 %block)
   br label %drain
+spares:
+  br label %spare_loop
+spare_loop:
+  %si = phi i64 [ 0, %spares ], [ %si_next, %spare_next ]
+  %sdone = icmp eq i64 %si, 4
+  br i1 %sdone, label %exit, label %spare_check
+spare_check:
+  %sslot = getelementptr [4 x i64], ptr @tz.slab.spare, i64 0, i64 %si
+  %spage = load i64, ptr %sslot
+  %has_spare = icmp ne i64 %spage, 0
+  br i1 %has_spare, label %spare_release, label %spare_next
+spare_release:
+  store i64 0, ptr %sslot
+  call void @tz.slab.release_empty(i64 %spage)
+  br label %spare_next
+spare_next:
+  %si_next = add i64 %si, 1
+  br label %spare_loop
 exit:
   ret void
 }
 
-; Uses a block of the large list for a request of the given capacity and returns it, in use. A rest above
-; 528 takes the place of the block in the list; any other rest goes to its own list.
+; Uses a block of a large list for a request of the given capacity and returns it, in use.
 define internal i64 @tz.heap.carve(i64 %block, i64 %needed) nounwind {
 entry:
-  %p = inttoptr i64 %block to ptr
-  %flags = load i64, ptr %p
-  %capacity = and i64 %flags, -16
-  %remaining = sub i64 %capacity, %needed
-  %big = icmp ugt i64 %remaining, 528
-  br i1 %big, label %replace, label %generic
-replace:
-  %nextp = getelementptr i8, ptr %p, i64 8
-  %next = load i64, ptr %nextp
-  %prevp = getelementptr i8, ptr %p, i64 16
-  %prev = load i64, ptr %prevp
-  %rest = add i64 %block, %needed
-  %rp = inttoptr i64 %rest to ptr
-  %rflags = or i64 %remaining, 1
-  store i64 %rflags, ptr %rp
-  %rnextp = getelementptr i8, ptr %rp, i64 8
-  store i64 %next, ptr %rnextp
-  %rprevp = getelementptr i8, ptr %rp, i64 16
-  store i64 %prev, ptr %rprevp
-  %limit = add i64 %block, %capacity
-  %footer = sub i64 %limit, 8
-  %footerp = inttoptr i64 %footer to ptr
-  store i64 %remaining, ptr %footerp
-  store i64 %needed, ptr %p
-  %inner = icmp ne i64 %prev, 0
-  br i1 %inner, label %afterprevious, label %athead
-athead:
-  store i64 %rest, ptr @tz.heap.free
-  br label %fixnext
-afterprevious:
-  %pp = inttoptr i64 %prev to ptr
-  %ppn = getelementptr i8, ptr %pp, i64 8
-  store i64 %rest, ptr %ppn
-  br label %fixnext
-fixnext:
-  %hasnext = icmp ne i64 %next, 0
-  br i1 %hasnext, label %backlink, label %done
-backlink:
-  %np = inttoptr i64 %next to ptr
-  %npp = getelementptr i8, ptr %np, i64 16
-  store i64 %rest, ptr %npp
-  br label %done
-done:
-  ret i64 %block
-generic:
   call void @tz.heap.unlink(i64 %block)
   %taken = call i64 @tz.heap.take(i64 %block, i64 %needed)
   ret i64 %taken
@@ -403,19 +455,36 @@ frombin:
   %bindata = getelementptr i8, ptr %binp, i64 16
   ret ptr %bindata
 large:
-  %head = load i64, ptr @tz.heap.free
   %seen = load i64, ptr @tz.heap.largest
   %faded = lshr i64 %seen, 6
   %fading = sub i64 %seen, %faded
   %bigger = icmp ugt i64 %needed, %fading
   %largest = select i1 %bigger, i64 %needed, i64 %fading
   store i64 %largest, ptr @tz.heap.largest
+  %start_bin = call i64 @tz.heap.large_bin(i64 %needed)
+  %lmask = load i64, ptr @tz.heap.largemask
+  %labove = shl i64 -1, %start_bin
+  %leligible = and i64 %lmask, %labove
+  br label %bin_loop
+bin_loop:
+  %rem_mask = phi i64 [ %leligible, %large ], [ %next_mask, %bin_done ]
+  %bin_held = phi i64 [ 0, %large ], [ %held, %bin_done ]
+  %no_bins = icmp eq i64 %rem_mask, 0
+  br i1 %no_bins, label %miss, label %pick_bin
+pick_bin:
+  %lbin = call i64 @llvm.cttz.i64(i64 %rem_mask, i1 true)
+  %lbit = shl i64 1, %lbin
+  %next_mask = xor i64 %rem_mask, %lbit
+  %lslot = getelementptr [8 x i64], ptr @tz.heap.large, i64 0, i64 %lbin
+  %head = load i64, ptr %lslot
   br label %search
 search:
-  %block = phi i64 [ %head, %large ], [ %next, %advance ]
-  %held = phi i64 [ 0, %large ], [ %heldnext, %advance ]
+  %block = phi i64 [ %head, %pick_bin ], [ %next, %advance ]
+  %held = phi i64 [ %bin_held, %pick_bin ], [ %heldnext, %advance ]
   %empty = icmp eq i64 %block, 0
-  br i1 %empty, label %miss, label %inspect
+  br i1 %empty, label %bin_done, label %inspect
+bin_done:
+  br label %bin_loop
 inspect:
   %p = inttoptr i64 %block to ptr
   %flags = load i64, ptr %p
@@ -480,22 +549,22 @@ reusetaken:
   %data = getelementptr i8, ptr %takenp, i64 16
   ret ptr %data
 reuseheld:
+  %chosen_held = phi i64 [ %held, %another ], [ %bin_held, %prefertop ]
   %heldlarge = icmp uge i64 %needed, 65536
   br i1 %heldlarge, label %resetskippedheld, label %reuseheldtaken
 resetskippedheld:
   store i64 0, ptr @tz.heap.skipped
   br label %reuseheldtaken
 reuseheldtaken:
-  %takenheld = call i64 @tz.heap.carve(i64 %held, i64 %needed)
+  %takenheld = call i64 @tz.heap.carve(i64 %chosen_held, i64 %needed)
   %heldp = inttoptr i64 %takenheld to ptr
   %heldata = getelementptr i8, ptr %heldp, i64 16
   ret ptr %heldata
 miss:
-  %passed = icmp ne i64 %held, 0
+  %passed = icmp ne i64 %bin_held, 0
   br i1 %passed, label %prefertop, label %nofit
 nofit:
-  %pending = load i64, ptr @tz.heap.fastmask
-  %stocked = icmp ne i64 %pending, 0
+  %stocked = call i1 @tz.heap.has_cached()
   br i1 %stocked, label %flushing, label %bump
 flushing:
   call void @tz.heap.flush()
@@ -509,7 +578,7 @@ allocated:
   store i64 %end, ptr @tz.heap.end
   %header = inttoptr i64 %begin to ptr
   store i64 %needed, ptr %header
-  %anyfree = load i64, ptr @tz.heap.free
+  %anyfree = load i64, ptr @tz.heap.largemask
   %hasfree = icmp ne i64 %anyfree, 0
   br i1 %hasfree, label %count_bump, label %allocated_done
 count_bump:
@@ -570,13 +639,28 @@ entry:
   br label %restart
 restart:
   %flushed = phi i1 [ false, %entry ], [ true, %flushing ]
-  %head = load i64, ptr @tz.heap.free
+  %lmask = load i64, ptr @tz.heap.largemask
+  %leligible = and i64 %lmask, -8
+  br label %bin_loop
+bin_loop:
+  %rem_mask = phi i64 [ %leligible, %restart ], [ %next_mask, %bin_done ]
+  %bin_held = phi i64 [ 0, %restart ], [ %held, %bin_done ]
+  %no_bins = icmp eq i64 %rem_mask, 0
+  br i1 %no_bins, label %miss, label %pick_bin
+pick_bin:
+  %lbin = call i64 @llvm.cttz.i64(i64 %rem_mask, i1 true)
+  %lbit = shl i64 1, %lbin
+  %next_mask = xor i64 %rem_mask, %lbit
+  %lslot = getelementptr [8 x i64], ptr @tz.heap.large, i64 0, i64 %lbin
+  %head = load i64, ptr %lslot
   br label %search
 search:
-  %block = phi i64 [ %head, %restart ], [ %next, %advance ]
-  %held = phi i64 [ 0, %restart ], [ %heldnext, %advance ]
+  %block = phi i64 [ %head, %pick_bin ], [ %next, %advance ]
+  %held = phi i64 [ %bin_held, %pick_bin ], [ %heldnext, %advance ]
   %empty = icmp eq i64 %block, 0
-  br i1 %empty, label %miss, label %inspect
+  br i1 %empty, label %bin_done, label %inspect
+bin_done:
+  br label %bin_loop
 inspect:
   %p = inttoptr i64 %block to ptr
   %flags = load i64, ptr %p
@@ -611,13 +695,12 @@ another:
   %allowed = and i1 %under, %fits
   br i1 %allowed, label %advance, label %reuseheld
 miss:
-  %passed = icmp ne i64 %held, 0
+  %passed = icmp ne i64 %bin_held, 0
   br i1 %passed, label %prefertop, label %nofit
 nofit:
   br i1 %flushed, label %bump, label %check_flush
 check_flush:
-  %pending = load i64, ptr @tz.heap.fastmask
-  %stocked = icmp ne i64 %pending, 0
+  %stocked = call i1 @tz.heap.has_cached()
   br i1 %stocked, label %flushing, label %bump
 flushing:
   call void @tz.heap.flush()
@@ -659,11 +742,12 @@ split_top:
 reuse:
   br label %carve_chosen
 reuseheld:
-  %hlead = call i64 @tz.slab.lead(i64 %held)
+  %chosen_held = phi i64 [ %held, %another ], [ %bin_held, %prefertop ]
+  %hlead = call i64 @tz.slab.lead(i64 %chosen_held)
   %hneeded = add i64 %hlead, 4096
   br label %carve_chosen
 carve_chosen:
-  %cblock = phi i64 [ %block, %reuse ], [ %held, %reuseheld ]
+  %cblock = phi i64 [ %block, %reuse ], [ %chosen_held, %reuseheld ]
   %clead = phi i64 [ %lead, %reuse ], [ %hlead, %reuseheld ]
   %cneeded = phi i64 [ %needed, %reuse ], [ %hneeded, %reuseheld ]
   %taken = call i64 @tz.heap.carve(i64 %cblock, i64 %cneeded)
@@ -784,8 +868,15 @@ took_slot:
   %bump_after = phi i32 [ %bump0, %pop_free ], [ %next_bump, %bump_slot ]
   %inusep = getelementptr i8, ptr %pagep, i64 24
   %inuse = load i32, ptr %inusep
+  %was_empty = icmp eq i32 %inuse, 0
   %inuse_next = add i32 %inuse, 1
   store i32 %inuse_next, ptr %inusep
+  br i1 %was_empty, label %clear_spare, label %check_full
+clear_spare:
+  %sparep = getelementptr [4 x i64], ptr @tz.slab.spare, i64 0, i64 %cls64
+  store i64 0, ptr %sparep
+  br label %check_full
+check_full:
   %no_free = icmp eq i64 %rem_free, 0
   %at_end = icmp eq i32 %bump_after, 4096
   %full = and i1 %no_free, %at_end
@@ -963,6 +1054,17 @@ slab_free:
   %emptied = icmp eq i32 %next_inuse, 0
   br i1 %emptied, label %slab_empty, label %slab_push
 slab_empty:
+  %esclsp = getelementptr i8, ptr %spagep, i64 20
+  %escls = load i32, ptr %esclsp
+  %escls64 = zext i32 %escls to i64
+  %esparep = getelementptr [4 x i64], ptr @tz.slab.spare, i64 0, i64 %escls64
+  %existing_spare = load i64, ptr %esparep
+  %keep_spare = icmp eq i64 %existing_spare, 0
+  br i1 %keep_spare, label %save_spare, label %drop_slab
+save_spare:
+  store i64 %spage, ptr %esparep
+  br label %slab_push
+drop_slab:
   call void @tz.slab.release_empty(i64 %spage)
   br label %exit
 slab_push:
@@ -1101,8 +1203,7 @@ combine:
   %available = icmp uge i64 %combined, %needed
   br i1 %available, label %absorb, label %busy
 busy:
-  %pending = load i64, ptr @tz.heap.fastmask
-  %stocked = icmp ne i64 %pending, 0
+  %stocked = call i1 @tz.heap.has_cached()
   br i1 %stocked, label %flushing, label %fallback
 flushing:
   call void @tz.heap.flush()

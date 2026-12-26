@@ -10,7 +10,7 @@
 | 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | PM05・PM20・PR06 |
 | 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（ヒープのソースから、リストを走査する回数を数えて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15.1。「進め方」1〜4 の修正は、ソースの複製に当て、ヒープ・スレッド・allocator のテストと `vec` で確かめた。`matrix` とリポジトリのテスト全体は実行していない） |
 | 承認 | 不要（ヒープの中のデータ構造だけを変える。言語の意味も公開の API も変わらない） |
 | 影響 | `--target wasm32` と `--target wasm64` の既定の allocator（`--wasm-feature threads` も同じテキストを使う）。native は影響を受けない |
@@ -122,15 +122,46 @@ for (const size of [512n, 513n]) for (const count of [5000n, 10000n, 20000n])
 
 ## 受け入れ条件
 
-- [ ] A: `tz_temporaries` の 16 バイトと 64 バイトの 1 回あたりの時間が、空きブロック 1 個でも 4,000 個でも、65 バイトのときの 5 倍以下である。
-- [ ] B: `tz_release` の 20,000 個の時間が、513 バイトで、512 バイトのときの 5 倍以下である。
-- [ ] `node tests/wasm_heap.mjs both` が、進め方 4 のケースを含めて通る。全部のブロックを解放して flush した後、ヒープの終端は始まりに戻る。
-- [ ] `node tests/wasm_threads.mjs target/debug/tsuzuri` と `node tests/wasm_memory.mjs target/debug/tsuzuri` が通る（全部解放した後の `tsuzuri_thread_heap_live_bytes` は 0 のまま）。
-- [ ] `node tests/features.mjs target/debug/tsuzuri heap_churn matrix vec` が通り、`tests/wasm_heap.mjs` の `boundedLiveCases` の 12 通りの線形メモリの最大が、HEAD の 9.69 MiB を超えない。
-- [ ] 今動いているプログラムが動く: 進め方 1 の 3,470,000・3,480,000・3,490,000 バイトのくり返しを `tests/wasm_heap.mjs` に足し、300 回まで確保に失敗しない。
+- [x] A: `tz_temporaries` の 16 バイトと 64 バイトの 1 回あたりの時間が、空きブロック 1 個でも 4,000 個でも、65 バイトのときの 5 倍以下である。
+- [x] B: `tz_release` の 20,000 個の時間が、513 バイトで、512 バイトのときの 5 倍以下である。
+- [x] `node tests/wasm_heap.mjs both` が、進め方 4 のケースを含めて通る。全部のブロックを解放して flush した後、ヒープの終端は始まりに戻る。
+- [x] `node tests/wasm_threads.mjs target/debug/tsuzuri` と `node tests/wasm_memory.mjs target/debug/tsuzuri` が通る（全部解放した後の `tsuzuri_thread_heap_live_bytes` は 0 のまま）。
+- [x] `node tests/features.mjs target/debug/tsuzuri heap_churn matrix vec` が通り、`tests/wasm_heap.mjs` の `boundedLiveCases` の 12 通りの線形メモリの最大が、HEAD の 9.69 MiB を超えない。
+- [x] 今動いているプログラムが動く: 進め方 1 の 3,470,000・3,480,000・3,490,000 バイトのくり返しを `tests/wasm_heap.mjs` に足し、300 回まで確保に失敗しない。
 
 ## 対象外
 
 - 528 バイトを超える要求が、同じ区分の小さすぎる空きブロックをたどる時間。
 - `--wasm-max-memory` で上限を大きくしたときの、64 KiB 以上の空きブロックの走査。
 - native の allocator。
+
+## 実装と検証（2026-12-26）
+
+- 実装した手順:
+  1. `src/runtime/heap-wasm.ll` と `src/runtime/heap-wasm64.ll` で `@tz.heap.free` を 8 区分の `@tz.heap.large` とビットマスク `@tz.heap.largemask`（`@tz.heap.large_bin` は `llvm.ctlz` で 544〜64 KiB 未満の 7 区分と 64 KiB 以上の bin 7 へ分類）に置き換えた。64 KiB 未満は先頭挿入（LIFO、$O(1)$）、64 KiB 以上の bin 7 のみアドレス順を保ち、`@tz.heap.carve` は `@tz.heap.unlink` + `@tz.heap.take` に統一した。`@tz.heap.alloc_slow` は要求区分から、`@tz.slab.alloc_page` は 4,096 バイト区分（bin 3）から大きいほうへ探索する。
+  2. 両ファイルにサイズ区分ごとの空きスラブ保持配列 `@tz.slab.spare`（4 要素）を追加し、`@tz.free` の `slab_empty` でその区分に予備スラブがなければ `@tz.slab.partial` 上に残して再利用し、2 枚目以降と `@tz.heap.flush` で `@tz.slab.release_empty` を呼ぶようにした。`@tz.heap.alloc_slow`・`@tz.slab.alloc_page`・`@tz.realloc` の 3 か所の flush 判定を `@tz.heap.has_cached`（`@tz.heap.fastmask` と `@tz.slab.spare` の OR）へ統一した。
+  3. `src/runtime/heap-wasm-threads.ll` の `tsuzuri_thread_heap_live_bytes` を `@tz.heap.flush()` 呼び出し後にヒープ先頭から終端まで使用中ブロック容量を合算する実装に変更した。
+  4. `tests/wasm_heap.mjs`（`inspectHeap`・`reuseCases`・`trimCases`・`holeCases`、ステップ計数による `scanRegressionCases`、3,470,000/3,480,000/3,490,000 バイト 300 回の回帰ケース）、`tests/features.mjs`（`wasmReallocationChecks`）、`tests/allocator.rs`（`@tz.heap.large` 参照）、`docs/architecture/05-llvm-wasm-and-abi.md`・`docs/architecture/04-ownership-and-lowering.md` を更新した（`docs/architecture.md` の再生成は統合ステップで行う）。
+- 性能測定（wasm32 `-O3`、5 回最小ユーザー CPU 時間、`time.mjs` の同一条件）:
+  - A（`tz_temporaries` 1 回あたり）:
+    - 16 B: 1 個 51.2 ns → 14.4 ns / 1,000 個 3,537.0 ns → 11.0 ns / 2,000 個 8,146.6 ns → 9.8 ns / 4,000 個 49,032.6 ns → 10.2 ns（約 4,807 倍高速化）
+    - 64 B: 1 個 18.4 ns → 7.6 ns / 4,000 個 49,220.8 ns → 8.0 ns（約 6,153 倍高速化）
+    - 65 B 対照: 1 個 7.4 ns → 6.6 ns / 4,000 個 9.8 ns → 8.0 ns（16 B・64 B とも 65 B の 2.2 倍以内）
+  - B（`tz_release`）:
+    - 512 B 対照: 5,000 個 0.27 ms → 0.24 ms / 10,000 個 0.63 ms → 0.57 ms / 20,000 個 1.44 ms → 1.25 ms
+    - 513 B: 5,000 個 62.23 ms → 0.27 ms / 10,000 個 330.22 ms → 0.77 ms / 20,000 個 1,938.90 ms → 1.47 ms（約 1,319 倍高速化、512 B の 1.18 倍）
+  - `boundedLiveCases` 12 通りの線形メモリ: 3.69〜7.81 MiB（最大 7.81 MiB <= HEAD の 9.69 MiB）。
+- 実行したコマンドと結果:
+  - `sh scripts/check-runtime-includes.sh`: 成功（`73 files`）。
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --lib -E 'test(wasm_heap) | test(heap_traps) | test(threads_heap_traps)'`: 6 件通過。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership -E 'test(allocator::)'`: 14 件通過。
+  - `node tests/wasm_heap.mjs both`: wasm32・wasm64 とも `-O0`/`-O3` 全ケース通過（`scanRegressionCases` のリスト走査ステップ数は 0）。
+  - `node tests/wasm_threads.mjs target/debug/tsuzuri`: `-O0`/`-O3` 全ケース通過。
+  - `node tests/wasm_memory.mjs target/debug/tsuzuri`: `-O0`/`-O3` 全ケース通過。
+  - `node tests/allocator.mjs target/debug/tsuzuri`: `allocator: ok`。
+  - `node tests/features.mjs target/debug/tsuzuri heap_churn matrix vec`: 3 suites（vec 15 / heap_churn 3 / matrix 529）すべて通過。
+- チケットから外れた判断: `@tz.heap.free` の `@tz.heap.large` 改名に伴い、`tests/allocator.rs` の非存在アサーション対象も `@tz.heap.large` へ合わせた。共有合成ホットスポットの更新はバッチトレイン統合ステップへ委譲。
+- 更新した文書: `docs/architecture/05-llvm-wasm-and-abi.md`, `docs/architecture/04-ownership-and-lowering.md`。
+- 変更したファイル: `src/runtime/heap-wasm.ll`, `src/runtime/heap-wasm64.ll`, `src/runtime/heap-wasm-threads.ll`, `tests/wasm_heap.mjs`, `tests/features.mjs`, `tests/allocator.rs`, `docs/architecture/05-llvm-wasm-and-abi.md`, `docs/architecture/04-ownership-and-lowering.md`, `_perfs/_completed/PR78-wasm-heap-linear-free-list-scans.md`。

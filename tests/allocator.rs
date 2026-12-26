@@ -81,7 +81,7 @@ fn host_allocator_swaps_only_the_heap_runtime() {
         );
     }
     assert!(
-        !wasm.contains("@tz.heap.free = "),
+        !wasm.contains("@tz.heap.large = "),
         "the module keeps no free list"
     );
 }
