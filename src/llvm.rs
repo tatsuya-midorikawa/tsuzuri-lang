@@ -3099,14 +3099,15 @@ type EmittedWithReachability = (
 /// `module` with the standard builders lowered before code generation, after the type, ownership and
 /// effect checks: the continuations of resolved `std::Maybe` / `std::Result` CEs are inlined into
 /// `match` control flow (PM29), and an `IO` value that is made and run at once is run without being
-/// made (PR66). A coverage build keeps those calls, because it counts the body of the function that
-/// makes the value.
+/// made (PR66). A coverage build preserves `ce_inline` so `Maybe`/`Result` CE ownership matches the
+/// language contract (GB45), carries each inlined continuation's body counter through inlining
+/// (GB24), and skips `io_direct` and `simplify`.
 fn lower_std_builders<'a>(
     module: &'a CheckedModule,
     instrumentation: Instrumentation<'_>,
     wasm: bool,
 ) -> (std::borrow::Cow<'a, CheckedModule>, Option<Vec<usize>>) {
-    let module = ce_inline::inline_std_sync_ces(module);
+    let module = ce_inline::inline_std_sync_ces(module, instrumentation.coverage.is_some());
     if instrumentation.coverage.is_some() {
         return (module, None);
     }

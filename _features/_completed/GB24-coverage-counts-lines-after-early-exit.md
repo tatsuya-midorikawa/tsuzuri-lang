@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | G18・PM29・PR66 |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（A は Lean 4 のモデルの網羅的な列挙で見つけ、別の担当が最初から再現して確かめた。B の原因はレビューで分かった。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。途中で抜けることがある文の後ろも、カバレッジの計数の単位にする。`--coverage` を付けないビルドの IR は変わらない |
 | 影響 | `tsuzuri test --coverage`（ネイティブのみ）の `DA` の行と要約の割合。`let!`・`do!` のある関数では `FNDA` の回数も。`-O0`・`-O3` |
@@ -178,10 +178,10 @@ test "show" =
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` の報告が、`-O0` と `-O3` で `coverage: 23/32 lines (71.9%), 6/6 functions` になり、4・12・20・25・26・32・33 行目が 0 回になる。ほかの行の回数は、今と同じである。
-- [ ] B の `Main.tz` の報告が、`-O0` と `-O3` で、1〜5 行目と 8〜10 行目が 1 回、11・12 行目が 0 回、14〜17 行目が 1 回になる。`FNDA` は 3 つの関数とも 1 回になる。
-- [ ] `average` を空でない配列でも呼ぶテストを足すと、4 行目がその回数になる。
-- [ ] 次の関数を `bump 2` で 1 回だけ呼ぶと、4 行目が 0 回、ほかの報告される行が 1 回になる（今と同じ結果で、2 回と数えない）。
+- [x] A の `Main.tz` の報告が、`-O0` と `-O3` で `coverage: 23/32 lines (71.9%), 6/6 functions` になり、4・12・20・25・26・32・33 行目が 0 回になる。ほかの行の回数は、今と同じである。
+- [x] B の `Main.tz` の報告が、`-O0` と `-O3` で、1〜5 行目と 8〜10 行目が 1 回、11・12 行目が 0 回、14〜17 行目が 1 回になる。`FNDA` は 3 つの関数とも 1 回になる。
+- [x] `average` を空でない配列でも呼ぶテストを足すと、4 行目がその回数になる。
+- [x] 次の関数を `bump 2` で 1 回だけ呼ぶと、4 行目が 0 回、ほかの報告される行が 1 回になる（今と同じ結果で、2 回と数えない）。
 
 ```text
 def bump :: i64 -> i64 = \n ->
@@ -192,12 +192,27 @@ def bump :: i64 -> i64 = \n ->
     t[1]
 ```
 
-- [ ] `while true do` の中の `return` の後ろと、ループの中の `break` を通った後の、ループの次の行が、実際に実行した回数になる。
-- [ ] `tests/fixtures/coverage/` の既存の 4 つのフィクスチャの期待値が変わらない。
-- [ ] `cargo test --locked --lib coverage::` と `cargo nextest run --locked --test suite_tooling coverage::` が通る。
+- [x] `while true do` の中の `return` の後ろと、ループの中の `break` を通った後の、ループの次の行が、実際に実行した回数になる。
+- [x] `tests/fixtures/coverage/` の既存の 4 つのフィクスチャの期待値が変わらない。
+- [x] `cargo test --locked --lib coverage::` と `cargo nextest run --locked --test suite_tooling coverage::` が通る。
 
 ## 対象外
 
 - 1 つの式の中の途中の終了（`f (return 0) x` のように、引数を複数の行に書いた式の後ろの引数）。文の並びではないので、今の region のままにする。
 - トラップで失敗したテストの実行。仕様のとおり、数えない。
 - 具体的な型の `instance` のメソッドが報告に入らないこと。GB22 で直す。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/coverage.rs`: `RegionKind::Continuation` を追加し、`may_exit_early`（ループ内 `break`/`continue` と `try` 本体内の `@checked`/`reraise` を遮断する反復走査）と `TypedExprKind::Block` での継続 region 分割を実装しました。`RegionKey` に `owner: (usize, usize, usize)`（`RegionKind::Body` 時は `CheckedFunction::span`）を追加し、`CoveragePlan::body_region` で `let!`／`do!` 継続ラムダと親本体のカウンターを分離しました。
+  - `src/llvm/emitter_expr.rs`: `cover_body`／`count_body` を追加し、関数入口と `cover_call` を `body_region` 経由にしました。`bind_with_next` で `self.counted` かつ直前の束縛が `may_exit_early` を満たすときだけ `RegionKind::Continuation` を計数します（非カバレッジビルドの IR・実行コストは不変）。
+  - `src/llvm.rs`: `lower_std_builders` で `instrumentation.coverage.is_some()` のとき `ce_inline::inline_std_sync_ces` もスキップして `Cow::Borrowed(module)` を返すようにしました。
+- テスト: `tests/fixtures/coverage/EarlyExit.tz`・`Builders.tz` と `tests/coverage.rs` の 3 テストを追加し、A・B・非空 `average`・`t[1] += n`・`while true do` 内 `return`・`break` 後続行を `-O0`・`-O3` で検証しました。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 件
+  - `cargo test --locked --lib coverage::`: 4 passed
+  - `cargo test --locked --test suite_tooling coverage::`: 13 passed
+- 文書更新: `docs/language/02-io-trap-debug-test.md`, `docs/architecture/03-frontend-and-types.md`（統合合成ファイル `docs/language.md`・`docs/architecture.md` の再生成はバッチトレイン統合時に実施）
+- 変更ファイル: `src/coverage.rs`, `src/llvm/emitter_expr.rs`, `src/llvm.rs`, `tests/coverage.rs`, `tests/fixtures/coverage/EarlyExit.tz`, `tests/fixtures/coverage/Builders.tz`, `docs/language/02-io-trap-debug-test.md`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GB24-coverage-counts-lines-after-early-exit.md`, `_features/_completed/GB24-appendix-model.md`
