@@ -2085,8 +2085,13 @@ fn protects_hand_written_files() {
         "def answer :: unit -> i32 = \\() -> 42\n"
     );
     fs::remove_file(out.join("Tiny.tz")).unwrap();
-    // A generated file that the list no longer makes is removed; a hand-written one stays.
-    fs::write(out.join("Stale.tz"), format!("{MARKER}\n")).unwrap();
+    // A stale `--objc` file is removed; a hand-written one and a `--winmd` file stay.
+    fs::write(out.join("Stale.tz"), format!("{MARKER}\n// sdk: macosx\n")).unwrap();
+    fs::write(
+        out.join("Win32Keep.tz"),
+        format!("{MARKER}\n// winmd: Fixture.winmd\n"),
+    )
+    .unwrap();
     fs::write(out.join("Mine.tz"), "def mine :: unit -> i32 = \\() -> 1\n").unwrap();
     let (code, stderr) = run(false);
     assert_eq!(code, 0, "{stderr}");
@@ -2099,6 +2104,7 @@ fn protects_hand_written_files() {
         "{generated}"
     );
     assert!(!out.join("Stale.tz").exists());
+    assert!(out.join("Win32Keep.tz").exists());
     assert!(out.join("Mine.tz").exists());
     // An unknown framework and an output that is a file are E2000.
     let (code, stderr) = tsuzuri(&[

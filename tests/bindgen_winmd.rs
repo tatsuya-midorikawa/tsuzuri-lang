@@ -518,10 +518,20 @@ fn cli_protects_hand_written_files_and_prunes_stale_generated_files() {
     assert!(out_dir.join("System").join("Com_.tz").is_file());
     assert!(out_dir.join("UI").join("WindowsAndMessaging.tz").is_file());
 
-    // 3. Narrow the API list to PtInRect only: stale generated files (Gdi.tz, Com_.tz) are removed,
-    //    while unrelated hand-written files in the same directory are preserved.
+    // 3. Narrow the API list to PtInRect only: stale `--winmd` files (Gdi.tz, Com_.tz) and the
+    //    directories emptied by removing them are deleted, while hand-written files, modules from
+    //    other bindgen frontends (`// header:`, `// sdk:`), and pre-existing empty directories
+    //    (including `.git/refs`) are preserved.
     let helper = out_dir.join("CustomHelper.tz");
     fs::write(&helper, "// user helper\ndef helper :: i64 = 7\n").unwrap();
+    let header_gen = out_dir.join("Shapes.tz");
+    fs::write(&header_gen, format!("{MARKER}\n// header: shapes.h\n")).unwrap();
+    let objc_gen = out_dir.join("AppKit.tz");
+    fs::write(&objc_gen, format!("{MARKER}\r\n// sdk: macosx27.2\r\n")).unwrap();
+    let empty_assets = out_dir.join("assets").join("icons");
+    fs::create_dir_all(&empty_assets).unwrap();
+    let git_refs_heads = out_dir.join(".git").join("refs").join("heads");
+    fs::create_dir_all(&git_refs_heads).unwrap();
     fs::write(&api_path, "PtInRect\n").unwrap();
     let narrowed = Command::new(exe)
         .args([
@@ -539,8 +549,14 @@ fn cli_protects_hand_written_files_and_prunes_stale_generated_files() {
     assert!(out_dir.join("Foundation.tz").is_file());
     assert!(out_dir.join("UI").join("WindowsAndMessaging.tz").is_file());
     assert!(!out_dir.join("Graphics").join("Gdi.tz").exists());
+    assert!(!out_dir.join("Graphics").exists());
     assert!(!out_dir.join("System").join("Com_.tz").exists());
+    assert!(!out_dir.join("System").exists());
     assert!(helper.is_file());
+    assert!(header_gen.is_file());
+    assert!(objc_gen.is_file());
+    assert!(empty_assets.is_dir());
+    assert!(git_refs_heads.is_dir());
 
     // 4. Case-insensitive alias preservation: an existing marked lowercase `foundation.tz` must
     //    survive regeneration on case-insensitive filesystems (Windows / macOS) without being pruned.

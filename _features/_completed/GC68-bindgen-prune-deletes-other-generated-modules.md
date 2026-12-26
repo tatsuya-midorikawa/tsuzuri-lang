@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | W27・M07・E11 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（生成器の出力の後処理を仕様の文と比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（許可リストから外れたファイルだけを消すという文書の約束に合わせる） |
 | 影響 | `tsuzuri bindgen --winmd` と `tsuzuri bindgen --objc`（同じ関数を使う）。ホストの種類によらない処理だが、Linux と Windows では確かめていない |
@@ -62,14 +62,26 @@ app/UI/WindowsAndMessaging.tz
 
 ## 受け入れ条件
 
-- [ ] 「現状」の手順の後、`app/Shapes.tz` と `app/assets/icons` が残り、`app/Foundation.tz` と `app/UI/WindowsAndMessaging.tz` ができる。
-- [ ] `git init` の直後のリポジトリで `-o .` を指定しても、`git status` が終了コード 0 で終わる。
-- [ ] 2 行目が `// sdk:` の生成ファイルは `--winmd` の実行で、2 行目が `// winmd:` の生成ファイルは `--objc` の実行で消えない（同じパスに出力するときの上書きは除く）。
-- [ ] `--winmd` の一覧を `PtInRect` だけに狭めると、前の一覧で作った `Graphics/Gdi.tz` と `System/Com_.tz` と、空になった `Graphics` と `System` は、今と同じように消える。
-- [ ] `cargo nextest run --locked --test suite_ffi bindgen` が通る。
+- [x] 「現状」の手順の後、`app/Shapes.tz` と `app/assets/icons` が残り、`app/Foundation.tz` と `app/UI/WindowsAndMessaging.tz` ができる。
+- [x] `git init` の直後のリポジトリで `-o .` を指定しても、`git status` が終了コード 0 で終わる。
+- [x] 2 行目が `// sdk:` の生成ファイルは `--winmd` の実行で、2 行目が `// winmd:` の生成ファイルは `--objc` の実行で消えない（同じパスに出力するときの上書きは除く）。
+- [x] `--winmd` の一覧を `PtInRect` だけに狭めると、前の一覧で作った `Graphics/Gdi.tz` と `System/Com_.tz` と、空になった `Graphics` と `System` は、今と同じように消える。
+- [x] `cargo nextest run --locked --test suite_ffi bindgen` が通る。
 
 ## 対象外
 
 - 別の一覧で作った `--winmd` のモジュールが、同じ出力先への 2 回目の `--winmd` で消えること。文書に書いてある動作である。
 - `-o app/Win32` で作った `--winmd` のモジュールが、後から `-o app` で実行した `--winmd` で消えること。手順 1 の後も、2 行目が同じなので消える。防ぐには、どの出力先への実行で作ったかをファイルに記録する必要があり、出力の形式が変わる。
 - 別の生成器が作った同じパスのファイル（`Foundation.tz` など）を上書きすること。これも文書に書いてある動作である。
+
+## 実装と検証（2026-12-27）
+
+- 実装: `src/bindgen_driver.rs` に `file_has_generated_header`（`MARKER` の次行が LF/CRLF いずれの行末でも生成器の 2 行目接頭辞 `// winmd:` または `// sdk:` で始まるかを判定）と `PruneOutcome { has_remaining, removed_any }` を追加した。`publish_winmd_directory` と `prune_stale_generated` が同じ生成器の古い `.tz` ファイルだけを削除し、その削除で空になったディレクトリだけを削除するよう修正した。
+- 回帰テスト: `tests/bindgen_winmd.rs` の `cli_protects_hand_written_files_and_prunes_stale_generated_files` に `// header:`・`// sdk:`（CRLF）・空ディレクトリ・空 `.git/refs/heads` の保持と `Graphics`・`System` ディレクトリ削除の確認を追加した。`tests/bindgen_objc.rs` の `protects_hand_written_files` に `// sdk:` 付き古いファイルの削除と `// winmd:` ファイルの保持確認を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告なし
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi --status-level pass -E 'test(/bindgen/)'`: 86 passed, 0 failed
+  - CLI 再現手順（`Shapes.tz`・`assets/icons` 保持、`git init` 直後の `-o .` で `git status` 終了コード 0）: 通過
+- 文書: `docs/language/01-overview-and-declarations.md` の `--winmd` と `--objc` の自動削除の説明を更新した（`docs/language.md` の再生成はバッチ統合時に実施。`tsuzuri-docs` は別リポジトリのため対象外）。
+- 変更ファイル: `src/bindgen_driver.rs`, `docs/language/01-overview-and-declarations.md`, `tests/bindgen_winmd.rs`, `tests/bindgen_objc.rs`, `_features/_completed/GC68-bindgen-prune-deletes-other-generated-modules.md`
