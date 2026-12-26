@@ -4770,6 +4770,9 @@ entry:\n\
             }
         }
     }
+    if !wasm && runtime_symbols.contains("tz.tensor.bool_data") {
+        runtime_symbols.append(&mut output, host_abi::tensor_bool_data_ir());
+    }
     // The driver links `cpu.c` when a line declares a `tsuzuri_cpu_` function (F08). The runtime
     // pieces end with a newline (TZ15); the check keeps each declaration on a line of its own
     // after any text above that does not.

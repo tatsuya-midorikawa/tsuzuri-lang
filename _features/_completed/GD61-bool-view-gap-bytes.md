@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | NC14・NC02 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Python から渡すストライド付きビュー 3,579 個の結果を参照実装と比べて見つけ、別の担当が最初から再現して確かめた。要素のないビューの形（B）は起票のときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の D1 の既定案の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`bool` のビューで、要素でないバイトに 0・1 以外があるときだけ、入口で複製を作る。今受理されるビューはゼロコピーのままである |
 | 影響 | `ref Tensor.View<bool>` を受け取るネイティブの `export def` を、C・C++ か `--emit bindings-py` のモジュールから呼ぶとき。すべての最適化レベル。WebAssembly はテンソルの ABI を `E1008` で断るので関係しない |
@@ -108,16 +108,33 @@ A の検査を「ビューが指す要素だけを調べる」に置き換える
 
 ## 受け入れ条件
 
-- [ ] A の `host` が、`-O0` と `-O3` で `1` を出力して終了コード 0 で終わる。Python から同じ `memoryview` を渡した `last_flag` も `True` を返す。
-- [ ] A の `pairs` のビューを渡した `peek` は、`i = 1` で 10、`i = 2` で 20 を、`-O0` と `-O3` の両方で返す。B のビューでも、同じ 2 つの値を返す。
-- [ ] `pairs` を `{ 0, 80, 2, 80 }`（要素が 2）に変えると、今と同じく `kind` 3 でトラップする。`tests/host_bindings.mjs` の今の `bad_bool` と `FakeBool` の検査も通る。
-- [ ] `shape = { 2^40 }`、`strides = { 0 }`、`data = { 1, 80, 0, 0 }`、`data_len = 4` のビューで、最初の要素を返す関数が 1 秒以内に `true` を返す。転置したビューと、負のストライドのビューでも、要素の間が 80 のときの結果が、間が 0 のときと同じになる。
-- [ ] `data_len` が 2,000,000、`shape = { 990001, 10000 }`、`strides = { 2, 2 }` で、間のバイトが 80 のビューも、1 秒以内に正しい要素を返す。
-- [ ] `--allocator counting` の共有ライブラリで、A の呼び出しの後の `live_bytes` が 0 になる。すべてのバイトが 0・1 のビューでは、呼び出しの前後で `allocations` が増えない。`--trap-mode return` で、複製を作った後に本体がトラップする呼び出しをくり返しても、プロセスのメモリが増え続けない。
-- [ ] `bool` のビューを受け取らないモジュールの `--emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_numeric python_tensor_interop::` と `node tests/host_bindings.mjs target/debug/tsuzuri` が通る。
+- [x] A の `host` が、`-O0` と `-O3` で `1` を出力して終了コード 0 で終わる。Python から同じ `memoryview` を渡した `last_flag` も `True` を返す。
+- [x] A の `pairs` のビューを渡した `peek` は、`i = 1` で 10、`i = 2` で 20 を、`-O0` と `-O3` の両方で返す。B のビューでも、同じ 2 つの値を返す。
+- [x] `pairs` を `{ 0, 80, 2, 80 }`（要素が 2）に変えると、今と同じく `kind` 3 でトラップする。`tests/host_bindings.mjs` の今の `bad_bool` と `FakeBool` の検査も通る。
+- [x] `shape = { 2^40 }`、`strides = { 0 }`、`data = { 1, 80, 0, 0 }`、`data_len = 4` のビューで、最初の要素を返す関数が 1 秒以内に `true` を返す。転置したビューと、負のストライドのビューでも、要素の間が 80 のときの結果が、間が 0 のときと同じになる。
+- [x] `data_len` が 2,000,000、`shape = { 990001, 10000 }`、`strides = { 2, 2 }` で、間のバイトが 80 のビューも、1 秒以内に正しい要素を返す。
+- [x] `--allocator counting` の共有ライブラリで、A の呼び出しの後の `live_bytes` が 0 になる。すべてのバイトが 0・1 のビューでは、呼び出しの前後で `allocations` が増えない。`--trap-mode return` で、複製を作った後に本体がトラップする呼び出しをくり返しても、プロセスのメモリが増え続けない。
+- [x] `bool` のビューを受け取らないモジュールの `--emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_numeric python_tensor_interop::` と `node tests/host_bindings.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - 要素が 0・1 以外のときのトラップの種別。範囲の誤りと同じ `index out of bounds` になり、原因が分かりにくいが、NC14 のテストが今の動作を固定している。
 - 入口の検査の時間が、要素の数ではなく `data_len` に比例すること。今と同じで、文書は時間を約束していない。
+
+## 実装と検証（2026-12-27）
+
+- **実装**:
+  - `src/llvm_abi.rs`: 補助関数 `@tz.tensor.bool_data`（`tensor_bool_data_ir`）を追加。全バイトのビット和が 1 以下なら元の `data` をゼロコピーのまま返し、1 より大きいバイトがあるときだけ `@tz.alloc` + `@llvm.memset` で `data_len` バイトの印表を確保し、空でないビューについて軸ごとの倍増走査で到達可能な要素位置を印付けし、0・1 のバイトを転写・未印の `> 1` バイトを 0 に保ち・印付きの `> 1` バイトで解放して `null` を返す。
+  - `src/llvm_abi.rs`: `read_host_tensor_view` の旧 `bool` 全バイト検査ループを削除し、`ready_lbl` の後で `data_len > 0` のときに `@tz.tensor.bool_data` を呼んで `null` なら `TrapKind::BoundsCheck` でトラップし、`wrapper` の本体呼び出し後に複製ポインタ（元の `data` と異なる場合のみ非 `null`）を `@tz.free` で解放するように変更。
+  - `src/llvm.rs`: `!wasm && runtime_symbols.contains("tz.tensor.bool_data")` のときにだけヒープランタイム選択より前で `@tz.tensor.bool_data` を 1 回出力。
+  - `tests/python_tensor_interop.rs`: `ref Tensor.View<bool>` を持つモジュールのみ `@tz.tensor.bool_data` が出力され、持たないモジュールには出力されない検証を追加。
+  - `tests/host_bindings.mjs`: NC14 節に `-O0`・`-O3` でのギャップ付き／空ビュー（`last_flag`・`peek_bool`）、不正要素（`kind == 3`）、`2^40` ゼロストライド・転置・負ストライド・2,000,000 バイト重複ビュー、`--allocator counting` のゼロコピー／ゼロリーク、`--trap-mode return` の反復トラップ解放、Python `memoryview` 検証を追加。
+  - `docs/language/06-numerics-recursion-abi.md`・`docs/architecture/03-frontend-and-types.md`: `ref Tensor.View<bool>` のギャップバイト複製規則と `@tz.tensor.bool_data` の動作を追記。
+- **検証**:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_numeric --status-level pass python_tensor_interop::`: 3 passed
+  - `node tests/host_bindings.mjs target/debug/tsuzuri`: pass（NC14 + GD61 全項目含む）
+  - 再現プログラム（A）: `-O0`・`-O3` とも `1` を出力し終了コード 0
+- **変更ファイル**: `src/llvm_abi.rs`, `src/llvm.rs`, `tests/python_tensor_interop.rs`, `tests/host_bindings.mjs`, `docs/language/06-numerics-recursion-abi.md`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GD61-bool-view-gap-bytes.md`
