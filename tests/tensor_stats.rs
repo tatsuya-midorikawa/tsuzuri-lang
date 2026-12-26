@@ -403,3 +403,88 @@ verify_wasm 0
         );
     }
 }
+
+#[test]
+fn gb57_quantile_positions_interpolation_and_f16_linspace() {
+    run_tz_test(
+        r#"using std
+
+test "gb57_f16_large_median_and_quantile_positions" =
+    for n in [2000, 2050, 4000, 65530, 70000] do
+        let t: Tensor<f16> = Tensor.init [n] (\i -> (i % 10) as f16)
+        let v = Tensor.view (ref t)
+        assert (Tensor.median (ref v) == (4.5 as f16))
+        assert (Tensor.nanmedian (ref v) == (4.5 as f16))
+        assert (Tensor.quantile (0.25 as f16) (ref v) == (2.0 as f16))
+
+    // Rounding edge cases when position is computed in f64 vs f16/f32
+    let t4096: Tensor<f16> = Tensor.init [4096] (\i -> i as f16)
+    let v4096 = Tensor.view (ref t4096)
+    let lower_opts = Tensor.QuantileOptions { method: Tensor.QuantileMethod.Lower, axis: Maybe.None, keepdims: false }
+    let nearest_opts = Tensor.QuantileOptions { method: Tensor.QuantileMethod.Nearest, axis: Maybe.None, keepdims: false }
+    let q_lower: f16 = (1.0 / 4096.0) as f16
+    let q_nearest: f16 = (3.0 / 8192.0) as f16
+    assert (Tensor.to_array (Tensor.quantile_with lower_opts q_lower (ref v4096)) == [0.0 as f16])
+    assert (Tensor.to_array (Tensor.quantile_with nearest_opts q_nearest (ref v4096)) == [1.0 as f16])
+
+    // Exact-index f32 keeps original element-type computation: 11 elements, q=0.1f32, Higher -> 1.0f32
+    let t11: Tensor<f32> = Tensor.init [11] (\i -> i as f32)
+    let v11 = Tensor.view (ref t11)
+    let higher_opts = Tensor.QuantileOptions { method: Tensor.QuantileMethod.Higher, axis: Maybe.None, keepdims: false }
+    assert (Tensor.to_array (Tensor.quantile_with higher_opts 0.1f (ref v11)) == [1.0f])
+
+test "gb57_infinite_and_extreme_interpolation_and_nan_rules" =
+    let inf = 1.0 / 0.0
+    let a1 = Tensor.of_array [4] [3.0, inf, inf, inf]
+    let v1 = Tensor.view (ref a1)
+    assert (Math.is_infinite (Tensor.median (ref v1)) && Tensor.median (ref v1) > 0.0)
+    assert (Math.is_infinite (Tensor.nanmedian (ref v1)) && Tensor.nanmedian (ref v1) > 0.0)
+    assert (Math.is_infinite (Tensor.quantile 0.9 (ref v1)) && Tensor.quantile 0.9 (ref v1) > 0.0)
+
+    let a2 = Tensor.of_array [2] [-inf, 2.0]
+    let v2 = Tensor.view (ref a2)
+    assert (Math.is_infinite (Tensor.median (ref v2)) && Tensor.median (ref v2) < 0.0)
+    assert (Math.is_infinite (Tensor.nanmedian (ref v2)) && Tensor.nanmedian (ref v2) < 0.0)
+
+    let a3 = Tensor.of_array [2] [-1.7e308, 1.7e308]
+    let v3 = Tensor.view (ref a3)
+    assert (Tensor.median (ref v3) == 0.0)
+    assert (Tensor.nanmedian (ref v3) == 0.0)
+
+    let big = Tensor.of_array [3] [1.7e308, 1.7e308, 1.7e308]
+    let midpoint = Tensor.QuantileOptions { method: Tensor.QuantileMethod.Midpoint, axis: Maybe.None, keepdims: false }
+    assert (Tensor.to_array (Tensor.quantile_with midpoint 0.5 (Tensor.view (ref big))) == [1.7e308])
+
+    // [-inf, inf] median remains NaN; NaN in data propagates through median
+    let opp = Tensor.of_array [2] [-inf, inf]
+    assert (Math.is_nan (Tensor.median (Tensor.view (ref opp))))
+    let with_nan = Tensor.of_array [3] [1.0, 0.0 / 0.0, 3.0]
+    assert (Math.is_nan (Tensor.median (Tensor.view (ref with_nan))))
+
+    // interp with infinite fp and t == 0
+    let xp = Tensor.of_array [3] [0.0, 1.0, 2.0]
+    let fp = Tensor.of_array [3] [1.0, inf, inf]
+    let q = Tensor.of_array [4] [0.0, 0.5, 1.5, 2.0]
+    let interp_out = Tensor.to_array (Tensor.interp (Tensor.view (ref xp)) (Tensor.view (ref fp)) (Tensor.view (ref q)))
+    assert (interp_out[0] == 1.0)
+    assert (Math.is_infinite interp_out[1] && interp_out[1] > 0.0)
+    assert (Math.is_infinite interp_out[2] && interp_out[2] > 0.0)
+    assert (Math.is_infinite interp_out[3] && interp_out[3] > 0.0)
+
+test "gb57_f16_large_linspace_and_linspace_open" =
+    let ls: Tensor<f16> = Tensor.linspace (0.0 as f16) (1.0 as f16) 70000
+    let lsa = Tensor.as_array (ref ls)
+    assert (lsa[35000] == (0.5 as f16))
+    for i in 0i64 ..< 70000 do
+        assert (!(Math.is_nan lsa[i]))
+        if i > 0 then assert (lsa[i] >= lsa[i - 1])
+
+    let lso: Tensor<f16> = Tensor.linspace_open (0.0 as f16) (1.0 as f16) 70000
+    let lsoa = Tensor.as_array (ref lso)
+    assert (lsoa[35000] == (0.5 as f16))
+    for i in 0i64 ..< 70000 do
+        assert (!(Math.is_nan lsoa[i]))
+        if i > 0 then assert (lsoa[i] >= lsoa[i - 1])
+"#,
+    );
+}
