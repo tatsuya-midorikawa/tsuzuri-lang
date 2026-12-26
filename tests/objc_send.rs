@@ -1244,3 +1244,50 @@ def g :: unit -> ObjC.Sel = \\() -> ObjC.sel \"length\"
 ",
     ));
 }
+
+#[test]
+fn gd30_inherited_objc_members_in_top_level_code() {
+    for sync_kw in ["", "sync "] {
+        let source = format!(
+            r#"
+@trusted
+extern "NSObject" class {sync_kw}NSObject : ObjC.Object {{
+    class "new" make :: unit -> Self
+    hash :: unit -> i64u
+}}
+
+@trusted
+extern "NSObject" class {sync_kw}Kid : NSObject
+
+let kid: Kid = Kid.make ()
+Kid.hash (ref kid)
+"#
+        );
+        let module = accepts(&source);
+        assert_eq!(member_type(&module, "Kid", "make"), "unit -> Main.Kid");
+        assert_eq!(member_type(&module, "Kid", "hash"), "ref Main.Kid -> i64u");
+
+        let _guard = PlatformScope::enter(Platform::new(Some(Triple::Aarch64AppleDarwin)));
+        let ir = llvm::emit(&module, llvm::Entry::Console).expect("Apple IR");
+        let calls = sends(&ir);
+        assert!(
+            calls.len() >= 2,
+            "expected objc_msgSend calls for Kid.make and Kid.hash, got: {calls:?}"
+        );
+    }
+
+    let missing = r#"
+@trusted
+extern "NSObject" class NSObject : ObjC.Object {
+    class "new" make :: unit -> Self
+}
+
+@trusted
+extern "NSObject" class Kid : NSObject
+
+let kid: Kid = Kid.make ()
+Kid.missing (ref kid)
+"#;
+    let err = check_err(missing);
+    assert_eq!(err.code, "E1002");
+}
