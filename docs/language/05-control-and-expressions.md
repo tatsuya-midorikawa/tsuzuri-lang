@@ -1120,7 +1120,7 @@ let (order, rng) = RandomTensor.permutation 100 rng                // Tensor<i64
 | Chebyshev・Legendre（Clenshaw の漸化式） | `cheb_eval`・`cheb_fit`・`leg_eval`・`leg_fit` |
 
 - `divmod` と `roots` は、最高次の側のちょうど 0 の係数を先に取り除きます。定数（と零多項式）の根は空です。
-- `fit` は点の数が係数の数より少ないとき、ノルムが最小の解を返します（NumPy の `RankWarning` に当たる警告はありません）。
+- `fit` は点の数が係数の数より少ないとき、係数に列の長さを掛けた値のノルムが最小の解を返します（列を正規化した方程式の、最小ノルムの解です。NumPy の `RankWarning` に当たる警告はありません）。
 - 一般の複素係数の演算、Hermite・Laguerre 基底、基底の間の変換はありません。
 
 ### Blas / Lapack

@@ -310,12 +310,20 @@ private def solve_weighted :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -
         for term in 0i64 ..< terms do
             matrix[row * terms + term] = matrix[row * terms + term] * ws[row]
     let right = new ['a](rows, \row -> ys[row] * ws[row])
+    let one = 1.0 as 'a
+    let eps = Math.nextafter one (2.0 as 'a) - one
+    let low = Math.nextafter zero one / eps / eps
     let lengths = new ['a](terms, \term ->
         let mut total = zero
         for row in 0i64 ..< rows do
             total = total + matrix[row * terms + term] * matrix[row * terms + term]
-        let length = Math.sqrt total
-        if length == zero then 1.0 as 'a else length)
+        let mut length = Math.sqrt total
+        // The squares leave the range long before the entries do.
+        if Math.is_infinite total || total < low then
+            length = zero
+            for row in 0i64 ..< rows do
+                length = Math.hypot length matrix[row * terms + term]
+        if length == zero then one else length)
     for row in 0i64 ..< rows do
         for term in 0i64 ..< terms do
             matrix[row * terms + term] = matrix[row * terms + term] / lengths[term]
@@ -345,8 +353,9 @@ pure def vander :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<Te
         | Result.Ok xs -> Result.Ok (Tensor.of_array [xs.length, degree + 1] (design 0 (degree + 1) (ref xs)))
 
 /// The coefficients of the polynomial of `degree` that is closest to the values at the points in the sense of
-/// least squares (the SVD of the scaled matrix of powers); with fewer points than coefficients, the solution of
-/// the least norm.
+/// least squares (the SVD of the scaled matrix of powers); with fewer points than coefficients, the solution
+/// that minimizes the norm of the coefficients scaled by their column lengths (the least-norm solution of the
+/// column-normalized system).
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [3] [0.0, 1.0, 2.0]

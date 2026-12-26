@@ -689,3 +689,141 @@ fn verify_gd50_wasm seed =
         );
     }
 }
+
+#[test]
+fn fit_extreme_column_lengths_and_underdetermined_gd53() {
+    run_tz_test(
+        r#"def check_eval_f32 :: own i64 -> ref [f32] -> ref [f32] -> unit = \degree xs ys ->
+    let tx = Tensor.of_array [xs.length] (Array.copy xs)
+    let ty = Tensor.of_array [ys.length] (Array.copy ys)
+    match Polynomial.fit degree (Tensor.view (ref tx)) (Tensor.view (ref ty)) with
+    | Result.Ok coeffs ->
+        let mut scale = 0.0f32
+        for i in 0i64 ..< ys.length do
+            let a = Math.abs ys[i]
+            if a > scale then scale = a
+        let limit = scale * 1.0e-5f32
+        for i in 0i64 ..< xs.length do
+            let got = Polynomial.eval xs[i] (ref coeffs)
+            assert (Math.abs (got - ys[i]) <= limit)
+    | Result.Error _ -> assert false
+
+def check_line_1e200 :: ref [f64] -> unit = \coeffs ->
+    assert (coeffs.length == 2)
+    assert (Math.abs coeffs[0] <= 1e-14)
+    assert (Math.abs (coeffs[1] - 1e-200) / 1e-200 <= 1e-14)
+
+test "GD53: fit handles column square overflow and underflow across f32 and f64" =
+    // Reproducer A: y = x / 1e200 across fit, fit_weighted, cheb_fit, leg_fit
+    let x_big = Tensor.of_array [3] [0.0, 1e200, 2e200]
+    let y_big = Tensor.of_array [3] [0.0, 1.0, 2.0]
+    let w_ones = Tensor.of_array [3] [1.0, 1.0, 1.0]
+    let xbv = Tensor.view (ref x_big)
+    let ybv = Tensor.view (ref y_big)
+    check_line_1e200 (ref (coefficients_of (Polynomial.fit 1 xbv ybv)))
+    check_line_1e200 (ref (coefficients_of (Polynomial.fit_weighted 1 (Tensor.view (ref w_ones)) xbv ybv)))
+    check_line_1e200 (ref (coefficients_of (Polynomial.cheb_fit 1 xbv ybv)))
+    check_line_1e200 (ref (coefficients_of (Polynomial.leg_fit 1 xbv ybv)))
+
+    // f64 underflow: y = 1e200 * x
+    let x_small = Tensor.of_array [3] [0.0, 1e-200, 2e-200]
+    let c_small = coefficients_of (Polynomial.fit 1 (Tensor.view (ref x_small)) ybv)
+    assert (Math.abs c_small[0] <= 1e-14)
+    assert (Math.abs (c_small[1] - 1e200) / 1e200 <= 1e-14)
+
+    // f32 degree 6 on 9 equispaced points over 0..1500, 0..1700, 0..4000
+    for hi in [1500.0f32, 1700.0f32, 4000.0f32] do
+        let xs = new [f32](9, \i -> hi * ((i as f32) / 8.0f32))
+        let ys = new [f32](9, \i ->
+            let t = xs[i] / 1000.0f32
+            let t2 = t * t
+            t2 * t2 * t2)
+        check_eval_f32 6 (ref xs) (ref ys)
+
+    // f32 degree 2 overflow: x = [0, 1e10, 2e10], y = [0, 1, 4]
+    let x2: [f32] = [0.0f32, 1.0e10f32, 2.0e10f32]
+    let y2: [f32] = [0.0f32, 1.0f32, 4.0f32]
+    check_eval_f32 2 (ref x2) (ref y2)
+
+    // f32 degree 3 underflow: x = [0, 1e-9, 2e-9, 3e-9], y = [0, 1, 8, 27]
+    let x3: [f32] = [0.0f32, 1.0e-9f32, 2.0e-9f32, 3.0e-9f32]
+    let y3: [f32] = [0.0f32, 1.0f32, 8.0f32, 27.0f32]
+    check_eval_f32 3 (ref x3) (ref y3)
+
+    // Reproducer B: underdetermined system returns minimum scaled-coefficient norm solution [0.5, 0.25]
+    let p = Tensor.of_array [1] [2.0]
+    let q = Tensor.of_array [1] [1.0]
+    let under = coefficients_of (Polynomial.fit 1 (Tensor.view (ref p)) (Tensor.view (ref q)))
+    assert (gap (ref under) [0.5, 0.25] < 1e-14)
+"#,
+    );
+}
+
+#[test]
+fn wasm_o0_and_o3_polynomial_fit_gd53_match_native() {
+    let src = r#"export def verify_gd53_wasm :: own i64 -> i64
+fn verify_gd53_wasm seed =
+    let x = Tensor.of_array [3] [0.0, 1e200, 2e200]
+    let y = Tensor.of_array [3] [0.0, 1.0, 2.0]
+    let ok_a = match Polynomial.fit 1 (Tensor.view (ref x)) (Tensor.view (ref y)) with
+        | Result.Error _ -> false
+        | Result.Ok c ->
+            c.length == 2
+            && Math.abs c[0] <= 1e-14
+            && Math.abs (c[1] - 1e-200) / 1e-200 <= 1e-14
+    let p = Tensor.of_array [1] [2.0]
+    let q = Tensor.of_array [1] [1.0]
+    let ok_b = match Polynomial.fit 1 (Tensor.view (ref p)) (Tensor.view (ref q)) with
+        | Result.Error _ -> false
+        | Result.Ok c ->
+            c.length == 2
+            && Math.abs (c[0] - 0.5) < 1e-14
+            && Math.abs (c[1] - 0.25) < 1e-14
+    if ok_a && ok_b then 53 + seed else 0
+
+0
+"#;
+    for opt in ["-O0", "-O3"] {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/scratch/polynomial")
+            .join(format!("wasm-gd53-{}-{opt}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let src_path = root.join("Main.tz");
+        std::fs::write(&src_path, src).unwrap();
+        let wasm_path = root.join("out.wasm");
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args([
+                "build",
+                opt,
+                "--target",
+                "wasm32-unknown-unknown",
+                src_path.to_str().unwrap(),
+                "-o",
+                wasm_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "wasm build {opt} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let js = format!(
+            "const fs = require('node:fs');\n\
+             const bytes = fs.readFileSync({});\n\
+             const imports = {{ tsuzuri_trap: {{ trap: () => {{ throw new Error('wasm trap'); }} }} }};\n\
+             WebAssembly.instantiate(bytes, imports).then(({{ instance }}) => {{\n\
+               const res = instance.exports.tz_verify_gd53_wasm(0n);\n\
+               if (res !== 53n) throw new Error('unexpected result: ' + res);\n\
+             }});\n",
+            serde_json::to_string(wasm_path.to_str().unwrap()).unwrap()
+        );
+        let run = Command::new("node").args(["-e", &js]).output().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            run.status.success(),
+            "wasm run {opt} failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
