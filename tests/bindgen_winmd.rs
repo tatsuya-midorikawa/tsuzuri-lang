@@ -922,3 +922,66 @@ fn trusted_dependency_suppresses_w1010_and_rejects_transitive_trusted() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gc69_shared_count_parameter_is_preserved() {
+    const SHARED_COUNT_WINMD: &[u8] = include_bytes!("fixtures/winmd/SharedCount.winmd");
+    let md = Metadata::read(SHARED_COUNT_WINMD).expect("valid SharedCount.winmd");
+    let info = WinmdHeaderInfo {
+        winmd_name: "SharedCount.winmd",
+        winmd_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        api_name: "api.txt",
+        api_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    };
+    let generated =
+        generate_winmd(&md, "Windows.Win32.Graphics.Poly.*\n", &info).expect("generate shared");
+    assert!(
+        generated.skipped.is_empty(),
+        "expected no W2002 skips, got: {:?}",
+        generated.skipped
+    );
+    let poly = &generated.files["Graphics/Poly.tz"];
+    assert!(
+        poly.contains(
+            "@link(\"poly\")\n@count(2, none)\n@count(3, none)\nextern \"CountFirst\" def count_first :: i32 -> ref mut [i32] -> ref [i32] -> i32\n"
+        ),
+        "unexpected CountFirst:\n{poly}"
+    );
+    assert!(
+        poly.contains(
+            "@link(\"poly\")\n@count(1, i32)\nextern \"OneBuffer\" def one_buffer :: ref [i32] -> i32\n"
+        ),
+        "unexpected OneBuffer:\n{poly}"
+    );
+    assert!(
+        poly.contains(
+            "@link(\"poly\")\n@count(1, none)\n@count(2, none)\nextern \"ScaleInto\" def scale_into :: ref mut [i32] -> ref [i32] -> i32 -> i32\n"
+        ),
+        "unexpected ScaleInto:\n{poly}"
+    );
+    assert!(
+        poly.contains(
+            "@link(\"poly\")\n@count(1, none)\n@count(2, none)\nextern \"TextAndWidths\" def text_and_widths :: ref mut [i32] -> ref mut [i16u] -> i32u -> i32\n"
+        ),
+        "unexpected TextAndWidths:\n{poly}"
+    );
+
+    let dir = scratch_dir("gc69_check");
+    let mod_path = dir.join("Graphics").join("Poly.tz");
+    fs::create_dir_all(mod_path.parent().unwrap()).unwrap();
+    fs::write(&mod_path, poly).unwrap();
+    fs::write(dir.join("Main.tz"), "IO.print \"ok\"\n").unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_tsuzuri"));
+    for target in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {
+        let out = Command::new(exe)
+            .args(["check", dir.to_str().unwrap(), "--target", target])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "check --target {target} failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
