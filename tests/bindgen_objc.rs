@@ -2186,3 +2186,166 @@ fn gb03_skips_narrow_stack_pairs_in_c_functions() {
     assert!(tiny.contains("// skipped MakeUuid:"), "{tiny}");
     assert!(tiny.contains("def keep_one ::"), "{tiny}");
 }
+
+#[test]
+fn gd32_protocol_redeclarations_class_overrides_and_empty_selector_parts() {
+    let mini = "/F/Mini.framework/Headers/Mini.h";
+    let mini_text = "\
+@protocol Sized <NSObject>
+- (unsigned long)byteCount;
+@optional
+- (unsigned long)optSize;
+@required
+- (unsigned long)reqSize;
+@end
+@protocol Buffer <Sized>
+- (unsigned long)byteCount;
+@required
+- (unsigned long)optSize;
+@optional
+- (unsigned long)reqSize;
+@end
+";
+    let mut source_files = files();
+    source_files
+        .0
+        .insert(mini.to_owned(), Rc::from(mini_text.as_bytes()));
+
+    let sized_at = offset(mini_text, "Sized");
+    let sized_bc = offset(mini_text, "byteCount");
+    let sized_opt = offset(mini_text, "optSize");
+    let sized_req = offset(mini_text, "reqSize");
+    let buffer_at = offset(mini_text, "Buffer");
+    let buf_part = &mini_text[buffer_at..];
+    let buf_bc = buffer_at + offset(buf_part, "byteCount");
+    let buf_opt = buffer_at + offset(buf_part, "optSize");
+    let buf_req = buffer_at + offset(buf_part, "reqSize");
+
+    let elements = vec![
+        interface("NSObject", None, Some(OBJC), 5, vec![]),
+        interface("NSString", Some("NSObject"), Some(FOUNDATION), 10, vec![]),
+        protocol(
+            "Sized",
+            &[],
+            Some(mini),
+            sized_at,
+            vec![
+                method_at(sized_bc, "byteCount", true, "unsigned long", &[]),
+                method_at(sized_opt, "optSize", true, "unsigned long", &[]),
+                method_at(sized_req, "reqSize", true, "unsigned long", &[]),
+            ],
+        ),
+        protocol(
+            "Buffer",
+            &["Sized"],
+            Some(mini),
+            buffer_at,
+            vec![
+                method_at(buf_bc, "byteCount", true, "unsigned long", &[]),
+                method_at(buf_opt, "optSize", true, "unsigned long", &[]),
+                method_at(buf_req, "reqSize", true, "unsigned long", &[]),
+            ],
+        ),
+        interface(
+            "Root",
+            Some("NSObject"),
+            Some(mini),
+            400,
+            vec![method("setLabel:", true, "void", &["NSString * _Nonnull"])],
+        ),
+        interface(
+            "Middle",
+            Some("Root"),
+            Some(mini),
+            500,
+            vec![method("setLabel:", true, "void", &["NSString * _Nullable"])],
+        ),
+        interface(
+            "Leaf",
+            Some("Middle"),
+            Some(mini),
+            600,
+            vec![method("setLabel:", true, "void", &["NSString * _Nullable"])],
+        ),
+        interface(
+            "Revert",
+            Some("Middle"),
+            Some(mini),
+            700,
+            vec![method("setLabel:", true, "void", &["NSString * _Nonnull"])],
+        ),
+        interface(
+            "Curve",
+            Some("NSObject"),
+            Some(mini),
+            800,
+            vec![method(
+                "initWithPoints::",
+                true,
+                "instancetype",
+                &["float", "float"],
+            )],
+        ),
+    ];
+
+    let mut builder = ModelBuilder::new();
+    for node in &elements {
+        builder.add(node, &mut source_files).unwrap();
+    }
+    let model = builder.finish();
+
+    // B: both Sized and Buffer emitted -> identical byteCount omitted; optionality changes get _2.
+    let both = generate_with(
+        &model,
+        "@protocol Sized\n@protocol Buffer\n",
+        &BTreeMap::new(),
+    );
+    let buf_both = block(&both, "Mini.tz", "extern protocol Buffer : Sized");
+    assert!(!buf_both.contains("byte_count"), "{buf_both}");
+    assert!(
+        buf_both.contains("    \"optSize\" opt_size_2 :: unit -> i64u\n"),
+        "{buf_both}"
+    );
+    assert!(
+        buf_both.contains("    optional \"reqSize\" req_size_2 :: unit -> i64u\n"),
+        "{buf_both}"
+    );
+
+    // B: Buffer alone -> Sized is bodyless, so byte_count is still emitted on Buffer; optionality
+    // flips still use _2 so member names stay independent of the API list.
+    let only_buf = generate_with(&model, "@protocol Buffer\n", &BTreeMap::new());
+    let buf_alone = block(&only_buf, "Mini.tz", "extern protocol Buffer : Sized");
+    assert!(
+        buf_alone.contains("    \"byteCount\" byte_count :: unit -> i64u\n"),
+        "{buf_alone}"
+    );
+    assert!(
+        buf_alone.contains("    \"optSize\" opt_size_2 :: unit -> i64u\n"),
+        "{buf_alone}"
+    );
+    assert!(
+        buf_alone.contains("    optional \"reqSize\" req_size_2 :: unit -> i64u\n"),
+        "{buf_alone}"
+    );
+
+    // C: Root -> Middle (changed) -> Leaf (matches Middle) and Revert (matches Root).
+    let classes = generate_with(&model, "Root\nMiddle\nLeaf\nRevert\n", &BTreeMap::new());
+    let root_blk = block(&classes, "Mini.tz", "extern class Root");
+    let mid_blk = block(&classes, "Mini.tz", "extern class Middle");
+    let leaf_blk = block(&classes, "Mini.tz", "extern class Leaf");
+    let revert_blk = block(&classes, "Mini.tz", "extern class Revert");
+    assert!(root_blk.contains("set_label ::"), "{root_blk}");
+    assert!(mid_blk.contains("set_label_2 ::"), "{mid_blk}");
+    assert!(!leaf_blk.contains("set_label"), "{leaf_blk}");
+    assert!(!revert_blk.contains("set_label"), "{revert_blk}");
+
+    // D: empty selector part is skipped with W2002 reason.
+    let curve = generate_with(&model, "Curve\n", &BTreeMap::new());
+    assert_eq!(curve.skipped.len(), 1, "{:?}", curve.skipped);
+    assert_eq!(curve.skipped[0].reason, "selector with an empty part");
+    let curve_blk = block(&curve, "Mini.tz", "extern class Curve");
+    assert!(
+        curve_blk.contains("// skipped initWithPoints::: selector with an empty part"),
+        "{curve_blk}"
+    );
+}

@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | M07・M02・M24・G63 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（SDK の framework のクラスとプロトコルを順に生成して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Command Line Tools の clang 21.0.0、SDK 27.3。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束している生成物にする修正） |
 | 影響 | macOS のホストの `tsuzuri bindgen --objc`。ほかの `bindgen` は影響を受けない |
@@ -103,15 +103,31 @@ tsuzuri check out
 
 ## 受け入れ条件
 
-- [ ] A: Order の `Item` と、SDK の `NSURLSessionConfiguration` が生成され、`tsuzuri check` を通る。`Item` に `API_AVAILABLE(macos(14.0))` を付けると、生成物の `Item` に `@weak` が付く。
-- [ ] B: `Sized` と `Buffer`、SDK の `MTLAllocation` と `MTLResource` の生成物が `check` を通る。`Buffer` だけの一覧では、`byte_count` が今と同じに出力される。
-- [ ] B: 基底で `@optional`、派生で `@required` のメンバーは、派生に必須のメンバーとして残り、`check` を通る。逆の形も `check` を通る。
-- [ ] C: `Root`・`Middle`・`Leaf` と、SDK の `NSCell`・`NSButtonCell`・`NSPopUpButtonCell` の生成物が `check` を通る。`Middle` を挟んで `Root` と同じ型に戻した派生のメンバーは、今と同じに省かれる。
-- [ ] D: `Curve` の生成物に `// skipped` の行があり、`W2002` が 1 つ出て、`check` を通る。`CAMediaTimingFunction` も `check` を通る。
-- [ ] 今動いている生成物は変わらない: `tests/fixtures/bindgen_objc/api.txt` の生成物が、availability の行と `@weak` を含めて、`Fixture.tz.expected` と今と同じに一致する。
-- [ ] `cargo nextest run --locked --test suite_ffi bindgen_objc` と `node tests/bindgen_objc.mjs target/debug/tsuzuri` が通る。
+- [x] A: Order の `Item` と、SDK の `NSURLSessionConfiguration` が生成され、`tsuzuri check` を通る。`Item` に `API_AVAILABLE(macos(14.0))` を付けると、生成物の `Item` に `@weak` が付く。
+- [x] B: `Sized` と `Buffer`、SDK の `MTLAllocation` と `MTLResource` の生成物が `check` を通る。`Buffer` だけの一覧では、`byte_count` が今と同じに出力される。
+- [x] B: 基底で `@optional`、派生で `@required` のメンバーは、派生に必須のメンバーとして残り、`check` を通る。逆の形も `check` を通る。
+- [x] C: `Root`・`Middle`・`Leaf` と、SDK の `NSCell`・`NSButtonCell`・`NSPopUpButtonCell` の生成物が `check` を通る。`Middle` を挟んで `Root` と同じ型に戻した派生のメンバーは、今と同じに省かれる。
+- [x] D: `Curve` の生成物に `// skipped` の行があり、`W2002` が 1 つ出て、`check` を通る。`CAMediaTimingFunction` も `check` を通る。
+- [x] 今動いている生成物は変わらない: `tests/fixtures/bindgen_objc/api.txt` の生成物が、availability の行と `@weak` を含めて、`Fixture.tz.expected` と今と同じに一致する。
+- [x] `cargo nextest run --locked --test suite_ffi bindgen_objc` と `node tests/bindgen_objc.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - 空の部分を持つセレクターを、言語が受け付けるようにすること。
 - umbrella のヘッダー自体が `clang` で読めない framework。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - A: `src/bindgen_objc.rs` の `Model` に `headers` と `Plan::headers` を追加し、`src/bindgen_driver.rs` で `clang -extract-api` の先頭に一時 `bindgen.m` を渡し、実際に読んだヘッダーだけ（`real_path` で正規化して照合）を続く引数として渡すよう修正した。
+  - B: `src/bindgen_objc.rs` の `Namer::protocol` で `@optional` の有無を含む `protocol_signature_text` を使うようにし、`Renderer` に `emitted_protocols` を追加して基底プロトコル（間接の基底を含む）が同じセレクターを同じ署名で出力しているときだけ派生側の再宣言を省略するよう修正した。
+  - C: `src/bindgen_objc.rs` の `Renderer::class` で `ancestor_members` の `BTreeMap` による上書きを廃止し、出力済みの全祖先のいずれかが同じセレクター・同じ署名を持つときに省略するよう修正した。
+  - D: `src/bindgen_objc.rs` の `Renderer::member_skip` で `!crate::objc::valid_selector(&method.selector)` を `selector with an empty part` としてスキップするよう追加した。
+- 回帰テスト: `tests/bindgen_objc.rs` に `gd32_protocol_redeclarations_class_overrides_and_empty_selector_parts` を追加し、`tests/bindgen_objc.mjs` に `Order`・`Mini` と macOS SDK（`NSURLSessionConfiguration`・`MTLAllocation`/`MTLResource`・`NSCell`/`NSButtonCell`/`NSPopUpButtonCell`・`CAMediaTimingFunction`）の生成・`check` 検証を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告なし
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi --status-level pass -E 'test(/bindgen_objc/)'`: 43 passed, 0 failed
+  - `node tests/bindgen_objc.mjs target/debug/tsuzuri`: `Fixture.h`（`Fixture.tz.expected` 完全一致）・`AppKit` headless 実行・`GD32` 全ケース通過
+- 文書: `docs/language/01-overview-and-declarations.md` の「生成しないもの」に空の部分を持つセレクターを追加した（`docs/language.md` の再生成はバッチ統合時に実施）。
+- 変更ファイル: `src/bindgen_driver.rs`, `src/bindgen_objc.rs`, `docs/language/01-overview-and-declarations.md`, `tests/bindgen_objc.rs`, `tests/bindgen_objc.mjs`, `_features/_completed/GD32-bindgen-objc-system-headers.md`

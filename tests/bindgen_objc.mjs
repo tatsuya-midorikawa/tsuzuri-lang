@@ -140,6 +140,102 @@ def main :: unit -> i32 = \\() ->
   console.log(
     `bindgen_objc: AppKit list (${appkit.seconds.toFixed(1)} s, AppKit.tz ${lines("AppKit.tz")} lines, Foundation.tz ${lines("Foundation.tz")} lines, ${warnings(appkit.stderr)} W2002) built and ran headless: passed`,
   );
+
+  // 3. GD32: umbrella-ordered headers + availability, protocol/class redeclarations, and empty selector parts.
+  const orderHeaders = join(scratch, "frameworks", "Order.framework", "Headers");
+  mkdirSync(orderHeaders, { recursive: true });
+  writeFileSync(
+    join(orderHeaders, "Order.h"),
+    "#import <Foundation/Foundation.h>\n#import <Order/Item.h>\n",
+  );
+  writeFileSync(
+    join(orderHeaders, "Item.h"),
+    "API_AVAILABLE(macos(14.0))\n@interface Item : NSObject\n@end\n",
+  );
+  const orderApp = join(scratch, "order-app");
+  mkdirSync(orderApp, { recursive: true });
+  writeFileSync(join(scratch, "order.api"), "Item\n");
+  run([
+    "bindgen", "--objc", "--framework", "Order", "-F", join(scratch, "frameworks"),
+    "--api", join(scratch, "order.api"), "-o", join(orderApp, "Apple"),
+  ]);
+  const orderTz = readFileSync(join(orderApp, "Apple", "Order.tz"), "utf8");
+  assert.match(orderTz, /^@weak\n@link\(framework = "Order"\)\nextern class Item : Foundation\.NSObject/m, orderTz);
+  writeFileSync(join(orderApp, "Main.tz"), "def main :: unit -> i32 = \\() -> 0\n");
+  run(["check", orderApp]);
+
+  const miniHeaders = join(scratch, "frameworks", "Mini.framework", "Headers");
+  mkdirSync(miniHeaders, { recursive: true });
+  writeFileSync(
+    join(miniHeaders, "Mini.h"),
+    `#import <Foundation/Foundation.h>
+NS_ASSUME_NONNULL_BEGIN
+@protocol Sized <NSObject>
+@property (readonly) NSUInteger byteCount;
+@optional
+- (NSUInteger)optSize;
+@required
+- (NSUInteger)reqSize;
+@end
+@protocol Buffer <Sized>
+@property (readonly) NSUInteger byteCount;
+@required
+- (NSUInteger)optSize;
+@optional
+- (NSUInteger)reqSize;
+@end
+
+@interface Root : NSObject
+- (void)setLabel:(NSString *)label;
+@end
+@interface Middle : Root
+- (void)setLabel:(nullable NSString *)label;
+@end
+@interface Leaf : Middle
+- (void)setLabel:(nullable NSString *)label;
+@end
+@interface Revert : Middle
+- (void)setLabel:(NSString *)label;
+@end
+
+@interface Curve : NSObject
+- (instancetype)initWithPoints:(float)a :(float)b;
+@end
+NS_ASSUME_NONNULL_END
+`,
+  );
+  const miniApp = join(scratch, "mini-app");
+  mkdirSync(miniApp, { recursive: true });
+  writeFileSync(
+    join(scratch, "mini.api"),
+    "@protocol Sized\n@protocol Buffer\nRoot\nMiddle\nLeaf\nRevert\nCurve\n",
+  );
+  const miniGen = run([
+    "bindgen", "--objc", "--framework", "Mini", "-F", join(scratch, "frameworks"),
+    "--api", join(scratch, "mini.api"), "-o", join(miniApp, "Apple"),
+  ]);
+  assert.equal(warnings(miniGen.stderr), 1, miniGen.stderr);
+  const miniTz = readFileSync(join(miniApp, "Apple", "Mini.tz"), "utf8");
+  assert.match(miniTz, /\/\/ skipped initWithPoints::::? selector with an empty part/, miniTz);
+  writeFileSync(join(miniApp, "Main.tz"), "def main :: unit -> i32 = \\() -> 0\n");
+  run(["check", miniApp]);
+
+  const sdkCases = [
+    ["Foundation", "NSURLSessionConfiguration\n"],
+    ["Metal", "@protocol MTLAllocation\n@protocol MTLResource\n"],
+    ["AppKit", "NSCell\nNSButtonCell\nNSPopUpButtonCell\n"],
+    ["QuartzCore", "CAMediaTimingFunction\n"],
+  ];
+  for (const [fw, apiContent] of sdkCases) {
+    const dir = join(scratch, `sdk-${fw}`);
+    mkdirSync(dir, { recursive: true });
+    const list = join(scratch, `sdk-${fw}.api`);
+    writeFileSync(list, apiContent);
+    run(["bindgen", "--objc", "--framework", fw, "--api", list, "-o", join(dir, "Apple")]);
+    writeFileSync(join(dir, "Main.tz"), "def main :: unit -> i32 = \\() -> 0\n");
+    run(["check", dir]);
+  }
+  console.log("bindgen_objc: GD32 Order, Mini, and macOS SDK regression cases passed");
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
