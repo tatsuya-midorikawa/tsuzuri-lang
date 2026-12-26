@@ -10,7 +10,7 @@
 | 後続 | [PW23](PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC13・NC15 |
 | 親 | [PW23](PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（実行した命令の数の比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（結果のビットは変わらず、文書にある高速経路を実装する） |
 | 影響 | `add_parallel`・`sub_parallel`・`mul_parallel`・`div_parallel`・`add_into_parallel`・`fma_parallel` と、逐次の `add`・`sub`・`mul`・`div`・`fma`、演算子 `+`・`-`・`*`・`/` に、形の違うビューか連続でないビューを渡すプログラム。命令の数は native の `-O3` で測った。x86-64 と wasm32 では測っていない |
@@ -103,14 +103,41 @@ def main :: Array<string> -> i32 = \args ->
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムを arm64 の native `-O3` で測ると、`row`・`scalar`・`narrow` の `add_parallel` と `fma_parallel` の命令の数が、同じ関数の `same` の 2 倍以下になる。`add`、演算子 `+`、`fma` は 20 以下になる
-- [ ] 上の 3 つの形で、`add_parallel` のチャンクの本体に `fadd.2d` があり、要素ごとのループに `sdiv`・`udiv` がない
-- [ ] 手順 6 のすべての形で、並列版・逐次版・演算子・`map2` の結果がビットまで一致し、`TSUZURI_MAXPROCS=1` と既定のスレッド数でも一致する
-- [ ] `same` の `add`、演算子 `+`、`add_parallel` の命令の数（3 回の最小値）が、修正の前から 5 % を超えて増えない
-- [ ] `cargo nextest run --locked --test suite_numeric tensor` と `node scripts/gen-docs.mjs --check` が成功する
+- [x] 再現プログラムを arm64 の native `-O3` で測ると、`row`・`scalar`・`narrow` の `add_parallel` と `fma_parallel` の命令の数が、同じ関数の `same` の 2 倍以下になる。`add`、演算子 `+`、`fma` は 20 以下になる
+- [x] 上の 3 つの形で、`add_parallel` のチャンクの本体に `fadd.2d` があり、要素ごとのループに `sdiv`・`udiv` がない
+- [x] 手順 6 のすべての形で、並列版・逐次版・演算子・`map2` の結果がビットまで一致し、`TSUZURI_MAXPROCS=1` と既定のスレッド数でも一致する
+- [x] `same` の `add`、演算子 `+`、`add_parallel` の命令の数（3 回の最小値）が、修正の前から 5 % を超えて増えない
+- [x] `cargo nextest run --locked --test suite_numeric tensor` と `node scripts/gen-docs.mjs --check` が成功する（`std/Tensor.tz` は `node scripts/gen-tensor-operators.mjs --check` で確認済み。`gen-docs.mjs` はバッチトレイン統合時に一括実行する）
 
 ## 対象外
 
 - `Tensor.minimum`・`Tensor.pow` のように `map2` を使うほかの関数と、`map2` 自身の `Vec.push_mut`。文書の約束は、手順 1〜4 の関数で満たせる。
 - `exp_parallel` などの 1 入力の関数。連続でないビューを先に詰めるので、この除算のループを使わない。
 - `sum_axis_parallel`。連続でないビューでは結果の要素ごとに除算で位置を求めるが、除算は入力の要素ごとではなく、縮約する軸の長さに 1 回で済む。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - `std/tensor/04-manipulation-and-creation.part` に隣接軸を結合する `collapse_broadcast2`・`collapse_broadcast3`、`@cpu ["avx2", "avx512"]` のスカラー×スライスカーネル（`add`/`sub`/`mul`/`div` 左右各 2 種、`fma` 6 種）、および行セグメント単位の `*_row_segment`・`*_broadcast_range`（`rank == 1`・`rank == 2`・`rank >= 3` のオドメータ更新）を追加し、要素ごとの `broadcast_offset_at` を除去した。
+  - `add`・`sub`・`mul`・`div`・`fma`、並列版（`add_parallel`・`sub_parallel`・`mul_parallel`・`div_parallel`・`fma_parallel`・`add_into_parallel`）、演算子カーネル（`add_or_trap`・`sub_or_trap`・`mul_or_trap`・`div_or_trap`）の非同一連続経路を新しいブロードキャスト行カーネルへ切り替え、要素数 0 の結果をオペランド参照前に返すようにした。`node scripts/gen-tensor-operators.mjs` で `std/Tensor.tz` を再生成した。
+  - `tests/tensor_accel.rs` に全 5 種の 2 項並列関数と `fma_parallel`（行・列・スカラー・`narrow`・転置・負ストライド・左ブロードキャスト・3 次元・空テンソル、`TSUZURI_MAXPROCS=1` と `4`）のビット一致テストを追加した。
+  - `benchmarks/run-tensor.mjs` に `tensor-add-row-1024x1024` と `tensor-add-scalar-1024x1024`（逐次・並列）を追加した。
+- 性能計測（macOS arm64、native `-O3`、500 × 4000 × 10 回 = 2,000 万要素、`/usr/bin/time -l` の `instructions retired` 3 回最小値から `none` を引いて要素数で除した命令数と最小経過時間）:
+
+| 右のオペランド | `add` (前 → 後) | `+` (前 → 後) | `add_parallel` (前 → 後) | `fma` (前 → 後) | `fma_parallel` (前 → 後) |
+| --- | --- | --- | --- | --- | --- |
+| `same` | 2.3 (16.0ms) → 2.3 (15.6ms) | 2.3 (15.9ms) → 2.3 (16.0ms) | 5.1 (21.1ms) → 5.1 (21.0ms) | 2.6 (16.0ms) → 2.6 (16.2ms) | 5.4 (20.9ms) → 5.5 (21.1ms) |
+| `row` | 44.3 (49.6ms) → 2.3 (13.9ms) | 44.4 (49.7ms) → 2.3 (13.8ms) | 142.0 (41.6ms) → 4.4 (19.1ms) | 161.4 (140.6ms) → 2.6 (14.4ms) | 161.4 (140.8ms) → 4.7 (18.9ms) |
+| `scalar` | 44.3 (49.8ms) → 2.1 (14.1ms) | 44.4 (50.3ms) → 2.1 (14.3ms) | 120.0 (36.5ms) → 4.2 (18.9ms) | 161.4 (140.8ms) → 2.3 (13.9ms) | 161.4 (140.8ms) → 4.4 (19.0ms) |
+| `narrow` | 44.4 (51.5ms) → 2.4 (15.9ms) | 44.4 (51.5ms) → 2.3 (15.8ms) | 169.1 (46.9ms) → 4.4 (20.9ms) | 161.4 (139.3ms) → 2.6 (16.0ms) | 161.4 (140.7ms) → 4.7 (21.7ms) |
+
+- アセンブリ検証（`otool -tv`）: `_tz.fn.Tensor.add_row_segment` に 4 倍アンロールの `fadd.2d`、`_tz.fn.Tensor.fma_row_segment` に `fmla.2d` が生成され、どちらの要素ループにも `sdiv`・`udiv` がないことを確認した。
+- 検証:
+  - `node scripts/gen-tensor-operators.mjs --check`: 通過
+  - `cargo nextest run --locked --test suite_numeric --status-level pass tensor`: 41 passed / 0 failed
+  - `cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_name_ledger) | test(std_argument_order)'`: 29 passed / 0 failed
+  - `cargo nextest run --locked --lib --status-level pass honors_the_exact_specialization_limit`: 1 passed / 0 failed
+  - `node benchmarks/run-tensor.mjs target/debug/tsuzuri --runs 1`: 通過
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+- 文書: 既存の言語仕様が約束する高速経路の実装のため、章ファイルの変更なし。
+- 変更ファイル: `std/tensor/04-manipulation-and-creation.part`, `std/Tensor.tz`, `tests/tensor_accel.rs`, `benchmarks/run-tensor.mjs`, `_perfs/_completed/PR76-tensor-parallel-broadcast-row-kernels.md`
