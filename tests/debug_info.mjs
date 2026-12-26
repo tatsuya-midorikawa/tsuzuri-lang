@@ -109,6 +109,51 @@ try {
     const nicheText = readFileSync(nicheIr, "utf8");
     for (const item of ['DW_TAG_enumeration_type, name: "Main.Alias.$niche"', '!DIEnumerator(name: "NoAlias", value: -1)', 'DW_TAG_union_type, name: "Main.Alias.$payload"']) assert.ok(nicheText.includes(item), item);
     assert.ok(!nicheText.includes('name: "Main.Alias.$tag"'));
+    // GD59: `-g --trap-info` preserves wrapper `!dbg` locations for IO entry and aggregate exports.
+    const ioEntry = join(root, "gd59-io");
+    mkdirSync(ioEntry, { recursive: true });
+    writeFileSync(join(ioEntry, "Main.tz"), [
+      "@inline(never)",
+      "def half :: i64 -> i64 = \\n ->",
+      "    let m = n / 2",
+      "    m",
+      "",
+      "IO.puts (str (half 84))",
+      "",
+    ].join("\n"));
+    const ioBin = join(root, `gd59-io${optimization}`);
+    const ioPlain = join(root, `gd59-io-plain${optimization}`);
+    execute(compiler, ["build", ioEntry, optimization, "-g", "--trap-info", "-o", ioBin]);
+    execute(compiler, ["build", ioEntry, optimization, "-g", "-o", ioPlain]);
+    assert.equal(execute(ioBin, []).trim(), "42");
+    const subprograms = (file) => [...execute(dwarf, ["--debug-info", file]).matchAll(/DW_TAG_subprogram[\s\S]*?DW_AT_name\s+\("([^"]+)"\)/g)].map((m) => m[1]).sort();
+    const ioSymbols = process.platform === "darwin" ? `${ioBin}.dwarf` : ioBin;
+    const ioPlainSymbols = process.platform === "darwin" ? `${ioPlain}.dwarf` : ioPlain;
+    execute(dwarf, ["--verify", ioSymbols]);
+    const ioNames = subprograms(ioSymbols);
+    assert.deepEqual(ioNames, subprograms(ioPlainSymbols), `gd59-io native ${optimization}`);
+    assert.ok(ioNames.includes("Main.$entry"), `gd59-io native ${optimization}`);
+    if (optimization === "-O0") assert.ok(ioNames.includes("Main.half"), `gd59-io native ${optimization}`);
+    const ioWasm = join(root, `gd59-io${optimization}.wasm`);
+    const ioWasmPlain = join(root, `gd59-io-plain${optimization}.wasm`);
+    execute(compiler, ["build", ioEntry, "--target", "wasm32", optimization, "-g", "--trap-info", "-o", ioWasm]);
+    execute(compiler, ["build", ioEntry, "--target", "wasm32", optimization, "-g", "-o", ioWasmPlain]);
+    execute(dwarf, ["--verify", ioWasm]);
+    const ioWasmNames = subprograms(ioWasm);
+    assert.deepEqual(ioWasmNames, subprograms(ioWasmPlain), `gd59-io wasm ${optimization}`);
+    assert.ok(ioWasmNames.includes("Main.$entry"), `gd59-io wasm ${optimization}`);
+    if (optimization === "-O0") assert.ok(ioWasmNames.includes("Main.half"), `gd59-io wasm ${optimization}`);
+    const exportWrap = join(root, "gd59-export");
+    mkdirSync(exportWrap, { recursive: true });
+    writeFileSync(join(exportWrap, "Main.tz"), "export def first :: ref [i64] -> i64 = \\values -> values[0]\n");
+    const exportObj = join(root, `gd59-export${optimization}.o`);
+    const exportPlainObj = join(root, `gd59-export-plain${optimization}.o`);
+    execute(compiler, ["build", exportWrap, "--emit", "object", optimization, "-g", "--trap-info", "-o", exportObj]);
+    execute(compiler, ["build", exportWrap, "--emit", "object", optimization, "-g", "-o", exportPlainObj]);
+    execute(dwarf, ["--verify", exportObj]);
+    const exportNames = subprograms(exportObj);
+    assert.deepEqual(exportNames, subprograms(exportPlainObj), `gd59-export ${optimization}`);
+    assert.ok(exportNames.includes("Main.first"), `gd59-export ${optimization}`);
     console.log(`debug info: native/WASM ${optimization} verified`);
   }
 } finally { rmSync(root, { recursive: true, force: true }); }

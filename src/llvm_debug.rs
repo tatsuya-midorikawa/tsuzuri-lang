@@ -166,7 +166,8 @@ pub(super) fn wrapper(
                     || instruction.contains(" = call ")
                     || instruction.starts_with("ret "))
             {
-                let _ = writeln!(output, "{line}, !dbg !{location}");
+                let at = line.rfind(", !tz.site !").unwrap_or(line.len());
+                let _ = writeln!(output, "{}, !dbg !{location}{}", &line[..at], &line[at..]);
             } else {
                 let _ = writeln!(output, "{line}");
             }

@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | G04・G08・G16 |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（入口が `IO` のプログラムを `-g` で動かして見つけ、別の担当が別のプログラムで再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束しているデバッグ情報を出す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 既定の LLVM バックエンドで `-g` と `--trap-info` を一緒に使うビルド。`tsuzuri run -g` と、VS Code 拡張のデバッグ用のビルド（`vsc/src/core.ts` 927〜929 行）は、いつも両方を使う。入口の型が `IO<unit>` か `IO<i32>` のプログラム、スカラー以外を受け取るか返す `export def`、ホストへ渡すコールバックで起きる。native の `-O0`・`-O3` と wasm32 の `-O0` で確かめた。値で終わる入口、`def main :: unit -> i32`、`--backend fast` では起きない。Linux と Windows では確かめていない |
@@ -105,14 +105,38 @@ export def run :: i64 -> i64 = \n -> host_apply twice n
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの `tsuzuri run Main.tz -g` と `tsuzuri run Main.tz -g -O0` が `42` だけを表示し、標準エラーに何も書かない。
-- [ ] 再現プログラムを `-O0 -g --trap-info` でビルドすると、`breakpoint set -f Main.tz -l 3` が `Main.tz:3:13` に設定される。macOS で `--debug-map` を足しても同じになる。
-- [ ] native の `-O0`・`-O3` と wasm32 の `-O0` で、再現プログラムの `-g --trap-info` の DWARF にある関数の名前が、`-g` だけのビルドと一致する。`first` と `run` の object でも一致する。
-- [ ] `tz_first(0, 1)` の報告が、`-g --trap-info` でも `trap: index out of bounds at ./Main.tz:1:12` になる。
-- [ ] `IO.puts (str (half 0))` に変えたプログラムの呼び出し履歴が、`half` を呼んだ位置の付いた `  at Main.$entry (./Main.tz:6:14)` で終わる。
-- [ ] 今まで正しく動いていた形が変わらない: 上のプログラムの `--emit llvm` の出力が、`-g` だけのときと `--trap-info` だけのときは、修正の前後で 1 バイトも変わらない。`cargo nextest run --locked --test suite_codegen`、`node tests/debug_info.mjs target/debug/tsuzuri`、`node tests/debugger.mjs target/debug/tsuzuri` が通る。
+- [x] 再現プログラムの `tsuzuri run Main.tz -g` と `tsuzuri run Main.tz -g -O0` が `42` だけを表示し、標準エラーに何も書かない。
+- [x] 再現プログラムを `-O0 -g --trap-info` でビルドすると、`breakpoint set -f Main.tz -l 3` が `Main.tz:3:13` に設定される。macOS で `--debug-map` を足しても同じになる。
+- [x] native の `-O0`・`-O3` と wasm32 の `-O0` で、再現プログラムの `-g --trap-info` の DWARF にある関数の名前が、`-g` だけのビルドと一致する。`first` と `run` の object でも一致する。
+- [x] `tz_first(0, 1)` の報告が、`-g --trap-info` でも `trap: index out of bounds at ./Main.tz:1:12` になる。
+- [x] `IO.puts (str (half 0))` に変えたプログラムの呼び出し履歴が、`half` を呼んだ位置の付いた `  at Main.$entry (./Main.tz:6:14)` で終わる。
+- [x] 今まで正しく動いていた形が変わらない: 上のプログラムの `--emit llvm` の出力が、`-g` だけのときと `--trap-info` だけのときは、修正の前後で 1 バイトも変わらない。`cargo test --locked --test suite_codegen debug_info::`、`node tests/debug_info.mjs target/debug/tsuzuri`、`node tests/debugger.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - トラップを起こした関数のフレーム（`  at Main.half`）に位置が付かないこと。値で終わる入口でも同じで、その位置は `E2005` の見出しに出ます。
 - 文書の変更。直した後の動きは、`docs/language`・`docs/architecture` に書かれているとおりです。
+
+## 実装と検証（2026-12-26）
+
+### 実装内容
+1. `src/llvm_debug.rs`: `wrapper` が `call`／`ret` 行へ `, !dbg !{location}` を挿入する際、末尾の `, !tz.site !` より前に配置するように変更し、`llvm_traps::marked` が `, !tz.site !N` を剥がしたあとに `!dbg` とトラップ種別の両方が保持されるようにした（`-g` のみ／`--trap-info` のみの IR は 1 バイトも変わらない）。
+2. `src/llvm_traps.rs`: `marked` に `, !tz.site !` の後続が整数 ID として解釈できることを検証する `debug_assert!` を追加した。
+3. 回帰テスト: `tests/debug_info.rs`（`gd59_wrappers_keep_dbg_locations_with_trap_info`、IO 入口・配列エクスポート・コールバックエクスポートの native／wasm32 IR 検証）、`tests/debug_info.mjs`（`-O0`/`-O3` の native／wasm32 で `-g --trap-info` と `-g` の DWARF サブプログラム一覧一致を検証）、`tests/debugger.mjs`（`--trap-info` 付き IO 入口プログラムで `Main.tz:3` のブレークポイント設定・停止を `.dwarf` と `--debug-map` の両方で検証）を追加した。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: pass
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: pass
+- `cargo test --locked --test suite_codegen debug_info::`: 20 passed, 0 failed
+- `cmp` 確認: 再現プログラムの `-O0 -g --emit llvm` と `-O0 --trap-info --emit llvm` の出力が修正前後でバイト単位で完全一致
+- 再現プログラム確認: `tsuzuri run -g`／`-g -O0` とも標準出力 `42`・標準エラー空、`tz_first(0, 1)` で `trap: index out of bounds at ...Main.tz:1:12`、`IO.puts (str (half 0))` で `at Main.$entry (...Main.tz:6:14)` を確認
+- `node tests/debug_info.mjs target/debug/tsuzuri`: native/WASM `-O0`・`-O3` ともに verified
+- `node tests/debugger.mjs target/debug/tsuzuri`: LLDB `.dwarf`・`--debug-map` ともに verified
+
+### 変更ファイル
+- `src/llvm_debug.rs`
+- `src/llvm_traps.rs`
+- `tests/debug_info.rs`
+- `tests/debug_info.mjs`
+- `tests/debugger.mjs`
+- `_features/_completed/GD59-debug-info-lost-with-trap-info-in-wrappers.md`

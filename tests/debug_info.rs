@@ -72,6 +72,15 @@ fn debug_metadata_is_deterministic_and_keeps_source_types() {
 
 /// The `-g` IR of `source` as `Main.tz`, emitted twice to check that it is deterministic.
 fn debug_ir(source: &str, entry: tsuzuri::llvm::Entry, wasm: bool) -> String {
+    debug_ir_with_traps(source, entry, wasm, false)
+}
+
+fn debug_ir_with_traps(
+    source: &str,
+    entry: tsuzuri::llvm::Entry,
+    wasm: bool,
+    trap_info: bool,
+) -> String {
     use tsuzuri::{analyze, llvm, trap::TrapSource};
     let module =
         analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
@@ -88,10 +97,10 @@ fn debug_ir(source: &str, entry: tsuzuri::llvm::Entry, wasm: bool) -> String {
         allocator: llvm::Allocator::System,
         f16: llvm::F16Path::Soft,
     };
-    let first = llvm::emit_with_debug_info(&module, options, &sources, false, false)
+    let first = llvm::emit_with_debug_info(&module, options, &sources, false, trap_info)
         .unwrap()
         .ir;
-    let second = llvm::emit_with_debug_info(&module, options, &sources, false, false)
+    let second = llvm::emit_with_debug_info(&module, options, &sources, false, trap_info)
         .unwrap()
         .ir;
     assert_eq!(first, second);
@@ -871,5 +880,58 @@ def main :: unit -> i32 = \\() ->
             "wasm={wasm}: unexpected line 1 col 1 DILocation in:\n{}",
             emitted.ir
         );
+    }
+}
+
+#[test]
+fn gd59_wrappers_keep_dbg_locations_with_trap_info() {
+    use tsuzuri::llvm::Entry;
+    let cases = [
+        (
+            "io_entry",
+            "@inline(never)\ndef half :: i64 -> i64 = \\n ->\n    let m = n / 2\n    m\n\nIO.puts (str (half 84))\n",
+            Entry::Console,
+        ),
+        (
+            "array_export",
+            "export def first :: ref [i64] -> i64 = \\values -> values[0]\n",
+            Entry::Library,
+        ),
+        (
+            "callback_export",
+            "extern def host_apply :: (i64 -> i64) -> i64 -> i64\ndef twice :: i64 -> i64 = \\n -> n * 2\nexport def run :: i64 -> i64 = \\n -> host_apply twice n\n",
+            Entry::Library,
+        ),
+    ];
+    for (name, source, entry) in cases {
+        for wasm in [false, true] {
+            let ir = debug_ir_with_traps(source, entry, wasm, true);
+            assert!(
+                !ir.contains(", !tz.site !"),
+                "{name} wasm={wasm}: leftover !tz.site marker"
+            );
+            let mut in_debug_fn = false;
+            let mut checked_calls = 0usize;
+            for line in ir.lines() {
+                if line.starts_with("define ") {
+                    in_debug_fn = line.contains("!dbg !");
+                } else if line.trim() == "}" {
+                    in_debug_fn = false;
+                } else if in_debug_fn
+                    && (line.contains("@tz.fn.") || line.contains("@\"tz.fn."))
+                    && (line.trim_start().starts_with("call ") || line.contains(" = call "))
+                {
+                    checked_calls += 1;
+                    assert!(
+                        line.contains(", !dbg !"),
+                        "{name} wasm={wasm}: call missing !dbg:\n{line}"
+                    );
+                }
+            }
+            assert!(
+                checked_calls > 0,
+                "{name} wasm={wasm}: expected at least one call to @tz.fn.* in a !dbg function"
+            );
+        }
     }
 }
