@@ -3277,6 +3277,13 @@ impl FunctionOrigin {
         }
     }
 
+    /// Whether this function belongs to user source code: a user-declared function, a
+    /// handwritten `instance` or `class` default method, or a helper generated from one
+    /// (such as a lifted lambda or specialized copy).
+    pub(crate) fn is_user_code(self) -> bool {
+        self.provenance == Provenance::User || self.parent.is_some() || self.user_written_body
+    }
+
     /// Prefix of user-facing function attributes (`@inline... `, `@cold `, `@no_alloc `, ...) for hover.
     pub fn attribute_prefix(self) -> String {
         let mut out = String::new();
