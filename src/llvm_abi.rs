@@ -814,6 +814,144 @@ pub(super) fn tensor_free_ir(elem: crate::abi::TensorElement) -> String {
     )
 }
 
+/// GD61: validates a `ref Tensor.View<bool>` backing buffer. Returns `%data` directly when every
+/// byte in `[0, %data_len)` is `0` or `1` (zero-copy fast path). Otherwise allocates a `%data_len`
+/// copy, marks all reachable view elements in `O(data_len * sum(log2(shape[d])))`, copies `0`/`1`
+/// bytes verbatim, clears unmarked bytes `> 1` to `0`, and frees and returns `null` if any marked
+/// element is `> 1`.
+pub(super) fn tensor_bool_data_ir() -> &'static str {
+    "\ndefine internal ptr @tz.tensor.bool_data(ptr %data, i64 %data_len, i64 %offset, i64 %rank, ptr %shape, ptr %strides) nounwind {\n\
+entry:\n  \
+  br label %scan.cond\n\
+scan.cond:\n  \
+  %i = phi i64 [ 0, %entry ], [ %i.next, %scan.body ]\n  \
+  %acc = phi i8 [ 0, %entry ], [ %acc.next, %scan.body ]\n  \
+  %scan.more = icmp slt i64 %i, %data_len\n  \
+  br i1 %scan.more, label %scan.body, label %scan.done\n\
+scan.body:\n  \
+  %p = getelementptr inbounds i8, ptr %data, i64 %i\n  \
+  %b = load i8, ptr %p, align 1\n  \
+  %acc.next = or i8 %acc, %b\n  \
+  %i.next = add nuw nsw i64 %i, 1\n  \
+  br label %scan.cond\n\
+scan.done:\n  \
+  %all_ok = icmp ule i8 %acc, 1\n  \
+  br i1 %all_ok, label %fast_ret, label %slow\n\
+fast_ret:\n  \
+  ret ptr %data\n\
+slow:\n  \
+  %buf = call ptr @tz.alloc(i64 %data_len)\n  \
+  call void @llvm.memset.p0.i64(ptr %buf, i8 0, i64 %data_len, i1 false)\n  \
+  br label %empty.cond\n\
+empty.cond:\n  \
+  %ed = phi i64 [ 0, %slow ], [ %ed.next, %empty.body ]\n  \
+  %ed.more = icmp slt i64 %ed, %rank\n  \
+  br i1 %ed.more, label %empty.body, label %mark.init\n\
+empty.body:\n  \
+  %eshape.ptr = getelementptr inbounds i64, ptr %shape, i64 %ed\n  \
+  %eext = load i64, ptr %eshape.ptr, align 8\n  \
+  %eext.zero = icmp eq i64 %eext, 0\n  \
+  %ed.next = add nuw nsw i64 %ed, 1\n  \
+  br i1 %eext.zero, label %copy.init, label %empty.cond\n\
+mark.init:\n  \
+  %off.ptr = getelementptr inbounds i8, ptr %buf, i64 %offset\n  \
+  store i8 1, ptr %off.ptr, align 1\n  \
+  br label %axis.cond\n\
+axis.cond:\n  \
+  %d = phi i64 [ 0, %mark.init ], [ %d.next, %axis.next ]\n  \
+  %axis.more = icmp slt i64 %d, %rank\n  \
+  br i1 %axis.more, label %axis.body, label %copy.init\n\
+axis.body:\n  \
+  %n.ptr = getelementptr inbounds i64, ptr %shape, i64 %d\n  \
+  %n = load i64, ptr %n.ptr, align 8\n  \
+  %s.ptr = getelementptr inbounds i64, ptr %strides, i64 %d\n  \
+  %s = load i64, ptr %s.ptr, align 8\n  \
+  %s.zero = icmp eq i64 %s, 0\n  \
+  %n.one = icmp sle i64 %n, 1\n  \
+  %skip = or i1 %s.zero, %n.one\n  \
+  br i1 %skip, label %axis.next, label %spread.cond\n\
+spread.cond:\n  \
+  %known = phi i64 [ 1, %axis.body ], [ %known.next, %spread.next ]\n  \
+  %spread.more = icmp slt i64 %known, %n\n  \
+  br i1 %spread.more, label %spread.step, label %axis.next\n\
+spread.step:\n  \
+  %rem = sub nsw i64 %n, %known\n  \
+  %use.known = icmp slt i64 %known, %rem\n  \
+  %step = select i1 %use.known, i64 %known, i64 %rem\n  \
+  %delta = mul nsw i64 %s, %step\n  \
+  %pos = icmp sgt i64 %delta, 0\n  \
+  br i1 %pos, label %pos.init, label %neg.init\n\
+pos.init:\n  \
+  %pos.top = sub nsw i64 %data_len, %delta\n  \
+  %pos.start = sub nsw i64 %pos.top, 1\n  \
+  br label %pos.cond\n\
+pos.cond:\n  \
+  %pj = phi i64 [ %pos.start, %pos.init ], [ %pj.next, %pos.body ]\n  \
+  %pos.more = icmp sge i64 %pj, 0\n  \
+  br i1 %pos.more, label %pos.body, label %spread.next\n\
+pos.body:\n  \
+  %psrc.ptr = getelementptr inbounds i8, ptr %buf, i64 %pj\n  \
+  %psrc = load i8, ptr %psrc.ptr, align 1\n  \
+  %pdst.idx = add nsw i64 %pj, %delta\n  \
+  %pdst.ptr = getelementptr inbounds i8, ptr %buf, i64 %pdst.idx\n  \
+  %pdst = load i8, ptr %pdst.ptr, align 1\n  \
+  %pnew = or i8 %pdst, %psrc\n  \
+  store i8 %pnew, ptr %pdst.ptr, align 1\n  \
+  %pj.next = sub nsw i64 %pj, 1\n  \
+  br label %pos.cond\n\
+neg.init:\n  \
+  %shift = sub nsw i64 0, %delta\n  \
+  br label %neg.cond\n\
+neg.cond:\n  \
+  %nj = phi i64 [ %shift, %neg.init ], [ %nj.next, %neg.body ]\n  \
+  %neg.more = icmp slt i64 %nj, %data_len\n  \
+  br i1 %neg.more, label %neg.body, label %spread.next\n\
+neg.body:\n  \
+  %nsrc.ptr = getelementptr inbounds i8, ptr %buf, i64 %nj\n  \
+  %nsrc = load i8, ptr %nsrc.ptr, align 1\n  \
+  %ndst.idx = add nsw i64 %nj, %delta\n  \
+  %ndst.ptr = getelementptr inbounds i8, ptr %buf, i64 %ndst.idx\n  \
+  %ndst = load i8, ptr %ndst.ptr, align 1\n  \
+  %nnew = or i8 %ndst, %nsrc\n  \
+  store i8 %nnew, ptr %ndst.ptr, align 1\n  \
+  %nj.next = add nuw nsw i64 %nj, 1\n  \
+  br label %neg.cond\n\
+spread.next:\n  \
+  %known.next = add nsw i64 %known, %step\n  \
+  br label %spread.cond\n\
+axis.next:\n  \
+  %d.next = add nuw nsw i64 %d, 1\n  \
+  br label %axis.cond\n\
+copy.init:\n  \
+  br label %copy.cond\n\
+copy.cond:\n  \
+  %k = phi i64 [ 0, %copy.init ], [ %k.next, %copy.next ]\n  \
+  %copy.more = icmp slt i64 %k, %data_len\n  \
+  br i1 %copy.more, label %copy.body, label %copy.done\n\
+copy.body:\n  \
+  %csrc.ptr = getelementptr inbounds i8, ptr %data, i64 %k\n  \
+  %cv = load i8, ptr %csrc.ptr, align 1\n  \
+  %cdst.ptr = getelementptr inbounds i8, ptr %buf, i64 %k\n  \
+  %cv.ok = icmp ule i8 %cv, 1\n  \
+  br i1 %cv.ok, label %copy.write, label %copy.check\n\
+copy.write:\n  \
+  store i8 %cv, ptr %cdst.ptr, align 1\n  \
+  br label %copy.next\n\
+copy.check:\n  \
+  %cmark = load i8, ptr %cdst.ptr, align 1\n  \
+  %marked = icmp ne i8 %cmark, 0\n  \
+  br i1 %marked, label %copy.bad, label %copy.next\n\
+copy.bad:\n  \
+  call void @tz.free(ptr %buf)\n  \
+  ret ptr null\n\
+copy.next:\n  \
+  %k.next = add nuw nsw i64 %k, 1\n  \
+  br label %copy.cond\n\
+copy.done:\n  \
+  ret ptr %buf\n\
+}\n"
+}
+
 pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -> String {
     let types = module.types();
     let import = match &function.body.kind {
@@ -1336,6 +1474,7 @@ pub(super) fn wrapper(
         },
     }
     let mut copy_backs: Vec<CallbackCopyBack> = Vec::new();
+    let mut bool_view_copies: Vec<String> = Vec::new();
     let mut values = Vec::new();
     // W26 Phase 3: whole-signature System V / AAPCS64 / Win64 by-value classification across all
     // callback parameters (accounting for prior integer/SSE register usage and `sret`).
@@ -1414,7 +1553,10 @@ pub(super) fn wrapper(
             };
             let arg = format!("%arg{index}");
             parameters.push(format!("ptr {arg}"));
-            let slot = emitter.read_host_tensor_view(inner, elem, &arg);
+            let (slot, bool_copy) = emitter.read_host_tensor_view(inner, elem, &arg);
+            if let Some(copy_ptr) = bool_copy {
+                bool_view_copies.push(copy_ptr);
+            }
             values.push(format!("ptr {slot}"));
             continue;
         }
@@ -1747,6 +1889,9 @@ pub(super) fn wrapper(
         emitter.globals.function_name(emitter.function_id)
     );
     let value = emitter.emit_fastcc_call(emitter.function_id, 0, &symbol, &values, None);
+    for copy_ptr in bool_view_copies {
+        emitter.instruction(format!("call void @tz.free(ptr {copy_ptr})"));
+    }
     for back in copy_backs {
         match back {
             CallbackCopyBack::Scalar {
@@ -2328,7 +2473,7 @@ impl FunctionEmitter<'_, '_> {
         view_ty: &Type,
         elem: crate::abi::TensorElement,
         desc_ptr: &str,
-    ) -> String {
+    ) -> (String, Option<String>) {
         const DESC: &str = "{ ptr, i64, i64, i64, ptr, ptr }";
         self.host_pointer(desc_ptr, "48", 8, false);
         let data = self.value(format!("load ptr, ptr {desc_ptr}, align 8"));
@@ -2493,32 +2638,39 @@ impl FunctionEmitter<'_, '_> {
         let max_ok = self.value(format!("icmp slt i64 {final_max}, {data_len}"));
         let bounds_ok = self.value(format!("and i1 {min_ok}, {max_ok}"));
         self.guard(&bounds_ok, TrapKind::BoundsCheck);
-
-        if elem == crate::abi::TensorElement::Bool {
-            self.instruction(format!("store i64 0, ptr {idx_slot}"));
-            let bool_cond = self.label();
-            let bool_body = self.label();
-            let bool_done = self.label();
-            self.jump(&bool_cond);
-            self.begin(&bool_cond);
-            let bi = self.value(format!("load i64, ptr {idx_slot}"));
-            let b_more = self.value(format!("icmp slt i64 {bi}, {data_len}"));
-            self.branch(&b_more, &bool_body, &bool_done);
-            self.begin(&bool_body);
-            let bp = self.value(format!("getelementptr inbounds i8, ptr {data}, i64 {bi}"));
-            let bv = self.value(format!("load i8, ptr {bp}, align 1"));
-            let b_valid = self.value(format!("icmp ule i8 {bv}, 1"));
-            self.guard(&b_valid, TrapKind::BoundsCheck);
-            let bi_next = self.value(format!("add i64 {bi}, 1"));
-            self.instruction(format!("store i64 {bi_next}, ptr {idx_slot}"));
-            self.jump(&bool_cond);
-            self.begin(&bool_done);
-        }
         self.jump(&ready_lbl);
 
         self.begin(&ready_lbl);
+        let (final_data, bool_copy) = if elem == crate::abi::TensorElement::Bool {
+            self.intrinsics.insert(
+                "declare void @llvm.memset.p0.i64(ptr writeonly, i8, i64, i1 immarg)".into(),
+            );
+            let data_slot = self.fresh();
+            self.allocas
+                .push(format!("{data_slot} = alloca ptr, align 8"));
+            self.instruction(format!("store ptr {data}, ptr {data_slot}, align 8"));
+            let has_bytes = self.value(format!("icmp sgt i64 {data_len}, 0"));
+            let check_lbl = self.label();
+            let done_lbl = self.label();
+            self.branch(&has_bytes, &check_lbl, &done_lbl);
+            self.begin(&check_lbl);
+            let checked = self.value(format!(
+                "call ptr @tz.tensor.bool_data(ptr {data}, i64 {data_len}, i64 {offset}, i64 {rank}, ptr {shape_ptr}, ptr {strides_ptr})"
+            ));
+            let ok = self.value(format!("icmp ne ptr {checked}, null"));
+            self.guard(&ok, TrapKind::BoundsCheck);
+            self.instruction(format!("store ptr {checked}, ptr {data_slot}, align 8"));
+            self.jump(&done_lbl);
+            self.begin(&done_lbl);
+            let resolved = self.value(format!("load ptr, ptr {data_slot}, align 8"));
+            let copied = self.value(format!("icmp ne ptr {resolved}, {data}"));
+            let to_free = self.value(format!("select i1 {copied}, ptr {resolved}, ptr null"));
+            (resolved, Some(to_free))
+        } else {
+            (data, None)
+        };
         let data_arr0 = self.value(format!(
-            "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+            "insertvalue %tz.array zeroinitializer, ptr {final_data}, 0"
         ));
         let data_arr = self.value(format!(
             "insertvalue %tz.array {data_arr0}, i64 {data_len}, 1"
@@ -2548,7 +2700,7 @@ impl FunctionEmitter<'_, '_> {
         let v3 = self.value(format!(
             "insertvalue {vty} {v2}, %tz.array {strides_arr}, {s3}"
         ));
-        self.spill(view_ty, &v3)
+        (self.spill(view_ty, &v3), bool_copy)
     }
 
     /// W15: lowers a `Maybe<H>` / `Maybe<ref H>` / `Maybe<ref R>` SSA value to a C `ptr` (`None` -> `null`).
