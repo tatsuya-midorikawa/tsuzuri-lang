@@ -677,7 +677,7 @@ Json.decode_bytes :: Decode<'a> => ref [ubyte] -> Result<'a, Error>
 #### 逐次との同一と `Monoid`
 
 標準ライブラリの型クラス `Monoid<'m>`（`std/Monoid.tt`。`empty :: unit -> 'm` と `combine :: 'm -> 'm -> 'm`）の instance が、結合律と単位元の法則（ビットまで同じ）を満たすとき、`Parallel.fold values`（`Parallel.reduce (Monoid.empty ()) (\left right -> Monoid.combine left right) values` と同じ）は、チャンクの分け方によらず `Array.fold_monoid values`（`Monoid.empty ()` から添字の昇順に `combine` を重ねる）とビット単位で同じ値を返します。左単位元で各チャンクと全体の先頭の `empty ()` が消え、結合律で括弧を付け替えられるので、どの境界で分けても同じ式になります（境界の値を使わないので、チャンクの規則が変わっても成り立ちます）。
-コンパイラは法則を検査しません。条件は、法則が成り立つこと、途中で `combine` がトラップしないこと（トラップする入力では、トラップすること自体は同じですが、どの要素のトラップが報告されるかは未規定）、浮動小数点を含まないこと、`empty`・`combine` が外から見える作用（出力・共有状態への書き込み・時刻・乱数）を持たないことです。作用を持つと `combine` を呼ぶ回数・順序・組み合わせが `Array.fold_monoid` と違い、結果の値も違いえます。作用は型検査では拒否しません（`check --report parallel` の `parallel_safe` が示します）。
+コンパイラは法則を検査しません。条件は、法則が成り立つこと、途中で `combine` がトラップしないこと（`combine` が途中の値によってトラップするとき（`r64`・`r128` の `Sum`・`Product`、溢れを検査する instance など）は、`Parallel.fold` と `Array.fold_monoid` の片方だけがトラップすることがあり、どの位置のトラップが報告されるかも未規定）、浮動小数点を含まないこと、`empty`・`combine` が外から見える作用（出力・共有状態への書き込み・時刻・乱数）を持たないことです。作用を持つと `combine` を呼ぶ回数・順序・組み合わせが `Array.fold_monoid` と違い、結果の値も違いえます。作用は型検査では拒否しません（`check --report parallel` の `parallel_safe` が示します）。
 浮動小数点の数（`f16`・`f32`・`f64`・`f128`・`d32`・`d64`・`d128`、浮動小数点のレーンの SIMD。record のフィールド・union の payload・タプル・配列・リスト・`Vec`・`Maybe`・排他スライス `ref mut [T..]` の中身を辿って届くもの）を含む型への `Monoid` の制約は、その制約を作った呼び出し（`Array.fold_monoid`・`Parallel.fold`・`Monoid.combine`）の位置で `E1039`（kind `monoid_float_instance`）です。型変数を含む型でも、浮動小数点がすでに届くもの（`Wrapped<'a> { value: f64, .. }`）は同じです。浮動小数点が型変数からしか来ないもの（`Boxed<'a> { value: 'a }`）は、ジェネリック関数を特殊化して `Monoid` のメソッドのレシーバが決まるところ（その関数の中の `Monoid.combine` などの位置）で `E1039` です。どの呼び出しにも使われない instance の宣言は検査しません。
 整数向けの型 `Sum`・`Product`・`MaxOf`・`MinOf`・`BitAnd`・`BitOr`・`BitXor`・`All`・`Any`（中身は `value`）は opt-in の `Monoids` モジュールにあり、`Monoids.Sum` のように修飾して書きます。`Sum`・`Product` は演算子と同じく折り返し、折り返しも結合的なので逐次と同一です。`MaxOf`・`MinOf` の中身は `Maybe` で、空は `Maybe.None`、同じ値なら左を残します。
 
@@ -685,7 +685,7 @@ Json.decode_bytes :: Decode<'a> => ref [ubyte] -> Result<'a, Error>
 
 | API | 結果 | 条件 |
 |---|---|---|
-| `fold` | `Array.fold_monoid` と同一 | `Monoid` の法則と、`empty`・`combine` に作用がないこと |
+| `fold` | `Array.fold_monoid` と同一 | `Monoid` の法則、`combine` がトラップしないこと、`empty`・`combine` に作用がないこと |
 | `map`・`map_ref`・`init`・`init_with` | `Array.map`・`Array.mapr`・`new [T](n, f)` と同一 | コールバックが純粋 |
 | `init_with_worker` | スクラッチ用途では決定的（F15 純粋性報告とは区別） | `step` が前タスクの残留状態に依存しないこと（依存する場合はワーカー割当に依存しうる） |
 | `for_each_chunk` | チャンクを先頭から順に処理する逐次のループと同一 | `body` が純粋 |

@@ -6,7 +6,8 @@
 def sum :: (Numeric<'a>, Add<'a>, Copy<'a>, Send<'a>) => ref ['a] -> 'a = \values -> Parallel.reduce (0i64 as 'a) (\left right -> left + right) values
 
 /// Folds `values` with `Monoid.combine` in chunks (see `Parallel.reduce`) and returns the same value as `Array.fold_monoid`, for any chunks, when the
-/// instance obeys the laws of `Monoid` and `empty` and `combine` have no side effects.
+/// instance obeys the laws of `Monoid`, `combine` does not trap on intermediate values (for example `r64`/`r128` `Sum`/`Product` or checked arithmetic,
+/// where only one of `Parallel.fold` and `Array.fold_monoid` may trap), and `empty` and `combine` have no side effects.
 ///
 /// @since 0.1.0
 /// @see Array.fold_monoid
