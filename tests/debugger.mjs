@@ -26,10 +26,10 @@ function execute(program, args, env = process.env) {
   return result.stdout + result.stderr;
 }
 
-/** Builds `project` with `-g -O0`, with the variables `env` added, and runs one LLDB batch of `commands` on it. */
-function session(project, commands, env = {}) {
+/** Builds `project` with `-g -O0`, with `extra` flags and `env` added, and runs one LLDB batch of `commands` on it. */
+function session(project, commands, env = {}, extra = []) {
   const app = join(root, `app${++sessions}`);
-  execute(compiler, ["build", project, "-g", "-O0", ...(debugMap ? ["--debug-map"] : []), "-o", app], { ...process.env, ...env });
+  execute(compiler, ["build", project, "-g", "-O0", ...(debugMap ? ["--debug-map"] : []), ...extra, "-o", app], { ...process.env, ...env });
   if (debugMap) assert.ok(!existsSync(`${app}.dwarf`), `${app}.dwarf: --debug-map writes no .dwarf`);
   return debug(app, [], commands, !debugMap);
 }
@@ -451,6 +451,28 @@ function verify() {
   assert.match(stops("run")[0], /stop reason = breakpoint 1\.1\n.*`Main\.test@11:6 at Main\.tz:12:\d+ \[(?:opt|inlined)\]/);
   assert.match(stops("continue")[0], /stop reason = breakpoint 2\.1\n.*`Main\.test@11:6 at Main\.tz:13:\d+ \[(?:opt|inlined)\]/);
   assert.match(stops("continue")[1], /exited with status = 0/);
+
+  // GD59: an IO-entry program built with `-g --trap-info` keeps its debug info so breakpoints bind and stop.
+  const ioTrap = join(root, "gd59-io-trap");
+  mkdirSync(ioTrap, { recursive: true });
+  writeFileSync(join(ioTrap, "Main.tz"), [
+    "@inline(never)",
+    "def half :: i64 -> i64 = \\n ->",
+    "    let m = n / 2",
+    "    m",
+    "",
+    "IO.puts (str (half 84))",
+    "",
+  ].join("\n"));
+  const ioParts = sections(session(ioTrap, [
+    "breakpoint set -f Main.tz -l 3",
+    "run",
+    "continue",
+  ], {}, ["--trap-info"]));
+  const ioOut = command => ioParts.find(part => part.command === command).text;
+  assert.match(ioOut("breakpoint set -f Main.tz -l 3"), /`Main\.half \+ \d+ at Main\.tz:3:/);
+  assert.match(ioOut("run"), /`Main\.half\(n=84\) at Main\.tz:3:/);
+  assert.match(ioOut("continue"), /exited with status = 0/);
 }
 
 try {

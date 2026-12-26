@@ -150,13 +150,14 @@ fn marked<'a>(line: &'a str, marks: &Marks) -> (&'a str, Option<(Span, Option<Tr
     let Some((line, marker)) = line.rsplit_once(", !tz.site !") else {
         return (line, None);
     };
+    let id = marker.trim().parse::<usize>();
+    debug_assert!(
+        id.is_ok(),
+        "trailing metadata after ', !tz.site !' in IR line: {line}, !tz.site !{marker}"
+    );
     (
         line,
-        marker
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .and_then(|id| marks.instructions.get(&id).copied()),
+        id.ok().and_then(|id| marks.instructions.get(&id).copied()),
     )
 }
 
