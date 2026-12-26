@@ -3631,6 +3631,8 @@ const suites = {
       ["view_tag_copy_dyn", [0n], 23n], ["view_tag_in_array", [3n], 1n],
       ["view_tag_in_record", [3n], 26n], ["view_tag_returned", [3n], 1n],
       ["view_tag_hof", [3n], 26n], ["rule_pass_capturing", [6n], 20n],
+      // GC32: dyn method receiving [ubyte; 1000] stays under V8's 1,000-param WASM limit.
+      ["wide_step_total", [0n], 199n], ["wide_step_total", [5n], 9n],
     ],
     // A29: a tzroutine sends the dyn value, which WebAssembly runs only with --wasm-feature jspi
     // (tests/tzroutine_wasm.mjs); the default WebAssembly module is the fixture above its "native only" line.

@@ -2841,3 +2841,137 @@ test \"c\" =\n\
         report.results[0]
     );
 }
+
+#[test]
+fn gc32_wasm_wide_parameters_exceeding_1000_scalars_run_on_wasm32_and_wasm64() {
+    use tsuzuri::{
+        analyze_with_edition,
+        driver::{Backend, Target, TestOptions, run_tests},
+        syntax::Edition,
+    };
+
+    let src = "\
+def first :: [ubyte; 1000] -> i64 = \\bytes -> bytes[0] as i64
+def last :: [ubyte; 1000] -> i64 = \\bytes -> bytes[999] as i64
+
+def pick :: i64 -> i64 = \\n ->
+    let bytes: [ubyte; 1000] = FixedArray.init (\\i -> (i % 200) as ubyte)
+    let read = if n > 5 then last else first
+    read bytes
+
+record Codec { read: [ubyte; 1000] -> i64 }
+
+def via_record :: i64 -> i64 = \\n ->
+    let codec = Codec { read: if n > 5 then last else first }
+    let bytes: [ubyte; 1000] = FixedArray.init (\\i -> (i % 200) as ubyte)
+    codec.read bytes
+
+record View {r} { bytes: [ubyte; 1000], source: ref {r} [i64] }
+
+@inline(never)
+def at_view {r} :: own View {r} -> i64 -> i64 = \\v idx -> (v.bytes[idx] as i64) + v.source[0]
+
+@inline(never)
+def both_maybe :: own Maybe<[ubyte; 500]> -> own Maybe<[ubyte; 500]> -> i64 -> i64 = \\a b idx ->
+    let x = match a with | Some xs -> xs[idx] as i64 | None -> 0
+    let y = match b with | Some ys -> ys[idx] as i64 | None -> 0
+    x + y
+
+def vec_push_wide :: i64 -> i64 = \\idx ->
+    let mut v: Vec<[ubyte; 1000]> = Vec.empty()
+    let bytes: [ubyte; 1000] = FixedArray.init (\\i -> (i % 200) as ubyte)
+    Vec.push bytes v
+    v[0][idx] as i64
+
+test \"gc32_all_forms\" =
+    assert (pick 7 == 199 && pick 3 == 0)
+    assert (via_record 7 == 199 && via_record 3 == 0)
+    let src_arr = [10, 20]
+    let v = View { bytes: FixedArray.init (\\i -> (i % 200) as ubyte), source: ref src_arr }
+    assert (at_view v 999 == 209)
+    let a: [ubyte; 500] = FixedArray.init (\\i -> (i % 100) as ubyte)
+    let b: [ubyte; 500] = FixedArray.init (\\i -> ((i + 1) % 100) as ubyte)
+    assert (both_maybe (Some a) (Some b) 49 == 99)
+    assert (vec_push_wide 999 == 199)
+";
+    let module = analyze_with_edition(src, Edition::E2028)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization, backend) in [
+        (Target::Native, 0, Backend::Llvm),
+        (Target::Wasm32, 0, Backend::Llvm),
+        (Target::Wasm32, 3, Backend::Llvm),
+        (Target::Wasm64, 0, Backend::Llvm),
+        (Target::Wasm64, 3, Backend::Llvm),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?} -O{optimization}: {:?}",
+            report.results[0]
+        );
+    }
+
+    // 20,000-byte fixed array passed through a function value uses memcpy on WASM without slow
+    // SelectionDAG scalarization or V8 local-count overflow.
+    let big_src = "\
+def first20k :: [ubyte; 20000] -> i64 = \\bytes -> bytes[0] as i64
+def last20k :: [ubyte; 20000] -> i64 = \\bytes -> bytes[19999] as i64
+
+def pick20k :: i64 -> i64 = \\n ->
+    let bytes: [ubyte; 20000] = FixedArray.init (\\i -> (i % 200) as ubyte)
+    let read = if n > 5 then last20k else first20k
+    read bytes
+
+test \"gc32_20k\" = assert (pick20k 7 == 199 && pick20k 3 == 0)
+";
+    let big_mod = analyze_with_edition(big_src, Edition::E2028).unwrap();
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &big_mod,
+            &TestOptions {
+                target,
+                optimization,
+                backend: Backend::Llvm,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("20k {target:?} -O{optimization}: {}", error.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "20k {target:?} -O{optimization}: {:?}",
+            report.results[0]
+        );
+    }
+
+    // 998-byte fixed array + ptr + i1 = 1000 WASM params: must remain untouched.
+    let small_src = "\
+def first :: [ubyte; 998] -> i64 = \\bytes -> bytes[0] as i64
+def last :: [ubyte; 998] -> i64 = \\bytes -> bytes[997] as i64
+export def pick :: i64 -> i64 = \\n ->
+    let bytes: [ubyte; 998] = FixedArray.init (\\i -> (i % 200) as ubyte)
+    let read = if n > 5 then last else first
+    read bytes
+";
+    let small_mod = analyze_with_edition(small_src, Edition::E2028).unwrap();
+    let wasm_ir = llvm::emit_target(&small_mod, llvm::Entry::Library, true).unwrap();
+    assert!(
+        wasm_ir.contains("[998 x i8] %argument, ptr %env, i1 %borrow"),
+        "<=1000 WASM params must stay unchanged:\n{wasm_ir}"
+    );
+    assert!(!wasm_ir.contains("%tz.wp."), "{wasm_ir}");
+}
