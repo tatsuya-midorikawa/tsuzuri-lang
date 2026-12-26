@@ -853,6 +853,94 @@ def main :: unit -> i32 = \\() ->
       assert.ok(!readFileSync(plain).includes("debug_line"), "an object without -g has a line table");
     });
 
+    step("tzroutine programs with large fast-backend frames do not overflow the PM13 stack class (GC25)", () => {
+      const cleanEnv = { ...process.env };
+      delete cleanEnv.TSUZURI_TZROUTINE_STACK_KIB;
+
+      const stepArms = Array.from({ length: 29 }, (_, i) => `    | ${i + 1} -> step (n - 1) b c d a`).join("\n");
+      const simdBindings = Array.from({ length: 600 }, (_, i) => `    let v${i + 1} = v${i} + k`).join("\n");
+      const simdSum = Array.from({ length: 600 }, (_, i) => `    acc = acc + (Simd.sum_lanes v${600 - i} as i64)`).join("\n");
+
+      const cases = [
+        {
+          name: "gc25-maybe-array",
+          expected: "20\n",
+          source: [
+            "def main :: unit -> i32 = \\() ->",
+            "    let done: Channel<i64> = Channel.make 1",
+            "    let out = Channel.share (ref done)",
+            "    tzroutine {",
+            `        let rows: [Maybe<[i64; 500]>] = [${Array(20).fill("None").join(", ")}]`,
+            "        Channel.send (ref out) rows.length",
+            "    }",
+            "    do! IO.puts (match Channel.recv (ref done) with | Some v -> v | None -> -1)",
+            "    0",
+            "",
+          ].join("\n"),
+        },
+        {
+          name: "gc25-step-phi",
+          expected: "7\n",
+          source: [
+            "def rec step :: i64 -> Maybe<[i64; 60]> -> Maybe<[i64; 60]> -> Maybe<[i64; 60]> -> Maybe<[i64; 60]> -> i64 = \\n a b c d ->",
+            "    match n with",
+            "    | 0 -> (match a with | Some v -> v[0] | None -> -1)",
+            stepArms,
+            "    | _ -> step (n - 1) b a d c",
+            "",
+            "def main :: unit -> i32 = \\() ->",
+            "    let done: Channel<i64> = Channel.make 1",
+            "    let out = Channel.share (ref done)",
+            "    tzroutine {",
+            "        let row: Maybe<[i64; 60]> = Some (FixedArray.init (\\i -> i + 7))",
+            "        Channel.send (ref out) (step 5 None row None None)",
+            "    }",
+            "    do! IO.puts (match Channel.recv (ref done) with | Some v -> v | None -> -1)",
+            "    0",
+            "",
+          ].join("\n"),
+        },
+        {
+          name: "gc25-simd-lanes",
+          expected: "67200\n",
+          source: [
+            "def simd_work :: i64 -> i64 = \\n ->",
+            "    let k: i8ux32 = Simd.splat (n as i8u)",
+            "    let v0 = k",
+            simdBindings,
+            "    let mut acc = 0",
+            simdSum,
+            "    acc",
+            "",
+            "def main :: unit -> i32 = \\() ->",
+            "    let done: Channel<i64> = Channel.make 1",
+            "    let out = Channel.share (ref done)",
+            "    tzroutine {",
+            "        Channel.send (ref out) (simd_work 1)",
+            "    }",
+            "    do! IO.puts (match Channel.recv (ref done) with | Some v -> v | None -> -1)",
+            "    0",
+            "",
+          ].join("\n"),
+        },
+      ];
+
+      for (const item of cases) {
+        const dir = join(work, item.name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "Main.tz"), item.source);
+        const fastBin = join(work, `${item.name}-fast${executable}`);
+        const llvmBin = join(work, `${item.name}-llvm${executable}`);
+        cli(["build", dir, "-O0", "--backend", "fast", "-o", fastBin], { env: cleanEnv });
+        cli(["build", dir, "-O0", "--backend", "llvm", "-o", llvmBin], { env: cleanEnv });
+        const fastRes = observe(execute(fastBin, [], { env: cleanEnv }));
+        const llvmRes = observe(execute(llvmBin, [], { env: cleanEnv }));
+        assert.equal(fastRes.status, 0, `${item.name} fast failed: ${fastRes.stderr}`);
+        assert.equal(fastRes.stdout, item.expected, item.name);
+        assert.deepEqual(fastRes, llvmRes, item.name);
+      }
+    });
+
     step("without the flag the LLVM output is unchanged", () => {
       for (const level of ["-O0", "-O3"]) {
         const plain = join(work, `plain${level}.ll`);

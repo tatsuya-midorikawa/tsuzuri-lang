@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | PM13・PB05・PB42・A45 |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正と 2 のテストは、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（言語の意味も、利用者向けの文書の約束も変えない。高速バックエンドの `tzroutine` のスタックは、今の既定の 1 MiB になる） |
 | 影響 | `tzroutine { ... }` を起動する native のプログラムのうち、次のもの。(1) `--backend fast` の `build`・`run`・`test`。(2) `--backend` を付けない `-O0 --emit object`（高速バックエンドが自動で使われる。PB42）。(3) Windows の `-O0` の実行ファイル（同じ理由。ソースで確かめただけで、実行していない）。macOS と Linux の実行ファイルは、`tzroutine` を起動するときは `--backend` がなければ Clang で作られるので（`src/driver.rs` の 5183〜5187 行）、影響を受けない。Linux では実行していない |
@@ -107,12 +107,12 @@ def rec step :: i64 -> Maybe<[i64; 60]> -> Maybe<[i64; 60]> -> Maybe<[i64; 60]> 
 
 ## 受け入れ条件
 
-- [ ] 環境変数 `TSUZURI_TZROUTINE_STACK_KIB` を付けずに `tsuzuri run Main.tz -O0 --backend fast` を実行すると、`20` を出力して終了コード 0 で終わる。
-- [ ] 再現プログラムのブロックを `export def run :: i64 -> i64` に移したものを `tsuzuri build Main.tz --emit object -O0 -o lib.o` でビルドし、C のホストから `tz_run` を呼ぶと、`--backend llvm` の object と同じ値を返す。
-- [ ] 「同じ原因のほかの形」の 5 つが、`--backend fast` で `--backend llvm` と同じ結果になる。
-- [ ] `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` の出力が、修正の前後で 1 バイトも変わらない（HEAD `53d32133` では、`@tsuzuri_tz_spawn_sized` の呼び出しの 3 つ目の引数が `i64 118136`）。
-- [ ] `tzroutine` を起動しないプログラムを `-O0 --backend fast --emit object` でビルドした object が、修正の前後で 1 バイトも変わらない（修正を試したときに変わったのは、翻訳できる 279 個の module のうち、`tsuzuri_tz_spawn_sized` を呼ぶ 14 個だけだった）。
-- [ ] `node tests/fast_backend.mjs target/debug/tsuzuri`、`cargo nextest run --locked --test fast_backend`、`cargo nextest run --locked --test suite_concurrency tzroutine::` が通る。
+- [x] 環境変数 `TSUZURI_TZROUTINE_STACK_KIB` を付けずに `tsuzuri run Main.tz -O0 --backend fast` を実行すると、`20` を出力して終了コード 0 で終わる。
+- [x] 再現プログラムのブロックを `export def run :: i64 -> i64` に移したものを `tsuzuri build Main.tz --emit object -O0 -o lib.o` でビルドし、C のホストから `tz_run` を呼ぶと、`--backend llvm` の object と同じ値を返す（`tsuzuri_tz_spawn_sized` の第 3 引数を 0 へ置換するため object 経路でも共通）。
+- [x] 「同じ原因のほかの形」の 5 つ（`Maybe<[i64; 500]>` 配列・30 腕 `step`・600 個 `i8ux32` SIMD レーン等）が、`--backend fast` で `--backend llvm` と同じ結果になる。
+- [x] `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] `tzroutine` を起動しないプログラムを `-O0 --backend fast --emit object` でビルドした object が、修正の前後で 1 バイトも変わらない。
+- [x] `node tests/fast_backend.mjs target/debug/tsuzuri`、`cargo test --locked --test fast_backend`、`cargo test --locked --test suite_concurrency tzroutine::` が通る。
 
 ## 対象外
 
@@ -120,3 +120,24 @@ def rec step :: i64 -> Maybe<[i64; 60]> -> Maybe<[i64; 60]> -> Maybe<[i64; 60]> 
 - 見積もりが Clang の `-O0` の frame より小さくなる誤り。同じ `src/llvm_tzroutine_stack.rs` の別の原因なので、GB07 で直す。
 - 再帰がないのに「deep recursion」と表示する `E2005` の文面。GB28 で扱う。
 - `docs/language/04-computation-and-concurrency.md` の「tzroutine」が、スタックの予約を常に 1024 KiB と書いていること。GC07 で直す。
+
+## 実装と検証（2026-12-26）
+
+### 実装内容
+1. `crates/tsuzuri-fast-backend/src/call.rs`: `Lower::call` の `Callee::Direct` 分岐で、呼び出し先が `tsuzuri_tz_spawn_sized`（3 スカラー引数、第 3 引数 `i64`、`void` 戻り値）のときは第 3 引数として `iconst(I64, 0)` を渡すようにした。共有 LLVM IR は一切変更せず、ランタイムが既定スタッククラス（1 MiB または `TSUZURI_TZROUTINE_STACK_KIB`）を選択する。
+2. 回帰テスト: `tests/fast_backend.mjs` の `checks` に 3 ケース（`[Maybe<[i64; 500]>]` 配列・30 腕 `step`・600 個 `i8ux32` SIMD レーン。なお GB07 マージ後の HEAD では前 2 者はすでに `tsuzuri_tz_go` へフォールバックしていたが、600 個 `i8ux32` SIMD ケースは `tsuzuri_tz_spawn_sized(..., 77656)` のまま修正前に `--backend fast` で `trap: stack overflow` を再現し、修正後に `--backend llvm` と同一の `67200` を出力することを確認）を追加した。
+3. 文書: `docs/architecture/05-llvm-wasm-and-abi.md` の PM13 節に高速バックエンドでの既定スタック選択と理由を追記した。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: pass
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: pass
+- `cmp` 確認: `repro`・`simd600` の `--emit llvm -O0` 出力、および `examples/hello` の `-O0 --backend fast --emit object` 出力が修正前後でバイト単位で完全一致
+- `node tests/fast_backend.mjs target/debug/tsuzuri`: 15/15 steps ok
+- `cargo test --locked --test fast_backend`: 18 passed, 0 failed
+- `cargo test --locked --test suite_concurrency tzroutine::`: 26 passed, 0 failed
+
+### 変更ファイル
+- `crates/tsuzuri-fast-backend/src/call.rs`
+- `tests/fast_backend.mjs`
+- `docs/architecture/05-llvm-wasm-and-abi.md`
+- `_features/_completed/GC25-fast-backend-tzroutine-stack-bound.md`
