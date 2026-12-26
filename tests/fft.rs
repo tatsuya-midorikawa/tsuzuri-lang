@@ -114,6 +114,17 @@ fn shape_of result =
         let empty: [i64] = []
         empty
 
+def real_shape_of :: Result<Tensor<f64>, Fft.Error> -> [i64]
+fn real_shape_of result =
+    match result with
+    | Result.Ok tensor ->
+        let view = Tensor.view tensor
+        Array.copy (Tensor.shape view)
+    | Result.Error _ ->
+        assert false
+        let empty: [i64] = []
+        empty
+
 def fails_with :: own Fft.Error -> Result<Tensor<Complex<f64>>, Fft.Error> -> bool
 fn fails_with expected result =
     match result with
@@ -543,6 +554,32 @@ test "a transform axis without elements is an error, other empty axes are not" =
     assert (fails_with (Fft.Error.EmptyAxis 0) (Fft.r2c (Tensor.view no_reals)))
     assert (fails_with (Fft.Error.EmptyAxis 0) (Fft.r2cn (Tensor.view no_reals)))
     assert (fails_with (Fft.Error.LengthMismatch (1, 0)) (Fft.r2cn_with (Fft.NdOptions { axes: Maybe.Some [], shape: Maybe.None, norm: Fft.Norm.Backward }) (Tensor.view no_reals)))
+    // GD52: a trailing empty non-transform axis returns an empty tensor for real and Hermitian transforms.
+    let cols_r: Tensor<f64> = Tensor.of_array [4, 0] []
+    let cols_c: Tensor<Complex<f64>> = Tensor.of_array [4, 0] []
+    let axis0 = Fft.Options { axis: 0, n: Maybe.None, norm: Fft.Norm.Backward }
+    let axes0 = Fft.NdOptions { axes: Maybe.Some [0], shape: Maybe.None, norm: Fft.Norm.Backward }
+    assert (shape_of (Fft.r2c_axis 0 (Tensor.view cols_r)) == [3, 0])
+    assert (shape_of (Fft.r2c_with axis0 (Tensor.view cols_r)) == [3, 0])
+    assert (shape_of (Fft.r2h_with axis0 (Tensor.view cols_r)) == [3, 0])
+    assert (shape_of (Fft.r2cn_with axes0 (Tensor.view cols_r)) == [3, 0])
+    assert (real_shape_of (Fft.c2r_with axis0 (Tensor.view cols_c)) == [6, 0])
+    assert (real_shape_of (Fft.h2r_with axis0 (Tensor.view cols_c)) == [6, 0])
+    assert (real_shape_of (Fft.c2rn_with axes0 (Tensor.view cols_c)) == [6, 0])
+    let cube_r: Tensor<f64> = Tensor.of_array [2, 4, 0] []
+    let cube_c: Tensor<Complex<f64>> = Tensor.of_array [2, 4, 0] []
+    let axes01 = Fft.NdOptions { axes: Maybe.Some [0, 1], shape: Maybe.None, norm: Fft.Norm.Backward }
+    assert (shape_of (Fft.r2cn_with axes01 (Tensor.view cube_r)) == [2, 3, 0])
+    assert (real_shape_of (Fft.c2rn_with axes01 (Tensor.view cube_c)) == [2, 6, 0])
+    // GD52: an empty transform axis without an explicit length reports EmptyAxis, not InvalidLength (-2).
+    let last_none = Fft.Options { axis: -1, n: Maybe.None, norm: Fft.Norm.Backward }
+    assert (real_fails_with (Fft.Error.EmptyAxis 1) (Fft.c2r (Tensor.view cols_c)))
+    assert (real_fails_with (Fft.Error.EmptyAxis 1) (Fft.h2r (Tensor.view cols_c)))
+    assert (real_fails_with (Fft.Error.EmptyAxis 1) (Fft.c2r_with last_none (Tensor.view cols_c)))
+    assert (real_fails_with (Fft.Error.EmptyAxis 1) (Fft.h2r_with last_none (Tensor.view cols_c)))
+    assert (real_shape_of (Fft.c2r_len 4 (Tensor.view cols_c)) == [4, 4])
+    assert (real_of (Fft.c2r_len 4 (Tensor.view cols_c)) == new [f64](16, \_ -> 0.0))
+    assert (real_fails_with (Fft.Error.InvalidLength (-2)) (Fft.c2r_with (Fft.Options { axis: -1, n: Maybe.Some (-2), norm: Fft.Norm.Backward }) (Tensor.view cols_c)))
     let scalar = Tensor.scalar (Complex.of 2.0 1.0)
     assert (fails_with (Fft.Error.InvalidAxis (-1, 0)) (Fft.fwd (Tensor.view scalar)))
     assert (same_bits (ref (complex_of (Fft.fwdn (Tensor.view scalar)))) [Complex.of 2.0 1.0])

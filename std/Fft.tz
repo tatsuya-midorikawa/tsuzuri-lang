@@ -782,7 +782,7 @@ private def real_forward :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
     let mut stride = 1
     for later in (axis + 1) ..< shape.length do
         stride = stride * shape[later]
-    let outer = source.length / (n * stride)
+    let outer = if stride == 0 then 0 else source.length / (n * stride)
     let zero: Complex<'a> = Complex.zero ()
     let mut out = new [Complex<'a>](outer * kept * stride, \_ -> zero)
     let mut packed = new [Complex<'a>](plan.inner.n, \_ -> zero)
@@ -827,7 +827,7 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
     let mut stride = 1
     for later in (axis + 1) ..< shape.length do
         stride = stride * shape[later]
-    let outer = source.length / (kept * stride)
+    let outer = if stride == 0 then 0 else source.length / (kept * stride)
     let zero: Complex<'a> = Complex.zero ()
     let mut out = new ['a](outer * n * stride, \_ -> 0.0 as 'a)
     let mut packed = new [Complex<'a>](plan.inner.n, \_ -> zero)
@@ -908,7 +908,7 @@ private def real_inverse_1d :: Elementary<'a> => own bool -> ref Options -> ref 
         let n =
             match options.n with
             | Maybe.Some length -> length
-            | Maybe.None -> 2 * (shape[axis] - 1)
+            | Maybe.None -> if shape[axis] == 0 then 0 else 2 * (shape[axis] - 1)
         if n < 0 then Result.Error (Error.InvalidLength n)
         elif n == 0 then Result.Error (Error.EmptyAxis axis)
         else
