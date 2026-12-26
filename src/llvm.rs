@@ -63,6 +63,7 @@ pub mod split;
 use call_specialization::{ClosureTarget, Drain, Specialization, Specializations};
 pub use call_specialization::{Limits, Refusal, RefusalLimit, SpecializationStats};
 use frame::Frame;
+pub(crate) use math::lower_freestanding_x86_rounding;
 pub use split::deduplicate_generated_functions;
 // The value layout lives in `llvm_layout.rs`; the old names stay reachable from here.
 pub(crate) use layout::{

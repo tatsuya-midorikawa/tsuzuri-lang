@@ -241,6 +241,110 @@ int main(void) {
   // The header of a freestanding build is the ordinary host-allocator header.
   cli(["build", abi, "--emit", "header", "--allocator", "host", "--freestanding", "-o", join(work, "free.h")]);
   assert.equal(readFileSync(join(work, "free.h"), "utf8"), readFileSync(header, "utf8"));
+
+  // GC70: x86-64 --freestanding rounding must not emit libm floor/ceil/trunc calls and must
+  // match normal builds bit-for-bit on special and boundary values.
+  const roundDir = join(work, "freestanding_round");
+  mkdirSync(roundDir);
+  writeFileSync(join(roundDir, "Main.tz"), `
+export def f64_floor :: f64 -> f64 = \\x -> Math.floor x
+export def f64_floor_unqual :: f64 -> f64 = \\x -> floor x
+export def f64_ceil :: f64 -> f64 = \\x -> Math.ceil x
+export def f64_trunc :: f64 -> f64 = \\x -> Math.trunc x
+export def f64_round :: f64 -> f64 = \\x -> Math.round x
+export def f64_round_even :: f64 -> f64 = \\x -> Math.round_even x
+export def f64_modf_frac :: f64 -> f64 = \\x -> match Math.modf x with | (f, _) -> f
+export def f64_modf_int :: f64 -> f64 = \\x -> match Math.modf x with | (_, i) -> i
+
+export def f32_floor :: f32 -> f32 = \\x -> Math.floor x
+export def f32_ceil :: f32 -> f32 = \\x -> Math.ceil x
+export def f32_trunc :: f32 -> f32 = \\x -> Math.trunc x
+export def f32_round :: f32 -> f32 = \\x -> Math.round x
+export def f32_round_even :: f32 -> f32 = \\x -> Math.round_even x
+export def f32_modf_frac :: f32 -> f32 = \\x -> match Math.modf x with | (f, _) -> f
+export def f32_modf_int :: f32 -> f32 = \\x -> match Math.modf x with | (_, i) -> i
+`);
+  const roundHeader = join(work, "round.h");
+  cli(["build", roundDir, "--emit", "header", "--allocator", "host", "--freestanding", "-o", roundHeader]);
+  // Cross-target x86-64 IR check (runs on arm64 and x86-64 hosts alike).
+  const roundX64Ir = join(work, "round-x64.ll");
+  cli(["build", roundDir, "--emit", "llvm", "--allocator", "host", "--freestanding", "--target", "x86_64-unknown-linux-gnu", "--no-cache", "-o", roundX64Ir]);
+  const roundX64IrText = readFileSync(roundX64Ir, "utf8");
+  assert.doesNotMatch(roundX64IrText, /@llvm\.(floor|ceil|trunc)\./, "x86-64 freestanding IR must lower rounding intrinsics");
+  assert.match(roundX64IrText, /define internal double @tz\.freestanding\.floor\.f64\(/);
+  assert.match(roundX64IrText, /define internal float @tz\.freestanding\.trunc\.f32\(/);
+  const roundX64Decls = roundX64IrText.match(/^declare .*$/gm) ?? [];
+  const roundX64DeclNames = roundX64Decls.map((line) => line.match(/@([^\s(]+)\(/)[1]);
+  assert.equal(new Set(roundX64DeclNames).size, roundX64DeclNames.length, "deduplicated declarations in x86-64 freestanding IR");
+
+  // Non-freestanding x86-64 IR keeps the LLVM intrinsics untouched.
+  const roundX64PlainIr = join(work, "round-x64-plain.ll");
+  cli(["build", roundDir, "--emit", "llvm", "--allocator", "host", "--target", "x86_64-unknown-linux-gnu", "--no-cache", "-o", roundX64PlainIr]);
+  const roundX64PlainText = readFileSync(roundX64PlainIr, "utf8");
+  assert.match(roundX64PlainText, /@llvm\.floor\.f64\(/);
+  assert.doesNotMatch(roundX64PlainText, /@tz\.freestanding\./);
+
+  // Host freestanding object: no unexpected undefined symbols, and bit-exact match against non-freestanding build.
+  const roundHost = join(work, "round_host.c");
+  writeFileSync(roundHost, `#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "round.h"
+void *tsuzuri_host_alloc(uint64_t s, uint64_t a) { (void)s; (void)a; return NULL; }
+void tsuzuri_host_free(void *p, uint64_t s, uint64_t a) { (void)p; (void)s; (void)a; }
+void *tsuzuri_host_realloc(void *p, uint64_t o, uint64_t n, uint64_t a) { (void)p; (void)o; (void)n; (void)a; return NULL; }
+static uint64_t bits64(double x) {
+    if (isnan(x)) return UINT64_C(0x7ff8000000000000);
+    uint64_t u; memcpy(&u, &x, sizeof u); return u;
+}
+static uint32_t bits32(float x) {
+    if (isnan(x)) return UINT32_C(0x7fc00000);
+    uint32_t u; memcpy(&u, &x, sizeof u); return u;
+}
+int main(void) {
+    const double dvals[] = { 0.0, -0.0, 0.5, -0.5, 2.5, -2.5, 4503599627370495.5, 1e300, INFINITY, -INFINITY, NAN };
+    for (size_t i = 0; i < sizeof(dvals) / sizeof(dvals[0]); ++i) {
+        double x = dvals[i];
+        printf("%016llx %016llx %016llx %016llx %016llx %016llx %016llx %016llx\\n",
+            (unsigned long long)bits64(tz_f64_floor(x)),
+            (unsigned long long)bits64(tz_f64_floor_unqual(x)),
+            (unsigned long long)bits64(tz_f64_ceil(x)),
+            (unsigned long long)bits64(tz_f64_trunc(x)),
+            (unsigned long long)bits64(tz_f64_round(x)),
+            (unsigned long long)bits64(tz_f64_round_even(x)),
+            (unsigned long long)bits64(tz_f64_modf_frac(x)),
+            (unsigned long long)bits64(tz_f64_modf_int(x)));
+    }
+    const float fvals[] = { 0.0f, -0.0f, 0.5f, -0.5f, 2.5f, -2.5f, 8388607.5f, 1e30f, INFINITY, -INFINITY, NAN };
+    for (size_t i = 0; i < sizeof(fvals) / sizeof(fvals[0]); ++i) {
+        float x = fvals[i];
+        printf("%08x %08x %08x %08x %08x %08x %08x\\n",
+            (unsigned)bits32(tz_f32_floor(x)),
+            (unsigned)bits32(tz_f32_ceil(x)),
+            (unsigned)bits32(tz_f32_trunc(x)),
+            (unsigned)bits32(tz_f32_round(x)),
+            (unsigned)bits32(tz_f32_round_even(x)),
+            (unsigned)bits32(tz_f32_modf_frac(x)),
+            (unsigned)bits32(tz_f32_modf_int(x)));
+    }
+    return 0;
+}
+`);
+  for (const optimization of ["-O0", "-O3"]) {
+    const freeObj = join(work, `round-free${optimization}.o`);
+    const plainObj = join(work, `round-plain${optimization}.o`);
+    cli(["build", roundDir, "--emit", "object", "--allocator", "host", "--freestanding", optimization, "--no-cache", "-o", freeObj]);
+    cli(["build", roundDir, "--emit", "object", "--allocator", "host", optimization, "--no-cache", "-o", plainObj]);
+    const allowedRound = /^_?(tsuzuri_host_(alloc|free|realloc)|memcpy|memmove|memset|memcmp|bcmp|bzero|__bzero)$/;
+    const unexpectedRound = undefinedSymbols(freeObj).filter((name) => !allowedRound.test(name));
+    assert.deepEqual(unexpectedRound, [], `freestanding rounding ${optimization} undefined symbols`);
+    const freeBin = join(work, `round-free${optimization}`);
+    const plainBin = join(work, `round-plain${optimization}`);
+    execute(clang, ["-std=c11", `-I${work}`, roundHost, freeObj, "-lm", "-o", freeBin]);
+    execute(clang, ["-std=c11", `-I${work}`, roundHost, plainObj, "-lm", "-o", plainBin]);
+    assert.equal(execute(freeBin, []).stdout, execute(plainBin, []).stdout, `freestanding rounding ${optimization} bit-exact match`);
+  }
   const freestanding = (name, source, message) => {
     const project = join(work, name);
     mkdirSync(project);
