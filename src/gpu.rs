@@ -962,10 +962,24 @@ impl Wgsl {
             }
             TypedExprKind::Bool(value) => value.to_string(),
             TypedExprKind::Float(text) if self.relaxed && expression.ty == Type::Binary(32) => {
-                format!("bitcast<f32>({}u)", f32_bits(text))
+                let bits = f32_bits(text);
+                if f32::from_bits(bits).is_finite() {
+                    format!("bitcast<f32>({bits}u)")
+                } else {
+                    let raw = self.fresh();
+                    self.emit(span, &format!("let {raw}: u32 = {bits}u;"))?;
+                    format!("bitcast<f32>({raw})")
+                }
             }
             TypedExprKind::Float(text) if self.relaxed && expression.ty == Type::Binary(16) => {
-                format!("f16(bitcast<f32>({}u))", f16_bits_as_f32(text))
+                let bits = f16_bits_as_f32(text);
+                if f32::from_bits(bits).is_finite() {
+                    format!("f16(bitcast<f32>({bits}u))")
+                } else {
+                    let raw = self.fresh();
+                    self.emit(span, &format!("let {raw}: u32 = {bits}u;"))?;
+                    format!("f16(bitcast<f32>({raw}))")
+                }
             }
             TypedExprKind::Unit => return Ok(String::new()),
             TypedExprKind::Local(id) => format!("local_{id}"),

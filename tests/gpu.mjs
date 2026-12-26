@@ -321,6 +321,7 @@ try {
       { name: "nested-and-22", emit: "wgsl", lanes: "i32 -> i32", body: nested("&&", 22), inputs: integerInputs, reference: value => bits(inChain(value)) },
       { name: "nested-or-22", emit: "wgsl", lanes: "i32 -> i32", body: nested("||", 22), inputs: integerInputs, reference: value => bits(inChain(value)) },
       { name: "nested-empty-23", emit: "wgsl", lanes: "i32 -> i32", body: nested("empty", 23), inputs: integerInputs, reference: value => bits(value >= 0 && value < 40 ? 100 + value : value) },
+      { name: "nonfinite-const-f32", emit: "wgsl-relaxed", lanes: "f32 -> f32", prelude: "const INF: f32 = 1.0f32 / 0.0f32\n\n", body: "if value < INF then value else 0.0f32", inputs: floatShapeInputs, reference: value => (value < Infinity ? value : 0) },
     ];
     const source = shape => `${shape.prelude ?? ""}export def kernel :: ${shape.lanes}\nfn kernel ${shape.parameter ?? "value"} = ${shape.body}\n`;
     for (const shape of shapes) {

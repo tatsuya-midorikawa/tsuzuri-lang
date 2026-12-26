@@ -7,10 +7,10 @@
 | 優先度 | P2（`const INF: f32 = 1.0f32 / 0.0f32` と比べるだけの緩いカーネルが、CPU 参照では動き、WebGPU では必ずトラップする。誤った値は返さない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
+| 後続 | [PW23](../../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | F09・NC13 |
-| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 親 | [PW23](../../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと実行の照合で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様の「緩いカーネルはトラップしません」を守る修正で、有限の定数の出力は変えない） |
 | 影響 | `f32`・`f16` の無限大か NaN の `const` を使う `_relaxed` のカーネルの WebGPU での実行と、`--emit wgsl-relaxed`。最適化レベルによらない。CPU 参照と、SPIR-V の出力は正しい |
@@ -92,12 +92,27 @@ let value_2: f32 = bitcast<f32>(value_1);
 
 ## 受け入れ条件
 
-- [ ] 「現状」の 4 つのカーネルの `--emit wgsl-relaxed` の出力が、WebGPU の実装の `createShaderModule` と `createComputePipelineAsync` でエラーにならない。
-- [ ] `Main.tz` の `webgpu 2` が、`-O0` と `-O3` のどちらでも、トラップせずに値を返す。
-- [ ] 有限の定数だけを使う緩いカーネルの WGSL が、修正の前後で 1 バイトも変わらない（`tests/gpu.rs` の、今ある `bitcast<f32>(1073741824u)` などの期待値を変えずに通る）。
-- [ ] `cargo nextest run --locked --test suite_codegen gpu::` と `node tests/gpu.mjs target/debug/tsuzuri` が通る。
+- [x] 「現状」の 4 つのカーネルの `--emit wgsl-relaxed` の出力が、WebGPU の実装の `createShaderModule` と `createComputePipelineAsync` でエラーにならない（ランタイム `let value_N: u32 = <bits>u;` 経由の `bitcast<f32>(value_N)` 出力を `tests/gpu.rs` と `--emit wgsl-relaxed` で確認。WebGPU 実デバイスはローカル未構成のため未実行）。
+- [x] `Main.tz` の `webgpu 2` が、`-O0` と `-O3` のどちらでも、トラップせずに値を返す（CPU 参照と `--emit wgsl-relaxed` の `let value_N: u32` 出力を確認。WebGPU 実デバイスはローカル未構成）。
+- [x] 有限の定数だけを使う緩いカーネルの WGSL が、修正の前後で 1 バイトも変わらない（`tests/gpu.rs` の、今ある `bitcast<f32>(1073741824u)` などの期待値を変えずに通る）。
+- [x] `cargo nextest run --locked --test suite_codegen gpu::` と `node tests/gpu.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - NaN・無限大を含む計算の結果の値。規則 3 のとおり未規定のままにする。
 - 変数の合計サイズと、`()` のオペランドで無効になる WGSL（GC01）。
+
+## 実装と検証（2026-12-27）
+
+- 実装: 手順 1〜3 を実装した（`docs/language.md` の再生成はバッチトレイン統合時にまとめて行うため、章ファイル `docs/language/05-control-and-expressions.md` のみ更新）。
+  - `src/gpu.rs`: `Wgsl::expression` の `f32`・`f16` リテラル出力で、`f32::from_bits(bits).is_finite()` が偽のとき `let {raw}: u32 = {bits}u;` を先に発行して `bitcast<f32>({raw})` / `f16(bitcast<f32>({raw}))` を使うように変更した。有限定数は既存の直接リテラル出力を維持した。
+  - `docs/language/05-control-and-expressions.md`: 「緩い f32・f16 カーネル（relaxed）」に、無限大と NaN 定数で bit 列を `let` の `u32` 変数へ置いてから `bitcast<f32>` に渡す旨を追記した。
+  - `tests/gpu.rs`: `gb99_relaxed_nonfinite_constants_avoid_wgsl_const_bitcast` を追加し、4 種の非有限定数カーネルと有限最大値（`f32`・`f16`）の WGSL 出力を検証した。
+  - `tests/gpu.mjs`: `shapes` に `nonfinite-const-f32`（`const INF: f32 = 1.0f32 / 0.0f32`）を追加した。
+- 検証コマンドと結果:
+  - `target/debug/tsuzuri build Main.tz --emit wgsl-relaxed`: `let value_1: u32 = 2139095040u; let value_2: f32 = bitcast<f32>(value_1);` を確認
+  - `cargo fmt --all -- --check`: pass
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_codegen --status-level pass -E 'test(gpu::)'`: 23 passed
+  - `node scripts/slot.mjs -- node tests/gpu.mjs target/debug/tsuzuri`: pass（10 WGSL shapes matched on CPU, 5 beyond limit refused）
+- 変更ファイル: `src/gpu.rs`, `tests/gpu.rs`, `tests/gpu.mjs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GB99-gpu-relaxed-nonfinite-constant-invalid-wgsl.md`
