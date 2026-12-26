@@ -134,3 +134,18 @@ fn visit start =
 
 export def callback_trap :: own i64 -> i64
 fn callback_trap value = apply_host boom value
+
+export def weighted :: ref [i64] -> ref Window -> f64
+fn weighted values window =
+    Array.sum values as f64 * window.scale + (window.values[0] + window.values[1] + window.values[2] + window.mark as i32) as f64
+
+export def weighted_between :: ref [i64] -> ref [f64] -> ref Window -> f64
+fn weighted_between values extra window =
+    Array.sum values as f64 + Array.sum extra + window.scale + window.mark as f64
+
+export def sum_two :: ref [f64] -> ref [f64] -> f64
+fn sum_two left right = Array.sum left + Array.sum right
+
+export def sum_float_and_bytes :: ref [f64] -> ref [ubyte] -> f64
+fn sum_float_and_bytes values bytes =
+    Array.sum values + Array.fold_owned (\total value -> total + value as i64) 0 bytes as f64

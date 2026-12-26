@@ -2,3 +2,9 @@ extern def fail_host :: i64 -> i64
 
 export def call_host :: own i64 -> i64
 fn call_host n = fail_host n + 1
+
+export def divide :: own i64 -> own i64 -> i64
+fn divide a b = a / b
+
+export def call_host_text :: own i64 -> string
+fn call_host_text n = str (fail_host n)

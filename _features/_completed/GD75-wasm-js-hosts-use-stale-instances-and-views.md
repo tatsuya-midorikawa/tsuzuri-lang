@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | E13・E14 |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（JavaScript のソースを読んで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15.1。「進め方」1〜4 の修正は、ソースの複製に当てて試した。`tests/trap_boundary.mjs`、型検査を含む `tests/bindings.mjs`、`tests/wasm_threads.mjs`、`tests/bindings_threads.mjs` は通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書のとおりに動かす修正。文書にない入れ子の呼び出しは、同じ規則を持つ生成バインディングの今の動作に合わせる） |
 | 影響 | A: `createBoundary` と `createThreadPool`。B・C: `--emit bindings-js` の生成物（`--wasm-feature jspi`・`threads` の生成物は `Borrowed` を受け付けないので起きない）。`.wasm` は正しく、既定のレベルと `-O0` で同じ結果になる |
@@ -135,15 +135,37 @@ C 50000
 
 ## 受け入れ条件
 
-- [ ] `host.mjs` の A の 2 つ目が `{ ok: false, trap: { reason: 'trap', site: 0 } }`、`B 0n` が `TypeError: argument 0 of 'weighted' must be a live Borrowed<BigInt64Array>`、C が 2 行とも `250000` になる。
-- [ ] A の表の 5 つの形が「正しい結果」になる。`--trap-info` で build して `sites` を渡すと、外側の `trap` の `kind`・`line`・`column` が、入れ子の呼び出しの `trap` と同じになる。
-- [ ] B で、getter が最後のフィールドにあるとき、固定長配列の要素にあるとき、`Borrowed` と getter の間に型付き配列の引数があるときも、同じ形の `TypeError` になる。
-- [ ] C の `total(lent.view(), samples)`、import が `lent.view()` を返す呼び出し、4 要素のビューでの 2 回の呼び出し、getter がメモリを伸ばす `weighted(lent.view(), scale)` が、正しい値を返す。`TypeError` にならず、`lent` は呼び出しの後も使える。`ref [f64]` と `ref [ubyte]` を取る export に、`samples` と、ビューの上に作った `Buffer`（`Buffer.from(view.buffer, view.byteOffset, view.length)`）を渡しても、正しい値を返す。
-- [ ] 今正しい動作が残る。入れ子の呼び出しが成功するときの `{ ok: true, value: 50n }`、getter の呼び出しが成功するときの `600.5`、`lent` をそのまま渡すときの `250000`（`Borrowed` は複製しない）。入れ子の呼び出しが失敗した後で import が自分の例外を投げると、外側の `call` はその例外を再送出する。
-- [ ] `view()` を呼んでいない `api` では、型付き配列の引数の `buffer` を読まない。自分の `buffer` に例外を投げる getter を定義した `Float64Array` を `total` の 2 つの引数に渡しても、今と同じく和を返す。
-- [ ] `tests/trap_boundary.mjs`・`tests/bindings.mjs`・`tests/wasm_threads.mjs`・`tests/bindings_threads.mjs` が、`target/debug/tsuzuri` を渡して通る。
+- [x] `host.mjs` の A の 2 つ目が `{ ok: false, trap: { reason: 'trap', site: 0 } }`、`B 0n` が `TypeError: argument 0 of 'weighted' must be a live Borrowed<BigInt64Array>`、C が 2 行とも `250000` になる。
+- [x] A の表の 5 つの形が「正しい結果」になる。`--trap-info` で build して `sites` を渡すと、外側の `trap` の `kind`・`line`・`column` が、入れ子の呼び出しの `trap` と同じになる。
+- [x] B で、getter が最後のフィールドにあるとき、固定長配列の要素にあるとき、`Borrowed` と getter の間に型付き配列の引数があるときも、同じ形の `TypeError` になる。
+- [x] C の `total(lent.view(), samples)`、import が `lent.view()` を返す呼び出し、4 要素のビューでの 2 回の呼び出し、getter がメモリを伸ばす `weighted(lent.view(), scale)` が、正しい値を返す。`TypeError` にならず、`lent` は呼び出しの後も使える。`ref [f64]` と `ref [ubyte]` を取る export に、`samples` と、ビューの上に作った `Buffer`（`Buffer.from(view.buffer, view.byteOffset, view.length)`）を渡しても、正しい値を返す。
+- [x] 今正しい動作が残る。入れ子の呼び出しが成功するときの `{ ok: true, value: 50n }`、getter の呼び出しが成功するときの `600.5`、`lent` をそのまま渡すときの `250000`（`Borrowed` は複製しない）。入れ子の呼び出しが失敗した後で import が自分の例外を投げると、外側の `call` はその例外を再送出する。
+- [x] `view()` を呼んでいない `api` では、型付き配列の引数の `buffer` を読まない。自分の `buffer` に例外を投げる getter を定義した `Float64Array` を `total` の 2 つの引数に渡しても、今と同じく和を返す。
+- [x] `tests/trap_boundary.mjs`・`tests/bindings.mjs`・`tests/wasm_threads.mjs`・`tests/bindings_threads.mjs` が、`target/debug/tsuzuri` を渡して通る。
 
 ## 対象外
 
 - 呼び出しの前に無効になっていたビューと、`transfer` した型付き配列。今と同じく、長さ 0 の配列として渡る。
 - `boundary.exports` の export を、`call` を通さずに直接呼ぶコード。
+
+## 実装と検証（2026-12-26）
+
+- 実装した手順:
+  1. `src/runtime/trap-boundary.mjs`: インスタンス単位の `owner` 状態（`alive`・`failure`・`exports`）とインスタンスごとの import ラッパーを導入し、入れ子の `call` によるインスタンス破棄を import の前後・`call` の戻り後・`catch` 内で検知して同じ失敗を返す（または同じホスト例外を再送出する）ように修正した。現在の `state === owner` のときだけ破棄し、入れ子後に生成された新しいインスタンスを残すようにした。
+  2. `src/runtime/wasm-threads.mjs`: `createThreadPool` の `call` で export の戻り後にも `Atomics.load(control, 0)` を確認し、失敗印が立っていれば `WASM thread pool is closed or failed` を投げるようにした（`closed` のみでは既存戻り値を破棄しない）。
+  3. `src/runtime/bindings-core.mjs`: `argumentChecker` で全引数の検査完了後に `Borrowed` 引数の `Borrowed.use` を再検証し、後続引数の getter がインスタンスを破棄した場合に新インスタンスへ触れず `TypeError` を送出するようにした。
+  4. `src/runtime/bindings-core.mjs`: `createState` に `viewed` フラグを追加して `Borrowed.view()` 呼び出し時のみ立て、`checkSlice` と `wrapImports` のバッファ返却で `state.viewed && value.buffer === memoryOf(state)` のときに型付き配列コンストラクタで複製するようにした（`view()` 未使用時は `value.buffer` を読まない）。
+  5. `tests/fixtures/trap_boundary_host/Main.tz`・`tests/trap_boundary.mjs`（20 → 27 ケース）、`tests/fixtures/bindings/Main.tz`・`tests/bindings.rs`・`tests/bindings.mjs`（ケース 36〜38 追加、計 35 ケース）、`tests/wasm_threads.mjs` に回帰テストを追加し、`docs/language/02-io-trap-debug-test.md` と `docs/architecture/01-overview-and-principles.md` を更新した（`docs/language.md`・`docs/architecture.md` の再生成および `tsuzuri-docs` の同期は統合ステップで行う）。
+- 実行したコマンドと結果:
+  - 再現確認（`host.mjs`）: 修正前 `A { ok: true, value: -2n }` / `B 0n 9209861237972664000` / `C 50000` → 修正後 `A { ok: false, trap: { reason: 'trap', site: 0 } }` / `B 0n TypeError: argument 0 of 'weighted' must be a live Borrowed<BigInt64Array>` / `C 250000`（2 行とも）。
+  - `sh scripts/check-runtime-includes.sh`: 成功（`73 files`）。
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo build --locked --bin tsuzuri`・`cargo clippy --workspace --lib --bins -- -D warnings`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi -E 'test(bindings::)'`: 7 件通過。
+  - `node tests/trap_boundary.mjs target/debug/tsuzuri`: 成功（frame names 14 ケース、`-O0`/`-O3` 各 27 ケース）。
+  - `node tests/bindings.mjs target/debug/tsuzuri`: 成功（`-O0`/`-O3` 各 35 ケース × 3 ビルド + load/CLI 検査）。
+  - `node tests/wasm_threads.mjs target/debug/tsuzuri`: 成功（`-O0`/`-O3` 全ケース通過）。
+  - `node tests/bindings_threads.mjs target/debug/tsuzuri`: 成功（`-O0`/`-O3` 通過）。
+- チケットから外れた判断: `tests/fixtures/bindings/Main.tz` に export を 4 件追加したのに伴い、`tests/bindings.rs` の期待 export 一覧も同期した。共有合成ホットスポットの更新はバッチトレイン統合ステップへ委譲。
+- 更新した文書: `docs/language/02-io-trap-debug-test.md`, `docs/architecture/01-overview-and-principles.md`。
+- 変更したファイル: `src/runtime/trap-boundary.mjs`, `src/runtime/wasm-threads.mjs`, `src/runtime/bindings-core.mjs`, `tests/fixtures/trap_boundary_host/Main.tz`, `tests/trap_boundary.mjs`, `tests/fixtures/bindings/Main.tz`, `tests/bindings.rs`, `tests/bindings.mjs`, `tests/wasm_threads.mjs`, `docs/language/02-io-trap-debug-test.md`, `docs/architecture/01-overview-and-principles.md`, `_features/_completed/GD75-wasm-js-hosts-use-stale-instances-and-views.md`。
