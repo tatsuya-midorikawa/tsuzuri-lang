@@ -594,6 +594,83 @@ fn cases() -> Vec<Case> {
             compare: Compare::Exact,
             init: false,
         },
+        Case {
+            name: "gc01_unit_eq_and_side_effects",
+            source: "export def kernel :: i32 -> i32\nfn kernel x = { let mut y = x; if (y = y + 1) == (y = y * 2) && !(() != ()) then y else 0 }\n",
+            relaxed: false,
+            inputs: ints32,
+            reference: |x| u64::from((x as i32).wrapping_add(1).wrapping_mul(2) as u32),
+            compare: Compare::Exact,
+            init: true,
+        },
+        Case {
+            name: "gc01_unit_local_assign",
+            source: "export def kernel :: i32 -> i32\nfn kernel x = { let mut mark = (); let mut y = x; mark = { y = y + 1; () }; y }\n",
+            relaxed: false,
+            inputs: ints32,
+            reference: |x| u64::from((x as i32).wrapping_add(1) as u32),
+            compare: Compare::Exact,
+            init: true,
+        },
+        Case {
+            name: "gc01_shift_i32_by_i32u",
+            source: "export def kernel :: i32 -> i32\nfn kernel x = (x <<< ((x as i32u) + 3i32u)) ^ (x <<< 35i32u) ^ (x <<< 4294967295i32u)\n",
+            relaxed: false,
+            inputs: ints32,
+            reference: |x| {
+                let v = x as i32;
+                let s1 = (v as u32).wrapping_add(3) & 31;
+                let r = v.wrapping_shl(s1) ^ v.wrapping_shl(35) ^ v.wrapping_shl(u32::MAX);
+                u64::from(r as u32)
+            },
+            compare: Compare::Exact,
+            init: true,
+        },
+        Case {
+            name: "gc01_shift_i32u_by_i32",
+            source: "export def kernel :: i32u -> i32u\nfn kernel x = (x >>> (x as i32)) ^ (x >>> (-3i32)) ^ (x >>> 37i32)\n",
+            relaxed: false,
+            inputs: ints32,
+            reference: |x| {
+                let v = x as u32;
+                let s1 = (v as i32 as u32) & 31;
+                let s2 = (-3i32 as u32) & 31;
+                let s3 = 37u32 & 31;
+                u64::from(v.wrapping_shr(s1) ^ v.wrapping_shr(s2) ^ v.wrapping_shr(s3))
+            },
+            compare: Compare::Exact,
+            init: true,
+        },
+        Case {
+            name: "gc01_shift_i64_by_i32",
+            source: "export def kernel :: i64 -> i64\nfn kernel x = (x >>> (x as i32)) ^ (x >>> (-5i32)) ^ (x >>> 70i32)\n",
+            relaxed: false,
+            inputs: ints64,
+            reference: |x| {
+                let v = x as i64;
+                let s1 = (v as i32 as u32) & 63;
+                let s2 = (-5i32 as u32) & 63;
+                let s3 = 70u32 & 63;
+                (v.wrapping_shr(s1) ^ v.wrapping_shr(s2) ^ v.wrapping_shr(s3)) as u64
+            },
+            compare: Compare::Exact,
+            init: false,
+        },
+        Case {
+            name: "gc01_shift_i32_by_i64",
+            source: "export def kernel :: i32 -> i32\nfn kernel x = (x <<< ((x as i64) + 3i64)) ^ (x <<< (-1i64)) ^ (x <<< 100i64)\n",
+            relaxed: false,
+            inputs: ints32,
+            reference: |x| {
+                let v = x as i32;
+                let s1 = (i64::from(v).wrapping_add(3) as u32) & 31;
+                let s2 = (-1i64 as u32) & 31;
+                let s3 = 100u32 & 31;
+                u64::from((v.wrapping_shl(s1) ^ v.wrapping_shl(s2) ^ v.wrapping_shl(s3)) as u32)
+            },
+            compare: Compare::Exact,
+            init: true,
+        },
     ]
 }
 

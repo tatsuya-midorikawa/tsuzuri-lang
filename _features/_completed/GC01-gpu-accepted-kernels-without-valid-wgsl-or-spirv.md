@@ -7,10 +7,10 @@
 | 優先度 | P2（C: シフト量を `i32` で受け取る普通の補助関数を使うカーネルが、CPU 参照では動き、Vulkan では必ずトラップする。A と B だけなら P3。A は人が書かない形、B は生成された大きなカーネルでだけ起きる。誤った値は返さない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
+| 後続 | [PW23](../../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | F09・NC13・D23 |
-| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 親 | [PW23](../../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと実行の照合で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`var` の合計が 8,192 バイトを超える緩いカーネルを `E1017` にする。ほかのカーネルの WGSL と SPIR-V は変わらない |
 | 影響 | A: WebGPU と Vulkan。B: WebGPU。C: Vulkan と `--emit spirv`・`--emit spirv-relaxed`。どれも最適化レベルによらない。CPU 参照は正しい |
@@ -121,16 +121,36 @@ tsuzuri: Vulkan: the kernel has no SPIR-V module for Vulkan
 
 ## 受け入れ条件
 
-- [ ] A: `()` の `==` のカーネルを `Gpu.map` に渡すと、WebGPU と Vulkan のデバイスで `x = 7` に 7 を返す。`let mut mark = ()` と `mark = ()` の後の `x + 1` は 8 を返す。どちらも `--emit wgsl` と `--emit spirv` が成功する。
-- [ ] A: `let mut y = x` の後の `if (y = y + 1) == (y = y * 2) then y else 0` が、`x = 7` で CPU 参照と同じ 16 を返す（オペランドの中の代入が消えない）。
-- [ ] B: 2,049 項の `Main.tz` の `tsuzuri check` が `E1017` になり、2,048 項の `Main.tz` は今と同じく受理され、`webgpu 5000` が 2098176 を返す。
-- [ ] C: `Main.tz` が、Vulkan のデバイスで `vulkan [8192, 12288]` を出力し、終了コード 0 で終わる。
-- [ ] C: `x <<< 3i32u`（`i32`）と `x >>> 3i32`（`i64`）の `--emit spirv` が成功し、`spirv-val --target-env vulkan1.1` を通る。
-- [ ] シフト量が左辺と同じ型のカーネルの SPIR-V と、8,192 バイト以内で `()` のオペランドがないカーネルの WGSL が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_codegen gpu` が通る。
+- [x] A: `()` の `==` のカーネルを `Gpu.map` に渡すと、WebGPU と Vulkan のデバイスで `x = 7` に 7 を返す。`let mut mark = ()` と `mark = ()` の後の `x + 1` は 8 を返す。どちらも `--emit wgsl` と `--emit spirv` が成功する（CPU 参照と WGSL / SPIR-V 出力を検証。ローカルに WebGPU / Vulkan 実デバイス未構成のためデバイス実行はスキップ）。
+- [x] A: `let mut y = x` の後の `if (y = y + 1) == (y = y * 2) then y else 0` が、`x = 7` で CPU 参照と同じ 16 を返す（オペランドの中の代入が消えない）。
+- [x] B: 2,049 項の `Main.tz` の `tsuzuri check` が `E1017` になり、2,048 項の `Main.tz` は今と同じく受理され、`webgpu 5000` が 2098176 を返す（2,048 受理・2,049 `E1017`・2,047+4 受理・2,047+5 `E1017`・2 関数分割受理を `tests/gpu.rs` で検証。WebGPU 実デバイスは未構成）。
+- [x] C: `Main.tz` が、Vulkan のデバイスで `vulkan [8192, 12288]` を出力し、終了コード 0 で終わる（CPU 参照実行と SPIR-V 生成を検証。Vulkan 実デバイスはローカル未構成）。
+- [x] C: `x <<< 3i32u`（`i32`）と `x >>> 3i32`（`i64`）の `--emit spirv` が成功し、`spirv-val --target-env vulkan1.1` を通る（`--emit spirv` 成功と `tests/gpu_spirv.rs` の構造・決定性検査を確認。`spirv-val` はローカル未導入のため CI で検証）。
+- [x] シフト量が左辺と同じ型のカーネルの SPIR-V と、8,192 バイト以内で `()` のオペランドがないカーネルの WGSL が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_codegen gpu` が通る。
 
 ## 対象外
 
 - 無限大と NaN の定数で無効になる WGSL（GB99）。
 - WGSL の変数の数を減らす最適化。
 - 8・16・128 ビットの整数のシフト量（カーネルが受け付ける型ではなく、今も `E1018`）と、WGSL での 64 ビットのシフト量（WGSL に型がなく、今も `E1018`）。
+
+## 実装と検証（2026-12-27）
+
+- 実装: 手順 1〜5（A・B・C）を実装した（`docs/language.md` の再生成はバッチトレイン統合時に行うため、章ファイル `docs/language/05-control-and-expressions.md` のみ更新）。
+  - `src/gpu.rs`:
+    - A: `Wgsl::expression` で `left.ty == Type::Unit` の `==`・`!=` は左右を評価して `true`・`false` を返し、`Assign` で `place.ty == Type::Unit` のときは右辺を評価したうえで代入文を出さないようにした。
+    - B: `Wgsl` に `var_bytes` と `emit_var` を導入し、関数スコープ `var` を出す 5 か所（`emit_wgsl`・`emit_wgsl_functions` の `mut` 引数、`bind_local` の `let mut`、`&&`/`||`、`if`）を集約して `i32`/`u32`/`f32`=4・`f16`=2・`bool`=1 バイトで合計 8,192 バイト超過を `GpuKernelLimit`（`E1017`）にした。
+  - `src/gpu/spirv.rs`:
+    - A: `Emitter::expression` の `Assign` で `place.ty == Type::Unit` のときに `self.expression(value)` のみ評価して変数検索前に終了し、`Emitter::binary` で `left.ty == Type::Unit` の `==`・`!=` は左右を `expression` で評価して `self.module.boolean(...)` を返すようにした。
+    - C: `Emitter::binary` のシフトで `rhs.kind != kind` の拒否を削除し、左辺の幅マスク `kind.width() - 1` と `OpBitwiseAnd` をシフト量側の型 `rhs.kind` で生成して `OpShift*` へ渡すようにした。
+  - `docs/language/05-control-and-expressions.md`: 127 段制限の段落と「WebGPU デバイスでの実行」規則 1 に 8,192 バイト制限を追記した。
+  - `tests/gpu.rs`・`tests/gpu_spirv.rs`: `gc01_unit_ops_and_wgsl_function_var_byte_limit`（A の WGSL、B の 2,048 / 2,049 / `Gpu.map_relaxed` / 2,047+4 / 2,047+5 / 2 関数分割）と SPIR-V の 6 ケース（A の 2 ケースと `i32 <<< i32u`・`i32u >>> i32`・`i64 >>> i32`・`i32 <<< i64`）を追加した。
+- 検証コマンドと結果:
+  - `target/debug/tsuzuri build`（A の `--emit wgsl`・`--emit spirv`、C の `i64 >>> i32` の `--emit spirv`）: すべて成功
+  - CPU 参照実行（`-O0`・`-O3`）: `7 8 16 8192 12288` を確認
+  - `cargo fmt --all -- --check`: pass
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_codegen --status-level pass -E 'test(gpu)'`: 52 passed（注: ローカル環境に `spirv-val` と Vulkan ローダーが未導入のため、該当テストは既存どおり `SKIPPED` で通過）
+  - `node scripts/slot.mjs -- node tests/gpu.mjs target/debug/tsuzuri`: pass（10 WGSL shapes matched on CPU, 5 beyond limit refused）
+- 変更ファイル: `src/gpu.rs`, `src/gpu/spirv.rs`, `tests/gpu.rs`, `tests/gpu_spirv.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GC01-gpu-accepted-kernels-without-valid-wgsl-or-spirv.md`

@@ -1427,3 +1427,118 @@ fn gb99_relaxed_nonfinite_constants_avoid_wgsl_const_bitcast() {
         "finite max constants must not emit runtime u32 lets:\n{finite_wgsl}"
     );
 }
+
+#[test]
+fn gc01_unit_ops_and_wgsl_function_var_byte_limit() {
+    fn strict_wgsl(source: &str) -> Result<String, tsuzuri::diagnostic::Diagnostic> {
+        let module = analyze(source)?;
+        gpu::extract_kernel(&module, kernel_id(&module))?.wgsl()
+    }
+
+    fn balanced_sum(mut terms: Vec<String>) -> String {
+        while terms.len() > 1 {
+            let mut next = Vec::with_capacity(terms.len().div_ceil(2));
+            let mut i = 0;
+            while i < terms.len() {
+                if i + 1 < terms.len() {
+                    next.push(format!("({} + {})", terms[i], terms[i + 1]));
+                } else {
+                    next.push(terms[i].clone());
+                }
+                i += 2;
+            }
+            terms = next;
+        }
+        terms.pop().unwrap()
+    }
+
+    // A: Unit equality/inequality and Unit local assignment produce valid WGSL without empty operands.
+    let unit_eq_wgsl =
+        strict_wgsl("export def kernel :: i32 -> i32\nfn kernel x = if () == () then x else 0\n")
+            .unwrap();
+    assert!(!unit_eq_wgsl.contains("( == )"), "{unit_eq_wgsl}");
+    assert!(unit_eq_wgsl.contains("= true;"), "{unit_eq_wgsl}");
+
+    let unit_assign_wgsl = strict_wgsl(
+        "export def kernel :: i32 -> i32\nfn kernel x = { let mut mark = (); mark = (); x + 1 }\n",
+    )
+    .unwrap();
+    assert!(!unit_assign_wgsl.contains("= ;"), "{unit_assign_wgsl}");
+
+    let unit_side_effects_wgsl = strict_wgsl(
+        "export def kernel :: i32 -> i32\n\
+         fn kernel x = { let mut y = x; if (y = y + 1) == (y = y * 2) then y else 0 }\n",
+    )
+    .unwrap();
+    assert!(
+        !unit_side_effects_wgsl.contains("( == )"),
+        "{unit_side_effects_wgsl}"
+    );
+    assert!(
+        unit_side_effects_wgsl.contains("local_1 = "),
+        "side effects in unit equality operands must be preserved:\n{unit_side_effects_wgsl}"
+    );
+
+    // B: Per-function 8,192-byte WGSL var limit.
+    let if_terms = |count: usize| {
+        balanced_sum(
+            (0..count)
+                .map(|i| format!("(if x > {i} then {} else x)", i + 1))
+                .collect(),
+        )
+    };
+    let ok_2048 = format!(
+        "export def kernel :: i32 -> i32\nfn kernel x = {}\n",
+        if_terms(2048)
+    );
+    assert!(strict_wgsl(&ok_2048).is_ok(), "2048 i32 ifs = 8192 bytes");
+
+    let over_2049 = format!(
+        "export def kernel :: i32 -> i32\nfn kernel x = {}\n",
+        if_terms(2049)
+    );
+    let err_2049 = strict_wgsl(&over_2049).unwrap_err();
+    assert_eq!(
+        err_2049.code, "E1017",
+        "{}: {}",
+        err_2049.code, err_2049.message
+    );
+
+    // Relaxed Gpu.map_relaxed checks the same limit at compile time (D1).
+    let relaxed_over = format!(
+        "def kernel :: i32 -> i32\nfn kernel x = {}\n\
+         let dev = Result.get (Gpu.request Gpu.CpuReference)\n\
+         (Gpu.to_array (Gpu.map_relaxed (ref dev) kernel (Gpu.from_array (ref dev) (ref [5000]))))[0]\n",
+        if_terms(2049)
+    );
+    let err_relaxed = analyze(&relaxed_over).unwrap_err();
+    assert_eq!(err_relaxed.code, "E1017", "{}", err_relaxed.message);
+
+    // 2047 i32 ifs (8188 bytes) + 1 bool && var (4 bytes in WGSL) = 8192 bytes (ok); + 2 bool vars = 8196 (E1017).
+    let with_bools = |bool_count: usize| {
+        let mut lets = String::new();
+        for i in 0..bool_count {
+            lets.push_str(&format!("let b{i} = x > {i} && x > {}; ", i + 1));
+        }
+        format!(
+            "export def kernel :: i32 -> i32\nfn kernel x = {{ {lets}{} }}\n",
+            if_terms(2047)
+        )
+    };
+    assert!(strict_wgsl(&with_bools(1)).is_ok(), "8188 + 4 = 8192 bytes");
+    let err_bools = strict_wgsl(&with_bools(2)).unwrap_err();
+    assert_eq!(err_bools.code, "E1017", "{}", err_bools.message);
+
+    // Splitting 2049 i32 ifs across two helper functions stays under 8192 bytes per function.
+    let split = format!(
+        "def first :: i32 -> i32\nfn first x = {}\n\
+         def second :: i32 -> i32\nfn second x = {}\n\
+         export def kernel :: i32 -> i32\nfn kernel x = first x + second x\n",
+        if_terms(1024),
+        if_terms(1025)
+    );
+    assert!(
+        strict_wgsl(&split).is_ok(),
+        "split across two functions fits"
+    );
+}
