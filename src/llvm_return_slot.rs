@@ -3,6 +3,84 @@ use super::*;
 /// The largest union result that gets a return slot. A function that returns a bigger union keeps its `ret`s.
 const MAX_SLOT_BYTES: usize = 1024;
 
+/// Byte threshold above which aggregates are lowered via stack slots and `@llvm.memcpy` (A45).
+pub(super) const LARGE_AGGREGATE_BYTES: usize = 4096;
+
+/// Scalar element threshold above which aggregates are lowered via stack slots and `@llvm.memcpy`
+/// even when their byte size is <= 4,096 bytes (PB54, matching LLVM's `instcombine-maxarray-size`).
+pub(super) const LARGE_AGGREGATE_ELEMENTS: usize = 1024;
+
+/// Flattened scalar element count of `ty`'s LLVM representation (PB54).
+pub(super) fn scalar_elements(ty: &Type, module: &CheckedModule) -> usize {
+    match ty {
+        Type::FixedArray(el, _) => fixed_length(ty).saturating_mul(scalar_elements(el, module)),
+        Type::Tuple(els) => els.iter().fold(0usize, |acc, el| {
+            acc.saturating_add(scalar_elements(el, module))
+        }),
+        Type::Record(id, args) => {
+            if module.records[*id].packed.is_some() {
+                let (bytes, _) = layout_bound(ty, module, false);
+                bytes.div_ceil(8).max(1)
+            } else {
+                let fields = module.types().record_fields(*id, args);
+                let base = fields.iter().fold(0usize, |acc, fty| {
+                    acc.saturating_add(scalar_elements(fty, module))
+                });
+                base.saturating_add(usize::from(drop_flag(ty, module).is_some()))
+            }
+        }
+        Type::Union(id, args) => {
+            if module.types().recursive(ty) {
+                1
+            } else {
+                match union_layout(*id, args, module) {
+                    UnionLayout::Enum => 1,
+                    UnionLayout::Common(payload) => {
+                        1usize.saturating_add(scalar_elements(&payload, module))
+                    }
+                    UnionLayout::General { units, .. } => 1usize
+                        .saturating_add(units)
+                        .saturating_add(usize::from(drop_flag(ty, module).is_some())),
+                    UnionLayout::TagInPadding {
+                        flat_payload: Some((payload, _)),
+                        ..
+                    } => 1usize.saturating_add(scalar_elements(&payload, module)),
+                    UnionLayout::TagInPadding {
+                        units,
+                        flat_payload: None,
+                        ..
+                    } => units,
+                    UnionLayout::Niche { payload, .. } => scalar_elements(&payload, module),
+                }
+            }
+        }
+        Type::String
+        | Type::Utf8String
+        | Type::Array(_)
+        | Type::List(_)
+        | Type::Function(..)
+        | Type::Dyn(_) => 2,
+        Type::Vec(_) => 3,
+        Type::Reference(..) if ty.is_descriptor_ref() => 2,
+        Type::Integer(128, _) => 2,
+        Type::Simd(v) => v.lanes() as usize,
+        _ => 1,
+    }
+}
+
+/// Whether `ty` is an aggregate exceeding either [`LARGE_AGGREGATE_BYTES`] or
+/// [`LARGE_AGGREGATE_ELEMENTS`] (A45 + PB54).
+pub(super) fn is_large_aggregate(ty: &Type, module: &CheckedModule) -> bool {
+    match ty {
+        Type::FixedArray(..) | Type::Tuple(..) => {}
+        Type::Record(id, _) if module.records[*id].packed.is_none() => {}
+        Type::Union(..) if !module.types().recursive(ty) => {}
+        _ => return false,
+    }
+    layout_bound(ty, module, false).0 > LARGE_AGGREGATE_BYTES
+        || scalar_elements(ty, module) > LARGE_AGGREGATE_ELEMENTS
+}
+
 /// Whether a function that returns `ty` may return through a slot: a union stored as a first-class
 /// aggregate of a tag and a payload (not a bare tag, and not a niche union, which is its payload
 /// alone: a `ptr` or a `%tz.string`) of a size that an entry-block `alloca` can hold cheaply. A
@@ -98,13 +176,11 @@ impl FunctionEmitter<'_, '_> {
         rewrite(&mut self.lines, &mut self.allocas, exits.count, &ty);
     }
 
-    /// A45: Replaces first-class aggregate SSA `load`, `insertvalue`, `extractvalue`, and `store`
-    /// instructions on aggregates larger than 4 KiB (`> 4096` bytes) with slot-backed GEP,
-    /// `@llvm.memcpy`, and `@llvm.memset` operations so LLVM's unoptimized SelectionDAG never
-    /// scalarizes tens of thousands of aggregate leaves.
+    /// A45 / PB54: Replaces first-class aggregate SSA `load`, `insertvalue`, `extractvalue`,
+    /// `store`, and `phi` instructions on large aggregates (`> 4096` bytes or `> 1024` scalar
+    /// elements) with slot-backed GEP, `@llvm.memcpy`, and `@llvm.memset` operations so LLVM's
+    /// SelectionDAG never scalarizes thousands of aggregate leaves.
     fn rewrite_large_aggregates(&mut self) {
-        const LARGE_AGGREGATE_BYTES: usize = 4096;
-
         let mut large_tys = BTreeSet::new();
         let mut field_tys: BTreeMap<(String, usize), String> = BTreeMap::new();
         for (agg, fields) in [
@@ -243,12 +319,7 @@ impl FunctionEmitter<'_, '_> {
                         }
                         _ => {}
                     }
-                    if layout_bound(&cur, self.module, false).0 > LARGE_AGGREGATE_BYTES
-                        && !self
-                            .lines
-                            .iter()
-                            .any(|l| l.contains(&format!(" = phi {llvm_ty} ")))
-                    {
+                    if is_large_aggregate(&cur, self.module) {
                         large_tys.insert(llvm_ty);
                     }
                 }
@@ -375,6 +446,113 @@ impl FunctionEmitter<'_, '_> {
             }
         }
 
+        // Pre-scan large `phi` instructions (PB54 C): assign a `(merge_slot, snap_slot)` pair
+        // per large `phi`, pre-populate `ptr_of[lhs] = (snap_slot, ty)` so loop back-edges and
+        // forward references resolve to the same slot, and record predecessor edge copies plus
+        // block-entry snapshots to insert in Pass 2 after all `ptr_of` entries are known.
+        let initial_block = if self.has_loop_prologue {
+            "loop"
+        } else {
+            "entry"
+        };
+        let mut phi_lines: BTreeSet<usize> = BTreeSet::new();
+        let mut block_phi_snaps: BTreeMap<String, Vec<(String, String, String, String)>> =
+            BTreeMap::new();
+        let mut pred_phi_copies: BTreeMap<String, Vec<(String, String, String, String)>> =
+            BTreeMap::new();
+        let mut need_spill: BTreeMap<String, String> = BTreeMap::new();
+        let mut slot_producing_defs: BTreeSet<String> = BTreeSet::new();
+        let mut defined_in_lines: BTreeSet<String> = BTreeSet::new();
+
+        {
+            let mut cur_block = initial_block.to_owned();
+            for (idx, line) in old_lines.iter().enumerate() {
+                if !line.starts_with(char::is_whitespace)
+                    && let Some(lbl) = line.trim_end().strip_suffix(':')
+                {
+                    cur_block = lbl.to_owned();
+                    continue;
+                }
+                let trimmed = line.trim_start();
+                let (core, dbg) = split_dbg(trimmed);
+                if let Some((lhs, rhs)) = core.split_once(" = ") {
+                    let lhs = lhs.trim();
+                    defined_in_lines.insert(lhs.to_owned());
+                    if let Some(rest) = rhs.strip_prefix("load ")
+                        && let Some((ty, _)) = rest.split_once(", ptr ")
+                        && large_tys.contains(ty)
+                    {
+                        slot_producing_defs.insert(lhs.to_owned());
+                    } else if let Some(rest) = rhs.strip_prefix("insertvalue ")
+                        && large_tys.iter().any(|t| rest.starts_with(&format!("{t} ")))
+                    {
+                        slot_producing_defs.insert(lhs.to_owned());
+                    } else if let Some(rest) = rhs.strip_prefix("extractvalue ")
+                        && let Some(ty) = large_tys
+                            .iter()
+                            .find(|t| rest.starts_with(&format!("{t} ")))
+                    {
+                        slot_producing_defs.insert(lhs.to_owned());
+                        let after_ty = &rest[ty.len() + 1..];
+                        if let Some((agg_val, _)) = split_trailing_indices(after_ty) {
+                            let agg_val = agg_val.trim();
+                            if agg_val.starts_with('%') {
+                                need_spill
+                                    .entry(agg_val.to_owned())
+                                    .or_insert_with(|| ty.clone());
+                            }
+                        }
+                    } else if let Some(rest) = rhs.strip_prefix("phi ")
+                        && let Some(ty) = large_tys
+                            .iter()
+                            .find(|t| rest.starts_with(&format!("{t} ")))
+                            .cloned()
+                        && let Some(incomings) = parse_phi_incomings(&rest[ty.len() + 1..])
+                    {
+                        let merge_slot = fresh();
+                        let snap_slot = fresh();
+                        self.allocas
+                            .push(format!("{merge_slot} = alloca {ty}, align 16"));
+                        self.allocas
+                            .push(format!("{snap_slot} = alloca {ty}, align 16"));
+                        ptr_of.insert(lhs.to_owned(), (snap_slot.clone(), ty.clone()));
+                        slot_producing_defs.insert(lhs.to_owned());
+                        phi_lines.insert(idx);
+                        block_phi_snaps.entry(cur_block.clone()).or_default().push((
+                            snap_slot,
+                            merge_slot.clone(),
+                            ty.clone(),
+                            dbg.clone(),
+                        ));
+                        let mut seen_preds = BTreeSet::new();
+                        for (val, pred) in incomings {
+                            if val.starts_with('%') {
+                                need_spill.entry(val.clone()).or_insert_with(|| ty.clone());
+                            }
+                            if seen_preds.insert(pred.clone()) {
+                                pred_phi_copies.entry(pred).or_default().push((
+                                    merge_slot.clone(),
+                                    ty.clone(),
+                                    val,
+                                    dbg.clone(),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        need_spill.retain(|ssa, _| !slot_producing_defs.contains(ssa));
+        for (ssa, ty) in &need_spill {
+            if !defined_in_lines.contains(ssa) {
+                let slot = fresh();
+                self.allocas.push(format!("{slot} = alloca {ty}, align 16"));
+                self.entry_lines
+                    .push(format!("store {ty} {ssa}, ptr {slot}"));
+                ptr_of.insert(ssa.clone(), (slot, ty.clone()));
+            }
+        }
+
         let is_adjacent_single_use = |idx: usize, ssa: &str| -> bool {
             if uses.get(ssa).copied().unwrap_or(0) != 1 {
                 return false;
@@ -405,6 +583,9 @@ impl FunctionEmitter<'_, '_> {
 
         // 1. `%dst = load TY, ptr SRC[, !...]`
         for (idx, line) in old_lines.iter().enumerate() {
+            if phi_lines.contains(&idx) {
+                continue;
+            }
             let trimmed = line.trim_start();
             let (core, dbg) = split_dbg(trimmed);
 
@@ -588,6 +769,97 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             out.push(rewritten);
+
+            if let Some((lhs, _)) = core.split_once(" = ")
+                && let Some(ty) = need_spill.get(lhs.trim()).cloned()
+            {
+                let lhs = lhs.trim();
+                let slot = fresh();
+                self.allocas.push(format!("{slot} = alloca {ty}, align 16"));
+                out.push(format!("  store {ty} {lhs}, ptr {slot}{dbg}"));
+                ptr_of.insert(lhs.to_owned(), (slot, ty));
+            }
+        }
+
+        // Pass 2 (PB54 C): splice `phi` entry snapshots (right after each block's remaining phis)
+        // and predecessor edge copies (right before each predecessor block's terminator).
+        if !block_phi_snaps.is_empty() || !pred_phi_copies.is_empty() {
+            let mut final_out = Vec::with_capacity(out.len() + block_phi_snaps.len() * 4);
+            let mut cur_block = initial_block.to_owned();
+            let mut pending_snaps = block_phi_snaps.remove(&cur_block);
+            let flush_snaps = |snaps: &mut Option<Vec<(String, String, String, String)>>,
+                               dst: &mut Vec<String>,
+                               fresh: &mut dyn FnMut() -> String,
+                               used_memcpy: &mut bool| {
+                if let Some(list) = snaps.take() {
+                    for (snap_slot, merge_slot, ty, dbg) in list {
+                        let sz = emit_sizeof(&ty, dst, fresh);
+                        *used_memcpy = true;
+                        dst.push(format!(
+                            "  call void @llvm.memcpy.p0.p0.{width}(ptr {snap_slot}, ptr {merge_slot}, {width} {sz}, i1 false){dbg}"
+                        ));
+                    }
+                }
+            };
+            for line in out {
+                if !line.starts_with(char::is_whitespace)
+                    && let Some(lbl) = line.trim_end().strip_suffix(':')
+                {
+                    flush_snaps(
+                        &mut pending_snaps,
+                        &mut final_out,
+                        &mut fresh,
+                        &mut used_memcpy,
+                    );
+                    cur_block = lbl.to_owned();
+                    pending_snaps = block_phi_snaps.remove(&cur_block);
+                    final_out.push(line);
+                    continue;
+                }
+                let trimmed = line.trim_start();
+                let is_phi = trimmed.contains(" = phi ");
+                if !is_phi {
+                    flush_snaps(
+                        &mut pending_snaps,
+                        &mut final_out,
+                        &mut fresh,
+                        &mut used_memcpy,
+                    );
+                }
+                if is_terminator(trimmed)
+                    && let Some(copies) = pred_phi_copies.remove(&cur_block)
+                {
+                    for (merge_slot, ty, val, dbg) in copies {
+                        if val == "zeroinitializer" {
+                            let sz = emit_sizeof(&ty, &mut final_out, &mut fresh);
+                            used_memset = true;
+                            final_out.push(format!(
+                                "  call void @llvm.memset.p0.{width}(ptr {merge_slot}, i8 0, {width} {sz}, i1 false){dbg}"
+                            ));
+                        } else if val == "undef" || val == "poison" {
+                            // No copy needed for undef/poison.
+                        } else if let Some((src_ptr, _)) = ptr_of.get(&val).cloned() {
+                            if src_ptr != merge_slot {
+                                let sz = emit_sizeof(&ty, &mut final_out, &mut fresh);
+                                used_memcpy = true;
+                                final_out.push(format!(
+                                    "  call void @llvm.memcpy.p0.p0.{width}(ptr {merge_slot}, ptr {src_ptr}, {width} {sz}, i1 false){dbg}"
+                                ));
+                            }
+                        } else {
+                            final_out.push(format!("  store {ty} {val}, ptr {merge_slot}{dbg}"));
+                        }
+                    }
+                }
+                final_out.push(line);
+            }
+            flush_snaps(
+                &mut pending_snaps,
+                &mut final_out,
+                &mut fresh,
+                &mut used_memcpy,
+            );
+            out = final_out;
         }
 
         if used_memcpy {
@@ -602,6 +874,55 @@ impl FunctionEmitter<'_, '_> {
         }
         self.lines = out;
     }
+}
+
+fn is_terminator(trimmed: &str) -> bool {
+    trimmed.starts_with("br ")
+        || trimmed.starts_with("switch ")
+        || trimmed.starts_with("ret ")
+        || trimmed == "unreachable"
+        || trimmed.starts_with("unreachable ")
+        || trimmed.starts_with("indirectbr ")
+        || trimmed.starts_with("resume ")
+}
+
+fn parse_phi_incomings(rest: &str) -> Option<Vec<(String, String)>> {
+    let mut pairs = Vec::new();
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] != b'[' {
+            return None;
+        }
+        i += 1;
+        let start = i;
+        let mut depth = 1usize;
+        while i < bytes.len() && depth > 0 {
+            match bytes[i] {
+                b'[' => depth += 1,
+                b']' => depth -= 1,
+                _ => {}
+            }
+            if depth > 0 {
+                i += 1;
+            }
+        }
+        if depth != 0 {
+            return None;
+        }
+        let inner = rest[start..i].trim();
+        i += 1;
+        let (val, pred) = inner.rsplit_once(',')?;
+        let pred = pred.trim().strip_prefix('%')?;
+        pairs.push((val.trim().to_owned(), pred.to_owned()));
+    }
+    (!pairs.is_empty()).then_some(pairs)
 }
 
 fn is_ssa_ident_byte(b: u8) -> bool {

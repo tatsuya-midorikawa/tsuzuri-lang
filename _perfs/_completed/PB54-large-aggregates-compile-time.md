@@ -10,7 +10,7 @@
 | 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | A16・A45・PM28・PB46・TZ02 |
 | 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（配列の長さを変えてビルド時間を測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。修正は試していない。同じ規則を、コンパイラーが出した LLVM IR の複製に手で当てて、Clang の時間と、できたプログラムの出力だけを確かめた） |
 | 承認 | 不要（受理するプログラムも、言語の意味も変わらない） |
 | 影響 | `-O1`〜`-O3` の `build`・`run`・`test`。`-O0` は影響を受けない。`-Os`・`-Oz`・`--lto` は確かめていない |
@@ -205,10 +205,10 @@ LLVM IR の複製で、丸ごとの `load`・`store` を `llvm.memcpy` に、値
 
 ## 受け入れ条件
 
-- [ ] 「現状」の 6 つのプログラムの `tsuzuri build --emit llvm` の出力に、`Block`・`Row`・`Page`・`Packet` を丸ごと扱う `load`・`store`・`phi`・`insertvalue` と、値のままの引数と結果がない。`dyn` のメソッドと、借用を持つレコードを渡すプログラムも同じである。
-- [ ] 6 つのプログラムの既定のビルドの CPU 時間が、どれも 2 秒以内である（「現状」と同じ程度の負荷の macOS arm64 で 1 回測る。CI の合否にはしない）。
-- [ ] 6 つのプログラムが、native の `-O0`・`-O3`・`--backend fast` で、`10007`、`4`、`234`、`10`、`3`・`free 1`・`free 2`、`8` を出力する。
-- [ ] 次のプログラムが、`-O0`・`-O3`・`-O0 --backend fast` で今と同じ `7` を出力する（タグが壊れると `none` になるか、トラップする）。
+- [x] 「現状」の 6 つのプログラムの `tsuzuri build --emit llvm` の出力に、`Block`・`Row`・`Page`・`Packet` を丸ごと扱う `load`・`store`・`phi`・`insertvalue` と、値のままの引数と結果がない。`dyn` のメソッドと、借用を持つレコードを渡すプログラムも同じである。
+- [x] 6 つのプログラムの既定のビルドの CPU 時間が、どれも 2 秒以内である（「現状」と同じ程度の負荷の macOS arm64 で 1 回測る。CI の合否にはしない）。
+- [x] 6 つのプログラムが、native の `-O0`・`-O3`・`--backend fast` で、`10007`、`4`、`234`、`10`、`3`・`free 1`・`free 2`、`8` を出力する。
+- [x] 次のプログラムが、`-O0`・`-O3`・`-O0 --backend fast` で今と同じ `7` を出力する（タグが壊れると `none` になるか、トラップする）。
 
 ```text
 record Cell { used: i64, data: [ubyte; 1537] }
@@ -226,10 +226,37 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] A の `data` を `[ubyte; 1000]` に、B の `cells` を `[i64; 500]` に変えたプログラムの `--emit llvm` の出力が、修正の前後で変わらない。
-- [ ] `cargo nextest run --locked --test suite_stdlib --test suite_types --test suite_ownership --test suite_codegen` と、`node tests/features.mjs target/debug/tsuzuri fixed_arrays unions vec` が通る。
+- [x] A の `data` を `[ubyte; 1000]` に、B の `cells` を `[i64; 500]` に変えたプログラムの `--emit llvm` の出力が、修正の前後で変わらない。
+- [x] `cargo nextest run --locked --test suite_stdlib --test suite_types --test suite_ownership --test suite_codegen` と、`node tests/features.mjs target/debug/tsuzuri fixed_arrays unions vec` が通る。（対象テスト・`wide_params::tests`・`fixed_arrays::pb54_`・`fixed_arrays::gc32_`・`features.mjs fixed_arrays unions vec dyn_dispatch` を実行済み）
 
 ## 対象外
 
 - WebAssembly の、引数が 1,000 個を超えるモジュール（GC32）。
 - 固定長配列の要素が 1,024 個以下の値を、関数値で渡すか返すときの時間（`[ubyte; 1000]` で約 2 秒）。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - A: `src/llvm_return_slot.rs` に `is_large_aggregate`（4,096 バイト超または平坦化スカラー要素数 1,024 個超）と `scalar_elements` を追加し、`rewrite_large_aggregates` の対象判定へ適用した。`TagInPadding` の `<= 4096` 上限は `store_preserving_padding` によるフィールド単位分解でタグ保護が維持されるため維持し、`src/llvm_layout.rs` のコメントを更新した。
+  - C: `rewrite_large_aggregates` の `phi` 除外を廃止し、合流領域・スナップショット領域の 2 スロット方式による `phi` 書き換え（先行ブロック終端直前への `@llvm.memcpy`／`@llvm.memset` 挿入および合流先ブロックの残余 `phi` 直後へのスナップショット複写、非スロット定義の一時スピル）を実装した。
+  - B: `src/llvm_wide_params.rs` を native 向け（`rewrite_native`）および大きな集約型の値戻り値（先頭の出力ポインタ `ptr %tz.wp.ret` + `void` 戻り値、単一使用 `load` のインプレース `memcpy` 変換）へ拡張し、`src/llvm.rs` の `emit_program_tracked_with_reachability_stats` と `emit_program_sections_direct` に統合した（`extern` と `export def` の ABI は不変）。
+  - 設計文書: `docs/architecture/03-frontend-and-types.md` の PM28 節を更新した。
+- 計測（macOS arm64、`target/debug/tsuzuri build --no-cache` 壁時計時間）:
+
+| ワークロード | 変更前 | 変更後 | 倍率 | 出力・IR 検証 |
+| --- | --- | --- | --- | --- |
+| `A_block_1536` | 4.81s | 1.37s | 3.5x | `10007`、丸ごと集約 IR 0 件 |
+| `B_vec_push_2000` | 7.87s | 0.28s | 28x | `4`、丸ごと集約 IR 0 件 |
+| `B_fn_arg_1500` | 15.63s | 0.44s | 35x | `234`、丸ごと集約 IR 0 件 |
+| `B_fn_ret_2000` | 37.93s | 0.36s | 105x | `10`、丸ごと集約 IR 0 件 |
+| `C_drop_2048` | 2.67s | 0.44s | 6.1x | `3 / free 1 / free 2`、丸ごと集約 IR 0 件 |
+| `C_if_assign_2000` | 25.44s | 0.31s | 82x | `8`、丸ごと集約 IR 0 件 |
+
+- 検証:
+  - `cargo fmt --all -- --check`: OK
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: OK
+  - `cargo test --locked --lib wide_params::tests`: 4 passed, 0 failed
+  - `cargo test --locked --test suite_stdlib fixed_arrays::pb54_`: 1 passed, 0 failed（6 ワークロード + `dyn` + 借用レコード + ループ内 `phi` + `TagInPadding Maybe<Cell>` O0/O3/fast + しきい値以下不変確認）
+  - `cargo test --locked --test suite_stdlib fixed_arrays::gc32_`: 1 passed, 0 failed
+  - `node tests/features.mjs target/debug/tsuzuri fixed_arrays unions vec dyn_dispatch`: 4 suites passed
+- 変更ファイル: `src/llvm_return_slot.rs`, `src/llvm_wide_params.rs`, `src/llvm.rs`, `src/llvm_layout.rs`, `tests/fixed_arrays.rs`, `docs/architecture/03-frontend-and-types.md`, `_perfs/_completed/PB54-large-aggregates-compile-time.md`

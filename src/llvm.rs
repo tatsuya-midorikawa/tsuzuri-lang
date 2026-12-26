@@ -3311,6 +3311,11 @@ fn emit_program_tracked_with_reachability_stats(
     };
     let output = if wasm {
         wide_params::rewrite_wasm(output, instrumentation.memory64)
+    } else {
+        wide_params::rewrite_native(output)
+    };
+    let output = if wasm {
+        output
     } else if spawn {
         let (opaque, always_entry) = preempt::opaque_functions(module, &function_names);
         let output = preempt::with_preemption_checks_for(
@@ -5910,7 +5915,7 @@ fn emit_program_sections_direct(
     if stats.exhausted || sections.is_empty() {
         return Ok(None);
     }
-    if wasm && wide_params::sections_need_wasm_rewrite(&sections, instrumentation.memory64) {
+    if wide_params::sections_need_rewrite(&sections, wasm, instrumentation.memory64) {
         return Ok(None);
     }
     let mut declared = BTreeSet::new();

@@ -1,28 +1,72 @@
-//! Rewrites WebAssembly functions whose flattened scalar parameter count exceeds V8's
-//! 1,000-parameter limit (GC32) so aggregate parameters with more than 16 scalar leaves are
-//! passed indirectly by pointer.
+//! Rewrites internal functions and indirect calls that pass or return large aggregates by value
+//! (GC32 + PB54) so their arguments and return values cross call boundaries by pointer instead of
+//! first-class aggregates:
 //!
-//! The decision depends solely on the LLVM function signature `(return_type, param_types)` and
-//! module type definitions, so `define`, `declare`, direct calls, indirect calls, and split
-//! codegen units always agree on the calling convention.
+//! - **GC32 (WebAssembly)**: when a signature's flattened scalar parameter count exceeds V8's
+//!   1,000-parameter limit, aggregate parameters with more than 16 scalar leaves are passed by
+//!   pointer.
+//! - **PB54 (Native + WebAssembly)**: any internal function or indirect call taking or returning
+//!   an aggregate exceeding 4,096 bytes or 1,024 scalar elements passes those arguments by pointer
+//!   and returns large-aggregate results through a leading output pointer, using `@llvm.memcpy` /
+//!   `@llvm.memset` instead of first-class aggregate `load` / `store`.
+//!
+//! Public `export def` and external C `extern` ABIs are never modified.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use super::traps;
 
-/// Maximum WebAssembly parameter count allowed before rewriting wide aggregate parameters.
+/// Maximum WebAssembly parameter count allowed before rewriting wide aggregate parameters (GC32).
 const WASM_MAX_PARAMS: usize = 1000;
 
 /// Aggregate parameters with strictly more than this many scalar leaves are passed by pointer
-/// when a WebAssembly signature exceeds [`WASM_MAX_PARAMS`]. Matches `FLATTEN_LEAVES` in
+/// when a WebAssembly signature exceeds [`WASM_MAX_PARAMS`] (GC32). Matches `FLATTEN_LEAVES` in
 /// `crates/tsuzuri-fast-backend/src/wasm/abi.rs`.
 const WIDE_PARAM_SCALARS: usize = 16;
 
-/// Aggregates larger than this byte threshold are copied with `@llvm.memcpy` / `@llvm.memset`
-/// instead of first-class aggregate `load` / `store` (matching `LARGE_AGGREGATE_BYTES` in
-/// `src/llvm_return_slot.rs`).
-const MEMCPY_THRESHOLD_BYTES: usize = 4096;
+/// Byte threshold for large aggregates (A45 / PB54).
+const LARGE_AGGREGATE_BYTES: usize = 4096;
+
+/// Scalar element threshold for large aggregates (PB54, matching LLVM's `instcombine-maxarray-size`).
+const LARGE_AGGREGATE_ELEMENTS: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Native,
+    Wasm { memory64: bool },
+}
+
+impl Mode {
+    fn ptr_bytes(self) -> usize {
+        match self {
+            Self::Native | Self::Wasm { memory64: true } => 8,
+            Self::Wasm { memory64: false } => 4,
+        }
+    }
+
+    fn width(self) -> &'static str {
+        match self {
+            Self::Native | Self::Wasm { memory64: true } => "i64",
+            Self::Wasm { memory64: false } => "i32",
+        }
+    }
+
+    fn is_wasm(self) -> bool {
+        matches!(self, Self::Wasm { .. })
+    }
+}
+
+struct SigPlan {
+    indirect_return: bool,
+    indirect_params: Vec<bool>,
+}
+
+impl SigPlan {
+    fn is_noop(&self) -> bool {
+        !self.indirect_return && !self.indirect_params.iter().any(|&b| b)
+    }
+}
 
 /// Parsed `%name = type <body>` definitions and memoized scalar-leaf / size queries.
 struct TypeTable<'a> {
@@ -258,59 +302,104 @@ impl<'a> TypeTable<'a> {
         total
     }
 
-    /// Returns which parameter indices of `(ret_type, param_types)` must be passed indirectly
-    /// under GC32's WebAssembly wide-parameter rule. Empty when no rewrite is needed.
-    fn wasm_indirect_params(&mut self, ret_type: &str, param_types: &[&str]) -> Vec<bool> {
-        if self.wasm_param_count(ret_type, param_types) <= WASM_MAX_PARAMS {
-            return Vec::new();
-        }
-        let mask: Vec<bool> = param_types
+    fn is_large_aggregate(&mut self, ty: &str) -> bool {
+        self.is_aggregate(ty)
+            && (self.layout(ty).0 > LARGE_AGGREGATE_BYTES
+                || self.scalar_count(ty) > LARGE_AGGREGATE_ELEMENTS)
+    }
+
+    fn plan_signature(&mut self, mode: Mode, ret_type: &str, param_types: &[&str]) -> SigPlan {
+        let indirect_return = self.is_large_aggregate(ret_type);
+        let wasm_wide =
+            mode.is_wasm() && self.wasm_param_count(ret_type, param_types) > WASM_MAX_PARAMS;
+        let indirect_params = param_types
             .iter()
-            .map(|ty| self.is_aggregate(ty) && self.scalar_count(ty) > WIDE_PARAM_SCALARS)
+            .map(|ty| {
+                self.is_large_aggregate(ty)
+                    || (wasm_wide
+                        && self.is_aggregate(ty)
+                        && self.scalar_count(ty) > WIDE_PARAM_SCALARS)
+            })
             .collect();
-        if mask.iter().any(|&indirect| indirect) {
-            mask
-        } else {
-            Vec::new()
+        SigPlan {
+            indirect_return,
+            indirect_params,
         }
     }
 
     fn should_memcpy(&mut self, ty: &str) -> bool {
-        self.layout(ty).0 > MEMCPY_THRESHOLD_BYTES
+        self.is_large_aggregate(ty)
     }
 }
 
+fn is_internal_symbol(name: &str) -> bool {
+    name.starts_with("@tz.") || name.starts_with("@\"tz.")
+}
+
+fn collect_internal_defines(ir: &str) -> BTreeSet<&str> {
+    let mut names = BTreeSet::new();
+    for line in ir.lines() {
+        if line.starts_with("define internal ")
+            && let Some(call) = traps::callable(line, true)
+        {
+            names.insert(call.name);
+        }
+    }
+    names
+}
+
 /// Fast check used by `emit_program_sections_direct` to decide whether split sections must fall
-/// back to full-module IR so [`rewrite_wasm`] can rewrite wide WebAssembly signatures.
-pub(super) fn sections_need_wasm_rewrite(sections: &[String], memory64: bool) -> bool {
-    let ptr_bytes = if memory64 { 8 } else { 4 };
-    let mut types = TypeTable::from_sections(sections, ptr_bytes);
+/// back to full-module IR so [`rewrite_wasm`] / [`rewrite_native`] can rewrite signatures.
+pub(super) fn sections_need_rewrite(sections: &[String], wasm: bool, memory64: bool) -> bool {
+    let mode = if wasm {
+        Mode::Wasm { memory64 }
+    } else {
+        Mode::Native
+    };
+    let mut types = TypeTable::from_sections(sections, mode.ptr_bytes());
+    let mut internal_defs = BTreeSet::new();
     for section in sections {
-        if text_needs_wasm_rewrite(section, &mut types) {
+        for line in section.lines() {
+            if line.starts_with("define internal ")
+                && let Some(call) = traps::callable(line, true)
+            {
+                internal_defs.insert(call.name);
+            }
+        }
+    }
+    for section in sections {
+        if text_needs_rewrite(section, mode, &internal_defs, &mut types) {
             return true;
         }
     }
     false
 }
 
-fn text_needs_wasm_rewrite(ir: &str, types: &mut TypeTable<'_>) -> bool {
+fn text_needs_rewrite(
+    ir: &str,
+    mode: Mode,
+    internal_defs: &BTreeSet<&str>,
+    types: &mut TypeTable<'_>,
+) -> bool {
     for line in ir.lines() {
-        if line.starts_with("define ") {
+        if line.starts_with("define internal ") {
             if let Some(hdr) = parse_header_line(line) {
                 let param_tys: Vec<&str> = hdr.params.iter().map(|p| p.ty).collect();
                 if !types
-                    .wasm_indirect_params(hdr.ret_type, &param_tys)
-                    .is_empty()
+                    .plan_signature(mode, hdr.ret_type, &param_tys)
+                    .is_noop()
                 {
                     return true;
                 }
             }
         } else if line.starts_with("declare ") {
-            if let Some(hdr) = parse_header_line(line) {
+            if let Some(hdr) = parse_header_line(line)
+                && is_internal_symbol(hdr.name)
+            {
                 let param_tys: Vec<&str> = hdr.params.iter().map(|p| p.ty).collect();
                 if !types
-                    .wasm_indirect_params(hdr.ret_type, &param_tys)
-                    .is_empty()
+                    .plan_signature(mode, hdr.ret_type, &param_tys)
+                    .is_noop()
                 {
                     return true;
                 }
@@ -319,12 +408,15 @@ fn text_needs_wasm_rewrite(ir: &str, types: &mut TypeTable<'_>) -> bool {
             && line.contains("call ")
             && let Some(call) = traps::callable(line, false)
             && !call.name.starts_with("@llvm.")
+            && (call.name.starts_with('%')
+                || internal_defs.contains(call.name)
+                || is_internal_symbol(call.name))
             && let Some(parsed) = parse_call_line(line, &call)
         {
             let param_tys: Vec<&str> = parsed.args.iter().map(|a| a.ty).collect();
             if !types
-                .wasm_indirect_params(parsed.ret_type, &param_tys)
-                .is_empty()
+                .plan_signature(mode, parsed.ret_type, &param_tys)
+                .is_noop()
             {
                 return true;
             }
@@ -333,25 +425,36 @@ fn text_needs_wasm_rewrite(ir: &str, types: &mut TypeTable<'_>) -> bool {
     false
 }
 
-/// Rewrites any WebAssembly function signature with more than 1,000 flattened scalar parameters so
-/// aggregate parameters with more than 16 scalar leaves are passed by pointer (GC32).
-/// Returns `ir` unchanged (without copying) when no signature exceeds the threshold.
+/// Rewrites WebAssembly signatures exceeding 1,000 flattened scalar parameters (GC32) and large
+/// aggregate parameters/returns (PB54). Returns `ir` unchanged when no signature qualifies.
 pub(super) fn rewrite_wasm(ir: String, memory64: bool) -> String {
-    let ptr_bytes = if memory64 { 8 } else { 4 };
-    let mut types = TypeTable::from_ir(&ir, ptr_bytes);
-    if !text_needs_wasm_rewrite(&ir, &mut types) {
+    rewrite(ir, Mode::Wasm { memory64 })
+}
+
+/// Rewrites native internal signatures and indirect calls that take or return large aggregates
+/// (> 4,096 bytes or > 1,024 scalar elements, PB54). Returns `ir` unchanged when none qualify.
+pub(super) fn rewrite_native(ir: String) -> String {
+    rewrite(ir, Mode::Native)
+}
+
+fn rewrite(ir: String, mode: Mode) -> String {
+    let internal_defs = collect_internal_defines(&ir);
+    let mut types = TypeTable::from_ir(&ir, mode.ptr_bytes());
+    if !text_needs_rewrite(&ir, mode, &internal_defs, &mut types) {
         return ir;
     }
 
-    let width = if memory64 { "i64" } else { "i32" };
+    let width = mode.width();
     let mut output = String::with_capacity(ir.len() + ir.len() / 16);
     let mut used_memcpy = false;
     let mut used_memset = false;
+    let mut attr_groups = AttrGroupRemap::from_ir(&ir);
 
     let mut lines = ir.split_inclusive('\n').peekable();
     while let Some(line) = lines.next() {
         if line.starts_with("declare ") {
-            if let Some(rewritten) = rewrite_declare_line(line, &mut types) {
+            if let Some(rewritten) = rewrite_declare_line(line, mode, &mut types, &mut attr_groups)
+            {
                 output.push_str(&rewritten);
             } else {
                 output.push_str(line);
@@ -366,8 +469,11 @@ pub(super) fn rewrite_wasm(ir: String, memory64: bool) -> String {
             }
             rewrite_function(
                 &fn_lines,
+                mode,
+                &internal_defs,
                 &mut types,
                 width,
+                &mut attr_groups,
                 &mut used_memcpy,
                 &mut used_memset,
                 &mut output,
@@ -377,58 +483,274 @@ pub(super) fn rewrite_wasm(ir: String, memory64: bool) -> String {
         }
     }
 
-    if used_memcpy || used_memset {
+    if used_memcpy || used_memset || !attr_groups.extra_groups.is_empty() {
         if !output.ends_with('\n') {
             output.push('\n');
         }
+        let has_decl = |ir: &str, symbol: &str| {
+            ir.lines()
+                .any(|line| line.trim_start().starts_with("declare ") && line.contains(symbol))
+        };
         if used_memcpy {
-            let decl = format!(
-                "declare void @llvm.memcpy.p0.p0.{width}(ptr noalias writeonly, ptr noalias readonly, {width}, i1 immarg)\n"
-            );
-            if !output.contains(&format!("@llvm.memcpy.p0.p0.{width}(")) {
-                output.push_str(&decl);
+            let symbol = format!("@llvm.memcpy.p0.p0.{width}(");
+            if !has_decl(&output, &symbol) {
+                output.push_str(&format!(
+                    "declare void @llvm.memcpy.p0.p0.{width}(ptr noalias writeonly, ptr noalias readonly, {width}, i1 immarg)\n"
+                ));
             }
         }
         if used_memset {
-            let decl = format!(
-                "declare void @llvm.memset.p0.{width}(ptr writeonly, i8, {width}, i1 immarg)\n"
-            );
-            if !output.contains(&format!("@llvm.memset.p0.{width}(")) {
-                output.push_str(&decl);
+            let symbol = format!("@llvm.memset.p0.{width}(");
+            if !has_decl(&output, &symbol) {
+                output.push_str(&format!(
+                    "declare void @llvm.memset.p0.{width}(ptr writeonly, i8, {width}, i1 immarg)\n"
+                ));
             }
+        }
+        for group in &attr_groups.extra_groups {
+            output.push_str(group);
         }
     }
 
     output
 }
 
-fn rewrite_declare_line(line: &str, types: &mut TypeTable<'_>) -> Option<String> {
+/// Strips LLVM memory-effect attributes (`memory(...)`, `readnone`, `readonly`, `writeonly`) from
+/// an attribute suffix or `attributes #N = { ... }` body when value parameters or returns become
+/// indirect pointers.
+fn strip_inline_memory_effects(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut in_quotes = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quotes {
+            out.push(b as char);
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                out.push(bytes[i] as char);
+            } else if b == b'"' {
+                in_quotes = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_quotes = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        let left_boundary = i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'{' | b',' | b')');
+        if left_boundary && text[i..].starts_with("memory(") {
+            let mut j = i + "memory(".len();
+            let mut depth = 1usize;
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if out.ends_with(' ')
+                && j < bytes.len()
+                && matches!(bytes[j], b' ' | b'}' | b',' | b'\r' | b'\n')
+            {
+                out.pop();
+            } else if out.ends_with('{') && bytes.get(j) == Some(&b' ') {
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+        let mut matched_kw = None;
+        if left_boundary {
+            for kw in ["readnone", "readonly", "writeonly"] {
+                if text[i..].starts_with(kw) {
+                    let end = i + kw.len();
+                    let right_boundary = end == bytes.len()
+                        || matches!(
+                            bytes[end],
+                            b' ' | b'\t' | b'}' | b'{' | b',' | b'\r' | b'\n'
+                        );
+                    if right_boundary {
+                        matched_kw = Some(end);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(mut j) = matched_kw {
+            if out.ends_with(' ')
+                && j < bytes.len()
+                && matches!(bytes[j], b' ' | b'}' | b',' | b'\r' | b'\n')
+            {
+                out.pop();
+            } else if out.ends_with('{') && bytes.get(j) == Some(&b' ') {
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+        out.push(b as char);
+        i += 1;
+    }
+    out
+}
+
+struct AttrGroupRemap {
+    groups: BTreeMap<u32, String>,
+    remapped: BTreeMap<u32, u32>,
+    next_id: u32,
+    extra_groups: Vec<String>,
+}
+
+impl AttrGroupRemap {
+    fn from_ir(ir: &str) -> Self {
+        let mut groups = BTreeMap::new();
+        let mut max_id = 0u32;
+        let mut saw_any = false;
+        for line in ir.lines() {
+            if let Some(rest) = line.strip_prefix("attributes #")
+                && let Some((id_str, rhs)) = rest.split_once(" = ")
+                && let Ok(id) = id_str.trim().parse::<u32>()
+                && let Some(inner) = rhs
+                    .trim()
+                    .strip_prefix('{')
+                    .and_then(|s| s.strip_suffix('}'))
+            {
+                groups.insert(id, inner.to_owned());
+                if !saw_any || id > max_id {
+                    max_id = id;
+                    saw_any = true;
+                }
+            }
+        }
+        Self {
+            groups,
+            remapped: BTreeMap::new(),
+            next_id: if saw_any { max_id + 1 } else { 0 },
+            extra_groups: Vec::new(),
+        }
+    }
+
+    fn remap_suffix(&mut self, suffix: &str) -> String {
+        let stripped = strip_inline_memory_effects(suffix);
+        if self.groups.is_empty() || !stripped.contains('#') {
+            return stripped;
+        }
+        let bytes = stripped.as_bytes();
+        let mut out = String::with_capacity(stripped.len());
+        let mut i = 0;
+        let mut in_quotes = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_quotes {
+                out.push(b as char);
+                if b == b'\\' && i + 1 < bytes.len() {
+                    i += 1;
+                    out.push(bytes[i] as char);
+                } else if b == b'"' {
+                    in_quotes = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_quotes = true;
+                out.push('"');
+                i += 1;
+                continue;
+            }
+            if b == b'#'
+                && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b')'))
+                && i + 1 < bytes.len()
+                && bytes[i + 1].is_ascii_digit()
+            {
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let right_ok = j == bytes.len()
+                    || matches!(bytes[j], b' ' | b'\t' | b',' | b'{' | b'!' | b'\r' | b'\n');
+                if right_ok
+                    && let Ok(id) = stripped[i + 1..j].parse::<u32>()
+                    && let Some(body) = self.groups.get(&id).cloned()
+                {
+                    let cleaned = strip_inline_memory_effects(&body);
+                    if cleaned != body {
+                        let new_id = *self.remapped.entry(id).or_insert_with(|| {
+                            let assigned = self.next_id;
+                            self.next_id += 1;
+                            self.extra_groups
+                                .push(format!("attributes #{assigned} = {{{cleaned}}}\n"));
+                            assigned
+                        });
+                        let _ = write!(out, "#{new_id}");
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+            out.push(b as char);
+            i += 1;
+        }
+        out
+    }
+}
+
+fn rewrite_declare_line(
+    line: &str,
+    mode: Mode,
+    types: &mut TypeTable<'_>,
+    attr_groups: &mut AttrGroupRemap,
+) -> Option<String> {
     let hdr = parse_header_line(line)?;
-    let param_tys: Vec<&str> = hdr.params.iter().map(|p| p.ty).collect();
-    let indirect = types.wasm_indirect_params(hdr.ret_type, &param_tys);
-    if indirect.is_empty() {
+    if !is_internal_symbol(hdr.name) {
         return None;
     }
-    let mut out = String::with_capacity(line.len());
-    out.push_str(&line[..=hdr.open]);
+    let param_tys: Vec<&str> = hdr.params.iter().map(|p| p.ty).collect();
+    let plan = types.plan_signature(mode, hdr.ret_type, &param_tys);
+    if plan.is_noop() {
+        return None;
+    }
+    let mut out = String::with_capacity(line.len() + 16);
+    if plan.indirect_return {
+        out.push_str(&replace_header_return_void(&line[..hdr.name_start]));
+        out.push_str(&line[hdr.name_start..=hdr.open]);
+    } else {
+        out.push_str(&line[..=hdr.open]);
+    }
+    let mut first = true;
+    if plan.indirect_return {
+        out.push_str("ptr");
+        first = false;
+    }
     for (idx, param) in hdr.params.iter().enumerate() {
-        if idx > 0 {
+        if !first {
             out.push_str(", ");
         }
-        if indirect[idx] {
+        first = false;
+        if plan.indirect_params[idx] {
             out.push_str("ptr");
         } else {
             out.push_str(param.raw);
         }
     }
-    out.push_str(&line[hdr.close..]);
+    out.push_str(&attr_groups.remap_suffix(&line[hdr.close..]));
     Some(out)
 }
 
+#[expect(clippy::too_many_arguments)]
 fn rewrite_function(
     fn_lines: &[&str],
+    mode: Mode,
+    internal_defs: &BTreeSet<&str>,
     types: &mut TypeTable<'_>,
     width: &str,
+    attr_groups: &mut AttrGroupRemap,
     used_memcpy: &mut bool,
     used_memset: &mut bool,
     output: &mut String,
@@ -440,26 +762,40 @@ fn rewrite_function(
         }
         return;
     };
+    let is_internal_def = define.starts_with("define internal ");
     let param_tys: Vec<&str> = hdr.params.iter().map(|p| p.ty).collect();
-    let header_indirect = types.wasm_indirect_params(hdr.ret_type, &param_tys);
+    let header_plan = if is_internal_def {
+        types.plan_signature(mode, hdr.ret_type, &param_tys)
+    } else {
+        SigPlan {
+            indirect_return: false,
+            indirect_params: vec![false; param_tys.len()],
+        }
+    };
 
-    // Quick check: does this function need header rewriting or any call rewriting?
+    let should_rewrite_call = |call_name: &str| {
+        !call_name.starts_with("@llvm.")
+            && (call_name.starts_with('%')
+                || internal_defs.contains(call_name)
+                || is_internal_symbol(call_name))
+    };
+
     let mut has_call_rewrite = false;
     for &line in &fn_lines[1..] {
         if line.starts_with(' ')
             && line.contains("call ")
             && let Some(call) = traps::callable(line, false)
-            && !call.name.starts_with("@llvm.")
+            && should_rewrite_call(call.name)
             && let Some(parsed) = parse_call_line(line, &call)
         {
             let tys: Vec<&str> = parsed.args.iter().map(|a| a.ty).collect();
-            if !types.wasm_indirect_params(parsed.ret_type, &tys).is_empty() {
+            if !types.plan_signature(mode, parsed.ret_type, &tys).is_noop() {
                 has_call_rewrite = true;
                 break;
             }
         }
     }
-    if header_indirect.is_empty() && !has_call_rewrite {
+    if header_plan.is_noop() && !has_call_rewrite {
         for l in fn_lines {
             output.push_str(l);
         }
@@ -469,15 +805,26 @@ fn rewrite_function(
     // Rewrite define header if needed and record caller-visible indirect param pointers.
     let mut own_indirect_params: BTreeMap<usize, (String, String)> = BTreeMap::new();
     let mut param_name_to_ptr: BTreeMap<String, (String, String)> = BTreeMap::new();
-    if header_indirect.is_empty() {
+    if header_plan.is_noop() {
         output.push_str(define);
     } else {
-        output.push_str(&define[..=hdr.open]);
+        if header_plan.indirect_return {
+            output.push_str(&replace_header_return_void(&define[..hdr.name_start]));
+            output.push_str(&define[hdr.name_start..=hdr.open]);
+        } else {
+            output.push_str(&define[..=hdr.open]);
+        }
+        let mut first = true;
+        if header_plan.indirect_return {
+            output.push_str("ptr %tz.wp.ret");
+            first = false;
+        }
         for (idx, param) in hdr.params.iter().enumerate() {
-            if idx > 0 {
+            if !first {
                 output.push_str(", ");
             }
-            if header_indirect[idx] {
+            first = false;
+            if header_plan.indirect_params[idx] {
                 let ptr_name = format!("%tz.wp.arg.{idx}");
                 own_indirect_params.insert(idx, (param.ty.to_owned(), ptr_name.clone()));
                 if let Some(orig_name) = param.name {
@@ -491,24 +838,17 @@ fn rewrite_function(
                 output.push_str(param.raw);
             }
         }
-        output.push_str(&define[hdr.close..]);
+        output.push_str(&attr_groups.remap_suffix(&define[hdr.close..]));
     }
 
     let body_lines = &fn_lines[1..];
-    // Count SSA uses across all body lines (excluding LHS of `=`).
     let uses = count_ssa_uses(body_lines);
 
-    // Check which indirect parameters can be forwarded directly via `memcpy` instead of loaded at
-    // entry: when `should_memcpy(ty)` is true and the parameter's only use in the body is either:
-    //   1. `store <ty> %param, ptr %dst ...` (replaced in-place with `memcpy(%dst, %ptr, sizeof)`),
-    //   2. or passed directly as a rewritten argument to a call (handled at the call site).
+    // 1. Identify single-use indirect parameters forwarded straight into `store <ty> %param, ptr %dst`.
     let mut single_store_forward: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
     let mut elided_entry_loads: BTreeSet<String> = BTreeSet::new();
     for (orig_name, (ty, ptr_name)) in &param_name_to_ptr {
-        if !types.should_memcpy(ty) {
-            continue;
-        }
-        if uses.get(orig_name).copied().unwrap_or(0) != 1 {
+        if !types.should_memcpy(ty) || uses.get(orig_name).copied().unwrap_or(0) != 1 {
             continue;
         }
         for (line_idx, &line) in body_lines.iter().enumerate() {
@@ -524,29 +864,92 @@ fn rewrite_function(
         }
     }
 
-    // Pre-scan call sites to identify pure-gap single-use `load` instructions that can be elided
-    // into `memcpy` directly from the load's source pointer when `should_memcpy(ty)` is true.
+    // 2. Pre-scan `load` definitions, call sites, and `ret` lines to elide single-use aggregate
+    // loads/stores into direct `memcpy` operations.
     let mut elided_loads: BTreeSet<usize> = BTreeSet::new();
+    // Single-use `load` feeding `ret <ret_type> %v` directly: replace the `load` in place with
+    // `memcpy(%tz.wp.ret, %src)` so any intervening `@llvm.lifetime.end` / cleanup stays valid.
+    let mut load_in_place_to_ret: BTreeMap<usize, (String, String)> = BTreeMap::new();
     let mut call_load_sources: BTreeMap<(usize, usize), String> = BTreeMap::new();
-    // Map SSA name -> (line_idx, ty, src_ptr) for `load` lines.
+    let mut ret_load_sources: BTreeMap<usize, String> = BTreeMap::new();
+    let mut ret_already_copied: BTreeSet<usize> = BTreeSet::new();
+    // Calls with indirect returns whose single-use result is consumed by a pure-gap `store`
+    // (or `ret` or subsequent indirect call argument), avoiding an aggregate `load` after the call.
+    let mut call_ret_forwarded_calls: BTreeSet<usize> = BTreeSet::new();
+    let mut call_ret_store_forward: BTreeMap<usize, (String, String, usize)> = BTreeMap::new();
+    let mut call_ret_arg_forward: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    let mut call_ret_ret_forward: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut musttail_ret_lines: BTreeSet<usize> = BTreeSet::new();
+
+    // Track `load` definitions (`ssa -> (idx, ty, src)`) and indirect-return call defs
+    // (`ssa -> (call_idx, ret_type)`).
     let mut load_defs: BTreeMap<&str, (usize, &str, &str)> = BTreeMap::new();
+    let mut call_ret_defs: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
+
     for (idx, &line) in body_lines.iter().enumerate() {
         if let Some(ld) = parse_load_line(line) {
             load_defs.insert(ld.lhs, (idx, ld.ty, ld.src));
         }
+        if let Some(st) = parse_store_line(line)
+            && let Some(&(call_idx, ret_ty)) = call_ret_defs.get(st.val)
+            && st.ty == ret_ty
+            && uses.get(st.val).copied().unwrap_or(0) == 1
+            && is_pure_gap(body_lines, call_idx, idx)
+        {
+            call_ret_forwarded_calls.insert(call_idx);
+            call_ret_store_forward.insert(idx, (ret_ty.to_owned(), st.dst.to_owned(), call_idx));
+        }
+        if header_plan.indirect_return
+            && let Some(ret_val) = parse_ret_line(line, hdr.ret_type)
+            && !musttail_ret_lines.contains(&idx)
+        {
+            if let Some(&(load_idx, load_ty, load_src)) = load_defs.get(ret_val)
+                && load_ty == hdr.ret_type
+                && uses.get(ret_val).copied().unwrap_or(0) == 1
+                && same_basic_block(body_lines, load_idx, idx)
+            {
+                load_in_place_to_ret.insert(load_idx, (load_ty.to_owned(), load_src.to_owned()));
+                ret_already_copied.insert(idx);
+            } else if let Some((param_ty, ptr_name)) = param_name_to_ptr.get(ret_val)
+                && param_ty == hdr.ret_type
+                && uses.get(ret_val).copied().unwrap_or(0) == 1
+            {
+                elided_entry_loads.insert(ret_val.to_owned());
+                ret_load_sources.insert(idx, ptr_name.clone());
+            } else if let Some(&(call_idx, ret_ty)) = call_ret_defs.get(ret_val)
+                && ret_ty == hdr.ret_type
+                && uses.get(ret_val).copied().unwrap_or(0) == 1
+                && is_pure_gap(body_lines, call_idx, idx)
+            {
+                call_ret_forwarded_calls.insert(call_idx);
+                call_ret_ret_forward.insert(idx, call_idx);
+            }
+        }
         if line.starts_with(' ')
             && line.contains("call ")
             && let Some(call) = traps::callable(line, false)
-            && !call.name.starts_with("@llvm.")
+            && should_rewrite_call(call.name)
             && let Some(parsed) = parse_call_line(line, &call)
         {
             let tys: Vec<&str> = parsed.args.iter().map(|a| a.ty).collect();
-            let indirect = types.wasm_indirect_params(parsed.ret_type, &tys);
-            if indirect.is_empty() {
+            let plan = types.plan_signature(mode, parsed.ret_type, &tys);
+            if plan.is_noop() {
                 continue;
             }
+            if plan.indirect_return {
+                if parsed.tail_marker == "musttail" {
+                    if let Some(lhs) = parsed.lhs
+                        && let Some(&next) = body_lines.get(idx + 1)
+                        && parse_ret_line(next, parsed.ret_type) == Some(lhs)
+                    {
+                        musttail_ret_lines.insert(idx + 1);
+                    }
+                } else if let Some(lhs) = parsed.lhs {
+                    call_ret_defs.insert(lhs, (idx, parsed.ret_type));
+                }
+            }
             for (arg_idx, arg) in parsed.args.iter().enumerate() {
-                if !indirect[arg_idx] || !types.should_memcpy(arg.ty) {
+                if !plan.indirect_params[arg_idx] || !types.should_memcpy(arg.ty) {
                     continue;
                 }
                 if let Some(&(load_idx, load_ty, load_src)) = load_defs.get(arg.val)
@@ -560,9 +963,15 @@ fn rewrite_function(
                     && param_ty == arg.ty
                     && uses.get(arg.val).copied().unwrap_or(0) == 1
                 {
-                    // Single-use indirect param forwarded straight to a call.
                     elided_entry_loads.insert(arg.val.to_owned());
                     call_load_sources.insert((idx, arg_idx), ptr_name.clone());
+                } else if let Some(&(call_idx, ret_ty)) = call_ret_defs.get(arg.val)
+                    && ret_ty == arg.ty
+                    && uses.get(arg.val).copied().unwrap_or(0) == 1
+                    && is_pure_gap(body_lines, call_idx, idx)
+                {
+                    call_ret_forwarded_calls.insert(call_idx);
+                    call_ret_arg_forward.insert((idx, arg_idx), call_idx);
                 }
             }
         }
@@ -575,19 +984,23 @@ fn rewrite_function(
         name
     };
 
-    // Reusable entry-block allocas keyed by `(llvm_type, occurrence_within_single_call)`.
-    let mut slot_map: BTreeMap<(String, usize), String> = BTreeMap::new();
+    // Reusable entry-block allocas keyed by `(kind, llvm_type, occurrence_within_single_call)`.
+    let mut slot_map: BTreeMap<(u8, String, usize), String> = BTreeMap::new();
     let mut entry_allocas = String::new();
-    let mut get_slot = |ty: &str, occ: usize, fresh: &mut dyn FnMut(&str) -> String| -> String {
-        let key = (ty.to_owned(), occ);
-        if let Some(existing) = slot_map.get(&key) {
-            return existing.clone();
-        }
-        let slot = fresh("slot");
-        let _ = writeln!(entry_allocas, "  {slot} = alloca {ty}");
-        slot_map.insert(key, slot.clone());
-        slot
-    };
+    let mut get_slot =
+        |kind: u8, ty: &str, occ: usize, fresh: &mut dyn FnMut(&str) -> String| -> String {
+            let key = (kind, ty.to_owned(), occ);
+            if let Some(existing) = slot_map.get(&key) {
+                return existing.clone();
+            }
+            let slot = fresh(if kind == 1 { "rslot" } else { "slot" });
+            let _ = writeln!(entry_allocas, "  {slot} = alloca {ty}, align 16");
+            slot_map.insert(key, slot.clone());
+            slot
+        };
+
+    // Track the concrete `ret_slot` allocated for each call index with `indirect_return`.
+    let mut call_ret_slot_by_idx: BTreeMap<usize, String> = BTreeMap::new();
 
     // Entry-block loads for indirect parameters that were not elided via single-use forwarding.
     let mut entry_loads = String::new();
@@ -604,6 +1017,22 @@ fn rewrite_function(
         if elided_loads.contains(&line_idx) {
             continue;
         }
+        if let Some((ty, src_ptr)) = load_in_place_to_ret.get(&line_idx) {
+            let dbg = trailing_dbg(line);
+            if src_ptr != "%tz.wp.ret" {
+                emit_memcpy(
+                    ty,
+                    "%tz.wp.ret",
+                    src_ptr,
+                    width,
+                    &dbg,
+                    &mut fresh,
+                    &mut rewritten_body,
+                );
+                *used_memcpy = true;
+            }
+            continue;
+        }
         if let Some((ty, dst, src_ptr)) = single_store_forward.get(&line_idx) {
             let dbg = trailing_dbg(line);
             emit_memcpy(
@@ -618,37 +1047,132 @@ fn rewrite_function(
             *used_memcpy = true;
             continue;
         }
+        if let Some((ty, dst, call_idx)) = call_ret_store_forward.get(&line_idx) {
+            let src_ptr = call_ret_slot_by_idx
+                .get(call_idx)
+                .expect("call precedes its store");
+            let dbg = trailing_dbg(line);
+            emit_memcpy(
+                ty,
+                dst,
+                src_ptr,
+                width,
+                &dbg,
+                &mut fresh,
+                &mut rewritten_body,
+            );
+            *used_memcpy = true;
+            continue;
+        }
+        if musttail_ret_lines.contains(&line_idx) || ret_already_copied.contains(&line_idx) {
+            let dbg = trailing_dbg(line);
+            let _ = writeln!(rewritten_body, "  ret void{dbg}");
+            continue;
+        }
+        if header_plan.indirect_return
+            && let Some(ret_val) = parse_ret_line(line, hdr.ret_type)
+        {
+            let dbg = trailing_dbg(line);
+            if ret_val == "zeroinitializer" {
+                emit_memset_zero(
+                    hdr.ret_type,
+                    "%tz.wp.ret",
+                    width,
+                    &dbg,
+                    &mut fresh,
+                    &mut rewritten_body,
+                );
+                *used_memset = true;
+            } else if ret_val == "undef" || ret_val == "poison" {
+                // Nothing to copy for undef/poison.
+            } else if let Some(src_ptr) = ret_load_sources.get(&line_idx) {
+                if src_ptr != "%tz.wp.ret" {
+                    emit_memcpy(
+                        hdr.ret_type,
+                        "%tz.wp.ret",
+                        src_ptr,
+                        width,
+                        &dbg,
+                        &mut fresh,
+                        &mut rewritten_body,
+                    );
+                    *used_memcpy = true;
+                }
+            } else if let Some(call_idx) = call_ret_ret_forward.get(&line_idx) {
+                let src_ptr = call_ret_slot_by_idx
+                    .get(call_idx)
+                    .expect("call precedes its ret");
+                if src_ptr != "%tz.wp.ret" {
+                    emit_memcpy(
+                        hdr.ret_type,
+                        "%tz.wp.ret",
+                        src_ptr,
+                        width,
+                        &dbg,
+                        &mut fresh,
+                        &mut rewritten_body,
+                    );
+                    *used_memcpy = true;
+                }
+            } else {
+                let _ = writeln!(
+                    rewritten_body,
+                    "  store {} {ret_val}, ptr %tz.wp.ret{dbg}",
+                    hdr.ret_type
+                );
+            }
+            let _ = writeln!(rewritten_body, "  ret void{dbg}");
+            continue;
+        }
         if line.starts_with(' ')
             && line.contains("call ")
             && let Some(call) = traps::callable(line, false)
-            && !call.name.starts_with("@llvm.")
+            && should_rewrite_call(call.name)
             && let Some(parsed) = parse_call_line(line, &call)
         {
             let tys: Vec<&str> = parsed.args.iter().map(|a| a.ty).collect();
-            let indirect = types.wasm_indirect_params(parsed.ret_type, &tys);
-            if !indirect.is_empty() {
+            let plan = types.plan_signature(mode, parsed.ret_type, &tys);
+            if !plan.is_noop() {
                 let dbg = trailing_dbg(line);
                 let is_musttail = parsed.tail_marker == "musttail";
                 let mut type_occ: BTreeMap<&str, usize> = BTreeMap::new();
-                let mut new_args: Vec<String> = Vec::with_capacity(parsed.args.len());
+                let mut new_args: Vec<String> =
+                    Vec::with_capacity(parsed.args.len() + usize::from(plan.indirect_return));
+
+                let mut ret_slot: Option<String> = None;
+                if plan.indirect_return {
+                    if is_musttail {
+                        new_args.push("ptr %tz.wp.ret".to_owned());
+                    } else {
+                        let slot = get_slot(1, parsed.ret_type, 0, &mut fresh);
+                        call_ret_slot_by_idx.insert(line_idx, slot.clone());
+                        new_args.push(format!("ptr {slot}"));
+                        ret_slot = Some(slot);
+                    }
+                }
 
                 if is_musttail {
-                    // `musttail` cannot pass a pointer to a local `alloca`. Reuse the caller's
-                    // own incoming indirect parameter pointers (`own_indirect_params`), staging
-                    // through a temporary slot if a memcpy source aliases another incoming param.
                     let mut staged_copies: Vec<(String, String, String)> = Vec::new();
                     let own_ptrs: BTreeSet<&str> = own_indirect_params
                         .values()
                         .map(|(_, p)| p.as_str())
                         .collect();
                     for (arg_idx, arg) in parsed.args.iter().enumerate() {
-                        if !indirect[arg_idx] {
+                        if !plan.indirect_params[arg_idx] {
                             new_args.push(arg.raw.to_owned());
                             continue;
                         }
                         let (_, dst_ptr) = own_indirect_params
                             .get(&arg_idx)
                             .expect("guaranteed musttail callee matches caller parameter types");
+                        let forwarded_src = call_load_sources
+                            .get(&(line_idx, arg_idx))
+                            .cloned()
+                            .or_else(|| {
+                                call_ret_arg_forward
+                                    .get(&(line_idx, arg_idx))
+                                    .and_then(|c| call_ret_slot_by_idx.get(c).cloned())
+                            });
                         if arg.val == "zeroinitializer" && types.should_memcpy(arg.ty) {
                             emit_memset_zero(
                                 arg.ty,
@@ -659,17 +1183,17 @@ fn rewrite_function(
                                 &mut rewritten_body,
                             );
                             *used_memset = true;
-                        } else if let Some(src_ptr) = call_load_sources.get(&(line_idx, arg_idx)) {
-                            if src_ptr == dst_ptr {
+                        } else if let Some(src_ptr) = forwarded_src {
+                            if src_ptr == *dst_ptr {
                                 // Already in place.
                             } else if own_ptrs.contains(src_ptr.as_str()) {
                                 let occ = *type_occ.entry(arg.ty).or_insert(0);
                                 *type_occ.get_mut(arg.ty).unwrap() += 1;
-                                let tmp = get_slot(arg.ty, occ, &mut fresh);
+                                let tmp = get_slot(0, arg.ty, occ, &mut fresh);
                                 emit_memcpy(
                                     arg.ty,
                                     &tmp,
-                                    src_ptr,
+                                    &src_ptr,
                                     width,
                                     &dbg,
                                     &mut fresh,
@@ -681,7 +1205,7 @@ fn rewrite_function(
                                 emit_memcpy(
                                     arg.ty,
                                     dst_ptr,
-                                    src_ptr,
+                                    &src_ptr,
                                     width,
                                     &dbg,
                                     &mut fresh,
@@ -711,13 +1235,21 @@ fn rewrite_function(
                     }
                 } else {
                     for (arg_idx, arg) in parsed.args.iter().enumerate() {
-                        if !indirect[arg_idx] {
+                        if !plan.indirect_params[arg_idx] {
                             new_args.push(arg.raw.to_owned());
                             continue;
                         }
                         let occ = *type_occ.entry(arg.ty).or_insert(0);
                         *type_occ.get_mut(arg.ty).unwrap() += 1;
-                        let slot = get_slot(arg.ty, occ, &mut fresh);
+                        let slot = get_slot(0, arg.ty, occ, &mut fresh);
+                        let forwarded_src = call_load_sources
+                            .get(&(line_idx, arg_idx))
+                            .cloned()
+                            .or_else(|| {
+                                call_ret_arg_forward
+                                    .get(&(line_idx, arg_idx))
+                                    .and_then(|c| call_ret_slot_by_idx.get(c).cloned())
+                            });
                         if arg.val == "zeroinitializer" && types.should_memcpy(arg.ty) {
                             emit_memset_zero(
                                 arg.ty,
@@ -728,11 +1260,11 @@ fn rewrite_function(
                                 &mut rewritten_body,
                             );
                             *used_memset = true;
-                        } else if let Some(src_ptr) = call_load_sources.get(&(line_idx, arg_idx)) {
+                        } else if let Some(src_ptr) = forwarded_src {
                             emit_memcpy(
                                 arg.ty,
                                 &slot,
-                                src_ptr,
+                                &src_ptr,
                                 width,
                                 &dbg,
                                 &mut fresh,
@@ -750,9 +1282,20 @@ fn rewrite_function(
                     }
                 }
 
-                // Emit the rewritten call instruction. Non-musttail `tail call` drops `tail`
-                // because it now passes pointers to local stack allocas.
-                let prefix = if parsed.tail_marker == "tail" {
+                // Emit the rewritten call instruction.
+                let prefix = if plan.indirect_return {
+                    let tail = match parsed.tail_marker {
+                        "musttail" => "musttail ",
+                        "notail" => "notail ",
+                        _ => "",
+                    };
+                    let cc = if parsed.cc.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} ", parsed.cc)
+                    };
+                    format!("  {tail}call {cc}void {}(", call.name)
+                } else if parsed.tail_marker == "tail" {
                     let call_kw = parsed.call_kw;
                     let before = &line[..call_kw];
                     let stripped = before.strip_suffix("tail ").unwrap_or(before);
@@ -762,17 +1305,122 @@ fn rewrite_function(
                 };
                 rewritten_body.push_str(&prefix);
                 rewritten_body.push_str(&new_args.join(", "));
-                rewritten_body.push_str(&line[call.close..]);
+                rewritten_body.push_str(&attr_groups.remap_suffix(&line[call.close..]));
+
+                // If `indirect_return` and the result SSA value was NOT forwarded directly to a
+                // single-use store/ret/call-arg, materialize it from `ret_slot`.
+                if let (Some(slot), Some(lhs)) = (ret_slot, parsed.lhs)
+                    && !call_ret_forwarded_calls.contains(&line_idx)
+                    && uses.get(lhs).copied().unwrap_or(0) > 0
+                {
+                    let _ = writeln!(
+                        rewritten_body,
+                        "  {lhs} = load {}, ptr {slot}{dbg}",
+                        parsed.ret_type
+                    );
+                }
                 continue;
             }
         }
         rewritten_body.push_str(line);
     }
 
-    // Splice `entry_allocas` right at the start of the entry block (so all static allocas stay
-    // grouped for SROA and `with_stack_checks`), and `entry_loads` immediately after existing
-    // leading static allocas in the entry block.
     splice_entry_prologue(&rewritten_body, &entry_allocas, &entry_loads, output);
+}
+
+fn replace_header_return_void(prefix_before_name: &str) -> String {
+    let mut kept = Vec::new();
+    let mut text = prefix_before_name;
+    loop {
+        text = text.trim_start();
+        if text.is_empty() {
+            break;
+        }
+        let word_end = text
+            .find(|c: char| c.is_ascii_whitespace() || c == '(')
+            .unwrap_or(text.len());
+        let word = &text[..word_end];
+        if text.as_bytes().get(word_end) == Some(&b'(')
+            && matches!(
+                word,
+                "dereferenceable" | "dereferenceable_or_null" | "align" | "range"
+            )
+        {
+            if let Some(after) = skip_balanced_parens(&text[word_end..]) {
+                text = after;
+                continue;
+            }
+            break;
+        }
+        if matches!(
+            word,
+            "define"
+                | "declare"
+                | "private"
+                | "internal"
+                | "available_externally"
+                | "linkonce"
+                | "weak"
+                | "common"
+                | "appending"
+                | "extern_weak"
+                | "linkonce_odr"
+                | "weak_odr"
+                | "external"
+                | "dso_local"
+                | "dso_preemptable"
+                | "default"
+                | "hidden"
+                | "protected"
+                | "dllimport"
+                | "dllexport"
+                | "ccc"
+                | "fastcc"
+                | "coldcc"
+                | "webkit_jscc"
+                | "anyregcc"
+                | "preserve_mostcc"
+                | "preserve_allcc"
+                | "cxx_fast_tlscc"
+                | "swiftcc"
+                | "tailcc"
+                | "cfguard_checkcc"
+                | "ghccc"
+                | "x86_stdcallcc"
+                | "x86_fastcallcc"
+                | "x86_thiscallcc"
+                | "win64cc"
+                | "aarch64_vector_pcs"
+        ) {
+            kept.push(word);
+            text = &text[word_end..];
+            continue;
+        }
+        if matches!(
+            word,
+            "zeroext" | "signext" | "inreg" | "noalias" | "nonnull" | "noundef"
+        ) {
+            text = &text[word_end..];
+            continue;
+        }
+        if word == "cc" {
+            let after_cc = text[word_end..].trim_start();
+            let digits = after_cc.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 {
+                kept.push("cc");
+                kept.push(&after_cc[..digits]);
+                text = &after_cc[digits..];
+                continue;
+            }
+        }
+        break;
+    }
+    let mut out = kept.join(" ");
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    out.push_str("void ");
+    out
 }
 
 fn splice_entry_prologue(body: &str, allocas: &str, loads: &str, output: &mut String) {
@@ -782,7 +1430,6 @@ fn splice_entry_prologue(body: &str, allocas: &str, loads: &str, output: &mut St
     }
     let mut offset = 0usize;
     let mut lines = body.split_inclusive('\n').peekable();
-    // Copy entry label if present.
     if let Some(&first) = lines.peek()
         && !first.starts_with(char::is_whitespace)
         && first.trim_end().ends_with(':')
@@ -792,7 +1439,6 @@ fn splice_entry_prologue(body: &str, allocas: &str, loads: &str, output: &mut St
         lines.next();
     }
     output.push_str(allocas);
-    // Keep existing leading static `alloca` lines grouped ahead of `entry_loads`.
     if !loads.is_empty() {
         while let Some(&line) = lines.peek() {
             let trimmed = line.trim_start();
@@ -855,10 +1501,18 @@ fn trailing_dbg(line: &str) -> String {
     }
 }
 
-fn is_pure_gap(body_lines: &[&str], load_idx: usize, call_idx: usize) -> bool {
-    for &line in &body_lines[load_idx + 1..call_idx] {
+fn same_basic_block(body_lines: &[&str], from_idx: usize, to_idx: usize) -> bool {
+    for &line in &body_lines[from_idx + 1..to_idx] {
         if !line.starts_with(char::is_whitespace) {
-            // Basic block label or closing brace.
+            return false;
+        }
+    }
+    true
+}
+
+fn is_pure_gap(body_lines: &[&str], from_idx: usize, to_idx: usize) -> bool {
+    for &line in &body_lines[from_idx + 1..to_idx] {
+        if !line.starts_with(char::is_whitespace) {
             return false;
         }
         let trimmed = line.trim_start();
@@ -948,6 +1602,8 @@ struct ParsedParam<'a> {
 }
 
 struct ParsedHeader<'a> {
+    name: &'a str,
+    name_start: usize,
     ret_type: &'a str,
     open: usize,
     close: usize,
@@ -961,8 +1617,10 @@ struct ParsedArg<'a> {
 }
 
 struct ParsedCall<'a> {
+    lhs: Option<&'a str>,
     call_kw: usize,
     tail_marker: &'a str,
+    cc: &'a str,
     ret_type: &'a str,
     args: Vec<ParsedArg<'a>>,
 }
@@ -977,6 +1635,20 @@ struct ParsedStore<'a> {
     ty: &'a str,
     val: &'a str,
     dst: &'a str,
+}
+
+fn parse_ret_line<'a>(line: &'a str, expected_ty: &str) -> Option<&'a str> {
+    let trimmed = line.trim();
+    let core = trimmed
+        .rsplit_once(", !dbg !")
+        .map_or(trimmed, |(before, _)| before);
+    let rest = core.strip_prefix("ret ")?;
+    let rest = rest.strip_prefix(expected_ty)?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let val = rest.trim();
+    (!val.is_empty()).then_some(val)
 }
 
 fn parse_load_line(line: &str) -> Option<ParsedLoad<'_>> {
@@ -1057,7 +1729,8 @@ fn find_top_level_comma(text: &str) -> Option<usize> {
     None
 }
 
-fn strip_header_prefixes(mut text: &str) -> &str {
+fn strip_header_prefixes(mut text: &str) -> (&str, &str) {
+    let mut cc = "";
     loop {
         text = text.trim_start();
         let word_end = text
@@ -1075,6 +1748,30 @@ fn strip_header_prefixes(mut text: &str) -> &str {
                 continue;
             }
             break;
+        }
+        if matches!(
+            word,
+            "ccc"
+                | "fastcc"
+                | "coldcc"
+                | "webkit_jscc"
+                | "anyregcc"
+                | "preserve_mostcc"
+                | "preserve_allcc"
+                | "cxx_fast_tlscc"
+                | "swiftcc"
+                | "tailcc"
+                | "cfguard_checkcc"
+                | "ghccc"
+                | "x86_stdcallcc"
+                | "x86_fastcallcc"
+                | "x86_thiscallcc"
+                | "win64cc"
+                | "aarch64_vector_pcs"
+        ) {
+            cc = word;
+            text = &text[word_end..];
+            continue;
         }
         if matches!(
             word,
@@ -1098,23 +1795,6 @@ fn strip_header_prefixes(mut text: &str) -> &str {
                 | "protected"
                 | "dllimport"
                 | "dllexport"
-                | "ccc"
-                | "fastcc"
-                | "coldcc"
-                | "webkit_jscc"
-                | "anyregcc"
-                | "preserve_mostcc"
-                | "preserve_allcc"
-                | "cxx_fast_tlscc"
-                | "swiftcc"
-                | "tailcc"
-                | "cfguard_checkcc"
-                | "ghccc"
-                | "x86_stdcallcc"
-                | "x86_fastcallcc"
-                | "x86_thiscallcc"
-                | "win64cc"
-                | "aarch64_vector_pcs"
                 | "zeroext"
                 | "signext"
                 | "inreg"
@@ -1135,7 +1815,7 @@ fn strip_header_prefixes(mut text: &str) -> &str {
         }
         break;
     }
-    text.trim()
+    (cc, text.trim())
 }
 
 fn skip_balanced_parens(text: &str) -> Option<&str> {
@@ -1162,7 +1842,7 @@ fn skip_balanced_parens(text: &str) -> Option<&str> {
 fn parse_header_line(line: &str) -> Option<ParsedHeader<'_>> {
     let call = traps::callable(line, true)?;
     let at = call.name.as_ptr() as usize - line.as_ptr() as usize;
-    let ret_type = strip_header_prefixes(&line[..at]);
+    let (_, ret_type) = strip_header_prefixes(&line[..at]);
     if ret_type.is_empty() {
         return None;
     }
@@ -1182,6 +1862,8 @@ fn parse_header_line(line: &str) -> Option<ParsedHeader<'_>> {
         params.push(ParsedParam { raw, ty, name });
     }
     Some(ParsedHeader {
+        name: call.name,
+        name_start: at,
         ret_type,
         open: call.open,
         close: call.close,
@@ -1193,14 +1875,14 @@ fn parse_call_line<'a>(line: &'a str, call: &traps::Callable<'a>) -> Option<Pars
     let at = call.name.as_ptr() as usize - line.as_ptr() as usize;
     let call_kw = line[..at].rfind("call ")?;
     let before = line[..call_kw].trim();
-    let tail_marker = match before.split_once('=') {
-        Some((_, rest)) => rest.trim(),
-        None => before,
+    let (lhs, tail_marker) = match before.split_once('=') {
+        Some((lhs, rest)) => (Some(lhs.trim()), rest.trim()),
+        None => (None, before),
     };
     if !matches!(tail_marker, "" | "tail" | "musttail" | "notail") {
         return None;
     }
-    let ret_type = strip_header_prefixes(&line[call_kw + 5..at]);
+    let (cc, ret_type) = strip_header_prefixes(&line[call_kw + 5..at]);
     if ret_type.is_empty() {
         return None;
     }
@@ -1215,8 +1897,10 @@ fn parse_call_line<'a>(line: &'a str, call: &traps::Callable<'a>) -> Option<Pars
         args.push(ParsedArg { raw, ty, val });
     }
     Some(ParsedCall {
+        lhs,
         call_kw,
         tail_marker,
+        cc,
         ret_type,
         args,
     })
@@ -1490,11 +2174,9 @@ entry:
 }
 ";
         let out = rewrite_wasm(ir.to_owned(), false);
-        // No first-class aggregate loads or stores of `[20000 x i8]` remain.
         assert!(!out.contains("load [20000 x i8]"), "{out}");
         assert!(!out.contains("store [20000 x i8]"), "{out}");
         assert!(out.contains("@llvm.memcpy.p0.p0.i32"), "{out}");
-        // Both calls in @caller reuse the single entry alloca slot.
         let caller_body = out.split("define internal i64 @caller").nth(1).unwrap();
         assert_eq!(
             caller_body.matches("alloca [20000 x i8]").count(),
@@ -1532,5 +2214,145 @@ entry:
             "{out}"
         );
         assert!(!out.contains("alloca %Maybe500"), "{out}");
+    }
+
+    #[test]
+    fn native_rewrites_large_aggregate_return_and_param_only_over_threshold() {
+        // <= 1024 scalars and <= 4096 bytes -> unchanged on native.
+        let small = "\
+%Small = type { i64, [1000 x i8] }
+define internal %Small @tz.apply.small(%Small %arg, ptr %env, i1 %b) {
+entry:
+  ret %Small %arg
+}
+";
+        assert_eq!(rewrite_native(small.to_owned()), small);
+
+        // > 1024 scalars -> rewritten on native with void + leading ptr %tz.wp.ret and memcpy.
+        let large = "\
+%Packet = type { i64, [2000 x i8] }
+define internal %Packet @tz.apply.make(i64 %k, ptr %env, i1 %b) {
+entry:
+  %slot = alloca %Packet, align 8
+  %res = load %Packet, ptr %slot
+  ret %Packet %res
+}
+define internal void @caller(ptr %f, ptr %env, ptr %out) {
+entry:
+  %v = call %Packet %f(i64 3, ptr %env, i1 true)
+  store %Packet %v, ptr %out
+  ret void
+}
+";
+        let out = rewrite_native(large.to_owned());
+        assert!(
+            out.contains(
+                "define internal void @tz.apply.make(ptr %tz.wp.ret, i64 %k, ptr %env, i1 %b)"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("call void %f(ptr %tz.wp.rslot."), "{out}");
+        assert!(!out.contains("load %Packet"), "{out}");
+        assert!(!out.contains("store %Packet"), "{out}");
+        assert!(out.contains("@llvm.memcpy.p0.p0.i64"), "{out}");
+        assert!(
+            out.contains("declare void @llvm.memcpy.p0.p0.i64("),
+            "missing memcpy declaration when input omitted it:\n{out}"
+        );
+    }
+
+    #[test]
+    fn emits_memset_declaration_when_input_has_none() {
+        let ir = "\
+%Big = type { [5000 x i8] }
+define internal void @caller(ptr %f, ptr %env) {
+entry:
+  call void %f(%Big zeroinitializer, ptr %env)
+  ret void
+}
+";
+        let out = rewrite_wasm(ir.to_owned(), false);
+        assert!(out.contains("call void @llvm.memset.p0.i32("), "{out}");
+        assert!(
+            out.contains("declare void @llvm.memset.p0.i32("),
+            "missing memset declaration when input omitted it:\n{out}"
+        );
+    }
+
+    #[test]
+    fn strips_memory_effect_attributes_inline_and_in_attr_groups() {
+        let ir = "\
+%Big = type { [2000 x i8] }
+declare fastcc i64 @tz.fn.Main.ext_read(%Big) nounwind memory(none)
+define internal fastcc i64 @tz.fn.Main.read_inline(%Big %arg0) nounwind memory(none) {
+entry:
+  %b = extractvalue %Big %arg0, 0, 0
+  %r = zext i8 %b to i64
+  ret i64 %r
+}
+define internal fastcc i64 @tz.fn.Main.read_group(%Big %arg0) #0 {
+entry:
+  %b = extractvalue %Big %arg0, 0, 0
+  %r = zext i8 %b to i64
+  ret i64 %r
+}
+define internal fastcc i64 @tz.fn.Main.keep_small(i64 %x) #0 {
+entry:
+  ret i64 %x
+}
+define internal fastcc i64 @tz.fn.Main.caller(ptr %p) nounwind {
+entry:
+  %v = load %Big, ptr %p
+  %a = call fastcc i64 @tz.fn.Main.read_inline(%Big %v) memory(none)
+  %b = call fastcc i64 @tz.fn.Main.read_group(%Big %v) #0
+  %c = add i64 %a, %b
+  ret i64 %c
+}
+attributes #0 = { nounwind memory(none) readnone }
+";
+        let out = rewrite_native(ir.to_owned());
+        let decl = out
+            .lines()
+            .find(|l| l.starts_with("declare ") && l.contains("@tz.fn.Main.ext_read("))
+            .unwrap();
+        assert!(decl.contains("(ptr)"), "{decl}");
+        assert!(!decl.contains("memory("), "{decl}");
+
+        let inline_hdr = out
+            .lines()
+            .find(|l| l.starts_with("define ") && l.contains("@tz.fn.Main.read_inline("))
+            .unwrap();
+        assert!(inline_hdr.contains("ptr %tz.wp.arg.0"), "{inline_hdr}");
+        assert!(inline_hdr.contains("nounwind"), "{inline_hdr}");
+        assert!(!inline_hdr.contains("memory("), "{inline_hdr}");
+
+        let group_hdr = out
+            .lines()
+            .find(|l| l.starts_with("define ") && l.contains("@tz.fn.Main.read_group("))
+            .unwrap();
+        assert!(group_hdr.contains("ptr %tz.wp.arg.0"), "{group_hdr}");
+        assert!(group_hdr.contains(" #1 "), "{group_hdr}");
+        assert!(
+            out.contains("attributes #1 = { nounwind }\n"),
+            "missing stripped attribute group #1:\n{out}"
+        );
+
+        let keep_hdr = out
+            .lines()
+            .find(|l| l.starts_with("define ") && l.contains("@tz.fn.Main.keep_small("))
+            .unwrap();
+        assert!(keep_hdr.contains(" #0 "), "{keep_hdr}");
+
+        let call_inline = out
+            .lines()
+            .find(|l| l.contains("call fastcc i64 @tz.fn.Main.read_inline("))
+            .unwrap();
+        assert!(!call_inline.contains("memory("), "{call_inline}");
+
+        let call_group = out
+            .lines()
+            .find(|l| l.contains("call fastcc i64 @tz.fn.Main.read_group("))
+            .unwrap();
+        assert!(call_group.contains(" #1"), "{call_group}");
     }
 }
