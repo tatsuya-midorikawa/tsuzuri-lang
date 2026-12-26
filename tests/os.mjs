@@ -3204,6 +3204,44 @@ def main :: unit -> i32 = \\() ->
     let! s3 = File.write handle big2
     do! say (unit_text s3)
     let! _ = File.close handle
+
+    // GB97: BufIo reads on File.Handle above 1 GiB chunk to 2^30 bytes; direct File.read_into still rejects > 2^30.
+    let! sm1 = File.open "small.txt" File.Read
+    let sm1_h = Result.get sm1
+    let mut r1g = BufIo.reader_cap 1073741824 sm1_h
+    let b1g = match BufIo.read_byte (ref mut r1g) with
+        | Result.Ok b -> str (Maybe.get b as i64)
+        | Result.Error e -> str e
+    let! _ = File.close sm1_h
+    do! say ("gb97-cap1g:" + b1g)
+
+    let! sm2 = File.open "small.txt" File.Read
+    let sm2_h = Result.get sm2
+    let mut r1gp = BufIo.reader_cap 1073741825 sm2_h
+    let b1gp = match BufIo.read_byte (ref mut r1gp) with
+        | Result.Ok b -> str (Maybe.get b as i64)
+        | Result.Error e -> str e
+    let! _ = File.close sm2_h
+    do! say ("gb97-cap1gp:" + b1gp)
+
+    let! sp = File.open "sparse1100.bin" File.Read
+    let sp_h = Result.get sp
+    let mut sp_buf: [ubyte] = Array.zero_create 1073741825
+    let direct_status = match File.read_into sp_h (ref mut sp_buf[0 ..< 1073741825]) with
+        | Result.Ok _ -> "unexpected-ok"
+        | Result.Error e ->
+            match e.kind with
+            | Os.InvalidInput -> "invalid-input"
+            | _ -> "other-error"
+    do! say ("gb97-direct:" + direct_status)
+
+    let mut sp_reader = BufIo.reader sp_h
+    let exact_status = match BufIo.read_exact (ref mut sp_buf[0 ..< 1073741825]) (ref mut sp_reader) with
+        | Result.Ok () ->
+            "ok:" + str (sp_buf[0] as i64) + "," + str (sp_buf[1073741823] as i64) + "," + str (sp_buf[1073741824] as i64)
+        | Result.Error e -> str e
+    let! _ = File.close sp_h
+    do! say ("gb97-exact:" + exact_status)
     0
 `);
     const cwd = scratch("large-files", "-O3");
@@ -3233,6 +3271,13 @@ def main :: unit -> i32 = \\() ->
       [2 ** 30, 3],
       [2_147_483_648, 5],
     ]);
+    const smallPath = join(cwd, "small.txt");
+    writeFileSync(smallPath, "abc");
+    const sparse1100Path = makeSparse("sparse1100.bin", 1_100_000_000, [
+      [0, 11],
+      [2 ** 30 - 1, 22],
+      [2 ** 30, 33],
+    ]);
     const outPath = join(cwd, "out.bin");
     try {
       const executable = largeFiles("-O3");
@@ -3243,6 +3288,10 @@ def main :: unit -> i32 = \\() ->
         "ok",
         "ok",
         "ok",
+        "gb97-cap1g:97",
+        "gb97-cap1gp:97",
+        "gb97-direct:invalid-input",
+        "gb97-exact:ok:11,22,33",
       ]);
       assert.equal(statSync(outPath).size, 2_147_483_649);
       const outFd = openSync(outPath, "r");
@@ -3260,6 +3309,8 @@ def main :: unit -> i32 = \\() ->
     } finally {
       rmSync(intmaxPath, { force: true });
       rmSync(overPath, { force: true });
+      rmSync(smallPath, { force: true });
+      rmSync(sparse1100Path, { force: true });
       rmSync(outPath, { force: true });
     }
   } else {
