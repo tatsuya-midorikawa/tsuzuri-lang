@@ -245,7 +245,12 @@ test "quantiles_histograms_cov_sorting_set_ops" =
     let dx = Tensor.of_array [4] [-0.5, 0.0, 1.0, 2.5]
     assert (Tensor.to_array (Tensor.digitize false (ref (Tensor.view (ref bins_inc))) (ref (Tensor.view (ref dx)))) == [0, 1, 2, 3])
     assert (Tensor.to_array (Tensor.digitize true (ref (Tensor.view (ref bins_inc))) (ref (Tensor.view (ref dx)))) == [0, 0, 1, 3])
-    assert (Tensor.to_array (Tensor.digitize false (ref (Tensor.view (ref bins_dec))) (ref (Tensor.view (ref dx)))) == [3, 3, 2, 0])
+    assert (Tensor.to_array (Tensor.digitize false (ref (Tensor.view (ref bins_dec))) (ref (Tensor.view (ref dx)))) == [3, 2, 1, 0])
+    assert (Tensor.to_array (Tensor.digitize true (ref (Tensor.view (ref bins_dec))) (ref (Tensor.view (ref dx)))) == [3, 3, 2, 0])
+    let limits = Tensor.of_array [4] [90, 80, 70, 60]
+    let scores = Tensor.of_array [7] [95, 90, 89, 80, 70, 60, 59]
+    assert (Tensor.to_array (Tensor.digitize false (ref (Tensor.view (ref limits))) (ref (Tensor.view (ref scores)))) == [0, 0, 1, 1, 2, 3, 4])
+    assert (Tensor.to_array (Tensor.digitize true (ref (Tensor.view (ref limits))) (ref (Tensor.view (ref scores)))) == [0, 1, 1, 2, 3, 4, 4])
 
     // Covariance & correlation (including zero-variance row -> NaN)
     let cm = Tensor.of_array [2, 3] [0.0, 1.0, 2.0, 4.0, 2.0, 0.0]
