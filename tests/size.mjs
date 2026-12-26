@@ -239,11 +239,20 @@ const wasmResults = (file, level) => {
 
 section("WASM modules at -Os and -Oz behave like -O3 and are smaller", () => {
   const project = wasmProject();
-  const modules = Object.fromEntries(LEVELS.map((level) => [level, build(project, ["--target", "wasm32", level], ".wasm")]));
-  for (const level of LEVELS) wasmResults(modules[level], level);
+  const levels = ["-O2", ...LEVELS];
+  const modules = Object.fromEntries(levels.map((level) => [level, build(project, ["--target", "wasm32", level], ".wasm")]));
+  for (const level of levels) wasmResults(modules[level], level);
   const bytes = (level) => statSync(modules[level]).size;
   assert.ok(bytes("-Os") < bytes("-O3"), "-Os is smaller than -O3");
   assert.ok(bytes("-Oz") <= bytes("-Os"), "-Oz is not larger than -Os");
+  // GD76: verify size attributes take effect on both the runtime IR (wasmProject) and the
+  // program IR (examples/io), catching regressions on LLVM 23+ where -Os/-Oz pipeline levels
+  // are ignored without function attributes.
+  assert.ok(bytes("-Os") * 10 < bytes("-O2") * 9, `wasmProject -Os (${bytes("-Os")}) is < 90% of -O2 (${bytes("-O2")})`);
+  const io = example("io");
+  const ioO2 = statSync(build(io, ["--target", "wasm32", "-O2"], ".wasm")).size;
+  const ioOs = statSync(build(io, ["--target", "wasm32", "-Os"], ".wasm")).size;
+  assert.ok(ioOs * 10 < ioO2 * 9, `examples/io -Os (${ioOs}) is < 90% of -O2 (${ioO2})`);
 });
 
 const nm = process.env.TSUZURI_NM ?? "nm";

@@ -314,6 +314,112 @@ fn has_features(text: &str) -> bool {
     text.contains("\"target-features\"=\"")
 }
 
+/// Whether `text` contains the bare attribute keyword `word` outside quoted strings.
+fn has_attribute_word(text: &str, word: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                quoted = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            quoted = true;
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-')
+            {
+                i += 1;
+            }
+            if &text[start..i] == word {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Stamps `optsize` (and `minsize` when `minsize` is true) directly on every `define` line of
+/// `ir` that does not carry `optnone` (either inline or via a referenced attribute group) (GD76).
+///
+/// Attributes are inserted directly on the definition line rather than in a shared `#N` group so
+/// a subsequent `stamp_target_attributes` pass keeps each function's `"target-features"` intact.
+/// `declare` lines and existing attribute groups are left untouched, and already-present
+/// `optsize`/`minsize` attributes are not duplicated.
+pub fn stamp_size_attributes(ir: &str, minsize: bool) -> Result<String, Diagnostic> {
+    let mut optnone_groups = BTreeSet::new();
+    let mut optsize_groups = BTreeSet::new();
+    let mut minsize_groups = BTreeSet::new();
+    for line in ir.lines() {
+        if let Some(number) = group_number(line) {
+            let list = &line[line.find('{').map_or(0, |at| at + 1)..];
+            let list = list.trim_end().strip_suffix('}').unwrap_or(list);
+            if has_attribute_word(list, "optnone") {
+                optnone_groups.insert(number);
+            }
+            if has_attribute_word(list, "optsize") {
+                optsize_groups.insert(number);
+            }
+            if has_attribute_word(list, "minsize") {
+                minsize_groups.insert(number);
+            }
+        }
+    }
+    let mut output = String::with_capacity(ir.len() + ir.len() / 64);
+    for line in ir.lines() {
+        if let Some(start) = definition_start(line) {
+            let end = definition_end(line, start)?;
+            let tail = &line[end..];
+            let groups = group_references(tail);
+            let is_optnone = has_attribute_word(tail, "optnone")
+                || groups.iter().any(|group| optnone_groups.contains(group));
+            if is_optnone {
+                output.push_str(line);
+            } else {
+                let has_optsize = has_attribute_word(tail, "optsize")
+                    || groups.iter().any(|group| optsize_groups.contains(group));
+                let has_minsize = has_attribute_word(tail, "minsize")
+                    || groups.iter().any(|group| minsize_groups.contains(group));
+                let add_optsize = !has_optsize;
+                let add_minsize = minsize && !has_minsize;
+                if add_optsize || add_minsize {
+                    let at = end + group_insertion(tail);
+                    output.push_str(&line[..at]);
+                    if add_optsize {
+                        output.push_str(" optsize");
+                    }
+                    if add_minsize {
+                        output.push_str(" minsize");
+                    }
+                    output.push_str(&line[at..]);
+                } else {
+                    output.push_str(line);
+                }
+            }
+        } else {
+            output.push_str(line);
+        }
+        output.push('\n');
+    }
+    Ok(output)
+}
+
 /// Gives every function that `ir` defines the target attributes of `attributes`, so that a host built with
 /// the same Clang finds them compatible with its own and can inline them (D3):
 ///

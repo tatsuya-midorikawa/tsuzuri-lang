@@ -59,7 +59,7 @@ macOS の `-g` は、リンクのあとに `dsymutil` が同じ object を読む
 
 ### emit の後の IR の後処理（PB22）
 
-`build_complete` は emit の後のテキストに後処理をかけますが、プログラム全体のテキストをコピーする後処理はありません（PB22）。
+`build_complete` は emit の後のテキストに後処理をかけますが、`-Os`・`-Oz` で Clang に渡す直前の IR に関数属性（`optsize`／`minsize`）を付ける `lto::stamp_size_attributes`（GD76）を除き、プログラム全体のテキストをコピーする後処理はありません（PB22）。
 
 - emitter が書くもの: native の `-O0`・`-Os`・`-Oz` で closure の adapter と lambda の worker に `alwaysinline` を付けないこと（`--trap-mode return`・`Domain.run` と、PB15 の統合が走る `-Os`・`-Oz` の `--trap-info` を除く。そこでは従来どおりドライバーが後で外します）、WebAssembly の `--wasm-feature simd128`・`tail-call` の注記の行（`; wasm-feature: …`）を先頭に書くこと（trap の site の番号の付け方を決める IR の大きさには、従来どおり注記を含めません）。ドライバーだけが `llvm::Finish` で渡し、`emit`・`emit_with_options` などライブラリの入口の出力は変わりません。
 - その場の編集: `darwin_report_in_place`・`with_wasm_heap_limit_in_place`・`with_wasi_host_in_place`・`with_net_imports_in_place`・`with_switching_net_imports_in_place`・`with_wasm_gpu_host_in_place` は、書き換える行をシンボルや定数の文字列の検索で見つけ、後ろから `replace_range` で書き換えます。書き換える宣言とランタイムの断片はテキストの末尾近くにあるので、動くのはその後ろだけです。`emit_program` の中の `with_vector_alignment` と、`tsuzuri_math_` を使うプログラムの重複する `declare` の除去も、該当する行だけを読み、書き換える行がなければテキストをそのまま返します。

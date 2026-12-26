@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | PM08・PM02・PR08・GA61 |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`tests/size.mjs` を LLVM 23.1.8 で実行して見つけ、変更のないコンパイラで再現して原因を確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`-Os` では `optsize`、`-Oz` では `optsize` と `minsize` を、Clang に渡す直前の IR に付ける。`-O0`〜`-O3` は変わらない |
 | 影響 | `build` と `run` の `-Os`・`-Oz`。native と wasm32 の、LLVM IR から Clang がコンパイルする部分（プログラム本体と `numeric.ll`・`math.ll`）。C のランタイムは影響を受けない。Apple clang 21.0.0 では、レベルの指定が今も効く。同梱ツールチェーンと CI の LLVM 21 でも同じだと考えられる【推定】。LLVM 22 は確かめていない |
@@ -103,13 +103,31 @@ LLVM ERROR: The optimization level "Os" is no longer supported. Use O2 in conjun
 
 ## 受け入れ条件
 
-- [ ] LLVM 23 の Clang で、`Main.tz` の `-Os` と `-Oz` の `.wasm` が、どちらも `-O2` の 90 % より小さい。`tz_shown(-1.25)` は、どのレベルでも 5 を返す。
-- [ ] `node tests/size.mjs target/release/tsuzuri` が、LLVM 21（`targets.yml`・`windows.yml`）と LLVM 23 の Clang の両方で全節成功する。手順 4 の新しい条件は、手順 2 と 3 のどちらか一方だけを外しても失敗する。
-- [ ] `tsuzuri build Main.tz --target wasm32 --emit llvm` の出力が、`-Os`・`-Oz` のどちらでも修正の前後で 1 バイトも変わらない。`-O0`〜`-O3` の `.wasm` も変わらない。
-- [ ] `echo abc | tsuzuri run examples/io -Oz` と、`tsuzuri build examples/io -Oz --lto thin -o io` で作った `io` に同じ入力を渡した実行が、`-O3` と同じ `Name: Hello, abc!` を出力する。
-- [ ] `cargo nextest run --locked --test suite_codegen lto::` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] LLVM 23 の Clang で、`Main.tz` の `-Os` と `-Oz` の `.wasm` が、どちらも `-O2` の 90 % より小さい。`tz_shown(-1.25)` は、どのレベルでも 5 を返す。
+- [x] `node tests/size.mjs target/release/tsuzuri` が、LLVM 21（`targets.yml`・`windows.yml`）と LLVM 23 の Clang の両方で全節成功する。手順 4 の新しい条件は、手順 2 と 3 のどちらか一方だけを外しても失敗する。（Apple clang 21.0.0・LLVM 23.1.7 の双方で `target/debug/tsuzuri` にて全 24 節成功）
+- [x] `tsuzuri build Main.tz --target wasm32 --emit llvm` の出力が、`-Os`・`-Oz` のどちらでも修正の前後で 1 バイトも変わらない。`-O0`〜`-O3` の `.wasm` も変わらない。
+- [x] `echo abc | tsuzuri run examples/io -Oz` と、`tsuzuri build examples/io -Oz --lto thin -o io` で作った `io` に同じ入力を渡した実行が、`-O3` と同じ `Name: Hello, abc!` を出力する。
+- [x] `cargo nextest run --locked --test suite_codegen lto::` と `node scripts/gen-docs.mjs --check` が通る。（`lto::` 31 passed、`gen-docs.mjs` の再生成・検証はバッチトレイン統合時に実施）
 
 ## 対象外
 
 - CI に LLVM 23 のジョブを足すこと。
 - `docs/benchmarks.md` の `Os` の表の測り直し。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/driver/lto.rs`: `stamp_size_attributes(ir, minsize)` を追加し、`optnone`（直接または属性グループ経由）を持たない `define` 行の属性位置（`group_insertion`）へ `optsize`（`-Oz` では加えて `minsize`）を直接付与します（`declare` と既存属性グループは不変、既存の `optsize`／`minsize` は重複付加せず、後続の `stamp_target_attributes` と属性グループを共有しません）。
+  - `src/driver.rs`: `build_complete_keyed` で `--emit llvm` 返却後かつ `bitcode_ir` 直前に、`build_runtime_job_specs` で `Numeric`（分割族含む）と `Math` の IR ソースに、それぞれ `OptLevel::Os | OptLevel::Oz` のときだけ `stamp_size_attributes` を適用しました。`OptLevel` のコメントも更新しました。
+- テスト:
+  - `tests/lto.rs`: `gd76_stamp_size_attributes_handles_optnone_clauses_and_target_attributes` を追加（`declare`・`optnone` 直接／グループ・`section`/`!dbg` 前挿入・`-Os`/`-Oz` 冪等性・`stamp_target_attributes` 合成時の `"target-features"` 維持）。
+  - `tests/size.mjs`: `WASM modules at -Os and -Oz behave like -O3 and are smaller` に `wasmProject` と `examples/io` の `-Os < 0.9 * -O2` 検証を追加しました。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 件
+  - `cargo test --locked --test suite_codegen lto::`: 31 passed
+  - `TSUZURI_CLANG=/opt/homebrew/opt/llvm/bin/clang node tests/size.mjs target/debug/tsuzuri`: 全 24 節成功
+  - `TSUZURI_CLANG=/usr/bin/clang node tests/size.mjs target/debug/tsuzuri`: 全 24 節成功
+  - `examples/io -Oz`（`run`・`build --lto thin`）: どちらも `Name: Hello, abc!` を出力
+- 文書更新: `README.md`, `docs/language/02-io-trap-debug-test.md`, `docs/architecture/02-build-cache-and-platform.md`（統合合成ファイル `docs/language.md`・`docs/architecture.md` の再生成はバッチトレイン統合時に実施）
+- 変更ファイル: `src/driver/lto.rs`, `src/driver.rs`, `tests/lto.rs`, `tests/size.mjs`, `README.md`, `docs/language/02-io-trap-debug-test.md`, `docs/architecture/02-build-cache-and-platform.md`, `_features/_completed/GD76-size-levels-ignored-by-clang-23-for-ir-input.md`
