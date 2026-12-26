@@ -118,6 +118,25 @@ impl<'w, 'a> Lower<'w, 'a> {
                     );
                 }
                 let function = self.func_ref(id, true)?;
+                // GC25: PM13's LLVM-IR stack estimate undercounts fast-backend frame slots
+                // (large aggregate constants, multi-phi edge copies, expanded vector lanes, and
+                // scalarized small aggregates). Pass 0 so the runtime selects the default stack
+                // class (1 MiB or TSUZURI_TZROUTINE_STACK_KIB) without altering shared LLVM IR.
+                if self.module.syms[id as usize].name == "tsuzuri_tz_spawn_sized"
+                    && args.len() == 3
+                    && args[2].ty == Ty::Int(64)
+                    && matches!(abi.ret, RetPlan::Void)
+                    && matches!(
+                        abi.params.as_slice(),
+                        [ParamPlan::Scalar, ParamPlan::Scalar, ParamPlan::Scalar]
+                    )
+                {
+                    let entry = self.scalar_op(args[0].op, args[0].ty)?;
+                    let env = self.scalar_op(args[1].op, args[1].ty)?;
+                    let zero = self.b.ins().iconst(ir::types::I64, 0);
+                    self.b.ins().call(function, &[entry, env, zero]);
+                    return Ok(Val::Void);
+                }
                 self.emit_call(Target::Direct(function), abi, ret, args)
             }
             Callee::Indirect(op) => {
