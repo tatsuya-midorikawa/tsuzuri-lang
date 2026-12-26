@@ -1000,8 +1000,9 @@ const PYTHON_KEYWORDS: &[&str] = &[
     "with", "yield",
 ];
 
-/// A Tsuzuri name as a Python attribute: keywords and names that end with `_` get one more `_`
-/// (so no two names meet), and a leading `__` gets `tz` before it (no name mangling).
+/// A Tsuzuri name as a Python attribute: keywords and names that end with `_` get one more `_`,
+/// and a leading `__` gets `tz` before it (no name mangling). Record fields and library methods
+/// resolve any remaining collisions (such as `__x` and `tz__x`) with `unique`.
 fn python_name(name: &str) -> String {
     let mut text = if name.starts_with("__") {
         format!("tz{name}")
@@ -1012,6 +1013,33 @@ fn python_name(name: &str) -> String {
         text.push('_');
     }
     text
+}
+
+/// Resolves the Python dataclass attribute names for a record's fields in declaration order.
+/// Fields unchanged by `python_name` always keep their exact name; renamed fields avoid
+/// colliding with them or with each other via `unique`.
+fn python_record_attributes<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let names: Vec<&str> = names.into_iter().collect();
+    let mapped: Vec<String> = names.iter().map(|name| python_name(name)).collect();
+    let mut taken: BTreeSet<String> = names
+        .iter()
+        .zip(&mapped)
+        .filter(|(raw, py)| **raw == py.as_str())
+        .map(|(_, py)| py.clone())
+        .collect();
+    names
+        .iter()
+        .zip(mapped)
+        .map(|(raw, py)| {
+            if *raw == py.as_str() {
+                py
+            } else {
+                let chosen = unique(py, &taken, "_");
+                taken.insert(chosen.clone());
+                chosen
+            }
+        })
+        .collect()
 }
 
 /// The converters and ctypes declarations that every Python module shares.
@@ -1862,6 +1890,8 @@ pub fn python(module: &CheckedModule, name: &str, trap_return: bool) -> String {
     }
     for (record, ty) in &records {
         let fields = fields(ty, module);
+        let attributes =
+            python_record_attributes(fields.iter().map(|(field, _, _)| field.as_str()));
         let _ = writeln!(
             output,
             "\n\n@_dataclasses.dataclass\nclass {record}:\n    \"\"\"A Tsuzuri record; fixed-length array fields are tuples.\"\"\"\n"
@@ -1875,7 +1905,7 @@ pub fn python(module: &CheckedModule, name: &str, trap_return: bool) -> String {
         if fields.is_empty() {
             output.push_str("    pass\n");
         }
-        for (field, _, field_type) in &fields {
+        for ((_, _, field_type), attribute) in fields.iter().zip(&attributes) {
             let annotation = match field_type {
                 Type::Record(..) => record_name(field_type, module),
                 Type::FixedArray(..) => "tuple".to_owned(),
@@ -1902,7 +1932,7 @@ pub fn python(module: &CheckedModule, name: &str, trap_return: bool) -> String {
                 _ if is_borrowed_zstring(field_type, &types) => "int".to_owned(),
                 _ => "int".to_owned(),
             };
-            let _ = writeln!(output, "    {}: {annotation}", python_name(field));
+            let _ = writeln!(output, "    {attribute}: {annotation}");
         }
         let structure: Vec<_> = fields
             .iter()
@@ -1956,8 +1986,7 @@ pub fn python(module: &CheckedModule, name: &str, trap_return: bool) -> String {
             output,
             "\n\nclass _{record}(_ctypes.Structure):\n{pack_line}    _fields_ = [{structure}]\n\n\ndef _to_{record}(value, where):\n    try:\n        return _{record}(\n"
         );
-        for (field, _, field_type) in &fields {
-            let attribute = python_name(field);
+        for ((field, _, field_type), attribute) in fields.iter().zip(&attributes) {
             let at = format!("f\"{{where}} field '{field}'\"");
             let _ = writeln!(
                 output,
@@ -2084,14 +2113,14 @@ fn python_export(
             Shape::Handle(handle) => {
                 argtypes.push("_ctypes.c_void_p".to_owned());
                 prepare.push(format!(
-                    "if not isinstance({argument}, {handle}):\n            raise TypeError(f\"argument {index} of '{name}' must be a {handle}\")\n        if type({argument}.value) is not int or not 1 <= {argument}.value <= _POINTER_MAX:\n            raise ValueError(f\"argument {index} of '{name}' cannot be a null handle\")"
+                    "if not isinstance({argument}, {handle}):\n    raise TypeError(f\"argument {index} of '{name}' must be a {handle}\")\nif type({argument}.value) is not int or not 1 <= {argument}.value <= _POINTER_MAX:\n    raise ValueError(f\"argument {index} of '{name}' cannot be a null handle\")"
                 ));
                 arguments.push(format!("{argument}.value"));
             }
             Shape::NullableHandle(handle) => {
                 argtypes.push("_ctypes.c_void_p".to_owned());
                 prepare.push(format!(
-                    "if {argument} is not None:\n            if not isinstance({argument}, {handle}):\n                raise TypeError(f\"argument {index} of '{name}' must be a {handle} or None\")\n            if type({argument}.value) is not int or not 1 <= {argument}.value <= _POINTER_MAX:\n                raise ValueError(f\"argument {index} of '{name}' cannot be a null handle\")"
+                    "if {argument} is not None:\n    if not isinstance({argument}, {handle}):\n        raise TypeError(f\"argument {index} of '{name}' must be a {handle} or None\")\n    if type({argument}.value) is not int or not 1 <= {argument}.value <= _POINTER_MAX:\n        raise ValueError(f\"argument {index} of '{name}' cannot be a null handle\")"
                 ));
                 arguments.push(format!(
                     "(None if {argument} is None else {argument}.value)"
@@ -2209,19 +2238,22 @@ fn python_export(
             .join(", "),
         signature_text(function, module)
     );
-    if cleanups.is_empty() {
-        for line in prepare {
-            let _ = writeln!(methods, "        {line}");
+    let write_indented = |out: &mut String, items: &[String], indent: &str| {
+        for item in items {
+            for line in item.lines() {
+                let _ = writeln!(out, "{indent}{line}");
+            }
         }
+    };
+    if cleanups.is_empty() {
+        write_indented(methods, &prepare, "        ");
         let _ = writeln!(methods, "        {invoke}\n        {finish}");
     } else {
         for cname in &cleanups {
             let _ = writeln!(methods, "        {cname} = None");
         }
         let _ = writeln!(methods, "        try:");
-        for line in prepare {
-            let _ = writeln!(methods, "            {line}");
-        }
+        write_indented(methods, &prepare, "            ");
         let _ = writeln!(methods, "            {invoke}");
         let _ = writeln!(methods, "        finally:");
         for cname in cleanups.iter().rev() {
