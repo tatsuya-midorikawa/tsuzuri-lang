@@ -105,9 +105,10 @@ try {
 
     const hostOutput = build("trap_boundary_host", "host", optimization, "--trap-info");
     const hostModule = compile(hostOutput);
+    const hostSites = JSON.parse(readFileSync(`${hostOutput}.trap.json`, "utf8")).sites;
     assert.deepEqual(WebAssembly.Module.imports(hostModule), [{ module: "tsuzuri", name: "Main.fail_host", kind: "function" }]); cases++;
     let host = (n) => n * 2n;
-    const imported = createBoundary(hostModule, { imports: { tsuzuri: { "Main.fail_host": (n) => host(n) } } });
+    const imported = createBoundary(hostModule, { imports: { tsuzuri: { "Main.fail_host": (n) => host(n) } }, sites: hostSites });
     assert.deepEqual(imported.call("tz_call_host", 20n), { ok: true, value: 41n }); cases++;
     const failure = new Error("host failed");
     host = () => { throw failure; };
@@ -116,6 +117,62 @@ try {
     assert.notEqual(imported.exports.memory, before); cases++;
     host = (n) => n * 2n;
     assert.deepEqual(imported.call("tz_call_host", 1n), { ok: true, value: 3n }); cases++;
+
+    // GD75: nested calls through the same boundary propagate instance discard cleanly.
+    let innerTrap;
+    host = (n) => {
+      const inner = imported.call("tz_divide", 100n, n);
+      if (!inner.ok) innerTrap = inner.trap;
+      return inner.ok ? inner.value : -1n;
+    };
+    assert.deepEqual(imported.call("tz_call_host", 4n), { ok: true, value: 26n }); cases++;
+    const nestedTrap = imported.call("tz_call_host", 0n);
+    assert.equal(nestedTrap.ok, false);
+    assert.equal(nestedTrap.trap.reason, "trap");
+    assert.equal(nestedTrap.trap.kind, innerTrap.kind);
+    assert.equal(nestedTrap.trap.line, innerTrap.line);
+    assert.equal(nestedTrap.trap.column, innerTrap.column);
+    assert.equal(nestedTrap.trap.site, innerTrap.site); cases++;
+    const nestedHostError = new Error("nested host error");
+    let nestedDepth = 0;
+    host = () => {
+      if (nestedDepth++ === 0) {
+        try {
+          imported.call("tz_call_host", 1n);
+        } catch {
+          return 5n;
+        }
+      }
+      throw nestedHostError;
+    };
+    assert.throws(() => imported.call("tz_call_host", 1n), (error) => error === nestedHostError); cases++;
+    host = () => {
+      imported.call("tz_divide", 100n, 0n);
+      return 7n;
+    };
+    const out = imported.exports.tsuzuri_alloc(16n) >>> 0;
+    const textTrap = imported.call("tz_call_host_text", out, 0n);
+    assert.equal(textTrap.ok, false);
+    assert.equal(textTrap.trap.kind, "integer division by zero"); cases++;
+    const argTrap = imported.call("tz_divide", { valueOf() { imported.call("tz_divide", 1n, 0n); return 6n; } }, 2n);
+    assert.equal(argTrap.ok, false);
+    assert.equal(argTrap.trap.kind, "integer division by zero"); cases++;
+    let recreatedMemory;
+    host = () => {
+      imported.call("tz_divide", 1n, 0n);
+      assert.deepEqual(imported.call("tz_divide", 10n, 2n), { ok: true, value: 5n });
+      recreatedMemory = imported.exports.memory;
+      return 0n;
+    };
+    const preservedTrap = imported.call("tz_call_host", 0n);
+    assert.equal(preservedTrap.ok, false);
+    assert.equal(imported.exports.memory, recreatedMemory); cases++;
+    const outerHostError = new Error("outer host error");
+    host = () => {
+      imported.call("tz_divide", 1n, 0n);
+      throw outerHostError;
+    };
+    assert.throws(() => imported.call("tz_call_host", 0n), (error) => error === outerHostError); cases++;
 
     const threads = compile(build("trap_boundary", "threads", optimization, "--wasm-feature", "threads"));
     assert.ok(WebAssembly.Module.imports(threads).some(({ module: namespace }) => namespace === "tsuzuri_threads"));
@@ -145,7 +202,7 @@ try {
     assert.deepEqual(createBoundary(module, { sites, frames: true }).call("tz_deep", 100000000n), { ok: false, trap: { reason: "stack", site: 0 } });
     assert.equal(Error.stackTraceLimit, limit); cases++;
 
-    assert.equal(cases, 20);
+    assert.equal(cases, 27);
     console.log(`Trap boundary ${optimization}: ${cases} cases`);
   }
 } finally { rmSync(root, { recursive: true, force: true }); }

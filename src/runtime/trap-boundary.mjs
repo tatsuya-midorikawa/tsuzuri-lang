@@ -71,47 +71,98 @@ function describe(reason, site, sites) {
   return trap;
 }
 
+const NO_ERROR = Symbol("no host error");
+const DISCARDED = Symbol("discarded instance");
+
 export function createBoundary(module, { imports = {}, sites = [], frames = false } = {}) {
   if (WebAssembly.Module.imports(module).some(({ module: namespace }) => namespace === "tsuzuri_threads")) {
     throw new Error("createBoundary does not support modules built with --wasm-feature threads; use createThreadPool");
   }
-  let instance = null;
-  let hostError = null;
-  const wrapped = {};
-  for (const [namespace, members] of Object.entries(imports)) {
-    wrapped[namespace] = {};
-    for (const [name, member] of Object.entries(members)) {
-      wrapped[namespace][name] = typeof member === "function"
-        ? (...args) => {
-          try { return member(...args); } catch (error) { hostError = error; throw error; }
-        }
-        : member;
+  let state = null;
+  let hostError = NO_ERROR;
+  let depth = 0;
+
+  function wrapImports(owner) {
+    const wrapped = {};
+    for (const [namespace, members] of Object.entries(imports)) {
+      wrapped[namespace] = {};
+      for (const [name, member] of Object.entries(members)) {
+        wrapped[namespace][name] = typeof member === "function"
+          ? (...args) => {
+            if (!owner.alive) throw DISCARDED;
+            let value;
+            try {
+              value = member(...args);
+            } catch (error) {
+              hostError = error;
+              throw error;
+            }
+            if (!owner.alive) throw DISCARDED;
+            return value;
+          }
+          : member;
+      }
+    }
+    return wrapped;
+  }
+
+  function current() {
+    if (state === null) {
+      const owner = { alive: true, failure: null, exports: null };
+      owner.exports = new WebAssembly.Instance(module, wrapImports(owner)).exports;
+      state = owner;
+    }
+    return state;
+  }
+
+  function discard(owner, failure) {
+    if (owner.alive) {
+      owner.alive = false;
+      owner.failure = failure;
+      if (state === owner) state = null;
     }
   }
-  const current = () => instance ??= new WebAssembly.Instance(module, wrapped);
+
+  function finishFailure(failure) {
+    if (failure.host) throw failure.error;
+    return failure.result;
+  }
+
   return {
     get exports() { return current().exports; },
     call(name, ...args) {
-      const exports = current().exports;
+      const owner = current();
+      const exports = owner.exports;
       if (typeof exports[name] !== "function") throw new TypeError(`unknown export ${name}`);
-      hostError = null;
+      if (depth++ === 0) hostError = NO_ERROR;
       const limit = Error.stackTraceLimit;
       if (frames) Error.stackTraceLimit = Math.max(limit, 33);
       try {
-        return { ok: true, value: exports[name](...args) };
+        const value = exports[name](...args);
+        if (!owner.alive) return finishFailure(owner.failure);
+        return { ok: true, value };
       } catch (error) {
-        instance = null;
-        if (error === hostError) throw error;
+        if (error === hostError) {
+          discard(owner, { host: true, error });
+          throw error;
+        }
+        if (!owner.alive) return finishFailure(owner.failure);
         if (error instanceof WebAssembly.RuntimeError) {
           const trap = describe("trap", exports.tsuzuri_trap_site?.() ?? 0, sites);
           if (frames) trap.frames = wasmFrames(error);
-          return { ok: false, trap };
+          const result = { ok: false, trap };
+          discard(owner, { host: false, result });
+          return result;
         }
         if (error instanceof RangeError || error?.name === "InternalError") {
-          return { ok: false, trap: { reason: "stack", site: 0 } };
+          const result = { ok: false, trap: { reason: "stack", site: 0 } };
+          discard(owner, { host: false, result });
+          return result;
         }
+        discard(owner, { host: true, error });
         throw error;
       } finally {
+        depth--;
         if (frames) Error.stackTraceLimit = limit;
       }
     },

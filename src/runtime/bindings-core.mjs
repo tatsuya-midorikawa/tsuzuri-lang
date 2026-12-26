@@ -7,12 +7,15 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const tagOf = (value) => Object.prototype.toString.call(value);
+const TYPED_ARRAY_PROTO = Object.getPrototypeOf(Uint8Array.prototype);
+const TYPED_ARRAY_BUFFER = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, "buffer").get;
+const TYPED_ARRAY_TAG = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTO, Symbol.toStringTag).get;
 const NO_ERROR = Symbol("no host error");
 const MAX_I64 = (1n << 63n) - 1n;
 const ARRAYS = {
-  i64: [BigInt64Array, 8, "[object BigInt64Array]", "a BigInt64Array"],
-  f64: [Float64Array, 8, "[object Float64Array]", "a Float64Array"],
-  ubyte: [Uint8Array, 1, "[object Uint8Array]", "a Uint8Array"],
+  i64: [BigInt64Array, 8, "BigInt64Array", "a BigInt64Array"],
+  f64: [Float64Array, 8, "Float64Array", "a Float64Array"],
+  ubyte: [Uint8Array, 1, "Uint8Array", "a Uint8Array"],
 };
 const NARROW = { i8: [-128, 127], i16: [-32768, 32767], i32: [-2147483648, 2147483647], i8u: [0, 255], i16u: [0, 65535], i32u: [0, 4294967295] };
 
@@ -270,6 +273,7 @@ class Borrowed {
   }
   view() {
     if (!Borrowed.live(this)) throw new TypeError("this Borrowed buffer was released or its instance was discarded");
+    this.#state.viewed = true;
     return new ARRAYS[this.#kind][0](memoryOf(this.#state), this.#pointer, this.#length);
   }
   static live(borrowed) {
@@ -417,6 +421,15 @@ async function compileSource(source) {
   return WebAssembly.compile(source);
 }
 
+// Copies a typed array backed by the current instance's memory so a later allocation's
+// memory.grow cannot detach the view before writeBuffer reads it.
+function copyIfInstanceMemory(state, kind, value) {
+  if (state !== undefined && state.viewed && TYPED_ARRAY_BUFFER.call(value) === memoryOf(state)) {
+    return new ARRAYS[kind][0](value);
+  }
+  return value;
+}
+
 // The checks of the arguments of one export, before any instance is touched. Slices also accept the
 // Borrowed buffers that `withBorrowed` of the same `bindings` lends; without `bindings`, none.
 function argumentChecker(name, parameters, bindings) {
@@ -425,14 +438,29 @@ function argumentChecker(name, parameters, bindings) {
   return (args) => {
     if (args.length !== count) throw new TypeError(`'${name}' expects ${count} argument${count === 1 ? "" : "s"}`);
     const checked = new Array(count);
+    let hasBorrowed = false;
     for (let position = 0; position < count; position++) {
       const converter = parameters[position];
       try {
-        checked[position] = converter.slice !== undefined ? checkSlice(converter.slice, args[position], bindings)
-          : converter.record !== undefined ? converter.record.check(args[position])
-            : converter.check(args[position]);
+        if (converter.slice !== undefined) {
+          checked[position] = checkSlice(converter.slice, args[position], bindings);
+          if (Array.isArray(checked[position])) hasBorrowed = true;
+        } else {
+          checked[position] = converter.record !== undefined ? converter.record.check(args[position]) : converter.check(args[position]);
+        }
       } catch (error) {
         throw located(error, at[position]);
+      }
+    }
+    if (hasBorrowed) {
+      for (let position = 0; position < count; position++) {
+        if (parameters[position].slice !== undefined && Array.isArray(checked[position])) {
+          try {
+            Borrowed.use(args[position], parameters[position].slice, bindings);
+          } catch (error) {
+            throw located(error, at[position]);
+          }
+        }
       }
     }
     return checked;
@@ -448,7 +476,7 @@ function checkBuffer(kind, value) {
     if (typeof value !== "string" || !value.isWellFormed()) throw mismatch("a well-formed string");
     return encoder.encode(value);
   }
-  if (tagOf(value) !== ARRAYS[kind][2]) throw mismatch(ARRAYS[kind][3]);
+  if (TYPED_ARRAY_TAG.call(value) !== ARRAYS[kind][2]) throw mismatch(ARRAYS[kind][3]);
   return value;
 }
 
@@ -457,8 +485,11 @@ function checkSlice(kind, value, bindings) {
     const borrowed = Borrowed.use(value, kind, bindings);
     if (borrowed) return borrowed;
   }
-  if (kind in ARRAYS && tagOf(value) !== ARRAYS[kind][2]) {
-    throw mismatch(bindings !== undefined ? `${ARRAYS[kind][3]} or a Borrowed<${ARRAYS[kind][0].name}>` : ARRAYS[kind][3]);
+  if (Object.hasOwn(ARRAYS, kind)) {
+    if (TYPED_ARRAY_TAG.call(value) !== ARRAYS[kind][2]) {
+      throw mismatch(bindings !== undefined ? `${ARRAYS[kind][3]} or a Borrowed<${ARRAYS[kind][0].name}>` : ARRAYS[kind][3]);
+    }
+    return copyIfInstanceMemory(bindings?.state(), kind, value);
   }
   return checkBuffer(kind, value);
 }
@@ -474,8 +505,8 @@ function bind(module, used, hostImports, sites, { extra, recreate = true, trapOf
   // The RuntimeErrors of a deadlock of the tzroutines, which `fail` passes on as they are.
   const deadlocks = new WeakSet();
   const siteTable = new Map(sites.map((site) => [site.id, site]));
-  // Identifies these bindings to their Borrowed buffers.
-  const bindings = {};
+  // Identifies these bindings to their Borrowed buffers and exposes the active instance for view checks.
+  const bindings = { state: () => state };
   let state;
   let hostError = NO_ERROR;
   let depth = 0;
@@ -592,7 +623,8 @@ function bind(module, used, hostImports, sites, { extra, recreate = true, trapOf
         try {
           if (!owner.alive) throw owner.failure;
           if (result.buffer !== undefined) {
-            const checked = checkBuffer(result.buffer, value);
+            let checked = checkBuffer(result.buffer, value);
+            if (Object.hasOwn(ARRAYS, result.buffer)) checked = copyIfInstanceMemory(owner, result.buffer, checked);
             const [address, length] = writeBuffer(owner, result.buffer, checked);
             const view = new DataView(memoryOf(owner));
             view.setUint32(pointer, address, true);
@@ -617,7 +649,7 @@ function bind(module, used, hostImports, sites, { extra, recreate = true, trapOf
   }
 
   function createState() {
-    const created = { alive: true, failure: undefined, exports: undefined, current: () => state === created };
+    const created = { alive: true, failure: undefined, exports: undefined, viewed: false, current: () => state === created };
     return created;
   }
 

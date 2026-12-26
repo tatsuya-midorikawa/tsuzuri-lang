@@ -596,6 +596,42 @@ fn worker_inside_mutex =
       cli(["build", source, "--target", "wasm32", `-O${optimization}`, "-o", plain]);
       assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(plain))), []);
       await assert.rejects(createThreadPool(readFileSync(plain)), TypeError);
+
+      // GD75: a nested call through the same thread pool that traps fails the outer call too.
+      const nestedWasm = join(directory, `nested-${optimization}.wasm`);
+      cli(["build", resolve("tests/fixtures/trap_boundary_host/Main.tz"), "--target", "wasm32", "--wasm-feature", "threads", `-O${optimization}`, "-o", nestedWasm]);
+      const nestedImports = join(directory, `nested-imports-${optimization}.mjs`);
+      writeFileSync(nestedImports, `export function createImports() {
+        return { tsuzuri: { "Main.fail_host": (n) => globalThis.__tsuzuriNestedHost(n) } };
+      }\n`);
+      const nestedBytes = readFileSync(nestedWasm);
+      const nestedPool = await createThreadPool(nestedBytes, { workers: 0, importsModule: pathToFileURL(nestedImports).href });
+      try {
+        globalThis.__tsuzuriNestedHost = (n) => {
+          try {
+            return nestedPool.call("tz_divide", 100n, n);
+          } catch {
+            return -1n;
+          }
+        };
+        assert.equal(nestedPool.call("tz_call_host", 4n), 26n);
+        assert.throws(() => nestedPool.call("tz_call_host", 0n), { message: "WASM thread pool is closed or failed" });
+      } finally {
+        delete globalThis.__tsuzuriNestedHost;
+        await nestedPool.close();
+      }
+      const closingPool = await createThreadPool(nestedBytes, { workers: 0, importsModule: pathToFileURL(nestedImports).href });
+      try {
+        globalThis.__tsuzuriNestedHost = (n) => {
+          void closingPool.close();
+          return n;
+        };
+        assert.equal(closingPool.call("tz_call_host", 5n), 6n);
+        assert.throws(() => closingPool.call("tz_call_host", 5n), { message: "WASM thread pool is closed or failed" });
+      } finally {
+        delete globalThis.__tsuzuriNestedHost;
+        await closingPool.close();
+      }
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });

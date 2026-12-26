@@ -52,9 +52,13 @@ fn bindings_table_lists_sorted_exports_imports_and_records() {
             "scaled",
             "stamp",
             "sum_float",
+            "sum_float_and_bytes",
+            "sum_two",
             "twice32",
             "update",
             "visit",
+            "weighted",
+            "weighted_between",
             "widen",
             "window_total",
         ]

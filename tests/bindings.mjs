@@ -335,6 +335,128 @@ const cases = [
     assert.equal(api.exports.copy_utf8("\uFEFF"), "\uFEFF");
     assert.equal(api.exports.greeting("\uFEFFworld"), "hello \uFEFFworld");
   }],
+  ["36 getter discards Borrowed before call", (api) => {
+    const attempt = (body) => { try { body(); } catch {} };
+    const safeWindow = { values: [1, 2, 3], get scale() { attempt(() => api.exports.divide(1n, 1n)); return 1; }, mark: 4 };
+    assert.equal(api.withBorrowed("i64", 3, (lent) => {
+      lent.view().set([100n, 200n, 300n]);
+      return api.exports.weighted(lent, safeWindow);
+    }), 610);
+    for (const makeWindow of [
+      () => ({ values: [1, 2, 3], get scale() { attempt(() => api.exports.divide(1n, 0n)); return 1; }, mark: 4 }),
+      () => ({ values: [1, 2, 3], scale: 1, get mark() { attempt(() => api.exports.divide(1n, 0n)); return 4; } }),
+      () => {
+        const values = [1, 2];
+        Object.defineProperty(values, 2, { get() { attempt(() => api.exports.divide(1n, 0n)); return 3; } });
+        return { values, scale: 1, mark: 4 };
+      },
+    ]) {
+      assert.throws(() => api.withBorrowed("i64", 3, (lent) => {
+        lent.view().set([100n, 200n, 300n]);
+        return api.exports.weighted(lent, makeWindow());
+      }), { name: "TypeError", message: "argument 0 of 'weighted' must be a live Borrowed<BigInt64Array>" });
+    }
+    assert.throws(() => api.withBorrowed("i64", 3, (lent) => {
+      lent.view().set([100n, 200n, 300n]);
+      const trappingWindow = { values: [1, 2, 3], get scale() { attempt(() => api.exports.divide(1n, 0n)); return 1; }, mark: 4 };
+      return api.exports.weighted_between(lent, Float64Array.of(1, 2), trappingWindow);
+    }), { name: "TypeError", message: "argument 0 of 'weighted_between' must be a live Borrowed<BigInt64Array>" });
+  }, { trap: true }],
+  ["37 memory views copied before memory.grow", (api) => {
+    const samples = new Float64Array(100_000).fill(0.5);
+    assert.equal(api.withBorrowed("f64", 100_000, (lent) => {
+      lent.view().fill(2);
+      return api.exports.sum_two(samples, lent);
+    }), 250000);
+    assert.equal(api.withBorrowed("f64", 100_000, (lent) => {
+      lent.view().fill(2);
+      const first = api.exports.sum_two(samples, lent.view());
+      const second = api.exports.sum_two(lent.view(), samples);
+      assert.equal(first, 250000);
+      assert.equal(second, 250000);
+      assert.equal(lent.view()[0], 2);
+      scaleResult = lent.view();
+      try {
+        const returned = api.exports.scaled(Float64Array.of(1), 1);
+        assert.equal(returned.length, 100_000);
+        assert.equal(returned[0], 2);
+        assert.equal(returned[99_999], 2);
+      } finally {
+        scaleResult = undefined;
+      }
+      return api.exports.sum_float(lent);
+    }), 200000);
+    assert.equal(api.withBorrowed("f64", 4, (lent) => {
+      lent.view().fill(2);
+      const first = api.exports.sum_two(samples, lent.view());
+      const second = api.exports.sum_two(samples, lent.view());
+      assert.equal(first, 50008);
+      assert.equal(second, 50008);
+      return second;
+    }), 50008);
+    assert.equal(api.withBorrowed("i64", 3, (lent) => {
+      lent.view().set([100n, 200n, 300n]);
+      const growingWindow = {
+        values: [1, 2, 3],
+        get scale() {
+          assert.equal(api.exports.sum_float(samples), 50000);
+          return 1;
+        },
+        mark: 4,
+      };
+      return api.exports.weighted(lent.view(), growingWindow);
+    }), 610);
+    assert.equal(api.withBorrowed("ubyte", 100_000, (lent) => {
+      const view = lent.view();
+      view.fill(2);
+      const buffer = Buffer.from(view.buffer, view.byteOffset, view.length);
+      return api.exports.sum_float_and_bytes(samples, buffer);
+    }), 250000);
+  }],
+  ["38 typed array buffer and toStringTag getters untouched before and after view()", (api) => {
+    const guarded = () => {
+      const values = Float64Array.of(1.5, 2.5);
+      Object.defineProperty(values, "buffer", { get() { throw new Error("buffer should not be read"); } });
+      Object.defineProperty(values, Symbol.toStringTag, { get() { throw new Error("tag should not be read"); } });
+      return values;
+    };
+    assert.equal(api.exports.sum_two(guarded(), guarded()), 8);
+    // After calling view(), throwing `.buffer` and `Symbol.toStringTag` getters are never invoked,
+    // a spoofed `.buffer` getter still copies a live Borrowed view before memory.grow, and an
+    // overridden `Symbol.toStringTag` getter cannot detach a live 4-element view before copying.
+    const samples = new Float64Array(100_000).fill(0.5);
+    assert.equal(api.withBorrowed("f64", 100_000, (lent) => {
+      const view = lent.view();
+      view.fill(2);
+      assert.equal(api.exports.sum_two(guarded(), guarded()), 8);
+      Object.defineProperty(view, "buffer", { get() { return new ArrayBuffer(8); } });
+      return api.exports.sum_two(samples, view);
+    }), 250000);
+    assert.equal(api.withBorrowed("f64", 4, (lent) => {
+      const view = lent.view();
+      view.fill(2);
+      let tagCalls = 0;
+      Object.defineProperty(view, Symbol.toStringTag, {
+        get() {
+          tagCalls += 1;
+          api.exports.sum_float(samples);
+          return "Float64Array";
+        },
+      });
+      const total = api.exports.sum_two(samples, view);
+      assert.equal(tagCalls, 0);
+      return total;
+    }), 50008);
+    // Host-import buffer results (`checkBuffer`) also skip user `Symbol.toStringTag` and `.buffer`.
+    scaleResult = guarded();
+    try {
+      const returned = api.exports.scaled(Float64Array.of(1), 1);
+      assert.deepEqual([...returned], [1.5, 2.5]);
+    } finally {
+      scaleResult = undefined;
+    }
+    assert.equal(api.exports.sum_two(guarded(), guarded()), 8);
+  }],
 ];
 
 try {

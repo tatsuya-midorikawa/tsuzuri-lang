@@ -155,12 +155,17 @@ export async function createThreadPool(bytes, {
       if (closed || Atomics.load(new Int32Array(memory.buffer, control, 7), 0)) {
         throw new Error("WASM thread pool is closed or failed");
       }
+      let value;
       try {
-        return instance.exports[name](...args);
+        value = instance.exports[name](...args);
       } catch (error) {
         fail(memory, control);
         throw error;
       }
+      if (Atomics.load(new Int32Array(memory.buffer, control, 7), 0)) {
+        throw new Error("WASM thread pool is closed or failed");
+      }
+      return value;
     },
     async close() {
       closed = true;
