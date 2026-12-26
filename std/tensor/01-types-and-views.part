@@ -1320,7 +1320,7 @@ def diagonal :: Copy<'a> => own i64 -> ref View<'a> -> Tensor<'a> = \k view ->
     assert (view.shape.length == 2)
     let rows = view.shape[0]
     let cols = view.shape[1]
-    let start_row = if k < 0 then -k else 0
+    let start_row = if k <= -rows then rows elif k < 0 then -k else 0
     let start_col = if k > 0 then k else 0
     let rem_rows = if start_row < rows then rows - start_row else 0
     let rem_cols = if start_col < cols then cols - start_col else 0

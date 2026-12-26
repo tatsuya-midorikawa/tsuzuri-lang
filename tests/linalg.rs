@@ -2125,3 +2125,246 @@ test "eig and eigvals handle unbalanced matrices and match bit-for-bit" =
 "#,
     );
 }
+
+#[test]
+fn gd45_i64_min_extreme_norms_power_and_eigh_qr_stability() {
+    run_tz_test(
+        r#"using std
+
+test "gd45_i64_min_diagonal_trace_and_matrix_power" =
+    let t = Tensor.of_array [2, 2] [1.0, 1.0, 0.0, 1.0]
+    let v = Tensor.view (ref t)
+    let min = -9223372036854775807 - 1
+    match (Linalg.matrix_power (min + 1) (ref v), Linalg.matrix_power min (ref v)) with
+    | (Result.Ok p1, Result.Ok p2) ->
+        let a1 = Tensor.to_array p1
+        let a2 = Tensor.to_array p2
+        assert (a1 == a2)
+        assert (a2[0] == 1.0 && a2[2] == 0.0 && a2[3] == 1.0)
+        assert (Math.abs (a2[1] + 9223372036854775808.0) <= 1e5)
+    | _ -> assert false
+    match Linalg.trace min 0 1 (ref v) with
+    | Result.Ok tr -> assert (Tensor.to_array tr == [0.0])
+    | Result.Error _ -> assert false
+    match Linalg.diagonal min 0 1 (ref v) with
+    | Result.Ok d -> assert (Tensor.to_array d == [])
+    | Result.Error _ -> assert false
+
+test "gd45_infinite_and_near_max_norm_power_and_eigh" =
+    let inf = 1.0 / 0.0
+    let x = Tensor.of_array [2] [inf, 1.0]
+    match Linalg.vector_norm (Linalg.VectorNorm.P 2.0) Maybe.None false (Tensor.view (ref x)) with
+    | Result.Ok vn ->
+        let xs = Tensor.to_array vn
+        assert (xs.length == 1 && Math.is_infinite xs[0] && xs[0] > 0.0)
+    | Result.Error _ -> assert false
+
+    let a = Tensor.of_array [2, 2] [1.0, inf, 2.0, 3.0]
+    let va = Tensor.view (ref a)
+    match Linalg.matrix_power 1 (ref va) with
+    | Result.Ok p1 ->
+        let arr = Tensor.to_array p1
+        assert (arr[0] == 1.0 && Math.is_infinite arr[1] && arr[1] > 0.0 && arr[2] == 2.0 && arr[3] == 3.0)
+    | Result.Error _ -> assert false
+    match (Linalg.matrix_power 2 (ref va), Linalg.matmul (ref va) (ref va)) with
+    | (Result.Ok p2, Result.Ok mm) ->
+        let a2 = Tensor.to_array p2
+        let am = Tensor.to_array mm
+        assert (a2 == am)
+        assert (Math.is_infinite a2[0] && Math.is_infinite a2[1] && a2[2] == 8.0 && Math.is_infinite a2[3])
+    | _ -> assert false
+
+    // Near-max f64 symmetric 2x2: eigenvalues 1.3e308 and 1.7e308
+    let s = Tensor.of_array [2, 2] [1.5e308, 2e307, 2e307, 1.5e308]
+    match Linalg.eigvalsh (Tensor.view (ref s)) with
+    | Result.Ok w ->
+        let ws = Tensor.to_array w
+        assert (Math.abs (ws[0] - 1.3e308) <= 1e-14 * 1.3e308)
+        assert (Math.abs (ws[1] - 1.7e308) <= 1e-14 * 1.7e308)
+    | Result.Error _ -> assert false
+
+    // Near-max f64 Hermitian 2x2: eigenvalues 1.5e307 and 1.75e308
+    let h = Tensor.of_array [2, 2] [
+        Complex.of 9.5e307 0.0, Complex.of 0.0 8e307,
+        Complex.of 0.0 (-8e307), Complex.of 9.5e307 0.0
+    ]
+    match Linalg.eigvalsh_complex (Tensor.view (ref h)) with
+    | Result.Ok w ->
+        let ws = Tensor.to_array w
+        assert (Math.abs (ws[0] - 1.5e307) <= 1e-14 * 1.5e307)
+        assert (Math.abs (ws[1] - 1.75e308) <= 1e-14 * 1.75e308)
+    | Result.Error _ -> assert false
+
+    // Near-max f64 symmetric 3x3: eigenvalues -7.5e307, 1.5e308, 1.5e308
+    let c = 7.5e307
+    let g = Tensor.of_array [3, 3] [c, c, c, c, c, -c, c, -c, c]
+    match Linalg.eigvalsh (Tensor.view (ref g)) with
+    | Result.Ok w ->
+        let ws = Tensor.to_array w
+        assert (Math.abs (ws[0] + 7.5e307) <= 1e-14 * 7.5e307)
+        assert (Math.abs (ws[1] - 1.5e308) <= 1e-14 * 1.5e308)
+        assert (Math.abs (ws[2] - 1.5e308) <= 1e-14 * 1.5e308)
+    | Result.Error _ -> assert false
+
+    // Near-max f32 symmetric 2x2: eigenvalues 1.9e38 and 2.1e38
+    let sf = Tensor.of_array [2, 2] [2.0e38f, 1.0e37f, 1.0e37f, 2.0e38f]
+    match Linalg.eigvalsh (Tensor.view (ref sf)) with
+    | Result.Ok w ->
+        let ws = Tensor.to_array w
+        assert (Math.abs (ws[0] - 1.9e38f) <= 1e-6f * 1.9e38f)
+        assert (Math.abs (ws[1] - 2.1e38f) <= 1e-6f * 2.1e38f)
+    | Result.Error _ -> assert false
+
+test "gd45_tiny_columns_and_sparse_graph_eigh" =
+    // 7-vertex graph with edges 0-6 and 5-6: eigenvalues -sqrt(2), 0 (x5), sqrt(2)
+    let g7 = Tensor.init [7, 7] (\i -> if i == 6 || i == 42 || i == 41 || i == 47 then 1.0f else 0.0f)
+    match Linalg.eigvalsh (Tensor.view (ref g7)) with
+    | Result.Ok w ->
+        let ws = Tensor.to_array w
+        let s2 = Math.sqrt 2.0f
+        assert (Math.abs (ws[0] + s2) <= 1e-6f)
+        for i in 1i64 ..< 6 do
+            assert (Math.abs ws[i] <= 1e-6f)
+        assert (Math.abs (ws[6] - s2) <= 1e-6f)
+    | Result.Error _ -> assert false
+
+    // Subnormal column in QR: Q columns must be orthonormal
+    let t = 5e-324
+    let a = Tensor.of_array [2, 2] [t, 1.0, t, 2.0]
+    match Linalg.qr Linalg.QrMode.Reduced (Tensor.view (ref a)) with
+    | Result.Ok (q, _) ->
+        let qs = Tensor.to_array q
+        let n0 = Math.hypot qs[0] qs[2]
+        let n1 = Math.hypot qs[1] qs[3]
+        let dot01 = qs[0] * qs[1] + qs[2] * qs[3]
+        assert (Math.abs (n0 - 1.0) <= 1e-14)
+        assert (Math.abs (n1 - 1.0) <= 1e-14)
+        assert (Math.abs dot01 <= 1e-14)
+    | Result.Error _ -> assert false
+
+    // Subnormal off-diagonals in real and complex eigvalsh
+    let b = Tensor.of_array [3, 3] [1.0, t, t, t, 4.0, 5.0, t, 5.0, 7.0]
+    let exp0 = 0.2798467455447242
+    let exp1 = 1.0
+    let exp2 = 10.720153254455276
+    match Linalg.eigvalsh (Tensor.view (ref b)) with
+    | Result.Ok w ->
+        let ws = Tensor.to_array w
+        assert (Math.abs (ws[0] - exp0) <= 1e-14 * exp0)
+        assert (Math.abs (ws[1] - exp1) <= 1e-14 * exp1)
+        assert (Math.abs (ws[2] - exp2) <= 1e-14 * exp2)
+    | Result.Error _ -> assert false
+    let c = Tensor.map (\x -> Complex.of x 0.0) (Tensor.view (ref b))
+    match Linalg.eigvalsh_complex (Tensor.view (ref c)) with
+    | Result.Ok w ->
+        let ws = Tensor.to_array w
+        assert (Math.abs (ws[0] - exp0) <= 1e-14 * exp0)
+        assert (Math.abs (ws[1] - exp1) <= 1e-14 * exp1)
+        assert (Math.abs (ws[2] - exp2) <= 1e-14 * exp2)
+    | Result.Error _ -> assert false
+
+    // Sparse random graphs (n = 10, edge prob 1/n, 10,000 f32 graphs + 500 f64 graphs)
+    let mut state: i64u = 0x9e3779b97f4a7c15i64u
+    let n = 10
+    for trial in 0i64 ..< 10000 do
+        let mut adj = new [f32](n * n, \_ -> 0.0f)
+        for i in 0i64 ..< n do
+            for j in (i + 1) ..< n do
+                state = state ^ (state <<< 13i64u)
+                state = state ^ (state >>> 7i64u)
+                state = state ^ (state <<< 17i64u)
+                if state % 10i64u == 0i64u then
+                    Array.write (i * n + j) 1.0f (ref mut adj)
+                    Array.write (j * n + i) 1.0f (ref mut adj)
+        let mat = Tensor.of_array [n, n] (Array.copy (ref adj))
+        match Linalg.eigh (Tensor.view (ref mat)) with
+        | Result.Error _ -> assert false
+        | Result.Ok (w, v) ->
+            let ws = Tensor.as_array (ref w)
+            let vs = Tensor.as_array (ref v)
+            for col in 0i64 ..< n do
+                for row in 0i64 ..< n do
+                    let mut av = 0.0f
+                    for k in 0i64 ..< n do
+                        av = av + adj[row * n + k] * vs[k * n + col]
+                    assert (Math.abs (av - ws[col] * vs[row * n + col]) <= 1e-4f)
+            for c1 in 0i64 ..< n do
+                for c2 in c1 ..< n do
+                    let mut dot = 0.0f
+                    for r in 0i64 ..< n do
+                        dot = dot + vs[r * n + c1] * vs[r * n + c2]
+                    let target = if c1 == c2 then 1.0f else 0.0f
+                    assert (Math.abs (dot - target) <= 1e-4f)
+        if trial < 200 then
+            let adj64 = new [f64](n * n, \idx -> adj[idx] as f64)
+            let mat64 = Tensor.of_array [n, n] (Array.copy (ref adj64))
+            match Linalg.eigh (Tensor.view (ref mat64)) with
+            | Result.Error _ -> assert false
+            | Result.Ok (w, v) ->
+                let ws = Tensor.as_array (ref w)
+                let vs = Tensor.as_array (ref v)
+                for col in 0i64 ..< n do
+                    for row in 0i64 ..< n do
+                        let mut av = 0.0
+                        for k in 0i64 ..< n do
+                            av = av + adj64[row * n + k] * vs[k * n + col]
+                        assert (Math.abs (av - ws[col] * vs[row * n + col]) <= 1e-11)
+                for c1 in 0i64 ..< n do
+                    for c2 in c1 ..< n do
+                        let mut dot = 0.0
+                        for r in 0i64 ..< n do
+                            dot = dot + vs[r * n + c1] * vs[r * n + c2]
+                        let target = if c1 == c2 then 1.0 else 0.0
+                        assert (Math.abs (dot - target) <= 1e-11)
+"#,
+    );
+}
+
+#[test]
+fn gd45_eigh_and_eigh_complex_preserve_independent_small_blocks() {
+    run_tz_test(
+        r#"
+test "eigh and eigh_complex preserve mixed-scale independent blocks" =
+    let diag = Tensor.of_array [2, 2] [1e-300, 0.0, 0.0, 1e100]
+    match Linalg.eigh (Tensor.view (ref diag)) with
+    | Result.Error _ -> assert false
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        assert (ws[0] == 1e-300 && ws[1] == 1e100)
+        assert (vs[0] == 1.0 && vs[1] == 0.0 && vs[2] == 0.0 && vs[3] == 1.0)
+
+    let rev = Tensor.of_array [2, 2] [1e100, 0.0, 0.0, 1e-300]
+    match Linalg.eigh (Tensor.view (ref rev)) with
+    | Result.Error _ -> assert false
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        assert (ws[0] == 1e-300 && ws[1] == 1e100)
+        assert (vs[0] == 0.0 && vs[1] == 1.0 && vs[2] == 1.0 && vs[3] == 0.0)
+
+    let block = Tensor.of_array [3, 3] [
+        1e-300, 0.0, 0.0,
+        0.0, 2e100, 1e100,
+        0.0, 1e100, 2e100
+    ]
+    match Linalg.eigh (Tensor.view (ref block)) with
+    | Result.Error _ -> assert false
+    | Result.Ok (w, _) ->
+        let ws = Tensor.as_array (ref w)
+        assert (ws[0] == 1e-300 && Math.abs (ws[1] - 1e100) <= 1e88 && Math.abs (ws[2] - 3e100) <= 1e88)
+
+    let hdiag = Tensor.of_array [2, 2] [
+        Complex.of 1e-300 0.0, Complex.of 0.0 0.0,
+        Complex.of 0.0 0.0, Complex.of 1e100 0.0
+    ]
+    match Linalg.eigh_complex (Tensor.view (ref hdiag)) with
+    | Result.Error _ -> assert false
+    | Result.Ok (w, u) ->
+        let ws = Tensor.as_array (ref w)
+        let us = Tensor.as_array (ref u)
+        assert (ws[0] == 1e-300 && ws[1] == 1e100)
+        assert (us[0].re == 1.0 && us[0].im == 0.0 && us[3].re == 1.0 && us[3].im == 0.0)
+"#,
+    );
+}

@@ -163,6 +163,11 @@ fn main _ =
         let vv = Tensor.view (ref scatter_vals)
         Tensor.put_along_axis 1 (ref iv) (ref vv) m) (Tensor.clone (ref g))
     assert (Tensor.to_array scattered == [1, 88, 77, 4])
+
+    // GD45: Tensor.diagonal with i64::MIN must return empty 1D tensor without overflow trap
+    let i64_min = -9223372036854775807 - 1
+    assert (Tensor.to_array (Tensor.diagonal (i64_min + 1) (ref gv)) == [])
+    assert (Tensor.to_array (Tensor.diagonal i64_min (ref gv)) == [])
     0i32
 "#;
     // Also verify both native and WASM IR emit cleanly and deterministically.
