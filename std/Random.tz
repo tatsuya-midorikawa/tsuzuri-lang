@@ -499,7 +499,7 @@ pure def pcg64_bernoulli :: own f64 -> own Pcg64 -> (bool * Pcg64) = \p generato
 private pure def binomial_inversion :: own i64 -> own f64 -> own Pcg64 -> (i64 * Pcg64) = \n p generator ->
     let q = 1.0 - p
     let trials = n as f64
-    let none = Math.exp (trials * Math.log q)
+    let none = Math.exp (trials * Math.log1p (0.0 - p))
     let mean = trials * p
     let bound = (Math.min trials (mean + 10.0 * Math.sqrt (mean * q + 1.0))) as i64
     let (first, after) = pcg64_next_f64 generator
@@ -523,7 +523,7 @@ private pure def binomial_inversion :: own i64 -> own f64 -> own Pcg64 -> (i64 *
 // One of the four correction terms of the last test of BTPE (Stirling's series).
 private pure def stirling_tail :: own f64 -> f64 = \value ->
     let squared = value * value
-    (13680.0 - (462.0 - (132.0 - (99.0 - 140.0 / squared) / squared) / squared) / squared) / value / 166320.0
+    (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / squared) / squared) / squared) / squared) / value / 166320.0
 
 // BTPE (Kachitvichyanukul and Schmeiser, 1988), for `n * r > 30` and `r <= 0.5`: a triangle, two parallelograms and
 // two exponential tails as the proposal, then a squeeze and the exact test.
@@ -586,8 +586,8 @@ private pure def binomial_btpe :: own i64 -> own f64 -> own Pcg64 -> (i64 * Pcg6
                     let f1 = mode_value + 1.0
                     let z = ((n - mode) as f64) + 1.0
                     let w = ((n - y) as f64) + 1.0
-                    let ratio = middle * Math.log (f1 / x1) + (((n - mode) as f64) + 0.5) * Math.log (z / w) + ((y - mode) as f64) * Math.log (w * r / (x1 * q))
-                    let limit = ratio + stirling_tail f1 + stirling_tail z + stirling_tail x1 + stirling_tail w
+                    let ratio = middle * Math.log (f1 / x1) + (((n - mode) as f64) + 0.5) * Math.log1p (((y - mode) as f64) / w) + ((y - mode) as f64) * Math.log (w * r / (x1 * q))
+                    let limit = ratio + stirling_tail f1 + stirling_tail z - stirling_tail x1 - stirling_tail w
                     accepted = a <= limit
             else
                 let s = r / q
