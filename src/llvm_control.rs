@@ -1894,7 +1894,11 @@ impl FunctionEmitter<'_, '_> {
                 .guard
                 .as_ref()
                 .map(|guard| self.ranges.enter_condition(self.module, guard));
-            self.cover(crate::coverage::RegionKind::Arm, arm.body.span);
+            if !(local.provenance == crate::syntax::Provenance::Generated
+                && local.name == "$ce_match")
+            {
+                self.cover(crate::coverage::RegionKind::Arm, arm.body.span);
+            }
             if tail && self.ty(&arm.body.ty) == self.ty(result_type) {
                 self.tail(&arm.body);
             } else if tail {

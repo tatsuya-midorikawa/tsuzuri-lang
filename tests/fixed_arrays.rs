@@ -2638,7 +2638,7 @@ test "PB46 boundaries, order, pipe, memset, reassignment, and owned early-exit d
         .expect("const_zero_fn");
     let zero_idx = cov
         .plan
-        .region(tsuzuri::coverage::RegionKind::Body, zero_fn.body.span)
+        .body_region(zero_fn)
         .expect("const_zero_fn coverage region");
     assert_eq!(cov.counts[zero_idx], 32, "{:?}", cov.counts);
 }

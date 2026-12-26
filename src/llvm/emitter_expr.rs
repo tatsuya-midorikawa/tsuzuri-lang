@@ -308,7 +308,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     }
                 }
             }
-            self.cover(crate::coverage::RegionKind::Body, self.function.body.span);
+            self.cover_body(self.function);
             self.emit_body();
         }
         if forward::Again::needed(&self) {
@@ -919,13 +919,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    /// Counts one entry into the `Body` region of `function` when this body is counted.
+    pub(in crate::llvm) fn cover_body(&mut self, function: &CheckedFunction) {
+        if self.counted {
+            self.count_body(function);
+        }
+    }
+
     /// Counts one entry into the body of user function `id` where this body replaced a call of it
     /// by the call's effect (an identity call, an inline `x + y` helper), whether or not this
     /// body is counted: the callee ran, as far as the program can tell.
     pub(in crate::llvm) fn cover_call(&mut self, id: usize) {
         let function = &self.module.functions[id];
         if self.globals.coverage.is_some() && crate::coverage::counted(function) {
-            self.count_region(crate::coverage::RegionKind::Body, function.body.span);
+            self.count_body(function);
         }
     }
 
@@ -936,7 +943,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let Some(region) = plan.region(kind, span) else {
             return;
         };
-        let count = plan.len();
+        self.increment_coverage(plan.len(), region);
+    }
+
+    pub(in crate::llvm) fn count_body(&mut self, function: &CheckedFunction) {
+        let Some(plan) = &self.globals.coverage else {
+            return;
+        };
+        let Some(region) = plan.body_region(function) else {
+            return;
+        };
+        self.increment_coverage(plan.len(), region);
+    }
+
+    fn increment_coverage(&mut self, count: usize, region: usize) {
         self.value(format!(
             "atomicrmw add ptr getelementptr inbounds ([{count} x i64], ptr @tsuzuri_coverage_counters, i64 0, i64 {region}), i64 1 monotonic"
         ));
@@ -1603,6 +1623,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let virtual_plan = self.plan_virtual_concats(bindings, block_result);
         let mut created_virtual = Vec::new();
         for (bind_index, (local, expression)) in bindings.iter().enumerate() {
+            if self.counted
+                && let Some((_, prev)) = bind_index.checked_sub(1).and_then(|i| bindings.get(i))
+                && crate::coverage::may_exit_early(prev)
+            {
+                self.cover(crate::coverage::RegionKind::Continuation, prev.span);
+            }
             if let Some(&(peel_lhs, peel_rhs)) = virtual_plan.get(&local.id) {
                 let vc = self.emit_virtual_concat_binding(expression, peel_lhs, peel_rhs);
                 self.virtual_concats.insert(local.id, vc);
@@ -1616,6 +1642,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 block_result,
             ) {
                 self.deferred_splits.insert(local.id, deferred);
+                continue;
+            }
+            if local.provenance == crate::syntax::Provenance::Generated
+                && let Some(rest) = local.name.strip_prefix("$cover.body.")
+                && let Ok(lambda_id) = rest.parse::<usize>()
+            {
+                if self.counted {
+                    self.cover_body(&self.module.functions[lambda_id]);
+                }
                 continue;
             }
             if local.name == "$contract.result"
@@ -1775,6 +1810,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             if let Some(target) = target {
                 self.known_closures.insert(local.id, target);
             }
+        }
+        if self.counted
+            && let Some((_, last)) = bindings.last()
+            && crate::coverage::may_exit_early(last)
+        {
+            self.cover(crate::coverage::RegionKind::Continuation, last.span);
         }
         created_virtual
     }

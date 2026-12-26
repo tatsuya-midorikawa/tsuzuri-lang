@@ -29,6 +29,9 @@ pub enum RegionKind {
     Handler,
     /// The right-hand side of `&&` or `||`, counted when the left-hand side does not decide.
     ShortCircuit,
+    /// Statements in a block after a binding whose evaluation may exit early (`return`, `break`,
+    /// `continue`, or an uncaught `@checked` / `reraise`), keyed by that binding's span (GB24).
+    Continuation,
 }
 
 /// A region: its source, its span, and what starts it. Two constructs with one span stay apart.
@@ -38,6 +41,9 @@ struct RegionKey {
     start: usize,
     end: usize,
     kind: RegionKind,
+    /// For `RegionKind::Body`, the owning function's `(source, start, end)` span so continuation
+    /// lambdas of `let!` / `do!` that inherit the enclosing body's span stay distinct (GB24).
+    owner: (usize, usize, usize),
 }
 
 impl RegionKey {
@@ -47,6 +53,17 @@ impl RegionKey {
             start: span.start,
             end: span.end,
             kind,
+            owner: (0, 0, 0),
+        }
+    }
+
+    fn body(body: Span, owner: Span) -> Self {
+        Self {
+            source: body.source.unwrap_or(0),
+            start: body.start,
+            end: body.end,
+            kind: RegionKind::Body,
+            owner: (owner.source.unwrap_or(0), owner.start, owner.end),
         }
     }
 }
@@ -76,6 +93,56 @@ impl CoveragePlan {
     pub fn region(&self, kind: RegionKind, span: Span) -> Option<usize> {
         self.index.get(&RegionKey::new(kind, span)).copied()
     }
+
+    /// The counter of the `Body` region of `function`, if the plan counts it.
+    pub fn body_region(&self, function: &CheckedFunction) -> Option<usize> {
+        self.index
+            .get(&RegionKey::body(function.body.span, function.span))
+            .copied()
+    }
+}
+
+/// Whether evaluating `expression` can leave the enclosing block early: a `return`, a `break` or
+/// `continue` not caught by an inner loop, or a `@checked` / `reraise` not caught by an inner
+/// `try`. Used by both `plan` and `FunctionEmitter::bind_with_next` so continuation regions match
+/// one-to-one (GB24).
+pub(crate) fn may_exit_early(expression: &TypedExpr) -> bool {
+    let mut stack = vec![(expression, false, false)];
+    while let Some((expr, in_loop, in_try)) = stack.pop() {
+        match &expr.kind {
+            TypedExprKind::Return(_) => return true,
+            TypedExprKind::Break | TypedExprKind::Continue if !in_loop => return true,
+            TypedExprKind::Checked(_) | TypedExprKind::Reraise if !in_try => return true,
+            TypedExprKind::Lambda(_) | TypedExprKind::RoutineGo(_) => {}
+            TypedExprKind::While { condition, body } => {
+                stack.push((condition, in_loop, in_try));
+                stack.push((body, true, in_try));
+            }
+            TypedExprKind::ForRange(fr) => {
+                stack.push((&fr.start, in_loop, in_try));
+                stack.push((&fr.step, in_loop, in_try));
+                stack.push((&fr.finish, in_loop, in_try));
+                stack.push((&fr.body, true, in_try));
+            }
+            TypedExprKind::ForEach(fe) => {
+                stack.push((&fe.source, in_loop, in_try));
+                stack.push((&fe.body, true, in_try));
+            }
+            TypedExprKind::Try(handled) => {
+                stack.push((&handled.body, in_loop, true));
+                stack.push((&handled.handler, in_loop, in_try));
+                if let Some(finally) = &handled.finally {
+                    stack.push((finally, in_loop, in_try));
+                }
+            }
+            _ => {
+                for child in expr.children() {
+                    stack.push((child, in_loop, in_try));
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Whether coverage counts `function`: user code that is not a test, a benchmark, a host
@@ -116,7 +183,7 @@ pub fn plan<'a>(module: &'a CheckedModule) -> CoveragePlan {
     let mut points = BTreeSet::new();
     let mut functions = BTreeMap::new();
     for function in module.functions.iter().filter(|function| counted(function)) {
-        let body = RegionKey::new(RegionKind::Body, function.body.span);
+        let body = RegionKey::body(function.body.span, function.span);
         keys.insert(body);
         if let Some(name) = source_name(function) {
             functions.entry(body).or_insert(name);
@@ -185,6 +252,20 @@ pub fn plan<'a>(module: &'a CheckedModule) -> CoveragePlan {
                 TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, left, right) => {
                     pending.push((left, region));
                     enter(RegionKind::ShortCircuit, right, &mut pending);
+                }
+                // Statements after a binding that may exit early form a new region so lines
+                // skipped by `return`, `break`, `continue`, or `@checked` stay uncounted (GB24).
+                TypedExprKind::Block { bindings, result } => {
+                    let mut current = region;
+                    for (_, value) in bindings {
+                        pending.push((value, current));
+                        if may_exit_early(value) {
+                            let next = RegionKey::new(RegionKind::Continuation, value.span);
+                            keys.insert(next);
+                            current = next;
+                        }
+                    }
+                    pending.push((result, current));
                 }
                 _ => pending.extend(
                     expression
@@ -418,6 +499,7 @@ mod tests {
             start,
             end,
             kind,
+            owner: (0, 0, 0),
         }
     }
 

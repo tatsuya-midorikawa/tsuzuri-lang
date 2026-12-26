@@ -9,6 +9,8 @@ const CALC: &str = include_str!("fixtures/coverage/Calc.tz");
 const LOGIC: &str = include_str!("fixtures/coverage/Logic.tz");
 const SHORTCUTS: &str = include_str!("fixtures/coverage/Shortcuts.tz");
 const THROUGH: &str = include_str!("fixtures/coverage/Through.tz");
+const EARLY_EXIT: &str = include_str!("fixtures/coverage/EarlyExit.tz");
+const BUILDERS: &str = include_str!("fixtures/coverage/Builders.tz");
 
 /// A fresh project root holding `files`, as the compiler names it (no Windows `\\?\` prefix).
 fn project(test: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -396,6 +398,285 @@ test \"equal\" = assert (plus (Money { cents: 1 }) (Money { cents: 2 }) == Money
             "{optimization}: {stdout}"
         );
         assert_eq!(fs::read_to_string(&report).unwrap(), expected);
+    }
+    clean(&root);
+}
+
+#[test]
+fn coverage_skips_lines_after_early_exit_and_checked_exceptions() {
+    // GB24 A: lines after `return`, `break`, `continue`, `let!`, and `@checked` stay 0 when
+    // skipped by early exit, and count accurately when reached.
+    let root = project("gb24-early-exit", &[("EarlyExit.tz", EARLY_EXIT)]);
+    let expected = format!(
+        "TN:\nSF:{}\nFN:2,EarlyExit.average\nFN:7,EarlyExit.find\nFN:16,EarlyExit.odds\n\
+         FN:24,EarlyExit.root\nFN:29,EarlyExit.next\nFN:41,EarlyExit.with_else\n\
+         FNDA:1,EarlyExit.average\nFNDA:1,EarlyExit.find\nFNDA:1,EarlyExit.odds\n\
+         FNDA:1,EarlyExit.root\nFNDA:1,EarlyExit.next\nFNDA:1,EarlyExit.with_else\n\
+         FNF:6\nFNH:6\n\
+         DA:2,1\nDA:3,1\nDA:4,0\n\
+         DA:7,1\nDA:8,1\nDA:9,1\nDA:10,1\nDA:11,1\nDA:12,0\nDA:13,1\n\
+         DA:16,1\nDA:17,1\nDA:18,3\nDA:19,3\nDA:20,0\nDA:21,1\n\
+         DA:23,1\nDA:24,1\nDA:25,0\nDA:26,0\n\
+         DA:29,1\nDA:30,1\nDA:31,1\nDA:32,0\nDA:33,0\nDA:35,1\nDA:36,1\nDA:37,0\nDA:38,1\n\
+         DA:41,1\nDA:42,1\nDA:44,0\nLF:32\nLH:23\nend_of_record\n",
+        root.join("EarlyExit.tz").display()
+    );
+    for optimization in ["-O0", "-O3"] {
+        let report = root.join(format!("early{optimization}.info"));
+        let output = tsuzuri(
+            &root,
+            &["--coverage", report.to_str().unwrap(), optimization],
+        );
+        assert!(output.status.success(), "{optimization}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.ends_with("\ncoverage: 23/32 lines (71.9%), 6/6 functions\n"),
+            "{optimization}: {stdout}"
+        );
+        assert_eq!(fs::read_to_string(&report).unwrap(), expected);
+    }
+    clean(&root);
+}
+
+#[test]
+fn coverage_separates_builder_continuations_and_keeps_std_sync_ces() {
+    // GB24 B: `Maybe { let! ... }`, bare `let!`, and `IO` `let!`/`do!` continuations each have
+    // their own body counter rather than colliding with the enclosing function or being inlined.
+    let root = project("gb24-builders", &[("Builders.tz", BUILDERS)]);
+    let expected = format!(
+        "TN:\nSF:{}\nFN:2,Builders.boxed\nFN:9,Builders.bare\nFN:15,Builders.show\n\
+         FNDA:1,Builders.boxed\nFNDA:1,Builders.bare\nFNDA:1,Builders.show\n\
+         FNF:3\nFNH:3\n\
+         DA:1,1\nDA:2,1\nDA:3,1\nDA:4,1\nDA:5,1\n\
+         DA:8,1\nDA:9,1\nDA:10,1\nDA:11,0\nDA:12,0\n\
+         DA:14,1\nDA:15,1\nDA:16,1\nDA:17,1\nLF:14\nLH:12\nend_of_record\n",
+        root.join("Builders.tz").display()
+    );
+    for optimization in ["-O0", "-O3"] {
+        let report = root.join(format!("builders{optimization}.info"));
+        let output = tsuzuri(
+            &root,
+            &["--coverage", report.to_str().unwrap(), optimization],
+        );
+        assert!(output.status.success(), "{optimization}: {output:?}");
+        assert_eq!(fs::read_to_string(&report).unwrap(), expected);
+    }
+    clean(&root);
+}
+
+#[test]
+fn coverage_counts_reached_continuations_index_assign_and_while_loops() {
+    // GB24 acceptance criteria: non-empty `average`, `t[1] += n` without double-counting,
+    // `while true do` with `return`, and a loop that exits via `break` to a following statement.
+    let source = "\
+def average :: ref [i64] -> i64 = \\xs ->
+    if xs.length == 0 then
+        return 0
+    Array.sum xs / xs.length
+
+def bump :: i64 -> i64 = \\n ->
+    let mut t = Tensor.zeros [2]
+    if n == 0 then
+        return 0
+    t[1] += n
+    t[1]
+
+def spin_return :: i64 -> i64 = \\n ->
+    while true do
+        if n == 0 then
+            return 0
+        let x = 1
+        return x
+    99
+
+def loop_break :: i64 -> i64 = \\n ->
+    let mut i = 0
+    while i < n do
+        if n < 0 then
+            return -1
+        if i == 2 then
+            break
+        i = i + 1
+    i
+
+const NONE: [i64] = []
+
+test \"average\" =
+    assert (average (ref NONE) == 0)
+    assert (average (ref [10, 20]) == 15)
+    assert (average (ref [4, 6]) == 5)
+test \"bump\" = assert (bump 2 == 2)
+test \"spin\" = assert (spin_return 0 == 0)
+test \"break\" = assert (loop_break 5 == 2)
+";
+    let root = project("gb24-extra", &[("Extra.tz", source)]);
+    let expected = format!(
+        "TN:\nSF:{}\nFN:2,Extra.average\nFN:7,Extra.bump\nFN:14,Extra.spin_return\n\
+         FN:22,Extra.loop_break\n\
+         FNDA:3,Extra.average\nFNDA:1,Extra.bump\nFNDA:1,Extra.spin_return\n\
+         FNDA:1,Extra.loop_break\n\
+         FNF:4\nFNH:4\n\
+         DA:2,3\nDA:3,1\nDA:4,2\n\
+         DA:7,1\nDA:8,1\nDA:9,0\nDA:10,1\nDA:11,1\n\
+         DA:14,1\nDA:15,1\nDA:16,1\nDA:17,0\nDA:18,0\nDA:19,0\n\
+         DA:22,1\nDA:23,1\nDA:24,3\nDA:25,0\nDA:26,3\nDA:27,1\nDA:28,2\nDA:29,1\n\
+         LF:22\nLH:17\nend_of_record\n",
+        root.join("Extra.tz").display()
+    );
+    for optimization in ["-O0", "-O3"] {
+        let report = root.join(format!("extra{optimization}.info"));
+        let output = tsuzuri(
+            &root,
+            &["--coverage", report.to_str().unwrap(), optimization],
+        );
+        assert!(output.status.success(), "{optimization}: {output:?}");
+        assert_eq!(fs::read_to_string(&report).unwrap(), expected);
+    }
+    clean(&root);
+}
+
+#[test]
+fn coverage_preserves_gb45_std_sync_ce_ownership_and_counts_inlined_continuations() {
+    let source = r#"
+record Level { depth: i64, log: Arc<Atomic<i64>> }
+instance Drop<Level> {
+    fn drop level =
+        let log = Arc.get (ref level.log)
+        Atomic.store log (Atomic.load log * 10 + level.depth)
+}
+
+record Holder { item: Maybe<i64> }
+
+def count_owned :: own Arc<i64> -> i64 = \v -> Arc.strong_count (ref v)
+def drop_level_arc :: own Arc<Level> -> unit = \_ -> ()
+def take_maybe :: own Maybe<i64> -> i64 = \m -> Maybe.or (-1) m
+
+def with_block :: i64 -> i64 = \x0 ->
+    let shared = Arc.new 5i64
+    let r = Maybe {
+        let! x = Some x0
+        return (match Arc.try_unwrap shared with | Ok value -> value + x | Error _ -> 0)
+    }
+    Maybe.or 100 r
+
+def with_call :: i64 -> i64 = \x0 ->
+    let shared = Arc.new 5i64
+    let r = Maybe.map (\x -> match Arc.try_unwrap shared with | Ok value -> value + x | Error _ -> 0) (Some x0)
+    Maybe.or 100 r
+
+def rec descend_inner :: ref Arc<Atomic<i64>> -> i64 -> Maybe<i64> = \log n -> Maybe {
+    let! x = if n == 0 then None else Some n
+    let level = Level { depth: x, log: Arc.share log }
+    return! descend_inner log (level.depth - 1)
+}
+
+def descend_order :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let none = Maybe.is_none (descend_inner (ref log) n)
+    Atomic.load (Arc.get (ref log)) * 10 + (if none then 1 else 0)
+
+def maybe_one_move :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    Maybe.or (-1) (Maybe { let! _x = Some 1i64; return count_owned shared })
+
+def maybe_two_move :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    Maybe.or (-1) (Maybe { let! _x = Some 1i64; let! _y = Some 2i64; return count_owned shared })
+
+def maybe_one_borrow :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    Maybe.or (-1) (Maybe { let! _x = Some 1i64; return Arc.strong_count (ref shared) })
+
+def maybe_if_branch :: i64 -> i64 = \flag ->
+    let shared = Arc.new 5i64
+    let m = if flag > 0 then Maybe { let! _x = Some 1i64; return count_owned shared } else None
+    Maybe.or (-1) m
+
+def maybe_match_result :: i64 -> i64 = \flag ->
+    let shared = Arc.new 5i64
+    let m = match flag > 0 with
+        | true -> Maybe { let! _x = Some 1i64; return count_owned shared }
+        | false -> None
+    Maybe.or (-1) m
+
+def maybe_record_field :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    let h = Holder { item: Maybe { let! _x = Some 1i64; return count_owned shared } }
+    Maybe.or (-1) h.item
+
+def maybe_own_arg :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    take_maybe (Maybe { let! _x = Some 1i64; return count_owned shared })
+
+def result_one_move :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    let r: Result<i64, string> = Result { let! _x = Ok 1i64; return count_owned shared }
+    Result.or (-1) r
+
+def result_two_move :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    let r: Result<i64, string> = Result { let! _x = Ok 1i64; let! _y = Ok 2i64; return count_owned shared }
+    Result.or (-1) r
+
+def result_one_borrow :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    let r: Result<i64, string> = Result { let! _x = Ok 1i64; return Arc.strong_count (ref shared) }
+    Result.or (-1) r
+
+def arc_drop_mid_body :: i64 -> i64 = \v ->
+    let log = Arc.new (Atomic.create 0)
+    let log_in = Arc.share (ref log)
+    let held = Arc.new (Level { depth: v, log: Arc.share (ref log) })
+    let r = Maybe {
+        let! _x = Some 1i64
+        drop_level_arc held
+        let after_move = Atomic.load (Arc.get (ref log_in))
+        return after_move
+    }
+    Maybe.or (-1) r * 10 + Atomic.load (Arc.get (ref log))
+
+def rec tail_arc_loop :: i64 -> Maybe<i64> = \n -> Maybe {
+    let! x = Some n
+    let held = Arc.new x
+    if Arc.strong_count (ref held) != 1 then return (-1)
+    elif x == 0 then return 0
+    else return! tail_arc_loop (x - 1)
+}
+
+def tail_arc :: i64 -> i64 = \n ->
+    Maybe.or 99 (tail_arc_loop n)
+
+test "gb45 ownership under coverage" =
+    assert (with_block 1 == 6)
+    assert (with_call 1 == 0)
+    assert (descend_order 2 == 211)
+    assert (maybe_one_move 5 == 1)
+    assert (maybe_two_move 5 == 1)
+    assert (maybe_one_borrow 5 == 1)
+    assert (maybe_if_branch 1 == 1)
+    assert (maybe_match_result 1 == 1)
+    assert (maybe_record_field 5 == 1)
+    assert (maybe_own_arg 5 == 1)
+    assert (result_one_move 5 == 1)
+    assert (result_two_move 5 == 1)
+    assert (result_one_borrow 5 == 1)
+    assert (arc_drop_mid_body 7 == 77)
+    assert (tail_arc 1000000 == 0)
+"#;
+    let root = project("gb24-gb45", &[("Main.tz", source)]);
+    for optimization in ["-O0", "-O3"] {
+        let report = root.join(format!("gb45{optimization}.info"));
+        let output = tsuzuri(
+            &root,
+            &["--coverage", report.to_str().unwrap(), optimization],
+        );
+        assert!(output.status.success(), "{optimization}: {output:?}");
+        let lcov = fs::read_to_string(&report).unwrap();
+        // `maybe_match_result` ran once and took the `| true ->` arm once (no double-count from
+        // the synthesized `$ce_match` inside the arm body).
+        assert!(lcov.contains("DA:59,1\n"), "{optimization}:\n{lcov}");
+        // `with_block`'s inlined continuation line ran once.
+        assert!(lcov.contains("DA:19,1\n"), "{optimization}:\n{lcov}");
     }
     clean(&root);
 }

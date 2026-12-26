@@ -1,0 +1,53 @@
+def average :: ref [i64] -> i64 = \xs ->
+    if xs.length == 0 then
+        return 0
+    Array.sum xs / xs.length
+
+def find :: i64 -> ref [i64] -> i64 = \key xs ->
+    let mut at = -1
+    for i in 0 ..< xs.length do
+        if xs[i] == key then
+            at = i
+            break
+        assert (xs[i] < 0)
+    at
+
+def odds :: i64 -> i64 = \n ->
+    let mut total = 0
+    for i in 0 ..< n do
+        if i >= 0 then
+            continue
+        total = total + 1 / (n - n)
+    total
+
+def root :: string -> Maybe<i64> = \text ->
+    let! n = Parse.parse (ref text)
+    assert (text != "x")
+    return n
+
+def next :: i64 -> bool = \n ->
+    let result =
+        try
+            let m = @checked (n + 1)
+            assert (m > n)
+            m
+        with
+        | e -> e
+    match result with
+    | Ok _ -> true
+    | Error _ -> false
+
+def with_else :: ref [i64] -> i64 = \xs ->
+    if xs.length == 0 then
+        0
+    else
+        Array.sum xs / xs.length
+
+const NONE: [i64] = []
+
+test "average" = assert (average (ref NONE) == 0)
+test "find" = assert (find 7 (ref [7, 8]) == 0)
+test "odds" = assert (odds 3 == 0)
+test "root" = assert (root "x" == None)
+test "next" = assert (!(next 9223372036854775807))
+test "with_else" = assert (with_else (ref NONE) == 0)
