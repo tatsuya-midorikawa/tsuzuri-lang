@@ -398,7 +398,7 @@ pub fn bindgen_winmd(
         )),
     })?;
 
-    publish_winmd_directory(&arguments.output, &generated.files).map_err(at_out)?;
+    publish_winmd_directory(&arguments.output, &generated.files, "// winmd:").map_err(at_out)?;
 
     let warnings = generated
         .skipped
@@ -425,6 +425,25 @@ fn file_starts_with_marker(path: &Path) -> Result<bool, Diagnostic> {
     Ok(first.strip_prefix(MARKER.as_bytes()).is_some_and(|rest| {
         rest.is_empty() || rest.starts_with(b"\n") || rest.starts_with(b"\r\n")
     }))
+}
+
+fn file_has_generated_header(path: &Path, second_line_prefix: &str) -> Result<bool, Diagnostic> {
+    let mut head = Vec::new();
+    let max_bytes = MARKER.len() + 2 + second_line_prefix.len();
+    fs::File::open(path)
+        .and_then(|file| file.take(max_bytes as u64).read_to_end(&mut head))
+        .map_err(|error| io_error("read output", path, error))?;
+    let Some(rest) = head.strip_prefix(MARKER.as_bytes()) else {
+        return Ok(false);
+    };
+    let rest = if let Some(after) = rest.strip_prefix(b"\r\n") {
+        after
+    } else if let Some(after) = rest.strip_prefix(b"\n") {
+        after
+    } else {
+        return Ok(false);
+    };
+    Ok(rest.starts_with(second_line_prefix.as_bytes()))
 }
 
 fn check_existing_generated_file(path: &Path) -> Result<(), Diagnostic> {
@@ -457,6 +476,7 @@ fn check_existing_generated_file(path: &Path) -> Result<(), Diagnostic> {
 fn publish_winmd_directory(
     output_dir: &Path,
     files: &std::collections::BTreeMap<String, String>,
+    second_line_prefix: &str,
 ) -> Result<(), Diagnostic> {
     match fs::symlink_metadata(output_dir) {
         Ok(meta) => {
@@ -533,11 +553,23 @@ fn publish_winmd_directory(
         }
     }
 
-    // Remove stale `.tz` files under `output_dir` that start with `MARKER` and are no longer generated.
+    // Remove stale `.tz` files under `output_dir` created by the same generator that are no longer
+    // generated, and only remove directories emptied by those deletions.
     // Match retained files by canonical filesystem identity as well so case-insensitive filesystems
     // never delete a file updated through a differently cased alias.
-    prune_stale_generated(output_dir, output_dir, files, &kept_canonical)?;
+    prune_stale_generated(
+        output_dir,
+        output_dir,
+        files,
+        &kept_canonical,
+        second_line_prefix,
+    )?;
     Ok(())
+}
+
+struct PruneOutcome {
+    has_remaining: bool,
+    removed_any: bool,
 }
 
 fn prune_stale_generated(
@@ -545,10 +577,12 @@ fn prune_stale_generated(
     dir: &Path,
     kept: &std::collections::BTreeMap<String, String>,
     kept_canonical: &std::collections::BTreeSet<PathBuf>,
-) -> Result<bool, Diagnostic> {
+    second_line_prefix: &str,
+) -> Result<PruneOutcome, Diagnostic> {
     let entries =
         fs::read_dir(dir).map_err(|error| io_error("read output directory", dir, error))?;
     let mut has_remaining = false;
+    let mut removed_any = false;
     for entry in entries {
         let entry = entry.map_err(|error| io_error("read output directory", dir, error))?;
         let path = entry.path();
@@ -559,12 +593,13 @@ fn prune_stale_generated(
             continue;
         }
         if meta.is_dir() {
-            let child_has = prune_stale_generated(root, &path, kept, kept_canonical)?;
-            if !child_has {
-                let _ = fs::remove_dir(&path);
-            } else {
-                has_remaining = true;
+            let child =
+                prune_stale_generated(root, &path, kept, kept_canonical, second_line_prefix)?;
+            removed_any |= child.removed_any;
+            if !child.has_remaining && child.removed_any && fs::remove_dir(&path).is_ok() {
+                continue;
             }
+            has_remaining = true;
             continue;
         }
         if meta.is_file() && path.extension() == Some(OsStr::new("tz")) {
@@ -574,15 +609,19 @@ fn prune_stale_generated(
                 .unwrap_or_default();
             let is_kept = kept.contains_key(&rel)
                 || fs::canonicalize(&path).is_ok_and(|canon| kept_canonical.contains(&canon));
-            if !is_kept && file_starts_with_marker(&path)? {
+            if !is_kept && file_has_generated_header(&path, second_line_prefix)? {
                 fs::remove_file(&path)
                     .map_err(|error| io_error("remove stale bindgen output", &path, error))?;
+                removed_any = true;
                 continue;
             }
         }
         has_remaining = true;
     }
-    Ok(has_remaining)
+    Ok(PruneOutcome {
+        has_remaining,
+        removed_any,
+    })
 }
 
 /// One `W2002` of `bindgen --objc`, at its header.
@@ -994,7 +1033,7 @@ pub fn bindgen_objc(
             ),
         },
     );
-    publish_winmd_directory(&arguments.output, &generated.files)
+    publish_winmd_directory(&arguments.output, &generated.files, "// sdk:")
         .map_err(|diagnostic| SourceError::new(&arguments.output, diagnostic))?;
 
     let mut warnings = Vec::new();
