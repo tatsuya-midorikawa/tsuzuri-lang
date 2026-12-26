@@ -9,4 +9,10 @@ To regenerate `Fixture.winmd` on Windows:
 & "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /unsafe /out:tests\fixtures\winmd\Fixture.winmd tests\fixtures\winmd\Fixture.cs
 ```
 
+To regenerate `SharedCount.winmd` (GC69) with `csc.exe` on Windows:
+
+```powershell
+& "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /unsafe /out:tests\fixtures\winmd\SharedCount.winmd tests\fixtures\winmd\Fixture.cs tests\fixtures\winmd\SharedCount.cs
+```
+
 Then update `FIXTURE_SHA256` in `tests/bindgen_winmd.rs` if `Fixture.cs` changed.

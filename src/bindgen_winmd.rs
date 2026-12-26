@@ -2792,6 +2792,27 @@ fn map_api_function(
         }
     }
 
+    // Count how many parameters point at each `CountParamIndex` so a length parameter shared by
+    // two or more buffers stays an explicit parameter instead of being absorbed into one buffer.
+    let mut count_param_refs: BTreeMap<usize, usize> = BTreeMap::new();
+    for idx in 0..sig.params.len() {
+        if let Some(pmeta) = param_meta.get(&(idx + 1))
+            && let Some(count_idx) = native_array_count_param(&pmeta.attrs)
+        {
+            *count_param_refs.entry(count_idx).or_insert(0) += 1;
+        }
+    }
+    let can_absorb_count = |idx: usize, count_idx: usize| -> Option<&'static str> {
+        if count_idx == idx + 1 && count_param_refs.get(&count_idx).copied() == Some(1) {
+            let count_ty = sig.params.get(count_idx)?;
+            let len_scalar = scalar_from_sig(count_ty)?;
+            if count_length_type(len_scalar) {
+                return Some(len_scalar);
+            }
+        }
+        None
+    };
+
     // Map parameters, handling `[NativeArrayInfo(CountParamIndex = n)]` buffer/count pairing.
     let mut ts_params: Vec<String> = Vec::new();
     let mut count_attrs: Vec<String> = Vec::new();
@@ -2829,11 +2850,7 @@ fn map_api_function(
                 return Ok(Err("pointer without a length".to_owned()));
             }
             let ts_pos = ts_params.len() + 1;
-            if count_idx == idx + 1
-                && let Some(count_ty) = sig.params.get(count_idx)
-                && let Some(len_scalar) = scalar_from_sig(count_ty)
-                && count_length_type(len_scalar)
-            {
+            if let Some(len_scalar) = can_absorb_count(idx, count_idx) {
                 absorbed_count_indices.insert(count_idx);
                 count_attrs.push(format!("@count({ts_pos}, {len_scalar})"));
             } else {
@@ -2850,11 +2867,7 @@ fn map_api_function(
             && buffer_element_scalar(elem_scalar)
         {
             let ts_pos = ts_params.len() + 1;
-            if count_idx == idx + 1
-                && let Some(count_ty) = sig.params.get(count_idx)
-                && let Some(len_scalar) = scalar_from_sig(count_ty)
-                && count_length_type(len_scalar)
-            {
+            if let Some(len_scalar) = can_absorb_count(idx, count_idx) {
                 absorbed_count_indices.insert(count_idx);
                 count_attrs.push(format!("@count({ts_pos}, {len_scalar})"));
             } else {
