@@ -727,6 +727,8 @@ def bincount_weighted :: Float<'a> => own i64 -> ref View<'a> -> ref View<i64> -
     Tensor { shape: [out_len], data: sums }
 
 /// Assigns each element of `view` to a bin index (`0 ..= bins.length`) over monotonic 1-D `bins` (`np.digitize`).
+/// For increasing `bins`, `right = false` matches `bins[i-1] <= x < bins[i]` and `right = true` matches `bins[i-1] < x <= bins[i]`.
+/// For decreasing `bins`, `right = false` matches `bins[i-1] > x >= bins[i]` and `right = true` matches `bins[i-1] >= x > bins[i]`.
 ///
 /// ```tsuzuri run=[0,%201,%202,%203]
 /// let bins = Tensor.of_array [3] [0.0, 1.0, 2.0]
@@ -746,12 +748,11 @@ def digitize :: (Ord<'a>, Copy<'a>) => own bool -> ref View<'a> -> ref View<'a> 
             if bd[i] < bd[i - 1] then inc = false
             if bd[i] > bd[i - 1] then dec = false
     assert (inc || dec)
+    let side = if right then SearchSide.Left else SearchSide.Right
     if inc then
-        let side = if right then SearchSide.Left else SearchSide.Right
         searchsorted side (ref (Tensor.view bp)) view
     else
         let rev = Tensor { shape: [m], data: new ['a](m, \i -> bd[m - 1 - i]) }
-        let side = if right then SearchSide.Right else SearchSide.Left
         let raw = searchsorted side (ref (Tensor.view rev)) view
         map (\idx -> m - idx) (ref (Tensor.view raw))
 

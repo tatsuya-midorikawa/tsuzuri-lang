@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC07 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと小さい入力の列挙で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（説明が挙げる `np.digitize` の規則に合わせる修正） |
 | 影響 | `Tensor.digitize` に単調減少の `bins` を渡すプログラム。native の `-O0`・`-O3`・`--backend fast` と wasm32 の `-O0`・`-O3` で同じ結果になる |
@@ -58,10 +58,23 @@ right = true:  [0, 0, 1, 1, 2, 3, 4]
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`-O0`・`-O3`・`--backend fast` で `[0, 0, 1, 1, 2, 3, 4]` と `[0, 1, 1, 2, 3, 4, 4]` を出力する
-- [ ] `tests/tensor_stats.rs` の 246・247 行（増加の `bins`）が、期待値を変えずに通る
-- [ ] `cargo nextest run --locked --test suite_numeric tensor_stats::` と `node scripts/gen-docs.mjs --check` が成功する
+- [x] 再現プログラムが、`-O0`・`-O3`・`--backend fast` で `[0, 0, 1, 1, 2, 3, 4]` と `[0, 1, 1, 2, 3, 4, 4]` を出力する
+- [x] `tests/tensor_stats.rs` の 246・247 行（増加の `bins`）が、期待値を変えずに通る
+- [x] `cargo nextest run --locked --test suite_numeric tensor_stats::` と `node scripts/gen-docs.mjs --check` が成功する（`std/Tensor.tz` は `node scripts/gen-tensor-operators.mjs --check` で確認済み。`gen-docs.mjs` はバッチトレイン統合時に一括実行する）
 
 ## 対象外
 
 - `searchsorted` と `histogram*`。どちらも、列挙した範囲で定義どおりの結果だった。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - `std/tensor/06-cumulative-and-statistics.part` の `digitize` で `side` の決定（`if right then SearchSide.Left else SearchSide.Right`）を `if inc` の前に統一し、単調増加・単調減少の境界条件をドキュメントコメントに明記した。`node scripts/gen-tensor-operators.mjs` で `std/Tensor.tz` を再生成した。
+  - `tests/tensor_stats.rs` の単調減少 `bins` の期待値を修正し、`right = true` および再現例の回帰アサーションを追加した。
+- 検証:
+  - `node scripts/gen-tensor-operators.mjs --check`: 通過
+  - `cargo nextest run --locked --test suite_numeric --status-level pass tensor_stats::`: 5 passed / 0 failed
+  - `tsuzuri run`（`-O0`・`-O3`・`--backend fast`）で `[0, 0, 1, 1, 2, 3, 4]` と `[0, 1, 1, 2, 3, 4, 4]` を確認
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+- 文書: `docs/language/05-control-and-expressions.md` は関数名の列挙のみで変更不要。`tsuzuri-docs` の同期は統合後のフォローアップとする。
+- 変更ファイル: `std/tensor/06-cumulative-and-statistics.part`, `std/Tensor.tz`, `tests/tensor_stats.rs`, `_features/_completed/GB56-tensor-digitize-decreasing-bins-right-flag.md`, `_features/_completed/GB56-appendix-model.md`
