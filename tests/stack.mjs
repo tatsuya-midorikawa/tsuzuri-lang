@@ -143,6 +143,47 @@ try {
     console.log(`stack: wasm32 --wasm-feature tail-call ${optimization} ran a depth of ${depth} (default, --trap-info and -g builds)`);
   }
 
+  // GC32: mutually recursive tail calls passing two Maybe<[ubyte; 500]> (>1000 WASM params) run
+  // to 1,000,000 depth in constant stack with --wasm-feature tail-call.
+  const wideDir = join(root, "gc32-wide-tail");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  mkdirSync(wideDir, { recursive: true });
+  writeFileSync(
+    join(wideDir, "Main.tz"),
+    `def rec ping :: own Maybe<[ubyte; 500]> -> own Maybe<[ubyte; 500]> -> i64 -> i64 = \\a b n ->
+    if n == 0 then
+        match a with
+        | Some xs -> xs[0] as i64
+        | None -> -1
+    else
+        pong b a (n - 1)
+and pong :: own Maybe<[ubyte; 500]> -> own Maybe<[ubyte; 500]> -> i64 -> i64 = \\a b n ->
+    if n == 0 then
+        match a with
+        | Some xs -> xs[499] as i64
+        | None -> -1
+    else
+        ping b a (n - 1)
+
+export def wide_tail :: i64 -> i64 = \\n ->
+    let a: [ubyte; 500] = FixedArray.init (\\i -> (i % 100) as ubyte)
+    let b: [ubyte; 500] = FixedArray.init (\\i -> ((i + 7) % 100) as ubyte)
+    ping (Some a) (Some b) n
+`,
+  );
+  for (const optimization of ["-O0", "-O3"]) {
+    const out = join(root, `gc32_wide_tail${optimization}.wasm`);
+    run(compiler, ["build", wideDir, "--target", "wasm32", optimization, "--wasm-feature", "tail-call", "-o", out]);
+    const bytes = readFileSync(out);
+    assert.ok(WebAssembly.validate(bytes), `gc32 wide_tail ${optimization}`);
+    if (optimization === "-O0") assert.ok(returnCalls(out) >= 2, `gc32 wide_tail ${optimization} return_call`);
+    const mod = new WebAssembly.Module(bytes);
+    const { exports } = new WebAssembly.Instance(mod, {});
+    assert.equal(exports.tz_wide_tail(1_000_000n), 0n, `gc32 wide_tail ${optimization} even`);
+    assert.equal(exports.tz_wide_tail(1_000_001n), 6n, `gc32 wide_tail ${optimization} odd`);
+  }
+  console.log("stack: GC32 wasm32 --wasm-feature tail-call ran 1,000,000 wide-param mutual tail calls");
+
   // The option is part of what the build cache keys: with one cache directory, alternating builds give each its own module.
   const env = { TSUZURI_CACHE_DIR: join(root, "cache") };
   const withReturnCalls = [];

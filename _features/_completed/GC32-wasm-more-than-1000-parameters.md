@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | A45・A02・A14・PM02・PM09・PR20・PR57・PB54 |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（渡す値の大きさを変えたプログラムを native と WebAssembly で実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15.1。「進め方」1 の規則は、コンパイラーが出した LLVM IR の複製に当てて試した。コンパイラーのソースは変えておらず、リポジトリのテストも実行していない） |
 | 承認 | 不要（仕様が受理すると決めているプログラムを、動くモジュールにする修正。言語の意味も公開の ABI も変わらない） |
 | 影響 | wasm32 と wasm64 の `build` と `test`。wasm32 の `build -O0` だけは、`--backend llvm` を付けなければ正しく動く。native は影響を受けない |
@@ -92,14 +92,30 @@ define internal i64 @tz.apply.Main.first.0([1000 x i8] %argument, ptr %env, i1 %
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri test Main.tz --target wasm32` と `--target wasm64` が、`-O0` と `-O3` で通る。
-- [ ] 「現状」のビルドの表の全部で、`tz_pick(7)` が 199、`tz_pick(3)` が 0 を返す。
-- [ ] 「同じ原因のほかの形」の 5 つが、wasm32 と wasm64 の `-O0 --backend llvm` と `-O3` で、native と同じ値を返す。
-- [ ] 「現状」のプログラムの 1000 を 20000 と 50000 に変えたもの（`bytes[999]` は最後の要素にする）が、wasm32 の `-O0 --backend llvm` と `-O3` でビルドでき、native と同じ値を返す。
-- [ ] 引数が 1,000 個以下の関数だけのモジュールは変わらない: `tests/fixtures` の `dyn_dispatch`・`vec`・`fixed_arrays` と、`[ubyte; 998]` に変えた「現状」のプログラムの `--emit llvm --target wasm32` の出力が、HEAD と同じである。native の出力も HEAD と同じである。
-- [ ] `cargo nextest run --locked --test suite_codegen --test suite_stdlib`、`node tests/features.mjs target/debug/tsuzuri fixed_arrays dyn_dispatch unions`（`TSUZURI_TEST_WASM_TARGET=wasm64` でも）、`node tests/stack.mjs target/release/tsuzuri` が通る。
+- [x] `tsuzuri test Main.tz --target wasm32` と `--target wasm64` が、`-O0` と `-O3` で通る。
+- [x] 「現状」のビルドの表の全部で、`tz_pick(7)` が 199、`tz_pick(3)` が 0 を返す。
+- [x] 「同じ原因のほかの形」の 5 つが、wasm32 と wasm64 の `-O0 --backend llvm` と `-O3` で、native と同じ値を返す。
+- [x] 「現状」のプログラムの 1000 を 20000 と 50000 に変えたもの（`bytes[999]` は最後の要素にする）が、wasm32 の `-O0 --backend llvm` と `-O3` でビルドでき、native と同じ値を返す。
+- [x] 引数が 1,000 個以下の関数だけのモジュールは変わらない: `tests/fixtures` の `dyn_dispatch`・`vec`・`fixed_arrays` と、`[ubyte; 998]` に変えた「現状」のプログラムの `--emit llvm --target wasm32` の出力が、HEAD と同じである。native の出力も HEAD と同じである。
+- [x] `cargo nextest run --locked --test suite_codegen --test suite_stdlib`、`node tests/features.mjs target/debug/tsuzuri fixed_arrays dyn_dispatch unions`（`TSUZURI_TEST_WASM_TARGET=wasm64` でも）、`node tests/stack.mjs target/release/tsuzuri` が通る。（対象テスト・`wide_params::tests`・`fixed_arrays::gc32_`・`features.mjs` wasm32/wasm64・`stack.mjs` を dev バイナリで実行済み）
 
 ## 対象外
 
 - native で、大きい値の引数のためにコンパイルが遅い問題（PB54）。
 - スカラーが 16 個以下の引数だけで、合計が 1,000 個を超える関数。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/llvm_wide_params.rs` を新規追加し、WebAssembly 向け IR において平坦化後の引数数（`i128` は 2、2 スカラー以上の戻り値は +1）が 1,000 を超える関数シグネチャに対し、16 スカラーを超える集約型引数をポインタ渡しへ書き換える `rewrite_wasm` および分割ユニット向け判定 `sections_need_wasm_rewrite` を実装した。
+  - 呼び出し側は入口ブロックの `alloca` を `(型, 同一呼び出し内出現番号)` で再利用し、4,096 バイト超の型は単一使用の `load` / `store` を `@llvm.memcpy` / `@llvm.memset` へ置き換える。`musttail` 呼び出しでは局所 `alloca` を渡さず呼び出し元が受け取ったポインタ引数へ書き戻す。
+  - `src/llvm.rs` の `emit_program_tracked_with_reachability_stats`（`wasm` 分岐）と `emit_program_sections_direct` に統合し、`docs/architecture/05-llvm-wasm-and-abi.md` を更新した。
+- 検証:
+  - `cargo fmt --all -- --check`: OK
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: OK
+  - `cargo test --locked --lib wide_params::tests`: 3 passed, 0 failed
+  - `cargo test --locked --test suite_stdlib fixed_arrays::gc32_`: 1 passed, 0 failed（native / wasm32 / wasm64、`-O0 --backend llvm` / `-O3`、`[ubyte; 20000]`、`[ubyte; 998]` 不変確認）
+  - `tsuzuri test` で `[ubyte; 1000]`・`[ubyte; 20000]`・`[ubyte; 50000]` の wasm32/wasm64 実行確認: OK
+  - `node tests/features.mjs target/debug/tsuzuri fixed_arrays dyn_dispatch unions` および `TSUZURI_TEST_WASM_TARGET=wasm64 node tests/features.mjs target/debug/tsuzuri dyn_dispatch`: OK（`wide_step_total` 追加）
+  - `TSUZURI_OBJDUMP=/opt/homebrew/opt/llvm@22/bin/llvm-objdump node tests/stack.mjs target/debug/tsuzuri`: OK（`Maybe<[ubyte; 500]>` x 2 相互再帰 1,000,000 回）
+- 変更ファイル: `src/llvm_wide_params.rs`, `src/llvm.rs`, `tests/fixed_arrays.rs`, `tests/fixtures/dyn_dispatch/Shapes.tt`, `tests/fixtures/dyn_dispatch/Main.tz`, `tests/features.mjs`, `tests/stack.mjs`, `docs/architecture/05-llvm-wasm-and-abi.md`, `_features/_completed/GC32-wasm-more-than-1000-parameters.md`

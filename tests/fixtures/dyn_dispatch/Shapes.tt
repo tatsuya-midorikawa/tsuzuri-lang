@@ -41,3 +41,7 @@ class Host<'a> {
 class Staged<'a> {
     def step :: ref 'a -> ref Atomic<i64> -> i64 -> i64
 }
+
+class WideStep<'a> {
+    def step :: ref 'a -> own [ubyte; 1000] -> i64
+}

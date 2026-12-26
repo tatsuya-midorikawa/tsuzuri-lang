@@ -513,6 +513,26 @@ export def gd06_stage_order :: i64 -> i64 = \_ ->
     let d3 = Atomic.load (ref dyn_log)
     r1 * 100000000 + d1 * 10000000 + r2 * 1000000 + d2 * 10000 + r3 * 100 + d3
 
+// GC32: dyn method taking a 1000-byte fixed array (>1000 WASM params before rewriting).
+record WideFirst {}
+record WideLast {}
+
+instance Shapes.WideStep<WideFirst> {
+    fn step _ bytes = bytes[0] as i64
+}
+
+instance Shapes.WideStep<WideLast> {
+    fn step _ bytes = bytes[999] as i64
+}
+
+export def wide_step_total :: i64 -> i64 = \seed ->
+    let items: [dyn Shapes.WideStep] = [Dyn.of (WideFirst {}), Dyn.of (WideLast {})]
+    let mut sum = 0i64
+    for i in 0i64 ..= (items.length - 1) do
+        let bytes: [ubyte; 1000] = FixedArray.init (\k -> ((k + seed) % 200) as ubyte)
+        sum = sum + Shapes.WideStep.step (ref items[i]) bytes
+    sum
+
 // native only: the exports below spawn a tzroutine, which WebAssembly runs only with --wasm-feature jspi.
 
 // A29: a tzroutine sends a Send dyn value through an unbuffered channel, and the caller receives it.

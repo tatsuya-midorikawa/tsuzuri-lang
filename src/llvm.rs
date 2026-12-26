@@ -1220,6 +1220,8 @@ pub(crate) mod host_abi;
 mod imports;
 #[path = "llvm_objc.rs"]
 mod objc;
+#[path = "llvm_wide_params.rs"]
+mod wide_params;
 pub(crate) use objc::class_symbol as objc_class_symbol;
 pub use objc::uses_objc;
 #[path = "llvm_com.rs"]
@@ -3308,7 +3310,7 @@ fn emit_program_tracked_with_reachability_stats(
         BTreeSet::new()
     };
     let output = if wasm {
-        output
+        wide_params::rewrite_wasm(output, instrumentation.memory64)
     } else if spawn {
         let (opaque, always_entry) = preempt::opaque_functions(module, &function_names);
         let output = preempt::with_preemption_checks_for(
@@ -5906,6 +5908,9 @@ fn emit_program_sections_direct(
         return Ok(None);
     };
     if stats.exhausted || sections.is_empty() {
+        return Ok(None);
+    }
+    if wasm && wide_params::sections_need_wasm_rewrite(&sections, instrumentation.memory64) {
         return Ok(None);
     }
     let mut declared = BTreeSet::new();
