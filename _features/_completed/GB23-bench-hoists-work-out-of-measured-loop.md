@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | G18 |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（入力の型だけを変えたベンチマークの報告を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Bench.of` は、計測する処理がループの外へ移されないように、1 回分を関数呼び出しに分ける。報告値に呼び出し 1 回の時間が加わるが、計測の外のプログラムは変わらない |
 | 影響 | `Bench.with_input` と `Bench.of` を使う `tsuzuri bench` の `-O1`〜`-O3`（既定は `-O3`）。`-O0` は正しい |
@@ -88,13 +88,32 @@ private def round :: (unit -> 'b) -> unit = \run ->
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri bench Main.tz --samples 3` の 4 つの中央値が、`-O1` と `-O3` のどちらでも 1 us 以上になる。
-- [ ] 上の「同じ原因のほかの形」の型の入力でも、`mix 100000 3` に当たる計算の中央値が 1 us 以上になる。
-- [ ] `Bench.with_input (\() -> 5) (\(n: ref i64) -> deref n + 1)` の中央値が、修正の前と同じ桁（1 ns 前後）のままである（手元で実行して確かめ、CI の条件にはしない）。
-- [ ] `tsuzuri bench Main.tz --allocs` の割り当ての回数とバイト数が、修正の前後で同じである。
-- [ ] `cargo nextest run --locked --test suite_tooling bench::` が通る。
+- [x] `tsuzuri bench Main.tz --samples 3` の 4 つの中央値が、`-O1` と `-O3` のどちらでも 1 us 以上になる。
+- [x] 上の「同じ原因のほかの形」の型の入力でも、`mix 100000 3` に当たる計算の中央値が 1 us 以上になる。
+- [x] `Bench.with_input (\() -> 5) (\(n: ref i64) -> deref n + 1)` の中央値が、修正の前と同じ桁（1 ns 前後）のままである（手元で実行して確かめ、CI の条件にはしない）。
+- [x] `tsuzuri bench Main.tz --allocs` の割り当ての回数とバイト数が、修正の前後で同じである。
+- [x] `cargo nextest run --locked --test suite_tooling bench::` が通る。
 
 ## 対象外
 
 - 定数だけの計算を LLVM がコンパイル時に求めること（`Bench.of (\() -> 2 + 3)` など）。`with_input` で入力を渡せば避けられる。
 - `Bench.consume` の意味と型の変更（G18 の D6）。
+
+## 実装と検証（2026-12-26）
+
+- 実装した手順:
+  1. `std/Bench.tz` の `Bench.with_input` で、毎反復の `run (ref value)` の前に `Bench.consume (ref value)` を呼ぶように変更した。
+  2. `std/Bench.tz` に `@inline(never)` の `private def round :: own (unit -> 'b) -> unit` を追加し、`Bench.of` のループ本体を `round run` に変更した（D1）。
+  3. `std/Bench.tz` のコメントと `docs/language/02-io-trap-debug-test.md` の「ベンチマーク」節に、`Bench.with_input` が入力の借用も `Bench.consume` に渡すことと、`Bench.of` の報告時間に関数呼び出し 1 回分の時間が含まれることを追記した（`docs/language.md` の再生成および `tsuzuri-docs` の同期は統合ステップで行う）。
+  4. `tests/bench.rs` に回帰テスト `bench_helpers_do_not_hoist_pure_work_out_of_timed_loop` を追加し、4 つのベンチマークの中央値が `-O1`・`-O3` とも 1 us（0.001 ms）以上であることを検証した。
+- 実行したコマンドと結果:
+  - 修正前ベースライン（`./target/debug/tsuzuri bench`、`--samples 3`）: `-O3` で `mix, tuple input` 0.276 ns / `mix, array input` 29.847 us / `fib, array input` 0.279 ns / `fib, no input` 0.279 ns / `tiny deref` 0.276 ns（`--allocs` はすべて `alloc_calls 0, alloc_bytes 0`）。
+  - 修正後（`./target/debug/tsuzuri bench`、`--samples 3`）: `-O3` で `mix, tuple input` 35.825 us / `mix, array input` 35.631 us / `fib, array input` 256.197 us / `fib, no input` 256.146 us / `tiny deref` 0.389 ns、`-O1` でも 4 件すべて 39 us〜239 us・`tiny deref` 0.385 ns、`i64`/`i8`/`f64`/`bool`/`char`/record/未使用 `unit`/加算のみ `ref i64` の 8 件すべて 35 us〜253 us、`--allocs` はすべて `alloc_calls 0, alloc_bytes 0`。
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling -E 'test(bench::)'`: 15 件通過。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_name_ledger) | test(std_argument_order)'`: 29 件通過（`std_name_ledger` 6 件、`std_argument_order` 23 件）。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --lib -E 'test(honors_the_exact_specialization_limit)'`: 1 件通過。
+- チケットから外れた判断: なし（D1 の通り実装。共有合成ホットスポット `docs/language.md`・`_features/README.md` の更新はバッチトレイン統合ステップへ委譲）。
+- 更新した文書: `docs/language/02-io-trap-debug-test.md`（`tsuzuri-docs` の `Bench` ページへの同期は統合時に実施）。
+- 変更したファイル: `std/Bench.tz`, `tests/bench.rs`, `docs/language/02-io-trap-debug-test.md`, `_features/_completed/GB23-bench-hoists-work-out-of-measured-loop.md`。
