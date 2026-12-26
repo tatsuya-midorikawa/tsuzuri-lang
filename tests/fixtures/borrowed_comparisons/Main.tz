@@ -65,3 +65,47 @@ fn comparison_jump =
         let same = Named { text: "a" + "b", rank: 1 } == { break; Named { text: "", rank: 0 } }
         assert same
     count
+
+// GD74: wide integer-record and fixed-array equality that LLVM MergeICmps merges into memcmp (> 64 B / > 128 B).
+record Row {
+    a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64,
+    i: i64, j: i64, k: i64, l: i64, m: i64, n: i64, o: i64, p: i64
+} deriving (Eq)
+
+def make_row :: i64 -> Row = \x -> Row {
+    a: x, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0,
+    i: 0, j: 0, k: 0, l: 0, m: 0, n: 0, o: 0, p: 0
+}
+
+export def repeats :: i64 -> i64 = \n ->
+    let rows = Array.init n (\i -> make_row (i / 2))
+    let same = Array.init (n - 1) (\i -> rows[i] == rows[i + 1])
+    Array.count (\s -> s) same
+
+record Key { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64 } deriving (Eq)
+record Wide { a: i128, b: i128, c: i128, d: i128, e: i128 }
+
+@inline(never)
+def same_key :: ref Key -> ref Key -> bool = \x y -> deref x == deref y
+
+@inline(never)
+def same_wide :: ref Wide -> ref Wide -> bool = \x y ->
+    x.a == y.a && x.b == y.b && x.c == y.c && x.d == y.d && x.e == y.e
+
+@inline(never)
+def same_items :: ref [i64; 9] -> ref [i64; 9] -> bool = \x y ->
+    let mut i = 0
+    while i < 9 && x[i] == y[i] do i = i + 1
+    i == 9
+
+def make_key :: i64 -> Key = \n -> Key { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: n }
+def make_wide :: i64 -> Wide = \n -> Wide { a: 1, b: 2, c: 3, d: 4, e: n as i128 }
+
+export def equal_key :: i64 -> i64 -> bool = \m n -> same_key (ref (make_key m)) (ref (make_key n))
+
+export def equal_wide :: i64 -> i64 -> bool = \m n -> same_wide (ref (make_wide m)) (ref (make_wide n))
+
+export def equal_items :: i64 -> i64 -> bool = \m n ->
+    let x: [i64; 9] = [1, 2, 3, 4, 5, 6, 7, 8, m]
+    let y: [i64; 9] = [1, 2, 3, 4, 5, 6, 7, 8, n]
+    same_items (ref x) (ref y)

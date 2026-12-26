@@ -1070,7 +1070,11 @@ fn build_runner(
         text = llvm::with_stack_checks(text, llvm::StackBounds::Main);
     }
     text = llvm::with_wasm_gpu_host(text, false);
+    let has_memcmp = text.contains("@memcmp(");
     text.push_str(include_str!("runtime/wasm.ll"));
+    if !has_memcmp {
+        text.push_str(&llvm::wasm_memcmp_runtime(options.target == Target::Wasm64));
+    }
     if text.contains("declare i64 @tsuzuri_os_") {
         return Err(driver_error_of(
             DiagnosticKind::WasmOsApiNeedsOptIn,

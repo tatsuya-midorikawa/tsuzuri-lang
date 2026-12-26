@@ -3980,6 +3980,15 @@ const suites = {
       ["method_record", [], 4n],
       ["comparison_order", [], 112n],
       ["comparison_jump", [], 1n],
+      ["repeats", [1n], 0n],
+      ["repeats", [6n], 3n],
+      ["repeats", [7n], 3n],
+      ["equal_key", [1n, 1n], 1],
+      ["equal_key", [1n, 2n], 0],
+      ["equal_wide", [1n, 1n], 1],
+      ["equal_wide", [1n, 2n], 0],
+      ["equal_items", [1n, 1n], 1],
+      ["equal_items", [1n, 2n], 0],
     ],
     inspect(ir) {
       assert.match(ir, /icmp eq i64/);
