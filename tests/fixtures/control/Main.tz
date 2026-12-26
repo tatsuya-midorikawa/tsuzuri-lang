@@ -362,6 +362,36 @@ fn dense_holes n =
     | 5 -> 50
     | _ -> 42
 
+// GD95: 1-byte match tables and static fixed-array tables must use pointer-width GEP indices on wasm32.
+def byte_arm :: own i64 -> ubyte
+fn byte_arm n =
+    match n with
+    | 0 -> 1uy
+    | 1 -> 127uy
+    | 2 -> 128uy
+    | 3 -> 255uy
+    | _ -> 7uy
+
+def bool_arm :: own i32 -> bool
+fn bool_arm n =
+    match n with
+    | 4 -> false
+    | 5 -> true
+    | 6 -> false
+    | 7 -> true
+    | _ -> false
+
+const EDGE_BYTES: [ubyte; 4] = [0, 127, 128, 255]
+
+export def dense_bytes :: own i64 -> i64
+fn dense_bytes n = byte_arm n as i64
+
+export def dense_bools :: own i32 -> i64
+fn dense_bools n = if bool_arm n then 1 else 0
+
+export def static_bytes :: own i64 -> i64
+fn static_bytes n = if n >= 0 && n < 4 then EDGE_BYTES[n] as i64 else 7
+
 // GA75: 128-bit integer matches avoid `switch i128` while keeping wide lookup tables.
 export def wide_switch :: own i64 -> own i64 -> i64
 fn wide_switch high low =

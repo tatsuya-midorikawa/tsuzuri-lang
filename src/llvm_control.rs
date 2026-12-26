@@ -691,8 +691,9 @@ impl FunctionEmitter<'_, '_> {
                 .join(", ")
         );
         let name = self.globals.define_numbered("@tz.match.table.", rhs);
+        let (ity, idx) = self.static_index(&index);
         let pointer = self.value(format!(
-            "getelementptr inbounds [{width} x {ty}], ptr {name}, i64 0, i64 {index}"
+            "getelementptr inbounds [{width} x {ty}], ptr {name}, {ity} 0, {ity} {idx}"
         ));
         let result = self.value(format!("load {ty}, ptr {pointer}"));
         let result_block = self.block.clone();

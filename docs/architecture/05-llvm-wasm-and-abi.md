@@ -78,7 +78,7 @@ PR01・PR16 の scoped alias は同一関数内の排他借用根に対するメ
 
 `src/ranges.rs` は `Target` の根に局所変数 `Root::Local(id)` に加えて静的定数 `Root::Static(id)`（`CheckedModule::statics` に格納されたトップレベル `const` 配列およびレコード定数の不変配列フィールド）とインライン展開された定数配列・定数文字列リテラルを統合し、確定要素数 `N` を `RangeFacts::lengths` で保持します。これにより同一・別モジュールを問わず `Table[b as i64]`・`Table[x &&& 255]`・`for i in 0..<N`・`Cfg.table[x &&& 255]`・`Hex[(b as i64) &&& 15]` の境界内性がフロントエンド段階で証明され、`@no_trap` 検査でもトラップなしと判定されます。
 
-さらに `src/llvm/emitter_expr.rs`（`static_array_data`／`static_indexed_pointer`）は、添字アクセスの基底が直接トップレベル `const` 配列を指す場合に `%tz.array` 構造体の構築と `extractvalue` を省略し、範囲未証明時は定数長 `N` との直接 `icmp ult i64 %pos, N`、範囲証明済み時は検査なしで `@tz.static.<serial>.data` への直接 `getelementptr inbounds` と `!invariant.load` 付き `load` のみを出力します。PB07 の分割コード生成（`src/llvm_split.rs`）では参照ユニットに `private unnamed_addr constant` の複製が `@tz.unit.<k>` として含まれるため、`const` 配列の要素数や内容の変更時に参照ユニットのハッシュが自動的に無効化されキャッシュ整合性が保たれます。
+さらに `src/llvm/emitter_expr.rs`（`static_array_data`／`static_indexed_pointer`）は、添字アクセスの基底が直接トップレベル `const` 配列を指す場合に `%tz.array` 構造体の構築と `extractvalue` を省略し、範囲未証明時は定数長 `N` との直接 `icmp ult i64 %pos, N`、範囲証明済み時は検査なしで `@tz.static.<serial>.data` への直接 `getelementptr inbounds` と `!invariant.load` 付き `load` のみを出力します。32 ビット wasm32（`!memory64`）では、LLVM の WebAssemblyFastISel（`-O0`）がグローバル基底かつ 1 バイト要素の GEP で `i64` 添字を `i32.load8_u` へそのまま渡すのを防ぐため、`static_index` により境界検査後の添字を `i32` へ切り詰めます（対象は `[T]` の定数、`fixed_pointer` の固定長配列の定数、`lookup_match` の `match` 定数表の 3 経路。GD95）。PB07 の分割コード生成（`src/llvm_split.rs`）では参照ユニットに `private unnamed_addr constant` の複製が `@tz.unit.<k>` として含まれるため、`const` 配列の要素数や内容の変更時に参照ユニットのハッシュが自動的に無効化されキャッシュ整合性が保たれます。
 
 #### インライン・コールド属性のコード生成（F18）
 

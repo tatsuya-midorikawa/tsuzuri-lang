@@ -3251,6 +3251,27 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    /// Narrow a bounds-checked `i64` index into a global table (`@tz.static.*`, `@tz.match.table.*`)
+    /// to pointer width on 32-bit wasm32 (PR14 / GD95).
+    ///
+    /// LLVM's WebAssemblyFastISel (`-O0`, verified on Apple clang 21.0.0 and clang 23.1.7) folds a
+    /// global base with 1-byte element stride into `i32.load8_u`'s memarg offset and passes the
+    /// index register directly as the `i32` address operand without truncating `i64`, producing an
+    /// invalid WebAssembly module. Static data is capped at `MAX_STATIC_BYTES` (4 MiB) and match
+    /// tables have at most 256 entries, so every bounds-checked index fits `i32`.
+    pub(in crate::llvm) fn static_index(&mut self, index: &str) -> (&'static str, String) {
+        if self.globals.wasm && !self.globals.memory64 {
+            let idx32 = if index.parse::<u32>().is_ok_and(|v| v <= i32::MAX as u32) {
+                index.to_owned()
+            } else {
+                self.value(format!("trunc i64 {index} to i32"))
+            };
+            ("i32", idx32)
+        } else {
+            ("i64", index.to_owned())
+        }
+    }
+
     /// PR14: addresses an element of a top-level `const` static array directly through its
     /// `@tz.static.<serial>.data` global without building or `extractvalue`-ing `%tz.array`.
     pub(in crate::llvm) fn static_indexed_pointer(
@@ -3275,21 +3296,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.guard(&valid, TrapKind::BoundsCheck);
         }
         match data {
-            Some(data) if self.globals.wasm && !self.globals.memory64 => {
-                // On 32-bit wasm32, LLVM 21's WebAssemblyFastISel (-O0) folds `@tz.static.*.data`
-                // into the load's memarg and requires a 32-bit pointer-width GEP index (`MAX_STATIC_BYTES`
-                // is 4 MiB, so every in-bounds index fits `i32`).
-                let idx32 = if position.parse::<u32>().is_ok_and(|v| v <= i32::MAX as u32) {
-                    position
-                } else {
-                    self.value(format!("trunc i64 {position} to i32"))
-                };
+            Some(data) => {
+                let (ity, idx) = self.static_index(&position);
                 self.value(format!(
-                    "getelementptr inbounds {}, ptr {data}, i32 {idx32}",
+                    "getelementptr inbounds {}, ptr {data}, {ity} {idx}",
                     self.ty(element)
                 ))
             }
-            Some(data) => self.element_pointer(element, data, &position),
             None => "null".to_owned(),
         }
     }
@@ -5398,9 +5411,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     /// The address of element `index` of the `[N x T]` at `base`, without a bounds check.
+    ///
+    /// When `base` is a global (`@tz.static.*`), wasm32 narrows the bounds-checked index via
+    /// `static_index` so WebAssemblyFastISel (`-O0`) never passes an `i64` to `i32.load8_u`
+    /// (GD95). Note: if a future range-proof pass elides the bounds check in
+    /// `fixed_element_pointer` so two GEPs off a global (e.g. `TABLE[1][n]`) land in the same
+    /// basic block, the inner GEP will also need pointer-width indexing on wasm32.
     pub(in crate::llvm) fn fixed_pointer(&mut self, ty: &Type, base: &str, index: &str) -> String {
+        let (ity, idx) = if base.starts_with('@') {
+            self.static_index(index)
+        } else {
+            ("i64", index.to_owned())
+        };
         self.value(format!(
-            "getelementptr inbounds {}, ptr {base}, i64 0, i64 {index}",
+            "getelementptr inbounds {}, ptr {base}, {ity} 0, {ity} {idx}",
             self.ty(ty)
         ))
     }
