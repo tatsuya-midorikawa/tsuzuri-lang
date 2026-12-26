@@ -76,18 +76,29 @@ fn join_parts(path: &Path) -> String {
 /// store keeps `packages/...` so a user's home directory never appears; any other path outside
 /// `root` uses `..` from their common parent (or just its last component if they share none).
 pub fn relative_text(root: &Path, path: &Path) -> String {
-    let real = crate::cache::real_path(path).unwrap_or_else(|_| path.to_path_buf());
-    match real.strip_prefix(root).or_else(|_| path.strip_prefix(root)) {
+    let root = crate::cache::strip_verbatim_path(root);
+    let path_plain = crate::cache::strip_verbatim_path(path);
+    let real = crate::cache::real_path(path)
+        .map(|resolved| crate::cache::strip_verbatim_path(&resolved))
+        .unwrap_or_else(|_| path_plain.clone());
+    match real
+        .strip_prefix(&root)
+        .or_else(|_| path_plain.strip_prefix(&root))
+        .or_else(|_| path.strip_prefix(&root))
+    {
         Ok(relative) if relative.as_os_str().is_empty() => ".".into(),
         Ok(relative) => join_parts(relative),
         Err(_) => {
             if let Some(store) = crate::cache::package_store() {
-                let store_real = crate::cache::real_path(&store).unwrap_or_else(|_| store.clone());
+                let store_plain = crate::cache::strip_verbatim_path(&store);
+                let store_real = crate::cache::real_path(&store)
+                    .map(|resolved| crate::cache::strip_verbatim_path(&resolved))
+                    .unwrap_or_else(|_| store_plain.clone());
                 if let Ok(relative) = real
                     .strip_prefix(&store_real)
-                    .or_else(|_| real.strip_prefix(&store))
-                    .or_else(|_| path.strip_prefix(&store_real))
-                    .or_else(|_| path.strip_prefix(&store))
+                    .or_else(|_| real.strip_prefix(&store_plain))
+                    .or_else(|_| path_plain.strip_prefix(&store_real))
+                    .or_else(|_| path_plain.strip_prefix(&store_plain))
                 {
                     let tail = join_parts(relative);
                     return if tail.is_empty() {
@@ -139,13 +150,45 @@ fn is_end_boundary(prev: Option<char>, next: Option<char>) -> bool {
     }
 }
 
+fn verbatim_spelling(plain: &str) -> Option<String> {
+    if plain.starts_with(r"\\?\") {
+        return None;
+    }
+    if let Some(share) = plain.strip_prefix(r"\\") {
+        return Some(format!(r"\\?\UNC\{share}"));
+    }
+    let bytes = plain.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Some(format!(r"\\?\{plain}"));
+    }
+    None
+}
+
+fn push_candidate(
+    candidates: &mut Vec<(String, usize, bool)>,
+    text: String,
+    depth: usize,
+    is_fs_root: bool,
+) {
+    if let Some(verbatim) = verbatim_spelling(&text) {
+        candidates.push((verbatim, depth, is_fs_root));
+    }
+    candidates.push((text, depth, is_fs_root));
+}
+
 fn scrub_inner(message: &str, root: &Path, parents: bool) -> String {
+    let root = crate::cache::strip_verbatim_path(root);
     let mut candidates: Vec<(String, usize, bool)> = Vec::new();
     let root_text = root.to_string_lossy();
     if root_text.is_empty() {
         return message.to_owned();
     }
-    candidates.push((root_text.into_owned(), 0, root.parent().is_none()));
+    push_candidate(
+        &mut candidates,
+        root_text.into_owned(),
+        0,
+        root.parent().is_none(),
+    );
     if parents {
         let mut depth = 0;
         let mut current = root.parent();
@@ -153,7 +196,12 @@ fn scrub_inner(message: &str, root: &Path, parents: bool) -> String {
             depth += 1;
             let text = dir.to_string_lossy();
             if !text.is_empty() {
-                candidates.push((text.into_owned(), depth, dir.parent().is_none()));
+                push_candidate(
+                    &mut candidates,
+                    text.into_owned(),
+                    depth,
+                    dir.parent().is_none(),
+                );
             }
             current = dir.parent();
         }
@@ -204,8 +252,13 @@ fn scrub_inner(message: &str, root: &Path, parents: bool) -> String {
                 }
                 if is_fs_root {
                     out.push('/');
+                    len
+                } else if let Some(sep @ ('/' | '\\')) = next {
+                    out.push('/');
+                    len + sep.len_utf8()
+                } else {
+                    len
                 }
-                len
             };
             prev = message[..index + consumed].chars().next_back();
             index += consumed;
@@ -350,5 +403,59 @@ mod tests {
             "../geometry/Tsuzuri.toml"
         );
         assert_eq!(scrub_load("'/work/app lib'", app), "'../app lib'");
+        assert_eq!(
+            scrub_load(
+                "cannot inspect dependency directory '/work\\app-lib': no",
+                app
+            ),
+            "cannot inspect dependency directory '../app-lib': no"
+        );
+        assert_eq!(
+            verbatim_spelling(r"C:\work\app").as_deref(),
+            Some(r"\\?\C:\work\app")
+        );
+        assert_eq!(
+            verbatim_spelling(r"\\server\share\work").as_deref(),
+            Some(r"\\?\UNC\server\share\work")
+        );
+        assert_eq!(verbatim_spelling(r"\\?\C:\work"), None);
+        assert_eq!(verbatim_spelling("/work/app"), None);
+        assert_eq!(
+            scrub(
+                r"cannot inspect source '\\?\C:\work\app\Main.tz': no",
+                Path::new(r"C:\work\app")
+            ),
+            "cannot inspect source 'Main.tz': no"
+        );
+        #[cfg(windows)]
+        {
+            let win_app = Path::new(r"C:\work\app");
+            assert_eq!(
+                scrub_load(
+                    r"cannot inspect dependency directory '\\?\C:\work\app-lib': no",
+                    win_app
+                ),
+                "cannot inspect dependency directory '../app-lib': no"
+            );
+            assert_eq!(
+                scrub_load(
+                    r"cannot inspect dependency directory 'C:\work\app-lib': no",
+                    win_app
+                ),
+                "cannot inspect dependency directory '../app-lib': no"
+            );
+            assert_eq!(
+                relative_text(win_app, Path::new(r"\\?\C:\work\geometry\Tsuzuri.toml")),
+                "../geometry/Tsuzuri.toml"
+            );
+            let unc_app = Path::new(r"\\server\share\work\app");
+            assert_eq!(
+                scrub_load(
+                    r"cannot inspect dependency directory '\\?\UNC\server\share\work\app-lib': no",
+                    unc_app
+                ),
+                "cannot inspect dependency directory '../app-lib': no"
+            );
+        }
     }
 }
