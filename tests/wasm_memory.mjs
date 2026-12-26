@@ -147,8 +147,9 @@ try {
     const nearText = readFileSync(nearIr, "utf8");
     for (const line of heapLines(MAX_WASM32)) assert.equal(occurrences(nearText, line), 1, line);
     const definitions = nearText.split("\n").filter((line) => line.startsWith("define ")).length;
-    // Every definition except the check itself and the appended i128 helpers starts with a check.
-    const helpers = readFileSync(resolve("src/runtime/wasm.ll"), "utf8").split("\n").filter((line) => line.startsWith("define ")).length;
+    // Every definition except the check itself and the appended WASM helpers starts with a check.
+    const helpers = ["src/runtime/wasm.ll", "src/runtime/wasm-memcmp.ll"]
+      .reduce((count, file) => count + readFileSync(resolve(file), "utf8").split("\n").filter((line) => line.startsWith("define ")).length, 0);
     assert.equal(occurrences(nearText, "  call void @tz.stack.check()"), definitions - 1 - helpers);
 
     const object = join(directory, `object-${optimization}.o`), linked = join(directory, `object-${optimization}.wasm`);

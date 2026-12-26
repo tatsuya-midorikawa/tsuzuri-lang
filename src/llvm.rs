@@ -63,6 +63,12 @@ pub mod split;
 use call_specialization::{ClosureTarget, Drain, Specialization, Specializations};
 pub use call_specialization::{Limits, Refusal, RefusalLimit, SpecializationStats};
 use frame::Frame;
+/// GD74: freestanding `memcmp` for WebAssembly (`i32` length on wasm32, `i64` on wasm64),
+/// appended after `wasm.ll` only when the module does not already declare `@memcmp`.
+pub(crate) fn wasm_memcmp_runtime(memory64: bool) -> String {
+    include_str!("runtime/wasm-memcmp.ll").replace("iSIZE", if memory64 { "i64" } else { "i32" })
+}
+
 pub(crate) use math::lower_freestanding_x86_rounding;
 pub use split::deduplicate_generated_functions;
 // The value layout lives in `llvm_layout.rs`; the old names stay reachable from here.

@@ -329,8 +329,22 @@ define i64 @${name}_${half}(i64 %al, i64 %ah, i64 %bl, i64 %bh) {
   ret i64 %result
 }
 `)).join("\n");
+  const memcmpRuntime = readFileSync(join(root, "src/runtime/wasm-memcmp.ll"), "utf8").replaceAll("iSIZE", "i32");
+  const memcmpWrapper = `
+@memcmp_arena = internal global [512 x i8] zeroinitializer, align 8
+define i32 @memcmp_base() nounwind {
+  %p = ptrtoint ptr @memcmp_arena to i32
+  ret i32 %p
+}
+define i32 @memcmp_call(i32 %a, i32 %b, i32 %n) nounwind {
+  %pa = inttoptr i32 %a to ptr
+  %pb = inttoptr i32 %b to ptr
+  %r = call i32 @memcmp(ptr %pa, ptr %pb, i32 %n)
+  ret i32 %r
+}
+`;
   const input = join(temporary, "runtime.ll");
-  writeFileSync(input, `declare void @llvm.trap()\n${runtime}\n${wrappers}`);
+  writeFileSync(input, `declare void @llvm.trap()\n${runtime}\n${memcmpRuntime}\n${wrappers}\n${memcmpWrapper}`);
   const pairs = [
     [0n, 1n], [1n, 1n], [(1n << 128n) - 1n, 1n],
     [(1n << 128n) - 1n, (1n << 128n) - 1n],
@@ -353,6 +367,7 @@ define i64 @${name}_${half}(i64 %al, i64 %ah, i64 %bl, i64 %bh) {
     execute(process.env.TSUZURI_WASM_LD ?? "wasm-ld", [
       "--no-entry", "--stack-first", "--strip-all", object, "-o", wasm,
       ...operations.flatMap(([name]) => [0, 1].map((half) => `--export=${name}_${half}`)),
+      "--export=memcmp_base", "--export=memcmp_call",
     ]);
     const { instance, module } = await WebAssembly.instantiate(readFileSync(wasm));
     assert.deepEqual(WebAssembly.Module.imports(module), []);
@@ -367,6 +382,52 @@ define i64 @${name}_${half}(i64 %al, i64 %ah, i64 %bl, i64 %bh) {
     }
     for (const [name] of operations.filter(([name]) => name !== "multiply")) {
       assert.throws(() => instance.exports[`${name}_0`](1n, 0n, 0n, 0n), WebAssembly.RuntimeError);
+    }
+    // GD74: exercise wasm-memcmp.ll directly across lengths 0..=40 and 128, unaligned addresses,
+    // differences at every position, and unsigned bytes >= 0x80.
+    const base = instance.exports.memcmp_base() >>> 0;
+    const mem = new Uint8Array(instance.exports.memory.buffer);
+    const lengths = [...Array.from({ length: 41 }, (_, i) => i), 128];
+    for (const len of lengths) {
+      for (const [offA, offB] of [[0, 256], [1, 259], [3, 261], [7, 256]]) {
+        const aPtr = base + offA;
+        const bPtr = base + offB;
+        const bufA = Buffer.alloc(len);
+        const bufB = Buffer.alloc(len);
+        for (let i = 0; i < len; i++) {
+          const v = (i * 37 + 0x70) & 0xff;
+          bufA[i] = v;
+          bufB[i] = v;
+        }
+        mem.set(bufA, aPtr);
+        mem.set(bufB, bPtr);
+        // Distinct sentinel bytes immediately after the compared range must not be read.
+        mem[aPtr + len] = 0x11;
+        mem[bPtr + len] = 0xfe;
+        assert.equal(
+          Math.sign(instance.exports.memcmp_call(aPtr, bPtr, len)),
+          0,
+          `memcmp equal len=${len} offs=${offA},${offB} -O${optimization}`,
+        );
+        const positions = len <= 40 ? Array.from({ length: len }, (_, i) => i) : [0, 1, 7, 8, 63, 64, 120, 127];
+        for (const pos of positions) {
+          for (const [va, vb] of [[0x01, 0x02], [0x7f, 0x80], [0x80, 0x7f], [0xff, 0x00]]) {
+            const origA = bufA[pos];
+            const origB = bufB[pos];
+            bufA[pos] = va;
+            bufB[pos] = vb;
+            mem[aPtr + pos] = va;
+            mem[bPtr + pos] = vb;
+            const got = Math.sign(instance.exports.memcmp_call(aPtr, bPtr, len));
+            const exp = Math.sign(Buffer.compare(bufA, bufB));
+            assert.equal(got, exp, `memcmp diff len=${len} pos=${pos} (${va},${vb}) offs=${offA},${offB} -O${optimization}`);
+            bufA[pos] = origA;
+            bufB[pos] = origB;
+            mem[aPtr + pos] = origA;
+            mem[bPtr + pos] = origB;
+          }
+        }
+      }
     }
   }
   console.log(`LLVM runtime: ${pairs.length} full-width 128-bit cases per operation at -O0/-O3`);

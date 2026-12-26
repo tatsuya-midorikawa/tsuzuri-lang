@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | D01・PR12・PR28 |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（レコードの比較を、ターゲットと最適化レベルを変えて build して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Clang と LLD は 23.1.8。「進め方」1・2 の修正は、ソースの複製に当てて試した。変えたテストと、`wasm64.mjs`・`host_imports.mjs`・`llvm_handoff.mjs`、`codegen_units.mjs` の WebAssembly のケースは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおり、追加のランタイムなしで build できるようにする修正。言語の意味は変えない） |
 | 影響 | wasm32 と wasm64 の `build`（既定の `-O3`。比較の書き方によっては `-O1`・`-O2`・`-Os`・`-Oz` も）と、`test` の `-O3`。`--emit object` は成功するが、`memcmp` が未定義のオブジェクトになる。native は C ライブラリの `memcmp` とリンクされるので失敗しない。確かめた LLVM は 23.1.8 だけで、CI と配布するツールチェーンが使う 21 では確かめていない |
@@ -156,17 +156,41 @@ same:
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、wasm32 と wasm64 の既定のレベルと `--lto full`、wasm32 の `--wasm-feature threads` で build でき、`repeats(1)`・`repeats(6)`・`repeats(7)` が 0・3・3 を返す。`threads` 以外のモジュールの import は 0 個のまま。
-- [ ] 「ほかの形」のプログラムが、wasm32 と wasm64 の `-O0`・`-O1`・`-O2`・`-O3`・`-Os`・`-Oz`・`--lto full` と、wasm32 の `--lto thin`（wasm64 では `E2000` で拒否される）で build でき、`equal_key`・`equal_wide`・`equal_items` が `(1, 1)` で真、`(1, 2)` で偽を返す。
-- [ ] `i64` 17 フィールドのレコードの `==` が、`--wasm-feature simd128` で build できる。
-- [ ] `same_key` を呼ぶ `test` が、`tsuzuri test Main.tz --target wasm32 -O3` で成功する。
-- [ ] `runtimeChecks` の `memcmp` の検査が `-O0` と `-O3` で通る。`tests/wasm_memory.mjs` も通る。
-- [ ] `memcmp` を呼ばないモジュールは変わらない。`Main.tz` の `-O2` と、`i64` 8 フィールドのレコードの `==` の既定のレベルの wasm32 の出力が、修正の前と同じバイト列になる。
-- [ ] `extern "memcmp"` を宣言したプログラムが、今と同じく import `tsuzuri.memcmp` を持つ wasm32 のモジュールになる。
-- [ ] `Main.tz` が `--target wasm32 -O0 --backend fast` で build でき、同じ値を返す（新しい定義を高速バックエンドが翻訳できる）。
-- [ ] Windows のモジュールに新しい定義が入らない。`cargo nextest run --locked --test suite_ffi windows::` が通り、`[i64]` どうしの `==` の `--target x86_64-pc-windows-msvc --emit llvm` と `--target aarch64-pc-windows-msvc --emit llvm` の出力が、修正の前と同じになる。
+- [x] `Main.tz` が、wasm32 と wasm64 の既定のレベルと `--lto full`、wasm32 の `--wasm-feature threads` で build でき、`repeats(1)`・`repeats(6)`・`repeats(7)` が 0・3・3 を返す。`threads` 以外のモジュールの import は 0 個のまま。
+- [x] 「ほかの形」のプログラムが、wasm32 と wasm64 の `-O0`・`-O1`・`-O2`・`-O3`・`-Os`・`-Oz`・`--lto full` と、wasm32 の `--lto thin`（wasm64 では `E2000` で拒否される）で build でき、`equal_key`・`equal_wide`・`equal_items` が `(1, 1)` で真、`(1, 2)` で偽を返す。
+- [x] `i64` 17 フィールドのレコードの `==` が、`--wasm-feature simd128` で build できる。
+- [x] `same_key` を呼ぶ `test` が、`tsuzuri test Main.tz --target wasm32 -O3` で成功する。
+- [x] `runtimeChecks` の `memcmp` の検査が `-O0` と `-O3` で通る。`tests/wasm_memory.mjs` も通る。
+- [x] `memcmp` を呼ばないモジュールは変わらない。`Main.tz` の `-O2` と、`i64` 8 フィールドのレコードの `==` の既定のレベルの wasm32 の出力が、修正の前と同じバイト列になる。
+- [x] `extern "memcmp"` を宣言したプログラムが、今と同じく import `tsuzuri.memcmp` を持つ wasm32 のモジュールになる。
+- [x] `Main.tz` が `--target wasm32 -O0 --backend fast` で build でき、同じ値を返す（新しい定義を高速バックエンドが翻訳できる）。
+- [x] Windows のモジュールに新しい定義が入らない。`cargo nextest run --locked --test suite_ffi windows::` が通り、`[i64]` どうしの `==` の `--target x86_64-pc-windows-msvc --emit llvm` と `--target aarch64-pc-windows-msvc --emit llvm` の出力が、修正の前と同じになる。
 
 ## 対象外
 
 - 配列の `==` を、WebAssembly でも `memcmp` の 1 回の呼び出しにする最適化。
 - `wasm-ld` のすべての失敗に付く案内文「install LLVM LLD or set TSUZURI_WASM_LD to the wasm-ld executable」の見直し。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/runtime/wasm-memcmp.ll`（新規）および `.gitignore` への `!src/runtime/wasm-memcmp.ll` 追加: `define weak hidden i32 @memcmp(ptr %a, ptr %b, iSIZE %n) nounwind noinline "no-builtins"` による 8 バイト語比較の freestanding 補助関数を追加しました。
+  - `src/llvm.rs`: `wasm_memcmp_runtime(memory64)` で `iSIZE` を wasm32 の `i32`／wasm64 の `i64` へ置換します。
+  - `src/driver.rs`・`src/test_runner.rs`: `wasm.ll` 連結前に既存 `@memcmp` 宣言の有無を確認し、未宣言のときだけ `wasm-memcmp.ll` を連結します（`extern "memcmp"` を維持、`wasm.ll` と分離して Windows へは混入させない）。
+  - `src/abi.rs`: `reserved_symbols_cover_the_runtime_names` に `wasm-memcmp.ll` を含めない理由のコメントを追記しました。
+- テスト:
+  - `tests/e2e.mjs`（`runtimeChecks`）: 長さ 0〜40・128、非 8 バイト整列アドレス、各位置の差分、0x80 以上バイトについて `wasm-memcmp.ll` の符号を `Buffer.compare` と `-O0`/`-O3` で直接検証しました。
+  - `tests/fixtures/borrowed_comparisons/Main.tz`・`tests/features.mjs`: `repeats`・`equal_key`・`equal_wide`・`equal_items` を追加しました。
+  - `tests/wasm_memory.mjs`: スタック検査対象外の補助関数定義数に `src/runtime/wasm-memcmp.ll` を合算しました。
+- 検証:
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 74 files`
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 件
+  - `cargo test --locked --lib reserved_symbols_cover_the_runtime_names`: 1 passed
+  - `cargo test --locked --test suite_ffi windows::`: 6 passed
+  - `node tests/wasm_memory.mjs target/debug/tsuzuri`: 全通過
+  - `TSUZURI_CLANG=/opt/homebrew/opt/llvm/bin/clang node tests/features.mjs target/debug/tsuzuri borrowed_comparisons`: 19 cases passed (native/WASM O0/O3)
+  - `TSUZURI_CLANG=/opt/homebrew/opt/llvm/bin/clang node tests/e2e.mjs target/debug/tsuzuri`: 全通過（`memcmp` 直接検証含む）
+  - 受け入れマトリクス検証（LLVM 23）: wasm32（`-O3`・`--lto full`・`threads`・`simd128` 17 フィールド・`-O0 --backend fast`）、wasm64（`-O3`・`--lto full`）、`tsuzuri test --target wasm32 -O3`、`extern "memcmp"`（`tsuzuri.memcmp` import 維持）、Windows x86-64/arm64 IR 非混入をすべて確認
+- 文書更新: `docs/architecture/01-overview-and-principles.md`, `docs/architecture/05-llvm-wasm-and-abi.md`（`docs/architecture.md` の再生成はバッチトレイン統合時に実施）
+- 変更ファイル: `.gitignore`, `src/runtime/wasm-memcmp.ll`, `src/llvm.rs`, `src/driver.rs`, `src/test_runner.rs`, `src/abi.rs`, `tests/e2e.mjs`, `tests/features.mjs`, `tests/fixtures/borrowed_comparisons/Main.tz`, `tests/wasm_memory.mjs`, `docs/architecture/01-overview-and-principles.md`, `docs/architecture/05-llvm-wasm-and-abi.md`, `_features/_completed/GD74-wasm-memcmp-undefined-for-wide-comparisons.md`

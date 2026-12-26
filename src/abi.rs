@@ -2198,6 +2198,9 @@ mod tests {
             include_str!("runtime/checksum_cpu.ll"),
             include_str!("runtime/utf8string.ll"),
             include_str!("runtime/wasm.ll"),
+            // `runtime/wasm-memcmp.ll` defines weak hidden `@memcmp` only when the module does not
+            // already declare `@memcmp`, so `extern "memcmp"` remains allowed and is intentionally
+            // not listed in `RESERVED_HOST_SYMBOLS` (GD74).
         ];
         let mut unreserved = BTreeSet::new();
         let mut colliding_with_exports = BTreeSet::new();

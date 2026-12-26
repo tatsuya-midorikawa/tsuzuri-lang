@@ -4982,11 +4982,21 @@ fn build_complete_keyed_inner(
         // The GPU runtime functions are JSPI imports under `--wasm-feature webgpu` and report
         // "unavailable" without it, so the default module has no import (F09 Phase 2).
         llvm::with_wasm_gpu_host_in_place(&mut text, options.wasm_webgpu, runtime_symbols.as_mut());
+        // Check for an existing `@memcmp` declaration (e.g. `extern "memcmp"`) before appending
+        // WebAssembly helpers so user imports stay intact instead of causing a redefinition (GD74).
+        let has_memcmp = match &runtime_symbols {
+            Some(symbols) => symbols.contains("memcmp"),
+            None => text.contains("@memcmp("),
+        };
         let mut append = |runtime: &str| match runtime_symbols.as_mut() {
             Some(symbols) => symbols.append(&mut text, runtime),
             None => text.push_str(runtime),
         };
         append(include_str!("runtime/wasm.ll"));
+        if !has_memcmp {
+            let memcmp = llvm::wasm_memcmp_runtime(options.target == Target::Wasm64);
+            append(&memcmp);
+        }
         if jspi_tzroutines {
             append(include_str!("runtime/tzroutine-jspi.ll"));
         }
