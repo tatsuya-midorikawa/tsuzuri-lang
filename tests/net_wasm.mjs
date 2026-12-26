@@ -741,6 +741,226 @@ fn run_e23_wasm _unused =
         assert.equal(await within(inst.exports.run_e23_wasm(0n), "run_e23_wasm to finish", callWait), 132n);
       }
     });
+
+    // GB58: closing a stream from another tzroutine wakes waiting read/read_ctx/write_slice/write_slice_ctx/
+    // write_vectored/write_vectored_ctx (and Unix counterparts) with EBADF instead of EOF or hanging, while
+    // preserving peer EOF, shutdown(Read) EOF, write timeout, and write_ctx cancellation.
+    await check("gb58_close_wakes_read_and_write", async () => {
+      const gb58Dir = join(root, "gb58-wasm");
+      mkdirSync(gb58Dir, { recursive: true });
+      const unixPath = join(root, "gb58.sock").replaceAll("\\", "/");
+      writeFileSync(join(gb58Dir, "Main.tz"), `def error_code :: Result<'a, Os.Error> -> i64 = \\res ->
+    match res with
+    | Result.Ok _ -> -1
+    | Result.Error e -> e.code as i64
+
+def ok_len :: Result<[ubyte], Os.Error> -> i64 = \\res ->
+    match res with
+    | Result.Ok bytes -> bytes.length
+    | Result.Error e -> -(e.code as i64) - 100
+
+def spawn_close_tcp :: Net.TcpStream -> unit = \\s ->
+    tzroutine {
+        Time.sleep (80 * Time.millisecond())
+        let! _ = Net.close s
+        ()
+    }
+
+def spawn_close_unix :: Net.UnixStream -> unit = \\s ->
+    tzroutine {
+        Time.sleep (80 * Time.millisecond())
+        let! _ = Net.close_unix s
+        ()
+    }
+
+export def run_tcp_case :: i64 -> i64 = \\which ->
+    let! bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let listener = Result.get bound
+    let! connected = Net.connect (Net.local_addr listener) (Maybe.Some 2000)
+    let client = Result.get connected
+    let! accepted = Net.accept listener (Maybe.Some 2000)
+    let server = Result.get accepted
+    let root = Context.background ()
+    let big = if (which >= 3 && which <= 5) || which >= 11 then Array.init 8000000 (\\_ -> 1ubyte) else []
+    let half = if which >= 6 && which <= 8 then Array.init 4000000 (\\_ -> 2ubyte) else []
+    let chunks = [ref half, ref half]
+    let mut out = 0
+    if which == 0 then
+        spawn_close_tcp server
+        let! got = Net.read server 64 Maybe.None
+        out = error_code got
+    elif which == 1 then
+        spawn_close_tcp server
+        let! got = Net.read server 64 (Maybe.Some 5000)
+        out = error_code got
+    elif which == 2 then
+        spawn_close_tcp server
+        out = error_code (Net.read_ctx server 64 root)
+    elif which == 3 then
+        spawn_close_tcp server
+        let mut res: Result<unit, Os.Error> = Result.Ok ()
+        let mut tries = 0
+        while Result.is_ok res && tries < 64 do
+            res = Net.write_slice server (ref big) Maybe.None
+            tries = tries + 1
+        out = error_code res
+    elif which == 4 then
+        spawn_close_tcp server
+        let mut res: Result<unit, Os.Error> = Result.Ok ()
+        let mut tries = 0
+        while Result.is_ok res && tries < 64 do
+            res = Net.write_slice server (ref big) (Maybe.Some 5000)
+            tries = tries + 1
+        out = error_code res
+    elif which == 5 then
+        spawn_close_tcp server
+        let mut res: Result<unit, Os.Error> = Result.Ok ()
+        let mut tries = 0
+        while Result.is_ok res && tries < 64 do
+            res = Net.write_slice_ctx server (ref big) root
+            tries = tries + 1
+        out = error_code res
+    elif which == 6 then
+        spawn_close_tcp server
+        let mut res: Result<unit, Os.Error> = Result.Ok ()
+        let mut tries = 0
+        while Result.is_ok res && tries < 64 do
+            res = Net.write_vectored server (ref chunks) Maybe.None
+            tries = tries + 1
+        out = error_code res
+    elif which == 7 then
+        spawn_close_tcp server
+        let mut res: Result<unit, Os.Error> = Result.Ok ()
+        let mut tries = 0
+        while Result.is_ok res && tries < 64 do
+            res = Net.write_vectored server (ref chunks) (Maybe.Some 5000)
+            tries = tries + 1
+        out = error_code res
+    elif which == 8 then
+        spawn_close_tcp server
+        let mut res: Result<unit, Os.Error> = Result.Ok ()
+        let mut tries = 0
+        while Result.is_ok res && tries < 64 do
+            res = Net.write_vectored_ctx server (ref chunks) root
+            tries = tries + 1
+        out = error_code res
+    elif which == 9 then
+        // Peer FIN still yields Ok(0 bytes)
+        let! _ = Net.shutdown client Net.Write
+        let! got = Net.read server 64 (Maybe.Some 2000)
+        out = ok_len got
+    elif which == 10 then
+        // Local shutdown(Read) still yields Ok(0 bytes)
+        let! _ = Net.shutdown server Net.Read
+        let! got = Net.read server 64 (Maybe.Some 2000)
+        out = ok_len got
+    elif which == 11 then
+        // Write timeout without close still yields ETIMEDOUT
+        let mut res: Result<unit, Os.Error> = Result.Ok ()
+        let mut tries = 0
+        while Result.is_ok res && tries < 64 do
+            res = Net.write_slice server (ref big) (Maybe.Some 80)
+            tries = tries + 1
+        out = error_code res
+    else
+        // Cancelled write_slice_ctx without close still yields Interrupted
+        let cctx = Context.with_cancel root
+        let cancel = Context.share cctx
+        tzroutine {
+            Time.sleep (60 * Time.millisecond())
+            Context.cancel cancel
+        }
+        let mut res: Result<unit, Os.Error> = Result.Ok ()
+        let mut tries = 0
+        while Result.is_ok res && tries < 64 do
+            res = Net.write_slice_ctx server (ref big) cctx
+            tries = tries + 1
+        out = match res with
+            | Result.Error e ->
+                match e.kind with
+                | Os.Interrupted -> 777
+                | _ -> -(e.code as i64)
+            | Result.Ok _ -> -1
+    let! _ = Net.close client
+    let! _ = Net.close server
+    let! _ = Net.close_listener listener
+    out
+
+export def run_unix_case :: i64 -> i64 = \\which ->
+    let path = ${JSON.stringify(unixPath)} + "-" + (str which)
+    let! bound = Net.bind_unix (strdup (ref path))
+    let listener = Result.get bound
+    let! connected = Net.connect_unix path (Maybe.Some 2000)
+    let client = Result.get connected
+    let! accepted = Net.accept_unix listener (Maybe.Some 2000)
+    let server = Result.get accepted
+    let root = Context.background ()
+    let big = if which >= 3 && which <= 5 then Array.init 8000000 (\\_ -> 1ubyte) else []
+    let half = if which >= 6 then Array.init 4000000 (\\_ -> 2ubyte) else []
+    let chunks = [ref half, ref half]
+    let mut out = 0
+    if which == 0 then
+        spawn_close_unix server
+        let! got = Net.read_unix server 64 Maybe.None
+        out = error_code got
+    elif which == 1 then
+        spawn_close_unix server
+        let! got = Net.read_unix server 64 (Maybe.Some 5000)
+        out = error_code got
+    elif which == 2 then
+        spawn_close_unix server
+        out = error_code (Net.read_unix_ctx server 64 root)
+    elif which == 3 then
+        spawn_close_unix server
+        out = error_code (Net.write_slice_unix server (ref big) Maybe.None)
+    elif which == 4 then
+        spawn_close_unix server
+        out = error_code (Net.write_slice_unix server (ref big) (Maybe.Some 5000))
+    elif which == 5 then
+        spawn_close_unix server
+        out = error_code (Net.write_slice_unix_ctx server (ref big) root)
+    elif which == 6 then
+        spawn_close_unix server
+        out = error_code (Net.write_vectored_unix server (ref chunks) Maybe.None)
+    elif which == 7 then
+        spawn_close_unix server
+        out = error_code (Net.write_vectored_unix server (ref chunks) (Maybe.Some 5000))
+    else
+        spawn_close_unix server
+        out = error_code (Net.write_vectored_unix_ctx server (ref chunks) root)
+    let! _ = Net.close_unix client
+    let! _ = Net.close_unix server
+    let! _ = Net.close_unix_listener listener
+    out
+`);
+      const ebadf = BigInt(errno.EBADF);
+      const etimedout = BigInt(errno.ETIMEDOUT);
+      for (const optimization of ["-O0", "-O3"]) {
+        level = optimization;
+        const w = join(root, `gb58${optimization}.wasm`);
+        const g = join(root, `gb58${optimization}.mjs`);
+        execute(["build", gb58Dir, "--target", "wasm32", ...features, optimization, "-o", w]);
+        execute(["build", gb58Dir, "--target", "wasm32", ...features, optimization, "--emit", "bindings-js", "-o", g]);
+        const loadGb58 = async () => (await import(`${pathToFileURL(g).href}?gb58${optimization}`)).load(readFileSync(w));
+        for (let c = 0; c <= 8; c++) {
+          const inst = await loadGb58();
+          assert.equal(await within(inst.exports.run_tcp_case(BigInt(c)), `gb58 tcp case ${c} (${optimization})`, 5_000), ebadf, `gb58 tcp case ${c}`);
+        }
+        for (const [c, expected, label] of [[9, 0n, "peer EOF"], [10, 0n, "shutdown Read"], [11, etimedout, "write timeout"], [12, 777n, "write_ctx cancel"]]) {
+          const inst = await loadGb58();
+          assert.equal(await within(inst.exports.run_tcp_case(BigInt(c)), `gb58 tcp ${label} (${optimization})`, 5_000), expected, `gb58 tcp ${label}`);
+        }
+        if (process.platform !== "win32") {
+          for (let c = 0; c <= 8; c++) {
+            const sock = `${unixPath}-${c}`;
+            rmSync(sock, { force: true });
+            const inst = await loadGb58();
+            assert.equal(await within(inst.exports.run_unix_case(BigInt(c)), `gb58 unix case ${c} (${optimization})`, 5_000), ebadf, `gb58 unix case ${c}`);
+            rmSync(sock, { force: true });
+          }
+        }
+      }
+    });
     assert.deepEqual(failures, [], `Net wasm cases that failed: ${failures.join(", ")}`);
     console.log("Net wasm: sockets on Node.js through JSPI passed at -O0 and -O3");
   }
