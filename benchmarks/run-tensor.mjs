@@ -75,6 +75,10 @@ fn main _ =
     let mut dst1m = Tensor.borrow_mut [n1m] (ref mut out1m)
     let g1k = Tensor.init [1024, 1024] (\\i -> ((i % 97) as f64) * 0.01)
     let vg = Tensor.view (ref g1k)
+    let row1k = Tensor.init [1024] (\\i -> ((i % 89) as f64) * 0.01 + 1.0)
+    let vrow1k = Tensor.view (ref row1k)
+    let scalar1 = Tensor.init [1] (\\_ -> 3.0)
+    let vscalar1 = Tensor.view (ref scalar1)
     let mut sink = 0.0
     for round in -1i64 ..< ${runs} do
         let s0 = now_ns ()
@@ -134,6 +138,24 @@ fn main _ =
         let e12 = now_ns ()
         assert ((Tensor.as_array (ref r_mmc))[17] == (Tensor.as_array (ref r_mmcp))[17])
 
+        let s13 = now_ns ()
+        let r_add_row = match Tensor.add (ref vg) (ref vrow1k) with | Ok t -> t | Error _ -> Tensor.zeros [0]
+        let e13 = now_ns ()
+
+        let s14 = now_ns ()
+        let r_add_row_p = match Tensor.add_parallel (ref vg) (ref vrow1k) with | Ok t -> t | Error _ -> Tensor.zeros [0]
+        let e14 = now_ns ()
+        assert ((Tensor.as_array (ref r_add_row))[31] == (Tensor.as_array (ref r_add_row_p))[31])
+
+        let s15 = now_ns ()
+        let r_add_sc = match Tensor.add (ref vg) (ref vscalar1) with | Ok t -> t | Error _ -> Tensor.zeros [0]
+        let e15 = now_ns ()
+
+        let s16 = now_ns ()
+        let r_add_sc_p = match Tensor.add_parallel (ref vg) (ref vscalar1) with | Ok t -> t | Error _ -> Tensor.zeros [0]
+        let e16 = now_ns ()
+        assert ((Tensor.as_array (ref r_add_sc))[31] == (Tensor.as_array (ref r_add_sc_p))[31])
+
         sink = sink + (Tensor.as_array (ref r_ch))[0]
         if round >= 0 then
             emit_sample 0 round (e0 - s0)
@@ -149,6 +171,10 @@ fn main _ =
             emit_sample 10 round (e10 - s10)
             emit_sample 11 round (e11 - s11)
             emit_sample 12 round (e12 - s12)
+            emit_sample 13 round (e13 - s13)
+            emit_sample 14 round (e14 - s14)
+            emit_sample 15 round (e15 - s15)
+            emit_sample 16 round (e16 - s16)
     sink = sink + out1m[0]
     if Math.is_nan sink then 1 else 0
 `;
@@ -167,6 +193,10 @@ const spec = [
   ["tensor-sum-axis0-1024x1024", 1048576, "parallel"],
   ["linalg-matmul-512", 512 * 512, "serial"],
   ["linalg-matmul-512", 512 * 512, "parallel"],
+  ["tensor-add-row-1024x1024", 1048576, "serial"],
+  ["tensor-add-row-1024x1024", 1048576, "parallel"],
+  ["tensor-add-scalar-1024x1024", 1048576, "serial"],
+  ["tensor-add-scalar-1024x1024", 1048576, "parallel"],
 ];
 
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-tensor-bench-"));
@@ -205,6 +235,8 @@ x1m = ((np.arange(1048576) % 97) * 0.01 - 0.5).astype(np.float64)
 y1m = ((np.arange(1048576) % 89) * 0.01 + 1.0).astype(np.float64)
 out1m = np.zeros_like(x1m)
 g1k = ((np.arange(1048576) % 97) * 0.01).astype(np.float64).reshape(1024, 1024)
+row1k = ((np.arange(1024) % 89) * 0.01 + 1.0).astype(np.float64)
+scalar1 = np.array([3.0], dtype=np.float64)
 def bench(name, size, fn):
     fn()
     s = []
@@ -219,6 +251,8 @@ bench("linalg-cholesky-384", 147456, lambda: np.linalg.cholesky(spd))
 bench("tensor-exp-1m", 1048576, lambda: np.exp(x1m))
 bench("tensor-add-into-1m", 1048576, lambda: np.add(x1m, y1m, out=out1m))
 bench("tensor-sum-axis0-1024x1024", 1048576, lambda: g1k.sum(axis=0))
+bench("tensor-add-row-1024x1024", 1048576, lambda: g1k + row1k)
+bench("tensor-add-scalar-1024x1024", 1048576, lambda: g1k + scalar1)
 `;
     const pythonCmd = process.env.PYTHON ?? (process.platform === "win32" ? "python" : "python3");
     const singleEnv = {
