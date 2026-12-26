@@ -17,6 +17,11 @@ fn reserved_in(word: &str, edition: Edition, gated: &[(&str, Edition)]) -> bool 
         .any(|(gated, since)| *gated == word && *since > edition)
 }
 
+/// Whether `text` starts with the binary prefix. In `0byte` the `b` belongs to the suffix.
+fn binary_prefix(text: &str) -> bool {
+    text.starts_with("0b") && !text.starts_with("0byte")
+}
+
 /// The type suffix of a numeric literal as written (A22): what follows its radix prefix, digits,
 /// fraction and exponent, scanned as `Lexer::number` scans them. `0x1Ful` has `ul`; `0xFFf` has
 /// none, since `f` is a hexadecimal digit.
@@ -24,7 +29,7 @@ pub(crate) fn numeric_suffix(text: &str) -> &str {
     let bytes = text.as_bytes();
     let (radix, mut at) = if text.starts_with("0x") || text.starts_with("0X") {
         (16, 2)
-    } else if text.starts_with("0b") || text.starts_with("0B") {
+    } else if binary_prefix(text) || text.starts_with("0B") {
         (2, 2)
     } else {
         (10, 0)
@@ -893,7 +898,7 @@ impl Lexer<'_> {
         let start = self.position;
         let radix = if self.rest().starts_with("0x") {
             16
-        } else if self.rest().starts_with("0b") {
+        } else if binary_prefix(self.rest()) {
             2
         } else {
             10
@@ -1903,7 +1908,7 @@ mod tests {
         assert_eq!(lex("12fx19").unwrap_err().code, "E1003");
         assert_eq!(lex("12qfx39").unwrap_err().code, "E1003");
         assert_eq!(
-            lex("0xFFbyte 0xFFubyte 0x7Fsbyte 0xFFb").unwrap()[0..4]
+            lex("0xFFbyte 0xFFubyte 0x7Fsbyte 0xFFb 0byte 0b1 0b1byte").unwrap()[0..7]
                 .iter()
                 .map(|t| t.kind.clone())
                 .collect::<Vec<_>>(),
@@ -1912,12 +1917,16 @@ mod tests {
                 TokenKind::Integer("0xFFi8u".into()),
                 TokenKind::Integer("0x7Fi8".into()),
                 TokenKind::Integer("0xFFb".into()),
+                TokenKind::Integer("0i8u".into()),
+                TokenKind::Integer("0b1".into()),
+                TokenKind::Integer("0b1i8u".into()),
             ]
         );
         assert_eq!(numeric_suffix("0xFFbyte"), "byte");
         assert_eq!(numeric_suffix("0xFFubyte"), "ubyte");
         assert_eq!(numeric_suffix("0x7Fsbyte"), "sbyte");
         assert_eq!(numeric_suffix("0xFFb"), "");
+        assert_eq!(numeric_suffix("0byte"), "byte");
         for source in [
             "0x10hf",
             "0b1hm",
@@ -1927,6 +1936,11 @@ mod tests {
             "0xbyte",
             "0xFF_byte",
             "0xFFByte",
+            "0b",
+            "0b2",
+            "0b_1",
+            "0bytes",
+            "0byte1",
             "1.5n",
             "1.5I",
             "'é'B",

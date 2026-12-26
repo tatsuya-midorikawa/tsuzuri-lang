@@ -56,11 +56,14 @@ fn type_size_invariant_and_literal_range_checks() {
 
     // Symmetric bound: -2^63 (`-9223372036854775808`) is outside `[-M_64, M_64]`, while `-9223372036854775807` fits.
     accepts("let min_ok: r64 = -9223372036854775807\nRational.num min_ok");
+    accepts("let z: r64 = 0e9223372036854775808\nRational.num z");
     for bad in [
         "let x = 9223372036854775808r64\n0",
         "let x: r64 = -9223372036854775808\n0",
         "let x = 1e-25r64\n0",
         "let x = 1e40r128\n0",
+        "let x = 1e-9223372036854775808r64\n0",
+        "let x: r128 = 0.1e-9223372036854775807\n0",
     ] {
         rejects_kind(bad, "E1003", DiagnosticKind::RationalLiteralOutOfRange);
     }

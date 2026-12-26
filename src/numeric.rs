@@ -132,7 +132,7 @@ pub fn fixed_point_literal(
         });
     }
     let (mantissa, exp_part) = match clean.split_once(['e', 'E']) {
-        Some((m, e)) => (m, e.parse::<i64>().map_err(|_| out_of_range())?),
+        Some((m, e)) => (m, literal_exponent(e)),
         None => (clean.as_str(), 0i64),
     };
     let fractional = mantissa.split_once('.').map_or(0usize, |(_, f)| f.len());
@@ -429,7 +429,7 @@ pub fn rational_literal(
         return Ok((sn, 1));
     }
     let (mantissa, exp_part) = match clean.split_once(['e', 'E']) {
-        Some((m, e)) => (m, e.parse::<i64>().map_err(|_| out_of_range())?),
+        Some((m, e)) => (m, literal_exponent(e)),
         None => (clean.as_str(), 0i64),
     };
     let fractional = mantissa.split_once('.').map_or(0usize, |(_, f)| f.len());
@@ -475,7 +475,7 @@ pub fn rational_literal(
         return Ok((sn, 1));
     }
 
-    let k = (-effective_exp) as u64;
+    let k = effective_exp.unsigned_abs();
     // Strip up to `k` factors of 2 and 5 from `num`; remaining powers form the reduced denominator.
     let mut rem2 = k;
     while rem2 > 0 && num.first().is_some_and(|w| w & 1 == 0) {
@@ -962,6 +962,15 @@ pub fn decimal_format(bits: u16) -> (usize, i32, i32, u32) {
     }
 }
 
+/// The written exponent of a literal, limited to ±2^40. A source file has at most 4 MiB, so
+/// a larger exponent cannot change whether the value is zero, underflows or overflows.
+fn literal_exponent(text: &str) -> i64 {
+    const LIMIT: i64 = 1 << 40;
+    text.parse::<i64>()
+        .unwrap_or(if text.starts_with('-') { -LIMIT } else { LIMIT })
+        .clamp(-LIMIT, LIMIT)
+}
+
 fn decimal_literal(text: &str, bits: u16, span: Span) -> Result<u128, Diagnostic> {
     let error = || {
         Diagnostic::of(
@@ -971,19 +980,21 @@ fn decimal_literal(text: &str, bits: u16, span: Span) -> Result<u128, Diagnostic
         )
     };
     let (precision, minimum, maximum, coefficient_bits) = decimal_format(bits);
+    let minimum = i64::from(minimum);
+    let maximum = i64::from(maximum);
     let (mantissa, exponent) = match text.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().map_err(|_| error())?),
+        Some((mantissa, exponent)) => (mantissa, literal_exponent(exponent)),
         None => (text, 0),
     };
     let fractional = mantissa.split_once('.').map_or(0, |(_, part)| part.len());
     let digits = mantissa.replace('.', "");
     let digits = digits.trim_start_matches('0');
-    let mut exponent = exponent.checked_sub(fractional as i32).ok_or_else(error)?;
+    let mut exponent = exponent - fractional as i64;
     if digits.is_empty() {
         return Ok(((-minimum) as u128) << coefficient_bits);
     }
     let discard = (digits.len() as i64 - precision as i64)
-        .max(i64::from(minimum) - i64::from(exponent))
+        .max(minimum - exponent)
         .max(0);
     let kept = (digits.len() as i64 - discard).max(0) as usize;
     let mut coefficient = if kept == 0 {
@@ -998,9 +1009,7 @@ fn decimal_literal(text: &str, bits: u16, span: Span) -> Result<u128, Diagnostic
             coefficient += 1;
         }
     }
-    exponent = (i64::from(exponent) + discard)
-        .try_into()
-        .map_err(|_| error())?;
+    exponent += discard;
     if coefficient == 10u128.pow(precision as u32) {
         coefficient /= 10;
         exponent += 1;
@@ -1098,5 +1107,69 @@ mod tests {
         assert!(decimal_literal("1e96", 32, span).is_ok());
         assert!(decimal_literal("1e97", 32, span).is_err());
         assert!(float_literal("65536.0", &Type::Binary(16), span).is_err());
+    }
+
+    #[test]
+    fn ge01_literal_exponent_limits() {
+        let span = Span::default();
+        for (text, bits) in [
+            ("99999995e2147483646", 32),
+            ("9999999.95e2147483647", 32),
+            ("999999995e2147483645", 32),
+            ("99999999999999995e2147483646", 64),
+            ("99999999999999999999999999999999995e2147483646", 128),
+            ("1e2147483648", 64),
+        ] {
+            let err = decimal_literal(text, bits, span).unwrap_err();
+            assert_eq!(
+                err.kind,
+                Some(DiagnosticKind::DecimalLiteralOutOfRange.id()),
+                "{text} (d{bits})"
+            );
+        }
+
+        for (text, bits) in [
+            ("0e2147483648", 64),
+            ("0.0e-2147483648", 64),
+            ("0e-2147483649", 32),
+            ("0e2147483648", 128),
+        ] {
+            assert_eq!(
+                decimal_literal(text, bits, span).unwrap(),
+                decimal_literal("0", bits, span).unwrap(),
+                "{text} (d{bits})"
+            );
+        }
+
+        let underflow_zero = decimal_literal("1e-2147483648", 64, span).unwrap();
+        for text in ["1e-2147483649", "0.1e-2147483648"] {
+            assert_eq!(
+                decimal_literal(text, 64, span).unwrap(),
+                underflow_zero,
+                "{text}"
+            );
+        }
+
+        for (text, bits) in [
+            ("1e-9223372036854775808", 64),
+            ("1e-9223372036854775808", 128),
+            ("1e9223372036854775808", 64),
+        ] {
+            let err = rational_literal(text, bits, false, span).unwrap_err();
+            assert_eq!(
+                err.kind,
+                Some(DiagnosticKind::RationalLiteralOutOfRange.id()),
+                "{text} (r{bits})"
+            );
+        }
+
+        for text in ["0e9223372036854775808", "0e-9223372036854775809"] {
+            assert_eq!(rational_literal(text, 64, false, span).unwrap(), (0, 1));
+        }
+
+        assert_eq!(
+            fixed_point_literal("0e9223372036854775808", 64, 2, false, span).unwrap(),
+            0
+        );
     }
 }

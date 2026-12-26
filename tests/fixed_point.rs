@@ -108,6 +108,11 @@ fn strict_literals_reject_inexact_or_overflowing_values_at_compile_time() {
         DiagnosticKind::FixedPointLiteralInexact,
     );
     rejects_kind(
+        "let x: fix64<0> = 1e-9223372036854775809\n0",
+        "E1003",
+        DiagnosticKind::FixedPointLiteralInexact,
+    );
+    rejects_kind(
         "let x: fix64<2> = 100000000000000000.0\n0",
         "E1003",
         DiagnosticKind::FixedPointLiteralOutOfRange,
@@ -118,6 +123,7 @@ fn strict_literals_reject_inexact_or_overflowing_values_at_compile_time() {
         DiagnosticKind::FixedPointLiteralOutOfRange,
     );
     accepts("let min_val: fix64<0> = -9223372036854775808\nFixed.to_raw min_val");
+    accepts("let z: fix64<2> = 0e9223372036854775808\nFixed.to_raw z");
 
     let mismatch = diagnostic("let a: fix64<2> = 1.00\nlet b: fix64<4> = 1.0000\na + b");
     assert_eq!(mismatch.code, "E1003");
