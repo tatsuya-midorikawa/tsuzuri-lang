@@ -1433,6 +1433,75 @@ export function scanRegressionCases({ target, optimization, directory }) {
   }
 }
 
+// PR82: shrinking a headered block returns surplus >= 32 bytes to the heap (merging with a following
+// free block or lowering @tz.heap.end at the top) while keeping the pointer and PREV_FREE intact.
+export function shrinkCases({ fresh }) {
+  { // shrinking a large block before an in-use guard returns the surplus for immediate reuse
+    const api = fresh();
+    const a = api.allocate(10000);
+    const guard = api.allocate(80);
+    api.bytes().fill(0x71, a, a + 100);
+    assert.equal(api.resize(a, 10000, 100), a);
+    assert.ok(holds(api.bytes(), a, 100, 0x71));
+    api.check();
+    const reused = api.allocate(9000);
+    assert.equal(reused, a + capacity(100));
+    assert.equal(guard, a + capacity(10000));
+    api.check();
+  }
+  { // shrinking a block at the end of the heap lowers @tz.heap.end directly
+    const api = fresh();
+    const start = api.firstPayload - 16;
+    const a = api.allocate(20000);
+    api.bytes().fill(0x2e, a, a + 80);
+    assert.equal(api.resize(a, 20000, 80), a);
+    assert.ok(holds(api.bytes(), a, 80, 0x2e));
+    assert.equal(api.probe("probe_end"), start + capacity(80));
+    assert.deepEqual(api.check().blocks, [{ address: start, size: capacity(80), free: false }]);
+  }
+  { // shrinking a block preceded and followed by free blocks preserves PREV_FREE and coalesces ahead
+    const api = fresh();
+    const prev = api.allocate(600);
+    const mid = api.allocate(4000);
+    const next = api.allocate(600);
+    api.allocate(80);
+    api.bytes().fill(0x55, mid, mid + 200);
+    api.release(prev);
+    api.release(next);
+    assert.equal(api.resize(mid, 4000, 200), mid);
+    assert.ok(holds(api.bytes(), mid, 200, 0x55));
+    const state = api.check();
+    const expectedMerged = capacity(4000) - capacity(200) + capacity(600);
+    assert.equal(state.blocks.find((b) => b.address === mid - 16 + capacity(200))?.size, expectedMerged);
+    assert.equal(state.blocks.find((b) => b.address === mid - 16 + capacity(200))?.free, true);
+  }
+  { // surplus below 32 bytes stays with the block without splitting
+    const api = fresh();
+    const start = api.firstPayload - 16;
+    const a = api.allocate(96); // capacity 112
+    api.allocate(80);
+    assert.equal(api.resize(a, 96, 80), a); // needed 96, surplus 16 < 32
+    assert.equal(api.check().blocks.find((b) => b.address === start)?.size, 112);
+  }
+  { // 200 rounds of 100 KB shrunk to 10 B stay well under 2 MiB instead of exhausting 16 MiB
+    const api = fresh();
+    const kept = [];
+    for (let i = 0; i < 200; i++) {
+      const p = api.allocate(100000);
+      api.bytes().fill((i % 251) + 1, p, p + 10);
+      const shrunk = api.resize(p, 100000, 10);
+      assert.equal(shrunk, p);
+      kept.push(shrunk);
+    }
+    assert.ok(api.memory.buffer.byteLength <= 2 * 1024 * 1024, `expected <= 2 MiB, got ${api.memory.buffer.byteLength}`);
+    kept.forEach((p, i) => assert.ok(holds(api.bytes(), p, 10, (i % 251) + 1)));
+    api.check();
+    for (const p of kept) api.release(p);
+    api.flush();
+    assert.deepEqual(api.check().blocks, []);
+  }
+}
+
 export function runHeapTests({ targets = ["wasm32"], optimizations = [0, 3], extraCases = [] } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tsuzuri-wasm-heap-"));
   try {
@@ -1444,6 +1513,7 @@ export function runHeapTests({ targets = ["wasm32"], optimizations = [0, 3], ext
         reuseCases(context);
         trimCases(context);
         absorbCases(context);
+        shrinkCases(context);
         binCases(context);
         fastCases(context);
         topGrowthCases(context);

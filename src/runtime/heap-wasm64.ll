@@ -1174,7 +1174,20 @@ reread:
   %flags = load i64, ptr %header
   %capacity = and i64 %flags, -16
   %enough = icmp ule i64 %needed, %capacity
-  br i1 %enough, label %reused, label %adjacent
+  br i1 %enough, label %shrink_check, label %adjacent
+shrink_check:
+  %surplus = sub i64 %capacity, %needed
+  %can_split = icmp uge i64 %surplus, 32
+  br i1 %can_split, label %shrink_split, label %reused
+shrink_split:
+  %skeep = and i64 %flags, 2
+  %shrunk = or i64 %needed, %skeep
+  store i64 %shrunk, ptr %header
+  %srest = add i64 %block, %needed
+  %srestp = inttoptr i64 %srest to ptr
+  store i64 %surplus, ptr %srestp
+  call void @tz.heap.release(i64 %srest)
+  br label %reused
 adjacent:
   %following = add i64 %block, %capacity
   %end = load i64, ptr @tz.heap.end

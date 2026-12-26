@@ -1162,7 +1162,20 @@ reread:
   %flags = load i32, ptr %header
   %capacity = and i32 %flags, -16
   %enough = icmp ule i32 %needed, %capacity
-  br i1 %enough, label %reused, label %adjacent
+  br i1 %enough, label %shrink_check, label %adjacent
+shrink_check:
+  %surplus = sub i32 %capacity, %needed
+  %can_split = icmp uge i32 %surplus, 32
+  br i1 %can_split, label %shrink_split, label %reused
+shrink_split:
+  %skeep = and i32 %flags, 2
+  %shrunk = or i32 %needed, %skeep
+  store i32 %shrunk, ptr %header
+  %srest = add i32 %block, %needed
+  %srestp = inttoptr i32 %srest to ptr
+  store i32 %surplus, ptr %srestp
+  call void @tz.heap.release(i32 %srest)
+  br label %reused
 adjacent:
   %following = add i32 %block, %capacity
   %end = load i32, ptr @tz.heap.end
