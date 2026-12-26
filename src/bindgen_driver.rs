@@ -909,6 +909,13 @@ pub fn bindgen_objc(
     })?;
 
     // Availability from one symbol graph per header directory of the closure (spec 2.2).
+    let read_headers: BTreeSet<PathBuf> = plan
+        .headers(&model)
+        .into_iter()
+        .map(|header| {
+            crate::cache::real_path(Path::new(&header)).unwrap_or_else(|_| PathBuf::from(header))
+        })
+        .collect();
     let mut availability = BTreeMap::new();
     let mut seen_directories = BTreeSet::new();
     for (index, (directory, product)) in plan.directories(&model).into_iter().enumerate() {
@@ -922,6 +929,10 @@ pub fn bindgen_objc(
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| path.extension() == Some(OsStr::new("h")) && path.is_file())
+            .filter(|path| {
+                let canonical = crate::cache::real_path(path).unwrap_or_else(|_| path.clone());
+                read_headers.contains(&canonical)
+            })
             .collect();
         headers.sort_by(|a, b| {
             a.as_os_str()
@@ -938,7 +949,7 @@ pub fn bindgen_objc(
             .arg(format!("--product-name={product}"))
             .args(["-x", "objective-c-header"]);
         common(&mut extract);
-        extract.args(&headers).arg("-o").arg(&graph);
+        extract.arg(&umbrella).args(&headers).arg("-o").arg(&graph);
         run_tool(&mut extract, CLANG_HINT).map_err(at_command)?;
         let mut bytes = Vec::new();
         fs::File::open(&graph)
