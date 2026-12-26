@@ -1019,8 +1019,10 @@ fn tag_in_padding_layout(
         let (p_size, p_align) = compute_layout(payload, module, ptr32, false);
         let baseline_size =
             (tw.next_multiple_of(p_align) + p_size).next_multiple_of(p_align.max(tw));
-        // Keep the same `<= 4096` byte cap as `type_has_padding` and the multi-payload path so
-        // `rewrite_large_aggregates` never turns a `ref mut Payload` store into `@llvm.memcpy`.
+        // Keep the same `<= 4096` byte cap as `type_has_padding` and the multi-payload path.
+        // For payloads <= 4096 bytes that exceed `LARGE_AGGREGATE_ELEMENTS` (PB54), `store_preserving_padding`
+        // decomposes `ref mut Payload` stores per field before `rewrite_large_aggregates` runs, so
+        // `@llvm.memcpy` only touches individual fields and preserves the tag stored in padding.
         if p_size == 0 || p_size > 4096 || p_size >= baseline_size {
             return None;
         }

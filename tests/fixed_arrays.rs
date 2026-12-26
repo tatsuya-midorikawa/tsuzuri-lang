@@ -2975,3 +2975,305 @@ export def pick :: i64 -> i64 = \\n ->
     );
     assert!(!wasm_ir.contains("%tz.wp."), "{wasm_ir}");
 }
+
+#[test]
+fn pb54_large_aggregates_avoid_whole_value_ops_and_preserve_tag_in_padding() {
+    use tsuzuri::{
+        analyze_with_edition,
+        driver::{Backend, Target, TestOptions, run_tests},
+        syntax::Edition,
+    };
+
+    let assert_no_whole_agg = |label: &str, ir: &str, ty: &str| {
+        let mut bad = Vec::new();
+        for line in ir.lines() {
+            if !line.contains(ty)
+                || line.starts_with(&format!("{ty} = type "))
+                || line.contains("alloca ")
+                || line.contains("getelementptr ")
+                || line.contains("sret(")
+            {
+                continue;
+            }
+            if [
+                format!("load {ty}"),
+                format!("store {ty}"),
+                format!("phi {ty}"),
+                format!("insertvalue {ty}"),
+                format!("extractvalue {ty}"),
+            ]
+            .iter()
+            .any(|pat| line.contains(pat))
+                || ((line.starts_with("define ") || line.starts_with("declare "))
+                    && line.contains(&format!(" {ty} ")))
+                || (line.contains("call ")
+                    && (line.contains(&format!("({ty} "))
+                        || line.contains(&format!(", {ty} "))
+                        || line.contains(&format!(" {ty} @"))
+                        || line.contains(&format!(" {ty} %"))))
+            {
+                bad.push(line.trim().to_owned());
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "{label}: unexpected whole-aggregate IR for {ty}:\n{}",
+            bad.join("\n")
+        );
+    };
+
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "A_block_1536",
+            "%tz.record.Main.Block",
+            r#"record Block { data: [ubyte; 1536], used: i64 }
+def fresh :: own i64 -> Block = \k -> Block { data: FixedArray.init (\i -> (i % 251) as ubyte), used: k }
+test "a" =
+    let block = fresh 7
+    assert ((block.data[100] as i64) * 100 + block.used == 10007)
+"#,
+        ),
+        (
+            "B_vec_push_2000",
+            "%tz.record.Main.Row",
+            r#"record Row { cells: [i64; 2000] }
+def row :: own i64 -> Row = \k -> Row { cells: FixedArray.init (\i -> i + k) }
+test "b_vec" =
+    let mut rows: Vec<Row> = Vec.empty()
+    for k in 0 ..< 2 do Vec.push (row k) rows
+    assert (rows[1].cells[3] == 4)
+"#,
+        ),
+        (
+            "B_fn_arg_5000",
+            "%tz.record.Main.Packet",
+            r#"record Packet { length: i64, bytes: [ubyte; 5000] }
+def receive :: own i64 -> Packet = \seed -> Packet { length: 100 + seed, bytes: FixedArray.init (\i -> (i + seed) as ubyte) }
+def width :: own Packet -> i64 = \packet -> packet.length + (packet.bytes[3] as i64)
+def header :: own Packet -> i64 = \packet -> packet.length + (packet.bytes[1] as i64)
+@inline(never)
+def apply :: own (Packet -> i64) -> own Packet -> i64 = \read packet -> read packet
+@inline(never)
+def pick :: own i64 -> (Packet -> i64) = \n -> if n > 5 then header else width
+test "b_arg" = assert (apply (pick 3) (receive 7) + apply (pick 9) (receive 8) == 234)
+"#,
+        ),
+        (
+            "B_fn_ret_2000",
+            "%tz.record.Main.Packet",
+            r#"record Packet { id: i64, bytes: [ubyte; 2000] }
+@inline(never)
+def packet :: own i64 -> Packet = \k -> Packet { id: k, bytes: FixedArray.init (\i -> (i + k) as ubyte) }
+@inline(never)
+def other :: own i64 -> Packet = \k -> Packet { id: k + 1, bytes: FixedArray.init (\i -> (i * k) as ubyte) }
+@inline(never)
+def pick :: own i64 -> (i64 -> Packet) = \n -> if n > 5 then other else packet
+test "b_ret" =
+    let made = (pick 7) 3
+    assert (made.id + (made.bytes[2] as i64) == 10)
+"#,
+        ),
+        (
+            "B_dyn_and_borrow",
+            "%tz.record.Main.View",
+            r#"class Step<'a> { def step :: ref 'a -> own [ubyte; 2000] -> i64 }
+record TakeFirst {}
+instance Step<TakeFirst> { fn step _ xs = xs[1999] as i64 }
+record Row { id: i64, bytes: [ubyte; 5000] }
+record View {r} { row: Row, source: ref {r} [i64] }
+@inline(never)
+def at_view {r} :: own View {r} -> i64 -> i64 = \v idx -> v.row.id + (v.row.bytes[idx] as i64) + v.source[0]
+test "b_dyn_view" =
+    let items: [dyn Step] = [Dyn.of (TakeFirst {})]
+    let b: [ubyte; 2000] = FixedArray.init (\i -> (i % 200) as ubyte)
+    assert (Step.step (ref items[0]) b == 199)
+    let src = [10]
+    let v = View { row: Row { id: 5, bytes: FixedArray.init (\i -> (i % 100) as ubyte) }, source: ref src }
+    assert (at_view v 42 == 57)
+"#,
+        ),
+        (
+            "C_drop_2048",
+            "%tz.record.Main.Page",
+            r#"record Page { id: i64, cells: [i64; 2048] }
+instance Drop<Page> { fn drop _ = () }
+def page :: i64 -> Page = \id -> Page { id: id, cells: FixedArray.init (\i -> i) }
+test "c_drop" =
+    let all = [page 1, page 2]
+    assert (all[1].cells[3] == 3)
+"#,
+        ),
+        (
+            "C_if_assign_and_loop_phi",
+            "%tz.record.Main.Packet",
+            r#"record Packet { id: i64, bytes: [ubyte; 2000] }
+@inline(never)
+def packet :: own i64 -> Packet = \k -> Packet { id: k, bytes: FixedArray.init (\i -> (i + k) as ubyte) }
+@inline(never)
+def choose :: own bool -> own Packet -> Packet = \keep given ->
+    let mut result = packet 5
+    result = if keep then given else result
+    result
+@inline(never)
+def loop_choose :: i64 -> i64 = \n ->
+    let mut cur = packet 1
+    let mut acc = 0i64
+    for i in 0 ..< n do
+        let prev = cur.id + (cur.bytes[2] as i64)
+        cur = if i % 2 == 0 then packet (i + 2) else cur
+        acc = acc + prev
+    acc + cur.id + (cur.bytes[2] as i64)
+test "c_if_loop" =
+    let chosen = choose true (packet 3)
+    assert (chosen.id + (chosen.bytes[2] as i64) == 8)
+    assert (loop_choose 4 == 36)
+"#,
+        ),
+    ];
+
+    for &(label, ty, src) in cases {
+        let module = analyze_with_edition(src, Edition::E2028)
+            .unwrap_or_else(|e| panic!("{label}: {}: {}", e.code, e.message));
+        let native_ir = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+        assert_no_whole_agg(&format!("{label} native"), &native_ir, ty);
+        let wasm_ir = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+        assert_no_whole_agg(&format!("{label} wasm32"), &wasm_ir, ty);
+        for (target, optimization, backend) in [
+            (Target::Native, 0, Backend::Llvm),
+            (Target::Native, 3, Backend::Llvm),
+            (Target::Wasm32, 0, Backend::Llvm),
+            (Target::Wasm32, 3, Backend::Llvm),
+        ] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    backend,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{label} {target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{label} {target:?} -O{optimization}: {:?}",
+                report.results[0]
+            );
+        }
+    }
+
+    // TagInPadding preservation: `Maybe<Cell>` with > 1,024 elements and <= 4,096 bytes.
+    let cell_src = "\
+record Cell { used: i64, data: [ubyte; 1537] }
+def fill :: ref mut Maybe<Cell> -> i64 -> unit = \\slot k ->
+    match slot with
+    | Some cell -> deref cell = Cell { used: k, data: FixedArray.init (\\i -> (i + k) as ubyte) }
+    | None -> ()
+test \"tag_in_padding\" =
+    let mut slot = Maybe.Some (Cell { used: 1, data: FixedArray.init (\\i -> i as ubyte) })
+    fill slot 7
+    let v = match slot with | Some cell -> cell.used | None -> -1
+    assert (v == 7)
+";
+    let cell_mod = analyze_with_edition(cell_src, Edition::E2028).unwrap();
+    for (optimization, backend) in [(0, Backend::Llvm), (3, Backend::Llvm), (0, Backend::Fast)] {
+        let report = run_tests(
+            &cell_mod,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("cell -O{optimization} {backend:?}: {}", e.message));
+        assert!(
+            report.results[0].failure.is_none(),
+            "{:?}",
+            report.results[0]
+        );
+    }
+
+    // Below threshold (<= 4,096 bytes AND <= 1,024 scalar elements): untouched.
+    for (label, src) in [
+        (
+            "small_block",
+            "record Block { data: [ubyte; 1000], used: i64 }\n\
+             export def f :: i64 -> i64 = \\k ->\n\
+                 let b = Block { data: FixedArray.init (\\i -> (i % 200) as ubyte), used: k }\n\
+                 (b.data[0] as i64) + b.used\n",
+        ),
+        (
+            "small_row",
+            "record Row { cells: [i64; 500] }\n\
+             export def f :: i64 -> i64 = \\k ->\n\
+                 let mut v: Vec<Row> = Vec.empty()\n\
+                 Vec.push (Row { cells: FixedArray.init (\\i -> i + k) }) v\n\
+                 v[0].cells[3]\n",
+        ),
+    ] {
+        let m = analyze_with_edition(src, Edition::E2028).unwrap();
+        let ir = llvm::emit_target(&m, llvm::Entry::Library, false).unwrap();
+        assert!(!ir.contains("%tz.lagg."), "{label} should stay untouched");
+        assert!(!ir.contains("%tz.wp."), "{label} should stay untouched");
+    }
+
+    // Rewriting a pure value-parameter reader to take an indirect `ptr` must drop `memory(none)`
+    // so LLVM `-O3` does not CSE consecutive calls reusing `%tz.wp.s0.0` into stale results.
+    let pure_wide_src = r#"
+record BorrowedWide {r} { bytes: [ubyte; 2000], anchor: ref {r} i64 }
+
+@inline(never)
+def read_head {r} :: own BorrowedWide {r} -> i64 = \v -> v.bytes[0] as i64
+
+def two_reads :: i64 -> i64 = \seed ->
+    let pinned = seed
+    let a = BorrowedWide { bytes: FixedArray.init (\i -> ((i + seed) % 200) as ubyte), anchor: ref pinned }
+    let b = BorrowedWide { bytes: FixedArray.init (\i -> ((i + seed + 50) % 200) as ubyte), anchor: ref pinned }
+    read_head a * 1000 + read_head b
+
+test "wide_indirect_strips_memory_none" =
+    assert (two_reads 7 == 7057)
+"#;
+    let pure_wide_mod = analyze_with_edition(pure_wide_src, Edition::E2028).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&pure_wide_mod, llvm::Entry::Library, wasm).unwrap();
+        let reader_hdr = ir
+            .lines()
+            .find(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.read_head("))
+            .unwrap_or_else(|| panic!("missing read_head (wasm={wasm}):\n{ir}"));
+        assert!(
+            reader_hdr.contains("ptr %tz.wp.arg.0"),
+            "expected indirect param (wasm={wasm}): {reader_hdr}"
+        );
+        assert!(
+            !reader_hdr.contains("memory(none)")
+                && !reader_hdr.contains("readnone")
+                && !reader_hdr.contains("readonly"),
+            "indirect wide param reader must not retain memory-effect attributes (wasm={wasm}): {reader_hdr}"
+        );
+    }
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &pure_wide_mod,
+            &TestOptions {
+                target,
+                optimization,
+                backend: Backend::Llvm,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("pure_wide {target:?} -O{optimization}: {}", e.message));
+        assert!(
+            report.results[0].failure.is_none(),
+            "pure_wide {target:?} -O{optimization}: {:?}",
+            report.results[0]
+        );
+    }
+}
