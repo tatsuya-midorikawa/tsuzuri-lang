@@ -853,3 +853,231 @@ process.stdout.write(lines.join("\n") + "\n");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn complex_overflow_underflow_and_zero_pow_gb50() {
+    let lib_src = r#"
+def within_ulp :: f64 -> f64 -> i32 -> bool = \actual expected max_ulp ->
+    if actual == expected then true
+    elif !Math.is_finite actual || !Math.is_finite expected then false
+    else
+        let mut x = actual
+        let mut i = 0i32
+        while i < max_ulp && x != expected do
+            x = Math.nextafter x expected
+            i = i + 1i32
+        x == expected
+
+def c_within :: Complex<f64> -> f64 -> f64 -> i32 -> bool = \z re im max_ulp ->
+    within_ulp z.re re max_ulp && within_ulp z.im im max_ulp
+
+export def check_gb50 :: i32 -> i32 = \_ ->
+    let zero = Complex.of 0.0 0.0
+    let inf = 1.0 / 0.0
+    let nan = 0.0 / 0.0
+    let pi4 = 0.7853981633974483
+
+    // 6 repro cases
+    let p02 = Complex.pow zero (Complex.of 2.0 0.0)
+    let r1 = p02.re == 0.0 && p02.im == 0.0
+    let th90 = Complex.tanh (Complex.of 90.0f32 0.0f32)
+    let r2 = th90.re == 1.0f32 && th90.im == 0.0f32
+    let e1000 = Complex.exp (Complex.of 1000.0 0.0)
+    let r3 = e1000.re == inf && e1000.im == 0.0
+    let sq308 = Complex.sqrt (Complex.of 1.0e308 0.0)
+    let r4 = within_ulp sq308.re 1.0e154 4i32 && sq308.im == 0.0
+    let lg = Complex.log (Complex.of 1.5e308 1.5e308)
+    let r5 = c_within lg 709.9482473405542 pi4 4i32
+    let dv = Complex.of 1.0e-300 0.0 / Complex.of 3.5e-323 1.5e-323
+    let r6 = c_within dv 2.442785815777887e22 (-10469082067619516000000.0) 4i32
+
+    // Other forms
+    let c_iter = Complex.of (-0.25) 0.5
+    let mut z_iter = zero
+    let mut iter_ok = true
+    for _ in 0 .. 4 do
+        z_iter = Complex.pow z_iter (Complex.of 2.0 0.0) + c_iter
+        if Complex.is_nan z_iter then iter_ok = false
+    let o1 = iter_ok
+    let p021 = Complex.pow zero (Complex.of 2.0 1.0)
+    let o2 = p021.re == 0.0 && p021.im == 0.0
+    let t1800 = Complex.tan (Complex.of 1.0 800.0)
+    let o3 = t1800.re == 0.0 && t1800.im == 1.0
+    let th20 = Complex.tanh (Complex.of 20.0 1.0)
+    let o4 = th20.re == 1.0 && within_ulp th20.im 7.726035185161155e-18 8i32
+    let e709 = Complex.exp (Complex.of 709.9 pi4)
+    let o5 = c_within e709 1.4293471013865737e308 1.4293471013865737e308 8i32
+    let ch710 = Complex.cosh (Complex.of 710.6 pi4)
+    let o6 = c_within ch710 1.4391757976662107e308 1.4391757976662107e308 8i32
+    let sh800 = Complex.sinh (Complex.of 800.0 0.0)
+    let o7 = sh800.re == inf && sh800.im == 0.0
+    let s800i = Complex.sin (Complex.of 0.0 800.0)
+    let o8 = s800i.re == 0.0 && s800i.im == inf
+    let c800i = Complex.cos (Complex.of 0.0 800.0)
+    let o9 = c800i.re == inf && c800i.im == 0.0 && Math.signbit c800i.im
+    let sq_sub = Complex.sqrt (Complex.of 0.0 5.0e-324)
+    let o10 = c_within sq_sub 1.5717277847026288e-162 1.5717277847026288e-162 8i32
+    let lg_sub = Complex.log (Complex.of 5.0e-324 5.0e-324)
+    let o11 = c_within lg_sub (-744.0934983311013) pi4 8i32
+    let dv_a = Complex.of 1.0e-25 1.0e308 / Complex.of 1.0e10 1.0e-320
+    let o12 = within_ulp dv_a.re 1.000988867182683e-32 8i32
+    let dv_b = Complex.of 1.0e308 1.5e-323 / Complex.of 1.0e-310 0.0
+    let o13 = within_ulp dv_b.im 1.482196937523744e-13 8i32
+    let dv_real = 1.0e-300 / Complex.of 3.5e-323 1.5e-323
+    let dv_fn = Complex.div (Complex.of 1.0e-300 0.0) (Complex.of 3.5e-323 1.5e-323)
+    let o14 = dv_real == dv && dv_fn == dv
+    let e1450 = Complex.exp (Complex.of 1450.0 5.0e-324)
+    let sh1450 = Complex.sinh (Complex.of 1450.0 5.0e-324)
+    let o15 =
+        e1450.re == inf && within_ulp e1450.im 2.6350169706336343e306 16i32 &&
+        sh1450.re == inf && within_ulp sh1450.im 1.3175084853168172e306 16i32
+
+    // Edge cases that must remain NaN / inf / exact
+    let p00 = Complex.pow zero zero
+    let e1 = p00.re == 1.0 && p00.im == 0.0
+    let p0m1 = Complex.pow zero (Complex.of (-1.0) 0.0)
+    let e2 = Complex.is_nan p0m1
+    let p0nan = Complex.pow zero (Complex.of 2.0 nan)
+    let e3 = Complex.is_nan p0nan
+    let th_nan = Complex.tanh (Complex.of nan 0.0)
+    let e4 = Math.is_nan th_nan.re
+    let dv_inf = Complex.of 1.0e300 1.0e-10 / Complex.of 1.0e-20 1.0e-320
+    let e5 = dv_inf.re == inf && within_ulp dv_inf.im (-9.999888670826832e19) 8i32
+
+    // Normal range bit-exactness check against baseline formulas
+    let zn = Complex.of 3.25 (-1.75)
+    let wn = Complex.of (-2.5) 4.125
+    let r_n = Math.hypot zn.re zn.im
+    let sq_ref_u = Math.sqrt ((r_n + zn.re) * 0.5)
+    let sq_ref_v = zn.im / (sq_ref_u + sq_ref_u)
+    let sq_n = Complex.sqrt zn
+    let lg_n = Complex.log zn
+    let ex_n = Complex.exp zn
+    let sh_n = Complex.sinh zn
+    let ch_n = Complex.cosh zn
+    let sn_n = Complex.sin zn
+    let cs_n = Complex.cos zn
+    let r_div = wn.re / wn.im
+    let d_div = wn.im + wn.re * r_div
+    let dv_n = zn / wn
+    let norm_ok =
+        sq_n.re == sq_ref_u && sq_n.im == sq_ref_v &&
+        lg_n.re == Math.log r_n && lg_n.im == Math.atan2 zn.im zn.re &&
+        ex_n.re == Math.exp zn.re * Math.cos zn.im && ex_n.im == Math.exp zn.re * Math.sin zn.im &&
+        sh_n.re == Math.sinh zn.re * Math.cos zn.im && sh_n.im == Math.cosh zn.re * Math.sin zn.im &&
+        ch_n.re == Math.cosh zn.re * Math.cos zn.im && ch_n.im == Math.sinh zn.re * Math.sin zn.im &&
+        sn_n.re == Math.sin zn.re * Math.cosh zn.im && sn_n.im == Math.cos zn.re * Math.sinh zn.im &&
+        cs_n.re == Math.cos zn.re * Math.cosh zn.im && cs_n.im == -(Math.sin zn.re * Math.sinh zn.im) &&
+        dv_n.re == (zn.im + zn.re * r_div) / d_div && dv_n.im == (zn.im * r_div - zn.re) / d_div
+
+    if !r1 then 1i32
+    elif !r2 then 2i32
+    elif !r3 then 3i32
+    elif !r4 then 4i32
+    elif !r5 then 5i32
+    elif !r6 then 6i32
+    elif !o1 then 11i32
+    elif !o2 then 12i32
+    elif !o3 then 13i32
+    elif !o4 then 14i32
+    elif !o5 then 15i32
+    elif !o6 then 16i32
+    elif !o7 then 17i32
+    elif !o8 then 18i32
+    elif !o9 then 19i32
+    elif !o10 then 20i32
+    elif !o11 then 21i32
+    elif !o12 then 22i32
+    elif !o13 then 23i32
+    elif !o14 then 24i32
+    elif !o15 then 25i32
+    elif !e1 then 31i32
+    elif !e2 then 32i32
+    elif !e3 then 33i32
+    elif !e4 then 34i32
+    elif !e5 then 35i32
+    elif !norm_ok then 41i32
+    else 0i32
+"#;
+
+    let native_src = format!(
+        "{lib_src}\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts $\"{{check_gb50 0i32}}\"\n    0i32\n"
+    );
+    let bin = env!("CARGO_BIN_EXE_tsuzuri");
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-gb50-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let native_dir = dir.join("native");
+    let wasm_dir = dir.join("wasm");
+    std::fs::create_dir_all(&native_dir).unwrap();
+    std::fs::create_dir_all(&wasm_dir).unwrap();
+    let main_tz = native_dir.join("Main.tz");
+    let lib_tz = wasm_dir.join("Main.tz");
+    std::fs::write(&main_tz, &native_src).unwrap();
+    std::fs::write(&lib_tz, lib_src).unwrap();
+
+    for args in [
+        vec!["run", "--no-cache", "-O0"],
+        vec!["run", "--no-cache", "-O3"],
+        vec!["run", "--no-cache", "--backend", "fast"],
+    ] {
+        let out = Command::new(bin)
+            .args(&args)
+            .arg(&main_tz)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "args={args:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert_eq!(
+            stdout.trim(),
+            "0",
+            "args={args:?} failed case {}",
+            stdout.trim()
+        );
+    }
+
+    for opt in ["-O0", "-O3"] {
+        let wasm_path = dir.join(format!("gb50{opt}.wasm"));
+        let build = Command::new(bin)
+            .args(["build", "--target", "wasm32", "--no-cache", opt, "-o"])
+            .arg(&wasm_path)
+            .arg(&lib_tz)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "wasm build {opt} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let js = r#"
+const fs = require("node:fs");
+const bytes = fs.readFileSync(process.argv[1]);
+const mod = new WebAssembly.Module(bytes);
+if (WebAssembly.Module.imports(mod).length !== 0) process.exit(2);
+const inst = new WebAssembly.Instance(mod).exports;
+process.stdout.write(String(inst.tz_check_gb50(0)));
+"#;
+        let node_run = Command::new("node")
+            .args(["-e", js])
+            .arg(&wasm_path)
+            .output()
+            .unwrap();
+        assert!(
+            node_run.status.success(),
+            "wasm node run {opt} failed:\n{}",
+            String::from_utf8_lossy(&node_run.stderr)
+        );
+        let got = String::from_utf8_lossy(&node_run.stdout);
+        assert_eq!(got.trim(), "0", "wasm32 {opt} failed case {}", got.trim());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

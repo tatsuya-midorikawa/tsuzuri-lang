@@ -7,10 +7,10 @@
 | 優先度 | P2（`z = z^2 + c` の反復を 0 から `Complex.pow` で計算すると、1 回目から NaN になる。ほかの形は、`f32` の `tanh` の実部が 89.5 以上のときや、`f64` の約 1e308 に近い値と 1e-291 より小さい値で起きる。エラーは出ない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
+| 後続 | [PW23](../../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC01・NC21 |
-| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 親 | [PW23](../../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（分数と 90 桁の 10 進で計算した値との比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。複製では、GB35 と GB49 の修正も入れて、`suite_numeric` の 215 件と、`Complex` の文書の例 32 件が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（NaN・`inf`・桁を失った値を、数学の値に直すだけである。公開関数の型と制約は変えない） |
 | 影響 | `Complex.pow`・`tanh`・`tan`・`exp`・`sinh`・`cosh`・`sin`・`cos`・`sqrt`・`log`（`f32`・`f64`）と、`/`・`Complex.div`（`Float` の型。`Linalg` の固有ベクトルの計算も使う）。native の `-O0`・`-O3`、`--backend fast`、wasm32 で同じ値になる |
@@ -122,11 +122,11 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの 6 行が、native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で期待する値になる（`div` は、どちらの成分も 4 ulp 以内）。
-- [ ] 「ほかの形」の表の式が、同じ経路で正しい値になる（0・1・無限大は一致し、ほかは 8 ulp 以内）。`z^2 + c` の反復が NaN にならない。
-- [ ] 成分が 2^-60〜2^60 の値で、`/`・`Complex.div`・`sqrt`・`log` の結果が今とビット単位で同じである。成分が -600〜600 の値で、`exp`・`sinh`・`cosh`・`sin`・`cos` も同じである。
-- [ ] `0 ^ 0` が `1+0i`、`0 ^ (-1)` と `0 ^ (2 + NaN i)` が NaN、`tanh (NaN + 0i)` の実部が NaN のままである。`(1e300 + 1e-10i) / (1e-20 + 1e-320i)` の実部が `inf`、虚部が `-9.999888670826832e+19`（8 ulp 以内）のままである。
-- [ ] `cargo nextest run --locked --test suite_numeric` が通る（`complex_is_pure_no_alloc_and_opt_in` の、ヒープ確保がないことの検査を含む）。
+- [x] 再現プログラムの 6 行が、native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で期待する値になる（`div` は、どちらの成分も 4 ulp 以内）。
+- [x] 「ほかの形」の表の式が、同じ経路で正しい値になる（0・1・無限大は一致し、ほかは 8 ulp 以内）。`z^2 + c` の反復が NaN にならない。
+- [x] 成分が 2^-60〜2^60 の値で、`/`・`Complex.div`・`sqrt`・`log` の結果が今とビット単位で同じである。成分が -600〜600 の値で、`exp`・`sinh`・`cosh`・`sin`・`cos` も同じである。
+- [x] `0 ^ 0` が `1+0i`、`0 ^ (-1)` と `0 ^ (2 + NaN i)` が NaN、`tanh (NaN + 0i)` の実部が NaN のままである。`(1e300 + 1e-10i) / (1e-20 + 1e-320i)` の実部が `inf`、虚部が `-9.999888670826832e+19`（8 ulp 以内）のままである。
+- [x] `cargo nextest run --locked --test suite_numeric` が通る（`complex_is_pure_no_alloc_and_opt_in` の、ヒープ確保がないことの検査を含む）。
 
 ## 対象外
 
@@ -136,3 +136,16 @@ def main :: unit -> i32 = \() ->
 - 絶対値が 1 に近い値の `Complex.log` の実部の精度。`hypot` を丸めた後に対数を取るので、桁を失う。
 - 指数の実部が 0 以下のときの 0 の累乗（`0 ^ 0` を除く）。値が決まらないので、NaN のままにする。
 - `f16` と 10 進型の、最小の正規化数に近い値の除算の精度。確かめたのは `f32` と `f64` で、`f16` と `f128` は例を 1 つずつ実行しただけである。
+
+## 実装と検証（2026-12-27）
+
+- 実装: 手順 1〜5 を実装した。
+  - `std/Complex.tz`: 除算を `instance Div<Complex<'a>>` に一本化して `div_smith` を削除し、スケーリング条件と subnormal/underflow 時の再スケーリング経路を追加した。`tanh` を直接式に、`tan` を `tanh` 経由に変更した。`exp`・`sinh`・`cosh`・`sin`・`cos` に `scale_exp_trig` を導入した。`sqrt` と `log` に極端値の 2 のべきスケーリングを、`pow` に底 0・実部正・虚部有限の経路を追加し、文書コメントを更新した。
+  - `tests/complex.rs`: `complex_overflow_underflow_and_zero_pow_gb50` を追加し、native (`-O0`, `-O3`, `--backend fast`) と wasm32 (`-O0`, `-O3`) で再現 6 件・他形式 14 件・境界条件 5 件・通常範囲のビット一致を検証した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: pass
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric --status-level pass`: 232 passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_name_ledger) | test(std_argument_order)'`: 29 passed
+- 文書: `docs/language/` にこれらの関数の個別記述はないため変更なし（`tsuzuri-docs` は別リポジトリのため対象外）。
+- 変更ファイル: `std/Complex.tz`, `tests/complex.rs`, `_features/_completed/GB50-complex-functions-nan-from-intermediate-overflow.md`
