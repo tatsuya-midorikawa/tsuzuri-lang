@@ -10,7 +10,7 @@
 | 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | PR40・PM03・PM05・PM20 |
 | 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（ヒープの検証中に実行で見つけ、縮小しない原因をソースで確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26。コンパイラへの修正は試していない。出力した LLVM IR を書き換えた結果は「進め方」1） |
 | 承認 | 不要（ヒープの内部だけを変える。言語の意味も公開の API も変わらない） |
 | 影響 | `--target wasm32` と `--target wasm64`。native は影響を受けない |
@@ -100,13 +100,42 @@ for (const [name, ...args] of [["keep", 100n, 100000n], ["keep", 200n, 100000n],
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri test Main.tz --target wasm32` が、3 つのテストとも成功する。
-- [ ] `node memory.mjs app.wasm` の `keep 200 100000` が 2 MiB 以下、`upper 800 10000` が 9 MiB 以下で終わる（wasm32 と wasm64 の、`-O0` と `-O3`）。
-- [ ] `node tests/wasm_heap.mjs both` が、進め方 4 のケースを含めて通る。
-- [ ] `node tests/wasm_threads.mjs target/debug/tsuzuri` と `node tests/wasm_memory.mjs target/debug/tsuzuri` が通る。
-- [ ] `Vec` に 1 要素ずつ 100 万回追加する処理の時間が、修正の前後で変わらない（手元で計測し、CI に時間の合否は置かない）。
+- [x] `tsuzuri test Main.tz --target wasm32` が、3 つのテストとも成功する。
+- [x] `node memory.mjs app.wasm` の `keep 200 100000` が 2 MiB 以下、`upper 800 10000` が 9 MiB 以下で終わる（wasm32 と wasm64 の、`-O0` と `-O3`）。
+- [x] `node tests/wasm_heap.mjs both` が、進め方 4 のケースを含めて通る。
+- [x] `node tests/wasm_threads.mjs target/debug/tsuzuri` と `node tests/wasm_memory.mjs target/debug/tsuzuri` が通る。
+- [x] `Vec` に 1 要素ずつ 100 万回追加する処理の時間が、修正の前後で変わらない（手元で計測し、CI に時間の合否は置かない）。
 
 ## 対象外
 
 - `Vec.to_array` が、`Vec` のバッファをそのまま配列にすること（仕様に書いてある動作）。
 - 528 バイトを超えるブロックの解放の走査（PR78）と、大きい空きブロックを見送る規則（GC23）。
+
+## 実装と検証（2026-12-26）
+
+- 実装した手順:
+  1. `src/runtime/heap-wasm.ll` と `src/runtime/heap-wasm64.ll` の `@tz.realloc` で、`%enough` が真のときに余り `%surplus = %capacity - %needed` が 32 バイト以上なら元のブロックのヘッダーを `%needed | (%flags & 2)` へ更新し、末尾 `%block + %needed` に `%surplus`（フラグ 0）を書いて `@tz.heap.release` へ渡すようにした（スラブ縮小と 32 バイト未満の余りは不変。スレッド版は同じ `heap-wasm.ll` をロック内で呼ぶため変更不要）。
+  2. `tests/wasm_heap.mjs` に `shrinkCases`（使用中ガード前での縮小と余りの再利用、ヒープ終端での縮小による `@tz.heap.end` 引き下げ、前後空きブロック挟み込みでの `PREV_FREE` 保持と前方結合、32 バイト未満余りの非分割、100 KB→10 B×200 回の 2 MiB 以下維持）を追加した。
+  3. `docs/architecture/05-llvm-wasm-and-abi.md` の `@tz.realloc` の説明に、32 バイト以上の余りを `@tz.heap.release` へ返す規則を追記した（`docs/architecture.md` の再生成は統合ステップで行う）。
+- 性能・メモリ測定（同一条件、5 回最小ユーザー CPU 時間）:
+  - メモリ使用量（`wasm32`・`wasm64`、`-O0`・`-O3` すべて同一値）:
+    - `keep 100 100000`: 10.56 MiB → 1.13 MiB
+    - `keep 200 100000`: 16.00 MiB `unreachable` → `2000n` / 1.13 MiB（<= 2 MiB）
+    - `upper 400 10000`: 8.69 MiB → 4.88 MiB
+    - `upper 800 10000`: 16.00 MiB `unreachable` → `8000000n` / 8.69 MiB（<= 9 MiB、`copies 800 10000` の 8.69 MiB と一致）
+  - 実行時間（`wasm32 -O3`）:
+    - `String.upper` 10,000 文字 × 200 回: 1.38 ms → 1.35 ms
+    - `Vec.push` 100 万回: 0.62 ms → 0.60 ms
+- 実行したコマンドと結果:
+  - `./target/debug/tsuzuri test Main.tz --target wasm32`: 3 passed; 0 failed; 0 ignored。
+  - `sh scripts/check-runtime-includes.sh`: 成功（`73 files`）。
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --lib -E 'test(wasm_heap) | test(heap_traps) | test(threads_heap_traps)'`: 6 件通過。
+  - `node tests/wasm_heap.mjs both`: wasm32・wasm64 とも `-O0`/`-O3` 全ケース通過（`shrinkCases` 含む）。
+  - `node tests/wasm_threads.mjs target/debug/tsuzuri`: `-O0`/`-O3` 全ケース通過。
+  - `node tests/wasm_memory.mjs target/debug/tsuzuri`: `-O0`/`-O3` 全ケース通過。
+  - `node tests/allocator.mjs target/debug/tsuzuri`: `allocator: ok`。
+- チケットから外れた判断: なし（共有合成ホットスポットの更新はバッチトレイン統合ステップへ委譲）。
+- 更新した文書: `docs/architecture/05-llvm-wasm-and-abi.md`。
+- 変更したファイル: `src/runtime/heap-wasm.ll`, `src/runtime/heap-wasm64.ll`, `tests/wasm_heap.mjs`, `docs/architecture/05-llvm-wasm-and-abi.md`, `_perfs/_completed/PR82-wasm-realloc-returns-surplus-when-shrinking.md`。
