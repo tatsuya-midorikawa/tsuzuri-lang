@@ -209,7 +209,7 @@ export class Pcg64 {
   }
   binomialInversion(n, p) {
     const q = 1 - p;
-    const qn = Math.exp(n * Math.log(q));
+    const qn = Math.exp(n * Math.log1p(-p));
     const np = n * p;
     const bound = Math.trunc(Math.min(n, np + 10 * Math.sqrt(np * q + 1)));
     let x = 0;
@@ -248,7 +248,7 @@ export class Pcg64 {
     const p4 = p3 + c / lamr;
     const tail = (value) => {
       const squared = value * value;
-      return (13680 - (462 - (132 - (99 - 140 / squared) / squared) / squared) / squared) / value / 166320;
+      return (13860 - (462 - (132 - (99 - 140 / squared) / squared) / squared) / squared) / value / 166320;
     };
     for (;;) {
       const u = this.nextF64() * p4;
@@ -280,8 +280,8 @@ export class Pcg64 {
         const f1 = m + 1;
         const z = n + 1 - m;
         const w = n - y + 1;
-        const limit = xm * Math.log(f1 / x1) + (n - m + 0.5) * Math.log(z / w) + (y - m) * Math.log((w * r) / (x1 * q))
-          + tail(f1) + tail(z) + tail(x1) + tail(w);
+        const limit = xm * Math.log(f1 / x1) + (n - m + 0.5) * Math.log1p((y - m) / w) + (y - m) * Math.log((w * r) / (x1 * q))
+          + tail(f1) + tail(z) - tail(x1) - tail(w);
         if (logV > limit) continue;
         return y;
       }
@@ -405,6 +405,21 @@ assert.deepEqual(SeedSequence.of([0n]).state(), SeedSequence.of([]).state());
   assert.deepEqual(draws(7n, 12, (g) => g.poisson(3.5)), [4, 1, 4, 5, 3, 1, 1, 5, 0, 2, 1, 4]);
   assert.deepEqual(draws(7n, 12, (g) => g.poisson(250)), [256, 264, 240, 265, 241, 238, 250, 236, 255, 248, 256, 250]);
   assert.deepEqual(draws(7n, 12, (g) => g.poisson(10)), [13, 8, 13, 8, 7, 10, 7, 11, 11, 10, 12, 9]);
+  // GC65: large-n BTPE tails must not lose precision in log(z / w).
+  const btpeSource = Pcg64.seeded(2024n);
+  let btpeSum = 0;
+  let btpeLow = 0;
+  let btpeHigh = 0;
+  for (let i = 0; i < 400000; i++) {
+    const count = btpeSource.binomial(9e18, 1e-17);
+    btpeSum += count;
+    if (count <= 69) btpeLow++;
+    if (count >= 111) btpeHigh++;
+  }
+  const btpeMean = btpeSum / 400000;
+  assert.ok(btpeMean >= 89.92 && btpeMean <= 90.08, `BTPE large-n mean=${btpeMean}`);
+  assert.ok(btpeLow >= 4748 && btpeLow <= 5458, `BTPE large-n low=${btpeLow}`);
+  assert.ok(btpeHigh >= 6682 && btpeHigh <= 7512, `BTPE large-n high=${btpeHigh}`);
 }
 
 // ---- The `random` suite (tests/fixtures/random) ----
@@ -509,6 +524,7 @@ for (const [kind, a, b] of reals) {
 const counts = [
   [0, 20, 0.3], [0, 1000, 0.4], [0, 1000, 0.85], [0, 1e12, 0.25], [0, 5, 0.5], [0, 1, 0.999], [0, 100000, 0.5], [0, 61, 0.5], [0, 60, 0.5],
   [0, 0, 0.5], [0, 9, 0], [0, 9, 1], [0, 300, 0.1], [0, 300, 0.9], [0, 2 ** 40, 1e-9], [0, 2 ** 40, 0.5],
+  [0, 1e17, 1.6e-16], [0, 9e18, 1e-17],
   [1, 0, 3.5], [1, 0, 250], [1, 0, 10], [1, 0, 9.999], [1, 0, 1e6], [1, 0, 0.01], [1, 0, 0], [1, 0, 1e15],
   [2, 0, 0.5], [2, 0, 0.01], [2, 0, 1], [2, 0, 1e-9], [2, 0, 0.34], [2, 0, 0.999999],
   [3, 0, 0.3], [3, 0, 0], [3, 0, 1],
@@ -529,6 +545,8 @@ for (const [kind, n, p] of counts) {
   for (let i = 0; i < 400; i++) total = wrap(total, draw());
   cases.push(["count_mix", [BigInt(kind), BigInt(n), p, 7n, 400n], wrap(total, signed(generator.nextU64()))]);
 }
+// GC65: BTPE rejection test at draw 3184 of binomial(1000, 0.12) with seed 2 must reject 99 and draw 119.
+cases.push(["count_at", [0n, 1000n, 0.12, 2n, 3184n], 119n]);
 
 export const traps = [
   ["trap_range_empty", [3n]], ["trap_range_empty", [i64Min]], ["trap_spawn_negative", [-1n]],

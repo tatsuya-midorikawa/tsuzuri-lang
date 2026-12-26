@@ -7,10 +7,10 @@
 | 優先度 | P2（A: 試行回数が約 1e14 を超え、`p` が約 1e-13 より小さいと、`p` の値によっては、トラップも警告もなく標本が小さくなり、`p` が $2^{-54}$ 以下では常に 0 になる。B は P3 相当で、普通の引数で起きるが、ずれは確率の 0.7 % 以下） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
+| 後続 | [PW23](../../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC10 |
-| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 親 | [PW23](../../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書のとおりの分布に直す。同じシードの標本が変わるが、版をまたいで同じ標本を返す約束はない） |
 | 影響 | `Random.pcg64_binomial` と、それを呼ぶ `RandomTensor.binomial`。すべての最適化レベルとターゲット |
@@ -93,9 +93,9 @@ A は、同じ漸化式を `f64` で計算して各結果の確率を足す Lean
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`--backend fast` で実行すると、A の 3 行が順に 15.5〜16.5、15.5〜16.5、22.5〜23.7 の値になり、B が `119` になる。
-- [ ] `node tests/features.mjs target/debug/tsuzuri random random_tensor` が、進め方 4 のケースを含めて通る。足したケースは、直す前の `std/Random.tz` では失敗する。
-- [ ] `cases` と `tensorCases` の今ある期待値が、修正の前後で変わらない。
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`--backend fast` で実行すると、A の 3 行が順に 15.5〜16.5、15.5〜16.5、22.5〜23.7 の値になり、B が `119` になる。
+- [x] `node tests/features.mjs target/debug/tsuzuri random random_tensor` が、進め方 4 のケースを含めて通る。足したケースは、直す前の `std/Random.tz` では失敗する。
+- [x] `cases` と `tensorCases` の今ある期待値が、修正の前後で変わらない。
 
 ## 対象外
 
@@ -152,6 +152,20 @@ A・B・C をソースの複製に当てると、上の出力は `(90.006635, 51
 
 ### 追加する受け入れ条件
 
-- [ ] 上の `Main.tz` の 2 行とも、`-O0`・`-O3`・`-O0 --backend fast` で、平均が 89.92〜90.08、69 以下が 4748〜5458 個、111 以上が 6682〜7512 個になる。wasm32 の `-O0`・`-O3` でも同じ個数になる。
-- [ ] `counts` に `[0, 9e18, 1e-17]` があり、`node tests/features.mjs target/debug/tsuzuri random random_tensor` が通る。直す前の `std/Random.tz` では失敗する。
-- [ ] `cases` と `tensorCases` の今ある期待値が、C を足しても変わらない。
+- [x] 上の `Main.tz` の 2 行とも、`-O0`・`-O3`・`-O0 --backend fast` で、平均が 89.92〜90.08、69 以下が 4748〜5458 個、111 以上が 6682〜7512 個になる。wasm32 の `-O0`・`-O3` でも同じ個数になる。
+- [x] `counts` に `[0, 9e18, 1e-17]` があり、`node tests/features.mjs target/debug/tsuzuri random random_tensor` が通る。直す前の `std/Random.tz` では失敗する。
+- [x] `cases` と `tensorCases` の今ある期待値が、C を足しても変わらない。
+
+## 実装と検証（2026-12-27）
+
+- 実装: A・B・C の手順すべてを実装した。
+  - `std/Random.tz`: `binomial_inversion` の初期確率を `Math.exp (trials * Math.log1p (0.0 - p))` に修正し、`stirling_tail` の係数を `13860.0` に修正した。`binomial_btpe` の `ratio` で `Math.log (z / w)` を `Math.log1p (((y - mode) as f64) / w)` に、`limit` の末尾 2 項を `- stirling_tail x1 - stirling_tail w` に修正した。
+  - `tests/random-cases.mjs`: 参照モデルの `binomialInversion`・`binomialBtpe` を同じ式に修正し、大 `n` での 400,000 回尾部の自己検証アサーション、`counts` の `[0, 1e17, 1.6e-16]`・`[0, 9e18, 1e-17]`、`cases` の `count_at(0, 1000, 0.12, 2, 3184) = 119` を追加した。既存 585 件の `cases` と 466 件の `tensorCases` の期待値が不変であり、修正前のコンパイラでは追加ケースが失敗することも確認した。
+- 検証コマンドと結果:
+  - 再現プログラム（既定・`-O0`・`-O3`・`-O0 --backend fast`）: A = `15.964` / `15.964` / `23.03`、B = `119`、C = `(90.006635, 5184, 7009)` / `(90.00665, 5184, 7009)`、wasm32 (`-O0`・`-O3`) で `5184` / `7009`
+  - `node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri random random_tensor`: `random` 596 cases + `random_tensor` 472 cases passed（native/WASM O0/O3）
+  - `cargo fmt --all -- --check`: pass
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_name_ledger) | test(std_argument_order)'`: 29 passed
+- 文書: 仕様（`docs/language/02-io-trap-debug-test.md`）の記載通りになったため更新不要。
+- 変更ファイル: `std/Random.tz`, `tests/random-cases.mjs`, `_features/_completed/GC65-random-binomial-small-p-and-btpe-acceptance.md`
