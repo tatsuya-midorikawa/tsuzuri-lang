@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | E24 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（今の約束をエラーの後にも成り立たせる修正。仕様が書いていない「途中の行の続け方」を明記する） |
 | 影響 | `BufIo.read_line`。すべてのターゲットと最適化レベル（`std/BufIo.tz` の処理で、ストリームの種類によらない） |
@@ -106,7 +106,7 @@ error left [97, 98, 99]
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの出力が、`-O0`・`-O3`・`--backend fast` で次のとおりになる。
+- [x] 再現プログラムの出力が、`-O0`・`-O3`・`--backend fast` で次のとおりになる。
 
 ```text
 [97, 98, 99] [120] left []
@@ -116,12 +116,25 @@ error [97, 98, 99] [120] left []
 error [97, 98, 99] left []
 ```
 
-- [ ] `output` が `[65, 13]` の状態で、`\n` だけのストリームに最初の `read_line` を呼ぶと、`output` は `[65, 13]` のままになる（今のテスト）。
-- [ ] `output` が `[65, 13]` の状態で、`b`、エラー、`\n` の順に届くストリームを読み、エラーの後に `Vec.truncate_mut 2` で戻して呼び直すと、`output` は `[65, 13]` のままになる。
-- [ ] エラーの後に `output` を空にして呼び直すと、空にした後に届いたバイトだけが行になる。
-- [ ] `cargo nextest run --locked --test suite_stdlib buf_io::` が通る（`@no_alloc` の検査を含む）。
+- [x] `output` が `[65, 13]` の状態で、`\n` だけのストリームに最初の `read_line` を呼ぶと、`output` は `[65, 13]` のままになる（今のテスト）。
+- [x] `output` が `[65, 13]` の状態で、`b`、エラー、`\n` の順に届くストリームを読み、エラーの後に `Vec.truncate_mut 2` で戻して呼び直すと、`output` は `[65, 13]` のままになる。
+- [x] エラーの後に `output` を空にして呼び直すと、空にした後に届いたバイトだけが行になる。
+- [x] `cargo nextest run --locked --test suite_stdlib buf_io::` が通る（`@no_alloc` の検査を含む）。
 
 ## 対象外
 
 - `max_bytes` の数え方。今と同じく、呼び出しごとに数える。
 - エラーの後に `read_byte`・`read_until` などで続きを読み、また `read_line` に戻る使い方。行のどこまでが `output` にあるかを、`BufReader` は知らない。
+
+## 実装と検証（2026-12-27）
+
+- **実装**:
+  - `std/BufIo.tz`: `BufReader<'r>` にエラー途中行の記録フィールド `partial: i64`・`partial_end: i64` を追加し、`reader_cap` で 0 初期化。`read_line` で `start_len == source.partial_end` のときに `before = source.partial` を引き継ぎ、エラー時は `source.partial = before + (now_len - start_len)` と `source.partial_end = now_len` を保存、成功時は両者を 0 に戻して `total = before + count` で EOF（`total == 0`）と `\r\n` 除去（`total >= 2`）を判定するように修正。`read_until`・`read_line` のドキュメントコメントも更新。
+  - `docs/language/02-io-trap-debug-test.md`: 「上限付きデリミタ走査と改行処理」にエラー時の追記内容と同一 `output` での `read_line` 呼び直し規則を追記。
+  - `tests/buf_io.rs`: `ScriptReader` を追加し、容量 1・2・64 で再現プログラムの 5 パターン、エラー後の `Vec.truncate_mut 2`（既存 `[65, 13]` の保護）、エラー後の `Vec.clear_mut` を検証。
+- **検証**:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - 再現プログラム: `-O0`・`-O3`・`--backend fast` すべてで期待どおりの 5 行を出力
+  - `cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(buf_io) | test(std_name_ledger) | test(std_argument_order)'`: pass（`buf_io` 2 件、`std_name_ledger` 6 件、`std_argument_order` 含む全件 pass）
+- **変更ファイル**: `std/BufIo.tz`, `docs/language/02-io-trap-debug-test.md`, `tests/buf_io.rs`, `_features/_completed/GB96-bufio-read-line-resumed-after-error.md`
