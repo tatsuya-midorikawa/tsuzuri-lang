@@ -937,6 +937,129 @@ test "iter fold and user multi-arg hofs via pipe and curried apply" =
 }
 
 #[test]
+fn pr75_pipeline_function_value_callee_and_string_arg_native_and_wasm() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let make_source = |expect_zero_alloc: bool| {
+        let zero_assert = if expect_zero_alloc {
+            "    assert (pipe.allocs == 0)\n"
+        } else {
+            ""
+        };
+        format!(
+            r#"
+@inline(never)
+def call_known :: i64 -> i64 -> i64 = \n m ->
+    let g = \x -> x * n + m
+    g 3 + g 9
+
+@inline(never)
+def pipe_known :: i64 -> i64 -> i64 = \n m ->
+    let g = \x -> x * n + m
+    (3 |> g) + (9 |> g)
+
+@inline(never)
+def call_chosen :: i64 -> i64 -> i64 -> i64 = \k n m ->
+    let f = if k % 3 > 0 then (\x -> x * n + m) else (\x -> x + n - m)
+    f 5 + f 7
+
+@inline(never)
+def pipe_chosen :: i64 -> i64 -> i64 -> i64 = \k n m ->
+    let f = if k % 3 > 0 then (\x -> x * n + m) else (\x -> x + n - m)
+    (5 |> f) + (7 |> f)
+
+@inline(never)
+def call_param :: (string -> string) -> string -> string -> string = \f a b ->
+    let s = a + b
+    f s
+
+@inline(never)
+def pipe_param :: (string -> string) -> string -> string -> string = \f a b ->
+    let s = a + b
+    s |> f
+
+@inline(never)
+def call_move_closure :: i64 -> i64 = \n ->
+    let items = Vec.of_array [n, n + 1]
+    let extra = Vec.of_array [n + 2]
+    let f = \x -> Vec.len (ref (Vec.push_owned x items)) + Vec.len (ref extra)
+    f 1
+
+@inline(never)
+def pipe_move_closure :: i64 -> i64 = \n ->
+    let items = Vec.of_array [n, n + 1]
+    let extra = Vec.of_array [n + 2]
+    let f = \x -> Vec.len (ref (Vec.push_owned x items)) + Vec.len (ref extra)
+    1 |> f
+
+test "a closure local called through a pipeline stays in the frame" =
+    let start = Alloc.snapshot ()
+    let a = call_known 2 3 + call_chosen 1 2 3 + call_chosen 3 2 3
+    let call = Alloc.since start
+    let middle = Alloc.snapshot ()
+    let b = pipe_known 2 3 + pipe_chosen 1 2 3 + pipe_chosen 3 2 3
+    let pipe = Alloc.since middle
+    assert (a == b)
+    assert (call.allocs == pipe.allocs)
+{zero_assert}
+test "string pipeline matches call form for short and long concatenations" =
+    let s0 = Alloc.snapshot ()
+    let c1 = call_param (\x -> x) "hello " "world"
+    let c2 = call_param (\x -> x + "!") "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    let call = Alloc.since s0
+    let s1 = Alloc.snapshot ()
+    let p1 = pipe_param (\x -> x) "hello " "world"
+    let p2 = pipe_param (\x -> x + "!") "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    let pipe = Alloc.since s1
+    assert (c1 == p1)
+    assert (c2 == p2)
+    assert (call.allocs == pipe.allocs)
+    assert (call.frees == pipe.frees)
+
+test "move-capturing closure called through pipeline balances allocations" =
+    let s0 = Alloc.snapshot ()
+    let a = call_move_closure 10
+    let call = Alloc.since s0
+    let s1 = Alloc.snapshot ()
+    let b = pipe_move_closure 10
+    let pipe = Alloc.since s1
+    assert (a == 4)
+    assert (a == b)
+    assert (call.allocs == call.frees)
+    assert (pipe.allocs == pipe.frees)
+"#
+        )
+    };
+
+    for target in [Target::Native, Target::Wasm32] {
+        let expect_zero_alloc = target == Target::Wasm32 || !cfg!(windows);
+        let module = analyze(&make_source(expect_zero_alloc)).unwrap();
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    allocator: tsuzuri::llvm::Allocator::Counting,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 3, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn pr55_soundness_regressions_borrowed_records_early_return_match_move_and_deref() {
     use tsuzuri::driver::{Target, TestOptions, run_tests};
 

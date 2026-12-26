@@ -346,6 +346,12 @@ fn escaping_concatenation_keeps_the_heap() {
             "def f :: string -> (unit -> i64)\nfn f a = { let joined = a + \"x\"; \\() -> joined.length }",
             "def replace :: ref mut string -> unit\nfn replace text = deref text = \"x\"
              def f :: string -> i64\nfn f a = { let mut joined = a + \"x\"; replace (ref mut joined); joined.length }",
+            "def f :: (string -> string) -> string -> string\nfn f cb a = { let joined = a + \"x\"; joined |> cb }",
+            "def f :: i64 -> string -> string\nfn f k a = { let joined = a + \"x\"; let cb = if k > 0 then (\\x -> x + \"?\") else (\\x -> x); joined |> cb }",
+            "record Holder { run: string -> string }\ndef f :: own Holder -> string -> string\nfn f h a = { let joined = a + \"x\"; joined |> h.run }",
+            "def f :: bool -> (string -> string) -> (string -> string) -> string -> string\nfn f c g h a = { let joined = a + \"x\"; joined |> (if c then g else h) }",
+            "def two :: own string -> i64 -> string\nfn two s _ = s\ndef f :: string -> (i64 -> string)\nfn f a = { let joined = a + \"x\"; joined |> two }",
+            "def f :: (utf8string -> utf8string) -> utf8string -> utf8string\nfn f cb a = { let joined = a + u8\"x\"; joined |> cb }",
         ] {
             for wasm in [false, true] {
                 let ir = emit(source, wasm);
@@ -354,6 +360,14 @@ fn escaping_concatenation_keeps_the_heap() {
                 assert!(body.contains(".append(") || body.contains(".concat("), "{body}");
             }
         }
+    let strn_pipe =
+        "def f :: (string -> string) -> i64 -> string\nfn f cb n = { let s = str n; s |> cb }";
+    for wasm in [false, true] {
+        let ir = emit(strn_pipe, wasm);
+        let body = function(&ir, "f");
+        assert!(!body.contains("alloca [40 x i8]"), "{body}");
+        assert!(!body.contains("@tz.string.new("), "{body}");
+    }
 }
 
 #[test]

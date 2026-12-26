@@ -2,11 +2,13 @@
 //! the rule; the expected verdicts follow the emitter's own behavior, which
 //! `tests/effects_alloc_conservative.rs` checks against the IR of the whole corpus.
 
-use tsuzuri::analyze;
+use tsuzuri::{analyze, analyze_current};
 
 const MAIN: &str = "def main :: unit -> i32 = \\() -> 0\n";
 const PRELUDE: &str = "record P { x: i64, y: i64 }\nunion Tree = Leaf | Node of (Tree * i64 * Tree)\n\
                        def takes :: string -> i64 = \\s -> s.length\n\
+                       def borrows :: ref string -> i64 = \\s -> s.length\n\
+                       def owns :: own string -> i64 = \\s -> s.length\n\
                        def curry_add :: i64 -> i64 -> i64 = \\a b -> a + b\n";
 
 fn verdict(function: &str) -> Result<(), String> {
@@ -74,6 +76,12 @@ fn new_array_is_alloc() {
 fn string_literal_read_in_place_is_not_alloc() {
     no_alloc("def f :: i64 -> i64 = \\n ->\n    let s = \"hello\"\n    s.length + n");
     no_alloc("def f :: i64 -> bool = \\n -> String.has_pfx \"he\" \"hello\"");
+    no_alloc("def f :: i64 -> i64 = \\n ->\n    let s = \"hello\"\n    (ref s |> borrows) + n");
+    // In the current edition (2028), `takes :: string -> i64` borrows its parameter.
+    let current = format!(
+        "{PRELUDE}@no_alloc\ndef f :: i64 -> i64 = \\n ->\n    let s = \"hello\"\n    (s |> takes) + n\n{MAIN}"
+    );
+    analyze_current(&current).unwrap_or_else(|error| panic!("{current}\n{}", error.message));
 }
 
 #[test]
@@ -84,6 +92,18 @@ fn moved_string_literal_is_alloc() {
     );
     alloc(
         "def f :: i64 -> string = \\_n -> \"hello\"",
+        "leaves its slot",
+    );
+    alloc(
+        "def f :: i64 -> i64 = \\n ->\n    let s = \"hello\"\n    (s |> owns) + n",
+        "leaves its slot",
+    );
+    alloc(
+        "def f :: i64 -> i64 = \\n ->\n    let s = \"hello\"\n    match s |> Maybe.Some with\n    | Maybe.Some t -> t.length + n\n    | Maybe.None -> n",
+        "leaves its slot",
+    );
+    alloc(
+        "def f :: i64 -> i64 = \\n ->\n    let s = \"hello\"\n    let g = \\(x: string) -> x.length\n    (s |> g) + n",
         "leaves its slot",
     );
 }
