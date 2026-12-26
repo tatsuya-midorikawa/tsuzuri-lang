@@ -160,4 +160,7 @@ fn d128_keeps_tz_soft_and_non_decimal_programs_link_neither() {
     let err = analyze("const BAD: d64 = 1.0d64 + 2.0d64\n0\n")
         .expect_err("decimal const binary arithmetic must stay E1026");
     assert_eq!(err.code, "E1026");
+
+    let zero_exp_ok = analyze("let z: d64 = 0e2147483648\n0\n");
+    assert!(zero_exp_ok.is_ok(), "{zero_exp_ok:?}");
 }

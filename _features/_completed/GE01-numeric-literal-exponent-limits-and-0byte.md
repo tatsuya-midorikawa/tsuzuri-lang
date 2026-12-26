@@ -7,10 +7,10 @@
 | 優先度 | P3（欠陥 1〜3 は、指数が `i32` か `i64` の限界に達するリテラルだけで起き、欠陥 4 は `0byte` の 1 つの綴りだけで、`0uy` と書けば避けられるため） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [D15](_completed/D15-fixed-point-decimal-primitives.md)（`fixed_point_literal` を追加したチケット）, [D16](_completed/D16-rational-primitives.md)（`rational_literal` を追加したチケット）, [NL04](_completed/NL04-sbyte-byte-ubyte-short-suffix-priority.md)（`0xFFbyte` の字句解析と整形を直したチケット。`0byte` は対象に入っていない）, [GD58](_completed/GD58-bigint-wide-literals-type-alias-and-patterns.md)（2^128 以上の整数リテラルを `rational_literal`・`fixed_point_literal` に渡すチケット。指数のない文字列を渡すだけで、指数の変換は変えないので、どちらを先に直してもよい） |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 関連 | [D15](D15-fixed-point-decimal-primitives.md)（`fixed_point_literal` を追加したチケット）, [D16](D16-rational-primitives.md)（`rational_literal` を追加したチケット）, [NL04](NL04-sbyte-byte-ubyte-short-suffix-priority.md)（`0xFFbyte` の字句解析と整形を直したチケット。`0byte` は対象に入っていない）, [GD58](GD58-bigint-wide-literals-type-alias-and-patterns.md)（2^128 以上の整数リテラルを `rational_literal`・`fixed_point_literal` に渡すチケット。指数のない文字列を渡すだけで、指数の変換は変えないので、どちらを先に直してもよい） |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:6086`・`:6111`・`:6122`・`:6167` と `NUM-036` が定める動作に合わせる修正で、言語仕様は変えない） |
 | 影響 | 欠陥 1: 丸めで桁が繰り上がり、指数が `i32::MAX` になる `d32`・`d64`・`d128` のリテラル。欠陥 2: 指数が `i64::MIN` になる `r64`・`r128` のリテラル。欠陥 3: 値が 0 か、0 に丸められる `d32`・`d64`・`d128` のリテラルと、値が 0 の `r64`・`r128`・`fix64<S>`・`fix128<S>` のリテラルで、書いた指数が `i32`（10 進）か `i64`（有理数・固定小数点）に入らないもの。欠陥 4: `0byte` を書いたプログラム |
@@ -256,18 +256,34 @@ let zero_b_is_always_the_binary_prefix (rest:list chr)
 
 ## 受け入れ条件
 
-- [ ] 欠陥 1 のプログラムと、表で「パニック」とした綴りが、dev と release のどちらの `check` でも `E1009` になる。
-- [ ] 欠陥 2 のプログラムと、表で「パニック」とした綴りが、dev の `check` で `E1003`（`rational literal is outside the range of ...`）になる。
-- [ ] 欠陥 3 の 1 つ目のプログラムが `(0, 0, 0, 0, 0, 0, 0.00, 0)` を、2 つ目のプログラムが `(0, 0, 0, 0, 0, 0, 0, 0, 0.00)` を `-O0` と `-O3` で標準エラー出力へ出力し、終了コードが 0 になる。最後の表の各行も「期待」の列のとおりになる。
-- [ ] 欠陥 4 のプログラムが `0` を標準エラー出力へ出力し、`let a: [byte] = [0byte, 1byte]` が受理される。`tsuzuri fmt` が `0byte` を `0uy` に書き換え、2 回目の実行で変更がない。
-- [ ] 現在受理される次の綴りの値が変わらない: `99999995e88hm`（`1e+96`）、`99999994e89hm`（`9.999999e+96`）、`0b0byte`・`00byte`・`0x0byte`（どれも `0`）、`10byte`（`10`）。
-- [ ] 「進め方」5 のテストがあり、「進め方」6 のコマンドがすべて通る。
-- [ ] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通る。
+- [x] 欠陥 1 のプログラムと、表で「パニック」とした綴りが、dev と release のどちらの `check` でも `E1009` になる。
+- [x] 欠陥 2 のプログラムと、表で「パニック」とした綴りが、dev の `check` で `E1003`（`rational literal is outside the range of ...`）になる。
+- [x] 欠陥 3 の 1 つ目のプログラムが `(0, 0, 0, 0, 0, 0, 0.00, 0)` を、2 つ目のプログラムが `(0, 0, 0, 0, 0, 0, 0, 0, 0.00)` を `-O0` と `-O3` で標準エラー出力へ出力し、終了コードが 0 になる。最後の表の各行も「期待」の列のとおりになる。
+- [x] 欠陥 4 のプログラムが `0` を標準エラー出力へ出力し、`let a: [byte] = [0byte, 1byte]` が受理される。`tsuzuri fmt` が `0byte` を `0uy` に書き換え、2 回目の実行で変更がない。
+- [x] 現在受理される次の綴りの値が変わらない: `99999995e88hm`（`1e+96`）、`99999994e89hm`（`9.999999e+96`）、`0b0byte`・`00byte`・`0x0byte`（どれも `0`）、`10byte`（`10`）。
+- [x] 「進め方」5 のテストがあり、「進め方」6 のコマンドがすべて通る。
+- [ ] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通る（バッチ統合フェーズで実行）。
 
 ## 対象外
 
-- 2^128 以上のサフィックスなし整数リテラルが、`bigint` や `f64` の文脈でも `E0002` になる不具合（`src/parser.rs` の `integer`）。[GD58](_completed/GD58-bigint-wide-literals-type-alias-and-patterns.md) で扱います。
-- サフィックスのない数値リテラルをまとめて型付けするときに、結果が要素の順序で変わる不具合（[GA82](_completed/GA82-unsuffixed-literal-group-typing-order.md)）。
-- `Rational.approximate` と有理数の `+`・`-` の不具合（[GD71](_completed/GD71-rational-approximate-and-zero-plus-min.md)）と、実行時の `Parse.parse`、有理数の指数表記、固定小数点の `%` の不具合（[GD77](GD77-fixed-rational-parse-exponent-remainder.md)）。どちらもリテラルの変換は変えません。
-- 補間文字列の最初の `{B}` が `E0001` になる不具合（`src/lexer.rs` の `no_byte_suffix`、[GD39](_completed/GD39-bare-return-operand-and-interpolation-b-hole.md)）。
+- 2^128 以上のサフィックスなし整数リテラルが、`bigint` や `f64` の文脈でも `E0002` になる不具合（`src/parser.rs` の `integer`）。[GD58](GD58-bigint-wide-literals-type-alias-and-patterns.md) で扱います。
+- サフィックスのない数値リテラルをまとめて型付けするときに、結果が要素の順序で変わる不具合（[GA82](GA82-unsuffixed-literal-group-typing-order.md)）。
+- `Rational.approximate` と有理数の `+`・`-` の不具合（[GD71](GD71-rational-approximate-and-zero-plus-min.md)）と、実行時の `Parse.parse`、有理数の指数表記、固定小数点の `%` の不具合（[GD77](../GD77-fixed-rational-parse-exponent-remainder.md)）。どちらもリテラルの変換は変えません。
+- 補間文字列の最初の `{B}` が `E0001` になる不具合（`src/lexer.rs` の `no_byte_suffix`、[GD39](GD39-bare-return-operand-and-interpolation-b-hole.md)）。
 - `fx`・`qfx` のスケールを省略したとき、書いた指数からスケールを決める規則。`0e-19fx` のように値が 0 でも、スケールが上限を超えれば `E1003` のままです。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/numeric.rs`: 指数の解釈を `literal_exponent`（±2^40 に丸める）へ統一し、`decimal_literal` の指数計算を `i64` に変更した。`rational_literal` と `fixed_point_literal` でも `literal_exponent` を使い、`rational_literal` の負指数処理に `effective_exp.unsigned_abs()` を用いた。
+  - `src/lexer.rs`: `binary_prefix` を追加し、`0byte` を 2 進接頭辞ではなく 10 進の `0` と `byte` サフィックスとして読むように `Lexer::number` と `numeric_suffix` を修正した。
+  - 回帰テストを `src/numeric.rs`・`src/lexer.rs`・`tests/rational.rs`・`tests/fixed_point.rs`・`tests/decimal_fast_path.rs`・`tests/formatter.rs` に追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --status-level pass --lib numeric::tests lexer::tests`: 16 passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --status-level pass --test suite_numeric rational:: fixed_point:: decimal_fast_path::`: 11 passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --status-level pass --test suite_frontend formatter::`: 48 passed
+  - `target/debug/tsuzuri check` / `run`（`-O0`・`-O3`）で欠陥 1〜4 と既存綴りの動作を確認した。
+- 文書: `docs/language.md` および `tsuzuri-docs` は修正後の仕様をすでに記述しているため変更なし。
+- 変更ファイル: `src/numeric.rs`, `src/lexer.rs`, `tests/rational.rs`, `tests/fixed_point.rs`, `tests/decimal_fast_path.rs`, `tests/formatter.rs`, `_features/_completed/GE01-numeric-literal-exponent-limits-and-0byte.md`
