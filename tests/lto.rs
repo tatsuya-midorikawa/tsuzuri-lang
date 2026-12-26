@@ -3150,3 +3150,141 @@ fn gc18_thin_lto_wasm_fixed_arrays_match_full() {
     }
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn gd76_stamp_size_attributes_handles_optnone_clauses_and_target_attributes() {
+    use tsuzuri::driver::lto::stamp_size_attributes;
+
+    let input = "\
+declare i64 @external(i64)
+define i64 @plain(i64 %x) nounwind {
+entry:
+  ret i64 %x
+}
+define i64 @with_clauses(i64 %x) nounwind section \".text.hot\" !dbg !7 {
+entry:
+  ret i64 %x
+}
+define i64 @direct_optnone(i64 %x) noinline optnone nounwind {
+entry:
+  ret i64 %x
+}
+define i64 @group_optnone(i64 %x) #0 {
+entry:
+  ret i64 %x
+}
+define i64 @already_minsize(i64 %x) #1 {
+entry:
+  ret i64 %x
+}
+define i64 @cpu_variant(i64 %x) nounwind \"target-features\"=\"+avx2\" {
+entry:
+  ret i64 %x
+}
+attributes #0 = { noinline optnone nounwind }
+attributes #1 = { minsize nounwind }
+";
+
+    let os = stamp_size_attributes(input, false).unwrap();
+    assert!(os.contains("declare i64 @external(i64)\n"), "{os}");
+    assert!(
+        os.contains("define i64 @plain(i64 %x) nounwind optsize {\n"),
+        "{os}"
+    );
+    assert!(
+        os.contains(
+            "define i64 @with_clauses(i64 %x) nounwind optsize section \".text.hot\" !dbg !7 {\n"
+        ),
+        "{os}"
+    );
+    assert!(
+        os.contains("define i64 @direct_optnone(i64 %x) noinline optnone nounwind {\n"),
+        "{os}"
+    );
+    assert!(
+        os.contains("define i64 @group_optnone(i64 %x) #0 {\n"),
+        "{os}"
+    );
+    assert!(
+        os.contains("define i64 @already_minsize(i64 %x) #1 optsize {\n"),
+        "{os}"
+    );
+    assert!(
+        !os.contains("define i64 @plain(i64 %x) nounwind optsize minsize"),
+        "-Os must not add minsize:\n{os}"
+    );
+    assert!(
+        os.contains("attributes #0 = { noinline optnone nounwind }\n"),
+        "{os}"
+    );
+    assert!(
+        os.contains("attributes #1 = { minsize nounwind }\n"),
+        "{os}"
+    );
+    assert_eq!(
+        stamp_size_attributes(&os, false).unwrap(),
+        os,
+        "idempotent -Os"
+    );
+
+    let oz = stamp_size_attributes(input, true).unwrap();
+    assert!(
+        oz.contains("define i64 @plain(i64 %x) nounwind optsize minsize {\n"),
+        "{oz}"
+    );
+    assert!(
+        oz.contains("define i64 @with_clauses(i64 %x) nounwind optsize minsize section \".text.hot\" !dbg !7 {\n"),
+        "{oz}"
+    );
+    assert!(
+        oz.contains("define i64 @direct_optnone(i64 %x) noinline optnone nounwind {\n"),
+        "{oz}"
+    );
+    assert!(
+        oz.contains("define i64 @group_optnone(i64 %x) #0 {\n"),
+        "{oz}"
+    );
+    // Group #1 already carries `minsize`, so only `optsize` is added on the definition line.
+    assert!(
+        oz.contains("define i64 @already_minsize(i64 %x) #1 optsize {\n"),
+        "{oz}"
+    );
+    assert_eq!(
+        stamp_size_attributes(&oz, true).unwrap(),
+        oz,
+        "idempotent -Oz"
+    );
+
+    // Composing with `stamp_target_attributes` must preserve features on `@plain` even though
+    // `@cpu_variant` carries its own `"target-features"`.
+    let cpu = TargetAttributes::new("apple-m1", None, Some("+neon,+crc"));
+    let stamped = stamp_target_attributes(&oz, &cpu).unwrap();
+    let plain_line = stamped
+        .lines()
+        .find(|line| line.starts_with("define i64 @plain("))
+        .unwrap();
+    let cpu_line = stamped
+        .lines()
+        .find(|line| line.starts_with("define i64 @cpu_variant("))
+        .unwrap();
+    let plain_group = plain_line
+        .split_whitespace()
+        .find(|tok| tok.starts_with('#'))
+        .unwrap();
+    let cpu_group = cpu_line
+        .split_whitespace()
+        .find(|tok| tok.starts_with('#'))
+        .unwrap();
+    assert_ne!(
+        plain_group, cpu_group,
+        "plain and @cpu functions must not share a target-attribute group:\n{stamped}"
+    );
+    let plain_attrs = stamped
+        .lines()
+        .find(|line| line.starts_with(&format!("attributes {plain_group} =")))
+        .unwrap();
+    assert!(
+        plain_attrs.contains("\"target-features\"=\"+neon,+crc\""),
+        "plain function lost target-features:\n{stamped}"
+    );
+}

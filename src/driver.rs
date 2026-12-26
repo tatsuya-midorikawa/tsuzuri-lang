@@ -852,9 +852,10 @@ pub const MAX_WASM64_MEMORY: u64 = 1 << 34;
 
 /// The LLVM optimization level of a build: `-O0` to `-O3` and the size levels `-Os` and `-Oz`.
 /// None of them enables fast-math or any other change of the language's meaning. The size levels
-/// change what Clang does with the IR, and `-O0`, `-Os` and `-Oz` leave out the one attribute that
-/// forces the inlining of known closures on native targets (`llvm::without_closure_inlining`);
-/// `build` and `run` accept them.
+/// pass `-Os`/`-Oz` to Clang, stamp `optsize` (and `minsize` for `-Oz`) onto the IR definitions
+/// sent to Clang (leaving `--emit llvm` unchanged, GD76), skip typed-AST simplification, and
+/// omit the attribute that forces inlining of known closures on native targets
+/// (`llvm::without_closure_inlining`); `build` and `run` accept them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptLevel {
     O0,
@@ -5853,6 +5854,12 @@ fn build_complete_keyed_inner(
                 }
                 prune::strip_unroll_enable_hints_in_place(&mut text);
             }
+            // GD76: LLVM 23 removed the `Os`/`Oz` pass-pipeline levels for IR input and relies on
+            // function attributes (`optsize` / `minsize`). Stamp them after `--emit llvm` has
+            // returned and before target-attribute stamping / Clang compilation.
+            if matches!(options.optimization, OptLevel::Os | OptLevel::Oz) {
+                text = lto::stamp_size_attributes(&text, options.optimization == OptLevel::Oz)?;
+            }
             // The attributes make a host's inliner accept the functions, and for `+simd128` keep the SIMD of a function
             // through the link. A WebAssembly function without SIMD carries none: it inlines without them.
             if (options.emit == Emit::Bitcode || effective_lto == LtoMode::Thin)
@@ -9994,13 +10001,22 @@ fn build_runtime_job_specs(
                         crate::runtime_cache::numeric_source_for(numeric_families),
                     )
                 };
+            let source: Cow<'static, str> =
+                if matches!(plan.options.optimization, OptLevel::Os | OptLevel::Oz) {
+                    Cow::Owned(lto::stamp_size_attributes(
+                        source,
+                        plan.options.optimization == OptLevel::Oz,
+                    )?)
+                } else {
+                    Cow::Borrowed(source)
+                };
             let output = directory.join(format!("{unit}.o"));
             specs.push(RuntimeJobSpec {
                 kind: RuntimeJobKind::Numeric,
                 stage: RuntimeJobStage::PreUnit,
                 unit,
                 input,
-                source: Cow::Borrowed(source),
+                source,
                 args: args.clone(),
                 output,
                 stage_label: "",
@@ -10010,12 +10026,22 @@ fn build_runtime_job_specs(
             });
         }
         if plan.runtime_symbols.prefix("tsuzuri_math_") {
+            let math_raw = crate::runtime_cache::math_source();
+            let math_source: Cow<'static, str> =
+                if matches!(plan.options.optimization, OptLevel::Os | OptLevel::Oz) {
+                    Cow::Owned(lto::stamp_size_attributes(
+                        math_raw,
+                        plan.options.optimization == OptLevel::Oz,
+                    )?)
+                } else {
+                    Cow::Borrowed(math_raw)
+                };
             specs.push(RuntimeJobSpec {
                 kind: RuntimeJobKind::Math,
                 stage: RuntimeJobStage::PreUnit,
                 unit: Cow::Borrowed("math"),
                 input: Cow::Borrowed("math.ll"),
-                source: Cow::Borrowed(crate::runtime_cache::math_source()),
+                source: math_source,
                 args: args.clone(),
                 output: directory.join("math.o"),
                 stage_label: "",
