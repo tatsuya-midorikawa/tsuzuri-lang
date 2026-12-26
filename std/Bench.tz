@@ -1,6 +1,9 @@
 /// Runs `setup` once, then `run` on a borrow of its value `iterations` times, and returns the
 /// nanoseconds the runs took. Neither `setup` nor the drop of its value is timed.
 ///
+/// Each iteration passes both a borrow of the input and the result of `run` to `Bench.consume`
+/// so the optimizer cannot hoist `run` out of the timed loop.
+///
 /// ```tsuzuri
 /// bench "sum of 1e6" = Bench.with_input (\_ -> new [i64](1000000, \i -> i)) (\values -> Array.sum values)
 /// ```
@@ -9,11 +12,20 @@ def with_input :: own (unit -> 'a) -> own (ref 'a -> 'b) -> own i64 -> i64 = \se
     let start = Bench.now()
     let mut index = 0
     while index < iterations do
+        Bench.consume (ref value)
         Bench.consume (run (ref value))
         index = index + 1
     Bench.now() - start
 
+@inline(never)
+private def round :: ref (unit -> 'b) -> unit = \run ->
+    Bench.consume ((deref run) ())
+
 /// Calls `run` `iterations` times and returns the nanoseconds the calls took.
+///
+/// Each iteration runs inside a non-inlined helper that passes the result to `Bench.consume`
+/// so the optimizer cannot hoist `run` out of the timed loop; the reported time includes one
+/// function call per iteration.
 ///
 /// ```tsuzuri
 /// bench "format a number" = Bench.of (\_ -> str 123456789)
@@ -22,6 +34,6 @@ def of :: own (unit -> 'b) -> own i64 -> i64 = \run iterations ->
     let start = Bench.now()
     let mut index = 0
     while index < iterations do
-        Bench.consume (run ())
+        round (ref run)
         index = index + 1
     Bench.now() - start

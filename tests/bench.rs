@@ -883,3 +883,182 @@ fn cli_rejects_wasm_and_invalid_samples() {
     assert_eq!(error.code, "E2000");
     clean(&root);
 }
+
+fn optimize_ir(ir: &str, opt: &str, name: &str) -> String {
+    static IR_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-bench-ir-{name}-{}-{}-{}",
+        std::process::id(),
+        IR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        opt.trim_start_matches('-')
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let in_ll = dir.join("in.ll");
+    let out_ll = dir.join("out.ll");
+    std::fs::write(&in_ll, ir).unwrap();
+    let output = Command::new(&clang)
+        .args(["-x", "ir", opt, "-S", "-emit-llvm", "-Wno-override-module"])
+        .arg(&in_ll)
+        .arg("-o")
+        .arg(&out_ll)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "clang {opt} failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let optimized = std::fs::read_to_string(&out_ll).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    optimized
+}
+
+fn llvm_function_body<'a>(ir: &'a str, marker: &str) -> &'a str {
+    let def_pos = ir
+        .lines()
+        .find_map(|line| {
+            (line.starts_with("define ") && line.contains(marker))
+                .then(|| line.as_ptr() as usize - ir.as_ptr() as usize)
+        })
+        .unwrap_or_else(|| panic!("missing function `{marker}` in IR:\n{ir}"));
+    let tail = &ir[def_pos..];
+    let end = tail
+        .find("\n}")
+        .map(|offset| offset + 2)
+        .unwrap_or(tail.len());
+    &tail[..end]
+}
+
+fn between_bench_now(body: &str) -> &str {
+    let first = body
+        .find("@tsuzuri_bench_now()")
+        .unwrap_or_else(|| panic!("missing start @tsuzuri_bench_now():\n{body}"));
+    let after_first = &body[first + "@tsuzuri_bench_now()".len()..];
+    let second = after_first
+        .find("@tsuzuri_bench_now()")
+        .unwrap_or_else(|| panic!("missing end @tsuzuri_bench_now():\n{body}"));
+    &after_first[..second]
+}
+
+#[test]
+fn bench_helpers_do_not_hoist_pure_work_out_of_timed_loop() {
+    let common = r#"
+def mix :: i64 -> i64 -> i64 = \rounds seed ->
+    let mut total = 0
+    for i in 0 ..< rounds do
+        total = total ^^^ (i * i * seed + 7)
+    total
+
+def rec fib :: i64 -> i64 = \n ->
+    if n < 2 then n else fib (n - 1) + fib (n - 2)
+"#;
+    let cases = [
+        (
+            "mix-tuple",
+            r#"bench "mix, tuple input" = Bench.with_input (\() -> (100000, 3)) (\pair -> match pair with | (rounds, seed) -> mix rounds seed)"#,
+            "xor ",
+            false,
+        ),
+        (
+            "mix-array",
+            r#"bench "mix, array input" = Bench.with_input (\() -> [100000, 3]) (\xs -> mix xs[0] xs[1])"#,
+            "xor ",
+            false,
+        ),
+        (
+            "fib-array",
+            r#"bench "fib, array input" = Bench.with_input (\() -> [25]) (\xs -> fib xs[0])"#,
+            "tz.fn.Main.fib",
+            false,
+        ),
+        (
+            "fib-of",
+            r#"bench "fib, no input" = Bench.of (\() -> fib 25)"#,
+            "tz.fn.Bench.round",
+            true,
+        ),
+    ];
+
+    for (tag, decl, expected_in_timed, is_of) in cases {
+        let source = format!("{common}\n{decl}\n");
+        let module = tsuzuri::analyze(&source).unwrap();
+        let raw_ir = tsuzuri::llvm::emit_bench_runner(&module, &[0]).unwrap();
+        for opt in ["-O1", "-O3"] {
+            let opt_ir = optimize_ir(&raw_ir, opt, tag);
+            let sample = llvm_function_body(&opt_ir, "@tsuzuri_bench_sample(");
+            let timed = between_bench_now(sample);
+            assert!(
+                timed.contains(expected_in_timed),
+                "{tag} {opt}: expected `{expected_in_timed}` inside timed loop, got:\n{timed}"
+            );
+            if is_of {
+                let round = llvm_function_body(&opt_ir, "tz.fn.Bench.round");
+                assert!(
+                    (round.contains("call i64 %") || round.contains("tz.fn.Main.fib"))
+                        && round.contains("asm sideeffect"),
+                    "{tag} {opt}: expected Bench.round to invoke callback and asm sideeffect:\n{round}"
+                );
+            } else {
+                assert!(
+                    timed.matches("asm sideeffect").count() >= 2,
+                    "{tag} {opt}: expected input and output consume barriers inside timed loop:\n{timed}"
+                );
+            }
+        }
+    }
+
+    // Smoke-check end-to-end `tsuzuri bench` JSON output without wall-clock thresholds.
+    let combined = format!(
+        "{common}\n{}\n{}\n{}\n{}\n",
+        cases[0].1, cases[1].1, cases[2].1, cases[3].1
+    );
+    let root = project("no-hoist", &[("Main.tz", &combined)]);
+    let path = root.to_str().unwrap();
+    let output = tsuzuri(&["bench", path, "--json", "--samples", "1", "-O3"], &root);
+    assert!(output.status.success(), "{output:?}");
+    let rows = json_lines(&output);
+    let benches: Vec<_> = rows.iter().filter(|row| row["type"] == "bench").collect();
+    assert_eq!(benches.len(), 4, "{rows:?}");
+    for row in benches {
+        assert_eq!(row["status"], "passed", "{row}");
+        assert_eq!(row["unit"], "ms", "{row}");
+        assert!(row["iterations"].as_i64().unwrap_or(0) >= 1, "{row}");
+    }
+    clean(&root);
+}
+
+#[test]
+fn bench_of_borrows_opaque_capturing_callback_without_per_iteration_allocations() {
+    let source = r#"
+@inline(never)
+def choose :: i64 -> (unit -> i64) = \seed ->
+    let xs = [seed, seed + 1, seed + 2, seed + 3]
+    if seed > 0 then
+        \() -> xs[0] + xs[1] + xs[2] + xs[3]
+    else
+        \() -> xs[0] * 2
+
+bench "opaque capturing callback" =
+    let f = choose 7
+    Bench.of f
+"#;
+    let root = project("of-opaque-allocs", &[("Main.tz", source)]);
+    let path = root.to_str().unwrap();
+    for opt in ["-O0", "-O3"] {
+        let output = tsuzuri(
+            &["bench", path, "--allocs", "--json", "--samples", "1", opt],
+            &root,
+        );
+        assert!(output.status.success(), "{opt}: {output:?}");
+        let rows = json_lines(&output);
+        let row = rows
+            .iter()
+            .find(|row| row["type"] == "bench")
+            .unwrap_or_else(|| panic!("{opt}: missing bench row in {rows:?}"));
+        assert_eq!(row["status"], "passed", "{opt}: {row}");
+        assert_eq!(row["alloc_calls"].as_u64(), Some(0), "{opt}: {row}");
+        assert_eq!(row["alloc_bytes"].as_u64(), Some(0), "{opt}: {row}");
+    }
+    clean(&root);
+}
