@@ -7944,12 +7944,14 @@ fn check_modules_collect(
     let objc_members = declare_objc_sends(
         &mut names,
         types,
+        modules,
         &mut function_declarations,
         &mut external_functions,
         &mut trusted_by_id,
     );
     let com_methods = declare_com_methods(
         &mut names,
+        modules,
         &mut function_declarations,
         &mut external_functions,
         &mut trusted_by_id,

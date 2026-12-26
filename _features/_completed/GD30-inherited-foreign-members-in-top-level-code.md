@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | W25・M02・M03 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（継承したメンバーの呼び出しを構文の 27 の位置に置いて実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が受理すると決めているプログラムを受理する修正） |
 | 影響 | `Main.tz` の最上位のコード。`extern interface`、`extern class`、`extern class sync` の継承したメンバー。すべてのターゲットの `check`・`build`・`run` |
@@ -65,12 +65,26 @@ IKid.base (ref kid)
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`-O0` と `-O3` で `7` を表示し、終了コード 0 で終わる。
-- [ ] 表の `extern "NSObject" class Kid : NSObject` の 2 つの形が、`check` を通り、実行できる。
-- [ ] 最上位のコードで、宣言していないメンバー（`IKid.missing (ref kid)`）を呼ぶと、今と同じ `E1002` になる。
-- [ ] 最上位のコードを持たないプログラムの IR は変わらない: `tests/fixtures/com_objects/Main.tz` の `--emit llvm` の出力が HEAD と同じである。
-- [ ] `cargo nextest run --locked --test suite_ffi com_` と `cargo nextest run --locked --test suite_ffi objc_` が通る。
+- [x] 再現プログラムが、`-O0` と `-O3` で `7` を表示し、終了コード 0 で終わる。
+- [x] 表の `extern "NSObject" class Kid : NSObject` の 2 つの形が、`check` を通り、実行できる。
+- [x] 最上位のコードで、宣言していないメンバー（`IKid.missing (ref kid)`）を呼ぶと、今と同じ `E1002` になる。
+- [x] 最上位のコードを持たないプログラムの IR は変わらない: `tests/fixtures/com_objects/Main.tz` の `--emit llvm` の出力が HEAD と同じである。
+- [x] `cargo nextest run --locked --test suite_ffi com_` と `cargo nextest run --locked --test suite_ffi objc_` が通る。
 
 ## 対象外
 
 - 最上位の `do!` をまたいで、`extern interface` か既定の `extern class` の値を使うこと（今の `E1013` のまま）。
+
+## 実装と検証（2026-12-27）
+
+- 実装: `src/check/ffi_objc_com.rs` の `declare_objc_sends` と `declare_com_methods` に `modules: &[ModuleInput<'_>]` を渡し、`ModuleOrigin::User` かつ `entry == true` のモジュールの `program.entry` を関数本体と同じ `visit` で走査するよう修正した。
+- 回帰テスト: `tests/com_objects.rs` に `gd30_inherited_com_methods_in_top_level_code`、`tests/objc_send.rs` に `gd30_inherited_objc_members_in_top_level_code` を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告なし
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi --status-level pass -E 'test(/com_|objc_/)'`: 105 passed, 0 failed
+  - 再現プログラムの `tsuzuri run -O0` / `tsuzuri run -O3`: どちらも `7` を出力し終了コード 0
+  - `extern "NSObject" class Kid : NSObject`（通常および `sync`）: `check`・`run` ともに成功
+  - `tests/fixtures/com_objects` の `--emit llvm`: 修正前と完全一致
+- 文書: 仕様書は既に継承メンバーの派生名呼び出しを規定しているため変更なし。
+- 変更ファイル: `src/check/ffi_objc_com.rs`, `src/check.rs`, `tests/com_objects.rs`, `tests/objc_send.rs`, `_features/_completed/GD30-inherited-foreign-members-in-top-level-code.md`

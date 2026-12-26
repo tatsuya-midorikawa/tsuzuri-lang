@@ -681,3 +681,40 @@ def use_child :: ref Shop::Vault.ITicker -> Shop::Vault.ITicker.Methods -> i32 =
         ("Main.tz", "0\n"),
     ]);
 }
+
+#[test]
+fn gd30_inherited_com_methods_in_top_level_code() {
+    let base = r#"
+extern interface IBase : Com.IUnknown "11111111-1111-1111-1111-111111111111" {
+    base :: unit -> i32
+}
+extern interface IKid : IBase "22222222-2222-2222-2222-222222222222" {
+    own :: unit -> i32
+}
+
+def base_impl :: ref IKid -> i64 -> i32 = \_self token -> token as i32
+def own_impl :: ref IKid -> i64 -> i32 = \_self token -> token as i32 + 1
+
+let kid: IKid = Com.object 7 (IKid.Methods { base: FnPtr.of base_impl, own: FnPtr.of own_impl })
+"#;
+
+    let inherited = format!("{base}IKid.base (ref kid)\n");
+    let module = analyze_ok(&inherited);
+    let ir = llvm::emit_target(&module, Entry::Console, false).expect("IR for IKid.base");
+    assert!(
+        ir.contains("%tz.com.slot."),
+        "expected vtable dispatch for inherited IKid.base in IR"
+    );
+
+    let own = format!("{base}IKid.own (ref kid)\n");
+    let own_module = analyze_ok(&own);
+    let own_ir = llvm::emit_target(&own_module, Entry::Console, false).expect("IR for IKid.own");
+    assert!(
+        own_ir.contains("%tz.com.slot."),
+        "expected vtable dispatch for IKid.own in IR"
+    );
+
+    let missing = format!("{base}IKid.missing (ref kid)\n");
+    let err = analyze_err(&missing);
+    assert_eq!(err.code, "E1002");
+}

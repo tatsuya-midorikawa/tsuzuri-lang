@@ -1844,6 +1844,7 @@ fn qualify_objc_type_from(
 pub(in crate::check) fn declare_objc_sends(
     names: &mut Names,
     types: TypeContext<'_>,
+    modules: &[ModuleInput<'_>],
     function_declarations: &mut Vec<(String, FunctionDecl)>,
     external_functions: &mut BTreeMap<usize, HostImport>,
     trusted_by_id: &mut BTreeMap<usize, u8>,
@@ -1891,8 +1892,8 @@ pub(in crate::check) fn declare_objc_sends(
             pairs.insert((qualified.clone(), member.name.clone()));
         }
     }
-    // The inherited members and `Super` sends that the program names in some body.
-    for (module, function) in function_declarations.iter() {
+    // The inherited members and `Super` sends that the program names in some body or entry expression.
+    let mut collect = |module: &str, root: &Expr| {
         let mut visit = |expression: &Expr| {
             let ExprKind::Field(_, field) = &expression.kind else {
                 return;
@@ -1925,9 +1926,27 @@ pub(in crate::check) fn declare_objc_sends(
                 }
             }
         };
-        function.body.visit(&mut visit);
+        root.visit(&mut visit);
+    };
+    for (module, function) in function_declarations.iter() {
+        collect(module, &function.body);
         for contract in &function.contracts {
-            contract.condition.visit(&mut visit);
+            collect(module, &contract.condition);
+        }
+    }
+    for &ModuleInput {
+        name: module,
+        program,
+        origin,
+        entry,
+        ..
+    } in modules
+    {
+        if origin == ModuleOrigin::User
+            && entry
+            && let Some(expression) = &program.entry
+        {
+            collect(module, expression);
         }
     }
     let named = |name: String, span: Span| TypeExpr {
@@ -3734,6 +3753,7 @@ pub(in crate::check) struct ComMethodCheck {
 /// of a declared `extern interface` and for every inherited method named in the program.
 pub(in crate::check) fn declare_com_methods(
     names: &mut Names,
+    modules: &[ModuleInput<'_>],
     function_declarations: &mut Vec<(String, FunctionDecl)>,
     external_functions: &mut BTreeMap<usize, HostImport>,
     trusted_by_id: &mut BTreeMap<usize, u8>,
@@ -3752,7 +3772,7 @@ pub(in crate::check) fn declare_com_methods(
             pairs.insert((qualified.clone(), slot.name.clone()));
         }
     }
-    for (module, function) in function_declarations.iter() {
+    let mut collect = |module: &str, root: &Expr| {
         let mut visit = |expression: &Expr| {
             let ExprKind::Field(_, field) = &expression.kind else {
                 return;
@@ -3772,9 +3792,27 @@ pub(in crate::check) fn declare_com_methods(
                 pairs.insert((owner_name, member.to_owned()));
             }
         };
-        function.body.visit(&mut visit);
+        root.visit(&mut visit);
+    };
+    for (module, function) in function_declarations.iter() {
+        collect(module, &function.body);
         for contract in &function.contracts {
-            contract.condition.visit(&mut visit);
+            collect(module, &contract.condition);
+        }
+    }
+    for &ModuleInput {
+        name: module,
+        program,
+        origin,
+        entry,
+        ..
+    } in modules
+    {
+        if origin == ModuleOrigin::User
+            && entry
+            && let Some(expression) = &program.entry
+        {
+            collect(module, expression);
         }
     }
     for (owner, method_name) in pairs {
