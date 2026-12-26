@@ -567,6 +567,9 @@ fn error_pattern which =
     | 99 -> "()"
     | 100 -> "\\-"
     | 101 -> "[\\-]"
+    | 102 -> "(?:a{0}b{0}){1000}"
+    | 103 -> "(?:(?:(?:(?:){1000}){1000}){1000}){1000}"
+    | 104 -> String.repeat 63 (ref "(?:") + String.repeat 1 (ref "(?:)") + String.repeat 63 (ref "){1000}")
     | _ -> ""
 
 def property_name :: i64 -> string

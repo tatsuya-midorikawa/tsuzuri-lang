@@ -808,10 +808,11 @@ private def parse :: ref string -> Result<Tree, Error> = \pattern ->
                 else
                     let last = Vec.len (ref items) - 1
                     let child = items[last]
-                    let id = Vec.len (ref tree)
-                    let size = repeat_size tree[child + 5] minimum maximum
-                    tree = add_node tree NODE_REPEAT child minimum maximum (if lazy then 0 else 1) size
-                    items = Vec.push_owned id (Vec.truncate last items)
+                    if tree[child + 5] != 0 then
+                        let id = Vec.len (ref tree)
+                        let size = repeat_size tree[child + 5] minimum maximum
+                        tree = add_node tree NODE_REPEAT child minimum maximum (if lazy then 0 else 1) size
+                        items = Vec.push_owned id (Vec.truncate last items)
                     repeatable = false
                     pos = end
         else

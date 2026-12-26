@@ -7,10 +7,10 @@
 | 優先度 | P2（30 文字のパターンのコンパイルに、CPU 時間で約 8 秒かかる。40 文字では 2 時間以上【推定】。外部から受け取ったパターンをコンパイルするプログラムだけが影響を受ける。結果は正しい） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW23](PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
+| 後続 | [PW23](../PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | D09・D27・GD17（同じファイルを変えるので、1 つずつマージする） |
-| 親 | [PW23](PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 親 | [PW23](../PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（資源上限の境界を実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正とテストは、GD17 の修正と一緒にソースの複製に当てて試し、`regex` の E2E テスト（native と wasm32 の `-O0`・`-O3`）が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（受理するパターンと一致の結果は変わらない） |
 | 影響 | `Regex.compile`。命令を 1 つも出さない本体（`(?:)`、`a{0}`、その並び）を、`{n}` で 2 段以上繰り返すパターン。最適化レベルとターゲットによらない（x86-64、Windows、WebAssembly では測っていない） |
@@ -63,13 +63,32 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` の 3 行の時間が、どれも 10 ミリ秒以下になる（手元で確かめ、CI の合否には使わない）。
-- [ ] 「進め方」2 の 3 件のパターンが受理され、入力 `b` で `Regex.find` が `Some (0, 0)` を返す。
-- [ ] `(?:(a){0}){3}b` を `b` に使った `Regex.captures` が、今と同じ `[(0, 1), (-1, -1)]` を返す。
-- [ ] `(?:(?:(?:a){1000}){1000}){1000}` は `TooLarge`、`(?:){1001}` は `TooLarge`、`(?:)**` は `Syntax` のままである。
-- [ ] `node tests/regex-cases.mjs` と `node tests/features.mjs target/debug/tsuzuri regex` が、既存の期待値を変えずに通る。
+- [x] `Main.tz` の 3 行の時間が、どれも 10 ミリ秒以下になる（手元で確かめ、CI の合否には使わない）。
+- [x] 「進め方」2 の 3 件のパターンが受理され、入力 `b` で `Regex.find` が `Some (0, 0)` を返す。
+- [x] `(?:(a){0}){3}b` を `b` に使った `Regex.captures` が、今と同じ `[(0, 1), (-1, -1)]` を返す。
+- [x] `(?:(?:(?:a){1000}){1000}){1000}` は `TooLarge`、`(?:){1001}` は `TooLarge`、`(?:)**` は `Syntax` のままである。
+- [x] `node tests/regex-cases.mjs` と `node tests/features.mjs target/debug/tsuzuri regex` が、既存の期待値を変えずに通る。
 
 ## 対象外
 
 - 命令を出す本体の中に、空の部分を多数並べたパターン（`(?:(?:a(?:)…(?:)){1000}){9}`）。時間は、コピーの数（10,000 命令以下）と、パターンの長さ（65,536 単位以下）の積で抑えられる。上限に近い 64,018 文字のパターンで、CPU 時間は 0.36 秒だった。
 - 資源上限の値と、`TooLarge` の条件。
+
+## 実装と検証（2026-12-27）
+
+- 実装: 手順 1・2 を実装した。
+  - `std/Regex.tz`: `parse` の `NODE_REPEAT` 生成箇所で `tree[child + 5] != 0` のときだけ `NODE_REPEAT` を追加するようにし、0 命令の本体は量指定子・上限検査後にそのまま残すようにした。
+  - `tests/regex-cases.mjs`・`tests/fixtures/regex/Cases.tz`: `compileCases` に `(?:a{0}b{0}){1000}`、`(?:(?:(?:(?:){1000}){1000}){1000}){1000}`、64 段入れ子の `{ repeat: ["(?:", 63, "(?:)", 1, "){1000}", 63], kind: null }` を追加し、`Cases.tz` を再生成した（`tests/regex-v8.mjs` の既存期待値は不変）。
+- 前後計測（同一マシン macOS arm64・`target/debug/tsuzuri run Main.tz --no-cache -O3`、資源上限は不変：繰り返し回数 1,000・入れ子 64・命令 10,000）:
+  - `(?:(?:(?:){100}){100}){100}`: `6347 us` -> `60 us`
+  - `(?:(?:(?:){200}){200}){200}`: `49020 us` -> `4 us`
+  - `(?:(?:(?:){400}){400}){400}`: `388123 us` -> `2 us`
+- 検証コマンドと結果:
+  - 受け入れ確認プログラム（`-O0`・`-O3`）: 3 件の `Regex.find` が `Some (0, 0)`、`(?:(a){0}){3}b` の `Regex.captures` が `[(0, 1), (-1, -1)]`、`(?:(?:(?:a){1000}){1000}){1000}` と `(?:){1001}` が `TooLarge`、`(?:)**` が `Syntax` を確認
+  - `node tests/regex-cases.mjs`: `2661 expectations` pass
+  - `node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri regex`: 2661 cases passed（native/WASM O0/O3）
+  - `cargo fmt --all -- --check`: pass
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_name_ledger) | test(std_argument_order)'`: 29 passed
+- 文書: 受理パターンと一致結果に仕様変更がないため更新不要。
+- 変更ファイル: `std/Regex.tz`, `tests/regex-cases.mjs`, `tests/fixtures/regex/Cases.tz`, `_perfs/_completed/PR84-regex-counted-empty-body-compile-time.md`

@@ -303,6 +303,9 @@ export const compileCases = [
   { pattern: "()", kind: null },
   { pattern: "\\-", kind: null },
   { pattern: "[\\-]", kind: null },
+  { pattern: "(?:a{0}b{0}){1000}", kind: null },
+  { pattern: "(?:(?:(?:(?:){1000}){1000}){1000}){1000}", kind: null },
+  { repeat: ["(?:", 63, "(?:)", 1, "){1000}", 63], kind: null },
 ];
 
 // `property_hash` names: every name of `\p{...}` and two unknown ones.
