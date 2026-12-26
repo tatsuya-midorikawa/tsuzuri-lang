@@ -127,13 +127,15 @@ fn staying_locals_with(
                 pending.push((&fe.source, true));
                 pending.push((&fe.body, false));
             }
-            TypedExprKind::Binary(_, left, right) if left.ty.is_string() => {
+            TypedExprKind::Binary(operator, left, right)
+                if *operator != BinaryOp::Pipe && left.ty.is_string() =>
+            {
                 pending.push((left, true));
                 pending.push((right, true));
             }
             TypedExprKind::Binary(BinaryOp::Pipe, left, right) => {
                 pending.push((left, false));
-                pending.push((right, false));
+                pending.push((right, true));
             }
             TypedExprKind::Call(callee, arguments) => {
                 pending.push((callee, true));
@@ -619,6 +621,54 @@ mod tests {
         let staying = staying_locals(&function.body);
         assert!(staying.contains(&bindings[0].0.id));
         assert!(!staying.contains(&bindings[1].0.id));
+    }
+
+    #[test]
+    fn staying_locals_classifies_pipeline_like_call() {
+        for (label, source, want_s, want_g) in [
+            (
+                "call",
+                "def f :: (string -> string) -> string -> string -> i64 -> i64 -> (string * i64) = \\cb a b n m ->\n\
+                     let s = a + b\n\
+                     let g = \\x -> x * n + m\n\
+                     (cb s, g 3)",
+                false,
+                true,
+            ),
+            (
+                "pipe",
+                "def f :: (string -> string) -> string -> string -> i64 -> i64 -> (string * i64) = \\cb a b n m ->\n\
+                     let s = a + b\n\
+                     let g = \\x -> x * n + m\n\
+                     (s |> cb, 3 |> g)",
+                false,
+                true,
+            ),
+            (
+                "pipe string lhs into local closure",
+                "def f :: string -> string -> i64 -> i64 -> i64 = \\a b n m ->\n\
+                     let s = a + b\n\
+                     let g = \\(x: string) -> x.length * n + m\n\
+                     s |> g",
+                false,
+                true,
+            ),
+        ] {
+            let module = crate::analyze(source).unwrap();
+            let function = module
+                .functions
+                .iter()
+                .find(|function| function.name == "f")
+                .unwrap();
+            let TypedExprKind::Block { bindings, .. } = &function.body.kind else {
+                panic!("{label}")
+            };
+            let staying = staying_locals(&function.body);
+            let s_id = bindings.iter().find(|(l, _)| l.name == "s").unwrap().0.id;
+            let g_id = bindings.iter().find(|(l, _)| l.name == "g").unwrap().0.id;
+            assert_eq!(staying.contains(&s_id), want_s, "{label}: s");
+            assert_eq!(staying.contains(&g_id), want_g, "{label}: g");
+        }
     }
 
     #[test]

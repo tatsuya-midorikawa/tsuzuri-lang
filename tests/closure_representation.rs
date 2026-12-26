@@ -838,6 +838,10 @@ def framed :: i64 -> bool -> i64 = \\n up ->
     let m = n * n
     let f = if up then \\x -> x + m * n else \\x -> x * m - n
     f 10
+def framed_piped :: i64 -> bool -> i64 = \\n up ->
+    let m = n * n
+    let f = if up then \\x -> x + m * n else \\x -> x * m - n
+    10 |> f
 ";
 
 /// The body of `Main.<name>`, and for each call of a function value in it whether it borrows the
@@ -905,19 +909,21 @@ fn a_call_consumes_a_function_value_at_its_last_use() {
         }
         // The environment of a closure that only reads is in the frame, and the call lends it. A heap
         // environment has the call to itself: it consumes the environment, and nothing is left to drop.
-        let (body, calls) = calls(&ir, "framed");
-        assert_eq!(calls, [!windows], "framed {kind}\n{body}");
-        assert_eq!(
-            body.contains("@tz.alloc("),
-            windows,
-            "framed {kind}\n{body}"
-        );
-        let mut absent = vec!["@tz.env.clone.", "@tz.closure.clone"];
-        if windows {
-            absent.push("@tz.closure.drop");
-        }
-        for name in absent {
-            assert!(!body.contains(name), "framed {kind}\n{body}");
+        for name in ["framed", "framed_piped"] {
+            let (body, calls) = calls(&ir, name);
+            assert_eq!(calls, [!windows], "{name} {kind}\n{body}");
+            assert_eq!(
+                body.contains("@tz.alloc("),
+                windows,
+                "{name} {kind}\n{body}"
+            );
+            let mut absent = vec!["@tz.env.clone.", "@tz.closure.clone"];
+            if windows {
+                absent.push("@tz.closure.drop");
+            }
+            for symbol in absent {
+                assert!(!body.contains(symbol), "{name} {kind}\n{body}");
+            }
         }
         for (name, borrows) in [
             ("once", &[true][..]),

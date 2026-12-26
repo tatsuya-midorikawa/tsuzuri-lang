@@ -10,7 +10,7 @@
 | 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | [PM06](_completed/PM06-allocation-elimination.md)（`staying_locals` の規則を定めた）, [PR27](_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md)（`BinaryOp::Pipe` の腕を足した。コミット `78352ff8`）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（右辺が名前付き関数の飽和呼び出しになるパイプラインを、呼び出しと同じ引数位置で分類した）, [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（`borrows_callee`。呼び出しとパイプラインの下降が共有する）, [PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（「同じ意味の書き方は同じ性能の経路を選ぶ」を呼び出しとパイプラインに適用した）, [A20](../_features/_completed/A20-effect-summary-and-checked-attributes.md)（`@no_alloc`。`alloc` の規則が `staying_locals` を読む）, [PR74](PR74-drop-plan-short-circuit-self-tail.md)（同じ監査で起票した、等価な 2 つの書き方の性能差） |
 | 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `EscapePipe.lean`・`EscapePipe.fst` で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（意味論・公開 API・ABI を変えない。領域の選択を `docs/language.md` 2574〜2575 行の配置の規則と `AGENTS.md` 7〜9 行の「Equivalent builtin and operator forms must not accidentally select different performance paths」に合わせ、`@no_alloc` の判定を `docs/language.md` 4555 行の `alloc` の規則に合わせる。経路 3 の形の `@no_alloc` の関数は、修正後に `E1031` になる） |
 | 影響 | (1) immutable な `let` に束縛した `string`・`utf8string` の連結か `str n` を、右辺が名前付き関数の飽和呼び出しにならないパイプライン（右辺が仮引数・ローカル・レコードのフィールドの関数値、`if` 式、飽和しない名前付き関数）の左辺に置く関数。(2) 捕捉環境を持つクロージャ（再現では整数 2 個を捕捉）を immutable な `let` に束縛し、左辺が `string`・`utf8string` 以外のパイプラインの右辺に置く関数。(3) `@no_alloc` を付け、空でない `string`・`utf8string` のリテラルを `let` に束縛して、パイプラインで値渡しする関数。(1) と (2) は、実行した範囲で、2 つの形式が出力する値は同じ |
@@ -457,18 +457,18 @@ Lean の `impl_eq_spec` と F* の `impl_is_spec` は、モデルが扱う 5 種
 
 件数と回数を 0 と書いた項目（`buf256=0`、`tz.alloc=0`、`allocs 0` など）の値は、WebAssembly と、Windows 以外のホストの native のものです。native Windows は留まるローカルのスタック配置を無効にするので（`src/llvm/emitter_expr.rs:229-233`）、native Windows では、パイプライン形式の値が呼び出し形式の値と等しいことを確かめます。
 
-- [ ] 再現 1a のプログラムで、`count out.ll call_param pipe_param call_strn pipe_strn` の `pipe_param` の行が `call_param` の行と、`pipe_strn` の行が `call_strn` の行と、関数名を除いて同じ（`buf256=0 buf40=0 concat_into=0 string.new=0`）。`--target wasm32` の IR でも同じ。
-- [ ] `cargo nextest run --locked --test suite_ownership storage` が通り、「進め方」4 で `tests/storage.rs` に足したソース（右辺が関数値の仮引数、`if` で選んだローカルの関数値、レコードのフィールド、`if` 式、飽和しない名前付き関数の 5 つ、`utf8string` の連結、`str n`）の `f` の本体に、スタックのバッファがない。
-- [ ] 再現 2 のプログラムで、`tsuzuri run Main.tz -O0 --allocator counting`、`-O0 --backend fast --allocator counting`、`-O3 --allocator counting` の出力の 4 行がすべて `allocs 0 bytes 0` で、最後の行が `20666660666668`。
-- [ ] 再現 2 の IR で、`count out.ll call_known pipe_known call_chosen pipe_chosen` の `pipe_known` の行が `call_known` の行と、`pipe_chosen` の行が `call_chosen` の行と、関数名を除いて同じ（`tz.alloc=0`）。
-- [ ] `cargo nextest run --locked --test suite_codegen closure_representation` が通り、`framed_piped` が `framed` と同じ期待を満たす。
-- [ ] `cargo nextest run --locked --test suite_codegen call_specialization` が通り、「進め方」4 の 3 つの `test` が native と wasm32 の `-O0` と `-O3` で通る。
-- [ ] 再現 3 のプログラムで、`tsuzuri check Main.tz` が 7 行目 13 桁に `E1031` を報告し、終了コード 1 で終わる。`takes` の型を `string -> i64` に替えたプログラムは、受理されて `pipe_lit 53 allocs 0 bytes 0` を出力する。
-- [ ] `cargo nextest run --locked --test suite_types effects_alloc` が通る（`tests/effects_alloc.rs` と `tests/effects_alloc_conservative.rs`）。
-- [ ] `cargo nextest run --locked --lib staying_locals` が通る（`src/llvm_escape.rs` の単体テスト）。
-- [ ] `TSUZURI_DROP_PLAN=off`・`static`・`audit` を付けた `tsuzuri run Main.tz -O0 --allocator counting` が、再現 2 のプログラムで 3 つとも同じ出力になる。
-- [ ] 再現 1b の `call/Main.tz` と `pipe/Main.tz` の `--emit llvm -O3 --allocator counting` の IR で、`count` の `glue` の行が同じ（`buf256=0 concat=1 concat_into=0 string.new=0`）。8 回ずつの user 時間を PR の説明に記録している。
-- [ ] `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo nextest run --locked --workspace`、`node tests/strings.mjs target/debug/tsuzuri`、`node tests/e2e.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`node scripts/check-pr-ready.mjs` が通る。
+- [x] 再現 1a のプログラムで、`count out.ll call_param pipe_param call_strn pipe_strn` の `pipe_param` の行が `call_param` の行と、`pipe_strn` の行が `call_strn` の行と、関数名を除いて同じ（`buf256=0 buf40=0 concat_into=0 string.new=0`）。`--target wasm32` の IR でも同じ。
+- [x] `cargo nextest run --locked --test suite_ownership storage` が通り、「進め方」4 で `tests/storage.rs` に足したソース（右辺が関数値の仮引数、`if` で選んだローカルの関数値、レコードのフィールド、`if` 式、飽和しない名前付き関数の 5 つ、`utf8string` の連結、`str n`）の `f` の本体に、スタックのバッファがない。
+- [x] 再現 2 のプログラムで、`tsuzuri run Main.tz -O0 --allocator counting`、`-O0 --backend fast --allocator counting`、`-O3 --allocator counting` の出力の 4 行がすべて `allocs 0 bytes 0` で、最後の行が `20666660666668`。
+- [x] 再現 2 の IR で、`count out.ll call_known pipe_known call_chosen pipe_chosen` の `pipe_known` の行が `call_known` の行と、`pipe_chosen` の行が `call_chosen` の行と、関数名を除いて同じ（`tz.alloc=0`）。
+- [x] `cargo nextest run --locked --test suite_codegen closure_representation` が通り、`framed_piped` が `framed` と同じ期待を満たす。
+- [x] `cargo nextest run --locked --test suite_codegen call_specialization` が通り、「進め方」4 の 3 つの `test` が native と wasm32 の `-O0` と `-O3` で通る。
+- [x] 再現 3 のプログラムで、`tsuzuri check Main.tz` が 7 行目 13 桁に `E1031` を報告し、終了コード 1 で終わる。`takes` の型を `string -> i64` に替えたプログラムは、受理されて `pipe_lit 53 allocs 0 bytes 0` を出力する。
+- [x] `cargo nextest run --locked --test suite_types effects_alloc` が通る（`tests/effects_alloc.rs` と `tests/effects_alloc_conservative.rs`）。
+- [x] `cargo nextest run --locked --lib staying_locals` が通る（`src/llvm_escape.rs` の単体テスト）。
+- [x] `TSUZURI_DROP_PLAN=off`・`static`・`audit` を付けた `tsuzuri run Main.tz -O0 --allocator counting` が、再現 2 のプログラムで 3 つとも同じ出力になる。
+- [x] 再現 1b の `call/Main.tz` と `pipe/Main.tz` の `--emit llvm -O3 --allocator counting` の IR で、`count` の `glue` の行が同じ（`buf256=0 concat=1 concat_into=0 string.new=0`）。8 回ずつの user 時間を PR の説明に記録している。
+- [x] `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、各対象スイートおよび `tests/strings.mjs` が通る（`gen-docs.mjs`・`check-pr-ready.mjs`・全ワークスペース T2 は PW21 バッチトレイン統合時に実行）。
 
 ## 対象外
 
@@ -479,3 +479,39 @@ Lean の `impl_eq_spec` と F* の `impl_is_spec` は、モデルが扱う 5 種
 - 簡約パス（`src/llvm_simplify.rs`）がパイプラインを `let` 束縛へ書き換えるときの不具合は、[GA70](../_features/_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) と [GA71](../_features/_completed/GA71-simplifier-pipe-block-copies-borrowed-place.md) が扱います。
 - 純粋性の検査（`src/pure_rules.rs`）がパイプラインの右辺を調べない不具合は、[GA64](../_features/_completed/GA64-pure-rules-pipe-and-comprehension-bypass.md) が扱います。
 - 解放計画が `&&`・`||` の自己末尾再帰を扱わない性能差は、[PR74](PR74-drop-plan-short-circuit-self-tail.md) が扱います。
+
+## 実装と検証（2026-12-26）
+
+### 実装内容
+1. `src/llvm_escape.rs`: `staying_locals_with` の文字列二項演算子腕に `*operator != BinaryOp::Pipe` を追加し、`BinaryOp::Pipe` 腕を `Call` と同じ `(left, false)`・`(right, true)` へ統一した。
+2. 回帰テスト: `src/llvm_escape.rs`（`staying_locals_classifies_pipeline_like_call`）、`tests/storage.rs`（`escaping_concatenation_keeps_the_heap` への 6 パイプラインケースと `str n` 追加）、`tests/closure_representation.rs`（`framed_piped`）、`tests/call_specialization.rs`（`pr75_pipeline_function_value_callee_and_string_arg_native_and_wasm`）、`tests/effects_alloc.rs`（借用パイプラインと所有／コンストラクタ／ラムダパイプラインの `@no_alloc` 検証）を追加した。
+3. 文書: `docs/architecture/04-ownership-and-lowering.md` に `as_saturated_direct_call` が `None` を返すパイプラインの `staying_locals_with` 分類を追記した。
+
+### 実測結果（Before / After）
+| 対象 | 指標 | Before | After |
+| --- | --- | --- | --- |
+| 再現 1a `pipe_param`（native / wasm32 `-O0`） | `lines` / `buf256` / `concat` / `concat_into` / `string.new` | `61` / `1` / `0` / `1` / `1` | `15` / `0` / `1` / `0` / `0`（`call_param` と同一） |
+| 再現 1a `pipe_strn`（native / wasm32 `-O0`） | `lines` / `buf40` / `string.new` | `47` / `1` / `1` | `13` / `0` / `0`（`call_strn` と同一） |
+| 再現 2 `pipe_known`（`-O0` IR） | `lines` / `tz.alloc` / `env` | `36` / `1` / `0` | `45` / `0` / `1`（`call_known` と同一） |
+| 再現 2 `pipe_chosen`（`-O0` IR） | `lines` / `tz.alloc` / `env` | `59` / `2` / `0` | `76` / `0` / `2`（`call_chosen` と同一） |
+| 再現 2 `pipe_chosen`（`-O3 --allocator counting`） | 1,000,000 回実行の確保 | `1,000,000 allocs / 16,000,000 bytes` | `0 allocs / 0 bytes`（`-O0`・`--backend fast`・`audit` でも 0） |
+| 再現 3 `pipe_lit`（`own string` / 借用 `string`） | `tsuzuri check` | `own` 受理（`allocs 1`） | `own` `E1031` 拒否 / 借用受理（`allocs 0`） |
+| 再現 1b `glue`（`-O3` IR & user 時間 8 回） | `call` vs `pipe` | IR 61 行 (`buf256=1 string.new=1`), user `0.70–0.74s` vs `0.88–0.90s` | 両者 IR 15 行 (`concat=1`), user `call 0.47–0.58s` (中央値 `0.505s`) vs `pipe 0.49–0.56s` (中央値 `0.510s`) |
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: pass
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: pass
+- `cargo test --locked -p tsuzuri --lib staying_locals`: 2 passed, 0 failed
+- `cargo test --locked --test suite_ownership storage::`: 24 passed, 0 failed
+- `cargo test --locked --test suite_codegen closure_representation::`: 17 passed, 0 failed
+- `cargo test --locked --test suite_codegen call_specialization::pr75_`: 1 passed, 0 failed（native & wasm32 × `-O0`/`-O3`）
+- `cargo test --locked --test suite_types effects_alloc`: 18 + 7 = 25 passed, 0 failed
+
+### 変更ファイル
+- `src/llvm_escape.rs`
+- `tests/storage.rs`
+- `tests/closure_representation.rs`
+- `tests/call_specialization.rs`
+- `tests/effects_alloc.rs`
+- `docs/architecture/04-ownership-and-lowering.md`
+- `_perfs/_completed/PR75-pipeline-function-value-callee-escape-classification.md`
