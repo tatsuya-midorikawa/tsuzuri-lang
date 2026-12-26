@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | A23・G18・NS05 |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（カバレッジの報告と実際に実行した行を、生成したプログラムで比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様が書いている対象に含める修正で、文書の約束を変えない） |
 | 影響 | `tsuzuri test`（native の `-O0`・`-O3`、`--backend fast`、wasm32）、`build`・`run` の `--overflow-report`、`tsuzuri test --coverage` |
@@ -94,13 +94,25 @@ DA:19,2
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri test Main.tz` が、既定・`-O3`・`--backend fast`・`--target wasm32` で `def` と `instance` の両方を失敗にし、`instance` の理由が `integer overflow wrapped at ./Main.tz:5:32 (i64 add)` になる。
-- [ ] `tsuzuri test Main.tz --allow-overflow --coverage out.lcov` が `4/6 lines` と報告し、`DA` の行が `5,1`・`10,1`・`11,1`・`13,0`・`15,0`・`19,2` の 6 行になる。
-- [ ] `Mul`・`Neg`・`Drop`・利用者のクラスの、具体的な型の `instance` のメソッドで折り返すテストが失敗する。
-- [ ] 具体的な型の `deriving` のメソッドと標準ライブラリの関数は、どちらの報告にも入らない。
-- [ ] `cargo nextest run --locked --test suite_numeric overflow_report::` と `cargo nextest run --locked --test suite_tooling coverage::` が通る。
+- [x] `tsuzuri test Main.tz` が、既定・`-O3`・`--backend fast`・`--target wasm32` で `def` と `instance` の両方を失敗にし、`instance` の理由が `integer overflow wrapped at ./Main.tz:5:32 (i64 add)` になる。
+- [x] `tsuzuri test Main.tz --allow-overflow --coverage out.lcov` が `4/6 lines` と報告し、`DA` の行が `5,1`・`10,1`・`11,1`・`13,0`・`15,0`・`19,2` の 6 行になる。
+- [x] `Mul`・`Neg`・`Drop`・利用者のクラスの、具体的な型の `instance` のメソッドで折り返すテストが失敗する。
+- [x] 具体的な型の `deriving` のメソッドと標準ライブラリの関数は、どちらの報告にも入らない。
+- [x] `cargo nextest run --locked --test suite_numeric overflow_report::` と `cargo nextest run --locked --test suite_tooling coverage::` が通る。
 
 ## 対象外
 
 - ジェネリックな型の `deriving` のメソッドが、特殊化した関数の `parent` のために数えられ、`record Pair<'a> { ... } deriving (Eq)` の宣言の行がカバレッジに出ること。余分な行が出る別の誤りで、このチケットの条件を足しても変わらない。
 - インスタンス化されないジェネリック関数がカバレッジに出ないこと。G18 の D8 が決めた動作である。
+
+## 実装と検証（2026-12-26）
+
+- 実装: `FunctionOrigin::is_user_code`（`provenance == Provenance::User || parent.is_some() || user_written_body`）を `src/check.rs` に追加し、`Report::covers`（`src/llvm_overflow.rs`）と `coverage::counted`（`src/coverage.rs`、`name != "$entry"` を維持）から共通で呼ぶように変更しました。
+- テスト: `tests/overflow_report.rs` に `concrete_instance_methods_are_reported`（`Add`・`Mul`・`Neg`・`Drop`・利用者クラス、`deriving (Eq)` と std 除外、`-O0`・`-O3`・`--backend fast`・`--target wasm32`）、`tests/coverage.rs` に `coverage_counts_concrete_instance_methods_and_skips_derived_ones`（`-O0`・`-O3` の lcov 厳密一致と `deriving (Eq)` 除外）を追加しました。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 件
+  - `cargo test --locked --test suite_numeric overflow_report::`: 30 passed
+  - `cargo test --locked --test suite_tooling coverage::`: 10 passed
+- 文書更新: なし（既存の仕様記述通り）。
+- 変更ファイル: `src/check.rs`, `src/llvm_overflow.rs`, `src/coverage.rs`, `tests/overflow_report.rs`, `tests/coverage.rs`, `_features/_completed/GB22-overflow-report-and-coverage-skip-instance-methods.md`

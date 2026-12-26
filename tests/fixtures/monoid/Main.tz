@@ -12,7 +12,7 @@ record Affine { scale: i64, shift: i64 }
 
 instance Monoid<Affine> {
     let empty = \() -> Affine { scale: 1, shift: 0 }
-    fn combine left right = Affine { scale: right.scale * left.scale, shift: right.scale * left.shift + right.shift }
+    fn combine left right = Affine { scale: Int.wrapping_mul right.scale left.scale, shift: Int.wrapping_add (Int.wrapping_mul right.scale left.shift) right.shift }
 }
 
 record Stats { count: i64, total: i64, largest: Maybe<i64> }

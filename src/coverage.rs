@@ -86,7 +86,8 @@ pub(crate) fn counted(function: &CheckedFunction) -> bool {
         && function.origin.bench.is_none()
         // Lifted lambdas and tzroutine bodies count; builtin, case, and export wrappers do not.
         && (!function.module.starts_with('$') || matches!(function.module.as_str(), "$lambda" | "$once"))
-        && (function.origin.provenance == Provenance::User || function.origin.parent.is_some())
+        && function.origin.is_user_code()
+        && function.name != "$entry"
         && !matches!(
             function.body.kind,
             TypedExprKind::HostCall(..) | TypedExprKind::DynDispatch { .. }

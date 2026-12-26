@@ -9,7 +9,6 @@ use std::rc::Rc;
 
 use super::*;
 use crate::overflow::{self, Operation, ScopeData, Site};
-use crate::syntax::Provenance;
 
 /// The sites of one emission, numbered in the order that emission first meets them (D3).
 pub(super) struct Report {
@@ -47,8 +46,7 @@ impl Report {
                 || matches!(function.module.as_str(), "$lambda" | "$once"))
             // The checker makes the top-level code of a file `$entry` and the body of a test
             // `$test.N`, generated functions.
-            && (function.origin.provenance == Provenance::User
-                || function.origin.parent.is_some()
+            && (function.origin.is_user_code()
                 || function.origin.test.is_some()
                 || function.name == "$entry")
             && !matches!(

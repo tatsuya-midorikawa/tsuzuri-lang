@@ -832,3 +832,114 @@ fn top_level_code_is_reported() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// GB22: concrete `instance` methods written by the user are covered by the overflow report
+/// across `-O0`, `-O3`, `--backend fast`, and `--target wasm32`.
+#[test]
+fn concrete_instance_methods_are_reported() {
+    let traits = "class Bump<'a> {\n    def bump :: 'a -> 'a\n}\n";
+    let program = "\
+record Money { cents: i64 }
+
+instance Add<Money> {
+    fn add p q =
+        Money { cents: p.cents + q.cents }
+}
+
+instance Mul<Money> {
+    fn mul p q =
+        Money { cents: p.cents * q.cents }
+}
+
+instance Neg<Money> {
+    fn neg p =
+        Money { cents: -p.cents }
+}
+
+record Guard { value: i64 }
+
+instance Drop<Guard> {
+    fn drop g =
+        ignore (g.value + 1)
+}
+
+instance Bump<Money> {
+    fn bump p =
+        Money { cents: p.cents + 1 }
+}
+
+record Derived { value: i64 } deriving (Eq)
+
+def plus :: Money -> Money -> Money = \\p q ->
+    Money { cents: p.cents + q.cents }
+
+const MAX: i64 = 9223372036854775807
+const MIN: i64 = -9223372036854775807 - 1
+
+test \"def\" = assert ((plus (Money { cents: MAX }) (Money { cents: 1 })).cents < 0)
+test \"add\" = assert ((Money { cents: MAX } + Money { cents: 1 }).cents < 0)
+test \"mul\" = assert ((Money { cents: MAX } * Money { cents: 2 }).cents < 0)
+test \"neg\" = assert ((-(Money { cents: MIN })).cents == MIN)
+test \"drop\" =
+    let _g = Guard { value: MAX }
+    assert true
+test \"class\" = assert ((Bump.bump (Money { cents: MAX })).cents < 0)
+test \"derived_and_std\" = assert (Derived { value: 1 } == Derived { value: 1 } && Array.sum [MAX, 1] < 0)
+";
+    let root = scratch("gb22-instance");
+    std::fs::write(root.join("Bump.tt"), traits).unwrap();
+    std::fs::write(root.join("Main.tz"), program).unwrap();
+    let path = cli_path();
+    let expected = [
+        (
+            "not ok 1 - Main def",
+            format!("integer overflow wrapped at {path}:33:28 (i64 add)"),
+        ),
+        (
+            "not ok 2 - Main add",
+            format!("integer overflow wrapped at {path}:5:32 (i64 add)"),
+        ),
+        (
+            "not ok 3 - Main mul",
+            format!("integer overflow wrapped at {path}:10:32 (i64 mul)"),
+        ),
+        (
+            "not ok 4 - Main neg",
+            format!("integer overflow wrapped at {path}:15:24 (i64 neg)"),
+        ),
+        (
+            "not ok 5 - Main drop",
+            format!("integer overflow wrapped at {path}:22:25 (i64 add)"),
+        ),
+        (
+            "not ok 6 - Main class",
+            format!("integer overflow wrapped at {path}:27:32 (i64 add)"),
+        ),
+    ];
+    for args in [
+        vec!["test", "."],
+        vec!["test", ".", "-O3"],
+        vec!["test", ".", "--backend", "fast"],
+        vec!["test", ".", "--target", "wasm32"],
+    ] {
+        let output = tsuzuri(&args, &root);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        for (header, reason) in &expected {
+            assert!(
+                stdout.contains(&format!("{header}\n  failure: {reason}\n")),
+                "{args:?}: missing {header} / {reason} in:\n{stdout}\nstderr:\n{stderr}"
+            );
+        }
+        assert!(
+            stdout.contains("ok 7 - Main derived_and_std\n"),
+            "{args:?}: {stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stdout.contains("1 passed; 6 failed; 0 ignored"),
+            "{args:?}: {stdout}\nstderr:\n{stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

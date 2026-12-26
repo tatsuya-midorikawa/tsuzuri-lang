@@ -338,3 +338,64 @@ fn runner_ir_without_coverage_has_no_counters() {
             .all(|line| line.ends_with("i64 1 monotonic"))
     );
 }
+
+#[test]
+fn coverage_counts_concrete_instance_methods_and_skips_derived_ones() {
+    // GB22: handwritten concrete `instance` methods are counted as lines (without `FN`/`FNDA`
+    // function entries), while concrete `deriving (Eq)` methods stay excluded.
+    let source = "\
+record Money { cents: i64 }
+
+instance Add<Money> {
+    fn add p q =
+        Money { cents: p.cents + q.cents }
+}
+
+instance Eq<Money> {
+    fn eq p q =
+        if p.cents == q.cents then
+            true
+        else
+            false
+    fn ne p q =
+        p.cents != q.cents
+}
+
+def plus :: Money -> Money -> Money = \\p q ->
+    Money { cents: p.cents + q.cents }
+
+record Derived { value: i64 } deriving (Eq)
+
+const MAX: i64 = 9223372036854775807
+
+test \"def\" = assert ((plus (Money { cents: MAX }) (Money { cents: 1 })).cents < 0)
+test \"instance\" = assert ((Money { cents: MAX } + Money { cents: 1 }).cents < 0)
+test \"equal\" = assert (plus (Money { cents: 1 }) (Money { cents: 2 }) == Money { cents: 3 } && Derived { value: 1 } == Derived { value: 1 })
+";
+    let root = project("gb22-instance", &[("Main.tz", source)]);
+    let expected = format!(
+        "TN:\nSF:{}\nFN:19,Main.plus\nFNDA:2,Main.plus\nFNF:1\nFNH:1\n\
+         DA:5,1\nDA:10,1\nDA:11,1\nDA:13,0\nDA:15,0\nDA:19,2\nLF:6\nLH:4\nend_of_record\n",
+        root.join("Main.tz").display()
+    );
+    for optimization in ["-O0", "-O3"] {
+        let report = root.join(format!("main{optimization}.info"));
+        let output = tsuzuri(
+            &root,
+            &[
+                "--allow-overflow",
+                "--coverage",
+                report.to_str().unwrap(),
+                optimization,
+            ],
+        );
+        assert!(output.status.success(), "{optimization}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.ends_with("\ncoverage: 4/6 lines (66.7%), 1/1 functions\n"),
+            "{optimization}: {stdout}"
+        );
+        assert_eq!(fs::read_to_string(&report).unwrap(), expected);
+    }
+    clean(&root);
+}
