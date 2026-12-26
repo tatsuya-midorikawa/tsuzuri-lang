@@ -214,7 +214,7 @@ ${types.map(([name, bits, signed]) => `    for (int pattern = 0; pattern < 5; ++
   const tallied = bytes.slice(0, 20).filter((b) => b === 1).length;
   const maskBits = (count) => 2 + 4 + (count > 0 ? 16 : 0) + (count >= 32 ? 32 : 0);
   const bits = maskBits(20) + maskBits(32) * 64 + maskBits(0) * 4096;
-  const line = `${dot} ${scaled} ${total} ${found} ${tallied} ${bits} ${bytes[0]}\n`;
+  const line = `${dot} ${scaled} ${total} ${found} ${tallied} ${bits} ${bytes[0]} 3 112\n`;
   for (const optimization of ["-O0", "-O3"]) {
     const binary = join(work, `versions${optimization}`);
     execute(compiler, ["build", "tests/fixtures/cpu_versions", optimization, "--no-cache", "-o", binary]);

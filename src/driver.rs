@@ -2227,6 +2227,8 @@ pub(crate) struct CpuFeatures {
     pub ssse3: bool,
     /// x86-64 AVX2: `vpshufb ymm` for 32-byte `Simd.swizzle_lanes16` (F23).
     pub avx2: bool,
+    /// x86-64 AVX-512F: used to detect `--cpu native` builds that may emit AVX-512 code at `-O0` (GB55).
+    pub avx512f: bool,
     /// AArch64 FEAT_FP16: binary16 arithmetic in single instructions.
     pub fp16: bool,
 }
@@ -2241,6 +2243,7 @@ impl CpuFeatures {
             fma: std::arch::is_x86_feature_detected!("fma"),
             ssse3: std::arch::is_x86_feature_detected!("ssse3"),
             avx2: std::arch::is_x86_feature_detected!("avx2"),
+            avx512f: std::arch::is_x86_feature_detected!("avx512f"),
             fp16: false,
         }
     }
@@ -2721,6 +2724,30 @@ fn compile_args(platform: Platform, macos: MacosChoice) -> Vec<OsString> {
 pub(crate) fn selector_args(platform: Platform, optimized: bool) -> &'static [&'static str] {
     if platform.aarch64() && !optimized {
         &["-fno-global-isel"]
+    } else {
+        &[]
+    }
+}
+
+/// Level bit for `"avx512"` in `crate::syntax::CPU_TARGETS` (GB55).
+const CPU_LEVEL_AVX512: u8 = 3;
+
+/// On x86-64 `-O0`, LLVM's FastISel crashes (`Cannot emit physreg copy instruction`) when an
+/// AVX-512 function calls a function returning a mask (`<N x i1>`) and uses the result in another
+/// basic block (GB55). Disable FastISel only when compiling unoptimized x86-64 program IR that
+/// either has an `@cpu ["avx512"]` function or targets `--cpu native` on an AVX-512F host.
+pub(crate) fn avx512_selector_args(
+    platform: Platform,
+    optimized: bool,
+    cpu: Cpu,
+    host: CpuFeatures,
+    has_avx512_cpu_attr: bool,
+) -> &'static [&'static str] {
+    if !optimized
+        && platform.arch_name() == "x86_64"
+        && (has_avx512_cpu_attr || (cpu == Cpu::Native && host.avx512f))
+    {
+        &["-mllvm", "-fast-isel=false"]
     } else {
         &[]
     }
@@ -4400,6 +4427,23 @@ fn build_complete_keyed_inner(
     let platform = options.platform();
     let fma = fma_for(options.backend, platform, options.target, options.cpu);
     let x86_simd = x86_simd_for(options.backend, platform, options.target, options.cpu);
+    let has_avx512_cpu_attr = !options.freestanding
+        && module
+            .functions
+            .iter()
+            .any(|function| (function.origin.cpu & (1 << CPU_LEVEL_AVX512)) != 0);
+    let host_features = if platform.cross() {
+        CpuFeatures::default()
+    } else {
+        CpuFeatures::detect()
+    };
+    let x86_avx512_selector = avx512_selector_args(
+        platform,
+        options.optimization != OptLevel::O0,
+        options.cpu,
+        host_features,
+        has_avx512_cpu_attr,
+    );
     // The IR of a native build follows the target, not the machine the compiler runs on.
     let _platform_scope = PlatformScope::enter(platform);
     let _fma_scope = crate::target::NativeFmaScope::enter(fma);
@@ -6126,6 +6170,7 @@ fn build_complete_keyed_inner(
                         args.extend(
                             selector_args(platform, options.optimization != OptLevel::O0)
                                 .iter()
+                                .chain(x86_avx512_selector.iter())
                                 .map(OsString::from),
                         );
                         if options.cpu == Cpu::Native {
@@ -6430,6 +6475,7 @@ fn build_complete_keyed_inner(
                     platform,
                     options.optimization != OptLevel::O0,
                 ));
+                clang.args(x86_avx512_selector);
             }
             if options.cpu == Cpu::Native {
                 clang.args(native_ir_cpu_args(platform.arch_name(), f16, fma)?);

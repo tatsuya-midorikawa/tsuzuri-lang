@@ -84,6 +84,24 @@ def mask_bits :: ref [ubyte] -> ubyte -> i64 -> i64 = \data needle count ->
         (if below count |> Simd.all then 32 else 0)
     direct + piped
 
+/// Mask-returning helper called across basic blocks in an AVX-512 version (GB55 A).
+def below4 :: i64 -> mask32x4 = \limit ->
+    let lanes: i32x4 = Simd.of_lanes4 0i32 1i32 2i32 3i32
+    Simd.lt lanes (Simd.splat (limit as i32))
+
+@cpu ["avx512"]
+def count4 :: i64 -> i64 = \limit ->
+    let hits = below4 limit
+    if limit > 0 then Int.count_ones (Simd.to_bitmask hits) else 0
+
+/// Helper invoking a function value on 256-bit vectors from an `@cpu` version (GB55 B).
+def twice :: (i32x8 -> i32x8) -> i32x8 -> i32x8 = \f v -> f (f v)
+
+@cpu ["avx2", "sve"]
+def relay_total :: ref [i32] -> i32 = \data ->
+    let v: i32x8 = Simd.load data 0
+    Simd.sum_lanes (twice (\x -> x + x) v)
+
 let left = Array.init 1003 (\index -> (index * 7 % 13 - 6) as i32)
 let right = Array.init 1003 (\index -> (index * 5 % 11 - 5) as i32)
 let mut floats: [f32] = Array.init 1003 (\index -> ((index % 17) as f32) * 0.25f32)
@@ -93,4 +111,5 @@ let mut scaled = 0.0
 for value in floats do scaled = scaled + (value as f64)
 let bytes = Array.init 32 (\k -> (k % 5) as ubyte)
 let bits = mask_bits (ref bytes) 3uy 20 + mask_bits (ref bytes) 3uy 32 * 64 + mask_bits (ref bytes) 3uy 0 * 4096
-$"{dot (ref left) (ref right)} {(scaled * 8.0) as i64} {(total (ref doubles) * 8.0) as i64} {find (ref bytes) 3uy} {tally (ref bytes) 1uy 20} {bits} {bytes[0]}"
+let seq8 = Array.init 8 (\k -> k as i32)
+$"{dot (ref left) (ref right)} {(scaled * 8.0) as i64} {(total (ref doubles) * 8.0) as i64} {find (ref bytes) 3uy} {tally (ref bytes) 1uy 20} {bits} {bytes[0]} {count4 3} {relay_total (ref seq8)}"

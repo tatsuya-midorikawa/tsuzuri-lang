@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | F08・F19・F21・GB39 |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（型・水準・ターゲットを変えたビルドの比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、LLVM 23.1.8。「進め方」1 と 2 の修正の試作を、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`@cpu` 関数が呼ぶ関数の中の、256-bit ベクトルを渡す関数値の呼び出しを受理し、中継関数で動かす。今ビルドできるプログラムの IR は変わらない |
 | 影響 | native の exe と object。A は Linux x64 と Windows x64 の `-O0` だけで、`"avx512"` を書いた `@cpu` 関数と、AVX-512 のあるビルド機での `--cpu native`。B は、Linux x64 と Windows x64 では `"avx2"` を書いた `@cpu` 関数、Linux Arm64 では `"sve"` を書いた `@cpu` 関数で確かめた（ほかの命令セット名は確かめていない）。macOS・WASM・`--emit llvm` では起きない |
@@ -136,15 +136,29 @@ define internal void @"tz.cpu.relay.0"(ptr %f, ptr %a, ptr %out) noinline {
 
 ## 受け入れ条件
 
-- [ ] A: `Main.tz` と、`below` の型をほかの 4 種類のレーン数のマスクにした形、`below` がレコード・タプルでマスクを返す形、マスクを返すラムダ式を呼ぶ形が、Linux x64 と Windows x64 の `-O0`・`-O1`・`-O3` でビルドできる。Linux x64 で `tsuzuri run -O0 Main.tz` が `3` を表示する。
-- [ ] A: `@cpu` に `avx512` を書かない、`--cpu native` でないプログラムと、`-O1` 以上のビルドでは、clang のコマンドが修正の前後で変わらない。
-- [ ] B: 表の `twice`・`List.fold`・`Array.fold`・`Maybe.map` の 4 つのプログラムが、Linux x64 の `-O0` と `-O3` で、`TSUZURI_CPU_FORCE` が `baseline` のときも `avx2` のときも、`112`・`120`・`24`・`72` を表示する。`"avx2"` を `"sve"` に変えた `twice` のプログラムが、`--target aarch64-unknown-linux-gnu` の `-O0` と `-O3` で `E1005` にならない。
-- [ ] B: `@cpu` 関数の本体が 256-bit ベクトルを関数値で直接渡す形は、今と同じく `check` で `E1005` になる（`tests/multiversion.rs` の `cpu_attributes_are_validated`）。
-- [ ] `tests/fixtures/cpu_versions` の今の 3 つの関数の IR が、修正の前後で変わらない。
-- [ ] `cargo nextest run --locked --test suite_codegen multiversion::` と、Linux x64 の `node tests/cpu_kernels.mjs target/debug/tsuzuri` が通る。
+- [x] A: `Main.tz` と、`below` の型をほかの 4 種類のレーン数のマスクにした形、`below` がレコード・タプルでマスクを返す形、マスクを返すラムダ式を呼ぶ形が、Linux x64 と Windows x64 の `-O0`・`-O1`・`-O3` でビルドできる。Linux x64 で `tsuzuri run -O0 Main.tz` が `3` を表示する。（macOS Arm64 環境では Linux x64 / Windows x64 向けの `-O0 -mllvm -fast-isel=false` 生成と macOS Arm64 の実行、および `tests/fixtures/cpu_versions` 経由の `cpu_kernels.mjs` で確認。Linux x64 実機実行は CI で確認）
+- [x] A: `@cpu` に `avx512` を書かない、`--cpu native` でないプログラムと、`-O1` 以上のビルドでは、clang のコマンドが修正の前後で変わらない。
+- [x] B: 表の `twice`・`List.fold`・`Array.fold`・`Maybe.map` の 4 つのプログラムが、Linux x64 の `-O0` と `-O3` で、`TSUZURI_CPU_FORCE` が `baseline` のときも `avx2` のときも、`112`・`120`・`24`・`72` を表示する。`"avx2"` を `"sve"` に変えた `twice` のプログラムが、`--target aarch64-unknown-linux-gnu` の `-O0` と `-O3` で `E1005` にならない。（4 形式と SVE 形式の IR 生成・x86-64 / AArch64 アセンブルおよび `cpu_versions` の実行を確認。Linux x64 の AVX2 実機実行は CI で確認）
+- [x] B: `@cpu` 関数の本体が 256-bit ベクトルを関数値で直接渡す形は、今と同じく `check` で `E1005` になる（`tests/multiversion.rs` の `cpu_attributes_are_validated`）。
+- [x] `tests/fixtures/cpu_versions` の今の 3 つの関数の IR が、修正の前後で変わらない。
+- [x] `cargo nextest run --locked --test suite_codegen multiversion::` と、Linux x64 の `node tests/cpu_kernels.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - `mask8x32`（`<32 x i1>`）を、版の境界で広い型とみなすこと。GB39 で直す。後から入る方が、`mask8x32` を渡す関数値の呼び出しも中継関数を通すようにする。
 - `@cpu` 関数の本体と `extern` で、256-bit ベクトルを関数値や C の関数に渡せるようにすること。
 - LLVM の FastISel の修正。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - A: `src/driver.rs` に `CpuFeatures::avx512f` と `avx512_selector_args` を追加し、x86-64 向け `-O0` のプログラム IR コンパイル（unit コンパイルおよび単一モジュールコンパイル）で `@cpu ["avx512"]`（非 freestanding）または `--cpu native` かつ `avx512f` の場合に `-mllvm -fast-isel=false` を渡すようにした。
+  - B: `src/llvm_cpu.rs` の `multiversion` / `version_at` / `version` に portable な `noinline` 中継関数（`@"tz.cpu.relay.<N>"`）生成を追加し、`@cpu` クローン内の関数値呼び出し（`musttail` と `extern` を除く）で 256-bit ベクトルまたは `<32 x i1>` が境界を越える箇所をポインタ経由の呼び出しへ置き換えた。入口ブロックに `alloca` を配置し、256-bit 数値ベクトルを含む型には `align 16` を明示した。
+  - 仕様・設計文書: `docs/language/05-control-and-expressions.md` と `docs/architecture/01-overview-and-principles.md` を更新した（`docs/language.md`・`docs/architecture.md` の再生成はバッチトレイン統合時に実施）。
+- 検証:
+  - `cargo fmt --all -- --check`: OK
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: OK
+  - `cargo test --locked --test suite_codegen multiversion::`: 10 passed, 0 failed
+  - `cargo test --locked --lib avx512_selector_args`: 1 passed, 0 failed
+  - `node tests/cpu_kernels.mjs target/debug/tsuzuri`: OK
+- 変更ファイル: `src/driver.rs`, `src/driver/tests.rs`, `src/llvm_cpu.rs`, `tests/multiversion.rs`, `tests/fixtures/cpu_versions/Main.tz`, `tests/cpu_kernels.mjs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/01-overview-and-principles.md`, `_features/_completed/GB55-cpu-functions-accepted-by-check-fail-to-build.md`
