@@ -1133,7 +1133,7 @@ def diagonal_view :: own i64 -> own i64 -> own i64 -> ref Tensor.View<'a> -> Res
             else
                 let rows = sh[a1]
                 let cols = sh[a2]
-                let r_start = if offset < 0 then -offset else 0
+                let r_start = if offset <= -rows then rows elif offset < 0 then -offset else 0
                 let c_start = if offset > 0 then offset else 0
                 let rem_r = if r_start < rows then rows - r_start else 0
                 let rem_c = if c_start < cols then cols - c_start else 0
@@ -2016,6 +2016,7 @@ private def qr_2d_core :: Elementary<'a> => own QrMode -> own i64 -> own i64 -> 
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
+    let eps: 'a = machine_eps ()
     let k_min = if m <= n then m else n
     let mut r_full = Array.copy src
     let mut q_full = new ['a](m * m, \idx -> if idx / m == idx % m then one else zero)
@@ -2024,11 +2025,19 @@ private def qr_2d_core :: Elementary<'a> => own QrMode -> own i64 -> own i64 -> 
         for i in k ..< m do
             norm_x = Math.hypot norm_x r_full[i * n + k]
         if norm_x > zero then
-            let x0 = r_full[k * n + k]
-            let alpha = if x0 >= zero then zero - norm_x else norm_x
+            let up = lift eps norm_x
+            let norm_scaled =
+                if up > one then
+                    let mut s = zero
+                    for i in k ..< m do
+                        s = Math.hypot s (r_full[i * n + k] * up)
+                    s
+                else norm_x
+            let x0 = r_full[k * n + k] * up
+            let alpha = if x0 >= zero then zero - norm_scaled else norm_scaled
             let v_len = m - k
             let mut v = new ['a](v_len, \idx ->
-                if idx == 0 then x0 - alpha else r_full[(k + idx) * n + k])
+                if idx == 0 then x0 - alpha else r_full[(k + idx) * n + k] * up)
             let mut norm_v = zero
             for x in ref v do norm_v = Math.hypot norm_v x
             if norm_v > zero then
@@ -2547,16 +2556,21 @@ def matrix_power :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<T
             match base_res with
             | Result.Error e -> Result.Error e
             | Result.Ok base_init ->
-                let mut exp_left = if power > 0 then power else 0 - power
+                let mut exp_left = Int.unsigned_abs power
                 let mut acc = id_bcast
+                let mut has_acc = false
                 let mut base = base_init
-                while exp_left > 0 do
-                    if exp_left % 2 == 1 then
-                        match mul_owned_tensors (ref acc) (ref base) with
-                        | Result.Ok nxt -> acc = nxt
-                        | Result.Error _ -> ()
-                    exp_left = exp_left / 2
-                    if exp_left > 0 then
+                while exp_left > 0i64u do
+                    if exp_left % 2i64u == 1i64u then
+                        if !has_acc then
+                            acc = Tensor.clone (ref base)
+                            has_acc = true
+                        else
+                            match mul_owned_tensors (ref acc) (ref base) with
+                            | Result.Ok nxt -> acc = nxt
+                            | Result.Error _ -> ()
+                    exp_left = exp_left / 2i64u
+                    if exp_left > 0i64u then
                         match mul_owned_tensors (ref base) (ref base) with
                         | Result.Ok sq -> base = sq
                         | Result.Error _ -> ()
@@ -2598,7 +2612,7 @@ private def slice_vec_norm :: Elementary<'a> => own VectorNorm -> ref ['a] -> 'a
         | VectorNorm.P p_f64 ->
             let p: 'a = p_f64 as 'a
             let scale = max_abs_slice values
-            if scale == zero || Math.is_nan scale then scale
+            if scale == zero || Math.is_nan scale || Math.is_infinite scale then scale
             else
                 let mut s = zero
                 for x in values do
@@ -3216,7 +3230,7 @@ private def tql2_tridiag :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] ->
                     let mut found_m = false
                     while m < n - 1 && !found_m do
                         let dd = Math.abs d[m] + Math.abs d[m + 1]
-                        if Math.abs e[m] <= eps * dd || e[m] == zero then found_m = true
+                        if Math.abs e[m] <= eps * dd || e[m] == zero || (iter >= 10 && Math.abs e[m] <= eps * eps) then found_m = true
                         else m = m + 1
                     if m == l then
                         done_l = true
@@ -3245,8 +3259,10 @@ private def tql2_tridiag :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] ->
                                 Array.write m zero (ref mut e)
                                 underflow = true
                             else
-                                s = f / r
-                                c = g / r
+                                let up = lift eps r
+                                let size = if up > one then Math.hypot (f * up) (g * up) else r
+                                s = f * up / size
+                                c = g * up / size
                                 g = d[i + 1] - p
                                 let r2 = (d[i] - g) * s + two * c * b
                                 p = s * r2
@@ -3276,8 +3292,8 @@ private def tql2_tridiag :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] ->
                 z[r * n + order[c]])
             Result.Ok (d_sorted, z_sorted)
 
-// Householder reduction of real symmetric `A` (symmetrizing `(A + A^T)/2`) to tridiagonal `Q^T A Q = T`.
-private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a] * ['a]), Error> = \n src ->
+// Dense single-component Householder reduction of real symmetric `A` to tridiagonal `Q^T A Q = T`.
+private def eigh_2d_dense :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a] * ['a]), Error> = \n src ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
@@ -3285,10 +3301,20 @@ private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a
     if n == 0 then Result.Ok ([], [])
     elif n == 1 then Result.Ok ([src[0]], [one])
     else
+        let eps: 'a = machine_eps ()
+        let mx = max_abs_slice src
+        let scale_exp: i32 =
+            if mx == zero || Math.is_nan mx || Math.is_infinite mx then 0i32
+            else
+                let (_, exp_mx) = Math.frexp mx
+                exp_mx
+        let neg_exp = 0i32 - scale_exp
         let mut a = new ['a](n * n, \idx ->
             let r = idx / n
             let c = idx % n
-            half * (src[r * n + c] + src[c * n + r]))
+            let sr = if scale_exp == 0i32 then src[r * n + c] else Math.ldexp src[r * n + c] neg_exp
+            let sc = if scale_exp == 0i32 then src[c * n + r] else Math.ldexp src[c * n + r] neg_exp
+            half * (sr + sc))
         let mut q = new ['a](n * n, \idx -> if idx / n == idx % n then one else zero)
         for k in 0i64 ..< (n - 2) do
             let v_len = n - (k + 1)
@@ -3296,10 +3322,18 @@ private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a
             for i in 0i64 ..< v_len do
                 sigma = Math.hypot sigma a[(k + 1 + i) * n + k]
             if sigma > zero then
-                let x0 = a[(k + 1) * n + k]
-                let alpha = if x0 >= zero then zero - sigma else sigma
+                let up = lift eps sigma
+                let sigma_scaled =
+                    if up > one then
+                        let mut s = zero
+                        for i in 0i64 ..< v_len do
+                            s = Math.hypot s (a[(k + 1 + i) * n + k] * up)
+                        s
+                    else sigma
+                let x0 = a[(k + 1) * n + k] * up
+                let alpha = if x0 >= zero then zero - sigma_scaled else sigma_scaled
                 let mut v = new ['a](v_len, \i ->
-                    if i == 0 then x0 - alpha else a[(k + 1 + i) * n + k])
+                    if i == 0 then x0 - alpha else a[(k + 1 + i) * n + k] * up)
                 let mut norm_v = zero
                 for x in ref v do norm_v = Math.hypot norm_v x
                 if norm_v > zero then
@@ -3319,8 +3353,9 @@ private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a
                             let r = k + 1 + i
                             let c = k + 1 + j
                             Array.write (r * n + c) (a[r * n + c] - v[i] * q_vec[j] - q_vec[i] * v[j]) (ref mut a)
-                    Array.write ((k + 1) * n + k) alpha (ref mut a)
-                    Array.write (k * n + (k + 1)) alpha (ref mut a)
+                    let alpha_unscaled = alpha / up
+                    Array.write ((k + 1) * n + k) alpha_unscaled (ref mut a)
+                    Array.write (k * n + (k + 1)) alpha_unscaled (ref mut a)
                     for i in 1i64 ..< v_len do
                         Array.write ((k + 1 + i) * n + k) zero (ref mut a)
                         Array.write (k * n + (k + 1 + i)) zero (ref mut a)
@@ -3335,7 +3370,96 @@ private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a
                             Array.write (row * n + col) (q[row * n + col] - sc * v[i]) (ref mut q)
         let d = new ['a](n, \i -> a[i * n + i])
         let e = new ['a](n, \i -> if i < n - 1 then a[(i + 1) * n + i] else zero)
-        tql2_tridiag n (ref d) (ref e) (ref q)
+        match tql2_tridiag n (ref d) (ref e) (ref q) with
+        | Result.Error err -> Result.Error err
+        | Result.Ok (evals, evecs) ->
+            if scale_exp == 0i32 then Result.Ok (evals, evecs)
+            else
+                let scaled_evals = new ['a](n, \i -> Math.ldexp evals[i] scale_exp)
+                Result.Ok (scaled_evals, evecs)
+
+// Partition real symmetric `A` into connected components so independent small blocks keep their own scale (GD45).
+private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a] * ['a]), Error> = \n src ->
+    let zero: 'a = 0i64 as 'a
+    let one: 'a = 1i64 as 'a
+    if n == 0 then Result.Ok ([], [])
+    elif n == 1 then Result.Ok ([src[0]], [one])
+    else
+        let mut visited = new [bool](n, \_ -> false)
+        let mut queue = new [i64](n, \_ -> 0i64)
+        Array.write 0 true (ref mut visited)
+        Array.write 0 0i64 (ref mut queue)
+        let mut head = 0i64
+        let mut tail = 1i64
+        while head < tail do
+            let u = queue[head]
+            head = head + 1
+            for v in 0i64 ..< n do
+                if !visited[v] && u != v && (src[u * n + v] != zero || src[v * n + u] != zero) then
+                    Array.write v true (ref mut visited)
+                    Array.write tail v (ref mut queue)
+                    tail = tail + 1
+        if tail == n then eigh_2d_dense n src
+        else
+            let mut evals = new ['a](n, \_ -> zero)
+            let mut evecs = new ['a](n * n, \_ -> zero)
+            let mut offset = 0i64
+            let mut err: Maybe<Error> = Maybe.None
+            let mut first_done = false
+            for start in 0i64 ..< n do
+                match err with
+                | Maybe.Some _ -> ()
+                | Maybe.None ->
+                    if !first_done || !visited[start] then
+                        let m =
+                            if !first_done then
+                                first_done = true
+                                tail
+                            else
+                                Array.write start true (ref mut visited)
+                                Array.write 0 start (ref mut queue)
+                                let mut h = 0i64
+                                let mut t = 1i64
+                                while h < t do
+                                    let u = queue[h]
+                                    h = h + 1
+                                    for v in 0i64 ..< n do
+                                        if !visited[v] && u != v && (src[u * n + v] != zero || src[v * n + u] != zero) then
+                                            Array.write v true (ref mut visited)
+                                            Array.write t v (ref mut queue)
+                                            t = t + 1
+                                t
+                        if m == 1 then
+                            let idx = queue[0]
+                            Array.write offset src[idx * n + idx] (ref mut evals)
+                            Array.write (idx * n + offset) one (ref mut evecs)
+                            offset = offset + 1
+                        else
+                            let sub = new ['a](m * m, \idx -> src[queue[idx / m] * n + queue[idx % m]])
+                            match eigh_2d_dense m (ref sub) with
+                            | Result.Error e -> err = Maybe.Some e
+                            | Result.Ok (bw, bv) ->
+                                for c in 0i64 ..< m do
+                                    Array.write (offset + c) bw[c] (ref mut evals)
+                                    for r in 0i64 ..< m do
+                                        Array.write (queue[r] * n + (offset + c)) bv[r * m + c] (ref mut evecs)
+                                offset = offset + m
+            match err with
+            | Maybe.Some e -> Result.Error e
+            | Maybe.None ->
+                for i in 0i64 ..< (n - 1) do
+                    let mut best = i
+                    for j in (i + 1) ..< n do
+                        if evals[j] < evals[best] then best = j
+                    if best != i then
+                        let tmp = evals[i]
+                        Array.write i evals[best] (ref mut evals)
+                        Array.write best tmp (ref mut evals)
+                        for r in 0i64 ..< n do
+                            let tv = evecs[r * n + i]
+                            Array.write (r * n + i) evecs[r * n + best] (ref mut evecs)
+                            Array.write (r * n + best) tv (ref mut evecs)
+                Result.Ok (evals, evecs)
 
 /// Real symmetric eigenvalue decomposition `A = V * diag(w) * V^T` (`w` sorted ascending, columns of `V` orthonormal).
 ///
@@ -3401,8 +3525,8 @@ def eigvalsh :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Erro
     | Result.Ok (w, _) -> Result.Ok w
     | Result.Error e -> Result.Error e
 
-// Complex Hermitian tridiagonalization + diagonal unitary phase normalization + real `tql2` (`LAPACK ZHEEV` strategy).
-private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref [Complex<'a>] -> Result<(['a] * [Complex<'a>]), Error> = \n src ->
+// Dense single-component complex Hermitian tridiagonalization + diagonal unitary phase normalization + real `tql2`.
+private def eigh_complex_2d_dense :: (Elementary<'a>, Neg<'a>) => own i64 -> ref [Complex<'a>] -> Result<(['a] * [Complex<'a>]), Error> = \n src ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
@@ -3412,15 +3536,36 @@ private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref 
     if n == 0 then Result.Ok ([], [])
     elif n == 1 then Result.Ok ([src[0].re], [z1])
     else
+        let eps: 'a = machine_eps ()
+        let mut mx = zero
+        for z in src do
+            let ar = Math.abs z.re
+            let ai = Math.abs z.im
+            if Math.is_nan ar then mx = ar
+            elif !(Math.is_nan mx) && ar > mx then mx = ar
+            if Math.is_nan ai then mx = ai
+            elif !(Math.is_nan mx) && ai > mx then mx = ai
+        let scale_exp: i32 =
+            if mx == zero || Math.is_nan mx || Math.is_infinite mx then 0i32
+            else
+                let (_, exp_mx) = Math.frexp mx
+                exp_mx
+        let neg_exp = 0i32 - scale_exp
         // Hermitianize `H <- 0.5 * (H + H^*)` (`np.linalg.eigh` convention).
         let mut h = new [Complex<'a>](n * n, \idx ->
             let r = idx / n
             let c = idx % n
-            if r == c then Complex.of src[idx].re zero
+            if r == c then
+                let dre = if scale_exp == 0i32 then src[idx].re else Math.ldexp src[idx].re neg_exp
+                Complex.of dre zero
             else
                 let a = src[r * n + c]
                 let b = src[c * n + r]
-                Complex.of (half * (a.re + b.re)) (half * (a.im - b.im)))
+                let are = if scale_exp == 0i32 then a.re else Math.ldexp a.re neg_exp
+                let aim = if scale_exp == 0i32 then a.im else Math.ldexp a.im neg_exp
+                let bre = if scale_exp == 0i32 then b.re else Math.ldexp b.re neg_exp
+                let bim = if scale_exp == 0i32 then b.im else Math.ldexp b.im neg_exp
+                Complex.of (half * (are + bre)) (half * (aim - bim)))
         let mut q = new [Complex<'a>](n * n, \idx -> if idx / n == idx % n then z1 else z0)
         for k in 0i64 ..< (n - 2) do
             let v_len = n - (k + 1)
@@ -3428,14 +3573,28 @@ private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref 
             for i in 0i64 ..< v_len do
                 sigma = Math.hypot sigma (Complex.abs (ref h[(k + 1 + i) * n + k]))
             if sigma > zero then
-                let x0 = h[(k + 1) * n + k]
+                let up = lift eps sigma
+                let sigma_scaled =
+                    if up > one then
+                        let mut s = zero
+                        for i in 0i64 ..< v_len do
+                            let hij = h[(k + 1 + i) * n + k]
+                            let scaled_hij = Complex.of (hij.re * up) (hij.im * up)
+                            s = Math.hypot s (Complex.abs (ref scaled_hij))
+                        s
+                    else sigma
+                let x0_raw = h[(k + 1) * n + k]
+                let x0 = Complex.of (x0_raw.re * up) (x0_raw.im * up)
                 let abs_x0 = Complex.abs (ref x0)
-                // Choose `alpha = -exp(i * arg(x0)) * sigma` so `||x0 - alpha||` avoids cancellation.
+                // Choose `alpha = -exp(i * arg(x0)) * sigma_scaled` so `||x0 - alpha||` avoids cancellation.
                 let alpha =
-                    if abs_x0 == zero then Complex.of (zero - sigma) zero
-                    else Complex.of (zero - sigma * (x0.re / abs_x0)) (zero - sigma * (x0.im / abs_x0))
+                    if abs_x0 == zero then Complex.of (zero - sigma_scaled) zero
+                    else Complex.of (zero - sigma_scaled * (x0.re / abs_x0)) (zero - sigma_scaled * (x0.im / abs_x0))
                 let mut v = new [Complex<'a>](v_len, \i ->
-                    if i == 0 then Complex.sub (ref x0) (ref alpha) else h[(k + 1 + i) * n + k])
+                    if i == 0 then Complex.sub (ref x0) (ref alpha)
+                    else
+                        let hij = h[(k + 1 + i) * n + k]
+                        Complex.of (hij.re * up) (hij.im * up))
                 let mut norm_v = zero
                 for vi in ref v do norm_v = Math.hypot norm_v (Complex.abs (ref vi))
                 if norm_v > zero then
@@ -3467,8 +3626,9 @@ private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref 
                             let sum12 = Complex.add (ref t1) (ref t2)
                             let updated = Complex.sub (ref h[r * n + c]) (ref sum12)
                             Array.write (r * n + c) (if r == c then Complex.of updated.re zero else updated) (ref mut h)
-                    let alpha_c = Complex.conj (ref alpha)
-                    Array.write ((k + 1) * n + k) alpha (ref mut h)
+                    let alpha_unscaled = Complex.of (alpha.re / up) (alpha.im / up)
+                    let alpha_c = Complex.conj (ref alpha_unscaled)
+                    Array.write ((k + 1) * n + k) alpha_unscaled (ref mut h)
                     Array.write (k * n + (k + 1)) alpha_c (ref mut h)
                     for i in 1i64 ..< v_len do
                         Array.write ((k + 1 + i) * n + k) z0 (ref mut h)
@@ -3520,7 +3680,100 @@ private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref 
                     let zr = z_real[k * n + c]
                     acc = Complex.of (acc.re + qrk.re * zr) (acc.im + qrk.im * zr)
                 acc)
-            Result.Ok (evals, u_out)
+            let scaled_evals =
+                if scale_exp == 0i32 then evals
+                else new ['a](n, \i -> Math.ldexp evals[i] scale_exp)
+            Result.Ok (scaled_evals, u_out)
+
+// Partition complex Hermitian `H` into connected components so independent small blocks keep their own scale (GD45).
+private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref [Complex<'a>] -> Result<(['a] * [Complex<'a>]), Error> = \n src ->
+    let zero: 'a = 0i64 as 'a
+    let z0: Complex<'a> = Complex.zero ()
+    let z1: Complex<'a> = Complex.one ()
+    if n == 0 then Result.Ok ([], [])
+    elif n == 1 then Result.Ok ([src[0].re], [z1])
+    else
+        let mut visited = new [bool](n, \_ -> false)
+        let mut queue = new [i64](n, \_ -> 0i64)
+        Array.write 0 true (ref mut visited)
+        Array.write 0 0i64 (ref mut queue)
+        let mut head = 0i64
+        let mut tail = 1i64
+        while head < tail do
+            let u = queue[head]
+            head = head + 1
+            for v in 0i64 ..< n do
+                if !visited[v] && u != v then
+                    let a = src[u * n + v]
+                    let b = src[v * n + u]
+                    if a.re != zero || a.im != zero || b.re != zero || b.im != zero then
+                        Array.write v true (ref mut visited)
+                        Array.write tail v (ref mut queue)
+                        tail = tail + 1
+        if tail == n then eigh_complex_2d_dense n src
+        else
+            let mut evals = new ['a](n, \_ -> zero)
+            let mut evecs = new [Complex<'a>](n * n, \_ -> z0)
+            let mut offset = 0i64
+            let mut err: Maybe<Error> = Maybe.None
+            let mut first_done = false
+            for start in 0i64 ..< n do
+                match err with
+                | Maybe.Some _ -> ()
+                | Maybe.None ->
+                    if !first_done || !visited[start] then
+                        let m =
+                            if !first_done then
+                                first_done = true
+                                tail
+                            else
+                                Array.write start true (ref mut visited)
+                                Array.write 0 start (ref mut queue)
+                                let mut h = 0i64
+                                let mut t = 1i64
+                                while h < t do
+                                    let u = queue[h]
+                                    h = h + 1
+                                    for v in 0i64 ..< n do
+                                        if !visited[v] && u != v then
+                                            let a = src[u * n + v]
+                                            let b = src[v * n + u]
+                                            if a.re != zero || a.im != zero || b.re != zero || b.im != zero then
+                                                Array.write v true (ref mut visited)
+                                                Array.write t v (ref mut queue)
+                                                t = t + 1
+                                t
+                        if m == 1 then
+                            let idx = queue[0]
+                            Array.write offset src[idx * n + idx].re (ref mut evals)
+                            Array.write (idx * n + offset) z1 (ref mut evecs)
+                            offset = offset + 1
+                        else
+                            let sub = new [Complex<'a>](m * m, \idx -> src[queue[idx / m] * n + queue[idx % m]])
+                            match eigh_complex_2d_dense m (ref sub) with
+                            | Result.Error e -> err = Maybe.Some e
+                            | Result.Ok (bw, bv) ->
+                                for c in 0i64 ..< m do
+                                    Array.write (offset + c) bw[c] (ref mut evals)
+                                    for r in 0i64 ..< m do
+                                        Array.write (queue[r] * n + (offset + c)) bv[r * m + c] (ref mut evecs)
+                                offset = offset + m
+            match err with
+            | Maybe.Some e -> Result.Error e
+            | Maybe.None ->
+                for i in 0i64 ..< (n - 1) do
+                    let mut best = i
+                    for j in (i + 1) ..< n do
+                        if evals[j] < evals[best] then best = j
+                    if best != i then
+                        let tmp = evals[i]
+                        Array.write i evals[best] (ref mut evals)
+                        Array.write best tmp (ref mut evals)
+                        for r in 0i64 ..< n do
+                            let tv = evecs[r * n + i]
+                            Array.write (r * n + i) evecs[r * n + best] (ref mut evecs)
+                            Array.write (r * n + best) tv (ref mut evecs)
+                Result.Ok (evals, evecs)
 
 /// Complex Hermitian eigenvalue decomposition `H = U * diag(w) * U^*` (`w` real ascending, `U` unitary).
 ///

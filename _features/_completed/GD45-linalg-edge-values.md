@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC02・NC08 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（A と B は、境界の引数を与えた呼び出しで見つけ、別の担当が最初から再現して確かめた。C は、GD41 の修正を試したときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜5 の修正は、ソースの複製に当てて試し、native と wasm32 の `-O0`・`-O3`、`--backend fast`、AddressSanitizer で直ることを確かめた。GD40 と GD41 の修正も同時に当てた複製で、`suite_numeric` の `linalg::`・`polynomial::`・`tensor_ops::` のテスト 11 個が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある結果を返すように直すだけである） |
 | 影響 | A: `Linalg` の `matrix_power`・`diagonal_view`・`diagonal`・`trace` と `Tensor.diagonal`。B: `Linalg` の `vector_norm (P p)`・`matrix_power`・`eigh`・`eigvalsh`・`eigh_complex`・`eigvalsh_complex`（`f32`・`f64`）。C: `qr`・`eigh`・`eigvalsh`・`eigh_complex`・`eigvalsh_complex`。native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で同じ結果になる |
@@ -169,16 +169,32 @@ eigvalsh_complex: [0.31490411975345745, 1, 21.435095880246543]
 
 ## 受け入れ条件
 
-- [ ] A のプログラムが、`matrix_power min: [1, -9223372036854776000, 0, 1]` と `trace min: [0]` を表示し、終了コード 0 で終わる（native の `-O0`・`-O3`、`--backend fast`）。`Tensor.diagonal min` は `[]` を返す。
-- [ ] B のプログラムが、`vector_norm P 2: [inf]`、`matrix_power 1 a: [1, inf, 2, 3]`、`matrix_power 2 a: [inf, inf, 8, inf]` を表示する。`eigvalsh` の 3 行は、コメントの固有値と相対誤差 `1e-14` 以内で一致する。
-- [ ] `f32` の `eigvalsh [[2e38, 1e37], [1e37, 2e38]]` が `1.9e38` と `2.1e38` を、相対誤差 `1e-6` 以内で返す。
-- [ ] C のプログラムの `graph` が、`-1.4142135` と `1.4142135` を誤差 `1e-6` 以内で、残りの 5 つを絶対値 `1e-6` 以下で返す。`qr` の `Q` は、2 つの列の長さが 1 で、内積が 0 になる（どちらも誤差 `1e-14` 以内）。`eigvalsh` と `eigvalsh_complex` は、`0.2798467455447242`、`1`、`10.720153254455276` を相対誤差 `1e-14` 以内で返す。
-- [ ] C の表のように作ったグラフの隣接行列で、`f32` と `f64` の `eigh` が `DidNotConverge` を返さず、`|A v - w v|` と `|V^T V - I|` が `f32` で `1e-4` 以下、`f64` で `1e-11` 以下になる。
-- [ ] 要素が普通の大きさの行列で、`eigh` と `eigh_complex` の結果のビットが、修正の前後で変わらない。無限大か NaN を含む行列は、今と同じ結果になる。
-- [ ] `cargo nextest run --locked --test suite_numeric linalg:: polynomial:: tensor_ops::` と `node scripts/gen-tensor-operators.mjs --check` が通る。
+- [x] A のプログラムが、`matrix_power min: [1, -9223372036854776000, 0, 1]` と `trace min: [0]` を表示し、終了コード 0 で終わる（native の `-O0`・`-O3`、`--backend fast`）。`Tensor.diagonal min` は `[]` を返す。
+- [x] B のプログラムが、`vector_norm P 2: [inf]`、`matrix_power 1 a: [1, inf, 2, 3]`、`matrix_power 2 a: [inf, inf, 8, inf]` を表示する。`eigvalsh` の 3 行は、コメントの固有値と相対誤差 `1e-14` 以内で一致する。
+- [x] `f32` の `eigvalsh [[2e38, 1e37], [1e37, 2e38]]` が `1.9e38` と `2.1e38` を、相対誤差 `1e-6` 以内で返す。
+- [x] C のプログラムの `graph` が、`-1.4142135` と `1.4142135` を誤差 `1e-6` 以内で、残りの 5 つを絶対値 `1e-6` 以下で返す。`qr` の `Q` は、2 つの列の長さが 1 で、内積が 0 になる（どちらも誤差 `1e-14` 以内）。`eigvalsh` と `eigvalsh_complex` は、`0.2798467455447242`、`1`、`10.720153254455276` を相対誤差 `1e-14` 以内で返す。
+- [x] C の表のように作ったグラフの隣接行列で、`f32` と `f64` の `eigh` が `DidNotConverge` を返さず、`|A v - w v|` と `|V^T V - I|` が `f32` で `1e-4` 以下、`f64` で `1e-11` 以下になる。
+- [x] 要素が普通の大きさの行列で、`eigh` と `eigh_complex` の結果のビットが、修正の前後で変わらない。無限大か NaN を含む行列は、今と同じ結果になる。
+- [x] `cargo nextest run --locked --test suite_numeric linalg:: polynomial:: tensor_ops::` と `node scripts/gen-tensor-operators.mjs --check` が通る。
 
 ## 対象外
 
 - `Linalg.eig` の、とても大きい要素と小さい要素の誤り（GD40）と、ごく小さい要素の列の誤り（GD41 の D）。どちらも `std/Linalg.tz` を変えるので、1 つずつマージする。
 - `Tensor` のほかの関数の、極端な引数の誤り（GB69）。
 - `Tensor.diag`・`diag_flat` に最小値を渡したときのトラップ。結果の行列が大きすぎるので、正しいトラップである。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - `std/Linalg.tz`（`diagonal_view`）と `std/tensor/01-types-and-views.part`（`Tensor.diagonal`）で `offset <= -rows`（`k <= -rows`）のときに `-offset` を評価せず `rows` を返すようにし、`std/Tensor.tz` を `node scripts/gen-tensor-operators.mjs` で再生成した。
+  - `std/Linalg.tz` の `matrix_power` で `Int.unsigned_abs power` と符号なしループを使い、最初のビットでは単位行列との積を計算せず `Tensor.clone (ref base)` を使うようにした。
+  - `std/Linalg.tz` の `slice_vec_norm`（`VectorNorm.P`）に `|| Math.is_infinite scale` を追加した。
+  - `std/Linalg.tz` の `eigh_2d_core`・`eigh_complex_2d_core` で `Math.frexp`・`Math.ldexp` による 2 のべきスケーリングを導入し、`qr_2d_core`・`eigh_2d_core`・`eigh_complex_2d_core`・`tql2_tridiag` に `lift` と `iter >= 10 && Math.abs e[m] <= eps * eps` の収束判定を追加した。
+  - `tests/linalg.rs`（`gd45_i64_min_extreme_norms_power_and_eigh_qr_stability`）と `tests/tensor_ops.rs` に回帰テストを追加した。
+- 検証:
+  - `node scripts/gen-tensor-operators.mjs --check`: 通過
+  - `cargo nextest run --locked --test suite_numeric --status-level pass linalg:: polynomial:: tensor_ops::`: 23 passed / 0 failed
+  - `tsuzuri run`（`-O0`・`-O3`・`--backend fast`）で A〜C の再現プログラムがすべて期待値を出力することを確認
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+- 文書: 既存の仕様記述どおりの動作への修正のため、章ファイルの変更なし。
+- 変更ファイル: `std/Linalg.tz`, `std/tensor/01-types-and-views.part`, `std/Tensor.tz`, `tests/linalg.rs`, `tests/tensor_ops.rs`, `_features/_completed/GD45-linalg-edge-values.md`
