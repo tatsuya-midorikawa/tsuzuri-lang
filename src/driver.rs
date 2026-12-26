@@ -4900,6 +4900,18 @@ fn build_complete_keyed_inner(
         text = merged;
         runtime_symbols = None;
     }
+    // GC70: baseline x86-64 lacks SSE4.1 `roundsd`/`roundss`, so LLVM lowers
+    // `@llvm.{floor,ceil,trunc}.{f32,f64}` to libm calls that a freestanding build cannot link.
+    if options.freestanding
+        && options.target == Target::Native
+        && options.emit != Emit::Header
+        && platform.arch_name() == "x86_64"
+        && options.cpu != Cpu::Native
+        && let Some(rewritten) = llvm::lower_freestanding_x86_rounding(&text)
+    {
+        text = rewritten;
+        runtime_symbols = None;
+    }
     // Attributes only: the names stay.
     if finish.suppress_closure_inlining && !closure_inlining_suppressed {
         text = llvm::without_closure_inlining(text);

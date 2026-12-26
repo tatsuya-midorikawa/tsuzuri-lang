@@ -510,3 +510,100 @@ impl FunctionEmitter<'_, '_> {
         self.value(format!("select i1 {nan}, i16 {canonical}, i16 {narrow}"))
     }
 }
+
+/// GC70: baseline x86-64 lacks SSE4.1 `roundsd`/`roundss`, so LLVM lowers `@llvm.floor`,
+/// `@llvm.ceil`, and `@llvm.trunc` on `f32`/`f64` to libm calls (`floor`/`ceil`/`trunc` and `f`
+/// variants), which cannot link in `--freestanding` builds. Rewrite those intrinsics to pure-IR
+/// internal helpers that preserve IEEE-754 semantics (including `-0.0`, infinities, and NaN)
+/// using only SSE2 operations (`fabs`, `copysign`, `fptosi`, `sitofp`).
+///
+/// Returns `None` when `ir` does not reference any of the six rounding intrinsics.
+pub(crate) fn lower_freestanding_x86_rounding(ir: &str) -> Option<String> {
+    const SPECS: &[(&str, &str, &str, &str, &str)] = &[
+        ("floor", "f64", "double", "i64", "0x4330000000000000"),
+        ("floor", "f32", "float", "i32", "0x4160000000000000"),
+        ("ceil", "f64", "double", "i64", "0x4330000000000000"),
+        ("ceil", "f32", "float", "i32", "0x4160000000000000"),
+        ("trunc", "f64", "double", "i64", "0x4330000000000000"),
+        ("trunc", "f32", "float", "i32", "0x4160000000000000"),
+    ];
+    let used: Vec<&(&str, &str, &str, &str, &str)> = SPECS
+        .iter()
+        .filter(|(op, suffix, ..)| ir.contains(&format!("@llvm.{op}.{suffix}(")))
+        .collect();
+    if used.is_empty() {
+        return None;
+    }
+
+    let mut out = String::with_capacity(ir.len() + used.len() * 384);
+    for line in ir.lines() {
+        if line.starts_with("declare ")
+            && used
+                .iter()
+                .any(|(op, suffix, ..)| line.contains(&format!("@llvm.{op}.{suffix}(")))
+        {
+            continue;
+        }
+        let mut rewritten = std::borrow::Cow::Borrowed(line);
+        for (op, suffix, ..) in &used {
+            let needle = format!("@llvm.{op}.{suffix}(");
+            if rewritten.contains(&needle) {
+                let replacement = format!("@tz.freestanding.{op}.{suffix}(");
+                rewritten = std::borrow::Cow::Owned(rewritten.replace(&needle, &replacement));
+            }
+        }
+        out.push_str(&rewritten);
+        out.push('\n');
+    }
+
+    for (suffix, ty) in [("f64", "double"), ("f32", "float")] {
+        if !used.iter().any(|(_, s, ..)| *s == suffix) {
+            continue;
+        }
+        let fabs_marker = format!("declare {ty} @llvm.fabs.{suffix}(");
+        if !out.contains(&fabs_marker) {
+            let _ = writeln!(out, "declare {ty} @llvm.fabs.{suffix}({ty})");
+        }
+        let copysign_marker = format!("declare {ty} @llvm.copysign.{suffix}(");
+        if !out.contains(&copysign_marker) {
+            let _ = writeln!(out, "declare {ty} @llvm.copysign.{suffix}({ty}, {ty})");
+        }
+    }
+
+    for (op, suffix, ty, ity, limit) in &used {
+        let adjust = match *op {
+            "floor" => format!(
+                "  %adj = fcmp ogt {ty} %t, %x\n  \
+                 %sub = fsub {ty} %t, 1.0\n  \
+                 %r = select i1 %adj, {ty} %sub, {ty} %t\n"
+            ),
+            "ceil" => format!(
+                "  %adj = fcmp olt {ty} %t, %x\n  \
+                 %add = fadd {ty} %t, 1.0\n  \
+                 %r = select i1 %adj, {ty} %add, {ty} %t\n"
+            ),
+            "trunc" => String::new(),
+            _ => unreachable!(),
+        };
+        let result_val = if *op == "trunc" { "%t" } else { "%r" };
+        let _ = write!(
+            out,
+            "\ndefine internal {ty} @tz.freestanding.{op}.{suffix}({ty} %x) nounwind {{\n\
+             entry:\n  \
+             %abs = call {ty} @llvm.fabs.{suffix}({ty} %x)\n  \
+             %small = fcmp olt {ty} %abs, {limit}\n  \
+             br i1 %small, label %convert, label %keep\n\
+             convert:\n  \
+             %i = fptosi {ty} %x to {ity}\n  \
+             %t = sitofp {ity} %i to {ty}\n\
+             {adjust}  \
+             %signed = call {ty} @llvm.copysign.{suffix}({ty} {result_val}, {ty} %x)\n  \
+             ret {ty} %signed\n\
+             keep:\n  \
+             ret {ty} %x\n\
+             }}\n"
+        );
+    }
+
+    Some(out)
+}

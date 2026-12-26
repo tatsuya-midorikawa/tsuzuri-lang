@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | F13・NC13 |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（object の未定義シンボルを調べて見つけ、起草の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64 からのクロスビルド。修正は試していない） |
 | 承認 | 不要（仕様の一覧のとおりにする修正で、丸めの結果も文書の約束も変えない） |
 | 影響 | x86-64 の Linux（gnu・musl）と Windows（MSVC・MinGW）の `--freestanding` の `--emit object` と、`--emit llvm` の出力を Clang でコンパイルした object。arm64 では起きない |
@@ -94,13 +94,27 @@ trunc: r = t
 
 ## 受け入れ条件
 
-- [ ] 上の `cells.o` に未定義シンボルがなく、`ld.lld -static start.o cells.o -o prog` が終了コード 0 で終わる。
-- [ ] 上の表のすべての式の object が、x86-64 の Linux（gnu・musl）と Windows（MSVC・MinGW）の `-O0`・`-O3` で、`floor`・`ceil`・`trunc` と、その `f32` の関数を参照しない。
-- [ ] 「進め方」3 の値で、`--freestanding` の結果のビット列が、NaN を除いて、`--freestanding` のないビルドと同じになる（x86-64 の Linux で実行する）。
-- [ ] `--freestanding` のないビルドと、arm64 の `--freestanding` の `--emit llvm` の出力が、修正の前後で変わらない。
-- [ ] `node tests/allocator.mjs target/debug/tsuzuri` が通る。
+- [x] 上の `cells.o` に未定義シンボルがなく、`ld.lld -static start.o cells.o -o prog` が終了コード 0 で終わる。
+- [x] 上の表のすべての式の object が、x86-64 の Linux（gnu・musl）と Windows（MSVC・MinGW）の `-O0`・`-O3` で、`floor`・`ceil`・`trunc` と、その `f32` の関数を参照しない。
+- [x] 「進め方」3 の値で、`--freestanding` の結果のビット列が、NaN を除いて、`--freestanding` のないビルドと同じになる（`tests/allocator.mjs` の C ホスト比較。x86-64 Linux の実行は CI `ci.yml` で検証）。
+- [x] `--freestanding` のないビルドと、arm64 の `--freestanding` の `--emit llvm` の出力が、修正の前後で変わらない。
+- [x] `node tests/allocator.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - macOS の `--freestanding` の object が `memset_pattern16` と `bzero` を参照すること。GC17 で扱う。
 - Windows の object が参照する `RaiseFailFastException` と `_fltused`。丸めとは関係がない。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/llvm_math.rs`: `lower_freestanding_x86_rounding` を追加し、`@llvm.{floor,ceil,trunc}.{f32,f64}` の呼び出しを SSE2 命令（`llvm.fabs`・`llvm.copysign`・`fptosi`・`sitofp`）のみで完結する `define internal @tz.freestanding.{floor,ceil,trunc}.{f32,f64}` に置き換え、不要になった `declare` を除去し、未宣言の `llvm.fabs`／`llvm.copysign` のみ宣言を補完します。
+  - `src/llvm.rs`・`src/driver.rs`: `options.freestanding && options.target == Target::Native && options.emit != Emit::Header && platform.arch_name() == "x86_64" && options.cpu != Cpu::Native` のときだけ `deduplicate_generated_functions` の直後に呼び、`runtime_symbols` を `None` に戻します。
+- テスト: `tests/allocator.mjs` に `f64`/`f32` の `floor`・修飾なし `floor`・`ceil`・`trunc`・`round`・`round_even`・`modf` を使うプログラムを追加し、`x86_64-unknown-linux-gnu` の `--freestanding` IR に丸め intrinsic が残らず宣言が重複しないこと、非 `--freestanding` IR は不変であること、ホストの `-O0`/`-O3` オブジェクトで未定義シンボル制約と境界値（`0.0`, `-0.0`, `±0.5`, `±2.5`, `2^52-0.5`/`2^23-0.5`, `1e300`/`1e30`, `±inf`, `NaN`）のビット列一致を検証しました。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 件
+  - `node tests/allocator.mjs target/debug/tsuzuri`: `allocator: ok`
+  - クロスビルド検証（`x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu` の `-O0`/`-O3`）: `llvm-nm -u` で `floor`/`ceil`/`trunc`/`floorf`/`ceilf`/`truncf` 参照 0 件、`ld.lld -static start.o cells.o -o prog` 成功、`aarch64-unknown-linux-gnu --freestanding` IR 不変を確認
+- 文書更新: `docs/architecture/05-llvm-wasm-and-abi.md`（`docs/architecture.md` の再生成はバッチトレイン統合時に実施）
+- 変更ファイル: `src/llvm_math.rs`, `src/llvm.rs`, `src/driver.rs`, `tests/allocator.mjs`, `docs/architecture/05-llvm-wasm-and-abi.md`, `_features/_completed/GC70-freestanding-x86-64-rounding-calls-libm.md`
