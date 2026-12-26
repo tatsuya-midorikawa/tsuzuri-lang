@@ -2419,3 +2419,131 @@ test "gc27 guard conditions match when" =
     assert!(codes.contains(&"W1001"), "missing W1001: {codes:?}");
     assert!(codes.contains(&"W1003"), "missing W1003: {codes:?}");
 }
+
+#[test]
+fn gd95_wasm32_byte_tables_use_i32_gep_indices_and_validate() {
+    let source = r#"
+def byte_arm :: own i64 -> ubyte
+fn byte_arm n =
+    match n with
+    | 0 -> 1uy
+    | 1 -> 127uy
+    | 2 -> 128uy
+    | 3 -> 255uy
+    | _ -> 7uy
+
+const EDGE_BYTES: [ubyte; 4] = [0, 127, 128, 255]
+
+export def dense_bytes :: own i64 -> i64
+fn dense_bytes n = byte_arm n as i64
+
+export def static_bytes :: own i64 -> i64
+fn static_bytes n = if n >= 0 && n < 4 then EDGE_BYTES[n] as i64 else 7
+
+test "tables" =
+    assert (dense_bytes 0 == 1 && dense_bytes 3 == 255 && dense_bytes 9 == 7)
+    assert (static_bytes 0 == 0 && static_bytes 3 == 255 && static_bytes 4294967296 == 7)
+"#;
+    let module = analyze(source).unwrap();
+
+    // Native keeps `i64 0, i64 %` for both `@tz.match.table.` and `@tz.static.`.
+    let native_ir = accepts(source);
+    assert!(
+        native_ir.contains("getelementptr inbounds [4 x i8], ptr @tz.match.table.")
+            && native_ir.contains(", i64 0, i64 %"),
+        "native IR must keep i64 GEP indices:\n{native_ir}"
+    );
+    assert!(
+        native_ir.contains("getelementptr inbounds [4 x i8], ptr @tz.static.")
+            && native_ir.contains(", i64 0, i64 %"),
+        "native IR must keep i64 GEP indices for fixed array static:\n{native_ir}"
+    );
+
+    // wasm32 narrows dynamic global-table indices to `i32 0, i32 %`.
+    let wasm32_ir = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    for table in ["@tz.match.table.", "@tz.static."] {
+        let line = wasm32_ir
+            .lines()
+            .find(|line| {
+                line.contains("getelementptr inbounds [4 x i8], ptr ") && line.contains(table)
+            })
+            .unwrap_or_else(|| panic!("missing {table} GEP in wasm32 IR:\n{wasm32_ir}"));
+        assert!(
+            line.contains(", i32 0, i32 %"),
+            "wasm32 {table} GEP must use i32 indices: {line}"
+        );
+    }
+
+    // wasm64 keeps `i64 0, i64 %`.
+    let wasm64_ir = llvm::emit_test_runner_with(
+        &module,
+        &[0],
+        llvm::TestRunnerOptions {
+            wasm: true,
+            memory64: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for table in ["@tz.match.table.", "@tz.static."] {
+        let line = wasm64_ir
+            .lines()
+            .find(|line| {
+                line.contains("getelementptr inbounds [4 x i8], ptr ") && line.contains(table)
+            })
+            .unwrap_or_else(|| panic!("missing {table} GEP in wasm64 IR:\n{wasm64_ir}"));
+        assert!(
+            line.contains(", i64 0, i64 %"),
+            "wasm64 {table} GEP must keep i64 indices: {line}"
+        );
+    }
+
+    // Runtime check on wasm32 (-O0 and -O3) and wasm64 (-O0): bounds check runs before i32
+    // truncation, so `EDGE_BYTES[4294967296]` traps instead of wrapping to `EDGE_BYTES[0]`.
+    let trap_source = r#"
+const TABLE: [ubyte; 4] = [10, 20, 30, 200]
+def at :: own i64 -> ubyte
+fn at n = TABLE[n]
+test "oob_high32" = assert (at 4294967296 == 10uy)
+"#;
+    let trap_module = analyze(trap_source).unwrap();
+    for (target, optimization) in [
+        (tsuzuri::driver::Target::Wasm32, 0),
+        (tsuzuri::driver::Target::Wasm32, 3),
+        (tsuzuri::driver::Target::Native, 0),
+    ] {
+        let report = tsuzuri::driver::run_tests(
+            &trap_module,
+            &tsuzuri::driver::TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            report.results[0].failure.is_some(),
+            "{target:?} -O{optimization}: TABLE[4294967296] must trap"
+        );
+    }
+    for (target, optimization) in [
+        (tsuzuri::driver::Target::Wasm32, 0),
+        (tsuzuri::driver::Target::Wasm32, 3),
+        (tsuzuri::driver::Target::Wasm64, 0),
+    ] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            report.results[0].failure, None,
+            "{target:?} -O{optimization}: {:?}",
+            report.results[0]
+        );
+    }
+}

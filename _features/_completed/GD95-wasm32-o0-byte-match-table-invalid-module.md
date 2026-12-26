@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | [G76](_completed/G76-wasm64-o0-overflow-hit-i32-gep.md)（wasm64 の `@tsuzuri_overflow_hits` で同じ種類の不具合を直したチケット）, [PR14](../_perfs/_completed/PR14-const-array-length-facts-and-static-indexing.md)（`[T]` の定数の添字に wasm32 用の `i32` の添字を入れたチケット）, [A16](_completed/A16-fixed-arrays.md)（固定長配列）, [PB42](../_perfs/_completed/PB42-windows-arm64-coff-fast-backend-and-default-o0-fast-build.md)（`--backend` を付けない `-O0` のビルドが高速バックエンドを先に試すようにしたチケット）, [GA75](_completed/GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)（同じ `match` のコード生成の別の不具合。表を使わない `switch i128` の修正で、どちらを先に直しても、もう一方の修正の内容は変わらない）, [GB49](GB49-elementary-functions-exceed-one-ulp.md)（`math.ll` の表の添字が同じ理由で wasm32 の `-O0` のモジュールを無効にすることを、「進め方」の注意に書いている） |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（CTL-013 と `docs/language.md` 1173 行目・1176 行目が定める動作を wasm32 の `-O0` でも満たす修正。言語仕様と公開 API は変えない） |
 | 影響 | wasm32 の `-O0` で Clang を通るビルド（`tsuzuri test --target wasm32` の既定と、`tsuzuri build --target wasm32 -O0` に `--backend llvm`・`-g`・`--wasm-feature`・`--overflow-report` を付けたビルド）のうち、次のどちらかを含むプログラム。(1) 結果が `ubyte`・`i8`・`bool`・`unit` の定数で、定数表になる `match`。(2) 要素が 1 バイトの固定長配列の定数（`const T: [ubyte; N]` など）を、実行時に決まる添字で読む式。該当する関数が 1 つあると、モジュール全体が読み込めず、同じファイルのすべてのテストが失敗する |
@@ -198,14 +198,14 @@ let cex_lookup_match_u8 : unit = assert_norm (valid Wasm32 (lookup_match Wasm32 
 
 ## 受け入れ条件
 
-- [ ] 再現 1 と再現 2 の `tsuzuri test Main.tz` が、`--target wasm32` と `--target wasm64` の `-O0`・`-O1`・`-O3`、ネイティブの `-O0`・`-O3` で `2 passed; 0 failed; 0 ignored`、終了コード 0 になる。
-- [ ] 「`build` の結果」の 2 つのプログラムが、wasm32 の `-O0 --backend llvm`、`-O0 -g`、`-O0 --wasm-feature simd128`、`-O0 --backend fast`、`-O3` で `WebAssembly.validate` を通る。
-- [ ] 「起きる条件と起きない条件」の表で `CompileError` だった形が、`tsuzuri test Main.tz --target wasm32` で通る。
-- [ ] `const TABLE: [ubyte; 4]` に対する `TABLE[n]` が、`n = 4294967296` のとき、wasm32 の `-O0`・`-O3` とネイティブの `-O0` でトラップする（添字を `i32` に切り詰めてから検査すると `TABLE[0]` を読むので、その誤りを検出する）。
-- [ ] `tests/control.rs` に「進め方」4 の IR のテストがあり、`cargo nextest run --locked --test suite_frontend control` が通る。
-- [ ] `tests/fixtures/control/Main.tz` と `tests/control.mjs` に「進め方」4 の 3 つの関数、`-O0 --backend llvm` の wasm32 のビルド、IR の正規表現の検査があり、`node tests/control.mjs target/debug/tsuzuri` が通る（`ci.yml` の Linux のジョブも、このスイートを実行する）。
-- [ ] `node tests/wasm64.mjs target/debug/tsuzuri` と `node tests/wasm_simd.mjs target/debug/tsuzuri` が通る。
-- [ ] `cargo nextest run --locked --workspace`、`node scripts/gen-docs.mjs --check`、`node scripts/check-pr-ready.mjs` が通る。
+- [x] 再現 1 と再現 2 の `tsuzuri test Main.tz` が、`--target wasm32` と `--target wasm64` の `-O0`・`-O1`・`-O3`、ネイティブの `-O0`・`-O3` で `2 passed; 0 failed; 0 ignored`、終了コード 0 になる。
+- [x] 「`build` の結果」の 2 つのプログラムが、wasm32 の `-O0 --backend llvm`、`-O0 -g`、`-O0 --wasm-feature simd128`、`-O0 --backend fast`、`-O3` で `WebAssembly.validate` を通る。
+- [x] 「起きる条件と起きない条件」の表で `CompileError` だった形が、`tsuzuri test Main.tz --target wasm32` で通る。
+- [x] `const TABLE: [ubyte; 4]` に対する `TABLE[n]` が、`n = 4294967296` のとき、wasm32 の `-O0`・`-O3` とネイティブの `-O0` でトラップする（添字を `i32` に切り詰めてから検査すると `TABLE[0]` を読むので、その誤りを検出する）。
+- [x] `tests/control.rs` に「進め方」4 の IR のテストがあり、`cargo nextest run --locked --test suite_frontend control` が通る。
+- [x] `tests/fixtures/control/Main.tz` と `tests/control.mjs` に「進め方」4 の 3 つの関数、`-O0 --backend llvm` の wasm32 のビルド、IR の正規表現の検査があり、`node tests/control.mjs target/debug/tsuzuri` が通る（`ci.yml` の Linux のジョブも、このスイートを実行する）。
+- [x] `node tests/wasm64.mjs target/debug/tsuzuri` と `node tests/wasm_simd.mjs target/debug/tsuzuri` が通る。
+- [ ] `cargo nextest run --locked --workspace`、`node scripts/gen-docs.mjs --check`、`node scripts/check-pr-ready.mjs` が通る。（バッチトレイン統合時の最終 T2／`check-pr-ready.mjs` で確認）
 
 ## 対象外
 
@@ -216,3 +216,21 @@ let cex_lookup_match_u8 : unit = assert_norm (valid Wasm32 (lookup_match Wasm32 
 - `src/llvm_bulk.rs:281-300` の `@tz.bytes.repeat_masks` と `@tz.bytes.repeat_rots` は `i64` の添字ですが、`<16 x i8>` を読む `load` で、監査の実行では wasm32 の `-O0` と `simd128` で正しく動いたので変えません。
 - `src/llvm_overflow.rs` の `@tsuzuri_overflow_hits` は [G76](_completed/G76-wasm64-o0-overflow-hit-i32-gep.md) で修正済みで、変えません。
 - LLVM の FastISel の修正と、`tsuzuri test --target wasm32` を高速バックエンドで実行できるようにする変更は扱いません。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/llvm/emitter_expr.rs`: `FunctionEmitter::static_index` を抽出し、32 ビット wasm32（`self.globals.wasm && !self.globals.memory64`）では境界検査後のグローバル表添字を `i32` に切り詰め（`i32::MAX` 以下のリテラルは `trunc` なし）、それ以外では `i64` を維持します。`static_indexed_pointer` と `fixed_pointer`（`base.starts_with('@')` のみ）から呼びます。
+  - `src/llvm_control.rs`: `lookup_match` の `@tz.match.table.*` GEP でも `self.static_index(&index)` を使うように変更しました。
+- テスト:
+  - `tests/fixtures/control/Main.tz` と `tests/control.mjs`: `dense_bytes`・`dense_bools`・`static_bytes` を追加し、wasm32 IR の禁止正規表現検査と `-O0 --backend llvm` ビルド実行を追加しました。
+  - `tests/control.rs`: `gd95_wasm32_byte_tables_use_i32_gep_indices_and_validate`（native／wasm32／wasm64 の GEP 添字幅、`TABLE[4294967296]` のトラップ、wasm32 `-O0`・`-O3` と wasm64 `-O0` の実行）を追加しました。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 件
+  - `cargo test --locked --test suite_frontend control::`: 46 passed
+  - `node tests/control.mjs target/debug/tsuzuri`: 755 cases passed on native/WASM at O0/O3 (including `-O0 --backend llvm`)
+  - `node tests/wasm64.mjs target/debug/tsuzuri`: 全通過
+  - `PATH="/opt/homebrew/opt/llvm/bin:$PATH" node tests/wasm_simd.mjs target/debug/tsuzuri`: 全通過
+- 文書更新: `docs/architecture/05-llvm-wasm-and-abi.md`（`docs/architecture.md` の再生成はバッチトレイン統合時に実施）
+- 変更ファイル: `src/llvm/emitter_expr.rs`, `src/llvm_control.rs`, `tests/fixtures/control/Main.tz`, `tests/control.mjs`, `tests/control.rs`, `docs/architecture/05-llvm-wasm-and-abi.md`, `_features/_completed/GD95-wasm32-o0-byte-match-table-invalid-module.md`

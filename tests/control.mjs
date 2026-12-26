@@ -192,6 +192,15 @@ for (const n of [-128, -127, -126, -125, -124, -1, 0, 127]) {
 for (const n of [min, -1n, 0n, 1n, 2n, 3n, 4n, 5n, 6n, 8n, 9n, max]) {
   cases.push(["dense_holes", [n], [1n, 2n, 4n, 5n].includes(n) ? n * 10n : 42n]);
 }
+for (const n of [min, -1n, 0n, 1n, 2n, 3n, 4n, 1n << 32n, max]) {
+  const byteExpected = [1n, 127n, 128n, 255n][Number(n)] ?? 7n;
+  const staticExpected = [0n, 127n, 128n, 255n][Number(n)] ?? 7n;
+  cases.push(["dense_bytes", [n], n >= 0n && n < 4n ? byteExpected : 7n]);
+  cases.push(["static_bytes", [n], n >= 0n && n < 4n ? staticExpected : 7n]);
+}
+for (const n of [-(2 ** 31), 0, 3, 4, 5, 6, 7, 8, 2 ** 31 - 1]) {
+  cases.push(["dense_bools", [n], n === 5 || n === 7 ? 1n : 0n]);
+}
 for (const [high, low, expected] of [[1n, 0n, -1n], [1n, 9n, -1n], [0n, 9n, 19n], [0n, 10n, -1n]]) {
   cases.push(["wide_switch", [high, low], expected]);
 }
@@ -477,7 +486,14 @@ try {
   checkMarkerSizes(sourceIr, []);
   const wasmIr = join(temporary, "control-wasm.ll");
   cli(["build", fixture, "--target", "wasm32", "--emit", "llvm", "-o", wasmIr]);
-  checkMarkerSizes(readFileSync(wasmIr, "utf8"), ["--target=wasm32-unknown-unknown"]);
+  const wasmIrText = readFileSync(wasmIr, "utf8");
+  checkMarkerSizes(wasmIrText, ["--target=wasm32-unknown-unknown"]);
+  // GD95: wasm32 -O0 FastISel folds 1-byte global GEPs into `i32.load8_u` without truncating `i64`.
+  assert.doesNotMatch(
+    wasmIrText,
+    /getelementptr (inbounds )?(\[\d+ x )?i[18]\]?, ptr @[\w.]+(, i64 0)?, i64 %/,
+    "wasm32 IR must not index 1-byte global tables with dynamic i64",
+  );
   // The vectors of the simd fixture are laid out by each target: wasm32 aligns a 16-byte vector to 16, which the bounds of
   // layout_bound do not say, so a frame that holds a vector has no markers, and every other marker is as large as its alloca.
   for (const [name, buildArguments, targetArguments] of [["native", [], []], ["wasm32", ["--target", "wasm32"], ["--target=wasm32-unknown-unknown"]]]) {
@@ -553,20 +569,28 @@ int main(int argc, char **argv) {
       const result = execute(native, [String(index)], false);
       assert.ok(result.status !== 0 || result.signal, `native O${optimization}: ${traps[index]} must trap`);
     }
-    const wasm = join(temporary, `control-O${optimization}.wasm`);
-    cli(["build", fixture, "--target", "wasm32", `-O${optimization}`, "-o", wasm]);
-    const module = new WebAssembly.Module(readFileSync(wasm));
-    assert.deepEqual(WebAssembly.Module.imports(module), []);
-    const exports = new WebAssembly.Instance(module).exports;
-    for (const [name, args, expected] of cases) {
-      assert.equal(exports[`tz_${name}`](...args), expected, `WASM O${optimization}: ${name}(${args})`);
+    const wasmBuilds = optimization === "0"
+      ? [
+          { label: "WASM O0", file: `control-O0.wasm`, extra: [] },
+          { label: "WASM O0 --backend llvm", file: `control-O0-llvm.wasm`, extra: ["--backend", "llvm"] },
+        ]
+      : [{ label: `WASM O${optimization}`, file: `control-O${optimization}.wasm`, extra: [] }];
+    for (const { label, file, extra } of wasmBuilds) {
+      const wasm = join(temporary, file);
+      cli(["build", fixture, "--target", "wasm32", `-O${optimization}`, ...extra, "-o", wasm]);
+      const module = new WebAssembly.Module(readFileSync(wasm));
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      const exports = new WebAssembly.Instance(module).exports;
+      for (const [name, args, expected] of cases) {
+        assert.equal(exports[`tz_${name}`](...args), expected, `${label}: ${name}(${args})`);
+      }
+      for (const name of traps) {
+        const fresh = new WebAssembly.Instance(module).exports;
+        assert.throws(() => fresh[`tz_${name}`](), WebAssembly.RuntimeError, `${label}: ${name}`);
+      }
+      for (let i = 0; i < 32; i++) assert.equal(exports.tz_loop_copies(8192n), 34058240n);
+      assert.ok(exports.memory.buffer.byteLength <= 16 * 1024 * 1024);
     }
-    for (const name of traps) {
-      const fresh = new WebAssembly.Instance(module).exports;
-      assert.throws(() => fresh[`tz_${name}`](), WebAssembly.RuntimeError, name);
-    }
-    for (let i = 0; i < 32; i++) assert.equal(exports.tz_loop_copies(8192n), 34058240n);
-    assert.ok(exports.memory.buffer.byteLength <= 16 * 1024 * 1024);
   }
   const directRunDir = join(temporary, "direct-break-run");
   mkdirSync(directRunDir);
