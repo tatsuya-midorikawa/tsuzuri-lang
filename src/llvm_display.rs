@@ -51,6 +51,21 @@ fn format_capacity(ty: &Type, spec: &FormatSpec) -> usize {
     }
 }
 
+/// Above this number of copy/fill helper calls in one interpolation literal, mark those calls
+/// `noinline` so LLVM does not inline dozens of copy loops with growing offset sums into one
+/// function and trigger quadratic Loop Strength Reduction compile times (PR88).
+const INTERPOLATION_INLINE_WRITE_LIMIT: usize = 16;
+
+fn interpolation_writes(interpolation: &TypedInterpolation, pieces: &[Piece]) -> usize {
+    let text_writes = interpolation
+        .texts
+        .iter()
+        .filter(|text| !text.is_empty())
+        .count();
+    let pad_writes = pieces.iter().filter(|piece| piece.pad.is_some()).count() * 2;
+    text_writes + pieces.len() + pad_writes
+}
+
 /// A fill scalar as `width` code units of the result's encoding, lowest unit first.
 fn encode_fill(fill: char, utf8: bool) -> (u32, usize) {
     if utf8 {
@@ -125,6 +140,12 @@ impl FunctionEmitter<'_, '_> {
         }
         let allocated = self.value(format!("call {ty} {allocate}(i64 {total})"));
         let output = self.value(format!("extractvalue {ty} {allocated}, 0"));
+        let noinline =
+            if interpolation_writes(interpolation, &pieces) > INTERPOLATION_INLINE_WRITE_LIMIT {
+                " noinline"
+            } else {
+                ""
+            };
         let mut offset = "0".to_string();
         for (index, text) in interpolation.texts.iter().enumerate() {
             if !text.is_empty() {
@@ -133,7 +154,7 @@ impl FunctionEmitter<'_, '_> {
                     "getelementptr inbounds {unit}, ptr {output}, i64 {offset}"
                 ));
                 self.instruction(format!(
-                    "call void {copy}(ptr {target}, ptr {constant}, i64 {})",
+                    "call void {copy}(ptr {target}, ptr {constant}, i64 {}){noinline}",
                     text.len()
                 ));
                 offset = self.value(format!("add i64 {offset}, {}", text.len()));
@@ -142,25 +163,25 @@ impl FunctionEmitter<'_, '_> {
                 continue;
             };
             if let Some(pad) = &piece.pad {
-                offset = self.write_fill(&output, &offset, &pad.before, pad, utf8);
+                offset = self.write_fill(&output, &offset, &pad.before, pad, utf8, noinline);
             }
             let target = self.value(format!(
                 "getelementptr inbounds {unit}, ptr {output}, i64 {offset}"
             ));
             if piece.ascii && !utf8 {
                 self.instruction(format!(
-                    "call void @tz.format.widen(ptr {target}, ptr {}, i64 {})",
+                    "call void @tz.format.widen(ptr {target}, ptr {}, i64 {}){noinline}",
                     piece.data, piece.length
                 ));
             } else {
                 self.instruction(format!(
-                    "call void {copy}(ptr {target}, ptr {}, i64 {})",
+                    "call void {copy}(ptr {target}, ptr {}, i64 {}){noinline}",
                     piece.data, piece.length
                 ));
             }
             offset = self.value(format!("add i64 {offset}, {}", piece.length));
             if let Some(pad) = &piece.pad {
-                offset = self.write_fill(&output, &offset, &pad.after, pad, utf8);
+                offset = self.write_fill(&output, &offset, &pad.after, pad, utf8, noinline);
             }
         }
         for piece in pieces {
@@ -287,12 +308,18 @@ impl FunctionEmitter<'_, '_> {
             let output = self.value(format!("extractvalue %tz.string {allocated}, 0"));
             (allocated, output, None)
         };
+        let noinline =
+            if interpolation_writes(interpolation, &pieces) > INTERPOLATION_INLINE_WRITE_LIMIT {
+                " noinline"
+            } else {
+                ""
+            };
         let mut offset = "0".to_string();
         for (index, text) in interpolation.texts.iter().enumerate() {
             if !text.is_empty() {
                 let (constant, word) = self.string_literal(text);
                 self.instruction(format!(
-                    "call void @tz.format.put(ptr {output}, i64 {offset}, ptr {constant}, i64 {word}, i1 {wide})"
+                    "call void @tz.format.put(ptr {output}, i64 {offset}, ptr {constant}, i64 {word}, i1 {wide}){noinline}"
                 ));
                 offset = self.value(format!("add i64 {offset}, {}", text.len()));
             }
@@ -300,15 +327,15 @@ impl FunctionEmitter<'_, '_> {
                 continue;
             };
             if let Some(pad) = &piece.pad {
-                offset = self.compact_fill(&output, &offset, &pad.before, pad, &wide);
+                offset = self.compact_fill(&output, &offset, &pad.before, pad, &wide, noinline);
             }
             self.instruction(format!(
-                "call void @tz.format.put(ptr {output}, i64 {offset}, ptr {}, i64 {}, i1 {wide})",
+                "call void @tz.format.put(ptr {output}, i64 {offset}, ptr {}, i64 {}, i1 {wide}){noinline}",
                 piece.data, words[index]
             ));
             offset = self.value(format!("add i64 {offset}, {}", counts[index]));
             if let Some(pad) = &piece.pad {
-                offset = self.compact_fill(&output, &offset, &pad.after, pad, &wide);
+                offset = self.compact_fill(&output, &offset, &pad.after, pad, &wide, noinline);
             }
         }
         for piece in pieces {
@@ -352,9 +379,10 @@ impl FunctionEmitter<'_, '_> {
         count: &str,
         pad: &Pad,
         wide: &str,
+        noinline: &str,
     ) -> String {
         let written = self.value(format!(
-            "call i64 @tz.format.fill(ptr {output}, i64 {offset}, i64 {count}, i32 {}, i64 {}, i1 {wide})",
+            "call i64 @tz.format.fill(ptr {output}, i64 {offset}, i64 {count}, i32 {}, i64 {}, i1 {wide}){noinline}",
             pad.packed, pad.width
         ));
         self.value(format!("add i64 {offset}, {written}"))
@@ -376,6 +404,7 @@ impl FunctionEmitter<'_, '_> {
         count: &str,
         pad: &Pad,
         utf8: bool,
+        noinline: &str,
     ) -> String {
         let (unit, helper) = if utf8 {
             ("i8", "@tz.format.fill.u8")
@@ -386,7 +415,7 @@ impl FunctionEmitter<'_, '_> {
             "getelementptr inbounds {unit}, ptr {output}, i64 {offset}"
         ));
         let written = self.value(format!(
-            "call i64 {helper}(ptr {target}, i64 {count}, i32 {}, i64 {})",
+            "call i64 {helper}(ptr {target}, i64 {count}, i32 {}, i64 {}){noinline}",
             pad.packed, pad.width
         ));
         self.value(format!("add i64 {offset}, {written}"))

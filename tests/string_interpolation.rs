@@ -767,3 +767,82 @@ fn format_specs_apply_to_property_holes() {
     accepts("let s = \"abc\"\nlet xs = [1, 2, 3]\n$\"{s.length:x}|{xs.length:>5}|{s.length:+}\"\n");
     rejects("let s = \"abc\"\n$\"{s.length:.2}\"\n", "E1003");
 }
+
+#[test]
+fn fifty_hole_interpolation_with_latin1_utf16_and_padding_runs_native_and_wasm() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let mut holes = Vec::with_capacity(50);
+    let mut expected_parts = Vec::with_capacity(50);
+    let mut u8_holes = Vec::with_capacity(50);
+    let mut u8_expected = Vec::with_capacity(50);
+    for i in 0..50 {
+        match i % 3 {
+            0 => {
+                holes.push("{n:0>3}");
+                expected_parts.push("003");
+                u8_holes.push("{n:0>3}");
+                u8_expected.push("003");
+            }
+            1 => {
+                holes.push("{lat:<4}");
+                expected_parts.push("ab  ");
+                u8_holes.push("{u8s:<4}");
+                u8_expected.push("ab  ");
+            }
+            _ => {
+                holes.push("{wide:*^4}");
+                expected_parts.push("*あ**");
+                u8_holes.push("{u8w:*^4}");
+                u8_expected.push("*あ**");
+            }
+        }
+    }
+    let expr = holes.join(" ");
+    let expected = expected_parts.join(" ");
+    let u8_expr = u8_holes.join(" ");
+    let expected_u8 = u8_expected.join(" ");
+
+    let source = format!(
+        r#"
+@inline(never)
+def build_mixed :: i64 -> string -> string -> string = \n lat wide ->
+    $"{expr}"
+
+@inline(never)
+def build_utf8 :: i64 -> utf8string -> utf8string -> utf8string = \n u8s u8w ->
+    u8$"{u8_expr}"
+
+test "50-hole mixed latin1 utf16 padded interpolation" =
+    let s = build_mixed 3 "ab" "あ"
+    assert (s == "{expected}")
+    let u = build_utf8 3 u8"ab" u8"あ"
+    assert (u == u8"{expected_u8}")
+"#
+    );
+
+    let module = analyze(&source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

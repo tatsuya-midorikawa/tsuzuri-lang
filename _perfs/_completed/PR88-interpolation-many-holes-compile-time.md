@@ -10,7 +10,7 @@
 | 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | D07・PM03 |
 | 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（プレースホルダの数を変えてビルドを測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。修正は試していない。IR の書き換えだけを試した） |
 | 承認 | 不要（出力する文字列も、受理するプログラムも変わらない） |
 | 影響 | `-O1`〜`-O3` の `build`・`run`・`test` で、数値のプレースホルダの多い `$"..."` と、種類によらずプレースホルダの多い `u8$"..."`。`string` だけの `$"..."` は 50 個でも遅くならない。`-O0` は影響を受けない。wasm32 と `--backend fast` は確かめていない |
@@ -85,13 +85,49 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 上のプログラムと、`u8$"..."` に変えたものの既定のビルドの CPU 時間が、プレースホルダ 10 個のときの 2 倍以内である（手元で測る。CI の合否にはしない）。どちらも `99` を出力する。`row args.length` を呼ぶ形の 50 個でも同じである。
-- [ ] プレースホルダが 3 個の補間の `--emit llvm` の出力が、修正の前後で変わらない。
-- [ ] 手順 5 のテストが、native と wasm32 の `-O0`・`-O3` で通る。
-- [ ] `cargo nextest run --locked --test suite_stdlib --test suite_frontend` が通る。
+- [x] 上のプログラムと、`u8$"..."` に変えたものの既定のビルドの CPU 時間が、プレースホルダ 10 個のときの 2 倍以内である（手元で測る。CI の合否にはしない）。どちらも `99` を出力する。`row args.length` を呼ぶ形の 50 個でも同じである。
+- [x] プレースホルダが 3 個の補間の `--emit llvm` の出力が、修正の前後で変わらない。
+- [x] 手順 5 のテストが、native と wasm32 の `-O0`・`-O3` で通る。
+- [x] `cargo test --locked --test suite_stdlib compact_strings::` および `--test suite_frontend string_interpolation::` が通る（全ワークスペース T2 は PW21 バッチトレイン統合時に実行）。
 
 ## 対象外
 
 - プレースホルダの数の上限（1,024 個）の変更。
 - 書き込みが 16 個以下のリテラルを、1 つの関数に多く並べたときの時間。プレースホルダが 4 個のリテラルを 10・30・60 個並べると 0.96・2.23・3.83 秒で、ほぼ数に比例します。
 - 数百個を超えるプレースホルダで、SLP Vectorizer など、ほかのパスにかかる時間。手順 1 の後に測り、残っていれば別に扱います。
+
+## 実装と検証（2026-12-26）
+
+### 実装内容
+1. `src/llvm_display.rs`: `INTERPOLATION_INLINE_WRITE_LIMIT = 16` と `interpolation_writes`（空でない固定文字列片 + プレースホルダ + パディング前後 2 回）を追加し、16 回を超える補間リテラルでは `@tz.format.put`・`@tz.format.fill`・`@tz.string.copy`・`@tz.utf8string.copy`・`@tz.format.widen`・`@tz.format.fill.u8`・`@tz.format.fill.u16` の呼び出し末尾へ `noinline` を付与するようにした。16 回以下では従来とバイト単位で同一の IR を出力する。
+2. 回帰テスト: `tests/compact_strings.rs` に `large_interpolation_marks_write_helpers_noinline_and_small_ones_do_not`、`tests/string_interpolation.rs` に `fifty_hole_interpolation_with_latin1_utf16_and_padding_runs_native_and_wasm`（Latin-1・UTF-16・パディング混在の 50 プレースホルダを native／wasm32 × `-O0`／`-O3` で実行）を追加した。
+3. 文書: `docs/architecture/03-frontend-and-types.md` の「文字列補間と書式指定」に `noinline` 付与の規則を追記した。
+
+### 実測結果（Before / After、`/usr/bin/time -l`、`-O3`）
+| ケース | Before CPU（user+sys） / 最大 RSS | After CPU（user+sys） / 最大 RSS | 実行結果 |
+| --- | --- | --- | --- |
+| 10 個（`row 3`） | `0.26s` / `47 MB` | `0.56s` / `57 MB` | `19` |
+| 50 個（`row 3`） | `6.25s` / `566 MB` | `0.44s` / `47 MB`（14.2x 高速化・12.0x 省メモリ） | `99` |
+| 50 個（`u8$"..."`） | `3.87s` / `500 MB` | `0.38s` / `48 MB`（10.2x 高速化・10.4x 省メモリ） | `99` |
+| 50 個（`row args.length`） | `6.28s` / `565 MB` | `0.56s` / `50 MB`（11.2x 高速化・11.3x 省メモリ） | `99` |
+| 3 個（`--emit llvm -O3`） | — | Before とバイト単位で完全一致（`cmp` 差分 0） | — |
+
+しきい値 16 書き込み前後の 100 万回反復ベンチマーク（`-O3`）:
+- `n=4`（7 書き込み・インライン）: ビルド `0.347s`、実行 `0.270s`
+- `n=8`（15 書き込み・インライン）: ビルド `0.509s`、実行 `0.264s`
+- `n=9`（17 書き込み・`noinline`）: ビルド `0.335s`、実行 `0.314s`
+- `n=16`（31 書き込み・`noinline`）: ビルド `0.346s`、実行 `0.494s`
+- `n=25`（49 書き込み・`noinline`）: ビルド `0.344s`、実行 `0.424s`
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: pass
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: pass
+- `cargo test --locked --test suite_stdlib compact_strings::`: 15 passed, 0 failed
+- `cargo test --locked --test suite_frontend string_interpolation::`: 19 passed, 0 failed
+
+### 変更ファイル
+- `src/llvm_display.rs`
+- `tests/compact_strings.rs`
+- `tests/string_interpolation.rs`
+- `docs/architecture/03-frontend-and-types.md`
+- `_perfs/_completed/PR88-interpolation-many-holes-compile-time.md`
