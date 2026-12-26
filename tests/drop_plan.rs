@@ -546,3 +546,174 @@ test "pr85_drop_order_and_deep_recursive" =
         report.results[0]
     );
 }
+
+#[test]
+fn short_circuit_self_tail_matches_if_drop_plan_and_passes_audit() {
+    for op in ["&&", "||"] {
+        let walk_and = format!(
+            "record Big {{ a: Vec<i64>, b: Vec<i64>, c: Vec<i64>, d: Vec<i64> }}\n\
+             @inline(never)\n\
+             def inspect_big :: ref Big -> i64 = \\x -> Vec.len (ref x.a) + Vec.len (ref x.b) + Vec.len (ref x.c) + Vec.len (ref x.d)\n\
+             @inline(never)\n\
+             def rec f :: own Big -> i64 -> bool = \\x n ->\n    \
+                 if n <= 0 then inspect_big (ref x) > 0\n    \
+                 else (inspect_big (ref x) > 0) {op} f x (n - 1)"
+        );
+        let walk_if = format!(
+            "record Big {{ a: Vec<i64>, b: Vec<i64>, c: Vec<i64>, d: Vec<i64> }}\n\
+             @inline(never)\n\
+             def inspect_big :: ref Big -> i64 = \\x -> Vec.len (ref x.a) + Vec.len (ref x.b) + Vec.len (ref x.c) + Vec.len (ref x.d)\n\
+             @inline(never)\n\
+             def rec f :: own Big -> i64 -> bool = \\x n ->\n    \
+                 if n <= 0 then inspect_big (ref x) > 0\n    \
+                 else (if inspect_big (ref x) > 0 then {} else {})",
+            if op == "&&" { "f x (n - 1)" } else { "true" },
+            if op == "&&" { "false" } else { "f x (n - 1)" },
+        );
+        for wasm in [false, true] {
+            let and_ir = body(&walk_and, wasm, DropPlanMode::Static);
+            let if_ir = body(&walk_if, wasm, DropPlanMode::Static);
+            assert_eq!(zeroes(&and_ir), 0, "walk {op} wasm={wasm}\n{and_ir}");
+            assert_eq!(zeroes(&and_ir), zeroes(&if_ir), "walk {op} wasm={wasm}");
+            assert_eq!(frees(&and_ir), frees(&if_ir), "walk {op} wasm={wasm}");
+        }
+
+        let check_and = format!(
+            "union Node = Empty | Cons of i64 * Node\n\
+             @inline(never)\n\
+             def peek :: ref Node -> i64 = \\xs -> match xs with | Empty -> 0 | Cons (v, _) -> v\n\
+             @inline(never)\n\
+             def consume :: own Node -> i64 = \\xs -> match xs with | Empty -> 0 | Cons (v, _) -> v\n\
+             @inline(never)\n\
+             def rec f :: own Node -> i64 -> bool = \\xs n ->\n    \
+                 if n <= 0 then peek (ref xs) >= 0\n    \
+                 else (consume xs >= 0) {op} f (Cons (n, Empty)) (n - 1)"
+        );
+        let check_if = format!(
+            "union Node = Empty | Cons of i64 * Node\n\
+             @inline(never)\n\
+             def peek :: ref Node -> i64 = \\xs -> match xs with | Empty -> 0 | Cons (v, _) -> v\n\
+             @inline(never)\n\
+             def consume :: own Node -> i64 = \\xs -> match xs with | Empty -> 0 | Cons (v, _) -> v\n\
+             @inline(never)\n\
+             def rec f :: own Node -> i64 -> bool = \\xs n ->\n    \
+                 if n <= 0 then peek (ref xs) >= 0\n    \
+                 else (if consume xs >= 0 then {} else {})",
+            if op == "&&" {
+                "f (Cons (n, Empty)) (n - 1)"
+            } else {
+                "true"
+            },
+            if op == "&&" {
+                "false"
+            } else {
+                "f (Cons (n, Empty)) (n - 1)"
+            },
+        );
+        for wasm in [false, true] {
+            let and_ir = body(&check_and, wasm, DropPlanMode::Static);
+            let if_ir = body(&check_if, wasm, DropPlanMode::Static);
+            let drops = |ir: &str| ir.matches("@\"tz.drop.rec.Main.Node\"").count();
+            assert_eq!(
+                drops(&and_ir),
+                drops(&if_ir),
+                "check {op} wasm={wasm}\n{and_ir}\n---\n{if_ir}"
+            );
+            assert_eq!(
+                zeroes(&and_ir),
+                zeroes(&if_ir),
+                "check {op} wasm={wasm}\n{and_ir}\n---\n{if_ir}"
+            );
+        }
+    }
+
+    let root = Scratch::new("pr74-short-circuit-audit");
+    std::fs::write(
+        root.0.join("Main.tz"),
+        r#"record Big { a: Vec<i64>, b: Vec<i64>, c: Vec<i64>, d: Vec<i64> }
+union Node = Empty | Cons of i64 * Node
+
+@inline(never)
+def inspect_big :: ref Big -> i64
+fn inspect_big x = Vec.len (ref x.a) + Vec.len (ref x.b) + Vec.len (ref x.c) + Vec.len (ref x.d)
+
+@inline(never)
+def rec walk_and :: own Big -> i64 -> bool
+fn rec walk_and x n =
+    if n <= 0 then inspect_big (ref x) > 0
+    else (inspect_big (ref x) > 0) && walk_and x (n - 1)
+
+@inline(never)
+def rec walk_or :: own Big -> i64 -> bool
+fn rec walk_or x n =
+    if n <= 0 then inspect_big (ref x) == 0
+    else (inspect_big (ref x) == 0) || walk_or x (n - 1)
+
+@inline(never)
+def peek :: ref Node -> i64
+fn peek xs =
+    match xs with
+    | Empty -> 0
+    | Cons (v, _) -> v
+
+@inline(never)
+def consume :: own Node -> i64
+fn consume xs =
+    match xs with
+    | Empty -> 0
+    | Cons (v, _) -> v
+
+@inline(never)
+def rec check_and :: own Node -> i64 -> bool
+fn rec check_and xs n =
+    if n <= 0 then peek (ref xs) >= 0
+    else (consume xs >= 0) && check_and (Cons (n, Empty)) (n - 1)
+
+@inline(never)
+def rec check_or :: own Node -> i64 -> bool
+fn rec check_or xs n =
+    if n <= 0 then peek (ref xs) < 0
+    else (consume xs < 0) || check_or (Cons (n, Empty)) (n - 1)
+
+def make_big :: i64 -> Big
+fn make_big k =
+    Big { a: Vec.push_owned k (Vec.empty()), b: Vec.push_owned k (Vec.empty()), c: Vec.empty(), d: Vec.empty() }
+
+def empty_big :: unit -> Big
+fn empty_big _ =
+    Big { a: Vec.empty(), b: Vec.empty(), c: Vec.empty(), d: Vec.empty() }
+
+test "walk short circuit paths" =
+    Test.is_true (walk_and (make_big 1) 5)
+    Test.is_true (!(walk_and (empty_big ()) 5))
+    Test.is_true (!(walk_or (make_big 1) 5))
+    Test.is_true (walk_or (empty_big ()) 5)
+
+test "check short circuit paths" =
+    Test.is_true (check_and (Cons (7, Empty)) 5)
+    Test.is_true (!(check_and (Cons (-1, Empty)) 5))
+    Test.is_true (!(check_or (Cons (7, Empty)) 5))
+    Test.is_true (check_or (Cons (-1, Empty)) 5)
+"#,
+    )
+    .unwrap();
+    for mode in MODES {
+        for target in ["native", "wasm32"] {
+            for level in ["-O0", "-O3"] {
+                let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                    .args(["test", level, "--target", target])
+                    .arg(&root.0)
+                    .env("TSUZURI_CACHE_DIR", root.0.join("cache"))
+                    .env("TSUZURI_DROP_PLAN", mode.name())
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("2 passed; 0 failed"),
+                    "{mode:?} {target} {level}\n{stdout}\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+    }
+}

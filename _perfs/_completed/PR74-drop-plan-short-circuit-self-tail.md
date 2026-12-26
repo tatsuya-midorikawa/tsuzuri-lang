@@ -10,7 +10,7 @@
 | 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | [PR62](_completed/PR62-static-drop-plan-for-moved-values.md)（静的解放計画 `DropPlan`）, [PR63](_completed/PR63-owned-aggregate-slot-forwarding-within-functions.md)（所有集約値スロット引き継ぎ）, [PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md)（Phase 5 の `&&`/`||` 自己末尾再帰化） |
 | 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D4_OwnershipDropPlan.lean`・`D4_OwnershipDropPlan.fst` で発見し、HEAD `bcec3845` の LLVM IR・Clang `-O3` 出力で `if` 等価形との IR の差を確認済み。Clang `-O3` 後も差が残るのは実証 1 だけで、実行時間と命令数は未計測。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（意味論・公開 ABI を変えない内部最適化。等価な `if ... then ... else false` と同じ静的解放計画を適用する） |
 | 改善する劣位 | [PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md) Phase 5 により `FunctionEmitter::emit_tail`（`src/llvm/emitter_expr.rs:2520`）は右辺に自己末尾再帰を含む `&&` / `||` を短絡リターン＋末尾分岐として下降するが、`DropPlan` 側の `Planner::tail`（`src/llvm_drop_plan.rs:1336-1361`）が `Binary(BinaryOp::And | BinaryOp::Or, left, right)` を未対応のまま `_ =>` の腕で処理している。そのため、安全なフォールバック（`moved_parts` の `make_dynamic`）が呼ばれて所有仮引数が動的解放に切り替わり、等価な `if` 書き換え版と比べて (1) Clang `-O3` でも消えない冗長 `llvm.memset` ゼロ埋めと `readonly` 属性の喪失、(2) 最適化前 IR・`-O0`・`--backend fast` での、`null` に対する毎反復の冗長な解放呼び出し（実証 2 では `@"tz.drop.rec.Main.Node"`。`@tz.free` になるのは、所有仮引数を `own Vec<i64>` にして左辺で消費する変形）、(3) 所有仮引数を `let y = x` で別の束縛へ移してから使う変形での `PR63` スロット引き継ぎの無効化（実証 1・2 のプログラムでは起きない）が起きる |
@@ -109,11 +109,41 @@ Debug.print (check_if (Cons (7, Empty)) n)
 
 ## 受け入れ条件
 
-- [ ] `walk_and` および `check_and`（および `||` 変種）で所有仮引数が `DropPlan::is_static == true` になる。
-- [ ] `walk_and` の Clang `-O3` 出力から冗長 `llvm.memset` が 0 回になり、`%arg0` に `readonly` が付与される。
-- [ ] `check_and` の生成 LLVM IR の自己末尾ジャンプ先ブロックから、`null` に対する冗長な `@"tz.drop.rec.Main.Node"` 呼び出しと `store ... zeroinitializer` が消える。
-- [ ] `TSUZURI_DROP_PLAN=audit` および既存の `tests/drop_plan.rs`・`tests/tail_recursion.rs`・`tests/features.mjs` がすべて通過する。
+- [x] `walk_and` および `check_and`（および `||` 変種）で所有仮引数が `DropPlan::is_static == true` になる。
+- [x] `walk_and` の Clang `-O3` 出力から冗長 `llvm.memset` が 0 回になり、`%arg0` に `readonly` が付与される。
+- [x] `check_and` の生成 LLVM IR の自己末尾ジャンプ先ブロックから、`null` に対する冗長な `@"tz.drop.rec.Main.Node"` 呼び出しと `store ... zeroinitializer` が消える。
+- [x] `TSUZURI_DROP_PLAN=audit` および既存の `tests/drop_plan.rs`・`tests/tail_recursion.rs`・`tests/features.mjs` がすべて通過する。
 
 ## 対象外
 
 - `&&` / `||` の右辺に自己末尾再帰を含まない通常式（`emit_tail` も非末尾式として評価するため、`Planner::tail` の既存 `_ =>` 経路で一致している）。
+
+## 実装と検証（2026-12-26）
+
+### 実装内容
+1. `src/llvm/emitter_expr.rs`: `FunctionEmitter::emit` で `self.self_tail` の構築を `self.plan_drops()` より前に移動し、`borrowed_param_flags` を `pub(in crate::llvm)` に変更。
+2. `src/llvm_drop_plan.rs`: `DropPlan::analyze`／`Planner` へ `self_tail: Option<&crate::self_tail::Plan>` と `borrowed_params: &[bool]` を渡し、`Planner::tail` に `BinaryOp::And | BinaryOp::Or if self.has_self_tail_in(right)` 分岐を追加。左辺を `self.take(left)` で評価した後に短絡リターン出口 `Exit::Tail(key(expression.span))` を記録し、同じ状態から `self.tail(right)` を走査するようにした。
+3. 回帰テスト・文書: `src/llvm_drop_plan.rs` に単体テスト `short_circuit_self_tail_keeps_owned_parameters_static`、`tests/drop_plan.rs` に IR・実行・`audit` モード検証テスト `short_circuit_self_tail_matches_if_drop_plan_and_passes_audit` を追加し、`docs/architecture/04-ownership-and-lowering.md` を更新した。
+
+### 実測結果（Before / After）
+| 対象 | 指標 | Before | After | 等価 `if` 版 |
+| --- | --- | --- | --- | --- |
+| `walk_and`（Clang `-O3`） | `%arg0` `readonly` | `false` | `true` | `true` |
+| `walk_and`（Clang `-O3`） | `llvm.memset` 回数 | 7 | 0 | 0 |
+| `walk_and`（`-O0` LLVM IR） | `zeroinitializer` ストア数 | 8 | 0 | 0 |
+| `check_and`（`-O0` LLVM IR） | `@"tz.drop.rec.Main.Node"` 呼び出し数 | 2 | 1 | 1 |
+| `check_and`（`-O0` LLVM IR） | `zeroinitializer` ストア数 | 4 | 1 | 1 |
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: pass
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: pass
+- `cargo test --locked -p tsuzuri --lib drop_plan`: 22 passed, 0 failed
+- `cargo test --locked --test suite_codegen drop_plan::`: 11 passed, 0 failed（`TSUZURI_DROP_PLAN=off|static|audit` × `native|wasm32` × `-O0|-O3` を含む）
+- `cargo test --locked --test suite_codegen tail_recursion::`: 28 passed, 0 failed
+
+### 変更ファイル
+- `src/llvm/emitter_expr.rs`
+- `src/llvm_drop_plan.rs`
+- `tests/drop_plan.rs`
+- `docs/architecture/04-ownership-and-lowering.md`
+- `_perfs/_completed/PR74-drop-plan-short-circuit-self-tail.md`

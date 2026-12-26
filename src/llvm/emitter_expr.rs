@@ -221,6 +221,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if self.globals.consuming_calls {
             self.last_uses.called_in_place = self.closures_called_in_place();
         }
+        self.self_tail = if matches!(self.function.body.kind, TypedExprKind::DynDispatch { .. })
+            || (self.globals.cpu_dispatch && cpu_kernel(self.function).is_some())
+            || compact_replacement(self.function).is_some()
+        {
+            None
+        } else {
+            crate::self_tail::plan(self.function_id, self.function, &self.module.types())
+        };
         self.plan_drops();
         // With debug information every binding keeps its slot, which `llvm.dbg.declare` describes
         // and whose store is the line that a debugger stops at (G16 D7).
@@ -238,14 +246,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         };
         self.staying_arrays = escape::staying_array_locals(&self.function.body, self.module);
         self.staying_vecs = escape::staying_vec_locals(&self.function.body, self.module);
-        self.self_tail = if matches!(self.function.body.kind, TypedExprKind::DynDispatch { .. })
-            || (self.globals.cpu_dispatch && cpu_kernel(self.function).is_some())
-            || compact_replacement(self.function).is_some()
-        {
-            None
-        } else {
-            crate::self_tail::plan(self.function_id, self.function, &self.module.types())
-        };
         // The overflow report asks the intervals too, of the bodies that it covers (A23).
         let entry = self.globals.entry_facts.get(self.function_id);
         let static_entry = self.module.refinement_entries.get(&self.function_id);
@@ -1863,7 +1863,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     /// Per-parameter mask of whether this worker borrows the parameter (or a function value in a
     /// field of it) from its caller (`specialized`).
-    fn borrowed_param_flags(&self) -> Vec<bool> {
+    pub(in crate::llvm) fn borrowed_param_flags(&self) -> Vec<bool> {
         self.function
             .parameters
             .iter()

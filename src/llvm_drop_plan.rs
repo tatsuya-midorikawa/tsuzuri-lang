@@ -223,6 +223,8 @@ impl DropPlan {
         single_use: &BTreeSet<usize>,
         last_uses: &LastUses,
         borrowed: &BTreeSet<usize>,
+        self_tail: Option<&crate::self_tail::Plan>,
+        borrowed_params: &[bool],
     ) -> Self {
         Self::with_budget(
             function,
@@ -230,19 +232,31 @@ impl DropPlan {
             single_use,
             last_uses,
             borrowed,
+            self_tail,
+            borrowed_params,
             last_use::BUDGET,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_budget(
         function: &CheckedFunction,
         module: &CheckedModule,
         single_use: &BTreeSet<usize>,
         last_uses: &LastUses,
         borrowed: &BTreeSet<usize>,
+        self_tail: Option<&crate::self_tail::Plan>,
+        borrowed_params: &[bool],
         budget: usize,
     ) -> Self {
-        let mut planner = Planner::new(module, single_use, last_uses, borrowed, budget);
+        let mut planner = Planner::new(
+            module,
+            single_use,
+            last_uses,
+            borrowed,
+            self_tail.map(|plan| (function, plan, borrowed_params)),
+            budget,
+        );
         for parameter in &function.parameters {
             planner.own(parameter);
         }
@@ -440,6 +454,8 @@ struct Planner<'a> {
     module: &'a CheckedModule,
     single_use: &'a BTreeSet<usize>,
     last_uses: &'a LastUses,
+    /// Self-tail plan and per-parameter borrowed mask matching `FunctionEmitter::has_self_tail_in`.
+    self_tail: Option<(&'a CheckedFunction, &'a crate::self_tail::Plan, &'a [bool])>,
     /// `FunctionEmitter::borrowed_locals` at this point.
     borrowed: BTreeSet<usize>,
     /// The storage that the subject and the bindings of a `match` name until a binding takes its value.
@@ -474,12 +490,14 @@ impl<'a> Planner<'a> {
         single_use: &'a BTreeSet<usize>,
         last_uses: &'a LastUses,
         borrowed: &BTreeSet<usize>,
+        self_tail: Option<(&'a CheckedFunction, &'a crate::self_tail::Plan, &'a [bool])>,
         budget: usize,
     ) -> Self {
         Self {
             module,
             single_use,
             last_uses,
+            self_tail,
             borrowed: borrowed.clone(),
             names: BTreeMap::new(),
             types: BTreeMap::new(),
@@ -1336,6 +1354,15 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// Matches `FunctionEmitter::has_self_tail_in`.
+    fn has_self_tail_in(&self, expression: &TypedExpr) -> bool {
+        let Some((function, plan, borrowed_params)) = self.self_tail else {
+            return false;
+        };
+        let types = self.module.types();
+        plan.has_jump_in_for(expression, function, &types, borrowed_params)
+    }
+
     /// Evaluates the value of the body (`FunctionEmitter::emit_tail`), after which nothing runs.
     fn tail(&mut self, expression: &'a TypedExpr) {
         match &expression.kind {
@@ -1356,6 +1383,13 @@ impl<'a> Planner<'a> {
                 self.tail(then_branch);
                 self.flow = other;
                 self.tail(else_branch);
+            }
+            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, left, right)
+                if self.has_self_tail_in(right) =>
+            {
+                self.take(left);
+                self.leave(Exit::Tail(key(expression.span)), self.owned.clone());
+                self.tail(right);
             }
             _ => {
                 self.take(expression);
@@ -1475,12 +1509,15 @@ impl FunctionEmitter<'_, '_> {
         if self.globals.drop_plan == DropPlanMode::Off {
             return;
         }
+        let borrowed_params = self.borrowed_param_flags();
         self.drop_plan = DropPlan::analyze(
             self.function,
             self.module,
             &self.single_use,
             &self.last_uses,
             &self.borrowed_locals,
+            self.self_tail.as_ref(),
+            &borrowed_params,
         );
         for id in self.borrowed_field_paths.keys() {
             self.drop_plan.statics.remove(id);
@@ -1515,6 +1552,7 @@ impl FunctionEmitter<'_, '_> {
             &self.single_use,
             &self.last_uses,
             &self.borrowed_locals,
+            None,
             last_use::BUDGET,
         );
         planner.owned.extend(holders.keys());
@@ -1930,7 +1968,14 @@ def both :: i64 -> (Vec<i64> * Vec<i64>) = \\n -> (make n, make (n + 1))
             let source = format!("{PRELUDE}{source}\n0\n");
             let module = crate::analyze(&source)
                 .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
-            let function = module.functions.iter().find(|f| f.name == "f").unwrap();
+            let (function_id, function) = module
+                .functions
+                .iter()
+                .enumerate()
+                .find(|(_, f)| f.name == "f")
+                .unwrap();
+            let self_tail = crate::self_tail::plan(function_id, function, &module.types());
+            let borrowed_params = vec![false; function.parameters.len()];
             let analyze = || {
                 DropPlan::with_budget(
                     function,
@@ -1938,6 +1983,8 @@ def both :: i64 -> (Vec<i64> * Vec<i64>) = \\n -> (make n, make (n + 1))
                     &call_specialization::single_use_locals(&function.body),
                     &LastUses::analyze(function, &module, true),
                     &BTreeSet::new(),
+                    self_tail.as_ref(),
+                    &borrowed_params,
                     budget,
                 )
             };
@@ -2353,12 +2400,15 @@ def both :: i64 -> (Vec<i64> * Vec<i64>) = \\n -> (make n, make (n + 1))
         };
         else_branch.span = then_branch.span;
         let function = module.functions.iter().find(|f| f.name == "f").unwrap();
+        let borrowed_params = vec![false; function.parameters.len()];
         let plan = DropPlan::analyze(
             function,
             &module,
             &BTreeSet::new(),
             &LastUses::default(),
             &BTreeSet::new(),
+            None,
+            &borrowed_params,
         );
         assert!(!plan.is_static(function.parameters[1].id));
     }
@@ -2429,5 +2479,52 @@ def both :: i64 -> (Vec<i64> * Vec<i64>) = \\n -> (make n, make (n + 1))
         );
         assert!(reachable.is_static("v"));
         assert!(reachable.dead_after("else v", "v"));
+    }
+
+    #[test]
+    fn short_circuit_self_tail_keeps_owned_parameters_static() {
+        for (op, expected_op) in [("&&", "&&"), ("||", "||")] {
+            // `walk_and` / `walk_or`: parameter stays live at the shortcut exit and moves at the tail call.
+            let walk_src = format!(
+                "def rec f :: own Two -> i64 -> bool = \\x n ->\n    if n <= 0 then Vec.len (ref x.left) > 0\n    else (Vec.len (ref x.left) > 0) {op} f x (n - 1)"
+            );
+            let walk = Case::new(&walk_src);
+            assert!(walk.is_static("x"), "walk {op}");
+            let shortcut = format!("(Vec.len (ref x.left) > 0) {expected_op} f x (n - 1)");
+            assert!(
+                !walk.moved_at(Exit::Tail(walk.at(&shortcut, 0)), "x"),
+                "walk shortcut {op}"
+            );
+            assert!(
+                walk.moved_at(Exit::Tail(walk.at("f x (n - 1)", 0)), "x"),
+                "walk jump {op}"
+            );
+
+            // `check_and` / `check_or`: parameter moves on the left before both shortcut and tail jump.
+            let check_src = format!(
+                "union Node = Empty | Cons of i64 * Node\n\
+                 def peek :: ref Node -> i64 = \\xs -> match xs with | Empty -> 0 | Cons (v, _) -> v\n\
+                 def consume :: own Node -> i64 = \\xs -> match xs with | Empty -> 0 | Cons (v, _) -> v\n\
+                 def rec f :: own Node -> i64 -> bool = \\xs n ->\n    \
+                     if n <= 0 then peek (ref xs) >= 0\n    \
+                     else (consume xs >= 0) {op} f (Cons (n, Empty)) (n - 1)"
+            );
+            let check = Case::new(&check_src);
+            assert!(check.is_static("xs"), "check {op}");
+            let shortcut = format!("(consume xs >= 0) {expected_op} f (Cons (n, Empty)) (n - 1)");
+            assert!(
+                check.moved_at(Exit::Tail(check.at(&shortcut, 0)), "xs"),
+                "check shortcut {op}"
+            );
+            assert!(
+                check.moved_at(Exit::Tail(check.at("f (Cons (n, Empty)) (n - 1)", 0)), "xs"),
+                "check jump {op}"
+            );
+        }
+
+        // Non-self-tail `&&` keeps the existing conservative join when the right side moves a local.
+        let non_self =
+            Case::new("def f :: bool -> own Vec<i64> -> bool = \\c v -> c && (sink v > 0)");
+        assert!(!non_self.is_static("v"));
     }
 }
