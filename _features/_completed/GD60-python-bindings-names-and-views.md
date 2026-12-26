@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | E13・NC14・NS02 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（1 つの export の引数の型の組と、レコードのフィールド名を列挙して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Python 3.9。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（生成されたモジュールを、文書のとおりに使えるようにする） |
 | 影響 | `--emit bindings-py`（`--trap-mode return` の有無によらない）。C ヘッダー、共有ライブラリ、ほかの言語のバインディングは正しい |
@@ -94,12 +94,28 @@ export def span :: i64 -> i64 -> Span = \a b -> Span { __len: a, tz__len: b }
 
 ## 受け入れ条件
 
-- [ ] A の `kernel.py` をインポートでき、`library.scale(21)` が 42、`library.score(kernel.tz_handle_4Main_5Model(1), array.array("f", [1.5, 2.5]))` が 1.5 を返す。`score` の 1 つ目の引数に整数 `1` を渡すと、`TypeError: argument 0 of 'score' must be a tz_handle_4Main_5Model` になる。
-- [ ] `ref Tensor.View<f32>` と `Model`・`ref Model`・`Maybe<Model>`・`Maybe<ref Model>` の 8 通りの組（引数の順序を含む）のモジュールを、`--trap-mode return` の有無の両方でインポートできる。
-- [ ] B の `kernel.py` で、`Span = kernel.tz_record_4Main_4Span` とすると、`library.difference(Span(9, 4))` と `library.difference(Span(tz__len_=9, tz__len=4))` が 5 を返し、`library.span(7, 2) == Span(7, 2)` が真になる。`library.span(7, 2).tz__len` は 2 になる。
-- [ ] テンソルのビューを受け取らず、フィールドの名前も衝突しないモジュール（`tests/fixtures/bindings_native` など）の `.py` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_ffi` と `node tests/host_bindings.mjs target/debug/tsuzuri` が通る。
+- [x] A の `kernel.py` をインポートでき、`library.scale(21)` が 42、`library.score(kernel.tz_handle_4Main_5Model(1), array.array("f", [1.5, 2.5]))` が 1.5 を返す。`score` の 1 つ目の引数に整数 `1` を渡すと、`TypeError: argument 0 of 'score' must be a tz_handle_4Main_5Model` になる。
+- [x] `ref Tensor.View<f32>` と `Model`・`ref Model`・`Maybe<Model>`・`Maybe<ref Model>` の 8 通りの組（引数の順序を含む）のモジュールを、`--trap-mode return` の有無の両方でインポートできる。
+- [x] B の `kernel.py` で、`Span = kernel.tz_record_4Main_4Span` とすると、`library.difference(Span(9, 4))` と `library.difference(Span(tz__len_=9, tz__len=4))` が 5 を返し、`library.span(7, 2) == Span(7, 2)` が真になる。`library.span(7, 2).tz__len` は 2 になる。
+- [x] テンソルのビューを受け取らず、フィールドの名前も衝突しないモジュール（`tests/fixtures/bindings_native` など）の `.py` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_ffi` と `node tests/host_bindings.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - C ヘッダーのマクロや typedef と同じ名前のフィールド（`NULL` など）で、C と C++ のコンパイルが失敗すること。黙って値が変わることはないので、ここでは扱わない。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - A: `src/bindings_native.rs` の `python_export` で `Shape::Handle`・`Shape::NullableHandle` の `prepare` 文字列を相対インデント（0/4/8 空白）に変更し、行ごとに 8 空白または `try:` 内の 12 空白を付ける `write_indented` ヘルパーで出力するよう修正した。
+  - B: `src/bindings_native.rs` に `python_record_attributes` を追加し、`python_name` で変わらないフィールド名を先に `taken` へ確保したうえで変更されるフィールド名を `unique(..., "_")` で一意化し、dataclass 定義と `_to_*` 変換関数の両方で共有するよう修正した。`python_name` のコメントも更新した。
+- 回帰テスト: `tests/bindings.rs` に `gd60_python_bindings_view_handle_indentation_and_record_field_collisions`（8 通りのビュー×ハンドル組み合わせ × `--trap-mode return` 有無、および `Span { __len, tz__len }` の出力検証）を追加し、`tests/host_bindings.mjs` の NC14 テストに `score`・`score_opt`・`difference`・`span` の実機 Python 実行検証を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告なし
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi --status-level pass`: 407 passed, 0 failed
+  - `node tests/host_bindings.mjs target/debug/tsuzuri`: 全項目（NC14 の GD60 実機検証を含む）通過
+  - 8 通りの組 × `--trap-mode return` 有無の Python インポート確認: 通過
+  - `tests/fixtures/bindings_native` の `--emit bindings-py`（通常および `--trap-mode return`）: 修正前後で 1 バイトも変化なし
+- 文書: 仕様書はすでにハンドルとテンソルビューの併用を許容しているため変更なし。
+- 変更ファイル: `src/bindings_native.rs`, `tests/bindings.rs`, `tests/host_bindings.mjs`, `_features/_completed/GD60-python-bindings-names-and-views.md`
