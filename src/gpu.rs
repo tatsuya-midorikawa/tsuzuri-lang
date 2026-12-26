@@ -451,6 +451,7 @@ impl GpuKernel<'_> {
                 next: 0,
                 relaxed,
                 depth: 1,
+                var_bytes: 0,
             };
             let mut parameters = Vec::new();
             for local in &function.parameters {
@@ -458,9 +459,11 @@ impl GpuKernel<'_> {
                 if local.mutable {
                     // A WGSL parameter cannot be assigned: the body gets a variable of the local's name.
                     parameters.push(format!("param_{}: {ty}", local.id));
-                    emitter.emit(
+                    emitter.emit_var(
                         local.span,
-                        &format!("var local_{0}: {ty} = param_{0};", local.id),
+                        &format!("local_{}", local.id),
+                        ty,
+                        Some(&format!("param_{}", local.id)),
                     )?;
                 } else {
                     parameters.push(format!("local_{}: {ty}", local.id));
@@ -497,15 +500,18 @@ impl GpuKernel<'_> {
                 next: 0,
                 relaxed,
                 depth: 1,
+                var_bytes: 0,
             };
             let mut parameters = Vec::new();
             for local in &function.parameters {
                 let ty = wgsl_type(&local.ty, relaxed, local.span)?;
                 if local.mutable {
                     parameters.push(format!("param_{}: {ty}", local.id));
-                    emitter.emit(
+                    emitter.emit_var(
                         local.span,
-                        &format!("var local_{0}: {ty} = param_{0};", local.id),
+                        &format!("local_{}", local.id),
+                        ty,
+                        Some(&format!("param_{}", local.id)),
                     )?;
                 } else {
                     parameters.push(format!("local_{}: {ty}", local.id));
@@ -897,12 +903,34 @@ fn too_deep(span: Span) -> Diagnostic {
     )
 }
 
+/// The largest combined byte size of function-scope `var` declarations that WGSL permits per function.
+const MAX_FUNCTION_VAR_BYTES: usize = 8192;
+
+fn too_many_var_bytes(span: Span) -> Diagnostic {
+    Diagnostic::of(
+        DiagnosticKind::GpuKernelLimit,
+        format!(
+            "GPU kernel function exceeds {MAX_FUNCTION_VAR_BYTES} bytes of WGSL function variables; split large expressions or mutable locals across helper functions"
+        ),
+        span,
+    )
+}
+
+fn wgsl_var_bytes(ty: &str) -> usize {
+    match ty {
+        "f16" => 2,
+        _ => 4,
+    }
+}
+
 struct Wgsl {
     text: String,
     next: usize,
     relaxed: bool,
     /// The depth of the block that the next statement goes into: 1 for the function body.
     depth: usize,
+    /// The combined byte size of function-scope `var` declarations emitted in this function.
+    var_bytes: usize,
 }
 
 impl Wgsl {
@@ -922,6 +950,24 @@ impl Wgsl {
         Ok(())
     }
 
+    /// Writes a function-scope `var` declaration and checks the WGSL 8,192-byte per-function limit.
+    fn emit_var(
+        &mut self,
+        span: Span,
+        name: &str,
+        ty: &str,
+        initializer: Option<&str>,
+    ) -> Result<(), Diagnostic> {
+        self.var_bytes += wgsl_var_bytes(ty);
+        if self.var_bytes > MAX_FUNCTION_VAR_BYTES {
+            return Err(too_many_var_bytes(span));
+        }
+        match initializer {
+            Some(init) => self.emit(span, &format!("var {name}: {ty} = {init};")),
+            None => self.emit(span, &format!("var {name}: {ty};")),
+        }
+    }
+
     /// Enters the blocks of an `if` whose statement was just written.
     fn enter(&mut self, span: Span) -> Result<(), Diagnostic> {
         self.depth += 2;
@@ -938,13 +984,15 @@ impl Wgsl {
     fn bind_local(&mut self, local: &Local, initializer: &TypedExpr) -> Result<(), Diagnostic> {
         let value = self.expression(initializer)?;
         if local.ty != Type::Unit {
-            let kind = if local.mutable { "var" } else { "let" };
-            let declaration = format!(
-                "{kind} local_{}: {} = {value};",
-                local.id,
-                wgsl_type(&local.ty, self.relaxed, local.span)?
-            );
-            self.emit(local.span, &declaration)?;
+            let ty = wgsl_type(&local.ty, self.relaxed, local.span)?;
+            if local.mutable {
+                self.emit_var(local.span, &format!("local_{}", local.id), ty, Some(&value))?;
+            } else {
+                self.emit(
+                    local.span,
+                    &format!("let local_{}: {ty} = {value};", local.id),
+                )?;
+            }
         }
         Ok(())
     }
@@ -1007,16 +1055,23 @@ impl Wgsl {
                     } else {
                         format!("!{left_value}")
                     };
-                    self.emit(
-                        span,
-                        &format!("var {name}: bool = {left_value};\nif ({condition}) {{"),
-                    )?;
+                    self.emit_var(span, &name, "bool", Some(&left_value))?;
+                    self.emit(span, &format!("if ({condition}) {{"))?;
                     self.enter(span)?;
                     let right_value = self.expression(right)?;
                     self.emit(span, &format!("{name} = {right_value};"))?;
                     self.text.push_str("}\n");
                     self.leave();
                     name
+                } else if left.ty == Type::Unit
+                    && matches!(operator, BinaryOp::Equal | BinaryOp::NotEqual)
+                {
+                    let _ = self.expression(right)?;
+                    if *operator == BinaryOp::Equal {
+                        "true".to_owned()
+                    } else {
+                        "false".to_owned()
+                    }
                 } else {
                     let right_value = self.expression(right)?;
                     let signed = left.ty == Type::Integer(32, true);
@@ -1155,7 +1210,9 @@ impl Wgsl {
                     ));
                 };
                 let value = self.expression(value)?;
-                self.emit(span, &format!("local_{id} = {value};"))?;
+                if place.ty != Type::Unit {
+                    self.emit(span, &format!("local_{id} = {value};"))?;
+                }
                 return Ok(String::new());
             }
             TypedExprKind::If {
@@ -1166,11 +1223,8 @@ impl Wgsl {
                 let condition = self.expression(condition)?;
                 let name = self.fresh();
                 if expression.ty != Type::Unit {
-                    let declaration = format!(
-                        "var {name}: {};",
-                        wgsl_type(&expression.ty, self.relaxed, span)?
-                    );
-                    self.emit(span, &declaration)?;
+                    let ty = wgsl_type(&expression.ty, self.relaxed, span)?;
+                    self.emit_var(span, &name, ty, None)?;
                 }
                 self.emit(span, &format!("if ({condition}) {{"))?;
                 self.enter(span)?;

@@ -1091,6 +1091,10 @@ impl<'a, 'k> Emitter<'a, 'k> {
                         span,
                     ));
                 };
+                if place.ty == Type::Unit {
+                    let _ = self.expression(value)?;
+                    return Ok(None);
+                }
                 let value = self.value(value)?;
                 let Some(Slot::Variable(variable, _)) = self.locals.get(id).copied() else {
                     return Err(unsupported(
@@ -1205,6 +1209,14 @@ impl<'a, 'k> Emitter<'a, 'k> {
         if matches!(operator, BinaryOp::And | BinaryOp::Or) {
             return self.short_circuit(operator, left, right);
         }
+        if left.ty == Type::Unit && matches!(operator, BinaryOp::Equal | BinaryOp::NotEqual) {
+            let _ = self.expression(left)?;
+            let _ = self.expression(right)?;
+            return Ok(Val {
+                id: self.module.boolean(operator == BinaryOp::Equal),
+                kind: Kind::Bool,
+            });
+        }
         let lhs = self.value(left)?;
         let rhs = self.value(right)?;
         let kind = lhs.kind;
@@ -1275,15 +1287,9 @@ impl<'a, 'k> Emitter<'a, 'k> {
                     compare(op::S_GREATER_THAN_EQUAL, op::U_GREATER_THAN_EQUAL)
                 }
                 BinaryOp::ShiftLeft | BinaryOp::ShiftRight | BinaryOp::ShiftRightUnsigned => {
-                    if rhs.kind != kind {
-                        return Err(unsupported(
-                            DiagnosticKind::GpuUnsupportedOperator,
-                            "a GPU shift count must have the type of the value",
-                            span,
-                        ));
-                    }
-                    let mask = self.integer_constant(kind, u64::from(kind.width() - 1));
-                    let count = self.result(op::BITWISE_AND, ty, &[rhs.id, mask]);
+                    let rhs_ty = self.type_of(rhs.kind);
+                    let mask = self.integer_constant(rhs.kind, u64::from(kind.width() - 1));
+                    let count = self.result(op::BITWISE_AND, rhs_ty, &[rhs.id, mask]);
                     let opcode = match operator {
                         BinaryOp::ShiftLeft => op::SHIFT_LEFT_LOGICAL,
                         BinaryOp::ShiftRight if kind.signed() => op::SHIFT_RIGHT_ARITHMETIC,
