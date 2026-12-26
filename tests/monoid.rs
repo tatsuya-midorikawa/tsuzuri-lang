@@ -205,3 +205,96 @@ fn law_tests_pass_at_o0_and_o3() {
         );
     }
 }
+
+#[test]
+fn gc30_rational_sum_partial_combine_trap_differs_between_seq_and_par() {
+    let source = r#"def sums :: r64 -> r64 -> r64 -> [Monoids.Sum<r64>] = \first second third ->
+    new [Monoids.Sum<r64>] (8192, \i -> Monoids.Sum { value:
+        if i == 0 then first elif i == 4096 then second elif i == 4097 then third else 0i64 as r64 })
+
+def main :: [string] -> i32 = \args ->
+    let a = Rational.make 1 1099511627776
+    let b = Rational.make 1 847288609443
+    let xs = if args[0] == "1" then sums a b (-b) else sums a (-a) b
+    let total = if args[1] == "seq" then Array.fold_monoid (ref xs) else Parallel.fold (ref xs)
+    do! IO.puts $"{total.value}"
+    0
+"#;
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("gc30_rational_fold_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let main_tz = dir.join("Main.tz");
+    std::fs::write(&main_tz, source).unwrap();
+    let bin = dir.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+
+    let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args([
+            "build",
+            main_tz.to_str().unwrap(),
+            "--trap-info",
+            "-o",
+            bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let run_case = |a: &str, b: &str| Command::new(&bin).args([a, b]).output().unwrap();
+
+    // Case 1 seq: traps on rational overflow
+    let r1_seq = run_case("1", "seq");
+    assert!(
+        !r1_seq.status.success(),
+        "expected trap for 1 seq, got stdout={}",
+        String::from_utf8_lossy(&r1_seq.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&r1_seq.stderr).contains("rational overflow"),
+        "expected rational overflow for 1 seq, stderr={}",
+        String::from_utf8_lossy(&r1_seq.stderr)
+    );
+
+    // Case 1 par: succeeds with 1/1099511627776
+    let r1_par = run_case("1", "par");
+    assert!(
+        r1_par.status.success(),
+        "1 par failed: {}",
+        String::from_utf8_lossy(&r1_par.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&r1_par.stdout).trim(),
+        "1/1099511627776"
+    );
+
+    // Case 2 seq: succeeds with 1/847288609443
+    let r2_seq = run_case("2", "seq");
+    assert!(
+        r2_seq.status.success(),
+        "2 seq failed: {}",
+        String::from_utf8_lossy(&r2_seq.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&r2_seq.stdout).trim(),
+        "1/847288609443"
+    );
+
+    // Case 2 par: traps on rational overflow
+    let r2_par = run_case("2", "par");
+    assert!(
+        !r2_par.status.success(),
+        "expected trap for 2 par, got stdout={}",
+        String::from_utf8_lossy(&r2_par.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&r2_par.stderr).contains("rational overflow"),
+        "expected rational overflow for 2 par, stderr={}",
+        String::from_utf8_lossy(&r2_par.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

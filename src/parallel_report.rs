@@ -86,7 +86,7 @@ const REPLACEMENTS: &[(&str, &str, &str)] = &[
     (
         "Array.fold_monoid",
         "Parallel.fold",
-        "the result is the same by the laws of Monoid",
+        "the result is the same by the laws of Monoid unless combine traps",
     ),
     (
         "Array.sum",

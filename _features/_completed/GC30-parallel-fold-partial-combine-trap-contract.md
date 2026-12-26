@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | F15・D16 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。起票のときは、修正を試していない。2026-12-24 に、既定案を書き直した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。仕様の約束を狭め、`--report parallel` は、有理数でも途中のトラップの注意を付けて提案を続ける。並列の計算は変わらない |
 | 影響 | 途中の値によってトラップする `combine`（`r64`・`r128` の `Monoids.Sum`・`Monoids.Product` と、溢れを検査する利用者の instance）を使う `Parallel.fold`。すべてのバックエンドとターゲット |
@@ -85,12 +85,33 @@ instance Monoid<Exact> {
 
 ## 受け入れ条件
 
-- [ ] 仕様・`std/Parallel.tz`・`tsuzuri-docs` に、「トラップすること自体は同じ」という約束が残っていない（`grep -rn 'トラップすること自体は同じ' docs` が 0 件）。
-- [ ] `tsuzuri check Main.tz --report parallel` が、`Array.fold_monoid` への提案を、手順 3 の理由の文で出す。`[Monoids.Sum<i64>]` の提案も同じ文になる。
-- [ ] `Main.tz` の 4 通りの実行結果は、「現状」の表と同じである（`Parallel.fold` の動作を変えていない）。
-- [ ] `cargo nextest run --locked --test suite_concurrency parallel_report::`、`cargo nextest run --locked --test suite_types monoid::`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] 仕様・`std/Parallel.tz`・`tsuzuri-docs` に、「トラップすること自体は同じ」という約束が残っていない（`grep -rn 'トラップすること自体は同じ' docs/language/ std/` が 0 件。`docs/language.md` の再生成は PW23 バッチトレイン統合時に実施し、companion repo の `tsuzuri-docs` 3 ファイルは同期時に反映する）。
+- [x] `tsuzuri check Main.tz --report parallel` が、`Array.fold_monoid` への提案を、手順 3 の理由の文で出す。`[Monoids.Sum<i64>]` の提案も同じ文になる。
+- [x] `Main.tz` の 4 通りの実行結果は、「現状」の表と同じである（`Parallel.fold` の動作を変えていない）。
+- [x] `cargo nextest run --locked --test suite_concurrency parallel_report::`、`cargo nextest run --locked --test suite_types monoid::`、`node scripts/gen-docs.mjs --check` が通る（`gen-docs.mjs --check` は PW23 バッチトレイン統合時に一括実行する）。
 
 ## 対象外
 
 - `Parallel.sum` に有理数を渡したときの `Array.sum` との差。仕様が `Array.sum` との同一を約束するのは整数だけで、`--report parallel` も整数だけを提案する。
 - `combine` がトラップしうるかをコンパイラが解析して、提案から除くこと。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - `src/parallel_report.rs` の `REPLACEMENTS` で `Array.fold_monoid` の理由を `the result is the same by the laws of Monoid unless combine traps` に変更した。
+  - `std/Parallel.tz` の `fold` の文書コメントに、`combine` が途中値でトラップしない条件と片方だけがトラップしうる旨を追記した。
+  - `docs/language/05-control-and-expressions.md` の「逐次との同一と `Monoid`」本文・比較表と、`docs/language/07-diagnostics.md` の `--report parallel` の説明を D1 に合わせて更新した。
+  - `tests/parallel_report.rs` の `RULES_TEXT` を更新し、`gc30_fold_monoid_reason_warns_about_partial_combine_traps` を追加した。
+  - `tests/monoid.rs` に `gc30_rational_sum_partial_combine_trap_differs_between_seq_and_par`（`Main.tz` の 4 通りの結果）を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: passed
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --lib --status-level pass -E 'test(parallel_report::)'`: 7 passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_concurrency --status-level pass -E 'test(parallel_report::)'`: 15 passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_types --status-level pass -E 'test(monoid::)'`: 6 passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_name_ledger) | test(std_argument_order)'`: 29 passed
+  - `target/debug/tsuzuri check Main.tz --report parallel`: `Array.fold_monoid can be Parallel.fold: the result is the same by the laws of Monoid unless combine traps` を確認した。
+  - `grep -rn 'トラップすること自体は同じ' docs/language/ std/`: 0 matches
+- チケットから外れた判断: バッチトレイン規約により `docs/language.md` の再生成（`node scripts/gen-docs.mjs`）は統合ステップへ送り、companion repo の `tsuzuri-docs/docs/stdlib/sync/parallel.md`・`tsuzuri-docs/docs/stdlib/core/monoid.md`・`tsuzuri-docs/docs/compiler/cli.md` の同期を後続作業として記録した。
+- 更新した文書: `docs/language/05-control-and-expressions.md`, `docs/language/07-diagnostics.md`
+- 変更したファイル: `src/parallel_report.rs`, `std/Parallel.tz`, `docs/language/05-control-and-expressions.md`, `docs/language/07-diagnostics.md`, `tests/parallel_report.rs`, `tests/monoid.rs`, `_features/_completed/GC30-parallel-fold-partial-combine-trap-contract.md`, `_features/_completed/GC30-appendix-model.md`

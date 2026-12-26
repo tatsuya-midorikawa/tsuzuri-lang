@@ -70,7 +70,7 @@ const RULES_TEXT: &str = "parallel report: 4 suggestions, 3 sites
   fix (maybe): replace 'Array.map' with 'Parallel.map'
 ./Main.tz:17:20: suggestion: Array.mapr can be Parallel.map_ref: the callback is pure
   fix (maybe): replace 'Array.mapr' with 'Parallel.map_ref'
-./Main.tz:20:18: suggestion: Array.fold_monoid can be Parallel.fold: the result is the same by the laws of Monoid
+./Main.tz:20:18: suggestion: Array.fold_monoid can be Parallel.fold: the result is the same by the laws of Monoid unless combine traps
   fix (maybe): replace 'Array.fold_monoid' with 'Parallel.fold'
 ./Main.tz:26:21: site: Parallel.sum callback is pure (parallel_safe: true)
 ./Main.tz:29:20: site: Parallel.fold callback is pure (parallel_safe: true)
@@ -414,4 +414,21 @@ def run :: unit -> i64 = \() ->
         "{text}"
     );
     assert!(text.contains("Array.map can be Parallel.map_ref"), "{text}");
+}
+
+#[test]
+fn gc30_fold_monoid_reason_warns_about_partial_combine_traps() {
+    let source = r#"def sum_r64 :: ref [Monoids.Sum<r64>] -> Monoids.Sum<r64> = \xs -> Array.fold_monoid xs
+def sum_i64 :: ref [Monoids.Sum<i64>] -> Monoids.Sum<i64> = \xs -> Array.fold_monoid xs
+"#;
+    let directory = project("gc30_parallel_report", &[("Main.tz".into(), source.into())]);
+    let text = report(&directory, false);
+    assert_eq!(
+        text,
+        "parallel report: 2 suggestions, 0 sites\n\
+         ./Main.tz:1:68: suggestion: Array.fold_monoid can be Parallel.fold: the result is the same by the laws of Monoid unless combine traps\n\
+         \x20 fix (maybe): replace 'Array.fold_monoid' with 'Parallel.fold'\n\
+         ./Main.tz:2:68: suggestion: Array.fold_monoid can be Parallel.fold: the result is the same by the laws of Monoid unless combine traps\n\
+         \x20 fix (maybe): replace 'Array.fold_monoid' with 'Parallel.fold'\n"
+    );
 }
