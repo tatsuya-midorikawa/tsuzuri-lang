@@ -3527,6 +3527,46 @@ mod tests {
     }
 
     #[test]
+    fn avx512_selector_args_disables_fast_isel_only_for_unoptimized_x86_64_avx512() {
+        let with_avx512f = CpuFeatures {
+            avx512f: true,
+            ..CpuFeatures::default()
+        };
+        let without_avx512f = CpuFeatures::default();
+        for triple in [Triple::X86_64LinuxGnu, Triple::X86_64WindowsMsvc] {
+            let platform = Platform::new(Some(triple));
+            assert_eq!(
+                avx512_selector_args(platform, false, Cpu::Generic, without_avx512f, true),
+                &["-mllvm", "-fast-isel=false"]
+            );
+            assert_eq!(
+                avx512_selector_args(platform, false, Cpu::Native, with_avx512f, false),
+                &["-mllvm", "-fast-isel=false"]
+            );
+            assert!(
+                avx512_selector_args(platform, false, Cpu::Generic, with_avx512f, false).is_empty()
+            );
+            assert!(
+                avx512_selector_args(platform, false, Cpu::Native, without_avx512f, false)
+                    .is_empty()
+            );
+            assert!(
+                avx512_selector_args(platform, true, Cpu::Native, with_avx512f, true).is_empty()
+            );
+        }
+        for triple in [
+            Triple::Aarch64AppleDarwin,
+            Triple::Aarch64LinuxGnu,
+            Triple::Aarch64WindowsMsvc,
+        ] {
+            let platform = Platform::new(Some(triple));
+            assert!(
+                avx512_selector_args(platform, false, Cpu::Native, with_avx512f, true).is_empty()
+            );
+        }
+    }
+
+    #[test]
     fn simd_thinlto_cache_disables_and_retains_marker_on_cleanup_failure() {
         let dir = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
         let marker = dir.path.join(".narrow-shift.checking");

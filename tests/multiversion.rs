@@ -496,20 +496,189 @@ def bad_root :: (f64x4 -> f64) -> f64 -> f64
 fn bad_root f x = apply_wide f x
 0
 ";
-    let module = analyze(indirect_wide_via_fma).unwrap();
-    let err = {
+    let indirect_ir = {
         let _scope = PlatformScope::enter(x86_platform);
-        llvm::emit_native_build_for(
-            &module,
-            options(llvm::Entry::Console),
-            &sources(indirect_wide_via_fma),
-            None,
-            false,
-            X86,
-        )
-        .unwrap_err()
+        build(indirect_wide_via_fma, None, false, X86)
     };
-    assert_eq!(err.code, "E1005", "{err:?}");
+    let apply_avx2 = definition(&indirect_ir, "@\"tz.fn.Main.apply_wide.cpu.avx2\"");
+    assert!(
+        apply_avx2.contains("@\"tz.cpu.relay.0\""),
+        "AVX2 helper must relay indirect wide-vector call through portable relay:\n{apply_avx2}"
+    );
+    let relay = definition(&indirect_ir, "@\"tz.cpu.relay.0\"");
+    assert!(
+        relay.contains("noinline") && !relay.contains("target-features"),
+        "relay must be portable and noinline:\n{relay}"
+    );
+}
+
+#[test]
+fn cpu_helpers_relay_indirect_wide_vector_calls_on_x86_and_sve() {
+    use tsuzuri::target::{Platform, PlatformScope, Triple};
+
+    let cases = [
+        (
+            "twice",
+            false,
+            "def twice :: (i32x8 -> i32x8) -> i32x8 -> i32x8 = \\f v -> f (f v)\n\
+@cpu [\"avx2\"]\n\
+def total :: ref [i32] -> i32 = \\data ->\n\
+\x20   let v: i32x8 = Simd.load data 0\n\
+\x20   Simd.sum_lanes (twice (\\x -> x + x) v)\n\
+let data = Array.init 8 (\\k -> k as i32)\n\
+total (ref data)",
+        ),
+        (
+            "twice_param",
+            true,
+            "def twice :: (i32x8 -> i32x8) -> i32x8 -> i32x8 = \\f v -> f (f v)\n\
+@cpu [\"avx2\"]\n\
+def total :: (i32x8 -> i32x8) -> ref [i32] -> i32 = \\f data ->\n\
+\x20   let v: i32x8 = Simd.load data 0\n\
+\x20   Simd.sum_lanes (twice f v)\n\
+let data = Array.init 8 (\\k -> k as i32)\n\
+total (\\x -> x + x) (ref data)",
+        ),
+        (
+            "list_fold",
+            true,
+            "@cpu [\"avx2\"]\n\
+def total :: ref [i32] -> i32 = \\data ->\n\
+\x20   let at: i64 -> i32x8 = \\k -> Simd.load data k\n\
+\x20   Simd.sum_lanes (List.fold (\\acc k -> acc + at k) (Simd.splat 0i32) [|0, 8|])\n\
+let data = Array.init 16 (\\k -> k as i32)\n\
+total (ref data)",
+        ),
+        (
+            "array_fold",
+            true,
+            "@cpu [\"avx2\"]\n\
+def total :: (i32x8 -> i64 -> i32x8) -> i32 = \\f ->\n\
+\x20   Simd.sum_lanes (Array.fold f (Simd.splat 0i32) [1, 2])\n\
+total (\\acc k -> acc + Simd.splat (k as i32))",
+        ),
+        (
+            "maybe_map",
+            false,
+            "def at :: ref [i32] -> i64 -> i32x8 = \\data k -> Simd.load data k\n\
+@cpu [\"avx2\"]\n\
+def total :: ref [i32] -> i32 = \\data ->\n\
+\x20   match Maybe.map (\\v -> v + v) (Some (at data 1)) with\n\
+\x20   | Some v -> Simd.sum_lanes v\n\
+\x20   | None -> 0i32\n\
+let data = Array.init 16 (\\k -> k as i32)\n\
+total (ref data)",
+        ),
+    ];
+    let x86_platform = Platform::new(Some(Triple::X86_64LinuxGnu));
+    for (name, expect_relay, source) in cases {
+        let ir = {
+            let _scope = PlatformScope::enter(x86_platform);
+            build(source, None, false, X86)
+        };
+        assert!(
+            ir.contains("@\"tz.fn.Main.total.cpu.avx2\""),
+            "{name}: missing avx2 version"
+        );
+        if expect_relay {
+            assert!(
+                ir.contains("define internal void @\"tz.cpu.relay.0\"("),
+                "{name}: expected portable relay definition in IR"
+            );
+        }
+        // Verify the emitted IR compiles cleanly for x86-64.
+        let _ = assembly(&ir, "x86_64-unknown-linux-gnu");
+    }
+    let sve_source = cases[1].2.replace("\"avx2\"", "\"sve\"");
+    let arm_platform = Platform::new(Some(Triple::Aarch64LinuxGnu));
+    let sve_ir = {
+        let _scope = PlatformScope::enter(arm_platform);
+        build(&sve_source, None, false, ARM)
+    };
+    assert!(sve_ir.contains("@\"tz.fn.Main.total.cpu.sve\""));
+    assert!(sve_ir.contains("define internal void @\"tz.cpu.relay.0\"("));
+    let _ = assembly(&sve_ir, "aarch64-unknown-linux-gnu");
+}
+
+#[test]
+fn avx512_mask_returning_helper_compiles_at_o0_without_fast_isel() {
+    use tsuzuri::target::{Platform, PlatformScope, Triple};
+
+    let source = "\
+record MaskBox { m: mask32x4 }
+def below4 :: i64 -> mask32x4 = \\limit ->
+    let lanes: i32x4 = Simd.of_lanes4 0i32 1i32 2i32 3i32
+    Simd.lt lanes (Simd.splat (limit as i32))
+def below2 :: i64 -> mask64x2 = \\limit ->
+    let lanes: i64x2 = Simd.of_lanes2 0 1
+    Simd.lt lanes (Simd.splat limit)
+def below8 :: i64 -> mask16x8 = \\limit ->
+    let lanes: i16x8 = Simd.of_lanes8 0i16 1i16 2i16 3i16 4i16 5i16 6i16 7i16
+    Simd.lt lanes (Simd.splat (limit as i16))
+def below16 :: i64 -> mask8x16 = \\limit ->
+    let lanes: i8x16 = Simd.of_lanes16 0i8 1i8 2i8 3i8 4i8 5i8 6i8 7i8 8i8 9i8 10i8 11i8 12i8 13i8 14i8 15i8
+    Simd.lt lanes (Simd.splat (limit as i8))
+def below32 :: i64 -> mask8x32 = \\limit ->
+    let lanes: i8ux32 = Simd.of_lanes32 0uy 1uy 2uy 3uy 4uy 5uy 6uy 7uy 8uy 9uy 10uy 11uy 12uy 13uy 14uy 15uy 16uy 17uy 18uy 19uy 20uy 21uy 22uy 23uy 24uy 25uy 26uy 27uy 28uy 29uy 30uy 31uy
+    Simd.lt lanes (Simd.splat (limit as ubyte))
+def boxed :: i64 -> MaskBox = \\limit -> MaskBox { m: below4 limit }
+def paired :: i64 -> (mask32x4 * i64) = \\limit -> (below4 limit, limit)
+
+@cpu [\"avx512\"]
+def count :: i64 -> i64 = \\limit ->
+    let f: i64 -> mask32x4 = \\n -> below4 n
+    let h4 = below4 limit
+    let h2 = below2 limit
+    let h8 = below8 limit
+    let h16 = below16 limit
+    let h32 = below32 limit
+    let hb = boxed limit
+    let (hp, _) = paired limit
+    let hl = f limit
+    if limit > 0 then
+        (Int.count_ones (Simd.to_bitmask h4)
+            + Int.count_ones (Simd.to_bitmask h2)
+            + Int.count_ones (Simd.to_bitmask h8)
+            + Int.count_ones (Simd.to_bitmask h16)
+            + Int.count_ones (Simd.to_bitmask h32)
+            + Int.count_ones (Simd.to_bitmask hb.m)
+            + Int.count_ones (Simd.to_bitmask hp)
+            + Int.count_ones (Simd.to_bitmask hl))
+    else
+        0
+count 3
+";
+    let x86_platform = Platform::new(Some(Triple::X86_64LinuxGnu));
+    let ir = {
+        let _scope = PlatformScope::enter(x86_platform);
+        build(source, None, false, X86)
+    };
+    let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
+    for target in ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"] {
+        let directory =
+            std::env::temp_dir().join(format!("tsuzuri-gb55-o0-{}-{target}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("module.ll");
+        std::fs::write(&path, &ir).unwrap();
+        let output = Command::new(&clang)
+            .args([
+                "-Wno-override-module",
+                "-O0",
+                "-mllvm",
+                "-fast-isel=false",
+                "-S",
+                "-o",
+                "-",
+                "-target",
+                target,
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{target} -O0 failed:\n{errors}");
+    }
 }
 
 #[test]

@@ -225,11 +225,14 @@ pub(super) fn multiversion(
                             vectors,
                         );
                     if wide_edge && !bodies.contains_key(call.name) {
-                        return Err(Diagnostic::of(
-                            DiagnosticKind::CpuFunctionWideVectorBoundary,
-                            "a '@cpu' function cannot pass a SIMD vector wider than 128 bits through a function value or an extern: its versions pass such vectors in different registers; call a named Tsuzuri function",
-                            module.functions[id].span,
-                        ));
+                        if parse_indirect_call(line, &call).is_none() {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::CpuFunctionWideVectorBoundary,
+                                "a '@cpu' function cannot pass a SIMD vector wider than 128 bits through a function value or an extern: its versions pass such vectors in different registers; call a named Tsuzuri function",
+                                module.functions[id].span,
+                            ));
+                        }
+                        continue;
                     }
                     let fma_edge = follow_fma
                         && reaches_fma.contains(call.name)
@@ -281,6 +284,7 @@ pub(super) fn multiversion(
     let mut used_fma64 = Cell::new(false);
     let mut used_ssse3_swizzle = Cell::new(false);
     let mut used_avx2_swizzle = Cell::new(false);
+    let mut relays = Relays::default();
     let mut output = String::with_capacity(ir.len() * 2);
     let mut choices = String::new();
     let mut metadata = String::new();
@@ -319,7 +323,7 @@ pub(super) fn multiversion(
         };
         let baseline = versioned(name, ".baseline");
         if chosen == 0 {
-            output.push_str(&version(&text, name, name, None, false, &|_, _| None));
+            output.push_str(&version(&text, name, name, None, false, None, &|_, _| None));
             continue;
         }
         let choice = versioned(name, "");
@@ -364,6 +368,7 @@ pub(super) fn multiversion(
             &baseline,
             None,
             false,
+            None,
             &|callee, _| (callee == name).then(|| baseline.clone()),
         ));
         for level in (1..8).filter(|level| chosen & (1 << level) != 0) {
@@ -378,6 +383,7 @@ pub(super) fn multiversion(
                 level,
                 true,
                 f16,
+                &wide,
                 boundary_wide,
                 &reaches_fma,
                 &reaches_swizzle,
@@ -386,6 +392,7 @@ pub(super) fn multiversion(
                 &used_fma64,
                 &used_ssse3_swizzle,
                 &used_avx2_swizzle,
+                &mut relays,
             ));
         }
     }
@@ -407,6 +414,7 @@ pub(super) fn multiversion(
                 level,
                 false,
                 f16,
+                &wide,
                 boundary_wide,
                 &reaches_fma,
                 &reaches_swizzle,
@@ -415,8 +423,12 @@ pub(super) fn multiversion(
                 &used_fma64,
                 &used_ssse3_swizzle,
                 &used_avx2_swizzle,
+                &mut relays,
             ));
         }
+    }
+    for relay in &relays.defs {
+        output.push_str(relay);
     }
     output.push_str(&choices);
     output.push_str(&metadata);
@@ -458,13 +470,14 @@ pub(super) fn multiversion(
 /// on x86-64 `+fma` levels (`avx2`/`avx512`) its calls reaching `Math.fma` go to the versions of
 /// the same level (or directly to `@llvm.fma.*`).
 #[expect(clippy::too_many_arguments)]
-fn version_at(
+fn version_at<'a>(
     text: &str,
     name: &str,
     level: u8,
     dispatched_root: bool,
     f16: F16Path,
-    wide: &BTreeSet<&str>,
+    wide_numeric: &BTreeSet<&'a str>,
+    wide: &BTreeSet<&'a str>,
     reaches_fma: &BTreeSet<&str>,
     reaches_swizzle: &BTreeSet<&str>,
     has_version: &dyn Fn(&str, u8) -> bool,
@@ -472,6 +485,7 @@ fn version_at(
     used_fma64: &Cell<bool>,
     used_ssse3_swizzle: &Cell<bool>,
     used_avx2_swizzle: &Cell<bool>,
+    relays: &mut Relays,
 ) -> String {
     let suffix = format!(".{}", level_name(level));
     let f16 = if uses_half(text) { f16 } else { F16Path::Soft };
@@ -486,6 +500,7 @@ fn version_at(
             &versioned(name, &suffix),
             Some(&target_features),
             false,
+            None,
             &|_, _| None,
         );
         let define = rewritten.lines().next().unwrap_or_default();
@@ -500,6 +515,7 @@ fn version_at(
             &versioned(name, &suffix),
             Some(&target_features),
             false,
+            None,
             &|_, _| None,
         );
         let define = rewritten.lines().next().unwrap_or_default();
@@ -539,6 +555,12 @@ fn version_at(
         &versioned(name, &suffix),
         Some(&target_features),
         dispatched_root,
+        Some(RelayContext {
+            wide_numeric,
+            boundary_wide: wide,
+            boundary_vectors,
+            relays,
+        }),
         &|callee, line| {
             if hw_fma && callee == SOFT_FMA_F32 {
                 used_fma32.set(true);
@@ -558,6 +580,423 @@ fn version_at(
     )
 }
 
+/// Portable relay functions emitted for indirect calls that pass wide vectors across `@cpu`
+/// version boundaries (GB55 D1). Each distinct call signature gets one `noinline` portable relay.
+#[derive(Default)]
+struct Relays {
+    by_key: BTreeMap<RelayKey, String>,
+    defs: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct RelayKey {
+    cc: String,
+    ret_attrs: String,
+    ret_type: String,
+    args: Vec<(String, String)>,
+}
+
+struct RelayContext<'a, 'b> {
+    wide_numeric: &'b BTreeSet<&'a str>,
+    boundary_wide: &'b BTreeSet<&'a str>,
+    boundary_vectors: &'b [&'b str],
+    relays: &'b mut Relays,
+}
+
+struct IndirectCall<'a> {
+    lhs: Option<&'a str>,
+    cc: &'a str,
+    ret_attrs: &'a str,
+    ret_type: &'a str,
+    callee: &'a str,
+    args: Vec<(&'a str, &'a str, &'a str)>,
+}
+
+fn wide_align_suffix(ty: &str, wide_numeric: &BTreeSet<&str>) -> &'static str {
+    if simd::holds_wide_vector(ty, wide_numeric) {
+        ", align 16"
+    } else {
+        ""
+    }
+}
+
+fn relay_pack_type(args: &[(String, String)]) -> String {
+    let mut pack = String::from("{ ");
+    for (index, (ty, _)) in args.iter().enumerate() {
+        if index > 0 {
+            pack.push_str(", ");
+        }
+        pack.push_str(ty);
+    }
+    pack.push_str(" }");
+    pack
+}
+
+impl Relays {
+    fn get_or_insert(&mut self, key: RelayKey, wide_numeric: &BTreeSet<&str>) -> String {
+        if let Some(existing) = self.by_key.get(&key) {
+            return existing.clone();
+        }
+        let name = format!("@\"tz.cpu.relay.{}\"", self.defs.len());
+        let has_args = !key.args.is_empty();
+        let has_ret = key.ret_type != "void";
+        let mut params = String::from("ptr %f");
+        if has_args {
+            params.push_str(", ptr %a");
+        }
+        if has_ret {
+            params.push_str(", ptr %out");
+        }
+        let mut def = format!("define internal void {name}({params}) noinline {{\nentry:\n");
+        let pack = has_args.then(|| relay_pack_type(&key.args));
+        let mut call_args = String::new();
+        for (index, (ty, attrs)) in key.args.iter().enumerate() {
+            let align = wide_align_suffix(ty, wide_numeric);
+            let ptr = if index == 0 {
+                "%a".to_owned()
+            } else {
+                let gep = format!("%p{index}");
+                let _ = writeln!(
+                    def,
+                    "  {gep} = getelementptr inbounds {}, ptr %a, i32 0, i32 {index}",
+                    pack.as_deref().unwrap()
+                );
+                gep
+            };
+            let _ = writeln!(def, "  %a{index} = load {ty}, ptr {ptr}{align}");
+            if index > 0 {
+                call_args.push_str(", ");
+            }
+            call_args.push_str(ty);
+            if !attrs.is_empty() {
+                call_args.push(' ');
+                call_args.push_str(attrs);
+            }
+            let _ = write!(call_args, " %a{index}");
+        }
+        let mut call_prefix = String::new();
+        if !key.cc.is_empty() {
+            call_prefix.push_str(&key.cc);
+            call_prefix.push(' ');
+        }
+        if !key.ret_attrs.is_empty() {
+            call_prefix.push_str(&key.ret_attrs);
+            call_prefix.push(' ');
+        }
+        if has_ret {
+            let ret_align = wide_align_suffix(&key.ret_type, wide_numeric);
+            let _ = writeln!(
+                def,
+                "  %r = call {call_prefix}{} %f({call_args})",
+                key.ret_type
+            );
+            let _ = writeln!(def, "  store {} %r, ptr %out{ret_align}", key.ret_type);
+        } else {
+            let _ = writeln!(def, "  call {call_prefix}void %f({call_args})");
+        }
+        def.push_str("  ret void\n}\n");
+        self.defs.push(def);
+        self.by_key.insert(key, name.clone());
+        name
+    }
+}
+
+/// Parses an LLVM IR type at the beginning of `text`, returning `(type, rest)`.
+fn parse_llvm_type(text: &str) -> Option<(&str, &str)> {
+    let bytes = text.as_bytes();
+    let &first = bytes.first()?;
+    let end = match first {
+        b'<' | b'{' | b'[' => {
+            let close = match first {
+                b'<' => b'>',
+                b'{' => b'}',
+                _ => b']',
+            };
+            let mut depth = 0usize;
+            let mut cursor = 0usize;
+            while cursor < bytes.len() {
+                match bytes[cursor] {
+                    b'"' => {
+                        cursor += 1;
+                        while cursor < bytes.len() && bytes[cursor] != b'"' {
+                            if bytes[cursor] == b'\\' {
+                                cursor += 1;
+                            }
+                            cursor += 1;
+                        }
+                        if cursor >= bytes.len() {
+                            return None;
+                        }
+                    }
+                    b if b == first => depth += 1,
+                    b if b == close => {
+                        depth -= 1;
+                        if depth == 0 {
+                            cursor += 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                cursor += 1;
+            }
+            if depth != 0 {
+                return None;
+            }
+            cursor
+        }
+        b'%' => {
+            let mut cursor = 1;
+            if bytes.get(cursor) == Some(&b'"') {
+                cursor += 1;
+                while cursor < bytes.len() && bytes[cursor] != b'"' {
+                    if bytes[cursor] == b'\\' {
+                        cursor += 1;
+                    }
+                    cursor += 1;
+                }
+                if cursor >= bytes.len() {
+                    return None;
+                }
+                cursor += 1;
+            } else {
+                while bytes.get(cursor).is_some_and(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$' | b'-')
+                }) {
+                    cursor += 1;
+                }
+            }
+            if cursor == 1 {
+                return None;
+            }
+            cursor
+        }
+        _ => {
+            let mut cursor = 0;
+            while bytes
+                .get(cursor)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            {
+                cursor += 1;
+            }
+            if cursor == 0 {
+                return None;
+            }
+            cursor
+        }
+    };
+    Some((&text[..end], text[end..].trim_start()))
+}
+
+fn split_top_level_args(text: &str) -> Option<Vec<&str>> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Some(Vec::new());
+    }
+    let bytes = trimmed.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut paren = 0usize;
+    let mut brace = 0usize;
+    let mut bracket = 0usize;
+    let mut angle = 0usize;
+    let mut cursor = 0usize;
+    while cursor < bytes.len() {
+        match bytes[cursor] {
+            b'"' => {
+                cursor += 1;
+                while cursor < bytes.len() && bytes[cursor] != b'"' {
+                    if bytes[cursor] == b'\\' {
+                        cursor += 1;
+                    }
+                    cursor += 1;
+                }
+                if cursor >= bytes.len() {
+                    return None;
+                }
+            }
+            b'(' => paren += 1,
+            b')' => paren = paren.checked_sub(1)?,
+            b'{' => brace += 1,
+            b'}' => brace = brace.checked_sub(1)?,
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.checked_sub(1)?,
+            b'<' => angle += 1,
+            b'>' => angle = angle.checked_sub(1)?,
+            b',' if paren == 0 && brace == 0 && bracket == 0 && angle == 0 => {
+                parts.push(trimmed[start..cursor].trim());
+                start = cursor + 1;
+            }
+            _ => {}
+        }
+        cursor += 1;
+    }
+    if paren != 0 || brace != 0 || bracket != 0 || angle != 0 {
+        return None;
+    }
+    parts.push(trimmed[start..].trim());
+    Some(parts)
+}
+
+fn is_param_attr_word(word: &str) -> bool {
+    matches!(
+        word,
+        "noundef"
+            | "readonly"
+            | "writeonly"
+            | "readnone"
+            | "nocapture"
+            | "noalias"
+            | "nonnull"
+            | "signext"
+            | "zeroext"
+            | "returned"
+            | "nofree"
+            | "nosync"
+            | "immarg"
+            | "inreg"
+            | "nest"
+            | "swiftself"
+            | "swifterror"
+    )
+}
+
+fn split_param_attrs_and_value(rest: &str) -> Option<(&str, &str)> {
+    let mut cursor = 0usize;
+    let bytes = rest.as_bytes();
+    while cursor < bytes.len() {
+        let slice = &rest[cursor..];
+        let token_len = slice
+            .find(|c: char| c.is_ascii_whitespace() || c == '(')
+            .unwrap_or(slice.len());
+        let word = &slice[..token_len];
+        if slice.as_bytes().get(token_len) == Some(&b'(')
+            && matches!(
+                word,
+                "sret"
+                    | "byval"
+                    | "byref"
+                    | "preallocated"
+                    | "inalloca"
+                    | "dereferenceable"
+                    | "dereferenceable_or_null"
+                    | "align"
+                    | "captures"
+                    | "range"
+                    | "initializes"
+            )
+        {
+            let mut depth = 0usize;
+            let mut end = token_len;
+            while end < slice.len() {
+                match slice.as_bytes()[end] {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end += 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                end += 1;
+            }
+            if depth != 0 {
+                return None;
+            }
+            cursor += end;
+            while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
+                cursor += 1;
+            }
+        } else if word == "align" {
+            let after_word = slice[token_len..].trim_start();
+            let digits = after_word.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                return None;
+            }
+            let consumed = slice.len() - after_word.len() + digits;
+            cursor += consumed;
+            while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
+                cursor += 1;
+            }
+        } else if is_param_attr_word(word) {
+            cursor += token_len;
+            while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
+                cursor += 1;
+            }
+        } else {
+            break;
+        }
+    }
+    let attrs = rest[..cursor].trim();
+    let value = rest[cursor..].trim();
+    if value.is_empty() {
+        return None;
+    }
+    Some((attrs, value))
+}
+
+fn parse_indirect_call<'a>(line: &'a str, call: &traps::Callable<'a>) -> Option<IndirectCall<'a>> {
+    if !call.name.starts_with('%') {
+        return None;
+    }
+    let at = call.name.as_ptr() as usize - line.as_ptr() as usize;
+    let call_kw = line[..at].rfind("call ")?;
+    let before = line[..call_kw].trim();
+    let (lhs, tail_marker) = match before.split_once('=') {
+        Some((lhs, rest)) => (Some(lhs.trim()), rest.trim()),
+        None => (None, before),
+    };
+    if tail_marker == "musttail" || !matches!(tail_marker, "" | "tail" | "notail") {
+        return None;
+    }
+    let mut header = line[call_kw + 5..at].trim();
+    let cc = if let Some(rest) = header.strip_prefix("fastcc")
+        && rest.starts_with(char::is_whitespace)
+    {
+        header = rest.trim_start();
+        "fastcc"
+    } else {
+        ""
+    };
+    let mut ret_attr_end = 0usize;
+    loop {
+        let slice = &header[ret_attr_end..];
+        let Some((word, rest)) = slice.split_once(char::is_whitespace) else {
+            break;
+        };
+        if matches!(
+            word,
+            "noundef" | "signext" | "zeroext" | "noalias" | "nonnull"
+        ) {
+            ret_attr_end = header.len() - rest.trim_start().len();
+        } else {
+            break;
+        }
+    }
+    let ret_attrs = header[..ret_attr_end].trim();
+    let ret_type = header[ret_attr_end..].trim();
+    if ret_type.is_empty() {
+        return None;
+    }
+    let raw_args = split_top_level_args(&line[call.open + 1..call.close])?;
+    let mut args = Vec::with_capacity(raw_args.len());
+    for raw in raw_args {
+        let (ty, rest) = parse_llvm_type(raw)?;
+        let (attrs, value) = split_param_attrs_and_value(rest)?;
+        args.push((ty, attrs, value));
+    }
+    Some(IndirectCall {
+        lhs,
+        cc,
+        ret_attrs,
+        ret_type,
+        callee: call.name,
+        args,
+    })
+}
+
 /// `text`, the function `name`, renamed to `renamed` without the `@cpu` mark. A version for a
 /// level has that level's target `features` and no debug information, which belongs to the
 /// portable version. `rename` maps a callee and its call line to the callee to call instead.
@@ -567,6 +1006,7 @@ fn version(
     renamed: &str,
     features: Option<&str>,
     dispatched_root: bool,
+    mut relay: Option<RelayContext<'_, '_>>,
     rename: &dyn Fn(&str, &str) -> Option<String>,
 ) -> String {
     let mut output = String::with_capacity(text.len());
@@ -593,6 +1033,9 @@ fn version(
         define = format!("{body} \"target-features\"=\"{features}\" {{\n");
     }
     output.push_str(&define);
+    let mut body = String::with_capacity(text.len());
+    let mut entry_allocas = String::new();
+    let mut relay_slot = 0usize;
     for line in lines {
         if features.is_some()
             && (line.contains("@llvm.dbg.declare(") || line.contains("@llvm.dbg.value("))
@@ -604,14 +1047,81 @@ fn version(
         } else {
             line.to_owned()
         };
+        if let Some(ctx) = relay.as_mut()
+            && let Some(call) = call_of(&line)
+            && call.name.starts_with('%')
+            && simd::holds_wide_vector_for(
+                &line[..=call.close],
+                ctx.boundary_wide,
+                ctx.boundary_vectors,
+            )
+            && let Some(parsed) = parse_indirect_call(&line, &call)
+        {
+            let key = RelayKey {
+                cc: parsed.cc.to_owned(),
+                ret_attrs: parsed.ret_attrs.to_owned(),
+                ret_type: parsed.ret_type.to_owned(),
+                args: parsed
+                    .args
+                    .iter()
+                    .map(|(ty, attrs, _)| ((*ty).to_owned(), (*attrs).to_owned()))
+                    .collect(),
+            };
+            let relay_name = ctx.relays.get_or_insert(key.clone(), ctx.wide_numeric);
+            let slot = relay_slot;
+            relay_slot += 1;
+            let has_args = !parsed.args.is_empty();
+            let has_ret = parsed.ret_type != "void";
+            let mut relay_call_args = format!("ptr {}", parsed.callee);
+            if has_args {
+                let pack = relay_pack_type(&key.args);
+                let _ = writeln!(
+                    entry_allocas,
+                    "  %tz.relay.a.{slot} = alloca {pack}, align 16"
+                );
+                for (index, (ty, _, value)) in parsed.args.iter().enumerate() {
+                    let align = wide_align_suffix(ty, ctx.wide_numeric);
+                    let ptr = if index == 0 {
+                        format!("%tz.relay.a.{slot}")
+                    } else {
+                        let gep = format!("%tz.relay.p.{slot}.{index}");
+                        let _ = writeln!(
+                            body,
+                            "  {gep} = getelementptr inbounds {pack}, ptr %tz.relay.a.{slot}, i32 0, i32 {index}"
+                        );
+                        gep
+                    };
+                    let _ = writeln!(body, "  store {ty} {value}, ptr {ptr}{align}");
+                }
+                let _ = write!(relay_call_args, ", ptr %tz.relay.a.{slot}");
+            }
+            if has_ret {
+                let _ = writeln!(
+                    entry_allocas,
+                    "  %tz.relay.r.{slot} = alloca {}, align 16",
+                    parsed.ret_type
+                );
+                let _ = write!(relay_call_args, ", ptr %tz.relay.r.{slot}");
+            }
+            let _ = writeln!(body, "  call void {relay_name}({relay_call_args})");
+            if has_ret && let Some(lhs) = parsed.lhs {
+                let ret_align = wide_align_suffix(parsed.ret_type, ctx.wide_numeric);
+                let _ = writeln!(
+                    body,
+                    "  {lhs} = load {}, ptr %tz.relay.r.{slot}{ret_align}",
+                    parsed.ret_type
+                );
+            }
+            continue;
+        }
         match call_of(&line).and_then(|call| {
             let replacement = rename(call.name, &line[..=call.close])?;
             let at = call.name.as_ptr() as usize - line.as_ptr() as usize;
             Some((at, call.name.len(), call.open, call.close, replacement))
         }) {
             Some((at, length, open, close, replacement)) => {
-                output.push_str(&line[..at]);
-                output.push_str(&replacement);
+                body.push_str(&line[..at]);
+                body.push_str(&replacement);
                 if replacement.starts_with("@llvm.fma.") {
                     // Trap instrumentation (`--trap-info`, `--trap-mode return`, `tsuzuri test`)
                     // appends a 4th `, i32 ...` context argument to `@tz.builtin.Math.fma.*` calls
@@ -622,15 +1132,28 @@ fn version(
                     } else {
                         args
                     };
-                    output.push('(');
-                    output.push_str(trimmed);
-                    output.push_str(&line[close..]);
+                    body.push('(');
+                    body.push_str(trimmed);
+                    body.push_str(&line[close..]);
                 } else {
-                    output.push_str(&line[at + length..]);
+                    body.push_str(&line[at + length..]);
                 }
             }
-            None => output.push_str(&line),
+            None => body.push_str(&line),
         }
+    }
+    if entry_allocas.is_empty() {
+        output.push_str(&body);
+    } else if let Some(first_end) = body.find('\n')
+        && !body[..first_end].starts_with(char::is_whitespace)
+        && body[..first_end].trim_end().ends_with(':')
+    {
+        output.push_str(&body[..=first_end]);
+        output.push_str(&entry_allocas);
+        output.push_str(&body[first_end + 1..]);
+    } else {
+        output.push_str(&entry_allocas);
+        output.push_str(&body);
     }
     output
 }
