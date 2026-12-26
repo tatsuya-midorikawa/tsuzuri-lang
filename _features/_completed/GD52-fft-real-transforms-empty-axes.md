@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC09 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索と、仕様から書いた参照実装との比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、`std/Fft.tz` の複製に当ててコンパイラを作り直して試し、`tests/fft.rs` と `node tests/features.mjs` の `fft` が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある結果とエラーを返すように直すだけである） |
 | 影響 | A: 最後でない軸を変換する `r2c_axis`・`r2c_with`・`c2r_with`・`r2h_with`・`h2r_with`・`r2cn_with`・`c2rn_with`。B: 出力長を書かない `c2r`・`c2r_with`・`h2r`・`h2r_with`。native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で同じ |
@@ -95,12 +95,29 @@ trap: integer division by zero at ./Main.tz:23:40
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、既定、`-O0`、`-O3`、`--backend fast` で、`fwd`・`c2r` の行に `axis 1 has no elements to transform`、`fwd_axis 0` の行に `ok, shape [4, 0]`、`r2c_axis 0` の行に `ok, shape [3, 0]` を出力する。
-- [ ] A の表の呼び出しが、native と wasm32 の `-O0`・`-O3` で、どれも表の形の空のテンソルを返す。
-- [ ] 形が `[4, 0]` の `c2r`・`h2r` と、`axis: -1`・`n: Maybe.None` の `c2r_with`・`h2r_with` が、`EmptyAxis 1` を返す。
-- [ ] 同じ入力で、`Fft.c2r_len 4` が形 `[4, 4]` の 0 のテンソルを返し、`n: Maybe.Some (-2)` の `c2r_with` が `InvalidLength (-2)` を返す（どちらも今と同じ）。
-- [ ] `cargo nextest run --locked --test suite_numeric fft::` と `node tests/features.mjs target/debug/tsuzuri fft` が通る。
+- [x] 再現プログラムが、既定、`-O0`、`-O3`、`--backend fast` で、`fwd`・`c2r` の行に `axis 1 has no elements to transform`、`fwd_axis 0` の行に `ok, shape [4, 0]`、`r2c_axis 0` の行に `ok, shape [3, 0]` を出力する。
+- [x] A の表の呼び出しが、native と wasm32 の `-O0`・`-O3` で、どれも表の形の空のテンソルを返す。
+- [x] 形が `[4, 0]` の `c2r`・`h2r` と、`axis: -1`・`n: Maybe.None` の `c2r_with`・`h2r_with` が、`EmptyAxis 1` を返す。
+- [x] 同じ入力で、`Fft.c2r_len 4` が形 `[4, 4]` の 0 のテンソルを返し、`n: Maybe.Some (-2)` の `c2r_with` が `InvalidLength (-2)` を返す（どちらも今と同じ）。
+- [x] `cargo nextest run --locked --test suite_numeric fft::` と `node tests/features.mjs target/debug/tsuzuri fft` が通る。
 
 ## 対象外
 
 - 変換しない軸の長さが 0 で、変換長が `2^61` より大きいときに `Fft.fwd_with` が終わらないこと。畳み込み長の計算の問題なので、GD55 で直す。そのチケットも `real_forward` と `real_inverse` の別の行を変えるので、1 つずつマージする。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - `std/Fft.tz` の `real_forward` と `real_inverse` で、`stride == 0` のときに `outer = 0` を返すように変更した（変換しない軸が後ろに長さ 0 の軸を持つ場合の 0 除算トラップを防止）。
+  - `std/Fft.tz` の `real_inverse_1d` で、`options.n` が `Maybe.None` かつ `shape[axis] == 0` のとき `n = 0` とし、`InvalidLength (-2)` ではなく `EmptyAxis axis` を返すように変更した。
+  - `tests/fft.rs` の `strided_windows_and_empty_axes` に A の全呼び出しおよび B の `EmptyAxis 1`・`c2r_len 4`・`InvalidLength (-2)` の回帰テストを追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: passed
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric --status-level pass -E 'test(fft::)'`: 9 passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_name_ledger) | test(std_argument_order)'`: 29 passed
+  - `node tests/features.mjs target/debug/tsuzuri fft`: `fft: native/WASM at O0/O3 passed` (`features: 212 cases passed`)
+  - 再現プログラム（既定・`-O0`・`-O3`・`--backend fast`）および A の表・B の各呼び出し（native `-O0`/`-O3`、wasm32 `-O0`/`-O3`）で期待出力を確認した。
+- チケットから外れた判断: なし。
+- 更新した文書: なし（`docs/language/05-control-and-expressions.md` は修正後の仕様通り）。
+- 変更したファイル: `std/Fft.tz`, `tests/fft.rs`, `_features/_completed/GD52-fft-real-transforms-empty-axes.md`
