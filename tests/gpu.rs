@@ -1350,3 +1350,80 @@ fn gb19_pure_def_callbacks_keep_gpu_kernels_and_reject_unknown_values() {
     .unwrap_err();
     assert_eq!(unknown.code, "E1018", "{}", unknown.message);
 }
+
+#[test]
+fn gb99_relaxed_nonfinite_constants_avoid_wgsl_const_bitcast() {
+    let cases = [
+        (
+            "const INF: f32 = 1.0f32 / 0.0f32\nexport def kernel :: f32 -> f32\nfn kernel x = if x < INF then x else 0.0f32\n",
+            f32::INFINITY.to_bits(),
+            false,
+        ),
+        (
+            "const NONE: f32 = 0.0f32 / 0.0f32\nexport def kernel :: f32 -> f32\nfn kernel x = if x > 1.0f32 then NONE else x\n",
+            f32::NAN.to_bits(),
+            false,
+        ),
+        (
+            "const LOW: f16 = -1.0f16 / 0.0f16\nexport def kernel :: f32 -> f32\nfn kernel x = if (x as f16) > LOW then x else 0.0f32\n",
+            f32::NEG_INFINITY.to_bits(),
+            true,
+        ),
+        (
+            "const BIG: f32 = 1.0f32 / 0.0f32\nexport def kernel :: i32 -> i32\nfn kernel x = if (x as f32) < BIG then x else 0\n",
+            f32::INFINITY.to_bits(),
+            false,
+        ),
+    ];
+    for (source, bits, is_f16) in cases {
+        let wgsl = relaxed_wgsl(source).unwrap();
+        assert!(
+            !wgsl.contains(&format!("bitcast<f32>({bits}u)")),
+            "nonfinite bits must not appear inside a const-evaluated bitcast:\n{wgsl}"
+        );
+        let let_line = wgsl
+            .lines()
+            .find(|line| line.ends_with(&format!(": u32 = {bits}u;")))
+            .unwrap_or_else(|| panic!("missing runtime u32 let for {bits}u:\n{wgsl}"));
+        let var_name = let_line
+            .trim()
+            .strip_prefix("let ")
+            .unwrap()
+            .split(':')
+            .next()
+            .unwrap();
+        let expected_cast = if is_f16 {
+            format!("f16(bitcast<f32>({var_name}))")
+        } else {
+            format!("bitcast<f32>({var_name})")
+        };
+        assert!(
+            wgsl.contains(&expected_cast),
+            "missing `{expected_cast}`:\n{wgsl}"
+        );
+    }
+
+    // Finite maximum f32 and f16 constants stay direct bitcast literals without an intermediate u32 let.
+    let finite_wgsl = relaxed_wgsl(
+        "const F32_MAX: f32 = 3.4028235e38f32\n\
+         const F16_MAX: f16 = 65504.0f16\n\
+         export def kernel :: f32 -> f32\n\
+         fn kernel x = if (x as f16) < F16_MAX then F32_MAX else x\n",
+    )
+    .unwrap();
+    let f32_max_bits = 3.4028235e38f32.to_bits();
+    let f16_max_bits = 65504.0f32.to_bits();
+    assert!(
+        finite_wgsl.contains(&format!("bitcast<f32>({f32_max_bits}u)")),
+        "finite f32 max should stay a direct bitcast literal:\n{finite_wgsl}"
+    );
+    assert!(
+        finite_wgsl.contains(&format!("f16(bitcast<f32>({f16_max_bits}u))")),
+        "finite f16 max should stay a direct bitcast literal:\n{finite_wgsl}"
+    );
+    assert!(
+        !finite_wgsl.contains(&format!(": u32 = {f32_max_bits}u;"))
+            && !finite_wgsl.contains(&format!(": u32 = {f16_max_bits}u;")),
+        "finite max constants must not emit runtime u32 lets:\n{finite_wgsl}"
+    );
+}
