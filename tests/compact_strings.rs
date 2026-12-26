@@ -649,3 +649,69 @@ fn interpolation_allocates_once_through_the_format_helpers() {
     assert!(!compact.contains("@tz.string.allocate("), "{compact}");
     assert!(!compact.contains("@tz.string.concat"), "{compact}");
 }
+
+#[test]
+fn large_interpolation_marks_write_helpers_noinline_and_small_ones_do_not() {
+    let holes50 = ["{n}"; 50].join(" ");
+    let holes3 = ["{n}"; 3].join(" ");
+    let large_compact = format!(
+        "export def shape :: i64 -> i64\nfn shape n =\n    let text = $\"{holes50}\"\n    text.length\n"
+    );
+    let small_compact = format!(
+        "export def shape :: i64 -> i64\nfn shape n =\n    let text = $\"{holes3}\"\n    text.length\n"
+    );
+    let large_utf8 = format!(
+        "export def shape :: i64 -> i64\nfn shape n =\n    let text = u8$\"{holes50}\"\n    text.length\n"
+    );
+    let small_utf8 = format!(
+        "export def shape :: i64 -> i64\nfn shape n =\n    let text = u8$\"{holes3}\"\n    text.length\n"
+    );
+
+    for wasm in [false, true] {
+        let large_ir = program_functions(&emit(&large_compact, StringForm::Compact, wasm, false));
+        let put_lines: Vec<&str> = large_ir
+            .lines()
+            .filter(|line| line.contains("call void @tz.format.put("))
+            .collect();
+        assert_eq!(put_lines.len(), 99, "wasm={wasm}\n{large_ir}");
+        assert!(
+            put_lines.iter().all(|line| line.ends_with(" noinline")),
+            "wasm={wasm}\n{large_ir}"
+        );
+
+        let small_ir = program_functions(&emit(&small_compact, StringForm::Compact, wasm, false));
+        let small_puts: Vec<&str> = small_ir
+            .lines()
+            .filter(|line| line.contains("call void @tz.format.put("))
+            .collect();
+        assert_eq!(small_puts.len(), 5, "wasm={wasm}\n{small_ir}");
+        assert!(
+            small_puts.iter().all(|line| !line.contains("noinline")),
+            "wasm={wasm}\n{small_ir}"
+        );
+
+        let large_u8_ir = program_functions(&emit(&large_utf8, StringForm::Compact, wasm, false));
+        let u8_copies: Vec<&str> = large_u8_ir
+            .lines()
+            .filter(|line| line.contains("call void @tz.utf8string.copy("))
+            .collect();
+        assert_eq!(u8_copies.len(), 99, "wasm={wasm}\n{large_u8_ir}");
+        assert!(
+            u8_copies.iter().all(|line| line.ends_with(" noinline")),
+            "wasm={wasm}\n{large_u8_ir}"
+        );
+
+        let small_u8_ir = program_functions(&emit(&small_utf8, StringForm::Compact, wasm, false));
+        let small_u8_copies: Vec<&str> = small_u8_ir
+            .lines()
+            .filter(|line| line.contains("call void @tz.utf8string.copy("))
+            .collect();
+        assert_eq!(small_u8_copies.len(), 5, "wasm={wasm}\n{small_u8_ir}");
+        assert!(
+            small_u8_copies
+                .iter()
+                .all(|line| !line.contains("noinline")),
+            "wasm={wasm}\n{small_u8_ir}"
+        );
+    }
+}
