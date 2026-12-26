@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC07 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（位置の計算は、中央値の定義との比較で見つけた。補間は、小さい配列の列挙で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（説明にある「中央値」「分位点」の定義どおりの値にする修正） |
 | 影響 | `median*`・`nanmedian*`・`quantile*`・`quantiles`・`percentile*`・`nanquantile*`・`nanpercentile*`、`interp`・`interp_extrap`、`f16` の `linspace`・`linspace_open`。native の `-O0`・`-O3`・`--backend fast` と wasm32 の `-O0`・`-O3` で同じ結果になる |
@@ -159,13 +159,13 @@ private def position :: Float<'a> => own 'a -> own i64 -> i64 * 'a * i64 = \q n 
 
 ## 受け入れ条件
 
-- [ ] A の再現プログラムが、`-O0`・`-O3`・`--backend fast` で、`f16` の中央値をすべて 4.5、`quantile 0.25` をすべて 2、`f32` の中央値をすべて 0.5 と出力する
-- [ ] B の再現プログラムの `median` と `nanmedian` が、順に `inf`・`-inf`・`0` になり、1 行目の `quantile 0.9` が `inf`、最後の行が `[1.7e+308]` になる
-- [ ] B の `interp` のプログラムが `[1, inf, inf, inf]` を出力する
-- [ ] `Tensor.init [4096] (\i -> i as f16)` で、`q = 1/4096`（位置 0.99976）の `Lower` が 0（今は 1）、`q = 3/8192`（位置 1.49963）の `Nearest` が 1（今は 2）を返す。`f32` の 0〜10 の 11 要素では、`q = 0.1` の `Higher` が今と同じ 1 を返す
-- [ ] `f16` の `Tensor.linspace 0.0 1.0 70000` と `Tensor.linspace_open 0.0 1.0 70000` に NaN がなく、値が減らずに並び、添字 35,000 の値が 0.5 である
-- [ ] `[-inf, inf]` の中央値は NaN のままで、NaN を含むデータの `median` は NaN を返す
-- [ ] `cargo nextest run --locked --test suite_numeric tensor_stats::` が、既存の期待値を変えずに通る
+- [x] A の再現プログラムが、`-O0`・`-O3`・`--backend fast` で、`f16` の中央値をすべて 4.5、`quantile 0.25` をすべて 2、`f32` の中央値をすべて 0.5 と出力する
+- [x] B の再現プログラムの `median` と `nanmedian` が、順に `inf`・`-inf`・`0` になり、1 行目の `quantile 0.9` が `inf`、最後の行が `[1.7e+308]` になる
+- [x] B の `interp` のプログラムが `[1, inf, inf, inf]` を出力する
+- [x] `Tensor.init [4096] (\i -> i as f16)` で、`q = 1/4096`（位置 0.99976）の `Lower` が 0（今は 1）、`q = 3/8192`（位置 1.49963）の `Nearest` が 1（今は 2）を返す。`f32` の 0〜10 の 11 要素では、`q = 0.1` の `Higher` が今と同じ 1 を返す
+- [x] `f16` の `Tensor.linspace 0.0 1.0 70000` と `Tensor.linspace_open 0.0 1.0 70000` に NaN がなく、値が減らずに並び、添字 35,000 の値が 0.5 である
+- [x] `[-inf, inf]` の中央値は NaN のままで、NaN を含むデータの `median` は NaN を返す
+- [x] `cargo nextest run --locked --test suite_numeric tensor_stats::` が、既存の期待値を変えずに通る
 
 ## 対象外
 
@@ -173,3 +173,18 @@ private def position :: Float<'a> => own 'a -> own i64 -> i64 * 'a * i64 = \q n 
 - `q` 自身の精度。`f16` の 0.3 は約 0.30005 なので、70,000 要素では位置が数個ずれる。引数の型が要素の型である限り避けられない。
 - 添字がすべて正確に表せる長さでの、端数の丸め。`f16` の 0〜1,999 の 2,000 要素で `q = 0.75` の位置 1499.25 は 1499 に丸められ、`Higher` は 1500 ではなく 1499 を返す。手順 1 は、この範囲の計算を変えない。
 - `f16` の `mean`・`var` など、和を要素の型で累積する縮約。65,000 要素で和が増えなくなるので、個数の変換を直しても正しい平均にならない。累積の型を変えるかどうかは別に決める。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - `std/tensor/06-cumulative-and-statistics.part` に `between`・`half_order`・`position`・`eval_sorted_median` を追加し、`eval_sorted_quantile`・`slice_median`・`slice_nanmedian`・`interp_extrap` を更新した。
+  - `std/tensor/01-types-and-views.part` の `linspace`・`linspace_open` で、`denom` が無限大になるときだけ `f64` で `i / denom` を計算するようにした。
+  - `node scripts/gen-tensor-operators.mjs` で `std/Tensor.tz` を再生成した。
+  - `tests/tensor_stats.rs` に `gb57_quantile_positions_interpolation_and_f16_linspace` を追加した。
+- 検証:
+  - `node scripts/gen-tensor-operators.mjs --check`: 通過
+  - `cargo nextest run --locked --test suite_numeric --status-level pass tensor_stats::`: 6 passed / 0 failed（既存テスト期待値変更なし）
+  - `tsuzuri run`（`-O0`・`-O3`・`--backend fast`）で A（`f16` 5 長さ・`f32` 3 長さ）・B（`median`/`nanmedian`/`quantile 0.9`/`Midpoint`/`interp`）・C（`linspace`）の再現プログラムがすべて期待値を出力することを確認
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+- 文書: 定義どおりの動作への修正のため、章ファイルの変更なし。
+- 変更ファイル: `std/tensor/01-types-and-views.part`, `std/tensor/06-cumulative-and-statistics.part`, `std/Tensor.tz`, `tests/tensor_stats.rs`, `_features/_completed/GB57-tensor-quantile-positions-and-interpolation.md`

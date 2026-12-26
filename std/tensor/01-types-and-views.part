@@ -1202,13 +1202,23 @@ def linspace :: (Float<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Cop
     else
         let denom = (count - 1) as 'a
         let diff = stop - start
-        Tensor {
-            shape: [count],
-            data: new ['a](count, \i ->
-                if i == 0 then start
-                elif i == count - 1 then stop
-                else start + diff * ((i as 'a) / denom))
-        }
+        if Math.is_infinite denom then
+            let denom_f64 = (count - 1) as f64
+            Tensor {
+                shape: [count],
+                data: new ['a](count, \i ->
+                    if i == 0 then start
+                    elif i == count - 1 then stop
+                    else start + diff * (((i as f64) / denom_f64) as 'a))
+            }
+        else
+            Tensor {
+                shape: [count],
+                data: new ['a](count, \i ->
+                    if i == 0 then start
+                    elif i == count - 1 then stop
+                    else start + diff * ((i as 'a) / denom))
+            }
 
 /// `count` evenly spaced values over the half-open interval `[start, stop)`; traps when `count < 0`.
 ///
@@ -1221,7 +1231,11 @@ def linspace_open :: (Float<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>
     else
         let denom = count as 'a
         let diff = stop - start
-        Tensor { shape: [count], data: new ['a](count, \i -> start + diff * ((i as 'a) / denom)) }
+        if Math.is_infinite denom then
+            let denom_f64 = count as f64
+            Tensor { shape: [count], data: new ['a](count, \i -> start + diff * (((i as f64) / denom_f64) as 'a)) }
+        else
+            Tensor { shape: [count], data: new ['a](count, \i -> start + diff * ((i as 'a) / denom)) }
 
 /// `count` values spaced evenly on a log scale: `base ^ linspace(start, stop, count)`.
 ///

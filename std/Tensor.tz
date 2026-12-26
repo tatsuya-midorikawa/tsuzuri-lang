@@ -1202,13 +1202,23 @@ def linspace :: (Float<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Cop
     else
         let denom = (count - 1) as 'a
         let diff = stop - start
-        Tensor {
-            shape: [count],
-            data: new ['a](count, \i ->
-                if i == 0 then start
-                elif i == count - 1 then stop
-                else start + diff * ((i as 'a) / denom))
-        }
+        if Math.is_infinite denom then
+            let denom_f64 = (count - 1) as f64
+            Tensor {
+                shape: [count],
+                data: new ['a](count, \i ->
+                    if i == 0 then start
+                    elif i == count - 1 then stop
+                    else start + diff * (((i as f64) / denom_f64) as 'a))
+            }
+        else
+            Tensor {
+                shape: [count],
+                data: new ['a](count, \i ->
+                    if i == 0 then start
+                    elif i == count - 1 then stop
+                    else start + diff * ((i as 'a) / denom))
+            }
 
 /// `count` evenly spaced values over the half-open interval `[start, stop)`; traps when `count < 0`.
 ///
@@ -1221,7 +1231,11 @@ def linspace_open :: (Float<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>
     else
         let denom = count as 'a
         let diff = stop - start
-        Tensor { shape: [count], data: new ['a](count, \i -> start + diff * ((i as 'a) / denom)) }
+        if Math.is_infinite denom then
+            let denom_f64 = count as f64
+            Tensor { shape: [count], data: new ['a](count, \i -> start + diff * (((i as f64) / denom_f64) as 'a)) }
+        else
+            Tensor { shape: [count], data: new ['a](count, \i -> start + diff * ((i as 'a) / denom)) }
 
 /// `count` values spaced evenly on a log scale: `base ^ linspace(start, stop, count)`.
 ///
@@ -7271,9 +7285,36 @@ def interp_extrap :: Float<'a> => own 'a -> own 'a -> ref View<'a> -> ref View<'
             if dx == zero then fd[lo]
             else
                 let t = (qx - xd[lo]) / dx
-                fd[lo] + t * (fd[hi] - fd[lo])) x
+                if t == zero then fd[lo]
+                else between t fd[lo] fd[hi]) x
 
 // ---- §3 Order Statistics, Quantiles, Histograms & Covariance ----
+
+private def between :: Float<'a> => own 'a -> own 'a -> own 'a -> 'a = \t a b ->
+    let d = b - a
+    if Math.is_finite d then a + t * d
+    elif Math.is_infinite a || Math.is_infinite b then a + b
+    else ((1i64 as 'a) - t) * a + t * b
+
+// Returns -1 when t < 0.5, 0 when t == 0.5, and 1 when t > 0.5.
+private def half_order :: Float<'a> => own 'a -> i64 = \t ->
+    let half = (1i64 as 'a) / (2i64 as 'a)
+    if t < half then -1 elif t > half then 1 else 0
+
+private def position :: Float<'a> => own 'a -> own i64 -> (i64 * 'a * i64) = \q n ->
+    let last = n - 1
+    if ((last as 'a) as i64) == last && ((n as 'a) as i64) == n then
+        let v = q * (last as 'a)
+        let mut lo = v as i64
+        if lo > last then lo = last
+        let t = v - (lo as 'a)
+        (lo, t, half_order t)
+    else
+        let v = (q as f64) * (last as f64)
+        let mut lo = v as i64
+        if lo > last then lo = last
+        let t = v - (lo as f64)
+        (lo, t as 'a, half_order t)
 
 private def eval_sorted_quantile :: Float<'a> => own QuantileMethod -> own 'a -> ref ['a] -> 'a = \method q sorted ->
     let n = sorted.length
@@ -7285,31 +7326,43 @@ private def eval_sorted_quantile :: Float<'a> => own QuantileMethod -> own 'a ->
     if Math.is_nan sorted[n - 1] then zero / zero
     elif n == 1 then sorted[0]
     else
-        let v = q * ((n - 1) as 'a)
-        let mut lo = 0
-        let mut hi = n - 1
-        while lo < hi do
-            let mid = lo + (hi - lo + 1) / 2
-            if (mid as 'a) <= v then lo = mid else hi = mid - 1
-        let frac = v - (lo as 'a)
+        let (lo, frac, cmp_half) = position q n
         let ceil_idx = if frac > zero && lo + 1 < n then lo + 1 else lo
         match method with
         | QuantileMethod.Linear ->
             if ceil_idx == lo then sorted[lo]
-            else sorted[lo] + frac * (sorted[ceil_idx] - sorted[lo])
+            else between frac sorted[lo] sorted[ceil_idx]
         | QuantileMethod.Lower -> sorted[lo]
         | QuantileMethod.Higher -> sorted[ceil_idx]
-        | QuantileMethod.Midpoint -> half * (sorted[lo] + sorted[ceil_idx])
+        | QuantileMethod.Midpoint ->
+            let a = sorted[lo]
+            let b = sorted[ceil_idx]
+            let s = a + b
+            if Math.is_finite s then half * s
+            else half * a + half * b
         | QuantileMethod.Nearest ->
-            if frac < half then sorted[lo]
-            elif frac > half then sorted[ceil_idx]
+            if cmp_half < 0 then sorted[lo]
+            elif cmp_half > 0 then sorted[ceil_idx]
             elif lo % 2 == 0 then sorted[lo]
             else sorted[ceil_idx]
+
+private def eval_sorted_median :: Float<'a> => ref ['a] -> 'a = \sorted ->
+    let n = sorted.length
+    assert (n > 0)
+    let zero: 'a = 0i64 as 'a
+    if Math.is_nan sorted[n - 1] then zero / zero
+    else
+        let lo = (n - 1) / 2
+        let hi = n / 2
+        if lo == hi then sorted[lo]
+        else
+            let half: 'a = (1i64 as 'a) / (2i64 as 'a)
+            between half sorted[lo] sorted[hi]
 
 private def slice_median :: Float<'a> => ref ['a] -> 'a = \values ->
     assert (values.length > 0)
     let sorted = Array.sort_with total_cmp values
-    eval_sorted_quantile QuantileMethod.Linear ((1i64 as 'a) / (2i64 as 'a)) (ref sorted)
+    eval_sorted_median (ref sorted)
 
 private def filter_non_nan :: Float<'a> => ref ['a] -> ['a] = \values ->
     let mut cnt = 0
@@ -7332,7 +7385,7 @@ private def slice_nanmedian :: Float<'a> => ref ['a] -> 'a = \values ->
     if clean.length == 0 then zero / zero
     else
         let sorted = Array.sort_with total_cmp (ref clean)
-        eval_sorted_quantile QuantileMethod.Linear ((1i64 as 'a) / (2i64 as 'a)) (ref sorted)
+        eval_sorted_median (ref sorted)
 
 private def slice_quantile :: Float<'a> => own QuantileMethod -> own 'a -> ref ['a] -> 'a = \method q values ->
     assert (values.length > 0)
