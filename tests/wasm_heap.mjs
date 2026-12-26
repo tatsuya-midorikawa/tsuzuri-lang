@@ -28,7 +28,17 @@ const probes = (target) => {
   const t = target === "wasm32" ? "i32" : "i64";
   return `
 define ${t} @probe_end() { %value = load ${t}, ptr @tz.heap.end ret ${t} %value }
-define ${t} @probe_free() { %value = load ${t}, ptr @tz.heap.free ret ${t} %value }
+define ${t} @probe_largemask() { %value = load ${t}, ptr @tz.heap.largemask ret ${t} %value }
+define ${t} @probe_large(${t} %index) {
+  %slot = getelementptr [8 x ${t}], ptr @tz.heap.large, ${t} 0, ${t} %index
+  %value = load ${t}, ptr %slot
+  ret ${t} %value
+}
+define ${t} @probe_spare(${t} %index) {
+  %slot = getelementptr [4 x ${t}], ptr @tz.slab.spare, ${t} 0, ${t} %index
+  %value = load ${t}, ptr %slot
+  ret ${t} %value
+}
 define ${t} @probe_mask() { %value = load ${t}, ptr @tz.heap.smallmask ret ${t} %value }
 define ${t} @probe_small(${t} %index) {
   %slot = getelementptr [32 x ${t}], ptr @tz.heap.small, ${t} 0, ${t} %index
@@ -45,7 +55,7 @@ define void @probe_flush() { call void @tz.heap.flush() ret void }
 define ${t} @probe_largest() { %value = load ${t}, ptr @tz.heap.largest ret ${t} %value }
 `;
 };
-const probeExports = ["probe_end", "probe_free", "probe_mask", "probe_small", "probe_fastmask", "probe_fast", "probe_flush", "probe_largest"];
+const probeExports = ["probe_end", "probe_largemask", "probe_large", "probe_spare", "probe_mask", "probe_small", "probe_fastmask", "probe_fast", "probe_flush", "probe_largest"];
 
 // An empty module with one 64-bit memory.
 export const memory64Supported = () => WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 0]));
@@ -165,8 +175,18 @@ export function inspectHeap(api) {
     assert.equal((mask >>> index) & 1, head === 0 ? 0 : 1, `mask bit ${index}`);
     return walk(head, `small[${index}]`, (block) => block.size === (index + 2) * 16);
   });
-  const large = walk(api.probe("probe_free"), "large", (block) => block.size > 528);
-  assert.deepEqual(large, [...large].sort((a, b) => a - b), "the large list is in address order");
+  const largeMask = api.probe("probe_largemask");
+  const largeBins = Array.from({ length: 8 }, (_, index) => {
+    const head = api.probe("probe_large", index);
+    assert.equal((largeMask >>> index) & 1, head === 0 ? 0 : 1, `large mask bit ${index}`);
+    const accept = index === 0 ? (block) => block.size > 528 && block.size < 1024
+      : index === 7 ? (block) => block.size >= 65536
+        : (block) => block.size >= (512 << index) && block.size < (1024 << index);
+    const nodes = walk(head, `large[${index}]`, accept);
+    if (index === 7) assert.deepEqual(nodes, [...nodes].sort((a, b) => a - b), "large[7] is in address order");
+    return nodes;
+  });
+  const large = largeBins.flat().sort((a, b) => a - b);
   assert.equal(listed.size, blocks.filter((block) => block.free).length, "every free block is in a list");
   const fastMask = api.probe("probe_fastmask");
   const fast = Array.from({ length: 32 }, (_, index) => {
@@ -185,12 +205,23 @@ export function inspectHeap(api) {
     }
     return nodes;
   });
-  // The threads heap counts the bytes in use as the heap less every free and every cached block.
-  if (api.exports.tsuzuri_thread_heap_live_bytes) {
-    const live = blocks.filter((block) => !block.free && !block.cached).reduce((sum, block) => sum + block.size, 0);
+  const spare = Array.from({ length: 4 }, (_, index) => {
+    const page = api.probe("probe_spare", index);
+    if (page !== 0) {
+      const block = byAddress.get(page);
+      assert.ok(block && !block.free, `spare[${index}]: ${page} is a block in use`);
+      assert.equal(view.getUint32(page + 20, true), index, `spare[${index}]: class matches`);
+      assert.equal(view.getUint32(page + 24, true), 0, `spare[${index}]: in_use is 0`);
+    }
+    return page;
+  });
+  // `tsuzuri_thread_heap_live_bytes` flushes cached blocks and spare empty slabs before walking the
+  // heap, so only invoke it here when nothing is cached (including stale fastmask bits) so check() stays read-only.
+  if (api.exports.tsuzuri_thread_heap_live_bytes && fastMask === 0 && spare.every((page) => page === 0)) {
+    const live = blocks.filter((block) => !block.free).reduce((sum, block) => sum + block.size, 0);
     assert.equal(api.exports.tsuzuri_thread_heap_live_bytes(), BigInt(live), "the live bytes of the threads heap");
   }
-  return { start, end, blocks, small, large, fast };
+  return { start, end, blocks, small, large, largeBins, fast, spare };
 }
 
 // The capacity of a headered block (> 64 B) that serves `size` bytes: the 16-byte header plus the
@@ -231,15 +262,25 @@ export function reuseCases({ fresh }) {
   }
   // A block at the top of the heap that is released and requested again comes back at its address without growth.
   { const api = fresh(); const a = api.allocate(1000); const before = api.memory.buffer.byteLength; api.release(a); api.check(); assert.equal(api.allocate(1000), a); assert.equal(api.memory.buffer.byteLength, before); }
-  // Large free blocks are used in address order, whatever the release order.
-  for (const order of [["l2", "l1"], ["l1", "l2"]]) {
+  // Large free blocks below 64 KiB are LIFO within their size bin; blocks of 64 KiB or more stay in address order.
+  for (const [order, expected] of [[["l2", "l1"], "l1"], [["l1", "l2"], "l2"]]) {
     const api = fresh();
     const blocks = { l1: api.allocate(1000) };
     api.allocate(80);
     blocks.l2 = api.allocate(1000);
     api.allocate(80);
     for (const name of order) { api.release(blocks[name]); api.check(); }
-    assert.equal(api.allocate(1000), blocks.l1, `release order ${order}`);
+    assert.equal(api.allocate(1000), blocks[expected], `release order ${order}`);
+    api.check();
+  }
+  for (const order of [["l2", "l1"], ["l1", "l2"]]) {
+    const api = fresh();
+    const blocks = { l1: api.allocate(70000) };
+    api.allocate(80);
+    blocks.l2 = api.allocate(70000);
+    api.allocate(80);
+    for (const name of order) { api.release(blocks[name]); api.check(); }
+    assert.equal(api.allocate(70000), blocks.l1, `>= 64 KiB address order ${order}`);
     api.check();
   }
   // Eight blocks of capacity 96 and a guard: the even ones, then the odd ones, are released; they are only cached
@@ -382,7 +423,7 @@ export function trimCases({ fresh }) {
     assert.equal(api.probe("probe_end"), start);
     assert.deepEqual(api.check().blocks, []);
   }
-  { // requests of 0 and 1 share one 16-byte headerless slab slot class and releasing all slots returns the slab and leaf immediately
+  { // requests of 0 and 1 share one 16-byte headerless slab slot class; releasing all slots keeps one spare page until flush
     const api = fresh();
     const start = api.firstPayload - 16;
     const zero = api.allocate(0), one = api.allocate(1);
@@ -391,6 +432,10 @@ export function trimCases({ fresh }) {
     assert.equal(api.allocate(0), zero);
     api.release(one);
     api.release(zero);
+    assert.equal(api.probe("probe_spare", 0), zero & ~4095);
+    assert.equal(api.allocate(0), zero);
+    api.release(zero);
+    api.flush();
     assert.equal(api.probe("probe_end"), start);
     assert.deepEqual(api.check().blocks, []);
   }
@@ -865,12 +910,11 @@ export function holeCases({ fresh }) {
     assert.equal(api.memory.buffer.byteLength, bytes);
     assert.deepEqual(api.check().large, [holes[0] - 16]);
   }
-  { // the same with a hole in between that is too small, and with a later hole that is not the best fit: the first block that
-    // is not cut wastefully wins (capacity(25008) = 25024 leaves a rest of 5008, which stays free), not the exact one after it
+  { // within the same < 64 KiB large bin (16..32 KiB), the last-released fitting block (holes[3]) wins in O(1)
     const { api, holes, end } = pinned([1000000, 5000, 25008, 20000]);
-    assert.equal(api.allocate(20000), holes[2]);
+    assert.equal(api.allocate(20000), holes[3]);
     assert.equal(api.probe("probe_end"), end);
-    assert.deepEqual(api.check().large, [holes[0] - 16, holes[1] - 16, holes[2] - 16 + capacity(20000), holes[3] - 16]);
+    assert.deepEqual(api.check().large, [holes[0] - 16, holes[1] - 16, holes[2] - 16]);
   }
   { // every hole that fits would be cut wastefully: the end serves it and every hole stays
     const { api, holes, pins, end } = pinned([1000000, 900000, 800000]);
@@ -1105,6 +1149,25 @@ export function boundedLiveCases({ fresh }) {
       for (const block of temporaries) { verify(block); api.release(block.address); }
       if (step % 500 === 0) api.check();
     }
+    // PR78: >= 64 KiB blocks stay in address order so alternating large temporaries with small
+    // pins reuse the same three holes for 300 rounds without growing past the 16 MiB limit.
+    {
+      const api = fresh();
+      const pins = [];
+      for (let round = 0; round < 300; round++) {
+        const big = [];
+        for (const size of [3470000, 3480000, 3490000]) {
+          big.push(api.allocate(size));
+          pins.push(api.allocate(100));
+        }
+        for (const block of big) api.release(block);
+      }
+      assert.ok(api.memory.buffer.byteLength <= LIMIT);
+      api.check();
+      for (const pin of pins) api.release(pin);
+      api.flush();
+      assert.deepEqual(api.check().blocks, []);
+    }
     for (const block of live) { verify(block); api.release(block.address); }
     api.flush();
     assert.deepEqual(api.check().blocks, [], `seed ${seed}: everything released, no block is left`);
@@ -1306,6 +1369,70 @@ export function stress({ fresh }, { seed = 0x9e3779b9, operations = 20000, maxLi
   assert.ok(serial > operations / 4, "allocations happened");
 }
 
+// PR78: count free-list traversal steps in @tz.heap.insert, @tz.heap.alloc_slow, and
+// @tz.slab.alloc_page on an instrumented build to verify O(1) behaviour without wall-clock thresholds.
+function buildCountedHeap({ target, optimization, directory }) {
+  const raw = readFileSync(join(root, "src/runtime", target === "wasm64" ? "heap-wasm64.ll" : "heap-wasm.ll"), "utf8");
+  let count = 0;
+  const counted = raw.replace(/^(advance:\n(?:  %[^\n]+ = phi [^\n]+\n)*)/gm, (_, head) => {
+    const id = ++count;
+    return `${head}  %pr78_s${id} = load i64, ptr @pr78.steps\n  %pr78_n${id} = add i64 %pr78_s${id}, 1\n  store i64 %pr78_n${id}, ptr @pr78.steps\n`;
+  });
+  assert.equal(count, 3, "expected 3 free-list advance loops in WASM heap runtime");
+  const extra = `
+@pr78.steps = internal global i64 0
+define i64 @pr78_steps() { %v = load i64, ptr @pr78.steps ret i64 %v }
+define void @pr78_reset() { store i64 0, ptr @pr78.steps ret void }
+`;
+  const stem = join(directory, `heap-counted-${target}-${optimization}`);
+  const threads = target === "wasm32" ? threadsLiveBytes() : "";
+  const extraExports = ["pr78_steps", "pr78_reset", ...(threads ? ["tsuzuri_thread_heap_live_bytes"] : [])];
+  writeFileSync(`${stem}.ll`, `declare void @llvm.trap()\n${counted}\n${WRAPPERS}\n${probes(target)}\n${threads}\n${extra}`);
+  execute(clang, [`--target=${target}`, `-O${optimization}`, "-mbulk-memory", "-Wno-override-module", "-c", `${stem}.ll`, "-o", `${stem}.o`]);
+  execute(wasmLd, [
+    ...(target === "wasm64" ? ["-mwasm64"] : []), `${stem}.o`, "--no-entry", "--export=allocate", "--export=resize", "--export=release",
+    "--export=__heap_base", "--export-memory", `--max-memory=${LIMIT}`, ...[...probeExports, ...extraExports].map((name) => `--export=${name}`), "-o", `${stem}.wasm`,
+  ]);
+  return new WebAssembly.Module(readFileSync(`${stem}.wasm`));
+}
+
+export function scanRegressionCases({ target, optimization, directory }) {
+  const module = buildCountedHeap({ target, optimization, directory });
+  // A: allocating and freeing 16-byte and 64-byte temporaries after 1 vs 4000 pinned 600-byte holes.
+  for (const tempSize of [16, 64]) {
+    const counts = [];
+    for (const holes of [1, 4000]) {
+      const api = instantiate(module, target);
+      const bodies = [];
+      for (let i = 0; i < holes; i++) {
+        api.allocate(100);
+        bodies.push(api.allocate(600));
+      }
+      for (let i = holes - 1; i >= 0; i--) api.release(bodies[i]);
+      api.exports.pr78_reset();
+      for (let i = 0; i < 200; i++) {
+        const ptr = api.allocate(tempSize);
+        api.release(ptr);
+      }
+      counts.push(api.exports.pr78_steps());
+    }
+    assert.equal(counts[0], 0n, `A (${tempSize}B, 1 hole): expected 0 free-list steps, got ${counts[0]}`);
+    assert.equal(counts[1], counts[0], `A (${tempSize}B, 4000 holes): steps must not grow with free blocks (${counts[1]} vs ${counts[0]})`);
+  }
+  // B: releasing 100 vs 2000 pinned 513-byte blocks in ascending address order takes 0 free-list steps.
+  for (const blocks of [100, 2000]) {
+    const api = instantiate(module, target);
+    const bodies = [];
+    for (let i = 0; i < blocks; i++) {
+      api.allocate(100);
+      bodies.push(api.allocate(513));
+    }
+    api.exports.pr78_reset();
+    for (let i = 0; i < blocks; i++) api.release(bodies[i]);
+    assert.equal(api.exports.pr78_steps(), 0n, `B (513B, ${blocks} blocks): expected 0 insert scan steps`);
+  }
+}
+
 export function runHeapTests({ targets = ["wasm32"], optimizations = [0, 3], extraCases = [] } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "tsuzuri-wasm-heap-"));
   try {
@@ -1327,6 +1454,7 @@ export function runHeapTests({ targets = ["wasm32"], optimizations = [0, 3], ext
         boundaryCases(context);
         limitCases(context);
         stress(context);
+        scanRegressionCases({ target, optimization, directory });
         for (const run of extraCases) run(context);
       }
       console.log(`WASM heap (${target}): reuse, cache, flush, coalescing, top return and growth, holes kept for large requests (only near the recent ones) and found again among many, bounded live data, steady churn, absorption, boundary sizes, resize, limits and a 20000-operation stress passed at O0/O3`);

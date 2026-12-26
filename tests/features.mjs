@@ -6786,7 +6786,7 @@ define void @release(ptr %value) { call void @tz.free(ptr %value) ret void }
         const slabGrown = api.resize(allocated, 16n, 48n);
         assert.notEqual(slabGrown, 0);
         assert.equal(api.resize(slabGrown, 48n, 0n), 0);
-        assert.equal(api.allocate(48n), allocated);
+        assert.equal(api.allocate(48n), slabGrown);
         assert.throws(() => api.resize(0, 0n, 16777185n), WebAssembly.RuntimeError);
       }
     }
