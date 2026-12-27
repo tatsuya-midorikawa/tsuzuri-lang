@@ -200,7 +200,7 @@ let _ = assert_norm (copy_free [cex_w] = true /\ accepts [cex_w] = false)
 - 生成コードに実際にある、なくせる複製は扱いません。`|>` の左辺で最後の使用が複製になる件は [PR77](../../_perfs/_completed/PR77-pipeline-last-use-copies.md)、後ろにループがあると 1 回だけの使用が複製になる件は [GD05](GD05-simplify-inlined-lambda-copies.md)、`while let head :: tail` のループで残りのリストが複製される件は [PR95](../../_perfs/_completed/PR95-list-tail-consumed-in-loops-copies-the-rest.md) で扱います。
 - 効果の検査が、実行されない `Drop` を数えて `E1031` を出す件は [GC36](GC36-effect-check-counts-drops-that-never-run.md) で扱います。複製の一覧とは別の判定です。
 - どの呼び出しがループになるかは変えません。簡約器が末尾呼び出しの種類を変える件は [GB34](_completed/GB34-simplifier-keeps-tail-call-kinds.md) で扱います。
-- `&&`・`||` の右辺の自己末尾呼び出しの解放の計画は、[PR74](../../_perfs/PR74-drop-plan-short-circuit-self-tail.md) で扱います。
+- `&&`・`||` の右辺の自己末尾呼び出しの解放の計画は、[PR74](../../_perfs/_completed/PR74-drop-plan-short-circuit-self-tail.md) で扱います。
 
 ## 実装と検証（2026-12-26）
 

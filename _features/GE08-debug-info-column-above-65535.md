@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 関連 | [G08](_completed/G08-debug-info.md)（`-g` と `!DILocation` を追加したチケット）, [G16](_completed/G16-debugger-experience.md)（関数の表示名とトラップの呼び出し履歴に行と列を使うチケット）, [GD59](GD59-debug-info-lost-with-trap-info-in-wrappers.md)（同じ `src/llvm_debug.rs` の `wrapper` で、`!tz.site` と `!dbg` を書く順序を直す。`location` は変えないので、どちらを先に直してもよい）, [GD44](_completed/GD44-tuple-assign-position-and-internal-names-in-diagnostics.md)（タプル代入の位置が 1 行 1 列になる不具合を、位置を作る側で直す）, [GE06](GE06-diagnostic-caret-column-shift.md)（テキスト形式の診断で、キャレットの列がずれる不具合を直す） |
+| 関連 | [G08](_completed/G08-debug-info.md)（`-g` と `!DILocation` を追加したチケット）, [G16](_completed/G16-debugger-experience.md)（関数の表示名とトラップの呼び出し履歴に行と列を使うチケット）, [GD59](_completed/GD59-debug-info-lost-with-trap-info-in-wrappers.md)（同じ `src/llvm_debug.rs` の `wrapper` で、`!tz.site` と `!dbg` を書く順序を直す。`location` は変えないので、どちらを先に直してもよい）, [GD44](_completed/GD44-tuple-assign-position-and-internal-names-in-diagnostics.md)（タプル代入の位置が 1 行 1 列になる不具合を、位置を作る側で直す）, [GE06](GE06-diagnostic-caret-column-shift.md)（テキスト形式の診断で、キャレットの列がずれる不具合を直す） |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -146,7 +146,7 @@ IR が受理されるのは、式の前の文字が 65,534 個以下のときに
    - `export def answer :: i64 -> i64 = \x ->` の後を空白で広げ、`x + 1` が 65,535・65,536・70,000 列目から始まる 3 つのソースを作り、`debug_ir` を `wasm` が偽と真の両方で呼びます。
    - 65,535 列目では `!DILocation(line: 1, column: 65535, ` があり、65,536 列目と 70,000 列目では `!DILocation(line: 1, column: 0, ` があることを確認します。
    - 3 つとも、`!DILocation` の `column:` が 65,535 以下で、`line:` が 1 であることを確認します。
-3. **`tests/debug_info.mjs` に、`gen.py` の 65,536 列目と同じプログラムを `build -g`（`-O0`・`-O3`）でビルドし、標準エラーが `2`、標準出力が空、終了コードが 0 になることと、`llvm-dwarfdump --verify` が通ることを足します。** このファイルの `execute` は標準出力だけを返すので、標準エラーは `spawnSync` の結果から調べます。出力を `IO.puts` に変えると、入口が `IO` のプログラムになります。そのプログラムの `run -g` では、[GD59](GD59-debug-info-lost-with-trap-info-in-wrappers.md) の不具合の警告が出ます。このテストは `llvm-dwarfdump` を必要とし、CI のワークフローは実行していないので、手元で実行します。
+3. **`tests/debug_info.mjs` に、`gen.py` の 65,536 列目と同じプログラムを `build -g`（`-O0`・`-O3`）でビルドし、標準エラーが `2`、標準出力が空、終了コードが 0 になることと、`llvm-dwarfdump --verify` が通ることを足します。** このファイルの `execute` は標準出力だけを返すので、標準エラーは `spawnSync` の結果から調べます。出力を `IO.puts` に変えると、入口が `IO` のプログラムになります。そのプログラムの `run -g` では、[GD59](_completed/GD59-debug-info-lost-with-trap-info-in-wrappers.md) の不具合の警告が出ます。このテストは `llvm-dwarfdump` を必要とし、CI のワークフローは実行していないので、手元で実行します。
 4. **`docs/architecture/02-build-cache-and-platform.md` のデバッグ情報の節（506 行目の段落）に、65,535 を超える列を 0（列なし）として書くことを足し、`node scripts/gen-docs.mjs` を実行します。** `tsuzuri-docs` の `docs/compiler/debugging.md` には、65,535 列を超える位置では、列を指定したブレークポイントを設定できず、行だけが表示されることを足します。
 
 ## 受け入れ条件
@@ -161,7 +161,7 @@ IR が受理されるのは、式の前の文字が 65,534 個以下のときに
 
 ## 対象外
 
-- `-g` と `--trap-info` を一緒に使ったときに、入口が `IO` のプログラムなどのデバッグ情報が捨てられる不具合（[GD59](GD59-debug-info-lost-with-trap-info-in-wrappers.md)）。
+- `-g` と `--trap-info` を一緒に使ったときに、入口が `IO` のプログラムなどのデバッグ情報が捨てられる不具合（[GD59](_completed/GD59-debug-info-lost-with-trap-info-in-wrappers.md)）。
 - macOS の `-g --lto thin` で `.dwarf` が空になる不具合（[GC04](GC04-macos-thin-lto-debug-info-lost.md)）。
 - 1 行が長いソースで `tsuzuri fmt` が遅くなる不具合（[PR81](../_perfs/PR81-fmt-quadratic-in-line-length.md)）。
 - 65,535 を超える列を、列の値を保ったままデバッガーへ渡すこと。LLVM IR の形式では表せません。
