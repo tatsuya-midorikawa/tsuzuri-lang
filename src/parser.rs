@@ -464,6 +464,8 @@ struct Parser<'a> {
     pub(super) ended_body: Option<usize>,
     /// GD51 (D1): whether the innermost enclosing delimiter is `(` ... `)`.
     pub(super) in_parens: bool,
+    /// GD54 (D1): `(if_start_offset, min_else_col)` for an inline `if` starting a binding's value.
+    pub(super) binding_if: Option<(usize, usize)>,
     stop_at_arm: bool,
     stop_at_arrow: bool,
     active_patterns: BTreeMap<String, ActivePattern>,
@@ -578,6 +580,7 @@ impl<'a> Parser<'a> {
             ended_inline_body: None,
             ended_body: None,
             in_parens: false,
+            binding_if: None,
             stop_at_arm: false,
             stop_at_arrow: false,
             active_patterns: BTreeMap::new(),
@@ -633,6 +636,7 @@ impl<'a> Parser<'a> {
             ended_inline_body: None,
             ended_body: self.ended_body,
             in_parens: self.in_parens,
+            binding_if: self.binding_if,
             stop_at_arm: self.stop_at_arm,
             stop_at_arrow: self.stop_at_arrow,
             active_patterns: BTreeMap::new(),
@@ -5408,7 +5412,18 @@ impl Parser<'_> {
             None
         };
         let equal_span = self.expect(&TokenKind::Equal, "'=' in the binding")?.span;
-        let value = self.value_after_equal(equal_span, true, stop_at_newline)?;
+        let outer_binding_if = self.binding_if;
+        if self.at(&TokenKind::If) && !self.newline_before_current() {
+            let min_col = if stop_at_newline {
+                self.column(head_span)
+            } else {
+                0
+            };
+            self.binding_if = Some((self.current().span.start, min_col));
+        }
+        let value = self.value_after_equal(equal_span, true, stop_at_newline);
+        self.binding_if = outer_binding_if;
+        let value = value?;
         let has_else = self.at(&TokenKind::Else)
             && (!stop_at_newline
                 || !self.newline_before_current()
@@ -6625,19 +6640,29 @@ impl Parser<'_> {
         keyword: bool,
         start: Span,
     ) -> Result<Option<ComputationBlock>, Diagnostic> {
+        let binding_min_col = match self.binding_if {
+            Some((if_start, col)) if if_start == start.start => Some(col),
+            _ => None,
+        };
+        let min_col = binding_min_col.unwrap_or_else(|| self.column(start));
         let has_else = (self.at(&TokenKind::Else) || self.at(&TokenKind::Elif))
             && (!keyword
                 || !self.newline_before_current()
-                || self.column(self.current().span) >= self.column(start));
+                || self.column(self.current().span) >= min_col);
         if !has_else {
             return Ok(None);
         }
+        let is_elif = self.at(&TokenKind::Elif);
         self.eat(&TokenKind::Else);
         Ok(Some(
-            if self.at(&TokenKind::Elif)
-                || (self.at(&TokenKind::If) && !self.newline_before_current())
-            {
-                let statement = self.computation_if()?;
+            if is_elif || (self.at(&TokenKind::If) && !self.newline_before_current()) {
+                let saved_binding_if = self.binding_if;
+                if is_elif && let Some(col) = binding_min_col {
+                    self.binding_if = Some((self.current().span.start, col));
+                }
+                let statement = self.computation_if();
+                self.binding_if = saved_binding_if;
+                let statement = statement?;
                 ComputationBlock {
                     span: statement.span,
                     depth: statement.depth() + 1,
@@ -9936,22 +9961,32 @@ impl Parser<'_> {
         keyword: bool,
         start: Span,
     ) -> Result<Option<Expr>, Diagnostic> {
+        let binding_min_col = match self.binding_if {
+            Some((if_start, col)) if if_start == start.start => Some(col),
+            _ => None,
+        };
+        let min_col = binding_min_col.unwrap_or_else(|| self.column(start));
         let has_else = (self.at(&TokenKind::Else) || self.at(&TokenKind::Elif))
             && (!keyword
                 || !self.newline_before_current()
-                || self.column(self.current().span) >= self.column(start));
+                || self.column(self.current().span) >= min_col);
         if !has_else {
             return Ok(None);
         }
+        let is_elif = self.at(&TokenKind::Elif);
         if self.at(&TokenKind::Else) {
             self.take();
         }
-        if self.at(&TokenKind::Elif) || (self.at(&TokenKind::If) && !self.newline_before_current())
-        {
+        if is_elif || (self.at(&TokenKind::If) && !self.newline_before_current()) {
+            let saved_binding_if = self.binding_if;
+            if is_elif && let Some(col) = binding_min_col {
+                self.binding_if = Some((self.current().span.start, col));
+            }
             self.enter()?;
-            let branch = self.conditional()?;
+            let branch = self.conditional();
             self.nesting -= 1;
-            Ok(Some(branch))
+            self.binding_if = saved_binding_if;
+            Ok(Some(branch?))
         } else {
             self.conditional_body(keyword).map(Some)
         }

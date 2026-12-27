@@ -1838,3 +1838,26 @@ fn ge02_formatter_rejects_lone_carriage_return() {
         assert_eq!(err.code, "E0001", "{source:?}: {}", err.message);
     }
 }
+
+#[test]
+fn gd54_formats_dedented_else_under_binding_if_idempotently() {
+    let source = "\
+def pick :: i64 -> string = \\n ->
+    let word = if n == 2 then
+            \"two\"
+        else
+            \"many\"
+    word
+";
+    let first = formatted_in(source, Edition::LATEST);
+    let expected = "\
+def pick :: i64 -> string = \\n ->
+    let word = if n == 2 then
+                   \"two\"
+               else
+                   \"many\"
+    word
+";
+    assert_eq!(first, expected);
+    assert_eq!(formatted_in(&first, Edition::LATEST), first);
+}

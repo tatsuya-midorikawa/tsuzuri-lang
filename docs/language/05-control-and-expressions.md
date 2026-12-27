@@ -21,6 +21,8 @@ if enabled then { counter = counter + 1; }
 
 また、既存の予約語を用いた条件付きパターン束縛 `if let <pattern> = <expr> [when <guard>] then <then_expr> [elif ... | else <else_expr>]`（および波括弧形式 `if let <pattern> = <expr> { ... } else { ... }`）が使用できます。`elif let` や `else if let` は通常の `if <cond>`・`elif <cond>` と自由に連鎖でき、`else` 省略時は `unit`（コンピュテーション式の文の位置ではビルダーの `Zero ()`）となります。評価順序・型検査・所有権移動・借用ビュー束縛・`when` ガード・`const def` での評価・生成 IR は 2 アームの `match <expr> with | <pattern> [when <guard>] -> <then_expr> | _ -> <else_expr>` と完全に同一であり、反駁不可能なパターンを指定した場合は到達不能アーム警告 `W1003` が報告されます。
 
+`let`・`let mut`・`let!`・`use`・`where` の束縛で、同じ行に `if` で始まる式に `else` 節がない場合、次の行の `else`・`elif` が束縛先頭と同じ列以上（波括弧ブロック内では列を問わない）にあれば、その `if` の `else`・`elif` として解釈されます。その `if` の `else` の後ろにさらに `else` が続く場合は、従来どおり `let ... else` の `else` として解釈されます。
+
 ### for / while
 
 <!-- rule: CTL-004 --> <!-- rule: CTL-005 --> <!-- rule: CTL-006 --> <!-- rule: CTL-007 --> <!-- rule: CTL-008 --> <!-- rule: CTL-009 --> <!-- rule: CTL-011 --> <!-- rule: CTL-012 --> <!-- rule: CTL-032 --> <!-- rule: CTL-038 --> <!-- rule: CTL-039 --> <!-- rule: CTL-041 --> <!-- rule: EVL-013 --> <!-- rule: EVL-014 --> <!-- rule: OWN-015 --> <!-- rule: OWN-022 --> <!-- rule: STD-010 -->

@@ -23,6 +23,7 @@ struct ParserCheckpoint {
     in_routine: bool,
     in_entry_root: bool,
     ended_inline_body: Option<(usize, usize)>,
+    binding_if: Option<(usize, usize)>,
     stop_at_arm: bool,
     stop_at_arrow: bool,
     pattern_type_arrow: bool,
@@ -2326,6 +2327,7 @@ impl Parser<'_> {
             in_routine: self.in_routine,
             in_entry_root: self.in_entry_root,
             ended_inline_body: self.ended_inline_body,
+            binding_if: self.binding_if,
             stop_at_arm: self.stop_at_arm,
             stop_at_arrow: self.stop_at_arrow,
             pattern_type_arrow: self.pattern_type_arrow,
@@ -2362,6 +2364,7 @@ impl Parser<'_> {
         self.in_routine = checkpoint.in_routine;
         self.in_entry_root = checkpoint.in_entry_root;
         self.ended_inline_body = checkpoint.ended_inline_body;
+        self.binding_if = checkpoint.binding_if;
         self.stop_at_arm = checkpoint.stop_at_arm;
         self.stop_at_arrow = checkpoint.stop_at_arrow;
         self.pattern_type_arrow = checkpoint.pattern_type_arrow;

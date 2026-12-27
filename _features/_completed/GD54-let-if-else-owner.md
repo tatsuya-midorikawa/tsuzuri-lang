@@ -10,7 +10,7 @@
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | B15 |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（構文の規則を調べる中で見つけ、起草の担当がもう一度再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。束縛の値の `if` に `else` がないとき、次の行の `else`・`elif` を `if` のものにする |
 | 影響 | `let`・`let mut`・`let!`・`use`・`where` の束縛の値が、同じ行の `if` で始まる形。構文解析で決まるので、最適化レベルとターゲットによらない |
@@ -93,11 +93,11 @@ def check :: i64 -> i64 = \n ->
 
 D1 の既定案の条件です。代案を選んだときは、表の形が `else` の位置の `E0002` になることに置き換えます。
 
-- [ ] `Main.tz` が `two many` を出力する。`else "many"` を `let` と同じ列に書いても、`let mut` にしても、`elif n == 3 then "three"` の行を挟んでも、`else` の本体の値が正しく返る。
-- [ ] `check 5` が 5、`check (-5)` が -1 を返し、`W1003` が出ない。
-- [ ] トップレベルの `let`、`let!`、`where` の束縛、`if let`、波括弧の中の形が受理される。
-- [ ] `let Some v = if n > 0 then Some n` の次の 2 行に `else None` と `else return -1` を書くと、受理され、`n = 3` で 3、`n = 0` で -1 を返す（今は 2 つ目の `else` の位置の `E0002`）。
-- [ ] 次のプログラムが、今と同じように受理され、`1 9 2 0 2` を出力する。
+- [x] `Main.tz` が `two many` を出力する。`else "many"` を `let` と同じ列に書いても、`let mut` にしても、`elif n == 3 then "three"` の行を挟んでも、`else` の本体の値が正しく返る。
+- [x] `check 5` が 5、`check (-5)` が -1 を返し、`W1003` が出ない。
+- [x] トップレベルの `let`、`let!`、`where` の束縛、`if let`、波括弧の中の形が受理される。
+- [x] `let Some v = if n > 0 then Some n` の次の 2 行に `else None` と `else return -1` を書くと、受理され、`n = 3` で 3、`n = 0` で -1 を返す（今は 2 つ目の `else` の位置の `E0002`）。
+- [x] 次のプログラムが、今と同じように受理され、`1 9 2 0 2` を出力する。
 
 ```text
 def guarded :: i64 -> i64 = \n ->
@@ -124,9 +124,23 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `cargo nextest run --locked --test suite_frontend` が通る。
+- [x] `cargo nextest run --locked --test suite_frontend` が通る。
 
 ## 対象外
 
 - 束縛の値が `if` で始まらない形（`let x = 1 + if c then 2` の次の行の `else`）と、`return if …`・`f (if …)`・代入 `x = if …`・関数の本体 `\n -> if …` の次の行の `else`。`if` より左の `else` は、今と同じ `else` の位置の `E0002` のままにする。
 - 複数行の `else if` の後の `else` の列（`if` が `else` の右にあるので、`else if` と同じ列の `else` は、修正した後もエラーになる）。`tsuzuri-docs/docs/expressions/conditionals.md` が、`elif` を使うように書いている。
+
+## 実装と検証（2026-12-27）
+
+- **実装**: `D1`（手順 1〜5。`gen-docs.mjs` はバッチトレイン統合時に一括実行するため章ソースのみ更新）。
+  - `src/parser.rs`: `Parser` に `binding_if: Option<(usize, usize)>` を追加し、`binding_rest` が改行なしの `if` で始まる束縛値を読む間だけ `(if_start, min_col)`（`stop_at_newline` 時は束縛先頭列、波括弧内は `0`）を設定・復元するように変更。`conditional_else_opt` が `start.start == if_start` のとき `min_col` で `else`/`elif` の列を判定するように変更。
+  - `src/parse_control.rs`: `ParserCheckpoint` の保存・復元に `binding_if` を追加。
+  - `tests/if_let.rs`: `gd54_binding_if_owns_dedented_else_and_elif` を追加し、受け入れ条件の全形式（`let` / 同列 `else` / `let mut` / `elif` / `let ()` の `W1003` なし / `let!` / `where` / `if let` / 波括弧 / 二重 `else` / `guarded`・`nested`・`outer` / トップレベル `let` / 対象外形式）を検証。
+  - `tests/formatter.rs`: `gd54_formats_dedented_else_under_binding_if_idempotently` を追加。
+  - `docs/language/05-control-and-expressions.md`, `docs/stability.md`: 仕様と既知の例外を追記。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_frontend --status-level pass`: 679 tests run: 679 passed, 0 skipped
+- **変更ファイル**: `src/parser.rs`, `src/parse_control.rs`, `tests/if_let.rs`, `tests/formatter.rs`, `docs/language/05-control-and-expressions.md`, `docs/stability.md`, `_features/_completed/GD54-let-if-else-owner.md`
