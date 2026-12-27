@@ -11365,6 +11365,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         {
             return None;
         }
+        let (split_fn_id, pipe_order, sep, text) = self.extract_std_string_split(init)?;
         let mut scope_exprs: Vec<&TypedExpr> = rest_bindings.iter().map(|(_, e)| e).collect();
         if let Some(res) = block_result {
             scope_exprs.push(res);
@@ -11372,7 +11373,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if Self::count_local_mentions(local.id, &scope_exprs) != 1 {
             return None;
         }
-        let (split_fn_id, pipe_order, sep, text) = self.extract_std_string_split(init)?;
         let mut cur_bindings = rest_bindings;
         let mut cur_result = block_result;
         let fe = loop {

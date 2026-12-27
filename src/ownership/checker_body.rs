@@ -1601,11 +1601,22 @@ impl<'a, 'run> Checker<'a, 'run> {
     }
 
     pub(in crate::ownership) fn retain_live_loans(&mut self, live: &BTreeSet<usize>) {
-        let mut keep = live.clone();
+        if self.state.locals.loaned_is_empty() {
+            return;
+        }
+        let has_dead_borrows = self
+            .state
+            .locals
+            .loaned_iter()
+            .any(|(id, (_, value))| !live.contains(id) && value.has_loan_state());
+        if !has_dead_borrows {
+            return;
+        }
+        let mut extra = BTreeSet::new();
         let mut pending: Vec<_> = self
             .state
             .locals
-            .iter()
+            .loaned_iter()
             .filter(|(id, _)| live.contains(id))
             .flat_map(|(_, (_, value))| value.loans.iter())
             .chain(self.held.iter().flat_map(|value| value.loans.iter()))
@@ -1621,28 +1632,29 @@ impl<'a, 'run> Checker<'a, 'run> {
                 // A31: a local that stays borrowed keeps what it holds now, not only what it
                 // held when the borrow was made: a store through a shared borrow of a cell adds
                 // loans to it afterwards, and those keep their own roots alive in turn.
-                if keep.insert(root)
+                if !live.contains(&root)
+                    && extra.insert(root)
                     && let Some((_, value)) = self.state.locals.get(&root)
                 {
                     pending.extend(&value.loans);
                 }
             }
         }
-        for (id, (_, value)) in &mut self.state.locals {
-            if !keep.contains(id) {
-                if !value.loans.is_empty() {
-                    self.state.cleared.insert(*id);
-                }
-                value.clear_loans();
-            }
-        }
+        self.state
+            .locals
+            .clear_dead_loans(live, &extra, &mut self.state.cleared);
     }
 
     /// GD42 A: keeps drop-observed owners live and releases loans of locals dead at `next_live`.
     pub(in crate::ownership) fn retain_after_part(&mut self, next_live: &BTreeSet<usize>) {
-        let mut keep = next_live.clone();
-        self.keep_for_drop(&mut keep);
-        self.retain_live_loans(&keep);
+        let dropped = self.dropped_later_except(next_live);
+        if dropped.is_empty() {
+            self.retain_live_loans(next_live);
+        } else {
+            let mut keep = next_live.clone();
+            self.keep_for_drop_from(&mut keep, dropped);
+            self.retain_live_loans(&keep);
+        }
     }
 
     /// GD42 B: whether reading `expression` traverses a local whose loans were cleared as dead.
@@ -1724,10 +1736,13 @@ impl<'a, 'run> Checker<'a, 'run> {
     }
 
     pub(in crate::ownership) fn active(&self) -> BTreeSet<usize> {
+        if self.loans.is_empty() {
+            return BTreeSet::new();
+        }
         let mut active: BTreeSet<_> = self
             .state
             .locals
-            .values()
+            .loaned_values()
             .flat_map(|(_, value)| value.loans.iter())
             .chain(self.held.iter().flat_map(|value| value.loans.iter()))
             .chain(self.operand_guards.iter())
@@ -9233,13 +9248,22 @@ impl<'a, 'run> Checker<'a, 'run> {
                     _ => None,
                 })
         });
+        let mut after = live.clone();
+        for &id in future.keys() {
+            if self.state.locals.contains_key(&id) {
+                after.insert(id);
+            }
+        }
         let mut ids = BTreeSet::new();
         for (binding_index, (local, value)) in bindings.iter().enumerate() {
-            let mut current = live.clone();
-            current.extend(future.keys().copied());
-            if let Some(killed) = killed_after.as_ref().map(|v| &v[binding_index]) {
-                for id in killed {
-                    current.remove(id);
+            let killed = killed_after
+                .as_ref()
+                .map(|v| v[binding_index].as_slice())
+                .unwrap_or(&[]);
+            let mut removed_killed = Vec::new();
+            for &id in killed {
+                if after.remove(&id) {
+                    removed_killed.push(id);
                 }
             }
             let is_compound_key = local.name.starts_with("$compound.key.");
@@ -9258,12 +9282,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                             .map_or_else(|| "the target".to_owned(), |n| format!("'{n}'"))
                     )
                 });
-                self.exclusive_base_guard(base_arg, &current, *base_span, guard_help.as_deref())?
+                self.exclusive_base_guard(base_arg, &after, *base_span, guard_help.as_deref())?
             } else if is_compound_idx
                 && let E::Assign(assign_place, _) = &tail.kind
                 && let Some(idx_base) = Self::find_compound_idx_base(assign_place, local.id)
             {
-                let places = self.place(idx_base, &current)?;
+                let places = self.place(idx_base, &after)?;
                 let mut guard = Value::default();
                 for (place, via) in &places {
                     self.access(place, via, Use::Borrow, idx_base.span)?;
@@ -9285,13 +9309,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                 *remaining -= count;
                 if *remaining == 0 {
                     future.remove(&id);
-                }
-            }
-            let mut after = live.clone();
-            after.extend(future.keys().copied());
-            if let Some(killed) = killed_after.as_ref().map(|v| &v[binding_index]) {
-                for id in killed {
-                    after.remove(id);
+                    if !live.contains(&id) {
+                        after.remove(&id);
+                    }
                 }
             }
             let loan_mark = self.loans.len();
@@ -9376,16 +9396,20 @@ impl<'a, 'run> Checker<'a, 'run> {
                 .retain(|place, _| place.root != local.id);
             self.note_binding(local.id);
             ids.insert(local.id);
-            self.drop_keeps_self(local.id, &local.ty, local.span);
-            let mut keep = live.clone();
-            keep.extend(future.keys().copied());
-            if let Some(killed) = killed_after.as_ref().map(|v| &v[binding_index]) {
-                for id in killed {
-                    keep.remove(id);
+            if live.contains(&local.id) || future.contains_key(&local.id) {
+                if killed.contains(&local.id) {
+                    removed_killed.push(local.id);
+                } else {
+                    after.insert(local.id);
                 }
             }
-            self.keep_for_drop(&mut keep);
-            self.retain_live_loans(&keep);
+            self.drop_keeps_self(local.id, &local.ty, local.span);
+            self.retain_after_part(&after);
+            for id in removed_killed {
+                if live.contains(&id) || future.contains_key(&id) {
+                    after.insert(id);
+                }
+            }
             if self.reachable {
                 self.finish_stmt_temps(&init_temps, bound_escape.as_ref(), local.span)?;
             } else {
@@ -10528,7 +10552,16 @@ impl<'a, 'run> Checker<'a, 'run> {
     pub(in crate::ownership) fn keep_for_drop(&mut self, keep: &mut BTreeSet<usize>) {
         // A33: skip locals already in `keep` before consulting `local_drop_reads` so a long chain
         // of `Rc.share` bindings only inspects newly-dead owners instead of rescanning all locals.
-        for id in self.dropped_later_except(keep) {
+        let dropped = self.dropped_later_except(keep);
+        self.keep_for_drop_from(keep, dropped);
+    }
+
+    pub(in crate::ownership) fn keep_for_drop_from(
+        &mut self,
+        keep: &mut BTreeSet<usize>,
+        dropped: Vec<usize>,
+    ) {
+        for id in dropped {
             if keep.insert(id)
                 && let Some((_, value)) = self.state.locals.get(&id)
                 && value.loans.iter().any(|loan| self.loans[*loan].share)
@@ -13534,21 +13567,6 @@ impl<'a, 'run> Checker<'a, 'run> {
                 .or_insert(*span);
         }
         self.state.generic_moves.extend(other.generic_moves.clone());
-        for (id, (_, value)) in &mut self.state.locals {
-            if let Some((_, other_value)) = other.locals.get(id) {
-                value.non_direct_share |= other_value.non_direct_share;
-                for (slot, other_slot) in value
-                    .closed_result
-                    .iter_mut()
-                    .zip(other_value.closed_result)
-                {
-                    *slot &= other_slot;
-                }
-                value.absorb(other_value);
-                if value.regions != other_value.regions {
-                    value.regions = None;
-                }
-            }
-        }
+        self.state.locals.merge_values(&other.locals);
     }
 }
