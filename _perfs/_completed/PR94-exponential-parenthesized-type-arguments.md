@@ -10,7 +10,7 @@
 | 後続 | [PW24](PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A24・A45・A49 |
 | 親 | [PW24](PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（大きさを変えた 77 種類のソースの実行時間を測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（受理するプログラムも構文木も変えない） |
 | 影響 | `check`・`build`・`run`・`fmt` と言語サーバー。タプル、関数型など、`(` で始まる型引数の入れ子 |
@@ -66,12 +66,42 @@ print('def f :: %s -> i64 = \\_v -> 1\n\ndef main :: unit -> i32 = \\() -> 0\n//
 
 ## 受け入れ条件
 
-- [ ] `gen.py` の 30 段と 60 段のプログラムの `tsuzuri check` が、診断なしで終わる。100 段は、今と同じ `E0002`（`syntax nesting exceeds 128`）になる。
-- [ ] 手順 2 の複製の数のテストが通る（時間の上限は、共有の CI では調べない）。
-- [ ] 30 段の `id::<Maybe<(i64 * …)>>` も終わる。
-- [ ] `Grid<f64, (N + 1)>` のような定数式の型引数と、`Maybe<(&i64 * i64)>` の `E0004` の診断が、修正の前と同じである。
-- [ ] `cargo test --locked --lib parser::` と `cargo nextest run --locked --test suite_frontend --test suite_types` が通る。
+- [x] `gen.py` の 30 段と 60 段のプログラムの `tsuzuri check` が、診断なしで終わる。100 段は、今と同じ `E0002`（`syntax nesting exceeds 128`）になる。
+- [x] 手順 2 の複製の数のテストが通る（時間の上限は、共有の CI では調べない）。
+- [x] 30 段の `id::<Maybe<(i64 * …)>>` も終わる。
+- [x] `Grid<f64, (N + 1)>` のような定数式の型引数と、`Maybe<(&i64 * i64)>` の `E0004` の診断が、修正の前と同じである。
+- [x] `cargo test --locked --lib parser::` と `cargo nextest run --locked --test suite_frontend --test suite_types` が通る。
 
 ## 対象外
 
 - 入れ子の上限（128 段）と、その診断を変えること。
+
+## 実装と検証（2026-12-27）
+
+- **実装**: 手順 1〜2。
+  - `src/parser.rs`: `type_arguments` と `turbofish_arguments` の `(` で始まる型引数判定を `parenthesized_type_argument` に統合し、`probe.type_expr()` が成功して `,` または型閉じが続く場合はプローブ結果の型と状態（`position`・`previous_end`・`type_remainder`・`type_trailing`・`uses_anonymous_unions`・`noncanonical`・`dyn_types`・`aligned_statements`）を `self` に反映して再利用するように変更。
+  - `src/parser.rs`: 単体テスト `pr94_nested_parenthesized_type_arguments_probe_linearly_and_commit_records` を追加（60 段の型注釈・turbofish ともに `PROBES = 60`・`carried = 0`、100 段で `E0002`、`dyn_types`・`noncanonical`（E2026）・`E0004`（E2027）・`uses_anonymous_unions` を検証）。
+- **前後計測（同一 dev ビルド `target/debug/tsuzuri check Main.tz`、壁時計時間）**:
+
+| 形式・段数 | 修正前 | 修正後 |
+| --- | ---: | ---: |
+| `Maybe<(i64 * …)>` n=16 | 0.0730 s | 0.0685 s |
+| `Maybe<(i64 * …)>` n=18 | 0.1866 s | 0.0385 s |
+| `Maybe<(i64 * …)>` n=20 | 0.6268 s | 0.0397 s |
+| `Maybe<(i64 * …)>` n=22 | 2.4070 s | 0.0397 s |
+| `Maybe<(i64 * …)>` n=30 | (指数爆発) | 0.0493 s |
+| `Maybe<(i64 * …)>` n=60 | (指数爆発) | 0.1665 s |
+| `Maybe<(i64 * …)>` n=100 | `E0002` | `E0002` (0.0134 s) |
+| `id::<Maybe<(i64 * …)>>` n=16 | 0.0744 s | 0.0389 s |
+| `id::<Maybe<(i64 * …)>>` n=18 | 0.1871 s | 0.0388 s |
+| `id::<Maybe<(i64 * …)>>` n=20 | 0.6319 s | 0.0410 s |
+| `id::<Maybe<(i64 * …)>>` n=22 | 2.4257 s | 0.0448 s |
+| `id::<Maybe<(i64 * …)>>` n=30 | (指数爆発) | 0.0614 s |
+| `id::<Maybe<(i64 * …)>>` n=60 | (指数爆発) | 0.2367 s |
+
+- **検証結果**:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `cargo test --locked --lib parser::`: 12 passed, 0 failed
+  - `cargo nextest run --locked --test suite_frontend --test suite_types --status-level pass`: 1343 tests run: 1343 passed, 0 skipped
+- **変更ファイル**: `src/parser.rs`, `_perfs/_completed/PR94-exponential-parenthesized-type-arguments.md`
