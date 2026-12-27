@@ -4,9 +4,8 @@
 //
 // `items[0 ..< count]` holds the active 4-ary heap nodes densely with no wrapper tag. Owned operations work
 // for any `'element` and `'priority` (including non-`Copy` and `Drop` types); `pop_mut`,
-// `pop_push_mut`, `push_pop_mut`, and `grow_mut` require `Copy` until `Vec` gains
-// in-place pop/reserve primitives (C23), and use single-store hole sifting while keeping the backing capacity
-// for zero-reallocation reuse.
+// `pop_push_mut`, `push_pop_mut`, and `grow_mut` require `Copy` for single-store hole sifting while keeping
+// the backing capacity for zero-reallocation reuse.
 
 private record Entry<'element, 'priority> { element: 'element, priority: 'priority }
 
@@ -17,15 +16,6 @@ record PriorityQueue<'element, 'priority> { items: Vec<Entry<'element, 'priority
 /// `!(Eq.eq left left)` away to a single comparison.
 private def priority_lt :: Ord<'priority> => ref 'priority -> ref 'priority -> bool = \left right ->
     Ord.lt left right || (!(Ord.lt right left) && !(Eq.eq left left) && Eq.eq right right)
-
-/// The capacity growth rule matching `Vec.grow` (.NET): twice the capacity (4 for none),
-/// or `required` if that is larger.
-private def grown_capacity :: own i64 -> own i64 -> i64 = \current required ->
-    let doubled =
-        if current == 0 then 4
-        elif current > 4611686018427387903 then required
-        else current * 2
-    if required > doubled then required else doubled
 
 /// 4-ary sift-up on a mutable slice for arbitrary (possibly non-`Copy` / `Drop`) entries.
 private def sift_up :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> unit = \view start ->
@@ -100,13 +90,14 @@ private def sift_down_hole :: (Ord<'priority>, Copy<'element>, Copy<'priority>) 
                     for child in first + 1 ..< count do
                         if priority_lt (ref view[child].priority) (ref view[best].priority) then best = child
                 if priority_lt (ref view[best].priority) (ref moved.priority) then
-                    view[hole] = view[best]
+                    let promoted = view[best]
+                    Array.write hole promoted view
                     hole = best
                 else
                     going = false
             else
                 going = false
-        view[hole] = moved
+        Array.write hole moved view
 
 /// Floyd's O(n) bottom-up 4-ary heap construction.
 private def heapify :: Ord<'priority> => own Vec<Entry<'element, 'priority>> -> PriorityQueue<'element, 'priority> = \items ->
@@ -275,7 +266,7 @@ def push_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut Prior
     if index < Vec.len (ref queue.items) then
         Array.write index entry (Vec.as_mut_slice (ref mut queue.items))
     else
-        Vec.push_mut entry (ref mut queue.items)
+        Vec.__push_mut entry (ref mut queue.items)
     queue.count = index + 1
     sift_up (Vec.as_mut_slice (ref mut queue.items)) index
 
@@ -519,13 +510,8 @@ def grow_mut :: (Copy<'element>, Copy<'priority>) => own i64 -> ref mut Priority
     assert (capacity >= 0)
     let current = Vec.cap (ref queue.items)
     if current < capacity then
-        let target = grown_capacity current capacity
-        let mut next: Vec<Entry<'element, 'priority>> = Vec.with_cap target
-        let count = queue.count
-        if count > 0 then
-            let slice = Vec.as_slice (ref queue.items)
-            Vec.extend_slice (ref slice[0 ..< count]) (ref mut next)
-        queue.items = next
+        if Vec.len (ref queue.items) > queue.count then Vec.truncate_mut queue.count (ref mut queue.items)
+        Vec.grow_mut capacity (ref mut queue.items)
 
 /// Shrinks the backing capacity to the current length when below 90% occupancy, matching .NET `TrimExcess`.
 ///

@@ -362,7 +362,9 @@ def get_ref :: (Hash<'key>, Eq<'key>, Copy<'value>) => ref 'key -> ref HashMap<'
 /// let cake = HashMap.get "cake" prices |> Maybe.or 0
 /// $"{tea} {cake}"
 /// ```
-def get :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> ref HashMap<'key, 'value> -> Maybe<'value> = \key map -> get_ref (ref key) map
+def get :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> ref HashMap<'key, 'value> -> Maybe<'value> = \key map ->
+    let index = find map (ref key)
+    if index >= 0 then Maybe.Some map.entries[index].value else Maybe.None
 
 /// A reference to the value for `key`, which is borrowed; traps when no entry has it.
 ///
@@ -837,6 +839,10 @@ private def remove_at_slot_owned :: own i64 -> own i64 -> own HashMap<'key, 'val
     ignore (remove_at_slot_mut slot index (ref mut current))
     current
 
+private def find_slot :: (Hash<'key>, Eq<'key>) => ref HashMap<'key, 'value> -> ref 'key -> (i64 * i64) = \map key ->
+    let hash = hash_of map key
+    if len map == 0 then (-1, -1) else probe map key hash
+
 /// Removes the entry that has `key`, which is borrowed; a map without one comes back unchanged.
 ///
 /// @complexity expected O(1), worst O(n)
@@ -848,13 +854,8 @@ private def remove_at_slot_owned :: own i64 -> own i64 -> own HashMap<'key, 'val
 /// $"{HashMap.has_ref (ref key) map} {HashMap.len map}"
 /// ```
 def remove_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> own HashMap<'key, 'value> -> HashMap<'key, 'value> = \key map ->
-    let hash = hash_of (ref map) key
-    let count = len (ref map)
-    if count == 0 then map else
-        let found = probe (ref map) key hash
-        let slot = match found with | (pos, _) -> pos
-        let index = match found with | (_, idx) -> idx
-        if index < 0 then map else remove_at_slot_owned slot index map
+    let (slot, index) = find_slot (ref map) key
+    if index < 0 then map else remove_at_slot_owned slot index map
 
 /// Removes the entry that has `key`; a map without one comes back unchanged.
 ///
@@ -865,7 +866,9 @@ def remove_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> own HashMap<'key, 'value
 /// let map = HashMap.empty() |> HashMap.insert 1 10 |> HashMap.insert 3 30
 /// map |> HashMap.remove 1 |> HashMap.remove 2 |> HashMap.to_array
 /// ```
-def remove :: (Hash<'key>, Eq<'key>) => own 'key -> own HashMap<'key, 'value> -> HashMap<'key, 'value> = \key map -> remove_ref (ref key) map
+def remove :: (Hash<'key>, Eq<'key>) => own 'key -> own HashMap<'key, 'value> -> HashMap<'key, 'value> = \key map ->
+    let (slot, index) = find_slot (ref map) (ref key)
+    if index < 0 then map else remove_at_slot_owned slot index map
 
 private def longest_probe_i8 :: ref Vec<Entry<'key, 'value>> -> ref [i8] -> i64 = \entries table ->
     let size = table.length

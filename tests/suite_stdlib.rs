@@ -56,6 +56,8 @@ mod regex;
 mod small_vec;
 #[path = "std_argument_order.rs"]
 mod std_argument_order;
+#[path = "std_element_types.rs"]
+mod std_element_types;
 #[path = "std_examples.rs"]
 mod std_examples;
 #[path = "std_name_ledger.rs"]
