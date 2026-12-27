@@ -3375,10 +3375,12 @@ fn emit_program_tracked_with_reachability_stats(
         output
     } else if spawn {
         let (opaque, always_entry) = preempt::opaque_functions(module, &function_names);
+        let indirect_edges = plan.indirect_ir_edges(&function_names);
         let output = preempt::with_preemption_checks_for(
             output,
             &opaque,
             &always_entry,
+            &indirect_edges,
             Some(&preempt_targets),
         );
         tzroutine_stack::with_sized_spawns(output)

@@ -42,6 +42,9 @@ pub(crate) struct ConcurrencyPlan {
     pub(crate) probe_reachable_ids: BTreeSet<usize>,
     /// Whether any function in `tzroutine_reachable_ids` can invoke a non-inline host call.
     pub(crate) tzroutine_calls_host: bool,
+    /// GB21: conservative indirect-call edges between real `CheckedFunction` IDs resolved from
+    /// `indirect_calls` and `escaped_by_key` (stepping through virtual escaped-builtin nodes only).
+    pub(crate) indirect_call_edges: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 /// Strips leading `@` and surrounding quotes from an LLVM symbol (`@"tz.fn.M.f.cpu.avx2"` ->
@@ -94,6 +97,30 @@ fn is_ir_host_callback(bare: &str) -> bool {
 }
 
 impl ConcurrencyPlan {
+    /// Maps `indirect_call_edges` from `CheckedFunction` IDs to emitted LLVM IR symbol names
+    /// (`@tz.fn.<name>`) for preemption cycle analysis (GB21).
+    pub(crate) fn indirect_ir_edges(
+        &self,
+        function_names: &[String],
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (&caller, targets) in &self.indirect_call_edges {
+            let Some(caller_name) = function_names.get(caller).filter(|name| !name.is_empty())
+            else {
+                continue;
+            };
+            let entry = out.entry(format!("@tz.fn.{caller_name}")).or_default();
+            for &target in targets {
+                if let Some(target_name) =
+                    function_names.get(target).filter(|name| !name.is_empty())
+                {
+                    entry.insert(format!("@tz.fn.{target_name}"));
+                }
+            }
+        }
+        out
+    }
+
     /// Emitted LLVM IR symbols (with leading `@`, matching `definitions`) eligible for
     /// `@tz.preempt.poll()` insertion.
     pub(crate) fn preempt_ir_targets(
@@ -2126,6 +2153,55 @@ pub(crate) fn analyze(
         .filter(|&id| id < module.functions.len())
         .collect();
 
+    let count = module.functions.len();
+    let mut indirect_call_edges: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for id in 0..count {
+        if !builder.is_active_node(id) || builder.indirect_calls[id].is_empty() {
+            continue;
+        }
+        let mut targets = BTreeSet::new();
+        let mut seen_virtual = BTreeSet::new();
+        let mut seen_keys = BTreeSet::new();
+        let mut key_work: Vec<Type> = builder.indirect_calls[id].iter().cloned().collect();
+        while let Some(key) = key_work.pop() {
+            if !seen_keys.insert(key.clone()) {
+                continue;
+            }
+            if let Some(escaped) = builder.escaped_by_key.get(&key) {
+                for &target in escaped {
+                    if !builder.is_active_node(target) {
+                        continue;
+                    }
+                    if target < count {
+                        targets.insert(target);
+                    } else if seen_virtual.insert(target) {
+                        let mut vwork = vec![target];
+                        while let Some(v) = vwork.pop() {
+                            for &d in &builder.direct_edges[v] {
+                                if !builder.is_active_node(d) {
+                                    continue;
+                                }
+                                if d < count {
+                                    targets.insert(d);
+                                } else if seen_virtual.insert(d) {
+                                    vwork.push(d);
+                                }
+                            }
+                            for k in &builder.indirect_calls[v] {
+                                if !seen_keys.contains(k) {
+                                    key_work.push(k.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !targets.is_empty() {
+            indirect_call_edges.insert(id, targets);
+        }
+    }
+
     ConcurrencyPlan {
         scope_boundaries,
         host_boundaries,
@@ -2134,5 +2210,6 @@ pub(crate) fn analyze(
         tzroutine_reachable_ids,
         probe_reachable_ids,
         tzroutine_calls_host,
+        indirect_call_edges,
     }
 }
