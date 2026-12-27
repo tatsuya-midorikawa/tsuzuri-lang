@@ -726,6 +726,10 @@ impl<'a, 'run> Checker<'a, 'run> {
                 };
                 (exclusive, union.region_targets.clone())
             }
+            Type::Tuple(_) => (
+                RegionMask::from(parameter.ty.reaches_exclusive(&self.module.types())),
+                Vec::new(),
+            ),
             _ => (0, Vec::new()),
         };
         let mut loans = Vec::new();

@@ -1041,15 +1041,29 @@ fn exclusive_borrow_fields_preserve_exclusivity() {
             "E1013",
             "returned borrow does not match the declared result region",
         ),
-        // A tuple parameter keeps its shared external loan.
+        // A shared-reference tuple parameter cannot move a non-Copy `Counter` out of the
+        // reference (GD11 / D-75).
         (
-            "def bad :: (Counter * i64) -> unit = \\pair -> match pair with | (counter, amount) -> add_to counter.value amount\n0",
-            "E1014",
-            "",
+            "def bad :: ref (Counter * i64) -> unit = \\pair -> match pair with | (counter, amount) -> add_to counter.value amount\n0",
+            "E1012",
+            "cannot move a non-Copy value out of a reference",
         ),
     ] {
         rejects_with(&format!("{EXCLUSIVE}{body}"), code, fragment);
     }
+    // In edition 2027+, an unqualified drop-needing tuple parameter is auto-borrowed as `ref`
+    // under `read_by_default`, so moving `Counter` out is rejected (`E1012`) and writing through
+    // a shared `ref Counter` component stays `E1014` (GD11).
+    let read_tuple_move_err = tsuzuri::analyze_current(&format!(
+        "{EXCLUSIVE}def bad :: (Counter * string) -> unit = \\(counter, _label) -> add_to counter.value 1\n0\n"
+    ))
+    .expect_err("must reject moving non-Copy Counter out of read_by_default tuple parameter");
+    assert_eq!(read_tuple_move_err.code, "E1012", "{read_tuple_move_err:?}");
+    let read_ref_tuple_err = tsuzuri::analyze_current(&format!(
+        "{EXCLUSIVE}def bad :: (ref Counter * string) -> unit = \\(counter, _label) -> add_to counter.value 1\n0\n"
+    ))
+    .expect_err("must reject write through shared ref Counter in tuple parameter");
+    assert_eq!(read_ref_tuple_err.code, "E1014", "{read_ref_tuple_err:?}");
 }
 
 const TARGETS: &str = "record View {r} { text: ref {r} string }\n\
@@ -4514,4 +4528,199 @@ def main :: unit -> i32 = \\() ->
     .into_data();
     assert_eq!(direct_err.code, "E1014");
     assert_eq!(direct_err.kind, Some("move_reborrowed_exclusive_reference"));
+}
+
+#[test]
+fn gd11_own_tuple_parameter_allows_exclusive_writes_and_keeps_shared_guards() {
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-gd11-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let run_cases: &[(&str, &str, &str)] = &[
+        (
+            "repro_main",
+            r#"record Counter {r} { value: ref mut {r} i64, step: i64 }
+
+def set_pair {r} :: own (Counter {r} * i64) -> unit = \(c, amount) ->
+    deref c.value = amount
+
+def main :: unit -> i32 = \() ->
+    let mut n = 1
+    set_pair (Counter { value: ref mut n, step: 1 }, 7)
+    do! IO.puts n
+    0
+"#,
+            "7",
+        ),
+        (
+            "table_variants",
+            r#"record Counter {r} { value: ref mut {r} i64, step: i64 }
+def add_to :: ref mut i64 -> i64 -> unit = \target delta -> { deref target = deref target + delta }
+
+def via_match {r} :: own (Counter {r} * i64) -> unit = \pair ->
+    match pair with
+    | (c, n) -> add_to c.value n
+
+def via_direct_call {r} :: own (Counter {r} * i64) -> unit = \(c, n) ->
+    add_to c.value n
+
+def via_rebind {r} :: own (Counter {r} * i64) -> unit = \(c, n) ->
+    let mut d = c
+    deref d.value = n
+
+def via_nested {r} :: own ((Counter {r} * i64) * i64) -> unit = \((c, m), n) ->
+    deref c.value = m + n
+
+def via_direct_ref :: own (ref mut i64 * i64) -> unit = \(r, n) ->
+    deref r = n
+    add_to r 1
+
+def via_unqualified_no_drop {r} :: (Counter {r} * i64) -> unit = \(c, n) ->
+    deref c.value = n
+
+def via_own_with_drop {r} :: own (Counter {r} * string) -> unit = \(c, label) ->
+    deref c.value = label.length
+
+def main :: unit -> i32 = \() ->
+    let mut a = 10
+    via_match (Counter { value: ref mut a, step: 1 }, 5)
+    let mut b = 10
+    via_direct_call (Counter { value: ref mut b, step: 1 }, 6)
+    let mut c = 10
+    via_rebind (Counter { value: ref mut c, step: 1 }, 20)
+    let mut d = 10
+    via_nested ((Counter { value: ref mut d, step: 1 }, 3), 4)
+    let mut e = 10
+    let f = \((cnt, k): Counter * i64) ->
+        deref cnt.value = k
+    f (Counter { value: ref mut e, step: 1 }, 9)
+    let mut g = 10
+    via_direct_ref (ref mut g, 11)
+    let mut h = 10
+    via_unqualified_no_drop (Counter { value: ref mut h, step: 1 }, 13)
+    let mut j = 10
+    via_own_with_drop (Counter { value: ref mut j, step: 1 }, "abcd")
+    do! IO.puts $"{a} {b} {c} {d} {e} {g} {h} {j}"
+    0
+"#,
+            "15 16 20 7 9 12 13 4",
+        ),
+        (
+            "both_shared_and_exclusive",
+            r#"record Counter {r} { value: ref mut {r} i64, step: i64 }
+def bump {r} :: own Counter {r} -> i64 -> unit = \c t -> deref c.value = t
+def both :: own (Counter * ref string) -> i64 = \(c, text) ->
+    let first = text
+    bump c text.length
+    first.length + text.length
+def main :: unit -> i32 = \() ->
+    let mut n = 1
+    let title = "abc"
+    let total = both (Counter { value: ref mut n, step: 1 }, ref title)
+    do! IO.puts $"{n} {total}"
+    0
+"#,
+            "3 6",
+        ),
+    ];
+
+    for (name, source, expected) in run_cases {
+        let case_dir = dir.join(name);
+        std::fs::create_dir_all(&case_dir).unwrap();
+        let tz = case_dir.join("Main.tz");
+        std::fs::write(&tz, source).unwrap();
+        for opt in ["-O0", "-O3"] {
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["run", "--no-cache", opt])
+                .arg(&tz)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{name} {opt}\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                *expected,
+                "{name} {opt}"
+            );
+        }
+    }
+
+    // Reborrowed exclusive reference in tuple parameter cannot be moved.
+    let two_err = tsuzuri::analyze_current(
+        r#"record Counter {r} { value: ref mut {r} i64, step: i64 }
+def bump {r} :: own Counter {r} -> i64 -> unit = \c t -> deref c.value = t
+def two {r} :: own (Counter {r} * i64) -> i64 = \(c, n) ->
+    let held = ref (deref c.value)
+    bump c n
+    deref held
+def main :: unit -> i32 = \() ->
+    let mut n = 1
+    let total = two (Counter { value: ref mut n, step: 1 }, 7)
+    do! IO.puts $"{n} {total}"
+    0
+"#,
+    )
+    .expect_err("must reject moving reborrowed Counter from own tuple");
+    assert_eq!(two_err.code, "E1014", "{two_err:?}");
+    assert_eq!(
+        two_err.message,
+        "cannot move an exclusive reference while it is reborrowed"
+    );
+
+    // Writing through a shared reference element alongside an exclusive reference in a tuple stays E1014.
+    for (label, body) in [
+        ("index_assign", "r[0] = 1"),
+        ("index_compound", "r[0] += 1"),
+        ("index_ref_mut", "let x = ref mut r[0]; deref x = 1"),
+    ] {
+        let src = format!(
+            "def f :: own (ref [i64] * ref mut i64) -> unit = \\(r, _n) -> {{ {body} }}\n0\n"
+        );
+        let err = tsuzuri::analyze_current(&src).expect_err(label);
+        assert_eq!(err.code, "E1014", "{label}: {err:?}");
+    }
+
+    // Shared-reference tuple parameters (explicit `ref` and unqualified drop-needing tuple)
+    // cannot move non-Copy `Counter` out (`E1012`), and a `ref Counter` component stays `E1014`.
+    for (label, src, code) in [
+        (
+            "explicit_ref_tuple",
+            r#"record Counter {r} { value: ref mut {r} i64, step: i64 }
+def bad :: ref (Counter * i64) -> unit = \pair -> match pair with | (c, n) -> deref c.value = n
+0
+"#,
+            "E1012",
+        ),
+        (
+            "read_by_default_drop_tuple",
+            r#"record Counter {r} { value: ref mut {r} i64, step: i64 }
+def bad :: (Counter * string) -> unit = \(c, _label) -> deref c.value = 1
+0
+"#,
+            "E1012",
+        ),
+        (
+            "shared_ref_counter_in_tuple",
+            r#"record Counter {r} { value: ref mut {r} i64, step: i64 }
+def bad :: (ref Counter * string) -> unit = \(c, _label) -> deref c.value = 1
+0
+"#,
+            "E1014",
+        ),
+    ] {
+        let err = tsuzuri::analyze_current(src).expect_err(label);
+        assert_eq!(err.code, code, "{label}: {err:?}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
