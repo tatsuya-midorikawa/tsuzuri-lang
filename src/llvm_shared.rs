@@ -184,8 +184,12 @@ impl FunctionEmitter<'_, '_> {
             } else {
                 if value.needs_drop(&self.module.types()) {
                     let pointer = self.shared_field(&layout, block, layout.value);
-                    let stored = self.value(format!("load {}, ptr {pointer}", self.ty(value)));
-                    self.drop_value(value, &stored);
+                    if self.can_outline_drop(value) {
+                        self.call_drop_helper(value, &pointer);
+                    } else {
+                        let stored = self.value(format!("load {}, ptr {pointer}", self.ty(value)));
+                        self.drop_value(value, &stored);
+                    }
                 }
                 self.release_shared_block(&layout, atomic, block);
             }

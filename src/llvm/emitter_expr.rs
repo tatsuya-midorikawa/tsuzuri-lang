@@ -93,6 +93,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             trap_kind: None,
             drop_pending: None,
             clone_pending: None,
+            outlined_drop_root: None,
+            outlined_clone_root: None,
             lines: Vec::new(),
             allocas: Vec::new(),
             return_exits: return_slot::Exits::default(),
@@ -4617,6 +4619,125 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    /// PR85: drop weight of `ty` (number of inline drop/free calls), memoized by
+    /// `codegen_identity(ty)` in `Globals::drop_weights` with saturating addition.
+    pub(in crate::llvm) fn drop_weight(&mut self, ty: &Type) -> usize {
+        if !ty.needs_drop(&self.module.types()) {
+            return 0;
+        }
+        let identity = codegen_identity(ty);
+        if let Some(&cached) = self.globals.drop_weights.get(&identity) {
+            return cached;
+        }
+        let weight = match ty {
+            Type::Union(..) if self.module.types().recursive(ty) => 1,
+            Type::String | Type::Utf8String | Type::Function(..) | Type::Once(_) | Type::Dyn(_) => {
+                1
+            }
+            Type::Handle(_, kind) if kind.objc() || kind.interface() => 1,
+            Type::Record(..)
+                if ty.objc_weak_target(&self.module.types()).is_some()
+                    || ty.is_objc_block(&self.module.types()) =>
+            {
+                1
+            }
+            Type::Shared(inner, _) => {
+                if inner.reaches_recursive(&self.module.types()) {
+                    1
+                } else {
+                    1usize.saturating_add(self.drop_weight(inner))
+                }
+            }
+            Type::Vec(elem) | Type::Array(elem) | Type::List(elem) => {
+                1usize.saturating_add(self.drop_weight(elem))
+            }
+            Type::FixedArray(elem, _) => {
+                if elem.needs_drop(&self.module.types()) {
+                    1usize.saturating_add(self.drop_weight(elem))
+                } else {
+                    0
+                }
+            }
+            Type::Record(id, args) => {
+                let fields = self.module.types().record_fields(*id, args);
+                let mut total = usize::from(drop_flag(ty, self.module).is_some());
+                for field in &fields {
+                    total = total.saturating_add(self.drop_weight(field));
+                }
+                total
+            }
+            Type::Tuple(elements) => {
+                let mut total = 0usize;
+                for elem in elements {
+                    total = total.saturating_add(self.drop_weight(elem));
+                }
+                total
+            }
+            Type::Union(..) => {
+                let cases = self.owning_cases(ty);
+                let mut total = usize::from(drop_flag(ty, self.module).is_some());
+                for (_, payload) in &cases {
+                    total = total.saturating_add(self.drop_weight(payload));
+                }
+                total
+            }
+            _ => 0,
+        };
+        self.globals.drop_weights.insert(identity, weight);
+        weight
+    }
+
+    pub(in crate::llvm) fn can_outline_drop(&mut self, ty: &Type) -> bool {
+        if self.drop_pending.is_some() || self.auditing {
+            return false;
+        }
+        if self.drop_weight(ty) <= 8 {
+            return false;
+        }
+        if let Some(root) = &self.outlined_drop_root
+            && *root == codegen_identity(ty)
+        {
+            return false;
+        }
+        true
+    }
+
+    pub(in crate::llvm) fn call_drop_helper(&mut self, ty: &Type, pointer: &str) {
+        let identity = codegen_identity(ty);
+        let symbol = recursive::value_drop_symbol(&identity, self.module);
+        self.globals.drop_helpers.insert(identity);
+        self.instruction(format!("call void {symbol}(ptr {pointer})"));
+    }
+
+    pub(in crate::llvm) fn can_outline_clone(&mut self, ty: &Type) -> bool {
+        if self.clone_pending.is_some() {
+            return false;
+        }
+        if self.drop_weight(ty) <= 8 {
+            return false;
+        }
+        if let Some(root) = &self.outlined_clone_root
+            && *root == codegen_identity(ty)
+        {
+            return false;
+        }
+        true
+    }
+
+    pub(in crate::llvm) fn call_clone_helper(
+        &mut self,
+        ty: &Type,
+        target_ptr: &str,
+        src_ptr: &str,
+    ) {
+        let identity = codegen_identity(ty);
+        let symbol = recursive::value_clone_symbol(&identity, self.module);
+        self.globals.clone_helpers.insert(identity);
+        self.instruction(format!(
+            "call void {symbol}(ptr {target_ptr}, ptr {src_ptr})"
+        ));
+    }
+
     pub(in crate::llvm) fn drop_value(&mut self, ty: &Type, value: &str) {
         self.forget_temporary(value);
         if self.is_unowned_ssa(ty, value) {
@@ -4624,6 +4745,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
         if self.auditing && self.owns_one_thing(ty) {
             return self.audit_empty(ty, value);
+        }
+        if self.can_outline_drop(ty) {
+            let slot = self.spill(ty, value);
+            self.call_drop_helper(ty, &slot);
+            return;
         }
         let value = &self
             .user_drop(ty, value)
@@ -4720,9 +4846,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     let length = self.value(format!("extractvalue {} {value}, 1", self.ty(ty)));
                     self.array_loop(&length, |emitter, index| {
                         let pointer = emitter.element_pointer(element, &data, index);
-                        let extracted =
-                            emitter.value(format!("load {}, ptr {pointer}", emitter.ty(element)));
-                        emitter.drop_value(element, &extracted);
+                        if emitter.can_outline_drop(element) {
+                            emitter.call_drop_helper(element, &pointer);
+                        } else {
+                            let extracted = emitter
+                                .value(format!("load {}, ptr {pointer}", emitter.ty(element)));
+                            emitter.drop_value(element, &extracted);
+                        }
                     });
                 }
                 self.instruction(format!("call void @tz.free(ptr {data})"));
@@ -4732,9 +4862,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let slot = self.spill(ty, value);
                 self.array_loop(&fixed_length(ty).to_string(), |emitter, index| {
                     let pointer = emitter.fixed_pointer(ty, &slot, index);
-                    let extracted =
-                        emitter.value(format!("load {}, ptr {pointer}", emitter.ty(element)));
-                    emitter.drop_value(element, &extracted);
+                    if emitter.can_outline_drop(element) {
+                        emitter.call_drop_helper(element, &pointer);
+                    } else {
+                        let extracted =
+                            emitter.value(format!("load {}, ptr {pointer}", emitter.ty(element)));
+                        emitter.drop_value(element, &extracted);
+                    }
                 });
             }
             Type::List(element) => self.list_drop(element, value),
@@ -4802,6 +4936,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             !ty.has_user_drop(&self.module.types()) && !ty.is_owned_function(&self.module.types()),
             "Drop types and owned functions are never cloned"
         );
+        if self.can_outline_clone(ty) {
+            let src = self.spill(ty, value);
+            let out = self.slot(ty);
+            self.call_clone_helper(ty, &out, &src);
+            return self.value(format!("load {}, ptr {out}", self.ty(ty)));
+        }
         match ty {
             Type::Union(..) if self.module.types().recursive(ty) => self.clone_recursive(ty, value),
             Type::Vec(element) => self.clone_vector(element, value),
@@ -7896,6 +8036,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if !ty.needs_drop(&self.module.types()) || moved.iter().any(Vec::is_empty) {
             return;
         }
+        if moved.is_empty() && self.can_outline_drop(ty) {
+            self.call_drop_helper(ty, pointer);
+            self.zero_dropped(local, ty, pointer);
+            return;
+        }
         // What has moved inside the field `index`.
         let inside = |index: usize| -> Vec<Vec<usize>> {
             moved
@@ -7980,6 +8125,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 return;
             }
             let frames = self.frame_slots.get(slot).cloned().unwrap_or_default();
+            if frames.is_empty() && self.can_outline_drop(ty) {
+                self.call_drop_helper(ty, slot);
+                self.zero_dropped(local, ty, slot);
+                return;
+            }
             if frames.is_empty()
                 && !ty.has_user_drop(&self.module.types())
                 && matches!(ty, Type::Record(..) | Type::Tuple(..))
