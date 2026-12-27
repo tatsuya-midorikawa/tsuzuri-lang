@@ -990,13 +990,16 @@ static int64_t tz_os_write_fd_all(int descriptor, const unsigned char *data, int
 
 // op 0 reads up to `count` bytes (none at the end of the file), 1 writes `data` completely, and
 // 2 flushes, which only checks the handle because nothing is buffered.
-static int64_t tz_os_handle_file(struct tz_os_buffer *output, int32_t operation, int64_t handle, const struct tz_os_file *file, int64_t count, const unsigned char *data, int64_t data_length) {
+static int64_t tz_os_handle_file(struct tz_os_buffer *output, int32_t operation, int64_t handle, const struct tz_os_file *file, int64_t count, const unsigned char *data, int64_t data_length, unsigned char *read_buffer) {
     switch (operation) {
     case 0: {
-        if (!file->readable) return tz_os_bad_handle();
+        if (!file->readable) {
+            tsuzuri_free(read_buffer);
+            return tz_os_bad_handle();
+        }
         if (count < 0 || count > TZ_OS_MAX_RANDOM) return tz_os_invalid_input();
         if (count == 0) return 0;
-        unsigned char *bytes = tsuzuri_alloc(count);
+        unsigned char *bytes = read_buffer;
 #if defined(TZ_SHARED_STDIN)
         if (handle == TZ_OS_HANDLE_STDIN) {
             size_t taken = tz_stdin_take_buffered(bytes, (size_t)count);
@@ -1043,9 +1046,18 @@ static int64_t tz_os_handle_file(struct tz_os_buffer *output, int32_t operation,
 
 static int64_t tz_os_handle_now(struct tz_os_buffer *output, int32_t operation, int64_t handle, int64_t count, const unsigned char *data, int64_t data_length) {
     tz_os_clear(output);
+    // GC87: allocate the read buffer before acquiring a use count on the handle so an allocation
+    // trap under --trap-mode return cannot longjmp past tz_os_release_file.
+    unsigned char *read_buffer = NULL;
+    if (operation == 0 && count > 0 && count <= TZ_OS_MAX_RANDOM) {
+        read_buffer = (unsigned char *)tsuzuri_alloc(count);
+    }
     struct tz_os_file file;
-    if (!tz_os_resolve_file(handle, &file)) return tz_os_bad_handle();
-    int64_t status = tz_os_handle_file(output, operation, handle, &file, count, data, data_length);
+    if (!tz_os_resolve_file(handle, &file)) {
+        tsuzuri_free(read_buffer);
+        return tz_os_bad_handle();
+    }
+    int64_t status = tz_os_handle_file(output, operation, handle, &file, count, data, data_length, read_buffer);
     tz_os_release_file(handle);
     return status;
 }
