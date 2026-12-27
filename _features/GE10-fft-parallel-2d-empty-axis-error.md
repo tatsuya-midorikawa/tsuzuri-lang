@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 関連 | [NC09](_completed/NC09-fft-and-polynomial.md)（直列版と並列版を追加した）, [GD52](GD52-fft-real-transforms-empty-axes.md)（実数の変換の 0 除算と、`c2r`・`h2r` が `EmptyAxis` の代わりに返す `InvalidLength (-2)` を直す）, [GD55](GD55-fft-huge-plan-length-and-real-transform-overflow.md)（計画の長さの無限ループと、実数の変換のオーバーフローを直す） |
+| 関連 | [NC09](_completed/NC09-fft-and-polynomial.md)（直列版と並列版を追加した）, [GD52](_completed/GD52-fft-real-transforms-empty-axes.md)（実数の変換の 0 除算と、`c2r`・`h2r` が `EmptyAxis` の代わりに返す `InvalidLength (-2)` を直す）, [GD55](GD55-fft-huge-plan-length-and-real-transform-overflow.md)（計画の長さの無限ループと、実数の変換のオーバーフローを直す） |
 | 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -117,7 +117,7 @@ let cex_fwd2_err_order () : Lemma (fwd2_err 0 0 == Some 0 /\ fwd2_parallel_err 0
 3. **`-O3` と wasm32 の検査を足します**。`tests/fft.rs` は `tsuzuri test` の既定（native の `-O0`）だけを実行するためです。`tests/fixtures/fft/Main.tz` の `error_codes` に、形 `[0, 0]` のテンソルを渡す `fwd2_parallel`（`which` が 8）と `inv2_parallel`（`which` が 9）を、最後の `else` の前に足します。`tests/fft-polynomial-cases.mjs:114` の `error_codes` には、入力 `[8]`・`[9]` と期待値 `100n`・`100n` を足します。
 4. **文書に 1 文を足します**。`docs/language/05-control-and-expressions.md:1087` の並列版の項目に「エラーの値も直列版と同じです」と書き、`node scripts/gen-docs.mjs` で `docs/language.md` を作り直します。`tsuzuri-docs` の `docs/stdlib/numeric/fft.md:200` の段落にも同じ文を足します。
 
-[GD52](GD52-fft-real-transforms-empty-axes.md) と [GD55](GD55-fft-huge-plan-length-and-real-transform-overflow.md) も `std/Fft.tz` と `tests/fft.rs` を変えますが、直す関数は `parallel_2d` と重なりません。マージの順序は問いません。
+[GD52](_completed/GD52-fft-real-transforms-empty-axes.md) と [GD55](GD55-fft-huge-plan-length-and-real-transform-overflow.md) も `std/Fft.tz` と `tests/fft.rs` を変えますが、直す関数は `parallel_2d` と重なりません。マージの順序は問いません。
 
 ## 受け入れ条件
 
@@ -130,6 +130,6 @@ let cex_fwd2_err_order () : Lemma (fwd2_err 0 0 == Some 0 /\ fwd2_parallel_err 0
 
 ## 対象外
 
-- 実数・エルミートの変換が長さ 0 の軸で 0 除算のトラップになることと、`c2r`・`h2r` が `InvalidLength (-2)` を返すこと（[GD52](GD52-fft-real-transforms-empty-axes.md)）。
+- 実数・エルミートの変換が長さ 0 の軸で 0 除算のトラップになることと、`c2r`・`h2r` が `InvalidLength (-2)` を返すこと（[GD52](_completed/GD52-fft-real-transforms-empty-axes.md)）。
 - 計画の長さが大きいときの無限ループと、`r2c`・`c2r` の途中の値のオーバーフロー（[GD55](GD55-fft-huge-plan-length-and-real-transform-overflow.md)）。
 - 2 つ以上の変換軸が空のときに、直列版の `fwd2`・`fwdn_with` などが報告する軸の選び方。今の値を変えません。

@@ -6,7 +6,7 @@
 | 分類 | 性能（メモリ確保・ピーク RSS・実行速度。安定ソートの入力複製除去） |
 | 優先度 | P2（`apps/record_sort` のピーク RSS を 10.52 → 約 7.47 MiB へ 3.05 MiB 削減しつつ 3.790 ms をさらに短縮し、`Array.sort_with_mut` / `sort_by_mut` の一時領域を `2n → 1n` に半減する） |
 | 規模 | S |
-| 依存 | ([PR77](_completed/PR77-pipeline-last-use-copies.md)), ([GB53](../_features/GB53-nan-inside-keys-breaks-library-orders.md)) |
+| 依存 | ([PR77](_completed/PR77-pipeline-last-use-copies.md)), ([GB53](../_features/_completed/GB53-nan-inside-keys-breaks-library-orders.md)) |
 | 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 関連 | [PR34](_completed/PR34-sort-with-comparator-call-allocations.md)・[PR37](_completed/PR37-merge-sort-copy-zeroinit-elision-and-small-run-insertion.md) |
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
