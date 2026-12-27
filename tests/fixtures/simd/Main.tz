@@ -895,6 +895,7 @@ fn swizzle_all_bytes base =
 // and `Simd.swizzle_lanes16` with distinct low/high 16B tables across all 0..=255 index values.
 
 const ALIGN_SEVEN: i64 = 7
+const ALIGN_ZERO: i64 = 0
 
 def check_alignr_u8 :: ref [ubyte] -> i8ux16 -> i64 -> unit
 fn check_alignr_u8 concat actual offset =
@@ -913,6 +914,10 @@ fn alignr_all_boundaries seed =
     check_alignr_u8 (ref raw) (Simd.alignr prev curr ALIGN_SEVEN) 7
     check_alignr_u8 (ref raw) (15 |> Simd.alignr prev curr) 15
     check_alignr_u8 (ref raw) (Simd.alignr prev curr 16) 16
+    check_alignr_u8 (ref raw) (Simd.alignr prev curr (if ALIGN_ZERO == 0 || 16 / ALIGN_ZERO > 2 then 1 else 2)) 1
+    check_alignr_u8 (ref raw) (Simd.alignr prev curr (if ALIGN_ZERO != 0 && 16 / ALIGN_ZERO > 2 then 1 else 2)) 2
+    check_alignr_u8 (ref raw) (Simd.alignr prev curr (if ALIGN_ZERO == 0 || seed > 2 then 1 else 2)) 1
+    check_alignr_u8 (ref raw) (Simd.alignr prev curr (if ALIGN_ZERO != 0 && seed > 2 then 1 else 2)) 2
 
     let sraw = Array.init 32 (\i -> (i * 7 - 50) as i8)
     let sprev: i8x16 = Simd.load (ref sraw) 0

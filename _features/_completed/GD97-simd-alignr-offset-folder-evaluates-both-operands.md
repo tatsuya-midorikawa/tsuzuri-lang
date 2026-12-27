@@ -10,7 +10,7 @@
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [F23](_completed/F23-simd-alignr-and-256bit-lane-swizzle.md)（`Simd.alignr` と `eval_const_scalar` を追加したチケット）, [D11](_completed/D11-const-evaluation.md)（名前付きの `const` の評価。同じ式を正しく評価する）, [GC33](_completed/GC33-type-level-constant-expressions-rejected.md)（型の中の定数式で起きる同じ種類の欠陥を、`src/const_type_expr.rs` で直す。`src/constants.rs` は変えない）, [GC50](GC50-const-rejects-char-ascii-and-fixed-float-casts.md)・[GD77](GD77-fixed-rational-parse-exponent-remainder.md)（同じ `src/constants.rs` の `cast` と `fixed_binary` を変える。このチケットが変える腕とは重ならないので、どれを先に直してもよい） |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:1162`・`:1214`・`:4075` と EVL-004〜EVL-006 が定める短絡評価に合わせる修正で、言語仕様は変えない） |
 | 影響 | `Simd.alignr` のオフセットに `&&` か `\|\|` を含む定数式を直接書き、左辺だけで結果が決まるときに、右辺がトラップする演算（`/`・`%`・`**`）を含むプログラム。`std/`・`examples/`・`benchmarks/` に `Simd.alignr` の呼び出しはない |
@@ -145,13 +145,13 @@ let rec scalar_agrees_without_logic (k:i64) (e:exp)
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムと A1〜A6 が、`tsuzuri run Main.tz -O0` と `-O3` で、標準出力が空、標準エラー出力が `18`、終了コード 0 で終わる。
-- [ ] 同じオフセットの式を `const OFF: i64 = …` に書いて `OFF` を渡したプログラムと、出力と終了コードが一致する（再現プログラムと A1〜A5）。
-- [ ] C1〜C3 の出力が `18` のままで、C4 は 4:58、C5 は 4:44 の `E1026` のままである。
-- [ ] R1 が `18`、R2 が `18`、R3 が `20` を出力し、R4〜R6 は `E1005` のままである。
-- [ ] `cargo nextest run --locked --test suite_numeric simd::` が、「進め方」4 で足したテストを含めて通る。
-- [ ] `node tests/features.mjs target/debug/tsuzuri simd` が、足した 2 行を含めて通る。
-- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通る。
+- [x] 再現プログラムと A1〜A6 が、`tsuzuri run Main.tz -O0` と `-O3` で、標準出力が空、標準エラー出力が `18`、終了コード 0 で終わる。
+- [x] 同じオフセットの式を `const OFF: i64 = …` に書いて `OFF` を渡したプログラムと、出力と終了コードが一致する（再現プログラムと A1〜A5）。
+- [x] C1〜C3 の出力が `18` のままで、C4 は 4:58、C5 は 4:44 の `E1026` のままである。
+- [x] R1 が `18`、R2 が `18`、R3 が `20` を出力し、R4〜R6 は `E1005` のままである。
+- [x] `cargo nextest run --locked --test suite_numeric simd::` が、「進め方」4 で足したテストを含めて通る。
+- [x] `node tests/features.mjs target/debug/tsuzuri simd` が、足した 2 行を含めて通る。
+- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通る（バッチトレイン統合後に実行）。
 
 ## 対象外
 
@@ -159,3 +159,17 @@ let rec scalar_agrees_without_logic (k:i64) (e:exp)
 - 型の中の定数式の比較の評価。[GC24](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md) と [GD79](GD79-type-level-comparison-operand-sort.md) で扱います。
 - 積の因子を 1 つずつ長さとして検査する欠陥。[GD98](GD98-type-argument-product-factors-checked-as-lengths.md) で扱います。
 - 関数の `const` パラメーターをオフセットに使う形。`def shift<const N: i64>` の中の `Simd.alignr prev curr N` は、`N` が 4 の呼び出しでも `E1005` です。`eval_const_scalar` がこの式を定数として扱わないためで、短絡評価とは関係しません。このチケットでは変えません。
+
+## 実装と検証（2026-12-27）
+
+- **実装**: 手順 1〜5（仕様・文書の変更は不要）。
+  - `src/constants.rs`: `eval_const_scalar` の一般の二項演算腕の前に `BinaryOp::And | BinaryOp::Or` の短絡評価腕を追加し、左辺で結果が決まるときは右辺を評価せずに左辺の `Bool` 値を返すように修正。
+  - `tests/simd.rs`: `alignr_and_swizzle_lanes16_lower_and_validate_across_targets` に `ZERO`・再現式・A1〜A6 の `@no_trap` 呼び出し、R4〜R6 の `E1005`、C4・C5 の `E1026` 検査を追加。
+  - `tests/fixtures/simd/Main.tz`: `ALIGN_ZERO` と `alignr_all_boundaries` の短絡オフセット検証（トラップ回避 2 件・実行時値短絡 2 件）を追加。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_numeric --status-level pass -E 'test(simd::)'`: 10 tests run: 10 passed, 221 skipped
+  - `node tests/features.mjs target/debug/tsuzuri simd`: `simd: native/WASM at O0/O3 passed`, `features: 1470 cases passed`
+  - CLI マトリクス検証（再現・A1〜A6 @ `-O0`/`-O3`、C1/C3/C4/C5、R1〜R6）: 全件通過
+- **変更ファイル**: `src/constants.rs`, `tests/simd.rs`, `tests/fixtures/simd/Main.tz`, `_features/_completed/GD97-simd-alignr-offset-folder-evaluates-both-operands.md`

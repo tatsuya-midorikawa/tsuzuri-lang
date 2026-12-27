@@ -875,6 +875,7 @@ fn alignr_and_swizzle_lanes16_lower_and_validate_across_targets() {
 
     let source = r#"
 const STEP_SEVEN: i64 = 3 + 4
+const ZERO: i64 = 0
 
 @no_alloc
 @no_copy
@@ -889,7 +890,14 @@ fn align_all prev curr =
     let a7 = Simd.alignr prev curr STEP_SEVEN
     let a15 = ((31 >>> 1) &&& 15) |> Simd.alignr prev curr
     let a16 = Simd.alignr prev curr 16
-    a0 ^^^ a1 ^^^ a2 ^^^ a4 ^^^ a7 ^^^ a15 ^^^ a16
+    let g0 = Simd.alignr prev curr (if ZERO == 0 || 16 / ZERO > 2 then 1 else 2)
+    let g1 = Simd.alignr prev curr (if ZERO != 0 && 16 / ZERO > 2 then 2 else 1)
+    let g2 = Simd.alignr prev curr (if ZERO == 0 || 2 < 16 / ZERO then 1 else 2)
+    let g3 = Simd.alignr prev curr (if not (ZERO == 0) && 16 % ZERO > 2 then 2 else 1)
+    let g4 = Simd.alignr prev curr (if ZERO == 0 || 2i64 ** (ZERO - 1) > 2 then 1 else 2)
+    let g5 = Simd.alignr prev curr (if (ZERO == 0 || 16 / ZERO > 2) && ZERO < 5 then 1 else 2)
+    let g6 = (if ZERO == 0 || 16 / ZERO > 2 then 1 else 2) |> Simd.alignr prev curr
+    a0 ^^^ a1 ^^^ a2 ^^^ a4 ^^^ a7 ^^^ a15 ^^^ a16 ^^^ g0 ^^^ g1 ^^^ g2 ^^^ g3 ^^^ g4 ^^^ g5 ^^^ g6
 
 @no_alloc
 @no_copy
@@ -1078,12 +1086,21 @@ fn fat_swz table indices = swz_helper table indices
         "def bad :: SimdNumeric128<'v> => 'v -> 'v -> 'v\nfn bad a b = Simd.alignr a b 17\n0",
         "def bad5 :: SimdNumeric128<'v> => 'v -> 'v -> 'v\nfn bad5 a b = Simd.alignr a b 5\nlet v: i32x4 = Simd.splat 1i32\nbad5 v v",
         "def dyn_off :: i8ux16 -> i8ux16 -> i64 -> i8ux16\nfn dyn_off a b k = Simd.alignr a b k\n0",
+        "const K: i64 = 0\ndef r4 :: i8ux16 -> i8ux16 -> i64 -> i8ux16\nfn r4 a b k = Simd.alignr a b (if K != 0 || k > 2 then 1 else 2)\n0",
+        "const K: i64 = 0\ndef r5 :: i8ux16 -> i8ux16 -> i64 -> i8ux16\nfn r5 a b k = Simd.alignr a b (if K == 0 && k > 2 then 1 else 2)\n0",
+        "const K: i64 = 0\ndef r6 :: i8ux16 -> i8ux16 -> i64 -> i8ux16\nfn r6 a b k = Simd.alignr a b (if k > 2 || K == 0 then 1 else 2)\n0",
         "let f: i8ux16 -> i8ux16 -> i64 -> i8ux16 = Simd.alignr\n0",
         "let v: i8ux16 = Simd.splat 1ubyte\nlet f = Simd.alignr v v\n0",
         "let v: i8ux32 = Simd.splat 1ubyte\nSimd.alignr v v 1",
         "let m: mask8x16 = Simd.splat true\nSimd.alignr m m 1",
     ] {
         assert_eq!(analyze(invalid).unwrap_err().code, "E1005", "{invalid}");
+    }
+    for trapped in [
+        "const K: i64 = 0\ndef c4 :: i8ux16 -> i8ux16 -> i8ux16\nfn c4 a b = Simd.alignr a b (if K == 0 && 16 / K > 2 then 1 else 2)\n0",
+        "const K: i64 = 0\ndef c5 :: i8ux16 -> i8ux16 -> i8ux16\nfn c5 a b = Simd.alignr a b (16 / K)\n0",
+    ] {
+        assert_eq!(analyze(trapped).unwrap_err().code, "E1026", "{trapped}");
     }
     for mismatch in [
         "let v: i8ux16 = Simd.splat 1ubyte\nSimd.swizzle_lanes16 v v",
