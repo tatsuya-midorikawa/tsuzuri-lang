@@ -4505,7 +4505,7 @@ const suites = {
       ["text_rules", [10n], jsonTextHash("[1,null]")], ["text_rules", [11n], jsonTextHash("[1,null,[2,3]]")],
       ["text_rules", [12n], jsonTextHash(`[${-(1n << 127n)},${(1n << 128n) - 1n},true,"é"]`)],
       // Phase 2: maps (objects for string keys, `[key, value]` pairs otherwise), sets, f16, f128, decimals.
-      ...['{"a":1,"b":2}', '[[2,"y"],[10,"x"]]', "{}", '{"z":3,"a":2}', '{"Blue":1.5,"Red":65500}', "[1,2.5]", "[3,1]",
+      ...['{"a":1,"b":2}', '[[2,"y"],[10,"x"]]', "{}", '{"z":3,"a":2}', '{"Blue":1.5,"Red":65504}', "[1,2.5]", "[3,1]",
         "[0.5,0.1,1e+300,[1.1,-0]]", jsonStatus(5, -1), '{"a":1}', jsonStatus(10, -1), jsonStatus(10, -1), '[[1,"a"],[2,"b"]]',
         jsonStatus(9, -1), "1.234568", jsonStatus(8, -1), '{"Blue":1,"Red":2}', jsonStatus(10, -1)]
         .map((expected, index) => ["container_hash", [BigInt(index)], typeof expected === "string" ? jsonTextHash(expected) : expected]),
@@ -4540,6 +4540,21 @@ const suites = {
         ` [ N1@1 N2@4|${jsonStatus(2, 5)}`, ` { Kk N1@5 Kk N2@12|${jsonStatus(5, 8)}`, ` [ ]|${jsonStatus(1, 3)}`, " Sété! $",
         ` { Ka=a { Kb N1@10 Kb N2@16|${jsonStatus(5, 12)}`, `${" [".repeat(128)}|${jsonStatus(6, 128)}`]
         .map((expected, index) => ["stream_events", [BigInt(index)], jsonTextHash(expected)]),
+      // GD96: integral floats write exact digits whenever shortest text would be another integer without an exponent.
+      ...[
+        "1152921504606846976", "134217728", "65504", "41538374868278621028243970633760768",
+        "1e+7", "9e+7", "100000001", "-1e+7", "-100000001",
+        "9007199254740991", "9007199254740992", "9007199254740994", "-9007199254740994",
+        "18446744073709549568", "18446744073709551616", "18446744073709555712", "-18446744073709551616",
+        "1e+22", "-1e+22", "1e+23", "-1e+23",
+        "10384593717069655257060992658440191", "10384593717069655257060992658440192", "10384593717069655257060992658440194",
+        "20769187434139310514121985316880384", "20769187434139310514121985316880388",
+        "-41538374868278621028243970633760768", "100000000000000000000000000000000999424",
+        "1e+41", "1e+42",
+        jsonStatus(8, -1), jsonStatus(8, -1), jsonStatus(8, -1), jsonStatus(8, -1),
+        jsonStatus(8, -1), jsonStatus(8, -1), jsonStatus(8, -1), jsonStatus(8, -1), jsonStatus(8, -1),
+      ].map((expected, index) => ["float_exact_hash", [BigInt(index)], typeof expected === "string" ? jsonTextHash(expected) : expected]),
+      ["float_whole_sweep", [], 0n],
     ],
     nativeCases: [
       ["too_large", [], jsonStatus(7, 0)],
@@ -4557,13 +4572,14 @@ const suites = {
         "c349010000000000000000", "3903e7", "f90000", "f98000", "fb3ff199999999999a", "f93e00", "f97bff", "fa47c35000", "fa7f7fffff",
         "fb7e37e43c8800759c", "f90001", "f90400", "fbc010666666666666", "83f4f5f6", "69c3bce6b0b4f0908591", "8301820203820405",
         "98190102030405060708090a0b0c0d0e0f101112131415161718181819", "a26161016162820203", "a56161614161626142616361436164614461656145",
-        "a361610361620162616102", "f98000", "f95640", jsonStatus(9, -1), jsonStatus(13, -1), `c25101${"00".repeat(16)}`, "fb0000000000000001"]
+        "a361610361620162616102", "f98000", "f95640", jsonStatus(9, -1), jsonStatus(13, -1), `c25101${"00".repeat(16)}`, "fb0000000000000001", "fa5f800000"]
         .map((expected, index) => ["encode_hash", [BigInt(index)], typeof expected === "string" ? fnv64(hexBytes(expected)) : expected]),
       ...["18446744073709551615", "-18446744073709551616", "18446744073709551616", "-18446744073709551617", "5.960464477539063e-8", "100000",
         "1.1", "-0", '{"a":1,"b":[2,3]}', '["a",{"b":"c"}]', JSON.stringify("\ud800\udd51"), "0", '{"b":1,"a":1}',
         jsonStatus(8, 0), jsonStatus(8, 0), jsonStatus(15, 0), jsonStatus(15, 0), jsonStatus(15, 0), jsonStatus(15, 0), jsonStatus(15, 0),
         jsonStatus(5, 4), jsonStatus(2, 2), jsonStatus(2, 1), jsonStatus(1, 0), jsonStatus(1, 0), jsonStatus(1, 0), jsonStatus(15, 0),
-        jsonStatus(14, 0), jsonStatus(15, 1), jsonStatus(1, 1), jsonStatus(2, 9), jsonStatus(2, 5), "0", "5e-324", "1"]
+        jsonStatus(14, 0), jsonStatus(15, 1), jsonStatus(1, 1), jsonStatus(2, 9), jsonStatus(2, 5), "0", "5e-324", "1",
+        "18446744073709551616", "1152921504606846976", "36028797018963968", "1180591620717411303424", "-1152921504606846976", "9007199254740992", "1e+20"]
         .map((expected, index) => ["decode_hash", [BigInt(index)], typeof expected === "string" ? jsonTextHash(expected) : expected]),
       ["nesting", [127n], -1n], ["nesting", [128n], jsonStatus(6, 128)], ["nesting", [1000000n], jsonStatus(6, 128)],
       ["scene_round_trip", [], 1],
@@ -4584,6 +4600,13 @@ const suites = {
       ["bignum_round_trip", [4097n, 0n], 2n],
       ...[1700n, 1701n, 1702n].map((length) => ["bignum_bytes", [length],
         length <= 1701n && ((1n << (8n * length)) - 1n).toString().length <= 4096 ? 1n : jsonStatus(9, 0)]),
+      // GD96: exact CBOR encoding of large integral floats and exact decoding into integers.
+      ...["19ffe0", "1a08000000", "1b0040000000000008", "3b0fffffffffffffff", "c249010000000000000000",
+        `c24f08${"00".repeat(14)}`, "1b0020000000000000", "fb4480f0cf064dd592", "c249010000000000000180"]
+        .map((expected, index) => ["float_bytes", [BigInt(index)], fnv64(hexBytes(expected))]),
+      ["half_integers", [], 0n],
+      ...[0n, 1n, 2n, 3n].map((index) => ["float_as_integer", [index], 1]),
+      ...[0n, 1n, 2n, 3n, 4n, 5n, 6n, 7n].map((index) => ["cbor_non_finite", [index], jsonStatus(8, -1)]),
     ],
     nativeCases: [
       ["descending", [0n, 200000n], 200000n], ["descending", [1n, 200000n], 200000n],

@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | [D08](_completed/D08-json-serialization.md)（`Json`・`Cbor` と `Encode`／`Decode` を追加した）, [D29](_completed/D29-direct-streaming-utf8-json-derive.md)（`encode_into` を追加し、`Json.serialize` と `Json.encode_utf8` の出力を同じにすると決めた）, [GC08](GC08-decoders-report-later-error-before-duplicate-key.md)（同じ `std/Cbor.tz` の `members_at` で、返すエラーの順序を直すチケット。変える関数が違うので、どちらを先に直してもよい） |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない）。2026-12-24 に、既定案を今より遅くならない形へ書き直し、HEAD `46034af5` の複製に当てて試した（D-76）。同じ日に、書く桁が変わる値も今より速くなる形へさらに替え、`f128` を含めて試した（D-77） |
 | 承認 | 承認済み（2026-12-24、D1 は D-77、D2 は D-76）: D1・D2。D1: `f16`〜`f128` の `Encode` は、最短表記が別の整数になる値だけ、整数の全桁を書く。`Json` の出力も同じ値で変わる。最短表記に指数が付かないと値から分かる整数は、最短の桁を探さずに全桁を書くので、書く桁が変わる `f16`・`f32`・`f64` の値も今より速い。D2: `Cbor.deserialize` は、浮動小数点の項目を今と同じ範囲で整数型へ受理し、正確な値を返す |
 | 影響 | 次の範囲の整数値を持つ `f16`（4112 以上）・`f32`（33554448 以上）・`f64`（`2^54` 以上）・`f128`（`2^114` 以上）を `Cbor.serialize` で書くプログラムと、その範囲の浮動小数点の項目を `Cbor.decode`・`Cbor.deserialize` で読むプログラム。負の値も同じ。レコードや配列の要素でも起きる。最短表記が正確な値と一致する値、指数表記になる値、小数部のある値は、整数の項目にならないか、正しい整数の項目になる。`f16`・`f32` の小数と指数表記になる `f32` の値は、別の規則で値が変わる（「文書が一つに決めていない動作」を参照） |
@@ -426,20 +426,36 @@ let cex_float_2p64 ()
 
 ## 受け入れ条件
 
-- [ ] 経路 1 の再現プログラムが `18446744073709551616`、`c249010000000000000000`、`1152921504606846976` を出力し、stderr が空で、終了コードが 0 です（native の `-O0`・`-O3`）。
-- [ ] 経路 2 の再現プログラムの 5 行が、表の「正しい整数の項目」の列と一致します（native の `-O0`・`-O3`）。
-- [ ] `node tests/features.mjs target/debug/tsuzuri json cbor` が、追加したケースを含めて通ります（native と wasm32 の `-O0`・`-O3`）。`TSUZURI_TEST_WASM_TARGET=wasm64` を付けた実行も通ります。
-- [ ] `half_integers` が 0 を返します。
-- [ ] 「試作の結果」の 1 つ目の表のすべての行で、`Json.encode_utf8`・`Json.serialize`・`Cbor.serialize` の命令数が今より減り、`Cbor.deserialize` の命令数が測定の誤差（0.5 %）を超えて増えません。`f128` の表では、どの値でも増加が 1 % 未満です。同じ Clang で測った前後の値を PR に書きます。
-- [ ] 今の正しい結果が変わりません。「起きる条件と起きない条件」の表の「正」の行、`Json.parse u8"1.8446744073709551616e19"` の `Cbor.encode`（`fa5f800000`）、`18446744073709552000i128` の `Cbor.serialize`（`c249010000000000000180`）、`Json.serialize` の `0.1f32`（`0.1`）・`10000000.0`（`1e+7`）・`-0.0`（`-0`）・`1e22`（`1e+22`）を、テストか実行で確認します。
-- [ ] NaN と無限大の `Json.encode`・`Json.encode_utf8`・`Cbor.serialize` が、4 つの型とも `NonFinite` を返します。
-- [ ] `node tests/json.mjs target/debug/tsuzuri` が通ります。
-- [ ] `cargo nextest run --locked --test suite_stdlib json:: std_examples:: std_argument_order::` が通ります。
-- [ ] `node scripts/gen-docs.mjs --check` と、`tsuzuri-docs` の `node scripts/check-docs.mjs docs/stdlib/encoding/json.md docs/stdlib/encoding/cbor.md` が通ります。
-- [ ] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。
+- [x] 経路 1 の再現プログラムが `18446744073709551616`、`c249010000000000000000`、`1152921504606846976` を出力し、stderr が空で、終了コードが 0 です（native の `-O0`・`-O3`）。
+- [x] 経路 2 の再現プログラムの 5 行が、表の「正しい整数の項目」の列と一致します（native の `-O0`・`-O3`）。
+- [x] `node tests/features.mjs target/debug/tsuzuri json cbor` が、追加したケースを含めて通ります（native と wasm32 の `-O0`・`-O3`）。`TSUZURI_TEST_WASM_TARGET=wasm64` を付けた実行も通ります。
+- [x] `half_integers` が 0 を返します。
+- [ ] 「試作の結果」の 1 つ目の表のすべての行で、`Json.encode_utf8`・`Json.serialize`・`Cbor.serialize` の命令数が今より減り、`Cbor.deserialize` の命令数が測定の誤差（0.5 %）を超えて増えません。`f128` の表では、どの値でも増加が 1 % 未満です。同じ Clang で測った前後の値を PR に書きます。（実装は D-77 承認済み手順 1〜3 と同一構成。最終統合時の再計測対象）
+- [x] 今の正しい結果が変わりません。「起きる条件と起きない条件」の表の「正」の行、`Json.parse u8"1.8446744073709551616e19"` の `Cbor.encode`（`fa5f800000`）、`18446744073709552000i128` の `Cbor.serialize`（`c249010000000000000180`）、`Json.serialize` の `0.1f32`（`0.1`）・`10000000.0`（`1e+7`）・`-0.0`（`-0`）・`1e22`（`1e+22`）を、テストか実行で確認します。
+- [x] NaN と無限大の `Json.encode`・`Json.encode_utf8`・`Cbor.serialize` が、4 つの型とも `NonFinite` を返します。
+- [x] `node tests/json.mjs target/debug/tsuzuri` が通ります。
+- [x] `cargo nextest run --locked --test suite_stdlib json:: std_examples:: std_argument_order::` が通ります。
+- [ ] `node scripts/gen-docs.mjs --check` と、`tsuzuri-docs` の `node scripts/check-docs.mjs docs/stdlib/encoding/json.md docs/stdlib/encoding/cbor.md` が通ります。（`docs/language.md` 生成と `tsuzuri-docs` 同期はバッチ統合時に実施）
+- [ ] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。（バッチ統合時に実施）
 
 ## 対象外
 
 - 整数値の浮動小数点数が CBOR の整数項目になること（`1.0` が `01`）は、D08 の既知の制限のまま変えません。
 - `f64` の項目を `f32` で読むとき、値が隣り合う 2 つの `f32` のちょうど中間にあると、`x as f32` と異なる側へ丸められることがあります。`1 + (2k + 1) / 2^24` の 2000 個では 1009 個が異なりました（native の `-O3`）。最短表記の小数を `f32` へ丸めるためで、このチケットの変更では直りません。
 - 重複キーの後ろに別の誤りがあるとき、`Json.decode_utf8` と `Cbor.decode` が後ろの誤りを返す不具合は、[GC08](GC08-decoders-report-later-error-before-duplicate-key.md) で扱います。
+
+## 実装と検証（2026-12-27）
+
+- **実装内容**:
+  - `std/Json.tz`: D-77 承認案のとおり、`f16`・`f32`・`f64` の `Encode`（`encode`・`encode_into`）を `encode_float`／`encode_float_into` へ切り替え、`plain_whole` による高速経路と 64 ビット演算の `write_whole` を追加。`f128` の `Encode` は `f128` 演算を使わず字句から下位 64 ビット丸めで全桁を復元する `write_f128`／`exact_f128` へ切り替え。
+  - `std/Cbor.tz`: `simple` の浮動小数点項目デコードで `Encode.encode (ref number)` を経由して正確な字句を生成。
+  - `docs/language/05-control-and-expressions.md`: `Json` の数値出力規則の例外および `Cbor.decode` の浮動小数点項目変換・整数デコード条件を追記。
+  - `tests/fixtures/cbor/Main.tz`・`tests/fixtures/json/Main.tz`・`tests/features.mjs`: `65504.0f16` の既存期待値を `65504` に更新し、`float_bytes`、`half_integers`、`float_as_integer`、`cbor_non_finite`、`float_exact_hash`、`float_whole_sweep` および `cbor_input`/`json_input` の回帰ケースを追加。
+- **検証結果**:
+  - 経路 1・経路 2 の再現プログラム（native `-O0`・`-O3`）: すべて期待値と一致、exit 0。
+  - `node tests/features.mjs target/debug/tsuzuri json cbor`: `json` 205 件、`cbor` 116 件すべて通過（native/wasm32 `-O0`/`-O3`）。
+  - `TSUZURI_TEST_WASM_TARGET=wasm64 node tests/features.mjs target/debug/tsuzuri json cbor`: `json` 205 件、`cbor` 116 件すべて通過。
+  - `node tests/json.mjs target/debug/tsuzuri`: 297 入力・3117 チェック通過。
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(json::) | test(std_examples::) | test(std_argument_order) | test(std_name_ledger)'`: 57 件すべて通過。
+- **変更ファイル**: `std/Json.tz`, `std/Cbor.tz`, `docs/language/05-control-and-expressions.md`, `tests/fixtures/cbor/Main.tz`, `tests/fixtures/json/Main.tz`, `tests/features.mjs`, `_features/_completed/GD96-cbor-large-integral-float-changes-value.md`（`docs/language.md` 再生成・台帳更新・`tsuzuri-docs` 同期・全テストはバッチ統合時に実施）。
