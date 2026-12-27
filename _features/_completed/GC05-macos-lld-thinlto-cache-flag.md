@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | PB13・PB43 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（オプションの組を列挙して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様と `README.md` が使えると書いている組を動かす） |
 | 影響 | macOS で `TSUZURI_LINKER=lld` を設定した native の実行ファイルのビルド。Apple のリンカー、`--no-cache`、`--lto full` には影響しない |
@@ -57,11 +57,24 @@ ld64.lld: error: unknown argument '--thinlto-cache-dir=<cache>/thinlto'
 
 ## 受け入れ条件
 
-- [ ] macOS で `TSUZURI_LINKER=lld tsuzuri run Main.tz` が `true` を出力する。
-- [ ] `TSUZURI_LINKER=lld` の `-O1 --lto thin` と `-O3 --lto thin` のビルドが成功し、`<cache>/thinlto/` にファイルができる。
-- [ ] Apple のリンカー、ELF の LLD、Windows に渡す引数が、修正の前後で変わらない（Apple のリンカーは `cargo test --locked --lib mach_o_thinlto_link_args`、ELF と Windows は関数のほかの分岐に差分がないこと）。
+- [x] macOS で `TSUZURI_LINKER=lld tsuzuri run Main.tz` が `true` を出力する。
+- [x] `TSUZURI_LINKER=lld` の `-O1 --lto thin` と `-O3 --lto thin` のビルドが成功し、`<cache>/thinlto/` にファイルができる。
+- [x] Apple のリンカー、ELF の LLD、Windows に渡す引数が、修正の前後で変わらない（Apple のリンカーは `cargo test --locked --lib mach_o_thinlto_link_args`、ELF と Windows は関数のほかの分岐に差分がないこと）。
 
 ## 対象外
 
 - LLD と Apple のリンカーのリンク時間の比較。
 - 同梱ツールチェーンのランチャー（`bundled_launcher`）の分岐。別の引数の組で、確かめていない。
+
+## 実装と検証（2026-12-27）
+
+- 実施内容:
+  1. `src/driver.rs` の `thinlto_native_link_args` から Mach-O 分岐を `mach_o_thinlto_link_args(optimization, uses_lld, jobs, cache_dir)` へ切り出し、`ld64.lld`（`uses_lld == true`）でも Apple `ld64` と同じ `-Wl,-cache_path_lto,<dir>` を渡すよう修正した（`--thinlto-jobs` と `--thinlto-cache-policy` は従来どおり LLD のみに付与。Apple `ld64`・ELF・Windows・`bundled_launcher` の引数は不変）。
+  2. `src/driver/tests.rs` に単体テスト `mach_o_thinlto_link_args` を追加し、Apple リンカーと LLD それぞれのキャッシュあり／なし引数を検証した。
+  3. `tests/handoff_tools.mjs` の `haveLld` 分岐に、`TSUZURI_LINKER=lld` + キャッシュ有効での `-O1 --lto thin`・`-O3 --lto thin`（`<cache>/thinlto/` 生成確認）および `Regex.compile` 既定 `run`（`true` 出力確認）の回帰テストを追加した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: passed
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: passed
+  - `cargo nextest run --locked --status-level pass --lib -E 'test(mach_o_thinlto_link_args)'`: 1 passed (1 run)
+  - `node tests/handoff_tools.mjs target/debug/tsuzuri`: passed (`handoff tools: C runtime objects ok`, `handoff tools: linker choice ok`; ローカルの `/opt/homebrew/bin/ld64.lld` で実リンク検証)
+- 変更したファイル: `src/driver.rs`, `src/driver/tests.rs`, `tests/handoff_tools.mjs`, `_features/_completed/GC05-macos-lld-thinlto-cache-flag.md`

@@ -9698,19 +9698,12 @@ fn thinlto_native_link_args(
     }
     if platform.mach_o() {
         let uses_lld = env::var_os(LINKER_VARIABLE).is_some_and(|v| v == "lld");
-        if uses_lld {
-            args.push(format!("-Wl,--thinlto-jobs={jobs}").into());
-            if let Some(dir) = cache_dir {
-                args.push(format!("-Wl,--thinlto-cache-dir={}", dir.display()).into());
-                args.push(
-                    "-Wl,--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m"
-                        .into(),
-                );
-            }
-        } else if let Some(dir) = cache_dir {
-            args.push(format!("-Wl,-cache_path_lto,{}", dir.display()).into());
-        }
-        return args;
+        return mach_o_thinlto_link_args(
+            options.optimization,
+            uses_lld,
+            jobs,
+            cache_dir.as_deref(),
+        );
     }
     if has_lld_for_elf(clang) {
         if !platform.cross() && !env::var_os(LINKER_VARIABLE).is_some_and(|v| v == "lld") {
@@ -9723,6 +9716,30 @@ fn thinlto_native_link_args(
                 "-Wl,--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m".into(),
             );
         }
+    }
+    args
+}
+
+/// Mach-O ThinLTO link flags for Apple `ld64` and `ld64.lld` (GC05): both linkers take
+/// `-cache_path_lto <dir>` for the ThinLTO cache directory (not ELF LLD's `--thinlto-cache-dir=`),
+/// while `--thinlto-jobs` and `--thinlto-cache-policy` are passed only to `ld64.lld`.
+fn mach_o_thinlto_link_args(
+    optimization: OptLevel,
+    uses_lld: bool,
+    jobs: usize,
+    cache_dir: Option<&Path>,
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![optimization.flag().into(), "-flto=thin".into()];
+    if uses_lld {
+        args.push(format!("-Wl,--thinlto-jobs={jobs}").into());
+        if let Some(dir) = cache_dir {
+            args.push(format!("-Wl,-cache_path_lto,{}", dir.display()).into());
+            args.push(
+                "-Wl,--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m".into(),
+            );
+        }
+    } else if let Some(dir) = cache_dir {
+        args.push(format!("-Wl,-cache_path_lto,{}", dir.display()).into());
     }
     args
 }
