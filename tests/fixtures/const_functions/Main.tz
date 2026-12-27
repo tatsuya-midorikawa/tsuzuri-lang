@@ -286,3 +286,21 @@ export def primes_count :: i64
 fn primes_count =
     assert (read_prime_count (ref PrimeCount) == primes 100)
     read_prime_count (ref PrimeCount)
+
+// GC50: Char ASCII const defs and fixed-point/rational <-> binary float const casts.
+const InitialChar: char = Char.upper 't'
+const PriceFix: fix64<2> = 12.50
+const PriceFloat: f64 = PriceFix as f64
+const ExactRate: r64 = 0.375 as r64
+
+const def fix_to_f64 :: fix64<2> -> f64 = \p -> p as f64
+const def f64_to_r64 :: f64 -> r64 = \x -> x as r64
+
+export def gc50_char_and_casts :: i64
+fn gc50_char_and_casts =
+    assert (InitialChar == Char.upper 't')
+    assert (PriceFloat == fix_to_f64 PriceFix)
+    assert (ExactRate == f64_to_r64 0.375)
+    let r_fix: fix64<2> = PriceFloat as fix64<2>
+    assert (r_fix == PriceFix)
+    (Char.to_u16 InitialChar as i64) * 1000 + (PriceFloat as i64) * 10 + (Rational.num ExactRate)

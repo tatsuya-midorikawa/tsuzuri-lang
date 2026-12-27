@@ -1585,3 +1585,389 @@ TOTAL
 "#;
     assert_eq!(entry_int(push_1400, Edition::E2028), 2800);
 }
+
+#[test]
+fn gc50_const_char_ascii_and_fixed_rational_binary_casts() {
+    // 1. Char ASCII functions in `const`, `const def`, and `pure (char -> bool)` across 14 chars.
+    // 2. All 32 cast combinations across `{f16, f32, f64, f128}` <-> `{fix64<2>, fix128<4>, r64, r128}`,
+    //    checking bit-exact equality between compile-time `const` / `const def` and runtime `as`
+    //    across 0, -0, ties-to-even midpoints, subnormals, min/max/saturation, ±Inf, and NaN.
+    let source = r#"
+const CH_UP_T: char = Char.upper 't'
+const CH_LO_Q: char = Char.lower 'Q'
+const CH_DIG_7: bool = Char.is_digit '7'
+const CH_LOW_A: bool = Char.is_lower 'a'
+const CH_UPP_Z: bool = Char.is_upper 'Z'
+const CH_ALP_G: bool = Char.is_alpha 'g'
+
+const def char_digest :: own char -> i64 = \c ->
+    let d = if Char.is_digit c then 1 else 0
+    let lo = if Char.is_lower c then 2 else 0
+    let up = if Char.is_upper c then 4 else 0
+    let al = if Char.is_alpha c then 8 else 0
+    d + lo + up + al + (Char.to_u16 (Char.upper c) as i64) * 16 + (Char.to_u16 (Char.lower c) as i64) * 1048576
+
+def rt_char_digest :: own char -> i64 = \c ->
+    let d = if Char.is_digit c then 1 else 0
+    let lo = if Char.is_lower c then 2 else 0
+    let up = if Char.is_upper c then 4 else 0
+    let al = if Char.is_alpha c then 8 else 0
+    d + lo + up + al + (Char.to_u16 (Char.upper c) as i64) * 16 + (Char.to_u16 (Char.lower c) as i64) * 1048576
+
+const CHAR_SAMPLES: [char] = ['/', '0', '9', ':', '@', 'A', 'Z', '[', '`', 'a', 'z', '{', 'é', 'É']
+
+const def all_char_digests :: [char] -> [i64] = \xs ->
+    new [i64](xs.length, \i -> char_digest xs[i])
+
+const CONST_CHAR_DIGESTS: [i64] = all_char_digests CHAR_SAMPLES
+
+def apply_pure :: pure (char -> bool) -> char -> bool = \f c -> f c
+
+def same_f16 :: f16 -> f16 -> bool = \a b ->
+    a == b && (if a == 0.0f16 then (1.0f16 / a) == (1.0f16 / b) else true)
+def same_f32 :: f32 -> f32 -> bool = \a b ->
+    a == b && (if a == 0.0f32 then (1.0f32 / a) == (1.0f32 / b) else true)
+def same_f64 :: f64 -> f64 -> bool = \a b ->
+    a == b && (if a == 0.0 then (1.0 / a) == (1.0 / b) else true)
+def same_f128 :: f128 -> f128 -> bool = \a b ->
+    a == b && (if a == 0.0f128 then (1.0f128 / a) == (1.0f128 / b) else true)
+def same_r64 :: r64 -> r64 -> bool = \a b ->
+    Rational.num a == Rational.num b && Rational.den a == Rational.den b
+def same_r128 :: r128 -> r128 -> bool = \a b ->
+    Rational.num a == Rational.num b && Rational.den a == Rational.den b
+
+// Ticket repros + const def declarations
+const PRICE: fix64<2> = 12.50
+const PRICE_F: f64 = PRICE as f64
+const RATE: f64 = 0.375
+const EXACT: r64 = RATE as r64
+const def to_float :: fix64<2> -> f64 = \price -> price as f64
+
+// 16 fixed/rat -> binary float const defs
+const def fx64_f16 :: fix64<2> -> f16 = \x -> x as f16
+const def fx64_f32 :: fix64<2> -> f32 = \x -> x as f32
+const def fx64_f64 :: fix64<2> -> f64 = \x -> x as f64
+const def fx64_f128 :: fix64<2> -> f128 = \x -> x as f128
+const def fx128_f16 :: fix128<4> -> f16 = \x -> x as f16
+const def fx128_f32 :: fix128<4> -> f32 = \x -> x as f32
+const def fx128_f64 :: fix128<4> -> f64 = \x -> x as f64
+const def fx128_f128 :: fix128<4> -> f128 = \x -> x as f128
+const def r64_f16 :: r64 -> f16 = \x -> x as f16
+const def r64_f32 :: r64 -> f32 = \x -> x as f32
+const def r64_f64 :: r64 -> f64 = \x -> x as f64
+const def r64_f128 :: r64 -> f128 = \x -> x as f128
+const def r128_f16 :: r128 -> f16 = \x -> x as f16
+const def r128_f32 :: r128 -> f32 = \x -> x as f32
+const def r128_f64 :: r128 -> f64 = \x -> x as f64
+const def r128_f128 :: r128 -> f128 = \x -> x as f128
+
+// 16 binary float -> fixed/rat const defs
+const def f16_fx64 :: f16 -> fix64<2> = \x -> x as fix64<2>
+const def f32_fx64 :: f32 -> fix64<2> = \x -> x as fix64<2>
+const def f64_fx64 :: f64 -> fix64<2> = \x -> x as fix64<2>
+const def f128_fx64 :: f128 -> fix64<2> = \x -> x as fix64<2>
+const def f16_fx128 :: f16 -> fix128<4> = \x -> x as fix128<4>
+const def f32_fx128 :: f32 -> fix128<4> = \x -> x as fix128<4>
+const def f64_fx128 :: f64 -> fix128<4> = \x -> x as fix128<4>
+const def f128_fx128 :: f128 -> fix128<4> = \x -> x as fix128<4>
+const def f16_r64 :: f16 -> r64 = \x -> x as r64
+const def f32_r64 :: f32 -> r64 = \x -> x as r64
+const def f64_r64 :: f64 -> r64 = \x -> x as r64
+const def f128_r64 :: f128 -> r64 = \x -> x as r64
+const def f16_r128 :: f16 -> r128 = \x -> x as r128
+const def f32_r128 :: f32 -> r128 = \x -> x as r128
+const def f64_r128 :: f64 -> r128 = \x -> x as r128
+const def f128_r128 :: f128 -> r128 = \x -> x as r128
+
+const FX64_VALS: [fix64<2>] = [
+    0.00, 12.50, -12.50, 0.01, -0.01, 2049.00, 2051.00,
+    65519.99, 65520.00, -65520.00, 16777217.00, 16777219.00,
+    92233720368547758.07, -92233720368547758.08
+]
+const FX128_VALS: [fix128<4>] = [
+    0.0000, 12.5000, -12.5000, 0.0001, -0.0001, 2049.0000, 65520.0000,
+    16777217.0000, 9007199254740993.0000, 100000000000000000000000.0001,
+    -100000000000000000000000.0001
+]
+const FX128_TINY_POS: fix128<38> = 0.00000000000000000000000000000000000001
+const FX128_TINY_NEG: fix128<38> = -0.00000000000000000000000000000000000001
+const TINY_POS_F16: f16 = FX128_TINY_POS as f16
+const TINY_NEG_F16: f16 = FX128_TINY_NEG as f16
+const TINY_POS_F32: f32 = FX128_TINY_POS as f32
+const TINY_NEG_F32: f32 = FX128_TINY_NEG as f32
+const TINY_POS_F64: f64 = FX128_TINY_POS as f64
+const TINY_POS_F128: f128 = FX128_TINY_POS as f128
+
+const R64_VALS: [r64] = [
+    0r64, 3r64 / 8r64, -3r64 / 8r64, 1r64 / 3r64, -1r64 / 3r64,
+    1r64 / 33554432r64, 1r64 / 33554431r64, -1r64 / 33554432r64,
+    2049r64, 2051r64, 65520r64, -65520r64, 16777217r64, 9007199254740993r64
+]
+const R128_VALS: [r128] = [
+    0r128, 3r128 / 8r128, -3r128 / 8r128, 1r128 / 3r128, -1r128 / 3r128,
+    1r128 / 33554432r128, 1r128 / 33554431r128, -1r128 / 33554432r128,
+    2049r128, 65520r128, 16777217r128, 9007199254740993r128,
+    1r128 / 100000000000000000000000000000000000000r128
+]
+
+const F16_VALS: [f16] = [
+    0.0f16, -0.0f16, 0.375f16, -0.375f16, 12.5f16, 0.005f16, 0.015f16,
+    (1.0f16 / 4096.0f16) / 4096.0f16, -(1.0f16 / 4096.0f16) / 4096.0f16, 65504.0f16, -65504.0f16,
+    1.0f16 / 0.0f16, -1.0f16 / 0.0f16, 0.0f16 / 0.0f16
+]
+const F32_VALS: [f32] = [
+    0.0f32, -0.0f32, 0.375f32, -0.375f32, 12.5f32, 0.005f32, 0.015f32, 0.025f32,
+    1.0f32 / 3.0f32, 1.4012985e-45f32, -1.4012985e-45f32, 3.4028234e38f32, -3.4028234e38f32,
+    1.0f32 / 0.0f32, -1.0f32 / 0.0f32, 0.0f32 / 0.0f32
+]
+const F64_VALS: [f64] = [
+    0.0, -0.0, 0.375, -0.375, 12.5, 0.005, 0.015, 0.025, 0.00005, 0.00015,
+    1.0 / 3.0, 5.0e-324, -5.0e-324, 1.0e-19, 1.0e19, -1.0e19, 1.0e300, -1.0e300,
+    1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0
+]
+const F128_VALS: [f128] = [
+    0.0f128, -0.0f128, 0.375f128, -0.375f128, 12.5f128, 0.005f128, 0.015f128,
+    1.0f128 / 3.0f128, 1.0f128 / 16777216.0f128, 1.0e-4950f128, -1.0e-4950f128,
+    1.0e40f128, -1.0e40f128, 1.0e4000f128, -1.0e4000f128,
+    1.0f128 / 0.0f128, -1.0f128 / 0.0f128, 0.0f128 / 0.0f128
+]
+
+const def map_fx64_f16 :: [fix64<2>] -> [f16] = \xs -> new [f16](xs.length, \i -> fx64_f16 xs[i])
+const def map_fx64_f32 :: [fix64<2>] -> [f32] = \xs -> new [f32](xs.length, \i -> fx64_f32 xs[i])
+const def map_fx64_f64 :: [fix64<2>] -> [f64] = \xs -> new [f64](xs.length, \i -> fx64_f64 xs[i])
+const def map_fx64_f128 :: [fix64<2>] -> [f128] = \xs -> new [f128](xs.length, \i -> fx64_f128 xs[i])
+const def map_fx128_f16 :: [fix128<4>] -> [f16] = \xs -> new [f16](xs.length, \i -> fx128_f16 xs[i])
+const def map_fx128_f32 :: [fix128<4>] -> [f32] = \xs -> new [f32](xs.length, \i -> fx128_f32 xs[i])
+const def map_fx128_f64 :: [fix128<4>] -> [f64] = \xs -> new [f64](xs.length, \i -> fx128_f64 xs[i])
+const def map_fx128_f128 :: [fix128<4>] -> [f128] = \xs -> new [f128](xs.length, \i -> fx128_f128 xs[i])
+const def map_r64_f16 :: [r64] -> [f16] = \xs -> new [f16](xs.length, \i -> r64_f16 xs[i])
+const def map_r64_f32 :: [r64] -> [f32] = \xs -> new [f32](xs.length, \i -> r64_f32 xs[i])
+const def map_r64_f64 :: [r64] -> [f64] = \xs -> new [f64](xs.length, \i -> r64_f64 xs[i])
+const def map_r64_f128 :: [r64] -> [f128] = \xs -> new [f128](xs.length, \i -> r64_f128 xs[i])
+const def map_r128_f16 :: [r128] -> [f16] = \xs -> new [f16](xs.length, \i -> r128_f16 xs[i])
+const def map_r128_f32 :: [r128] -> [f32] = \xs -> new [f32](xs.length, \i -> r128_f32 xs[i])
+const def map_r128_f64 :: [r128] -> [f64] = \xs -> new [f64](xs.length, \i -> r128_f64 xs[i])
+const def map_r128_f128 :: [r128] -> [f128] = \xs -> new [f128](xs.length, \i -> r128_f128 xs[i])
+
+const def map_f16_fx64 :: [f16] -> [fix64<2>] = \xs -> new [fix64<2>](xs.length, \i -> f16_fx64 xs[i])
+const def map_f32_fx64 :: [f32] -> [fix64<2>] = \xs -> new [fix64<2>](xs.length, \i -> f32_fx64 xs[i])
+const def map_f64_fx64 :: [f64] -> [fix64<2>] = \xs -> new [fix64<2>](xs.length, \i -> f64_fx64 xs[i])
+const def map_f128_fx64 :: [f128] -> [fix64<2>] = \xs -> new [fix64<2>](xs.length, \i -> f128_fx64 xs[i])
+const def map_f16_fx128 :: [f16] -> [fix128<4>] = \xs -> new [fix128<4>](xs.length, \i -> f16_fx128 xs[i])
+const def map_f32_fx128 :: [f32] -> [fix128<4>] = \xs -> new [fix128<4>](xs.length, \i -> f32_fx128 xs[i])
+const def map_f64_fx128 :: [f64] -> [fix128<4>] = \xs -> new [fix128<4>](xs.length, \i -> f64_fx128 xs[i])
+const def map_f128_fx128 :: [f128] -> [fix128<4>] = \xs -> new [fix128<4>](xs.length, \i -> f128_fx128 xs[i])
+const def map_f16_r64 :: [f16] -> [r64] = \xs -> new [r64](xs.length, \i -> f16_r64 xs[i])
+const def map_f32_r64 :: [f32] -> [r64] = \xs -> new [r64](xs.length, \i -> f32_r64 xs[i])
+const def map_f64_r64 :: [f64] -> [r64] = \xs -> new [r64](xs.length, \i -> f64_r64 xs[i])
+const def map_f128_r64 :: [f128] -> [r64] = \xs -> new [r64](xs.length, \i -> f128_r64 xs[i])
+const def map_f16_r128 :: [f16] -> [r128] = \xs -> new [r128](xs.length, \i -> f16_r128 xs[i])
+const def map_f32_r128 :: [f32] -> [r128] = \xs -> new [r128](xs.length, \i -> f32_r128 xs[i])
+const def map_f64_r128 :: [f64] -> [r128] = \xs -> new [r128](xs.length, \i -> f64_r128 xs[i])
+const def map_f128_r128 :: [f128] -> [r128] = \xs -> new [r128](xs.length, \i -> f128_r128 xs[i])
+
+const C_FX64_F16: [f16] = map_fx64_f16 FX64_VALS
+const C_FX64_F32: [f32] = map_fx64_f32 FX64_VALS
+const C_FX64_F64: [f64] = map_fx64_f64 FX64_VALS
+const C_FX64_F128: [f128] = map_fx64_f128 FX64_VALS
+
+const C_FX128_F16: [f16] = map_fx128_f16 FX128_VALS
+const C_FX128_F32: [f32] = map_fx128_f32 FX128_VALS
+const C_FX128_F64: [f64] = map_fx128_f64 FX128_VALS
+const C_FX128_F128: [f128] = map_fx128_f128 FX128_VALS
+
+const C_R64_F16: [f16] = map_r64_f16 R64_VALS
+const C_R64_F32: [f32] = map_r64_f32 R64_VALS
+const C_R64_F64: [f64] = map_r64_f64 R64_VALS
+const C_R64_F128: [f128] = map_r64_f128 R64_VALS
+
+const C_R128_F16: [f16] = map_r128_f16 R128_VALS
+const C_R128_F32: [f32] = map_r128_f32 R128_VALS
+const C_R128_F64: [f64] = map_r128_f64 R128_VALS
+const C_R128_F128: [f128] = map_r128_f128 R128_VALS
+
+const C_F16_FX64: [fix64<2>] = map_f16_fx64 F16_VALS
+const C_F32_FX64: [fix64<2>] = map_f32_fx64 F32_VALS
+const C_F64_FX64: [fix64<2>] = map_f64_fx64 F64_VALS
+const C_F128_FX64: [fix64<2>] = map_f128_fx64 F128_VALS
+
+const C_F16_FX128: [fix128<4>] = map_f16_fx128 F16_VALS
+const C_F32_FX128: [fix128<4>] = map_f32_fx128 F32_VALS
+const C_F64_FX128: [fix128<4>] = map_f64_fx128 F64_VALS
+const C_F128_FX128: [fix128<4>] = map_f128_fx128 F128_VALS
+
+const C_F16_R64: [r64] = map_f16_r64 F16_VALS
+const C_F32_R64: [r64] = map_f32_r64 F32_VALS
+const C_F64_R64: [r64] = map_f64_r64 F64_VALS
+const C_F128_R64: [r64] = map_f128_r64 F128_VALS
+
+const C_F16_R128: [r128] = map_f16_r128 F16_VALS
+const C_F32_R128: [r128] = map_f32_r128 F32_VALS
+const C_F64_R128: [r128] = map_f64_r128 F64_VALS
+const C_F128_R128: [r128] = map_f128_r128 F128_VALS
+
+export def verify_all :: i64 -> i64 = \_ ->
+    assert (CH_UP_T == 'T' && CH_LO_Q == 'q' && CH_DIG_7 && CH_LOW_A && CH_UPP_Z && CH_ALP_G)
+    assert (apply_pure Char.is_digit '7' && not (apply_pure Char.is_digit 'x'))
+    for i in 0 ..< CHAR_SAMPLES.length do
+        assert (CONST_CHAR_DIGESTS[i] == rt_char_digest CHAR_SAMPLES[i])
+
+    assert (PRICE_F == 12.5 && to_float PRICE == 12.5)
+    assert (same_r64 EXACT (3r64 / 8r64))
+
+    for i in 0 ..< FX64_VALS.length do
+        let v = FX64_VALS[i]
+        assert (same_f16 C_FX64_F16[i] (v as f16))
+        assert (same_f32 C_FX64_F32[i] (v as f32))
+        assert (same_f64 C_FX64_F64[i] (v as f64))
+        assert (same_f128 C_FX64_F128[i] (v as f128))
+    for i in 0 ..< FX128_VALS.length do
+        let v = FX128_VALS[i]
+        assert (same_f16 C_FX128_F16[i] (v as f16))
+        assert (same_f32 C_FX128_F32[i] (v as f32))
+        assert (same_f64 C_FX128_F64[i] (v as f64))
+        assert (same_f128 C_FX128_F128[i] (v as f128))
+    let rt_tiny_pos = FX128_TINY_POS
+    let rt_tiny_neg = FX128_TINY_NEG
+    assert (same_f16 TINY_POS_F16 (rt_tiny_pos as f16))
+    assert (same_f16 TINY_NEG_F16 (rt_tiny_neg as f16))
+    assert (same_f32 TINY_POS_F32 (rt_tiny_pos as f32))
+    assert (same_f32 TINY_NEG_F32 (rt_tiny_neg as f32))
+    assert (same_f64 TINY_POS_F64 (rt_tiny_pos as f64))
+    assert (same_f128 TINY_POS_F128 (rt_tiny_pos as f128))
+
+    for i in 0 ..< R64_VALS.length do
+        let v = R64_VALS[i]
+        assert (same_f16 C_R64_F16[i] (v as f16))
+        assert (same_f32 C_R64_F32[i] (v as f32))
+        assert (same_f64 C_R64_F64[i] (v as f64))
+        assert (same_f128 C_R64_F128[i] (v as f128))
+    for i in 0 ..< R128_VALS.length do
+        let v = R128_VALS[i]
+        assert (same_f16 C_R128_F16[i] (v as f16))
+        assert (same_f32 C_R128_F32[i] (v as f32))
+        assert (same_f64 C_R128_F64[i] (v as f64))
+        assert (same_f128 C_R128_F128[i] (v as f128))
+
+    for i in 0 ..< F16_VALS.length do
+        let v = F16_VALS[i]
+        assert (C_F16_FX64[i] == (v as fix64<2>))
+        assert (C_F16_FX128[i] == (v as fix128<4>))
+        assert (same_r64 C_F16_R64[i] (v as r64))
+        assert (same_r128 C_F16_R128[i] (v as r128))
+    for i in 0 ..< F32_VALS.length do
+        let v = F32_VALS[i]
+        assert (C_F32_FX64[i] == (v as fix64<2>))
+        assert (C_F32_FX128[i] == (v as fix128<4>))
+        assert (same_r64 C_F32_R64[i] (v as r64))
+        assert (same_r128 C_F32_R128[i] (v as r128))
+    for i in 0 ..< F64_VALS.length do
+        let v = F64_VALS[i]
+        assert (C_F64_FX64[i] == (v as fix64<2>))
+        assert (C_F64_FX128[i] == (v as fix128<4>))
+        assert (same_r64 C_F64_R64[i] (v as r64))
+        assert (same_r128 C_F64_R128[i] (v as r128))
+    for i in 0 ..< F128_VALS.length do
+        let v = F128_VALS[i]
+        assert (C_F128_FX64[i] == (v as fix64<2>))
+        assert (C_F128_FX128[i] == (v as fix128<4>))
+        assert (same_r64 C_F128_R64[i] (v as r64))
+        assert (same_r128 C_F128_R128[i] (v as r128))
+
+    0i64
+"#;
+
+    let native_src = format!("{source}\ndef main :: unit -> i32 = \\() -> verify_all 0 as i32\n");
+
+    // Native & WASM IR determinism check.
+    let module = analyze_with_edition(&native_src, Edition::E2028)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+    }
+
+    // Native & wasm32 -O0 and -O3 runtime parity check against C runtime conversions.
+    let dir = scratch_dir("gc50");
+    let native_dir = dir.join("native");
+    let wasm_dir = dir.join("wasm");
+    std::fs::create_dir_all(&native_dir).unwrap();
+    std::fs::create_dir_all(&wasm_dir).unwrap();
+    std::fs::write(native_dir.join("Main.tz"), &native_src).unwrap();
+    std::fs::write(wasm_dir.join("Main.tz"), source).unwrap();
+    let bin = env!("CARGO_BIN_EXE_tsuzuri");
+    for opt in ["-O0", "-O3"] {
+        let exe = dir.join(if cfg!(windows) {
+            format!("gc50{opt}.exe")
+        } else {
+            format!("gc50{opt}")
+        });
+        let build = Command::new(bin)
+            .args(["build", "--no-cache", opt, "-o"])
+            .arg(&exe)
+            .arg(&native_dir)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "build {opt} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&exe).output().unwrap();
+        assert!(
+            run.status.success(),
+            "run {opt} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+
+        let wasm = dir.join(format!("gc50{opt}.wasm"));
+        let wasm_build = Command::new(bin)
+            .args(["build", "--target", "wasm32", "--no-cache", opt, "-o"])
+            .arg(&wasm)
+            .arg(&wasm_dir)
+            .output()
+            .unwrap();
+        assert!(
+            wasm_build.status.success(),
+            "wasm build {opt} failed:\n{}",
+            String::from_utf8_lossy(&wasm_build.stderr)
+        );
+        let js = "const fs=require('node:fs');\
+             const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));\
+             if(WebAssembly.Module.imports(m).length!==0)process.exit(2);\
+             const r=new WebAssembly.Instance(m).exports.tz_verify_all(0n);\
+             process.stdout.write(String(r));";
+        let wasm_run = Command::new("node")
+            .args(["-e", js])
+            .arg(&wasm)
+            .output()
+            .unwrap();
+        assert!(
+            wasm_run.status.success(),
+            "wasm run {opt} failed (code {:?}):\nstdout:\n{}\nstderr:\n{}",
+            wasm_run.status.code(),
+            String::from_utf8_lossy(&wasm_run.stdout),
+            String::from_utf8_lossy(&wasm_run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&wasm_run.stdout).trim(),
+            "0",
+            "wasm {opt} unexpected result"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Decimal casts remain rejected with E1026 in both directions.
+    for bad in [
+        "const P: fix64<2> = 12.50\nconst D: d64 = P as d64\n",
+        "const D: d64 = 12.50d64\nconst P: fix64<2> = D as fix64<2>\n",
+        "const D: d64 = 12.50d64\nconst F: f64 = D as f64\n",
+    ] {
+        let err = analyze_with_edition(bad, Edition::E2028).expect_err(bad);
+        assert_eq!(err.code, "E1026", "{bad}: {err:?}");
+    }
+}
