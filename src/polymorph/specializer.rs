@@ -3191,6 +3191,13 @@ fn instantiate_body(
         }
     }
     sink.set_current(function.origin.generated(instance));
+    simplify_reflexive_eq(
+        &mut function.body,
+        sink.classes(),
+        sink.types(),
+        &BTreeSet::new(),
+        &[],
+    );
     lower_tree_with_sink(&mut function.body, sink)?;
     let mut found_drops = DropCollector::default();
     if collect_drops {
@@ -3453,6 +3460,534 @@ fn fold_typed_scalar_binary(
         BinaryOp::GreaterEqual => TypedExprKind::Bool(l >= r),
         _ => return None,
     })
+}
+
+/// GB53: simplifies same-place reflexive `Eq.eq x x` / `x == x` checks before lowering,
+/// replacing reflexive types with `true`, narrowing tuples and derived records to only their
+/// non-reflexive components, propagating non-NaN knowledge from float `<`/`<=`/`>`/`>=` guards,
+/// and folding resulting constant boolean conditions so dead NaN-handling paths are pruned.
+/// Returns `true` only when `expr` itself (or a subexpression folded from it) was simplified from
+/// a reflexive `Eq` check, so user-written constant conditions (`if true ...`) stay untouched for
+/// ownership checking.
+fn simplify_reflexive_eq(
+    expr: &mut TypedExpr,
+    classes: &Classes,
+    types: &TypeContext<'_>,
+    known_non_nan: &BTreeSet<(usize, Vec<usize>)>,
+    const_bools: &[(usize, bool)],
+) -> bool {
+    let eq_class = classes.names.get("Eq").copied();
+    let ord_class = classes.names.get("Ord").copied();
+
+    if let TypedExprKind::Local(id) = expr.kind
+        && let Some(&(_, val)) = const_bools.iter().rev().find(|(k, _)| *k == id)
+    {
+        expr.kind = TypedExprKind::Bool(val);
+        return true;
+    }
+
+    // First handle same-place `Eq.eq x x` / `Eq.ne x x`.
+    if let Some(eq_id) = eq_class
+        && let TypedExprKind::Call(callee, args) = &expr.kind
+        && args.len() == 2
+        && let TypedExprKind::Method(m) = &callee.kind
+        && m.0 == eq_id
+        && (m.1 == 0 || m.1 == 1)
+        && let Some(left_path) = classes::place_path(&args[0])
+        && classes::place_path(&args[1]).as_ref() == Some(&left_path)
+    {
+        let ty = m.2.clone();
+        let is_ne = m.1 == 1;
+        let span = expr.span;
+        if known_non_nan.contains(&left_path) || classes.is_reflexive_eq_for(&ty, types, is_ne) {
+            expr.kind = TypedExprKind::Bool(!is_ne);
+            return true;
+        }
+        if let Some(narrowed) = narrow_reflexive_eq(
+            &args[0],
+            &ty,
+            eq_id,
+            is_ne,
+            classes,
+            types,
+            known_non_nan,
+            &left_path,
+            span,
+        ) {
+            *expr = narrowed;
+            return true;
+        }
+    }
+
+    // Also handle same-place `x == x` / `x != x`.
+    if let TypedExprKind::Binary(op @ (BinaryOp::Equal | BinaryOp::NotEqual), left, right) =
+        &expr.kind
+        && let Some(left_path) = classes::place_path(left)
+        && classes::place_path(right).as_ref() == Some(&left_path)
+    {
+        let mut ty = &left.ty;
+        while let Type::Reference(inner, _) = ty {
+            ty = inner;
+        }
+        let ty = ty.clone();
+        let is_ne = *op == BinaryOp::NotEqual;
+        let span = expr.span;
+        if known_non_nan.contains(&left_path) || classes.is_reflexive_eq_for(&ty, types, is_ne) {
+            expr.kind = TypedExprKind::Bool(!is_ne);
+            return true;
+        }
+        if let Some(eq_id) = eq_class
+            && let Some(narrowed) = narrow_reflexive_eq(
+                left,
+                &ty,
+                eq_id,
+                is_ne,
+                classes,
+                types,
+                known_non_nan,
+                &left_path,
+                span,
+            )
+        {
+            *expr = narrowed;
+            return true;
+        }
+    }
+
+    match &mut expr.kind {
+        TypedExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            let cond_changed =
+                simplify_reflexive_eq(condition, classes, types, known_non_nan, const_bools);
+            if cond_changed && let TypedExprKind::Bool(cond_val) = condition.kind {
+                let chosen = if cond_val { then_branch } else { else_branch };
+                simplify_reflexive_eq(chosen, classes, types, known_non_nan, const_bools);
+                let expected_ty = expr.ty.clone();
+                let mut taken =
+                    std::mem::replace(chosen.as_mut(), TypedExpr::error(Span::default()));
+                if taken.ty != expected_ty && expected_ty.function_purity().is_some() {
+                    taken = TypedExpr {
+                        span: expr.span,
+                        kind: TypedExprKind::Cast(Box::new(taken)),
+                        ty: expected_ty,
+                    };
+                } else {
+                    taken.ty = expected_ty;
+                }
+                *expr = taken;
+                return true;
+            }
+            let mut then_known = known_non_nan.clone();
+            let mut extra = Vec::new();
+            collect_float_ord_non_nan(condition, ord_class, &mut extra);
+            for path in extra {
+                if !expr_mutates_local(then_branch, path.0) {
+                    then_known.insert(path);
+                }
+            }
+            let then_changed =
+                simplify_reflexive_eq(then_branch, classes, types, &then_known, const_bools);
+            let else_changed =
+                simplify_reflexive_eq(else_branch, classes, types, known_non_nan, const_bools);
+            if (then_changed || else_changed)
+                && matches!(then_branch.kind, TypedExprKind::Bool(true))
+                && matches!(else_branch.kind, TypedExprKind::Bool(false))
+                && expr.ty == Type::Bool
+            {
+                *expr = std::mem::replace(condition.as_mut(), TypedExpr::error(Span::default()));
+                return true;
+            }
+            cond_changed || then_changed || else_changed
+        }
+        TypedExprKind::Block { bindings, result } => {
+            let mut any_changed = false;
+            for (_, rhs) in bindings.iter_mut() {
+                any_changed |=
+                    simplify_reflexive_eq(rhs, classes, types, known_non_nan, const_bools);
+            }
+            any_changed |=
+                simplify_reflexive_eq(result, classes, types, known_non_nan, const_bools);
+            if any_changed {
+                let mut local_const_bools = const_bools.to_vec();
+                let binding_count = bindings.len();
+                for idx in 0..binding_count {
+                    let rhs_changed = simplify_reflexive_eq(
+                        &mut bindings[idx].1,
+                        classes,
+                        types,
+                        known_non_nan,
+                        &local_const_bools,
+                    );
+                    any_changed |= rhs_changed;
+                    if let TypedExprKind::Bool(val) = bindings[idx].1.kind {
+                        let local_id = bindings[idx].0.id;
+                        let mutated = bindings[idx + 1..]
+                            .iter()
+                            .any(|(_, e)| expr_mutates_local(e, local_id))
+                            || expr_mutates_local(result, local_id);
+                        if !mutated {
+                            local_const_bools.push((local_id, val));
+                        }
+                    }
+                }
+                any_changed |= simplify_reflexive_eq(
+                    result,
+                    classes,
+                    types,
+                    known_non_nan,
+                    &local_const_bools,
+                );
+            }
+            any_changed
+        }
+        TypedExprKind::Binary(BinaryOp::And, left, right) => {
+            let left_changed =
+                simplify_reflexive_eq(left, classes, types, known_non_nan, const_bools);
+            if left_changed && matches!(left.kind, TypedExprKind::Bool(false)) {
+                expr.kind = TypedExprKind::Bool(false);
+                return true;
+            }
+            if left_changed && matches!(left.kind, TypedExprKind::Bool(true)) {
+                simplify_reflexive_eq(right, classes, types, known_non_nan, const_bools);
+                *expr = std::mem::replace(right.as_mut(), TypedExpr::error(Span::default()));
+                return true;
+            }
+            let mut right_known = known_non_nan.clone();
+            let mut extra = Vec::new();
+            collect_float_ord_non_nan(left, ord_class, &mut extra);
+            for path in extra {
+                if !expr_mutates_local(right, path.0) {
+                    right_known.insert(path);
+                }
+            }
+            let right_changed =
+                simplify_reflexive_eq(right, classes, types, &right_known, const_bools);
+            if right_changed
+                && matches!(right.kind, TypedExprKind::Bool(true))
+                && expr.ty == Type::Bool
+            {
+                *expr = std::mem::replace(left.as_mut(), TypedExpr::error(Span::default()));
+                return true;
+            }
+            left_changed || right_changed
+        }
+        TypedExprKind::Binary(BinaryOp::Or, left, right) => {
+            let left_changed =
+                simplify_reflexive_eq(left, classes, types, known_non_nan, const_bools);
+            if left_changed && matches!(left.kind, TypedExprKind::Bool(true)) {
+                expr.kind = TypedExprKind::Bool(true);
+                return true;
+            }
+            if left_changed && matches!(left.kind, TypedExprKind::Bool(false)) {
+                simplify_reflexive_eq(right, classes, types, known_non_nan, const_bools);
+                *expr = std::mem::replace(right.as_mut(), TypedExpr::error(Span::default()));
+                return true;
+            }
+            let right_changed =
+                simplify_reflexive_eq(right, classes, types, known_non_nan, const_bools);
+            if right_changed
+                && matches!(right.kind, TypedExprKind::Bool(false))
+                && expr.ty == Type::Bool
+            {
+                *expr = std::mem::replace(left.as_mut(), TypedExpr::error(Span::default()));
+                return true;
+            }
+            left_changed || right_changed
+        }
+        TypedExprKind::Unary(UnaryOp::Not, inner) => {
+            let inner_changed =
+                simplify_reflexive_eq(inner, classes, types, known_non_nan, const_bools);
+            if inner_changed && let TypedExprKind::Bool(b) = inner.kind {
+                expr.kind = TypedExprKind::Bool(!b);
+                return true;
+            }
+            inner_changed
+        }
+        TypedExprKind::While { condition, body } => {
+            let empty = BTreeSet::new();
+            let cond_changed =
+                simplify_reflexive_eq(condition, classes, types, &empty, const_bools);
+            if cond_changed && matches!(condition.kind, TypedExprKind::Bool(false)) {
+                expr.kind = TypedExprKind::Unit;
+                expr.ty = Type::Unit;
+                return true;
+            }
+            let body_changed = simplify_reflexive_eq(body, classes, types, &empty, const_bools);
+            cond_changed || body_changed
+        }
+        TypedExprKind::Borrow(..)
+        | TypedExprKind::BorrowOperand(_)
+        | TypedExprKind::ReferenceOperand(_) => {
+            let mut changed = false;
+            let _ = expr.try_for_each_child_mut(&mut |child| {
+                changed |= simplify_reflexive_eq(child, classes, types, known_non_nan, &[]);
+                Ok(())
+            });
+            changed
+        }
+        TypedExprKind::Lambda(_) | TypedExprKind::RoutineGo(_) => {
+            let empty = BTreeSet::new();
+            let mut changed = false;
+            let _ = expr.try_for_each_child_mut(&mut |child| {
+                changed |= simplify_reflexive_eq(child, classes, types, &empty, &[]);
+                Ok(())
+            });
+            changed
+        }
+        _ => {
+            let mut changed = false;
+            let _ = expr.try_for_each_child_mut(&mut |child| {
+                changed |= simplify_reflexive_eq(child, classes, types, known_non_nan, const_bools);
+                Ok(())
+            });
+            changed
+        }
+    }
+}
+
+/// Strips a single outer shared borrow or inserts a dereference so the resulting place has
+/// value type `ty`.
+fn place_value_expr(arg: &TypedExpr, ty: &Type, span: Span) -> Option<TypedExpr> {
+    if arg.ty == *ty {
+        return Some(arg.clone());
+    }
+    match &arg.kind {
+        TypedExprKind::Borrow(inner, false)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::ReferenceOperand(inner)
+            if inner.ty == *ty =>
+        {
+            Some((**inner).clone())
+        }
+        _ if matches!(&arg.ty, Type::Reference(inner, _) if **inner == *ty) => Some(TypedExpr {
+            span,
+            kind: TypedExprKind::Dereference(Box::new(arg.clone())),
+            ty: ty.clone(),
+        }),
+        _ => None,
+    }
+}
+
+/// If `ty` is a tuple or non-packed derived record with at least one reflexive field (so narrowing
+/// actually skips work), builds a conjunction checking only its non-reflexive fields.
+#[allow(clippy::too_many_arguments)]
+fn narrow_reflexive_eq(
+    arg: &TypedExpr,
+    ty: &Type,
+    eq_class: usize,
+    is_ne: bool,
+    classes: &Classes,
+    types: &TypeContext<'_>,
+    known_non_nan: &BTreeSet<(usize, Vec<usize>)>,
+    base_path: &(usize, Vec<usize>),
+    span: Span,
+) -> Option<TypedExpr> {
+    let field_types: Vec<Type> = match ty {
+        Type::Tuple(parts) => parts.clone(),
+        Type::Record(id, args) => {
+            let record = &types.records[*id];
+            if record.packed.is_some() || !classes.eq_instance_is_derived(ty, types) {
+                return None;
+            }
+            let subs: BTreeMap<_, _> = record
+                .parameters
+                .iter()
+                .cloned()
+                .zip(args.iter().cloned())
+                .collect();
+            record
+                .fields
+                .iter()
+                .map(|(_, fty)| substitute(fty, &subs))
+                .collect()
+        }
+        _ => return None,
+    };
+    let base_val = place_value_expr(arg, ty, span)?;
+    let mut checks: Vec<TypedExpr> = Vec::new();
+    let mut skipped_any = false;
+    for (idx, field_ty) in field_types.iter().enumerate() {
+        let mut field_path = base_path.clone();
+        field_path.1.push(idx);
+        if known_non_nan.contains(&field_path)
+            || classes.is_reflexive_eq_for(field_ty, types, is_ne)
+        {
+            skipped_any = true;
+            continue;
+        }
+        let field_expr = TypedExpr {
+            span,
+            kind: TypedExprKind::Field(Box::new(base_val.clone()), idx),
+            ty: field_ty.clone(),
+        };
+        if let Some(sub) = narrow_reflexive_eq(
+            &field_expr,
+            field_ty,
+            eq_class,
+            is_ne,
+            classes,
+            types,
+            known_non_nan,
+            &field_path,
+            span,
+        ) {
+            skipped_any = true;
+            checks.push(sub);
+        } else if field_ty.is_float() {
+            checks.push(TypedExpr {
+                span,
+                kind: TypedExprKind::Binary(
+                    if is_ne {
+                        BinaryOp::NotEqual
+                    } else {
+                        BinaryOp::Equal
+                    },
+                    Box::new(field_expr.clone()),
+                    Box::new(field_expr),
+                ),
+                ty: Type::Bool,
+            });
+        } else {
+            let ref_ty = Type::Reference(Box::new(field_ty.clone()), false);
+            let borrowed = TypedExpr {
+                span,
+                kind: TypedExprKind::Borrow(Box::new(field_expr), false),
+                ty: ref_ty.clone(),
+            };
+            let fn_ty = Type::Function(
+                Arc::new(FunctionParameters {
+                    types: vec![ref_ty.clone(), ref_ty],
+                    conventions: vec![ParameterConvention::Own, ParameterConvention::Own]
+                        .into_boxed_slice(),
+                    pure: false,
+                }),
+                Arc::new(Type::Bool),
+            );
+            let callee = TypedExpr {
+                span,
+                kind: TypedExprKind::Method(Box::new((
+                    eq_class,
+                    usize::from(is_ne),
+                    field_ty.clone(),
+                ))),
+                ty: fn_ty,
+            };
+            checks.push(TypedExpr {
+                span,
+                kind: TypedExprKind::Call(Box::new(callee), vec![borrowed.clone(), borrowed]),
+                ty: Type::Bool,
+            });
+        }
+    }
+    if !skipped_any {
+        return None;
+    }
+    let mut iter = checks.into_iter();
+    let Some(mut acc) = iter.next() else {
+        return Some(TypedExpr {
+            span,
+            kind: TypedExprKind::Bool(!is_ne),
+            ty: Type::Bool,
+        });
+    };
+    let combine = if is_ne { BinaryOp::Or } else { BinaryOp::And };
+    for next in iter {
+        acc = TypedExpr {
+            span,
+            kind: TypedExprKind::Binary(combine, Box::new(acc), Box::new(next)),
+            ty: Type::Bool,
+        };
+    }
+    Some(acc)
+}
+
+fn collect_float_ord_non_nan(
+    cond: &TypedExpr,
+    ord_class: Option<usize>,
+    out: &mut Vec<(usize, Vec<usize>)>,
+) {
+    match &cond.kind {
+        TypedExprKind::Binary(BinaryOp::And, left, right) => {
+            collect_float_ord_non_nan(left, ord_class, out);
+            out.retain(|(root, _)| !expr_mutates_local(right, *root));
+            collect_float_ord_non_nan(right, ord_class, out);
+        }
+        TypedExprKind::Call(callee, args)
+            if args.len() == 2
+                && ord_class.is_some_and(|ord_id| {
+                    matches!(
+                        &callee.kind,
+                        TypedExprKind::Method(m)
+                            if m.0 == ord_id && m.1 <= 3 && m.2.is_float()
+                    )
+                }) =>
+        {
+            if matches!(args[0].ty, Type::Reference(_, false))
+                && let Some(path) = classes::place_path(&args[0])
+                && !expr_mutates_local(&args[1], path.0)
+            {
+                out.push(path);
+            }
+            if matches!(args[1].ty, Type::Reference(_, false))
+                && let Some(path) = classes::place_path(&args[1])
+            {
+                out.push(path);
+            }
+        }
+        TypedExprKind::Binary(
+            BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual,
+            left,
+            right,
+        ) => {
+            let is_float = |t: &Type| {
+                t.is_float() || matches!(t, Type::Reference(inner, false) if inner.is_float())
+            };
+            if is_float(&left.ty) && is_float(&right.ty) {
+                if let Some(path) = classes::place_path(left)
+                    && !expr_mutates_local(right, path.0)
+                {
+                    out.push(path);
+                }
+                if let Some(path) = classes::place_path(right) {
+                    out.push(path);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn expr_mutates_local(expr: &TypedExpr, target_local: usize) -> bool {
+    let mut found = false;
+    fn walk(expr: &TypedExpr, target: usize, found: &mut bool) {
+        if *found {
+            return;
+        }
+        match &expr.kind {
+            TypedExprKind::Assign(lhs, _)
+                if classes::place_path(lhs).is_some_and(|(root, _)| root == target) =>
+            {
+                *found = true;
+                return;
+            }
+            TypedExprKind::Borrow(inner, true)
+                if classes::place_path(inner).is_some_and(|(root, _)| root == target) =>
+            {
+                *found = true;
+                return;
+            }
+            _ => {}
+        }
+        let _ = expr.try_for_each_child(&mut |child| {
+            walk(child, target, found);
+            Ok(())
+        });
+    }
+    walk(expr, target_local, &mut found);
+    found
 }
 
 fn lower_tree_with_sink(

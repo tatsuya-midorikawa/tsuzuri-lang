@@ -180,6 +180,215 @@ impl Classes {
         self.user_written_methods.contains(&function)
     }
 
+    /// GB53: inspects every handwritten `Eq.eq` instance method body before specialization consumes
+    /// template bodies, recording those whose body only compares identical field/deref places of
+    /// its two parameters.
+    pub(in crate::check) fn analyze_reflexive_eq(&mut self, functions: &[CheckedFunction]) {
+        self.reflexive_eq_methods.clear();
+        let Some(&eq_class) = self.names.get("Eq") else {
+            return;
+        };
+        let eq_fns: Vec<usize> = self
+            .instances
+            .iter()
+            .filter(|inst| inst.class == eq_class && !inst.derived)
+            .filter_map(|inst| inst.methods.first().map(|(id, _)| *id))
+            .collect();
+        for fn_id in eq_fns {
+            if let Some(function) = functions.get(fn_id) {
+                self.analyze_reflexive_eq_one(fn_id, function);
+            }
+        }
+    }
+
+    /// GB53: updates the reflexive-`Eq` entry for a single function (used by incremental
+    /// monomorphic re-instantiation when a handwritten `Eq.eq` body changes).
+    pub(in crate::check) fn analyze_reflexive_eq_one(
+        &mut self,
+        fn_id: usize,
+        function: &CheckedFunction,
+    ) {
+        let Some(&eq_class) = self.names.get("Eq") else {
+            return;
+        };
+        let is_handwritten_eq = self.instances.iter().any(|inst| {
+            inst.class == eq_class
+                && !inst.derived
+                && inst.methods.first().is_some_and(|(id, _)| *id == fn_id)
+        });
+        if !is_handwritten_eq {
+            return;
+        }
+        self.reflexive_eq_methods.remove(&fn_id);
+        if function.parameters.len() != 2 {
+            return;
+        }
+        let left_param = function.parameters[0].id;
+        let right_param = function.parameters[1].id;
+        let mut compared = Vec::new();
+        if extract_reflexive_eq_components(
+            &function.body,
+            left_param,
+            right_param,
+            eq_class,
+            &mut compared,
+        ) {
+            self.reflexive_eq_methods
+                .insert(fn_id, (function.type_parameters.clone(), compared));
+        }
+    }
+
+    /// GB53: whether `Eq.eq x x` is provably `true` for every value of closed type `ty`.
+    /// When `is_ne` is true, handwritten `Eq` instances are excluded because `reflexive_eq_methods`
+    /// only analyzes `Eq.eq`, not an independently handwritten `Eq.ne` (Copilot R1 on PW23).
+    pub(in crate::check) fn is_reflexive_eq_for(
+        &self,
+        ty: &Type,
+        types: &TypeContext<'_>,
+        is_ne: bool,
+    ) -> bool {
+        let mut seen = BTreeSet::new();
+        self.is_reflexive_eq_inner(ty, types, !is_ne, &mut seen)
+    }
+
+    fn is_reflexive_eq_inner(
+        &self,
+        ty: &Type,
+        types: &TypeContext<'_>,
+        allow_handwritten: bool,
+        seen: &mut BTreeSet<Type>,
+    ) -> bool {
+        match ty {
+            Type::Integer(..)
+            | Type::FixedPoint(..)
+            | Type::Rational(..)
+            | Type::Bool
+            | Type::Unit
+            | Type::Char
+            | Type::Utf8Char
+            | Type::String
+            | Type::Utf8String => true,
+            Type::Binary(_) | Type::Decimal(_) => false,
+            Type::Array(elem)
+            | Type::List(elem)
+            | Type::Vec(elem)
+            | Type::FixedArray(elem, _)
+            | Type::Reference(elem, _) => {
+                self.is_reflexive_eq_inner(elem, types, allow_handwritten, seen)
+            }
+            Type::Tuple(parts) => parts
+                .iter()
+                .all(|part| self.is_reflexive_eq_inner(part, types, allow_handwritten, seen)),
+            Type::Record(id, args) => {
+                if !seen.insert(ty.clone()) {
+                    return true;
+                }
+                let record = &types.records[*id];
+                if record.origin == ModuleOrigin::Std {
+                    match record.name.as_str() {
+                        "BigInt.BigInt" | "SmallBytes.SmallBytes" => return true,
+                        "SmallVec.SmallVec" | "Tensor.Tensor" => {
+                            return args.first().is_some_and(|elem| {
+                                self.is_reflexive_eq_inner(elem, types, allow_handwritten, seen)
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(&eq_class) = self.names.get("Eq") else {
+                    return false;
+                };
+                if let Some((inst, inst_subs)) = self.matching_instance(eq_class, ty, types) {
+                    if inst.derived {
+                        let field_subs: BTreeMap<_, _> = record
+                            .parameters
+                            .iter()
+                            .cloned()
+                            .zip(args.iter().cloned())
+                            .collect();
+                        return record.fields.iter().all(|(_, field_ty)| {
+                            let concrete = substitute(field_ty, &field_subs);
+                            self.is_reflexive_eq_inner(&concrete, types, allow_handwritten, seen)
+                        });
+                    }
+                    if allow_handwritten
+                        && let Some((eq_fn_id, method_args)) = inst.methods.first()
+                        && let Some((fn_params, compared)) = self.reflexive_eq_methods.get(eq_fn_id)
+                    {
+                        let concrete_args: Vec<Type> = method_args
+                            .iter()
+                            .map(|arg| substitute(arg, &inst_subs))
+                            .collect();
+                        let fn_subs: BTreeMap<_, _> =
+                            fn_params.iter().cloned().zip(concrete_args).collect();
+                        return compared.iter().all(|part| {
+                            let concrete = substitute(part, &fn_subs);
+                            self.is_reflexive_eq_inner(&concrete, types, allow_handwritten, seen)
+                        });
+                    }
+                    return false;
+                }
+                false
+            }
+            Type::Union(id, args) => {
+                if !seen.insert(ty.clone()) {
+                    return true;
+                }
+                let Some(&eq_class) = self.names.get("Eq") else {
+                    return false;
+                };
+                if let Some((inst, inst_subs)) = self.matching_instance(eq_class, ty, types) {
+                    if inst.derived {
+                        return types.union_payloads(*id, args).into_iter().all(|payload| {
+                            payload.is_none_or(|p| {
+                                self.is_reflexive_eq_inner(&p, types, allow_handwritten, seen)
+                            })
+                        });
+                    }
+                    if allow_handwritten
+                        && let Some((eq_fn_id, method_args)) = inst.methods.first()
+                        && let Some((fn_params, compared)) = self.reflexive_eq_methods.get(eq_fn_id)
+                    {
+                        let concrete_args: Vec<Type> = method_args
+                            .iter()
+                            .map(|arg| substitute(arg, &inst_subs))
+                            .collect();
+                        let fn_subs: BTreeMap<_, _> =
+                            fn_params.iter().cloned().zip(concrete_args).collect();
+                        return compared.iter().all(|part| {
+                            let concrete = substitute(part, &fn_subs);
+                            self.is_reflexive_eq_inner(&concrete, types, allow_handwritten, seen)
+                        });
+                    }
+                    return false;
+                }
+                if self.anonymous_union(ty) || types.unions[*id].origin == ModuleOrigin::Std {
+                    return types.union_payloads(*id, args).into_iter().all(|payload| {
+                        payload.is_none_or(|p| {
+                            self.is_reflexive_eq_inner(&p, types, allow_handwritten, seen)
+                        })
+                    });
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// GB53: whether `ty` uses a compiler-derived `Eq` instance (so fieldwise projection matches
+    /// the `Eq` semantics).
+    pub(in crate::check) fn eq_instance_is_derived(
+        &self,
+        ty: &Type,
+        types: &TypeContext<'_>,
+    ) -> bool {
+        let Some(&eq_class) = self.names.get("Eq") else {
+            return false;
+        };
+        self.matching_instance(eq_class, ty, types)
+            .is_some_and(|(inst, _)| inst.derived)
+    }
+
     pub(in crate::check) fn is_derived_instance_method(&self, function: usize) -> bool {
         self.derived_instance_methods.contains(&function)
     }
@@ -215,6 +424,7 @@ impl Classes {
             function_reads: BTreeMap::new(),
             user_written_methods: BTreeSet::new(),
             derived_instance_methods: BTreeSet::new(),
+            reflexive_eq_methods: BTreeMap::new(),
             anonymous: names.anonymous_unions.iter().copied().collect(),
         };
         for name in BUILTIN_CLASSES {
@@ -6508,5 +6718,95 @@ impl Classes {
             || matches!((method.operation, operation), (Some(Operation::Unary(a)), Operation::Unary(b)) if a == b)
             || matches!((method.operation, operation), (Some(Operation::Builtin(a)), Operation::Builtin(b)) if a == b)).unwrap();
         (class, method)
+    }
+}
+
+/// GB53: a pure place path starting from a local variable and stepping only through field
+/// projections and shared dereferences (never indexing, which can trap).
+pub(super) fn place_path(mut expr: &TypedExpr) -> Option<(usize, Vec<usize>)> {
+    let mut fields = Vec::new();
+    loop {
+        match &expr.kind {
+            TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::ReferenceOperand(inner)
+            | TypedExprKind::Dereference(inner) => expr = inner,
+            TypedExprKind::Field(inner, idx) => {
+                fields.push(*idx);
+                expr = inner;
+            }
+            TypedExprKind::Local(id) => {
+                fields.reverse();
+                return Some((*id, fields));
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn extract_reflexive_eq_components(
+    expr: &TypedExpr,
+    left_param: usize,
+    right_param: usize,
+    eq_class: usize,
+    out: &mut Vec<Type>,
+) -> bool {
+    match &expr.kind {
+        TypedExprKind::Bool(true) => true,
+        TypedExprKind::Block { bindings, result } if bindings.is_empty() => {
+            extract_reflexive_eq_components(result, left_param, right_param, eq_class, out)
+        }
+        TypedExprKind::Binary(BinaryOp::And, lhs, rhs) => {
+            extract_reflexive_eq_components(lhs, left_param, right_param, eq_class, out)
+                && extract_reflexive_eq_components(rhs, left_param, right_param, eq_class, out)
+        }
+        TypedExprKind::Binary(BinaryOp::Equal, lhs, rhs) => {
+            let Some((l_root, l_fields)) = place_path(lhs) else {
+                return false;
+            };
+            let Some((r_root, r_fields)) = place_path(rhs) else {
+                return false;
+            };
+            if ((l_root == left_param && r_root == right_param)
+                || (l_root == right_param && r_root == left_param))
+                && l_fields == r_fields
+            {
+                let mut ty = &lhs.ty;
+                while let Type::Reference(inner, _) = ty {
+                    ty = inner;
+                }
+                out.push(ty.clone());
+                true
+            } else {
+                false
+            }
+        }
+        TypedExprKind::Call(callee, args)
+            if args.len() == 2
+                && matches!(
+                    &callee.kind,
+                    TypedExprKind::Method(m) if m.0 == eq_class && m.1 == 0
+                ) =>
+        {
+            let TypedExprKind::Method(m) = &callee.kind else {
+                unreachable!();
+            };
+            let Some((l_root, l_fields)) = place_path(&args[0]) else {
+                return false;
+            };
+            let Some((r_root, r_fields)) = place_path(&args[1]) else {
+                return false;
+            };
+            if ((l_root == left_param && r_root == right_param)
+                || (l_root == right_param && r_root == left_param))
+                && l_fields == r_fields
+            {
+                out.push(m.2.clone());
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
     }
 }

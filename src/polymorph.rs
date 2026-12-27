@@ -1226,6 +1226,9 @@ pub(super) struct Classes {
     user_written_methods: BTreeSet<usize>,
     /// Function IDs of compiler-derived instance methods (`deriving (...)`, A60).
     derived_instance_methods: BTreeSet<usize>,
+    /// GB53: handwritten `Eq.eq` methods whose body is a conjunction of same-place comparisons on
+    /// the two parameters, mapping `eq_fn_id` to `(fn_type_parameters, compared_component_types)`.
+    reflexive_eq_methods: BTreeMap<usize, (Vec<String>, Vec<Type>)>,
     /// The synthesized declarations behind anonymous unions (A24): a union of one of them has the
     /// structural instances of `structural` (A26).
     anonymous: BTreeSet<usize>,

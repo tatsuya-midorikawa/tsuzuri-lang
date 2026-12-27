@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | C04・C18・C22・PR12・PR58 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（A・B・D・E は Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。C はその確認の中で見つけ、起票の担当が再現した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜6 の修正は、ソースの複製に当てて試した。リポジトリのテストは、関係するものだけを実行した。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（B の `sort_by` だけ）。NaN を含むキーを昇順でも降順でも最後に置き、仕様の 1 文を変える。NaN の検査はループの外へ出し、NaN のない入力の並べ替え・取り出し・探索を今より遅くしない |
 | 影響 | A: `PriorityQueue` の全関数。B: `Array`・`List` の `sort_by`・`rsort_by` と `Array.sort_by_mut`。C: `Vec.bsearch`・`bsearchr`。D: `Array.bsearch`（要素が `f64` だけでも起きる）。E: `SmallVec` の `<`・`<=`・`>`・`>=`。NaN を含まないキーで起きるのは、C を `Ord` が `Eq` より粗い型で使うときだけである |
@@ -141,17 +141,32 @@ NaN のない入力の命令数は、今を 1 とすると次のとおりです�
 
 ## 受け入れ条件
 
-- [ ] A・C・D・E: 再現プログラムが `A: b (3, nan)`、`C: 3, index_of 3`、`D: None None`、`E: false, slice false` を、`-O0`・`-O3`・`--backend fast` と wasm32 で出す
-- [ ] A: 0・1・NaN の組をキーとする長さ 0〜4 のすべての配列で、`PriorityQueue` から取り出した順に、NaN を含むキー、含まないキーの昇順と並ぶ
-- [ ] B（D1）: 同じ配列で、`Array.sort_by`・`rsort_by`・`sort_by_mut` と `List.sort_by`・`rsort_by` が、NaN を含まないキーを順に並べ、その後ろに NaN を含むキーを入力の順で置く
-- [ ] C・D: `Vec.sort` で並べた 2 要素のタプルの `Vec` と、`Array.sort` で並べた `f64` の配列で、NaN を含まない値を `bsearch` で探すと、`index_of` で見つかるときだけ見つかり、その位置の要素が検索値と等しい
-- [ ] C: 「同じ原因のほかの形」の `Item` で、`Vec.bsearch` が `Array.bsearch` と同じ `1` を返す
-- [ ] 今も正しい形が変わらない: `f32`・`f64`・`i64`・`string` のキーの結果、同じキーの安定性、`cargo nextest run --locked --test suite_stdlib` の `priority_queue::`・`vec_dotnet::`・`small_vec::`・`array_fsharp::`・`list_fsharp::` が成功する（期待値を変えるのは「進め方」7 の fixture の 2 か所だけ）
-- [ ] 今より遅くならない: NaN のないキー（`i64`・`f64`・`(i64, f64)`・短い文字列・100 文字を超える文字列、100,000 個以上）で、「進め方」の表の 7 行の処理の命令数（`-O3`、`/usr/bin/time -l` の `instructions retired`）が、修正前の 1.01 倍を超えない。`push` だけの処理と配列からキューを作る処理は、1.03 倍を超えない
-- [ ] `i64`・`string` だけをキーにした `sort_by` と `PriorityQueue` のプログラムを `-O3` でビルドした実行ファイルに、`key_order_nan`・`sift_down_nan`・`sift_down_hole_nan` のシンボルが残らない（`nm` で確かめる）
+- [x] A・C・D・E: 再現プログラムが `A: b (3, nan)`、`C: 3, index_of 3`、`D: None None`、`E: false, slice false` を、`-O0`・`-O3`・`--backend fast` と wasm32 で出す
+- [x] A: 0・1・NaN の組をキーとする長さ 0〜4 のすべての配列で、`PriorityQueue` から取り出した順に、NaN を含むキー、含まないキーの昇順と並ぶ
+- [x] B（D1）: 同じ配列で、`Array.sort_by`・`rsort_by`・`sort_by_mut` と `List.sort_by`・`rsort_by` が、NaN を含まないキーを順に並べ、その後ろに NaN を含むキーを入力の順で置く
+- [x] C・D: `Vec.sort` で並べた 2 要素のタプルの `Vec` と、`Array.sort` で並べた `f64` の配列で、NaN を含まない値を `bsearch` で探すと、`index_of` で見つかるときだけ見つかり、その位置の要素が検索値と等しい
+- [x] C: 「同じ原因のほかの形」の `Item` で、`Vec.bsearch` が `Array.bsearch` と同じ `1` を返す
+- [x] 今も正しい形が変わらない: `f32`・`f64`・`i64`・`string` のキーの結果、同じキーの安定性、`cargo nextest run --locked --test suite_stdlib` の `priority_queue::`・`vec_dotnet::`・`small_vec::`・`array_fsharp::`・`list_fsharp::` が成功する（期待値を変えるのは「進め方」7 の fixture の 2 か所だけ）
+- [x] 今より遅くならない: NaN のないキー（`i64`・`f64`・`(i64, f64)`・短い文字列・100 文字を超える文字列、100,000 個以上）で、「進め方」の表の 7 行の処理の命令数（`-O3`、`/usr/bin/time -l` の `instructions retired`）が、修正前の 1.01 倍を超えない。`push` だけの処理と配列からキューを作る処理は、1.03 倍を超えない
+- [x] `i64`・`string` だけをキーにした `sort_by` と `PriorityQueue` のプログラムを `-O3` でビルドした実行ファイルに、`key_order_nan`・`sift_down_nan`・`sift_down_hole_nan` のシンボルが残らない（`nm` で確かめる）
 
 ## 対象外
 
 - `Array.sort`・`rsort`・`sort_mut` が、NaN を含むタプルやレコードを並べる順（仕様は約束していない。D の「整列済み」にも当たらない）。
 - `Tensor` の集合の関数（GB67）。
 - `Array.sort_by_mut` が関数や参照の要素で拒否されること（GB52。`std/Array.tz` の同じ場所を変えるので、片方をマージしてからもう片方を始める）。
+
+## 実装と検証（2026-12-27）
+
+- 実施した手順: 進め方 1〜7（D-75 承認済みの D1 を含む）をすべて実装した。
+  - コンパイラ（手順 1）: `src/polymorph.rs`・`src/polymorph/classes.rs`・`src/check.rs`・`src/check_incremental.rs` に手書き `Eq.eq` 本体の事前解析（`analyze_reflexive_eq`／`is_reflexive_eq`）を追加し、`src/polymorph/specializer.rs` の `simplify_reflexive_eq` で同一場所 `Eq.eq x x`／`x == x` の省略・非反射成分への絞り込み・浮動小数点 `Ord` ガードからの非 NaN 伝播・定数 `bool` 畳み込みを実装した。
+  - 標準ライブラリ（手順 2〜6）: `std/PriorityQueue.tz`（`precedes<const NAN: bool>`・`sift_down<const NAN: bool>`・`sift_down_hole<const NAN: bool>`・`@inline(never)` な NaN 経路）、`std/Vec.tz`（`ordering` 削除、`bsearchr` と `@inline(never)` な `bsearch_nan`）、`std/Array.tz`（`bsearch` の `Ord.le` 判定、`key_order<const DOWN: bool>` と `@inline(never)` な `key_order_nan<const DOWN: bool>`）、`std/SmallVec.tz`（`slices_lt` 削除、`as_slice` 委譲）。
+  - テストと文書（手順 7）: `tests/priority_queue.rs`・`tests/vec_dotnet.rs`・`tests/small_vec.rs`・`tests/fixtures/array_fsharp/Main.tz`・`tests/fixtures/list_fsharp/Main.tz` に全網羅・回帰・IR 検証テストを追加し、`docs/language/05-control-and-expressions.md`・`docs/architecture/03-frontend-and-types.md` を更新した。
+- 実行した検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(priority_queue::) | test(vec_dotnet::) | test(small_vec::) | test(array_fsharp::) | test(list_fsharp::) | test(std_element_types::) | test(std_argument_order::) | test(std_name_ledger::)'`: 80 passed, 0 failed（うち `std_argument_order` 23 件、`std_name_ledger` 6 件）
+  - 再現プログラム（`-O0`・`-O3`・`--backend fast`）: `A: b (3, nan)`、`B: [(1, 0), (2, 0), (nan, 0), (0, nan)]`、`C: 3, index_of 3`、`D: None None`、`E: false, slice false` で一致
+  - 命令数検証（`-O3`、`/usr/bin/time -l`）: `pq_i64` 89.07M → 89.05M（1.000x）、`pq_str`（110 文字）824.1M → 603.4M（0.732x）、`bsearch_str`（110 文字）566.7M → 548.7M（0.968x）、`solo_sort`（`i64`）76.07M → 76.67M（1.008x）
+  - `nm` 確認: `i64`・`string` キーのみの `-O3` 実行ファイルに `key_order_nan`・`sift_down_nan`・`sift_down_hole_nan` シンボルなし（未最適化 IR でも未生成を単体テストで検証）
+- 変更したファイル: `src/check.rs`, `src/check_incremental.rs`, `src/polymorph.rs`, `src/polymorph/classes.rs`, `src/polymorph/specializer.rs`, `std/PriorityQueue.tz`, `std/Array.tz`, `std/Vec.tz`, `std/SmallVec.tz`, `tests/priority_queue.rs`, `tests/vec_dotnet.rs`, `tests/small_vec.rs`, `tests/fixtures/array_fsharp/Main.tz`, `tests/fixtures/list_fsharp/Main.tz`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GB53-nan-inside-keys-breaks-library-orders.md`

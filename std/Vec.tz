@@ -1095,17 +1095,22 @@ private def search :: ref Vec<'a> -> own i64 -> own i64 -> own (ref 'a -> i64) -
             else high = middle - 1
     result
 
-/// How `Ord` orders two elements as a number, with a NaN before everything and equal to itself, as `double.CompareTo`.
-private def ordering :: Ord<'a> => ref 'a -> ref 'a -> i64 = \left right ->
-    if Ord.lt left right then -1
-    elif Ord.lt right left then 1
-    elif Eq.eq left right then 0
-    elif Eq.eq left left then 1
-    elif Eq.eq right right then -1
-    else 0
+/// Slow path of `bsearchr` when either `item` or the first element differs from itself (NaN, or a composite
+/// containing NaN): orders all self-unequal values before every self-equal value, matching `Vec.sort`.
+@inline(never)
+private def bsearch_nan :: Ord<'a> => ref 'a -> ref Vec<'a> -> i64 = \item values ->
+    let item_ordered = Eq.eq item item
+    search values 0 (Vec.len values) (\element ->
+        let elem_ordered = Eq.eq element element
+        if !elem_ordered then
+            if !item_ordered then 0 else -1
+        elif !item_ordered then 1
+        elif Ord.lt element item then -1
+        elif Ord.lt item element then 1
+        else 0)
 
 /// The index of `item`, which is borrowed, in a `Vec` sorted by `Ord`, or the complement (`-1 - place`) of the index
-/// where it would go.
+/// where it would go. When `item` differs from itself (such as NaN), matches any index in the leading NaN range.
 ///
 /// @complexity O(log n)
 /// @see Vec.bsearch
@@ -1114,7 +1119,18 @@ private def ordering :: Ord<'a> => ref 'a -> ref 'a -> i64 = \left right ->
 /// let word = "kiwi"
 /// Vec.bsearchr (ref word) (Vec.of_array ["fig", "kiwi", "pear"])
 /// ```
-def bsearchr :: Ord<'a> => ref 'a -> ref Vec<'a> -> i64 = \item values -> search values 0 (Vec.len values) (\element -> ordering element item)
+def bsearchr :: Ord<'a> => ref 'a -> ref Vec<'a> -> i64 = \item values ->
+    let length = Vec.len values
+    if length == 0 then -1
+    else
+        let first = ref values[0]
+        if !(Eq.eq item item) || !(Eq.eq first first) then bsearch_nan item values
+        else
+            search values 0 length (\element ->
+                if Ord.lt element item then -1
+                elif Ord.lt item element then 1
+                elif Eq.eq element element then 0
+                else -1)
 
 /// The index of `item` in a `Vec` sorted by `Ord`, or the complement (`-1 - place`) of the index where it would go.
 ///

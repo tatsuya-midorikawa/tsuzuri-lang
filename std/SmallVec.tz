@@ -23,21 +23,6 @@ private def rec slices_eq :: Eq<'a> => ref ['a] -> ref ['a] -> bool = \left righ
             index = index + 1
         same
 
-private def rec slices_lt :: Ord<'a> => ref ['a] -> ref ['a] -> bool = \left right ->
-    let limit = if left.length < right.length then left.length else right.length
-    let mut index = 0
-    let mut decided = false
-    let mut result = false
-    while index < limit && !decided do
-        if Ord.lt (ref left[index]) (ref right[index]) then
-            decided = true
-            result = true
-        elif Ord.lt (ref right[index]) (ref left[index]) then
-            decided = true
-            result = false
-        index = index + 1
-    if decided then result else left.length < right.length
-
 private def append_spilled :: Copy<'a> => ref ['a] -> ref mut SmallVec<'a, N> -> unit = \items values ->
     let count = items.length
     if count > 0 then
@@ -424,10 +409,10 @@ instance Eq<'a> => Eq<SmallVec<'a, N>> {
 }
 
 instance Ord<'a> => Ord<SmallVec<'a, N>> {
-    fn rec lt left right = slices_lt (as_slice left) (as_slice right)
-    fn rec le left right = !(slices_lt (as_slice right) (as_slice left))
-    fn rec gt left right = slices_lt (as_slice right) (as_slice left)
-    fn rec ge left right = !(slices_lt (as_slice left) (as_slice right))
+    fn rec lt left right = Ord.lt (as_slice left) (as_slice right)
+    fn rec le left right = Ord.le (as_slice left) (as_slice right)
+    fn rec gt left right = Ord.gt (as_slice left) (as_slice right)
+    fn rec ge left right = Ord.ge (as_slice left) (as_slice right)
 }
 
 instance Hash<'a> => Hash<SmallVec<'a, N>> {

@@ -639,3 +639,129 @@ fn priority_queue_negative_capacities_trap() {
         }
     }
 }
+
+#[test]
+fn gb53_composite_nan_priorities_and_ir_pruning() {
+    let source = r#"
+private def pair_of :: own i64 -> (f64 * f64) = \code ->
+    let nan = 0.0 / 0.0
+    let a = if code / 3 == 0 then 0.0 elif code / 3 == 1 then 1.0 else nan
+    let b = if code % 3 == 0 then 0.0 elif code % 3 == 1 then 1.0 else nan
+    (a, b)
+
+private def has_nan :: ref (f64 * f64) -> bool = \p -> !(Eq.eq p p)
+
+private def check_order :: own [(i64 * (f64 * f64))] -> unit = \items ->
+    let mut q = PriorityQueue.of_array items
+    let mut q_mut: PriorityQueue<i64, (f64 * f64)> = PriorityQueue.empty()
+    for (id, prio) in items do
+        PriorityQueue.push_mut id prio (ref mut q_mut)
+    let mut seen_ordered = false
+    let mut prev = (0.0, 0.0)
+    while !(PriorityQueue.is_empty (ref q)) do
+        match PriorityQueue.pop q with
+        | (rest, Maybe.Some (_, p)) ->
+            q = rest
+            if has_nan (ref p) then
+                Test.is_true (!seen_ordered)
+            else
+                if seen_ordered then Test.is_true (Ord.le (ref prev) (ref p))
+                seen_ordered = true
+                prev = p
+        | (rest, Maybe.None) -> q = rest
+    let mut seen_mut = false
+    let mut prev_mut = (0.0, 0.0)
+    while !(PriorityQueue.is_empty (ref q_mut)) do
+        match PriorityQueue.pop_mut (ref mut q_mut) with
+        | Maybe.Some (_, p) ->
+            if has_nan (ref p) then
+                Test.is_true (!seen_mut)
+            else
+                if seen_mut then Test.is_true (Ord.le (ref prev_mut) (ref p))
+                seen_mut = true
+                prev_mut = p
+        | Maybe.None -> ()
+
+test "GB53 repro A and 22-item composite NaN heap" =
+    let nan = 0.0 / 0.0
+    let q = PriorityQueue.empty() |> PriorityQueue.push "a" (1.0, 0.0) |> PriorityQueue.push "b" (3.0, nan)
+    match PriorityQueue.pop q with
+    | (_, Maybe.Some (name, _)) -> Test.equal (ref name) (ref "b")
+    | (_, Maybe.None) -> assert false
+    let mut items: Vec<(i64 * (f64 * f64))> = Vec.empty()
+    Vec.push_mut (0, (2.0, 0.0)) (ref mut items)
+    Vec.push_mut (1, (3.0, nan)) (ref mut items)
+    for i in 2 ..< 22 do
+        let p =
+            if i == 5 then (nan, 0.0)
+            elif i == 21 then (1.0, 0.0)
+            else (9.0, 0.0)
+        Vec.push_mut (i, p) (ref mut items)
+    check_order (Vec.to_array items)
+
+test "GB53 exhaustive 0/1/NaN pairs up to length 4" =
+    for len in 0 ..= 4 do
+        let mut total = 1
+        for _ in 0 ..< len do total = total * 9
+        for mask in 0 ..< total do
+            let mut rem = mask
+            let mut arr: Vec<(i64 * (f64 * f64))> = Vec.with_cap len
+            for idx in 0 ..< len do
+                Vec.push_mut (idx, pair_of (rem % 9)) (ref mut arr)
+                rem = rem / 9
+            check_order (Vec.to_array arr)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let outcome = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+        assert_eq!(outcome.results.len(), 2);
+        for result in &outcome.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+
+    // Reflexive priority types (i64, string) must not even instantiate NaN sift-down paths.
+    let reflexive_only = r#"
+export def run :: i64
+fn run =
+    let mut q1: PriorityQueue<i64, i64> = PriorityQueue.empty()
+    PriorityQueue.push_mut 1 2 (ref mut q1)
+    PriorityQueue.push_mut 2 1 (ref mut q1)
+    let _ = PriorityQueue.pop_mut (ref mut q1)
+    let _ = PriorityQueue.pop_push_mut 3 4 (ref mut q1)
+    let _ = PriorityQueue.push_pop_mut 4 5 (ref mut q1)
+    let q2 = PriorityQueue.empty() |> PriorityQueue.push 1 "b" |> PriorityQueue.push 2 "a"
+    let (q2, _) = PriorityQueue.pop q2
+    let (q2, _) = PriorityQueue.pop_push 3 "c" q2
+    PriorityQueue.len (ref q2) + PriorityQueue.len (ref q1)
+"#;
+    let ir_mod = analyze(reflexive_only).unwrap();
+    let ir = llvm::emit_target(&ir_mod, llvm::Entry::Library, false).unwrap();
+    assert!(
+        !ir.contains("sift_down_nan"),
+        "sift_down_nan leaked into i64/string IR"
+    );
+    assert!(
+        !ir.contains("sift_down_hole_nan"),
+        "sift_down_hole_nan leaked into i64/string IR"
+    );
+}
