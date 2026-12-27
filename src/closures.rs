@@ -30,6 +30,45 @@ impl Checker<'_> {
     ) -> Result<TypedExpr, Diagnostic> {
         let scoped =
             std::mem::take(&mut self.scoped_callback_lambda) && kind == LambdaKind::Function;
+        let owned_names;
+        let mut names = names;
+        let mut body = body;
+        if kind == LambdaKind::Function
+            && let Some(expected_ty) = expected
+        {
+            let resolved = self.inference.resolve(expected_ty);
+            let mut target = &resolved;
+            while let Type::Reference(inner, false) = target {
+                target = inner;
+            }
+            if let Type::Function(fn_params, _) = target
+                && fn_params.pure
+                && fn_params.types.len() > names.len()
+            {
+                let mut combined = names.to_vec();
+                let mut current = body;
+                while combined.len() < fn_params.types.len()
+                    && let ExprKind::Lambda(inner_names, inner_body) = &current.kind
+                {
+                    if combined.len() + inner_names.len() > fn_params.types.len() {
+                        break;
+                    }
+                    let dup = inner_names.iter().any(|(name, _)| {
+                        name.text != "_" && combined.iter().any(|(prev, _)| prev.text == name.text)
+                    });
+                    if dup {
+                        break;
+                    }
+                    combined.extend(inner_names.iter().cloned());
+                    current = inner_body;
+                }
+                if combined.len() > names.len() {
+                    owned_names = combined;
+                    names = &owned_names;
+                    body = current;
+                }
+            }
+        }
         if kind == LambdaKind::Owned && names.len() != 1 {
             return Err(Diagnostic::of(
                 DiagnosticKind::OwnedFunctionParameterCount,
