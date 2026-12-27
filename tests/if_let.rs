@@ -1080,3 +1080,192 @@ pure def bad_user_atomic :: i64 -> Maybe<i64> = \m ->
     let err = analyze_with_edition(impure_src, Edition::E2027).unwrap_err();
     assert_eq!(err.code, "E1029", "{err:?}");
 }
+
+#[test]
+fn gd54_binding_if_owns_dedented_else_and_elif() {
+    let source = r#"
+def pick :: i64 -> string = \n ->
+    let word = if n == 2 then
+            "two"
+        else
+            "many"
+    word
+
+def pick_same_col :: i64 -> string = \n ->
+    let word = if n == 2 then
+            "two"
+    else
+            "many"
+    word
+
+def pick_mut :: i64 -> string = \n ->
+    let mut word = if n == 2 then
+            "two"
+        else
+            "many"
+    word
+
+def pick_elif :: i64 -> string = \n ->
+    let word = if n == 2 then
+            "two"
+        elif n == 3 then
+            "three"
+        else
+            "many"
+    word
+
+def check_unit :: i64 -> i64 = \n ->
+    let mut seen = 0
+    let () = if n > 0 then seen = n
+        else return -1
+    seen
+
+def let_bang_case :: i64 -> Maybe<string> = \n ->
+    Maybe {
+        let! word = if n == 2 then
+                Some "two"
+            else
+                Some "many"
+        return word
+    }
+
+def where_case :: i64 -> string = \n ->
+    | _ -> word
+    where
+        word = if n == 2 then
+                "two"
+            else
+                "many"
+
+def if_let_case :: Maybe<i64> -> i64 = \m ->
+    let v = if let Some n = m then n
+        else 7
+    v
+
+def braced_case :: i64 -> string = \n ->
+    { let word = if n == 2 then "two"
+    else "many"; word }
+
+def chained_let_else :: i64 -> i64 = \n ->
+    let Some v = if n > 0 then Some n
+        else None
+        else return -1
+    v
+
+def guarded :: i64 -> i64 = \n ->
+    let Some v = if n == 2 then Some 1 else None
+        else return 9
+    v
+
+def nested :: bool -> bool -> i64 = \a b ->
+    let mut x = 0
+    if a then if b then x = 1
+    else x = 2
+    x
+
+def outer :: bool -> bool -> i64 = \a b ->
+    let mut x = 0
+    if a then
+        let () = if b then x = 1
+    else
+        x = 2
+    x
+
+def mixed_elif :: i64 -> string = \n ->
+    let label = if n == 1 then
+        "one"
+        elif n == 2 then
+            "two"
+    else
+        "other"
+    label
+
+def comp_mixed_elif :: i64 -> Maybe<string> = \n ->
+    Maybe {
+        let label = if n == 1 then
+            "one"
+            elif n == 2 then
+                "two"
+        else
+            "other"
+        return label
+    }
+
+test "gd54 binding if else owner" =
+    assert (pick 2 == "two" && pick 3 == "many")
+    assert (pick_same_col 2 == "two" && pick_same_col 3 == "many")
+    assert (pick_mut 2 == "two" && pick_mut 3 == "many")
+    assert (pick_elif 2 == "two" && pick_elif 3 == "three" && pick_elif 4 == "many")
+    assert (mixed_elif 1 == "one" && mixed_elif 2 == "two" && mixed_elif 3 == "other")
+    assert (comp_mixed_elif 1 == Some "one" && comp_mixed_elif 2 == Some "two" && comp_mixed_elif 3 == Some "other")
+    assert (check_unit 5 == 5 && check_unit (-5) == -1)
+    assert (let_bang_case 2 == Some "two" && let_bang_case 3 == Some "many")
+    assert (where_case 2 == "two" && where_case 3 == "many")
+    assert (if_let_case (Some 4) == 4 && if_let_case None == 7)
+    assert (braced_case 2 == "two" && braced_case 3 == "many")
+    assert (chained_let_else 3 == 3 && chained_let_else 0 == -1)
+    assert (guarded 2 == 1 && guarded 3 == 9)
+    assert (nested false true == 2)
+    assert (outer true false == 0 && outer false true == 2)
+
+let top_word = if true then
+        "top"
+    else
+        "other"
+top_word
+"#;
+    let module = analyze_with_edition(source, Edition::E2027)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(
+        !module.warnings.iter().any(|w| w.code == "W1003"),
+        "unexpected W1003 warning: {:?}",
+        module.warnings
+    );
+    let report =
+        tsuzuri::driver::run_tests(&module, &tsuzuri::driver::TestOptions::default()).unwrap();
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
+
+    // Out-of-scope forms: dedented `else` is not owned by the inner `if`.
+    let assign_else = "\
+def f :: bool -> i64 = \\c ->
+    let mut x = 0
+    x = if c then 1
+    else 2
+    x
+";
+    assert_eq!(analyze(assign_else).unwrap_err().code, "E0002");
+
+    let return_else = "\
+def f :: bool -> i64 = \\c ->
+    return if c then 1
+    else 2
+";
+    assert_eq!(analyze(return_else).unwrap_err().code, "E0002");
+
+    // In `let x = 1 + if c then 2`, the `if` does not start the binding value, so `else` is read
+    // by `let ... else` and `if c then 2` still fails type checking (`E1003`).
+    let expr_else = "\
+def f :: bool -> i64 = \\c ->
+    let x = 1 + if c then 2
+    else 3
+    x
+";
+    assert_eq!(analyze(expr_else).unwrap_err().code, "E1003");
+
+    // `else if` does not inherit the enclosing binding's column for a dedented `else`.
+    let else_if_dedented = "\
+def f :: i64 -> string = \\n ->
+    let label = if n == 1 then
+        \"one\"
+        else if n == 2 then
+            \"two\"
+    else
+        \"other\"
+    label
+";
+    assert_eq!(analyze(else_if_dedented).unwrap_err().code, "E1003");
+}
