@@ -6155,3 +6155,45 @@ def start :: unit -> i32 = \\() -> 0
         .collect();
     assert!(lines.contains(&0) && lines.contains(&2), "{edits:?}");
 }
+
+#[test]
+fn ge02_lsp_reports_lone_cr_span_and_refuses_to_format_trailing_cr() {
+    use serde_json::json;
+
+    let main_text = "let a = 1\rtrue + a\n";
+    let first_text = "let   a = 1\nDebug.print a\r";
+    let second_text = "let a = 1\nDebug.print a\n\r";
+    let fixture = live::Fixture::new();
+    fixture.write("Main.tz", main_text);
+    fixture.write("First.tz", first_text);
+    fixture.write("Second.tz", second_text);
+    let mut server = live::Server::start(&fixture.uri(""), "utf-16");
+    let main_uri = fixture.uri("Main.tz");
+    let first_uri = fixture.uri("First.tz");
+    let second_uri = fixture.uri("Second.tz");
+    server.open(&main_uri, main_text);
+    server.open(&first_uri, first_text);
+    server.open(&second_uri, second_text);
+    server.settle();
+
+    let published = server.published(&main_uri);
+    let diags = published
+        .last()
+        .and_then(|v| v.as_array())
+        .unwrap_or_else(|| panic!("no diagnostics for Main.tz: {published:#?}"));
+    assert_eq!(diags.len(), 1, "{diags:#?}");
+    assert_eq!(diags[0]["code"], "E0001", "{diags:#?}");
+    assert_eq!(diags[0]["range"], range(0, 9, 10), "{diags:#?}");
+
+    for uri in [&first_uri, &second_uri] {
+        let formatted = server.request(
+            "textDocument/formatting",
+            json!({
+                "textDocument": {"uri": uri},
+                "options": {"tabSize": 4, "insertSpaces": true}
+            }),
+        );
+        assert!(formatted["result"].is_null(), "{uri}: {formatted}");
+    }
+    server.finish();
+}

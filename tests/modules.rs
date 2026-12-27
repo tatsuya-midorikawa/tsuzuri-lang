@@ -1192,15 +1192,24 @@ fn namespaces_qualify_modules_and_module_named_types() {
         "{}",
         error.message
     );
-    // A bare CR also ends a header line.
+    // CRLF ends a header line, while a bare CR is rejected with E0001 (GE02).
     analyze_modules(&[
+        ("Helper", "namespace lower::tools\r\n\r\ndef one :: i64 = 1\r\n"),
+        (
+            "Main",
+            "namespace App\r\nusing lower::tools\r\n\r\ndef answer :: i64 = \\() -> Helper.one()\r\n",
+        ),
+    ])
+    .unwrap();
+    let bare_cr = analyze_modules(&[
         ("Helper", "namespace lower::tools\r\rdef one :: i64 = 1\r"),
         (
             "Main",
             "namespace App\rusing lower::tools\r\rdef answer :: i64 = \\() -> Helper.one()\r",
         ),
     ])
-    .unwrap();
+    .unwrap_err();
+    assert_eq!(bare_cr.code, "E0001", "{}", bare_cr.message);
     // The same full name from two files.
     let error = analyze_modules(&[
         ("Shape", NS_SHAPE),

@@ -1826,3 +1826,15 @@ def checked :: Maybe<i64> -> Maybe<i64> -> Maybe<i64> = \\a b ->
         "{comp_formatted}"
     );
 }
+
+#[test]
+fn ge02_formatter_rejects_lone_carriage_return() {
+    for source in [
+        "let a = 1 // c\rDebug.print a\n",
+        "/* a\rb */\n0\n",
+        "let a = 1\r",
+    ] {
+        let err = format_source("Main.tz", source, SourceKind::Code).unwrap_err();
+        assert_eq!(err.code, "E0001", "{source:?}: {}", err.message);
+    }
+}

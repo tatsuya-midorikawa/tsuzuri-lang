@@ -7,10 +7,10 @@
 | 優先度 | P3（文書が対応すると書く改行コードは LF と CRLF だけで、実行した LF と CRLF のプログラムは文書どおりに動く） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [G07](_completed/G07-lsp.md)（`PositionMapper` を設計したチケット）, [E28](_completed/E28-tzlib-portable-package-archive.md)（単独の CR を `E2007` で拒否する `.tzlib` のチケット）, [GE06](GE06-diagnostic-caret-column-shift.md)（このチケットが変える `write_quote` を、キャレットの位置のために変えるチケット）, [PR81](../_perfs/PR81-fmt-quadratic-in-line-length.md)（`src/formatter.rs` の行の先頭の探し方を変えるチケット。行の区切りが `\r` と `\n` であることは変えない） |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 関連 | [G07](G07-lsp.md)（`PositionMapper` を設計したチケット）, [E28](E28-tzlib-portable-package-archive.md)（単独の CR を `E2007` で拒否する `.tzlib` のチケット）, [GE06](../GE06-diagnostic-caret-column-shift.md)（このチケットが変える `write_quote` を、キャレットの位置のために変えるチケット）, [PR81](../../_perfs/PR81-fmt-quadratic-in-line-length.md)（`src/formatter.rs` の行の先頭の探し方を変えるチケット。行の区切りが `\r` と `\n` であることは変えない） |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。単独の CR を含むソースを、コメントの中も含めて `E0001` で拒否する（案 A）。今は受理されるファイルがエラーになり、受理を固定する既存のテスト 2 件を変える。単独の CR を改行として扱う案 B と、字句解析を変えずに未対応だと文書に書く案 C は採らない |
 | 影響 | 単独の CR を含むソースファイル（行末が CR だけのファイル、`\r\r\n` を含むファイル、CRLF の LF だけが失われたファイルなど）と、それを開いた言語サーバーのクライアント |
@@ -208,7 +208,7 @@ let cex_trailing_cr () : Lemma (impl_pos unit16 [98; 13] 2 == 1 /\ off_of unit16
    - 構文解析キャッシュのキーはコンパイラの識別情報を含むので（`src/frontend_cache.rs:111-114`）、`FRONTEND_FORMAT` は上げません。
 4. **引用行の単独の CR を空白 1 文字にして表示します（`crates/tsuzuri-diagnostics/src/diagnostic.rs:767-776` の `write_quote`）**
    - この `E0001` の引用行は単独の CR を含みます。CR をそのまま端末に書くと、カーソルが行頭に戻って引用が上書きされます。`snippet` を作るときに `\r` を `' '` に置き換えます。文字数は変わらないので、キャレットの桁は変わりません。
-   - [GE06](GE06-diagnostic-caret-column-shift.md) も `write_quote` を変えます。どちらを先に直しても、もう一方の変更の内容は変わりません。
+   - [GE06](../GE06-diagnostic-caret-column-shift.md) も `write_quote` を変えます。どちらを先に直しても、もう一方の変更の内容は変わりません。
 5. **テストを直し、足します**
    - `src/lexer.rs` の単体テスト: `:1748` の入力を `"x\r\nusing a::b"` に変えます。`"let a = 1 // c\rb\n"`（14..15）、`"#!x\rlet a = 1\n"`（3..4）、`"/* a\rb */"`（4..5）、`"a\r"`（1..2）、`"a\r\r\nb"`（1..2）が `lone_carriage_return` を 1 件出すことと、「変えてはいけない動作」の表の内容が診断を出さないことを確かめます。
    - `tests/modules.rs:1026-1034`（`suite_frontend`）: 改行を `\r\n` に変えて受理を確かめ、単独の CR のままの版が `E0001` になることも確かめます。
@@ -238,22 +238,40 @@ let cex_trailing_cr () : Lemma (impl_pos unit16 [98; 13] 2 == 1 /\ off_of unit16
 
 ## 受け入れ条件
 
-- [ ] `src/lsp.rs` の単体テストで、手順 5 の 5 つのテキストの `offset(position(o))` が、CRLF の途中を除くどの文字境界でも `o` に戻る（UTF-8 と UTF-16）。
-- [ ] 「変えてはいけない動作」の 3 つのプログラムの標準出力・標準エラー出力・終了コードが、`-O0` と `-O3` で変わらない。
-- [ ] LF だけと CRLF だけのドキュメントで、診断の範囲と整形の編集が変わらない（`cargo nextest run --locked --test suite_tooling lsp::`）。
-- [ ] 差異 1 の最初のプログラムの `tsuzuri run Main.tz -O0` が `1:15` の `E0001` を出し、終了コード 1 で終わる。`--json` の `kind` は `lone_carriage_return` で、`span` は `"start":14,"end":15` になる。
-- [ ] 差異 1 の表のうち LF と CRLF の 2 行を除く 9 行のプログラムが、`E0001` を 1 件だけ出す。`tsuzuri fmt` も `E0001` で終わり、ファイルを変えない。
-- [ ] `repro.mjs` の `Main.tz` の診断が `E0001` 1 件になり（スクリプトの `E1005` を `E0001` に変えて確かめる）、`First.tz` と `Second.tz` の整形の結果が `null` になる。
-- [ ] 差異 1 の最初のプログラムのテキスト形式の診断に、CR のバイトが含まれない。
-- [ ] `cargo nextest run --locked --lib lexer::tests`、`cargo nextest run --locked --lib lsp::tests`、`cargo nextest run --locked --test suite_frontend modules::`、`cargo nextest run --locked --test suite_frontend formatter::`、`cargo nextest run --locked --test suite_frontend diagnostic` が通る。
-- [ ] `docs/language/01-overview-and-declarations.md` と `docs/stability.md` に手順 6 の内容が書かれ、`node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通る。
+- [x] `src/lsp.rs` の単体テストで、手順 5 の 5 つのテキストの `offset(position(o))` が、CRLF の途中を除くどの文字境界でも `o` に戻る（UTF-8 と UTF-16）。
+- [x] 「変えてはいけない動作」の 3 つのプログラムの標準出力・標準エラー出力・終了コードが、`-O0` と `-O3` で変わらない。
+- [x] LF だけと CRLF だけのドキュメントで、診断の範囲と整形の編集が変わらない（`cargo nextest run --locked --test suite_tooling lsp::`）。
+- [x] 差異 1 の最初のプログラムの `tsuzuri run Main.tz -O0` が `1:15` の `E0001` を出し、終了コード 1 で終わる。`--json` の `kind` は `lone_carriage_return` で、`span` は `"start":14,"end":15` になる。
+- [x] 差異 1 の表のうち LF と CRLF の 2 行を除く 9 行のプログラムが、`E0001` を 1 件だけ出す。`tsuzuri fmt` も `E0001` で終わり、ファイルを変えない。
+- [x] `repro.mjs` の `Main.tz` の診断が `E0001` 1 件になり（スクリプトの `E1005` を `E0001` に変えて確かめる）、`First.tz` と `Second.tz` の整形の結果が `null` になる。
+- [x] 差異 1 の最初のプログラムのテキスト形式の診断に、CR のバイトが含まれない。
+- [x] `cargo nextest run --locked --lib lexer::tests`、`cargo nextest run --locked --lib lsp::tests`、`cargo nextest run --locked --test suite_frontend modules::`、`cargo nextest run --locked --test suite_frontend formatter::`、`cargo nextest run --locked --test suite_frontend diagnostic` が通る。
+- [ ] `docs/language/01-overview-and-declarations.md` と `docs/stability.md` に手順 6 の内容が書かれ、`node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通る（章文書は更新済み、`gen-docs.mjs` と `check-pr-ready.mjs` はバッチ統合フェーズで実行）。
 
 ## 対象外
 
-- キャレットの位置が 10 行目以降とタブの後でずれる件は [GE06](GE06-diagnostic-caret-column-shift.md) で扱います。
-- `tsuzuri fmt` のほかの不具合（空白の誤りと、コンパイラが受理するプログラムの拒否）は [GD93](_completed/GD93-formatter-keyword-member-names-and-and-bang.md)・[GC38](_completed/GC38-fmt-refuses-accepted-layouts.md)・[GC51](GC51-fmt-prefix-operator-in-parentheses.md) で扱います。
-- `Iter.lines_bytes` などが最後の行の `\r` を捨てる不具合は [GC49](GC49-iter-lines-keep-final-carriage-return.md) で扱います。実行時のデータの行の分割で、ソースの読み方とは別の処理です。
+- キャレットの位置が 10 行目以降とタブの後でずれる件は [GE06](../GE06-diagnostic-caret-column-shift.md) で扱います。
+- `tsuzuri fmt` のほかの不具合（空白の誤りと、コンパイラが受理するプログラムの拒否）は [GD93](GD93-formatter-keyword-member-names-and-and-bang.md)・[GC38](GC38-fmt-refuses-accepted-layouts.md)・[GC51](../GC51-fmt-prefix-operator-in-parentheses.md) で扱います。
+- `Iter.lines_bytes` などが最後の行の `\r` を捨てる不具合は [GC49](../GC49-iter-lines-keep-final-carriage-return.md) で扱います。実行時のデータの行の分割で、ソースの読み方とは別の処理です。
 - VS Code 拡張の `sourcePosition` は変えません。`E0001` の位置（最初の単独の CR）までに単独の CR がないので、言語サーバーと同じ位置になります。
 - `IO.gets` などが実行時の入力から読む CR と、`TensorCodec` が読むテキストの CR の扱いは変えません。
 - `Tsuzuri.toml` の改行の扱いと、`.tzlib` の `E2007` は変えません。
 - U+2028・U+2029・U+0085 を行の終わりとして扱うかどうかは調べていません。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`: `since "2026.12.22+stable.1"` に `LoneCarriageReturn`（`lone_carriage_return`、`E0001`）を追加した。
+  - `crates/tsuzuri-diagnostics/src/diagnostic.rs`: `write_quote` で引用行の `\r` を空白 1 文字へ置換し、テキスト診断に CR バイトが混入しないようにした。
+  - `src/lexer.rs`: `lone_carriage_return` を追加し、`tokenize` で最初の単独 CR を `E0001`（`lone_carriage_return`）として 1 件報告し、`span.start` 順に整列するようにした。
+  - `src/lsp.rs`: `PositionMapper::position` と `offset` が CRLF の CR のみを除き、単独 CR を保持して互いに逆関数となるように修正した。
+  - テスト更新・追加: `src/lexer.rs`, `src/lsp.rs`, `tests/modules.rs`, `tests/formatter.rs`, `tests/lsp.rs`, `tests/diagnostic_v2.rs`。
+  - 文書更新: `docs/language/01-overview-and-declarations.md`, `docs/stability.md`, `src/explain/codes/E0001.md`（生成ブロック `docs/language/07-diagnostics.md` と `docs/language.md` の再生成はバッチ統合フェーズで `gen-docs.mjs` により反映）。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --status-level pass --lib lexer::tests lsp::tests`: 32 passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --status-level pass --test suite_frontend modules:: formatter:: diagnostic`: 159 passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --status-level pass --test suite_tooling lsp:: explain::`: 106 passed
+  - `target/debug/tsuzuri check --json` / `fmt` / `run -O0` で単独 CR の拒否と LF・CRLF・BOM・shebang の維持を確認した。
+- 変更ファイル: `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `crates/tsuzuri-diagnostics/src/diagnostic.rs`, `src/lexer.rs`, `src/lsp.rs`, `src/explain/codes/E0001.md`, `tests/modules.rs`, `tests/formatter.rs`, `tests/lsp.rs`, `tests/diagnostic_v2.rs`, `docs/language/01-overview-and-declarations.md`, `docs/stability.md`, `_features/_completed/GE02-lone-cr-handling-differs-between-tools.md`

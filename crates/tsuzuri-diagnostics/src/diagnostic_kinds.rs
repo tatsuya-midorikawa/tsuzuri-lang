@@ -1164,6 +1164,8 @@ diagnostic_kinds! {
         (TzlibInvalid, "tzlib_invalid", "E2007"),
     }
     since "2026.12.22+stable.1" {
+        // E0001
+        (LoneCarriageReturn, "lone_carriage_return", "E0001"),
         // E0002
         (InvalidNewtypeDeclaration, "invalid_newtype_declaration", "E0002"),
         // E1003

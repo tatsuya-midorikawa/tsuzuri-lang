@@ -321,6 +321,14 @@ pub fn lex_with_trivia(source: &str, edition: Edition) -> Result<Vec<TokenWithTr
     Ok(result)
 }
 
+/// The first `\r` that no `\n` follows.
+fn lone_carriage_return(source: &str) -> Option<usize> {
+    source
+        .match_indices('\r')
+        .map(|(at, _)| at)
+        .find(|at| source.as_bytes().get(at + 1) != Some(&b'\n'))
+}
+
 fn tokenize(
     source: &str,
     recovering: bool,
@@ -337,14 +345,23 @@ fn tokenize(
             )],
         );
     }
-    Lexer {
+    let (tokens, mut diagnostics) = Lexer {
         source,
         position: content_start(source),
         holes: Vec::new(),
         edition,
         gated,
     }
-    .tokens(recovering)
+    .tokens(recovering);
+    if let Some(at) = lone_carriage_return(source) {
+        diagnostics.push(Diagnostic::of(
+            DiagnosticKind::LoneCarriageReturn,
+            "a carriage return must be followed by a line feed; save the file with LF or CRLF line endings",
+            Span::new(at, at + 1),
+        ));
+        diagnostics.sort_by_key(|diagnostic| diagnostic.span.start);
+    }
+    (tokens, diagnostics)
 }
 
 /// Turns the `::` of namespace paths such as `Sample::Shape.area` into
@@ -1748,7 +1765,7 @@ mod tests {
             ("namespace sample::tools", vec![PathSep]),
             ("using Sample::Features", vec![PathSep]),
             ("x\nusing a::b", vec![PathSep]),
-            ("x\rusing a::b", vec![PathSep]),
+            ("x\r\nusing a::b", vec![PathSep]),
             ("f using a::b", vec![DoubleColon]),
             ("def area::Sample::Shape", vec![DoubleColon, PathSep]),
             ("rec go::i64", vec![DoubleColon]),
@@ -1764,6 +1781,49 @@ mod tests {
                 .filter(|kind| matches!(kind, PathSep | DoubleColon))
                 .collect();
             assert_eq!(separators, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn ge02_rejects_lone_carriage_return_and_accepts_lf_and_crlf() {
+        for (source, expected_start) in [
+            ("let a = 1 // c\rb\n", 14usize),
+            ("#!x\rlet a = 1\n", 3),
+            ("/* a\rb */", 4),
+            ("a\r", 1),
+            ("a\r\r\nb", 1),
+        ] {
+            let (_, diagnostics) = lex_all(source);
+            assert_eq!(diagnostics.len(), 1, "{source:?}: {diagnostics:?}");
+            assert_eq!(diagnostics[0].code, "E0001", "{source:?}");
+            assert_eq!(
+                diagnostics[0].kind,
+                Some(DiagnosticKind::LoneCarriageReturn.id()),
+                "{source:?}"
+            );
+            assert_eq!(
+                diagnostics[0].span,
+                Span::new(expected_start, expected_start + 1),
+                "{source:?}"
+            );
+        }
+
+        // A lone CR inside a string literal still reports `raw_newline_in_string` first.
+        let string_err = lex("\"a\rb\"").unwrap_err();
+        assert_eq!(string_err.code, "E0001");
+        assert_eq!(
+            string_err.kind,
+            Some(DiagnosticKind::RawNewlineInString.id())
+        );
+
+        // LF, CRLF, mixed LF/CRLF, BOM+CRLF, shebang+CRLF, and escaped `\r` remain accepted.
+        for valid in [
+            "/// one\r\ndef one :: i64 = 1\n// c\r\nlet s = \"a\\rb\"\r\n/* x\r\ny */\nDebug.print s.length\r\nDebug.print (one())\n",
+            "\u{feff}let a = 1\r\nDebug.print a\r\n",
+            "#!/usr/bin/env tsuzuri script\r\nDebug.print 4\r\n",
+        ] {
+            let (_, diagnostics) = lex_all(valid);
+            assert!(diagnostics.is_empty(), "{valid:?}: {diagnostics:?}");
         }
     }
 

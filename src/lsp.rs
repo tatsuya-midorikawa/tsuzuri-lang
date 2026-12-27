@@ -140,7 +140,10 @@ impl PositionMapper {
             return None;
         }
         let line = self.starts.partition_point(|start| *start <= offset) - 1;
-        let prefix = text.get(self.starts[line]..offset)?.trim_end_matches('\r');
+        let mut prefix = text.get(self.starts[line]..offset)?;
+        if text.as_bytes().get(offset) == Some(&b'\n') {
+            prefix = prefix.strip_suffix('\r').unwrap_or(prefix);
+        }
         let character = match self.encoding {
             PositionEncoding::Utf8 => prefix.len(),
             PositionEncoding::Utf16 => prefix.encode_utf16().count(),
@@ -153,7 +156,11 @@ impl PositionMapper {
         let character = usize::try_from(position.get("character")?.as_u64()?).ok()?;
         let start = *self.starts.get(line)?;
         let end = self.starts.get(line + 1).copied().unwrap_or(text.len());
-        let text = text.get(start..end)?.trim_end_matches(['\r', '\n']);
+        let text = text.get(start..end)?;
+        let text = match text.strip_suffix('\n') {
+            Some(line) => line.strip_suffix('\r').unwrap_or(line),
+            None => text,
+        };
         match self.encoding {
             PositionEncoding::Utf8 => (character <= text.len() && text.is_char_boundary(character))
                 .then_some(start + character),
@@ -4990,6 +4997,35 @@ mod tests {
             None
         );
         assert_eq!(mapper.position(text, 2), None);
+    }
+
+    #[test]
+    fn ge02_positions_roundtrip_around_lone_cr() {
+        for text in ["a\rb", "a\r\rb", "b\r", "a\r\nb\r", "a\r\r\nb"] {
+            for encoding in [PositionEncoding::Utf8, PositionEncoding::Utf16] {
+                let mapper = PositionMapper::new(text, encoding);
+                for offset in 0..=text.len() {
+                    if !text.is_char_boundary(offset) {
+                        continue;
+                    }
+                    // Skip the boundary between `\r` and `\n` in a CRLF pair.
+                    if offset > 0
+                        && text.as_bytes()[offset - 1] == b'\r'
+                        && text.as_bytes().get(offset) == Some(&b'\n')
+                    {
+                        continue;
+                    }
+                    let pos = mapper
+                        .position(text, offset)
+                        .unwrap_or_else(|| panic!("{text:?}@{offset}"));
+                    assert_eq!(
+                        mapper.offset(text, &pos),
+                        Some(offset),
+                        "{text:?}@{offset} -> {pos}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
