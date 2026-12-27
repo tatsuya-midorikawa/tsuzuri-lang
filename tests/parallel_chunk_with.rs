@@ -191,7 +191,7 @@ deref out[0]"#,
     );
 
     // 5. `!Sync` shared (`Rc`, `ref mut`), `extern type local` in callback, `pure def`, partial application,
-    // and keeping `Routine.scope` strict on `Tensor.View`.
+    // and `Routine.scope` accepting `Tensor.View` (GB26 / D-75).
     rejects(
         r#"let rc = Rc.new 1
 let mut out = [0, 0]
@@ -234,11 +234,10 @@ let f = Parallel.for_each_chunk_with 1 (ref s) (\_ _ (_c: ref mut [i64..]) -> ()
 0"#,
         "E1013",
     );
-    rejects(
+    emits(
         r#"let t = Tensor.of_array [2] [1.0, 2.0]
 let v = Tensor.view (ref t)
 let _ = Routine.scope (ref v) 2 (\_ i -> i)
 0"#,
-        "E1013",
     );
 }
