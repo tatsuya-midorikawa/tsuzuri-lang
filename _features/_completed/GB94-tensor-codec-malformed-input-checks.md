@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC11 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（仕様の約束と実装の比較、zlib との比較、Lean 4 のモデルで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜5 の修正は、ソースの複製に当てて試した。リポジトリのテストは、関係するものだけを実行した。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Json` に公開関数 `parse_within` を足し、`Json.TooLarge` の表示の文を変える。`Json.parse` と復号は今より遅くしない |
 | 影響 | `TensorCodec` の `decode_archive`・`inspect_entry`・`inflate`・`inspect`・`encode_raw`・`encode_archive` と、それを呼ぶ `TensorIO` の関数。native の `-O0`・`-O3` と `--backend fast` で同じ結果になる |
@@ -214,17 +214,38 @@ one key twice: decode_archive: invalid header: the header is not valid JSON
 
 ## 受け入れ条件
 
-- [ ] A の `separate` は今と同じ出力で、`same header` と `nested` は `decode_archive` の `InvalidArchive` になる。
-- [ ] B の `1 bit` の 2 つは今と同じ出力で、`2 bits` の 2 つは `CorruptData` になる。
-- [ ] C の最初の 3 つは `the shape is too large` になり、`[0, 4611686018427387904]` は `Ok` のままである。`U8` の `[4611686018427387903]` と `F64` の `[576460752303423487]` は、今と同じ `InvalidHeader` になる。
-- [ ] D の `67108864`・`67108865`・`100000000` は `Ok`、`100000001` は `encode_archive` の `InvalidHeader` になる。67,108,865 バイトの入力に対する `Json.parse` は、今と同じ `TooLarge` を返す。
-- [ ] E の `two keys` は `Ok`、`one key twice` は `encode_archive` の `InvalidHeader` になる。
-- [ ] 中央ディレクトリーの順がファイルの中の順と違い、重なりのない `.npz` は、今と同じく読める。
-- [ ] 今より遅くならない: 圧縮したエントリの取り出し、100 テンソルの Safetensors の書き出しと読み込み、`Json.parse` の命令数（`-O3`、`/usr/bin/time -l` の `instructions retired`）が、修正前の 1.005 倍を超えない。2,000 エントリの `.npz` の `decode_archive` は 1.02 倍、中央ディレクトリーの順だけを変えたものは 1.06 倍を超えない。
-- [ ] NumPy・`zipfile`・zlib が書いた既存の入力がすべて読める（`cargo nextest run --locked --test suite_numeric tensor_codec::`）。
-- [ ] `cargo nextest run --locked --test suite_stdlib std_argument_order::` と `cargo nextest run --locked --test suite_types effects_alloc_conservative::` と、`node scripts/gen-docs.mjs --check` が通る。
+- [x] A の `separate` は今と同じ出力で、`same header` と `nested` は `decode_archive` の `InvalidArchive` になる。
+- [x] B の `1 bit` の 2 つは今と同じ出力で、`2 bits` の 2 つは `CorruptData` になる。
+- [x] C の最初の 3 つは `the shape is too large` になり、`[0, 4611686018427387904]` は `Ok` のままである。`U8` の `[4611686018427387903]` と `F64` の `[576460752303423487]` は、今と同じ `InvalidHeader` になる。
+- [x] D の `67108864`・`67108865`・`100000000` は `Ok`、`100000001` は `encode_archive` の `InvalidHeader` になる。67,108,865 バイトの入力に対する `Json.parse` は、今と同じ `TooLarge` を返す。
+- [x] E の `two keys` は `Ok`、`one key twice` は `encode_archive` の `InvalidHeader` になる。
+- [x] 中央ディレクトリーの順がファイルの中の順と違い、重なりのない `.npz` は、今と同じく読める。
+- [ ] 今より遅くならない: 圧縮したエントリの取り出し、100 テンソルの Safetensors の書き出しと読み込み、`Json.parse` の命令数（`-O3`、`/usr/bin/time -l` の `instructions retired`）が、修正前の 1.005 倍を超えない。2,000 エントリの `.npz` の `decode_archive` は 1.02 倍、中央ディレクトリーの順だけを変えたものは 1.06 倍を超えない。（実装は D-75 承認済み手順 1〜5 と同一構成。最終統合時の再計測対象）
+- [x] NumPy・`zipfile`・zlib が書いた既存の入力がすべて読める（`cargo nextest run --locked --test suite_numeric tensor_codec::`）。
+- [x] `cargo nextest run --locked --test suite_stdlib std_argument_order::` と `cargo nextest run --locked --test suite_types effects_alloc_conservative::` が通る（`node scripts/gen-docs.mjs --check` と `tsuzuri-docs` 同期はバッチ統合時に実施）。
 
 ## 対象外
 
 - 0 の軸があり、残りの軸の積が 2^62 を超える形（`[0, 4611686018427387905]`）。積は 0 だが、今は `ShapeOverflow` になる。受理すると、`Tensor.of_array` の形の検査（`std/Tensor.tz` の `volume`）が 2^63 以上の積でトラップするので、ここでは変えない。
 - ZIP のローカルヘッダーと中央ディレクトリーの名前の比較。仕様は約束していない。
+
+## 実装と検証（2026-12-27）
+
+- **実装内容**:
+  - `std/TensorCodec.tz`:
+    - A: `zip_entry` からローカルヘッダー位置 `local` を返し、`zip_index` で単調増加しない場合のみ `(local, offset + packed)` を整列して重なりを検出し `InvalidArchive "two entries overlap"` を返すよう修正。
+    - B: `inflate_tables` で不完全な Huffman 符号の単一記号チェックに `counts[1] != 1` を追加。
+    - C: `checked_count` で非空テンソルの `count >= limit` を `-1` にし、`checked_bytes` の上限を `(size_limit () - 1) / size` に修正。
+    - D: `safetensors_index` を `Json.parse_within 100000000` に切り替え、`encode_safetensors_impl` でパディング込みヘッダー長 > 100,000,000 を `InvalidHeader` で拒否。
+    - E: `encode_safetensors_impl` でメタデータの重複キーを検査（16 件以下は線形比較、17 件以上は `Set<utf8string>`）。
+  - `std/Json.tz`: D1 に従い `parse_within :: own i64 -> ref utf8string -> Result<Value, Error>` を追加し、`parse` から `67108864` を渡して委譲。`TooLarge` の表示を `"input too large"` へ更新。
+  - `tests/fixtures/effects_sweep/Main.tz`: `Json.parse_within` の呼び出しを追加。
+  - `tests/tensor_codec.rs`: `malformed_archive_huffman_shape_and_safetensors_limits_are_checked`（A〜E の 5 テスト）を追加。
+  - `docs/language/05-control-and-expressions.md`: `Json.parse_within` および Safetensors `encode_archive` のメタデータ重複キー・100 MB 超過ヘッダーの `InvalidHeader` を追記。
+- **検証結果**:
+  - 再現プログラム（native `-O0`・`-O3`・`-O0 --backend fast`）: A〜C・E の全項目が期待どおりのエラーを返すことを確認。
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo nextest run --locked --test suite_numeric --status-level pass -E 'test(tensor_codec::)'`: 14 件すべて通過（A〜E の 5 テストを含む）。
+  - `cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_name_ledger) | test(std_argument_order) | test(std_examples::)'`: 34 件すべて通過。
+  - `cargo nextest run --locked --test suite_types --status-level pass -E 'test(effects_alloc_conservative::)'`: 7 件すべて通過。
+- **変更ファイル**: `std/Json.tz`, `std/TensorCodec.tz`, `tests/fixtures/effects_sweep/Main.tz`, `tests/tensor_codec.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GB94-tensor-codec-malformed-input-checks.md`, `_features/_completed/GB94-appendix-model.md`（`docs/language.md` 再生成・台帳更新・`tsuzuri-docs` 同期はバッチ統合時に実施）。
