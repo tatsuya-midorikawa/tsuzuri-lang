@@ -176,6 +176,7 @@ const suites = {
       ["semaphore_limit", [], 11n],
       ["sync_map", [], 2n * (799n * 800n / 2n) * 1000n + 800n],
       ["sync_arrays", [], 6n * 1000n + 2n * 100n + 6n * 10n + 1n],
+      ["rw_reader_not_starved", [], 1n],
     ],
     traps: [["negative_counter", []], ["mutex_same_nested", []], ["rw_nested", []], ["semaphore_over", []],
       ["semaphore_weight", []]],
