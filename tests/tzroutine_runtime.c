@@ -1151,6 +1151,46 @@ static void recover_body(void) {
     CHECK(tsuzuri_tz_sleep(1000000) == 0);
     _exit(46);
 }
+/* GC28 (B): a doomed waiting writer whose removal leaves no writer/waiters must wake sleeping readers. */
+typedef struct {
+    _Atomic uint64_t word;
+    tzr_chan *ready, *release, *done;
+} rw_doom_state;
+static void rw_doom_holder(void *env) {
+    rw_doom_state *st = env;
+    CHECK(tsuzuri_tz_rw_read_lock(&st->word) == 0);
+    int64_t one = 1;
+    CHECK(tsuzuri_tz_chan_send(st->ready, &one, 1) == TZR_OK);
+    CHECK(tsuzuri_tz_chan_recv(st->release, &one, 1) == TZR_CLOSED);
+    tsuzuri_tz_rw_read_unlock(&st->word);
+}
+static void rw_doom_reader(void *env) {
+    rw_doom_state *st = env;
+    while ((atomic_load(&st->word) & TZR_RW_WAITERS) == 0) CHECK(tsuzuri_tz_sleep(100000) == 0);
+    CHECK(tsuzuri_tz_rw_read_lock(&st->word) == 0);
+    tsuzuri_tz_rw_read_unlock(&st->word);
+    int64_t one = 1;
+    CHECK(tsuzuri_tz_chan_send(st->done, &one, 1) == TZR_OK);
+}
+static void rw_doomed_writer_body(void) {
+    start_watchdog();
+    rw_doom_state st = {0, chan_make(8, 1), chan_make(8, 0), chan_make(8, 1)};
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(rw_doom_holder, &st);
+    int64_t v = 0;
+    CHECK(tsuzuri_tz_chan_recv(st.ready, &v, 1) == TZR_OK);
+    tsuzuri_tz_go(rw_doom_reader, &st);
+    CHECK(tsuzuri_tz_rw_write_lock(&st.word) == 2);
+    /* Reader must have been woken by the doomed writer and finish while holder still holds read lock. */
+    CHECK(tsuzuri_tz_chan_recv(st.done, &v, 1) == TZR_OK && v == 1);
+    CHECK(tsuzuri_tz_chan_close(st.release) == TZR_OK);
+    join(scope);
+    CHECK(atomic_load(&st.word) == 0);
+    free(st.ready);
+    free(st.release);
+    free(st.done);
+    _exit(48);
+}
 static void test_detector(void) {
     int s = run_child("child-exit-deadlock");
     CHECK_EXITED(s, 44);
@@ -1160,6 +1200,8 @@ static void test_detector(void) {
     }
     s = run_child("child-recover");
     CHECK_EXITED(s, 46);
+    s = run_child("child-rw-doomed-writer");
+    CHECK_EXITED(s, 48);
     s = run_child_with("child-big-select", "64"); /* 64 KiB stacks */
     CHECK_EXITED(s, 0);
     printf("detector and large select: ok\n");
@@ -2084,6 +2126,60 @@ static void test_rw_writers_first(void) {
         CHECK(atomic_load(&pref_word) == 0);
     }
     printf("rw writers first: ok\n");
+}
+
+/* GC28 (A): a reader rejected after a write unlock and still blocked > 1 ms later becomes late and
+ * is admitted ahead of waiting writers when the current writer unlocks. Each handoff queues a
+ * relay writer before unlocking so `TZR_RW_WAITERS` is non-zero while the reader wakes and cannot
+ * sneak in ahead of the stage-1 rejection. */
+struct rw_relay {
+    _Atomic int held;
+    _Atomic int release;
+};
+static void rw_relay_writer(void *env) {
+    struct rw_relay *r = (struct rw_relay *)env;
+    CHECK(tsuzuri_tz_rw_write_lock(&pref_word) == 0);
+    atomic_store_explicit(&r->held, 1, memory_order_release);
+    while (atomic_load_explicit(&r->release, memory_order_acquire) == 0) CHECK(tsuzuri_tz_sleep(100000) == 0);
+    tsuzuri_tz_rw_write_unlock(&pref_word);
+}
+static void test_rw_late_reader(void) {
+    for (int round = 0; round < 20; round++) {
+        struct rw_relay r1 = {0, 0};
+        struct rw_relay r2 = {0, 0};
+        atomic_store(&pref_count, 0);
+        CHECK(tsuzuri_tz_rw_write_lock(&pref_word) == 0);
+        void *scope = tsuzuri_tz_scope_enter();
+        tsuzuri_tz_go(pref_reader, NULL);
+        while (queued_waiters((char *)&pref_word + 1) == 0) CHECK(tsuzuri_tz_sleep(100000) == 0);
+        /* Stage 1: queue relay writer 1 so `TZR_RW_WAITERS != 0` forces `pref_reader` to reject
+         * (`saw_write = 1`, recording `since`) and re-park even if scheduled before `r1`. */
+        tsuzuri_tz_go(rw_relay_writer, &r1);
+        while ((atomic_load(&pref_word) & TZR_RW_WAITERS) != TZR_RW_WAITER) CHECK(tsuzuri_tz_sleep(100000) == 0);
+        tsuzuri_tz_rw_write_unlock(&pref_word);
+        while (atomic_load_explicit(&r1.held, memory_order_acquire) == 0 ||
+               queued_waiters((char *)&pref_word + 1) == 0) {
+            CHECK(tsuzuri_tz_sleep(100000) == 0);
+        }
+        /* Hold write lock for 2 ms (> 1 ms threshold), then hand off to relay writer 2 so the
+         * reader either sets `TZR_RW_LATE` under `r2` or beats `r2` directly after becoming late. */
+        CHECK(tsuzuri_tz_sleep(2000000) == 0);
+        tsuzuri_tz_go(rw_relay_writer, &r2);
+        while ((atomic_load(&pref_word) & TZR_RW_WAITERS) != TZR_RW_WAITER) CHECK(tsuzuri_tz_sleep(100000) == 0);
+        atomic_store_explicit(&r1.release, 1, memory_order_release);
+        while (atomic_load_explicit(&r2.held, memory_order_acquire) == 0) CHECK(tsuzuri_tz_sleep(100000) == 0);
+        while (atomic_load(&pref_count) == 0 && (atomic_load(&pref_word) & TZR_RW_LATE) == 0) {
+            CHECK(tsuzuri_tz_sleep(100000) == 0);
+        }
+        tsuzuri_tz_go(pref_writer, (void *)(intptr_t)1);
+        tsuzuri_tz_go(pref_writer, (void *)(intptr_t)2);
+        while ((atomic_load(&pref_word) & TZR_RW_WAITERS) != 2 * TZR_RW_WAITER) CHECK(tsuzuri_tz_sleep(100000) == 0);
+        atomic_store_explicit(&r2.release, 1, memory_order_release);
+        join(scope);
+        CHECK(atomic_load(&pref_count) == 3 && pref_order[0] == 0);
+        CHECK(atomic_load(&pref_word) == 0);
+    }
+    printf("rw late reader: ok\n");
 }
 
 /* Once: 16 callers at once, the function runs once and everyone returns after it */
@@ -6053,6 +6149,7 @@ int main(int argc, char **argv) {
     if (only && strcmp(only, "child-exit-deadlock") == 0) exit_deadlock_body();
     if (only && strcmp(only, "child-timer-deadlock") == 0) timer_deadlock_body();
     if (only && strcmp(only, "child-recover") == 0) recover_body();
+    if (only && strcmp(only, "child-rw-doomed-writer") == 0) rw_doomed_writer_body();
     if (only && strcmp(only, "child-report") == 0) report_body();
     if (only && strcmp(only, "child-pseudo-outside") == 0) pseudo_outside_body();
     if (only && strcmp(only, "child-anchor-shared-deadlock") == 0) anchor_shared_deadlock_body();
@@ -6132,6 +6229,7 @@ int main(int argc, char **argv) {
     RUN("mutex32", test_mutex32());
     RUN("rwmutex", test_rwmutex());
     RUN("rw_writers_first", test_rw_writers_first());
+    RUN("rw_late_reader", test_rw_late_reader());
     RUN("once", test_once());
     RUN("cond", test_cond());
     RUN("semaphore", test_semaphore());

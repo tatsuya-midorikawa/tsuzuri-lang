@@ -338,3 +338,30 @@ fn sync_arrays =
     let cond = Cond.create ()
     let seen = Cond.wait_with (ref cond) (ref lock) (\values -> values.length == 1) (\values -> values.length)
     total * 1000 + length * 100 + first * 10 + seen
+
+// GC28: two continuous writers (0.1 ms per write, capped at 10,000 total writes or reader entry)
+// must not starve a waiting reader; reader enters well before 5,000 writes.
+record RwStarve { count: RwMutex<i64>, done: Atomic<bool> }
+
+export def rw_reader_not_starved :: i64
+fn rw_reader_not_starved =
+    let state = RwStarve { count: RwMutex.create 0i64, done: Atomic.create false }
+    let results = Routine.scope (ref state) 3 (\s index ->
+        if index == 0 then {
+            Time.sleep (5 * Time.millisecond());
+            let seen = RwMutex.with_read (ref s.count) (\c -> deref c);
+            Atomic.store (ref s.done) true;
+            seen
+        } else {
+            let mut active = true;
+            while active && not (Atomic.load (ref s.done)) do
+                RwMutex.with_write (ref s.count) (\c -> {
+                    if deref c >= 10000i64 then active = false
+                    else {
+                        deref c = deref c + 1;
+                        Time.sleep (100 * Time.microsecond())
+                    }
+                });
+            0
+        })
+    if results[0] < 5000i64 then 1 else 0

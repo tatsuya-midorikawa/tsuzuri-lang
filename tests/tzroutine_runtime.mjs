@@ -22,7 +22,7 @@ const source = "tests/tzroutine_runtime.c";
 const cases = ["spawn", "tree", "pingpong", "mpmc", "select", "relay", "mutex", "waitgroup", "sleep",
   "external", "deep", "fp", "stack_size", "tiered_stacks", "failures", "fp_mode", "wake_many", "count_after_join", "detector",
   "starvation", "select_same", "boundary", "report", "blocking", "donor", "timer_channel", "timer_stop", "timer_senders",
-  "ticker", "ticker_drop", "after_func", "boundary_timers", "sleep_ms_hook", "timer_hires", "mutex32", "rwmutex", "rw_writers_first", "once", "cond",
+  "ticker", "ticker_drop", "after_func", "boundary_timers", "sleep_ms_hook", "timer_hires", "mutex32", "rwmutex", "rw_writers_first", "rw_late_reader", "once", "cond",
   "semaphore", "context_tree", "context_deadline", "context_release", "context_deadline_race", "context_after",
   "context_expire_boundary", "context_users", "context_done_race",
   "parallel", "scope_run",

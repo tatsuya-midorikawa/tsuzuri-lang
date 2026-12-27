@@ -1488,7 +1488,7 @@ Go の `sync` と `x/sync/semaphore` に当たる型です。待つのは tzrout
 | `WaitGroup` | `create`・`add g n`（負になれば `Tsuzuri runtime: negative WaitGroup counter` でトラップ）・`done g`・`wait g`・`go g f`（1 を足して `Owned.Function<unit, unit>` を新しい tzroutine で呼び、終わりで 1 を引く）・`share g` | `sync.WaitGroup`（`Go` は 1.25） |
 | `Once` | `create`・`call o f`（`f :: unit -> unit` を最大 1 回。同時の呼び出しは終わりを待つ）・`done o`・`share o` | `sync.Once` |
 | `OnceValue<T>` | `create`・`get c make :: (Send<'a>, Sync<'a>) => ref OnceValue<'a> -> (unit -> 'a) -> ref 'a`（結果はセルの借用と同じ寿命。`Arc.get` と同じ規則）・`into_inner c :: Maybe<'a>` | `sync.OnceValue` |
-| `RwMutex<T>` | `create :: Send<'a> => 'a -> RwMutex<'a>`・`with_read :: Send<'b> => ref RwMutex<'a> -> (ref 'a -> 'b) -> 'b`・`with_write`（`ref mut 'a`）・`into_inner` | `sync.RWMutex` |
+| `RwMutex<T>` | `create :: Send<'a> => 'a -> RwMutex<'a>`・`with_read :: Send<'b> => ref RwMutex<'a> -> (ref 'a -> 'b) -> 'b`・`with_write`（`ref mut 'a`）・`into_inner` | `sync.RWMutex`（新しい読み手は待つ書き手を抜かない。書き込みが終わっても入れず 1 ms たった読み手は、待つ書き手より先に入る） |
 | `Cond` | `create`・`wait_with c m ready body :: Send<'b> => ref Cond -> ref Mutex<'a> -> (ref 'a -> bool) -> (ref mut 'a -> 'b) -> 'b`・`signal`・`broadcast`・`share` | `sync.Cond` |
 | `Semaphore` | `create n`・`acquire s w`・`try_acquire s w :: bool`・`release s w`・`share s` | `semaphore.Weighted` |
 | `SyncMap<K, V>` | `create`・`load`（`Copy<'v>`）・`with_value`・`store`・`load_or_store :: ('v * bool)`・`delete :: bool`・`len`・`each` | `sync.Map` |

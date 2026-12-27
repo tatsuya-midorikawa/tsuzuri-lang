@@ -3880,10 +3880,12 @@ TZR_API int64_t tsuzuri_tz_cpu_count(void) {
 /* Address-keyed waiting, like a futex: tzr_addr_wait parks while *addr == expected, tzr_addr_wake
  * wakes up to n waiters of addr. Mutex, RwMutex, WaitGroup, Once, Cond and Semaphore use it. */
 #define TZR_BUCKETS 251
+enum { TZR_RW_WAKE_OTHER = 0, TZR_RW_WAKE_WRITE = 1, TZR_RW_WAKE_ADMITTED = 2 };
 typedef struct tzr_waiter {
     tzr_g *g;
     void *addr;
     struct tzr_waiter *next;
+    int how;
 } tzr_waiter;
 static struct {
     tzr_lock lock;
@@ -3917,7 +3919,10 @@ static int tzr_addr_wait(void *addr, uint64_t expected, int wide, const char *re
         tzr_lock_release(&tzr_buckets[b].lock);
         return 0;
     }
-    tzr_waiter w = {tzr_current(), (void *)addr, NULL};
+    tzr_waiter w;
+    w.g = tzr_current();
+    w.addr = (void *)addr;
+    w.next = NULL;
     if (tzr_buckets[b].last) tzr_buckets[b].last->next = &w;
     else tzr_buckets[b].first = &w;
     tzr_buckets[b].last = &w;
@@ -4356,58 +4361,170 @@ TZR_API void tsuzuri_tz_mutex32_unlock(_Atomic uint32_t *word) {
     if (atomic_exchange_explicit(word, 0, memory_order_release) == 2) tzr_addr_wake(word, 1);
 }
 
-/* RwMutex (TZ06): the low 32 bits of the word count the readers, bits 32 to 62 the writers that wait
- * and bit 63 says that a writer holds it. While a writer waits, new readers stay out, so readers
- * cannot starve the writers (Go's policy): a waiting writer counts itself once and takes itself off
- * the count when it takes the lock, and a release keeps the count. Every change that can let a
- * waiter in wakes them all: the last reader when writers wait, and the writer's release; a woken
- * waiter looks again. 1 means the G holds this lock already in some mode (reported 6), 2 a
- * deadlock. */
-#define TZR_RW_WRITER (UINT64_C(1) << 63)
-#define TZR_RW_WAITER (UINT64_C(1) << 32)
+/* RwMutex (TZ06, GC28): bits 0..31 count active readers, bit 32 (TZR_RW_LATE) says a late reader
+ * is sleeping and must enter before waiting writers when the current writer leaves, bits 33..62
+ * count waiting writers, and bit 63 says a writer holds the lock. New readers wait while any bit
+ * in the upper 32 bits is set (so readers cannot starve writers), while a reader rejected after a
+ * write unlock and still blocked TZR_RW_LATE_NS later becomes late and enters ahead of waiting
+ * writers. 1 means the G holds this lock already in some mode (reported 6), 2 a deadlock. */
+#define TZR_RW_WRITER  (UINT64_C(1) << 63)
+#define TZR_RW_WAITER  (UINT64_C(1) << 33)
 #define TZR_RW_WAITERS (TZR_RW_WRITER - TZR_RW_WAITER)
-#define TZR_RW_READERS (TZR_RW_WAITER - 1)
+#define TZR_RW_LATE    (UINT64_C(1) << 32)
+#define TZR_RW_READERS (TZR_RW_LATE - 1)
+#define TZR_RW_HIGH    (~TZR_RW_READERS)
+#if defined(TZR_JSPI)
+#define TZR_RW_LATE_NS 0
+#else
+#define TZR_RW_LATE_NS 1000000LL
+#endif
 
-TZR_API int32_t tsuzuri_tz_rw_read_lock(_Atomic uint64_t *word) {
-    tzr_g *g = tzr_current();
-    if (tzr_held_has(g, word)) return 1;
+static TZR_NOINLINE void tzr_rw_wake(_Atomic uint64_t *word, int how) {
+    void *rkey = (char *)word + 1;
+    size_t b = tzr_bucket(word);
+    tzr_lock_acquire(&tzr_buckets[b].lock);
+    if (how == TZR_RW_WAKE_ADMITTED) {
+        tzr_waiter *rhead = NULL, *rtail = NULL;
+        uint64_t n = 0;
+        tzr_waiter **link = &tzr_buckets[b].first;
+        tzr_waiter *last = NULL;
+        while (*link) {
+            tzr_waiter *w = *link;
+            if (w->addr == rkey) {
+                *link = w->next;
+                w->next = NULL;
+                w->how = TZR_RW_WAKE_ADMITTED;
+                if (rtail) rtail->next = w;
+                else rhead = w;
+                rtail = w;
+                n++;
+            } else {
+                last = w;
+                link = &w->next;
+            }
+        }
+        if (*link == NULL) tzr_buckets[b].last = last;
+        atomic_fetch_sub_explicit(word, TZR_RW_LATE - n, memory_order_acq_rel);
+        if (n > 0) {
+            for (tzr_waiter *w = rhead; w; ) {
+                tzr_waiter *next = w->next;
+                tzr_ready(w->g);
+                w = next;
+            }
+            tzr_lock_release(&tzr_buckets[b].lock);
+            return;
+        }
+        how = TZR_RW_WAKE_WRITE;
+    }
+    tzr_waiter **link = &tzr_buckets[b].first;
+    tzr_waiter *last = NULL;
+    while (*link) {
+        tzr_waiter *w = *link;
+        if (w->addr == (void *)word || w->addr == rkey) {
+            *link = w->next;
+            w->how = how;
+            tzr_ready(w->g);
+        } else {
+            last = w;
+            link = &w->next;
+        }
+    }
+    if (*link == NULL) tzr_buckets[b].last = last;
+    tzr_lock_release(&tzr_buckets[b].lock);
+}
+
+static TZR_NOINLINE int32_t tzr_rw_read_wait(_Atomic uint64_t *word, tzr_g *g) {
+    void *rkey = (char *)word + 1;
+    size_t b = tzr_bucket(word);
+    int saw_write = 0;
+    int late = 0;
+#if !defined(TZR_JSPI)
+    int64_t since = 0;
+#endif
     for (;;) {
         uint64_t s = atomic_load_explicit(word, memory_order_relaxed);
-        if ((s & (TZR_RW_WRITER | TZR_RW_WAITERS)) == 0) {
-            if (atomic_compare_exchange_weak_explicit(word, &s, s + 1, memory_order_acquire, memory_order_relaxed)) break;
+        if (late) {
+            if ((s & TZR_RW_WRITER) == 0) {
+                if (atomic_compare_exchange_weak_explicit(word, &s, s + 1, memory_order_acquire, memory_order_relaxed))
+                    break;
+                continue;
+            }
+        } else {
+            if ((s & TZR_RW_HIGH) == 0) {
+                if (atomic_compare_exchange_weak_explicit(word, &s, s + 1, memory_order_acquire, memory_order_relaxed))
+                    break;
+                continue;
+            }
+            if (saw_write) {
+#if defined(TZR_JSPI)
+                late = 1;
+                continue;
+#else
+                int64_t now = tzr_nanotime();
+                if (since == 0) {
+                    since = now;
+                } else if (now - since >= TZR_RW_LATE_NS) {
+                    late = 1;
+                    continue;
+                }
+#endif
+            }
+        }
+        tzr_lock_acquire(&tzr_buckets[b].lock);
+        uint64_t cur = atomic_load_explicit(word, memory_order_relaxed);
+        if (late) {
+            while ((cur & TZR_RW_LATE) == 0 && (cur & TZR_RW_WRITER) != 0) {
+                if (atomic_compare_exchange_weak_explicit(word, &cur, cur | TZR_RW_LATE,
+                                                          memory_order_relaxed, memory_order_relaxed)) {
+                    cur |= TZR_RW_LATE;
+                    break;
+                }
+            }
+            if ((cur & TZR_RW_WRITER) == 0) {
+                tzr_lock_release(&tzr_buckets[b].lock);
+                continue;
+            }
+        } else if (cur != s) {
+            tzr_lock_release(&tzr_buckets[b].lock);
             continue;
         }
-        if (tzr_addr_wait(word, s, 1, "RwMutex.with_read")) return 2;
+        tzr_waiter w = {g, rkey, NULL, TZR_RW_WAKE_OTHER};
+        if (tzr_buckets[b].last) tzr_buckets[b].last->next = &w;
+        else tzr_buckets[b].first = &w;
+        tzr_buckets[b].last = &w;
+        if (tzr_park(tzr_unlock_bucket, (void *)(uintptr_t)b, "RwMutex.with_read")) {
+            tzr_lock_acquire(&tzr_buckets[b].lock);
+            int queued = tzr_bucket_unlink(b, &w);
+            tzr_lock_release(&tzr_buckets[b].lock);
+            if (queued) return 2;
+        }
+        if (w.how == TZR_RW_WAKE_ADMITTED) break;
+        if (w.how == TZR_RW_WAKE_WRITE) saw_write = 1;
     }
     tzr_held_push(g, word, TZR_HELD_READ);
     return 0;
 }
 
-TZR_API void tsuzuri_tz_rw_read_unlock(_Atomic uint64_t *word) {
-    tzr_held_pop(tzr_current(), word);
-    uint64_t s = atomic_fetch_sub_explicit(word, 1, memory_order_release) - 1;
-    if ((s & TZR_RW_READERS) == 0 && (s & TZR_RW_WAITERS)) tzr_addr_wake(word, -1);
-}
-
-TZR_API int32_t tsuzuri_tz_rw_write_lock(_Atomic uint64_t *word) {
-    tzr_g *g = tzr_current();
-    if (tzr_held_has(g, word)) return 1;
+static TZR_NOINLINE int32_t tzr_rw_write_wait(_Atomic uint64_t *word, tzr_g *g) {
     int counted = 0;
     for (;;) {
         uint64_t s = atomic_load_explicit(word, memory_order_relaxed);
-        if ((s & (TZR_RW_WRITER | TZR_RW_READERS)) == 0) {
+        if ((s & ~TZR_RW_WAITERS) == 0) {
             uint64_t taken = (s | TZR_RW_WRITER) - (counted ? TZR_RW_WAITER : 0);
-            if (atomic_compare_exchange_weak_explicit(word, &s, taken, memory_order_acquire, memory_order_relaxed)) break;
+            if (atomic_compare_exchange_weak_explicit(word, &s, taken, memory_order_acquire, memory_order_relaxed))
+                break;
             continue;
         }
         if (!counted) {
             if (!atomic_compare_exchange_weak_explicit(word, &s, s + TZR_RW_WAITER, memory_order_relaxed,
-                                                       memory_order_relaxed)) continue;
+                                                       memory_order_relaxed))
+                continue;
             s += TZR_RW_WAITER;
             counted = 1;
         }
         if (tzr_addr_wait(word, s, 1, "RwMutex.with_write")) {
-            atomic_fetch_sub_explicit(word, TZR_RW_WAITER, memory_order_relaxed);
+            uint64_t after = atomic_fetch_sub_explicit(word, TZR_RW_WAITER, memory_order_acq_rel) - TZR_RW_WAITER;
+            if ((after & TZR_RW_HIGH) == 0) tzr_rw_wake(word, TZR_RW_WAKE_OTHER);
             return 2;
         }
     }
@@ -4415,10 +4532,40 @@ TZR_API int32_t tsuzuri_tz_rw_write_lock(_Atomic uint64_t *word) {
     return 0;
 }
 
+TZR_API int32_t tsuzuri_tz_rw_read_lock(_Atomic uint64_t *word) {
+    tzr_g *g = tzr_current_noswitch();
+    if (tzr_held_has(g, word)) return 1;
+    uint64_t s = atomic_load_explicit(word, memory_order_relaxed);
+    if ((s & TZR_RW_HIGH) == 0 &&
+        atomic_compare_exchange_weak_explicit(word, &s, s + 1, memory_order_acquire, memory_order_relaxed)) {
+        tzr_held_push(g, word, TZR_HELD_READ);
+        return 0;
+    }
+    return tzr_rw_read_wait(word, g);
+}
+
+TZR_API void tsuzuri_tz_rw_read_unlock(_Atomic uint64_t *word) {
+    tzr_held_pop(tzr_current_noswitch(), word);
+    uint64_t s = atomic_fetch_sub_explicit(word, 1, memory_order_release) - 1;
+    if ((s & TZR_RW_READERS) == 0 && (s & TZR_RW_WAITERS)) tzr_rw_wake(word, TZR_RW_WAKE_OTHER);
+}
+
+TZR_API int32_t tsuzuri_tz_rw_write_lock(_Atomic uint64_t *word) {
+    tzr_g *g = tzr_current_noswitch();
+    if (tzr_held_has(g, word)) return 1;
+    uint64_t s = atomic_load_explicit(word, memory_order_relaxed);
+    if ((s & ~TZR_RW_WAITERS) == 0 &&
+        atomic_compare_exchange_weak_explicit(word, &s, s | TZR_RW_WRITER, memory_order_acquire, memory_order_relaxed)) {
+        tzr_held_push(g, word, TZR_HELD_WRITE);
+        return 0;
+    }
+    return tzr_rw_write_wait(word, g);
+}
+
 TZR_API void tsuzuri_tz_rw_write_unlock(_Atomic uint64_t *word) {
-    tzr_held_pop(tzr_current(), word);
-    atomic_fetch_and_explicit(word, ~TZR_RW_WRITER, memory_order_release);
-    tzr_addr_wake(word, -1);
+    tzr_held_pop(tzr_current_noswitch(), word);
+    uint64_t prev = atomic_fetch_and_explicit(word, ~TZR_RW_WRITER, memory_order_release);
+    tzr_rw_wake(word, (prev & TZR_RW_LATE) ? TZR_RW_WAKE_ADMITTED : TZR_RW_WAKE_WRITE);
 }
 
 /* The depth of the calling G's held locks, and the release of those that a trap left above it: a
