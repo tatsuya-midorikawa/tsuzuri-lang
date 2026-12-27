@@ -1925,7 +1925,8 @@ fn operator_instance_function(
 ) -> Result<FunctionDecl, Diagnostic> {
     let expected_arity = if right_ty.is_some() { 2 } else { 1 };
     let pure = definition.pure;
-    let definition = crate::parser::normalize_definition(definition.clone(), pure, expected_arity)?;
+    let definition =
+        crate::parser::normalize_definition(definition.clone(), pure, false, expected_arity)?;
     if definition.parameters.len() != expected_arity {
         return Err(Diagnostic::of(
             DiagnosticKind::InstanceMethodParameterCount,
@@ -1986,7 +1987,7 @@ fn index_borrow_mut_instance_function(
     types: &TypeContext<'_>,
 ) -> Result<FunctionDecl, Diagnostic> {
     let pure = definition.pure;
-    let definition = crate::parser::normalize_definition(definition.clone(), pure, 2)?;
+    let definition = crate::parser::normalize_definition(definition.clone(), pure, false, 2)?;
     if definition.parameters.len() != 2 {
         return Err(Diagnostic::of(
             DiagnosticKind::InstanceMethodParameterCount,
@@ -2082,7 +2083,7 @@ fn assign_instance_function(
     types: &TypeContext<'_>,
 ) -> Result<FunctionDecl, Diagnostic> {
     let pure = definition.pure;
-    let definition = crate::parser::normalize_definition(definition.clone(), pure, 2)?;
+    let definition = crate::parser::normalize_definition(definition.clone(), pure, false, 2)?;
     if definition.parameters.len() != 2 {
         return Err(Diagnostic::of(
             DiagnosticKind::InstanceMethodParameterCount,
@@ -2224,7 +2225,7 @@ fn iterator_instance_function(
     types: &TypeContext<'_>,
 ) -> Result<FunctionDecl, Diagnostic> {
     let pure = definition.pure;
-    let definition = crate::parser::normalize_definition(definition.clone(), pure, 1)?;
+    let definition = crate::parser::normalize_definition(definition.clone(), pure, false, 1)?;
     if definition.parameters.len() != 1 {
         return Err(Diagnostic::of(
             DiagnosticKind::InstanceMethodParameterCount,
@@ -2351,7 +2352,8 @@ fn index_instance_function(
 ) -> Result<FunctionDecl, Diagnostic> {
     let expected_arity = if mutable { 3 } else { 2 };
     let pure = definition.pure;
-    let definition = crate::parser::normalize_definition(definition.clone(), pure, expected_arity)?;
+    let definition =
+        crate::parser::normalize_definition(definition.clone(), pure, false, expected_arity)?;
     if definition.parameters.len() != expected_arity {
         return Err(Diagnostic::of(
             DiagnosticKind::InstanceMethodParameterCount,
@@ -2526,8 +2528,13 @@ fn instance_function(
     types: &TypeContext<'_>,
 ) -> Result<FunctionDecl, Diagnostic> {
     let pure = definition.pure || conventions.is_some_and(|conventions| conventions.pure);
-    let mut definition =
-        crate::parser::normalize_definition(definition.clone(), pure, signature.parameters.len())?;
+    let pure_result = signature.result.function_purity() == Some(true);
+    let mut definition = crate::parser::normalize_definition(
+        definition.clone(),
+        pure,
+        pure_result,
+        signature.parameters.len(),
+    )?;
     // GB48: wrap trailing parameters into a returned lambda when the method's expanded result is
     // a non-pure function type, keeping the method's parameter count aligned with `dyn` dispatch.
     if !pure

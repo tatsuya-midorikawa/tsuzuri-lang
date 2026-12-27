@@ -340,9 +340,10 @@ fn unit_lambda_body(expression: Expr) -> Expr {
 pub(crate) fn normalize_definition(
     mut definition: Definition,
     pure: bool,
+    pure_result: bool,
     arity: usize,
 ) -> Result<Definition, Diagnostic> {
-    while (!pure || definition.parameters.len() < arity)
+    while (!(pure || pure_result) || definition.parameters.len() < arity)
         && let ExprKind::Lambda(parameters, body) = definition.body.kind
     {
         definition.parameters.extend(parameters);
@@ -4289,8 +4290,13 @@ impl Parser<'_> {
             definition.body = unit_lambda_body(definition.body);
             unwrapped_unit = leading_lambdas(&definition.body) < before;
         }
-        let mut definition =
-            normalize_definition(definition, signature.pure, signature.parameters.len())?;
+        let pure_result = matches!(signature.result.kind, TypeExprKind::Pure(_));
+        let mut definition = normalize_definition(
+            definition,
+            signature.pure,
+            pure_result,
+            signature.parameters.len(),
+        )?;
         if signature.parameters.len() < definition.parameters.len() {
             if !signature.pure
                 && !signature.constant

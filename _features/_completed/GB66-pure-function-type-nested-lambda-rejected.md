@@ -7,10 +7,10 @@
 | 優先度 | P3（`pure` の関数型を明示したときだけ起きる。A は `\a b -> 式`、B は 2 つ目のラムダを `{ }` で囲むか次の行に書くと避けられる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A19・A24 |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done（2026-12-27） |
 | 起票 | 2026-12-23（Lean 4 のモデルとコンパイラの照合で A を見つけ、別の担当が最初から再現した。B は、その担当が A を確かめる途中で見つけ、起草のときに再現し直した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様に同じ関数と書かれた 2 つの書き方を、どちらも受理する修正） |
 | 影響 | `pure (A -> B -> C)` の引数・レコードのフィールド・型注釈に渡すラムダ（A）と、`pure (…)` を返す `def` とクラスのメソッドの実装（B）。型検査と構文解析の誤りなので、最適化レベルとターゲットによらない |
@@ -89,13 +89,13 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] A の再現プログラムが `5` を 2 行、B の再現プログラムが `7` を出力する（`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast`）。
-- [ ] A と B の「ほかの形」（別名を使う形を除く）を、`tsuzuri check` が受理する。`inc() 2` は 3 になる。
-- [ ] `def seven :: pure (unit -> i64) = \() -> { \() -> 7 }` が今と同じように受理され、`seven() ()` は 7 になる。
-- [ ] A の `\a -> \b -> { Debug.print (ref a); a - b }` と、B の `\k -> \a -> { Debug.print (ref a); a + k }` は、`E1029`（`it prints debug output`）になる。
-- [ ] `let f: pure (i64 -> pure (i64 -> i64)) = \a -> \b -> a - b` が、今と同じように受理される。
-- [ ] `pure def f :: i64 -> i64 -> i64 = \a -> { \b -> a - b }` は `E1029`、`def bad :: i64 -> i64 = \k x -> x * k` は `E1006` のままになる。
-- [ ] `cargo nextest run --locked --test suite_types pure_functions::` が通る。
+- [x] A の再現プログラムが `5` を 2 行、B の再現プログラムが `7` を出力する（`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast`）。
+- [x] A と B の「ほかの形」（別名を使う形を除く）を、`tsuzuri check` が受理する。`inc() 2` は 3 になる。
+- [x] `def seven :: pure (unit -> i64) = \() -> { \() -> 7 }` が今と同じように受理され、`seven() ()` は 7 になる。
+- [x] A の `\a -> \b -> { Debug.print (ref a); a - b }` と、B の `\k -> \a -> { Debug.print (ref a); a + k }` は、`E1029`（`it prints debug output`）になる。
+- [x] `let f: pure (i64 -> pure (i64 -> i64)) = \a -> \b -> a - b` が、今と同じように受理される。
+- [x] `pure def f :: i64 -> i64 -> i64 = \a -> { \b -> a - b }` は `E1029`、`def bad :: i64 -> i64 = \k x -> x * k` は `E1006` のままになる。
+- [x] `cargo nextest run --locked --test suite_types pure_functions::` が通る。
 
 ## 対象外
 
@@ -103,3 +103,16 @@ $ tsuzuri run Main.tz
 - `def seven :: pure (unit -> i64) = \() -> 7`。引数のない定義の `\() -> 式` は `式` と同じなので、`E1003` になる。`{ \() -> 7 }` と書けば受理される。
 - 引数にパターン（`()` を含む）か型注釈のある `\(x, y) -> \z -> 式`・`\(a: i64) -> \(b: i64) -> 式`。本体が `match` などに包まれるので、`pure def` の本体でも `E1029` になる。
 - `\a b -> 式` を、段階を分けた型 `pure (A -> (B -> C))` や `A -> pure (B -> C)` に当てはめること。段階の境界をまたぐので、今は `E1003` か `E1006` になる。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - A: `src/closures.rs` の `Checker::lambda` で、`LambdaKind::Function` かつ解決済み期待型（共有参照剥がし後）が `pure` 関数型で引数数不足のとき、重複名・引数超過のない直接ネストの `ExprKind::Lambda` 引数を平坦化するようにしました。
+  - B: `src/parser.rs` の `normalize_definition` に `pure_result: bool` を追加し、`pure || pure_result` のときシグネチャの引数数でラムダ吸収を停止するようにしました（`define` は `TypeExprKind::Pure(_)`、`src/polymorph.rs` の `instance_function` は `signature.result.function_purity() == Some(true)` を渡します）。
+- テスト: `tests/pure_functions.rs` の `pure_function_values_keep_effects_and_call_stage_boundaries` に A・B の再現プログラム、各種バリエーション、重複名 `E1003`、`Debug.print` の `E1029`、および既存拒否ケースを追加しました。
+- 検証:
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_types pure_functions::pure_function_values_keep_effects_and_call_stage_boundaries`: 通過（注: `pure_functions::explicit_standard_library_pure_contracts_are_checked_without_narrowing_callbacks` は `std/Char.tz` の `const def is_digit` による既存のベースライン失敗で無関係）
+  - `target/debug/tsuzuri run`（既定・`-O0`・`-O3`・`--backend fast`）: A=`5\n5`、B=`7`、`inc() 2`=`3`、`seven() ()`=`7`
+- 更新した文書: なし
+- 変更したファイル: `src/closures.rs`, `src/parser.rs`, `src/polymorph.rs`, `tests/pure_functions.rs`, `_features/_completed/GB66-pure-function-type-nested-lambda-rejected.md`

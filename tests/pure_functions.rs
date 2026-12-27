@@ -199,6 +199,54 @@ fn pure_function_values_keep_effects_and_call_stage_boundaries() {
          pure def bad :: unit -> i64 = \\() -> invoke factory\n",
         "pure",
     );
+    // GB66 A: nested lambdas where a multi-argument `pure` function type is expected.
+    accepted(
+        "def apply :: own pure (i64 -> i64 -> i64) -> i64 = \\f -> f 7 2\n\
+         export def answer :: i64 = apply (\\a b -> a - b) + apply (\\a -> \\b -> a - b)\n",
+    );
+    accepted(
+        "record Op { run: pure (i64 -> i64 -> i64) }\n\
+         export def answer :: i64 =\n\
+             let sub: pure (i64 -> i64 -> i64) = \\a -> \\b -> a - b\n\
+             let op = Op { run: \\a -> \\b -> a - b }\n\
+             let sub3: pure (i64 -> i64 -> i64 -> i64) = \\a b -> \\c -> a - b - c\n\
+             sub 7 2 + op.run 7 2 + sub3 10 3 2\n",
+    );
+    accepted(
+        "export def answer :: i64 =\n\
+             let f: pure (i64 -> pure (i64 -> i64)) = \\a -> \\b -> a - b\n\
+             f 7 2\n",
+    );
+    let dup_err = analyze("let f: pure (i64 -> i64 -> i64) = \\x -> \\x -> x\nf 1 2\n")
+        .expect_err("duplicate nested parameter names should not flatten into E1001");
+    assert_eq!(dup_err.code, "E1003", "{dup_err:?}");
+    rejected(
+        "def apply :: own pure (i64 -> i64 -> i64) -> i64 = \\f -> f 7 2\n\
+         def bad :: i64 = apply (\\a -> \\b -> { Debug.print (ref a); a - b })\n",
+        "debug output",
+    );
+    // GB66 B: ordinary `def` and class methods returning a `pure (...)` function type.
+    accepted(
+        "def adder :: i64 -> pure (i64 -> i64) = \\k -> \\a -> a + k\n\
+         def inc :: pure (i64 -> i64) = \\a -> a + 1\n\
+         def seven :: pure (unit -> i64) = \\() -> { \\() -> 7 }\n\
+         export def answer :: i64 = adder 5 2 + inc() 2 + seven() ()\n",
+    );
+    accepted(
+        "class Factory<'a> { def make :: own 'a -> pure (i64 -> i64) }\n\
+         instance Factory<i64> { fn make k = \\a -> a + k }\n\
+         export def answer :: i64 = { let n: i64 = 5; Factory.make n 2 }\n",
+    );
+    rejected(
+        "def adder :: i64 -> pure (i64 -> i64) = \\k -> \\a -> { Debug.print (ref a); a + k }\n",
+        "debug output",
+    );
+    let partial_err = analyze("pure def f :: i64 -> i64 -> i64 = \\a -> { \\b -> a - b }\n")
+        .expect_err("braced inner lambda in pure def stays E1029");
+    assert_eq!(partial_err.code, "E1029", "{partial_err:?}");
+    let bad_arity_err = analyze("def bad :: i64 -> i64 = \\k x -> x * k\n")
+        .expect_err("extra parameter in non-pure def stays E1006");
+    assert_eq!(bad_arity_err.code, "E1006", "{bad_arity_err:?}");
 }
 
 #[test]
