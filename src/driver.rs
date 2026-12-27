@@ -134,6 +134,38 @@ pub fn rpath_error(value: &str) -> Option<String> {
     })
 }
 
+/// GD07: whether `path` is a regular file whose leading magic bytes identify a self-contained
+/// object file or non-thin static archive (not a C/assembly source, linker script, `.tbd`,
+/// LLVM bitcode, or thin archive `!<thin>\n`).
+fn is_self_contained_link_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 8];
+    let mut read_len = 0;
+    while read_len < header.len() {
+        match file.read(&mut header[read_len..]) {
+            Ok(0) => break,
+            Ok(n) => read_len += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    let bytes = &header[..read_len];
+    bytes.starts_with(b"!<arch>\n")
+        || bytes.starts_with(&[0x7f, 0x45, 0x4c, 0x46])
+        || bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
+        || bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe])
+        || bytes.starts_with(&[0x00, 0x00, 0xff, 0xff])
+        || (bytes.len() >= 2 && matches!(bytes[..2], [0x64, 0x86] | [0x64, 0xaa]))
+}
+
 impl LinkInputs {
     pub fn is_empty(&self) -> bool {
         self.paths.is_empty()
@@ -144,8 +176,9 @@ impl LinkInputs {
             && self.rpaths.is_empty()
     }
 
-    /// PB17 Phase 2: whether all link inputs are explicit regular files whose contents can be hashed
-    /// directly into `build_key` and `input_build_key` without dynamic directory searches.
+    /// PB17 Phase 2 / GD07: whether all link inputs are explicit self-contained binary files
+    /// (objects or non-thin static archives) whose contents alone determine the linker output and
+    /// can be hashed directly into `build_key`, `input_build_key`, and `runner_build_key`.
     pub fn is_cacheable(&self) -> bool {
         self.libraries.is_empty()
             && self.search.is_empty()
@@ -155,7 +188,7 @@ impl LinkInputs {
             && self
                 .paths
                 .iter()
-                .all(|path| fs::metadata(path).is_ok_and(|meta| meta.is_file()))
+                .all(|path| is_self_contained_link_file(path))
     }
 
     pub fn has_macos_inputs(&self) -> bool {

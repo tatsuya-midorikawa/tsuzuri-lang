@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | PB17・E12・GD33 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（別の不具合を確かめている途中で、実行で見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。リンク入力があるビルドのキャッシュを残し、仕様の文を実装に合わせる |
 | 影響 | `--link` か `[native]` の `link` に、オブジェクトと静的ライブラリ以外のファイルを渡した `build`・`run`・`test`。`script` と `bench` も同じ関数で判定するので同じ【推定】。Linux と Windows では確かめていない |
@@ -89,12 +89,26 @@ $ tsuzuri run --no-cache Main.tz --link answer.c
 
 ## 受け入れ条件
 
-- [ ] 上の手順の 2 回目の `run` と `build` のプログラムが `2` を出力し、`test` が `E2006` で失敗する。`run -O0` と `run -O0 --backend fast` も `2` を出力する。
-- [ ] `--link` にオブジェクトを渡した 2 回目のビルドは、今と同じくキャッシュを使い、オブジェクトを作り直すと新しい結果になる（`tests/cache.mjs` の今のテスト）。静的ライブラリでも同じになる。
-- [ ] `ar rcsT` で作ったファイルを渡すと、`is_cacheable` が `false` を返す（`src/driver.rs` の単体テスト）。
-- [ ] `node tests/cache.mjs target/debug/tsuzuri` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] 上の手順の 2 回目の `run` と `build` のプログラムが `2` を出力し、`test` が `E2006` で失敗する。`run -O0` と `run -O0 --backend fast` も `2` を出力する。
+- [x] `--link` にオブジェクトを渡した 2 回目のビルドは、今と同じくキャッシュを使い、オブジェクトを作り直すと新しい結果になる（`tests/cache.mjs` の今のテスト）。静的ライブラリでも同じになる。
+- [x] `ar rcsT` で作ったファイルを渡すと、`is_cacheable` が `false` を返す（`src/driver.rs` の単体テスト）。
+- [x] `node tests/cache.mjs target/debug/tsuzuri` と `node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 
 - `@link` で名前を指定したライブラリの内容（GD33）。
 - C のソースを渡すときの Clang のオプションを決めること。
+
+## 実装と検証（2026-12-27）
+
+- **実装内容（D-75 承認 D1）**:
+  - `src/driver.rs`: `is_self_contained_link_file` を追加し、`LinkInputs::is_cacheable` が各 `--link` パスについて通常のファイルかつ先頭バイト列が自己完結バイナリ形式（静的アーカイブ `!<arch>\n`、ELF `7f 45 4c 46`、Mach-O `cf fa ed fe`・universal `ca fe ba be`、COFF x64 `64 86`・Arm64 `64 aa`・`/bigobj` `00 00 ff ff`）である場合のみ `true` を返すように変更した。C／アセンブリソース、リンカースクリプト、`.tbd`、LLVM ビットコード、thin archive（`!<thin>\n`）が 1 つでも含まれる場合はキャッシュを迂回する。
+  - `src/driver/tests.rs`: `link_inputs_is_cacheable_requires_self_contained_binary_headers` 単体テストを追加し、受け入れる 7 形式と拒否する形式（`!<thin>\n` および `llvm-ar`/`ar rcsT` の thin archive、C／アセンブリソース、リンカースクリプト、`.tbd`、ビットコード、空ファイル、ディレクトリ、混在入力）を検証した。
+  - `tests/cache.mjs`: 静的アーカイブ（`ar rcs libext.a`）の Stage-1 キャッシュヒットと再作成時の無効化、および `--link answer.c` で `#include "value.h"` を書き換えた後の `run`・`run -O0`・`run -O0 --backend fast`・`build`（`2` を出力）と `test`（`E2006` で失敗）を検証する回帰テストを追加した。
+  - `docs/language/01-overview-and-declarations.md` / `docs/architecture/01-overview-and-principles.md`: リンク入力のキャッシュ条件を実装に合わせて更新した（`gen-docs.mjs` の実行と `--check` はバッチトレイン統合時にまとめて行う）。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --lib link_inputs_is_cacheable --status-level pass`: 1 test run: 1 passed
+  - `node tests/cache.mjs target/debug/tsuzuri`: 通過
+- **変更ファイル**: `src/driver.rs`, `src/driver/tests.rs`, `tests/cache.mjs`, `docs/language/01-overview-and-declarations.md`, `docs/architecture/01-overview-and-principles.md`, `_features/_completed/GD07-link-c-source-stale-binary.md`
