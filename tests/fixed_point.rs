@@ -53,6 +53,13 @@ fn accepts_all_valid_scales_and_rejects_invalid_arity_or_scale() {
         ));
     }
     defs.push_str("const SCALE: i64 = 4\ntype Price = fix64<SCALE>\ndef id_p :: Price -> Price\nfn id_p x = x\n");
+    // GD98: P8..P10 product factors checked as unbounded i64 before scale range check.
+    defs.push_str(
+        "const NEG1: i64 = 0 - 1\nconst NEG2: i64 = 0 - 2\nconst TWENTY: i64 = 20\nconst ZERO: i64 = 0\n\
+         def p8 :: fix64<(NEG1 * NEG2)> -> fix64<2>\nfn p8 x = x\n\
+         def p9 :: fix64<(TWENTY * ZERO)> -> fix64<0>\nfn p9 x = x\n\
+         def p10 :: fix128<(NEG1 * NEG2)> -> fix128<2>\nfn p10 x = x\n",
+    );
     accepts(&defs);
 
     for bad in [
@@ -70,9 +77,19 @@ fn accepts_all_valid_scales_and_rejects_invalid_arity_or_scale() {
         "def f :: fix128<39> -> i64\nfn f _ = 0",
         "const BAD: i64 = 19\ndef f :: fix64<BAD> -> i64\nfn f _ = 0",
         "record Money<const S: i64> { amount: fix64<S> }\ndef f :: Money<19> -> i64\nfn f _ = 0",
+        // GD98: R4 and Q12.
+        "const NEG1: i64 = 0 - 1\nconst TWO: i64 = 2\ndef f :: fix64<(NEG1 * TWO)> -> i64\nfn f _ = 0",
+        "const TWO: i64 = 2\ndef f :: fix64<(TWO * [i64])> -> i64\nfn f _ = 0",
     ] {
         rejects_kind(bad, "E1003", DiagnosticKind::FixedPointScaleOutOfRange);
     }
+    let r4 = diagnostic(
+        "const NEG1: i64 = 0 - 1\nconst TWO: i64 = 2\ndef f :: fix64<(NEG1 * TWO)> -> i64\nfn f _ = 0",
+    );
+    assert_eq!(
+        r4.message,
+        "scale -2 is out of range for fix64<S>; expected S in 0..=18"
+    );
 }
 
 #[test]

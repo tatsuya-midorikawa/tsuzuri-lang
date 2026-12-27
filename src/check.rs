@@ -12014,8 +12014,28 @@ fn resolve_length(
     names: &Names,
     span: Span,
 ) -> Result<Type, Diagnostic> {
+    resolve_length_operand(expression, module, names, span, true)
+}
+
+fn resolve_length_operand(
+    expression: &TypeExpr,
+    module: &str,
+    names: &Names,
+    span: Span,
+    ranged: bool,
+) -> Result<Type, Diagnostic> {
     let resolved = match &expression.kind {
         TypeExprKind::Length(length) => {
+            if !ranged {
+                let Ok(val) = i64::try_from(*length) else {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::IntegerLiteralOutOfRange,
+                        "integer literal is out of range for 'i64'",
+                        expression.span,
+                    ));
+                };
+                return Ok(const_type_expr::encode_i64(val));
+            }
             if *length > MAX_FIXED_ARRAY_LENGTH {
                 return Err(Diagnostic::of(
                     DiagnosticKind::FixedArrayTooLong,
@@ -12040,6 +12060,9 @@ fn resolve_length(
         }
         TypeExprKind::Named(name) => match names.const_scalar(module, name, expression.span) {
             Some((_, Some(const_type_expr::ConstScalarValue::I64(val)))) => {
+                if !ranged {
+                    return Ok(const_type_expr::encode_i64(val));
+                }
                 if val < 0 {
                     return Err(Diagnostic::of(
                         DiagnosticKind::InvalidLengthConstant,
@@ -12102,11 +12125,12 @@ fn resolve_length(
             0,
         )?,
         // In `<...>`, `(A * B)` parses through `type_expr()` as `Tuple([A, B])`; treat `*` as
-        // multiplication when in a length parameter position.
+        // multiplication when in a length parameter position. Factors are checked as unbounded
+        // `i64` operands so the length range applies to the product value, not each factor (GD98).
         TypeExprKind::Tuple(factors) if factors.len() >= 2 => {
-            let mut acc = resolve_length(&factors[0], module, names, span)?;
+            let mut acc = resolve_length_operand(&factors[0], module, names, span, false)?;
             for factor in &factors[1..] {
-                let rhs = resolve_length(factor, module, names, span)?;
+                let rhs = resolve_length_operand(factor, module, names, span, false)?;
                 acc = higher_kinds::apply(
                     Type::Variable("#=b:mul".into()),
                     vec![acc, rhs].into_boxed_slice(),
@@ -12123,6 +12147,9 @@ fn resolve_length(
         }
     };
     const_type_expr::check_immediate_trap(&resolved, expression.span)?;
+    if !ranged {
+        return Ok(resolved);
+    }
     if let Some(val) = const_type_expr::concrete_i64(&resolved) {
         if val < 0 {
             return Err(Diagnostic::of(
@@ -12156,9 +12183,30 @@ fn resolve_fixed_scale(
     names: &Names,
     span: Span,
 ) -> Result<Type, Diagnostic> {
+    resolve_fixed_scale_operand(expression, bits, module, names, span, true)
+}
+
+fn resolve_fixed_scale_operand(
+    expression: &TypeExpr,
+    bits: u16,
+    module: &str,
+    names: &Names,
+    span: Span,
+    ranged: bool,
+) -> Result<Type, Diagnostic> {
     let max_s = crate::numeric::fixed_point_max_scale(bits);
     let resolved = match &expression.kind {
         TypeExprKind::Length(s) => {
+            if !ranged {
+                let Ok(val) = i64::try_from(*s) else {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::IntegerLiteralOutOfRange,
+                        "integer literal is out of range for 'i64'",
+                        expression.span,
+                    ));
+                };
+                return Ok(const_type_expr::encode_i64(val));
+            }
             if *s > max_s {
                 return Err(Diagnostic::of(
                     DiagnosticKind::FixedPointScaleOutOfRange,
@@ -12183,6 +12231,9 @@ fn resolve_fixed_scale(
         }
         TypeExprKind::Named(name) => match names.const_scalar(module, name, expression.span) {
             Some((_, Some(const_type_expr::ConstScalarValue::I64(val)))) => {
+                if !ranged {
+                    return Ok(const_type_expr::encode_i64(val));
+                }
                 if val < 0 || (val as u64) > max_s {
                     return Err(Diagnostic::of(
                         DiagnosticKind::FixedPointScaleOutOfRange,
@@ -12235,9 +12286,10 @@ fn resolve_fixed_scale(
             0,
         )?,
         TypeExprKind::Tuple(factors) if factors.len() >= 2 => {
-            let mut acc = resolve_fixed_scale(&factors[0], bits, module, names, span)?;
+            let mut acc =
+                resolve_fixed_scale_operand(&factors[0], bits, module, names, span, false)?;
             for factor in &factors[1..] {
-                let rhs = resolve_fixed_scale(factor, bits, module, names, span)?;
+                let rhs = resolve_fixed_scale_operand(factor, bits, module, names, span, false)?;
                 acc = higher_kinds::apply(
                     Type::Variable("#=b:mul".into()),
                     vec![acc, rhs].into_boxed_slice(),
@@ -12256,6 +12308,9 @@ fn resolve_fixed_scale(
         }
     };
     const_type_expr::check_immediate_trap(&resolved, expression.span)?;
+    if !ranged {
+        return Ok(resolved);
+    }
     if let Some(val) = const_type_expr::concrete_i64(&resolved) {
         if val < 0 || (val as u64) > max_s {
             return Err(Diagnostic::of(
