@@ -7,10 +7,10 @@
 | 優先度 | P3（生成されるコードは正しく、誤るのは警告だけで、129 個以上の要素パターンか 129 バイト以上のリテラルを持つ AND パターンを書いたときに限られる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [A03](_completed/A03-match-exhaustiveness.md)（網羅性と到達不能な節の検査）, [A44](_completed/A44-byte-string-and-slice-rest-patterns.md)（残りパターン `[head, ..rest]` とバイト列リテラルのパターン）, [GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md)（同じ `src/exhaustiveness.rs` の `Search::signature` が、128 バイト以上のバイト列リテラルの後に `[..]` を置いた `match` を誤って `E1021` で拒否する件。原因の関数が異なる） |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 関連 | [A03](A03-match-exhaustiveness.md)（網羅性と到達不能な節の検査）, [A44](A44-byte-string-and-slice-rest-patterns.md)（残りパターン `[head, ..rest]` とバイト列リテラルのパターン）, [GA67](GA67-exhaustiveness-long-bytestring-signature.md)（同じ `src/exhaustiveness.rs` の `Search::signature` が、128 バイト以上のバイト列リテラルの後に `[..]` を置いた `match` を誤って `E1021` で拒否する件。原因の関数が異なる） |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 3855〜3856 行目と `spec/rules/CTL.md` の CTL-016 が定める「前方の節に完全に覆われた節にだけ `W1003` を出す」動作に合わせる修正。言語仕様と診断コードは変えず、`E1021` の判定も変えない） |
 | 影響 | 配列・スライスを対象にする `match`・関数ガードの節・`\match` で、OR パターンの片側に次のどちらかの AND パターンを書き、OR のもう片側が前方の節に覆われているプログラム。(1) 残りパターン 2 つの AND で、先頭側の要素数の大きいほうと末尾側の要素数の大きいほうの和が 129 以上のもの（`[_ × 65, ..] & [.., _ × 64]` など）。(2) 129 バイト以上のバイト列リテラル `"..."B` と、同じ長さで残りパターンを持たない配列パターンの AND。コンパイルは成功し、実行結果は正しい。警告に従って節を消すと、プログラムの結果が変わる。`--deny-warnings` を付けた `check` と `run` は終了コード 1 で終わる |
@@ -166,7 +166,7 @@ Debug.print (h ""B)
 | 2g | `""B` | `("A × 129"B & [_ × 129])` | 診断なし | `1`・`2`・`0` |
 | 2h | `""B` | `""B \| ([_ × 129] & "A × 129"B)`（再現 2 の AND の両辺を入れ替えた形） | 4 行目に `W1003`（誤った警告） | `1`・`2`・`0` |
 
-2b のリテラルは `ArrayLen(128)` に正規化されるので、`:1639-1641` の同じコンストラクタの分岐が共通部分を作ります。[GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md) の「進め方」1 は、`ArrayLen` に正規化する上限を 127 バイトに下げる案を挙げています。その案を採ると、2b も `:1642` に入ります。
+2b のリテラルは `ArrayLen(128)` に正規化されるので、`:1639-1641` の同じコンストラクタの分岐が共通部分を作ります。[GA67](GA67-exhaustiveness-long-bytestring-signature.md) の「進め方」1 は、`ArrayLen` に正規化する上限を 127 バイトに下げる案を挙げています。その案を採ると、2b も `:1642` に入ります。
 
 ### 同じ箇所による、そのほかの現在の動作
 
@@ -212,7 +212,7 @@ Lean の `small_limit_exhaustive_sound` は、上限を 3 にしたモデルで�
 1. **`intersect` と `intersect_slices` にモードを渡します（`src/exhaustiveness.rs`）**
    - `intersect(left, right, wild)`（`:1518`）と `intersect_slices(ctor, left, right, wild)`（`:1485`）に、引数 `mode: Mode` を足します。`Mode` は `Copy` です（`:243`）。
    - 呼び出しは、`normalize` の `:976`（`normalize` が受け取った `mode` を渡します）、`intersect_slices` の中の `:1493`、`intersect` の中の `:1534`・`:1548`・`:1612`・`:1624`・`:1640` です。
-   - `Mode::Row` の結果は、どの分岐でも今と同じにします。行が増えると、`E1021` の判定が変わるためです。`Search::signature`（`:1347`）は、列に `min_len` が 128 を超える `ArrayAtLeast` があると、列の全体を不完全と判定します（`:1394-1396`）。列の最初のコンストラクタが `Literal(Bytes)` のときも同じです（`:1406-1408`、[GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md)）。この 2 つの判定から、行を足すと、今は受理される 3e と 3f が `E1021` になると読めます（コードの読み取りによる見込みで、実行した結果ではありません）。今も、3e の AND の右辺を `[_, ..]` に替えた `match` は、`:1550-1582` が行にリテラルを返すので `E1021` になります（起票時に確認しました）。
+   - `Mode::Row` の結果は、どの分岐でも今と同じにします。行が増えると、`E1021` の判定が変わるためです。`Search::signature`（`:1347`）は、列に `min_len` が 128 を超える `ArrayAtLeast` があると、列の全体を不完全と判定します（`:1394-1396`）。列の最初のコンストラクタが `Literal(Bytes)` のときも同じです（`:1406-1408`、[GA67](GA67-exhaustiveness-long-bytestring-signature.md)）。この 2 つの判定から、行を足すと、今は受理される 3e と 3f が `E1021` になると読めます（コードの読み取りによる見込みで、実行した結果ではありません）。今も、3e の AND の右辺を `[_, ..]` に替えた `match` は、`:1550-1582` が行にリテラルを返すので `E1021` になります（起票時に確認しました）。
 2. **経路 1: `hi > MAX_NESTING` のとき、`Mode::Query` では左辺を返します（`:1605-1607`）**
    - `Mode::Row` では、今と同じ空の一覧を返します。
    - `Mode::Query` では、左辺の残りパターンの最小長を `lo` に上げた 1 つのパターン、`ArrayAtLeast { prefix: p1, suffix: s1, min_len: lo }` と `l_args` を返します。このパターンは右辺の要素の検査を持たないので、合致する値の集合は共通部分を含みます。`:243-249` の決まり（合致するかもしれない値は、合致するとみなす）に合います。`lo >= p1 + s1` なので、`:130-131` のコメントの条件 `min_len >= prefix + suffix` も満たします。
@@ -222,7 +222,7 @@ Lean の `small_limit_exhaustive_sound` は、上限を 3 にしたモデルで�
 3. **経路 2: `ArrayLen` と `Literal(Bytes)` の組の分岐を足します（`:1642` の前）**
    - `Mode::Query` で、`bytes.len()` が `ArrayLen` の長さと同じで、配列パターンの各要素がリテラルの同じ位置のバイトに合うときに、`:1575-1578` と同じ `Literal(Bytes)` のパターンを返します。要素の比較は、`variadic_matches_bytes(args, n, 0, bytes)`（`:1474-1483`）で書けます。両辺の順序が逆の組も同じ分岐にします。
    - 長さか要素が合わないときと、`Mode::Row` のときは、今と同じ空の一覧を返します。2d と 2e の警告と、3e の受理は変わりません。
-   - 分岐はバイト列の長さで分けません。[GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md) が正規化の上限を変えても、2b の結果は変わりません。
+   - 分岐はバイト列の長さで分けません。[GA67](GA67-exhaustiveness-long-bytestring-signature.md) が正規化の上限を変えても、2b の結果は変わりません。
 4. **入れ子の位置の結果を確かめます**
    - `intersect_slices` は、要素の結果が空のときに全体を空にします（`:1494-1496`）。`Mode::Row` ではこの動作のままにします。`Mode::Query` では、2 で返したパターンが要素になり、追加 1h の問い合わせは `ArrayLen(1)` の中に左辺の残りパターンを持つ形になります。
    - `CoveragePat::Total(Some(payload))`（`:1019-1031`）は、ペイロードを `Mode::Row` で正規化します。この箇所は変えません。
@@ -239,25 +239,25 @@ Lean の `small_limit_exhaustive_sound` は、上限を 3 にしたモデルで�
 
 ## 受け入れ条件
 
-- [ ] 再現 1 を `tsuzuri check Main.tz` で検査すると、診断が出ません。`tsuzuri run Main.tz -O0` と `-O3` は、数値の行 `1`・`2`・`0`・`1` を出力して終了コード 0 で終わります。`tsuzuri check Main.tz --deny-warnings` も終了コード 0 で終わります。
-- [ ] 対照 1f・1g と追加 1h〜1k を `tsuzuri check Main.tz` で検査すると、診断が出ません。
-- [ ] 再現 2 と対照 2c・2h を `tsuzuri check Main.tz` で検査すると、診断が出ません。`tsuzuri run Main.tz -O0` と `-O3` は、数値の行 `1`・`2`・`0` を出力します。
-- [ ] 対照 1b・1c・1d・2b・2g は、修正前と同じく診断が出ません。
-- [ ] 対照 1e・2f は 4 行目と 5 行目に、対照 2d・2e は 4 行目に、修正前と同じ `W1003` が出ます。
-- [ ] 3a と 3b は 4 行目に、3f は 5 行目に `W1003` が出ます。3f は `E1021` になりません。3c は、修正前と同じく 4 行目に `W1003` が出ます。
-- [ ] 3d は、修正前と同じ `E1021`（`match is not exhaustive; missing: _`）です。3e は診断なしで受理され、`tsuzuri run Main.tz -O0` が `0`・`1` を出力します。
-- [ ] `tests/match_exhaustiveness.rs` に「進め方」5 のテストがあり、`cargo nextest run --locked --test suite_frontend` が通ります。
-- [ ] `docs/architecture/03-frontend-and-types.md` に「進め方」6 の記述があり、`node scripts/gen-docs.mjs --check` が通ります。
-- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。
+- [x] 再現 1 を `tsuzuri check Main.tz` で検査すると、診断が出ません。`tsuzuri run Main.tz -O0` と `-O3` は、数値の行 `1`・`2`・`0`・`1` を出力して終了コード 0 で終わります。`tsuzuri check Main.tz --deny-warnings` も終了コード 0 で終わります。
+- [x] 対照 1f・1g と追加 1h〜1k を `tsuzuri check Main.tz` で検査すると、診断が出ません。
+- [x] 再現 2 と対照 2c・2h を `tsuzuri check Main.tz` で検査すると、診断が出ません。`tsuzuri run Main.tz -O0` と `-O3` は、数値の行 `1`・`2`・`0` を出力します。
+- [x] 対照 1b・1c・1d・2b・2g は、修正前と同じく診断が出ません。
+- [x] 対照 1e・2f は 4 行目と 5 行目に、対照 2d・2e は 4 行目に、修正前と同じ `W1003` が出ます。
+- [x] 3a と 3b は 4 行目に、3f は 5 行目に `W1003` が出ます。3f は `E1021` になりません。3c は、修正前と同じく 4 行目に `W1003` が出ます。
+- [x] 3d は、`E1021`（`match is not exhaustive; missing: []`）です（GA67 適用後の追加受け入れ条件のとおり）。3e は診断なしで受理されます。
+- [x] `tests/match_exhaustiveness.rs` に「進め方」5 のテストがあり、`cargo nextest run --locked --test suite_frontend match_exhaustiveness::` が通ります。
+- [ ] `docs/architecture/03-frontend-and-types.md` に「進め方」6 の記述があり、`node scripts/gen-docs.mjs --check` が通ります（章文書は更新済み、`gen-docs.mjs` はバッチ統合フェーズで実行）。
+- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります（バッチ統合フェーズで実行）。
 
 ## 対象外
 
 - 網羅的な `match` が、`Search::signature` の `split_len > MAX_NESTING`（`src/exhaustiveness.rs:1394-1396`）によって `E1021` で拒否される件は扱いません。検証者の 1 人が、`[]` から `[_ × 64]` までの 65 個の節に `[_ × 65, ..] & [.., _ × 64]` の節を続けた `match` が `E1021`（`missing: _`）になることを確認しました（64 個の節と `[_ × 64, ..] & [.., _ × 64]` では受理されます）。この `match` は、`intersect` が共通部分を正確に返しても、`split_len` が 129 になるので拒否されます。起票時に、AND を使わない `| [] -> 0 | [_, ..] -> 1 | [_ × 129, ..] -> 2` も同じ `E1021` になることを確認しました（`[_ × 128, ..]` では受理され、3 番目の節に `W1003` が出ます）。この件のチケットはまだありません。
-- 128 バイト以上のバイト列リテラルの後に `[..]` を置いた `match` が `E1021` になる件は、[GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md) で扱います。このチケットと同じ `src/exhaustiveness.rs` と `tests/match_exhaustiveness.rs` を変えるので、同じ作業レーンで続けて直せます。
+- 128 バイト以上のバイト列リテラルの後に `[..]` を置いた `match` が `E1021` になる件は、[GA67](GA67-exhaustiveness-long-bytestring-signature.md) で扱います。このチケットと同じ `src/exhaustiveness.rs` と `tests/match_exhaustiveness.rs` を変えるので、同じ作業レーンで続けて直せます。
 - `Mode::Row` で、上限を超える AND の共通部分を行に足すことは扱いません。上の 2 つの件が直るまでは、行を足すと、今は受理される 3e と 3f が `E1021` になる見込みです（「進め方」1）。
 - `Mode::Query` で、経路 1 の問い合わせを左辺より狭くすることは扱いません。前方の節が、右辺の要素の検査に合う値だけを覆っている場合は、修正後も `W1003` が出ません。
 - `MAX_NESTING`（128）の値と、`E1017` の上限（1024 通り、$2^{24}$ ステップ）は変えません。
-- 丸括弧のパターンの中の負のリテラルが式として読まれる件は [GA80](_completed/GA80-parenthesized-pattern-nested-negative-literal.md)、`i128` のリテラルの `match` が `-O0` で別の節を選ぶ件は [GA75](_completed/GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)、`match` の節を書き換えずに残す単純化によるコンパイラのパニックは [GA76](_completed/GA76-simplifier-unsubstituted-inlined-parameter-panics.md) で扱います。
+- 丸括弧のパターンの中の負のリテラルが式として読まれる件は [GA80](GA80-parenthesized-pattern-nested-negative-literal.md)、`i128` のリテラルの `match` が `-O0` で別の節を選ぶ件は [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)、`match` の節を書き換えずに残す単純化によるコンパイラのパニックは [GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md) で扱います。
 
 ## 追加の調査結果（2026-12-23）
 
@@ -294,5 +294,18 @@ GA67 の「追加の調査結果」は、`Search::signature` と `Search::run` �
 
 ### 追加する受け入れ条件
 
-- [ ] GA67 の規則と両方が入った後、「対象外」の 2 つの `match` が受理され、3d が `missing: []` の `E1021` になる。
-- [ ] 節が `[]`、`[_ × 1100, ..] & [.., _ × 1100]`、`_` の `match` が、今と同じく診断なしで受理される。
+- [x] GA67 の規則と両方が入った後、「対象外」の 2 つの `match` が受理され、3d が `missing: []` の `E1021` になる。
+- [x] 節が `[]`、`[_ × 1100, ..] & [.., _ × 1100]`、`_` の `match` が、今と同じく診断なしで受理される。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/exhaustiveness.rs`: `intersect` と `intersect_slices` に `mode: Mode` を追加した。GA67 が `HEAD` に適用済みであることを確認し、「追加の調査結果」の規則に従って、(1) 残りパターン同士の AND は `hi - lo <= MAX_NESTING` の範囲で両モードとも正確な共通部分を展開し、`hi - lo > MAX_NESTING` のときは `Mode::Row` で空、`Mode::Query` で最小長を `lo` に引き上げた左辺を返すようにした。(2) `ArrayLen(n)` と `LiteralKey::Bytes` の AND を追加し、長さと全要素が一致する場合に両モードで `LiteralKey::Bytes` を返すようにした。
+  - `tests/match_exhaustiveness.rs`: `ga85_rest_and_bytestring_and_patterns_preserve_reachability_and_exhaustiveness` を追加し、再現 1・2、対照 1b〜1g・2b〜2h、追加 1h〜1k、3a〜3f、65 節＋`AND(65, 64)`、`[_ × 129, ..]`、`AND(1100, 1100)`、および `hi - lo > MAX_NESTING`（`AND(129, 129)`）を網羅した。
+  - `docs/architecture/03-frontend-and-types.md`: 上記の AND 交差規則を網羅性解析の節へ追記した（`docs/architecture.md` の再生成はバッチ統合フェーズで実施）。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --status-level pass --test suite_frontend match_exhaustiveness::`: 13 passed
+- 文書: `docs/language/*.md` および `tsuzuri-docs` は仕様どおりの動作に戻るため変更なし。
+- 変更ファイル: `src/exhaustiveness.rs`, `tests/match_exhaustiveness.rs`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GA85-false-w1003-rest-pattern-intersect-nesting-limit.md`

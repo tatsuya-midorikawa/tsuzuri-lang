@@ -921,3 +921,174 @@ fn ga67_long_bytestring_and_array_patterns_with_rest() {
         );
     }
 }
+
+#[test]
+fn ga85_rest_and_bytestring_and_patterns_preserve_reachability_and_exhaustiveness() {
+    let wilds = |n: usize| vec!["_"; n].join(", ");
+    let and_rest = |p: usize, s: usize| format!("([{}, ..] & [.., {}])", wilds(p), wilds(s));
+    let i64_match = |arms: &[String]| {
+        let mut s = String::from("def h :: ref [i64] -> i64 = \\items ->\n    match items with\n");
+        for (i, arm) in arms.iter().enumerate() {
+            s.push_str(&format!("    | {arm} -> {i}\n"));
+        }
+        s.push_str("h []\n");
+        s
+    };
+    let u8_match = |arms: &[String]| {
+        let mut s =
+            String::from("def h :: ref [ubyte] -> i64 = \\items ->\n    match items with\n");
+        for (i, arm) in arms.iter().enumerate() {
+            s.push_str(&format!("    | {arm} -> {i}\n"));
+        }
+        s.push_str("h \"\"B\n");
+        s
+    };
+
+    let bytes128 = format!("\"{}\"B", "A".repeat(128));
+    let bytes129 = format!("\"{}\"B", "A".repeat(129));
+    let and_65_64 = and_rest(65, 64);
+    let and_64_64 = and_rest(64, 64);
+    let and_100_29 = and_rest(100, 29);
+    let and_1_128 = and_rest(1, 128);
+    let and_129_129 = and_rest(129, 129);
+    let and_1100_1100 = and_rest(1100, 1100);
+    let and_65_64_rev = format!("([.., {}] & [{}, ..])", wilds(64), wilds(65));
+    let and_129_1 = format!("([{}, ..] & [_, ..])", wilds(129));
+
+    // Accepted without W1003: repro 1, 1b, 1c, 1d, 1f, 1g, 1j, 1k, hi-lo > MAX_NESTING,
+    // and the 1100/1100 guard against E1017.
+    for arms in [
+        vec!["[]".into(), format!("[] | {and_65_64}"), "_".into()],
+        vec!["[]".into(), format!("[] | {and_64_64}"), "_".into()],
+        vec!["[]".into(), and_65_64.clone(), "_".into()],
+        vec!["[]".into(), format!("[] | [{}, ..]", wilds(65)), "_".into()],
+        vec!["[]".into(), format!("[] | {and_100_29}"), "_".into()],
+        vec!["[]".into(), format!("[] | {and_1_128}"), "_".into()],
+        vec!["[]".into(), format!("[] | {and_129_1}"), "_".into()],
+        vec!["[]".into(), format!("[] | {and_65_64_rev}"), "_".into()],
+        vec!["[]".into(), format!("[] | {and_129_129}"), "_".into()],
+        vec!["[]".into(), and_1100_1100, "_".into()],
+    ] {
+        accepts(&i64_match(&arms));
+    }
+
+    // 1h: nested rest AND inside outer array pattern.
+    accepts(&format!(
+        "def h :: ref [[i64]] -> i64 = \\items ->\n    match items with\n    | [] -> 0\n    | [] | ([[{}, ..]] & [[.., {}]]) -> 1\n    | _ -> 2\nh []\n",
+        wilds(65),
+        wilds(64),
+    ));
+
+    // 1i: function guard and `\match`.
+    accepts(&format!(
+        "def h :: ref [i64] -> i64 = \\items ->\n    | [] -> 0\n    | [] | {and_65_64} -> 1\n    | _ -> 2\nh []\n"
+    ));
+    accepts(&format!(
+        "def h :: ref [i64] -> i64 = \\match\n    | [] -> 0\n    | [] | {and_65_64} -> 1\n    | _ -> 2\nh []\n"
+    ));
+
+    // Exhaustive `[]`..`[_ x 64]` + `AND(65, 64)` (now exhaustive with GA67 + GA85).
+    let mut exact_plus_and: Vec<String> = (0..65)
+        .map(|n| {
+            if n == 0 {
+                "[]".to_owned()
+            } else {
+                format!("[{}]", wilds(n))
+            }
+        })
+        .collect();
+    exact_plus_and.push(and_65_64.clone());
+    accepts(&i64_match(&exact_plus_and));
+
+    // Path 2 accepted without W1003: repro 2, 2b, 2c, 2g, 2h, 3e.
+    for arms in [
+        vec![
+            "\"\"B".into(),
+            format!("\"\"B | ({bytes129} & [{}])", wilds(129)),
+            "_".into(),
+        ],
+        vec![
+            "\"\"B".into(),
+            format!("\"\"B | ({bytes128} & [{}])", wilds(128)),
+            "_".into(),
+        ],
+        vec![
+            "\"\"B".into(),
+            format!("\"\"B | ({bytes129} & [65, {}])", wilds(128)),
+            "_".into(),
+        ],
+        vec![
+            "\"\"B".into(),
+            format!("({bytes129} & [{}])", wilds(129)),
+            "_".into(),
+        ],
+        vec![
+            "\"\"B".into(),
+            format!("\"\"B | ([{}] & {bytes129})", wilds(129)),
+            "_".into(),
+        ],
+        vec![format!("({bytes129} & [{}])", wilds(129)), "[..]".into()],
+    ] {
+        accepts(&u8_match(&arms));
+    }
+
+    // True unreachable arms (`W1003`): 1e, 2f, 2d, 2e, 3a, 3b, 3c, 3f, and `[]`, `[_, ..]`, `[_ x 129, ..]`.
+    let arm_1e = format!("[] | {and_65_64}");
+    assert_eq!(
+        unreachable(&i64_match(&["[..]".into(), arm_1e.clone(), "_".into()])),
+        [arm_1e.as_str(), "_"]
+    );
+    let arm_2f = format!("\"\"B | ({bytes129} & [{}])", wilds(129));
+    assert_eq!(
+        unreachable(&u8_match(&["[..]".into(), arm_2f.clone(), "_".into()])),
+        [arm_2f.as_str(), "_"]
+    );
+    let arm_2d = format!("\"\"B | ({bytes129} & [66, {}])", wilds(128));
+    assert_eq!(
+        unreachable(&u8_match(&["\"\"B".into(), arm_2d.clone(), "_".into()])),
+        [arm_2d.as_str()]
+    );
+    let arm_2e = format!("\"\"B | ({bytes129} & [{}])", wilds(130));
+    assert_eq!(
+        unreachable(&u8_match(&["\"\"B".into(), arm_2e.clone(), "_".into()])),
+        [arm_2e.as_str()]
+    );
+    assert_eq!(
+        unreachable(&i64_match(&["[..]".into(), and_65_64.clone()])),
+        [and_65_64.as_str()]
+    );
+    assert_eq!(
+        unreachable(&i64_match(&["[..]".into(), and_129_129.clone()])),
+        [and_129_129.as_str()]
+    );
+    let arm_3b = format!("({bytes129} & [{}])", wilds(129));
+    assert_eq!(
+        unreachable(&u8_match(&["[..]".into(), arm_3b.clone()])),
+        [arm_3b.as_str()]
+    );
+    let arm_3c = format!("[_] | {and_65_64}");
+    assert_eq!(
+        unreachable(&i64_match(&["[_, ..]".into(), arm_3c.clone(), "[]".into()])),
+        [arm_3c.as_str()]
+    );
+    assert_eq!(
+        unreachable(&i64_match(&[
+            "[]".into(),
+            "[_, ..]".into(),
+            and_65_64.clone()
+        ])),
+        [and_65_64.as_str()]
+    );
+    let arm_129 = format!("[{}, ..]", wilds(129));
+    assert_eq!(
+        unreachable(&i64_match(&[
+            "[]".into(),
+            "[_, ..]".into(),
+            arm_129.clone()
+        ])),
+        [arm_129.as_str()]
+    );
+
+    // 3d: non-exhaustive `AND(65, 64)` reports `missing: []`.
+    missing(&i64_match(&[and_65_64]), "[]");
+}
