@@ -30,16 +30,11 @@ pub(super) fn instances(
                     nodes: Cell::new(0),
                     module: input.name,
                 };
-                let methods = build.record(record, class)?;
+                let field_types = types.record_fields(*id, arguments);
+                let methods = build.record(record, class, &field_types)?;
                 output.push((
                     input.name.to_owned(),
-                    build.instance(
-                        class,
-                        &ty,
-                        types.record_fields(*id, arguments),
-                        methods,
-                        types,
-                    ),
+                    build.instance(class, &ty, field_types, methods, types),
                 ));
             }
             if let Some(soa_span) = record.soa
@@ -1070,6 +1065,7 @@ impl Build<'_> {
         &self,
         record: &RecordDecl,
         class: DeriveClass,
+        field_types: &[Type],
     ) -> Result<Vec<Definition>, Diagnostic> {
         if let Some((backing, _)) = record.packed {
             match class {
@@ -1176,6 +1172,16 @@ impl Build<'_> {
             return Ok(vec![encode_def, encode_into_def]);
         }
         if class == DeriveClass::Decode {
+            let packed_ranges: Vec<Option<(bool, u128, u128, &'static str)>> = record
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| {
+                    field_types
+                        .get(index)
+                        .and_then(|ty| packed_decode_range(record, field, ty))
+                })
+                .collect();
             // Method 0: `decode` (Value AST, backward-compatible).
             // Every field is decoded in declaration order; the first error in that order wins.
             let count = record.fields.len();
@@ -1184,16 +1190,32 @@ impl Build<'_> {
                 self.apply("Json.expect_object", vec![self.name("$json")?])?,
             )];
             for (index, field) in record.fields.iter().enumerate() {
-                bindings.push(self.bind(
-                    format!("$field{index}"),
+                let decoded = if let Some((wide, neg, pos, _)) = packed_ranges[index] {
+                    let suffix = if wide { "i128u" } else { "i64u" };
+                    let helper = if wide {
+                        "Json.decode_field_in_wide"
+                    } else {
+                        "Json.decode_field_in"
+                    };
+                    self.apply(
+                        helper,
+                        vec![
+                            self.make(ExprKind::Integer(neg, Some(suffix.into())))?,
+                            self.make(ExprKind::Integer(pos, Some(suffix.into())))?,
+                            self.name("$json")?,
+                            self.json_name(&field.name, field.json.as_ref())?,
+                        ],
+                    )?
+                } else {
                     self.apply(
                         "Json.decode_field",
                         vec![
                             self.name("$json")?,
                             self.json_name(&field.name, field.json.as_ref())?,
                         ],
-                    )?,
-                ));
+                    )?
+                };
+                bindings.push(self.bind(format!("$field{index}"), decoded));
             }
             bindings.push(self.bind(
                 "$failed0",
@@ -1242,10 +1264,22 @@ impl Build<'_> {
                 .iter()
                 .enumerate()
                 .map(|(index, field)| {
+                    let raw =
+                        self.apply("Result.get", vec![self.name(&format!("$field{index}"))?])?;
+                    let value = if let Some((_, _, _, target_name)) = packed_ranges[index] {
+                        self.make(ExprKind::Cast(
+                            Box::new(raw),
+                            TypeExpr {
+                                kind: TypeExprKind::Named(target_name.into()),
+                                span: self.span,
+                            },
+                        ))?
+                    } else {
+                        raw
+                    };
                     Ok(RecordField {
                         name: self.ident(&field.name.text),
-                        value: self
-                            .apply("Result.get", vec![self.name(&format!("$field{index}"))?])?,
+                        value,
                         shorthand: false,
                     })
                 })
@@ -1314,17 +1348,38 @@ impl Build<'_> {
                     "Json.find_key_utf16",
                 )?;
                 let mut arms = Vec::with_capacity(count + 1);
-                for index in 0..count {
-                    let arm_body = self.apply(
-                        "Json.decode_slot",
-                        vec![
-                            self.integer(index)?,
-                            self.name("$input")?,
-                            self.name("$reader")?,
-                            self.borrow_mut(&format!("$slot{index}"))?,
-                            self.borrow_mut("$state")?,
-                        ],
-                    )?;
+                for (index, range) in packed_ranges.iter().enumerate().take(count) {
+                    let arm_body = if let Some((wide, neg, pos, _)) = *range {
+                        let suffix = if wide { "i128u" } else { "i64u" };
+                        let helper = if wide {
+                            "Json.decode_slot_in_wide"
+                        } else {
+                            "Json.decode_slot_in"
+                        };
+                        self.apply(
+                            helper,
+                            vec![
+                                self.integer(index)?,
+                                self.make(ExprKind::Integer(neg, Some(suffix.into())))?,
+                                self.make(ExprKind::Integer(pos, Some(suffix.into())))?,
+                                self.name("$input")?,
+                                self.name("$reader")?,
+                                self.borrow_mut(&format!("$slot{index}"))?,
+                                self.borrow_mut("$state")?,
+                            ],
+                        )?
+                    } else {
+                        self.apply(
+                            "Json.decode_slot",
+                            vec![
+                                self.integer(index)?,
+                                self.name("$input")?,
+                                self.name("$reader")?,
+                                self.borrow_mut(&format!("$slot{index}"))?,
+                                self.borrow_mut("$state")?,
+                            ],
+                        )?
+                    };
                     arms.push(self.arm(self.integer_pattern(index)?, arm_body));
                 }
                 arms.push(self.arm(
@@ -1385,10 +1440,22 @@ impl Build<'_> {
                 .iter()
                 .enumerate()
                 .map(|(index, field)| {
+                    let raw =
+                        self.apply("Maybe.get", vec![self.name(&format!("$slot{index}"))?])?;
+                    let value = if let Some((_, _, _, target_name)) = packed_ranges[index] {
+                        self.make(ExprKind::Cast(
+                            Box::new(raw),
+                            TypeExpr {
+                                kind: TypeExprKind::Named(target_name.into()),
+                                span: self.span,
+                            },
+                        ))?
+                    } else {
+                        raw
+                    };
                     Ok(RecordField {
                         name: self.ident(&field.name.text),
-                        value: self
-                            .apply("Maybe.get", vec![self.name(&format!("$slot{index}"))?])?,
+                        value,
                         shorthand: false,
                     })
                 })
@@ -2184,4 +2251,44 @@ fn is_scalar_type_expr(ty: &TypeExpr) -> bool {
         ),
         _ => false,
     }
+}
+
+/// GB92: bit-width decode range for a `@packed` record's narrow integer field (`1 <= W < ty.bits`).
+/// Returns `(wide, negative_mag, positive_mag, target_type_name)`.
+fn packed_decode_range(
+    record: &RecordDecl,
+    field: &Parameter,
+    ty: &Type,
+) -> Option<(bool, u128, u128, &'static str)> {
+    record.packed?;
+    let width = match &field.ty.kind {
+        TypeExprKind::Length(w) => u16::try_from(*w).ok()?,
+        _ => field.bits.and_then(|(w, _)| u16::try_from(w).ok())?,
+    };
+    let Type::Integer(ty_bits, signed) = *ty else {
+        return None;
+    };
+    if width == 0 || width >= ty_bits {
+        return None;
+    }
+    let target_name = match (ty_bits, signed) {
+        (8, true) => "i8",
+        (8, false) => "i8u",
+        (16, true) => "i16",
+        (16, false) => "i16u",
+        (32, true) => "i32",
+        (32, false) => "i32u",
+        (64, true) => "i64",
+        (64, false) => "i64u",
+        (128, true) => "i128",
+        (128, false) => "i128u",
+        _ => return None,
+    };
+    let (neg, pos) = if signed {
+        let half = 1u128 << (width - 1);
+        (half, half - 1)
+    } else {
+        (0u128, (1u128 << width) - 1)
+    };
+    Some((width >= 64, neg, pos, target_name))
 }

@@ -976,6 +976,49 @@ private def parse_u128_digits :: ref [ubyte] -> own i64 -> own i64 -> own i128u 
         index = index + 1
     if overflow then Result.Error (failure NumberRange (- 1)) else Result.Ok acc
 
+private def integer_within :: ref [ubyte] -> own i64 -> own i64 -> own i64u -> own i64u -> Result<i64, Error> = \input start finish negative positive ->
+    let neg = start < finish && input[start] == 45uy
+    let pos = if neg then start + 1 else start
+    let digits = finish - pos
+    if digits <= 0 then Result.Error (expected "integer")
+    elif digits > 19 then
+        if has_fraction_slice input pos finish then Result.Error (expected "integer")
+        else Result.Error (failure NumberRange (- 1))
+    else
+        let mut acc = 0i64u
+        let mut index = pos
+        let mut bad = false
+        while index < finish do
+            let byte = input[index]
+            if byte < 48uy || byte > 57uy then
+                bad = true
+                break
+            acc = acc * 10i64u + ((byte - 48uy) as i64u)
+            index = index + 1
+        if bad then Result.Error (expected "integer")
+        elif neg then
+            if acc == 0i64u then Result.Ok 0
+            elif acc > negative then Result.Error (failure NumberRange (- 1))
+            else Result.Ok ((0i64u - acc) as i64)
+        elif acc > positive then Result.Error (failure NumberRange (- 1))
+        else Result.Ok (acc as i64)
+
+private def integer_within_wide :: ref [ubyte] -> own i64 -> own i64 -> own i128u -> own i128u -> Result<i128, Error> = \input start finish negative positive ->
+    if has_fraction_slice input start finish then Result.Error (expected "integer")
+    elif finish - start > 4096 then Result.Error (failure NumberRange (- 1))
+    elif start >= finish then Result.Error (expected "integer")
+    elif input[start] == 45uy then
+        if finish - start == 2 && input[start + 1] == 48uy then Result.Ok 0i128
+        elif negative == 0i128u then Result.Error (failure NumberRange (- 1))
+        else
+            match parse_u128_digits input (start + 1) finish negative with
+            | Result.Ok mag -> Result.Ok ((0i128u - mag) as i128)
+            | Result.Error error -> Result.Error error
+    else
+        match parse_u128_digits input start finish positive with
+        | Result.Ok mag -> Result.Ok (mag as i128)
+        | Result.Error error -> Result.Error error
+
 private def decode_signed_u64_from :: ref [ubyte] -> ref mut SliceReader -> own i64u -> own i64u -> Result<i64, Error> = \input reader max_pos max_neg ->
     match next_token input reader with
     | Result.Error error -> Result.Error error
@@ -3134,6 +3177,56 @@ def rec decode_slot :: Decode<'a> => own i64 -> ref [ubyte] -> ref mut SliceRead
                         state.err_field = index
                         state.err = Maybe.Some error
 
+/// Decodes a packed integer field `index` into `slot`, rejecting values outside `[-negative, positive]` with `NumberRange`.
+def decode_slot_in :: own i64 -> own i64u -> own i64u -> ref [ubyte] -> ref mut SliceReader -> ref mut Maybe<i64> -> ref mut DecodeObjectState -> unit = \index negative positive input reader slot state ->
+    if is_field_seen index state then
+        state.fatal = Maybe.Some (dup_error_of input (ref state.key))
+    else
+        mark_field_seen index state
+        let before = deref reader
+        let decoded =
+            match next_token input reader with
+            | Result.Error error -> Result.Error error
+            | Result.Ok (NumberToken token) -> integer_within input token.start token.finish negative positive
+            | Result.Ok _ -> Result.Error (expected "integer")
+        match decoded with
+        | Result.Ok value -> deref slot = Maybe.Some value
+        | Result.Error error ->
+            if error.offset >= 0 then state.fatal = Maybe.Some error
+            else
+                deref reader = before
+                match skip_value_checked input reader with
+                | Result.Error parse_err -> state.fatal = Maybe.Some parse_err
+                | Result.Ok _ ->
+                    if index < state.err_field then
+                        state.err_field = index
+                        state.err = Maybe.Some error
+
+/// Decodes a wide (`>= 64`-bit) packed integer field `index` into `slot`, rejecting values outside `[-negative, positive]` with `NumberRange`.
+def decode_slot_in_wide :: own i64 -> own i128u -> own i128u -> ref [ubyte] -> ref mut SliceReader -> ref mut Maybe<i128> -> ref mut DecodeObjectState -> unit = \index negative positive input reader slot state ->
+    if is_field_seen index state then
+        state.fatal = Maybe.Some (dup_error_of input (ref state.key))
+    else
+        mark_field_seen index state
+        let before = deref reader
+        let decoded =
+            match next_token input reader with
+            | Result.Error error -> Result.Error error
+            | Result.Ok (NumberToken token) -> integer_within_wide input token.start token.finish negative positive
+            | Result.Ok _ -> Result.Error (expected "integer")
+        match decoded with
+        | Result.Ok value -> deref slot = Maybe.Some value
+        | Result.Error error ->
+            if error.offset >= 0 then state.fatal = Maybe.Some error
+            else
+                deref reader = before
+                match skip_value_checked input reader with
+                | Result.Error parse_err -> state.fatal = Maybe.Some parse_err
+                | Result.Ok _ ->
+                    if index < state.err_field then
+                        state.err_field = index
+                        state.err = Maybe.Some error
+
 /// Skips an unknown field's value while tracking unknown keys for duplicate-key rejection.
 def skip_unknown_field :: ref [ubyte] -> ref mut SliceReader -> ref mut DecodeObjectState -> unit = \input reader state ->
     let key = state.key
@@ -3397,6 +3490,34 @@ def rec decode_field :: Decode<'a> => ref Value -> own string -> Result<'a, Erro
         match Decode.decode (ref null) with
         | Result.Ok decoded -> Result.Ok decoded
         | Result.Error _ -> Result.Error (failure (MissingField key) (- 1))
+
+/// Decodes a packed integer member `key` of `value`, rejecting values outside `[-negative, positive]` with `NumberRange`.
+def decode_field_in :: own i64u -> own i64u -> ref Value -> own string -> Result<i64, Error> = \negative positive value key ->
+    let index = member_index value (ref key)
+    if index >= 0 then
+        match value with
+        | Object members ->
+            match members[index] with
+            | (_, Number numeral) ->
+                let bytes = Utf8String.as_bytes (ref numeral.text)
+                integer_within bytes 0 bytes.length negative positive
+            | _ -> Result.Error (expected "integer")
+        | _ -> unreachable ()
+    else Result.Error (failure (MissingField key) (- 1))
+
+/// Decodes a wide (`>= 64`-bit) packed integer member `key` of `value`, rejecting values outside `[-negative, positive]` with `NumberRange`.
+def decode_field_in_wide :: own i128u -> own i128u -> ref Value -> own string -> Result<i128, Error> = \negative positive value key ->
+    let index = member_index value (ref key)
+    if index >= 0 then
+        match value with
+        | Object members ->
+            match members[index] with
+            | (_, Number numeral) ->
+                let bytes = Utf8String.as_bytes (ref numeral.text)
+                integer_within_wide bytes 0 bytes.length negative positive
+            | _ -> Result.Error (expected "integer")
+        | _ -> unreachable ()
+    else Result.Error (failure (MissingField key) (- 1))
 
 /// `first`, or the error of `result` when `first` is `None`. It drops `result`.
 def keep_error :: own Maybe<Error> -> own Result<'a, Error> -> Maybe<Error> = \first result ->

@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | A50・D08・D29 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（標準ライブラリの直列化のコードを読んで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテストは、関係するものだけを実行した。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。ビット幅に入らない数値を `NumberRange` で拒否する。型の範囲の検査をビット幅の範囲の検査に置き換えるので、復号は速くなる |
 | 影響 | `@packed` のレコードの `deriving (Decode)`。`Json.deserialize`・`Json.decode_utf8`・`Json.decode_bytes`・`Cbor.deserialize`。すべてのバックエンド |
@@ -108,16 +108,32 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] D1 の規則が `docs/language/01-overview-and-declarations.md` にある。
-- [ ] `Main.tz` の結果が、3 つのデコーダのどれでも、表の「D1 の後」の列と一致する（`-O0`・`-O3`・`--backend fast` と wasm32）。
-- [ ] 両端の値は `Ok` で、`Json.encode_utf8` で書き戻すと入力と同じ値になる。
-- [ ] `{"level":8}` は `number out of range`（今は `missing field "shift"`。宣言順で前の `level` のエラーを返す）、`{"level":8,"shift":0,"rest":0` は今と同じ `unexpected end of input at byte 29` になる。`{"level":8,"level":1}` は `level` の `duplicate key` になる。`deserialize` と `decode_utf8` は同じエラーを返す。
-- [ ] 型の別名（`type Level = i8u` の `level: Level @bits(3)`）でも同じ結果になる。
-- [ ] `i8u @bits(1)` のフィールドが 128 個ある `@packed(i128u)` のレコードの `deriving (Encode, Decode)` が、今と同じように受理される。
-- [ ] `@packed` のないレコードの `Decode` では、`--emit llvm` の出力に、名前が `decode_slot_in` か `decode_field_in` で始まる関数が出ない。
-- [ ] 今より遅くならない: `{"level":7,"shift":-8,"rest":511}` の 1,000,000 回の `Json.decode_utf8` と、同じ入力の `Value` からの `Json.decode` で、命令数（`-O3`、`/usr/bin/time -l` の `instructions retired`）が修正前を超えない。
+- [x] D1 の規則が `docs/language/01-overview-and-declarations.md` にある。
+- [x] `Main.tz` の結果が、3 つのデコーダのどれでも、表の「D1 の後」の列と一致する（`-O0`・`-O3`・`--backend fast` と wasm32）。
+- [x] 両端の値は `Ok` で、`Json.encode_utf8` で書き戻すと入力と同じ値になる。
+- [x] `{"level":8}` は `number out of range`（今は `missing field "shift"`。宣言順で前の `level` のエラーを返す）、`{"level":8,"shift":0,"rest":0` は今と同じ `unexpected end of input at byte 29` になる。`{"level":8,"level":1}` は `level` の `duplicate key` になる。`deserialize` と `decode_utf8` は同じエラーを返す。
+- [x] 型の別名（`type Level = i8u` の `level: Level @bits(3)`）でも同じ結果になる。
+- [x] `i8u @bits(1)` のフィールドが 128 個ある `@packed(i128u)` のレコードの `deriving (Encode, Decode)` が、今と同じように受理される。
+- [x] `@packed` のないレコードの `Decode` では、`--emit llvm` の出力に、名前が `decode_slot_in` か `decode_field_in` で始まる関数が出ない。
+- [x] 今より遅くならない: `{"level":7,"shift":-8,"rest":511}` の 1,000,000 回の `Json.decode_utf8` と、同じ入力の `Value` からの `Json.decode` で、命令数（`-O3`、`/usr/bin/time -l` の `instructions retired`）が修正前を超えない。
 
 ## 対象外
 
 - レコード式・レコード更新・フィールド代入のマスク（仕様どおり）。
 - `raw as PackedRecord` の変換。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - `std/Json.tz` に `integer_within`／`integer_within_wide` および `deriving` 専用補助関数 `decode_slot_in`・`decode_slot_in_wide`・`decode_field_in`・`decode_field_in_wide` を追加し、19 桁以下は単一走査の `i64u` 累積＋1 回の範囲判定、64 ビット以上は `parse_u128_digits` でビット幅範囲 `[-negative, positive]` を直接検査（範囲外は `NumberRange`・`offset = -1`、小数・指数・非数値は `ExpectedType "integer"`）。
+  - `src/derive.rs` の `Build::record` に `types.record_fields(*id, arguments)` を渡し、`@packed` レコードの `1 <= W < ty.bits` の整数フィールド（型別名・短縮記法 `field: W` 含む）だけ `decode_slot_in*`／`decode_field_in*` とフィールド型への `as` 変換を生成（通常のレコードには出力しない）。
+  - `src/package_summary.rs`（`is_std_pinned`、`STD_SUMMARY_FORMAT` のバイナリ形式変更なしのため版数据え置き）、`tests/std_examples.rs`（`EXEMPT`）、`tests/std_argument_order.rs`（`Json` の `except`）、`tests/fixtures/effects_sweep/Main.tz`、`docs/language/01-overview-and-declarations.md`、`tests/generic_records.rs` を更新。
+- 性能計測（同一マシン macOS arm64、`-O3`、`/usr/bin/time -l`、1,000,000 回反復）:
+  - `Json.decode_utf8`: 1,912,964,842 → 1,894,626,392 命令（0.990x）
+  - `Json.decode`（`Value` 経由）: 891,111,720 → 497,213,525 命令（0.558x）
+- 検証:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `CI=1 cargo nextest run --locked --test suite_types --status-level pass -E "test(generic_records::) | test(effects_alloc_conservative::) | test(deriving::)"`: 46 passed, 0 failed（native `-O0`/`-O3`/`--backend fast`・wasm32 `-O0`/`-O3`）
+  - `CI=1 cargo nextest run --locked --test suite_stdlib --status-level pass -E "test(std_name_ledger) | test(std_argument_order) | test(std_examples::)"`: 34 passed, 0 failed（`std_argument_order` 23、`std_name_ledger` 6、`std_examples` 5）
+  - `node tests/features.mjs target/debug/tsuzuri json`: `json: native/WASM at O0/O3 passed`、`features: 205 cases passed`
