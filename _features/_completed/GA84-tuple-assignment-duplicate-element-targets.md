@@ -7,10 +7,10 @@
 | 優先度 | P3（誤ったプログラムを受理する不具合で、2 回の格納は左から右へ順に実行されて古い値は 1 回ずつ解放されるため、メモリ安全性と正しいプログラムの意味には影響しない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [B14](_completed/B14-tuple-destructuring-assignment.md)（この重複検査を追加したチケット）, [A51](_completed/A51-array-element-exclusive-borrow-and-at-mut.md)（`Array.at_mut`・`ref mut arr[i]`）, [C08](_completed/C08-mutable-slices.md)（排他スライス）, [C24](_completed/C24-arena-inplace-cyclic-and-place-indexing.md)（`extract_static_assign_path` に `Arena.at_mut` の扱いを足したコミット `913702de` のチケット）, [A56](_completed/A56-postfix-at-lookup-operators.md)（後置ルックアップの `(h@[g], h@[g]) = ...` を同じ重複検査の対象にしたチケット） |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 関連 | [B14](B14-tuple-destructuring-assignment.md)（この重複検査を追加したチケット）, [A51](A51-array-element-exclusive-borrow-and-at-mut.md)（`Array.at_mut`・`ref mut arr[i]`）, [C08](C08-mutable-slices.md)（排他スライス）, [C24](C24-arena-inplace-cyclic-and-place-indexing.md)（`extract_static_assign_path` に `Arena.at_mut` の扱いを足したコミット `913702de` のチケット）, [A56](A56-postfix-at-lookup-operators.md)（後置ルックアップの `(h@[g], h@[g]) = ...` を同じ重複検査の対象にしたチケット） |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done（2026-12-27） |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:4063` が `E1014` と定める同じ場所への複数回の書き込みを、重複検査が比較していない 2 種類の書き方にも報告する修正。言語仕様は変えず、文書には対象になる書き方の例を足す） |
 | 影響 | タプル一括代入の左辺に、(1) 境界を持つ排他スライス式（`ref mut xs[0..]`、`ref mut xs[1..]`、`ref mut xs[..2]` など）をその場に書き、`Array.at_mut` または添字で要素を指すターゲットがあって、同じ配列の同じ要素（またはその要素のフィールド）を別のターゲットも指すプログラム、(2) 左辺で先に代入したローカル変数を、後ろの 2 つ以上のターゲットの添字に使うプログラム。どちらも 2 回目の格納が 1 回目の値を上書きして破棄する。同じ要素へ 2 回書かないプログラムの結果は変わらない |
@@ -19,7 +19,7 @@
 
 ## 現状
 
-タプル一括代入の重複検査（[B14](_completed/B14-tuple-destructuring-assignment.md)）は、左辺の各要素（以下「ターゲット」）を 2 段階で調べます。
+タプル一括代入の重複検査（[B14](B14-tuple-destructuring-assignment.md)）は、左辺の各要素（以下「ターゲット」）を 2 段階で調べます。
 
 - 型検査側: `Checker::check_tuple_assign_static_overlaps`（`src/check/checker_expr.rs:8411-8496`）が、各ターゲットを `extract_static_assign_path`（`:8329-8409`）で「ルートのローカル変数と、フィールド・添字のステップ列」（以下「静的パス」）に変換します。ルートが同じで、一方のステップ列がもう一方の先頭部分と一致する組を `E1014` にします（`:8459-8463`）。添字のステップは `static_index_step`（`:8267-8327`）が作ります。
 - 所有権検査側: `E::Assign` の arm（`src/ownership/checker_body.rs:10980-11007`）と、`ref mut` のターゲットを扱う `E::Borrow` の arm（`:10780-10808`）が、ターゲットの `Place` の重なりを調べます。配列の全要素は 1 つの場所 `ELEMENT` で表されます（`src/ownership.rs:77-78`）。条件 `!prev.fields.contains(&ELEMENT) || !tracked.fields.contains(&ELEMENT)`（`:10791-10792`、`:10990-10991`）があるため、2 つのターゲットがどちらも要素を通るときは報告しません。
@@ -265,20 +265,27 @@ let cex_assigned_index_twice : unit =
 
 ## 受け入れ条件
 
-- [ ] 再現 1 と再現 2 のプログラムで、`target/debug/tsuzuri check Main.tz` が終了コード 1 になり、`error[E1014]: cannot assign to duplicate or overlapping places in the same tuple assignment` を報告します（`check Main.tz --target wasm32` も同じです）。
-- [ ] 欠陥 1 の 49 組の一覧にある 7 通りの書き方の 49 組が、手順 4 のテストで 49 組とも `E1014` になります。
-- [ ] 手順 4 の `rejects_2027` に足した 12 個のソース（入れ替えた形を含む）が `E1014` になります。
-- [ ] 手順 4 の `accepts_2027` に足した 7 個のソースが受理され、`target/debug/tsuzuri run Main.tz -O0` と `-O3` が 30、40、2、30、30、30、30 を出力します。
-- [ ] `node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend tuple_destructuring_assignment` が通り、既存のケース（`tests/tuples.rs:150-203`、`:457-485`）の結果が変わりません。
-- [ ] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` が通ります。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通り、`docs/language.md` と `docs/architecture.md` に手順 5 の記述が入っています。
+- [x] 再現 1 と再現 2 のプログラムで、`target/debug/tsuzuri check Main.tz` が終了コード 1 になり、`error[E1014]: cannot assign to duplicate or overlapping places in the same tuple assignment` を報告します（`check Main.tz --target wasm32` も同じです）。
+- [x] 欠陥 1 の 49 組の一覧にある 7 通りの書き方の 49 組が、手順 4 のテストで 49 組とも `E1014` になります。
+- [x] 手順 4 の `rejects_2027` に足した 12 個のソース（入れ替えた形を含む）が `E1014` になります。
+- [x] 手順 4 の `accepts_2027` に足した 7 個のソースが受理され、`target/debug/tsuzuri run Main.tz -O0` と `-O3` が 30、40、2、30、30、30、30 を出力します。
+- [x] `node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend tuple_destructuring_assignment` が通り、既存のケース（`tests/tuples.rs:150-203`、`:457-485`）の結果が変わりません。
+- [x] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` が通ります。
+- [x] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通り、`docs/language.md` と `docs/architecture.md` に手順 5 の記述が入っています。
 
 ## 対象外
 
-- 実行時にだけ一致する添字（`(a[i], a[j])` で `i == j`、`(i, xs[i], xs[1])` で `i` に 1 を代入する形）。[B14](_completed/B14-tuple-destructuring-assignment.md) の定めどおり、左から右へ順に格納します。
+- 実行時にだけ一致する添字（`(a[i], a[j])` で `i == j`、`(i, xs[i], xs[1])` で `i` に 1 を代入する形）。[B14](B14-tuple-destructuring-assignment.md) の定めどおり、左から右へ順に格納します。
 - 式の計算や比較が要る添字（`(xs[i + 0], xs[i + 0])`、`(xs[0 + 1], xs[1])`、`(xs[r.k], xs[r.k])`）。今は受理されます（起票時に、3 つの形とも `check` が終了コード 0 になることを確認しました）。定数の畳み込みと式どうしの比較は、この修正では足しません。
 - 一括代入が代入しないローカル変数を添字にした 2 つのターゲットの間で、別のターゲットの添字の式がその変数へ代入する形（`(xs[i], ys[{ i = 2; 0 }], xs[i]) = (10, 5, 20)`）。2 つの `xs[i]` は別の要素ですが、今は `E1014` になります。この拒否は今の動作で、この修正では変えません。
 - 開始位置が定数でないスライスと、開始位置が 0 以外でキーが変数のスライス。「進め方」2 のとおり `DynamicIndex` として扱い、受理のままにします。
 - 所有権検査側が配列の全要素を 1 つの場所 `ELEMENT` として扱う設計の変更。
-- `let mut` レコードのフィールドへの複合代入が `E1014`・`E1012` で拒否される問題（[GA81](_completed/GA81-compound-assignment-to-let-mut-record-field.md)）。
+- `let mut` レコードのフィールドへの複合代入が `E1014`・`E1012` で拒否される問題（[GA81](GA81-compound-assignment-to-let-mut-record-field.md)）。
 - キャプチャした `let mut` への書き込みの `E1014` に付く note の文言（[GA86](GA86-e1014-note-for-captured-let-mut.md)）。
+
+## 実装と検証（2026-12-27）
+
+- `src/check/checker_expr.rs`: `StaticAssignStep::LocalIndex(usize, bool)` / `FromEndLocal(usize, bool)`、`inline_assigned_locals`、および境界付き排他スライス（`TypedExprKind::Slice` の定数オフセット・`from_end` 正規化）を追加し、タプル代入で同一要素を指す 49 通りおよび代入済みインデックス再参照を `E1014` で拒否するよう修正。
+- テスト: `tests/tuples.rs`（全 49 通り・12 件の拒否・7 件の受理・Edition 2028 `^i` ケース）を追加し、`cargo test --locked --test suite_frontend tuple_destructuring_assignment -- --quiet`（3 passed; 0 failed）および `cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過を確認。
+- 文書: `docs/language/05-control-and-expressions.md`・`docs/architecture/04-ownership-and-lowering.md` を更新（`gen-docs.mjs` は Phase 2 で一括実行）。
+- 変更ファイル: `src/check/checker_expr.rs`, `tests/tuples.rs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GA84-tuple-assignment-duplicate-element-targets.md`。

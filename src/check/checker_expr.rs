@@ -59,9 +59,9 @@ enum StaticAssignStep {
     Deref,
     Field(usize),
     ConstIndex(u128, bool),
-    LocalIndex(usize),
+    LocalIndex(usize, bool),
     FromEndConst(u128, bool),
-    FromEndLocal(usize),
+    FromEndLocal(usize, bool),
     Construct(usize, usize, Option<Box<StaticAssignStep>>),
     TupleIndex(Vec<StaticAssignStep>),
     DynamicIndex(usize),
@@ -8376,6 +8376,7 @@ impl<'a> Checker<'a> {
     fn static_index_step(
         key: &TypedExpr,
         assigned_locals: &BTreeSet<usize>,
+        inline_assigned_locals: &BTreeSet<usize>,
         next_dyn: &mut usize,
     ) -> StaticAssignStep {
         let mut cur = key;
@@ -8385,8 +8386,10 @@ impl<'a> Checker<'a> {
         match &cur.kind {
             TypedExprKind::Int(v) => StaticAssignStep::ConstIndex(*v, false),
             TypedExprKind::GenericInteger(v, neg) => StaticAssignStep::ConstIndex(*v, *neg),
-            TypedExprKind::Local(id) if !assigned_locals.contains(id) => {
-                StaticAssignStep::LocalIndex(*id)
+            TypedExprKind::Local(id)
+                if !assigned_locals.contains(id) || !inline_assigned_locals.contains(id) =>
+            {
+                StaticAssignStep::LocalIndex(*id, assigned_locals.contains(id))
             }
             TypedExprKind::FromEnd { offset, .. } => {
                 let mut inner = offset.as_ref();
@@ -8400,8 +8403,11 @@ impl<'a> Checker<'a> {
                     TypedExprKind::GenericInteger(v, neg) => {
                         StaticAssignStep::FromEndConst(*v, *neg)
                     }
-                    TypedExprKind::Local(id) if !assigned_locals.contains(id) => {
-                        StaticAssignStep::FromEndLocal(*id)
+                    TypedExprKind::Local(id)
+                        if !assigned_locals.contains(id)
+                            || !inline_assigned_locals.contains(id) =>
+                    {
+                        StaticAssignStep::FromEndLocal(*id, assigned_locals.contains(id))
                     }
                     _ => {
                         let d = *next_dyn;
@@ -8417,14 +8423,26 @@ impl<'a> Checker<'a> {
             } => StaticAssignStep::Construct(
                 *union_id,
                 *case_id,
-                payload
-                    .as_ref()
-                    .map(|p| Box::new(Self::static_index_step(p, assigned_locals, next_dyn))),
+                payload.as_ref().map(|p| {
+                    Box::new(Self::static_index_step(
+                        p,
+                        assigned_locals,
+                        inline_assigned_locals,
+                        next_dyn,
+                    ))
+                }),
             ),
             TypedExprKind::Tuple(elems) => StaticAssignStep::TupleIndex(
                 elems
                     .iter()
-                    .map(|elem| Self::static_index_step(elem, assigned_locals, next_dyn))
+                    .map(|elem| {
+                        Self::static_index_step(
+                            elem,
+                            assigned_locals,
+                            inline_assigned_locals,
+                            next_dyn,
+                        )
+                    })
                     .collect(),
             ),
             _ => {
@@ -8438,6 +8456,7 @@ impl<'a> Checker<'a> {
     fn extract_static_assign_path(
         expr: &TypedExpr,
         assigned_locals: &BTreeSet<usize>,
+        inline_assigned_locals: &BTreeSet<usize>,
         next_dyn: &mut usize,
         arena_at_mut_id: Option<usize>,
     ) -> Option<(usize, Vec<StaticAssignStep>)> {
@@ -8475,16 +8494,81 @@ impl<'a> Checker<'a> {
                         TypedExprKind::Local(id) => lifted.get(id).copied().unwrap_or(key),
                         _ => key,
                     };
-                    tail.push(Self::static_index_step(key_expr, assigned_locals, next_dyn));
+                    tail.push(Self::static_index_step(
+                        key_expr,
+                        assigned_locals,
+                        inline_assigned_locals,
+                        next_dyn,
+                    ));
                     cur = inner;
                 }
-                TypedExprKind::Borrow(inner, true)
-                | TypedExprKind::Cast(inner)
-                | TypedExprKind::Slice {
+                TypedExprKind::Borrow(inner, true) | TypedExprKind::Cast(inner) => {
+                    cur = inner;
+                }
+                TypedExprKind::Slice {
                     value: inner,
-                    start: None,
-                    end: None,
+                    start,
+                    end,
                 } => {
+                    if let Some(last) = tail.last()
+                        && *last == StaticAssignStep::Deref
+                    {
+                        tail.pop();
+                    }
+                    if start.is_some() || end.is_some() {
+                        let step = tail.last_mut()?;
+                        let mut make_dyn = || {
+                            let d = *next_dyn;
+                            *next_dyn += 1;
+                            StaticAssignStep::DynamicIndex(d)
+                        };
+                        match step {
+                            StaticAssignStep::FromEndConst(..)
+                            | StaticAssignStep::FromEndLocal(..) => {
+                                if end.is_some() {
+                                    *step = make_dyn();
+                                }
+                            }
+                            _ => {
+                                let start_const: Option<u128> = match start.as_deref() {
+                                    None => Some(0),
+                                    Some(expr) => {
+                                        let mut s_expr = match &expr.kind {
+                                            TypedExprKind::Local(id) => {
+                                                lifted.get(id).copied().unwrap_or(expr)
+                                            }
+                                            _ => expr,
+                                        };
+                                        while let TypedExprKind::Cast(sub)
+                                        | TypedExprKind::SaturatingIndex(sub) = &s_expr.kind
+                                        {
+                                            s_expr = sub;
+                                        }
+                                        match &s_expr.kind {
+                                            TypedExprKind::Int(v) => Some(*v),
+                                            TypedExprKind::GenericInteger(v, false) => Some(*v),
+                                            _ => None,
+                                        }
+                                    }
+                                };
+                                match start_const {
+                                    Some(0) => {}
+                                    Some(offset) => {
+                                        if let StaticAssignStep::ConstIndex(k, false) = *step
+                                            && let Some(sum) = k.checked_add(offset)
+                                        {
+                                            *step = StaticAssignStep::ConstIndex(sum, false);
+                                        } else {
+                                            *step = make_dyn();
+                                        }
+                                    }
+                                    None => {
+                                        *step = make_dyn();
+                                    }
+                                }
+                            }
+                        }
+                    }
                     cur = inner;
                 }
                 TypedExprKind::Call(callee, args)
@@ -8509,7 +8593,12 @@ impl<'a> Checker<'a> {
                         TypedExprKind::Local(id) => lifted.get(id).copied().unwrap_or(&args[0]),
                         _ => &args[0],
                     };
-                    tail.push(Self::static_index_step(key_expr, assigned_locals, next_dyn));
+                    tail.push(Self::static_index_step(
+                        key_expr,
+                        assigned_locals,
+                        inline_assigned_locals,
+                        next_dyn,
+                    ));
                     cur = &args[1];
                 }
                 _ => return None,
@@ -8521,18 +8610,67 @@ impl<'a> Checker<'a> {
         items: &[TupleAssignItem],
         arena_at_mut_id: Option<usize>,
     ) -> Result<(), Diagnostic> {
+        fn collect_inline_assigns_expr(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
+            let mut record_place = |mut cur: &TypedExpr| {
+                loop {
+                    match &cur.kind {
+                        TypedExprKind::Local(id) => {
+                            out.insert(*id);
+                            break;
+                        }
+                        TypedExprKind::Field(inner, _)
+                        | TypedExprKind::Index(inner, _)
+                        | TypedExprKind::Dereference(inner)
+                        | TypedExprKind::Cast(inner) => cur = inner,
+                        _ => break,
+                    }
+                }
+            };
+            match &expr.kind {
+                TypedExprKind::Assign(lhs, _) => record_place(lhs),
+                TypedExprKind::Borrow(inner, true) => record_place(inner),
+                _ => {}
+            }
+            let _ = expr.try_for_each_child(&mut |child| {
+                collect_inline_assigns_expr(child, out);
+                Ok(())
+            });
+        }
+        fn collect_inline_assigns(items: &[TupleAssignItem], out: &mut BTreeSet<usize>) {
+            for item in items {
+                match item {
+                    TupleAssignItem::Tuple(sub) => collect_inline_assigns(sub, out),
+                    TupleAssignItem::Wildcard => {}
+                    TupleAssignItem::Target(target, _) => match target.as_ref() {
+                        CheckedAssignTarget::Place(place) => {
+                            collect_inline_assigns_expr(place, out)
+                        }
+                        CheckedAssignTarget::IndexMut(idx) => {
+                            collect_inline_assigns_expr(&idx.raw_target, out);
+                            collect_inline_assigns_expr(&idx.key, out);
+                        }
+                    },
+                }
+            }
+        }
         fn visit(
             items: &[TupleAssignItem],
             seen: &mut Vec<(usize, Vec<StaticAssignStep>, Span)>,
             assigned_locals: &mut BTreeSet<usize>,
+            inline_assigned_locals: &BTreeSet<usize>,
             next_dyn: &mut usize,
             arena_at_mut_id: Option<usize>,
         ) -> Result<(), Diagnostic> {
             for item in items {
                 match item {
-                    TupleAssignItem::Tuple(sub) => {
-                        visit(sub, seen, assigned_locals, next_dyn, arena_at_mut_id)?
-                    }
+                    TupleAssignItem::Tuple(sub) => visit(
+                        sub,
+                        seen,
+                        assigned_locals,
+                        inline_assigned_locals,
+                        next_dyn,
+                        arena_at_mut_id,
+                    )?,
                     TupleAssignItem::Wildcard => {}
                     TupleAssignItem::Target(target, span) => {
                         let path = match target.as_ref() {
@@ -8540,6 +8678,7 @@ impl<'a> Checker<'a> {
                                 Checker::extract_static_assign_path(
                                     place,
                                     assigned_locals,
+                                    inline_assigned_locals,
                                     next_dyn,
                                     arena_at_mut_id,
                                 )
@@ -8548,6 +8687,7 @@ impl<'a> Checker<'a> {
                                 Checker::extract_static_assign_path(
                                     &idx.raw_target,
                                     assigned_locals,
+                                    inline_assigned_locals,
                                     next_dyn,
                                     arena_at_mut_id,
                                 )
@@ -8555,6 +8695,7 @@ impl<'a> Checker<'a> {
                                     steps.push(Checker::static_index_step(
                                         &idx.key,
                                         assigned_locals,
+                                        inline_assigned_locals,
                                         next_dyn,
                                     ));
                                     (root, steps)
@@ -8589,6 +8730,8 @@ impl<'a> Checker<'a> {
             }
             Ok(())
         }
+        let mut inline_assigned_locals = BTreeSet::new();
+        collect_inline_assigns(items, &mut inline_assigned_locals);
         let mut seen = Vec::new();
         let mut assigned_locals = BTreeSet::new();
         let mut next_dyn = 0;
@@ -8596,11 +8739,11 @@ impl<'a> Checker<'a> {
             items,
             &mut seen,
             &mut assigned_locals,
+            &inline_assigned_locals,
             &mut next_dyn,
             arena_at_mut_id,
         )
     }
-
     fn emit_tuple_assign_items(
         &mut self,
         items: Vec<TupleAssignItem>,
