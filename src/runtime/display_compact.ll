@@ -10,9 +10,11 @@ entry:
   %length = extractvalue %tz.array %parts, 1
   %tuple = icmp eq i32 %kind, 0
   %linked = icmp eq i32 %kind, 2
+  %plain = icmp eq i32 %kind, 3
   %open = select i1 %tuple, i8 40, i8 91
   %close = select i1 %tuple, i8 41, i8 93
-  %overhead = select i1 %linked, i64 4, i64 2
+  %delim_overhead = select i1 %linked, i64 4, i64 2
+  %overhead = select i1 %plain, i64 0, i64 %delim_overhead
   br label %size_test
 size_test:
   %size_index = phi i64 [ 0, %entry ], [ %size_next, %size_advance ]
@@ -31,7 +33,8 @@ size_body:
 size_check:
   %size_length = call i64 @tz.string.word_count(i64 %size_word)
   %first = icmp eq i64 %size_index, 0
-  %separator = select i1 %first, i64 0, i64 2
+  %no_sep = or i1 %first, %plain
+  %separator = select i1 %no_sep, i64 0, i64 2
   %available = sub i64 9007199254740991, %total
   %with_separator = icmp uge i64 %available, %separator
   %space = sub i64 %available, %separator
@@ -77,6 +80,8 @@ alloc_heap:
 start_write:
   %result = phi %tz.string [ zeroinitializer, %alloc_inline ], [ %heap_result, %alloc_heap ]
   %output = phi ptr [ %out_slot, %alloc_inline ], [ %heap_output, %alloc_heap ]
+  br i1 %plain, label %ready, label %write_open
+write_open:
   store i8 %open, ptr %output
   br i1 %linked, label %open_bar, label %ready
 open_bar:
@@ -84,7 +89,8 @@ open_bar:
   store i8 124, ptr %bar_pointer
   br label %ready
 ready:
-  %start = select i1 %linked, i64 2, i64 1
+  %delim_start = select i1 %linked, i64 2, i64 1
+  %start = select i1 %plain, i64 0, i64 %delim_start
   br label %write_test
 write_test:
   %index = phi i64 [ 0, %ready ], [ %next, %copy ]
@@ -101,7 +107,8 @@ write_body:
   %part_data = select i1 %part_inl, ptr %part_pointer, ptr %part_raw_data
   %part_length = call i64 @tz.string.word_count(i64 %part_word)
   %write_first = icmp eq i64 %index, 0
-  br i1 %write_first, label %copy, label %separate
+  %skip_sep = or i1 %write_first, %plain
+  br i1 %skip_sep, label %copy, label %separate
 separate:
   %comma_pointer = getelementptr inbounds i8, ptr %output, i64 %position
   store i8 44, ptr %comma_pointer
@@ -120,6 +127,8 @@ copy:
   %next = add i64 %index, 1
   br label %write_test
 finish:
+  br i1 %plain, label %done_free, label %finish_delim
+finish_delim:
   br i1 %linked, label %close_bar, label %closing
 close_bar:
   %last_bar = getelementptr inbounds i8, ptr %output, i64 %position
@@ -130,6 +139,8 @@ closing:
   %close_position = add i64 %position, %bar_width
   %close_pointer = getelementptr inbounds i8, ptr %output, i64 %close_position
   store i8 %close, ptr %close_pointer
+  br label %done_free
+done_free:
   call void @tz.free(ptr %data)
   br i1 %use_inline, label %ret_inline, label %ret_heap
 ret_inline:

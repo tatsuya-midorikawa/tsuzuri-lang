@@ -1061,11 +1061,15 @@ impl<'a> Scanner<'a> {
                     }
                     K::StructuralCompare(_, values) => {
                         let mut found = None;
-                        for method in values.iter().skip(2) {
+                        for method in values.iter().filter(|v| matches!(v.ty, Type::Function(..))) {
+                            let arity = match &method.ty {
+                                Type::Function(params, _) => params.len(),
+                                _ => 2,
+                            };
                             let step = self.check_call(
                                 method,
                                 &[],
-                                2,
+                                arity,
                                 expression.span,
                                 &aliases,
                                 &trusted,
@@ -1078,11 +1082,15 @@ impl<'a> Scanner<'a> {
                     }
                     K::StructuralHash(values) | K::StructuralDisplay(values) => {
                         let mut found = None;
-                        for method in values.iter().skip(1) {
+                        for method in values.iter().filter(|v| matches!(v.ty, Type::Function(..))) {
+                            let arity = match &method.ty {
+                                Type::Function(params, _) => params.len(),
+                                _ => 1,
+                            };
                             let step = self.check_call(
                                 method,
                                 &[],
-                                1,
+                                arity,
                                 expression.span,
                                 &aliases,
                                 &trusted,

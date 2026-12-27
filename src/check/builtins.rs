@@ -191,6 +191,8 @@ impl Builtin {
         Self::Hash,
         Self::HashMix,
         Self::DisplayQuoted,
+        Self::DisplayQuotedInto,
+        Self::DisplayFinish,
         Self::ArraySet,
         Self::ArrayUpdate,
         Self::ArraySwap,
@@ -807,6 +809,8 @@ impl Builtin {
             Self::Hash => "$builtin.hash",
             Self::HashMix => "$builtin.hash_mix",
             Self::DisplayQuoted => "$builtin.display_quoted",
+            Self::DisplayQuotedInto => "$builtin.display_quoted_into",
+            Self::DisplayFinish => "$builtin.display_finish",
             Self::ArraySet => "Array.__set",
             Self::ArrayUpdate => "Array.update",
             Self::ArraySwap => "Array.swap",
@@ -3466,6 +3470,25 @@ impl Builtin {
                     class: "Display",
                     ty: a(),
                 }],
+            ),
+            Self::DisplayQuotedInto => (
+                vec![
+                    Reference(Box::new(a()), false),
+                    Reference(
+                        Box::new(BuiltinType::Vec(Box::new(Concrete(Type::String)))),
+                        true,
+                    ),
+                ],
+                Concrete(Type::Unit),
+                vec![BuiltinConstraint {
+                    class: "Display",
+                    ty: a(),
+                }],
+            ),
+            Self::DisplayFinish => (
+                vec![BuiltinType::Vec(Box::new(Concrete(Type::String)))],
+                Concrete(Type::String),
+                Vec::new(),
             ),
             Self::Parse => (
                 vec![Reference(Box::new(Concrete(Type::String)), false)],

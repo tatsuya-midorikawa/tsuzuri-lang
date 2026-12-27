@@ -2173,6 +2173,8 @@ pub enum Builtin {
     Hash,
     HashMix,
     DisplayQuoted,
+    DisplayQuotedInto,
+    DisplayFinish,
     /// `Array.__set :: i64 -> 'a -> ['a] -> ['a]` replaces one element of an owned array and returns it. It is private
     /// to the std `Array` module, whose `update_at` forwards to it. Like every array function, it takes the array last.
     ArraySet,
@@ -3394,6 +3396,9 @@ pub struct CheckedModule {
     /// A60: static entry facts derived from refined parameter types and `@refines` contracts,
     /// keyed by function id and carried into `effects.rs`, `ranges.rs`, and LLVM codegen.
     pub(crate) refinement_entries: BTreeMap<usize, crate::refinement::StaticEntryFacts>,
+    /// PR96: specialized derived `Ord` methods (`lt`/`le`/`gt`/`ge`) paired with `(op_code, order_fn_id)`
+    /// so pre-LLVM lowering can route pure comparisons through `Ord.__order`.
+    pub(crate) derived_ord_fast: BTreeMap<usize, (u8, usize)>,
 }
 
 pub(crate) type CompoundSpanKey = (Option<usize>, usize, usize);
@@ -10147,6 +10152,7 @@ fn check_modules_collect(
         },
         generic_recursive_children: std::sync::OnceLock::new(),
         refinement_entries,
+        derived_ord_fast: BTreeMap::new(),
     };
     validate_callbacks(&module)?;
     diagnostics.extend(pure_rules::validate_templates(&module));

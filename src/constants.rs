@@ -675,6 +675,7 @@ fn check_constant_lambdas_ownership(
         com: Default::default(),
         generic_recursive_children: std::sync::OnceLock::new(),
         refinement_entries: BTreeMap::new(),
+        derived_ord_fast: BTreeMap::new(),
     };
     crate::ownership::check(&shell)
 }

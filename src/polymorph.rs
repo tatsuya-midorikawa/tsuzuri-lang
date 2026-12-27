@@ -1229,6 +1229,9 @@ pub(super) struct Classes {
     /// GB53: handwritten `Eq.eq` methods whose body is a conjunction of same-place comparisons on
     /// the two parameters, mapping `eq_fn_id` to `(fn_type_parameters, compared_component_types)`.
     reflexive_eq_methods: BTreeMap<usize, (Vec<String>, Vec<Type>)>,
+    /// PR96: derived `Ord` comparison template methods (`lt`/`le`/`gt`/`ge`) that also derive `Eq`,
+    /// mapping `cmp_fn_id` to `(op_code, order_fn_id, head_type)`.
+    derived_ord_order_methods: BTreeMap<usize, (u8, usize, Type)>,
     /// The synthesized declarations behind anonymous unions (A24): a union of one of them has the
     /// structural instances of `structural` (A26).
     anonymous: BTreeSet<usize>,

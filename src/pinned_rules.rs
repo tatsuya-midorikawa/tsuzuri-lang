@@ -202,6 +202,8 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::Hash
         | Builtin::HashMix
         | Builtin::DisplayQuoted
+        | Builtin::DisplayQuotedInto
+        | Builtin::DisplayFinish
         | Builtin::ArraySet
         | Builtin::ArrayUpdate
         | Builtin::ArraySwap

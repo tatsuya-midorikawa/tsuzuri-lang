@@ -697,11 +697,129 @@ impl FunctionEmitter<'_, '_> {
         self.comparison_values(method, &[value])
     }
 
-    pub(super) fn structural_display(&mut self, arguments: &[TypedExpr]) -> String {
+    fn display_element_into(&mut self, method: &TypedExpr, pointer: &str, buf: &str) {
+        let Type::Function(parameters, _) = &method.ty else {
+            unreachable!()
+        };
+        let Type::Reference(element, _) = &parameters[0] else {
+            unreachable!()
+        };
+        let value = self.borrowed_element(element, pointer);
+        let _ = self.comparison_values(method, &[value, buf.to_owned()]);
+    }
+
+    fn push_display_string(&mut self, buf_ptr: &str, text: &str) {
+        self.globals.vec_grow_one = true;
+        let elem_size = "ptrtoint (ptr getelementptr (%tz.string, ptr null, i32 1) to i64)";
+        let data_field = self.value(format!(
+            "getelementptr inbounds %tz.vec, ptr {buf_ptr}, i32 0, i32 0"
+        ));
+        let data = self.value(format!("load ptr, ptr {data_field}"));
+        let len_field = self.value(format!(
+            "getelementptr inbounds %tz.vec, ptr {buf_ptr}, i32 0, i32 1"
+        ));
+        let length = self.value(format!("load i64, ptr {len_field}"));
+        let cap_field = self.value(format!(
+            "getelementptr inbounds %tz.vec, ptr {buf_ptr}, i32 0, i32 2"
+        ));
+        let capacity = self.value(format!("load i64, ptr {cap_field}"));
+        let room = self.value(format!("icmp ult i64 {length}, {capacity}"));
+        let ready = self.block.clone();
+        let grow = self.label();
+        let append = self.label();
+        self.branch(&room, &append, &grow);
+        self.begin(&grow);
+        let grown = self.value(format!(
+            "call {{ ptr, i64 }} @tz.vec.grow_one(ptr {data}, i64 {capacity}, i64 {elem_size})"
+        ));
+        let moved = self.value(format!("extractvalue {{ ptr, i64 }} {grown}, 0"));
+        let next_capacity = self.value(format!("extractvalue {{ ptr, i64 }} {grown}, 1"));
+        self.instruction(format!("store ptr {moved}, ptr {data_field}"));
+        self.instruction(format!("store i64 {next_capacity}, ptr {cap_field}"));
+        let grown_block = self.block.clone();
+        self.jump(&append);
+        self.begin(&append);
+        let buffer = self.value(format!(
+            "phi ptr [ {data}, %{ready} ], [ {moved}, %{grown_block} ]"
+        ));
+        let slot = self.element_pointer(&Type::String, &buffer, &length);
+        self.instruction(format!("store %tz.string {text}, ptr {slot}"));
+        let next_length = self.value(format!("add nuw nsw i64 {length}, 1"));
+        self.instruction(format!("store i64 {next_length}, ptr {len_field}"));
+    }
+
+    fn push_display_literal(&mut self, buf_ptr: &str, text: &str) {
+        let literal = StringLiteral::Utf16(text.encode_utf16().collect());
+        let (name, word) = self.string_literal(&literal);
+        let piece = self.value(format!(
+            "call %tz.string @tz.string.new(ptr {name}, i64 {word})"
+        ));
+        self.push_display_string(buf_ptr, &piece);
+    }
+
+    pub(super) fn structural_display(
+        &mut self,
+        arguments: &[TypedExpr],
+        result_ty: &Type,
+    ) -> String {
         let Type::Reference(ty, _) = &arguments[0].ty else {
             unreachable!()
         };
         let input = self.expression(&arguments[0]);
+        if *result_ty == Type::Unit {
+            let buf = self.expression(&arguments[1]);
+            let methods = &arguments[2..];
+            if let Type::Tuple(_) = ty.as_ref() {
+                self.push_display_literal(&buf, "(");
+                for (index, method) in methods.iter().enumerate() {
+                    if index > 0 {
+                        self.push_display_literal(&buf, ", ");
+                    }
+                    let pointer = self.value(format!(
+                        "getelementptr inbounds {}, ptr {input}, i32 0, i32 {index}",
+                        self.ty(ty)
+                    ));
+                    self.display_element_into(method, &pointer, &buf);
+                }
+                self.push_display_literal(&buf, ")");
+            } else {
+                let (element, linked) = match ty.as_ref() {
+                    Type::Array(element) => (element.as_ref(), false),
+                    Type::List(element) => (element.as_ref(), true),
+                    _ => unreachable!(),
+                };
+                let aggregate = self.ty(ty);
+                let input = if linked {
+                    self.value(format!("load {aggregate}, ptr {input}"))
+                } else {
+                    input
+                };
+                let data = self.value(format!("extractvalue {aggregate} {input}, 0"));
+                let length = self.value(format!("extractvalue {aggregate} {input}, 1"));
+                self.push_display_literal(&buf, if linked { "[|" } else { "[" });
+                let step = |emitter: &mut Self, pointer: &str, index: &str| {
+                    let not_first = emitter.value(format!("icmp ne i64 {index}, 0"));
+                    let sep = emitter.label();
+                    let show = emitter.label();
+                    emitter.branch(&not_first, &sep, &show);
+                    emitter.begin(&sep);
+                    emitter.push_display_literal(&buf, ", ");
+                    emitter.jump(&show);
+                    emitter.begin(&show);
+                    emitter.display_element_into(&methods[0], pointer, &buf);
+                };
+                if linked {
+                    self.list_loop(element, &data, &length, step);
+                } else {
+                    self.array_loop(&length, |emitter, index| {
+                        let pointer = emitter.element_pointer(element, &data, index);
+                        step(emitter, &pointer, index);
+                    });
+                }
+                self.push_display_literal(&buf, if linked { "|]" } else { "]" });
+            }
+            return "0".into();
+        }
         let methods = &arguments[1..];
         let (parts, kind) = if let Type::Tuple(elements) = ty.as_ref() {
             let (parts, data) = self.allocate_array(&Type::String, &elements.len().to_string());
@@ -805,5 +923,23 @@ impl FunctionEmitter<'_, '_> {
             self.drop_value(&Type::String, &decoded);
         }
         result
+    }
+
+    pub(super) fn display_quoted_into(&mut self, ty: &Type) -> String {
+        let text = self.display_quoted(ty);
+        self.push_display_string("%arg1", &text);
+        "0".into()
+    }
+
+    pub(super) fn display_finish(&mut self) -> String {
+        let data = self.value("extractvalue %tz.vec %arg0, 0");
+        let length = self.value("extractvalue %tz.vec %arg0, 1");
+        let parts = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+        ));
+        let parts = self.value(format!("insertvalue %tz.array {parts}, i64 {length}, 1"));
+        self.value(format!(
+            "call %tz.string @tz.display.join(%tz.array {parts}, i32 3)"
+        ))
     }
 }

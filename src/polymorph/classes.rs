@@ -375,6 +375,10 @@ impl Classes {
         }
     }
 
+    pub(super) fn derived_ord_order(&self, fn_id: usize) -> Option<&(u8, usize, Type)> {
+        self.derived_ord_order_methods.get(&fn_id)
+    }
+
     /// GB53: whether `ty` uses a compiler-derived `Eq` instance (so fieldwise projection matches
     /// the `Eq` semantics).
     pub(in crate::check) fn eq_instance_is_derived(
@@ -425,6 +429,7 @@ impl Classes {
             user_written_methods: BTreeSet::new(),
             derived_instance_methods: BTreeSet::new(),
             reflexive_eq_methods: BTreeMap::new(),
+            derived_ord_order_methods: BTreeMap::new(),
             anonymous: names.anonymous_unions.iter().copied().collect(),
         };
         for name in BUILTIN_CLASSES {
@@ -494,6 +499,22 @@ impl Classes {
                 default: None,
             });
         }
+        // PR96: internal `Ord.__order :: i64 -> ref 'a -> ref 'a -> i64` returning -1 (decided
+        // false), 0 (equal so far), or 1 (decided true) so derived and structural comparisons
+        // traverse deep recursive values once instead of O(d^2).
+        {
+            let ord = classes.names["Ord"];
+            let val_ref = Type::Reference(Box::new(Type::Variable("a".into())), false);
+            classes.declarations[ord].methods.push(Method {
+                name: "__order".into(),
+                signature: Ok(Signature {
+                    parameters: vec![Type::I64, val_ref.clone(), val_ref],
+                    result: Type::I64,
+                }),
+                operation: None,
+                default: None,
+            });
+        }
         for (class, name, operator) in [
             ("Neg", "neg", UnaryOp::Negate),
             ("Bits", "bit_not", UnaryOp::BitNot),
@@ -559,6 +580,23 @@ impl Classes {
                 name: name.into(),
                 signature,
                 operation: Some(Operation::Builtin(builtin)),
+                default: None,
+            });
+        }
+        // PR96: internal `Display.__display_into :: ref 'a -> ref mut Vec<string> -> unit`
+        // appending string pieces into a shared buffer so deep recursive values display in O(n).
+        {
+            let display = classes.names["Display"];
+            classes.declarations[display].methods.push(Method {
+                name: "__display_into".into(),
+                signature: Ok(Signature {
+                    parameters: vec![
+                        Type::Reference(Box::new(Type::Variable("a".into())), false),
+                        Type::Reference(Box::new(Type::Vec(Box::new(Type::String))), true),
+                    ],
+                    result: Type::Unit,
+                }),
+                operation: None,
                 default: None,
             });
         }
@@ -1402,6 +1440,9 @@ impl Classes {
                 ));
             }
             for (index, method) in class.methods.iter().enumerate() {
+                if class.builtin && class.name == "Display" && method.name == "__display_into" {
+                    continue;
+                }
                 let Ok(signature) = &method.signature else {
                     return Err(format!(
                         "method {name}.{} has an invalid signature",
@@ -1710,6 +1751,199 @@ impl Classes {
                     )?,
                 ));
                 method.default = Some(function);
+            }
+        }
+        // PR96: default `Ord.__order` and `Display.__display_into` for handwritten instances.
+        let has_vec = modules.iter().any(|input| input.name == "Vec");
+        let std_vec_loaded = modules
+            .iter()
+            .any(|input| input.name == "Vec" && names.origin(input.name) == ModuleOrigin::Std);
+        let default_owner = if std_vec_loaded {
+            Some("Vec".to_owned())
+        } else {
+            modules
+                .iter()
+                .find(|input| names.origin(input.name) == ModuleOrigin::Std)
+                .or_else(|| modules.first())
+                .map(|input| input.name.to_owned())
+        };
+        if let Some(owner) = default_owner {
+            let span = Span::default();
+            let ident = |text: String| Ident {
+                text,
+                span,
+                provenance: Provenance::Generated,
+            };
+            let make = |kind: ExprKind, depth: usize| Expr { kind, span, depth };
+            let name = |text: &str| make(ExprKind::Name(ident(text.into())), 1);
+            let call_class = |cls: &str, m: &str, args: Vec<Expr>| {
+                make(
+                    ExprKind::Call(
+                        Box::new(make(
+                            ExprKind::Field(
+                                Box::new(make(ExprKind::Name(ident(format!("$class.{cls}"))), 1)),
+                                ident(m.into()),
+                            ),
+                            1,
+                        )),
+                        args,
+                    ),
+                    2,
+                )
+            };
+            // Ord.__order default:
+            //   if Eq.eq $left $right then 0i64
+            //   elif (if $op == 0i64 then Ord.lt ... elif $op == 1i64 then Ord.le ...
+            //         elif $op == 2i64 then Ord.gt ... else Ord.ge ...) then 1i64
+            //   else -1i64
+            {
+                let id = self.names["Ord"];
+                let class = &mut self.declarations[id];
+                let method = &mut class.methods[4];
+                if let Ok(signature) = &method.signature {
+                    let int_lit = |v: u128| make(ExprKind::Integer(v, Some("i64".into())), 1);
+                    let eq_op = |v: u128| {
+                        make(
+                            ExprKind::Binary(
+                                BinaryOp::Equal,
+                                Box::new(name("$op")),
+                                Box::new(int_lit(v)),
+                            ),
+                            2,
+                        )
+                    };
+                    let cmp_call =
+                        |m: &str| call_class("Ord", m, vec![name("$left"), name("$right")]);
+                    let decided = make(
+                        ExprKind::If {
+                            condition: Box::new(eq_op(0)),
+                            then_branch: Box::new(cmp_call("lt")),
+                            else_branch: Box::new(make(
+                                ExprKind::If {
+                                    condition: Box::new(eq_op(1)),
+                                    then_branch: Box::new(cmp_call("le")),
+                                    else_branch: Box::new(make(
+                                        ExprKind::If {
+                                            condition: Box::new(eq_op(2)),
+                                            then_branch: Box::new(cmp_call("gt")),
+                                            else_branch: Box::new(cmp_call("ge")),
+                                        },
+                                        3,
+                                    )),
+                                },
+                                4,
+                            )),
+                        },
+                        5,
+                    );
+                    let neg_one = make(ExprKind::Unary(UnaryOp::Negate, Box::new(int_lit(1))), 2);
+                    let non_eq = make(
+                        ExprKind::If {
+                            condition: Box::new(decided),
+                            then_branch: Box::new(int_lit(1)),
+                            else_branch: Box::new(neg_one),
+                        },
+                        6,
+                    );
+                    let body = make(
+                        ExprKind::If {
+                            condition: Box::new(call_class(
+                                "Eq",
+                                "eq",
+                                vec![name("$left"), name("$right")],
+                            )),
+                            then_branch: Box::new(int_lit(0)),
+                            else_branch: Box::new(non_eq),
+                        },
+                        7,
+                    );
+                    let definition = Definition {
+                        pure: false,
+                        name: ident("__order".into()),
+                        recursion: Some("__order".into()),
+                        parameters: vec![
+                            (ident("$op".into()), false),
+                            (ident("$left".into()), false),
+                            (ident("$right".into()), false),
+                        ],
+                        body,
+                    };
+                    let constraints = vec![ConstraintExpr {
+                        name: ConstraintName::Class(ident("Ord".into())),
+                        ty: TypeExpr {
+                            kind: TypeExprKind::Variable(class.variable.clone()),
+                            span,
+                        },
+                        extra_args: Vec::new(),
+                    }];
+                    let function = functions.len();
+                    functions.push((
+                        owner.clone(),
+                        instance_function(
+                            signature,
+                            None,
+                            &BTreeMap::new(),
+                            &definition,
+                            "$instance.default.Ord.__order".to_owned(),
+                            constraints,
+                            types,
+                        )?,
+                    ));
+                    method.default = Some(function);
+                }
+            }
+            // Display.__display_into default: Vec.push_mut (Display.display $value) $out
+            if has_vec {
+                let id = self.names["Display"];
+                let class = &mut self.declarations[id];
+                let method = &mut class.methods[1];
+                if let Ok(signature) = &method.signature {
+                    let body = make(
+                        ExprKind::Call(
+                            Box::new(make(
+                                ExprKind::QualifiedFunction(ident("Vec.push_mut".into())),
+                                1,
+                            )),
+                            vec![
+                                call_class("Display", "display", vec![name("$value")]),
+                                name("$out"),
+                            ],
+                        ),
+                        3,
+                    );
+                    let definition = Definition {
+                        pure: false,
+                        name: ident("__display_into".into()),
+                        recursion: Some("__display_into".into()),
+                        parameters: vec![
+                            (ident("$value".into()), false),
+                            (ident("$out".into()), false),
+                        ],
+                        body,
+                    };
+                    let constraints = vec![ConstraintExpr {
+                        name: ConstraintName::Class(ident("Display".into())),
+                        ty: TypeExpr {
+                            kind: TypeExprKind::Variable(class.variable.clone()),
+                            span,
+                        },
+                        extra_args: Vec::new(),
+                    }];
+                    let function = functions.len();
+                    functions.push((
+                        owner,
+                        instance_function(
+                            signature,
+                            None,
+                            &BTreeMap::new(),
+                            &definition,
+                            "$instance.default.Display.__display_into".to_owned(),
+                            constraints,
+                            types,
+                        )?,
+                    ));
+                    method.default = Some(function);
+                }
             }
         }
         // PR71: default `__step` for `Iterator` instances that only implement `next` (synthesized
@@ -2052,6 +2286,22 @@ impl Classes {
                     }
                     let mut methods = BTreeMap::new();
                     for definition in &instance.methods {
+                        if class.builtin
+                            && matches!(
+                                (class.name.as_str(), definition.name.text.as_str()),
+                                ("Ord", "__order") | ("Display", "__display_into")
+                            )
+                            && definition.name.provenance == Provenance::User
+                        {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::PrivateStdPrimitive,
+                                format!(
+                                    "{}.{} is internal to the compiler",
+                                    class.name, definition.name.text
+                                ),
+                                definition.name.span,
+                            ));
+                        }
                         if !class
                             .methods
                             .iter()
@@ -2208,6 +2458,20 @@ impl Classes {
                             origin: current_origin,
                         });
                     }
+                    if is_derived
+                        && self.declarations[id].builtin
+                        && self.declarations[id].name == "Ord"
+                        && methods.contains_key("__order")
+                        && implementations.len() >= 5
+                    {
+                        let order_fn_id = implementations[4].0;
+                        for (op_code, method_idx) in [(0u8, 0), (1, 1), (2, 2), (3, 3)] {
+                            self.derived_ord_order_methods.insert(
+                                implementations[method_idx].0,
+                                (op_code, order_fn_id, ty.clone()),
+                            );
+                        }
+                    }
                     self.instances.push(InstanceTemplate {
                         class: id,
                         head: ty,
@@ -2281,6 +2545,7 @@ impl Classes {
                     .methods
                     .iter()
                     .enumerate()
+                    .filter(|(index, _)| slots.contains(&(id, *index)))
                     .map(|(index, method)| {
                         let slot = slots
                             .iter()
@@ -6048,6 +6313,22 @@ impl Classes {
         let Some(class) = self.find(names, module, &class_name, value.span)? else {
             return Ok(None);
         };
+        if self.declarations[class].builtin
+            && matches!(
+                (self.declarations[class].name.as_str(), method.text.as_str()),
+                ("Ord", "__order") | ("Display", "__display_into")
+            )
+            && method.provenance == Provenance::User
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                format!(
+                    "{}.{} is internal to the compiler",
+                    self.declarations[class].name, method.text
+                ),
+                method.span,
+            ));
+        }
         let index = self.declarations[class]
             .methods
             .iter()

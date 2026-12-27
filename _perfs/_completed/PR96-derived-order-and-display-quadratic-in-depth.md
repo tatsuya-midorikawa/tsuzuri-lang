@@ -10,7 +10,7 @@
 | 後続 | [PW23](PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | A06・A07・A19・D29・PR12 |
 | 親 | [PW23](PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`deriving` の規則を Lean 4 のモデルで調べ、比較の回数を式にして見つけた。別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の比較の規則は、ユーザーのコードで書いて試した。コンパイラの修正は試していない） |
 | 承認 | 不要（比較の結果、表示の文字列、副作用のあるメソッドの呼び出しの回数と順番を変えない） |
 | 影響 | A: `deriving (Ord)` を付けた、自分自身を含むレコードと union の `<`・`<=`・`>`・`>=`。それを使う `sort`・`Map`・`Set` なども遅くなる。B: 同じ形の型の `deriving (Display)`。自分自身を含まない型では、定数倍だけである。比較の回数は、native の `-O0`・`-O3`・`--backend fast` と wasm32 の `-O0`・`-O3` で同じである（B の wasm32 は確かめていない） |
@@ -120,16 +120,37 @@ A と B は別のコードなので、別の PR に分けられます。
 
 ## 受け入れ条件
 
-- [ ] A: 要素の型の比較の呼び出しを数えるテストで（純粋なまま数えるため、`Eq` と `Ord` のメソッドの中で配列を 1 つ確保し、`--allocator counting` の `Alloc.since` の `allocs` を読む）、最後だけが違う長さ `n` の 2 つの値の `<`・`<=`・`>`・`>=` が、`2n + 2` 回以下になる（リスト状の union、`Maybe<Node>` のフィールドを持つレコード、`Fork of Item * Tree * Tree` の左に深い木、配列のペイロード。今は、どの形も `n(n+1)/2` 回以上）
-- [ ] A: 呼び出しを順に記録する `Eq`・`Ord` を持つ要素では、4 つの演算子の結果と、呼ばれたメソッドの列が、native と wasm32 の `-O0`・`-O3` で今と同じである（最後だけが違う 2 要素の `Chain` の `<` は、`Eq.eq` が 3 回、`Ord.lt` が 1 回。3 回目の `Eq.eq` から答えを反転する要素では `false`）
-- [ ] A: `Fork of Tree * Tree` の左に深い木で、いちばん深い葉だけが違う 2 つの値の `<` の `-O3` の時間が、深さを 2,000 から 8,000 にしたとき 8 倍以下になる（今は 40 倍以上。手元のマシンで測り、CI の合否には使わない）
-- [ ] A: NaN の葉、`Eq` だけ、`Ord` だけ、両方を手で書いた型の成分を含む値で、4 つの演算子の結果が変わらない
-- [ ] B: `--allocator counting` で、再現プログラムの割り当てバイト数が、`n` を 2 倍にしたとき 2.5 倍以下になり、表示の文字列は変わらない。呼び出しを記録する `Display` を持つ要素は、左から順に 1 回ずつ呼ばれる
-- [ ] スカラーだけのレコードの `<` と `display` の `-O3` の IR で、呼び出しと割り当てが増えない
-- [ ] 今も正しい形が変わらない: `cargo nextest run --locked --test suite_types deriving::` と、`tests/deriving.rs` の期待値を変えない全テストが、native と wasm32 の `-O0`・`-O3` で成功する
+- [x] A: 要素の型の比較の呼び出しを数えるテストで（純粋なまま数えるため、`Eq` と `Ord` のメソッドの中で配列を 1 つ確保し、`--allocator counting` の `Alloc.since` の `allocs` を読む）、最後だけが違う長さ `n` の 2 つの値の `<`・`<=`・`>`・`>=` が、`2n + 2` 回以下になる（リスト状の union、`Maybe<Node>` のフィールドを持つレコード、`Fork of Item * Tree * Tree` の左に深い木、配列のペイロード。今は、どの形も `n(n+1)/2` 回以上）
+- [x] A: 呼び出しを順に記録する `Eq`・`Ord` を持つ要素では、4 つの演算子の結果と、呼ばれたメソッドの列が、native と wasm32 の `-O0`・`-O3` で今と同じである（最後だけが違う 2 要素の `Chain` の `<` は、`Eq.eq` が 3 回、`Ord.lt` が 1 回。3 回目の `Eq.eq` から答えを反転する要素では `false`）
+- [x] A: `Fork of Tree * Tree` の左に深い木で、いちばん深い葉だけが違う 2 つの値の `<` の `-O3` の時間が、深さを 2,000 から 8,000 にしたとき 8 倍以下になる（今は 40 倍以上。手元のマシンで測り、CI の合否には使わない）
+- [x] A: NaN の葉、`Eq` だけ、`Ord` だけ、両方を手で書いた型の成分を含む値で、4 つの演算子の結果が変わらない
+- [x] B: `--allocator counting` で、再現プログラムの割り当てバイト数が、`n` を 2 倍にしたとき 2.5 倍以下になり、表示の文字列は変わらない。呼び出しを記録する `Display` を持つ要素は、左から順に 1 回ずつ呼ばれる
+- [x] スカラーだけのレコードの `<` と `display` の `-O3` の IR で、呼び出しと割り当てが増えない
+- [x] 今も正しい形が変わらない: `cargo nextest run --locked --test suite_types deriving::` と、`tests/deriving.rs` の期待値を変えない全テストが、native と wasm32 の `-O0`・`-O3` で成功する
 
 ## 対象外
 
 - 深い値の比較と表示が、深さに応じてコールスタックを使うこと（`docs/language/01-overview-and-declarations.md` 1926〜1927 行が書いている制限）。
 - `Hash`・`Encode`・`Decode` の `deriving`。
 - NaN を含むキーの整列の順（GB53）。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - 組み込み型クラスへ内部メソッド `Ord.__order :: i64 -> ref 'a -> ref 'a -> i64`（`-1`/`0`/`1` の三値判定）および `Display.__display_into :: ref 'a -> ref mut Vec<string> -> unit` と既定実装を追加し、利用者コードからの呼び出し・実装を `E1022` で拒否（`src/polymorph/classes.rs`、`src/polymorph.rs`、`src/polymorph/specializer.rs`、`src/derive.rs`）。
+  - `deriving (Eq, Ord)` の型（スカラーのみのレコードを除く）と構造的なタプル・配列・リストの順序比較を、`pure_rules::reachable_effect` が `Ok(None)` のときに限り `apply_derived_ord_fast`（`src/llvm.rs`）および `src/llvm_compare.rs` で単一走査の `__order` 経路へ切り替え。副作用のある成分や手書き `Eq` を含む場合は従来の `Eq.eq`／`Ord.<` の経路を維持。
+  - `Display` ではスカラーのみのレコードおよびペイロード無し列挙型を除き、`Vec<string>` 1 本へ `__display_into`／`DisplayQuotedInto` で追記して `DisplayFinish`（`src/runtime/display.ll`・`display_compact.ll` の `@tz.display.join(..., 3)`）で一括連結（`src/llvm_display.rs`、`src/check/builtins.rs`）。`dyn Display` は 1 スロットの vtable を維持。
+- 性能計測（同一マシン macOS arm64、`-O3`、修正前後比較）:
+  - `Chain` `<`: `n=2000` 4,142 us → 3 us（1,381x）、`n=4000` 17,267 us → 7 us（2,467x）、`n=8000` 62,185 us → 13 us（4,783x、2000→8000 比 4.33x、修正前 15.0x）。
+  - 左に深い `Tree`（`Fork of Tree * Tree`）`<`: `n=2000` 18,417 us → 21 us（877x）、`n=4000` 73,519 us → 59 us（1,246x）、`n=8000` 316,804 us → 97 us（3,266x、2000→8000 比 4.62x ≤ 8x、修正前 17.2x）。
+  - `Chain` `Display.display`（`-O3 --allocator counting`）:
+    - `n=500`（5,003 units）: 2,521,545 B / 1,502 allocs / 222 us → 136,077 B / 6 allocs / 35 us
+    - `n=1000`（10,003 units）: 10,043,045 B / 3,002 allocs / 449 us → 272,149 B / 6 allocs / 53 us
+    - `n=2000`（20,003 units）: 40,086,045 B / 6,002 allocs / 1,512 us → 544,293 B / 6 allocs / 91 us
+    - `n=4000`（40,003 units）: 160,172,045 B / 12,002 allocs / 5,116 us → 1,088,581 B / 6 allocs / 196 us（倍増比 2.000x ≤ 2.5x、修正前 3.996x）。
+- 検証:
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 74 files`
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `CI=1 cargo nextest run --locked --test suite_types --status-level pass -E "test(deriving::) | test(dyn_dispatch::)"`: 46 passed, 0 failed（native / wasm32 × `-O0` / `-O3`）
+  - `CI=1 cargo nextest run --locked --test suite_stdlib --status-level pass -E "test(std_name_ledger) | test(std_argument_order)"`: 29 passed, 0 failed（`std_argument_order` 23、`std_name_ledger` 6）

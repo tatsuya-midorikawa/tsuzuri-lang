@@ -1800,7 +1800,7 @@ pub(super) fn tag_behind(reference: &TypedExpr) -> TypedExpr {
 
 /// A read-only borrow of the payload of member `case`, of type `member`, of the anonymous union
 /// behind `reference`. Only the arm of `by_member` for `case` may evaluate it.
-fn payload_behind(reference: &TypedExpr, member: &Type, case: usize) -> TypedExpr {
+pub(super) fn payload_behind(reference: &TypedExpr, member: &Type, case: usize) -> TypedExpr {
     let span = reference.span;
     let payload = typed(
         TypedExprKind::UnionPayload {
