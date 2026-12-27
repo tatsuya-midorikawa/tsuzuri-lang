@@ -7,9 +7,9 @@
 | 優先度 | P3（因子が負か上限を超え、積の値が範囲内になるプログラムだけで起き、積を名前付きの `const` に書けば避けられるため） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 後続 | [PW24](../../_perfs/_completed/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [A45](A45-fixed-array-const-expr-length-and-byte-limit.md)（括弧付きの長さと、積を読む腕を追加したチケット）, [D15](D15-fixed-point-decimal-primitives.md)（`fix64<S>` のスケール）, [GD85](GD85-type-alias-parenthesized-length-parameter-substitution.md)（括弧付きの長さを持つ型別名に同じ形の積を渡すと、別名のパラメーターが置き換わらない欠陥を直す）, [GC33](GC33-type-level-constant-expressions-rejected.md)（型の中の定数式の欠陥を直す。`resolve_length` と `resolve_fixed_scale` の最後にある式全体の検査を前提にする）, [GD82](GD82-type-alias-length-constant-resolved-in-using-module.md)（型別名の右辺に書いた積の因子を、宣言元の定数の値に置き換える。置き換えた因子も `resolve_length` の `Tuple` の腕を通る）。どれも、先に直す順序の制約はない |
-| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 親 | [PW24](../../_perfs/_completed/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | done（2026-12-27） |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:4264`・`:4285` が定める範囲の規則に合わせる修正で、言語仕様は変えない） |
@@ -168,7 +168,7 @@ let product_sound (a b:int) : Lemma (LOk? (impl_product a b) ==> impl_product a 
 - 括弧付きの長さを持つ型別名（`type Padded<const N: i64> = [ubyte; (N + 4)]`）に `Padded<(A * B)>` を渡すと、別名のパラメーターが置き換わらない欠陥。[GD85](GD85-type-alias-parenthesized-length-parameter-substitution.md) で扱います。GD85 は `src/const_type_expr.rs` の置き換えを直し、`resolve_length` を変えません。
 - 式の中の修飾した定数名と、選ばれない分岐のトラップ。[GC33](GC33-type-level-constant-expressions-rejected.md) の C と B で扱います。
 - 型の中の定数式の比較。[GC24](GC24-type-level-const-comparisons-evaluated-at-64-bits.md) と [GD79](GD79-type-level-comparison-operand-sort.md) で扱います。
-- 丸括弧で始まる型引数を 2 回読む構文解析の時間。[PR94](../../_perfs/PR94-exponential-parenthesized-type-arguments.md) で扱います。PR94 の後も、名前だけの積は `Tuple` のままです。
+- 丸括弧で始まる型引数を 2 回読む構文解析の時間。[PR94](../../_perfs/_completed/PR94-exponential-parenthesized-type-arguments.md) で扱います。PR94 の後も、名前だけの積は `Tuple` のままです。
 - `Simd.alignr` のオフセットの短絡評価。[GD97](GD97-simd-alignr-offset-folder-evaluates-both-operands.md) で扱います。
 
 ## 実装と検証（2026-12-27）
