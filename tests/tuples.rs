@@ -123,6 +123,14 @@ fn tuple_destructuring_assignment_checks_types_places_and_rejections() {
          let mut y = 8\n\
          swap_refs (ref mut x) (ref mut y)\n\
          x * 10 + y",
+        // GA84: non-overlapping slices, pre/post reassigned index, and inline index reassignment.
+        "let mut xs = [1, 2, 3]\nlet mut i = 0\n(xs[i], i, xs[i]) = (10, 1, 20)\nxs[0] + xs[1]",
+        "let mut xs = [1, 2, 3, 4]\nlet (left, right) = Array.split_at_mut 2 (ref mut xs)\n(deref (Array.at_mut 0 left), deref (Array.at_mut 0 right)) = (10, 30)\nxs[0] + xs[2]",
+        "let mut xs = [1, 2]\nlet i = 0\nlet j = 1\n(xs[i], xs[j]) = (xs[j], xs[i])\nxs[0]",
+        "let mut xs = [1, 2, 3]\n(deref (Array.at_mut 0 (ref mut xs[0..1])), deref (Array.at_mut 0 (ref mut xs[2..]))) = (10, 20)\nxs[0] + xs[2]",
+        "let mut xs = [1, 2, 3]\n(xs[0], deref (Array.at_mut 0 (ref mut xs[1..]))) = (10, 20)\nxs[0] + xs[1]",
+        "let mut xs = [1, 2, 3]\nlet k = 1\n(xs[0], deref (Array.at_mut k (ref mut xs[1..]))) = (10, 20)\nxs[0] + xs[2]",
+        "let mut xs = [1, 2, 3]\nlet mut ys = [0]\nlet mut i = 0\n(i, xs[i], ys[{ i = 2; 0 }], xs[i]) = (1, 10, 5, 20)\nxs[1] + xs[2]",
     ] {
         accepts_2027(source);
     }
@@ -200,9 +208,105 @@ fn tuple_destructuring_assignment_checks_types_places_and_rejections() {
             "let global = \"global\"\nlet mut outer_ref = ref global\n{ let local = \"short\" + \"!\"; (outer_ref, _) = (ref local, 0) }\nouter_ref.length",
             "E1013",
         ),
+        // GA84: duplicate element targets through bounded exclusive slices or reassigned index -> E1014.
+        (
+            "let mut xs = [1, 2]\n(deref (Array.at_mut 0 (ref mut xs[0..])), deref (Array.at_mut 0 (ref mut xs[0..]))) = (10, 20)\nxs[0]",
+            "E1014",
+        ),
+        (
+            "let mut xs = [1, 2]\n(xs[0], deref (Array.at_mut 0 (ref mut xs[0..]))) = (10, 20)\nxs[0]",
+            "E1014",
+        ),
+        (
+            "let mut xs = [1, 2]\n(deref (Array.at_mut 0 (ref mut xs[0..])), xs[0]) = (10, 20)\nxs[0]",
+            "E1014",
+        ),
+        (
+            "let mut xs = [1, 2]\n(xs[1], deref (Array.at_mut 0 (ref mut xs[1..]))) = (10, 20)\nxs[1]",
+            "E1014",
+        ),
+        (
+            "let mut xs = [1, 2, 3]\n(deref (ref mut xs[1]), deref (Array.at_mut 1 (ref mut xs[..2]))) = (10, 20)\nxs[1]",
+            "E1014",
+        ),
+        (
+            "let mut xs = [1, 2, 3]\n(deref (ref mut (ref mut xs[0..])[1]), xs[1]) = (10, 20)\nxs[1]",
+            "E1014",
+        ),
+        (
+            "record R { s: [i64], n: i64 }\nlet mut rs = [R { s: [1], n: 1 }]\n(rs[0].s, deref (Array.at_mut 0 (ref mut rs[0..]))) = ([2], R { s: [3], n: 2 })\nrs[0].n",
+            "E1014",
+        ),
+        (
+            "let mut xs = [1, 2, 3]\nlet mut i = 0\n(i, xs[i], xs[i]) = (1, 10, 20)\nxs[1]",
+            "E1014",
+        ),
+        (
+            "let mut xs = [1, 2, 3]\nlet mut i = 0\n(i, (xs[i], xs[i])) = (1, (10, 20))\nxs[1]",
+            "E1014",
+        ),
+        (
+            "let mut xs = [1, 2, 3]\nlet mut i = 0\n(i, deref (Array.at_mut i (ref mut xs)), deref (Array.at_mut i (ref mut xs))) = (1, 10, 20)\nxs[1]",
+            "E1014",
+        ),
+        (
+            "let mut m: Tensor<f64> = Tensor.zeros [2, 2]\nlet mut i = 0\n(i, m[i, 1], m[i, 1]) = (1, 1.0, 2.0)\n0",
+            "E1014",
+        ),
     ] {
         rejects_2027(source, code);
     }
+
+    // GA84: reassigned from-end index `^i` requires edition 2028.
+    let from_end_source =
+        "let mut xs = [1, 2, 3]\nlet mut i = 1\n(i, xs[^i], xs[^i]) = (2, 10, 20)\nxs[1]";
+    let from_end_err =
+        analyze_with_edition(from_end_source, Edition::E2028).expect_err(from_end_source);
+    assert_eq!(
+        from_end_err.code, "E1014",
+        "{from_end_source}\n{}",
+        from_end_err.message
+    );
+
+    // GA84: all 49 combinations of the 7 ways to name element 1 of `xs` must be rejected with E1014.
+    let forms = [
+        "xs[1]",
+        "deref (ref mut xs[1])",
+        "deref (Array.at_mut 1 (ref mut xs))",
+        "deref (Array.at_mut 1 (ref mut xs[0..]))",
+        "deref (Array.at_mut 0 (ref mut xs[1..]))",
+        "deref (Array.at_mut 1 (ref mut xs[0..2]))",
+        "deref (Array.at_mut 1 (ref mut xs[..2]))",
+    ];
+    for left in forms {
+        for right in forms {
+            let source = format!(
+                "let mut xs = [[\"p\"], [\"q\"], [\"r\"]]\n({left}, {right}) = ([\"one\"], [\"two\"])\nxs[1].length"
+            );
+            rejects_2027(&source, "E1014");
+        }
+    }
+
+    // GA84: mutating an index local via an exclusive borrow call between two targets keeps them
+    // distinct (no false E1014) and writes xs[1] and xs[2].
+    let ref_mut_index_mutation = r#"
+def inc :: ref mut i64 -> unit = \p -> { deref p = deref p + 1; () }
+
+test "ga84 index mutated via ref mut call" =
+    let mut xs = [0, 0, 0]
+    let mut ys = [0]
+    let mut i = 0
+    (i, xs[i], ys[{ inc (ref mut i); 0 }], xs[i]) = (1, 10, 5, 20)
+    assert (i == 2 && xs[0] == 0 && xs[1] == 10 && xs[2] == 20 && ys[0] == 5)
+"#;
+    let m = analyze_with_edition(ref_mut_index_mutation, Edition::E2027)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let report = tsuzuri::driver::run_tests(&m, &tsuzuri::driver::TestOptions::default()).unwrap();
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
 }
 
 #[test]
