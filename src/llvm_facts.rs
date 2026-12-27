@@ -156,18 +156,15 @@ pub(in crate::llvm) fn uses_sret_return(
     (size > threshold).then_some((size, align))
 }
 
-/// GA59: computes the deterministic set of `(function_id, param_index)` pairs whose PR20
-/// promoted `Copy` parameter drops `readonly nocapture` so mutually recursive `musttail` calls
-/// can store a newly constructed value into the caller-provided `%arg{index}` slot.
-/// Buckets whose tail calls only forward static constants or unmodified promoted parameters
-/// stay `readonly nocapture` to preserve PR25 frozen-reference alias scopes and zero-copy calls.
-pub(in crate::llvm) fn tail_reusable_byval_params(
+/// Computes buckets of >= 2 eligible functions in the same `tail_group` that share identical
+/// LLVM parameter and result types (shared by GA59 and GD04 `tail_scratch`).
+pub(in crate::llvm) fn tail_call_buckets(
     module: &CheckedModule,
     tail_groups: &[usize],
     multiversion: bool,
-) -> BTreeSet<(usize, usize)> {
+) -> Vec<Vec<usize>> {
     if tail_groups.is_empty() {
-        return BTreeSet::new();
+        return Vec::new();
     }
     let types = module.types();
     let eligible = |id: usize| {
@@ -189,7 +186,7 @@ pub(in crate::llvm) fn tail_reusable_byval_params(
             groups.entry(group).or_default().push(id);
         }
     }
-    let mut reusable = BTreeSet::new();
+    let mut result = Vec::new();
     for members in groups.into_values() {
         if members.len() < 2 {
             continue;
@@ -206,9 +203,28 @@ pub(in crate::llvm) fn tail_reusable_byval_params(
             buckets.entry((param_tys, res_ty)).or_default().push(id);
         }
         for bucket in buckets.into_values() {
-            if bucket.len() < 2 {
-                continue;
+            if bucket.len() >= 2 {
+                result.push(bucket);
             }
+        }
+    }
+    result
+}
+
+/// GA59: computes the deterministic set of `(function_id, param_index)` pairs whose PR20
+/// promoted `Copy` parameter drops `readonly nocapture` so mutually recursive `musttail` calls
+/// can store a newly constructed value into the caller-provided `%arg{index}` slot.
+/// Buckets whose tail calls only forward static constants or unmodified promoted parameters
+/// stay `readonly nocapture` to preserve PR25 frozen-reference alias scopes and zero-copy calls.
+pub(in crate::llvm) fn tail_reusable_byval_params(
+    module: &CheckedModule,
+    tail_groups: &[usize],
+    multiversion: bool,
+) -> BTreeSet<(usize, usize)> {
+    let types = module.types();
+    let mut reusable = BTreeSet::new();
+    for bucket in tail_call_buckets(module, tail_groups, multiversion) {
+        {
             let arity = module.functions[bucket[0]].signature.parameters.len();
             let mut candidates: Vec<(usize, BTreeSet<usize>)> = Vec::new();
             for index in 0..arity {
@@ -234,16 +250,11 @@ pub(in crate::llvm) fn tail_reusable_byval_params(
             for &caller_id in &bucket {
                 let caller = &module.functions[caller_id];
                 let self_tail = crate::self_tail::plan(caller_id, caller, &types);
-                collect_tail_direct_calls(
-                    &caller.body,
-                    arity,
-                    self_tail.as_ref(),
-                    |callee_id, args| {
-                        if callee_id != caller_id && bucket_set.contains(&callee_id) {
-                            tail_calls.push((caller_id, callee_id, args));
-                        }
-                    },
-                );
+                collect_tail_direct_calls(&caller.body, arity, |callee_id, args| {
+                    if callee_id != caller_id && bucket_set.contains(&callee_id) {
+                        tail_calls.push((caller_id, callee_id, args));
+                    }
+                });
                 self_tails.insert(caller_id, self_tail);
             }
             let mut rebinds_cache: BTreeMap<(usize, usize), bool> = BTreeMap::new();
@@ -410,10 +421,9 @@ pub(in crate::llvm) fn tail_reusable_byval_params(
     reusable
 }
 
-fn collect_tail_direct_calls<'a>(
+pub(in crate::llvm) fn collect_tail_direct_calls<'a>(
     body: &'a TypedExpr,
     arity: usize,
-    self_tail: Option<&crate::self_tail::Plan>,
     mut on_call: impl FnMut(usize, &'a [TypedExpr]),
 ) {
     let mut stack = vec![body];
@@ -433,9 +443,7 @@ fn collect_tail_direct_calls<'a>(
                     stack.push(&arm.body);
                 }
             }
-            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, _, right)
-                if self_tail.is_some_and(|plan| plan.has_jump_in(right)) =>
-            {
+            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, _, right) => {
                 stack.push(right);
             }
             TypedExprKind::Call(callee, args) if args.len() == arity => {
@@ -453,7 +461,7 @@ fn collect_tail_direct_calls<'a>(
     }
 }
 
-fn function_rebinds_promoted_param(
+pub(in crate::llvm) fn function_rebinds_promoted_param(
     function: &CheckedFunction,
     param_index: usize,
     self_tail: Option<&crate::self_tail::Plan>,
@@ -517,7 +525,7 @@ pub(super) struct Facts {
     pub entry_lines: Vec<String>,
 }
 
-fn scalar(ty: &Type, module: &CheckedModule) -> bool {
+pub(in crate::llvm) fn scalar(ty: &Type, module: &CheckedModule) -> bool {
     matches!(
         ty,
         Type::Integer(..)
@@ -548,6 +556,7 @@ fn parameter_facts(
     function: &CheckedFunction,
     module: &CheckedModule,
     reusable: &dyn Fn(usize) -> bool,
+    in_tail_scratch: bool,
 ) -> Vec<String> {
     let types = module.types();
     let mut captures = None;
@@ -562,6 +571,9 @@ fn parameter_facts(
                 return " noundef".into();
             }
             if let Some((size, align)) = promoted_byval_param(ty, module) {
+                if in_tail_scratch {
+                    return format!(" noundef nonnull align {align} dereferenceable({size})");
+                }
                 if reusable(index) {
                     return format!(
                         " noalias noundef nonnull align {align} dereferenceable({size})"
@@ -574,6 +586,9 @@ fn parameter_facts(
             if let Some((size, align)) = promoted_owned_param(ty, module) {
                 if is_capture {
                     return String::new();
+                }
+                if in_tail_scratch {
+                    return format!(" noundef nonnull align {align} dereferenceable({size})");
                 }
                 return format!(" noalias noundef nonnull align {align} dereferenceable({size})");
             }
@@ -2110,9 +2125,12 @@ pub(super) fn apply(
         return facts;
     }
     let tail_reusable = std::sync::Arc::clone(&globals.tail_reusable_byval);
-    let reusable = |index: usize| !is_specialized && tail_reusable.contains(&(function_id, index));
+    let in_tail_scratch = !is_specialized && globals.tail_scratch.has_function(function_id);
+    let reusable = |index: usize| {
+        in_tail_scratch || (!is_specialized && tail_reusable.contains(&(function_id, index)))
+    };
     let single_entry = back_edge_unchanged.is_none();
-    facts.parameters = parameter_facts(function, module, &reusable);
+    facts.parameters = parameter_facts(function, module, &reusable, in_tail_scratch);
     // A larger or unfamiliar body simply has fewer optimization facts, not different semantics.
     if lines
         .iter()
@@ -2127,13 +2145,14 @@ pub(super) fn apply(
     }
     let instructions: Vec<_> = lines.iter().map(|line| instruction(line)).collect();
     let uses_sret = uses_sret_return(&function.signature.result, module).is_some();
-    let has_owned_promoted = function
-        .parameters
-        .iter()
-        .enumerate()
-        .any(|(index, parameter)| {
-            promoted_owned_param(&parameter.ty, module).is_some() || reusable(index)
-        });
+    let has_owned_promoted = in_tail_scratch
+        || function
+            .parameters
+            .iter()
+            .enumerate()
+            .any(|(index, parameter)| {
+                promoted_owned_param(&parameter.ty, module).is_some() || reusable(index)
+            });
     if single_entry && !uses_sret && defined_result(function, module, &instructions) {
         facts.result = "noundef ";
     }

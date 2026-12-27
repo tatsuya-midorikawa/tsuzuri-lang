@@ -184,6 +184,70 @@ export def wide_tail :: i64 -> i64 = \\n ->
   }
   console.log("stack: GC32 wasm32 --wasm-feature tail-call ran 1,000,000 wide-param mutual tail calls");
 
+  // GD04: A (with @inline(never)), B (&&/||), and C (different large records) link and run
+  // to 1,000,000 depth on wasm32 --wasm-feature tail-call at -O0, -O3, and -O3 --lto thin.
+  const gd04Dir = join(root, "gd04-wasm-tail");
+  mkdirSync(gd04Dir, { recursive: true });
+  writeFileSync(
+    join(gd04Dir, "Main.tz"),
+    `record Acc { sum: i64, b: i64, c: i64, d: i64, e: i64 }
+record Fault { code: i64, q: i64, r: i64, s: i64, t: i64 }
+const ZERO: Acc = Acc { sum: 0, b: 0, c: 0, d: 0, e: 0 }
+
+@inline(never)
+def rec ping :: i64 -> Acc -> i64
+@inline(never)
+def and pong :: i64 -> Acc -> i64
+@inline(never)
+def and reset :: i64 -> Fault -> i64
+fn rec ping n x =
+    if n == 0 then x.sum else pong (n - 1) ({ x with sum = x.sum + 1 })
+and pong n x =
+    if n == 0 then x.sum
+    elif n < 0 then reset n (Fault { code: n, q: 0, r: 0, s: 0, t: 0 })
+    else ping (n - 1) ({ x with sum = x.sum + 1 })
+and reset n e =
+    if e.code == 0 then n else ping 0 ZERO
+
+def rec even :: i64 -> bool = \\n -> n == 0 || odd (n - 1)
+and odd :: i64 -> bool = \\n -> n != 0 && even (n - 1)
+
+record Work { done: i64, a: i64, b: i64, c: i64, d: i64 }
+record Rest { done: i64, x: i64, y: i64, z: i64, w: i64 }
+
+@inline(never)
+def rec work :: i64 -> Work -> i64
+@inline(never)
+def and rest :: i64 -> Rest -> i64
+fn rec work n s =
+    if n == 0 then s.done
+    else rest (n - 1) (Rest { done: s.done + 1, x: s.a, y: s.b, z: s.c, w: s.d })
+and rest n s =
+    if n == 0 then s.done
+    else work (n - 1) (Work { done: s.done, a: s.x, b: s.y, c: s.z, d: s.w })
+
+export def run_a :: i64 -> i64 = \\n -> ping n ZERO
+export def run_b :: i64 -> i64 = \\n -> if even n then 1 else 0
+export def run_c :: i64 -> i64 = \\n -> work n (Work { done: 0, a: 0, b: 0, c: 0, d: 0 })
+`,
+  );
+  for (const [label, extra] of [
+    ["-O0", ["-O0"]],
+    ["-O3", ["-O3"]],
+    ["-O3 --lto thin", ["-O3", "--lto", "thin"]],
+  ]) {
+    const out = join(root, `gd04_tail_${label.replace(/[^a-z0-9]/gi, "_")}.wasm`);
+    run(compiler, ["build", gd04Dir, "--target", "wasm32", "--wasm-feature", "tail-call", ...extra, "-o", out]);
+    const bytes = readFileSync(out);
+    assert.ok(WebAssembly.validate(bytes), `gd04 ${label}`);
+    const mod = new WebAssembly.Module(bytes);
+    const { exports } = new WebAssembly.Instance(mod, {});
+    assert.equal(exports.tz_run_a(1_000_000n), 1_000_000n, `gd04 ${label} A`);
+    assert.equal(exports.tz_run_b(1_000_000n), 1n, `gd04 ${label} B`);
+    assert.equal(exports.tz_run_c(1_000_000n), 500_000n, `gd04 ${label} C`);
+  }
+  console.log("stack: GD04 wasm32 --wasm-feature tail-call ran A/B/C at -O0, -O3, and -O3 --lto thin");
+
   // The option is part of what the build cache keys: with one cache directory, alternating builds give each its own module.
   const env = { TSUZURI_CACHE_DIR: join(root, "cache") };
   const withReturnCalls = [];

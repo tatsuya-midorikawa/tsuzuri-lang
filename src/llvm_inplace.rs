@@ -509,6 +509,45 @@ impl FunctionEmitter<'_, '_> {
         dest_sret: Option<&str>,
     ) -> String {
         let result = &self.module.functions[id].signature.result;
+        if !symbol.starts_with("@tz.specialized.") && self.globals.tail_scratch.has_function(id) {
+            debug_assert!(self.globals.convention(self.module, id, lent).is_none());
+            let mut adapted = Vec::with_capacity(args.len() + 2);
+            for (index, arg) in args.iter().enumerate() {
+                if let Some(spec) = self.globals.tail_scratch.scalar_param(id, index).cloned() {
+                    let ptr = arg
+                        .strip_prefix("ptr ")
+                        .expect("scalarized promoted param passed by pointer to emit_fastcc_call");
+                    let param_ty = self.module.functions[id].signature.parameters[index].clone();
+                    for (slot_idx, scalar_ty) in spec.slot_tys.iter().enumerate() {
+                        if let Some(path) = spec.paths.get(slot_idx) {
+                            let loaded =
+                                self.load_record_field_path(&param_ty, ptr, path, scalar_ty);
+                            adapted.push(format!("{scalar_ty} {loaded}"));
+                        } else {
+                            adapted.push(format!(
+                                "{scalar_ty} {}",
+                                tail_scratch::zero_scalar_literal(scalar_ty)
+                            ));
+                        }
+                    }
+                } else {
+                    adapted.push(arg.clone());
+                }
+            }
+            let scratch = self.globals.tail_scratch.scratch_bytes(id).map(|bytes| {
+                let buf = self.fresh();
+                self.allocas
+                    .push(format!("{buf} = alloca [{bytes} x i8], align 16"));
+                self.emit_lifetime_start_unsized(&buf);
+                adapted.push(format!("ptr {buf}"));
+                buf
+            });
+            let out = self.emit_returning_call(result, symbol, &adapted, dest_sret);
+            if let Some(buf) = scratch {
+                self.emit_lifetime_end_unsized(&buf);
+            }
+            return out;
+        }
         let Some(convention) = self.globals.convention(self.module, id, lent) else {
             return self.emit_returning_call(result, symbol, args, dest_sret);
         };

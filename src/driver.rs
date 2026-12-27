@@ -6987,6 +6987,9 @@ fn build_complete_keyed_inner(
             if options.target == Target::Wasm64 {
                 base_args.push("-mwasm64".into());
             }
+            if options.wasm_tail_call {
+                base_args.extend(["-mllvm".into(), "-mattr=+tail-call".into()]);
+            }
             if options.wasm_threads {
                 base_args.extend(
                     [

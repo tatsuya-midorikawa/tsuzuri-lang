@@ -1881,44 +1881,57 @@ fn ga59_non_matching_and_non_mutual_large_copy_params_stay_readonly_and_ordinary
     assert!(self_header.contains("readonly nocapture"), "{self_header}");
     assert!(!self_ir.contains("musttail"), "{self_ir}");
 
-    // Different types at same position and same type at different position stay ordinary + readonly.
-    for (label, source, names) in [
-        (
-            "different types at same position",
-            "record Flat { pad: [i64; 10], n: i64 }
+    // Same type at different position has different LLVM signatures, so it stays ordinary + readonly.
+    {
+        let source = "record Flat { pad: [i64; 10], n: i64 }
+             def rec a :: i64 -> own Flat -> i64
+             def and b :: own Flat -> i64 -> i64
+             fn rec a n f = if n == 0 then f.n else b ({ f with n = f.n + 1 }) (n - 1)
+             and b f n = if n == 0 then f.n else a (n - 1) ({ f with n = f.n + 2 })";
+        let ir = native(source);
+        for name in ["a", "b"] {
+            let header = ir
+                .lines()
+                .find(|line| {
+                    line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
+                })
+                .unwrap();
+            assert!(
+                header.contains("readonly nocapture"),
+                "same type at different position {name}: {header}"
+            );
+            let body = definition(&ir, name);
+            assert!(
+                !body.contains("musttail"),
+                "same type at different position {name}:\n{body}"
+            );
+        }
+    }
+
+    // GD04: Different types at the same position share the same LLVM signature `(i64, ptr, ptr)`
+    // and now emit `musttail` via D2 scalarization / `%tz.scratch`.
+    {
+        let source = "record Flat { pad: [i64; 10], n: i64 }
              record OtherBig { pad: [i64; 10], m: i64 }
              def flat :: i64 -> Flat = \\n -> Flat { pad: FixedArray.init (\\i -> i), n }
              def other :: i64 -> OtherBig = \\m -> OtherBig { pad: FixedArray.init (\\i -> i), m }
              def rec a :: i64 -> own Flat -> own OtherBig -> i64
              def and b :: i64 -> own OtherBig -> own Flat -> i64
              fn rec a n f o = if n == 0 then f.n + o.m else b (n - 1) (other (o.m + 1)) (flat (f.n + 1))
-             and b n o f = if n == 0 then o.m + f.n else a (n - 1) (flat (f.n + 2)) (other (o.m + 2))",
-            vec!["a", "b"],
-        ),
-        (
-            "same type at different position",
-            "record Flat { pad: [i64; 10], n: i64 }
-             def rec a :: i64 -> own Flat -> i64
-             def and b :: own Flat -> i64 -> i64
-             fn rec a n f = if n == 0 then f.n else b ({ f with n = f.n + 1 }) (n - 1)
-             and b f n = if n == 0 then f.n else a (n - 1) ({ f with n = f.n + 2 })",
-            vec!["a", "b"],
-        ),
-    ] {
+             and b n o f = if n == 0 then o.m + f.n else a (n - 1) (flat (f.n + 2)) (other (o.m + 2))";
         let ir = native(source);
-        for name in names {
-            let header = ir
-                .lines()
-                .find(|line| line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}(")))
-                .unwrap();
-            assert!(header.contains("readonly nocapture"), "{label} {name}: {header}");
+        for (name, callee) in [("a", "b"), ("b", "a")] {
             let body = definition(&ir, name);
-            assert!(!body.contains("musttail"), "{label} {name}:\n{body}");
+            assert!(
+                body.lines().any(|line| line.contains("musttail")
+                    && line.contains(&format!("@tz.fn.Main.{callee}("))),
+                "different types at same position {name}:\n{body}"
+            );
         }
     }
 
-    // 3-function SCC: `a` has `(i64, Flat, OtherBig)`, `b` and `c` have `(i64, OtherBig, Flat)`.
-    // `a -> b` stays ordinary and `a` keeps `readonly nocapture`, while `b <-> c` uses `musttail`.
+    // GD04: 3-function SCC where `a` has `(i64, Flat, OtherBig)` and `b`/`c` have `(i64, OtherBig, Flat)`:
+    // all three share LLVM signature `(i64, ptr, ptr)` so all three emit `musttail`.
     let scc_ir = native(
         "record Flat { pad: [i64; 10], n: i64 }
          record OtherBig { pad: [i64; 10], m: i64 }
@@ -1929,32 +1942,22 @@ fn ga59_non_matching_and_non_mutual_large_copy_params_stay_readonly_and_ordinary
          and b n o f = if n == 0 then o.m + f.n elif n % 5 == 0 then a (n - 1) ({ f with n = f.n + 1 }) ({ o with m = o.m + 1 }) else c (n - 1) ({ o with m = o.m + 2 }) ({ f with n = f.n + 2 })
          and c n o f = if n == 0 then o.m + f.n else b (n - 1) ({ o with m = o.m + 3 }) ({ f with n = f.n + 3 })",
     );
-    let a_header = scc_ir
-        .lines()
-        .find(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.a("))
-        .unwrap();
-    assert!(a_header.contains("readonly nocapture"), "{a_header}");
-    assert!(!definition(&scc_ir, "a").contains("musttail"));
-    for (name, callee) in [("b", "c"), ("c", "b")] {
-        let header = scc_ir
-            .lines()
-            .find(|line| {
-                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
-            })
-            .unwrap();
-        assert!(!header.contains("readonly"), "{name}: {header}");
+    for (name, callees) in [("a", vec!["b"]), ("b", vec!["a", "c"]), ("c", vec!["b"])] {
         let body = definition(&scc_ir, name);
         let found = musttail_lines(&body);
-        assert_eq!(found.len(), 1, "{name}\n{body}");
-        assert!(
-            found[0].0.contains(&format!("@tz.fn.Main.{callee}(")),
-            "{name}\n{body}"
-        );
+        assert_eq!(found.len(), callees.len(), "{name}\n{body}");
+        for callee in callees {
+            assert!(
+                found
+                    .iter()
+                    .any(|(line, _)| line.contains(&format!("@tz.fn.Main.{callee}("))),
+                "{name} -> {callee}\n{body}"
+            );
+        }
     }
 
-    // Partially matching signatures `(i64, Flat, OtherA)` <-> `(i64, Flat, OtherB)` constructing
-    // fresh large `Copy` arguments cannot `musttail` because the final parameter mismatches, so
-    // the shared `Flat` parameter must keep `readonly nocapture` and avoid staging copies.
+    // GD04: Partially matching signatures `(i64, Flat, OtherA)` <-> `(i64, Flat, OtherB)` share
+    // LLVM signature `(i64, ptr, ptr)` and now emit `musttail`.
     let partial_ir = native(
         "record Flat { pad: [i64; 10], n: i64 }
          record OtherA { pad: [i64; 10], a: i64 }
@@ -1966,21 +1969,17 @@ fn ga59_non_matching_and_non_mutual_large_copy_params_stay_readonly_and_ordinary
          fn rec pa n f x = if n == 0 then f.n + x.a else pb (n - 1) ({ f with n = f.n + 1 }) (other_b (x.a + 1))
          and pb n f y = if n == 0 then f.n + y.b else pa (n - 1) ({ f with n = f.n + 2 }) (other_a (y.b + 1))",
     );
-    for name in ["pa", "pb"] {
-        let header = partial_ir
-            .lines()
-            .find(|line| {
-                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
-            })
-            .unwrap();
-        assert!(header.contains("readonly nocapture"), "{name}: {header}");
-        assert!(!definition(&partial_ir, name).contains("musttail"));
+    for (name, callee) in [("pa", "pb"), ("pb", "pa")] {
+        let body = definition(&partial_ir, name);
+        assert!(
+            body.lines().any(|line| line.contains("musttail")
+                && line.contains(&format!("@tz.fn.Main.{callee}("))),
+            "{name}:\n{body}"
+        );
     }
 
-    // Asymmetric aliasing guard: `a` shares `(Flat)` at index 1 with `b` (and `(OtherBig)` at 2
-    // with `c`), while `b` has `(Flat, Flat)` (index 2 is `readonly`). `b -> a` passes a static
-    // `OtherBig` at index 2 so index 1 becomes reusable on `a` and `b`. Passing updated `f` at
-    // index 1 and `f` at index 2 to `b` must NOT `musttail`-alias writable `%arg1` and `readonly` `%arg2`.
+    // GD04: `a -> b` passing updated `f` and original `f` now emits `musttail` safely without
+    // aliasing writable and read-only storage.
     let alias_ir = native(
         "record Flat { pad: [i64; 10], n: i64 }
          record OtherBig { pad: [i64; 10], m: i64 }
@@ -1998,25 +1997,16 @@ fn ga59_non_matching_and_non_mutual_large_copy_params_stay_readonly_and_ordinary
          and b n x y = if n == 0 then x.n + y.n else a (n - 1) ({ x with n = x.n + 1 }) STATIC_OTHER
          and c n t o = if n == 0 then t.k + o.m else a (n - 1) (flat t.k) ({ o with m = o.m + 1 })",
     );
-    let a_header = alias_ir
-        .lines()
-        .find(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.a("))
-        .unwrap();
-    let a_param1 = a_header.split(',').nth(1).unwrap();
-    assert!(
-        a_param1.contains("noalias") && !a_param1.contains("readonly"),
-        "{a_header}"
-    );
     let a_body = definition(&alias_ir, "a");
     assert!(
-        !a_body
+        a_body
             .lines()
             .any(|line| line.contains("musttail") && line.contains("@tz.fn.Main.b(")),
-        "a -> b with duplicate `f` must not musttail-alias writable and readonly params:\n{a_body}"
+        "a -> b should emit musttail:\n{a_body}"
     );
 
-    // Mixed-parameter-order forwarding cycle (`a(n, x: A, y: B)` <-> `b(n, y: B, x: A)`) must
-    // keep `readonly nocapture` and `musttail` even when `a` also calls `c(n, updated_x: A, y: B)`.
+    // Mixed-parameter-order forwarding cycle (`a(n, x: A, y: B)` <-> `b(n, y: B, x: A)`):
+    // GD04 keeps `musttail` on `a <-> b` (and also `a -> c`) without copying any record.
     let mixed_order_source = "
 record A { pad: [i64; 10], x: i64 }
 record B { pad: [i64; 10], y: i64 }
@@ -2047,18 +2037,17 @@ test \"mixed parameter order forwarding cycle stays constant stack\" =
 ";
     let mixed_ir = native(mixed_order_source);
     for (name, callee) in [("a", "b"), ("b", "a")] {
-        let header = mixed_ir
-            .lines()
-            .find(|line| {
-                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
-            })
-            .unwrap();
-        assert!(header.contains("readonly nocapture"), "{name}: {header}");
         let body = definition(&mixed_ir, name);
         assert!(
             body.lines().any(|line| line.contains("musttail")
                 && line.contains(&format!("@tz.fn.Main.{callee}("))),
             "{name}:\n{body}"
+        );
+        assert!(
+            !body.contains("load %tz.record.")
+                && !body.contains("store %tz.record.")
+                && !body.contains("memcpy"),
+            "{name} should not copy records on mutual tail calls:\n{body}"
         );
     }
     let mixed_module = tsuzuri::analyze(mixed_order_source).unwrap();
@@ -2076,8 +2065,8 @@ test \"mixed parameter order forwarding cycle stays constant stack\" =
         "{mixed_report:?}"
     );
 
-    // Short-circuit `||` boolean mutual pair where `emit_tail` does not descend into RHS (no self
-    // tail call in RHS) must keep `readonly nocapture` and avoid staging copies.
+    // GD04 (D1): Short-circuit `||` right-hand side is a guaranteed tail position, so `sc_a` and
+    // `sc_b` now emit `musttail` on both directions.
     let sc_ir = native(
         "record Flat { pad: [i64; 10], n: i64 }
          def rec sc_a :: i64 -> own Flat -> bool
@@ -2085,15 +2074,13 @@ test \"mixed parameter order forwarding cycle stays constant stack\" =
          fn rec sc_a n f = n == 0 || sc_b (n - 1) ({ f with n = f.n + 1 })
          and sc_b n f = n == 0 || sc_a (n - 1) f",
     );
-    for name in ["sc_a", "sc_b"] {
-        let header = sc_ir
-            .lines()
-            .find(|line| {
-                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
-            })
-            .unwrap();
-        assert!(header.contains("readonly nocapture"), "{name}: {header}");
-        assert!(!definition(&sc_ir, name).contains("musttail"));
+    for (name, callee) in [("sc_a", "sc_b"), ("sc_b", "sc_a")] {
+        let body = definition(&sc_ir, name);
+        assert!(
+            body.lines().any(|line| line.contains("musttail")
+                && line.contains(&format!("@tz.fn.Main.{callee}("))),
+            "{name}:\n{body}"
+        );
     }
 
     // One-sided write + swap: `os_a` updates `x` and forwards `y`, `os_b` swaps `y` and `x`.
@@ -2121,8 +2108,7 @@ test \"mixed parameter order forwarding cycle stays constant stack\" =
         );
     }
 
-    // Partial-pruning 3-arg variant: `(pa3, 1)`/`(pc3, 1)` is pruned because `pa3 -> pb3` swaps
-    // `A` and `B`, so `pa3 -> pc3` cannot become `musttail` and `%arg3` (`C`) stays `readonly`.
+    // GD04: 3-arg swap + update (`pa3`, `pb3`, `pc3`): all mutual tail calls now emit `musttail`.
     let pa3_ir = native(
         "record A { pad: [i64; 10], x: i64 }
          record B { pad: [i64; 10], y: i64 }
@@ -2141,22 +2127,17 @@ test \"mixed parameter order forwarding cycle stays constant stack\" =
              if n == 0 then x.x + y.y + z.z
              else pa3 (n - 1) x y z",
     );
-    for name in ["pa3", "pb3", "pc3"] {
-        let header = pa3_ir
-            .lines()
-            .find(|line| {
-                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
-            })
-            .unwrap();
-        let arg3 = header.split(',').nth(3).unwrap();
-        assert!(arg3.contains("readonly nocapture"), "{name}: {header}");
-    }
-    for (name, callee) in [("pa3", "pb3"), ("pb3", "pa3")] {
+    for (name, callee) in [
+        ("pa3", "pb3"),
+        ("pa3", "pc3"),
+        ("pb3", "pa3"),
+        ("pc3", "pa3"),
+    ] {
         let body = definition(&pa3_ir, name);
         assert!(
             body.lines().any(|line| line.contains("musttail")
                 && line.contains(&format!("@tz.fn.Main.{callee}("))),
-            "{name}:\n{body}"
+            "{name} -> {callee}:\n{body}"
         );
     }
 }
@@ -2203,5 +2184,368 @@ fn ga59_musttail_ir_passes_clang_verification_on_six_targets() {
             "clang rejected GA59 IR for {target}:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+}
+
+#[test]
+fn gd04_case_a_three_functions_and_drop_order() {
+    let source = r#"
+record Acc { sum: i64, b: i64, c: i64, d: i64, e: i64 }
+record Fault { code: i64, q: i64, r: i64, s: i64, t: i64 }
+const ZERO: Acc = Acc { sum: 0, b: 0, c: 0, d: 0, e: 0 }
+
+def rec ping :: i64 -> Acc -> i64 = \n x ->
+    if n == 0 then x.sum else pong (n - 1) ({ x with sum = x.sum + 1 })
+and pong :: i64 -> Acc -> i64 = \n x ->
+    if n == 0 then x.sum
+    elif n < 0 then reset n (Fault { code: n, q: 0, r: 0, s: 0, t: 0 })
+    else ping (n - 1) ({ x with sum = x.sum + 1 })
+and reset :: i64 -> Fault -> i64 = \n e ->
+    if e.code == 0 then n else ping 0 ZERO
+
+record Limits { max: i64, tab: i64, wrap: i64, warn: i64, stop: i64 }
+record Cursor { words: i64, line: i64, column: i64, offset: i64, errors: i64 }
+const LIMITS: Limits = Limits { max: 9, tab: 4, wrap: 80, warn: 1, stop: 5 }
+
+def rec outside :: i64 -> Limits -> Cursor -> i64 = \n limits c ->
+    if n == 0 then c.words + limits.max else inside (n - 1) c c
+and inside :: i64 -> Cursor -> Cursor -> i64 = \n start c ->
+    if n == 0 then start.words + c.words else outside (n - 1) LIMITS ({ c with words = start.words + 1 })
+
+def rec step :: i64 -> Cursor -> Limits -> i64 = \n c k ->
+    if n == 0 then c.words
+    elif n < 0 then other n k c
+    else next (n - 1) ({ c with words = c.words + 1 }) k
+and next :: i64 -> Cursor -> Limits -> i64 = \n c k ->
+    if n == 0 then c.words else step (n - 1) ({ c with words = c.words + 1 }) k
+and other :: i64 -> Limits -> Cursor -> i64 = \n k c ->
+    if n == 0 then c.words else step 0 c k
+
+record Held { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Held> {
+    fn drop self =
+        let prev = Atomic.load (Arc.get (ref self.log))
+        Atomic.store (Arc.get (ref self.log)) (prev * 1000 + self.id)
+}
+
+def rec drop_ping :: i64 -> Acc -> own Arc<Atomic<i64>> -> i64 = \n x log ->
+    let _held = Held { id: 100 + n, log: Arc.share (ref log) }
+    if n == 0 then x.sum else drop_pong (n - 1) ({ x with sum = x.sum + 1 }) log
+and drop_pong :: i64 -> Acc -> own Arc<Atomic<i64>> -> i64 = \n x log ->
+    let _held = Held { id: 200 + n, log: Arc.share (ref log) }
+    if n == 0 then x.sum
+    elif n < 0 then drop_reset n (Fault { code: n, q: 0, r: 0, s: 0, t: 0 }) log
+    else drop_ping (n - 1) ({ x with sum = x.sum + 1 }) log
+and drop_reset :: i64 -> Fault -> own Arc<Atomic<i64>> -> i64 = \n e log ->
+    if e.code == 0 then n else drop_ping 0 ZERO log
+
+test "case A ping pong reset" =
+    assert (ping 1000000 ZERO == 1000000)
+
+test "case A outside inside" =
+    assert (outside 1000000 LIMITS (Cursor { words: 0, line: 1, column: 1, offset: 0, errors: 0 }) == 500009)
+
+test "case A step next other" =
+    assert (step 1000000 (Cursor { words: 0, line: 1, column: 1, offset: 0, errors: 0 }) (Limits { max: 9, tab: 4, wrap: 80, warn: 1, stop: 5 }) == 1000000)
+
+test "case A drop order" =
+    let log = Arc.new (Atomic.create 0)
+    let r = drop_ping 2 ZERO (Arc.share (ref log))
+    assert (r == 2)
+    assert (Atomic.load (Arc.get (ref log)) == 102201100)
+"#;
+    let ir = native(source);
+    for (name, callee) in [
+        ("ping", "pong"),
+        ("pong", "ping"),
+        ("pong", "reset"),
+        ("reset", "ping"),
+        ("outside", "inside"),
+        ("inside", "outside"),
+        ("step", "next"),
+        ("next", "step"),
+    ] {
+        let body = definition(&ir, name);
+        assert!(
+            body.lines()
+                .any(|l| l.contains("musttail") && l.contains(&format!("@tz.fn.Main.{callee}("))),
+            "{name} -> {callee} must be musttail:\n{body}"
+        );
+    }
+    let module = tsuzuri::analyze(source).unwrap();
+    for (opt, backend) in [
+        (0, tsuzuri::driver::Backend::Llvm),
+        (3, tsuzuri::driver::Backend::Llvm),
+        (0, tsuzuri::driver::Backend::Fast),
+    ] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target: tsuzuri::driver::Target::Native,
+                optimization: opt,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for res in &report.results {
+            assert!(
+                res.failure.is_none(),
+                "O{opt} {backend:?} failed {}: {:?}",
+                res.case.name,
+                res.failure
+            );
+        }
+    }
+}
+
+#[test]
+fn gd04_case_b_short_circuit_and_or_guaranteed_tail_and_drop_order() {
+    let source = r#"
+def rec even :: i64 -> bool = \n -> n == 0 || odd (n - 1)
+and odd :: i64 -> bool = \n -> n != 0 && even (n - 1)
+
+def rec all_even :: i64 -> bool = \n ->
+    let text = $"{n}"
+    text == "0" || all_odd (n - 1)
+and all_odd :: i64 -> bool = \n ->
+    let text = $"{n}"
+    text != "0" && all_even (n - 1)
+
+record Held { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Held> {
+    fn drop self =
+        let prev = Atomic.load (Arc.get (ref self.log))
+        Atomic.store (Arc.get (ref self.log)) (prev * 1000 + self.id)
+}
+
+def rec sc_a :: i64 -> own Arc<Atomic<i64>> -> bool = \n log ->
+    let held = Held { id: 100 + n, log: Arc.share (ref log) }
+    held.id == 100 || sc_b (n - 1) log
+and sc_b :: i64 -> own Arc<Atomic<i64>> -> bool = \n log ->
+    let held = Held { id: 200 + n, log: Arc.share (ref log) }
+    held.id != 200 && sc_a (n - 1) log
+
+def rec if_a :: i64 -> own Arc<Atomic<i64>> -> bool = \n log ->
+    let held = Held { id: 100 + n, log: Arc.share (ref log) }
+    if held.id == 100 then true else if_b (n - 1) log
+and if_b :: i64 -> own Arc<Atomic<i64>> -> bool = \n log ->
+    let held = Held { id: 200 + n, log: Arc.share (ref log) }
+    if held.id != 200 then if_a (n - 1) log else false
+
+test "even 1000000" = Test.is_true (even 1000000)
+test "all_even 1000000" = Test.is_true (all_even 1000000)
+test "short-circuit drop order matches if" =
+    let sc_log = Arc.new (Atomic.create 0)
+    let if_log = Arc.new (Atomic.create 0)
+    assert (sc_a 2 (Arc.share (ref sc_log)))
+    assert (if_a 2 (Arc.share (ref if_log)))
+    assert (Atomic.load (Arc.get (ref sc_log)) == 102201100)
+    assert (Atomic.load (Arc.get (ref sc_log)) == Atomic.load (Arc.get (ref if_log)))
+"#;
+    let ir = native(source);
+    for (name, callee) in [
+        ("even", "odd"),
+        ("odd", "even"),
+        ("all_even", "all_odd"),
+        ("all_odd", "all_even"),
+        ("sc_a", "sc_b"),
+        ("sc_b", "sc_a"),
+    ] {
+        let body = definition(&ir, name);
+        assert!(
+            body.lines()
+                .any(|l| l.contains("musttail") && l.contains(&format!("@tz.fn.Main.{callee}("))),
+            "{name} -> {callee} must be musttail:\n{body}"
+        );
+    }
+    let module = tsuzuri::analyze(source).unwrap();
+    for (opt, backend) in [
+        (0, tsuzuri::driver::Backend::Llvm),
+        (3, tsuzuri::driver::Backend::Llvm),
+        (0, tsuzuri::driver::Backend::Fast),
+    ] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target: tsuzuri::driver::Target::Native,
+                optimization: opt,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for res in &report.results {
+            assert!(
+                res.failure.is_none(),
+                "O{opt} {backend:?} failed {}: {:?}",
+                res.case.name,
+                res.failure
+            );
+        }
+    }
+}
+
+#[test]
+fn gd04_case_c_different_types_owned_arc_small_large_and_runtime_select() {
+    let source = r#"
+record Work { done: i64, a: i64, b: i64, c: i64, d: i64 }
+record Rest { done: i64, x: i64, y: i64, z: i64, w: i64 }
+const START: Work = Work { done: 7, a: 0, b: 0, c: 0, d: 0 }
+
+def rec work :: i64 -> Work -> i64 = \n s ->
+    if n == 0 then s.done
+    else rest (n - 1) (Rest { done: s.done + 1, x: s.a, y: s.b, z: s.c, w: s.d })
+and rest :: i64 -> Rest -> i64 = \n s ->
+    if n == 0 then s.done
+    else work (n - 1) (Work { done: s.done, a: s.x, b: s.y, c: s.z, d: s.w })
+
+record Job { name: string, done: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64 }
+record Log { text: string, done: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64 }
+def job :: own string -> i64 -> Job = \name done -> Job { name, done, a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0 }
+def log :: own string -> i64 -> Log = \text done -> Log { text, done, a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0 }
+
+def rec run_job :: i64 -> own Job -> i64 = \n s ->
+    if n == 0 then s.done else run_log (n - 1) (log s.name (s.done + 1))
+and run_log :: i64 -> own Log -> i64 = \n s ->
+    if n == 0 then s.done else run_job (n - 1) (job s.text s.done)
+
+def rec mix_work :: i64 -> Work -> i64 = \n s ->
+    if n == 0 then s.done else mix_note (n - 1) (log $"{n}" (s.done + 1))
+and mix_note :: i64 -> own Log -> i64 = \n s ->
+    if n == 0 then s.done else mix_work (n - 1) (Work { done: s.done, a: 0, b: 0, c: 0, d: 0 })
+
+def rec one_const :: i64 -> Work -> i64 = \n w ->
+    if n == 0 then w.done else two_const (n - 1) (Arc.new (w.done + n))
+and two_const :: i64 -> own Arc<i64> -> i64 = \n a ->
+    if n == 0 then (deref (Arc.get a)) else one_const (n - 1) START
+
+def rec one_fresh :: i64 -> Work -> i64 = \n w ->
+    if n == 0 then w.done else two_fresh (n - 1) (Arc.new (w.done + 1))
+and two_fresh :: i64 -> own Arc<i64> -> i64 = \n a ->
+    if n == 0 then (deref (Arc.get a))
+    else one_fresh (n - 1) (Work { done: deref (Arc.get a), a: 0, b: 0, c: 0, d: 0 })
+
+record Row { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64 }
+record Small { n: i64, a: i64, b: i64, c: i64, d: i64 }
+record Large { n: i64, x: Row, y: Row }
+const ROW: Row = Row { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }
+
+def rec small :: i64 -> Small -> i64 = \n s ->
+    if n == 0 then s.n + s.a
+    else large (n - 1) (Large { n: s.n + 1, x: ROW, y: { ROW with h = s.a + 1 } })
+and large :: i64 -> Large -> i64 = \n s ->
+    if n == 0 then s.n + s.y.h
+    else small (n - 1) (Small { n: s.n + 1, a: s.y.h, b: 0, c: 0, d: 0 })
+
+def total :: i64 -> i64 = \n -> small n (Small { n: 0, a: 0, b: 0, c: 0, d: 0 })
+
+// 3-function runtime-selected compartment swap (all 5 fields read so not scalarized):
+def rec swap_a :: i64 -> Work -> Work -> i64 = \n p q ->
+    if n == 0 then p.done + p.a + p.b + p.c + p.d + q.done + q.a + q.b + q.c + q.d
+    else swap_b (n - 1) q p
+and swap_b :: i64 -> Work -> Work -> i64 = \n p q ->
+    if n == 0 then p.done + p.a + p.b + p.c + p.d + q.done + q.a + q.b + q.c + q.d
+    else swap_c (n - 1) q p
+and swap_c :: i64 -> Work -> Work -> i64 = \n p q ->
+    if n == 0 then p.done + p.a + p.b + p.c + p.d + q.done + q.a + q.b + q.c + q.d
+    else swap_a (n - 1) q (Work { done: p.done + 1, a: p.a, b: p.b, c: p.c, d: p.d })
+
+// Rational-field mutual-tail group where `rat_skip` takes a different record type and ignores
+// its parameter so the unused decomposed `r64` slot (`{ i64, i64 }`) must be padded with
+// `zeroinitializer`, not `0`.
+record RatState { value: r64, a: i64, b: i64, c: i64, d: i64 }
+record RatSkip { a: i64, b: i64, c: i64, d: i64, e: i64 }
+def rec rat_read :: i64 -> RatState -> i64 = \n s ->
+    if n == 0 then (if s.value == 3r64 / 2r64 then 32 else 12)
+    else rat_skip (n - 1) (RatSkip { a: 1, b: 2, c: 3, d: 4, e: 5 })
+and rat_skip :: i64 -> RatSkip -> i64 = \n _s ->
+    if n == 0 then 0
+    else rat_read (n - 1) (RatState { value: 3r64 / 2r64, a: 0, b: 0, c: 0, d: 0 })
+
+test "case C work rest" =
+    assert (work 1000000 (Work { done: 0, a: 0, b: 0, c: 0, d: 0 }) == 500000)
+
+test "case C run_job and mix_work" =
+    assert (run_job 1000000 (job "a" 0) == 500000)
+    assert (mix_work 1000000 (Work { done: 0, a: 0, b: 0, c: 0, d: 0 }) == 500000)
+
+test "case C one two with Arc" =
+    assert (one_const 1000000 START == 7)
+    assert (one_fresh 1000000 START == 500007)
+
+test "small large direct and indirect callers" =
+    assert (total 1 == 2)
+    assert (total 2 == 3)
+    assert (total 7 == 11)
+    assert (total 1000000 == 1500000)
+    let f = small
+    let z = Small { n: 0, a: 0, b: 0, c: 0, d: 0 }
+    assert (f 7 z == 11)
+    let mapped = Array.map (\n -> f n z) [1, 2, 7]
+    assert (mapped[0] == 2 && mapped[1] == 3 && mapped[2] == 11)
+    let folded = Array.fold (\acc n -> acc + f n z) 0 [1, 2, 7]
+    assert (folded == 16)
+
+test "three-function runtime scratch slot selection" =
+    let w0 = Work { done: 1, a: 2, b: 3, c: 4, d: 5 }
+    let w1 = Work { done: 10, a: 20, b: 30, c: 40, d: 50 }
+    assert (swap_a 6 w0 w1 == 167)
+    assert (swap_a 90000 w0 w1 == 30165)
+
+test "rational field scalarization pads unused r64 slot with zeroinitializer" =
+    assert (rat_read 10000 (RatState { value: 1r64 / 2r64, a: 0, b: 0, c: 0, d: 0 }) == 32)
+    assert (rat_read 0 (RatState { value: 1r64 / 2r64, a: 0, b: 0, c: 0, d: 0 }) == 12)
+"#;
+    let ir = native(source);
+    // `one_const` / `two_const` already passed `promoted_safe`, so it must NOT get `%tz.scratch`.
+    let one_const_hdr = ir
+        .lines()
+        .find(|l| l.starts_with("define ") && l.contains("@tz.fn.Main.one_const("))
+        .unwrap();
+    assert!(!one_const_hdr.contains("%tz.scratch"), "{one_const_hdr}");
+    // `one_fresh` / `two_fresh` uses `%tz.scratch` and emits `musttail`.
+    let two_fresh_body = definition(&ir, "two_fresh");
+    assert!(
+        two_fresh_body
+            .lines()
+            .any(|l| l.contains("musttail") && l.contains("@tz.fn.Main.one_fresh(")),
+        "{two_fresh_body}"
+    );
+    let rat_read_body = definition(&ir, "rat_read");
+    assert!(
+        rat_read_body
+            .lines()
+            .any(|l| l.contains("musttail") && l.contains("@tz.fn.Main.rat_skip(")),
+        "{rat_read_body}"
+    );
+    assert!(
+        rat_read_body.contains("{ i64, i64 } zeroinitializer"),
+        "unused rational slot should pad with zeroinitializer:\n{rat_read_body}"
+    );
+    let module = tsuzuri::analyze(source).unwrap();
+    for (opt, backend) in [
+        (0, tsuzuri::driver::Backend::Llvm),
+        (3, tsuzuri::driver::Backend::Llvm),
+        (0, tsuzuri::driver::Backend::Fast),
+    ] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target: tsuzuri::driver::Target::Native,
+                optimization: opt,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for res in &report.results {
+            assert!(
+                res.failure.is_none(),
+                "O{opt} {backend:?} failed {}: {:?}",
+                res.case.name,
+                res.failure
+            );
+        }
     }
 }

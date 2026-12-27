@@ -103,6 +103,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             debug_switch: false,
             locals: BTreeMap::new(),
             ssa_locals: BTreeMap::new(),
+            scalar_param_values: BTreeMap::new(),
             has_loop_prologue: true,
             unowned_ssa: BTreeSet::new(),
             unowned_slots: BTreeSet::new(),
@@ -277,6 +278,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     self.bind_in_place(parameter, index);
                     continue;
                 }
+                if let Some(spec) = self.own_scalar_param(index).cloned() {
+                    for (slot_idx, path) in spec.paths.iter().enumerate() {
+                        self.scalar_param_values.insert(
+                            (parameter.id, path.clone()),
+                            format!("%arg{index}.s{slot_idx}"),
+                        );
+                    }
+                    continue;
+                }
                 match facts::promoted_param(&parameter.ty, self.module) {
                     Some(facts::PromotedParam::ReadOnlyByVal { .. }) => {
                         self.bind_promoted_parameter(parameter, index);
@@ -371,11 +381,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 param_list.push(self.storage_parameter(&parameter.ty, &format!("%arg{index}")));
                 continue;
             }
+            if let Some(spec) = self.own_scalar_param(index).cloned() {
+                for (slot_idx, scalar_ty) in spec.slot_tys.iter().enumerate() {
+                    param_list.push(format!("{scalar_ty} noundef %arg{index}.s{slot_idx}"));
+                }
+                continue;
+            }
             param_list.push(format!(
                 "{}{} %arg{index}",
                 facts::param_llvm_type(&parameter.ty, self.module),
                 facts.parameters[index]
             ));
+        }
+        if self.own_tail_scratch_bytes().is_some() {
+            param_list.push("ptr noundef nonnull align 16 %tz.scratch".to_owned());
         }
         let parameters = param_list.join(", ");
         let debug = self
@@ -2248,48 +2267,56 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     facts::param_llvm_type(own, self.module)
                         == facts::param_llvm_type(other, self.module)
                 });
+        let in_tail_scratch = self
+            .globals
+            .tail_scratch
+            .same_group(self.function_id, id)
+            .is_some();
         // PR20 / PR57 UAR safety: `musttail` tears down this stack frame before entering the callee,
         // so any promoted `ptr` argument must be proven to outlive this frame. A read-only one is a
         // static global or an unmodified caller-owned promoted parameter of this function. An owned
         // one is written into the memory that this function got its own parameter in, which the
         // caller of this function keeps until it returns, so both parameters have to be of one type.
-        let promoted_safe = other
-            .parameters
-            .iter()
-            .enumerate()
-            .all(|(index, param_ty)| {
-                if facts::promoted_param(param_ty, self.module).is_none() {
-                    return true;
-                }
-                if facts::promoted_owned_param(param_ty, self.module).is_some() {
-                    return own.parameters.get(index) == Some(param_ty);
-                }
-                if self.globals.is_tail_reusable_byval(id, index) {
-                    return self.globals.is_tail_reusable_byval(self.function_id, index)
-                        && own.parameters.get(index) == Some(param_ty);
-                }
-                let Some(argument) = arguments.get(index) else {
-                    return false;
-                };
-                match argument.kind {
-                    TypedExprKind::Static(_) => true,
-                    TypedExprKind::Local(local_id) => self
-                        .function
-                        .parameters
-                        .iter()
-                        .enumerate()
-                        .any(|(param_index, param)| {
-                            param.id == local_id
-                                && !param.mutable
-                                && facts::promoted_byval_param(&param.ty, self.module).is_some()
-                                && !self
-                                    .globals
-                                    .is_tail_reusable_byval(self.function_id, param_index)
-                                && !self.body_rebinds_promoted_param(param_index)
-                        }),
-                    _ => false,
-                }
-            });
+        // GD04: groups planned in `tail_scratch` pass scalarized fields in registers and write new
+        // aggregate arguments into caller-allocated `%tz.scratch` compartments.
+        let promoted_safe = in_tail_scratch
+            || other
+                .parameters
+                .iter()
+                .enumerate()
+                .all(|(index, param_ty)| {
+                    if facts::promoted_param(param_ty, self.module).is_none() {
+                        return true;
+                    }
+                    if facts::promoted_owned_param(param_ty, self.module).is_some() {
+                        return own.parameters.get(index) == Some(param_ty);
+                    }
+                    if self.globals.is_tail_reusable_byval(id, index) {
+                        return self.globals.is_tail_reusable_byval(self.function_id, index)
+                            && own.parameters.get(index) == Some(param_ty);
+                    }
+                    let Some(argument) = arguments.get(index) else {
+                        return false;
+                    };
+                    match argument.kind {
+                        TypedExprKind::Static(_) => true,
+                        TypedExprKind::Local(local_id) => {
+                            self.function.parameters.iter().enumerate().any(
+                                |(param_index, param)| {
+                                    param.id == local_id
+                                        && !param.mutable
+                                        && facts::promoted_byval_param(&param.ty, self.module)
+                                            .is_some()
+                                        && !self
+                                            .globals
+                                            .is_tail_reusable_byval(self.function_id, param_index)
+                                        && !self.body_rebinds_promoted_param(param_index)
+                                },
+                            )
+                        }
+                        _ => false,
+                    }
+                });
         // `@cpu` functions become stubs that call a version, which no `musttail` can reach through.
         let dispatched =
             self.globals.multiversion && (self.function.origin.cpu != 0 || target.origin.cpu != 0);
@@ -2331,6 +2358,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     /// memory that this function got its own parameter in, after the old value there has been
     /// dropped; the parameter that is passed on as it is stays where it is.
     pub(in crate::llvm) fn guaranteed_call(&mut self, id: usize, arguments: &[TypedExpr]) {
+        if let Some(group) = self
+            .globals
+            .tail_scratch
+            .same_group(self.function_id, id)
+            .cloned()
+        {
+            self.guaranteed_call_tail_scratch(id, arguments, &group);
+            return;
+        }
         enum Passed {
             Value(String),
             /// The value of the argument, for the memory of this function's parameter of this number.
@@ -2410,6 +2446,438 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             passed.join(", ")
         ));
         self.instruction(format!("ret {result} {call}"));
+    }
+
+    fn own_scalar_param(&self, index: usize) -> Option<&tail_scratch::ScalarParam> {
+        (!self.borrowed_worker && !self.symbol.starts_with("@tz.specialized."))
+            .then(|| {
+                self.globals
+                    .tail_scratch
+                    .scalar_param(self.function_id, index)
+            })
+            .flatten()
+    }
+
+    fn own_tail_scratch_bytes(&self) -> Option<usize> {
+        (!self.borrowed_worker && !self.symbol.starts_with("@tz.specialized."))
+            .then(|| self.globals.tail_scratch.scratch_bytes(self.function_id))
+            .flatten()
+    }
+
+    pub(in crate::llvm) fn load_record_field_path(
+        &mut self,
+        root_ty: &Type,
+        root_ptr: &str,
+        path: &[usize],
+        scalar_ty: &str,
+    ) -> String {
+        let mut cur_ty = root_ty.clone();
+        let mut cur_ptr = root_ptr.to_owned();
+        let types = self.module.types();
+        for &field_idx in path {
+            let slot = self.field_slot(&cur_ty, field_idx);
+            let rec_llvm = self.ty(&cur_ty);
+            cur_ptr = self.value(format!(
+                "getelementptr inbounds {rec_llvm}, ptr {cur_ptr}, i32 0, i32 {slot}"
+            ));
+            let Type::Record(rec_id, args) = &cur_ty else {
+                unreachable!("scalarized field path stays within records");
+            };
+            cur_ty = types.record_fields(*rec_id, args)[field_idx].clone();
+        }
+        self.value(format!("load {scalar_ty}, ptr {cur_ptr}"))
+    }
+
+    fn extract_record_field_path(
+        &mut self,
+        root_ty: &Type,
+        root_val: &str,
+        path: &[usize],
+    ) -> String {
+        let mut cur_ty = root_ty.clone();
+        let mut cur_val = root_val.to_owned();
+        let types = self.module.types();
+        for &field_idx in path {
+            let slot = self.field_slot(&cur_ty, field_idx);
+            let rec_llvm = self.ty(&cur_ty);
+            cur_val = self.value(format!("extractvalue {rec_llvm} {cur_val}, {slot}"));
+            let Type::Record(rec_id, args) = &cur_ty else {
+                unreachable!("scalarized field path stays within records");
+            };
+            cur_ty = types.record_fields(*rec_id, args)[field_idx].clone();
+        }
+        cur_val
+    }
+
+    fn emit_decomposed_paths(
+        &mut self,
+        expr: &TypedExpr,
+        active: &[(usize, &[usize])],
+        out: &mut [Option<String>],
+    ) {
+        if active.is_empty() {
+            return;
+        }
+        if active.iter().any(|(_, path)| path.is_empty()) {
+            let value = self.expression(expr);
+            for &(slot_idx, path) in active {
+                debug_assert!(path.is_empty());
+                out[slot_idx] = Some(value.clone());
+            }
+            return;
+        }
+        match &expr.kind {
+            TypedExprKind::Local(local_id) => {
+                for &(slot_idx, path) in active {
+                    if let Some(reg) = self
+                        .scalar_param_values
+                        .get(&(*local_id, path.to_vec()))
+                        .cloned()
+                    {
+                        out[slot_idx] = Some(reg);
+                    } else if let Some(val) = self.ssa_locals.get(local_id).cloned() {
+                        out[slot_idx] = Some(self.extract_record_field_path(&expr.ty, &val, path));
+                    } else {
+                        let ptr = self.locals[local_id].clone();
+                        let leaf_ty = tail_scratch::record_field_path_type(
+                            expr.ty.clone(),
+                            path,
+                            self.module,
+                        )
+                        .expect("scalarized path resolves");
+                        let scalar_ty = self.ty(&leaf_ty);
+                        out[slot_idx] =
+                            Some(self.load_record_field_path(&expr.ty, &ptr, path, &scalar_ty));
+                    }
+                }
+            }
+            TypedExprKind::Static(_) => {
+                let ptr = self.place(expr);
+                for &(slot_idx, path) in active {
+                    let leaf_ty =
+                        tail_scratch::record_field_path_type(expr.ty.clone(), path, self.module)
+                            .expect("scalarized path resolves");
+                    let scalar_ty = self.ty(&leaf_ty);
+                    out[slot_idx] =
+                        Some(self.load_record_field_path(&expr.ty, &ptr, path, &scalar_ty));
+                }
+            }
+            TypedExprKind::Record(fields) => {
+                let mut needed_by_field: BTreeMap<usize, Vec<(usize, &[usize])>> = BTreeMap::new();
+                for &(slot_idx, path) in active {
+                    needed_by_field
+                        .entry(path[0])
+                        .or_default()
+                        .push((slot_idx, &path[1..]));
+                }
+                for (idx, field_expr) in fields {
+                    if let Some(sub) = needed_by_field.get(idx) {
+                        self.emit_decomposed_paths(field_expr, sub, out);
+                    }
+                }
+            }
+            TypedExprKind::RecordUpdate { base, fields } => {
+                let updated: BTreeSet<usize> = fields.iter().map(|(idx, _)| *idx).collect();
+                let mut base_active: Vec<(usize, &[usize])> = Vec::new();
+                let mut needed_by_field: BTreeMap<usize, Vec<(usize, &[usize])>> = BTreeMap::new();
+                for &(slot_idx, path) in active {
+                    if updated.contains(&path[0]) {
+                        needed_by_field
+                            .entry(path[0])
+                            .or_default()
+                            .push((slot_idx, &path[1..]));
+                    } else {
+                        base_active.push((slot_idx, path));
+                    }
+                }
+                if !base_active.is_empty() {
+                    self.emit_decomposed_paths(base, &base_active, out);
+                }
+                for (idx, field_expr) in fields {
+                    if let Some(sub) = needed_by_field.get(idx) {
+                        self.emit_decomposed_paths(field_expr, sub, out);
+                    }
+                }
+            }
+            _ => {
+                let val = self.expression(expr);
+                for &(slot_idx, path) in active {
+                    out[slot_idx] = Some(self.extract_record_field_path(&expr.ty, &val, path));
+                }
+            }
+        }
+    }
+
+    fn emit_scalarized_argument(
+        &mut self,
+        expr: &TypedExpr,
+        spec: &tail_scratch::ScalarParam,
+    ) -> Vec<String> {
+        if spec.paths.is_empty() {
+            if !tail_scratch::is_pure_discardable(expr, self.module) {
+                let _ = self.expression(expr);
+            }
+            return spec
+                .slot_tys
+                .iter()
+                .map(|ty| format!("{ty} {}", tail_scratch::zero_scalar_literal(ty)))
+                .collect();
+        }
+        let mut extracted: Vec<Option<String>> = vec![None; spec.paths.len()];
+        if tail_scratch::can_decompose_record_paths(expr, &spec.paths, self.module) {
+            let active: Vec<(usize, &[usize])> = spec
+                .paths
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (i, p.as_slice()))
+                .collect();
+            self.emit_decomposed_paths(expr, &active, &mut extracted);
+        } else {
+            let val = self.expression(expr);
+            for (slot_idx, path) in spec.paths.iter().enumerate() {
+                extracted[slot_idx] = Some(self.extract_record_field_path(&expr.ty, &val, path));
+            }
+        }
+        spec.slot_tys
+            .iter()
+            .enumerate()
+            .map(|(slot_idx, ty)| {
+                let val = extracted
+                    .get(slot_idx)
+                    .and_then(|v| v.as_deref())
+                    .unwrap_or_else(|| tail_scratch::zero_scalar_literal(ty));
+                format!("{ty} {val}")
+            })
+            .collect()
+    }
+
+    fn pick_scratch_slot(&mut self, avoid: &[String], slot_bytes: usize) -> String {
+        if avoid.is_empty() {
+            return "%tz.scratch".to_owned();
+        }
+        let count = avoid.len() + 1;
+        let mut slots = Vec::with_capacity(count);
+        slots.push("%tz.scratch".to_owned());
+        for idx in 1..count {
+            let offset = idx * slot_bytes;
+            slots.push(self.value(format!(
+                "getelementptr inbounds i8, ptr %tz.scratch, i64 {offset}"
+            )));
+        }
+        let mut chosen = slots[count - 1].clone();
+        for slot in slots[..count - 1].iter().rev() {
+            let mut busy = self.value(format!("icmp eq ptr {slot}, {}", avoid[0]));
+            for other in &avoid[1..] {
+                let eq = self.value(format!("icmp eq ptr {slot}, {other}"));
+                busy = self.value(format!("or i1 {busy}, {eq}"));
+            }
+            chosen = self.value(format!("select i1 {busy}, ptr {chosen}, ptr {slot}"));
+        }
+        chosen
+    }
+
+    fn scratch_slot_addr(&mut self, slot: usize, slot_bytes: usize) -> String {
+        if slot == 0 {
+            "%tz.scratch".to_owned()
+        } else {
+            let offset = slot * slot_bytes;
+            self.value(format!(
+                "getelementptr inbounds i8, ptr %tz.scratch, i64 {offset}"
+            ))
+        }
+    }
+
+    fn guaranteed_call_tail_scratch(
+        &mut self,
+        id: usize,
+        arguments: &[TypedExpr],
+        group: &tail_scratch::GroupInfo,
+    ) {
+        enum ScratchArg {
+            Formatted(String),
+            CopyStore(Type, String, Option<usize>),
+        }
+
+        let target_params = self.module.functions[id].signature.parameters.clone();
+        let incoming_promoted: Vec<String> = self
+            .function
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|&(pos, p)| {
+                self.own_scalar_param(pos).is_none()
+                    && facts::promoted_param(&p.ty, self.module).is_some()
+            })
+            .map(|(pos, _)| self.param_name(pos))
+            .collect();
+
+        let mut owned_args = self.begin_owned_call_args();
+        let mut forwarded = BTreeSet::new();
+        let mut fwd_ptrs: Vec<String> = Vec::new();
+        let mut owned_dsts: Vec<String> = Vec::new();
+        let mut args_out = Vec::with_capacity(arguments.len());
+
+        for (index, (argument, param_ty)) in arguments.iter().zip(&target_params).enumerate() {
+            if let Some(spec) = self.globals.tail_scratch.scalar_param(id, index).cloned() {
+                let scalars = self.emit_scalarized_argument(argument, &spec);
+                args_out.push(ScratchArg::Formatted(scalars.join(", ")));
+            } else if facts::promoted_byval_param(param_ty, self.module).is_some() {
+                if matches!(argument.kind, TypedExprKind::Static(_)) {
+                    let ptr = self.place(argument);
+                    args_out.push(ScratchArg::Formatted(format!("ptr {ptr}")));
+                } else if let TypedExprKind::Local(local_id) = argument.kind
+                    && let Some(caller_idx) = self
+                        .function
+                        .parameters
+                        .iter()
+                        .position(|p| p.id == local_id)
+                    && self.own_scalar_param(caller_idx).is_none()
+                    && !self.function.parameters[caller_idx].mutable
+                    && &self.function.parameters[caller_idx].ty == param_ty
+                    && facts::promoted_byval_param(
+                        &self.function.parameters[caller_idx].ty,
+                        self.module,
+                    )
+                    .is_some()
+                    && !self.body_rebinds_promoted_param(caller_idx)
+                {
+                    let ptr = self.locals[&local_id].clone();
+                    fwd_ptrs.push(ptr.clone());
+                    args_out.push(ScratchArg::Formatted(format!("ptr {ptr}")));
+                } else {
+                    let value = self.expression(argument);
+                    let static_slot = self.globals.tail_scratch.static_slot(argument);
+                    args_out.push(ScratchArg::CopyStore(
+                        argument.ty.clone(),
+                        value,
+                        static_slot,
+                    ));
+                }
+            } else if facts::promoted_owned_param(param_ty, self.module).is_some() {
+                let fwd_caller = if !self.has_loop_prologue
+                    && let TypedExprKind::Local(local_id) = argument.kind
+                    && let Some(caller_idx) = self
+                        .function
+                        .parameters
+                        .iter()
+                        .position(|p| p.id == local_id)
+                    && !self.function.parameters[caller_idx].mutable
+                    && &self.function.parameters[caller_idx].ty == param_ty
+                    && facts::promoted_owned_param(
+                        &self.function.parameters[caller_idx].ty,
+                        self.module,
+                    )
+                    .is_some()
+                    && !arguments.iter().enumerate().any(|(other, arg)| {
+                        other != index && call_specialization::mentions_local(arg, local_id)
+                    }) {
+                    Some(caller_idx)
+                } else {
+                    None
+                };
+                if let Some(caller_idx) = fwd_caller {
+                    let ptr = self.param_name(caller_idx);
+                    forwarded.insert(ptr.clone());
+                    fwd_ptrs.push(ptr.clone());
+                    args_out.push(ScratchArg::Formatted(format!("ptr {ptr}")));
+                } else {
+                    let dst = if let Some(slot) = self.globals.tail_scratch.static_slot(argument) {
+                        self.scratch_slot_addr(slot, group.slot_bytes)
+                    } else {
+                        let mut avoid = incoming_promoted.clone();
+                        avoid.extend(owned_dsts.iter().cloned());
+                        self.pick_scratch_slot(&avoid, group.slot_bytes)
+                    };
+                    if self.can_direct_sret_expr(argument, param_ty) {
+                        self.emit_expr_into_sret(argument, &dst);
+                    } else if let Some(slot) = self.movable_local_slot(argument) {
+                        self.copy_slot_bytes(param_ty, &dst, &slot);
+                        if param_ty.needs_drop(&self.module.types()) {
+                            let zeroed = self.lines.len();
+                            self.zero_slot_fields(param_ty, &slot);
+                            self.note_moved(argument, zeroed);
+                        }
+                        self.moved_slots.insert(slot);
+                    } else {
+                        let value = self.expression(argument);
+                        self.instruction(format!("store {} {value}, ptr {dst}", self.ty(param_ty)));
+                        self.forget_temporary(&value);
+                    }
+                    self.own_until_call(&mut owned_args, &dst, param_ty);
+                    owned_dsts.push(dst.clone());
+                    args_out.push(ScratchArg::Formatted(format!("ptr {dst}")));
+                }
+            } else {
+                let value = self.expression(argument);
+                args_out.push(ScratchArg::Formatted(format!(
+                    "{} {value}",
+                    facts::param_llvm_type(param_ty, self.module)
+                )));
+            }
+        }
+
+        self.disarm_owned_call_args(&owned_args);
+        if forwarded.is_empty() {
+            self.drop_all();
+        } else {
+            self.drop_all_except(&forwarded);
+        }
+
+        let mut copy_avoid = fwd_ptrs;
+        copy_avoid.extend(owned_dsts);
+        let mut passed = Vec::with_capacity(args_out.len() + 1);
+        for item in args_out {
+            match item {
+                ScratchArg::Formatted(formatted) => passed.push(formatted),
+                ScratchArg::CopyStore(ty, value, static_slot) => {
+                    let dst = if let Some(slot) = static_slot {
+                        self.scratch_slot_addr(slot, group.slot_bytes)
+                    } else {
+                        self.pick_scratch_slot(&copy_avoid, group.slot_bytes)
+                    };
+                    self.instruction(format!("store {} {value}, ptr {dst}", self.ty(&ty)));
+                    copy_avoid.push(dst.clone());
+                    passed.push(format!("ptr {dst}"));
+                }
+            }
+        }
+        if group.total_bytes > 0 {
+            passed.push("ptr %tz.scratch".to_owned());
+        }
+        let result = self.ty(&self.module.functions[id].signature.result);
+        let call = self.value(format!(
+            "musttail call fastcc {result} @tz.fn.{}({})",
+            self.globals.function_name(id),
+            passed.join(", ")
+        ));
+        self.instruction(format!("ret {result} {call}"));
+    }
+
+    fn has_guaranteed_tail_in(&self, expression: &TypedExpr) -> bool {
+        match &expression.kind {
+            TypedExprKind::Block { result, .. } => self.has_guaranteed_tail_in(result),
+            TypedExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.has_guaranteed_tail_in(then_branch) || self.has_guaranteed_tail_in(else_branch)
+            }
+            TypedExprKind::Match(m) => m
+                .arms
+                .iter()
+                .any(|arm| self.has_guaranteed_tail_in(&arm.body)),
+            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, _, right) => {
+                self.has_guaranteed_tail_in(right)
+            }
+            TypedExprKind::Call(callee, arguments) => {
+                self.guaranteed_tail(callee, arguments).is_some()
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => self
+                .guaranteed_tail(callee, std::slice::from_ref(argument.as_ref()))
+                .is_some(),
+            _ => false,
+        }
     }
 
     pub(in crate::llvm) fn emit_self_tail_jump(
@@ -2692,7 +3160,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.ranges.leave_condition(facts);
             }
             TypedExprKind::Binary(op @ (BinaryOp::And | BinaryOp::Or), left, right)
-                if self.has_self_tail_in(right) =>
+                if self.has_self_tail_in(right) || self.has_guaranteed_tail_in(right) =>
             {
                 let test = self.with_temp_scope(|this| this.expression(left));
                 let shortcut = self.label();
@@ -3376,6 +3844,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         expression: &TypedExpr,
         take: bool,
     ) -> String {
+        if !self.scalar_param_values.is_empty()
+            && let Some((local_id, path)) = tail_scratch::field_chain_root(expression)
+            && let Some(reg) = self.scalar_param_values.get(&(local_id, path))
+        {
+            return reg.clone();
+        }
         if let Some(reference) = Self::shared_array_deref(expression) {
             let view = self.expression_mode(reference, false);
             return if take && expression.ty.needs_drop(&self.module.types()) {
@@ -6770,9 +7244,23 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let result = match self.globals.convention(self.module, sat.function, 0) {
             Some(convention) => self.call_for_value(sat, callbacks, &convention, dest_sret),
             None => {
-                let call = self.prepare_direct_call(sat, callbacks, None, &[]);
+                let mut call = self.prepare_direct_call(sat, callbacks, None, &[]);
+                let scratch = (!call.symbol.starts_with("@tz.specialized."))
+                    .then(|| self.globals.tail_scratch.scratch_bytes(sat.function))
+                    .flatten()
+                    .map(|bytes| {
+                        let buf = self.fresh();
+                        self.allocas
+                            .push(format!("{buf} = alloca [{bytes} x i8], align 16"));
+                        self.emit_lifetime_start_unsized(&buf);
+                        call.values.push(format!("ptr {buf}"));
+                        buf
+                    });
                 let result =
                     self.emit_returning_call(result_ty, &call.symbol, &call.values, dest_sret);
+                if let Some(buf) = scratch {
+                    self.emit_lifetime_end_unsized(&buf);
+                }
                 self.finish_direct_call(call);
                 result
             }
@@ -6924,6 +7412,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     &mut owned_args,
                 );
                 values[param_index] = format!("ptr {slot}");
+            } else if callbacks.is_empty()
+                && let Some(spec) = self
+                    .globals
+                    .tail_scratch
+                    .scalar_param(id, param_index)
+                    .cloned()
+            {
+                let scalars = self.emit_scalarized_argument(argument, &spec);
+                values[param_index] = scalars.join(", ");
             } else if let Some(promoted) =
                 facts::promoted_param(&signature.parameters[param_index], self.module)
             {
