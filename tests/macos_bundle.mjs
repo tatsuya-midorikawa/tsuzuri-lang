@@ -521,6 +521,28 @@ try {
       // A manifest value of the wrong form is an error of every build, as `[windows] subsystem` is.
       const malformed = project('[macos]\nbundle_id = "not a bundle id"\n');
       rejected(["build", malformed, "-O0", "-o", join(scratch, "malformed")], "E0002", "invalid_macos_setting");
+      // GC02 B: a generated Info.plist larger than 1 MiB (from XML escaping of an extra plist under 1 MiB)
+      // must be accepted on the next build, while non-XML characters in [macos] name or `-o` are rejected up front.
+      const big = project('[macos]\nbundle_id = "dev.example.probe"\ninfo_plist = "Extra.plist"\n');
+      writeFileSync(
+        join(big, "Extra.plist"),
+        `<plist version="1.0"><dict><key>Note</key><string>${">".repeat(300000)}</string></dict></plist>\n`,
+      );
+      const bigBundle = join(scratch, "gc02-big", "Big.app");
+      must(compiler, ["build", big, "--emit", "app", "-O0", "-o", bigBundle]);
+      assert.ok(statSync(join(bigBundle, "Contents", "Info.plist")).size > 1024 * 1024);
+      must(compiler, ["build", big, "--emit", "app", "-O0", "-o", bigBundle]);
+      verified(bigBundle);
+
+      const badNameOut = join(scratch, "gc02-bad-name");
+      const badName = project('[macos]\nbundle_id = "dev.example.probe"\nname = "Bad\uFFFE"\n');
+      rejected(["build", badName, "--emit", "app", "-O0", "-o", join(badNameOut, "Bad.app")], "E0002", "invalid_macos_setting");
+      assert.ok(!existsSync(badNameOut), "non-XML [macos] name leaves no output");
+
+      const badOutDir = join(scratch, "gc02-bad-out");
+      rejected([...app, "-o", join(badOutDir, "Bad\u0001.app")], "E2000", "output_extension_invalid");
+      assert.ok(!existsSync(badOutDir), "non-XML -o app name leaves no output");
+
       // A bundle that holds the sources of the build is not replaced.
       const inside = join(scratch, "Inside.app");
       mkdirSync(join(inside, "Contents"), { recursive: true });

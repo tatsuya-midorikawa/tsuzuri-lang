@@ -228,6 +228,7 @@ fn plist_read_rejects() {
     };
     assert!(plist::read_dictionary(&sized(plist::MAX_BYTES)).is_ok());
     rejected(&sized(plist::MAX_BYTES + 1), "1 MiB");
+    assert!(plist::read_dictionary_unbounded(&sized(plist::MAX_BYTES + 1)).is_ok());
 }
 
 #[test]
@@ -506,6 +507,23 @@ fn app_output_names_the_executable() {
         assert_eq!(
             error.message,
             "app output must end with '.app'; its file name, without the extension, names the executable"
+        );
+    }
+    for non_xml in [
+        "Probe\u{0001}.app",
+        "Probe\u{fffe}.app",
+        "Probe\u{ffff}.app",
+    ] {
+        let error = app_output_error(Emit::App, Path::new(non_xml)).expect(non_xml);
+        assert_eq!(error.code, "E2000");
+        assert_eq!(
+            error.kind,
+            Some(DiagnosticKind::OutputExtensionInvalid.id())
+        );
+        assert!(
+            error.message.contains("non-XML character"),
+            "{}",
+            error.message
         );
     }
     // Other kinds of output have their own rules.

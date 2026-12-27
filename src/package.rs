@@ -2154,6 +2154,17 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                                         value_span,
                                     ));
                                 }
+                                if let Some(bad) =
+                                    text.chars().find(|&c| !crate::plist::xml_character(c))
+                                {
+                                    return Err(invalid(
+                                        &format!(
+                                            "name must not contain non-XML character U+{:04X}",
+                                            bad as u32
+                                        ),
+                                        value_span,
+                                    ));
+                                }
                                 macos.name = Some(text);
                             }
                             "version" | "build" => {

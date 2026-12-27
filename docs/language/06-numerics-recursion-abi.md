@@ -584,7 +584,7 @@ VS Code 拡張も同じ 5 環境だけです。起動時とツールチェーン
 
 `tsuzuri build <入力> --emit app [-o Name.app]`（M15）は、macOS のアプリケーションバンドルを出力します。中の実行ファイルは同じオプションの `--emit exe` と同じもので、`-O`・`--cpu`・`-g`・`--strip`・`--link`・`-l`・`-L`・`--framework`・`--rpath`・`--trap-info`・`--backend` などは `--emit exe` で使える組み合わせだけを受け付け、同じエラーを出します。`build` だけが受け付けます（`run`・`test`・`bench`・`check` の `--emit` の扱いは変わりません）。
 
-- 出力は `.app` で終わるディレクトリ名で、拡張子を除いた名前（`Name`）が実行ファイルの名前（`Contents/MacOS/Name` と `CFBundleExecutable`）になります。違えば `E2000`（`output_extension_invalid`）です。`-o` を省略すると、入力の拡張子を `app` に替えた名前（`Main.tz` は `Main.app`）です。
+- 出力は `.app` で終わるディレクトリ名で、拡張子を除いた名前（`Name`）が実行ファイルの名前（`Contents/MacOS/Name` と `CFBundleExecutable`）になります。違えば `E2000`（`output_extension_invalid`）です。拡張子を除いた名前に XML 1.0 で使えない文字（`\t`・`\n`・`\r` 以外の制御文字、U+FFFE、U+FFFF）が含まれる場合も `E2000`（`output_extension_invalid`）です。`-o` を省略すると、入力の拡張子を `app` に替えた名前（`Main.tz` は `Main.app`）です。
 - macOS 以外のホスト、および Apple 以外のターゲット（WebAssembly、Linux、Windows）では `E2000`（`option_unsupported_platform`）です。バンドルは `codesign` で署名するためです。`--target aarch64-apple-darwin` は受け付けます。
 - ルートパッケージの `Tsuzuri.toml` の `[macos]` に `bundle_id` が必要です。ない場合（マニフェストのない単一ファイルのビルドを含む）は `E2000`（`macos_bundle_id_missing`）です。
 
@@ -593,7 +593,7 @@ VS Code 拡張も同じ 5 環境だけです。起動時とツールチェーン
 | キー | 値 | `Info.plist`・バンドルでの扱い |
 | --- | --- | --- |
 | `bundle_id` | 英数字・`-`・`.` だけの逆 DNS 名（空の成分は不可。例: `"dev.example.app"`） | `CFBundleIdentifier`。署名の Identifier にもなります |
-| `name` | 空でなく、`/` と制御文字を含まない文字列 | `CFBundleName` |
+| `name` | 空でなく、`/`・制御文字・XML 1.0 で使えない文字（U+FFFE・U+FFFF）を含まない文字列 | `CFBundleName` |
 | `version` | `.` で区切った 1〜3 個の整数（各 0〜2147483647） | `CFBundleShortVersionString` |
 | `build` | `version` と同じ形 | `CFBundleVersion` |
 | `icon` | `.icns` ファイルへの相対パス | `Contents/Resources/<ファイル名>` へコピーし、`CFBundleIconFile` にファイル名を書きます |
