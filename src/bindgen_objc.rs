@@ -417,6 +417,8 @@ pub struct Model {
     pub forward_classes: BTreeSet<String>,
     /// Header directories by module, for the symbol graph.
     pub directories: BTreeMap<String, BTreeSet<(String, String)>>,
+    /// Header files read for each module, for the symbol graph.
+    pub headers: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// The headers that a spelling range or a protocol scan reads.
@@ -571,6 +573,11 @@ impl ModelBuilder {
                     .entry(source.module.clone())
                     .or_default()
                     .insert((source.directory.clone(), source.product.clone()));
+                self.model
+                    .headers
+                    .entry(source.module.clone())
+                    .or_default()
+                    .insert(file.to_string());
                 source
             }
             // Types outside the frameworks (`MacTypes.h`, `stdint.h`) only resolve other types.
@@ -2530,6 +2537,17 @@ impl Plan {
             .flat_map(|(_, directories)| directories.iter().cloned())
             .collect()
     }
+
+    /// The header files read for the modules in the closure.
+    pub fn headers(&self, model: &Model) -> BTreeSet<String> {
+        let modules = self.modules(model);
+        model
+            .headers
+            .iter()
+            .filter(|(module, _)| modules.contains(*module))
+            .flat_map(|(_, headers)| headers.iter().cloned())
+            .collect()
+    }
 }
 
 /// The members of a class's body (spec 3): its `@interface`, its named categories in the same
@@ -3282,6 +3300,34 @@ fn signature_text(types: &[Result<Tz, Skip>], method: &Method) -> String {
     }
 }
 
+fn protocol_signature_text(types: &[Result<Tz, Skip>], method: &Method) -> String {
+    let optionality = match method.optional {
+        Some(true) => "optional ",
+        Some(false) => "required ",
+        None => "",
+    };
+    format!("{optionality}{}", signature_text(types, method))
+}
+
+fn protocol_bases<'m>(model: &'m Model, protocol: &'m Protocol) -> Vec<&'m str> {
+    let mut result = Vec::new();
+    let mut visited = BTreeSet::new();
+    visited.insert(protocol.name.as_str());
+    let mut pending: std::collections::VecDeque<&str> =
+        protocol.bases.iter().map(String::as_str).collect();
+    while let Some(base) = pending.pop_front() {
+        if !visited.insert(base) {
+            continue;
+        }
+        let Some(info) = model.protocols.get(base) else {
+            continue;
+        };
+        result.push(base);
+        pending.extend(info.bases.iter().map(String::as_str));
+    }
+    result
+}
+
 /// Names the members of a scope on top of `inherited` (spec 4): the selector's pieces in
 /// snake_case, `class_` for a class method that an instance method's name takes, `_2`, `_3` for
 /// the rest of a collision in the order instance, class, selector bytes, and a redeclaration with
@@ -3401,7 +3447,7 @@ impl<'m> Namer<'m> {
                 let types = signature_types(self.mapper, method, &[]);
                 (
                     (method.instance, method.selector.clone()),
-                    signature_text(&types, method),
+                    protocol_signature_text(&types, method),
                 )
             })
             .collect();
@@ -3525,6 +3571,8 @@ struct Renderer<'m> {
     main_memo: BTreeMap<String, bool>,
     /// The members each planned class emits, with their signatures.
     emitted: BTreeMap<String, BTreeMap<MemberKey, String>>,
+    /// The members each planned protocol emits, with their optionality-tagged signatures.
+    emitted_protocols: BTreeMap<String, BTreeMap<MemberKey, String>>,
     /// The listed `catch` members, and the ancestors' members that stand for them.
     catch_members: BTreeSet<(String, bool, String)>,
 }
@@ -3660,6 +3708,8 @@ impl<'m> Renderer<'m> {
             Some("unavailable on macOS".to_owned())
         } else if method.selector.starts_with('_') {
             Some("private name".to_owned())
+        } else if !crate::objc::valid_selector(&method.selector) {
+            Some("selector with an empty part".to_owned())
         } else if protocol && method.optional.is_none() {
             Some("cannot tell @optional members".to_owned())
         } else {
@@ -3843,12 +3893,8 @@ impl<'m> Renderer<'m> {
         members.sort_by(|a, b| {
             (a.method.instance, &a.method.selector).cmp(&(b.method.instance, &b.method.selector))
         });
-        // A redeclaration of a member that an emitted ancestor already has is left out.
-        let ancestor_members: BTreeMap<MemberKey, String> = ancestors(self.model, class)
-            .iter()
-            .filter_map(|ancestor| self.emitted.get(&ancestor.name))
-            .flat_map(|members| members.iter().map(|(k, v)| (k.clone(), v.clone())))
-            .collect();
+        // A redeclaration of a member that any emitted ancestor already has is left out.
+        let class_ancestors = ancestors(self.model, class);
         for member in members {
             let key = (member.method.instance, member.method.selector.clone());
             if selected.as_ref().is_some_and(|keys| !keys.contains(&key)) {
@@ -3857,7 +3903,12 @@ impl<'m> Renderer<'m> {
             let Some((member_name, signature)) = names.members.get(&key).cloned() else {
                 continue;
             };
-            if ancestor_members.get(&key) == Some(&signature) {
+            if class_ancestors.iter().any(|ancestor| {
+                self.emitted
+                    .get(&ancestor.name)
+                    .and_then(|members| members.get(&key))
+                    == Some(&signature)
+            }) {
                 continue;
             }
             let catch = self
@@ -4062,11 +4113,20 @@ impl<'m> Renderer<'m> {
         methods.sort_by(|a, b| (a.instance, &a.selector).cmp(&(b.instance, &b.selector)));
         let container = format!("c:objc(pl){name}");
         let display = format!("@protocol {name}");
+        let base_protocols = protocol_bases(self.model, protocol);
         for method in methods {
             let key = (method.instance, method.selector.clone());
-            let Some((member_name, _)) = names.members.get(&key).cloned() else {
+            let Some((member_name, signature)) = names.members.get(&key).cloned() else {
                 continue;
             };
+            if base_protocols.iter().any(|base| {
+                self.emitted_protocols
+                    .get(*base)
+                    .and_then(|members| members.get(&key))
+                    == Some(&signature)
+            }) {
+                continue;
+            }
             let rendered = self.member(
                 &display,
                 method,
@@ -4480,6 +4540,7 @@ pub fn render(
         children,
         main_memo: BTreeMap::new(),
         emitted: BTreeMap::new(),
+        emitted_protocols: BTreeMap::new(),
         catch_members: plan.catch_members.clone(),
     };
     // The members each class emits, before any class is written, for the redeclaration rule.
@@ -4506,6 +4567,29 @@ pub fn render(
             }
         }
         renderer.emitted.insert(name.clone(), emitted);
+    }
+    // The members each protocol emits, before any protocol is written, for base redeclarations.
+    for name in &plan.protocols {
+        let protocol = &model.protocols[name];
+        if !plan.protocol_bodies.contains(name)
+            || !protocol.known
+            || renderer.mapper.protocol_type(name).is_none()
+        {
+            continue;
+        }
+        let names = renderer.namer.protocol(name, 0);
+        let container = format!("c:objc(pl){name}");
+        let mut emitted = BTreeMap::new();
+        for method in &protocol.methods {
+            let key = (method.instance, method.selector.clone());
+            let (reason, _) = renderer.member_skip(method, &[], &container, true);
+            if reason.is_none()
+                && let Some((_, signature)) = names.members.get(&key)
+            {
+                emitted.insert(key, signature.clone());
+            }
+        }
+        renderer.emitted_protocols.insert(name.clone(), emitted);
     }
     // A `catch` on a redeclaration that an ancestor's emitted member stands for goes to that
     // member: it is the declaration that a call through the derived class's name uses.

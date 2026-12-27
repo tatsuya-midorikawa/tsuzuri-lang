@@ -983,13 +983,26 @@ static void tz_os_release_file(int64_t handle) {
     if (os_handle != INVALID_HANDLE_VALUE) CloseHandle(os_handle);
 }
 
-static int64_t tz_os_handle_file(struct tz_os_buffer *output, int32_t operation, int64_t handle, const struct tz_os_file *file, int64_t count, const unsigned char *data, int64_t data_length) {
+static int64_t tz_os_handle_file(struct tz_os_buffer *output, int32_t operation, int64_t handle, const struct tz_os_file *file, int64_t count, const unsigned char *data, int64_t data_length, unsigned char *read_buffer) {
     switch (operation) {
     case 0: {
-        if (!file->readable) return tz_os_bad_handle();
+        if (!file->readable) {
+            tsuzuri_free(read_buffer);
+            return tz_os_bad_handle();
+        }
         if (count < 0 || count > TZ_OS_MAX_RANDOM) return tz_os_invalid_input();
         if (count == 0) return 0;
-        unsigned char *bytes = (unsigned char *)tsuzuri_alloc(count);
+        unsigned char *bytes = read_buffer;
+#if defined(TZ_SHARED_STDIN)
+        if (handle == TZ_OS_HANDLE_STDIN) {
+            size_t taken = tz_stdin_take_buffered(bytes, (size_t)count);
+            if (taken > 0) {
+                output->data = bytes;
+                output->length = (int64_t)taken;
+                return 0;
+            }
+        }
+#endif
         DWORD got = 0;
         if (!ReadFile(file->handle, bytes, (DWORD)count, &got, NULL)) {
             DWORD err = GetLastError();
@@ -1024,10 +1037,17 @@ static int64_t tz_os_handle_file(struct tz_os_buffer *output, int32_t operation,
 
 static int64_t tz_os_handle_now(struct tz_os_buffer *output, int32_t operation, int64_t handle, int64_t count, const unsigned char *data, int64_t data_length) {
     tz_os_clear(output);
+    unsigned char *read_buffer = NULL;
+    if (operation == 0 && count > 0 && count <= TZ_OS_MAX_RANDOM) {
+        read_buffer = (unsigned char *)tsuzuri_alloc(count);
+    }
     struct tz_os_file file;
     int64_t resolve_status = 0;
-    if (!tz_os_resolve_file(handle, &file, &resolve_status)) return resolve_status;
-    int64_t status = tz_os_handle_file(output, operation, handle, &file, count, data, data_length);
+    if (!tz_os_resolve_file(handle, &file, &resolve_status)) {
+        tsuzuri_free(read_buffer);
+        return resolve_status;
+    }
+    int64_t status = tz_os_handle_file(output, operation, handle, &file, count, data, data_length, read_buffer);
     tz_os_release_file(handle);
     return status;
 }
@@ -1039,9 +1059,17 @@ TZ_OS_API int64_t tsuzuri_os_handle(struct tz_os_buffer *output, int32_t operati
     return status;
 }
 
-static int64_t tz_os_read_into_file(const struct tz_os_file *file, unsigned char *data, int64_t data_length) {
+static int64_t tz_os_read_into_file(int64_t handle, const struct tz_os_file *file, unsigned char *data, int64_t data_length) {
     if (!file->readable) return -tz_os_bad_handle();
     if (data_length <= 0 || data_length > TZ_OS_MAX_RANDOM) return -tz_os_invalid_input();
+#if defined(TZ_SHARED_STDIN)
+    if (handle == TZ_OS_HANDLE_STDIN) {
+        size_t taken = tz_stdin_take_buffered(data, (size_t)data_length);
+        if (taken > 0) return (int64_t)taken;
+    }
+#else
+    (void)handle;
+#endif
     DWORD got = 0;
     if (!ReadFile(file->handle, data, (DWORD)data_length, &got, NULL)) {
         DWORD err = GetLastError();
@@ -1055,7 +1083,7 @@ static int64_t tz_os_read_into_now(int64_t handle, unsigned char *data, int64_t 
     struct tz_os_file file;
     int64_t resolve_status = 0;
     if (!tz_os_resolve_file(handle, &file, &resolve_status)) return -resolve_status;
-    int64_t status = tz_os_read_into_file(&file, data, data_length);
+    int64_t status = tz_os_read_into_file(handle, &file, data, data_length);
     tz_os_release_file(handle);
     return status;
 }

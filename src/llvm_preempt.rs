@@ -10,6 +10,9 @@
 //!   function of a cycle: the path that recurses checks once per call, the base case not at all;
 //! - at the entry of a function whose cycle the IR does not show (`opaque_functions`: recursion that
 //!   only a closure closes, and a `dyn` dispatcher), after the static `alloca`s of the entry block;
+//! - in a reachable closure adapter `@tz.apply.*` (excluding `@tz.apply.$once.*`), before the first
+//!   call in a block to a heavy function that does not already have an entry check, ignoring calls
+//!   inside blocks terminated by `unreachable` such as trap-reporting paths (GD46);
 //! - before the back edge of a loop whose blocks make a *heavy* call: one that stays a call that can
 //!   take long whatever LLVM inlines (the C runtime, an extern function, the C library, inline
 //!   assembly, a recursive function, or a defined function that makes such a call);
@@ -511,6 +514,13 @@ fn definitions<'a>(lines: &[&'a str]) -> Vec<Definition<'a>> {
 /// The defined functions in a cycle of direct calls, and those that make a heavy call (themselves
 /// or through the defined functions that they call; a function of a cycle is heavy).
 fn classify(calls: &BTreeMap<&str, Vec<Callee>>) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (cycles, heavies, _) = classify_with_sccs(calls);
+    (cycles, heavies)
+}
+
+fn classify_with_sccs<'a>(
+    calls: &BTreeMap<&'a str, Vec<Callee>>,
+) -> (BTreeSet<String>, BTreeSet<String>, BTreeMap<&'a str, usize>) {
     let names: Vec<&str> = calls.keys().copied().collect();
     let index: BTreeMap<&str, usize> = names
         .iter()
@@ -532,9 +542,11 @@ fn classify(calls: &BTreeMap<&str, Vec<Callee>>) -> (BTreeSet<String>, BTreeSet<
     let mut heavy = vec![false; names.len()];
     let mut cycles = BTreeSet::new();
     let mut heavies = BTreeSet::new();
-    for component in components(&edges) {
+    let mut scc_id = BTreeMap::new();
+    for (cid, component) in components(&edges).into_iter().enumerate() {
         let cyclic = component.len() > 1 || edges[component[0]].contains(&component[0]);
         for &member in &component {
+            scc_id.insert(names[member], cid);
             heavy[member] = cyclic
                 || calls[names[member]].contains(&Callee::Heavy)
                 || edges[member].iter().any(|&target| heavy[target]);
@@ -546,7 +558,88 @@ fn classify(calls: &BTreeMap<&str, Vec<Callee>>) -> (BTreeSet<String>, BTreeSet<
             }
         }
     }
-    (cycles, heavies)
+    (cycles, heavies, scc_id)
+}
+
+/// Maps an emitted source function symbol (`@tz.fn.M.f` or `@"tz.fn.M.f.cpu.avx2"`) to its
+/// canonical `@tz.fn.M.f` key for indirect-call edge lookup (GB21).
+fn canonical_source_fn(sym: &str) -> Option<String> {
+    let name = bare(sym);
+    let rest = name.strip_prefix("tz.fn.")?;
+    if let Some((prefix, level)) = rest.rsplit_once(".cpu.")
+        && !level.is_empty()
+        && level
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Some(format!("@tz.fn.{prefix}"));
+    }
+    Some(format!("@tz.fn.{rest}"))
+}
+
+/// GB21: finds functions in any call cycle that is not already broken by a direct-call-cycle edge
+/// (where a poll check is placed before the call). Combines non-same-SCC direct IR edges with
+/// conservative indirect-call edges from `ConcurrencyPlan`.
+fn indirect_cycle_functions(
+    calls: &BTreeMap<&str, Vec<Callee>>,
+    direct_cycles: &BTreeSet<String>,
+    direct_scc: &BTreeMap<&str, usize>,
+    indirect_edges: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    if indirect_edges.is_empty() {
+        return BTreeSet::new();
+    }
+    let names: Vec<&str> = calls.keys().copied().collect();
+    let index: BTreeMap<&str, usize> = names
+        .iter()
+        .enumerate()
+        .map(|(id, name)| (*name, id))
+        .collect();
+    let mut by_canonical: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (id, &name) in names.iter().enumerate() {
+        if let Some(canon) = canonical_source_fn(name) {
+            by_canonical.entry(canon).or_default().push(id);
+        }
+    }
+    let mut rem_edges: Vec<Vec<usize>> = vec![Vec::new(); names.len()];
+    for (u, &name) in names.iter().enumerate() {
+        let mut adj = BTreeSet::new();
+        let u_in_cycle = direct_cycles.contains(name);
+        let u_scc = direct_scc.get(name).copied();
+        for target in &calls[name] {
+            if let Callee::Defined(tname) = target
+                && let Some(&v) = index.get(tname.as_str())
+            {
+                let same_direct_cycle = u_in_cycle
+                    && u_scc.is_some()
+                    && u_scc == direct_scc.get(tname.as_str()).copied();
+                if !same_direct_cycle {
+                    adj.insert(v);
+                }
+            }
+        }
+        if let Some(canon) = canonical_source_fn(name)
+            && let Some(targets) = indirect_edges.get(&canon)
+        {
+            for tcanon in targets {
+                if let Some(vs) = by_canonical.get(tcanon) {
+                    for &v in vs {
+                        adj.insert(v);
+                    }
+                }
+            }
+        }
+        rem_edges[u] = adj.into_iter().collect();
+    }
+    let mut found = BTreeSet::new();
+    for component in components(&rem_edges) {
+        if component.len() > 1 || rem_edges[component[0]].contains(&component[0]) {
+            for member in component {
+                found.insert(names[member].to_owned());
+            }
+        }
+    }
+    found
 }
 
 /// A label line (`name:` or `"name":`, a comment after it allowed), or `None`.
@@ -1245,7 +1338,7 @@ fn check_sites(
 /// functions of `opaque_functions`.
 #[cfg(test)]
 pub(crate) fn with_preemption_checks(ir: String, opaque: &BTreeSet<String>) -> String {
-    with_preemption_checks_for(ir, opaque, &BTreeSet::new(), None)
+    with_preemption_checks_for(ir, opaque, &BTreeSet::new(), &BTreeMap::new(), None)
 }
 
 /// Adds cooperative preemption checks only to source functions in `reachable` (or all source
@@ -1254,6 +1347,7 @@ pub(crate) fn with_preemption_checks_for(
     ir: String,
     opaque: &BTreeSet<String>,
     always_entry: &BTreeSet<String>,
+    indirect_edges: &BTreeMap<String, BTreeSet<String>>,
     reachable: Option<&BTreeSet<String>>,
 ) -> String {
     let lines: Vec<&str> = ir.split_inclusive('\n').collect();
@@ -1269,6 +1363,16 @@ pub(crate) fn with_preemption_checks_for(
             found.push(Callee::Heavy);
         }
         calls.insert(function.name, found);
+    }
+    let (direct_cycles, _, direct_scc) = classify_with_sccs(&calls);
+    let indirect_cycles =
+        indirect_cycle_functions(&calls, &direct_cycles, &direct_scc, indirect_edges);
+    if !indirect_cycles.is_empty() {
+        for name in &indirect_cycles {
+            if let Some(list) = calls.get_mut(name.as_str()) {
+                list.push(Callee::Heavy);
+            }
+        }
     }
     let (cycles, heavies) = classify(&calls);
     // GC21: transitive bulk-write runtime IR functions (`@tz.*`, excluding source & allocators)
@@ -1371,6 +1475,7 @@ pub(crate) fn with_preemption_checks_for(
         )
     };
     let mut sites = BTreeSet::new();
+    let mut entry_checked: BTreeSet<&str> = BTreeSet::new();
     let thread_bound = thread_bound(&lines, &functions);
     for function in &functions {
         if !emitted_from_source(function.name)
@@ -1380,19 +1485,96 @@ pub(crate) fn with_preemption_checks_for(
             continue;
         }
         let is_heavy = heavies.contains(function.name);
-        let force_entry = is_heavy && always_entry.contains(function.name);
+        let force_entry = is_heavy
+            && (always_entry.contains(function.name) || indirect_cycles.contains(function.name));
+        let entry = is_heavy
+            && (force_entry || (opaque.contains(function.name) && !cycles.contains(function.name)));
+        if entry {
+            entry_checked.insert(function.name);
+        }
         let rules = Rules {
             heavy: &heavy,
             recursive: (is_heavy && !force_entry && cycles.contains(function.name))
                 .then_some(&recursive as &dyn Fn(&str) -> bool),
             bulk: &bulk,
             source_gep_store: &calls_source_gep_store,
-            entry: is_heavy
-                && (force_entry
-                    || (opaque.contains(function.name) && !cycles.contains(function.name))),
+            entry,
         };
         if let Some(found) = check_sites(&lines, function.header, function.close, &rules) {
             sites.extend(found);
+        }
+    }
+    // GD46: check reachable `@tz.apply.*` closure adapters (excluding one-shot `$once` adapters)
+    // before the first call in each block to a heavy function without an entry check, ignoring
+    // calls inside `unreachable`-terminated trap blocks so trap-reporting paths stay light.
+    let has_adapters = functions.iter().any(|function| {
+        let name = bare(function.name);
+        name.starts_with("tz.apply.")
+            && !name.starts_with("tz.apply.$once.")
+            && reachable.is_none_or(|targets| targets.contains(function.name))
+            && !lines[function.header].contains(" memory(")
+    });
+    if has_adapters {
+        let mut adapter_calls: BTreeMap<&str, Vec<Callee>> = BTreeMap::new();
+        for function in &functions {
+            let mut found = Vec::new();
+            if let Some(cfg) = FunctionCfg::parse(&lines, function.header, function.close) {
+                for block in &cfg.blocks {
+                    if lines[block.terminator]
+                        .trim_start()
+                        .starts_with("unreachable")
+                    {
+                        continue;
+                    }
+                    for line in &lines[block.start..block.terminator] {
+                        if let Some(target) = callee(line, &defined) {
+                            found.push(target);
+                        }
+                    }
+                }
+            } else {
+                for line in &lines[function.header + 1..function.close] {
+                    if let Some(target) = callee(line, &defined) {
+                        found.push(target);
+                    }
+                }
+            }
+            if opaque.contains(function.name) || indirect_cycles.contains(function.name) {
+                found.push(Callee::Heavy);
+            }
+            adapter_calls.insert(function.name, found);
+        }
+        let (_, adapter_heavies) = classify(&adapter_calls);
+        let never = |_: &str| false;
+        let adapter_heavy_call = |line: &str| match callee(line, &defined) {
+            None | Some(Callee::Light) => false,
+            Some(Callee::Heavy) => true,
+            Some(Callee::Defined(name)) => {
+                adapter_heavies.contains(&name) && !entry_checked.contains(name.as_str())
+            }
+        };
+        let adapter_rules = Rules {
+            heavy: &never,
+            recursive: Some(&adapter_heavy_call),
+            bulk: &never,
+            source_gep_store: &never,
+            entry: false,
+        };
+        for function in &functions {
+            let name = bare(function.name);
+            if !name.starts_with("tz.apply.")
+                || name.starts_with("tz.apply.$once.")
+                || reachable.is_some_and(|targets| !targets.contains(function.name))
+                || lines[function.header].contains(" memory(")
+                || !adapter_heavies.contains(function.name)
+            {
+                continue;
+            }
+            if let Some(found) =
+                check_sites(&lines, function.header, function.close, &adapter_rules)
+            {
+                sites.extend(found);
+            }
         }
     }
     // A program without check sites still needs the functions that read thread storage kept out of
@@ -2508,5 +2690,92 @@ entry:\n\
         ] {
             assert!(elf.contains(outside), "expected outside: {outside}\n{elf}");
         }
+    }
+
+    #[test]
+    fn gd46_checks_heavy_closure_adapters_and_skips_light_once_entry_and_trap_blocks() {
+        let ir = "\
+declare i64 @tsuzuri_os_clock()
+declare void @tz.trap.report(i64)
+define internal fastcc i64 @tz.fn.Main.now() nounwind {
+entry:
+  %t = call i64 @tsuzuri_os_clock()
+  ret i64 %t
+}
+define internal fastcc i64 @tz.fn.Main.fib(i64 %n) nounwind {
+entry:
+  %c = icmp slt i64 %n, 2
+  br i1 %c, label %base, label %rec
+base:
+  ret i64 %n
+rec:
+  %m = sub i64 %n, 1
+  %r = call fastcc i64 @tz.fn.Main.fib(i64 %m)
+  ret i64 %r
+}
+define internal fastcc i64 @tz.fn.Main.square(i64 %n) nounwind {
+entry:
+  %r = mul i64 %n, %n
+  ret i64 %r
+}
+define internal fastcc i64 @tz.fn.Main.checked_entry(i64 %n) nounwind {
+entry:
+  ret i64 %n
+}
+define internal fastcc i64 @tz.fn.Main.trap_only(i64 %n) nounwind {
+entry:
+  %z = icmp eq i64 %n, 0
+  br i1 %z, label %fail, label %ok
+fail:
+  call void @tz.trap.report(i64 1)
+  unreachable, !dbg !1
+ok:
+  %r = sdiv i64 7, %n
+  ret i64 %r
+}
+define internal i64 @tz.apply.Main.now.0(i8 %u, ptr %env, i1 %b) nounwind {
+entry:
+  %r = call fastcc i64 @tz.fn.Main.now()
+  ret i64 %r
+}
+define internal i64 @tz.apply.Main.fib.0(i64 %n, ptr %env, i1 %b) nounwind {
+entry:
+  %r = call fastcc i64 @tz.fn.Main.fib(i64 %n)
+  ret i64 %r
+}
+define internal i64 @tz.apply.Main.square.0(i64 %n, ptr %env, i1 %b) nounwind {
+entry:
+  %r = call fastcc i64 @tz.fn.Main.square(i64 %n)
+  ret i64 %r
+}
+define internal i64 @tz.apply.$once.Main.now.0(i8 %u, ptr %env, i1 %b) nounwind {
+entry:
+  %r = call fastcc i64 @tz.fn.Main.now()
+  ret i64 %r
+}
+define internal i64 @tz.apply.Main.checked_entry.0(i64 %n, ptr %env, i1 %b) nounwind {
+entry:
+  %r = call fastcc i64 @tz.fn.Main.checked_entry(i64 %n)
+  ret i64 %r
+}
+define internal i64 @tz.apply.Main.trap_only.0(i64 %n, ptr %env, i1 %b) nounwind {
+entry:
+  %r = call fastcc i64 @tz.fn.Main.trap_only(i64 %n)
+  ret i64 %r
+}
+";
+        let opaque = BTreeSet::from(["@tz.fn.Main.checked_entry".to_owned()]);
+        let out = with_preemption_checks(ir.to_owned(), &opaque);
+        let polls_in = |sym: &str| -> usize {
+            let start = out.find(&format!("{sym}(")).unwrap();
+            let end = start + out[start..].find("\n}\n").unwrap();
+            out[start..end].matches(POLL_CALL.trim()).count()
+        };
+        assert_eq!(polls_in("@tz.apply.Main.now.0"), 1, "{out}");
+        assert_eq!(polls_in("@tz.apply.Main.fib.0"), 1, "{out}");
+        assert_eq!(polls_in("@tz.apply.Main.square.0"), 0, "{out}");
+        assert_eq!(polls_in("@tz.apply.$once.Main.now.0"), 0, "{out}");
+        assert_eq!(polls_in("@tz.apply.Main.checked_entry.0"), 0, "{out}");
+        assert_eq!(polls_in("@tz.apply.Main.trap_only.0"), 0, "{out}");
     }
 }

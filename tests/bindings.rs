@@ -597,3 +597,78 @@ fn swift_names_avoid_keywords_and_collisions_and_map_optional_and_numeric_slices
         "{swift}"
     );
 }
+
+#[test]
+fn gd60_python_bindings_view_handle_indentation_and_record_field_collisions() {
+    let source = "\
+extern type Model
+record Span { __len: i64, tz__len: i64 }
+
+export def own_before :: own Model -> ref Tensor.View<f32> -> f32 = \\_m v -> v[0]
+export def own_after :: ref Tensor.View<f32> -> own Model -> f32 = \\v _m -> v[0]
+export def ref_before :: ref Model -> ref Tensor.View<f32> -> f32 = \\_m v -> v[0]
+export def ref_after :: ref Tensor.View<f32> -> ref Model -> f32 = \\v _m -> v[0]
+export def opt_own_before :: own Maybe<Model> -> ref Tensor.View<f32> -> f32 = \\_m v -> v[0]
+export def opt_own_after :: ref Tensor.View<f32> -> own Maybe<Model> -> f32 = \\v _m -> v[0]
+export def opt_ref_before :: Maybe<ref Model> -> ref Tensor.View<f32> -> f32 = \\_m v -> v[0]
+export def opt_ref_after :: ref Tensor.View<f32> -> Maybe<ref Model> -> f32 = \\v _m -> v[0]
+export def difference :: ref Span -> i64 = \\s -> s.__len - s.tz__len
+export def span :: i64 -> i64 -> Span = \\a b -> Span { __len: a, tz__len: b }
+";
+    let module = tsuzuri::analyze(source).expect("analyze GD60 fixture");
+    for trap in [false, true] {
+        let py = bindings::python(&module, "gd60", trap);
+        // Handle checks inside `try:` (12-space base indent -> 16-space body, 20-space nested body).
+        assert!(
+            py.contains(
+                "            if not isinstance(arg0, tz_handle_4Main_5Model):\n                raise TypeError(f\"argument 0 of 'ref_before' must be a tz_handle_4Main_5Model\")\n            if type(arg0.value) is not int or not 1 <= arg0.value <= _POINTER_MAX:\n                raise ValueError(f\"argument 0 of 'ref_before' cannot be a null handle\")\n"
+            ),
+            "missing 12/16-space handle check (trap={trap}):\n{py}"
+        );
+        assert!(
+            py.contains(
+                "            if arg1 is not None:\n                if not isinstance(arg1, tz_handle_4Main_5Model):\n                    raise TypeError(f\"argument 1 of 'opt_ref_after' must be a tz_handle_4Main_5Model or None\")\n                if type(arg1.value) is not int or not 1 <= arg1.value <= _POINTER_MAX:\n                    raise ValueError(f\"argument 1 of 'opt_ref_after' cannot be a null handle\")\n"
+            ),
+            "missing 12/16/20-space nullable handle check (trap={trap}):\n{py}"
+        );
+        // Every one of the 8 view/handle combinations must have its handle guard indented under `try:`.
+        for (name, arg, nullable) in [
+            ("own_before", "arg0", false),
+            ("own_after", "arg1", false),
+            ("ref_before", "arg0", false),
+            ("ref_after", "arg1", false),
+            ("opt_own_before", "arg0", true),
+            ("opt_own_after", "arg1", true),
+            ("opt_ref_before", "arg0", true),
+            ("opt_ref_after", "arg1", true),
+        ] {
+            let needle = if nullable {
+                format!(
+                    "            if {arg} is not None:\n                if not isinstance({arg}, tz_handle_4Main_5Model):\n                    raise TypeError(f\"argument {} of '{name}' must be a tz_handle_4Main_5Model or None\")\n",
+                    &arg[3..]
+                )
+            } else {
+                format!(
+                    "            if not isinstance({arg}, tz_handle_4Main_5Model):\n                raise TypeError(f\"argument {} of '{name}' must be a tz_handle_4Main_5Model\")\n",
+                    &arg[3..]
+                )
+            };
+            assert!(
+                py.contains(&needle),
+                "bad indentation for {name} (trap={trap})"
+            );
+        }
+        // Record field collision: `__len` -> `tz__len_`, `tz__len` stays `tz__len`.
+        assert!(
+            py.contains(
+                "class tz_record_4Main_4Span:\n    \"\"\"A Tsuzuri record; fixed-length array fields are tuples.\"\"\"\n\n    tz__len_: int\n    tz__len: int\n"
+            ),
+            "unexpected Span dataclass (trap={trap}):\n{py}"
+        );
+        assert!(
+            py.contains("value.tz__len_, -9223372036854775808, 9223372036854775807, \"i64\", f\"{where} field '__len'\"")
+                && py.contains("value.tz__len, -9223372036854775808, 9223372036854775807, \"i64\", f\"{where} field 'tz__len'\""),
+            "unexpected _to_tz_record_4Main_4Span (trap={trap}):\n{py}"
+        );
+    }
+}

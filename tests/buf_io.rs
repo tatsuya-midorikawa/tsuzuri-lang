@@ -190,6 +190,46 @@ def session :: File.Handle -> IO<i64> = \h -> IO {
 #[test]
 fn buf_io_chunk_boundaries_crlf_large_lines_partial_writes_and_error_consistency() {
     let test_src = r#"
+record ScriptReader {
+    parts: [[ubyte]],
+    next: i64,
+    offset: i64
+}
+
+instance ByteStream.ByteRead<ScriptReader> {
+    fn read_into buffer script =
+        if script.next >= script.parts.length then Result.Ok 0
+        else
+            let part_len = script.parts[script.next].length
+            if part_len == 0 then
+                script.next = script.next + 1
+                script.offset = 0
+                Result.Error (Os.Error { kind: Os.Interrupted, code: 4i32 })
+            else
+                let rem = part_len - script.offset
+                let n = if buffer.length < rem then buffer.length else rem
+                Array.blit script.offset 0 n (ref script.parts[script.next]) buffer
+                script.offset = script.offset + n
+                if script.offset >= part_len then
+                    script.next = script.next + 1
+                    script.offset = 0
+                Result.Ok n
+}
+
+def read_script_lines :: own i64 -> own i64 -> own [[ubyte]] -> string = \cap max parts ->
+    let mut reader = BufIo.reader_cap cap (ScriptReader { parts: parts, next: 0, offset: 0 })
+    let mut line: Vec<ubyte> = Vec.empty()
+    let mut shown = ""
+    let mut more = true
+    while more do
+        match BufIo.read_line max (ref mut line) (ref mut reader) with
+        | Result.Ok true ->
+            shown = shown + $"{Vec.to_array (Vec.clone (ref line))} "
+            Vec.clear_mut (ref mut line)
+        | Result.Ok false -> more = false
+        | Result.Error _ -> shown = shown + "error "
+    shown + $"left {Vec.to_array line}"
+
 record FaultyReader {
     data: [ubyte],
     pos: i64,
@@ -381,6 +421,48 @@ test "read_until and read_line: CRLF, LF, split CRLF, pre-filled Vec, large line
         let os_e = BufIo.os_error (ref err)
         if !(Maybe.is_some (ref os_e)) then ok = false
     | Result.Ok _ -> ok = false
+
+    // GB96: resuming `read_line` after transient IoError / LimitExceeded preserves split `\r\n`
+    // stripping and unterminated final-line `Ok true`, while respecting caller truncation or clearing.
+    for cap in [1, 2, 64] do
+        if read_script_lines cap 100 ["abc\r"B, "\nx\r\n"B] != "[97, 98, 99] [120] left []" then ok = false
+        if read_script_lines cap 100 ["abc\r"B, [], "\nx\r\n"B] != "error [97, 98, 99] [120] left []" then ok = false
+        if read_script_lines cap 4 ["abc\r\nx\r\n"B] != "error [97, 98, 99] [120] left []" then ok = false
+        if read_script_lines cap 100 ["abc"B] != "[97, 98, 99] left []" then ok = false
+        if read_script_lines cap 100 ["abc"B, []] != "error [97, 98, 99] left []" then ok = false
+
+        // Caller truncates `output` back to pre-existing `[65, 13]` after error: next `\n` must not strip pre-existing `\r`.
+        let mut r_trunc = BufIo.reader_cap cap (ScriptReader { parts: ["b"B, [], "\n"B], next: 0, offset: 0 })
+        let mut trunc_out: Vec<ubyte> = Vec.of_array [65ubyte, 13ubyte]
+        match BufIo.read_line 100 (ref mut trunc_out) (ref mut r_trunc) with
+        | Result.Error _ -> ()
+        | Result.Ok _ -> ok = false
+        Vec.truncate_mut 2 (ref mut trunc_out)
+        if !(Result.get (BufIo.read_line 100 (ref mut trunc_out) (ref mut r_trunc))) then ok = false
+        if Vec.to_array trunc_out != [65ubyte, 13ubyte] then ok = false
+
+        // Caller clears `output` after error: only bytes arriving after the clear form the next line.
+        let mut r_clear = BufIo.reader_cap cap (ScriptReader { parts: ["abc\r"B, [], "\nx\r\n"B], next: 0, offset: 0 })
+        let mut clear_out: Vec<ubyte> = Vec.empty()
+        match BufIo.read_line 100 (ref mut clear_out) (ref mut r_clear) with
+        | Result.Error _ -> ()
+        | Result.Ok _ -> ok = false
+        Vec.clear_mut (ref mut clear_out)
+        if !(Result.get (BufIo.read_line 100 (ref mut clear_out) (ref mut r_clear))) then ok = false
+        if Vec.to_array (Vec.clone (ref clear_out)) != [] then ok = false
+        Vec.clear_mut (ref mut clear_out)
+        if !(Result.get (BufIo.read_line 100 (ref mut clear_out) (ref mut r_clear))) then ok = false
+        if Vec.to_array clear_out != [120ubyte] then ok = false
+
+        let mut r_clear_eof = BufIo.reader_cap cap (ScriptReader { parts: ["abc"B, []], next: 0, offset: 0 })
+        let mut clear_eof_out: Vec<ubyte> = Vec.empty()
+        match BufIo.read_line 100 (ref mut clear_eof_out) (ref mut r_clear_eof) with
+        | Result.Error _ -> ()
+        | Result.Ok _ -> ok = false
+        Vec.clear_mut (ref mut clear_eof_out)
+        if Result.get (BufIo.read_line 100 (ref mut clear_eof_out) (ref mut r_clear_eof)) then ok = false
+        if Vec.to_array clear_eof_out != [] then ok = false
+
     Test.is_true ok
 
 test "fill_more compaction and reader buffer state consistency across transient errors" =

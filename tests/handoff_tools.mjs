@@ -235,6 +235,28 @@ try {
       assert.equal(withFlag(start3).length, 1, "-g");
       assert.equal(run(debug, []).stdout.trim(), "5050");
     }
+    if (haveLld) {
+      // GC05: cached `--lto thin` and default auto-ThinLTO builds with TSUZURI_LINKER=lld (macOS ld64.lld
+      // takes `-cache_path_lto`, not ELF's `--thinlto-cache-dir=`).
+      const lldCache = join(directory, "lld-thinlto-cache");
+      const lldEnv = { ...base, TSUZURI_LINKER: "lld", TSUZURI_CACHE_DIR: lldCache };
+      for (const level of ["-O1", "-O3"]) {
+        const thinExe = join(directory, `linker-thin${level}`);
+        run(compiler, ["build", hello, level, "--lto", "thin", "-o", thinExe], { env: lldEnv });
+        assert.equal(run(thinExe, []).stdout.trim(), "5050");
+      }
+      const thinCacheDir = join(lldCache, "thinlto");
+      assert.ok(existsSync(thinCacheDir) && readdirSync(thinCacheDir).length > 0, "ThinLTO cache populated under TSUZURI_LINKER=lld");
+      const regexDir = join(directory, "lld-regex");
+      mkdirSync(regexDir, { recursive: true });
+      const regexMain = join(regexDir, "Main.tz");
+      writeFileSync(
+        regexMain,
+        'def main :: unit -> i32 = \\() ->\n    match Regex.compile "^[a-z]+[0-9]$" with\n    | Ok re -> do! IO.puts $"{Regex.is_match (ref re) "tea5"}"\n    | Error e -> do! IO.puts e.message\n    0\n',
+      );
+      const regexRun = run(compiler, ["run", regexMain], { env: lldEnv });
+      assert.equal(regexRun.stdout.trim(), "true");
+    }
   }
   console.log("handoff tools: linker choice ok");
 } finally {

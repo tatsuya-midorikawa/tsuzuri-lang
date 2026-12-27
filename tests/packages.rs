@@ -2976,6 +2976,14 @@ fn manifest_macos_bundle_keys_parse() {
         ("name = \"\"", NAME),
         ("name = \"a/b\"", NAME),
         ("name = \"a\\tb\"", NAME),
+        (
+            "name = \"a\u{fffe}b\"",
+            "name must not contain non-XML character U+FFFE",
+        ),
+        (
+            "name = \"a\u{ffff}b\"",
+            "name must not contain non-XML character U+FFFF",
+        ),
         ("version = \"\"", VERSION),
         ("version = \"1.2.3.4\"", VERSION),
         ("version = \"1..2\"", VERSION),

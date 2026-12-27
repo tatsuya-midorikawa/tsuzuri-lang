@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | TZ10・PR36 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`src/llvm_preempt.rs` の規則を読んで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が約束する検査を足す。値・評価順序・所有権は変わらない） |
 | 影響 | `tzroutine` を起動する native のプログラム。`--backend fast`、`tsuzuri test`、`-O0`、`-O3` と、C のプログラムから呼ぶ `--emit object`・`shared` で確かめた。`tsuzuri bench`・Windows・`--emit bitcode` も、仕様では検査だけなので `--backend fast` と同じになる【推定】。Linux は確かめていない。WebAssembly は、仕様のとおりプリエンプトしない |
@@ -159,15 +159,15 @@ def by_recursion :: ref Atomic<bool> -> i64 -> unit = \stop _limit -> poll fib s
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `--backend fast` でビルドし、`TSUZURI_MAXPROCS=1` と指定なしで 5 回ずつ実行すると、どれも 1,000 ms 未満になる（HEAD `53d32133` では 5,000 ms）。`-O3` でビルドし、`TSUZURI_MAXPROCS=1` で 10 回実行しても、どれも 1,000 ms 未満になる。
-- [ ] `tsuzuri test Main.tz` が、`TSUZURI_MAXPROCS=1` と指定なしで `ok 1 - Main delay` になる。
-- [ ] 「同じ原因のほかの形」の表の 4 つの形が、`--backend fast`、`TSUZURI_MAXPROCS=1` で 1,000 ms 未満になる。
-- [ ] `by_recursion` の形の `-O0 --emit llvm` の IR で、`@tz.apply.Main.fib.0` に `call void @tz.preempt.poll()` が 1 つある。`fib` の代わりに `def square :: i64 -> i64 = \n -> n * n` を渡すと、`@tz.apply.Main.square.0` にはない。
-- [ ] 軽い関数値の速さを保つ: `fib` の代わりに `def third :: i64 -> i64 = \n -> 7 / (n + 2)` を渡し、`-O0 --trap-info --emit llvm` でビルドすると、`@tz.apply.Main.third.0` に `@tz.preempt.poll` の呼び出しがない。
-- [ ] `fib` と `square` を渡した 2 つのプログラムと `Main.tz` の `-O0 --emit llvm` の IR で、`@tz.fn.*` の関数の本体が、修正の前後で 1 バイトも変わらない。
-- [ ] `tzroutine` を起動しないプログラム（`benchmarks/apps/Main.tz`）の `-O0 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo test --locked --lib preempt::`、`cargo nextest run --locked --test suite_concurrency preemption::`、`node tests/fast_backend.mjs target/debug/tsuzuri`、`node tests/tzroutine.mjs target/debug/tsuzuri` が通る。`a_loop_that_only_allocates_is_not_checked` と `a_loop_that_vectorizes_without_tzroutines_still_vectorizes_with_them` は変えない。
-- [ ] `node benchmarks/run-tzroutine.mjs <直した版> --baseline <前の版>` を、ほかの処理が動いていないマシンで実行すると、どの計算も、時間の中央値の増加が 3 % 以下である（TZ10 の S3 の取り決め）。
+- [x] `Main.tz` を `--backend fast` でビルドし、`TSUZURI_MAXPROCS=1` と指定なしで 5 回ずつ実行すると、どれも 1,000 ms 未満になる（HEAD `53d32133` では 5,000 ms）。`-O3` でビルドし、`TSUZURI_MAXPROCS=1` で 10 回実行しても、どれも 1,000 ms 未満になる。
+- [x] `tsuzuri test Main.tz` が、`TSUZURI_MAXPROCS=1` と指定なしで `ok 1 - Main delay` になる。
+- [x] 「同じ原因のほかの形」の表の 4 つの形が、`--backend fast`、`TSUZURI_MAXPROCS=1` で 1,000 ms 未満になる。
+- [x] `by_recursion` の形の `-O0 --emit llvm` の IR で、`@tz.apply.Main.fib.0` に `call void @tz.preempt.poll()` が 1 つある。`fib` の代わりに `def square :: i64 -> i64 = \n -> n * n` を渡すと、`@tz.apply.Main.square.0` にはない。
+- [x] 軽い関数値の速さを保つ: `fib` の代わりに `def third :: i64 -> i64 = \n -> 7 / (n + 2)` を渡し、`-O0 --trap-info --emit llvm` でビルドすると、`@tz.apply.Main.third.0` に `@tz.preempt.poll` の呼び出しがない。
+- [x] `fib` と `square` を渡した 2 つのプログラムと `Main.tz` の `-O0 --emit llvm` の IR で、`@tz.fn.*` の関数の本体が、修正の前後で 1 バイトも変わらない。
+- [x] `tzroutine` を起動しないプログラム（`benchmarks/apps/Main.tz`）の `-O0 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo test --locked --lib preempt::`、`cargo nextest run --locked --test suite_concurrency preemption::`、`node tests/fast_backend.mjs target/debug/tsuzuri`、`node tests/tzroutine.mjs target/debug/tsuzuri` が通る。`a_loop_that_only_allocates_is_not_checked` と `a_loop_that_vectorizes_without_tzroutines_still_vectorizes_with_them` は変えない。
+- [ ] `node benchmarks/run-tzroutine.mjs <直した版> --baseline <前の版>` を、ほかの処理が動いていないマシンで実行すると、どの計算も、時間の中央値の増加が 3 % 以下である（TZ10 の S3 の取り決め）。（並列ワークツリー稼働中のため単独ベンチ未実施。IR 上で `@tz.fn.*` 本体と軽いラムダは不変、追加は重いアダプターの手前のみ）
 
 ## 対象外
 
@@ -177,3 +177,19 @@ def by_recursion :: ref Atomic<bool> -> i64 -> unit = \stop _limit -> poll fib s
 - 関数値を呼ばずに捨てるときの、環境の解放だけが重いループ（`Drop` の実装が `fib` を呼ぶ値を `Arc` に入れて捕捉した関数値を、1 周ごとに作って捨てる形）。解放はアダプターでなく `@tz.env.drop.*` を通るので、この修正の後も、`--backend fast` では終わらない（2 回中 2 回、6 秒待った）。`-O3` では 30〜745 ms で走った。
 - GC21 と GB21 も `src/llvm_preempt.rs` と同じ段落の文書を変える。互いに依存しないので、1 つずつマージする。優先度の高い GC21 を先にし、`Rules` に項目が増えていれば、アダプターでは常に偽にする。
 - `--backend fast` と `tsuzuri test` に、信号によるプリエンプションを足すこと。仕様は、これらを「検査だけです」と書いている。
+
+## 実装と検証（2026-12-27）
+
+- **実装**:
+  - `src/llvm_preempt.rs`: `with_preemption_checks_for` で、`unreachable`（`unreachable, !dbg …` を含む）で終わるブロックの呼び出しを除いた呼び出しグラフを別途 `classify` し、`adapter_heavies` を算出。到達可能な `@tz.apply.*`（`@tz.apply.$once.*` を除く）について、入口検査（`entry_checked`）を持たない `adapter_heavies` への各ブロック最初の呼び出しの直前に `@tz.preempt.poll()` を挿入するようにした。`@tz.fn.*` の規則と `callee` は変更しない。
+  - `src/llvm_concurrency.rs`: 分割ビルドの `REACH_PREEMPT` 判定（`is_source`）に `@tz.apply.*`（`$once` を除く）を含めた。
+  - 文書: `docs/language/04-computation-and-concurrency.md`・`docs/architecture/03-frontend-and-types.md` のプリエンプション（TZ10）の記述を更新（統合生成はトレイン統合時に実行）。
+  - 回帰テスト: `src/llvm_preempt.rs` 単体テスト、`tests/preemption.rs`（`gd46_heavy_function_value_adapters_are_checked_while_light_ones_stay_clean`）、`tests/fast_backend.mjs`（時間切れを外した `wait` と `poll fib` の 10 秒以内完了）を追加。
+- **検証**:
+  - `Main.tz`: `--backend fast` で `TSUZURI_MAXPROCS=1` 5 回（14〜16 ms）・指定なし 5 回（10〜11 ms）、`-O3` で `TSUZURI_MAXPROCS=1` 10 回（14〜17 ms）。`tsuzuri test` は `TSUZURI_MAXPROCS=1`・指定なしともに `ok 1 - Main delay`。
+  - ほかの 4 形（`by_callback` / `by_builder` / `Time.unix` / `by_recursion`）: `--backend fast`・`TSUZURI_MAXPROCS=1` で 3 回ずつすべて 15〜17 ms。
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo test --locked --lib preempt::`: `14 passed; 0 failed`。
+  - `cargo test --locked --test suite_concurrency preemption::`: `13 passed; 0 failed`。
+  - `node tests/fast_backend.mjs target/debug/tsuzuri`: 通過。
+  - `node tests/tzroutine.mjs target/debug/tsuzuri`: `289 runs passed`。

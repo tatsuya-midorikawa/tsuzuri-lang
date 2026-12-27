@@ -315,3 +315,74 @@ fn deadline_max =
     match Context.deadline ctx with
     | Maybe.Some time -> if time == 9223372036854775806 then 1 else 2
     | Maybe.None -> 0
+
+// GB20: done channel returned after its child Context handle drops still closes on parent cancel.
+def watch_child :: ref Context -> Channel<unit> = \parent ->
+    let child = Context.with_cancel parent
+    Context.done child
+
+export def done_outlives_parent_cancel :: i64
+fn done_outlives_parent_cancel =
+    let root = Context.background ()
+    let parent = Context.with_cancel root
+    let done = watch_child parent
+    Context.cancel parent
+    match Channel.recv done with
+    | Maybe.Some _ -> 0
+    | Maybe.None -> 1
+
+// GB20: done of a temporary Context.with_timeout closes when the deadline arrives.
+export def done_outlives_temporary_timeout :: i64
+fn done_outlives_temporary_timeout =
+    let root = Context.background ()
+    let done = Context.done (Context.with_timeout root (5 * Time.millisecond()))
+    match Channel.recv done with
+    | Maybe.Some _ -> 0
+    | Maybe.None -> 1
+
+// GB20: a worker capturing only done stops when the dropped Context's timeout expires.
+def start_done_worker :: ref Context -> own Channel<i64> -> unit = \parent result ->
+    let ctx = Context.with_timeout parent (20 * Time.millisecond())
+    let done = Context.done ctx
+    tzroutine {
+        let ticker = Ticker.create (5 * Time.millisecond())
+        let ticks = Ticker.channel ticker
+        let mut running = true
+        let mut count = 0i64
+        let mut closed = 0i64
+        while running do
+            select
+            | recv _ from done ->
+                closed = 1
+                running = false
+            | recv _ from ticks ->
+                count = count + 1
+                if count >= 200 then running = false
+        Channel.send result closed
+    }
+
+export def done_outlives_worker_timeout :: i64
+fn done_outlives_worker_timeout =
+    let root = Context.background ()
+    let result: Channel<i64> = Channel.make 1
+    start_done_worker root (Channel.share result)
+    match Channel.recv result with
+    | Maybe.Some n -> n
+    | Maybe.None -> 0
+
+// GB20: AfterFunc still fires on deadline after its Context handle drops.
+def register_timed_after :: ref Context -> own Channel<i64> -> Context.AfterFunc = \parent out ->
+    let ctx = Context.with_timeout parent (5 * Time.millisecond())
+    Context.after_func ctx (Owned.function (\() -> Channel.send out 1))
+
+export def after_func_outlives_timeout :: i64
+fn after_func_outlives_timeout =
+    let root = Context.background ()
+    let calls: Channel<i64> = Channel.make 1
+    let after = register_timed_after root (Channel.share calls)
+    let fallback = Time.after (500 * Time.millisecond())
+    let fired = select
+        | recv n from calls -> match n with | Maybe.Some v -> v | Maybe.None -> 0
+        | recv _ from fallback -> 0
+    let not_started = Context.stop_after after
+    if fired == 1 && not not_started then 1 else 0

@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | E24・E27・GA23 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（`ByteRead` の約束に合わせる修正で、文書の約束を変えない） |
 | 影響 | `BufIo.reader`・`BufIo.reader_cap` に `File.Handle` を渡したときの `fill`・`fill_more`・`read_byte`・`read_into`・`read_exact`・`read_until`・`read_line`。native のすべての最適化レベルと `--backend fast` |
@@ -72,11 +72,24 @@ instance ByteRead<File.Handle> {
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`-O0`・`-O3`・`--backend fast` で `1073741824: 97` と `1073741825: 97` を出力する。
-- [ ] 1,100,000,000 バイトのスパースファイルで、既定の容量の `BufIo.read_exact` が、長さ 1,073,741,825 の読み込み先に `Ok` を返す。
-- [ ] `File.read_into` に 1,073,741,825 バイトのスライスを直接渡すと、今と同じく `InvalidInput` を返す。
-- [ ] `cargo nextest run --locked --test suite_stdlib buf_io::` が通る（`File.Handle` の読み取りの `@no_alloc` の検査を含む）。
+- [x] 再現プログラムが、`-O0`・`-O3`・`--backend fast` で `1073741824: 97` と `1073741825: 97` を出力する。
+- [x] 1,100,000,000 バイトのスパースファイルで、既定の容量の `BufIo.read_exact` が、長さ 1,073,741,825 の読み込み先に `Ok` を返す。
+- [x] `File.read_into` に 1,073,741,825 バイトのスライスを直接渡すと、今と同じく `InvalidInput` を返す。
+- [x] `cargo nextest run --locked --test suite_stdlib buf_io::` が通る（`File.Handle` の読み取りの `@no_alloc` の検査を含む）。
 
 ## 対象外
 
 - `File.read` と `Process.run` などの、ほかの関数の $2^{30}$ バイトの上限。
+
+## 実装と検証（2026-12-27）
+
+- **実装**:
+  - `std/BufIo.tz`: `instance ByteRead<File.Handle>` の `read_into` で、`buffer.length > 1073741824` のときは上限 `1073741824`（$2^{30}$）バイトに切り詰めた部分スライス `ref mut buffer[0 ..< limit]` を `File.read_into` へ渡すように修正（`File.read_into` 本体の $2^{30}$ 超過 `InvalidInput` 契約は維持）。
+  - `tests/os.mjs`: GA23 の大容量ファイルテスト（`TSUZURI_OS_LARGE_FILE=1`）に、容量 `1073741824`・`1073741825` の `BufIo.reader_cap` 読み取り、`File.read_into` の `1073741825` バイト直接呼び出しが引き続き `Os.InvalidInput` を返すこと、`1,100,000,000` バイトのスパースファイルに対する既定容量 `BufIo.read_exact`（`1073741825` バイト）が `Ok ()` で境界バイトを正しく読むことを追加。
+- **検証**:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - 再現プログラム: `-O0`・`-O3`・`--backend fast` とも `1073741824: 97`・`1073741825: 97`
+  - `cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(buf_io) | test(std_name_ledger) | test(std_argument_order)'`: 31 passed（`buf_io` 2 件、`std_argument_order` 23 件、`std_name_ledger` 6 件）
+  - `TSUZURI_OS_LARGE_FILE=1 node tests/os.mjs target/debug/tsuzuri`: pass
+- **変更ファイル**: `std/BufIo.tz`, `tests/os.mjs`, `_features/_completed/GB97-bufio-file-reads-above-1gib.md`

@@ -784,7 +784,7 @@ struct tzr_g {
     tzr_note note;      /* a pseudo-G's, or a locked G's (note_ready) */
     int note_ready;     /* a G's note has been initialized (the first lock, TZ08) */
     int host_depth;     /* pseudo-G only: active boundaries and callbacks on this thread (W12) */
-    int outside;        /* pseudo-G only: 1 while outside every entry and not counted in npseudo_running */
+    _Atomic int outside; /* pseudo-G only: 1 while outside every entry (GB51: written by owner only) */
     int doomed;        /* pseudo-G only: woken by the deadlock detector */
     uint64_t rand;
     tzr_sudog *param;   /* the sudog that completed this G's wait */
@@ -904,8 +904,8 @@ static struct {
     tzr_p *allp[TZR_MAXPROCS];
     int nprocs;
     _Atomic int64_t ngoroutines;  /* spawned tzroutines that have not finished */
-    int npseudo_running;          /* pseudo-Gs that are not parked or idle */
-    int npseudo_parked;
+    int npseudo_running;          /* pseudo-Gs that are not parked (includes outside == 1, GB51) */
+    _Atomic int npseudo_parked;
     _Atomic int64_t ntimers;      /* timers that will still fire */
     _Atomic int64_t nnetwait;     /* Gs waiting for a socket in the netpoller (TZ08) */
     _Atomic int local_cached[TZR_STACK_CLASSES]; /* finished Gs in the Ps' per-class lists (at most TZR_LOCAL_CACHE each) */
@@ -940,11 +940,15 @@ static struct {
 #endif
 } tzr_sched = {.lock = TZR_MUTEX_INIT, .once = TZR_ONCE_INIT};
 
-static _Thread_local tzr_m *tzr_tls_m;
-static _Thread_local tzr_g *tzr_tls_pseudo;
+typedef struct {
+    tzr_m *m;
+    tzr_g *pseudo;
+    int32_t host_depth;
+} tzr_tls;
+static _Thread_local tzr_tls tzr_tls_state;
 
 /* R2: every TLS read goes through these noinline functions. */
-static TZR_NOINLINE tzr_m *tzr_this_m(void) { return tzr_tls_m; }
+static TZR_NOINLINE tzr_m *tzr_this_m(void) { return tzr_tls_state.m; }
 
 /* errno around a yield, after which the G may run on another thread (R2): glibc declares
  * __errno_location const, so the compiler may keep the slot that it found before the yield and write
@@ -962,15 +966,37 @@ static uint64_t tzr_rand(uint64_t *state) {
     return x * 0x2545F4914F6CDD1DULL;
 }
 
+static uint64_t tzr_seed(const void *record) {
+    static _Atomic uint64_t serial;
+    uint64_t n = atomic_fetch_add_explicit(&serial, 1, memory_order_relaxed) + 1;
+    uint64_t x = (uint64_t)(uintptr_t)record + n * UINT64_C(0x9E3779B97F4A7C15);
+    x = (x ^ (x >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    x = (x ^ (x >> 27)) * UINT64_C(0x94D049BB133111EB);
+    x ^= x >> 31;
+    return x ? x : 1;
+}
+
 static void tzr_start(void);
 static tzr_g *tzr_pseudo(void);
 
-/* The G of the calling code: the G of the M, or the pseudo-G of a thread that is not an M. */
-static TZR_NOINLINE tzr_g *tzr_current(void) {
-    tzr_m *m = tzr_this_m();
+/* Inline fast path for callers that do not context-switch across the TLS access (R2). */
+static inline tzr_g *tzr_current_noswitch(void) {
+    tzr_tls *tls = &tzr_tls_state;
+    tzr_m *m = tls->m;
     if (m != NULL && m->curg != NULL) return m->curg;
+    tzr_g *g = tls->pseudo;
+    if (g != NULL) {
+        if (atomic_load_explicit(&g->outside, memory_order_relaxed)) {
+            atomic_store_explicit(&g->outside, 0, memory_order_release);
+        }
+        return g;
+    }
     return tzr_pseudo();
 }
+
+/* The G of the calling code: the G of the M, or the pseudo-G of a thread that is not an M.
+ * R2: this function is itself noinline and reads tzr_tls_state once. */
+static TZR_NOINLINE tzr_g *tzr_current(void) { return tzr_current_noswitch(); }
 
 /* ---------------------------------------------------------------- stacks */
 
@@ -1161,7 +1187,7 @@ static void tzr_stack_trim(tzr_g *g) { (void)g; }
  * by the SIGSEGV/SIGBUS handler of src/runtime/stack.c on the faulting thread's alternate stack:
  * it reads only this thread's M and the G's fixed fields, so it is async-signal-safe. */
 TZR_API int32_t tsuzuri_tz_stack_guard_hit(uintptr_t address) {
-    tzr_m *m = tzr_tls_m;
+    tzr_m *m = tzr_tls_state.m;
     tzr_g *g = m ? m->curg : NULL;
     if (g == NULL || g->stack == NULL) return 0;
     uintptr_t low = (uintptr_t)g->stack;
@@ -1400,7 +1426,7 @@ static void tzr_startm(tzr_p *p, int spinning) {
     tzr_note_init(&m->park);
     m->nextp = p;
     m->spinning = spinning;
-    m->rand = 0x9E3779B97F4A7C15ULL ^ (uint64_t)(uintptr_t)m;
+    m->rand = tzr_seed(m);
     tzr_sched.mcount++;
 #if defined(TZR_TEST_INTROSPECTION) && !defined(TZR_ASYNC)
     atomic_store_explicit(&m->all_next, atomic_load_explicit(&tzr_sched.allm, memory_order_relaxed), memory_order_relaxed);
@@ -1471,7 +1497,7 @@ static void tzr_report_deadlock(void) {
         buffer,
         sizeof buffer,
         "Tsuzuri runtime: all tzroutines are asleep - deadlock! (%lld waiting%s%s)\n",
-        (long long)(waiting + tzr_sched.npseudo_parked),
+        (long long)(waiting + atomic_load_explicit(&tzr_sched.npseudo_parked, memory_order_relaxed)),
         reasons[0] ? ": " : "",
         reasons
     );
@@ -1510,14 +1536,21 @@ static TZR_NOINLINE void tzr_checkdead(void) {
     if (tzr_sched.deadlocked) return;
     /* An M in a blocking call (TZ08) counts as running: its call may return and wake a G. One that
      * sleeps while its locked G waits does not. */
-    int running = tzr_sched.mcount - tzr_sched.nmidle - tzr_sched.nmlocked + tzr_sched.npseudo_running;
+    int running = tzr_sched.mcount - tzr_sched.nmidle - tzr_sched.nmlocked;
     if (running > 0) return;
     if (atomic_load(&tzr_sched.runq_size) > 0) return;
     if (atomic_load(&tzr_sched.ntimers) > 0) return;
     if (atomic_load(&tzr_sched.nnetwait) > 0) return; /* the network may wake a G */
-    if (atomic_load(&tzr_sched.ngoroutines) == 0 && tzr_sched.npseudo_parked == 0) return;
+    int parked = atomic_load_explicit(&tzr_sched.npseudo_parked, memory_order_seq_cst);
+    if (atomic_load_explicit(&tzr_sched.ngoroutines, memory_order_seq_cst) == 0 && parked == 0) return;
     for (int i = 0; i < tzr_sched.nprocs; i++)
         if (!tzr_runq_empty(tzr_sched.allp[i])) return;
+    for (tzr_g *g = tzr_pseudo_list; g; g = g->link) {
+        if (atomic_load_explicit(&g->status, memory_order_relaxed) != TZR_G_WAITING &&
+            atomic_load_explicit(&g->outside, memory_order_seq_cst) == 0) {
+            return;
+        }
+    }
     if (tzr_outside_may_wake()) return;
     tzr_sched.deadlocked = 1;
     tzr_report_deadlock();
@@ -1528,7 +1561,7 @@ static TZR_NOINLINE void tzr_checkdead(void) {
         if (atomic_load(&g->status) == TZR_G_WAITING) {
             g->doomed = 1;
             atomic_store(&g->status, TZR_G_RUNNING);
-            tzr_sched.npseudo_parked--;
+            atomic_fetch_sub_explicit(&tzr_sched.npseudo_parked, 1, memory_order_relaxed);
             tzr_sched.npseudo_running++;
             tzr_note_wake(&g->note);
             woke++;
@@ -1866,7 +1899,7 @@ static void tzr_async_thread(tzr_m *m);
 
 static void *tzr_mstart(void *arg) {
     tzr_m *m = arg;
-    tzr_tls_m = m;
+    tzr_tls_state.m = m;
 #if defined(TZR_TSAN)
     m->tsan_g0 = __tsan_get_current_fiber();
 #endif
@@ -1993,7 +2026,7 @@ static tzr_once tzr_pseudo_key_once = TZR_ONCE_INIT;
  * host thread returns from the export only after tsuzuri_tz_scope_leave. */
 static void tzr_pseudo_destroy(void *arg) {
     tzr_g *g = arg;
-    tzr_tls_pseudo = NULL; /* a later destructor of this thread that calls in gets a fresh pseudo-G */
+    tzr_tls_state.pseudo = NULL; /* a later destructor of this thread that calls in gets a fresh pseudo-G */
     tzr_mutex_lock(&tzr_sched.lock);
     for (tzr_g **link = &tzr_pseudo_list; *link; link = &(*link)->link) {
         if (*link == g) {
@@ -2001,8 +2034,8 @@ static void tzr_pseudo_destroy(void *arg) {
             break;
         }
     }
-    if (!g->outside) {
-        tzr_sched.npseudo_running--;
+    tzr_sched.npseudo_running--;
+    if (!atomic_load_explicit(&g->outside, memory_order_relaxed)) {
         tzr_checkdead(); /* the last running thread may leave only parked participants */
     }
     tzr_mutex_unlock(&tzr_sched.lock);
@@ -2020,7 +2053,7 @@ static void tzr_pseudo_destroy(void *arg) {
 static void NTAPI tzr_tls_callback(PVOID module, DWORD reason, PVOID reserved) {
     (void)module;
     (void)reserved;
-    if (reason == DLL_THREAD_DETACH && tzr_tls_pseudo != NULL) tzr_pseudo_destroy(tzr_tls_pseudo);
+    if (reason == DLL_THREAD_DETACH && tzr_tls_state.pseudo != NULL) tzr_pseudo_destroy(tzr_tls_state.pseudo);
 }
 __attribute__((section(".CRT$XLB"), used)) static const PIMAGE_TLS_CALLBACK tzr_tls_callback_entry = tzr_tls_callback;
 static void tzr_pseudo_key_init(void) {}
@@ -2034,13 +2067,11 @@ static void tzr_pseudo_key_set(tzr_g *g) { pthread_setspecific(tzr_pseudo_key, g
 #endif
 
 static tzr_g *tzr_pseudo(void) {
-    tzr_g *g = tzr_tls_pseudo;
+    tzr_tls *tls = &tzr_tls_state;
+    tzr_g *g = tls->pseudo;
     if (g) {
-        if (g->outside) {
-            tzr_mutex_lock(&tzr_sched.lock);
-            g->outside = 0;
-            tzr_sched.npseudo_running++;
-            tzr_mutex_unlock(&tzr_sched.lock);
+        if (atomic_load_explicit(&g->outside, memory_order_relaxed)) {
+            atomic_store_explicit(&g->outside, 0, memory_order_release);
         }
         return g;
     }
@@ -2049,11 +2080,14 @@ static tzr_g *tzr_pseudo(void) {
     g = calloc(1, sizeof *g);
     if (g == NULL) tzr_fatal("out of memory");
     g->kind = TZR_KIND_THREAD;
+    g->host_depth = tls->host_depth;
+    tls->host_depth = 0;
 #if defined(__APPLE__)
     g->on_main = (uint8_t)(pthread_main_np() != 0);
 #endif
     atomic_store(&g->status, TZR_G_RUNNING);
-    g->rand = 0x2545F4914F6CDD1DULL ^ (uint64_t)(uintptr_t)g;
+    atomic_store_explicit(&g->outside, 0, memory_order_relaxed);
+    g->rand = tzr_seed(g);
     g->id = atomic_fetch_add(&tzr_sched.next_id, 1) + 1;
     tzr_note_init(&g->note);
     tzr_mutex_lock(&tzr_sched.lock);
@@ -2061,7 +2095,7 @@ static tzr_g *tzr_pseudo(void) {
     tzr_pseudo_list = g;
     tzr_sched.npseudo_running++;
     tzr_mutex_unlock(&tzr_sched.lock);
-    tzr_tls_pseudo = g;
+    tls->pseudo = g;
     tzr_pseudo_key_set(g);
     return g;
 }
@@ -2123,7 +2157,7 @@ static int tzr_park(void (*unlock)(void *), void *arg, const char *reason) {
         tzr_mutex_lock(&tzr_sched.lock);
         atomic_store(&g->status, TZR_G_WAITING);
         tzr_sched.npseudo_running--;
-        tzr_sched.npseudo_parked++;
+        atomic_fetch_add_explicit(&tzr_sched.npseudo_parked, 1, memory_order_seq_cst);
         tzr_mutex_unlock(&tzr_sched.lock);
         if (unlock) unlock(arg);
         tzr_mutex_lock(&tzr_sched.lock);
@@ -2155,7 +2189,7 @@ static void tzr_ready(tzr_g *g) {
             return; /* doomed already */
         }
         atomic_store(&g->status, TZR_G_RUNNING);
-        tzr_sched.npseudo_parked--;
+        atomic_fetch_sub_explicit(&tzr_sched.npseudo_parked, 1, memory_order_relaxed);
         tzr_sched.npseudo_running++;
         tzr_mutex_unlock(&tzr_sched.lock);
         tzr_note_wake(&g->note);
@@ -2328,7 +2362,7 @@ static void tzr_injectglist(tzr_g_list *list) {
                 tzr_note_init(&m->park);
                 m->nextp = p;
                 m->spinning = 0;
-                m->rand = 0x9E3779B97F4A7C15ULL ^ (uint64_t)(uintptr_t)m;
+                m->rand = tzr_seed(m);
                 tzr_sched.mcount++;
 #if defined(TZR_TEST_INTROSPECTION) && !defined(TZR_ASYNC)
                 atomic_store_explicit(&m->all_next, atomic_load_explicit(&tzr_sched.allm, memory_order_relaxed),
@@ -2603,7 +2637,7 @@ static tzr_g *tzr_galloc(int cls) {
 #if defined(TZR_TSAN)
     g->tsan_fiber = __tsan_create_fiber(0);
 #endif
-    g->rand = 0x9E3779B97F4A7C15ULL ^ (uint64_t)(uintptr_t)g;
+    g->rand = tzr_seed(g);
     tzr_lock_acquire(&tzr_sched.allgs_lock);
     g->all_next = tzr_sched.allgs;
     g->all_prev = NULL;
@@ -2699,23 +2733,55 @@ TZR_API void tsuzuri_tz_go(void (*code)(void *), void *env) {
 
 static void tzr_host_enter(tzr_g *g) {
     if (g->kind != TZR_KIND_THREAD) return;
-    if (g->outside) {
-        tzr_mutex_lock(&tzr_sched.lock);
-        g->outside = 0;
-        tzr_sched.npseudo_running++;
-        tzr_mutex_unlock(&tzr_sched.lock);
+    if (atomic_load_explicit(&g->outside, memory_order_relaxed)) {
+        atomic_store_explicit(&g->outside, 0, memory_order_release);
     }
     g->host_depth++;
 }
 
 static void tzr_host_leave(tzr_g *g) {
     if (g->kind != TZR_KIND_THREAD) return;
-    if (--g->host_depth == 0 && !g->outside) {
-        tzr_mutex_lock(&tzr_sched.lock);
-        g->outside = 1;
-        tzr_sched.npseudo_running--;
-        tzr_checkdead();
-        tzr_mutex_unlock(&tzr_sched.lock);
+    if (--g->host_depth == 0 && !atomic_load_explicit(&g->outside, memory_order_relaxed)) {
+        atomic_store_explicit(&g->outside, 1, memory_order_seq_cst);
+        if (atomic_load_explicit(&tzr_sched.npseudo_parked, memory_order_seq_cst) != 0 ||
+            atomic_load_explicit(&tzr_sched.ngoroutines, memory_order_seq_cst) != 0) {
+            tzr_look_again();
+        }
+    }
+}
+
+/* GB51: lock-free host entry/leave marks for native exports and callbacks that reach the runtime
+ * without opening a spawn scope. Returns the host thread's TLS slot (NULL on a scheduler M) so
+ * tsuzuri_tz_host_leave needs no second TLS lookup. */
+TZR_API void *tsuzuri_tz_host_enter(void) {
+    tzr_tls *tls = &tzr_tls_state;
+    if (tls->m != NULL) return NULL;
+    tzr_g *g = tls->pseudo;
+    if (g != NULL) {
+        if (atomic_load_explicit(&g->outside, memory_order_relaxed)) {
+            atomic_store_explicit(&g->outside, 0, memory_order_release);
+        }
+        g->host_depth++;
+    } else {
+        tls->host_depth++;
+    }
+    return tls;
+}
+
+TZR_API void tsuzuri_tz_host_leave(void *token) {
+    if (token == NULL) return;
+    tzr_tls *tls = token;
+    tzr_g *g = tls->pseudo;
+    if (g != NULL) {
+        if (--g->host_depth == 0 && !atomic_load_explicit(&g->outside, memory_order_relaxed)) {
+            atomic_store_explicit(&g->outside, 1, memory_order_seq_cst);
+            if (atomic_load_explicit(&tzr_sched.npseudo_parked, memory_order_seq_cst) != 0 ||
+                atomic_load_explicit(&tzr_sched.ngoroutines, memory_order_seq_cst) != 0) {
+                tzr_look_again();
+            }
+        }
+    } else if (tls->host_depth > 0) {
+        tls->host_depth--;
     }
 }
 #endif /* !TZR_JSPI */
@@ -3000,7 +3066,7 @@ TZR_API void tsuzuri_tz_callback_scope_leave(void *scope) {
         tsuzuri_tz_boundary_leave(scope);
         return;
     }
-    tzr_g *g = tzr_tls_pseudo;
+    tzr_g *g = tzr_tls_state.pseudo;
     if (g != NULL) tzr_host_leave(g);
 }
 
@@ -3824,10 +3890,12 @@ TZR_API int64_t tsuzuri_tz_cpu_count(void) {
 /* Address-keyed waiting, like a futex: tzr_addr_wait parks while *addr == expected, tzr_addr_wake
  * wakes up to n waiters of addr. Mutex, RwMutex, WaitGroup, Once, Cond and Semaphore use it. */
 #define TZR_BUCKETS 251
+enum { TZR_RW_WAKE_OTHER = 0, TZR_RW_WAKE_WRITE = 1, TZR_RW_WAKE_ADMITTED = 2 };
 typedef struct tzr_waiter {
     tzr_g *g;
     void *addr;
     struct tzr_waiter *next;
+    int how;
 } tzr_waiter;
 static struct {
     tzr_lock lock;
@@ -3861,7 +3929,10 @@ static int tzr_addr_wait(void *addr, uint64_t expected, int wide, const char *re
         tzr_lock_release(&tzr_buckets[b].lock);
         return 0;
     }
-    tzr_waiter w = {tzr_current(), (void *)addr, NULL};
+    tzr_waiter w;
+    w.g = tzr_current();
+    w.addr = (void *)addr;
+    w.next = NULL;
     if (tzr_buckets[b].last) tzr_buckets[b].last->next = &w;
     else tzr_buckets[b].first = &w;
     tzr_buckets[b].last = &w;
@@ -4270,82 +4341,200 @@ static void tzr_held_pop(tzr_g *g, const void *word) {
  * is 0 free, 1 held, 2 held with waiters. Only the G waits: the lock is the G's, so a holder may
  * wait for a channel, a select or another lock (Go's sync.Mutex). Returns 1 when the G holds this
  * mutex already (the generated code reports 4 and traps), 2 on a deadlock. */
+static TZR_NOINLINE int32_t tzr_mutex32_lock_slow(_Atomic uint32_t *word, tzr_g *g) {
+    int taken = 0;
+    for (int spin = 0; spin < 32 && !taken; spin++) {
+        uint32_t c = 0;
+        taken = atomic_load_explicit(word, memory_order_relaxed) == 0
+                && atomic_compare_exchange_weak_explicit(word, &c, 1, memory_order_acquire, memory_order_relaxed);
+    }
+    if (!taken)
+        while (atomic_exchange_explicit(word, 2, memory_order_acquire) != 0)
+            if (tzr_addr_wait(word, 2, 0, "Mutex lock")) return 2;
+    tzr_held_push(g, word, TZR_HELD_MUTEX);
+    return 0;
+}
+
 TZR_API int32_t tsuzuri_tz_mutex32_lock(_Atomic uint32_t *word) {
-    tzr_g *g = tzr_current();
+    tzr_g *g = tzr_current_noswitch();
     if (tzr_held_has(g, word)) return 1;
     uint32_t c = 0;
     if (!atomic_compare_exchange_strong_explicit(word, &c, 1, memory_order_acquire, memory_order_relaxed)) {
-        int taken = 0;
-        for (int spin = 0; spin < 32 && !taken; spin++) {
-            c = 0;
-            taken = atomic_load_explicit(word, memory_order_relaxed) == 0
-                    && atomic_compare_exchange_weak_explicit(word, &c, 1, memory_order_acquire, memory_order_relaxed);
-        }
-        if (!taken)
-            while (atomic_exchange_explicit(word, 2, memory_order_acquire) != 0)
-                if (tzr_addr_wait(word, 2, 0, "Mutex lock")) return 2;
+        return tzr_mutex32_lock_slow(word, g);
     }
     tzr_held_push(g, word, TZR_HELD_MUTEX);
     return 0;
 }
 
 TZR_API void tsuzuri_tz_mutex32_unlock(_Atomic uint32_t *word) {
-    tzr_held_pop(tzr_current(), word);
+    tzr_held_pop(tzr_current_noswitch(), word);
     if (atomic_exchange_explicit(word, 0, memory_order_release) == 2) tzr_addr_wake(word, 1);
 }
 
-/* RwMutex (TZ06): the low 32 bits of the word count the readers, bits 32 to 62 the writers that wait
- * and bit 63 says that a writer holds it. While a writer waits, new readers stay out, so readers
- * cannot starve the writers (Go's policy): a waiting writer counts itself once and takes itself off
- * the count when it takes the lock, and a release keeps the count. Every change that can let a
- * waiter in wakes them all: the last reader when writers wait, and the writer's release; a woken
- * waiter looks again. 1 means the G holds this lock already in some mode (reported 6), 2 a
- * deadlock. */
-#define TZR_RW_WRITER (UINT64_C(1) << 63)
-#define TZR_RW_WAITER (UINT64_C(1) << 32)
+/* RwMutex (TZ06, GC28): bits 0..31 count active readers, bit 32 (TZR_RW_LATE) says a late reader
+ * is sleeping and must enter before waiting writers when the current writer leaves, bits 33..62
+ * count waiting writers, and bit 63 says a writer holds the lock. New readers wait while any bit
+ * in the upper 32 bits is set (so readers cannot starve writers), while a reader rejected after a
+ * write unlock and still blocked TZR_RW_LATE_NS later becomes late and enters ahead of waiting
+ * writers. 1 means the G holds this lock already in some mode (reported 6), 2 a deadlock. */
+#define TZR_RW_WRITER  (UINT64_C(1) << 63)
+#define TZR_RW_WAITER  (UINT64_C(1) << 33)
 #define TZR_RW_WAITERS (TZR_RW_WRITER - TZR_RW_WAITER)
-#define TZR_RW_READERS (TZR_RW_WAITER - 1)
+#define TZR_RW_LATE    (UINT64_C(1) << 32)
+#define TZR_RW_READERS (TZR_RW_LATE - 1)
+#define TZR_RW_HIGH    (~TZR_RW_READERS)
+#if defined(TZR_JSPI)
+#define TZR_RW_LATE_NS 0
+#else
+#define TZR_RW_LATE_NS 1000000LL
+#endif
 
-TZR_API int32_t tsuzuri_tz_rw_read_lock(_Atomic uint64_t *word) {
-    tzr_g *g = tzr_current();
-    if (tzr_held_has(g, word)) return 1;
+static TZR_NOINLINE void tzr_rw_wake(_Atomic uint64_t *word, int how) {
+    void *rkey = (char *)word + 1;
+    size_t b = tzr_bucket(word);
+    tzr_lock_acquire(&tzr_buckets[b].lock);
+    if (how == TZR_RW_WAKE_ADMITTED) {
+        tzr_waiter *rhead = NULL, *rtail = NULL;
+        uint64_t n = 0;
+        tzr_waiter **link = &tzr_buckets[b].first;
+        tzr_waiter *last = NULL;
+        while (*link) {
+            tzr_waiter *w = *link;
+            if (w->addr == rkey) {
+                *link = w->next;
+                w->next = NULL;
+                w->how = TZR_RW_WAKE_ADMITTED;
+                if (rtail) rtail->next = w;
+                else rhead = w;
+                rtail = w;
+                n++;
+            } else {
+                last = w;
+                link = &w->next;
+            }
+        }
+        if (*link == NULL) tzr_buckets[b].last = last;
+        atomic_fetch_sub_explicit(word, TZR_RW_LATE - n, memory_order_acq_rel);
+        if (n > 0) {
+            for (tzr_waiter *w = rhead; w; ) {
+                tzr_waiter *next = w->next;
+                tzr_ready(w->g);
+                w = next;
+            }
+            tzr_lock_release(&tzr_buckets[b].lock);
+            return;
+        }
+        how = TZR_RW_WAKE_WRITE;
+    }
+    tzr_waiter **link = &tzr_buckets[b].first;
+    tzr_waiter *last = NULL;
+    while (*link) {
+        tzr_waiter *w = *link;
+        if (w->addr == (void *)word || w->addr == rkey) {
+            *link = w->next;
+            w->how = how;
+            tzr_ready(w->g);
+        } else {
+            last = w;
+            link = &w->next;
+        }
+    }
+    if (*link == NULL) tzr_buckets[b].last = last;
+    tzr_lock_release(&tzr_buckets[b].lock);
+}
+
+static TZR_NOINLINE int32_t tzr_rw_read_wait(_Atomic uint64_t *word, tzr_g *g) {
+    void *rkey = (char *)word + 1;
+    size_t b = tzr_bucket(word);
+    int saw_write = 0;
+    int late = 0;
+#if !defined(TZR_JSPI)
+    int64_t since = 0;
+#endif
     for (;;) {
         uint64_t s = atomic_load_explicit(word, memory_order_relaxed);
-        if ((s & (TZR_RW_WRITER | TZR_RW_WAITERS)) == 0) {
-            if (atomic_compare_exchange_weak_explicit(word, &s, s + 1, memory_order_acquire, memory_order_relaxed)) break;
+        if (late) {
+            if ((s & TZR_RW_WRITER) == 0) {
+                if (atomic_compare_exchange_weak_explicit(word, &s, s + 1, memory_order_acquire, memory_order_relaxed))
+                    break;
+                continue;
+            }
+        } else {
+            if ((s & TZR_RW_HIGH) == 0) {
+                if (atomic_compare_exchange_weak_explicit(word, &s, s + 1, memory_order_acquire, memory_order_relaxed))
+                    break;
+                continue;
+            }
+            if (saw_write) {
+#if defined(TZR_JSPI)
+                late = 1;
+                continue;
+#else
+                int64_t now = tzr_nanotime();
+                if (since == 0) {
+                    since = now;
+                } else if (now - since >= TZR_RW_LATE_NS) {
+                    late = 1;
+                    continue;
+                }
+#endif
+            }
+        }
+        tzr_lock_acquire(&tzr_buckets[b].lock);
+        uint64_t cur = atomic_load_explicit(word, memory_order_relaxed);
+        if (late) {
+            while ((cur & TZR_RW_LATE) == 0 && (cur & TZR_RW_WRITER) != 0) {
+                if (atomic_compare_exchange_weak_explicit(word, &cur, cur | TZR_RW_LATE,
+                                                          memory_order_relaxed, memory_order_relaxed)) {
+                    cur |= TZR_RW_LATE;
+                    break;
+                }
+            }
+            if ((cur & TZR_RW_WRITER) == 0) {
+                tzr_lock_release(&tzr_buckets[b].lock);
+                continue;
+            }
+        } else if (cur != s) {
+            tzr_lock_release(&tzr_buckets[b].lock);
             continue;
         }
-        if (tzr_addr_wait(word, s, 1, "RwMutex.with_read")) return 2;
+        tzr_waiter w = {g, rkey, NULL, TZR_RW_WAKE_OTHER};
+        if (tzr_buckets[b].last) tzr_buckets[b].last->next = &w;
+        else tzr_buckets[b].first = &w;
+        tzr_buckets[b].last = &w;
+        if (tzr_park(tzr_unlock_bucket, (void *)(uintptr_t)b, "RwMutex.with_read")) {
+            tzr_lock_acquire(&tzr_buckets[b].lock);
+            int queued = tzr_bucket_unlink(b, &w);
+            tzr_lock_release(&tzr_buckets[b].lock);
+            if (queued) return 2;
+        }
+        if (w.how == TZR_RW_WAKE_ADMITTED) break;
+        if (w.how == TZR_RW_WAKE_WRITE) saw_write = 1;
     }
     tzr_held_push(g, word, TZR_HELD_READ);
     return 0;
 }
 
-TZR_API void tsuzuri_tz_rw_read_unlock(_Atomic uint64_t *word) {
-    tzr_held_pop(tzr_current(), word);
-    uint64_t s = atomic_fetch_sub_explicit(word, 1, memory_order_release) - 1;
-    if ((s & TZR_RW_READERS) == 0 && (s & TZR_RW_WAITERS)) tzr_addr_wake(word, -1);
-}
-
-TZR_API int32_t tsuzuri_tz_rw_write_lock(_Atomic uint64_t *word) {
-    tzr_g *g = tzr_current();
-    if (tzr_held_has(g, word)) return 1;
+static TZR_NOINLINE int32_t tzr_rw_write_wait(_Atomic uint64_t *word, tzr_g *g) {
     int counted = 0;
     for (;;) {
         uint64_t s = atomic_load_explicit(word, memory_order_relaxed);
-        if ((s & (TZR_RW_WRITER | TZR_RW_READERS)) == 0) {
+        if ((s & ~TZR_RW_WAITERS) == 0) {
             uint64_t taken = (s | TZR_RW_WRITER) - (counted ? TZR_RW_WAITER : 0);
-            if (atomic_compare_exchange_weak_explicit(word, &s, taken, memory_order_acquire, memory_order_relaxed)) break;
+            if (atomic_compare_exchange_weak_explicit(word, &s, taken, memory_order_acquire, memory_order_relaxed))
+                break;
             continue;
         }
         if (!counted) {
             if (!atomic_compare_exchange_weak_explicit(word, &s, s + TZR_RW_WAITER, memory_order_relaxed,
-                                                       memory_order_relaxed)) continue;
+                                                       memory_order_relaxed))
+                continue;
             s += TZR_RW_WAITER;
             counted = 1;
         }
         if (tzr_addr_wait(word, s, 1, "RwMutex.with_write")) {
-            atomic_fetch_sub_explicit(word, TZR_RW_WAITER, memory_order_relaxed);
+            uint64_t after = atomic_fetch_sub_explicit(word, TZR_RW_WAITER, memory_order_acq_rel) - TZR_RW_WAITER;
+            if ((after & TZR_RW_HIGH) == 0) tzr_rw_wake(word, TZR_RW_WAKE_OTHER);
             return 2;
         }
     }
@@ -4353,10 +4542,40 @@ TZR_API int32_t tsuzuri_tz_rw_write_lock(_Atomic uint64_t *word) {
     return 0;
 }
 
+TZR_API int32_t tsuzuri_tz_rw_read_lock(_Atomic uint64_t *word) {
+    tzr_g *g = tzr_current_noswitch();
+    if (tzr_held_has(g, word)) return 1;
+    uint64_t s = atomic_load_explicit(word, memory_order_relaxed);
+    if ((s & TZR_RW_HIGH) == 0 &&
+        atomic_compare_exchange_weak_explicit(word, &s, s + 1, memory_order_acquire, memory_order_relaxed)) {
+        tzr_held_push(g, word, TZR_HELD_READ);
+        return 0;
+    }
+    return tzr_rw_read_wait(word, g);
+}
+
+TZR_API void tsuzuri_tz_rw_read_unlock(_Atomic uint64_t *word) {
+    tzr_held_pop(tzr_current_noswitch(), word);
+    uint64_t s = atomic_fetch_sub_explicit(word, 1, memory_order_release) - 1;
+    if ((s & TZR_RW_READERS) == 0 && (s & TZR_RW_WAITERS)) tzr_rw_wake(word, TZR_RW_WAKE_OTHER);
+}
+
+TZR_API int32_t tsuzuri_tz_rw_write_lock(_Atomic uint64_t *word) {
+    tzr_g *g = tzr_current_noswitch();
+    if (tzr_held_has(g, word)) return 1;
+    uint64_t s = atomic_load_explicit(word, memory_order_relaxed);
+    if ((s & ~TZR_RW_WAITERS) == 0 &&
+        atomic_compare_exchange_weak_explicit(word, &s, s | TZR_RW_WRITER, memory_order_acquire, memory_order_relaxed)) {
+        tzr_held_push(g, word, TZR_HELD_WRITE);
+        return 0;
+    }
+    return tzr_rw_write_wait(word, g);
+}
+
 TZR_API void tsuzuri_tz_rw_write_unlock(_Atomic uint64_t *word) {
-    tzr_held_pop(tzr_current(), word);
-    atomic_fetch_and_explicit(word, ~TZR_RW_WRITER, memory_order_release);
-    tzr_addr_wake(word, -1);
+    tzr_held_pop(tzr_current_noswitch(), word);
+    uint64_t prev = atomic_fetch_and_explicit(word, ~TZR_RW_WRITER, memory_order_release);
+    tzr_rw_wake(word, (prev & TZR_RW_LATE) ? TZR_RW_WAKE_ADMITTED : TZR_RW_WAKE_WRITE);
 }
 
 /* The depth of the calling G's held locks, and the release of those that a trap left above it: a
@@ -4476,9 +4695,12 @@ struct tzr_chan {
     uint64_t closed;
     tzr_waitq recvq;
     tzr_waitq sendq;
-    uint64_t reserved[4 + (8 - sizeof(void *)) / 2]; /* the queues are half as large on wasm32 */
+    uint64_t reserved[2 + (8 - sizeof(void *)) / 2]; /* the queues are half as large on wasm32 */
+    _Alignas(8) void *context;
+    _Alignas(8) void (*unused)(void *);
 };
 _Static_assert(sizeof(struct tzr_chan) == 128, "channel header is 128 bytes");
+_Static_assert(offsetof(struct tzr_chan, context) == 112, "channel context is at offset 112");
 #define TZR_CHAN_BUF(c, i) ((char *)(c) + sizeof(struct tzr_chan) + (i) * (c)->elem_size)
 
 enum { TZR_OK = 0, TZR_CLOSED = 1, TZR_DEADLOCK = 2, TZR_WOULD_BLOCK = 3 };
@@ -4517,11 +4739,15 @@ static tzr_sudog *tzr_dequeue(tzr_waitq *q) {
     }
 }
 
-TZR_API void tsuzuri_tz_chan_init(tzr_chan *c, int64_t elem_size, int64_t capacity) {
+static inline void tzr_chan_init(tzr_chan *c, int64_t elem_size, int64_t capacity) {
     memset(c, 0, sizeof *c);
-    atomic_store(&c->refs, 1);
+    atomic_store_explicit(&c->refs, 1, memory_order_relaxed);
     c->elem_size = (uint64_t)elem_size;
     c->capacity = (uint64_t)capacity;
+}
+
+TZR_API void tsuzuri_tz_chan_init(tzr_chan *c, int64_t elem_size, int64_t capacity) {
+    tzr_chan_init(c, elem_size, capacity);
 }
 
 TZR_API void tsuzuri_tz_chan_share(tzr_chan *c) { atomic_fetch_add_explicit(&c->refs, 1, memory_order_relaxed); }
@@ -4530,6 +4756,12 @@ TZR_API void tsuzuri_tz_chan_share(tzr_chan *c) { atomic_fetch_add_explicit(&c->
  * tsuzuri_tz_chan_drain, drops them and frees the block. */
 TZR_API int32_t tsuzuri_tz_chan_release(tzr_chan *c) {
     return atomic_fetch_sub_explicit(&c->refs, 1, memory_order_acq_rel) == 1;
+}
+
+/* Called by the generated drop of a Context's done channel when its last handle goes while the
+ * context is still attached (c->context != NULL): stops any pending deadline and frees both. */
+TZR_API void tsuzuri_tz_chan_unused(tzr_chan *c) {
+    c->unused(c->context);
 }
 
 TZR_API int32_t tsuzuri_tz_chan_drain(tzr_chan *c, void *out) {
@@ -4737,15 +4969,16 @@ static struct {
 /* Records the calling thread's scheduler state on entry to a --trap-mode return boundary without
  * calling tzr_current(), so an outside host thread is not counted as running (GB36). */
 static void tzr_boundary_enter(tsuzuri_boundary_state *state) {
-    tzr_m *m = tzr_this_m();
-    tzr_g *g = (m != NULL && m->curg != NULL) ? m->curg : tzr_tls_pseudo;
+    tzr_tls *tls = &tzr_tls_state;
+    tzr_m *m = tls->m;
+    tzr_g *g = (m != NULL && m->curg != NULL) ? m->curg : tls->pseudo;
     if (g == NULL) {
         state->spawn_scope = NULL;
         state->held_count = 0;
         state->locks = 0;
         state->syscall_depth = 0;
-        state->host_depth = 0;
-        state->outside = 1;
+        state->host_depth = tls->host_depth;
+        state->outside = tls->host_depth == 0 ? 1 : 0;
         return;
     }
     state->spawn_scope = g->spawn_scope;
@@ -4753,21 +4986,25 @@ static void tzr_boundary_enter(tsuzuri_boundary_state *state) {
     state->locks = g->locks;
     state->syscall_depth = (m != NULL && m->curg != NULL) ? m->syscall_depth : 0;
     state->host_depth = g->host_depth;
-    state->outside = g->outside;
+    state->outside = atomic_load_explicit(&g->outside, memory_order_relaxed);
 }
 
 /* Restores the calling thread's scheduler state saved by tzr_boundary_enter after a trap caught by
- * a --trap-mode return boundary (GB36). Locks are released before decrementing npseudo_running so
- * tzr_checkdead does not mistake a waiter about to wake for a deadlock. */
+ * a --trap-mode return boundary (GB36). Locks are released before marking outside so tzr_checkdead
+ * does not mistake a waiter about to wake for a deadlock. */
 static void tzr_abandon(const tsuzuri_boundary_state *state) {
-    tzr_m *m = tzr_this_m();
+    tzr_tls *tls = &tzr_tls_state;
+    tzr_m *m = tls->m;
     int is_worker = m != NULL && m->curg != NULL;
     if (is_worker && m->syscall_depth > 0) {
         m->syscall_depth = 0;
         tzr_exitsyscall(m);
     }
-    tzr_g *g = is_worker ? m->curg : tzr_tls_pseudo;
-    if (g == NULL) return;
+    tzr_g *g = is_worker ? m->curg : tls->pseudo;
+    if (g == NULL) {
+        if (!is_worker) tls->host_depth = state->host_depth;
+        return;
+    }
     tsuzuri_tz_held_restore((int32_t)state->held_count);
     tzr_scope *target = (tzr_scope *)state->spawn_scope;
     while (g->spawn_scope != target && g->spawn_scope != NULL) {
@@ -4789,12 +5026,13 @@ static void tzr_abandon(const tsuzuri_boundary_state *state) {
         }
     } else if (g->kind == TZR_KIND_THREAD) {
         g->host_depth = state->host_depth;
-        if (state->outside && !g->outside) {
-            tzr_mutex_lock(&tzr_sched.lock);
-            g->outside = 1;
-            tzr_sched.npseudo_running--;
-            tzr_checkdead();
-            tzr_mutex_unlock(&tzr_sched.lock);
+        tls->host_depth = 0;
+        if (state->outside && !atomic_load_explicit(&g->outside, memory_order_relaxed)) {
+            atomic_store_explicit(&g->outside, 1, memory_order_seq_cst);
+            if (atomic_load_explicit(&tzr_sched.npseudo_parked, memory_order_seq_cst) != 0 ||
+                atomic_load_explicit(&tzr_sched.ngoroutines, memory_order_seq_cst) != 0) {
+                tzr_look_again();
+            }
         }
     }
 }
@@ -7136,6 +7374,7 @@ static void tzr_netpoll_close(intptr_t fd) {
 #endif /* !_WIN32 */
 
 static void tzr_ctx_unref(void *ctx);
+static void tzr_ctx_boundary_disarm(void *ctx);
 
 /* After the boundary's tzroutines have finished: stops its timers one at a time and lets go of
  * what the runtime holds for each (a timer without a handle is freed with its reference to the
@@ -7166,7 +7405,7 @@ static int tzr_boundary_settle(tzr_scope *scope) {
         tzr_timer *owned = t->handle || t->kind == TZR_TIMER_CTX ? NULL : t;
         tzr_lock_release(&tzr_timers.lock);
         if (taken == 2) tzr_timers_gone(1);
-        if (expired) tzr_ctx_unref(expired);
+        if (expired) tzr_ctx_boundary_disarm(expired);
         if (box) drop(box);
         if (owned) {
             tzr_timer_unref(owned->chan, owned->release);
@@ -7181,11 +7420,12 @@ static int tzr_boundary_settle(tzr_scope *scope) {
  * that cancel closes, for itself and every descendant. One lock guards every tree (D3), and it is
  * never held together with the timers' lock: a cancel marks under it and stops timers after it.
  *
- * References (`refs`): each Context handle, each live child (to its parent), the deadline timer
- * while it pends, and each AfterFunc. `handles` counts the handles alone: when the last one goes,
- * the deadline timer is stopped early (a child inherits the deadline and has a timer of its own).
- * The last reference unlinks the context from its parent, drops its reference to `done` and frees
- * it, then lets go of its parent's, in a loop. */
+ * References (`refs`): one for the user handles as a whole (Context, AfterFunc, and any done
+ * channel that outlived them), each live child (to its parent), and the deadline timer while it
+ * pends. `handles` counts the Context and AfterFunc handles alone, and `done->refs` counts one
+ * for that handle group plus each external done handle: the deadline timer is stopped early only
+ * once all three kinds of handle are gone. The last reference unlinks the context from its parent,
+ * frees `done` if still attached and frees the context, then lets go of its parent's, in a loop. */
 typedef struct tzr_ctx tzr_ctx;
 typedef struct tzr_ctx_after {
     tzr_timer *timer;            /* a dormant FUNC timer, woken by the cancel */
@@ -7219,9 +7459,9 @@ static void (*tzr_jspi_net_ctx_wake)(void *, int32_t);
 /* Closes a channel without asking for the caller's G (the timer thread cancels too). */
 static void tzr_chan_shut(tzr_chan *c) { (void)tzr_chan_close(c); }
 
-static void tzr_ctx_unref(void *opaque) {
-    tzr_ctx *ctx = opaque;
-    while (ctx && atomic_fetch_sub_explicit(&ctx->refs, 1, memory_order_acq_rel) == 1) {
+static void tzr_ctx_unref_n(tzr_ctx *ctx, uint64_t n) {
+    if (ctx == NULL || atomic_fetch_sub_explicit(&ctx->refs, n, memory_order_acq_rel) != n) return;
+    for (;;) {
         tzr_ctx *parent = ctx->parent;
         if (parent) {
             tzr_lock_acquire(&tzr_ctx_lock);
@@ -7230,10 +7470,23 @@ static void tzr_ctx_unref(void *opaque) {
             if (ctx->sibling) ctx->sibling->prev_sibling = ctx->prev_sibling;
             tzr_lock_release(&tzr_ctx_lock);
         }
-        tzr_timer_unref(ctx->done, ctx->release);
+        if (ctx->done) ctx->release(ctx->done);
         free(ctx);
         ctx = parent;
+        if (ctx == NULL || atomic_fetch_sub_explicit(&ctx->refs, 1, memory_order_acq_rel) != 1) return;
     }
+}
+
+static void tzr_ctx_unref(void *opaque) {
+    tzr_ctx_unref_n((tzr_ctx *)opaque, 1);
+}
+
+static void tzr_ctx_boundary_disarm(void *opaque) {
+    tzr_ctx *ctx = opaque;
+    tzr_lock_acquire(&tzr_ctx_lock);
+    ctx->armed = 0;
+    tzr_lock_release(&tzr_ctx_lock);
+    tzr_ctx_unref(ctx);
 }
 
 /* Stops the deadline timer of ctx, which a caller took (`armed` was 1) and holds a reference to;
@@ -7246,20 +7499,71 @@ static void tzr_ctx_disarm(tzr_ctx *ctx) {
     if (taken) tzr_ctx_unref(ctx);
 }
 
+static void tzr_ctx_stop(tzr_ctx *ctx) {
+    uint64_t drop = 1;
+    if (ctx->deadline != INT64_MAX) {
+        tzr_lock_acquire(&tzr_ctx_lock);
+        int armed = ctx->armed;
+        ctx->armed = 0;
+        tzr_lock_release(&tzr_ctx_lock);
+        if (armed) {
+            tzr_lock_acquire(&tzr_timers.lock);
+            int taken = tzr_timer_take(&ctx->timer);
+            tzr_lock_release(&tzr_timers.lock);
+            if (taken == 2) tzr_timers_gone(1);
+            if (taken) drop = 2;
+        }
+    }
+    tzr_ctx_unref_n(ctx, drop);
+}
+
+static void tzr_ctx_unused(void *opaque) {
+    tzr_ctx_stop((tzr_ctx *)opaque);
+}
+
+static TZR_NOINLINE void tzr_ctx_release_last(tzr_ctx *ctx) {
+    tzr_chan *done = ctx->done;
+    if (atomic_load_explicit(&done->refs, memory_order_acquire) == 1) {
+        tzr_ctx_stop(ctx);
+        return;
+    }
+    if (atomic_load_explicit(&ctx->err, memory_order_acquire) != 0) {
+        void (*release)(void *) = ctx->release;
+        tzr_lock_acquire(&tzr_ctx_lock);
+        int armed = ctx->armed;
+        ctx->armed = 0;
+        ctx->done = NULL;
+        done->context = NULL;
+        tzr_lock_release(&tzr_ctx_lock);
+        if (armed) tzr_ctx_disarm(ctx);
+        tzr_ctx_unref(ctx);
+        tzr_timer_unref(done, release);
+        return;
+    }
+    if (atomic_fetch_sub_explicit(&done->refs, 1, memory_order_acq_rel) == 1) {
+        tzr_ctx_stop(ctx);
+    }
+}
+
 static void tzr_ctx_after_unpin(tzr_ctx_after *after) {
     if (atomic_fetch_sub_explicit(&after->pins, 1, memory_order_acq_rel) == 1) {
+        tzr_ctx *ctx = after->ctx;
         tsuzuri_tz_timer_free(after->timer);
-        tzr_ctx_unref(after->ctx);
         free(after);
+        if (atomic_fetch_sub_explicit(&ctx->handles, 1, memory_order_acq_rel) == 1) {
+            tzr_ctx_release_last(ctx);
+        }
     }
 }
 
 /* Cancels ctx and its descendants that are not cancelled yet, with `why` (1 canceled, 2 deadline):
  * without recursion, so that a deep tree uses no stack. */
 static void tzr_ctx_cancel(tzr_ctx *ctx, int why) {
-    size_t count = 0, capacity = 0, ndisarm = 0, nwake = 0, capdisarm = 0, capwake = 0;
-    tzr_ctx **stack = NULL, **disarm = NULL;
-    tzr_ctx_after **wake = NULL;
+    tzr_ctx *stack_buf[16], *disarm_buf[8];
+    tzr_ctx_after *wake_buf[8];
+    size_t count = 0, capacity = 16, ndisarm = 0, capdisarm = 8, nwake = 0, capwake = 8;
+    tzr_ctx **stack = stack_buf, **disarm = disarm_buf;
+    tzr_ctx_after **wake = wake_buf;
 #if (!defined(_WIN32) && !defined(TZR_JSPI)) || defined(TZ_NET_WINSOCK)
     tzr_ctx_netwait *net_head = NULL;
 #endif
@@ -7268,50 +7572,57 @@ static void tzr_ctx_cancel(tzr_ctx *ctx, int why) {
         tzr_lock_release(&tzr_ctx_lock);
         return;
     }
-#define TZR_PUSH(array, n, cap, item)                                              \
+#define TZR_PUSH(array, inline_buf, n, cap, item)                                  \
     do {                                                                           \
         if ((n) == (cap)) {                                                        \
-            size_t grown = (cap) ? (cap) * 2 : 16;                                 \
-            void *next = realloc((array), grown * sizeof *(array));                \
+            size_t grown = (cap) * 2;                                              \
+            void *next = (array) == (inline_buf)                                   \
+                ? malloc(grown * sizeof *(array))                                  \
+                : realloc((array), grown * sizeof *(array));                       \
             if (next == NULL) tzr_fatal("out of memory");                          \
+            if ((array) == (inline_buf))                                           \
+                memcpy(next, (inline_buf), (n) * sizeof *(array));                 \
             (array) = next;                                                        \
             (cap) = grown;                                                         \
         }                                                                          \
         (array)[(n)++] = (item);                                                   \
     } while (0)
-    TZR_PUSH(stack, count, capacity, ctx);
-    while (count > 0) {
-        tzr_ctx *c = stack[--count];
-        if (atomic_load_explicit(&c->err, memory_order_relaxed)) continue;
-        atomic_store_explicit(&c->err, why, memory_order_release);
-        tzr_chan_shut(c->done);
+    tzr_ctx *c = ctx;
+    for (;;) {
+        if (!atomic_load_explicit(&c->err, memory_order_relaxed)) {
+            atomic_store_explicit(&c->err, why, memory_order_release);
+            tzr_chan_shut(c->done);
 #if defined(TZR_JSPI)
-        if (tzr_jspi_net_ctx_wake != NULL) tzr_jspi_net_ctx_wake(c, why);
+            if (tzr_jspi_net_ctx_wake != NULL) tzr_jspi_net_ctx_wake(c, why);
 #endif
 #if (!defined(_WIN32) && !defined(TZR_JSPI)) || defined(TZ_NET_WINSOCK)
-        for (tzr_ctx_netwait *nw = c->net_waiters; nw != NULL; ) {
-            tzr_ctx_netwait *next = nw->next;
-            nw->listed = 0;
-            tzr_lock_acquire(&nw->done);
-            nw->prev = NULL;
-            nw->next = net_head;
-            net_head = nw;
-            nw = next;
-        }
-        c->net_waiters = NULL;
+            for (tzr_ctx_netwait *nw = c->net_waiters; nw != NULL; ) {
+                tzr_ctx_netwait *next = nw->next;
+                nw->listed = 0;
+                tzr_lock_acquire(&nw->done);
+                nw->prev = NULL;
+                nw->next = net_head;
+                net_head = nw;
+                nw = next;
+            }
+            c->net_waiters = NULL;
 #endif
-        if (c->armed) {
-            c->armed = 0;
-            atomic_fetch_add(&c->refs, 1);
-            TZR_PUSH(disarm, ndisarm, capdisarm, c);
+            if (c->armed) {
+                c->armed = 0;
+                atomic_fetch_add(&c->refs, 1);
+                TZR_PUSH(disarm, disarm_buf, ndisarm, capdisarm, c);
+            }
+            for (tzr_ctx_after *a = c->afters; a; a = a->next) {
+                a->listed = 0;
+                atomic_fetch_add(&a->pins, 1);
+                TZR_PUSH(wake, wake_buf, nwake, capwake, a);
+            }
+            c->afters = NULL;
+            for (tzr_ctx *child = c->children; child; child = child->sibling)
+                TZR_PUSH(stack, stack_buf, count, capacity, child);
         }
-        for (tzr_ctx_after *a = c->afters; a; a = a->next) {
-            a->listed = 0;
-            atomic_fetch_add(&a->pins, 1);
-            TZR_PUSH(wake, nwake, capwake, a);
-        }
-        c->afters = NULL;
-        for (tzr_ctx *child = c->children; child; child = child->sibling) TZR_PUSH(stack, count, capacity, child);
+        if (count == 0) break;
+        c = stack[--count];
     }
 #undef TZR_PUSH
     tzr_lock_release(&tzr_ctx_lock);
@@ -7336,9 +7647,9 @@ static void tzr_ctx_cancel(tzr_ctx *ctx, int why) {
         tzr_timer_wake(wake[i]->timer);
         tzr_ctx_after_unpin(wake[i]);
     }
-    free(stack);
-    free(disarm);
-    free(wake);
+    if (stack != stack_buf) free(stack);
+    if (disarm != disarm_buf) free(disarm);
+    if (wake != wake_buf) free(wake);
 }
 
 #if (!defined(_WIN32) && !defined(TZR_JSPI)) || defined(TZ_NET_WINSOCK)
@@ -7431,23 +7742,26 @@ static void tzr_ctx_expire(void *opaque) {
  * with_timeout. `block` is the done channel's block from the generated code, freed with `release`.
  * A child of a cancelled context is cancelled with the same reason; a deadline later than the
  * parent's is the parent's; a deadline that has passed cancels at once. */
-TZR_API void *tsuzuri_tz_ctx_new(void *parent_handle, int64_t deadline, void *block, void (*release)(void *)) {
+static void *tzr_ctx_new(void *parent_handle, int64_t deadline, void *block, void (*release)(void *)) {
     tzr_start();
     tzr_ctx *parent = parent_handle;
     tzr_ctx *ctx = calloc(1, sizeof *ctx);
     if (ctx == NULL) tzr_fatal("out of memory");
-    tsuzuri_tz_chan_init(block, 1, 0);
-    ctx->done = block;
+    tzr_chan *done = block;
+    tzr_chan_init(done, 1, 0);
+    done->context = ctx;
+    done->unused = tzr_ctx_unused;
+    ctx->done = done;
     ctx->release = release;
-    atomic_store(&ctx->refs, 1);
-    atomic_store(&ctx->handles, 1);
+    atomic_store_explicit(&ctx->refs, 1, memory_order_relaxed);
+    atomic_store_explicit(&ctx->handles, 1, memory_order_relaxed);
     ctx->deadline = deadline;
     ctx->timer.kind = TZR_TIMER_CTX;
     ctx->timer.ctx = ctx;
     ctx->timer.state = TZR_TIMER_STOPPED;
     int inherited = 0;
     if (parent) {
-        atomic_fetch_add(&parent->refs, 1);
+        atomic_fetch_add_explicit(&parent->refs, 1, memory_order_relaxed);
         ctx->parent = parent;
         if (parent->deadline < ctx->deadline) ctx->deadline = parent->deadline;
         tzr_lock_acquire(&tzr_ctx_lock);
@@ -7467,7 +7781,7 @@ TZR_API void *tsuzuri_tz_ctx_new(void *parent_handle, int64_t deadline, void *bl
         tzr_ctx_cancel(ctx, 2);
         return ctx;
     }
-    atomic_fetch_add(&ctx->refs, 1); /* the timer's */
+    atomic_fetch_add_explicit(&ctx->refs, 1, memory_order_relaxed); /* the timer's */
     ctx->timer.when = ctx->deadline;
     tzr_timer_arm(&ctx->timer, tzr_timer_scope(tzr_current()), 0);
     /* a cancel that came before `armed` did not see the timer: stop it here */
@@ -7479,12 +7793,16 @@ TZR_API void *tsuzuri_tz_ctx_new(void *parent_handle, int64_t deadline, void *bl
     return ctx;
 }
 
+TZR_API void *tsuzuri_tz_ctx_new(void *parent_handle, int64_t deadline, void *block, void (*release)(void *)) {
+    return tzr_ctx_new(parent_handle, deadline, block, release);
+}
+
 /* Context.with_timeout: the deadline is the nanoseconds from now; one that overflows is the latest
  * deadline (INT64_MAX - 1, since INT64_MAX is none). */
 TZR_API void *tsuzuri_tz_ctx_timeout(void *parent, int64_t nanoseconds, void *block, void (*release)(void *)) {
     int64_t now = tzr_nanotime();
     int64_t deadline = nanoseconds >= INT64_MAX - now ? INT64_MAX - 1 : now + nanoseconds;
-    return tsuzuri_tz_ctx_new(parent, deadline, block, release);
+    return tzr_ctx_new(parent, deadline, block, release);
 }
 
 /* Context.cancel: a root (Context.background) is never cancelled, so the call does nothing to it. */
@@ -7512,21 +7830,15 @@ TZR_API void *tsuzuri_tz_ctx_done(void *ctx) {
 
 TZR_API void tsuzuri_tz_ctx_share(void *opaque) {
     tzr_ctx *ctx = opaque;
-    atomic_fetch_add(&ctx->handles, 1);
-    atomic_fetch_add(&ctx->refs, 1);
+    atomic_fetch_add_explicit(&ctx->handles, 1, memory_order_relaxed);
 }
 
-/* The drop of a Context handle. */
+/* The drop of a Context or AfterFunc handle. */
 TZR_API void tsuzuri_tz_ctx_release(void *opaque) {
     tzr_ctx *ctx = opaque;
     if (atomic_fetch_sub_explicit(&ctx->handles, 1, memory_order_acq_rel) == 1) {
-        tzr_lock_acquire(&tzr_ctx_lock);
-        int armed = ctx->armed;
-        ctx->armed = 0;
-        tzr_lock_release(&tzr_ctx_lock);
-        if (armed) tzr_ctx_disarm(ctx);
+        tzr_ctx_release_last(ctx);
     }
-    tzr_ctx_unref(ctx);
 }
 
 /* Context.after_func (TZ07 Phase 3): the function runs on a new tzroutine once ctx is cancelled (at
@@ -7540,7 +7852,7 @@ TZR_API void *tsuzuri_tz_ctx_after(void *opaque, void *block, void (*release)(vo
     after->timer = tzr_timer_record(block, release, INT64_MAX, 0, TZR_TIMER_FUNC, 1, run, drop, box);
     after->ctx = ctx;
     atomic_store(&after->pins, 1);
-    atomic_fetch_add(&ctx->refs, 1);
+    atomic_fetch_add_explicit(&ctx->handles, 1, memory_order_relaxed);
     tzr_timer_arm(after->timer, tzr_timer_scope(tzr_current()), 1);
     tzr_lock_acquire(&tzr_ctx_lock);
     int cancelled = atomic_load_explicit(&ctx->err, memory_order_relaxed) != 0;

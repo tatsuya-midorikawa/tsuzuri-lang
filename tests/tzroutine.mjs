@@ -992,6 +992,34 @@ bump ()
       runs += 2;
     }
 
+    // GB51: an idle host thread that returned from an export using Mutex (with or without spawning
+    // exports in the same library) must not silence deadlock detection.
+    const idleHostSrc = readFileSync(join(root, "tests/fixtures/idle_host/Main.tz"), "utf8");
+    const idleHostC = join(root, "tests/fixtures/idle_host/host.c");
+    const idleNoSpreadSrc = idleHostSrc.replace(/export def spread[\s\S]*?Array\.sum \(ref squares\)\n\n/, "");
+    for (const [variant, src, modes, extraC] of [
+      ["spawning", idleHostSrc, ["0", "1", "2"], []],
+      ["nonspawning", idleNoSpreadSrc, ["0", "2"], ["-DNO_SPREAD"]],
+    ]) {
+      const dir = join(temporary, `idle-host-${variant}`);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "Main.tz"), src);
+      cli(["build", dir, "--emit", "header", "-o", join(dir, "lib.h")]);
+      for (const [label, flags] of [["O0", ["-O0"]], ["O3", ["-O3"]], ["fast", ["--backend", "fast"]]]) {
+        const obj = join(dir, `lib-${label}.o`);
+        const exe = join(dir, `host-${label}`);
+        cli(["build", dir, "--emit", "object", ...flags, "-o", obj]);
+        execute(process.env.TSUZURI_CLANG ?? "clang", ["-std=c11", "-O1", "-pthread", ...extraC, `-I${dir}`, idleHostC, obj, "-o", exe]);
+        for (const mode of modes) {
+          const dead = spawnSync(exe, [mode], { encoding: "utf8", timeout: 10_000 });
+          assert.ifError(dead.error);
+          assert.notEqual(dead.status, 0, `idle_host ${variant} ${label} mode=${mode} should trap`);
+          assert.match(dead.stderr, /all tzroutines are asleep - deadlock!/, `idle_host ${variant} ${label} mode=${mode}\n${dead.stderr}`);
+          runs++;
+        }
+      }
+    }
+
     // GB37: a host thread that wakes a parked wait through a shared anchor (alive, or after
     // release when it extracted a wake-capable value) is not falsely reported as deadlocked, while
     // true deadlocks still trap.

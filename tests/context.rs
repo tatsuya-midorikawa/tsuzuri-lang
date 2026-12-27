@@ -75,6 +75,20 @@ fn the_operations_have_their_types() {
     // A deadline is a timer of a boundary: the program waits and stops its timers at the end.
     assert!(llvm::spawns(&module));
     assert!(ir.contains("call void @tsuzuri_tz_boundary_leave(ptr %tz.scope)"));
+    assert_eq!(
+        ir.lines()
+            .filter(|line| *line == "declare void @tsuzuri_tz_chan_unused(ptr)")
+            .count(),
+        1,
+        "Context.done emits one tsuzuri_tz_chan_unused declaration"
+    );
+}
+
+#[test]
+fn channel_release_without_context_done_omits_unused_hook() {
+    let module = accepts("let ch: Channel<unit> = Channel.make 1\n0\n");
+    let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
+    assert!(!ir.contains("tsuzuri_tz_chan_unused"), "{ir}");
 }
 
 #[test]

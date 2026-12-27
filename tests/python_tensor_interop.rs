@@ -136,6 +136,11 @@ fn roundtrip_c64 v = Tensor.own v
         );
     }
 
+    assert!(
+        ir1.contains("define internal ptr @tz.tensor.bool_data("),
+        "missing bool view normalization helper IR definition"
+    );
+
     let table = bindings::table(&module);
     let find_export = |name: &str| {
         table["exports"]
@@ -181,6 +186,19 @@ fn non_tensor_modules_omit_all_tensor_declarations_and_helpers() {
     let py = bindings::python(&fixture, "native", false);
     assert!(!py.contains("TensorBuffer"));
     assert!(!py.contains("from_dlpack"));
+    let ir = llvm::emit_target(&fixture, llvm::Entry::Library, false).unwrap();
+    assert!(!ir.contains("tz.tensor.bool_data"));
+
+    let (dir, f64_module) = check_ok(
+        "f64_only_no_bool_helper",
+        "export def sum_f64 :: ref Tensor.View<f64> -> f64 = \\v -> Tensor.fold (\\acc x -> acc + x) 0.0 v\n",
+    );
+    let f64_ir = llvm::emit_target(&f64_module, llvm::Entry::Library, false).unwrap();
+    assert!(
+        !f64_ir.contains("tz.tensor.bool_data"),
+        "modules without ref Tensor.View<bool> must not emit @tz.tensor.bool_data"
+    );
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]

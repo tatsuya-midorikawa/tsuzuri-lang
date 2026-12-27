@@ -134,6 +134,38 @@ pub fn rpath_error(value: &str) -> Option<String> {
     })
 }
 
+/// GD07: whether `path` is a regular file whose leading magic bytes identify a self-contained
+/// object file or non-thin static archive (not a C/assembly source, linker script, `.tbd`,
+/// LLVM bitcode, or thin archive `!<thin>\n`).
+fn is_self_contained_link_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 8];
+    let mut read_len = 0;
+    while read_len < header.len() {
+        match file.read(&mut header[read_len..]) {
+            Ok(0) => break,
+            Ok(n) => read_len += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    let bytes = &header[..read_len];
+    bytes.starts_with(b"!<arch>\n")
+        || bytes.starts_with(&[0x7f, 0x45, 0x4c, 0x46])
+        || bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
+        || bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe])
+        || bytes.starts_with(&[0x00, 0x00, 0xff, 0xff])
+        || (bytes.len() >= 2 && matches!(bytes[..2], [0x64, 0x86] | [0x64, 0xaa]))
+}
+
 impl LinkInputs {
     pub fn is_empty(&self) -> bool {
         self.paths.is_empty()
@@ -144,8 +176,9 @@ impl LinkInputs {
             && self.rpaths.is_empty()
     }
 
-    /// PB17 Phase 2: whether all link inputs are explicit regular files whose contents can be hashed
-    /// directly into `build_key` and `input_build_key` without dynamic directory searches.
+    /// PB17 Phase 2 / GD07: whether all link inputs are explicit self-contained binary files
+    /// (objects or non-thin static archives) whose contents alone determine the linker output and
+    /// can be hashed directly into `build_key`, `input_build_key`, and `runner_build_key`.
     pub fn is_cacheable(&self) -> bool {
         self.libraries.is_empty()
             && self.search.is_empty()
@@ -155,7 +188,7 @@ impl LinkInputs {
             && self
                 .paths
                 .iter()
-                .all(|path| fs::metadata(path).is_ok_and(|meta| meta.is_file()))
+                .all(|path| is_self_contained_link_file(path))
     }
 
     pub fn has_macos_inputs(&self) -> bool {
@@ -2081,13 +2114,25 @@ pub fn tzlib_output_error(emit: Emit, output: &Path) -> Option<Diagnostic> {
 /// The error for an output path that `--emit app` cannot use (M15): the bundle is a directory `Name.app`,
 /// and `Name` names its executable (`Contents/MacOS/Name` and `CFBundleExecutable`).
 pub fn app_output_error(emit: Emit, output: &Path) -> Option<Diagnostic> {
-    if emit != Emit::App || app_executable_name(output).is_some() {
+    if emit != Emit::App {
         return None;
     }
-    Some(driver_error_of(
-        DiagnosticKind::OutputExtensionInvalid,
-        "app output must end with '.app'; its file name, without the extension, names the executable",
-    ))
+    let Some(stem) = app_executable_name(output) else {
+        return Some(driver_error_of(
+            DiagnosticKind::OutputExtensionInvalid,
+            "app output must end with '.app'; its file name, without the extension, names the executable",
+        ));
+    };
+    if let Some(bad) = stem.chars().find(|&c| !crate::plist::xml_character(c)) {
+        return Some(driver_error_of(
+            DiagnosticKind::OutputExtensionInvalid,
+            format!(
+                "app output name cannot be written to Info.plist: it contains non-XML character U+{:04X}",
+                bad as u32
+            ),
+        ));
+    }
+    None
 }
 
 /// `Name` of a bundle path `…/Name.app`.
@@ -5804,6 +5849,14 @@ fn build_complete_keyed_inner(
                 && sys_libraries.is_empty()
                 && sys_frameworks.is_empty()
                 && (io_runtime || os_runtime || net_runtime || gpu_runtime),
+            shared_stdin: options.emit == Emit::Executable
+                && options.target == Target::Native
+                && os_runtime
+                && io_runtime
+                && links.is_empty()
+                && sys_libraries.is_empty()
+                && sys_frameworks.is_empty()
+                && !has_user_extern_in_ir(module, &runtime_symbols),
             async_preempt,
             objc_pools,
             os_version_runtime,
@@ -6798,7 +6851,7 @@ fn build_complete_keyed_inner(
             if relative_thinlto_units {
                 linker.current_dir(&temporary.path);
             }
-            let thinlto_args = thinlto_native_link_args(
+            let mut thinlto_args = thinlto_native_link_args(
                 effective_options,
                 platform,
                 &clang_prog,
@@ -6807,6 +6860,20 @@ fn build_complete_keyed_inner(
                     .as_ref()
                     .map(profile::PreparedProfile::cache_field),
             );
+            if !thinlto_args.is_empty() && !bundled_launcher(&clang_prog) {
+                let lto_objects = temporary.path.join("lto-objects");
+                fs::create_dir_all(&lto_objects).map_err(|error| {
+                    io_error("create ThinLTO object directory", &lto_objects, error)
+                })?;
+                // Keep ThinLTO native objects in the build's temporary directory until `dsymutil`
+                // reads them, instead of Clang's auto-deleted `$TMPDIR/thinlto-XXXXXX` (GC04).
+                thinlto_args.extend([
+                    OsString::from("-Xlinker"),
+                    OsString::from("-object_path_lto"),
+                    OsString::from("-Xlinker"),
+                    lto_objects.into_os_string(),
+                ]);
+            }
             isolate_linker_tmp(&mut linker, &temporary.path, &thinlto_args)?;
             linker
                 .args(target_args(platform, macos_choice))
@@ -9631,19 +9698,12 @@ fn thinlto_native_link_args(
     }
     if platform.mach_o() {
         let uses_lld = env::var_os(LINKER_VARIABLE).is_some_and(|v| v == "lld");
-        if uses_lld {
-            args.push(format!("-Wl,--thinlto-jobs={jobs}").into());
-            if let Some(dir) = cache_dir {
-                args.push(format!("-Wl,--thinlto-cache-dir={}", dir.display()).into());
-                args.push(
-                    "-Wl,--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m"
-                        .into(),
-                );
-            }
-        } else if let Some(dir) = cache_dir {
-            args.push(format!("-Wl,-cache_path_lto,{}", dir.display()).into());
-        }
-        return args;
+        return mach_o_thinlto_link_args(
+            options.optimization,
+            uses_lld,
+            jobs,
+            cache_dir.as_deref(),
+        );
     }
     if has_lld_for_elf(clang) {
         if !platform.cross() && !env::var_os(LINKER_VARIABLE).is_some_and(|v| v == "lld") {
@@ -9656,6 +9716,30 @@ fn thinlto_native_link_args(
                 "-Wl,--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m".into(),
             );
         }
+    }
+    args
+}
+
+/// Mach-O ThinLTO link flags for Apple `ld64` and `ld64.lld` (GC05): both linkers take
+/// `-cache_path_lto <dir>` for the ThinLTO cache directory (not ELF LLD's `--thinlto-cache-dir=`),
+/// while `--thinlto-jobs` and `--thinlto-cache-policy` are passed only to `ld64.lld`.
+fn mach_o_thinlto_link_args(
+    optimization: OptLevel,
+    uses_lld: bool,
+    jobs: usize,
+    cache_dir: Option<&Path>,
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![optimization.flag().into(), "-flto=thin".into()];
+    if uses_lld {
+        args.push(format!("-Wl,--thinlto-jobs={jobs}").into());
+        if let Some(dir) = cache_dir {
+            args.push(format!("-Wl,-cache_path_lto,{}", dir.display()).into());
+            args.push(
+                "-Wl,--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m".into(),
+            );
+        }
+    } else if let Some(dir) = cache_dir {
+        args.push(format!("-Wl,-cache_path_lto,{}", dir.display()).into());
     }
     args
 }
@@ -9764,6 +9848,7 @@ struct NativeCConfig<'a> {
     stack_runtime: bool,
     report_runtime: bool,
     no_blocking_hooks: bool,
+    shared_stdin: bool,
     async_preempt: bool,
     objc_pools: bool,
     os_version_runtime: bool,
@@ -9824,6 +9909,24 @@ struct RuntimeJobOutcome {
     result: Result<(), Diagnostic>,
     messages: Vec<String>,
     wrote_cache: bool,
+}
+
+/// GB98: whether a user module's `extern` function remains referenced in the emitted IR
+/// (in which case host C or libc functions such as `getchar` may read `FILE* stdin` directly).
+fn has_user_extern_in_ir(
+    module: &CheckedModule,
+    runtime_symbols: &crate::runtime_cache::RuntimeSymbols,
+) -> bool {
+    module.functions.iter().any(|function| {
+        function.origin.module == crate::check::ModuleOrigin::User
+            && match &function.body.kind {
+                crate::check::TypedExprKind::HostCall(import, _) => {
+                    (!import.lowers_inline() || import.objc.is_some())
+                        && runtime_symbols.contains(&import.native_symbol)
+                }
+                _ => false,
+            }
+    })
 }
 
 fn native_c_source(cfg: &NativeCConfig<'_>) -> String {
@@ -9907,6 +10010,11 @@ fn native_c_source(cfg: &NativeCConfig<'_>) -> String {
         || cfg.tzroutine_runtime;
     if cfg.platform.windows() && other_parts {
         source.insert_str(0, WINDOWS_CRT_FEATURES);
+    }
+    // GB98: share the stdin read-ahead buffer between io.c and os.c in standalone executables
+    // that include both without host C or user externs.
+    if cfg.shared_stdin {
+        source.insert_str(0, "#define TZ_SHARED_STDIN 1\n");
     }
     source
 }

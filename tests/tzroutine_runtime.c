@@ -299,6 +299,69 @@ static void test_select(void) {
     free(quit);
 }
 
+/* GC29: first select choice of fresh tzroutines (1,000 alive together) and fresh OS threads (200
+ * created sequentially) must distribute uniformly across two ready arms. */
+typedef struct {
+    tzr_chan *a, *b;
+    _Atomic int64_t hits[2];
+    int sleep_first;
+} select_fresh_ctx;
+
+static void select_fresh_pick(select_fresh_ctx *ctx) {
+    if (ctx->sleep_first) CHECK(tsuzuri_tz_sleep(10000000) == 0);
+    int64_t v = 1;
+    tzr_scase cases[2] = {
+        {.c = ctx->a, .elem = &v, .send = 1},
+        {.c = ctx->b, .elem = &v, .send = 1},
+    };
+    int32_t ok;
+    int64_t k = tsuzuri_tz_select(cases, 2, 1, &ok);
+    CHECK((k == 0 || k == 1) && ok == 1);
+    atomic_fetch_add(&ctx->hits[k], 1);
+}
+
+static void select_fresh_routine(void *env) { select_fresh_pick((select_fresh_ctx *)env); }
+
+#if defined(_WIN32)
+static DWORD WINAPI select_fresh_thread(LPVOID env) {
+    select_fresh_pick((select_fresh_ctx *)env);
+    return 0;
+}
+#else
+static void *select_fresh_thread(void *env) {
+    select_fresh_pick((select_fresh_ctx *)env);
+    return NULL;
+}
+#endif
+
+static void test_select_fresh(void) {
+    select_fresh_ctx rctx = {chan_make(8, 2000), chan_make(8, 2000), {0, 0}, 1};
+    void *scope = tsuzuri_tz_scope_enter();
+    for (int i = 0; i < 1000; i++) tsuzuri_tz_go(select_fresh_routine, &rctx);
+    join(scope);
+    int64_t r0 = atomic_load(&rctx.hits[0]), r1 = atomic_load(&rctx.hits[1]);
+    CHECK(r0 + r1 == 1000 && r0 > 250 && r1 > 250);
+    free(rctx.a);
+    free(rctx.b);
+
+    select_fresh_ctx tctx = {chan_make(8, 400), chan_make(8, 400), {0, 0}, 0};
+    for (int i = 0; i < 200; i++) {
+#if defined(_WIN32)
+        HANDLE th = CreateThread(NULL, 0, select_fresh_thread, &tctx, 0, NULL);
+        CHECK(th != NULL && WaitForSingleObject(th, INFINITE) == WAIT_OBJECT_0 && CloseHandle(th));
+#else
+        pthread_t th;
+        CHECK(pthread_create(&th, NULL, select_fresh_thread, &tctx) == 0 && pthread_join(th, NULL) == 0);
+#endif
+    }
+    int64_t t0 = atomic_load(&tctx.hits[0]), t1 = atomic_load(&tctx.hits[1]);
+    CHECK(t0 + t1 == 200 && t0 > 50 && t1 > 50);
+    free(tctx.a);
+    free(tctx.b);
+    printf("select fresh: routines=%lld/%lld threads=%lld/%lld\n", (long long)r0, (long long)r1, (long long)t0,
+           (long long)t1);
+}
+
 /* 6. select send + recv waiting together, many rounds across routines */
 typedef struct { tzr_chan *in, *out, *stop; int64_t n; } relay;
 static void relayer(void *env) {
@@ -1151,6 +1214,46 @@ static void recover_body(void) {
     CHECK(tsuzuri_tz_sleep(1000000) == 0);
     _exit(46);
 }
+/* GC28 (B): a doomed waiting writer whose removal leaves no writer/waiters must wake sleeping readers. */
+typedef struct {
+    _Atomic uint64_t word;
+    tzr_chan *ready, *release, *done;
+} rw_doom_state;
+static void rw_doom_holder(void *env) {
+    rw_doom_state *st = env;
+    CHECK(tsuzuri_tz_rw_read_lock(&st->word) == 0);
+    int64_t one = 1;
+    CHECK(tsuzuri_tz_chan_send(st->ready, &one, 1) == TZR_OK);
+    CHECK(tsuzuri_tz_chan_recv(st->release, &one, 1) == TZR_CLOSED);
+    tsuzuri_tz_rw_read_unlock(&st->word);
+}
+static void rw_doom_reader(void *env) {
+    rw_doom_state *st = env;
+    while ((atomic_load(&st->word) & TZR_RW_WAITERS) == 0) CHECK(tsuzuri_tz_sleep(100000) == 0);
+    CHECK(tsuzuri_tz_rw_read_lock(&st->word) == 0);
+    tsuzuri_tz_rw_read_unlock(&st->word);
+    int64_t one = 1;
+    CHECK(tsuzuri_tz_chan_send(st->done, &one, 1) == TZR_OK);
+}
+static void rw_doomed_writer_body(void) {
+    start_watchdog();
+    rw_doom_state st = {0, chan_make(8, 1), chan_make(8, 0), chan_make(8, 1)};
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(rw_doom_holder, &st);
+    int64_t v = 0;
+    CHECK(tsuzuri_tz_chan_recv(st.ready, &v, 1) == TZR_OK);
+    tsuzuri_tz_go(rw_doom_reader, &st);
+    CHECK(tsuzuri_tz_rw_write_lock(&st.word) == 2);
+    /* Reader must have been woken by the doomed writer and finish while holder still holds read lock. */
+    CHECK(tsuzuri_tz_chan_recv(st.done, &v, 1) == TZR_OK && v == 1);
+    CHECK(tsuzuri_tz_chan_close(st.release) == TZR_OK);
+    join(scope);
+    CHECK(atomic_load(&st.word) == 0);
+    free(st.ready);
+    free(st.release);
+    free(st.done);
+    _exit(48);
+}
 static void test_detector(void) {
     int s = run_child("child-exit-deadlock");
     CHECK_EXITED(s, 44);
@@ -1160,6 +1263,8 @@ static void test_detector(void) {
     }
     s = run_child("child-recover");
     CHECK_EXITED(s, 46);
+    s = run_child("child-rw-doomed-writer");
+    CHECK_EXITED(s, 48);
     s = run_child_with("child-big-select", "64"); /* 64 KiB stacks */
     CHECK_EXITED(s, 0);
     printf("detector and large select: ok\n");
@@ -2086,6 +2191,60 @@ static void test_rw_writers_first(void) {
     printf("rw writers first: ok\n");
 }
 
+/* GC28 (A): a reader rejected after a write unlock and still blocked > 1 ms later becomes late and
+ * is admitted ahead of waiting writers when the current writer unlocks. Each handoff queues a
+ * relay writer before unlocking so `TZR_RW_WAITERS` is non-zero while the reader wakes and cannot
+ * sneak in ahead of the stage-1 rejection. */
+struct rw_relay {
+    _Atomic int held;
+    _Atomic int release;
+};
+static void rw_relay_writer(void *env) {
+    struct rw_relay *r = (struct rw_relay *)env;
+    CHECK(tsuzuri_tz_rw_write_lock(&pref_word) == 0);
+    atomic_store_explicit(&r->held, 1, memory_order_release);
+    while (atomic_load_explicit(&r->release, memory_order_acquire) == 0) CHECK(tsuzuri_tz_sleep(100000) == 0);
+    tsuzuri_tz_rw_write_unlock(&pref_word);
+}
+static void test_rw_late_reader(void) {
+    for (int round = 0; round < 20; round++) {
+        struct rw_relay r1 = {0, 0};
+        struct rw_relay r2 = {0, 0};
+        atomic_store(&pref_count, 0);
+        CHECK(tsuzuri_tz_rw_write_lock(&pref_word) == 0);
+        void *scope = tsuzuri_tz_scope_enter();
+        tsuzuri_tz_go(pref_reader, NULL);
+        while (queued_waiters((char *)&pref_word + 1) == 0) CHECK(tsuzuri_tz_sleep(100000) == 0);
+        /* Stage 1: queue relay writer 1 so `TZR_RW_WAITERS != 0` forces `pref_reader` to reject
+         * (`saw_write = 1`, recording `since`) and re-park even if scheduled before `r1`. */
+        tsuzuri_tz_go(rw_relay_writer, &r1);
+        while ((atomic_load(&pref_word) & TZR_RW_WAITERS) != TZR_RW_WAITER) CHECK(tsuzuri_tz_sleep(100000) == 0);
+        tsuzuri_tz_rw_write_unlock(&pref_word);
+        while (atomic_load_explicit(&r1.held, memory_order_acquire) == 0 ||
+               queued_waiters((char *)&pref_word + 1) == 0) {
+            CHECK(tsuzuri_tz_sleep(100000) == 0);
+        }
+        /* Hold write lock for 2 ms (> 1 ms threshold), then hand off to relay writer 2 so the
+         * reader either sets `TZR_RW_LATE` under `r2` or beats `r2` directly after becoming late. */
+        CHECK(tsuzuri_tz_sleep(2000000) == 0);
+        tsuzuri_tz_go(rw_relay_writer, &r2);
+        while ((atomic_load(&pref_word) & TZR_RW_WAITERS) != TZR_RW_WAITER) CHECK(tsuzuri_tz_sleep(100000) == 0);
+        atomic_store_explicit(&r1.release, 1, memory_order_release);
+        while (atomic_load_explicit(&r2.held, memory_order_acquire) == 0) CHECK(tsuzuri_tz_sleep(100000) == 0);
+        while (atomic_load(&pref_count) == 0 && (atomic_load(&pref_word) & TZR_RW_LATE) == 0) {
+            CHECK(tsuzuri_tz_sleep(100000) == 0);
+        }
+        tsuzuri_tz_go(pref_writer, (void *)(intptr_t)1);
+        tsuzuri_tz_go(pref_writer, (void *)(intptr_t)2);
+        while ((atomic_load(&pref_word) & TZR_RW_WAITERS) != 2 * TZR_RW_WAITER) CHECK(tsuzuri_tz_sleep(100000) == 0);
+        atomic_store_explicit(&r2.release, 1, memory_order_release);
+        join(scope);
+        CHECK(atomic_load(&pref_count) == 3 && pref_order[0] == 0);
+        CHECK(atomic_load(&pref_word) == 0);
+    }
+    printf("rw late reader: ok\n");
+}
+
 /* Once: 16 callers at once, the function runs once and everyone returns after it */
 static _Atomic uint64_t once_word;
 static _Atomic int64_t once_runs, once_after;
@@ -2193,7 +2352,10 @@ static void *ctx_new(void *parent, int64_t deadline) {
 }
 /* The drop of a handle of a done channel, as the generated code's. */
 static void ctx_done_drop(tzr_chan *c) {
-    if (tsuzuri_tz_chan_release(c)) ctx_block_free(c);
+    if (tsuzuri_tz_chan_release(c)) {
+        if (c->context != NULL) tsuzuri_tz_chan_unused(c);
+        else ctx_block_free(c);
+    }
 }
 /* Whether the done channel is closed, without waiting. */
 static int ctx_closed(void *ctx) {
@@ -2384,6 +2546,104 @@ static void test_context_after(void) {
     CHECK(atomic_load(&func_runs) == 2 && atomic_load(&func_drops) == 2);
     CHECK(atomic_load(&ctx_blocks) == 0 && atomic_load(&timer_blocks) == 0 && pending_timers() == 0);
     printf("context after: ok\n");
+}
+
+static void ctx_done_drop_routine(void *env) {
+    ctx_done_drop((tzr_chan *)env);
+}
+
+/* GB20: done channels and AfterFunc handles keep cancellation and deadlines alive after all
+ * Context handles drop; the deadline stops and blocks free on the last handle of any kind. */
+static void test_context_users(void) {
+    atomic_store(&func_runs, 0);
+    atomic_store(&func_drops, 0);
+    void *scope = tsuzuri_tz_scope_enter();
+    void *root = ctx_new(NULL, INT64_MAX);
+    void *parent = ctx_new(root, INT64_MAX);
+
+    /* 1. Parent cancel reaches done after child Context handle is dropped. */
+    void *child = ctx_new(parent, INT64_MAX);
+    tzr_chan *done_cancel = tsuzuri_tz_ctx_done(child);
+    tsuzuri_tz_ctx_release(child);
+    tsuzuri_tz_ctx_cancel(parent);
+    unsigned char unit = 0;
+    CHECK(tsuzuri_tz_chan_recv(done_cancel, &unit, 1) == TZR_CLOSED);
+    ctx_done_drop(done_cancel);
+
+    /* 2. Deadline reaches done after Context handle is dropped. */
+    void *timed = tsuzuri_tz_ctx_timeout(root, 5000000, ctx_block(), ctx_block_free);
+    tzr_chan *done_timed = tsuzuri_tz_ctx_done(timed);
+    tsuzuri_tz_ctx_release(timed);
+    CHECK(tsuzuri_tz_chan_recv(done_timed, &unit, 1) == TZR_CLOSED);
+    ctx_done_drop(done_timed);
+
+    /* 3. Deadline runs AfterFunc after Context handle is dropped. */
+    void *timed_after = tsuzuri_tz_ctx_timeout(root, 5000000, ctx_block(), ctx_block_free);
+    void *after_run = tsuzuri_tz_ctx_after(timed_after, timer_block(), timer_block_free,
+                                           func_run, func_drop, &func_runs);
+    tsuzuri_tz_ctx_release(timed_after);
+    while (atomic_load(&func_runs) == 0) CHECK(tsuzuri_tz_sleep(1000000) == 0);
+    CHECK(tsuzuri_tz_ctx_stop_after(after_run) == 0);
+    tsuzuri_tz_ctx_free_after(after_run);
+
+    /* 4. 1-hour deadline with 2 done handles and 1 AfterFunc: last drop (done last) stops timer. */
+    tsuzuri_tz_boundary_leave(scope);
+    CHECK(pending_timers() == 0);
+    scope = tsuzuri_tz_scope_enter();
+    int64_t base_blocks = atomic_load(&ctx_blocks);
+    void *h1 = ctx_new(root, tzr_nanotime() + 3600 * (int64_t)1000000000);
+    tzr_chan *d1 = tsuzuri_tz_ctx_done(h1);
+    tzr_chan *d2 = tsuzuri_tz_ctx_done(h1);
+    void *a1 = tsuzuri_tz_ctx_after(h1, timer_block(), timer_block_free, func_run, func_drop, &func_runs);
+    CHECK(pending_timers() == 1 && atomic_load(&ctx_blocks) == base_blocks + 1);
+    tsuzuri_tz_ctx_release(h1);
+    CHECK(pending_timers() == 1 && atomic_load(&ctx_blocks) == base_blocks + 1);
+    tsuzuri_tz_ctx_free_after(a1);
+    CHECK(pending_timers() == 1 && atomic_load(&ctx_blocks) == base_blocks + 1);
+    ctx_done_drop(d1);
+    CHECK(pending_timers() == 1 && atomic_load(&ctx_blocks) == base_blocks + 1);
+    ctx_done_drop(d2);
+    CHECK(pending_timers() == 0 && atomic_load(&ctx_blocks) == base_blocks);
+
+    /* 5. Same 1-hour deadline, dropping AfterFunc last. */
+    void *h2 = ctx_new(root, tzr_nanotime() + 3600 * (int64_t)1000000000);
+    tzr_chan *d3 = tsuzuri_tz_ctx_done(h2);
+    tzr_chan *d4 = tsuzuri_tz_ctx_done(h2);
+    void *a2 = tsuzuri_tz_ctx_after(h2, timer_block(), timer_block_free, func_run, func_drop, &func_runs);
+    CHECK(pending_timers() == 1 && atomic_load(&ctx_blocks) == base_blocks + 1);
+    tsuzuri_tz_ctx_release(h2);
+    CHECK(pending_timers() == 1);
+    ctx_done_drop(d3);
+    ctx_done_drop(d4);
+    CHECK(pending_timers() == 1 && atomic_load(&ctx_blocks) == base_blocks + 1);
+    tsuzuri_tz_ctx_free_after(a2);
+    CHECK(pending_timers() == 0 && atomic_load(&ctx_blocks) == base_blocks);
+
+    tsuzuri_tz_ctx_release(parent);
+    tsuzuri_tz_ctx_release(root);
+    tsuzuri_tz_boundary_leave(scope);
+    CHECK(atomic_load(&ctx_blocks) == 0 && atomic_load(&timer_blocks) == 0 && pending_timers() == 0);
+    printf("context users: ok\n");
+}
+
+/* GB20: race 0..0.2 ms deadlines and parent cancel against dropping done on another tzroutine. */
+static void test_context_done_race(void) {
+    void *root = ctx_new(NULL, INT64_MAX);
+    for (int round = 0; round < 2000; round++) {
+        void *scope = tsuzuri_tz_scope_enter();
+        void *parent = ctx_new(root, INT64_MAX);
+        void *child = tsuzuri_tz_ctx_timeout(parent, (int64_t)(round % 5) * 50000, ctx_block(), ctx_block_free);
+        tzr_chan *done = tsuzuri_tz_ctx_done(child);
+        tsuzuri_tz_go(ctx_done_drop_routine, done);
+        if (round % 3 == 0) tsuzuri_tz_ctx_cancel(parent);
+        tsuzuri_tz_ctx_release(child);
+        if (round % 3 == 1) tsuzuri_tz_ctx_cancel(parent);
+        tsuzuri_tz_ctx_release(parent);
+        tsuzuri_tz_boundary_leave(scope);
+    }
+    tsuzuri_tz_ctx_release(root);
+    CHECK(atomic_load(&ctx_blocks) == 0 && pending_timers() == 0);
+    printf("context done race: ok\n");
 }
 
 /* ---------------------------------------------------------------- Parallel and Routine.scope (TZ11) */
@@ -5952,6 +6212,7 @@ int main(int argc, char **argv) {
     if (only && strcmp(only, "child-exit-deadlock") == 0) exit_deadlock_body();
     if (only && strcmp(only, "child-timer-deadlock") == 0) timer_deadlock_body();
     if (only && strcmp(only, "child-recover") == 0) recover_body();
+    if (only && strcmp(only, "child-rw-doomed-writer") == 0) rw_doomed_writer_body();
     if (only && strcmp(only, "child-report") == 0) report_body();
     if (only && strcmp(only, "child-pseudo-outside") == 0) pseudo_outside_body();
     if (only && strcmp(only, "child-anchor-shared-deadlock") == 0) anchor_shared_deadlock_body();
@@ -5999,6 +6260,7 @@ int main(int argc, char **argv) {
     RUN("mpmc", test_mpmc(1));
     RUN("mpmc", test_mpmc(64));
     RUN("select", test_select());
+    RUN("select_fresh", test_select_fresh());
     RUN("relay", test_relay());
     RUN("mutex", test_mutex());
     RUN("waitgroup", test_waitgroup());
@@ -6031,6 +6293,7 @@ int main(int argc, char **argv) {
     RUN("mutex32", test_mutex32());
     RUN("rwmutex", test_rwmutex());
     RUN("rw_writers_first", test_rw_writers_first());
+    RUN("rw_late_reader", test_rw_late_reader());
     RUN("once", test_once());
     RUN("cond", test_cond());
     RUN("semaphore", test_semaphore());
@@ -6040,6 +6303,8 @@ int main(int argc, char **argv) {
     RUN("context_deadline_race", test_context_deadline_race());
     RUN("context_after", test_context_after());
     RUN("context_expire_boundary", test_context_expire_boundary());
+    RUN("context_users", test_context_users());
+    RUN("context_done_race", test_context_done_race());
     RUN("parallel", test_parallel());
     RUN("scope_run", test_scope_run());
     RUN("blocking_handoff", test_blocking_handoff());

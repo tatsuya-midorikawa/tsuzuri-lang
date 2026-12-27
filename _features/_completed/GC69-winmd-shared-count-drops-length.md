@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | W27・W13 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（推測で対応付けないという文書の約束に合わせる） |
 | 影響 | `tsuzuri bindgen --winmd` が生成する `extern def`。C ヘッダーからの生成では、対応付けを利用者が `--buffer` で指定するので起きない |
@@ -102,12 +102,24 @@ C 側の `ScaleInto` を `for (int i = 0; i < count; i++) result[i] = source[i] 
 
 ## 受け入れ条件
 
-- [ ] `ScaleInto` と `TextAndWidths` の宣言は、どちらのバッファも `@count(…, none)` になり、最後の引数に `i32` と `i32u` が残る。`W2002` は出ない。
-- [ ] `CountFirst` と `OneBuffer` の宣言は、今と 1 バイトも変わらない。
-- [ ] 生成したモジュールが `tsuzuri check app --target x86_64-pc-windows-msvc` と `--target aarch64-pc-windows-msvc` を通る（`app/Main.tz` に `IO.print "ok"` を置く）。
-- [ ] `tests/fixtures/winmd/api.txt` からの出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_ffi bindgen_winmd::` が通る。
+- [x] `ScaleInto` と `TextAndWidths` の宣言は、どちらのバッファも `@count(…, none)` になり、最後の引数に `i32` と `i32u` が残る。`W2002` は出ない。
+- [x] `CountFirst` と `OneBuffer` の宣言は、今と 1 バイトも変わらない。
+- [x] 生成したモジュールが `tsuzuri check app --target x86_64-pc-windows-msvc` と `--target aarch64-pc-windows-msvc` を通る（`app/Main.tz` に `IO.print "ok"` を置く）。
+- [x] `tests/fixtures/winmd/api.txt` からの出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_ffi bindgen_winmd::` が通る。
 
 ## 対象外
 
 - 長さの引数と、渡したスライスの `length` を実行時に比べる検査を生成すること。機能の追加になる。
+
+## 実装と検証（2026-12-27）
+
+- 実装: `src/bindgen_winmd.rs` の `map_api_function` で、引数ループの前に全引数の `native_array_count_param` 参照回数を `count_param_refs` に集計し、`can_absorb_count` ヘルパーで `count_idx == idx + 1` かつ参照回数が 1 回のときだけ長さ引数を吸収するよう修正した。2 つ以上のバッファが共有する長さ引数は各バッファに `@count(k, none)` を付けて引数として残す。
+- フィクスチャ・回帰テスト: `tests/fixtures/winmd/SharedCount.cs`・`tests/fixtures/winmd/SharedCount.winmd`・`tests/fixtures/winmd/README.md` を追加し、`tests/bindgen_winmd.rs` に `gc69_shared_count_parameter_is_preserved`（4 関数の完全一致、`W2002` 0 件、`x86_64-pc-windows-msvc` / `aarch64-pc-windows-msvc` の `tsuzuri check`）を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告なし
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi --status-level pass -E 'test(/bindgen_winmd::/)'`: 11 passed, 0 failed
+  - `tests/fixtures/winmd/api.txt` の生成結果: 修正前後で全ファイル完全一致
+- 文書: `docs/language/01-overview-and-declarations.md` の「win32metadata（`.winmd`）からの生成」に共有長さ引数を残す仕様を追記した（`docs/language.md` の再生成はバッチ統合時に実施）。
+- 変更ファイル: `src/bindgen_winmd.rs`, `docs/language/01-overview-and-declarations.md`, `tests/bindgen_winmd.rs`, `tests/fixtures/winmd/SharedCount.cs`, `tests/fixtures/winmd/SharedCount.winmd`, `tests/fixtures/winmd/README.md`, `_features/_completed/GC69-winmd-shared-count-drops-length.md`, `_features/_completed/GC69-appendix-model.md`

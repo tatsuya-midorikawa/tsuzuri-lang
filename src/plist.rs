@@ -203,6 +203,17 @@ pub fn read(bytes: &[u8]) -> Result<Value, String> {
             "it is larger than {MAX_BYTES} bytes (1 MiB), the limit of a property list here"
         ));
     }
+    read_unbounded(bytes)
+}
+
+/// Reads an XML property list without enforcing [`MAX_BYTES`], for reading existing bundle
+/// `Info.plist` files whose XML escaping and indentation can exceed the 1 MiB user-input limit.
+pub fn read_unbounded(bytes: &[u8]) -> Result<Value, String> {
+    if bytes.starts_with(b"bplist") {
+        return Err(
+            "it is a binary property list; convert it with 'plutil -convert xml1 <file>'".into(),
+        );
+    }
     let text = std::str::from_utf8(bytes)
         .map_err(|_| "it is not UTF-8; save it as an XML property list in UTF-8".to_owned())?;
     let mut reader = Reader {
@@ -214,6 +225,14 @@ pub fn read(bytes: &[u8]) -> Result<Value, String> {
 /// Reads an XML property list whose top-level value is a dictionary.
 pub fn read_dictionary(bytes: &[u8]) -> Result<Dictionary, String> {
     match read(bytes)? {
+        Value::Dict(entries) => Ok(entries),
+        _ => Err("its top-level value must be a <dict>".into()),
+    }
+}
+
+/// Reads an XML property list whose top-level value is a dictionary, without enforcing [`MAX_BYTES`].
+pub fn read_dictionary_unbounded(bytes: &[u8]) -> Result<Dictionary, String> {
+    match read_unbounded(bytes)? {
         Value::Dict(entries) => Ok(entries),
         _ => Err("its top-level value must be a <dict>".into()),
     }
@@ -419,7 +438,12 @@ impl<'a> Reader<'a> {
                 "apos" => '\'',
                 _ => {
                     let scalar = match reference.strip_prefix("#x") {
-                        Some(hex) if !hex.is_empty() => u32::from_str_radix(hex, 16).ok(),
+                        Some(hex)
+                            if !hex.is_empty()
+                                && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+                        {
+                            u32::from_str_radix(hex, 16).ok()
+                        }
                         Some(_) => None,
                         None => reference
                             .strip_prefix('#')
@@ -553,7 +577,7 @@ impl<'a> Reader<'a> {
 }
 
 /// The characters of XML 1.0 text.
-fn xml_character(character: char) -> bool {
+pub fn xml_character(character: char) -> bool {
     matches!(character, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
 }
 
@@ -591,7 +615,7 @@ fn valid_real(text: &str) -> bool {
 /// `YYYY-MM-DDTHH:MM:SSZ` with a day that the month has.
 fn valid_date(text: &str) -> bool {
     let bytes = text.as_bytes();
-    if bytes.len() != 20 {
+    if bytes.len() != 20 || !text.is_ascii() {
         return false;
     }
     let number = |range: std::ops::Range<usize>| -> Option<u32> {
@@ -759,8 +783,22 @@ mod tests {
             "2026-11-28T24:00:00Z",
             "2026-11-28 09:30:00Z",
             "2026-11-28T09:30:00",
+            "le 28 décembre 2026",
+            "令和8年11月28日",
+            "202é-11-28T09:30:0Z",
         ] {
             assert!(!valid_date(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn rejects_signed_hex_character_reference() {
+        let bad = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>a</key><string>&#x+41;</string></dict></plist>";
+        let error = read_dictionary(bad).unwrap_err();
+        assert!(error.contains("&#x+41;"), "{error}");
+
+        let good = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>a</key><string>&#x41;</string></dict></plist>";
+        let entries = read_dictionary(good).unwrap();
+        assert_eq!(entries.get(&Key::new("a")), Some(&Value::string("A")));
     }
 }

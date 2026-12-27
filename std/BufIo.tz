@@ -123,7 +123,9 @@ def rem :: ref Cursor -> ref [ubyte] = \source -> ref source.data[source.pos ..<
 instance ByteRead<File.Handle> {
     fn read_into buffer handle =
         if buffer.length == 0 then Result.Ok 0
-        else File.read_into (deref handle) buffer
+        else
+            let limit = if buffer.length > 1073741824 then 1073741824 else buffer.length
+            File.read_into (deref handle) (ref mut buffer[0 ..< limit])
 }
 
 instance ByteWrite<File.Handle> {
@@ -177,7 +179,7 @@ private pure def invalid_count_error :: own unit -> Error = \_unit -> IoError (O
 
 /// Buffered byte reader with a fixed-capacity reusable `[ubyte]` buffer.
 /// Invariant: `buf.length >= 1` and `0 <= pos <= filled <= buf.length`.
-record BufReader<'r> { inner: 'r, buf: [ubyte], pos: i64, filled: i64 }
+record BufReader<'r> { inner: 'r, buf: [ubyte], pos: i64, filled: i64, partial: i64, partial_end: i64 }
 
 /// Buffered byte writer with a fixed-capacity reusable `[ubyte]` buffer.
 /// Invariant: `buf.length >= 1` and `0 <= filled <= buf.length`.
@@ -200,7 +202,7 @@ def reader :: own 'r -> BufReader<'r> = \inner -> reader_cap 8192 inner
 /// ```
 def reader_cap :: own i64 -> own 'r -> BufReader<'r> = \capacity inner ->
     assert (capacity >= 1)
-    BufReader { inner: inner, buf: Array.create capacity 0uy, pos: 0, filled: 0 }
+    BufReader { inner: inner, buf: Array.create capacity 0uy, pos: 0, filled: 0, partial: 0, partial_end: 0 }
 
 /// Fixed buffer capacity in bytes of `source`.
 ///
@@ -392,8 +394,8 @@ def read_exact :: ByteRead<'r> => ref mut [ubyte..] -> ref mut BufReader<'r> -> 
 /// Scans with SIMD `Bytes.find` and appends bytes up to and including `delimiter` (or EOF)
 /// onto `output`, capped at `max_bytes` appended bytes (`max_bytes < 0` returns `InvalidInput`).
 /// Returns `Ok 0` at immediate EOF, `Ok n` when `delimiter` or EOF is reached within `max_bytes`,
-/// or `Error LimitExceeded` after appending `max_bytes` bytes without seeing `delimiter` (leaving
-/// all subsequent bytes buffered in `source` without loss or duplication).
+/// or `Error LimitExceeded` / `Error (IoError _)` with any bytes already read appended to `output`
+/// (leaving all subsequent bytes buffered in `source` without loss or duplication).
 ///
 /// ```tsuzuri run=4%20ok:%0A
 /// let mut r = BufIo.reader_cap 3 (BufIo.chunked_cursor 2 (Utf8String.to_bytes u8"ok:\nrest"))
@@ -437,7 +439,10 @@ def read_until :: ByteRead<'r> => own ubyte -> own i64 -> ref mut Vec<ubyte> -> 
 /// Appends one line onto `output` with trailing `\n` or `\r\n` stripped (even when `\r` and `\n`
 /// arrive in separate chunks), scanning at most `max_bytes` raw bytes including the line ending.
 /// Returns `Ok true` when a line (including an empty line or a final unterminated line) was read,
-/// `Ok false` at immediate EOF, or `Error LimitExceeded` / `Error (IoError _)`.
+/// `Ok false` at immediate EOF, or `Error LimitExceeded` / `Error (IoError _)` with any bytes
+/// already read appended to `output`. Calling `read_line` again with the same `output` and no
+/// intervening reads continues the same line (including `\r\n` stripping and unterminated EOF);
+/// call `Vec.clear_mut` only after a line returns `Ok true`.
 ///
 /// ```tsuzuri run=alpha|beta||tail|false
 /// let raw = Utf8String.to_bytes u8"alpha\r\nbeta\n\r\ntail"
@@ -455,17 +460,27 @@ def read_until :: ByteRead<'r> => own ubyte -> own i64 -> ref mut Vec<ubyte> -> 
 /// ```
 def read_line :: ByteRead<'r> => own i64 -> ref mut Vec<ubyte> -> ref mut BufReader<'r> -> Result<bool, Error> = \max_bytes output source ->
     let start_len = Vec.len output
+    let before = if start_len == source.partial_end then source.partial else 0
     match read_until 10uy max_bytes output source with
-    | Result.Error error -> Result.Error error
-    | Result.Ok 0 -> Result.Ok false
+    | Result.Error error ->
+        let now_len = Vec.len output
+        source.partial = before + (now_len - start_len)
+        source.partial_end = now_len
+        Result.Error error
     | Result.Ok count ->
-        let end_index = start_len + count - 1
-        if (Vec.as_slice output)[end_index] == 10uy then
-            let trim =
-                if count >= 2 && (Vec.as_slice output)[end_index - 1] == 13uy then 2
-                else 1
-            Vec.truncate_mut (start_len + count - trim) output
-        Result.Ok true
+        source.partial = 0
+        source.partial_end = 0
+        let total = before + count
+        if total == 0 then Result.Ok false
+        else
+            if count > 0 then
+                let end_index = start_len + count - 1
+                if (Vec.as_slice output)[end_index] == 10uy then
+                    let trim =
+                        if total >= 2 && (Vec.as_slice output)[end_index - 1] == 13uy then 2
+                        else 1
+                    Vec.truncate_mut (start_len + count - trim) output
+            Result.Ok true
 
 /// Shared reference to the underlying stream of `source`.
 ///

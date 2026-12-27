@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | TZ04・TZ01・TZ09 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書のとおりの一様乱数にする修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 新しい tzroutine と、`export` を呼ぶ新しい OS スレッドの 1 回目の `select`。native の `-O0`・`-O3`・`--backend fast` と、`--wasm-feature jspi` の wasm32 |
@@ -89,11 +89,23 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムを既定・`-O0`・`--backend fast` で 10 回ずつ実行すると、どの回も、1000 個の tzroutine の両方のアームが 400〜600 回になる。
-- [ ] 3 つのアームがすべてできる `select` を 1000 個の新しい tzroutine が 1 回ずつ呼ぶプログラムを 10 回実行すると、どのアームも 233〜433 回になる。
-- [ ] `--wasm-feature jspi` の wasm32 で、新しいインスタンスの最初の 200 個の tzroutine が、どちらのアームも 60〜140 回選ぶ。
-- [ ] `node tests/tzroutine_runtime.mjs` が、足した `select_fresh` と今ある `select` を含めて通る。
-- [ ] `node tests/features.mjs target/debug/tsuzuri select` が通る。
+- [x] 再現プログラムを既定・`-O0`・`--backend fast` で 10 回ずつ実行すると、どの回も、1000 個の tzroutine の両方のアームが 400〜600 回になる。
+- [x] 3 つのアームがすべてできる `select` を 1000 個の新しい tzroutine が 1 回ずつ呼ぶプログラムを 10 回実行すると、どのアームも 233〜433 回になる。
+- [x] `--wasm-feature jspi` の wasm32 で、新しいインスタンスの最初の 200 個の tzroutine が、どちらのアームも 60〜140 回選ぶ。
+- [x] `node tests/tzroutine_runtime.mjs` が、足した `select_fresh` と今ある `select` を含めて通る。
+- [x] `node tests/features.mjs target/debug/tsuzuri select` が通る。
+
+## 実装と検証（2026-12-27）
+
+- **実装**: `src/runtime/tzroutine.c` と `src/runtime/tzroutine-jspi.h` の `tzr_rand` の直後に、単調増加カウンタ（`static _Atomic uint64_t serial`、`memory_order_relaxed`）× `0x9E3779B97F4A7C15ULL` とレコードアドレスを splitmix64 の最終段で混合する `tzr_seed(const void *record)`（0 の場合は 1）を追加し、ネイティブ 4 か所（`tzr_m` 2 か所・擬似 G・新規 G）および JSPI 1 か所（新規 G）のシード生成を置換した。
+- **検証**:
+  - 2 アーム再現（1,000 tzroutine、各 10 回）: 既定 470〜530 / 1000、`-O0` 479〜521 / 1000、`--backend fast` 476〜524 / 1000（修正前は 1000/0・0/1000）。
+  - 3 アーム（1,000 tzroutine、10 回）: 各アーム 308〜351 / 1000。
+  - `node tests/features.mjs target/debug/tsuzuri select`: 11 cases passed。
+  - `node tests/tzroutine_wasm.mjs target/debug/tsuzuri`: JSPI `-O0`・`-O3` すべて通過。
+  - `tests/tzroutine_runtime.c` の `select` および新規 `select_fresh`（同時 1,000 tzroutine と順次 200 OS スレッド）: `-O0`・`-O3`（P=1,2,4）・TSan・ASan すべて通過（`routines=478/522`〜`526/474`、`threads=88/112`〜`115/85`）。
+  - `sh scripts/check-runtime-includes.sh`: 通過。
+- **変更ファイル**: `src/runtime/tzroutine.c`, `src/runtime/tzroutine-jspi.h`, `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `_features/_completed/GC29-select-first-choice-of-new-tzroutines-is-not-random.md`, `_features/_completed/GC29-appendix-model.md`.
 
 ## 対象外
 

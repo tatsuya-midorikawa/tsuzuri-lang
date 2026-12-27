@@ -805,14 +805,8 @@ fn existing_info(directory: &Path) -> Option<Dictionary> {
     if !metadata.is_file() {
         return None;
     }
-    let mut bytes = Vec::new();
-    fs::File::open(&path)
-        .and_then(|file| {
-            file.take(plist::MAX_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-        })
-        .ok()?;
-    plist::read_dictionary(&bytes).ok()
+    let bytes = fs::read(&path).ok()?;
+    plist::read_dictionary_unbounded(&bytes).ok()
 }
 
 fn string_of<'a>(entries: &'a Dictionary, key: &str) -> Option<&'a str> {
@@ -829,32 +823,77 @@ fn file_name_of(path: &Path) -> String {
         .into_owned()
 }
 
-/// Whether there is something at `path` that the build will replace, after checking that it may: a
-/// directory, not a symbolic link, whose `Info.plist` satisfies `owned`. A marker file cannot record the
-/// owner, because any file that is added to `Contents` breaks the signature.
-fn replaceable(
-    path: &Path,
-    owned: impl Fn(&Dictionary) -> bool,
-    what: &str,
-) -> Result<bool, Diagnostic> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(io_error("inspect output", path, error)),
-    };
-    let ours = metadata.is_dir()
-        && !metadata.file_type().is_symlink()
-        && existing_info(path).is_some_and(|entries| owned(&entries));
-    if ours {
-        Ok(true)
-    } else {
-        Err(driver_error_of(
+/// Ownership check for an existing directory that [`publish`] may replace.
+enum Ownership<'a> {
+    Bundle {
+        bundle_id: &'a str,
+        executable: &'a str,
+    },
+    Dsym {
+        bundle_id: &'a str,
+    },
+    Sidecar,
+}
+
+impl Ownership<'_> {
+    fn matches(&self, path: &Path) -> bool {
+        if matches!(self, Self::Sidecar) {
+            return true;
+        }
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return false;
+        }
+        existing_info(path).is_some_and(|entries| match self {
+            Self::Bundle {
+                bundle_id,
+                executable,
+            } => {
+                string_of(&entries, "CFBundleIdentifier") == Some(*bundle_id)
+                    && string_of(&entries, "CFBundleExecutable") == Some(*executable)
+            }
+            Self::Dsym { bundle_id } => {
+                let dsym_id = dsym_identifier(bundle_id);
+                string_of(&entries, "CFBundlePackageType") == Some("dSYM")
+                    && string_of(&entries, "CFBundleIdentifier") == Some(dsym_id.as_str())
+            }
+            Self::Sidecar => true,
+        })
+    }
+
+    fn not_owned_error(&self, output: &Path) -> Diagnostic {
+        let what = match self {
+            Self::Bundle { bundle_id, .. } => {
+                format!("a bundle that tsuzuri built for '{bundle_id}'")
+            }
+            Self::Dsym { bundle_id } => format!("the dSYM of '{bundle_id}'"),
+            Self::Sidecar => unreachable!("sidecars have no ownership check"),
+        };
+        driver_error_of(
             DiagnosticKind::AppOutputNotOwned,
             format!(
                 "'{}' exists and is not {what}; remove it or choose another output",
-                file_name_of(path)
+                file_name_of(output)
             ),
-        ))
+        )
+    }
+}
+
+/// Whether there is something at `path` that the build will replace, after checking that it may: a
+/// directory, not a symbolic link, whose `Info.plist` satisfies `ownership`. A marker file cannot
+/// record the owner, because any file that is added to `Contents` breaks the signature.
+fn replaceable(path: &Path, ownership: &Ownership<'_>) -> Result<bool, Diagnostic> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(io_error("inspect output", path, error)),
+    }
+    if ownership.matches(path) {
+        Ok(true)
+    } else {
+        Err(ownership.not_owned_error(path))
     }
 }
 
@@ -883,22 +922,13 @@ impl Outputs {
     ) -> Result<[bool; 3], Diagnostic> {
         let bundle = replaceable(
             &self.bundle,
-            |entries| {
-                string_of(entries, "CFBundleIdentifier") == Some(bundle_id)
-                    && string_of(entries, "CFBundleExecutable") == Some(executable)
+            &Ownership::Bundle {
+                bundle_id,
+                executable,
             },
-            &format!("a bundle that tsuzuri built for '{bundle_id}'"),
         )?;
-        let dsym_id = dsym_identifier(bundle_id);
         let dsym = match &self.dsym {
-            Some(path) => replaceable(
-                path,
-                |entries| {
-                    string_of(entries, "CFBundlePackageType") == Some("dSYM")
-                        && string_of(entries, "CFBundleIdentifier") == Some(dsym_id.as_str())
-                },
-                &format!("the dSYM of '{bundle_id}'"),
-            )?,
+            Some(path) => replaceable(path, &Ownership::Dsym { bundle_id })?,
             None => false,
         };
         let traps = match &self.traps {
@@ -994,33 +1024,259 @@ fn macos_input_holds(inputs: &Inputs, root: &Path, settings: &MacosSettings, pat
         .any(|input| fs::canonicalize(input).is_ok_and(|input| target.starts_with(input)))
 }
 
-/// Moves each staged output to its place, first moving what is there into `temporary`. When a move
-/// fails, the outputs that were already replaced are put back, so either all of them are new or all are
-/// as they were.
+struct PublishItem<'a> {
+    staged: PathBuf,
+    output: &'a Path,
+    previous: bool,
+    ownership: Ownership<'a>,
+}
+
+/// A `.tsuzuri-publish-<digest>.lock` regular file older than this is treated as left behind by an
+/// interrupted publisher (`publish` only runs a few local `rename` and metadata checks).
+const STALE_PUBLISH_LOCK_AGE: std::time::Duration = std::time::Duration::from_secs(30);
+const PUBLISH_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const PUBLISH_LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+fn publish_lock_path(output: &Path) -> PathBuf {
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut hash = crate::cache::Sha256::new();
+    let name_bytes = output
+        .file_name()
+        .map(OsStr::as_encoded_bytes)
+        .unwrap_or_default();
+    hash.update(name_bytes);
+    let hex = hash.hex();
+    // Bounded 54-byte ASCII name (`.tsuzuri-publish-<32hex>.lock`) so long valid bundle names
+    // (e.g. 240-byte `.app`) never hit OS 255-byte filename limits (`ENAMETOOLONG`).
+    parent.join(format!(".tsuzuri-publish-{}.lock", &hex[..32]))
+}
+
+fn is_stale_publish_lock(
+    path: &Path,
+    now: std::time::SystemTime,
+    stale_age: std::time::Duration,
+) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return false;
+    }
+    meta.modified()
+        .ok()
+        .and_then(|modified| now.duration_since(modified).ok())
+        .is_some_and(|age| age >= stale_age)
+}
+
+#[cfg(unix)]
+fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Exclusive per-output lock files held for the duration of `publish` so concurrent Tsuzuri
+/// publishers cannot displace each other's `rename_no_replace` placeholder or interleave backups
+/// and rollbacks. Uses atomic `O_CREAT | O_EXCL` (`create_new(true)`) with bounded hashed names
+/// and stale-lock recovery so it stays 100% safe Rust 1.85+.
+struct PublishLocks(Vec<(PathBuf, Option<(u64, u64)>)>);
+
+impl PublishLocks {
+    fn acquire(items: &[PublishItem<'_>]) -> Result<Self, Diagnostic> {
+        Self::acquire_with(items, PUBLISH_LOCK_WAIT, STALE_PUBLISH_LOCK_AGE)
+    }
+
+    fn acquire_with(
+        items: &[PublishItem<'_>],
+        max_wait: std::time::Duration,
+        stale_age: std::time::Duration,
+    ) -> Result<Self, Diagnostic> {
+        let mut targets: Vec<(PathBuf, &Path)> = items
+            .iter()
+            .map(|item| (publish_lock_path(item.output), item.output))
+            .collect();
+        targets.sort_by(|a, b| a.0.cmp(&b.0));
+        targets.dedup_by(|a, b| a.0 == b.0);
+
+        let mut held = Self(Vec::with_capacity(targets.len()));
+        for (lock, output) in targets {
+            let started = std::time::Instant::now();
+            let mut last_error = None;
+            let mut acquired = false;
+            loop {
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&lock)
+                {
+                    Ok(mut file) => {
+                        let _ = writeln!(file, "{}", std::process::id());
+                        let id = file_identity(&lock);
+                        held.0.push((lock.clone(), id));
+                        acquired = true;
+                        break;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        last_error = Some(error);
+                        if is_stale_publish_lock(&lock, std::time::SystemTime::now(), stale_age) {
+                            let stale_id = file_identity(&lock);
+                            // Re-check identity right before unlink so we never remove a freshly
+                            // created live publisher's lock if another process recovered first.
+                            let same = stale_id.is_none() || file_identity(&lock) == stale_id;
+                            if same {
+                                let _ = fs::remove_file(&lock);
+                            }
+                            continue;
+                        }
+                        if started.elapsed() >= max_wait {
+                            break;
+                        }
+                        std::thread::sleep(PUBLISH_LOCK_POLL);
+                    }
+                    Err(error) => {
+                        return Err(io_error("lock output for publication", output, error));
+                    }
+                }
+            }
+            if !acquired {
+                let error = last_error.unwrap_or_else(|| {
+                    io::Error::new(io::ErrorKind::AlreadyExists, "output publication lock held")
+                });
+                return Err(io_error("lock output for publication", output, error));
+            }
+        }
+        Ok(held)
+    }
+}
+
+impl Drop for PublishLocks {
+    fn drop(&mut self) {
+        for (lock, id) in self.0.drain(..).rev() {
+            // Only remove the lock file if it is still the file this process created.
+            if id.is_none() || file_identity(&lock) == id {
+                let _ = fs::remove_file(lock);
+            }
+        }
+    }
+}
+
+/// Moves `from` to `to` without replacing an existing file, symlink, or directory (including an
+/// empty directory created concurrently).
+///
+/// Uses only safe std primitives (`-F unsafe-code`):
+/// - For non-directories: `fs::hard_link` atomically fails with `AlreadyExists` if `to` exists,
+///   then unlinks `from`.
+/// - For directories on Unix: `fs::create_dir` atomically fails with `AlreadyExists` if `to`
+///   already exists (even as an empty directory), claiming `to` exclusively before `fs::rename`
+///   atomically replaces that empty placeholder (and fails with `ENOTEMPTY` if another actor
+///   populates `to` in between; rollback verifies `(dev, ino)` still matches our placeholder
+///   before calling `remove_dir` so a concurrent replacement is never deleted).
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(from)?.is_dir() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            fs::create_dir(to)?;
+            let placeholder = fs::symlink_metadata(to).ok().map(|m| (m.dev(), m.ino()));
+            if let Err(error) = fs::rename(from, to) {
+                if let Some(id) = placeholder {
+                    if fs::symlink_metadata(to)
+                        .ok()
+                        .is_some_and(|m| (m.dev(), m.ino()) == id)
+                    {
+                        let _ = fs::remove_dir(to);
+                    }
+                }
+                return Err(error);
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            match fs::symlink_metadata(to) {
+                Ok(_) => Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "output path is now occupied",
+                )),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+                Err(error) => Err(error),
+            }
+        }
+    } else {
+        fs::hard_link(from, to)?;
+        let _ = fs::remove_file(from);
+        Ok(())
+    }
+}
+
+fn restore_backup(backup: &Path, output: &Path) -> io::Result<()> {
+    rename_no_replace(backup, output)
+}
+
+/// Moves each staged output to its place, first moving what is there into `temporary` and rechecking
+/// ownership of the backed-up directory. When a move fails, only outputs placed by this build are
+/// discarded and any backup is restored if its slot is still empty, so concurrent outputs and foreign
+/// directories are never deleted.
 fn publish(
-    items: &[(PathBuf, &Path, bool)],
+    items: &[PublishItem<'_>],
     temporary: &mut TemporaryDirectory,
 ) -> Result<(), Diagnostic> {
+    let _locks = PublishLocks::acquire(items)?;
     let mut published: Vec<(&Path, PathBuf, bool)> = Vec::new();
+    let mut backed_up: Option<(&Path, PathBuf)> = None;
     let result = (|| {
-        for (index, (staged, output, previous)) in items.iter().enumerate() {
+        for (index, item) in items.iter().enumerate() {
             let backup = temporary.path.join(format!("previous-{index}"));
-            if *previous {
-                fs::rename(output, &backup)
-                    .map_err(|error| io_error("back up output", output, error))?;
+            if item.previous {
+                fs::rename(item.output, &backup)
+                    .map_err(|error| io_error("back up output", item.output, error))?;
+                if !matches!(item.ownership, Ownership::Sidecar) && !item.ownership.matches(&backup)
+                {
+                    backed_up = Some((item.output, backup));
+                    return Err(item.ownership.not_owned_error(item.output));
+                }
             }
-            if let Err(error) = fs::rename(staged, output) {
-                // The slot of this item is empty now: put its own backup back before the others.
-                published.push((output, backup, *previous));
-                return Err(io_error("publish output", output, error));
+            if let Err(error) = rename_no_replace(&item.staged, item.output) {
+                if item.previous {
+                    backed_up = Some((item.output, backup));
+                }
+                return Err(io_error("publish output", item.output, error));
             }
-            published.push((output, backup, *previous));
+            published.push((item.output, backup, item.previous));
         }
         Ok(())
     })();
     let Err(error) = result else {
         return Ok(());
     };
+    let restore_failed = |temporary: &mut TemporaryDirectory,
+                          output: &Path,
+                          restore_error: io::Error| {
+        temporary.keep();
+        driver_error_of(
+            DiagnosticKind::OutputPublicationFailed,
+            format!(
+                "output publication failed ({}) and '{}' could not be restored ({restore_error}); recovery files remain in '{}'",
+                error.message,
+                output.display(),
+                temporary.path.display()
+            ),
+        )
+    };
+    if let Some((output, backup)) = backed_up {
+        if let Err(restore_error) = restore_backup(&backup, output) {
+            return Err(restore_failed(temporary, output, restore_error));
+        }
+    }
     for (index, (output, backup, previous)) in published.into_iter().enumerate().rev() {
         let discarded = temporary.path.join(format!("discarded-{index}"));
         let removed = match fs::rename(output, &discarded) {
@@ -1029,22 +1285,13 @@ fn publish(
         };
         let restored = removed.and_then(|()| {
             if previous {
-                fs::rename(&backup, output)
+                restore_backup(&backup, output)
             } else {
                 Ok(())
             }
         });
         if let Err(restore_error) = restored {
-            temporary.keep();
-            return Err(driver_error_of(
-                DiagnosticKind::OutputPublicationFailed,
-                format!(
-                    "output publication failed ({}) and '{}' could not be restored ({restore_error}); recovery files remain in '{}'",
-                    error.message,
-                    output.display(),
-                    temporary.path.display()
-                ),
-            ));
+            return Err(restore_failed(temporary, output, restore_error));
         }
     }
     Err(error)
@@ -1237,12 +1484,30 @@ pub fn build_app(
         bundle_id,
         &executable,
     )?;
-    staged.push((staged_bundle, outputs.bundle.as_path(), bundle));
+    staged.push(PublishItem {
+        staged: staged_bundle,
+        output: outputs.bundle.as_path(),
+        previous: bundle,
+        ownership: Ownership::Bundle {
+            bundle_id,
+            executable: &executable,
+        },
+    });
     if let (Some(directory), Some(path)) = (staged_dsym, &outputs.dsym) {
-        staged.push((directory, path.as_path(), dsym));
+        staged.push(PublishItem {
+            staged: directory,
+            output: path.as_path(),
+            previous: dsym,
+            ownership: Ownership::Dsym { bundle_id },
+        });
     }
     if let (Some(file), Some(path)) = (staged_traps, &outputs.traps) {
-        staged.push((file, path.as_path(), traps));
+        staged.push(PublishItem {
+            staged: file,
+            output: path.as_path(),
+            previous: traps,
+            ownership: Ownership::Sidecar,
+        });
     }
     publish(&staged, &mut temporary)?;
     temporary.close()?;
@@ -1285,5 +1550,232 @@ mod tests {
         }
         assert_eq!(mach_o_min_version(&bytes), Some((10, 15, 4)));
         assert_eq!(minimum_system_version((10, 15, 4)), "10.15.4");
+    }
+
+    #[test]
+    fn publish_keeps_foreign_directory_when_previous_is_false() {
+        let root =
+            std::env::temp_dir().join(format!("tsuzuri-gc02-publish-false-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let output = root.join("Probe.app");
+        fs::create_dir_all(&output).unwrap();
+        let note = output.join("my-notes.txt");
+        fs::write(&note, "keep me").unwrap();
+
+        let mut temporary = TemporaryDirectory::new(&root).unwrap();
+        let staged = temporary.path.join("Probe.app");
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("staged.txt"), "new").unwrap();
+
+        let error = publish(
+            &[PublishItem {
+                staged,
+                output: &output,
+                previous: false,
+                ownership: Ownership::Bundle {
+                    bundle_id: "dev.example.probe",
+                    executable: "Probe",
+                },
+            }],
+            &mut temporary,
+        )
+        .unwrap_err();
+        drop(temporary);
+
+        assert_eq!(error.code, "E2001");
+        assert!(
+            error.message.contains("cannot publish output"),
+            "{}",
+            error.message
+        );
+        assert_eq!(fs::read_to_string(&note).unwrap(), "keep me");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn publish_restores_foreign_bundle_when_previous_is_true() {
+        let root =
+            std::env::temp_dir().join(format!("tsuzuri-gc02-publish-true-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let output = root.join("Probe.app");
+        let contents = output.join("Contents");
+        fs::create_dir_all(&contents).unwrap();
+        let foreign_plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.example.other</string><key>CFBundleExecutable</key><string>Probe</string></dict></plist>\n";
+        fs::write(contents.join("Info.plist"), foreign_plist).unwrap();
+        let note = output.join("my-notes.txt");
+        fs::write(&note, "other bundle").unwrap();
+
+        let mut temporary = TemporaryDirectory::new(&root).unwrap();
+        let staged = temporary.path.join("Probe.app");
+        fs::create_dir_all(&staged).unwrap();
+
+        let error = publish(
+            &[PublishItem {
+                staged,
+                output: &output,
+                previous: true,
+                ownership: Ownership::Bundle {
+                    bundle_id: "dev.example.probe",
+                    executable: "Probe",
+                },
+            }],
+            &mut temporary,
+        )
+        .unwrap_err();
+        drop(temporary);
+
+        assert_eq!(error.code, "E2003");
+        assert_eq!(error.kind, Some(DiagnosticKind::AppOutputNotOwned.id()));
+        assert_eq!(fs::read_to_string(&note).unwrap(), "other bundle");
+        assert_eq!(
+            fs::read_to_string(contents.join("Info.plist")).unwrap(),
+            foreign_plist
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn publish_and_restore_refuse_to_replace_empty_concurrent_dir_or_file() {
+        let root =
+            std::env::temp_dir().join(format!("tsuzuri-gc02-no-replace-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        // Publication must not replace a concurrently created empty directory when `previous` is false.
+        let output = root.join("Race.app");
+        fs::create_dir_all(&output).unwrap();
+        let mut temporary = TemporaryDirectory::new(&root).unwrap();
+        let staged = temporary.path.join("Race.app");
+        fs::create_dir_all(staged.join("Contents")).unwrap();
+        let error = publish(
+            &[PublishItem {
+                staged,
+                output: &output,
+                previous: false,
+                ownership: Ownership::Bundle {
+                    bundle_id: "dev.example.race",
+                    executable: "Race",
+                },
+            }],
+            &mut temporary,
+        )
+        .unwrap_err();
+        drop(temporary);
+        assert_eq!(error.code, "E2001");
+        assert!(output.is_dir() && !output.join("Contents").exists());
+
+        // Recovery (`restore_backup`) must not replace a concurrently created empty directory or file.
+        let backup_dir = root.join("backup-dir");
+        fs::create_dir_all(backup_dir.join("marker")).unwrap();
+        let restore_err = restore_backup(&backup_dir, &output).unwrap_err();
+        assert_eq!(restore_err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(backup_dir.join("marker").is_dir());
+        assert!(!output.join("marker").exists());
+
+        let backup_file = root.join("backup-sidecar");
+        let existing_file = root.join("existing-sidecar");
+        fs::write(&backup_file, "old").unwrap();
+        fs::write(&existing_file, "concurrent").unwrap();
+        let file_err = restore_backup(&backup_file, &existing_file).unwrap_err();
+        assert_eq!(file_err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&existing_file).unwrap(), "concurrent");
+        assert_eq!(fs::read_to_string(&backup_file).unwrap(), "old");
+
+        // Concurrent `publish` calls racing on a new output serialize via `PublishLocks`: exactly
+        // one succeeds, the winner's output stays intact, and no lock file remains.
+        let racing_output = root.join("Concurrent.app");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for worker in 0..2 {
+            let root = root.clone();
+            let output = racing_output.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let mut temp = TemporaryDirectory::new(&root).unwrap();
+                let staged = temp.path.join("Concurrent.app");
+                fs::create_dir_all(staged.join("Contents")).unwrap();
+                fs::write(staged.join("Contents/worker"), format!("{worker}")).unwrap();
+                barrier.wait();
+                let res = publish(
+                    &[PublishItem {
+                        staged,
+                        output: &output,
+                        previous: false,
+                        ownership: Ownership::Bundle {
+                            bundle_id: "dev.example.concurrent",
+                            executable: "Concurrent",
+                        },
+                    }],
+                    &mut temp,
+                );
+                drop(temp);
+                res.is_ok()
+            }));
+        }
+        let successes: usize = handles
+            .into_iter()
+            .map(|h| usize::from(h.join().unwrap()))
+            .sum();
+        assert_eq!(successes, 1, "exactly one concurrent publisher must win");
+        let winner = fs::read_to_string(racing_output.join("Contents/worker")).unwrap();
+        assert!(winner == "0" || winner == "1", "winner={winner:?}");
+        assert!(!publish_lock_path(&racing_output).exists());
+
+        // Long valid bundle names (240 bytes) must hash to a bounded lock filename (<= 54 bytes)
+        // and publish cleanly without hitting OS 255-byte filename limits (`ENAMETOOLONG`).
+        let long_name = format!("{}.app", "A".repeat(236));
+        let long_output = root.join(&long_name);
+        let long_lock = publish_lock_path(&long_output);
+        assert!(
+            long_lock.file_name().unwrap().len() <= 64,
+            "lock name too long: {}",
+            long_lock.display()
+        );
+        let mut long_temp = TemporaryDirectory::new(&root).unwrap();
+        let long_staged = long_temp.path.join(&long_name);
+        fs::create_dir_all(long_staged.join("Contents")).unwrap();
+        publish(
+            &[PublishItem {
+                staged: long_staged,
+                output: &long_output,
+                previous: false,
+                ownership: Ownership::Bundle {
+                    bundle_id: "dev.example.long",
+                    executable: "Long",
+                },
+            }],
+            &mut long_temp,
+        )
+        .unwrap();
+        drop(long_temp);
+        assert!(long_output.join("Contents").is_dir());
+        assert!(!long_lock.exists());
+
+        // A stale lock file left behind by an interrupted publisher is recovered cleanly.
+        let stale_output = root.join("Stale.app");
+        let stale_lock = publish_lock_path(&stale_output);
+        fs::write(&stale_lock, "999999\n").unwrap();
+        let recovered = PublishLocks::acquire_with(
+            &[PublishItem {
+                staged: root.join("unused"),
+                output: &stale_output,
+                previous: false,
+                ownership: Ownership::Sidecar,
+            }],
+            std::time::Duration::from_millis(50),
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+        assert!(stale_lock.exists());
+        drop(recovered);
+        assert!(!stale_lock.exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

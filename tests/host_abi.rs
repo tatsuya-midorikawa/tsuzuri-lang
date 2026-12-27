@@ -720,6 +720,19 @@ fn seq_hold n =
 
 export def seq_release :: i64 -> i64
 fn seq_release held = if Anchor.release_shared held then 1 else 0
+
+export def bump_mutex :: i64 -> i64
+fn bump_mutex n =
+    let cell = Mutex.create n
+    Mutex.with_lock (ref cell) (\v -> { deref v += 1; deref v })
+
+export def read_shared_array_cb :: i64 -> i64
+fn read_shared_array_cb token =
+    let readers: [ref Atomic<i64> -> i64] = [\c -> Atomic.load c]
+    let f = readers[0]
+    match Anchor.read_shared f token with
+    | Result.Ok v -> v
+    | Result.Error _ -> -1
 "#;
     let pure_module = analyze(pure_ir_source).unwrap();
     let ir = tsuzuri::llvm::emit(&pure_module, tsuzuri::llvm::Entry::Library).unwrap();
@@ -732,14 +745,30 @@ fn seq_release held = if Anchor.release_shared held then 1 else 0
         let body = def_body(&ir, pure_export);
         assert!(
             !body.contains("@tsuzuri_tz_scope_enter")
-                && !body.contains("@tsuzuri_tz_boundary_leave"),
-            "{pure_export} must not enter/leave a tzroutine scope:\n{body}"
+                && !body.contains("@tsuzuri_tz_boundary_leave")
+                && !body.contains("@tsuzuri_tz_host_enter")
+                && !body.contains("@tsuzuri_tz_host_leave"),
+            "{pure_export} must not enter/leave a tzroutine scope or host mark:\n{body}"
         );
         assert!(
             !body.contains("probe-stack"),
             "{pure_export} must not carry probe-stack:\n{body}"
         );
     }
+    let bump_body = def_body(&ir, "tz_bump_mutex");
+    assert!(
+        !bump_body.contains("@tsuzuri_tz_scope_enter")
+            && bump_body.contains("call ptr @tsuzuri_tz_host_enter()")
+            && bump_body.contains("call void @tsuzuri_tz_host_leave(ptr %tz.host.mark)"),
+        "tz_bump_mutex must use host enter/leave marks without a spawn scope:\n{bump_body}"
+    );
+    let anchor_body = def_body(&ir, "tz_read_shared_array_cb");
+    assert!(
+        !anchor_body.contains("@tsuzuri_tz_scope_enter")
+            && anchor_body.contains("call ptr @tsuzuri_tz_host_enter()")
+            && anchor_body.contains("call void @tsuzuri_tz_host_leave(ptr %tz.host.mark)"),
+        "tz_read_shared_array_cb must use host enter/leave marks without a spawn scope:\n{anchor_body}"
+    );
     assert!(
         !def_body(&ir, "tz.fn.Main.pure_fib").contains("@tz.preempt.poll"),
         "{}",
@@ -874,6 +903,19 @@ fn seq_hold tag =
 
 export def seq_release :: i64 -> i64
 fn seq_release held = if Anchor.release_shared held then 1 else 0
+
+export def bump_mutex :: i64 -> i64
+fn bump_mutex n =
+    let cell = Mutex.create n
+    Mutex.with_lock (ref cell) (\v -> { deref v += 1; deref v })
+
+export def read_shared_array_cb :: i64 -> i64
+fn read_shared_array_cb token =
+    let readers: [ref Atomic<i64> -> i64] = [\c -> Atomic.load c]
+    let f = readers[0]
+    match Anchor.read_shared f token with
+    | Result.Ok v -> v
+    | Result.Error _ -> -1
 "#;
     let runtime_module = analyze(runtime_source).unwrap();
     let runtime_ir = tsuzuri::llvm::emit(&runtime_module, tsuzuri::llvm::Entry::Library).unwrap();

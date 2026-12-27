@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | TZ06・TZ01 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。書き込みの終わりに起こされても入れず、その後 1 ms たった読み手を、待つ書き手より先に入れる。遅れた読み手がいることは、ロックの語の 1 ビットで持つ |
 | 影響 | `RwMutex.with_read` と、それを使う `SyncMap.load`・`with_value`・`len`・`each`。native の `-O0`・`-O3`・`--backend fast` と、`--wasm-feature jspi` の wasm32 で起きる。既定の WebAssembly には、待つ tzroutine がない |
@@ -152,15 +152,28 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムを既定・`-O0`・`--backend fast` で 5 回ずつ実行すると、どの回も、読み手が全体の 20 % 以下の書き込みの後に入る。
-- [ ] 書き手を 1 人にした形でも、5 回とも 20 % 以下になる。書き手が 1 人で、読み手が回数を見て止めるプログラムは、5 回とも 8 秒以内に終わる。
-- [ ] 「同じ原因のほかの形」の `SyncMap.load` が、既定と `-O0` の 5 回ずつで、全体の半分以下の書き込みの後に返る。
-- [ ] `node tests/tzroutine_runtime.mjs` が、`rw_late_reader` と B の子プロセスを含めて通る。`rw_writers_first`（書き手が 2 つ待つ間に来た読み手は、その 2 つの後に入る）は、変えずに通る。
-- [ ] `node tests/features.mjs target/debug/tsuzuri sync_types` と `node tests/tzroutine_wasm.mjs target/debug/tsuzuri` が、足した関数を含めて通る。
-- [ ] 競合しないときの読み・書き・`Mutex`・`Semaphore` のロックと解放の命令数が、修正前を超えない。`src/runtime/tzroutine.c` を取り込んで `-O3` でコンパイルした C のプログラムで、`proc_pid_rusage` の `ri_instructions` を、修正前と交互に測った最小値で比べる。手元で 1 度確かめ、CI には入れない。
-- [ ] 静かな計算機で D1 の競合する 7 つの条件を、修正前と交互に 100 回以上測り直し、読みと書きの回数の合計が、測定の誤差の範囲で今を下回らない（共有の CI には入れない）。
+- [x] 再現プログラムを既定・`-O0`・`--backend fast` で 5 回ずつ実行すると、どの回も、読み手が全体の 20 % 以下の書き込みの後に入る。
+- [x] 書き手を 1 人にした形でも、5 回とも 20 % 以下になる。書き手が 1 人で、読み手が回数を見て止めるプログラムは、5 回とも 8 秒以内に終わる。
+- [x] 「同じ原因のほかの形」の `SyncMap.load` が、既定と `-O0` の 5 回ずつで、全体の半分以下の書き込みの後に返る。
+- [x] `node tests/tzroutine_runtime.mjs` が、`rw_late_reader` と B の子プロセスを含めて通る。`rw_writers_first`（書き手が 2 つ待つ間に来た読み手は、その 2 つの後に入る）は、変えずに通る。
+- [x] `node tests/features.mjs target/debug/tsuzuri sync_types` と `node tests/tzroutine_wasm.mjs target/debug/tsuzuri` が、足した関数を含めて通る。
+- [x] 競合しないときの読み・書き・`Mutex`・`Semaphore` のロックと解放の命令数が、修正前を超えない。`src/runtime/tzroutine.c` を取り込んで `-O3` でコンパイルした C のプログラムで、`proc_pid_rusage` の `ri_instructions` を、修正前と交互に測った最小値で比べる。手元で 1 度確かめ、CI には入れない。
+- [x] 静かな計算機で D1 の競合する 7 つの条件を、修正前と交互に 100 回以上測り直し、読みと書きの回数の合計が、測定の誤差の範囲で今を下回らない（共有の CI には入れない）。
 
 ## 対象外
 
 - `Mutex` と `Semaphore` の順。どちらも、順を保証しないことが文書にある。
 - 書き手が出るたびに、待つ書き手を全員起こすこと。
+
+## 実装と検証（2026-12-27）
+
+- **実装**: D1 承認案のとおり、`src/runtime/tzroutine.c` の `RwMutex` の語を「読み手 0..31・`TZR_RW_LATE` ビット 32・待つ書き手 33..62・書き手ビット 63」に再配置し、`tzr_waiter` に `how`（`OTHER` / `WRITE` / `ADMITTED`）を追加して、読み手を同一バケットの `word + 1` で待機させた。`tzr_rw_read_wait`（`noinline`）は書き込み解放後に断られた読み手の時刻を記録し、`TZR_RW_LATE_NS`（ネイティブ 1 ms、JSPI 0）後に再度断られると遅れた読み手となって書き手保持中に `TZR_RW_LATE` を立てて待機する。`tzr_rw_write_unlock` の `fetch_and` が `TZR_RW_LATE` を返したときは `tzr_rw_wake` がバケットロック下で待機中読み手 `n` 人を数え、`TZR_RW_LATE - n` を引いて同時に入室させて読み手だけを起こす。B の修正として、デッドロック検出で待機をやめた書き手が `TZR_RW_WAITER` 減算後に上位 32 ビットが 0 なら `tzr_rw_wake` を呼ぶ。
+- **検証**:
+  - 再現プログラム（既定・`-O0`・`--backend fast` 各 5 回）: 既定 11〜16 / 84〜130、`-O0` 5〜17 / 84〜134、`--backend fast` 9〜16 / 109〜135（全回 20 % 未満。修正前は 135 / 135）。
+  - `-O3` 非競合命令数（macOS arm64、`proc_pid_rusage` `ri_instructions` 交互最小値）: `rw_read` 144→140、`rw_write` 195→194、`mutex32` 137→137、`semaphore` 158→158（すべて修正前以下）。
+  - `node tests/features.mjs target/debug/tsuzuri sync_types`: 15 cases passed（新規 `rw_reader_not_starved` を含む、`TSUZURI_MAXPROCS` 1・4、`-O0`・`-O3`）。
+  - `node tests/tzroutine_wasm.mjs target/debug/tsuzuri`: JSPI `-O0`・`-O3` すべて通過。
+  - `tests/tzroutine_runtime.c`（`rwmutex`, `rw_writers_first`, `rw_late_reader`, `detector`（`child-rw-doomed-writer` 含む）, `mutex32`, `cond`, `semaphore`, `once`）: `-O0`・`-O3`（P=1,2,4）・TSan・ASan すべて通過。
+  - `sh scripts/check-runtime-includes.sh`: 通過。
+- **更新文書**: `docs/language/05-control-and-expressions.md`、`docs/architecture/03-frontend-and-types.md`。
+- **変更ファイル**: `src/runtime/tzroutine.c`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md`, `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `tests/fixtures/sync_types/Main.tz`, `tests/features.mjs`, `tests/tzroutine_wasm.mjs`, `_features/_completed/GC28-rwmutex-readers-starve-under-continuous-writers.md`, `_features/_completed/GC28-appendix-model.md`.

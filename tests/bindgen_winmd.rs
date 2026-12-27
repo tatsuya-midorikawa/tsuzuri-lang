@@ -518,10 +518,20 @@ fn cli_protects_hand_written_files_and_prunes_stale_generated_files() {
     assert!(out_dir.join("System").join("Com_.tz").is_file());
     assert!(out_dir.join("UI").join("WindowsAndMessaging.tz").is_file());
 
-    // 3. Narrow the API list to PtInRect only: stale generated files (Gdi.tz, Com_.tz) are removed,
-    //    while unrelated hand-written files in the same directory are preserved.
+    // 3. Narrow the API list to PtInRect only: stale `--winmd` files (Gdi.tz, Com_.tz) and the
+    //    directories emptied by removing them are deleted, while hand-written files, modules from
+    //    other bindgen frontends (`// header:`, `// sdk:`), and pre-existing empty directories
+    //    (including `.git/refs`) are preserved.
     let helper = out_dir.join("CustomHelper.tz");
     fs::write(&helper, "// user helper\ndef helper :: i64 = 7\n").unwrap();
+    let header_gen = out_dir.join("Shapes.tz");
+    fs::write(&header_gen, format!("{MARKER}\n// header: shapes.h\n")).unwrap();
+    let objc_gen = out_dir.join("AppKit.tz");
+    fs::write(&objc_gen, format!("{MARKER}\r\n// sdk: macosx27.2\r\n")).unwrap();
+    let empty_assets = out_dir.join("assets").join("icons");
+    fs::create_dir_all(&empty_assets).unwrap();
+    let git_refs_heads = out_dir.join(".git").join("refs").join("heads");
+    fs::create_dir_all(&git_refs_heads).unwrap();
     fs::write(&api_path, "PtInRect\n").unwrap();
     let narrowed = Command::new(exe)
         .args([
@@ -539,8 +549,14 @@ fn cli_protects_hand_written_files_and_prunes_stale_generated_files() {
     assert!(out_dir.join("Foundation.tz").is_file());
     assert!(out_dir.join("UI").join("WindowsAndMessaging.tz").is_file());
     assert!(!out_dir.join("Graphics").join("Gdi.tz").exists());
+    assert!(!out_dir.join("Graphics").exists());
     assert!(!out_dir.join("System").join("Com_.tz").exists());
+    assert!(!out_dir.join("System").exists());
     assert!(helper.is_file());
+    assert!(header_gen.is_file());
+    assert!(objc_gen.is_file());
+    assert!(empty_assets.is_dir());
+    assert!(git_refs_heads.is_dir());
 
     // 4. Case-insensitive alias preservation: an existing marked lowercase `foundation.tz` must
     //    survive regeneration on case-insensitive filesystems (Windows / macOS) without being pruned.
@@ -904,5 +920,68 @@ fn trusted_dependency_suppresses_w1010_and_rejects_transitive_trusted() {
     assert!(parsed.dependencies["win32"].trusted);
     assert!(parsed.dependencies["reg"].trusted);
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gc69_shared_count_parameter_is_preserved() {
+    const SHARED_COUNT_WINMD: &[u8] = include_bytes!("fixtures/winmd/SharedCount.winmd");
+    let md = Metadata::read(SHARED_COUNT_WINMD).expect("valid SharedCount.winmd");
+    let info = WinmdHeaderInfo {
+        winmd_name: "SharedCount.winmd",
+        winmd_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        api_name: "api.txt",
+        api_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    };
+    let generated =
+        generate_winmd(&md, "Windows.Win32.Graphics.Poly.*\n", &info).expect("generate shared");
+    assert!(
+        generated.skipped.is_empty(),
+        "expected no W2002 skips, got: {:?}",
+        generated.skipped
+    );
+    let poly = &generated.files["Graphics/Poly.tz"];
+    assert!(
+        poly.contains(
+            "@link(\"poly\")\n@count(2, none)\n@count(3, none)\nextern \"CountFirst\" def count_first :: i32 -> ref mut [i32] -> ref [i32] -> i32\n"
+        ),
+        "unexpected CountFirst:\n{poly}"
+    );
+    assert!(
+        poly.contains(
+            "@link(\"poly\")\n@count(1, i32)\nextern \"OneBuffer\" def one_buffer :: ref [i32] -> i32\n"
+        ),
+        "unexpected OneBuffer:\n{poly}"
+    );
+    assert!(
+        poly.contains(
+            "@link(\"poly\")\n@count(1, none)\n@count(2, none)\nextern \"ScaleInto\" def scale_into :: ref mut [i32] -> ref [i32] -> i32 -> i32\n"
+        ),
+        "unexpected ScaleInto:\n{poly}"
+    );
+    assert!(
+        poly.contains(
+            "@link(\"poly\")\n@count(1, none)\n@count(2, none)\nextern \"TextAndWidths\" def text_and_widths :: ref mut [i32] -> ref mut [i16u] -> i32u -> i32\n"
+        ),
+        "unexpected TextAndWidths:\n{poly}"
+    );
+
+    let dir = scratch_dir("gc69_check");
+    let mod_path = dir.join("Graphics").join("Poly.tz");
+    fs::create_dir_all(mod_path.parent().unwrap()).unwrap();
+    fs::write(&mod_path, poly).unwrap();
+    fs::write(dir.join("Main.tz"), "IO.print \"ok\"\n").unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_tsuzuri"));
+    for target in ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"] {
+        let out = Command::new(exe)
+            .args(["check", dir.to_str().unwrap(), "--target", target])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "check --target {target} failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }

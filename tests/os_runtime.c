@@ -23,6 +23,7 @@
 
 // Every system header of os.c comes before the replacements, so that they change the calls and no declaration.
 #include <errno.h>
+#include <setjmp.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -143,8 +144,14 @@ static int tz_test_posix_spawnp(pid_t *child, const char *file, const posix_spaw
 static _Atomic int64_t tz_test_live_blocks;
 static _Atomic int64_t tz_test_alloc_calls;
 static _Atomic int64_t tz_test_last_alloc_size;
+static int tz_test_trap_next_alloc;
+static jmp_buf tz_test_trap_env;
 
 void *tsuzuri_alloc(int64_t size) {
+    if (tz_test_trap_next_alloc) {
+        tz_test_trap_next_alloc = 0;
+        longjmp(tz_test_trap_env, 1);
+    }
     void *pointer = malloc((size_t)size);
     if (pointer == NULL) abort();
     atomic_fetch_add(&tz_test_live_blocks, 1);
@@ -1060,6 +1067,39 @@ int main(int argc, char **argv) {
         CHECK(tz_test_io_largest == TZ_OS_IO_CHUNK);
         tz_test_io_limit = 0;
 #endif
+    }
+
+    // GC87: an allocation trap during File.read must not leak a handle use count (which would hang
+    // File.close on a regular file), and rejected reads on closed or write-only handles must free
+    // the pre-allocated buffer.
+    {
+        stage = "trapped_read_close";
+        fprintf(stderr, "os_runtime: %s\n", stage);
+        put_file("trap_read.txt", "hello, log");
+        int64_t handle = open_file(0, "trap_read.txt");
+        int64_t live_before = atomic_load(&tz_test_live_blocks);
+        struct tz_os_buffer out;
+        int trapped = 0;
+        if (setjmp(tz_test_trap_env) == 0) {
+            tz_test_trap_next_alloc = 1;
+            (void)tsuzuri_os_handle(&out, 0, handle, 64, NULL, 0);
+        } else {
+            trapped = 1;
+        }
+        tz_test_trap_next_alloc = 0;
+        CHECK(trapped == 1);
+        CHECK(atomic_load(&tz_test_live_blocks) == live_before);
+        CHECK_STATUS(tsuzuri_os_close(handle), 0);
+        CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
+
+        CHECK_STATUS(tsuzuri_os_handle(&out, 0, handle, 64, NULL, 0), tz_os_bad_handle());
+        CHECK(atomic_load(&tz_test_live_blocks) == live_before);
+
+        int64_t write_handle = open_file(1, "trap_write.txt");
+        CHECK_STATUS(tsuzuri_os_handle(&out, 0, write_handle, 64, NULL, 0), tz_os_bad_handle());
+        CHECK(atomic_load(&tz_test_live_blocks) == live_before);
+        CHECK_STATUS(tsuzuri_os_close(write_handle), 0);
+        CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
     }
 
 #if !defined(_WIN32)
