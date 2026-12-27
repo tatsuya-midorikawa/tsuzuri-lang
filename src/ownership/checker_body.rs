@@ -12745,14 +12745,15 @@ impl<'a, 'run> Checker<'a, 'run> {
                         uses(argument, &mut pinned);
                     }
                     if scope && index == 0 {
-                        // Every child reads the shared borrow, which lasts for the call. A value
-                        // that may hold function values needs an environment proven to hold no
-                        // loans, as the elements of `Parallel.map_ref` do.
+                        // Every child reads the shared borrow, which lasts for the call (D-75 /
+                        // GB26). Plain shared borrows (`ref [i64]`, `Tensor.View`, records/tuples
+                        // thereof) stay valid for the synchronous scope; only function/closure
+                        // environments must be proven owned.
                         let referent = argument
                             .ty
                             .dereferenced()
                             .expect("Routine.scope shares a borrow");
-                        if referent.carries_loans(&self.module.types())
+                        if referent.reaches_unproven_function(&self.module.types())
                             && self.shares_borrowed_environment(argument, &value)
                         {
                             return Err(error(DiagnosticKind::TaskScopeSharesBorrowedEnvironment,

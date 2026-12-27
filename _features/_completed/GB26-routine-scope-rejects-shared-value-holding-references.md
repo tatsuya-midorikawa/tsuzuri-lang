@@ -10,7 +10,7 @@
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | TZ11・NC15・F10 |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（借用検査に小さいプログラムを与えて仕様と比べる調査で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない。再現を確かめた担当による試行は「進め方」1 に書いた） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。参照を持つ値の共有を受理する |
 | 影響 | `Routine.scope` の型検査後の所有権検査。最適化レベルとターゲットによらず、`tsuzuri check` で拒否される |
@@ -83,9 +83,9 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が `tsuzuri run` の `-O0` と `-O3` で `40 100 180` を出力する。
-- [ ] 表の `(ref xs, 2)`・`[ref xs, ref xs]`・`Maybe.Some (ref xs)`・`Tensor.view (ref t)` の 4 つを `Routine.scope` で共有するプログラムが、`tsuzuri check` で受理される。
-- [ ] 次のプログラムは、今と同じ文の `E1013`（5 行目）で拒否される。
+- [x] `Main.tz` が `tsuzuri run` の `-O0` と `-O3` で `40 100 180` を出力する。
+- [x] 表の `(ref xs, 2)`・`[ref xs, ref xs]`・`Maybe.Some (ref xs)`・`Tensor.view (ref t)` の 4 つを `Routine.scope` で共有するプログラムが、`tsuzuri check` で受理される。
+- [x] 次のプログラムは、今と同じ文の `E1013`（5 行目）で拒否される。
 
 ```text
 def main :: unit -> i32 = \() ->
@@ -97,9 +97,27 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `(ref xs, 2)` を共有した子が、参照を結果として返す形と、`tzroutine { }` に捕捉する形は、どちらも `E1013` で拒否される。
-- [ ] `cargo nextest run --locked --test suite_concurrency` が通る（`a_shared_temporary_must_hold_no_borrow_just_as_a_named_value_must_not` の期待値は変えない）。
+- [x] `(ref xs, 2)` を共有した子が、参照を結果として返す形と、`tzroutine { }` に捕捉する形は、どちらも `E1013` で拒否される。
+- [x] `cargo nextest run --locked --test suite_concurrency` が通る（`a_shared_temporary_must_hold_no_borrow_just_as_a_named_value_must_not` の期待値は変えない）。
 
 ## 対象外
 
 - `Parallel.map_ref` などの入力配列の要素。要素の型に `Send` が必要なので、参照の要素は別の規則で拒否される。
+
+## 実装と検証（2026-12-27）
+
+- 実装（D-75 D1）:
+  - `src/ownership/checker_body.rs`: `E::Parallel` の `scope && index == 0` 分岐の条件を `referent.carries_loans` から `referent.reaches_unproven_function` へ変更し、参照を持つ `Sync` 値の共有を受理しつつ借用環境を持つ関数値の共有のみ `E1013` で拒否するようにした。
+  - `tests/parallel_chunk_with.rs`: `Routine.scope` へ `Tensor.View` を渡す項目を受理（`emits`）へ更新した。
+  - `tests/concurrency.rs`: `gb26_routine_scope_shares_values_holding_references_and_rejects_borrowed_closures_or_escapes` を追加し、再現プログラムの `-O0`/`-O3` 実行（`40 100 180`）、表の 5 形式の受理、借用捕捉クロージャ（単独・タプル内）・結果での参照返却・子内 `tzroutine` 捕捉の `E1013` 拒否を検証した。
+  - `docs/architecture/03-frontend-and-types.md`: `shares_borrowed_environment` の説明を更新し、`Routine.scope` と `Parallel.*_with` は関数値に届く型（`reaches_unproven_function`）のみ判定する旨を明記した（`docs/architecture.md` の再生成は PW24 統合ブランチへ集約）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_concurrency`: 171 passed, 0 skipped
+- 変更したファイル:
+  - `src/ownership/checker_body.rs`
+  - `tests/parallel_chunk_with.rs`
+  - `tests/concurrency.rs`
+  - `docs/architecture/03-frontend-and-types.md`
+  - `_features/_completed/GB26-routine-scope-rejects-shared-value-holding-references.md`

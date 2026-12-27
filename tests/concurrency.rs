@@ -1385,3 +1385,174 @@ fn channel_lowering_calls_the_runtime_and_closes_by_drop() {
         }
     }
 }
+
+#[test]
+fn gb26_routine_scope_shares_values_holding_references_and_rejects_borrowed_closures_or_escapes() {
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-gb26-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let repro = r#"record Job {r s} { counts: ref {r} [i64], prices: ref {s} [i64] }
+
+def main :: unit -> i32 = \() ->
+    let counts = [1, 2, 3]
+    let prices = [40, 50, 60]
+    let job = Job { counts: ref counts, prices: ref prices }
+    let r = Routine.scope (ref job) 3 (\j i -> j.counts[i] * j.prices[i])
+    do! IO.puts $"{r[0]} {r[1]} {r[2]}"
+    0
+"#;
+    let tz = dir.join("Main.tz");
+    std::fs::write(&tz, repro).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", "--no-cache", opt])
+            .arg(&tz)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "GB26 repro {opt}\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "40 100 180",
+            "GB26 repro {opt}"
+        );
+    }
+
+    // All 5 forms from the ticket table are accepted.
+    for (label, source) in [
+        (
+            "plain_array_ref",
+            r#"def main :: unit -> i32 = \() ->
+    let xs = [1, 2, 3]
+    let r = Routine.scope (ref xs) 3 (\s i -> s[i])
+    let _ = Array.sum (ref r)
+    0
+"#,
+        ),
+        (
+            "tuple_holding_ref",
+            r#"def main :: unit -> i32 = \() ->
+    let xs = [1, 2, 3]
+    let pair = (ref xs, 2i64)
+    let r = Routine.scope (ref pair) 3 (\p i -> match deref p with | (s, k) -> s[i] * k)
+    let _ = Array.sum (ref r)
+    0
+"#,
+        ),
+        (
+            "array_of_refs",
+            r#"def main :: unit -> i32 = \() ->
+    let xs = [1, 2, 3]
+    let arr = [ref xs, ref xs]
+    let r = Routine.scope (ref arr) 3 (\a i -> a[0][i] + a[1][i])
+    let _ = Array.sum (ref r)
+    0
+"#,
+        ),
+        (
+            "maybe_holding_ref",
+            r#"def main :: unit -> i32 = \() ->
+    let xs = [1, 2, 3]
+    let m = Maybe.Some (ref xs)
+    let r = Routine.scope (ref m) 3 (\v i -> match deref v with | Maybe.Some s -> s[i] | Maybe.None -> 0)
+    let _ = Array.sum (ref r)
+    0
+"#,
+        ),
+        (
+            "tensor_view",
+            r#"def main :: unit -> i32 = \() ->
+    let t = Tensor.of_array [3] [1.0, 2.0, 3.0]
+    let v = Tensor.view (ref t)
+    let r = Routine.scope (ref v) 3 (\_ i -> i)
+    let _ = Array.sum (ref r)
+    0
+"#,
+        ),
+    ] {
+        tsuzuri::analyze_current(source)
+            .unwrap_or_else(|err| panic!("{label}: unexpected error {err:?}"));
+    }
+
+    // A closure capturing a borrow (directly or inside a tuple) is still rejected.
+    let borrowed_closure = r#"def main :: unit -> i32 = \() ->
+    let xs = [1, 2, 3]
+    let ys = ref xs
+    let f = \(i: i64) -> ys[i]
+    let r = Routine.scope (ref f) 3 (\g i -> (deref g) i)
+    do! IO.puts (Array.sum (ref r))
+    0
+"#;
+    let err = tsuzuri::analyze_current(borrowed_closure)
+        .expect_err("must reject closure capturing borrow");
+    assert_eq!(err.code, "E1013", "{err:?}");
+    assert_eq!(
+        err.message,
+        "Routine.scope can share only values with proven owned environments"
+    );
+    assert_eq!(
+        borrowed_closure[..err.span.start].matches('\n').count() + 1,
+        5
+    );
+
+    let tuple_with_borrowed_closure = r#"def main :: unit -> i32 = \() ->
+    let xs = [1, 2, 3]
+    let ys = ref xs
+    let f = \(i: i64) -> ys[i]
+    let p = (f, 1i64)
+    let r = Routine.scope (ref p) 3 (\q i -> match deref q with | (g, k) -> g i + k)
+    let _ = Array.sum (ref r)
+    0
+"#;
+    let err = tsuzuri::analyze_current(tuple_with_borrowed_closure)
+        .expect_err("must reject tuple holding borrowed closure");
+    assert_eq!(err.code, "E1013", "{err:?}");
+    assert_eq!(
+        err.message,
+        "Routine.scope can share only values with proven owned environments"
+    );
+
+    // Returning a reference from a scope child or capturing it in a nested tzroutine stays E1013.
+    let return_ref = r#"def main :: unit -> i32 = \() ->
+    let xs = [1, 2, 3]
+    let pair = (ref xs, 2i64)
+    let _r = Routine.scope (ref pair) 3 (\p _i -> match deref p with | (s, _) -> s)
+    0
+"#;
+    let err = tsuzuri::analyze_current(return_ref).expect_err("must reject returning ref");
+    assert_eq!(err.code, "E1013", "{err:?}");
+    assert!(
+        err.message
+            .contains("values that move to another tzroutine or thread must be owned"),
+        "{err:?}"
+    );
+
+    let capture_in_tzroutine = r#"def main :: unit -> i32 = \() ->
+    let xs = [1, 2, 3]
+    let pair = (ref xs, 2i64)
+    let r = Routine.scope (ref pair) 3 (\p i -> match deref p with | (s, _) -> { let _h = tzroutine { let _ = s[i] }; i })
+    let _ = Array.sum (ref r)
+    0
+"#;
+    let err = tsuzuri::analyze_current(capture_in_tzroutine)
+        .expect_err("must reject tzroutine capturing shared ref");
+    assert_eq!(err.code, "E1013", "{err:?}");
+    assert!(
+        err.message
+            .contains("values that move to another tzroutine or thread must be owned"),
+        "{err:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
