@@ -829,7 +829,7 @@ export function auditRepository(root = defaultRoot, options = {}) {
       file: '.github/workflows/ci.yml',
       value: github.ciMedianMinutes,
       threshold: THRESHOLDS.ciWorkflowMinutesTrigger,
-      action: 'Increase `rust` slice count in .github/workflows/ci.yml or give the slowest suite a job of its own, as `suites (matrix)` (GE13).',
+      action: 'Increase `rust` slice count in .github/workflows/ci.yml or split slow suites in `checks (suites)`.',
     });
   }
 

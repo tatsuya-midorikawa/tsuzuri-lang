@@ -109,7 +109,7 @@ PR #389 の測定値です。
 ## テスト計画
 
 - `tests/platforms.mjs`: release コンパイラのキーが全入力を含み `restore-keys` を持たないこと、`-host.yml` が別の release ビルドを行わないこと、PR が PGO のキャッシュを保存しないこと、`--exclude` で外したスイートを別のジョブが実行しなければ失敗すること、`placeReleaseCompiler` が不足したファイルを拒否し実行権限を戻すこと。
-- 削った Rust テストが全体の実行に含まれることを、`cargo nextest list` の結果で照合する。
+- `cargo nextest list` の照合: `fast` から削った 1,141 件は、`--workspace` の 5,282 件にすべて含まれ、テストバイナリも同じファイルだった。`ci.yml` で分けた `--lib` の 1,106 件と `--bins --test '*'` の 4,176 件は、重複なしで 5,282 件に一致した。
 - `ci:full` を付けた PR で、5 ホストの全ジョブが通ること。
 
 ## ドキュメント
