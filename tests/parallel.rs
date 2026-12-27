@@ -729,14 +729,25 @@ let _ = Parallel.init_with_worker 2 (ref cell) (\() -> [10i64]) (\s w _ -> {
 0"#,
         r#"let x = 1i64
 let _ = Parallel.init_with_worker 2 (ref x) (\() -> [\() -> 0i64]) (\_ w _ -> {
-    let r = ref (deref w);
-    Array.write 0 (\() -> r.length) (ref mut (deref w));
+    let local_val = 10i64;
+    let r = ref local_val;
+    Array.write 0 (\() -> deref r) (ref mut (deref w));
     0i64
 })
 0"#,
     ] {
         f22_rejects(source, "E1013");
     }
+    f22_rejects(
+        r#"let x = 1i64
+let _ = Parallel.init_with_worker 2 (ref x) (\() -> [\() -> 0i64]) (\_ w _ -> {
+    let r = ref (deref w);
+    Array.write 0 (\() -> r.length) (ref mut (deref w));
+    0i64
+})
+0"#,
+        "E1014",
+    );
 
     // 4. Outer borrow captured by `body`, `make_worker`, or `step`.
     for source in [

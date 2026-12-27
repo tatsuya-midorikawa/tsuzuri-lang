@@ -5693,6 +5693,7 @@ const suites = {
       ["sync_map", [], 2n * (799n * 800n / 2n) * 1000n + 800n],
       ["sync_arrays", [], 6n * 1000n + 2n * 100n + 6n * 10n + 1n],
       ["rw_reader_not_starved", [], 1n],
+      ["gd47_pattern_callbacks", [], 72023n],
     ],
     traps: [["negative_counter", []], ["mutex_same_nested", []], ["mutex_order_deadlock", []], ["rw_nested", []],
       ["semaphore_over", []], ["semaphore_weight", []]],

@@ -2095,9 +2095,90 @@ fn closed(
         E::Field(value, _) | E::Index(value, _) | E::UnionPayload { value, .. } => {
             closed(value, module, known, locals)
         }
+        E::Binary(BinaryOp::Pipe, left, right) => {
+            let (callee, arguments) = piped_application(right);
+            let total_args = arguments.len() + 1;
+            let complete_closed = match callee.kind {
+                E::Function(crate::check::FunctionRef::User(id)) | E::GenericFunction(id, _) => {
+                    total_args == module.functions[id].parameters.len() && known[id]
+                }
+                _ => false,
+            };
+            complete_closed
+                || (closed(callee, module, known, locals)
+                    && arguments
+                        .iter()
+                        .all(|value| closed(value, module, known, locals))
+                    && closed(left, module, known, locals))
+        }
+        E::Match(m) => {
+            let matched_closed = closed(&m.value, module, known, locals);
+            !m.arms.is_empty()
+                && m.arms.iter().all(|arm| {
+                    let Some(arm_locals) = match_arm_closed_locals(
+                        m.local.id,
+                        matched_closed,
+                        arm,
+                        module,
+                        known,
+                        locals,
+                    ) else {
+                        return false;
+                    };
+                    closed(&arm.body, module, known, &arm_locals)
+                })
+        }
+        E::Try(t) => {
+            closed(&t.body, module, known, locals) && closed(&t.handler, module, known, locals)
+        }
+        // Early return exits the enclosing function; `all_early_returns_closed` checks its value.
+        E::Return(_) => true,
         _ => false,
     }
 }
+
+fn match_arm_closed_locals(
+    subject_id: usize,
+    matched_closed: bool,
+    arm: &crate::check::TypedMatchArm,
+    module: &CheckedModule,
+    known: &[bool],
+    locals: &BTreeMap<usize, bool>,
+) -> Option<BTreeMap<usize, bool>> {
+    if arm.alternatives.is_empty() {
+        return None;
+    }
+    let mut merged: Option<BTreeMap<usize, bool>> = None;
+    for alt in &arm.alternatives {
+        let mut alt_locals = locals.clone();
+        alt_locals.insert(subject_id, matched_closed);
+        for step in &alt.steps {
+            if let crate::check::PatternStep::Bind(local, expr) = step {
+                let ok = !local.mutable && closed(expr, module, known, &alt_locals);
+                alt_locals.insert(local.id, ok);
+            }
+        }
+        for (local, proj) in &alt.bindings {
+            let ok = !local.mutable && closed(proj, module, known, &alt_locals);
+            alt_locals.insert(local.id, ok);
+        }
+        match &mut merged {
+            None => merged = Some(alt_locals),
+            Some(acc) => {
+                for (id, ok) in acc.iter_mut() {
+                    if !alt_locals.get(id).copied().unwrap_or(false) {
+                        *ok = false;
+                    }
+                }
+                for (id, _) in alt_locals {
+                    acc.entry(id).or_insert(false);
+                }
+            }
+        }
+    }
+    merged
+}
+
 fn all_early_returns_closed(
     expression: &TypedExpr,
     module: &CheckedModule,
@@ -2120,6 +2201,69 @@ fn all_early_returns_closed(
                 locals.insert(local.id, ok);
             }
             all_early_returns_closed(result, module, known, &locals)
+        }
+        E::Match(m) => {
+            if !all_early_returns_closed(&m.value, module, known, locals) {
+                return false;
+            }
+            let matched_closed = closed(&m.value, module, known, locals);
+            for arm in &m.arms {
+                let mut merged: Option<BTreeMap<usize, bool>> = None;
+                for alt in &arm.alternatives {
+                    let mut alt_locals = locals.clone();
+                    alt_locals.insert(m.local.id, matched_closed);
+                    for step in &alt.steps {
+                        match step {
+                            crate::check::PatternStep::Test(expr) => {
+                                if !all_early_returns_closed(expr, module, known, &alt_locals) {
+                                    return false;
+                                }
+                            }
+                            crate::check::PatternStep::Bind(local, expr) => {
+                                if !all_early_returns_closed(expr, module, known, &alt_locals) {
+                                    return false;
+                                }
+                                let ok = !local.mutable && closed(expr, module, known, &alt_locals);
+                                alt_locals.insert(local.id, ok);
+                            }
+                        }
+                    }
+                    for (local, proj) in &alt.bindings {
+                        if !all_early_returns_closed(proj, module, known, &alt_locals) {
+                            return false;
+                        }
+                        let ok = !local.mutable && closed(proj, module, known, &alt_locals);
+                        alt_locals.insert(local.id, ok);
+                    }
+                    match &mut merged {
+                        None => merged = Some(alt_locals),
+                        Some(acc) => {
+                            for (id, ok) in acc.iter_mut() {
+                                if !alt_locals.get(id).copied().unwrap_or(false) {
+                                    *ok = false;
+                                }
+                            }
+                            for (id, _) in alt_locals {
+                                acc.entry(id).or_insert(false);
+                            }
+                        }
+                    }
+                }
+                let arm_locals = merged.unwrap_or_else(|| {
+                    let mut fallback = locals.clone();
+                    fallback.insert(m.local.id, matched_closed);
+                    fallback
+                });
+                if let Some(guard) = &arm.guard
+                    && !all_early_returns_closed(guard, module, known, &arm_locals)
+                {
+                    return false;
+                }
+                if !all_early_returns_closed(&arm.body, module, known, &arm_locals) {
+                    return false;
+                }
+            }
+            true
         }
         _ => expression
             .children()

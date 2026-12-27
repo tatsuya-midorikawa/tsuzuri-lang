@@ -1783,3 +1783,16 @@ fn pr97_unmerged_or_patterns_still_reject_alias_and_moves() {
         "E1012",
     );
 }
+
+#[test]
+fn gd47_match_returning_loan_free_maybe_ref_does_not_hold_input_borrow() {
+    let _ = tsuzuri::analyze(
+        r#"def none :: ref string -> Maybe<ref string> = \s -> match s.length with | 0 -> Maybe.None | _ -> Maybe.None
+def main :: unit -> i32 = \() ->
+    let mut s = "hi"
+    let m = none (ref s)
+    s = "bye"
+    match m with | Maybe.Some _ -> 1i32 | Maybe.None -> 0i32
+"#,
+    ).unwrap();
+}
