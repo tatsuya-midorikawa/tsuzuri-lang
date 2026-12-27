@@ -1,0 +1,20 @@
+// GB51: an idle host thread that previously called an export using Mutex (without spawning) must
+// not silence the deadlock detector.
+
+export def spread :: i64 -> i64
+fn spread count =
+    let squares = Parallel.init count (\i -> i * i)
+    Array.sum (ref squares)
+
+export def bump :: i64 -> i64
+fn bump start =
+    let cell = Mutex.create start
+    Mutex.with_lock (ref cell) (\value -> {
+        deref value += 1;
+        deref value
+    })
+
+export def stuck :: i64
+fn stuck =
+    let answers: Channel<i64> = Channel.make 1
+    Maybe.or 0 (Channel.recv answers)

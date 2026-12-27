@@ -351,6 +351,96 @@ try {
     }
     ran += 3;
   }
+
+  // GB51: non-spawning executables where a GCD worker runs a callback using Mutex or
+  // Anchor.read_shared (direct or via an array-loaded callback that emits `tsuzuri_tz_anchor_joins`)
+  // must complete the callback, verify its result, and still report a subsequent deadlock in main.
+  const gb51MutexProj = join(scratch, "gb51-gcd-mutex");
+  mkdirSync(gb51MutexProj);
+  writeFileSync(
+    join(gb51MutexProj, "Main.tz"),
+    [
+      "@trusted",
+      'extern "dispatch_get_global_queue" def global_queue :: i64 -> i64u -> i64',
+      "@trusted",
+      'extern "dispatch_async_f" def async_f :: i64 -> i64 -> (i64 -> unit) -> unit',
+      "@trusted",
+      'extern "dispatch_semaphore_create" def sem_create :: i64 -> i64',
+      "@trusted",
+      'extern "dispatch_semaphore_signal" def sem_signal :: i64 -> i64',
+      "@trusted",
+      'extern "dispatch_semaphore_wait" def sem_wait :: i64 -> i64u -> i64',
+      "@trusted",
+      'extern "usleep" def usleep :: i32u -> i32',
+      "",
+      "def on_done :: i64 -> unit = \\sem ->",
+      "    let cell = Mutex.create 1i64",
+      "    let got = Mutex.with_lock (ref cell) (\\v -> deref v + 1)",
+      '    do! IO.puts $"cb={got}"',
+      "    let _ = sem_signal sem",
+      "    ()",
+      "",
+      "def main :: unit -> i32 = \\() ->",
+      "    let sem = sem_create 0",
+      "    async_f (global_queue 0 0i64u) sem on_done",
+      "    let _ = sem_wait sem 18446744073709551615i64u",
+      "    let _ = usleep 50000i32u",
+      "    let never: Channel<i64> = Channel.make 1",
+      '    do! IO.puts "waiting"',
+      "    do! IO.puts (Maybe.or 0 (Channel.recv never))",
+      "    0",
+      "",
+    ].join("\n"),
+  );
+  const gb51AnchorProj = join(scratch, "gb51-gcd-anchor");
+  mkdirSync(gb51AnchorProj);
+  writeFileSync(
+    join(gb51AnchorProj, "Main.tz"),
+    [
+      "@trusted",
+      'extern "dispatch_get_global_queue" def global_queue :: i64 -> i64u -> i64',
+      "@trusted",
+      'extern "dispatch_async_f" def async_f :: i64 -> i64 -> (i64 -> unit) -> unit',
+      "@trusted",
+      'extern "usleep" def usleep :: i32u -> i32',
+      "",
+      "def on_done :: i64 -> unit = \\token ->",
+      "    let fns: [ref Atomic<i64> -> unit] = [\\(count: ref Atomic<i64>) -> Atomic.store count 7]",
+      "    let reader = fns[0]",
+      "    let _ = Anchor.read_shared reader token",
+      "    ()",
+      "",
+      "def main :: unit -> i32 = \\() ->",
+      "    let token = Anchor.detach_shared (Anchor.create_shared (Atomic.create 0i64))",
+      "    async_f (global_queue 0 0i64u) token on_done",
+      "    let mut observed = 0i64",
+      "    while observed != 7 do",
+      "        observed = match Anchor.read_shared (\\(count: ref Atomic<i64>) -> Atomic.load count) token with | Result.Ok v -> v | Result.Error _ -> -1",
+      "        if observed != 7 then { let _ = usleep 1000i32u; () }",
+      '    do! IO.puts $"cb={observed}"',
+      "    let _ = usleep 50000i32u",
+      "    let _ = Anchor.release_shared token",
+      "    let never: Channel<i64> = Channel.make 1",
+      '    do! IO.puts "waiting"',
+      "    do! IO.puts (Maybe.or 0 (Channel.recv never))",
+      "    0",
+      "",
+    ].join("\n"),
+  );
+  for (const [name, proj, expectedCb] of [
+    ["mutex", gb51MutexProj, "cb=2"],
+    ["anchor", gb51AnchorProj, "cb=7"],
+  ]) {
+    for (const optimization of ["-O0", "-O3"]) {
+      const exe = join(scratch, `gb51-${name}${optimization}`);
+      must(compiler, ["build", proj, optimization, "-o", exe], { env });
+      const dead = run(exe, [], { env, timeout: 10_000 });
+      assert.notEqual(dead.status, 0, `gb51 gcd ${name} ${optimization}`);
+      assert.match(dead.stdout, new RegExp(`^${expectedCb}\\nwaiting\\n`), `gb51 gcd ${name} ${optimization} stdout: ${dead.stdout}`);
+      assert.match(dead.stderr, /all tzroutines are asleep - deadlock!/, `gb51 gcd ${name} ${optimization}`);
+      ran += 1;
+    }
+  }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

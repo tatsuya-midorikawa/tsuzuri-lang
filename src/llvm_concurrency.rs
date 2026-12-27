@@ -23,6 +23,13 @@ pub(crate) struct ConcurrencyPlan {
     /// `tsuzuri_test_run`, `tsuzuri_bench_sample`) that can conservatively reach a spawning
     /// primitive (or `Parallel.*` on native targets).
     pub(crate) scope_boundaries: BTreeSet<String>,
+    /// Native `export` wrappers (`tz_<export>`) outside `scope_boundaries` that can conservatively
+    /// reach a tzroutine runtime call (`tzr_current`, GB51) and therefore need host entry/leave
+    /// marks without a spawn scope.
+    pub(crate) host_boundaries: BTreeSet<String>,
+    /// `CheckedFunction` IDs that can conservatively reach a tzroutine runtime call (`tzr_current`,
+    /// GB51), used to mark non-spawning host callbacks on native targets.
+    pub(crate) runtime_reachable_ids: BTreeSet<usize>,
     /// Whether `module.entry` can conservatively reach a spawning primitive (used by `console_main`
     /// for `@main`'s `@tsuzuri_tz_scope_enter` / `@tsuzuri_tz_boundary_leave`).
     pub(crate) entry_reaches_spawn: bool,
@@ -565,6 +572,7 @@ struct GraphBuilder<'a> {
     direct_spawn_entries: BTreeSet<usize>,
     direct_spawns: Vec<bool>,
     direct_parallel: Vec<bool>,
+    direct_runtime: Vec<bool>,
     has_host_call: Vec<bool>,
     escaped_by_key: BTreeMap<Type, BTreeSet<usize>>,
     escaped_capture_drops: BTreeMap<Type, BTreeSet<usize>>,
@@ -632,6 +640,7 @@ impl<'a> GraphBuilder<'a> {
             direct_spawn_entries: BTreeSet::new(),
             direct_spawns: vec![false; count],
             direct_parallel: vec![false; count],
+            direct_runtime: vec![false; count],
             has_host_call: vec![false; count],
             escaped_by_key: BTreeMap::new(),
             escaped_capture_drops: BTreeMap::new(),
@@ -653,6 +662,7 @@ impl<'a> GraphBuilder<'a> {
         self.indirect_spawns.push(BTreeSet::new());
         self.direct_spawns.push(false);
         self.direct_parallel.push(false);
+        self.direct_runtime.push(false);
         self.has_host_call.push(false);
         self.dropped_callable_keys.push(BTreeSet::new());
         self.calls_anchor_release.push(false);
@@ -1124,6 +1134,9 @@ impl<'a> GraphBuilder<'a> {
         if builtin.is_parallel() && !builtin.is_scope() {
             self.direct_parallel[node] = true;
         }
+        if builtin.uses_tzroutine_runtime() {
+            self.direct_runtime[node] = true;
+        }
         if matches!(
             builtin,
             Builtin::ObjcCallBlock | Builtin::ComCreate | Builtin::ComCast | Builtin::ComClone
@@ -1387,6 +1400,9 @@ impl<'a> GraphBuilder<'a> {
                 if builtin.is_parallel() && !builtin.is_scope() {
                     self.direct_parallel[caller] = true;
                 }
+                if builtin.uses_tzroutine_runtime() {
+                    self.direct_runtime[caller] = true;
+                }
                 if matches!(
                     builtin,
                     Builtin::ObjcCallBlock
@@ -1582,9 +1598,17 @@ impl<'a> GraphBuilder<'a> {
             }
             TypedExprKind::RoutineGo(task) => {
                 self.direct_spawns[caller] = true;
+                self.direct_runtime[caller] = true;
                 self.visit_direct_callable(caller, task, local_known, true);
             }
+            TypedExprKind::SelectWait(_) => {
+                self.direct_runtime[caller] = true;
+                for child in expr.children() {
+                    self.visit_expr(caller, child, local_known, true);
+                }
+            }
             TypedExprKind::Parallel(builtin, args) => {
+                self.direct_runtime[caller] = true;
                 if builtin.spawns() {
                     self.direct_spawns[caller] = true;
                 } else if !builtin.is_scope() {
@@ -1988,6 +2012,10 @@ pub(crate) fn analyze(
         .all_active_nodes()
         .filter(|&id| builder.direct_parallel[id])
         .collect();
+    let runtime_roots: Vec<usize> = builder
+        .all_active_nodes()
+        .filter(|&id| builder.direct_runtime[id])
+        .collect();
 
     let reaches_spawn = if spawn_roots.is_empty() {
         BTreeSet::new()
@@ -1999,10 +2027,16 @@ pub(crate) fn analyze(
     } else {
         builder.backward_closure(&parallel_roots)
     };
+    let reaches_runtime = if wasm || runtime_roots.is_empty() {
+        BTreeSet::new()
+    } else {
+        builder.backward_closure(&runtime_roots)
+    };
     let needs_scope =
         |id: usize| reaches_spawn.contains(&id) || (!wasm && reaches_parallel.contains(&id));
 
     let mut scope_boundaries = BTreeSet::new();
+    let mut host_boundaries = BTreeSet::new();
     let mut spawning_boundary_roots = Vec::new();
     let mut all_exports = Vec::new();
     for (id, function) in module.functions.iter().enumerate() {
@@ -2011,6 +2045,8 @@ pub(crate) fn analyze(
             if needs_scope(id) {
                 scope_boundaries.insert(format!("tz_{}", function.name));
                 spawning_boundary_roots.push(id);
+            } else if !wasm && reaches_runtime.contains(&id) {
+                host_boundaries.insert(format!("tz_{}", function.name));
             }
         }
     }
@@ -2085,8 +2121,15 @@ pub(crate) fn analyze(
         builder.forward_closure(&probe_seeds, &all_exports, tzroutine_calls_host);
     probe_reachable_ids.retain(|&id| id < module.functions.len());
 
+    let runtime_reachable_ids: BTreeSet<usize> = reaches_runtime
+        .into_iter()
+        .filter(|&id| id < module.functions.len())
+        .collect();
+
     ConcurrencyPlan {
         scope_boundaries,
+        host_boundaries,
+        runtime_reachable_ids,
         entry_reaches_spawn,
         tzroutine_reachable_ids,
         probe_reachable_ids,

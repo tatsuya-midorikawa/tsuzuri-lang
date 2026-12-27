@@ -507,7 +507,9 @@ fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Opt
         | "@tsuzuri_tz_ctx_share"
         | "@tsuzuri_tz_ctx_release"
         | "@tsuzuri_tz_ctx_after"
-        | "@tsuzuri_tz_ctx_stop_after" => Some(2048),
+        | "@tsuzuri_tz_ctx_stop_after"
+        | "@tsuzuri_tz_host_enter"
+        | "@tsuzuri_tz_host_leave" => Some(2048),
         "@tsuzuri_tz_timer_free" if !has_owned_timer_drop => Some(2048),
 
         // Non-blocking socket operations (`net.c`, including E23/E25 Unix-domain, vectored write,
