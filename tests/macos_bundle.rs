@@ -160,6 +160,14 @@ fn plist_read_rejects() {
         "&#0;",
     );
     rejected(
+        &document("<dict><key>a</key><string>&#x+41;</string></dict>"),
+        "&#x+41;",
+    );
+    rejected(
+        &document("<dict><key>a</key><date>le 28 décembre 2026</date></dict>"),
+        "<date>le 28 décembre 2026</date> must have the form 2026-11-28T09:30:00Z",
+    );
+    rejected(
         &document("<dict><key>a</key><string>a<!-- c -->b</string></dict>"),
         "text only",
     );

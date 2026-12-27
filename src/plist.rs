@@ -438,7 +438,12 @@ impl<'a> Reader<'a> {
                 "apos" => '\'',
                 _ => {
                     let scalar = match reference.strip_prefix("#x") {
-                        Some(hex) if !hex.is_empty() => u32::from_str_radix(hex, 16).ok(),
+                        Some(hex)
+                            if !hex.is_empty()
+                                && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+                        {
+                            u32::from_str_radix(hex, 16).ok()
+                        }
                         Some(_) => None,
                         None => reference
                             .strip_prefix('#')
@@ -610,7 +615,7 @@ fn valid_real(text: &str) -> bool {
 /// `YYYY-MM-DDTHH:MM:SSZ` with a day that the month has.
 fn valid_date(text: &str) -> bool {
     let bytes = text.as_bytes();
-    if bytes.len() != 20 {
+    if bytes.len() != 20 || !text.is_ascii() {
         return false;
     }
     let number = |range: std::ops::Range<usize>| -> Option<u32> {
@@ -778,8 +783,22 @@ mod tests {
             "2026-11-28T24:00:00Z",
             "2026-11-28 09:30:00Z",
             "2026-11-28T09:30:00",
+            "le 28 décembre 2026",
+            "令和8年11月28日",
+            "202é-11-28T09:30:0Z",
         ] {
             assert!(!valid_date(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn rejects_signed_hex_character_reference() {
+        let bad = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>a</key><string>&#x+41;</string></dict></plist>";
+        let error = read_dictionary(bad).unwrap_err();
+        assert!(error.contains("&#x+41;"), "{error}");
+
+        let good = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>a</key><string>&#x41;</string></dict></plist>";
+        let entries = read_dictionary(good).unwrap();
+        assert_eq!(entries.get(&Key::new("a")), Some(&Value::string("A")));
     }
 }
