@@ -7,10 +7,10 @@
 | 優先度 | P3（コンパイル時の拒否だけで、`Result { value: value }` と書けば通る。レコードの名前が見えるビルダーの名前と同じで、フィールドが 1 つのときだけ起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | C15 |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done（2026-12-27） |
 | 起票 | 2026-12-23（コンピュテーション式の展開を Lean 4 のモデルに写すときに見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が約束している受理に合わせる修正で、今受理される書き方の意味は、下の「進め方」1 の 2 つの例外のほかは変えない） |
 | 影響 | 名前が `Result`・`Maybe`・`IO` か利用者の `.tc` のビルダーと同じで、フィールドが 1 つか 0 個のレコード。`tsuzuri check` の段階で起きるので、ターゲットと最適化レベルによらない |
@@ -82,13 +82,25 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` で実行すると `1 2` を表示する。
-- [ ] 表の最初の 4 行の書き方を `tsuzuri check` が受理し、`short` の LLVM IR が `long` と同じになる。
-- [ ] 表の 5 行目の書き方（`code` の書き忘れ）が、`E1007`（`missing fields: code`）になる。
-- [ ] `def f :: unit -> Result<unit, string> = \u -> Result { u }` が、`record Result` を宣言しないファイルでも、`record Result { value: i64 }` を宣言して結果の型を `std::Result<unit, string>` と書いたファイルでも、今と同じようにコンピュテーション式として受理される。
-- [ ] 利用者の `Step.tc` があるときの `Step {}` が、今と同じように空のコンピュテーション式になる。
-- [ ] `cargo nextest run --locked --test suite_types generic_records::` と `cargo nextest run --locked --test suite_frontend computations::` が通る。
+- [x] `Main.tz` を `tsuzuri run` で実行すると `1 2` を表示する。
+- [x] 表の最初の 4 行の書き方を `tsuzuri check` が受理し、`short` の LLVM IR が `long` と同じになる。
+- [x] 表の 5 行目の書き方（`code` の書き忘れ）が、`E1007`（`missing fields: code`）になる。
+- [x] `def f :: unit -> Result<unit, string> = \u -> Result { u }` が、`record Result` を宣言しないファイルでも、`record Result { value: i64 }` を宣言して結果の型を `std::Result<unit, string>` と書いたファイルでも、今と同じようにコンピュテーション式として受理される。
+- [x] 利用者の `Step.tc` があるときの `Step {}` が、今と同じように空のコンピュテーション式になる。
+- [x] `cargo nextest run --locked --test suite_types generic_records::` と `cargo nextest run --locked --test suite_frontend computations::` が通る。
 
 ## 対象外
 
 - `expand` に来る前に決まる書き方（フィールドを 2 つ以上書いたリテラル、`Name { x: e }`、`Module.Name { x }`）。今も正しくレコードになる。
+
+## 実装と検証（2026-12-27）
+
+- 実装: `src/check.rs` の `Names` に `record_fields: BTreeMap<String, Vec<String>>` を追加し、`src/check/names_lookup.rs` の `empty_block_is_computation` に省略記法フィールド名（`Option<&str>`）を渡すようにしました（`src/computation.rs` の `expand` から渡します）。`Name { x }` で `type_choice` がレコードを返し `x` フィールドを持つ場合、および `Name {}` で同一ファイル宣言の空レコードが標準ライブラリビルダーとだけ衝突する場合はレコードリテラルとして扱います。
+- テスト: `tests/generic_records.rs` に `gd34_punned_record_literal_named_like_builder` を追加し、IR 一致、`Maybe`/`IO`/末尾カンマ/空レコード、`E1007`、`Result { u }` 互換、利用者 `Step.tc` の `Step { run }` と `Step {}` を検証しました。
+- 文書: `docs/language/04-computation-and-concurrency.md`・`docs/language/05-control-and-expressions.md`・`docs/architecture/03-frontend-and-types.md` を更新しました（`docs/language.md`・`docs/architecture.md` の再生成は G70 に従い統合時に一括実行）。`tsuzuri-docs` は `docs/types/records.md` の更新が必要です。
+- 検証:
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_types generic_records::`: 26 件通過
+  - `cargo nextest run --locked --test suite_frontend computations::`: 通過
+  - `target/debug/tsuzuri run Main.tz`: `1 2`
+- 変更したファイル: `src/check.rs`, `src/check/names_lookup.rs`, `src/computation.rs`, `tests/generic_records.rs`, `docs/language/04-computation-and-concurrency.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GD34-punned-literal-of-record-named-like-builder.md`
