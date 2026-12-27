@@ -145,6 +145,7 @@ Tsuzuri はパス文字列の正規化やシンボリックリンクの完全解
 - 5 ホスト（macOS・Linux・Windows x64/Arm64）および `--wasm-host wasi` のすべてでバイナリ無変換で動作します（Windows では Win32 の `GetStdHandle` と `ReadFile`／`WriteFile` を直接呼び出すため、CRT のテキストモード変換による `\r\n` 変換や `0x1A` Ctrl-Z での EOF 打ち切りは発生しません）。
 - 標準ストリームハンドルはプロセス共有資源であるため、`File.close` に渡された場合は OS のディスクリプタ・ハンドルを閉じずに `InvalidInput`（code 0）を返します。標準ハンドルが不在（Windows GUI サブシステムや POSIX で fd 0〜2 が閉じている場合）のときは読み書き時に `Os.Error` を返します。
 - 権限監査（`tsuzuri audit`／`[capabilities]`）では、`File.stdin`／`stdout`／`stderr` は `stdio` 権限に分類され、`File.read_into`／`write_slice` はオペークハンドル `File.Handle` の取得元（`File.open` なら `fs`、標準ストリームなら `stdio`）の権限に従うため、`fs` 権限を持たない CLI フィルタでも `stdio` 権限のみでバイナリ標準入出力を行えます。
+- 単独のネイティブ実行ファイルおよび `--wasm-host wasi` では、`IO.gets`／`IO.try_gets` と `File.stdin ()` の `File.read`／`File.read_into` は 1 つの先読みバッファを共有するため、同じ標準入力から行読み込みとバイナリ読み込みを交互に行っても先読み済みのバイトが失われません（GB98）。一方、ホスト C と同じ `FILE*` を共有する必要がある出力（`--emit object`・`--emit shared`、および外部オブジェクト・ライブラリをリンクするか利用者モジュールの `extern` 関数が最終 IR に残る実行ファイル）では `IO.gets` が C 標準ライブラリの `stdin` バッファを使うため、`IO.gets` と `File.stdin ()` を同一ストリーム上で混在させることはできません（混在が必要な場合は `BufIo.reader (File.stdin ())` を使用してください）。
 
 ```text
 def main :: unit -> i32 = \() ->

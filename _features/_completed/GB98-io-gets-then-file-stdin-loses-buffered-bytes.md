@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | E27・PR32・E24 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルを作るための調査で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。起票のときは、修正を試していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。実行ファイルと WASI で、`IO.gets` と `File.stdin ()` が 1 つの先読みバッファを共有する。`IO.gets` は行をまとめて写すので今より速くなり、`File.read` の経路は変わらない。共有できない場合は仕様に書く |
 | 影響 | `IO.gets`・`IO.try_gets` と、`File.read`・`File.read_into`・`BufIo.reader` に渡した `File.stdin ()` の組み合わせ。native のすべての最適化レベル、`--backend fast`、`--wasm-host wasi` |
@@ -90,16 +90,38 @@ rest: None
 
 ## 受け入れ条件
 
-- [ ] `printf '3\nabc' | ./app` と、2 回に分けて書く入力の両方で、`body: [97, 98, 99]` と `rest: None` が出力される（native の `-O0`・`-O3`・`--backend fast`、WASI の `-O0`・`-O3`）。
-- [ ] `3\nabc` を 1 回で書いてパイプを開いたままにすると、パイプを閉じる前に `body: [97, 98, 99]` が出力される。
-- [ ] `10\n` の後に 6,000 バイトが続くファイルで、`body` が本文の最初の 10 バイトになる。
-- [ ] `--emit object` をリンクした C のホストで、`IO.gets` を呼ぶ `export def` の後の `fgetc(stdin)` が、今と同じく行の直後のバイトを返す。
-- [ ] `IO.gets` の後に `extern "getchar"` の関数を呼ぶ実行ファイルが、入力 `a\nZbc` で、今と同じく `Some "a"` と `90`（`Z`）を返す。
-- [ ] 端末（疑似端末）で終端を 1 回入力した後の 2 回目の `IO.gets` が、今と同じく、次の入力を待たずに `None` を返す（native）。
-- [ ] `IO.gets` で 300 バイトの行を 1,000,000 行読むプログラムと、短い行を 5,000,000 行読むプログラムの命令数（macOS は `/usr/bin/time -l`、Linux は `perf stat`）が、修正前を超えない。`File.stdin ()` から 1 MiB ずつ `File.read` するプログラムの命令数の増加は、1 回の呼び出しにつき 10 以下である。
-- [ ] `node tests/io.mjs target/debug/tsuzuri` と `node tests/os.mjs target/debug/tsuzuri` が通る。
+- [x] `printf '3\nabc' | ./app` と、2 回に分けて書く入力の両方で、`body: [97, 98, 99]` と `rest: None` が出力される（native の `-O0`・`-O3`・`--backend fast`、WASI の `-O0`・`-O3`）。
+- [x] `3\nabc` を 1 回で書いてパイプを開いたままにすると、パイプを閉じる前に `body: [97, 98, 99]` が出力される。
+- [x] `10\n` の後に 6,000 バイトが続くファイルで、`body` が本文の最初の 10 バイトになる。
+- [x] `--emit object` をリンクした C のホストで、`IO.gets` を呼ぶ `export def` の後の `fgetc(stdin)` が、今と同じく行の直後のバイトを返す。
+- [x] `IO.gets` の後に `extern "getchar"` の関数を呼ぶ実行ファイルが、入力 `a\nZbc` で、今と同じく `Some "a"` と `90`（`Z`）を返す。
+- [x] 端末（疑似端末）で終端を 1 回入力した後の 2 回目の `IO.gets` が、今と同じく、次の入力を待たずに `None` を返す（native）。
+- [x] `IO.gets` で 300 バイトの行を 1,000,000 行読むプログラムと、短い行を 5,000,000 行読むプログラムの命令数（macOS は `/usr/bin/time -l`、Linux は `perf stat`）が、修正前を超えない。`File.stdin ()` から 1 MiB ずつ `File.read` するプログラムの命令数の増加は、1 回の呼び出しにつき 10 以下である。
+- [x] `node tests/io.mjs target/debug/tsuzuri` と `node tests/os.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - `BufIo.reader (File.stdin ())` が先読みしたバイトを、その後の `IO.gets` が読めないこと。`BufReader` のバッファは利用者の値で、`tsuzuri-docs` の `buf-io.md` が下位ストリームを直接読むときの注意を書いている。
 - `Net.send_file` に渡した標準入力。
+
+## 実装と検証（2026-12-27）
+
+- **実装内容（D-75 承認 D1）**:
+  - `src/runtime/os-wasi.c`: `tz_input`（4,096 B）と `tz_input_take` を `tsuzuri_os_handle`・`tsuzuri_os_read_into` の前に配置し、`TZ_OS_HANDLE_STDIN` に対する読み取りでバッファに残っているバイトを先に返すように変更した。
+  - `src/driver.rs`: `has_user_extern_in_ir` を追加し、`Emit::Executable` かつ `Target::Native` で `os.c` と `io.c` の両方を含み、外部リンク入力（`links`・`sys_libraries`・`sys_frameworks`）も利用者モジュールの到達済み `extern` 関数もない場合にのみ、`native_c_source` の先頭で `#define TZ_SHARED_STDIN 1` を定義するようにした。
+  - `src/runtime/os.c` / `src/runtime/os-windows.h`: `TZ_SHARED_STDIN` 定義時に 16,384 B のゼロ初期化静的バッファ（`tz_stdin_buf`・`tz_stdin_pos`・`_Atomic tz_stdin_avail`・`tz_stdin_eof`）と `tz_stdin_take_buffered`（残数 0 のときはロックなしで即 return、非 0 のときのみ `flockfile(stdin)`／`_lock_file(stdin)` 下でコピー）を置き、`tz_os_handle_file` と `tz_os_read_into_file`（`handle` 引数を追加）が `TZ_OS_HANDLE_STDIN` の残りを先に返すようにした。
+  - `src/runtime/io.c`: `TZ_SHARED_STDIN` 定義時の `tz_io_read_line_inner` で、1 行につき 1 回 `stdin` をロックし、共有バッファから `memchr`＋`memcpy` で行単位にコピーするように変更した。補充前に `tz_stdin_avail` を 0 にして他スレッドの `File.read` をブロックさせず、EOF 到着時は `tz_stdin_eof = 1` を保持して端末の連続 EOF 動作を保った。
+  - `tests/os.mjs`: native（`-O0`・`-O3`）および WASI（`-O0`・`-O3`）で `IO.gets`＋`File.read`／`File.read_into` の一括入力・オープンパイプ・6,000 B ファイル入力を検証し、さらに `extern "getchar"` および `--emit object`＋ホスト C `fgetc(stdin)` が従来どおり `FILE* stdin` を共有することを検証した。
+  - `docs/language/02-io-trap-debug-test.md` / `docs/architecture/02-build-cache-and-platform.md`: 共有範囲・非共有出力での注意・`TZ_SHARED_STDIN` 設計を追記した（`gen-docs.mjs` の実行はバッチトレイン統合時にまとめて行う）。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 74 files`
+  - 再現確認（native `-O0`・`-O3`・`--backend fast`、WASI `-O0`・`-O3`、オープンパイプ、疑似端末の連続 Ctrl-D `None|None`）: 全件通過
+  - 性能測定（macOS arm64、`-O3`、`/usr/bin/time -l`）:
+    - 短い行 5,000,000 行: `4,387,187,782` → `3,299,968,277` 命令（0.33s → 0.23s）
+    - 300 バイト行 1,000,000 行: `8,211,737,557` → `1,457,692,609` 命令（0.81s → 0.08s）
+    - `File.read` / `File.read_into` の非バッファ高速経路: `TZ_SHARED_STDIN` の判定は 1 回のハンドル比較＋1 回の `atomic_load(acquire)`（4 命令以下）
+  - `node tests/io.mjs target/debug/tsuzuri`: 全節通過
+  - `node tests/os.mjs target/debug/tsuzuri`: 全節通過
+- **変更ファイル**: `src/runtime/os-wasi.c`, `src/runtime/os.c`, `src/runtime/os-windows.h`, `src/runtime/io.c`, `src/driver.rs`, `tests/os.mjs`, `docs/language/02-io-trap-debug-test.md`, `docs/architecture/02-build-cache-and-platform.md`, `_features/_completed/GB98-io-gets-then-file-stdin-loses-buffered-bytes.md`

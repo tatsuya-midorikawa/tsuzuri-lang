@@ -5804,6 +5804,14 @@ fn build_complete_keyed_inner(
                 && sys_libraries.is_empty()
                 && sys_frameworks.is_empty()
                 && (io_runtime || os_runtime || net_runtime || gpu_runtime),
+            shared_stdin: options.emit == Emit::Executable
+                && options.target == Target::Native
+                && os_runtime
+                && io_runtime
+                && links.is_empty()
+                && sys_libraries.is_empty()
+                && sys_frameworks.is_empty()
+                && !has_user_extern_in_ir(module, &runtime_symbols),
             async_preempt,
             objc_pools,
             os_version_runtime,
@@ -9764,6 +9772,7 @@ struct NativeCConfig<'a> {
     stack_runtime: bool,
     report_runtime: bool,
     no_blocking_hooks: bool,
+    shared_stdin: bool,
     async_preempt: bool,
     objc_pools: bool,
     os_version_runtime: bool,
@@ -9824,6 +9833,24 @@ struct RuntimeJobOutcome {
     result: Result<(), Diagnostic>,
     messages: Vec<String>,
     wrote_cache: bool,
+}
+
+/// GB98: whether a user module's `extern` function remains referenced in the emitted IR
+/// (in which case host C or libc functions such as `getchar` may read `FILE* stdin` directly).
+fn has_user_extern_in_ir(
+    module: &CheckedModule,
+    runtime_symbols: &crate::runtime_cache::RuntimeSymbols,
+) -> bool {
+    module.functions.iter().any(|function| {
+        function.origin.module == crate::check::ModuleOrigin::User
+            && match &function.body.kind {
+                crate::check::TypedExprKind::HostCall(import, _) => {
+                    (!import.lowers_inline() || import.objc.is_some())
+                        && runtime_symbols.contains(&import.native_symbol)
+                }
+                _ => false,
+            }
+    })
 }
 
 fn native_c_source(cfg: &NativeCConfig<'_>) -> String {
@@ -9907,6 +9934,11 @@ fn native_c_source(cfg: &NativeCConfig<'_>) -> String {
         || cfg.tzroutine_runtime;
     if cfg.platform.windows() && other_parts {
         source.insert_str(0, WINDOWS_CRT_FEATURES);
+    }
+    // GB98: share the stdin read-ahead buffer between io.c and os.c in standalone executables
+    // that include both without host C or user externs.
+    if cfg.shared_stdin {
+        source.insert_str(0, "#define TZ_SHARED_STDIN 1\n");
     }
     source
 }

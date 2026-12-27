@@ -823,6 +823,24 @@ static int tz_os_resolve_file(int64_t handle, struct tz_os_file *out) {
     return 1;
 }
 
+// Standard IO input buffer shared with File.stdin () (GB98): read_line returns 0 for a line, 1 at
+// the end of the input, and 2 for a failure; write returns 0 or 1.
+static unsigned char tz_input[4096];
+static uint32_t tz_input_position, tz_input_length;
+
+static uint32_t tz_input_take(unsigned char *dst, int64_t limit) {
+    uint32_t available = tz_input_length - tz_input_position;
+    if (available == 0) return 0;
+    uint32_t take = (uint32_t)((int64_t)available < limit ? (int64_t)available : limit);
+    tz_copy(dst, tz_input + tz_input_position, take);
+    tz_input_position += take;
+    if (tz_input_position == tz_input_length) {
+        tz_input_position = 0;
+        tz_input_length = 0;
+    }
+    return take;
+}
+
 int64_t tsuzuri_os_handle(struct tz_os_buffer *output, int32_t operation, int64_t handle, int64_t count, const unsigned char *data, int64_t data_length) {
     tz_clear(output);
     struct tz_os_file copy;
@@ -833,6 +851,13 @@ int64_t tsuzuri_os_handle(struct tz_os_buffer *output, int32_t operation, int64_
         if (!file->readable) return tz_bad_handle();
         if (count < 0 || count > TZ_OS_MAX_RANDOM) return tz_invalid_input();
         if (count == 0) return 0;
+        if (handle == TZ_OS_HANDLE_STDIN && tz_input_position < tz_input_length) {
+            uint32_t available = tz_input_length - tz_input_position;
+            uint32_t take = (uint32_t)((int64_t)available < count ? (int64_t)available : count);
+            unsigned char *bytes = tsuzuri_alloc(take);
+            uint32_t copied = tz_input_take(bytes, (int64_t)take);
+            return tz_hand_over(output, bytes, copied);
+        }
         unsigned char *bytes = tsuzuri_alloc(count);
         for (;;) {
             struct tz_iovec vector = { bytes, (uint32_t)count };
@@ -864,6 +889,9 @@ int64_t tsuzuri_os_read_into(int64_t handle, unsigned char *data, int64_t data_l
     if (!tz_os_resolve_file(handle, &file)) return -tz_bad_handle();
     if (!file.readable) return -tz_bad_handle();
     if (data_length <= 0 || data_length > TZ_OS_MAX_RANDOM) return -tz_invalid_input();
+    if (handle == TZ_OS_HANDLE_STDIN && tz_input_position < tz_input_length) {
+        return (int64_t)tz_input_take(data, data_length);
+    }
     for (;;) {
         struct tz_iovec vector = { data, (uint32_t)data_length };
         uint32_t received = 0;
@@ -898,11 +926,6 @@ int64_t tsuzuri_os_close(int64_t handle) {
     }
     return error != 0 && error != TZ_WASI_INTR ? tz_error(error) : 0;
 }
-
-// Standard IO, with the contract of io.c: read_line returns 0 for a line, 1 at the end of the input,
-// and 2 for a failure; write returns 0 or 1.
-static unsigned char tz_input[4096];
-static uint32_t tz_input_position, tz_input_length;
 
 // The next input byte, or a negative number at the end (-1) or on a failure (-2).
 static int tz_next_byte(void) {
