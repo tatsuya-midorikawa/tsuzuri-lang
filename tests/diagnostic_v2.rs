@@ -1785,3 +1785,209 @@ fn ge02_text_diagnostic_replaces_lone_cr_in_quoted_line() {
         "{rendered:?}"
     );
 }
+
+#[test]
+fn ga86_captured_mutation_omits_declared_here_note_and_explains_capture() {
+    let expected_help = |name: &str| {
+        format!(
+            "a closure captures '{name}' as an immutable value; pass it by 'ref mut' as an argument instead"
+        )
+    };
+
+    let cases: &[(&str, &str, &str, usize)] = &[
+        (
+            "repro_1a_let_lambda",
+            "def t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    let f = \\x ->\n        k = k + x\n        k\n    f n\nDebug.print (t 2)\n",
+            "k",
+            4,
+        ),
+        (
+            "repro_1b_ref_mut",
+            "def bump :: ref mut i64 -> unit = \\r -> { deref r = deref r + 1 }\ndef t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    let f = \\x ->\n        bump (ref mut k)\n        k + x\n    f n\nDebug.print (t 2)\n",
+            "k",
+            5,
+        ),
+        (
+            "repro_1c_let_rec",
+            "def t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    let rec go = \\m ->\n        if m == 0 then k\n        else\n            k = k + m\n            go (m - 1)\n    go n\nDebug.print (t 2)\n",
+            "k",
+            6,
+        ),
+        (
+            "repro_1d_tzroutine",
+            "def t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    let h = tzroutine {\n        k = k + n\n    }\n    k\nDebug.print (t 2)\n",
+            "k",
+            4,
+        ),
+        (
+            "repro_1e_top_level",
+            "let mut n = 0\nlet bump = \\x -> n = n + x\nbump 2\nn\n",
+            "n",
+            2,
+        ),
+        (
+            "repro_1f_nested_lambda",
+            "def t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    let f = \\x ->\n        let g = \\y ->\n            k = k + y\n            k\n        g x\n    f n\nDebug.print (t 2)\n",
+            "k",
+            5,
+        ),
+        (
+            "repro_1g_returned_lambda",
+            "def mk :: unit -> (i64 -> i64) = \\() ->\n    let mut k = 1\n    \\x ->\n        k = k + x\n        k\nDebug.print ((mk ()) 2)\n",
+            "k",
+            4,
+        ),
+        (
+            "repro_1h_whole_record",
+            "record P { x: i64, y: i64 }\ndef t :: i64 -> i64 = \\n ->\n    let mut p = P { x: 1, y: 2 }\n    let f = \\d ->\n        p = P { x: d, y: 2 }\n        p.x\n    f n\nDebug.print (t 2)\n",
+            "p",
+            5,
+        ),
+        (
+            "variant_compound_assign",
+            "def t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    let f = \\x ->\n        k += x\n        k\n    f n\nDebug.print (t 2)\n",
+            "k",
+            4,
+        ),
+        (
+            "variant_typed_binding",
+            "def t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    let f: i64 -> i64 = \\x ->\n        k = k + x\n        k\n    f n\nDebug.print (t 2)\n",
+            "k",
+            4,
+        ),
+        (
+            "variant_string_var",
+            "def t :: i64 -> i64 = \\n ->\n    let mut s = \"a\"\n    let f = \\x ->\n        s = \"bb\"\n        s.length + x\n    f n\nDebug.print (t 2)\n",
+            "s",
+            4,
+        ),
+        (
+            "variant_let_rec_compound",
+            "def t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    let rec go = \\m ->\n        if m == 0 then k\n        else\n            k += m\n            go (m - 1)\n    go n\nDebug.print (t 2)\n",
+            "k",
+            6,
+        ),
+        (
+            "variant_let_rec_borrowed_string",
+            "def t :: i64 -> i64 = \\n ->\n    let mut s = \"a\"\n    let rec go = \\m ->\n        if m == 0 then s.length\n        else\n            s = \"bb\"\n            go (m - 1)\n    go n\nDebug.print (t 2)\n",
+            "s",
+            6,
+        ),
+        (
+            "repro_2a_captured_let",
+            "def t :: i64 -> i64 = \\n ->\n    let k = 1\n    let f = \\x ->\n        k = k + x\n        k\n    f n\nDebug.print (t 2)\n",
+            "k",
+            4,
+        ),
+        (
+            "repro_2b_captured_param",
+            "def t :: i64 -> i64 = \\n ->\n    let f = \\x ->\n        n = n + x\n        n\n    f 1\nDebug.print (t 2)\n",
+            "n",
+            3,
+        ),
+        (
+            "parallel_map_callback",
+            "def main :: unit -> i32 = \\() ->\n    let mut seen = 0\n    let _r = Parallel.map (\\x -> { seen += 1; x }) [10, 20, 30]\n    0\n",
+            "seen",
+            3,
+        ),
+        (
+            "domain_run_callback",
+            "def main :: unit -> i32 = \\() ->\n    let mut seen = 0\n    let _r = Domain.run (\\() -> { seen += 1; 1 })\n    0\n",
+            "seen",
+            3,
+        ),
+        (
+            "control_a_record_field",
+            "record P { x: i64, y: i64 }\ndef t :: i64 -> i64 = \\n ->\n    let mut p = P { x: 1, y: 2 }\n    let f = \\d ->\n        p.x = p.x + d\n        p.x\n    f n\nDebug.print (t 2)\n",
+            "p",
+            5,
+        ),
+        (
+            "control_array_element",
+            "def t :: i64 -> i64 = \\n ->\n    let mut xs = [1, 2, 3]\n    let f = \\x ->\n        xs[0] = x\n        xs[0]\n    f n\nDebug.print (t 2)\n",
+            "xs",
+            4,
+        ),
+        (
+            "control_field_ref_mut",
+            "record P { x: i64, y: i64 }\ndef bump :: ref mut i64 -> unit = \\r -> { deref r = deref r + 1 }\ndef t :: i64 -> i64 = \\n ->\n    let mut p = P { x: 1, y: 2 }\n    let f = \\x ->\n        bump (ref mut p.x)\n        p.x + x\n    f n\nDebug.print (t 2)\n",
+            "p",
+            6,
+        ),
+    ];
+
+    for (label, source, name, expected_line) in cases {
+        let diag = tsuzuri::analyze_current(source).expect_err(label);
+        assert_eq!(diag.code, "E1014", "{label}: {diag:?}");
+        assert_eq!(diag.kind, Some("mutate_immutable_value"), "{label}");
+        assert!(
+            diag.related.is_empty(),
+            "{label}: expected no related notes, got {:?}",
+            diag.related
+        );
+        assert_eq!(
+            diag.help.as_deref(),
+            Some(expected_help(name).as_str()),
+            "{label}"
+        );
+        assert_eq!(line_of(source, diag.span), *expected_line, "{label}");
+    }
+
+    // CLI JSON output for repro 1a must omit the `related` key.
+    let (code, stderr) = check_cli(&[("Main.tz", cases[0].1)], true);
+    assert_eq!(code, 1);
+    let lines = json_lines(&stderr);
+    assert_eq!(lines.len(), 1, "{stderr}");
+    assert_eq!(lines[0]["code"], "E1014");
+    assert_eq!(lines[0]["kind"], "mutate_immutable_value");
+    assert!(
+        lines[0].get("related").is_none(),
+        "unexpected related in JSON: {}",
+        lines[0]
+    );
+    assert_eq!(lines[0]["help"], expected_help("k"));
+
+    // Uncaptured lambda parameter still gets the declaration note and let-mut/ref-mut help.
+    let own_param =
+        "def t :: i64 -> i64 = \\n ->\n    let f = \\x ->\n        x = x + 1\n        x\n    f n\n";
+    let diag = first(own_param, "E1014");
+    assert_eq!(diag.related.len(), 1);
+    assert_eq!(diag.related[0].role, RelatedRole::DeclaredHere);
+    assert_eq!(
+        diag.related[0].message,
+        "'x' is declared here without 'mut'"
+    );
+    assert_eq!(
+        diag.help.as_deref(),
+        Some("declare 'x' with 'let mut', or take it by 'ref mut'")
+    );
+
+    // Control B, Control C, Array.iter, read-only lambda, and uncaptured let mut all succeed.
+    let ok_cases: &[(&str, &str)] = &[
+        (
+            "control_b_serial_callback",
+            "def apply :: (i64 -> unit) -> i64 -> unit = \\f x -> f x\ndef t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    apply (\\x -> { k = k + x }) n\n    k\nDebug.print (t 2)\n",
+        ),
+        (
+            "control_c_ref_mut_arg",
+            "def t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    let f = \\(r: ref mut i64) x ->\n        deref r = deref r + x\n        ()\n    f (ref mut k) n\n    k\nDebug.print (t 2)\n",
+        ),
+        (
+            "control_array_iter",
+            "def t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    Array.iter (\\x -> { k = k + x }) [n, n]\n    k\nDebug.print (t 2)\n",
+        ),
+        (
+            "control_read_only_lambda",
+            "def t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    let f = \\x ->\n        k + x\n    f n\nDebug.print (t 2)\n",
+        ),
+        (
+            "control_uncaptured_let_mut",
+            "def t :: i64 -> i64 = \\n ->\n    let mut k = 1\n    k = k + n\n    k\nDebug.print (t 2)\n",
+        ),
+    ];
+    for (label, source) in ok_cases {
+        let result = tsuzuri::analyze_current(source);
+        assert!(result.is_ok(), "{label}: unexpected error {result:?}");
+    }
+}

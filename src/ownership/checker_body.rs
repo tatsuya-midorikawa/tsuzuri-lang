@@ -1781,6 +1781,33 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
     }
 
+    fn captured_owner_name(&self, place: &Place, via: &BTreeSet<usize>) -> Option<String> {
+        let name = if via.is_empty() && self.capture_roots.contains(&(usize::MAX - place.root)) {
+            self.state
+                .locals
+                .get(&place.root)
+                .map(|(local, _)| local.name.as_str())
+                .filter(|name| !name.starts_with('$'))
+        } else {
+            via.iter().find_map(|id| {
+                let root = self.loans[*id].place.root;
+                self.capture_roots
+                    .contains(&root)
+                    .then(|| self.declarations.get(&(usize::MAX - root)))
+                    .flatten()
+                    .map(|local| local.name.as_str())
+                    .filter(|name| !name.starts_with('$'))
+            })
+        };
+        name.map(str::to_owned)
+    }
+
+    fn captured_immutable_help(name: &str) -> String {
+        format!(
+            "a closure captures '{name}' as an immutable value; pass it by 'ref mut' as an argument instead"
+        )
+    }
+
     pub(in crate::ownership) fn access(
         &mut self,
         place: &Place,
@@ -2048,31 +2075,35 @@ impl<'a, 'run> Checker<'a, 'run> {
                         "mutable access requires 'let mut' or an exclusive reference ('ref mut' or '&mut'); record fields, array elements, and list elements are immutable",
                         span,
                     );
-                    let declared = self
-                        .state
-                        .locals
-                        .get(&place.root)
-                        .map(|(local, _)| *local)
-                        .filter(|local| {
-                            via.is_empty()
-                                && !local.mutable
-                                && local.span.end > local.span.start
-                                && !local.name.starts_with('$')
-                        });
-                    match declared {
-                        Some(local) => diagnostic
-                            .related(
-                                RelatedRole::DeclaredHere,
-                                format!("'{}' is declared here without 'mut'", local.name),
-                                local.span,
-                            )
-                            .with_help(format!(
-                                "declare '{}' with 'let mut', or take it by 'ref mut'",
-                                local.name
-                            )),
-                        None => diagnostic.with_help(
-                            "write through a 'let mut' variable that holds the whole value, or take it by 'ref mut'",
-                        ),
+                    if let Some(name) = self.captured_owner_name(place, via) {
+                        diagnostic.with_help(Self::captured_immutable_help(&name))
+                    } else {
+                        let declared = self
+                            .state
+                            .locals
+                            .get(&place.root)
+                            .map(|(local, _)| *local)
+                            .filter(|local| {
+                                via.is_empty()
+                                    && !local.mutable
+                                    && local.span.end > local.span.start
+                                    && !local.name.starts_with('$')
+                            });
+                        match declared {
+                            Some(local) => diagnostic
+                                .related(
+                                    RelatedRole::DeclaredHere,
+                                    format!("'{}' is declared here without 'mut'", local.name),
+                                    local.span,
+                                )
+                                .with_help(format!(
+                                    "declare '{}' with 'let mut', or take it by 'ref mut'",
+                                    local.name
+                                )),
+                            None => diagnostic.with_help(
+                                "write through a 'let mut' variable that holds the whole value, or take it by 'ref mut'",
+                            ),
+                        }
                     }
                 } else if !self.field_borrows {
                     let diagnostic = Diagnostic::of(
@@ -2124,33 +2155,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                         "mutable access requires 'let mut' or an exclusive reference ('ref mut' or '&mut')",
                         span,
                     );
-                    let captured_name = if via.is_empty()
-                        && self.capture_roots.contains(&(usize::MAX - place.root))
-                    {
-                        self.state
-                            .locals
-                            .get(&place.root)
-                            .map(|(local, _)| local.name.as_str())
-                            .filter(|name| !name.starts_with('$'))
-                    } else {
-                        via.iter().find_map(|id| {
-                            let root = self.loans[*id].place.root;
-                            self.capture_roots
-                                .contains(&root)
-                                .then(|| self.declarations.get(&(usize::MAX - root)))
-                                .flatten()
-                                .map(|local| local.name.as_str())
-                                .filter(|name| !name.starts_with('$'))
-                        })
-                    };
+                    let captured_name = self.captured_owner_name(place, via);
                     let is_view = self.views.contains(&place.root)
                         || self.pattern_locals.contains(&place.root)
                         || via.iter().any(|id| self.loans[*id].view.is_some());
                     if let Some(name) = captured_name {
-                        let name = name.to_owned();
-                        diagnostic.with_help(format!(
-                            "a closure captures '{name}' as an immutable value; pass it by 'ref mut' as an argument instead"
-                        ))
+                        diagnostic.with_help(Self::captured_immutable_help(&name))
                     } else if !is_view
                         && via.is_empty()
                         && let Some(local) = self

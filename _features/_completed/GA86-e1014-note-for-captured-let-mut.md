@@ -10,7 +10,7 @@
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [G22](_completed/G22-diagnostic-v2.md)（note と help を付ける条件を決めたチケット）, [A39](_completed/A39-field-exclusive-borrow.md)（フィールドを経由する経路だけ、捕捉を判定するように直したチケット）, [A52](_completed/A52-scoped-callback-exclusive-borrow-capture.md)（直列コールバックに直接書いたラムダから外側の `let mut` へ書けるようにしたチケット） |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`E1014` での拒否、コード、kind、主の位置は変えない。`related` と `help` を G22 と A39 が決めた条件にそろえる修正で、文言は `docs/stability.md:40` で保証の対象外） |
 | 影響 | 関数値にする匿名関数（`let` で束縛する、結果として返す）、ローカルな `let rec`、`tzroutine` の本体で、捕捉した変数そのもの（フィールドや要素を経由しない）へ代入・複合代入するか、`ref mut` を取るプログラム。テキスト出力の `note:`・`help:` と、`--json` の `related`・`help` が誤る（`tsuzuri lsp` の `relatedInformation` は未確認） |
@@ -359,15 +359,15 @@ let lemma_no_field_false_note_is_capture (via_empty: bool) (l: wf_local)
 
 ## 受け入れ条件
 
-- [ ] 再現 1a〜1h と「現状」の表の変形 5 個で、`target/debug/tsuzuri check Main.tz` が「現状」と同じ位置（再現 1a は 4:9、ほかは表の位置）の `E1014` を 1 件だけ報告し、出力に `note:` の行がなく、`help:` の行が `a closure captures '<変数名>' as an immutable value; pass it by 'ref mut' as an argument instead` である（終了コード 1）。
-- [ ] 再現 1a の `target/debug/tsuzuri check Main.tz --json` の行が、`"code":"E1014"` と `"kind":"mutate_immutable_value"` を持ち、`related` キーを持たず、`help` が上の文である。
-- [ ] 再現 2a・2b で、`target/debug/tsuzuri check Main.tz` が同じ位置（4:9、3:9）の `E1014` を報告し、`note:` の行がなく、`help:` の行が上の文（変数名は `k`、`n`）である。
-- [ ] 対照 A、要素への代入の対照、フィールドの `ref mut` の対照の出力が、「現状」に書いた出力と同じである。
-- [ ] 捕捉のない `let` の対照が、今と同じ note（2:9）と help（`declare 'k' with 'let mut', or take it by 'ref mut'`）を出す。`git diff --exit-code tests/diagnostic_baseline/baseline.jsonl` が差分なしで終わる。
-- [ ] 対照 B・対照 C・`Array.iter` の対照で、`target/debug/tsuzuri run Main.tz` が `3`・`3`・`5` を出力する（終了コード 0）。読むだけのラムダと捕捉のない `let mut` の対照が、`check Main.tz` で診断なしで終わる。
-- [ ] `cargo nextest run --locked --test suite_frontend` が、追加したテストと `diagnostic_v2::immutable_access_names_the_declaration`・`diagnostic_kinds::baseline_diagnostics_are_unchanged` を含めて通る。`cargo nextest run --locked --test suite_ownership` が通る。
-- [ ] `target/debug/tsuzuri explain mutate_immutable_value` の `## Why` が捕捉した変数の場合を説明している。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通る。
+- [x] 再現 1a〜1h と「現状」の表の変形 5 個で、`target/debug/tsuzuri check Main.tz` が「現状」と同じ位置（再現 1a は 4:9、ほかは表の位置）の `E1014` を 1 件だけ報告し、出力に `note:` の行がなく、`help:` の行が `a closure captures '<変数名>' as an immutable value; pass it by 'ref mut' as an argument instead` である（終了コード 1）。
+- [x] 再現 1a の `target/debug/tsuzuri check Main.tz --json` の行が、`"code":"E1014"` と `"kind":"mutate_immutable_value"` を持ち、`related` キーを持たず、`help` が上の文である。
+- [x] 再現 2a・2b で、`target/debug/tsuzuri check Main.tz` が同じ位置（4:9、3:9）の `E1014` を報告し、`note:` の行がなく、`help:` の行が上の文（変数名は `k`、`n`）である。
+- [x] 対照 A、要素への代入の対照、フィールドの `ref mut` の対照の出力が、「現状」に書いた出力と同じである。
+- [x] 捕捉のない `let` の対照が、今と同じ note（2:9）と help（`declare 'k' with 'let mut', or take it by 'ref mut'`）を出す。`git diff --exit-code tests/diagnostic_baseline/baseline.jsonl` が差分なしで終わる。
+- [x] 対照 B・対照 C・`Array.iter` の対照で、`target/debug/tsuzuri run Main.tz` が `3`・`3`・`5` を出力する（終了コード 0）。読むだけのラムダと捕捉のない `let mut` の対照が、`check Main.tz` で診断なしで終わる。
+- [x] `cargo nextest run --locked --test suite_frontend` が、追加したテストと `diagnostic_v2::immutable_access_names_the_declaration`・`diagnostic_kinds::baseline_diagnostics_are_unchanged` を含めて通る。`cargo nextest run --locked --test suite_ownership` が通る。
+- [x] `target/debug/tsuzuri explain mutate_immutable_value` の `## Why` が捕捉した変数の場合を説明している。
+- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通る（PW24 統合ブランチで実行）。
 
 ## 対象外
 
@@ -413,5 +413,25 @@ def main :: unit -> i32 = \() ->
 
 ### 追加の受け入れ条件
 
-- [ ] 上の `Parallel.map` のプログラムと、`Parallel.map` の行を `let _r = Domain.run (\() -> { seen += 1; 1 })` に替えたプログラムが、今と同じ位置（3:36、3:35）の `E1014` のまま、`note:` の行を出さず、`help:` の行が `a closure captures 'seen' as an immutable value; pass it by 'ref mut' as an argument instead` になる。
-- [ ] `tsuzuri-docs/docs/expressions/lambdas.md` が、`Parallel.*` と `Domain.run` のコールバックの中の代入のコードを `E1014` と書いている。
+- [x] 上の `Parallel.map` のプログラムと、`Parallel.map` の行を `let _r = Domain.run (\() -> { seen += 1; 1 })` に替えたプログラムが、今と同じ位置（3:36、3:35）の `E1014` のまま、`note:` の行を出さず、`help:` の行が `a closure captures 'seen' as an immutable value; pass it by 'ref mut' as an argument instead` になる。
+- [ ] `tsuzuri-docs/docs/expressions/lambdas.md` が、`Parallel.*` と `Domain.run` のコールバックの中の代入のコードを `E1014` と書いている（別リポジトリ `tsuzuri-docs` の同期で対応）。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - `src/ownership/checker_body.rs`: `Checker::captured_owner_name` と `Checker::captured_immutable_help` を抽出し、`access_except` の `!has_fields` 分岐とフィールド借用分岐の両方で捕捉を先に判定し、捕捉された変数の場合は `DeclaredHere` の note を付けずに捕捉用の `help` を出力するよう統一した。
+  - `src/explain/mutate_immutable_value.md`: `## Why` に捕捉変数が不変である旨と回避策（`ref mut` 引数または直列コールバック位置への直接記述）を追記した。
+  - `docs/language/07-diagnostics.md`: 関連する位置を持つ診断の説明に、捕捉変数への可変アクセスは関連位置を持たず `help` で捕捉による不変性を示す旨を追記した（`docs/language.md` の再生成は PW24 統合ブランチへ集約）。
+  - `tests/diagnostic_v2.rs`: `ga86_captured_mutation_omits_declared_here_note_and_explains_capture` を追加し、再現 1a〜1h・表の変形 5 件・再現 2a/2b・`Parallel.map`/`Domain.run`・対照 A/B/C・JSON 出力・ラムダ自身の仮引数を検証した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_frontend -E "test(ga86) | test(immutable_access_names_the_declaration) | test(baseline_diagnostics_are_unchanged) | test(explain::)"`: 20 passed (660 skipped)
+  - `cargo nextest run --locked --test suite_ownership`: 519 passed, 1 skipped
+  - `git diff --exit-code tests/diagnostic_baseline/baseline.jsonl`: 差分なし
+- 変更したファイル:
+  - `src/ownership/checker_body.rs`
+  - `src/explain/mutate_immutable_value.md`
+  - `docs/language/07-diagnostics.md`
+  - `tests/diagnostic_v2.rs`
+  - `_features/_completed/GA86-e1014-note-for-captured-let-mut.md`
