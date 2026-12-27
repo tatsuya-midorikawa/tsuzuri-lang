@@ -299,6 +299,69 @@ static void test_select(void) {
     free(quit);
 }
 
+/* GC29: first select choice of fresh tzroutines (1,000 alive together) and fresh OS threads (200
+ * created sequentially) must distribute uniformly across two ready arms. */
+typedef struct {
+    tzr_chan *a, *b;
+    _Atomic int64_t hits[2];
+    int sleep_first;
+} select_fresh_ctx;
+
+static void select_fresh_pick(select_fresh_ctx *ctx) {
+    if (ctx->sleep_first) CHECK(tsuzuri_tz_sleep(10000000) == 0);
+    int64_t v = 1;
+    tzr_scase cases[2] = {
+        {.c = ctx->a, .elem = &v, .send = 1},
+        {.c = ctx->b, .elem = &v, .send = 1},
+    };
+    int32_t ok;
+    int64_t k = tsuzuri_tz_select(cases, 2, 1, &ok);
+    CHECK((k == 0 || k == 1) && ok == 1);
+    atomic_fetch_add(&ctx->hits[k], 1);
+}
+
+static void select_fresh_routine(void *env) { select_fresh_pick((select_fresh_ctx *)env); }
+
+#if defined(_WIN32)
+static DWORD WINAPI select_fresh_thread(LPVOID env) {
+    select_fresh_pick((select_fresh_ctx *)env);
+    return 0;
+}
+#else
+static void *select_fresh_thread(void *env) {
+    select_fresh_pick((select_fresh_ctx *)env);
+    return NULL;
+}
+#endif
+
+static void test_select_fresh(void) {
+    select_fresh_ctx rctx = {chan_make(8, 2000), chan_make(8, 2000), {0, 0}, 1};
+    void *scope = tsuzuri_tz_scope_enter();
+    for (int i = 0; i < 1000; i++) tsuzuri_tz_go(select_fresh_routine, &rctx);
+    join(scope);
+    int64_t r0 = atomic_load(&rctx.hits[0]), r1 = atomic_load(&rctx.hits[1]);
+    CHECK(r0 + r1 == 1000 && r0 > 250 && r1 > 250);
+    free(rctx.a);
+    free(rctx.b);
+
+    select_fresh_ctx tctx = {chan_make(8, 400), chan_make(8, 400), {0, 0}, 0};
+    for (int i = 0; i < 200; i++) {
+#if defined(_WIN32)
+        HANDLE th = CreateThread(NULL, 0, select_fresh_thread, &tctx, 0, NULL);
+        CHECK(th != NULL && WaitForSingleObject(th, INFINITE) == WAIT_OBJECT_0 && CloseHandle(th));
+#else
+        pthread_t th;
+        CHECK(pthread_create(&th, NULL, select_fresh_thread, &tctx) == 0 && pthread_join(th, NULL) == 0);
+#endif
+    }
+    int64_t t0 = atomic_load(&tctx.hits[0]), t1 = atomic_load(&tctx.hits[1]);
+    CHECK(t0 + t1 == 200 && t0 > 50 && t1 > 50);
+    free(tctx.a);
+    free(tctx.b);
+    printf("select fresh: routines=%lld/%lld threads=%lld/%lld\n", (long long)r0, (long long)r1, (long long)t0,
+           (long long)t1);
+}
+
 /* 6. select send + recv waiting together, many rounds across routines */
 typedef struct { tzr_chan *in, *out, *stop; int64_t n; } relay;
 static void relayer(void *env) {
@@ -6197,6 +6260,7 @@ int main(int argc, char **argv) {
     RUN("mpmc", test_mpmc(1));
     RUN("mpmc", test_mpmc(64));
     RUN("select", test_select());
+    RUN("select_fresh", test_select_fresh());
     RUN("relay", test_relay());
     RUN("mutex", test_mutex());
     RUN("waitgroup", test_waitgroup());

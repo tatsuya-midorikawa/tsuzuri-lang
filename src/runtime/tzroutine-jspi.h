@@ -192,6 +192,16 @@ static uint64_t tzr_rand(uint64_t *state) {
     return x * 0x2545F4914F6CDD1DULL;
 }
 
+static uint64_t tzr_seed(const void *record) {
+    static _Atomic uint64_t serial;
+    uint64_t n = atomic_fetch_add_explicit(&serial, 1, memory_order_relaxed) + 1;
+    uint64_t x = (uint64_t)(uintptr_t)record + n * UINT64_C(0x9E3779B97F4A7C15);
+    x = (x ^ (x >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    x = (x ^ (x >> 27)) * UINT64_C(0x94D049BB133111EB);
+    x ^= x >> 31;
+    return x ? x : 1;
+}
+
 static void tzr_start(void) {}
 
 static tzr_g *tzr_current(void) { return tzr_jspi_current != NULL ? tzr_jspi_current : &tzr_jspi_main; }
@@ -290,7 +300,7 @@ static tzr_g *tzr_galloc(void) {
     g = calloc(1, sizeof *g);
     if (g == NULL) return NULL;
     g->kind = TZR_KIND_ROUTINE;
-    g->rand = 0x9E3779B97F4A7C15ULL ^ (uint64_t)(uintptr_t)g;
+    g->rand = tzr_seed(g);
     return g;
 }
 

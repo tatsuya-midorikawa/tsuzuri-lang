@@ -966,6 +966,16 @@ static uint64_t tzr_rand(uint64_t *state) {
     return x * 0x2545F4914F6CDD1DULL;
 }
 
+static uint64_t tzr_seed(const void *record) {
+    static _Atomic uint64_t serial;
+    uint64_t n = atomic_fetch_add_explicit(&serial, 1, memory_order_relaxed) + 1;
+    uint64_t x = (uint64_t)(uintptr_t)record + n * UINT64_C(0x9E3779B97F4A7C15);
+    x = (x ^ (x >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    x = (x ^ (x >> 27)) * UINT64_C(0x94D049BB133111EB);
+    x ^= x >> 31;
+    return x ? x : 1;
+}
+
 static void tzr_start(void);
 static tzr_g *tzr_pseudo(void);
 
@@ -1416,7 +1426,7 @@ static void tzr_startm(tzr_p *p, int spinning) {
     tzr_note_init(&m->park);
     m->nextp = p;
     m->spinning = spinning;
-    m->rand = 0x9E3779B97F4A7C15ULL ^ (uint64_t)(uintptr_t)m;
+    m->rand = tzr_seed(m);
     tzr_sched.mcount++;
 #if defined(TZR_TEST_INTROSPECTION) && !defined(TZR_ASYNC)
     atomic_store_explicit(&m->all_next, atomic_load_explicit(&tzr_sched.allm, memory_order_relaxed), memory_order_relaxed);
@@ -2077,7 +2087,7 @@ static tzr_g *tzr_pseudo(void) {
 #endif
     atomic_store(&g->status, TZR_G_RUNNING);
     atomic_store_explicit(&g->outside, 0, memory_order_relaxed);
-    g->rand = 0x2545F4914F6CDD1DULL ^ (uint64_t)(uintptr_t)g;
+    g->rand = tzr_seed(g);
     g->id = atomic_fetch_add(&tzr_sched.next_id, 1) + 1;
     tzr_note_init(&g->note);
     tzr_mutex_lock(&tzr_sched.lock);
@@ -2352,7 +2362,7 @@ static void tzr_injectglist(tzr_g_list *list) {
                 tzr_note_init(&m->park);
                 m->nextp = p;
                 m->spinning = 0;
-                m->rand = 0x9E3779B97F4A7C15ULL ^ (uint64_t)(uintptr_t)m;
+                m->rand = tzr_seed(m);
                 tzr_sched.mcount++;
 #if defined(TZR_TEST_INTROSPECTION) && !defined(TZR_ASYNC)
                 atomic_store_explicit(&m->all_next, atomic_load_explicit(&tzr_sched.allm, memory_order_relaxed),
@@ -2627,7 +2637,7 @@ static tzr_g *tzr_galloc(int cls) {
 #if defined(TZR_TSAN)
     g->tsan_fiber = __tsan_create_fiber(0);
 #endif
-    g->rand = 0x9E3779B97F4A7C15ULL ^ (uint64_t)(uintptr_t)g;
+    g->rand = tzr_seed(g);
     tzr_lock_acquire(&tzr_sched.allgs_lock);
     g->all_next = tzr_sched.allgs;
     g->all_prev = NULL;
