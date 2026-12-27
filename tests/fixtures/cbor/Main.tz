@@ -76,7 +76,8 @@ fn json_input case =
     | 29 -> u8"1e400"
     | 30 -> u8"\"\\ud800\""
     | 31 -> u8"340282366920938463463374607431768211456"
-    | _ -> u8"5e-324"
+    | 32 -> u8"5e-324"
+    | _ -> u8"1.8446744073709551616e19"
 
 /// The FNV-1a hash of `Cbor.encode` of JSON case `case`, or the error status.
 export def encode_hash :: own i64 -> i64
@@ -124,7 +125,14 @@ fn cbor_input case =
     | 31 -> "7affffffff"
     | 32 -> "c24100"
     | 33 -> "fb0000000000000001"
-    | _ -> "f93c00"
+    | 34 -> "f93c00"
+    | 35 -> "fa5f800000"
+    | 36 -> "fa5d800000"
+    | 37 -> "fa5b000000"
+    | 38 -> "fa62800000"
+    | 39 -> "fadd800000"
+    | 40 -> "fa5a000000"
+    | _ -> "fb4415af1d78b58c40"
 
 /// The FNV-1a hash of the JSON text of `Cbor.decode` of CBOR case `case`, or the error status.
 export def decode_hash :: own i64 -> i64
@@ -249,3 +257,80 @@ fn bignum_bytes length =
     match Cbor.decode (ref input) with
     | Error error -> error_status (ref error)
     | Ok _ -> 1
+
+def serialized :: Encode<'a> => ref 'a -> i64
+fn serialized value = fnv (ref (Result.get (Cbor.serialize value)))
+
+/// The FNV-1a hash of `Cbor.serialize` of the integer-valued float of case `case`.
+export def float_bytes :: own i64 -> i64
+fn float_bytes case =
+    match case with
+    | 0 -> serialized (ref 65504.0f16)
+    | 1 -> serialized (ref 134217728.0f32)
+    | 2 -> serialized (ref 18014398509481992.0)
+    | 3 -> serialized (ref (-1152921504606846976.0))
+    | 4 -> serialized (ref 18446744073709551616.0)
+    | 5 -> serialized (ref 41538374868278621028243970633760768.0f128)
+    | 6 -> serialized (ref 9007199254740992.0)
+    | 7 -> serialized (ref 1e22)
+    | _ -> serialized (ref 18446744073709552000i128)
+
+/// The number of `f16` integers from 0 to 65504 that `Cbor.serialize` writes as another number.
+export def half_integers :: i64
+fn half_integers =
+    let mut wrong = 0
+    for n in 0 ..= 65504 do
+        let half = n as f16
+        if (half as f64) == (n as f64) then
+            let bytes = Result.get (Cbor.serialize (ref half))
+            let back: Result<f64, Json.Error> = Cbor.deserialize (ref bytes)
+            if Result.get back != (n as f64) then wrong = wrong + 1
+    wrong
+
+/// Deserializing CBOR float items into integer types (GD96 D2).
+export def float_as_integer :: own i64 -> bool
+fn float_as_integer case =
+    match case with
+    | 0 ->
+        let bytes = unhex (ref "fa5d800000")
+        let decoded: Result<i64, Json.Error> = Cbor.deserialize (ref bytes)
+        match decoded with
+        | Ok value -> value == 1152921504606846976
+        | Error _ -> false
+    | 1 ->
+        let bytes = unhex (ref "fa5f800000")
+        let decoded: Result<i128, Json.Error> = Cbor.deserialize (ref bytes)
+        match decoded with
+        | Ok value -> value == 18446744073709551616i128
+        | Error _ -> false
+    | 2 ->
+        let bytes = unhex (ref "f93c00")
+        let decoded: Result<i64, Json.Error> = Cbor.deserialize (ref bytes)
+        match decoded with
+        | Ok value -> value == 1
+        | Error _ -> false
+    | _ ->
+        let bytes = unhex (ref "fb4415af1d78b58c40")
+        let decoded: Result<i128, Json.Error> = Cbor.deserialize (ref bytes)
+        match decoded with
+        | Ok _ -> false
+        | Error error ->
+            match error.kind with
+            | Json.ExpectedType name -> name == "integer"
+            | _ -> false
+
+/// Non-finite floats of all four float types return `NonFinite` from `Cbor.serialize`.
+export def cbor_non_finite :: own i64 -> i64
+fn cbor_non_finite case =
+    let result = match case with
+        | 0 -> Cbor.serialize (ref (0.0f16 / 0.0f16))
+        | 1 -> Cbor.serialize (ref (1.0f16 / 0.0f16))
+        | 2 -> Cbor.serialize (ref (0.0f32 / 0.0f32))
+        | 3 -> Cbor.serialize (ref (-1.0f32 / 0.0f32))
+        | 4 -> Cbor.serialize (ref (0.0 / 0.0))
+        | 5 -> Cbor.serialize (ref (1.0 / 0.0))
+        | 6 -> Cbor.serialize (ref (0.0f128 / 0.0f128))
+        | _ -> Cbor.serialize (ref (-1.0f128 / 0.0f128))
+    match result with
+    | Ok _ -> -1
+    | Error error -> error_status (ref error)

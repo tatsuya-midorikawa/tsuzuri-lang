@@ -787,6 +787,143 @@ private def rec encode_number_into :: Display<'a> => ref 'a -> ref mut Vec<ubyte
         Result.Ok ()
     else Result.Error (failure NonFinite (- 1))
 
+/// Whether `text`, the shortest text of a finite float, has a point or an exponent.
+private def has_point :: ref string -> bool = \text ->
+    let mut index = 0
+    while index < text.length && text[index] != 46i16u && text[index] != 101i16u do index = index + 1
+    index < text.length
+
+/// Writes every digit of `value`, an integer whose magnitude is below 1e23, with 64-bit arithmetic.
+private def write_whole :: own f64 -> ref mut Vec<ubyte> -> unit = \value output ->
+    let magnitude = if value < 0.0 then - value else value
+    if value < 0.0 then Vec.push_mut 45uy output
+    if magnitude < 18446744073709551616.0 then write_u64_ascii (magnitude as i64u) output
+    else
+        let high = (magnitude / 18446744073709551616.0) as i64u
+        let low = (magnitude - (high as f64) * 18446744073709551616.0) as i64u
+        // 2^64 = 18446744073 * 10^9 + 709551616
+        let rest = high * 709551616i64u + low % 1000000000i64u
+        write_u64_ascii (high * 18446744073i64u + low / 1000000000i64u + rest / 1000000000i64u) output
+        let mut part = rest % 1000000000i64u
+        let mut place = 100000000i64u
+        while place > 0i64u do
+            Vec.push_mut ((part / place) as ubyte + 48uy) output
+            part = part % place
+            place = place / 10i64u
+
+/// The value of `magnitude` when it is an integer whose shortest text has no exponent, and 0 when that is not certain.
+/// A float is shown with an exponent when its shortest text would end in seven zeros. `precision` is the number of
+/// significand bits, so `whole >>> precision` is at least half the distance to the next value: without a multiple of
+/// 10^7 that near, the shortest text cannot end in seven zeros.
+private def plain_whole :: own i64u -> own f64 -> i64u = \precision magnitude ->
+    if !(magnitude < 18446744073709551616.0) then 0i64u
+    else
+        let whole = magnitude as i64u
+        let rest = whole % 10000000i64u
+        let near = whole >>> precision
+        if whole as f64 == magnitude && rest > near && 10000000i64u - rest > near then whole else 0i64u
+
+/// Whether every digit of a value that `plain_whole` left open has to be written: it is an integer above the exact
+/// range, and its shortest text has no exponent.
+private def needs_digits :: own i64u -> own f64 -> ref string -> bool = \precision magnitude text ->
+    if magnitude < 18446744073709551616.0 then
+        let whole = magnitude as i64u
+        whole >>> precision != 0i64u && whole as f64 == magnitude && !(has_point text)
+    else magnitude < 1e23 && !(has_point text)
+
+/// Whether `number` has a fraction. Every float of at least 2^53 is an integer, so 2^64 bounds the conversion.
+private def fractional :: own f64 -> bool = \number ->
+    let magnitude = if number < 0.0 then - number else number
+    magnitude < 18446744073709551616.0 && (magnitude as i64u) as f64 != magnitude
+
+private def rec encode_whole :: Display<'a> => ref 'a -> own f64 -> own i64u -> Result<Value, Error> = \value number precision ->
+    let magnitude = if number < 0.0 then - number else number
+    let whole = plain_whole precision magnitude
+    if whole != 0i64u then
+        let mut digits: Vec<ubyte> = Vec.with_cap 24
+        if number < 0.0 then Vec.push_mut 45uy (ref mut digits)
+        write_u64_ascii whole (ref mut digits)
+        Result.Ok (Number (Numeral { text: text_of digits }))
+    elif !(magnitude < 1.0 / 0.0) then Result.Error (failure NonFinite (- 1))
+    else
+        let text = Display.display value
+        if needs_digits precision magnitude (ref text) then
+            let mut digits: Vec<ubyte> = Vec.with_cap 24
+            write_whole number (ref mut digits)
+            Result.Ok (Number (Numeral { text: text_of digits }))
+        else Result.Ok (Number (Numeral { text: Utf8String.of_str (ref text) }))
+
+private def rec encode_float :: Display<'a> => ref 'a -> own f64 -> own i64u -> Result<Value, Error> = \value number precision ->
+    if fractional number then Result.Ok (Number (Numeral { text: Utf8String.of_str (ref (Display.display value)) }))
+    else encode_whole value number precision
+
+private def rec encode_whole_into :: Display<'a> => ref 'a -> own f64 -> own i64u -> ref mut Vec<ubyte> -> Result<unit, Error> = \value number precision output ->
+    let magnitude = if number < 0.0 then - number else number
+    let whole = plain_whole precision magnitude
+    if whole != 0i64u then
+        if number < 0.0 then Vec.push_mut 45uy output
+        write_u64_ascii whole output
+        Result.Ok ()
+    elif !(magnitude < 1.0 / 0.0) then Result.Error (failure NonFinite (- 1))
+    else
+        let text = Display.display value
+        if needs_digits precision magnitude (ref text) then write_whole number output
+        else push_ascii_string_into (ref text) output
+        Result.Ok ()
+
+private def rec encode_float_into :: Display<'a> => ref 'a -> own f64 -> own i64u -> ref mut Vec<ubyte> -> Result<unit, Error> = \value number precision output ->
+    if fractional number then
+        push_ascii_string_into (ref (Display.display value)) output
+        Result.Ok ()
+    else encode_whole_into value number precision output
+
+private def digits_value :: own i64 -> own i64 -> ref Vec<ubyte> -> i64u = \start finish digits ->
+    let mut value = 0i64u
+    for index in start ..< finish do value = value * 10i64u + ((digits[index] - 48uy) as i64u)
+    value
+
+/// Turns `digits[start ..]`, the shortest text of an integer `f128` with 35 to 42 digits, into every digit of the
+/// value. The value is that integer rounded to 113 bits, and the rounding only touches the low 64 bits, so no `f128`
+/// arithmetic is needed.
+private def exact_f128 :: own i64 -> ref mut Vec<ubyte> -> unit = \start digits ->
+    let split = digits.length - 19
+    let first = Int.max start (split - 19)
+    let tail = (digits_value first split digits as i128u) * 10000000000000000000i128u + (digits_value split digits.length digits as i128u)
+    let upper = digits_value start first digits
+    // 10^38 modulo 2^64, and 10^38 / 2^38 = 5^38.
+    let low = tail as i64u + upper * 687399551400673280i64u
+    let mut head = (((upper as i128u) * 363797880709171295166015625i128u + (tail >>> 38)) >>> 75) as i64u
+    let mut shift = 0
+    while head != 0i64u do
+        shift = shift + 1
+        head = head >>> 1
+    if shift > 0 then
+        let size = 1i64u <<< shift
+        let below = low &&& (size - 1i64u)
+        let half = size >>> 1
+        let up = below > half || (below == half && ((low >>> shift) &&& 1i64u) == 1i64u)
+        let mut rest = if up then (size - below) as i64 else 0 - (below as i64)
+        let mut index = digits.length - 1
+        while rest != 0 && index >= start do
+            let sum = rest + (digits[index] as i64) - 48
+            let last = sum % 10
+            let digit = if last < 0 then last + 10 else last
+            digits[index] = (digit + 48) as ubyte
+            rest = (sum - digit) / 10
+            index = index - 1
+
+private def write_f128 :: own f128 -> ref mut Vec<ubyte> -> Result<unit, Error> = \number output ->
+    let text = str number
+    // `nan`, `inf` and `-inf` are the texts that do not end in a digit.
+    if text[text.length - 1] > 57i16u then Result.Error (failure NonFinite (- 1))
+    else
+        let sign = if text[0] == 45i16u then 1 else 0
+        let start = output.length + sign
+        push_ascii_string_into (ref text) output
+        // Integers of at most 34 digits are below 2^113 and exact.
+        if text.length - sign > 34 && !(has_point (ref text)) then exact_f128 start output
+        Result.Ok ()
+
 private def rec encode_rational_into :: Display<'a> => ref 'a -> ref mut Vec<ubyte> -> Result<unit, Error> = \value output ->
     let text = Display.display value
     if is_numeral_string (ref text) then push_ascii_string_into (ref text) output
@@ -1628,20 +1765,24 @@ instance Encode<i128u> {
         Result.Ok ()
 }
 instance Encode<f16> {
-    fn rec encode value = encode_number value
-    fn rec encode_into value output = encode_number_into value output
+    fn rec encode value = encode_float value ((deref value) as f64) 11i64u
+    fn rec encode_into value output = encode_float_into value ((deref value) as f64) 11i64u output
 }
 instance Encode<f32> {
-    fn rec encode value = encode_number value
-    fn rec encode_into value output = encode_number_into value output
+    fn rec encode value = encode_float value ((deref value) as f64) 24i64u
+    fn rec encode_into value output = encode_float_into value ((deref value) as f64) 24i64u output
 }
 instance Encode<f64> {
-    fn rec encode value = encode_number value
-    fn rec encode_into value output = encode_number_into value output
+    fn rec encode value = encode_float value (deref value) 53i64u
+    fn rec encode_into value output = encode_float_into value (deref value) 53i64u output
 }
 instance Encode<f128> {
-    fn rec encode value = encode_number value
-    fn rec encode_into value output = encode_number_into value output
+    fn rec encode value =
+        let mut digits: Vec<ubyte> = Vec.with_cap 48
+        match write_f128 (deref value) (ref mut digits) with
+        | Result.Ok () -> Result.Ok (Number (Numeral { text: text_of digits }))
+        | Result.Error error -> Result.Error error
+    fn rec encode_into value output = write_f128 (deref value) output
 }
 instance Encode<d32> {
     fn rec encode value = encode_number value

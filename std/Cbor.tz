@@ -288,7 +288,10 @@ private def simple :: ref [ubyte] -> own i64 -> own i64 -> Result<(Json.Value * 
         | Result.Ok (bits, next) ->
             let value = if info == 25 then float_value bits 5 10 elif info == 26 then float_value bits 8 23 else float_value bits 11 52
             match value with
-            | Maybe.Some number -> Result.Ok (numeral_of (str number), next)
+            | Maybe.Some number ->
+                match Encode.encode (ref number) with
+                | Result.Ok json -> Result.Ok (json, next)
+                | Result.Error error -> Result.Error error
             | Maybe.None -> Result.Error (failure Json.NonFinite start)
     elif info == 31 then Result.Error (failure Json.Syntax start)
     elif info == 24 && start + 1 < bytes.length && bytes[start + 1] < 32uy then Result.Error (failure Json.Syntax start)

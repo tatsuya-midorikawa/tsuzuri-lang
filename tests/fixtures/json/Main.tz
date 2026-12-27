@@ -602,3 +602,95 @@ export def stream_events :: own i64 -> i64
 fn stream_events case =
     let text = Utf8String.of_str (ref (events (stream_text case)))
     fnv (ref text)
+
+/// Serializes `value` via both `Json.serialize` and `Json.encode_utf8` and returns the hash if equal, or -2 if they differ.
+def both_float_hash :: Encode<'a> => ref 'a -> i64
+fn both_float_hash value =
+    match (Json.serialize value, Json.encode_utf8 value) with
+    | (Ok a, Ok b) -> if a == b then fnv (ref a) else -2
+    | (Error e1, Error e2) -> if error_status (ref e1) == error_status (ref e2) then error_status (ref e1) else -3
+    | _ -> -4
+
+/// GD96: exact digits for large integral floats and boundaries across `f16`/`f32`/`f64`/`f128`.
+export def float_exact_hash :: own i64 -> i64
+fn float_exact_hash case =
+    match case with
+    | 0 -> both_float_hash (ref 1152921504606846976.0)
+    | 1 -> both_float_hash (ref 134217728.0f32)
+    | 2 -> both_float_hash (ref 65504.0f16)
+    | 3 -> both_float_hash (ref 41538374868278621028243970633760768.0f128)
+    | 4 -> both_float_hash (ref 10000000.0)
+    | 5 -> both_float_hash (ref 90000000.0)
+    | 6 -> both_float_hash (ref 100000001.0)
+    | 7 -> both_float_hash (ref (-10000000.0))
+    | 8 -> both_float_hash (ref (-100000001.0))
+    | 9 -> both_float_hash (ref 9007199254740991.0)
+    | 10 -> both_float_hash (ref 9007199254740992.0)
+    | 11 -> both_float_hash (ref 9007199254740994.0)
+    | 12 -> both_float_hash (ref (-9007199254740994.0))
+    | 13 -> both_float_hash (ref 18446744073709549568.0)
+    | 14 -> both_float_hash (ref 18446744073709551616.0)
+    | 15 -> both_float_hash (ref 18446744073709555712.0)
+    | 16 -> both_float_hash (ref (-18446744073709551616.0))
+    | 17 -> both_float_hash (ref 1e22)
+    | 18 -> both_float_hash (ref (-1e22))
+    | 19 -> both_float_hash (ref 1e23)
+    | 20 -> both_float_hash (ref (-1e23))
+    | 21 -> both_float_hash (ref 10384593717069655257060992658440191.0f128)
+    | 22 -> both_float_hash (ref 10384593717069655257060992658440192.0f128)
+    | 23 -> both_float_hash (ref 10384593717069655257060992658440194.0f128)
+    | 24 -> both_float_hash (ref 20769187434139310514121985316880384.0f128)
+    | 25 -> both_float_hash (ref 20769187434139310514121985316880388.0f128)
+    | 26 -> both_float_hash (ref (-41538374868278621028243970633760768.0f128))
+    | 27 -> both_float_hash (ref 100000000000000000000000000000000999424.0f128)
+    | 28 -> both_float_hash (ref 1e41f128)
+    | 29 -> both_float_hash (ref 1e42f128)
+    | 30 -> both_float_hash (ref (0.0f16 / 0.0f16))
+    | 31 -> both_float_hash (ref (1.0f16 / 0.0f16))
+    | 32 -> both_float_hash (ref (0.0f32 / 0.0f32))
+    | 33 -> both_float_hash (ref (-1.0f32 / 0.0f32))
+    | 34 -> both_float_hash (ref (0.0 / 0.0))
+    | 35 -> both_float_hash (ref (1.0 / 0.0))
+    | 36 -> both_float_hash (ref (0.0f128 / 0.0f128))
+    | 37 -> both_float_hash (ref (1.0f128 / 0.0f128))
+    | _ -> both_float_hash (ref (-1.0f128 / 0.0f128))
+
+def string_has_point_or_exp :: ref string -> bool
+fn string_has_point_or_exp text =
+    let mut index = 0
+    while index < text.length && text[index] != 46i16u && text[index] != 101i16u do index = index + 1
+    index < text.length
+
+def check_f64_whole :: own f64 -> bool
+fn check_f64_whole value =
+    let shortest = str value
+    let expected = if string_has_point_or_exp (ref shortest) then Utf8String.of_str (ref shortest) else Utf8String.of_str (ref (str (value as i128)))
+    let a = Result.get (Json.serialize (ref value))
+    let b = Result.get (Json.encode_utf8 (ref value))
+    a == expected && b == expected
+
+/// Sweeps pseudo-random integral `f64` values and multiples of 10,000,000 against `str (value as i128)`.
+/// Returns the number of mismatches (must be 0).
+export def float_whole_sweep :: i64
+fn float_whole_sweep =
+    let mut wrong = 0
+    let mut state = 0x123456789abcdef1i64u
+    for _step in 0 ..< 512 do
+        state = state * 6364136223846793005i64u + 1442695040888963407i64u
+        let exp = (state >>> 58) as i64
+        let shift = (exp % 22) + 52
+        let mantissa = (state &&& 0x001fffffffffffffi64u) ||| 0x0010000000000000i64u
+        let mut value = mantissa as f64
+        for _k in 52 ..< shift do value = value * 2.0
+        if (state &&& 1i64u) == 1i64u then value = -value
+        if !(check_f64_whole value) then wrong = wrong + 1
+    // Multiples of 10,000,000 and their neighbours across exact and rounded ranges.
+    let mut base = 10000000.0
+    for _p in 0 ..< 16 do
+        let ulp = if base < 9007199254740992.0 then 1.0 else base * 2.220446049250313e-16
+        for delta in -2 ..= 2 do
+            let v = base + (delta as f64) * ulp
+            if !(check_f64_whole v) then wrong = wrong + 1
+            if !(check_f64_whole (-v)) then wrong = wrong + 1
+        base = base * 10.0
+    wrong
