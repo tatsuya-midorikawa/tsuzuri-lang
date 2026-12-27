@@ -1108,7 +1108,11 @@ def sum_by :: (Copy<'a>, Numeric<'b>) => own ('a -> 'b) -> ref ['a] -> 'b = \pro
 /// ```
 def average :: Float<'a> => ref ['a] -> 'a = \values ->
     assert (values.length > 0)
-    sum values / (values.length as 'a)
+    if Math.is_infinite (65520i64 as 'a) then
+        let mut total = 0.0
+        for value in values do total = total + (value as f64)
+        (total / (values.length as f64)) as 'a
+    else sum values / (values.length as 'a)
 
 /// The mean of `projection` applied to each element; traps when `values` is empty.
 ///
@@ -1119,7 +1123,11 @@ def average :: Float<'a> => ref ['a] -> 'a = \values ->
 /// ```
 def average_by :: (Copy<'a>, Float<'b>) => own ('a -> 'b) -> ref ['a] -> 'b = \projection values ->
     assert (values.length > 0)
-    sum_by projection values / (values.length as 'b)
+    if Math.is_infinite (65520i64 as 'b) then
+        let mut total = 0.0
+        for value in values do total = total + ((projection value) as f64)
+        (total / (values.length as f64)) as 'b
+    else sum_by projection values / (values.length as 'b)
 
 /// The product of the elements, or 1 when `values` is empty.
 ///

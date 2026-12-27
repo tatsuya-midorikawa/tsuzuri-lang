@@ -489,6 +489,14 @@ test "sum sum_by average average_by" =
     eq (List.average_by (\x -> x * 2.0) [|1.0, 2.0, 6.0|]) 6.0
     eq (List.average_by (\age -> age) [|26.0, 90.0, 37.0|]) 51.0
 
+test "f16 average and average_by of many elements" =
+    let lut: [f16] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    let expected: f16 = 4.5
+    for n in [2000, 4000, 65510, 65520, 70000] do
+        let xs = List.init n (\i -> lut[i % 10])
+        eq (List.average (ref xs)) expected
+        eq (List.average_by (\x -> x) (ref xs)) expected
+
 // F# `sum` and `sumBy` use `Checked.(+)` and throw on overflow. Integer addition wraps in Tsuzuri, and so do these.
 test "sum and sum_by wrap on integer overflow" =
     let largest: i64 = 9223372036854775807

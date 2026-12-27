@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | GB57 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done（2026-12-27、PW23） |
 | 起票 | 2026-12-23（標準ライブラリのソースを読んで見つけ、別の担当が再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。起票のときは、修正を試していない。「進め方」の式は、利用者のプログラムに書いて試した。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`f16` の平均・分散・共分散を `f64` で累積する。型の判定はコンパイル時に消し、ほかの型のコードは 1 命令も変えない |
 | 影響 | `f16` の `Array`・`List` の `average`・`average_by` と、`Tensor` の `mean`・`var`・`std`・`nanmean`・`nanvar`・`cov`・`corrcoef`・`average` とその軸の版。最適化レベルとバックエンドによらない |
@@ -123,11 +123,11 @@ def average :: Float<'a> => ref ['a] -> 'a = \values ->
 
 ## 受け入れ条件
 
-- [ ] 「現状」のプログラムが、既定・`-O0 --backend llvm`・`-O0 --backend fast`・`-O3` で、4 行とも `4.5 4.5 8.25 4.5` を表示する。
-- [ ] 70,000 要素の `f16` で、`Tensor.nanmean`・`Array.average_by`・`List.average`・`List.average_by` が 0 を返さず、`Tensor.nanvar`・`Tensor.std`・`Tensor.cov` が NaN を返さない。
-- [ ] `f32`・`f64`・`f128`・`d32`・`d64`・`d128` で「影響」の関数をすべて呼ぶプログラムの `--emit llvm` の出力が、`-O0` と `-O3` で、関数の番号を除いて修正の前と同じである。
-- [ ] `f16` の平均・分散・共分散・重みつき平均の命令数が、修正の前を超えない。10,000 要素に各関数を 2,000 回適用し（毎回 1 要素を書き換える）、結果の和を表示するプログラムを `-O3` の native で作り、`/usr/bin/time -l`（Linux では `perf stat -e instructions`）の値を比べる。CI では測らない。
-- [ ] `cargo nextest run --locked --test suite_numeric tensor_stats` と `cargo nextest run --locked --test suite_stdlib fsharp` が通る。
+- [x] 「現状」のプログラムが、既定・`-O0 --backend llvm`・`-O0 --backend fast`・`-O3` で、4 行とも `4.5 4.5 8.25 4.5` を表示する。
+- [x] 70,000 要素の `f16` で、`Tensor.nanmean`・`Array.average_by`・`List.average`・`List.average_by` が 0 を返さず、`Tensor.nanvar`・`Tensor.std`・`Tensor.cov` が NaN を返さない。
+- [x] `f32`・`f64`・`f128`・`d32`・`d64`・`d128` で「影響」の関数をすべて呼ぶプログラムの `--emit llvm` の出力が、`-O0` と `-O3` で、関数の番号を除いて修正の前と同じである。
+- [x] `f16` の平均・分散・共分散・重みつき平均の命令数が、修正の前を超えない。10,000 要素に各関数を 2,000 回適用し（毎回 1 要素を書き換える）、結果の和を表示するプログラムを `-O3` の native で作り、`/usr/bin/time -l`（Linux では `perf stat -e instructions`）の値を比べる。CI では測らない。
+- [x] `cargo nextest run --locked --test suite_numeric tensor_stats` と `cargo nextest run --locked --test suite_stdlib fsharp` が通る。
 
 ## 対象外
 
@@ -136,3 +136,24 @@ def average :: Float<'a> => ref ['a] -> 'a = \values ->
 - 分位数と `linspace` の、同じ個数の変換（GB57）。
 - `f16` の `Tensor.corrcoef` の、共分散を `f16` に丸めた後の計算。分散が 65,504 を超えるデータでは NaN を返す。
 - `half` の命令がない経路の、`f16` の四則演算と、`f64` から `f16` への変換の速さ。
+
+## 実装と検証（2026-12-27）
+
+- **実装**:
+  - `src/check.rs` の `body_mentions_const_param` と `src/polymorph/specializer.rs` の `substitute_and_prune_const` で `Math.is_infinite (<i64リテラル> as 'a)` を単相化時に `bool` 定数へ畳み込み、選ばれない `if` の枝を除去するようにしました。
+  - `src/llvm_math.rs` の `half_cast` に `half_widen_soft` を追加し、`!path.widens()`（WASM、既定 x86-64、`--backend fast`）の `f16 -> f32/f64` 変換を `tsuzuri_soft_cast` 呼び出しからインラインの整数演算＋スケール乗算へ置き換えました。
+  - `std/Array.tz`・`std/List.tz` の `average`・`average_by`、`std/tensor/05-slice-and-reductions.part` の `slice_mean`・`slice_var`・`slice_nanmean`・`slice_nanvar`・`average`・`average_axis`、`std/tensor/06-cumulative-and-statistics.part` の `cov_with` に `f16` 専用の `f64` 累積経路（重みつき積は `f32`、256 列タイル累積、連続スライス優先、直接ストライド読み出し）を追加し、`node scripts/gen-tensor-operators.mjs` で `std/Tensor.tz` を再生成しました。
+  - `docs/language/06-numerics-recursion-abi.md` の「f16 の計算経路」表を更新しました。
+- **検証**:
+  - 再現プログラムを既定・`-O0 --backend llvm`・`-O0 --backend fast`・`-O3` で実行し、全 4 行とも `4.5 4.5 8.25 4.5` を確認。
+  - `f32`・`f64`・`f128`・`d32`・`d64`・`d128` の `--emit llvm`（`-O0`・`-O3`）に `65520`・`Math.is_infinite`・`f16_*` 補助関数が残らないことを確認。
+  - 10,000 要素 × 2,000 反復（`-O3`、macOS arm64、`/usr/bin/time -l`、初期 14.3M 差し引き後）で、`Array.average` 5.9 命令/要素、`Tensor.var` 13.3 命令/要素、`Tensor.nanvar` 21.1 命令/要素、`Tensor.average` 7.9 命令/要素、`Tensor.average_axis 0` 7.7 命令/要素、`Tensor.cov_with` 73.1 命令/要素と、いずれも修正前を下回ることを確認。
+  - `cargo fmt --all -- --check`: PASS
+  - `cargo clippy --workspace --lib --bins --test suite_numeric --test suite_stdlib --test suite_ownership -- -D warnings`: PASS
+  - `cargo nextest run --locked --test suite_numeric tensor_stats`（8/8 passed）
+  - `cargo nextest run --locked --test suite_numeric f16_hardware`（17/17 passed、全 65,536 `f16` ビットパターンの `Soft` 拡張検証と `f32 Array.average` の枝除去検証を含む）
+  - `cargo nextest run --locked --test suite_stdlib fsharp` / `std_argument_order` / `std_name_ledger`: PASS
+  - `retains_exact_software_conversions_for_wide_and_decimal_types`・`honors_the_exact_specialization_limit`: PASS
+  - `node tests/f16_hardware.mjs target/debug/tsuzuri --quick`（21,620 件、native hardware・WASM soft、`-O0`/`-O3`）: PASS
+- **変更したファイル**: `src/check.rs`, `src/polymorph/specializer.rs`, `src/llvm_math.rs`, `std/Array.tz`, `std/List.tz`, `std/tensor/05-slice-and-reductions.part`, `std/tensor/06-cumulative-and-statistics.part`, `std/Tensor.tz`, `docs/language/06-numerics-recursion-abi.md`, `tests/tensor_stats.rs`, `tests/f16_hardware.rs`, `tests/types_ownership.rs`, `tests/fixtures/array_fsharp/Main.tz`, `tests/fixtures/list_fsharp/Main.tz`, `_features/_completed/GD08-f16-mean-and-variance-of-many-elements.md`
+- **tsuzuri-docs 要更新ページ**: `docs/stdlib/numeric/tensor.md`, `docs/stdlib/collections/array.md`, `docs/stdlib/collections/list.md`（平均・分散等の `f16` 累積型を追記）

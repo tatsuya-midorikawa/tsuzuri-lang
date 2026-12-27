@@ -619,3 +619,170 @@ fn driver_builds_follow_the_hosts_path() {
     assert!(!has_half(&results[1]));
     assert!(results[1].contains("@tsuzuri_soft_op"));
 }
+
+#[test]
+fn soft_widen_emits_inline_scale_and_matches_all_bit_patterns() {
+    let source = "def widen32 :: f16 -> f32\nfn widen32 x = x as f32\n\
+                  def widen64 :: f16 -> f64\nfn widen64 x = x as f64\n";
+    for wasm in [false, true] {
+        let ir = emit_f16(source, F16Path::Soft, wasm);
+        assert!(!has_half(&ir), "wasm={wasm}");
+        let w32 = body(&ir, "widen32");
+        assert!(w32.contains("fmul float"), "wasm={wasm}\n{w32}");
+        assert!(w32.contains("0x46F0000000000000"), "wasm={wasm}\n{w32}");
+        assert!(!w32.contains("tsuzuri_soft_cast"), "wasm={wasm}\n{w32}");
+        let w64 = body(&ir, "widen64");
+        assert!(w64.contains("fmul double"), "wasm={wasm}\n{w64}");
+        assert!(w64.contains("0x7EF0000000000000"), "wasm={wasm}\n{w64}");
+        assert!(!w64.contains("tsuzuri_soft_cast"), "wasm={wasm}\n{w64}");
+    }
+
+    // Verify all 65,536 binary16 bit patterns (63,488 finite + ±inf + 2,046 NaNs) at -O0 and -O3
+    // by compiling the Soft-path LLVM IR together with a small C harness that checks exact bits.
+    let ir = emit_f16(source, F16Path::Soft, false);
+    let wrapper = format!(
+        "{ir}\n\
+         define i32 @check_widen32(i16 %bits) {{\n\
+           %f = call fastcc float @tz.fn.Main.widen32(i16 %bits)\n\
+           %r = bitcast float %f to i32\n\
+           ret i32 %r\n\
+         }}\n\
+         define i64 @check_widen64(i16 %bits) {{\n\
+           %d = call fastcc double @tz.fn.Main.widen64(i16 %bits)\n\
+           %r = bitcast double %d to i64\n\
+           ret i64 %r\n\
+         }}\n"
+    );
+    let harness = r#"#include <stdint.h>
+#include <stdio.h>
+#include <math.h>
+#include <string.h>
+
+extern uint32_t check_widen32(uint16_t bits);
+extern uint64_t check_widen64(uint16_t bits);
+
+static double ref_half_to_f64(uint16_t bits) {
+    uint16_t mag = bits & 0x7FFFu;
+    int exp = mag >> 10;
+    int frac = mag & 0x3FFu;
+    double val;
+    if (exp == 0) {
+        val = ldexp((double)frac, -24);
+    } else {
+        val = ldexp((double)(1024 + frac), exp - 25);
+    }
+    return (bits & 0x8000u) ? -val : val;
+}
+
+int main(void) {
+    for (uint32_t i = 0; i < 65536u; ++i) {
+        uint16_t b = (uint16_t)i;
+        uint16_t mag = b & 0x7FFFu;
+        uint32_t sign32 = ((uint32_t)(b & 0x8000u)) << 16;
+        uint64_t sign64 = ((uint64_t)(b & 0x8000u)) << 48;
+        uint32_t exp32;
+        uint64_t exp64;
+        if (mag > 0x7C00u) {
+            exp32 = sign32 | 0x7FC00000u;
+            exp64 = sign64 | 0x7FF8000000000000ULL;
+        } else if (mag == 0x7C00u) {
+            exp32 = sign32 | 0x7F800000u;
+            exp64 = sign64 | 0x7FF0000000000000ULL;
+        } else {
+            double d = ref_half_to_f64(b);
+            float f = (float)d;
+            memcpy(&exp32, &f, 4);
+            memcpy(&exp64, &d, 8);
+        }
+        uint32_t got32 = check_widen32(b);
+        uint64_t got64 = check_widen64(b);
+        if (got32 != exp32 || got64 != exp64) {
+            fprintf(stderr, "mismatch for 0x%04x: f32 got=0x%08x exp=0x%08x, f64 got=0x%016llx exp=0x%016llx\n",
+                    b, got32, exp32, (unsigned long long)got64, (unsigned long long)exp64);
+            return 1;
+        }
+    }
+    return 0;
+}
+"#;
+    let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
+    for opt in ["-O0", "-O3"] {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/scratch/f16-soft-widen")
+            .join(format!("{}-{opt}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ll_path = dir.join("widen.ll");
+        let c_path = dir.join("main.c");
+        let bin_path = dir.join(if cfg!(windows) { "check.exe" } else { "check" });
+        std::fs::write(&ll_path, &wrapper).unwrap();
+        std::fs::write(&c_path, harness).unwrap();
+        let compile = Command::new(&clang)
+            .args(["-Wno-override-module", opt])
+            .arg(&ll_path)
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .output()
+            .unwrap();
+        assert!(
+            compile.status.success(),
+            "clang {opt} failed:\n{}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let run = Command::new(&bin_path).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            run.status.success(),
+            "soft widen check {opt} failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
+
+#[test]
+fn f32_array_average_prunes_f16_branch() {
+    use tsuzuri::driver::{BuildOptions, Emit, OptLevel, Project, Target};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/scratch/f16-prune-ir")
+        .join(format!("{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Main.tz"),
+        "export def avg32 :: ref [f32] -> f32 = \\xs -> Array.average xs\n\
+         def main :: unit -> i32 = \\() -> 0\n",
+    )
+    .unwrap();
+    let project = Project::load(&dir).unwrap();
+    let module = project.analyze().unwrap();
+    let out_ll = dir.join("out.ll");
+    tsuzuri::driver::build(
+        &module,
+        &project,
+        &out_ll,
+        BuildOptions {
+            target: Target::Native,
+            emit: Emit::Llvm,
+            optimization: OptLevel::O0,
+            cache: false,
+            ..BuildOptions::default()
+        },
+    )
+    .unwrap();
+    let ir = std::fs::read_to_string(&out_ll).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let avg_fn = ir
+        .lines()
+        .skip_while(|line| !(line.starts_with("define ") && line.contains("@tz.fn.Array.average.")))
+        .take_while(|line| *line != "}")
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!avg_fn.is_empty(), "Array.average function not found in IR");
+    assert!(
+        !avg_fn.contains("65520"),
+        "f32 Array.average must prune 65520 check:\n{avg_fn}"
+    );
+    assert!(
+        !avg_fn.contains("double"),
+        "f32 Array.average must not reference double:\n{avg_fn}"
+    );
+}
