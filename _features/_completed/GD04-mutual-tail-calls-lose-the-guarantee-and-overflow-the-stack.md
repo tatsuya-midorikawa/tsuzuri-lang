@@ -10,7 +10,7 @@
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | GA59・PM09・PR69・PR20・PR57・PR64・PR74 |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（`&&`・`\|\|` の右辺を保証の位置に加える）と D2（保証が消えている組だけ、関数に引数を書く領域のポインターを 1 つ足す。今は写さない引数は写さず、`Arc` などとの組も保証する） |
 | 影響 | native のすべての最適化レベルと `--backend fast`（`tsuzuri test` は既定で `-O0`）、`--wasm-feature tail-call` を付けた WASM（wasm32 で確かめた）。既定の WASM には、もともとこの保証がない |
@@ -279,19 +279,39 @@ export def total :: i64 -> i64 = \n -> small n (Small { n: 0, a: 0, b: 0, c: 0, 
 
 ## 受け入れ条件
 
-- [ ] A のプログラムが、既定・`-O0`・`-O3`・`--backend fast` で `1000000` を出力する。「ほかの形」の `outside` のプログラムは `500009` を出力し、`other` を含むプログラムは `1000000` を出力する。
-- [ ] A の `ping` と `pong` に `Held` を足した `ping 2` が、`102`・`201`・`100` の順に解放する。
-- [ ] C のプログラムが、既定と `-O0` で `500000` を出力する。「ほかの形」の `run_job` と `work` のプログラムは、`500000` を 2 回出力する。
-- [ ] （D2）`two` が定数の `Work` を渡す C のプログラムが、今と同じく既定と `-O0` で `7` を出力する。`two` が新しい `Work` を渡す形も、深さ 1,000,000 で値を返す。
-- [ ] 「進め方」5 の `total 1`・`total 2`・`total 7` が `2`・`3`・`11` を返し、`-O0` の AddressSanitizer でエラーが出ない。深さ 1,000,000 の `total` が、`-O0` で `1500000` を返す。
-- [ ] （D1）B のプログラムが、`tsuzuri test` で 2 件とも成功し、既定・`-O0`・`--backend fast` で `true` を 2 回出力する。`held.id == 100 || b (n - 1)` の解放の順序が、`if` で書いた関数と同じになる。
-- [ ] `--wasm-feature tail-call` を付けた wasm32 の `-O0`・`-O3`・`-O3 --lto thin` で、A・B・C の 1,000,000 回の再帰が値を返す。A の関数に `@inline(never)` を付けても同じである。
-- [ ] すべての関数の引数の型が同じで `&&`・`||` の右辺からほかの関数を呼ばない組、転送だけの組（`tests/tail_recursion.rs` の `keep_flat_a`・`keep_flat_b`）、自己再帰の IR が、修正の前と同じになる。
-- [ ] D2 の表の 4 組で、1 回の末尾呼び出しの命令数（macOS の `/usr/bin/time -l`、Linux の `perf stat -e instructions`）が、`-O0` と `-O3` のどちらでも修正の前を超えない（測定の揺れの 0.1 命令を除く）。`mixed_order_source` の `a` と `b` の間の末尾呼び出しが、レコードを写さない。
-- [ ] D1 で決めた位置が、`docs/language/06-numerics-recursion-abi.md` の一覧に書いてある。
+- [x] A のプログラムが、既定・`-O0`・`-O3`・`--backend fast` で `1000000` を出力する。「ほかの形」の `outside` のプログラムは `500009` を出力し、`other` を含むプログラムは `1000000` を出力する。
+- [x] A の `ping` と `pong` に `Held` を足した `ping 2` が、`102`・`201`・`100` の順に解放する。
+- [x] C のプログラムが、既定と `-O0` で `500000` を出力する。「ほかの形」の `run_job` と `work` のプログラムは、`500000` を 2 回出力する。
+- [x] （D2）`two` が定数の `Work` を渡す C のプログラムが、今と同じく既定と `-O0` で `7` を出力する。`two` が新しい `Work` を渡す形も、深さ 1,000,000 で値を返す。
+- [x] 「進め方」5 の `total 1`・`total 2`・`total 7` が `2`・`3`・`11` を返し、`-O0` の AddressSanitizer でエラーが出ない。深さ 1,000,000 の `total` が、`-O0` で `1500000` を返す。
+- [x] （D1）B のプログラムが、`tsuzuri test` で 2 件とも成功し、既定・`-O0`・`--backend fast` で `true` を 2 回出力する。`held.id == 100 || b (n - 1)` の解放の順序が、`if` で書いた関数と同じになる。
+- [x] `--wasm-feature tail-call` を付けた wasm32 の `-O0`・`-O3`・`-O3 --lto thin` で、A・B・C の 1,000,000 回の再帰が値を返す。A の関数に `@inline(never)` を付けても同じである。
+- [x] すべての関数の引数の型が同じで `&&`・`||` の右辺からほかの関数を呼ばない組、転送だけの組（`tests/tail_recursion.rs` の `keep_flat_a`・`keep_flat_b`）、自己再帰の IR が、修正の前と同じになる。
+- [x] D2 の表の 4 組で、1 回の末尾呼び出しの命令数（macOS の `/usr/bin/time -l`、Linux の `perf stat -e instructions`）が、`-O0` と `-O3` のどちらでも修正の前を超えない（測定の揺れの 0.1 命令を除く）。`mixed_order_source` の `a` と `b` の間の末尾呼び出しが、レコードを写さない。
+- [x] D1 で決めた位置が、`docs/language/06-numerics-recursion-abi.md` の一覧に書いてある。
 
 ## 対象外
 
 - 条件を満たさない末尾呼び出しに診断を出すこと。文書は「診断は出ません」と書いています。
 - 値で渡す 32 バイト以下のレコード。名前が違えば LLVM の型（`%tz.record.…`）も違うので、文書の条件を満たしません。`-O0` では通常の呼び出しです。
 - 簡約（`src/llvm_simplify.rs`）が保証を消す形（GB34）と、自己再帰についての `tsuzuri-docs` の古い記述（GC07）。
+
+## 実装と検証（2026-12-27）
+
+- **D1（`&&`・`||` の右辺）**: `src/llvm/emitter_expr.rs` に `has_guaranteed_tail_in` を追加して `emit_tail` の短絡分岐条件を拡張し、`src/llvm_facts.rs` の `collect_tail_direct_calls` が常に `&&`・`||` の右辺を走査するようにした。
+- **D2（`src/llvm_tail_scratch.rs`）**: 同じ LLVM シグネチャの連結成分のうち GA59 の `promoted_safe` で拒否される呼び出しがある組だけを計画対象とし、既存の健全な組の IR を一切変えずに、(1) `-g`・自己末尾ループ以外の組で全関数が高々 2 個の互換スカラーフィールドしか読まない `Copy` レコード仮引数位置を不動点解析でレジスタ渡しへ分解し、(2) 残りの昇格仮引数へ新しい値を書く組に 16 バイト整列の区画バッファ `ptr %tz.scratch` を追加した（静的色付けで決定できる区画は定数オフセット、決定できない場合は `icmp` + `select` で空き区画を選択）。所有値は `emit_expr_into_sret` 等で区画へ直接構築し、通常の呼び出し元（`emit_fastcc_call`・`emit_saturated_direct_call_with_callbacks_into`）でスカラー展開と `alloca` 確保を行う。
+- **WASM ThinLTO**: `src/driver.rs` の `Emit::Wasm` で `options.wasm_tail_call` が真のとき `wasm-ld` に `-mllvm -mattr=+tail-call` を渡すようにした。
+- **文書とテスト**: `docs/language/06-numerics-recursion-abi.md`、`docs/architecture/04-ownership-and-lowering.md`、`docs/architecture/05-llvm-wasm-and-abi.md` を更新し、`tests/tail_recursion.rs`（GA59 期待値更新 + `gd04_*` 3 件）と `tests/stack.mjs`（WASM `--wasm-feature tail-call` の `-O0`・`-O3`・`-O3 --lto thin`）を追加した。
+- **D2 性能計測（macOS arm64、1,000 万回あたりの `/usr/bin/time -l` 命令数、全関数 `@inline(never)`）**:
+  - `mixed_order_source` (`a`/`b`): `-O0` `13.7 -> 12.7` / `-O3` `8.0 -> 1.3`
+  - `small`/`large` (動的入力): `-O0` `159.0 -> 10.2` / `-O3` `5.9 -> 5.9`
+  - `ping`/`pong`/`reset`: `-O0` `31.9 -> 10.6` / `-O3` `18.0 -> 1.3`
+  - `run_job`/`run_log`: `-O0` `54.4 -> 54.4` / `-O3` `22.0 -> 15.5`
+- **検証**:
+  - `cargo fmt --all -- --check`: OK
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: OK
+  - `cargo test --locked --test suite_codegen tail_recursion::`: 31 passed, 0 failed
+  - `TSUZURI_DROP_PLAN=audit cargo test --locked --test suite_codegen tail_recursion::gd04_case_b`: 1 passed, 0 failed
+  - `cargo nextest run --locked --test suite_codegen -E 'test(/^(drop_plan|direct_locals|in_place_abi|slot_forwarding|stack_frames)::/)'`: 全件通過
+  - `TSUZURI_OBJDUMP=/opt/homebrew/opt/llvm@22/bin/llvm-objdump node tests/stack.mjs target/debug/tsuzuri`: OK
+  - `small`/`large` `-O0`（通常および `-g`）の AddressSanitizer 実行: `2 3 11 150000` エラーなし

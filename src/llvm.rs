@@ -60,6 +60,8 @@ pub(crate) mod layout;
 mod return_slot;
 #[path = "llvm_split.rs"]
 pub mod split;
+#[path = "llvm_tail_scratch.rs"]
+mod tail_scratch;
 use call_specialization::{ClosureTarget, Drain, Specialization, Specializations};
 pub use call_specialization::{Limits, Refusal, RefusalLimit, SpecializationStats};
 use frame::Frame;
@@ -3969,14 +3971,25 @@ fn emit_program_in_sections(
     } else {
         std::sync::Arc::new([])
     };
-    let tail_reusable_byval: std::sync::Arc<BTreeSet<(usize, usize)>> = if tail_calls {
-        std::sync::Arc::new(facts::tail_reusable_byval_params(
+    let (tail_reusable_byval, tail_scratch) = if tail_calls {
+        let mut reusable = facts::tail_reusable_byval_params(
             module,
             &tail_groups,
             instrumentation.multiversion && !wasm,
-        ))
+        );
+        let scratch = tail_scratch::plan(
+            module,
+            &tail_groups,
+            instrumentation.multiversion && !wasm,
+            instrumentation.debug.is_some(),
+            &mut reusable,
+        );
+        (std::sync::Arc::new(reusable), std::sync::Arc::new(scratch))
     } else {
-        std::sync::Arc::new(BTreeSet::new())
+        (
+            std::sync::Arc::new(BTreeSet::new()),
+            std::sync::Arc::new(tail_scratch::TailScratchPlan::default()),
+        )
     };
     let wasm_noinline: std::sync::Arc<[bool]> = if wasm {
         wasm_mega_caller_noinline(module, &emitted, &recursive_functions, &tail_groups).into()
@@ -4021,6 +4034,7 @@ fn emit_program_in_sections(
         tail_calls,
         tail_groups,
         tail_reusable_byval,
+        tail_scratch,
         wasm_noinline,
         range_flags,
         drop_plan,
@@ -6032,6 +6046,7 @@ struct WorkerGlobalsTemplate {
     tail_calls: bool,
     tail_groups: std::sync::Arc<[usize]>,
     tail_reusable_byval: std::sync::Arc<BTreeSet<(usize, usize)>>,
+    tail_scratch: std::sync::Arc<tail_scratch::TailScratchPlan>,
     wasm_noinline: std::sync::Arc<[bool]>,
     range_flags: RangeFlags,
     drop_plan: DropPlanMode,
@@ -6072,6 +6087,7 @@ impl WorkerGlobalsTemplate {
             tail_calls: self.tail_calls,
             tail_groups: std::sync::Arc::clone(&self.tail_groups),
             tail_reusable_byval: std::sync::Arc::clone(&self.tail_reusable_byval),
+            tail_scratch: std::sync::Arc::clone(&self.tail_scratch),
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
             drop_plan: self.drop_plan,
@@ -6504,6 +6520,9 @@ struct Globals {
     /// GA59: `(function_id, param_index)` pairs whose PR20 promoted `Copy` parameter drops
     /// `readonly nocapture` so mutually recursive `musttail` calls can reuse `%arg{index}`.
     tail_reusable_byval: std::sync::Arc<BTreeSet<(usize, usize)>>,
+    /// GD04: scalarized `Copy` record parameters and `%tz.scratch` buffers for broken mutual
+    /// tail-call groups.
+    tail_scratch: std::sync::Arc<tail_scratch::TailScratchPlan>,
     /// PB14: large non-trivial functions called from a mega-caller on WebAssembly, marked `noinline`
     /// so `LastCallToStaticBonus` does not merge hundreds of thousands of basic blocks into one
     /// structured-CFG `MachineFunction` (`WebAssemblyFixIrreducibleControlFlow` is cubic in size).
@@ -6575,6 +6594,7 @@ impl Globals {
             tail_calls: self.tail_calls,
             tail_groups: std::sync::Arc::clone(&self.tail_groups),
             tail_reusable_byval: std::sync::Arc::clone(&self.tail_reusable_byval),
+            tail_scratch: std::sync::Arc::clone(&self.tail_scratch),
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
             drop_plan: self.drop_plan,
@@ -6728,6 +6748,7 @@ impl Default for Globals {
             tail_calls: false,
             tail_groups: std::sync::Arc::new([]),
             tail_reusable_byval: std::sync::Arc::new(BTreeSet::new()),
+            tail_scratch: std::sync::Arc::new(tail_scratch::TailScratchPlan::default()),
             wasm_noinline: std::sync::Arc::new([]),
             range_flags: RangeFlags::DEFAULT,
             drop_plan: DropPlanMode::DEFAULT,
@@ -9935,6 +9956,9 @@ struct FunctionEmitter<'a, 'b> {
     /// that the body neither lends, assigns nor captures (`holds_value`). A local is in `locals` or
     /// here.
     ssa_locals: BTreeMap<usize, String>,
+    /// GD04: `(local_id, field_path) -> "%arg{index}.s{slot}"` for scalarized `Copy` record
+    /// parameters passed in registers within a planned mutual tail-call group.
+    scalar_param_values: BTreeMap<(usize, Vec<usize>), String>,
     /// PB45: whether the function prologue jumps to `%loop` with `%pN` parameter phis (self-tail
     /// recursion or `-g` debug info); `false` binds `%argN` directly in `entry`.
     has_loop_prologue: bool,
