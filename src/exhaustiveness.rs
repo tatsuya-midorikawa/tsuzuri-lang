@@ -973,7 +973,7 @@ impl Search<'_, '_> {
                 let mut combined = Vec::new();
                 for left in &left {
                     for right in &right {
-                        let Ok(parts) = intersect(left, right, &wild) else {
+                        let Ok(parts) = intersect(left, right, &wild, mode) else {
                             self.limit(MAX_PATTERN_ALTERNATIVES + 1)?;
                             unreachable!();
                         };
@@ -1544,10 +1544,11 @@ fn intersect_slices(
     left: &[Pat],
     right: &[Pat],
     wild: &Pat,
+    mode: Mode,
 ) -> Result<Vec<Pat>, ()> {
     let mut products = vec![Vec::with_capacity(left.len())];
     for (l, r) in left.iter().zip(right) {
-        let parts = intersect(l, r, wild)?;
+        let parts = intersect(l, r, wild, mode)?;
         if parts.is_empty() {
             return Ok(Vec::new());
         }
@@ -1572,7 +1573,7 @@ fn intersect_slices(
 }
 
 /// The values both patterns match, or empty when they share none.
-fn intersect(left: &Pat, right: &Pat, wild: &Pat) -> Result<Vec<Pat>, ()> {
+fn intersect(left: &Pat, right: &Pat, wild: &Pat, mode: Mode) -> Result<Vec<Pat>, ()> {
     match (&**left, &**right) {
         (Node::Wild, _) => Ok(vec![right.clone()]),
         (_, Node::Wild) => Ok(vec![left.clone()]),
@@ -1588,7 +1589,7 @@ fn intersect(left: &Pat, right: &Pat, wild: &Pat) -> Result<Vec<Pat>, ()> {
             ),
         ) if *n >= *min_len && *n >= prefix + suffix => {
             let expanded = expand_variadic_to_exact(r_args, *prefix, *suffix, *n, wild);
-            intersect_slices(Constructor::ArrayLen(*n), l_args, &expanded, wild)
+            intersect_slices(Constructor::ArrayLen(*n), l_args, &expanded, wild, mode)
         }
         (
             Node::Ctor(
@@ -1602,7 +1603,24 @@ fn intersect(left: &Pat, right: &Pat, wild: &Pat) -> Result<Vec<Pat>, ()> {
             Node::Ctor(Constructor::ArrayLen(n), r_args),
         ) if *n >= *min_len && *n >= prefix + suffix => {
             let expanded = expand_variadic_to_exact(l_args, *prefix, *suffix, *n, wild);
-            intersect_slices(Constructor::ArrayLen(*n), &expanded, r_args, wild)
+            intersect_slices(Constructor::ArrayLen(*n), &expanded, r_args, wild, mode)
+        }
+        (
+            Node::Ctor(Constructor::ArrayLen(n), args),
+            Node::Ctor(Constructor::Literal(LiteralKey::Bytes(bytes)), _),
+        )
+        | (
+            Node::Ctor(Constructor::Literal(LiteralKey::Bytes(bytes)), _),
+            Node::Ctor(Constructor::ArrayLen(n), args),
+        ) => {
+            if bytes.len() == *n && variadic_matches_bytes(args, *n, 0, bytes) {
+                Ok(vec![Rc::new(Node::Ctor(
+                    Constructor::Literal(LiteralKey::Bytes(bytes.clone())),
+                    Vec::new(),
+                ))])
+            } else {
+                Ok(Vec::new())
+            }
         }
         (
             Node::Ctor(
@@ -1659,8 +1677,18 @@ fn intersect(left: &Pat, right: &Pat, wild: &Pat) -> Result<Vec<Pat>, ()> {
             let max_s = (*s1).max(*s2);
             let lo = (*m1).max(*m2).max(p1 + s1).max(p2 + s2);
             let hi = lo.max(max_p + max_s);
-            if hi > MAX_NESTING {
-                return Ok(Vec::new());
+            if hi - lo > MAX_NESTING {
+                return Ok(match mode {
+                    Mode::Row => Vec::new(),
+                    Mode::Query => vec![Rc::new(Node::Ctor(
+                        Constructor::ArrayAtLeast {
+                            prefix: *p1,
+                            suffix: *s1,
+                            min_len: lo,
+                        },
+                        l_args.clone(),
+                    ))],
+                });
             }
             let mut out = Vec::new();
             for n in lo..hi {
@@ -1671,6 +1699,7 @@ fn intersect(left: &Pat, right: &Pat, wild: &Pat) -> Result<Vec<Pat>, ()> {
                     &l_exp,
                     &r_exp,
                     wild,
+                    mode,
                 )?);
                 if out.len() > MAX_PATTERN_ALTERNATIVES {
                     return Err(());
@@ -1687,6 +1716,7 @@ fn intersect(left: &Pat, right: &Pat, wild: &Pat) -> Result<Vec<Pat>, ()> {
                 &l_pad,
                 &r_pad,
                 wild,
+                mode,
             )?);
             if out.len() > MAX_PATTERN_ALTERNATIVES {
                 return Err(());
@@ -1694,7 +1724,7 @@ fn intersect(left: &Pat, right: &Pat, wild: &Pat) -> Result<Vec<Pat>, ()> {
             Ok(out)
         }
         (Node::Ctor(a, left), Node::Ctor(b, right)) if a == b => {
-            intersect_slices(a.clone(), left, right, wild)
+            intersect_slices(a.clone(), left, right, wild, mode)
         }
         _ => Ok(Vec::new()),
     }
