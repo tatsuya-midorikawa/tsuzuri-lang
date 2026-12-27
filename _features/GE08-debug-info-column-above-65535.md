@@ -162,7 +162,7 @@ IR が受理されるのは、式の前の文字が 65,534 個以下のときに
 ## 対象外
 
 - `-g` と `--trap-info` を一緒に使ったときに、入口が `IO` のプログラムなどのデバッグ情報が捨てられる不具合（[GD59](_completed/GD59-debug-info-lost-with-trap-info-in-wrappers.md)）。
-- macOS の `-g --lto thin` で `.dwarf` が空になる不具合（[GC04](GC04-macos-thin-lto-debug-info-lost.md)）。
+- macOS の `-g --lto thin` で `.dwarf` が空になる不具合（[GC04](_completed/GC04-macos-thin-lto-debug-info-lost.md)）。
 - 1 行が長いソースで `tsuzuri fmt` が遅くなる不具合（[PR81](../_perfs/PR81-fmt-quadratic-in-line-length.md)）。
 - 65,535 を超える列を、列の値を保ったままデバッガーへ渡すこと。LLVM IR の形式では表せません。
 - `E2002` の診断が、IR の誤りのときにも LLVM のインストールを勧めること。
