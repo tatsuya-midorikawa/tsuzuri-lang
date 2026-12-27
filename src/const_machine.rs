@@ -21,7 +21,8 @@ pub(super) struct Value {
     pub(super) expr: TypedExpr,
     /// The nodes of the tree.
     pub(super) size: usize,
-    /// The levels of the tree; a leaf is one.
+    /// Upper bound on the levels of the tree during evaluation (exact on frozen outputs); a leaf
+    /// is one.
     pub(super) depth: usize,
 }
 
@@ -56,6 +57,7 @@ impl Value {
 struct ConstVec {
     items: Rc<Vec<EvalValue>>,
     capacity: usize,
+    /// Upper bound on element depths (refreshed to exact depth before rejecting for `MAX_NESTING`).
     max_elem_depth: usize,
     ty: Type,
 }
@@ -66,10 +68,6 @@ impl ConstVec {
             Type::Vec(elem) => Some(elem),
             _ => None,
         }
-    }
-
-    fn recompute_depth(&mut self) {
-        self.max_elem_depth = self.items.iter().map(EvalValue::depth).max().unwrap_or(0);
     }
 }
 
@@ -177,6 +175,21 @@ impl EvalValue {
             )),
         }
     }
+
+    /// Recomputes the exact nesting depth without Rust recursion and writes it back to this node.
+    fn refresh_depth(&mut self) -> usize {
+        let exact = exact_depth(self);
+        match self {
+            Self::Expr(v) => v.depth = exact,
+            Self::Vec(cv) => cv.max_elem_depth = exact.saturating_sub(1),
+            Self::Tuple { depth, .. }
+            | Self::Record { depth, .. }
+            | Self::Array { depth, .. }
+            | Self::Construct { depth, .. } => *depth = exact,
+            Self::Moved => {}
+        }
+        exact
+    }
 }
 
 /// The nodes and the levels of a literal tree.
@@ -189,6 +202,62 @@ fn measure(expression: &TypedExpr) -> (usize, usize) {
         pending.extend(node.children().into_iter().map(|child| (child, level + 1)));
     }
     (size, depth)
+}
+
+/// Exact nesting depth of an `EvalValue`, computed with an explicit worklist (no Rust recursion).
+fn exact_depth(value: &EvalValue) -> usize {
+    let mut depth = 0usize;
+    let mut pending = vec![(value, 1usize)];
+    while let Some((node, level)) = pending.pop() {
+        match node {
+            EvalValue::Expr(v) => {
+                depth = depth.max(level + measure(&v.expr).1 - 1);
+            }
+            EvalValue::Vec(cv) => {
+                depth = depth.max(level);
+                pending.extend(cv.items.iter().map(|child| (child, level + 1)));
+            }
+            EvalValue::Tuple { items, .. } | EvalValue::Array { items, .. } => {
+                depth = depth.max(level);
+                pending.extend(items.iter().map(|child| (child, level + 1)));
+            }
+            EvalValue::Record { fields, .. } => {
+                depth = depth.max(level);
+                pending.extend(fields.iter().map(|(_, child)| (child, level + 1)));
+            }
+            EvalValue::Construct { payload, .. } => {
+                depth = depth.max(level);
+                if let Some(child) = payload.as_deref() {
+                    pending.push((child, level + 1));
+                }
+            }
+            EvalValue::Moved => {
+                depth = depth.max(level);
+            }
+        }
+    }
+    depth
+}
+
+/// Checks `extra + max(items.depth()) <= MAX_NESTING`, refreshing only items whose cached upper
+/// bound would exceed the limit before returning `E1026`.
+fn checked_depth(items: &mut [EvalValue], extra: usize, span: Span) -> Result<usize, Diagnostic> {
+    let mut max_child = items.iter().map(EvalValue::depth).max().unwrap_or(0);
+    if extra + max_child > MAX_NESTING {
+        max_child = 0;
+        for item in items.iter_mut() {
+            let d = if extra + item.depth() > MAX_NESTING {
+                item.refresh_depth()
+            } else {
+                item.depth()
+            };
+            max_child = max_child.max(d);
+        }
+        if extra + max_child > MAX_NESTING {
+            return Err(limit(span));
+        }
+    }
+    Ok(extra + max_child)
 }
 
 /// Lazily parsed Unicode 17.0.0 runtime tables from `src/runtime/unicode.ll` (single source of
@@ -422,9 +491,10 @@ impl<'a> Machine<'a> {
         }
         let value = run.stack.pop();
         debug_assert!(run.stack.is_empty() && run.frames.len() == 1);
-        value
+        let frozen = value
             .ok_or_else(|| unsupported(body.span))?
-            .into_frozen(body.span)
+            .into_frozen(body.span)?;
+        Ok(Value::measured(frozen.expr))
     }
 }
 
@@ -1259,12 +1329,9 @@ impl<'a> Run<'a, '_> {
     fn aggregate_array(
         &mut self,
         expression: &TypedExpr,
-        items: Vec<EvalValue>,
+        mut items: Vec<EvalValue>,
     ) -> Result<EvalValue, Diagnostic> {
-        let depth = 1 + items.iter().map(EvalValue::depth).max().unwrap_or(0);
-        if depth > MAX_NESTING {
-            return Err(limit(expression.span));
-        }
+        let depth = checked_depth(&mut items, 1, expression.span)?;
         if items.iter().all(|item| matches!(item, EvalValue::Expr(_))) {
             let mut size = 1usize;
             let mut children = Vec::with_capacity(items.len());
@@ -1292,12 +1359,9 @@ impl<'a> Run<'a, '_> {
     fn aggregate_tuple(
         &mut self,
         expression: &TypedExpr,
-        items: Vec<EvalValue>,
+        mut items: Vec<EvalValue>,
     ) -> Result<EvalValue, Diagnostic> {
-        let depth = 1 + items.iter().map(EvalValue::depth).max().unwrap_or(0);
-        if depth > MAX_NESTING {
-            return Err(limit(expression.span));
-        }
+        let depth = checked_depth(&mut items, 1, expression.span)?;
         if items.iter().all(|item| matches!(item, EvalValue::Expr(_))) {
             let mut size = 1usize;
             let mut children = Vec::with_capacity(items.len());
@@ -1326,12 +1390,9 @@ impl<'a> Run<'a, '_> {
         &mut self,
         expression: &TypedExpr,
         indices: Vec<usize>,
-        items: Vec<EvalValue>,
+        mut items: Vec<EvalValue>,
     ) -> Result<EvalValue, Diagnostic> {
-        let depth = 1 + items.iter().map(EvalValue::depth).max().unwrap_or(0);
-        if depth > MAX_NESTING {
-            return Err(limit(expression.span));
-        }
+        let depth = checked_depth(&mut items, 1, expression.span)?;
         if items.iter().all(|item| matches!(item, EvalValue::Expr(_))) {
             let mut size = 1usize;
             let mut children = Vec::with_capacity(items.len());
@@ -1364,12 +1425,12 @@ impl<'a> Run<'a, '_> {
         expression: &TypedExpr,
         union_id: usize,
         case_id: usize,
-        payload: Option<EvalValue>,
+        mut payload: Option<EvalValue>,
     ) -> Result<EvalValue, Diagnostic> {
-        let depth = 1 + payload.as_ref().map_or(0, EvalValue::depth);
-        if depth > MAX_NESTING {
-            return Err(limit(expression.span));
-        }
+        let depth = match payload.as_mut() {
+            Some(item) => checked_depth(std::slice::from_mut(item), 1, expression.span)?,
+            None => 1,
+        };
         match payload {
             None => Ok(EvalValue::expr(Value {
                 expr: TypedExpr {
@@ -2585,10 +2646,8 @@ impl<'a> Run<'a, '_> {
             .filter(|step| matches!(step, Step::Index(_)))
             .count();
         let indices = self.take(operands);
-        let rhs = self.pop(span)?;
-        if steps.len() + rhs.depth() > MAX_NESTING {
-            return Err(limit(span));
-        }
+        let mut rhs = self.pop(span)?;
+        checked_depth(std::slice::from_mut(&mut rhs), steps.len(), span)?;
         let moved = matches!(
             self.frames
                 .last()
@@ -2744,14 +2803,10 @@ impl<'a> Run<'a, '_> {
                         _ => return Err(unsupported(target_span)),
                     }
                 }
-                let (old_size, old_depth) = measure(current);
+                let (old_size, _) = measure(current);
                 *current = rhs.expr;
                 local.size = local.size - old_size + rhs.size;
-                if rhs.depth >= old_depth {
-                    local.depth = local.depth.max(steps.len() + rhs.depth);
-                } else if steps.len() + old_depth == local.depth {
-                    local.depth = measure(&local.expr).1;
-                }
+                local.depth = local.depth.max(steps.len() + rhs.depth);
                 Ok(())
             }
             EvalValue::Vec(cv) => {
@@ -2806,7 +2861,7 @@ impl<'a> Run<'a, '_> {
                     budget,
                     extra_cost,
                 )?;
-                *depth = 1 + fields.iter().map(|(_, v)| v.depth()).max().unwrap_or(0);
+                *depth = (*depth).max(1 + field.depth());
                 Ok(())
             }
             EvalValue::Tuple { items, depth, .. } => {
@@ -2839,7 +2894,7 @@ impl<'a> Run<'a, '_> {
                     budget,
                     extra_cost,
                 )?;
-                *depth = 1 + items.iter().map(EvalValue::depth).max().unwrap_or(0);
+                *depth = (*depth).max(1 + item.depth());
                 Ok(())
             }
             EvalValue::Array { items, depth, .. } => {
@@ -2863,7 +2918,7 @@ impl<'a> Run<'a, '_> {
                     budget,
                     extra_cost,
                 )?;
-                *depth = 1 + items.iter().map(EvalValue::depth).max().unwrap_or(0);
+                *depth = (*depth).max(1 + item.depth());
                 Ok(())
             }
             EvalValue::Construct { .. } | EvalValue::Moved => Err(unsupported(target_span)),
@@ -2979,7 +3034,15 @@ impl<'a> Run<'a, '_> {
             }
             _ => Err(unsupported(span)),
         };
-        let new_vec_depth = 1 + target_vec.max_elem_depth;
+        let mut new_vec_depth = 1 + target_vec.max_elem_depth;
+        if result.is_ok() && steps.len() + new_vec_depth > MAX_NESTING {
+            let mut val = EvalValue::Vec(target_vec);
+            new_vec_depth = val.refresh_depth();
+            let EvalValue::Vec(refreshed) = val else {
+                unreachable!()
+            };
+            target_vec = refreshed;
+        }
         let depth_limit_exceeded = result.is_ok() && steps.len() + new_vec_depth > MAX_NESTING;
         // Always restore the vector before propagating any error.
         if let Some(local) = self
@@ -3460,13 +3523,10 @@ impl<'a> Run<'a, '_> {
     fn vec_push_into(
         &mut self,
         cv: &mut ConstVec,
-        item: EvalValue,
+        mut item: EvalValue,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        let item_depth = item.depth();
-        if 1 + item_depth > MAX_NESTING {
-            return Err(limit(span));
-        }
+        let item_depth = checked_depth(std::slice::from_mut(&mut item), 1, span)? - 1;
         self.vec_reserve_capacity(cv, 1, span)?;
         let vec = self.vec_make_mut(cv, span)?;
         vec.push(item);
@@ -3478,20 +3538,14 @@ impl<'a> Run<'a, '_> {
         &mut self,
         cv: &mut ConstVec,
         index: usize,
-        items: Vec<EvalValue>,
+        mut items: Vec<EvalValue>,
         span: Span,
     ) -> Result<(), Diagnostic> {
         let count = items.len();
         let Some(next_len) = cv.items.len().checked_add(count) else {
             return Err(trapped(span, "allocation size overflow"));
         };
-        let mut max_added_depth = 0usize;
-        for item in &items {
-            max_added_depth = max_added_depth.max(item.depth());
-        }
-        if 1 + max_added_depth > MAX_NESTING {
-            return Err(limit(span));
-        }
+        let max_added_depth = checked_depth(&mut items, 1, span)? - 1;
         self.vec_grow_capacity(cv, next_len, span)?;
         let vec = self.vec_make_mut(cv, span)?;
         vec.splice(index..index, items);
@@ -4577,9 +4631,7 @@ impl<'a> Run<'a, '_> {
                     None
                 } else {
                     let vec = self.vec_make_mut(&mut cv, span)?;
-                    let item = vec.pop();
-                    cv.recompute_depth();
-                    item
+                    vec.pop()
                 };
                 let opt = self.maybe_value(&maybe_tpl, popped)?;
                 self.aggregate_tuple(template, vec![EvalValue::Vec(cv), opt])
@@ -4613,7 +4665,6 @@ impl<'a> Run<'a, '_> {
                 if target < cv.items.len() {
                     let vec = self.vec_make_mut(&mut cv, span)?;
                     vec.truncate(target);
-                    cv.recompute_depth();
                 }
                 Ok(EvalValue::Vec(cv).relabel(template))
             }
@@ -4657,7 +4708,7 @@ impl<'a> Run<'a, '_> {
                 Ok(EvalValue::Vec(cv).relabel(template))
             }
             VecSet => {
-                let [idx_val, item, vec_val] =
+                let [idx_val, mut item, vec_val] =
                     <[EvalValue; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
                 let Some(idx_raw) = idx_val.as_expr().and_then(integer) else {
                     return Err(unsupported(span));
@@ -4671,10 +4722,7 @@ impl<'a> Run<'a, '_> {
                 else {
                     return Err(out_of_bounds(span));
                 };
-                let item_depth = item.depth();
-                if 1 + item_depth > MAX_NESTING {
-                    return Err(limit(span));
-                }
+                let item_depth = checked_depth(std::slice::from_mut(&mut item), 1, span)? - 1;
                 let vec = self.vec_make_mut(&mut cv, span)?;
                 vec[idx] = item;
                 cv.max_elem_depth = cv.max_elem_depth.max(item_depth);
@@ -4743,22 +4791,16 @@ impl<'a> Run<'a, '_> {
                 else {
                     return Err(out_of_bounds(span));
                 };
-                let items = self.slice_elements(arr_val, span)?;
+                let mut items = self.slice_elements(arr_val, span)?;
                 let kept = len - count;
                 let Some(next_len) = kept.checked_add(items.len()) else {
                     return Err(trapped(span, "allocation size overflow"));
                 };
-                let mut max_added_depth = 0usize;
-                for item in &items {
-                    max_added_depth = max_added_depth.max(item.depth());
-                }
-                if 1 + max_added_depth > MAX_NESTING {
-                    return Err(limit(span));
-                }
+                let max_added_depth = checked_depth(&mut items, 1, span)? - 1;
                 self.vec_grow_capacity(&mut cv, next_len, span)?;
                 let vec = self.vec_make_mut(&mut cv, span)?;
                 vec.splice(idx..idx + count, items);
-                cv.recompute_depth();
+                cv.max_elem_depth = cv.max_elem_depth.max(max_added_depth);
                 Ok(EvalValue::Vec(cv).relabel(template))
             }
             _ => Err(unsupported(span)),
