@@ -21,6 +21,7 @@
 #define TZ_IO_LOCK(stream) _lock_file(stream)
 #define TZ_IO_UNLOCK(stream) _unlock_file(stream)
 #define TZ_IO_GETC(stream) _getc_nolock(stream)
+#define TZ_IO_FILENO(stream) _fileno(stream)
 static void __cdecl tz_io_quiet(const wchar_t *expr, const wchar_t *func, const wchar_t *file, unsigned int line, uintptr_t reserved) {
     (void)expr;
     (void)func;
@@ -37,6 +38,11 @@ _invalid_parameter_handler __cdecl _set_thread_local_invalid_parameter_handler(_
 #define TZ_IO_LOCK(stream) flockfile(stream)
 #define TZ_IO_UNLOCK(stream) funlockfile(stream)
 #define TZ_IO_GETC(stream) getc_unlocked(stream)
+#define TZ_IO_FILENO(stream) fileno(stream)
+#endif
+
+#ifndef TZ_IO_WRITE_CHUNK
+#define TZ_IO_WRITE_CHUNK ((size_t)1 << 30)
 #endif
 
 /* W08: whether the standard stream `fd` does not exist, asked only after a read or write on it failed. */
@@ -150,6 +156,7 @@ static int32_t tz_io_read_line_inner(struct tz_io_buffer *output) {
     int32_t status = 0;
 
     TZ_IO_LOCK(stdin);
+    if (ferror(stdin)) clearerr(stdin);
     errno = 0;
     for (;;) {
         int value = TZ_IO_GETC(stdin);
@@ -252,13 +259,40 @@ static int32_t tz_io_write_inner(int32_t destination, const unsigned char *data,
     if (length == 0 && tz_io_absent(destination)) return 2;
 #endif
     FILE *stream = destination == 1 ? stdout : stderr;
-    int64_t offset = 0;
-    while (offset < length) {
-        size_t written = fwrite(data + offset, 1, (size_t)(length - offset), stream);
-        offset += (int64_t)written;
-        if (ferror(stream) || written == 0) return tz_io_absent(destination) ? 2 : 1;
+    int32_t status = 0;
+    TZ_IO_LOCK(stream);
+    if (fflush(stream) != 0) {
+        clearerr(stream);
+        status = tz_io_absent(destination) ? 2 : 1;
+    } else if (length > 0) {
+        int fd = TZ_IO_FILENO(stream);
+        if (fd < 0) {
+            status = tz_io_absent(destination) ? 2 : 1;
+        } else {
+            int64_t offset = 0;
+            while (offset < length) {
+                size_t request = (size_t)(length - offset);
+                if (request > TZ_IO_WRITE_CHUNK) request = TZ_IO_WRITE_CHUNK;
+#if defined(_WIN32)
+                int written = _write(fd, data + offset, (unsigned int)request);
+#else
+                ssize_t written = write(fd, data + offset, request);
+#endif
+                if (written < 0) {
+                    if (errno == EINTR) continue;
+                    status = tz_io_absent(destination) ? 2 : 1;
+                    break;
+                }
+                if (written == 0) {
+                    status = tz_io_absent(destination) ? 2 : 1;
+                    break;
+                }
+                offset += (int64_t)written;
+            }
+        }
     }
-    return fflush(stream) == 0 ? 0 : (tz_io_absent(destination) ? 2 : 1);
+    TZ_IO_UNLOCK(stream);
+    return status;
 }
 
 static int32_t tz_io_write_now(int32_t destination, const unsigned char *data, int64_t length) {
