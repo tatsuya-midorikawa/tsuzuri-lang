@@ -164,6 +164,11 @@ fn spread divisor =
     let results = Parallel.init 4 (\\index -> 100 / (divisor + index))
     Array.sum (ref results)
 
+export def bump_trap :: i64 -> i64
+fn bump_trap divisor =
+    let cell = Mutex.create 10i64
+    Mutex.with_lock (ref cell) (\\v -> deref v / divisor)
+
 export def stuck :: i64
 fn stuck =
     match DataChannel.bounded 1 with
@@ -218,10 +223,17 @@ static pthread_cond_t sync_cond = PTHREAD_COND_INITIALIZER;
 static int child_done = 0;
 static int parent_done = 0;
 
+static int trapped_mode = 0;
+
 static void *trapped(void *unused) {
     tsuzuri_trap_info trap;
     int64_t result;
-    dprintf(1, "spread: status %d\\n", tsuzuri_try_spread(&trap, &result, 0));
+    if (trapped_mode == 1) {
+        dprintf(1, "bump_trap: status %d\\n", tsuzuri_try_bump_trap(&trap, &result, 0));
+        dprintf(1, "spread_ok: status %d\\n", tsuzuri_try_spread(&trap, &result, 1));
+    } else {
+        dprintf(1, "spread: status %d\\n", tsuzuri_try_spread(&trap, &result, 0));
+    }
     pthread_mutex_lock(&sync_lock);
     child_done = 1;
     pthread_cond_signal(&sync_cond);
@@ -246,10 +258,11 @@ int main(int argc, char **argv) {
         mode = 1;
         dprintf(1, "calls_through: %lld\\n", (long long)tz_calls(divisor));
     }
-    if (!strcmp(argv[1], "stuck")) {
+    if (!strcmp(argv[1], "stuck") || !strcmp(argv[1], "stuck_mutex")) {
         tsuzuri_trap_info trap;
         int64_t result;
         pthread_t thread;
+        trapped_mode = !strcmp(argv[1], "stuck_mutex") ? 1 : 0;
         if (divisor == 0) {
             pthread_mutex_lock(&sync_lock);
             child_done = 0;
@@ -329,6 +342,14 @@ int main(int argc, char **argv) {
         assert.equal(stuck.status, 0, `${stuck.stdout}\n${stuck.stderr}`);
         assert.match(stuck.stdout, /^spread: status 1\nstuck: status 1\n$/);
         assert.match(stuck.stderr, /all tzroutines are asleep - deadlock!/);
+
+        // GB51: trapping inside Mutex.with_lock followed by a succeeding spread must restore
+        // host_depth and outside so an idle pool thread does not silence deadlock detection.
+        const stuckMutex = spawnSync(exe, ["stuck_mutex", "0"], { cwd: repository, encoding: "utf8", timeout: 10_000 });
+        assert.ifError(stuckMutex.error);
+        assert.equal(stuckMutex.status, 0, `${stuckMutex.stdout}\n${stuckMutex.stderr}`);
+        assert.match(stuckMutex.stdout, /^bump_trap: status 1\nspread_ok: status 0\nstuck: status 1\n$/);
+        assert.match(stuckMutex.stderr, /all tzroutines are asleep - deadlock!/);
 
         const leak = execute(exe, ["leak", "0"]);
         assert.match(leak.stdout, /^leak: \d+\n$/);

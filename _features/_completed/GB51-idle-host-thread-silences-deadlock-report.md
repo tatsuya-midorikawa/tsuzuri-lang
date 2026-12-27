@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | W12・PR36・TZ01 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（`docs/language/05-control-and-expressions.md` が書いているとおりに報告する修正） |
 | 影響 | native のライブラリ出力。ホストのスレッドプールのように、`export` を呼んだ後もスレッドが残る使い方で起きる。tzroutine を起動しない実行ファイルのコールバックでも起きる。`-O0`・`-O3`・`--backend fast` で同じ。Linux と Windows では確かめていない |
@@ -140,14 +140,31 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `./host 2` が、`./host 0` と同じ報告を書いてトラップする（`-O0`・`-O3`・`--backend fast`）。
-- [ ] `spread` と、`host.c` の `tz_spread` の呼び出しを消した `./host 2` も、同じ報告を書いてトラップする。
-- [ ] tzroutine を起動しない実行ファイルで、GCD のコールバックが `Mutex` を 1 度使った後、`main` が、誰も送らない `Channel` を待つと、同じ報告を書いてトラップする。`Anchor.read_shared` を 1 度使った「現状」のプログラムも、今までどおり、`waiting` の後で同じ報告を書いてトラップする。
-- [ ] `--trap-mode return` のライブラリで、プールのスレッドが、`Mutex.with_lock` の中のトラップをステータス 1 で受け取った後も、誰も起こせない待ちが報告される。
-- [ ] `cargo nextest run --locked --test suite_ffi host_abi::` が成功し、純粋な `export` の IR に印がない。
-- [ ] GB37 と GB36 の受け入れ条件が、この修正の後も成り立つ。
+- [x] `./host 2` が、`./host 0` と同じ報告を書いてトラップする（`-O0`・`-O3`・`--backend fast`）。
+- [x] `spread` と、`host.c` の `tz_spread` の呼び出しを消した `./host 2` も、同じ報告を書いてトラップする。
+- [x] tzroutine を起動しない実行ファイルで、GCD のコールバックが `Mutex` を 1 度使った後、`main` が、誰も送らない `Channel` を待つと、同じ報告を書いてトラップする。`Anchor.read_shared` を 1 度使った「現状」のプログラムも、今までどおり、`waiting` の後で同じ報告を書いてトラップする。
+- [x] `--trap-mode return` のライブラリで、プールのスレッドが、`Mutex.with_lock` の中のトラップをステータス 1 で受け取った後も、誰も起こせない待ちが報告される。
+- [x] `cargo nextest run --locked --test suite_ffi host_abi::` が成功し、純粋な `export` の IR に印がない。
+- [x] GB37 と GB36 の受け入れ条件が、この修正の後も成り立つ。
 
 ## 対象外
 
 - 捕捉したトラップの後で、スレッドが数えられたままになる形（GB36）。
 - 共有の `Anchor` が生きている間の待ち（GB37 の D1）。
+
+## 実装と検証（2026-12-27）
+
+- **実装**:
+  - `src/runtime/tzroutine.c`: `tzr_g.outside` と `tzr_sched.npseudo_parked` をアトミック化し、`tzr_tls_m`・`tzr_tls_pseudo`・未初期化時の `host_depth` を単一の `_Thread_local tzr_tls tzr_tls_state` へ統合した。ロックなしで出入りの印を付ける `tsuzuri_tz_host_enter`（ホストスレッドの TLS アドレスを返し、スケジューラ M 上では `NULL` を返す）および `tsuzuri_tz_host_leave(token)`（戻り時に 2 回目の TLS 参照なしで `outside = 1`（`seq_cst`）と `npseudo_parked || ngoroutines`（`seq_cst`）を確認）を追加し、`tzr_checkdead` は他条件の成立後に `tzr_pseudo_list` を走査して `WAITING` 以外かつ `outside == 0` の擬似 G が残っていないか確認する形へ変更した。`tzr_host_enter`・`tzr_host_leave`・`tzr_boundary_enter`・`tzr_abandon` も同じロックフリー規則に統一し、`tsuzuri_tz_mutex32_lock`・`_unlock` は文脈切替を起こさない高速経路で `tzr_current_noswitch` を使うようにした。
+  - `src/check/builtins.rs`・`src/llvm_concurrency.rs`・`src/llvm.rs`・`src/llvm_tzroutine_stack.rs`: `Builtin::uses_tzroutine_runtime` を追加し、`ConcurrencyPlan` でランタイム関数へ到達する `export`（スコープ印がないもの）と非起動ネイティブプログラムのコールバック（`tz.callback.*`・`tz.callback.objc-block.*`・`tz.callback.objc-imp.*`）を収集し、`with_tzroutine_host_entries` で `@tsuzuri_tz_host_enter` / `@tsuzuri_tz_host_leave` を挿入する。純粋な `export` には印を付けず、`emit_program_sections_direct` の高速経路ではネイティブの `concurrency.runtime` プログラムを除外し、`symbols.filter` に `!has_host_entries` を追加した。
+- **性能測定**（macOS arm64、`-O3`、`proc_pid_rusage` `ri_instructions`、`tz_bump` 50,000 回平均）: 修正前 475 命令 → 修正後 492 命令（+17 命令、+3.5 %。チケット試作の +139 命令から約 8 分の 1 へ削減。純粋な `export` は増加なし）。
+- **検証**:
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`sh scripts/check-runtime-includes.sh`: 通過。
+  - `cargo test --locked --test suite_ffi host_abi::`: 8 passed（`tz_bump_mutex` のホスト印と `tz_pure_add`/`tz_pure_rec` の無印を確認）。
+  - `node tests/tzroutine.mjs target/debug/tsuzuri`: 289 runs passed（新規 `tests/fixtures/idle_host/` の `spawning`/`nonspawning` 各 `-O0`・`-O3`・`--backend fast` を含む）。
+  - `node tests/main_thread.mjs target/debug/tsuzuri`: 59 checks passed（非起動 GCD コールバック `Mutex`・`Anchor.read_shared` 両方の `-O0`・`-O3` を含む）。
+  - `node tests/trap_return_sync.mjs target/debug/tsuzuri`: 通過（`stuck_mutex`: `bump_trap` 後の `spread_ok` と `stuck` デッドロック検出を含む）。
+  - `node tests/tzroutine_wasm.mjs target/debug/tsuzuri`: JSPI `-O0`・`-O3` 通過。
+  - `tests/tzroutine_runtime.c` の関連ケース（`detector`, `callback_scope_*`, `pseudo_*`, `anchor_shared*`, `mutex32`, `cond`）: `-O0`・`-O3`・TSan・ASan すべて通過。
+- **更新文書**: `docs/architecture/03-frontend-and-types.md`。
+- **変更ファイル**: `src/runtime/tzroutine.c`, `src/runtime/tzroutine-jspi.h`, `src/check/builtins.rs`, `src/llvm_concurrency.rs`, `src/llvm.rs`, `src/llvm_tzroutine_stack.rs`, `docs/architecture/03-frontend-and-types.md`, `tests/host_abi.rs`, `tests/tzroutine.mjs`, `tests/main_thread.mjs`, `tests/trap_return_sync.mjs`, `tests/fixtures/idle_host/Main.tz`, `tests/fixtures/idle_host/host.c`, `_features/_completed/GB51-idle-host-thread-silences-deadlock-report.md`.

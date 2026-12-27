@@ -4504,6 +4504,35 @@ impl Builtin {
         )
     }
 
+    /// Whether this builtin can call into the tzroutine runtime on a host thread (`tzr_current`,
+    /// GB51), so native `export` wrappers and callbacks reaching it need host entry/leave marks.
+    pub(crate) fn uses_tzroutine_runtime(self) -> bool {
+        self.spawns()
+            || self.is_parallel()
+            || self.is_channel()
+            || self.is_wait()
+            || self.is_routine()
+            || self.is_main_thread()
+            || (self.is_timer() && self.length_nanoseconds().is_none())
+            || matches!(
+                self,
+                Self::MutexWith
+                    | Self::AnchorReadShared
+                    | Self::DataChannelSend
+                    | Self::DataChannelRecv
+                    | Self::DataChannelCloseSender
+                    | Self::DataChannelCloseReceiver
+                    | Self::NetOpenCtx
+                    | Self::NetAcceptCtx
+                    | Self::NetReadCtx
+                    | Self::NetReadIntoCtx
+                    | Self::NetWriteCtx
+                    | Self::NetWriteVectoredCtx
+                    | Self::NetOpenUnixCtx
+                    | Self::NetAcceptUnixCtx
+            )
+    }
+
     /// The schemes of the sync types of TZ06, kept out of `scheme` so that its frame stays small.
     #[inline(never)]
     pub(in crate::check) fn wait_scheme(

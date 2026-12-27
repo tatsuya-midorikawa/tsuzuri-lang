@@ -195,6 +195,7 @@ static uint64_t tzr_rand(uint64_t *state) {
 static void tzr_start(void) {}
 
 static tzr_g *tzr_current(void) { return tzr_jspi_current != NULL ? tzr_jspi_current : &tzr_jspi_main; }
+static inline tzr_g *tzr_current_noswitch(void) { return tzr_current(); }
 
 /* The deadlock detector is the glue's. tzroutine.c asks it to look again when the last timer is
  * gone: the glue learns that no timer is left. The first timer (tzr_heap_push) sets these hooks, so

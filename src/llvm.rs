@@ -1329,6 +1329,7 @@ pub(crate) fn emit_sections_with_closure_inlining(
     let spawning = concurrency.spawns || (!options.wasm && concurrency.parallel);
     if spawning
         || blocking_externs(module, options.wasm)
+        || (!options.wasm && concurrency.runtime)
         || (!options.wasm && !suppress_closure_inlining)
     {
         return Ok(None);
@@ -1806,7 +1807,11 @@ pub(crate) fn emit_native_sections_with_inlining(
     }
     let _target = layout::target_scope(false);
     let concurrency = ConcurrencyTraits::of(module);
-    if concurrency.spawns || concurrency.parallel || blocking_externs(module, false) {
+    if concurrency.spawns
+        || concurrency.parallel
+        || concurrency.runtime
+        || blocking_externs(module, false)
+    {
         return Ok(None);
     }
     let trusted_array = sources.iter().any(|source| {
@@ -2997,6 +3002,7 @@ struct ConcurrencyTraits {
     parallel: bool,
     waits: bool,
     tzroutine: bool,
+    runtime: bool,
 }
 
 impl ConcurrencyTraits {
@@ -3007,7 +3013,12 @@ impl ConcurrencyTraits {
             if function.origin.module != ModuleOrigin::User && !reachable.contains(&id) {
                 continue;
             }
-            if traits.spawns && traits.parallel && traits.waits && traits.tzroutine {
+            if traits.spawns
+                && traits.parallel
+                && traits.waits
+                && traits.tzroutine
+                && traits.runtime
+            {
                 break;
             }
             let mut stack = vec![&function.body];
@@ -3017,8 +3028,12 @@ impl ConcurrencyTraits {
                         traits.spawns = true;
                         traits.waits = true;
                         traits.tzroutine = true;
+                        traits.runtime = true;
                     }
                     TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                        if instance.builtin.uses_tzroutine_runtime() {
+                            traits.runtime = true;
+                        }
                         if instance.builtin.spawns() {
                             traits.spawns = true;
                             traits.waits = true;
@@ -3034,6 +3049,7 @@ impl ConcurrencyTraits {
                         }
                     }
                     TypedExprKind::Parallel(operation, _) => {
+                        traits.runtime = true;
                         if operation.spawns() {
                             traits.spawns = true;
                             traits.waits = true;
@@ -3045,6 +3061,7 @@ impl ConcurrencyTraits {
                     TypedExprKind::SelectWait(_) => {
                         traits.waits = true;
                         traits.tzroutine = true;
+                        traits.runtime = true;
                     }
                     _ => {}
                 }
@@ -3271,12 +3288,51 @@ fn emit_program_tracked_with_reachability_stats(
     // callgraph reachability (`plan`).
     let spawn = concurrency.spawns;
     let spawning = spawn || (!wasm && concurrency.parallel);
+    let blocking = blocking_externs(module, wasm);
     let all_exports = tzroutine_exports(module);
     let output = if spawning && !plan.scope_boundaries.is_empty() {
         with_tzroutine_scopes(output, &plan.scope_boundaries)
     } else {
         output
     };
+    // GB51: native exports (outside `scope_boundaries`) and non-spawning host callbacks that can
+    // reach the tzroutine runtime mark host entry/leave so an idle host thread never silences the
+    // deadlock detector. When `blocking` is true, `with_blocking_externs` already marks callbacks.
+    let mut host_entries = if !wasm {
+        plan.host_boundaries.clone()
+    } else {
+        BTreeSet::new()
+    };
+    if !wasm && !blocking && !plan.runtime_reachable_ids.is_empty() {
+        for &id in &plan.runtime_reachable_ids {
+            if let Some(name) = function_names.get(id)
+                && !name.is_empty()
+            {
+                host_entries.insert(format!("tz.callback.{name}"));
+                host_entries.insert(format!("tz.callback.objc-block.{name}"));
+            }
+        }
+        if module.objc.has_exported_classes() {
+            for info in module.objc.classes.values().filter(|info| info.export) {
+                for member in &info.members {
+                    if let Some(imp_id) = member.implementation
+                        && plan.runtime_reachable_ids.contains(&imp_id)
+                    {
+                        host_entries.insert(format!(
+                            "tz.callback.objc-imp.{}.{}",
+                            info.runtime_name, member.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let (output, has_host_entries) =
+        if !wasm && !host_entries.is_empty() && output.contains("@tsuzuri_tz_") {
+            with_tzroutine_host_entries(output, &host_entries)
+        } else {
+            (output, false)
+        };
     // Windows probes a frame larger than a page with `__chkstk` already, and there LLVM reads the
     // value of `probe-stack` as the name of the function to call instead.
     let probe_targets = if spawning {
@@ -3294,7 +3350,6 @@ fn emit_program_tracked_with_reachability_stats(
         output
     };
     // TZ08: on WebAssembly the tzroutines of JSPI share one thread, and a call holds no P there.
-    let blocking = blocking_externs(module, wasm);
     let output = if blocking {
         with_blocking_externs(output, &extern_symbols(module), &all_exports)
     } else {
@@ -3350,7 +3405,7 @@ fn emit_program_tracked_with_reachability_stats(
     };
     // The probes of a program that spawns and the waits of blocking externs call the runtime; the other passes here
     // change attributes, alignments and repeated declarations, not names.
-    let symbols = symbols.filter(|_| !spawning && !blocking);
+    let symbols = symbols.filter(|_| !spawning && !blocking && !has_host_entries);
     Ok((
         (
             simd::with_vector_alignment(unique_declarations(output)),
@@ -3507,6 +3562,56 @@ pub(crate) fn with_tzroutine_scopes(ir: String, boundaries: &BTreeSet<String>) -
         );
     }
     output
+}
+
+/// GB51: wraps each native `export` or host callback in `boundaries` with lock-free
+/// `@tsuzuri_tz_host_enter` / `@tsuzuri_tz_host_leave` marks (no spawn scope) so a host thread
+/// that used `Mutex` / `Channel` / sync primitives is marked `outside` on return.
+pub(crate) fn with_tzroutine_host_entries(
+    ir: String,
+    boundaries: &BTreeSet<String>,
+) -> (String, bool) {
+    let mut output = String::with_capacity(ir.len() + 256);
+    let mut lines = ir.split_inclusive('\n');
+    let mut wrapped = false;
+    while let Some(line) = lines.next() {
+        output.push_str(line);
+        let header = line.trim_end();
+        let boundary = header.starts_with("define ")
+            && header.ends_with('{')
+            && header.split_once('@').is_some_and(|(_, rest)| {
+                rest.split_once('(').is_some_and(|(name, _)| {
+                    let bare = name
+                        .strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .unwrap_or(name);
+                    boundaries.contains(bare)
+                })
+            });
+        if !boundary {
+            continue;
+        }
+        wrapped = true;
+        let Some(label) = lines.next() else { break };
+        output.push_str(label);
+        output.push_str("  %tz.host.mark = call ptr @tsuzuri_tz_host_enter()\n");
+        for line in lines.by_ref() {
+            let body = line.trim_start();
+            if body.starts_with("ret ") || body.trim_end() == "ret void" {
+                output.push_str("  call void @tsuzuri_tz_host_leave(ptr %tz.host.mark)\n");
+            }
+            output.push_str(line);
+            if line.trim_end() == "}" {
+                break;
+            }
+        }
+    }
+    if wrapped {
+        output.push_str(
+            "declare ptr @tsuzuri_tz_host_enter()\ndeclare void @tsuzuri_tz_host_leave(ptr)\n",
+        );
+    }
+    (output, wrapped)
 }
 
 /// The call-site attribute of a message that the main thread sends (M09 D15):
@@ -3825,18 +3930,19 @@ fn emit_program_in_sections(
     let pruned = roots.is_some();
     let reach = program_reach_plan(module, roots.as_deref(), entry == Entry::BenchRunner);
     let (roots, reachable) = (reach.roots, reach.reachable);
-    let concurrency_plan = if concurrency.spawns || (!wasm && concurrency.parallel) {
-        concurrency::analyze(
-            module,
-            &reachable,
-            pruned.then_some(&reach.reached_vtables),
-            entry,
-            tests,
-            wasm,
-        )
-    } else {
-        concurrency::ConcurrencyPlan::default()
-    };
+    let concurrency_plan =
+        if concurrency.spawns || (!wasm && (concurrency.parallel || concurrency.runtime)) {
+            concurrency::analyze(
+                module,
+                &reachable,
+                pruned.then_some(&reach.reached_vtables),
+                entry,
+                tests,
+                wasm,
+            )
+        } else {
+            concurrency::ConcurrencyPlan::default()
+        };
     com::validate_com_target(module, &reachable, wasm)?;
     if wasm {
         validate_wasm_externs(module, &reachable)?;
