@@ -3288,3 +3288,145 @@ attributes #1 = { minsize nounwind }
         "plain function lost target-features:\n{stamped}"
     );
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn gc04_macos_thin_lto_debug_info_preserved() {
+    if Command::new(clang()).arg("--version").output().is_err()
+        || Command::new("dwarfdump").arg("--version").output().is_err()
+    {
+        return;
+    }
+    let directory = scratch("gc04-macos-thinlto-dwarf");
+    let source = directory.join("Main.tz");
+    fs::write(
+        &source,
+        "def rec dig :: ref [i64] -> i64 -> i64 = \\xs i ->\n    if i > 6 then xs[i] else 1 + dig xs (i + 1)\n\ndef main :: Array<string> -> i32 = \\args ->\n    let xs = Array.init 5 (\\i -> i + args.length)\n    dig (ref xs) xs[0] as i32\n",
+    )
+    .unwrap();
+    let cache = directory.join("cache");
+    let tmp = directory.join("tmp");
+    fs::create_dir_all(&tmp).unwrap();
+
+    let check_dwarf = |dwarf: &Path, label: &str| {
+        let dump = Command::new("dwarfdump")
+            .args(["--debug-info"])
+            .arg(dwarf)
+            .output()
+            .unwrap();
+        assert!(
+            dump.status.success(),
+            "{label}: dwarfdump failed: {}",
+            String::from_utf8_lossy(&dump.stderr)
+        );
+        let text = String::from_utf8_lossy(&dump.stdout);
+        let count = text.matches("DW_TAG_subprogram").count();
+        assert!(
+            count >= 2 && text.contains("dig") && text.contains("main"),
+            "{label}: expected DW_TAG_subprogram entries for dig and main, got {count}:\n{text}"
+        );
+    };
+
+    let run_build = |args: &[&str], out: &Path, label: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .arg("build")
+            .arg(&source)
+            .args(args)
+            .arg("-o")
+            .arg(out)
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .env("TMPDIR", &tmp)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{label}: build failed:\n{stderr}");
+        assert!(
+            !stderr.contains("unable to open object file")
+                && !stderr.contains("no debug symbols in executable"),
+            "{label}: unexpected dsymutil warning:\n{stderr}"
+        );
+        let tmp_leftovers: Vec<_> = fs::read_dir(&tmp)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(
+            tmp_leftovers.is_empty(),
+            "{label}: leaked files in TMPDIR: {tmp_leftovers:?}"
+        );
+    };
+
+    // 1. Cold cached `-O1 -g --lto thin` build.
+    let out_o1 = directory.join("app-o1");
+    run_build(&["-O1", "-g", "--lto", "thin"], &out_o1, "O1 cold");
+    check_dwarf(&directory.join("app-o1.dwarf"), "O1 cold");
+
+    // 2. Keep only `<cache>/thinlto/` and rebuild to test ThinLTO cache hit path.
+    for entry in fs::read_dir(&cache).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().and_then(|n| n.to_str()) != Some("thinlto") {
+            if path.is_dir() {
+                fs::remove_dir_all(&path).unwrap();
+            } else {
+                fs::remove_file(&path).unwrap();
+            }
+        }
+    }
+    let out_o1_warm = directory.join("app-o1-warm");
+    run_build(
+        &["-O1", "-g", "--lto", "thin"],
+        &out_o1_warm,
+        "O1 thinlto-warm",
+    );
+    check_dwarf(&directory.join("app-o1-warm.dwarf"), "O1 thinlto-warm");
+
+    // 3. `-O3 -g --lto thin --no-cache`.
+    let out_o3 = directory.join("app-o3");
+    run_build(
+        &["-O3", "-g", "--lto", "thin", "--no-cache"],
+        &out_o3,
+        "O3 no-cache",
+    );
+    check_dwarf(&directory.join("app-o3.dwarf"), "O3 no-cache");
+
+    // 4. `--emit app -O1 -g --lto thin` produces a `.dSYM` with the same functions.
+    let app_proj = directory.join("proj");
+    fs::create_dir_all(&app_proj).unwrap();
+    fs::write(
+        app_proj.join("Tsuzuri.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\n\n[macos]\nbundle_id = \"dev.example.probe\"\n",
+    )
+    .unwrap();
+    fs::copy(&source, app_proj.join("Main.tz")).unwrap();
+    let app_out = directory.join("Probe.app");
+    let app_res = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["build"])
+        .arg(&app_proj)
+        .args([
+            "--emit",
+            "app",
+            "-O1",
+            "-g",
+            "--lto",
+            "thin",
+            "--no-cache",
+            "-o",
+        ])
+        .arg(&app_out)
+        .env("TSUZURI_CACHE_DIR", &cache)
+        .env("TMPDIR", &tmp)
+        .output()
+        .unwrap();
+    let app_stderr = String::from_utf8_lossy(&app_res.stderr);
+    assert!(app_res.status.success(), "app build failed:\n{app_stderr}");
+    assert!(
+        !app_stderr.contains("unable to open object file")
+            && !app_stderr.contains("no debug symbols in executable"),
+        "app build emitted dsymutil warning:\n{app_stderr}"
+    );
+    check_dwarf(
+        &directory.join("Probe.app.dSYM/Contents/Resources/DWARF/Probe"),
+        "emit app dSYM",
+    );
+
+    fs::remove_dir_all(directory).unwrap();
+}
