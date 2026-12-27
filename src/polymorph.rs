@@ -4162,18 +4162,22 @@ impl Checker<'_> {
                 .any(|p| p.strip_prefix("#?") == Some(name) || p.strip_prefix('#') == Some(name))
         };
         let check_name = |name: &str, span: Span| -> Result<(), Diagnostic> {
-            if !name.contains(['.', ':'])
-                && !is_scoped_const(name)
-                && self.names.const_scalar(self.module, name, span).is_none()
-                && self.local(name).is_some()
-            {
-                return Err(Diagnostic::of(
+            if !name.contains(['.', ':']) && self.local(name).is_some() {
+                let mut diagnostic = Diagnostic::of(
                     DiagnosticKind::InvalidLengthConstant,
                     format!(
                         "runtime variable '{name}' cannot be passed as a compile-time const argument; pass a literal, a 'const' binding, or an outer const parameter"
                     ),
                     span,
-                ));
+                );
+                if is_scoped_const(name)
+                    || self.names.const_scalar(self.module, name, span).is_some()
+                {
+                    diagnostic = diagnostic.with_help(format!(
+                        "local '{name}' hides the constant of the same name; rename the local"
+                    ));
+                }
+                return Err(diagnostic);
             }
             Ok(())
         };

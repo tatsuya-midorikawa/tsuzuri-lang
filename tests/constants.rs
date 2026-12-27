@@ -123,6 +123,17 @@ fn validates_unused_constants_cycles_and_value_names() {
     assert_eq!(error.code, "E1022");
     analyze("const Text: string = \"x\"\nText + Text").unwrap();
     analyze("record Data { text: string, values: [i64] }\nconst Value: Data = Data { text: \"x\", values: [1, 2] }\nlet first = Value\nlet second = Value\nfirst.values[0] + second.values[1]").unwrap();
+    // GD99 (D1): parameters, locals, pattern bindings, and for-loop variables may shadow constants.
+    tsuzuri::analyze_with_edition(
+        "const W: i64 = 3\ndef f :: i64 -> i64\nfn f W = W + 1\nlet W = W * 2\nf 2 + W\n",
+        tsuzuri::syntax::Edition::E2028,
+    )
+    .unwrap();
+    tsuzuri::analyze_with_edition(
+        "const W: i64 = 3\nlet r = match Maybe.Some 5 with\n    | Some W -> W\n    | None -> 0\nfor W in 0 ..< 2 do\n    let _ = W\nr\n",
+        tsuzuri::syntax::Edition::E2028,
+    )
+    .unwrap();
 }
 
 #[test]
