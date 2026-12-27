@@ -419,7 +419,7 @@ F* の `impl_dec_first` は、小数リテラルで始まる並びが長さに�
 - 同じ型パラメーターに渡す複数の実引数は扱いません。`def poly_add :: Add<'a> => own 'a -> own 'a -> 'a = \x y -> x + y` の後の `Debug.print (poly_add 1 0.5)` は 2:23 の `E1003`（`expected an integer, found f64`。関連位置なし）で、`poly_add 0.5 1` は `1.5` を出力します。診断も検査の経路も経路 1〜4 と違い、`docs/language.md` 6101 行目が挙げる位置にも含まれません。
 - 型の決まった隣がある NL02 の形が、期待型が未解決の推論変数である位置で拒否されることは扱いません。`let price = 1200.5f64` の後の `poly_id (if true then 0 else price)` は 3:43 の `E1003`、`let o: Maybe<f64> = None` の後の `poly_id (match o with | None -> 0 | Some p -> p)` は 3:60 の `E1003`、`firsts [0, price]` は 3:25 の `E1003` です（`poly_id [0, price]` は `[0, 1200.5]` を出力します）。原因は、NL02 の条件が `expected.is_none()`（`src/check/checker_expr.rs:2685`、`src/control.rs:1162`）と `element_type.is_none()`（`src/check/checker_expr.rs:2893`）を前提にしていることで、リテラルだけのグループとは別の欠陥です。
 - `docs/language.md` の多相関数の節の例（`identity "owned"`）が `E1005`（`Copy<string>`）で拒否される不一致は、[GA88](../GA88-docs-mismatches-range-flags-generics-example-const-callable.md) で扱います。
-- 捕捉した `let mut` 変数への書き込みの `E1014` が、`let mut` の宣言を「`mut` なしで宣言された」と示す文言は、[GA86](../GA86-e1014-note-for-captured-let-mut.md) で扱います。
+- 捕捉した `let mut` 変数への書き込みの `E1014` が、`let mut` の宣言を「`mut` なしで宣言された」と示す文言は、[GA86](GA86-e1014-note-for-captured-let-mut.md) で扱います。
 
 ## 実装と検証（2026-12-26）
 

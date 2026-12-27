@@ -6,7 +6,7 @@
 | 分類 | 性能（メモリ確保・実行速度。`String.split` のゼロコピー走査拡張） |
 | 優先度 | P1（`apps/tokenize` の 11.20 MiB → 約 6 MiB 以下・3.336 ms 高速化と、`apps/csv_aggregate` の 100,000 回小配列ヒープ確保の全廃により Blood 2.284 ms / 6.054 ms を上回る） |
 | 規模 | M |
-| 依存 | ([PR92](PR92-quadratic-in-statements.md)) |
+| 依存 | ([PR92](_completed/PR92-quadratic-in-statements.md)) |
 | 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 関連 | [PR40](_completed/PR40-string-split-replace-single-pass-simd-and-vec-into-array.md)・[PR44](_completed/PR44-zero-copy-string-split-loop-swar-parse-and-concat-compare.md)・[GD67](../_features/_completed/GD67-string-views-read-text-after-its-owner-is-freed.md)・[PM30](PM30-streaming-string-join-producer-fusion.md) |
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
@@ -40,7 +40,7 @@ Apple M1 Max、`-O3 --cpu generic`、独立 3 試行中央値:
 ## 進め方
 
 1. **`try_defer_split_loop` の拡張（`src/llvm/emitter_expr.rs:10083`）**:
-   - [PR92](PR92-quadratic-in-statements.md) の順序どおり、文走査の前に `extract_std_string_split(init)?` を確認して早期リターンする。
+   - [PR92](_completed/PR92-quadratic-in-statements.md) の順序どおり、文走査の前に `extract_std_string_split(init)?` を確認して早期リターンする。
    - [GD67](../_features/_completed/GD67-string-views-read-text-after-its-owner-is-freed.md) の `text_owner` 検査（`src/llvm/emitter_expr.rs:9996-10055`）を維持したまま、`sep` / `text` を変更・消費しない中間文（`split_inputs_stable_across`）を許容する。
    - 単一 `ForEach` に加えて `ArrayLength(tokens)` 参照を許容する。
      - ループ後（`csv_aggregate` の `lines.length`）: `emit_split_scan_loop` 中に数えた `count` を $O(1)$ で再利用する。

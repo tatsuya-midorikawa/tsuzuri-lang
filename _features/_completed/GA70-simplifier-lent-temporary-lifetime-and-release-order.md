@@ -167,7 +167,7 @@ $ tsuzuri run Main.tz -O1                          # 1 500 1000 2 600 2000 1104�
 $ TSUZURI_SIMPLIFY=off tsuzuri run Main.tz -O3     # 1 500 1000 600 2 2000 1106
 ```
 
-`-O0` は `g 3 (ref (mk 2)) + noisy 600` の一時値を文の終わり（`noisy 600` の後）で解放します。`-O1`〜`-O3` は `noisy 600` より前に `Drop` を実行し、その後に本体が `a.id` を読むので、結果も `1106` から `1104` に変わります。1 引数の `f (ref (mk 1)) + noisy 500` は、`-O0` でも呼び出しの直後に解放します（`1 500`）。`-O0` で 1 引数の呼び出しと 2 引数の呼び出しの解放時点が違う件は、[GA83](../GA83-destructuring-let-ref-rvalue-and-own-034-wording.md) が扱います。
+`-O0` は `g 3 (ref (mk 2)) + noisy 600` の一時値を文の終わり（`noisy 600` の後）で解放します。`-O1`〜`-O3` は `noisy 600` より前に `Drop` を実行し、その後に本体が `a.id` を読むので、結果も `1106` から `1104` に変わります。1 引数の `f (ref (mk 1)) + noisy 500` は、`-O0` でも呼び出しの直後に解放します（`1 500`）。`-O0` で 1 引数の呼び出しと 2 引数の呼び出しの解放時点が違う件は、[GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md) が扱います。
 
 発生する条件と発生しない条件は次のとおりです。
 
@@ -295,7 +295,7 @@ $ TSUZURI_SIMPLIFY=off tsuzuri run Main.tz -O3     # new 100 / in arm / use 100 
 | `{ let Maybe.Some r = Maybe.Some (ref (mk n)) else return 0; do! IO.puts "next statement"; peek r }` | `new 100 / next statement / use 100 / drop 100 / res 203` | `new 100 / drop 100 / next statement / use 0 / trap` |
 | `Maybe.Some` のアームを `Maybe.Some _ -> { do! IO.puts "in arm"; 1 }` にした形 | `new 100 / in arm / drop 100 / res 1` | `new 100 / drop 100 / in arm / res 1` |
 
-`let ... else` の形を検査が受理すべきかは [GA83](../GA83-destructuring-let-ref-rvalue-and-own-034-wording.md) が扱います。
+`let ... else` の形を検査が受理すべきかは [GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md) が扱います。
 
 次の形は `-O0`〜`-O3` で同じ出力でした: `let t = mk n` の後に `match Maybe.Some (ref t) with`（場所の借用）、タプルの対象 `match (ref (mk n), 2) with | (r, k) -> ...`、コンストラクタのない対象 `match ref (mk n) with | r -> ...`、ガード付きのアーム `| Maybe.Some r when n > 0 -> ...`、入れ子のコンストラクタ `match Maybe.Some (Maybe.Some (ref (mk n))) with | Maybe.Some (Maybe.Some r) -> ...`。
 
@@ -613,7 +613,7 @@ let cex_two_temporaries ()
 
 ## 対象外
 
-- 明示的な `ref <右辺値>` を呼び出しへ直接渡したときの解放時点について、`docs/language.md:2757`（文の終わり、逆順）と `:3804`（呼び出しの直後、作った順）が食い違う件と、分解する `let`・`let ... else` が `ref <右辺値>` の借用を受理する件（[GA83](../GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)）。本チケットは、`-O1`〜`-O3` の動作を `-O0` と同じにするところまでを扱います。
+- 明示的な `ref <右辺値>` を呼び出しへ直接渡したときの解放時点について、`docs/language.md:2757`（文の終わり、逆順）と `:3804`（呼び出しの直後、作った順）が食い違う件と、分解する `let`・`let ... else` が `ref <右辺値>` の借用を受理する件（[GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)）。本チケットは、`-O1`〜`-O3` の動作を `-O0` と同じにするところまでを扱います。
 - `place |> { let ..; f }` が借用した場所のコピーを貸す件（[GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)）。
 - 深さの上限と規則 H で、インライン展開した仮引数が置き換わらずにコンパイラが panic する件（[GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md)）。
 - 参照先のリージョンを書いた排他参照（`ref mut {r} T {s}`）へ入力を格納する関数に一時値を貸す呼び出しを、借用検査が受理する件（[GA69](GA69-region-contract-stores-borrow-of-temporary.md)）。
