@@ -226,6 +226,56 @@ try {
     cli(["build", linkMain, "--link", hostO, "-o", linkExe]);
     assert.equal(spawnSync(linkExe, [], { encoding: "utf8" }).stdout, "25\n");
 
+    // GD07: static archive (`!<arch>\n`) caches and invalidates like an object, whereas `--link answer.c`
+    // bypasses the cache so edits to an included header are never masked by a stale cached binary.
+    const hostA = join(directory, "libext.a");
+    const arTool = process.platform === "win32" ? "llvm-ar" : "ar";
+    assert.equal(spawnSync(arTool, ["rcs", hostA, hostO]).status, 0);
+    cli(["build", linkMain, "--link", hostA, "-o", linkExe]);
+    assert.equal(spawnSync(linkExe, [], { encoding: "utf8" }).stdout, "25\n");
+    const warmArchive = cli(["build", linkMain, "--link", hostA, "-o", linkExe], true, { TSUZURI_TIME_PASSES: "1" });
+    const warmArchivePhases = JSON.parse(warmArchive.stderr.trim().split("\n").at(-1)).phases.map(p => p.name);
+    assert.ok(!warmArchivePhases.includes("check"), "--link static archive must hit Stage-1 cache when unchanged");
+    writeFileSync(hostC, "#include <stdint.h>\nint64_t ext_val(void) { return 42; }\n");
+    assert.equal(spawnSync(realClang, ["-c", hostC, "-o", hostO]).status, 0);
+    rmSync(hostA, { force: true });
+    assert.equal(spawnSync(arTool, ["rcs", hostA, hostO]).status, 0);
+    cli(["build", linkMain, "--link", hostA, "-o", linkExe]);
+    assert.equal(spawnSync(linkExe, [], { encoding: "utf8" }).stdout, "42\n");
+
+    const gd07Dir = join(directory, "gd07-c-source");
+    mkdirSync(gd07Dir);
+    const gd07Main = join(gd07Dir, "Main.tz");
+    const gd07C = join(gd07Dir, "answer.c");
+    const gd07H = join(gd07Dir, "value.h");
+    const gd07Exe = join(gd07Dir, "app");
+    writeFileSync(gd07Main, `extern "answer" def answer :: unit -> i32
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts (answer ())
+    0
+
+test "answer" = assert (answer () == 1)
+`);
+    writeFileSync(gd07C, '#include "value.h"\nint answer(void) { return VALUE; }\n');
+    writeFileSync(gd07H, "#define VALUE 1\n");
+    assert.equal(cli(["run", gd07Main, "--link", gd07C]).stdout, "1\n");
+    assert.equal(cli(["run", gd07Main, "-O0", "--link", gd07C]).stdout, "1\n");
+    assert.equal(cli(["run", gd07Main, "-O0", "--backend", "fast", "--link", gd07C]).stdout, "1\n");
+    cli(["build", gd07Main, "-o", gd07Exe, "--link", gd07C]);
+    assert.equal(spawnSync(gd07Exe, [], { encoding: "utf8" }).stdout, "1\n");
+    cli(["test", gd07Main, "--link", gd07C]);
+
+    writeFileSync(gd07H, "#define VALUE 2\n");
+    assert.equal(cli(["run", gd07Main, "--link", gd07C]).stdout, "2\n");
+    assert.equal(cli(["run", gd07Main, "-O0", "--link", gd07C]).stdout, "2\n");
+    assert.equal(cli(["run", gd07Main, "-O0", "--backend", "fast", "--link", gd07C]).stdout, "2\n");
+    cli(["build", gd07Main, "-o", gd07Exe, "--link", gd07C]);
+    assert.equal(spawnSync(gd07Exe, [], { encoding: "utf8" }).stdout, "2\n");
+    const gd07TestFail = cli(["test", gd07Main, "--link", gd07C, "--json"], false);
+    assert.notEqual(gd07TestFail.status, 0);
+    assert.match(gd07TestFail.stderr + gd07TestFail.stdout, /E2006/);
+
     // PB18: native compiled mock `clang` binary memoizes `--version` in `<cache>/tools/` (0 calls on
     // 2nd build even when source changes) and invalidates immediately when binary or symlink target changes.
     const mockLog = join(directory, "native-mock.log");

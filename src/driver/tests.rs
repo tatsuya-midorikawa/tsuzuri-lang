@@ -3671,4 +3671,102 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn link_inputs_is_cacheable_requires_self_contained_binary_headers() {
+        let dir = TemporaryDirectory::new(&env::temp_dir()).expect("temp dir");
+        let write = |name: &str, bytes: &[u8]| {
+            let path = dir.path.join(name);
+            fs::write(&path, bytes).expect("write fixture");
+            path
+        };
+        let with_path = |path: PathBuf| LinkInputs {
+            paths: vec![path],
+            ..LinkInputs::default()
+        };
+
+        // Accepted self-contained object and static-archive formats.
+        let archive = write("libok.a", b"!<arch>\nrest");
+        let elf = write("ok.o", &[0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
+        let macho = write("ok.macho", &[0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]);
+        let macho_universal = write("ok.fat", &[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]);
+        let coff_x64 = write("x64.obj", &[0x64, 0x86, 0, 0, 0, 0, 0, 0]);
+        let coff_arm64 = write("arm64.obj", &[0x64, 0xaa, 0, 0, 0, 0, 0, 0]);
+        let coff_bigobj = write("big.obj", &[0x00, 0x00, 0xff, 0xff, 2, 0, 0x64, 0x86]);
+        for path in [
+            &archive,
+            &elf,
+            &macho,
+            &macho_universal,
+            &coff_x64,
+            &coff_arm64,
+            &coff_bigobj,
+        ] {
+            assert!(
+                with_path(path.clone()).is_cacheable(),
+                "expected cacheable: {}",
+                path.display()
+            );
+        }
+
+        // Rejected formats: thin archives, sources, linker scripts, .tbd, bitcode, empty, dirs.
+        let thin_archive = write("libthin.a", b"!<thin>\nrest");
+        let c_source = write(
+            "answer.c",
+            b"#include \"value.h\"\nint answer(void) { return 1; }\n",
+        );
+        let asm_source = write("stub.s", b".globl answer\n");
+        let linker_script = write("libx.so", b"INPUT(libx.so.1)\n");
+        let tbd = write("libx.tbd", b"--- !tapi-tbd\n");
+        let bitcode = write("mod.bc", b"BC\xc0\xde\x35\x14\x00\x00");
+        let empty = write("empty.o", b"");
+        let subdir = dir.path.join("subdir");
+        fs::create_dir(&subdir).expect("mkdir");
+        for path in [
+            &thin_archive,
+            &c_source,
+            &asm_source,
+            &linker_script,
+            &tbd,
+            &bitcode,
+            &empty,
+            &subdir,
+        ] {
+            assert!(
+                !with_path(path.clone()).is_cacheable(),
+                "expected non-cacheable: {}",
+                path.display()
+            );
+        }
+
+        // Real thin archive created by llvm-ar / GNU ar (macOS BSD `ar -T` truncates names into a
+        // normal `!<arch>\n` archive instead of a thin archive, so verify the produced header).
+        let real_thin = dir.path.join("real_thin.a");
+        for tool in ["llvm-ar", "ar"] {
+            let _ = fs::remove_file(&real_thin);
+            if let Ok(status) = Command::new(tool)
+                .args(["rcsT"])
+                .arg(&real_thin)
+                .arg(&elf)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                && status.success()
+                && fs::read(&real_thin).is_ok_and(|bytes| bytes.starts_with(b"!<thin>\n"))
+            {
+                assert!(
+                    !with_path(real_thin.clone()).is_cacheable(),
+                    "real thin archive created by {tool} must not be cacheable"
+                );
+                break;
+            }
+        }
+
+        // One non-cacheable file disables caching for the entire LinkInputs.
+        let mixed = LinkInputs {
+            paths: vec![elf, c_source],
+            ..LinkInputs::default()
+        };
+        assert!(!mixed.is_cacheable());
+    }
 }
