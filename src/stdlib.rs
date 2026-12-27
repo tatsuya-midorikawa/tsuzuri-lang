@@ -3,7 +3,7 @@
 use crate::syntax::TokenKind;
 pub use tsuzuri_stdlib::{
     NAMESPACE, RESERVED_MODULES, SOURCES, embedded_index, is_embedded_source, is_reserved_module,
-    module_name, opaque_record,
+    module_name, opaque_record, sealed_record,
 };
 
 pub(crate) struct CachedStdProgram {
@@ -1380,5 +1380,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ge03_every_std_iterator_record_is_sealed() {
+        use crate::syntax::TypeExprKind;
+        let mut unsealed = Vec::new();
+        for (id, &(path, source)) in SOURCES.iter().enumerate() {
+            let module = module_name(path).unwrap();
+            let program =
+                crate::parser::parse_with_source(source, id, crate::syntax::Edition::LATEST)
+                    .unwrap_or_else(|error| panic!("{path}: {}", error.message));
+            let record_names: std::collections::BTreeSet<&str> = program
+                .records
+                .iter()
+                .map(|record| record.name.text.as_str())
+                .collect();
+            for instance in &program.instances {
+                let is_iterator =
+                    instance.class.text == "Iterator" || instance.class.text.ends_with(".Iterator");
+                if !is_iterator {
+                    continue;
+                }
+                let mut current = &instance.ty;
+                while let TypeExprKind::Regions(inner, _) = &current.kind {
+                    current = inner;
+                }
+                let head = match &current.kind {
+                    TypeExprKind::Named(name) => Some(name.as_str()),
+                    TypeExprKind::Apply(ident, _) => Some(ident.text.as_str()),
+                    _ => None,
+                };
+                if let Some(name) = head {
+                    let qualified = if name.contains('.') {
+                        name.to_owned()
+                    } else if record_names.contains(name) {
+                        format!("{module}.{name}")
+                    } else {
+                        continue;
+                    };
+                    if !sealed_record(&qualified) {
+                        unsealed.push(format!("{path}: {qualified}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            unsealed.is_empty(),
+            "std Iterator records missing from sealed_record: {unsealed:?}"
+        );
     }
 }

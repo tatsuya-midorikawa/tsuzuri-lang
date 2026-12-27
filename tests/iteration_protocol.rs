@@ -1804,3 +1804,194 @@ test "pr83 mutating arguments still clone callee before evaluation" =
 "#;
     run_native_and_wasm(source, 2);
 }
+
+#[test]
+fn ge03_collection_iterator_records_reject_external_representation_access() {
+    use tsuzuri::diagnostic::DiagnosticKind;
+
+    let assert_e1022 = |label: &str, source: &str| {
+        let err = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST)
+            .expect_err(&format!("{label} must fail with E1022:\n{source}"));
+        assert_eq!(err.code, "E1022", "{label}: {}: {}", err.code, err.message);
+        assert_eq!(
+            err.kind,
+            Some(DiagnosticKind::OpaqueTypeRepresentation.id()),
+            "{label}: {:?}",
+            err.kind
+        );
+    };
+
+    assert_e1022(
+        "HashSet.Iter.inner.map",
+        "let s = HashSet.empty() |> HashSet.insert 7 |> HashSet.insert 9\nlet hidden = (HashSet.iter (ref s)).inner.map\nHashMap.len hidden\n",
+    );
+    assert_e1022(
+        "HashSet.Iter.inner.index_assign",
+        "let s = HashSet.empty() |> HashSet.insert 7\nlet mut it = HashSet.iter (ref s)\nit.inner.index = -1\n0\n",
+    );
+
+    let cases: &[(&str, &str, &str, &str, &str, &str, &str)] = &[
+        (
+            "HashMap.Iter",
+            "let c = HashMap.empty() |> HashMap.insert 1 10",
+            "HashMap.Iter { map: ref c, index: 0 }",
+            "HashMap.iter (ref c)",
+            "index",
+            "HashMap.Iter { map = _m, index = _i }",
+            "{ map = _m, index = _i }",
+        ),
+        (
+            "HashSet.Iter",
+            "let c = HashSet.empty() |> HashSet.insert 7\nlet hm = HashMap.empty() |> HashMap.insert 7 ()",
+            "HashSet.Iter { inner: HashMap.iter (ref hm) }",
+            "HashSet.iter (ref c)",
+            "inner",
+            "HashSet.Iter { inner = _inner }",
+            "{ inner = _inner }",
+        ),
+        (
+            "Map.Iter",
+            "let c = Map.empty() |> Map.insert 1 10",
+            "Map.Iter { map: ref c, chunk: 0, offset: -1 }",
+            "Map.iter (ref c)",
+            "offset",
+            "Map.Iter { map = _m, chunk = _ch, offset = _o }",
+            "{ chunk = _ch, offset = _o }",
+        ),
+        (
+            "Set.Iter",
+            "let c = Set.empty() |> Set.insert 1",
+            "Set.Iter { set: ref c, chunk: 0, offset: -1 }",
+            "Set.iter (ref c)",
+            "offset",
+            "Set.Iter { set = _s, chunk = _ch, offset = _o }",
+            "{ chunk = _ch, offset = _o }",
+        ),
+        (
+            "PriorityQueue.Iter",
+            "let c = PriorityQueue.empty() |> PriorityQueue.push 1 10",
+            "PriorityQueue.Iter { queue: ref c, index: -1 }",
+            "PriorityQueue.iter (ref c)",
+            "index",
+            "PriorityQueue.Iter { queue = _q, index = _i }",
+            "{ queue = _q, index = _i }",
+        ),
+        (
+            "Vec.Iter",
+            "let c = Vec.of_array [1, 2]",
+            "Vec.Iter { values: ref c, index: -1 }",
+            "Vec.iter (ref c)",
+            "index",
+            "Vec.Iter { values = _v, index = _i }",
+            "{ values = _v, index = _i }",
+        ),
+        (
+            "SmallVec.Iter",
+            "let c: SmallVec<i64, 4> = SmallVec.of_array [1, 2]",
+            "SmallVec.Iter { values: ref c, index: -1 }",
+            "SmallVec.iter (ref c)",
+            "index",
+            "SmallVec.Iter { values = _v, index = _i }",
+            "{ values = _v, index = _i }",
+        ),
+        (
+            "Arena.Iter",
+            "let mut c: Arena<i64> = Arena.empty()\nlet _h = Arena.insert 5 (ref mut c)",
+            "Arena.Iter { arena: ref c, index: -1 }",
+            "Arena.iter (ref c)",
+            "index",
+            "Arena.Iter { arena = _a, index = _i }",
+            "{ arena = _a, index = _i }",
+        ),
+    ];
+
+    for &(name, setup, ctor, mk_iter, field, named_pat, anon_pat) in cases {
+        assert_e1022(
+            &format!("{name} construct"),
+            &format!("{setup}\nlet _it = {ctor}\n0\n"),
+        );
+        assert_e1022(
+            &format!("{name} field read"),
+            &format!("{setup}\nlet it = {mk_iter}\nlet _x = it.{field}\n0\n"),
+        );
+        let assign_rhs = if field == "inner" {
+            "HashMap.iter (ref hm)"
+        } else {
+            "-1"
+        };
+        assert_e1022(
+            &format!("{name} field assign"),
+            &format!("{setup}\nlet mut it = {mk_iter}\nit.{field} = {assign_rhs}\n0\n"),
+        );
+        assert_e1022(
+            &format!("{name} named pattern"),
+            &format!("{setup}\nlet it = {mk_iter}\nlet {named_pat} = it\n0\n"),
+        );
+        assert_e1022(
+            &format!("{name} anon pattern"),
+            &format!("{setup}\nmatch {mk_iter} with | {anon_pat} -> 0\n"),
+        );
+        let update_val = if field == "inner" {
+            "HashMap.iter (ref hm)"
+        } else {
+            "1"
+        };
+        assert_e1022(
+            &format!("{name} record update"),
+            &format!(
+                "{setup}\nlet it = {mk_iter}\nlet _u = {{ it with {field}: {update_val} }}\n0\n"
+            ),
+        );
+    }
+}
+
+#[test]
+fn ge03_collection_iterators_remain_usable_in_types_fields_copies_and_adapters() {
+    let source = r#"record Walk<'key> { r } { inner: HashSet.Iter<'key> { r }, last: i64 }
+
+def pick { r } :: ref { r } HashMap<i64, i64> -> HashMap.Iter<i64, i64> { r } = \m -> HashMap.iter m
+
+def drain :: ref mut HashMap.Iter<i64, i64> -> i64 = \it ->
+    let mut total = 0
+    for (_k, v) in it do total = total + deref v
+    total
+
+test "ge03 sealed collection iterators work across type annotations, fields, copies, and adapters" =
+    let m = HashMap.empty() |> HashMap.insert 1 10 |> HashMap.insert 2 20
+    let mut a: HashMap.Iter<i64, i64> = pick (ref m)
+    let mut copy = a
+    let _first = Iterator.next (ref mut a)
+    let d1 = drain (ref mut a)
+    let d2 = drain (ref mut copy)
+    Test.is_true (d1 == 20 && d2 == 30)
+
+    let s = HashSet.empty() |> HashSet.insert 7 |> HashSet.insert 9
+    let mut walk = Walk { inner: HashSet.iter (ref s), last: 0 }
+    for key in ref mut walk.inner do walk.last = deref key
+    Test.is_true (walk.last == 9)
+
+    let v = Vec.of_array [10, 20, 30]
+    let mut enum_sum = 0
+    for (i, x) in Iter.enumerate (Iter.skip 1 (Vec.iter (ref v))) do enum_sum = enum_sum + i * 100 + deref x
+    Test.is_true (enum_sum == 150)
+
+    let sorted = Map.empty() |> Map.insert 2 20 |> Map.insert 1 10
+    let map_sum = Map.iter (ref sorted) |> Iter.map (\(k, x) -> deref k + deref x) |> Iter.fold (\acc x -> acc + x) 0
+    Test.is_true (map_sum == 33)
+
+    let small: SmallVec<i64, 4> = SmallVec.of_array [1, 2, 3]
+    let arr = Seq.of_iter (SmallVec.iter (ref small)) |> Seq.map (\x -> deref x) |> Seq.to_array
+    Test.is_true (arr == [1, 2, 3])
+
+    let keys = Set.empty() |> Set.insert 3 |> Set.insert 4
+    let queue = PriorityQueue.empty() |> PriorityQueue.push 1 10 |> PriorityQueue.push 2 20
+    let mut arena: Arena<i64> = Arena.empty()
+    let _handle = Arena.insert 5 (ref mut arena)
+    let mut sum = 0
+    for key in Set.iter (ref keys) do sum = sum + deref key
+    for (_e, p) in PriorityQueue.iter (ref queue) do sum = sum + deref p
+    for (_h, x) in Arena.iter (ref arena) do sum = sum + deref x
+    Test.is_true (sum == 42)
+"#;
+    run_native_and_wasm(source, 1);
+}

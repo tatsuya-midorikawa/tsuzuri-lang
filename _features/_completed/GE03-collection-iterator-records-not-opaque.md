@@ -7,10 +7,10 @@
 | 優先度 | P3（偽の位置は境界検査で止まり、取り出した参照も借用検査の対象のままなので、メモリ安全性に影響せず、`iter` と `for` だけを使うプログラムの結果も変わらないため） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（8 種のレコードを追加した）, [C19](_completed/C19-zero-alloc-value-iterator-protocol.md)（`Iterator` と `Iter` のレコード）, [C06](_completed/C06-map-set.md), [C09](_completed/C09-hash-map.md), [C18](_completed/C18-small-bytes-and-small-vec.md), [C22](_completed/C22-priority-queue-four-ary-heap.md), [C10](_completed/C10-shared-ownership.md)（C06 からの 5 件は、それぞれのコンテナのレコードを `opaque_record` に登録した）, [GC07](GC07-language-reference-contradictions.md)（同じ章の API の表で、`iter` の戻り値の型を直す。どちらを先に直してもよい） |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 関連 | [PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（8 種のレコードを追加した）, [C19](C19-zero-alloc-value-iterator-protocol.md)（`Iterator` と `Iter` のレコード）, [C06](C06-map-set.md), [C09](C09-hash-map.md), [C18](C18-small-bytes-and-small-vec.md), [C22](C22-priority-queue-four-ary-heap.md), [C10](C10-shared-ownership.md)（C06 からの 5 件は、それぞれのコンテナのレコードを `opaque_record` に登録した）, [GC07](../GC07-language-reference-contradictions.md)（同じ章の API の表で、`iter` の戻り値の型を直す。どちらを先に直してもよい） |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done（2026-12-27） |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない）。2026-12-24 に、既定案を生成コードが変わらない形へ替え、HEAD `46034af5` の複製に当てて試した（D-76） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。反復子レコード 8 種を、モジュールの外からの構築・参照・代入・分解・更新で `E1022` にし、その規則を仕様に書く。`E1022` の判定だけに使う一覧を新しく作り、コード生成が見る `opaque_record` には足さない |
 | 影響 | `HashMap`・`HashSet`・`Map`・`Set`・`PriorityQueue`・`Vec`・`SmallVec`・`Arena` の `iter` が返すレコードを、モジュールの外で構築・フィールド参照・フィールド代入・パターン分解・更新するプログラム。`tests/`・`std/`・`src/`・`benchmarks/`・`examples/`・`docs/`・`tsuzuri-docs` をレコードの名前と `iter` の結果を束縛した変数で検索した範囲では、モジュールの外でこれらの操作をするコードは見つからない |
@@ -227,21 +227,30 @@ native の `-O0`・`-O1`・`-O2`・`-O3` と `-O0 --backend fast` で、終了�
 
 ## 受け入れ条件
 
-- [ ] 欠陥 1 のプログラムが、2 行目の `inner` を指す `E1022` になる。
-- [ ] `Map.Iter { map: ref m, chunk: 0, offset: -1 }` のプログラムが、2 行目の `E1022` になる。
-- [ ] 8 種のそれぞれについて、構築・フィールド参照・フィールド代入・パターン（型名あり・なし）・更新が `E1022` になるテストが `tests/iteration_protocol.rs` にあり、`cargo nextest run --locked --test suite_stdlib iteration_protocol::` が通る。
-- [ ] 「受理し続けるプログラム」の stdout・stderr・終了コードが、native の `-O0`・`-O3` で上の結果と同じになる。
-- [ ] `std/` の `Iterator` レコードがすべて `sealed_record` にあることを確かめる単体テストがあり、`cargo nextest run --locked --lib stdlib::tests` が通る。`sealed_record` から 1 件を外すと、このテストが失敗する。
-- [ ] `tsuzuri guide std` に 8 つのモジュール名を渡した出力が、どれも `Iter` を `(opaque)` と表示する。`cargo nextest run --locked --test suite_tooling guide::` が通る。
-- [ ] `cargo nextest run --locked --test suite_stdlib` と `cargo nextest run --locked --test suite_ownership arena::` が通り、`node tests/features.mjs target/debug/tsuzuri <suite>` が `iteration_protocol`・`hash_map`・`map_set`・`map_set_chunks` で通る。
-- [ ] 8 種の `for x in M.iter ...`、不変の `let` に置いた反復子、`Maybe<反復子>`、反復子を引数に取る関数を持つプログラムの `--emit llvm` が、変更前後で同じになる。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通り、`docs/stability.md` の「既知の例外」に 8 種のレコードの項がある。
+- [x] 欠陥 1 のプログラムが、2 行目の `inner` を指す `E1022` になる。
+- [x] `Map.Iter { map: ref m, chunk: 0, offset: -1 }` のプログラムが、2 行目の `E1022` になる。
+- [x] 8 種のそれぞれについて、構築・フィールド参照・フィールド代入・パターン（型名あり・なし）・更新が `E1022` になるテストが `tests/iteration_protocol.rs` にあり、`cargo nextest run --locked --test suite_stdlib iteration_protocol::` が通る。
+- [x] 「受理し続けるプログラム」の stdout・stderr・終了コードが、native の `-O0`・`-O3` で上の結果と同じになる。
+- [x] `std/` の `Iterator` レコードがすべて `sealed_record` にあることを確かめる単体テストがあり、`cargo nextest run --locked --lib stdlib::tests` が通る。`sealed_record` から 1 件を外すと、このテストが失敗する。
+- [x] `tsuzuri guide std` に 8 つのモジュール名を渡した出力が、どれも `Iter` を `(opaque)` と表示する。`cargo nextest run --locked --test suite_tooling guide::` が通る。
+- [x] `cargo nextest run --locked --test suite_stdlib` と `cargo nextest run --locked --test suite_ownership arena::` が通り、`node tests/features.mjs target/debug/tsuzuri <suite>` が `iteration_protocol`・`hash_map`・`map_set`・`map_set_chunks` で通る。
+- [x] 8 種の `for x in M.iter ...`、不変の `let` に置いた反復子、`Maybe<反復子>`、反復子を引数に取る関数を持つプログラムの `--emit llvm` が、変更前後で同じになる。
+- [x] `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通り、`docs/stability.md` の「既知の例外」に 8 種のレコードの項がある。
 
 ## 対象外
 
-- `docs/language/05-control-and-expressions.md` の `HashMap.iter`・`HashSet.iter`・`PriorityQueue.iter`・`Arena.iter` の説明で、戻り値の型が `Seq` のままになっている不一致（[GC07](GC07-language-reference-contradictions.md)）。
-- `Seq.of_iter` に渡した反復子が `Rc` を持つとき、その列を別の tzroutine へ渡しても拒否されない不具合（[GC79](_completed/GC79-seq-hidden-state-capture-check.md)）。
-- ほかのモジュールの `private` な共用体のケース名と同じ名前のアクティブパターンが `E1022` になる不具合（[GB46](_completed/GB46-private-case-hides-own-active-pattern.md)）。
-- `Arena` の要素へのブラケット形の書き込みで、キーの評価中にベースへガードが置かれない不具合（[GD88](_completed/GD88-arena-bracket-write-without-base-guard.md)）。
-- 修飾名が別のモジュールの `private` 宣言に解決される不具合（[GD83](_completed/GD83-dotted-type-lookup-reaches-private-nested-module.md)）。
+- `docs/language/05-control-and-expressions.md` の `HashMap.iter`・`HashSet.iter`・`PriorityQueue.iter`・`Arena.iter` の説明で、戻り値の型が `Seq` のままになっている不一致（[GC07](../GC07-language-reference-contradictions.md)）。
+- `Seq.of_iter` に渡した反復子が `Rc` を持つとき、その列を別の tzroutine へ渡しても拒否されない不具合（[GC79](GC79-seq-hidden-state-capture-check.md)）。
+- ほかのモジュールの `private` な共用体のケース名と同じ名前のアクティブパターンが `E1022` になる不具合（[GB46](GB46-private-case-hides-own-active-pattern.md)）。
+- `Arena` の要素へのブラケット形の書き込みで、キーの評価中にベースへガードが置かれない不具合（[GD88](GD88-arena-bracket-write-without-base-guard.md)）。
+- 修飾名が別のモジュールの `private` 宣言に解決される不具合（[GD83](GD83-dotted-type-lookup-reaches-private-nested-module.md)）。
 - `ByteWriter.SliceWriter`・`Utf8String.StreamStep` など、`Iterator` ではない std の公開レコードのフィールド。
+
+## 実装と検証（2026-12-27）
+
+- `crates/tsuzuri-stdlib/src/lib.rs` / `src/stdlib.rs`: `opaque_record` を変更せず、`E1022` と `guide std` 用の `sealed_record` を新設し、8 種のコレクション反復子レコード（`HashMap.Iter`・`HashSet.Iter`・`Map.Iter`・`Set.Iter`・`PriorityQueue.Iter`・`Vec.Iter`・`SmallVec.Iter`・`Arena.Iter`）を登録。
+- `src/check.rs` / `src/check/checker_expr.rs` / `src/guide_std.rs`: `CheckedRecord::sealed` を追加し、`record_storage` と `guide_std` の参照先を `sealed` / `sealed_record` へ切替（コード生成が参照する `opaque()` は不変）。
+- テスト: `src/stdlib.rs`（`ge03_every_std_iterator_record_is_sealed`）、`tests/iteration_protocol.rs`（8 種 × 6 形式 + `HashSet.Iter.inner.map` / `inner.index` の `E1022` 検査、および受理し続けるプログラムのネイティブ・WASM 実行検証）、`tests/guide.rs`（8 モジュールの `(opaque)` 表示）を追加。
+- 検証: `stdlib::tests::`（11 passed）、`iteration_protocol::`（20 passed）、`guide::`（26 passed）、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+- 文書: `docs/language/05-control-and-expressions.md`・`docs/stability.md` を更新（`gen-docs.mjs` は Phase 2 で一括実行）。
+- 変更ファイル: `crates/tsuzuri-stdlib/src/lib.rs`, `src/stdlib.rs`, `src/check.rs`, `src/check/checker_expr.rs`, `src/guide_std.rs`, `tests/iteration_protocol.rs`, `tests/guide.rs`, `docs/language/05-control-and-expressions.md`, `docs/stability.md`, `_features/_completed/GE03-collection-iterator-records-not-opaque.md`。

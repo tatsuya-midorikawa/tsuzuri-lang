@@ -716,3 +716,27 @@ fn every_guide_file_expands_without_html_comments() {
         assert!(!prepared.contains("<!--"), "{}", path.display());
     }
 }
+
+#[test]
+fn ge03_guide_std_marks_collection_iterators_opaque() {
+    for (module, expected) in [
+        ("HashMap", "record Iter<'key, 'value> {r} (opaque)"),
+        ("HashSet", "record Iter<'key> {r} (opaque)"),
+        ("Map", "record Iter<'key, 'value> {r} (opaque)"),
+        ("Set", "record Iter<'key> {r} (opaque)"),
+        (
+            "PriorityQueue",
+            "record Iter<'element, 'priority> {r} (opaque)",
+        ),
+        ("Vec", "record Iter<'a> {r} (opaque)"),
+        ("SmallVec", "record Iter<'a, const N: i64> {r} (opaque)"),
+        ("Arena", "record Iter<'a> {r} (opaque)"),
+    ] {
+        let (status, page, stderr) = tsuzuri(&["guide", "std", module]);
+        assert_eq!(status, 0, "{module}: {stderr}");
+        assert!(
+            page.lines().any(|line| line.trim() == expected),
+            "{module}: expected '{expected}' in:\n{page}"
+        );
+    }
+}
