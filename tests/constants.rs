@@ -969,6 +969,122 @@ fn bounds_const_def_calls_steps_and_values() {
         ),
         499_500
     );
+
+    // PB53: depth is tracked as an upper bound during assignments and refreshed to exact depth
+    // only before rejecting for MAX_NESTING (and when freezing a const result).
+    let pb53_prefix = |clear_line: &str| {
+        format!(
+            r#"union Tree = Leaf | Node of [Tree]
+record Holder {{ tree: Maybe<Tree> }}
+const def wrap :: i64 -> Tree -> Tree = \levels tree ->
+    let mut result = tree
+    for _ in 0 ..< levels do result = Node [result]
+    result
+const def cleared :: unit -> [Tree] = \() ->
+    let mut table = [wrap 62 Leaf, Leaf]
+    {clear_line}
+    table
+const def once_deep :: unit -> Maybe<Tree> = \() -> Some (Node (cleared ()))
+"#
+        )
+    };
+    let pb53_full = |clear_line: &str| {
+        format!(
+            "{}{}",
+            pb53_prefix(clear_line),
+            r#"const def every_check :: unit -> i64 = \() ->
+    let list = [once_deep ()]
+    let (_, one) = (once_deep (), 1)
+    let _holder = Holder { tree: once_deep () }
+    let _nested = Some (once_deep ())
+    let mut slots: [Maybe<Tree>] = [None]
+    slots[0] = once_deep ()
+    let mut items: Vec<Maybe<Tree>> = Vec.empty()
+    Vec.push_mut (once_deep ()) (ref mut items)
+    items = Vec.set 0 (once_deep ()) items
+    list.length + one + slots.length + Vec.len (ref items)
+const COUNT: i64 = every_check ()
+const TABLE: [Tree] = cleared ()
+COUNT + (1 + (1 + (1 + (1 + TABLE.length))))"#
+        )
+    };
+    // Accepted and evaluates to 10 (COUNT = 4, TABLE.length = 2, plus four 1s).
+    tsuzuri::analyze_with_edition(
+        &pb53_full("table[0] = Leaf"),
+        tsuzuri::syntax::Edition::E2028,
+    )
+    .expect("cleared table should pass every MAX_NESTING check");
+    assert_eq!(
+        integer_e2028(&format!(
+            "{}{}",
+            pb53_prefix("table[0] = Leaf"),
+            r#"const def every_check :: unit -> i64 = \() ->
+    let list = [once_deep ()]
+    let (_, one) = (once_deep (), 1)
+    let _holder = Holder { tree: once_deep () }
+    let _nested = Some (once_deep ())
+    let mut slots: [Maybe<Tree>] = [None]
+    slots[0] = once_deep ()
+    let mut items: Vec<Maybe<Tree>> = Vec.empty()
+    Vec.push_mut (once_deep ()) (ref mut items)
+    items = Vec.set 0 (once_deep ()) items
+    list.length + one + slots.length + Vec.len (ref items)
+const COUNT: i64 = every_check ()
+const TABLE: [Tree] = cleared ()
+const TOTAL: i64 = COUNT + (1 + (1 + (1 + (1 + TABLE.length))))
+TOTAL"#
+        )),
+        10
+    );
+    let err = rejected_e2028(&pb53_full("()"));
+    assert_eq!(err.code, "E1026", "{err:?}");
+
+    // Each of the 8 checks individually: accepted with `table[0] = Leaf`, E1026 without it.
+    let single_checks: &[(&str, &str)] = &[
+        (
+            "aggregate_array",
+            "const def check :: unit -> i64 = \\() ->\n    let list = [once_deep ()]\n    list.length\nconst OUT: i64 = check ()\nOUT",
+        ),
+        (
+            "aggregate_tuple",
+            "const def check :: unit -> i64 = \\() ->\n    let (_, one) = (once_deep (), 1)\n    one\nconst OUT: i64 = check ()\nOUT",
+        ),
+        (
+            "aggregate_record",
+            "const def check :: unit -> i64 = \\() ->\n    let _holder = Holder { tree: once_deep () }\n    1\nconst OUT: i64 = check ()\nOUT",
+        ),
+        (
+            "aggregate_construct",
+            "const def check :: unit -> i64 = \\() ->\n    let _nested = Some (once_deep ())\n    1\nconst OUT: i64 = check ()\nOUT",
+        ),
+        (
+            "assign_place",
+            "const def check :: unit -> i64 = \\() ->\n    let mut slots: [Maybe<Tree>] = [None]\n    slots[0] = once_deep ()\n    slots.length\nconst OUT: i64 = check ()\nOUT",
+        ),
+        (
+            "vec_push_mut",
+            "const def check :: unit -> i64 = \\() ->\n    let mut items: Vec<Maybe<Tree>> = Vec.empty()\n    Vec.push_mut (once_deep ()) (ref mut items)\n    Vec.len (ref items)\nconst OUT: i64 = check ()\nOUT",
+        ),
+        (
+            "vec_set",
+            "const def check :: unit -> i64 = \\() ->\n    let mut items: Vec<Maybe<Tree>> = Vec.empty()\n    Vec.push_mut None (ref mut items)\n    items = Vec.set 0 (once_deep ()) items\n    Vec.len (ref items)\nconst OUT: i64 = check ()\nOUT",
+        ),
+        (
+            "frozen_table_inline",
+            "const TABLE: [Tree] = cleared ()\n1 + (1 + (1 + (1 + TABLE.length)))",
+        ),
+    ];
+    for (name, tail) in single_checks {
+        let ok_src = format!("{}{tail}", pb53_prefix("table[0] = Leaf"));
+        tsuzuri::analyze_with_edition(&ok_src, tsuzuri::syntax::Edition::E2028)
+            .unwrap_or_else(|e| panic!("PB53 single check {name} should pass: {e:?}"));
+        let err_src = format!("{}{tail}", pb53_prefix("()"));
+        let e = rejected_e2028(&err_src);
+        assert_eq!(
+            e.code, "E1026",
+            "PB53 single check {name} should fail: {e:?}"
+        );
+    }
 }
 
 const PLAIN: &str = "const Table: [i64] = [10, 20, 30, 40]\n\

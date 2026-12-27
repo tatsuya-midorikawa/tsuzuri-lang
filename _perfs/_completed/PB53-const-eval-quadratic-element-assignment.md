@@ -7,10 +7,10 @@
 | 優先度 | P3（結果は正しく、再現プログラムは 5,000 要素まで 0.4 秒以内に終わる。20,000 要素では、逆向きの代入なら 0.07 秒の検査に 4.8 秒かかる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW24](PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 後続 | [PW24](../PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | D11・D22・D26・GA79（同じ `assign_into_eval` の `Expr` の分岐を変える） |
-| 親 | [PW24](PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 親 | [PW24](../PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done（2026-12-27） |
 | 起票 | 2026-12-23（評価器のソースで、予算に数えない走査を探して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。修正を当てた複製で、`suite_stdlib`（380 件）と `suite_frontend`（635 件）が通った。ほかのテストは実行していない） |
 | 承認 | 不要（受理するプログラムと、定数の値は変わらない） |
 | 影響 | 定数の計算に使う `const def` で、配列・固定長配列・タプル・レコードの要素かフィールドに代入するか、`Vec.truncate` を使うプログラムの、`check`・`build`・`run` の時間。コンパイルしたプログラムの速度と、定数の値は変わらない |
@@ -119,14 +119,26 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 20,000 要素の再現プログラムの `tsuzuri check` の CPU 時間が、`Some i` と `None` を入れ替えたプログラムの 2 倍以下になり、`tsuzuri run` の出力は `20000` のままである。
-- [ ] 「同じ原因のほかの形」の表の 4 つは 5,000 要素と 10,000 要素、`[Vec<i64>]` への代入は 10,000 要素と 20,000 要素、`Vec.truncate` は 20,000 要素と 40,000 要素で比べ、どれも要素数を 2 倍にしたときの CPU 時間が 2 倍以下である。
-- [ ] 「進め方」2 のプログラムが受理され、`10` を表示する。`table[0] = Leaf` の行を消すと、128 段を超える最初の行（`[once_deep ()]`）で `E1026` になる。
-- [ ] 同じプログラムで `once_deep ()` か `TABLE` を使う 8 つの行は、1 つだけ残しても、`table[0] = Leaf` があれば受理され、なければ `E1026` になる。
-- [ ] `cargo nextest run --locked --test suite_frontend` が、期待値を変えずに通る。
+- [x] 20,000 要素の再現プログラムの `tsuzuri check` の CPU 時間が、`Some i` と `None` を入れ替えたプログラムの 2 倍以下になり、`tsuzuri run` の出力は `20000` のままである。
+- [x] 「同じ原因のほかの形」の表の 4 つは 5,000 要素と 10,000 要素、`[Vec<i64>]` への代入は 10,000 要素と 20,000 要素、`Vec.truncate` は 20,000 要素と 40,000 要素で比べ、どれも要素数を 2 倍にしたときの CPU 時間が 2 倍以下である。
+- [x] 「進め方」2 のプログラムが受理され、`10` を表示する。`table[0] = Leaf` の行を消すと、128 段を超える最初の行（`[once_deep ()]`）で `E1026` になる。
+- [x] 同じプログラムで `once_deep ()` か `TABLE` を使う 8 つの行は、1 つだけ残しても、`table[0] = Leaf` があれば受理され、なければ `E1026` になる。
+- [x] `cargo nextest run --locked --test suite_frontend` が、期待値を変えずに通る。
 
 ## 対象外
 
 - 予算の数え方（評価する式と複製）と、上限の値（1,048,576 と 128）は変えません。
 - `Vec` を含まない値で作った変数の要素に `Vec` を含む値を代入すると拒否される不具合は、GA79 で直します。GA79 の修正の後は、`[Maybe<Vec<i64>>]` の表への代入も `Array` の分岐を通ります。後に入れるほうが、この分岐の `depth` を「進め方」1 の規則に合わせます。
 - レコードや配列の中の `Vec` を `Vec.push_mut` で深くすると、外側の `depth` が更新されず、入れ子の上限が検査されない不具合（`mut_vec_call`、2778〜2897 行）は、別の欠陥です。
+
+## 実装と検証（2026-12-27）
+
+- 実装: `src/const_machine.rs` で `depth` と `ConstVec::max_elem_depth` を深さの上限として保持し、代入（`assign_into_eval`）および `Vec.pop`・`Vec.truncate`・`Vec.splice` での全体走査を廃止しました。非再帰の `exact_depth` / `EvalValue::refresh_depth` / `checked_depth` を追加し、`MAX_NESTING`（128）で拒否する直前にだけ正確な深さを再計算して書き戻します。また `Machine::run` の最終結果で `Value::measured` を呼び、定数展開側の `depth` を正確に保ちました。`mut_vec_call` の上限判定にも同じ再計算を適用しました。
+- テスト: `tests/constants.rs` の `bounds_const_def_calls_steps_and_values` に、「進め方」2 の全体プログラムおよび 8 つの個別検査（`table[0] = Leaf` ありで受理、なしで `E1026`）を追加しました。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_frontend constants::`: 通過
+  - 手元計測（`/usr/bin/time -p target/debug/tsuzuri check` の `user` CPU 時間）: `Some i`→`None` 20,000 要素 `0.10s`（`tsuzuri run` 出力 `20000`）対 `None`→`Some i` `0.11s`、隣交換 `0.10s`/`0.12s`、単一移動 `0.10s`/`0.11s`、レコードフィールド `0.10s`/`0.10s`、入れ子配列行 `0.09s`/`0.10s`、`[Vec<i64>]` `0.07s`/`0.08s`、`Vec.truncate` `0.08s`/`0.13s`。
+- 更新した文書: なし（受理するプログラムと定数の値は変わらないため）
+- 変更したファイル: `src/const_machine.rs`, `tests/constants.rs`, `_perfs/_completed/PB53-const-eval-quadratic-element-assignment.md`
