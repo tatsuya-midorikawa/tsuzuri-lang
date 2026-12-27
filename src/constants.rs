@@ -728,6 +728,18 @@ fn eval_const_scalar(expr: &TypedExpr) -> Result<Option<TypedExpr>, Diagnostic> 
                 Err(_) => return Ok(None),
             }
         }
+        TypedExprKind::Binary(op @ (BinaryOp::And | BinaryOp::Or), left, right) => {
+            let Some(l) = eval_const_scalar(left)? else {
+                return Ok(None);
+            };
+            let TypedExprKind::Bool(value) = l.kind else {
+                return Ok(None);
+            };
+            if value != (*op == BinaryOp::Or) {
+                return eval_const_scalar(right);
+            }
+            TypedExprKind::Bool(value)
+        }
         TypedExprKind::Binary(op, left, right) => {
             let Some(l) = eval_const_scalar(left)? else {
                 return Ok(None);
