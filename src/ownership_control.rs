@@ -1558,11 +1558,7 @@ impl<'a> Checker<'a, '_> {
                         // As `TypedMatchArm::views`, which code generation follows.
                         if arm.borrowed.contains(&local.id)
                             && !self.forced_consuming_list.contains(&local.id)
-                            && (!self.is_copy(&local.ty) || local.hides_narrowed())
-                            && !crate::check::TypedMatchArm::binding_carries_loans(
-                                &local.ty,
-                                &self.module.types(),
-                            )
+                            && local.may_be_view(&self.module.types())
                         {
                             let loan_start = self.loans.len();
                             self.view(local, projection, during)?;

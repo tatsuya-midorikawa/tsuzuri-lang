@@ -852,3 +852,152 @@ fn pr96_scalar_record_fast_paths_and_internal_methods_rejected() {
         assert_eq!(error.code, "E1022", "{source}\n{error:?}");
     }
 }
+
+#[test]
+fn gd78_derived_union_instances_view_borrow_carrying_non_copy_payloads() {
+    let repro = r#"
+record Rule { name: string, accepts: i64 -> bool }
+
+instance Eq<Rule> {
+    fn eq a b = a.name == b.name
+    fn ne a b = a.name != b.name
+}
+
+def rule :: i64 -> Rule = \n -> Rule { name: $"rule {n}", accepts: \x -> x > n }
+
+def main :: unit -> i32 = \() ->
+    let a = rule 3
+    do! IO.puts $"{a == rule 3} {[rule 3] == [rule 4]}"
+    let b = Some (rule 3)
+    do! IO.puts $"{b == Some (rule 3)} {b != None}"
+    0
+"#;
+    accepts(repro);
+
+    let full = r#"
+record Rule { name: string, run: i64 -> i64 }
+
+instance Eq<Rule> {
+    fn eq a b = a.name == b.name
+    fn ne a b = a.name != b.name
+}
+
+instance Ord<Rule> {
+    fn lt a b = a.name < b.name
+    fn le a b = a.name <= b.name
+    fn gt a b = a.name > b.name
+    fn ge a b = a.name >= b.name
+}
+
+instance Hash<Rule> {
+    fn hash a = Hash.hash (ref a.name)
+}
+
+instance Display<Rule> {
+    fn display a = strdup a.name
+}
+
+instance Encode<Rule> {
+    fn encode a = Encode.encode (ref a.name)
+    fn encode_into a out = Encode.encode_into (ref a.name) out
+}
+
+union Slot = Empty | Full of Rule deriving (Eq, Ord, Hash, Display, Encode)
+union Tree = Leaf | Node of Rule * Tree deriving (Eq, Display)
+
+record View {r} { name: string, ids: ref {r} [i64] }
+
+instance Eq<View> {
+    fn eq a b = a.name == b.name && a.ids.length == b.ids.length
+    fn ne a b = a.name != b.name || a.ids.length != b.ids.length
+}
+
+def rule :: i64 -> Rule = \n -> Rule { name: $"rule {n}", run: \x -> x + n }
+
+def main :: unit -> i32 = \() ->
+    let a = Some (rule 1)
+    let b = Some (rule 2)
+    let same = Hash.hash (ref a) == Hash.hash (ref b)
+    do! IO.puts $"{a == b} {a != b} {a < b} {same} {a}"
+    let ok: Result<Rule, i64> = Ok (rule 1)
+    do! IO.puts $"{ok == Ok (rule 1)} {ok == Error 1} {ok}"
+    let slot = Full (rule 1)
+    let json = Result.get (Json.encode_utf8 (ref slot))
+    do! IO.puts $"{slot == Full (rule 1)} {slot >= Empty} {slot} {json}"
+    let tree = Node (rule 1, Node (rule 2, Leaf))
+    do! IO.puts $"{tree == Node (rule 1, Leaf)} {tree}"
+    let ids = [1i64, 2]
+    let view = Some (View { name: "v", ids: ref ids })
+    do! IO.puts $"{view == Some (View { name: "v", ids: ref ids })}"
+    let deep = [Some (Some (rule 1)), None]
+    do! IO.puts $"{deep == [Some (Some (rule 1)), None]} {deep}"
+    0
+"#;
+    accepts(full);
+
+    for body in [
+        "do! IO.puts (match ref b with | Some x -> x == a | None -> false)",
+        "match ref b with | Some x -> Owned.drop x | None -> ()",
+    ] {
+        let src = format!(
+            "record Rule {{ name: string, accepts: i64 -> bool }}\n\
+             instance Eq<Rule> {{ fn eq a b = a.name == b.name; fn ne a b = a.name != b.name }}\n\
+             def rule :: i64 -> Rule = \\n -> Rule {{ name: $\"rule {{n}}\", accepts: \\x -> x > n }}\n\
+             def main :: unit -> i32 = \\() ->\n\
+                 let a = rule 3\n\
+                 let b = Some (rule 3)\n\
+                 {body}\n\
+                 0\n"
+        );
+        let err = analyze(&src).expect_err(&src);
+        assert_eq!(err.code, "E1012", "{src}\n{}: {}", err.code, err.message);
+    }
+
+    let moved = r#"
+record Line { source: ref string, text: string }
+
+instance Eq<Line> {
+    fn eq a b = a.text == b.text
+    fn ne a b = a.text != b.text
+}
+
+def tidy :: own Maybe<Line> -> Maybe<Line> = \value ->
+    match value with
+    | Some line -> Some (Line { source: line.source, text: strdup (String.trim (ref line.text)) })
+    | None -> None
+
+export def moved :: i64 -> bool = \n ->
+    let source = String.repeat n (ref "a")
+    let line = Some (Line { source: ref source, text: strdup (ref source) })
+    line == tidy line
+"#;
+    let err = analyze(moved).expect_err("moved must be E1014");
+    assert_eq!(err.code, "E1014", "{}: {}", err.code, err.message);
+
+    let stored = r#"
+record Tag {r} { ids: ref {r} [i64], seen: Mutex<[(unit -> i64)]> }
+
+instance Eq<Tag> {
+    fn eq a b = {
+        let ids = b.ids;
+        Mutex.with_lock (ref a.seen) (\slot -> Array.write 0 (\() -> ids[0]) slot);
+        a.ids[0] == ids[0]
+    }
+    fn ne a b = !(Eq.eq a b)
+}
+
+export def stored :: i64 -> i64 = \n ->
+    let first = Array.init n (\i -> i)
+    let a = Some (Tag { ids: ref first, seen: Mutex.create [\() -> 0] })
+    let _ = {
+        let second = Array.init n (\i -> i + 7);
+        a == Some (Tag { ids: ref second, seen: Mutex.create [\() -> 0] })
+    }
+    let other = Array.init n (\i -> i + 9)
+    match a with
+    | Some ({ seen = seen }) -> Mutex.with_lock (ref seen) (\slot -> slot[0] ()) + 0 * other.length
+    | None -> 0
+"#;
+    let err = analyze(stored).expect_err("stored must be E1013");
+    assert_eq!(err.code, "E1013", "{}: {}", err.code, err.message);
+}
