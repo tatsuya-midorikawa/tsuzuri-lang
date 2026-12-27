@@ -997,6 +997,230 @@ fn integer_constants_name_lengths() {
 }
 
 #[test]
+fn gd98_type_argument_product_checks_product_range_not_each_factor() {
+    let header = "const NEG1: i64 = 0 - 1
+const NEG2: i64 = 0 - 2
+const NEG3: i64 = 0 - 3
+const ZERO: i64 = 0
+const TWO: i64 = 2
+const THREE: i64 = 3
+const BIG: i64 = 70000
+const HALF: i64 = 1 <<< 32
+const FLAG: bool = true
+type Row<const N: i64> = [ubyte; N]
+";
+    let assert_same_ir = |label: &str, expr_body: &str, lit_body: &str| {
+        let expr_src = format!("{header}{expr_body}");
+        let lit_src = format!("{header}{lit_body}");
+        let expr_mod = analyze(&expr_src).unwrap_or_else(|error| {
+            panic!(
+                "{label} (expr):
+{}: {}",
+                error.code, error.message
+            )
+        });
+        let lit_mod = analyze(&lit_src).unwrap_or_else(|error| {
+            panic!(
+                "{label} (lit):
+{}: {}",
+                error.code, error.message
+            )
+        });
+        for wasm in [false, true] {
+            let expr_ir = llvm::emit_target(&expr_mod, llvm::Entry::Console, wasm).unwrap();
+            let lit_ir = llvm::emit_target(&lit_mod, llvm::Entry::Console, wasm).unwrap();
+            assert_eq!(expr_ir, lit_ir, "{label} wasm={wasm}");
+        }
+    };
+
+    // Repro and P1..P7 match literal-length IR identically on native and WASM.
+    assert_same_ir(
+        "repro",
+        "let x: Row<(NEG2 * NEG3)> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+        "let x: Row<6> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+    );
+    assert_same_ir(
+        "P1",
+        "record Grid<const N: i64> { cells: [ubyte; N] }
+def f :: Grid<(BIG * ZERO)> -> i64
+fn f g = g.cells.length
+Debug.print (f (Grid { cells: [] }))",
+        "record Grid<const N: i64> { cells: [ubyte; N] }
+def f :: Grid<0> -> i64
+fn f g = g.cells.length
+Debug.print (f (Grid { cells: [] }))",
+    );
+    assert_same_ir(
+        "P2",
+        "let x: Row<(NEG2 * THREE * NEG1)> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+        "let x: Row<6> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+    );
+    assert_same_ir(
+        "P3",
+        "let x: Row<(NEG2 * (THREE * NEG1))> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+        "let x: Row<6> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+    );
+    assert_same_ir(
+        "P4",
+        "let x: Row<(HALF * HALF)> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+        "let x: Row<0> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+    );
+    assert_same_ir(
+        "P5",
+        "def h<const A: i64> :: unit -> Row<(A * NEG3)>
+fn h _ = FixedArray.init (\\_ -> 0ubyte)
+Debug.print (h::<(0 - 2)> ()).length",
+        "def h<const A: i64> :: unit -> Row<6>
+fn h _ = FixedArray.init (\\_ -> 0ubyte)
+Debug.print (h::<(0 - 2)> ()).length",
+    );
+    assert_same_ir(
+        "P6",
+        "type Zero<const N: i64> = Row<(N * ZERO)>
+let x: Zero<70000> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+        "type Zero<const N: i64> = Row<(N * ZERO)>
+let x: Row<0> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+    );
+    assert_same_ir(
+        "P7",
+        "type Zero<const N: i64> = Row<(N * ZERO)>
+let x: Zero<(TWO - 5)> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+        "type Zero<const N: i64> = Row<(N * ZERO)>
+let x: Row<0> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+    );
+
+    // P6 overflow literal factor (> i64::MAX) -> E1009.
+    rejects_with(
+        &format!(
+            "{header}type Zero<const N: i64> = Row<(N * ZERO)>
+let x: Zero<9223372036854775808> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length"
+        ),
+        "E1009",
+        "integer literal is out of range for 'i64'",
+    );
+
+    // R1..R3: product value out of range reports the product value.
+    rejects_with(
+        &format!(
+            "{header}let x: Row<(NEG2 * THREE)> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length"
+        ),
+        "E1005",
+        "fixed array length evaluates to -6, which is negative; a fixed array length must be at least 0",
+    );
+    rejects_with(
+        &format!(
+            "{header}let x: Row<(BIG * TWO)> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length"
+        ),
+        "E1010",
+        "fixed array length 140000 exceeds 65536 elements; use '[T]' for larger arrays",
+    );
+    rejects_with(
+        &format!(
+            "{header}def h<const A: i64> :: unit -> Row<(A * NEG3)>
+fn h _ = FixedArray.init (\\_ -> 0ubyte)
+Debug.print (h::<5> ()).length"
+        ),
+        "E1005",
+        "fixed array length evaluates to -15, which is negative; a fixed array length must be at least 0",
+    );
+
+    // Q1..Q5 remain accepted.
+    for body in [
+        "let x: [ubyte; (NEG2 * NEG3)] = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+        "let x: Row<(TWO * THREE)> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length",
+        "def h :: [ubyte; N] -> [ubyte; M] -> Row<(N * M)>
+fn h _ _ = FixedArray.init (\\_ -> 0ubyte)
+let a: [ubyte; 2] = [0, 0]
+let b: [ubyte; 3] = [0, 0, 0]
+Debug.print (h a b).length",
+        "def h<const A: i64, const B: i64> :: unit -> Row<(A * B)>
+fn h _ = FixedArray.init (\\_ -> 0ubyte)
+Debug.print (h::<(0 - 2), (0 - 3)> ()).length",
+        "def g<const K: i64> :: unit -> i64
+fn g _ = K
+Debug.print (g::<(NEG2 * NEG3)> ())",
+    ] {
+        accepts(&format!("{header}{body}"));
+    }
+
+    // Q6: qualified constants in another module (including negative factors).
+    let lib_src = "const TWO: i64 = 2
+const NEG2: i64 = 0 - 2
+const NEG3: i64 = 0 - 3
+";
+    let main_q6 = "type Row<const N: i64> = [ubyte; N]
+let x: Row<(Lib.TWO * Lib.TWO)> = FixedArray.init (\\_ -> 0ubyte)
+let y: Row<(Lib.NEG2 * Lib.NEG3)> = FixedArray.init (\\_ -> 0ubyte)
+x.length + y.length";
+    tsuzuri::analyze_modules(&[("Lib", lib_src), ("Main", main_q6)]).unwrap_or_else(|error| {
+        panic!(
+            "Q6:
+{}: {}",
+            error.code, error.message
+        )
+    });
+
+    // Q7..Q11 keep their exact codes and messages.
+    rejects_with(
+        &format!(
+            "{header}let x: Row<(NEG2)> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length"
+        ),
+        "E1005",
+        "constant 'NEG2' evaluates to -2, which is negative; a fixed array length must be at least 0",
+    );
+    rejects_with(
+        &format!(
+            "{header}let x: Row<(TWO * i64)> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length"
+        ),
+        "E1004",
+        "expected a length, found the type 'i64'",
+    );
+    rejects_with(
+        &format!(
+            "{header}let x: Row<(TWO * [i64])> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length"
+        ),
+        "E1004",
+        "expected a length, such as '3', an 'i64' constant, '(N + 1)', or a length parameter 'N'",
+    );
+    rejects_with(
+        &format!(
+            "{header}let x: Row<(FLAG * TWO)> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length"
+        ),
+        "E1005",
+        "constant 'FLAG' cannot be a length; a length constant must have type 'i64'",
+    );
+    rejects_with(
+        &format!(
+            "{header}let x: Row<(TWO * Foo.X)> = FixedArray.init (\\_ -> 0ubyte)
+Debug.print x.length"
+        ),
+        "E1002",
+        "unknown constant 'Foo.X'; a length is an integer literal, an 'i64' constant, or a length parameter",
+    );
+}
+
+#[test]
 fn gd86_pre_evaluates_computed_consts_in_instances_classes_constraints_and_externs() {
     let traits_tt = "class Area<'a> {\n    def area :: ref 'a -> i64\n}\n";
     let assert_same_ir = |label: &str, expr_mods: &[(&str, &str)], lit_mods: &[(&str, &str)]| {
