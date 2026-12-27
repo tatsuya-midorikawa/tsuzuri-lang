@@ -1079,11 +1079,40 @@ impl Names {
         }
     }
 
-    /// Whether `name {}` is an empty computation expression, not an empty record: `name` is a
-    /// builder or an alias in sight, or a lowercase word that no record is named, which can only
-    /// be an alias that nobody declared (`computation::lower` says so).
-    pub(in crate::check) fn empty_block_is_computation(&self, requester: &str, name: &str) -> bool {
-        !matches!(self.builder_name(requester, name), BuilderName::Missing)
+    /// Whether `name {}` or `name { field }` is a computation expression rather than a record
+    /// literal: a record in type scope that declares `field` (or an empty record in `requester`
+    /// colliding only with a std builder for `name {}`) stays a record literal (GD34). Otherwise a
+    /// visible builder or alias, or a lowercase word that no record is named, is treated as a
+    /// computation expression.
+    pub(in crate::check) fn empty_block_is_computation(
+        &self,
+        requester: &str,
+        name: &str,
+        shorthand_field: Option<&str>,
+    ) -> bool {
+        if let Some(field) = shorthand_field {
+            if let Choice::Found(NamedType::Record(info), _) = self.type_choice(requester, name)
+                && self
+                    .record_fields
+                    .get(&info.name)
+                    .is_some_and(|fields| fields.iter().any(|candidate| candidate == field))
+            {
+                return false;
+            }
+        }
+        let builder = self.builder_name(requester, name);
+        if shorthand_field.is_none()
+            && matches!(builder, BuilderName::Builder(key) if self.origin(key) == ModuleOrigin::Std)
+            && let Choice::Found(NamedType::Record(info), _) = self.type_choice(requester, name)
+            && info.module == requester
+            && self
+                .record_fields
+                .get(&info.name)
+                .is_some_and(Vec::is_empty)
+        {
+            return false;
+        }
+        !matches!(builder, BuilderName::Missing)
             || (name.starts_with(|first: char| first.is_ascii_lowercase())
                 && !self.record_aliases.get(name).is_some_and(|records| {
                     records.iter().any(|qualified| {

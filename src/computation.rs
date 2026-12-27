@@ -206,7 +206,11 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
         }
         ExprKind::Record { name, fields }
             if (fields.is_empty() || (fields.len() == 1 && fields[0].shorthand))
-                && names.empty_block_is_computation(module, &name.text) =>
+                && names.empty_block_is_computation(
+                    module,
+                    &name.text,
+                    fields.first().map(|field| field.name.text.as_str()),
+                ) =>
         {
             let statements = if let Some(field) = fields.pop() {
                 vec![ComputationStatement {

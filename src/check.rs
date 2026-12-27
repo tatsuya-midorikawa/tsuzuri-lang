@@ -5050,6 +5050,8 @@ struct Names {
     type_alias_names: BTreeMap<String, Vec<String>>,
     records: BTreeMap<String, NameInfo>,
     record_aliases: BTreeMap<String, Vec<String>>,
+    /// Declared field names of each record, by its qualified name (GD34).
+    record_fields: BTreeMap<String, Vec<String>>,
     /// `extern type` handles share the type namespace with records and unions.
     handles: BTreeMap<String, NameInfo>,
     handle_kinds: Vec<HandleKind>,
@@ -7107,6 +7109,14 @@ fn check_modules_collect(
         }
         names.decl_spans.insert(qualified.clone(), record.name.span);
         names.record_names.push(qualified.clone());
+        names.record_fields.insert(
+            qualified.clone(),
+            record
+                .fields
+                .iter()
+                .map(|field| field.name.text.clone())
+                .collect(),
+        );
         names
             .record_aliases
             .entry(record.name.text.clone())

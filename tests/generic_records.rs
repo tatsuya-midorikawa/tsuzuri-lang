@@ -810,6 +810,72 @@ fn run _u =
     }
 }
 
+#[test]
+fn gd34_punned_record_literal_named_like_builder() {
+    use tsuzuri::syntax::Edition;
+    let long_src = "\
+record Result { value: i64 }
+export def make :: i64 -> Result = \\value -> Result { value: value }
+";
+    let short_src = "\
+record Result { value: i64 }
+export def make :: i64 -> Result = \\value -> Result { value }
+";
+    let long_mod = tsuzuri::analyze_with_edition(long_src, Edition::E2028).unwrap();
+    let short_mod = tsuzuri::analyze_with_edition(short_src, Edition::E2028).unwrap();
+    let long_ir = llvm::emit(&long_mod, llvm::Entry::Library).unwrap();
+    let short_ir = llvm::emit(&short_mod, llvm::Entry::Library).unwrap();
+    assert_eq!(
+        short_ir, long_ir,
+        "punned `Result {{ value }}` must emit identical IR to explicit `Result {{ value: value }}`"
+    );
+
+    // Maybe, IO, trailing comma, empty record shadowing std builder.
+    for ok in [
+        "record Maybe { value: i64 }\ndef f :: i64 -> Maybe = \\value -> Maybe { value }\n(f 1).value\n",
+        "record IO { value: i64 }\ndef f :: i64 -> IO = \\value -> IO { value }\n(f 1).value\n",
+        "record Result { value: i64 }\ndef f :: i64 -> Result = \\value -> Result { value, }\n(f 1).value\n",
+        "record Result {}\ndef f :: unit -> Result = \\() -> Result {}\nlet _ = f ()\n0\n",
+        // Non-field variable still acts as a computation expression returning Result<unit, string>.
+        "def f :: unit -> Result<unit, string> = \\u -> Result { u }\nlet _ = f ()\n0\n",
+        "record Result { value: i64 }\ndef f :: unit -> std::Result<unit, string> = \\u -> Result { u }\nlet _ = f ()\n0\n",
+    ] {
+        tsuzuri::analyze_with_edition(ok, Edition::E2028)
+            .unwrap_or_else(|e| panic!("GD34 expected accept:\n{ok}\n{e:?}"));
+    }
+
+    // Missing field produces E1007 (`missing fields: code`), not E1003.
+    let err = tsuzuri::analyze_with_edition(
+        "record Result { value: i64, code: i64 }\ndef f :: i64 -> Result = \\value -> Result { value }\n",
+        Edition::E2028,
+    )
+    .expect_err("missing `code` should be E1007");
+    assert_eq!(err.code, "E1007", "{err:?}");
+    assert!(err.message.contains("code"), "{err:?}");
+
+    // User `.tc` builder: `Step { run }` is the record literal, while `Step {}` stays an empty
+    // computation expression.
+    let step_tc = "\
+record Step<'a> { run: unit -> 'a }
+def Return :: 'a -> Step<'a> = \\x -> Step { run: \\() -> x }
+def Zero :: Step<unit> = Step { run: \\() -> () }
+def make :: own (unit -> 'a) -> Step<'a> = \\run -> Step { run }
+";
+    let main_tz = "\
+def from_main :: own (unit -> i64) -> Step<i64> = \\run -> Step { run }
+def empty_ce :: unit -> Step<unit> = \\() -> Step {}
+let _a = from_main (\\() -> 1)
+let _b = Step.make (\\() -> 2)
+let _c = empty_ce ()
+0
+";
+    tsuzuri::analyze_modules_with_edition(
+        &[("Step.tc", step_tc), ("Main.tz", main_tz)],
+        Edition::E2028,
+    )
+    .expect("user builder `Step { run }` and `Step {}` should both work");
+}
+
 /// Each `@tz.fn.…` function that `ir` calls is defined in it.
 fn assert_called_functions_are_defined(ir: &str) {
     for (index, _) in ir.match_indices("call ") {
