@@ -246,6 +246,19 @@ fn a_once_value_keeps_no_borrow_in_its_cell() {
     accepts(
         "let cell: OnceValue<i64 -> i64> = OnceValue.create ()\nlet f = OnceValue.get (ref cell) (\\_unit -> {\n    let step = 3i64;\n    \\x -> x + step\n})\n(deref f) 1\n",
     );
+    // GD47: \_unit capturing an outer borrow must still be rejected with E1013.
+    rejects(
+        r#"let cell: OnceValue<i64 -> i64> = OnceValue.create ()
+let first = {
+    let data = [1i64, 2i64];
+    let view = ref data;
+    let f = OnceValue.get (ref cell) (\_unit -> \x -> x + view[0]);
+    (deref f) 1
+}
+first
+"#,
+        "E1013",
+    );
     // A partial application cannot be checked where the value is made.
     let message = rejects(
         "let cell: OnceValue<i64 -> i64> = OnceValue.create ()\nlet getter = OnceValue.get (ref cell)\n0\n",
@@ -385,4 +398,90 @@ fn a_negative_count_after_go_is_an_assertion_at_the_call() {
         "{:?}",
         output.trap_sites
     );
+}
+
+#[test]
+fn gd47_closed_callback_results_through_patterns_match_try_return_and_pipe() {
+    for source in [
+        r#"let cell: OnceValue<i64 -> i64> = OnceValue.create ()
+let step = 3i64
+let add = OnceValue.get (ref cell) (\() -> (\x -> x + step))
+let lines = Parallel.map (\(a, b) -> (\x -> a * x + b)) (ref [(3i64, 4i64), (5i64, 6i64)])
+(deref add) 4 + (lines[0]) 5
+"#,
+        r#"def make :: unit -> (i64 -> i64) = \() -> (\x -> x + 1)
+let c1: OnceValue<i64 -> i64> = OnceValue.create ()
+let c2: OnceValue<i64 -> i64> = OnceValue.create ()
+let c3: OnceValue<i64 -> i64> = OnceValue.create ()
+let f1 = OnceValue.get (ref c1) (\_ -> (\x -> x + 1))
+let f2 = OnceValue.get (ref c2) (\(u: unit) -> { let _ = u; \x -> x + 2 })
+let f3 = OnceValue.get (ref c3) make
+(deref f1) 1 + (deref f2) 1 + (deref f3) 1
+"#,
+        r#"let m = Mutex.create (3i64, 4i64)
+let f = Mutex.with_lock (ref m) (\pair -> { let (a, b) = deref pair; \x -> a * x + b })
+let rw = RwMutex.create (5i64, 6i64)
+let g = RwMutex.with_read (ref rw) (\pair -> { let (a, b) = deref pair; \x -> a * x + b })
+let h = RwMutex.with_write (ref rw) (\pair -> { let (a, b) = deref pair; \x -> a * x + b })
+let c = Cond.create ()
+let k = Cond.wait_with (ref c) (ref m) (\_ -> true) (\pair -> { let (a, b) = deref pair; \x -> a * x + b })
+f 2 + g 2 + h 2 + k 2
+"#,
+        r#"let fs = Parallel.init 3 (\i -> match i with | 2 -> (\x -> x + 1) | n -> (\x -> x + n))
+let sc = Routine.scope (ref 0i64) 2 (\_s i -> match i with | 2 -> (\x -> x + 1) | n -> (\x -> x + n))
+(fs[2]) 5 + (sc[0]) 5
+"#,
+        r#"def adder :: i64 -> (i64 -> i64) = \k -> (\x -> x + k)
+record Line { a: i64, b: i64 }
+let m = Mutex.create 7i64
+let f1 = Mutex.with_lock (ref m) (\v -> { let a = deref v; try { let k = @checked (a + 1i64); \x -> x + k } with | e -> e })
+let f2 = Mutex.with_lock (ref m) (\v -> deref v |> adder)
+let f3 = Mutex.with_lock (ref m) (\v -> { let n = deref v; if n > 5 then (\i -> i) else return (\i -> i + n) })
+let mo = Mutex.create (Maybe.Some 4i64)
+let f4 = Mutex.with_lock (ref mo) (\v -> if let Maybe.Some k = deref v then (\x -> x + k) else (\x -> x))
+let f5 = Mutex.with_lock (ref mo) (\v -> { let Maybe.Some k = deref v else return (\x -> x); \x -> x + k })
+let lines = Parallel.map (\(Line { a, b }) -> (\x -> a * x + b)) (ref [Line { a: 2, b: 3 }])
+(Result.get f1) 1 + f2 1 + f3 1 + f4 1 + f5 1 + (lines[0]) 1
+"#,
+    ] {
+        accepts(source);
+    }
+
+    for source in [
+        r#"let m = RwMutex.create (Array.init 4 (\i -> i))
+let g = RwMutex.with_read (ref m) (\v -> match deref v with | [_, ..rest] -> (\i -> rest[i]) | _ -> (\_i -> 0i64))
+g 1
+"#,
+        r#"let m = RwMutex.create [1i64, 2i64]
+let g = RwMutex.with_read (ref m) (\v -> match v.length with | 0 -> (\_i -> 0i64) | _ -> (\i -> v[i]))
+g 0
+"#,
+        r#"let m = RwMutex.create [1i64, 2i64]
+let g = RwMutex.with_read (ref m) (\v -> { let (r, n) = (ref v[0], 1i64); \i -> deref r + n + i })
+g 0
+"#,
+        r#"let m = RwMutex.create [1i64, 2i64]
+let g = RwMutex.with_read (ref m) (\v -> { let (a, b) = (1i64, 2i64); if a == 1 then return (\i -> v[i]); \i -> i + b })
+g 0
+"#,
+        r#"let m = RwMutex.create ((\x -> x + 1i64), 2i64)
+let g = RwMutex.with_read (ref m) (\p -> { let (f, n) = deref p; \i -> f i + n })
+g 0
+"#,
+        r#"def head :: ref [i64] -> (i64 -> i64) = \xs -> (\i -> xs[i])
+let m = RwMutex.create [1i64, 2i64]
+let g = RwMutex.with_read (ref m) (\v -> deref v |> head)
+g 0
+"#,
+        r#"let m = RwMutex.create [1i64, 2i64]
+let g = RwMutex.with_read (ref m) (\v -> try { let k = @checked (v.length + 1i64); \i -> v[i] + k } with | e -> e)
+(Result.get g) 0
+"#,
+        r#"let m = RwMutex.create [1i64, 2i64]
+let g = RwMutex.with_read (ref m) (\v -> { let n = v.length; if n > 5 then (\i -> i) else return (\i -> v[i]) })
+g 0
+"#,
+    ] {
+        rejects(source, "E1013");
+    }
 }

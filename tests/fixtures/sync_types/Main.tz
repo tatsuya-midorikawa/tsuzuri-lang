@@ -365,3 +365,19 @@ fn rw_reader_not_starved =
             0
         })
     if results[0] < 5000i64 then 1 else 0
+
+// GD47: closed callback results through patterns, match, try, early return, and pipe.
+def gd47_adder :: i64 -> (i64 -> i64) = \k -> (\x -> x + k)
+
+export def gd47_pattern_callbacks :: i64
+fn gd47_pattern_callbacks =
+    let cell: OnceValue<i64 -> i64> = OnceValue.create ()
+    let step = 3i64
+    let add = OnceValue.get (ref cell) (\() -> (\x -> x + step))
+    let lines = Parallel.map (\(a, b) -> (\x -> a * x + b)) (ref [(3i64, 4i64), (5i64, 6i64)])
+    let pair_lock = Mutex.create (2i64, 5i64)
+    let from_lock = Mutex.with_lock (ref pair_lock) (\p -> { let (a, b) = deref p; \x -> a * x + b })
+    let piped_lock = Mutex.create 10i64
+    let from_pipe = Mutex.with_lock (ref piped_lock) (\v -> deref v |> gd47_adder)
+    // 7 * 10000 + 19 * 100 + 11 * 10 + 13 = 70000 + 1900 + 110 + 13 = 72023
+    (deref add) 4 * 10000 + (lines[0]) 5 * 100 + from_lock 3 * 10 + from_pipe 3

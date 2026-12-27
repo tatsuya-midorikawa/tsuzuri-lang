@@ -7,10 +7,10 @@
 | 優先度 | P3（関数を含む値を返すコールバックだけで起きる。拒否されるだけで、仮引数に名前を付けるか、名前ごとに `match` を分ければ避けられる） |
 | 規模 | S |
 | 依存 | GD69 |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A28・B11・F10・TZ06 |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done（2026-12-27） |
 | 起票 | 2026-12-23（仕様の文をコールバックの書き方を変えて確かめて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、GD69 の修正と一緒に、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が受理すると決めた形を受理する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 借用検査。`Mutex.with_lock`・`RwMutex.with_read`・`RwMutex.with_write`・`Cond.wait_with`・`OnceValue.get`・`Parallel.map`・`Parallel.init`・`Routine.scope` のコールバックと、参照を含む型を返す関数の呼び出し。ターゲットと最適化レベルによらず同じ |
@@ -81,14 +81,22 @@ def main :: unit -> i32 = \() -> 0
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、既定・`-O0`・`-O3`・`--backend fast` で `7 19` を出力し、終了コード 0 になる。
-- [ ] 「同じ原因のほかの形」がすべて受理され、名前付きの仮引数や `if` で書いた形と同じ値になる。
-- [ ] `RwMutex.with_read` に渡す次のコールバックは、`E1013` のまま（`v` は `ref [i64]`、`p` は `ref ((i64 -> i64) * i64)`）: `\v -> match v.length with | 0 -> (\_i -> 0i64) | _ -> (\i -> v[i])`、`\v -> { let (r, n) = (ref v[0], 1i64); \i -> deref r + n + i }`、`\v -> { let (a, b) = (1i64, 2i64); if a == 1 then return (\i -> v[i]); \i -> i + b }`、`\p -> { let (f, n) = deref p; \i -> f i + n }`。
-- [ ] 手順 2 のプログラムと、`deref v |> head`（`def head :: ref [i64] -> (i64 -> i64) = \xs -> (\i -> xs[i])`）、`\v -> try { let k = @checked (v.length + 1i64); \i -> v[i] + k } with | e -> e`、`if n > 5 then (\i -> i) else return (\i -> v[i])` を返す `RwMutex.with_read` のコールバックは、`E1013` のまま。
-- [ ] 外の配列の借用 `view` を捕捉する `OnceValue.get (ref cell) (\() -> \x -> x + view[0])` は、`E1013` のまま。
-- [ ] `cargo nextest run --locked --workspace` が通る。
+- [x] `Main.tz` が、既定・`-O0`・`-O3`・`--backend fast` で `7 19` を出力し、終了コード 0 になる。
+- [x] 「同じ原因のほかの形」がすべて受理され、名前付きの仮引数や `if` で書いた形と同じ値になる。
+- [x] `RwMutex.with_read` に渡す次のコールバックは、`E1013` のまま（`v` は `ref [i64]`、`p` は `ref ((i64 -> i64) * i64)`）: `\v -> match v.length with | 0 -> (\_i -> 0i64) | _ -> (\i -> v[i])`、`\v -> { let (r, n) = (ref v[0], 1i64); \i -> deref r + n + i }`、`\v -> { let (a, b) = (1i64, 2i64); if a == 1 then return (\i -> v[i]); \i -> i + b }`、`\p -> { let (f, n) = deref p; \i -> f i + n }`。
+- [x] 手順 2 のプログラムと、`deref v |> head`（`def head :: ref [i64] -> (i64 -> i64) = \xs -> (\i -> xs[i])`）、`\v -> try { let k = @checked (v.length + 1i64); \i -> v[i] + k } with | e -> e`、`if n > 5 then (\i -> i) else return (\i -> v[i])` を返す `RwMutex.with_read` のコールバックは、`E1013` のまま。
+- [x] 外の配列の借用 `view` を捕捉する `OnceValue.get (ref cell) (\() -> \x -> x + view[0])` は、`E1013` のまま。
+- [x] `cargo nextest run --locked --workspace` が通る。
 
 ## 対象外
 
 - `let mut` の変数に入れた関数を返す形（`{ let mut h = (\x -> x + k); h }`）。変数は後から書き換えられるので、今と同じく証明しない。
 - `Mutex.with_lock` を包むジェネリックな関数（F10 の「既知の限界」）。
+
+## 実装と検証（2026-12-27）
+
+- `src/ownership.rs`: `closed` および `all_early_returns_closed` に `E::Match`（`match_arm_closed_locals` でパターンステップの `Bind` と `bindings` ごとに射影式自身を `closed` 判定し、複数選択肢で積を取る）、`E::Try`、`E::Return`、および `E::Binary(BinaryOp::Pipe, ...)`（`piped_application`）の規則を追加。
+- テスト: `tests/sync_types.rs`（受理全形式・借用捕捉 `E1013` 拒否 8 形式 + `\_unit`）、`tests/fixtures/sync_types/Main.tz` + `tests/features.mjs`（`gd47_pattern_callbacks`）、`tests/ownership.rs`（`gd47_match_returning_loan_free_maybe_ref_does_not_hold_input_borrow`）を追加。
+- 検証: `sync_types::`（14 passed）、`ownership::gd47_...`（1 passed）、`node tests/features.mjs target/debug/tsuzuri sync_types`（15 cases passed at -O0/-O3）、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+- 文書: 変更不要（既存の言語仕様に一致）。
+- 変更ファイル: `src/ownership.rs`, `tests/sync_types.rs`, `tests/fixtures/sync_types/Main.tz`, `tests/features.mjs`, `tests/ownership.rs`, `_features/_completed/GD47-callback-results-through-patterns-rejected.md`。
