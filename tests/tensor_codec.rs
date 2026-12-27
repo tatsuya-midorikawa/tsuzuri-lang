@@ -712,6 +712,44 @@ fn tables_of_text_of_numpy_decode() {
     match hole with
     | Result.Error (TensorCodec.CsvParseError (line, _)) -> assert (line == 1)
     | _ -> assert false
+    // GB93: leading empty fields with tab or whitespace delimiters must report CsvParseError, not shift columns.
+    let tsv_empty1: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.tsv ()) u8"\t2\n\t4\n"
+    match tsv_empty1 with
+    | Result.Error (TensorCodec.CsvParseError (line, _)) -> assert (line == 1)
+    | _ -> assert false
+    let tsv_empty2: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.tsv ()) u8"1\t2\t3\n\t4\t5\t6\n"
+    match tsv_empty2 with
+    | Result.Error (TensorCodec.CsvParseError (line, _)) -> assert (line == 2)
+    | _ -> assert false
+    let tsv_empty3: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.tsv ()) u8"\t2\n3\t4\n"
+    match tsv_empty3 with
+    | Result.Error (TensorCodec.CsvParseError (line, _)) -> assert (line == 1)
+    | _ -> assert false
+    let tsv_blank_lead: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.tsv ()) u8" \t5\n"
+    match tsv_blank_lead with
+    | Result.Error (TensorCodec.CsvParseError (line, _)) -> assert (line == 1)
+    | _ -> assert false
+    let sp1_empty: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.CsvOptions { delimiter: u8" ", skip_rows: 0, comment: u8"#" }) u8" 5\n"
+    match sp1_empty with
+    | Result.Error (TensorCodec.CsvParseError (line, _)) -> assert (line == 1)
+    | _ -> assert false
+    let sp2_empty: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.CsvOptions { delimiter: u8"  ", skip_rows: 0, comment: u8"#" }) u8"  5\n"
+    match sp2_empty with
+    | Result.Error (TensorCodec.CsvParseError (line, _)) -> assert (line == 1)
+    | _ -> assert false
+    // Leading/trailing whitespace around fields remains accepted for TSV, CSV, and whitespace-delimited forms.
+    let tsv_padded: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.tsv ()) u8" 5 \t 6 \r\n"
+    let tsv_padded_t = Result.get tsv_padded
+    let tsv_padded_w = Tensor.view (ref tsv_padded_t)
+    assert (Array.copy (Tensor.shape (ref tsv_padded_w)) == [1, 2] && Tensor.to_array tsv_padded_t == [5, 6])
+    let csv_padded: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.csv ()) u8" 5, 6 \n"
+    let csv_padded_t = Result.get csv_padded
+    let csv_padded_w = Tensor.view (ref csv_padded_t)
+    assert (Array.copy (Tensor.shape (ref csv_padded_w)) == [1, 2] && Tensor.to_array csv_padded_t == [5, 6])
+    let ws_padded: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.CsvOptions { delimiter: u8"", skip_rows: 0, comment: u8"#" }) u8"  5 6 \n"
+    let ws_padded_t = Result.get ws_padded
+    let ws_padded_w = Tensor.view (ref ws_padded_t)
+    assert (Array.copy (Tensor.shape (ref ws_padded_w)) == [1, 2] && Tensor.to_array ws_padded_t == [5, 6])
     let none: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.csv ()) u8"# only a comment\n\n"
     let empty = Result.get none
     let empty_window = Tensor.view (ref empty)

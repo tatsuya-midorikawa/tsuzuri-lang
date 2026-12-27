@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC11 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりにエラーを返す修正で、文書の約束を変えない） |
 | 影響 | `tsv ()` か、空白の文字だけの `delimiter` を使う `TensorCodec.decode_text` と `TensorIO.load_text`。native の `-O0`・`-O3` と `--backend fast` で同じ結果になる（wasm32 は確かめていない） |
@@ -74,11 +74,23 @@ tsv 3: line 2: expected 1 fields, found 2
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` の `tsv 1`・`tsv 2`・`tsv 3` が、それぞれ `csv 1`・`csv 2`・`csv 3` と同じ行番号と理由のエラーになる（`-O0`・`-O3`・`--backend fast`）。
-- [ ] 「同じ原因のほかの形」の 3 つが、どれも 1 行目の `CsvParseError` になる。
-- [ ] 次の入力は、今と同じように受理される。`tsv ()` の `" 5 \t 6 \r\n"`、`csv ()` の `" 5, 6 \n"`、`delimiter` が空の `"  5 6 \n"` が、どれも形 `[1, 2]` の `[5, 6]` になる。
-- [ ] `cargo nextest run --locked --test suite_numeric tensor_codec::` が通る。
+- [x] `Main.tz` の `tsv 1`・`tsv 2`・`tsv 3` が、それぞれ `csv 1`・`csv 2`・`csv 3` と同じ行番号と理由のエラーになる（`-O0`・`-O3`・`--backend fast`）。
+- [x] 「同じ原因のほかの形」の 3 つが、どれも 1 行目の `CsvParseError` になる。
+- [x] 次の入力は、今と同じように受理される。`tsv ()` の `" 5 \t 6 \r\n"`、`csv ()` の `" 5, 6 \n"`、`delimiter` が空の `"  5 6 \n"` が、どれも形 `[1, 2]` の `[5, 6]` になる。
+- [x] `cargo nextest run --locked --test suite_numeric tensor_codec::` が通る。
 
 ## 対象外
 
 - 空白とタブだけの行。`tsv ()` は `1\t2\n\t\n3\t4\n` の 2 行目を飛ばす。仕様の「空行を飛ばします」と「空のフィールド」のどちらにも読めるので、今の動作を変えない。
+
+## 実装と検証（2026-12-27）
+
+- **実装内容**:
+  - `std/TensorCodec.tz`: `decode_text` で空行判定の `cursor < stop` を通過した後、`options.delimiter.length > 0` のときは `cursor = start` に戻してからフィールド分割を開始するよう修正。
+  - `tests/tensor_codec.rs`: `tables_of_text_of_numpy_decode` の `csv errors and forms` に TSV 行頭空フィールド 3 件、空白区切り 3 件、および空白付き正常入力 3 件（TSV・CSV・空白区切り）の回帰テストを追加。
+- **検証結果**:
+  - 再現プログラム（native `-O0`・`-O3`・`-O0 --backend fast`）: `tsv 1`〜`tsv 3` が `csv 1`〜`csv 3` と同一のエラー（line 1 / line 2 / line 1）を返すことを確認。
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo nextest run --locked --test suite_numeric --status-level pass -E 'test(tensor_codec::)'`: 13 件すべて通過。
+  - `cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_name_ledger) | test(std_argument_order)'`: 29 件すべて通過。
+- **変更ファイル**: `std/TensorCodec.tz`, `tests/tensor_codec.rs`, `_features/_completed/GB93-tsv-empty-first-field-dropped.md`, `_features/_completed/GB93-appendix-model.md`。
