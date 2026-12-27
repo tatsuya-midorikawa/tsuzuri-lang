@@ -983,6 +983,74 @@ def main :: unit -> i32 = \\() ->
       assert.equal(res.stdout, "done\n");
     });
 
+    step("GD46: clock loop and recursive function-value loop are preempted on fast backend", () => {
+      for (const [name, source] of [
+        [
+          "gd46-clock",
+          [
+            "def now :: unit -> i64 = \\() ->",
+            "    let! reading = Time.mono ()",
+            "    Result.get reading / 1000000",
+            "",
+            "def wait :: ref Atomic<bool> -> unit = \\stop ->",
+            "    while not (Atomic.load stop) do",
+            "        let _t = now ()",
+            "        ()",
+            "",
+            "def main :: unit -> i32 = \\() ->",
+            "    let stop = Arc.new (Atomic.create false)",
+            "    let s1 = Arc.share (ref stop)",
+            "    let s2 = Arc.share (ref stop)",
+            "    tzroutine { wait (Arc.get (ref s1)) }",
+            "    tzroutine {",
+            "        Time.sleep (20 * Time.millisecond())",
+            "        Atomic.store (Arc.get (ref s2)) true",
+            "    }",
+            '    do! IO.puts "done"',
+            "    0",
+            "",
+          ].join("\n"),
+        ],
+        [
+          "gd46-rec-val",
+          [
+            "def rec fib :: i64 -> i64 = \\n -> if n < 2 then n else fib (n - 1) + fib (n - 2)",
+            "",
+            "def poll :: (i64 -> i64) -> ref Atomic<bool> -> unit = \\f stop ->",
+            "    while not (Atomic.load stop) && f 1 == 1 do ()",
+            "",
+            "def main :: unit -> i32 = \\() ->",
+            "    let stop = Arc.new (Atomic.create false)",
+            "    let s1 = Arc.share (ref stop)",
+            "    let s2 = Arc.share (ref stop)",
+            "    tzroutine { poll fib (Arc.get (ref s1)) }",
+            "    tzroutine {",
+            "        Time.sleep (20 * Time.millisecond())",
+            "        Atomic.store (Arc.get (ref s2)) true",
+            "    }",
+            '    do! IO.puts "done"',
+            "    0",
+            "",
+          ].join("\n"),
+        ],
+      ]) {
+        const dir = join(work, name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "Main.tz"), source);
+        const bin = join(work, `${name}-bin${executable}`);
+        cli(["build", dir, "-O0", "--backend", "fast", "-o", bin]);
+        const res = spawnSync(bin, [], {
+          cwd: root,
+          encoding: "utf8",
+          timeout: 10_000,
+          env: { ...process.env, TSUZURI_MAXPROCS: "1" },
+        });
+        assert.ifError(res.error);
+        assert.equal(res.status, 0, `${name} fast preempt failed: ${res.stderr}`);
+        assert.equal(res.stdout, "done\n", name);
+      }
+    });
+
     step("without the flag the LLVM output is unchanged", () => {
       for (const level of ["-O0", "-O3"]) {
         const plain = join(work, `plain${level}.ll`);

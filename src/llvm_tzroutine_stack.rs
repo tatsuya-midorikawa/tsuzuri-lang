@@ -971,7 +971,13 @@ fn analyze_function<'a>(
     let alwaysinline = !noinline && attrs.split_whitespace().any(|tok| tok == "alwaysinline");
     let mut call_counts: BTreeMap<&'a str, usize> = BTreeMap::new();
 
-    let mut frame_bytes = FRAME_PROLOGUE_BYTES;
+    // An `alwaysinline` helper is inlined into its caller even at `-O0` and has no separate
+    // machine call-frame prologue of its own; its caller already pays `FRAME_PROLOGUE_BYTES`.
+    let mut frame_bytes = if alwaysinline {
+        0
+    } else {
+        FRAME_PROLOGUE_BYTES
+    };
     if header.contains("\"tz-cpu\"=\"") {
         frame_bytes = frame_bytes.saturating_add(CPU_DISPATCH_STUB_BYTES);
     }
