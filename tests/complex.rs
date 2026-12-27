@@ -151,7 +151,40 @@ def main :: unit -> i32 = \() ->
     let q_fn = Complex.div huge huge
     let q_op = huge / huge
     let ok_huge = q_fn.re == 1.0 && q_fn.im == 0.0 && q_op.re == 1.0 && q_op.im == 0.0
-    do! IO.puts (if all && ok_huge then "PASS" else "FAIL")
+    // GB49: 1-ulp accuracy for hyperbolic/inverse-hyperbolic/sinc/f32 atan2 and D1 bound for logaddexp.
+    let ulps = \bits got exact ->
+        match Math.frexp got with
+        | (_, e) -> (Math.abs (got as f128 - exact) / (Math.ldexp 1.0 (e - bits) as f128)) as f64
+    let ok_gb49_repro =
+        ulps 53i32 (Math.sinc 45.81400000000001) (-0.003832765842176796197944250141845409f128) <= 1.0 &&
+        ulps 53i32 (Math.tanh 0.19851) 0.1959429459944585988434012263102058f128 <= 1.0 &&
+        ulps 53i32 (Math.cosh 5.991981) 200.1045666099553940749058043674965f128 <= 1.0 &&
+        ulps 53i32 (Math.sinh 0.47936) 0.4979304527730783178903582820914204f128 <= 1.0 &&
+        ulps 53i32 (Math.asinh 1.14107) 0.9776934991587941614927258669577104f128 <= 1.0 &&
+        ulps 53i32 (Math.acosh 1.0074252689) 0.1217875030430600972057707824657407f128 <= 1.0 &&
+        ulps 53i32 (Math.atanh 0.24028) 0.2450712476081101863464447917114521f128 <= 1.0 &&
+        Math.abs (Math.logaddexp (Math.log 0.3) (Math.log 0.7) - (-8.569561064103279e-17)) <= Math.ldexp 1.0 (-59i32) &&
+        ulps 24i32 (Math.atan2 5.285714f 20.714285f as f64) 0.2498408647187862633272323192849088f128 <= 1.0
+    let pos_inf = 1.0 / 0.0
+    let neg_inf = -1.0 / 0.0
+    let ok_gb49_edges =
+        Math.sinh 0.0 == 0.0 && !Math.signbit (Math.sinh 0.0) && Math.sinh (-0.0) == 0.0 && Math.signbit (Math.sinh (-0.0)) &&
+        Math.tanh 0.0 == 0.0 && !Math.signbit (Math.tanh 0.0) && Math.tanh (-0.0) == 0.0 && Math.signbit (Math.tanh (-0.0)) &&
+        Math.asinh 0.0 == 0.0 && !Math.signbit (Math.asinh 0.0) && Math.asinh (-0.0) == 0.0 && Math.signbit (Math.asinh (-0.0)) &&
+        Math.atanh 0.0 == 0.0 && !Math.signbit (Math.atanh 0.0) && Math.atanh (-0.0) == 0.0 && Math.signbit (Math.atanh (-0.0)) &&
+        Math.cosh 0.0 == 1.0 && Math.acosh 1.0 == 0.0 && Math.is_nan (Math.acosh 0.5) && Math.atanh 1.0 == pos_inf &&
+        Math.sinc 0.0 == 1.0 && Math.sinc 3.0 == 0.0 && Math.sinc (-7.0) == 0.0 && Math.sinc pos_inf == 0.0 && Math.sinc neg_inf == 0.0 &&
+        Math.logaddexp 2.5 neg_inf == 2.5 && Math.logaddexp 1.7e308 (-1.7e308) == 1.7e308
+    let mut bad_atan2 = 0
+    for i in 1 ..= 300 do
+        for j in 1 ..= 300 do
+            let yf = (i as f32) / 7.0f
+            let xf = (j as f32) / 7.0f
+            let got = Math.atan2 yf xf as f64
+            let ref64 = Math.atan2 (yf as f64) (xf as f64)
+            let (_, e) = Math.frexp got
+            if Math.abs (got - ref64) > Math.ldexp 1.0 (e - 24i32) then bad_atan2 = bad_atan2 + 1
+    do! IO.puts (if all && ok_huge && ok_gb49_repro && ok_gb49_edges && bad_atan2 == 0 then "PASS" else "FAIL")
     0i32
 "#;
     for opt in ["-O0", "-O3"] {

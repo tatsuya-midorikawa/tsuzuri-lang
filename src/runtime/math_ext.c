@@ -522,21 +522,88 @@ float tsuzuri_math_log1p_f32(float x) {
     return (float)tsuzuri_math_log1p_f64((double)x);
 }
 
-/* Hyperbolic and inverse hyperbolic functions (<= 1 ulp). */
-double tsuzuri_math_sinh_f64(double x) {
-    if (tz_f64_isnan(x) || tz_f64_isinf(x) || x == 0.0) return x;
-    double ax = tsuzuri_math_fabs_f64(x);
-    double res;
-    if (ax < 22.0) {
-        double t = tsuzuri_math_expm1_f64(ax);
-        res = 0.5 * (t + t / (t + 1.0));
-    } else if (ax < 709.782712893384) {
-        res = 0.5 * tsuzuri_math_exp_f64(ax);
-    } else {
-        double h = tsuzuri_math_exp_f64(0.5 * ax);
-        res = (0.5 * h) * h;
+/* Hyperbolic and inverse hyperbolic functions, logaddexp, sinc and the f32 atan2 (<= 1 ulp).
+ * One rounding decides the result: the last step adds a small low part to a high part that is exact or keeps its error.
+ * The tables are those of exp and log. The polynomials are minimax (Remez) fits; tests/math_minimax.py computes them.
+ */
+#include "libm.h"
+#include "exp_data.h"
+#include "log_data.h"
+
+#define TZ_INLINE static inline __attribute__((always_inline))
+
+typedef struct { double high, low; } tz_pair;
+
+/* The first 24 bits: the product of two heads, and of a head and a constant with 29 bits, is exact. */
+TZ_INLINE double tz_head(double x) { return (double)(float)x; }
+
+/* exp(x + tail) = scale * (1 + rest) without the last rounding (error below 2^-61); 0 <= |x| < 700. */
+TZ_INLINE tz_pair tz_exp_parts(double x, double tail) {
+    double kd = __exp_data.invln2N * x + __exp_data.shift;
+    uint64_t ki = asuint64(kd), idx = 2 * (ki % (1 << EXP_TABLE_BITS));
+    kd -= __exp_data.shift;
+    double r = x + kd * __exp_data.negln2hiN + kd * __exp_data.negln2loN, r2 = r * r;
+    double rest = (asdouble(__exp_data.tab[idx]) + tail) + r + r2 * (__exp_data.poly[0] + r * __exp_data.poly[1]) + r2 * r2 * (__exp_data.poly[2] + r * __exp_data.poly[3]);
+    return (tz_pair){ asdouble(__exp_data.tab[idx + 1] + (ki << (52 - EXP_TABLE_BITS))), rest };
+}
+
+TZ_INLINE tz_pair tz_exp2_parts(double x, double tail) {
+    double kd = x + __exp_data.exp2_shift;
+    uint64_t ki = asuint64(kd), idx = 2 * (ki % (1 << EXP_TABLE_BITS));
+    kd -= __exp_data.exp2_shift;
+    double r = x - kd, r2 = r * r;
+    const double *c = __exp_data.exp2_poly;
+    double rest = (asdouble(__exp_data.tab[idx]) + tail * c[0]) + r * c[0] + r2 * (c[1] + r * c[2]) + r2 * r2 * (c[3] + r * c[4]);
+    return (tz_pair){ asdouble(__exp_data.tab[idx + 1] + (ki << (52 - EXP_TABLE_BITS))), rest };
+}
+
+/* log(u + u_low) + more * log(2) + tail for a normal u >= 1.06; the unrounded sum has an absolute error of about 2^-61. */
+TZ_INLINE tz_pair tz_log_parts(double u, int has_low, double u_low, int more, double tail) {
+    uint64_t ix = asuint64(u), tmp = ix - 0x3fe6000000000000;
+    int i = (tmp >> (52 - LOG_TABLE_BITS)) % (1 << LOG_TABLE_BITS);
+    double kd = (double)((int)((int64_t)tmp >> 52) + more), z = asdouble(ix - (tmp & 0xfffULL << 52));
+    double low_part = has_low ? u_low * asdouble(0x3ff0000000000000 - (tmp & 0xfffULL << 52)) - __log_data.tab2[i].clo : -__log_data.tab2[i].clo;
+    double r = (z - __log_data.tab2[i].chi) + low_part;
+    r *= __log_data.tab[i].invc;
+    double r2 = r * r;
+    const double *a = __log_data.poly;
+    double w = kd * __log_data.ln2hi + __log_data.tab[i].logc, high = w + r;
+    double low = w - high + r + (kd * __log_data.ln2lo + tail);
+    return (tz_pair){ high, low + r2 * a[0] + r * r2 * (a[1] + r * a[2] + r2 * (a[3] + r * a[4])) };
+}
+
+/* sinh(x) / x - 1 for |x| < 0.35, z = x^2; relative error of the result 2^-61. */
+TZ_INLINE double tz_sinh_tail(double z) {
+    double z2 = z * z;
+    return z * (0x1.5555555555559p-3 + z * 0x1.111111110f48ap-7 + z2 * (0x1.a01a01b0d8cf0p-13 + z * 0x1.71ddf5b35193ap-19 + z2 * 0x1.af63ae2e0e202p-26));
+}
+
+/* (exp(ax) - exp(-ax)) / 2 with `minus`, else (exp(ax) + exp(-ax)) / 2; ax < 711. */
+TZ_INLINE double tz_half_exp_sum(double ax, int minus) {
+    if (ax >= 22.0) { /* exp(-ax) is below 2^-63 of the result */
+        tz_pair e = tz_exp_parts(ax, -0.0);
+        double eighth = asdouble(asuint64(e.high) - (3ULL << 52)); /* exp(ax) itself can overflow */
+        return (eighth + eighth * e.low) * 4.0;
     }
-    return tz_f64_copysign(res, x);
+    /* The two exponentials share the reduction: r changes its sign, so only the odd terms do. */
+    double kd = __exp_data.invln2N * ax + __exp_data.shift;
+    uint64_t ki = asuint64(kd), up = 2 * (ki % (1 << EXP_TABLE_BITS)), down = 2 * (-ki % (1 << EXP_TABLE_BITS));
+    kd -= __exp_data.shift;
+    double r = ax + kd * __exp_data.negln2hiN + kd * __exp_data.negln2loN, r2 = r * r;
+    double even = r2 * (__exp_data.poly[0] + r2 * __exp_data.poly[2]), odd = r + r * r2 * (__exp_data.poly[1] + r2 * __exp_data.poly[3]);
+    double e = asdouble(__exp_data.tab[up + 1] + (ki << (52 - EXP_TABLE_BITS)) - (1ULL << 52));
+    double i = asdouble(__exp_data.tab[down + 1] + (-ki << (52 - EXP_TABLE_BITS)) - (1ULL << 52));
+    double e_low = e * (asdouble(__exp_data.tab[up]) + (even + odd)), i_low = i * (asdouble(__exp_data.tab[down]) + (even - odd));
+    double high = minus ? e - i : e + i;
+    return high + (minus ? ((e - high) - i) + (e_low - i_low) : ((e - high) + i) + (e_low + i_low));
+}
+
+double tsuzuri_math_sinh_f64(double x) {
+    double ax = __builtin_fabs(x), res;
+    if (ax < 0.35) res = ax + ax * tz_sinh_tail(ax * ax);
+    else if (ax < 711.0) res = tz_half_exp_sum(ax, 1);
+    else res = x != x ? x : INFINITY;
+    return __builtin_copysign(res, x);
 }
 
 float tsuzuri_math_sinh_f32(float x) {
@@ -544,20 +611,9 @@ float tsuzuri_math_sinh_f32(float x) {
 }
 
 double tsuzuri_math_cosh_f64(double x) {
-    if (tz_f64_isnan(x)) return x;
-    if (tz_f64_isinf(x)) return tz_bits_to_f64(UINT64_C(0x7ff0000000000000));
-    if (x == 0.0) return 1.0;
-    double ax = tsuzuri_math_fabs_f64(x);
-    if (ax < 22.0) {
-        double t = tsuzuri_math_expm1_f64(ax);
-        double w = 1.0 + t;
-        return 1.0 + (t * t) / (2.0 * w);
-    }
-    if (ax < 709.782712893384) {
-        return 0.5 * tsuzuri_math_exp_f64(ax);
-    }
-    double h = tsuzuri_math_exp_f64(0.5 * ax);
-    return (0.5 * h) * h;
+    double ax = __builtin_fabs(x);
+    if (ax < 711.0) return tz_half_exp_sum(ax, 0);
+    return x != x ? x : INFINITY;
 }
 
 float tsuzuri_math_cosh_f32(float x) {
@@ -565,40 +621,65 @@ float tsuzuri_math_cosh_f32(float x) {
 }
 
 double tsuzuri_math_tanh_f64(double x) {
-    if (tz_f64_isnan(x) || x == 0.0) return x;
-    double ax = tsuzuri_math_fabs_f64(x);
-    double res;
-    if (ax >= 22.0) {
-        res = 1.0;
-    } else if (ax >= 0.5) {
-        double t = tsuzuri_math_expm1_f64(2.0 * ax);
-        res = t / (t + 2.0);
+    double ax = __builtin_fabs(x), res;
+    if (ax >= 20.0) return __builtin_copysign(1.0, x);
+    if (ax < 0.55) {
+        double z = ax * ax, z2 = z * z, z4 = z2 * z2;
+        /* The constant term is added last, so that p has one rounding. */
+        double p = -0x1.555555555554fp-2 + (z * 0x1.11111111107ebp-3 + (z2 * (-0x1.ba1ba1b981b0ep-5 + z * 0x1.664f485a554b2p-6)
+            + z4 * ((-0x1.226e2f30b7e7ep-7 + z * 0x1.d6d29fe744f30p-9) + z2 * (-0x1.7d90099990c93p-10 + z * 0x1.34855e3dc96a4p-11)
+            + z4 * (-0x1.e98080e4feda6p-13 + z * 0x1.5da330498b46dp-14 + z2 * -0x1.4782296a3d57cp-16))));
+        res = ax + ax * z * p;
     } else {
-        double t = tsuzuri_math_expm1_f64(-2.0 * ax);
-        res = -t / (t + 2.0);
+        if (x != x) return x;
+        /* 1 - 2 / (exp(2 ax) + 1); exp(2 ax) = 2^k (1 + r + rest), |r| <= ln(2) / 2 */
+        double kd = ax * (2 * 1.44269504088896338700) + 0x1.8p52;
+        uint64_t ki = asuint64(kd);
+        kd -= 0x1.8p52;
+        double r = 2.0 * ax - kd * 6.93147180369123816490e-01, tail = kd * -1.90821492927058770002e-10;
+        double near_r = r + tail, z = near_r * near_r, z2 = z * z;
+        double even = (0x1.0000000000000p-1 + z * 0x1.555555555555cp-5) + z2 * ((0x1.6c16c16c13ee3p-10 + z * 0x1.a01a01b192a07p-16) + z2 * (0x1.27e4c4d9363e8p-22 + z * 0x1.1f958371821d6p-29));
+        double odd = (0x1.555555555555cp-3 + z * 0x1.111111110eb7ep-7) + z2 * ((0x1.a01a01b3cfc48p-13 + z * 0x1.71ddef5f77d58p-19) + z2 * 0x1.af6d29518e77bp-26);
+        double scale = asdouble((ki << 52) + 0x3ff0000000000000);
+        double sum = scale + 1.0, part = scale * r, near = sum + part, more = scale * (tail + z * (even + near_r * odd)), d = near + more;
+        double low = ((scale - sum) + 1.0) + ((sum - near) + part) + ((near - d) + more);
+        double q = 2.0 / d, high = 1.0 - q;
+        res = high + (((1.0 - high) - q) + q * (q * 0.5) * low);
     }
-    return tz_f64_copysign(res, x);
+    return __builtin_copysign(res, x);
 }
 
 float tsuzuri_math_tanh_f32(float x) {
     return (float)tsuzuri_math_tanh_f64((double)x);
 }
 
+/* asinh(y) / y - 1 for z = y^2 <= 0.28, relative error of the result 2^-59; acosh(1 + t) = 2 asinh(sqrt(t / 2)). */
+TZ_INLINE double tz_asinh_tail(double z) {
+    double z2 = z * z, z4 = z2 * z2;
+    double p = (-0x1.5555555555513p-3 + z * 0x1.333333332b209p-4) + z2 * (-0x1.6db6db684313ap-5 + z * 0x1.f1c71a981b86bp-6)
+        + z4 * ((-0x1.6e8b73ab38bcfp-6 + z * 0x1.1c4bc18eb3b0bp-6) + z2 * (-0x1.c95787733540cp-7 + z * 0x1.7893debf7228ep-7) + z4 * ((-0x1.359283e441e10p-7 + z * 0x1.da3ccbf73a672p-8) + z2 * (-0x1.205d8ac04fe52p-8 + z * 0x1.8622b793e15a6p-10)));
+    return z * p;
+}
+
 double tsuzuri_math_asinh_f64(double x) {
-    static const double ln2 = 6.93147180559945309417232121458176568e-1;
-    if (tz_f64_isnan(x) || tz_f64_isinf(x) || x == 0.0) return x;
-    double ax = tsuzuri_math_fabs_f64(x);
-    double res;
-    if (ax < 0x1p-28) {
-        res = ax;
-    } else if (ax < 2.0) {
-        res = tsuzuri_math_log1p_f64(ax + (ax * ax) / (1.0 + tsuzuri_math_sqrt_f64(1.0 + ax * ax)));
-    } else if (ax < 0x1p28) {
-        res = tsuzuri_math_log_f64(2.0 * ax + 1.0 / (ax + tsuzuri_math_sqrt_f64(ax * ax + 1.0)));
+    double ax = __builtin_fabs(x), res;
+    if (ax < 0.525) {
+        res = ax + ax * tz_asinh_tail(ax * ax);
     } else {
-        res = tsuzuri_math_log_f64(ax) + ln2;
+        tz_pair l;
+        if (ax < 0x1p28) {
+            /* log(u), u = ax + s. s - ax is exact and close to 1 / u, so e = 1 - (s - ax)(s + ax) is ax^2 + 1 - s^2. */
+            double s = __builtin_sqrt(ax * ax + 1.0), u = ax + s, d = s - ax, d2 = d * d;
+            double rest = (s - u) + ax, e = (1.0 - d * u) - d * rest;
+            l = tz_log_parts(u, 0, 0.0, 0, (rest + e * d * (1.0 - 0.74 * d2)) * d);
+        } else if (ax < INFINITY) {
+            l = tz_log_parts(ax, 0, 0.0, 1, -0.0);
+        } else {
+            return x;
+        }
+        res = l.high + l.low;
     }
-    return tz_f64_copysign(res, x);
+    return __builtin_copysign(res, x);
 }
 
 float tsuzuri_math_asinh_f32(float x) {
@@ -606,19 +687,24 @@ float tsuzuri_math_asinh_f32(float x) {
 }
 
 double tsuzuri_math_acosh_f64(double x) {
-    static const double ln2 = 6.93147180559945309417232121458176568e-1;
-    if (tz_f64_isnan(x)) return x;
-    if (x < 1.0) return (x - x) / (x - x);
-    if (x == 1.0) return 0.0;
-    if (tz_f64_isinf(x)) return x;
-    if (x < 2.0) {
-        double t = x - 1.0;
-        return tsuzuri_math_log1p_f64(t + tsuzuri_math_sqrt_f64(2.0 * t + t * t));
+    if (x < 1.5) {
+        if (x < 1.0) return (x - x) / (x - x);
+        /* s = sqrt(2t): a head whose square is exact, and the rest. */
+        double t = x - 1.0, s = __builtin_sqrt(t + t), head = tz_head(s);
+        if (t == 0.0) return 0.0;
+        return head + ((t + t - head * head) / (s + head) + s * tz_asinh_tail(0.5 * t));
     }
+    tz_pair l;
     if (x < 0x1p28) {
-        return tsuzuri_math_log_f64(2.0 * x - 1.0 / (x + tsuzuri_math_sqrt_f64(x * x - 1.0)));
+        double s = __builtin_sqrt(x * x - 1.0), u = x + s, d = x - s, d2 = d * d;
+        double rest = (x - u) + s, e = d * u - 1.0;
+        l = tz_log_parts(u, 0, 0.0, 0, (rest + e * d * (1.0 + d2)) * d);
+    } else if (x < INFINITY) {
+        l = tz_log_parts(x, 0, 0.0, 1, -0.0);
+    } else {
+        return x; /* infinity or NaN */
     }
-    return tsuzuri_math_log_f64(x) + ln2;
+    return l.high + l.low;
 }
 
 float tsuzuri_math_acosh_f32(float x) {
@@ -626,82 +712,117 @@ float tsuzuri_math_acosh_f32(float x) {
 }
 
 double tsuzuri_math_atanh_f64(double x) {
-    if (tz_f64_isnan(x) || x == 0.0) return x;
-    double ax = tsuzuri_math_fabs_f64(x);
-    if (ax > 1.0) return (x - x) / (x - x);
-    if (ax == 1.0) return tz_f64_copysign(tz_bits_to_f64(UINT64_C(0x7ff0000000000000)), x);
-    double res;
-    if (ax < 0.5) {
-        res = 0.5 * tsuzuri_math_log1p_f64(2.0 * ax + (2.0 * ax * ax) / (1.0 - ax));
+    double ax = __builtin_fabs(x), res;
+    if (ax < 0.25) {
+        double z = ax * ax, z2 = z * z, z4 = z2 * z2;
+        double p = (0x1.555555555555ap-2 + z * 0x1.99999999983a3p-3) + z2 * (0x1.24924925bfaa3p-3 + z * 0x1.c71c70c9ec1a1p-4)
+            + z4 * ((0x1.745d5353b7a87p-4 + z * 0x1.3b0b1d84c54a5p-4) + z2 * (0x1.11d137488d996p-4 + z * 0x1.cdd63bdc06701p-5) + z4 * 0x1.1f89788e17257p-4);
+        res = ax + ax * z * p;
+    } else if (ax < 1.0) {
+        /* log((1 + ax) / (1 - ax)) / 2: the remainder of the division needs only two digits of 1 / (1 + ax). */
+        double a = 1.0 + ax, b = 1.0 - ax, q = a / b, head = tz_head(q), b_head = tz_head(b);
+        double rest = ((a - head * b_head) - head * (b - b_head)) - (q - head) * b + ((ax - (a - 1.0)) - q * ((1.0 - b) - ax));
+        tz_pair l = tz_log_parts(q, 0, 0.0, 0, rest * (1.29 - 0.395 * a));
+        res = 0.5 * (l.high + l.low);
     } else {
-        res = 0.5 * tsuzuri_math_log1p_f64(2.0 * ax / (1.0 - ax));
+        if (ax == 1.0) return __builtin_copysign(INFINITY, x);
+        return x != x ? x : (x - x) / (x - x);
     }
-    return tz_f64_copysign(res, x);
+    return __builtin_copysign(res, x);
 }
 
 float tsuzuri_math_atanh_f32(float x) {
     return (float)tsuzuri_math_atanh_f64((double)x);
 }
 
-/* logaddexp, logaddexp2, sinc, degrees, radians. */
-double tsuzuri_math_logaddexp_f64(double x, double y) {
-    static const double ln2 = 6.93147180559945309417232121458176568e-1;
-    if (tz_f64_isnan(x) || tz_f64_isnan(y)) return x + y;
-    if (x == y) {
-        if (tz_f64_isinf(x)) return x;
-        return x + ln2;
+/* log(exp(x) + exp(y)); `base2` selects log2(2^x + 2^y). Absolute error of log(1 + exp(d)) below 2^-60. */
+TZ_INLINE double tz_logaddexp(double x, double y, int base2) {
+    double hi = x > y ? x : y, lo = x > y ? y : x, d = lo - hi;
+    if (!(d > (base2 ? -60.0 : -40.0))) { /* log(1 + e) is e to 57 bits */
+        if (x == y || x != x || y != y) return x == y ? x : x + y;
+        return hi + (base2 ? tsuzuri_math_exp2_f64(d) * 1.44269504088896340735992468100189214 : tsuzuri_math_exp_f64(d));
     }
-    double hi = x > y ? x : y;
-    double lo = x > y ? y : x;
-    if (tz_f64_isinf(hi)) return hi;
-    return hi + tsuzuri_math_log1p_f64(tsuzuri_math_exp_f64(lo - hi));
+    if (base2 && d == 0.0) return x + 1.0;
+    double v = d - lo, d_low = (lo - (d - v)) - (hi + v);
+    tz_pair e = base2 ? tz_exp2_parts(d, d_low) : tz_exp_parts(d, d_low), l;
+    double part = e.high * e.low;
+    if (e.high < 0.0625 && __builtin_fabs(hi) < 0.25) { /* the result can be small: keep the relative error */
+        const double *b = __log_data.poly1;
+        double r = e.high + part, r2 = r * r, r3 = r * r2;
+        l.high = e.high;
+        l.low = part + (r2 * b[0] + r3 * (b[1] + r * b[2] + r2 * b[3] + r3 * (b[4] + r * b[5] + r2 * b[6] + r3 * (b[7] + r * b[8] + r2 * b[9] + r3 * b[10]))));
+    } else {
+        double sum = 1.0 + e.high, u = sum + part, rest = (1.0 - sum) + e.high + ((sum - u) + part);
+        l = tz_log_parts(u, 1, rest, 0, -0.0);
+    }
+    if (base2) {
+        double head = tz_head(l.high), low = l.high - head + l.low;
+        l.low = low * 0x1.7154765000000p+0 + (l.high + l.low) * 0x1.5c17f0bbbe880p-31;
+        l.high = head * 0x1.7154765000000p+0;
+    }
+    double sum = hi + l.high, w = sum - hi;
+    return sum + (((hi - (sum - w)) + (l.high - w)) + l.low);
 }
+
+double tsuzuri_math_logaddexp_f64(double x, double y) { return tz_logaddexp(x, y, 0); }
 
 float tsuzuri_math_logaddexp_f32(float x, float y) {
     return (float)tsuzuri_math_logaddexp_f64((double)x, (double)y);
 }
 
-double tsuzuri_math_logaddexp2_f64(double x, double y) {
-    static const double log2e = 1.44269504088896340735992468100189214e+0;
-    if (tz_f64_isnan(x) || tz_f64_isnan(y)) return x + y;
-    if (x == y) {
-        if (tz_f64_isinf(x)) return x;
-        return x + 1.0;
-    }
-    double hi = x > y ? x : y;
-    double lo = x > y ? y : x;
-    if (tz_f64_isinf(hi)) return hi;
-    return hi + tsuzuri_math_log1p_f64(tsuzuri_math_exp2_f64(lo - hi)) * log2e;
-}
+double tsuzuri_math_logaddexp2_f64(double x, double y) { return tz_logaddexp(x, y, 1); }
 
 float tsuzuri_math_logaddexp2_f32(float x, float y) {
     return (float)tsuzuri_math_logaddexp2_f64((double)x, (double)y);
 }
 
-/* Normalized sinc: sin(pi * x) / (pi * x), 1.0 at x == 0, 0.0 at non-zero integers and +-Inf. */
+/* Normalized sinc: sin(pi * x) / (pi * x), 1.0 at x == 0, 0.0 at non-zero integers and +-Inf.
+ * ax = n + r with |r| <= 1/2 exactly, and sinc(x) = (-1)^n * r * sinc(r) / ax, so pi appears only in the coefficients. */
 double tsuzuri_math_sinc_f64(double x) {
-    static const double pi = 3.14159265358979323846264338327950288;
-    if (tz_f64_isnan(x)) return x;
-    if (x == 0.0) return 1.0;
-    if (tz_f64_isinf(x)) return 0.0;
-    double ax = tsuzuri_math_fabs_f64(x);
-    if (ax >= 0x1p53) return 0.0;
-    double r = tsuzuri_math_fmod_f64(ax, 2.0);
-    double s;
-    if (r == 0.0 || r == 1.0) {
-        return 0.0;
-    } else if (r < 0.5) {
-        s = tsuzuri_math_sin_f64(pi * r);
-    } else if (r < 1.5) {
-        s = tsuzuri_math_sin_f64(pi * (1.0 - r));
-    } else {
-        s = -tsuzuri_math_sin_f64(pi * (2.0 - r));
-    }
-    return s / (pi * ax);
+    double ax = __builtin_fabs(x);
+    if (!(ax < 0x1p52)) return x != x ? x : 0.0;
+    double shifted = ax + 0x1p52, r = ax - (shifted - 0x1p52);
+    double r_head = tz_head(r), r_low = r - r_head, z = r * r, z_head = tz_head(z), z2 = z * z;
+    double z_low = (r_head * r_head - z_head) + r_low * (r + r_head);
+    double q = (0x1.9f9cb402bc440p-1 + z * -0x1.86a8e4720acd1p-3) + z2 * ((0x1.ac6805ccda7ddp-6 + z * -0x1.338169ac1a5f1p-9) + z2 * (0x1.3746a73e622bfp-13 + z * -0x1.d3e853695c4fcp-18 + z2 * 0x1.075d6c11e2b1bp-22));
+    /* sinc(r) = 1 - pi^2 / 6 * z + q * z^2 */
+    double product = z_head * 0x1.a51a662000000p+0, high = 1.0 - product;
+    double low = ((1.0 - high) - product) - (z_low * 0x1.a51a662000000p+0 + z * 0x1.4c1f4c8c39ec5p-30) + q * z2;
+    if (ax <= 0.5) return high + low;
+    double s = high + low, s_head = tz_head(s), s_low = (high - s_head) + low;
+    double inverse = 1.0 / ax, ax_head = tz_head(ax), t = tz_head(r * s * inverse);
+    double rest = ((r_head * s_head - t * ax_head) + (r_low * s_head - t * (ax - ax_head))) + r * s_low;
+    double res = t + rest * inverse;
+    return asdouble(asuint64(res) ^ (asuint64(shifted) << 63)) + 0.0;
 }
 
 float tsuzuri_math_sinc_f32(float x) {
     return (float)tsuzuri_math_sinc_f64((double)x);
+}
+
+/* The quotient and the polynomial are f64, so one rounding decides the f32 result (<= 0.51 ulp).
+ * The octant selects table entries, not branches: its bits are random for ordinary points. */
+float tsuzuri_math_atan2_f32(float y, float x) {
+    static const struct { double base, sign; } octants[] = {
+        { 0.0, 1.0 }, { M_PI_2, -1.0 }, { M_PI, -1.0 }, { M_PI_2, 1.0 },
+        { -0.0, -1.0 }, { -M_PI_2, 1.0 }, { -M_PI, 1.0 }, { -M_PI_2, -1.0 },
+    };
+    /* One packed conversion: the scalar one keeps the upper half of its register on x86, which chains the calls. */
+    typedef float tz_v2f __attribute__((vector_size(8)));
+    typedef double tz_v2d __attribute__((vector_size(16)));
+    tz_v2d wide = __builtin_convertvector(((tz_v2f){ y, x }), tz_v2d);
+    double dy = wide[0], dx = wide[1], ay = __builtin_fabs(dy), ax = __builtin_fabs(dx);
+    double q = (ay < ax ? ay : ax) / (ax > ay ? ax : ay), z = q * q, z2 = z * z, z4 = z2 * z2;
+    double p = (-0x1.5555515fcf791p-2 + z * 0x1.9997fd0b837e8p-3) + z2 * (-0x1.24750334e6881p-3 + z * 0x1.c50713e7ec861p-4)
+        + z4 * ((-0x1.69385ac3f62fap-4 + z * 0x1.14df4f9e9ccebp-4) + z2 * (-0x1.7033b0c217600p-5 + z * 0x1.74e80d8eee4cdp-6) + z4 * (-0x1.e673ac392dbf9p-8 + z * 0x1.2980c2c3ac078p-10));
+    int octant = (ay > ax) + (int)(asuint64(dx) >> 63) * 2 + (int)(asuint64(dy) >> 63) * 4;
+    double angle = q + q * z * p;
+    if (q != q) {
+        double sum = ay + ax; /* NaN only for a NaN argument */
+        if (sum != sum) return (float)sum;
+        angle = sum == 0.0 ? 0.0 : M_PI_4; /* both zero, or both infinite */
+    }
+    return (float)(octants[octant].base + octants[octant].sign * angle);
 }
 
 double tsuzuri_math_degrees_f64(double x) {

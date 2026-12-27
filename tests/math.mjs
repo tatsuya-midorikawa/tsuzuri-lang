@@ -28,8 +28,11 @@ const formats = [
   { name: "d128", bits: 128, precision: 34, minimum: -6176, maximum: 6111, fraction: 113, bias: 6176, decimal: true },
 ];
 const operations = ["sqrt", "floor", "ceil", "trunc", "round", "round_even", "abs", "min", "max", "clamp", "fma", "copysign", "is_nan", "is_infinite", "is_finite", "pi", "e"];
-const elementary = ["sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cbrt", "hypot"];
-const arity = (name) => name === "pi" || name === "e" ? 0 : ["clamp", "fma"].includes(name) ? 3 : ["min", "max", "copysign", "atan2", "pow", "hypot"].includes(name) ? 2 : 1;
+const elementary = [
+  "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cbrt", "hypot",
+  "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "sinc", "logaddexp", "logaddexp2",
+];
+const arity = (name) => name === "pi" || name === "e" ? 0 : ["clamp", "fma"].includes(name) ? 3 : ["min", "max", "copysign", "atan2", "pow", "hypot", "logaddexp", "logaddexp2"].includes(name) ? 2 : 1;
 const numberBits = (value, bits) => {
   const buffer = new ArrayBuffer(8), view = new DataView(buffer);
   if (bits === 32) { view.setFloat32(0, value, true); return BigInt(view.getUint32(0, true)); }
@@ -222,12 +225,46 @@ for (const [formatIndex, format] of formats.entries()) {
     if (elementary.includes(name)) {
       const specialValues = [0, -0, 1, -1, 2, -2, 0.5, -0.5, 3, -3, Infinity, -Infinity, NaN, Number.MIN_VALUE, Number.MAX_VALUE, 2 ** -149, 2 ** -126, 2 ** -1022, 2 ** 127, Math.PI / 6, Math.PI / 2, Math.PI, 709.782712893384, -745.1332191019411, 88.72283905206835, -103.972084045410, 1024, -1075];
       const pairs = specialValues.flatMap((left) => (count === 2 ? specialValues : [0]).map((right) => [numberBits(left, bits), numberBits(right, bits)]));
+      // GB49 boundary and regression inputs for hyperbolic, inverse-hyperbolic, sinc, logaddexp/2, and f32 atan2.
+      const extraUnary = {
+        sinh: [0.35, -0.35, 0.3499999999999999, 0.3500000000000001, 0.47936, 22, -22, 21.999999999999996, 22.000000000000004, 709.78, 709.79, 710.0, 710.4758600739439, 710.48, -710.4758600739439],
+        cosh: [5.991981, 22, -22, 21.999999999999996, 22.000000000000004, 709.78, 709.79, 710.0, 710.4758600739439, 710.48, -710.4758600739439],
+        tanh: [0.19851, 0.55, -0.55, 0.5499999999999999, 0.5500000000000001, 20, -20, 19.999999999999996, 20.000000000000004],
+        asinh: [0.525, -0.525, 0.5249999999999999, 0.5250000000000001, 1.14107, 2 ** 28, -(2 ** 28), 2 ** 28 - 1, 2 ** 28 + 1],
+        acosh: [1 + 2 ** -52, 1 + 2 ** -51, 1.0074252689, 1.5, 1.4999999999999998, 1.5000000000000002, 2 ** 28, 2 ** 28 - 1, 2 ** 28 + 1],
+        atanh: [0.24028, 0.25, -0.25, 0.24999999999999997, 0.25000000000000006, 1 - 2 ** -53, -(1 - 2 ** -53), 1 - 2 ** -24, -(1 - 2 ** -24)],
+        sinc: [0.5, -0.5, 0.49999999999999994, 0.5000000000000001, 1 - 2 ** -52, 1 + 2 ** -52, 2 - 2 ** -51, 2 + 2 ** -51, 45.81400000000001, 2 ** 52 - 0.5, 2 ** 52, 2 ** 52 + 1],
+      }[name];
+      if (extraUnary) for (const v of extraUnary) pairs.push([numberBits(v, bits), 0n]);
+      if (name === "logaddexp") {
+        for (const [a, b] of [[Math.log(0.3), Math.log(0.7)], [Math.log(0.5), Math.log(0.5)], [0, -40], [0, -39.9999], [0, -40.0001], [1.7e308, -1.7e308], [-0.1, -0.1], [-1e-8, -20]]) {
+          pairs.push([numberBits(a, bits), numberBits(b, bits)]);
+        }
+      }
+      if (name === "logaddexp2") {
+        for (const [a, b] of [[Math.log2(0.3), Math.log2(0.7)], [-1, -1], [0, -60], [0, -59.9999], [0, -60.0001], [1.7e308, -1.7e308], [-0.1, -0.1], [-1e-8, -30]]) {
+          pairs.push([numberBits(a, bits), numberBits(b, bits)]);
+        }
+      }
+      if (name === "atan2") {
+        pairs.push([numberBits(5.285714, bits), numberBits(20.714285, bits)]);
+        for (const i of [1, 7, 13, 37, 73, 145, 211, 299]) for (const j of [1, 7, 19, 61, 145, 223, 289, 300]) {
+          pairs.push([numberBits(i / 7, bits), numberBits(j / 7, bits)]);
+        }
+      }
       for (let index = 0; index < (quick ? 16 : 700); index++) {
         seed = BigInt.asUintN(128, seed * 6364136223846793005n + 1442695040888963407n);
         const unit = Number(seed & mask(53)) / 2 ** 53;
+        const unit2 = Number((seed >> 64n) & mask(53)) / 2 ** 53;
         let left = seed & mask(bits), right = shift(seed, -64) & mask(bits);
-        if (["asin", "acos"].includes(name)) left = numberBits(2 * unit - 1, bits);
+        if (["asin", "acos", "atanh"].includes(name)) left = numberBits(2 * unit - 1, bits);
         if (["exp", "exp2"].includes(name)) left = numberBits((unit - 0.5) * (bits === 32 ? 300 : 2200), bits);
+        if (["sinh", "cosh"].includes(name)) left = numberBits((unit - 0.5) * (index % 2 ? 20 : 1422), bits);
+        if (name === "tanh") left = numberBits((unit - 0.5) * (index % 2 ? 4 : 46), bits);
+        if (name === "asinh") left = numberBits((unit - 0.5) * (index % 2 ? 4 : 100), bits);
+        if (name === "acosh") left = numberBits(1 + unit * (index % 2 ? 1 : 1000), bits);
+        if (name === "sinc") left = numberBits((unit - 0.5) * (index % 2 ? 4 : 200), bits);
+        if (["logaddexp", "logaddexp2"].includes(name)) { left = numberBits((unit - 0.5) * 30, bits); right = numberBits((unit2 - 0.5) * 30, bits); }
         if (name === "pow" && index % 2) { left = numberBits(0.5 + unit, bits); right = numberBits((Number(seed >> 64n & 65535n) - 32768) / 32, bits); }
         pairs.push([left, right]);
       }
@@ -291,15 +328,18 @@ try {
     const result = test.name.startsWith("is_") ? actual : normalized(actual, format);
     const expected = test.name.startsWith("is_") ? test.expected : normalized(test.expected, format);
     const label = `${target} ${format.name} ${test.name}(${test.args.map((value) => value.toString(16))}): raw ${actual.toString(16)} expected ${test.expected.toString(16)}`;
-    if (test.elementary && test.exact !== null && test.exact !== 0n) {
+    const isLogAddExp = test.name === "logaddexp" || test.name === "logaddexp2";
+    if (test.elementary && test.exact !== null && (test.exact !== 0n || isLogAddExp)) {
       const received = unpack(actual, format), rounded = unpack(test.expected, format);
       assert.ok(!received.kind, label);
-      const exponent = Math.min(test.exponent, received.exponent, rounded.exponent);
+      const exponent = Math.min(test.exponent, received.exponent, rounded.exponent, isLogAddExp ? -59 : test.exponent);
       const actualInteger = shift(received.negative ? -received.coefficient : received.coefficient, received.exponent - exponent);
       const exactInteger = shift(test.exact, test.exponent - exponent);
       const difference = actualInteger >= exactInteger ? actualInteger - exactInteger : exactInteger - actualInteger;
       const ulp = shift(1n, Math.max(received.exponent, rounded.exponent) - exponent);
-      assert.ok(difference <= ulp, `${label}: error ${(Number(difference) / Number(ulp)).toPrecision(6)} ulp`);
+      const floor = isLogAddExp ? shift(1n, -59 - exponent) : 0n;
+      const limit = ulp > floor ? ulp : floor;
+      assert.ok(difference <= limit, `${label}: error ${(Number(difference) / Number(limit)).toPrecision(6)}x bound`);
     } else assert.equal(result, expected, label);
     if (baseline && !test.name.startsWith("is_") && unpack(actual, format).kind !== "nan") assert.equal(actual, baseline[index], "non-NaN results are bit-identical");
   };
