@@ -200,5 +200,5 @@ let exact_fourth_element_is_inside () : Lemma (start_u + 3 * step_u < stop_u)
 
 - `arange_f64` が、商が 0 に丸められると空になること（[GB69](GB69-tensor-stack-cov-arange-edge-arguments.md) の C）。
 - `Regex` の計算量の説明（[PR90](../_perfs/PR90-regex-find-all-quadratic-docs.md)、[PR89](../_perfs/PR89-regex-captures-cost-behind-match.md)）と、`7052b18d` で同じく消えた、他の正規表現との違いの表。言語仕様はこの表を参照していません。
-- `Regex.compile` のメッセージ・`offset`・上限の値の変更。空の本体の回数指定でコンパイルが終わらない問題は [PR84](../_perfs/PR84-regex-counted-empty-body-compile-time.md) で直します。
+- `Regex.compile` のメッセージ・`offset`・上限の値の変更。空の本体の回数指定でコンパイルが終わらない問題は [PR84](../_perfs/_completed/PR84-regex-counted-empty-body-compile-time.md) で直します。
 - `linspace`・`linspace_open`・`logspace`・`geomspace` の値。
