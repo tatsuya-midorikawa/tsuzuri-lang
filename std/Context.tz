@@ -80,7 +80,8 @@ def cancel :: ref Context -> unit = \context -> Context.__cancel context
 
 /// A handle of the channel that closes when the context ends (Go's `ctx.Done()`); nothing is ever
 /// sent on it. The channel of `Context.background` never closes. Each call makes one more handle:
-/// take it once, before a loop.
+/// take it once, before a loop. Cancellation and deadlines still reach `done` after the `Context`
+/// handles are dropped.
 ///
 /// ```tsuzuri run=closed
 /// let root = Context.background ()
@@ -145,7 +146,8 @@ def share :: ref Context -> Context = \context -> Context.__share context
 
 /// Runs the function on a new tzroutine once the context is cancelled, at once when it has ended
 /// already (Go's `context.AfterFunc`). The end of the `main`, `export`, `test` or `bench` that made
-/// it drops a function that has not run.
+/// it drops a function that has not run. Cancellation and deadlines still reach the function after
+/// the `Context` handles are dropped.
 ///
 /// ```tsuzuri run=called
 /// let root = Context.background ()

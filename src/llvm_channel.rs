@@ -4,6 +4,9 @@ use super::*;
 /// items follows it.
 const CHANNEL_HEADER: u64 = 128;
 
+/// Byte offset of `context` in `struct tzr_chan` (`src/runtime/tzroutine.c`, GB20).
+const CHANNEL_CONTEXT_OFFSET: u64 = 112;
+
 impl FunctionEmitter<'_, '_> {
     /// Defines the bodies of `Channel.*` (TZ03), Go's two-way channel. The block is a header of the
     /// tzroutine runtime and the ring of items, which the runtime copies in and out under the
@@ -213,8 +216,27 @@ impl FunctionEmitter<'_, '_> {
             self.jump(&drain);
             self.begin(&empty);
         }
-        self.instruction(format!("call void @tz.free(ptr {block})"));
-        self.jump(&done);
+        if self.globals.context_done && *item == Type::Unit {
+            let slot = self.value(format!(
+                "getelementptr inbounds i8, ptr {block}, i64 {CHANNEL_CONTEXT_OFFSET}"
+            ));
+            let context = self.value(format!("load ptr, ptr {slot}"));
+            let is_context = self.value(format!("icmp ne ptr {context}, null"));
+            let unused = self.label();
+            let plain = self.label();
+            self.branch(&is_context, &unused, &plain);
+            self.begin(&unused);
+            self.intrinsics
+                .insert("declare void @tsuzuri_tz_chan_unused(ptr)".into());
+            self.instruction(format!("call void @tsuzuri_tz_chan_unused(ptr {block})"));
+            self.jump(&done);
+            self.begin(&plain);
+            self.instruction(format!("call void @tz.free(ptr {block})"));
+            self.jump(&done);
+        } else {
+            self.instruction(format!("call void @tz.free(ptr {block})"));
+            self.jump(&done);
+        }
         self.begin(&done);
     }
 

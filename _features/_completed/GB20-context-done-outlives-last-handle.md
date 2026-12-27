@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | TZ07・TZ05・TZ03 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。残っている `done` と `AfterFunc` にも取り消しと期限を届ける。使っているハンドルは `Context` の側で数え、`done` の最後の drop だけがそれを知らせる。`Channel` の操作は今の命令数のままである |
 | 影響 | `Context.done` と `Context.after_func`。native の `-O0`・`-O3`・`--backend fast` と、`--wasm-feature jspi` の wasm32（`-O0`・`-O3`）で同じ |
@@ -155,17 +155,33 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`closed` と出力して終了コード 0 で終わる。
-- [ ] 「同じ原因のほかの形」の `start` のプログラムが、`started` と出力した後、期限が来ると終わる（`TSUZURI_MAXPROCS` が 1 と 4）。
-- [ ] 一時的な値の `done` は期限の後に閉じ、`register` のプログラムは `called 1, not started false` と出力する。`node tests/features.mjs target/debug/tsuzuri context` が、足した `export def` を含めて通る。
-- [ ] `--wasm-feature jspi` の wasm32 でも、足した `export def` が native と同じ値を返す（`node tests/tzroutine_wasm.mjs target/debug/tsuzuri`）。
-- [ ] `context_users` と `context_done_race` を含む `node tests/tzroutine_runtime.mjs` が、`TSUZURI_TSAN=1` と `TSUZURI_ASAN=1` を付けても通る。
-- [ ] だれも `done` を持たないときの早い停止が残る。`tests/tzroutine_runtime.c` の `test_context_deadline` の「`distant` の drop の直後に `pending_timers() == 0`」と、`context` の `release_order` を変えずに通す。
-- [ ] D1 の表の 9 つの操作の命令数が、修正前を超えない。`src/runtime/tzroutine.c` を取り込んで `-O3` でコンパイルした C のプログラムで、`proc_pid_rusage` の `ri_instructions` を、修正前と交互に測った最小値で比べる。手元で 1 度確かめ、CI には入れない。
-- [ ] `Context.done` を使わないプログラムの `Channel` の drop の IR が、修正前と同じである。
-- [ ] `cargo nextest run --locked --test suite_concurrency context::`、`node tests/tzroutine.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`closed` と出力して終了コード 0 で終わる。
+- [x] 「同じ原因のほかの形」の `start` のプログラムが、`started` と出力した後、期限が来ると終わる（`TSUZURI_MAXPROCS` が 1 と 4）。
+- [x] 一時的な値の `done` は期限の後に閉じ、`register` のプログラムは `called 1, not started false` と出力する。`node tests/features.mjs target/debug/tsuzuri context` が、足した `export def` を含めて通る。
+- [x] `--wasm-feature jspi` の wasm32 でも、足した `export def` が native と同じ値を返す（`node tests/tzroutine_wasm.mjs target/debug/tsuzuri`）。
+- [x] `context_users` と `context_done_race` を含む `node tests/tzroutine_runtime.mjs` が、`TSUZURI_TSAN=1` と `TSUZURI_ASAN=1` を付けても通る。
+- [x] だれも `done` を持たないときの早い停止が残る。`tests/tzroutine_runtime.c` の `test_context_deadline` の「`distant` の drop の直後に `pending_timers() == 0`」と、`context` の `release_order` を変えずに通す。
+- [x] D1 の表の 9 つの操作の命令数が、修正前を超えない。`src/runtime/tzroutine.c` を取り込んで `-O3` でコンパイルした C のプログラムで、`proc_pid_rusage` の `ri_instructions` を、修正前と交互に測った最小値で比べる。手元で 1 度確かめ、CI には入れない。
+- [x] `Context.done` を使わないプログラムの `Channel` の drop の IR が、修正前と同じである。
+- [x] `cargo nextest run --locked --test suite_concurrency context::`、`node tests/tzroutine.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 
 - `Timer`・`Ticker`・タイマーの `AfterFunc` の drop。仕様が「`Drop` で止めてランタイムレコードを解放します」と決めている。
+
+## 実装と検証（2026-12-27）
+
+- **実装**: D1 既定案のとおり、`struct tzr_chan` の末尾 2 語（オフセット 112・120、`_Alignas(8)` と `_Static_assert`）に `context`・`unused` を配置し、`Context`・`AfterFunc` のハンドルを `ctx->handles` に一本化、`ctx->refs` はユーザーハンドル群全体で 1 つと子・未発火期限タイマーのみにした。`Context`・`AfterFunc` の最後の drop で外部 `done` が残っていれば、未終了時は記録と期限を残して `done` の最後の drop から `tsuzuri_tz_chan_unused` 経由で停止・解放し、終了済み時は `tzr_ctx_lock` 取得後に切り離して記録を解放する。`src/llvm_channel.rs` はプログラムが `Context.done` を使い要素型が `unit` のときだけ最後のハンドル分岐で `context` を読み、`tsuzuri_tz_chan_unused` を呼ぶ。`tzr_ctx_cancel` は小規模ツリーでヒープ確保を省き、`tzr_boundary_settle` は `tzr_ctx_unref` 前に `tzr_ctx_lock` 下で `armed = 0` にする。
+- **検証**:
+  - 再現 `Main.tz`（既定・`-O0`・`-O3`・`--backend fast`）: すべて `closed`、終了コード 0。
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`sh scripts/check-runtime-includes.sh`: すべて通過。
+  - `cargo test --locked --test suite_concurrency context::`: 7 passed（新規 `channel_release_without_context_done_omits_unused_hook` を含む）。
+  - `cargo test --locked --test suite_stdlib std_name_ledger`（6 passed）および `std_argument_order`（23 passed）。
+  - `node tests/features.mjs target/debug/tsuzuri context`: 19 cases passed（`TSUZURI_MAXPROCS` 1・4、`-O0`・`-O3`）。
+  - `node tests/tzroutine.mjs target/debug/tsuzuri`: 274 runs passed。
+  - `node tests/tzroutine_wasm.mjs target/debug/tsuzuri`: JSPI `-O0`・`-O3` すべて通過。
+  - `TSUZURI_TSAN=1 TSUZURI_ASAN=1 node tests/tzroutine_runtime.mjs`: 1442 runs passed（`context_users`・`context_done_race` を含む）、追加微調整後も 8 件の context ケースを `-O0`・`-O3`（P=1,2,4）・TSan・ASan で再確認。
+  - `-O3` 命令数（macOS arm64、`proc_pid_rusage` `ri_instructions` 交互最小値）: `chan_share_drop` 17→17、`chan_make_drop` 329→329、`chan_send_recv` 266→266、`ctx_share_drop` 33→16、`ctx_done_drop` 27→27、`with_cancel_drop` 872→869、`cancel_done_drop` 1266→992、`with_timeout_drop` 1538→1537、`after_func_drop` 1446→1431（全 9 操作で修正前以下）。
+- **更新文書**: `std/Context.tz`、`docs/language/05-control-and-expressions.md`、`docs/architecture/03-frontend-and-types.md`（統合合成ホットスポット `docs/language.md`・`docs/architecture.md`・`_features/README.md` は batch-train 統合フェーズへ先送り）。
+- **変更ファイル**: `src/runtime/tzroutine.c`, `src/llvm.rs`, `src/llvm_channel.rs`, `src/llvm_tzroutine_stack.rs`, `std/Context.tz`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md`, `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `tests/fixtures/context/Main.tz`, `tests/features.mjs`, `tests/tzroutine_wasm.mjs`, `tests/context.rs`, `_features/_completed/GB20-context-done-outlives-last-handle.md`, `_features/_completed/GB20-appendix-model.md`.
 - 境界の終わりが、発火していない期限と、呼ばれていない `after_func` の関数を止める規則。
