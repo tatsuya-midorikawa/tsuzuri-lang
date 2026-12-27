@@ -747,7 +747,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         CloneString | CloneUtf8String | StringFromUtf8 | Utf8StringFromString
         | Utf8StringFromSlice | Utf8StringFromSliceLossy | StringFromUtf8Lossy
         | StringTryFromUtf8Slice | StringTryFromUtf8Owned | StringToWellFormed | ToString | Display
-        | Parse | DisplayQuoted
+        | Parse | DisplayQuoted | DisplayQuotedInto | DisplayFinish
         | ListCons | ArrayConcat | ArrayAppend | ArrayToList | ListReverse | ListToArray
         | VecPush | VecPushMut | VecPushMutStd | VecGrowOneMut | VecClone | StringToCodeUnits
         | StringFromCodeUnits | TensorCodecToBytes
@@ -4535,7 +4535,10 @@ pub(crate) fn display_name(functions: &[CheckedFunction], id: usize) -> String {
                     let shown = match instance.builtin {
                         Builtin::ContractRequires => "@requires",
                         Builtin::ContractEnsures => "@ensures",
-                        Builtin::Display | Builtin::DisplayQuoted => "Display.display",
+                        Builtin::Display
+                        | Builtin::DisplayQuoted
+                        | Builtin::DisplayQuotedInto
+                        | Builtin::DisplayFinish => "Display.display",
                         Builtin::Parse => "Parse.parse",
                         Builtin::Default => "Default.default",
                         Builtin::ToString => "str",

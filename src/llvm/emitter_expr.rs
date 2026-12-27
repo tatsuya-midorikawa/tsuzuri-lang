@@ -4317,10 +4317,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Binary(operator, left, right) => self.binary(*operator, left, right),
             TypedExprKind::StructuralCompare(operator, arguments) => {
-                self.structural_compare(*operator, arguments)
+                self.structural_compare(*operator, arguments, &expression.ty)
             }
             TypedExprKind::StructuralHash(arguments) => self.structural_hash(arguments),
-            TypedExprKind::StructuralDisplay(arguments) => self.structural_display(arguments),
+            TypedExprKind::StructuralDisplay(arguments) => {
+                self.structural_display(arguments, &expression.ty)
+            }
             TypedExprKind::Interpolated(interpolation) => {
                 self.interpolation(interpolation, &expression.ty)
             }

@@ -12669,9 +12669,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                         else {
                             continue;
                         };
-                        // For structural comparison, argument `i` receives an element of operand `i`.
-                        let elements = if matches!(expression.kind, E::StructuralCompare(..))
-                            && parameters.len() == compared
+                        // For structural comparison or buffered display, argument `i` receives
+                        // operand `i` (or an element of it) directly when arity matches.
+                        let elements = if matches!(
+                            expression.kind,
+                            E::StructuralCompare(..) | E::StructuralDisplay(_)
+                        ) && parameters.len() == compared
                         {
                             operands[..compared]
                                 .iter()

@@ -557,6 +557,40 @@ impl Build<'_> {
             vec![value],
         ))
     }
+    fn quoted_into(&self, value: Expr, out: Expr) -> Result<Expr, Diagnostic> {
+        self.make(ExprKind::Call(
+            Box::new(self.name("$builtin.display_quoted_into")?),
+            vec![value, out],
+        ))
+    }
+    fn display_finish(&self, buf: Expr) -> Result<Expr, Diagnostic> {
+        self.make(ExprKind::Call(
+            Box::new(self.name("$builtin.display_finish")?),
+            vec![buf],
+        ))
+    }
+    fn push_display_text(&self, text: &str, out: Expr) -> Result<Expr, Diagnostic> {
+        self.apply("Vec.push_mut", vec![self.text(text)?, out])
+    }
+    fn buffered_display(&self) -> Result<Expr, Diagnostic> {
+        let init = self.apply("Vec.empty", Vec::new())?;
+        let fill = self.call(
+            "Display",
+            "__display_into",
+            vec![self.name("$value")?, self.borrow_mut("$buf")?],
+        )?;
+        let finish = self.display_finish(self.name("$buf")?)?;
+        self.block(
+            vec![self.mut_bind("$buf", init), self.bind("_$fill", fill)],
+            finish,
+        )
+    }
+    fn i64_lit(&self, value: u128) -> Result<Expr, Diagnostic> {
+        self.make(ExprKind::Integer(value, Some("i64".into())))
+    }
+    fn neg_one_i64(&self) -> Result<Expr, Diagnostic> {
+        self.make(ExprKind::Unary(UnaryOp::Negate, Box::new(self.i64_lit(1)?)))
+    }
     fn mix(&self, state: Expr, word: Expr) -> Result<Expr, Diagnostic> {
         self.make(ExprKind::Call(
             Box::new(self.name("$builtin.hash_mix")?),
@@ -820,24 +854,47 @@ impl Build<'_> {
                     self.definition("ne", &["$left", "$right"], ne_body),
                 ])
             }
-            DeriveClass::Ord => self
-                .operators(class)?
-                .iter()
-                .map(|&(method, _)| {
-                    let body = self.call(
+            DeriveClass::Ord => {
+                let mut defs: Vec<Definition> = self
+                    .operators(class)?
+                    .iter()
+                    .map(|&(method, _)| {
+                        let body = self.call(
+                            "Ord",
+                            method,
+                            vec![
+                                self.field("$left", "value")?,
+                                self.field("$right", "value")?,
+                            ],
+                        )?;
+                        Ok(self.definition(method, &["$left", "$right"], body))
+                    })
+                    .collect::<Result<_, Diagnostic>>()?;
+                if alias.derives.iter().any(|(c, _)| *c == DeriveClass::Eq) {
+                    let order_body = self.call(
                         "Ord",
-                        method,
+                        "__order",
                         vec![
+                            self.name("$op")?,
                             self.field("$left", "value")?,
                             self.field("$right", "value")?,
                         ],
                     )?;
-                    Ok(self.definition(method, &["$left", "$right"], body))
-                })
-                .collect(),
+                    defs.push(self.definition("__order", &["$op", "$left", "$right"], order_body));
+                }
+                Ok(defs)
+            }
             DeriveClass::Display => {
                 let body = self.call("Display", "display", vec![self.field("$value", "value")?])?;
-                Ok(vec![self.definition("display", &["$value"], body)])
+                let into_body = self.call(
+                    "Display",
+                    "__display_into",
+                    vec![self.field("$value", "value")?, self.name("$out")?],
+                )?;
+                Ok(vec![
+                    self.definition("display", &["$value"], body),
+                    self.definition("__display_into", &["$value", "$out"], into_body),
+                ])
             }
             DeriveClass::Hash => {
                 let body = self.call("Hash", "hash", vec![self.field("$value", "value")?])?;
@@ -1356,38 +1413,89 @@ impl Build<'_> {
             return Ok(vec![decode_def, decode_from_def]);
         }
         if class == DeriveClass::Display {
-            let mut text = self.text(&format!("{} {{", record.name.text))?;
-            let mut bindings = Vec::new();
-            for (index, field) in record.fields.iter().enumerate() {
-                let label = self.text(&format!(
-                    "{}{}: ",
-                    if index == 0 { " " } else { ", " },
-                    field.name.text
-                ))?;
-                let value = self.binary(
-                    BinaryOp::Add,
-                    self.binary(BinaryOp::Add, text, label)?,
-                    self.quoted(self.field("$value", &field.name.text)?)?,
-                )?;
-                let name = format!("$text{index}");
-                bindings.push(Binding {
-                    name: self.ident(&name),
-                    pattern: None,
-                    mutable: false,
-                    using: false,
-                    recursion: Recursion::None,
-                    annotation: None,
-                    value,
-                    else_branch: None,
-                });
-                text = self.name(&name)?;
-            }
-            let result = self.binary(BinaryOp::Add, text, self.text(" }")?)?;
-            let body = self.make(ExprKind::Block {
-                bindings,
-                result: Box::new(result),
-            })?;
-            return Ok(vec![self.definition("display", &["$value"], body)]);
+            // `__display_into` appends directly into `$out: ref mut Vec<string>` so nested and
+            // recursive values format in O(n) time and O(n) allocated bytes.
+            let into_body = if record.fields.is_empty() {
+                self.push_display_text(&format!("{} {{ }}", record.name.text), self.name("$out")?)?
+            } else {
+                let mut steps = Vec::new();
+                steps.push(self.bind(
+                    "_$open",
+                    self.push_display_text(
+                        &format!("{} {{", record.name.text),
+                        self.name("$out")?,
+                    )?,
+                ));
+                for (index, field) in record.fields.iter().enumerate() {
+                    let label = format!(
+                        "{}{}: ",
+                        if index == 0 { " " } else { ", " },
+                        field.name.text
+                    );
+                    steps.push(self.bind(
+                        format!("_$lbl{index}"),
+                        self.push_display_text(&label, self.name("$out")?)?,
+                    ));
+                    steps.push(self.bind(
+                        format!("_$val{index}"),
+                        self.quoted_into(
+                            self.field("$value", &field.name.text)?,
+                            self.name("$out")?,
+                        )?,
+                    ));
+                }
+                let close = self.push_display_text(" }", self.name("$out")?)?;
+                self.block(steps, close)?
+            };
+            let into_def = self.definition("__display_into", &["$value", "$out"], into_body);
+            self.nodes.set(0);
+
+            // Keep flat scalar-only records on direct string concatenation so -O3 IR allocates
+            // no extra Vec buffer; use the buffered path for generic/compound/recursive records.
+            let scalar_only = record.parameters.is_empty()
+                && record
+                    .fields
+                    .iter()
+                    .all(|field| is_scalar_type_expr(&field.ty));
+            let display_body = if scalar_only {
+                let mut text = self.text(&format!("{} {{", record.name.text))?;
+                let mut bindings = Vec::new();
+                for (index, field) in record.fields.iter().enumerate() {
+                    let label = self.text(&format!(
+                        "{}{}: ",
+                        if index == 0 { " " } else { ", " },
+                        field.name.text
+                    ))?;
+                    let value = self.binary(
+                        BinaryOp::Add,
+                        self.binary(BinaryOp::Add, text, label)?,
+                        self.quoted(self.field("$value", &field.name.text)?)?,
+                    )?;
+                    let name = format!("$text{index}");
+                    bindings.push(Binding {
+                        name: self.ident(&name),
+                        pattern: None,
+                        mutable: false,
+                        using: false,
+                        recursion: Recursion::None,
+                        annotation: None,
+                        value,
+                        else_branch: None,
+                    });
+                    text = self.name(&name)?;
+                }
+                let result = self.binary(BinaryOp::Add, text, self.text(" }")?)?;
+                self.make(ExprKind::Block {
+                    bindings,
+                    result: Box::new(result),
+                })?
+            } else {
+                self.buffered_display()?
+            };
+            return Ok(vec![
+                self.definition("display", &["$value"], display_body),
+                into_def,
+            ]);
         }
         if class == DeriveClass::Hash {
             let mut state = self.hash_start(0x52, record.fields.len() as u64)?;
@@ -1472,7 +1580,8 @@ impl Build<'_> {
             })?;
             return Ok(vec![self.definition("default", &[], body)]);
         }
-        self.operators(class)?
+        let mut defs: Vec<Definition> = self
+            .operators(class)?
             .iter()
             .map(|&(method, operator)| {
                 let mut body = self.boolean(matches!(
@@ -1508,7 +1617,28 @@ impl Build<'_> {
                 }
                 Ok(self.definition(method, &["$left", "$right"], body))
             })
-            .collect()
+            .collect::<Result<_, Diagnostic>>()?;
+        if class == DeriveClass::Ord && record.derives.iter().any(|(c, _)| *c == DeriveClass::Eq) {
+            self.nodes.set(0);
+            let mut order_body = self.i64_lit(0)?;
+            for (index, field) in record.fields.iter().enumerate().rev() {
+                let cmp = self.call(
+                    "Ord",
+                    "__order",
+                    vec![
+                        self.name("$op")?,
+                        self.field("$left", &field.name.text)?,
+                        self.field("$right", &field.name.text)?,
+                    ],
+                )?;
+                let var = format!("$ord{index}");
+                let cond = self.binary(BinaryOp::Equal, self.name(&var)?, self.i64_lit(0)?)?;
+                let step = self.conditional(cond, order_body, self.name(&var)?)?;
+                order_body = self.block(vec![self.bind(var, cmp)], step)?;
+            }
+            defs.push(self.definition("__order", &["$op", "$left", "$right"], order_body));
+        }
+        Ok(defs)
     }
     fn pattern(&self, union: &UnionDecl, index: usize, binding: Option<&str>) -> Pattern {
         let case = &union.cases[index];
@@ -1775,24 +1905,41 @@ impl Build<'_> {
             return Ok(vec![decode_def, decode_from_def]);
         }
         if class == DeriveClass::Display {
-            let mut arms = Vec::new();
+            let mut into_arms = Vec::new();
+            let has_payload = union.cases.iter().any(|case| case.payload.is_some());
             for (index, case) in union.cases.iter().enumerate() {
                 let body = if case.payload.is_some() {
-                    self.binary(
-                        BinaryOp::Add,
-                        self.text(&format!("{} ", case.name.text))?,
-                        self.quoted(self.name("$payload")?)?,
-                    )?
+                    let prefix = self
+                        .push_display_text(&format!("{} ", case.name.text), self.name("$out")?)?;
+                    let payload = self.quoted_into(self.name("$payload")?, self.name("$out")?)?;
+                    self.block(vec![self.bind("_$pfx", prefix)], payload)?
                 } else {
-                    self.text(&case.name.text)?
+                    self.push_display_text(&case.name.text, self.name("$out")?)?
                 };
-                arms.push(self.arm(self.pattern(union, index, Some("$payload")), body));
+                into_arms.push(self.arm(self.pattern(union, index, Some("$payload")), body));
             }
-            return Ok(vec![self.definition(
-                "display",
-                &["$value"],
-                self.matched("$value", arms)?,
-            )]);
+            let into_def = self.definition(
+                "__display_into",
+                &["$value", "$out"],
+                self.matched("$value", into_arms)?,
+            );
+            self.nodes.set(0);
+            let display_body = if !has_payload {
+                let mut arms = Vec::new();
+                for (index, case) in union.cases.iter().enumerate() {
+                    arms.push(self.arm(
+                        self.pattern(union, index, None),
+                        self.text(&case.name.text)?,
+                    ));
+                }
+                self.matched("$value", arms)?
+            } else {
+                self.buffered_display()?
+            };
+            return Ok(vec![
+                self.definition("display", &["$value"], display_body),
+                into_def,
+            ]);
         }
         if class == DeriveClass::Hash {
             let mut arms = Vec::new();
@@ -1847,7 +1994,8 @@ impl Build<'_> {
             }
             return Ok(vec![self.definition("default", &[], body)]);
         }
-        self.operators(class)?
+        let mut defs: Vec<Definition> = self
+            .operators(class)?
             .iter()
             .map(|&(method, operator)| {
                 if operator == BinaryOp::NotEqual {
@@ -1918,6 +2066,122 @@ impl Build<'_> {
                 }
                 Ok(self.definition(method, &["$left", "$right"], body))
             })
-            .collect()
+            .collect::<Result<_, Diagnostic>>()?;
+        if class == DeriveClass::Ord && union.derives.iter().any(|(c, _)| *c == DeriveClass::Eq) {
+            self.nodes.set(0);
+            let mut arms = Vec::new();
+            for (index, case) in union.cases.iter().enumerate() {
+                let compared = if case.payload.is_some() {
+                    self.call(
+                        "Ord",
+                        "__order",
+                        vec![
+                            self.name("$op")?,
+                            self.name("$payload_left")?,
+                            self.name("$payload_right")?,
+                        ],
+                    )?
+                } else {
+                    self.i64_lit(0)?
+                };
+                let mut right =
+                    vec![self.arm(self.pattern(union, index, Some("$payload_right")), compared)];
+                if union.cases.len() > 1 {
+                    right.push(self.arm(
+                        Pattern {
+                            kind: PatternKind::Wildcard,
+                            span: self.span,
+                            depth: 1,
+                        },
+                        self.i64_lit(0)?,
+                    ));
+                }
+                arms.push(self.arm(
+                    self.pattern(union, index, Some("$payload_left")),
+                    self.matched("$right", right)?,
+                ));
+            }
+            let same_tag = self.matched("$left", arms)?;
+            let want_less = self.binary(BinaryOp::Less, self.name("$op")?, self.i64_lit(2)?)?;
+            let lt_tags = self.binary(
+                BinaryOp::Less,
+                self.name("$left_tag")?,
+                self.name("$right_tag")?,
+            )?;
+            let gt_tags = self.binary(
+                BinaryOp::Greater,
+                self.name("$left_tag")?,
+                self.name("$right_tag")?,
+            )?;
+            let diff_cond = self.conditional(want_less, lt_tags, gt_tags)?;
+            let diff_tag = self.conditional(diff_cond, self.i64_lit(1)?, self.neg_one_i64()?)?;
+            let bindings = ["$left", "$right"]
+                .into_iter()
+                .map(|name| {
+                    Ok(Binding {
+                        name: self.ident(format!("{name}_tag")),
+                        pattern: None,
+                        mutable: false,
+                        using: false,
+                        recursion: Recursion::None,
+                        annotation: None,
+                        value: self.tag(union, name)?,
+                        else_branch: None,
+                    })
+                })
+                .collect::<Result<_, Diagnostic>>()?;
+            let order_body = self.block(
+                bindings,
+                self.conditional(
+                    self.binary(
+                        BinaryOp::Equal,
+                        self.name("$left_tag")?,
+                        self.name("$right_tag")?,
+                    )?,
+                    same_tag,
+                    diff_tag,
+                )?,
+            )?;
+            defs.push(self.definition("__order", &["$op", "$left", "$right"], order_body));
+        }
+        Ok(defs)
+    }
+}
+
+fn is_scalar_type_expr(ty: &TypeExpr) -> bool {
+    match &ty.kind {
+        TypeExprKind::Named(ident) => matches!(
+            ident.as_str(),
+            "i8" | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "i8u"
+                | "i16u"
+                | "i32u"
+                | "i64u"
+                | "i128u"
+                | "ubyte"
+                | "sbyte"
+                | "f16"
+                | "f32"
+                | "f64"
+                | "f128"
+                | "decimal"
+                | "r64"
+                | "r128"
+                | "bool"
+                | "char"
+                | "u8char"
+                | "string"
+                | "utf8string"
+                | "unit"
+        ),
+        _ => false,
     }
 }

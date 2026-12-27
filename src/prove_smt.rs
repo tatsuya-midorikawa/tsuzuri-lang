@@ -926,7 +926,7 @@ impl<'a> Translator<'a> {
                     | BinaryOp::Greater
                     | BinaryOp::GreaterEqual,
                     [left, right, methods @ ..],
-                ) if !methods.is_empty() => {
+                ) if !methods.is_empty() && expression.ty == Type::Bool => {
                     self.structural_compare(*operator, left, right, methods, path, span)
                 }
                 _ => Err(unsupported("a structural comparison", span)),
@@ -993,7 +993,13 @@ impl<'a> Translator<'a> {
             return Err(unsupported("a structural comparison", span));
         };
         let equality = matches!(operator, BinaryOp::Equal | BinaryOp::NotEqual);
-        let stride = if equality { 1 } else { 2 };
+        let stride = if equality {
+            1
+        } else if methods.len() == elements.len() * 3 {
+            3
+        } else {
+            2
+        };
         if methods.len() != elements.len() * stride {
             return Err(unsupported("a structural comparison", span));
         }

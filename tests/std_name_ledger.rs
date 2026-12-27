@@ -1075,7 +1075,7 @@ const LEDGER: &[Entry] = &[
         file: "src/polymorph/classes.rs",
         function: "instances",
         kinds: "K4",
-        names: &["Iter", "Json"],
+        names: &["Iter", "Json", "Vec"],
         class: Class::Kept(CONFIG),
     },
     Entry {

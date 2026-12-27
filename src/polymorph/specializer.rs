@@ -77,6 +77,7 @@ pub(in crate::check) struct SavedSpecializer {
     pub(in crate::check) arithmetic_adapters: BTreeMap<(usize, usize, Type), usize>,
     pub(in crate::check) to_strings: BTreeMap<Type, usize>,
     pub(in crate::check) quoted_displays: BTreeMap<Type, usize>,
+    pub(in crate::check) quoted_displays_into: BTreeMap<Type, usize>,
     pub(in crate::check) vtables: Vtables,
     pub(in crate::check) upcasts: BTreeSet<(DynType, DynType)>,
     pub(in crate::check) base_count: usize,
@@ -428,6 +429,7 @@ pub(in crate::check) fn specialize_saving(
         arithmetic_adapters: BTreeMap::new(),
         to_strings: BTreeMap::new(),
         quoted_displays: BTreeMap::new(),
+        quoted_displays_into: BTreeMap::new(),
         vtables: BTreeMap::new(),
         upcasts: BTreeSet::new(),
         current: FunctionOrigin::source(ModuleOrigin::User),
@@ -466,6 +468,8 @@ pub(in crate::check) fn specialize_saving(
     // Drop types first found after the benches start are held only by bench code.
     let mut bench_drops = BTreeSet::new();
     let mut benches_started = false;
+    let mut derived_ord_checked = 0usize;
+    let mut derived_ord_fast: BTreeMap<usize, (u8, usize)> = BTreeMap::new();
     let drops = classes.drop_heads().next().is_some();
     let mut emitted_drop_nodes = BTreeSet::new();
     let mut emitted_drop_types = BTreeSet::new();
@@ -632,6 +636,31 @@ pub(in crate::check) fn specialize_saving(
                 next = start + processed;
             }
         }
+        while derived_ord_checked < specializer.functions.len() {
+            let cmp_spec_id = derived_ord_checked;
+            derived_ord_checked += 1;
+            let (template_id, ref types) = specializer.requests[cmp_spec_id];
+            let Some(&(op_code, order_tpl_id, _)) = classes.derived_ord_order(template_id) else {
+                continue;
+            };
+            let Some(Type::Reference(head, _)) = specializer.functions[cmp_spec_id]
+                .parameters
+                .first()
+                .map(|p| &p.ty)
+            else {
+                continue;
+            };
+            if is_flat_scalar_record(head, &specializer.types) {
+                continue;
+            }
+            let type_args = types.clone();
+            let span = specializer.templates[order_tpl_id].span;
+            let order_spec_id = specializer.request(order_tpl_id, type_args, span)?;
+            derived_ord_fast.insert(cmp_spec_id, (op_code, order_spec_id));
+        }
+        if next < specializer.requests.len() {
+            continue;
+        }
         if !found.is_empty() {
             let types = specializer.types;
             let class = classes.names["Drop"];
@@ -725,6 +754,7 @@ pub(in crate::check) fn specialize_saving(
             arithmetic_adapters: specializer.arithmetic_adapters,
             to_strings: specializer.to_strings,
             quoted_displays: specializer.quoted_displays,
+            quoted_displays_into: specializer.quoted_displays_into,
             vtables: specializer.vtables.clone(),
             upcasts: specializer.upcasts.clone(),
             base_count: specializer.base_count,
@@ -777,6 +807,7 @@ pub(in crate::check) fn specialize_saving(
         com: module.com,
         generic_recursive_children: std::sync::OnceLock::new(),
         refinement_entries,
+        derived_ord_fast,
     })
 }
 
@@ -827,6 +858,7 @@ pub(in crate::check) fn reinstantiate_monomorphic(
         arithmetic_adapters: std::mem::take(&mut saved.arithmetic_adapters),
         to_strings: std::mem::take(&mut saved.to_strings),
         quoted_displays: std::mem::take(&mut saved.quoted_displays),
+        quoted_displays_into: std::mem::take(&mut saved.quoted_displays_into),
         vtables: std::mem::take(&mut saved.vtables),
         upcasts: std::mem::take(&mut saved.upcasts),
         current: FunctionOrigin::source(ModuleOrigin::User),
@@ -896,6 +928,7 @@ pub(in crate::check) fn reinstantiate_monomorphic(
     saved.arithmetic_adapters = specializer.arithmetic_adapters;
     saved.to_strings = specializer.to_strings;
     saved.quoted_displays = specializer.quoted_displays;
+    saved.quoted_displays_into = specializer.quoted_displays_into;
     saved.vtables = specializer.vtables;
     saved.upcasts = specializer.upcasts;
     ok.then_some(out)
@@ -1069,6 +1102,8 @@ pub(in crate::check) struct Specializer<'a> {
     pub(in crate::check) to_strings: BTreeMap<Type, usize>,
     /// A26: the function that shows each anonymous union inside a collection, with quoted members.
     pub(in crate::check) quoted_displays: BTreeMap<Type, usize>,
+    /// PR96: buffered counterpart of `quoted_displays` writing into a shared `Vec<string>`.
+    pub(in crate::check) quoted_displays_into: BTreeMap<Type, usize>,
     /// A14: the slot functions of each vtable, by vtable key and stored type.
     pub(in crate::check) vtables: Vtables,
     /// A14 Phase 2: the upcasts between distinct vtable keys, as (source, target).
@@ -1430,6 +1465,227 @@ impl Specializer<'_> {
             })
         };
         let kind = match method.operation {
+            // PR96: internal `Ord.__order :: i64 -> ref 'a -> ref 'a -> i64`.
+            None if class == self.classes.names["Ord"] && method_index == 4 => {
+                let typed = |kind, ty| TypedExpr { kind, ty, span };
+                if self.classes.anonymous_union(ty) && self.classes.structural(class, ty) {
+                    let members = structural_elements(ty);
+                    let same = anonymous_union::by_member(&argument(1), members, |case, member| {
+                        let borrowed = Type::Reference(Box::new(member.clone()), false);
+                        let order_fn = typed(
+                            TypedExprKind::Method(Box::new((class, 4, member.clone()))),
+                            Type::function(vec![Type::I64, borrowed.clone(), borrowed], Type::I64),
+                        );
+                        typed(
+                            TypedExprKind::Call(
+                                Box::new(order_fn),
+                                vec![
+                                    *argument(0),
+                                    anonymous_union::payload_behind(&argument(1), member, case),
+                                    anonymous_union::payload_behind(&argument(2), member, case),
+                                ],
+                            ),
+                            Type::I64,
+                        )
+                    });
+                    let tags = |op| {
+                        typed(
+                            TypedExprKind::Binary(
+                                op,
+                                Box::new(anonymous_union::tag_behind(&argument(1))),
+                                Box::new(anonymous_union::tag_behind(&argument(2))),
+                            ),
+                            Type::Bool,
+                        )
+                    };
+                    let want_less = typed(
+                        TypedExprKind::Binary(
+                            BinaryOp::Less,
+                            argument(0),
+                            Box::new(typed(TypedExprKind::Int(2), Type::I64)),
+                        ),
+                        Type::Bool,
+                    );
+                    let diff_cond = typed(
+                        TypedExprKind::If {
+                            condition: Box::new(want_less),
+                            then_branch: Box::new(tags(BinaryOp::Less)),
+                            else_branch: Box::new(tags(BinaryOp::Greater)),
+                        },
+                        Type::Bool,
+                    );
+                    let neg_one = typed(
+                        TypedExprKind::Unary(
+                            UnaryOp::Negate,
+                            Box::new(typed(TypedExprKind::Int(1), Type::I64)),
+                        ),
+                        Type::I64,
+                    );
+                    let different = typed(
+                        TypedExprKind::If {
+                            condition: Box::new(diff_cond),
+                            then_branch: Box::new(typed(TypedExprKind::Int(1), Type::I64)),
+                            else_branch: Box::new(neg_one),
+                        },
+                        Type::I64,
+                    );
+                    TypedExprKind::If {
+                        condition: Box::new(tags(BinaryOp::Equal)),
+                        then_branch: Box::new(same),
+                        else_branch: Box::new(different),
+                    }
+                } else if self.classes.structural(class, ty) {
+                    let mut values = vec![*argument(0), *argument(1), *argument(2)];
+                    for element in structural_elements(ty) {
+                        let borrowed = Type::Reference(Box::new(element.clone()), false);
+                        values.push(TypedExpr {
+                            kind: TypedExprKind::Method(Box::new((class, 4, element.clone()))),
+                            ty: Type::function(
+                                vec![Type::I64, borrowed.clone(), borrowed],
+                                Type::I64,
+                            ),
+                            span,
+                        });
+                    }
+                    TypedExprKind::StructuralCompare(BinaryOp::Less, values)
+                } else {
+                    let deref = |index| {
+                        Box::new(typed(
+                            TypedExprKind::Dereference(argument(index)),
+                            ty.clone(),
+                        ))
+                    };
+                    let cmp = |op| typed(TypedExprKind::Binary(op, deref(1), deref(2)), Type::Bool);
+                    let op_is = |code: u128| {
+                        typed(
+                            TypedExprKind::Binary(
+                                BinaryOp::Equal,
+                                argument(0),
+                                Box::new(typed(TypedExprKind::Int(code), Type::I64)),
+                            ),
+                            Type::Bool,
+                        )
+                    };
+                    let ordered = typed(
+                        TypedExprKind::If {
+                            condition: Box::new(op_is(0)),
+                            then_branch: Box::new(cmp(BinaryOp::Less)),
+                            else_branch: Box::new(typed(
+                                TypedExprKind::If {
+                                    condition: Box::new(op_is(1)),
+                                    then_branch: Box::new(cmp(BinaryOp::LessEqual)),
+                                    else_branch: Box::new(typed(
+                                        TypedExprKind::If {
+                                            condition: Box::new(op_is(2)),
+                                            then_branch: Box::new(cmp(BinaryOp::Greater)),
+                                            else_branch: Box::new(cmp(BinaryOp::GreaterEqual)),
+                                        },
+                                        Type::Bool,
+                                    )),
+                                },
+                                Type::Bool,
+                            )),
+                        },
+                        Type::Bool,
+                    );
+                    let neg_one = typed(
+                        TypedExprKind::Unary(
+                            UnaryOp::Negate,
+                            Box::new(typed(TypedExprKind::Int(1), Type::I64)),
+                        ),
+                        Type::I64,
+                    );
+                    TypedExprKind::If {
+                        condition: Box::new(cmp(BinaryOp::Equal)),
+                        then_branch: Box::new(typed(TypedExprKind::Int(0), Type::I64)),
+                        else_branch: Box::new(typed(
+                            TypedExprKind::If {
+                                condition: Box::new(ordered),
+                                then_branch: Box::new(typed(TypedExprKind::Int(1), Type::I64)),
+                                else_branch: Box::new(neg_one),
+                            },
+                            Type::I64,
+                        )),
+                    }
+                }
+            }
+            // PR96: internal `Display.__display_into :: ref 'a -> ref mut Vec<string> -> unit`.
+            None if class == self.classes.names["Display"] && method_index == 1 => {
+                let buf_ref = Type::Reference(Box::new(Type::Vec(Box::new(Type::String))), true);
+                if self.classes.anonymous_union(ty) && self.classes.structural(class, ty) {
+                    let arguments: Vec<_> =
+                        parameters.iter().map(|local| *argument(local.id)).collect();
+                    anonymous_union::by_member(
+                        &arguments[0],
+                        structural_elements(ty),
+                        |case, member| {
+                            let display_into = TypedExpr {
+                                kind: TypedExprKind::Method(Box::new((class, 1, member.clone()))),
+                                ty: Type::function(
+                                    vec![
+                                        Type::Reference(Box::new(member.clone()), false),
+                                        buf_ref.clone(),
+                                    ],
+                                    Type::Unit,
+                                ),
+                                span,
+                            };
+                            anonymous_union::member_call_with_extra(
+                                display_into,
+                                &arguments[0],
+                                &arguments[1..],
+                                member,
+                                case,
+                            )
+                        },
+                    )
+                    .kind
+                } else if self.classes.structural(class, ty) {
+                    let mut values = vec![*argument(0), *argument(1)];
+                    values.extend(structural_elements(ty).iter().map(|element| TypedExpr {
+                        kind: TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
+                            builtin: Builtin::DisplayQuotedInto,
+                            types: vec![element.clone()],
+                        })),
+                        ty: Type::function(
+                            vec![
+                                Type::Reference(Box::new(element.clone()), false),
+                                buf_ref.clone(),
+                            ],
+                            Type::Unit,
+                        ),
+                        span,
+                    }));
+                    TypedExprKind::StructuralDisplay(values)
+                } else {
+                    let display_call = TypedExpr {
+                        kind: TypedExprKind::Call(
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Method(Box::new((class, 0, ty.clone()))),
+                                ty: Type::function(
+                                    vec![Type::Reference(Box::new(ty.clone()), false)],
+                                    Type::String,
+                                ),
+                                span,
+                            }),
+                            vec![*argument(0)],
+                        ),
+                        ty: Type::String,
+                        span,
+                    };
+                    TypedExprKind::Call(
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
+                                builtin: Builtin::VecPushMut,
+                                types: vec![Type::String],
+                            })),
+                            ty: Type::function(vec![Type::String, buf_ref], Type::Unit),
+                            span,
+                        }),
+                        vec![display_call, *argument(1)],
+                    )
+                }
+            }
             // A26 Phase 2 / D29: `Encode` and `Decode` have no operation, and only an anonymous
             // union has built-in instances of them.
             None if self.classes.anonymous_union(ty) && self.classes.structural(class, ty) => {
@@ -1446,19 +1702,114 @@ impl Specializer<'_> {
                 self.union_method(class, operation, structural_elements(ty), &arguments)
             }
             Some(Operation::Builtin(Builtin::Display)) if self.classes.structural(class, ty) => {
-                let mut values = vec![*argument(0)];
-                values.extend(structural_elements(ty).iter().map(|element| TypedExpr {
-                    kind: TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
-                        builtin: Builtin::DisplayQuoted,
-                        types: vec![element.clone()],
-                    })),
-                    ty: Type::function(
-                        vec![Type::Reference(Box::new(element.clone()), false)],
-                        Type::String,
-                    ),
-                    span,
-                }));
-                TypedExprKind::StructuralDisplay(values)
+                if structural_elements(ty).iter().all(is_flat_display_scalar) {
+                    let mut values = vec![*argument(0)];
+                    values.extend(structural_elements(ty).iter().map(|element| TypedExpr {
+                        kind: TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
+                            builtin: Builtin::DisplayQuoted,
+                            types: vec![element.clone()],
+                        })),
+                        ty: Type::function(
+                            vec![Type::Reference(Box::new(element.clone()), false)],
+                            Type::String,
+                        ),
+                        span,
+                    }));
+                    TypedExprKind::StructuralDisplay(values)
+                } else {
+                    let vec_ty = Type::Vec(Box::new(Type::String));
+                    let buf_ref = Type::Reference(Box::new(vec_ty.clone()), true);
+                    let buf_local = Local {
+                        id: 1,
+                        ty: vec_ty.clone(),
+                        name: "$buf".into(),
+                        mutable: true,
+                        span,
+                        provenance: Provenance::Generated,
+                    };
+                    let fill_local = Local {
+                        id: 2,
+                        ty: Type::Unit,
+                        name: "_$fill".into(),
+                        mutable: false,
+                        span,
+                        provenance: Provenance::Generated,
+                    };
+                    let init = TypedExpr {
+                        kind: TypedExprKind::Call(
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Function(FunctionRef::Builtin(
+                                    BuiltinInstance {
+                                        builtin: Builtin::VecEmpty,
+                                        types: vec![Type::String],
+                                    },
+                                )),
+                                ty: Type::function(Vec::new(), vec_ty.clone()),
+                                span,
+                            }),
+                            Vec::new(),
+                        ),
+                        ty: vec_ty.clone(),
+                        span,
+                    };
+                    let fill = TypedExpr {
+                        kind: TypedExprKind::Call(
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Method(Box::new((class, 1, ty.clone()))),
+                                ty: Type::function(
+                                    vec![
+                                        Type::Reference(Box::new(ty.clone()), false),
+                                        buf_ref.clone(),
+                                    ],
+                                    Type::Unit,
+                                ),
+                                span,
+                            }),
+                            vec![
+                                *argument(0),
+                                TypedExpr {
+                                    kind: TypedExprKind::Borrow(
+                                        Box::new(TypedExpr {
+                                            kind: TypedExprKind::Local(buf_local.id),
+                                            ty: vec_ty.clone(),
+                                            span,
+                                        }),
+                                        true,
+                                    ),
+                                    ty: buf_ref,
+                                    span,
+                                },
+                            ],
+                        ),
+                        ty: Type::Unit,
+                        span,
+                    };
+                    let finish = TypedExpr {
+                        kind: TypedExprKind::Call(
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Function(FunctionRef::Builtin(
+                                    BuiltinInstance {
+                                        builtin: Builtin::DisplayFinish,
+                                        types: Vec::new(),
+                                    },
+                                )),
+                                ty: Type::function(vec![vec_ty.clone()], Type::String),
+                                span,
+                            }),
+                            vec![TypedExpr {
+                                kind: TypedExprKind::Local(buf_local.id),
+                                ty: vec_ty,
+                                span,
+                            }],
+                        ),
+                        ty: Type::String,
+                        span,
+                    };
+                    TypedExprKind::Block {
+                        bindings: vec![(buf_local, init), (fill_local, fill)],
+                        result: Box::new(finish),
+                    }
+                }
             }
             Some(Operation::Builtin(Builtin::Hash)) if self.classes.structural(class, ty) => {
                 let mut values = vec![*argument(0)];
@@ -1500,17 +1851,33 @@ impl Specializer<'_> {
             }
             Some(Operation::Binary(operator)) if self.classes.structural(class, ty) => {
                 let mut values = vec![*argument(0), *argument(1)];
+                let is_ord = class == self.classes.names["Ord"];
                 for element in structural_elements(ty) {
                     let borrowed = Type::Reference(Box::new(element.clone()), false);
-                    for operation in std::iter::once(BinaryOp::Equal)
-                        .chain((class == self.classes.names["Ord"]).then_some(operator))
+                    for operation in
+                        std::iter::once(BinaryOp::Equal).chain(is_ord.then_some(operator))
                     {
-                        let (class, method) = self.classes.operation(Operation::Binary(operation));
+                        let (op_class, op_method) =
+                            self.classes.operation(Operation::Binary(operation));
                         values.push(TypedExpr {
-                            kind: TypedExprKind::Method(Box::new((class, method, element.clone()))),
+                            kind: TypedExprKind::Method(Box::new((
+                                op_class,
+                                op_method,
+                                element.clone(),
+                            ))),
                             ty: Type::function(
                                 vec![borrowed.clone(), borrowed.clone()],
                                 Type::Bool,
+                            ),
+                            span,
+                        });
+                    }
+                    if is_ord {
+                        values.push(TypedExpr {
+                            kind: TypedExprKind::Method(Box::new((class, 4, element.clone()))),
+                            ty: Type::function(
+                                vec![Type::I64, borrowed.clone(), borrowed],
+                                Type::I64,
                             ),
                             span,
                         });
@@ -1841,6 +2208,100 @@ impl Specializer<'_> {
         self.request(id, Vec::new(), span)
     }
 
+    /// PR96: buffered counterpart of `quoted_display_function` writing into `ref mut Vec<string>`.
+    pub(in crate::check) fn quoted_display_into_function(
+        &mut self,
+        ty: &Type,
+        span: Span,
+    ) -> Result<usize, Diagnostic> {
+        if let Some(id) = self.quoted_displays_into.get(ty) {
+            return self.request(*id, Vec::new(), span);
+        }
+        let borrowed = Type::Reference(Box::new(ty.clone()), false);
+        let buf_ref = Type::Reference(Box::new(Type::Vec(Box::new(Type::String))), true);
+        let parameters = vec![
+            Local {
+                id: 0,
+                ty: borrowed.clone(),
+                name: "arg0".into(),
+                mutable: false,
+                span,
+                provenance: Provenance::Generated,
+            },
+            Local {
+                id: 1,
+                ty: buf_ref.clone(),
+                name: "arg1".into(),
+                mutable: false,
+                span,
+                provenance: Provenance::Generated,
+            },
+        ];
+        let argument0 = TypedExpr {
+            kind: TypedExprKind::Local(0),
+            ty: borrowed.clone(),
+            span,
+        };
+        let argument1 = TypedExpr {
+            kind: TypedExprKind::Local(1),
+            ty: buf_ref.clone(),
+            span,
+        };
+        let body =
+            anonymous_union::by_member(&argument0, structural_elements(ty), |case, member| {
+                let quoted = TypedExpr {
+                    kind: TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
+                        builtin: Builtin::DisplayQuotedInto,
+                        types: vec![member.clone()],
+                    })),
+                    ty: Type::function(
+                        vec![
+                            Type::Reference(Box::new(member.clone()), false),
+                            buf_ref.clone(),
+                        ],
+                        Type::Unit,
+                    ),
+                    span,
+                };
+                anonymous_union::member_call_with_extra(
+                    quoted,
+                    &argument0,
+                    std::slice::from_ref(&argument1),
+                    member,
+                    case,
+                )
+            });
+        let id = self.templates.len();
+        self.templates.push(CheckedFunction {
+            read_by_default: Vec::new(),
+            module: "$intrinsic".into(),
+            region_sources: None,
+            callback_contracts: Vec::new(),
+            region_slots: None,
+            origin: self.current,
+            name: format!("Display.display_quoted_into.{id}"),
+            visibility: Visibility::Public,
+            exported: false,
+            parameters,
+            signature: Signature {
+                parameters: vec![borrowed, buf_ref],
+                result: Type::Unit,
+            },
+            body,
+            span,
+            type_parameters: Vec::new(),
+            constraints: Vec::new(),
+            declared_captures: Vec::new(),
+            members: Vec::new(),
+            capture_count: 0,
+            is_once: false,
+            owned_captures: false,
+            contracts: Default::default(),
+        });
+        self.quoted_displays_into.insert(ty.clone(), id);
+        self.request(id, Vec::new(), span)
+    }
+
     pub(in crate::check) fn string_function(
         &mut self,
         ty: &Type,
@@ -2033,6 +2494,7 @@ trait SpecializeSink {
         span: Span,
     ) -> Result<usize, Diagnostic>;
     fn quoted_display_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic>;
+    fn quoted_display_into_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic>;
     fn string_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic>;
     fn dyn_of(&mut self, instance: &BuiltinInstance, span: Span) -> Result<(), Diagnostic>;
 }
@@ -2116,6 +2578,10 @@ impl SpecializeSink for SeqSink<'_, '_> {
         self.specializer.quoted_display_function(ty, span)
     }
 
+    fn quoted_display_into_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic> {
+        self.specializer.quoted_display_into_function(ty, span)
+    }
+
     fn string_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic> {
         self.specializer.string_function(ty, span)
     }
@@ -2149,6 +2615,10 @@ enum PendingEvent {
         ty: Type,
         span: Span,
     },
+    QuotedDisplayInto {
+        ty: Type,
+        span: Span,
+    },
     ToString {
         ty: Type,
         span: Span,
@@ -2176,6 +2646,7 @@ struct BatchLimitTracker {
     new_adapters: BTreeSet<(usize, usize, Type)>,
     new_intrinsics: BTreeSet<(usize, usize, Type)>,
     new_quoted: BTreeSet<Type>,
+    new_quoted_into: BTreeSet<Type>,
     new_to_strings: BTreeSet<Type>,
     added_count: usize,
     saw_dyn_of: bool,
@@ -2247,6 +2718,13 @@ impl BatchLimitTracker {
                         self.added_count += 1;
                     }
                 }
+                PendingEvent::QuotedDisplayInto { ty, .. } => {
+                    if !specializer.quoted_displays_into.contains_key(ty)
+                        && self.new_quoted_into.insert(ty.clone())
+                    {
+                        self.added_count += 1;
+                    }
+                }
                 PendingEvent::ToString { ty, .. } => {
                     if !specializer.to_strings.contains_key(ty)
                         && self.new_to_strings.insert(ty.clone())
@@ -2276,6 +2754,7 @@ struct ParallelSink<'a, 'b> {
     local_arithmetic_adapters: BTreeMap<(usize, usize, Type), usize>,
     local_intrinsics: BTreeMap<(usize, usize, Type), usize>,
     local_quoted_displays: BTreeMap<Type, usize>,
+    local_quoted_displays_into: BTreeMap<Type, usize>,
     local_to_strings: BTreeMap<Type, usize>,
     local_upcasts: BTreeSet<(DynType, DynType)>,
     local_vtables: BTreeSet<(DynType, Type)>,
@@ -2293,6 +2772,7 @@ impl<'a, 'b> ParallelSink<'a, 'b> {
             local_arithmetic_adapters: BTreeMap::new(),
             local_intrinsics: BTreeMap::new(),
             local_quoted_displays: BTreeMap::new(),
+            local_quoted_displays_into: BTreeMap::new(),
             local_to_strings: BTreeMap::new(),
             local_upcasts: BTreeSet::new(),
             local_vtables: BTreeSet::new(),
@@ -2443,6 +2923,22 @@ impl SpecializeSink for ParallelSink<'_, '_> {
         Ok(placeholder)
     }
 
+    fn quoted_display_into_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic> {
+        if let Some(&tpl_id) = self.snapshot.quoted_displays_into.get(ty) {
+            return Ok(self.snapshot.keys[&(tpl_id, Vec::new())]);
+        }
+        if let Some(&placeholder) = self.local_quoted_displays_into.get(ty) {
+            return Ok(placeholder);
+        }
+        let placeholder = self.push_id_event(PendingEvent::QuotedDisplayInto {
+            ty: ty.clone(),
+            span,
+        });
+        self.local_quoted_displays_into
+            .insert(ty.clone(), placeholder);
+        Ok(placeholder)
+    }
+
     fn string_function(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic> {
         if let Some(&tpl_id) = self.snapshot.to_strings.get(ty) {
             return Ok(self.snapshot.keys[&(tpl_id, Vec::new())]);
@@ -2553,6 +3049,9 @@ fn replay_events(
             }
             PendingEvent::QuotedDisplay { ty, span } => {
                 resolved.push(specializer.quoted_display_function(&ty, span)?);
+            }
+            PendingEvent::QuotedDisplayInto { ty, span } => {
+                resolved.push(specializer.quoted_display_into_function(&ty, span)?);
             }
             PendingEvent::ToString { ty, span } => {
                 resolved.push(specializer.string_function(&ty, span)?);
@@ -4159,6 +4658,34 @@ fn lower_node_with_sink(
             Some(Function(FunctionRef::User(function)))
         }
         Function(FunctionRef::Builtin(instance))
+            if instance.builtin == Builtin::DisplayQuotedInto
+                && !matches!(
+                    instance.types[0],
+                    Type::String | Type::Utf8String | Type::Char | Type::Utf8Char
+                ) =>
+        {
+            let class = sink.classes().names["Display"];
+            let function = if sink.classes().anonymous_union(&instance.types[0]) {
+                let ty = instance.types[0].clone();
+                sink.quoted_display_into_function(&ty, expression.span)?
+            } else if let Some((function, arguments)) =
+                sink.classes()
+                    .resolved_method(class, 1, &instance.types[0], sink.types())
+            {
+                sink.classes().validate_if_capture_required(
+                    class,
+                    &instance.types[0],
+                    expression.span,
+                    sink.types(),
+                )?;
+                sink.request(function, arguments, expression.span)?
+            } else {
+                sink.intrinsic_function(class, 1, &instance.types[0], expression.span)?
+            };
+            sink.record_callee(function);
+            Some(Function(FunctionRef::User(function)))
+        }
+        Function(FunctionRef::Builtin(instance))
             if instance.builtin == Builtin::ToString
                 && !sink.classes().intrinsic(
                     sink.classes().names["Display"],
@@ -4668,4 +5195,49 @@ fn erase_newtypes_in_arg(ty: &Type, ctx: &TypeContext<'_>, preserve_niche: bool)
         }
         other => other.clone(),
     }
+}
+
+fn is_flat_scalar_record(ty: &Type, types: &TypeContext<'_>) -> bool {
+    let Type::Record(id, args) = ty else {
+        return false;
+    };
+    let record = &types.records[*id];
+    let substitutions: BTreeMap<_, _> = record
+        .parameters
+        .iter()
+        .cloned()
+        .zip(args.iter().cloned())
+        .collect();
+    record.fields.iter().all(|(_, field_ty)| {
+        let field_ty = substitute(field_ty, &substitutions);
+        matches!(
+            field_ty,
+            Type::Integer(..)
+                | Type::Binary(..)
+                | Type::Decimal(..)
+                | Type::FixedPoint(..)
+                | Type::Rational(..)
+                | Type::Bool
+                | Type::Unit
+                | Type::Char
+                | Type::Utf8Char
+        )
+    })
+}
+
+fn is_flat_display_scalar(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Integer(..)
+            | Type::Binary(..)
+            | Type::Decimal(..)
+            | Type::FixedPoint(..)
+            | Type::Rational(..)
+            | Type::Bool
+            | Type::Unit
+            | Type::Char
+            | Type::Utf8Char
+            | Type::String
+            | Type::Utf8String
+    )
 }

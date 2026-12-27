@@ -3124,6 +3124,88 @@ type EmittedWithReachability = (
     BTreeMap<String, u8>,
 );
 
+fn apply_derived_ord_fast<'a>(module: &'a CheckedModule) -> std::borrow::Cow<'a, CheckedModule> {
+    if module.derived_ord_fast.is_empty() {
+        return std::borrow::Cow::Borrowed(module);
+    }
+    let mut rewrites = Vec::new();
+    for (&cmp_id, &(op_code, order_id)) in &module.derived_ord_fast {
+        if cmp_id < module.functions.len()
+            && order_id < module.functions.len()
+            && matches!(
+                crate::check::pure_rules::reachable_effect(module, order_id),
+                Ok(None)
+            )
+        {
+            rewrites.push((cmp_id, op_code, order_id));
+        }
+    }
+    if rewrites.is_empty() {
+        return std::borrow::Cow::Borrowed(module);
+    }
+    let mut owned = module.clone();
+    for (cmp_id, op_code, order_id) in rewrites {
+        let func = &mut owned.functions[cmp_id];
+        if func.parameters.len() != 2 {
+            continue;
+        }
+        let span = func.body.span;
+        let left_ty = func.parameters[0].ty.clone();
+        let right_ty = func.parameters[1].ty.clone();
+        let order_ty = Type::function(
+            vec![Type::I64, left_ty.clone(), right_ty.clone()],
+            Type::I64,
+        );
+        let call = TypedExpr {
+            kind: TypedExprKind::Call(
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::Function(FunctionRef::User(order_id)),
+                    ty: order_ty,
+                    span,
+                }),
+                vec![
+                    TypedExpr {
+                        kind: TypedExprKind::Int(u128::from(op_code)),
+                        ty: Type::I64,
+                        span,
+                    },
+                    TypedExpr {
+                        kind: TypedExprKind::Local(func.parameters[0].id),
+                        ty: left_ty,
+                        span,
+                    },
+                    TypedExpr {
+                        kind: TypedExprKind::Local(func.parameters[1].id),
+                        ty: right_ty,
+                        span,
+                    },
+                ],
+            ),
+            ty: Type::I64,
+            span,
+        };
+        let cmp_op = if op_code == 1 || op_code == 3 {
+            BinaryOp::GreaterEqual
+        } else {
+            BinaryOp::Greater
+        };
+        func.body = TypedExpr {
+            kind: TypedExprKind::Binary(
+                cmp_op,
+                Box::new(call),
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::Int(0),
+                    ty: Type::I64,
+                    span,
+                }),
+            ),
+            ty: Type::Bool,
+            span,
+        };
+    }
+    std::borrow::Cow::Owned(owned)
+}
+
 /// `module` with the standard builders lowered before code generation, after the type, ownership and
 /// effect checks: the continuations of resolved `std::Maybe` / `std::Result` CEs are inlined into
 /// `match` control flow (PM29), and an `IO` value that is made and run at once is run without being
@@ -3135,8 +3217,16 @@ fn lower_std_builders<'a>(
     instrumentation: Instrumentation<'_>,
     wasm: bool,
 ) -> (std::borrow::Cow<'a, CheckedModule>, Option<Vec<usize>>) {
-    let module = ce_inline::inline_std_sync_ces(module, instrumentation.coverage.is_some());
-    if instrumentation.coverage.is_some() {
+    let module = apply_derived_ord_fast(module);
+    let cover = instrumentation.coverage.is_some();
+    let module = match module {
+        std::borrow::Cow::Borrowed(m) => ce_inline::inline_std_sync_ces(m, cover),
+        std::borrow::Cow::Owned(m) => match ce_inline::inline_std_sync_ces(&m, cover) {
+            std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Owned(m),
+            std::borrow::Cow::Owned(next) => std::borrow::Cow::Owned(next),
+        },
+    };
+    if cover {
         return (module, None);
     }
     let module = io_direct::run_direct_io(module);
@@ -10407,6 +10497,8 @@ fn emit_builtin(
         Builtin::Hash
         | Builtin::HashMix
         | Builtin::DisplayQuoted
+        | Builtin::DisplayQuotedInto
+        | Builtin::DisplayFinish
         | Builtin::SeqNext
         | Builtin::SeqState
         | Builtin::OwnedDrop
@@ -11010,6 +11102,10 @@ fn emit_typed_builtin(
         emitter.math_builtin(instance)
     } else if instance.builtin == Builtin::DisplayQuoted {
         emitter.display_quoted(element)
+    } else if instance.builtin == Builtin::DisplayQuotedInto {
+        emitter.display_quoted_into(element)
+    } else if instance.builtin == Builtin::DisplayFinish {
+        emitter.display_finish()
     } else if instance.builtin == Builtin::HashMix {
         emitter.hash_word("%arg0", "%arg1")
     } else if instance.builtin == Builtin::Hash {

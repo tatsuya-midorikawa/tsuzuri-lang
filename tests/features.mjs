@@ -3942,7 +3942,7 @@ const suites = {
         // A26: the instances are functions of the specializer; the hash starts as a derived union's does (the offset,
         // then the tag 0x55), and the quoted text of a member inside a container has its own function.
         assert.match(ir, /call fastcc i64 @"?tz\.fn\.\$builtin\.\$builtin\.hash_mix"?\(i64 14695981039346656037, i64 85\)/);
-        assert.match(ir, /^define internal fastcc %tz\.string @"?tz\.fn\.\$intrinsic\.Display\.display_quoted\.\d+"?\(/m);
+        assert.match(ir, /^define internal fastcc i8 @"?tz\.fn\.\$intrinsic\.Display\.display_quoted_into\.\d+"?\(/m);
         // Phase 2: Encode and Decode of an anonymous union are functions of the specializer too.
         assert.match(ir, /^define internal [^\n]* @"?tz\.fn\.\$intrinsic\.Encode\.encode\.\d+"?\(/m);
         assert.match(ir, /^define internal [^\n]* @"?tz\.fn\.\$intrinsic\.Decode\.decode\.\d+"?\(/m);
