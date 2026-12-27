@@ -146,6 +146,42 @@ static void tz_os_put_i64(unsigned char *at, int64_t value) {
     for (int index = 0; index < 8; index++) at[index] = (unsigned char)((uint64_t)value >> (8 * index));
 }
 
+#if defined(TZ_SHARED_STDIN)
+#include <stdio.h>
+// GB98: shared stdin read-ahead buffer for IO.gets and File.stdin () in standalone executables
+// that link both os.c and io.c without host C or user externs. Zero-initialized for .bss (PM22).
+#define TZ_STDIN_BUF_SIZE 16384
+static unsigned char tz_stdin_buf[TZ_STDIN_BUF_SIZE];
+static size_t tz_stdin_pos;
+static _Atomic size_t tz_stdin_avail;
+static int tz_stdin_eof;
+
+static size_t tz_stdin_take_buffered(unsigned char *dst, size_t limit) {
+    if (atomic_load_explicit(&tz_stdin_avail, memory_order_acquire) == 0) return 0;
+#if defined(_WIN32)
+    _lock_file(stdin);
+#else
+    flockfile(stdin);
+#endif
+    size_t avail = atomic_load_explicit(&tz_stdin_avail, memory_order_relaxed);
+    size_t take = 0;
+    if (avail > 0) {
+        take = avail < limit ? avail : limit;
+        memcpy(dst, tz_stdin_buf + tz_stdin_pos, take);
+        tz_stdin_pos += take;
+        avail -= take;
+        if (avail == 0) tz_stdin_pos = 0;
+        atomic_store_explicit(&tz_stdin_avail, avail, memory_order_release);
+    }
+#if defined(_WIN32)
+    _unlock_file(stdin);
+#else
+    funlockfile(stdin);
+#endif
+    return take;
+}
+#endif
+
 #if defined(_WIN32)
 #include "os-windows.h"
 #else
@@ -961,6 +997,16 @@ static int64_t tz_os_handle_file(struct tz_os_buffer *output, int32_t operation,
         if (count < 0 || count > TZ_OS_MAX_RANDOM) return tz_os_invalid_input();
         if (count == 0) return 0;
         unsigned char *bytes = tsuzuri_alloc(count);
+#if defined(TZ_SHARED_STDIN)
+        if (handle == TZ_OS_HANDLE_STDIN) {
+            size_t taken = tz_stdin_take_buffered(bytes, (size_t)count);
+            if (taken > 0) {
+                output->data = bytes;
+                output->length = (int64_t)taken;
+                return 0;
+            }
+        }
+#endif
         for (;;) {
             ssize_t received = read(file->descriptor, bytes, (size_t)count);
             if (received < 0) {
@@ -1014,9 +1060,17 @@ TZ_OS_API int64_t tsuzuri_os_handle(struct tz_os_buffer *output, int32_t operati
 
 // E27: reads directly into caller-owned storage with zero heap allocation and zero extra copies.
 // Returns bytes read (0 at EOF) or the negated error status.
-static int64_t tz_os_read_into_file(const struct tz_os_file *file, unsigned char *data, int64_t data_length) {
+static int64_t tz_os_read_into_file(int64_t handle, const struct tz_os_file *file, unsigned char *data, int64_t data_length) {
     if (!file->readable) return -tz_os_bad_handle();
     if (data_length <= 0 || data_length > TZ_OS_MAX_RANDOM) return -tz_os_invalid_input();
+#if defined(TZ_SHARED_STDIN)
+    if (handle == TZ_OS_HANDLE_STDIN) {
+        size_t taken = tz_stdin_take_buffered(data, (size_t)data_length);
+        if (taken > 0) return (int64_t)taken;
+    }
+#else
+    (void)handle;
+#endif
     for (;;) {
         ssize_t received = read(file->descriptor, data, (size_t)data_length);
         if (received < 0) {
@@ -1030,7 +1084,7 @@ static int64_t tz_os_read_into_file(const struct tz_os_file *file, unsigned char
 static int64_t tz_os_read_into_now(int64_t handle, unsigned char *data, int64_t data_length) {
     struct tz_os_file file;
     if (!tz_os_resolve_file(handle, &file)) return -tz_os_bad_handle();
-    int64_t status = tz_os_read_into_file(&file, data, data_length);
+    int64_t status = tz_os_read_into_file(handle, &file, data, data_length);
     tz_os_release_file(handle);
     return status;
 }

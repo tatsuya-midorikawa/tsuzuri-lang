@@ -155,6 +155,114 @@ static int32_t tz_io_read_line_inner(struct tz_io_buffer *output) {
     int alloc_failed = 0;
     int32_t status = 0;
 
+#if defined(TZ_SHARED_STDIN)
+    /* GB98: scan and copy whole chunks from the read-ahead buffer shared with os.c. */
+    TZ_IO_LOCK(stdin);
+    if (tz_stdin_eof) {
+        status = 1;
+    } else {
+        size_t pos = tz_stdin_pos;
+        size_t avail = atomic_load_explicit(&tz_stdin_avail, memory_order_relaxed);
+        for (;;) {
+            if (avail == 0) {
+                tz_stdin_pos = 0;
+                atomic_store_explicit(&tz_stdin_avail, 0, memory_order_release);
+#if defined(_WIN32)
+                HANDLE handle = GetStdHandle(STD_INPUT_HANDLE);
+                if (handle == NULL || handle == INVALID_HANDLE_VALUE) {
+                    read_error = 1;
+                    break;
+                }
+                DWORD got = 0;
+                if (!ReadFile(handle, tz_stdin_buf, (DWORD)TZ_STDIN_BUF_SIZE, &got, NULL)) {
+                    DWORD err = GetLastError();
+                    if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) {
+                        tz_stdin_eof = 1;
+                        status = length == 0 ? 1 : 0;
+                        break;
+                    }
+                    read_error = 1;
+                    break;
+                }
+                if (got == 0) {
+                    tz_stdin_eof = 1;
+                    status = length == 0 ? 1 : 0;
+                    break;
+                }
+                pos = 0;
+                avail = (size_t)got;
+#else
+                ssize_t received = read(STDIN_FILENO, tz_stdin_buf, TZ_STDIN_BUF_SIZE);
+                if (received < 0) {
+                    if (errno == EINTR) continue;
+                    read_error = 1;
+                    break;
+                }
+                if (received == 0) {
+                    tz_stdin_eof = 1;
+                    status = length == 0 ? 1 : 0;
+                    break;
+                }
+                pos = 0;
+                avail = (size_t)received;
+#endif
+            }
+            unsigned char *nl = (unsigned char *)memchr(tz_stdin_buf + pos, '\n', avail);
+            size_t chunk = nl ? (size_t)(nl - (tz_stdin_buf + pos)) : avail;
+            size_t copy_len = chunk;
+            int strip_prev_cr = 0;
+            if (nl) {
+                if (copy_len > 0) {
+                    if (tz_stdin_buf[pos + copy_len - 1] == '\r') copy_len--;
+                } else if (length > 0 && buf[length - 1] == '\r') {
+                    strip_prev_cr = 1;
+                }
+            }
+            if (copy_len > 0) {
+                if (length > INT64_MAX - (int64_t)copy_len) {
+                    alloc_failed = 1;
+                    break;
+                }
+                int64_t needed = length + (int64_t)copy_len;
+                if (needed > capacity) {
+                    int64_t next_capacity = on_heap ? capacity : 2048;
+                    while (next_capacity < needed) {
+                        if (next_capacity > INT64_MAX / 2) {
+                            next_capacity = needed;
+                            break;
+                        }
+                        next_capacity *= 2;
+                    }
+                    /* GD01: keep stdin locked for the whole line; grow via non-trapping malloc so a
+                     * trap cannot leave stdin locked or mix lines across concurrent readers. */
+                    unsigned char *next = (unsigned char *)malloc((size_t)next_capacity);
+                    if (!next) {
+                        alloc_failed = 1;
+                        break;
+                    }
+                    if (length > 0) memcpy(next, buf, (size_t)length);
+                    if (on_heap) free(buf);
+                    buf = next;
+                    capacity = next_capacity;
+                    on_heap = 1;
+                }
+                memcpy(buf + length, tz_stdin_buf + pos, copy_len);
+                length += (int64_t)copy_len;
+            }
+            if (nl) {
+                if (strip_prev_cr) length--;
+                pos += chunk + 1;
+                avail -= chunk + 1;
+                break;
+            }
+            pos = 0;
+            avail = 0;
+        }
+        tz_stdin_pos = avail == 0 ? 0 : pos;
+        atomic_store_explicit(&tz_stdin_avail, avail, memory_order_release);
+    }
+    TZ_IO_UNLOCK(stdin);
+#else
     TZ_IO_LOCK(stdin);
     if (ferror(stdin)) clearerr(stdin);
     errno = 0;
@@ -201,6 +309,7 @@ static int32_t tz_io_read_line_inner(struct tz_io_buffer *output) {
         buf[length++] = (unsigned char)value;
     }
     TZ_IO_UNLOCK(stdin);
+#endif
 
     if (alloc_failed) {
         if (on_heap) free(buf);

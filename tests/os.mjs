@@ -2470,6 +2470,42 @@ def main :: unit -> i32 = \\() ->
     do! say (bad_w + "|" + bad_r1 + "|" + bad_r2 + "|" + after_r + "|" + after_w + "|" + after_e)
     0
 `);
+  const gb98Mix = program("gb98-mix", `
+def main :: unit -> i32 = \\() ->
+    let! header = IO.gets ()
+    let n = Parse.parse (ref (Maybe.get header)) |> Maybe.get
+    let! body = File.read (File.stdin ()) n
+    do! IO.puts $"body: {Result.get body}"
+    let! rest = IO.gets ()
+    do! IO.puts $"rest: {rest}"
+    0
+`);
+  const gb98ReadInto = program("gb98-read-into", `
+def main :: unit -> i32 = \\() ->
+    let! header = IO.gets ()
+    let n = Parse.parse (ref (Maybe.get header)) |> Maybe.get
+    let mut buf = Array.create n 0ubyte
+    let mut got = 0
+    while got < n do
+        match File.read_into (File.stdin ()) (ref mut buf[got ..< n]) with
+        | Result.Ok 0 -> got = n
+        | Result.Ok k -> got = got + k
+        | Result.Error _ -> got = n
+    do! IO.puts $"body: {buf}"
+    let! rest = IO.gets ()
+    do! IO.puts $"rest: {rest}"
+    0
+`);
+  const gb98Extern = program("gb98-extern", `
+extern "getchar" def getchar :: unit -> i32
+
+def main :: unit -> i32 = \\() ->
+    let! _ = File.flush (File.stdout ())
+    let! line = IO.gets ()
+    let ch = getchar ()
+    do! IO.puts $"{line}|{ch}"
+    0
+`);
 
   const binaryPayload = Buffer.from([
     0x00, 0x1a, 0x0d, 0x0a, 0x0a, 0x0d, 0x80, 0xfe, 0xff,
@@ -2530,6 +2566,111 @@ def main :: unit -> i32 = \\() ->
       `${ebadf}|${ebadf}|${ebadf}|read:2:120,121|ok|ok`,
     ]);
     assert.equal(nativeGuard.stderr, "E\n");
+
+    // GB98: IO.gets and File.stdin () (File.read / File.read_into) share one read-ahead buffer in
+    // standalone native executables and WASI, while user-extern executables and --emit object keep
+    // FILE* stdin sharing with host C / libc.
+    const gb98MixBin = gb98Mix(optimization);
+    const gb98ReadIntoBin = gb98ReadInto(optimization);
+    for (const bin of [gb98MixBin, gb98ReadIntoBin]) {
+      const oneShot = spawnSync(bin, [], { cwd: nativeDir, input: "3\nabc", encoding: "utf8", timeout: 180_000 });
+      assert.ifError(oneShot.error);
+      assert.equal(oneShot.status, 0);
+      assert.equal(oneShot.stdout, "body: [97, 98, 99]\nrest: None\n");
+
+      const largeBody = Buffer.concat([Buffer.from("10\n"), Buffer.from("0123456789"), Buffer.alloc(6000, 0x78)]);
+      const largeRun = spawnSync(bin, [], { cwd: nativeDir, input: largeBody, encoding: "utf8", timeout: 180_000 });
+      assert.ifError(largeRun.error);
+      assert.equal(largeRun.status, 0);
+      assert.equal(largeRun.stdout.split("\n")[0], "body: [48, 49, 50, 51, 52, 53, 54, 55, 56, 57]");
+
+      // Open-pipe test: writing "3\nabc" without closing stdin must deliver body before EOF.
+      await new Promise((resolvePipe, rejectPipe) => {
+        const child = spawn(bin, [], { cwd: nativeDir, stdio: ["pipe", "pipe", "pipe"] });
+        let out = "";
+        let err = "";
+        let closedInput = false;
+        const timer = setTimeout(() => {
+          child.kill();
+          rejectPipe(new Error(`GB98 open-pipe read stalled; stdout=${JSON.stringify(out)} stderr=${JSON.stringify(err)}`));
+        }, 15_000);
+        child.stdout.on("data", chunk => {
+          out += chunk.toString("utf8");
+          if (!closedInput && out.includes("body: [97, 98, 99]\n")) {
+            closedInput = true;
+            child.stdin.end();
+          }
+        });
+        child.stderr.on("data", chunk => { err += chunk.toString("utf8"); });
+        child.once("error", e => { clearTimeout(timer); rejectPipe(e); });
+        child.once("close", code => {
+          clearTimeout(timer);
+          try {
+            assert.equal(code, 0, err);
+            assert.ok(closedInput, "body must arrive before stdin closes");
+            assert.equal(out, "body: [97, 98, 99]\nrest: None\n");
+            resolvePipe();
+          } catch (e) { rejectPipe(e); }
+        });
+        child.stdin.write("3\nabc");
+      });
+    }
+    for (const name of ["gb98-mix", "gb98-read-into"]) {
+      const wasiMod = wasiBuild(name, optimization);
+      const wasiOneShot = spawnSync(process.execPath, ["--no-warnings", wasiHost, wasiMod, "/work", wasiDir], {
+        env: { ...process.env, TZ_WASI_ENV: "{}" }, input: "3\nabc", encoding: "utf8", timeout: 180_000,
+      });
+      assert.ifError(wasiOneShot.error);
+      assert.equal(wasiOneShot.status, 0, wasiOneShot.stderr);
+      assert.equal(wasiOneShot.stdout, "body: [97, 98, 99]\nrest: None\n");
+
+      const largeBody = Buffer.concat([Buffer.from("10\n"), Buffer.from("0123456789"), Buffer.alloc(6000, 0x78)]);
+      const wasiLarge = spawnSync(process.execPath, ["--no-warnings", wasiHost, wasiMod, "/work", wasiDir], {
+        env: { ...process.env, TZ_WASI_ENV: "{}" }, input: largeBody, encoding: "utf8", timeout: 180_000,
+      });
+      assert.ifError(wasiLarge.error);
+      assert.equal(wasiLarge.status, 0, wasiLarge.stderr);
+      assert.equal(wasiLarge.stdout.split("\n")[0], "body: [48, 49, 50, 51, 52, 53, 54, 55, 56, 57]");
+    }
+    // User extern calling libc getchar() after IO.gets must still read from FILE* stdin.
+    const externRun = spawnSync(gb98Extern(optimization), [], { cwd: nativeDir, input: "a\nZbc", encoding: "utf8", timeout: 180_000 });
+    assert.ifError(externRun.error);
+    assert.equal(externRun.status, 0);
+    assert.equal(externRun.stdout, 'Some "a"|90\n');
+
+    if (process.platform !== "win32") {
+      // --emit object linked with C host must preserve FILE* stdin position for fgetc(stdin).
+      const gb98ObjDir = join(root, `project-gb98-obj${optimization}`);
+      mkdirSync(gb98ObjDir, { recursive: true });
+      const tzSrc = join(gb98ObjDir, "Main.tz");
+      const objFile = join(gb98ObjDir, "lib.o");
+      const hdrFile = join(gb98ObjDir, "lib.h");
+      const hostC = join(gb98ObjDir, "host.c");
+      const hostExe = join(gb98ObjDir, "host");
+      writeFileSync(tzSrc, `export def read_one :: i32 -> i32 = \\_ ->
+    let! _ = File.flush (File.stdout ())
+    let! line = IO.gets ()
+    match line with
+    | Maybe.Some s -> s.length as i32
+    | Maybe.None -> -1
+`);
+      writeFileSync(hostC, `#include <stdio.h>
+#include "lib.h"
+int main(void) {
+    int n = tz_read_one(0);
+    int c = fgetc(stdin);
+    printf("%d|%d\\n", n, c);
+    return 0;
+}
+`);
+      execute(compiler, ["build", tzSrc, "--emit", "header", "-o", hdrFile]);
+      execute(compiler, ["build", tzSrc, "--emit", "object", optimization, "-o", objFile]);
+      execute(clang, [optimization, objFile, hostC, "-lm", "-pthread", "-o", hostExe]);
+      const objRun = spawnSync(hostExe, [], { input: "hello\nZbc", encoding: "utf8", timeout: 180_000 });
+      assert.ifError(objRun.error);
+      assert.equal(objRun.status, 0);
+      assert.equal(objRun.stdout, "5|90\n");
+    }
 
     // E24: BufIo.BufReader / BufIo.BufWriter over File.Handle (native + WASI, zero steady-state allocations).
     const e24FileDir = join(root, `project-e24-bufio${optimization}`);
