@@ -252,6 +252,7 @@ export def json_values :: i64 -> i64 = \_n ->
     let _u1 = Json.union_key_equals_utf16 (ref uk16) union_bytes (ref ust)
     let _u2 = Json.find_union_key_in_table (ref ukt8) union_bytes (ref ust)
     let _u3 = Json.find_union_key_utf16 (ref ukt16) union_bytes (ref ust)
+    let _pw = Json.parse_within 64 (ref u8"[1, 2]")
     match Json.parse (ref u8"[1, 2]") with
     | Result.Ok value ->
         let decoded: Result<[i64], Json.Error> = Json.decode (ref value)

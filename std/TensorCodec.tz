@@ -237,12 +237,12 @@ private def checked_count :: ref [i64] -> i64 = \shape ->
             elif extent == 0 then empty = true
             elif !bad && count > limit / extent then bad = true
             elif !bad then count = count * extent
-        if bad then -1 elif empty then 0 else count
+        if bad then -1 elif empty then 0 elif count >= limit then -1 else count
 
 // The number of data bytes of `count` elements, or -1 when it reaches `size_limit`.
 private def checked_bytes :: own i64 -> ref Dtype -> i64 = \count dtype ->
     let size = dtype_size dtype
-    if count < 0 || count > size_limit () / size then -1 else count * size
+    if count < 0 || count > (size_limit () - 1) / size then -1 else count * size
 
 // Checks that the parts of a `Raw` agree and returns its number of elements.
 private def raw_count :: ref Raw -> Result<i64, Error> = \raw ->
@@ -869,10 +869,10 @@ private def inflate_tables :: own i64 -> ref [ubyte] -> (i64 * Huffman * Huffman
     let distance_total = if failure == 0 then distance_count else 0
     let (literals, literal_left) = huffman 0 literal_total (ref all)
     let (distances, distance_left) = huffman literal_total distance_total (ref all)
-    // An incomplete code is only valid when it has a single symbol.
+    // An incomplete code is only valid when it has a single symbol of length 1 (or zero symbols for distances).
     let literal_used = literal_total - literals.counts[0]
     let distance_used = distance_total - distances.counts[0]
-    let invalid = literal_left < 0 || distance_left < 0 || (literal_left > 0 && literal_used != 1) || (distance_left > 0 && distance_used > 1)
+    let invalid = literal_left < 0 || distance_left < 0 || (literal_left > 0 && (literal_used != 1 || literals.counts[1] != 1)) || (distance_left > 0 && distance_used > 0 && (distance_used != 1 || distances.counts[1] != 1))
     (if failure != 0 then failure elif invalid then -1 else position, literals, distances)
 
 /// Decompresses a raw DEFLATE stream (RFC 1951, as `.npz` and ZIP store it; no zlib or gzip wrapper).
@@ -1273,8 +1273,8 @@ union ArchiveFormat =
 
 private def zip_error :: own string -> Result<'a, Error> = \reason -> Result.Error (InvalidArchive reason)
 
-// The entry of the central directory record at `at`, and the offset of the next record.
-private def zip_entry :: own i64 -> own i64 -> own i64 -> ref [ubyte] -> Result<(Entry * i64), Error> = \at directory_end data_end bytes ->
+// The entry of the central directory record at `at`, its local header offset, and the offset of the next record.
+private def zip_entry :: own i64 -> own i64 -> own i64 -> ref [ubyte] -> Result<(Entry * i64 * i64), Error> = \at directory_end data_end bytes ->
     if at + 46 > directory_end || u32_at at bytes != 33639248 then zip_error "a central directory record is missing" else
         let flags = u16_at (at + 8) bytes
         let method = u16_at (at + 10) bytes
@@ -1319,7 +1319,7 @@ private def zip_entry :: own i64 -> own i64 -> own i64 -> ref [ubyte] -> Result<
                 let suffixed = name_length > 4 && bytes[last - 4] == 46uy && bytes[last - 3] == 110uy && bytes[last - 2] == 112uy && bytes[last - 1] == 121uy
                 match Utf8String.from_bytes (Array.copy (ref bytes[at + 46 ..< (if suffixed then last - 4 else last)])) with
                 | Maybe.None -> zip_error "a name is not UTF-8"
-                | Maybe.Some text -> Result.Ok (Entry { name: String.from_utf8 (ref text), method: method, crc: crc, packed: packed, size: size, offset: data, dtype: Maybe.None, kind: "", shape: [] }, next)
+                | Maybe.Some text -> Result.Ok (Entry { name: String.from_utf8 (ref text), method: method, crc: crc, packed: packed, size: size, offset: data, dtype: Maybe.None, kind: "", shape: [] }, local, next)
 
 // The checked entries of a ZIP archive.
 private def zip_index :: ref [ubyte] -> Result<[Entry], Error> = \bytes ->
@@ -1350,14 +1350,20 @@ private def zip_index :: ref [ubyte] -> Result<[Entry], Error> = \bytes ->
         elif count > directory_size / 46 then zip_error "the central directory is too small for its entries"
         else
             let mut entries: Vec<Entry> = Vec.with_cap count
+            let mut locals: Vec<i64> = Vec.with_cap count
             let mut names: Set<utf8string> = Set.empty()
             let mut problem: Maybe<Error> = Maybe.None
+            let mut previous_end = 0
+            let mut ordered = true
             let mut cursor = directory
             let mut index = 0
             while index < count && Maybe.is_none (ref problem) do
                 match zip_entry cursor (directory + directory_size) directory bytes with
                 | Result.Error error -> problem = Maybe.Some error
-                | Result.Ok (entry, next) ->
+                | Result.Ok (entry, local, next) ->
+                    if local < previous_end then ordered = false
+                    previous_end = entry.offset + entry.packed
+                    locals = Vec.push_owned local locals
                     names = Set.insert (Utf8String.of_str (ref entry.name)) names
                     entries = Vec.push_owned entry entries
                     cursor = next
@@ -1366,7 +1372,23 @@ private def zip_index :: ref [ubyte] -> Result<[Entry], Error> = \bytes ->
             | Maybe.Some error -> Result.Error error
             | Maybe.None ->
                 if Set.len (ref names) != count then zip_error "two entries have the same name"
-                else Result.Ok (Vec.to_array entries)
+                else
+                    let items = Vec.to_array entries
+                    if ordered then Result.Ok items
+                    else
+                        let starts = Vec.to_array locals
+                        let mut spans: Vec<(i64 * i64)> = Vec.with_cap count
+                        for position in 0i64 ..< count do
+                            spans = Vec.push_owned (starts[position], items[position].offset + items[position].packed) spans
+                        let order = Array.sort (ref (Vec.to_array spans))
+                        let mut overlap = false
+                        let mut previous = 0
+                        for position in 0i64 ..< order.length do
+                            match order[position] with
+                            | (begin, finish) ->
+                                if position > 0 && begin < previous then overlap = true
+                                previous = finish
+                        if overlap then zip_error "two entries overlap" else Result.Ok items
 
 private def decode_npz_impl :: own [ubyte] -> Result<Archive, Error> = \bytes ->
     match zip_index (ref bytes) with
@@ -1478,7 +1500,7 @@ private def safetensors_index :: ref [ubyte] -> Result<([Entry] * [(string * str
         match Utf8String.from_bytes (Array.copy (ref bytes[8 ..< trimmed])) with
         | Maybe.None -> Result.Error (InvalidHeader "the header is not UTF-8")
         | Maybe.Some text ->
-            match Json.parse (ref text) with
+            match Json.parse_within 100000000 (ref text) with
             | Result.Ok (Json.Object members) ->
                 let mut entries: Vec<Entry> = Vec.empty()
                 let mut places: Vec<(i64 * i64)> = Vec.empty()
@@ -1746,6 +1768,21 @@ private def encode_safetensors_impl :: ref [(string * string)] -> ref [(string *
         match ref metadata[index] with
         | (key, value) ->
             if Maybe.is_none (ref problem) && !(String.is_well_formed key && String.is_well_formed value) then problem = Maybe.Some (InvalidHeader "the metadata is not well-formed text")
+    if Maybe.is_none (ref problem) && metadata.length > 1 then
+        if metadata.length <= 16 then
+            for index in 1i64 ..< metadata.length do
+                match ref metadata[index] with
+                | (key, _) ->
+                    for earlier in 0i64 ..< index do
+                        match ref metadata[earlier] with
+                        | (prev, _) ->
+                            if Maybe.is_none (ref problem) && prev == key then problem = Maybe.Some (InvalidHeader "two metadata entries have the same key")
+        else
+            let mut meta_names: Set<utf8string> = Set.empty()
+            for index in 0i64 ..< metadata.length do
+                match ref metadata[index] with
+                | (key, _) -> meta_names = Set.insert (Utf8String.of_str key) meta_names
+            if Set.len (ref meta_names) != metadata.length then problem = Maybe.Some (InvalidHeader "two metadata entries have the same key")
     if Maybe.is_none (ref problem) && Set.len (ref names) != tensors.length then problem = Maybe.Some (InvalidHeader "two tensors have the same name")
     match problem with
     | Maybe.Some error -> Result.Error error
@@ -1772,12 +1809,15 @@ private def encode_safetensors_impl :: ref [(string * string)] -> ref [(string *
                     offset = offset + raw.data.length
         let header = Json.to_utf8 (ref (Json.Object (Vec.to_array members)))
         let padding = (8 - header.length % 8) % 8
-        let mut output = push_u64 (header.length + padding) (Vec.with_cap (8 + header.length + padding + offset))
-        output = push_spaces padding (push_text (ref header) output)
-        for position in 0i64 ..< order.length do
-            match ref tensors[order[position]] with
-            | (_, raw) -> output = Vec.add_range (ref raw.data) output
-        Result.Ok (Vec.to_array output)
+        let header_size = header.length + padding
+        if header_size > 100000000 then Result.Error (InvalidHeader "the header is larger than 100 MB")
+        else
+            let mut output = push_u64 header_size (Vec.with_cap (8 + header_size + offset))
+            output = push_spaces padding (push_text (ref header) output)
+            for position in 0i64 ..< order.length do
+                match ref tensors[order[position]] with
+                | (_, raw) -> output = Vec.add_range (ref raw.data) output
+            Result.Ok (Vec.to_array output)
 
 // The parts of one ZIP entry that are ready to be written.
 private record Packed { name: [ubyte], crc: i64, size: i64, data: [ubyte], method: i64, offset: i64 }

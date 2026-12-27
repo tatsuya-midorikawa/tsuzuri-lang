@@ -1012,3 +1012,117 @@ fn window_of path = TensorIO.with_mmap path (\mapped -> TensorIO.view mapped)
         "E1013",
     );
 }
+
+#[test]
+fn malformed_archive_huffman_shape_and_safetensors_limits_are_checked() {
+    let source = r##"def bytes_of :: own [ubyte] -> TensorCodec.Raw = \data ->
+    TensorCodec.Raw { dtype: TensorCodec.U8, shape: [data.length], data: data }
+
+def zip_records :: own ubyte -> own ubyte -> ref [ubyte] -> [i64] = \third fourth bytes ->
+    let mut found: Vec<i64> = Vec.empty()
+    for at in 0 ..< bytes.length - 4 do
+        if bytes[at] == 80uy && bytes[at + 1] == 75uy && bytes[at + 2] == third && bytes[at + 3] == fourth then found = Vec.push_owned at found
+    Vec.to_array found
+
+def build_overlap :: own i64 -> [ubyte] = \target ->
+    let inner = Result.get (TensorCodec.encode_archive TensorCodec.Npz [("b", bytes_of [1uy, 2uy, 3uy])])
+    let mut bytes = Result.get (TensorCodec.encode_archive TensorCodec.Npz [("a", bytes_of inner), ("b", bytes_of [1uy, 2uy, 3uy])])
+    if target >= 0 then
+        let place = (zip_records 3uy 4uy (ref bytes))[target]
+        let entry = (zip_records 1uy 2uy (ref bytes))[2]
+        bytes[entry + 42] = (place % 256) as ubyte
+        bytes[entry + 43] = (place / 256) as ubyte
+    bytes
+
+test "GB94 A: overlapping ZIP entries rejected and reordered disjoint entries accepted" =
+    let separate = Result.get (TensorCodec.decode_archive (build_overlap (-1)))
+    assert (TensorCodec.archive_names (ref separate) == ["a", "b"])
+    assert ((Result.get (TensorCodec.archive_raw "b" (ref separate))).data == [1uy, 2uy, 3uy])
+    match TensorCodec.decode_archive (build_overlap 0) with
+    | Result.Error (TensorCodec.InvalidArchive _) -> ()
+    | _ -> assert false
+    match TensorCodec.decode_archive (build_overlap 1) with
+    | Result.Error (TensorCodec.InvalidArchive _) -> ()
+    | _ -> assert false
+    // Reorder the central directory entries of a valid disjoint 2-entry archive (swap the 2 CD records).
+    let valid = Result.get (TensorCodec.encode_archive TensorCodec.Npz [("first", bytes_of [10uy, 20uy]), ("second", bytes_of [30uy, 40uy, 50uy])])
+    let cds = zip_records 1uy 2uy (ref valid)
+    let eocd = (zip_records 5uy 6uy (ref valid))[0]
+    assert (cds.length == 2)
+    let cd0_start = cds[0]
+    let cd1_start = cds[1]
+    let mut reordered: Vec<ubyte> = Vec.with_cap valid.length
+    reordered = Vec.add_range (ref valid[0 ..< cd0_start]) reordered
+    reordered = Vec.add_range (ref valid[cd1_start ..< eocd]) reordered
+    reordered = Vec.add_range (ref valid[cd0_start ..< cd1_start]) reordered
+    reordered = Vec.add_range (ref valid[eocd ..< valid.length]) reordered
+    let decoded = Result.get (TensorCodec.decode_archive (Vec.to_array reordered))
+    assert (TensorCodec.archive_names (ref decoded) == ["second", "first"])
+    assert ((Result.get (TensorCodec.archive_raw "first" (ref decoded))).data == [10uy, 20uy])
+    assert ((Result.get (TensorCodec.archive_raw "second" (ref decoded))).data == [30uy, 40uy, 50uy])
+
+test "GB94 B: incomplete single-symbol Huffman codes require bit length 1" =
+    assert (Result.get (TensorCodec.inflate 100 (ref [13uy, 224uy, 129uy, 0uy, 0uy, 0uy, 0uy, 128uy, 32uy, 176uy, 230uy, 47uy, 241uy, 89uy])) == [97uy, 97uy, 97uy, 97uy])
+    match TensorCodec.inflate 100 (ref [13uy, 224uy, 129uy, 0uy, 0uy, 0uy, 0uy, 128uy, 32uy, 176uy, 230uy, 47uy, 241uy, 155uy, 0uy]) with
+    | Result.Error (TensorCodec.CorruptData _) -> ()
+    | _ -> assert false
+    assert (Result.get (TensorCodec.inflate 100 (ref [5uy, 224uy, 129uy, 8uy, 0uy, 0uy, 0uy, 0uy, 32uy, 248uy, 91uy, 31uy])) == [])
+    match TensorCodec.inflate 100 (ref [5uy, 224uy, 129uy, 8uy, 0uy, 0uy, 0uy, 128uy, 0uy, 248uy, 91uy, 31uy]) with
+    | Result.Error (TensorCodec.CorruptData _) -> ()
+    | _ -> assert false
+
+test "GB94 C: exact 2^62 product is ShapeOverflow while 2^62-1 and empty shapes preserve behavior" =
+    match TensorCodec.encode_raw (TensorCodec.Raw { dtype: TensorCodec.U8, shape: [4611686018427387904], data: [] }) with
+    | Result.Error TensorCodec.ShapeOverflow -> ()
+    | _ -> assert false
+    match TensorCodec.encode_raw (TensorCodec.Raw { dtype: TensorCodec.U8, shape: [2147483648, 2147483648], data: [] }) with
+    | Result.Error TensorCodec.ShapeOverflow -> ()
+    | _ -> assert false
+    match TensorCodec.encode_raw (TensorCodec.Raw { dtype: TensorCodec.F64, shape: [576460752303423488], data: [] }) with
+    | Result.Error TensorCodec.ShapeOverflow -> ()
+    | _ -> assert false
+    match TensorCodec.encode_raw (TensorCodec.Raw { dtype: TensorCodec.U8, shape: [4611686018427387905], data: [] }) with
+    | Result.Error TensorCodec.ShapeOverflow -> ()
+    | _ -> assert false
+    assert (Result.is_ok (TensorCodec.encode_raw (TensorCodec.Raw { dtype: TensorCodec.U8, shape: [0, 4611686018427387904], data: [] })))
+    match TensorCodec.encode_raw (TensorCodec.Raw { dtype: TensorCodec.U8, shape: [4611686018427387903], data: [] }) with
+    | Result.Error (TensorCodec.InvalidHeader _) -> ()
+    | _ -> assert false
+    match TensorCodec.encode_raw (TensorCodec.Raw { dtype: TensorCodec.F64, shape: [576460752303423487], data: [] }) with
+    | Result.Error (TensorCodec.InvalidHeader _) -> ()
+    | _ -> assert false
+
+test "GB94 E: duplicate metadata keys rejected for small and large metadata maps" =
+    let none: [(string * TensorCodec.Raw)] = []
+    assert (Result.is_ok (TensorCodec.encode_archive (TensorCodec.SafetensorsWith [("step", "1"), ("epoch", "2")]) (ref none)))
+    match TensorCodec.encode_archive (TensorCodec.SafetensorsWith [("step", "1"), ("step", "2")]) (ref none) with
+    | Result.Error (TensorCodec.InvalidHeader _) -> ()
+    | _ -> assert false
+    let many_unique = new [(string * string)](20, \index -> ($"k{index}", "v"))
+    assert (Result.is_ok (TensorCodec.encode_archive (TensorCodec.SafetensorsWith many_unique) (ref none)))
+    let many_dup = new [(string * string)](20, \index -> (if index == 19 then "k3" else $"k{index}", "v"))
+    match TensorCodec.encode_archive (TensorCodec.SafetensorsWith many_dup) (ref none) with
+    | Result.Error (TensorCodec.InvalidHeader _) -> ()
+    | _ -> assert false
+
+test "GB94 D: Safetensors 67108865-byte header round-trips and 100000001-byte header fails encode" =
+    let none: [(string * TensorCodec.Raw)] = []
+    let note_over64 = [("k", String.of_u16 (new [i16u](67108865 - 25, \_ -> 97i16u)))]
+    let encoded_over64 = Result.get (TensorCodec.encode_archive (TensorCodec.SafetensorsWith note_over64) (ref none))
+    let decoded_over64 = Result.get (TensorCodec.decode_archive encoded_over64)
+    assert ((TensorCodec.archive_metadata (ref decoded_over64)).length == 1)
+    let note_over100 = [("k", String.of_u16 (new [i16u](100000001 - 25, \_ -> 97i16u)))]
+    match TensorCodec.encode_archive (TensorCodec.SafetensorsWith note_over100) (ref none) with
+    | Result.Error (TensorCodec.InvalidHeader _) -> ()
+    | _ -> assert false
+    // Json.parse keeps its 64 MiB limit and formats TooLarge as "input too large".
+    let big_bytes = new [ubyte](67108865, \_ -> 32uy)
+    let big_text = Maybe.get (Utf8String.from_bytes big_bytes)
+    match Json.parse (ref big_text) with
+    | Result.Error error ->
+        assert (error.kind == Json.TooLarge && error.offset == 0)
+        assert (Display.display (ref error) == "json: input too large at byte 0")
+    | Result.Ok _ -> assert false
+"##;
+    assert_eq!(run_tz_test("gb94", source), 5);
+}
