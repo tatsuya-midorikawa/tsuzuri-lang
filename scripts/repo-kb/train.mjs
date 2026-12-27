@@ -104,6 +104,7 @@ const WINDOWS_PATTERNS = [
     'src/bindgen_winmd.rs',
     '.github/workflows/windows.yml',
     '.github/workflows/windows-host.yml',
+    '.github/actions/windows-msvc/',
 ];
 
 const MACOS_OR_TARGETS_PATTERNS = [
@@ -113,20 +114,23 @@ const MACOS_OR_TARGETS_PATTERNS = [
     'tests/*objc*.*',
     'tests/macos_*.*',
     'tests/tzroutine_runtime.*',
+    '.github/workflows/targets.yml',
+    '.github/workflows/targets-host.yml',
+    '.github/actions/llvm-posix/',
+    '.github/actions/macos-crash-reports/',
 ];
 
 export function ciLabelsForFiles(files) {
     const labels = new Set();
     for (const raw of files) {
         if (pathsOverlap(raw, 'src/runtime/') || pathsOverlap(raw, 'scripts/toolchain/') || pathsOverlap(raw, 'src/cache.rs')
-            || pathsOverlap(raw, '.github/actions/')) {
+            || pathsOverlap(raw, '.github/actions/release-compiler/')) {
             labels.add('ci:full');
             continue;
         }
         if (pathsOverlap(raw, 'vsc/') || pathsOverlap(raw, '.github/workflows/vscode.yml')) labels.add('ci:vscode');
         if (pathsOverlap(raw, 'spec/') || pathsOverlap(raw, 'scripts/conformance.mjs')
             || pathsOverlap(raw, 'scripts/conformance/') || pathsOverlap(raw, 'scripts/check-spec.mjs')
-            || pathsOverlap(raw, '.github/workflows/targets.yml') || pathsOverlap(raw, '.github/workflows/targets-host.yml')
             || MACOS_OR_TARGETS_PATTERNS.some(pattern => pathsOverlap(raw, pattern))) {
             labels.add('ci:targets');
         }

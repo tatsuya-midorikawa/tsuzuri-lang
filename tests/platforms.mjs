@@ -126,6 +126,12 @@ assert.ok(plainStep.includes("github.event_name == 'pull_request' && steps.prebu
 for (const step of vscodeSteps.filter(text => text.includes('actions/cache/save@') || text.startsWith('name: Compiler and launcher for the cache'))) {
   assert.ok(step.includes("github.event_name != 'pull_request'"), 'a pull request must not save the PGO compiler');
 }
+// A merge that changes an action starts the workflows that use it, and no other.
+for (const [caller, files] of [['targets', ['targets', 'targets-host']], ['windows', ['windows', 'windows-host']], ['vscode', ['vscode']]]) {
+  const used = files.flatMap(name => [...readRepository(`.github/workflows/${name}.yml`).matchAll(/uses: \.\/\.github\/actions\/(\S+)/g)].map(match => match[1]));
+  const watched = [...readRepository(`.github/workflows/${caller}.yml`).matchAll(/^ {6}- \.github\/actions\/(\S+)\/\*\*$/gm)].map(match => match[1]);
+  assert.deepEqual(watched.sort(), [...new Set(used)].sort(), `the paths of ${caller}.yml must list the actions that it uses`);
+}
 // The build must not run in Git Bash on Windows, whose PATH has another `link` before the MSVC linker.
 const buildSteps = releaseAction.split(/^ {4}- /m).filter(step => step.includes('release-compiler.mjs --build'));
 assert.deepEqual(buildSteps.map(step => [/runner\.os [!=]= 'Windows'/.exec(step)?.[0], /^ +shell: (\S+)$/m.exec(step)?.[1]]),

@@ -38,7 +38,7 @@ on:
       - README.md
       - Cargo.*
       - LICENSE
-      - .github/actions/**
+      - .github/actions/release-compiler/**
       - .github/workflows/vscode.yml
 
 permissions:

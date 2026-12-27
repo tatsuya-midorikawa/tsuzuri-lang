@@ -969,16 +969,16 @@ test('train_partitions_disjoint_lanes_and_respects_exclusions_and_hotspots', () 
 
 test('train_shared_gates_glob_directories_and_paginated_prs', () => {
     // Shared cross-platform paths and bare/slash directories classify all required gates.
-    for (const shared of ['scripts/toolchain/bundle.mjs', 'scripts/toolchain/', 'scripts/toolchain', 'src/runtime/net.c', 'src/runtime/', 'src/runtime', 'src/cache.rs', '.github/actions/release-compiler/action.yml']) {
+    for (const shared of ['scripts/toolchain/bundle.mjs', 'scripts/toolchain/', 'scripts/toolchain', 'src/runtime/net.c', 'src/runtime/', 'src/runtime', 'src/cache.rs', '.github/actions/release-compiler/action.yml', '.github/actions/']) {
         assert.deepEqual(ciLabelsForFiles([shared]), ['ci:full'], shared);
     }
     for (const vscPath of ['vsc/', 'vsc', 'vsc/src/extension.ts', '.github/workflows/vscode.yml']) {
         assert.deepEqual(ciLabelsForFiles([vscPath]), ['ci:vscode'], vscPath);
     }
-    for (const targetPath of ['spec/', 'spec', 'scripts/conformance/', 'scripts/conformance', 'scripts/conformance.mjs', '.github/workflows/targets.yml', '.github/workflows/targets-host.yml']) {
+    for (const targetPath of ['spec/', 'spec', 'scripts/conformance/', 'scripts/conformance', 'scripts/conformance.mjs', '.github/workflows/targets.yml', '.github/workflows/targets-host.yml', '.github/actions/llvm-posix/action.yml', '.github/actions/macos-crash-reports/action.yml']) {
         assert.deepEqual(ciLabelsForFiles([targetPath]), ['ci:targets'], targetPath);
     }
-    for (const winPath of ['.github/workflows/windows-host.yml', 'tests/windows.rs', 'tests/windows_launch.c', 'tests/windows-pe.mjs', 'tests/os_windows_reference.c', 'src/winres.rs', 'tests/bindgen_winmd.mjs']) {
+    for (const winPath of ['.github/workflows/windows-host.yml', '.github/actions/windows-msvc/action.yml', 'tests/windows.rs', 'tests/windows_launch.c', 'tests/windows-pe.mjs', 'tests/os_windows_reference.c', 'src/winres.rs', 'tests/bindgen_winmd.mjs']) {
         assert.deepEqual(ciLabelsForFiles([winPath]), ['ci:windows'], winPath);
     }
     assert.deepEqual(ciLabelsForFiles(['tests/tzroutine_runtime.c']), ['ci:targets']);

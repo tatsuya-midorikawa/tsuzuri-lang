@@ -34,7 +34,8 @@ on:
       - docs/**
       - Cargo.*
       - .config/**
-      - .github/actions/**
+      - .github/actions/release-compiler/**
+      - .github/actions/windows-msvc/**
       - .github/workflows/windows.yml
       - .github/workflows/windows-host.yml
   pull_request:

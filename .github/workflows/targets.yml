@@ -34,7 +34,9 @@ on:
       - scripts/conformance.mjs
       - scripts/conformance/**
       - scripts/check-spec.mjs
-      - .github/actions/**
+      - .github/actions/llvm-posix/**
+      - .github/actions/macos-crash-reports/**
+      - .github/actions/release-compiler/**
       - .github/workflows/targets.yml
       - .github/workflows/targets-host.yml
   pull_request:
