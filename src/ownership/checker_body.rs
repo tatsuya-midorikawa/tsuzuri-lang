@@ -7973,9 +7973,18 @@ impl<'a, 'run> Checker<'a, 'run> {
             return;
         }
         let mut others = Value::default();
-        for index in 0..scheme.parameters.len() {
+        for (index, argument) in arguments.iter().enumerate().take(scheme.parameters.len()) {
             if !callbacks.iter().any(|(callback, ..)| *callback == index) {
-                others.absorb(&value(self, index));
+                let arg = value(self, index);
+                if builtin == crate::check::Builtin::ArraySortWith {
+                    if matches!(argument.kind, E::BorrowOperand(_)) {
+                        others.absorb(&arg);
+                    } else {
+                        others.absorb(&self.pop_contents_value(&arg));
+                    }
+                } else {
+                    others.absorb(&arg);
+                }
             }
         }
         // The locks lend their callbacks a borrow of the locked value (`Arg::locked`).
@@ -11496,6 +11505,26 @@ impl<'a, 'run> Checker<'a, 'run> {
                             == Some(crate::check::Builtin::VecPopUnchecked) =>
                     {
                         let popped = self.pop_contents_value(&value);
+                        non_direct_added = true;
+                        current.non_direct_share = true;
+                        current.absorb(&popped);
+                    }
+                    // GB52: `Array.__sort_with_value` copies `Copy` elements into a new array and
+                    // uses the comparer only to order them, so its result carries only the loans
+                    // stored in the input array's elements and neither borrows the slice nor keeps
+                    // the comparer's loans.
+                    None if index == 0
+                        && self.builtin_called(callee)
+                            == Some(crate::check::Builtin::ArraySortWith) => {}
+                    None if index == 1
+                        && self.builtin_called(callee)
+                            == Some(crate::check::Builtin::ArraySortWith) =>
+                    {
+                        let popped = if matches!(argument.kind, E::BorrowOperand(_)) {
+                            value.clone()
+                        } else {
+                            self.pop_contents_value(&value)
+                        };
                         non_direct_added = true;
                         current.non_direct_share = true;
                         current.absorb(&popped);

@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | GA27・A28・A31・C18・C22・C23・PR45 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（std の関数と要素の型の組み合わせを順に検査して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜7 の修正は、ソースの複製に当てて試した。リポジトリのテストは、関係するものだけを実行した） |
 | 承認 | 不要（公開する型と結果を変えず、仕様が認める要素の型を受理するだけである） |
 | 影響 | `PriorityQueue`・`SmallVec`・`Map`・`HashMap`・`HashSet`・`Vec`・`List`・`Array` の 44 関数（「現状」の表）。型検査の後の所有権の検査で拒否されるので、すべてのターゲットと最適化レベルで同じである。`i64` などの要素では起きない |
@@ -113,14 +113,14 @@ $ tsuzuri check Main.tz
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムを `tsuzuri check` が受理し、7 つの関数を `main` から呼ぶと、`-O0`・`-O3`・`--backend fast` と wasm32 で同じ正しい値を返す
-- [ ] 表の 44 関数が、`i64 -> i64`、`ref i64`、関数のフィールドを持つレコードの要素（C の `HashSet.remove` と `Vec.remove` は、参照のフィールドと手書きの `Eq`・`Hash` を持つレコード）で受理される
-- [ ] 関数の要素を呼び出す比較とキーが受理される: `[\() -> 2, \() -> 1]` に対する `Array.sort_with_mut (\x y -> x () - y ())` と `Array.sort_by_mut (\x -> x ())`、文字列を捕捉した関数の配列でも同じ
-- [ ] 比較の関数が、受け取った要素（ローカルの文字列の参照を捕捉した関数）を、外の `Mutex` の中の配列へ保存するプログラムは、拒否されたままである
-- [ ] 寿命の短い借用を `PriorityQueue.push_mut`・`SmallVec.push_mut` で保存するプログラムは `E1013`、要素を借用したままコンテナを変えるプログラムは `E1014` のまま拒否される
-- [ ] `i64`・`string`・`f64` の要素の結果が変わらない。`cargo nextest run --locked --test suite_stdlib` の `priority_queue::`・`small_vec::`・`hash_map::`・`map_set::`・`list_fsharp::`・`array_fsharp::`・`vec_dotnet::` と、`--test suite_ownership mutable_slices::` が成功する
-- [ ] `PriorityQueue.pop_mut`・`push_mut` と `SmallVec.push_mut` が、容量の足りるときに割り当てをしない（`Alloc.since` で 0 バイト）
-- [ ] 1,000,000 個の `i64` の組の `List.unzip` と、100,000 個の `i64` の `Array.sort_by_mut` の時間が、同じマシンで測った今の版より 10% を超えて長くならない
+- [x] 再現プログラムを `tsuzuri check` が受理し、7 つの関数を `main` から呼ぶと、`-O0`・`-O3`・`--backend fast` と wasm32 で同じ正しい値を返す
+- [x] 表の 44 関数が、`i64 -> i64`、`ref i64`、関数のフィールドを持つレコードの要素（C の `HashSet.remove` と `Vec.remove` は、参照のフィールドと手書きの `Eq`・`Hash` を持つレコード）で受理される
+- [x] 関数の要素を呼び出す比較とキーが受理される: `[\() -> 2, \() -> 1]` に対する `Array.sort_with_mut (\x y -> x () - y ())` と `Array.sort_by_mut (\x -> x ())`、文字列を捕捉した関数の配列でも同じ
+- [x] 比較の関数が、受け取った要素（ローカルの文字列の参照を捕捉した関数）を、外の `Mutex` の中の配列へ保存するプログラムは、拒否されたままである
+- [x] 寿命の短い借用を `PriorityQueue.push_mut`・`SmallVec.push_mut` で保存するプログラムは `E1013`、要素を借用したままコンテナを変えるプログラムは `E1014` のまま拒否される
+- [x] `i64`・`string`・`f64` の要素の結果が変わらない。`cargo nextest run --locked --test suite_stdlib` の `priority_queue::`・`small_vec::`・`hash_map::`・`map_set::`・`list_fsharp::`・`array_fsharp::`・`vec_dotnet::` と、`--test suite_ownership mutable_slices::` が成功する
+- [x] `PriorityQueue.pop_mut`・`push_mut` と `SmallVec.push_mut` が、容量の足りるときに割り当てをしない（`Alloc.since` で 0 バイト）
+- [x] 1,000,000 個の `i64` の組の `List.unzip` と、100,000 個の `i64` の `Array.sort_by_mut` の時間が、同じマシンで測った今の版より 10% を超えて長くならない
 
 ## 対象外
 
@@ -129,3 +129,21 @@ $ tsuzuri check Main.tz
 - `sort_by_mut` などの NaN のキーの順（GB53。`std/Array.tz` の同じ場所を変えるので、片方をマージしてからもう片方を始める）。
 - 開発用のビルドの `check_copy_inventory`（`src/llvm.rs` 5547 行）が、関数の要素のリスト 2 つをタプルで受けてラムダに渡すプログラムを `tsuzuri build` すると止まること。今の std だけを使う `let (even, odd) = (List.filter …, List.filter …)` でも起きる別の不具合で、リリース版は正しく動く。8 の表のテストは、結果の長さを読む形にすれば触れない。
 - std のラムダの中で起きたエラー（`Array.group_by` など）が、利用者のファイルの位置を示さないこと。
+
+## 実装と検証（2026-12-27）
+
+- 実施した手順: 進め方 1〜8 をすべて実装した。
+  - A: `std/PriorityQueue.tz`（`sift_down_hole`・`push_mut`・`grow_mut`・古いコメントと未使用 `grown_capacity` の削除）、`std/SmallVec.tz`（`push_mut`・`extend_slice`・`set_mut`・`to_array`）、`src/polymorph.rs`（`Builtin::VecPushMutStd` 許可モジュールへ `PriorityQueue`・`SmallVec` を追加）。
+  - B: `std/Map.tz`（`change` での直接読み出しと `value_at` コメント修正）。
+  - C: `std/HashMap.tz`（`get`・`find_slot`・`remove_ref`・`remove`）、`std/Vec.tz`（`remove`）。
+  - D・E: `std/List.tz`（`Vec.push_mut` 化、`list_of`・`array_of` 導入、`unzip`・`unzip3`・`group_by`・乱数関数群）、`std/Array.tz`（`group_by` インライン化、乱数関数群の書き換え）。
+  - F: `std/Array.tz`（`sort_with_mut` で `Array.__sort_with_value` 直接呼び出し、`sort_by_mut` で `Vec.push_owned` による収集と `Array.write` 書き戻し）、`src/ownership/checker_body.rs`（`eval_call` と `builtin_stores` における `Builtin::ArraySortWith` の `pop_contents_value` 扱い。一時借用 `E::BorrowOperand` の場合は値自身のローンを保持）。
+  - テストと文書: `tests/std_element_types.rs` 新設、`tests/suite_stdlib.rs` 登録、`tests/mutable_slices.rs` の 2 関数を受理確認へ更新、`docs/language/05-control-and-expressions.md` の `PriorityQueue` 節コメント更新。
+- 実行した検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_element_types) | test(std_argument_order) | test(std_name_ledger) | test(priority_queue::) | test(small_vec::) | test(hash_map::) | test(map_set::) | test(list_fsharp::) | test(array_fsharp::) | test(vec_dotnet::)'`: 93 passed, 0 failed（`std_element_types` 3 件、`std_argument_order` 23 件、`std_name_ledger` 6 件を含む）
+  - `cargo nextest run --locked --test suite_ownership --status-level pass -E 'test(mutable_slices::)'`: 27 passed, 0 failed
+  - 7 関数再現プログラム実行: `--backend fast`・`-O3` ともに `total=9` で一致（native `-O0`/`-O3`・wasm32 `-O0`/`-O3` は `std_element_types::gb52_runtime_behavior_native_and_wasm` で検証）
+  - 性能確認（`-O3`、同一マシン）: 1,000,000 組 `List.unzip` 2.96 ms → 3.06 ms（最速値）、100,000 要素 `Array.sort_by_mut` 2.35 ms → 2.22 ms（最速値）
+- 変更したファイル: `std/PriorityQueue.tz`, `std/SmallVec.tz`, `std/Map.tz`, `std/HashMap.tz`, `std/Vec.tz`, `std/List.tz`, `std/Array.tz`, `src/polymorph.rs`, `src/ownership/checker_body.rs`, `tests/std_element_types.rs`, `tests/suite_stdlib.rs`, `tests/mutable_slices.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GB52-std-functions-reject-function-and-reference-elements.md`

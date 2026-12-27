@@ -360,7 +360,7 @@ private def delete_at :: own Map<'key, 'value> -> i64 -> i64 -> Map<'key, 'value
             match remove_at entries offset with
             | (remaining, _removed) -> shrink (put_chunk hole chunk remaining (count - 1)) chunk
 
-/// The value at `offset` of chunk `chunk`, copied through its own region-quantified parameter so a borrowed `'value` releases the loan on `map`.
+/// The value at `offset` of chunk `chunk`.
 @inline
 private def value_at { r } :: Copy<'value> => ref { r } Map<'key, 'value> -> i64 -> i64 -> 'value = \map chunk offset ->
     if chunk == 0 then map.head[offset].value else map.rest[chunk - 1][offset].value
@@ -399,7 +399,7 @@ def change :: (Ord<'key>, Copy<'value>) => own 'key -> own (Maybe<'value> -> May
     else
         let (chunk, offset) = locate_checked (ref map) (ref key)
         if offset >= 0 then
-            let current = value_at (ref map) chunk offset
+            let current = if chunk == 0 then map.head[offset].value else map.rest[chunk - 1][offset].value
             match f (Maybe.Some current) with
             | Maybe.Some value -> replace_value map chunk offset value
             | Maybe.None -> delete_at map chunk offset

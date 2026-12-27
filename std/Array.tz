@@ -1853,8 +1853,6 @@ def count_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key)
             Array.write owner (current + 1) (ref mut counts)
         new [('key * i64)](keys.length, \group -> (keys[group], counts[group]))
 
-private def group_values :: Copy<'a> => ref ['a] -> ref [i64] -> own i64 -> own i64 -> ['a] = \values order start size -> new ['a](size, \offset -> values[order[start + offset]])
-
 /// Each key under `projection` with the elements that have it, in order of first occurrence.
 ///
 /// @complexity expected O(n), worst O(n * n)
@@ -1884,7 +1882,9 @@ def group_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key)
             let position = cursors[owner]
             Array.write position index (ref mut order)
             Array.write owner (position + 1) (ref mut cursors)
-        new [('key * ['a])](count, \member -> (keys[member], group_values values (ref order) starts[member] sizes[member]))
+        new [('key * ['a])](count, \member ->
+            let start = starts[member]
+            (keys[member], new ['a](sizes[member], \offset -> values[order[start + offset]])))
 
 // ---- Sorting ----
 
@@ -1982,7 +1982,7 @@ private def overwrite :: Copy<'a> => ref mut ['a..] -> ref ['a] -> unit = \targe
 /// values
 /// ```
 def sort_with_mut :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] -> unit = \comparer values ->
-    let sorted = sort_with comparer values
+    let sorted = Array.__sort_with_value comparer values
     overwrite values (ref sorted)
 
 /// Sorts an exclusive slice in place by a key, stably. Unlike `sort_mut`, it needs a temporary array.
@@ -1995,8 +1995,17 @@ def sort_with_mut :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] -> unit
 /// values
 /// ```
 def sort_by_mut :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref mut ['a..] -> unit = \projection values ->
-    let sorted = sort_by projection values
-    overwrite values (ref sorted)
+    let keys = keys_of projection values
+    let order = key_order (ref keys) false
+    let mut sorted: Vec<'a> = Vec.with_cap values.length
+    let mut position = 0
+    while position < values.length do
+        sorted = Vec.push_owned values[order[position]] sorted
+        position = position + 1
+    let mut index = 0
+    while index < values.length do
+        Array.write index sorted[index] values
+        index = index + 1
 
 /// Sorts an exclusive slice in place, stably and without allocating: the order of `Array.sort` for arrays without NaN
 /// (it does not move a NaN last). Insertion sorts blocks of 20 elements, then merges them by rotation (SymMerge, as
@@ -2237,7 +2246,7 @@ def random_sample_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref ['a] -> 
     while index < count do
         Array.swap_in index (draw randomizer index source.length) (ref mut pool)
         index = index + 1
-    sub 0 count pool
+    Vec.to_array (Vec.truncate count (Vec.of_array pool))
 
 private def next_unit :: own Random.Pcg -> (f64 * Random.Pcg) = \generator ->
     match Random.pcg_next_u64 generator with
@@ -2338,7 +2347,7 @@ def random_sample_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref ['a] -> (
             Array.swap_in index other (ref mut pool)
             state = next
         index = index + 1
-    (sub 0 count pool, state)
+    (Vec.to_array (Vec.truncate count (Vec.of_array pool)), state)
 
 /// Runs `use` with a generator seeded from the operating system.
 private def entropy :: own (Random.Pcg -> 'b) -> IO<Result<'b, Os.Error>> = \use -> IO.map (\seeded ->
@@ -2394,8 +2403,9 @@ def random_shuffle :: Copy<'a> => own ['a] -> IO<Result<['a], Os.Error>> = \sour
 ///     0
 /// ```
 def random_choice :: Copy<'a> => own ['a] -> IO<Result<'a, Os.Error>> = \source -> entropy (\generator ->
-    match random_choice_with generator (ref source) with
-    | (item, _) -> item)
+    assert (source.length > 0)
+    match draw_with generator 0 source.length with
+    | (index, _) -> source[index])
 
 /// `count` random elements that can repeat, from a generator seeded from the operating system when the action runs.
 ///
@@ -2410,8 +2420,18 @@ def random_choice :: Copy<'a> => own ['a] -> IO<Result<'a, Os.Error>> = \source 
 ///     0
 /// ```
 def random_choices :: Copy<'a> => own i64 -> own ['a] -> IO<Result<['a], Os.Error>> = \count source -> entropy (\generator ->
-    match random_choices_with generator count (ref source) with
-    | (items, _) -> items)
+    assert (count >= 0 && (count == 0 || source.length > 0))
+    let mut state = generator
+    let mut picks: Vec<i64> = Vec.with_cap count
+    let mut taken = 0
+    while taken < count do
+        match draw_with state 0 source.length with
+        | (index, next) ->
+            Vec.push_mut index (ref mut picks)
+            state = next
+        taken = taken + 1
+    let chosen = Vec.to_array picks
+    new ['a](count, \i -> source[chosen[i]]))
 
 /// `count` distinct random elements, from a generator seeded from the operating system when the action runs.
 ///
@@ -2426,5 +2446,14 @@ def random_choices :: Copy<'a> => own i64 -> own ['a] -> IO<Result<['a], Os.Erro
 ///     0
 /// ```
 def random_sample :: Copy<'a> => own i64 -> own ['a] -> IO<Result<['a], Os.Error>> = \count source -> entropy (\generator ->
-    match random_sample_with generator count (ref source) with
-    | (items, _) -> items)
+    assert (count >= 0 && count <= source.length)
+    let mut pool = source
+    let mut state = generator
+    let mut index = 0
+    while index < count do
+        match draw_with state index pool.length with
+        | (other, next) ->
+            Array.swap_in index other (ref mut pool)
+            state = next
+        index = index + 1
+    Vec.to_array (Vec.truncate count (Vec.of_array pool)))

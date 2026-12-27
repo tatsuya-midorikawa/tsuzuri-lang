@@ -3194,8 +3194,10 @@ impl Checker<'_> {
             ));
         }
         if builtin == Builtin::VecPushMutStd
-            && !(matches!(self.module, "Vec" | "HashMap" | "Arena" | "Iter")
-                && self.names.origin(self.module) == ModuleOrigin::Std)
+            && !(matches!(
+                self.module,
+                "Vec" | "HashMap" | "Arena" | "Iter" | "PriorityQueue" | "SmallVec"
+            ) && self.names.origin(self.module) == ModuleOrigin::Std)
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,

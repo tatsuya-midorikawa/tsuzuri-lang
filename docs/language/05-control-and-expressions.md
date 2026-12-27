@@ -1279,7 +1279,7 @@ def main :: unit -> i32 = \() ->
 - **構築と検査**: `empty`（$O(1)$・確保なし）、`with_cap`（負数はトラップ）、`of_array`・`of_seq`（Floyd のボトムアップ法による $O(n)$ 構築）、`len`・`cap`・`is_empty`・`peek`（先頭要素と優先度の共有借用 `Maybe<(ref 'element * ref 'priority)>`）・`iter`（内部配列順の未整列反復 `Seq<(ref 'element * ref 'priority)>`）。
 - **所有渡し版とインプレース版**:
   - 所有渡し版（`push`・`pop`・`pop_push`・`push_pop`・`clear`・`grow`・`shrink`）は非 `Copy` 型やユーザー `Drop` 型を含む任意の `'element`・`'priority` で動作します。`push`・`pop`・`pop_push` は冗長な `Vec.truncate` を省き、フル 4 子内部ノードに対する 2 段トーナメント比較で最小子を選択します。`pop_push` および `push_pop` は単一の `sift_down` のみで先頭置換を完了し、非空時は再確保を行いません（`push_pop` は空または新要素が最小以下のとき即座に返却します）。`clear` は要素を解放しつつ内部バッファ容量を保持します。
-  - 排他参照版（`push_mut`・`clear_mut` は任意型、`pop_mut`・`pop_push_mut`・`push_pop_mut`・`grow_mut` は現行の `Vec` 組み込み制約により `Copy` 型を対象）は、フル 4 子 2 段トーナメント比較と単一代入の hole sifting によりバッファ容量を保持したまま再確保ゼロで反復利用できます（`clear_mut` も容量を保持します）。
+  - 排他参照版（`push_mut`・`clear_mut` は任意型、`pop_mut`・`pop_push_mut`・`push_pop_mut`・`grow_mut` は `Copy` 型を対象）は、フル 4 子 2 段トーナメント比較と単一代入の hole sifting によりバッファ容量を保持したまま再確保ゼロで反復利用できます（`clear_mut` も容量を保持します）。
 
 ### SmallBytes / SmallVec
 

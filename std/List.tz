@@ -53,6 +53,15 @@ private def of_vec :: own Vec<'a> -> [|'a|] = \items ->
             moving = false
     result
 
+/// Converts an owned array to a list without borrowing a local binding.
+private def list_of :: Copy<'a> => own ['a] -> [|'a|] = \items -> Array.to_list (Vec.to_array (Vec.of_array items))
+
+/// Converts an owned list to an array without borrowing a local binding.
+private def array_of :: Copy<'a> => own [|'a|] -> ['a] = \values ->
+    let mut items = Vec.with_cap values.length
+    for value in values do Vec.push_mut value (ref mut items)
+    Vec.to_array items
+
 /// A list of the arrays of `arrays`, in order.
 private def lists_of :: Copy<'a> => ref [['a]] -> [|[|'a|]|] = \arrays -> new [|[|'a|]|](arrays.length, \index -> Array.to_list (ref arrays[index]))
 
@@ -190,7 +199,7 @@ private def prefix :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \count value
     let mut index = 0
     for value in values do
         if index == count then break
-        taken = Vec.push_owned value taken
+        Vec.push_mut value (ref mut taken)
         index = index + 1
     Array.to_list (Vec.to_array taken)
 
@@ -493,7 +502,7 @@ def map_fold :: Copy<'a> => own ('state -> 'a -> ('b * 'state)) -> own 'state ->
     for value in values do
         match mapping state value with
         | (item, next) ->
-            mapped = Vec.push_owned item mapped
+            Vec.push_mut item (ref mut mapped)
             state = next
     (of_vec mapped, state)
 
@@ -939,8 +948,8 @@ def partition :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> ([|'a|] * [|'a|])
     let mut accepted = Vec.empty()
     let mut rejected = Vec.empty()
     for value in values do
-        if predicate value then accepted = Vec.push_owned value accepted
-        else rejected = Vec.push_owned value rejected
+        if predicate value then Vec.push_mut value (ref mut accepted)
+        else Vec.push_mut value (ref mut rejected)
     (Array.to_list (Vec.to_array accepted), Array.to_list (Vec.to_array rejected))
 
 /// The `Ok` values and the `Error` values of `partitioner` on the elements, each in order.
@@ -955,8 +964,8 @@ def partition_with :: Copy<'a> => own ('a -> Result<'b, 'c>) -> ref [|'a|] -> ([
     let mut right = Vec.empty()
     for value in values do
         match partitioner value with
-        | Result.Ok item -> left = Vec.push_owned item left
-        | Result.Error item -> right = Vec.push_owned item right
+        | Result.Ok item -> Vec.push_mut item (ref mut left)
+        | Result.Error item -> Vec.push_mut item (ref mut right)
     (of_vec left, of_vec right)
 
 // ---- Aggregates ----
@@ -1209,7 +1218,7 @@ def zip3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => ref [|'a|] -> ref [|'b|] -> ref [|
 /// ```
 def unzip :: (Copy<'a>, Copy<'b>) => ref [|('a * 'b)|] -> ([|'a|] * [|'b|]) = \pairs ->
     match Array.unzip (List.to_array pairs) with
-    | (left, right) -> (Array.to_list (ref left), Array.to_list (ref right))
+    | (left, right) -> (list_of left, list_of right)
 
 /// The first, the second and the third items of `triples`, as three lists.
 ///
@@ -1220,7 +1229,7 @@ def unzip :: (Copy<'a>, Copy<'b>) => ref [|('a * 'b)|] -> ([|'a|] * [|'b|]) = \p
 /// ```
 def unzip3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => ref [|('a * 'b * 'c)|] -> ([|'a|] * [|'b|] * [|'c|]) = \triples ->
     match Array.unzip3 (List.to_array triples) with
-    | (first, second, third) -> (Array.to_list (ref first), Array.to_list (ref second), Array.to_list (ref third))
+    | (first, second, third) -> (list_of first, list_of second, list_of third)
 
 /// Every pair of an element of `left` and an element of `right`, ordered by `left` first.
 ///
@@ -1494,7 +1503,7 @@ def group_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key)
     let groups = Array.group_by projection (List.to_array values)
     new [|('key * [|'a|])|](groups.length, \index ->
         match groups[index] with
-        | (key, members) -> (key, Array.to_list (ref members)))
+        | (key, members) -> (key, list_of members))
 
 // ---- Sorting ----
 
@@ -1566,7 +1575,7 @@ def random_shuffle_by :: Copy<'a> => own (unit -> f64) -> ref [|'a|] -> [|'a|] =
 /// ```
 def random_shuffle_with :: Copy<'a> => own Random.Pcg -> ref [|'a|] -> ([|'a|] * Random.Pcg) = \generator values ->
     match Array.random_shuffle_with generator (List.to_array values) with
-    | (shuffled, next) -> (Array.to_list (ref shuffled), next)
+    | (shuffled, next) -> (list_of shuffled, next)
 
 /// A random element. `randomizer` returns numbers in `[0, 1)`; any other number traps, as does an empty `values`.
 ///
@@ -1610,7 +1619,7 @@ def random_choices_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref [|'a|] 
 /// ```
 def random_choices_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref [|'a|] -> ([|'a|] * Random.Pcg) = \generator count values ->
     match Array.random_choices_with generator count (List.to_array values) with
-    | (chosen, next) -> (Array.to_list (ref chosen), next)
+    | (chosen, next) -> (list_of chosen, next)
 
 /// `count` random elements, each of which is chosen at most once. `count` outside `0 .. values.length` traps.
 ///
@@ -1633,12 +1642,12 @@ def random_sample_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref [|'a|] -
 /// ```
 def random_sample_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref [|'a|] -> ([|'a|] * Random.Pcg) = \generator count values ->
     match Array.random_sample_with generator count (List.to_array values) with
-    | (sampled, next) -> (Array.to_list (ref sampled), next)
+    | (sampled, next) -> (list_of sampled, next)
 
 /// The list of an action that gives an array.
 private def listed :: Copy<'a> => own IO<Result<['a], Os.Error>> -> IO<Result<[|'a|], Os.Error>> = \action -> IO.map (\outcome ->
     match outcome with
-    | Result.Ok items -> Result.Ok (Array.to_list (ref items))
+    | Result.Ok items -> Result.Ok (list_of items)
     | Result.Error error -> Result.Error error) action
 
 /// A shuffled copy of `values`, from a generator seeded from the operating system when the action runs.
@@ -1653,7 +1662,7 @@ private def listed :: Copy<'a> => own IO<Result<['a], Os.Error>> -> IO<Result<[|
 ///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
-def random_shuffle :: Copy<'a> => own [|'a|] -> IO<Result<[|'a|], Os.Error>> = \values -> listed (Array.random_shuffle (List.to_array values))
+def random_shuffle :: Copy<'a> => own [|'a|] -> IO<Result<[|'a|], Os.Error>> = \values -> listed (Array.random_shuffle (array_of values))
 
 /// A random element, from a generator seeded from the operating system when the action runs. An empty `values` traps
 /// then.
@@ -1668,7 +1677,7 @@ def random_shuffle :: Copy<'a> => own [|'a|] -> IO<Result<[|'a|], Os.Error>> = \
 ///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
-def random_choice :: Copy<'a> => own [|'a|] -> IO<Result<'a, Os.Error>> = \values -> Array.random_choice (List.to_array values)
+def random_choice :: Copy<'a> => own [|'a|] -> IO<Result<'a, Os.Error>> = \values -> Array.random_choice (array_of values)
 
 /// `count` random elements that can repeat, from a generator seeded from the operating system when the action runs.
 ///
@@ -1682,7 +1691,7 @@ def random_choice :: Copy<'a> => own [|'a|] -> IO<Result<'a, Os.Error>> = \value
 ///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
-def random_choices :: Copy<'a> => own i64 -> own [|'a|] -> IO<Result<[|'a|], Os.Error>> = \count values -> listed (Array.random_choices count (List.to_array values))
+def random_choices :: Copy<'a> => own i64 -> own [|'a|] -> IO<Result<[|'a|], Os.Error>> = \count values -> listed (Array.random_choices count (array_of values))
 
 /// `count` distinct random elements, from a generator seeded from the operating system when the action runs.
 ///
@@ -1696,4 +1705,4 @@ def random_choices :: Copy<'a> => own i64 -> own [|'a|] -> IO<Result<[|'a|], Os.
 ///     | Error _ -> do! IO.puts "no entropy"
 ///     0
 /// ```
-def random_sample :: Copy<'a> => own i64 -> own [|'a|] -> IO<Result<[|'a|], Os.Error>> = \count values -> listed (Array.random_sample count (List.to_array values))
+def random_sample :: Copy<'a> => own i64 -> own [|'a|] -> IO<Result<[|'a|], Os.Error>> = \count values -> listed (Array.random_sample count (array_of values))

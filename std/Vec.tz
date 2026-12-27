@@ -436,7 +436,9 @@ def remover :: Eq<'a> => ref 'a -> own Vec<'a> -> (Vec<'a> * bool) = \item value
 /// match Vec.remove 2 (Vec.of_array [1, 2, 3, 2]) with
 /// | (rest, found) -> $"{Vec.to_array rest} {found}"
 /// ```
-def remove :: Eq<'a> => own 'a -> own Vec<'a> -> (Vec<'a> * bool) = \item values -> remover (ref item) values
+def remove :: Eq<'a> => own 'a -> own Vec<'a> -> (Vec<'a> * bool) = \item values ->
+    let index = index_ofr (ref item) (ref values)
+    if index >= 0 then (remove_at index values, true) else (values, false)
 
 /// Moves the elements that the predicate rejects to the front, in order, and returns their number. The predicate runs
 /// once for each element, in order; the other elements end up behind them in no particular order.
