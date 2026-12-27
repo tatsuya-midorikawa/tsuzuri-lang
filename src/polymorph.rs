@@ -4550,6 +4550,11 @@ impl Checker<'_> {
 
     pub(super) fn finish(&mut self, body: &mut TypedExpr) -> Result<(), Diagnostic> {
         self.inference.apply_defaults();
+        for (ty, span) in std::mem::take(&mut self.undecided_discards) {
+            if matches!(self.inference.resolve(&ty), Type::Infer(_)) {
+                self.inference.unify(&ty, &Type::Unit, &self.types, span)?;
+            }
+        }
         self.solve_families(true)?;
         // GA47: enforce GA29 D8 for read-callback adapters whose referent was still open when
         // checked and later resolved to a heap-owning `Copy` type.

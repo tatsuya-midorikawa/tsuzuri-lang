@@ -13880,6 +13880,7 @@ struct CheckerWatermark {
     return_scope: ReturnScope,
     computation_depth: usize,
     undecided_borrows_len: usize,
+    undecided_discards_len: usize,
     deferred_heap_adapters_len: usize,
     undecided_compound_targets_len: usize,
     undecided_compound_elements_len: usize,
@@ -13985,6 +13986,9 @@ struct Checker<'a> {
     discarded_do_hints: Vec<Type>,
     /// Operands of keyword `ref` whose type was still unknown; `finish` rejects any that became references.
     undecided_borrows: Vec<(Type, Span)>,
+    /// GD35: values discarded by `expr;` whose type was still `Infer` when checked; `finish` defaults
+    /// any still-undecided ones (such as `unreachable ();`) to `unit`.
+    pub(super) undecided_discards: Vec<(Type, Span)>,
     /// GA47: read-callback adapters whose referent was still open when checked; `finish` enforces
     /// GA29 D8 if the referent later resolves to a heap-owning `Copy` type.
     deferred_heap_adapters: Vec<DeferredHeapAdapter>,

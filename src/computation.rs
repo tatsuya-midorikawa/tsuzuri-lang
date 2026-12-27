@@ -3749,7 +3749,24 @@ impl Checker<'_> {
                 .as_ref()
                 .map(|ty| self.annotation(ty))
                 .transpose()?;
-            let value = self.expression(&binding.value, expected.as_ref())?;
+            let is_generated_discard = expected.is_none()
+                && binding.name.text == "_"
+                && binding.name.provenance == Provenance::Generated
+                && binding.pattern.is_none();
+            let discarded_hint = (is_generated_discard
+                && value_has_implicit_computation(&binding.value))
+            .then(|| self.inference.fresh());
+            let value = if let Some(hint) = &discarded_hint {
+                self.discarded_do_hints.push(hint.clone());
+                let res = self.expression(&binding.value, Some(hint));
+                self.discarded_do_hints.pop();
+                res?
+            } else {
+                self.expression(&binding.value, expected.as_ref())?
+            };
+            if is_generated_discard && matches!(self.inference.resolve(&value.ty), Type::Infer(_)) {
+                self.undecided_discards.push((value.ty.clone(), value.span));
+            }
             self.require_use(&binding, &value.ty)?;
             let local = self.bind(&binding.name, value.ty.clone(), binding.mutable);
             prefix.push((local, value));

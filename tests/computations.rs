@@ -3826,3 +3826,65 @@ fn gd94_spaced_bang_reads_as_logical_not() {
         assert_eq!(err.code, "E1003", "{source}\n{}", err.message);
     }
 }
+
+#[test]
+fn gd35_semicolon_discard_in_implicit_computation_bodies() {
+    let main_src = r#"def plain :: i64 -> i64 = \x ->
+    x + 10;
+    x * 2
+
+def logged :: i64 -> i64 = \x ->
+    do Debug.print "step"
+    x + 10;
+    x * 2
+
+def printed :: i64 -> i64 = \x ->
+    do! IO.puts "step"
+    x + 10;
+    x * 2
+
+test "gd35 reproducer" =
+    assert ($"{plain 1} {logged 1} {printed 1}" == "2 2 2")
+"#;
+    let main_mod = analyze_modules(&[("Main.tz", main_src)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let report =
+        tsuzuri::driver::run_tests(&main_mod, &tsuzuri::driver::TestOptions::default()).unwrap();
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0]
+    );
+
+    let accepted = [
+        // let!, brace block, top-level, nested if / if let / for / while inside do! body
+        "def with_let_bang :: i64 -> i64 = \\x ->\n    let! _ = IO.puts \"a\"\n    x + 10;\n    x * 2\n",
+        "def brace_body :: i64 -> i64 = \\x -> { do! IO.puts \"s\"; x + 10; x * 2 }\n",
+        "do! IO.puts \"top\"\n1 + 10;\n0\n",
+        "def controls :: i64 -> Maybe<i64> -> i64 = \\x m ->\n    do! IO.puts \"c\"\n    if x > 0 then\n        x + 10;\n        do! IO.puts \"if\"\n    else\n        x + 20;\n        do! IO.puts \"else\"\n    if let Some v = m then\n        v + 10;\n        do! IO.puts \"iflet\"\n    for i in 0 .. 1 do\n        i + 10;\n        do! IO.puts \"for\"\n    let mut n = 0\n    while n < 1 do\n        n + 10;\n        n = n + 1\n        do! IO.puts \"while\"\n    x * 2\n",
+        // Unresolved type variable on `x;` resolved by later statement, with and without `do`
+        "def inferred_plain :: unit -> i64 = \\() ->\n    let g = \\x -> { x; x + 1 }\n    g 4\n",
+        "def inferred_do :: unit -> i64 = \\() ->\n    let g = \\x -> { do Debug.print \"s\"; x; x + 1 }\n    g 4\n",
+        // `unreachable ();` discarded, and trailing `;` on last statement preserves return value
+        "def with_unreachable :: i64 -> i64 = \\x ->\n    do! IO.puts \"s\"\n    if false then\n        unreachable ();\n        x * 2\n    else\n        x * 2;\n",
+        // Plain block `unreachable ();` also defaults undecided discard to unit
+        "def plain_unreachable :: i64 -> i64 = \\x ->\n    if false then\n        unreachable ();\n        x * 2\n    else\n        x * 2\n",
+        // GD81 interaction: discarded parenthesized `if` with `do!` inside implicit prefix
+        "def discarded_if_do :: bool -> i64 = \\c ->\n    do! IO.puts \"s\"\n    (if c then { do! IO.puts \"t\" } else { do! IO.puts \"f\" });\n    5\n",
+    ];
+    for source in accepted {
+        let module = analyze_modules(&[("Main.tz", source)])
+            .unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+        llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    }
+
+    // Without `;`, `do expr;`, and named `Maybe { ... }` must still reject non-unit expression statements.
+    for source in [
+        "def no_semi :: i64 -> i64 = \\x ->\n    do! IO.puts \"s\"\n    x + 10\n    x * 2\n",
+        "def do_non_unit :: i64 -> i64 = \\x ->\n    do x + 10;\n    x * 2\n",
+        "def named_builder :: i64 -> Maybe<i64> = \\x -> Maybe {\n    x + 10;\n    return x\n}\n",
+    ] {
+        let err = analyze_modules(&[("Main.tz", source)]).expect_err(source);
+        assert_eq!(err.code, "E1003", "{source}\n{}", err.message);
+    }
+}
