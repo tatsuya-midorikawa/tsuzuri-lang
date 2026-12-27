@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | E14・G79・G82・G97・PM23 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルとの照合のために OS のランタイムの確保の位置を調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、`os-windows.h` を除いて、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（`docs/language/02-io-trap-debug-test.md` が書いているとおりに `File.close` を終わらせる修正） |
 | 影響 | native の `--trap-mode return` の出力。`-O0`・`-O3`・`--backend fast` で同じ。Linux と Windows では確かめていない |
@@ -110,12 +110,26 @@ clang -std=c11 -O1 -pthread -I. host.c lib.o -framework CoreFoundation -o host
 
 ## 受け入れ条件
 
-- [ ] `./host limit` が `read: status 1, length -9` と `close: status 0, result 0` を出力し、終了コード 0 で終わる（`-O0`・`-O3`・`--backend fast`）。
-- [ ] `./host` の出力は変わらない。
-- [ ] `tests/os_runtime.c` の新しい段階が、直した `os.c` で終わり、直す前の `os.c` では止まる。`tests/os_api.rs` のほかのテストも通る。
-- [ ] 閉じたハンドルへの `File.read` と、書き込み用のハンドルへの `File.read` は、今と同じ `InvalidInput` を返し、確保したブロックが残らない（`os_runtime.c` の `tz_test_live_blocks`）。
+- [x] `./host limit` が `read: status 1, length -9` と `close: status 0, result 0` を出力し、終了コード 0 で終わる（`-O0`・`-O3`・`--backend fast`）。
+- [x] `./host` の出力は変わらない。
+- [x] `tests/os_runtime.c` の新しい段階が、直した `os.c` で終わり、直す前の `os.c` では止まる。`tests/os_api.rs` のほかのテストも通る。
+- [x] 閉じたハンドルへの `File.read` と、書き込み用のハンドルへの `File.read` は、今と同じ `InvalidInput` を返し、確保したブロックが残らない（`os_runtime.c` の `tz_test_live_blocks`）。
 
 ## 対象外
 
 - `File.read_all` が開いたファイルを読む途中でトラップしたとき、そのディスクリプタが残ること。PM23 が既知の制限として受け入れています。
 - `File.read` の読み取り自体が終わらないときに、`File.close` が待ち続けること（G97 の仕様）。
+
+## 実装と検証（2026-12-27）
+
+- **実装内容**:
+  - `src/runtime/os.c` / `src/runtime/os-windows.h`: `tz_os_handle_now` で `tz_os_resolve_file` を呼ぶ前に（`operation == 0 && count > 0 && count <= TZ_OS_MAX_RANDOM` の場合のみ）`tsuzuri_alloc(count)` で読み取りバッファを確保し、`tz_os_handle_file` へ引き渡すように変更した。ハンドル解決失敗時または `!file->readable` 時には確保済みバッファを `tsuzuri_free` で解放してから既存の `InvalidInput` ステータスを返すため、`--trap-mode return` 下で確保がトラップ（`longjmp`）してもハンドルの使用カウント `uses` が残らなくなった。
+  - `tests/os_runtime.c`: `setjmp`/`longjmp` で次の `tsuzuri_alloc` をトラップさせる `trapped_read_close` 段階を追加し、通常ファイルへの `tsuzuri_os_handle` 読み取り中断後に `tsuzuri_os_close` がハングせず 0 を返すこと、および閉じたハンドル・書き込み専用ハンドルへの読み取りが `InvalidInput` を返して `tz_test_live_blocks` を漏らさないことを検証した。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 74 files`
+  - `cargo nextest run --locked --test suite_stdlib os_api:: --status-level pass`: 12 tests run: 12 passed
+  - 再現確認（`./host`・`./host limit`、`-O0`・`-O3`・`--backend fast`）: 修正前は `exit=142`（SIGALRM）でハング、修正後は全 3 構成で `read: status 1, length -9` → `close: status 0, result 0`（終了コード 0）
+  - `node tests/trap_return_sync.mjs target/debug/tsuzuri`: 通過
+- **変更ファイル**: `src/runtime/os.c`, `src/runtime/os-windows.h`, `tests/os_runtime.c`, `_features/_completed/GC87-file-close-hangs-after-trapped-read.md`
