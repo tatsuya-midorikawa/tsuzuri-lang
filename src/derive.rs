@@ -1768,7 +1768,7 @@ impl Build<'_> {
                         "Json.encode_case",
                         vec![
                             self.json_name(&case.name, case.json.as_ref())?,
-                            self.name("$payload")?,
+                            self.name("$derived_payload")?,
                         ],
                     )?
                 } else {
@@ -1777,7 +1777,7 @@ impl Build<'_> {
                         vec![self.json_name(&case.name, case.json.as_ref())?],
                     )?
                 };
-                arms.push(self.arm(self.pattern(union, index, Some("$payload")), body));
+                arms.push(self.arm(self.pattern(union, index, Some("$derived_payload")), body));
             }
             let encode_def = self.definition("encode", &["$value"], self.matched("$value", arms)?);
 
@@ -1793,7 +1793,7 @@ impl Build<'_> {
                         "Json.write_case_into",
                         vec![
                             self.borrow_expr(self.utf8_text(&prefix)?, false)?,
-                            self.name("$payload")?,
+                            self.name("$derived_payload")?,
                             self.name("$out")?,
                         ],
                     )?
@@ -1807,7 +1807,7 @@ impl Build<'_> {
                         ],
                     )?
                 };
-                sarms.push(self.arm(self.pattern(union, index, Some("$payload")), body));
+                sarms.push(self.arm(self.pattern(union, index, Some("$derived_payload")), body));
             }
             let encode_into_def = self.definition(
                 "encode_into",
@@ -1978,12 +1978,14 @@ impl Build<'_> {
                 let body = if case.payload.is_some() {
                     let prefix = self
                         .push_display_text(&format!("{} ", case.name.text), self.name("$out")?)?;
-                    let payload = self.quoted_into(self.name("$payload")?, self.name("$out")?)?;
+                    let payload =
+                        self.quoted_into(self.name("$derived_payload")?, self.name("$out")?)?;
                     self.block(vec![self.bind("_$pfx", prefix)], payload)?
                 } else {
                     self.push_display_text(&case.name.text, self.name("$out")?)?
                 };
-                into_arms.push(self.arm(self.pattern(union, index, Some("$payload")), body));
+                into_arms
+                    .push(self.arm(self.pattern(union, index, Some("$derived_payload")), body));
             }
             let into_def = self.definition(
                 "__display_into",
@@ -2012,12 +2014,12 @@ impl Build<'_> {
             let mut arms = Vec::new();
             for (index, case) in union.cases.iter().enumerate() {
                 let payload = if case.payload.is_some() {
-                    self.call("Hash", "hash", vec![self.name("$payload")?])?
+                    self.call("Hash", "hash", vec![self.name("$derived_payload")?])?
                 } else {
                     self.word(u64::MAX)?
                 };
                 let value = self.mix(self.hash_start(0x55, index as u64)?, payload)?;
-                arms.push(self.arm(self.pattern(union, index, Some("$payload")), value));
+                arms.push(self.arm(self.pattern(union, index, Some("$derived_payload")), value));
             }
             return Ok(vec![self.definition(
                 "hash",
@@ -2074,7 +2076,10 @@ impl Build<'_> {
                         self.call(
                             class.name(),
                             method,
-                            vec![self.name("$payload_left")?, self.name("$payload_right")?],
+                            vec![
+                                self.name("$derived_payload_left")?,
+                                self.name("$derived_payload_right")?,
+                            ],
                         )?
                     } else {
                         self.boolean(matches!(
@@ -2082,9 +2087,10 @@ impl Build<'_> {
                             BinaryOp::Equal | BinaryOp::LessEqual | BinaryOp::GreaterEqual
                         ))?
                     };
-                    let mut right = vec![
-                        self.arm(self.pattern(union, index, Some("$payload_right")), compared),
-                    ];
+                    let mut right = vec![self.arm(
+                        self.pattern(union, index, Some("$derived_payload_right")),
+                        compared,
+                    )];
                     if union.cases.len() > 1 {
                         right.push(self.arm(
                             Pattern {
@@ -2096,7 +2102,7 @@ impl Build<'_> {
                         ));
                     }
                     arms.push(self.arm(
-                        self.pattern(union, index, Some("$payload_left")),
+                        self.pattern(union, index, Some("$derived_payload_left")),
                         self.matched("$right", right)?,
                     ));
                 }
@@ -2144,15 +2150,17 @@ impl Build<'_> {
                         "__order",
                         vec![
                             self.name("$op")?,
-                            self.name("$payload_left")?,
-                            self.name("$payload_right")?,
+                            self.name("$derived_payload_left")?,
+                            self.name("$derived_payload_right")?,
                         ],
                     )?
                 } else {
                     self.i64_lit(0)?
                 };
-                let mut right =
-                    vec![self.arm(self.pattern(union, index, Some("$payload_right")), compared)];
+                let mut right = vec![self.arm(
+                    self.pattern(union, index, Some("$derived_payload_right")),
+                    compared,
+                )];
                 if union.cases.len() > 1 {
                     right.push(self.arm(
                         Pattern {
@@ -2164,7 +2172,7 @@ impl Build<'_> {
                     ));
                 }
                 arms.push(self.arm(
-                    self.pattern(union, index, Some("$payload_left")),
+                    self.pattern(union, index, Some("$derived_payload_left")),
                     self.matched("$right", right)?,
                 ));
             }

@@ -7,10 +7,10 @@
 | 優先度 | P3（起きるのは、非 Copy で、関数値か参照を含む型に `Eq` などのインスタンスを自分で書き、その値を共用体に入れたときだけ。コンパイル時に拒否されるので、誤った結果にはならない。フィールドのパターンで比較を手書きすれば避けられる） |
 | 規模 | S |
 | 依存 | GD64・GB02（どちらも先に直す。先に直さないと、今は `E1012` で止まる `Maybe` の比較の一部が、解放済みのメモリを読むようになる。「進め方」2） |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | B13・A11・GB63・GA83 |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done（2026-12-27） |
 | 起票 | 2026-12-23（GD64 を確かめる途中で見つけ、起票の担当がクラス・ペイロード・入れ物の組み合わせを列挙して調べた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が受理すると書いているプログラムを受理する修正。手書きの `match` の規則は変えない） |
 | 影響 | `Maybe`・`Result` と、`deriving (Eq, Ord, Hash, Display, Encode)` のある共用体。型検査の後の所有権の検査で拒否されるので、最適化レベルとターゲットによらない |
@@ -105,8 +105,8 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`tsuzuri run` の既定・`-O0`・`-O3`・`-O0 --backend fast` で `true false` と `true true` の 2 行を表示する。
-- [ ] 次のプログラムが、同じ 4 つの設定で、下の 6 行を表示する。
+- [x] 再現プログラムが、`tsuzuri run` の既定・`-O0`・`-O3`・`-O0 --backend fast` で `true false` と `true true` の 2 行を表示する。
+- [x] 次のプログラムが、同じ 4 つの設定で、下の 6 行を表示する。
 
 ```text
 record Rule { name: string, run: i64 -> i64 }
@@ -177,10 +177,10 @@ true
 true [Some Some rule 1, None]
 ```
 
-- [ ] 手書きの `match` は拒否されたままである。再現プログラムの 14 行目を次のどちらに置き換えても、`x` の位置で `E1012` になる。
+- [x] 手書きの `match` は拒否されたままである。再現プログラムの 14 行目を次のどちらに置き換えても、`x` の位置で `E1012` になる。
   - `do! IO.puts (match ref b with | Some x -> x == a | None -> false)`
   - `match ref b with | Some x -> Owned.drop x | None -> ()`
-- [ ] 次のプログラムから `stored` を消すと、`tsuzuri check` が `tidy line` の `line` の位置で `E1014` を報告し、`moved` を消すと、`let _ = {` の `{` の位置で `E1013` を報告する（両方を残すと、`E1014` だけが表示される）。
+- [x] 次のプログラムから `stored` を消すと、`tsuzuri check` が `tidy line` の `line` の位置で `E1014` を報告し、`moved` を消すと、`let _ = {` の `{` の位置で `E1013` を報告する（両方を残すと、`E1014` だけが表示される）。
 
 ```text
 record Line { source: ref string, text: string }
@@ -224,10 +224,18 @@ export def stored :: i64 -> i64 = \n ->
     | None -> 0
 ```
 
-- [ ] `cargo nextest run --locked --test suite_types deriving::`、`cargo nextest run --locked --test suite_stdlib maybe_result::`、`cargo nextest run --locked --test suite_ownership`、`node tests/features.mjs target/debug/tsuzuri maybe_result_instances` が通る。
+- [x] `cargo nextest run --locked --test suite_types deriving::`、`cargo nextest run --locked --test suite_stdlib maybe_result::`、`cargo nextest run --locked --test suite_ownership`、`node tests/features.mjs target/debug/tsuzuri maybe_result_instances` が通る。
 
 ## 対象外
 
 - 手書きの `match` で、借用を持つ非 Copy のペイロード全体を束縛する形。`docs/language/05-control-and-expressions.md` の「match と分解」が、ビューにできる値を「借用参照を含まないもの」に限っている。フィールドのパターンなら、今も書ける（`match (a, b) with | (Some ({ name = x }), Some ({ name = y })) -> x == y | …`）。
 - `Json` で `Maybe<Rule>` や `(Rule * i64)` をエンコードする形と、`Maybe.map_ref`・`Maybe.bind_ref` に `Maybe<Rule>` を渡す形。`std/Json.tz` の `Maybe` のインスタンス（1809 行）と 2〜4 要素のタプルのインスタンス（1997・2010・2024 行）、`std/Maybe.tc` の 88 行と 115 行は手書きの `match` なので、手順 1 では直らず、`E1012` のままである。`map_ref` の結果はペイロードの中の借用を持てるので、手順 1 の理由も当てはまらない。
 - `eq` などのインスタンスが、片方のペイロードそのものの借用を、もう片方のペイロードの `Mutex` に残す形。レコードや配列の比較では呼び出し側の寿命が足りれば受理されるが、共用体では `E1012` が `E1013` に変わるだけで、拒否されたままである。
+
+## 実装と検証（2026-12-27）
+
+- `src/check.rs` / `src/ownership_control.rs` / `src/ownership.rs` / `src/derive.rs`: `DERIVED_UNION_PAYLOAD_PREFIX`（`$derived_payload`）・`Local::is_derived_union_payload`・`Local::may_be_view` を追加し、`TypedMatchArm::views`・`eval_match`・`same_local_shape` を統一、`Build::union` のペイロード束縛名を `$derived_payload*` へ変更。
+- テスト: `tests/deriving.rs`（再現・6 行受入プログラム・手書き `match` `E1012`・`moved` `E1014`・`stored` `E1013`）、`tests/fixtures/maybe_result_instances/Main.tz` + `tests/features.mjs`（`gd78_borrow_carrying_payloads`）を追加。
+- 検証: `deriving::`（15 passed）、`maybe_result::`（10 passed）、`suite_ownership`（521 passed, 1 ignored）、`node tests/features.mjs target/debug/tsuzuri maybe_result_instances`（native/WASM -O0/-O3 220 cases passed）、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+- 文書: `docs/architecture/03-frontend-and-types.md` を更新（`gen-docs.mjs` は Phase 2 で一括実行）。
+- 変更ファイル: `src/check.rs`, `src/derive.rs`, `src/ownership.rs`, `src/ownership_control.rs`, `docs/architecture/03-frontend-and-types.md`, `tests/deriving.rs`, `tests/fixtures/maybe_result_instances/Main.tz`, `tests/features.mjs`, `_features/_completed/GD78-derived-union-instance-moves-borrow-carrying-payload.md`。

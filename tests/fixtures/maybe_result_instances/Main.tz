@@ -130,3 +130,44 @@ fn defaults =
     let callback: Maybe<i64 -> i64> = Default.default()
     let slot: Slot = Default.default()
     if Maybe.is_none (ref text) && Maybe.is_none (ref callback) && slot == Slot.Vacant then 42 else 0
+
+// GD78: derived union instances on non-Copy borrow/function-carrying payloads.
+record Gd78Rule { name: string, run: i64 -> i64 }
+
+instance Eq<Gd78Rule> {
+    fn eq a b = a.name == b.name
+    fn ne a b = a.name != b.name
+}
+
+instance Ord<Gd78Rule> {
+    fn lt a b = a.name < b.name
+    fn le a b = a.name <= b.name
+    fn gt a b = a.name > b.name
+    fn ge a b = a.name >= b.name
+}
+
+instance Hash<Gd78Rule> {
+    fn hash a = Hash.hash (ref a.name)
+}
+
+instance Display<Gd78Rule> {
+    fn display a = strdup a.name
+}
+
+union Gd78Slot = Gd78Empty | Gd78Full of Gd78Rule deriving (Eq, Ord, Hash, Display)
+
+def gd78_rule :: i64 -> Gd78Rule = \n -> Gd78Rule { name: $"rule {n}", run: \x -> x + n }
+
+export def gd78_borrow_carrying_payloads :: i64
+fn gd78_borrow_carrying_payloads =
+    let a = Maybe.Some (gd78_rule 1)
+    let b = Maybe.Some (gd78_rule 2)
+    let ok1 = !(a == b) && a != b && a < b && Hash.hash (ref a) != Hash.hash (ref b) && $"{a}" == "Some rule 1"
+    let r: Result<Gd78Rule, i64> = Result.Ok (gd78_rule 1)
+    let ok2 = r == Result.Ok (gd78_rule 1) && !(r == Result.Error 1) && $"{r}" == "Ok rule 1"
+    let s = Gd78Slot.Gd78Full (gd78_rule 1)
+    let ok3 = s == Gd78Slot.Gd78Full (gd78_rule 1) && s >= Gd78Slot.Gd78Empty && $"{s}" == "Gd78Full rule 1"
+    let deep = [Maybe.Some (Maybe.Some (gd78_rule 1)), Maybe.None]
+    let ok4 = deep == [Maybe.Some (Maybe.Some (gd78_rule 1)), Maybe.None] && $"{deep}" == "[Some Some rule 1, None]"
+    let used = match a with | Maybe.Some rule -> rule.run 10 | Maybe.None -> 0
+    if ok1 && ok2 && ok3 && ok4 && used == 11 then 42 else 0

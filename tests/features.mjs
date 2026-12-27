@@ -4460,6 +4460,7 @@ const suites = {
         ...[0, 1, 3, 4, 5, 6, 1000].map((count) => ["keys", [BigInt(count)], keys(count)]),
         ["borrowed_operands", [], 42n],
         ["defaults", [], 42n],
+        ["gd78_borrow_carrying_payloads", [], 42n],
       ],
     };
   })(),

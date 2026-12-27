@@ -563,6 +563,7 @@ fn same_local_shape(a: &Local, b: &Local) -> bool {
         && a.is_temp_index_base() == b.is_temp_index_base()
         && a.retags_payload() == b.retags_payload()
         && a.hides_narrowed() == b.hides_narrowed()
+        && a.is_derived_union_payload() == b.is_derived_union_payload()
 }
 
 fn same_ownership_shape(
