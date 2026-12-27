@@ -494,9 +494,9 @@ struct Parser<'a> {
     /// Block statements indented deeper than their block's first statement (GC38).
     aligned_statements: Vec<(usize, usize)>,
     /// Whether an anonymous union type or a type test pattern was parsed, for
-    /// `Program::uses_anonymous_unions` (A24). Only `own_type_ahead` parses
-    /// speculatively, on a probe that it drops (`probe`), so the flag never comes from text that
-    /// is not a type or a pattern.
+    /// `Program::uses_anonymous_unions` (A24). Speculative probes are normally dropped
+    /// (`own_type_ahead`), while `parenthesized_type_argument` commits the probe's flag when it
+    /// keeps the parsed type (PR94).
     uses_anonymous_unions: bool,
     /// The token where the body of the top-level function being parsed starts, the only place
     /// where its contract lines may begin (A21). An explicit lambda moves it to its own body.
@@ -4858,14 +4858,7 @@ impl Parser<'_> {
             let element = if let Some(length) = self.length_literal() {
                 length
             } else if self.at(&TokenKind::LeftParen) {
-                let mut probe = self.probe();
-                if probe.type_expr().is_ok()
-                    && (probe.at(&TokenKind::Comma) || probe.at_type_close())
-                {
-                    self.type_expr()?
-                } else {
-                    self.parenthesized_const_type_expr()?
-                }
+                self.parenthesized_type_argument()?
             } else {
                 self.type_expr()?
             };
@@ -4876,6 +4869,30 @@ impl Parser<'_> {
         }
         self.type_close()?;
         Ok(elements)
+    }
+
+    /// Parses a `(`-started argument inside `<...>` or `::<...>`: tries `type_expr` on a probe and
+    /// commits the parsed type and parser records when followed by `,` or a type closer (PR94),
+    /// otherwise falls back to `parenthesized_const_type_expr` (e.g. `Grid<f64, (N + 1)>`).
+    fn parenthesized_type_argument(&mut self) -> Result<TypeExpr, Diagnostic> {
+        let mut probe = self.probe();
+        if let Ok(ty) = probe.type_expr()
+            && (probe.at(&TokenKind::Comma) || probe.at_type_close())
+        {
+            self.position = probe.position;
+            self.previous_end = probe.previous_end;
+            self.type_remainder = probe.type_remainder;
+            self.type_trailing = probe.type_trailing;
+            self.uses_anonymous_unions |= probe.uses_anonymous_unions;
+            for finding in probe.noncanonical {
+                self.push_noncanonical(finding);
+            }
+            self.dyn_types.extend(probe.dyn_types);
+            self.aligned_statements.extend(probe.aligned_statements);
+            Ok(ty)
+        } else {
+            self.parenthesized_const_type_expr()
+        }
     }
 
     /// The class names after `dyn` (A14): one name, or several in parentheses, as in
@@ -7267,14 +7284,7 @@ impl Parser<'_> {
                     span,
                 }
             } else if self.at(&TokenKind::LeftParen) {
-                let mut probe = self.probe();
-                if probe.type_expr().is_ok()
-                    && (probe.at(&TokenKind::Comma) || probe.at_type_close())
-                {
-                    self.type_expr()?
-                } else {
-                    self.parenthesized_const_type_expr()?
-                }
+                self.parenthesized_type_argument()?
             } else {
                 let outer_offside = self.type_offside.take();
                 let ty = self.type_expr();
@@ -10108,6 +10118,71 @@ mod tests {
         assert!(program.uses_anonymous_unions);
         assert_eq!(made, 41);
         assert_eq!(carried, 0);
+    }
+
+    #[test]
+    fn pr94_nested_parenthesized_type_arguments_probe_linearly_and_commit_records() {
+        let n = 60usize;
+        let nested = format!("{}i64{}", "Maybe<(i64 * ".repeat(n), ")>".repeat(n));
+
+        let sig_src = format!("def f :: {nested} -> i64 = \\_v -> 1\n");
+        PROBES.with(|probes| probes.set((0, 0)));
+        parse_with_source(&sig_src, 0, Edition::E2027).unwrap();
+        let (made, carried) = PROBES.with(std::cell::Cell::get);
+        assert_eq!(made, n);
+        assert_eq!(carried, 0);
+
+        let turbo_src = format!(
+            "def id<'a> :: 'a -> 'a = \\x -> x\ndef main :: unit -> i32 = \\() ->\n    let _ = id::<{nested}>\n    0\n"
+        );
+        PROBES.with(|probes| probes.set((0, 0)));
+        parse_with_source(&turbo_src, 0, Edition::E2027).unwrap();
+        let (made, carried) = PROBES.with(std::cell::Cell::get);
+        assert_eq!(made, n);
+        assert_eq!(carried, 0);
+
+        // Nesting beyond MAX_NESTING (128) still fails with E0002.
+        let deep = format!("{}i64{}", "Maybe<(i64 * ".repeat(100), ")>".repeat(100));
+        let err = parse_with_source(
+            &format!("def f :: {deep} -> i64 = \\_v -> 1\n"),
+            0,
+            Edition::E2027,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E0002", "{}", err.message);
+        assert!(err.message.contains("128"), "{}", err.message);
+
+        // Probe records (`dyn_types`, `noncanonical`, `uses_anonymous_unions`) are committed.
+        let dyn_prog = parse_with_source(
+            "def f :: Maybe<(i64 * dyn Format)> -> i64 = \\_v -> 1\n",
+            0,
+            Edition::E2027,
+        )
+        .unwrap();
+        assert_eq!(dyn_prog.dyn_types.len(), 1);
+
+        let noncanon_prog = parse_with_source(
+            "def f :: Maybe<(&i64 * i64)> -> i64 = \\_v -> 1\n",
+            0,
+            Edition::E2026,
+        )
+        .unwrap();
+        assert_eq!(noncanon_prog.noncanonical.len(), 1);
+        let noncanon_err = parse_with_source(
+            "def f :: Maybe<(&i64 * i64)> -> i64 = \\_v -> 1\n",
+            0,
+            Edition::E2027,
+        )
+        .unwrap_err();
+        assert_eq!(noncanon_err.code, "E0004", "{}", noncanon_err.message);
+
+        let union_prog = parse_with_source(
+            "def f :: Maybe<(i64 | string)> -> i64 = \\_v -> 1\n",
+            0,
+            Edition::E2027,
+        )
+        .unwrap();
+        assert!(union_prog.uses_anonymous_unions);
     }
 
     #[test]
