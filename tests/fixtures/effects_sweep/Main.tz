@@ -220,6 +220,12 @@ export def devices :: i64 -> i64 = \_n ->
             | _ -> 0)
     | Result.Error _ -> 0
 
+@packed(i128u)
+record PackedSweep {
+    narrow: i8u @bits(3),
+    wide: i128u @bits(64),
+} deriving (Decode)
+
 export def json_values :: i64 -> i64 = \_n ->
     let mut out: Vec<ubyte> = Vec.empty()
     let sample = [1, 2]
@@ -253,6 +259,9 @@ export def json_values :: i64 -> i64 = \_n ->
     let _u2 = Json.find_union_key_in_table (ref ukt8) union_bytes (ref ust)
     let _u3 = Json.find_union_key_utf16 (ref ukt16) union_bytes (ref ust)
     let _pw = Json.parse_within 64 (ref u8"[1, 2]")
+    let packed_text = u8"{\"narrow\":7,\"wide\":18446744073709551615}"
+    let _pd_u8: Result<PackedSweep, Json.Error> = Json.decode_utf8 (ref packed_text)
+    let _pd_val: Result<PackedSweep, Json.Error> = Json.deserialize (ref packed_text)
     match Json.parse (ref u8"[1, 2]") with
     | Result.Ok value ->
         let decoded: Result<[i64], Json.Error> = Json.decode (ref value)

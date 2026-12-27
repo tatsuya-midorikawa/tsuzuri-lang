@@ -1502,3 +1502,217 @@ fn a50_packed_records_reject_invalid_declarations_borrows_and_ffi() {
         "extern",
     );
 }
+
+#[test]
+fn gb92_packed_record_decode_range_checks_native_wasm_and_fast() {
+    use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
+    let source = r#"
+type Level = i8u
+
+@packed(i16u)
+record Flags {
+    level: i8u @bits(3),
+    shift: i8 @bits(4),
+    rest: 9,
+} deriving (Eq, Encode, Decode)
+
+@packed(i16u)
+record AliasFlags {
+    level: Level @bits(3),
+    shift: i8 @bits(4),
+    rest: 9,
+} deriving (Eq, Encode, Decode)
+
+@packed(i128u)
+record WidePacked {
+    u64_lo: i128u @bits(64),
+    s63_mid: i128 @bits(63),
+    s1_hi: i8 @bits(1),
+} deriving (Eq, Encode, Decode)
+
+@packed(i128u)
+record SignedWide {
+    s64_lo: i128 @bits(64),
+    u64_hi: i128u @bits(64),
+} deriving (Eq, Encode, Decode)
+
+def show_flags :: own Result<Flags, Json.Error> -> string = \result ->
+    match result with
+    | Ok f -> $"level={f.level} shift={f.shift} rest={f.rest}"
+    | Error error -> $"{error}"
+
+def show_alias :: own Result<AliasFlags, Json.Error> -> string = \result ->
+    match result with
+    | Ok f -> $"level={f.level} shift={f.shift} rest={f.rest}"
+    | Error error -> $"{error}"
+
+def show_wide :: own Result<WidePacked, Json.Error> -> string = \result ->
+    match result with
+    | Ok w -> $"u64={w.u64_lo} s63={w.s63_mid} s1={w.s1_hi}"
+    | Error error -> $"{error}"
+
+def show_swide :: own Result<SignedWide, Json.Error> -> string = \result ->
+    match result with
+    | Ok w -> $"s64={w.s64_lo} u64={w.u64_hi}"
+    | Error error -> $"{error}"
+
+def check_json_decoders :: ref utf8string -> ref string -> unit = \text expected ->
+    let s_deser = show_flags (Json.deserialize text)
+    let s_u8 = show_flags (Json.decode_utf8 text)
+    let s_bytes = show_flags (Json.decode_bytes (Utf8String.as_bytes text))
+    Test.equal (ref s_deser) expected
+    Test.equal (ref s_u8) expected
+    Test.equal (ref s_bytes) expected
+
+def check_all_decoders :: ref utf8string -> ref string -> unit = \text expected ->
+    check_json_decoders text expected
+    let cbor_bytes = Json.parse text |> Result.get |> Cbor.encode |> Result.get
+    let s_cbor = show_flags (Cbor.deserialize (ref cbor_bytes))
+    Test.equal (ref s_cbor) expected
+
+test "Flags endpoints, round-trip, and out-of-range rejections across all decoders" =
+    // Endpoints + round-trip
+    for text in [
+        u8"{\"level\":0,\"shift\":-8,\"rest\":0}",
+        u8"{\"level\":7,\"shift\":7,\"rest\":511}",
+        u8"{\"level\":7,\"shift\":-8,\"rest\":511}",
+        u8"{\"level\":-0,\"shift\":-0,\"rest\":-0}",
+    ] do
+        let d1: Flags = Json.decode_utf8 (ref text) |> Result.get
+        let d2: Flags = Json.deserialize (ref text) |> Result.get
+        let d3: Flags = Json.decode_bytes (Utf8String.as_bytes (ref text)) |> Result.get
+        let cbor_bytes = Json.parse (ref text) |> Result.get |> Cbor.encode |> Result.get
+        let d4: Flags = Cbor.deserialize (ref cbor_bytes) |> Result.get
+        Test.equal (ref d1) (ref d2)
+        Test.equal (ref d1) (ref d3)
+        Test.equal (ref d1) (ref d4)
+        let encoded = Json.encode_utf8 (ref d1) |> Result.get
+        let rt: Flags = Json.decode_utf8 (ref encoded) |> Result.get
+        Test.equal (ref rt) (ref d1)
+
+    let range_err = "json: number out of range"
+    check_all_decoders (ref u8"{\"level\":-1,\"shift\":0,\"rest\":0}") (ref range_err)
+    check_all_decoders (ref u8"{\"level\":8,\"shift\":0,\"rest\":0}") (ref range_err)
+    check_all_decoders (ref u8"{\"level\":256,\"shift\":0,\"rest\":0}") (ref range_err)
+    check_all_decoders (ref u8"{\"level\":0,\"shift\":-9,\"rest\":0}") (ref range_err)
+    check_all_decoders (ref u8"{\"level\":0,\"shift\":8,\"rest\":0}") (ref range_err)
+    check_all_decoders (ref u8"{\"level\":0,\"shift\":0,\"rest\":-1}") (ref range_err)
+    check_all_decoders (ref u8"{\"level\":0,\"shift\":0,\"rest\":512}") (ref range_err)
+    check_json_decoders (ref u8"{\"level\":10000000000000000000,\"shift\":0,\"rest\":0}") (ref range_err)
+
+    let int_err = "json: expected integer"
+    check_all_decoders (ref u8"{\"level\":1.5,\"shift\":0,\"rest\":0}") (ref int_err)
+    check_json_decoders (ref u8"{\"level\":1e2,\"shift\":0,\"rest\":0}") (ref int_err)
+    check_json_decoders (ref u8"{\"level\":10000000000000000000.5,\"shift\":0,\"rest\":0}") (ref int_err)
+    check_all_decoders (ref u8"{\"level\":\"x\",\"shift\":0,\"rest\":0}") (ref int_err)
+    check_all_decoders (ref u8"{\"level\":[1,2],\"shift\":0,\"rest\":0}") (ref int_err)
+
+test "error precedence matches between deserialize and decode_utf8" =
+    let missing_after_range = u8"{\"level\":8}"
+    Test.equal (ref (show_flags (Json.deserialize (ref missing_after_range)))) (ref "json: number out of range")
+    Test.equal (ref (show_flags (Json.decode_utf8 (ref missing_after_range)))) (ref "json: number out of range")
+
+    let truncated = u8"{\"level\":8,\"shift\":0,\"rest\":0"
+    Test.equal (ref (show_flags (Json.deserialize (ref truncated)))) (ref "json: unexpected end of input at byte 29")
+    Test.equal (ref (show_flags (Json.decode_utf8 (ref truncated)))) (ref "json: unexpected end of input at byte 29")
+
+    let dup = u8"{\"level\":8,\"level\":1}"
+    Test.equal (ref (show_flags (Json.deserialize (ref dup)))) (ref "json: duplicate key \"level\" at byte 11")
+    Test.equal (ref (show_flags (Json.decode_utf8 (ref dup)))) (ref "json: duplicate key \"level\" at byte 11")
+
+test "type alias and wide >=64-bit packed fields enforce exact bit ranges" =
+    let alias_bad = u8"{\"level\":8,\"shift\":0,\"rest\":0}"
+    Test.equal (ref (show_alias (Json.deserialize (ref alias_bad)))) (ref "json: number out of range")
+    Test.equal (ref (show_alias (Json.decode_utf8 (ref alias_bad)))) (ref "json: number out of range")
+    let alias_ok = u8"{\"level\":7,\"shift\":-8,\"rest\":511}"
+    Test.equal (ref (show_alias (Json.decode_utf8 (ref alias_ok)))) (ref "level=7 shift=-8 rest=511")
+
+    // WidePacked: u64_lo in 0..=18446744073709551615, s63_mid in -4611686018427387904..=4611686018427387903, s1_hi in -1..=0
+    let w_ok = u8"{\"u64_lo\":18446744073709551615,\"s63_mid\":-4611686018427387904,\"s1_hi\":-1}"
+    Test.equal (ref (show_wide (Json.decode_utf8 (ref w_ok)))) (ref "u64=18446744073709551615 s63=-4611686018427387904 s1=-1")
+    Test.equal (ref (show_wide (Json.deserialize (ref w_ok)))) (ref "u64=18446744073709551615 s63=-4611686018427387904 s1=-1")
+
+    let w_bad1 = u8"{\"u64_lo\":18446744073709551616,\"s63_mid\":0,\"s1_hi\":0}"
+    Test.equal (ref (show_wide (Json.decode_utf8 (ref w_bad1)))) (ref "json: number out of range")
+    Test.equal (ref (show_wide (Json.deserialize (ref w_bad1)))) (ref "json: number out of range")
+
+    let w_bad2 = u8"{\"u64_lo\":0,\"s63_mid\":4611686018427387904,\"s1_hi\":0}"
+    Test.equal (ref (show_wide (Json.decode_utf8 (ref w_bad2)))) (ref "json: number out of range")
+    Test.equal (ref (show_wide (Json.deserialize (ref w_bad2)))) (ref "json: number out of range")
+
+    let w_bad3 = u8"{\"u64_lo\":0,\"s63_mid\":0,\"s1_hi\":1}"
+    Test.equal (ref (show_wide (Json.decode_utf8 (ref w_bad3)))) (ref "json: number out of range")
+    Test.equal (ref (show_wide (Json.deserialize (ref w_bad3)))) (ref "json: number out of range")
+
+    // SignedWide: s64_lo in -9223372036854775808..=9223372036854775807, u64_hi in 0..=18446744073709551615
+    let sw_ok = u8"{\"s64_lo\":-9223372036854775808,\"u64_hi\":18446744073709551615}"
+    Test.equal (ref (show_swide (Json.decode_utf8 (ref sw_ok)))) (ref "s64=-9223372036854775808 u64=18446744073709551615")
+    Test.equal (ref (show_swide (Json.deserialize (ref sw_ok)))) (ref "s64=-9223372036854775808 u64=18446744073709551615")
+
+    let sw_bad = u8"{\"s64_lo\":9223372036854775808,\"u64_hi\":0}"
+    Test.equal (ref (show_swide (Json.decode_utf8 (ref sw_bad)))) (ref "json: number out of range")
+    Test.equal (ref (show_swide (Json.deserialize (ref sw_bad)))) (ref "json: number out of range")
+"#;
+    let module = analyze(source)
+        .unwrap_or_else(|error| panic!("{}: {}\n{source}", error.code, error.message));
+    for (target, optimization, backend) in [
+        (Target::Native, 0, Backend::Llvm),
+        (Target::Native, 3, Backend::Llvm),
+        (Target::Native, 0, Backend::Fast),
+        (Target::Wasm32, 0, Backend::Llvm),
+        (Target::Wasm32, 3, Backend::Llvm),
+    ] {
+        let outcome = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!("{target:?} -O{optimization} {backend:?}: {}", error.message)
+        });
+        assert_eq!(outcome.results.len(), 3);
+        for result in &outcome.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} {backend:?} {} failed: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+}
+
+#[test]
+fn gb92_packed_128_single_bit_fields_and_unpacked_record_ir() {
+    // 128 x 1-bit fields in @packed(i128u) must stay within the 4096-node derive budget.
+    let fields = (0..128)
+        .map(|i| format!("    b{i}: i8u @bits(1),"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let packed_128 = format!(
+        "@packed(i128u)\nrecord Bits128 {{\n{fields}\n}} deriving (Encode, Decode)\n\
+         def check :: ref utf8string -> Result<Bits128, Json.Error> = \\s -> Json.decode_utf8 s\n"
+    );
+    let module = analyze(&packed_128)
+        .unwrap_or_else(|error| panic!("Bits128 failed {}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+    }
+
+    // Non-@packed record Decode must NOT emit decode_slot_in* or decode_field_in*.
+    let unpacked = "\
+record Plain { a: i8u, b: i8, c: i16u } deriving (Decode)\n\
+def d1 :: ref utf8string -> Result<Plain, Json.Error> = \\s -> Json.decode_utf8 s\n\
+def d2 :: ref utf8string -> Result<Plain, Json.Error> = \\s -> Json.deserialize s\n";
+    let unpacked_mod = analyze(unpacked).unwrap();
+    let ir = llvm::emit_target(&unpacked_mod, llvm::Entry::Library, false).unwrap();
+    assert!(
+        !ir.contains("decode_slot_in") && !ir.contains("decode_field_in"),
+        "non-@packed record emitted packed decode helper in IR"
+    );
+}

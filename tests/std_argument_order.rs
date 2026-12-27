@@ -144,7 +144,12 @@ const MODULES: &[(&str, Kind)] = &[
                 "Vec",
             ],
             names: &[],
-            except: &[("decode_field", DERIVED), ("case_index", DERIVED)],
+            except: &[
+                ("decode_field", DERIVED),
+                ("decode_field_in", DERIVED),
+                ("decode_field_in_wide", DERIVED),
+                ("case_index", DERIVED),
+            ],
         },
     ),
     ("Lapack", subject(&["Tensor.View"])),
