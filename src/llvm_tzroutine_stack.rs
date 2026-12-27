@@ -460,6 +460,7 @@ fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Opt
         | "@tsuzuri_tz_chan_init"
         | "@tsuzuri_tz_chan_share"
         | "@tsuzuri_tz_chan_release"
+        | "@tsuzuri_tz_chan_unused"
         | "@tsuzuri_tz_chan_drain"
         | "@tsuzuri_tz_chan_send"
         | "@tsuzuri_tz_chan_recv"

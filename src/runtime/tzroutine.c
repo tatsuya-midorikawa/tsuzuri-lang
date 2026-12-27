@@ -4476,9 +4476,12 @@ struct tzr_chan {
     uint64_t closed;
     tzr_waitq recvq;
     tzr_waitq sendq;
-    uint64_t reserved[4 + (8 - sizeof(void *)) / 2]; /* the queues are half as large on wasm32 */
+    uint64_t reserved[2 + (8 - sizeof(void *)) / 2]; /* the queues are half as large on wasm32 */
+    _Alignas(8) void *context;
+    _Alignas(8) void (*unused)(void *);
 };
 _Static_assert(sizeof(struct tzr_chan) == 128, "channel header is 128 bytes");
+_Static_assert(offsetof(struct tzr_chan, context) == 112, "channel context is at offset 112");
 #define TZR_CHAN_BUF(c, i) ((char *)(c) + sizeof(struct tzr_chan) + (i) * (c)->elem_size)
 
 enum { TZR_OK = 0, TZR_CLOSED = 1, TZR_DEADLOCK = 2, TZR_WOULD_BLOCK = 3 };
@@ -4517,11 +4520,15 @@ static tzr_sudog *tzr_dequeue(tzr_waitq *q) {
     }
 }
 
-TZR_API void tsuzuri_tz_chan_init(tzr_chan *c, int64_t elem_size, int64_t capacity) {
+static inline void tzr_chan_init(tzr_chan *c, int64_t elem_size, int64_t capacity) {
     memset(c, 0, sizeof *c);
-    atomic_store(&c->refs, 1);
+    atomic_store_explicit(&c->refs, 1, memory_order_relaxed);
     c->elem_size = (uint64_t)elem_size;
     c->capacity = (uint64_t)capacity;
+}
+
+TZR_API void tsuzuri_tz_chan_init(tzr_chan *c, int64_t elem_size, int64_t capacity) {
+    tzr_chan_init(c, elem_size, capacity);
 }
 
 TZR_API void tsuzuri_tz_chan_share(tzr_chan *c) { atomic_fetch_add_explicit(&c->refs, 1, memory_order_relaxed); }
@@ -4530,6 +4537,12 @@ TZR_API void tsuzuri_tz_chan_share(tzr_chan *c) { atomic_fetch_add_explicit(&c->
  * tsuzuri_tz_chan_drain, drops them and frees the block. */
 TZR_API int32_t tsuzuri_tz_chan_release(tzr_chan *c) {
     return atomic_fetch_sub_explicit(&c->refs, 1, memory_order_acq_rel) == 1;
+}
+
+/* Called by the generated drop of a Context's done channel when its last handle goes while the
+ * context is still attached (c->context != NULL): stops any pending deadline and frees both. */
+TZR_API void tsuzuri_tz_chan_unused(tzr_chan *c) {
+    c->unused(c->context);
 }
 
 TZR_API int32_t tsuzuri_tz_chan_drain(tzr_chan *c, void *out) {
@@ -7136,6 +7149,7 @@ static void tzr_netpoll_close(intptr_t fd) {
 #endif /* !_WIN32 */
 
 static void tzr_ctx_unref(void *ctx);
+static void tzr_ctx_boundary_disarm(void *ctx);
 
 /* After the boundary's tzroutines have finished: stops its timers one at a time and lets go of
  * what the runtime holds for each (a timer without a handle is freed with its reference to the
@@ -7166,7 +7180,7 @@ static int tzr_boundary_settle(tzr_scope *scope) {
         tzr_timer *owned = t->handle || t->kind == TZR_TIMER_CTX ? NULL : t;
         tzr_lock_release(&tzr_timers.lock);
         if (taken == 2) tzr_timers_gone(1);
-        if (expired) tzr_ctx_unref(expired);
+        if (expired) tzr_ctx_boundary_disarm(expired);
         if (box) drop(box);
         if (owned) {
             tzr_timer_unref(owned->chan, owned->release);
@@ -7181,11 +7195,12 @@ static int tzr_boundary_settle(tzr_scope *scope) {
  * that cancel closes, for itself and every descendant. One lock guards every tree (D3), and it is
  * never held together with the timers' lock: a cancel marks under it and stops timers after it.
  *
- * References (`refs`): each Context handle, each live child (to its parent), the deadline timer
- * while it pends, and each AfterFunc. `handles` counts the handles alone: when the last one goes,
- * the deadline timer is stopped early (a child inherits the deadline and has a timer of its own).
- * The last reference unlinks the context from its parent, drops its reference to `done` and frees
- * it, then lets go of its parent's, in a loop. */
+ * References (`refs`): one for the user handles as a whole (Context, AfterFunc, and any done
+ * channel that outlived them), each live child (to its parent), and the deadline timer while it
+ * pends. `handles` counts the Context and AfterFunc handles alone, and `done->refs` counts one
+ * for that handle group plus each external done handle: the deadline timer is stopped early only
+ * once all three kinds of handle are gone. The last reference unlinks the context from its parent,
+ * frees `done` if still attached and frees the context, then lets go of its parent's, in a loop. */
 typedef struct tzr_ctx tzr_ctx;
 typedef struct tzr_ctx_after {
     tzr_timer *timer;            /* a dormant FUNC timer, woken by the cancel */
@@ -7219,9 +7234,9 @@ static void (*tzr_jspi_net_ctx_wake)(void *, int32_t);
 /* Closes a channel without asking for the caller's G (the timer thread cancels too). */
 static void tzr_chan_shut(tzr_chan *c) { (void)tzr_chan_close(c); }
 
-static void tzr_ctx_unref(void *opaque) {
-    tzr_ctx *ctx = opaque;
-    while (ctx && atomic_fetch_sub_explicit(&ctx->refs, 1, memory_order_acq_rel) == 1) {
+static void tzr_ctx_unref_n(tzr_ctx *ctx, uint64_t n) {
+    if (ctx == NULL || atomic_fetch_sub_explicit(&ctx->refs, n, memory_order_acq_rel) != n) return;
+    for (;;) {
         tzr_ctx *parent = ctx->parent;
         if (parent) {
             tzr_lock_acquire(&tzr_ctx_lock);
@@ -7230,10 +7245,23 @@ static void tzr_ctx_unref(void *opaque) {
             if (ctx->sibling) ctx->sibling->prev_sibling = ctx->prev_sibling;
             tzr_lock_release(&tzr_ctx_lock);
         }
-        tzr_timer_unref(ctx->done, ctx->release);
+        if (ctx->done) ctx->release(ctx->done);
         free(ctx);
         ctx = parent;
+        if (ctx == NULL || atomic_fetch_sub_explicit(&ctx->refs, 1, memory_order_acq_rel) != 1) return;
     }
+}
+
+static void tzr_ctx_unref(void *opaque) {
+    tzr_ctx_unref_n((tzr_ctx *)opaque, 1);
+}
+
+static void tzr_ctx_boundary_disarm(void *opaque) {
+    tzr_ctx *ctx = opaque;
+    tzr_lock_acquire(&tzr_ctx_lock);
+    ctx->armed = 0;
+    tzr_lock_release(&tzr_ctx_lock);
+    tzr_ctx_unref(ctx);
 }
 
 /* Stops the deadline timer of ctx, which a caller took (`armed` was 1) and holds a reference to;
@@ -7246,20 +7274,71 @@ static void tzr_ctx_disarm(tzr_ctx *ctx) {
     if (taken) tzr_ctx_unref(ctx);
 }
 
+static void tzr_ctx_stop(tzr_ctx *ctx) {
+    uint64_t drop = 1;
+    if (ctx->deadline != INT64_MAX) {
+        tzr_lock_acquire(&tzr_ctx_lock);
+        int armed = ctx->armed;
+        ctx->armed = 0;
+        tzr_lock_release(&tzr_ctx_lock);
+        if (armed) {
+            tzr_lock_acquire(&tzr_timers.lock);
+            int taken = tzr_timer_take(&ctx->timer);
+            tzr_lock_release(&tzr_timers.lock);
+            if (taken == 2) tzr_timers_gone(1);
+            if (taken) drop = 2;
+        }
+    }
+    tzr_ctx_unref_n(ctx, drop);
+}
+
+static void tzr_ctx_unused(void *opaque) {
+    tzr_ctx_stop((tzr_ctx *)opaque);
+}
+
+static TZR_NOINLINE void tzr_ctx_release_last(tzr_ctx *ctx) {
+    tzr_chan *done = ctx->done;
+    if (atomic_load_explicit(&done->refs, memory_order_acquire) == 1) {
+        tzr_ctx_stop(ctx);
+        return;
+    }
+    if (atomic_load_explicit(&ctx->err, memory_order_acquire) != 0) {
+        void (*release)(void *) = ctx->release;
+        tzr_lock_acquire(&tzr_ctx_lock);
+        int armed = ctx->armed;
+        ctx->armed = 0;
+        ctx->done = NULL;
+        done->context = NULL;
+        tzr_lock_release(&tzr_ctx_lock);
+        if (armed) tzr_ctx_disarm(ctx);
+        tzr_ctx_unref(ctx);
+        tzr_timer_unref(done, release);
+        return;
+    }
+    if (atomic_fetch_sub_explicit(&done->refs, 1, memory_order_acq_rel) == 1) {
+        tzr_ctx_stop(ctx);
+    }
+}
+
 static void tzr_ctx_after_unpin(tzr_ctx_after *after) {
     if (atomic_fetch_sub_explicit(&after->pins, 1, memory_order_acq_rel) == 1) {
+        tzr_ctx *ctx = after->ctx;
         tsuzuri_tz_timer_free(after->timer);
-        tzr_ctx_unref(after->ctx);
         free(after);
+        if (atomic_fetch_sub_explicit(&ctx->handles, 1, memory_order_acq_rel) == 1) {
+            tzr_ctx_release_last(ctx);
+        }
     }
 }
 
 /* Cancels ctx and its descendants that are not cancelled yet, with `why` (1 canceled, 2 deadline):
  * without recursion, so that a deep tree uses no stack. */
 static void tzr_ctx_cancel(tzr_ctx *ctx, int why) {
-    size_t count = 0, capacity = 0, ndisarm = 0, nwake = 0, capdisarm = 0, capwake = 0;
-    tzr_ctx **stack = NULL, **disarm = NULL;
-    tzr_ctx_after **wake = NULL;
+    tzr_ctx *stack_buf[16], *disarm_buf[8];
+    tzr_ctx_after *wake_buf[8];
+    size_t count = 0, capacity = 16, ndisarm = 0, capdisarm = 8, nwake = 0, capwake = 8;
+    tzr_ctx **stack = stack_buf, **disarm = disarm_buf;
+    tzr_ctx_after **wake = wake_buf;
 #if (!defined(_WIN32) && !defined(TZR_JSPI)) || defined(TZ_NET_WINSOCK)
     tzr_ctx_netwait *net_head = NULL;
 #endif
@@ -7268,50 +7347,57 @@ static void tzr_ctx_cancel(tzr_ctx *ctx, int why) {
         tzr_lock_release(&tzr_ctx_lock);
         return;
     }
-#define TZR_PUSH(array, n, cap, item)                                              \
+#define TZR_PUSH(array, inline_buf, n, cap, item)                                  \
     do {                                                                           \
         if ((n) == (cap)) {                                                        \
-            size_t grown = (cap) ? (cap) * 2 : 16;                                 \
-            void *next = realloc((array), grown * sizeof *(array));                \
+            size_t grown = (cap) * 2;                                              \
+            void *next = (array) == (inline_buf)                                   \
+                ? malloc(grown * sizeof *(array))                                  \
+                : realloc((array), grown * sizeof *(array));                       \
             if (next == NULL) tzr_fatal("out of memory");                          \
+            if ((array) == (inline_buf))                                           \
+                memcpy(next, (inline_buf), (n) * sizeof *(array));                 \
             (array) = next;                                                        \
             (cap) = grown;                                                         \
         }                                                                          \
         (array)[(n)++] = (item);                                                   \
     } while (0)
-    TZR_PUSH(stack, count, capacity, ctx);
-    while (count > 0) {
-        tzr_ctx *c = stack[--count];
-        if (atomic_load_explicit(&c->err, memory_order_relaxed)) continue;
-        atomic_store_explicit(&c->err, why, memory_order_release);
-        tzr_chan_shut(c->done);
+    tzr_ctx *c = ctx;
+    for (;;) {
+        if (!atomic_load_explicit(&c->err, memory_order_relaxed)) {
+            atomic_store_explicit(&c->err, why, memory_order_release);
+            tzr_chan_shut(c->done);
 #if defined(TZR_JSPI)
-        if (tzr_jspi_net_ctx_wake != NULL) tzr_jspi_net_ctx_wake(c, why);
+            if (tzr_jspi_net_ctx_wake != NULL) tzr_jspi_net_ctx_wake(c, why);
 #endif
 #if (!defined(_WIN32) && !defined(TZR_JSPI)) || defined(TZ_NET_WINSOCK)
-        for (tzr_ctx_netwait *nw = c->net_waiters; nw != NULL; ) {
-            tzr_ctx_netwait *next = nw->next;
-            nw->listed = 0;
-            tzr_lock_acquire(&nw->done);
-            nw->prev = NULL;
-            nw->next = net_head;
-            net_head = nw;
-            nw = next;
-        }
-        c->net_waiters = NULL;
+            for (tzr_ctx_netwait *nw = c->net_waiters; nw != NULL; ) {
+                tzr_ctx_netwait *next = nw->next;
+                nw->listed = 0;
+                tzr_lock_acquire(&nw->done);
+                nw->prev = NULL;
+                nw->next = net_head;
+                net_head = nw;
+                nw = next;
+            }
+            c->net_waiters = NULL;
 #endif
-        if (c->armed) {
-            c->armed = 0;
-            atomic_fetch_add(&c->refs, 1);
-            TZR_PUSH(disarm, ndisarm, capdisarm, c);
+            if (c->armed) {
+                c->armed = 0;
+                atomic_fetch_add(&c->refs, 1);
+                TZR_PUSH(disarm, disarm_buf, ndisarm, capdisarm, c);
+            }
+            for (tzr_ctx_after *a = c->afters; a; a = a->next) {
+                a->listed = 0;
+                atomic_fetch_add(&a->pins, 1);
+                TZR_PUSH(wake, wake_buf, nwake, capwake, a);
+            }
+            c->afters = NULL;
+            for (tzr_ctx *child = c->children; child; child = child->sibling)
+                TZR_PUSH(stack, stack_buf, count, capacity, child);
         }
-        for (tzr_ctx_after *a = c->afters; a; a = a->next) {
-            a->listed = 0;
-            atomic_fetch_add(&a->pins, 1);
-            TZR_PUSH(wake, nwake, capwake, a);
-        }
-        c->afters = NULL;
-        for (tzr_ctx *child = c->children; child; child = child->sibling) TZR_PUSH(stack, count, capacity, child);
+        if (count == 0) break;
+        c = stack[--count];
     }
 #undef TZR_PUSH
     tzr_lock_release(&tzr_ctx_lock);
@@ -7336,9 +7422,9 @@ static void tzr_ctx_cancel(tzr_ctx *ctx, int why) {
         tzr_timer_wake(wake[i]->timer);
         tzr_ctx_after_unpin(wake[i]);
     }
-    free(stack);
-    free(disarm);
-    free(wake);
+    if (stack != stack_buf) free(stack);
+    if (disarm != disarm_buf) free(disarm);
+    if (wake != wake_buf) free(wake);
 }
 
 #if (!defined(_WIN32) && !defined(TZR_JSPI)) || defined(TZ_NET_WINSOCK)
@@ -7431,23 +7517,26 @@ static void tzr_ctx_expire(void *opaque) {
  * with_timeout. `block` is the done channel's block from the generated code, freed with `release`.
  * A child of a cancelled context is cancelled with the same reason; a deadline later than the
  * parent's is the parent's; a deadline that has passed cancels at once. */
-TZR_API void *tsuzuri_tz_ctx_new(void *parent_handle, int64_t deadline, void *block, void (*release)(void *)) {
+static void *tzr_ctx_new(void *parent_handle, int64_t deadline, void *block, void (*release)(void *)) {
     tzr_start();
     tzr_ctx *parent = parent_handle;
     tzr_ctx *ctx = calloc(1, sizeof *ctx);
     if (ctx == NULL) tzr_fatal("out of memory");
-    tsuzuri_tz_chan_init(block, 1, 0);
-    ctx->done = block;
+    tzr_chan *done = block;
+    tzr_chan_init(done, 1, 0);
+    done->context = ctx;
+    done->unused = tzr_ctx_unused;
+    ctx->done = done;
     ctx->release = release;
-    atomic_store(&ctx->refs, 1);
-    atomic_store(&ctx->handles, 1);
+    atomic_store_explicit(&ctx->refs, 1, memory_order_relaxed);
+    atomic_store_explicit(&ctx->handles, 1, memory_order_relaxed);
     ctx->deadline = deadline;
     ctx->timer.kind = TZR_TIMER_CTX;
     ctx->timer.ctx = ctx;
     ctx->timer.state = TZR_TIMER_STOPPED;
     int inherited = 0;
     if (parent) {
-        atomic_fetch_add(&parent->refs, 1);
+        atomic_fetch_add_explicit(&parent->refs, 1, memory_order_relaxed);
         ctx->parent = parent;
         if (parent->deadline < ctx->deadline) ctx->deadline = parent->deadline;
         tzr_lock_acquire(&tzr_ctx_lock);
@@ -7467,7 +7556,7 @@ TZR_API void *tsuzuri_tz_ctx_new(void *parent_handle, int64_t deadline, void *bl
         tzr_ctx_cancel(ctx, 2);
         return ctx;
     }
-    atomic_fetch_add(&ctx->refs, 1); /* the timer's */
+    atomic_fetch_add_explicit(&ctx->refs, 1, memory_order_relaxed); /* the timer's */
     ctx->timer.when = ctx->deadline;
     tzr_timer_arm(&ctx->timer, tzr_timer_scope(tzr_current()), 0);
     /* a cancel that came before `armed` did not see the timer: stop it here */
@@ -7479,12 +7568,16 @@ TZR_API void *tsuzuri_tz_ctx_new(void *parent_handle, int64_t deadline, void *bl
     return ctx;
 }
 
+TZR_API void *tsuzuri_tz_ctx_new(void *parent_handle, int64_t deadline, void *block, void (*release)(void *)) {
+    return tzr_ctx_new(parent_handle, deadline, block, release);
+}
+
 /* Context.with_timeout: the deadline is the nanoseconds from now; one that overflows is the latest
  * deadline (INT64_MAX - 1, since INT64_MAX is none). */
 TZR_API void *tsuzuri_tz_ctx_timeout(void *parent, int64_t nanoseconds, void *block, void (*release)(void *)) {
     int64_t now = tzr_nanotime();
     int64_t deadline = nanoseconds >= INT64_MAX - now ? INT64_MAX - 1 : now + nanoseconds;
-    return tsuzuri_tz_ctx_new(parent, deadline, block, release);
+    return tzr_ctx_new(parent, deadline, block, release);
 }
 
 /* Context.cancel: a root (Context.background) is never cancelled, so the call does nothing to it. */
@@ -7512,21 +7605,15 @@ TZR_API void *tsuzuri_tz_ctx_done(void *ctx) {
 
 TZR_API void tsuzuri_tz_ctx_share(void *opaque) {
     tzr_ctx *ctx = opaque;
-    atomic_fetch_add(&ctx->handles, 1);
-    atomic_fetch_add(&ctx->refs, 1);
+    atomic_fetch_add_explicit(&ctx->handles, 1, memory_order_relaxed);
 }
 
-/* The drop of a Context handle. */
+/* The drop of a Context or AfterFunc handle. */
 TZR_API void tsuzuri_tz_ctx_release(void *opaque) {
     tzr_ctx *ctx = opaque;
     if (atomic_fetch_sub_explicit(&ctx->handles, 1, memory_order_acq_rel) == 1) {
-        tzr_lock_acquire(&tzr_ctx_lock);
-        int armed = ctx->armed;
-        ctx->armed = 0;
-        tzr_lock_release(&tzr_ctx_lock);
-        if (armed) tzr_ctx_disarm(ctx);
+        tzr_ctx_release_last(ctx);
     }
-    tzr_ctx_unref(ctx);
 }
 
 /* Context.after_func (TZ07 Phase 3): the function runs on a new tzroutine once ctx is cancelled (at
@@ -7540,7 +7627,7 @@ TZR_API void *tsuzuri_tz_ctx_after(void *opaque, void *block, void (*release)(vo
     after->timer = tzr_timer_record(block, release, INT64_MAX, 0, TZR_TIMER_FUNC, 1, run, drop, box);
     after->ctx = ctx;
     atomic_store(&after->pins, 1);
-    atomic_fetch_add(&ctx->refs, 1);
+    atomic_fetch_add_explicit(&ctx->handles, 1, memory_order_relaxed);
     tzr_timer_arm(after->timer, tzr_timer_scope(tzr_current()), 1);
     tzr_lock_acquire(&tzr_ctx_lock);
     int cancelled = atomic_load_explicit(&ctx->err, memory_order_relaxed) != 0;

@@ -2193,7 +2193,10 @@ static void *ctx_new(void *parent, int64_t deadline) {
 }
 /* The drop of a handle of a done channel, as the generated code's. */
 static void ctx_done_drop(tzr_chan *c) {
-    if (tsuzuri_tz_chan_release(c)) ctx_block_free(c);
+    if (tsuzuri_tz_chan_release(c)) {
+        if (c->context != NULL) tsuzuri_tz_chan_unused(c);
+        else ctx_block_free(c);
+    }
 }
 /* Whether the done channel is closed, without waiting. */
 static int ctx_closed(void *ctx) {
@@ -2384,6 +2387,104 @@ static void test_context_after(void) {
     CHECK(atomic_load(&func_runs) == 2 && atomic_load(&func_drops) == 2);
     CHECK(atomic_load(&ctx_blocks) == 0 && atomic_load(&timer_blocks) == 0 && pending_timers() == 0);
     printf("context after: ok\n");
+}
+
+static void ctx_done_drop_routine(void *env) {
+    ctx_done_drop((tzr_chan *)env);
+}
+
+/* GB20: done channels and AfterFunc handles keep cancellation and deadlines alive after all
+ * Context handles drop; the deadline stops and blocks free on the last handle of any kind. */
+static void test_context_users(void) {
+    atomic_store(&func_runs, 0);
+    atomic_store(&func_drops, 0);
+    void *scope = tsuzuri_tz_scope_enter();
+    void *root = ctx_new(NULL, INT64_MAX);
+    void *parent = ctx_new(root, INT64_MAX);
+
+    /* 1. Parent cancel reaches done after child Context handle is dropped. */
+    void *child = ctx_new(parent, INT64_MAX);
+    tzr_chan *done_cancel = tsuzuri_tz_ctx_done(child);
+    tsuzuri_tz_ctx_release(child);
+    tsuzuri_tz_ctx_cancel(parent);
+    unsigned char unit = 0;
+    CHECK(tsuzuri_tz_chan_recv(done_cancel, &unit, 1) == TZR_CLOSED);
+    ctx_done_drop(done_cancel);
+
+    /* 2. Deadline reaches done after Context handle is dropped. */
+    void *timed = tsuzuri_tz_ctx_timeout(root, 5000000, ctx_block(), ctx_block_free);
+    tzr_chan *done_timed = tsuzuri_tz_ctx_done(timed);
+    tsuzuri_tz_ctx_release(timed);
+    CHECK(tsuzuri_tz_chan_recv(done_timed, &unit, 1) == TZR_CLOSED);
+    ctx_done_drop(done_timed);
+
+    /* 3. Deadline runs AfterFunc after Context handle is dropped. */
+    void *timed_after = tsuzuri_tz_ctx_timeout(root, 5000000, ctx_block(), ctx_block_free);
+    void *after_run = tsuzuri_tz_ctx_after(timed_after, timer_block(), timer_block_free,
+                                           func_run, func_drop, &func_runs);
+    tsuzuri_tz_ctx_release(timed_after);
+    while (atomic_load(&func_runs) == 0) CHECK(tsuzuri_tz_sleep(1000000) == 0);
+    CHECK(tsuzuri_tz_ctx_stop_after(after_run) == 0);
+    tsuzuri_tz_ctx_free_after(after_run);
+
+    /* 4. 1-hour deadline with 2 done handles and 1 AfterFunc: last drop (done last) stops timer. */
+    tsuzuri_tz_boundary_leave(scope);
+    CHECK(pending_timers() == 0);
+    scope = tsuzuri_tz_scope_enter();
+    int64_t base_blocks = atomic_load(&ctx_blocks);
+    void *h1 = ctx_new(root, tzr_nanotime() + 3600 * (int64_t)1000000000);
+    tzr_chan *d1 = tsuzuri_tz_ctx_done(h1);
+    tzr_chan *d2 = tsuzuri_tz_ctx_done(h1);
+    void *a1 = tsuzuri_tz_ctx_after(h1, timer_block(), timer_block_free, func_run, func_drop, &func_runs);
+    CHECK(pending_timers() == 1 && atomic_load(&ctx_blocks) == base_blocks + 1);
+    tsuzuri_tz_ctx_release(h1);
+    CHECK(pending_timers() == 1 && atomic_load(&ctx_blocks) == base_blocks + 1);
+    tsuzuri_tz_ctx_free_after(a1);
+    CHECK(pending_timers() == 1 && atomic_load(&ctx_blocks) == base_blocks + 1);
+    ctx_done_drop(d1);
+    CHECK(pending_timers() == 1 && atomic_load(&ctx_blocks) == base_blocks + 1);
+    ctx_done_drop(d2);
+    CHECK(pending_timers() == 0 && atomic_load(&ctx_blocks) == base_blocks);
+
+    /* 5. Same 1-hour deadline, dropping AfterFunc last. */
+    void *h2 = ctx_new(root, tzr_nanotime() + 3600 * (int64_t)1000000000);
+    tzr_chan *d3 = tsuzuri_tz_ctx_done(h2);
+    tzr_chan *d4 = tsuzuri_tz_ctx_done(h2);
+    void *a2 = tsuzuri_tz_ctx_after(h2, timer_block(), timer_block_free, func_run, func_drop, &func_runs);
+    CHECK(pending_timers() == 1 && atomic_load(&ctx_blocks) == base_blocks + 1);
+    tsuzuri_tz_ctx_release(h2);
+    CHECK(pending_timers() == 1);
+    ctx_done_drop(d3);
+    ctx_done_drop(d4);
+    CHECK(pending_timers() == 1 && atomic_load(&ctx_blocks) == base_blocks + 1);
+    tsuzuri_tz_ctx_free_after(a2);
+    CHECK(pending_timers() == 0 && atomic_load(&ctx_blocks) == base_blocks);
+
+    tsuzuri_tz_ctx_release(parent);
+    tsuzuri_tz_ctx_release(root);
+    tsuzuri_tz_boundary_leave(scope);
+    CHECK(atomic_load(&ctx_blocks) == 0 && atomic_load(&timer_blocks) == 0 && pending_timers() == 0);
+    printf("context users: ok\n");
+}
+
+/* GB20: race 0..0.2 ms deadlines and parent cancel against dropping done on another tzroutine. */
+static void test_context_done_race(void) {
+    void *root = ctx_new(NULL, INT64_MAX);
+    for (int round = 0; round < 2000; round++) {
+        void *scope = tsuzuri_tz_scope_enter();
+        void *parent = ctx_new(root, INT64_MAX);
+        void *child = tsuzuri_tz_ctx_timeout(parent, (int64_t)(round % 5) * 50000, ctx_block(), ctx_block_free);
+        tzr_chan *done = tsuzuri_tz_ctx_done(child);
+        tsuzuri_tz_go(ctx_done_drop_routine, done);
+        if (round % 3 == 0) tsuzuri_tz_ctx_cancel(parent);
+        tsuzuri_tz_ctx_release(child);
+        if (round % 3 == 1) tsuzuri_tz_ctx_cancel(parent);
+        tsuzuri_tz_ctx_release(parent);
+        tsuzuri_tz_boundary_leave(scope);
+    }
+    tsuzuri_tz_ctx_release(root);
+    CHECK(atomic_load(&ctx_blocks) == 0 && pending_timers() == 0);
+    printf("context done race: ok\n");
 }
 
 /* ---------------------------------------------------------------- Parallel and Routine.scope (TZ11) */
@@ -6040,6 +6141,8 @@ int main(int argc, char **argv) {
     RUN("context_deadline_race", test_context_deadline_race());
     RUN("context_after", test_context_after());
     RUN("context_expire_boundary", test_context_expire_boundary());
+    RUN("context_users", test_context_users());
+    RUN("context_done_race", test_context_done_race());
     RUN("parallel", test_parallel());
     RUN("scope_run", test_scope_run());
     RUN("blocking_handoff", test_blocking_handoff());

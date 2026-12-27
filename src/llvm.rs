@@ -4428,6 +4428,9 @@ entry:\n\
         output.push_str(traps::TRAP_WRITE);
         intrinsics.insert("declare i64 @write(i32, ptr, i64)".into());
     }
+    globals.context_done = builtins
+        .keys()
+        .any(|instance| instance.builtin == Builtin::ContextDone);
     for (instance, ty) in &builtins {
         output.push_str(&emit_builtin(
             instance,
@@ -6444,6 +6447,8 @@ struct Globals {
     tzroutine: bool,
     /// Native extern calls bracket with `tsuzuri_tz_blocking_enter`/`_exit` (TZ08, W16).
     blocking_externs: bool,
+    /// GB20: whether the program calls `Context.done`, so `Channel<unit>` release checks `context`.
+    context_done: bool,
     definitions: Vec<String>,
     next_metadata: usize,
     facts: facts::Metadata,
@@ -6707,6 +6712,7 @@ impl Default for Globals {
             waits: false,
             tzroutine: false,
             blocking_externs: false,
+            context_done: false,
             definitions: Vec::new(),
             next_metadata,
             facts: facts::Metadata::default(),
@@ -10717,6 +10723,7 @@ fn emit_typed_builtin(
         waits: shared_globals.waits,
         tzroutine: shared_globals.tzroutine,
         blocking_externs: shared_globals.blocking_externs,
+        context_done: shared_globals.context_done,
         user_drops: std::sync::Arc::clone(&shared_globals.user_drops),
         emitted_vtables: std::sync::Arc::clone(&shared_globals.emitted_vtables),
         function_names: std::sync::Arc::clone(&shared_globals.function_names),
