@@ -1770,3 +1770,18 @@ fn gc89_layout_block_unit_span_stays_inside_block() {
         assert_eq!(line_col(bad, err.span), (1, 1), "{bad}: {err:?}");
     }
 }
+
+#[test]
+fn ge02_text_diagnostic_replaces_lone_cr_in_quoted_line() {
+    let source = "let a = 1 // c\rDebug.print a\nDebug.print 7\n";
+    let err = tsuzuri::parser::parse(source).expect_err("lone CR must fail");
+    assert_eq!(err.code, "E0001");
+    assert_eq!(err.kind, Some("lone_carriage_return"));
+    assert_eq!(err.span, Span::new(14, 15));
+    let rendered = err.render("Main.tz", source);
+    assert!(!rendered.contains('\r'), "{rendered:?}");
+    assert!(
+        rendered.contains("1 | let a = 1 // c Debug.print a"),
+        "{rendered:?}"
+    );
+}

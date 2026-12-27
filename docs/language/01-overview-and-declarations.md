@@ -152,7 +152,7 @@ native と `--wasm-feature simd128` の WebAssembly は Latin-1 の走査・比�
 （測定と判断は [ベンチマーク](benchmarks.md)、実装は [コンパイラ構成](architecture.md) の「コンパクト文字列（PM03）」および「インライン SSO（PM16）」にあります）。
 
 - ソースファイル拡張子は `.tz`（通常のプログラムコード）、`.tt`（型クラス宣言）、`.tc`（コンピュテーション式ビルダー）です。
-  ファイルエンコーディングは UTF-8（先頭 BOM の有無を許容）、改行コードは LF または CRLF に対応します。識別子は ASCII 英字またはアンダースコア `_` で始まり、英数字または `_` が後続します。
+  ファイルエンコーディングは UTF-8（先頭 BOM の有無を許容）、改行コードは LF または CRLF に対応します。直後に LF（`\n`）が続かない単独の CR（`\r`）を含むソースは、コメントや shebang 行の内部を含めて `E0001`（`lone_carriage_return`）で拒否されます。識別子は ASCII 英字またはアンダースコア `_` で始まり、英数字または `_` が後続します。
 - 予約語は以下のとおりです:
   `fn` `def` `rec` `and` `export` `extern` `private` `record` `union` `type` `const` `test` `bench` `class` `instance` `deriving` `let` `do` `return` `yield`
   `for` `in` `to` `downto` `while` `break` `continue` `mut` `ref` `deref` `new` `as` `if` `then` `elif` `else` `match` `with` `when`

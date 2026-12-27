@@ -769,7 +769,12 @@ fn write_quote(output: &mut String, source: &str, line: usize, column: usize) {
     let text = source.lines().nth(line - 1).unwrap_or("");
     if !text.is_empty() {
         let start = column.saturating_sub(41);
-        let snippet: String = text.chars().skip(start).take(120).collect();
+        let snippet: String = text
+            .chars()
+            .skip(start)
+            .take(120)
+            .map(|ch| if ch == '\r' { ' ' } else { ch })
+            .collect();
         let indent = " ".repeat(column - 1 - start);
         let _ = write!(output, "\n  {line} | {snippet}\n    | {indent}^");
     }
