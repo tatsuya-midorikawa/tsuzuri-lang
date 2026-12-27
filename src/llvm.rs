@@ -6096,6 +6096,8 @@ struct WorkerFunctionChunk {
     recursive_types: BTreeSet<Type>,
     shared_types: BTreeSet<(Type, bool)>,
     anchor_types: BTreeSet<Type>,
+    drop_helpers: BTreeSet<Type>,
+    clone_helpers: BTreeSet<Type>,
     closure_wrappers: BTreeSet<usize>,
     callbacks: BTreeSet<usize>,
     objc_blocks: BTreeSet<usize>,
@@ -6252,6 +6254,8 @@ fn emit_function_worker(
         recursive_types: globals.recursive_types,
         shared_types: globals.shared_types,
         anchor_types: globals.anchor_types,
+        drop_helpers: globals.drop_helpers,
+        clone_helpers: globals.clone_helpers,
         closure_wrappers: globals.closure_wrappers,
         callbacks: globals.callbacks,
         objc_blocks: globals.objc_blocks,
@@ -6383,6 +6387,8 @@ fn merge_worker_chunk(
     globals.recursive_types.append(&mut chunk.recursive_types);
     globals.shared_types.append(&mut chunk.shared_types);
     globals.anchor_types.append(&mut chunk.anchor_types);
+    globals.drop_helpers.append(&mut chunk.drop_helpers);
+    globals.clone_helpers.append(&mut chunk.clone_helpers);
     globals.closure_wrappers.append(&mut chunk.closure_wrappers);
     globals.callbacks.append(&mut chunk.callbacks);
     globals.objc_blocks.append(&mut chunk.objc_blocks);
@@ -6440,6 +6446,12 @@ struct Globals {
     shared_types: BTreeSet<(Type, bool)>,
     /// W23: anchored value types whose `@tz.anchor.type.*` and `@tz.anchor.drop.*` helpers are emitted.
     anchor_types: BTreeSet<Type>,
+    /// PR85: non-recursive owning types with drop weight > 8 whose `@"tz.drop.val.*"` helper is emitted.
+    drop_helpers: BTreeSet<Type>,
+    /// PR85: non-recursive owning types with drop weight > 8 whose `@"tz.clone.val.*"` helper is emitted.
+    clone_helpers: BTreeSet<Type>,
+    /// PR85: memoized `drop_weight` per `codegen_identity(ty)`.
+    drop_weights: BTreeMap<Type, usize>,
     /// PB33: function IDs whose closure adapters (`@tz.apply.*`, `@tz.env.*`, `@tz.desc.*`) are referenced.
     closure_wrappers: BTreeSet<usize>,
     /// PR23: whether `Vec.push` or `Vec.push_mut` was emitted and needs the shared `@tz.vec.grow_one`
@@ -6689,6 +6701,9 @@ impl Default for Globals {
             recursive_types: BTreeSet::new(),
             shared_types: BTreeSet::new(),
             anchor_types: BTreeSet::new(),
+            drop_helpers: BTreeSet::new(),
+            clone_helpers: BTreeSet::new(),
+            drop_weights: BTreeMap::new(),
             closure_wrappers: BTreeSet::new(),
             vec_grow_one: false,
             bytes_repeat_copy: false,
@@ -9995,6 +10010,10 @@ struct FunctionEmitter<'a, 'b> {
     trap_kind: Option<TrapKind>,
     drop_pending: Option<recursive::DropPending>,
     clone_pending: Option<recursive::ClonePending>,
+    /// PR85: identity currently being emitted inside `@"tz.drop.val.*"`, kept inline at the root.
+    outlined_drop_root: Option<Type>,
+    /// PR85: identity currently being emitted inside `@"tz.clone.val.*"`, kept inline at the root.
+    outlined_clone_root: Option<Type>,
     /// Whether this body counts coverage regions: a counted user function of a covered runner.
     counted: bool,
     /// Whether the integer overflow report covers this body's arithmetic (A23).
@@ -11094,6 +11113,12 @@ fn emit_typed_builtin(
         shared_globals
             .anchor_types
             .append(&mut local_globals.anchor_types);
+        shared_globals
+            .drop_helpers
+            .append(&mut local_globals.drop_helpers);
+        shared_globals
+            .clone_helpers
+            .append(&mut local_globals.clone_helpers);
         shared_globals.vec_grow_one |= local_globals.vec_grow_one;
         shared_globals.bytes_repeat_copy |= local_globals.bytes_repeat_copy;
         shared_globals.objc = std::mem::take(&mut local_globals.objc);

@@ -279,3 +279,270 @@ fn the_fixture_has_static_locals() {
         [DropPlanMode::Off, DropPlanMode::Static].map(|mode| emit(&module, false, mode));
     assert!(zeroes(&planned) * 2 < zeroes(&off));
 }
+
+#[test]
+fn pr85_heavy_drop_and_clone_outline_to_per_type_helpers() {
+    use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
+
+    // 1. Company hierarchy: count0/count1 outline drops (<= 8 `@tz.free` calls per function),
+    // while small types (`Tag` weight 2, `Address` weight 7) remain inline with no helper.
+    let company_src = r#"
+record Tag { key: string, value: string }
+record Address { street: string, city: string, tags: Vec<Tag>, notes: Vec<string> }
+record Person { name: string, home: Address, work: Address, tags: Vec<Tag> }
+record Team { lead: Person, members: Vec<Person>, alumni: Vec<Person>, tags: Vec<Tag> }
+record Dept { head: Person, teams: Vec<Team>, labs: Vec<Team>, sites: Vec<Address> }
+record Company { ceo: Person, depts: Vec<Dept>, closed: Vec<Dept>, boards: Vec<Team> }
+
+@inline(never)
+def count0 :: own Vec<Company> -> i64 = \all -> all.length * 2
+@inline(never)
+def count1 :: own Vec<Company> -> i64 = \all -> all.length * 3
+
+def make_tag :: i64 -> Tag = \i -> Tag { key: $"k{i}", value: $"v{i}" }
+def make_addr :: i64 -> Address = \i ->
+    let mut tags: Vec<Tag> = Vec.empty()
+    Vec.push (make_tag i) tags
+    let mut notes: Vec<string> = Vec.empty()
+    Vec.push $"n{i}" notes
+    Address { street: $"s{i}", city: $"c{i}", tags: tags, notes: notes }
+def make_person :: i64 -> Person = \i ->
+    let mut tags: Vec<Tag> = Vec.empty()
+    Vec.push (make_tag i) tags
+    Person { name: $"p{i}", home: make_addr i, work: make_addr (i + 1), tags: tags }
+def make_team :: i64 -> Team = \i ->
+    let mut members: Vec<Person> = Vec.empty()
+    Vec.push (make_person i) members
+    Team { lead: make_person (i + 1), members: members, alumni: Vec.empty(), tags: Vec.empty() }
+def make_dept :: i64 -> Dept = \i ->
+    let mut teams: Vec<Team> = Vec.empty()
+    Vec.push (make_team i) teams
+    Dept { head: make_person i, teams: teams, labs: Vec.empty(), sites: Vec.empty() }
+def make_company :: i64 -> Company = \i ->
+    let mut depts: Vec<Dept> = Vec.empty()
+    Vec.push (make_dept i) depts
+    Company { ceo: make_person i, depts: depts, closed: Vec.empty(), boards: Vec.empty() }
+
+test "pr85_company_drop_and_clone" =
+    assert (count0 (Vec.empty()) + count1 (Vec.empty()) == 0)
+    let before = Alloc.snapshot ()
+    let _ = {
+        let mut xs: Vec<Company> = Vec.empty();
+        Vec.push (make_company 1) xs;
+        assert (count0 xs == 2);
+        0
+    }
+    let delta = Alloc.since before
+    assert (delta.allocs > 0 && delta.allocs == delta.frees)
+"#;
+    let company_mod = analyze_with_edition(company_src, Edition::E2028)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let ir = emit(&company_mod, false, DropPlanMode::Static);
+    for fn_name in ["count0", "count1"] {
+        let hdr = format!("define internal fastcc i64 @tz.fn.Main.{fn_name}(");
+        let start = ir.find(&hdr).expect(fn_name);
+        let end = ir[start..].find("\n}\n").unwrap() + start + 3;
+        let body = &ir[start..end];
+        let frees = body.matches("@tz.free(").count();
+        assert!(frees <= 8, "{fn_name} had {frees} @tz.free calls:\n{body}");
+        assert!(
+            body.contains("@\"tz.drop.val."),
+            "{fn_name} should call outlined drop helper:\n{body}"
+        );
+    }
+    assert!(
+        !ir.contains("@\"tz.drop.val.Main.Tag\""),
+        "Tag (weight 2) must stay inline"
+    );
+    assert!(
+        !ir.contains("@\"tz.drop.val.Main.Address\""),
+        "Address (weight 7) must stay inline"
+    );
+    assert!(
+        ir.contains("@\"tz.drop.val.Main.Person\""),
+        "Person (weight 18) must be outlined"
+    );
+
+    // Execute populated drop with Alloc balance check on native (-O0, -O3, fast) and wasm32.
+    for (target, optimization, backend) in [
+        (Target::Native, 0, Backend::Llvm),
+        (Target::Native, 3, Backend::Llvm),
+        (Target::Native, 0, Backend::Fast),
+        (Target::Wasm32, 0, Backend::Llvm),
+        (Target::Wasm32, 3, Backend::Llvm),
+    ] {
+        let report = run_tests(
+            &company_mod,
+            &TestOptions {
+                target,
+                optimization,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} -O{optimization} {backend:?}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?} -O{optimization} {backend:?}: {:?}",
+            report.results[0]
+        );
+    }
+
+    // 1b. Outlined clone helper (`@"tz.clone.val.*"`) with Alloc balance check (Edition 2026 implicit copy).
+    let clone_src = r#"
+record CopyTag { key: string, value: string }
+record CopyAddr { street: string, city: string, tags: [CopyTag], notes: [string] }
+record CopyPerson { name: string, home: CopyAddr, work: CopyAddr, tags: [CopyTag] }
+
+def make_copy_addr :: i64 -> CopyAddr = \i ->
+    CopyAddr { street: $"s{i}", city: $"c{i}", tags: [CopyTag { key: $"k{i}", value: $"v{i}" }], notes: [$"n{i}"] }
+def make_copy_person :: i64 -> CopyPerson = \i ->
+    CopyPerson { name: $"p{i}", home: make_copy_addr i, work: make_copy_addr (i + 1), tags: [CopyTag { key: $"k{i}", value: $"v{i}" }] }
+
+@inline(never)
+def use_person :: ref CopyPerson -> i64 = \p -> p.name.length + p.work.city.length
+@inline(never)
+def take_fn :: own (unit -> i64) -> i64 = \f -> f ()
+@inline(never)
+def clone_check :: i64 -> i64 = \i ->
+    let p = make_copy_person i
+    let f: unit -> i64 = \() -> use_person (ref p)
+    take_fn f + take_fn f
+
+test "pr85_heavy_clone_balance" =
+    let before = Alloc.snapshot ()
+    assert (clone_check 1 == 8)
+    let delta = Alloc.since before
+    assert (delta.allocs > 0 && delta.allocs == delta.frees)
+"#;
+    let clone_mod = analyze_with_edition(clone_src, Edition::E2028)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let clone_ir = emit(&clone_mod, false, DropPlanMode::Static);
+    assert!(
+        clone_ir.contains("@\"tz.clone.val.Main.CopyPerson\""),
+        "CopyPerson (weight 18) clone must be outlined"
+    );
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &clone_mod,
+            &TestOptions {
+                target,
+                optimization,
+                backend: Backend::Llvm,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("clone {target:?} -O{optimization}: {}", e.message));
+        assert!(
+            report.results[0].failure.is_none(),
+            "clone {target:?} -O{optimization}: {:?}",
+            report.results[0]
+        );
+    }
+
+    // 2. Small types (`Tag` and `Address` alone) produce zero `@"tz.drop.val.*"` helpers.
+    let small_src = r#"
+record Tag { key: string, value: string }
+record Address { street: string, city: string, tags: Vec<Tag>, notes: Vec<string> }
+export def drop_small :: i64 -> i64 = \n ->
+    let a = Address { street: $"s{n}", city: $"c{n}", tags: Vec.empty(), notes: Vec.empty() }
+    a.street.length
+"#;
+    let small_mod = analyze_with_edition(small_src, Edition::E2028).unwrap();
+    let small_ir = emit(&small_mod, false, DropPlanMode::Static);
+    assert!(
+        !small_ir.contains("@\"tz.drop.val."),
+        "small types should remain inline"
+    );
+
+    // 3. Drop order of `Drop.drop` inside an outlined record AND deep recursive union field
+    // (1,000,000 nodes) without stack overflow.
+    let order_and_rec_src = r#"
+record D {r} { id: i64, log: ref {r} Atomic<i64> }
+instance Drop<D {r}> {
+    fn drop d =
+        let prev = Atomic.load d.log
+        Atomic.store d.log (prev * 10 + d.id)
+}
+record Heavy {r} {
+    x: D {r},
+    y: Vec<D {r}>,
+    s1: Vec<string>,
+    s2: Vec<string>,
+    s3: Vec<string>,
+    s4: Vec<string>,
+}
+union Chain = Nil | Cons of i64 * Chain
+record DeepHolder {
+    chain: Chain,
+    s1: Vec<string>,
+    s2: Vec<string>,
+    s3: Vec<string>,
+    s4: Vec<string>,
+    s5: Vec<string>,
+}
+
+@inline(never)
+def drop_heavy :: i64 -> i64 = \_ ->
+    let log = Atomic.create 0i64
+    let mut ys: Vec<D> = Vec.empty()
+    Vec.push (D { id: 2, log: ref log }) ys
+    Vec.push (D { id: 3, log: ref log }) ys
+    let _ = {
+        let h = Heavy {
+            x: D { id: 1, log: ref log },
+            y: ys,
+            s1: Vec.empty(),
+            s2: Vec.empty(),
+            s3: Vec.empty(),
+            s4: Vec.empty(),
+        };
+        h.y.length
+    }
+    Atomic.load (ref log)
+
+@inline(never)
+def drop_deep :: i64 -> i64 = \n ->
+    let mut chain = Nil
+    for i in 0 ..< n do
+        chain = Cons (i, chain)
+    let holder = DeepHolder {
+        chain: chain,
+        s1: Vec.empty(),
+        s2: Vec.empty(),
+        s3: Vec.empty(),
+        s4: Vec.empty(),
+        s5: Vec.empty(),
+    }
+    holder.s1.length
+
+test "pr85_drop_order_and_deep_recursive" =
+    assert (drop_heavy 0 == 123)
+    assert (drop_deep 1000000 == 0)
+"#;
+    let order_mod = analyze_with_edition(order_and_rec_src, Edition::E2028)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let order_ir = emit(&order_mod, false, DropPlanMode::Static);
+    assert!(order_ir.contains("@\"tz.drop.val.Main.Heavy\""));
+    assert!(order_ir.contains("@\"tz.drop.val.Main.DeepHolder\""));
+    let report = run_tests(
+        &order_mod,
+        &TestOptions {
+            target: Target::Native,
+            optimization: 3,
+            backend: Backend::Llvm,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0]
+    );
+}

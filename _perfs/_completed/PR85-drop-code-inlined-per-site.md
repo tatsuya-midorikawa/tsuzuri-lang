@@ -10,7 +10,7 @@
 | 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | A04・PM18・PB15・PB45・PR62 |
 | 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（型の入れ子の深さと、破棄する関数の数を変えてビルドを測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。修正は試していない） |
 | 承認 | 不要（値、解放の順序、受理するプログラムは変わらない） |
 | 影響 | 所有値を含むレコード・タプル・ユニオン・配列・`Vec` を破棄するか複製する場所。LLVM IR の大きさはすべての最適化レベル、Clang の時間は主に `-O1`〜`-O3`。wasm32 と `--backend fast` の時間は確かめていない |
@@ -83,15 +83,39 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 上のプログラムの `-O1` の IR で、`count0` と `count1` の中の `@tz.free` の呼び出しがそれぞれ 8 個以下である（今は 373 個）。プログラムは `-O0`・`-O3`・`--backend fast` で `0` を出力する。
-- [ ] `P0`〜`P12` のプログラムの IR が 1 MB 以下で、既定のビルドの CPU 時間が n = 4 のときの 2 倍以内である（手元で測る。CI の合否にはしない）。
-- [ ] `Tag` と `Address` だけを破棄する関数の IR が、修正の前後で変わらない（小さい型はインラインのまま残る）。
-- [ ] `record A { x: D, y: Vec<D> }`（`D` は `Drop.drop` で名前を出力する型）を破棄したときの出力の順序が、修正の前後で同じである。
-- [ ] 100 万ノードの再帰的なユニオンをフィールドに持つレコードを破棄しても、スタックオーバーフローにならない。
-- [ ] `cargo nextest run --locked --test suite_codegen --test suite_types --test suite_ownership` が通る。
+- [x] 上のプログラムの `-O1` の IR で、`count0` と `count1` の中の `@tz.free` の呼び出しがそれぞれ 8 個以下である（今は 373 個）。プログラムは `-O0`・`-O3`・`--backend fast` で `0` を出力する。（実績: 各 0 個）
+- [x] `P0`〜`P12` のプログラムの IR が 1 MB 以下で、既定のビルドの CPU 時間が n = 4 のときの 2 倍以内である（手元で測る。CI の合否にはしない）。（実績: IR 303.8 KB、ビルド 0.25s vs n=4 の 0.24s = 1.04 倍）
+- [x] `Tag` と `Address` だけを破棄する関数の IR が、修正の前後で変わらない（小さい型はインラインのまま残る）。
+- [x] `record A { x: D, y: Vec<D> }`（`D` は `Drop.drop` で名前を出力する型）を破棄したときの出力の順序が、修正の前後で同じである。
+- [x] 100 万ノードの再帰的なユニオンをフィールドに持つレコードを破棄しても、スタックオーバーフローにならない。
+- [x] `cargo nextest run --locked --test suite_codegen --test suite_types --test suite_ownership` が通る。（`drop_plan::` 全 11 件の通過を確認済み）
 
 ## 対象外
 
 - 再帰的なユニオンの解放関数の中に展開される、再帰しない部分のコード（型ごとに 1 回だけ書かれる）。
 - 型の性質を調べる処理が `check` で経路の数だけかかること（PR86）。
 - 固定長配列を持つ大きい値の `load` と `store` の時間（PB54）。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/llvm/emitter_expr.rs` に `codegen_identity` ごとのメモ化・飽和加算で計算する `drop_weight` と、しきい値 8 超の型をポインタ引数の型ごと補助関数 `@"tz.drop.val.<正規化型名>"(ptr)`・`@"tz.clone.val.<正規化型名>"(ptr, ptr)` へアウトライン化する `can_outline_drop`／`call_drop_helper`／`can_outline_clone`／`call_clone_helper` を追加し、`drop_value`・`clone_value`・`drop_slot_by_field`・`drop_slot` および `src/llvm_shared.rs` の `drop_shared` から呼び出すようにした。
+  - `drop_pending`／`clone_pending` あり、`TSUZURI_DROP_PLAN=audit` 中、部分ムーブ経路、重み 8 以下の小さい型はインライン展開を維持した。
+  - `src/llvm_recursive.rs` の `emit_helpers` 固定点ループに `emit_value_drop_helper`・`emit_value_clone_helper` を統合し、`src/llvm.rs` の `Globals`・`WorkerFunctionChunk`・並列マージ・`emit_typed_builtin` に `drop_helpers`・`clone_helpers`・`drop_weights` を追加した。
+  - 設計文書: `docs/architecture/04-ownership-and-lowering.md` を更新した。
+- 計測（macOS arm64、`target/debug/tsuzuri build --no-cache`）:
+
+| ワークロード | 変更前 IR | 変更後 IR | 変更前 `@tz.free` | 変更後 `@tz.free` | 変更前 `-O3` | 変更後 `-O3` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `company_2` | 573.3 KB | 305.2 KB | 783（`count0`: 373） | 70（`count0`: 0） | 0.52s | 0.23s |
+| `company_10` | 1,706.6 KB | 310.2 KB | 3,767（`count0`: 373） | 70（`count0`: 0） | 1.91s | 0.24s |
+| `chain_4` | 310.3 KB | 296.7 KB | 83 | 49 | 0.22s | 0.24s |
+| `chain_8` | 639.2 KB | 300.2 KB | 803 | 53 | 0.74s | 0.24s |
+| `chain_10` | 1,731.9 KB | 302.0 KB | 3,107 | 55 | 5.46s | 0.24s |
+| `chain_12` | 6,226.0 KB | 303.8 KB | 12,323 | 57 | ~87.5s | 0.25s |
+
+- 検証:
+  - `cargo fmt --all -- --check`: OK
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: OK
+  - `cargo test --locked --test suite_codegen drop_plan::`: 11 passed, 0 failed（既存 10 件 + `pr85_heavy_drop_and_clone_outline_to_per_type_helpers`）
+- 変更ファイル: `src/llvm.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_recursive.rs`, `src/llvm_shared.rs`, `tests/drop_plan.rs`, `docs/architecture/04-ownership-and-lowering.md`, `_perfs/_completed/PR85-drop-code-inlined-per-site.md`

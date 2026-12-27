@@ -391,6 +391,146 @@ fn node_alloc_size(ty: &Type, module: &CheckedModule) -> String {
     )
 }
 
+/// Symbol name for a PR85 outlined value drop helper (`@"tz.drop.val.<canonical_type>"`).
+pub(super) fn value_drop_symbol(ty: &Type, module: &CheckedModule) -> String {
+    format!("@\"tz.drop.val.{}\"", canonical_type(ty, module))
+}
+
+/// Symbol name for a PR85 outlined value clone helper (`@"tz.clone.val.<canonical_type>"`).
+pub(super) fn value_clone_symbol(ty: &Type, module: &CheckedModule) -> String {
+    format!("@\"tz.clone.val.{}\"", canonical_type(ty, module))
+}
+
+fn emit_value_drop_helper(
+    ty: &Type,
+    module: &CheckedModule,
+    builtins: &mut Builtins,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    specializations: &mut Specializations,
+) -> String {
+    let mut emitter = FunctionEmitter::new(
+        module,
+        &module.functions[0],
+        0,
+        builtins,
+        intrinsics,
+        globals,
+        specializations,
+    );
+    emitter.outlined_drop_root = Some(ty.clone());
+    let types = module.types();
+    match ty {
+        Type::Record(id, args)
+            if emitter.packed_layout(ty).is_none()
+                && ty.objc_weak_target(&types).is_none()
+                && !ty.is_objc_block(&types) =>
+        {
+            let rec_ty = emitter.ty(ty);
+            if let Some(flag_slot) = drop_flag(ty, module) {
+                let flag_ptr = emitter.value(format!(
+                    "getelementptr inbounds {rec_ty}, ptr %val, i32 0, i32 {flag_slot}"
+                ));
+                let stored = emitter.value(format!("load i8, ptr {flag_ptr}"));
+                let live = emitter.value(format!("icmp ne i8 {stored}, 0"));
+                let call_blk = emitter.label();
+                let join_blk = emitter.label();
+                emitter.branch(&live, &call_blk, &join_blk);
+                emitter.begin(&call_blk);
+                let drop_id = match emitter.globals.user_drops.get(ty) {
+                    Some(id) => *id,
+                    None => emitter.globals.user_drops[&codegen_identity(ty)],
+                };
+                let drop_fn = &module.functions[drop_id];
+                emitter.instruction(format!(
+                    "call fastcc {} @tz.fn.{}(ptr %val)",
+                    llvm_type(&drop_fn.signature.result, module),
+                    emitter.globals.function_name(drop_id)
+                ));
+                emitter.jump(&join_blk);
+                emitter.begin(&join_blk);
+            }
+            let fields = types.record_fields(*id, args);
+            for (index, field) in fields.iter().enumerate() {
+                if field.needs_drop(&types) {
+                    let slot = emitter.field_slot(ty, index);
+                    let ptr = emitter.value(format!(
+                        "getelementptr inbounds {rec_ty}, ptr %val, i32 0, i32 {slot}"
+                    ));
+                    if emitter.can_outline_drop(field) {
+                        emitter.call_drop_helper(field, &ptr);
+                    } else {
+                        let loaded =
+                            emitter.value(format!("load {}, ptr {ptr}", emitter.ty(field)));
+                        emitter.drop_value(field, &loaded);
+                    }
+                }
+            }
+        }
+        Type::Tuple(elements) => {
+            let tup_ty = emitter.ty(ty);
+            for (index, elem) in elements.iter().enumerate() {
+                if elem.needs_drop(&types) {
+                    let ptr = emitter.value(format!(
+                        "getelementptr inbounds {tup_ty}, ptr %val, i32 0, i32 {index}"
+                    ));
+                    if emitter.can_outline_drop(elem) {
+                        emitter.call_drop_helper(elem, &ptr);
+                    } else {
+                        let loaded = emitter.value(format!("load {}, ptr {ptr}", emitter.ty(elem)));
+                        emitter.drop_value(elem, &loaded);
+                    }
+                }
+            }
+        }
+        Type::FixedArray(element, _) if element.needs_drop(&types) => {
+            emitter.array_loop(&fixed_length(ty).to_string(), |em, index| {
+                let ptr = em.fixed_pointer(ty, "%val", index);
+                if em.can_outline_drop(element) {
+                    em.call_drop_helper(element, &ptr);
+                } else {
+                    let loaded = em.value(format!("load {}, ptr {ptr}", em.ty(element)));
+                    em.drop_value(element, &loaded);
+                }
+            });
+        }
+        _ => {
+            let loaded = emitter.value(format!("load {}, ptr %val", emitter.ty(ty)));
+            emitter.drop_value(ty, &loaded);
+        }
+    }
+    emitter.instruction("ret void");
+    emitter.auxiliary(&format!("void {}(ptr %val)", value_drop_symbol(ty, module)))
+}
+
+fn emit_value_clone_helper(
+    ty: &Type,
+    module: &CheckedModule,
+    builtins: &mut Builtins,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    specializations: &mut Specializations,
+) -> String {
+    let mut emitter = FunctionEmitter::new(
+        module,
+        &module.functions[0],
+        0,
+        builtins,
+        intrinsics,
+        globals,
+        specializations,
+    );
+    emitter.outlined_clone_root = Some(ty.clone());
+    let loaded = emitter.value(format!("load {}, ptr %src", emitter.ty(ty)));
+    let copy = emitter.clone_value(ty, &loaded);
+    emitter.instruction(format!("store {} {copy}, ptr %out", emitter.ty(ty)));
+    emitter.instruction("ret void");
+    emitter.auxiliary(&format!(
+        "void {}(ptr %out, ptr %src)",
+        value_clone_symbol(ty, module)
+    ))
+}
+
 pub(super) fn emit_helpers(
     module: &CheckedModule,
     builtins: &mut Builtins,
@@ -402,7 +542,43 @@ pub(super) fn emit_helpers(
     let mut completed = BTreeSet::new();
     let mut shared_completed = BTreeSet::new();
     let mut anchor_completed = BTreeSet::new();
+    let mut drop_completed = BTreeSet::new();
+    let mut clone_completed = BTreeSet::new();
     loop {
+        if let Some(ty) = globals
+            .drop_helpers
+            .iter()
+            .find(|ty| !drop_completed.contains(*ty))
+            .cloned()
+        {
+            drop_completed.insert(ty.clone());
+            output.push_str(&emit_value_drop_helper(
+                &ty,
+                module,
+                builtins,
+                intrinsics,
+                globals,
+                specializations,
+            ));
+            continue;
+        }
+        if let Some(ty) = globals
+            .clone_helpers
+            .iter()
+            .find(|ty| !clone_completed.contains(*ty))
+            .cloned()
+        {
+            clone_completed.insert(ty.clone());
+            output.push_str(&emit_value_clone_helper(
+                &ty,
+                module,
+                builtins,
+                intrinsics,
+                globals,
+                specializations,
+            ));
+            continue;
+        }
         if let Some(anchored) = globals
             .anchor_types
             .iter()
