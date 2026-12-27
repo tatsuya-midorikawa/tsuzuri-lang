@@ -1,0 +1,28 @@
+name: LLVM 21 on macOS and Linux
+description: The system LLVM 21 of targets-host.yml. Exports LLVM_PREFIX, and TSUZURI_WASM_LD on macOS.
+
+# LLVM 21 as in vscode.yml: the system Clang that builds the host's programs and every object, and what the bundle copies.
+# The Linux jobs also install qemu-user, which runs the foreign static musl executables through TSUZURI_RUNNER; nothing is
+# downloaded by the tests themselves.
+
+runs:
+  using: composite
+  steps:
+    - name: LLVM on macOS
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        brew install llvm@21 lld
+        printf 'LLVM_PREFIX=%s\n' "$(brew --prefix llvm@21)" >> "$GITHUB_ENV"
+        printf 'TSUZURI_WASM_LD=%s/bin/wasm-ld\n' "$(brew --prefix lld)" >> "$GITHUB_ENV"
+    - name: LLVM and qemu-user on Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo -n apt-get update
+        sudo -n apt-get install -y ca-certificates wget gnupg patchelf
+        wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo -n tee /usr/share/keyrings/llvm.gpg >/dev/null
+        printf 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main\n' | sudo -n tee /etc/apt/sources.list.d/llvm21.list >/dev/null
+        sudo -n apt-get update
+        sudo -n apt-get install -y clang-21 lld-21 llvm-21 libclang-rt-21-dev qemu-user
+        printf 'LLVM_PREFIX=/usr/lib/llvm-21\n' >> "$GITHUB_ENV"

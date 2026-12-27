@@ -874,6 +874,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GE10 | [`Fft.fwd2_parallel`・`Fft.inv2_parallel` が、最後の 2 軸の長さがどちらも 0 のとき、`Fft.fwd2`・`Fft.inv2` と違う軸番号の `EmptyAxis` を返す](GE10-fft-parallel-2d-empty-axis-error.md) | P3 | S | – | todo |
 | GE11 | [`Tensor.arange_f64`・`arange_f32` の説明は `stop` を含まないと書くが、丸めで `stop` 以上の要素が入ることがあり、言語仕様が `Regex.compile` の誤りの一覧とメッセージの参照先とするページには、その一覧がない](GE11-docs-tensor-arange-and-regex-errors.md) | P3 | S | – | todo |
 | GE12 | [`Effects::expr_disjoint_with_env` が `StructuralCompare`・`StructuralHash`・`StructuralDisplay`・`Interpolated` の要素インスタンスを辿らない](GE12-effects-expr-disjoint-skips-structural-and-interpolation-element-instances.md) | P2 | S | – | todo |
+| GE13 | [CI のコンパイル結果をホスト単位で共有し、最長ジョブを分割して PR の待ち時間を短縮する](_completed/GE13-share-compiler-builds-across-ci-jobs.md) | P1 | M | – | done（2026-12-27。`targets.yml`・`windows.yml` がホストごとに 1 回ビルドした release コンパイラを全ジョブで共有し、`ci.yml` は `matrix` スイートと単体テストを独立ジョブで実行し、PR の `vscode.yml` は PGO を省く。クレート分割は、4 ジョブの CPU 使用率が 96% で短縮の上限が約 4% と分かったので行わない） |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -2661,3 +2662,11 @@ GA68〜GA88 の検証の続きです。型と名前の解決、構文解析と�
 | チケット | 分類 | 要旨 | 承認 |
 | --- | --- | --- | --- |
 | [A60](_completed/A60-zero-cost-refinement-types-and-static-contracts.md) | 機能（型システム・静的契約・最適化連携） | 透過篩型 `{ v: T \| P }`、タグ 0 byte の名目的篩型 `@newtype`（`make`／`try_make`／`get`／`get_ref` 自動導出）、および既存の動的契約 `@requires`／`@ensures` と非破壊共存する静的篩契約 `@refines`／`@returns` を導入し、外部 SMT 非依存の内蔵決定手続きと単相化前述語消去によりゼロコスト化する | 完了（2026-12-26、Phase 1〜4・D-79） |
+
+## 追加チケット（2026-12-27。PR の CI の待ち時間：GE13）
+
+「PR 時の CI が非常に遅い」という指摘を受けて、PR #389 の 4 ワークフローをジョブ・ステップ単位で測りました。所要時間を決めていたのは、最長のテストスイート、同じ入力からの release ビルドの繰り返し、PR での PGO ビルドでした。
+
+| チケット | 分類 | 要旨 | 承認 |
+| --- | --- | --- | --- |
+| [GE13](_completed/GE13-share-compiler-builds-across-ci-jobs.md) | CI ワークフロー・テスト基盤 | release コンパイラとテストバイナリをホストごとに 1 回だけビルドして共有し、`matrix` スイート・単体テスト・macOS の Rust テストを別ジョブに分け、PR の VS Code ビルドで PGO を省く | 承認済み（2026-12-27） |

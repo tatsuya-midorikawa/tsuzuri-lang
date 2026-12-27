@@ -1,0 +1,101 @@
+name: Windows MSVC tools
+description: >
+  Node.js, the MSVC toolset and Windows SDK that the gate names, and the pinned LLVM, for the jobs of windows-host.yml (GE13).
+
+inputs:
+  host:
+    description: The host, win32-x64 or win32-arm64
+    required: true
+  arch:
+    description: The architecture of the MSVC tools, x64 or arm64
+    required: true
+  toolset:
+    description: The MSVC toolset
+    default: '14.44'
+  sdk:
+    description: The Windows SDK
+    default: '10.0.26100.0'
+  vs_directory:
+    description: The directory of the Visual Studio installation, below Microsoft Visual Studio
+    required: true
+  installer:
+    description: The LLVM installer; empty in a job that only compiles Rust, which needs no Clang
+    default: ''
+  checksum:
+    description: The SHA-256 of the LLVM installer
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+    - name: Check host architecture
+      env:
+        EXPECTED_HOST: ${{ inputs.host }}
+      shell: bash
+      run: node -e 'if (`${process.platform}-${process.arch}` !== process.env.EXPECTED_HOST) process.exit(1)'
+    # The only action from outside actions/ and dtolnay/, so it is pinned to the commit of v1.13.0.
+    - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      with:
+        arch: ${{ inputs.arch }}
+        toolset: ${{ inputs.toolset }}
+        sdk: ${{ inputs.sdk }}
+    # The runner's own LLVM (C:\Program Files\LLVM) changes with the image, so the gate installs its own. The
+    # installer comes from download() of scripts/toolchain/bundle.mjs (AGENTS.md): it verifies the pinned SHA-256
+    # whether or not the file came from this cache, skips a source that is silent for 30 seconds, and makes three
+    # passes. No public mirror carries this release (TUNA keeps only the newest), so the cache is the second source.
+    - uses: actions/cache@v6
+      if: inputs.installer != ''
+      with:
+        path: target/llvm-installer
+        key: windows-llvm-installer-${{ inputs.checksum }}
+    - name: LLVM 21.1.8
+      if: inputs.installer != ''
+      shell: pwsh
+      env:
+        # The same installer and SHA-256 as vscode.yml.
+        LLVM_INSTALLER: ${{ inputs.installer }}
+        LLVM_INSTALLER_SHA256: ${{ inputs.checksum }}
+      run: |
+        $installer = Join-Path $PWD "target\llvm-installer\$env:LLVM_INSTALLER"
+        New-Item -ItemType Directory -Force (Split-Path $installer) | Out-Null
+        $env:LLVM_INSTALLER_PATH = $installer
+        node --input-type=module -e "import { download } from './scripts/toolchain/bundle.mjs'; await download(['https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/' + process.env.LLVM_INSTALLER], process.env.LLVM_INSTALLER_PATH, process.env.LLVM_INSTALLER_SHA256)"
+        if ($LASTEXITCODE -ne 0) { throw "LLVM installer download failed: $LASTEXITCODE" }
+        $prefix = Join-Path $env:RUNNER_TEMP 'llvm21'
+        $process = Start-Process $installer -ArgumentList '/S', "/D=$prefix" -Wait -PassThru
+        if ($process.ExitCode -ne 0) { throw "LLVM installation failed: $($process.ExitCode)" }
+        "$prefix\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+        "TSUZURI_CLANG=$prefix\bin\clang.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+        "TSUZURI_WASM_LD=$prefix\bin\wasm-ld.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+    # The environment of the gate: it fails here, not later with a link error, when the runner image drifts.
+    - name: Show tools
+      shell: pwsh
+      env:
+        GATE_MSVC_TOOLSET: ${{ inputs.toolset }}
+        GATE_WINDOWS_SDK: ${{ inputs.sdk }}
+        GATE_VS_DIRECTORY: ${{ inputs.vs_directory }}
+        GATE_LLVM: ${{ inputs.installer != '' }}
+      run: |
+        if ($env:GATE_LLVM -eq 'true') {
+          $clang = (& $env:TSUZURI_CLANG --version | Select-Object -First 1)
+          $clang
+          & $env:TSUZURI_WASM_LD --version
+          if ($clang -notmatch 'clang version 21\.1\.8') { throw "expected LLVM 21.1.8, got: $clang" }
+        }
+        node --version
+        rustc -vV
+        cargo --version
+        $link = (Get-Command link.exe).Source
+        "link.exe: $link"
+        "VCToolsVersion=$env:VCToolsVersion WindowsSDKVersion=$env:WindowsSDKVersion"
+        "OS: $([Environment]::OSVersion.VersionString)"
+        Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors | Format-List
+        $eol = (git ls-files --eol src/runtime/string.ll)
+        $eol
+        if ($env:VCToolsVersion -notlike "$($env:GATE_MSVC_TOOLSET).*") { throw "expected MSVC toolset $env:GATE_MSVC_TOOLSET, got: $env:VCToolsVersion" }
+        if ($env:WindowsSDKVersion.TrimEnd('\') -ne $env:GATE_WINDOWS_SDK) { throw "expected Windows SDK $env:GATE_WINDOWS_SDK, got: $env:WindowsSDKVersion" }
+        if ($link -notlike "*\Microsoft Visual Studio\$($env:GATE_VS_DIRECTORY)\*\VC\Tools\MSVC\$($env:VCToolsVersion)\*") { throw "link.exe is not the linker of Visual Studio installation $env:GATE_VS_DIRECTORY MSVC $($env:VCToolsVersion): $link" }
+        if ($eol -notmatch 'w/lf') { throw "src/runtime/string.ll is not checked out with LF: $eol" }

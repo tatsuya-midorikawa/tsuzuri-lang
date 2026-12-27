@@ -56,6 +56,7 @@ try {
         assert.ok(names({ files: ['src/lexer.rs'] }).includes('vsc test:unit'));
         assert.ok(!names({ files: ['src/check.rs'] }).includes('vsc test:unit'));
         assert.deepEqual(names({ files: ['.github/workflows/ci.yml'] }), [...ALWAYS, 'platform contracts']);
+        assert.deepEqual(names({ files: ['.github/actions/release-compiler/action.yml'] }), [...ALWAYS, 'platform contracts']);
         assert.equal(selectChecks({ files: ['vsc/package.json'] }).find(check => check.name === 'vsc lint').cwd, 'vsc');
     });
     test('a script change runs the suite of that script', () => {
