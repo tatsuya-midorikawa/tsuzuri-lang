@@ -618,7 +618,7 @@ let cex_two_temporaries ()
 - 深さの上限と規則 H で、インライン展開した仮引数が置き換わらずにコンパイラが panic する件（[GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md)）。
 - 参照先のリージョンを書いた排他参照（`ref mut {r} T {s}`）へ入力を格納する関数に一時値を貸す呼び出しを、借用検査が受理する件（[GA69](GA69-region-contract-stores-borrow-of-temporary.md)）。
 - ストリーム融合（`src/fusion_law.rs`）の欠陥（[GA72](GA72-fusion-moves-statements-across-producer.md)、[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
-- 関数値を呼び出し先にするパイプのエスケープ分類（[PR75](../../_perfs/PR75-pipeline-function-value-callee-escape-classification.md)）。
+- 関数値を呼び出し先にするパイプのエスケープ分類（[PR75](../../_perfs/_completed/PR75-pipeline-function-value-callee-escape-classification.md)）。
 - エミッタ（`src/llvm/emitter_expr.rs`）で、束縛の初期化式が持つ一時値をブロックの終わりまで延ばす変更。解放時点が `-O0` と変わり、経路 3 の panic と経路 4 の解放順は直りません。
 
 ## 追加の調査結果（2026-12-23）
