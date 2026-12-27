@@ -21,7 +21,7 @@ def decode(raw, bits):
 
 
 def reference(name, first, second, first_negative, second_negative):
-    negative_zero = first_negative and first == 0 and name in ("sin", "tan", "asin", "atan", "cbrt")
+    negative_zero = first_negative and first == 0 and name in ("sin", "tan", "asin", "atan", "cbrt", "sinh", "tanh", "asinh", "atanh")
     if name == "pow":
         if second == 0 or first == 1:
             return mp.mpf(1), False
@@ -50,7 +50,7 @@ def reference(name, first, second, first_negative, second_negative):
         if mp.isinf(first) or mp.isinf(second):
             return mp.inf, False
         return mp.sqrt(first * first + second * second), False
-    if mp.isnan(first) or (name == "atan2" and mp.isnan(second)):
+    if mp.isnan(first) or (name in ("atan2", "logaddexp", "logaddexp2") and mp.isnan(second)):
         return mp.nan, False
     if name == "atan2":
         if first == 0:
@@ -61,6 +61,18 @@ def reference(name, first, second, first_negative, second_negative):
         if mp.isinf(second):
             return (-mp.pi if first_negative else mp.pi) if second_negative else mp.mpf(0), first_negative and not second_negative
         return mp.atan2(first, second), False
+    if name in ("logaddexp", "logaddexp2"):
+        if first == second and mp.isinf(first):
+            return first, False
+        hi, lo = (first, second) if first >= second else (second, first)
+        if mp.isinf(hi) or mp.isinf(lo):
+            return hi, False
+        d = lo - hi
+        if d < -1000:
+            return hi, False
+        if name == "logaddexp":
+            return hi + mp.log1p(mp.exp(d)), False
+        return hi + mp.log1p(mp.power(2, d)) / mp.log(2), False
     if name in ("sin", "cos", "tan") and mp.isinf(first):
         return mp.nan, False
     if name in ("asin", "acos") and abs(first) > 1:
@@ -77,6 +89,45 @@ def reference(name, first, second, first_negative, second_negative):
         if first < -2000:
             return mp.mpf(0), False
         return mp.exp(first) if name == "exp" else mp.power(2, first), False
+    if name == "sinh":
+        if mp.isinf(first):
+            return first, False
+        if abs(first) > 2000:
+            return (mp.inf if first > 0 else -mp.inf), False
+        return mp.sinh(first), negative_zero
+    if name == "cosh":
+        if mp.isinf(first) or abs(first) > 2000:
+            return mp.inf, False
+        return mp.cosh(first), False
+    if name == "tanh":
+        if mp.isinf(first) or abs(first) > 100:
+            return (mp.mpf(1) if first > 0 else mp.mpf(-1)), False
+        return mp.tanh(first), negative_zero
+    if name == "asinh":
+        if mp.isinf(first):
+            return first, False
+        return mp.asinh(first), negative_zero
+    if name == "acosh":
+        if first < 1:
+            return mp.nan, False
+        if first == 1:
+            return mp.mpf(0), False
+        if mp.isinf(first):
+            return mp.inf, False
+        return mp.acosh(first), False
+    if name == "atanh":
+        if abs(first) > 1:
+            return mp.nan, False
+        if abs(first) == 1:
+            return (mp.inf if first > 0 else -mp.inf), False
+        return mp.atanh(first), negative_zero
+    if name == "sinc":
+        if first == 0:
+            return mp.mpf(1), False
+        if mp.isinf(first) or mp.isint(first):
+            return mp.mpf(0), False
+        px = mp.pi * first
+        return mp.sin(px) / px, False
     if name == "cbrt":
         return (-1 if first < 0 else 1) * mp.root(abs(first), 3), negative_zero
     return getattr(mp, name)(first), negative_zero

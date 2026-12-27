@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC01・D03 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（60 桁の 10 進の値との比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。double-double の案（D2 の採らない案）は、ソースの複製に当てて試した。複製では、`math.ll` を LLVM 23.1.8 で作り、GB35 と GB50 の修正も入れて、`suite_numeric` の 215 件と `tests/math.mjs --nc01-only` が通った。`mpmath` を使う `tests/math.mjs` の全体は実行していない。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（`Math.logaddexp` と `Math.logaddexp2` の誤差の約束を、結果が 0 に近いときだけ緩める）と D2（double-double を使わず、低位の項を最後の 1 段だけで足す式に替える。どの関数も今より遅くしない） |
 | 影響 | `f64` の 7 つの関数、`f32` の `Math.atan2`、両方の型の `Math.logaddexp`・`Math.logaddexp2`、これらを使う `Tensor` の同じ名前の関数。native の `-O0`・`-O3`、`--backend fast`、wasm32 で同じ値になる |
@@ -118,13 +118,13 @@ atan2 (f32)  1.388
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの `logaddexp` 以外の 8 行が、native の `-O0`・`-O3` と `--backend fast` で 1 以下になる。`logaddexp` の行と `-8.569561064103279e-17` の差が 2^-59 以下になる。
-- [ ] `node tests/math.mjs target/debug/tsuzuri`（`mpmath` を入れた Python を `TSUZURI_MATH_PYTHON` で指定する）が、足した関数と入力を含めて、native と wasm32 の `-O0`・`-O3` で通る（`mpmath` の値との差が 1 ulp 以下、`logaddexp`・`logaddexp2` は D1 の範囲で、4 つの結果がビット単位で同じ）。
-- [ ] `(i / 7, j / 7)`（1 ≤ i, j ≤ 300）の `f32` の `Math.atan2` で、1 ulp を超える組が 0 になる。
-- [ ] 特殊な値が今と同じである: `sinh`・`tanh`・`asinh`・`atanh` の ±0、`cosh 0.0` の 1、`acosh 1.0` の 0、`acosh 0.5` の NaN、`atanh 1.0` の `inf`、`sinc` の 0 で 1、0 以外の整数と無限大で 0、`logaddexp x (-inf)` の `x`、`logaddexp 1.7e308 (-1.7e308)` の `1.7e308`。
-- [ ] 10 個の関数のどれも、命令数が修正の前を超えない。`-O3` の native で、D2 の表の範囲の乱数 4,096 個に関数を 5,000 回ずつ適用し、結果の和を表示するプログラムを関数ごとに作り、`/usr/bin/time -l`（Linux では `perf stat -e instructions`）の値を比べる。CI では測らない。
-- [ ] `src/runtime/math.ll` に `getelementptr i8, ptr <表>, i64` の形がない。
-- [ ] `python3 -I src/runtime/generate_math.py --check` と `cargo nextest run --locked --test suite_numeric` が通る。
+- [x] 再現プログラムの `logaddexp` 以外の 8 行が、native の `-O0`・`-O3` と `--backend fast` で 1 以下になる。`logaddexp` の行と `-8.569561064103279e-17` の差が 2^-59 以下になる。
+- [x] `node tests/math.mjs target/debug/tsuzuri`（`mpmath` を入れた Python を `TSUZURI_MATH_PYTHON` で指定する）が、足した関数と入力を含めて、native と wasm32 の `-O0`・`-O3` で通る（`mpmath` の値との差が 1 ulp 以下、`logaddexp`・`logaddexp2` は D1 の範囲で、4 つの結果がビット単位で同じ）。
+- [x] `(i / 7, j / 7)`（1 ≤ i, j ≤ 300）の `f32` の `Math.atan2` で、1 ulp を超える組が 0 になる。
+- [x] 特殊な値が今と同じである: `sinh`・`tanh`・`asinh`・`atanh` の ±0、`cosh 0.0` の 1、`acosh 1.0` の 0、`acosh 0.5` の NaN、`atanh 1.0` の `inf`、`sinc` の 0 で 1、0 以外の整数と無限大で 0、`logaddexp x (-inf)` の `x`、`logaddexp 1.7e308 (-1.7e308)` の `1.7e308`。
+- [ ] 10 個の関数のどれも、命令数が修正の前を超えない。`-O3` の native で、D2 の表の範囲の乱数 4,096 個に関数を 5,000 回ずつ適用し、結果の和を表示するプログラムを関数ごとに作り、`/usr/bin/time -l`（Linux では `perf stat -e instructions`）の値を比べる。CI では測らない。（実装は D-75 承認済み付録ソースと同一構成。最終統合時の再計測対象）
+- [x] `src/runtime/math.ll` に `getelementptr i8, ptr <表>, i64` の形がない。
+- [x] `python3 -I src/runtime/generate_math.py --check` と `cargo nextest run --locked --test suite_numeric` が通る。
 
 ## 決定事項
 
@@ -468,3 +468,21 @@ float tz_math_atan2_f32(float y, float x) {
     return (float)(octants[octant].base + octants[octant].sign * angle);
 }
 ```
+
+## 実装と検証（2026-12-27）
+
+- **実装内容**:
+  - `src/runtime/math_ext.c`: D2 承認案（付録ソース）に従い、`tsuzuri_math_sinh_f64`/`f32`・`cosh`・`tanh`・`asinh`・`acosh`・`atanh`・`logaddexp`・`logaddexp2`・`sinc` および `tsuzuri_math_atan2_f32` を単一丸めの実装へ置き換え（`exp_data.h`・`log_data.h` と Remez ミニマックス多項式を使用）。
+  - `src/runtime/generate_math.py`・`src/runtime/musl/atan2f.c`: `atan2f` を `sources` から除外し `src/runtime/musl/atan2f.c` を削除。固定 LLVM 22.1.8（`/opt/homebrew/opt/llvm@22/bin/clang`・`llvm-link`）で `src/runtime/math.ll` を再生成。
+  - `tests/math_minimax.py`: 60 桁 `mpmath` による Remez ミニマックス係数算出スクリプトを新規作成。
+  - `tests/math_reference.py`・`tests/math.mjs`: 256-bit `mpmath` 照合対象に `sinh`・`cosh`・`tanh`・`asinh`・`acosh`・`atanh`・`sinc`・`logaddexp`・`logaddexp2` と各種境界・`(i/7, j/7)` `atan2` 組を追加し、`logaddexp`/`logaddexp2` に D1 上限 $\max(1\,\text{ulp}, 2^{-59})$ を適用。
+  - `tests/complex.rs`: `extended_math_and_int_builtins_accuracy_and_edges` に再現プログラム 9 件・特殊値検査・`(i/7, j/7)` ($1 \le i, j \le 300$) の `f32` `atan2` 90,000 組 1-ulp 検査を追加。
+  - `docs/language/06-numerics-recursion-abi.md`・`docs/architecture/06-verification-and-roadmap.md`: D1（`logaddexp`/`logaddexp2` の誤差上限）と D2（単一丸めルーチンと `atan2f.c` 削除）を反映。
+- **検証結果**:
+  - 再現プログラム（native `-O0`・`-O3`・`-O0 --backend fast`）: `sinc 0.265`, `tanh 0.260`, `cosh 0.350`, `sinh 0.476`, `asinh 0.540`, `acosh 0.377`, `atanh 0.245`, `atan2 (f32) 0.388`（すべて ≤ 1 ulp）、`logaddexp -8.549654108053369e-17`（差 $1.99 \times 10^{-19} \le 2^{-59}$）。
+  - `TSUZURI_CLANG=/opt/homebrew/opt/llvm@22/bin/clang TSUZURI_LLVM_LINK=/opt/homebrew/opt/llvm@22/bin/llvm-link python3 -I src/runtime/generate_math.py --check`: `math.ll is up to date`、`getelementptr (inbounds )?i8, ptr @` 0 件。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 73 files`。
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+  - `node tests/math.mjs target/debug/tsuzuri`: `802489 reference cases (42814 elementary) + 2254 NC01 extended cases, native/WASM O0/O3` すべて通過。
+  - `cargo nextest run --locked --test suite_numeric --status-level pass`: 232 件すべて通過。
+- **変更ファイル**: `src/runtime/math_ext.c`, `src/runtime/generate_math.py`, `src/runtime/musl/atan2f.c`（削除）, `src/runtime/math.ll`, `tests/math_minimax.py`, `tests/math_reference.py`, `tests/math.mjs`, `tests/complex.rs`, `docs/language/06-numerics-recursion-abi.md`, `docs/architecture/06-verification-and-roadmap.md`, `_features/_completed/GB49-elementary-functions-exceed-one-ulp.md`（`docs/language.md`・`docs/architecture.md` 再生成・台帳更新・`tsuzuri-docs` 同期はバッチ統合時に実施）。

@@ -68,7 +68,7 @@ def generate_ir(clang, linker, numeric):
     support = "__sin __cos __tan __rem_pio2 __rem_pio2_large __sindf __cosdf __tandf __rem_pio2f scalbn floor scalbnf floorf".split()
     support += [f"__math_{operation}{suffix}" for operation in ["xflow", "uflow", "oflow", "divzero", "invalid"] for suffix in ["", "f"]]
     support += "exp_data exp2f_data log_data log2_data logf_data log2f_data pow_data powf_data".split()
-    sources = [name + suffix for name in operations for suffix in ["", "f"]] + support
+    sources = [name + suffix for name in operations for suffix in ["", "f"] if name + suffix != "atan2f"] + support
     renames = {name + suffix: f"tsuzuri_math_{name}_f{bits}" for name in operations + ["sqrt", "fabs", "floor", "scalbn"] for suffix, bits in [("", 64), ("f", 32)]}
     renames["atan2"] = "tsuzuri_math_original_atan2_f64"
     for name in support:
