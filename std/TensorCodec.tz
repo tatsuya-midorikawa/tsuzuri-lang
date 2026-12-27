@@ -2003,6 +2003,7 @@ def decode_text :: Parse<'a> => own CsvOptions -> ref utf8string -> Result<Tenso
         while scanning do
             if cursor < stop && is_blank text[cursor] then cursor = cursor + 1 else scanning = false
         if line > options.skip_rows && cursor < stop then
+            if options.delimiter.length > 0 then cursor = start
             let mut fields = 0
             while cursor <= stop && Maybe.is_none (ref problem) do
                 // One field: up to the delimiter, or up to the next blank when blanks separate.
