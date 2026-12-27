@@ -1795,11 +1795,27 @@ const C_UPPER: bool = Utf8Char.is_upper u8'Z'
 const C_TO_LOWER: utf8char = Utf8Char.lower u8'Q'
 const C_TO_UPPER: utf8char = Utf8Char.upper u8'q'
 
+const CH_ALPHA: bool = Char.is_alpha 'g'
+const CH_DIGIT: bool = Char.is_digit '7'
+const CH_LOWER: bool = Char.is_lower 'a'
+const CH_UPPER: bool = Char.is_upper 'Z'
+const CH_TO_LOWER: char = Char.lower 'Q'
+const CH_TO_UPPER: char = Char.upper 't'
+
+const def check_char_const :: own char -> bool = \\c ->
+    Char.is_alpha c || Char.is_digit c || Char.is_lower (Char.lower c) || Char.is_upper (Char.upper c)
+
+const CH_VIA_CONST_DEF: bool = check_char_const 'A'
+
+def apply_pure :: pure (char -> bool) -> char -> bool = \\f c -> f c
+
 pure def check_char :: own char -> bool = \\c ->
     Char.is_alpha c || Char.is_digit c || Char.is_lower (Char.lower c) || Char.is_upper (Char.upper c)
 
 def main :: unit -> i32 = \\() ->
-    if C_ALPHA && C_DIGIT && C_LOWER && C_UPPER && C_TO_LOWER == u8'q' && C_TO_UPPER == u8'Q' && check_char 'A' then 0 else 1
+    if C_ALPHA && C_DIGIT && C_LOWER && C_UPPER && C_TO_LOWER == u8'q' && C_TO_UPPER == u8'Q'
+        && CH_ALPHA && CH_DIGIT && CH_LOWER && CH_UPPER && CH_TO_LOWER == 'q' && CH_TO_UPPER == 'T'
+        && CH_VIA_CONST_DEF && apply_pure Char.is_digit '7' && check_char 'A' then 0 else 1
 ";
     analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
 }

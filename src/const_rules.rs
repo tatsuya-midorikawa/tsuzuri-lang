@@ -669,13 +669,13 @@ pub(super) fn validate_expr(
             }
             K::SaturatingIndex(value) => pending.push((value, Position::Value)),
             K::Cast(value) => {
-                let float_or_int = |ty: &Type| matches!(ty, Type::Integer(..) | Type::Binary(_));
-                let fixed_or_int =
-                    |ty: &Type| matches!(ty, Type::Integer(..) | Type::FixedPoint(..));
-                let rat_or_int = |ty: &Type| {
+                let const_numeric = |ty: &Type| {
                     matches!(
                         ty,
-                        Type::Integer(..) | Type::FixedPoint(..) | Type::Rational(_)
+                        Type::Integer(..)
+                            | Type::Binary(_)
+                            | Type::FixedPoint(..)
+                            | Type::Rational(_)
                     )
                 };
                 let packed_cast = match (&value.ty, &expression.ty) {
@@ -687,9 +687,7 @@ pub(super) fn validate_expr(
                 };
                 if value.ty != expression.ty
                     && !packed_cast
-                    && !((float_or_int(&value.ty) && float_or_int(&expression.ty))
-                        || (fixed_or_int(&value.ty) && fixed_or_int(&expression.ty))
-                        || (rat_or_int(&value.ty) && rat_or_int(&expression.ty)))
+                    && !(const_numeric(&value.ty) && const_numeric(&expression.ty))
                 {
                     return Err(failure(
                         DiagnosticKind::ConstUnsupportedOperation,

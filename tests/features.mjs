@@ -2110,6 +2110,7 @@ const suites = {
         ["early_exits", [], 2n * 10000n + 9n * 100n + 25n], ["fixed_array", [], 30n],
         ["logic", [], 1n * 100n + 0n * 10n + 3n + 0n], ["behind_const", [], BigInt(behind)],
         ["primes_count", [], 25n],
+        ["gc50_char_and_casts", [], 84n * 1000n + 12n * 10n + 3n],
       ];
     })(),
     inspect(ir) {

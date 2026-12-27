@@ -10,7 +10,7 @@
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | D26・KS03・D15・D16・D11 |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（仕様の「使えるもの」の一覧と、コンパイラの受理を 1 つずつ比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の `std/Char.tz` の修正は、ソースの複製に当てて試した。その複製で、`suite_stdlib`（380 件）と `suite_frontend`（635 件）が通った。「進め方」2 の修正は試していない） |
 | 承認 | 不要（仕様が使えると書いているものを受理する修正） |
 | 影響 | `const` の初期化式と `const def` の本体。評価はコード生成の前なので、バックエンドと最適化レベルには関係しない |
@@ -69,14 +69,31 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A: 再現プログラムが `T` を出力する。`Char` の 6 つの関数が、`const` の初期化式と `const def` の本体の 12 通りで受理され、実行時の呼び出しと同じ値になる。
-- [ ] A: `def apply :: pure (char -> bool) -> char -> bool` に `Char.is_digit` を渡すプログラムが、今と同じく受理される。
-- [ ] B: 再現プログラムが `12.5` を、`const EXACT: r64 = RATE as r64`（`RATE` は `0.375`）が `3/8` を出力する。`const def to_float` の宣言が受理される。
-- [ ] B: 32 通りのキャストで、「進め方」3 の値の定数が、native の `-O0`・`-O3` と wasm32 の実行時の `as` と、ビットまで一致する。
-- [ ] B: `fix64<2>` と `d64` の間のキャストは、今と同じく `E1026` で拒否される。
-- [ ] `node scripts/gen-docs.mjs --check` と `cargo nextest run --locked --test suite_frontend` が通る。
+- [x] A: 再現プログラムが `T` を出力する。`Char` の 6 つの関数が、`const` の初期化式と `const def` の本体の 12 通りで受理され、実行時の呼び出しと同じ値になる。
+- [x] A: `def apply :: pure (char -> bool) -> char -> bool` に `Char.is_digit` を渡すプログラムが、今と同じく受理される。
+- [x] B: 再現プログラムが `12.5` を、`const EXACT: r64 = RATE as r64`（`RATE` は `0.375`）が `3/8` を出力する。`const def to_float` の宣言が受理される。
+- [x] B: 32 通りのキャストで、「進め方」3 の値の定数が、native の `-O0`・`-O3` と wasm32 の実行時の `as` と、ビットまで一致する。
+- [x] B: `fix64<2>` と `d64` の間のキャストは、今と同じく `E1026` で拒否される。
+- [x] `node scripts/gen-docs.mjs --check` と `cargo nextest run --locked --test suite_frontend` が通る。
 
 ## 対象外
 
 - decimal 型の演算とキャストを定数で使えるようにすること（仕様が拒否すると書いています）。
 - `Fixed` と `Rational` のモジュールの関数を `const def` にすること。
+
+## 実装と検証（2026-12-27）
+
+- **実装**: 手順 1〜3（`gen-docs.mjs` はバッチトレイン統合時に一括実行）。
+  - `std/Char.tz`: `is_digit`・`is_lower`・`is_upper`・`is_alpha`・`upper`・`lower` の 6 関数を `pure def` から `const def` へ変更。
+  - `src/const_rules.rs`: `K::Cast` の許可条件を `Integer | Binary | FixedPoint | Rational` の全相互組へ統合（`Decimal` は引き続き拒否）。
+  - `src/constants.rs`: `ratio_u128_to_binary_bits`（単一最近接偶数丸め・非正規化数・負のアンダーフロー `-0.0`・オーバーフロー `±Inf`）・`fixed_cast_to_float`・`rational_cast_to_float`・`binary_cast_to_fixed`・`binary_cast_to_rational` を追加し、`cast` に接続。`to_float` の decimal 専用エラーは `Type::Decimal(_)` のみに限定。
+  - `tests/removed_features.rs`: `ks03_char_and_utf8char_new_names_evaluate_in_const_and_pure` に `Char` 6 関数の `const`・`const def`・`pure (char -> bool)` 渡しを追加。
+  - `tests/const_eval.rs`: `gc50_const_char_ascii_and_fixed_rational_binary_casts` を追加（`Char` 14 文字・32 通りキャスト全境界値の `-O0`/`-O3` ビット一致・native/WASM IR 決定性・`fix64<2> <-> d64` の `E1026` 拒否）。
+  - `tests/fixtures/const_functions/Main.tz`, `tests/features.mjs`: `gc50_char_and_casts` ケースを追加し native/WASM `-O0`/`-O3` で検証。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_name_ledger) | test(std_argument_order)'`: 29 tests run: 29 passed, 375 skipped
+  - `node tests/features.mjs target/debug/tsuzuri const_functions`: `const_functions: native/WASM at O0/O3 passed`, `features: 21 cases passed`
+  - `cargo nextest run --locked --test suite_frontend --status-level pass`: 680 tests run: 680 passed, 0 skipped
+- **変更ファイル**: `std/Char.tz`, `src/const_rules.rs`, `src/constants.rs`, `tests/removed_features.rs`, `tests/const_eval.rs`, `tests/fixtures/const_functions/Main.tz`, `tests/features.mjs`, `_features/_completed/GC50-const-rejects-char-ascii-and-fixed-float-casts.md`

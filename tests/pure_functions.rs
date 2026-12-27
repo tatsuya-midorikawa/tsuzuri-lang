@@ -555,26 +555,27 @@ fn explicit_standard_library_pure_contracts_are_checked_without_narrowing_callba
          let wide = Random.pcg_next_u64 (Random.pcg seed 54i64u);\n\
          match Random.pcg_next_u32 (Random.pcg seed 54i64u) with | (word, _) -> word\n}\n",
     );
-    for (name, functions) in [
-        (
-            "Char",
-            &[
-                "is_digit", "is_lower", "is_upper", "is_alpha", "lower", "upper",
-            ][..],
-        ),
-        (
-            "Random",
-            &["advance", "pcg", "pcg_next_u32", "pcg_next_u64"][..],
-        ),
+    for function in ["advance", "pcg", "pcg_next_u32", "pcg_next_u64"] {
+        assert!(
+            module.functions.iter().any(|item| {
+                item.module == "Random" && item.name == function && item.origin.pure
+            }),
+            "Random.{function}"
+        );
+    }
+    let char_module = parser::parse(include_str!("../std/Char.tz")).unwrap();
+    for name in [
+        "is_digit", "is_lower", "is_upper", "is_alpha", "lower", "upper",
     ] {
-        for function in functions {
-            assert!(
-                module.functions.iter().any(|item| {
-                    item.module == name && item.name == *function && item.origin.pure
-                }),
-                "{name}.{function}"
-            );
-        }
+        assert!(
+            char_module
+                .functions
+                .iter()
+                .find(|function| function.name.text == name)
+                .unwrap()
+                .constant,
+            "Char.{name}"
+        );
     }
     let random = parser::parse(include_str!("../std/Random.tz")).unwrap();
     for name in ["bytes", "next_u64", "gather"] {

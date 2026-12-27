@@ -1561,10 +1561,15 @@ where
             exact_quad(value, *bits).convert(&mut false).value
         }
         _ => {
+            let message = if matches!(value.ty, Type::Decimal(_)) {
+                "decimal const casts are unsupported; use a runtime conversion"
+            } else {
+                "this const cast is unsupported; keep the conversion in runtime code"
+            };
             return Err(failure(
                 DiagnosticKind::ConstUnsupportedOperation,
                 span,
-                "decimal const casts are unsupported; use a runtime conversion",
+                message,
             ));
         }
     };
@@ -1639,6 +1644,26 @@ fn cast(value: &TypedExpr, target: &Type, span: Span) -> Result<TypedExprKind, D
         (&value.kind, &value.ty, target)
     {
         return rational_cast_to_fixed(**pair, target);
+    }
+    if let (TypedExprKind::Int(raw), Type::FixedPoint(..), Type::Binary(to_bits)) =
+        (&value.kind, &value.ty, target)
+    {
+        return fixed_cast_to_float(*raw, &value.ty, *to_bits);
+    }
+    if let (TypedExprKind::Rational(pair), Type::Rational(_), Type::Binary(to_bits)) =
+        (&value.kind, &value.ty, target)
+    {
+        return rational_cast_to_float(**pair, *to_bits);
+    }
+    if let (TypedExprKind::Float(text), Type::Binary(from_bits), Type::FixedPoint(..)) =
+        (&value.kind, &value.ty, target)
+    {
+        return binary_cast_to_fixed(text, *from_bits, target);
+    }
+    if let (TypedExprKind::Float(text), Type::Binary(from_bits), Type::Rational(to_bits)) =
+        (&value.kind, &value.ty, target)
+    {
+        return binary_cast_to_rational(text, *from_bits, *to_bits);
     }
     match target {
         Type::Binary(16) => return to_float::<Half>(value, span),
@@ -1808,6 +1833,339 @@ fn u256_div128_even(mut rem: [u64; 4], den128: u128) -> [u64; 4] {
         }
     }
     q
+}
+
+fn u256_bits(x: &[u64; 4]) -> u32 {
+    for i in (0..4).rev() {
+        if x[i] != 0 {
+            return (i as u32) * 64 + (64 - x[i].leading_zeros());
+        }
+    }
+    0
+}
+
+fn u256_shr(a: &[u64; 4], s: u32) -> [u64; 4] {
+    if s >= 256 {
+        return [0; 4];
+    }
+    let words = (s / 64) as usize;
+    let bits = s % 64;
+    let mut out = [0u64; 4];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let src = i + words;
+        if src < 4 {
+            let mut v = a[src] >> bits;
+            if bits > 0 && src + 1 < 4 {
+                v |= a[src + 1] << (64 - bits);
+            }
+            *slot = v;
+        }
+    }
+    out
+}
+
+fn u256_has_bits_below(a: &[u64; 4], bit: u32) -> bool {
+    let full = (bit / 64) as usize;
+    let rem = bit % 64;
+    for &word in a.iter().take(full.min(4)) {
+        if word != 0 {
+            return true;
+        }
+    }
+    if full < 4 && rem > 0 {
+        (a[full] & ((1u64 << rem) - 1)) != 0
+    } else {
+        false
+    }
+}
+
+/// Exact `num / den` rounded to nearest, ties to even, for `den < 2^255`.
+fn u256_div_even(mut rem: [u64; 4], den_orig: [u64; 4]) -> [u64; 4] {
+    let mut q = [0u64; 4];
+    let rb = u256_bits(&rem);
+    let db = u256_bits(&den_orig);
+    if rb >= db {
+        let dist = rb - db;
+        let mut den = den_orig;
+        u256_shl(&mut den, dist);
+        for i in (0..=dist).rev() {
+            if u256_cmp(&rem, &den) != std::cmp::Ordering::Less {
+                let mut borrow = 0u64;
+                for k in 0..4 {
+                    let (d1, b1) = rem[k].overflowing_sub(den[k]);
+                    let (d2, b2) = d1.overflowing_sub(borrow);
+                    rem[k] = d2;
+                    borrow = u64::from(b1 || b2);
+                }
+                q[(i / 64) as usize] |= 1u64 << (i % 64);
+            }
+            den[0] = (den[0] >> 1) | (den[1] << 63);
+            den[1] = (den[1] >> 1) | (den[2] << 63);
+            den[2] = (den[2] >> 1) | (den[3] << 63);
+            den[3] >>= 1;
+        }
+    }
+    if (rem[0] | rem[1] | rem[2] | rem[3]) != 0 {
+        let mut twice = rem;
+        u256_shl(&mut twice, 1);
+        let ord = u256_cmp(&twice, &den_orig);
+        if ord == std::cmp::Ordering::Greater
+            || (ord == std::cmp::Ordering::Equal && (q[0] & 1) == 1)
+        {
+            u256_inc(&mut q);
+        }
+    }
+    q
+}
+
+struct BinaryFloatSpec {
+    frac: u32,
+    exp_bits: u32,
+    bias: i32,
+    min_exp: i32,
+    max_exp: i32,
+}
+
+fn binary_float_spec(bits: u16) -> BinaryFloatSpec {
+    match bits {
+        16 => BinaryFloatSpec {
+            frac: 10,
+            exp_bits: 5,
+            bias: 15,
+            min_exp: -14,
+            max_exp: 15,
+        },
+        32 => BinaryFloatSpec {
+            frac: 23,
+            exp_bits: 8,
+            bias: 127,
+            min_exp: -126,
+            max_exp: 127,
+        },
+        64 => BinaryFloatSpec {
+            frac: 52,
+            exp_bits: 11,
+            bias: 1023,
+            min_exp: -1022,
+            max_exp: 1023,
+        },
+        _ => BinaryFloatSpec {
+            frac: 112,
+            exp_bits: 15,
+            bias: 16383,
+            min_exp: -16382,
+            max_exp: 16383,
+        },
+    }
+}
+
+/// Decodes IEEE-754 binary float bits to `(negative, special, sig, exp2)` where `special` is
+/// `0 = finite`, `1 = infinity`, `2 = NaN`, and finite nonzero values equal `(-1)^neg * sig * 2^exp2`.
+fn decode_binary_float(raw: u128, bits: u16) -> (bool, u8, u128, i32) {
+    let spec = binary_float_spec(bits);
+    let neg = ((raw >> (bits - 1)) & 1) != 0;
+    let exp_mask = (1u128 << spec.exp_bits) - 1;
+    let frac_mask = (1u128 << spec.frac) - 1;
+    let raw_exp = ((raw >> spec.frac) & exp_mask) as i32;
+    let raw_frac = raw & frac_mask;
+    if raw_exp == exp_mask as i32 {
+        return (neg, if raw_frac != 0 { 2 } else { 1 }, 0, 0);
+    }
+    if raw_exp == 0 {
+        if raw_frac == 0 {
+            return (neg, 0, 0, 0);
+        }
+        let tz = raw_frac.trailing_zeros();
+        return (
+            neg,
+            0,
+            raw_frac >> tz,
+            spec.min_exp - spec.frac as i32 + tz as i32,
+        );
+    }
+    let sig = (1u128 << spec.frac) | raw_frac;
+    let tz = sig.trailing_zeros();
+    (
+        neg,
+        0,
+        sig >> tz,
+        raw_exp - spec.bias - spec.frac as i32 + tz as i32,
+    )
+}
+
+/// Converts exact `(-1)^neg * (num / den)` (`den >= 1`) to an IEEE-754 binary float with a single
+/// round-to-nearest-even step, matching `pack()` in `src/runtime/numeric.c` bit-for-bit.
+fn ratio_u128_to_binary_bits(num: u128, den: u128, neg: bool, to_bits: u16) -> u128 {
+    let spec = binary_float_spec(to_bits);
+    let sign = u128::from(neg) << (to_bits - 1);
+    if num == 0 {
+        return 0;
+    }
+    let inf = sign | (((1u128 << spec.exp_bits) - 1) << spec.frac);
+    let nb = (128 - num.leading_zeros()) as i32;
+    let db = (128 - den.leading_zeros()) as i32;
+    let e_est = nb - db;
+    let mut lhs = u256_from128(num);
+    let mut rhs = u256_from128(den);
+    if e_est >= 0 {
+        u256_shl(&mut rhs, e_est as u32);
+    } else {
+        u256_shl(&mut lhs, (-e_est) as u32);
+    }
+    let e = if u256_cmp(&lhs, &rhs) == std::cmp::Ordering::Less {
+        e_est - 1
+    } else {
+        e_est
+    };
+    let min_quantum = spec.min_exp - spec.frac as i32;
+    let max_quantum = spec.max_exp - spec.frac as i32;
+    if e < min_quantum - 1 {
+        return sign;
+    }
+    let mut quantum = (e - spec.frac as i32).max(min_quantum);
+    if quantum > max_quantum {
+        return inf;
+    }
+    let q_wide = if quantum >= 0 {
+        let mut d = u256_from128(den);
+        u256_shl(&mut d, quantum as u32);
+        u256_div_even(u256_from128(num), d)
+    } else {
+        let mut n = u256_from128(num);
+        u256_shl(&mut n, (-quantum) as u32);
+        u256_div128_even(n, den)
+    };
+    let mut coeff = (u128::from(q_wide[1]) << 64) | u128::from(q_wide[0]);
+    let limit = 1u128 << (spec.frac + 1);
+    if coeff >= limit {
+        coeff >>= 1;
+        quantum += 1;
+        if quantum > max_quantum {
+            return inf;
+        }
+    }
+    let encoded = if (coeff >> spec.frac) != 0 {
+        (quantum + spec.frac as i32 + spec.bias) as u128
+    } else {
+        0
+    };
+    let frac_mask = (1u128 << spec.frac) - 1;
+    sign | (encoded << spec.frac) | (coeff & frac_mask)
+}
+
+fn fixed_cast_to_float(raw: u128, from: &Type, to_bits: u16) -> Result<TypedExprKind, Diagnostic> {
+    let Some((fb, fs)) = from.fixed_point_scale() else {
+        unreachable!()
+    };
+    let s = signed(raw, fb);
+    let neg = s < 0;
+    let mag = s.unsigned_abs();
+    let den = 10u128.pow(fs as u32);
+    let out = ratio_u128_to_binary_bits(mag, den, neg, to_bits);
+    Ok(TypedExprKind::Float(float_text(out, to_bits)))
+}
+
+fn rational_cast_to_float(pair: (i128, i128), to_bits: u16) -> Result<TypedExprKind, Diagnostic> {
+    let neg = pair.0 < 0;
+    let mn = pair.0.unsigned_abs();
+    let md = pair.1.unsigned_abs();
+    let out = ratio_u128_to_binary_bits(mn, md, neg, to_bits);
+    Ok(TypedExprKind::Float(float_text(out, to_bits)))
+}
+
+fn binary_cast_to_fixed(
+    text: &str,
+    from_bits: u16,
+    to: &Type,
+) -> Result<TypedExprKind, Diagnostic> {
+    let Some((to_bits, to_scale)) = to.fixed_point_scale() else {
+        unreachable!()
+    };
+    let (neg, special, sig, exp2) = decode_binary_float(float_bits(text, from_bits), from_bits);
+    if special == 2 || (special == 0 && sig == 0) {
+        return Ok(TypedExprKind::Int(0));
+    }
+    let max_mag = (1u128 << (to_bits - 1)) - u128::from(!neg);
+    let q = if special == 1 {
+        max_mag
+    } else {
+        let mut m = u256_from128(sig);
+        u256_mul_pow10(&mut m, to_scale as u32);
+        let mb = u256_bits(&m);
+        if exp2 >= 0 {
+            let sh = exp2 as u32;
+            if sh >= 128 || mb + sh > 128 {
+                max_mag
+            } else {
+                let lo = (u128::from(m[1]) << 64) | u128::from(m[0]);
+                (lo << sh).min(max_mag)
+            }
+        } else {
+            let sh = (-exp2) as u32;
+            if sh > mb {
+                0
+            } else if sh == mb {
+                let mut half_pow = u256_from128(1);
+                u256_shl(&mut half_pow, sh - 1);
+                u128::from(u256_cmp(&m, &half_pow) == std::cmp::Ordering::Greater)
+            } else {
+                let mut q_wide = u256_shr(&m, sh);
+                let half_bit = ((m[((sh - 1) / 64) as usize] >> ((sh - 1) % 64)) & 1) != 0;
+                let sticky = u256_has_bits_below(&m, sh - 1);
+                if half_bit && (sticky || (q_wide[0] & 1) == 1) {
+                    u256_inc(&mut q_wide);
+                }
+                let val = (u128::from(q_wide[1]) << 64) | u128::from(q_wide[0]);
+                if (q_wide[3] | q_wide[2]) != 0 || val > max_mag {
+                    max_mag
+                } else {
+                    val
+                }
+            }
+        }
+    };
+    if q == 0 {
+        return Ok(TypedExprKind::Int(0));
+    }
+    let res = if neg { q.wrapping_neg() } else { q };
+    Ok(TypedExprKind::Int(res & mask(to_bits)))
+}
+
+fn binary_cast_to_rational(
+    text: &str,
+    from_bits: u16,
+    to_bits: u16,
+) -> Result<TypedExprKind, Diagnostic> {
+    let (neg, special, sig, exp2) = decode_binary_float(float_bits(text, from_bits), from_bits);
+    if special == 2 || (special == 0 && sig == 0) {
+        return Ok(TypedExprKind::Rational(Box::new((0, 1))));
+    }
+    let max_mag = crate::numeric::rational_max_mag(to_bits);
+    let (p, q) = if special == 1 {
+        (max_mag, 1u128)
+    } else {
+        let sb = (128 - sig.leading_zeros()) as i32;
+        if sb - 1 + exp2 >= i32::from(to_bits - 1) {
+            (max_mag, 1u128)
+        } else if exp2 >= 0 {
+            ((sig << (exp2 as u32)).min(max_mag), 1u128)
+        } else {
+            let sh = (-exp2) as u32;
+            if sh > (sb as u32) + u32::from(to_bits) {
+                (0u128, 1u128)
+            } else {
+                let mut den = u256_from128(1);
+                u256_shl(&mut den, sh);
+                rational_approx_u256(u256_from128(sig), den, max_mag)
+            }
+        }
+    };
+    let sn = if p != 0 && neg {
+        -(p as i128)
+    } else {
+        p as i128
+    };
+    Ok(TypedExprKind::Rational(Box::new((sn, q as i128))))
 }
 
 fn fixed_binary(
