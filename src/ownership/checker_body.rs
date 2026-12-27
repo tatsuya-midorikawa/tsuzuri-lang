@@ -12880,16 +12880,24 @@ impl<'a, 'run> Checker<'a, 'run> {
                         ]
                     } else if shared_arg && arguments.len() > 1 {
                         let shared_source = Arg::of(Some(&arguments[1]), Value::default());
-                        let mut merged = Arg::of(None, others);
+                        let mut merged = Arg {
+                            lent: true,
+                            ..Arg::of(None, others)
+                        };
                         merged.temporary |= shared_source.temporary;
                         merged.dying |= shared_source.dying;
                         if init_with_worker {
-                            merged.lent = true;
                             merged.locked = true;
                         }
                         vec![merged; arity]
                     } else {
-                        vec![Arg::of(None, others); arity]
+                        vec![
+                            Arg {
+                                lent: true,
+                                ..Arg::of(None, others)
+                            };
+                            arity
+                        ]
                     };
                     self.apply_higher(&callee, &sources, expression.span, 0);
                 }

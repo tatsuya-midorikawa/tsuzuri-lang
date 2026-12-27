@@ -1324,3 +1324,112 @@ fn new_array_impure_init n = (Parallel.init n (\i -> (new [i64](1, \_ -> impure_
         "impure Parallel.* callbacks via pipe/new must never emit sequential cutoff:\n{native}"
     );
 }
+
+#[test]
+fn gb25_parallel_map_over_closures_ignores_unrelated_functions_and_rejects_escaped_element() {
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-gb25-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let accepted: &[(&str, &str)] = &[
+        (
+            "map_ref_unrelated",
+            r#"def register :: own (unit -> i64) -> ref mut [(unit -> i64)..] -> unit = \f slots -> Array.write 0 f slots
+def background :: unit -> i64 = \() -> Job.wait (Job.spawn (Owned.function (\() -> 5i64)))
+def wrapped :: own ((unit -> i64) -> (unit -> i64)) -> own (unit -> i64) -> i64 = \wrap f -> { let g = wrap f; g () }
+def total :: i64 -> i64 = \n ->
+    let steps = [\() -> n, \() -> n + 1]
+    let results = Parallel.map_ref (\step -> (deref step) ()) (ref steps)
+    Array.sum (ref results)
+
+def main :: unit -> i32 = \() ->
+    do! IO.puts (total 20)
+    0
+"#,
+        ),
+        (
+            "map_unrelated",
+            r#"def register :: own (unit -> i64) -> ref mut [(unit -> i64)..] -> unit = \f slots -> Array.write 0 f slots
+def background :: unit -> i64 = \() -> Job.wait (Job.spawn (Owned.function (\() -> 5i64)))
+def wrapped :: own ((unit -> i64) -> (unit -> i64)) -> own (unit -> i64) -> i64 = \wrap f -> { let g = wrap f; g () }
+def total :: i64 -> i64 = \n ->
+    let steps = [\() -> n, \() -> n + 1]
+    let results = Parallel.map (\step -> step ()) (ref steps)
+    Array.sum (ref results)
+
+def main :: unit -> i32 = \() ->
+    do! IO.puts (total 20)
+    0
+"#,
+        ),
+        (
+            "keeper_and_background",
+            r#"def keeper :: ref Mutex<[unit -> i64]> -> own (unit -> i64) -> i64 = \cell f ->
+    let keep: unit -> i64 = \() -> { Mutex.with_lock cell (\s -> Array.write 0 f (ref mut (deref s)[0..])); 1 }
+    keep ()
+def background :: unit -> i64 = \() -> Job.wait (Job.spawn (Owned.function (\() -> 5i64)))
+def total :: i64 -> i64 = \n ->
+    let steps = [\() -> n, \() -> n + 1]
+    let results = Parallel.map_ref (\step -> (deref step) ()) (ref steps)
+    Array.sum (ref results)
+
+def main :: unit -> i32 = \() ->
+    do! IO.puts (total 20)
+    0
+"#,
+        ),
+    ];
+
+    for (name, source) in accepted {
+        let case_dir = dir.join(name);
+        std::fs::create_dir_all(&case_dir).unwrap();
+        let tz = case_dir.join("Main.tz");
+        std::fs::write(&tz, source).unwrap();
+        for opt in ["-O0", "-O3"] {
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["run", "--no-cache", opt])
+                .arg(&tz)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{name} {opt}\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                "41",
+                "{name} {opt}"
+            );
+        }
+    }
+
+    let rejected = r#"def total :: ref Arc<Mutex<[unit -> i64]>> -> i64 = \slot ->
+    let steps = [\() -> 5i64, \() -> 6i64]
+    let counts = Parallel.map_ref (\step -> { Mutex.with_lock (Arc.get slot) (\s -> Array.write 0 (\() -> (deref step) () + 1) (ref mut (deref s)[0..])); 1i64 }) (ref steps)
+    Array.sum (ref counts)
+
+def main :: unit -> i32 = \() ->
+    let slot = Arc.new (Mutex.create [\() -> 0i64])
+    do! IO.puts (total (ref slot))
+    0
+"#;
+    let err = tsuzuri::analyze_current(rejected).expect_err("must reject escaped element borrow");
+    assert_eq!(err.code, "E1013", "{err:?}");
+    assert!(
+        err.message
+            .contains("parallel callbacks and values cannot retain borrowed environments"),
+        "{err:?}"
+    );
+    let line = rejected[..err.span.start].matches('\n').count() + 1;
+    assert_eq!(line, 3, "{err:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -10,7 +10,7 @@
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A31 |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（借用と並行処理を組み合わせたプログラムの列挙で見つけ、別の担当が最初から再現して原因を直した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、原因を確かめた担当がソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が挙げる借用だけを足すようにする修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 関数値の配列を渡す `Parallel.map`・`Parallel.map_ref`。借用検査の誤りなので、すべての経路とターゲットに共通 |
@@ -78,8 +78,8 @@ def keeper :: ref Mutex<[unit -> i64]> -> own (unit -> i64) -> i64 = \cell f ->
 
 ## 受け入れ条件
 
-- [ ] 「現状」の `Main.tz`、`Parallel.map` に変えた形、`register` と `wrapped` の代わりに `keeper` を置いた形が受理され、`-O0` と `-O3` で `41` を出力する。
-- [ ] 要素への参照を捕捉した関数を外のセルに残す次のプログラムが、今と同じくコールバックの位置（3:35）の `E1013`（`parallel callbacks and values cannot retain borrowed environments`）になる。
+- [x] 「現状」の `Main.tz`、`Parallel.map` に変えた形、`register` と `wrapped` の代わりに `keeper` を置いた形が受理され、`-O0` と `-O3` で `41` を出力する。
+- [x] 要素への参照を捕捉した関数を外のセルに残す次のプログラムが、今と同じくコールバックの位置（3:35）の `E1013`（`parallel callbacks and values cannot retain borrowed environments`）になる。
 
 ```text
 def total :: ref Arc<Mutex<[unit -> i64]>> -> i64 = \slot ->
@@ -93,9 +93,24 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `cargo nextest run --locked --test suite_concurrency` と `cargo nextest run --locked --test suite_ownership` が通る。
+- [x] `cargo nextest run --locked --test suite_concurrency` と `cargo nextest run --locked --test suite_ownership` が通る。
 
 ## 対象外
 
 - 仕様が書いている、モジュール全体の事実を使う安全側の規則そのもの。
 - 高階関数の 2 つの呼び出しを同じものとみなす誤り（GC46）。関係のない関数で判定が変わる、別の原因である。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - `src/ownership/checker_body.rs`: `E::Parallel` のコールバック要素引数（`shared_arg` の `merged` と既定枝の `Arg::of(None, others)`）に `builtin_stores` と同じ `lent: true` を設定し、参照経由の関数値呼び出しで要素を貸す参照自身の借用を関数値の環境へ足さないようにした。
+  - `tests/parallel.rs`: `gb25_parallel_map_over_closures_ignores_unrelated_functions_and_rejects_escaped_element` を追加し、再現プログラム・`Parallel.map` 変形・`keeper` 変形の `-O0`/`-O3` 実行結果（`41`）と、要素の借用を捕捉した関数を外のセルへ逃がすプログラムの `E1013` 拒否を検証した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_concurrency`: 170 passed, 0 skipped
+  - `cargo nextest run --locked --test suite_ownership`: 519 passed, 1 skipped
+- 変更したファイル:
+  - `src/ownership/checker_body.rs`
+  - `tests/parallel.rs`
+  - `_features/_completed/GB25-parallel-map-over-closures-rejected-by-unrelated-functions.md`
