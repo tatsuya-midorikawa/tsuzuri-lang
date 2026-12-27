@@ -528,6 +528,47 @@ fn explicit_ref_rvalue_promotes_to_statement_temporary() {
             "def bump :: ref mut i64 -> unit\nfn bump r = deref r = deref r + 1\nbump (ref mut (1 + 2))\n0",
             "E1013",
         ),
+        // GA83: pattern-destructuring `let` and `let ... else` end statement temporaries at initializer.
+        (
+            "record T { id: i64 }\ndef mk :: i64 -> T = \\n -> T { id: n }\nlet (r, k) = (ref (mk 1), 2)\nr.id + k",
+            "E1013",
+        ),
+        (
+            "record T { id: i64 }\nrecord Pair { r: ref T, k: i64 }\ndef mk :: i64 -> T = \\n -> T { id: n }\nlet { r, k } = Pair { r: ref (mk 1), k: 2 }\nr.id + k",
+            "E1013",
+        ),
+        (
+            "record T { id: i64 }\ndef mk :: i64 -> T = \\n -> T { id: n }\nlet ((a, b), k) = ((ref (mk 1), ref (mk 2)), 3)\na.id + b.id + k",
+            "E1013",
+        ),
+        (
+            "record T { id: i64 }\ndef mk :: i64 -> T = \\n -> T { id: n }\ndef id_ref :: ref T -> ref T = \\t -> t\nlet (r, k) = (id_ref (ref (mk 1)), 2)\nr.id + k",
+            "E1013",
+        ),
+        (
+            "record T { id: i64, data: [i64] }\ndef mk :: i64 -> T = \\n -> T { id: n, data: [n] }\ndef id_ref :: ref T -> ref T = \\t -> t\nlet { id, data } = id_ref (ref (mk 1))\nid + data[0]",
+            "E1013",
+        ),
+        (
+            "record T { id: i64 }\ndef mk :: i64 -> T = \\n -> T { id: n }\nlet (_, k) = (ref (mk 1), 2)\nk",
+            "E1013",
+        ),
+        (
+            "record T { id: i64 }\nunion W {s} = Wrap of ref {s} T\ndef mk :: i64 -> T = \\n -> T { id: n }\nlet W.Wrap r = W.Wrap (ref (mk 1))\nr.id",
+            "E1013",
+        ),
+        (
+            "record T { id: i64 }\ndef mk :: i64 -> T = \\n -> T { id: n }\ndef f :: i64 -> i64 = \\n -> { let Maybe.Some r = Maybe.Some (ref (mk n)) else return 0; r.id }\nf 1",
+            "E1013",
+        ),
+        (
+            "record T { id: i64 }\ndef mk :: i64 -> T = \\n -> T { id: n }\ndef f :: i64 -> i64 = \\n -> { let (r, k) = (ref (mk n), 2) else return 0; r.id + k }\nf 1",
+            "E1013",
+        ),
+        (
+            "def f :: i64 -> i64 = \\n -> { let [_, ..rest] = deref (ref [n, n + 1]) else return 0; rest[0] }\nf 1",
+            "E1013",
+        ),
     ] {
         let error = analyze(source).expect_err(source);
         assert_eq!(
@@ -551,6 +592,7 @@ def pick_ch { r } :: ref string -> ref { r } Channel<i64> -> ref { r } Channel<i
 def sum_slice :: ref [i64] -> i64 = \xs -> Array.fold (\acc x -> acc + x) 0 xs
 def add_ref :: ref i64 -> i64 = \r -> deref r + 100
 def pair_ids :: (ref Droppable * ref Droppable) -> i64 = \(a, b) -> a.id * 10 + b.id
+def peek2_top :: ref Droppable -> ref Droppable -> i64 = \a b -> a.id + b.id
 
 test "a48 rvalue ref zero leaks and drop order" =
     let mut v: Vec<i64> = Vec.of_array [10]
@@ -594,6 +636,40 @@ test "a48 rvalue ref zero leaks and drop order" =
     let tbl = (match tag_of (ref (mk2 1)) with | 0 -> 10 | 1 -> 20 | 2 -> 30 | 3 -> 40 | _ -> 50) + (mk2 2).id
     let tbl_order = Mutex.with_lock (Arc.get log2_ref) (\st -> deref st)
     assert (tbl == 22 && tbl_order == 12)
+
+    // GA83: place borrow in destructuring let and explicit match remain accepted.
+    let kept = Droppable { id: 9, log: Arc.share log2_ref }
+    let (kr, kk) = (ref kept, 2)
+    let matched_val = match (ref (mk2 3), 4) with | (r, k) -> r.id + k
+    assert (kr.id + kk == 11 && matched_val == 7)
+
+    // GA83: value-only destructuring let and let ... else drop rvalue temp before next statement.
+    let log3 = Arc.new (Mutex.create 0)
+    let log3_ref = ref log3
+    let record_ev = \code -> { Mutex.with_lock (Arc.get log3_ref) (\st -> { deref st = deref st * 10 + code; () }); code }
+    let mk3 = \id -> Droppable { id: id, log: Arc.share log3_ref }
+    let (vx, vk) = ((id_ref (ref (mk3 1))).id, 2)
+    let _ = record_ev 5
+    let Maybe.Some mx = Maybe.Some ((id_ref (ref (mk3 2))).id) else unreachable ()
+    let _ = record_ev 6
+    let let_order = Mutex.with_lock (Arc.get log3_ref) (\st -> deref st)
+    assert (vx == 1 && vk == 2 && mx == 2 && let_order == 1526)
+
+    // GA83 Option C: direct call args drop right after call in creation order, while
+    // relayed/2-arg fn-val/pipe/field-read rvalue borrows drop at statement end in reverse order.
+    let log4 = Arc.new (Mutex.create 0)
+    let log4_ref = ref log4
+    let ev4 = \code -> { Mutex.with_lock (Arc.get log4_ref) (\st -> { deref st = deref st * 10 + code; () }); code }
+    let mk4 = \id -> Droppable { id: id, log: Arc.share log4_ref }
+    let _c1 = peek2_top (ref (mk4 1)) (ref (mk4 2)) + ev4 9
+    let o1 = Mutex.with_lock (Arc.get log4_ref) (\st -> { let v = deref st; deref st = 0; v })
+    assert (o1 == 129)
+    let _c2 = peek2_top (id_ref (ref (mk4 1))) (id_ref (ref (mk4 2))) + ev4 9
+    let o2 = Mutex.with_lock (Arc.get log4_ref) (\st -> { let v = deref st; deref st = 0; v })
+    assert (o2 == 921)
+    let _c3 = (ref (mk4 1)).id + (ref (mk4 2)).id + ev4 9
+    let o3 = Mutex.with_lock (Arc.get log4_ref) (\st -> { let v = deref st; deref st = 0; v })
+    assert (o3 == 921)
 "#;
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {

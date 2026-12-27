@@ -1751,6 +1751,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     local: matched.local.clone(),
                     value: matched.value.clone(),
                     arms: vec![kept_arm],
+                    from_let: matched.from_let,
                 })),
                 ty: ty.clone(),
                 span,
@@ -1915,6 +1916,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         local: outer.local.clone(),
                         value: Box::new(expr),
                         arms: outer.arms.clone(),
+                        from_let: outer.from_let,
                     }
                 };
                 used_arm[idx] = true;
@@ -1941,6 +1943,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         local: outer.local.clone(),
                         value: Box::new(expr),
                         arms: outer.arms.clone(),
+                        from_let: outer.from_let,
                     }
                 };
                 for u in used_arm.iter_mut() {
@@ -1977,6 +1980,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 local: outer.local.clone(),
                 value: Box::new(placeholder),
                 arms: outer.arms.clone(),
+                from_let: outer.from_let,
             })),
             ty: outer_ty.clone(),
             span: outer_span,

@@ -525,6 +525,7 @@ impl<'a> InlineCtx<'a> {
                 local: scrutinee_local,
                 value: Box::new(src),
                 arms: vec![ok_arm, err_arm],
+                from_let: false,
             })),
             ty: result_ty,
             span: call_span,

@@ -4332,6 +4332,9 @@ pub struct TypedMatch {
     pub local: Local,
     pub value: Box<TypedExpr>,
     pub arms: Vec<TypedMatchArm>,
+    /// GA83 (D-75): true when lowered from pattern-destructuring `let` or `let ... else`.
+    /// Statement temporary slots from `value` end at the initializer instead of after the arms.
+    pub from_let: bool,
 }
 
 /// A checked `try ... with ... [finally ...]`. `handler` binds the caught exception

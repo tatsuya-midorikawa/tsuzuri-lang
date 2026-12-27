@@ -3123,7 +3123,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     pub(in crate::llvm) fn emit_tail(&mut self, expression: &TypedExpr) {
         match &expression.kind {
             TypedExprKind::Match(m) => {
-                self.match_expression(&m.local, &m.value, &m.arms, &expression.ty, Arms::Return);
+                self.match_expression(
+                    &m.local,
+                    &m.value,
+                    &m.arms,
+                    m.from_let,
+                    &expression.ty,
+                    Arms::Return,
+                );
             }
             TypedExprKind::Block { bindings, result } => {
                 self.scopes.push(Vec::new());
@@ -3980,6 +3987,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 &m.local,
                 &m.value,
                 &m.arms,
+                m.from_let,
                 &expression.ty,
                 Arms::Meet(None),
             ),
