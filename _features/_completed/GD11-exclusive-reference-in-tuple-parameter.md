@@ -10,7 +10,7 @@
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A13・A46 |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 状態 | done（2026-12-27、PW24） |
 | 起票 | 2026-12-23（別の不具合を確かめている途中で、実行で見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`own` のタプルの引数にも排他の印を付け、成分を通した書き込みを受理する |
 | 影響 | 排他参照か、排他参照のフィールドを持つレコードを成分に持つタプルを、`own` の引数（ラムダの引数も）で受け取る関数。借用検査の誤りなので、すべての経路とターゲットに共通 |
@@ -69,7 +69,7 @@ $ tsuzuri check Main.tz
    ```
 
 2. `external_loans` の `match &parameter.ty` に、`Type::Tuple(_)` の枝を足します。排他の印は、リージョンのない共用体と同じく `RegionMask::from(parameter.ty.reaches_exclusive(&self.module.types()))` とし、リージョンの一覧は空にします。loan は今と同じくタプル全体で 1 つです。
-   `own` を付けない引数 `(Counter * i64)` は、共有参照として渡されるので、参照の枝に入り、今と同じく拒否されます。`tests/borrowed_records.rs` の「A tuple parameter keeps its shared external loan」（977 行）は、この形なので変えずに通ります【推定】。コメントは「`own` でないタプルの引数」に直します。
+   なお、`docs/language/03-types-and-memory.md`（122〜132 行）および `src/check.rs` の `read_by_default` は、解放が必要な型・型変数・関数型だけを既定の共有借用（`ref T`）にします。`(Counter * i64)` は `Counter` と同じく `needs_drop == false` なので、全エディションで `own` なしでも値渡しとなり、`own (Counter * i64)` と同じく受理されます。共有参照として渡される明示的な `def bad :: ref (Counter * i64) -> unit` と、解放が必要な成分を持つ無修飾の `def bad :: (Counter * string) -> unit`（`read_by_default` が真）は非 `Copy` の `Counter` を取り出せず `E1012`、また `def bad :: (ref Counter * string) -> unit` の成分への書き込みは `E1014` で拒否されます。`tests/borrowed_records.rs` の旧 A13 制限テスト（1044 行）はこの仕様に合わせて更新します。
 3. GB14 を先にマージします。その「進め方」1 は、タプルの引数の loan に排他の印がないことを前提に、引数の型も調べる条件を足します。この修正の後も、その条件は同じ答えを返すので【推定】、変えません。
 4. 共有参照と排他参照を両方持つタプルでは、1 つの loan が両方を表します。排他の印を付けても、共有参照の成分のコピーが今と同じく受理されることを、受け入れ条件の `both` で確かめます。拒否されるようになったときは、印を付ける案をやめ、`E1014` の `help` を「レコードを単独の引数で受け取る」に変え、理由をこのチケットに書きます。
 5. `tests/borrowed_records.rs` に、上の表の形と受け入れ条件のプログラムを足します。仕様と `tsuzuri-docs` は、直した後の動作のとおりなので変えません。
@@ -81,8 +81,8 @@ $ tsuzuri check Main.tz
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が受理され、`-O0`・`-O3` で `7` を出力する。表の `E1014` の形もすべて受理され、書き込んだ値が呼び出し元の変数に入る。
-- [ ] 次のプログラムが、今と同じく受理されて `3 6` を出力する。
+- [x] `Main.tz` が受理され、`-O0`・`-O3` で `7` を出力する。表の `E1014` の形（および値渡しとなる無修飾の `(Counter * i64)` と `own (Counter * string)`）もすべて受理され、書き込んだ値が呼び出し元の変数に入る。
+- [x] 次のプログラムが、今と同じく受理されて `3 6` を出力する。
 
 ```text
 record Counter {r} { value: ref mut {r} i64, step: i64 }
@@ -99,7 +99,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] 次の `two` は、今と同じく `bump c n` の `c` の `E1014`（`cannot move an exclusive reference while it is reborrowed`）になる。
+- [x] 次の `two` は、今と同じく `bump c n` の `c` の `E1014`（`cannot move an exclusive reference while it is reborrowed`）になる。
 
 ```text
 record Counter {r} { value: ref mut {r} i64, step: i64 }
@@ -115,10 +115,25 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] 「進め方」1 の `f` と、本体を `r[0] += 1`・`{ let x = ref mut r[0]; deref x = 1 }` に変えたものが、どれも `E1014` になる。
-- [ ] `own` を付けない `def bad :: (Counter * i64) -> unit` の成分への書き込みは、`E1014` のままである。
-- [ ] `cargo nextest run --locked --test suite_ownership` が通る。
+- [x] 「進め方」1 の `f` と、本体を `r[0] += 1`・`{ let x = ref mut r[0]; deref x = 1 }` に変えたものが、どれも `E1014` になる。
+- [x] 共有参照のタプル引数（明示的な `def bad :: ref (Counter * i64) -> unit`、解放が必要な成分を持つ無修飾の `def bad :: (Counter * string) -> unit`、および共有参照成分を持つ `def bad :: (ref Counter * string) -> unit`）からの書き込みは引き続き拒否される（非 `Copy` の取り出しは `E1012`、共有参照経由の書き込みは `E1014`）。
+- [x] `cargo nextest run --locked --test suite_ownership` が通る。
 
 ## 対象外
 
 - タプルの成分ごとに別の loan を作り、排他参照を再借用している間も共有参照の成分を使えるようにすること。
+
+## 実装と検証（2026-12-27）
+
+- 実装（D-75 D1）:
+  - `src/ownership/checker_body.rs`: `external_loans` の `match &parameter.ty` に `Type::Tuple(_) => (RegionMask::from(parameter.ty.reaches_exclusive(&self.module.types())), Vec::new())` を追加した。
+  - 仕様整合の記録: `docs/language/03-types-and-memory.md`（122〜132 行）および `src/check.rs` の `read_by_default` では、解放が必要な型・型変数・関数型だけが既定で共有参照（`ref T`）になる。`(Counter * i64)` は `needs_drop == false` であるため全エディションで値渡しであり、`Counter` 単体の引数と同様に無修飾でも受理される。一方、共有参照として渡される明示的な `ref (Counter * i64)` と解放が必要な無修飾の `(Counter * string)` は非 `Copy` の `Counter` を参照から取り出せず `E1012`、`(ref Counter * string)` の共有参照成分経由の書き込みは `E1014` で拒否される。
+  - `tests/borrowed_records.rs`: 旧 A13 制限テスト（1044 行）を上記の共有参照タプル拒否テストへ更新し、`gd11_own_tuple_parameter_allows_exclusive_writes_and_keeps_shared_guards` を追加して `Main.tz`・表の全変形・無修飾 `(Counter * i64)`・`own (Counter * string)`・`both` の `-O0`/`-O3` 実行と、`two`・共有参照配列要素書き込み 3 形・共有参照タプル 3 形の拒否を検証した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_ownership`: 520 passed, 1 skipped
+- 変更したファイル:
+  - `src/ownership/checker_body.rs`
+  - `tests/borrowed_records.rs`
+  - `_features/_completed/GD11-exclusive-reference-in-tuple-parameter.md`
