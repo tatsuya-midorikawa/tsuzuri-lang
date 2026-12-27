@@ -206,6 +206,30 @@ fn check_all =
     );
 }
 
+#[test]
+fn gd73_no_trap_allows_unchecked_fixed_rounding_and_rejects_checked() {
+    accepts(
+        "@no_trap\ndef ok_ceil :: fix64<18> -> fix64<18>\nfn ok_ceil x = Fixed.ceil x\n\
+         @no_trap\ndef ok_mul_trunc :: fix64<18> -> fix64<18> -> fix64<18>\nfn ok_mul_trunc a b = Fixed.mul_trunc a b\n",
+    );
+    let checked_ceil = diagnostic(
+        "@no_trap\ndef bad_ceil :: fix64<18> -> fix64<18>\nfn bad_ceil x = @checked (Fixed.ceil x)\n",
+    );
+    assert_eq!(checked_ceil.code, "E1031");
+    let checked_pipe = diagnostic(
+        "@no_trap\ndef bad_pipe :: fix64<18> -> fix64<18>\nfn bad_pipe x = @checked (x |> Fixed.ceil)\n",
+    );
+    assert_eq!(checked_pipe.code, "E1031");
+    let checked_mul_pipe = diagnostic(
+        "@no_trap\ndef bad_mul_pipe :: fix64<18> -> fix64<18> -> fix64<18>\nfn bad_mul_pipe a b = @checked (b |> Fixed.mul_trunc a)\n",
+    );
+    assert_eq!(checked_mul_pipe.code, "E1031");
+    let div_trunc = diagnostic(
+        "@no_trap\ndef bad_div :: fix64<18> -> fix64<18> -> fix64<18>\nfn bad_div a b = Fixed.div_trunc a b\n",
+    );
+    assert_eq!(div_trunc.code, "E1031");
+}
+
 #[cfg(feature = "fast-backend")]
 #[test]
 fn fast_backend_translates_fixed_point_fixture() {

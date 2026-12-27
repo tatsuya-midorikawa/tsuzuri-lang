@@ -312,7 +312,7 @@ show 40 2 + " / " + show 2147483647 1
 
 上記のコードを実行すると、`42 / Arithmetic operation resulted in an overflow.` が出力されます。
 
-- 式や文の直前に `@checked` アノテーションを付与すると、そのスコープ内に含まれる整数の `+`、`-`、`*`、`**`、および単項の負符号 `-` に対してオーバーフロー検査が適用されます。演算結果が表現範囲を超過した場合はビット折り返しを行わず、`OverflowException`（エラーメッセージ: `Arithmetic operation resulted in an overflow.`）が安全に送出されます（なお、`@checked` の外側に記述された通常の整数演算は従来どおりビット折り返しとなります）。
+- 式や文の直前に `@checked` アノテーションを付与すると、そのスコープ内に含まれる整数の `+`・`-`・`*`・`**`・単項 `-`、固定小数点の `+`・`-`・`*`・`/`・単項 `-`（整数スカラーとの `*`・`/` を含む）、`Fixed.floor`・`Fixed.ceil`・`Fixed.round`・`Fixed.round_even`・`Fixed.mul_trunc`・`Fixed.div_trunc` の全引数を渡す直接の呼び出し（`|>` パイプを含む）、および有理数の `+`・`-`・`*`・`/`・`%` に対してオーバーフロー検査が適用されます。演算結果が表現範囲を超過した場合はビット折り返しやトラップを行わず、`OverflowException`（エラーメッセージ: `Arithmetic operation resulted in an overflow.`）が送出されます（`@checked` の外側に記述された通常の整数・固定小数点演算は従来どおりビット折り返しとなります）。
 - `try 本体式 with | パターン -> ハンドラー ... [finally 後処理]` は、`Result<'T, 'E>` 型の値を生成する独立した式です。本体式が正常に評価された場合は `Ok` バリアントでラップされ、内部で例外が捕捉された場合はマッチしたハンドラーの結果が `Error` バリアントとして返却されます。ハンドラー節が返す型は、組み込み型クラス `Err`（メソッド: `msg :: ref 'a -> string`）を実装している必要があります。
 - 標準ライブラリの `Exception` モジュールは、`record Exception { kind: ExceptionKind, msg: string }`、`union ExceptionKind = OverflowException`、および `instance Err<Exception>` を定義しています。ハンドラー節の `| e is OverflowException -> ...` は例外の `kind` バリアントを照合し、変数 `e` に例外レコード全体を束縛します。
 - ハンドラーのマッチ節は必ずしも例外のすべての種類を網羅している必要はありません。どの節にも合致しなかった例外は、`finally` 節の後処理を実行した後に、外側のスコープの `try` 式へと順次伝播します。`finally` の本体は `unit` 型を返す必要があり、正常終了、例外捕捉、未処理例外の伝播のすべての実行パスにおいて確実に実行されます。

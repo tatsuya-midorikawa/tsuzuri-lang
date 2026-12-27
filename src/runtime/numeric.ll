@@ -24131,7 +24131,7 @@ define internal fastcc i32 @tsuzuri_fix_u256_div_pow10_sticky(ptr noundef nonnul
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: write)
-define weak hidden void @tsuzuri_fix_round_unit(ptr noundef writeonly %0, ptr noundef writeonly %1, i64 noundef %2, i64 noundef %3, i32 noundef %4, i32 noundef %5, i32 noundef %6) local_unnamed_addr #4 {
+define weak hidden i32 @tsuzuri_fix_round_unit(ptr noundef writeonly %0, ptr noundef writeonly %1, i64 noundef %2, i64 noundef %3, i32 noundef %4, i32 noundef %5, i32 noundef %6) local_unnamed_addr #4 {
   %8 = alloca %struct.tsuzuri_fix_u256, align 8
   %9 = icmp slt i32 %5, 1
   br i1 %9, label %10, label %11
@@ -24139,7 +24139,7 @@ define weak hidden void @tsuzuri_fix_round_unit(ptr noundef writeonly %0, ptr no
 10:                                               ; preds = %7
   store i64 %2, ptr %0, align 8, !tbaa !158
   store i64 %3, ptr %1, align 8, !tbaa !158
-  br label %183
+  br label %201
 
 11:                                               ; preds = %7
   %12 = icmp eq i32 %4, 128
@@ -24166,7 +24166,7 @@ define weak hidden void @tsuzuri_fix_round_unit(ptr noundef writeonly %0, ptr no
 25:                                               ; preds = %20
   store i64 0, ptr %0, align 8, !tbaa !158
   store i64 0, ptr %1, align 8, !tbaa !158
-  br label %183
+  br label %201
 
 26:                                               ; preds = %20
   %27 = sub i128 0, %22
@@ -24340,7 +24340,7 @@ define weak hidden void @tsuzuri_fix_round_unit(ptr noundef writeonly %0, ptr no
 
 142:                                              ; preds = %128
   %143 = icmp eq i128 %138, 0
-  br i1 %143, label %144, label %169
+  br i1 %143, label %144, label %172
 
 144:                                              ; preds = %142
   %145 = add nsw i32 %127, -19
@@ -24350,7 +24350,7 @@ define weak hidden void @tsuzuri_fix_round_unit(ptr noundef writeonly %0, ptr no
 147:                                              ; preds = %144, %124
   %148 = phi i32 [ %5, %124 ], [ %145, %144 ]
   %149 = icmp sgt i32 %148, 0
-  br i1 %149, label %150, label %169
+  br i1 %149, label %150, label %171
 
 150:                                              ; preds = %147
   %151 = zext i32 %148 to i64
@@ -24376,27 +24376,56 @@ define weak hidden void @tsuzuri_fix_round_unit(ptr noundef writeonly %0, ptr no
   %168 = icmp eq i64 %167, 4
   br i1 %168, label %169, label %155
 
-169:                                              ; preds = %142, %155, %147
-  %170 = load i64, ptr %30, align 8, !tbaa !158
-  %171 = zext i64 %170 to i128
-  %172 = shl nuw i128 %171, 64
-  %173 = load i64, ptr %8, align 8, !tbaa !158
-  %174 = zext i64 %173 to i128
-  %175 = or i128 %172, %174
-  %176 = sub i128 0, %175
-  %177 = select i1 %23, i128 %176, i128 %175
-  %178 = icmp eq i32 %4, 64
-  %179 = trunc i128 %177 to i64
-  %180 = lshr i128 %177, 64
-  %181 = trunc i128 %180 to i64
-  %182 = select i1 %178, i64 0, i64 %181
-  store i64 %179, ptr %0, align 8, !tbaa !158
-  store i64 %182, ptr %1, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
-  br label %183
+169:                                              ; preds = %155
+  %170 = icmp eq i128 %165, 0
+  br i1 %170, label %171, label %172
 
-183:                                              ; preds = %25, %169, %10
-  ret void
+171:                                              ; preds = %169, %147
+  br label %172
+
+172:                                              ; preds = %142, %169, %171
+  %173 = phi i1 [ true, %171 ], [ false, %169 ], [ false, %142 ]
+  %174 = load i64, ptr %30, align 8, !tbaa !158
+  %175 = zext i64 %174 to i128
+  %176 = shl nuw i128 %175, 64
+  %177 = load i64, ptr %8, align 8, !tbaa !158
+  %178 = zext i64 %177 to i128
+  %179 = or i128 %176, %178
+  %180 = select i1 %12, i128 -170141183460469231731687303715884105728, i128 9223372036854775808
+  %181 = xor i1 %23, true
+  %182 = sext i1 %181 to i128
+  %183 = add i128 %180, %182
+  br i1 %173, label %184, label %192
+
+184:                                              ; preds = %172
+  %185 = load i64, ptr %34, align 8, !tbaa !158
+  %186 = load i64, ptr %33, align 8, !tbaa !158
+  %187 = or i64 %186, %185
+  %188 = icmp eq i64 %187, 0
+  br i1 %188, label %189, label %192
+
+189:                                              ; preds = %184
+  %190 = icmp ugt i128 %179, %183
+  %191 = zext i1 %190 to i32
+  br label %192
+
+192:                                              ; preds = %189, %184, %172
+  %193 = phi i32 [ 1, %184 ], [ 1, %172 ], [ %191, %189 ]
+  %194 = sub i128 0, %179
+  %195 = select i1 %23, i128 %194, i128 %179
+  %196 = icmp eq i32 %4, 64
+  %197 = trunc i128 %195 to i64
+  %198 = lshr i128 %195, 64
+  %199 = trunc i128 %198 to i64
+  %200 = select i1 %196, i64 0, i64 %199
+  store i64 %197, ptr %0, align 8, !tbaa !158
+  store i64 %200, ptr %1, align 8, !tbaa !158
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
+  br label %201
+
+201:                                              ; preds = %25, %192, %10
+  %202 = phi i32 [ 0, %10 ], [ %193, %192 ], [ 0, %25 ]
+  ret i32 %202
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: write)

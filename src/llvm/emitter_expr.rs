@@ -4235,6 +4235,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.short_circuit(operator, left, right)
             }
             TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
+                if self.overflow_counted
+                    && let Some(result) = self.fixed_overflow_builtin_call(expression, false)
+                {
+                    return result;
+                }
                 if matches!(callee.kind, TypedExprKind::Function(_)) {
                     return self.call(callee, std::slice::from_ref(argument.as_ref()));
                 }
@@ -4328,13 +4333,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Call(callee, arguments) => {
                 if self.overflow_counted
-                    && let Some(result) = self.fixed_scalar_oei_call(
-                        callee,
-                        arguments,
-                        &expression.ty,
-                        expression.span,
-                        false,
-                    )
+                    && let Some(result) = self
+                        .fixed_scalar_oei_call(
+                            callee,
+                            arguments,
+                            &expression.ty,
+                            expression.span,
+                            false,
+                        )
+                        .or_else(|| self.fixed_overflow_builtin_call(expression, false))
                 {
                     result
                 } else {
@@ -9134,6 +9141,103 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         ))
     }
 
+    pub(in crate::llvm) fn fixed_mul_div_mode(
+        &mut self,
+        bits: u16,
+        scale: u8,
+        is_mul: bool,
+        mode: i32,
+        lhs: &str,
+        rhs: &str,
+    ) -> (String, String) {
+        if bits == 64 {
+            let st_slot = self.slot(&Type::Integer(32, true));
+            let helper = if is_mul {
+                "tsuzuri_fix64_mul_mode"
+            } else {
+                "tsuzuri_fix64_div_mode"
+            };
+            let val = self.value(format!(
+                "call i64 @{helper}(i64 {lhs}, i64 {rhs}, i32 {scale}, i32 {mode}, ptr {st_slot})"
+            ));
+            let status = self.value(format!("load i32, ptr {st_slot}"));
+            (val, status)
+        } else {
+            let (alo, ahi) = self.split_fixed_words(128, lhs);
+            let (blo, bhi) = self.split_fixed_words(128, rhs);
+            let lo_slot = self.slot(&Type::Integer(64, false));
+            let hi_slot = self.slot(&Type::Integer(64, false));
+            let helper = if is_mul {
+                "tsuzuri_fix128_mul_mode"
+            } else {
+                "tsuzuri_fix128_div_mode"
+            };
+            let status = self.value(format!(
+                "call i32 @{helper}(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 {scale}, i32 {mode})"
+            ));
+            let val = self.join_fixed_words(128, &lo_slot, &hi_slot);
+            (val, status)
+        }
+    }
+
+    pub(in crate::llvm) fn fixed_round_unit(
+        &mut self,
+        bits: u16,
+        scale: u8,
+        mode: i32,
+        operand: &str,
+    ) -> (String, String) {
+        let (in_lo, in_hi) = self.split_fixed_words(bits, operand);
+        let lo_slot = self.slot(&Type::Integer(64, false));
+        let hi_slot = self.slot(&Type::Integer(64, false));
+        let status = self.value(format!(
+            "call i32 @tsuzuri_fix_round_unit(ptr {lo_slot}, ptr {hi_slot}, i64 {in_lo}, i64 {in_hi}, i32 {bits}, i32 {scale}, i32 {mode})"
+        ));
+        let val = self.join_fixed_words(bits, &lo_slot, &hi_slot);
+        (val, status)
+    }
+
+    pub(in crate::llvm) fn fixed_overflow_builtin(
+        &mut self,
+        builtin: Builtin,
+        bits: u16,
+        scale: u8,
+        operands: &[&str],
+    ) -> (String, Option<String>) {
+        use Builtin::*;
+        match builtin {
+            FixedFloor | FixedCeil | FixedRound | FixedRoundEven => {
+                if scale == 0 {
+                    return (operands[0].to_owned(), None);
+                }
+                let mode = match builtin {
+                    FixedFloor => 0,
+                    FixedCeil => 1,
+                    FixedRound => 3,
+                    _ => 4,
+                };
+                let (val, status) = self.fixed_round_unit(bits, scale, mode, operands[0]);
+                let ovf = self.value(format!("icmp ne i32 {status}, 0"));
+                (val, Some(ovf))
+            }
+            FixedMulTrunc => {
+                let (val, status) =
+                    self.fixed_mul_div_mode(bits, scale, true, 1, operands[0], operands[1]);
+                let ovf = self.value(format!("icmp ne i32 {status}, 0"));
+                (val, Some(ovf))
+            }
+            FixedDivTrunc => {
+                let non_zero = self.value(format!("icmp ne i{bits} {}, 0", operands[1]));
+                self.guard(&non_zero, TrapKind::IntegerDivisionByZero);
+                let (val, status) =
+                    self.fixed_mul_div_mode(bits, scale, false, 1, operands[0], operands[1]);
+                let ovf = self.value(format!("icmp ne i32 {status}, 0"));
+                (val, Some(ovf))
+            }
+            _ => unreachable!("unexpected fixed overflow builtin"),
+        }
+    }
+
     pub(in crate::llvm) fn fixed_builtin(
         &mut self,
         instance: &BuiltinInstance,
@@ -9146,37 +9250,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let Type::Length(scale) = **scale_ty else {
             unreachable!("specialization substitutes fixed-point scale");
         };
+        let scale = scale as u8;
         let ty = format!("i{bits}");
-        let call_mul_div = |this: &mut Self, is_mul: bool, mode: i32| -> (String, String) {
-            if bits == 64 {
-                let st_slot = this.slot(&Type::Integer(32, true));
-                let helper = if is_mul {
-                    "tsuzuri_fix64_mul_mode"
-                } else {
-                    "tsuzuri_fix64_div_mode"
-                };
-                let val = this.value(format!(
-                    "call i64 @{helper}(i64 %arg0, i64 %arg1, i32 {scale}, i32 {mode}, ptr {st_slot})"
-                ));
-                let status = this.value(format!("load i32, ptr {st_slot}"));
-                (val, status)
-            } else {
-                let (alo, ahi) = this.split_fixed_words(128, "%arg0");
-                let (blo, bhi) = this.split_fixed_words(128, "%arg1");
-                let lo_slot = this.slot(&Type::Integer(64, false));
-                let hi_slot = this.slot(&Type::Integer(64, false));
-                let helper = if is_mul {
-                    "tsuzuri_fix128_mul_mode"
-                } else {
-                    "tsuzuri_fix128_div_mode"
-                };
-                let status = this.value(format!(
-                    "call i32 @{helper}(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 {scale}, i32 {mode})"
-                ));
-                let val = this.join_fixed_words(128, &lo_slot, &hi_slot);
-                (val, status)
-            }
-        };
         match instance.builtin {
             FixedFromRaw | FixedToRaw => "%arg0".to_owned(),
             FixedScale => scale.to_string(),
@@ -9187,19 +9262,27 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 } else {
                     0
                 };
-                let (val, status) = call_mul_div(self, is_mul, mode);
+                let (val, status) =
+                    self.fixed_mul_div_mode(bits, scale, is_mul, mode, "%arg0", "%arg1");
                 let bad = self.value(format!("icmp ne i32 {status}, 0"));
                 let result = signature.after_arguments(2);
                 self.integer_none_on(&result, &bad);
                 self.integer_some(&result, &instance.types[0], &val)
             }
-            FixedMulTrunc => call_mul_div(self, true, 1).0,
+            FixedMulTrunc => {
+                self.fixed_mul_div_mode(bits, scale, true, 1, "%arg0", "%arg1")
+                    .0
+            }
             FixedDivTrunc => {
                 let non_zero = self.value(format!("icmp ne {ty} %arg1, 0"));
                 self.guard(&non_zero, TrapKind::IntegerDivisionByZero);
-                call_mul_div(self, false, 1).0
+                self.fixed_mul_div_mode(bits, scale, false, 1, "%arg0", "%arg1")
+                    .0
             }
-            FixedSaturatingMul => call_mul_div(self, true, 3).0,
+            FixedSaturatingMul => {
+                self.fixed_mul_div_mode(bits, scale, true, 3, "%arg0", "%arg1")
+                    .0
+            }
             FixedCheckedAdd | FixedCheckedSub | FixedCheckedNeg => {
                 let (op, left, right, arity) = match instance.builtin {
                     FixedCheckedAdd => ("add", "%arg0", "%arg1", 2),
@@ -9265,13 +9348,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     FixedRound => 3,
                     _ => 4,
                 };
-                let (in_lo, in_hi) = self.split_fixed_words(bits, "%arg0");
-                let lo_slot = self.slot(&Type::Integer(64, false));
-                let hi_slot = self.slot(&Type::Integer(64, false));
-                self.instruction(format!(
-                    "call void @tsuzuri_fix_round_unit(ptr {lo_slot}, ptr {hi_slot}, i64 {in_lo}, i64 {in_hi}, i32 {bits}, i32 {scale}, i32 {mode})"
-                ));
-                self.join_fixed_words(bits, &lo_slot, &hi_slot)
+                self.fixed_round_unit(bits, scale, mode, "%arg0").0
             }
             FixedRescaleExact | FixedRescaleRoundEven | FixedRescaleTrunc => {
                 let Type::FixedPoint(to_bits, ref to_scale_ty) = instance.types[1] else {

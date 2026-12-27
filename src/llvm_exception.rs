@@ -41,6 +41,54 @@ impl FunctionEmitter<'_, '_> {
         self.begin(&success);
     }
 
+    /// Lowers a direct saturated call (including `|>` pipe forms) to one of the 6 overflowing
+    /// `Fixed` builtins (`floor`, `ceil`, `round`, `round_even`, `mul_trunc`, `div_trunc`) when
+    /// `@checked` or `--overflow-report` is active.
+    pub(super) fn fixed_overflow_builtin_call(
+        &mut self,
+        expression: &TypedExpr,
+        checked: bool,
+    ) -> Option<String> {
+        let Type::FixedPoint(bits, ref scale_ty) = expression.ty else {
+            return None;
+        };
+        let Type::Length(scale) = **scale_ty else {
+            unreachable!("specialization substitutes fixed-point scale");
+        };
+        let scale = scale as u8;
+        let sat = call_specialization::as_saturated_direct_call(expression, self.module)?;
+        let instance = call_specialization::builtin_wrapper(&self.module.functions[sat.function])?;
+        let operation = match instance.builtin {
+            Builtin::FixedFloor => crate::overflow::Operation::Floor,
+            Builtin::FixedCeil => crate::overflow::Operation::Ceil,
+            Builtin::FixedRound => crate::overflow::Operation::Round,
+            Builtin::FixedRoundEven => crate::overflow::Operation::RoundEven,
+            Builtin::FixedMulTrunc => crate::overflow::Operation::Multiply,
+            Builtin::FixedDivTrunc => crate::overflow::Operation::Divide,
+            _ => return None,
+        };
+        let mut operands = vec![String::new(); sat.arguments.len()];
+        for &index in &sat.eval_order {
+            operands[index] = self.expression(sat.arguments[index]);
+        }
+        let refs: Vec<&str> = operands.iter().map(String::as_str).collect();
+        let (result, overflow) = self.fixed_overflow_builtin(instance.builtin, bits, scale, &refs);
+        if let Some(overflow) = overflow {
+            if checked {
+                self.raise_overflow_if(&overflow);
+            } else {
+                self.overflow_flag(
+                    operation,
+                    &expression.ty,
+                    expression.span,
+                    expression.span.start,
+                    &overflow,
+                );
+            }
+        }
+        Some(result)
+    }
+
     /// Lowers a `std/Fixed.tz` scalar `Mul` / `Div` OEI call when `@checked` or `--overflow-report`
     /// is active so scalar overflow raises `OverflowException` or records the caller's operator site.
     pub(super) fn fixed_scalar_oei_call(
@@ -253,6 +301,10 @@ impl FunctionEmitter<'_, '_> {
                 }
                 TypedExprKind::Call(callee, arguments) => self
                     .fixed_scalar_oei_call(callee, arguments, &value.ty, value.span, true)
+                    .or_else(|| self.fixed_overflow_builtin_call(value, true))
+                    .unwrap_or_else(|| self.expression(value)),
+                TypedExprKind::Binary(BinaryOp::Pipe, ..) => self
+                    .fixed_overflow_builtin_call(value, true)
                     .unwrap_or_else(|| self.expression(value)),
                 _ => self.expression(value),
             };

@@ -3254,13 +3254,14 @@ int tsuzuri_fix_parse(u64 *out_lo, u64 *out_hi, const char *input, u64 length, i
 }
 
 /* Rounds `fix<bits, scale>` to an integral multiple of `1.0` (`10^scale`):
-   mode: 0 = floor, 1 = ceil, 2 = trunc, 3 = round (ties away from zero), 4 = round_even. */
+   mode: 0 = floor, 1 = ceil, 2 = trunc, 3 = round (ties away from zero), 4 = round_even.
+   Returns 1 when the exact rounded value exceeds the signed `bits`-bit range, 0 otherwise. */
 __attribute__((visibility("hidden")))
-void tsuzuri_fix_round_unit(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi, int bits, int scale, int mode) {
+int tsuzuri_fix_round_unit(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi, int bits, int scale, int mode) {
     if (scale <= 0) {
         *out_lo = in_lo;
         *out_hi = in_hi;
-        return;
+        return 0;
     }
     u128 raw = bits == 128 ? (((u128)in_hi << 64) | in_lo) : (u128)(long long)in_lo;
     int neg = bits == 128 ? (int)(in_hi >> 63) : ((long long)in_lo < 0);
@@ -3268,7 +3269,7 @@ void tsuzuri_fix_round_unit(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi, int 
     if (!mag) {
         *out_lo = 0;
         *out_hi = 0;
-        return;
+        return 0;
     }
     tsuzuri_fix_u256 q = tsuzuri_fix_u256_from128(mag);
     int sticky = 0, rem_s = scale;
@@ -3290,12 +3291,15 @@ void tsuzuri_fix_round_unit(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi, int 
         inc = rem > half || (rem == half && (sticky || (q.w[0] & 1)));
     }
     if (inc) tsuzuri_fix_u256_inc(&q);
-    tsuzuri_fix_u256_mul_pow10(&q, scale);
+    int mul_ovf = tsuzuri_fix_u256_mul_pow10(&q, scale);
     u128 res_mag = ((u128)q.w[1] << 64) | q.w[0];
+    u128 max_mag = (bits == 128 ? ((u128)1 << 127) : ((u128)1 << 63)) - (neg ? 0 : 1);
+    int ovf = mul_ovf || (q.w[3] | q.w[2]) != 0 || res_mag > max_mag;
     u128 res = neg ? -res_mag : res_mag;
     if (bits == 64) res = (u64)res;
     *out_lo = (u64)res;
     *out_hi = (u64)(res >> 64);
+    return ovf;
 }
 
 /* =========================================================================

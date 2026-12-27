@@ -10,7 +10,7 @@
 | 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | D15・A23 |
 | 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。範囲を超えた 6 つの丸めの関数は、今と同じく値を折り返し、`@checked` とオーバーフローの報告だけが検出する。検査を付けない呼び出しのコードは変わらない |
 | 影響 | `fix64<S>`・`fix128<S>` の `Fixed.floor`・`ceil`・`round`・`round_even`・`mul_trunc`・`div_trunc`。native と wasm32 の `-O0`〜`-O3`、`--backend fast`。`Fixed.trunc` は絶対値が増えないので影響を受けない |
@@ -85,16 +85,39 @@ warning: integer overflow wrapped at ./Main.tz:3:22 (fix64<18> add)
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの 3 行目までの値は変わらず、4 行目が `true true` になる（既定、`-O0`、`-O3`、`--backend fast`）。
-- [ ] `tsuzuri run --overflow-report Main.tz` が、`3:22 (fix64<18> add)` のほかに、`4:20 (fix64<18> ceil)` と `5:20 (fix64<18> mul)` を報告する。
-- [ ] 上の表のすべての式が、`@checked` の中で `OverflowException` になり、`@checked` の外では今と同じ値になる（native と wasm32 の `-O0`・`-O3`）。
-- [ ] `Fixed.ceil 9223372036854775807fx0`（小数 0 桁）と `Fixed.round 92233720368547758.07fx2`（結果は `92233720368547758.00`）は、`@checked` でも例外にならず、報告もされない。
-- [ ] `let a = x |> Fixed.ceil` と `let b = 5.0fx18 |> Fixed.mul_trunc 2.0fx18`（`x` は 9.1）が、`--overflow-report` で、`x` と `5.0fx18` の位置の `ceil` と `mul` として報告される。
-- [ ] `test "ceil" = assert (Fixed.ceil 9.1fx18 < 0.0fx18)` が、`tsuzuri test` で失敗し、`tsuzuri test --allow-overflow` で警告を出して成功する。
-- [ ] `@no_trap` の関数から `Fixed.ceil` を呼ぶプログラムが、今と同じく `tsuzuri check` を通る。
-- [ ] `node tests/fixed_point.mjs target/debug/tsuzuri`、`node tests/features.mjs target/debug/tsuzuri fixed_point`、`node tests/overflow_report.mjs target/debug/tsuzuri`、`cargo nextest run --locked --test suite_numeric fixed_point overflow_report` が通る。
+- [x] 再現プログラムの 3 行目までの値は変わらず、4 行目が `true true` になる（既定、`-O0`、`-O3`、`--backend fast`）。
+- [x] `tsuzuri run --overflow-report Main.tz` が、`3:22 (fix64<18> add)` のほかに、`4:20 (fix64<18> ceil)` と `5:20 (fix64<18> mul)` を報告する。
+- [x] 上の表のすべての式が、`@checked` の中で `OverflowException` になり、`@checked` の外では今と同じ値になる（native と wasm32 の `-O0`・`-O3`）。
+- [x] `Fixed.ceil 9223372036854775807fx0`（小数 0 桁）と `Fixed.round 92233720368547758.07fx2`（結果は `92233720368547758.00`）は、`@checked` でも例外にならず、報告もされない。
+- [x] `let a = x |> Fixed.ceil` と `let b = 5.0fx18 |> Fixed.mul_trunc 2.0fx18`（`x` は 9.1）が、`--overflow-report` で、`x` と `5.0fx18` の位置の `ceil` と `mul` として報告される。
+- [x] `test "ceil" = assert (Fixed.ceil 9.1fx18 < 0.0fx18)` が、`tsuzuri test` で失敗し、`tsuzuri test --allow-overflow` で警告を出して成功する。
+- [x] `@no_trap` の関数から `Fixed.ceil` を呼ぶプログラムが、今と同じく `tsuzuri check` を通る。
+- [x] `node tests/fixed_point.mjs target/debug/tsuzuri`、`node tests/features.mjs target/debug/tsuzuri fixed_point`、`node tests/overflow_report.mjs target/debug/tsuzuri`、`cargo nextest run --locked --test suite_numeric fixed_point overflow_report` が通る。
 
 ## 対象外
 
 - `Maybe.map Fixed.ceil m` のように、関数値として渡した呼び出し。`@checked` と報告は、今も直接の呼び出しと演算子だけを対象にします。
 - `Fixed.abs` に最小値を渡した結果。`Int.abs` と同じ折り返しです。
+
+## 実装と検証（2026-12-27）
+
+- 実装した手順:
+  1. `src/runtime/numeric.c` の `tsuzuri_fix_round_unit`（GD57 で改名済み）の戻り値を `int` に変更し、256 ビットの丸め結果の絶対値が $2^{W-1} - 1$（負は $2^{W-1}$）を超えたときに `1`、範囲内では `0` を返すようにした（値の計算は不変）。LLVM 22.1.8 で `src/runtime/numeric.ll` と `src/runtime/math.ll` を再生成し、`--check` と `scripts/check-runtime-includes.sh` で一致と追跡を確認した。
+  2. `src/llvm/emitter_expr.rs` に `fixed_mul_div_mode`・`fixed_round_unit`・`fixed_overflow_builtin` を切り出し、`fixed_builtin` と直接呼び出しの検査経路から共有した。検査なしの呼び出しコードは従来どおり分岐を増やさない。
+  3. 型検査（`src/check/checker_expr.rs` の `check_call_tail`・`finish_binary_with_soft`）で、6 関数（`Fixed.floor`・`ceil`・`round`・`round_even`・`mul_trunc`・`div_trunc`）の全引数を渡す直接呼び出し（`|>` パイプを含む）を `@checked` スコープ内で `TypedExprKind::Checked` で包むようにした。IR 生成では `src/llvm_exception.rs` の `fixed_overflow_builtin_call`（`as_saturated_direct_call` と `builtin_wrapper` を使用し、パイプの評価順序を保持）を `@checked`（`src/llvm_exception.rs`）と `--overflow-report`（`src/llvm/emitter_expr.rs`）の両方で呼び出し、`src/overflow.rs`・`src/llvm_overflow.rs` に `Floor`・`Ceil`・`Round`・`RoundEven` を追加した。
+  4. `docs/language/02-io-trap-debug-test.md`・`docs/language/05-control-and-expressions.md`・`docs/language/06-numerics-recursion-abi.md` に仕様を反映した（`docs/language.md`・台帳・`tsuzuri-docs` はバッチトレイン統合時に反映）。
+  5. `tests/fixtures/fixed_point/Main.tz`・`tests/fixed_point.rs`・`tests/overflow_report.rs` に回帰テストを追加した。
+- 実行した検証コマンドと結果:
+  - `TSUZURI_CLANG=/opt/homebrew/opt/llvm@22/bin/clang python3 -I src/runtime/generate.py --check` / `generate_math.py --check`: up to date
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 74 files`
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings` / `--all-targets -- -D warnings`: pass (0 warnings)
+  - `cargo nextest run --locked --test suite_numeric --status-level pass -E 'test(overflow_report::) | test(fixed_point::)'`: 37 passed
+  - `cargo nextest run --locked --test suite_stdlib --status-level pass -E 'test(std_name_ledger) | test(std_argument_order)'`: 29 passed
+  - `cargo nextest run --locked --lib --status-level pass -E 'test(overflow::)'`: 5 passed
+  - `node tests/fixed_point.mjs target/debug/tsuzuri`: pass (WASM `-O0`/`-O3`, 0 imports, `--overflow-report`, `Alloc.measure`, cached native)
+  - `node tests/features.mjs target/debug/tsuzuri fixed_point`: 14 cases passed (native/WASM `-O0`/`-O3`)
+  - `node tests/overflow_report.mjs target/debug/tsuzuri`: 6 runs, 7 wrapping exports, 8 sites passed
+- チケットから外れた判断: なし（`tz_fix_round_unit` は先行 GD57 により `tsuzuri_fix_round_unit` に改名済みだったため現行名に合わせた）。
+- 更新した文書: `docs/language/02-io-trap-debug-test.md`, `docs/language/05-control-and-expressions.md`, `docs/language/06-numerics-recursion-abi.md`
+- 変更したファイル: `src/runtime/numeric.c`, `src/runtime/numeric.ll`, `src/overflow.rs`, `src/llvm_overflow.rs`, `src/check/checker_expr.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_exception.rs`, `tests/fixtures/fixed_point/Main.tz`, `tests/fixed_point.rs`, `tests/overflow_report.rs`, `docs/language/02-io-trap-debug-test.md`, `docs/language/05-control-and-expressions.md`, `docs/language/06-numerics-recursion-abi.md`, `_features/_completed/GD73-fixed-rounding-overflow-unreported.md`（`src/runtime/math.ll` は再生成後も差分なし）
