@@ -1,0 +1,59 @@
+name: Release compiler
+description: >
+  The release compiler, tz-fast-cc and the Clang launcher of the checked-out sources in target/release-compiler, and the
+  first two also in target/release. Restored from a cache whose key is every input of the build, or built (GE13).
+
+# The key is the whole contract, as for the PGO compiler of vscode.yml (G49): the host, the Rust toolchain, RUSTFLAGS, the
+# runner image (its linker, SDK and C runtime), the MSVC toolset, and every file that Cargo reads or the compiler embeds.
+# There are no `restore-keys`: an inexact hit would test a compiler of other sources. A new input of the build goes into the
+# key in the same change; tests/platforms.mjs checks the inputs it knows.
+# The binaries are a plain `cargo build --release --locked`. The release bundle of a `vsc-v*` tag and the bundles of `main` are
+# built with PGO instead (vscode.yml) and never come from here.
+
+inputs:
+  target:
+    description: The host, such as darwin-arm64
+    required: true
+  rustflags:
+    description: RUSTFLAGS of the build
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Identity of the Rust toolchain and the runner image
+      id: identity
+      shell: bash
+      env:
+        RUSTFLAGS: ${{ inputs.rustflags }}
+      run: |
+        printf 'hash=%s\n' "$({ rustc -vV; printf '%s\n' "$RUSTFLAGS" "${ImageOS:-} ${ImageVersion:-}" "${VCToolsVersion:-} ${WindowsSDKVersion:-}"; } | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+    - name: Compiler of an earlier run with the same inputs
+      id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: target/release-compiler
+        key: release-compiler-${{ inputs.target }}-${{ steps.identity.outputs.hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'build.rs', '.cargo/**', 'src/**', 'crates/**', 'std/**', 'guide/**', 'scripts/toolchain/clang.rs', 'scripts/toolchain/release-compiler.mjs', '.github/actions/release-compiler/action.yml') }}
+    - name: Build the release compiler
+      if: steps.restore.outputs.cache-hit != 'true' && runner.os != 'Windows'
+      shell: bash
+      env:
+        RUSTFLAGS: ${{ inputs.rustflags }}
+      run: node scripts/toolchain/release-compiler.mjs --build target/release-compiler
+    # Not in bash: Git Bash puts its own /usr/bin/link before the link.exe of MSVC, and rustc takes the first one of PATH when
+    # msvc-dev-cmd has set the MSVC environment.
+    - name: Build the release compiler on Windows
+      if: steps.restore.outputs.cache-hit != 'true' && runner.os == 'Windows'
+      shell: pwsh
+      env:
+        RUSTFLAGS: ${{ inputs.rustflags }}
+      run: node scripts/toolchain/release-compiler.mjs --build target/release-compiler
+    - name: Put the compiler where cargo build leaves it
+      shell: bash
+      run: node scripts/toolchain/release-compiler.mjs target/release-compiler target/release
+    - name: Keep the compiler for later runs
+      if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: target/release-compiler
+        key: ${{ steps.restore.outputs.cache-primary-key }}

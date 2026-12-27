@@ -6905,6 +6905,7 @@ export function selectShard(names, index, count) {
 export function parseFeatureArgs(argv, allNames = suiteNames, defaultCompiler = join(root, "target/debug/tsuzuri")) {
   let list = false;
   let shard = null;
+  let excluded = null;
   const positionals = [];
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -6915,6 +6916,11 @@ export function parseFeatureArgs(argv, allNames = suiteNames, defaultCompiler = 
       const value = arg === "--shard" ? argv[++index] : arg.slice("--shard=".length);
       if (!value) throw new Error("missing value for --shard");
       shard = parseShard(value);
+    } else if (arg === "--exclude" || arg.startsWith("--exclude=")) {
+      if (excluded) throw new Error("duplicate --exclude option");
+      const value = arg === "--exclude" ? argv[++index] : arg.slice("--exclude=".length);
+      if (!value) throw new Error("missing value for --exclude");
+      excluded = new Set(value.split(","));
     } else if (arg.startsWith("--")) {
       throw new Error(`unknown option '${arg}'`);
     } else {
@@ -6926,15 +6932,17 @@ export function parseFeatureArgs(argv, allNames = suiteNames, defaultCompiler = 
   const resolvedCompiler = resolve(positionals[0] ?? defaultCompiler);
   const requested = list ? [] : positionals.slice(1);
   if (shard && requested.length > 0) throw new Error("cannot combine --shard with explicit suite names");
-  for (const name of requested) {
+  if (excluded && requested.length > 0) throw new Error("cannot combine --exclude with explicit suite names");
+  for (const name of [...requested, ...excluded ?? []]) {
     if (!known.has(name)) throw new Error(`unknown feature suite '${name}'`);
   }
   const wanted = new Set(requested);
-  const selected = shard
+  // The shards are cut before `--exclude` applies, so that a suite moved to a job of its own moves no other suite.
+  const selected = (shard
     ? selectShard(allNames, shard.index, shard.count)
     : requested.length > 0
       ? allNames.filter((name) => wanted.has(name))
-      : [...allNames];
+      : [...allNames]).filter((name) => !excluded?.has(name));
   return { list, shard, compiler: resolvedCompiler, selected };
 }
 
@@ -6943,7 +6951,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     parsed = parseFeatureArgs(process.argv.slice(2), suiteNames);
   } catch (error) {
-    console.error(`features.mjs: ${error.message}\nusage: node tests/features.mjs [compiler] [--list] [--shard K/N | suite ...]`);
+    console.error(`features.mjs: ${error.message}\nusage: node tests/features.mjs [compiler] [--list] [--shard K/N] [--exclude suite,...] | [compiler] suite ...`);
     process.exit(2);
   }
   if (parsed.list) {

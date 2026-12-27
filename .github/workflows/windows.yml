@@ -4,27 +4,12 @@ name: Windows MSVC
 # windows-2022 and windows-11-arm runners with MSVC 14.44 (Visual Studio 2022/2026) and pinned LLVM 21.1.8.
 # W1-W8 extend the gate of _features/_completed/G10-windows.md; the tiers in
 # tsuzuri-docs docs/compiler/platforms.md claims only what a step of this file checks.
-#   W1 cargo fmt, W2 cargo clippy, W4 the release build, W5 tests/windows.mjs, W6 tests/cache.mjs,
-#   W7 tests/examples.mjs, W8 tests/wasm_threads.mjs, tests/host_bindings.mjs (W05 shared libraries and bindings),
-#   and W3 the Rust tests. Each host runs W3 in jobs of its own
-#   (`matrix.group` tests-N: cargo-nextest, in slices of the whole list, `--partition slice:N/M`: three on win32-x64, whose
-#   runner takes 1.7 times as long as Linux's for the same tests, and two on win32-arm64), next to the job `gate` with every
-#   other step, so a run takes about as long as its longest job (about 32 minutes; 70 to 105 in one job with `cargo test`,
-#   November 2026). linux-arm64 in targets.yml keeps the `cargo test` run that shares one process per binary.
-#   A step that fails does not hide the ones after it,
-#   except that W5-W8 and the numeric casts run the tsuzuri.exe of W4, so a failed W4 skips them.
-#   tests/numeric_casts.mjs, a reference record of G10 that passed on the first run, stays as a step.
-# The MSVC toolset and the Windows SDK are selected below and checked by Show tools, so the documents that
-# name them (README.md, docs/architecture.md, compiler/platforms.md, compiler/usage.md) describe every run:
-# an image refresh that drops either of them fails the job instead of changing what the gate checks.
+# This file holds the triggers and the hosts; the steps W1-W8 and the jobs of a host are in windows-host.yml, which is called once per
+# host (GE13).
 # tests/lsp_sessions.mjs, tests/net.mjs, tests/net_wasm.mjs and the PDB and natvis checks run on Windows in
 # vscode.yml. The Linux and macOS hosts, and the targets that they cross-compile, are in targets.yml.
-# tests/stack.mjs (PM09, guaranteed tail calls) is not a step of this gate: its native half runs a mutual recursion of ten million
-# calls, which no Windows run has checked, so targets.yml runs it on the three Linux and macOS hosts and platforms.md claims it for no
-# Windows target. cargo test (W3) does run the Rust tests of the IR (tests/tail_recursion.rs, tests/stack_frames.rs).
 # This gate runs after every merge to main and, on a pull request, with the label `ci:full` (ci.yml is the gate of every
-# pull request). `workflow_dispatch` with `fast` set skips W3 (its jobs only set up), so that a branch reads every other step in
-# about 10 minutes.
+# pull request). `workflow_dispatch` with `fast` set skips W3, so that a branch reads only the other steps.
 
 on:
   workflow_dispatch:
@@ -49,7 +34,10 @@ on:
       - docs/**
       - Cargo.*
       - .config/**
+      - .github/actions/release-compiler/**
+      - .github/actions/windows-msvc/**
       - .github/workflows/windows.yml
+      - .github/workflows/windows-host.yml
   pull_request:
     types: [opened, reopened, synchronize, labeled]
 
@@ -67,17 +55,10 @@ concurrency:
 jobs:
   windows:
     if: ${{ github.event_name != 'pull_request' || ((contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:windows')) && (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:windows')) }}
-    name: Windows MSVC (${{ matrix.host }}, ${{ matrix.group }})
+    name: Windows MSVC (${{ matrix.host }})
     strategy:
       fail-fast: false
       matrix:
-        host: [win32-x64, win32-arm64]
-        group: [gate, fast, tests-1, tests-2, tests-3]
-        exclude:
-          - host: win32-arm64
-            group: fast
-          - host: win32-arm64
-            group: tests-3
         include:
           - os: windows-2022
             host: win32-x64
@@ -93,368 +74,14 @@ jobs:
             installer: LLVM-21.1.8-woa64.exe
             checksum: 1a770a49460b73667c1750b79f90e7027ead468f966c5d30e180cae19f61d91e
             slices: 2
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    env:
-      GATE_MSVC_TOOLSET: '14.44'
-      GATE_WINDOWS_SDK: '10.0.26100.0'
-      GATE_VS_DIRECTORY: ${{ matrix.vs_directory }}
+    uses: ./.github/workflows/windows-host.yml
+    with:
+      host: ${{ matrix.host }}
+      os: ${{ matrix.os }}
+      arch: ${{ matrix.arch }}
+      vs_directory: '${{ matrix.vs_directory }}'
       # The same installer and SHA-256 as vscode.yml.
-      LLVM_INSTALLER: ${{ matrix.installer }}
-      LLVM_INSTALLER_SHA256: ${{ matrix.checksum }}
-    steps:
-      # The runner checks out with core.autocrlf=true, which turns the fixtures and src/runtime/*.ll into CRLF.
-      - name: Keep LF line endings
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target/release/.fingerprint
-            target/release/build
-            target/release/deps
-            !target/release/deps/tsuzuri*
-            target/fast/release/.fingerprint
-            target/fast/release/build
-            target/fast/release/deps
-            !target/fast/release/deps/tsuzuri*
-            !target/fast/release/deps/tz_fast_cc*
-            target/debug/.fingerprint
-            target/debug/build
-            target/debug/deps
-            !target/debug/deps/suite_*
-            !target/debug/deps/fast_backend*
-            !target/debug/deps/tsuzuri*
-          key: windows-cargo-v2-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.group == 'gate' && 'gate' || matrix.group == 'fast' && 'fast' || 'tests' }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: windows-cargo-v2-${{ runner.os }}-${{ matrix.arch }}-${{ matrix.group == 'gate' && 'gate' || matrix.group == 'fast' && 'fast' || 'tests' }}-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - name: Check host architecture
-        env:
-          EXPECTED_HOST: ${{ matrix.host }}
-        run: node -e 'if (`${process.platform}-${process.arch}` !== process.env.EXPECTED_HOST) process.exit(1)'
-      # The only action from outside actions/ and dtolnay/, so it is pinned to the commit of v1.13.0.
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
-        with:
-          arch: ${{ matrix.arch }}
-          toolset: ${{ env.GATE_MSVC_TOOLSET }}
-          sdk: ${{ env.GATE_WINDOWS_SDK }}
-      # The runner's own LLVM (C:\Program Files\LLVM) changes with the image, so the gate installs its own. The
-      # installer comes from download() of scripts/toolchain/bundle.mjs (AGENTS.md): it verifies the pinned SHA-256
-      # whether or not the file came from this cache, skips a source that is silent for 30 seconds, and makes three
-      # passes. No public mirror carries this release (TUNA keeps only the newest), so the cache is the second source.
-      - uses: actions/cache@v6
-        with:
-          path: target/llvm-installer
-          key: windows-llvm-installer-${{ env.LLVM_INSTALLER_SHA256 }}
-      - name: LLVM 21.1.8
-        shell: pwsh
-        run: |
-          $installer = Join-Path $PWD "target\llvm-installer\$env:LLVM_INSTALLER"
-          New-Item -ItemType Directory -Force (Split-Path $installer) | Out-Null
-          $env:LLVM_INSTALLER_PATH = $installer
-          node --input-type=module -e "import { download } from './scripts/toolchain/bundle.mjs'; await download(['https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/' + process.env.LLVM_INSTALLER], process.env.LLVM_INSTALLER_PATH, process.env.LLVM_INSTALLER_SHA256)"
-          if ($LASTEXITCODE -ne 0) { throw "LLVM installer download failed: $LASTEXITCODE" }
-          $prefix = Join-Path $env:RUNNER_TEMP 'llvm21'
-          $process = Start-Process $installer -ArgumentList '/S', "/D=$prefix" -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "LLVM installation failed: $($process.ExitCode)" }
-          "$prefix\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-          "TSUZURI_CLANG=$prefix\bin\clang.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "TSUZURI_WASM_LD=$prefix\bin\wasm-ld.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
-      # The environment of the gate: it fails here, not later with a link error, when the runner image drifts.
-      - name: Show tools
-        shell: pwsh
-        run: |
-          $clang = (& $env:TSUZURI_CLANG --version | Select-Object -First 1)
-          $clang
-          & $env:TSUZURI_WASM_LD --version
-          node --version
-          rustc -vV
-          cargo --version
-          $link = (Get-Command link.exe).Source
-          "link.exe: $link"
-          "VCToolsVersion=$env:VCToolsVersion WindowsSDKVersion=$env:WindowsSDKVersion"
-          "OS: $([Environment]::OSVersion.VersionString)"
-          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors | Format-List
-          $eol = (git ls-files --eol src/runtime/string.ll)
-          $eol
-          if ($clang -notmatch 'clang version 21\.1\.8') { throw "expected LLVM 21.1.8, got: $clang" }
-          if ($env:VCToolsVersion -notlike "$($env:GATE_MSVC_TOOLSET).*") { throw "expected MSVC toolset $env:GATE_MSVC_TOOLSET, got: $env:VCToolsVersion" }
-          if ($env:WindowsSDKVersion.TrimEnd('\') -ne $env:GATE_WINDOWS_SDK) { throw "expected Windows SDK $env:GATE_WINDOWS_SDK, got: $env:WindowsSDKVersion" }
-          if ($link -notlike "*\Microsoft Visual Studio\$($env:GATE_VS_DIRECTORY)\*\VC\Tools\MSVC\$($env:VCToolsVersion)\*") { throw "link.exe is not the linker of Visual Studio installation $env:GATE_VS_DIRECTORY MSVC $($env:VCToolsVersion): $link" }
-          if ($eol -notmatch 'w/lf') { throw "src/runtime/string.ll is not checked out with LF: $eol" }
-      - name: W1 cargo fmt
-        if: matrix.group == 'gate'
-        run: cargo fmt --all -- --check
-      - name: W2 cargo clippy
-        if: ${{ !cancelled() && matrix.group == 'gate' }}
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      # TZ01 Phase 2: the tzroutine runtime on fibers (tests/tzroutine_runtime.c with the MSVC ABI clang and lld). TZ10: the
-      # preemption cases of Phase 1 (Windows has no signal stops: the cases of Phase 2 report that they are not built).
-      - name: tzroutine runtime (TZ01)
-        if: ${{ !cancelled() && matrix.group == 'gate' }}
-        run: node tests/tzroutine_runtime.mjs
-      - name: W4 release build
-        id: build
-        if: ${{ !cancelled() && matrix.group == 'gate' }}
-        run: cargo build --release --locked
-      - name: W5 Windows MSVC end-to-end
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/windows.mjs target/release/tsuzuri.exe
-      # W11: File, Dir, Env, Time, Random, and Process.run on Win32.
-      - name: OS API end to end (W11)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/os.mjs target/release/tsuzuri.exe
-      # NC11: TensorIO on Win32: files, and read-only views of a file (CreateFileMappingW, MapViewOfFile,
-      # UnmapViewOfFile), which no other host runs.
-      - name: Tensor files end to end (NC11)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/tensor_io.mjs target/release/tsuzuri.exe
-      # NC09 and NC10: the seeded generators and the transforms give the same bits on Win32 as on the other hosts.
-      - name: Numeric libraries end to end (NC09, NC10)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          node tests/features.mjs target/release/tsuzuri.exe fft
-          if ($LASTEXITCODE -ne 0) { throw "features.mjs fft failed: $LASTEXITCODE" }
-          node tests/features.mjs target/release/tsuzuri.exe polynomial
-          if ($LASTEXITCODE -ne 0) { throw "features.mjs polynomial failed: $LASTEXITCODE" }
-          node tests/features.mjs target/release/tsuzuri.exe random
-          if ($LASTEXITCODE -ne 0) { throw "features.mjs random failed: $LASTEXITCODE" }
-          node tests/features.mjs target/release/tsuzuri.exe random_tensor
-      # W21 & W24: @c_layout records and extern view on Windows MSVC.
-      - name: C layout and extern view end to end (W21, W24)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          node tests/c_layout.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "c_layout.mjs failed: $LASTEXITCODE" }
-          node tests/extern_view.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "extern_view.mjs failed: $LASTEXITCODE" }
-      # W36, W25 & W26: @c_layout records by value, COM extern interfaces, and COM objects against a C host (x64 and Arm64).
-      - name: C structs by value and COM interfaces/objects end to end (W36, W25, W26)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          node tests/c_layout_by_value.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "c_layout_by_value.mjs failed: $LASTEXITCODE" }
-          node tests/com_interfaces.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "com_interfaces.mjs failed: $LASTEXITCODE" }
-          node tests/com_objects.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "com_objects.mjs failed: $LASTEXITCODE" }
-      # W05 & W35: Windows shared libraries (--emit shared), --trap-mode return, Domain.run, and C++, Python and C# host bindings.
-      - name: Shared libraries, trap boundaries, failure domains, and host bindings (W05, W35)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        env:
-          PYTHON: python
-        run: |
-          node tests/host_bindings.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "host_bindings.mjs failed: $LASTEXITCODE" }
-          node tests/trap_return.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "trap_return.mjs failed: $LASTEXITCODE" }
-          node tests/trap_return_sync.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "trap_return_sync.mjs failed: $LASTEXITCODE" }
-          node tests/domain.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "domain.mjs failed: $LASTEXITCODE" }
-      # TZ02: tzroutine { } end to end on fibers.
-      - name: tzroutine end to end (TZ02)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/tzroutine.mjs target/release/tsuzuri.exe
-      # TZ05: the schedules of the timers on fibers, at 1 and 4 Ps (stop, reset, drop and live == 0).
-      - name: timers end to end (TZ05)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/features.mjs target/release/tsuzuri.exe timers
-      # TZ06: the sync types on fibers, at 1 and 4 Ps, and without a second tzroutine (native and the default
-      # WebAssembly target).
-      - name: sync types end to end (TZ06)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          node tests/features.mjs target/release/tsuzuri.exe sync_types
-          if ($LASTEXITCODE -ne 0) { throw "sync_types failed: $LASTEXITCODE" }
-          node tests/features.mjs target/release/tsuzuri.exe sync_single
-          if ($LASTEXITCODE -ne 0) { throw "sync_single failed: $LASTEXITCODE" }
-      - name: W6 build cache
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/cache.mjs target/release/tsuzuri.exe
-      - name: W7 examples
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/examples.mjs target/release/tsuzuri.exe
-      - name: W8 WASM threads
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/wasm_threads.mjs target/release/tsuzuri.exe
-      # PM05: the WASM heap alone, and --allocator small on MSVC (thread-local cache, weak hidden shared state, unit tests).
-      - name: PM05 WASM heap and size-class allocator
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          node tests/wasm_heap.mjs
-          if ($LASTEXITCODE -ne 0) { throw "WASM heap failed: $LASTEXITCODE" }
-          node tests/small_allocator.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "Small allocator failed: $LASTEXITCODE" }
-      - name: Numeric casts and decimal/fixed-point suites (D15, D17)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          node tests/numeric_casts.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "Numeric casts failed: $LASTEXITCODE" }
-          node tests/decimal_fast_path.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "decimal_fast_path.mjs failed: $LASTEXITCODE" }
-          node tests/features.mjs target/release/tsuzuri.exe fixed_point
-          if ($LASTEXITCODE -ne 0) { throw "features.mjs fixed_point failed: $LASTEXITCODE" }
-          node tests/fixed_point.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "fixed_point.mjs failed: $LASTEXITCODE" }
-          node tests/features.mjs target/release/tsuzuri.exe rational
-          if ($LASTEXITCODE -ne 0) { throw "features.mjs rational failed: $LASTEXITCODE" }
-          node tests/rational.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "rational.mjs failed: $LASTEXITCODE" }
-          node tests/features.mjs target/release/tsuzuri.exe job
-          if ($LASTEXITCODE -ne 0) { throw "features.mjs job failed: $LASTEXITCODE" }
-      - name: Memory and LLVM fact semantics
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        env:
-          TSUZURI_CACHE_DIR: ${{ github.workspace }}/target/phase2-cache
-        run: |
-          node tests/features.mjs target/release/tsuzuri.exe storage
-          if ($LASTEXITCODE -ne 0) { throw "Storage failed: $LASTEXITCODE" }
-          node tests/features.mjs target/release/tsuzuri.exe last_use
-          if ($LASTEXITCODE -ne 0) { throw "Last-use failed: $LASTEXITCODE" }
-          node tests/features.mjs target/release/tsuzuri.exe param_facts
-          if ($LASTEXITCODE -ne 0) { throw "Ownership facts failed: $LASTEXITCODE" }
-          node tests/features.mjs target/release/tsuzuri.exe list_chunks
-          if ($LASTEXITCODE -ne 0) { throw "List chunks failed: $LASTEXITCODE" }
-          node tests/features.mjs target/release/tsuzuri.exe map_set_chunks
-          if ($LASTEXITCODE -ne 0) { throw "Map/Set chunks failed: $LASTEXITCODE" }
-      # G75: the IR checks of this suite count the trap call of each bounds check, which llvm::windows_abi writes as
-      # @tz.trap.fail for this target only, so no other host runs that pattern.
-      - name: Bytes bounds checks in the Windows IR (G75)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/features.mjs target/release/tsuzuri.exe bytes
-      - name: Last-use differential fuzz smoke
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/last_use_fuzz.mjs target/release/tsuzuri.exe 40 1 4
-      - name: UTF SIMD and scalar fallbacks
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        env:
-          TSUZURI_OBJDUMP: llvm-objdump.exe
-        run: node tests/utf_simd.mjs --quick
-      # PM03 and PM04: how the LLDB formatter reads a string of either form and a list of chunks (a stub of the lldb module, so no LLDB is needed).
-      - name: LLDB formatters of strings and lists (PM03, PM04)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          python3 tests/lldb_strings.py
-          if ($LASTEXITCODE -ne 0) { throw "LLDB string formatter failed: $LASTEXITCODE" }
-          python3 tests/lldb_lists.py
-          if ($LASTEXITCODE -ne 0) { throw "LLDB list formatter failed: $LASTEXITCODE" }
-      # PB06 & PB24: tsuzuri watch and tsuzuri serve (loopback TCP + 256-bit token authentication + File::try_lock on Windows).
-      - name: Watch mode and the build server (PB06, PB24)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          node tests/watch.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "Watch failed: $LASTEXITCODE" }
-          node tests/server.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "Build server failed: $LASTEXITCODE" }
-      # PB07 & PB24: codegen units of -O0 native PE executables and wasm32 modules on Windows.
-      - name: Codegen units (PB07, PB24)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/codegen_units.mjs target/release/tsuzuri.exe
-      # PB42: on win32-arm64, --backend fast builds and runs a native COFF executable cleanly.
-      - name: Fast backend smoke on Arm64 (PB42)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.host == 'win32-arm64' }}
-        run: |
-          node -e '
-            const { spawnSync } = require("node:child_process");
-            const assert = require("node:assert/strict");
-            const res = spawnSync("target/release/tsuzuri.exe", ["build", "examples/hello", "--backend", "fast", "-o", "target/arm64-fast-probe.exe"], { encoding: "utf8" });
-            assert.equal(res.status, 0, res.stderr);
-            const run = spawnSync("target/arm64-fast-probe.exe", [], { encoding: "utf8" });
-            assert.equal(run.status, 0, run.stderr);
-            assert.equal(run.stdout.trim(), "5050");
-          '
-      - name: Prebuilt runtime cache and fallback
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/prebuilt_runtime.mjs target/release/tsuzuri.exe
-      - name: Size levels and artifact size
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/size.mjs target/release/tsuzuri.exe
-      - name: Integer text against a Python reference
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node tests/integer_format.mjs
-      - name: Numeric display and parse references
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          git fetch --no-tags origin a621fada69bf27f425bfbb012cc7d0a699721db6
-          if ($LASTEXITCODE -ne 0) { throw "Numeric baseline fetch failed: $LASTEXITCODE" }
-          node -e "const fs=require('node:fs'); fs.mkdirSync('target/numeric-ci',{recursive:true}); fs.writeFileSync('target/numeric-ci/before.ll',require('node:child_process').execFileSync('git',['show','a621fada69bf27f425bfbb012cc7d0a699721db6:src/runtime/numeric.ll'],{maxBuffer:64*1024*1024}));"
-          if ($LASTEXITCODE -ne 0) { throw "Numeric baseline extraction failed: $LASTEXITCODE" }
-          $env:TEMP = Join-Path $PWD 'target\numeric-ci'
-          $env:TMP = $env:TEMP
-          node tests/display_parse.mjs target/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "Display/Parse failed: $LASTEXITCODE" }
-          node tests/display_parse_exhaustive.mjs --f32-samples 100000 --f64 100000 --jobs 2 --baseline-runtime target/numeric-ci/before.ll
-          if ($LASTEXITCODE -ne 0) { throw "Numeric differential failed: $LASTEXITCODE" }
-      # W3: the Rust tests, with cargo-nextest (the version of ci.yml), which spreads every test of every binary over the cores.
-      # The depth-limit tests feed 200 nested levels to a dev-profile build (opt-level 1 since the profile in Cargo.toml was
-      # tuned; its frames were near the 2 MiB of a test thread at opt-level 0, GUIDE D-45), so the whole run keeps 4 MiB per
-      # test thread, as targets.yml does. --profile ci is .config/nextest.toml's: no fail-fast, and a test that hangs is killed
-      # after 15 minutes.
-      # windows-11-arm runners mount GITHUB_WORKSPACE on either C:\a or D:\a while CARGO_HOME stays on C:\Users\...,
-      # so actions/cache tar relative paths (`../../../Users/...`) break across drives when caching `~/.cargo/bin`.
-      # Keep cargo-nextest inside workspace-relative `target/nextest-bin` (same pattern as `target/llvm-installer`).
-      - uses: actions/cache@v6
-        id: nextest
-        if: ${{ !cancelled() && ((startsWith(matrix.group, 'tests-') && !inputs.fast) || matrix.group == 'fast') }}
-        with:
-          path: target/nextest-bin
-          key: windows-nextest-0.9.148-${{ runner.os }}-${{ runner.arch }}
-      - name: cargo-nextest
-        if: ${{ !cancelled() && ((startsWith(matrix.group, 'tests-') && !inputs.fast) || matrix.group == 'fast') }}
-        run: |
-          $binDir = Join-Path $PWD 'target\nextest-bin\bin'
-          $exe = Join-Path $binDir 'cargo-nextest.exe'
-          if (-not (Test-Path $exe)) {
-            cargo install --locked cargo-nextest --version 0.9.148 --root target/nextest-bin
-            if ($LASTEXITCODE -ne 0) { throw "cargo install cargo-nextest failed: $LASTEXITCODE" }
-          }
-          Add-Content -Path $env:GITHUB_PATH -Value $binDir
-      # PB24 Phase 3: x86-64 Windows COFF --backend fast (Cranelift + .pdata/.xdata unwind tables + COMDAT weak symbols).
-      - name: Fast backend clippy, build, and suites (PB24)
-        if: ${{ !cancelled() && matrix.group == 'fast' }}
-        env:
-          RUST_MIN_STACK: "4194304"
-        run: |
-          cargo clippy --locked --workspace --all-targets --features fast-backend -- -D warnings
-          if ($LASTEXITCODE -ne 0) { throw "fast-backend clippy failed: $LASTEXITCODE" }
-          $env:CARGO_TARGET_DIR = Join-Path $PWD 'target\fast'
-          cargo build --release --locked --features fast-backend --bin tsuzuri --bin tz-fast-cc
-          if ($LASTEXITCODE -ne 0) { throw "fast-backend release build failed: $LASTEXITCODE" }
-          $env:TSUZURI_FAST_CC = Join-Path $PWD 'target\fast\release\tz-fast-cc.exe'
-          Remove-Item Env:CARGO_TARGET_DIR
-          node tests/fast_backend.mjs target/fast/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "fast_backend.mjs failed: $LASTEXITCODE" }
-          node tests/fast_backend.mjs inventory target/fast/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "fast_backend.mjs inventory failed: $LASTEXITCODE" }
-          node tests/fast_backend.mjs programs target/fast/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "fast_backend.mjs programs failed: $LASTEXITCODE" }
-          node tests/server.mjs target/fast/release/tsuzuri.exe
-          if ($LASTEXITCODE -ne 0) { throw "server.mjs with fast-backend failed: $LASTEXITCODE" }
-      - name: Fast backend Rust tests (PB24)
-        if: ${{ !cancelled() && matrix.group == 'fast' && !inputs.fast }}
-        env:
-          RUST_MIN_STACK: "4194304"
-          TSUZURI_FAST_CC: ${{ github.workspace }}\target\fast\release\tz-fast-cc.exe
-        run: |
-          cargo nextest run --locked --profile ci -p tsuzuri -p tsuzuri-fast-backend --features tsuzuri/fast-backend --lib --bins --test fast_backend --test fast_backend_ops
-          if ($LASTEXITCODE -ne 0) { throw "fast-backend nextest failed: $LASTEXITCODE" }
-      - name: W3 Rust tests
-        if: ${{ !cancelled() && startsWith(matrix.group, 'tests-') && !inputs.fast }}
-        env:
-          RUST_MIN_STACK: "4194304"
-          SLICE: ${{ matrix.group }}
-          SLICES: ${{ matrix.slices }}
-        run: |
-          $partition = @()
-          if ($env:SLICES -ne '1') { $partition = @('--partition', "slice:$($env:SLICE -replace '^tests-', '')/$env:SLICES") }
-          cargo nextest run --locked --workspace --profile ci @partition
-          if ($LASTEXITCODE -ne 0) { throw "cargo nextest failed: $LASTEXITCODE" }
+      installer: ${{ matrix.installer }}
+      checksum: ${{ matrix.checksum }}
+      slices: ${{ matrix.slices }}
+      rust_tests: ${{ !inputs.fast }}

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertCompilerVersion, assertSupportedHost, compilerBinaries, platforms, prebuiltBinaries, mingwChecksums, repository, suffix } from '../scripts/toolchain/bundle.mjs';
+import { BINARIES, buildReleaseCompiler, placeReleaseCompiler } from '../scripts/toolchain/release-compiler.mjs';
 import { debuggerChecksums, workspaceCompilerVersion } from '../vsc/scripts/toolchain.mjs';
 import { parseFeatureArgs, parseShard, selectShard, suiteNames } from './features.mjs';
 
@@ -104,6 +105,90 @@ assert.ok(/TSUZURI_PGO:\s*'1'/.test(vscode), 'vscode.yml must enable TSUZURI_PGO
 // An inexact key would hand the bundle a compiler of other sources.
 const restoreStep = vscode.slice(vscode.indexOf('actions/cache/restore@')).split(/^ {6}- /m)[0];
 assert.ok(restoreStep.includes(prebuiltKey) && !restoreStep.includes('restore-keys'), 'the prebuilt compiler has restore-keys');
+
+// GE13: one release compiler per host. Its cache key names every input of the build, as the key of the PGO compiler does.
+const readRepository = name => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const releaseAction = readRepository('.github/actions/release-compiler/action.yml');
+const releaseKey = /^ +key: (release-compiler-\S+ .+)$/m.exec(releaseAction)?.[1] ?? '';
+for (const input of ['inputs.target', 'steps.identity.outputs.hash', "'Cargo.toml'", "'Cargo.lock'", "'build.rs'", "'.cargo/**'", "'src/**'", "'crates/**'", "'std/**'", "'guide/**'",
+  "'scripts/toolchain/clang.rs'", "'scripts/toolchain/release-compiler.mjs'", "'.github/actions/release-compiler/action.yml'"]) {
+  assert.ok(releaseKey.includes(input), `the key of the release compiler lacks ${input}`);
+}
+assert.ok(!/^\s+restore-keys:/m.test(releaseAction), 'the release compiler has restore-keys');
+for (const part of ['rustc -vV', '$RUSTFLAGS', 'ImageVersion', 'VCToolsVersion', 'WindowsSDKVersion']) {
+  assert.ok(/^ +printf 'hash=.*$/m.exec(releaseAction)?.[0].includes(part), `the identity of the release compiler lacks ${part}`);
+}
+// A pull request bundles that compiler, without PGO. It must never be saved under the key of the PGO compiler.
+const vscodeSteps = vscode.replaceAll('\r\n', '\n').split(/^ {6}- /m);
+const plainStep = vscodeSteps.find(step => step.includes('uses: ./.github/actions/release-compiler')) ?? '';
+assert.ok(plainStep.includes("github.event_name == 'pull_request' && steps.prebuilt.outputs.cache-hit != 'true'") && plainStep.includes('-C target-feature=+crt-static'),
+  'vscode.yml must take the plain release compiler on a pull request only, with a static C runtime on Windows');
+for (const step of vscodeSteps.filter(text => text.includes('actions/cache/save@') || text.startsWith('name: Compiler and launcher for the cache'))) {
+  assert.ok(step.includes("github.event_name != 'pull_request'"), 'a pull request must not save the PGO compiler');
+}
+// A merge that changes an action starts the workflows that use it, and no other.
+for (const [caller, files] of [['targets', ['targets', 'targets-host']], ['windows', ['windows', 'windows-host']], ['vscode', ['vscode']]]) {
+  const used = files.flatMap(name => [...readRepository(`.github/workflows/${name}.yml`).matchAll(/uses: \.\/\.github\/actions\/(\S+)/g)].map(match => match[1]));
+  const watched = [...readRepository(`.github/workflows/${caller}.yml`).matchAll(/^ {6}- \.github\/actions\/(\S+)\/\*\*$/gm)].map(match => match[1]);
+  assert.deepEqual(watched.sort(), [...new Set(used)].sort(), `the paths of ${caller}.yml must list the actions that it uses`);
+}
+// The build must not run in Git Bash on Windows, whose PATH has another `link` before the MSVC linker.
+const buildSteps = releaseAction.split(/^ {4}- /m).filter(step => step.includes('release-compiler.mjs --build'));
+assert.deepEqual(buildSteps.map(step => [/runner\.os [!=]= 'Windows'/.exec(step)?.[0], /^ +shell: (\S+)$/m.exec(step)?.[1]]),
+  [["runner.os != 'Windows'", 'bash'], ["runner.os == 'Windows'", 'pwsh']], 'the release compiler must be built in pwsh on Windows');
+// The jobs of an artifact download get their executable bits back, and a job without a compiler fails instead of testing another one.
+{
+  const directory = mkdtempSync(path.join(tmpdir(), 'tsuzuri-release-compiler-'));
+  try {
+    const source = path.join(directory, 'source');
+    const destination = path.join(directory, 'release');
+    mkdirSync(source);
+    const runs = [];
+    const execute = (file, args) => { runs.push([file, ...args]); return 'tsuzuri 1.2.3\n'; };
+    const built = path.join(directory, 'built');
+    assert.throws(() => buildReleaseCompiler(built, execute, source), { code: 'ENOENT' });
+    for (const name of BINARIES.slice(0, 2)) { writeFileSync(path.join(source, name), name); }
+    runs.length = 0;
+    buildReleaseCompiler(built, execute, source);
+    assert.deepEqual(runs.map(([file, ...args]) => [file, args[0], args.at(-1)]),
+      [['cargo', 'build', '--locked'], ['rustc', '--edition=2024', path.join(built, BINARIES[2])]]);
+    assert.equal(runs[1].includes('target-feature=+crt-static'), process.platform === 'win32');
+    assert.deepEqual(readdirSync(built).sort(), BINARIES.slice(0, 2).sort());
+    for (const name of BINARIES.slice(0, 2)) { rmSync(path.join(source, name)); }
+    runs.length = 0;
+    for (const name of BINARIES) {
+      assert.throws(() => placeReleaseCompiler(source, destination, execute), { message: `release-compiler: ${path.join(source, name)} is missing.` });
+      writeFileSync(path.join(source, name), name, { mode: 0o644 });
+    }
+    assert.deepEqual(runs, []);
+    assert.equal(placeReleaseCompiler(source, destination, execute), 'tsuzuri 1.2.3');
+    assert.deepEqual(runs, [[path.join(destination, `tsuzuri${suffix}`), '--version']]);
+    assert.deepEqual(readdirSync(destination).sort(), [`tsuzuri${suffix}`, `tz-fast-cc${suffix}`].sort());
+    if (process.platform !== 'win32') {
+      for (const file of [...BINARIES.map(name => path.join(source, name)), ...readdirSync(destination).map(name => path.join(destination, name))]) {
+        assert.equal(statSync(file).mode & 0o777, 0o755, file);
+      }
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The workflow `NAME-host.yml` that NAME.yml calls once per host, in the form that the checks below read: each job has the hosts
+ * of the caller as its matrix, and `inputs.host` is `matrix.host`.
+ */
+function hostWorkflow(name, callerHosts) {
+  const caller = readRepository(`.github/workflows/${name}.yml`);
+  assert.ok(caller.includes(`\n    uses: ./.github/workflows/${name}-host.yml\n`), `${name}.yml must call ${name}-host.yml`);
+  const called = readRepository(`.github/workflows/${name}-host.yml`);
+  // One release build per host: the jobs test the compiler of .github/actions/release-compiler.
+  assert.ok(!/^[^#\n]*\bcargo build\b[^\n]*--release/m.test(called), `${name}-host.yml must take its release compiler from .github/actions/release-compiler`);
+  const at = called.indexOf('\njobs:\n');
+  assert.ok(at >= 0, `${name}-host.yml has no jobs`);
+  return called.slice(0, at) + called.slice(at).replaceAll('inputs.host', 'matrix.host')
+    .replace(/^  [A-Za-z0-9_-]+:$/gm, job => `${job}\n    host: [${callerHosts.join(', ')}]`);
+}
 
 const runners = {
   'darwin-arm64': 'macos-15',
@@ -437,6 +522,16 @@ for (const bad of ['0/4', '5/4', '1/0', '-1/2', '1', 'a/b']) {
 }
 assert.throws(() => parseFeatureArgs(['target/debug/tsuzuri', 'no_such_suite'], suiteNames), /unknown feature suite 'no_such_suite'/);
 assert.throws(() => parseFeatureArgs(['target/debug/tsuzuri', '--shard', '1/4', 'vec'], suiteNames), /cannot combine --shard/);
+// GE13: `--exclude` leaves suites to another job, without moving the others between the shards.
+{
+  const shard = selectShard(suiteNames, 3, 4);
+  assert.deepEqual(parseFeatureArgs(['--shard', '3/4', '--exclude', shard[1]], suiteNames).selected, shard.filter(name => name !== shard[1]));
+  assert.deepEqual(parseFeatureArgs([`--exclude=${suiteNames[0]},${suiteNames[2]}`], suiteNames).selected, suiteNames.filter((_, index) => index !== 0 && index !== 2));
+  assert.throws(() => parseFeatureArgs(['--exclude', 'no_such_suite'], suiteNames), /unknown feature suite 'no_such_suite'/);
+  assert.throws(() => parseFeatureArgs(['--exclude'], suiteNames), /missing value for --exclude/);
+  assert.throws(() => parseFeatureArgs(['--exclude', 'vec', '--exclude', 'bytes'], suiteNames), /duplicate --exclude/);
+  assert.throws(() => parseFeatureArgs(['target/debug/tsuzuri', 'vec', '--exclude', 'bytes'], suiteNames), /cannot combine --exclude/);
+}
 
 const listed = spawnSync(process.execPath, [fileURLToPath(new URL('./features.mjs', import.meta.url)), '--list'], { encoding: 'utf8', timeout: 30_000 });
 assert.ifError(listed.error);
@@ -468,10 +563,15 @@ for (const entries of Object.values(REQUIRED_CI_SUITES)) {
   }
 }
 
-const workflows = Object.fromEntries(['ci', 'targets', 'windows'].map(name => [
-  `${name}.yml`,
-  readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'),
-]));
+const workflows = {
+  'ci.yml': readRepository('.github/workflows/ci.yml'),
+  'targets.yml': hostWorkflow('targets', hosts.filter(host => !host.startsWith('win32-'))),
+  'windows.yml': hostWorkflow('windows', hosts.filter(host => host.startsWith('win32-'))),
+};
+// GE13: the archive of the integration tests and the job of the unit tests are together every Rust test of the workspace.
+for (const command of ["cargo nextest archive --locked --workspace --bins --test '*' --archive-file", 'cargo nextest run --locked --workspace --lib --profile ci']) {
+  assert.ok(new RegExp(`^ +(?:run: )?${command.replaceAll('*', '\\*')}`, 'm').test(workflows['ci.yml']), `ci.yml lacks '${command}'`);
+}
 const coverage = checkFeatureSuiteCoverage({ suites: suiteNames, workflows, required: REQUIRED_CI_SUITES });
 assert.ok(coverage.ok, coverage.errors.join('\n'));
 for (const required of ['bytes', 'bytes_search', 'string_library']) {
@@ -524,6 +624,16 @@ const incompleteMatrixCi = validSampleCi.replace('slice: [1, 2]', 'slice: [1]');
 const incompleteMatrixResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': incompleteMatrixCi } });
 assert.equal(incompleteMatrixResult.ok, false);
 assert.ok(incompleteMatrixResult.errors.some(error => error.includes('beta, delta')), incompleteMatrixResult.errors.join('\n'));
+
+// GE13: a suite that the shards leave out must run in another job.
+const excludedSuiteCi = validSampleCi.replace('slice: [1, 2]', 'slice: [1, 2, 3]')
+  .replace('      - name: feature shards\n        run:', '      - name: feature shards\n        if: matrix.slice != 3\n        run:')
+  .replace('--shard ${{ matrix.slice }}/${{ matrix.slices }}', '--shard ${{ matrix.slice }}/${{ matrix.slices }} --exclude delta');
+const excludedSuiteResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': excludedSuiteCi } });
+assert.equal(excludedSuiteResult.ok, false);
+assert.ok(excludedSuiteResult.errors.includes('features.mjs suites not run in CI: delta'), excludedSuiteResult.errors.join('\n'));
+const movedSuiteCi = `${excludedSuiteCi}      - name: delta\n        if: matrix.slice == 3\n        run: node tests/features.mjs target/debug/tsuzuri delta\n`;
+assert.ok(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': movedSuiteCi } }).ok);
 
 const unknownSuiteCi = `${validSampleCi}      - name: typo\n        run: node tests/features.mjs target/debug/tsuzuri not_a_suite\n`;
 const unknownSuiteResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': unknownSuiteCi } });

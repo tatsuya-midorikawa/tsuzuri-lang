@@ -218,6 +218,7 @@ node ../scripts/toolchain/smoke.mjs ../target/dist/tsuzuri-2026.12.14+stable.1-d
 5. CLI 配布物は `tsuzuri-cli-<target>` artifact です。各ジョブは archive を展開し、配布物だけの環境で `Standalone archive smoke` を通します。Windows の archive も、同じ smoke を `windows-2022`（x64）と `windows-11-arm`（ARM64）の CI で通します。コンパイラ本体の MSVC での実行は、[Windows MSVC](../.github/workflows/windows.yml) が同じ 2 環境で検証します。
 
 ワークフローは、`main` への push、`ci:vscode` または `ci:full` ラベルを付けた PR、`vsc-v*` タグの push でも起動します。
+PR の実行では、`main` の PGO キャッシュに一致しない限り、同梱コンパイラが PGO なしでビルドされます。PR の artifact は公開に使わず、`vsc-v*` タグの実行で作られたものを公開してください。
 **現在の CI は成果物を保存するだけで、Marketplace には公開しません。** 公開用の認証情報も要求しません。
 未検証の target を公開済みとして案内しないでください。一部の target だけ公開する場合は対応状況を掲載情報に明記します。
 

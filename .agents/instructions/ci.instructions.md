@@ -25,15 +25,26 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   other sources. A new input of the build (another embedded directory, a build script, a flag) goes into the key in
   the same change; `tests/platforms.mjs` checks the inputs it knows. Only the two binaries are cached: the handbook, the
   licenses, the prebuilt runtime, the bundle manifest, `--verify` and every test run each time, and a `vsc-v*` tag builds
-  both from source with PGO. A pull request reads the cache of `main` (saved by the run after the merge) and its own.
-- Each host's checks are split into parallel jobs (`rust (1..8)` and `suites (1..4)` reusing `build-tests` artifacts in `ci.yml`; `matrix.group` in `targets.yml` and `windows.yml`), so a
+  both from source with PGO. A pull request reads the cache of `main` (saved by the run after the merge); without a hit it
+  bundles the plain compiler of `.github/actions/release-compiler` and never saves it under the key of the PGO compiler (GE13).
+- One release build per host (GE13): `.github/actions/release-compiler` builds `tsuzuri`, `tz-fast-cc` and the Clang launcher, or
+  restores them from a cache with an exact key (the same contract as above: name every input, no `restore-keys`). The job
+  `compiler` of `targets-host.yml` and `windows-host.yml` hands them to the other jobs of the host as an artifact, and
+  `scripts/toolchain/release-compiler.mjs` puts them into `target/release`. A new job of these workflows `needs: compiler` instead
+  of running `cargo build --release`; `tests/platforms.mjs` rejects a second release build. Two builds stay separate on
+  Windows: the gate tests the default C runtime, and the bundle is built with `-C target-feature=+crt-static`.
+- `targets.yml` and `windows.yml` hold the triggers and the hosts, and call `targets-host.yml` and `windows-host.yml` once per host. A job
+  that `needs` a matrix job waits for every entry of that matrix, so with the hosts in one matrix Linux would wait for macOS.
+  A new step goes into the `-host.yml` file. In a branch, both are dispatched under the name of the caller
+  (`gh workflow run targets.yml --ref <branch>`).
+- Each host's checks are split into parallel jobs (`rust (1..8)`, `suites (1..4)` and `suites (matrix)` reusing `build-tests` artifacts, and `rust (unit)`, in `ci.yml`; the jobs of `targets-host.yml` and `windows-host.yml`), so a
   run takes about as long as its longest job. A new step goes into the group whose length it fits, with that group in its
   `if:`; the Rust tests run in slices of `cargo nextest run --partition slice:N/M`. A merge to `main` starts about 30
   jobs (for multi-ticket sessions, batch-train PRs merged via `--rebase` or `--merge` amortize both PR CI and those ~30 post-merge jobs across the whole batch while keeping one commit per ticket; G70). The account runs at most 5 jobs at a time on macOS, and that is the limit that makes jobs wait: on 2026-12-05
   from 02:00 to 12:30 UTC up to 39 jobs ran at once in all, while all 5 macOS runners were busy 45% of the time, and
   `targets.yml` had 87% of their job-minutes (G65). A minute added to a darwin-arm64 job is a minute of those five
   runners, which every run of every workflow on macOS waits for. `tests/platforms.mjs` reads each workflow's
-  `- os:`/`host:` lines, so a host has exactly one `include` entry and the groups are a matrix dimension.
+  `- os:`/`host:` lines, so a host has exactly one `include` entry in the calling workflow.
 - In `targets.yml`, `windows.yml` and `vscode.yml`, a push to `main` gets a concurrency group per commit (G65). With one
   group per branch, the run of a merge waited for the run of the previous merge (up to an hour), the re-run of a failed
   job held back every later merge, and GitHub cancelled the pending run that a newer merge replaced, so that merge went
@@ -57,12 +68,12 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   elsewhere. A C test host that calls the code under test inside `assert(...)` then skips the call, and later steps see
   a state that never happened (a C host test died with `0xC000001D` at `-O1` and passed at `-O0`). Start such
   hosts with `#undef NDEBUG`, and read a pass of an optimized run as meaningful only if its checks were compiled in.
-- `windows.yml` is the Windows gate (G10). Its job `gate` runs every step but the Rust tests; W3 runs them with
+- `windows.yml` is the Windows gate (G10). The job `gate` of `windows-host.yml` runs every step but the Rust tests; W3 runs them with
   `cargo nextest` in jobs of their own (three slices on `windows-2022`, two on `windows-11-arm`). The first Windows run of a
   step is rarely the last: dispatch the workflow on your branch with `fast` set (`gh workflow run windows.yml --ref <branch>
   -f fast=true`), which skips W3 and reads every other step in about 10 minutes, and merge the fixes back. The log
   of a running job cannot be read. `cargo test`, which runs a binary's tests as threads of one process, stays on
-  linux-arm64 in `targets.yml`.
+  linux-arm64 in `targets-host.yml`.
 - Defender's real-time protection is off on `windows-2022` (actions/runner-images turns it off) and on on
   `windows-11-arm`. Excluding the work directories there changed no step time (PR #109: the release build 7.4 minutes
   against a median of 7.1 over 24 runs, the toolchain bundle 10.8 against 10.6), so the workflows leave Defender alone.

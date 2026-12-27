@@ -38,6 +38,7 @@ on:
       - README.md
       - Cargo.*
       - LICENSE
+      - .github/actions/release-compiler/**
       - .github/workflows/vscode.yml
 
 permissions:
@@ -175,6 +176,11 @@ jobs:
       # restore-keys, so a binary of other inputs is never used. On a hit `npm run toolchain` copies the two binaries instead
       # of running `scripts/build-pgo.mjs` and the launcher's `rustc`; the handbook, the licenses, the prebuilt runtime, the
       # bundle and its verification are made on every run. A `vsc-v*` tag builds both from source with PGO.
+      # GE13: a pull request without a hit takes the plain release compiler of .github/actions/release-compiler, which it shares with
+      # targets.yml, instead of the instrumented build, the training and the second build of PGO (about 30 minutes on Windows and
+      # macOS). Its bundle is only tested, never published: PGO changes the speed of the compiler, not what it accepts or writes.
+      # `main`, a `vsc-v*` tag and a workflow_dispatch build with PGO, so every bundle that is published or measured has it, and only
+      # they save the cache of the PGO compiler.
       - name: Rust toolchain and runner image identity
         id: rust-id
         if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') }}
@@ -187,9 +193,17 @@ jobs:
         with:
           path: target/vsc-prebuilt
           key: vsc-compiler-${{ matrix.target }}-${{ steps.rust-id.outputs.hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'build.rs', '.config/**', 'src/**', 'crates/**', 'std/**', 'guide/**', 'scripts/toolchain/**', 'scripts/build-pgo.mjs', 'benchmarks/build/generate.mjs', 'benchmarks/lsp/client.mjs', 'examples/**', 'tests/fixtures/**', '.github/workflows/vscode.yml') }}
+      - name: Release compiler without PGO, on a pull request
+        id: plain
+        if: ${{ github.event_name == 'pull_request' && steps.prebuilt.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/release-compiler
+        with:
+          target: ${{ matrix.target }}
+          # As bundle.mjs and build-pgo.mjs build it: the bundled compiler must start without the Visual C++ redistributable.
+          rustflags: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
       - run: npm run toolchain
         env:
-          TSUZURI_PREBUILT_TOOLCHAIN_BINS: ${{ steps.prebuilt.outputs.cache-hit == 'true' && 'target/vsc-prebuilt' || '' }}
+          TSUZURI_PREBUILT_TOOLCHAIN_BINS: ${{ steps.prebuilt.outputs.cache-hit == 'true' && 'target/vsc-prebuilt' || steps.plain.outcome == 'success' && 'target/release-compiler' || '' }}
           TSUZURI_PGO: '1'
       # The Windows PDB step below runs the compiler from where `cargo build --release` leaves it.
       - name: Restored compiler in target/release
@@ -203,12 +217,12 @@ jobs:
       # Saved here, after the bundle passed its smoke test and before the integration suites, so that a failure of a
       # later step does not cost the next run its build.
       - name: Compiler and launcher for the cache
-        if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') && steps.prebuilt.outputs.cache-hit != 'true' }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') && github.event_name != 'pull_request' && steps.prebuilt.outputs.cache-hit != 'true' }}
         run: |
           mkdir -p ../target/vsc-prebuilt
           cp "../target/release/tsuzuri${{ runner.os == 'Windows' && '.exe' || '' }}" "toolchain/bin/tsuzuri-clang${{ runner.os == 'Windows' && '.exe' || '' }}" ../target/vsc-prebuilt/
       - uses: actions/cache/save@v6
-        if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') && steps.prebuilt.outputs.cache-hit != 'true' }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') && github.event_name != 'pull_request' && steps.prebuilt.outputs.cache-hit != 'true' }}
         with:
           path: target/vsc-prebuilt
           key: ${{ steps.prebuilt.outputs.cache-primary-key }}
