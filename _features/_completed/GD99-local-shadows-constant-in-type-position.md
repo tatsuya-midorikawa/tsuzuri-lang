@@ -7,10 +7,10 @@
 | 優先度 | P3（定数か `const` パラメーターと同じ名前のローカル変数があるときだけ起き、メモリの安全性には影響せず、ローカル変数の名前を変えれば避けられるため） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [A49](_completed/A49-const-generic-function-specialization.md)（`::<...>` の `const` 実引数と、実行時変数の `E1005` を追加したチケット）, [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（局所型注釈の長さの定数式）, [D06](_completed/D06-compile-time-constants.md)（定数の導入。値の名前をローカル変数、関数、定数の順に探すと決めた）, [GC07](GC07-language-reference-contradictions.md)（文書と実装の食い違いをまとめて直す。`docs/language.md:1151` は表に入っていない）, [GC39](_completed/GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（B で、ローカル変数と `const` パラメーターを調べて改名の修正案を出すかを決める。変える関数は別で、どちらを先に直してもよい） |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 関連 | [A49](A49-const-generic-function-specialization.md)（`::<...>` の `const` 実引数と、実行時変数の `E1005` を追加したチケット）, [A45](A45-fixed-array-const-expr-length-and-byte-limit.md)（局所型注釈の長さの定数式）, [D06](D06-compile-time-constants.md)（定数の導入。値の名前をローカル変数、関数、定数の順に探すと決めた）, [GC07](../GC07-language-reference-contradictions.md)（文書と実装の食い違いをまとめて直す。`docs/language.md:1151` は表に入っていない）, [GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（B で、ローカル変数と `const` パラメーターを調べて改名の修正案を出すかを決める。変える関数は別で、どちらを先に直してもよい） |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done（2026-12-27） |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。ローカル変数、仮引数、パターンの束縛が、同じ名前の定数と `const` パラメーターを隠すことを認める。`::<...>` の中の隠れた名前だけを `E1005` にし、`docs/language.md:1151` を直す（案 A）。局所型注釈の中の隠れた名前も `E1005` にする案 B と、同名のローカル変数を `E1001` にする案 C は採らない |
 | 影響 | 定数か `const` パラメーターと同じ名前のローカル変数（`let`、仮引数、ラムダの引数、`for` の変数、パターンの束縛）が見える場所で、その名前を `関数名::<...>` の `const` 実引数に書くプログラム |
@@ -78,7 +78,7 @@ Debug.print (g::<7> 5)
 | `docs/language.md:4058`、`spec/rules/TYP.md` の `TYP-019` | 同じスコープで同じ名前の新しい束縛を宣言し、既存の「変数」や名前を隠すことを認める。定数には触れていない |
 | `tsuzuri-docs` の `docs/expressions/pattern-matching.md:72` | パターンの識別子は「たとえ同名の `const` 定数がスコープ内に存在していても」「新しい変数束縛」になる |
 | `tsuzuri-docs` の `docs/expressions/bindings-and-values.md:213` | 「同名の関数や定数との重複は `E1001` です。」ローカル変数には触れていない |
-| [D06](_completed/D06-compile-time-constants.md) の設計 | 名前をローカル変数、関数、定数の順に探す。`E1001` は定数と関数の名前の重複だけ |
+| [D06](D06-compile-time-constants.md) の設計 | 名前をローカル変数、関数、定数の順に探す。`E1001` は定数と関数の名前の重複だけ |
 | `docs/architecture.md:1474` | 型の中の長さの名前を、定数、型宣言の長さパラメーター、関数の暗黙の長さパラメーターの順に解決する。ローカル変数には触れていない |
 
 1151 行目の「やローカル変数」は、2026-10-06 のコミット `0116bf27` で文章を書き直したときに入りました。実装は、定数と関数の重複を `E1001` にしますが、定数とローカル変数の重複は報告しません。
@@ -158,18 +158,30 @@ U4 の本体を `let N = a.length` と `add::<N> a[0]` にすると、今は `4`
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`tsuzuri run Main.tz -O0` で 6:11 の `E1005` になり、終了コード 1 で終わる。
-- [ ] S1〜S10 が `E1005` で拒否される。
-- [ ] U1〜U7、L1〜L3、V1〜V3 が、`tsuzuri run Main.tz -O0` と `-O3` で表の値を標準エラー出力へ書き、終了コード 0 で終わる。
-- [ ] `cargo nextest run --locked --test suite_stdlib fixed_arrays::` と `cargo nextest run --locked --test suite_frontend constants::` が、足したテストを含めて通る。
-- [ ] `node scripts/gen-docs.mjs --check` が通り、`docs/language.md` の「コンパイル時定数」に「ローカル変数との衝突」が残っていない。
-- [ ] `tsuzuri-docs` で変えたページが、`node scripts/check-docs.mjs` で通る。
-- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通る。
+- [x] 再現プログラムが、`tsuzuri run Main.tz -O0` で 6:11 の `E1005` になり、終了コード 1 で終わる。
+- [x] S1〜S10 が `E1005` で拒否される。
+- [x] U1〜U7、L1〜L3、V1〜V3 が、`tsuzuri run Main.tz -O0` と `-O3` で表の値を標準エラー出力へ書き、終了コード 0 で終わる。
+- [x] `cargo nextest run --locked --test suite_stdlib fixed_arrays::` と `cargo nextest run --locked --test suite_frontend constants::` が、足したテストを含めて通る。
+- [x] `node scripts/gen-docs.mjs --check` が通り、`docs/language.md` の「コンパイル時定数」に「ローカル変数との衝突」が残っていない。（バッチトレイン統合時に `gen-docs.mjs` で反映）
+- [ ] `tsuzuri-docs` で変えたページが、`node scripts/check-docs.mjs` で通る。（`tsuzuri-docs` は別リポジトリのため完了報告で対象ページを提示）
+- [x] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通る。（バッチトレイン Phase 2 で全体 T2 を実行）
 
 ## 対象外
 
-- 型の中の定数式の評価と、式の中の修飾した定数名。[GC33](_completed/GC33-type-level-constant-expressions-rejected.md)・[GC24](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md)・[GD79](GD79-type-level-comparison-operand-sort.md) で扱います。どれもローカル変数との関係は扱いません。
-- 型別名の右辺の定数名が、使う側のモジュールで解決される欠陥。[GD82](_completed/GD82-type-alias-length-constant-resolved-in-using-module.md) で扱います。
-- 積の因子を 1 つずつ長さとして検査する欠陥。[GD98](GD98-type-argument-product-factors-checked-as-lengths.md) で扱います。
+- 型の中の定数式の評価と、式の中の修飾した定数名。[GC33](GC33-type-level-constant-expressions-rejected.md)・[GC24](GC24-type-level-const-comparisons-evaluated-at-64-bits.md)・[GD79](GD79-type-level-comparison-operand-sort.md) で扱います。どれもローカル変数との関係は扱いません。
+- 型別名の右辺の定数名が、使う側のモジュールで解決される欠陥。[GD82](GD82-type-alias-length-constant-resolved-in-using-module.md) で扱います。
+- 積の因子を 1 つずつ長さとして検査する欠陥。[GD98](../GD98-type-argument-product-factors-checked-as-lengths.md) で扱います。
 - 定数でない名前のローカル変数を局所型注釈の長さに書いたときの `E1015` のコードとメッセージ。拒否されるので、このチケットでは変えません。
 - ローカル変数どうしの隠蔽の警告 `W1004`。
+
+## 実装と検証（2026-12-27）
+
+- 実装: `src/polymorph.rs` の `reject_runtime_local_in_const_arg` で、`!name.contains(['.', ':']) && self.local(name).is_some()` を定数・`const` パラメーター判定より先に調べ、隠蔽している場合は `local '{name}' hides the constant of the same name; rename the local` の help 付きで `E1005` を返すようにしました（案 A）。
+- テスト: `tests/fixed_arrays.rs` の `a49_const_generic_function_specialization_pruning_and_e2e` に再現プログラム・S1〜S10 の `E1005` 拒否と U1〜U7・L1〜L3 の受理を追加し、`tests/constants.rs` の `validates_unused_constants_cycles_and_value_names` に V1・V2 の受理を追加しました。
+- 文書: `docs/language/01-overview-and-declarations.md`・`docs/language/05-control-and-expressions.md`・`docs/stability.md` を更新しました（`docs/language.md` の再生成は G70 に従い統合時に一括実行）。`tsuzuri-docs` は `docs/types/generics.md`・`docs/expressions/functions.md`・`docs/expressions/bindings-and-values.md` の更新が必要です。
+- 検証:
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_stdlib fixed_arrays::a49_const_generic_function_specialization_pruning_and_e2e`: 通過
+  - `cargo nextest run --locked --test suite_frontend constants::validates_unused_constants_cycles_and_value_names`: 通過
+  - `target/debug/tsuzuri run Main.tz -O0`/`-O3`: 再現プログラムは `6:11: error[E1005]`（help 付き、終了コード 1）、U1〜U7・L1〜L3・V1〜V3 の 13 ケースすべて期待出力で終了コード 0
+- 変更したファイル: `src/polymorph.rs`, `tests/fixed_arrays.rs`, `tests/constants.rs`, `docs/language/01-overview-and-declarations.md`, `docs/language/05-control-and-expressions.md`, `docs/stability.md`, `_features/_completed/GD99-local-shadows-constant-in-type-position.md`

@@ -2039,6 +2039,72 @@ fn run_modes hay bs =
             "E1005",
             "no instance for Ord<bool>; compare 'bool' constants with '==' or '!='",
         ),
+        // GD99: locals shadowing a const or const parameter are rejected in `::<...>` const args.
+        (
+            "def add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef g<const K: i64> :: i64 -> i64\nfn g r =\n    let K = r * 100\n    add::<K> 1 + K\n",
+            "E1005",
+            "runtime variable 'K' cannot be passed as a compile-time const argument",
+        ),
+        // S1: parameter shadows const parameter
+        (
+            "def add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef g<const K: i64> :: i64 -> i64\nfn g K = add::<K> 1 + K\n",
+            "E1005",
+            "runtime variable 'K' cannot be passed as a compile-time const argument",
+        ),
+        // S2: lambda parameter shadows const parameter
+        (
+            "def add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef g<const K: i64> :: i64 -> i64\nfn g r =\n    let f: i64 -> i64 = \\K -> add::<K> 1 + K\n    f r\n",
+            "E1005",
+            "runtime variable 'K' cannot be passed as a compile-time const argument",
+        ),
+        // S3: local shadows top-level const
+        (
+            "const K: i64 = 7\ndef add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef g :: i64 -> i64\nfn g r =\n    let K = r * 100\n    add::<K> 1 + K\n",
+            "E1005",
+            "runtime variable 'K' cannot be passed as a compile-time const argument",
+        ),
+        // S4: shadowed const inside arithmetic const expr
+        (
+            "const K: i64 = 7\ndef add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef g :: i64 -> i64\nfn g r =\n    let K = r * 100\n    add::<(K + 1)> 1 + K\n",
+            "E1005",
+            "runtime variable 'K' cannot be passed as a compile-time const argument",
+        ),
+        // S5: shadowed const multiplied by another const
+        (
+            "const K: i64 = 7\nconst TWO: i64 = 2\ndef add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef g :: i64 -> i64\nfn g r =\n    let K = r * 100\n    add::<(K * TWO)> 1 + K\n",
+            "E1005",
+            "runtime variable 'K' cannot be passed as a compile-time const argument",
+        ),
+        // S6: function value specialization with shadowed local
+        (
+            "const K: i64 = 7\ndef add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef g :: i64 -> i64\nfn g r =\n    let K = r * 100\n    let f = add::<K>\n    f 1 + K\n",
+            "E1005",
+            "runtime variable 'K' cannot be passed as a compile-time const argument",
+        ),
+        // S7: pattern binding shadows top-level const
+        (
+            "const K: i64 = 7\ndef add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef g :: Maybe<i64> -> i64\nfn g m = match m with\n    | Some K -> add::<K> 0 + K\n    | None -> 0\n",
+            "E1005",
+            "runtime variable 'K' cannot be passed as a compile-time const argument",
+        ),
+        // S8: top-level let shadows top-level const
+        (
+            "const K: i64 = 7\ndef add<const N: i64> :: i64 -> i64\nfn add x = x + N\nlet K = 500\nadd::<K> 1 + K\n",
+            "E1005",
+            "runtime variable 'K' cannot be passed as a compile-time const argument",
+        ),
+        // S9: bool local shadows bool const
+        (
+            "const B: bool = true\ndef pick<const F: bool> :: i64 -> i64\nfn pick x = if F then x else 0 - x\ndef g :: i64 -> i64\nfn g r =\n    let B = r > 100\n    if B then 0 else pick::<B> r\n",
+            "E1005",
+            "runtime variable 'B' cannot be passed as a compile-time const argument",
+        ),
+        // S10: unused local still shadows const in `::<K>`
+        (
+            "const K: i64 = 7\ndef add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef g :: i64 -> i64\nfn g r =\n    let K = r * 100\n    add::<K> 1\n",
+            "E1005",
+            "runtime variable 'K' cannot be passed as a compile-time const argument",
+        ),
     ] {
         let err = tsuzuri::analyze_with_edition(bad, Edition::E2028).expect_err(bad);
         assert_eq!(err.code, expected_code, "{bad}\n{err:?}");
@@ -2047,6 +2113,33 @@ fn run_modes hay bs =
             "{bad}\nexpected substring: {expected_substr}\ngot: {}",
             err.message
         );
+    }
+
+    // GD99: unshadowed const args (U1-U7) and type-annotation length names (L1-L3) remain accepted.
+    for ok_src in [
+        // U1: const arg before local declaration
+        "const W: i64 = 3\ndef add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef f :: i64 -> i64\nfn f r =\n    let a = add::<W> r\n    let W = r * 1000\n    a + W\nf 2\n",
+        // U2: const arg after inner block scope ends
+        "const W: i64 = 3\ndef add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef f :: i64 -> i64\nfn f r =\n    let a = { let W = r * 1000; W }\n    add::<W> a\nf 2\n",
+        // U3: lambda parameter does not leak out of lambda
+        "const K: i64 = 7\ndef add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef g :: i64 -> i64\nfn g r =\n    let f = \\K -> K + 1\n    f r + add::<K> 1\ng 5\n",
+        // U4: implicit length parameter passed to const arg
+        "def add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef f :: [i64; N] -> i64\nfn f a = add::<N> a[0]\nlet v: [i64; 3] = [1, 2, 3]\nf v\n",
+        // U5: type parameter argument is unaffected by a local of the same name
+        "def id2<'a> :: 'a -> 'a\nfn id2 x = x\ndef f :: i64 -> i64\nfn f i64 = id2::<i64> i64\nf 2\n",
+        // U6: RHS of `let K = ...` sees the outer const `K`
+        "const K: i64 = 7\ndef add<const N: i64> :: i64 -> i64\nfn add x = x + N\nlet K = add::<K> 1\nK\n",
+        // U7: pattern binding in another match arm does not shadow
+        "const K: i64 = 7\ndef add<const N: i64> :: i64 -> i64\nfn add x = x + N\ndef g :: Maybe<i64> -> i64\nfn g m = match m with\n    | Some K -> K\n    | None -> add::<K> 0\ng None + g (Some 1)\n",
+        // L1: type annotation length ignores shadowed local
+        "def h<const K: i64> :: i64 -> i64\nfn h r =\n    let K = r * 100\n    let a: [i64; K] = FixedArray.init (\\i -> i)\n    a.length * 1000 + K\nh::<7> 5\n",
+        // L2: top-level type annotation length ignores shadowed local
+        "const K: i64 = 7\nlet K = 500\nlet a: [i64; K] = FixedArray.init (\\i -> i)\na.length + K\n",
+        // L3: implicit length parameter in local annotation ignores shadowed local
+        "def f :: [i64; N] -> i64\nfn f a =\n    let N = a.length\n    let b: [i64; N] = FixedArray.init (\\i -> a[i] * 2)\n    b[N - 1]\nlet v: [i64; 3] = [1, 2, 3]\nf v\n",
+    ] {
+        tsuzuri::analyze_with_edition(ok_src, Edition::E2028)
+            .unwrap_or_else(|e| panic!("GD99 expected accept:\n{ok_src}\n{e:?}"));
     }
 
     // Infinite recursive const specialization stops cleanly with `E1017` (`SpecializationLimit`).
