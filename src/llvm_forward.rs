@@ -508,6 +508,7 @@ impl FunctionEmitter<'_, '_> {
                     &m.local,
                     &m.value,
                     &m.arms,
+                    m.from_let,
                     &expression.ty,
                     Arms::Store {
                         storage,
@@ -815,6 +816,7 @@ impl FunctionEmitter<'_, '_> {
         local: &Local,
         matched: &TypedExpr,
         arms: &[TypedMatchArm],
+        from_let: bool,
     ) -> bool {
         if !self.stays_in_slot(&local.ty) {
             return false;
@@ -873,8 +875,16 @@ impl FunctionEmitter<'_, '_> {
             }
             None => return false,
         };
+        if from_let {
+            self.scopes.push(Vec::new());
+        }
         let framed = self.reserve_frame(matched);
         let frames = self.store(matched, &mut storage, framed);
+        let temp_scope = if from_let {
+            self.scopes.pop().unwrap()
+        } else {
+            Vec::new()
+        };
         match storage {
             Storage::Whole(Slot { name, .. }) => {
                 self.meeting_slots.remove(&name);
@@ -888,6 +898,9 @@ impl FunctionEmitter<'_, '_> {
                 self.bind_frames(local, frames);
             }
             Storage::Parts(parts) => self.own_parts(local, parts, frames),
+        }
+        if !temp_scope.is_empty() {
+            self.drop_scope(&temp_scope);
         }
         true
     }

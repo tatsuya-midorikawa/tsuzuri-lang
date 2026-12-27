@@ -485,6 +485,7 @@ impl FunctionEmitter<'_, '_> {
                     &m.local,
                     &m.value,
                     &m.arms,
+                    m.from_let,
                     &expression.ty,
                     Arms::Meet(Some(&mut frames)),
                 );

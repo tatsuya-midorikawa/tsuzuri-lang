@@ -1440,6 +1440,7 @@ impl FunctionEmitter<'_, '_> {
         local: &Local,
         matched: &TypedExpr,
         arms: &[TypedMatchArm],
+        from_let: bool,
         result_type: &Type,
         mut delivery: Arms<'_>,
     ) -> String {
@@ -1463,17 +1464,35 @@ impl FunctionEmitter<'_, '_> {
         // `LastUses` decides once for the function and every worker of it.
         let lent =
             matches!(matched.kind, TypedExprKind::Local(id) if self.borrowed_locals.contains(&id));
+        let mut aliased_let_temps: Vec<Owned> = Vec::new();
         if self.is_place(matched) {
+            if from_let {
+                self.scopes.push(Vec::new());
+            }
             self.bind_alias(local.id, matched);
             self.borrowed_locals.insert(local.id);
             let frames = self.frame_of_place(matched);
             if !frames.is_empty() {
                 self.frame_locals.insert(local.id, frames);
             }
-        } else if !self.store_subject(local, matched, arms) {
+            if from_let {
+                aliased_let_temps = self.scopes.pop().unwrap();
+            }
+        } else if !self.store_subject(local, matched, arms, from_let) {
+            if from_let {
+                self.scopes.push(Vec::new());
+            }
             let (value, frames) = self.frame_value(matched);
+            let temp_scope = if from_let {
+                self.scopes.pop().unwrap()
+            } else {
+                Vec::new()
+            };
             self.bind_local(local, &value);
             self.bind_frames(local, frames);
+            if !temp_scope.is_empty() {
+                self.drop_scope(&temp_scope);
+            }
         }
         let done = self.label();
         let failure = self.label();
@@ -1895,6 +1914,9 @@ impl FunctionEmitter<'_, '_> {
                 .guard
                 .as_ref()
                 .map(|guard| self.ranges.enter_condition(self.module, guard));
+            if !aliased_let_temps.is_empty() {
+                self.drop_scope(&aliased_let_temps);
+            }
             if !(local.provenance == crate::syntax::Provenance::Generated
                 && local.name == "$ce_match")
             {

@@ -1,7 +1,7 @@
 # Borrow of a temporary value
 
 ## Why
-`ref` borrows a place: a local, a field or element of one, or the target of a reference. The result of a call or an operator is a temporary that no binding owns, so there is nothing to borrow (`E1013`).
+`ref` can borrow a temporary value (such as the result of a call, operator, or literal), but that temporary is dropped at the end of the enclosing statement (or right after a direct call returns). Carrying a borrow of that temporary beyond the statement — including through a `let` binding, destructuring `let`, `let ... else`, return value, or assignment — is rejected (`E1013`).
 
 ## Bad
 ```tsuzuri

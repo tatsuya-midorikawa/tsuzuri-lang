@@ -6,11 +6,11 @@
 | 分類 | 不具合（所有権検査が、仕様が `E1013` と定めるプログラムを受理する）と、文書どうしの矛盾（`let ... else` の扱い、呼び出しへ直接渡した `ref <rvalue>` の解放時点と順序） |
 | 優先度 | P3（受理されたプログラムは一時値をブロックの終わりまで保持し、参照をブロックの外へ出す形は `E1013` になるので、`-O0` と `TSUZURI_SIMPLIFY=off` ではメモリ安全で、影響が仕様と実装の食い違いと、同じ束縛の 2 つの書き方で検査の結果が分かれることに限られるため） |
 | 規模 | M |
-| 依存 | –（案 A・案 C に決まったので、[GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の修正を待たずに実装できます） |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [A48](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md)（`ref <rvalue>` の一時スロットと OWN-034 を追加したチケット。決定 D1 が呼び出しの一時値の経路を残した）, [NS04](_completed/NS04-irrefutable-binding-patterns.md)（分解する `let` を 1 アームの `match` へ下げたチケット）, [B15](_completed/B15-let-else-diverging-guard-binding.md)（`let ... else` を 2 アームの `match` へ下げたチケット）, [GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md)（`-O1`〜`-O3` で `let ... else` と単一ケース union の対象の一時値を本体より先に解放する欠陥）, [GA69](_completed/GA69-region-contract-stores-borrow-of-temporary.md)（呼び出しの一時値への参照を格納する関数を検査が受理する欠陥） |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 依存 | –（案 A・案 C に決まったので、[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の修正を待たずに実装できます） |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 関連 | [A48](A48-explicit-ref-rvalue-temporary-lifetime.md)（`ref <rvalue>` の一時スロットと OWN-034 を追加したチケット。決定 D1 が呼び出しの一時値の経路を残した）, [NS04](NS04-irrefutable-binding-patterns.md)（分解する `let` を 1 アームの `match` へ下げたチケット）, [B15](B15-let-else-diverging-guard-binding.md)（`let ... else` を 2 アームの `match` へ下げたチケット）, [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)（`-O1`〜`-O3` で `let ... else` と単一ケース union の対象の一時値を本体より先に解放する欠陥）, [GA69](GA69-region-contract-stores-borrow-of-temporary.md)（呼び出しの一時値への参照を格納する関数を検査が受理する欠陥） |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done（2026-12-27） |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-75）: 案 A と案 C。パターンを持つ `let` の文は、`let ... else` を含めて初期化式までとし、一時値の借用を持ち越すと `E1013` にする。呼び出しへ直接渡した `ref <rvalue>` は、今の解放の時点と順序を文書に書く |
 | 影響 | (1) タプル・レコード・単一ケース union のパターンで分解する `let` か `let ... else` の初期化式に `ref <rvalue>` を書き、その借用を持つパターン変数を次の文以降で読むプログラム（今は受理され、案 A の修正後は `E1013`）。(2) 同じ `let` の初期化式に文の一時スロットがあり、パターン変数が借用を持たないプログラム（利用者定義の `Drop` の実行が、ブロックの終わりから `let` 文の終わりへ早まる）。(3) 呼び出しへ直接渡した `ref <rvalue>` の `Drop` の時点を文書から読み取る利用者（案 C では文書だけを直し、動作は変えない）。`tests/`・`std/`・`benchmarks/`・`examples/`・`docs/language/` と `tsuzuri-docs` の `docs/` に、(1) の形を 1 行で書いた箇所はない（`rg` で検索）。native（macOS arm64）で確認 |
@@ -154,7 +154,7 @@ $ TSUZURI_SIMPLIFY=off tsuzuri run Main.tz -O3     # 同上（-O0 --backend fast
 $ tsuzuri run Main.tz -O1                          # new 100 / drop 100 / next statement / use 0 / trap: index out of bounds at ./Main.tz:9:69（終了コード 1。-O2、-O3、オプションなしも同じ）
 ```
 
-期待する結果は、13 行目の `let` での `E1013` です。`-O1`〜`-O3` で一時値が `use` より前に解放されるのは、簡約パスの規則 G が既知コンストラクタのペイロードを `let` 束縛へ移すためで、[GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の経路 2 が扱います。
+期待する結果は、13 行目の `let` での `E1013` です。`-O1`〜`-O3` で一時値が `use` より前に解放されるのは、簡約パスの規則 G が既知コンストラクタのペイロードを `let` 束縛へ移すためで、[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の経路 2 が扱います。
 
 発生する形と発生しない形は次のとおりです。各行は、再現 1a の `record T`・`Drop`・`mk`・`peek`（使う行では `id_ref`・`Pair`）の宣言の後に `def f :: i64 -> i64 = \n -> { <let>; do! IO.puts "next statement"; <式> }` と書き、`main` から `f 100` を呼んだプログラムです（最上位の形を除く）。
 
@@ -238,7 +238,7 @@ new 300 / drop 300 / next statement / use 0 / trap: index out of bounds at ./Mai
 
 どちらの文も例外を書いていないので、`let ... else` の正しい動作は文書から決まりません。関連する観測は次のとおりです。
 
-- 3 の関数（起票時）は、パターン変数が借用を持たなくても、`-O0` では一時値の `Drop` を次の文より後に実行します。再現 2 から `let_else` と `by_match` の定義と呼び出しを消したプログラムは、`-O0` と `TSUZURI_SIMPLIFY=off` の `-O3` で `new 320 / use 320 / next statement / drop 320 / res 643`、`-O1`・`-O2`・`-O3` で `new 320 / use 320 / drop 320 / next statement / res 643` を出力しました。`-O1`〜`-O3` で時点が変わるのは、[GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の経路 2 と同じ書き換えによります。
+- 3 の関数（起票時）は、パターン変数が借用を持たなくても、`-O0` では一時値の `Drop` を次の文より後に実行します。再現 2 から `let_else` と `by_match` の定義と呼び出しを消したプログラムは、`-O0` と `TSUZURI_SIMPLIFY=off` の `-O3` で `new 320 / use 320 / next statement / drop 320 / res 643`、`-O1`・`-O2`・`-O3` で `new 320 / use 320 / drop 320 / next statement / res 643` を出力しました。`-O1`〜`-O3` で時点が変わるのは、[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の経路 2 と同じ書き換えによります。
 - `-O1`〜`-O3` で `let_else` が解放後の一時値を読むのも、GA70 の経路 2 です。`by_match` も同じ経路の対象です。再現 2 から `let_else` の定義と呼び出しを消したプログラムは、`-O1`・`-O2`・`-O3`・オプションなしで `new 310 / drop 310 / next statement / use 0 / trap: index out of bounds at ./Main.tz:9:69`（終了コード 1）になります（チケットのレビュー時に同じコンパイラで実行）。
 - 内側のブロックの末尾式で参照を外へ出す形（`{ let Maybe.Some r = Maybe.Some (ref (mk n)) else return 0; r }` を外側の `let` へ束縛）は、`let` のキーワードの位置で `E1013` です（検証者）。
 - `while` の本体で `let Maybe.Some r = pick i (ref (mk (n + i))) else { i = i + 1; continue }` と書き、同じ反復の中で `peek r` を呼ぶ形は受理され、`-O0`・`-O3` とも `new 100 / after let-else / use 100 / drop 100 / new 101 / drop 101 / new 102 / after let-else / use 102 / drop 102 / res 410` でした（検証者）。
@@ -366,7 +366,7 @@ sum 90 / drop 0
 | パイプラインの左辺に書いた明示的な借用（`ref (mk 14) \|> peek`） | 文の終わり | I |
 
 - 組み込み関数と型クラスのメソッドへ渡す形は、ソースの読み取りだけで、実行していません。
-- H の形で呼び出し先がインライン展開されると、`-O1`〜`-O3` で一時値が本体より先に解放されます。これは [GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の経路 1 が扱います。再現 3b は、`@inline(never)` を付けてこの欠陥を避けています。再現 3b から 2 つの `@inline(never)` の行を消すと、`-O1`・`-O2`・`-O3`・オプションなしで H の出力が `new 13 / drop 13 / say 3` に、最後の行が `sum 77 / drop 0` に変わります（チケットのレビュー時に実行。`-O0` と `TSUZURI_SIMPLIFY=off` の `-O3` は変わりません）。
+- H の形で呼び出し先がインライン展開されると、`-O1`〜`-O3` で一時値が本体より先に解放されます。これは [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の経路 1 が扱います。再現 3b は、`@inline(never)` を付けてこの欠陥を避けています。再現 3b から 2 つの `@inline(never)` の行を消すと、`-O1`・`-O2`・`-O3`・オプションなしで H の出力が `new 13 / drop 13 / say 3` に、最後の行が `sum 77 / drop 0` に変わります（チケットのレビュー時に実行。`-O0` と `TSUZURI_SIMPLIFY=off` の `-O3` は変わりません）。
 - 一時値が 1 個でも、OWN-034 の文との違いは観測できます。F は `say 1` より前に `drop 11` を出力し、OWN-034 の文に従うと `new 11 / say 1 / drop 11` です。
 
 文書は、次の 3 通りに分かれています。
@@ -535,12 +535,12 @@ let cex_lifetime_two_calls ()
 
 ## 受け入れ条件
 
-- [ ] 再現 1a の `tsuzuri check Main.tz` が、15・21・27 行目で `E1013`（`kind` は `borrow_of_temporary`）を報告し、34 行目と 40 行目では報告しません。再現 1b は 13 行目で同じ `E1013` を報告します。
-- [ ] 再現 1a から `tuple_pattern`・`record_pattern`・`order` の定義と呼び出しを消したプログラムが、`tsuzuri run Main.tz` の `-O0`・`-O1`・`-O2`・`-O3`・オプションなし・`TSUZURI_SIMPLIFY=off` の `-O3` で `new 500 / use 500 / drop 500 / next statement / res 1005 / new 600 / use 600 / drop 600 / next statement / res 1203` を出力します。
-- [ ] 再現 2 の `tsuzuri check Main.tz` が、14 行目で `E1013` を 1 件だけ報告します。`let_else` の定義と呼び出しを消したプログラムは、`-O0` と `TSUZURI_SIMPLIFY=off` の `-O3` で `new 310 / next statement / use 310 / drop 310 / res 623 / new 320 / use 320 / drop 320 / next statement / res 643` を出力します（GA70 の修正後は `-O1`〜`-O3` でも同じ出力です）。
-- [ ] 欠陥 1 の表の上から 6 行（タプル、レコード、入れ子のタプル、借用を返す関数を通す形、参照の先を分解する形、`let (_, k) = ...`）とエントリファイルの最上位の形が、`tsuzuri check` で `E1013` になります。`let r = ref (mk n)`、`let t = (ref (mk n), 2)`、`let t = id_ref (ref (mk n))` は、今と同じ位置で `E1013` になります。`let _ = ref (mk n)` と場所の借用 `let (r, k) = (ref t, 2)` は受理され、`tsuzuri run Main.tz -O0` の出力が表と一致します。
-- [ ] 再現 3a と 3b の `tsuzuri run Main.tz` の出力が、`-O0` と `-O3` で、修正前（「現状」に書いた出力）と一致します。
-- [ ] 一時スロットを持たない次のプログラムで、`tsuzuri build Main.tz --emit llvm -O0 -o a.ll` の出力が、修正前のコンパイラの出力と `diff` で一致します（起票時のコンパイラでは `tsuzuri run Main.tz -O0` が `5` を出力します）。
+- [x] 再現 1a の `tsuzuri check Main.tz` が、15・21・27 行目で `E1013`（`kind` は `borrow_of_temporary`）を報告し、34 行目と 40 行目では報告しません。再現 1b は 13 行目で同じ `E1013` を報告します。
+- [x] 再現 1a から `tuple_pattern`・`record_pattern`・`order` の定義と呼び出しを消したプログラムが、`tsuzuri run Main.tz` の `-O0`・`-O1`・`-O2`・`-O3`・オプションなし・`TSUZURI_SIMPLIFY=off` の `-O3` で `new 500 / use 500 / drop 500 / next statement / res 1005 / new 600 / use 600 / drop 600 / next statement / res 1203` を出力します。
+- [x] 再現 2 の `tsuzuri check Main.tz` が、14 行目で `E1013` を 1 件だけ報告します。`let_else` の定義と呼び出しを消したプログラムは、`-O0` と `TSUZURI_SIMPLIFY=off` の `-O3` で `new 310 / next statement / use 310 / drop 310 / res 623 / new 320 / use 320 / drop 320 / next statement / res 643` を出力します（GA70 の修正後は `-O1`〜`-O3` でも同じ出力です）。
+- [x] 欠陥 1 の表の上から 6 行（タプル、レコード、入れ子のタプル、借用を返す関数を通す形、参照の先を分解する形、`let (_, k) = ...`）とエントリファイルの最上位の形が、`tsuzuri check` で `E1013` になります。`let r = ref (mk n)`、`let t = (ref (mk n), 2)`、`let t = id_ref (ref (mk n))` は、今と同じ位置で `E1013` になります。`let _ = ref (mk n)` と場所の借用 `let (r, k) = (ref t, 2)` は受理され、`tsuzuri run Main.tz -O0` の出力が表と一致します。
+- [x] 再現 3a と 3b の `tsuzuri run Main.tz` の出力が、`-O0` と `-O3` で、修正前（「現状」に書いた出力）と一致します。
+- [x] 一時スロットを持たない次のプログラムで、`tsuzuri build Main.tz --emit llvm -O0 -o a.ll` の出力が、修正前のコンパイラの出力と `diff` で一致します（起票時のコンパイラでは `tsuzuri run Main.tz -O0` が `5` を出力します）。
 
   ```text
   def split :: i64 -> i64 = \n -> {
@@ -556,20 +556,20 @@ let cex_lifetime_two_calls ()
       do! IO.puts (str (split 1 + pick (Maybe.Some 2)))
       0
   ```
-- [ ] `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-034` が、既存の 2 つと手順 7 の 6 つのテストで通ります。
-- [ ] `node scripts/check-spec.mjs --write` の後、`node scripts/check-spec.mjs --require-markers` が通り、`spec/rules/OWN.md` の OWN-034 の Tests の列に手順 7 のテストが並びます。
-- [ ] `cargo nextest run --locked --test suite_frontend borrow_syntax` が、手順 8 のテストを含めて通ります（`tests/borrow_syntax.rs` はテストバイナリ `suite_frontend` に入っています。`tests/suite_frontend.rs:6-7`）。`cargo nextest run --locked --test suite_numeric tensor_stats` が通ります。
-- [ ] `node scripts/gen-docs.mjs --check` が通り、`rg -n '呼び出しの一時値' docs/language.md` と `rg -n 'パターンで分解する' docs/language.md` の結果に、OWN-034 の段落（`<!-- rule: OWN-034 -->` の次の行）が含まれます。
-- [ ] `tsuzuri-docs` で、`node scripts/check-docs.mjs docs/ownership/borrowing.md docs/ownership/lifetimes.md docs/ownership/drop.md docs/expressions/bindings-and-values.md` が通ります。
-- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。
+- [x] `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-034` が、既存の 2 つと手順 7 の 6 つのテストで通ります。
+- [x] `node scripts/check-spec.mjs --write` の後、`node scripts/check-spec.mjs --require-markers` が通り、`spec/rules/OWN.md` の OWN-034 の Tests の列に手順 7 のテストが並びます。
+- [x] `cargo nextest run --locked --test suite_frontend borrow_syntax` が、手順 8 のテストを含めて通ります（`tests/borrow_syntax.rs` はテストバイナリ `suite_frontend` に入っています。`tests/suite_frontend.rs:6-7`）。`cargo nextest run --locked --test suite_numeric tensor_stats` が通ります。
+- [x] `node scripts/gen-docs.mjs --check` が通り、`rg -n '呼び出しの一時値' docs/language.md` と `rg -n 'パターンで分解する' docs/language.md` の結果に、OWN-034 の段落（`<!-- rule: OWN-034 -->` の次の行）が含まれます。
+- [x] `tsuzuri-docs` で、`node scripts/check-docs.mjs docs/ownership/borrowing.md docs/ownership/lifetimes.md docs/ownership/drop.md docs/expressions/bindings-and-values.md` が通ります。
+- [x] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。
 
 ## 対象外
 
-- `-O1`〜`-O3` で、簡約パスが `let ... else`・`if let`・`match` の既知コンストラクタのペイロードや呼び出しの引数を `let` 束縛へ移し、一時値を本体より先に解放する欠陥: [GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md)。本チケットは、検査が何を受理するかと、`-O0` での解放の時点を扱います。
-- 書き込み契約の関数が、呼び出しの一時値への参照を別の引数の先へ格納し、呼び出し元が解放後に読む欠陥: [GA69](_completed/GA69-region-contract-stores-borrow-of-temporary.md)。呼び出しの一時値が呼び出しの直後に解放される動作は、本チケットの案 C では変えません。
+- `-O1`〜`-O3` で、簡約パスが `let ... else`・`if let`・`match` の既知コンストラクタのペイロードや呼び出しの引数を `let` 束縛へ移し、一時値を本体より先に解放する欠陥: [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)。本チケットは、検査が何を受理するかと、`-O0` での解放の時点を扱います。
+- 書き込み契約の関数が、呼び出しの一時値への参照を別の引数の先へ格納し、呼び出し元が解放後に読む欠陥: [GA69](GA69-region-contract-stores-borrow-of-temporary.md)。呼び出しの一時値が呼び出しの直後に解放される動作は、本チケットの案 C では変えません。
 - 明示的な `match`・`if let`・`while let`、`for` のパターン、ラムダ式の仮引数のパターンの対象にある一時スロットの寿命。アームの終わりまで生かす今の動作（`tests/borrow_syntax.rs:566-568`）を変えません。
 - パイプラインの左辺に書いた `ref expr`（`ref e |> f`）と、同じ呼び出し `f (ref e)` の解放の時点をそろえる変更。本チケットは、今の動作を文書に書くところまでを扱います。
-- 所有権検査が受理するほかの形: アクティブパターンの認識関数を通したコールバックの複製は [GA74](_completed/GA74-serial-callback-analysis-skips-active-pattern-steps.md)、タプル代入の重複した要素は [GA84](GA84-tuple-assignment-duplicate-element-targets.md)。
+- 所有権検査が受理するほかの形: アクティブパターンの認識関数を通したコールバックの複製は [GA74](GA74-serial-callback-analysis-skips-active-pattern-steps.md)、タプル代入の重複した要素は [GA84](GA84-tuple-assignment-duplicate-element-targets.md)。
 - 完了チケット A48 の `:38` の括弧書きの訂正。完了チケットは履歴なので書き換えず、本チケットの文書の修正で規則を定めます。
 
 ## 追加の調査結果（2026-12-23）
@@ -602,5 +602,15 @@ def main :: unit -> i32 = \() ->
 
 ### 受け入れ条件（追加）
 
-- [ ] 上のプログラムの出力が、`-O0` と `-O3` で変わらず、OWN-034 の段落の説明と合っている。
-- [ ] `tsuzuri explain borrow_of_temporary` が、「一時値は借用できない」とは説明せず、一時値の借用を持ち越せる範囲を説明する。
+- [x] 上のプログラムの出力が、`-O0` と `-O3` で変わらず、OWN-034 の段落の説明と合っている。
+- [x] `tsuzuri explain borrow_of_temporary` が、「一時値は借用できない」とは説明せず、一時値の借用を持ち越せる範囲を説明する。
+
+## 実装と検証（2026-12-27）
+
+- 承認済み D-75（案 A・案 C）に従い実装:
+  - `src/check.rs` / `src/control.rs` / `src/llvm_simplify.rs` / `src/anonymous_union.rs` / `src/llvm_ce_inline.rs` / `src/check/checker_expr.rs`: `TypedMatch.from_let` を追加し、`MatchOrigin::LetDestructuring | MatchOrigin::LetElse` を保持・伝播。
+  - `src/ownership_control.rs`: `eval_match` で `from_let` の対象一時スロットを初期化式終端（プレース別名時はアーム本体前）で閉じ、一時借用の持ち越しを `E1013`（`borrow_of_temporary`）で拒否。
+  - `src/llvm_control.rs` / `src/llvm_forward.rs` / `src/llvm/emitter_expr.rs` / `src/llvm_frame.rs`: `from_let` の対象評価を独立一時スコープで囲み、対象束縛直後（プレース別名時はアーム本体直前）に解放（一時スロットが空の場合は生成 IR 不変）。
+  - 文書・`explain`: `docs/language/03-types-and-memory.md`・`docs/language/05-control-and-expressions.md`・`docs/architecture/04-ownership-and-lowering.md`・`src/explain/borrow_of_temporary.md` を更新。
+  - テスト: `tests/conformance/OWN/OWN-034-*.tz` 6 件追加 + `spec/rules/OWN.md` 更新、`tests/borrow_syntax.rs` に拒否・受理・解放順序テストを追加。
+- 検証: `borrow_syntax::`（15 passed）、`tensor_stats::`（8 passed）、`simplify::`（18 passed）、`conformance.mjs --rule OWN-034`（9/9 ok）、`check-spec.mjs --require-markers`（274 active, 300 tests）、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。

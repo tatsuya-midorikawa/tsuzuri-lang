@@ -1,0 +1,7 @@
+union W {s} = Wrap of ref {s} [i64]
+let v: Vec<i64> = Vec.of_array [1]
+let W.Wrap r = W.Wrap (ref (Vec.to_array v))
+r[0]
+
+// rule: OWN-034
+// expect: check-error E1013 line=3 kind=borrow_of_temporary

@@ -1077,6 +1077,7 @@ impl Checker<'_> {
                 local: subject,
                 value: Box::new(matched),
                 arms,
+                from_let: false,
             })),
             to.clone(),
             span,
@@ -1503,6 +1504,10 @@ impl Checker<'_> {
                 local: subject,
                 value: Box::new(matched),
                 arms: checked,
+                from_let: matches!(
+                    match_origin,
+                    Some(MatchOrigin::LetDestructuring | MatchOrigin::LetElse)
+                ),
             })),
             self.inference
                 .resolve(&result.expect("match has at least one arm")),

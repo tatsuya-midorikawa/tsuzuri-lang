@@ -8919,6 +8919,7 @@ impl<'a> Checker<'a> {
         let kind = TypedExprKind::Match(Box::new(TypedMatch {
             local: subject,
             value: Box::new(checked_right),
+            from_let: false,
             arms: vec![TypedMatchArm {
                 alternatives: vec![PatternAlternative {
                     steps: Vec::new(),
@@ -13962,6 +13963,7 @@ impl<'a> Checker<'a> {
             TypedExprKind::Match(Box::new(TypedMatch {
                 local: subject,
                 value: Box::new(maybe_expr),
+                from_let: false,
                 arms: vec![
                     TypedMatchArm {
                         alternatives: vec![PatternAlternative {
@@ -14688,6 +14690,7 @@ impl<'a> Checker<'a> {
             TypedExprKind::Match(Box::new(TypedMatch {
                 local: subject,
                 value: Box::new(base_borrow),
+                from_let: false,
                 arms: vec![TypedMatchArm {
                     alternatives: vec![PatternAlternative {
                         steps: Vec::new(),

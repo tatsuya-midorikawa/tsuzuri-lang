@@ -1206,6 +1206,7 @@ impl<'a> Checker<'a, '_> {
                     &m.local,
                     &m.value,
                     &m.arms,
+                    m.from_let,
                     live,
                     &during,
                     expression.span,
@@ -1283,11 +1284,13 @@ impl<'a> Checker<'a, '_> {
         self.pointing.extend(saved);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn eval_match(
         &mut self,
         subject: &Local,
         matched: &TypedExpr,
         arms: &[crate::check::TypedMatchArm],
+        from_let: bool,
         live: &BTreeSet<usize>,
         during: &BTreeSet<usize>,
         span: Span,
@@ -1304,9 +1307,33 @@ impl<'a> Checker<'a, '_> {
         live_before_match_arms(self.module, subject.id, arms, &mut after_matched);
         self.stmt_temps.push(Vec::new());
         let temporary = self.alias_source(subject, matched, &after_matched);
-        let scru_temps = self.stmt_temps.pop().unwrap_or_default();
+        let mut scru_temps = self.stmt_temps.pop().unwrap_or_default();
         self.matched_by = outer;
         let temporary = temporary?;
+        let mut aliased_let_temps: Vec<usize> = Vec::new();
+        if from_let && !scru_temps.is_empty() {
+            let aliased_to_temp =
+                !temporary
+                    && self.state.aliases.get(&subject.id).is_some_and(|places| {
+                        places.iter().any(|(p, _)| scru_temps.contains(&p.root))
+                    });
+            if aliased_to_temp {
+                aliased_let_temps = std::mem::take(&mut scru_temps);
+            } else {
+                let subject_val = self
+                    .state
+                    .locals
+                    .get(&subject.id)
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_default();
+                if self.reachable {
+                    self.finish_stmt_temps(&scru_temps, Some(&subject_val), span)?;
+                } else {
+                    self.discard_stmt_temps(&scru_temps);
+                }
+                scru_temps.clear();
+            }
+        }
         let mut pending = self.state.clone();
         let mut pending_reachable = self.reachable;
         let mut exits: Option<State<'a>> = None;
@@ -1652,6 +1679,19 @@ impl<'a> Checker<'a, '_> {
                 } else {
                     false
                 };
+                if !aliased_let_temps.is_empty() {
+                    if self.reachable {
+                        let mut escaping = Value::default();
+                        for id in &entry.ids {
+                            if let Some((_, val)) = self.state.locals.get(id) {
+                                escaping.loans.extend(val.loans.iter().copied());
+                            }
+                        }
+                        self.finish_stmt_temps(&aliased_let_temps, Some(&escaping), span)?;
+                    } else {
+                        self.discard_stmt_temps(&aliased_let_temps);
+                    }
+                }
                 let value = self.eval_scoped(&arm.body, Use::Consume, &live);
                 if pushed_tuple_assign {
                     self.tuple_assign_stack.pop();
