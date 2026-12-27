@@ -97,6 +97,7 @@ impl<'a> Checker<'a> {
             last_value_hints: Vec::new(),
             discarded_do_hints: Vec::new(),
             undecided_borrows: Vec::new(),
+            undecided_discards: Vec::new(),
             deferred_heap_adapters: Vec::new(),
             undecided_compound_targets: Vec::new(),
             undecided_compound_elements: Vec::new(),
@@ -1254,6 +1255,14 @@ impl<'a> Checker<'a> {
                     return Err(error);
                 }
             };
+            if annotation.is_none()
+                && binding.name.text == "_"
+                && binding.name.provenance == Provenance::Generated
+                && binding.pattern.is_none()
+                && matches!(self.inference.resolve(&value.ty), Type::Infer(_))
+            {
+                self.undecided_discards.push((value.ty.clone(), value.span));
+            }
             if self.recovered.len() > from {
                 self.annotation_because(binding, annotation.as_ref(), from, None);
                 if is_unit_expr_stmt(binding)
@@ -11232,6 +11241,7 @@ impl<'a> Checker<'a> {
             return_scope: self.return_scope.clone(),
             computation_depth: self.computation_depth,
             undecided_borrows_len: self.undecided_borrows.len(),
+            undecided_discards_len: self.undecided_discards.len(),
             deferred_heap_adapters_len: self.deferred_heap_adapters.len(),
             undecided_compound_targets_len: self.undecided_compound_targets.len(),
             undecided_compound_elements_len: self.undecided_compound_elements.len(),
@@ -11302,6 +11312,8 @@ impl<'a> Checker<'a> {
         self.return_scope = mark.return_scope;
         self.computation_depth = mark.computation_depth;
         self.undecided_borrows.truncate(mark.undecided_borrows_len);
+        self.undecided_discards
+            .truncate(mark.undecided_discards_len);
         self.deferred_heap_adapters
             .truncate(mark.deferred_heap_adapters_len);
         self.undecided_compound_targets

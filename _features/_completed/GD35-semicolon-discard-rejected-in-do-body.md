@@ -7,10 +7,10 @@
 | 優先度 | P3（コンパイル時の拒否だけで、診断は文の位置を指し、`let _ = x + 10` か `x + 10 \|> ignore` と書けば通る） |
 | 規模 | S |
 | 依存 | GD81（先に直す。「進め方」1 が `式;` の `unit` の注釈を外すので、直す前は、今は実行される `{ do! IO.puts "s"; (if c then { do! … } else { do! … }); 5 }` の `if` のブランチが実行されなくなる。`implicit_prefix` でも GD81 の判定を使う） |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | W46・W43 |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done（2026-12-27） |
 | 起票 | 2026-12-23（別の不具合の検証で見つけ、別の担当が仕様と照らし合わせて確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書の約束に実装を合わせる修正で、今受理されるプログラムの意味は変えない） |
 | 影響 | ビルダー名を省略した本体（関数、ラムダ、`{ }` のブロック、トップレベル、その中の `if`・`for`・`while` の本体）で、最後でない位置の文 `式;`。`tsuzuri check` の段階で起きるので、ターゲットと最適化レベルによらない |
@@ -83,15 +83,21 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` で実行すると、`step`、`step`、`2 2 2` を表示する。
-- [ ] `x + 10;` を、`let!` のある本体、波括弧の本体、トップレベルのコード、`do!` のある関数の中の `if`・`if let`・`for`・`while` の本体の途中に書いたプログラムを、`tsuzuri check` が受理する。
-- [ ] `;` を付けない `x + 10` の行、`do x + 10;`、`Maybe { x + 10; return x }` は、今と同じく `E1003` になる。
-- [ ] `let g = \x -> { x; x + 1 }` のある `do` のない関数が、今と同じように受理される。同じラムダの先頭に `do Debug.print "s"` を足しても受理される。
-- [ ] `do! IO.puts "s"` の後に `unreachable ();` があり、`x * 2` で終わる関数と、`do! IO.puts "s"` の後が `x * 2;` で終わる `i64` の関数が、今と同じように受理される。
-- [ ] `cargo nextest run --locked --test suite_frontend computations::` が通る。
+- [x] `Main.tz` を `tsuzuri run` で実行すると、`step`、`step`、`2 2 2` を表示する。
+- [x] `x + 10;` を、`let!` のある本体、波括弧の本体、トップレベルのコード、`do!` のある関数の中の `if`・`if let`・`for`・`while` の本体の途中に書いたプログラムを、`tsuzuri check` が受理する。
+- [x] `;` を付けない `x + 10` の行、`do x + 10;`、`Maybe { x + 10; return x }` は、今と同じく `E1003` になる。
+- [x] `let g = \x -> { x; x + 1 }` のある `do` のない関数が、今と同じように受理される。同じラムダの先頭に `do Debug.print "s"` を足しても受理される。
+- [x] `do! IO.puts "s"` の後に `unreachable ();` があり、`x * 2` で終わる関数と、`do! IO.puts "s"` の後が `x * 2;` で終わる `i64` の関数が、今と同じように受理される。
+- [x] `cargo nextest run --locked --test suite_frontend computations::` が通る。
 
 ## 対象外
 
 - 値を持つ `if` に付けた `;`（`if x > 0 then x else 2;`）。`do` のない本体では受理されるが、`do` のある本体では、この修正の後も `E1003` になる。`computation_statement` が `if` を式ではなく文として読み、ブランチを `unit` の本体とするからである。`(if x > 0 then x else 2);` と丸括弧で囲めば式の文になり、修正の後は受理される。この制限も、手順 3 で 04 章に書く。
 - 捨てた値が解放される時点（`let _ =` と同じ）。
 - `;` で捨てた `IO` の値への警告。`do!` のない本体でも、今は警告なしに受理される。
+
+## 実装と検証（2026-12-27）
+
+- `src/parser.rs` に `in_named_computation` を追加し、ビルダー名省略本体の途中の式文 `expr;`（`do expr;`・`do! expr |> f;`・最終文・名前付きビルダー本体を除く）を `layout_block` と同じ型注釈なし `let _ = expr` に変換するよう修正。
+- `src/check.rs`・`src/check/checker_expr.rs`・`src/computation.rs`・`src/polymorph.rs` で未定型の破棄値を `undecided_discards` へ記録し、`finish` の `apply_defaults()` 後に未定なら `unit` へ解決、`implicit_prefix` でも GD81 の `discarded_do_hints` を引き継ぐよう統一。
+- 検証: `suite_frontend computations::` 全 48 件通過（`gd35_semicolon_discard_in_implicit_computation_bodies` 含む）、`cargo fmt --check`・`cargo clippy --lib --bins -- -D warnings` 通過。

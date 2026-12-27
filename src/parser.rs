@@ -456,6 +456,9 @@ struct Parser<'a> {
     nesting: usize,
     /// Inside the block of a `tzroutine { }` (TZ02): as in a computation block, a newline ends a `let`.
     in_routine: bool,
+    /// GD35: inside a named computation expression (`Builder { ... }`), where `;` is a statement
+    /// separator and expression statements still require `unit`.
+    in_named_computation: bool,
     /// Directly at the top level of `Program::entry` (outside any nested block or body), where
     /// `let ... else` is rejected (B15).
     in_entry_root: bool,
@@ -577,6 +580,7 @@ impl<'a> Parser<'a> {
             previous_end: 0,
             nesting: 0,
             in_routine: false,
+            in_named_computation: false,
             in_entry_root: false,
             ended_inline_body: None,
             ended_body: None,
@@ -633,6 +637,7 @@ impl<'a> Parser<'a> {
             previous_end: self.previous_end,
             nesting: self.nesting,
             in_routine: self.in_routine,
+            in_named_computation: self.in_named_computation,
             in_entry_root: self.in_entry_root,
             ended_inline_body: None,
             ended_body: self.ended_body,
@@ -2306,6 +2311,7 @@ impl Parser<'_> {
         self.previous_end = self.tokens[self.position.saturating_sub(1)].span.end;
         self.nesting = 0;
         self.in_routine = false;
+        self.in_named_computation = false;
         self.in_entry_root = false;
         self.stop_at_arm = false;
         self.stop_at_arrow = false;
@@ -5924,9 +5930,12 @@ impl Parser<'_> {
 
     fn computation(&mut self, builder: Ident) -> Result<Expr, Diagnostic> {
         let outer = self.in_routine;
+        let outer_named = self.in_named_computation;
         self.in_routine = false;
+        self.in_named_computation = true;
         let body = self.computation_block()?;
         self.in_routine = outer;
+        self.in_named_computation = outer_named;
         let span = builder.span.through(body.span);
         let depth = body.depth + 1;
         self.make(ExprKind::Computation(builder, Box::new(body)), span, depth)
@@ -6028,8 +6037,12 @@ impl Parser<'_> {
         single: bool,
     ) -> Result<Expr, Diagnostic> {
         self.enter()?;
-        let body = self.computation_sequence(indent, single)?;
+        let outer_named = self.in_named_computation;
+        self.in_named_computation = false;
+        let body = self.computation_sequence(indent, single);
+        self.in_named_computation = outer_named;
         self.nesting -= 1;
+        let body = body?;
         let span = body.span;
         let depth = body.depth + 1;
         self.make(
@@ -6141,10 +6154,40 @@ impl Parser<'_> {
             } else {
                 first_statement = Some(stmt_start);
             }
-            let statement = self.computation_statement(ends_recursive_group(&statements))?;
+            let mut statement = self.computation_statement(ends_recursive_group(&statements))?;
             let pending = self.pending_statement.take();
+            let mut had_semicolon = false;
             if !single && !self.computation_end(indent) {
+                had_semicolon = self.at(&TokenKind::Semicolon);
                 self.binding_end(true)?;
+            }
+            if !self.in_named_computation
+                && !single
+                && had_semicolon
+                && pending.is_none()
+                && !statement.do_keyword
+                && !self.computation_end(indent)
+                && matches!(statement.kind, ComputationStatementKind::Expression(_))
+            {
+                if let ComputationStatementKind::Expression(value) = statement.kind {
+                    statement.kind = ComputationStatementKind::Let(
+                        Binding {
+                            name: Ident {
+                                text: "_".into(),
+                                span: value.span,
+                                provenance: Provenance::Generated,
+                            },
+                            pattern: None,
+                            mutable: false,
+                            using: false,
+                            recursion: Recursion::None,
+                            annotation: None,
+                            value,
+                            else_branch: None,
+                        },
+                        false,
+                    );
+                }
             }
             if matches!(
                 statement.kind,
