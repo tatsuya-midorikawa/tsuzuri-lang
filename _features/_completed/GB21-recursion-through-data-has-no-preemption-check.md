@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | TZ10・PR36・PR53 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が約束する検査を足す。値・評価順序・所有権は変わらない） |
 | 影響 | `tzroutine` を起動する native のプログラムのうち、信号によるプリエンプションがないもの。`--backend fast`、`tsuzuri test`・`bench` で確かめた。Windows と、`--emit object`・`shared`・`bitcode` も、仕様では検査だけなので同じになる【推定】 |
@@ -121,13 +121,25 @@ def rec both :: i64 -> i64 = \n ->
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` の `@tz.fn.Main.split` の `entry:` ブロックに `call void @tz.preempt.poll()` がある。`table.steps[0]` を呼ぶ関数と `both` でも同じである。
-- [ ] `@tz.fn.Main.fib` の IR が、修正の前後で変わらない。
-- [ ] 実際にはない循環に検査を入れない: `Main.tz` の IR で、`Channel` を解放する関数（`@tz.fn.$builtin.Channel.__release.*` と `@tz.fn.Channel.$instance.*.drop.*`）に `@tz.preempt.poll` の呼び出しがない。
-- [ ] `Main.tz` を `--backend fast` でビルドして実行すると、`by record` が `by name` の 10 倍以下になる（HEAD `53d32133` では 100 倍以上）。
-- [ ] 「進め方」3 の、`Atomic` を待つ再帰が、`--backend fast`、`TSUZURI_MAXPROCS=1` で終わる。
-- [ ] `tzroutine` を起動しないプログラムの IR が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_concurrency preemption::`、`cargo nextest run --locked --test suite_types dyn_dispatch::`、`node tests/fast_backend.mjs target/debug/tsuzuri` が通る。
+- [x] `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` の `@tz.fn.Main.split` の `entry:` ブロックに `call void @tz.preempt.poll()` がある。`table.steps[0]` を呼ぶ関数と `both` でも同じである。
+- [x] `@tz.fn.Main.fib` の IR が、修正の前後で変わらない。
+- [x] 実際にはない循環に検査を入れない: `Main.tz` の IR で、`Channel` を解放する関数（`@tz.fn.$builtin.Channel.__release.*` と `@tz.fn.Channel.$instance.*.drop.*`）に `@tz.preempt.poll` の呼び出しがない。
+- [x] `Main.tz` を `--backend fast` でビルドして実行すると、`by record` が `by name` の 10 倍以下になる（HEAD `53d32133` では 100 倍以上）。
+- [x] 「進め方」3 の、`Atomic` を待つ再帰が、`--backend fast`、`TSUZURI_MAXPROCS=1` で終わる。
+- [x] `tzroutine` を起動しないプログラムの IR が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_concurrency preemption::`、`cargo nextest run --locked --test suite_types dyn_dispatch::`、`node tests/fast_backend.mjs target/debug/tsuzuri` が通る。
+
+## 実装と検証（2026-12-27）
+
+- **実装**: `src/llvm_concurrency.rs` の `ConcurrencyPlan` に `indirect_call_edges`（`GraphBuilder` の `indirect_calls` と `escaped_by_key` から構築し、仮想ノードのみ経由して実関数の `direct_edges`（Drop 等）は含めない）および `indirect_ir_edges` を追加した。`src/llvm_preempt.rs` の `with_preemption_checks_for` は、直接呼び出し IR グラフの同一閉路内の辺（呼び出し直前に既存の検査が入る辺）を除いたグラフへ `indirect_edges` を足して強連結成分を求め、残った閉路に入る関数（`split`・配列要素経由の `step_arr`・直接再帰と間接再帰を併せ持つ `both`）を `always_entry` と同様に入口検査の対象かつ `heavies` とする。名前だけの直接再帰 `fib` の IR は変わらない。
+- **検証**:
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo test --locked --test suite_concurrency preemption::`: 12 passed（新規 `gb21_recursion_through_data_polls_at_entry_without_false_drop_cycles` で `split`/`step_arr`/`both` の `entry:` 検査、`fib` の非入口・1 回検査、`Channel.__release`/`Drop` の 0 回を確認）。
+  - `cargo test --locked --test suite_types dyn_dispatch::`: 32 passed。
+  - `node tests/fast_backend.mjs target/debug/tsuzuri`: 通過（新規 `GB21: recursion through record field is preempted on fast backend` を含む）。
+  - 再現 `Main.tz`（`--backend fast`）: `TSUZURI_MAXPROCS=1` で `by name: 62 ms` / `by record: 40 ms`、既定 P で `by name: 70 ms` / `by record: 35 ms`。
+- **更新文書**: `docs/architecture/03-frontend-and-types.md`。
+- **変更ファイル**: `src/llvm_concurrency.rs`, `src/llvm_preempt.rs`, `src/llvm.rs`, `docs/architecture/03-frontend-and-types.md`, `tests/preemption.rs`, `tests/fast_backend.mjs`, `_features/_completed/GB21-recursion-through-data-has-no-preemption-check.md`.
 
 ## 対象外
 

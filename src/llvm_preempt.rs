@@ -511,6 +511,13 @@ fn definitions<'a>(lines: &[&'a str]) -> Vec<Definition<'a>> {
 /// The defined functions in a cycle of direct calls, and those that make a heavy call (themselves
 /// or through the defined functions that they call; a function of a cycle is heavy).
 fn classify(calls: &BTreeMap<&str, Vec<Callee>>) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (cycles, heavies, _) = classify_with_sccs(calls);
+    (cycles, heavies)
+}
+
+fn classify_with_sccs<'a>(
+    calls: &BTreeMap<&'a str, Vec<Callee>>,
+) -> (BTreeSet<String>, BTreeSet<String>, BTreeMap<&'a str, usize>) {
     let names: Vec<&str> = calls.keys().copied().collect();
     let index: BTreeMap<&str, usize> = names
         .iter()
@@ -532,9 +539,11 @@ fn classify(calls: &BTreeMap<&str, Vec<Callee>>) -> (BTreeSet<String>, BTreeSet<
     let mut heavy = vec![false; names.len()];
     let mut cycles = BTreeSet::new();
     let mut heavies = BTreeSet::new();
-    for component in components(&edges) {
+    let mut scc_id = BTreeMap::new();
+    for (cid, component) in components(&edges).into_iter().enumerate() {
         let cyclic = component.len() > 1 || edges[component[0]].contains(&component[0]);
         for &member in &component {
+            scc_id.insert(names[member], cid);
             heavy[member] = cyclic
                 || calls[names[member]].contains(&Callee::Heavy)
                 || edges[member].iter().any(|&target| heavy[target]);
@@ -546,7 +555,88 @@ fn classify(calls: &BTreeMap<&str, Vec<Callee>>) -> (BTreeSet<String>, BTreeSet<
             }
         }
     }
-    (cycles, heavies)
+    (cycles, heavies, scc_id)
+}
+
+/// Maps an emitted source function symbol (`@tz.fn.M.f` or `@"tz.fn.M.f.cpu.avx2"`) to its
+/// canonical `@tz.fn.M.f` key for indirect-call edge lookup (GB21).
+fn canonical_source_fn(sym: &str) -> Option<String> {
+    let name = bare(sym);
+    let rest = name.strip_prefix("tz.fn.")?;
+    if let Some((prefix, level)) = rest.rsplit_once(".cpu.")
+        && !level.is_empty()
+        && level
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Some(format!("@tz.fn.{prefix}"));
+    }
+    Some(format!("@tz.fn.{rest}"))
+}
+
+/// GB21: finds functions in any call cycle that is not already broken by a direct-call-cycle edge
+/// (where a poll check is placed before the call). Combines non-same-SCC direct IR edges with
+/// conservative indirect-call edges from `ConcurrencyPlan`.
+fn indirect_cycle_functions(
+    calls: &BTreeMap<&str, Vec<Callee>>,
+    direct_cycles: &BTreeSet<String>,
+    direct_scc: &BTreeMap<&str, usize>,
+    indirect_edges: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    if indirect_edges.is_empty() {
+        return BTreeSet::new();
+    }
+    let names: Vec<&str> = calls.keys().copied().collect();
+    let index: BTreeMap<&str, usize> = names
+        .iter()
+        .enumerate()
+        .map(|(id, name)| (*name, id))
+        .collect();
+    let mut by_canonical: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (id, &name) in names.iter().enumerate() {
+        if let Some(canon) = canonical_source_fn(name) {
+            by_canonical.entry(canon).or_default().push(id);
+        }
+    }
+    let mut rem_edges: Vec<Vec<usize>> = vec![Vec::new(); names.len()];
+    for (u, &name) in names.iter().enumerate() {
+        let mut adj = BTreeSet::new();
+        let u_in_cycle = direct_cycles.contains(name);
+        let u_scc = direct_scc.get(name).copied();
+        for target in &calls[name] {
+            if let Callee::Defined(tname) = target
+                && let Some(&v) = index.get(tname.as_str())
+            {
+                let same_direct_cycle = u_in_cycle
+                    && u_scc.is_some()
+                    && u_scc == direct_scc.get(tname.as_str()).copied();
+                if !same_direct_cycle {
+                    adj.insert(v);
+                }
+            }
+        }
+        if let Some(canon) = canonical_source_fn(name)
+            && let Some(targets) = indirect_edges.get(&canon)
+        {
+            for tcanon in targets {
+                if let Some(vs) = by_canonical.get(tcanon) {
+                    for &v in vs {
+                        adj.insert(v);
+                    }
+                }
+            }
+        }
+        rem_edges[u] = adj.into_iter().collect();
+    }
+    let mut found = BTreeSet::new();
+    for component in components(&rem_edges) {
+        if component.len() > 1 || rem_edges[component[0]].contains(&component[0]) {
+            for member in component {
+                found.insert(names[member].to_owned());
+            }
+        }
+    }
+    found
 }
 
 /// A label line (`name:` or `"name":`, a comment after it allowed), or `None`.
@@ -1245,7 +1335,7 @@ fn check_sites(
 /// functions of `opaque_functions`.
 #[cfg(test)]
 pub(crate) fn with_preemption_checks(ir: String, opaque: &BTreeSet<String>) -> String {
-    with_preemption_checks_for(ir, opaque, &BTreeSet::new(), None)
+    with_preemption_checks_for(ir, opaque, &BTreeSet::new(), &BTreeMap::new(), None)
 }
 
 /// Adds cooperative preemption checks only to source functions in `reachable` (or all source
@@ -1254,6 +1344,7 @@ pub(crate) fn with_preemption_checks_for(
     ir: String,
     opaque: &BTreeSet<String>,
     always_entry: &BTreeSet<String>,
+    indirect_edges: &BTreeMap<String, BTreeSet<String>>,
     reachable: Option<&BTreeSet<String>>,
 ) -> String {
     let lines: Vec<&str> = ir.split_inclusive('\n').collect();
@@ -1269,6 +1360,16 @@ pub(crate) fn with_preemption_checks_for(
             found.push(Callee::Heavy);
         }
         calls.insert(function.name, found);
+    }
+    let (direct_cycles, _, direct_scc) = classify_with_sccs(&calls);
+    let indirect_cycles =
+        indirect_cycle_functions(&calls, &direct_cycles, &direct_scc, indirect_edges);
+    if !indirect_cycles.is_empty() {
+        for name in &indirect_cycles {
+            if let Some(list) = calls.get_mut(name.as_str()) {
+                list.push(Callee::Heavy);
+            }
+        }
     }
     let (cycles, heavies) = classify(&calls);
     // GC21: transitive bulk-write runtime IR functions (`@tz.*`, excluding source & allocators)
@@ -1380,7 +1481,8 @@ pub(crate) fn with_preemption_checks_for(
             continue;
         }
         let is_heavy = heavies.contains(function.name);
-        let force_entry = is_heavy && always_entry.contains(function.name);
+        let force_entry = is_heavy
+            && (always_entry.contains(function.name) || indirect_cycles.contains(function.name));
         let rules = Rules {
             heavy: &heavy,
             recursive: (is_heavy && !force_entry && cycles.contains(function.name))

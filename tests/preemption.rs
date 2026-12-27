@@ -1241,3 +1241,81 @@ fn go n =
         assert!(has_poll(needle), "missing poll in {needle}");
     }
 }
+
+#[test]
+fn gb21_recursion_through_data_polls_at_entry_without_false_drop_cycles() {
+    let source = r#"
+record Rules { split: (ref Rules -> i64 -> i64) }
+record Table { steps: [(ref Table -> i64 -> i64)] }
+
+def split :: ref Rules -> i64 -> i64 = \rules n ->
+    if n < 2 then n else rules.split rules (n - 1) + rules.split rules (n - 2)
+
+def step_arr :: ref Table -> i64 -> i64 = \table n ->
+    if n < 2 then n else table.steps[0] table (n - 1) + table.steps[0] table (n - 2)
+
+def rec both :: i64 -> i64 = \n ->
+    let steps: [(i64 -> i64)] = [both]
+    if n < 2 then n
+    elif n > 1000 then both (n - 1000) + 1
+    else steps[0] (n - 1) + steps[0] (n - 2)
+
+def rec fib :: i64 -> i64 = \n ->
+    if n < 2 then n else fib (n - 1) + fib (n - 2)
+
+export def run :: i64 -> i64
+fn run n =
+    let ch: Channel<i64> = Channel.make 4
+    let out = Channel.share (ref ch)
+    tzroutine {
+        let a = split (ref (Rules { split: split })) n
+        let b = step_arr (ref (Table { steps: [step_arr] })) n
+        let c = both n
+        let d = fib n
+        Channel.send (ref out) (a + b + c + d)
+    }
+    Maybe.or 0 (Channel.recv (ref ch))
+"#;
+    let ir = emit(source);
+    let entry_block = |symbol: &str| -> String {
+        let text = body(&ir, symbol);
+        let after = text.split_once("entry:\n").unwrap().1;
+        after
+            .lines()
+            .take_while(|line| line.starts_with([' ', '\t']))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for sym in [
+        "@tz.fn.Main.split",
+        "@tz.fn.Main.step_arr",
+        "@tz.fn.Main.both",
+    ] {
+        assert!(
+            entry_block(sym).contains(POLL),
+            "{sym} must poll in entry:\n{}",
+            body(&ir, sym)
+        );
+    }
+    // `fib` keeps its check only before the recursive call, never in entry.
+    assert!(!entry_block("@tz.fn.Main.fib").contains(POLL));
+    assert_eq!(polls(&ir, "@tz.fn.Main.fib"), 1);
+    // False drop cycles on Channel release / Drop must not get poll checks.
+    for line in ir.lines() {
+        if line.starts_with("define ")
+            && (line.contains("@tz.fn.$builtin.Channel.__release.")
+                || line.contains("@tz.fn.Channel.$instance."))
+            && let Some(sym) = line
+                .split_once('@')
+                .and_then(|(_, rest)| rest.split_once('('))
+                .map(|(name, _)| format!("@{name}"))
+        {
+            assert_eq!(
+                polls(&ir, &sym),
+                0,
+                "false drop cycle poll in {sym}:\n{}",
+                body(&ir, &sym)
+            );
+        }
+    }
+}
