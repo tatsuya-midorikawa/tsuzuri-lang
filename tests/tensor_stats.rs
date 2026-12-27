@@ -488,3 +488,202 @@ test "gb57_f16_large_linspace_and_linspace_open" =
 "#,
     );
 }
+
+#[test]
+fn gd08_f16_mean_var_cov_and_weighted_average_accuracy() {
+    run_tz_test(
+        r#"using std
+
+test "gd08_f16_mean_var_std_nan_and_average_lengths" =
+    let lut: [f16] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    let one: f16 = 1.0
+    let exp_mean: f16 = 4.5
+    let exp_var: f16 = 8.25
+    let exp_std: f16 = Math.sqrt exp_var
+    for n in [2000, 4000, 65510, 65520, 70000] do
+        let xs = new [f16](n, \i -> lut[i % 10])
+        let t = Tensor.of_array [n] (Array.copy (ref xs))
+        let ones: Tensor<f16> = Tensor.full one [n]
+        let v = Tensor.view (ref t)
+        assert (Array.average (ref xs) == exp_mean)
+        assert (Tensor.mean (ref v) == exp_mean)
+        assert (Tensor.var (ref v) == exp_var)
+        assert (Tensor.std (ref v) == exp_std)
+        assert (Tensor.nanmean (ref v) == exp_mean)
+        assert (Tensor.nanvar (ref v) == exp_var)
+        assert (Tensor.nanstd (ref v) == exp_std)
+        assert (Tensor.average (Tensor.view (ref ones)) (ref v) == exp_mean)
+        // Broadcast scalar weight
+        let w1: Tensor<f16> = Tensor.of_array [1] [one]
+        assert (Tensor.average (Tensor.view (ref w1)) (ref v) == exp_mean)
+
+    // With NaNs present in 70,000+ elements
+    let nan16: f16 = (0.0 / 0.0) as f16
+    let with_nans = Tensor.init [70010] (\i -> if i < 10 then nan16 else lut[(i - 10) % 10])
+    let wnv = Tensor.view (ref with_nans)
+    assert (Tensor.nanmean (ref wnv) == exp_mean)
+    assert (Tensor.nanvar (ref wnv) == exp_var)
+    assert (Tensor.nanstd (ref wnv) == exp_std)
+
+test "gd08_f16_cov_and_corrcoef_large_and_strided" =
+    let lut: [f16] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    let n = 70000
+    let row0 = new [f16](n, \i -> lut[i % 10])
+    let row1 = new [f16](n, \i -> lut[9 - (i % 10)])
+    let data = Array.append (ref row0) (ref row1)
+    let m = Tensor.of_array [2, n] data
+    let mv = Tensor.view (ref m)
+    let c = Tensor.to_array (Tensor.cov_with true 0 (ref mv))
+    assert (c[0] == (8.25 as f16) && c[1] == (-8.25 as f16) && c[2] == (-8.25 as f16) && c[3] == (8.25 as f16))
+    let c1 = Tensor.to_array (Tensor.cov (ref mv))
+    assert (!(Math.is_nan c1[0]) && c1[0] == (8.25 as f16))
+    let r = Tensor.to_array (Tensor.corrcoef (ref mv))
+    assert (r[0] == (1.0 as f16) && !(Math.is_nan r[1]) && r[1] < (-0.99 as f16) && r[3] == (1.0 as f16))
+
+    // Exact-sqrt variance (var = 4.0, std = 2.0) gives exact corrcoef = [1, -1, -1, 1] at 70,000 elements
+    let e0 = new [f16](n, \i -> if i % 2 == 0 then (0.0 as f16) else (4.0 as f16))
+    let e1 = new [f16](n, \i -> if i % 2 == 0 then (4.0 as f16) else (0.0 as f16))
+    let em = Tensor.of_array [2, n] (Array.append (ref e0) (ref e1))
+    let er = Tensor.to_array (Tensor.corrcoef (Tensor.view (ref em)))
+    assert (er == [1.0 as f16, -1.0 as f16, -1.0 as f16, 1.0 as f16])
+
+    // Transposed view (rowvar = false, non-unit obs stride)
+    let tr = Tensor.transpose (ref mv)
+    let ct = Tensor.to_array (Tensor.cov_with false 0 (ref tr))
+    assert (ct[0] == (8.25 as f16) && ct[1] == (-8.25 as f16) && ct[2] == (-8.25 as f16) && ct[3] == (8.25 as f16))
+
+    // 1-D cov at 70,000 elements
+    let v1 = Tensor.of_array [n] row0
+    let c1d = Tensor.to_array (Tensor.cov_with true 0 (Tensor.view (ref v1)))
+    assert (c1d == [8.25 as f16])
+
+test "gd08_f16_average_axis_tiles_broadcast_and_transposed" =
+    let lut: [f16] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    let rows = 10
+    let cols = 300
+    // Crosses 256-column tile boundary: element (r, c) = lut[(r + c) % 10]
+    // Every column has all 10 values 0..9 -> unweighted mean is 4.5
+    let m = Tensor.init [rows, cols] (\idx -> lut[((idx / cols) + (idx % cols)) % 10])
+    let mv = Tensor.view (ref m)
+    let ones_full: Tensor<f16> = Tensor.full (1.0 as f16) [rows, cols]
+    let res_same = Tensor.to_array (Tensor.average_axis 0 (Tensor.view (ref ones_full)) (ref mv))
+    assert (res_same.length == cols)
+    for j in 0i64 ..< cols do assert (res_same[j] == (4.5 as f16))
+
+    // Broadcast weights: [rows, 1] and [1, cols]
+    let w_col: Tensor<f16> = Tensor.full (1.0 as f16) [rows, 1]
+    let res_bcast = Tensor.to_array (Tensor.average_axis 0 (Tensor.view (ref w_col)) (ref mv))
+    assert (res_bcast.length == cols)
+    for j in 0i64 ..< cols do assert (res_bcast[j] == (4.5 as f16))
+
+    // 1-D axis weights along axis 0 (inner > 1, crossing 256-column tile boundary)
+    let w_1d: Tensor<f16> = Tensor.full (1.0 as f16) [rows]
+    let res_1d = Tensor.to_array (Tensor.average_axis 0 (Tensor.view (ref w_1d)) (ref mv))
+    assert (res_1d.length == cols)
+    for j in 0i64 ..< cols do assert (res_1d[j] == (4.5 as f16))
+
+    // Along axis 1 (inner == 1): 300 elements per row = 30 copies of 0..9 -> mean is 4.5
+    let w_1d_cols: Tensor<f16> = Tensor.full (1.0 as f16) [cols]
+    let res_ax1_1d = Tensor.to_array (Tensor.average_axis 1 (Tensor.view (ref w_1d_cols)) (ref mv))
+    assert (res_ax1_1d.length == rows)
+    for i in 0i64 ..< rows do assert (res_ax1_1d[i] == (4.5 as f16))
+    let res_ax1_full = Tensor.to_array (Tensor.average_axis 1 (Tensor.view (ref ones_full)) (ref mv))
+    for i in 0i64 ..< rows do assert (res_ax1_full[i] == (4.5 as f16))
+
+    // Transposed (non-contiguous) view: [300, 10], axis 1 reduces the 10-element dimension
+    let tr = Tensor.transpose (ref mv)
+    let res_tr1 = Tensor.to_array (Tensor.average_axis 1 (Tensor.view (ref w_1d)) (ref tr))
+    assert (res_tr1.length == cols)
+    for j in 0i64 ..< cols do assert (res_tr1[j] == (4.5 as f16))
+    let w_tr: Tensor<f16> = Tensor.full (1.0 as f16) [1, rows]
+    let res_tr_bcast = Tensor.to_array (Tensor.average_axis 1 (Tensor.view (ref w_tr)) (ref tr))
+    for j in 0i64 ..< cols do assert (res_tr_bcast[j] == (4.5 as f16))
+
+    // Large axis 0 with 65,520 rows x 2 cols so weight sum overflows f16 if not accumulated in f64
+    let big = Tensor.init [65520, 2] (\idx -> lut[(idx / 2) % 10])
+    let bw: Tensor<f16> = Tensor.full (1.0 as f16) [65520]
+    let res_big = Tensor.to_array (Tensor.average_axis 0 (Tensor.view (ref bw)) (Tensor.view (ref big)))
+    assert (res_big == [4.5 as f16, 4.5 as f16])
+"#,
+    );
+
+    assert_tz_traps(
+        "f16_zero_weight_average",
+        "let w: Tensor<f16> = Tensor.of_array [2] [1.0, -1.0]\n    let x: Tensor<f16> = Tensor.of_array [2] [2.0, 4.0]\n    let _ = Tensor.average (Tensor.view (ref w)) (Tensor.view (ref x))",
+    );
+    assert_tz_traps(
+        "f16_zero_weight_average_axis",
+        "let w: Tensor<f16> = Tensor.of_array [2, 2] [1.0, 1.0, -1.0, 1.0]\n    let x: Tensor<f16> = Tensor.of_array [2, 2] [2.0, 4.0, 6.0, 8.0]\n    let _ = Tensor.average_axis 0 (Tensor.view (ref w)) (Tensor.view (ref x))",
+    );
+    assert_tz_traps(
+        "f16_bad_shape_average",
+        "let w: Tensor<f16> = Tensor.of_array [3] [1.0, 1.0, 1.0]\n    let x: Tensor<f16> = Tensor.of_array [2] [2.0, 4.0]\n    let _ = Tensor.average (Tensor.view (ref w)) (Tensor.view (ref x))",
+    );
+}
+
+#[test]
+fn gd08_wasm_o0_and_o3_f16_statistics_match_native() {
+    let src = r#"export def verify_gd08_wasm :: own i64 -> i64
+fn verify_gd08_wasm seed =
+    let lut: [f16] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    let n = 65520
+    let xs = new [f16](n, \i -> lut[i % 10])
+    let t = Tensor.of_array [n] (Array.copy (ref xs))
+    let ones: Tensor<f16> = Tensor.full (1.0 as f16) [n]
+    let v = Tensor.view (ref t)
+    let a = Array.average (ref xs)
+    let m = Tensor.mean (ref v)
+    let vr = Tensor.var (ref v)
+    let nm = Tensor.nanmean (ref v)
+    let nv = Tensor.nanvar (ref v)
+    let av = Tensor.average (Tensor.view (ref ones)) (ref v)
+    let exp_m: f16 = 4.5
+    let exp_v: f16 = 8.25
+    if a == exp_m && m == exp_m && vr == exp_v && nm == exp_m && nv == exp_v && av == exp_m then 42 + seed
+    else 0
+
+verify_gd08_wasm 0
+"#;
+    for opt in ["-O0", "-O3"] {
+        let root = scratch_dir("gd08-wasm");
+        std::fs::create_dir_all(&root).unwrap();
+        let src_path = root.join("Main.tz");
+        std::fs::write(&src_path, src).unwrap();
+        let wasm_path = root.join("out.wasm");
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args([
+                "build",
+                opt,
+                "--target",
+                "wasm32-unknown-unknown",
+                src_path.to_str().unwrap(),
+                "-o",
+                wasm_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "gd08 wasm build {opt} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let js = format!(
+            "const fs = require('node:fs');\n\
+             const bytes = fs.readFileSync({});\n\
+             const imports = {{ tsuzuri_trap: {{ trap: () => {{ throw new Error('wasm trap'); }} }} }};\n\
+             WebAssembly.instantiate(bytes, imports).then(({{ instance }}) => {{\n\
+               const res = instance.exports.tz_verify_gd08_wasm(0n);\n\
+               if (BigInt(res) !== 42n) {{ console.error('got', res); process.exit(1); }}\n\
+             }}).catch(e => {{ console.error(e); process.exit(1); }});",
+            serde_json::to_string(wasm_path.to_str().unwrap()).unwrap()
+        );
+        let run = Command::new("node").args(["-e", &js]).output().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            run.status.success(),
+            "gd08 wasm run {opt} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}

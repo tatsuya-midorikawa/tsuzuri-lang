@@ -11240,9 +11240,34 @@ pub fn reserved_type_name(name: &str) -> bool {
         || polymorph::BUILTIN_CLASSES.contains(&name)
 }
 
-/// Checks the type parameters that a record or union declares.
+/// Checks whether `expr` is an `i64` integer literal (optionally signed with unary `-`/`+`).
+fn is_i64_int_literal(expr: &TypedExpr) -> bool {
+    expr.ty == Type::I64
+        && (matches!(expr.kind, TypedExprKind::Int(_))
+            || matches!(
+                &expr.kind,
+                TypedExprKind::Unary(UnaryOp::Negate | UnaryOp::Plus, inner)
+                    if inner.ty == Type::I64 && matches!(inner.kind, TypedExprKind::Int(_))
+            ))
+}
+
+/// Checks whether `expr` mentions a compile-time parameter or a monomorphization-time float range
+/// check (`Math.is_infinite (<i64 literal> as 'a)`).
 fn body_mentions_const_param(expr: &TypedExpr) -> bool {
-    if matches!(expr.kind, TypedExprKind::ConstParam(_)) {
+    if matches!(expr.kind, TypedExprKind::ConstParam(_))
+        || matches!(
+            &expr.kind,
+            TypedExprKind::Call(callee, args)
+                if matches!(
+                    &callee.kind,
+                    TypedExprKind::Function(FunctionRef::Builtin(instance))
+                        if instance.builtin == Builtin::MathIsInfinite
+                ) && matches!(
+                    args.as_slice(),
+                    [arg] if matches!(&arg.kind, TypedExprKind::Cast(inner) if is_i64_int_literal(inner))
+                )
+        )
+    {
         return true;
     }
     let mut found = false;

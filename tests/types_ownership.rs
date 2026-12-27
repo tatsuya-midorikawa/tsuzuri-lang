@@ -293,7 +293,6 @@ fn retains_exact_software_conversions_for_wide_and_decimal_types() {
         ("i128u", "f64"),
         ("f64", "i128"),
         ("f32", "i128u"),
-        ("f16", "f32"),
         ("f64", "f16"),
         ("f128", "f64"),
         ("i64", "f128"),

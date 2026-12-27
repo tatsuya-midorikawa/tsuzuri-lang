@@ -3859,6 +3859,24 @@ fn substitute_and_prune_const(
                 expr.kind = folded;
             }
         }
+        TypedExprKind::Call(callee, args) => {
+            substitute_and_prune_const(callee, substitutions, checked_arith);
+            for arg in args.iter_mut() {
+                substitute_and_prune_const(arg, substitutions, checked_arith);
+            }
+            if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+                && instance.builtin == Builtin::MathIsInfinite
+                && let [arg] = args.as_slice()
+                && let TypedExprKind::Cast(inner) = &arg.kind
+                && inner.ty == Type::I64
+                && let TypedExprKind::Int(raw) = inner.kind
+                && matches!(arg.ty, Type::Binary(_) | Type::Decimal(_))
+            {
+                let value = raw as i64;
+                let is_inf = arg.ty == Type::Binary(16) && value.unsigned_abs() >= 65520;
+                expr.kind = TypedExprKind::Bool(is_inf);
+            }
+        }
         TypedExprKind::Length(array) => {
             substitute_and_prune_const(array, substitutions, checked_arith);
             if matches!(

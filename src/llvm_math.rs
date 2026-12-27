@@ -459,20 +459,67 @@ impl FunctionEmitter<'_, '_> {
         self.value(format!("select i1 {input_nan}, i16 {input}, i16 {result}"))
     }
 
-    /// `value as to` between f16 and f32 or f64 when the path computes it in `half`, otherwise
-    /// `None`. A NaN input gives the canonical quiet NaN of the target with the input's sign, and
-    /// the payload is dropped.
+    /// `value as to` between f16 and f32 or f64. Widening uses `half` when `path.widens()` holds
+    /// and an inline integer + scale multiply otherwise; narrowing uses `half` when
+    /// `path.narrows_from` holds and returns `None` otherwise. A NaN input gives the canonical
+    /// quiet NaN of the target with the input's sign, and the payload is dropped.
     pub(super) fn half_cast(&mut self, from: &Type, to: &Type, value: &str) -> Option<String> {
         let path = self.globals.f16;
         match (from, to) {
-            (Type::Binary(16), Type::Binary(bits @ (32 | 64))) if path.widens() => {
-                Some(self.half_widen(value, *bits))
-            }
+            (Type::Binary(16), Type::Binary(bits @ (32 | 64))) => Some(if path.widens() {
+                self.half_widen(value, *bits)
+            } else {
+                self.half_widen_soft(value, *bits)
+            }),
             (Type::Binary(bits @ (32 | 64)), Type::Binary(16)) if path.narrows_from(*bits) => {
                 Some(self.half_narrow(value, *bits))
             }
             _ => None,
         }
+    }
+
+    fn half_widen_soft(&mut self, value: &str, bits: u16) -> String {
+        let (float, integer, mantissa_shift, scale, inf_bits, qnan_bits, sign_shift) = if bits == 32
+        {
+            (
+                "float",
+                "i32",
+                13,
+                "0x46F0000000000000",
+                0x7F80_0000_u64,
+                0x7FC0_0000_u64,
+                16,
+            )
+        } else {
+            (
+                "double",
+                "i64",
+                42,
+                "0x7EF0000000000000",
+                0x7FF0_0000_0000_0000_u64,
+                0x7FF8_0000_0000_0000_u64,
+                48,
+            )
+        };
+        let magnitude = self.value(format!("and i16 {value}, 32767"));
+        let wide_mag = self.value(format!("zext i16 {magnitude} to {integer}"));
+        let shifted = self.value(format!("shl {integer} {wide_mag}, {mantissa_shift}"));
+        let unscaled = self.value(format!("bitcast {integer} {shifted} to {float}"));
+        let scaled = self.value(format!("fmul {float} {unscaled}, {scale}"));
+        let finite = self.value(format!("bitcast {float} {scaled} to {integer}"));
+        let is_nan = self.value(format!("icmp ugt i16 {magnitude}, 31744"));
+        let special = self.value(format!(
+            "select i1 {is_nan}, {integer} {qnan_bits}, {integer} {inf_bits}"
+        ));
+        let is_finite = self.value(format!("icmp ult i16 {magnitude}, 31744"));
+        let body = self.value(format!(
+            "select i1 {is_finite}, {integer} {finite}, {integer} {special}"
+        ));
+        let sign16 = self.value(format!("and i16 {value}, -32768"));
+        let sign_wide = self.value(format!("zext i16 {sign16} to {integer}"));
+        let sign = self.value(format!("shl {integer} {sign_wide}, {sign_shift}"));
+        let combined = self.value(format!("or {integer} {body}, {sign}"));
+        self.value(format!("bitcast {integer} {combined} to {float}"))
     }
 
     fn half_widen(&mut self, value: &str, bits: u16) -> String {
