@@ -2114,13 +2114,25 @@ pub fn tzlib_output_error(emit: Emit, output: &Path) -> Option<Diagnostic> {
 /// The error for an output path that `--emit app` cannot use (M15): the bundle is a directory `Name.app`,
 /// and `Name` names its executable (`Contents/MacOS/Name` and `CFBundleExecutable`).
 pub fn app_output_error(emit: Emit, output: &Path) -> Option<Diagnostic> {
-    if emit != Emit::App || app_executable_name(output).is_some() {
+    if emit != Emit::App {
         return None;
     }
-    Some(driver_error_of(
-        DiagnosticKind::OutputExtensionInvalid,
-        "app output must end with '.app'; its file name, without the extension, names the executable",
-    ))
+    let Some(stem) = app_executable_name(output) else {
+        return Some(driver_error_of(
+            DiagnosticKind::OutputExtensionInvalid,
+            "app output must end with '.app'; its file name, without the extension, names the executable",
+        ));
+    };
+    if let Some(bad) = stem.chars().find(|&c| !crate::plist::xml_character(c)) {
+        return Some(driver_error_of(
+            DiagnosticKind::OutputExtensionInvalid,
+            format!(
+                "app output name cannot be written to Info.plist: it contains non-XML character U+{:04X}",
+                bad as u32
+            ),
+        ));
+    }
+    None
 }
 
 /// `Name` of a bundle path `…/Name.app`.

@@ -203,6 +203,17 @@ pub fn read(bytes: &[u8]) -> Result<Value, String> {
             "it is larger than {MAX_BYTES} bytes (1 MiB), the limit of a property list here"
         ));
     }
+    read_unbounded(bytes)
+}
+
+/// Reads an XML property list without enforcing [`MAX_BYTES`], for reading existing bundle
+/// `Info.plist` files whose XML escaping and indentation can exceed the 1 MiB user-input limit.
+pub fn read_unbounded(bytes: &[u8]) -> Result<Value, String> {
+    if bytes.starts_with(b"bplist") {
+        return Err(
+            "it is a binary property list; convert it with 'plutil -convert xml1 <file>'".into(),
+        );
+    }
     let text = std::str::from_utf8(bytes)
         .map_err(|_| "it is not UTF-8; save it as an XML property list in UTF-8".to_owned())?;
     let mut reader = Reader {
@@ -214,6 +225,14 @@ pub fn read(bytes: &[u8]) -> Result<Value, String> {
 /// Reads an XML property list whose top-level value is a dictionary.
 pub fn read_dictionary(bytes: &[u8]) -> Result<Dictionary, String> {
     match read(bytes)? {
+        Value::Dict(entries) => Ok(entries),
+        _ => Err("its top-level value must be a <dict>".into()),
+    }
+}
+
+/// Reads an XML property list whose top-level value is a dictionary, without enforcing [`MAX_BYTES`].
+pub fn read_dictionary_unbounded(bytes: &[u8]) -> Result<Dictionary, String> {
+    match read_unbounded(bytes)? {
         Value::Dict(entries) => Ok(entries),
         _ => Err("its top-level value must be a <dict>".into()),
     }
@@ -553,7 +572,7 @@ impl<'a> Reader<'a> {
 }
 
 /// The characters of XML 1.0 text.
-fn xml_character(character: char) -> bool {
+pub fn xml_character(character: char) -> bool {
     matches!(character, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
 }
 

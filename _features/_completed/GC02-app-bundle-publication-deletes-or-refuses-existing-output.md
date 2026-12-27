@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | M15・M16 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様が書いている動作に合わせる修正。XML に書けない文字を名前で拒むようになるが、仕様は `Info.plist` が XML だと約束している） |
 | 影響 | macOS の `tsuzuri build --emit app`。ほかの `--emit` には影響しない |
@@ -96,14 +96,31 @@ big/Main.tz:1:1: error[E2003]: 'Big.app' exists and is not a bundle that tsuzuri
 
 ## 受け入れ条件
 
-- [ ] `publish` に、ファイルのあるディレクトリが出力先にある項目を `previous = false` で渡すと、`cannot publish output` の誤りを返し、そのディレクトリとファイルが残る。
-- [ ] `publish` に、今回の `bundle_id` の条件と `previous = true` で、別の `bundle_id` のバンドルがある出力先を渡すと、誤りを返し、そのバンドルが残る。
-- [ ] `race.sh` が何も出力せずに 40 回を終える。
-- [ ] B の `Big.app` のコマンドが、2 回とも `exit 0` で終わる。
-- [ ] `[macos] name` に U+FFFE を書くと `E0002`、`-o` の名前に U+0001 を書くと `E2000` になり、どちらも出力先に何も作らない。
-- [ ] 識別子の違うバンドル、`Info.plist` のないディレクトリ、ファイル、シンボリックリンクは、今と同じく `E2003` で残る（`node tests/macos_bundle.mjs target/debug/tsuzuri --stage bundle`）。
+- [x] `publish` に、ファイルのあるディレクトリが出力先にある項目を `previous = false` で渡すと、`cannot publish output` の誤りを返し、そのディレクトリとファイルが残る。
+- [x] `publish` に、今回の `bundle_id` の条件と `previous = true` で、別の `bundle_id` のバンドルがある出力先を渡すと、誤りを返し、そのバンドルが残る。
+- [x] `race.sh` が何も出力せずに 40 回を終える。
+- [x] B の `Big.app` のコマンドが、2 回とも `exit 0` で終わる。
+- [x] `[macos] name` に U+FFFE を書くと `E0002`、`-o` の名前に U+0001 を書くと `E2000` になり、どちらも出力先に何も作らない。
+- [x] 識別子の違うバンドル、`Info.plist` のないディレクトリ、ファイル、シンボリックリンクは、今と同じく `E2003` で残る（`node tests/macos_bundle.mjs target/debug/tsuzuri --stage bundle`）。
 
 ## 対象外
 
 - 同じ出力先への同時のビルドを、待たせて順に実行すること。負けたビルドが誤りで終わる動作は変えない。
 - 2 つ目以降の出力（`Name.app.dSYM`・`Name.app.trap.json`）の配置が失敗し、その間に別のビルドが、配置済みの `Name.app` を置き換えた場合。モデルは出力が 1 つの場合だけを調べた。
+
+## 実装と検証（2026-12-27）
+
+- 実施内容:
+  1. `src/app_bundle.rs` の `publish` で、配置の `rename` に失敗した項目を `published` に入れないようにし、退避（`previous-<index>`）直後に所有者（`Ownership`）を再確認して一致しなければ元の場所へ戻して `E2003` を返すよう修正した。退避の復元時に出力先がふさがっている場合は上書きせず `temporary.keep()` で一時ディレクトリを残す。
+  2. `src/plist.rs` に上限なしの `read_unbounded` / `read_dictionary_unbounded` を分離し、`src/app_bundle.rs` の `existing_info` が 1 MiB 超の生成済み `Info.plist` を読めるようにした。`xml_character` を公開した。
+  3. `src/package.rs` の `[macos] name` 検査（`E0002`）と `src/driver.rs` の `app_output_error`（`E2000`）で `plist::xml_character` を満たさない文字を拒むよう修正した。
+  4. `docs/language/06-numerics-recursion-abi.md` の `--emit app` の `-o` 説明と `[macos] name` の仕様を更新した（`tsuzuri-docs` の `compiler/macos-app-bundle.md` は別リポジトリのため同期対象として記録）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: passed
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+  - `cargo nextest run --locked --status-level pass --lib -E 'test(app_bundle::)'`: 4 passed (4 run)
+  - `cargo nextest run --locked --status-level pass --test suite_ffi -E 'test(macos_bundle::)'`: 12 passed (12 run)
+  - `cargo nextest run --locked --status-level pass --test suite_tooling -E 'test(packages::) & test(macos)'`: 1 passed (1 run)
+  - `node tests/macos_bundle.mjs target/debug/tsuzuri --stage bundle`: passed
+  - `race.sh` 相当の 40 回同時ビルド試験: `race_40_rounds_fail=0 both_ok=14 one_ok=26`
+- 変更したファイル: `src/app_bundle.rs`, `src/plist.rs`, `src/package.rs`, `src/driver.rs`, `tests/macos_bundle.rs`, `tests/packages.rs`, `tests/macos_bundle.mjs`, `docs/language/06-numerics-recursion-abi.md`, `_features/_completed/GC02-app-bundle-publication-deletes-or-refuses-existing-output.md`, `_features/_completed/GC02-appendix-model.md`
