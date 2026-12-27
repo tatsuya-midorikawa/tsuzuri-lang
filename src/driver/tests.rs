@@ -3769,4 +3769,66 @@ mod tests {
         };
         assert!(!mixed.is_cacheable());
     }
+
+    #[test]
+    fn mach_o_thinlto_link_args() {
+        let cache_dir = Path::new("/tmp/tsuzuri-cache/thinlto");
+        let to_strings = |args: Vec<OsString>| -> Vec<String> {
+            args.into_iter()
+                .map(|arg| arg.to_string_lossy().replace('\\', "/"))
+                .collect()
+        };
+
+        // Apple ld64: unchanged flags with and without cache.
+        assert_eq!(
+            to_strings(super::mach_o_thinlto_link_args(
+                OptLevel::O3,
+                false,
+                4,
+                Some(cache_dir),
+            )),
+            vec![
+                "-O3",
+                "-flto=thin",
+                "-Wl,-cache_path_lto,/tmp/tsuzuri-cache/thinlto",
+            ]
+        );
+        assert_eq!(
+            to_strings(super::mach_o_thinlto_link_args(
+                OptLevel::O1,
+                false,
+                4,
+                None
+            )),
+            vec!["-O1", "-flto=thin"]
+        );
+
+        // ld64.lld: uses `-cache_path_lto` (never ELF `--thinlto-cache-dir=`), plus jobs & policy.
+        let lld_cached = to_strings(super::mach_o_thinlto_link_args(
+            OptLevel::O3,
+            true,
+            4,
+            Some(cache_dir),
+        ));
+        assert_eq!(
+            lld_cached,
+            vec![
+                "-O3",
+                "-flto=thin",
+                "-Wl,--thinlto-jobs=4",
+                "-Wl,-cache_path_lto,/tmp/tsuzuri-cache/thinlto",
+                "-Wl,--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m",
+            ]
+        );
+        assert!(
+            !lld_cached
+                .iter()
+                .any(|arg| arg.contains("--thinlto-cache-dir")),
+            "Mach-O LLD must not receive ELF --thinlto-cache-dir: {lld_cached:?}"
+        );
+        assert_eq!(
+            to_strings(super::mach_o_thinlto_link_args(OptLevel::O1, true, 4, None)),
+            vec!["-O1", "-flto=thin", "-Wl,--thinlto-jobs=4"]
+        );
+    }
 }
