@@ -1230,3 +1230,140 @@ got.cell.value
 "#;
     analyze(fn_field).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
 }
+
+#[test]
+fn gb53_small_vec_nan_ordering_matches_slice() {
+    let source = r#"
+test "GB53 repro E and SmallVec NaN comparison matches slice" =
+    let nan = 0.0 / 0.0
+    let x: SmallVec<f64, 4> = SmallVec.of_array [nan]
+    let y: SmallVec<f64, 4> = SmallVec.of_array [1.0]
+    Test.equal (ref (x < y)) (ref (SmallVec.as_slice (ref x) < SmallVec.as_slice (ref y)))
+    Test.equal (ref (x <= y)) (ref (SmallVec.as_slice (ref x) <= SmallVec.as_slice (ref y)))
+    Test.equal (ref (x > y)) (ref (SmallVec.as_slice (ref x) > SmallVec.as_slice (ref y)))
+    Test.equal (ref (x >= y)) (ref (SmallVec.as_slice (ref x) >= SmallVec.as_slice (ref y)))
+    Test.is_true (!(x <= y))
+    Test.is_true (!(x >= y))
+
+    let a: SmallVec<f64, 4> = SmallVec.of_array [nan, 9.0]
+    let b: SmallVec<f64, 4> = SmallVec.of_array [1.0, 1.0]
+    Test.is_true (!(a > b))
+    Test.is_true (!(a < b))
+    Test.is_true (!(a <= b))
+    Test.is_true (!(a >= b))
+
+    let c: SmallVec<f64, 4> = SmallVec.of_array [2.0, 0.0]
+    let d: SmallVec<f64, 4> = SmallVec.of_array [nan, 1.0]
+    let e: SmallVec<f64, 4> = SmallVec.of_array [1.0, 2.0]
+    Test.is_true (!(c < d))
+    Test.is_true (!(d < e))
+    Test.is_true (e < c)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let outcome = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+        assert_eq!(outcome.results.len(), 1);
+        assert!(
+            outcome.results[0].failure.is_none(),
+            "{target:?} -O{optimization}: {:?}\n{}",
+            outcome.results[0].failure,
+            outcome.results[0].output
+        );
+    }
+
+    // Reflexive keys (i64, string) must not instantiate `key_order_nan`.
+    let sort_reflexive = r#"
+export def run :: i64
+fn run =
+    let a = Array.sort_by (\x -> x) [3i64, 1, 2]
+    let b = Array.rsort_by (\x -> $"{x}") [3i64, 1, 2]
+    let mut c = [3i64, 1, 2]
+    Array.sort_by_mut (\x -> x) (ref mut c)
+    a[0] + b[0] + c[0]
+"#;
+    let ir_mod = analyze(sort_reflexive).unwrap();
+    let ir = llvm::emit_target(&ir_mod, llvm::Entry::Library, false).unwrap();
+    assert!(
+        !ir.contains("key_order_nan"),
+        "key_order_nan leaked into i64/string IR"
+    );
+}
+
+#[test]
+fn gb53_copilot_r1_preserves_handwritten_ne_effects_and_mutated_float_facts() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Logged { id: i64, hits: Arc<Mutex<i64>> }
+instance Eq<Logged> {
+    fn eq a b = a.id == b.id
+    fn ne a b =
+        Mutex.with_lock (Arc.get (ref a.hits)) (\c -> { deref c = deref c + 1; () })
+        a.id != b.id
+}
+
+def set_nan :: ref mut f64 -> unit = \r -> { deref r = 0.0 / 0.0; () }
+
+test "gb53 handwritten Eq.ne side effects and float mutation invalidation" =
+    let hits = Arc.new (Mutex.create 0i64)
+    let item = Logged { id: 7, hits: Arc.share (ref hits) }
+    let ne1 = Eq.ne (ref item) (ref item)
+    let ne2 = item != item
+    let pair = (1i64, Logged { id: 7, hits: Arc.share (ref hits) })
+    let ne3 = pair != pair
+    let count = Mutex.with_lock (Arc.get (ref hits)) (\c -> deref c)
+    Test.is_true (!ne1 && !ne2 && !ne3 && count == 3)
+
+    let mut x = 1.0
+    let r1 = if x > 0.0 && { x = 0.0 / 0.0; true } then x == x else true
+    Test.is_true (!r1)
+
+    let mut y = 1.0
+    let r2 = if y > 0.0 then { set_nan (ref mut y); y == y } else true
+    Test.is_true (!r2)
+
+    let mut z = 1.0
+    let r3 = if z > 0.0 && { set_nan (ref mut z); true } then z == z else true
+    Test.is_true (!r3)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0u8, 3u8] {
+        let outcome = run_tests(
+            &module,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("-O{optimization}: {}", e.message));
+        assert_eq!(outcome.results.len(), 1);
+        assert!(
+            outcome.results[0].failure.is_none(),
+            "-O{optimization}: {:?}\n{}",
+            outcome.results[0].failure,
+            outcome.results[0].output
+        );
+    }
+
+    let cmp_rhs_mut = r#"
+def f :: unit -> bool = \_ ->
+    let mut z = 1.0
+    if z > { z = 0.0 / 0.0; 0.0 } then z == z else true
+"#;
+    let err = analyze(cmp_rhs_mut).expect_err("mutating left float operand in comparison RHS");
+    assert_eq!(err.code, "E1014");
+}

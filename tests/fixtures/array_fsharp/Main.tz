@@ -644,13 +644,11 @@ test "sort_by sort_by_descending sort_in_place_by put NaN keys last like sort" =
     eq (id_at (ref by_key_descending) 1) 3
     eq (id_at (ref by_key_descending) 2) 0
     eq (id_at (ref by_key_descending) 3) 2
-    // Keys that `Ord` orders keep that order, even with a NaN inside: the same as `sort`.
+    // Self-unequal keys (including composites containing NaN) go last in input order in both directions (GB53 D1).
     let composite = [(0, nan), (1, 0.0)]
     let by_pair = Array.sort_by (\p -> p) composite
-    let by_sort = Array.sort composite
-    eq (id_at (ref by_pair) 0) (id_at (ref by_sort) 0)
-    eq (id_at (ref by_pair) 1) (id_at (ref by_sort) 1)
-    eq (id_at (ref by_pair) 0) 0
+    eq (id_at (ref by_pair) 0) 1
+    eq (id_at (ref by_pair) 1) 0
     let by_pair_descending = Array.rsort_by (\p -> p) composite
     eq (id_at (ref by_pair_descending) 0) 1
     eq (id_at (ref by_pair_descending) 1) 0
@@ -659,6 +657,81 @@ test "sort_by sort_by_descending sort_in_place_by put NaN keys last like sort" =
     let after = Array.sort_by (\p -> p) unordered
     eq (value_at (ref after) 0) 5.0
     Test.is_true (is_nan (value_at (ref after) 1))
+    // GB53: repro B and D, plus exhaustive 0/1/NaN pairs and Array.bsearch with NaN.
+    let repro_b = Array.sort_by (\k -> k) [(nan, 0.0), (2.0, 0.0), (0.0, nan), (1.0, 0.0)]
+    eq repro_b[0] (1.0, 0.0)
+    eq repro_b[1] (2.0, 0.0)
+    Test.is_true (!(Eq.eq (ref repro_b[2]) (ref repro_b[2])))
+    Test.is_true (!(Eq.eq (ref repro_b[3]) (ref repro_b[3])))
+    let sorted_f = Array.sort [2.0, nan, 1.0]
+    Test.is_true (Maybe.is_none (Array.bsearch (ref 3.0) (ref sorted_f)))
+    Test.is_true (Maybe.is_none (Array.bsearch (ref nan) [1.0, 2.0]))
+    let vals4 = [1.0, 2.0, 3.0, nan]
+    for len in 0 ..= 4 do
+        let mut total = 1
+        for _ in 0 ..< len do total = total * 4
+        for mask in 0 ..< total do
+            let mut rem = mask
+            let mut arr: Vec<f64> = Vec.with_cap len
+            for _ in 0 ..< len do
+                Vec.push_mut vals4[rem % 4] (ref mut arr)
+                rem = rem / 4
+            let s = Array.sort (Vec.to_array arr)
+            for q in [0.0, 1.0, 2.0, 3.0, 4.0] do
+                let bs = Array.bsearch (ref q) (ref s)
+                let idx = Array.index_of (ref q) (ref s)
+                eq bs idx
+            Test.is_true (Maybe.is_none (Array.bsearch (ref nan) (ref s)))
+    let pair_of = \code ->
+        let a = if code / 3 == 0 then 0.0 elif code / 3 == 1 then 1.0 else nan
+        let b = if code % 3 == 0 then 0.0 elif code % 3 == 1 then 1.0 else nan
+        (a, b)
+    for len in 0 ..= 4 do
+        let mut total = 1
+        for _ in 0 ..< len do total = total * 9
+        for mask in 0 ..< total do
+            let mut rem = mask
+            let mut items: Vec<(i64 * (f64 * f64))> = Vec.with_cap len
+            for i in 0 ..< len do
+                Vec.push_mut (i, pair_of (rem % 9)) (ref mut items)
+                rem = rem / 9
+            let base = Vec.to_array items
+            let asc = Array.sort_by (\p -> match p with | (_, k) -> k) (ref base)
+            let desc = Array.rsort_by (\p -> match p with | (_, k) -> k) (ref base)
+            let mut in_place_by = Array.copy (ref base)
+            Array.sort_by_mut (\p -> match p with | (_, k) -> k) (ref mut in_place_by)
+            let mut saw_nan = false
+            let mut prev_k = (0.0, 0.0)
+            let mut prev_id = -1
+            let mut have_prev = false
+            for idx in 0 ..< len do
+                let (id, k) = asc[idx]
+                let (ip_id, _) = in_place_by[idx]
+                eq ip_id id
+                if !(Eq.eq (ref k) (ref k)) then
+                    if saw_nan then Test.is_true (id > prev_id)
+                    saw_nan = true
+                    prev_id = id
+                else
+                    Test.is_true (!saw_nan)
+                    if have_prev then Test.is_true (Ord.le (ref prev_k) (ref k))
+                    prev_k = k
+                    have_prev = true
+            let mut saw_nan_d = false
+            let mut prev_kd = (0.0, 0.0)
+            let mut prev_idd = -1
+            let mut have_prev_d = false
+            for idx in 0 ..< len do
+                let (id, k) = desc[idx]
+                if !(Eq.eq (ref k) (ref k)) then
+                    if saw_nan_d then Test.is_true (id > prev_idd)
+                    saw_nan_d = true
+                    prev_idd = id
+                else
+                    Test.is_true (!saw_nan_d)
+                    if have_prev_d then Test.is_true (Ord.ge (ref prev_kd) (ref k))
+                    prev_kd = k
+                    have_prev_d = true
 
 // `sort` moves the NaN of an f32 or f64 array last through its comparison builtin; an f16 NaN is left to `Ord`. A
 // keyed sort decides by the key itself, so it puts the NaN of any float format last.

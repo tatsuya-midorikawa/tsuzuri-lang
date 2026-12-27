@@ -722,13 +722,11 @@ test "sort sort_by sort_by_descending put NaN last" =
     eq (id_at (ref by_key_descending) 1) 3
     eq (id_at (ref by_key_descending) 2) 0
     eq (id_at (ref by_key_descending) 3) 2
-    // Keys that `Ord` orders keep that order, even with a NaN inside: the same as `sort`.
+    // Self-unequal keys (including composites containing NaN) go last in input order in both directions (GB53 D1).
     let composite = [|(0, nan), (1, 0.0)|]
     let by_pair = List.sort_by (\p -> p) composite
-    let by_sort = List.sort composite
-    eq (id_at (ref by_pair) 0) (id_at (ref by_sort) 0)
-    eq (id_at (ref by_pair) 1) (id_at (ref by_sort) 1)
-    eq (id_at (ref by_pair) 0) 0
+    eq (id_at (ref by_pair) 0) 1
+    eq (id_at (ref by_pair) 1) 0
     let by_pair_descending = List.rsort_by (\p -> p) composite
     eq (id_at (ref by_pair_descending) 0) 1
     eq (id_at (ref by_pair_descending) 1) 0
@@ -737,6 +735,17 @@ test "sort sort_by sort_by_descending put NaN last" =
     let after = List.sort_by (\p -> p) unordered
     eq (value_at (ref after) 0) 5.0
     Test.is_true (is_nan (value_at (ref after) 1))
+    // GB53: composite NaN keys go last in input order in both directions.
+    let repro_b = List.sort_by (\k -> k) [|(nan, 0.0), (2.0, 0.0), (0.0, nan), (1.0, 0.0)|]
+    eq repro_b[0] (1.0, 0.0)
+    eq repro_b[1] (2.0, 0.0)
+    Test.is_true (!(Eq.eq (ref repro_b[2]) (ref repro_b[2])))
+    Test.is_true (!(Eq.eq (ref repro_b[3]) (ref repro_b[3])))
+    let repro_bd = List.rsort_by (\k -> k) [|(nan, 0.0), (1.0, 0.0), (0.0, nan), (2.0, 0.0)|]
+    eq repro_bd[0] (2.0, 0.0)
+    eq repro_bd[1] (1.0, 0.0)
+    Test.is_true (!(Eq.eq (ref repro_bd[2]) (ref repro_bd[2])))
+    Test.is_true (!(Eq.eq (ref repro_bd[3]) (ref repro_bd[3])))
 
 // `sort` moves the NaN of an f32 or f64 list last through its comparison builtin; an f16 NaN is left to `Ord`. A
 // keyed sort decides by the key itself, so it puts the NaN of any float format last.

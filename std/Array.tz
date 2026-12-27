@@ -1344,7 +1344,7 @@ def bsearch :: Ord<'a> => ref 'a -> ref ['a] -> Maybe<i64> = \target values ->
     while lower < upper do
         let middle = lower + (upper - lower) / 2
         if Ord.lt (ref values[middle]) target then lower = middle + 1 else upper = middle
-    if lower < values.length && !(Ord.lt target (ref values[lower])) then Maybe.Some lower else Maybe.None
+    if lower < values.length && Ord.le (ref values[lower]) target then Maybe.Some lower else Maybe.None
 
 // ---- Combining and reshaping ----
 
@@ -1918,19 +1918,41 @@ def sort_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref ['a] -> ['a] = \compar
 
 private def indices :: own i64 -> [i64] = \count -> new [i64](count, \index -> index)
 
-/// Whether a stable sort by key puts `right` before `left`: when `right` strictly precedes `left`, or when neither
-/// strictly precedes the other and only `left` differs from itself. So a NaN key goes last in both directions, as the
-/// elements of `sort` and `rsort` do, while keys that `Ord` orders (such as `(0, nan)` and `(1, 0.0)`) keep
-/// that order.
-private def key_takes_right :: Ord<'key> => own bool -> ref 'key -> ref 'key -> i64 = \descending left right ->
-    if (if descending then Ord.lt left right else Ord.lt right left) then 1i64
-    elif !(Eq.eq left left) && Eq.eq right right && !(if descending then Ord.lt right left else Ord.lt left right) then 1i64
-    else 0i64
+/// Slow path of `key_order` when at least one key differs from itself (NaN, or a composite containing NaN):
+/// separates self-equal keys before self-unequal keys (preserving input order for both) and sorts only the
+/// self-equal keys by `Ord.lt`.
+@inline(never)
+private def key_order_nan<const DOWN: bool> :: Ord<'key> => ref ['key] -> [i64] = \keys ->
+    let total = keys.length
+    let mut ordered: Vec<i64> = Vec.empty()
+    let mut unordered: Vec<i64> = Vec.empty()
+    let mut index = 0
+    while index < total do
+        let key = ref keys[index]
+        if Eq.eq key key then Vec.push_mut index (ref mut ordered)
+        else Vec.push_mut index (ref mut unordered)
+        index = index + 1
+    let sorted = Array.__sort_with (\left right ->
+        if (if DOWN then Ord.lt (ref keys[deref left]) (ref keys[deref right]) else Ord.lt (ref keys[deref right]) (ref keys[deref left])) then 1i64 else 0i64) (Vec.to_array ordered)
+    let mut result = Vec.of_array sorted
+    Vec.extend_slice (Vec.as_slice (ref unordered)) (ref mut result)
+    Vec.to_array result
 
-/// The stable order of the positions of `keys`. The keys arrive by reference so that the comparer captures only a
-/// borrow: capturing an owned array would copy every key at each comparison.
-private def key_order :: Ord<'key> => ref ['key] -> own bool -> [i64] = \keys descending ->
-    Array.__sort_with (\left right -> key_takes_right descending (ref keys[deref left]) (ref keys[deref right])) (indices keys.length)
+/// The stable order of the positions of `keys`. Self-unequal keys (NaN, or composites containing NaN) go last
+/// in input order in both directions; when no key is self-unequal, sorts directly with `Ord.lt` only.
+private def key_order<const DOWN: bool> :: Ord<'key> => ref ['key] -> [i64] = \keys ->
+    let mut has_nan = false
+    let mut index = 0
+    while index < keys.length do
+        let key = ref keys[index]
+        if !(Eq.eq key key) then
+            has_nan = true
+            break
+        index = index + 1
+    if has_nan then key_order_nan::<DOWN> keys
+    else
+        Array.__sort_with (\left right ->
+            if (if DOWN then Ord.lt (ref keys[deref left]) (ref keys[deref right]) else Ord.lt (ref keys[deref right]) (ref keys[deref left])) then 1i64 else 0i64) (indices keys.length)
 
 /// The keys of `values`, from a loop that calls `projection` directly: a callback that a closure also captures (as the
 /// initializer of `new` would) cannot be specialized, and then every call copies its environment.
@@ -1951,7 +1973,7 @@ private def keys_of :: Copy<'a> => own ('a -> 'key) -> ref ['a] -> ['key] = \pro
 /// ```
 def sort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> ['a] = \projection values ->
     let keys = keys_of projection values
-    let order = key_order (ref keys) false
+    let order = key_order::<false> (ref keys)
     new ['a](values.length, \position -> values[order[position]])
 
 /// The elements in descending order of their keys under `projection`; elements with equal keys keep their order.
@@ -1963,7 +1985,7 @@ def sort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> ['a] = \
 /// ```
 def rsort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> ['a] = \projection values ->
     let keys = keys_of projection values
-    let order = key_order (ref keys) true
+    let order = key_order::<true> (ref keys)
     new ['a](values.length, \position -> values[order[position]])
 
 private def overwrite :: Copy<'a> => ref mut ['a..] -> ref ['a] -> unit = \target source ->
@@ -1996,7 +2018,7 @@ def sort_with_mut :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] -> unit
 /// ```
 def sort_by_mut :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref mut ['a..] -> unit = \projection values ->
     let keys = keys_of projection values
-    let order = key_order (ref keys) false
+    let order = key_order::<false> (ref keys)
     let mut sorted: Vec<'a> = Vec.with_cap values.length
     let mut position = 0
     while position < values.length do

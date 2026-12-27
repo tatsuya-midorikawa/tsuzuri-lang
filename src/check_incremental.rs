@@ -1542,6 +1542,8 @@ fn update_in_place(
                 spec_count,
             );
             updates.push((decl_id, snap.abstract_fns[decl_id].clone(), old_generic));
+            snap.classes
+                .analyze_reflexive_eq_one(decl_id, &snap.abstract_fns[decl_id]);
         }
         let specialized = polymorph::reinstantiate_monomorphic(
             &mut snap.saved_spec,

@@ -10271,6 +10271,7 @@ fn check_modules_collect(
     let specialize_time = std_template_out
         .is_none()
         .then(|| crate::timings::Phase::start("specialize"));
+    classes.analyze_reflexive_eq(&module.functions);
     let module = polymorph::specialize_saving(
         module,
         &classes,

@@ -667,3 +667,90 @@ fn wasm64_moves_with_64_bit_lengths_without_trap_information() {
         }
     }
 }
+
+#[test]
+fn gb53_bsearch_composite_nan_and_coarse_ord() {
+    let source = r#"
+record Item { key: i64, tag: i64 }
+instance Eq<Item> {
+    fn eq a b = a.key == b.key && a.tag == b.tag
+    fn ne a b = !(Eq.eq a b)
+}
+instance Ord<Item> {
+    fn lt a b = a.key < b.key
+    fn le a b = a.key <= b.key
+    fn gt a b = a.key > b.key
+    fn ge a b = a.key >= b.key
+}
+
+private def pair_of :: own i64 -> (f64 * f64) = \code ->
+    let nan = 0.0 / 0.0
+    let a = if code / 3 == 0 then 0.0 elif code / 3 == 1 then 1.0 else nan
+    let b = if code % 3 == 0 then 0.0 elif code % 3 == 1 then 1.0 else nan
+    (a, b)
+
+test "GB53 repro C and coarse Ord Item" =
+    let nan = 0.0 / 0.0
+    let sorted = Vec.sort (Vec.of_array [(5, nan), (1, 0.0), (6, nan), (2, 0.0), (7, nan)])
+    Test.equal (ref (Vec.bsearch (1, 0.0) (ref sorted))) (ref 3i64)
+    Test.equal (ref (Vec.index_of (1, 0.0) (ref sorted))) (ref 3i64)
+    let nan_idx = Vec.bsearch (0, nan) (ref sorted)
+    Test.is_true (nan_idx >= 0 && nan_idx < 3)
+
+    let items = Vec.of_array [Item { key: 1, tag: 10 }, Item { key: 2, tag: 20 }, Item { key: 3, tag: 30 }]
+    let target = Item { key: 2, tag: 99 }
+    Test.equal (ref (Vec.bsearchr (ref target) (ref items))) (ref 1i64)
+    let arr_items = Vec.to_array items
+    let arr_found = match Array.bsearch (ref target) (ref arr_items) with | Maybe.Some i -> i | Maybe.None -> -1
+    Test.equal (ref arr_found) (ref 1i64)
+
+test "GB53 exhaustive Vec.bsearch on Vec.sort tuple arrays" =
+    let queries = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0)]
+    for len in 0 ..= 4 do
+        let mut total = 1
+        for _ in 0 ..< len do total = total * 9
+        for mask in 0 ..< total do
+            let mut rem = mask
+            let mut v: Vec<(f64 * f64)> = Vec.with_cap len
+            for _ in 0 ..< len do
+                Vec.push_mut (pair_of (rem % 9)) (ref mut v)
+                rem = rem / 9
+            let sorted = Vec.sort v
+            for q in queries do
+                let bs = Vec.bsearch q (ref sorted)
+                let idx = Vec.index_of q (ref sorted)
+                if idx >= 0 then
+                    Test.is_true (bs >= 0 && bs < Vec.len (ref sorted))
+                    Test.is_true (sorted[bs] == q)
+                else
+                    Test.is_true (bs < 0)
+"#;
+    let module = analyze_modules(&[("Main.tz", source)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let outcome = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+        assert_eq!(outcome.results.len(), 2);
+        for result in &outcome.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+}
