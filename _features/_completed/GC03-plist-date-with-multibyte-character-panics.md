@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | M15・M16 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（性質リストのリーダーを列挙と変異で調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりの `E2001` を返す） |
 | 影響 | `tsuzuri build --emit app` の `info_plist`・`entitlements` のファイルと、出力先にある既存のバンドルの `Info.plist` |
@@ -53,12 +53,26 @@ Main.tz:1:1: error[E2001]: 'Extra.plist' is not a property list that info_plist 
 
 ## 受け入れ条件
 
-- [ ] 上の `Extra.plist` のビルドが、`<date>le 28 décembre 2026</date> must have the form 2026-11-28T09:30:00Z` を含む `E2001` と、終了コード 1 で終わる。
-- [ ] 同じファイルを `entitlements` に指定すると `E2001` になる。
-- [ ] 出力先に、このファイルを `Contents/Info.plist` に持つディレクトリがあると、`E2003`（`app_output_not_owned`）になる。
-- [ ] `<string>&#x+41;</string>` が `E2001` になり、`<string>&#x41;</string>` は今と同じく `A` になる。
-- [ ] `<date>2024-02-29T23:59:59Z</date>` が、今と同じく受理される（`cargo test --locked --lib plist::`）。
+- [x] 上の `Extra.plist` のビルドが、`<date>le 28 décembre 2026</date> must have the form 2026-11-28T09:30:00Z` を含む `E2001` と、終了コード 1 で終わる。
+- [x] 同じファイルを `entitlements` に指定すると `E2001` になる。
+- [x] 出力先に、このファイルを `Contents/Info.plist` に持つディレクトリがあると、`E2003`（`app_output_not_owned`）になる。
+- [x] `<string>&#x+41;</string>` が `E2001` になり、`<string>&#x41;</string>` は今と同じく `A` になる。
+- [x] `<date>2024-02-29T23:59:59Z</date>` が、今と同じく受理される（`cargo test --locked --lib plist::`）。
 
 ## 対象外
 
 - `plutil` のような日付の正規化。仕様は、書かれたままコピーすると決めている。
+
+## 実装と検証（2026-12-27）
+
+- 実施内容:
+  1. `src/plist.rs` の `valid_date` で `bytes.len() != 20 || !text.is_ascii()` を先に検査し、20 バイトかつ非 ASCII 文字を含む `<date>` のスライスによるパニックを防止した。
+  2. `src/plist.rs` の `Reader::text` で 16 進の数値文字参照（`&#x...;`）に対して全バイトが `is_ascii_hexdigit()` であることを検査し、`&#x+41;` のような符号付き表記を拒むようにした。
+  3. `src/plist.rs`・`tests/macos_bundle.rs`・`tests/macos_bundle.mjs` に回帰テストを追加した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: passed
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: passed
+  - `cargo nextest run --locked --status-level pass --lib -E 'test(plist::)'`: 4 passed (4 run)
+  - `cargo nextest run --locked --status-level pass --test suite_ffi -E 'test(macos_bundle::)'`: 12 passed (12 run)
+  - `node tests/macos_bundle.mjs target/debug/tsuzuri --stage bundle`: passed
+- 変更したファイル: `src/plist.rs`, `tests/macos_bundle.rs`, `tests/macos_bundle.mjs`, `_features/_completed/GC03-plist-date-with-multibyte-character-panics.md`
