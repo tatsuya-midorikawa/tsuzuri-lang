@@ -192,7 +192,8 @@ impl ConcurrencyPlan {
             };
             let sym = call.name;
             let bare = bare_symbol(sym);
-            let is_source = super::preempt::emitted_from_source(sym);
+            let is_source = super::preempt::emitted_from_source(sym)
+                || (bare.starts_with("tz.apply.") && !bare.starts_with("tz.apply.$once."));
             let is_export = all_exports.contains(bare);
             let mut bits = 0u8;
             if self.scope_boundaries.contains(bare) || (bare == "main" && self.entry_reaches_spawn)

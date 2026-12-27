@@ -1319,3 +1319,43 @@ fn run n =
         }
     }
 }
+
+#[test]
+fn gd46_heavy_function_value_adapters_are_checked_while_light_ones_stay_clean() {
+    let source = r#"
+extern def ext_tick :: i64 -> i64
+
+def tick :: i64 -> i64 = \n -> ext_tick n
+
+def rec fib :: i64 -> i64 = \n ->
+    if n < 2 then n else fib (n - 1) + fib (n - 2)
+
+def square :: i64 -> i64 = \n -> n * n
+
+def third :: i64 -> i64 = \n -> 7 / (n + 2)
+
+def spin :: (i64 -> i64) -> i64 -> i64 = \f n ->
+    let mut total = 0i64
+    for i in 0i64 ..< n do
+        total += f i
+    total
+
+export def run :: i64 -> i64
+fn run n =
+    let ch: Channel<i64> = Channel.make 4
+    let out = Channel.share (ref ch)
+    tzroutine {
+        let a = spin tick n
+        let b = spin fib n
+        let c = spin square n
+        let d = spin third n
+        Channel.send (ref out) (a + b + c + d)
+    }
+    Maybe.or 0 (Channel.recv (ref ch))
+"#;
+    let ir = emit(source);
+    assert_eq!(polls(&ir, "@tz.apply.Main.tick.0"), 1);
+    assert_eq!(polls(&ir, "@tz.apply.Main.fib.0"), 1);
+    assert_eq!(polls(&ir, "@tz.apply.Main.square.0"), 0);
+    assert_eq!(polls(&ir, "@tz.apply.Main.third.0"), 0);
+}
