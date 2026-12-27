@@ -1984,6 +1984,61 @@ fn run_modes hay bs =
             "E0002",
             "a const parameter has type 'i64' or 'bool'",
         ),
+        (
+            "def pick<const WIDE: bool> :: i64 -> i64\nfn pick n = n\ndef g :: i64\nfn g = pick::<(LANE + 1 == 5)> 7\n",
+            "E1002",
+            "unknown constant 'LANE'",
+        ),
+        (
+            "def pick<const WIDE: bool> :: i64 -> i64\nfn pick n = n\ndef g :: i64\nfn g = pick::<(9223372036854775808 == 1)> 7\n",
+            "E1009",
+            "integer literal is out of range for 'i64'",
+        ),
+        (
+            "def pick<const WIDE: bool> :: i64 -> i64\nfn pick n = n\ndef g :: i64\nfn g = pick::<(1i32 == 1)> 7\n",
+            "E1005",
+            "a constant integer in type position must have type 'i64'",
+        ),
+        (
+            "const LANES: i64 = 0\ndef pick<const WIDE: bool> :: i64 -> i64\nfn pick n = n\ndef g :: i64\nfn g = pick::<(LANES / 0 == 1)> 7\n",
+            "E1026",
+            "const division trapped",
+        ),
+        (
+            "const T: i32 = 3\ndef pick<const WIDE: bool> :: i64 -> i64\nfn pick n = n\ndef g :: i64\nfn g = pick::<(T == 3)> 7\n",
+            "E1005",
+            "expected a compile-time constant of type 'i64'",
+        ),
+        (
+            "const FLAG: bool = false\ndef g :: i64\nfn g =\n    let xs: [i64; (if FLAG < true then 1 else 2)] = [7]\n    xs.length\n",
+            "E1005",
+            "no instance for Ord<bool>; compare 'bool' constants with '==' or '!='",
+        ),
+        (
+            "const FLAG: bool = false\ndef g :: i64\nfn g =\n    let xs: [i64; (if FLAG <= true then 1 else 2)] = [7]\n    xs.length\n",
+            "E1005",
+            "no instance for Ord<bool>; compare 'bool' constants with '==' or '!='",
+        ),
+        (
+            "const FLAG: bool = false\ndef g :: i64\nfn g =\n    let xs: [i64; (if FLAG > true then 1 else 2)] = [7]\n    xs.length\n",
+            "E1005",
+            "no instance for Ord<bool>; compare 'bool' constants with '==' or '!='",
+        ),
+        (
+            "const FLAG: bool = false\ndef g :: i64\nfn g =\n    let xs: [i64; (if FLAG >= true then 1 else 2)] = [7]\n    xs.length\n",
+            "E1005",
+            "no instance for Ord<bool>; compare 'bool' constants with '==' or '!='",
+        ),
+        (
+            "const FLAG: bool = false\ndef g :: i64\nfn g =\n    let xs: [i64; (if (not FLAG) >= false then 1 else 2)] = [7]\n    xs.length\n",
+            "E1005",
+            "no instance for Ord<bool>; compare 'bool' constants with '==' or '!='",
+        ),
+        (
+            "def f<const F: bool> :: [i64; (if F < true then 1 else 2)] -> i64\nfn f xs = xs.length\n",
+            "E1005",
+            "no instance for Ord<bool>; compare 'bool' constants with '==' or '!='",
+        ),
     ] {
         let err = tsuzuri::analyze_with_edition(bad, Edition::E2028).expect_err(bad);
         assert_eq!(err.code, expected_code, "{bad}\n{err:?}");
@@ -3276,4 +3331,60 @@ test "wide_indirect_strips_memory_none" =
             report.results[0]
         );
     }
+}
+
+#[test]
+fn gd79_type_level_comparison_operand_sort_and_depth() {
+    let mut nested = String::from("true");
+    for _ in 0..61 {
+        nested = format!("(if {nested} then true else false) == true");
+    }
+    let src = format!(
+        r#"const FLAG: bool = false
+
+def g_left :: [i64; (if B == true then 1 else 2)] -> i64 = \xs -> xs.length
+def g_right :: [i64; (if true == B then 1 else 2)] -> i64 = \xs -> xs.length
+def n_left :: [i64; N] -> [i64; (if N == 1 then 1 else 2)] -> i64 = \_ ys -> ys.length
+def n_right :: [i64; N] -> [i64; (if 1 == N then 1 else 2)] -> i64 = \_ ys -> ys.length
+
+test "gd79 accepted comparisons and 61-level nesting" =
+    let deep: [i64; (if {nested} then 1 else 2)] = [7]
+    let eq_flag: [i64; (if FLAG == true then 1 else 2)] = [1, 2]
+    let ne_cmp: [i64; (if (1 < 2) != FLAG then 1 else 2)] = [9]
+    let pipe_not: [i64; (if (FLAG |> not) == false then 1 else 2)] = [3, 4]
+    let if_int: [i64; (if (if FLAG then 1 else 2) == 1 then 1 else 2)] = [5, 6]
+    assert (deep.length == 1)
+    assert (eq_flag.length == 2)
+    assert (ne_cmp.length == 1)
+    assert (pipe_not.length == 2)
+    assert (if_int.length == 2)
+    assert (g_left::<true> [1] == 1 && g_left::<false> [1, 2] == 2)
+    assert (g_right::<true> [1] == 1 && g_right::<false> [1, 2] == 2)
+    assert (n_left [1] [2] == 1 && n_left [1, 2] [3, 4] == 2)
+    assert (n_right [1] [2] == 1 && n_right [1, 2] [3, 4] == 2)
+"#
+    );
+    let module = tsuzuri::analyze_with_edition(&src, tsuzuri::syntax::Edition::E2028)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let report =
+        tsuzuri::driver::run_tests(&module, &tsuzuri::driver::TestOptions::default()).unwrap();
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0]
+    );
+
+    // Span of `bool < bool` points at the comparison itself.
+    let cmp_src = "const FLAG: bool = false\nlet xs: [i64; (if FLAG < true then 1 else 2)] = [7]\n";
+    let cmp_err =
+        tsuzuri::analyze_with_edition(cmp_src, tsuzuri::syntax::Edition::E2028).expect_err(cmp_src);
+    assert_eq!(cmp_err.code, "E1005", "{}", cmp_err.message);
+    let cmp_start = cmp_src.find("FLAG < true").unwrap();
+    let cmp_end = cmp_start + "FLAG < true".len();
+    assert_eq!(
+        (cmp_err.span.start, cmp_err.span.end),
+        (cmp_start, cmp_end),
+        "expected comparison span {cmp_start}..{cmp_end}, got {:?}",
+        cmp_err.span
+    );
 }

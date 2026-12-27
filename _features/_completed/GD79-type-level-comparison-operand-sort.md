@@ -10,7 +10,7 @@
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A45・A49・GC33・GC24 |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（型の中の定数式を扱う別の 2 つのチケットを書くときに、ソースを読んで見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。複製で、`suite_stdlib` の `fixed_arrays`（22 件）と `suite_frontend`（635 件）が通った。GC33 の修正に重ねた複製では、`suite_stdlib`（380 件）が通った。ほかのテストは実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。型の中でも、`bool` の `<`・`<=`・`>`・`>=` を `E1005` で拒否する |
 | 影響 | `[T; (式)]` や `f::<(式)>` のように、型の中に比較を直接書くプログラム。型検査だけの問題で、バックエンドと最適化レベルには関係しない。名前付きの `const` の初期化式では起きない |
@@ -108,12 +108,12 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A のスクリプトの 61 段のプログラムが `tsuzuri check` で受理され、user 時間が 1 秒以内である（修正を試したコンパイラでは、1 段でも 61 段でも 0.1 秒以下）。
-- [ ] A の表の 5 行が「期待」の列のとおりになる。`g::<true> [1]` と `g::<false> [1, 2]` は、`B == true` と `true == B` のどちらの書き方でも受理される。
-- [ ] `const T: i32 = 3` の `T == 3` の `E1005` が、`expected a compile-time constant of type 'i64'` と表示する。
-- [ ] B の再現プログラムと、`<` を `<=`・`>`・`>=` に変えたもの、`(not FLAG) >= false`、`const F: bool` の `F < true` が、比較の位置の `E1005` で拒否される（D1）。
-- [ ] `FLAG == true`、`(1 < 2) != FLAG`、`(FLAG |> not) == false`、`N == 1`、`1 == N`（`N` は暗黙の長さパラメーター）、`(if FLAG then 1 else 2) == 1` を型の中に書いたプログラムが、今と同じ値で受理される。
-- [ ] `cargo nextest run --locked --test suite_stdlib` と `--test suite_frontend` が通る。
+- [x] A のスクリプトの 61 段のプログラムが `tsuzuri check` で受理され、user 時間が 1 秒以内である（修正を試したコンパイラでは、1 段でも 61 段でも 0.1 秒以下）。
+- [x] A の表の 5 行が「期待」の列のとおりになる。`g::<true> [1]` と `g::<false> [1, 2]` は、`B == true` と `true == B` のどちらの書き方でも受理される。
+- [x] `const T: i32 = 3` の `T == 3` の `E1005` が、`expected a compile-time constant of type 'i64'` と表示する。
+- [x] B の再現プログラムと、`<` を `<=`・`>`・`>=` に変えたもの、`(not FLAG) >= false`、`const F: bool` の `F < true` が、比較の位置の `E1005` で拒否される（D1）。
+- [x] `FLAG == true`、`(1 < 2) != FLAG`、`(FLAG |> not) == false`、`N == 1`、`1 == N`（`N` は暗黙の長さパラメーター）、`(if FLAG then 1 else 2) == 1` を型の中に書いたプログラムが、今と同じ値で受理される。
+- [x] `cargo nextest run --locked --test suite_stdlib` と `--test suite_frontend` が通る。
 
 ## 対象外
 
@@ -121,3 +121,27 @@ def main :: unit -> i32 = \() ->
 - 名前付きの定数の比較が 64 ビットで計算される問題は [GC24.md](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md) で直します。
 - 両辺とも宣言していない名前の比較（`B == C`）は、今と同じく、両方を `i64` とします。`bool` を比べるときは `def g<const B: bool, const C: bool>` と宣言します。
 - `bool` に `Ord` のインスタンスを足すことは扱いません。
+
+## 実装と検証（2026-12-27）
+
+- **実装**: `D1`（手順 1〜6。`gen-docs.mjs` はバッチトレイン統合時に一括実行するため章ソースのみ更新）。
+  - `src/const_type_expr.rs`: 構文と宣言のみから比較被演算子の種別を決定する `operand_sort` を追加（`if` の条件式へは降りない）。`resolve_expr_in_type_mode` および `find_trap_span` の比較分岐で `operand_sort(left).or_else(|| operand_sort(right)).unwrap_or(I64)` を用い、両辺を 1 回だけ解決するように変更。`op_sort == Bool` かつ `==`/`!=` 以外では比較位置に `DiagnosticKind::NoInstance`（`E1005`）を返すように変更し、`eval_apply` の `bool` 比較から `<`/`<=`/`>`/`>=` を削除。
+  - `tests/fixed_arrays.rs`: `a49_const_generic_function_specialization_pruning_and_e2e` に A の負例 5 件・B の負例 6 件を追加し、`gd79_type_level_comparison_operand_sort_and_depth` を追加（61 段入れ子、`B == true` / `true == B`、`bool` 比較、比較スパン検証）。
+  - `docs/language/05-control-and-expressions.md`: 固定長配列 `[T; N]` 節に型レベル比較演算子の型規則を追記。
+- **前後計測（同一 dev ビルド `target/debug/tsuzuri check Main.tz`、壁時計時間）**:
+
+| 段数 | 修正前 | 修正後 |
+| --- | ---: | ---: |
+| 1 | 0.0729 s | 0.0347 s |
+| 14 | 0.0903 s | 0.0350 s |
+| 18 | 0.4434 s | 0.0350 s |
+| 20 | 1.6093 s | 0.0335 s |
+| 21 | 3.5367 s | 0.0334 s |
+| 22 | 7.3434 s | 0.0338 s |
+| 61 | (指数爆発) | 0.0337 s |
+
+- **検証結果**:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_stdlib --test suite_frontend --status-level pass`: 1083 tests run: 1083 passed, 0 skipped
+- **変更ファイル**: `src/const_type_expr.rs`, `tests/fixed_arrays.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GD79-type-level-comparison-operand-sort.md`

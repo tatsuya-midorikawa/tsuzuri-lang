@@ -281,23 +281,12 @@ pub(crate) fn eval_apply(head: &Type, arguments: &[Type]) -> Option<Type> {
         if trap_message(right).is_some() {
             return Some(right.clone());
         }
-        if matches!(
-            op,
-            BinaryOp::Equal
-                | BinaryOp::NotEqual
-                | BinaryOp::Less
-                | BinaryOp::LessEqual
-                | BinaryOp::Greater
-                | BinaryOp::GreaterEqual
-        ) && let (Some(lb), Some(rb)) = (concrete_bool(left), concrete_bool(right))
+        if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+            && let (Some(lb), Some(rb)) = (concrete_bool(left), concrete_bool(right))
         {
             let res = match op {
                 BinaryOp::Equal => lb == rb,
                 BinaryOp::NotEqual => lb != rb,
-                BinaryOp::Less => !lb & rb,
-                BinaryOp::LessEqual => lb <= rb,
-                BinaryOp::Greater => lb & !rb,
-                BinaryOp::GreaterEqual => lb >= rb,
                 _ => unreachable!(),
             };
             return Some(encode_bool(res));
@@ -851,42 +840,34 @@ pub(super) fn resolve_expr_in_type_mode(
                     if sort != ExpectedConstSort::Bool {
                         return Err(sort_mismatch(sort, expr.span));
                     }
-                    let (l, r) = if let Ok(l_int) = resolve_expr_in_type_mode(
+                    let op_sort = operand_sort(left, module, names, depth + 1)
+                        .or_else(|| operand_sort(right, module, names, depth + 1))
+                        .unwrap_or(ExpectedConstSort::I64);
+                    if op_sort == ExpectedConstSort::Bool
+                        && !matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+                    {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::NoInstance,
+                            "no instance for Ord<bool>; compare 'bool' constants with '==' or '!='",
+                            expr.span,
+                        ));
+                    }
+                    let l = resolve_expr_in_type_mode(
                         left,
-                        ExpectedConstSort::I64,
+                        op_sort,
                         module,
                         names,
                         depth + 1,
                         allow_implicit,
-                    ) {
-                        let r_int = resolve_expr_in_type_mode(
-                            right,
-                            ExpectedConstSort::I64,
-                            module,
-                            names,
-                            depth + 1,
-                            allow_implicit,
-                        )?;
-                        (l_int, r_int)
-                    } else {
-                        let l_bool = resolve_expr_in_type_mode(
-                            left,
-                            ExpectedConstSort::Bool,
-                            module,
-                            names,
-                            depth + 1,
-                            allow_implicit,
-                        )?;
-                        let r_bool = resolve_expr_in_type_mode(
-                            right,
-                            ExpectedConstSort::Bool,
-                            module,
-                            names,
-                            depth + 1,
-                            allow_implicit,
-                        )?;
-                        (l_bool, r_bool)
-                    };
+                    )?;
+                    let r = resolve_expr_in_type_mode(
+                        right,
+                        op_sort,
+                        module,
+                        names,
+                        depth + 1,
+                        allow_implicit,
+                    )?;
                     let head = Type::Variable(format!("{BINARY_PREFIX}{code}"));
                     Ok(higher_kinds::apply(head, vec![l, r].into_boxed_slice()))
                 }
@@ -1004,11 +985,10 @@ fn find_trap_span(
                 | BinaryOp::LessEqual
                 | BinaryOp::Greater
                 | BinaryOp::GreaterEqual => {
-                    if eval(left, ExpectedConstSort::I64).is_some() {
-                        (ExpectedConstSort::I64, ExpectedConstSort::I64)
-                    } else {
-                        (ExpectedConstSort::Bool, ExpectedConstSort::Bool)
-                    }
+                    let op_sort = operand_sort(left, module, names, depth + 1)
+                        .or_else(|| operand_sort(right, module, names, depth + 1))
+                        .unwrap_or(ExpectedConstSort::I64);
+                    (op_sort, op_sort)
                 }
                 _ => (ExpectedConstSort::I64, ExpectedConstSort::I64),
             };
@@ -1063,6 +1043,83 @@ fn find_trap_span(
             expr.span
         }
         _ => expr.span,
+    }
+}
+
+/// Infers the sort (`i64` or `bool`) of a comparison operand purely from syntax and declarations
+/// without evaluating it or descending into `if` conditions, preventing exponential re-traversal
+/// on nested comparisons (GD79).
+fn operand_sort(
+    expr: &Expr,
+    module: &str,
+    names: &Names,
+    depth: usize,
+) -> Option<ExpectedConstSort> {
+    if depth > MAX_NESTING {
+        return None;
+    }
+    match &expr.kind {
+        ExprKind::Block { bindings, result } if bindings.is_empty() => {
+            operand_sort(result, module, names, depth + 1)
+        }
+        ExprKind::Integer(_, _) | ExprKind::WideInteger(_) => Some(ExpectedConstSort::I64),
+        ExprKind::Bool(_) => Some(ExpectedConstSort::Bool),
+        ExprKind::Unary(op, _) => match op {
+            UnaryOp::Negate | UnaryOp::Plus | UnaryOp::BitNot => Some(ExpectedConstSort::I64),
+            UnaryOp::Not => Some(ExpectedConstSort::Bool),
+        },
+        ExprKind::Call(callee, args)
+            if args.len() == 1
+                && matches!(&callee.kind, ExprKind::Name(id) if id.text == "not") =>
+        {
+            Some(ExpectedConstSort::Bool)
+        }
+        ExprKind::Binary(BinaryOp::Pipe, _, right) if matches!(&right.kind, ExprKind::Name(id) if id.text == "not") => {
+            Some(ExpectedConstSort::Bool)
+        }
+        ExprKind::Binary(op, _, _) => match op {
+            BinaryOp::Add
+            | BinaryOp::Subtract
+            | BinaryOp::Multiply
+            | BinaryOp::Divide
+            | BinaryOp::Remainder
+            | BinaryOp::Power
+            | BinaryOp::BitAnd
+            | BinaryOp::BitOr
+            | BinaryOp::BitXor
+            | BinaryOp::ShiftLeft
+            | BinaryOp::ShiftRight
+            | BinaryOp::ShiftRightUnsigned => Some(ExpectedConstSort::I64),
+            BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::Equal
+            | BinaryOp::NotEqual
+            | BinaryOp::Less
+            | BinaryOp::LessEqual
+            | BinaryOp::Greater
+            | BinaryOp::GreaterEqual => Some(ExpectedConstSort::Bool),
+            BinaryOp::Pipe => None,
+        },
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => operand_sort(then_branch, module, names, depth + 1)
+            .or_else(|| operand_sort(else_branch, module, names, depth + 1)),
+        _ => {
+            let (name, span) = expr_qualified_name(expr)?;
+            if name.starts_with("#?") {
+                return Some(ExpectedConstSort::Bool);
+            }
+            if name.starts_with('#') {
+                return Some(ExpectedConstSort::I64);
+            }
+            match names.const_scalar(module, &name, span) {
+                Some((_, Some(ConstScalarValue::I64(_)))) => Some(ExpectedConstSort::I64),
+                Some((_, Some(ConstScalarValue::Bool(_)))) => Some(ExpectedConstSort::Bool),
+                _ => None,
+            }
+        }
     }
 }
 
