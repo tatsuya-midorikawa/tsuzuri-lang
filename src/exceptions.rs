@@ -276,4 +276,41 @@ impl Checker<'_> {
             span,
         )
     }
+
+    /// Reads the canonical key of a `BigInt` literal built by [`Self::bigint_literal`].
+    pub(super) fn bigint_literal_key(&self, expr: &TypedExpr, negate: bool) -> Option<String> {
+        let make = self.names.functions.get("BigInt.make")?.id;
+        let TypedExprKind::Call(callee, args) = &expr.kind else {
+            return None;
+        };
+        if !matches!(callee.kind, TypedExprKind::Function(FunctionRef::User(id)) if id == make)
+            || args.len() != 2
+        {
+            return None;
+        }
+        let TypedExprKind::Bool(sign) = args[0].kind else {
+            return None;
+        };
+        let TypedExprKind::Array(elements) = &args[1].kind else {
+            return None;
+        };
+        if elements.is_empty() {
+            return Some("0".to_owned());
+        }
+        let mut key = String::new();
+        if sign ^ negate {
+            key.push('-');
+        }
+        for (index, element) in elements.iter().enumerate() {
+            let TypedExprKind::Int(limb) = element.kind else {
+                return None;
+            };
+            if index > 0 {
+                key.push(':');
+            }
+            use std::fmt::Write;
+            let _ = write!(key, "{limb}");
+        }
+        Some(key)
+    }
 }

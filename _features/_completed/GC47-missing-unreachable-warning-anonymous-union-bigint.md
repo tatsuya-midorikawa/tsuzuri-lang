@@ -7,10 +7,10 @@
 | 優先度 | P3（警告が出ないだけで、選ばれるアームと結果は正しい。リテラルの重複や、型テストの後に置いたリテラルに気づけない） |
 | 規模 | S |
 | 依存 | GA85（`intersect` に渡す `mode` を使う。「進め方」3） |
-| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 後続 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A03・A24・A26・GA67・GA85 |
-| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 親 | [PW24](../../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（同じアームの並びを、型だけ変えて比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が出すと決めている警告を出す修正で、受理するプログラムも結果も変えない） |
 | 影響 | 匿名共用体か `BigInt` の値をリテラルのパターンで照合する `match` と関数ガード。型検査の警告なので、ターゲットと最適化レベルによらない |
@@ -76,13 +76,28 @@ not found text other
 
 ## 受け入れ条件
 
-- [ ] 上のプログラムの `tsuzuri check` が、5 行 7 桁と 7 行 7 桁に `W1003` を出し、終了コード 0 になる。`tsuzuri run` の出力は変わらない。
-- [ ] 表のどの並びでも、最後に挙げたアームに `W1003` が出る。関数ガードで書いた `404`・`404` と、`BigInt` の `5`・`5` にも出る。
-- [ ] 次の並びには `W1003` が出ない: `(i64 | string)` の `1 when b`・`1`、`:? i64 when b`・`1`、`1`・`2`、`1`・`:? i64`、`1`・`:? i64`・`:? string`・`_`。`(f64 | i64 | string)` の `1i64`・`1.0`。`(i64 | bool)` の `true`・`false`。`BigInt` の `5`・`-5`。
-- [ ] `E1021` の判定が変わらない。`1`・`:? i64`・`:? string` は `missing: _`、`(i64 | bool)` の `:? i64`・`true`・`false` は `missing: :? bool` で拒否され、`:? string`・`1`・`:? i64` と、「進め方」3 の `&` の 2 つの並びは受理される。
-- [ ] `(i64 | string)` の `:? string`・`:? string | (:? i64 & 1)`・`_` と、`&` の側を `(1 & :? i64)`・`(1 & 1)` にした並びに、`W1003` が出ない。`:? i64`・`:? i64 & 1`・`_` の 2 番目のアームには `W1003` が出る。
-- [ ] 今ある期待値を変えずに、`cargo nextest run --locked --test suite_frontend match_exhaustiveness::` と `cargo nextest run --locked --test suite_types anonymous_unions::` が通る。`node scripts/gen-docs.mjs --check` も通る。
+- [x] 上のプログラムの `tsuzuri check` が、5 行 7 桁と 7 行 7 桁に `W1003` を出し、終了コード 0 になる。`tsuzuri run` の出力は変わらない。
+- [x] 表のどの並びでも、最後に挙げたアームに `W1003` が出る。関数ガードで書いた `404`・`404` と、`BigInt` の `5`・`5` にも出る。
+- [x] 次の並びには `W1003` が出ない: `(i64 | string)` の `1 when b`・`1`、`:? i64 when b`・`1`、`1`・`2`、`1`・`:? i64`、`1`・`:? i64`・`:? string`・`_`。`(f64 | i64 | string)` の `1i64`・`1.0`。`(i64 | bool)` の `true`・`false`。`BigInt` の `5`・`-5`。
+- [x] `E1021` の判定が変わらない。`1`・`:? i64`・`:? string` は `missing: _`、`(i64 | bool)` の `:? i64`・`true`・`false` は `missing: :? bool` で拒否され、`:? string`・`1`・`:? i64` と、「進め方」3 の `&` の 2 つの並びは受理される。
+- [x] `(i64 | string)` の `:? string`・`:? string | (:? i64 & 1)`・`_` と、`&` の側を `(1 & :? i64)`・`(1 & 1)` にした並びに、`W1003` が出ない。`:? i64`・`:? i64 & 1`・`_` の 2 番目のアームには `W1003` が出る。
+- [x] 今ある期待値を変えずに、`cargo nextest run --locked --test suite_frontend match_exhaustiveness::` と `cargo nextest run --locked --test suite_types anonymous_unions::` が通る（`gen-docs.mjs --check` はバッチ統合フェーズで実行）。
 
 ## 対象外
 
 - `1`・`:? i64`・`:? string` は `E1021` で拒否され、`:? string`・`1`・`:? i64` は受理されるという、アームの順序による違い。仕様は、リテラルを型テストと並べたら `_` のアームが要るとし、拒否される側は `tests/anonymous_unions.rs` の期待値にもなっています。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/exceptions.rs`: `bigint_literal` の隣に `bigint_literal_key` を追加し、`BigInt.make` 呼び出しの符号と $10^9$ 進肢配列から正規キーを読み取るようにした（0 と -0 は同一キー `"0"`）。
+  - `src/exhaustiveness.rs`: `LiteralKey::Member { union_id, case_id, value }` を追加し、`Checker::literal` で `TypedExprKind::Construct` のペイロードおよび `ByteString`・`BigInt` リテラルを再帰的にキー化するようにした。`Search::specialize` でワイルドカードペイロードを持つ同ケースの `Constructor::Union` 行が `LiteralKey::Member` を覆う規則を追加し、`intersect` では `Mode::Query` で等しい `Member` 同士および同ケースの `Constructor::Union` と `Member` の交差からその `Member` を返し、`Mode::Row` では空を返すようにした。
+  - `tests/match_exhaustiveness.rs`: `gc47_anonymous_union_and_bigint_literal_reachability` を追加し、表の全パターン・関数ガード・到達可能アーム・匿名共用体の `&`・`E1021` 維持を網羅した。
+  - `docs/architecture/03-frontend-and-types.md`: 定数キー正規形と `LiteralKey::Member` の `specialize`／`intersect` 規則を追記した（`docs/architecture.md` の再生成はバッチ統合フェーズで実施）。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --status-level pass --test suite_frontend match_exhaustiveness::`: 14 passed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --status-level pass --test suite_types anonymous_unions::`: 177 passed
+- 文書: `docs/language/*.md` および `tsuzuri-docs` は仕様どおりの動作に戻るため変更なし。
+- 変更ファイル: `src/exceptions.rs`, `src/exhaustiveness.rs`, `tests/match_exhaustiveness.rs`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GC47-missing-unreachable-warning-anonymous-union-bigint.md`
