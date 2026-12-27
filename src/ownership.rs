@@ -240,12 +240,161 @@ impl Value {
         }
     }
 
+    /// Whether this value holds any loan state that `clear_loans` would change.
+    fn has_loan_state(&self) -> bool {
+        !self.loans.is_empty()
+            || !self.through.is_empty()
+            || !self.stored.is_empty()
+            || !self.non_direct_share
+    }
+
     /// Drops every loan.
     fn clear_loans(&mut self) {
         self.loans.clear();
         self.through.clear();
         self.stored.clear();
         self.non_direct_share = true;
+    }
+}
+
+/// PR92: tracks a conservative superset (`loaned`) of local IDs in `map` whose `Value` has any
+/// loan state (`has_loan_state()`), so `retain_live_loans` and `active` skip non-borrowing locals.
+#[derive(Clone, Default)]
+struct LocalsMap<'a> {
+    map: BTreeMap<usize, (&'a Local, Value)>,
+    loaned: BTreeSet<usize>,
+}
+
+impl<'a> LocalsMap<'a> {
+    fn get(&self, id: &usize) -> Option<&(&'a Local, Value)> {
+        self.map.get(id)
+    }
+
+    fn get_mut(&mut self, id: &usize) -> Option<&mut (&'a Local, Value)> {
+        let entry = self.map.get_mut(id)?;
+        self.loaned.insert(*id);
+        Some(entry)
+    }
+
+    fn contains_key(&self, id: &usize) -> bool {
+        self.map.contains_key(id)
+    }
+
+    fn keys(&self) -> std::collections::btree_map::Keys<'_, usize, (&'a Local, Value)> {
+        self.map.keys()
+    }
+
+    fn values(&self) -> std::collections::btree_map::Values<'_, usize, (&'a Local, Value)> {
+        self.map.values()
+    }
+
+    fn iter(&self) -> std::collections::btree_map::Iter<'_, usize, (&'a Local, Value)> {
+        self.map.iter()
+    }
+
+    fn insert(&mut self, id: usize, entry: (&'a Local, Value)) -> Option<(&'a Local, Value)> {
+        if entry.1.has_loan_state() {
+            self.loaned.insert(id);
+        } else {
+            self.loaned.remove(&id);
+        }
+        self.map.insert(id, entry)
+    }
+
+    fn remove(&mut self, id: &usize) -> Option<(&'a Local, Value)> {
+        self.loaned.remove(id);
+        self.map.remove(id)
+    }
+
+    fn loaned_is_empty(&self) -> bool {
+        self.loaned.is_empty()
+    }
+
+    fn loaned_iter(&self) -> impl Iterator<Item = (&usize, &(&'a Local, Value))> {
+        self.loaned
+            .iter()
+            .filter_map(|id| self.map.get(id).map(|entry| (id, entry)))
+    }
+
+    fn loaned_values(&self) -> impl Iterator<Item = &(&'a Local, Value)> {
+        self.loaned.iter().filter_map(|id| self.map.get(id))
+    }
+
+    fn clear_dead_loans(
+        &mut self,
+        live: &BTreeSet<usize>,
+        extra: &BTreeSet<usize>,
+        cleared: &mut BTreeSet<usize>,
+    ) {
+        self.loaned.retain(|id| {
+            let Some((_, value)) = self.map.get_mut(id) else {
+                return false;
+            };
+            if !live.contains(id) && !extra.contains(id) {
+                if !value.loans.is_empty() {
+                    cleared.insert(*id);
+                }
+                value.clear_loans();
+                false
+            } else {
+                value.has_loan_state()
+            }
+        });
+    }
+
+    fn merge_values(&mut self, other: &LocalsMap<'a>) {
+        for (id, (_, value)) in &mut self.map {
+            if let Some((_, other_value)) = other.map.get(id) {
+                value.non_direct_share |= other_value.non_direct_share;
+                for (slot, other_slot) in value
+                    .closed_result
+                    .iter_mut()
+                    .zip(other_value.closed_result)
+                {
+                    *slot &= other_slot;
+                }
+                value.absorb(other_value);
+                if value.regions != other_value.regions {
+                    value.regions = None;
+                }
+                if value.has_loan_state() {
+                    self.loaned.insert(*id);
+                } else {
+                    self.loaned.remove(id);
+                }
+            }
+        }
+    }
+}
+
+impl<'a> std::ops::Index<&usize> for LocalsMap<'a> {
+    type Output = (&'a Local, Value);
+
+    fn index(&self, id: &usize) -> &Self::Output {
+        &self.map[id]
+    }
+}
+
+impl<'a, 'b> IntoIterator for &'b LocalsMap<'a> {
+    type Item = (&'b usize, &'b (&'a Local, Value));
+    type IntoIter = std::collections::btree_map::Iter<'b, usize, (&'a Local, Value)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.iter()
+    }
+}
+
+impl<'a> FromIterator<(usize, (&'a Local, Value))> for LocalsMap<'a> {
+    fn from_iter<I: IntoIterator<Item = (usize, (&'a Local, Value))>>(iter: I) -> Self {
+        let mut map = BTreeMap::new();
+        let mut loaned = BTreeSet::new();
+        for (id, entry) in iter {
+            if entry.1.has_loan_state() {
+                loaned.insert(id);
+            }
+            map.insert(id, entry);
+        }
+        Self { map, loaned }
     }
 }
 
@@ -268,7 +417,7 @@ struct Loan {
 
 #[derive(Clone, Default)]
 struct State<'a> {
-    locals: BTreeMap<usize, (&'a Local, Value)>,
+    locals: LocalsMap<'a>,
     aliases: BTreeMap<usize, Vec<(Place, BTreeSet<usize>)>>,
     /// The places that were moved, with the span of the move that the diagnostics point at.
     /// After a join of paths it holds the places moved on any of them.

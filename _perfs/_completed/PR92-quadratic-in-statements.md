@@ -10,7 +10,7 @@
 | 後続 | [PW24](PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | G39・PR44・A33 |
 | 親 | [PW24](PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 状態 | todo |
+| 状態 | done（2026-12-27、PW24） |
 | 起票 | 2026-12-23（1 つの関数の文の数と種類を変えて測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。修正は試していない） |
 | 承認 | 不要（受理するプログラムも、生成するコードも変わらない） |
 | 影響 | すべてのコマンドの所有権検査と、`build`・`run`・`test` のコード生成。文の多い 1 つの関数（トップレベルのスクリプトも 1 つの関数になる） |
@@ -82,14 +82,46 @@ def main :: unit -> i32 = \\() ->
 
 ## 受け入れ条件
 
-- [ ] n = 4,000 の `tsuzuri check` の命令数が、n = 2,000 のときの 2.5 倍以内で、今の 38.00 G の 4 分の 1 以下である（手元で測る。CI の合否にはしない）。
-- [ ] 所有値の形（`str n` の行と `t = t + s0.length` の行）の n = 2,000 の `check` の命令数が、今の 31.09 G の半分以下である（同じく手元で測る）。
-- [ ] n = 4,000 の `build --emit llvm -O0` と `check` の命令数の差が、n = 2,000 のときの 2.5 倍以内である（同じく手元で測る）。
-- [ ] `examples/` と `benchmarks/` の `Main.tz` の `--emit llvm -O3` の出力が、修正の前後で 1 バイトも変わらない（`String.split` のループの変換が残ることも、これで確かめる）。
-- [ ] `cargo nextest run --locked --test suite_ownership --test suite_types --test suite_codegen --test suite_stdlib` が、診断の位置を変えずに通る。
+- [x] n = 4,000 の `tsuzuri check` の命令数が、n = 2,000 のときの 2.5 倍以内で、今の 38.00 G の 4 分の 1 以下である（手元で測る。CI の合否にはしない）。
+- [x] 所有値の形（`str n` の行と `t = t + s0.length` の行）の n = 2,000 の `check` の命令数が、今の 31.09 G の半分以下である（同じく手元で測る）。
+- [x] n = 4,000 の `build --emit llvm -O0` と `check` の命令数の差が、n = 2,000 のときの 2.5 倍以内である（同じく手元で測る）。
+- [x] `examples/` と `benchmarks/` の `Main.tz` の `--emit llvm -O3` の出力が、修正の前後で 1 バイトも変わらない（`String.split` のループの変換が残ることも、これで確かめる）。
+- [x] `cargo nextest run --locked --test suite_ownership --test suite_types --test suite_codegen --test suite_stdlib` が、診断の位置を変えずに通る。
 
 ## 対象外
 
 - `if` や `match` の分岐ごとに、検査の状態（`State`）を丸ごと複製する時間。
 - LLVM の時間。所有値の条件付きのムーブが 700 個ある関数では、`-O0` のビルドが 1.29 秒、既定のビルドが 8.58 秒で、差の大部分は Clang の中です。`eval_block` とは別の原因なので、ここでは扱いません。400 個の関数の `u*.ll` を Clang 23.1.8 の `-ftime-report` で測ると、LLVM の `JumpThreadingPass`（`-flto=thin` の 2.3 秒のうち 1.9 秒）と、機械語の生成の `Register Coalescer`（1.5 秒）が大半でした。関数の終わりまで持ち続ける配列が数百個ある関数でだけ起き、生成する IR の大きさは文の数に比例します。
 - 同じ場所の借用が増えること（PR87）。
+
+## 実装と検証（2026-12-27）
+
+- 実装:
+  - `src/ownership/checker_body.rs`: `eval_block` で `after` をループ前に 1 回だけ構築し（スコープ内の `self.state.locals` にある変数のみ保持し、束縛時に `local.id` を追加、参照回数 0 で削除、`killed_after` は反復中のみ一時退避）、複合代入分岐以外の `current` 構築を廃止した。`retain_after_part` と `keep_for_drop_from` により `dropped_later_except` が空のときは `after` を複製せず `retain_live_loans` を直接呼ぶようにした。
+  - `src/ownership.rs`・`src/ownership/checker_body.rs`: `State.locals` を `LocalsMap` にして借用状態を持つローカル ID の保守的上界集合 `loaned` を自動追跡し、`retain_live_loans` と `active` が非借用ローカルを走査しないようにした（進め方 2・4）。
+  - `src/llvm/emitter_expr.rs`: `try_defer_split_loop` で `extract_std_string_split(init)?` を `count_local_mentions` の前へ移動した（進め方 3）。
+- 性能測定（macOS arm64、`target/debug/tsuzuri`、`opt-level = 1`、`/usr/bin/time -l` の `user + sys` と `instructions retired`）:
+
+| ワークロード | 修正前（命令数 / CPU 時間） | 修正後（命令数 / CPU 時間） | 倍率 / 改善 |
+| --- | --- | --- | --- |
+| `check chain_1000` | 14.54 G / 0.89 s | 0.57 G / 0.05 s | 25.4× 削減 |
+| `check chain_2000` | 52.26 G / 3.00 s | 0.72 G / 0.05 s | 72.4× 削減 |
+| `check chain_4000` | 214.67 G / 11.55 s | 1.04 G / 0.07 s | 206.5× 削減（4000/2000 = 1.44×） |
+| `build --no-cache --emit llvm -O0 chain_1000` | 8.55 G / 0.60 s | 1.83 G / 0.18 s | 4.7× 削減 |
+| `build --no-cache --emit llvm -O0 chain_2000` | 29.84 G / 1.80 s | 2.10 G / 0.20 s | 14.2× 削減 |
+| `build --no-cache --emit llvm -O0 chain_4000` | 117.93 G / 6.35 s | 2.67 G / 0.24 s | 44.2× 削減（4000/2000 = 1.27×、build-check 差 1.37 G → 1.63 G = 1.19×） |
+| `check owned_1000` | 56.73 G / 2.92 s | 3.53 G / 0.19 s | 16.1× 削減 |
+| `check owned_2000` | 235.82 G / 12.72 s | 12.16 G / 0.61 s | 19.4× 削減 |
+
+- 生成 IR の一致検証:
+  - `chain_1000`・`chain_2000`・`chain_4000` の `--emit llvm -O0` 出力: 修正前後で `diff -u` 0 バイト差分。
+  - `examples/`・`benchmarks/` 配下の全 62 件の `Main.tz`（診断エラー用の 7 件を除く 55 件が IR 出力）の `--emit llvm -O3` SHA-256: 修正前後で完全一致。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_ownership --test suite_types --test suite_codegen --test suite_stdlib`: 1950 passed, 1 skipped, 2 failed（失敗した `fixed_arrays::pb46_fixed_array_init_e2e_boundaries_drops_coverage_and_fast_backend` と `monoid::law_tests_pass_at_o0_and_o3` は `git stash` で PR92 適用前の HEAD でも同一エラーで再現する既存失敗であることを確認済み。`suite_ownership` 520/520・`suite_codegen` 全件通過）
+- 変更したファイル:
+  - `src/ownership.rs`
+  - `src/ownership/checker_body.rs`
+  - `src/llvm/emitter_expr.rs`
+  - `_perfs/_completed/PR92-quadratic-in-statements.md`
