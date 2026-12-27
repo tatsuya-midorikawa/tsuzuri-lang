@@ -33,19 +33,21 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: target/release-compiler
-        key: release-compiler-${{ inputs.target }}-${{ steps.identity.outputs.hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'build.rs', '.cargo/**', 'src/**', 'crates/**', 'std/**', 'guide/**', 'scripts/toolchain/clang.rs', '.github/actions/release-compiler/action.yml') }}
+        key: release-compiler-${{ inputs.target }}-${{ steps.identity.outputs.hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'build.rs', '.cargo/**', 'src/**', 'crates/**', 'std/**', 'guide/**', 'scripts/toolchain/clang.rs', 'scripts/toolchain/release-compiler.mjs', '.github/actions/release-compiler/action.yml') }}
     - name: Build the release compiler
-      if: steps.restore.outputs.cache-hit != 'true'
+      if: steps.restore.outputs.cache-hit != 'true' && runner.os != 'Windows'
       shell: bash
       env:
         RUSTFLAGS: ${{ inputs.rustflags }}
-      run: |
-        suffix=''; launcher=()
-        if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; launcher=(-C target-feature=+crt-static); fi
-        cargo build --release --locked
-        mkdir -p target/release-compiler
-        rustc --edition=2024 -O ${launcher[@]+"${launcher[@]}"} scripts/toolchain/clang.rs -o "target/release-compiler/tsuzuri-clang$suffix"
-        cp "target/release/tsuzuri$suffix" "target/release/tz-fast-cc$suffix" target/release-compiler/
+      run: node scripts/toolchain/release-compiler.mjs --build target/release-compiler
+    # Not in bash: Git Bash puts its own /usr/bin/link before the link.exe of MSVC, and rustc takes the first one of PATH when
+    # msvc-dev-cmd has set the MSVC environment.
+    - name: Build the release compiler on Windows
+      if: steps.restore.outputs.cache-hit != 'true' && runner.os == 'Windows'
+      shell: pwsh
+      env:
+        RUSTFLAGS: ${{ inputs.rustflags }}
+      run: node scripts/toolchain/release-compiler.mjs --build target/release-compiler
     - name: Put the compiler where cargo build leaves it
       shell: bash
       run: node scripts/toolchain/release-compiler.mjs target/release-compiler target/release

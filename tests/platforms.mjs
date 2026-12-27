@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertCompilerVersion, assertSupportedHost, compilerBinaries, platforms, prebuiltBinaries, mingwChecksums, repository, suffix } from '../scripts/toolchain/bundle.mjs';
-import { BINARIES, placeReleaseCompiler } from '../scripts/toolchain/release-compiler.mjs';
+import { BINARIES, buildReleaseCompiler, placeReleaseCompiler } from '../scripts/toolchain/release-compiler.mjs';
 import { debuggerChecksums, workspaceCompilerVersion } from '../vsc/scripts/toolchain.mjs';
 import { parseFeatureArgs, parseShard, selectShard, suiteNames } from './features.mjs';
 
@@ -111,7 +111,7 @@ const readRepository = name => readFileSync(new URL(`../${name}`, import.meta.ur
 const releaseAction = readRepository('.github/actions/release-compiler/action.yml');
 const releaseKey = /^ +key: (release-compiler-\S+ .+)$/m.exec(releaseAction)?.[1] ?? '';
 for (const input of ['inputs.target', 'steps.identity.outputs.hash', "'Cargo.toml'", "'Cargo.lock'", "'build.rs'", "'.cargo/**'", "'src/**'", "'crates/**'", "'std/**'", "'guide/**'",
-  "'scripts/toolchain/clang.rs'", "'.github/actions/release-compiler/action.yml'"]) {
+  "'scripts/toolchain/clang.rs'", "'scripts/toolchain/release-compiler.mjs'", "'.github/actions/release-compiler/action.yml'"]) {
   assert.ok(releaseKey.includes(input), `the key of the release compiler lacks ${input}`);
 }
 assert.ok(!/^\s+restore-keys:/m.test(releaseAction), 'the release compiler has restore-keys');
@@ -126,6 +126,10 @@ assert.ok(plainStep.includes("github.event_name == 'pull_request' && steps.prebu
 for (const step of vscodeSteps.filter(text => text.includes('actions/cache/save@') || text.startsWith('name: Compiler and launcher for the cache'))) {
   assert.ok(step.includes("github.event_name != 'pull_request'"), 'a pull request must not save the PGO compiler');
 }
+// The build must not run in Git Bash on Windows, whose PATH has another `link` before the MSVC linker.
+const buildSteps = releaseAction.split(/^ {4}- /m).filter(step => step.includes('release-compiler.mjs --build'));
+assert.deepEqual(buildSteps.map(step => [/runner\.os [!=]= 'Windows'/.exec(step)?.[0], /^ +shell: (\S+)$/m.exec(step)?.[1]]),
+  [["runner.os != 'Windows'", 'bash'], ["runner.os == 'Windows'", 'pwsh']], 'the release compiler must be built in pwsh on Windows');
 // The jobs of an artifact download get their executable bits back, and a job without a compiler fails instead of testing another one.
 {
   const directory = mkdtempSync(path.join(tmpdir(), 'tsuzuri-release-compiler-'));
@@ -135,6 +139,17 @@ for (const step of vscodeSteps.filter(text => text.includes('actions/cache/save@
     mkdirSync(source);
     const runs = [];
     const execute = (file, args) => { runs.push([file, ...args]); return 'tsuzuri 1.2.3\n'; };
+    const built = path.join(directory, 'built');
+    assert.throws(() => buildReleaseCompiler(built, execute, source), { code: 'ENOENT' });
+    for (const name of BINARIES.slice(0, 2)) { writeFileSync(path.join(source, name), name); }
+    runs.length = 0;
+    buildReleaseCompiler(built, execute, source);
+    assert.deepEqual(runs.map(([file, ...args]) => [file, args[0], args.at(-1)]),
+      [['cargo', 'build', '--locked'], ['rustc', '--edition=2024', path.join(built, BINARIES[2])]]);
+    assert.equal(runs[1].includes('target-feature=+crt-static'), process.platform === 'win32');
+    assert.deepEqual(readdirSync(built).sort(), BINARIES.slice(0, 2).sort());
+    for (const name of BINARIES.slice(0, 2)) { rmSync(path.join(source, name)); }
+    runs.length = 0;
     for (const name of BINARIES) {
       assert.throws(() => placeReleaseCompiler(source, destination, execute), { message: `release-compiler: ${path.join(source, name)} is missing.` });
       writeFileSync(path.join(source, name), name, { mode: 0o644 });
