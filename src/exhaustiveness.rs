@@ -143,9 +143,18 @@ pub(super) enum Constructor {
 /// Literal values compare by code units, or by canonical numeric text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LiteralKey {
-    Number { ty: Type, bits: String },
+    Number {
+        ty: Type,
+        bits: String,
+    },
     Text(StringLiteral),
     Bytes(Box<[u8]>),
+    /// A literal wrapped into one member of an anonymous union (GC47).
+    Member {
+        union_id: usize,
+        case_id: usize,
+        value: Box<Constructor>,
+    },
 }
 
 /// Candidate for the unchanged-local infinite-loop warning on `while let` (B17).
@@ -764,6 +773,27 @@ impl Checker<'_> {
             TypedExprKind::String(text) if !negative => {
                 return Literal::Constructor(Constructor::Literal(LiteralKey::Text(text.clone())));
             }
+            TypedExprKind::ByteString(bytes) if !negative => {
+                return Literal::Constructor(Constructor::Literal(LiteralKey::Bytes(
+                    bytes.clone(),
+                )));
+            }
+            TypedExprKind::Construct {
+                union_id,
+                case_id,
+                payload: Some(payload),
+            } if !negative => {
+                return match self.literal(payload, distinct) {
+                    Literal::Constructor(constructor) => {
+                        Literal::Constructor(Constructor::Literal(LiteralKey::Member {
+                            union_id: *union_id,
+                            case_id: *case_id,
+                            value: Box::new(constructor),
+                        }))
+                    }
+                    Literal::Never => Literal::Never,
+                };
+            }
             TypedExprKind::Int(bits) if !negative => Some(bits.to_string()),
             TypedExprKind::GenericInteger(magnitude, minus) if !negative => {
                 if ty.is_integer() {
@@ -811,7 +841,7 @@ impl Checker<'_> {
             TypedExprKind::GenericFloat(text) => {
                 Some(format!("{}{text}", if negative { "-" } else { "" }))
             }
-            _ => None,
+            _ => self.bigint_literal_key(value, negative),
         };
         let bits_or_text = match text {
             Some(text) if text == "NaN" => return Literal::Never,
@@ -1309,6 +1339,23 @@ impl Search<'_, '_> {
                     {
                         Some(cell.tail.clone())
                     }
+                    (
+                        Node::Ctor(
+                            Constructor::Union {
+                                union_id: row_union,
+                                case_id: row_case,
+                            },
+                            arguments,
+                        ),
+                        Constructor::Literal(LiteralKey::Member {
+                            union_id, case_id, ..
+                        }),
+                    ) if row_union == union_id
+                        && row_case == case_id
+                        && arguments.iter().all(|arg| matches!(**arg, Node::Wild)) =>
+                    {
+                        Some(cell.tail.clone())
+                    }
                     (Node::Ctor(head, arguments), _) if head == constructor => Some(
                         arguments
                             .iter()
@@ -1722,6 +1769,55 @@ fn intersect(left: &Pat, right: &Pat, wild: &Pat, mode: Mode) -> Result<Vec<Pat>
                 return Err(());
             }
             Ok(out)
+        }
+        (
+            Node::Ctor(a @ Constructor::Literal(LiteralKey::Member { .. }), _),
+            Node::Ctor(b @ Constructor::Literal(LiteralKey::Member { .. }), _),
+        ) => Ok(match mode {
+            Mode::Query if a == b => vec![left.clone()],
+            _ => Vec::new(),
+        }),
+        (
+            Node::Ctor(
+                Constructor::Union {
+                    union_id: u_id,
+                    case_id: c_id,
+                },
+                u_args,
+            ),
+            Node::Ctor(
+                Constructor::Literal(LiteralKey::Member {
+                    union_id, case_id, ..
+                }),
+                _,
+            ),
+        ) if matches!(mode, Mode::Query)
+            && u_id == union_id
+            && c_id == case_id
+            && u_args.iter().all(|arg| matches!(**arg, Node::Wild)) =>
+        {
+            Ok(vec![right.clone()])
+        }
+        (
+            Node::Ctor(
+                Constructor::Literal(LiteralKey::Member {
+                    union_id, case_id, ..
+                }),
+                _,
+            ),
+            Node::Ctor(
+                Constructor::Union {
+                    union_id: u_id,
+                    case_id: c_id,
+                },
+                u_args,
+            ),
+        ) if matches!(mode, Mode::Query)
+            && u_id == union_id
+            && c_id == case_id
+            && u_args.iter().all(|arg| matches!(**arg, Node::Wild)) =>
+        {
+            Ok(vec![left.clone()])
         }
         (Node::Ctor(a, left), Node::Ctor(b, right)) if a == b => {
             intersect_slices(a.clone(), left, right, wild, mode)

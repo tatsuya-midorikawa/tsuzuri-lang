@@ -1092,3 +1092,161 @@ fn ga85_rest_and_bytestring_and_patterns_preserve_reachability_and_exhaustivenes
     // 3d: non-exhaustive `AND(65, 64)` reports `missing: []`.
     missing(&i64_match(&[and_65_64]), "[]");
 }
+
+#[test]
+fn gc47_anonymous_union_and_bigint_literal_reachability() {
+    // Repro: duplicate literal `404` and `"timeout"` after `:? string`.
+    assert_eq!(
+        unreachable(
+            r#"
+def label :: (i64 | string) -> string = \status ->
+    match status with
+    | 200 -> "ok"
+    | 404 -> "not found"
+    | 404 -> "missing"
+    | :? string -> "text"
+    | "timeout" -> "timeout"
+    | _ -> "other"
+
+label 404
+"#
+        ),
+        ["404", "\"timeout\""]
+    );
+
+    // Table of covered arms that must emit W1003.
+    let covered_cases: &[(&str, &str)] = &[
+        (
+            "def f :: (i64 | string) -> i64 = \\x -> match x with | 1 -> 0 | 1 -> 1 | _ -> 2\nf 1\n",
+            "1",
+        ),
+        (
+            "def f :: (i64 | string) -> i64 = \\x -> match x with | 1 -> 0 | 2 -> 1 | 1 -> 2 | _ -> 3\nf 1\n",
+            "1",
+        ),
+        (
+            "def f :: (i64 | string) -> i64 = \\x -> match x with | -1 -> 0 | -1 -> 1 | _ -> 2\nf (-1)\n",
+            "-1",
+        ),
+        (
+            "def f :: (i64 | string) -> i64 = \\x -> match x with | 1i64 -> 0 | 1 -> 1 | _ -> 2\nf 1\n",
+            "1",
+        ),
+        (
+            "def f :: (i64 | string) -> i64 = \\x -> match x with | 16 -> 0 | 0x10 -> 1 | _ -> 2\nf 16\n",
+            "0x10",
+        ),
+        (
+            "def f :: (i64 | string) -> i64 = \\x -> match x with | \"a\" -> 0 | \"a\" -> 1 | _ -> 2\nf \"a\"\n",
+            "\"a\"",
+        ),
+        (
+            "def f :: (i64 | string) -> i64 = \\x -> match x with | :? i64 -> 0 | 1 -> 1 | _ -> 2\nf 1\n",
+            "1",
+        ),
+        (
+            "def f :: (f64 | string) -> i64 = \\x -> match x with | 0.0 -> 0 | -0.0 -> 1 | _ -> 2\nf 0.0\n",
+            "-0.0",
+        ),
+        (
+            "def f :: (f64 | i64 | string) -> i64 = \\x -> match x with | :? (i64 | f64) -> 0 | 1i64 -> 1 | _ -> 2\nf 1i64\n",
+            "1i64",
+        ),
+        (
+            "def f :: (i64 | bool) -> i64 = \\x -> match x with | true -> 0 | true -> 1 | _ -> 2\nf true\n",
+            "true",
+        ),
+        (
+            "def f :: (i64 | unit) -> i64 = \\x -> match x with | :? unit -> 0 | () -> 1 | _ -> 2\nf ()\n",
+            "()",
+        ),
+        (
+            "def f :: ([ubyte] | i64) -> i64 = \\x -> match x with | \"a\"B -> 0 | \"a\"B -> 1 | _ -> 2\nf 1\n",
+            "\"a\"B",
+        ),
+        (
+            "def f :: ((i64 | string) * bool) -> i64 = \\x -> match x with | (1, true) -> 0 | (1, true) -> 1 | _ -> 2\nf (1, true)\n",
+            "(1, true)",
+        ),
+        (
+            "def f :: ((i64 | string) * bool) -> i64 = \\x -> match x with | (:? i64, _) -> 0 | (1, true) -> 1 | _ -> 2\nf (1, true)\n",
+            "(1, true)",
+        ),
+        (
+            "def f :: Maybe<(i64 | string)> -> i64 = \\x -> match x with | Some 1 -> 0 | Some 1 -> 1 | _ -> 2\nf None\n",
+            "Some 1",
+        ),
+        (
+            "def f :: Maybe<(i64 | string)> -> i64 = \\x -> match x with | Some (:? i64) -> 0 | Some 1 -> 1 | _ -> 2\nf None\n",
+            "Some 1",
+        ),
+        (
+            "def f :: BigInt -> i64 = \\x -> match x with | 5 -> 0 | 5 -> 1 | _ -> 2\nf 5n\n",
+            "5",
+        ),
+        (
+            "def f :: BigInt -> i64 = \\x -> match x with | -5 -> 0 | -5 -> 1 | _ -> 2\nf (-5n)\n",
+            "-5",
+        ),
+        (
+            "def f :: BigInt -> i64 = \\x -> match x with | 5 -> 0 | 6 -> 1 | 5 -> 2 | _ -> 3\nf 5n\n",
+            "5",
+        ),
+        (
+            "def f :: BigInt -> i64 = \\x -> match x with | 0 -> 0 | -0 -> 1 | _ -> 2\nf 0n\n",
+            "-0",
+        ),
+        // Function guard forms.
+        (
+            "def f :: (i64 | string) -> i64 = \\x ->\n    | 404 -> 0\n    | 404 -> 1\n    | _ -> 2\nf 404\n",
+            "404",
+        ),
+        (
+            "def f :: BigInt -> i64 = \\x ->\n    | 5 -> 0\n    | 5 -> 1\n    | _ -> 2\nf 5n\n",
+            "5",
+        ),
+        // `:? i64` covers `:? i64 & 1`.
+        (
+            "def f :: (i64 | string) -> i64 = \\x -> match x with | :? i64 -> 0 | :? i64 & 1 -> 1 | _ -> 2\nf 1\n",
+            ":? i64 & 1",
+        ),
+    ];
+    for (source, expected) in covered_cases {
+        assert_eq!(unreachable(source), [*expected], "{source}");
+    }
+
+    // Reachable arms that must NOT emit W1003.
+    for source in [
+        "def f :: (i64 | string) -> bool -> i64 = \\x b -> match x with | 1 when b -> 0 | 1 -> 1 | _ -> 2\nf 1 true\n",
+        "def f :: (i64 | string) -> bool -> i64 = \\x b -> match x with | :? i64 when b -> 0 | 1 -> 1 | _ -> 2\nf 1 true\n",
+        "def f :: (i64 | string) -> i64 = \\x -> match x with | 1 -> 0 | 2 -> 1 | _ -> 2\nf 1\n",
+        "def f :: (i64 | string) -> i64 = \\x -> match x with | 1 -> 0 | :? i64 -> 1 | _ -> 2\nf 1\n",
+        "def f :: (i64 | string) -> i64 = \\x -> match x with | 1 -> 0 | :? i64 -> 1 | :? string -> 2 | _ -> 3\nf 1\n",
+        "def f :: (f64 | i64 | string) -> i64 = \\x -> match x with | 1i64 -> 0 | 1.0 -> 1 | _ -> 2\nf 1i64\n",
+        "def f :: (i64 | bool) -> i64 = \\x -> match x with | true -> 0 | false -> 1 | _ -> 2\nf true\n",
+        "def f :: BigInt -> i64 = \\x -> match x with | 5 -> 0 | -5 -> 1 | _ -> 2\nf 5n\n",
+        // GA85 path 3: anonymous union `&` inside `|` must not falsely warn.
+        "def f :: (i64 | string) -> i64 = \\x -> match x with | :? string -> 0 | :? string | (:? i64 & 1) -> 1 | _ -> 2\nf 1\n",
+        "def f :: (i64 | string) -> i64 = \\x -> match x with | :? string -> 0 | :? string | (1 & :? i64) -> 1 | _ -> 2\nf 1\n",
+        "def f :: (i64 | string) -> i64 = \\x -> match x with | :? string -> 0 | :? string | (1 & 1) -> 1 | _ -> 2\nf 1\n",
+    ] {
+        assert!(unreachable(source).is_empty(), "{source}");
+    }
+
+    // E1021 behavior must stay unchanged.
+    missing(
+        "def f :: (i64 | string) -> i64 = \\x -> match x with | 1 -> 0 | :? i64 -> 1 | :? string -> 2\nf 1\n",
+        "_",
+    );
+    missing(
+        "def f :: (i64 | bool) -> i64 = \\x -> match x with | :? i64 -> 0 | true -> 1 | false -> 2\nf true\n",
+        ":? bool",
+    );
+    for source in [
+        "def f :: (i64 | string) -> i64 = \\x -> match x with | :? string -> 0 | 1 -> 1 | :? i64 -> 2\nf 1\n",
+        "def f :: (i64 | string) -> i64 = \\x -> match x with | :? i64 & 1 -> 0 | :? i64 -> 1 | :? string -> 2\nf 1\n",
+        "def f :: (i64 | string) -> i64 = \\x -> match x with | 1 & 1 -> 0 | :? i64 -> 1 | :? string -> 2\nf 1\n",
+    ] {
+        accepts(source);
+    }
+}
