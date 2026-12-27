@@ -449,6 +449,200 @@ int main(int argc, char **argv) {
   }
   console.log("IO: PR32/GD01 readln runtime allocation counts, trap cleanup, stream position, NUL/CR/1KiB/>1MiB boundaries passed");
 
+  // GB95: transient stdio write/read errors must not poison subsequent IO.try_puts/try_gets calls,
+  // failed writes must not leave bytes buffered in stdio, and host printf ordering must be preserved.
+  if (!isWin) {
+    const gb95Src = join(root, "gb95_stdio_recovery.c");
+    writeFileSync(gb95Src, `#undef NDEBUG
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+struct tz_io_buffer {
+    unsigned char *data;
+    int64_t length;
+};
+int32_t tsuzuri_io_read_line(struct tz_io_buffer *output);
+int32_t tsuzuri_io_write(int32_t destination, const unsigned char *data, int64_t length);
+
+void *tsuzuri_alloc(int64_t size) {
+    assert(size >= 0);
+    return malloc((size_t)(size > 0 ? size : 1));
+}
+void tsuzuri_free(void *pointer) { free(pointer); }
+
+static size_t read_all_pipe(int fd, unsigned char *buf, size_t cap) {
+    size_t total = 0;
+    for (;;) {
+        ssize_t n = read(fd, buf + total, cap - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            assert(errno == EAGAIN || errno == EWOULDBLOCK);
+            break;
+        }
+        if (n == 0) break;
+        total += (size_t)n;
+        assert(total <= cap);
+    }
+    return total;
+}
+
+static void test_write_recovery(void) {
+    int p[2];
+    assert(pipe(p) == 0);
+    assert(fcntl(p[1], F_SETFL, fcntl(p[1], F_GETFL) | O_NONBLOCK) == 0);
+    assert(fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK) == 0);
+    int saved_out = dup(STDOUT_FILENO);
+    assert(saved_out >= 0);
+    assert(fflush(stdout) == 0);
+    assert(dup2(p[1], STDOUT_FILENO) == STDOUT_FILENO);
+    close(p[1]);
+
+    const size_t big_len = 2 * 1024 * 1024;
+    unsigned char *big = malloc(big_len);
+    assert(big != NULL);
+    memset(big, 'x', big_len);
+    assert(tsuzuri_io_write(1, big, (int64_t)big_len) == 1);
+    free(big);
+
+    unsigned char drain[4096];
+    for (;;) {
+        ssize_t n = read(p[0], drain, sizeof drain);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            assert(errno == EAGAIN || errno == EWOULDBLOCK);
+            break;
+        }
+        assert(n > 0);
+        for (ssize_t i = 0; i < n; i++) assert(drain[i] == 'x');
+    }
+
+    assert(tsuzuri_io_write(1, (const unsigned char *)"line 1\\n", 7) == 0);
+    assert(tsuzuri_io_write(1, (const unsigned char *)"line 2\\n", 7) == 0);
+    assert(tsuzuri_io_write(1, (const unsigned char *)"line 3\\n", 7) == 0);
+    assert(write(STDOUT_FILENO, "File.write\\n", 11) == 11);
+    assert(fflush(stdout) == 0);
+
+    assert(dup2(saved_out, STDOUT_FILENO) == STDOUT_FILENO);
+    close(saved_out);
+
+    unsigned char received[256];
+    size_t got = read_all_pipe(p[0], received, sizeof received);
+    close(p[0]);
+    const char *expected = "line 1\\nline 2\\nline 3\\nFile.write\\n";
+    assert(got == strlen(expected));
+    assert(memcmp(received, expected, got) == 0);
+}
+
+static void test_read_recovery(void) {
+    int p[2];
+    assert(pipe(p) == 0);
+    assert(fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK) == 0);
+    int saved_in = dup(STDIN_FILENO);
+    assert(saved_in >= 0);
+    assert(dup2(p[0], STDIN_FILENO) == STDIN_FILENO);
+    close(p[0]);
+    clearerr(stdin);
+
+    struct tz_io_buffer out = { NULL, 0 };
+    assert(tsuzuri_io_read_line(&out) == 2);
+    assert(out.data == NULL && out.length == 0);
+
+    assert(write(p[1], "one\\ntwo\\n", 8) == 8);
+    close(p[1]);
+
+    assert(tsuzuri_io_read_line(&out) == 0);
+    assert(out.length == 3 && memcmp(out.data, "one", 3) == 0);
+    tsuzuri_free(out.data);
+
+    assert(tsuzuri_io_read_line(&out) == 0);
+    assert(out.length == 3 && memcmp(out.data, "two", 3) == 0);
+    tsuzuri_free(out.data);
+
+    for (int i = 0; i < 3; i++) {
+        out.data = (unsigned char *)0x1;
+        out.length = -1;
+        assert(tsuzuri_io_read_line(&out) == 1);
+        assert(out.data == NULL && out.length == 0);
+    }
+
+    assert(dup2(saved_in, STDIN_FILENO) == STDIN_FILENO);
+    close(saved_in);
+    clearerr(stdin);
+}
+
+static void test_host_printf_order(void) {
+    int p[2];
+    assert(pipe(p) == 0);
+    int saved_out = dup(STDOUT_FILENO);
+    assert(saved_out >= 0);
+    assert(fflush(stdout) == 0);
+    assert(dup2(p[1], STDOUT_FILENO) == STDOUT_FILENO);
+    close(p[1]);
+
+    assert(printf("a") == 1);
+    assert(tsuzuri_io_write(1, (const unsigned char *)"b", 1) == 0);
+    assert(printf("c") == 1);
+    assert(fflush(stdout) == 0);
+
+    assert(dup2(saved_out, STDOUT_FILENO) == STDOUT_FILENO);
+    close(saved_out);
+
+    unsigned char received[32];
+    size_t got = read_all_pipe(p[0], received, sizeof received);
+    close(p[0]);
+    assert(got == 3 && memcmp(received, "abc", 3) == 0);
+}
+
+int main(void) {
+    test_write_recovery();
+    test_read_recovery();
+    test_host_printf_order();
+    return 0;
+}
+`);
+    for (const optimization of ["-O0", "-O3"]) {
+      const gb95Exe = join(root, `gb95_stdio_recovery${optimization}`);
+      execute(clang, ["-std=c11", optimization, ...sanitizerFlags, "src/runtime/io.c", gb95Src, ...mathLink, "-o", gb95Exe]);
+      execute(gb95Exe, []);
+    }
+
+    // Also verify host C printf("a") -> export def IO.print "b" -> printf("c") ordering on a pipe.
+    const gb95HostDir = mkdtempSync(join(tmpdir(), "tsuzuri-io-gb95-host-"));
+    try {
+      const hostTz = join(gb95HostDir, "Main.tz");
+      const hostObj = join(gb95HostDir, "lib.o");
+      const hostHdr = join(gb95HostDir, "lib.h");
+      const hostC = join(gb95HostDir, "host.c");
+      const hostExe = join(gb95HostDir, "host");
+      writeFileSync(hostTz, `export def emit_b :: i32 -> i32 = \\x ->
+    do! IO.print "b"
+    x
+`);
+      writeFileSync(hostC, `#include <stdio.h>
+#include "lib.h"
+int main(void) {
+    printf("a");
+    tz_emit_b(0);
+    printf("c");
+    return 0;
+}
+`);
+      execute(compiler, ["build", hostTz, "--emit", "header", "-o", hostHdr]);
+      execute(compiler, ["build", hostTz, "--emit", "object", "-O3", "-o", hostObj]);
+      execute(clang, ["-O3", hostObj, hostC, ...mathLink, "-o", hostExe]);
+      assert.equal(execute(hostExe, []).stdout, "abc");
+    } finally {
+      rmSync(gb95HostDir, { recursive: true, force: true });
+    }
+    console.log("IO: GB95 transient stdio error recovery and host printf ordering at -O0 and -O3 passed");
+  }
+
   // GD01: concurrent IO.gets calls on lines > 1,025 bytes must never split or mix lines.
   const concurrentGetsDir = mkdtempSync(join(tmpdir(), "tsuzuri-io-gd01-"));
   try {

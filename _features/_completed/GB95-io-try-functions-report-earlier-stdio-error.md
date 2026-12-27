@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | W08・PR32・PM24 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりの結果を返す修正で、文書の約束を変えない） |
 | 影響 | `IO.try_print`・`IO.try_puts`・`IO.try_eprint`・`IO.try_eputs`・`IO.try_gets`。native のすべての最適化レベルと `--backend fast`。`try_` の付かない関数は、自分の最初のエラーでトラップするほか、前に `try_` 版が失敗していると、書き込めるときにもトラップする |
@@ -126,13 +126,27 @@ Error
 
 ## 受け入れ条件
 
-- [ ] `drive.py out` の出力が、`full: Error`、`line 1: Ok`、`line 2: Ok`、`line 3: Ok`、`received: b'line 1\nline 2\nline 3\nFile.write\n'` になる（`-O0`・`-O3`・`--backend fast`）。
-- [ ] `drive.py in` の出力が、`Error`、`line one`、`line two` の後、3 行とも `end of input` になる（同じ 3 つの構成）。
-- [ ] `out/Main.tz` の `for` のループを `do! IO.puts "plain"` に変えると、プロセスが終了コード 0 で終わり、`received` が `b'plain\nFile.write\n'` になる（同じ 3 つの構成）。
-- [ ] ホストの C が `printf("a")`（改行なし、標準出力はパイプ）の後に、`IO.print "b"` を実行する `export def` を呼び、その後に `printf("c")` を呼ぶと、`abc` の順に出力される（stdio のバッファを共有するホストの順序が変わらない）。
-- [ ] `node tests/io.mjs target/debug/tsuzuri` が通る（閉じた記述子の `Unavailable` と `WriteFailed` の区別は変わらない）。
+- [x] `drive.py out` の出力が、`full: Error`、`line 1: Ok`、`line 2: Ok`、`line 3: Ok`、`received: b'line 1\nline 2\nline 3\nFile.write\n'` になる（`-O0`・`-O3`・`--backend fast`）。
+- [x] `drive.py in` の出力が、`Error`、`line one`、`line two` の後、3 行とも `end of input` になる（同じ 3 つの構成）。
+- [x] `out/Main.tz` の `for` のループを `do! IO.puts "plain"` に変えると、プロセスが終了コード 0 で終わり、`received` が `b'plain\nFile.write\n'` になる（同じ 3 つの構成）。
+- [x] ホストの C が `printf("a")`（改行なし、標準出力はパイプ）の後に、`IO.print "b"` を実行する `export def` を呼び、その後に `printf("c")` を呼ぶと、`abc` の順に出力される（stdio のバッファを共有するホストの順序が変わらない）。
+- [x] `node tests/io.mjs target/debug/tsuzuri` が通る（閉じた記述子の `Unavailable` と `WriteFailed` の区別は変わらない）。
 
 ## 対象外
 
 - 行の途中でエラーになったとき、すでに読んだ前半が捨てられること（`par` の後に `EAGAIN` が起き、`one` と改行が続くと、`Error` の次の行は `one` になる）。直すには途中の行を次の呼び出しまで持つ場所が要る。
 - 一時的なエラーを `IO.Error` で区別すること。
+
+## 実装と検証（2026-12-27）
+
+- **実装内容**:
+  - `src/runtime/io.c`: `tz_io_write_inner` で `TZ_IO_LOCK(stream)` を保持したまま先に `fflush(stream)` を実行し（失敗時は `clearerr(stream)` して状態値 1 または 2 を返す）、`length > 0` のときは `fileno(stream)`（Windows は `_fileno(stream)`）へ `write`（Windows は `_write`）で最大 1 GiB ずつ全バイトを書き出すように変更した（`EINTR` は再試行）。また、`tz_io_read_line_inner` で `TZ_IO_LOCK(stdin)` 直後に `if (ferror(stdin)) clearerr(stdin);` を追加し、EOF 指示子を消さずに前回のエラー指示子だけを消去するようにした。
+  - `tests/io.mjs`: POSIX 向けの C ハーネス（`-O0`・`-O3`、ASan/UBSan）を追加し、ノンブロッキングパイプへの `tsuzuri_io_write` / `tsuzuri_io_read_line` のエラー復帰と、ホスト C の `printf("a")` → `export def` の `IO.print "b"` → `printf("c")` の出力順（`abc`）を検証した。
+  - `docs/architecture/02-build-cache-and-platform.md`: 「標準入出力」の `io.c` の読み書き説明を更新した（`gen-docs.mjs` の実行はバッチトレイン統合時にまとめて行う）。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 74 files`
+  - `drive.py out` / `drive.py in` / `IO.puts "plain"` 再現確認（`-O0`・`-O3`・`--backend fast`）: 全件期待通り通過
+  - `node tests/io.mjs target/debug/tsuzuri`: 通過（`GB95 transient stdio error recovery and host printf ordering at -O0 and -O3 passed` を含む全節通過）
+- **変更ファイル**: `src/runtime/io.c`, `tests/io.mjs`, `docs/architecture/02-build-cache-and-platform.md`, `_features/_completed/GB95-io-try-functions-report-earlier-stdio-error.md`
