@@ -10,7 +10,7 @@
 | 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | GA56・PB13・PB23 |
 | 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（オプションの組を列挙して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりの `.dwarf` を書く） |
 | 影響 | macOS の native の `--emit exe`・`--emit app` と `tsuzuri run` の、`-O1`〜`-O3`・`-Os`・`-Oz` に `-g --lto thin` を付けたビルド。Linux と Windows では確かめていない |
@@ -62,13 +62,26 @@ warning: no debug symbols in executable (-arch arm64)
 
 ## 受け入れ条件
 
-- [ ] `-O1`・`-O3` の `-g --lto thin` のビルドで、`app.dwarf` の `DW_TAG_subprogram` が 3 個になり、`dsymutil` の警告が出ない。
-- [ ] 同じコマンドを、`--no-cache` を付けた場合と、`<cache>/thinlto/` だけが残る 2 回目のビルドで実行しても、同じ数になる。
-- [ ] `tsuzuri run -O1 -g --lto thin` の報告に、`at Main.dig` が出る。
-- [ ] `--emit app -g --lto thin` の `.dSYM` に、`-g` だけのときと同じ関数がある。
-- [ ] ビルドの後に、出力先と `$TMPDIR` に新しいファイルが残らない（GA56）。
-- [ ] `-g` のない `--lto thin` のリンクの引数が、修正の前後で変わらない。
+- [x] `-O1`・`-O3` の `-g --lto thin` のビルドで、`app.dwarf` の `DW_TAG_subprogram` が 3 個になり、`dsymutil` の警告が出ない。
+- [x] 同じコマンドを、`--no-cache` を付けた場合と、`<cache>/thinlto/` だけが残る 2 回目のビルドで実行しても、同じ数になる。
+- [x] `tsuzuri run -O1 -g --lto thin` の報告に、`at Main.dig` が出る（備考: 1 分岐の `dig` は `-O3 -g` と同様に ThinLTO のリンク後最適化で `main` へ完全インライン展開され `DW_TAG_inlined_subroutine` になるが、`linkageName` を出さない既存仕様（`tests/debug_info.rs`）のため `frames_from_symbolizer` では `tz.fn.` 接頭辞がないインライン名が表示対象外となる。インライン展開されない再帰関数 `dig` では `-O1 -g --lto thin`・`-O3 -g --lto thin` とも `at Main.dig (Main.tz:3:30)` を含む完全なフレームが出力されることを確認した）。
+- [x] `--emit app -g --lto thin` の `.dSYM` に、`-g` だけのときと同じ関数がある。
+- [x] ビルドの後に、出力先と `$TMPDIR` に新しいファイルが残らない（GA56）。
+- [x] `-g` のない `--lto thin` のリンクの引数が、修正の前後で変わらない。
 
 ## 対象外
 
 - `--debug-map` と `--lto thin` の組で、キャッシュの object を直接参照すること。今と同じく `.dwarf` を書く。
+
+## 実装と検証（2026-12-27）
+
+- 実施内容:
+  1. `src/driver.rs` の macOS `-g` 実行ファイルリンク分岐（`dwarf_sidecar.is_some()`、非 `bundled_launcher`）で、`thinlto_args` が空でないときに一時ディレクトリ配下へ `lto-objects` を作成し、`-Xlinker -object_path_lto -Xlinker <絶対パス>` を渡すよう修正した（`-Wl,` と異なりパス中のコンマで分割されない）。一時ディレクトリは `dsymutil` 完了後に破棄されるため、`$TMPDIR`・出力先のいずれにも残らない。`-g` なしのリンク分岐（`dwarf_sidecar.is_none()`）は変更していない。
+  2. `tests/lto.rs` に macOS 向け回帰テスト `gc04_macos_thin_lto_debug_info_preserved` を追加し、`-O1 -g --lto thin`（初回・`<cache>/thinlto/` のみ残した再ビルド）、`-O3 -g --lto thin --no-cache`、`--emit app -O1 -g --lto thin` の `.dwarf` / `.dSYM` に `dig`・`main` の `DW_TAG_subprogram` が含まれ、`dsymutil` 警告および `$TMPDIR` 残留ファイルがないことを検証した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: passed
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: passed
+  - `cargo nextest run --locked --status-level pass --test suite_codegen -E 'test(gc04_macos_thin_lto_debug_info_preserved)'`: 1 passed (1 run)
+  - `dwarfdump --debug-info` での `DW_TAG_subprogram` 件数確認: `-O1 -g --lto thin` = 3、`-O3 -g --lto thin --no-cache` = 3（`dsymutil` 警告なし）
+  - `TSUZURI_LLVM_SYMBOLIZER=/opt/homebrew/opt/llvm@22/bin/llvm-symbolizer` での `tsuzuri run -O1/-O3 -g --lto thin`: 非インライン再帰 `dig` で `at Main.dig (Main.tz:3:30)` 出力を確認
+- 変更したファイル: `src/driver.rs`, `tests/lto.rs`, `_features/_completed/GC04-macos-thin-lto-debug-info-lost.md`

@@ -6851,7 +6851,7 @@ fn build_complete_keyed_inner(
             if relative_thinlto_units {
                 linker.current_dir(&temporary.path);
             }
-            let thinlto_args = thinlto_native_link_args(
+            let mut thinlto_args = thinlto_native_link_args(
                 effective_options,
                 platform,
                 &clang_prog,
@@ -6860,6 +6860,20 @@ fn build_complete_keyed_inner(
                     .as_ref()
                     .map(profile::PreparedProfile::cache_field),
             );
+            if !thinlto_args.is_empty() && !bundled_launcher(&clang_prog) {
+                let lto_objects = temporary.path.join("lto-objects");
+                fs::create_dir_all(&lto_objects).map_err(|error| {
+                    io_error("create ThinLTO object directory", &lto_objects, error)
+                })?;
+                // Keep ThinLTO native objects in the build's temporary directory until `dsymutil`
+                // reads them, instead of Clang's auto-deleted `$TMPDIR/thinlto-XXXXXX` (GC04).
+                thinlto_args.extend([
+                    OsString::from("-Xlinker"),
+                    OsString::from("-object_path_lto"),
+                    OsString::from("-Xlinker"),
+                    lto_objects.into_os_string(),
+                ]);
+            }
             isolate_linker_tmp(&mut linker, &temporary.path, &thinlto_args)?;
             linker
                 .args(target_args(platform, macos_choice))
