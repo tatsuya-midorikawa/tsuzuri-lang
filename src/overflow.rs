@@ -34,10 +34,14 @@ pub enum Operation {
     Negate,
     /// `x ** y`: one site for every product of its square-and-multiply loop.
     Power,
+    Floor,
+    Ceil,
+    Round,
+    RoundEven,
 }
 
 impl Operation {
-    /// `add`, `sub`, `mul`, `div`, `neg` or `pow`.
+    /// `add`, `sub`, `mul`, `div`, `neg`, `pow`, `floor`, `ceil`, `round` or `round_even`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Add => "add",
@@ -46,6 +50,10 @@ impl Operation {
             Self::Divide => "div",
             Self::Negate => "neg",
             Self::Power => "pow",
+            Self::Floor => "floor",
+            Self::Ceil => "ceil",
+            Self::Round => "round",
+            Self::RoundEven => "round_even",
         }
     }
 }

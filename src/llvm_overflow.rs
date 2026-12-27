@@ -309,7 +309,11 @@ impl FunctionEmitter<'_, '_> {
             Operation::Add => ("add", left, right),
             Operation::Subtract => ("sub", left, right),
             Operation::Multiply | Operation::Power => ("mul", left, right),
-            Operation::Divide => unreachable!("fixed-point division uses overflow_flag"),
+            Operation::Divide
+            | Operation::Floor
+            | Operation::Ceil
+            | Operation::Round
+            | Operation::RoundEven => unreachable!("fixed-point operation uses overflow_flag"),
             Operation::Negate => ("sub", "0", left),
         };
         let (_, overflow) = self.checked_integer_arithmetic(bits, signed, name, a, b);

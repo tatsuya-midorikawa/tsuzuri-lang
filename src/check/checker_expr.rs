@@ -1787,8 +1787,15 @@ impl<'a> Checker<'a> {
                 self.same(&instance.types[1], &iface_ty, expression.span)?;
             }
         }
+        let call_kind = Self::call_kind(callee, arguments);
+        let (kind, result) =
+            if self.checked_arithmetic && Self::is_overflowing_fixed_builtin_call(&call_kind) {
+                Self::checked_kind(call_kind, &result, expression.span)
+            } else {
+                (call_kind, result)
+            };
         let value = self.finish_expression_with_soft(
-            Self::call_kind(callee, arguments),
+            kind,
             result,
             if argument { None } else { expected },
             if argument { None } else { soft },
@@ -2479,7 +2486,8 @@ impl<'a> Checker<'a> {
                 BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Power
             ) || (operator == BinaryOp::Divide
                 && (result.is_fixed_point() || result.is_rational()))
-                || (operator == BinaryOp::Remainder && result.is_rational()))
+                || (operator == BinaryOp::Remainder && result.is_rational())
+                || (operator == BinaryOp::Pipe && Self::is_overflowing_fixed_builtin_call(&kind)))
         {
             Self::checked_kind(kind, &result, span)
         } else {
@@ -16802,6 +16810,36 @@ impl<'a> Checker<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         checked.push(input);
         Ok(checked)
+    }
+
+    fn is_overflowing_fixed_builtin(builtin: Builtin) -> bool {
+        matches!(
+            builtin,
+            Builtin::FixedFloor
+                | Builtin::FixedCeil
+                | Builtin::FixedRound
+                | Builtin::FixedRoundEven
+                | Builtin::FixedMulTrunc
+                | Builtin::FixedDivTrunc
+        )
+    }
+
+    fn is_overflowing_fixed_builtin_call(kind: &TypedExprKind) -> bool {
+        let (mut total_args, mut head) = match kind {
+            TypedExprKind::Call(callee, args) => (args.len(), callee.as_ref()),
+            TypedExprKind::Binary(BinaryOp::Pipe, _, callee) => (1, callee.as_ref()),
+            _ => return false,
+        };
+        while let TypedExprKind::Call(inner, inner_args) = &head.kind {
+            total_args += inner_args.len();
+            head = inner.as_ref();
+        }
+        matches!(
+            &head.kind,
+            TypedExprKind::Function(FunctionRef::Builtin(instance))
+                if Self::is_overflowing_fixed_builtin(instance.builtin)
+                    && total_args == instance.builtin.scheme().parameters.len()
+        )
     }
 
     pub(in crate::check) fn call_kind(

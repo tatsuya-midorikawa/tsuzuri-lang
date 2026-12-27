@@ -943,3 +943,125 @@ test \"derived_and_std\" = assert (Derived { value: 1 } == Derived { value: 1 } 
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// GD73: direct calls (and `|>` pipes) to `Fixed.floor`/`ceil`/`round`/`round_even`/`mul_trunc`/
+/// `div_trunc` report overflow sites, while non-overflowing boundaries do not.
+#[test]
+fn gd73_fixed_rounding_and_trunc_overflow_report_and_test() {
+    let root = scratch("gd73-repro");
+    let repro = "\
+def main :: unit -> i32 = \\() ->
+    let x: fix64<18> = 9.1
+    do! IO.puts $\"{x + 0.9fx18}\"
+    do! IO.puts $\"{Fixed.ceil x}\"
+    do! IO.puts $\"{Fixed.mul_trunc 2.0fx18 5.0fx18}\"
+    let sum = try @checked (x + 0.9fx18) with | e is Exception.OverflowException -> e
+    let up = try @checked (Fixed.ceil x) with | e is Exception.OverflowException -> e
+    do! IO.puts $\"{Result.is_err (ref sum)} {Result.is_err (ref up)}\"
+    0
+";
+    std::fs::write(root.join("Main.tz"), repro).unwrap();
+    let path = cli_path();
+    let expected_stdout = "\
+-8.446744073709551616
+-8.446744073709551616
+-8.446744073709551616
+true true
+";
+    let report_out = tsuzuri(&["run", "--overflow-report", "."], &root);
+    assert!(report_out.status.success(), "{report_out:?}");
+    assert_eq!(
+        String::from_utf8(report_out.stdout).unwrap(),
+        expected_stdout
+    );
+    let stderr = String::from_utf8(report_out.stderr).unwrap();
+    for expected in [
+        format!("warning: integer overflow wrapped at {path}:3:22 (fix64<18> add)"),
+        format!("warning: integer overflow wrapped at {path}:4:20 (fix64<18> ceil)"),
+        format!("warning: integer overflow wrapped at {path}:5:20 (fix64<18> mul)"),
+    ] {
+        assert!(
+            stderr.contains(&expected),
+            "missing `{expected}` in:\n{stderr}"
+        );
+    }
+    for extra in [
+        vec!["run", "."],
+        vec!["run", "-O0", "."],
+        vec!["run", "-O3", "."],
+        vec!["run", "--backend", "fast", "."],
+    ] {
+        let out = tsuzuri(&extra, &root);
+        assert!(out.status.success(), "{extra:?}: {out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            expected_stdout,
+            "{extra:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+
+    // Pipe sites, all 6 operations, and non-overflowing boundaries.
+    let sites_root = scratch("gd73-sites");
+    let sites_program = "\
+def main :: unit -> i32 = \\() ->
+    let x: fix64<18> = 9.1
+    let a = x |> Fixed.ceil
+    let b = 5.0fx18 |> Fixed.mul_trunc 2.0fx18
+    let c = Fixed.div_trunc 5.0fx18 0.5fx18
+    let n: fix128<38> = -1.5
+    let d = Fixed.floor n
+    let e = Fixed.round n
+    let f = Fixed.round_even n
+    let ok0 = Fixed.ceil 9223372036854775807fx0
+    let ok2 = Fixed.round 92233720368547758.07fx2
+    let ok_tr = Fixed.trunc x
+    assert (a < 0.0fx18 && b < 0.0fx18 && c < 0.0fx18 && d > 0.0qfx38 && e > 0.0qfx38 && f > 0.0qfx38)
+    assert (ok0 == 9223372036854775807fx0 && ok2 == 92233720368547758.00fx2 && ok_tr == 9.0fx18)
+    0
+";
+    std::fs::write(sites_root.join("Main.tz"), sites_program).unwrap();
+    let sites_out = tsuzuri(&["run", "--overflow-report", "."], &sites_root);
+    assert!(sites_out.status.success(), "{sites_out:?}");
+    let stderr = String::from_utf8(sites_out.stderr).unwrap();
+    let reported = overflow::report_lines(&stderr);
+    assert_eq!(
+        reported,
+        [
+            format!("integer overflow wrapped at {path}:3:13 (fix64<18> ceil)"),
+            format!("integer overflow wrapped at {path}:4:13 (fix64<18> mul)"),
+            format!("integer overflow wrapped at {path}:5:13 (fix64<18> div)"),
+            format!("integer overflow wrapped at {path}:7:13 (fix128<38> floor)"),
+            format!("integer overflow wrapped at {path}:8:13 (fix128<38> round)"),
+            format!("integer overflow wrapped at {path}:9:13 (fix128<38> round_even)"),
+        ],
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&sites_root);
+
+    // `tsuzuri test` fails on overflowing `Fixed.ceil` and passes with warning under `--allow-overflow`.
+    let test_root = scratch("gd73-test");
+    std::fs::write(
+        test_root.join("Main.tz"),
+        "test \"ceil\" = assert (Fixed.ceil 9.1fx18 < 0.0fx18)\n",
+    )
+    .unwrap();
+    let expected_site = format!("integer overflow wrapped at {path}:1:23 (fix64<18> ceil)");
+    for args in [vec!["test", "."], vec!["test", ".", "--target", "wasm32"]] {
+        let out = tsuzuri(&args, &test_root);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            stdout.contains(&format!("  failure: {expected_site}\n")),
+            "{args:?}: {stdout}"
+        );
+    }
+    let allowed = tsuzuri(&["test", ".", "--allow-overflow"], &test_root);
+    assert_eq!(allowed.status.code(), Some(0), "{allowed:?}");
+    let stdout = String::from_utf8(allowed.stdout).unwrap();
+    assert!(
+        stdout.contains(&format!("  warning: {expected_site}\n")),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&test_root);
+}

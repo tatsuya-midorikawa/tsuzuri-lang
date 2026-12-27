@@ -186,6 +186,43 @@ fn checked_and_casts =
     assert (caught_add == -1.00 && caught_mul == -2.00 && caught_div == -3.00 && caught_neg == -4.00)
     assert (caught_smul_r == -5.00 && caught_smul_l == -6.00 && caught_sdiv == -7.00)
 
+    // GD73: rounding & mul_trunc/div_trunc overflow wrap outside @checked and raise inside @checked
+    let x18: fix64<18> = 9.1
+    assert (Fixed.ceil x18 == -8.446744073709551616)
+    assert (Fixed.mul_trunc 2.0fx18 5.0fx18 == -8.446744073709551616)
+    assert (Fixed.div_trunc 5.0fx18 0.5fx18 == -8.446744073709551616)
+    assert ((x18 |> Fixed.ceil) == -8.446744073709551616)
+    assert ((5.0fx18 |> Fixed.mul_trunc 2.0fx18) == -8.446744073709551616)
+    assert (Fixed.ceil 92233720368547758.07fx2 == -92233720368547757.16fx2)
+    let neg15_38: fix128<38> = -1.5
+    let pos12_38: fix128<38> = 1.2
+    let pos15_38: fix128<38> = 1.5
+    assert (Fixed.floor neg15_38 == 1.40282366920938463463374607431768211456qfx38)
+    assert (Fixed.round neg15_38 == 1.40282366920938463463374607431768211456qfx38)
+    assert (Fixed.round_even neg15_38 == 1.40282366920938463463374607431768211456qfx38)
+    assert (Fixed.ceil pos12_38 == -1.40282366920938463463374607431768211456qfx38)
+    assert (Fixed.mul_trunc pos15_38 pos15_38 == -1.15282366920938463463374607431768211456qfx38)
+
+    assert (Result.is_err (ref (try @checked (Fixed.ceil x18) with | e is Exception.OverflowException -> e)))
+    assert (Result.is_err (ref (try @checked (Fixed.mul_trunc 2.0fx18 5.0fx18) with | e is Exception.OverflowException -> e)))
+    assert (Result.is_err (ref (try @checked (Fixed.div_trunc 5.0fx18 0.5fx18) with | e is Exception.OverflowException -> e)))
+    assert (Result.is_err (ref (try @checked (x18 |> Fixed.ceil) with | e is Exception.OverflowException -> e)))
+    assert (Result.is_err (ref (try @checked (5.0fx18 |> Fixed.mul_trunc 2.0fx18) with | e is Exception.OverflowException -> e)))
+    assert (Result.is_err (ref (try @checked (Fixed.ceil 92233720368547758.07fx2) with | e is Exception.OverflowException -> e)))
+    assert (Result.is_err (ref (try @checked (Fixed.floor neg15_38) with | e is Exception.OverflowException -> e)))
+    assert (Result.is_err (ref (try @checked (Fixed.round neg15_38) with | e is Exception.OverflowException -> e)))
+    assert (Result.is_err (ref (try @checked (Fixed.round_even neg15_38) with | e is Exception.OverflowException -> e)))
+    assert (Result.is_err (ref (try @checked (Fixed.ceil pos12_38) with | e is Exception.OverflowException -> e)))
+    assert (Result.is_err (ref (try @checked (Fixed.mul_trunc pos15_38 pos15_38) with | e is Exception.OverflowException -> e)))
+
+    let ok_s0 = match (try @checked (Fixed.ceil 9223372036854775807fx0) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> 0fx0
+    let ok_round = match (try @checked (Fixed.round 92233720368547758.07fx2) with | e is Exception.OverflowException -> e) with
+        | Result.Ok v -> v
+        | Result.Error _ -> 0.00fx2
+    assert (ok_s0 == 9223372036854775807fx0 && ok_round == 92233720368547758.00fx2)
+
     // Casts
     let c1 = f2 1.25 as fix64<4>
     let c2 = f2 1.25 as fix64<1>
