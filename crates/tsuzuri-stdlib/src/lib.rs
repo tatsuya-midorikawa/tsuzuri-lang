@@ -425,6 +425,24 @@ pub fn opaque_record(name: &str) -> bool {
     )
 }
 
+/// GE03 (D-76): std records whose fields are hidden (`E1022`) outside their defining module.
+/// Kept separate from `opaque_record` so codegen optimizations (direct SSA, niche layout, alias
+/// facts) remain unchanged for the collection value iterators.
+pub fn sealed_record(name: &str) -> bool {
+    opaque_record(name)
+        || matches!(
+            name,
+            "HashMap.Iter"
+                | "HashSet.Iter"
+                | "Map.Iter"
+                | "Set.Iter"
+                | "PriorityQueue.Iter"
+                | "Vec.Iter"
+                | "SmallVec.Iter"
+                | "Arena.Iter"
+        )
+}
+
 /// The module name of a flat std source path such as `std/Maybe.tc`, or
 /// `None` for paths outside `std/`, nested paths, and unknown extensions.
 pub fn module_name(path: &str) -> Option<&str> {

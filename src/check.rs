@@ -3716,6 +3716,12 @@ impl CheckedRecord {
     pub(crate) fn opaque(&self) -> bool {
         self.origin == ModuleOrigin::Std && crate::stdlib::opaque_record(&self.name)
     }
+
+    /// GE03 (D-76): sealed std records are rejected with `E1022` outside their defining module,
+    /// without altering codegen optimizations guarded by `opaque()`.
+    pub(crate) fn sealed(&self) -> bool {
+        self.origin == ModuleOrigin::Std && crate::stdlib::sealed_record(&self.name)
+    }
 }
 
 /// A union declaration. Cases keep declaration order, and a case's index is its tag. The tag is

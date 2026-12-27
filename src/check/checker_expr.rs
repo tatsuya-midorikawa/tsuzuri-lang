@@ -15318,7 +15318,7 @@ impl<'a> Checker<'a> {
         let surface_drop = self.module == "GpuSurface" && record.name == "Gpu.Surface";
         // E26: `Net.send_file` of the std module `Net` gives the number of a `File.Handle` to the runtime.
         let file_send = self.module == "Net" && record.name == "File.Handle";
-        if record.opaque()
+        if record.sealed()
             && !surface_drop
             && !file_send
             && record

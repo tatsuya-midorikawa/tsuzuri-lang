@@ -266,7 +266,7 @@ fn type_entries(module: &str, program: &Program, types: &mut Vec<(String, String
             parameters_text(&record.parameters),
             region_text(&record.regions)
         );
-        let line = if crate::stdlib::opaque_record(&format!("{module}.{}", record.name.text)) {
+        let line = if crate::stdlib::sealed_record(&format!("{module}.{}", record.name.text)) {
             format!("{head} (opaque)")
         } else if record.fields.is_empty() {
             format!("{head} {{}}")
