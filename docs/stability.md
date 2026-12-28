@@ -17,7 +17,7 @@ Tsuzuri は単一の言語仕様をビルド日に基づく日付バージョン
 | 仕様の規則の ID（G33） | `spec/rules/` の規則の ID（`OWN-012` など）を再利用しません。廃止した規則は行を消さずに `retired` にし、意味が変わる規則には新しい ID を付けます（[仕様の規則と適合性テスト](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/conformance.md)） |
 | 診断の kind | すべての診断が持つ `kind` の値（`use_after_move` など）。kind は追加することはあっても、削除・改名・別コードへの移動は行いません。1 つの kind を 2 つに分割するのは互換変更であり、既存の kind は残余の条件に使用し続けます（[kind と explain](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/diagnostics.md)） |
 | `tsuzuri guide` | サブコマンドとオプションの名前、`--json` の schema `tz-guide/1` とキーの名前と順序（キーが増えることはあります）、終了コード（出力 0、`--agents`・`--llms-txt` のマニフェスト欠如 1、引数不備 2） |
-| `tsuzuri fix --json` | `event` ごとのキー（`fix`・`file`・`summary`）の名前と順序、`status`・`reason`・`applicability`・`stop` の値を変えません（キーが増えることはあります）。終了コードは完了 0、中止 1、引数の誤り 2 です。`--applicability` の既定（`certain`）を変えません |
+| `tsuzuri fix --json` | `event` ごとのキー（`fix`・`file`・`summary`）の名前と順序、`status`・`reason`・`applicability`・`stop` の既存の値を変えません（キーや `reason` の値が増えることはあります）。終了コードは完了 0、中止 1、引数の誤り 2 です。`--applicability` の既定（`certain`）を変えません |
 | `tsuzuri explain` の JSON | `--json` と `--catalog --json` のキーの名前と順序を変えません（キーが増えることはあります）。終了コードは成功 0、引数の誤りと不明な対象 2 です |
 | `tsuzuri api-diff` の出力形式 | テキストの行の形と `--json` のキー（キーが増えることはあります） |
 | `tsuzuri audit`（E15・W27 Phase 3） | テキストの行の形、`--json` の schema `tz-audit/1` と行の `type`（`audit`・`package`・`extern`・`summary`）、キーの名前と順序（キーが増えることはあります。リーダは未知のキーを無視します。ルートの直接依存に `trusted = true` を指定したパッケージの `@trusted` なし `extern` はテキスト `trusted (dependency)`・JSON `"trusted":"dependency"`）、終了コード（違反なし 0、`E1036` か `--deny-warnings` の `W1010` 1、引数の誤り 2）。互換のない変更は `tz-audit/2` にします |

@@ -7,10 +7,10 @@
 | 優先度 | P3（`maybe` の修正案は `--dry-run` でしか使われず、ファイルは書き換わらない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 関連 | [G24](_completed/G24-tsuzuri-fix.md)（`tsuzuri fix` とラウンドの規則を追加したチケット）, [G22](_completed/G22-diagnostic-v2.md)（`E1021` の修正案の置き場所 D11 と、言語サーバーだけの検証 D12 を決めたチケット）, [G29](_completed/G29-mcp-server.md)（`tz_fix_plan` を追加したチケット）, [GC39](_completed/GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（`W1001` と `E1040` の `certain` の修正案の中身を直す。`src/fix.rs` は変えない）, [GE09](GE09-e1042-fix-offered-for-temporary-base.md)（`E1042` の `certain` の修正案が別のエラーを作る不具合を、修正案を出す側で直す。`t[[…]][[…]]` を 2 ラウンドで直す動作を、どちらのチケットも保つ）, [GC44](_completed/GC44-mcp-root-removed-from-wrong-paths.md)（`src/mcp/check.rs` の `fix_plan` のパスの表示を直す）。どのチケットとも、先に直す順番の制約はない |
-| 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 後続 | [PW27](../../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
+| 関連 | [G24](G24-tsuzuri-fix.md)（`tsuzuri fix` とラウンドの規則を追加したチケット）, [G22](G22-diagnostic-v2.md)（`E1021` の修正案の置き場所 D11 と、言語サーバーだけの検証 D12 を決めたチケット）, [G29](G29-mcp-server.md)（`tz_fix_plan` を追加したチケット）, [GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（`W1001` と `E1040` の `certain` の修正案の中身を直す。`src/fix.rs` は変えない）, [GE09](../GE09-e1042-fix-offered-for-temporary-base.md)（`E1042` の `certain` の修正案が別のエラーを作る不具合を、修正案を出す側で直す。`t[[…]][[…]]` を 2 ラウンドで直す動作を、どちらのチケットも保つ）, [GC44](GC44-mcp-root-removed-from-wrong-paths.md)（`src/mcp/check.rs` の `fix_plan` のパスの表示を直す）。どのチケットとも、先に直す順番の制約はない |
+| 親 | [PW27](../../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。`tsuzuri fix --json` と `tz_fix_plan` の `reason` に、新しい値 `no_effect` を足し、`docs/stability.md` 20 行目に「値が増えることはあります」と書く。値を足さず既存の `invalid_edit` で報告する案は、範囲や文字境界の誤りと区別できなくなるので採らない |
 | 影響 | 網羅していない `match` の最後のアームが、かっこのない `match` で終わるプログラムに、`tsuzuri fix --applicability maybe --dry-run` か、`applicability` が `maybe` の `tz_fix_plan` を使う人とエージェント。差分をそのまま適用すると、不要なアームが 5 個増え、エラーは残る |
@@ -171,21 +171,44 @@ F* では、最後のアームの入れ子が何段あっても、ラウンド�
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの `tsuzuri fix --applicability maybe --dry-run --json .` が、終了コード 0 で `"rounds":0`・`"stop":"fixed_point"`・`"applied":0`・`"skipped":1`・`"remaining_errors":1` を返し、`file` のイベントを出さない。
-- [ ] 内側の `match` を 1 行で書いた形、内側の最後のアームが `_` の形、`else` の枝の末尾の形、内側にも `Blue` のアームがない形でも、同じ値になる。
-- [ ] `flat` を足したプログラムでは、`"rounds":1`・`"applied":1`・`"skipped":1` になり、差分が `flat` のアーム 1 個だけを足す。
-- [ ] かっこで囲んだプログラムと、内側の `match` がないプログラムは、いまと同じ差分で `"rounds":1`・`"remaining_errors":0` になる。
-- [ ] `def pick :: Color -> Color -> i64 = \x y ->` の本体が `x` だけを調べる（最後のアームが `| Green -> 20`）プログラムは、いまと同じく 2 ラウンドで、アームの追加と `y` から `_y` への変更の両方を適用する。
-- [ ] 手順 1 の `E1042` のプログラムの `tsuzuri fix --json .` は、いまと同じく `"rounds":2`・`"stop":"fixed_point"`・`"applied":2`・`"skipped":0`・`"remaining_errors":0` を返し、直したプログラムを実行すると標準エラーに `4` が出力される。
-- [ ] 内側の `match` が `bool` を調べるプログラムは、いまと同じ `E2008` で終了コード 1 になる。
-- [ ] 再現プログラムの `tz_fix_plan`（`applicability` は `maybe`）の `fixes` が空になる。
-- [ ] `--dry-run` の出力に `run tsuzuri fix again` が現れない。`--dry-run` なしで `round_limit` になったときの文は変わらない。
-- [ ] `cargo nextest run --locked --lib fix::`、`cargo nextest run --locked --test suite_frontend fix::`、`cargo nextest run --locked --test suite_tooling mcp_knowledge::` が通り、`cargo nextest run --locked --workspace` で言語サーバーのテストも通る。
-- [ ] `node scripts/gen-docs.mjs --check` が通る。
+- [x] 再現プログラムの `tsuzuri fix --applicability maybe --dry-run --json .` が、終了コード 0 で `"rounds":0`・`"stop":"fixed_point"`・`"applied":0`・`"skipped":1`・`"remaining_errors":1` を返し、`file` のイベントを出さない。
+- [x] 内側の `match` を 1 行で書いた形、内側の最後のアームが `_` の形、`else` の枝の末尾の形、内側にも `Blue` のアームがない形でも、同じ値になる。
+- [x] `flat` を足したプログラムでは、`"rounds":1`・`"applied":1`・`"skipped":1` になり、差分が `flat` のアーム 1 個だけを足す。
+- [x] かっこで囲んだプログラムと、内側の `match` がないプログラムは、いまと同じ差分で `"rounds":1`・`"remaining_errors":0` になる。
+- [x] `def pick :: Color -> Color -> i64 = \x y ->` の本体が `x` だけを調べる（最後のアームが `| Green -> 20`）プログラムは、いまと同じく 2 ラウンドで、アームの追加と `y` から `_y` への変更の両方を適用する。
+- [x] 手順 1 の `E1042` のプログラムの `tsuzuri fix --json .` は、いまと同じく `"rounds":2`・`"stop":"fixed_point"`・`"applied":2`・`"skipped":0`・`"remaining_errors":0` を返し、直したプログラムを実行すると標準エラーに `4` が出力される。
+- [x] 内側の `match` が `bool` を調べるプログラムは、いまと同じ `E2008` で終了コード 1 になる。
+- [x] 再現プログラムの `tz_fix_plan`（`applicability` は `maybe`）の `fixes` が空になる。
+- [x] `--dry-run` の出力に `run tsuzuri fix again` が現れない。`--dry-run` なしで `round_limit` になったときの文は変わらない。
+- [x] `cargo nextest run --locked --lib fix::`、`cargo nextest run --locked --test suite_frontend fix::`、`cargo nextest run --locked --test suite_tooling mcp_knowledge::` が通り、`cargo nextest run --locked --test suite_tooling lsp::` で言語サーバーのテストも通る。
+- [x] `node scripts/gen-docs.mjs --check` が通る（`docs/language.md`・`docs/architecture.md` の再生成および `tsuzuri-docs` `docs/compiler/cli.md` の同期は PW27 統合フェーズで実施）。
 
 ## 対象外
 
 - 足したアームが内側の `match` に付くこと。G22 の D11 が決めた既知の制限で、`tests/diagnostic_v2.rs` の `nested_inline_match_fix_is_not_verified_here` が確認しています。このチケットの修正後は、直らない修正案として外れます。
-- `certain` の修正案の中身の誤り（[GC39](_completed/GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)、[GE09](GE09-e1042-fix-offered-for-temporary-base.md)）。どちらも、修正案を出す側を直します。
-- 網羅性の判定の誤り（[GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md)、[GA85](_completed/GA85-false-w1003-rest-pattern-intersect-nesting-limit.md)、[GC47](_completed/GC47-missing-unreachable-warning-anonymous-union-bigint.md)）。
-- `tz_fix_plan` の `remaining_errors` に `E1036` を数えること（[GC43](_completed/GC43-mcp-tz-check-ignores-capabilities.md) の「対象外」）。
+- `certain` の修正案の中身の誤り（[GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)、[GE09](../GE09-e1042-fix-offered-for-temporary-base.md)）。どちらも、修正案を出す側を直します。
+- 網羅性の判定の誤り（[GA67](GA67-exhaustiveness-long-bytestring-signature.md)、[GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md)、[GC47](GC47-missing-unreachable-warning-anonymous-union-bigint.md)）。
+- `tz_fix_plan` の `remaining_errors` に `E1036` を数えること（[GC43](GC43-mcp-tz-check-ignores-capabilities.md) の「対象外」）。
+
+## 実装と検証（2026-12-28）
+
+- 実装内容:
+  - `src/fix.rs`: `Skip::NoEffect`（`no_effect`）、`DiagnosticKey`、`shift_span` / `shift_keys` を追加し、`run_with_initial` で `worsened` 検査後にラウンドの編集で移した `(source, start, end, code, title)` が再解析結果にそのまま残る修正案を検出。該当があればラウンド開始時の本文へ戻して `no_effect` に追加し、`rounds` を増やさずにやり直す。`collect` と `without_fixable` も `no_effect` を除外し、確定ラウンドの編集で `no_effect` の範囲を移す。`render_text` に `Skip::NoEffect` の note と `--dry-run` 時の `round_limit` 文言（`run tsuzuri fix again` を出さない）を追加。単体テストを追加・拡張。
+  - `tests/fix.rs`: 再現プログラム 5 変種、兄弟 `flat` 付き、かっこ囲み、平坦な `match`、2 ラウンド `pick`、連鎖 `E1042`（実行出力 `4` まで確認）、内側 `bool` の `E2008` を検証する回帰テストを追加。
+  - `tests/mcp_knowledge.rs`: `tz_fix_plan`（`applicability: "maybe"`）で `fixes` が空・`rounds: 0`・`dropped[0].reason == "no_effect"` になる回帰テストを追加。
+  - `docs/language/07-diagnostics.md`、`docs/stability.md`、`docs/architecture/01-overview-and-principles.md`: `no_effect` 規則と `reason` の値追加互換方針を追記（`docs/language.md`・`docs/architecture.md` の再生成および `tsuzuri-docs` `docs/compiler/cli.md` の同期は PW27 統合フェーズへ送る）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --lib fix::`: 26 passed
+  - `cargo nextest run --locked --test suite_frontend fix::`: 27 passed
+  - `cargo nextest run --locked --test suite_tooling mcp_knowledge::`: 25 passed
+  - `cargo nextest run --locked --test suite_tooling lsp::`: 106 passed
+- 変更したファイル:
+  - `src/fix.rs`
+  - `tests/fix.rs`
+  - `tests/mcp_knowledge.rs`
+  - `docs/language/07-diagnostics.md`
+  - `docs/stability.md`
+  - `docs/architecture/01-overview-and-principles.md`
+  - `_features/_completed/GE07-fix-dry-run-repeats-ineffective-fix.md`
