@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | PB05・PB37・PB42 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正と 2 のケースは、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書かれた規則に実装を合わせる修正で、今のプログラムの object は変わらない） |
 | 影響 | `wasm32` の高速バックエンド（`--backend fast` と、`--backend` を付けない `-O0` で自動で選ばれるとき）。native の高速バックエンドと Clang は正しい |
@@ -116,11 +116,27 @@ $ node run.mjs select.wasm
 
 ## 受け入れ条件
 
-- [ ] 上の `select.ll` を `tz-fast-cc --target wasm32` で翻訳して実行すると、`1n 1n` になる。
-- [ ] 2 で足したケースが、1 の修正の前は `wasm_operations_agree_with_clang` で失敗し、修正の後は `cargo nextest run --locked --test fast_backend_ops` の全部のテストが通る（`wasm-ld` と `node` がないと、wasm32 のテストは何も比べずに通るので、両方がある環境で実行する）。
-- [ ] `examples` と `tests/fixtures` のプログラムを `--target wasm32 -O0 --backend fast --emit object` でビルドした object が、修正の前後で 1 バイトも変わらない（修正を試したときは、翻訳できる 228 個の module のすべてで同じだった）。
+- [x] 上の `select.ll` を `tz-fast-cc --target wasm32` で翻訳して実行すると、`1n 1n` になる。
+- [x] 2 で足したケースが、1 の修正の前は `wasm_operations_agree_with_clang` で失敗し、修正の後は `cargo nextest run --locked --test fast_backend_ops` の全部のテストが通る（`wasm-ld` と `node` がないと、wasm32 のテストは何も比べずに通るので、両方がある環境で実行する）。
+- [x] `examples` と `tests/fixtures` のプログラムを `--target wasm32 -O0 --backend fast --emit object` でビルドした object が、修正の前後で 1 バイトも変わらない（修正を試したときは、翻訳できる 228 個の module のすべてで同じだった）。
 
 ## 対象外
 
 - native の高速バックエンドの phi の処理。
 - emitter が大きい型の `if` を `select` にする変更。その変更をする前に、このチケットを終える必要がある。
+
+## 実装と検証（2026-12-28）
+
+- **変更内容**:
+  - `crates/tsuzuri-fast-backend/src/wasm/lower.rs`: `edge` の `overlapping` 判定を `large.len() > 1 && large.iter().any(|(slot, source, ..)| source != slot && (matches!(source, Atom::Local(_)) || slots.contains(source)))` に変更し、`select` などで得た `Atom::Local(_)` アドレスが別 phi のスロットを指す場合も一時領域へ退避してから一斉コピーするようにした。
+  - `tests/fast_backend_ops.rs`: `value_cases` の `select of large values` 直後に `select of large phis on backedge` 回帰ケースを追加。
+- **検証結果**:
+  - 修正前: `cargo nextest run --locked --test fast_backend_ops wasm_operations_agree_with_clang` が `select of large phis on backedge: 0 1 -> clang 7 / fast 8` で失敗（982 演算比較、`wasm-ld`・`node` 有り）。
+  - 修正後:
+    - `tz-fast-cc --target wasm32` + `wasm-ld` + `node` で `select.ll` が `1n 1n` を出力。
+    - `cargo nextest run --locked --test fast_backend_ops`: `3 passed`（`wasm_operations_with_two_value_i128_results_agree_with_clang`・`wasm_operations_agree_with_clang`・`operations_agree_with_clang`）。
+    - `cargo nextest run --locked -p tsuzuri-fast-backend`: `28 passed`。
+    - `examples`・`tests/fixtures` の `--target wasm32 -O0 --backend fast --emit object` 比較: ビルド可能な全 198 プロジェクトで修正前後 0 バイト差分。
+    - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+- **文書**: 仕様・`tsuzuri-docs` の更新は不要（既存文書どおりの動作に修正）。
+- **変更ファイル**: `crates/tsuzuri-fast-backend/src/wasm/lower.rs`, `tests/fast_backend_ops.rs`, `_features/_completed/GC45-fast-wasm-select-large-phi.md`。
