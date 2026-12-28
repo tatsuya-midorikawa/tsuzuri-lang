@@ -1245,6 +1245,7 @@ fn direct_streaming_json_full_parity() {
     let source = r#"
 record Empty {} deriving (Eq, Encode, Decode)
 record Point { x: i64, y: i64 } deriving (Eq, Encode, Decode)
+record Packed { a: i8, b: i128 } deriving (Eq, Encode, Decode)
 record Tagged {
     @json "a\"b\\c\n" quoted_key: string,
     @json "café" utf8_key: utf8string,
@@ -1456,8 +1457,66 @@ test "error classification, priority, duplicate keys, trailing tokens, and inval
 test "more than 16 unknown keys still report earliest duplicate and respect syntax offset" =
     let dup_first = u8"{\"k0\":0,\"k1\":1,\"k2\":2,\"k3\":3,\"k4\":4,\"k5\":5,\"k6\":6,\"k7\":7,\"k8\":8,\"k9\":9,\"k10\":10,\"k11\":11,\"k12\":12,\"k13\":13,\"k14\":14,\"k15\":15,\"k16\":16,\"k5\":99,\"k2\":88,\"x\":1,\"y\":2}"
     let syn_first = u8"{\"k0\":0,\"k1\":1,\"k2\":2,\"k3\":3,\"k4\":4,\"k5\":5,\"k6\":6,\"k7\":7,\"k8\":8,\"k9\":9,\"k10\":10,\"k11\":11,\"k12\":12,\"k13\":13,\"k14\":14,\"k15\":15,\"k16\":16,\"z\":[1,],\"k5\":99,\"x\":1,\"y\":2}"
+    let dup_no_colon = u8"{\"k0\":0,\"k1\":1,\"k2\":2,\"k3\":3,\"k4\":4,\"k5\":5,\"k6\":6,\"k7\":7,\"k8\":8,\"k9\":9,\"k10\":10,\"k11\":11,\"k12\":12,\"k13\":13,\"k14\":14,\"k15\":15,\"k16\":16,\"k5\"}"
     let wp = Point { x: 0, y: 0 }
-    Test.is_true (decode_error_parity (ref dup_first) (ref wp) && decode_error_parity (ref syn_first) (ref wp))
+    Test.is_true (decode_error_parity (ref dup_first) (ref wp) && decode_error_parity (ref syn_first) (ref wp) && decode_error_parity (ref dup_no_colon) (ref wp))
+
+test "duplicate keys missing colon report duplicate before colon error across all object decoders" =
+    let wp = Point { x: 0, y: 0 }
+    let wpack = Packed { a: 0i8, b: 0i128 }
+    let ws = EmptyShape
+    let wm: Map<string, i64> = Map.empty()
+    let wj = [Json.Null]
+    let dup_a = Json.Error { kind: Json.DuplicateKey "a", offset: 7 }
+    let map_cut: Result<Map<string, i64>, Json.Error> = Json.decode_utf8 (ref u8"{\"a\":1,\"a\"")
+    let map_no_colon: Result<Map<string, i64>, Json.Error> = Json.decode_utf8 (ref u8"{\"a\":1,\"a\" 2}")
+    let map_cut_ok = match map_cut with
+        | Error e -> e == dup_a
+        | Ok _ -> false
+    let map_no_colon_ok = match map_no_colon with
+        | Error e -> e == dup_a
+        | Ok _ -> false
+    let map_ok = decode_error_parity (ref u8"{\"a\":1,\"a\"") (ref wm)
+        && decode_error_parity (ref u8"{\"a\":1,\"a\" 2}") (ref wm)
+        && map_cut_ok
+        && map_no_colon_ok
+    let rec_ok = decode_error_parity (ref u8"{\"x\":1,\"x\"}") (ref wp)
+        && decode_error_parity (ref u8"{\"x\":1,\"u\":1,\"u\"}") (ref wp)
+        && decode_error_parity (ref u8"{\"x\":1,\"u\":{\"k\":1,\"k\"}}") (ref wp)
+        && decode_error_parity (ref u8"{\"x\":1,\"tag\"}") (ref wp)
+        && decode_error_parity (ref u8"{\"a\":1,\"a\"}") (ref wpack)
+        && decode_error_parity (ref u8"{\"b\":1,\"b\"}") (ref wpack)
+        && decode_error_parity (ref u8"{\"a\":1,\"b\" 2}") (ref wpack)
+    let union_ok = decode_error_parity (ref u8"{\"c\\\"1\":1,\"c\\\"1\"}") (ref ws)
+        && decode_error_parity (ref u8"{\"c\\\"1\":1,\"b\":1,\"b\"}") (ref ws)
+        && decode_error_parity (ref u8"{\"EmptyShape\":1,\"EmptyShape\"}") (ref ws)
+        && decode_error_parity (ref u8"{\"No\":1,\"No\"}") (ref ws)
+    let val_ok = decode_error_parity (ref u8"[{\"k\":1,\"k\"}]") (ref wj)
+    Test.is_true (map_ok && rec_ok && union_ok && val_ok)
 "#;
-    runs_everywhere(source, 4);
+    runs_everywhere(source, 5);
+}
+
+#[test]
+fn cbor_duplicate_key_beats_later_errors() {
+    let source = r#"
+test "Cbor.decode reports earlier duplicate key before value, later-member, or nested errors" =
+    let control: [ubyte] = [0xa2, 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]
+    let value: [ubyte] = [0xa2, 0x61, 0x61, 0x01, 0x61, 0x61, 0xf7]
+    let later: [ubyte] = [0xa3, 0x61, 0x61, 0x01, 0x61, 0x61, 0x02, 0x61, 0x62, 0xf7]
+    let key: [ubyte] = [0xa3, 0x61, 0x61, 0x01, 0x61, 0x61, 0x02, 0x03, 0x04]
+    let cut: [ubyte] = [0xa2, 0x61, 0x61, 0x01, 0x61, 0x61]
+    let nested: [ubyte] = [0xa2, 0x61, 0x61, 0x01, 0x61, 0x61, 0xa2, 0x61, 0x62, 0x01, 0x61, 0x62, 0x02]
+    let unique_bad: [ubyte] = [0xa1, 0x61, 0x61, 0xf7]
+    let dup_a = Error (Json.Error { kind: Json.DuplicateKey "a", offset: 4 })
+    let ok = Cbor.decode (ref control) == dup_a
+        && Cbor.decode (ref value) == dup_a
+        && Cbor.decode (ref later) == dup_a
+        && Cbor.decode (ref key) == dup_a
+        && Cbor.decode (ref cut) == dup_a
+        && Cbor.decode (ref nested) == dup_a
+        && Cbor.decode (ref unique_bad) == Error (Json.Error { kind: Json.Unsupported "undefined", offset: 3 })
+    Test.is_true ok
+"#;
+    runs_everywhere(source, 1);
 }
