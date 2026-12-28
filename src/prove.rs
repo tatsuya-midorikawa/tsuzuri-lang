@@ -588,6 +588,22 @@ fn prove_function(
                 )],
             };
         }
+        if error.reason == "a proof that is too large" {
+            return Report {
+                function: name.clone(),
+                verdict: Verdict::Unsupported,
+                detail: Some(error.reason),
+                clauses: Vec::new(),
+                diagnostics: vec![Diagnostic::of(
+                    DiagnosticKind::ProveLimit,
+                    format!(
+                        "a proof is limited to {} expressions after inlining calls; split the function or its callees",
+                        smt::MAX_EXPRESSIONS
+                    ),
+                    function.span,
+                )],
+            };
+        }
         return unsupported_report(error.reason, error.span);
     }
     let mut asked = Vec::new();

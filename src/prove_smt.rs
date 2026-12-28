@@ -13,6 +13,8 @@ use crate::syntax::{BinaryOp, UnaryOp};
 
 /// The most definitions of one script (appendix C.10).
 pub(crate) const MAX_DEFINITIONS: usize = 50_000;
+/// The most translated expressions (plus copied aggregate components) of one proof (GD10).
+pub(crate) const MAX_EXPRESSIONS: usize = 10_000_000;
 /// How deep calls are inlined.
 const MAX_INLINE: usize = 8;
 
@@ -38,6 +40,16 @@ fn peel(mut value: &Value) -> &Value {
         value = inner;
     }
     value
+}
+
+fn aggregate_components(value: &Value) -> usize {
+    match peel(value) {
+        Value::Tuple(elements) => elements
+            .iter()
+            .map(|element| 1 + aggregate_components(element))
+            .sum(),
+        _ => 0,
+    }
 }
 
 fn collect_drops(value: &Value, known: &mut BTreeSet<usize>, choices: &mut Vec<String>) {
@@ -185,6 +197,7 @@ pub(crate) struct Translator<'a> {
     environment: BTreeMap<usize, Value>,
     inlined: Vec<usize>,
     next: usize,
+    expressions: usize,
     /// Inside the condition of a contract line: a division there is not supported.
     in_contract: bool,
     drops: Vec<CreatedDrop>,
@@ -213,6 +226,7 @@ impl<'a> Translator<'a> {
             environment: BTreeMap::new(),
             inlined: Vec::new(),
             next: 0,
+            expressions: 0,
             in_contract: false,
             drops: Vec::new(),
             next_drop: 0,
@@ -246,8 +260,25 @@ impl<'a> Translator<'a> {
         }
     }
 
+    fn count_work(&mut self, amount: usize, span: Span) -> Result<(), Unsupported> {
+        self.expressions = self.expressions.saturating_add(amount);
+        if self.expressions > MAX_EXPRESSIONS {
+            return Err(unsupported("a proof that is too large", span));
+        }
+        Ok(())
+    }
+
     /// Records that the program traps when `condition` holds on `path`.
-    fn obligation(&mut self, path: &str, condition: &str, what: &'static str) {
+    fn obligation(
+        &mut self,
+        path: &str,
+        condition: &str,
+        what: &'static str,
+        span: Span,
+    ) -> Result<(), Unsupported> {
+        if self.definitions.len() >= MAX_DEFINITIONS {
+            return Err(unsupported("a proof script that is too large", span));
+        }
         let name = format!("o{}", self.obligations.len());
         let condition = if path == "true" {
             condition.to_owned()
@@ -257,6 +288,7 @@ impl<'a> Translator<'a> {
         self.definitions
             .push(format!("(define-fun {name} () Bool {condition})"));
         self.obligations.push(Obligation { name, what });
+        Ok(())
     }
 
     /// The value of a type: `None` with the reason when the type is not supported (C.2).
@@ -651,6 +683,7 @@ impl<'a> Translator<'a> {
     pub(crate) fn translate(&mut self, expression: &TypedExpr, path: &str) -> Translated {
         use TypedExprKind as K;
         let span = expression.span;
+        self.count_work(1, span)?;
         match &expression.kind {
             K::Int(value) => match self.shape(&expression.ty) {
                 Ok(Shape::Bits(width)) => Ok(Value::Bits(literal(*value, width), width)),
@@ -658,11 +691,19 @@ impl<'a> Translator<'a> {
             },
             K::Bool(value) => Ok(Value::Bool(value.to_string())),
             K::Unit => Ok(Value::Unit),
-            K::Local(id) => self
-                .environment
-                .get(id)
-                .cloned()
-                .ok_or_else(|| unsupported("an unresolved expression", span)),
+            K::Local(id) => {
+                let extra = {
+                    let value = self
+                        .environment
+                        .get(id)
+                        .ok_or_else(|| unsupported("an unresolved expression", span))?;
+                    aggregate_components(value)
+                };
+                if extra > 0 {
+                    self.count_work(extra, span)?;
+                }
+                Ok(self.environment[id].clone())
+            }
             K::Unary(operator, value) => {
                 let value = self.translate(value, path)?;
                 match (operator, value) {
@@ -789,7 +830,7 @@ impl<'a> Translator<'a> {
                     // A value that no arm matches traps: the checker proves an explicit `match`
                     // exhaustive, but not the patterns and `when` guards of lambda parameters.
                     if last && matched != "true" {
-                        self.obligation(&reached, "true", "pattern mismatch");
+                        self.obligation(&reached, "true", "pattern mismatch", span)?;
                     }
                 }
                 let Some((_, mut value)) = results.pop() else {
@@ -1186,7 +1227,12 @@ impl<'a> Translator<'a> {
                         return Err(unsupported("a division in a contract", span));
                     }
                     let zero = literal(0, width);
-                    self.obligation(path, &format!("(= {b} {zero})"), "integer division by zero");
+                    self.obligation(
+                        path,
+                        &format!("(= {b} {zero})"),
+                        "integer division by zero",
+                        span,
+                    )?;
                     if signed {
                         let minimum = literal(1u128 << (width - 1), width);
                         let minus_one = literal(u128::MAX, width);
@@ -1194,7 +1240,8 @@ impl<'a> Translator<'a> {
                             path,
                             &format!("(and (= {a} {minimum}) (= {b} {minus_one}))"),
                             "integer division overflow",
-                        );
+                            span,
+                        )?;
                     }
                 }
                 let resized;
@@ -1367,11 +1414,11 @@ impl<'a> Translator<'a> {
                             Builtin::ContractEnsures => "contract ensures failed",
                             _ => "assertion failed",
                         };
-                        self.obligation(path, &format!("(not {condition})"), what);
+                        self.obligation(path, &format!("(not {condition})"), what, span)?;
                         Ok(Value::Unit)
                     }
                     (Builtin::Unreachable, _) if *result_ty == Type::Unit => {
-                        self.obligation(path, "true", "unreachable code reached");
+                        self.obligation(path, "true", "unreachable code reached", span)?;
                         Ok(Value::Unit)
                     }
                     (Builtin::Not, [Value::Bool(value)]) => {
