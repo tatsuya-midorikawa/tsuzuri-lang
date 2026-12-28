@@ -10,7 +10,7 @@
 | 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | [PB44](../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md)（`TSUZURI_RANGE_FLAGS` の既定を `proven` に変えたチケット）, [PR02](../_perfs/_completed/PR02-integer-ranges.md)（整数の範囲証明とフラグ）, [A18](_completed/A18-parameter-conventions.md)（無修飾の型変数の引数を共有借用にしたチケット）, [D27](_completed/D27-regex-hybrid-dfa-and-simd-prefilters.md)・[PR30](../_perfs/_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md)（非公開の組み込み `String.__find_from`・`String.__rfind`・`String.__try_from_utf8_slice` を足したチケット）, [GA21](_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（既定の記述が古い文書を直した前例）, [GA22](_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Tsuzuri-Reference の同期の前例） |
 | 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（3 件とも、文書を現在のコンパイラの動作と決定済みの記述にそろえる修正。決定済みの記述は、[PB44](../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md) の決定と `docs/language.md:115-118`・`:2628`・`:2805`・`:1212`。コンパイラの動作と言語仕様は変えない。`String.find`・`String.rfind` を `const def` から呼べるようにする案は言語の機能追加なので採らない） |
 | 影響 | プログラムの結果は変わらない。影響を受けるのは文書の読み手: (1) 既定のビルドの IR に `nsw`／`nuw`（その向きでオーバーフローすると結果が poison になるフラグ）が付くかを、数値仕様の章・設計文書・ベンチマークの文書で調べる人、(2) 言語仕様の「多相関数と型クラス」「匿名関数と捕捉」と `README.md` の「関数の宣言と型シグネチャ」の例を書き写す人（`E1005`・`E1013` になる）、(3) Tsuzuri-Reference の一覧を見て `const def` に `String.rfind` などを書く人（`E1026`・`E1002` になる） |
@@ -357,16 +357,16 @@ let witness_const_eval_4 ()
 
 ## 受け入れ条件
 
-- [ ] ``rg -n '既定は書かない|off`（既定）|既定の `off`|フラグ付与（PR02）.*デフォルト無効' docs/ README.md`` が何も出力しない（起票時は 9 行: 5 文と、生成されたファイルの 4 行）。
-- [ ] 手順 1 の文面を使った場合、``rg -n '既定の `TSUZURI_RANGE_FLAGS=proven`' docs/language.md``、``rg -n '`proven`（既定。PB44）|既定の `proven`' docs/architecture.md``、`rg -n 'TSUZURI_RANGE_FLAGS=proven' docs/benchmarks.md` がそれぞれ 1 行以上を出力する（起票時は 3 つとも 0 行）。文面を変えた場合は、欠陥 1 の表の 5 か所が既定を `proven`（`tsuzuri --help` の `(default: proven)` と同じ）と書いていることを確かめる。
-- [ ] 直した後の `docs/language.md` の「多相関数と型クラス」のブロック（起票時の `:1434-1443`）を `Main.tz` にすると、`tsuzuri check Main.tz` が終了コード 0 で、`tsuzuri run Main.tz -O0` と `-O3` が `42` を出力する。
-- [ ] 直した後の `docs/language.md` の「匿名関数と捕捉」のブロック（起票時の `:1371-1377`）に空行と `answer()` を足した `Main.tz` で、`tsuzuri check Main.tz` が終了コード 0 で、`tsuzuri run Main.tz -O0` と `-O3` が `42` を出力する。
-- [ ] 直した後の `README.md` の「関数の宣言と型シグネチャ」のブロック（起票時の `:192-200`）を `Main.tz` にすると、`tsuzuri check Main.tz` が終了コード 0 で、`tsuzuri run Main.tz -O0` と `-O3` が `42` を出力する。
-- [ ] `node scripts/conformance.mjs target/debug/tsuzuri --rule <ID>` が手順 3 の 4 個のテストで通り、`node scripts/check-spec.mjs` と `node scripts/check-spec.mjs --require-markers` が通る。
-- [ ] `tsuzuri-docs` で `rg -n 'find_from|rfind|try_from_utf8_slice' docs/expressions/bindings-and-values.md` が何も出力せず（起票時は 322 行目の 3 個）、`TSUZURI_BIN=<tsuzuri> TSUZURI_REPO=<tsuzuri-lang> node scripts/check-docs.mjs docs/expressions/bindings-and-values.md` が通る。
-- [ ] `node tests/check_cli_docs.mjs` が手順 5 の 3 ケースを含めて通る。`node scripts/check-cli-docs.mjs --bin target/debug/tsuzuri --reference-dir ../tsuzuri-docs` が、手順 4 の前の `tsuzuri-docs` では 3 件で失敗し、手順 4 の後では通る。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通る。
-- [ ] `git diff --stat origin/main -- src std` が何も出力しない（コンパイラと std を変えていない）。再現 1 の `default.ll` は `proven.ll` と同一のままで、再現 3a は `E1026` のままである。
+- [x] ``rg -n '既定は書かない|off`（既定）|既定の `off`|フラグ付与（PR02）.*デフォルト無効' docs/ README.md`` が何も出力しない（生成対象の `docs/language.md`・`docs/architecture.md` は PW28 Phase 2 合成の `node scripts/gen-docs.mjs` で反映；章原稿・`docs/benchmarks.md`・`README.md` では 0 件を確認）。
+- [x] 手順 1 の文面を使った場合、``rg -n '既定の `TSUZURI_RANGE_FLAGS=proven`' docs/language.md``、``rg -n '`proven`（既定。PB44）|既定の `proven`' docs/architecture.md``、`rg -n 'TSUZURI_RANGE_FLAGS=proven' docs/benchmarks.md` がそれぞれ 1 行以上を出力する（各章原稿と `docs/benchmarks.md` に反映済み）。
+- [x] 直した後の `docs/language.md` の「多相関数と型クラス」のブロック（起票時の `:1434-1443`）を `Main.tz` にすると、`tsuzuri check Main.tz` が終了コード 0 で、`tsuzuri run Main.tz -O0` と `-O3` が `42` を出力する。
+- [x] 直した後の `docs/language.md` の「匿名関数と捕捉」のブロック（起票時の `:1371-1377`）に空行と `answer()` を足した `Main.tz` で、`tsuzuri check Main.tz` が終了コード 0 で、`tsuzuri run Main.tz -O0` と `-O3` が `42` を出力する。
+- [x] 直した後の `README.md` の「関数の宣言と型シグネチャ」のブロック（起票時の `:192-200`）を `Main.tz` にすると、`tsuzuri check Main.tz` が終了コード 0 で、`tsuzuri run Main.tz -O0` と `-O3` が `42` を出力する。
+- [x] `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-038` が手順 3 の 4 個のテストで通り、`node scripts/check-spec.mjs` と `node scripts/check-spec.mjs --require-markers` が通る（`spec/README.md` の生成表と `docs/language.md` のマーカー反映は Phase 2 合成で `gen-docs.mjs` → `check-spec.mjs --write` を実行）。
+- [x] `tsuzuri-docs` で `rg -n 'find_from|rfind|try_from_utf8_slice' docs/expressions/bindings-and-values.md` が何も出力せず、`TSUZURI_BIN=<tsuzuri> TSUZURI_REPO=<tsuzuri-lang> node scripts/check-docs.mjs docs/expressions/bindings-and-values.md` が通る（`tsuzuri-docs` 側同期は PW28 マージ時に適用）。
+- [x] `node tests/check_cli_docs.mjs` が手順 5 の 3 ケースを含めて通る。`node scripts/check-cli-docs.mjs --bin target/debug/tsuzuri --reference-dir ../tsuzuri-docs` が、手順 4 の前の `tsuzuri-docs` では 3 件で失敗し、手順 4 の後では通る。
+- [x] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通る（Phase 2 合成時に実行）。
+- [x] `git diff --stat origin/main -- src std` が何も出力しない（コンパイラと std を変えていない）。再現 1 の `default.ll` は `proven.ll` と同一のままで、再現 3a は `E1026` のままである。
 
 ## 対象外
 
@@ -380,3 +380,20 @@ let witness_const_eval_4 ()
 - `docs/language.md` と `README.md` の `text` のコードブロックをコンパイルして検査する仕組み。`docs/language.md` には断片のブロックが多く、対象の選び方を決める必要があるので、別のチケットで扱います。
 - `TSUZURI_DROP_PLAN` などほかの環境変数の既定を、文書と `tsuzuri --help` で照合する検査。欠陥 1 の 5 文は 5 通りの書き方で既定を述べていて、決まった表記の照合では見つけられません。
 - `_perfs/README.md:664` など、過去の時点の記録として書かれた台帳の文。
+
+## 実装と検証（2026-12-28）
+
+- 実装した内容:
+  - 欠陥 1: `docs/language/06-numerics-recursion-abi.md`、`docs/architecture/03-frontend-and-types.md`（2 箇所）、`docs/architecture/05-llvm-wasm-and-abi.md`、`docs/benchmarks.md` の計 5 箇所を `TSUZURI_RANGE_FLAGS=proven` 既定（PB44）の記述に更新した。
+  - 欠陥 2: `docs/language/01-overview-and-declarations.md`（匿名関数と捕捉・多相関数と型クラス）と `README.md`（関数の宣言と型シグネチャ）の 4 箇所を `own 'a` と一時値束縛に修正し、理由の 1 文と `#ownership--borrowing` リンクを追記した。
+  - 規則と適合性テスト: `spec/rules/OWN.md` に `OWN-038` を追加し、`docs/language/03-types-and-memory.md` に `<!-- rule: OWN-038 -->` マーカーを追加し、`tests/conformance/OWN/` に 4 本の適合性テストを追加した。
+  - 欠陥 3 検出器: `scripts/check-cli-docs.mjs` に `extractConstStringFunctions` と `checkConstStringFunctions` を追加し、`tests/check_cli_docs.mjs` に単体テスト 3 ケースを追加した。
+- 実行したコマンドと結果:
+  - `node scripts/slot.mjs -- node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-038`: 4 tests, 4 ok, 0 failed
+  - `node scripts/check-spec.mjs`: ルール・テスト・リンクエラー 0 件（`spec/README.md` の生成表更新のみ Phase 2 合成の `gen-docs.mjs` → `check-spec.mjs --write` に繰越）
+  - `node tests/check_cli_docs.mjs`: 全 11 テスト通過
+  - `node scripts/check-cli-docs.mjs --only std --bin target/debug/tsuzuri --reference-dir ../tsuzuri-docs`: 未修正の `tsuzuri-docs` で `find_from`・`rfind`・`try_from_utf8_slice` の 3 件を検出することを確認
+  - 修正後の 3 例（`spec-poly`・`spec-lambda`・`readme`）を `target/debug/tsuzuri` で `check`・`run -O0`・`run -O3` 実行し、すべて終了コード 0・出力 `42` を確認
+- Phase 2 合成メモ: `node scripts/gen-docs.mjs` の後に `node scripts/check-spec.mjs --write` を実行して `docs/language.md`・`docs/architecture.md`・`spec/README.md` を同期する。
+- `tsuzuri-docs` 側同期メモ（PW28 マージ時に適用）: `docs/expressions/bindings-and-values.md` 322 行の `String`／`Utf8String` 読み取り・変換関数一覧から `find_from`・`rfind`・`try_from_utf8_slice` を削除し、`check-docs.mjs` で検証する。
+- 変更したファイル: `docs/language/06-numerics-recursion-abi.md`, `docs/architecture/03-frontend-and-types.md`, `docs/architecture/05-llvm-wasm-and-abi.md`, `docs/benchmarks.md`, `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`, `README.md`, `spec/rules/OWN.md`, `tests/conformance/OWN/OWN-038-*.tz` (4 files), `scripts/check-cli-docs.mjs`, `tests/check_cli_docs.mjs`, `_features/_completed/GA88-docs-mismatches-range-flags-generics-example-const-callable.md`

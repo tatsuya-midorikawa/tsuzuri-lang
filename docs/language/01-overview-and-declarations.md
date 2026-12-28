@@ -1375,7 +1375,8 @@ def add :: Add<'a> -> 'a -> 'a = \x -> \y -> x + y
 def answer :: i32 =
     let offset: i32 = 20
     let shift = \x -> x + offset
-    let increment = add 1i32
+    let one = 1i32
+    let increment = add one
     increment (shift 21)
 ```
 
@@ -1433,7 +1434,7 @@ def answer :: i32 =
 値の引数については従来どおり空白区切りで適用し、配列 `[T]`、リスト `[|T|]`、借用 `ref T` の固有の型構文もそのまま維持されます。
 
 ```text
-def identity :: 'a -> 'a = \x -> x
+def identity :: own 'a -> 'a = \x -> x
 
 def add :: Add<'a> -> 'a -> 'a = \x y ->
     x + y
@@ -1444,6 +1445,8 @@ let n: i32 = add 20 22
 let text = identity "owned"
 apply identity n
 ```
+
+無修飾の `'a` の引数は共有借用（`ref 'a`）として渡されるので、受け取った値をそのまま返す `identity` は引数を `own 'a` と書きます（[Ownership / Borrowing](#ownership--borrowing)）。
 
 `'a` や `'value` のようにシングルクォーテーションで始まる識別子は型変数を表し、関数のシグネチャにおいて暗黙的に全称量化（すべての型に対して成立）されます。
 同一の識別子を持つ型変数は同一の型を表し、異なる識別子は互いに独立した任意の型を表します。

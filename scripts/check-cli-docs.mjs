@@ -368,6 +368,30 @@ export function checkStdReferences(pages, resolveMissing, exempt = EXEMPT_STD_RE
     return messages;
 }
 
+/** Extract the backtick-quoted names listed in the `String`/`Utf8String` const-callable summary phrase, or `null` if absent. */
+export function extractConstStringFunctions(text) {
+    const match = /`String`／`Utf8String` の読み取り・変換関数（([^）]*)）/.exec(text);
+    if (!match) return null;
+    return unique([...match[1].matchAll(/`([a-z0-9_]+)`/g)].map((entry) => entry[1]));
+}
+
+/** Check that every `const def` String/Utf8String function named in the user reference is also listed in the language spec. */
+export function checkConstStringFunctions(specText, referenceText, referencePage = 'docs/expressions/bindings-and-values.md') {
+    const specNames = extractConstStringFunctions(specText);
+    const refNames = extractConstStringFunctions(referenceText);
+    const messages = [];
+    if (specNames === null) messages.push('docs/language/01-overview-and-declarations.md lacks the const def String/Utf8String function list');
+    if (refNames === null) messages.push(`${referencePage} lacks the const def String/Utf8String function list`);
+    if (specNames === null || refNames === null) return messages;
+    const allowed = new Set(specNames);
+    for (const name of refNames) {
+        if (!allowed.has(name)) {
+            messages.push(`${referencePage}: const def String/Utf8String list includes '${name}' which is not in docs/language/01-overview-and-declarations.md`);
+        }
+    }
+    return messages;
+}
+
 /** The public std functions that their module's reference page does not mention; `readPage` returns null for no page. */
 export function checkStd(modules, readPage) {
     const messages = [];
@@ -440,6 +464,16 @@ export function runChecks(context, compiler, names, referenceRoot = null) {
             ...checkStd(modules, readPage),
             ...checkStdReferences(allPages, (names) => resolveMissingStdNames(compiler, names)),
         ];
+        const bindingsPage = join(refDocs, 'expressions/bindings-and-values.md');
+        if (existsSync(bindingsPage)) {
+            messages.push(
+                ...checkConstStringFunctions(
+                    read('docs/language/01-overview-and-declarations.md'),
+                    readFileSync(bindingsPage, 'utf8'),
+                    'docs/expressions/bindings-and-values.md',
+                ),
+            );
+        }
         return { name, summary: `${functions} public functions in ${moduleCount} modules`, messages };
     });
 }

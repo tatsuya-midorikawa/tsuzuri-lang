@@ -1,0 +1,7 @@
+def identity :: 'a -> 'a = \x -> x
+
+let a = identity 42
+let b = identity (1, 2.5)
+$"{a} {b}"
+// rule: OWN-038
+// expect: stdout "42 (1, 2.5)\n"

@@ -1,0 +1,6 @@
+def identity :: 'a -> 'a = \x -> x
+
+let text = identity "owned"
+text.length
+// rule: OWN-038
+// expect: check-error E1005 line=3 kind=no_instance message "Copy<string>"
