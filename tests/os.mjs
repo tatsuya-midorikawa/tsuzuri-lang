@@ -3659,6 +3659,70 @@ char *tz_test_strdup(const char *);
     const result = run(executable, scratch("tracked", optimization), { args: ["one", "two"], env: { TZ_E08: "tracked-value" } });
     assert.equal(lines(result).length, 16 * 64);
   }
+  // GC15: EINTR retries in opendir/readdir/mkdir/rmdir/getcwd/stat/lstat/unlink on macOS.
+  if (process.platform === "darwin") {
+    const eintrC = join(root, "gc15_eintr.c");
+    const eintrDylib = join(root, "gc15_eintr.dylib");
+    writeFileSync(eintrC, `#include <dirent.h>
+#include <errno.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define ONCE(failure) static int done; if (!done) { done = 1; errno = EINTR; return failure; }
+static DIR *my_opendir(const char *path) { if (strcmp(path, "eintr_dir") == 0) { ONCE(NULL) } return opendir(path); }
+static struct dirent *my_readdir(DIR *dir) {
+    static int calls;
+    if (++calls == 2) { errno = EINTR; return NULL; }
+    return readdir(dir);
+}
+static int my_mkdir(const char *path, mode_t mode) { if (strcmp(path, "tmpdir") == 0) { ONCE(-1) } return mkdir(path, mode); }
+static int my_rmdir(const char *path) { if (strcmp(path, "tmpdir") == 0) { ONCE(-1) } return rmdir(path); }
+static char *my_getcwd(char *buf, size_t size) { ONCE(NULL) return getcwd(buf, size); }
+static int my_stat(const char *path, struct stat *out) { if (strcmp(path, "target.txt") == 0) { ONCE(-1) } return stat(path, out); }
+static int my_lstat(const char *path, struct stat *out) { if (strcmp(path, "target.txt") == 0) { ONCE(-1) } return lstat(path, out); }
+static int my_unlink(const char *path) { if (strcmp(path, "target.txt") == 0) { ONCE(-1) } return unlink(path); }
+#define SWAP(name) {(const void *)my_##name, (const void *)name}
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *mine, *original; } table[] = {
+    SWAP(opendir), SWAP(readdir), SWAP(mkdir), SWAP(rmdir), SWAP(getcwd), SWAP(stat), SWAP(lstat), SWAP(unlink)
+};
+`);
+    execute(clang, ["-dynamiclib", "-o", eintrDylib, eintrC]);
+    const eintrProg = program("gc15-eintr", `
+def main :: unit -> i32 = \\() ->
+    let! names = Dir.ls "eintr_dir"
+    do! say (names_text names)
+    let! made = Dir.make "tmpdir"
+    do! say (unit_text made)
+    let! gone = Dir.rm "tmpdir"
+    do! say (unit_text gone)
+    let! cwd = Env.cwd ()
+    do! say (text_text cwd)
+    let! st = File.stat "target.txt"
+    do! say (match st with | Result.Ok m -> "stat:" + str m.size | Result.Error e -> Os.message (ref e))
+    let! lst = File.lstat "target.txt"
+    do! say (match lst with | Result.Ok m -> "lstat:" + str m.size | Result.Error e -> Os.message (ref e))
+    let! rm = File.rm "target.txt"
+    do! say (unit_text rm)
+    0
+`);
+    for (const optimization of optimizations) {
+      const cwd = scratch("gc15-eintr", optimization);
+      mkdirSync(join(cwd, "eintr_dir"));
+      writeFileSync(join(cwd, "eintr_dir", "a.txt"), "a");
+      writeFileSync(join(cwd, "eintr_dir", "b.txt"), "b");
+      writeFileSync(join(cwd, "target.txt"), "hello");
+      const result = run(eintrProg(optimization), cwd, { env: { DYLD_INSERT_LIBRARIES: eintrDylib } });
+      assert.deepEqual(lines(result), [
+        "ok:2:a.txt|b.txt",
+        "ok",
+        "ok",
+        `ok:${realpathSync(cwd)}`,
+        "stat:5",
+        "lstat:5",
+        "ok",
+      ]);
+    }
+  }
   console.log("OS: native and wasm32 File, Dir, Path, Env, Time, Random, exit codes, and allocation tracking at -O0 and -O3 passed");
   }
 } finally {

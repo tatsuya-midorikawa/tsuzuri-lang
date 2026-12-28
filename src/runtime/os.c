@@ -269,6 +269,13 @@ static int tz_os_open(const char *name, int flags) {
     }
 }
 
+static int tz_os_fstat(int descriptor, struct stat *information) {
+    for (;;) {
+        int rc = fstat(descriptor, information);
+        if (rc == 0 || errno != EINTR) return rc;
+    }
+}
+
 // PM23: a regular file of `size` bytes, read straight into the block that the caller will own.
 // A read asks for at most TZ_OS_IO_CHUNK (GA23), as the loop of tz_os_read_file does.
 static int64_t tz_os_read_regular(struct tz_os_buffer *output, int descriptor, size_t size) {
@@ -323,7 +330,7 @@ static int64_t tz_os_read_file(struct tz_os_buffer *output, const char *name) {
     int descriptor = tz_os_open(name, O_RDONLY);
     if (descriptor < 0) return tz_os_error(errno);
     struct stat information;
-    if (fstat(descriptor, &information) != 0) {
+    if (tz_os_fstat(descriptor, &information) != 0) {
         int error = errno;
         close(descriptor);
         return tz_os_error(error);
@@ -381,7 +388,10 @@ static int64_t tz_os_read_file(struct tz_os_buffer *output, const char *name) {
 
 // Lists the entries of a directory except "." and "..", sorted by their bytes, each followed by a NUL.
 static int64_t tz_os_list_directory(struct tz_os_buffer *output, const char *name) {
-    DIR *directory = opendir(name);
+    DIR *directory;
+    do {
+        directory = opendir(name);
+    } while (directory == NULL && errno == EINTR);
     if (directory == NULL) return tz_os_error(errno);
     char **names = NULL;
     size_t count = 0, capacity = 0, total = 0;
@@ -390,6 +400,13 @@ static int64_t tz_os_list_directory(struct tz_os_buffer *output, const char *nam
         errno = 0;
         struct dirent *entry = readdir(directory);
         if (entry == NULL) {
+            if (errno == EINTR) {
+                for (size_t index = 0; index < count; index++) free(names[index]);
+                count = 0;
+                total = 0;
+                rewinddir(directory);
+                continue;
+            }
             if (errno != 0) status = tz_os_error(errno);
             break;
         }
@@ -439,7 +456,11 @@ static int64_t tz_os_current_directory(struct tz_os_buffer *output) {
     for (;;) {
         char *buffer = malloc(capacity);
         if (buffer == NULL) return tz_os_status(TZ_OS_OTHER, ENOMEM);
-        if (getcwd(buffer, capacity) != NULL) {
+        char *got;
+        do {
+            got = getcwd(buffer, capacity);
+        } while (got == NULL && errno == EINTR);
+        if (got != NULL) {
             int64_t status = tz_os_deliver(output, (const unsigned char *)buffer, strlen(buffer));
             free(buffer);
             return status;
@@ -456,7 +477,11 @@ static int64_t tz_os_current_directory(struct tz_os_buffer *output) {
 // and the modification time in Unix nanoseconds, both little endian. `follow` selects stat over lstat.
 static int64_t tz_os_stat(struct tz_os_buffer *output, const char *name, int follow) {
     struct stat information;
-    if ((follow ? stat(name, &information) : lstat(name, &information)) != 0) return tz_os_error(errno);
+    int rc;
+    do {
+        rc = follow ? stat(name, &information) : lstat(name, &information);
+    } while (rc != 0 && errno == EINTR);
+    if (rc != 0) return tz_os_error(errno);
     unsigned char record[24];
     memset(record, 0, sizeof record);
     record[0] = S_ISREG(information.st_mode) ? 0 : S_ISDIR(information.st_mode) ? 1 : S_ISLNK(information.st_mode) ? 2 : 3;
@@ -560,7 +585,7 @@ static int64_t tz_os_write_file(const char *name, int flags, const unsigned char
         silent = fcntl(descriptor, F_SETNOSIGPIPE, 1) == 0;
 #else
         struct stat information;
-        if (fstat(descriptor, &information) == 0) {
+        if (tz_os_fstat(descriptor, &information) == 0) {
             silent = !S_ISFIFO(information.st_mode) && !S_ISSOCK(information.st_mode);
         }
 #endif
@@ -584,15 +609,30 @@ static int64_t tz_os_write_now(int32_t operation, const unsigned char *path, int
     case 1:
         status = tz_os_write_file(name, O_WRONLY | O_CREAT | O_APPEND, data, data_length);
         break;
-    case 2:
-        status = mkdir(name, 0777) == 0 ? 0 : tz_os_error(errno);
+    case 2: {
+        int rc;
+        do {
+            rc = mkdir(name, 0777);
+        } while (rc != 0 && errno == EINTR);
+        status = rc == 0 ? 0 : tz_os_error(errno);
         break;
-    case 3:
-        status = rmdir(name) == 0 ? 0 : tz_os_error(errno);
+    }
+    case 3: {
+        int rc;
+        do {
+            rc = rmdir(name);
+        } while (rc != 0 && errno == EINTR);
+        status = rc == 0 ? 0 : tz_os_error(errno);
         break;
-    case 4:
-        status = unlink(name) == 0 ? 0 : tz_os_error(errno);
+    }
+    case 4: {
+        int rc;
+        do {
+            rc = unlink(name);
+        } while (rc != 0 && errno == EINTR);
+        status = rc == 0 ? 0 : tz_os_error(errno);
         break;
+    }
     default:
         status = tz_os_invalid_input();
         break;
@@ -720,8 +760,9 @@ static int64_t tz_os_open_now(int32_t mode, const unsigned char *path, int64_t l
     free(name);
     if (descriptor < 0) return -tz_os_error(errno);
     struct stat information;
-    if (fstat(descriptor, &information) != 0 || S_ISDIR(information.st_mode)) {
-        int error = S_ISDIR(information.st_mode) ? EISDIR : errno;
+    int stat_rc = tz_os_fstat(descriptor, &information);
+    if (stat_rc != 0 || S_ISDIR(information.st_mode)) {
+        int error = stat_rc != 0 ? errno : EISDIR;
         close(descriptor);
         return -tz_os_error(error);
     }
@@ -1574,7 +1615,7 @@ static int64_t tz_os_map_now(struct tz_os_buffer *output, const unsigned char *p
     free(name);
     if (descriptor < 0) return tz_os_error(error);
     struct stat information;
-    if (fstat(descriptor, &information) != 0) {
+    if (tz_os_fstat(descriptor, &information) != 0) {
         error = errno;
         close(descriptor);
         return tz_os_error(error);
