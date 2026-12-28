@@ -1553,3 +1553,147 @@ match Channel.recv ch with
         );
     }
 }
+
+#[test]
+fn pr99_scope_run_sizes_nested_trap_and_deadlock() {
+    // PR99: verifies `tsuzuri_tz_scope_run` across n = 0, 1, 16, 32 (stack path), 33 (heap path),
+    // nested `Routine.scope` + child-0 sub-spawns, child trap propagation (index 0 inline & worker),
+    // and deadlock detection at both -O0 and -O3 across P=1 and P=4.
+    let dir = std::env::temp_dir().join(format!("tsuzuri-pr99-scope-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ok_dir = dir.join("ok");
+    let trap0_dir = dir.join("trap0");
+    let trap_w_dir = dir.join("trap_worker");
+    let dead_dir = dir.join("deadlock");
+    for d in [&ok_dir, &trap0_dir, &trap_w_dir, &dead_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    let ok_tz = ok_dir.join("Main.tz");
+    std::fs::write(
+        &ok_tz,
+        r#"def run_size :: i64 -> i64 = \n ->
+    let counter = Arc.new (Atomic.create 0i64)
+    let results = Routine.scope (ref counter) n (\shared idx -> {
+        let mine = Arc.share shared;
+        tzroutine {
+            let _ = Atomic.fetch_add (Arc.get (ref mine)) (idx + 1)
+        };
+        idx * 2 + 1
+    })
+    let sub_sum = Atomic.load (Arc.get (ref counter))
+    let expected_sub = n * (n + 1) / 2
+    assert (sub_sum == expected_sub)
+    let mut out_sum = 0i64
+    for v in results do out_sum = out_sum + v
+    assert (out_sum == n * n)
+    out_sum
+
+def run_nested :: i64 -> i64 = \outer_n ->
+    let seed = 10i64
+    let outer = Routine.scope (ref seed) outer_n (\s i -> {
+        let base = deref s + i;
+        let inner = Routine.scope (ref base) 4 (\b j -> deref b + j);
+        let mut acc = 0i64;
+        for v in inner do acc = acc + v;
+        acc
+    })
+    let mut total = 0i64
+    for v in outer do total = total + v
+    total
+
+def main :: unit -> i32 = \() ->
+    assert (run_size 0 == 0)
+    assert (run_size 1 == 1)
+    assert (run_size 16 == 256)
+    assert (run_size 32 == 1024)
+    assert (run_size 33 == 1089)
+    assert (run_nested 1 == 46)
+    assert (run_nested 8 == 480)
+    do! IO.puts "pr99-scope-ok"
+    0
+"#,
+    )
+    .unwrap();
+
+    for opt in ["-O0", "-O3"] {
+        for procs in ["1", "4"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["run", "--no-cache", opt])
+                .arg(&ok_tz)
+                .env("TSUZURI_MAXPROCS", procs)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "PR99 scope ok {opt} P={procs}\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "pr99-scope-ok");
+        }
+    }
+
+    // Child trap propagation: both index 0 (inline on caller) and index 3 (worker G) must trap.
+    for (label, trap_dir, fail_idx) in [("trap0", &trap0_dir, 0), ("trap_worker", &trap_w_dir, 3)] {
+        let tz = trap_dir.join("Main.tz");
+        std::fs::write(
+            &tz,
+            format!(
+                r#"def main :: unit -> i32 = \() ->
+    let seed = 1i64
+    let _res = Routine.scope (ref seed) 8 (\_s idx -> {{
+        assert (idx != {fail_idx});
+        idx
+    }})
+    0
+"#
+            ),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", "--no-cache", "-O3"])
+            .arg(&tz)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "PR99 {label} must trap (non-zero exit)"
+        );
+    }
+
+    // Deadlock detection inside `Routine.scope` (stack-allocated scope + children).
+    let dead_tz = dead_dir.join("Main.tz");
+    std::fs::write(
+        &dead_tz,
+        r#"def main :: unit -> i32 = \() ->
+    let ch: Arc<Channel<i64>> = Arc.new (Channel.make 0)
+    let _res = Routine.scope (ref ch) 4 (\shared idx -> {
+        if idx == 1 then
+            match Channel.recv (Arc.get shared) with
+            | Maybe.Some v -> v
+            | Maybe.None -> 0
+        else
+            idx
+    })
+    0
+"#,
+    )
+    .unwrap();
+    let dead_out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["run", "--no-cache", "-O3"])
+        .arg(&dead_tz)
+        .output()
+        .unwrap();
+    assert!(
+        !dead_out.status.success(),
+        "PR99 scope deadlock must fail with non-zero exit"
+    );
+    let dead_err = String::from_utf8_lossy(&dead_out.stderr);
+    assert!(
+        dead_err.contains("deadlock"),
+        "PR99 scope deadlock must report deadlock, got: {dead_err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

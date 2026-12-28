@@ -1444,3 +1444,62 @@ def main :: unit -> i32 = \() ->
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pr99_parallel_batch_spawn_and_multi_wakeup() {
+    // PR99: exercises `tzr_spawn_batch` + `tzr_wakep_n` in `tsuzuri_tz_parallel` and
+    // `tsuzuri_tz_parallel_worker` across n = 0, 1, 16, 32, 33, 1024 at -O0 and -O3 with P=1 & P=4.
+    let dir = std::env::temp_dir().join(format!("tsuzuri-pr99-par-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let tz = dir.join("Main.tz");
+    std::fs::write(
+        &tz,
+        r#"def check_size :: i64 -> unit = \n ->
+    let xs = Parallel.init n (\i -> i * 3 + 1)
+    let ys = Parallel.map (\v -> v + 2) (ref xs)
+    let total = Parallel.reduce 0 (\a b -> a + b) (ref ys)
+    let expected = 3 * (n * (n - 1) / 2) + 3 * n
+    assert (total == expected)
+    let seen = Arc.new (Atomic.create 0i64)
+    let w = Parallel.init_with_worker n (ref seen) (\() -> 0i64) (\src _w i -> {
+        let _ = Atomic.fetch_add (Arc.get src) 1;
+        i
+    })
+    assert (w.length == n)
+    assert (Atomic.load (Arc.get (ref seen)) == n)
+
+def main :: unit -> i32 = \() ->
+    check_size 0
+    check_size 1
+    check_size 16
+    check_size 32
+    check_size 33
+    check_size 1024
+    do! IO.puts "pr99-parallel-ok"
+    0
+"#,
+    )
+    .unwrap();
+    for opt in ["-O0", "-O3"] {
+        for procs in ["1", "4"] {
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["run", "--no-cache", opt])
+                .arg(&tz)
+                .env("TSUZURI_MAXPROCS", procs)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "PR99 parallel {opt} P={procs}\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                "pr99-parallel-ok"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
