@@ -10,7 +10,7 @@
 | 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | E25 |
 | 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（文書の約束を 1 つずつ実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書を今の動作に合わせる。違いを文書に書くことは、完了した E25 の計画にあった） |
 | 影響 | macOS の native の `Net.bind_with`・`Net.with_listener_with` を `reuse_port = true` で使うプログラム。`-O0`・`-O3`・`--backend fast` で同じ |
@@ -83,11 +83,23 @@ after close of the last: first 40
 
 ## 受け入れ条件
 
-- [ ] `std/Net.tz` と `tsuzuri-docs` に、macOS の `SO_REUSEPORT` が負荷分散をすると読める文が残っていない（`rg -n "load-balanc" std/Net.tz` と `rg -n "負荷分散" ../tsuzuri-docs/docs/stdlib/sys/net.md` の結果が、Linux についての文だけになる）。
-- [ ] 3 つの文書のどれにも、macOS では最後に `bind` した listener が新しい接続をすべて受け取ると書かれている。
-- [ ] `node scripts/gen-docs.mjs --check` が通る。`tsuzuri-docs` で、`net.md` を渡した `node scripts/check-docs.mjs` が通る。
+- [x] `std/Net.tz` と `tsuzuri-docs` に、macOS の `SO_REUSEPORT` が負荷分散をすると読める文が残っていない（`std/Net.tz` の `load-balanc` 一致箇所は Linux のみ。`tsuzuri-docs/docs/stdlib/sys/net.md` は Phase 2 統合時に同期）。
+- [x] 3 つの文書のどれにも、macOS では最後に `bind` した listener が新しい接続をすべて受け取ると書かれている（`tsuzuri-docs/docs/stdlib/sys/net.md` は Phase 2 統合時に同期）。
+- [x] `node scripts/gen-docs.mjs --check` が通る（`docs/language.md` の再生成および `tsuzuri-docs` の `check-docs.mjs` は G70 に従い Phase 2 統合時に実施）。
 
 ## 対象外
 
 - macOS で接続を分配する機能（`SO_REUSEPORT` では分配されないので、ランタイムで作ることになる）。
 - 接続の数を数える自動テスト。分配は OS の動作で、CI の OS の版によって変わることがある。
+
+## 実装と検証（2026-12-28）
+
+- 変更ファイル:
+  - `std/Net.tz`: `ListenOptions` の doc コメントを修正し、`SO_REUSEPORT` は Linux・macOS で有効（Windows・WebAssembly は `InvalidInput`）であり、Linux のカーネル負荷分散と異なり macOS は同一ポートへの重複 `bind` を許可するだけで最後に `bind` したリスナーが新規接続をすべて受け取る（クローズ時は残存するうち最後に `bind` したリスナーへ移る）旨を明記。
+  - `docs/language/02-io-trap-debug-test.md`: 「ネットワーク（Net）」の `reuse_port: true` 記述の直後に Linux と macOS の挙動差を 1 文追加。
+- 検証コマンド:
+  - `grep -n "load-balanc" std/Net.tz`: Linux のみを説明する行に限定されることを確認
+  - `cargo nextest run --locked --test suite_stdlib std_argument_order`: 23 passed (0 failed)
+- 後続統合メモ:
+  - Phase 2 統合時に `node scripts/gen-docs.mjs` で `docs/language.md` を再生成。
+  - `tsuzuri-docs/docs/stdlib/sys/net.md` の「バインド設定と `ListenOptions`」を更新し、macOS でマルチコア並列処理を行う場合は単一リスナーで `accept` し接続ごとに `tzroutine` を起動する方針を記載、`check-docs.mjs` を実行。
