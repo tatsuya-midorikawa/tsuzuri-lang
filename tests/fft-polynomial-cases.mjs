@@ -112,6 +112,7 @@ export const fftCases = [
   // More than one parallel chunk of 16384 values, and lengths of every kind of kernel.
   ...pair("parallel_agrees", [[1, 1, 1], [2, 3, 5], [2, 64, 300], [3, 17, 512], [1, 130, 131]], () => 1n),
   ...pair("error_codes", [[0], [1], [2], [3], [4], [5], [6], [7]], (which) => [101n, 0n, 227n, 303n, 443n, 521n, 101n, 0n][which]),
+  ["gd55_extreme_boundaries", [0n], 1n],
 ];
 
 export const fftTraps = [["trap_fftfreq_without_samples", [0n]], ["trap_fftfreq_without_samples", [-3n]]];

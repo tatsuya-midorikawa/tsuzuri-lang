@@ -219,3 +219,105 @@ export def trap_fftfreq_without_samples :: own i64 -> i64
 fn trap_fftfreq_without_samples n =
     let frequencies = Fft.freq 1.0 n
     (Tensor.as_array (ref frequencies)).length
+
+// GD55: overflow-safe even r2c/c2r retry paths and subnormal preservation across f64 and f32.
+export def gd55_extreme_boundaries :: own i64 -> i64
+fn gd55_extreme_boundaries _ =
+    let mut ok = true
+    // f64 near-max r2c (2-pt and 8-pt prescaled retry) and c2r (12-pt prescaled retry).
+    let x2 = Tensor.of_array [2] [1e308, 0.0]
+    match Fft.r2c (Tensor.view (ref x2)) with
+    | Result.Ok t ->
+        let a = Tensor.as_array (ref t)
+        if !(a[0].re == 1e308 && a[0].im == 0.0 && a[1].re == 1e308 && a[1].im == 0.0) then ok = false
+    | Result.Error _ -> ok = false
+
+    let v = 5e307
+    let x8 = Tensor.of_array [8] [v, 0.0, 0.0, v, -v, 0.0, 0.0, -v]
+    match Fft.r2c (Tensor.view (ref x8)) with
+    | Result.Ok t ->
+        let a = Tensor.as_array (ref t)
+        for k in 0i64 ..< a.length do
+            if !(Math.is_finite a[k].re && Math.is_finite a[k].im) then ok = false
+    | Result.Error _ -> ok = false
+
+    let h7 = Tensor.of_array [7] (Array.init 7 (\k -> Complex.of 0.0 (if k == 5 then 8.5e307 else 0.0)))
+    match Fft.c2r (Tensor.view (ref h7)) with
+    | Result.Ok t ->
+        let a = Tensor.as_array (ref t)
+        if a.length != 12 then ok = false
+        for i in 0i64 ..< a.length do
+            if !(Math.is_finite a[i]) then ok = false
+    | Result.Error _ -> ok = false
+
+    // f32 near-max r2c (2-pt) and c2r (12-pt prescaled retry).
+    let x32 = Tensor.of_array [2] [2e38f, 0.0f]
+    match Fft.r2c (Tensor.view (ref x32)) with
+    | Result.Ok t ->
+        let a = Tensor.as_array (ref t)
+        if !(Math.is_finite (a[0].re as f64) && Math.is_finite (a[1].re as f64)) then ok = false
+    | Result.Error _ -> ok = false
+
+    let h7f = Tensor.of_array [7] (Array.init 7 (\k -> Complex.of 0.0f (if k == 5 then 1.6e38f else 0.0f)))
+    match Fft.c2r (Tensor.view (ref h7f)) with
+    | Result.Ok t ->
+        let a = Tensor.as_array (ref t)
+        if a.length != 12 then ok = false
+        for i in 0i64 ..< a.length do
+            if !(Math.is_finite (a[i] as f64)) then ok = false
+    | Result.Error _ -> ok = false
+
+    // f64 and f32 subnormals (r2c, c2r, mixed-magnitude, and 8-point rounding).
+    let sub64 = 5e-324
+    let xr64 = Tensor.of_array [2] [sub64, 0.0]
+    match Fft.r2c (Tensor.view (ref xr64)) with
+    | Result.Ok t ->
+        let a = Tensor.as_array (ref t)
+        if !(a[0].re == sub64 && a[1].re == sub64) then ok = false
+    | Result.Error _ -> ok = false
+
+    let xc64 = Tensor.of_array [2] [Complex.of sub64 0.0, Complex.of sub64 0.0]
+    match Fft.c2r (Tensor.view (ref xc64)) with
+    | Result.Ok t ->
+        let a = Tensor.as_array (ref t)
+        if !(a[0] == sub64 && a[1] == 0.0) then ok = false
+    | Result.Error _ -> ok = false
+
+    let sub32 = 1.401298464e-45f
+    let xr32 = Tensor.of_array [2] [sub32, 0.0f]
+    match Fft.r2c (Tensor.view (ref xr32)) with
+    | Result.Ok t ->
+        let a = Tensor.as_array (ref t)
+        if !(a[0].re == sub32 && a[1].re == sub32) then ok = false
+    | Result.Error _ -> ok = false
+
+    let xc32 = Tensor.of_array [2] [Complex.of sub32 0.0f, Complex.of sub32 0.0f]
+    match Fft.c2r (Tensor.view (ref xc32)) with
+    | Result.Ok t ->
+        let a = Tensor.as_array (ref t)
+        if !(a[0] == sub32 && a[1] == 0.0f) then ok = false
+    | Result.Error _ -> ok = false
+
+    let mix_r = Tensor.of_array [4] [5e307, 5e-324, -5e307, 5e-324]
+    match Fft.r2c (Tensor.view (ref mix_r)) with
+    | Result.Ok t ->
+        let a = Tensor.as_array (ref t)
+        if !(a[0].re == 1e-323 && a[1].re == 1e308 && a[2].re == -1e-323) then ok = false
+    | Result.Error _ -> ok = false
+
+    let mix_c = Tensor.of_array [3] [Complex.of 5e307 0.0, Complex.of 5e-324 0.0, Complex.of (-5e307) 0.0]
+    let opts_fwd = Fft.Options { axis: -1, n: Maybe.None, norm: Fft.Norm.Forward }
+    match Fft.c2r_with opts_fwd (Tensor.view (ref mix_c)) with
+    | Result.Ok t ->
+        let a = Tensor.as_array (ref t)
+        if !(a[0] == 1e-323 && a[1] == 1e308 && a[2] == -1e-323 && a[3] == 1e308) then ok = false
+    | Result.Error _ -> ok = false
+
+    let sub8 = Tensor.of_array [8] [0.0, 5e-324, 0.0, 5e-324, 0.0, 0.0, 0.0, 0.0]
+    match Fft.r2c (Tensor.view (ref sub8)) with
+    | Result.Ok t ->
+        let a = Tensor.as_array (ref t)
+        if !(a[1].im == -5e-324) then ok = false
+    | Result.Error _ -> ok = false
+
+    if ok then 1 else 0
