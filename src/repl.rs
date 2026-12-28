@@ -1503,33 +1503,89 @@ fn generate(session: &Session, input: &Input, tail: Tail<'_>) -> Generated {
         loaded_from,
         &active_patterns,
     );
-    for (items, offsets, inputs, merged) in [
-        (
-            &session.declarations,
-            declaration_offsets,
-            &input.declarations,
-            decl_placed,
-        ),
-        (
-            &session.bindings,
-            binding_offsets,
-            &refined_input,
-            bind_placed,
-        ),
-    ] {
-        for placed in merged {
-            let (text, origin) = match placed {
-                Placed::Session(index) => (&items[index].text, Origin::Session(offsets[index])),
-                Placed::Input(index) => {
-                    let item = &inputs[index];
-                    for (name, at) in &item.bindings {
-                        names.push((index, name.clone(), generated.text.len() + at));
-                    }
-                    (&item.text, Origin::Input(item.pieces.clone()))
+    let show_helper = match tail {
+        Tail::Show(expression, _)
+            if bind_placed.iter().any(|placed| {
+                let text = match *placed {
+                    Placed::Session(index) => &session.bindings[index].text,
+                    Placed::Input(index) => &refined_input[index].text,
+                };
+                text.contains("Display")
+            }) =>
+        {
+            let mut max_underscores: Option<usize> = None;
+            let mut scan = |text: &str| {
+                let mut rest = text;
+                while let Some(pos) = rest.find("show_it") {
+                    let after = &rest[pos + "show_it".len()..];
+                    let underscores = after.bytes().take_while(|&b| b == b'_').count();
+                    max_underscores =
+                        Some(max_underscores.map_or(underscores, |prev| prev.max(underscores)));
+                    rest = &after[underscores..];
                 }
             };
-            generated.push(origin, &format!("{text}\n"));
+            scan(expression);
+            for placed in &decl_placed {
+                let text = match *placed {
+                    Placed::Session(index) => &session.declarations[index].text,
+                    Placed::Input(index) => &input.declarations[index].text,
+                };
+                scan(text);
+            }
+            for placed in &bind_placed {
+                let text = match *placed {
+                    Placed::Session(index) => &session.bindings[index].text,
+                    Placed::Input(index) => &refined_input[index].text,
+                };
+                scan(text);
+            }
+            let mut helper = String::from("show_it");
+            if let Some(count) = max_underscores {
+                helper.extend(std::iter::repeat_n('_', count + 1));
+            }
+            Some(helper)
         }
+        _ => None,
+    };
+    for placed in decl_placed {
+        let (text, origin) = match placed {
+            Placed::Session(index) => (
+                &session.declarations[index].text,
+                Origin::Session(declaration_offsets[index]),
+            ),
+            Placed::Input(index) => {
+                let item = &input.declarations[index];
+                for (name, at) in &item.bindings {
+                    names.push((index, name.clone(), generated.text.len() + at));
+                }
+                (&item.text, Origin::Input(item.pieces.clone()))
+            }
+        };
+        generated.push(origin, &format!("{text}\n"));
+    }
+    if let Some(helper) = &show_helper {
+        generated.push(
+            Origin::Wrapper,
+            &format!(
+                "def {helper} :: Display<'a> => ref 'a -> string = \\value -> Display.display value\n"
+            ),
+        );
+    }
+    for placed in bind_placed {
+        let (text, origin) = match placed {
+            Placed::Session(index) => (
+                &session.bindings[index].text,
+                Origin::Session(binding_offsets[index]),
+            ),
+            Placed::Input(index) => {
+                let item = &refined_input[index];
+                for (name, at) in &item.bindings {
+                    names.push((index, name.clone(), generated.text.len() + at));
+                }
+                (&item.text, Origin::Input(item.pieces.clone()))
+            }
+        };
+        generated.push(origin, &format!("{text}\n"));
     }
     names.sort_by_key(|(index, ..)| *index);
     generated.bindings = names
@@ -1544,7 +1600,12 @@ fn generate(session: &Session, input: &Input, tail: Tail<'_>) -> Generated {
             generated.push(Origin::Body(offset), expression);
             generated.push(Origin::Wrapper, "\n)\n");
             if let Tail::Show(..) = tail {
-                generated.push(Origin::Display, "Display.display (ref it)\n");
+                match &show_helper {
+                    Some(helper) => {
+                        generated.push(Origin::Display, &format!("{helper} (ref it)\n"))
+                    }
+                    None => generated.push(Origin::Display, "Display.display (ref it)\n"),
+                }
             }
         }
         Tail::Action(action, pieces) => {
@@ -3613,6 +3674,80 @@ mod tests {
                 "for i in 1 ..= 3 do\n    total += i;",
                 "// note\nlet offset = 100",
             ]
+        );
+    }
+
+    #[test]
+    fn gc96_show_helper_avoids_display_shadowing_and_name_collisions() {
+        let current = Session::default().merged(&classify_text("let Display = 3"));
+        let show = generate(&current, &classify_text("1 + 1"), Tail::Show("1 + 1", 0));
+        assert_eq!(
+            show.text,
+            "def show_it :: Display<'a> => ref 'a -> string = \\value -> Display.display value\nlet Display = 3\nlet it = (\n1 + 1\n)\nshow_it (ref it)\n"
+        );
+        assert!(analyze(&show.text, false).1.is_ok());
+
+        // A non-Display value still fails with E1005 on the Origin::Display line.
+        let fn_input = classify_text("\\(x: i64) -> x + 1");
+        let show_fn = generate(&current, &fn_input, Tail::Show("\\(x: i64) -> x + 1", 0));
+        let (project, result) = analyze(&show_fn.text, true);
+        let errors = result.unwrap_err().diagnostics;
+        assert!(errors.iter().any(|error| error.severity == Severity::Error));
+        assert!(
+            errors
+                .iter()
+                .filter(|error| error.severity == Severity::Error)
+                .all(|error| error.code == "E1005" && show_fn.in_display(error.span, &project)),
+            "{errors:?}"
+        );
+
+        // Colliding `show_it` / `show_it_` names in statements or declarations extend with `_`.
+        let collision = current.merged(&classify_text("let show_it = 4"));
+        let show_collision = generate(
+            &collision,
+            &classify_text("show_it"),
+            Tail::Show("show_it", 0),
+        );
+        assert_eq!(
+            show_collision.text,
+            "def show_it_ :: Display<'a> => ref 'a -> string = \\value -> Display.display value\nlet Display = 3\nlet show_it = 4\nlet it = (\nshow_it\n)\nshow_it_ (ref it)\n"
+        );
+        assert!(analyze(&show_collision.text, false).1.is_ok());
+
+        let double_collision =
+            collision.merged(&classify_text("def show_it_ :: i64 -> i64 = \\x -> x"));
+        let show_double = generate(
+            &double_collision,
+            &classify_text("show_it"),
+            Tail::Show("show_it", 0),
+        );
+        assert!(
+            show_double.text.contains("def show_it__ :: Display<'a>")
+                && show_double.text.ends_with("show_it__ (ref it)\n"),
+            "{}",
+            show_double.text
+        );
+        assert!(analyze(&show_double.text, false).1.is_ok());
+
+        // Long underscore suffix after `show_it` chooses the next suffix in one pass.
+        let long_suffix = "_".repeat(128);
+        let long_binding = format!("let note = \"Display show_it{long_suffix}\"");
+        let long_session = Session::default().merged(&classify_text(&long_binding));
+        let show_long = generate(
+            &long_session,
+            &classify_text("1 + 1"),
+            Tail::Show("1 + 1", 0),
+        );
+        let expected_helper = format!("show_it{}_", long_suffix);
+        assert!(
+            show_long
+                .text
+                .contains(&format!("def {expected_helper} :: Display<'a>"))
+                && show_long
+                    .text
+                    .ends_with(&format!("{expected_helper} (ref it)\n")),
+            "{}",
+            show_long.text
         );
     }
 }

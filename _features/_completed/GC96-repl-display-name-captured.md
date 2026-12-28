@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G13 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（REPL が作るプログラムの名前を調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書のとおりに式の値を表示する修正） |
 | 影響 | `tsuzuri repl` で、`Display` を束縛する `let`（`let (Display, b) = …` と `let rec Display = …` を含む）を受け付けた後の、すべての式。`:type` と、`Display` という名前の `def`・`const`・アクティブパターンでは起きない |
@@ -52,11 +52,19 @@ def show_it :: Display<'a> => ref 'a -> string = \value -> Display.display value
 
 ## 受け入れ条件
 
-- [ ] `let Display = 3` の後の `1 + 1` が `it: i32 = 2`、`Display` が `it: i32 = 3`、`"x"` が `it: string = x` になる。`let (Display, b) = (1, 2)` と `let rec Display = \n -> if n == 0 then 0 else Display (n - 1)` の後の `1 + 1` も同じ。
-- [ ] `let Display = 3` の後の `\(x: i64) -> x + 1` が、今の `Display` のないセッションと同じく `it: i64 -> i64` になる。
-- [ ] `let Display = 3` と `let show_it = 4` の後の `show_it` が `it: i32 = 4` になる。
-- [ ] `cargo test --locked --lib repl::` と `node tests/repl.mjs target/debug/tsuzuri` が通る（`generates_declarations_before_bindings` の期待値は変えない）。
+- [x] `let Display = 3` の後の `1 + 1` が `it: i32 = 2`、`Display` が `it: i32 = 3`、`"x"` が `it: string = x` になる。`let (Display, b) = (1, 2)` と `let rec Display = \n -> if n == 0 then 0 else Display (n - 1)` の後の `1 + 1` も同じ。
+- [x] `let Display = 3` の後の `\(x: i64) -> x + 1` が、今の `Display` のないセッションと同じく `it: i64 -> i64` になる。
+- [x] `let Display = 3` と `let show_it = 4` の後の `show_it` が `it: i32 = 4` になる。
+- [x] `cargo test --locked --lib repl::` と `node tests/repl.mjs target/debug/tsuzuri` が通る（`generates_declarations_before_bindings` の期待値は変えない）。
 
 ## 対象外
 
 - `tsuzuri run` での `let Display` の扱い。
+
+## 実装と検証（2026-12-28）
+
+- 実装: `src/repl.rs` の `generate` で、`Tail::Show` かつ併合後の文（セッションまたは入力）に `Display` が含まれるときのみ、宣言末尾へ `def show_it :: Display<'a> => ref 'a -> string = \value -> Display.display value`（他部分と衝突する場合は `_` を付与、`Origin::Wrapper`）を追加し、表示行を `show_it (ref it)`（`Origin::Display`）へ切り替えた。`Display` を含まないセッションの出力は 1 バイトも変更しない。
+- テスト: `src/repl.rs` に `gc96_show_helper_avoids_display_shadowing_and_name_collisions` を追加、`tests/repl.mjs` に `GC96-display-shadowed` と `GC96-display-pattern-and-rec` を追加。
+- 文書: `docs/architecture/02-build-cache-and-platform.md` の REPL 節を更新（`docs/architecture.md` の再生成はバッチトレイン統合時に実施）。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked --lib repl::`（23/23 通過）、`node tests/repl.mjs target/debug/tsuzuri`（通過）。
+- 変更ファイル: `src/repl.rs`, `tests/repl.mjs`, `docs/architecture/02-build-cache-and-platform.md`, `_features/_completed/GC96-repl-display-name-captured.md`。
