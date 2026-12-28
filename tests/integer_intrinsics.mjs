@@ -11,7 +11,7 @@ const operations = ["min", "max", "clamp", "abs", "unsigned_abs", "abs_diff", "c
   "leading_zeros", "trailing_zeros", "rotate_left", "rotate_right", "swap_bytes", "reverse_bits",
   "is_power_of_two", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem",
   "checked_neg", "saturating_add", "saturating_sub", "saturating_mul", "wrapping_pow", "checked_pow", "widening_mul",
-  "wrapping_add", "wrapping_sub", "wrapping_mul", "wrapping_neg"];
+  "wrapping_add", "wrapping_sub", "wrapping_mul", "wrapping_neg", "gcd", "lcm", "checked_gcd", "checked_lcm"];
 const definitions = [], functions = [], cases = [];
 const bitsOf = (value, bits) => BigInt.asUintN(bits, value);
 const limbs = (value, signed) => [bitsOf(value, 64), signed ? BigInt.asIntN(64, value >> 64n) : bitsOf(value >> 64n, 64)];
@@ -80,6 +80,13 @@ function reference(operation, left, right, amount, bits, signed) {
     case "wrapping_sub": return wrap(left - right);
     case "wrapping_mul": return wrap(left * right);
     case "wrapping_neg": return wrap(-left);
+    case "gcd": case "lcm": case "checked_gcd": case "checked_lcm": {
+      const magnitude = (value) => value < 0n ? -value : value;
+      let g = magnitude(left), rest = magnitude(right);
+      while (rest !== 0n) [g, rest] = [rest, g % rest];
+      const m = left === 0n || right === 0n ? 0n : magnitude(left) / g * magnitude(right);
+      return operation === "gcd" ? wrap(g) : operation === "checked_gcd" ? checked(g) : operation === "lcm" ? wrap(m) : checked(m);
+    }
     default: throw new Error(operation);
   }
 }

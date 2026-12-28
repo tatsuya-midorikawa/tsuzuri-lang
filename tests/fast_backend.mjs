@@ -1051,6 +1051,55 @@ def main :: unit -> i32 = \\() ->
       }
     });
 
+    step("GA87: Int.checked_lcm on i128 and i128u builds and runs on fast backend", () => {
+      for (const [label, ty, maxLit] of [
+        ["i128u", "i128u", "340282366920938463463374607431768211455"],
+        ["i128", "i128", "170141183460469231731687303715884105727"],
+      ]) {
+        const dir = join(work, `ga87-${label}`);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "Main.tz"), [
+          `def show :: Maybe<${ty}> -> string = \\m ->`,
+          "    match m with",
+          "    | Some v -> str v",
+          '    | None -> "none"',
+          "",
+          "def main :: unit -> i32 = \\() ->",
+          `    let xs: [${ty}] = [4, 6, ${maxLit}]`,
+          "    do! IO.puts (show (Int.checked_lcm xs[0] xs[1]))",
+          "    do! IO.puts (show (Int.checked_lcm xs[2] xs[1]))",
+          "    0",
+          "",
+        ].join("\n"));
+        const llvmBin = join(work, `ga87-${label}.llvm${executable}`);
+        const fastBin = join(work, `ga87-${label}.fast${executable}`);
+        cli(["build", dir, "-O0", "--backend", "llvm", "-o", llvmBin]);
+        cli(["build", dir, "-O0", "--backend", "fast", "-o", fastBin]);
+        const expected = observe(execute(llvmBin, []));
+        assert.equal(expected.status, 0, `${label}: ${expected.stderr}`);
+        assert.equal(expected.stdout, "12\nnone\n", label);
+        assert.deepEqual(observe(execute(fastBin, [])), expected, label);
+      }
+      const wasmDir = join(work, "ga87-wasm");
+      mkdirSync(wasmDir, { recursive: true });
+      writeFileSync(join(wasmDir, "Main.tz"), [
+        "export def lcm128 :: i64 -> i64 -> i64 = \\a b ->",
+        "    match Int.checked_lcm (a as i128) (b as i128) with",
+        "    | Some v -> v as i64",
+        "    | None -> -1",
+        "",
+      ].join("\n"));
+      const wasmFile = join(work, "ga87-lcm.wasm");
+      cli(["build", wasmDir, "--target", "wasm32", "-O0", "--backend", "fast", "-o", wasmFile]);
+      const module = new WebAssembly.Module(readFileSync(wasmFile));
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      const api = new WebAssembly.Instance(module, {}).exports;
+      assert.equal(api.tz_lcm128(4n, 6n), 12n);
+      assert.equal(api.tz_lcm128(2n ** 61n, 3n), 6917529027641081856n);
+      assert.equal(api.tz_lcm128(0n, 5n), 0n);
+      assert.equal(api.tz_lcm128(-4n, 6n), 12n);
+    });
+
     step("without the flag the LLVM output is unchanged", () => {
       for (const level of ["-O0", "-O3"]) {
         const plain = join(work, `plain${level}.ll`);

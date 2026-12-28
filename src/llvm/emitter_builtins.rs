@@ -664,15 +664,8 @@ impl FunctionEmitter<'_, '_> {
                         self.instruction(format!("ret {} {some_zero}", self.ty(&result)));
                         self.begin(&nz_blk);
                         let q = self.value(format!("udiv {ty} {ua}, {ga}"));
-                        self.intrinsics.insert(format!(
-                            "declare {{ {ty}, i1 }} @llvm.umul.with.overflow.{ty}({ty}, {ty})"
-                        ));
-                        let pair = self.value(format!(
-                            "call {{ {ty}, i1 }} @llvm.umul.with.overflow.{ty}({ty} {q}, {ty} {ub})"
-                        ));
-                        let prod = self.value(format!("extractvalue {{ {ty}, i1 }} {pair}, 0"));
-                        let mut invalid =
-                            self.value(format!("extractvalue {{ {ty}, i1 }} {pair}, 1"));
+                        let (prod, mut invalid) =
+                            self.checked_integer_arithmetic(bits, false, "mul", &q, &ub);
                         if signed {
                             let neg = self.value(format!("icmp slt {ty} {prod}, 0"));
                             invalid = self.value(format!("or i1 {invalid}, {neg}"));

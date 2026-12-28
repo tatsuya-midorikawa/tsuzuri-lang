@@ -139,6 +139,8 @@ fn checked_saturating_and_power_lowering_preserves_maybe_layout() {
                 "checked_div",
                 "checked_rem",
                 "checked_pow",
+                "checked_gcd",
+                "checked_lcm",
                 "saturating_add",
                 "saturating_sub",
                 "saturating_mul",
@@ -166,6 +168,15 @@ fn checked_saturating_and_power_lowering_preserves_maybe_layout() {
                         llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
                     );
                     assert!(!ir.contains("mul.with.overflow.i128"));
+                    if operation == "checked_lcm" && bits < 128 {
+                        let expected_call =
+                            format!("call {{ i{bits}, i1 }} @llvm.umul.with.overflow.i{bits}(");
+                        assert_eq!(
+                            ir.matches(&expected_call).count(),
+                            1,
+                            "{ty} wasm={wasm}: expected one {expected_call}"
+                        );
+                    }
                 }
             }
         }
