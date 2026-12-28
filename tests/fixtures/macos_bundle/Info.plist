@@ -85,6 +85,66 @@
 	</array>
 	<key>b</key>
 	<string>a &amp; b &lt; c &gt; d "q" 's' AB	tab</string>
+	<key>deep12</key>
+	<array>
+		<array>
+			<array>
+				<array>
+					<array>
+						<array>
+							<array>
+								<array>
+									<array>
+										<array>
+											<array>
+												<data>
+								AAECAwQFBgcI
+								CQoLDA0ODxAR
+								EhM=
+												</data>
+												<data>
+												</data>
+												<data>
+								AAECAwQFBgcI
+												</data>
+											</array>
+										</array>
+									</array>
+								</array>
+							</array>
+						</array>
+					</array>
+				</array>
+			</array>
+		</array>
+	</array>
+	<key>deep9</key>
+	<array>
+		<array>
+			<array>
+				<array>
+					<array>
+						<array>
+							<array>
+								<array>
+									<data>
+								AAECAwQFBgcI
+								CQoLDA0ODxAR
+								EhM=
+									</data>
+									<data>
+									</data>
+									<data>
+								AAECAwQFBgcI
+									</data>
+								</array>
+							</array>
+						</array>
+					</array>
+				</array>
+			</array>
+		</array>
+	</array>
 	<key>ws</key>
 	<string>  two leading spaces
  and a second line  </string>

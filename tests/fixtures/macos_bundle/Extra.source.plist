@@ -43,6 +43,8 @@
   <key>😀</key><string>a key outside the BMP: its surrogates sort before U+FF61</string>
   <key>｡</key><string>U+FF61</string>
   <key>B</key><integer>18446744073709551615</integer>
+  <key>deep9</key><array><array><array><array><array><array><array><array><data>AAECAwQFBgcICQoLDA0ODxAREhM=</data><data></data><data>AAECAwQFBgcI</data></array></array></array></array></array></array></array></array>
+  <key>deep12</key><array><array><array><array><array><array><array><array><array><array><array><data>AAECAwQFBgcICQoLDA0ODxAREhM=</data><data></data><data>AAECAwQFBgcI</data></array></array></array></array></array></array></array></array></array></array></array>
   <key>ws</key><string>  two leading spaces
  and a second line  </string>
 </dict>
