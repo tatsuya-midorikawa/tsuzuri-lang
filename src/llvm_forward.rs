@@ -301,7 +301,12 @@ impl FunctionEmitter<'_, '_> {
             return None;
         }
         match &expression.kind {
-            TypedExprKind::Local(_) if self.drop_plan.dead_after(expression) => {
+            TypedExprKind::Local(id)
+                if self.drop_plan.dead_after(expression)
+                    || self.assign_back.is_some_and(|(assign, target)| {
+                        *id == target && self.drop_plan.filled_only_by(expression, assign)
+                    }) =>
+            {
                 self.movable_local_slot(expression)
             }
             // The fields are evaluated before a local moves, but after any other base.
@@ -318,6 +323,42 @@ impl FunctionEmitter<'_, '_> {
             }
             _ => None,
         }
+    }
+
+    /// PR80: whether `place = value` updates a whole static local `v` in place through a chain of
+    /// `call_by_convention` calls starting from `v` itself, returning `(v, slot)`.
+    pub(super) fn assign_back_slot(
+        &mut self,
+        assign_span: Span,
+        place: &TypedExpr,
+        value: &TypedExpr,
+    ) -> Option<(usize, String)> {
+        let TypedExprKind::Local(target_id) = place.kind else {
+            return None;
+        };
+        if !self.keeps_slots()
+            || !self.try_targets.is_empty()
+            || !self.drop_plan.is_static(target_id)
+            || self.packed_layout(&place.ty).is_some()
+            || self.call_by_convention(value).is_none()
+        {
+            return None;
+        }
+        let mut cursor = value;
+        while let Some(arg) = self.updated_argument(cursor, None) {
+            cursor = arg;
+        }
+        if !matches!(cursor.kind, TypedExprKind::Local(id) if id == target_id) {
+            return None;
+        }
+        let previous = self.assign_back.replace((assign_span, target_id));
+        let slot = self.free_slot(value);
+        self.assign_back = previous;
+        let slot = slot.filter(|slot| {
+            !self.meeting_slots.contains(slot)
+                && self.locals.get(&target_id).is_some_and(|s| s == slot)
+        })?;
+        Some((target_id, slot))
     }
 
     /// `free_slot` for the local `taker`, or for a value that no local gets; the slot in which the

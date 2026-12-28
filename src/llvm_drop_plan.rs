@@ -182,6 +182,9 @@ struct Move {
     /// Whether any control-flow path reaches this move.
     reached: bool,
     dead_after: bool,
+    /// PR80: the single whole-local assignment span that fills this move, if no other assignment
+    /// fills it and no Copy sharing blocks slot handoff.
+    filled_only_by: Option<SpanKey>,
 }
 
 /// The state of the locals at an exit.
@@ -288,6 +291,16 @@ impl DropPlan {
         named(read)
             .and_then(|local| self.moves.get(&(key(read.span), local)))
             .is_some_and(|moved| moved.dead_after && self.is_static(moved.root))
+    }
+
+    /// PR80: whether `read` moves a whole static local and the assignment at `assign` is the only
+    /// whole-local assignment that writes back to its storage after this move.
+    pub(super) fn filled_only_by(&self, read: &TypedExpr, assign: Span) -> bool {
+        named(read)
+            .and_then(|local| self.moves.get(&(key(read.span), local)))
+            .is_some_and(|moved| {
+                moved.filled_only_by == Some(key(assign)) && self.is_static(moved.root)
+            })
     }
 
     /// The static local that `binding`, a binding of a `match`, moves its value out of, and the part
@@ -475,6 +488,11 @@ struct Planner<'a> {
     counts: BTreeMap<usize, u32>,
     /// The moves whose local an assignment filled again.
     written_over: BTreeMap<usize, u64>,
+    /// PR80: for each local and whole-local assignment span, the moves filled by that assignment.
+    overwrites: BTreeMap<usize, BTreeMap<SpanKey, u64>>,
+    /// PR80: whole-local assignment spans already visited per local, to reject duplicate spans.
+    seen_overwrites: BTreeSet<(usize, SpanKey)>,
+    duplicate_overwrites: BTreeSet<(usize, SpanKey)>,
     /// The unions in `DropPlan::fixed` locals that a pattern around this point has found in a case
     /// that owns nothing.
     empty: Vec<(usize, Path)>,
@@ -509,6 +527,9 @@ impl<'a> Planner<'a> {
             dynamic: BTreeSet::new(),
             counts: BTreeMap::new(),
             written_over: BTreeMap::new(),
+            overwrites: BTreeMap::new(),
+            seen_overwrites: BTreeSet::new(),
+            duplicate_overwrites: BTreeSet::new(),
             empty: Vec::new(),
             order: 0,
             depth: 0,
@@ -526,13 +547,13 @@ impl<'a> Planner<'a> {
         // Where several moves may have emptied a local, a Copy value may be lent at one of them
         // instead, which leaves a drop at their common exits: none of them hands its slot over.
         let types = self.module.types();
-        let mut shared: BTreeMap<usize, u64> = self.written_over;
+        let mut copy_shared: BTreeMap<usize, u64> = BTreeMap::new();
         for (id, moved) in self.plan.exits.values().flat_map(|leave| &leave.moved) {
             if let Some(moves) = moved.get(&Path::new())
                 && moves.count_ones() > 1
                 && self.types[id].is_copy(&types)
             {
-                *shared.entry(*id).or_default() |= moves;
+                *copy_shared.entry(*id).or_default() |= moves;
             }
         }
         for step in self
@@ -541,11 +562,28 @@ impl<'a> Planner<'a> {
             .values_mut()
             .chain(self.plan.bindings.values_mut())
         {
-            step.dead_after = step.reached
-                && step.path.is_empty()
-                && shared
-                    .get(&step.root)
-                    .is_none_or(|moves| moves & step.bit == 0);
+            let copy_blocked = copy_shared
+                .get(&step.root)
+                .is_some_and(|moves| moves & step.bit != 0);
+            let overwritten = self
+                .written_over
+                .get(&step.root)
+                .is_some_and(|moves| moves & step.bit != 0);
+            step.dead_after = step.reached && step.path.is_empty() && !copy_blocked && !overwritten;
+            step.filled_only_by = if step.reached && step.path.is_empty() && !copy_blocked {
+                self.overwrites.get(&step.root).and_then(|by_assign| {
+                    let mut matches = by_assign
+                        .iter()
+                        .filter(|&(_, &moves)| moves & step.bit != 0)
+                        .map(|(&span, _)| span);
+                    let only = matches.next()?;
+                    (matches.next().is_none()
+                        && !self.duplicate_overwrites.contains(&(step.root, only)))
+                    .then_some(only)
+                })
+            } else {
+                None
+            };
         }
         self.plan
     }
@@ -706,6 +744,7 @@ impl<'a> Planner<'a> {
             order: self.order,
             reached: self.flow.is_some(),
             dead_after: false,
+            filled_only_by: None,
         };
         self.mark_moved(root, path, bit);
         Some(step)
@@ -822,7 +861,7 @@ impl<'a> Planner<'a> {
     }
 
     /// A new value fills `path` of `root`.
-    fn fill(&mut self, root: usize, path: &[usize]) {
+    fn fill(&mut self, root: usize, path: &[usize], assign: Option<SpanKey>) {
         self.touched.push(root);
         let (ty, module) = (self.types[&root], self.module);
         let Some(flow) = self.flow.as_mut().filter(|flow| flow.contains_key(&root)) else {
@@ -836,6 +875,14 @@ impl<'a> Planner<'a> {
                 .flat_map(|moved| moved.values())
                 .fold(0, |all, moves| all | moves);
             *self.written_over.entry(root).or_default() |= moves;
+            if let Some(assign) = assign {
+                *self
+                    .overwrites
+                    .entry(root)
+                    .or_default()
+                    .entry(assign)
+                    .or_default() |= moves;
+            }
             states.remove(&root);
             return;
         }
@@ -998,8 +1045,12 @@ impl<'a> Planner<'a> {
                     && let Some(path) = path
                     && self.types.contains_key(&root)
                 {
-                    self.leave(Exit::Overwrite(key(expression.span)), [root]);
-                    self.fill(root, &path);
+                    let assign = key(expression.span);
+                    if path.is_empty() && !self.seen_overwrites.insert((root, assign)) {
+                        self.duplicate_overwrites.insert((root, assign));
+                    }
+                    self.leave(Exit::Overwrite(assign), [root]);
+                    self.fill(root, &path, path.is_empty().then_some(assign));
                 }
             }
             RecordUpdate { base, fields } => self.update(expression, base, fields),
@@ -1129,7 +1180,7 @@ impl<'a> Planner<'a> {
             self.leave(Exit::Overwrite(key(expression.span)), [root]);
             for (index, _) in fields {
                 let field: Path = path.iter().copied().chain([*index]).collect();
-                self.fill(root, &field);
+                self.fill(root, &field, None);
             }
         }
         self.take(base);

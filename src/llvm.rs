@@ -10189,6 +10189,8 @@ struct FunctionEmitter<'a, 'b> {
     hands_over: bool,
     plan_failed: bool,
     givers: BTreeSet<usize>,
+    /// PR80: `(assign_span, target_id)` while emitting the RHS of an in-place `v = f .. v` call.
+    assign_back: Option<(Span, usize)>,
     /// PR63: the slots of locals in which branches that are being written meet.
     meeting_slots: BTreeSet<String>,
     /// PR63: the slots of the elements of each tuple that has no slot for all of it.

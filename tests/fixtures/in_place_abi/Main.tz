@@ -1207,3 +1207,57 @@ test "a parameter that a tail call passes on is a finished argument for a later 
     check 77 512534 (\log -> early_walk log (duo log 1) (duo log 3) 2)
     check 121 3412 (\log -> early_ping_go log (duo log 1) (duo log 3) 2)
     check 343 1234 (\log -> early_swap_ping_go log (duo log 1) (duo log 3) 2)
+
+// PR80: assigning a convention-call result back to the same static local lends its slot directly.
+@inline(never)
+def assign_back_loop :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log count ->
+    let mut v = duo log 1
+    for i in 0 ..< count do v = bump v i
+    sink v
+
+@inline(never)
+def assign_back_pipe :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log count ->
+    let mut v = duo log 1
+    for i in 0 ..< count do v = v |> early_bump_r i |> early_bump_r (i + 1)
+    sink v
+
+@inline(never)
+def assign_back_read_first :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log count ->
+    let mut v = duo log 1
+    for _i in 0 ..< count do v = early_bump_r (look (ref v)) v
+    v.extra[1] * 1000 + sink v
+
+@inline(never)
+def assign_back_later_return :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let mut v = duo log 1
+    let _local = bag log 5
+    v = bump v (if n > 0 then return 77 else 9)
+    sink v
+
+@inline(never)
+def assign_back_in_try :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let mut v = duo log 1
+    let res = try
+        v = bump v ((@checked n + 2147483647i) as i64)
+        sink v
+        with | error -> error
+    match res with
+    | Result.Ok x -> x
+    | Result.Error _ -> 99
+
+@inline(never)
+def assign_back_alias :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let mut v = duo log 1
+    let w = v
+    v = duo log 3
+    sink v * 1000 + sink w
+
+test "assigning a call result back to the same variable lends its slot safely" =
+    check 125 12 (\log -> assign_back_loop log 4)
+    check 127 12 (\log -> assign_back_pipe log 3)
+    check 121124 12 (\log -> assign_back_read_first log 3)
+    check 122 125 (\log -> assign_back_later_return log 0)
+    check 77 125 (\log -> assign_back_later_return log 1)
+    check 122 12 (\log -> assign_back_in_try log 0i)
+    check 99 12 (\log -> assign_back_in_try log 1i)
+    check 341121 3412 (\log -> assign_back_alias log)
