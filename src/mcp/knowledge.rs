@@ -20,6 +20,8 @@ pub struct Cached {
 }
 
 const INCOMPLETE: &str = "the project does not type-check, so there are no facts yet; call tz_check and fix the errors first";
+const SEARCH_MAX_LIMIT: usize = 50;
+const CALLERS_MAX_LIMIT: usize = 200;
 
 fn argument<'a>(request: &'a ToolRequest<'_>, key: &str) -> Option<&'a Value> {
     request.arguments.get(key)
@@ -224,6 +226,16 @@ pub(crate) fn symbol(
     let view = view(backend)?;
     let id = text_argument(request, "id").unwrap_or_default();
     let output = query::show(&view, id, &Options::default()).map_err(id_error)?;
+    let full = query::show(
+        &view,
+        id,
+        &Options {
+            budget: Some(usize::MAX),
+            ..Options::default()
+        },
+    )
+    .map_err(id_error)?;
+    let text_cut = output.text != full.text;
     let row = first_row(&output);
     let ids = |key: &str, limit: usize| -> (Vec<Value>, bool) {
         let mut seen = BTreeSet::new();
@@ -258,7 +270,7 @@ pub(crate) fn symbol(
             "callees": callees,
             "tests": tests,
             "callers": callers,
-            "truncated": callees_cut || tests_cut,
+            "truncated": callees_cut || tests_cut || text_cut,
         }),
     })
 }
@@ -279,10 +291,25 @@ pub(crate) fn brief(
         depth: 1,
     };
     let output = query::brief(&view, &target, &options).map_err(id_error)?;
+    let full = query::brief(
+        &view,
+        &target,
+        &Options {
+            budget: Some(usize::MAX),
+            depth: 1,
+        },
+    )
+    .map_err(id_error)?;
+    let truncated = output.text != full.text;
     let row = first_row(&output);
     Ok(ToolOutput {
         text: output.text,
-        structured: json!({"id": row["id"], "level": row["level"], "text": row["text"]}),
+        structured: json!({
+            "id": row["id"],
+            "level": row["level"],
+            "text": row["text"],
+            "truncated": truncated,
+        }),
     })
 }
 
@@ -294,13 +321,23 @@ pub(crate) fn search(
     let text = text_argument(request, "query").unwrap_or_default();
     let kind = text_argument(request, "kind");
     let limit = number_argument(request, "limit", 20);
-    let output = query::search(&view, text, false, &Options::default()).map_err(id_error)?;
+    let output = query::search(
+        &view,
+        text,
+        false,
+        &Options {
+            budget: Some(usize::MAX),
+            ..Options::default()
+        },
+    )
+    .map_err(id_error)?;
     let all: Vec<Value> = rows(&output)
         .into_iter()
         .filter(|row| row["type"] == "match")
         .filter(|row| kind.is_none_or(|kind| row["kind"] == kind))
         .collect();
-    let truncated = all.len() > limit;
+    let total = all.len();
+    let truncated = total > limit;
     let matches: Vec<Value> = all
         .iter()
         .take(limit)
@@ -312,22 +349,30 @@ pub(crate) fn search(
     } else {
         let mut lines = vec![format!("search '{text}' (project)")];
         for (index, row) in matches.iter().enumerate() {
+            let signature = crate::kg::brief::clip(
+                &crate::kg::brief::norm(row["signature"].as_str().unwrap_or_default()),
+                100,
+            );
             lines.push(format!(
                 "{} {}  {}  {}",
                 index + 1,
                 row["id"].as_str().unwrap_or_default(),
                 row["kind"].as_str().unwrap_or_default(),
-                row["signature"].as_str().unwrap_or_default()
+                signature
             ));
+        }
+        if truncated {
+            let more = total - limit;
+            if limit >= SEARCH_MAX_LIMIT {
+                lines.push(format!("\u{2026}{more} more; narrow the query"));
+            } else {
+                lines.push(format!("\u{2026}{more} more; raise limit"));
+            }
         }
         lines.push(format!(
             "summary: {} {}",
-            matches.len(),
-            if matches.len() == 1 {
-                "match"
-            } else {
-                "matches"
-            }
+            total,
+            if total == 1 { "match" } else { "matches" }
         ));
         lines.join("\n") + "\n"
     };
@@ -348,7 +393,7 @@ pub(crate) fn callers(
     let limit = number_argument(request, "limit", 50);
     let id = query::resolve_one(&view, text, false).map_err(id_error)?;
     let options = Options {
-        budget: None,
+        budget: Some(usize::MAX),
         depth,
     };
     let (text, all) = if relation == "calls" {
@@ -370,7 +415,7 @@ pub(crate) fn callers(
     };
     let truncated = all.len() > limit;
     let text = if truncated {
-        limited_text(&text, &all, limit)
+        limited_text(&text, all.len(), limit)
     } else {
         text
     };
@@ -386,31 +431,31 @@ pub(crate) fn callers(
     })
 }
 
-/// The text of the first `limit` of `rows` (edges with `from`, `to`, `span` and `depth`), between
-/// the header and the summary of the full answer `text`, with the count of the rest: what the
+/// The first `limit` body lines of the full answer `text`, keeping the header, the `args` and
+/// `+N sites` annotations on each kept line, and any trailing `note:` / `summary:` lines: what the
 /// model reads is what `structuredContent` holds.
-fn limited_text(text: &str, rows: &[Value], limit: usize) -> String {
+fn limited_text(text: &str, total: usize, limit: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let mut out = vec![lines.first().copied().unwrap_or_default().to_owned()];
-    for row in rows.iter().take(limit) {
-        let span = &row["span"];
-        let mut line = format!(
-            "{} {}  {}:{}:{}",
-            row["depth"],
-            row["from"].as_str().unwrap_or_default(),
-            span["path"].as_str().unwrap_or_default(),
-            span["line"],
-            span["column"]
-        );
-        if row["depth"].as_u64().is_some_and(|depth| depth > 1) {
-            line.push_str(&format!("  via {}", row["to"].as_str().unwrap_or_default()));
-        }
-        out.push(line);
+    let mut tail_start = lines.len();
+    while tail_start > 1
+        && (lines[tail_start - 1].starts_with("summary:")
+            || lines[tail_start - 1].starts_with("note:"))
+    {
+        tail_start -= 1;
     }
-    out.push(format!("\u{2026}{} more; raise limit", rows.len() - limit));
-    if let Some(summary) = lines.last().filter(|line| line.starts_with("summary:")) {
-        out.push((*summary).to_owned());
+    let mut out = Vec::with_capacity(limit + 3);
+    if let Some(header) = lines.first() {
+        out.push((*header).to_owned());
     }
+    let body = lines.get(1..tail_start).unwrap_or_default();
+    out.extend(body.iter().take(limit).map(|line| (*line).to_owned()));
+    let more = total.saturating_sub(limit);
+    if limit >= CALLERS_MAX_LIMIT {
+        out.push(format!("\u{2026}{more} more"));
+    } else {
+        out.push(format!("\u{2026}{more} more; raise limit"));
+    }
+    out.extend(lines[tail_start..].iter().map(|line| (*line).to_owned()));
     out.join("\n") + "\n"
 }
 
@@ -492,8 +537,18 @@ pub(crate) fn path(
         None => vec!["calls"],
     };
     let depth = number_argument(request, "depth", query::PATH_DEPTH as u64);
-    let output =
-        query::path(&view, from, to, &relations, depth, &Options::default()).map_err(id_error)?;
+    let output = query::path(
+        &view,
+        from,
+        to,
+        &relations,
+        depth,
+        &Options {
+            budget: Some(usize::MAX),
+            ..Options::default()
+        },
+    )
+    .map_err(id_error)?;
     let all = rows(&output);
     let steps: Vec<Value> = all
         .iter()
