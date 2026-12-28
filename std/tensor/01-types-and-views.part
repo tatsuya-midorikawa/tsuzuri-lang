@@ -1171,7 +1171,8 @@ def arange_f64 :: own f64 -> own f64 -> own f64 -> Tensor<f64> = \start stop ste
     else
         let span = (stop - start) / step
         assert (Math.is_finite span && span >= 0.0 && span <= 9007199254740991.0)
-        let count = Math.ceil span as i64
+        let raw_count = Math.ceil span as i64
+        let count = if raw_count > 1 then raw_count else 1
         Tensor { shape: [count], data: new [f64](count, \i -> start + (i as f64) * step) }
 
 /// Evenly spaced `f32` values in `[start, stop)` separated by `step`; traps on `step == 0.0f32`,

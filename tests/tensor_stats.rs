@@ -933,3 +933,38 @@ def main :: unit -> i32 = \() ->
         );
     }
 }
+
+#[test]
+fn gb69_cov_volume_overflow_and_arange_f64_underflow() {
+    assert_tz_traps(
+        "cov_volume_overflow_f64",
+        "let n = 4294967296\n    let t: Tensor<f64> = Tensor.zeros [n, 0]\n    let _ = Tensor.cov (Tensor.view (ref t))",
+    );
+    assert_tz_traps(
+        "cov_volume_overflow_f16",
+        "let n = 4294967296\n    let t: Tensor<f16> = Tensor.zeros [n, 0]\n    let _ = Tensor.cov (Tensor.view (ref t))",
+    );
+
+    run_tz_test(
+        r#"using std
+
+test "gb69_cov_empty_obs_and_arange_f64_underflow" =
+    let empty_obs: Tensor<f64> = Tensor.zeros [3, 0]
+    let c = Tensor.cov (Tensor.view (ref empty_obs))
+    let cv = Tensor.view (ref c)
+    assert (Array.copy (Tensor.shape (ref cv)) == [3, 3])
+    let cd = Tensor.as_array (ref c)
+    assert (cd.length == 9)
+    for i in 0i64 ..< 9 do
+        assert (Math.is_nan cd[i])
+
+    assert (Tensor.to_array (Tensor.arange_f64 0.0 1e-300 1e10) == [0.0])
+    assert (Tensor.to_array (Tensor.arange_f64 0.0 1e-300 1e300) == [0.0])
+    assert (Tensor.to_array (Tensor.arange_f64 0.0 (-1e-300) (-1e300)) == [0.0])
+    assert (Tensor.to_array (Tensor.arange_f64 0.0 2.0 0.5) == [0.0, 0.5, 1.0, 1.5])
+    Test.is_true true
+
+def main :: unit -> i32 = \() -> 0i32
+"#,
+    );
+}

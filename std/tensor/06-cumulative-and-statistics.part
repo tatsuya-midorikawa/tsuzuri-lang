@@ -823,49 +823,52 @@ def cov_with :: Float<'a> => own bool -> own i64 -> ref View<'a> -> Tensor<'a> =
         let n_obs = if rank == 1 then view.shape[0] elif rowvar then view.shape[1] else view.shape[0]
         let zero: 'a = 0i64 as 'a
         if n_vars == 0 then Tensor { shape: [0, 0], data: [] }
-        elif n_obs == 0 || n_obs - ddof <= 0 then
-            let nan_v = (0.0 / 0.0) as 'a
-            Tensor { shape: [n_vars, n_vars], data: new ['a](n_vars * n_vars, \_ -> nan_v) }
         else
-            let var_stride = if rank == 1 then 0 elif rowvar then view.strides[0] else view.strides[1]
-            let obs_stride = if rank == 1 then view.strides[0] elif rowvar then view.strides[1] else view.strides[0]
-            let v_data = view.data
-            let v_off = view.offset
-            let means = new [f64](n_vars, \v ->
-                let base = v_off + v * var_stride
-                let mut s = 0.0
-                if obs_stride == 1 then
-                    let row = ref v_data[base ..< base + n_obs]
-                    for x in row do s = s + (x as f64)
-                else
-                    for k in 0i64 ..< n_obs do
-                        s = s + (v_data[base + k * obs_stride] as f64)
-                s / (n_obs as f64))
-            let denom = (n_obs - ddof) as f64
-            let mut out = new ['a](n_vars * n_vars, \_ -> zero)
-            for i in 0i64 ..< n_vars do
-                let base_i = v_off + i * var_stride
-                let mi = means[i]
-                for j in i ..< n_vars do
-                    let base_j = v_off + j * var_stride
-                    let mj = means[j]
-                    let mut acc = 0.0
+            let out_shape = [n_vars, n_vars]
+            let out_len = volume (ref out_shape)
+            if n_obs == 0 || n_obs - ddof <= 0 then
+                let nan_v = (0.0 / 0.0) as 'a
+                Tensor { shape: out_shape, data: new ['a](out_len, \_ -> nan_v) }
+            else
+                let var_stride = if rank == 1 then 0 elif rowvar then view.strides[0] else view.strides[1]
+                let obs_stride = if rank == 1 then view.strides[0] elif rowvar then view.strides[1] else view.strides[0]
+                let v_data = view.data
+                let v_off = view.offset
+                let means = new [f64](n_vars, \v ->
+                    let base = v_off + v * var_stride
+                    let mut s = 0.0
                     if obs_stride == 1 then
-                        let row_i = ref v_data[base_i ..< base_i + n_obs]
-                        let row_j = ref v_data[base_j ..< base_j + n_obs]
-                        for k in 0i64 ..< n_obs do
-                            let di = (row_i[k] as f64) - mi
-                            let dj = (row_j[k] as f64) - mj
-                            acc = acc + di * dj
+                        let row = ref v_data[base ..< base + n_obs]
+                        for x in row do s = s + (x as f64)
                     else
                         for k in 0i64 ..< n_obs do
-                            let di = (v_data[base_i + k * obs_stride] as f64) - mi
-                            let dj = (v_data[base_j + k * obs_stride] as f64) - mj
-                            acc = acc + di * dj
-                    let c = (acc / denom) as 'a
-                    Array.write (i * n_vars + j) c (ref mut out)
-                    Array.write (j * n_vars + i) c (ref mut out)
-            Tensor { shape: [n_vars, n_vars], data: out }
+                            s = s + (v_data[base + k * obs_stride] as f64)
+                    s / (n_obs as f64))
+                let denom = (n_obs - ddof) as f64
+                let mut out = new ['a](out_len, \_ -> zero)
+                for i in 0i64 ..< n_vars do
+                    let base_i = v_off + i * var_stride
+                    let mi = means[i]
+                    for j in i ..< n_vars do
+                        let base_j = v_off + j * var_stride
+                        let mj = means[j]
+                        let mut acc = 0.0
+                        if obs_stride == 1 then
+                            let row_i = ref v_data[base_i ..< base_i + n_obs]
+                            let row_j = ref v_data[base_j ..< base_j + n_obs]
+                            for k in 0i64 ..< n_obs do
+                                let di = (row_i[k] as f64) - mi
+                                let dj = (row_j[k] as f64) - mj
+                                acc = acc + di * dj
+                        else
+                            for k in 0i64 ..< n_obs do
+                                let di = (v_data[base_i + k * obs_stride] as f64) - mi
+                                let dj = (v_data[base_j + k * obs_stride] as f64) - mj
+                                acc = acc + di * dj
+                        let c = (acc / denom) as 'a
+                        Array.write (i * n_vars + j) c (ref mut out)
+                        Array.write (j * n_vars + i) c (ref mut out)
+                Tensor { shape: out_shape, data: out }
     else
         let rank = view.shape.length
         assert (rank == 1 || rank == 2)
@@ -874,30 +877,33 @@ def cov_with :: Float<'a> => own bool -> own i64 -> ref View<'a> -> Tensor<'a> =
         let n_obs = if rank == 1 then view.shape[0] elif rowvar then view.shape[1] else view.shape[0]
         let zero: 'a = 0i64 as 'a
         if n_vars == 0 then Tensor { shape: [0, 0], data: [] }
-        elif n_obs == 0 || n_obs - ddof <= 0 then
-            let nan_v = zero / zero
-            Tensor { shape: [n_vars, n_vars], data: new ['a](n_vars * n_vars, \_ -> nan_v) }
         else
-            let p_data = ref packed.data
-            let means = new ['a](n_vars, \v ->
-                let mut s = zero
-                for k in 0i64 ..< n_obs do
-                    let val = if rank == 1 then p_data[k] elif rowvar then p_data[v * n_obs + k] else p_data[k * n_vars + v]
-                    s = s + val
-                s / (n_obs as 'a))
-            let denom = (n_obs - ddof) as 'a
-            let mut out = new ['a](n_vars * n_vars, \_ -> zero)
-            for i in 0i64 ..< n_vars do
-                for j in i ..< n_vars do
-                    let mut acc = zero
+            let out_shape = [n_vars, n_vars]
+            let out_len = volume (ref out_shape)
+            if n_obs == 0 || n_obs - ddof <= 0 then
+                let nan_v = zero / zero
+                Tensor { shape: out_shape, data: new ['a](out_len, \_ -> nan_v) }
+            else
+                let p_data = ref packed.data
+                let means = new ['a](n_vars, \v ->
+                    let mut s = zero
                     for k in 0i64 ..< n_obs do
-                        let xi = if rank == 1 then p_data[k] elif rowvar then p_data[i * n_obs + k] else p_data[k * n_vars + i]
-                        let xj = if rank == 1 then p_data[k] elif rowvar then p_data[j * n_obs + k] else p_data[k * n_vars + j]
-                        acc = acc + (xi - means[i]) * (xj - means[j])
-                    let c = acc / denom
-                    Array.write (i * n_vars + j) c (ref mut out)
-                    Array.write (j * n_vars + i) c (ref mut out)
-            Tensor { shape: [n_vars, n_vars], data: out }
+                        let val = if rank == 1 then p_data[k] elif rowvar then p_data[v * n_obs + k] else p_data[k * n_vars + v]
+                        s = s + val
+                    s / (n_obs as 'a))
+                let denom = (n_obs - ddof) as 'a
+                let mut out = new ['a](out_len, \_ -> zero)
+                for i in 0i64 ..< n_vars do
+                    for j in i ..< n_vars do
+                        let mut acc = zero
+                        for k in 0i64 ..< n_obs do
+                            let xi = if rank == 1 then p_data[k] elif rowvar then p_data[i * n_obs + k] else p_data[k * n_vars + i]
+                            let xj = if rank == 1 then p_data[k] elif rowvar then p_data[j * n_obs + k] else p_data[k * n_vars + j]
+                            acc = acc + (xi - means[i]) * (xj - means[j])
+                        let c = acc / denom
+                        Array.write (i * n_vars + j) c (ref mut out)
+                        Array.write (j * n_vars + i) c (ref mut out)
+                Tensor { shape: out_shape, data: out }
 
 /// Pearson correlation coefficient matrix (`rowvar = true`) of a 1-D or 2-D tensor.
 ///
