@@ -62,7 +62,7 @@ def with_fill :: Copy<'a> => own 'a -> SmallVec<'a, N> = \fill -> SmallVec { hea
 
 /// Copies `slice` into a `SmallVec<'a, N>`; allocates zero heap memory when `slice.length <= N`.
 ///
-/// @complexity O(n)
+/// @complexity O(n + k)
 ///
 /// ```tsuzuri run=3%20true
 /// let src = [10, 20, 30]
@@ -76,7 +76,7 @@ def of_slice :: (Copy<'a>, Default<'a>) => ref ['a] -> SmallVec<'a, N> = \slice 
 
 /// Builds a `SmallVec<'a, N>` from an owned array, storing inline when `items.length <= N` and moving directly onto the heap otherwise.
 ///
-/// @complexity O(n)
+/// @complexity O(n + k)
 ///
 /// ```tsuzuri run=2%20true
 /// let v: SmallVec<i64, 4> = SmallVec.of_array [7, 8]
@@ -209,7 +209,7 @@ def iter { r } :: ref { r } SmallVec<'a, N> -> Iter<'a, N> { r } = \values -> It
 
 /// Clones `values`; allocates zero heap memory when inline.
 ///
-/// @complexity O(n)
+/// @complexity O(n + k)
 ///
 /// ```tsuzuri run=true
 /// let original: SmallVec<i64, 4> = SmallVec.of_array [1, 2, 3]

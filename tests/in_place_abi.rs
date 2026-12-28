@@ -328,9 +328,88 @@ fn the_same_values_come_back_and_drop_in_the_same_order() {
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success() && stdout.contains("29 passed; 0 failed"),
+            output.status.success() && stdout.contains("30 passed; 0 failed"),
             "{mode} {level} {target:?}\n{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+/// PR80: assigning the result of an in-place convention call (or pipe chain) back to the same
+/// static mutable local lends its slot directly with zero whole-value `llvm.memcpy`, including
+/// for large `SmallVec<i64, 1024>` values, while `-g` keeps the non-lending lowering.
+#[test]
+fn assign_back_lends_slot_without_whole_value_memcpy() {
+    let module = module();
+    for wasm in [false, true] {
+        let ir = emit(&module, wasm, DropPlanMode::Static);
+        for name in [
+            "assign_back_loop",
+            "assign_back_pipe",
+            "assign_back_read_first",
+        ] {
+            let body = definition(&ir, &format!("tz.fn.Main.{name}"));
+            assert!(
+                !body.contains("llvm.memcpy"),
+                "wasm={wasm} {name} should not emit whole-value memcpy:\n{body}"
+            );
+        }
+    }
+
+    let source = r#"
+def owned :: own SmallVec<i64, 1024> -> own i64 -> i64 = \start count ->
+    let mut v = start
+    for i in 0 ..< count do v = SmallVec.set (i % 3) i v
+    deref (SmallVec.at 0 (ref v))
+
+def chained :: own SmallVec<i64, 1024> -> own i64 -> i64 = \start count ->
+    let mut v = start
+    for i in 0 ..< count do v = v |> SmallVec.set (i % 3) i |> SmallVec.set 1 i
+    deref (SmallVec.at 0 (ref v))
+
+def main :: unit -> i32 = \() ->
+    let a: SmallVec<i64, 1024> = SmallVec.of_array [1, 2, 3]
+    let b: SmallVec<i64, 1024> = SmallVec.of_array [1, 2, 3]
+    do! IO.puts $"{owned a 10} {chained b 10}"
+    0
+"#;
+    let checked = analyze_modules(&[("Main.tz", source)])
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    let ir = emit(&checked, false, DropPlanMode::Static);
+    for name in ["owned", "chained"] {
+        let body = definition(&ir, &format!("tz.fn.Main.{name}"));
+        assert!(
+            !body.contains("llvm.memcpy"),
+            "{name} should update SmallVec<i64, 1024> in place without llvm.memcpy:\n{body}"
+        );
+    }
+
+    // `-g` disables slot handoff and still runs the assign-back test with identical drop order.
+    let root = Scratch::new("in-place-abi-debug");
+    for (name, text) in FILES {
+        std::fs::write(root.path().join(name), text).unwrap();
+    }
+    let runner = root.path().join("runner");
+    let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args([
+            "test", "-O0", "-g", "--index", "29", "--target", "native", "-o",
+        ])
+        .arg(&runner)
+        .arg(root.path())
+        .env("TSUZURI_CACHE_DIR", root.path().join("cache"))
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "-O0 -g build\n{}\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let output = Command::new(&runner).arg("0").output().unwrap();
+    assert!(
+        output.status.success(),
+        "-O0 -g run\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

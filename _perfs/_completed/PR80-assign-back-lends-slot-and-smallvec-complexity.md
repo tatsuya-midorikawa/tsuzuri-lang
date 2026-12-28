@@ -10,7 +10,7 @@
 | 後続 | [PW25](PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | C18・PR62・PR63・PR64 |
 | 親 | [PW25](PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（計算量の記載を測定と生成コードで確かめて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。同じ変数への代入の形で値全体の複製をなくし、`O(1)` の記載を残す。`clone`・`of_slice`・`of_array` の記載は `O(n + k)` に直す |
 | 影響 | 64 バイトを超え、解放が要る値（大きい N の `SmallVec`、固定長配列を持つレコードなど）を `v = f .. v` で更新するループと、`SmallVec.clone`・`of_slice`・`of_array`。値は変わらない |
@@ -114,14 +114,37 @@ def main :: [string] -> i32 = \args ->
 
 ## 受け入れ条件
 
-- [ ] 「現状」と同じ測り方で、`set 1024` と、N = 1024 で `v = v |> SmallVec.set (i % 3) i |> SmallVec.set 1 i` を繰り返すループの 1 回あたりの命令数が、`set 16` の 2 倍以内になる。`set_mut` と `tail` の命令数は増えない。
-- [ ] `tsuzuri build Main.tz -O3 --emit llvm -o main.ll` の N = 1024 の `owned` に、`llvm.memcpy` がない。
-- [ ] 5 つの形の出力が修正の前後で同じである（回数 100000 で、`set`・`set_mut`・`tail` は 99999、`push_pop` は 3、`clone` は 1666849998）。
-- [ ] 手順 3 の貸さない形と、先に `v` を読む形が、native と wasm32 の `-O0`・`-O3` で、修正の前と同じ値を返し、同じ順に解放する。AddressSanitizer のエラーもない。
-- [ ] `cargo nextest run --locked --test suite_codegen` と `cargo nextest run --locked --test suite_stdlib small_vec::` が通る。
+- [x] 「現状」と同じ測り方で、`set 1024` と、N = 1024 で `v = v |> SmallVec.set (i % 3) i |> SmallVec.set 1 i` を繰り返すループの 1 回あたりの命令数が、`set 16` の 2 倍以内になる。`set_mut` と `tail` の命令数は増えない。
+- [x] `tsuzuri build Main.tz -O3 --emit llvm -o main.ll` の N = 1024 の `owned` に、`llvm.memcpy` がない。
+- [x] 5 つの形の出力が修正の前後で同じである（回数 100000 で、`set`・`set_mut`・`tail` は 99999、`push_pop` は 3、`clone` は 1666849998）。
+- [x] 手順 3 の貸さない形と、先に `v` を読む形が、native と wasm32 の `-O0`・`-O3` で、修正の前と同じ値を返し、同じ順に解放する。AddressSanitizer のエラーもない。
+- [x] `cargo nextest run --locked --test suite_codegen` と `cargo nextest run --locked --test suite_stdlib small_vec::` が通る。
 
 ## 対象外
 
 - `let (rest, last) = SmallVec.pop v` の後の `v = rest` に残る複製。別の変数からの代入（`let next = f v` の後の `v = next` も同じ）で、別の解析が要る。
 - 右辺が `if`・`match` で、分岐の中で `f v` を呼ぶ形の複製。
 - 未初期化の要素を持てる固定長配列。`clone` と `of_slice` を `O(n)` にするには要るが、言語の機能の追加になる。
+
+## 実装と検証（2026-12-28）
+
+- 実装（D1）:
+  - `src/llvm_drop_plan.rs`: `dead_after` を緩めずに、単一の全体代入のみがそのムーブを上書きすることを表す `Move::filled_only_by` / `DropPlan::filled_only_by` を追加（同一スパンの重複代入を `duplicate_overwrites` で除外）。
+  - `src/llvm.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_forward.rs`: `FunctionEmitter::assign_back` と `assign_back_slot` を追加。`TypedExprKind::Assign` で右辺が `call_by_convention` の直接呼び出し（およびその連鎖）であり、`updated_argument` をたどると代入先 `v` に着き、かつ `lent_slot` の安全条件（`try` 外・`-g` なし・静的ローカル・後の引数にジャンプなし・他引数のエイリアスなし）を満たすとき、`v` の格納場所をそのまま渡し、結果の書き戻しと古い値の解放を省く。`v` が後から動的に降格された場合は `giver` 経由で `plan_failed` を立てて引き継ぎなしで再出力する。
+  - `std/SmallVec.tz`: `of_slice`・`of_array`・`clone` の `@complexity` を `O(n + k)` に更新。
+  - `docs/architecture/04-ownership-and-lowering.md`: PR64 の「呼び出し元」に PR80 の代入形（`assign_back_slot` / `DropPlan::filled_only_by`）を追記。
+  - `tests/fixtures/in_place_abi/Main.tz`, `tests/in_place_abi.rs`: ループ・パイプ連鎖・先読み引数・後続 `return`・`try` 内・別変数エイリアス・`SmallVec<i64, 1024>` の `llvm.memcpy` ゼロ検査・`-O0 -g` 実行の回帰テストを追加。
+- 検証と実測:
+  - `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `cargo nextest run --locked --lib drop_plan`: 22 passed, 0 failed
+  - `cargo nextest run --locked --test suite_codegen -E 'test(/in_place_abi::|slot_forwarding::|tail_recursion::/)'`: 53 passed, 0 failed
+  - `cargo nextest run --locked --test suite_stdlib small_vec::`: 11 passed, 0 failed
+  - 再現プログラム（`-O3`、`instructions retired` の 1,100,000 回 − 100,000 回 ÷ 1,000,000）:
+    - `owned`（N = 1024）の `-O3 --emit llvm` 中の `llvm.memcpy`: 0 個（修正前は 3 個）
+    - `set N=16`: 18 instr/iter（修正前 51）
+    - `set N=1024`: 18 instr/iter（修正前 3,149 → 約 175 倍改善、`set 16` の 1.0 倍）
+    - `chained N=1024`（`v = v |> SmallVec.set (i % 3) i |> SmallVec.set 1 i`）: 32 instr/iter（`set 16` の 1.78 倍 ≤ 2 倍）
+    - `set_mut N=1024`: 17 instr/iter、`tail N=1024`: 15 instr/iter
+    - 100,000 回の出力: `set=99999`, `set_mut=99999`, `tail=99999`, `push_pop=3`, `clone=1666849998`
+- 文書更新: `docs/architecture/04-ownership-and-lowering.md` 更新。`tsuzuri-docs`（`docs/stdlib/collections/small-vec.md`）の計算量表（`clone`・`of_slice`・`of_array` を `O(n + k)`）および `pop` + `v = rest` の `pop_mut` 推奨の同期が必要（親レーン／後続の docs 同期対象）。
+- 変更ファイル: `src/llvm.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_drop_plan.rs`, `src/llvm_forward.rs`, `std/SmallVec.tz`, `docs/architecture/04-ownership-and-lowering.md`, `tests/fixtures/in_place_abi/Main.tz`, `tests/in_place_abi.rs`, `_perfs/_completed/PR80-assign-back-lends-slot-and-smallvec-complexity.md`

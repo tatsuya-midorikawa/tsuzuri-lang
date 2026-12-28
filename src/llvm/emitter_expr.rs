@@ -115,6 +115,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             hands_over: true,
             plan_failed: false,
             givers: BTreeSet::new(),
+            assign_back: None,
             meeting_slots: BTreeSet::new(),
             part_slots: BTreeMap::new(),
             homes: BTreeMap::new(),
@@ -4119,6 +4120,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 slot
             }
             TypedExprKind::Assign(place, value) => {
+                if let Some((target_id, slot)) =
+                    self.assign_back_slot(expression.span, place, value)
+                {
+                    let previous = self.assign_back.replace((expression.span, target_id));
+                    self.leave_in_slot(value, &slot);
+                    self.assign_back = previous;
+                    self.moved_slots.remove(&slot);
+                    return "0".into();
+                }
                 if let TypedExprKind::Field(record_place, field_index) = &place.kind
                     && self.packed_layout(&record_place.ty).is_some()
                 {
