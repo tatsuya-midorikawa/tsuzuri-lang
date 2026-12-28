@@ -5,17 +5,23 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
     EXEMPT_FLAGS,
+    EXEMPT_STD_REFS,
     checkCli,
     checkCodes,
     checkStd,
+    checkStdReferences,
     checkVersion,
     documentedCodes,
     extractCli,
+    extractStdReferences,
+    resolveMissingStdNames,
     scanEmittedCodes,
     stdPage,
     versionMentions,
@@ -106,6 +112,83 @@ test('checkStd looks for each function on its module page', () => {
     // `Sample.bc` does not mention `Sample.b`.
     assert.deepEqual(checkStd({ Sample: [{ name: 'b' }] }, () => 'Use `Sample.bc`.'), ['Sample.b is not mentioned in stdlib/sample.md']);
     assert.deepEqual(checkStd({ Map: [{ name: 'get' }] }, () => 'Use HashMap.get.'), ['Map.get is not mentioned in stdlib/collections/map.md']);
+});
+test('extractStdReferences collects backtick prose/table refs and filters non-API names', () => {
+    const pages = {
+        'a.md': [
+            'Use `BigInt.of_i64` and `Seq.init` in `Array.tz`.',
+            'Skip `Int.checked_*`, `Array.__blit`, `Foo::Array.map`, and `Array.Empty`.',
+            '```tsuzuri',
+            'let x = `Seq.of_array`',
+            '```',
+            '| `Once.do_` | `Gen.pair` |',
+        ].join('\n'),
+    };
+    const refs = extractStdReferences(pages);
+    assert.deepEqual([...refs.keys()].sort(), ['BigInt.of_i64', 'Gen.pair', 'Once.do_', 'Seq.init']);
+    assert.deepEqual(refs.get('Once.do_'), [{ page: 'a.md', line: 6 }]);
+});
+test('checkStdReferences reports missing names and stale exemptions, ignores valid and exempt ones', () => {
+    const pages = {
+        'types/casts.md': 'Convert with `BigInt.from_i64` or `BigInt.of_i64`.\nAvoid `Dir.mkdir`.',
+        'concurrency/lazy.md': 'Old `IO.write_line` and valid `Once.call`.',
+    };
+    const checked = [];
+    const resolveMissing = (names) => {
+        checked.push(...names);
+        return new Map([
+            ['BigInt.from_i64', { code: 'E1002', message: 'missing' }],
+            ['IO.write_line', { code: 'E1040', message: 'renamed' }],
+        ]);
+    };
+    const messages = checkStdReferences(pages, resolveMissing, {
+        'Dir.mkdir': 'naming anti-pattern',
+        'Map.tryFind': 'F# comparison (stale here)',
+    });
+    assert.deepEqual(checked, ['BigInt.from_i64', 'BigInt.of_i64', 'IO.write_line', 'Once.call']);
+    assert.deepEqual(messages, [
+        'exempt std reference Map.tryFind no longer appears in any reference page',
+        'types/casts.md:1: BigInt.from_i64 is not in std (E1002)',
+        'concurrency/lazy.md:1: IO.write_line is not in std (E1040)',
+    ]);
+    assert.ok('Dir.mkdir' in EXEMPT_STD_REFS);
+});
+test('resolveMissingStdNames rejects compiler crashes, signals, and non-JSON failures', () => {
+    // Running `node check --json <dir>` exits 1 with non-JSON stderr on every platform.
+    assert.throws(
+        () => resolveMissingStdNames(process.execPath, ['BigInt.of_i64']),
+        /tsuzuri check failed with status \d+ \(without JSON diagnostics\)/,
+    );
+    if (process.platform !== 'win32') {
+        const dir = mkdtempSync(join(tmpdir(), 'tsuzuri-check-cli-docs-test-'));
+        try {
+            const emptyFail = join(dir, 'empty-fail.sh');
+            writeFileSync(emptyFail, '#!/bin/sh\nexit 1\n');
+            chmodSync(emptyFail, 0o755);
+            assert.throws(
+                () => resolveMissingStdNames(emptyFail, ['BigInt.of_i64']),
+                /tsuzuri check failed with status 1 \(without JSON diagnostics\)/,
+            );
+
+            const statusTwo = join(dir, 'status-two.sh');
+            writeFileSync(statusTwo, '#!/bin/sh\necho \'{"code":"E1002","span":{"line":1}}\' >&2\nexit 2\n');
+            chmodSync(statusTwo, 0o755);
+            assert.throws(
+                () => resolveMissingStdNames(statusTwo, ['BigInt.of_i64']),
+                /tsuzuri check failed with status 2 \(unexpected exit status\)/,
+            );
+
+            const signaled = join(dir, 'signaled.sh');
+            writeFileSync(signaled, '#!/bin/sh\nkill -KILL $$\n');
+            chmodSync(signaled, 0o755);
+            assert.throws(
+                () => resolveMissingStdNames(signaled, ['BigInt.of_i64']),
+                /tsuzuri check terminated by signal SIGKILL/,
+            );
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    }
 });
 test('the command line reports usage errors with 2', () => {
     const script = join(root, 'scripts/check-cli-docs.mjs');

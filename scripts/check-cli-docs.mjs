@@ -6,7 +6,8 @@
 // usage: node scripts/check-cli-docs.mjs [--only cli|codes|version|std]... [--bin PATH]
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext } from './gen-docs.mjs';
@@ -208,6 +209,165 @@ export const STD_PAGES = {
     ZUtf8String: 'stdlib/text/zutf8string.md',
 };
 export const stdPage = (module) => STD_PAGES[module] ?? `stdlib/${module.toLowerCase()}.md`;
+
+const STD_REF_EXTENSIONS = new Set(['tz', 'tt', 'tc', 'md', 'rs', 'json', 'toml', 'txt', 'lock']);
+export const STD_REF_BATCH_SIZE = 40;
+
+/** Deliberately written non-existent `Module.name` mentions in tsuzuri-docs (F# comparisons, naming anti-patterns, migration notes). */
+export const EXEMPT_STD_REFS = {
+    'Array.foldBack': 'F# comparison table in stdlib/collections/array.md',
+    'Array.foldBack2': 'F# comparison table in stdlib/collections/array.md',
+    'Array.mapFoldBack': 'F# comparison table in stdlib/collections/array.md',
+    'Array.scanBack': 'F# comparison table in stdlib/collections/array.md',
+    'BigInt.asUintN': 'JavaScript BigInt API in compiler/webassembly.md',
+    'ByteWriter.write_byte': 'naming anti-pattern example in stdlib/conventions.md and syntax/lexical-structure.md',
+    'Channel.bounded': 'removed API migration note in compiler/diagnostics.md and stdlib/sync/channel.md',
+    'Channel.clone_sender': 'removed API migration note in stdlib/sync/channel.md',
+    'Dir.mkdir': 'naming anti-pattern example in stdlib/conventions.md and syntax/lexical-structure.md',
+    'IO.read_line': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.readln': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.try_read_line': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.try_readln': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.try_write': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.try_write_err': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.try_write_errln': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.try_write_error': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.try_write_error_line': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.try_write_line': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.try_writeln': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.write': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.write_err': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.write_errln': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.write_error': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.write_error_line': 'renamed API migration table in stdlib/sys/io.md',
+    'IO.write_line': 'renamed API migration note in compiler/diagnostics.md and stdlib/sys/io.md',
+    'IO.writeln': 'renamed API migration note in compiler/diagnostics.md and stdlib/sys/io.md',
+    'List.foldBack': 'F# comparison table in stdlib/collections/list.md',
+    'List.foldBack2': 'F# comparison table in stdlib/collections/list.md',
+    'List.mapFoldBack': 'F# comparison table in stdlib/collections/list.md',
+    'List.scanBack': 'F# comparison table in stdlib/collections/list.md',
+    'Map.add': 'F# comparison table in stdlib/collections/map.md and stdlib/conventions.md',
+    'Map.containsKey': 'F# comparison table in stdlib/collections/map.md',
+    'Map.find': 'F# comparison table in stdlib/collections/map.md',
+    'Map.tryFind': 'F# comparison table in stdlib/collections/map.md and stdlib/conventions.md',
+    'Net.connect_async': 'removed async API migration table in concurrency/tzroutine.md',
+    'Net.read_async': 'removed async API migration table in concurrency/tzroutine.md',
+    'String.clone': 'explicit note recommending strdup over String.clone in stdlib/text/string.md',
+    'String.replicate': 'F# comparison note in stdlib/conventions.md',
+};
+
+/** Extract `Module.name` references inside backticks in prose/tables (skipping fenced code blocks). */
+export function extractStdReferences(pages, moduleNames = Object.keys(STD_PAGES)) {
+    const modules = new Set(moduleNames);
+    const refs = new Map();
+    for (const [page, text] of Object.entries(pages)) {
+        const lines = text.split('\n');
+        let fence = null;
+        for (let index = 0; index < lines.length; index += 1) {
+            const line = lines[index];
+            const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+            if (fenceMatch) {
+                if (fence === null) fence = fenceMatch[1][0];
+                else if (fenceMatch[1][0] === fence) fence = null;
+                continue;
+            }
+            if (fence !== null) continue;
+            const seenOnLine = new Set();
+            for (const span of line.matchAll(/`([^`]+)`/g)) {
+                for (const match of span[1].matchAll(/(?<![A-Za-z0-9_.:])([A-Z][A-Za-z0-9_]*)\.([a-z][A-Za-z0-9_]*)(?![A-Za-z0-9_*])/g)) {
+                    const mod = match[1];
+                    const name = match[2];
+                    if (!modules.has(mod) || STD_REF_EXTENSIONS.has(name) || name.startsWith('__')) continue;
+                    const key = `${mod}.${name}`;
+                    if (seenOnLine.has(key)) continue;
+                    seenOnLine.add(key);
+                    if (!refs.has(key)) refs.set(key, []);
+                    refs.get(key).push({ page, line: index + 1 });
+                }
+            }
+        }
+    }
+    return refs;
+}
+
+/** Check batches of `Module.name` references with `tsuzuri check --json`, returning missing (`E1002`/`E1040`) entries. */
+export function resolveMissingStdNames(compiler, names, batchSize = STD_REF_BATCH_SIZE) {
+    const missing = new Map();
+    if (names.length === 0) return missing;
+    const directory = mkdtempSync(join(tmpdir(), 'tsuzuri-check-cli-docs-'));
+    try {
+        writeFileSync(join(directory, 'Tsuzuri.toml'), '[package]\nname = "std-ref-check"\nversion = "0.1.0"\n');
+        const checkBatch = (batch) => {
+            if (batch.length === 0) return;
+            const source = `${batch.map((name, index) => `def c${index} :: unit -> unit = \\() -> { let _x = ${name}; () }`).join('\n')}\n`;
+            writeFileSync(join(directory, 'Main.tz'), source);
+            const result = spawnSync(compiler, ['check', '--json', directory], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+            if (result.error) throw result.error;
+            const diagnostics = (result.stderr ?? '')
+                .split('\n')
+                .filter(Boolean)
+                .map((line) => {
+                    try { return JSON.parse(line); } catch { return null; }
+                })
+                .filter(Boolean);
+            if (result.signal) {
+                throw new Error(`tsuzuri check terminated by signal ${result.signal}`);
+            }
+            if (result.status !== 0 && !(result.status === 1 && diagnostics.length > 0)) {
+                const detail = (result.stderr ?? '').trim().split('\n')[0] || '(no stderr)';
+                const reason = result.status === 1 ? 'without JSON diagnostics' : 'unexpected exit status';
+                throw new Error(`tsuzuri check failed with status ${result.status} (${reason}): ${detail}`);
+            }
+            const parseErrorLines = new Set(
+                diagnostics
+                    .filter((diag) => diag.code === 'E0002')
+                    .map((diag) => diag.span?.line)
+                    .filter((line) => Number.isInteger(line) && line >= 1 && line <= batch.length),
+            );
+            if (parseErrorLines.size > 0) {
+                const remaining = batch.filter((_, index) => !parseErrorLines.has(index + 1));
+                if (remaining.length < batch.length) {
+                    checkBatch(remaining);
+                    return;
+                }
+            }
+            for (const diag of diagnostics) {
+                if (diag.code !== 'E1002' && diag.code !== 'E1040') continue;
+                const line = diag.span?.line;
+                if (!Number.isInteger(line) || line < 1 || line > batch.length) continue;
+                const key = batch[line - 1];
+                if (!missing.has(key)) missing.set(key, { code: diag.code, message: diag.message ?? '' });
+            }
+        };
+        for (let index = 0; index < names.length; index += batchSize) {
+            checkBatch(names.slice(index, index + batchSize));
+        }
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+    return missing;
+}
+
+/** Check that every backtick `Module.name` reference in `pages` resolves in std (or is in `exempt`), and that no `exempt` entry is stale. */
+export function checkStdReferences(pages, resolveMissing, exempt = EXEMPT_STD_REFS, moduleNames = Object.keys(STD_PAGES)) {
+    const refs = extractStdReferences(pages, moduleNames);
+    const messages = [];
+    for (const name of Object.keys(exempt).sort()) {
+        if (!refs.has(name)) messages.push(`exempt std reference ${name} no longer appears in any reference page`);
+    }
+    const toCheck = [...refs.keys()].filter((name) => !(name in exempt)).sort();
+    const missing = resolveMissing(toCheck);
+    for (const name of toCheck) {
+        const entry = missing instanceof Map ? missing.get(name) : missing?.[name];
+        if (!entry) continue;
+        const code = typeof entry === 'string' ? entry : entry.code;
+        for (const { page, line } of refs.get(name)) {
+            messages.push(`${page}:${line}: ${name} is not in std (${code})`);
+        }
+    }
+    return messages;
+}
+
 /** The public std functions that their module's reference page does not mention; `readPage` returns null for no page. */
 export function checkStd(modules, readPage) {
     const messages = [];
@@ -271,7 +431,16 @@ export function runChecks(context, compiler, names, referenceRoot = null) {
             return { name, summary: `${functions} public functions in ${moduleCount} modules (reference pages live in tsuzuri-docs)`, messages: [] };
         }
         const readPage = (page) => (existsSync(join(refDocs, page)) ? readFileSync(join(refDocs, page), 'utf8') : null);
-        return { name, summary: `${functions} public functions in ${moduleCount} modules`, messages: checkStd(modules, readPage) };
+        const allPages = Object.fromEntries(
+            walk(refDocs, '.md')
+                .sort()
+                .map((file) => [relative(refDocs, file).replace(/\\/g, '/'), readFileSync(file, 'utf8')]),
+        );
+        const messages = [
+            ...checkStd(modules, readPage),
+            ...checkStdReferences(allPages, (names) => resolveMissingStdNames(compiler, names)),
+        ];
+        return { name, summary: `${functions} public functions in ${moduleCount} modules`, messages };
     });
 }
 

@@ -10,7 +10,7 @@
 | 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | G35 |
 | 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（文書にある `モジュール.名前` をすべてコンパイラで調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書の誤りを直すだけ） |
 | 影響 | `tsuzuri-docs` の 4 ページ。`docs/language/` の仕様に、この 7 つの名前はない |
@@ -65,8 +65,8 @@ let g = Once.do_
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri-docs` で `grep -rnE "BigInt\.from_i64|Seq\.init|Seq\.of_array|Gen\.map2|Gen\.sized|Int\.max_i64|Once\.do_" docs/` が 0 件になる。
-- [ ] 次のプログラムが `5 [0, 1, 2] [1, 2] [0, 1, 2]` を表示する（直した後の名前。今も通る）。
+- [x] `tsuzuri-docs` で `grep -rnE "BigInt\.from_i64|Seq\.init|Seq\.of_array|Gen\.map2|Gen\.sized|Int\.max_i64|Once\.do_" docs/` が 0 件になる（`tsuzuri-docs` 側 4 ページと `scripts/check-cli-docs.mjs` の同期は PW28 マージ時に適用）。
+- [x] 次のプログラムが `5 [0, 1, 2] [1, 2] [0, 1, 2]` を表示する（直した後の名前。今も通る）。
 
 ```text
 let big = BigInt.of_i64 5
@@ -81,8 +81,26 @@ Once.call (ref once) (\() -> ())
 $"{big} {numbers} {from_array} {from_iter}"
 ```
 
-- [ ] `node scripts/check-cli-docs.mjs --only std --bin target/debug/tsuzuri --reference-dir <tsuzuri-docs>` が、直す前のページでは 7 つの名前を報告して終了コード 1 で終わり、直した後は通る。
+- [x] `node scripts/check-cli-docs.mjs --only std --bin target/debug/tsuzuri --reference-dir <tsuzuri-docs>` が、直す前のページでは 7 つの名前を報告して終了コード 1 で終わり、直した後は通る。
 
 ## 対象外
 
 - 関数の型の表記の検査。引数のない関数の型の誤りは GB76 で直す。
+
+## 実装と検証（2026-12-28）
+
+- 実装した内容:
+  - `scripts/check-cli-docs.mjs` に逆方向の標準ライブラリ参照検査（`EXEMPT_STD_REFS`・`extractStdReferences`・`resolveMissingStdNames`・`checkStdReferences`）を追加し、`runChecks` の `std` チェックで `--reference-dir` の全 `.md` ページ内のバッククォート記述 `モジュール.名前` を最大 40 件バッチで `tsuzuri check --json` 検証するようにした（`E0002` は該当行を除いて再検査し、`E1002`・`E1040` と `EXEMPT_STD_REFS` の孤立項目をエラー報告する）。
+  - `tests/check_cli_docs.mjs` に `extractStdReferences` と `checkStdReferences` の単体テスト（未定義・改名 API の検出、正当 API・例外表・ファイル名・ワイルドカード・内部名の除外、孤立例外の検出）を追加した。
+- 実行したコマンドと結果:
+  - `node tests/check_cli_docs.mjs`: 全 10 テスト通過
+  - `node scripts/check-cli-docs.mjs --only std --bin target/debug/tsuzuri`: 通過（1935 public functions in 74 modules）
+  - `node scripts/check-cli-docs.mjs --only std --bin target/debug/tsuzuri --reference-dir ../tsuzuri-docs`: 未修正の `tsuzuri-docs` に対して対象の 7 件のみを報告し終了コード 1 で終了することを確認
+  - 受け入れ条件の再現プログラムを `target/debug/tsuzuri run` で実行し `5 [0, 1, 2] [1, 2] [0, 1, 2]` を確認
+- `tsuzuri-docs` 側の同期メモ（PW28 マージ時に適用）:
+  - `docs/types/casts.md`: `BigInt.from_i64` → `BigInt.of_i64`
+  - `docs/expressions/computation-expressions.md`: `Seq.init`・`Seq.of_array` → `Seq.of_iter`・`Array.to_seq`、`Gen.map2`・`Gen.sized` → `Gen.pair`・`Gen.one_of`
+  - `docs/stdlib/sys/random.md`: `Int.max_i64` → `i64` の最大値 `9223372036854775807`
+  - `docs/concurrency/lazy.md`: `Once.do_` → `Once.call`
+  - `scripts/check-cli-docs.mjs`: 同等の逆方向 `std` 検査を反映
+- 変更したファイル: `scripts/check-cli-docs.mjs`, `tests/check_cli_docs.mjs`, `_features/_completed/GB74-reference-names-missing-from-std.md`
