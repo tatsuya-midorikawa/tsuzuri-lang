@@ -346,6 +346,17 @@ test "ref mut iterator partial consumption, break, continue, and single Drop on 
             && Vec.len (ref words) == 1
     )
 
+def check_line_lens :: ref [ubyte] -> ref utf8string -> ref string -> ref [i64] -> bool = \b u s expected_lens ->
+    let mut lb: Vec<i64> = Vec.empty()
+    for l in Iter.lines_bytes b do Vec.push_mut l.length (ref mut lb)
+    let mut lu: Vec<i64> = Vec.empty()
+    for l in Iter.lines_utf8 u do Vec.push_mut l.length (ref mut lu)
+    let mut lr: Vec<i64> = Vec.empty()
+    for (first, last) in Iter.lines_ranges s do Vec.push_mut (last - first) (ref mut lr)
+    Vec.to_array lb == deref expected_lens
+        && Vec.to_array lu == deref expected_lens
+        && Vec.to_array lr == deref expected_lens
+
 test "Iter text/byte boundary cases and Regex.*_iter zero-allocation parity" =
     let empty_b: [ubyte] = []
     let lf_only = "\n"B
@@ -354,6 +365,45 @@ test "Iter text/byte boundary cases and Regex.*_iter zero-allocation parity" =
     let c1 = Iter.count (Iter.lines_bytes (ref lf_only))
     let mut lens: Vec<i64> = Vec.with_cap 4
     for l in Iter.lines_bytes (ref crlf_multi) do Vec.push_mut l.length (ref mut lens)
+
+    // GC49: trailing '\r' without following '\n' is preserved by all three line iterators.
+    let cr_only_b = "\r"B
+    let cr_only_u = u8"\r"
+    let cr_only_s = "\r"
+    let ab_cr_b = "ab\r"B
+    let ab_cr_u = u8"ab\r"
+    let ab_cr_s = "ab\r"
+    let a_lf_b_cr_b = "a\nb\r"B
+    let a_lf_b_cr_u = u8"a\nb\r"
+    let a_lf_b_cr_s = "a\nb\r"
+    let a_lf_cr_b = "a\n\r"B
+    let a_lf_cr_u = u8"a\n\r"
+    let a_lf_cr_s = "a\n\r"
+    let a_crcr_b = "a\r\r"B
+    let a_crcr_u = u8"a\r\r"
+    let a_crcr_s = "a\r\r"
+    let ab_crlf_b = "ab\r\n"B
+    let ab_crlf_u = u8"ab\r\n"
+    let ab_crlf_s = "ab\r\n"
+    let a_cr_crlf_b = "a\r\r\n"B
+    let a_cr_crlf_u = u8"a\r\r\n"
+    let a_cr_crlf_s = "a\r\r\n"
+    let a_cr_b_b = "a\rb"B
+    let a_cr_b_u = u8"a\rb"
+    let a_cr_b_s = "a\rb"
+    let empty_u = u8""
+    let empty_s = ""
+    let empty_lens: [i64] = []
+    let cr_lines_ok =
+        check_line_lens (ref cr_only_b) (ref cr_only_u) (ref cr_only_s) (ref [1])
+            && check_line_lens (ref ab_cr_b) (ref ab_cr_u) (ref ab_cr_s) (ref [3])
+            && check_line_lens (ref a_lf_b_cr_b) (ref a_lf_b_cr_u) (ref a_lf_b_cr_s) (ref [1, 2])
+            && check_line_lens (ref a_lf_cr_b) (ref a_lf_cr_u) (ref a_lf_cr_s) (ref [1, 1])
+            && check_line_lens (ref a_crcr_b) (ref a_crcr_u) (ref a_crcr_s) (ref [3])
+            && check_line_lens (ref ab_crlf_b) (ref ab_crlf_u) (ref ab_crlf_s) (ref [2])
+            && check_line_lens (ref a_cr_crlf_b) (ref a_cr_crlf_u) (ref a_cr_crlf_s) (ref [2])
+            && check_line_lens (ref a_cr_b_b) (ref a_cr_b_u) (ref a_cr_b_s) (ref [3])
+            && check_line_lens (ref empty_b) (ref empty_u) (ref empty_s) (ref empty_lens)
 
     let jp = u8"吾輩は猫である。名前はまだ無い。"
     let scalar_count = Iter.count (Iter.chars_utf8 (ref jp))
@@ -385,6 +435,7 @@ test "Iter text/byte boundary cases and Regex.*_iter zero-allocation parity" =
         c0 == 0
             && c1 == 1
             && Vec.to_array lens == [1, 0, 2]
+            && cr_lines_ok
             && scalar_count == Utf8String.count_chars (ref jp)
             && iter_count == expected.length
             && span_checksum > 0
