@@ -2680,11 +2680,7 @@ impl<'s, 'a> Scan<'s, 'a> {
                                     && (!*signed
                                         || *value != (u128::MAX >> (128 - u32::from(*bits))))
                             }
-                            (K::Int(value), Type::FixedPoint(bits, _)) => {
-                                *value != 0
-                                    && (*operator == BinaryOp::Divide
-                                        || *value != (u128::MAX >> (128 - u32::from(*bits))))
-                            }
+                            (K::Int(value), Type::FixedPoint(..)) => *value != 0,
                             _ => false,
                         };
                         if literal_exempt {
@@ -2695,8 +2691,7 @@ impl<'s, 'a> Scan<'s, 'a> {
                             nz && (no_ovf
                                 || matches!(
                                     (operator, &expression.ty),
-                                    (BinaryOp::Divide, Type::FixedPoint(..))
-                                        | (_, Type::Integer(_, false))
+                                    (_, Type::FixedPoint(..)) | (_, Type::Integer(_, false))
                                 ))
                         }) {
                             self.exempt(Effect::Trap, span, "proven-divisor");
@@ -5865,11 +5860,7 @@ impl FusionEffects {
                                         && (!*signed
                                             || *v != (u128::MAX >> (128 - u32::from(*bits))))
                                 }
-                                (K::Int(v), Type::FixedPoint(bits, _)) => {
-                                    *v != 0
-                                        && (*op == BinaryOp::Divide
-                                            || *v != (u128::MAX >> (128 - u32::from(*bits))))
-                                }
+                                (K::Int(v), Type::FixedPoint(..)) => *v != 0,
                                 _ => false,
                             };
                             if !safe {

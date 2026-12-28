@@ -10,7 +10,7 @@
 | 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | D15・D16・D07 |
 | 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（固定小数点と有理数の仕様の文を 1 つずつ実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。固定小数点の `%` は、右辺の内部の整数が -1 なら 0 を返す。オーバーフローの検査と分岐がなくなる |
 | 影響 | A: `fix64<S>`・`fix128<S>`・`r64`・`r128` の `Parse.parse`。B: `r64`・`r128` の書式 `.Ne`。C: `fix64<S>`・`fix128<S>` の `%`（`const` と `@no_trap` の関数を含む）。どれも native と wasm32 の `-O0`〜`-O3`、`--backend fast` |
@@ -97,14 +97,32 @@ true true true true
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、既定、`-O0`、`-O3`、`--backend fast` で「期待する結果」の 5 行を出し、終了コード 0 で終わる。
-- [ ] A: `fix64<2>`・`fix128<2>` で `1_234.5` と `1e1_0` が値になる。`r64`・`r128` で `1_234.5`・`1e1_0`・`1_0/3`・`1/1_0` が値になる。どの型でも `_1`・`1_`・`1__0`・`1_.5`・`1e_2` は `None` で、有理数の `1_/3`・`1/_3` も `None` になる。
-- [ ] B: `$"{1234.5r:.2e}"` が `1.23e3`、`$"{9.96r:.1e}"` が `1.0e1`、`$"{1e-30qr:.3e}"` が `1.000e-30` になる。
-- [ ] C: `fix64<0>`・`fix64<2>`・`fix128<2>` の最小値を、内部の整数が -1 の値で割った余りが、実行時も `const` でも 0 になる。右辺が 0 の `%` は、今と同じく `integer division by zero` でトラップする。整数の `MIN % -1` は、今と同じくトラップする。
-- [ ] C: `@no_trap def cents :: fix64<2> -> fix64<2> = \x -> x % (-0.01)` が `tsuzuri check` を通り、`@no_trap def rest :: i64 -> i64 = \x -> x % (-1)` は、今と同じく `E1031` になる。
-- [ ] `node tests/fixed_point.mjs target/debug/tsuzuri`、`node tests/rational.mjs target/debug/tsuzuri`、`node tests/features.mjs target/debug/tsuzuri rational fixed_point`、`cargo nextest run --locked --test suite_numeric rational fixed_point` が通る。
+- [x] 再現プログラムが、既定、`-O0`、`-O3`、`--backend fast` で「期待する結果」の 5 行を出し、終了コード 0 で終わる。
+- [x] A: `fix64<2>`・`fix128<2>` で `1_234.5` と `1e1_0` が値になる。`r64`・`r128` で `1_234.5`・`1e1_0`・`1_0/3`・`1/1_0` が値になる。どの型でも `_1`・`1_`・`1__0`・`1_.5`・`1e_2` は `None` で、有理数の `1_/3`・`1/_3` も `None` になる。
+- [x] B: `$"{1234.5r:.2e}"` が `1.23e3`、`$"{9.96r:.1e}"` が `1.0e1`、`$"{1e-30qr:.3e}"` が `1.000e-30` になる。
+- [x] C: `fix64<0>`・`fix64<2>`・`fix128<2>` の最小値を、内部の整数が -1 の値で割った余りが、実行時も `const` でも 0 になる。右辺が 0 の `%` は、今と同じく `integer division by zero` でトラップする。整数の `MIN % -1` は、今と同じくトラップする。
+- [x] C: `@no_trap def cents :: fix64<2> -> fix64<2> = \x -> x % (-0.01)` が `tsuzuri check` を通り、`@no_trap def rest :: i64 -> i64 = \x -> x % (-1)` は、今と同じく `E1031` になる。
+- [x] `node tests/fixed_point.mjs target/debug/tsuzuri`、`node tests/rational.mjs target/debug/tsuzuri`、`node tests/features.mjs target/debug/tsuzuri rational fixed_point`、`cargo nextest run --locked --test suite_numeric rational fixed_point` が通る。
 
 ## 対象外
 
 - 1,024 文字を超える有理数の文字列（GD66）。
 - 範囲を超える丸め（GD73）。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - A: `src/runtime/numeric.c` の `tsuzuri_fix_parse`・`tsuzuri_rat_parse_uint`・`tsuzuri_rat_parse` で、各数字列（整数部・小数部・指数部・分子・分母）の桁と桁の間に挟まれた `_` を読み飛ばし、それ以外の位置の `_` を `0`（`None`）で拒否するよう修正。
+  - B: `src/runtime/numeric.c` の `tsuzuri_rat_format_spec` で `style == 2`（`.Pe`）の指数部を `format_exponent` と同じ形式（`e`、負のみ `-`、先行ゼロなし、`0` は `0.00e0`）に統一し、`tests/fixtures/rational/Main.tz` の期待値を `2.50e-2` へ更新。
+  - C: `src/llvm/emitter_expr.rs` の固定小数点 `%` で `IntegerDivisionOverflow` 検査を外して右辺 `-1` を `select` で `1` に置換してから `srem` するよう変更、`src/constants.rs` の `fixed_binary` で `sr == -1` 時に `0` を返却、`src/effects.rs`（2 箇所＋証明済み除数）と `src/kg/sites.rs` で固定小数点の `%` を `/` と同様に非ゼロのみ免除とするよう更新。
+  - ランタイム生成: Clang 22.1.8 で `src/runtime/numeric.ll`・`src/runtime/math.ll` を再生成し、`--check` および `sh scripts/check-runtime-includes.sh`（74 files）を確認。
+  - 文書: `docs/language/03-types-and-memory.md` の書式指定表（`+`・`.precision`・`e`・`f`）に固定小数点型・有理数型を追記、`docs/language/05-control-and-expressions.md` の `@no_trap` 説明に固定小数点リテラルの除数（`0` を除く）を追記（`docs/language.md` の再生成はトレイン統合時）。
+  - テスト: `tests/fixtures/rational/Main.tz`・`tests/fixtures/fixed_point/Main.tz`・`tests/fixed_point.rs`（`gd77_fixed_remainder_min_const_and_no_trap`）に A・B・C の回帰テストを追加。
+- 検証:
+  - 再現プログラム: 既定・`-O0`・`-O3`・`--backend fast` で期待する 5 行（`true true true true`、`5.0e-2 5.0e-2 5.0e-2`、`0.00e0 0.00e0 0.00e0`、`0.00`、`0.00`）と終了コード 0 を確認。`1.00fx2 % 0.00fx2` の `integer division by zero` トラップおよび `i64::MIN % -1` の `integer division overflow` トラップの維持も確認。
+  - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings`、`sh scripts/check-runtime-includes.sh` 通過。
+  - `cargo nextest run --locked --test suite_numeric -E 'test(fixed_point::) | test(rational::)'` — 10 passed, 0 failed。
+  - `cargo nextest run --locked --test suite_types -E 'test(effects_trap::)'` — 20 passed, 0 failed。
+  - `node tests/fixed_point.mjs target/debug/tsuzuri`、`node tests/rational.mjs target/debug/tsuzuri`、`node tests/features.mjs target/debug/tsuzuri fixed_point rational` 通過。
+- 変更ファイル: `src/runtime/numeric.c`, `src/runtime/numeric.ll`, `src/runtime/math.ll`, `src/llvm/emitter_expr.rs`, `src/constants.rs`, `src/effects.rs`, `src/kg/sites.rs`, `tests/fixtures/rational/Main.tz`, `tests/fixtures/fixed_point/Main.tz`, `tests/fixed_point.rs`, `docs/language/03-types-and-memory.md`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GD77-fixed-rational-parse-exponent-remainder.md`。
+- `tsuzuri-docs` 要更新: 文字列補間と書式指定のページ（`+` と精度・`e`・`f` の表に固定小数点型・有理数型を追記）、必要に応じて `@no_trap`・固定小数点 `%` の記述。

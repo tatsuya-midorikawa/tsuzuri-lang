@@ -223,6 +223,14 @@ fn checked_and_casts =
         | Result.Error _ -> 0.00fx2
     assert (ok_s0 == 9223372036854775807fx0 && ok_round == 92233720368547758.00fx2)
 
+    // GD77: minimum value % (-1 raw) returns 0 across fix64<0>, fix64<2>, fix128<2>
+    let min0: fix64<0> = Fixed.from_raw (-9223372036854775808i64)
+    let min128: fix128<2> = -1701411834604692317316873037158841057.28qfx2
+    assert (min0 % (-1fx0) == 0fx0)
+    assert ((min_val + 0.01) % (-0.01) == 0.00)
+    assert (min_val % (-0.01) == 0.00)
+    assert (min128 % (-0.01qfx2) == 0.00qfx2)
+
     // Casts
     let c1 = f2 1.25 as fix64<4>
     let c2 = f2 1.25 as fix64<1>
@@ -248,6 +256,18 @@ fn text_json_monoid_tensor =
     let p3: Maybe<fix64<2>> = Parse.parse (ref "0.005")
     let p_bad: Maybe<fix64<2>> = Parse.parse (ref "abc")
     assert ((p1 |> Maybe.or 0.00) == 12.34 && (p2 |> Maybe.or 0.00) == 0.02 && (p3 |> Maybe.or 9.99) == 0.00 && Maybe.is_none (ref p_bad))
+
+    // GD77: underscore digit separators in fix64<2> and fix128<2> Parse.parse
+    let pf64_a: Maybe<fix64<2>> = Parse.parse "1_234.5"
+    let pf64_b: Maybe<fix64<2>> = Parse.parse "1e1_0"
+    let pf128_a: Maybe<fix128<2>> = Parse.parse "1_234.5"
+    let pf128_b: Maybe<fix128<2>> = Parse.parse "1e1_0"
+    assert (pf64_a == Maybe.Some 1234.50fx2 && pf64_b == Maybe.Some 10000000000.00fx2)
+    assert (pf128_a == Maybe.Some 1234.50qfx2 && pf128_b == Maybe.Some 10000000000.00qfx2)
+    for bad in ["_1", "1_", "1__0", "1_.5", "1e_2"] do
+        let b64: Maybe<fix64<2>> = Parse.parse bad
+        let b128: Maybe<fix128<2>> = Parse.parse bad
+        assert (Maybe.is_none (ref b64) && Maybe.is_none (ref b128))
 
     // Exact JSON roundtrip for values that f64 cannot represent exactly!
     let exact64: fix64<2> = 90071992547409.93

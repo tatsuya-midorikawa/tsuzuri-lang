@@ -10208,48 +10208,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     return res;
                 }
                 Remainder => {
-                    let (proven_nz, proven_no_ovf) = if self.globals.range_flags
-                        == RangeFlags::Proven
+                    let proven_nz = self.globals.range_flags == RangeFlags::Proven
                         && !self.module.refinement_entries.is_empty()
-                    {
-                        self.ranges
+                        && self
+                            .ranges
                             .division_safe(self.module, left, right, &left.ty)
-                    } else {
-                        (false, false)
-                    };
-                    if !proven_nz || !proven_no_ovf {
-                        let trap_info = self.globals.traps.is_some();
-                        let mut valid = if !proven_nz {
-                            let nz = self.value(format!("icmp ne i{bits} {rhs}, 0"));
-                            if trap_info {
-                                self.guard(&nz, TrapKind::IntegerDivisionByZero);
-                            }
-                            Some(nz)
-                        } else {
-                            None
-                        };
-                        if !proven_no_ovf {
-                            let minimum = self
-                                .value(format!("icmp eq i{bits} {lhs}, {}", 1u128 << (bits - 1)));
-                            let negative_one = self.value(format!("icmp eq i{bits} {rhs}, -1"));
-                            let overflow = self.value(format!("and i1 {minimum}, {negative_one}"));
-                            let no_overflow = self.value(format!("xor i1 {overflow}, 1"));
-                            if trap_info {
-                                self.guard(&no_overflow, TrapKind::IntegerDivisionOverflow);
-                            } else {
-                                valid = Some(match valid {
-                                    Some(prev) => {
-                                        self.value(format!("and i1 {prev}, {no_overflow}"))
-                                    }
-                                    None => no_overflow,
-                                });
-                            }
-                        }
-                        if !trap_info && let Some(cond) = valid {
-                            self.guard(&cond, TrapKind::IntegerDivisionByZero);
-                        }
+                            .0;
+                    if !proven_nz {
+                        let nz = self.value(format!("icmp ne i{bits} {rhs}, 0"));
+                        self.guard(&nz, TrapKind::IntegerDivisionByZero);
                     }
-                    return self.value(format!("srem i{bits} {lhs}, {rhs}"));
+                    let is_neg_one = self.value(format!("icmp eq i{bits} {rhs}, -1"));
+                    let safe_rhs =
+                        self.value(format!("select i1 {is_neg_one}, i{bits} 1, i{bits} {rhs}"));
+                    return self.value(format!("srem i{bits} {lhs}, {safe_rhs}"));
                 }
                 Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual => {
                     let pred = match operator {

@@ -3177,9 +3177,18 @@ int tsuzuri_fix_parse(u64 *out_lo, u64 *out_hi, const char *input, u64 length, i
     if (neg || input[0] == '+') ++idx;
     if (idx == length) return 0;
     tsuzuri_fix_u256 coeff = tsuzuri_fix_u256_zero();
-    int sig_digits = 0, total_digits = 0, frac_exp = 0, sticky = 0;
-    while (idx < length && input[idx] >= '0' && input[idx] <= '9') {
-        int d = input[idx++] - '0';
+    int sig_digits = 0, total_digits = 0, int_digits = 0, frac_exp = 0, sticky = 0;
+    while (idx < length) {
+        char c = input[idx];
+        if (c == '_') {
+            if (!int_digits || idx + 1 == length || input[idx + 1] < '0' || input[idx + 1] > '9') return 0;
+            ++idx;
+            continue;
+        }
+        if (c < '0' || c > '9') break;
+        int d = c - '0';
+        ++idx;
+        ++int_digits;
         ++total_digits;
         if (sig_digits == 0 && d == 0) continue;
         if (sig_digits < 42) {
@@ -3192,8 +3201,18 @@ int tsuzuri_fix_parse(u64 *out_lo, u64 *out_hi, const char *input, u64 length, i
     }
     if (idx < length && input[idx] == '.') {
         ++idx;
-        while (idx < length && input[idx] >= '0' && input[idx] <= '9') {
-            int d = input[idx++] - '0';
+        int frac_digits = 0;
+        while (idx < length) {
+            char c = input[idx];
+            if (c == '_') {
+                if (!frac_digits || idx + 1 == length || input[idx + 1] < '0' || input[idx + 1] > '9') return 0;
+                ++idx;
+                continue;
+            }
+            if (c < '0' || c > '9') break;
+            int d = c - '0';
+            ++idx;
+            ++frac_digits;
             ++total_digits;
             if (sig_digits == 0 && d == 0) {
                 --frac_exp;
@@ -3215,8 +3234,16 @@ int tsuzuri_fix_parse(u64 *out_lo, u64 *out_hi, const char *input, u64 length, i
         int esign = idx < length && input[idx] == '-';
         if (idx < length && (esign || input[idx] == '+')) ++idx;
         int edigits = 0;
-        while (idx < length && input[idx] >= '0' && input[idx] <= '9') {
-            int d = input[idx++] - '0';
+        while (idx < length) {
+            char c = input[idx];
+            if (c == '_') {
+                if (!edigits || idx + 1 == length || input[idx + 1] < '0' || input[idx + 1] > '9') return 0;
+                ++idx;
+                continue;
+            }
+            if (c < '0' || c > '9') break;
+            int d = c - '0';
+            ++idx;
             if (exp < 1000000) exp = exp * 10 + d;
             ++edigits;
         }
@@ -4141,7 +4168,7 @@ int tsuzuri_rat_format_spec(char *out, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_h
             for (int i = 0; i < precision; ++i) out[length++] = '0';
         }
         if (style == 2) {
-            out[length++] = 'e'; out[length++] = '+'; out[length++] = '0'; out[length++] = '0';
+            out[length++] = 'e'; out[length++] = '0';
         }
         return length;
     }
@@ -4184,21 +4211,22 @@ int tsuzuri_rat_format_spec(char *out, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_h
     }
     length += significant;
     out[length++] = 'e';
-    if (exponent < 0) { out[length++] = '-'; exponent = -exponent; }
-    else out[length++] = '+';
-    if (exponent >= 1000) out[length++] = (char)('0' + (exponent / 1000) % 10);
-    if (exponent >= 100) out[length++] = (char)('0' + (exponent / 100) % 10);
-    out[length++] = (char)('0' + (exponent / 10) % 10);
-    out[length++] = (char)('0' + exponent % 10);
-    return length;
+    if (exponent < 0) out[length++] = '-';
+    return length + unsigned_text(out + length, (u32)(exponent < 0 ? -exponent : exponent));
 }
 
 static int tsuzuri_rat_parse_uint(const char *s, u64 len, tzrt_big *out) {
     if (!len) return 0;
     *out = small(0);
+    int count = 0;
     for (u64 i = 0; i < len; ++i) {
         char c = s[i];
+        if (c == '_') {
+            if (!count || i + 1 == len || s[i + 1] < '0' || s[i + 1] > '9') return 0;
+            continue;
+        }
         if (c < '0' || c > '9') return 0;
+        ++count;
         multiply_small(out, 10);
         u32 d = (u32)(c - '0');
         if (d) {
@@ -4206,7 +4234,7 @@ static int tsuzuri_rat_parse_uint(const char *s, u64 len, tzrt_big *out) {
             add(out, &db);
         }
     }
-    return 1;
+    return count > 0;
 }
 
 static void tsuzuri_rat_reduce_big(tzrt_big *num, tzrt_big *den) {
@@ -4267,17 +4295,35 @@ int tsuzuri_rat_parse(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     if (idx >= length) return 0;
     tzrt_big num = small(0);
     int total_digits = 0;
+    int int_digits = 0;
     long long frac_digits = 0;
-    while (idx < length && input[idx] >= '0' && input[idx] <= '9') {
-        u32 d = (u32)(input[idx++] - '0');
+    while (idx < length) {
+        char c = input[idx];
+        if (c == '_') {
+            if (!int_digits || idx + 1 == length || input[idx + 1] < '0' || input[idx + 1] > '9') return 0;
+            ++idx;
+            continue;
+        }
+        if (c < '0' || c > '9') break;
+        u32 d = (u32)(c - '0');
+        ++idx;
+        ++int_digits;
         ++total_digits;
         multiply_small(&num, 10);
         if (d) { tzrt_big db = small(d); add(&num, &db); }
     }
     if (idx < length && input[idx] == '.') {
         ++idx;
-        while (idx < length && input[idx] >= '0' && input[idx] <= '9') {
-            u32 d = (u32)(input[idx++] - '0');
+        while (idx < length) {
+            char c = input[idx];
+            if (c == '_') {
+                if (!frac_digits || idx + 1 == length || input[idx + 1] < '0' || input[idx + 1] > '9') return 0;
+                ++idx;
+                continue;
+            }
+            if (c < '0' || c > '9') break;
+            u32 d = (u32)(c - '0');
+            ++idx;
             ++total_digits;
             ++frac_digits;
             multiply_small(&num, 10);
@@ -4291,8 +4337,15 @@ int tsuzuri_rat_parse(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
         int esign = idx < length && input[idx] == '-';
         if (idx < length && (esign || input[idx] == '+')) ++idx;
         int edigits = 0;
-        while (idx < length && input[idx] >= '0' && input[idx] <= '9') {
-            if (exp < 100000) exp = exp * 10 + (input[idx] - '0');
+        while (idx < length) {
+            char c = input[idx];
+            if (c == '_') {
+                if (!edigits || idx + 1 == length || input[idx + 1] < '0' || input[idx + 1] > '9') return 0;
+                ++idx;
+                continue;
+            }
+            if (c < '0' || c > '9') break;
+            if (exp < 100000) exp = exp * 10 + (c - '0');
             ++edigits;
             ++idx;
         }

@@ -253,6 +253,37 @@ fn gd73_no_trap_allows_unchecked_fixed_rounding_and_rejects_checked() {
     assert_eq!(div_trunc.code, "E1031");
 }
 
+#[test]
+fn gd77_fixed_remainder_min_const_and_no_trap() {
+    let ir = accepts(
+        r#"const R0: fix64<0> = (-9223372036854775808fx0) % (-1fx0)
+const R2: fix64<2> = (-92233720368547758.08fx2) % (-0.01fx2)
+const R128: fix128<2> = (-1701411834604692317316873037158841057.28qfx2) % (-0.01qfx2)
+@no_trap
+def cents :: fix64<2> -> fix64<2> = \x -> x % (-0.01)
+@no_trap
+def cents128 :: fix128<2> -> fix128<2> = \x -> x % (-0.01qfx2)
+def check_consts :: bool = R0 == 0fx0 && R2 == 0.00fx2 && R128 == 0.00qfx2
+"#,
+    );
+    let cents_body = function(&ir, "cents");
+    assert!(cents_body.contains("select i1"), "{cents_body}");
+    assert!(
+        !cents_body.contains("IntegerDivisionOverflow"),
+        "{cents_body}"
+    );
+
+    let int_rem = diagnostic("@no_trap\ndef rest :: i64 -> i64 = \\x -> x % (-1)\n");
+    assert_eq!(int_rem.code, "E1031");
+
+    let fix_rem_zero = diagnostic("@no_trap\ndef bad :: fix64<2> -> fix64<2> = \\x -> x % 0.00\n");
+    assert_eq!(fix_rem_zero.code, "E1031");
+
+    let const_rem_zero =
+        diagnostic("const Z: fix64<2> = 0.00\nconst BAD: fix64<2> = 1.00fx2 % Z\n0");
+    assert_eq!(const_rem_zero.code, "E1026");
+}
+
 #[cfg(feature = "fast-backend")]
 #[test]
 fn fast_backend_translates_fixed_point_fixture() {

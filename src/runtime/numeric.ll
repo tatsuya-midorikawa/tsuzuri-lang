@@ -23640,7 +23640,7 @@ define weak hidden i32 @tsuzuri_fix_parse(ptr noundef writeonly %0, ptr noundef 
   %7 = alloca %struct.tsuzuri_fix_u256, align 8
   %8 = add i64 %3, -4097
   %9 = icmp ult i64 %8, -4096
-  br i1 %9, label %250, label %10
+  br i1 %9, label %324, label %10
 
 10:                                               ; preds = %6
   %11 = load i8, ptr %2, align 1, !tbaa !26
@@ -23650,353 +23650,483 @@ define weak hidden i32 @tsuzuri_fix_parse(ptr noundef writeonly %0, ptr noundef 
   %15 = xor i1 %14, true
   %16 = zext i1 %15 to i64
   %17 = icmp eq i64 %3, %16
-  br i1 %17, label %250, label %18
+  br i1 %17, label %324, label %18
 
 18:                                               ; preds = %10
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %7, i8 0, i64 32, i1 false), !alias.scope !303
   %19 = icmp ugt i64 %3, %16
-  br i1 %19, label %20, label %117
+  br i1 %19, label %20, label %86
 
-20:                                               ; preds = %18, %60
-  %21 = phi i64 [ %31, %60 ], [ %16, %18 ]
-  %22 = phi i32 [ %63, %60 ], [ 0, %18 ]
-  %23 = phi i32 [ %33, %60 ], [ 0, %18 ]
-  %24 = phi i32 [ %62, %60 ], [ 0, %18 ]
-  %25 = phi i32 [ %61, %60 ], [ 0, %18 ]
-  %26 = getelementptr inbounds i8, ptr %2, i64 %21
-  %27 = load i8, ptr %26, align 1, !tbaa !26
-  %28 = add i8 %27, -48
-  %29 = icmp ult i8 %28, 10
-  br i1 %29, label %30, label %65
+20:                                               ; preds = %18, %84
+  %21 = phi i64 [ %83, %84 ], [ %16, %18 ]
+  %22 = phi i32 [ %81, %84 ], [ 0, %18 ]
+  %23 = phi i32 [ %80, %84 ], [ 0, %18 ]
+  %24 = phi i32 [ %79, %84 ], [ 0, %18 ]
+  %25 = phi i32 [ %78, %84 ], [ 0, %18 ]
+  %26 = phi i32 [ %77, %84 ], [ 0, %18 ]
+  %27 = getelementptr inbounds i8, ptr %2, i64 %21
+  %28 = load i8, ptr %27, align 1, !tbaa !26
+  %29 = icmp eq i8 %28, 95
+  br i1 %29, label %30, label %42
 
 30:                                               ; preds = %20
-  %31 = add nuw i64 %21, 1
-  %32 = add nsw i8 %27, -48
-  %33 = add nuw nsw i32 %23, 1
-  %34 = icmp eq i32 %22, 0
-  %35 = icmp eq i8 %32, 0
-  %36 = select i1 %34, i1 %35, i1 false
-  br i1 %36, label %60, label %37
+  %31 = icmp eq i32 %24, 0
+  br i1 %31, label %76, label %32
 
-37:                                               ; preds = %30
-  %38 = icmp slt i32 %22, 42
-  br i1 %38, label %39, label %57
+32:                                               ; preds = %30
+  %33 = add nuw nsw i64 %21, 1
+  %34 = icmp eq i64 %33, %3
+  br i1 %34, label %76, label %35
 
-39:                                               ; preds = %37
-  %40 = zext i8 %32 to i64
-  br label %41
+35:                                               ; preds = %32
+  %36 = getelementptr inbounds i8, ptr %2, i64 %33
+  %37 = load i8, ptr %36, align 1, !tbaa !26
+  %38 = add i8 %37, -58
+  %39 = icmp ult i8 %38, -10
+  %40 = select i1 %39, i32 1, i32 2
+  %41 = select i1 %39, i64 %21, i64 %33
+  br label %76
 
-41:                                               ; preds = %39, %41
-  %42 = phi i64 [ %53, %41 ], [ 0, %39 ]
-  %43 = phi i64 [ %52, %41 ], [ %40, %39 ]
-  %44 = getelementptr inbounds i64, ptr %7, i64 %42
-  %45 = load i64, ptr %44, align 8, !tbaa !158
-  %46 = zext i64 %45 to i128
-  %47 = mul nuw nsw i128 %46, 10
-  %48 = zext i64 %43 to i128
-  %49 = add nuw nsw i128 %47, %48
-  %50 = trunc i128 %49 to i64
-  store i64 %50, ptr %44, align 8, !tbaa !158
-  %51 = lshr i128 %49, 64
-  %52 = trunc i128 %51 to i64
-  %53 = add nuw nsw i64 %42, 1
-  %54 = icmp eq i64 %53, 4
-  br i1 %54, label %55, label %41
+42:                                               ; preds = %20
+  %43 = add i8 %28, -58
+  %44 = icmp ult i8 %43, -10
+  br i1 %44, label %76, label %45
 
-55:                                               ; preds = %41
-  %56 = add nsw i32 %22, 1
-  br label %60
+45:                                               ; preds = %42
+  %46 = add nsw i8 %28, -48
+  %47 = add nuw nsw i64 %21, 1
+  %48 = add nsw i32 %24, 1
+  %49 = add nsw i32 %23, 1
+  %50 = icmp eq i32 %22, 0
+  %51 = icmp eq i8 %46, 0
+  %52 = select i1 %50, i1 %51, i1 false
+  br i1 %52, label %76, label %53
 
-57:                                               ; preds = %37
-  %58 = add nsw i32 %24, 1
-  %59 = select i1 %35, i32 %25, i32 1
-  br label %60
+53:                                               ; preds = %45
+  %54 = icmp slt i32 %22, 42
+  br i1 %54, label %55, label %73
 
-60:                                               ; preds = %57, %55, %30
-  %61 = phi i32 [ %25, %30 ], [ %25, %55 ], [ %59, %57 ]
-  %62 = phi i32 [ %24, %30 ], [ %24, %55 ], [ %58, %57 ]
-  %63 = phi i32 [ 0, %30 ], [ %56, %55 ], [ %22, %57 ]
-  %64 = icmp eq i64 %31, %3
-  br i1 %64, label %117, label %20
+55:                                               ; preds = %53
+  %56 = zext i8 %46 to i64
+  br label %57
 
-65:                                               ; preds = %20
-  %66 = icmp eq i8 %27, 46
-  br i1 %66, label %67, label %117
+57:                                               ; preds = %57, %55
+  %58 = phi i64 [ 0, %55 ], [ %69, %57 ]
+  %59 = phi i64 [ %56, %55 ], [ %68, %57 ]
+  %60 = getelementptr inbounds i64, ptr %7, i64 %58
+  %61 = load i64, ptr %60, align 8, !tbaa !158
+  %62 = zext i64 %61 to i128
+  %63 = mul nuw nsw i128 %62, 10
+  %64 = zext i64 %59 to i128
+  %65 = add nuw nsw i128 %63, %64
+  %66 = trunc i128 %65 to i64
+  store i64 %66, ptr %60, align 8, !tbaa !158
+  %67 = lshr i128 %65, 64
+  %68 = trunc i128 %67 to i64
+  %69 = add nuw nsw i64 %58, 1
+  %70 = icmp eq i64 %69, 4
+  br i1 %70, label %71, label %57
 
-67:                                               ; preds = %65
-  %68 = add nuw nsw i64 %21, 1
-  %69 = icmp ult i64 %68, %3
-  br i1 %69, label %70, label %117
+71:                                               ; preds = %57
+  %72 = add nsw i32 %22, 1
+  br label %76
 
-70:                                               ; preds = %67, %111
-  %71 = phi i64 [ %115, %111 ], [ %68, %67 ]
-  %72 = phi i32 [ %114, %111 ], [ %22, %67 ]
-  %73 = phi i32 [ %82, %111 ], [ %23, %67 ]
-  %74 = phi i32 [ %113, %111 ], [ %24, %67 ]
-  %75 = phi i32 [ %112, %111 ], [ %25, %67 ]
-  %76 = getelementptr inbounds i8, ptr %2, i64 %71
-  %77 = load i8, ptr %76, align 1, !tbaa !26
-  %78 = add i8 %77, -48
-  %79 = icmp ult i8 %78, 10
-  br i1 %79, label %80, label %117
+73:                                               ; preds = %53
+  %74 = add nsw i32 %25, 1
+  %75 = select i1 %51, i32 %26, i32 1
+  br label %76
 
-80:                                               ; preds = %70
-  %81 = add nsw i8 %77, -48
-  %82 = add nuw nsw i32 %73, 1
-  %83 = icmp eq i32 %72, 0
-  %84 = icmp eq i8 %81, 0
-  %85 = select i1 %83, i1 %84, i1 false
-  br i1 %85, label %86, label %88
-
-86:                                               ; preds = %80
-  %87 = add nsw i32 %74, -1
-  br label %111
-
-88:                                               ; preds = %80
-  %89 = icmp slt i32 %72, 42
-  br i1 %89, label %90, label %109
-
-90:                                               ; preds = %88
-  %91 = zext i8 %81 to i64
-  br label %92
-
-92:                                               ; preds = %90, %92
-  %93 = phi i64 [ %104, %92 ], [ 0, %90 ]
-  %94 = phi i64 [ %103, %92 ], [ %91, %90 ]
-  %95 = getelementptr inbounds i64, ptr %7, i64 %93
-  %96 = load i64, ptr %95, align 8, !tbaa !158
-  %97 = zext i64 %96 to i128
-  %98 = mul nuw nsw i128 %97, 10
-  %99 = zext i64 %94 to i128
-  %100 = add nuw nsw i128 %98, %99
-  %101 = trunc i128 %100 to i64
-  store i64 %101, ptr %95, align 8, !tbaa !158
-  %102 = lshr i128 %100, 64
-  %103 = trunc i128 %102 to i64
-  %104 = add nuw nsw i64 %93, 1
-  %105 = icmp eq i64 %104, 4
-  br i1 %105, label %106, label %92
-
-106:                                              ; preds = %92
-  %107 = add nsw i32 %72, 1
-  %108 = add nsw i32 %74, -1
-  br label %111
-
-109:                                              ; preds = %88
-  %110 = select i1 %84, i32 %75, i32 1
-  br label %111
-
-111:                                              ; preds = %109, %106, %86
-  %112 = phi i32 [ %75, %86 ], [ %75, %106 ], [ %110, %109 ]
-  %113 = phi i32 [ %87, %86 ], [ %108, %106 ], [ %74, %109 ]
-  %114 = phi i32 [ 0, %86 ], [ %107, %106 ], [ %72, %109 ]
-  %115 = add nuw nsw i64 %71, 1
-  %116 = icmp ult i64 %115, %3
-  br i1 %116, label %70, label %117
-
-117:                                              ; preds = %60, %70, %111, %18, %67, %65
-  %118 = phi i32 [ 0, %18 ], [ %25, %65 ], [ %25, %67 ], [ %112, %111 ], [ %75, %70 ], [ %61, %60 ]
-  %119 = phi i32 [ 0, %18 ], [ %24, %65 ], [ %24, %67 ], [ %113, %111 ], [ %74, %70 ], [ %62, %60 ]
-  %120 = phi i32 [ 0, %18 ], [ %23, %65 ], [ %23, %67 ], [ 1, %111 ], [ %73, %70 ], [ 1, %60 ]
-  %121 = phi i32 [ 0, %18 ], [ %22, %65 ], [ %22, %67 ], [ %114, %111 ], [ %72, %70 ], [ %63, %60 ]
-  %122 = phi i64 [ %16, %18 ], [ %21, %65 ], [ %68, %67 ], [ %3, %111 ], [ %71, %70 ], [ %3, %60 ]
-  %123 = icmp eq i32 %120, 0
-  br i1 %123, label %248, label %124
-
-124:                                              ; preds = %117
-  %125 = icmp ult i64 %122, %3
-  br i1 %125, label %126, label %180
-
-126:                                              ; preds = %124
-  %127 = getelementptr inbounds i8, ptr %2, i64 %122
-  %128 = load i8, ptr %127, align 1, !tbaa !26
-  switch i8 %128, label %180 [
-    i8 101, label %129
-    i8 69, label %129
+76:                                               ; preds = %35, %73, %45, %71, %42, %30, %32
+  %77 = phi i32 [ %26, %42 ], [ %75, %73 ], [ %26, %30 ], [ %26, %35 ], [ %26, %32 ], [ %26, %45 ], [ %26, %71 ]
+  %78 = phi i32 [ %25, %42 ], [ %74, %73 ], [ %25, %30 ], [ %25, %35 ], [ %25, %32 ], [ %25, %45 ], [ %25, %71 ]
+  %79 = phi i32 [ %24, %42 ], [ %48, %73 ], [ 0, %30 ], [ %24, %35 ], [ %24, %32 ], [ %48, %45 ], [ %48, %71 ]
+  %80 = phi i32 [ %23, %42 ], [ %49, %73 ], [ %23, %30 ], [ %23, %35 ], [ %23, %32 ], [ %49, %45 ], [ %49, %71 ]
+  %81 = phi i32 [ %22, %42 ], [ %22, %73 ], [ %22, %30 ], [ %22, %35 ], [ %22, %32 ], [ 0, %45 ], [ %72, %71 ]
+  %82 = phi i32 [ 3, %42 ], [ 0, %73 ], [ 1, %30 ], [ %40, %35 ], [ 1, %32 ], [ 2, %45 ], [ 0, %71 ]
+  %83 = phi i64 [ %21, %42 ], [ %47, %73 ], [ %21, %30 ], [ %41, %35 ], [ %21, %32 ], [ %47, %45 ], [ %47, %71 ]
+  switch i32 %82, label %318 [
+    i32 0, label %84
+    i32 2, label %84
+    i32 3, label %86
+    i32 1, label %322
   ]
 
-129:                                              ; preds = %126, %126
-  %130 = add nuw nsw i64 %122, 1
-  %131 = icmp ult i64 %130, %3
-  br i1 %131, label %132, label %136
+84:                                               ; preds = %76, %76
+  %85 = icmp ult i64 %83, %3
+  br i1 %85, label %20, label %86
 
-132:                                              ; preds = %129
-  %133 = getelementptr inbounds i8, ptr %2, i64 %130
-  %134 = load i8, ptr %133, align 1, !tbaa !26
-  %135 = icmp eq i8 %134, 45
-  br label %136
+86:                                               ; preds = %84, %76, %18
+  %87 = phi i32 [ 0, %18 ], [ %77, %76 ], [ %77, %84 ]
+  %88 = phi i32 [ 0, %18 ], [ %78, %76 ], [ %78, %84 ]
+  %89 = phi i32 [ 0, %18 ], [ %80, %76 ], [ %80, %84 ]
+  %90 = phi i32 [ 0, %18 ], [ %81, %76 ], [ %81, %84 ]
+  %91 = phi i64 [ %16, %18 ], [ %83, %76 ], [ %83, %84 ]
+  %92 = icmp ult i64 %91, %3
+  br i1 %92, label %93, label %169
 
-136:                                              ; preds = %132, %129
-  %137 = phi i1 [ false, %129 ], [ %135, %132 ]
-  br i1 %131, label %138, label %145
+93:                                               ; preds = %86
+  %94 = getelementptr inbounds i8, ptr %2, i64 %91
+  %95 = load i8, ptr %94, align 1, !tbaa !26
+  %96 = icmp eq i8 %95, 46
+  br i1 %96, label %97, label %169
 
-138:                                              ; preds = %136
-  br i1 %137, label %143, label %139
+97:                                               ; preds = %93
+  %98 = add nuw nsw i64 %91, 1
+  %99 = icmp ult i64 %98, %3
+  br i1 %99, label %100, label %169
 
-139:                                              ; preds = %138
-  %140 = getelementptr inbounds i8, ptr %2, i64 %130
-  %141 = load i8, ptr %140, align 1, !tbaa !26
-  %142 = icmp eq i8 %141, 43
-  br i1 %142, label %143, label %145
+100:                                              ; preds = %97, %166
+  %101 = phi i64 [ %165, %166 ], [ %98, %97 ]
+  %102 = phi i32 [ %163, %166 ], [ %90, %97 ]
+  %103 = phi i32 [ %162, %166 ], [ %89, %97 ]
+  %104 = phi i32 [ %161, %166 ], [ %88, %97 ]
+  %105 = phi i32 [ %160, %166 ], [ %87, %97 ]
+  %106 = phi i32 [ %159, %166 ], [ 0, %97 ]
+  %107 = getelementptr inbounds i8, ptr %2, i64 %101
+  %108 = load i8, ptr %107, align 1, !tbaa !26
+  %109 = icmp eq i8 %108, 95
+  br i1 %109, label %110, label %122
 
-143:                                              ; preds = %139, %138
-  %144 = add nuw nsw i64 %122, 2
-  br label %145
+110:                                              ; preds = %100
+  %111 = icmp eq i32 %106, 0
+  br i1 %111, label %158, label %112
 
-145:                                              ; preds = %143, %139, %136
-  %146 = phi i64 [ %144, %143 ], [ %130, %139 ], [ %130, %136 ]
-  %147 = icmp ult i64 %146, %3
-  br i1 %147, label %148, label %173
+112:                                              ; preds = %110
+  %113 = add nuw nsw i64 %101, 1
+  %114 = icmp eq i64 %113, %3
+  br i1 %114, label %158, label %115
 
-148:                                              ; preds = %145, %164
-  %149 = phi i64 [ %157, %164 ], [ %146, %145 ]
-  %150 = phi i32 [ %166, %164 ], [ 0, %145 ]
-  %151 = phi i64 [ %165, %164 ], [ 0, %145 ]
-  %152 = getelementptr inbounds i8, ptr %2, i64 %149
-  %153 = load i8, ptr %152, align 1, !tbaa !26
-  %154 = add i8 %153, -48
-  %155 = icmp ult i8 %154, 10
-  br i1 %155, label %156, label %168
+115:                                              ; preds = %112
+  %116 = getelementptr inbounds i8, ptr %2, i64 %113
+  %117 = load i8, ptr %116, align 1, !tbaa !26
+  %118 = add i8 %117, -58
+  %119 = icmp ult i8 %118, -10
+  %120 = select i1 %119, i32 1, i32 4
+  %121 = select i1 %119, i64 %101, i64 %113
+  br label %158
 
-156:                                              ; preds = %148
-  %157 = add i64 %149, 1
-  %158 = icmp slt i64 %151, 1000000
-  br i1 %158, label %159, label %164
+122:                                              ; preds = %100
+  %123 = add i8 %108, -58
+  %124 = icmp ult i8 %123, -10
+  br i1 %124, label %158, label %125
 
-159:                                              ; preds = %156
-  %160 = add nsw i8 %153, -48
-  %161 = zext i8 %160 to i64
-  %162 = mul nsw i64 %151, 10
-  %163 = add nsw i64 %162, %161
-  br label %164
+125:                                              ; preds = %122
+  %126 = add nsw i8 %108, -48
+  %127 = add nuw nsw i64 %101, 1
+  %128 = add nsw i32 %106, 1
+  %129 = add nsw i32 %103, 1
+  %130 = icmp eq i32 %102, 0
+  %131 = icmp eq i8 %126, 0
+  %132 = select i1 %130, i1 %131, i1 false
+  br i1 %132, label %133, label %135
 
-164:                                              ; preds = %159, %156
-  %165 = phi i64 [ %163, %159 ], [ %151, %156 ]
-  %166 = add nuw nsw i32 %150, 1
-  %167 = icmp eq i64 %157, %3
-  br i1 %167, label %168, label %148
+133:                                              ; preds = %125
+  %134 = add nsw i32 %104, -1
+  br label %158
 
-168:                                              ; preds = %148, %164
-  %169 = phi i64 [ %165, %164 ], [ %151, %148 ]
-  %170 = phi i32 [ 1, %164 ], [ %150, %148 ]
-  %171 = phi i64 [ %3, %164 ], [ %149, %148 ]
-  %172 = icmp eq i32 %170, 0
-  br label %173
+135:                                              ; preds = %125
+  %136 = icmp slt i32 %102, 42
+  br i1 %136, label %137, label %156
 
-173:                                              ; preds = %168, %145
-  %174 = phi i64 [ 0, %145 ], [ %169, %168 ]
-  %175 = phi i1 [ true, %145 ], [ %172, %168 ]
-  %176 = phi i64 [ %146, %145 ], [ %171, %168 ]
-  %177 = sub nsw i64 0, %174
-  %178 = select i1 %137, i64 %177, i64 %174
-  %179 = select i1 %175, i64 %174, i64 %178
-  br i1 %175, label %248, label %180
+137:                                              ; preds = %135
+  %138 = zext i8 %126 to i64
+  br label %139
 
-180:                                              ; preds = %126, %173, %124
-  %181 = phi i64 [ %179, %173 ], [ 0, %126 ], [ 0, %124 ]
-  %182 = phi i64 [ %176, %173 ], [ %122, %126 ], [ %122, %124 ]
-  %183 = icmp eq i64 %182, %3
-  br i1 %183, label %184, label %248
+139:                                              ; preds = %139, %137
+  %140 = phi i64 [ 0, %137 ], [ %151, %139 ]
+  %141 = phi i64 [ %138, %137 ], [ %150, %139 ]
+  %142 = getelementptr inbounds i64, ptr %7, i64 %140
+  %143 = load i64, ptr %142, align 8, !tbaa !158
+  %144 = zext i64 %143 to i128
+  %145 = mul nuw nsw i128 %144, 10
+  %146 = zext i64 %141 to i128
+  %147 = add nuw nsw i128 %145, %146
+  %148 = trunc i128 %147 to i64
+  store i64 %148, ptr %142, align 8, !tbaa !158
+  %149 = lshr i128 %147, 64
+  %150 = trunc i128 %149 to i64
+  %151 = add nuw nsw i64 %140, 1
+  %152 = icmp eq i64 %151, 4
+  br i1 %152, label %153, label %139
 
-184:                                              ; preds = %180
-  %185 = icmp eq i32 %121, 0
-  br i1 %185, label %245, label %186
+153:                                              ; preds = %139
+  %154 = add nsw i32 %102, 1
+  %155 = add nsw i32 %104, -1
+  br label %158
 
-186:                                              ; preds = %184
-  %187 = sext i32 %119 to i64
-  %188 = sext i32 %5 to i64
-  %189 = add nsw i64 %187, %188
-  %190 = add i64 %189, %181
-  %191 = add nsw i32 %121, -1
-  %192 = sext i32 %191 to i64
-  %193 = add nsw i64 %190, %192
-  %194 = icmp sgt i64 %193, 39
-  br i1 %194, label %248, label %195
+156:                                              ; preds = %135
+  %157 = select i1 %131, i32 %105, i32 1
+  br label %158
 
-195:                                              ; preds = %186
-  %196 = sext i32 %121 to i64
-  %197 = add nsw i64 %190, %196
-  %198 = icmp slt i64 %197, 0
-  br i1 %198, label %245, label %199
+158:                                              ; preds = %115, %156, %133, %153, %122, %110, %112
+  %159 = phi i32 [ %106, %122 ], [ %128, %133 ], [ 0, %110 ], [ %128, %156 ], [ %106, %112 ], [ %128, %153 ], [ %106, %115 ]
+  %160 = phi i32 [ %105, %122 ], [ %105, %133 ], [ %105, %110 ], [ %157, %156 ], [ %105, %112 ], [ %105, %153 ], [ %105, %115 ]
+  %161 = phi i32 [ %104, %122 ], [ %134, %133 ], [ %104, %110 ], [ %104, %156 ], [ %104, %112 ], [ %155, %153 ], [ %104, %115 ]
+  %162 = phi i32 [ %103, %122 ], [ %129, %133 ], [ %103, %110 ], [ %129, %156 ], [ %103, %112 ], [ %129, %153 ], [ %103, %115 ]
+  %163 = phi i32 [ %102, %122 ], [ 0, %133 ], [ %102, %110 ], [ %102, %156 ], [ %102, %112 ], [ %154, %153 ], [ %102, %115 ]
+  %164 = phi i32 [ 5, %122 ], [ 4, %133 ], [ 1, %110 ], [ 0, %156 ], [ 1, %112 ], [ 0, %153 ], [ %120, %115 ]
+  %165 = phi i64 [ %101, %122 ], [ %127, %133 ], [ %101, %110 ], [ %127, %156 ], [ %101, %112 ], [ %127, %153 ], [ %121, %115 ]
+  switch i32 %164, label %168 [
+    i32 0, label %166
+    i32 4, label %166
+    i32 5, label %169
+    i32 1, label %322
+  ]
 
-199:                                              ; preds = %195
-  %200 = icmp sgt i64 %190, 0
-  br i1 %200, label %201, label %205
+166:                                              ; preds = %158, %158
+  %167 = icmp ult i64 %165, %3
+  br i1 %167, label %100, label %169
 
-201:                                              ; preds = %199
-  %202 = trunc i64 %190 to i32
-  %203 = call fastcc i32 @tsuzuri_fix_u256_mul_pow10(ptr noundef %7, i32 noundef %202) #29
-  %204 = icmp eq i32 %203, 0
-  br i1 %204, label %211, label %248
+168:                                              ; preds = %158
+  unreachable
 
-205:                                              ; preds = %199
-  %206 = icmp slt i64 %190, 0
-  br i1 %206, label %207, label %211
+169:                                              ; preds = %166, %158, %97, %93, %86
+  %170 = phi i32 [ %87, %86 ], [ %87, %93 ], [ %87, %97 ], [ %160, %158 ], [ %160, %166 ]
+  %171 = phi i32 [ %88, %86 ], [ %88, %93 ], [ %88, %97 ], [ %161, %158 ], [ %161, %166 ]
+  %172 = phi i32 [ %89, %86 ], [ %89, %93 ], [ %89, %97 ], [ %162, %158 ], [ %162, %166 ]
+  %173 = phi i32 [ %90, %86 ], [ %90, %93 ], [ %90, %97 ], [ %163, %158 ], [ %163, %166 ]
+  %174 = phi i64 [ %91, %86 ], [ %91, %93 ], [ %98, %97 ], [ %165, %158 ], [ %165, %166 ]
+  %175 = icmp eq i32 %172, 0
+  br i1 %175, label %322, label %176
 
-207:                                              ; preds = %205
-  %208 = trunc i64 %190 to i32
-  %209 = sub i32 0, %208
-  %210 = call fastcc i32 @tsuzuri_fix_u256_div_pow10_sticky(ptr noundef %7, i32 noundef %209, i32 noundef 0, i32 noundef %118) #29
-  br label %211
+176:                                              ; preds = %169
+  %177 = icmp ult i64 %174, %3
+  br i1 %177, label %178, label %253
 
-211:                                              ; preds = %205, %207, %201
-  %212 = getelementptr inbounds i8, ptr %7, i64 8
-  %213 = load i64, ptr %212, align 8, !tbaa !158
-  %214 = zext i64 %213 to i128
-  %215 = shl nuw i128 %214, 64
-  %216 = load i64, ptr %7, align 8, !tbaa !158
-  %217 = zext i64 %216 to i128
-  %218 = or i128 %215, %217
-  %219 = getelementptr inbounds i8, ptr %7, i64 24
-  %220 = load i64, ptr %219, align 8, !tbaa !158
-  %221 = icmp ne i64 %220, 0
-  %222 = getelementptr inbounds i8, ptr %7, i64 16
-  %223 = load i64, ptr %222, align 8
-  %224 = icmp ne i64 %223, 0
-  %225 = select i1 %221, i1 true, i1 %224
-  %226 = icmp ne i128 %218, 0
-  %227 = select i1 %225, i1 true, i1 %226
-  br i1 %227, label %228, label %245
+178:                                              ; preds = %176
+  %179 = getelementptr inbounds i8, ptr %2, i64 %174
+  %180 = load i8, ptr %179, align 1, !tbaa !26
+  switch i8 %180, label %253 [
+    i8 101, label %181
+    i8 69, label %181
+  ]
 
-228:                                              ; preds = %211
-  %229 = or i64 %223, %220
-  %230 = icmp eq i64 %229, 0
-  br i1 %230, label %231, label %248
+181:                                              ; preds = %178, %178
+  %182 = add nuw nsw i64 %174, 1
+  %183 = icmp ult i64 %182, %3
+  br i1 %183, label %184, label %188
 
-231:                                              ; preds = %228
-  %232 = icmp eq i32 %4, 128
-  %233 = select i1 %232, i128 -170141183460469231731687303715884105728, i128 9223372036854775808
-  %234 = sext i1 %12 to i128
-  %235 = add i128 %233, %234
-  %236 = icmp ugt i128 %218, %235
-  br i1 %236, label %248, label %237
+184:                                              ; preds = %181
+  %185 = getelementptr inbounds i8, ptr %2, i64 %182
+  %186 = load i8, ptr %185, align 1, !tbaa !26
+  %187 = icmp eq i8 %186, 45
+  br label %188
 
-237:                                              ; preds = %231
-  %238 = sub i128 0, %218
-  %239 = select i1 %12, i128 %218, i128 %238
-  %240 = icmp eq i32 %4, 64
-  %241 = trunc i128 %239 to i64
-  %242 = lshr i128 %239, 64
-  %243 = trunc i128 %242 to i64
-  %244 = select i1 %240, i64 0, i64 %243
-  br label %245
+188:                                              ; preds = %184, %181
+  %189 = phi i1 [ false, %181 ], [ %187, %184 ]
+  br i1 %183, label %190, label %197
 
-245:                                              ; preds = %211, %195, %184, %237
-  %246 = phi i64 [ 0, %184 ], [ 0, %195 ], [ %241, %237 ], [ 0, %211 ]
-  %247 = phi i64 [ 0, %184 ], [ 0, %195 ], [ %244, %237 ], [ 0, %211 ]
-  store i64 %246, ptr %0, align 8, !tbaa !158
-  store i64 %247, ptr %1, align 8, !tbaa !158
-  br label %248
+190:                                              ; preds = %188
+  br i1 %189, label %195, label %191
 
-248:                                              ; preds = %245, %173, %180, %228, %231, %201, %186, %117
-  %249 = phi i32 [ 0, %117 ], [ 0, %173 ], [ 0, %231 ], [ 0, %180 ], [ 0, %201 ], [ 0, %228 ], [ 0, %186 ], [ 1, %245 ]
+191:                                              ; preds = %190
+  %192 = getelementptr inbounds i8, ptr %2, i64 %182
+  %193 = load i8, ptr %192, align 1, !tbaa !26
+  %194 = icmp eq i8 %193, 43
+  br i1 %194, label %195, label %197
+
+195:                                              ; preds = %191, %190
+  %196 = add nuw nsw i64 %174, 2
+  br label %197
+
+197:                                              ; preds = %195, %191, %188
+  %198 = phi i64 [ %196, %195 ], [ %182, %191 ], [ %182, %188 ]
+  %199 = icmp ult i64 %198, %3
+  br i1 %199, label %200, label %242
+
+200:                                              ; preds = %197, %238
+  %201 = phi i64 [ %237, %238 ], [ %198, %197 ]
+  %202 = phi i32 [ %235, %238 ], [ 0, %197 ]
+  %203 = phi i64 [ %234, %238 ], [ 0, %197 ]
+  %204 = getelementptr inbounds i8, ptr %2, i64 %201
+  %205 = load i8, ptr %204, align 1, !tbaa !26
+  %206 = icmp eq i8 %205, 95
+  br i1 %206, label %207, label %219
+
+207:                                              ; preds = %200
+  %208 = icmp eq i32 %202, 0
+  br i1 %208, label %233, label %209
+
+209:                                              ; preds = %207
+  %210 = add nuw nsw i64 %201, 1
+  %211 = icmp eq i64 %210, %3
+  br i1 %211, label %233, label %212
+
+212:                                              ; preds = %209
+  %213 = getelementptr inbounds i8, ptr %2, i64 %210
+  %214 = load i8, ptr %213, align 1, !tbaa !26
+  %215 = add i8 %214, -58
+  %216 = icmp ult i8 %215, -10
+  %217 = select i1 %216, i32 1, i32 6
+  %218 = select i1 %216, i64 %201, i64 %210
+  br label %233
+
+219:                                              ; preds = %200
+  %220 = add i8 %205, -58
+  %221 = icmp ult i8 %220, -10
+  br i1 %221, label %233, label %222
+
+222:                                              ; preds = %219
+  %223 = add nuw nsw i64 %201, 1
+  %224 = icmp slt i64 %203, 1000000
+  br i1 %224, label %225, label %230
+
+225:                                              ; preds = %222
+  %226 = add nsw i8 %205, -48
+  %227 = mul nsw i64 %203, 10
+  %228 = zext i8 %226 to i64
+  %229 = add nsw i64 %227, %228
+  br label %230
+
+230:                                              ; preds = %225, %222
+  %231 = phi i64 [ %229, %225 ], [ %203, %222 ]
+  %232 = add nsw i32 %202, 1
+  br label %233
+
+233:                                              ; preds = %212, %219, %207, %209, %230
+  %234 = phi i64 [ %231, %230 ], [ %203, %219 ], [ %203, %207 ], [ %203, %212 ], [ %203, %209 ]
+  %235 = phi i32 [ %232, %230 ], [ %202, %219 ], [ 0, %207 ], [ %202, %212 ], [ %202, %209 ]
+  %236 = phi i32 [ 0, %230 ], [ 7, %219 ], [ 1, %207 ], [ %217, %212 ], [ 1, %209 ]
+  %237 = phi i64 [ %223, %230 ], [ %201, %219 ], [ %201, %207 ], [ %218, %212 ], [ %201, %209 ]
+  switch i32 %236, label %249 [
+    i32 0, label %238
+    i32 6, label %238
+    i32 7, label %240
+  ]
+
+238:                                              ; preds = %233, %233
+  %239 = icmp ult i64 %237, %3
+  br i1 %239, label %200, label %240
+
+240:                                              ; preds = %233, %238
+  %241 = icmp eq i32 %235, 0
+  br label %242
+
+242:                                              ; preds = %240, %197
+  %243 = phi i64 [ 0, %197 ], [ %234, %240 ]
+  %244 = phi i1 [ true, %197 ], [ %241, %240 ]
+  %245 = phi i64 [ %198, %197 ], [ %237, %240 ]
+  br i1 %244, label %249, label %246
+
+246:                                              ; preds = %242
+  %247 = sub nsw i64 0, %243
+  %248 = select i1 %189, i64 %247, i64 %243
+  br label %249
+
+249:                                              ; preds = %233, %242, %246
+  %250 = phi i64 [ %243, %242 ], [ %248, %246 ], [ %234, %233 ]
+  %251 = phi i1 [ false, %242 ], [ true, %246 ], [ false, %233 ]
+  %252 = phi i64 [ %245, %242 ], [ %245, %246 ], [ %237, %233 ]
+  br i1 %251, label %253, label %322
+
+253:                                              ; preds = %178, %249, %176
+  %254 = phi i64 [ %250, %249 ], [ 0, %178 ], [ 0, %176 ]
+  %255 = phi i64 [ %252, %249 ], [ %174, %178 ], [ %174, %176 ]
+  %256 = icmp eq i64 %255, %3
+  br i1 %256, label %257, label %322
+
+257:                                              ; preds = %253
+  %258 = icmp eq i32 %173, 0
+  br i1 %258, label %319, label %259
+
+259:                                              ; preds = %257
+  %260 = sext i32 %171 to i64
+  %261 = sext i32 %5 to i64
+  %262 = add nsw i64 %260, %261
+  %263 = add i64 %262, %254
+  %264 = add nsw i32 %173, -1
+  %265 = sext i32 %264 to i64
+  %266 = add nsw i64 %263, %265
+  %267 = icmp sgt i64 %266, 39
+  br i1 %267, label %322, label %268
+
+268:                                              ; preds = %259
+  %269 = sext i32 %173 to i64
+  %270 = add nsw i64 %263, %269
+  %271 = icmp slt i64 %270, 0
+  br i1 %271, label %319, label %272
+
+272:                                              ; preds = %268
+  %273 = icmp sgt i64 %263, 0
+  br i1 %273, label %274, label %278
+
+274:                                              ; preds = %272
+  %275 = trunc i64 %263 to i32
+  %276 = call fastcc i32 @tsuzuri_fix_u256_mul_pow10(ptr noundef %7, i32 noundef %275) #29
+  %277 = icmp eq i32 %276, 0
+  br i1 %277, label %284, label %322
+
+278:                                              ; preds = %272
+  %279 = icmp slt i64 %263, 0
+  br i1 %279, label %280, label %284
+
+280:                                              ; preds = %278
+  %281 = trunc i64 %263 to i32
+  %282 = sub i32 0, %281
+  %283 = call fastcc i32 @tsuzuri_fix_u256_div_pow10_sticky(ptr noundef %7, i32 noundef %282, i32 noundef 0, i32 noundef %170) #29
+  br label %284
+
+284:                                              ; preds = %278, %280, %274
+  %285 = getelementptr inbounds i8, ptr %7, i64 8
+  %286 = load i64, ptr %285, align 8, !tbaa !158
+  %287 = zext i64 %286 to i128
+  %288 = shl nuw i128 %287, 64
+  %289 = load i64, ptr %7, align 8, !tbaa !158
+  %290 = zext i64 %289 to i128
+  %291 = or i128 %288, %290
+  %292 = getelementptr inbounds i8, ptr %7, i64 24
+  %293 = load i64, ptr %292, align 8, !tbaa !158
+  %294 = icmp ne i64 %293, 0
+  %295 = getelementptr inbounds i8, ptr %7, i64 16
+  %296 = load i64, ptr %295, align 8
+  %297 = icmp ne i64 %296, 0
+  %298 = select i1 %294, i1 true, i1 %297
+  %299 = icmp ne i128 %291, 0
+  %300 = select i1 %298, i1 true, i1 %299
+  br i1 %300, label %301, label %319
+
+301:                                              ; preds = %284
+  %302 = or i64 %296, %293
+  %303 = icmp eq i64 %302, 0
+  br i1 %303, label %304, label %322
+
+304:                                              ; preds = %301
+  %305 = icmp eq i32 %4, 128
+  %306 = select i1 %305, i128 -170141183460469231731687303715884105728, i128 9223372036854775808
+  %307 = sext i1 %12 to i128
+  %308 = add i128 %306, %307
+  %309 = icmp ugt i128 %291, %308
+  br i1 %309, label %322, label %310
+
+310:                                              ; preds = %304
+  %311 = sub i128 0, %291
+  %312 = select i1 %12, i128 %291, i128 %311
+  %313 = icmp eq i32 %4, 64
+  %314 = trunc i128 %312 to i64
+  %315 = lshr i128 %312, 64
+  %316 = trunc i128 %315 to i64
+  %317 = select i1 %313, i64 0, i64 %316
+  br label %319
+
+318:                                              ; preds = %76
+  unreachable
+
+319:                                              ; preds = %284, %268, %257, %310
+  %320 = phi i64 [ 0, %257 ], [ 0, %268 ], [ %314, %310 ], [ 0, %284 ]
+  %321 = phi i64 [ 0, %257 ], [ 0, %268 ], [ %317, %310 ], [ 0, %284 ]
+  store i64 %320, ptr %0, align 8, !tbaa !158
+  store i64 %321, ptr %1, align 8, !tbaa !158
+  br label %322
+
+322:                                              ; preds = %76, %158, %319, %249, %253, %301, %304, %274, %259, %169
+  %323 = phi i32 [ 0, %301 ], [ 1, %319 ], [ 0, %169 ], [ 0, %249 ], [ 0, %304 ], [ 0, %253 ], [ 0, %274 ], [ 0, %158 ], [ 0, %259 ], [ 0, %76 ]
   call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
-  br label %250
+  br label %324
 
-250:                                              ; preds = %248, %10, %6
-  %251 = phi i32 [ 0, %6 ], [ %249, %248 ], [ 0, %10 ]
-  ret i32 %251
+324:                                              ; preds = %322, %10, %6
+  %325 = phi i32 [ 0, %6 ], [ %323, %322 ], [ 0, %10 ]
+  ret i32 %325
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: readwrite)
@@ -32246,968 +32376,956 @@ define internal fastcc i32 @tsuzuri_rat_write_u128(ptr noundef writeonly %0, i12
 
 ; Function Attrs: nounwind memory(argmem: readwrite, inaccessiblemem: write)
 define weak hidden i32 @tsuzuri_rat_format_spec(ptr noundef %0, i64 noundef %1, i64 noundef %2, i64 noundef %3, i64 noundef %4, i32 noundef %5, i32 noundef %6, i32 noundef %7) local_unnamed_addr #2 {
-  %9 = alloca i64, align 8
+  %9 = alloca [12 x i8], align 1
   %10 = alloca i64, align 8
   %11 = alloca i64, align 8
   %12 = alloca i64, align 8
-  %13 = alloca %struct.tzrt_big, align 4
+  %13 = alloca i64, align 8
   %14 = alloca %struct.tzrt_big, align 4
   %15 = alloca %struct.tzrt_big, align 4
   %16 = alloca %struct.tzrt_big, align 4
   %17 = alloca %struct.tzrt_big, align 4
-  %18 = and i32 %6, 1
-  %19 = lshr i32 %6, 4
-  %20 = and i32 %19, 15
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
+  %18 = alloca %struct.tzrt_big, align 4
+  %19 = and i32 %6, 1
+  %20 = lshr i32 %6, 4
+  %21 = and i32 %20, 15
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
-  %21 = icmp eq i32 %5, 64
-  br i1 %21, label %22, label %94
-
-22:                                               ; preds = %8
-  %23 = icmp eq i64 %1, 0
-  br i1 %23, label %90, label %24
-
-24:                                               ; preds = %22
-  %25 = xor i64 %3, %1
-  %26 = tail call i64 @llvm.abs.i64(i64 %1, i1 false)
-  %27 = tail call i64 @llvm.abs.i64(i64 %3, i1 false)
-  %28 = icmp eq i64 %3, 0
-  br i1 %28, label %78, label %29
-
-29:                                               ; preds = %24
-  %30 = or i64 %27, %26
-  %31 = trunc i64 %30 to i32
-  %32 = icmp eq i32 %31, 0
-  br i1 %32, label %35, label %33
-
-33:                                               ; preds = %29
-  %34 = tail call i32 @llvm.cttz.i32(i32 %31, i1 true)
-  br label %40
-
-35:                                               ; preds = %29
-  %36 = lshr exact i64 %30, 32
-  %37 = trunc i64 %36 to i32
-  %38 = tail call i32 @llvm.cttz.i32(i32 %37, i1 true)
-  %39 = or i32 %38, 32
-  br label %40
-
-40:                                               ; preds = %35, %33
-  %41 = phi i32 [ %34, %33 ], [ %39, %35 ]
-  %42 = trunc i64 %26 to i32
-  %43 = icmp eq i32 %42, 0
-  br i1 %43, label %46, label %44
-
-44:                                               ; preds = %40
-  %45 = tail call i32 @llvm.cttz.i32(i32 %42, i1 true)
-  br label %51
-
-46:                                               ; preds = %40
-  %47 = lshr exact i64 %26, 32
-  %48 = trunc i64 %47 to i32
-  %49 = tail call i32 @llvm.cttz.i32(i32 %48, i1 true)
-  %50 = or i32 %49, 32
-  br label %51
-
-51:                                               ; preds = %46, %44
-  %52 = phi i32 [ %45, %44 ], [ %50, %46 ]
-  %53 = zext i32 %52 to i64
-  %54 = lshr i64 %26, %53
-  br label %55
-
-55:                                               ; preds = %67, %51
-  %56 = phi i64 [ %27, %51 ], [ %73, %67 ]
-  %57 = phi i64 [ %54, %51 ], [ %72, %67 ]
-  %58 = trunc i64 %56 to i32
-  %59 = icmp eq i32 %58, 0
-  br i1 %59, label %62, label %60
-
-60:                                               ; preds = %55
-  %61 = tail call i32 @llvm.cttz.i32(i32 %58, i1 true)
-  br label %67
-
-62:                                               ; preds = %55
-  %63 = lshr exact i64 %56, 32
-  %64 = trunc i64 %63 to i32
-  %65 = tail call i32 @llvm.cttz.i32(i32 %64, i1 true)
-  %66 = or i32 %65, 32
-  br label %67
-
-67:                                               ; preds = %62, %60
-  %68 = phi i32 [ %61, %60 ], [ %66, %62 ]
-  %69 = zext i32 %68 to i64
-  %70 = lshr i64 %56, %69
-  %71 = tail call i64 @llvm.umax.i64(i64 %57, i64 %70)
-  %72 = tail call i64 @llvm.umin.i64(i64 %57, i64 %70)
-  %73 = sub i64 %71, %72
-  %74 = icmp eq i64 %73, 0
-  br i1 %74, label %75, label %55
-
-75:                                               ; preds = %67
-  %76 = zext i32 %41 to i64
-  %77 = shl i64 %72, %76
-  br label %78
-
-78:                                               ; preds = %75, %24
-  %79 = phi i64 [ %77, %75 ], [ %26, %24 ]
-  %80 = icmp ugt i64 %79, 1
-  br i1 %80, label %81, label %84
-
-81:                                               ; preds = %78
-  %82 = udiv i64 %26, %79
-  %83 = udiv i64 %27, %79
-  br label %84
-
-84:                                               ; preds = %81, %78
-  %85 = phi i64 [ %83, %81 ], [ %27, %78 ]
-  %86 = phi i64 [ %82, %81 ], [ %26, %78 ]
-  %87 = sub i64 0, %86
-  %88 = icmp slt i64 %25, 0
-  %89 = select i1 %88, i64 %87, i64 %86
-  br label %90
-
-90:                                               ; preds = %22, %84
-  %91 = phi i64 [ %89, %84 ], [ 0, %22 ]
-  %92 = phi i64 [ %85, %84 ], [ 1, %22 ]
-  store i64 %91, ptr %9, align 8, !tbaa !158
-  %93 = ashr i64 %91, 63
-  store i64 %93, ptr %10, align 8, !tbaa !158
-  store i64 %92, ptr %11, align 8, !tbaa !158
-  store i64 0, ptr %12, align 8, !tbaa !158
-  br label %95
-
-94:                                               ; preds = %8
-  call void @tsuzuri_rat128_canonical(ptr noundef nonnull %9, ptr noundef nonnull %10, ptr noundef nonnull %11, ptr noundef nonnull %12, i64 noundef %1, i64 noundef %2, i64 noundef %3, i64 noundef %4) #29
-  br label %95
-
-95:                                               ; preds = %94, %90
-  %96 = load i64, ptr %10, align 8, !tbaa !158
-  %97 = zext i64 %96 to i128
-  %98 = shl nuw i128 %97, 64
-  %99 = load i64, ptr %9, align 8, !tbaa !158
-  %100 = zext i64 %99 to i128
-  %101 = or i128 %98, %100
-  %102 = add nsw i32 %20, -3
-  %103 = icmp ult i32 %102, -2
-  br i1 %103, label %104, label %117
-
-104:                                              ; preds = %95
-  %105 = icmp slt i64 %96, 0
-  %106 = icmp eq i32 %18, 0
-  %107 = or i1 %106, %105
-  br i1 %107, label %109, label %108
-
-108:                                              ; preds = %104
-  store i8 43, ptr %0, align 1, !tbaa !26
-  br label %109
-
-109:                                              ; preds = %108, %104
-  %110 = phi i32 [ 0, %104 ], [ 1, %108 ]
-  %111 = zext i32 %110 to i64
-  %112 = getelementptr inbounds i8, ptr %0, i64 %111
-  %113 = load i64, ptr %11, align 8, !tbaa !158
-  %114 = load i64, ptr %12, align 8, !tbaa !158
-  %115 = tail call i32 @tsuzuri_rat_format(ptr noundef %112, i64 noundef %99, i64 noundef %96, i64 noundef %113, i64 noundef %114, i32 noundef %5) #29
-  %116 = add nsw i32 %115, %110
-  br label %608
-
-117:                                              ; preds = %95
-  %118 = icmp sgt i64 %96, -1
-  br i1 %118, label %119, label %121
-
-119:                                              ; preds = %117
-  %120 = icmp eq i32 %18, 0
-  br i1 %120, label %123, label %121
-
-121:                                              ; preds = %119, %117
-  %122 = phi i8 [ 45, %117 ], [ 43, %119 ]
-  store i8 %122, ptr %0, align 1, !tbaa !26
-  br label %123
-
-123:                                              ; preds = %121, %119
-  %124 = phi i32 [ 0, %119 ], [ 1, %121 ]
-  %125 = icmp eq i128 %101, 0
-  br i1 %125, label %126, label %159
-
-126:                                              ; preds = %123
-  %127 = add nuw nsw i32 %124, 1
-  %128 = zext i32 %124 to i64
-  %129 = getelementptr inbounds i8, ptr %0, i64 %128
-  store i8 48, ptr %129, align 1, !tbaa !26
-  %130 = icmp eq i32 %7, 0
-  br i1 %130, label %149, label %131
-
-131:                                              ; preds = %126
-  %132 = or i32 %124, 2
-  %133 = zext i32 %127 to i64
-  %134 = getelementptr inbounds i8, ptr %0, i64 %133
-  store i8 46, ptr %134, align 1, !tbaa !26
-  %135 = icmp sgt i32 %7, 0
-  br i1 %135, label %136, label %149
-
-136:                                              ; preds = %131
-  %137 = or i32 %124, 2
-  %138 = zext i32 %137 to i64
-  %139 = add nuw i32 %124, %7
-  %140 = add nuw i32 %139, 2
-  %141 = zext i32 %140 to i64
-  br label %142
-
-142:                                              ; preds = %136, %142
-  %143 = phi i64 [ %138, %136 ], [ %144, %142 ]
-  %144 = add nuw nsw i64 %143, 1
-  %145 = getelementptr inbounds i8, ptr %0, i64 %143
-  store i8 48, ptr %145, align 1, !tbaa !26
-  %146 = icmp eq i64 %144, %141
-  br i1 %146, label %147, label %142
-
-147:                                              ; preds = %142
-  %148 = trunc i64 %144 to i32
-  br label %149
-
-149:                                              ; preds = %147, %131, %126
-  %150 = phi i32 [ %127, %126 ], [ %132, %131 ], [ %148, %147 ]
-  %151 = icmp eq i32 %20, 2
-  br i1 %151, label %152, label %608
-
-152:                                              ; preds = %149
-  %153 = sext i32 %150 to i64
-  %154 = getelementptr inbounds i8, ptr %0, i64 %153
-  store i8 101, ptr %154, align 1, !tbaa !26
-  %155 = getelementptr i8, ptr %154, i64 1
-  store i8 43, ptr %155, align 1, !tbaa !26
-  %156 = getelementptr i8, ptr %154, i64 2
-  store i8 48, ptr %156, align 1, !tbaa !26
-  %157 = add nsw i32 %150, 4
-  %158 = getelementptr i8, ptr %154, i64 3
-  store i8 48, ptr %158, align 1, !tbaa !26
-  br label %608
-
-159:                                              ; preds = %123
-  %160 = sub i128 0, %101
-  %161 = icmp slt i64 %96, 0
-  %162 = select i1 %161, i128 %160, i128 %101
-  %163 = load i64, ptr %12, align 8, !tbaa !158
-  %164 = load i64, ptr %11, align 8, !tbaa !158
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
-  call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %13, i8 0, i64 5604, i1 false), !alias.scope !484
-  %165 = getelementptr inbounds i8, ptr %13, i64 4
-  br label %166
+  %22 = icmp eq i32 %5, 64
+  br i1 %22, label %23, label %95
 
-166:                                              ; preds = %166, %159
-  %167 = phi i128 [ %162, %159 ], [ %173, %166 ]
-  %168 = trunc i128 %167 to i32
-  %169 = load i32, ptr %13, align 4, !tbaa !34, !alias.scope !484
-  %170 = add nsw i32 %169, 1
-  store i32 %170, ptr %13, align 4, !tbaa !34, !alias.scope !484
-  %171 = sext i32 %169 to i64
-  %172 = getelementptr inbounds i32, ptr %165, i64 %171
-  store i32 %168, ptr %172, align 4, !tbaa !4, !alias.scope !484
-  %173 = lshr i128 %167, 32
-  %174 = icmp eq i128 %173, 0
-  br i1 %174, label %175, label %166
+23:                                               ; preds = %8
+  %24 = icmp eq i64 %1, 0
+  br i1 %24, label %91, label %25
 
-175:                                              ; preds = %166
-  %176 = zext i64 %163 to i128
-  %177 = shl nuw i128 %176, 64
-  %178 = zext i64 %164 to i128
-  %179 = or i128 %177, %178
+25:                                               ; preds = %23
+  %26 = xor i64 %3, %1
+  %27 = tail call i64 @llvm.abs.i64(i64 %1, i1 false)
+  %28 = tail call i64 @llvm.abs.i64(i64 %3, i1 false)
+  %29 = icmp eq i64 %3, 0
+  br i1 %29, label %79, label %30
+
+30:                                               ; preds = %25
+  %31 = or i64 %28, %27
+  %32 = trunc i64 %31 to i32
+  %33 = icmp eq i32 %32, 0
+  br i1 %33, label %36, label %34
+
+34:                                               ; preds = %30
+  %35 = tail call i32 @llvm.cttz.i32(i32 %32, i1 true)
+  br label %41
+
+36:                                               ; preds = %30
+  %37 = lshr exact i64 %31, 32
+  %38 = trunc i64 %37 to i32
+  %39 = tail call i32 @llvm.cttz.i32(i32 %38, i1 true)
+  %40 = or i32 %39, 32
+  br label %41
+
+41:                                               ; preds = %36, %34
+  %42 = phi i32 [ %35, %34 ], [ %40, %36 ]
+  %43 = trunc i64 %27 to i32
+  %44 = icmp eq i32 %43, 0
+  br i1 %44, label %47, label %45
+
+45:                                               ; preds = %41
+  %46 = tail call i32 @llvm.cttz.i32(i32 %43, i1 true)
+  br label %52
+
+47:                                               ; preds = %41
+  %48 = lshr exact i64 %27, 32
+  %49 = trunc i64 %48 to i32
+  %50 = tail call i32 @llvm.cttz.i32(i32 %49, i1 true)
+  %51 = or i32 %50, 32
+  br label %52
+
+52:                                               ; preds = %47, %45
+  %53 = phi i32 [ %46, %45 ], [ %51, %47 ]
+  %54 = zext i32 %53 to i64
+  %55 = lshr i64 %27, %54
+  br label %56
+
+56:                                               ; preds = %68, %52
+  %57 = phi i64 [ %28, %52 ], [ %74, %68 ]
+  %58 = phi i64 [ %55, %52 ], [ %73, %68 ]
+  %59 = trunc i64 %57 to i32
+  %60 = icmp eq i32 %59, 0
+  br i1 %60, label %63, label %61
+
+61:                                               ; preds = %56
+  %62 = tail call i32 @llvm.cttz.i32(i32 %59, i1 true)
+  br label %68
+
+63:                                               ; preds = %56
+  %64 = lshr exact i64 %57, 32
+  %65 = trunc i64 %64 to i32
+  %66 = tail call i32 @llvm.cttz.i32(i32 %65, i1 true)
+  %67 = or i32 %66, 32
+  br label %68
+
+68:                                               ; preds = %63, %61
+  %69 = phi i32 [ %62, %61 ], [ %67, %63 ]
+  %70 = zext i32 %69 to i64
+  %71 = lshr i64 %57, %70
+  %72 = tail call i64 @llvm.umax.i64(i64 %58, i64 %71)
+  %73 = tail call i64 @llvm.umin.i64(i64 %58, i64 %71)
+  %74 = sub i64 %72, %73
+  %75 = icmp eq i64 %74, 0
+  br i1 %75, label %76, label %56
+
+76:                                               ; preds = %68
+  %77 = zext i32 %42 to i64
+  %78 = shl i64 %73, %77
+  br label %79
+
+79:                                               ; preds = %76, %25
+  %80 = phi i64 [ %78, %76 ], [ %27, %25 ]
+  %81 = icmp ugt i64 %80, 1
+  br i1 %81, label %82, label %85
+
+82:                                               ; preds = %79
+  %83 = udiv i64 %27, %80
+  %84 = udiv i64 %28, %80
+  br label %85
+
+85:                                               ; preds = %82, %79
+  %86 = phi i64 [ %84, %82 ], [ %28, %79 ]
+  %87 = phi i64 [ %83, %82 ], [ %27, %79 ]
+  %88 = sub i64 0, %87
+  %89 = icmp slt i64 %26, 0
+  %90 = select i1 %89, i64 %88, i64 %87
+  br label %91
+
+91:                                               ; preds = %23, %85
+  %92 = phi i64 [ %90, %85 ], [ 0, %23 ]
+  %93 = phi i64 [ %86, %85 ], [ 1, %23 ]
+  store i64 %92, ptr %10, align 8, !tbaa !158
+  %94 = ashr i64 %92, 63
+  store i64 %94, ptr %11, align 8, !tbaa !158
+  store i64 %93, ptr %12, align 8, !tbaa !158
+  store i64 0, ptr %13, align 8, !tbaa !158
+  br label %96
+
+95:                                               ; preds = %8
+  call void @tsuzuri_rat128_canonical(ptr noundef nonnull %10, ptr noundef nonnull %11, ptr noundef nonnull %12, ptr noundef nonnull %13, i64 noundef %1, i64 noundef %2, i64 noundef %3, i64 noundef %4) #29
+  br label %96
+
+96:                                               ; preds = %95, %91
+  %97 = load i64, ptr %11, align 8, !tbaa !158
+  %98 = zext i64 %97 to i128
+  %99 = shl nuw i128 %98, 64
+  %100 = load i64, ptr %10, align 8, !tbaa !158
+  %101 = zext i64 %100 to i128
+  %102 = or i128 %99, %101
+  %103 = add nsw i32 %21, -3
+  %104 = icmp ult i32 %103, -2
+  br i1 %104, label %105, label %118
+
+105:                                              ; preds = %96
+  %106 = icmp slt i64 %97, 0
+  %107 = icmp eq i32 %19, 0
+  %108 = or i1 %107, %106
+  br i1 %108, label %110, label %109
+
+109:                                              ; preds = %105
+  store i8 43, ptr %0, align 1, !tbaa !26
+  br label %110
+
+110:                                              ; preds = %109, %105
+  %111 = phi i32 [ 0, %105 ], [ 1, %109 ]
+  %112 = zext i32 %111 to i64
+  %113 = getelementptr inbounds i8, ptr %0, i64 %112
+  %114 = load i64, ptr %12, align 8, !tbaa !158
+  %115 = load i64, ptr %13, align 8, !tbaa !158
+  %116 = tail call i32 @tsuzuri_rat_format(ptr noundef %113, i64 noundef %100, i64 noundef %97, i64 noundef %114, i64 noundef %115, i32 noundef %5) #29
+  %117 = add nsw i32 %116, %111
+  br label %601
+
+118:                                              ; preds = %96
+  %119 = icmp sgt i64 %97, -1
+  br i1 %119, label %120, label %122
+
+120:                                              ; preds = %118
+  %121 = icmp eq i32 %19, 0
+  br i1 %121, label %124, label %122
+
+122:                                              ; preds = %120, %118
+  %123 = phi i8 [ 45, %118 ], [ 43, %120 ]
+  store i8 %123, ptr %0, align 1, !tbaa !26
+  br label %124
+
+124:                                              ; preds = %122, %120
+  %125 = phi i32 [ 0, %120 ], [ 1, %122 ]
+  %126 = icmp eq i128 %102, 0
+  br i1 %126, label %127, label %158
+
+127:                                              ; preds = %124
+  %128 = add nuw nsw i32 %125, 1
+  %129 = zext i32 %125 to i64
+  %130 = getelementptr inbounds i8, ptr %0, i64 %129
+  store i8 48, ptr %130, align 1, !tbaa !26
+  %131 = icmp eq i32 %7, 0
+  br i1 %131, label %150, label %132
+
+132:                                              ; preds = %127
+  %133 = or i32 %125, 2
+  %134 = zext i32 %128 to i64
+  %135 = getelementptr inbounds i8, ptr %0, i64 %134
+  store i8 46, ptr %135, align 1, !tbaa !26
+  %136 = icmp sgt i32 %7, 0
+  br i1 %136, label %137, label %150
+
+137:                                              ; preds = %132
+  %138 = or i32 %125, 2
+  %139 = zext i32 %138 to i64
+  %140 = add nuw i32 %125, %7
+  %141 = add nuw i32 %140, 2
+  %142 = zext i32 %141 to i64
+  br label %143
+
+143:                                              ; preds = %137, %143
+  %144 = phi i64 [ %139, %137 ], [ %145, %143 ]
+  %145 = add nuw nsw i64 %144, 1
+  %146 = getelementptr inbounds i8, ptr %0, i64 %144
+  store i8 48, ptr %146, align 1, !tbaa !26
+  %147 = icmp eq i64 %145, %142
+  br i1 %147, label %148, label %143
+
+148:                                              ; preds = %143
+  %149 = trunc i64 %145 to i32
+  br label %150
+
+150:                                              ; preds = %148, %132, %127
+  %151 = phi i32 [ %128, %127 ], [ %133, %132 ], [ %149, %148 ]
+  %152 = icmp eq i32 %21, 2
+  br i1 %152, label %153, label %601
+
+153:                                              ; preds = %150
+  %154 = sext i32 %151 to i64
+  %155 = getelementptr inbounds i8, ptr %0, i64 %154
+  store i8 101, ptr %155, align 1, !tbaa !26
+  %156 = add nsw i32 %151, 2
+  %157 = getelementptr i8, ptr %155, i64 1
+  store i8 48, ptr %157, align 1, !tbaa !26
+  br label %601
+
+158:                                              ; preds = %124
+  %159 = sub i128 0, %102
+  %160 = icmp slt i64 %97, 0
+  %161 = select i1 %160, i128 %159, i128 %102
+  %162 = load i64, ptr %13, align 8, !tbaa !158
+  %163 = load i64, ptr %12, align 8, !tbaa !158
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #28
-  call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %14, i8 0, i64 5604, i1 false), !alias.scope !487
-  %180 = icmp eq i128 %179, 0
-  br i1 %180, label %192, label %181
+  call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %14, i8 0, i64 5604, i1 false), !alias.scope !484
+  %164 = getelementptr inbounds i8, ptr %14, i64 4
+  br label %165
 
-181:                                              ; preds = %175
-  %182 = getelementptr inbounds i8, ptr %14, i64 4
-  br label %183
+165:                                              ; preds = %165, %158
+  %166 = phi i128 [ %161, %158 ], [ %172, %165 ]
+  %167 = trunc i128 %166 to i32
+  %168 = load i32, ptr %14, align 4, !tbaa !34, !alias.scope !484
+  %169 = add nsw i32 %168, 1
+  store i32 %169, ptr %14, align 4, !tbaa !34, !alias.scope !484
+  %170 = sext i32 %168 to i64
+  %171 = getelementptr inbounds i32, ptr %164, i64 %170
+  store i32 %167, ptr %171, align 4, !tbaa !4, !alias.scope !484
+  %172 = lshr i128 %166, 32
+  %173 = icmp eq i128 %172, 0
+  br i1 %173, label %174, label %165
 
-183:                                              ; preds = %183, %181
-  %184 = phi i128 [ %179, %181 ], [ %190, %183 ]
-  %185 = trunc i128 %184 to i32
-  %186 = load i32, ptr %14, align 4, !tbaa !34, !alias.scope !487
-  %187 = add nsw i32 %186, 1
-  store i32 %187, ptr %14, align 4, !tbaa !34, !alias.scope !487
-  %188 = sext i32 %186 to i64
-  %189 = getelementptr inbounds i32, ptr %182, i64 %188
-  store i32 %185, ptr %189, align 4, !tbaa !4, !alias.scope !487
-  %190 = lshr i128 %184, 32
-  %191 = icmp eq i128 %190, 0
-  br i1 %191, label %192, label %183
-
-192:                                              ; preds = %183, %175
-  %193 = icmp eq i32 %20, 1
-  br i1 %193, label %194, label %331
-
-194:                                              ; preds = %192
-  %195 = zext i32 %124 to i64
-  %196 = getelementptr inbounds i8, ptr %0, i64 %195
+174:                                              ; preds = %165
+  %175 = zext i64 %162 to i128
+  %176 = shl nuw i128 %175, 64
+  %177 = zext i64 %163 to i128
+  %178 = or i128 %176, %177
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %15) #28
-  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %15, ptr noundef %13, ptr noundef %14, i32 noundef %7) #29
-  br label %197
+  call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %15, i8 0, i64 5604, i1 false), !alias.scope !487
+  %179 = icmp eq i128 %178, 0
+  br i1 %179, label %191, label %180
 
-197:                                              ; preds = %240, %194
-  %198 = phi i32 [ 0, %194 ], [ %241, %240 ]
-  %199 = load i32, ptr %15, align 4, !tbaa !34
-  %200 = icmp eq i32 %199, 0
-  br i1 %200, label %205, label %201
+180:                                              ; preds = %174
+  %181 = getelementptr inbounds i8, ptr %15, i64 4
+  br label %182
 
-201:                                              ; preds = %197
-  %202 = sext i32 %199 to i64
-  br label %218
+182:                                              ; preds = %182, %180
+  %183 = phi i128 [ %178, %180 ], [ %189, %182 ]
+  %184 = trunc i128 %183 to i32
+  %185 = load i32, ptr %15, align 4, !tbaa !34, !alias.scope !487
+  %186 = add nsw i32 %185, 1
+  store i32 %186, ptr %15, align 4, !tbaa !34, !alias.scope !487
+  %187 = sext i32 %185 to i64
+  %188 = getelementptr inbounds i32, ptr %181, i64 %187
+  store i32 %184, ptr %188, align 4, !tbaa !4, !alias.scope !487
+  %189 = lshr i128 %183, 32
+  %190 = icmp eq i128 %189, 0
+  br i1 %190, label %191, label %182
 
-203:                                              ; preds = %218
-  %204 = trunc i64 %229 to i32
-  br label %205
+191:                                              ; preds = %182, %174
+  %192 = icmp eq i32 %21, 1
+  br i1 %192, label %193, label %330
 
-205:                                              ; preds = %203, %197
-  %206 = phi i32 [ 0, %197 ], [ %204, %203 ]
-  br i1 %200, label %231, label %207
-
-207:                                              ; preds = %205
-  %208 = sext i32 %199 to i64
-  br label %209
-
-209:                                              ; preds = %214, %207
-  %210 = phi i64 [ %208, %207 ], [ %215, %214 ]
-  %211 = getelementptr i32, ptr %15, i64 %210
-  %212 = load i32, ptr %211, align 4, !tbaa !4
-  %213 = icmp eq i32 %212, 0
-  br i1 %213, label %214, label %231
-
-214:                                              ; preds = %209
-  %215 = add nsw i64 %210, -1
-  %216 = trunc i64 %215 to i32
-  store i32 %216, ptr %15, align 4, !tbaa !34
-  %217 = icmp eq i64 %215, 0
-  br i1 %217, label %231, label %209
-
-218:                                              ; preds = %218, %201
-  %219 = phi i64 [ %202, %201 ], [ %221, %218 ]
-  %220 = phi i64 [ 0, %201 ], [ %229, %218 ]
-  %221 = add nsw i64 %219, -1
-  %222 = shl nuw nsw i64 %220, 32
-  %223 = getelementptr i32, ptr %15, i64 %219
-  %224 = load i32, ptr %223, align 4, !tbaa !4
-  %225 = zext i32 %224 to i64
-  %226 = or i64 %222, %225
-  %227 = udiv i64 %226, 1000000000
-  %228 = trunc i64 %227 to i32
-  store i32 %228, ptr %223, align 4, !tbaa !4
-  %229 = urem i64 %226, 1000000000
-  %230 = icmp eq i64 %221, 0
-  br i1 %230, label %203, label %218
-
-231:                                              ; preds = %214, %209, %205
-  %232 = load i32, ptr %15, align 4, !tbaa !34
-  %233 = icmp ne i32 %232, 0
-  %234 = icmp ne i32 %206, 0
-  %235 = select i1 %233, i1 true, i1 %234
-  br i1 %235, label %236, label %240
-
-236:                                              ; preds = %231
-  %237 = sext i32 %198 to i64
-  br label %242
-
-238:                                              ; preds = %242
-  %239 = trunc i64 %249 to i32
-  br label %240
-
-240:                                              ; preds = %238, %231
-  %241 = phi i32 [ %198, %231 ], [ %239, %238 ]
-  br i1 %233, label %197, label %257
-
-242:                                              ; preds = %242, %236
-  %243 = phi i64 [ %237, %236 ], [ %249, %242 ]
-  %244 = phi i32 [ 0, %236 ], [ %252, %242 ]
-  %245 = phi i32 [ %206, %236 ], [ %251, %242 ]
-  %246 = urem i32 %245, 10
-  %247 = trunc i32 %246 to i8
-  %248 = or i8 %247, 48
-  %249 = add nsw i64 %243, 1
-  %250 = getelementptr inbounds i8, ptr %196, i64 %243
-  store i8 %248, ptr %250, align 1, !tbaa !26
-  %251 = udiv i32 %245, 10
-  %252 = add nuw nsw i32 %244, 1
-  %253 = icmp samesign ult i32 %244, 8
-  %254 = icmp ugt i32 %245, 9
-  %255 = select i1 %233, i1 true, i1 %254
-  %256 = select i1 %253, i1 %255, i1 false
-  br i1 %256, label %242, label %238
-
-257:                                              ; preds = %240
-  %258 = icmp eq i32 %241, 0
-  br i1 %258, label %259, label %260
-
-259:                                              ; preds = %257
-  store i8 48, ptr %196, align 1, !tbaa !26
-  br label %260
-
-260:                                              ; preds = %259, %257
-  %261 = phi i32 [ %241, %257 ], [ 1, %259 ]
-  %262 = icmp sgt i32 %261, 1
-  br i1 %262, label %263, label %276
-
-263:                                              ; preds = %260
-  %264 = zext i32 %261 to i64
-  %265 = add nsw i64 %264, -1
-  br label %266
-
-266:                                              ; preds = %266, %263
-  %267 = phi i64 [ 0, %263 ], [ %273, %266 ]
-  %268 = phi i64 [ %265, %263 ], [ %274, %266 ]
-  %269 = getelementptr inbounds i8, ptr %196, i64 %267
-  %270 = load i8, ptr %269, align 1, !tbaa !26
-  %271 = getelementptr inbounds i8, ptr %196, i64 %268
-  %272 = load i8, ptr %271, align 1, !tbaa !26
-  store i8 %272, ptr %269, align 1, !tbaa !26
-  store i8 %270, ptr %271, align 1, !tbaa !26
-  %273 = add nuw nsw i64 %267, 1
-  %274 = add nsw i64 %268, -1
-  %275 = icmp slt i64 %273, %274
-  br i1 %275, label %266, label %276
-
-276:                                              ; preds = %266, %260
-  %277 = icmp eq i32 %7, 0
-  br i1 %277, label %278, label %280
-
-278:                                              ; preds = %276
-  %279 = add nsw i32 %261, %124
-  br label %329
-
-280:                                              ; preds = %276
-  %281 = icmp sgt i32 %261, %7
-  br i1 %281, label %282, label %300
-
-282:                                              ; preds = %280
-  %283 = sub nsw i32 %261, %7
-  %284 = icmp sgt i32 %7, 0
-  br i1 %284, label %285, label %288
-
-285:                                              ; preds = %282
-  %286 = sext i32 %261 to i64
-  %287 = sext i32 %283 to i64
-  br label %293
-
-288:                                              ; preds = %293, %282
-  %289 = sext i32 %283 to i64
-  %290 = getelementptr inbounds i8, ptr %196, i64 %289
-  store i8 46, ptr %290, align 1, !tbaa !26
-  %291 = add nuw nsw i32 %124, 1
-  %292 = add i32 %291, %261
-  br label %329
-
-293:                                              ; preds = %285, %293
-  %294 = phi i64 [ %286, %285 ], [ %295, %293 ]
-  %295 = add nsw i64 %294, -1
-  %296 = getelementptr inbounds i8, ptr %196, i64 %295
-  %297 = load i8, ptr %296, align 1, !tbaa !26
-  %298 = getelementptr inbounds i8, ptr %196, i64 %294
-  store i8 %297, ptr %298, align 1, !tbaa !26
-  %299 = icmp sgt i64 %295, %287
-  br i1 %299, label %293, label %288
-
-300:                                              ; preds = %280
-  %301 = sub i32 %7, %261
-  %302 = add i32 %301, 2
-  %303 = icmp sgt i32 %261, 0
-  br i1 %303, label %304, label %308
-
-304:                                              ; preds = %300
-  %305 = zext i32 %261 to i64
-  %306 = sext i32 %302 to i64
-  %307 = getelementptr i8, ptr %196, i64 %306
-  br label %314
-
-308:                                              ; preds = %314, %300
-  store i8 48, ptr %196, align 1, !tbaa !26
-  %309 = getelementptr inbounds i8, ptr %196, i64 1
-  store i8 46, ptr %309, align 1, !tbaa !26
-  %310 = icmp sgt i32 %301, 0
-  br i1 %310, label %311, label %321
-
-311:                                              ; preds = %308
-  %312 = tail call i32 @llvm.smax.i32(i32 %302, i32 3)
-  %313 = zext i32 %312 to i64
-  br label %324
-
-314:                                              ; preds = %304, %314
-  %315 = phi i64 [ %305, %304 ], [ %316, %314 ]
-  %316 = add nsw i64 %315, -1
-  %317 = getelementptr inbounds i8, ptr %196, i64 %316
-  %318 = load i8, ptr %317, align 1, !tbaa !26
-  %319 = getelementptr i8, ptr %307, i64 %316
-  store i8 %318, ptr %319, align 1, !tbaa !26
-  %320 = icmp sgt i64 %315, 1
-  br i1 %320, label %314, label %308
-
-321:                                              ; preds = %324, %308
-  %322 = add i32 %7, 2
-  %323 = add i32 %322, %124
-  br label %329
-
-324:                                              ; preds = %311, %324
-  %325 = phi i64 [ 2, %311 ], [ %327, %324 ]
-  %326 = getelementptr inbounds i8, ptr %196, i64 %325
-  store i8 48, ptr %326, align 1, !tbaa !26
-  %327 = add nuw nsw i64 %325, 1
-  %328 = icmp eq i64 %327, %313
-  br i1 %328, label %321, label %324
-
-329:                                              ; preds = %321, %288, %278
-  %330 = phi i32 [ %292, %288 ], [ %323, %321 ], [ %279, %278 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15) #28
-  br label %606
-
-331:                                              ; preds = %192
-  %332 = add nsw i32 %7, 1
-  %333 = call fastcc i32 @magnitude(ptr noundef %13, ptr noundef %14, i32 noundef 10) #29
+193:                                              ; preds = %191
+  %194 = zext i32 %125 to i64
+  %195 = getelementptr inbounds i8, ptr %0, i64 %194
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %16) #28
-  %334 = sub nsw i32 %7, %333
-  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %16, ptr noundef %13, ptr noundef %14, i32 noundef %334) #29
+  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %16, ptr noundef %14, ptr noundef %15, i32 noundef %7) #29
+  br label %196
+
+196:                                              ; preds = %239, %193
+  %197 = phi i32 [ 0, %193 ], [ %240, %239 ]
+  %198 = load i32, ptr %16, align 4, !tbaa !34
+  %199 = icmp eq i32 %198, 0
+  br i1 %199, label %204, label %200
+
+200:                                              ; preds = %196
+  %201 = sext i32 %198 to i64
+  br label %217
+
+202:                                              ; preds = %217
+  %203 = trunc i64 %228 to i32
+  br label %204
+
+204:                                              ; preds = %202, %196
+  %205 = phi i32 [ 0, %196 ], [ %203, %202 ]
+  br i1 %199, label %230, label %206
+
+206:                                              ; preds = %204
+  %207 = sext i32 %198 to i64
+  br label %208
+
+208:                                              ; preds = %213, %206
+  %209 = phi i64 [ %207, %206 ], [ %214, %213 ]
+  %210 = getelementptr i32, ptr %16, i64 %209
+  %211 = load i32, ptr %210, align 4, !tbaa !4
+  %212 = icmp eq i32 %211, 0
+  br i1 %212, label %213, label %230
+
+213:                                              ; preds = %208
+  %214 = add nsw i64 %209, -1
+  %215 = trunc i64 %214 to i32
+  store i32 %215, ptr %16, align 4, !tbaa !34
+  %216 = icmp eq i64 %214, 0
+  br i1 %216, label %230, label %208
+
+217:                                              ; preds = %217, %200
+  %218 = phi i64 [ %201, %200 ], [ %220, %217 ]
+  %219 = phi i64 [ 0, %200 ], [ %228, %217 ]
+  %220 = add nsw i64 %218, -1
+  %221 = shl nuw nsw i64 %219, 32
+  %222 = getelementptr i32, ptr %16, i64 %218
+  %223 = load i32, ptr %222, align 4, !tbaa !4
+  %224 = zext i32 %223 to i64
+  %225 = or i64 %221, %224
+  %226 = udiv i64 %225, 1000000000
+  %227 = trunc i64 %226 to i32
+  store i32 %227, ptr %222, align 4, !tbaa !4
+  %228 = urem i64 %225, 1000000000
+  %229 = icmp eq i64 %220, 0
+  br i1 %229, label %202, label %217
+
+230:                                              ; preds = %213, %208, %204
+  %231 = load i32, ptr %16, align 4, !tbaa !34
+  %232 = icmp ne i32 %231, 0
+  %233 = icmp ne i32 %205, 0
+  %234 = select i1 %232, i1 true, i1 %233
+  br i1 %234, label %235, label %239
+
+235:                                              ; preds = %230
+  %236 = sext i32 %197 to i64
+  br label %241
+
+237:                                              ; preds = %241
+  %238 = trunc i64 %248 to i32
+  br label %239
+
+239:                                              ; preds = %237, %230
+  %240 = phi i32 [ %197, %230 ], [ %238, %237 ]
+  br i1 %232, label %196, label %256
+
+241:                                              ; preds = %241, %235
+  %242 = phi i64 [ %236, %235 ], [ %248, %241 ]
+  %243 = phi i32 [ 0, %235 ], [ %251, %241 ]
+  %244 = phi i32 [ %205, %235 ], [ %250, %241 ]
+  %245 = urem i32 %244, 10
+  %246 = trunc i32 %245 to i8
+  %247 = or i8 %246, 48
+  %248 = add nsw i64 %242, 1
+  %249 = getelementptr inbounds i8, ptr %195, i64 %242
+  store i8 %247, ptr %249, align 1, !tbaa !26
+  %250 = udiv i32 %244, 10
+  %251 = add nuw nsw i32 %243, 1
+  %252 = icmp samesign ult i32 %243, 8
+  %253 = icmp ugt i32 %244, 9
+  %254 = select i1 %232, i1 true, i1 %253
+  %255 = select i1 %252, i1 %254, i1 false
+  br i1 %255, label %241, label %237
+
+256:                                              ; preds = %239
+  %257 = icmp eq i32 %240, 0
+  br i1 %257, label %258, label %259
+
+258:                                              ; preds = %256
+  store i8 48, ptr %195, align 1, !tbaa !26
+  br label %259
+
+259:                                              ; preds = %258, %256
+  %260 = phi i32 [ %240, %256 ], [ 1, %258 ]
+  %261 = icmp sgt i32 %260, 1
+  br i1 %261, label %262, label %275
+
+262:                                              ; preds = %259
+  %263 = zext i32 %260 to i64
+  %264 = add nsw i64 %263, -1
+  br label %265
+
+265:                                              ; preds = %265, %262
+  %266 = phi i64 [ 0, %262 ], [ %272, %265 ]
+  %267 = phi i64 [ %264, %262 ], [ %273, %265 ]
+  %268 = getelementptr inbounds i8, ptr %195, i64 %266
+  %269 = load i8, ptr %268, align 1, !tbaa !26
+  %270 = getelementptr inbounds i8, ptr %195, i64 %267
+  %271 = load i8, ptr %270, align 1, !tbaa !26
+  store i8 %271, ptr %268, align 1, !tbaa !26
+  store i8 %269, ptr %270, align 1, !tbaa !26
+  %272 = add nuw nsw i64 %266, 1
+  %273 = add nsw i64 %267, -1
+  %274 = icmp slt i64 %272, %273
+  br i1 %274, label %265, label %275
+
+275:                                              ; preds = %265, %259
+  %276 = icmp eq i32 %7, 0
+  br i1 %276, label %277, label %279
+
+277:                                              ; preds = %275
+  %278 = add nsw i32 %260, %125
+  br label %328
+
+279:                                              ; preds = %275
+  %280 = icmp sgt i32 %260, %7
+  br i1 %280, label %281, label %299
+
+281:                                              ; preds = %279
+  %282 = sub nsw i32 %260, %7
+  %283 = icmp sgt i32 %7, 0
+  br i1 %283, label %284, label %287
+
+284:                                              ; preds = %281
+  %285 = sext i32 %260 to i64
+  %286 = sext i32 %282 to i64
+  br label %292
+
+287:                                              ; preds = %292, %281
+  %288 = sext i32 %282 to i64
+  %289 = getelementptr inbounds i8, ptr %195, i64 %288
+  store i8 46, ptr %289, align 1, !tbaa !26
+  %290 = add nuw nsw i32 %125, 1
+  %291 = add i32 %290, %260
+  br label %328
+
+292:                                              ; preds = %284, %292
+  %293 = phi i64 [ %285, %284 ], [ %294, %292 ]
+  %294 = add nsw i64 %293, -1
+  %295 = getelementptr inbounds i8, ptr %195, i64 %294
+  %296 = load i8, ptr %295, align 1, !tbaa !26
+  %297 = getelementptr inbounds i8, ptr %195, i64 %293
+  store i8 %296, ptr %297, align 1, !tbaa !26
+  %298 = icmp sgt i64 %294, %286
+  br i1 %298, label %292, label %287
+
+299:                                              ; preds = %279
+  %300 = sub i32 %7, %260
+  %301 = add i32 %300, 2
+  %302 = icmp sgt i32 %260, 0
+  br i1 %302, label %303, label %307
+
+303:                                              ; preds = %299
+  %304 = zext i32 %260 to i64
+  %305 = sext i32 %301 to i64
+  %306 = getelementptr i8, ptr %195, i64 %305
+  br label %313
+
+307:                                              ; preds = %313, %299
+  store i8 48, ptr %195, align 1, !tbaa !26
+  %308 = getelementptr inbounds i8, ptr %195, i64 1
+  store i8 46, ptr %308, align 1, !tbaa !26
+  %309 = icmp sgt i32 %300, 0
+  br i1 %309, label %310, label %320
+
+310:                                              ; preds = %307
+  %311 = tail call i32 @llvm.smax.i32(i32 %301, i32 3)
+  %312 = zext i32 %311 to i64
+  br label %323
+
+313:                                              ; preds = %303, %313
+  %314 = phi i64 [ %304, %303 ], [ %315, %313 ]
+  %315 = add nsw i64 %314, -1
+  %316 = getelementptr inbounds i8, ptr %195, i64 %315
+  %317 = load i8, ptr %316, align 1, !tbaa !26
+  %318 = getelementptr i8, ptr %306, i64 %315
+  store i8 %317, ptr %318, align 1, !tbaa !26
+  %319 = icmp sgt i64 %314, 1
+  br i1 %319, label %313, label %307
+
+320:                                              ; preds = %323, %307
+  %321 = add i32 %7, 2
+  %322 = add i32 %321, %125
+  br label %328
+
+323:                                              ; preds = %310, %323
+  %324 = phi i64 [ 2, %310 ], [ %326, %323 ]
+  %325 = getelementptr inbounds i8, ptr %195, i64 %324
+  store i8 48, ptr %325, align 1, !tbaa !26
+  %326 = add nuw nsw i64 %324, 1
+  %327 = icmp eq i64 %326, %312
+  br i1 %327, label %320, label %323
+
+328:                                              ; preds = %320, %287, %277
+  %329 = phi i32 [ %291, %287 ], [ %322, %320 ], [ %278, %277 ]
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %16) #28
+  br label %599
+
+330:                                              ; preds = %191
+  %331 = add nsw i32 %7, 1
+  %332 = call fastcc i32 @magnitude(ptr noundef %14, ptr noundef %15, i32 noundef 10) #29
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %17) #28
-  call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %17, i8 0, i64 5604, i1 false), !alias.scope !493
-  %335 = getelementptr inbounds i8, ptr %17, i64 4
-  store i32 1, ptr %17, align 4, !tbaa !34, !alias.scope !493
-  store i32 1, ptr %335, align 4, !tbaa !4, !alias.scope !493
-  %336 = icmp sgt i32 %7, 7
-  br i1 %336, label %340, label %337
+  %333 = sub nsw i32 %7, %332
+  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %17, ptr noundef %14, ptr noundef %15, i32 noundef %333) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %18) #28
+  call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %18, i8 0, i64 5604, i1 false), !alias.scope !493
+  %334 = getelementptr inbounds i8, ptr %18, i64 4
+  store i32 1, ptr %18, align 4, !tbaa !34, !alias.scope !493
+  store i32 1, ptr %334, align 4, !tbaa !4, !alias.scope !493
+  %335 = icmp sgt i32 %7, 7
+  br i1 %335, label %339, label %336
 
-337:                                              ; preds = %369, %331
-  %338 = phi i32 [ %332, %331 ], [ %370, %369 ]
-  %339 = icmp sgt i32 %338, 0
-  br i1 %339, label %372, label %404
+336:                                              ; preds = %368, %330
+  %337 = phi i32 [ %331, %330 ], [ %369, %368 ]
+  %338 = icmp sgt i32 %337, 0
+  br i1 %338, label %371, label %403
 
-340:                                              ; preds = %331, %369
-  %341 = phi i32 [ %370, %369 ], [ %332, %331 ]
-  %342 = load i32, ptr %17, align 4, !tbaa !34
-  %343 = icmp sgt i32 %342, 0
-  br i1 %343, label %344, label %346
+339:                                              ; preds = %330, %368
+  %340 = phi i32 [ %369, %368 ], [ %331, %330 ]
+  %341 = load i32, ptr %18, align 4, !tbaa !34
+  %342 = icmp sgt i32 %341, 0
+  br i1 %342, label %343, label %345
 
-344:                                              ; preds = %340
-  %345 = zext i32 %342 to i64
-  br label %349
+343:                                              ; preds = %339
+  %344 = zext i32 %341 to i64
+  br label %348
 
-346:                                              ; preds = %349, %340
-  %347 = phi i64 [ 0, %340 ], [ %358, %349 ]
-  %348 = icmp eq i64 %347, 0
-  br i1 %348, label %369, label %361
+345:                                              ; preds = %348, %339
+  %346 = phi i64 [ 0, %339 ], [ %357, %348 ]
+  %347 = icmp eq i64 %346, 0
+  br i1 %347, label %368, label %360
 
-349:                                              ; preds = %349, %344
-  %350 = phi i64 [ 0, %344 ], [ %359, %349 ]
-  %351 = phi i64 [ 0, %344 ], [ %358, %349 ]
-  %352 = getelementptr inbounds i32, ptr %335, i64 %350
-  %353 = load i32, ptr %352, align 4, !tbaa !4
-  %354 = zext i32 %353 to i64
-  %355 = mul nuw nsw i64 %354, 1000000000
-  %356 = add nuw nsw i64 %355, %351
-  %357 = trunc i64 %356 to i32
-  store i32 %357, ptr %352, align 4, !tbaa !4
-  %358 = lshr i64 %356, 32
-  %359 = add nuw nsw i64 %350, 1
-  %360 = icmp eq i64 %359, %345
-  br i1 %360, label %346, label %349
+348:                                              ; preds = %348, %343
+  %349 = phi i64 [ 0, %343 ], [ %358, %348 ]
+  %350 = phi i64 [ 0, %343 ], [ %357, %348 ]
+  %351 = getelementptr inbounds i32, ptr %334, i64 %349
+  %352 = load i32, ptr %351, align 4, !tbaa !4
+  %353 = zext i32 %352 to i64
+  %354 = mul nuw nsw i64 %353, 1000000000
+  %355 = add nuw nsw i64 %354, %350
+  %356 = trunc i64 %355 to i32
+  store i32 %356, ptr %351, align 4, !tbaa !4
+  %357 = lshr i64 %355, 32
+  %358 = add nuw nsw i64 %349, 1
+  %359 = icmp eq i64 %358, %344
+  br i1 %359, label %345, label %348
 
-361:                                              ; preds = %346
-  %362 = icmp eq i32 %342, 1400
-  br i1 %362, label %363, label %364
+360:                                              ; preds = %345
+  %361 = icmp eq i32 %341, 1400
+  br i1 %361, label %362, label %363
 
-363:                                              ; preds = %361
+362:                                              ; preds = %360
   tail call void @llvm.trap()
   unreachable
 
-364:                                              ; preds = %361
-  %365 = trunc i64 %347 to i32
-  %366 = add nsw i32 %342, 1
-  store i32 %366, ptr %17, align 4, !tbaa !34
-  %367 = sext i32 %342 to i64
-  %368 = getelementptr inbounds i32, ptr %335, i64 %367
-  store i32 %365, ptr %368, align 4, !tbaa !4
-  br label %369
+363:                                              ; preds = %360
+  %364 = trunc i64 %346 to i32
+  %365 = add nsw i32 %341, 1
+  store i32 %365, ptr %18, align 4, !tbaa !34
+  %366 = sext i32 %341 to i64
+  %367 = getelementptr inbounds i32, ptr %334, i64 %366
+  store i32 %364, ptr %367, align 4, !tbaa !4
+  br label %368
 
-369:                                              ; preds = %364, %346
-  %370 = add nsw i32 %341, -9
-  %371 = icmp sgt i32 %341, 17
-  br i1 %371, label %340, label %337
+368:                                              ; preds = %363, %345
+  %369 = add nsw i32 %340, -9
+  %370 = icmp sgt i32 %340, 17
+  br i1 %370, label %339, label %336
 
-372:                                              ; preds = %337, %402
-  %373 = phi i32 [ %374, %402 ], [ %338, %337 ]
-  %374 = add nsw i32 %373, -1
-  %375 = load i32, ptr %17, align 4, !tbaa !34
-  %376 = icmp sgt i32 %375, 0
-  br i1 %376, label %377, label %379
+371:                                              ; preds = %336, %401
+  %372 = phi i32 [ %373, %401 ], [ %337, %336 ]
+  %373 = add nsw i32 %372, -1
+  %374 = load i32, ptr %18, align 4, !tbaa !34
+  %375 = icmp sgt i32 %374, 0
+  br i1 %375, label %376, label %378
 
-377:                                              ; preds = %372
-  %378 = zext i32 %375 to i64
-  br label %382
+376:                                              ; preds = %371
+  %377 = zext i32 %374 to i64
+  br label %381
 
-379:                                              ; preds = %382, %372
-  %380 = phi i64 [ 0, %372 ], [ %391, %382 ]
-  %381 = icmp eq i64 %380, 0
-  br i1 %381, label %402, label %394
+378:                                              ; preds = %381, %371
+  %379 = phi i64 [ 0, %371 ], [ %390, %381 ]
+  %380 = icmp eq i64 %379, 0
+  br i1 %380, label %401, label %393
 
-382:                                              ; preds = %382, %377
-  %383 = phi i64 [ 0, %377 ], [ %392, %382 ]
-  %384 = phi i64 [ 0, %377 ], [ %391, %382 ]
-  %385 = getelementptr inbounds i32, ptr %335, i64 %383
-  %386 = load i32, ptr %385, align 4, !tbaa !4
-  %387 = zext i32 %386 to i64
-  %388 = mul nuw nsw i64 %387, 10
-  %389 = add nuw nsw i64 %388, %384
-  %390 = trunc i64 %389 to i32
-  store i32 %390, ptr %385, align 4, !tbaa !4
-  %391 = lshr i64 %389, 32
-  %392 = add nuw nsw i64 %383, 1
-  %393 = icmp eq i64 %392, %378
-  br i1 %393, label %379, label %382
+381:                                              ; preds = %381, %376
+  %382 = phi i64 [ 0, %376 ], [ %391, %381 ]
+  %383 = phi i64 [ 0, %376 ], [ %390, %381 ]
+  %384 = getelementptr inbounds i32, ptr %334, i64 %382
+  %385 = load i32, ptr %384, align 4, !tbaa !4
+  %386 = zext i32 %385 to i64
+  %387 = mul nuw nsw i64 %386, 10
+  %388 = add nuw nsw i64 %387, %383
+  %389 = trunc i64 %388 to i32
+  store i32 %389, ptr %384, align 4, !tbaa !4
+  %390 = lshr i64 %388, 32
+  %391 = add nuw nsw i64 %382, 1
+  %392 = icmp eq i64 %391, %377
+  br i1 %392, label %378, label %381
 
-394:                                              ; preds = %379
-  %395 = icmp eq i32 %375, 1400
-  br i1 %395, label %396, label %397
+393:                                              ; preds = %378
+  %394 = icmp eq i32 %374, 1400
+  br i1 %394, label %395, label %396
 
-396:                                              ; preds = %394
+395:                                              ; preds = %393
   tail call void @llvm.trap()
   unreachable
 
-397:                                              ; preds = %394
-  %398 = trunc i64 %380 to i32
-  %399 = add nsw i32 %375, 1
-  store i32 %399, ptr %17, align 4, !tbaa !34
-  %400 = sext i32 %375 to i64
-  %401 = getelementptr inbounds i32, ptr %335, i64 %400
-  store i32 %398, ptr %401, align 4, !tbaa !4
-  br label %402
+396:                                              ; preds = %393
+  %397 = trunc i64 %379 to i32
+  %398 = add nsw i32 %374, 1
+  store i32 %398, ptr %18, align 4, !tbaa !34
+  %399 = sext i32 %374 to i64
+  %400 = getelementptr inbounds i32, ptr %334, i64 %399
+  store i32 %397, ptr %400, align 4, !tbaa !4
+  br label %401
 
-402:                                              ; preds = %397, %379
-  %403 = icmp sgt i32 %373, 1
-  br i1 %403, label %372, label %404
+401:                                              ; preds = %396, %378
+  %402 = icmp sgt i32 %372, 1
+  br i1 %402, label %371, label %403
 
-404:                                              ; preds = %402, %337
-  %405 = load i32, ptr %16, align 4, !tbaa !34
-  %406 = load i32, ptr %17, align 4, !tbaa !34
-  %407 = icmp eq i32 %405, %406
-  br i1 %407, label %408, label %410
+403:                                              ; preds = %401, %336
+  %404 = load i32, ptr %17, align 4, !tbaa !34
+  %405 = load i32, ptr %18, align 4, !tbaa !34
+  %406 = icmp eq i32 %404, %405
+  br i1 %406, label %407, label %409
 
-408:                                              ; preds = %404
-  %409 = sext i32 %405 to i64
-  br label %413
+407:                                              ; preds = %403
+  %408 = sext i32 %404 to i64
+  br label %412
 
-410:                                              ; preds = %404
-  %411 = icmp slt i32 %405, %406
-  %412 = select i1 %411, i32 -1, i32 1
-  br label %426
+409:                                              ; preds = %403
+  %410 = icmp slt i32 %404, %405
+  %411 = select i1 %410, i32 -1, i32 1
+  br label %425
 
-413:                                              ; preds = %416, %408
-  %414 = phi i64 [ %409, %408 ], [ %417, %416 ]
-  %415 = icmp eq i64 %414, 0
-  br i1 %415, label %426, label %416
+412:                                              ; preds = %415, %407
+  %413 = phi i64 [ %408, %407 ], [ %416, %415 ]
+  %414 = icmp eq i64 %413, 0
+  br i1 %414, label %425, label %415
 
-416:                                              ; preds = %413
-  %417 = add nsw i64 %414, -1
-  %418 = getelementptr i32, ptr %16, i64 %414
-  %419 = load i32, ptr %418, align 4, !tbaa !4
-  %420 = getelementptr i32, ptr %17, i64 %414
-  %421 = load i32, ptr %420, align 4, !tbaa !4
-  %422 = icmp eq i32 %419, %421
-  br i1 %422, label %413, label %423
+415:                                              ; preds = %412
+  %416 = add nsw i64 %413, -1
+  %417 = getelementptr i32, ptr %17, i64 %413
+  %418 = load i32, ptr %417, align 4, !tbaa !4
+  %419 = getelementptr i32, ptr %18, i64 %413
+  %420 = load i32, ptr %419, align 4, !tbaa !4
+  %421 = icmp eq i32 %418, %420
+  br i1 %421, label %412, label %422
 
-423:                                              ; preds = %416
-  %424 = icmp ult i32 %419, %421
-  %425 = select i1 %424, i32 -1, i32 1
-  br label %426
+422:                                              ; preds = %415
+  %423 = icmp ult i32 %418, %420
+  %424 = select i1 %423, i32 -1, i32 1
+  br label %425
 
-426:                                              ; preds = %413, %410, %423
-  %427 = phi i32 [ %412, %410 ], [ %425, %423 ], [ 0, %413 ]
-  %428 = icmp sgt i32 %427, -1
-  br i1 %428, label %429, label %459
+425:                                              ; preds = %412, %409, %422
+  %426 = phi i32 [ %411, %409 ], [ %424, %422 ], [ 0, %412 ]
+  %427 = icmp sgt i32 %426, -1
+  br i1 %427, label %428, label %458
 
-429:                                              ; preds = %426
-  %430 = icmp eq i32 %405, 0
-  br i1 %430, label %457, label %431
+428:                                              ; preds = %425
+  %429 = icmp eq i32 %404, 0
+  br i1 %429, label %456, label %430
 
-431:                                              ; preds = %429
-  %432 = sext i32 %405 to i64
-  br label %444
+430:                                              ; preds = %428
+  %431 = sext i32 %404 to i64
+  br label %443
 
-433:                                              ; preds = %444
-  %434 = sext i32 %405 to i64
-  br label %435
+432:                                              ; preds = %443
+  %433 = sext i32 %404 to i64
+  br label %434
 
-435:                                              ; preds = %440, %433
-  %436 = phi i64 [ %434, %433 ], [ %441, %440 ]
-  %437 = getelementptr i32, ptr %16, i64 %436
-  %438 = load i32, ptr %437, align 4, !tbaa !4
-  %439 = icmp eq i32 %438, 0
-  br i1 %439, label %440, label %457
+434:                                              ; preds = %439, %432
+  %435 = phi i64 [ %433, %432 ], [ %440, %439 ]
+  %436 = getelementptr i32, ptr %17, i64 %435
+  %437 = load i32, ptr %436, align 4, !tbaa !4
+  %438 = icmp eq i32 %437, 0
+  br i1 %438, label %439, label %456
 
-440:                                              ; preds = %435
-  %441 = add nsw i64 %436, -1
-  %442 = trunc i64 %441 to i32
-  store i32 %442, ptr %16, align 4, !tbaa !34
-  %443 = icmp eq i64 %441, 0
-  br i1 %443, label %457, label %435
+439:                                              ; preds = %434
+  %440 = add nsw i64 %435, -1
+  %441 = trunc i64 %440 to i32
+  store i32 %441, ptr %17, align 4, !tbaa !34
+  %442 = icmp eq i64 %440, 0
+  br i1 %442, label %456, label %434
 
-444:                                              ; preds = %444, %431
-  %445 = phi i64 [ %432, %431 ], [ %447, %444 ]
-  %446 = phi i64 [ 0, %431 ], [ %455, %444 ]
-  %447 = add nsw i64 %445, -1
-  %448 = shl nuw nsw i64 %446, 32
-  %449 = getelementptr i32, ptr %16, i64 %445
-  %450 = load i32, ptr %449, align 4, !tbaa !4
-  %451 = zext i32 %450 to i64
-  %452 = or i64 %448, %451
-  %453 = udiv i64 %452, 10
-  %454 = trunc i64 %453 to i32
-  store i32 %454, ptr %449, align 4, !tbaa !4
-  %455 = urem i64 %452, 10
-  %456 = icmp eq i64 %447, 0
-  br i1 %456, label %433, label %444
+443:                                              ; preds = %443, %430
+  %444 = phi i64 [ %431, %430 ], [ %446, %443 ]
+  %445 = phi i64 [ 0, %430 ], [ %454, %443 ]
+  %446 = add nsw i64 %444, -1
+  %447 = shl nuw nsw i64 %445, 32
+  %448 = getelementptr i32, ptr %17, i64 %444
+  %449 = load i32, ptr %448, align 4, !tbaa !4
+  %450 = zext i32 %449 to i64
+  %451 = or i64 %447, %450
+  %452 = udiv i64 %451, 10
+  %453 = trunc i64 %452 to i32
+  store i32 %453, ptr %448, align 4, !tbaa !4
+  %454 = urem i64 %451, 10
+  %455 = icmp eq i64 %446, 0
+  br i1 %455, label %432, label %443
 
-457:                                              ; preds = %435, %440, %429
-  %458 = add nsw i32 %333, 1
-  br label %459
+456:                                              ; preds = %434, %439, %428
+  %457 = add nsw i32 %332, 1
+  br label %458
 
-459:                                              ; preds = %457, %426
-  %460 = phi i32 [ %458, %457 ], [ %333, %426 ]
-  %461 = zext i32 %124 to i64
-  %462 = getelementptr inbounds i8, ptr %0, i64 %461
-  br label %463
+458:                                              ; preds = %456, %425
+  %459 = phi i32 [ %457, %456 ], [ %332, %425 ]
+  %460 = zext i32 %125 to i64
+  %461 = getelementptr inbounds i8, ptr %0, i64 %460
+  br label %462
 
-463:                                              ; preds = %506, %459
-  %464 = phi i32 [ 0, %459 ], [ %507, %506 ]
-  %465 = load i32, ptr %16, align 4, !tbaa !34
-  %466 = icmp eq i32 %465, 0
-  br i1 %466, label %471, label %467
+462:                                              ; preds = %505, %458
+  %463 = phi i32 [ 0, %458 ], [ %506, %505 ]
+  %464 = load i32, ptr %17, align 4, !tbaa !34
+  %465 = icmp eq i32 %464, 0
+  br i1 %465, label %470, label %466
 
-467:                                              ; preds = %463
-  %468 = sext i32 %465 to i64
-  br label %484
+466:                                              ; preds = %462
+  %467 = sext i32 %464 to i64
+  br label %483
 
-469:                                              ; preds = %484
-  %470 = trunc i64 %495 to i32
-  br label %471
+468:                                              ; preds = %483
+  %469 = trunc i64 %494 to i32
+  br label %470
 
-471:                                              ; preds = %469, %463
-  %472 = phi i32 [ 0, %463 ], [ %470, %469 ]
-  br i1 %466, label %497, label %473
+470:                                              ; preds = %468, %462
+  %471 = phi i32 [ 0, %462 ], [ %469, %468 ]
+  br i1 %465, label %496, label %472
 
-473:                                              ; preds = %471
-  %474 = sext i32 %465 to i64
-  br label %475
+472:                                              ; preds = %470
+  %473 = sext i32 %464 to i64
+  br label %474
 
-475:                                              ; preds = %480, %473
-  %476 = phi i64 [ %474, %473 ], [ %481, %480 ]
-  %477 = getelementptr i32, ptr %16, i64 %476
-  %478 = load i32, ptr %477, align 4, !tbaa !4
-  %479 = icmp eq i32 %478, 0
-  br i1 %479, label %480, label %497
+474:                                              ; preds = %479, %472
+  %475 = phi i64 [ %473, %472 ], [ %480, %479 ]
+  %476 = getelementptr i32, ptr %17, i64 %475
+  %477 = load i32, ptr %476, align 4, !tbaa !4
+  %478 = icmp eq i32 %477, 0
+  br i1 %478, label %479, label %496
 
-480:                                              ; preds = %475
-  %481 = add nsw i64 %476, -1
-  %482 = trunc i64 %481 to i32
-  store i32 %482, ptr %16, align 4, !tbaa !34
-  %483 = icmp eq i64 %481, 0
-  br i1 %483, label %497, label %475
+479:                                              ; preds = %474
+  %480 = add nsw i64 %475, -1
+  %481 = trunc i64 %480 to i32
+  store i32 %481, ptr %17, align 4, !tbaa !34
+  %482 = icmp eq i64 %480, 0
+  br i1 %482, label %496, label %474
 
-484:                                              ; preds = %484, %467
-  %485 = phi i64 [ %468, %467 ], [ %487, %484 ]
-  %486 = phi i64 [ 0, %467 ], [ %495, %484 ]
-  %487 = add nsw i64 %485, -1
-  %488 = shl nuw nsw i64 %486, 32
-  %489 = getelementptr i32, ptr %16, i64 %485
-  %490 = load i32, ptr %489, align 4, !tbaa !4
-  %491 = zext i32 %490 to i64
-  %492 = or i64 %488, %491
-  %493 = udiv i64 %492, 1000000000
-  %494 = trunc i64 %493 to i32
-  store i32 %494, ptr %489, align 4, !tbaa !4
-  %495 = urem i64 %492, 1000000000
-  %496 = icmp eq i64 %487, 0
-  br i1 %496, label %469, label %484
+483:                                              ; preds = %483, %466
+  %484 = phi i64 [ %467, %466 ], [ %486, %483 ]
+  %485 = phi i64 [ 0, %466 ], [ %494, %483 ]
+  %486 = add nsw i64 %484, -1
+  %487 = shl nuw nsw i64 %485, 32
+  %488 = getelementptr i32, ptr %17, i64 %484
+  %489 = load i32, ptr %488, align 4, !tbaa !4
+  %490 = zext i32 %489 to i64
+  %491 = or i64 %487, %490
+  %492 = udiv i64 %491, 1000000000
+  %493 = trunc i64 %492 to i32
+  store i32 %493, ptr %488, align 4, !tbaa !4
+  %494 = urem i64 %491, 1000000000
+  %495 = icmp eq i64 %486, 0
+  br i1 %495, label %468, label %483
 
-497:                                              ; preds = %480, %475, %471
-  %498 = load i32, ptr %16, align 4, !tbaa !34
-  %499 = icmp ne i32 %498, 0
-  %500 = icmp ne i32 %472, 0
-  %501 = select i1 %499, i1 true, i1 %500
-  br i1 %501, label %502, label %506
+496:                                              ; preds = %479, %474, %470
+  %497 = load i32, ptr %17, align 4, !tbaa !34
+  %498 = icmp ne i32 %497, 0
+  %499 = icmp ne i32 %471, 0
+  %500 = select i1 %498, i1 true, i1 %499
+  br i1 %500, label %501, label %505
 
-502:                                              ; preds = %497
-  %503 = sext i32 %464 to i64
-  br label %508
+501:                                              ; preds = %496
+  %502 = sext i32 %463 to i64
+  br label %507
 
-504:                                              ; preds = %508
-  %505 = trunc i64 %515 to i32
-  br label %506
+503:                                              ; preds = %507
+  %504 = trunc i64 %514 to i32
+  br label %505
 
-506:                                              ; preds = %504, %497
-  %507 = phi i32 [ %464, %497 ], [ %505, %504 ]
-  br i1 %499, label %463, label %523
+505:                                              ; preds = %503, %496
+  %506 = phi i32 [ %463, %496 ], [ %504, %503 ]
+  br i1 %498, label %462, label %522
 
-508:                                              ; preds = %508, %502
-  %509 = phi i64 [ %503, %502 ], [ %515, %508 ]
-  %510 = phi i32 [ 0, %502 ], [ %518, %508 ]
-  %511 = phi i32 [ %472, %502 ], [ %517, %508 ]
-  %512 = urem i32 %511, 10
-  %513 = trunc i32 %512 to i8
-  %514 = or i8 %513, 48
-  %515 = add nsw i64 %509, 1
-  %516 = getelementptr inbounds i8, ptr %462, i64 %509
-  store i8 %514, ptr %516, align 1, !tbaa !26
-  %517 = udiv i32 %511, 10
-  %518 = add nuw nsw i32 %510, 1
-  %519 = icmp samesign ult i32 %510, 8
-  %520 = icmp ugt i32 %511, 9
-  %521 = select i1 %499, i1 true, i1 %520
-  %522 = select i1 %519, i1 %521, i1 false
-  br i1 %522, label %508, label %504
+507:                                              ; preds = %507, %501
+  %508 = phi i64 [ %502, %501 ], [ %514, %507 ]
+  %509 = phi i32 [ 0, %501 ], [ %517, %507 ]
+  %510 = phi i32 [ %471, %501 ], [ %516, %507 ]
+  %511 = urem i32 %510, 10
+  %512 = trunc i32 %511 to i8
+  %513 = or i8 %512, 48
+  %514 = add nsw i64 %508, 1
+  %515 = getelementptr inbounds i8, ptr %461, i64 %508
+  store i8 %513, ptr %515, align 1, !tbaa !26
+  %516 = udiv i32 %510, 10
+  %517 = add nuw nsw i32 %509, 1
+  %518 = icmp samesign ult i32 %509, 8
+  %519 = icmp ugt i32 %510, 9
+  %520 = select i1 %498, i1 true, i1 %519
+  %521 = select i1 %518, i1 %520, i1 false
+  br i1 %521, label %507, label %503
 
-523:                                              ; preds = %506
-  %524 = icmp eq i32 %507, 0
-  br i1 %524, label %525, label %526
+522:                                              ; preds = %505
+  %523 = icmp eq i32 %506, 0
+  br i1 %523, label %524, label %525
 
-525:                                              ; preds = %523
-  store i8 48, ptr %462, align 1, !tbaa !26
-  br label %526
+524:                                              ; preds = %522
+  store i8 48, ptr %461, align 1, !tbaa !26
+  br label %525
 
-526:                                              ; preds = %525, %523
-  %527 = phi i32 [ %507, %523 ], [ 1, %525 ]
-  %528 = icmp sgt i32 %527, 1
-  br i1 %528, label %529, label %542
+525:                                              ; preds = %524, %522
+  %526 = phi i32 [ %506, %522 ], [ 1, %524 ]
+  %527 = icmp sgt i32 %526, 1
+  br i1 %527, label %528, label %541
 
-529:                                              ; preds = %526
-  %530 = zext i32 %527 to i64
-  %531 = add nsw i64 %530, -1
-  br label %532
+528:                                              ; preds = %525
+  %529 = zext i32 %526 to i64
+  %530 = add nsw i64 %529, -1
+  br label %531
 
-532:                                              ; preds = %532, %529
-  %533 = phi i64 [ 0, %529 ], [ %539, %532 ]
-  %534 = phi i64 [ %531, %529 ], [ %540, %532 ]
-  %535 = getelementptr inbounds i8, ptr %462, i64 %533
-  %536 = load i8, ptr %535, align 1, !tbaa !26
-  %537 = getelementptr inbounds i8, ptr %462, i64 %534
-  %538 = load i8, ptr %537, align 1, !tbaa !26
-  store i8 %538, ptr %535, align 1, !tbaa !26
-  store i8 %536, ptr %537, align 1, !tbaa !26
-  %539 = add nuw nsw i64 %533, 1
-  %540 = add nsw i64 %534, -1
-  %541 = icmp slt i64 %539, %540
-  br i1 %541, label %532, label %542
+531:                                              ; preds = %531, %528
+  %532 = phi i64 [ 0, %528 ], [ %538, %531 ]
+  %533 = phi i64 [ %530, %528 ], [ %539, %531 ]
+  %534 = getelementptr inbounds i8, ptr %461, i64 %532
+  %535 = load i8, ptr %534, align 1, !tbaa !26
+  %536 = getelementptr inbounds i8, ptr %461, i64 %533
+  %537 = load i8, ptr %536, align 1, !tbaa !26
+  store i8 %537, ptr %534, align 1, !tbaa !26
+  store i8 %535, ptr %536, align 1, !tbaa !26
+  %538 = add nuw nsw i64 %532, 1
+  %539 = add nsw i64 %533, -1
+  %540 = icmp slt i64 %538, %539
+  br i1 %540, label %531, label %541
 
-542:                                              ; preds = %532, %526
-  %543 = icmp eq i32 %7, 0
-  br i1 %543, label %558, label %544
+541:                                              ; preds = %531, %525
+  %542 = icmp eq i32 %7, 0
+  br i1 %542, label %557, label %543
 
-544:                                              ; preds = %542
-  %545 = icmp sgt i32 %7, 0
-  br i1 %545, label %546, label %548
+543:                                              ; preds = %541
+  %544 = icmp sgt i32 %7, 0
+  br i1 %544, label %545, label %547
 
-546:                                              ; preds = %544
-  %547 = zext i32 %7 to i64
-  br label %551
+545:                                              ; preds = %543
+  %546 = zext i32 %7 to i64
+  br label %550
 
-548:                                              ; preds = %551, %544
-  %549 = getelementptr inbounds i8, ptr %462, i64 1
-  store i8 46, ptr %549, align 1, !tbaa !26
-  %550 = add nuw nsw i32 %124, 1
-  br label %558
+547:                                              ; preds = %550, %543
+  %548 = getelementptr inbounds i8, ptr %461, i64 1
+  store i8 46, ptr %548, align 1, !tbaa !26
+  %549 = add nuw nsw i32 %125, 1
+  br label %557
 
-551:                                              ; preds = %546, %551
-  %552 = phi i64 [ %547, %546 ], [ %556, %551 ]
-  %553 = getelementptr inbounds i8, ptr %462, i64 %552
-  %554 = load i8, ptr %553, align 1, !tbaa !26
-  %555 = getelementptr inbounds i8, ptr %553, i64 1
-  store i8 %554, ptr %555, align 1, !tbaa !26
-  %556 = add nsw i64 %552, -1
-  %557 = icmp sgt i64 %552, 1
-  br i1 %557, label %551, label %548
+550:                                              ; preds = %545, %550
+  %551 = phi i64 [ %546, %545 ], [ %555, %550 ]
+  %552 = getelementptr inbounds i8, ptr %461, i64 %551
+  %553 = load i8, ptr %552, align 1, !tbaa !26
+  %554 = getelementptr inbounds i8, ptr %552, i64 1
+  store i8 %553, ptr %554, align 1, !tbaa !26
+  %555 = add nsw i64 %551, -1
+  %556 = icmp sgt i64 %551, 1
+  br i1 %556, label %550, label %547
 
-558:                                              ; preds = %548, %542
-  %559 = phi i32 [ %550, %548 ], [ %124, %542 ]
-  %560 = add nsw i32 %559, %332
-  %561 = sext i32 %560 to i64
+557:                                              ; preds = %547, %541
+  %558 = phi i32 [ %549, %547 ], [ %125, %541 ]
+  %559 = add nsw i32 %558, %331
+  %560 = add nsw i32 %559, 1
+  %561 = sext i32 %559 to i64
   %562 = getelementptr inbounds i8, ptr %0, i64 %561
   store i8 101, ptr %562, align 1, !tbaa !26
-  %563 = icmp slt i32 %460, 0
-  %564 = sext i32 %560 to i64
-  %565 = getelementptr i8, ptr %0, i64 %564
-  %566 = getelementptr i8, ptr %565, i64 1
-  br i1 %563, label %567, label %569
+  %563 = icmp slt i32 %459, 0
+  br i1 %563, label %564, label %568
 
-567:                                              ; preds = %558
-  store i8 45, ptr %566, align 1, !tbaa !26
-  %568 = sub nsw i32 0, %460
-  br label %570
+564:                                              ; preds = %557
+  %565 = add nsw i32 %559, 2
+  %566 = sext i32 %560 to i64
+  %567 = getelementptr inbounds i8, ptr %0, i64 %566
+  store i8 45, ptr %567, align 1, !tbaa !26
+  br label %568
 
-569:                                              ; preds = %558
-  store i8 43, ptr %566, align 1, !tbaa !26
-  br label %570
+568:                                              ; preds = %564, %557
+  %569 = phi i32 [ %565, %564 ], [ %560, %557 ]
+  %570 = tail call i32 @llvm.abs.i32(i32 %459, i1 true)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
+  br label %571
 
-570:                                              ; preds = %569, %567
-  %571 = phi i32 [ %568, %567 ], [ %460, %569 ]
-  %572 = add nsw i32 %560, 2
-  %573 = icmp sgt i32 %571, 999
-  br i1 %573, label %574, label %582
+571:                                              ; preds = %571, %568
+  %572 = phi i32 [ %582, %571 ], [ 1, %568 ]
+  %573 = phi i64 [ %578, %571 ], [ 0, %568 ]
+  %574 = phi i32 [ %580, %571 ], [ %570, %568 ]
+  %575 = urem i32 %574, 10
+  %576 = trunc i32 %575 to i8
+  %577 = or i8 %576, 48
+  %578 = add nuw nsw i64 %573, 1
+  %579 = getelementptr inbounds i8, ptr %9, i64 %573
+  store i8 %577, ptr %579, align 1, !tbaa !26
+  %580 = udiv i32 %574, 10
+  %581 = icmp samesign ult i32 %574, 10
+  %582 = add nuw i32 %572, 1
+  br i1 %581, label %583, label %571
 
-574:                                              ; preds = %570
-  %575 = udiv i32 %571, 1000
-  %576 = urem i32 %575, 10
-  %577 = trunc i32 %576 to i8
-  %578 = or i8 %577, 48
-  %579 = add nsw i32 %560, 3
-  %580 = sext i32 %572 to i64
-  %581 = getelementptr inbounds i8, ptr %0, i64 %580
-  store i8 %578, ptr %581, align 1, !tbaa !26
-  br label %582
+583:                                              ; preds = %571
+  %584 = sext i32 %569 to i64
+  %585 = getelementptr inbounds i8, ptr %0, i64 %584
+  %586 = and i64 %573, 4294967295
+  %587 = zext i32 %572 to i64
+  br label %588
 
-582:                                              ; preds = %574, %570
-  %583 = phi i32 [ %579, %574 ], [ %572, %570 ]
-  %584 = icmp sgt i32 %571, 99
-  br i1 %584, label %585, label %593
+588:                                              ; preds = %588, %583
+  %589 = phi i64 [ 0, %583 ], [ %594, %588 ]
+  %590 = sub nuw nsw i64 %586, %589
+  %591 = getelementptr inbounds i8, ptr %9, i64 %590
+  %592 = load i8, ptr %591, align 1, !tbaa !26
+  %593 = getelementptr inbounds i8, ptr %585, i64 %589
+  store i8 %592, ptr %593, align 1, !tbaa !26
+  %594 = add nuw nsw i64 %589, 1
+  %595 = icmp eq i64 %594, %587
+  br i1 %595, label %596, label %588
 
-585:                                              ; preds = %582
-  %586 = udiv i32 %571, 100
-  %587 = urem i32 %586, 10
-  %588 = trunc i32 %587 to i8
-  %589 = or i8 %588, 48
-  %590 = add nsw i32 %583, 1
-  %591 = sext i32 %583 to i64
-  %592 = getelementptr inbounds i8, ptr %0, i64 %591
-  store i8 %589, ptr %592, align 1, !tbaa !26
-  br label %593
-
-593:                                              ; preds = %585, %582
-  %594 = phi i32 [ %590, %585 ], [ %583, %582 ]
-  %595 = udiv i32 %571, 10
-  %596 = urem i32 %595, 10
-  %597 = trunc i32 %596 to i8
-  %598 = or i8 %597, 48
-  %599 = sext i32 %594 to i64
-  %600 = getelementptr inbounds i8, ptr %0, i64 %599
-  store i8 %598, ptr %600, align 1, !tbaa !26
-  %601 = urem i32 %571, 10
-  %602 = trunc i32 %601 to i8
-  %603 = or i8 %602, 48
-  %604 = add nsw i32 %594, 2
-  %605 = getelementptr i8, ptr %600, i64 1
-  store i8 %603, ptr %605, align 1, !tbaa !26
+596:                                              ; preds = %588
+  %597 = trunc i64 %578 to i32
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
+  %598 = add nsw i32 %569, %597
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %18) #28
   call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %17) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %16) #28
-  br label %606
+  br label %599
 
-606:                                              ; preds = %593, %329
-  %607 = phi i32 [ %330, %329 ], [ %604, %593 ]
+599:                                              ; preds = %596, %328
+  %600 = phi i32 [ %329, %328 ], [ %598, %596 ]
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15) #28
   call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
-  br label %608
+  br label %601
 
-608:                                              ; preds = %606, %152, %149, %109
-  %609 = phi i32 [ %116, %109 ], [ %607, %606 ], [ %157, %152 ], [ %150, %149 ]
+601:                                              ; preds = %599, %153, %150, %110
+  %602 = phi i32 [ %117, %110 ], [ %600, %599 ], [ %156, %153 ], [ %151, %150 ]
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
   call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
   call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
   call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
-  ret i32 %609
+  ret i32 %602
 }
 
 ; Function Attrs: nounwind memory(argmem: readwrite, inaccessiblemem: write)
@@ -33220,7 +33338,7 @@ define weak hidden i32 @tsuzuri_rat_parse(ptr noundef writeonly %0, ptr noundef 
   %13 = alloca %struct.tzrt_big, align 4
   %14 = add i64 %5, -4097
   %15 = icmp ult i64 %14, -4096
-  br i1 %15, label %549, label %16
+  br i1 %15, label %607, label %16
 
 16:                                               ; preds = %7
   %17 = icmp eq i32 %6, 128
@@ -33238,7 +33356,7 @@ define weak hidden i32 @tsuzuri_rat_parse(ptr noundef writeonly %0, ptr noundef 
 
 26:                                               ; preds = %20
   %27 = icmp eq i64 %21, %5
-  br i1 %27, label %28, label %549
+  br i1 %27, label %28, label %607
 
 28:                                               ; preds = %26, %20
   %29 = phi i64 [ %21, %20 ], [ %22, %26 ]
@@ -33258,12 +33376,12 @@ define weak hidden i32 @tsuzuri_rat_parse(ptr noundef writeonly %0, ptr noundef 
 
 40:                                               ; preds = %32
   %41 = icmp ugt i64 %33, %39
-  br i1 %41, label %42, label %549
+  br i1 %41, label %42, label %607
 
 42:                                               ; preds = %40
   %43 = add nuw nsw i64 %33, 1
   %44 = icmp ult i64 %43, %5
-  br i1 %44, label %45, label %549
+  br i1 %44, label %45, label %607
 
 45:                                               ; preds = %42
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
@@ -33482,11 +33600,11 @@ define weak hidden i32 @tsuzuri_rat_parse(ptr noundef writeonly %0, ptr noundef 
   %175 = phi i32 [ %173, %172 ], [ 1, %62 ], [ 0, %50 ], [ 0, %45 ]
   call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
-  br label %549
+  br label %607
 
 176:                                              ; preds = %32
   %177 = icmp ugt i64 %5, %39
-  br i1 %177, label %178, label %549
+  br i1 %177, label %178, label %607
 
 178:                                              ; preds = %176
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
@@ -33494,617 +33612,725 @@ define weak hidden i32 @tsuzuri_rat_parse(ptr noundef writeonly %0, ptr noundef 
   %179 = getelementptr inbounds i8, ptr %11, i64 4
   %180 = getelementptr inbounds i8, ptr %11, i64 4
   %181 = getelementptr inbounds i8, ptr %11, i64 4
-  %182 = trunc i64 %5 to i32
-  %183 = sext i1 %38 to i32
-  %184 = add nsw i32 %183, %182
-  br label %185
+  br label %182
 
-185:                                              ; preds = %178, %258
-  %186 = phi i32 [ 0, %178 ], [ %195, %258 ]
-  %187 = phi i64 [ %39, %178 ], [ %193, %258 ]
-  %188 = getelementptr inbounds i8, ptr %4, i64 %187
-  %189 = load i8, ptr %188, align 1, !tbaa !26
-  %190 = add i8 %189, -48
-  %191 = icmp ult i8 %190, 10
-  br i1 %191, label %192, label %260
+182:                                              ; preds = %178, %276
+  %183 = phi i64 [ %39, %178 ], [ %274, %276 ]
+  %184 = phi i32 [ 0, %178 ], [ %273, %276 ]
+  %185 = phi i32 [ 0, %178 ], [ %272, %276 ]
+  %186 = getelementptr inbounds i8, ptr %4, i64 %183
+  %187 = load i8, ptr %186, align 1, !tbaa !26
+  %188 = icmp eq i8 %187, 95
+  br i1 %188, label %189, label %201
 
-192:                                              ; preds = %185
-  %193 = add nuw i64 %187, 1
-  %194 = add nsw i8 %189, -48
-  %195 = add nuw nsw i32 %186, 1
-  %196 = load i32, ptr %11, align 4, !tbaa !34
-  %197 = icmp sgt i32 %196, 0
-  br i1 %197, label %198, label %200
+189:                                              ; preds = %182
+  %190 = icmp eq i32 %185, 0
+  br i1 %190, label %271, label %191
 
-198:                                              ; preds = %192
-  %199 = zext i32 %196 to i64
-  br label %203
+191:                                              ; preds = %189
+  %192 = add nuw nsw i64 %183, 1
+  %193 = icmp eq i64 %192, %5
+  br i1 %193, label %271, label %194
 
-200:                                              ; preds = %203, %192
-  %201 = phi i64 [ 0, %192 ], [ %212, %203 ]
-  %202 = icmp eq i64 %201, 0
-  br i1 %202, label %223, label %215
+194:                                              ; preds = %191
+  %195 = getelementptr inbounds i8, ptr %4, i64 %192
+  %196 = load i8, ptr %195, align 1, !tbaa !26
+  %197 = add i8 %196, -58
+  %198 = icmp ult i8 %197, -10
+  %199 = select i1 %198, i64 %183, i64 %192
+  %200 = select i1 %198, i32 1, i32 5
+  br label %271
 
-203:                                              ; preds = %203, %198
-  %204 = phi i64 [ 0, %198 ], [ %213, %203 ]
-  %205 = phi i64 [ 0, %198 ], [ %212, %203 ]
-  %206 = getelementptr inbounds i32, ptr %179, i64 %204
-  %207 = load i32, ptr %206, align 4, !tbaa !4
-  %208 = zext i32 %207 to i64
-  %209 = mul nuw nsw i64 %208, 10
-  %210 = add nuw nsw i64 %209, %205
-  %211 = trunc i64 %210 to i32
-  store i32 %211, ptr %206, align 4, !tbaa !4
-  %212 = lshr i64 %210, 32
-  %213 = add nuw nsw i64 %204, 1
-  %214 = icmp eq i64 %213, %199
-  br i1 %214, label %200, label %203
+201:                                              ; preds = %182
+  %202 = add i8 %187, -58
+  %203 = icmp ult i8 %202, -10
+  br i1 %203, label %271, label %204
 
-215:                                              ; preds = %200
-  %216 = icmp eq i32 %196, 1400
-  br i1 %216, label %217, label %218
+204:                                              ; preds = %201
+  %205 = add nsw i8 %187, -48
+  %206 = add nuw nsw i64 %183, 1
+  %207 = add nsw i32 %185, 1
+  %208 = add nsw i32 %184, 1
+  %209 = load i32, ptr %11, align 4, !tbaa !34
+  %210 = icmp sgt i32 %209, 0
+  br i1 %210, label %211, label %213
 
-217:                                              ; preds = %215
+211:                                              ; preds = %204
+  %212 = zext i32 %209 to i64
+  br label %216
+
+213:                                              ; preds = %216, %204
+  %214 = phi i64 [ 0, %204 ], [ %225, %216 ]
+  %215 = icmp eq i64 %214, 0
+  br i1 %215, label %236, label %228
+
+216:                                              ; preds = %216, %211
+  %217 = phi i64 [ 0, %211 ], [ %226, %216 ]
+  %218 = phi i64 [ 0, %211 ], [ %225, %216 ]
+  %219 = getelementptr inbounds i32, ptr %179, i64 %217
+  %220 = load i32, ptr %219, align 4, !tbaa !4
+  %221 = zext i32 %220 to i64
+  %222 = mul nuw nsw i64 %221, 10
+  %223 = add nuw nsw i64 %222, %218
+  %224 = trunc i64 %223 to i32
+  store i32 %224, ptr %219, align 4, !tbaa !4
+  %225 = lshr i64 %223, 32
+  %226 = add nuw nsw i64 %217, 1
+  %227 = icmp eq i64 %226, %212
+  br i1 %227, label %213, label %216
+
+228:                                              ; preds = %213
+  %229 = icmp eq i32 %209, 1400
+  br i1 %229, label %230, label %231
+
+230:                                              ; preds = %228
   tail call void @llvm.trap()
   unreachable
 
-218:                                              ; preds = %215
-  %219 = trunc i64 %201 to i32
-  %220 = add nsw i32 %196, 1
-  store i32 %220, ptr %11, align 4, !tbaa !34
-  %221 = sext i32 %196 to i64
-  %222 = getelementptr inbounds i32, ptr %180, i64 %221
-  store i32 %219, ptr %222, align 4, !tbaa !4
-  br label %223
+231:                                              ; preds = %228
+  %232 = trunc i64 %214 to i32
+  %233 = add nsw i32 %209, 1
+  store i32 %233, ptr %11, align 4, !tbaa !34
+  %234 = sext i32 %209 to i64
+  %235 = getelementptr inbounds i32, ptr %180, i64 %234
+  store i32 %232, ptr %235, align 4, !tbaa !4
+  br label %236
 
-223:                                              ; preds = %200, %218
-  %224 = icmp eq i8 %194, 0
-  br i1 %224, label %258, label %225
+236:                                              ; preds = %213, %231
+  %237 = icmp eq i8 %205, 0
+  br i1 %237, label %271, label %238
 
-225:                                              ; preds = %223
-  %226 = load i32, ptr %11, align 4, !tbaa !34
-  %227 = tail call i32 @llvm.smax.i32(i32 %226, i32 1)
-  store i32 %227, ptr %11, align 4
-  %228 = sext i32 %226 to i64
-  %229 = zext i32 %227 to i64
-  %230 = zext i8 %194 to i64
-  br label %233
+238:                                              ; preds = %236
+  %239 = load i32, ptr %11, align 4, !tbaa !34
+  %240 = tail call i32 @llvm.smax.i32(i32 %239, i32 1)
+  store i32 %240, ptr %11, align 4
+  %241 = sext i32 %239 to i64
+  %242 = zext i32 %240 to i64
+  %243 = zext i8 %205 to i64
+  br label %246
 
-231:                                              ; preds = %241
-  %232 = icmp eq i64 %249, 0
-  br i1 %232, label %258, label %252
+244:                                              ; preds = %254
+  %245 = icmp eq i64 %262, 0
+  br i1 %245, label %271, label %265
 
-233:                                              ; preds = %241, %225
-  %234 = phi i64 [ 0, %225 ], [ %250, %241 ]
-  %235 = phi i64 [ 0, %225 ], [ %249, %241 ]
-  %236 = icmp slt i64 %234, %228
-  br i1 %236, label %237, label %241
+246:                                              ; preds = %254, %238
+  %247 = phi i64 [ 0, %238 ], [ %263, %254 ]
+  %248 = phi i64 [ 0, %238 ], [ %262, %254 ]
+  %249 = icmp slt i64 %247, %241
+  br i1 %249, label %250, label %254
 
-237:                                              ; preds = %233
-  %238 = getelementptr inbounds i32, ptr %181, i64 %234
-  %239 = load i32, ptr %238, align 4, !tbaa !4
-  %240 = zext i32 %239 to i64
-  br label %241
+250:                                              ; preds = %246
+  %251 = getelementptr inbounds i32, ptr %181, i64 %247
+  %252 = load i32, ptr %251, align 4, !tbaa !4
+  %253 = zext i32 %252 to i64
+  br label %254
 
-241:                                              ; preds = %237, %233
-  %242 = phi i64 [ %240, %237 ], [ 0, %233 ]
-  %243 = icmp eq i64 %234, 0
-  %244 = select i1 %243, i64 %230, i64 0
-  %245 = add nuw nsw i64 %242, %235
-  %246 = add nuw nsw i64 %245, %244
-  %247 = trunc i64 %246 to i32
-  %248 = getelementptr inbounds i32, ptr %181, i64 %234
-  store i32 %247, ptr %248, align 4, !tbaa !4
-  %249 = lshr i64 %246, 32
-  %250 = add nuw nsw i64 %234, 1
-  %251 = icmp eq i64 %250, %229
-  br i1 %251, label %231, label %233
+254:                                              ; preds = %250, %246
+  %255 = phi i64 [ %253, %250 ], [ 0, %246 ]
+  %256 = icmp eq i64 %247, 0
+  %257 = select i1 %256, i64 %243, i64 0
+  %258 = add nuw nsw i64 %255, %248
+  %259 = add nuw nsw i64 %258, %257
+  %260 = trunc i64 %259 to i32
+  %261 = getelementptr inbounds i32, ptr %181, i64 %247
+  store i32 %260, ptr %261, align 4, !tbaa !4
+  %262 = lshr i64 %259, 32
+  %263 = add nuw nsw i64 %247, 1
+  %264 = icmp eq i64 %263, %242
+  br i1 %264, label %244, label %246
 
-252:                                              ; preds = %231
-  %253 = icmp eq i32 %226, 1400
-  br i1 %253, label %254, label %255
+265:                                              ; preds = %244
+  %266 = icmp eq i32 %239, 1400
+  br i1 %266, label %267, label %268
 
-254:                                              ; preds = %252
+267:                                              ; preds = %265
   tail call void @llvm.trap()
   unreachable
 
-255:                                              ; preds = %252
-  %256 = add nuw nsw i32 %227, 1
-  store i32 %256, ptr %11, align 4, !tbaa !34
-  %257 = getelementptr inbounds i32, ptr %181, i64 %229
-  store i32 1, ptr %257, align 4, !tbaa !4
-  br label %258
+268:                                              ; preds = %265
+  %269 = add nuw nsw i32 %240, 1
+  store i32 %269, ptr %11, align 4, !tbaa !34
+  %270 = getelementptr inbounds i32, ptr %181, i64 %242
+  store i32 1, ptr %270, align 4, !tbaa !4
+  br label %271
 
-258:                                              ; preds = %255, %231, %223
-  %259 = icmp eq i64 %193, %5
-  br i1 %259, label %350, label %185
-
-260:                                              ; preds = %185
-  %261 = icmp eq i8 %189, 46
-  br i1 %261, label %262, label %350
-
-262:                                              ; preds = %260
-  %263 = add nuw nsw i64 %187, 1
-  %264 = icmp ult i64 %263, %5
-  br i1 %264, label %265, label %350
-
-265:                                              ; preds = %262
-  %266 = getelementptr inbounds i8, ptr %11, i64 4
-  %267 = getelementptr inbounds i8, ptr %11, i64 4
-  %268 = getelementptr inbounds i8, ptr %11, i64 4
-  %269 = trunc i64 %5 to i32
-  %270 = add nsw i32 %269, -1
-  %271 = sext i1 %38 to i32
-  %272 = add nsw i32 %270, %271
-  br label %273
-
-273:                                              ; preds = %265, %347
-  %274 = phi i64 [ %263, %265 ], [ %348, %347 ]
-  %275 = phi i64 [ 0, %265 ], [ %284, %347 ]
-  %276 = phi i32 [ %186, %265 ], [ %283, %347 ]
-  %277 = getelementptr inbounds i8, ptr %4, i64 %274
-  %278 = load i8, ptr %277, align 1, !tbaa !26
-  %279 = add i8 %278, -48
-  %280 = icmp ult i8 %279, 10
-  br i1 %280, label %281, label %350
-
-281:                                              ; preds = %273
-  %282 = add nsw i8 %278, -48
-  %283 = add nuw nsw i32 %276, 1
-  %284 = add nuw nsw i64 %275, 1
-  %285 = load i32, ptr %11, align 4, !tbaa !34
-  %286 = icmp sgt i32 %285, 0
-  br i1 %286, label %287, label %289
-
-287:                                              ; preds = %281
-  %288 = zext i32 %285 to i64
-  br label %292
-
-289:                                              ; preds = %292, %281
-  %290 = phi i64 [ 0, %281 ], [ %301, %292 ]
-  %291 = icmp eq i64 %290, 0
-  br i1 %291, label %312, label %304
-
-292:                                              ; preds = %292, %287
-  %293 = phi i64 [ 0, %287 ], [ %302, %292 ]
-  %294 = phi i64 [ 0, %287 ], [ %301, %292 ]
-  %295 = getelementptr inbounds i32, ptr %266, i64 %293
-  %296 = load i32, ptr %295, align 4, !tbaa !4
-  %297 = zext i32 %296 to i64
-  %298 = mul nuw nsw i64 %297, 10
-  %299 = add nuw nsw i64 %298, %294
-  %300 = trunc i64 %299 to i32
-  store i32 %300, ptr %295, align 4, !tbaa !4
-  %301 = lshr i64 %299, 32
-  %302 = add nuw nsw i64 %293, 1
-  %303 = icmp eq i64 %302, %288
-  br i1 %303, label %289, label %292
-
-304:                                              ; preds = %289
-  %305 = icmp eq i32 %285, 1400
-  br i1 %305, label %306, label %307
-
-306:                                              ; preds = %304
-  tail call void @llvm.trap()
-  unreachable
-
-307:                                              ; preds = %304
-  %308 = trunc i64 %290 to i32
-  %309 = add nsw i32 %285, 1
-  store i32 %309, ptr %11, align 4, !tbaa !34
-  %310 = sext i32 %285 to i64
-  %311 = getelementptr inbounds i32, ptr %267, i64 %310
-  store i32 %308, ptr %311, align 4, !tbaa !4
-  br label %312
-
-312:                                              ; preds = %289, %307
-  %313 = icmp eq i8 %282, 0
-  br i1 %313, label %347, label %314
-
-314:                                              ; preds = %312
-  %315 = load i32, ptr %11, align 4, !tbaa !34
-  %316 = tail call i32 @llvm.smax.i32(i32 %315, i32 1)
-  store i32 %316, ptr %11, align 4
-  %317 = sext i32 %315 to i64
-  %318 = zext i32 %316 to i64
-  %319 = zext i8 %282 to i64
-  br label %322
-
-320:                                              ; preds = %330
-  %321 = icmp eq i64 %338, 0
-  br i1 %321, label %347, label %341
-
-322:                                              ; preds = %330, %314
-  %323 = phi i64 [ 0, %314 ], [ %339, %330 ]
-  %324 = phi i64 [ 0, %314 ], [ %338, %330 ]
-  %325 = icmp slt i64 %323, %317
-  br i1 %325, label %326, label %330
-
-326:                                              ; preds = %322
-  %327 = getelementptr inbounds i32, ptr %268, i64 %323
-  %328 = load i32, ptr %327, align 4, !tbaa !4
-  %329 = zext i32 %328 to i64
-  br label %330
-
-330:                                              ; preds = %326, %322
-  %331 = phi i64 [ %329, %326 ], [ 0, %322 ]
-  %332 = icmp eq i64 %323, 0
-  %333 = select i1 %332, i64 %319, i64 0
-  %334 = add nuw nsw i64 %331, %324
-  %335 = add nuw nsw i64 %334, %333
-  %336 = trunc i64 %335 to i32
-  %337 = getelementptr inbounds i32, ptr %268, i64 %323
-  store i32 %336, ptr %337, align 4, !tbaa !4
-  %338 = lshr i64 %335, 32
-  %339 = add nuw nsw i64 %323, 1
-  %340 = icmp eq i64 %339, %318
-  br i1 %340, label %320, label %322
-
-341:                                              ; preds = %320
-  %342 = icmp eq i32 %315, 1400
-  br i1 %342, label %343, label %344
-
-343:                                              ; preds = %341
-  tail call void @llvm.trap()
-  unreachable
-
-344:                                              ; preds = %341
-  %345 = add nuw nsw i32 %316, 1
-  store i32 %345, ptr %11, align 4, !tbaa !34
-  %346 = getelementptr inbounds i32, ptr %268, i64 %318
-  store i32 1, ptr %346, align 4, !tbaa !4
-  br label %347
-
-347:                                              ; preds = %344, %320, %312
-  %348 = add nuw nsw i64 %274, 1
-  %349 = icmp ult i64 %348, %5
-  br i1 %349, label %273, label %350
-
-350:                                              ; preds = %258, %273, %347, %262, %260
-  %351 = phi i64 [ %5, %347 ], [ %187, %260 ], [ %263, %262 ], [ %274, %273 ], [ %5, %258 ]
-  %352 = phi i32 [ %272, %347 ], [ %186, %260 ], [ %186, %262 ], [ %276, %273 ], [ %184, %258 ]
-  %353 = phi i64 [ %284, %347 ], [ 0, %260 ], [ 0, %262 ], [ %275, %273 ], [ 0, %258 ]
-  %354 = icmp eq i32 %352, 0
-  br i1 %354, label %547, label %355
-
-355:                                              ; preds = %350
-  %356 = icmp ult i64 %351, %5
-  br i1 %356, label %357, label %411
-
-357:                                              ; preds = %355
-  %358 = getelementptr inbounds i8, ptr %4, i64 %351
-  %359 = load i8, ptr %358, align 1, !tbaa !26
-  switch i8 %359, label %411 [
-    i8 101, label %360
-    i8 69, label %360
+271:                                              ; preds = %268, %244, %194, %236, %201, %189, %191
+  %272 = phi i32 [ %185, %201 ], [ %207, %236 ], [ 0, %189 ], [ %185, %194 ], [ %185, %191 ], [ %207, %244 ], [ %207, %268 ]
+  %273 = phi i32 [ %184, %201 ], [ %208, %236 ], [ %184, %189 ], [ %184, %194 ], [ %184, %191 ], [ %208, %244 ], [ %208, %268 ]
+  %274 = phi i64 [ %183, %201 ], [ %206, %236 ], [ %183, %189 ], [ %199, %194 ], [ %183, %191 ], [ %206, %244 ], [ %206, %268 ]
+  %275 = phi i32 [ 6, %201 ], [ 0, %236 ], [ 1, %189 ], [ %200, %194 ], [ 1, %191 ], [ 0, %244 ], [ 0, %268 ]
+  switch i32 %275, label %605 [
+    i32 0, label %276
+    i32 5, label %276
+    i32 6, label %278
   ]
 
-360:                                              ; preds = %357, %357
-  %361 = add nuw nsw i64 %351, 1
-  %362 = icmp ult i64 %361, %5
-  br i1 %362, label %363, label %367
+276:                                              ; preds = %271, %271
+  %277 = icmp ult i64 %274, %5
+  br i1 %277, label %182, label %278
 
-363:                                              ; preds = %360
-  %364 = getelementptr inbounds i8, ptr %4, i64 %361
-  %365 = load i8, ptr %364, align 1, !tbaa !26
-  %366 = icmp eq i8 %365, 45
-  br label %367
+278:                                              ; preds = %271, %276
+  %279 = icmp ult i64 %274, %5
+  br i1 %279, label %280, label %387
 
-367:                                              ; preds = %363, %360
-  %368 = phi i1 [ false, %360 ], [ %366, %363 ]
-  br i1 %362, label %369, label %376
+280:                                              ; preds = %278
+  %281 = getelementptr inbounds i8, ptr %4, i64 %274
+  %282 = load i8, ptr %281, align 1, !tbaa !26
+  %283 = icmp eq i8 %282, 46
+  br i1 %283, label %284, label %387
 
-369:                                              ; preds = %367
-  br i1 %368, label %374, label %370
+284:                                              ; preds = %280
+  %285 = add nuw nsw i64 %274, 1
+  %286 = icmp ult i64 %285, %5
+  br i1 %286, label %287, label %387
 
-370:                                              ; preds = %369
-  %371 = getelementptr inbounds i8, ptr %4, i64 %361
-  %372 = load i8, ptr %371, align 1, !tbaa !26
-  %373 = icmp eq i8 %372, 43
-  br i1 %373, label %374, label %376
+287:                                              ; preds = %284
+  %288 = getelementptr inbounds i8, ptr %11, i64 4
+  %289 = getelementptr inbounds i8, ptr %11, i64 4
+  %290 = getelementptr inbounds i8, ptr %11, i64 4
+  br label %291
 
-374:                                              ; preds = %370, %369
-  %375 = add nuw nsw i64 %351, 2
-  br label %376
+291:                                              ; preds = %287, %385
+  %292 = phi i64 [ %285, %287 ], [ %383, %385 ]
+  %293 = phi i32 [ %273, %287 ], [ %382, %385 ]
+  %294 = phi i64 [ 0, %287 ], [ %381, %385 ]
+  %295 = getelementptr inbounds i8, ptr %4, i64 %292
+  %296 = load i8, ptr %295, align 1, !tbaa !26
+  %297 = icmp eq i8 %296, 95
+  br i1 %297, label %298, label %310
 
-376:                                              ; preds = %374, %370, %367
-  %377 = phi i64 [ %375, %374 ], [ %361, %370 ], [ %361, %367 ]
-  %378 = icmp ult i64 %377, %5
-  br i1 %378, label %379, label %404
+298:                                              ; preds = %291
+  %299 = icmp eq i64 %294, 0
+  br i1 %299, label %380, label %300
 
-379:                                              ; preds = %376, %394
-  %380 = phi i32 [ %396, %394 ], [ 0, %376 ]
-  %381 = phi i64 [ %395, %394 ], [ 0, %376 ]
-  %382 = phi i64 [ %397, %394 ], [ %377, %376 ]
-  %383 = getelementptr inbounds i8, ptr %4, i64 %382
-  %384 = load i8, ptr %383, align 1, !tbaa !26
-  %385 = add i8 %384, -48
-  %386 = icmp ult i8 %385, 10
-  br i1 %386, label %387, label %399
+300:                                              ; preds = %298
+  %301 = add nuw nsw i64 %292, 1
+  %302 = icmp eq i64 %301, %5
+  br i1 %302, label %380, label %303
 
-387:                                              ; preds = %379
-  %388 = icmp slt i64 %381, 100000
-  br i1 %388, label %389, label %394
+303:                                              ; preds = %300
+  %304 = getelementptr inbounds i8, ptr %4, i64 %301
+  %305 = load i8, ptr %304, align 1, !tbaa !26
+  %306 = add i8 %305, -58
+  %307 = icmp ult i8 %306, -10
+  %308 = select i1 %307, i64 %292, i64 %301
+  %309 = select i1 %307, i32 1, i32 7
+  br label %380
 
-389:                                              ; preds = %387
-  %390 = mul nsw i64 %381, 10
-  %391 = add nsw i8 %384, -48
-  %392 = zext i8 %391 to i64
-  %393 = add nsw i64 %390, %392
-  br label %394
+310:                                              ; preds = %291
+  %311 = add i8 %296, -58
+  %312 = icmp ult i8 %311, -10
+  br i1 %312, label %380, label %313
 
-394:                                              ; preds = %389, %387
-  %395 = phi i64 [ %393, %389 ], [ %381, %387 ]
-  %396 = add nuw nsw i32 %380, 1
-  %397 = add i64 %382, 1
-  %398 = icmp eq i64 %397, %5
-  br i1 %398, label %399, label %379
+313:                                              ; preds = %310
+  %314 = add nsw i8 %296, -48
+  %315 = add nuw nsw i64 %292, 1
+  %316 = add nsw i32 %293, 1
+  %317 = add nsw i64 %294, 1
+  %318 = load i32, ptr %11, align 4, !tbaa !34
+  %319 = icmp sgt i32 %318, 0
+  br i1 %319, label %320, label %322
 
-399:                                              ; preds = %379, %394
-  %400 = phi i64 [ %5, %394 ], [ %382, %379 ]
-  %401 = phi i64 [ %395, %394 ], [ %381, %379 ]
-  %402 = phi i32 [ 1, %394 ], [ %380, %379 ]
-  %403 = icmp eq i32 %402, 0
+320:                                              ; preds = %313
+  %321 = zext i32 %318 to i64
+  br label %325
+
+322:                                              ; preds = %325, %313
+  %323 = phi i64 [ 0, %313 ], [ %334, %325 ]
+  %324 = icmp eq i64 %323, 0
+  br i1 %324, label %345, label %337
+
+325:                                              ; preds = %325, %320
+  %326 = phi i64 [ 0, %320 ], [ %335, %325 ]
+  %327 = phi i64 [ 0, %320 ], [ %334, %325 ]
+  %328 = getelementptr inbounds i32, ptr %288, i64 %326
+  %329 = load i32, ptr %328, align 4, !tbaa !4
+  %330 = zext i32 %329 to i64
+  %331 = mul nuw nsw i64 %330, 10
+  %332 = add nuw nsw i64 %331, %327
+  %333 = trunc i64 %332 to i32
+  store i32 %333, ptr %328, align 4, !tbaa !4
+  %334 = lshr i64 %332, 32
+  %335 = add nuw nsw i64 %326, 1
+  %336 = icmp eq i64 %335, %321
+  br i1 %336, label %322, label %325
+
+337:                                              ; preds = %322
+  %338 = icmp eq i32 %318, 1400
+  br i1 %338, label %339, label %340
+
+339:                                              ; preds = %337
+  tail call void @llvm.trap()
+  unreachable
+
+340:                                              ; preds = %337
+  %341 = trunc i64 %323 to i32
+  %342 = add nsw i32 %318, 1
+  store i32 %342, ptr %11, align 4, !tbaa !34
+  %343 = sext i32 %318 to i64
+  %344 = getelementptr inbounds i32, ptr %289, i64 %343
+  store i32 %341, ptr %344, align 4, !tbaa !4
+  br label %345
+
+345:                                              ; preds = %322, %340
+  %346 = icmp eq i8 %314, 0
+  br i1 %346, label %380, label %347
+
+347:                                              ; preds = %345
+  %348 = load i32, ptr %11, align 4, !tbaa !34
+  %349 = tail call i32 @llvm.smax.i32(i32 %348, i32 1)
+  store i32 %349, ptr %11, align 4
+  %350 = sext i32 %348 to i64
+  %351 = zext i32 %349 to i64
+  %352 = zext i8 %314 to i64
+  br label %355
+
+353:                                              ; preds = %363
+  %354 = icmp eq i64 %371, 0
+  br i1 %354, label %380, label %374
+
+355:                                              ; preds = %363, %347
+  %356 = phi i64 [ 0, %347 ], [ %372, %363 ]
+  %357 = phi i64 [ 0, %347 ], [ %371, %363 ]
+  %358 = icmp slt i64 %356, %350
+  br i1 %358, label %359, label %363
+
+359:                                              ; preds = %355
+  %360 = getelementptr inbounds i32, ptr %290, i64 %356
+  %361 = load i32, ptr %360, align 4, !tbaa !4
+  %362 = zext i32 %361 to i64
+  br label %363
+
+363:                                              ; preds = %359, %355
+  %364 = phi i64 [ %362, %359 ], [ 0, %355 ]
+  %365 = icmp eq i64 %356, 0
+  %366 = select i1 %365, i64 %352, i64 0
+  %367 = add nuw nsw i64 %364, %357
+  %368 = add nuw nsw i64 %367, %366
+  %369 = trunc i64 %368 to i32
+  %370 = getelementptr inbounds i32, ptr %290, i64 %356
+  store i32 %369, ptr %370, align 4, !tbaa !4
+  %371 = lshr i64 %368, 32
+  %372 = add nuw nsw i64 %356, 1
+  %373 = icmp eq i64 %372, %351
+  br i1 %373, label %353, label %355
+
+374:                                              ; preds = %353
+  %375 = icmp eq i32 %348, 1400
+  br i1 %375, label %376, label %377
+
+376:                                              ; preds = %374
+  tail call void @llvm.trap()
+  unreachable
+
+377:                                              ; preds = %374
+  %378 = add nuw nsw i32 %349, 1
+  store i32 %378, ptr %11, align 4, !tbaa !34
+  %379 = getelementptr inbounds i32, ptr %290, i64 %351
+  store i32 1, ptr %379, align 4, !tbaa !4
+  br label %380
+
+380:                                              ; preds = %377, %353, %303, %345, %310, %298, %300
+  %381 = phi i64 [ %294, %310 ], [ %317, %345 ], [ 0, %298 ], [ %294, %303 ], [ %294, %300 ], [ %317, %353 ], [ %317, %377 ]
+  %382 = phi i32 [ %293, %310 ], [ %316, %345 ], [ %293, %298 ], [ %293, %303 ], [ %293, %300 ], [ %316, %353 ], [ %316, %377 ]
+  %383 = phi i64 [ %292, %310 ], [ %315, %345 ], [ %292, %298 ], [ %308, %303 ], [ %292, %300 ], [ %315, %353 ], [ %315, %377 ]
+  %384 = phi i32 [ 8, %310 ], [ 0, %345 ], [ 1, %298 ], [ %309, %303 ], [ 1, %300 ], [ 0, %353 ], [ 0, %377 ]
+  switch i32 %384, label %605 [
+    i32 0, label %385
+    i32 7, label %385
+    i32 8, label %387
+  ]
+
+385:                                              ; preds = %380, %380
+  %386 = icmp ult i64 %383, %5
+  br i1 %386, label %291, label %387
+
+387:                                              ; preds = %380, %385, %284, %280, %278
+  %388 = phi i64 [ 0, %280 ], [ 0, %278 ], [ 0, %284 ], [ %381, %385 ], [ %381, %380 ]
+  %389 = phi i32 [ %273, %280 ], [ %273, %278 ], [ %273, %284 ], [ %382, %385 ], [ %382, %380 ]
+  %390 = phi i64 [ %274, %280 ], [ %274, %278 ], [ %285, %284 ], [ %383, %385 ], [ %383, %380 ]
+  %391 = icmp eq i32 %389, 0
+  br i1 %391, label %605, label %392
+
+392:                                              ; preds = %387
+  %393 = icmp ult i64 %390, %5
+  br i1 %393, label %394, label %469
+
+394:                                              ; preds = %392
+  %395 = getelementptr inbounds i8, ptr %4, i64 %390
+  %396 = load i8, ptr %395, align 1, !tbaa !26
+  switch i8 %396, label %469 [
+    i8 101, label %397
+    i8 69, label %397
+  ]
+
+397:                                              ; preds = %394, %394
+  %398 = add nuw nsw i64 %390, 1
+  %399 = icmp ult i64 %398, %5
+  br i1 %399, label %400, label %404
+
+400:                                              ; preds = %397
+  %401 = getelementptr inbounds i8, ptr %4, i64 %398
+  %402 = load i8, ptr %401, align 1, !tbaa !26
+  %403 = icmp eq i8 %402, 45
   br label %404
 
-404:                                              ; preds = %399, %376
-  %405 = phi i64 [ %377, %376 ], [ %400, %399 ]
-  %406 = phi i64 [ 0, %376 ], [ %401, %399 ]
-  %407 = phi i1 [ true, %376 ], [ %403, %399 ]
-  %408 = sub nsw i64 0, %406
-  %409 = select i1 %368, i64 %408, i64 %406
-  %410 = select i1 %407, i64 %406, i64 %409
-  br i1 %407, label %547, label %411
+404:                                              ; preds = %400, %397
+  %405 = phi i1 [ false, %397 ], [ %403, %400 ]
+  br i1 %399, label %406, label %413
 
-411:                                              ; preds = %357, %404, %355
-  %412 = phi i64 [ %405, %404 ], [ %351, %357 ], [ %351, %355 ]
-  %413 = phi i64 [ %410, %404 ], [ 0, %357 ], [ 0, %355 ]
-  %414 = icmp eq i64 %412, %5
-  br i1 %414, label %415, label %547
+406:                                              ; preds = %404
+  br i1 %405, label %411, label %407
 
-415:                                              ; preds = %411
-  %416 = load i32, ptr %11, align 4, !tbaa !34
-  %417 = icmp eq i32 %416, 0
-  br i1 %417, label %418, label %419
+407:                                              ; preds = %406
+  %408 = getelementptr inbounds i8, ptr %4, i64 %398
+  %409 = load i8, ptr %408, align 1, !tbaa !26
+  %410 = icmp eq i8 %409, 43
+  br i1 %410, label %411, label %413
 
-418:                                              ; preds = %415
+411:                                              ; preds = %407, %406
+  %412 = add nuw nsw i64 %390, 2
+  br label %413
+
+413:                                              ; preds = %411, %407, %404
+  %414 = phi i64 [ %412, %411 ], [ %398, %407 ], [ %398, %404 ]
+  %415 = icmp ult i64 %414, %5
+  br i1 %415, label %416, label %458
+
+416:                                              ; preds = %413, %454
+  %417 = phi i32 [ %452, %454 ], [ 0, %413 ]
+  %418 = phi i64 [ %451, %454 ], [ 0, %413 ]
+  %419 = phi i64 [ %450, %454 ], [ %414, %413 ]
+  %420 = getelementptr inbounds i8, ptr %4, i64 %419
+  %421 = load i8, ptr %420, align 1, !tbaa !26
+  %422 = icmp eq i8 %421, 95
+  br i1 %422, label %423, label %435
+
+423:                                              ; preds = %416
+  %424 = icmp eq i32 %417, 0
+  br i1 %424, label %449, label %425
+
+425:                                              ; preds = %423
+  %426 = add nuw nsw i64 %419, 1
+  %427 = icmp eq i64 %426, %5
+  br i1 %427, label %449, label %428
+
+428:                                              ; preds = %425
+  %429 = getelementptr inbounds i8, ptr %4, i64 %426
+  %430 = load i8, ptr %429, align 1, !tbaa !26
+  %431 = add i8 %430, -58
+  %432 = icmp ult i8 %431, -10
+  %433 = select i1 %432, i64 %419, i64 %426
+  %434 = select i1 %432, i32 1, i32 9
+  br label %449
+
+435:                                              ; preds = %416
+  %436 = add i8 %421, -58
+  %437 = icmp ult i8 %436, -10
+  br i1 %437, label %449, label %438
+
+438:                                              ; preds = %435
+  %439 = icmp slt i64 %418, 100000
+  br i1 %439, label %440, label %445
+
+440:                                              ; preds = %438
+  %441 = mul nsw i64 %418, 10
+  %442 = add nsw i8 %421, -48
+  %443 = zext i8 %442 to i64
+  %444 = add nsw i64 %441, %443
+  br label %445
+
+445:                                              ; preds = %440, %438
+  %446 = phi i64 [ %444, %440 ], [ %418, %438 ]
+  %447 = add nsw i32 %417, 1
+  %448 = add nuw nsw i64 %419, 1
+  br label %449
+
+449:                                              ; preds = %428, %435, %423, %425, %445
+  %450 = phi i64 [ %448, %445 ], [ %419, %435 ], [ %419, %423 ], [ %433, %428 ], [ %419, %425 ]
+  %451 = phi i64 [ %446, %445 ], [ %418, %435 ], [ %418, %423 ], [ %418, %428 ], [ %418, %425 ]
+  %452 = phi i32 [ %447, %445 ], [ %417, %435 ], [ 0, %423 ], [ %417, %428 ], [ %417, %425 ]
+  %453 = phi i32 [ 0, %445 ], [ 10, %435 ], [ 1, %423 ], [ %434, %428 ], [ 1, %425 ]
+  switch i32 %453, label %465 [
+    i32 0, label %454
+    i32 9, label %454
+    i32 10, label %456
+  ]
+
+454:                                              ; preds = %449, %449
+  %455 = icmp ult i64 %450, %5
+  br i1 %455, label %416, label %456
+
+456:                                              ; preds = %449, %454
+  %457 = icmp eq i32 %452, 0
+  br label %458
+
+458:                                              ; preds = %456, %413
+  %459 = phi i64 [ %414, %413 ], [ %450, %456 ]
+  %460 = phi i64 [ 0, %413 ], [ %451, %456 ]
+  %461 = phi i1 [ true, %413 ], [ %457, %456 ]
+  br i1 %461, label %465, label %462
+
+462:                                              ; preds = %458
+  %463 = sub nsw i64 0, %460
+  %464 = select i1 %405, i64 %463, i64 %460
+  br label %465
+
+465:                                              ; preds = %449, %458, %462
+  %466 = phi i64 [ %459, %458 ], [ %459, %462 ], [ %450, %449 ]
+  %467 = phi i64 [ %460, %458 ], [ %464, %462 ], [ %451, %449 ]
+  %468 = phi i1 [ false, %458 ], [ true, %462 ], [ false, %449 ]
+  br i1 %468, label %469, label %605
+
+469:                                              ; preds = %394, %465, %392
+  %470 = phi i64 [ %466, %465 ], [ %390, %394 ], [ %390, %392 ]
+  %471 = phi i64 [ %467, %465 ], [ 0, %394 ], [ 0, %392 ]
+  %472 = icmp eq i64 %470, %5
+  br i1 %472, label %473, label %605
+
+473:                                              ; preds = %469
+  %474 = load i32, ptr %11, align 4, !tbaa !34
+  %475 = icmp eq i32 %474, 0
+  br i1 %475, label %476, label %477
+
+476:                                              ; preds = %473
   store i64 0, ptr %0, align 8, !tbaa !158
   store i64 0, ptr %1, align 8, !tbaa !158
   store i64 1, ptr %2, align 8, !tbaa !158
   store i64 0, ptr %3, align 8, !tbaa !158
-  br label %547
+  br label %605
 
-419:                                              ; preds = %415
-  %420 = sub nsw i64 %413, %353
-  %421 = icmp sgt i64 %420, 45
-  br i1 %421, label %547, label %422
+477:                                              ; preds = %473
+  %478 = sub nsw i64 %471, %388
+  %479 = icmp sgt i64 %478, 45
+  br i1 %479, label %605, label %480
 
-422:                                              ; preds = %419
-  %423 = sub nsw i32 -38, %352
-  %424 = sext i32 %423 to i64
-  %425 = icmp slt i64 %420, %424
-  br i1 %425, label %547, label %426
+480:                                              ; preds = %477
+  %481 = sub nsw i32 -38, %389
+  %482 = sext i32 %481 to i64
+  %483 = icmp slt i64 %478, %482
+  br i1 %483, label %605, label %484
 
-426:                                              ; preds = %422
+484:                                              ; preds = %480
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %12, i8 0, i64 5604, i1 false), !alias.scope !507
-  %427 = getelementptr inbounds i8, ptr %12, i64 4
+  %485 = getelementptr inbounds i8, ptr %12, i64 4
   store i32 1, ptr %12, align 4, !tbaa !34, !alias.scope !507
-  store i32 1, ptr %427, align 4, !tbaa !4, !alias.scope !507
-  %428 = icmp sgt i64 %420, 0
-  br i1 %428, label %429, label %431
+  store i32 1, ptr %485, align 4, !tbaa !4, !alias.scope !507
+  %486 = icmp sgt i64 %478, 0
+  br i1 %486, label %487, label %489
 
-429:                                              ; preds = %426
-  %430 = trunc i64 %420 to i32
-  call fastcc void @power(ptr noundef %11, i32 noundef 10, i32 noundef %430) #29
-  br label %436
+487:                                              ; preds = %484
+  %488 = trunc i64 %478 to i32
+  call fastcc void @power(ptr noundef %11, i32 noundef 10, i32 noundef %488) #29
+  br label %494
 
-431:                                              ; preds = %426
-  %432 = icmp slt i64 %420, 0
-  br i1 %432, label %433, label %436
+489:                                              ; preds = %484
+  %490 = icmp slt i64 %478, 0
+  br i1 %490, label %491, label %494
 
-433:                                              ; preds = %431
-  %434 = trunc i64 %420 to i32
-  %435 = sub i32 0, %434
-  call fastcc void @power(ptr noundef %12, i32 noundef 10, i32 noundef %435) #29
-  br label %436
+491:                                              ; preds = %489
+  %492 = trunc i64 %478 to i32
+  %493 = sub i32 0, %492
+  call fastcc void @power(ptr noundef %12, i32 noundef 10, i32 noundef %493) #29
+  br label %494
 
-436:                                              ; preds = %431, %433, %429
+494:                                              ; preds = %489, %491, %487
   call fastcc void @tsuzuri_rat_reduce_big(ptr noundef %11, ptr noundef %12) #29
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %13, i8 0, i64 5604, i1 false), !alias.scope !510
-  %437 = getelementptr inbounds i8, ptr %13, i64 4
-  br label %438
+  %495 = getelementptr inbounds i8, ptr %13, i64 4
+  br label %496
 
-438:                                              ; preds = %438, %436
-  %439 = phi i128 [ %18, %436 ], [ %445, %438 ]
-  %440 = trunc i128 %439 to i32
-  %441 = load i32, ptr %13, align 4, !tbaa !34, !alias.scope !510
-  %442 = add nsw i32 %441, 1
-  store i32 %442, ptr %13, align 4, !tbaa !34, !alias.scope !510
-  %443 = sext i32 %441 to i64
-  %444 = getelementptr inbounds i32, ptr %437, i64 %443
-  store i32 %440, ptr %444, align 4, !tbaa !4, !alias.scope !510
-  %445 = lshr i128 %439, 32
-  %446 = icmp eq i128 %445, 0
-  br i1 %446, label %447, label %438
+496:                                              ; preds = %496, %494
+  %497 = phi i128 [ %18, %494 ], [ %503, %496 ]
+  %498 = trunc i128 %497 to i32
+  %499 = load i32, ptr %13, align 4, !tbaa !34, !alias.scope !510
+  %500 = add nsw i32 %499, 1
+  store i32 %500, ptr %13, align 4, !tbaa !34, !alias.scope !510
+  %501 = sext i32 %499 to i64
+  %502 = getelementptr inbounds i32, ptr %495, i64 %501
+  store i32 %498, ptr %502, align 4, !tbaa !4, !alias.scope !510
+  %503 = lshr i128 %497, 32
+  %504 = icmp eq i128 %503, 0
+  br i1 %504, label %505, label %496
 
-447:                                              ; preds = %438
-  %448 = load i32, ptr %11, align 4, !tbaa !34
-  %449 = load i32, ptr %13, align 4, !tbaa !34
-  %450 = icmp eq i32 %448, %449
-  br i1 %450, label %451, label %453
+505:                                              ; preds = %496
+  %506 = load i32, ptr %11, align 4, !tbaa !34
+  %507 = load i32, ptr %13, align 4, !tbaa !34
+  %508 = icmp eq i32 %506, %507
+  br i1 %508, label %509, label %511
 
-451:                                              ; preds = %447
-  %452 = sext i32 %448 to i64
-  br label %456
+509:                                              ; preds = %505
+  %510 = sext i32 %506 to i64
+  br label %514
 
-453:                                              ; preds = %447
-  %454 = icmp slt i32 %448, %449
-  %455 = select i1 %454, i32 -1, i32 1
-  br label %469
+511:                                              ; preds = %505
+  %512 = icmp slt i32 %506, %507
+  %513 = select i1 %512, i32 -1, i32 1
+  br label %527
 
-456:                                              ; preds = %459, %451
-  %457 = phi i64 [ %452, %451 ], [ %460, %459 ]
-  %458 = icmp eq i64 %457, 0
-  br i1 %458, label %469, label %459
+514:                                              ; preds = %517, %509
+  %515 = phi i64 [ %510, %509 ], [ %518, %517 ]
+  %516 = icmp eq i64 %515, 0
+  br i1 %516, label %527, label %517
 
-459:                                              ; preds = %456
-  %460 = add nsw i64 %457, -1
-  %461 = getelementptr i32, ptr %11, i64 %457
-  %462 = load i32, ptr %461, align 4, !tbaa !4
-  %463 = getelementptr i32, ptr %13, i64 %457
-  %464 = load i32, ptr %463, align 4, !tbaa !4
-  %465 = icmp eq i32 %462, %464
-  br i1 %465, label %456, label %466
+517:                                              ; preds = %514
+  %518 = add nsw i64 %515, -1
+  %519 = getelementptr i32, ptr %11, i64 %515
+  %520 = load i32, ptr %519, align 4, !tbaa !4
+  %521 = getelementptr i32, ptr %13, i64 %515
+  %522 = load i32, ptr %521, align 4, !tbaa !4
+  %523 = icmp eq i32 %520, %522
+  br i1 %523, label %514, label %524
 
-466:                                              ; preds = %459
-  %467 = icmp ult i32 %462, %464
-  %468 = select i1 %467, i32 -1, i32 1
-  br label %469
+524:                                              ; preds = %517
+  %525 = icmp ult i32 %520, %522
+  %526 = select i1 %525, i32 -1, i32 1
+  br label %527
 
-469:                                              ; preds = %456, %453, %466
-  %470 = phi i32 [ %455, %453 ], [ %468, %466 ], [ 0, %456 ]
-  %471 = icmp sgt i32 %470, 0
-  br i1 %471, label %545, label %472
+527:                                              ; preds = %514, %511, %524
+  %528 = phi i32 [ %513, %511 ], [ %526, %524 ], [ 0, %514 ]
+  %529 = icmp sgt i32 %528, 0
+  br i1 %529, label %603, label %530
 
-472:                                              ; preds = %469
-  %473 = load i32, ptr %12, align 4, !tbaa !34
-  %474 = icmp eq i32 %473, %449
-  br i1 %474, label %475, label %477
+530:                                              ; preds = %527
+  %531 = load i32, ptr %12, align 4, !tbaa !34
+  %532 = icmp eq i32 %531, %507
+  br i1 %532, label %533, label %535
 
-475:                                              ; preds = %472
-  %476 = sext i32 %473 to i64
-  br label %480
+533:                                              ; preds = %530
+  %534 = sext i32 %531 to i64
+  br label %538
 
-477:                                              ; preds = %472
-  %478 = icmp slt i32 %473, %449
-  %479 = select i1 %478, i32 -1, i32 1
-  br label %493
+535:                                              ; preds = %530
+  %536 = icmp slt i32 %531, %507
+  %537 = select i1 %536, i32 -1, i32 1
+  br label %551
 
-480:                                              ; preds = %483, %475
-  %481 = phi i64 [ %476, %475 ], [ %484, %483 ]
-  %482 = icmp eq i64 %481, 0
-  br i1 %482, label %493, label %483
+538:                                              ; preds = %541, %533
+  %539 = phi i64 [ %534, %533 ], [ %542, %541 ]
+  %540 = icmp eq i64 %539, 0
+  br i1 %540, label %551, label %541
 
-483:                                              ; preds = %480
-  %484 = add nsw i64 %481, -1
-  %485 = getelementptr i32, ptr %12, i64 %481
-  %486 = load i32, ptr %485, align 4, !tbaa !4
-  %487 = getelementptr i32, ptr %13, i64 %481
-  %488 = load i32, ptr %487, align 4, !tbaa !4
-  %489 = icmp eq i32 %486, %488
-  br i1 %489, label %480, label %490
+541:                                              ; preds = %538
+  %542 = add nsw i64 %539, -1
+  %543 = getelementptr i32, ptr %12, i64 %539
+  %544 = load i32, ptr %543, align 4, !tbaa !4
+  %545 = getelementptr i32, ptr %13, i64 %539
+  %546 = load i32, ptr %545, align 4, !tbaa !4
+  %547 = icmp eq i32 %544, %546
+  br i1 %547, label %538, label %548
 
-490:                                              ; preds = %483
-  %491 = icmp ult i32 %486, %488
-  %492 = select i1 %491, i32 -1, i32 1
-  br label %493
+548:                                              ; preds = %541
+  %549 = icmp ult i32 %544, %546
+  %550 = select i1 %549, i32 -1, i32 1
+  br label %551
 
-493:                                              ; preds = %480, %477, %490
-  %494 = phi i32 [ %479, %477 ], [ %492, %490 ], [ 0, %480 ]
-  %495 = icmp sgt i32 %494, 0
-  br i1 %495, label %545, label %496
+551:                                              ; preds = %538, %535, %548
+  %552 = phi i32 [ %537, %535 ], [ %550, %548 ], [ 0, %538 ]
+  %553 = icmp sgt i32 %552, 0
+  br i1 %553, label %603, label %554
 
-496:                                              ; preds = %493
-  %497 = icmp sgt i32 %448, 4
-  br i1 %497, label %502, label %498
+554:                                              ; preds = %551
+  %555 = icmp sgt i32 %506, 4
+  br i1 %555, label %560, label %556
 
-498:                                              ; preds = %496
-  %499 = icmp eq i32 %448, 0
-  br i1 %499, label %513, label %500
+556:                                              ; preds = %554
+  %557 = icmp eq i32 %506, 0
+  br i1 %557, label %571, label %558
 
-500:                                              ; preds = %498
-  %501 = sext i32 %448 to i64
-  br label %503
+558:                                              ; preds = %556
+  %559 = sext i32 %506 to i64
+  br label %561
 
-502:                                              ; preds = %496
+560:                                              ; preds = %554
   tail call void @llvm.trap()
   unreachable
 
-503:                                              ; preds = %503, %500
-  %504 = phi i64 [ %501, %500 ], [ %506, %503 ]
-  %505 = phi i128 [ 0, %500 ], [ %511, %503 ]
-  %506 = add nsw i64 %504, -1
-  %507 = shl i128 %505, 32
-  %508 = getelementptr i32, ptr %11, i64 %504
-  %509 = load i32, ptr %508, align 4, !tbaa !4
-  %510 = zext i32 %509 to i128
-  %511 = or i128 %507, %510
-  %512 = icmp eq i64 %506, 0
-  br i1 %512, label %513, label %503
+561:                                              ; preds = %561, %558
+  %562 = phi i64 [ %559, %558 ], [ %564, %561 ]
+  %563 = phi i128 [ 0, %558 ], [ %569, %561 ]
+  %564 = add nsw i64 %562, -1
+  %565 = shl i128 %563, 32
+  %566 = getelementptr i32, ptr %11, i64 %562
+  %567 = load i32, ptr %566, align 4, !tbaa !4
+  %568 = zext i32 %567 to i128
+  %569 = or i128 %565, %568
+  %570 = icmp eq i64 %564, 0
+  br i1 %570, label %571, label %561
 
-513:                                              ; preds = %503, %498
-  %514 = phi i128 [ 0, %498 ], [ %511, %503 ]
-  %515 = icmp sgt i32 %473, 4
-  br i1 %515, label %520, label %516
+571:                                              ; preds = %561, %556
+  %572 = phi i128 [ 0, %556 ], [ %569, %561 ]
+  %573 = icmp sgt i32 %531, 4
+  br i1 %573, label %578, label %574
 
-516:                                              ; preds = %513
-  %517 = icmp eq i32 %473, 0
-  br i1 %517, label %535, label %518
+574:                                              ; preds = %571
+  %575 = icmp eq i32 %531, 0
+  br i1 %575, label %593, label %576
 
-518:                                              ; preds = %516
-  %519 = sext i32 %473 to i64
-  br label %521
+576:                                              ; preds = %574
+  %577 = sext i32 %531 to i64
+  br label %579
 
-520:                                              ; preds = %513
+578:                                              ; preds = %571
   tail call void @llvm.trap()
   unreachable
 
-521:                                              ; preds = %521, %518
-  %522 = phi i64 [ %519, %518 ], [ %524, %521 ]
-  %523 = phi i128 [ 0, %518 ], [ %529, %521 ]
-  %524 = add nsw i64 %522, -1
-  %525 = shl i128 %523, 32
-  %526 = getelementptr i32, ptr %12, i64 %522
-  %527 = load i32, ptr %526, align 4, !tbaa !4
-  %528 = zext i32 %527 to i128
-  %529 = or i128 %525, %528
-  %530 = icmp eq i64 %524, 0
-  br i1 %530, label %531, label %521
+579:                                              ; preds = %579, %576
+  %580 = phi i64 [ %577, %576 ], [ %582, %579 ]
+  %581 = phi i128 [ 0, %576 ], [ %587, %579 ]
+  %582 = add nsw i64 %580, -1
+  %583 = shl i128 %581, 32
+  %584 = getelementptr i32, ptr %12, i64 %580
+  %585 = load i32, ptr %584, align 4, !tbaa !4
+  %586 = zext i32 %585 to i128
+  %587 = or i128 %583, %586
+  %588 = icmp eq i64 %582, 0
+  br i1 %588, label %589, label %579
 
-531:                                              ; preds = %521
-  %532 = trunc i128 %529 to i64
-  %533 = lshr i128 %525, 64
-  %534 = trunc i128 %533 to i64
-  br label %535
+589:                                              ; preds = %579
+  %590 = trunc i128 %587 to i64
+  %591 = lshr i128 %583, 64
+  %592 = trunc i128 %591 to i64
+  br label %593
 
-535:                                              ; preds = %531, %516
-  %536 = phi i64 [ 0, %516 ], [ %532, %531 ]
-  %537 = phi i64 [ 0, %516 ], [ %534, %531 ]
-  %538 = sub i128 0, %514
-  %539 = select i1 %36, i128 %538, i128 %514
-  %540 = icmp eq i32 %6, 64
-  %541 = trunc i128 %539 to i64
-  %542 = lshr i128 %539, 64
-  %543 = trunc i128 %542 to i64
-  %544 = select i1 %540, i64 0, i64 %543
-  store i64 %541, ptr %0, align 8, !tbaa !158
-  store i64 %544, ptr %1, align 8, !tbaa !158
-  store i64 %536, ptr %2, align 8, !tbaa !158
-  store i64 %537, ptr %3, align 8, !tbaa !158
-  br label %545
+593:                                              ; preds = %589, %574
+  %594 = phi i64 [ 0, %574 ], [ %590, %589 ]
+  %595 = phi i64 [ 0, %574 ], [ %592, %589 ]
+  %596 = sub i128 0, %572
+  %597 = select i1 %36, i128 %596, i128 %572
+  %598 = icmp eq i32 %6, 64
+  %599 = trunc i128 %597 to i64
+  %600 = lshr i128 %597, 64
+  %601 = trunc i128 %600 to i64
+  %602 = select i1 %598, i64 0, i64 %601
+  store i64 %599, ptr %0, align 8, !tbaa !158
+  store i64 %602, ptr %1, align 8, !tbaa !158
+  store i64 %594, ptr %2, align 8, !tbaa !158
+  store i64 %595, ptr %3, align 8, !tbaa !158
+  br label %603
 
-545:                                              ; preds = %469, %493, %535
-  %546 = phi i32 [ 1, %535 ], [ 0, %493 ], [ 0, %469 ]
+603:                                              ; preds = %527, %551, %593
+  %604 = phi i32 [ 1, %593 ], [ 0, %551 ], [ 0, %527 ]
   call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
   call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
-  br label %547
+  br label %605
 
-547:                                              ; preds = %418, %404, %411, %419, %422, %545, %350
-  %548 = phi i32 [ 0, %350 ], [ 0, %404 ], [ 0, %411 ], [ 1, %418 ], [ %546, %545 ], [ 0, %422 ], [ 0, %419 ]
+605:                                              ; preds = %271, %380, %476, %465, %469, %477, %480, %603, %387
+  %606 = phi i32 [ 0, %380 ], [ 0, %477 ], [ 0, %387 ], [ 0, %465 ], [ 0, %469 ], [ 1, %476 ], [ %604, %603 ], [ 0, %480 ], [ 0, %271 ]
   call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
-  br label %549
+  br label %607
 
-549:                                              ; preds = %26, %40, %42, %174, %176, %547, %7
-  %550 = phi i32 [ 0, %7 ], [ 0, %176 ], [ 0, %40 ], [ %175, %174 ], [ 0, %42 ], [ %548, %547 ], [ 0, %26 ]
-  ret i32 %550
+607:                                              ; preds = %26, %40, %42, %174, %176, %605, %7
+  %608 = phi i32 [ 0, %7 ], [ 0, %176 ], [ 0, %40 ], [ %175, %174 ], [ 0, %42 ], [ %606, %605 ], [ 0, %26 ]
+  ret i32 %608
 }
 
 ; Function Attrs: nounwind memory(argmem: readwrite, inaccessiblemem: write)
 define internal fastcc i32 @tsuzuri_rat_parse_uint(ptr noundef readonly %0, i64 noundef %1, ptr noundef nonnull %2) unnamed_addr #2 {
   %4 = icmp eq i64 %1, 0
-  br i1 %4, label %90, label %5
+  br i1 %4, label %110, label %5
 
 5:                                                ; preds = %3
   tail call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %2, i8 0, i64 5604, i1 false)
@@ -34113,143 +34339,176 @@ define internal fastcc i32 @tsuzuri_rat_parse_uint(ptr noundef readonly %0, i64 
   %8 = getelementptr inbounds i8, ptr %2, i64 4
   br label %9
 
-9:                                                ; preds = %5, %85
-  %10 = phi i64 [ 0, %5 ], [ %86, %85 ]
-  %11 = getelementptr inbounds i8, ptr %0, i64 %10
-  %12 = load i8, ptr %11, align 1, !tbaa !26
-  %13 = add i8 %12, -48
-  %14 = icmp ult i8 %13, 10
-  br i1 %14, label %15, label %88
+9:                                                ; preds = %5, %102
+  %10 = phi i32 [ 0, %5 ], [ %101, %102 ]
+  %11 = phi i64 [ 0, %5 ], [ %103, %102 ]
+  %12 = getelementptr inbounds i8, ptr %0, i64 %11
+  %13 = load i8, ptr %12, align 1, !tbaa !26
+  %14 = icmp eq i8 %13, 95
+  br i1 %14, label %15, label %26
 
 15:                                               ; preds = %9
-  %16 = zext i8 %12 to i32
-  %17 = load i32, ptr %2, align 4, !tbaa !34
-  %18 = icmp sgt i32 %17, 0
-  br i1 %18, label %19, label %21
+  %16 = icmp eq i32 %10, 0
+  br i1 %16, label %99, label %17
 
-19:                                               ; preds = %15
-  %20 = zext i32 %17 to i64
-  br label %24
+17:                                               ; preds = %15
+  %18 = add nuw i64 %11, 1
+  %19 = icmp eq i64 %18, %1
+  br i1 %19, label %99, label %20
 
-21:                                               ; preds = %24, %15
-  %22 = phi i64 [ 0, %15 ], [ %33, %24 ]
-  %23 = icmp eq i64 %22, 0
-  br i1 %23, label %44, label %36
+20:                                               ; preds = %17
+  %21 = getelementptr inbounds i8, ptr %0, i64 %18
+  %22 = load i8, ptr %21, align 1, !tbaa !26
+  %23 = add i8 %22, -58
+  %24 = icmp ult i8 %23, -10
+  %25 = select i1 %24, i32 1, i32 4
+  br label %99
 
-24:                                               ; preds = %24, %19
-  %25 = phi i64 [ 0, %19 ], [ %34, %24 ]
-  %26 = phi i64 [ 0, %19 ], [ %33, %24 ]
-  %27 = getelementptr inbounds i32, ptr %6, i64 %25
-  %28 = load i32, ptr %27, align 4, !tbaa !4
-  %29 = zext i32 %28 to i64
-  %30 = mul nuw nsw i64 %29, 10
-  %31 = add nuw nsw i64 %30, %26
-  %32 = trunc i64 %31 to i32
-  store i32 %32, ptr %27, align 4, !tbaa !4
-  %33 = lshr i64 %31, 32
-  %34 = add nuw nsw i64 %25, 1
-  %35 = icmp eq i64 %34, %20
-  br i1 %35, label %21, label %24
+26:                                               ; preds = %9
+  %27 = add i8 %13, -58
+  %28 = icmp ult i8 %27, -10
+  br i1 %28, label %99, label %29
 
-36:                                               ; preds = %21
-  %37 = icmp eq i32 %17, 1400
-  br i1 %37, label %38, label %39
+29:                                               ; preds = %26
+  %30 = add nsw i32 %10, 1
+  %31 = load i32, ptr %2, align 4, !tbaa !34
+  %32 = icmp sgt i32 %31, 0
+  br i1 %32, label %33, label %35
 
-38:                                               ; preds = %36
+33:                                               ; preds = %29
+  %34 = zext i32 %31 to i64
+  br label %38
+
+35:                                               ; preds = %38, %29
+  %36 = phi i64 [ 0, %29 ], [ %47, %38 ]
+  %37 = icmp eq i64 %36, 0
+  br i1 %37, label %58, label %50
+
+38:                                               ; preds = %38, %33
+  %39 = phi i64 [ 0, %33 ], [ %48, %38 ]
+  %40 = phi i64 [ 0, %33 ], [ %47, %38 ]
+  %41 = getelementptr inbounds i32, ptr %6, i64 %39
+  %42 = load i32, ptr %41, align 4, !tbaa !4
+  %43 = zext i32 %42 to i64
+  %44 = mul nuw nsw i64 %43, 10
+  %45 = add nuw nsw i64 %44, %40
+  %46 = trunc i64 %45 to i32
+  store i32 %46, ptr %41, align 4, !tbaa !4
+  %47 = lshr i64 %45, 32
+  %48 = add nuw nsw i64 %39, 1
+  %49 = icmp eq i64 %48, %34
+  br i1 %49, label %35, label %38
+
+50:                                               ; preds = %35
+  %51 = icmp eq i32 %31, 1400
+  br i1 %51, label %52, label %53
+
+52:                                               ; preds = %50
   tail call void @llvm.trap()
   unreachable
 
-39:                                               ; preds = %36
-  %40 = trunc i64 %22 to i32
-  %41 = add nsw i32 %17, 1
-  store i32 %41, ptr %2, align 4, !tbaa !34
-  %42 = sext i32 %17 to i64
-  %43 = getelementptr inbounds i32, ptr %7, i64 %42
-  store i32 %40, ptr %43, align 4, !tbaa !4
-  br label %44
+53:                                               ; preds = %50
+  %54 = trunc i64 %36 to i32
+  %55 = add nsw i32 %31, 1
+  store i32 %55, ptr %2, align 4, !tbaa !34
+  %56 = sext i32 %31 to i64
+  %57 = getelementptr inbounds i32, ptr %7, i64 %56
+  store i32 %54, ptr %57, align 4, !tbaa !4
+  br label %58
 
-44:                                               ; preds = %21, %39
-  %45 = add nsw i32 %16, -48
-  %46 = icmp eq i32 %45, 0
-  br i1 %46, label %85, label %47
+58:                                               ; preds = %35, %53
+  %59 = add nsw i8 %13, -48
+  %60 = icmp eq i8 %59, 0
+  br i1 %60, label %99, label %61
 
-47:                                               ; preds = %44
-  %48 = load i32, ptr %2, align 4, !tbaa !34
-  %49 = icmp slt i32 %48, 1
-  br i1 %49, label %50, label %51
+61:                                               ; preds = %58
+  %62 = load i32, ptr %2, align 4, !tbaa !34
+  %63 = icmp slt i32 %62, 1
+  br i1 %63, label %64, label %65
 
-50:                                               ; preds = %47
+64:                                               ; preds = %61
   store i32 1, ptr %2, align 4, !tbaa !34
-  br label %51
+  br label %65
 
-51:                                               ; preds = %50, %47
-  %52 = load i32, ptr %2, align 4, !tbaa !34
-  %53 = icmp sgt i32 %52, 0
-  br i1 %53, label %54, label %85
+65:                                               ; preds = %64, %61
+  %66 = load i32, ptr %2, align 4, !tbaa !34
+  %67 = icmp sgt i32 %66, 0
+  br i1 %67, label %68, label %99
 
-54:                                               ; preds = %51
-  %55 = sext i32 %48 to i64
-  %56 = zext i32 %52 to i64
-  %57 = zext i32 %45 to i64
-  br label %60
+68:                                               ; preds = %65
+  %69 = sext i32 %62 to i64
+  %70 = zext i32 %66 to i64
+  %71 = zext i8 %59 to i64
+  br label %74
 
-58:                                               ; preds = %68
-  %59 = icmp eq i64 %76, 0
-  br i1 %59, label %85, label %79
+72:                                               ; preds = %82
+  %73 = icmp eq i64 %90, 0
+  br i1 %73, label %99, label %93
 
-60:                                               ; preds = %68, %54
-  %61 = phi i64 [ 0, %54 ], [ %77, %68 ]
-  %62 = phi i64 [ 0, %54 ], [ %76, %68 ]
-  %63 = icmp slt i64 %61, %55
-  br i1 %63, label %64, label %68
+74:                                               ; preds = %82, %68
+  %75 = phi i64 [ 0, %68 ], [ %91, %82 ]
+  %76 = phi i64 [ 0, %68 ], [ %90, %82 ]
+  %77 = icmp slt i64 %75, %69
+  br i1 %77, label %78, label %82
 
-64:                                               ; preds = %60
-  %65 = getelementptr inbounds i32, ptr %8, i64 %61
-  %66 = load i32, ptr %65, align 4, !tbaa !4
-  %67 = zext i32 %66 to i64
-  br label %68
+78:                                               ; preds = %74
+  %79 = getelementptr inbounds i32, ptr %8, i64 %75
+  %80 = load i32, ptr %79, align 4, !tbaa !4
+  %81 = zext i32 %80 to i64
+  br label %82
 
-68:                                               ; preds = %64, %60
-  %69 = phi i64 [ %67, %64 ], [ 0, %60 ]
-  %70 = icmp eq i64 %61, 0
-  %71 = select i1 %70, i64 %57, i64 0
-  %72 = add nuw nsw i64 %69, %62
-  %73 = add nuw nsw i64 %72, %71
-  %74 = trunc i64 %73 to i32
-  %75 = getelementptr inbounds i32, ptr %8, i64 %61
-  store i32 %74, ptr %75, align 4, !tbaa !4
-  %76 = lshr i64 %73, 32
-  %77 = add nuw nsw i64 %61, 1
-  %78 = icmp eq i64 %77, %56
-  br i1 %78, label %58, label %60
+82:                                               ; preds = %78, %74
+  %83 = phi i64 [ %81, %78 ], [ 0, %74 ]
+  %84 = icmp eq i64 %75, 0
+  %85 = select i1 %84, i64 %71, i64 0
+  %86 = add nuw nsw i64 %83, %76
+  %87 = add nuw nsw i64 %86, %85
+  %88 = trunc i64 %87 to i32
+  %89 = getelementptr inbounds i32, ptr %8, i64 %75
+  store i32 %88, ptr %89, align 4, !tbaa !4
+  %90 = lshr i64 %87, 32
+  %91 = add nuw nsw i64 %75, 1
+  %92 = icmp eq i64 %91, %70
+  br i1 %92, label %72, label %74
 
-79:                                               ; preds = %58
-  %80 = icmp eq i32 %52, 1400
-  br i1 %80, label %81, label %82
+93:                                               ; preds = %72
+  %94 = icmp eq i32 %66, 1400
+  br i1 %94, label %95, label %96
 
-81:                                               ; preds = %79
+95:                                               ; preds = %93
   tail call void @llvm.trap()
   unreachable
 
-82:                                               ; preds = %79
-  %83 = add nuw nsw i32 %52, 1
-  store i32 %83, ptr %2, align 4, !tbaa !34
-  %84 = getelementptr inbounds i32, ptr %8, i64 %56
-  store i32 1, ptr %84, align 4, !tbaa !4
-  br label %85
+96:                                               ; preds = %93
+  %97 = add nuw nsw i32 %66, 1
+  store i32 %97, ptr %2, align 4, !tbaa !34
+  %98 = getelementptr inbounds i32, ptr %8, i64 %70
+  store i32 1, ptr %98, align 4, !tbaa !4
+  br label %99
 
-85:                                               ; preds = %82, %58, %51, %44
-  %86 = add nuw i64 %10, 1
-  %87 = icmp eq i64 %86, %1
-  br i1 %87, label %88, label %9
+99:                                               ; preds = %96, %72, %65, %20, %58, %26, %15, %17
+  %100 = phi i32 [ 1, %26 ], [ 0, %58 ], [ 1, %15 ], [ %25, %20 ], [ 1, %17 ], [ 0, %65 ], [ 0, %72 ], [ 0, %96 ]
+  %101 = phi i32 [ %10, %26 ], [ %30, %58 ], [ 0, %15 ], [ %10, %20 ], [ %10, %17 ], [ %30, %65 ], [ %30, %72 ], [ %30, %96 ]
+  switch i32 %100, label %105 [
+    i32 0, label %102
+    i32 4, label %102
+  ]
 
-88:                                               ; preds = %9, %85
-  %89 = zext i1 %14 to i32
-  br label %90
+102:                                              ; preds = %99, %99
+  %103 = add nuw i64 %11, 1
+  %104 = icmp eq i64 %103, %1
+  br i1 %104, label %105, label %9
 
-90:                                               ; preds = %88, %3
-  %91 = phi i32 [ 0, %3 ], [ %89, %88 ]
-  ret i32 %91
+105:                                              ; preds = %102, %99
+  %106 = phi i1 [ true, %102 ], [ false, %99 ]
+  %107 = icmp sgt i32 %101, 0
+  %108 = select i1 %106, i1 %107, i1 false
+  %109 = zext i1 %108 to i32
+  br label %110
+
+110:                                              ; preds = %3, %105
+  %111 = phi i32 [ %109, %105 ], [ 0, %3 ]
+  ret i32 %111
 }
 
 ; Function Attrs: nounwind memory(argmem: readwrite, inaccessiblemem: write)

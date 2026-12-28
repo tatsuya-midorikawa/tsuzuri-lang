@@ -2199,14 +2199,14 @@ fn fixed_binary(
         Add => left.wrapping_add(right),
         Subtract => left.wrapping_sub(right),
         Remainder => {
-            if right == 0 || (left == 1u128 << (bits - 1) && right == mask(bits)) {
+            if right == 0 {
                 return Err(failure(
                     DiagnosticKind::ConstEvaluationTrapped,
                     span,
                     "const division trapped on zero or signed overflow; use a nonzero divisor without overflow",
                 ));
             }
-            (sl % sr) as u128
+            if sr == -1 { 0 } else { (sl % sr) as u128 }
         }
         Multiply => {
             let neg = (sl < 0) ^ (sr < 0);
