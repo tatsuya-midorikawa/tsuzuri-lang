@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 関連 | [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md)（`arange_*` の式を決めた）, [D09](_completed/D09-regex-unicode.md)（`Regex` の誤りの表を文書に載せると決めた）, [GB69](GB69-tensor-stack-cov-arange-edge-arguments.md)（同じ `arange_f64` で、商が 0 に丸められて空になる不具合を直す）, [GC07](GC07-language-reference-contradictions.md)（`tensor.md` の `Tensor.diagonal` の説明を直す）, [PR90](../_perfs/PR90-regex-find-all-quadratic-docs.md)・[PR89](../_perfs/PR89-regex-captures-cost-behind-match.md)・[GD17](_completed/GD17-regex-nullable-loop-priority.md)（`regex.md` の計算量と優先順位の文を直す）, [GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md)（別の文書の食い違いを直す） |
+| 関連 | [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md)（`arange_*` の式を決めた）, [D09](_completed/D09-regex-unicode.md)（`Regex` の誤りの表を文書に載せると決めた）, [GB69](_completed/GB69-tensor-stack-cov-arange-edge-arguments.md)（同じ `arange_f64` で、商が 0 に丸められて空になる不具合を直す）, [GC07](GC07-language-reference-contradictions.md)（`tensor.md` の `Tensor.diagonal` の説明を直す）, [PR90](../_perfs/PR90-regex-find-all-quadratic-docs.md)・[PR89](../_perfs/_completed/PR89-regex-captures-cost-behind-match.md)・[GD17](_completed/GD17-regex-nullable-loop-priority.md)（`regex.md` の計算量と優先順位の文を直す）, [GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md)（別の文書の食い違いを直す） |
 | 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -171,7 +171,7 @@ let exact_fourth_element_is_inside () : Lemma (start_u + 3 * step_u < stop_u)
    その後に、メッセージを出力する実行例を 1 つ足します。`"(a"` を渡して `$"{err.kind} {err.offset}: {err.message}"` を出力すると、`Syntax 0: unclosed group; add ')'` になります。
 4. `docs/language/05-control-and-expressions.md:1562` と `std/Regex.tz:2398` は、一覧が戻れば正しくなるので変えません。
 
-[PR89](../_perfs/PR89-regex-captures-cost-behind-match.md)・[PR90](../_perfs/PR90-regex-find-all-quadratic-docs.md)・[GD17](_completed/GD17-regex-nullable-loop-priority.md) も `regex.md` を変えますが、3 行目・10 行目と優先順位の文で、この節とは重なりません。
+[PR89](../_perfs/_completed/PR89-regex-captures-cost-behind-match.md)・[PR90](../_perfs/PR90-regex-find-all-quadratic-docs.md)・[GD17](_completed/GD17-regex-nullable-loop-priority.md) も `regex.md` を変えますが、3 行目・10 行目と優先順位の文で、この節とは重なりません。
 
 ## 受け入れ条件
 
@@ -198,7 +198,7 @@ let exact_fourth_element_is_inside () : Lemma (start_u + 3 * step_u < stop_u)
 
 ## 対象外
 
-- `arange_f64` が、商が 0 に丸められると空になること（[GB69](GB69-tensor-stack-cov-arange-edge-arguments.md) の C）。
-- `Regex` の計算量の説明（[PR90](../_perfs/PR90-regex-find-all-quadratic-docs.md)、[PR89](../_perfs/PR89-regex-captures-cost-behind-match.md)）と、`7052b18d` で同じく消えた、他の正規表現との違いの表。言語仕様はこの表を参照していません。
+- `arange_f64` が、商が 0 に丸められると空になること（[GB69](_completed/GB69-tensor-stack-cov-arange-edge-arguments.md) の C）。
+- `Regex` の計算量の説明（[PR90](../_perfs/PR90-regex-find-all-quadratic-docs.md)、[PR89](../_perfs/_completed/PR89-regex-captures-cost-behind-match.md)）と、`7052b18d` で同じく消えた、他の正規表現との違いの表。言語仕様はこの表を参照していません。
 - `Regex.compile` のメッセージ・`offset`・上限の値の変更。空の本体の回数指定でコンパイルが終わらない問題は [PR84](../_perfs/_completed/PR84-regex-counted-empty-body-compile-time.md) で直します。
 - `linspace`・`linspace_open`・`logspace`・`geomspace` の値。
