@@ -717,3 +717,284 @@ test "check short circuit paths" =
         }
     }
 }
+
+#[test]
+fn pm34_pure_heap_buffer_early_free_respects_borrows_user_drop_rc_counting_and_wasm_heap() {
+    let emit_with_allocator = |source: &str, wasm: bool, allocator: llvm::Allocator| -> String {
+        let module = analyze(source)
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+        let options = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir = llvm::emit_with_drop_plan(&module, options, DropPlanMode::Static).unwrap();
+        let start = ir.find("@tz.fn.Main.f(").unwrap();
+        let start = ir[..start].rfind("define internal ").unwrap();
+        ir[start..start + ir[start..].find("\n}\n").unwrap() + 3].to_owned()
+    };
+
+    // 1. Pure heap Array/Vec freed BEFORE the subsequent allocation on native System allocator,
+    //    but NOT freed early under `--allocator counting` or `wasm_limited_heap`.
+    let pure_src = r#"
+@inline(never)
+def sum_arr :: ref [i64] -> i64 = \xs ->
+    let mut acc = 0i64
+    for i in 0i64 ..= xs.length - 1 do acc = acc + xs[i]
+    acc
+
+def f :: i64 -> i64 = \n ->
+    let first = new [i64](n, \i -> i + 1)
+    let s1 = sum_arr (ref first)
+    let second = new [i64](n, \i -> i + 2)
+    let s2 = sum_arr (ref second)
+    s1 + s2
+"#;
+    let native_ir = emit_with_allocator(pure_src, false, llvm::Allocator::System);
+    let counting_ir = emit_with_allocator(pure_src, false, llvm::Allocator::Counting);
+    let wasm_ir = emit_with_allocator(pure_src, true, llvm::Allocator::System);
+
+    let alloc_positions = |ir: &str| -> Vec<usize> {
+        ir.lines()
+            .enumerate()
+            .filter_map(|(i, l)| l.contains("call nonnull ptr @tz.alloc(").then_some(i))
+            .collect()
+    };
+    let free_positions = |ir: &str| -> Vec<usize> {
+        ir.lines()
+            .enumerate()
+            .filter_map(|(i, l)| l.contains("call void @tz.free(").then_some(i))
+            .collect()
+    };
+    let native_allocs = alloc_positions(&native_ir);
+    let native_frees = free_positions(&native_ir);
+    assert_eq!(native_allocs.len(), 2, "{native_ir}");
+    assert_eq!(native_frees.len(), 2, "{native_ir}");
+    assert!(
+        native_frees[0] < native_allocs[1],
+        "expected `first` to be freed before allocating `second`:\n{native_ir}"
+    );
+    assert!(
+        !native_ir.contains("store %tz.array zeroinitializer"),
+        "{native_ir}"
+    );
+
+    for (label, ir) in [("counting", &counting_ir), ("wasm", &wasm_ir)] {
+        let allocs = alloc_positions(ir);
+        let frees_pos = free_positions(ir);
+        assert_eq!(allocs.len(), 2, "{label}:\n{ir}");
+        assert_eq!(frees_pos.len(), 2, "{label}:\n{ir}");
+        assert!(
+            frees_pos[0] > allocs[1],
+            "{label} must keep scope-end free order:\n{ir}"
+        );
+    }
+
+    // 2. Transitive borrow keeps buffer alive across subsequent allocation.
+    let borrow_src = r#"
+@inline(never)
+def sum_arr :: ref [i64] -> i64 = \xs ->
+    let mut acc = 0i64
+    for i in 0i64 ..= xs.length - 1 do acc = acc + xs[i]
+    acc
+
+def f :: i64 -> i64 = \n ->
+    let first = new [i64](n, \i -> i + 1)
+    let r1 = ref first
+    let r2 = r1
+    let second = new [i64](n, \i -> i + 2)
+    let s1 = sum_arr r2
+    let s2 = sum_arr (ref second)
+    s1 + s2
+"#;
+    let borrow_ir = emit_with_allocator(borrow_src, false, llvm::Allocator::System);
+    let borrow_allocs = alloc_positions(&borrow_ir);
+    let borrow_frees = free_positions(&borrow_ir);
+    assert_eq!(borrow_allocs.len(), 2, "{borrow_ir}");
+    assert!(
+        borrow_frees[0] > borrow_allocs[1],
+        "transitively borrowed buffer must not free before `second` allocation:\n{borrow_ir}"
+    );
+
+    // 3. Buffers holding user `Drop` or `Rc` must NEVER be early-freed.
+    let user_drop_and_rc = r#"
+@inline(never)
+def marker :: i64 -> i64 = \x -> x + 1
+
+record Guard { id: i64 }
+instance Drop<Guard> {
+    fn drop _ = ()
+}
+
+def f :: i64 -> i64 = \n ->
+    let gs = new [Guard](n, \i -> Guard { id: i })
+    let g0 = if gs.length > 0 then gs[0].id else 0
+    let rcs = new [Rc<i64>](n, \i -> Rc.new i)
+    let r0 = if rcs.length > 0 then deref (Rc.get (ref rcs[0])) else 0
+    let after = new [i64](n, \i -> marker i)
+    g0 + r0 + after.length
+"#;
+    let guarded_ir = emit_with_allocator(user_drop_and_rc, false, llvm::Allocator::System);
+    let last_alloc = alloc_positions(&guarded_ir).into_iter().last().unwrap();
+    let first_free = free_positions(&guarded_ir).into_iter().next().unwrap();
+    assert!(
+        first_free > last_alloc,
+        "Array<Drop> and Array<Rc> must not early-free before later allocation:\n{guarded_ir}"
+    );
+
+    // 4. E2E native & wasm32 (-O0 / -O3): verifies user Drop order, Rc strong_count,
+    //    Alloc.since `used.frees`, and transitive borrows at runtime.
+    let root = Scratch::new("pm34-early-free-e2e");
+    std::fs::write(
+        root.0.join("Main.tz"),
+        r#"
+record Tracked { id: i64, log: Rc<Atomic<i64>> }
+instance Drop<Tracked> {
+    fn drop self =
+        let prev = Atomic.load (Rc.get (ref self.log))
+        Atomic.store (Rc.get (ref self.log)) (prev * 10 + self.id)
+}
+
+test "early free preserves Alloc.since counting, transitive borrows, Rc, and user Drop order" =
+    // Counting allocator snapshot sees exact scope-end free count (0 frees inside snapshot)
+    let snap = Alloc.snapshot ()
+    let a = new [i64](64, \i -> i * 2)
+    let sum_a = a[0] + a[63]
+    let mid = Alloc.since snap
+    let b = new [i64](64, \i -> i * 3)
+    let sum_b = b[0] + b[63]
+    Test.equal (ref 126i64) (ref sum_a)
+    Test.equal (ref 189i64) (ref sum_b)
+    Test.equal (ref 0i64) (ref mid.frees)
+
+    // A heap utf8string allocated BEFORE Alloc.snapshot whose last borrowed use precedes Alloc.since
+    // must also stay alive until scope end (TestRunner auto-enables counting allocator on Alloc).
+    let hot = u8"walking bringing a12345b 0123456789"
+    let hot_b = Utf8String.as_bytes (ref hot)
+    let snap2 = Alloc.snapshot ()
+    let hot_len = hot_b.length
+    let used2 = Alloc.since snap2
+    Test.equal (ref 35i64) (ref hot_len)
+    Test.equal (ref 0i64) (ref used2.allocs)
+    Test.equal (ref 0i64) (ref used2.frees)
+
+    // Transitive borrow across later allocation
+    let buf = new [i64](16, \i -> i + 10)
+    let r1 = ref buf
+    let r2 = r1
+    let other = new [i64](16, \i -> i * 100)
+    Test.equal (ref 15i64) (ref r2[5])
+    Test.equal (ref 500i64) (ref other[5])
+
+    // Rc strong count stays incremented until scope end
+    let shared = Rc.new 42i64
+    let count_mid = {
+        let arr = [Rc.share (ref shared)];
+        let _x = arr.length;
+        let _later = new [i64](16, \i -> i);
+        Rc.strong_count (ref shared)
+    }
+    Test.equal (ref 2i64) (ref count_mid)
+    Test.equal (ref 1i64) (ref (Rc.strong_count (ref shared)))
+
+    // User Drop order preserved (LIFO: `second` drops before `first`, recording 2 then 1 = 21)
+    let log = Rc.new (Atomic.create 0i64)
+    let _ = {
+        let first = [Tracked { id: 1, log: Rc.share (ref log) }];
+        let _u1 = first.length;
+        let second = [Tracked { id: 2, log: Rc.share (ref log) }];
+        let _u2 = second.length;
+        0i64
+    }
+    let recorded = Atomic.load (Rc.get (ref log))
+    Test.equal (ref 21i64) (ref recorded)
+"#,
+    )
+    .unwrap();
+    for target in ["native", "wasm32"] {
+        for level in ["-O0", "-O3"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["test", level, "--target", target])
+                .arg(&root.0)
+                .env("TSUZURI_CACHE_DIR", root.0.join("cache"))
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed; 0 failed"),
+                "{target} {level}\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn pm34_does_not_early_free_pm31_stack_split_views() {
+    // Regression: PM31 `try_emit_stack_split_views` binds `fields` to an unowned `arr_slot`
+    // pointing at `%stack_buf` (or aliasing `heap_views_slot`/`fallback_slot` owned as temporaries).
+    // PM34 `emit_early_frees` must never drop `arr_slot` when an allocating call follows in the same
+    // block (with System allocator, i.e., without `Alloc.snapshot`).
+    let root = Scratch::new("pm34-pm31-stack-split-views");
+    std::fs::write(
+        root.0.join("Main.tz"),
+        r#"
+@inline(never)
+def sum_csv :: ref string -> i64
+fn sum_csv text =
+    let newline = "\n"
+    let comma = ","
+    let lines = String.split (ref newline) text
+    let mut sums = Vec.of_array (new [i64](16, \_ -> 0))
+    for line in lines do
+        let fields = String.split (ref comma) (ref line)
+        let cat = fields[0].length % 16
+        let val = fields[1].length
+        let next = sums[cat] + val
+        sums = Vec.set cat next sums
+    let mut total = 0i64
+    for i in 0i64 ..= 15i64 do total = total + sums[i]
+    total
+
+@inline(never)
+def split_spill_and_utf16 :: ref string -> ref string -> i64
+fn split_spill_and_utf16 many utf16 =
+    let comma = ","
+    let spilled = String.split (ref comma) many
+    let n1 = spilled.length + spilled[0].length + spilled[19].length
+    let _alloc1 = new [i64](32, \i -> i + n1)
+    let slow = String.split (ref comma) utf16
+    let n2 = slow.length + slow[0].length + slow[1].length
+    let _alloc2 = new [i64](32, \i -> i + n2)
+    n1 + n2 + _alloc1[0] + _alloc2[0]
+
+test "PM31 stack/spill/slow split views survive PM34 early-free" =
+    let csv = "a,123\nbb,4567\na,89\nccc,1"
+    Test.equal (ref 10i64) (ref (sum_csv (ref csv)))
+    let many = "a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t"
+    let utf16 = "あ,い"
+    Test.equal (ref 52i64) (ref (split_spill_and_utf16 (ref many) (ref utf16)))
+"#,
+    )
+    .unwrap();
+    for target in ["native", "wasm32"] {
+        for level in ["-O0", "-O3"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["test", level, "--target", target])
+                .arg(&root.0)
+                .env("TSUZURI_CACHE_DIR", root.0.join("cache"))
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed; 0 failed"),
+                "{target} {level}\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}

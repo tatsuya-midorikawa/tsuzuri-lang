@@ -4212,6 +4212,8 @@ fn emit_program_in_sections(
     let mut globals = Globals {
         wasm,
         wasm_limited_heap: wasm && instrumentation.allocator != Allocator::Host,
+        counting_allocator: instrumentation.allocator == Allocator::Counting
+            || reach.reads_counters,
         wasm_simd128: wasm && instrumentation.wasm_simd128,
         spawns: concurrency.spawns,
         scheduler: !wasm && (concurrency.spawns || concurrency.parallel),
@@ -6276,6 +6278,7 @@ struct WorkerGlobalsTemplate {
     blocking_externs: bool,
     wasm: bool,
     wasm_limited_heap: bool,
+    counting_allocator: bool,
     wasm_simd128: bool,
     memory64: bool,
     traps: bool,
@@ -6317,6 +6320,7 @@ impl WorkerGlobalsTemplate {
             blocking_externs: self.blocking_externs,
             wasm: self.wasm,
             wasm_limited_heap: self.wasm_limited_heap,
+            counting_allocator: self.counting_allocator,
             wasm_simd128: self.wasm_simd128,
             memory64: self.memory64,
             traps: self.traps.then(traps::Marks::default),
@@ -6699,6 +6703,7 @@ struct Globals {
     facts: facts::Metadata,
     wasm: bool,
     wasm_limited_heap: bool,
+    counting_allocator: bool,
     /// A WebAssembly build with `--wasm-feature simd128`: `Simd.to_bitmask` of 32 lanes uses `i8x16.bitmask` (F19).
     wasm_simd128: bool,
     memory64: bool,
@@ -6832,6 +6837,7 @@ impl Globals {
             blocking_externs: self.blocking_externs,
             wasm: self.wasm,
             wasm_limited_heap: self.wasm_limited_heap,
+            counting_allocator: self.counting_allocator,
             wasm_simd128: self.wasm_simd128,
             memory64: self.memory64,
             traps: self.traps.is_some(),
@@ -6966,6 +6972,7 @@ impl Default for Globals {
             facts: facts::Metadata::default(),
             wasm: false,
             wasm_limited_heap: false,
+            counting_allocator: false,
             wasm_simd128: false,
             memory64: false,
             traps: None,
@@ -8764,6 +8771,7 @@ struct ReachPlan {
     visit_order: Vec<usize>,
     reachable: BTreeSet<usize>,
     reached_vtables: BTreeSet<(crate::check::DynType, Type)>,
+    reads_counters: bool,
 }
 
 struct EmittedNames {
@@ -9275,6 +9283,7 @@ struct ClosedReach {
     reachable: BTreeSet<usize>,
     reached_vtables: BTreeSet<(crate::check::DynType, Type)>,
     restricted_functions: BTreeSet<usize>,
+    reads_counters: bool,
 }
 
 /// Deterministic BFS reachability closure from `roots`. When `track_drops` is set (pruned
@@ -9301,6 +9310,7 @@ fn close_ordered(
     let mut reachable = BTreeSet::new();
     let mut reached_vtables = BTreeSet::new();
     let mut restricted_functions = BTreeSet::new();
+    let mut reads_counters = false;
     let mut seen_drop_types = BTreeSet::new();
     let mut queue = std::collections::VecDeque::new();
     for &root in roots {
@@ -9323,6 +9333,7 @@ fn close_ordered(
         if restricted.any() {
             restricted_functions.insert(id);
         }
+        reads_counters |= restricted.counter;
         if track_drops && !identity_drop_map.is_empty() {
             let mut type_pending = Vec::new();
             collect_function_types(&module.functions[id], &mut type_pending);
@@ -9372,6 +9383,7 @@ fn close_ordered(
         reachable,
         reached_vtables,
         restricted_functions,
+        reads_counters,
     }
 }
 
@@ -9385,6 +9397,7 @@ fn program_reach_plan(module: &CheckedModule, roots: Option<&[usize]>, benches: 
             visit_order: closed.visit_order,
             reachable: closed.reachable,
             reached_vtables: closed.reached_vtables,
+            reads_counters: closed.reads_counters,
         };
     }
     let implicit: Vec<usize> = module
@@ -9431,6 +9444,7 @@ fn program_reach_plan(module: &CheckedModule, roots: Option<&[usize]>, benches: 
             visit_order: closed.visit_order,
             reachable: closed.reachable,
             reached_vtables: closed.reached_vtables,
+            reads_counters: closed.reads_counters,
         };
     }
     let reaching = reaching(module, &closed.reachable, &closed.restricted_functions);
@@ -9447,6 +9461,7 @@ fn program_reach_plan(module: &CheckedModule, roots: Option<&[usize]>, benches: 
         visit_order: closed.visit_order,
         reachable: closed.reachable,
         reached_vtables: closed.reached_vtables,
+        reads_counters: closed.reads_counters,
     }
 }
 
@@ -10994,6 +11009,7 @@ fn emit_typed_builtin(
         },
         wasm: shared_globals.wasm,
         wasm_limited_heap: shared_globals.wasm_limited_heap,
+        counting_allocator: shared_globals.counting_allocator,
         wasm_simd128: shared_globals.wasm_simd128,
         memory64: shared_globals.memory64,
         f16: shared_globals.f16,
