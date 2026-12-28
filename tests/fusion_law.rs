@@ -3654,3 +3654,87 @@ test "GB19 pure def initializer fuses" =
     );
     run_all_modes(source);
 }
+
+#[test]
+fn pr91_fuses_more_than_96_independent_pipelines_in_one_function() {
+    // 1) n = 97 and n = 160 statement-level pipelines (`s = s + Array.sum (Array.map ...)`).
+    for (n, expected) in [(97usize, 24250i64), (160usize, 65200i64)] {
+        let lines: String = (0..n)
+            .map(|i| format!("    s = s + Array.sum (Array.map (\\x -> x + {i}) xs)\n"))
+            .collect();
+        let source = format!(
+            "def total :: ref [i64] -> i64 = \\xs ->\n    let mut s = 0\n{lines}    s\n\ntest \"PR91 n={n}\" =\n    let xs = Array.init 5 (\\i -> i)\n    Test.equal (ref {expected}i64) (ref (total (ref xs)))\n"
+        );
+        let ir = emit_test_ir(&source, false, llvm::Allocator::System, false);
+        let body = fn_body(&ir, "total");
+        assert!(
+            !body.contains("@tz.alloc(") && !body.contains("@tz.fn.Array.sum"),
+            "n={n}: expected 0 @tz.alloc( and no Array.sum calls in total:\n{body}"
+        );
+        if n == 160 {
+            run_all_modes(&source);
+        }
+    }
+
+    // 2) 97 pairs of `let y_i = Array.map ... xs` + `let s_i = Array.sum y_i` in one block.
+    {
+        let mut body_lines = String::new();
+        for i in 0..97 {
+            body_lines.push_str(&format!(
+                "    let y{i} = Array.map (\\x -> x + {i}) xs\n    let s{i} = Array.sum y{i}\n"
+            ));
+        }
+        let sum_expr = (0..97)
+            .map(|i| format!("s{i}"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let source = format!(
+            "def total :: ref [i64] -> i64 = \\xs ->\n{body_lines}    {sum_expr}\n\ntest \"PR91 let-pairs 97\" =\n    let xs = Array.init 5 (\\i -> i)\n    Test.equal (ref 24250i64) (ref (total (ref xs)))\n"
+        );
+        let ir = emit_test_ir(&source, false, llvm::Allocator::System, false);
+        let body = fn_body(&ir, "total");
+        assert!(
+            !body.contains("@tz.alloc(") && !body.contains("@tz.fn.Array.sum"),
+            "let-pairs 97: expected 0 @tz.alloc( and no Array.sum calls in total:\n{body}"
+        );
+        run_all_modes(&source);
+    }
+
+    // 3) 97 `Array.sum (Array.map ... xs)` terms joined by `+` in one expression.
+    {
+        let expr = (0..97)
+            .map(|i| format!("Array.sum (Array.map (\\x -> x + {i}) xs)"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let source = format!(
+            "def total :: ref [i64] -> i64 = \\xs ->\n    {expr}\n\ntest \"PR91 sum-expr 97\" =\n    let xs = Array.init 5 (\\i -> i)\n    Test.equal (ref 24250i64) (ref (total (ref xs)))\n"
+        );
+        let ir = emit_test_ir(&source, false, llvm::Allocator::System, false);
+        let body = fn_body(&ir, "total");
+        assert!(
+            !body.contains("@tz.alloc(") && !body.contains("@tz.fn.Array.sum"),
+            "sum-expr 97: expected 0 @tz.alloc( and no Array.sum calls in total:\n{body}"
+        );
+        run_all_modes(&source);
+    }
+
+    // 4) 60 pipelines in `then` branch + 60 pipelines in `else` branch of an `if`.
+    {
+        let then_lines: String = (0..60)
+            .map(|i| format!("        s = s + Array.sum (Array.map (\\x -> x + {i}) xs)\n"))
+            .collect();
+        let else_lines: String = (60..120)
+            .map(|i| format!("        s = s + Array.sum (Array.map (\\x -> x + {i}) xs)\n"))
+            .collect();
+        let source = format!(
+            "def total :: bool -> ref [i64] -> i64 = \\flag xs ->\n    let mut s = 0\n    if flag then\n{then_lines}        s\n    else\n{else_lines}        s\n\ntest \"PR91 if-branches 60+60\" =\n    let xs = Array.init 5 (\\i -> i)\n    Test.equal (ref 9450i64) (ref (total true (ref xs)))\n    Test.equal (ref 27450i64) (ref (total false (ref xs)))\n"
+        );
+        let ir = emit_test_ir(&source, false, llvm::Allocator::System, false);
+        let body = fn_body(&ir, "total");
+        assert!(
+            !body.contains("@tz.alloc(") && !body.contains("@tz.fn.Array.sum"),
+            "if-branches 60+60: expected 0 @tz.alloc( and no Array.sum calls in total:\n{body}"
+        );
+        run_all_modes(&source);
+    }
+}

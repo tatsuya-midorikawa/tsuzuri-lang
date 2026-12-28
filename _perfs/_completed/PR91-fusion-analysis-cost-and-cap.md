@@ -10,7 +10,7 @@
 | 後続 | [PW25](PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | PR71・PR39・PR43 |
 | 親 | [PW25](PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（パイプラインの数を変えて、ビルドの時間と残る確保の数を測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。修正は試していない） |
 | 承認 | 不要（値は変わらない。上限は、仕様にもアーキテクチャの文書にも書かれていない） |
 | 影響 | `-O1`〜`-O3`（`TSUZURI_SIMPLIFY=on`）の `build`・`run`・`test`。生成したコードや長いテスト関数。`-O0` は影響を受けない |
@@ -87,12 +87,33 @@ def main :: unit -> i32 = \\() ->
 
 ## 受け入れ条件
 
-- [ ] n = 97 と n = 160 の `-O1` の IR と、「現状」の 2 つ目の表の 3 つの形で、`total` の中の `@tz.alloc` が 0 個である。n = 160 のプログラムは `-O0`・`-O3`・`--backend fast` で `65200` を出力する。
-- [ ] n = 160 の `--emit llvm -O1` の命令数が、n = 80 のときの 3 倍以内で、n = 80 の命令数が今の 14.43 G より小さい（手元で測る。CI の合否にはしない）。
-- [ ] `benchmarks/apps/Main.tz` の `--emit llvm -O3` の出力で、`@tz.alloc` の呼び出しの数が、修正の前より増えない。
-- [ ] `cargo nextest run --locked --test suite_stdlib fusion_law::` が通る。
+- [x] n = 97 と n = 160 の `-O1` の IR と、「現状」の 2 つ目の表の 3 つの形で、`total` の中の `@tz.alloc` が 0 個である。n = 160 のプログラムは `-O0`・`-O3`・`--backend fast` で `65200` を出力する。
+- [x] n = 160 の `--emit llvm -O1` の命令数が、n = 80 のときの 3 倍以内で、n = 80 の命令数が今の 14.43 G より小さい（手元で測る。CI の合否にはしない）。
+- [x] `benchmarks/apps/Main.tz` の `--emit llvm -O3` の出力で、`@tz.alloc` の呼び出しの数が、修正の前より増えない。
+- [x] `cargo nextest run --locked --test suite_stdlib fusion_law::` が通る。
 
 ## 対象外
 
 - 融合できる生産者と消費者の種類を増やすこと。
 - `src/llvm_simplify.rs` の時間。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/fusion_law.rs`:
+    - 入れ子ブロックごとに外側の別名マップ全体を複製するのをやめ、親参照と自スコープ束縛（`Borrowed(&TypedExpr)` / `Owned(Rc<TypedExpr>)`）およびブロック前方束縛の位置制限付きインデックス（`IndexedBindings`）を持つ `AliasEnv` へ置き換えた。
+    - `rewrite_expr` を `&TypedExpr` 受け取りに変更し、書き換えが起きた部分だけ新ノードを構築するようにした。また、`Block`・`If`・`While`・`ForEach`・`Match`・`Call`・`Binary`・`Tuple`・`Record`・`Array`・`List` の複数子式で 1 個融合しても打ち切らず残りの束縛・子式を 1 回の走査で処理するようにした。
+    - `try_fuse_in_block` で融合できる組がなくなるまで（初期束縛数を上限として）反復融合するようにし、`try_execute_fusion` で新規合成した文のみから `fn_mutated` を増分更新し、書き換えた束縛の別名も新式で登録するようにした。
+  - `docs/architecture/04-ownership-and-lowering.md`: 「配列」の節に `AliasEnv`・1 走査での一括融合・残存上限（1 つの連鎖の深さ 8 × 12 = 96）を追記した。
+  - `tests/fusion_law.rs`: `pr91_fuses_more_than_96_independent_pipelines_in_one_function`（n = 97・160、`let y_i` / `let s_i` 97 組、`+` 連鎖 97 個、`if` 両分岐 60 + 60 個で `@tz.alloc`・`Array.sum` 呼び出しゼロと実行値検証）を追加した。
+- 検証と実測（dev ビルド `target/debug/tsuzuri`）:
+  - `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `cargo nextest run --locked --test suite_stdlib fusion_law::`: 23 passed, 0 failed
+  - `Main.tz` (`--emit llvm -O1`):
+    - n = 80: 19.96 G → **6.52 G** instructions（約 3.1 倍削減、14.43 G 未満）、`@tz.alloc` = 0
+    - n = 97: **6.53 G** instructions、`@tz.alloc` = 0（修正前 1）
+    - n = 160: 29.77 G → **6.75 G** instructions（約 4.4 倍削減、n = 80 の 1.04 倍 ≤ 3 倍）、`@tz.alloc` = 0（修正前 64）
+    - n = 160 の実行出力（`-O0`・`-O3`・`--backend fast`）: すべて `65200`
+  - `benchmarks/apps/Main.tz` (`--emit llvm -O3`) の `@tz.alloc`: 55 → **55**（増加なし）
+- 文書更新: `docs/architecture/04-ownership-and-lowering.md` 更新（`tsuzuri-docs` は内部実装のコンパイル時間・融合上限改善のため更新不要）。
+- 変更ファイル: `src/fusion_law.rs`, `docs/architecture/04-ownership-and-lowering.md`, `tests/fusion_law.rs`, `_perfs/_completed/PR91-fusion-analysis-cost-and-cap.md`
