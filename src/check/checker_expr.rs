@@ -7024,6 +7024,62 @@ impl<'a> Checker<'a> {
         )
     }
 
+    /// Whether `expr` is a place, resolving inference variables on `Index` bases (GE09).
+    fn is_resolved_place(&self, expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::Local(_)
+            | TypedExprKind::Dereference(_)
+            | TypedExprKind::ReferenceOperand(_) => true,
+            TypedExprKind::Field(value, _)
+            | TypedExprKind::ListTail(value, _)
+            | TypedExprKind::UnionPayload { value, .. } => self.is_resolved_place(value),
+            TypedExprKind::Index(value, _) => {
+                matches!(
+                    self.inference.resolve(&value.ty),
+                    Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)
+                ) && self.is_resolved_place(value)
+            }
+            _ => false,
+        }
+    }
+
+    /// Applicability of the `E1042` `(ref ...)` fix for an uncovered borrowing index on `value`.
+    fn index_view_ref_fix_applicability(
+        &self,
+        value: &TypedExpr,
+        self_ty: &Type,
+        base_first: bool,
+    ) -> Option<crate::diagnostic::Applicability> {
+        use crate::diagnostic::Applicability;
+        if self.is_resolved_place(value) {
+            return Some(Applicability::Certain);
+        }
+        let resolved = self.inference.resolve(self_ty);
+        if matches!(
+            &resolved,
+            Type::Record(rec_id, _)
+                if self.types.records[*rec_id].origin == ModuleOrigin::Std
+                    && matches!(
+                        self.types.records[*rec_id].name.as_str(),
+                        "Tensor.View" | "MatrixView.MatrixView"
+                    )
+        ) {
+            return Some(Applicability::Certain);
+        }
+        if (self.plain_constant(value) || self.constant_part(value)) && !base_first {
+            return Some(Applicability::Certain);
+        }
+        let is_user_nominal = match &resolved {
+            Type::Record(rec_id, _) => self.types.records[*rec_id].origin == ModuleOrigin::User,
+            Type::Union(union_id, _) => self.types.unions[*union_id].origin == ModuleOrigin::User,
+            _ => false,
+        };
+        if is_user_nominal && resolved.carries_loans(&self.types) {
+            return Some(Applicability::Likely);
+        }
+        None
+    }
+
     pub(in crate::check) fn construct_union_unit(
         union_id: usize,
         case_id: usize,
@@ -7780,38 +7836,53 @@ impl<'a> Checker<'a> {
         if resolved.borrows_base {
             match cover {
                 IndexBorrowCover::Uncovered => {
+                    if let Some(applicability) =
+                        self.index_view_ref_fix_applicability(&value, &self_ty, base_first)
+                    {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::IndexViewRequiresRef,
+                            format!(
+                                "this index gives {}, which borrows its base; write 'ref' before it",
+                                resolved.output_ty.display_with(self.names)
+                            ),
+                            span,
+                        )
+                        .with_help(
+                            "an index whose result borrows its base is written like an array slice, for example 'ref t[[...]]'",
+                        )
+                        .fix(
+                            "wrap the index expression in '(ref ...)'",
+                            applicability,
+                            vec![
+                                crate::diagnostic::Edit {
+                                    span: Span {
+                                        start: span.start,
+                                        end: span.start,
+                                        source: span.source,
+                                    },
+                                    text: "(ref ".to_owned(),
+                                },
+                                crate::diagnostic::Edit {
+                                    span: Span {
+                                        start: span.end,
+                                        end: span.end,
+                                        source: span.source,
+                                    },
+                                    text: ")".to_owned(),
+                                },
+                            ],
+                        ));
+                    }
                     return Err(Diagnostic::of(
                         DiagnosticKind::IndexViewRequiresRef,
                         format!(
-                            "this index gives {}, which borrows its base; write 'ref' before it",
+                            "this index gives {}, which borrows its base; the base is not a local place",
                             resolved.output_ty.display_with(self.names)
                         ),
                         span,
                     )
                     .with_help(
-                        "an index whose result borrows its base is written like an array slice, for example 'ref t[[...]]'",
-                    )
-                    .fix(
-                        "wrap the index expression in '(ref ...)'",
-                        crate::diagnostic::Applicability::Certain,
-                        vec![
-                            crate::diagnostic::Edit {
-                                span: Span {
-                                    start: span.start,
-                                    end: span.start,
-                                    source: span.source,
-                                },
-                                text: "(ref ".to_owned(),
-                            },
-                            crate::diagnostic::Edit {
-                                span: Span {
-                                    start: span.end,
-                                    end: span.end,
-                                    source: span.source,
-                                },
-                                text: ")".to_owned(),
-                            },
-                        ],
+                        "bind the base with 'let' first, as in 'let base = ...', and write 'ref base[...]'",
                     ));
                 }
                 IndexBorrowCover::Direct {

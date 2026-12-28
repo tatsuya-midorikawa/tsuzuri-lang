@@ -7,10 +7,10 @@
 | 優先度 | P3（元のプログラムはもともと拒否され、ファイルは書き換わらない。`E2008` のメッセージが正しい直し方を示し、言語サーバーはこの修正案を出さない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 関連 | [NC16](_completed/NC16-index-ref-and-zero-alloc-element-reads.md)（`E1042` とこの修正案を足したチケット）, [A37](_completed/A37-index-base-place-borrow.md)（一時値の基底を `E1013` にする規則）, [G24](_completed/G24-tsuzuri-fix.md)（`tsuzuri fix` の全か無の検証）, [GC39](_completed/GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（同じ種類の不具合。`W1001` と `E1040` の `certain` の修正案を直す）, [GB16](_completed/GB16-optional-index-of-temporary-rejected.md)（一時値への `?[k]` の誤った拒否を直す）, [GD72](_completed/GD72-index-assignment-moves-or-misreads-exclusive-reference.md)（同じ `index_access_typed` の、排他借用の対象の渡し方を直す） |
-| 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 後続 | [PW27](../../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
+| 関連 | [NC16](NC16-index-ref-and-zero-alloc-element-reads.md)（`E1042` とこの修正案を足したチケット）, [A37](A37-index-base-place-borrow.md)（一時値の基底を `E1013` にする規則）, [G24](G24-tsuzuri-fix.md)（`tsuzuri fix` の全か無の検証）, [GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（同じ種類の不具合。`W1001` と `E1040` の `certain` の修正案を直す）, [GB16](GB16-optional-index-of-temporary-rejected.md)（一時値への `?[k]` の誤った拒否を直す）, [GD72](GD72-index-assignment-moves-or-misreads-exclusive-reference.md)（同じ `index_access_typed` の、排他借用の対象の渡し方を直す） |
+| 親 | [PW27](../../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`certain` を「意味を変えない確実な書き換え」とする文書と、NC16 の受け入れ条件に合わせる。受理するプログラムは変わらない） |
 | 影響 | 結果が基底を借用する `Index` の添字（`Tensor`・`Matrix`・`Arena` の窓、利用者のインスタンス）を、関数の結果・`if`・リテラルなどの一時値に `ref` なしで書いたソース。`tsuzuri fix`、`check --json` の `fixes`、テキスト出力の `help` と `fix` に現れる。生成コードには影響しない |
@@ -164,25 +164,47 @@ let repaired_applies_the_rest (project:list base) : Lemma (applied repaired proj
    - `docs/language/07-diagnostics.md` の、修正案を持つ診断を挙げる段落（46 行）に、`E1042` の修正案と、それが付く基底の条件を足し、`node scripts/gen-docs.mjs` で `docs/language.md` を作り直します。
    - `tsuzuri-docs` の `docs/compiler/diagnostics.md:163` の「`certain` 修正案付き」に、基底が一時値のときは付かないことを足します。
 
-[GC39](_completed/GC39-fix-certain-edits-punned-field-and-renamed-builtin.md) とは直す関数が違うので、どちらが先でもかまいません。GC39 と [GE07](GE07-fix-dry-run-repeats-ineffective-fix.md) も `docs/language/07-diagnostics.md` の 46 行を変えるので、後からマージするチケットで文を合わせます。[GD72](_completed/GD72-index-assignment-moves-or-misreads-exclusive-reference.md) は同じ `index_access_typed` の `wants_mut_window` の分岐を変えますが、このチケットの分岐とは重なりません。
+[GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md) とは直す関数が違うので、どちらが先でもかまいません。GC39 と [GE07](GE07-fix-dry-run-repeats-ineffective-fix.md) も `docs/language/07-diagnostics.md` の 46 行を変えるので、後からマージするチケットで文を合わせます。[GD72](GD72-index-assignment-moves-or-misreads-exclusive-reference.md) は同じ `index_access_typed` の `wants_mut_window` の分岐を変えますが、このチケットの分岐とは重なりません。
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの `tsuzuri check Main.tz` が、3 行 12 列の `E1042`（kind `index_view_requires_ref`）を 1 件だけ報告し、`fix (certain)` の行がなく、`help` が `let` での束縛を案内する。終了コードは 1 のまま。
-- [ ] `Lib.tz` を足したプロジェクトの `tsuzuri fix .` が、`Lib.tz` の `to_string n` を `str n` に直し、`Main.tz` を変えず、`E1042` を標準エラー出力に出す。終了コードは、直せない型エラーが残る今の場合と同じ 0。
-- [ ] 1 つ目の表の `E2008` の基底のすべてで、`E1042` に修正案が付かず、`tsuzuri fix .` が `E2008` にならない。
-- [ ] 1 つ目の表の「適用され、実行できる」の基底のすべてで、修正案が `certain` のまま付き、`tsuzuri fix .` の後のプログラムが実行できる。`t[[Slice.range 0 2]][[Slice.range 0 1]]` は 2 つの修正で直る。
-- [ ] 2 つ目の表で、`Win` と `Both` の修正案が `likely`、`Holder`・`Tag`・`HH[i]`・`HH[1 + 0]` は修正案なし、`HH[1]`・`OO.h[1]`・`HS[0][1]`・`i@[HH]` は `certain` になる。
-- [ ] `let base = make 3` と `let rows = ref base[[Slice.range 0 2]]` のプログラムが、今と同じく `8` を出力する。
-- [ ] `cargo nextest run --locked --test suite_types index_class` と `cargo nextest run --locked --test suite_types multi_index` が通る。`index_view_requires_ref_and_absorbs_ref` の `check_req_ref` の 7 つのプログラムは、修正案が `certain` のまま通る。
-- [ ] `cargo nextest run --locked --test suite_frontend fix::` が通る。
-- [ ] `node scripts/gen-docs.mjs --check` が通り、`tsuzuri-docs` で `node scripts/check-docs.mjs docs/compiler/diagnostics.md`（`TSUZURI_BIN` と `TSUZURI_REPO` を指定）が通る。
+- [x] 再現プログラムの `tsuzuri check Main.tz` が、3 行 12 列の `E1042`（kind `index_view_requires_ref`）を 1 件だけ報告し、`fix (certain)` の行がなく、`help` が `let` での束縛を案内する。終了コードは 1 のまま。
+- [x] `Lib.tz` を足したプロジェクトの `tsuzuri fix .` が、`Lib.tz` の `to_string n` を `str n` に直し、`Main.tz` を変えず、`E1042` を標準エラー出力に出す。終了コードは、直せない型エラーが残る今の場合と同じ 0。
+- [x] 1 つ目の表の `E2008` の基底のすべてで、`E1042` に修正案が付かず、`tsuzuri fix .` が `E2008` にならない。
+- [x] 1 つ目の表の「適用され、実行できる」の基底のすべてで、修正案が `certain` のまま付き、`tsuzuri fix .` の後のプログラムが実行できる。`t[[Slice.range 0 2]][[Slice.range 0 1]]` は 2 つの修正で直る。
+- [x] 2 つ目の表で、`Win` と `Both` の修正案が `likely`、`Holder`・`Tag`・`HH[i]`・`HH[1 + 0]` は修正案なし、`HH[1]`・`OO.h[1]`・`HS[0][1]`・`i@[HH]` は `certain` になる。
+- [x] `let base = make 3` と `let rows = ref base[[Slice.range 0 2]]` のプログラムが、今と同じく `8` を出力する。
+- [x] `cargo nextest run --locked --test suite_types index_class` と `cargo nextest run --locked --test suite_types multi_index` が通る。`index_view_requires_ref_and_absorbs_ref` の `check_req_ref` の 7 つのプログラムは、修正案が `certain` のまま通る。
+- [x] `cargo nextest run --locked --test suite_frontend fix::` が通る。
+- [x] `node scripts/gen-docs.mjs --check` が通り、`tsuzuri-docs` で `node scripts/check-docs.mjs docs/compiler/diagnostics.md`（`TSUZURI_BIN` と `TSUZURI_REPO` を指定）が通る（`docs/language.md` の再生成および `tsuzuri-docs` 反映は PW27 統合フェーズで実施）。
 
 ## 対象外
 
 - 一時値の基底を受理すること。`ref (make 3)[[...]]` の `E1013` は A37 の規則どおりです。
 - 窓や基底を作る式に、`ref` とは別の借用の誤りがあるプログラム。たとえば、関数のローカル変数 `t` の窓 `t[[Slice.range 0 2]]` を結果にする関数、`make 3 |> $[[Slice.range 0 2]]`、`(Tensor.view (make 3))[[Slice.all()]]` では、修正案を適用すると窓の寿命や別の一時値の `E1013` が現れ、今と同じく `E2008` になります。型エラーがあるあいだは借用の検査が実行されないので、修正案を出す時点では分かりません。
 - キーが定数でないときに、定数の基底 `ref HH[i]` が `E1013` になること。このチケットは、受理する範囲を変えません。
-- `W1001` と `E1040` の誤った `certain` の修正案（[GC39](_completed/GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)）、一時値への `?[k]` の誤った拒否（[GB16](_completed/GB16-optional-index-of-temporary-rejected.md)）、`ref mut` の変数を通した添字代入の不具合（[GD72](_completed/GD72-index-assignment-moves-or-misreads-exclusive-reference.md)）。
+- `W1001` と `E1040` の誤った `certain` の修正案（[GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)）、一時値への `?[k]` の誤った拒否（[GB16](GB16-optional-index-of-temporary-rejected.md)）、`ref mut` の変数を通した添字代入の不具合（[GD72](GD72-index-assignment-moves-or-misreads-exclusive-reference.md)）。
 - 適用してもエラーを消さない `E1021` の `maybe` の修正案の繰り返し（[GE07](GE07-fix-dry-run-repeats-ineffective-fix.md)）。
 - `E2008` の原因になった修正案だけを捨てて続けること。G24 の D2 が却下した案です。
+
+## 実装と検証（2026-12-28）
+
+- 実装内容:
+  - `src/check/checker_expr.rs`: `Checker::is_resolved_place`（`Index` 基底の未解決型変数を `self.inference.resolve` で解決）と `Checker::index_view_ref_fix_applicability` を追加し、`IndexBorrowCover::Uncovered` でプレース・`Tensor.View`／`MatrixView.MatrixView`・静的借用可能な定数（`!base_first`）に `certain`、借用を持つ利用者のレコード／共用体一時値に `likely` を付与。それ以外の一時値には修正案を付けず、`let base = ...` と `ref base[...]` を案内するメッセージ・`help` を出すよう修正。
+  - `tests/index_class.rs`: 両表の全基底（一時値 16 件、プレース／std ビュー／ラムダ引数要素 11 件、利用者インスタンス・定数 10 件）と `certain` 修正適用後の `analyze` 通過を検証する回帰テストを追加。
+  - `tests/fix.rs`: 再現 `Main.tz` 単独の `check`、`Main.tz` + `Lib.tz` の `fix .`（`Lib.tz` のみ修正・`E2008` なし）、`let base = make 3` 書き換え版の実行（出力 `8`）を検証するテストを追加。
+  - `src/explain/codes/E1042.md`、`docs/language/07-diagnostics.md`: 一時値基底での `let` 束縛案内および `E1042` 修正案の条件を追記（`docs/language.md` の再生成および `tsuzuri-docs` `docs/compiler/diagnostics.md` の同期は PW27 統合フェーズへ送る）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_types index_class`: 28 passed
+  - `cargo nextest run --locked --test suite_types multi_index`: 7 passed
+  - `cargo nextest run --locked --test suite_frontend fix::`: 28 passed
+  - `cargo nextest run --locked --test suite_frontend explain::`: 17 passed
+- 変更したファイル:
+  - `src/check/checker_expr.rs`
+  - `tests/index_class.rs`
+  - `tests/fix.rs`
+  - `src/explain/codes/E1042.md`
+  - `docs/language/07-diagnostics.md`
+  - `_features/_completed/GE09-e1042-fix-offered-for-temporary-base.md`

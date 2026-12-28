@@ -2182,3 +2182,251 @@ run_all 9
         "E1013",
     );
 }
+
+#[test]
+fn ge09_e1042_fix_applicability_respects_base_place_and_temporary_kinds() {
+    use tsuzuri::diagnostic::{Applicability, apply_edits};
+
+    let expect_e1042 = |label: &str, src: &str, expected: Option<Applicability>| {
+        let diag = analyze(src).expect_err(label).into_data();
+        assert_eq!(diag.code, "E1042", "{label}: {diag:?}");
+        assert_eq!(diag.kind, Some("index_view_requires_ref"), "{label}");
+        match expected {
+            None => {
+                assert!(diag.fixes.is_empty(), "{label}: {:?}", diag.fixes);
+                let help = diag.help.as_deref().unwrap_or("");
+                assert!(
+                    help.contains("let base =") && help.contains("ref base[...]"),
+                    "{label}: {help}"
+                );
+            }
+            Some(app) => {
+                assert_eq!(diag.fixes.len(), 1, "{label}: {:?}", diag.fixes);
+                assert_eq!(diag.fixes[0].applicability, app, "{label}");
+                if app == Applicability::Certain {
+                    let edits: Vec<_> = diag.fixes[0].edits.iter().collect();
+                    let fixed = apply_edits(src, &edits).expect(label);
+                    analyze(&fixed).unwrap_or_else(|err| {
+                        panic!("{label}: fixed source failed analyze:\n{fixed}\nerr: {err:?}")
+                    });
+                }
+            }
+        }
+    };
+
+    let preamble = "\
+record Box { data: Tensor<i64> }
+record Holder { t: Tensor<i64>, k: i64 }
+def make :: i64 -> Tensor<i64> = \\n -> Tensor.init [n, 4] (\\i -> i)
+def mkbox :: i64 -> Box = \\n -> Box { data: make n }
+def mkmat :: i64 -> Matrix<i64> = \\n -> Matrix.init n 4 (\\r c -> r + c)
+def mkarena :: unit -> Arena<i64> = \\() ->
+    let mut a = Arena.empty()
+    let _ = Arena.insert 1 (ref mut a)
+    a
+";
+
+    // Temporary bases that fail ownership after `(ref ...)` must get NO fix.
+    for (label, body) in [
+        (
+            "call",
+            "let rows = (make 3)[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "pipe",
+            "let rows = (3 |> make)[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "if",
+            "let rows = (if true then make 3 else make 2)[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "match",
+            "let rows = (match 1 with | 1 -> make 3 | _ -> make 2)[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "call_field",
+            "let rows = (mkbox 3).data[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "rec_lit_field",
+            "let rows = (Box { data: make 3 }).data[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "rec_upd_field",
+            "let h = Holder { t: make 3, k: 1 }\nlet rows = { h with k = 2 }.t[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "matrix_call",
+            "let v = (mkmat 3)[(Slice.all(), Slice.all())]\nDebug.print (MatrixView.rows v)\n",
+        ),
+        (
+            "arena_call",
+            "let mut a = Arena.empty()\nlet h1 = Arena.insert 1 (ref mut a)\nlet h2 = Arena.insert 2 (ref mut a)\nlet _ = (mkarena ())[h1, h2]\nDebug.print 0\n",
+        ),
+        (
+            "tensor_mut_temp",
+            "let mut xs = [1, 2, 3, 4]\nlet v = (Tensor.borrow_mut [2, 2] (ref mut xs))[Slice.rest(), 0]\nDebug.print (Tensor.count v)\n",
+        ),
+        (
+            "matrix_mut_temp",
+            "let mut xs = [1, 2, 3, 4]\nlet v = (MatrixView.of_array_mut 2 2 (ref mut xs))[(Slice.rest(), Slice.rest())]\nDebug.print (MatrixView.rows v)\n",
+        ),
+        (
+            "ref_elem_tensor_temp",
+            "let x = 1\nlet v = (Tensor.of_array [2] [ref x, ref x])[[Slice.range 0 1]]\nDebug.print (Tensor.count v)\n",
+        ),
+        (
+            "array_lit_elem",
+            "let v = [make 3][0][[Slice.range 0 2]]\nDebug.print (Tensor.count v)\n",
+        ),
+        (
+            "zeros_annotated",
+            "let v: Tensor.View<i64> = (Tensor.zeros [3, 4])[[Slice.range 0 2]]\nDebug.print (Tensor.count v)\n",
+        ),
+        (
+            "zeros_unannotated",
+            "let v = (Tensor.zeros [3, 4])[[Slice.range 0 2]]\nDebug.print (Tensor.count v)\n",
+        ),
+        (
+            "postfix_at_temp",
+            "let v = [Slice.range 0 2]@[make 3]\nDebug.print (Tensor.count v)\n",
+        ),
+    ] {
+        expect_e1042(label, &format!("{preamble}{body}"), None);
+    }
+
+    // Place bases and std read-only views must keep `certain` and analyze cleanly once applied.
+    for (label, body) in [
+        (
+            "local",
+            "let t = make 3\nlet rows = t[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "field",
+            "let b = mkbox 3\nlet rows = b.data[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "array_elem",
+            "let ts = [make 3]\nlet rows = ts[0][[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "deref_ref",
+            "let t = make 3\nlet r = ref t\nlet rows = (deref r)[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "ref_local",
+            "let t = make 3\nlet r = ref t\nlet rows = r[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "match_bind",
+            "let b = mkbox 3\nlet n = match b with | Box { data } -> Tensor.count data[[Slice.range 0 2]]\nDebug.print n\n",
+        ),
+        (
+            "window_of_window",
+            "let t = make 3\nlet rows = (ref t[[Slice.range 0 2]])[[Slice.range 0 1]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "tensor_view_call",
+            "let t = make 3\nlet rows = (Tensor.view (ref t))[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "tensor_view_if",
+            "let t = make 3\nlet rows = (if true then Tensor.view (ref t) else Tensor.view (ref t))[[Slice.range 0 2]]\nDebug.print (Tensor.count rows)\n",
+        ),
+        (
+            "matrix_view_call",
+            "let xs = [1, 2, 3, 4]\nlet v = (MatrixView.of_array 2 2 (ref xs))[(Slice.all(), Slice.all())]\nDebug.print (MatrixView.rows v)\n",
+        ),
+        (
+            "lambda_param_elem",
+            "let xs = [[make 3]]\nlet counts = ref xs |> Array.mapr (\\ts -> Tensor.count ts[0][[Slice.range 0 2]])\nDebug.print counts[0]\n",
+        ),
+    ] {
+        expect_e1042(
+            label,
+            &format!("{preamble}{body}"),
+            Some(Applicability::Certain),
+        );
+    }
+
+    // User instances and constants (Table 2 of GE09).
+    let user_preamble = "\
+record R { r } { b: ref { r } [i64] }
+record Win { r } { items: ref { r } [i64] }
+record Both { r } { a: ref { r } [i64], b: [i64] }
+record Holder { items: [i64] }
+record Tag { n: i64 }
+record Outer { h: Holder }
+const CS: [i64] = [10, 20, 30]
+const HH: Holder = Holder { items: [1, 2, 3] }
+const OO: Outer = Outer { h: Holder { items: [1, 2, 3] } }
+const HS: [Holder] = [Holder { items: [1, 2, 3] }]
+instance Index<Win, i64, R> {
+    fn index i self = R { b: ref self.items[(deref i)..] }
+}
+instance Index<Both, i64, R> {
+    fn index i self = R { b: ref self.b[(deref i)..] }
+}
+instance Index<Holder, i64, R> {
+    fn index i self = R { b: ref self.items[(deref i)..] }
+}
+instance Index<Tag, i64, R> {
+    fn index i _self = R { b: ref CS[(deref i)..] }
+}
+";
+    for (label, body, expected) in [
+        (
+            "user_win_temp",
+            "let xs = [1, 2, 3]\nlet r = (Win { items: ref xs })[1]\nDebug.print r.b[0]\n",
+            Some(Applicability::Likely),
+        ),
+        (
+            "user_both_temp",
+            "let xs = [1, 2, 3]\nlet r = (Both { a: ref xs, b: [4, 5, 6] })[1]\nDebug.print r.b[0]\n",
+            Some(Applicability::Likely),
+        ),
+        (
+            "user_holder_temp",
+            "let r = (Holder { items: [1, 2, 3] })[1]\nDebug.print r.b[0]\n",
+            None,
+        ),
+        (
+            "user_tag_temp",
+            "let r = (Tag { n: 1 })[1]\nDebug.print r.b[0]\n",
+            None,
+        ),
+        (
+            "const_hh_lit",
+            "let r = HH[1]\nDebug.print r.b[0]\n",
+            Some(Applicability::Certain),
+        ),
+        (
+            "const_oo_h_lit",
+            "let r = OO.h[1]\nDebug.print r.b[0]\n",
+            Some(Applicability::Certain),
+        ),
+        (
+            "const_hs_0_lit",
+            "let r = HS[0][1]\nDebug.print r.b[0]\n",
+            Some(Applicability::Certain),
+        ),
+        (
+            "const_hh_key_first",
+            "let i = 1\nlet r = i@[HH]\nDebug.print r.b[0]\n",
+            Some(Applicability::Certain),
+        ),
+        (
+            "const_hh_var_key",
+            "let i = 1\nlet r = HH[i]\nDebug.print r.b[0]\n",
+            None,
+        ),
+        (
+            "const_hh_expr_key",
+            "let r = HH[1 + 0]\nDebug.print r.b[0]\n",
+            None,
+        ),
+    ] {
+        expect_e1042(label, &format!("{user_preamble}{body}"), expected);
+    }
+}

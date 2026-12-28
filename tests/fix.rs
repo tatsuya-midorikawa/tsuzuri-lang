@@ -1168,3 +1168,52 @@ Debug.print (pick Red true)
         "{stderr}"
     );
 }
+
+#[test]
+fn ge09_temporary_index_base_does_not_block_sibling_fixes() {
+    let main_src = "\
+def make :: i64 -> Tensor<i64> = \\n -> Tensor.init [n, 4] (\\i -> i)
+
+let rows = (make 3)[[Slice.range 0 2]]
+Debug.print (Tensor.count rows)
+";
+    let lib_src = "def show :: i64 -> string = \\n -> to_string n\n";
+    let main_only = root("ge09-main-only", &[("Main.tz", main_src)]);
+    // `check` on standalone Main.tz reports only E1042 at 3:12 with no `fix (certain)` and `let` binding guidance.
+    let (status, _, stderr) = tsuzuri(&["check", "Main.tz"], Some(&main_only));
+    assert_eq!(status, 1, "{stderr}");
+    assert!(stderr.contains("Main.tz:3:12: error[E1042]"), "{stderr}");
+    assert!(!stderr.contains("fix (certain)"), "{stderr}");
+    assert!(
+        stderr.contains("bind the base with 'let' first"),
+        "{stderr}"
+    );
+
+    let dir = root(
+        "ge09-sibling",
+        &[("Main.tz", main_src), ("Lib.tz", lib_src)],
+    );
+    // `fix .` fixes `Lib.tz`, leaves `Main.tz` unchanged, and reports remaining E1042 without E2008.
+    let (status, _, stderr) = tsuzuri(&["fix", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    assert!(!stderr.contains("E2008"), "{stderr}");
+    assert!(stderr.contains("E1042"), "{stderr}");
+    assert_eq!(read(&dir.join("Main.tz")), main_src);
+    assert_eq!(
+        read(&dir.join("Lib.tz")),
+        "def show :: i64 -> string = \\n -> str n\n"
+    );
+
+    // Following the help (`let base = make 3` + `ref base[[...]]`) runs and prints 8.
+    let bound_src = "\
+def make :: i64 -> Tensor<i64> = \\n -> Tensor.init [n, 4] (\\i -> i)
+
+let base = make 3
+let rows = ref base[[Slice.range 0 2]]
+Debug.print (Tensor.count rows)
+";
+    let dir_bound = root("ge09-bound", &[("Main.tz", bound_src)]);
+    let (status, _, stderr) = tsuzuri(&["run", "."], Some(&dir_bound));
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(stderr.trim(), "8");
+}
