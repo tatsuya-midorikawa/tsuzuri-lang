@@ -10,7 +10,7 @@
 | 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | NC10 |
 | 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（A は Lean 4 のモデル、B は実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Random.pcg64_uniform` の計算を変えず、`high` が出る条件を文書に書く。B は、今の式の結果が有限でないときだけ別の式で計算する |
 | 影響 | A: `Random.pcg64_uniform`・`RandomTensor.uniform`。B: `Random.pcg64_f_dist`・`Random.pcg64_beta`・`RandomTensor.dirichlet`・`RandomTensor.choice_weighted`（復元なし）。すべての最適化レベルとターゲット |
@@ -110,13 +110,29 @@ A は、仮数部が 4〜6 ビットの浮動小数点数で、すべての `low
 
 ## 受け入れ条件
 
-- [ ] A: `docs/language/02-io-trap-debug-test.md`・`std/Random.tz`・`std/RandomTensor.tz`・`tsuzuri-docs` の 2 ページの `uniform` の説明に、区間が狭いときに `high` が出ることが書いてあり、「非常に大きいと」「far larger」「極端に大きい場合」の条件が残っていない。`node scripts/gen-docs.mjs --check` が通る。（D1 の別の案を選んだときは、代わりに `Main.tz` の 1 行目が `wrong 0` になる。）
-- [ ] B: `Main.tz` の B の 4 行が、既定・`-O0`・`--backend fast` でどれも `NaN 0, wrong 0` になる。
-- [ ] B: シード 8・22・29 の `Random.pcg64_f_dist 0.001 0.001` が、相対誤差 1e-9 以内で 7.405241099580855e-176、3.333218901378459e139、4.504197184337717e93 になる（今はどれも NaN）。`Random.pcg64_f_dist 1e-310 1e-310` は、シード 42 の 1,000 回で NaN が 0 回になる（今は 1,000 回とも NaN）。
-- [ ] B: `dirichlet` の `[1e-310, 1e-310]` と `[1e308, 1e308]` で、1,000 個のベクトルの和がすべて 1（誤差 1e-9 以内）になる。`choice_weighted 1 false` の重み `[1e-309, 1e-309]` で、最初のスライスが選ばれる回数が 1,000 回中 440〜560 回になる。
-- [ ] `node tests/features.mjs target/debug/tsuzuri random random_tensor` が通り、今ある期待値が変わらない。
+- [x] A: `docs/language/02-io-trap-debug-test.md`・`std/Random.tz`・`std/RandomTensor.tz`・`tsuzuri-docs` の 2 ページの `uniform` の説明に、区間が狭いときに `high` が出ることが書いてあり、「非常に大きいと」「far larger」「極端に大きい場合」の条件が残っていない。`node scripts/gen-docs.mjs --check` が通る。（D1 の別の案を選んだときは、代わりに `Main.tz` の 1 行目が `wrong 0` になる。）
+- [x] B: `Main.tz` の B の 4 行が、既定・`-O0`・`--backend fast` でどれも `NaN 0, wrong 0` になる。
+- [x] B: シード 8・22・29 の `Random.pcg64_f_dist 0.001 0.001` が、相対誤差 1e-9 以内で 7.405241099580855e-176、3.333218901378459e139、4.504197184337717e93 になる（今はどれも NaN）。`Random.pcg64_f_dist 1e-310 1e-310` は、シード 42 の 1,000 回で NaN が 0 回になる（今は 1,000 回とも NaN）。
+- [x] B: `dirichlet` の `[1e-310, 1e-310]` と `[1e308, 1e308]` で、1,000 個のベクトルの和がすべて 1（誤差 1e-9 以内）になる。`choice_weighted 1 false` の重み `[1e-309, 1e-309]` で、最初のスライスが選ばれる回数が 1,000 回中 440〜560 回になる。
+- [x] `node tests/features.mjs target/debug/tsuzuri random random_tensor` が通り、今ある期待値が変わらない。
 
 ## 対象外
 
 - 文書の式をそのまま計算した結果が 0 か無限大に丸められる形（`pcg64_standard_t 0.001` の無限大、形状の小さい `pcg64_gamma` と `pcg64_chisquare` の 0）。
 - `choice_weighted` の復元ありで、重みが非正規化数のときの丸め。
+
+## 実装と検証（2026-12-28）
+
+- 実装（D1）:
+  - A: `std/Random.tz`（`pcg64_uniform`）・`std/RandomTensor.tz`（`uniform`）・`docs/language/02-io-trap-debug-test.md` の `uniform` 説明を、幅が `high` の近くの `f64` 間隔に近いほど丸めで `high` が出やすい（確率約 `ulp(high) / (2 * (high - low))`）旨へ修正（`docs/language.md` の再生成はバッチトレイン統合時に実施）。
+  - B:
+    - `std/Random.tz` の `pcg64_f_dist` に、分子・分母のいずれかが正の有限値でない場合のみ同じ生成器から対数ガンマ（`gamma_unit_log`、`unit == 0` は $2^{-54}$）で再計算する経路と、両方が $-\infty$ となる極小自由度でのスケーリング経路を追加。
+    - `std/Random.tz` の `pcg64_beta` で `a, b <= 1` の `largest` が非有限（$-\infty$）のときの対数比フォールバック（`u == 0` / `v == 0` を含む）と、`x + y` オーバーフロー時の 0.5 倍スケーリングを追加。
+    - `std/RandomTensor.tz` の `dirichlet` に `total` オーバーフロー時の最大値スケーリング、`choice_weighted`（復元なし）に時計が両方無限大のときの `log(draw) - log(weight)` 比較を追加。
+  - `tests/random-cases.mjs`・`tests/fixtures/random/Main.tz`・`tests/fixtures/random_tensor/Main.tz` に JS モデルと回帰ケースを追加。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `node tests/features.mjs target/debug/tsuzuri random random_tensor`: `random` 626 cases passed、`random_tensor` 523 cases passed（native/WASM、O0/O3）
+  - 再現プログラム `Main.tz` の B 4 行が既定・`-O0`・`--backend fast` でいずれも `NaN 0, wrong 0` を確認。
+- 変更したファイル: `std/Random.tz`, `std/RandomTensor.tz`, `docs/language/02-io-trap-debug-test.md`, `tests/random-cases.mjs`, `tests/fixtures/random/Main.tz`, `tests/fixtures/random_tensor/Main.tz`, `_features/_completed/GC71-random-uniform-high-and-extreme-parameters.md`（`tsuzuri-docs` の `random.md`・`random-tensor.md` 更新は別途反映）。

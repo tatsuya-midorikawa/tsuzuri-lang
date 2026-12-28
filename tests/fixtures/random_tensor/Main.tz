@@ -140,7 +140,8 @@ fn weights_of kind =
     elif kind == 1 then [0.0, 5.0, 0.0, 1.0, 2.0, 0.0]
     elif kind == 2 then [1.0]
     elif kind == 3 then [1e-300, 1.0, 1e300]
-    else [3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0]
+    elif kind == 4 then [3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0]
+    else [1e-309, 1e-309]
 
 // `count` rows of an `[n, 2]` tensor (row i holds 2i and 2i + 1) drawn with the weights of `kind`.
 export def choice_mix :: own i64 -> own i64 -> own i64 -> own i64 -> i64
@@ -155,13 +156,28 @@ fn choice_mix count replace kind seed =
     if shape.length == 2 && shape[0] == count && shape[1] == 2 then mix_generator (mix_all count (Tensor.as_array (ref picked))) after
     else -1
 
+// Number of times slice 0 is picked in `draws` calls to `choice_weighted 1 false` with `[1e-309, 1e-309]`.
+export def choice_tiny_first_hits :: own i64 -> own i64 -> i64
+fn choice_tiny_first_hits seed draws =
+    let values = Tensor.of_array [2] [0, 1]
+    let weights = Tensor.of_array [2] [1e-309, 1e-309]
+    let mut state = Random.pcg64 (seed as i64u)
+    let mut hits = 0
+    for _ in 0 ..< draws do
+        let (picked, next) = RandomTensor.choice_weighted 1 false (Tensor.view (ref weights)) state (Tensor.view (ref values))
+        if (Tensor.as_array (ref picked))[0] == 0 then hits = hits + 1
+        state = next
+    hits
+
 private def alpha_of :: own i64 -> [f64]
 fn alpha_of kind =
     if kind == 0 then [1.0, 2.0, 3.0]
     elif kind == 1 then [0.05, 0.02, 0.01, 0.09]
     elif kind == 2 then [5.0]
     elif kind == 3 then [0.5, 0.5]
-    else [0.09, 30.0]
+    elif kind == 4 then [0.09, 30.0]
+    elif kind == 5 then [1e-310, 1e-310]
+    else [1e308, 1e308]
 
 private def close :: own f64 -> own f64 -> bool
 fn close value expected = Math.abs (value - expected) <= 1e-11 * Math.abs expected
@@ -186,6 +202,25 @@ fn dirichlet_generator_after kind rows seed =
     let view = Tensor.view (ref drawn)
     let shape = Tensor.shape (ref view)
     if shape.length == 3 && shape[0] == rows && shape[1] == 1 && shape[2] == k then mix_generator 0 after else -1
+
+// Number of rows among `rows` Dirichlet vectors whose non-negative entries sum to 1 within 1e-9.
+export def dirichlet_unit_sum_count :: own i64 -> own i64 -> own i64 -> i64
+fn dirichlet_unit_sum_count kind rows seed =
+    let parameters = alpha_of kind
+    let k = parameters.length
+    let alpha = Tensor.of_array [k] parameters
+    let (drawn, _) = RandomTensor.dirichlet (Tensor.view alpha) [rows] (Random.pcg64 (seed as i64u))
+    let values = Tensor.as_array (ref drawn)
+    let mut ok = 0
+    for row in 0 ..< rows do
+        let mut total = 0.0
+        let mut non_neg = true
+        for index in 0 ..< k do
+            let x = values[row * k + index]
+            if !(x >= 0.0) then non_neg = false
+            total = total + x
+        if non_neg && Math.abs (total - 1.0) <= 1e-9 then ok = ok + 1
+    ok
 
 private def mean_of :: own i64 -> [f64]
 fn mean_of kind =

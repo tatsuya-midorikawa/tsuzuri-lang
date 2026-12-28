@@ -22,6 +22,8 @@ private pure def fill :: Default<'a> => pure (Random.Pcg64 -> ('a * Random.Pcg64
     (Tensor.of_array shape data, state)
 
 /// Numbers in `[low, high)`, uniformly (`Random.pcg64_uniform`). `low >= high`, a NaN and an infinite span trap.
+/// Rounding can return `high` itself more often as the span approaches the `f64` spacing near `high` (with
+/// probability about `ulp(high) / (2 * (high - low))`).
 ///
 /// ```tsuzuri run=[2,%203]%20true
 /// let (t, _) = RandomTensor.uniform (-1.0) 1.0 [2, 3] (Random.pcg64 42i64u)
@@ -239,6 +241,14 @@ pure def dirichlet :: ref Tensor.View<f64> -> own [i64] -> own Random.Pcg64 -> (
                 state = next
                 data[row * k + index] = sample
                 total = total + sample
+            if !Math.is_finite total then
+                let mut peak = 0.0
+                for index in 0 ..< k do peak = Math.max peak data[row * k + index]
+                total = 0.0
+                for index in 0 ..< k do
+                    let scaled = data[row * k + index] / peak
+                    data[row * k + index] = scaled
+                    total = total + scaled
             for index in 0 ..< k do data[row * k + index] = data[row * k + index] / total
     (Tensor.of_array (Vec.to_array out_shape) data, state)
 
@@ -383,16 +393,27 @@ pure def choice_weighted :: Copy<'a> => own i64 -> own bool -> ref Tensor.View<f
         // An exponential clock of rate `weight` for each slice: the slices in the order of their clocks are the
         // draws without replacement, one after another.
         let mut clocks: [f64] = Array.zero_create extent
+        let mut exps: [f64] = Array.zero_create extent
         let mut order = Vec.empty()
         for index in 0 ..< extent do
             if odds[index] > 0.0 then
                 let (unit, next) = Random.pcg64_next_f64 state
                 state = next
-                clocks[index] = (0.0 - Math.log (1.0 - unit)) / odds[index]
+                let draw = 0.0 - Math.log (1.0 - unit)
+                exps[index] = draw
+                clocks[index] = draw / odds[index]
                 order = Vec.push_owned index order
         let sorted = Array.sort_with (\left right ->
             if clocks[left] < clocks[right] then -1
             elif clocks[left] > clocks[right] then 1
+            elif !Math.is_finite clocks[left] && !Math.is_finite clocks[right] then
+                let left_log = Math.log exps[left] - Math.log odds[left]
+                let right_log = Math.log exps[right] - Math.log odds[right]
+                if left_log < right_log then -1
+                elif left_log > right_log then 1
+                elif left < right then -1
+                elif left > right then 1
+                else 0
             elif left < right then -1
             elif left > right then 1
             else 0) (Vec.to_array order)

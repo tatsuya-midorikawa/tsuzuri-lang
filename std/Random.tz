@@ -278,7 +278,8 @@ pure def pcg64_next_i64_range :: own i64 -> own i64 -> own Pcg64 -> (i64 * Pcg64
     (Int.wrapping_add low (((product >>> 64) as i64u) as i64), state)
 
 /// A number in `[low, high)`, uniformly: `low + (high - low) * u` for one `pcg64_next_f64`. `low >= high`, a NaN
-/// and an infinite span trap. Rounding can return `high` itself when the span is far larger than `low`.
+/// and an infinite span trap. Rounding can return `high` itself more often as the span approaches the `f64` spacing
+/// near `high` (with probability about `ulp(high) / (2 * (high - low))`).
 ///
 /// ```tsuzuri run=true
 /// let (value, _) = Random.pcg64_uniform (-1.0) 3.0 (Random.pcg64 42i64u)
@@ -364,6 +365,18 @@ private pure def gamma_unit :: own f64 -> own Pcg64 -> (f64 * Pcg64) = \shape ge
         let (unit, next) = pcg64_next_f64 after
         (boosted * Math.pow unit (1.0 / shape), next)
 
+// The logarithm of `gamma_unit shape generator`, together with the uniform draw `unit` (clamped from 0 to 2^-54,
+// or 1.0 when `shape >= 1.0`) and the next generator, consuming the same draws as `gamma_unit`.
+private pure def gamma_unit_log :: own f64 -> own Pcg64 -> (f64 * f64 * Pcg64) = \shape generator ->
+    if shape >= 1.0 then
+        let (sample, next) = gamma_squeeze shape generator
+        (Math.log sample, 1.0, next)
+    else
+        let (boosted, after) = gamma_squeeze (shape + 1.0) generator
+        let (unit, next) = pcg64_next_f64 after
+        let safe_unit = if unit > 0.0 then unit else 5.551115123125783e-17
+        (Math.log boosted + Math.log safe_unit / shape, safe_unit, next)
+
 /// A gamma number with shape `shape` and scale `scale` (mean `shape * scale`), by Marsaglia and Tsang's method.
 /// `shape <= 0`, a negative `scale`, and a NaN or an infinity in either, trap.
 ///
@@ -402,15 +415,26 @@ pure def pcg64_beta :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \a b g
                     let log_x = Math.log u / a
                     let log_y = Math.log v / b
                     let largest = Math.max log_x log_y
-                    let shifted_x = log_x - largest
-                    let shifted_y = log_y - largest
-                    sample = Math.exp (shifted_x - Math.log (Math.exp shifted_x + Math.exp shifted_y))
+                    if Math.is_finite largest then
+                        let shifted_x = log_x - largest
+                        let shifted_y = log_y - largest
+                        sample = Math.exp (shifted_x - Math.log (Math.exp shifted_x + Math.exp shifted_y))
+                    elif u == 0.0 then sample = 0.0
+                    elif v == 0.0 then sample = 1.0
+                    else
+                        let s = Math.min a b
+                        sample = 1.0 / (1.0 + Math.exp ((Math.log v / (b / s) - Math.log u / (a / s)) / s))
                 break
         (sample, state)
     else
         let (x, after_x) = gamma_unit a generator
         let (y, next) = gamma_unit b after_x
-        (x / (x + y), next)
+        let total = x + y
+        if Math.is_finite total then (x / total, next)
+        else
+            let half_x = 0.5 * x
+            let half_y = 0.5 * y
+            (half_x / (half_x + half_y), next)
 
 /// A chi-square number with `df` degrees of freedom (mean `df`): a gamma number of shape `df / 2` and scale 2.
 /// `df <= 0`, a NaN and an infinity trap.
@@ -481,7 +505,21 @@ pure def pcg64_f_dist :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \dfn
     assert (dfnum > 0.0 && Math.is_finite dfnum && dfden > 0.0 && Math.is_finite dfden)
     let (above, after) = gamma_unit (dfnum / 2.0) generator
     let (below, next) = gamma_unit (dfden / 2.0) after
-    ((2.0 * above * dfden) / (2.0 * below * dfnum), next)
+    let numerator = 2.0 * above * dfden
+    let denominator = 2.0 * below * dfnum
+    if numerator > 0.0 && Math.is_finite numerator && denominator > 0.0 && Math.is_finite denominator then
+        (numerator / denominator, next)
+    else
+        let (log_above, unit_above, after_log) = gamma_unit_log (dfnum / 2.0) generator
+        let (log_below, unit_below, _) = gamma_unit_log (dfden / 2.0) after_log
+        let diff = log_above - log_below
+        let ratio =
+            if Math.is_nan diff then
+                let s = Math.min dfnum dfden
+                Math.exp ((Math.log unit_above / (dfnum / s) - Math.log unit_below / (dfden / s)) / s * 2.0)
+            else
+                Math.exp (diff + (Math.log dfden - Math.log dfnum))
+        (ratio, next)
 
 /// `true` with probability `p`: one `pcg64_next_f64` below `p`. A `p` outside `[0, 1]` and a NaN trap.
 ///

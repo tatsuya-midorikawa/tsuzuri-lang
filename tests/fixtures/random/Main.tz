@@ -126,6 +126,17 @@ fn real_sum_close kind a b seed count expected following =
     let (bits, _) = Random.pcg64_next_u64 state
     if Math.abs (total - expected) <= 1e-9 * Math.max 1.0 (Math.abs expected) && (bits as i64) == following then 1 else 0
 
+// Number of NaN samples among `count` draws of distribution `kind`.
+export def real_nan_count :: own i64 -> own f64 -> own f64 -> own i64 -> own i64 -> i64
+fn real_nan_count kind a b seed count =
+    let mut state = Random.pcg64 (seed as i64u)
+    let mut nans = 0
+    for _ in 0 ..< count do
+        let (sample, next) = draw_real kind a b state
+        if Math.is_nan sample then nans = nans + 1
+        state = next
+    nans
+
 private def draw_count :: own i64 -> own i64 -> own f64 -> own Random.Pcg64 -> (i64 * Random.Pcg64)
 fn draw_count kind n p generator =
     if kind == 0 then Random.pcg64_binomial n p generator
