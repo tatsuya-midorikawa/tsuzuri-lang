@@ -935,3 +935,44 @@ fn gd59_wrappers_keep_dbg_locations_with_trap_info() {
         }
     }
 }
+
+#[test]
+fn debug_columns_above_u16_max_become_zero() {
+    let head = "export def answer :: i64 -> i64 = \\x ->";
+    for target_column in [65_535usize, 65_536, 70_000] {
+        let padding = " ".repeat(target_column - 1 - head.len());
+        let source = format!("{head}{padding}x + 1\n");
+        for wasm in [false, true] {
+            let ir = debug_ir(&source, tsuzuri::llvm::Entry::Library, wasm);
+            let expected_col = if target_column <= 65_535 {
+                target_column
+            } else {
+                0
+            };
+            let needle = format!("!DILocation(line: 1, column: {expected_col}, ");
+            assert!(
+                ir.contains(&needle),
+                "target={target_column} wasm={wasm}: missing {needle}"
+            );
+            let mut location_count = 0usize;
+            for line in ir.lines() {
+                if let Some(rest) = line.split("!DILocation(line: ").nth(1) {
+                    location_count += 1;
+                    let (line_num, rest) = rest.split_once(", column: ").unwrap();
+                    let (col_num, _) = rest.split_once(", ").unwrap();
+                    let line_num: usize = line_num.parse().unwrap();
+                    let col_num: usize = col_num.parse().unwrap();
+                    assert_eq!(line_num, 1, "target={target_column} wasm={wasm}: {line}");
+                    assert!(
+                        col_num <= 65_535,
+                        "target={target_column} wasm={wasm}: column exceeds u16::MAX in {line}"
+                    );
+                }
+            }
+            assert!(
+                location_count > 0,
+                "target={target_column} wasm={wasm}: no !DILocation found"
+            );
+        }
+    }
+}
