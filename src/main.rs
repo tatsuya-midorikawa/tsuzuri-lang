@@ -51,10 +51,12 @@ Usage:
     tsuzuri fmt [--check] source.tz|source.tt|source.tc|directory [--json]
     tsuzuri test source.tz|directory [--list] [--filter TEXT] [--index N] [--json] [-O0|-O1|-O2|-O3]
                              [--target native|wasm32|wasm64|TRIPLE] [--wasm-max-memory SIZE] [--wasm-stack-size SIZE]
-                             [--coverage PATH] [--seed N] [--affected BASE]
+                             [--coverage PATH] [--seed N] [--affected BASE] [--allow-overflow]
     tsuzuri test source.tz|directory --index N -g -o PATH [-O0|-O1|-O2|-O3] [--seed N] [--json]
                              Build test N alone with debug information as PATH without running it;
                              a debugger starts PATH with the printed argument 0
+    tsuzuri test --doc directory|std [--list] [--filter TEXT] [--index N]... [--json] [-O0|-O1|-O2|-O3]
+                             Run the examples in the doc comments instead of the tests
     tsuzuri bench source.tz|directory [--list] [--filter TEXT] [--index N] [--json] [--samples N] [--allocs]
                               [-O0|-O1|-O2|-O3] [--target native|TRIPLE]
     tsuzuri watch check|build|test source.tz|directory [options of that command]

@@ -23,6 +23,17 @@ export function extractCli(help) {
     };
 }
 export const EXEMPT_FLAGS = { '--sysroot': 'a flag of the C compiler named in the TSUZURI_SYSROOT sentence of --help' };
+/** The `--` flags listed in the first column of an option table (`| \`-...`). */
+export function documentedFlags(text) {
+    const flags = [];
+    for (const line of text.split('\n')) {
+        if (!line.startsWith('| `-')) continue;
+        const row = /^\| ((?:\\.|[^|])+?) \|/.exec(line);
+        if (!row) continue;
+        flags.push(...[...row[1].matchAll(/(?<![\w-])(--[a-z][a-z0-9-]*)/g)].map((match) => match[1]));
+    }
+    return unique(flags);
+}
 /** The flags and variables that the given pages lack, and the commands that README.md lacks. */
 export function checkCli(cli, pages) {
     const messages = [];
@@ -35,6 +46,9 @@ export function checkCli(cli, pages) {
     if ('README.md' in pages) {
         for (const command of cli.commands) {
             if (!new RegExp(`tsuzuri (?:\\[${command}\\]|${command})(?![A-Za-z0-9_-])`).test(pages['README.md'])) messages.push(`README.md lacks command ${command}`);
+        }
+        for (const flag of documentedFlags(pages['README.md'])) {
+            if (!cli.flags.includes(flag)) messages.push(`--help lacks flag ${flag} documented in README.md`);
         }
     }
     return messages;

@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G34・G35・A23・GA88・GC07・GB73 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（文書の文とコンパイラの動作を比べて見つけ、別の担当が再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（今の動作に説明を合わせるだけ） |
 | 影響 | `tsuzuri --help`、`README.md`、コールバックの型の `E1008` |
@@ -47,14 +47,30 @@
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri --help` の出力に `--doc` と `--allow-overflow` がある。
-- [ ] `grep -n '1,024 個の予算' README.md` が 0 件になる。
-- [ ] `grep -rn 'buffers, records' src tests` が 0 件になり、`cargo nextest run --locked --test suite_ffi ffi_extensions::` が通る。
-- [ ] 手順 4 の検査が、今の `--help` では `--doc` と `--allow-overflow` を報告し、直した後は通る。
-- [ ] `node scripts/check-cli-docs.mjs`、`node tests/check_cli_docs.mjs` が通る。
+- [x] `tsuzuri --help` の出力に `--doc` と `--allow-overflow` がある。
+- [x] `grep -n '1,024 個の予算' README.md` が 0 件になる。
+- [x] `grep -rn 'buffers, records' src tests` が 0 件になり、`cargo nextest run --locked --test suite_ffi ffi_extensions::` が通る。
+- [x] 手順 4 の検査が、今の `--help` では `--doc` と `--allow-overflow` を報告し、直した後は通る。
+- [x] `node scripts/check-cli-docs.mjs`、`node tests/check_cli_docs.mjs` が通る。
 
 ## 対象外
 
 - 同じ上限を書いた、ほかの文書の文（`docs/language/` の 04 章など）。GC07 が直す。
 - `TSUZURI_RANGE_FLAGS` の既定を `off` と書く文。GA88 が直す。GA88 も `scripts/check-cli-docs.mjs` と `tests/check_cli_docs.mjs` に別の検査を足す。
 - `tsuzuri explain` のページの文（GB73）。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/main.rs`: `HELP` の `tsuzuri test` の 1 行目に `[--allow-overflow]` を追加し、`tsuzuri test --doc` の 2 行を追記。
+  - `README.md`: 344 行の特殊化ワーカー予算を「プログラム全体で 16,384 個、関数 1 つにつき 256 個の予算」へ更新。
+  - `src/check.rs`（4 箇所）・`src/check/ffi_objc_com.rs`（1 箇所）・`tests/ffi_extensions.rs`: `E1008` の `FnPtr`／`extern` コールバック型の診断文を最新の許可型（scalar, unit, extern handle, `'@c_layout'` record and array slice）と非対応型（strings, other records and nested functions）に更新。
+  - `scripts/check-cli-docs.mjs`・`tests/check_cli_docs.mjs`: `checkCli` に `README.md` のオプション表（先頭 `` | `- ``）の 1 列目に記載された `--` フラグが `--help` に存在することを検査する `documentedFlags` を追加し、単体テストを追加。修正前のバイナリで `--doc` と `--allow-overflow` の 2 件のみが検出されることも確認済み。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `node scripts/check-cli-docs.mjs --bin target/debug/tsuzuri`: 4 checks, 0 failed（103 flags, 27 commands, 23 variables）
+  - `node tests/check_cli_docs.mjs`: 8 passed
+  - `cargo nextest run --locked --test suite_ffi ffi_extensions::`: 19 passed
+- 文書フォローアップ（`tsuzuri-docs`）: なし（`README.md` とコンパイラ `--help`・`E1008` 診断文・チェッカースクリプトのみの同期）。
+- 変更ファイル: `src/main.rs`, `README.md`, `src/check.rs`, `src/check/ffi_objc_com.rs`, `tests/ffi_extensions.rs`, `scripts/check-cli-docs.mjs`, `tests/check_cli_docs.mjs`, `_features/_completed/GD16-help-test-options-and-stale-limits-in-documents.md`
