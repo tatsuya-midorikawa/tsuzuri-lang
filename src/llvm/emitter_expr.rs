@@ -6258,9 +6258,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.expression_mode(source, false)
         };
         let length = self.value(format!("extractvalue %tz.array {view}, 1"));
+        let whole_slice = start.is_none() && end.is_none();
         let start = start.map_or_else(|| "0".into(), |start| self.bound_value(start, &length));
         let end = end.map_or_else(|| length.clone(), |end| self.bound_value(end, &length));
-        if !proven {
+        if !proven && !whole_slice {
             let ordered = self.value(format!("icmp ule i64 {start}, {end}"));
             let bounded = self.value(format!("icmp ule i64 {end}, {length}"));
             let valid = self.value(format!("and i1 {ordered}, {bounded}"));
@@ -11043,6 +11044,25 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
                 if !trap_info && let Some(cond) = valid {
                     self.guard(&cond, TrapKind::IntegerDivisionByZero);
+                }
+            }
+            // PR98 Phase 2: narrow 64-bit `/` and `%` to 32-bit unsigned division/remainder when
+            // range proofs show both operands lie in `[0, u32::MAX]`.
+            if matches!(left.ty, Type::Integer(64, _))
+                && self.globals.range_flags != RangeFlags::Off
+                && self.ranges.fits_u32_division(self.module, left, right)
+            {
+                if self.globals.range_flags == RangeFlags::Audit {
+                    let l_ok = self.value(format!("icmp ule i64 {lhs}, {}", u32::MAX));
+                    let r_ok = self.value(format!("icmp ule i64 {rhs}, {}", u32::MAX));
+                    let ok = self.value(format!("and i1 {l_ok}, {r_ok}"));
+                    self.guard(&ok, TrapKind::Overflow);
+                } else {
+                    let op32 = if operator == Divide { "udiv" } else { "urem" };
+                    let lhs32 = self.value(format!("trunc i64 {lhs} to i32"));
+                    let rhs32 = self.value(format!("trunc i64 {rhs} to i32"));
+                    let res32 = self.value(format!("{op32} i32 {lhs32}, {rhs32}"));
+                    return self.value(format!("zext i32 {res32} to i64"));
                 }
             }
         }

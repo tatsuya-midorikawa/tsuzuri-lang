@@ -277,7 +277,7 @@ try {
       cli(["build", directory, "--emit", "llvm", "-o", ir]);
       const text = readFileSync(ir, "utf8");
       const userText = userFunctionsOnly(text);
-      assert.match(userText, new RegExp(`call \\S+ @${symbol.replaceAll(".", "\\.")}\\(`), `${name}: ${symbol}`);
+      assert.match(userText, new RegExp(`call (?:\\S+|\\{[^}]+\\}) @${symbol.replaceAll(".", "\\.")}(?:_[iu]64\\.latin1)?\\(`), `${name}: ${symbol}`);
       for (const avoid of forbidden) {
         assert.doesNotMatch(userText, new RegExp(`call \\S+ @${avoid.replaceAll(".", "\\.")}\\(`), `${name}: must not call ${avoid}`);
       }

@@ -125,6 +125,11 @@ pub(crate) struct RangeFacts {
     /// `(local, array)` pairs for mutable tracked `i64` locals whose active scope inductively
     /// maintains `0 <= local < len(array)` (PR33, populated only inside `flow::prove`).
     bounded: Vec<(usize, Target)>,
+    /// PR98: fixed `i64` locals proven equal to `len(target)` for a length-stable `target`.
+    length_aliases: BTreeMap<usize, Target>,
+    /// PR98: mutable tracked `i64` locals whose initialization and every assignment inductively
+    /// preserve `local >= 0` (populated only inside `flow::prove`).
+    non_negative_mut: BTreeSet<usize>,
     /// The `let mut` integer locals that start at a literal `>= 0` and change only by `i = i + c`
     /// with a literal `c >= 0`, and that nothing borrows mutably (F19). The walk of `flow` proves
     /// that each `i = i + c` runs inside a window of `i` with `slack >= c`, so that `i` stays in
@@ -1030,11 +1035,12 @@ impl RangeFacts {
             .any(|floor| floor.live && floor.base == local && floor.min >= min)
     }
 
-    /// Whether `local >= 0` is already established here (PR33).
+    /// Whether `local >= 0` is already established here (PR33, PR98).
     fn non_negative_local(&self, local: usize) -> bool {
         self.values
             .get(&local)
             .is_some_and(|values| values.low >= 0)
+            || self.non_negative_mut.contains(&local)
             || self.floor_at(local, 0)
             || self.below_length.contains_key(&local)
             || self.guards.iter().any(|(index, _)| *index == local)
@@ -1043,6 +1049,206 @@ impl RangeFacts {
                 .windows
                 .iter()
                 .any(|window| window.live && window.base == local && !window.counted)
+    }
+
+    /// PR98: resolves `expression` to a length-stable collection target when it is syntactically
+    /// `len(root)` or an immutable `fixed` local aliased to `len(root)`.
+    fn length_root_resolved(
+        &self,
+        module: &CheckedModule,
+        expression: &TypedExpr,
+    ) -> Option<Target> {
+        if let Some(target) = length_root(module, expression) {
+            return Some(target);
+        }
+        if let TypedExprKind::Local(id) = expression.kind
+            && expression.ty == Type::I64
+            && self.fixed.contains(&id)
+            && let Some(target) = self.length_aliases.get(&id)
+            && self.length_stable(target)
+        {
+            return Some(target.clone());
+        }
+        None
+    }
+
+    /// PR98: every length-stable collection target `root` such that `expression <= len(root)`
+    /// (including direct `len(root)`, `length_aliases`, and `upper_bounds` on `fixed` locals).
+    /// When `require_non_negative` is true (needed before subtracting a constant `expression - k`
+    /// without underflow wrap), upper-bounded locals must also be provably non-negative.
+    fn length_upper_roots(
+        &self,
+        module: &CheckedModule,
+        expression: &TypedExpr,
+        require_non_negative: bool,
+    ) -> Vec<Target> {
+        if let Some(target) = length_root(module, expression) {
+            return vec![target];
+        }
+        let TypedExprKind::Local(id) = expression.kind else {
+            return Vec::new();
+        };
+        if expression.ty != Type::I64 || !self.fixed.contains(&id) {
+            return Vec::new();
+        }
+        let mut out = BTreeSet::new();
+        if let Some(target) = self.length_aliases.get(&id)
+            && self.length_stable(target)
+        {
+            out.insert(target.clone());
+        }
+        if !require_non_negative || self.non_negative_local(id) {
+            for target in self.upper_bound_arrays(id, false) {
+                if self.length_stable(&target) {
+                    out.insert(target);
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    fn last_index_upper_roots(
+        &self,
+        module: &CheckedModule,
+        expression: &TypedExpr,
+    ) -> Vec<Target> {
+        let TypedExprKind::Binary(BinaryOp::Subtract, length, one) = &expression.kind else {
+            return Vec::new();
+        };
+        if !matches!(one.kind, TypedExprKind::Int(1)) {
+            return Vec::new();
+        }
+        self.length_upper_roots(module, length, true)
+    }
+
+    fn upper_terms(
+        &self,
+        module: &CheckedModule,
+        operator: BinaryOp,
+        left: &TypedExpr,
+        right: &TypedExpr,
+    ) -> Vec<(usize, Target)> {
+        let (index, roots) = match operator {
+            BinaryOp::Less => (
+                index_local(left),
+                self.length_upper_roots(module, right, false),
+            ),
+            BinaryOp::Greater => (
+                index_local(right),
+                self.length_upper_roots(module, left, false),
+            ),
+            BinaryOp::LessEqual => (
+                index_local(left),
+                self.last_index_upper_roots(module, right),
+            ),
+            BinaryOp::GreaterEqual => (
+                index_local(right),
+                self.last_index_upper_roots(module, left),
+            ),
+            _ => return Vec::new(),
+        };
+        let Some(index) = index else {
+            return Vec::new();
+        };
+        roots.into_iter().map(|root| (index, root)).collect()
+    }
+
+    fn length_term_resolved<'a>(
+        &self,
+        module: &CheckedModule,
+        operator: BinaryOp,
+        left: &'a TypedExpr,
+        right: &'a TypedExpr,
+    ) -> Option<(Target, bool, &'a TypedExpr)> {
+        let (length, strict, other) = match operator {
+            BinaryOp::GreaterEqual | BinaryOp::Greater => {
+                (left, operator == BinaryOp::Greater, right)
+            }
+            BinaryOp::LessEqual | BinaryOp::Less => (right, operator == BinaryOp::Less, left),
+            BinaryOp::Equal => match self.length_root_resolved(module, left) {
+                Some(array) => return Some((array, false, right)),
+                None => (right, false, left),
+            },
+            BinaryOp::NotEqual => {
+                if matches!(right.kind, TypedExprKind::Int(0)) {
+                    (left, true, right)
+                } else if matches!(left.kind, TypedExprKind::Int(0)) {
+                    (right, true, left)
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+        Some((self.length_root_resolved(module, length)?, strict, other))
+    }
+
+    fn window_terms<'a>(
+        &self,
+        module: &CheckedModule,
+        operator: BinaryOp,
+        left: &'a TypedExpr,
+        right: &'a TypedExpr,
+    ) -> Vec<(usize, &'a TypedExpr, Target, u64, bool)> {
+        let (small, large, strict) = match operator {
+            BinaryOp::LessEqual => (left, right, false),
+            BinaryOp::Less => (left, right, true),
+            BinaryOp::GreaterEqual => (right, left, false),
+            BinaryOp::Greater => (right, left, true),
+            _ => return Vec::new(),
+        };
+        let slack = |k: u64| k.checked_add(u64::from(strict));
+        // `b < len(v)` bounds the step `b = b + 1` of a scalar tail loop.
+        if let Some(base) = index_local(small) {
+            let roots = self.length_upper_roots(module, large, false);
+            if !roots.is_empty() {
+                return roots
+                    .into_iter()
+                    .map(|array| (base, small, array, u64::from(strict), false))
+                    .collect();
+            }
+        }
+        if let TypedExprKind::Binary(BinaryOp::Subtract, length, subtrahend) = &large.kind {
+            let roots = self.length_upper_roots(module, length, true);
+            if !roots.is_empty() {
+                if let (Some(base), Some(k)) = (index_local(small), offset_literal(subtrahend))
+                    && let Some(s) = slack(k)
+                {
+                    return roots
+                        .into_iter()
+                        .map(|array| (base, small, array, s, false))
+                        .collect();
+                }
+                if let (Some(base), Some(k)) = (index_local(subtrahend), offset_literal(small))
+                    && let Some(s) = slack(k)
+                {
+                    return roots
+                        .into_iter()
+                        .map(|array| (base, subtrahend.as_ref(), array, s, false))
+                        .collect();
+                }
+            }
+        }
+        let TypedExprKind::Binary(BinaryOp::Add, first, second) = &small.kind else {
+            return Vec::new();
+        };
+        let roots = self.length_upper_roots(module, large, false);
+        if roots.is_empty() {
+            return Vec::new();
+        }
+        let Some((base, k)) = (match offset_literal(second) {
+            Some(k) => Some((first.as_ref(), k)),
+            None => offset_literal(first).map(|k| (second.as_ref(), k)),
+        }) else {
+            return Vec::new();
+        };
+        let (Some(base_id), Some(s)) = (index_local(base), slack(k)) else {
+            return Vec::new();
+        };
+        roots
+            .into_iter()
+            .map(|array| (base_id, base, array, s, true))
+            .collect()
     }
 
     /// Every length-stable array `arr` such that `start_local <= len(arr)` (or `< len(arr)` when
@@ -1320,9 +1526,9 @@ impl RangeFacts {
         let mut windows = Vec::new();
         for &(operator, left, right) in &comparisons {
             non_negative.extend(lower_term(operator, left, right));
-            below.extend(upper_term(module, operator, left, right));
-            bounds.extend(length_term(module, operator, left, right));
-            windows.extend(window_term(module, operator, left, right));
+            below.extend(self.upper_terms(module, operator, left, right));
+            bounds.extend(self.length_term_resolved(module, operator, left, right));
+            windows.extend(self.window_terms(module, operator, left, right));
         }
         // F19: `b + k` must not wrap, which the interval of `b` before this condition shows.
         let mut unwrapped = Vec::with_capacity(windows.len());
@@ -1410,11 +1616,11 @@ impl RangeFacts {
                 _ => [None, None],
             };
             for (small, large, strict) in pairs.into_iter().flatten() {
-                // Upper bounds on fixed `i64` locals (PR33).
+                // Upper bounds on fixed `i64` locals (PR33, PR98).
                 if let Some(x) = index_local(small)
                     && self.fixed.contains(&x)
                 {
-                    if let Some(array) = length_root(module, large)
+                    if let Some(array) = self.length_root_resolved(module, large)
                         && self.length_stable(&array)
                     {
                         self.upper_bounds.push(UpperBound {
@@ -1497,15 +1703,10 @@ impl RangeFacts {
                 continue;
             }
             // A fixed local keeps its value; any other tracked local keeps the window until it
-            // changes (PR15). `0 <= b` comes from the condition, the interval, or a live window of
-            // `b` that says so now; else a counter is not negative while the walk of `flow` finds
-            // every change of it in a window (F19).
-            let known = non_negative.contains(&base)
-                || self.values.get(&base).is_some_and(|values| values.low >= 0)
-                || self
-                    .windows
-                    .iter()
-                    .any(|window| window.live && window.base == base && !window.counted);
+            // changes (PR15). `0 <= b` comes from the condition, the interval, a live floor/window,
+            // or inductive `non_negative_mut` (PR98); else a counter is not negative while the walk
+            // of `flow` finds every change of it in a window (F19).
+            let known = non_negative.contains(&base) || self.non_negative_local(base);
             let counted = !known && self.counters.contains(&base);
             if (known || counted) && self.tracked.contains(&base) && self.length_stable(&array) {
                 self.windows.push(Window {
@@ -2293,6 +2494,7 @@ fn lower_term(operator: BinaryOp, left: &TypedExpr, right: &TypedExpr) -> Option
 }
 
 /// `i < len(v)`, `len(v) > i` or `i <= len(v) - 1`, returning the local and the array.
+#[allow(dead_code)]
 fn upper_term(
     module: &CheckedModule,
     operator: BinaryOp,
@@ -2309,6 +2511,7 @@ fn upper_term(
 
 /// `len(v) >= n`, `len(v) == n`, `len(v) > n`, `len(v) != 0` and their mirrors (PR10, PR45): the
 /// array, whether the bound is strict, and `n`.
+#[allow(dead_code)]
 fn length_term<'a>(
     module: &CheckedModule,
     operator: BinaryOp,
@@ -2340,6 +2543,7 @@ fn length_term<'a>(
 /// of `k + 1` (or 1), and their mirrors (F19): the local `b` and its expression, the array, the slack, and whether the
 /// bound is the sum `b + k`, which may wrap. For `b >= 0`, `len(v) - k` and `len(v) - b` cannot
 /// wrap, as `len(v) >= 0` and `k` is a literal `>= 0`.
+#[allow(dead_code)]
 fn window_term<'a>(
     module: &CheckedModule,
     operator: BinaryOp,

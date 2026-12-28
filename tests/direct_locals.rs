@@ -169,11 +169,11 @@ fn a_range_counter_is_the_phi_of_its_loop() {
         "f",
     );
     assert_eq!(slots(&body), ["i64"], "{body}");
-    // The truncated counter is read by the proof of its range and by the body's cast.
+    // The truncated counter is read by the body's cast (PR98 removed the redundant range-proof sext).
     let counter = defined(&body, " = trunc i64 ");
     assert_eq!(
         body.matches(&format!("sext i8 {counter} to i64")).count(),
-        2,
+        1,
         "{body}"
     );
     // A lent counter keeps its slot, which each iteration writes.

@@ -1726,3 +1726,100 @@ fn run x = (if x >= 0 && x <= 100 then inc x else 0) + inc x
         );
     }
 }
+
+#[test]
+fn pr98_32bit_div_narrowing_and_narrow_range_loop_assume_removal() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+def u64_rem_narrow :: i64u -> i64 -> i64u = \value size ->
+    assert (size >= 1 && size <= 1000000)
+    (value >>> 32) % (size as i64u)
+
+def i64_div_narrow :: i64 -> i64 -> i64 = \a b ->
+    assert (a >= 0 && a <= 4294967295 && b >= 1 && b <= 1000000)
+    a / b
+
+def i64_wide_stays_64 :: i64 -> i64 -> i64 = \a b ->
+    assert (a >= 0 && b >= 1 && b <= 1000000)
+    a / b
+
+def narrow_loop :: i32 -> i64 = \n ->
+    let mut acc = 0i64
+    for i in 0i32 ..= n do acc = acc + (i as i64)
+    acc
+
+def narrow_u8_loop :: i8u -> i64 = \n ->
+    let mut acc = 0i64
+    for i in 0i8u ..= n do acc = acc + (i as i64)
+    acc
+
+test "PR98 Phase 2 32-bit div narrowing and narrow_range_loop runtime" =
+    Test.equal (ref 967295i64u) (ref (u64_rem_narrow 18446744069414584320i64u 1000000))
+    // Signed i64 boundary at u32::MAX (4294967295, bit 31 = 1) must use unsigned udiv i32
+    Test.equal (ref 429496729i64) (ref (i64_div_narrow 4294967295i64 10i64))
+    Test.equal (ref 4294i64) (ref (i64_div_narrow 4294967295i64 1000000i64))
+    Test.equal (ref 100000000000i64) (ref (i64_wide_stays_64 1000000000000i64 10i64))
+    Test.equal (ref 55i64) (ref (narrow_loop 10i32))
+    Test.equal (ref 32640i64) (ref (narrow_u8_loop 255i8u))
+"#;
+
+    for wasm in [false, true] {
+        let proven = emit_mode(source, wasm, RangeFlags::Proven);
+        let off = emit_mode(source, wasm, RangeFlags::Off);
+        let audit = emit_mode(source, wasm, RangeFlags::Audit);
+
+        let u64_rem_body = function_ir(&proven, "u64_rem_narrow");
+        assert!(
+            u64_rem_body.contains("urem i32 ") && !u64_rem_body.contains("urem i64 "),
+            "u64_rem_narrow must use urem i32 (wasm={wasm}):\n{u64_rem_body}"
+        );
+        let i64_div_body = function_ir(&proven, "i64_div_narrow");
+        assert!(
+            i64_div_body.contains("udiv i32 ") && !i64_div_body.contains("sdiv i64 "),
+            "i64_div_narrow must use udiv i32 (wasm={wasm}):\n{i64_div_body}"
+        );
+        let wide_body = function_ir(&proven, "i64_wide_stays_64");
+        assert!(
+            wide_body.contains("sdiv i64 ") && !wide_body.contains("udiv i32 "),
+            "i64_wide_stays_64 must stay sdiv i64 (wasm={wasm}):\n{wide_body}"
+        );
+        assert!(
+            function_ir(&off, "u64_rem_narrow").contains("urem i64 "),
+            "Off mode must keep urem i64"
+        );
+        assert!(
+            function_ir(&audit, "u64_rem_narrow").contains("icmp ule i64 "),
+            "Audit mode must guard u32 narrowing"
+        );
+        for name in ["narrow_loop", "narrow_u8_loop"] {
+            let body = function_ir(&proven, name);
+            assert!(
+                !body.contains("llvm.assume"),
+                "{name} must not emit redundant llvm.assume (wasm={wasm}):\n{body}"
+            );
+        }
+    }
+
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}

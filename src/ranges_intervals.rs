@@ -72,6 +72,24 @@ impl RangeFacts {
         Some(self.value(module, expression, ty, 0))
     }
 
+    /// PR98 Phase 2: whether both 64-bit integer operands of `/` or `%` are statically proven to
+    /// lie in `[0, u32::MAX]`, so the operation can safely narrow to `udiv i32` / `urem i32`.
+    pub(crate) fn fits_u32_division(
+        &mut self,
+        module: &CheckedModule,
+        left: &TypedExpr,
+        right: &TypedExpr,
+    ) -> bool {
+        let (Some(l_iv), Some(r_iv)) = (self.interval(module, left), self.interval(module, right))
+        else {
+            return false;
+        };
+        l_iv.low >= 0
+            && l_iv.high <= i128::from(u32::MAX)
+            && r_iv.low >= 0
+            && r_iv.high <= i128::from(u32::MAX)
+    }
+
     /// The overflow flags that `left operator right` is proved to have. There are none unless it is
     /// an integer `+`, `-` or `*` of at most 64 bits whose operands are both of that type.
     pub(crate) fn integer_flags(
@@ -116,6 +134,13 @@ impl RangeFacts {
                 known = tightened;
             }
             self.values.insert(local.id, known);
+        }
+        if local.ty == Type::I64
+            && self.fixed.contains(&local.id)
+            && let Some(target) = self.length_root_resolved(module, value)
+            && self.length_stable(&target)
+        {
+            self.length_aliases.insert(local.id, target);
         }
     }
 
@@ -371,7 +396,7 @@ impl RangeFacts {
         expression: &TypedExpr,
     ) -> Interval {
         if self.in_flow {
-            if let Some(arr) = length_root(module, expression)
+            if let Some(arr) = self.length_root_resolved(module, expression)
                 && self.length_stable(&arr)
             {
                 let low = i128::from(self.min_length(&arr));
