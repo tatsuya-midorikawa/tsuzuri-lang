@@ -76,6 +76,19 @@ test('the G ticket series goes on with a second letter when its two digits run o
   }
 });
 
+test('the PR ticket series goes on with the next free letter when its two digits run out', () => {
+  const root = makeHealthyFixture();
+  try {
+    // `PW` and `PX` are the waves and the measurements, so the series skips them.
+    for (const [last, next] of [['PR98', 'PR99'], ['PR99', 'PS01'], ['PS01', 'PS02'], ['PS99', 'PT01'], ['PT99', 'PU01'], ['PU99', 'PV01'], ['PV99', 'PY01']]) {
+      writeFileSync(path.join(root, '_perfs', '_completed', `${last}-done.md`), `# ${last}: Done performance ticket\n`);
+      assert.equal(auditRepository(root, { skipScripts: true }).tickets.nextIds.PR, next);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('threshold triggers and preventive violations are deterministically detected', () => {
   const root = makeHealthyFixture();
   try {

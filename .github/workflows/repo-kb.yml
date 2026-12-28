@@ -35,3 +35,6 @@ jobs:
         run: node scripts/check-guide-lite.mjs
       - name: Tests of the gate before a pull request
         run: node tests/check_pr_ready.mjs
+      # It audits this repository too: the next free ID of every ticket series has the shape that the knowledge base reads.
+      - name: Tests of the development velocity audit
+        run: node --test .claude/skills/dev-velocity-audit/scripts/audit-velocity.test.mjs

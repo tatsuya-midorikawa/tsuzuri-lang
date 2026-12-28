@@ -60,11 +60,12 @@ function median(values) {
 
 /**
  * The prefixes of each ticket series, in the order they fill up. An ID has two digits (`scripts/repo-kb/tickets.mjs`),
- * so the `G` series goes on as `GA` after `G99` (`_features/README.md`).
+ * so the `G` series goes on as `GA` after `G99` (`_features/README.md`), and the `PR` series as `PS` after `PR99`, without the
+ * letters of the other series of `_perfs/` (`_perfs/README.md`).
  */
 const TICKET_SERIES = {
   PB: ['PB'],
-  PR: ['PR'],
+  PR: ['PR', 'PS', 'PT', 'PU', 'PV', 'PY', 'PZ'],
   PM: ['PM'],
   PX: ['PX'],
   G: ['G', ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', letter => `G${letter}`)],
