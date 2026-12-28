@@ -392,6 +392,15 @@ export function checkConstStringFunctions(specText, referenceText, referencePage
     return messages;
 }
 
+/** Check that every page path registered in `STD_PAGES` exists in the reference docs directory. */
+export function checkStdPages(readPage, stdPages = STD_PAGES) {
+    const messages = [];
+    for (const [module, page] of Object.entries(stdPages).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+        if (readPage(page) === null) messages.push(`${module} is listed in STD_PAGES as ${page} but that file does not exist`);
+    }
+    return messages;
+}
+
 /** The public std functions that their module's reference page does not mention; `readPage` returns null for no page. */
 export function checkStd(modules, readPage) {
     const messages = [];
@@ -462,6 +471,7 @@ export function runChecks(context, compiler, names, referenceRoot = null) {
         );
         const messages = [
             ...checkStd(modules, readPage),
+            ...checkStdPages(readPage),
             ...checkStdReferences(allPages, (names) => resolveMissingStdNames(compiler, names)),
         ];
         const bindingsPage = join(refDocs, 'expressions/bindings-and-values.md');

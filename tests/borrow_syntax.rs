@@ -347,6 +347,39 @@ fn keyword_ref_reborrows_statically_known_references() {
 }
 
 #[test]
+fn gc07_e1015_and_e1014_omit_symbolic_borrow_syntax() {
+    let e1015_source = "def g :: ref string -> i64 = \\t -> (\\x -> { let _y = ref x; let z: ref string = x; String.len z }) t\n";
+    let error = analyze(e1015_source).expect_err(e1015_source);
+    assert_eq!(error.code, "E1015", "{}", error.message);
+    assert!(
+        !error.message.contains("'&"),
+        "E1015 should not recommend symbolic '&' borrow syntax: {}",
+        error.message
+    );
+    assert!(
+        error.message.contains("annotate its type"),
+        "E1015 should recommend type annotation: {}",
+        error.message
+    );
+    let fixed_source = "def g :: ref string -> i64 = \\t -> (\\(x: ref string) -> { let _y = ref x; let z: ref string = x; String.len z }) t\n";
+    accepts(fixed_source);
+
+    for source in [
+        "let x = 1\nx = 2\n0",
+        "let mut xs = [|1, 2|]\nlet _e = ref mut xs[0]\n0",
+        "record Boxed { n: i64 }\nlet b = Boxed { n: 1 }\nlet _r = ref mut b.n\n0",
+    ] {
+        let err = analyze(source).expect_err(source);
+        assert_eq!(err.code, "E1014", "{source}: {}", err.message);
+        assert!(
+            !err.message.contains("'&mut'"),
+            "E1014 should not mention '&mut': {}",
+            err.message
+        );
+    }
+}
+
+#[test]
 fn reference_types_accept_keywords_and_double_ampersand() {
     rejects("let x: ref ref mut i64 = 1\n0", "E1003", "ref ref mut i64");
     rejects("let x: &&mut i64 = 1\n0", "E1003", "ref ref mut i64");

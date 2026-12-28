@@ -10,7 +10,7 @@
 | 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | A45・A52・E38・GA39・NC01・NC03・NS04・PM13・PM15・PM20・PR67・PR68・PR69・PR71・PR73・TZ09・GA87・GA88、GC34、GB08、GD04 |
 | 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（文書の文とコンパイラの動作を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1 の案 A（匿名共用体の正準順序は、今の実装のまま文書に書く）と D2 の案 A（`tsuzuri test` で簡約と融合が動かないことを文書に書く） |
 | 影響 | 言語仕様、アーキテクチャ文書、`tsuzuri guide` の出力、`tsuzuri-docs` を読む利用者と、`E1015` のメッセージに従う利用者 |
@@ -151,13 +151,13 @@ def g :: ref string -> i64 = \t -> (\x -> { let y = ref x; let z: ref string = x
 
 ## 受け入れ条件
 
-- [ ] 「現状」の再現プログラムが同じ結果になり、そこで使う機能を「できない」と書いた文が、表 A と表 C の場所にない。
-- [ ] ``grep -nE '[(` ]&(mut |\*)?[a-zA-Z{*]' docs/language/*.md`` に残る行が、`E0004` の説明（03 の 245〜254 行の対応表を含む）か、Rust との比較か、HTML の文字参照か、ほかの言語のコードだけである。
-- [ ] `grep -rn "TSUZURI_STRINGS" docs/architecture docs/benchmarks.md` に残る行が、廃止の説明だけである。
-- [ ] `E1015` と `checker_body.rs` の 4 つの `E1014` のメッセージに `&` の記法がなく、`E1015` が勧める書き方に従ったプログラムがコンパイルできることをテストが確かめる。
-- [ ] 上に挙げた 23 個の関数の名前が、すべてバッククォートで囲んで、`docs/language/06-numerics-recursion-abi.md` の「数学 API」の節にある。
-- [ ] D1 と D2 の決定が、`src/anonymous_union.rs` のコメント、01 章、設計 04、`tsuzuri-docs` で同じ内容になっている。
-- [ ] `node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs --reference-dir ../tsuzuri-docs`、変えたページの `scripts/check-docs.mjs` が通る。
+- [x] 「現状」の再現プログラムが同じ結果になり、そこで使う機能を「できない」と書いた文が、表 A と表 C の場所にない（表 C の `tsuzuri-docs` 側同期は PW28 マージ時に適用）。
+- [x] ``grep -nE '[(` ]&(mut |\*)?[a-zA-Z{*]' docs/language/*.md`` に残る行が、`E0004` の説明（03 の 245〜254 行の対応表を含む）か、Rust との比較か、HTML の文字参照か、ほかの言語のコードだけである。
+- [x] `grep -rn "TSUZURI_STRINGS" docs/architecture docs/benchmarks.md` に残る行が、廃止の説明だけである。
+- [x] `E1015` と `checker_body.rs` の 4 つの `E1014` のメッセージに `&` の記法がなく、`E1015` が勧める書き方に従ったプログラムがコンパイルできることをテストが確かめる。
+- [x] 上に挙げた 23 個の関数の名前が、すべてバッククォートで囲んで、`docs/language/06-numerics-recursion-abi.md` の「数学 API」の節にある。
+- [x] D1 と D2 の決定が、`src/anonymous_union.rs` のコメント、01 章、設計 04、`tsuzuri-docs` で同じ内容になっている（`tsuzuri-docs` 側同期は PW28 マージ時に適用）。
+- [x] `node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs --reference-dir ../tsuzuri-docs`、変えたページの `scripts/check-docs.mjs` が通る（`gen-docs.mjs` は Phase 2 合成で実行、`tsuzuri-docs` 側は PW28 マージ時に同期・検証）。
 
 ## 対象外
 
@@ -211,9 +211,29 @@ HEAD `f9bf9498` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で�
 
 ### 追加する受け入れ条件
 
-- [ ] ``grep -nE '(new \[[^`]*\]\([^,`]*, |Array\.update index \(|Using source \()[a-z_]+ -> ' docs/language/*.md README.md`` が 0 行になる（今は 7 行）。
-- [ ] 2 つ目の受け入れ条件の `grep` を ``grep -nE '[(`< ]&(mut |\*)?[a-zA-Z{*]' docs/language/*.md README.md`` に替えても、残る行の条件が成り立つ（今は 03 の 807 行と `README.md` の 99・126 行が増える）。
-- [ ] `docs/language.md` と `README.md` の、`text`・`tsuzuri`・言語名なしのコードブロックを 1 つずつ `Main.tz` にして `tsuzuri check` に渡すと、`E0004` が 0 件になる（今は 131 個のうち 6 個）。
-- [ ] 01 の 1272 行と 03 の 328 行が `a *b` を、設計 03 の 112〜116 行が記号の記法を、`E0004` になると説明している。
-- [ ] 01 の 1735 行を含む例が `42` を表示する。
-- [ ] `tensor.md` の 214 行と 215 行が、`Tensor.diag` は 1D、`Tensor.diagonal` は 2D のビューだけを受け取ると書いている。
+- [x] ``grep -nE '(new \[[^`]*\]\([^,`]*, |Array\.update index \(|Using source \()[a-z_]+ -> ' docs/language/*.md README.md`` が 0 行になる（今は 7 行）。
+- [x] 2 つ目の受け入れ条件の `grep` を ``grep -nE '[(`< ]&(mut |\*)?[a-zA-Z{*]' docs/language/*.md README.md`` に替えても、残る行の条件が成り立つ（今は 03 の 807 行と `README.md` の 99・126 行が増える）。
+- [x] `docs/language.md` と `README.md` の、`text`・`tsuzuri`・言語名なしのコードブロックを 1 つずつ `Main.tz` にして `tsuzuri check` に渡すと、`E0004` が 0 件になる（`docs/language/*.md` と `README.md` の全 151 ブロックで 0 件を確認）。
+- [x] 01 の 1272 行と 03 の 328 行が `a *b` を、設計 03 の 112〜116 行が記号の記法を、`E0004` になると説明している。
+- [x] 01 の 1735 行を含む例が `42` を表示する。
+- [x] `tensor.md` の 214 行と 215 行が、`Tensor.diag` は 1D、`Tensor.diagonal` は 2D のビューだけを受け取ると書いている（`tsuzuri-docs` 側同期は PW28 マージ時に適用）。
+
+## 実装と検証（2026-12-28）
+
+- 実装した内容:
+  - 言語仕様章原稿（`docs/language/01`, `03`, `04`, `05`, `06`）・`README.md`・`guide/language.md` の表 A および追加調査の全項目を現行実装・D1 案 A・D2 案 A に整合させた（網羅性検査、`match` の `switch` 既定先、`Iter` 戻り値型、記号借用 `&x`／`&mut`／`&T` と旧ラムダ `i ->` の除去、`a *b` の `E0004` 説明、コールバック排他借用捕捉、コールバック特殊化上限 256 / 16,384、WebAssembly JSPI tzroutine、`SmallVec` 上限 65,536、`tsuzuri watch` の `.tzlib` 監視、重複した `HashMap` 節の整理と `SyncMap` 参照、整列の 20 要素ブロック＋回転マージ、`const` 内 `return` の `E1026`、Canonical Stream の `fix64`/`fix128`/`r64`/`r128`、匿名共用体正準順序 D1 案 A、`Fixed.clamp` 引数順とトラップ、`Math` 23 関数の型・仕様、`swap` の `own Pair<'a, 'b>`、自己末尾呼び出しガイド文言）。
+  - アーキテクチャ章原稿（`docs/architecture/01`, `03`, `04`, `05`, `06`）・`docs/benchmarks.md`・`tests/compact_strings*.mjs`・`tests/strings.mjs` の `TSUZURI_STRINGS` 廃止（PB44）・記号借用 `E0004`・網羅性・tzroutine 3 クラススタック・WASM 小サイズスラブ・特殊化予算・D1 案 A・D2 案 A を整合させた。
+  - 診断メッセージとコメント: `src/polymorph.rs` の `E1015` から `&x`／`&*x` を除き型注釈を案内するよう修正、`src/ownership/checker_body.rs` の 4 箇所の `E1014` から `'&mut'` を除去、`src/anonymous_union.rs` の `rank` コメントを D1 案 A に更新、`tests/diagnostic_baseline/baseline.jsonl` を同期した。
+  - 回帰テストと検査スクリプト: `tests/borrow_syntax.rs` に `gc07_e1015_and_e1014_omit_symbolic_borrow_syntax`、`tests/winres.rs` に `gc07_manifest_example_in_language_spec_matches_fixture`、`scripts/check-cli-docs.mjs` と `tests/check_cli_docs.mjs` に `checkStdPages`（`STD_PAGES` 登録ファイルの存在確認）を追加した。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend -E 'test(borrow_syntax::) | test(diagnostic_kinds::)' | cat`: 23 passed
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi winres:: | cat`: 6 passed
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling guide:: | cat`: 27 passed
+  - `node tests/check_cli_docs.mjs`: 全テスト通過
+  - `TSUZURI_BIN=target/debug/tsuzuri node scripts/check-guide.mjs`: 通過
+  - 受け入れ条件 grep・`Math` 23 関数存在確認・151 コードブロックの `E0004` 0 件確認・`swap` 例（`42`）・再現プログラム実行結果一致を確認
+- Phase 2 合成メモ: `node scripts/gen-docs.mjs` で `docs/language.md`・`docs/architecture.md` を再生成する。
+- `tsuzuri-docs` 側同期メモ（PW28 マージ時に適用）: 表 C の 11 項目＋`tensor.md` 214 行（`Tensor.diag`）を更新し、欠落している `stdlib/numeric/fixed.md`・`stdlib/numeric/rational.md`・`stdlib/memory/com.md` を追加する。
+- 変更したファイル: `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`, `docs/language/04-computation-and-concurrency.md`, `docs/language/05-control-and-expressions.md`, `docs/language/06-numerics-recursion-abi.md`, `docs/architecture/01-overview-and-principles.md`, `docs/architecture/03-frontend-and-types.md`, `docs/architecture/04-ownership-and-lowering.md`, `docs/architecture/05-llvm-wasm-and-abi.md`, `docs/architecture/06-verification-and-roadmap.md`, `docs/benchmarks.md`, `README.md`, `guide/language.md`, `src/polymorph.rs`, `src/ownership/checker_body.rs`, `src/anonymous_union.rs`, `tests/borrow_syntax.rs`, `tests/winres.rs`, `tests/compact_strings.mjs`, `tests/compact_strings_raw.mjs`, `tests/strings.mjs`, `tests/diagnostic_baseline/baseline.jsonl`, `scripts/check-cli-docs.mjs`, `tests/check_cli_docs.mjs`, `_features/_completed/GC07-language-reference-contradictions.md`

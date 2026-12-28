@@ -2091,7 +2091,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 let diagnostic = if !has_fields {
                     let diagnostic = Diagnostic::of(
                         DiagnosticKind::MutateImmutableValue,
-                        "mutable access requires 'let mut' or an exclusive reference ('ref mut' or '&mut'); record fields, array elements, and list elements are immutable",
+                        "mutable access requires 'let mut' or an exclusive reference ('ref mut'); record fields, array elements, and list elements are immutable",
                         span,
                     );
                     if let Some(name) = self.captured_owner_name(place, via) {
@@ -2127,7 +2127,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 } else if !self.field_borrows {
                     let diagnostic = Diagnostic::of(
                         DiagnosticKind::MutateImmutableValue,
-                        "mutable access requires 'let mut' or an exclusive reference ('ref mut' or '&mut'); record fields, array elements, and list elements are immutable",
+                        "mutable access requires 'let mut' or an exclusive reference ('ref mut'); record fields, array elements, and list elements are immutable",
                         span,
                     );
                     if let Some(help) = self.module.compound_assigns.element_helps.get(&(
@@ -2154,7 +2154,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 } else if place.element_step {
                     let diagnostic = Diagnostic::of(
                         DiagnosticKind::MutateImmutableValue,
-                        "mutable access requires 'let mut' or an exclusive reference ('ref mut' or '&mut'); list elements, Vec elements, union payloads, and tuple components cannot be borrowed exclusively",
+                        "mutable access requires 'let mut' or an exclusive reference ('ref mut'); list elements, Vec elements, union payloads, and tuple components cannot be borrowed exclusively",
                         span,
                     );
                     if let Some(help) = self.module.compound_assigns.element_helps.get(&(
@@ -2171,7 +2171,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 } else {
                     let diagnostic = Diagnostic::of(
                         DiagnosticKind::MutateImmutableValue,
-                        "mutable access requires 'let mut' or an exclusive reference ('ref mut' or '&mut')",
+                        "mutable access requires 'let mut' or an exclusive reference ('ref mut')",
                         span,
                     );
                     let captured_name = self.captured_owner_name(place, via);

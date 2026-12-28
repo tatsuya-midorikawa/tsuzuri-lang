@@ -185,7 +185,7 @@ node benchmarks/run-computations.mjs target/release/tsuzuri --metrics target/per
 `benchmarks/computations`（10 種目）は、カスタムビルダー（`Identity`・`Checked`・`Delayed`・`Fold`）および標準モナド（`Maybe`・`Result`）を用いたコンピュテーション式（`tz_ce_*`）と、手書きの直接制御フロー（`tz_direct_*`）・C++20・Rust を比較し、さらに最適化後 IR 上の生存ヒープ確保回数（`tracked_alloc`）と WebAssembly 出力を検証します。
 
 - **特殊化と戻り値スロット最適化（PR03）**: ローカル継続のインライン特殊化および予算順の連鎖完結により、`bind`（0.331 ms vs C++ 0.331 ms）、`checked`（0.533 ms vs C++ 0.528 ms）、`delayed`（0.134 ms vs C++ 0.132 ms）、`std_option`（0.458 ms vs C++ 0.458 ms / Rust 0.461 ms）、`std_result`（0.535 ms vs C++ 0.524 ms）のすべてにおいて、コンピュテーション式と手書き直接コードの差はゼロ（誤差範囲内）であり、余分なクロージャ確保も **0 回** です。
-- **コンパクト文字列オプション（PM03、`TSUZURI_STRINGS=compact`）**: デフォルトの文字列内部表現は UTF-16（`utf16`）ですが、オプトイン環境変数 `TSUZURI_STRINGS=compact` を指定すると Latin-1 / UTF-16 適応表現へ切り替わり、ASCII 主体の文字列ワークロードで確保バイト数およびピーク RSS を約 28〜50% 削減し、単一パス UTF-8 デコード（PR30）との組み合わせで `Os.decode` / `Cbor.decode` を高速化します。ただしランタイム IR サイズ増加と短文字列返却時の分岐コストがあるため、デフォルトは `utf16` を維持しています。
+- **コンパクト文字列とインライン SSO（PM03・PM15・PM16・PB44）**: PB44 で旧来の UTF-16 単独モードおよび `TSUZURI_STRINGS` 切替は廃止され、すべてのビルドで Latin-1 / UTF-16 適応のコンパクト文字列（64-bit ターゲットでは短文字列のインライン SSO を併用）が常時有効です。ASCII 主体の文字列ワークロードで確保バイト数およびピーク RSS を約 28〜50% 削減し、単一パス UTF-8 デコード（PR30）との組み合わせで `Os.decode` / `Cbor.decode` を高速化します。
 
 <a id="実測2026-10-23"></a>
 ## 実アプリ型の比較

@@ -239,8 +239,9 @@ define void @test_concat(i64 %left, i64 %right) {
     ["guard_concat", [-1n, 1n]],
   ];
   const guardIr = join(scratch, "length-guards.ll");
-  // With TSUZURI_STRINGS=compact, `concat` is the dispatcher and the UTF-16 function is `concat.utf16`;
-  // this test is about that one, and tests/compact_strings_raw.mjs does the guards of the Latin-1 paths.
+  // In the compact string runtime (always active since PB44 retired `TSUZURI_STRINGS`), `concat` is the
+  // dispatcher and the UTF-16 function is `concat.utf16`; this test is about that one, and
+  // tests/compact_strings_raw.mjs does the guards of the Latin-1 paths.
   const runtimeGuards = ["allocate", "concat"].map((name) => {
     const symbol = compactStrings && name === "concat" ? "concat\\.utf16" : name;
     const definition = sourceIr.match(new RegExp(`^define internal %tz\\.string @tz\\.string\\.${symbol}\\([\\s\\S]*?^}`, "m"));

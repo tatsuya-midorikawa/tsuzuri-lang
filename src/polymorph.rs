@@ -4587,7 +4587,7 @@ impl Checker<'_> {
             if matches!(self.inference.resolve(ty), Type::Reference(..)) {
                 return Err(Diagnostic::of(
                     DiagnosticKind::RefOperandInferredLate,
-                    "'ref' must know whether its operand is a reference when it is checked; this operand is inferred later to be one, so annotate its type, or write '&x' to borrow the reference itself or '&*x' to reborrow",
+                    "'ref' must know whether its operand is a reference when it is checked; this operand is inferred later to be one, so annotate its type (for example, '(x: ref T)')",
                     *span,
                 ));
             }
