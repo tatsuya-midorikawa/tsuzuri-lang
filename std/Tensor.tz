@@ -8073,7 +8073,7 @@ def trapezoid_x :: Float<'a> => own i64 -> ref View<'a> -> ref View<'a> -> Tenso
                 acc = acc + half * (xd[i + 1] - xd[i]) * (line[i] + line[i + 1])
             acc) norm false y
 
-private def convolve_raw :: Numeric<'a> => own ConvolveMode -> ref ['a] -> ref ['a] -> Tensor<'a> = \mode a v ->
+private def convolve_raw :: Numeric<'a> => own ConvolveMode -> own i64 -> ref ['a] -> ref ['a] -> Tensor<'a> = \mode same_start a v ->
     let m = a.length
     let n = v.length
     assert (m > 0 && n > 0)
@@ -8090,9 +8090,7 @@ private def convolve_raw :: Numeric<'a> => own ConvolveMode -> ref ['a] -> ref [
     | ConvolveMode.Full -> Tensor { shape: [full_len], data: full_arr }
     | ConvolveMode.Same ->
         let out_len = if m >= n then m else n
-        let min_mn = if m <= n then m else n
-        let start = (min_mn - 1) / 2
-        Tensor { shape: [out_len], data: Array.sub start out_len (ref full_arr) }
+        Tensor { shape: [out_len], data: Array.sub same_start out_len (ref full_arr) }
     | ConvolveMode.Valid ->
         let max_mn = if m >= n then m else n
         let min_mn = if m <= n then m else n
@@ -8111,9 +8109,15 @@ def convolve :: Numeric<'a> => own ConvolveMode -> ref View<'a> -> ref View<'a> 
     assert (left.shape.length == 1 && right.shape.length == 1)
     let lp = own left
     let rp = own right
-    convolve_raw mode (ref lp.data) (ref rp.data)
+    let m = lp.data.length
+    let n = rp.data.length
+    assert (m > 0 && n > 0)
+    let min_mn = if m <= n then m else n
+    convolve_raw mode ((min_mn - 1) / 2) (ref lp.data) (ref rp.data)
 
 /// Discrete 1-D cross-correlation of non-empty 1-D tensors `left` and `right` (`np.correlate`).
+/// In `Same` mode, returns a tensor of the longer input's length such that swapping `left` and
+/// `right` reverses the result (except for even equal lengths, which start at `(n - 1) / 2`).
 ///
 /// ```tsuzuri run=[0.5,%202,%203.5,%203,%200]
 /// let a = Tensor.of_array [3] [1.0, 2.0, 3.0]
@@ -8124,10 +8128,12 @@ def correlate :: Numeric<'a> => own ConvolveMode -> ref View<'a> -> ref View<'a>
     assert (left.shape.length == 1 && right.shape.length == 1)
     let lp = own left
     let rp = own right
+    let m = lp.data.length
     let rn = rp.data.length
-    assert (rn > 0)
+    assert (m > 0 && rn > 0)
     let rev = new ['a](rn, \i -> rp.data[rn - 1 - i])
-    convolve_raw mode (ref lp.data) (ref rev)
+    let same_start = if m < rn then m / 2 else (rn - 1) / 2
+    convolve_raw mode same_start (ref lp.data) (ref rev)
 
 /// Piecewise-linear 1-D interpolation of N-D query coordinates `x` over monotonically increasing
 /// 1-D breakpoints `xp` and values `fp`, clamping outside `[xp[0], xp[n-1]]` to `fp[0]` / `fp[n-1]`.

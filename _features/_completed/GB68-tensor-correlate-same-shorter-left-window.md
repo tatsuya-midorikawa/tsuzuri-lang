@@ -10,7 +10,7 @@
 | 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | NC07 |
 | 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと小さい入力の列挙で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（説明が挙げる `np.correlate` の規則に合わせる修正） |
 | 影響 | `Tensor.correlate Tensor.ConvolveMode.Same` に、長さが偶数で、第 2 引数より短い第 1 引数を渡すプログラム。native の `-O0`・`-O3`・`--backend fast` と wasm32 の `-O0`・`-O3` で同じ結果になる |
@@ -62,10 +62,19 @@ Valid: short long [30200, 302], long short [302, 30200]
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの `Same` の行が、`-O0`・`-O3`・`--backend fast` で `short long [30200, 302, 3], long short [3, 302, 30200]` になり、`Full` と `Valid` の行は変わらない
-- [ ] 長さ 1〜6 のすべての組で、`correlate Same a v` が、`correlate Same v a` の逆順と等しい（同じ長さで偶数の組を除く。今と同じ `(min_mn - 1) / 2` を使うため）
-- [ ] `cargo nextest run --locked --test suite_numeric tensor_stats::` が、既存の `convolve`・`correlate` の期待値を変えずに通る
+- [x] 再現プログラムの `Same` の行が、`-O0`・`-O3`・`--backend fast` で `short long [30200, 302, 3], long short [3, 302, 30200]` になり、`Full` と `Valid` の行は変わらない
+- [x] 長さ 1〜6 のすべての組で、`correlate Same a v` が、`correlate Same v a` の逆順と等しい（同じ長さで偶数の組を除く。今と同じ `(min_mn - 1) / 2` を使うため）
+- [x] `cargo nextest run --locked --test suite_numeric tensor_stats::` が、既存の `convolve`・`correlate` の期待値を変えずに通る
 
 ## 対象外
 
 - `convolve` の `Same`。引数を入れ替えても結果は変わらず、列挙した範囲で正しい。
+
+## 実装と検証（2026-12-28）
+
+- 実装: `std/tensor/06-cumulative-and-statistics.part` の `convolve_raw` に `same_start` 引数を追加し、`convolve` は `(min_mn - 1) / 2`、`correlate` は `m < rn` のとき `m / 2`・それ以外は `(rn - 1) / 2` を渡すよう変更。`correlate` の文書コメントに `Same` モードの規則を追記し、`node scripts/gen-tensor-operators.mjs` で `std/Tensor.tz` を再生成。
+- 検証:
+  - `cargo nextest run --locked --test suite_numeric tensor_stats::` — 10 passed, 0 failed（`cumulative_diff_gradient_trapezoid_convolve_and_interp_match` に再現組および長さ 1〜6 の全組の対称性確認を追加、新設 `gb68_correlate_same_shorter_left_across_backends` で `-O0`・`-O3`・`--backend fast` を確認）。
+  - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+- 変更ファイル: `std/tensor/06-cumulative-and-statistics.part`, `std/Tensor.tz`, `tests/tensor_stats.rs`, `_features/_completed/GB68-tensor-correlate-same-shorter-left-window.md`, `_features/_completed/GB68-appendix-model.md`。
+- `tsuzuri-docs` 要更新: なし（`Same` の切り出し規則は `tsuzuri-docs` に未記載だが、必要なら `correlate` 説明へ追記可）。
