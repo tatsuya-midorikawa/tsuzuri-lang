@@ -5835,7 +5835,7 @@ static uint32_t tzr_next_seq(uint32_t seq) {
 
 static uint64_t tzr_pd_key(intptr_t fd, uint32_t seq) { return ((uint64_t)(uint32_t)fd << 32) | seq; }
 
-static tzr_once tzr_netpoll_once = TZR_ONCE_INIT;
+static tzr_lock tzr_netpoll_init_lock;
 static _Atomic int tzr_netpoll_state; /* 0 not started, 1 running, 2 cannot start (net.c polls) */
 static _Atomic int tzr_netpoll_nonblock_busy;
 static int tzr_netpoll_fd = -1;
@@ -5991,7 +5991,9 @@ static void tzr_netpoll(int64_t delay_ns, tzr_g_list *list) {
 static int tzr_netpoll_open(void) {
     int kq = kqueue();
     if (kq >= 0 && fcntl(kq, F_SETFD, FD_CLOEXEC) != 0) {
+        int err = errno;
         close(kq);
+        errno = err;
         kq = -1;
     }
     return kq;
@@ -6672,7 +6674,10 @@ static void *tzr_netpoller(void *arg) {
 static void tzr_netpoll_init(void) {
     int fd = tzr_netpoll_open();
     if (fd < 0) {
-        atomic_store(&tzr_netpoll_state, 2);
+        int err = errno;
+        if (err != EMFILE && err != ENFILE && err != ENOMEM) {
+            atomic_store_explicit(&tzr_netpoll_state, 2, memory_order_release);
+        }
         return;
     }
     tzr_netpoll_fd = fd;
@@ -6713,9 +6718,14 @@ static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout,
     } else {
         return -1;
     }
-    if (atomic_load_explicit(&tzr_netpoll_state, memory_order_acquire) == 0)
-        tzr_run_once(&tzr_netpoll_once, tzr_netpoll_init);
-    if (atomic_load_explicit(&tzr_netpoll_state, memory_order_acquire) != 1) return -1;
+    int state = atomic_load_explicit(&tzr_netpoll_state, memory_order_acquire);
+    if (state == 0) {
+        tzr_lock_acquire(&tzr_netpoll_init_lock);
+        if (atomic_load_explicit(&tzr_netpoll_state, memory_order_relaxed) == 0) tzr_netpoll_init();
+        state = atomic_load_explicit(&tzr_netpoll_state, memory_order_relaxed);
+        tzr_lock_release(&tzr_netpoll_init_lock);
+    }
+    if (state != 1) return -1;
     tzr_pd *pd = tzr_pd_of(fd, 1);
     if (pd == NULL) return -1;
     int dir = write != 0;

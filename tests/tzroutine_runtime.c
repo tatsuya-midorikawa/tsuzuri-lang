@@ -4505,6 +4505,57 @@ static void test_netpoll_high_concurrency_and_cancel(void) {
     printf("netpoll high concurrency and cancel (%s): ok\n", backend);
 }
 
+#if !defined(_WIN32)
+typedef struct {
+    sock fd;
+    int32_t first_wait;
+    int32_t second_wait;
+    int state_after_first;
+    int state_after_second;
+} netpoll_retry_args;
+
+static void netpoll_retry_worker(void *env) {
+    netpoll_retry_args *a = env;
+    struct rlimit saved;
+    CHECK(getrlimit(RLIMIT_NOFILE, &saved) == 0);
+    int probe = dup(a->fd);
+    CHECK(probe >= 0);
+    close(probe);
+    struct rlimit low = saved;
+    low.rlim_cur = (rlim_t)probe;
+    CHECK(setrlimit(RLIMIT_NOFILE, &low) == 0);
+    a->first_wait = tzr_netpoll_wait((intptr_t)a->fd, 0, 20 * 1000 * 1000LL, NULL, 0);
+    a->state_after_first = atomic_load(&tzr_netpoll_state);
+    if (setrlimit(RLIMIT_NOFILE, &saved) != 0) {
+        struct rlimit fallback = saved;
+        fallback.rlim_cur = fallback.rlim_max;
+        if (fallback.rlim_cur == RLIM_INFINITY || fallback.rlim_cur > 10240) fallback.rlim_cur = 10240;
+        CHECK(setrlimit(RLIMIT_NOFILE, &fallback) == 0);
+    }
+    a->second_wait = tzr_netpoll_wait((intptr_t)a->fd, 0, 20 * 1000 * 1000LL, NULL, 0);
+    a->state_after_second = atomic_load(&tzr_netpoll_state);
+}
+
+static void test_netpoll_start_retry(void) {
+    if (atomic_load(&tzr_netpoll_state) != 0) return;
+    sock fds[2];
+    nonblocking_pair(fds);
+    netpoll_retry_args a = {.fd = fds[0], .first_wait = 99, .second_wait = 99,
+                            .state_after_first = -1, .state_after_second = -1};
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(netpoll_retry_worker, &a);
+    join(scope);
+    tzr_netpoll_close((intptr_t)fds[0]);
+    sock_close(fds[0]);
+    sock_close(fds[1]);
+    CHECK(a.first_wait == -1);
+    CHECK(a.state_after_first == 0);
+    CHECK(a.second_wait == 1);
+    CHECK(a.state_after_second == 1);
+    netpoll_settled();
+}
+#endif
+
 /* 32. DataChannel on the scheduler (TZ12): the block that the generated code makes (the header of ten
  * words, the lock and the two queues zero), its ring, its close by either end, its waits (a waiter
  * stops its G or its thread only), the deadlock verdict, and a wait while holding a Mutex. */
@@ -6334,6 +6385,9 @@ int main(int argc, char **argv) {
     RUN("netpoll_shared", test_netpoll_shared());
     RUN("netpoll_batch_and_local_timers", test_netpoll_batch_and_local_timers());
     RUN("netpoll_high_concurrency_and_cancel", test_netpoll_high_concurrency_and_cancel());
+#if !defined(_WIN32)
+    RUN("netpoll_start_retry", test_netpoll_start_retry());
+#endif
     RUN("preempt_flag", test_preempt_flag());
     RUN("preempt_sysmon", test_preempt_sysmon());
     RUN("preempt_async", test_preempt_async());
