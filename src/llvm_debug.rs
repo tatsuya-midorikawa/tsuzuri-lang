@@ -280,7 +280,9 @@ impl DebugContext {
         definitions: &mut Vec<String>,
     ) -> Option<usize> {
         let (_, line, column) = self.source(span)?;
-        let key = (scope, line, column);
+        // LLVM IR and DWARF readers hold the column in 16 bits; 0 means that the column is unknown.
+        let column = u16::try_from(column).unwrap_or(0);
+        let key = (scope, line, usize::from(column));
         Some(*self.locations.entry(key).or_insert_with(|| {
             metadata(
                 next,

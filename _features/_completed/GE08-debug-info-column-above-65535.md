@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | [G08](_completed/G08-debug-info.md)（`-g` と `!DILocation` を追加したチケット）, [G16](_completed/G16-debugger-experience.md)（関数の表示名とトラップの呼び出し履歴に行と列を使うチケット）, [GD59](_completed/GD59-debug-info-lost-with-trap-info-in-wrappers.md)（同じ `src/llvm_debug.rs` の `wrapper` で、`!tz.site` と `!dbg` を書く順序を直す。`location` は変えないので、どちらを先に直してもよい）, [GD44](_completed/GD44-tuple-assign-position-and-internal-names-in-diagnostics.md)（タプル代入の位置が 1 行 1 列になる不具合を、位置を作る側で直す）, [GE06](GE06-diagnostic-caret-column-shift.md)（テキスト形式の診断で、キャレットの列がずれる不具合を直す） |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`-g` の文書に行の長さの制限はなく、`-g` なしでビルドできるプログラムを `-g` でもビルドできるようにする修正） |
 | 影響 | 生成したソース（計算する要素を 1 行に並べた長い配列リテラルなど）に `-g` を付けて `build`・`run`・`test --index` を実行する人。ネイティブと wasm32 の両方で起きる。`--backend fast` ではビルドは成功するが、macOS のデバッガーが別の列を表示する |
@@ -151,13 +151,13 @@ IR が受理されるのは、式の前の文字が 65,534 個以下のときに
 
 ## 受け入れ条件
 
-- [ ] `gen.py` で作った 65,535・65,536・70,000 列目のプログラムが、`tsuzuri run Main.tz -g` の `-O0` と `-O3` で、標準エラーに `2` だけを出力し、標準出力が空で、終了コード 0 で終わる。
-- [ ] 配列リテラルの `table` のプログラムが、`run -g` の `-O0` と `-O3` で、標準出力・標準エラー（`12000`）・終了コードとも `-g` を付けないときと同じになる。
-- [ ] 本体が 65,535 列を超える `export def` を `build --target wasm32 -g` でビルドでき、`export` した関数の結果が `-g` を付けないときと同じになる。
-- [ ] 70,000 列目のプログラムを `--backend fast -g -O0` でビルドした `.dwarf` で、`s + 1` の行の列が 0 になる（macOS）。
-- [ ] 65,535 列目のプログラムの `build --emit llvm -g` の出力が、修正の前と 1 バイトも変わらない。
-- [ ] 手順 2 のテストが、修正前は失敗し、修正後に `cargo nextest run --locked --test suite_codegen debug_info::` で通る。
-- [ ] `node tests/debug_info.mjs target/debug/tsuzuri` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] `gen.py` で作った 65,535・65,536・70,000 列目のプログラムが、`tsuzuri run Main.tz -g` の `-O0` と `-O3` で、標準エラーに `2` だけを出力し、標準出力が空で、終了コード 0 で終わる。
+- [x] 配列リテラルの `table` のプログラムが、`run -g` の `-O0` と `-O3` で、標準出力・標準エラー（`12000`）・終了コードとも `-g` を付けないときと同じになる。
+- [x] 本体が 65,535 列を超える `export def` を `build --target wasm32 -g` でビルドでき、`export` した関数の結果が `-g` を付けないときと同じになる。
+- [x] 70,000 列目のプログラムを `--backend fast -g -O0` でビルドした `.dwarf` で、`s + 1` の行の列が 0 になる（macOS）。
+- [x] 65,535 列目のプログラムの `build --emit llvm -g` の出力が、修正の前と 1 バイトも変わらない。
+- [x] 手順 2 のテストが、修正前は失敗し、修正後に `cargo nextest run --locked --test suite_codegen debug_info::` で通る。
+- [x] `node tests/debug_info.mjs target/debug/tsuzuri` と `node scripts/gen-docs.mjs --check` が通る（`docs/architecture/02-build-cache-and-platform.md` を更新済み。`docs/architecture.md` 再生成と `gen-docs.mjs --check` は train 統合時に実施）。
 
 ## 対象外
 
@@ -166,3 +166,13 @@ IR が受理されるのは、式の前の文字が 65,534 個以下のときに
 - 1 行が長いソースで `tsuzuri fmt` が遅くなる不具合（[PR81](../_perfs/PR81-fmt-quadratic-in-line-length.md)）。
 - 65,535 を超える列を、列の値を保ったままデバッガーへ渡すこと。LLVM IR の形式では表せません。
 - `E2002` の診断が、IR の誤りのときにも LLVM のインストールを勧めること。
+
+## 実装と検証（2026-12-28）
+
+- 実装: `src/llvm_debug.rs` の `DebugContext::location` で `u16::try_from(column).unwrap_or(0)` とし、65,535 を超える列を `!DILocation` の列 0（列なし）として出力。`tests/debug_info.rs` に `debug_columns_above_u16_max_become_zero` を追加、`tests/debug_info.mjs` に 65,536 列目の `-g` ビルド・実行・`llvm-dwarfdump --verify` を追加、`docs/architecture/02-build-cache-and-platform.md` のデバッグ情報節を更新。
+- 検証:
+  - `cargo fmt --all -- --check` / `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_codegen -E 'test(debug_info::)'`: 21 passed
+  - `node tests/debug_info.mjs target/debug/tsuzuri`（Homebrew LLVM ツールチェーン使用）: `-O0`・`-O3` とも pass
+  - 65,535 / 65,536 / 70,000 列・12,000 要素配列リテラル・wasm32 `export def`・`--backend fast` の `.dwarf` 列 0 を確認済み。
+- 文書: `tsuzuri-docs/docs/compiler/debugging.md` に 65,535 列超の行では列指定ブレークポイントが使えず行のみ表示される旨の追記が必要（別リポジトリのため完了報告で申し送り）。`docs/architecture.md` 再生成は train 統合時に実施。

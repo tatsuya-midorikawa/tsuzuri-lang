@@ -154,6 +154,20 @@ try {
     const exportNames = subprograms(exportObj);
     assert.deepEqual(exportNames, subprograms(exportPlainObj), `gd59-export ${optimization}`);
     assert.ok(exportNames.includes("Main.first"), `gd59-export ${optimization}`);
+    // GE08: expressions starting at column > 65535 clamp their !DILocation column to 0 so clang and DWARF verify succeed.
+    const longCol = join(root, "ge08-col65536");
+    mkdirSync(longCol, { recursive: true });
+    const head = "let mut s = 1;";
+    writeFileSync(join(longCol, "Main.tz"), `${head}${" ".repeat(65536 - 5 - head.length)}s = s + 1\nDebug.print s\n`);
+    const longBin = join(root, `ge08-col65536${optimization}`);
+    execute(compiler, ["build", longCol, optimization, "-g", "-o", longBin]);
+    const longRun = spawnSync(longBin, [], { encoding: "utf8", timeout: 60_000 });
+    assert.ifError(longRun.error);
+    assert.equal(longRun.status, 0, `ge08 ${optimization}: ${longRun.stderr}`);
+    assert.equal(longRun.stdout, "", `ge08 ${optimization} stdout`);
+    assert.equal(longRun.stderr.trim(), "2", `ge08 ${optimization} stderr`);
+    const longSymbols = process.platform === "darwin" ? `${longBin}.dwarf` : longBin;
+    execute(dwarf, ["--verify", longSymbols]);
     console.log(`debug info: native/WASM ${optimization} verified`);
   }
 } finally { rmSync(root, { recursive: true, force: true }); }
