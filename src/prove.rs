@@ -345,6 +345,46 @@ fn model(text: &str) -> BTreeMap<String, ModelValue> {
     values
 }
 
+/// Parses a literal SMT-LIB term (`true`, `false`, `(_ bvN w)`, `#x...`, `#b...`) without looking
+/// it up in the solver model (GD09).
+fn parse_literal(term: &str) -> Option<ModelValue> {
+    if term == "true" {
+        return Some(ModelValue::Bool(true));
+    }
+    if term == "false" {
+        return Some(ModelValue::Bool(false));
+    }
+    if let Some(hex) = term.strip_prefix("#x") {
+        return u128::from_str_radix(hex, 16).ok().map(ModelValue::Bits);
+    }
+    if let Some(binary) = term.strip_prefix("#b") {
+        return u128::from_str_radix(binary, 2).ok().map(ModelValue::Bits);
+    }
+    if let Some(rest) = term.strip_prefix("(_ bv").and_then(|s| s.strip_suffix(')')) {
+        let mut parts = rest.split_whitespace();
+        let decimal = parts.next()?;
+        let width = parts.next()?;
+        if parts.next().is_none() && width.parse::<u32>().is_ok() {
+            return decimal.parse().ok().map(ModelValue::Bits);
+        }
+    }
+    None
+}
+
+fn resolve_value(term: &str, model: &BTreeMap<String, ModelValue>) -> Option<ModelValue> {
+    parse_literal(term).or_else(|| model.get(term).copied())
+}
+
+fn signed_magnitude(bits: u128, width: u32) -> (bool, u128) {
+    if width < 128 && bits >> (width - 1) & 1 == 1 {
+        (true, (1u128 << width) - bits)
+    } else if width == 128 && bits >> 127 == 1 {
+        (true, bits.wrapping_neg())
+    } else {
+        (false, bits)
+    }
+}
+
 /// A value of the model as the language writes it (C.9).
 fn render(
     value: &smt::Value,
@@ -357,30 +397,60 @@ fn render(
         (smt::Value::Tracked(inner, _), _) => render(inner, ty, module, model),
         (_, Type::Reference(inner, _)) => render(value, inner, module, model),
         (smt::Value::Unit, _) => "()".into(),
-        (smt::Value::Bool(term), _) => match model.get(term) {
+        (smt::Value::Bool(term), _) => match resolve_value(term, model) {
             Some(ModelValue::Bool(value)) => value.to_string(),
             _ => term.clone(),
         },
         (smt::Value::Bits(term, width), Type::Integer(_, signed)) => {
-            let Some(ModelValue::Bits(bits)) = model.get(term) else {
+            let Some(ModelValue::Bits(bits)) = resolve_value(term, model) else {
                 return term.clone();
             };
-            let width = u32::from(*width);
-            if *signed && width < 128 && bits >> (width - 1) & 1 == 1 {
-                let negative = (1u128 << width) - bits;
-                format!("(-{negative})")
-            } else if *signed && width == 128 && bits >> 127 == 1 {
-                format!("(-{})", bits.wrapping_neg())
+            if *signed {
+                let (negative, magnitude) = signed_magnitude(bits, u32::from(*width));
+                if negative {
+                    format!("(-{magnitude})")
+                } else {
+                    magnitude.to_string()
+                }
             } else {
                 bits.to_string()
             }
         }
+        (smt::Value::Bits(term, width), Type::FixedPoint(_, scale_ty)) => {
+            let Some(ModelValue::Bits(bits)) = resolve_value(term, model) else {
+                return term.clone();
+            };
+            let Type::Length(scale) = **scale_ty else {
+                return term.clone();
+            };
+            let (negative, magnitude) = signed_magnitude(bits, u32::from(*width));
+            let text = if scale == 0 {
+                magnitude.to_string()
+            } else if let Some(divisor) = u32::try_from(scale)
+                .ok()
+                .and_then(|exp| 10u128.checked_pow(exp))
+            {
+                let whole = magnitude / divisor;
+                let frac = magnitude % divisor;
+                format!("{whole}.{frac:0width$}", width = scale as usize)
+            } else {
+                let digits = magnitude.to_string();
+                let scale = scale as usize;
+                if digits.len() <= scale {
+                    format!("0.{}{digits}", "0".repeat(scale - digits.len()))
+                } else {
+                    let split = digits.len() - scale;
+                    format!("{}.{}", &digits[..split], &digits[split..])
+                }
+            };
+            if negative { format!("(-{text})") } else { text }
+        }
         (smt::Value::Bits(term, _), Type::Union(id, _)) => {
-            let Some(ModelValue::Bits(tag)) = model.get(term) else {
+            let Some(ModelValue::Bits(tag)) = resolve_value(term, model) else {
                 return term.clone();
             };
             let union = &module.unions[*id];
-            union.cases.get(*tag as usize).map_or_else(
+            union.cases.get(tag as usize).map_or_else(
                 || term.clone(),
                 |(case, _)| {
                     if union
