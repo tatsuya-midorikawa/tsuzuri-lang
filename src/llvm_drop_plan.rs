@@ -215,11 +215,16 @@ pub(super) struct DropPlan {
     /// For the binding of each local that keeps its slot, the locals that have moved as a whole when
     /// it has its value, each with the moves that may have done it.
     vacated: BTreeMap<usize, BTreeMap<usize, u64>>,
+    /// PM34: pure heap buffer locals freed early right after the binding keyed here.
+    early_frees: BTreeMap<usize, Vec<(usize, Move)>>,
+    /// PM34: type of each local scheduled in `early_frees`.
+    early_free_types: BTreeMap<usize, Type>,
 }
 
 impl DropPlan {
     /// The plan of `function`, whose reads copy or move by `single_use` and `last_uses` and which
     /// does not own the locals of `borrowed`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn analyze(
         function: &CheckedFunction,
         module: &CheckedModule,
@@ -228,6 +233,7 @@ impl DropPlan {
         borrowed: &BTreeSet<usize>,
         self_tail: Option<&crate::self_tail::Plan>,
         borrowed_params: &[bool],
+        early_free: bool,
     ) -> Self {
         Self::with_budget(
             function,
@@ -237,6 +243,7 @@ impl DropPlan {
             borrowed,
             self_tail,
             borrowed_params,
+            early_free,
             last_use::BUDGET,
         )
     }
@@ -250,6 +257,7 @@ impl DropPlan {
         borrowed: &BTreeSet<usize>,
         self_tail: Option<&crate::self_tail::Plan>,
         borrowed_params: &[bool],
+        early_free: bool,
         budget: usize,
     ) -> Self {
         let mut planner = Planner::new(
@@ -258,6 +266,7 @@ impl DropPlan {
             last_uses,
             borrowed,
             self_tail.map(|plan| (function, plan, borrowed_params)),
+            early_free,
             budget,
         );
         for parameter in &function.parameters {
@@ -496,6 +505,10 @@ struct Planner<'a> {
     /// The unions in `DropPlan::fixed` locals that a pattern around this point has found in a case
     /// that owns nothing.
     empty: Vec<(usize, Path)>,
+    /// PM34: whether pure heap buffers may be freed early after their last use in a block.
+    early_free: bool,
+    /// PM34: nesting depth inside `try` expressions, where unwinding does not consult `DropPlan`.
+    in_try: usize,
     order: u32,
     depth: usize,
     budget: usize,
@@ -509,6 +522,7 @@ impl<'a> Planner<'a> {
         last_uses: &'a LastUses,
         borrowed: &BTreeSet<usize>,
         self_tail: Option<(&'a CheckedFunction, &'a crate::self_tail::Plan, &'a [bool])>,
+        early_free: bool,
         budget: usize,
     ) -> Self {
         Self {
@@ -531,6 +545,8 @@ impl<'a> Planner<'a> {
             seen_overwrites: BTreeSet::new(),
             duplicate_overwrites: BTreeSet::new(),
             empty: Vec::new(),
+            early_free,
+            in_try: 0,
             order: 0,
             depth: 0,
             budget,
@@ -1082,7 +1098,7 @@ impl<'a> Planner<'a> {
             Match(m) => self.choose(m, expression, false),
             Block { bindings, result } => {
                 let outer = self.owned.len();
-                self.bind(bindings);
+                self.bind_block(bindings, result);
                 self.take(result);
                 self.end_scope(outer, true);
             }
@@ -1118,6 +1134,7 @@ impl<'a> Planner<'a> {
             }
             Reraise => self.flow = None,
             Try(handled) => {
+                self.in_try += 1;
                 let entry = self.flow.clone();
                 let touched = self.touched.len();
                 self.take(&handled.body);
@@ -1130,6 +1147,7 @@ impl<'a> Planner<'a> {
                     self.flow = join(self.flow.take(), self.doubt(entry, touched));
                     self.take(finally);
                 }
+                self.in_try -= 1;
             }
             SelectWait(wait) => {
                 for arm in &wait.arms {
@@ -1188,19 +1206,137 @@ impl<'a> Planner<'a> {
 
     fn bind(&mut self, bindings: &'a [(Local, TypedExpr)]) {
         for (local, value) in bindings {
-            if local.name == "$contract.result"
-                && local.provenance == crate::syntax::Provenance::Generated
-            {
-                // An early `return` in the body of an `@ensures` function goes on after it (B11).
-                let outer = self.returns.replace((self.owned.len(), None));
-                self.take(value);
-                let (_, returned) = std::mem::replace(&mut self.returns, outer).unwrap();
-                self.flow = join(self.flow.take(), returned);
-            } else {
-                self.take(value);
+            self.bind_one(local, value);
+        }
+    }
+
+    fn bind_one(&mut self, local: &'a Local, value: &'a TypedExpr) {
+        if local.name == "$contract.result"
+            && local.provenance == crate::syntax::Provenance::Generated
+        {
+            // An early `return` in the body of an `@ensures` function goes on after it (B11).
+            let outer = self.returns.replace((self.owned.len(), None));
+            self.take(value);
+            let (_, returned) = std::mem::replace(&mut self.returns, outer).unwrap();
+            self.flow = join(self.flow.take(), returned);
+        } else {
+            self.take(value);
+        }
+        self.note_vacated(local);
+        self.own(local);
+    }
+
+    /// PM34: binds a block's locals and schedules early `@tz.free` right after the last use of
+    /// pure heap buffers (`Array`, `Vec`, `String`, `Utf8String`) when later bindings or `result`
+    /// in the same block may allocate.
+    fn bind_block(&mut self, bindings: &'a [(Local, TypedExpr)], result: &'a TypedExpr) {
+        if !self.early_free || self.in_try > 0 || bindings.is_empty() {
+            self.bind(bindings);
+            return;
+        }
+        let types = self.module.types();
+        if !bindings
+            .iter()
+            .any(|(local, _)| is_pure_heap_buffer_type(&local.ty, &types))
+        {
+            self.bind(bindings);
+            return;
+        }
+        let n = bindings.len();
+        let mut has_later_alloc = vec![false; n];
+        let mut alloc_after = expr_may_allocate(result);
+        let mut last_mention: BTreeMap<usize, usize> = BTreeMap::new();
+        record_last_mentions(result, n, &mut last_mention);
+        for i in (0..n).rev() {
+            has_later_alloc[i] = alloc_after;
+            alloc_after |= expr_may_allocate(&bindings[i].1);
+            record_last_mentions(&bindings[i].1, i, &mut last_mention);
+        }
+
+        let mut candidates: Vec<usize> = Vec::new();
+        let mut dependents: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        let mut disqualified: BTreeSet<usize> = BTreeSet::new();
+
+        for (i, (local, value)) in bindings.iter().enumerate() {
+            self.bind_one(local, value);
+
+            if !candidates.is_empty() {
+                let mut used_here = BTreeSet::new();
+                collect_mentioned_locals(value, &mut used_here);
+                let local_may_borrow = may_hold_borrow_or_deferred(&local.ty, &types);
+                let writes_borrow = expr_writes_borrow_place(value, &types);
+                for &cand in &candidates {
+                    if disqualified.contains(&cand) {
+                        continue;
+                    }
+                    let deps = dependents.get_mut(&cand).unwrap();
+                    if deps.iter().any(|dep| used_here.contains(dep)) {
+                        if local_may_borrow {
+                            deps.insert(local.id);
+                        }
+                        if writes_borrow {
+                            disqualified.insert(cand);
+                        }
+                    }
+                }
             }
-            self.note_vacated(local);
-            self.own(local);
+
+            let is_special_generated = (local.name == "$contract.result"
+                || local.name.starts_with("$cover.body."))
+                && local.provenance == crate::syntax::Provenance::Generated;
+
+            if !is_special_generated
+                && !local.is_pipe_temp()
+                && !self.borrowed.contains(&local.id)
+                && !self.dynamic.contains(&local.id)
+                && self.types.contains_key(&local.id)
+                && is_pure_heap_buffer_type(&local.ty, &types)
+            {
+                candidates.push(local.id);
+                dependents.insert(local.id, BTreeSet::from([local.id]));
+            }
+
+            if !has_later_alloc[i] || is_special_generated || self.flow.is_none() {
+                continue;
+            }
+
+            let mut freed = Vec::new();
+            for &cand in candidates.iter().rev() {
+                if disqualified.contains(&cand) || self.dynamic.contains(&cand) {
+                    continue;
+                }
+                if self
+                    .flow
+                    .as_ref()
+                    .is_none_or(|flow| flow.contains_key(&cand))
+                {
+                    continue;
+                }
+                let deps = &dependents[&cand];
+                if deps
+                    .iter()
+                    .any(|dep| last_mention.get(dep).is_some_and(|&pos| pos > i))
+                {
+                    continue;
+                }
+                if let Some(step) = self.move_out(Some(Place {
+                    root: cand,
+                    path: Some(Path::new()),
+                })) {
+                    self.plan
+                        .early_free_types
+                        .insert(cand, self.types[&cand].clone());
+                    self.plan
+                        .early_frees
+                        .entry(local.id)
+                        .or_default()
+                        .push((cand, step));
+                    freed.push(cand);
+                }
+            }
+            if !freed.is_empty() {
+                candidates.retain(|cand| !freed.contains(cand));
+            }
         }
     }
 
@@ -1420,7 +1556,7 @@ impl<'a> Planner<'a> {
             TypedExprKind::Match(m) => self.choose(m, expression, true),
             TypedExprKind::Block { bindings, result } => {
                 let outer = self.owned.len();
-                self.bind(bindings);
+                self.bind_block(bindings, result);
                 self.tail(result);
                 self.end_scope(outer, false);
             }
@@ -1554,6 +1690,121 @@ pub(super) struct WrittenMoves {
     zeroes: Vec<Range<usize>>,
 }
 
+/// PM34: whether `ty` is a pure heap buffer (`Array`, `Vec`, `String`, `Utf8String`) whose drop
+/// has no observable side effects (no user `Drop`, `Rc`/`Arc`, external handle, function value,
+/// `dyn` object, or borrowed reference).
+fn is_pure_heap_buffer_type(ty: &Type, types: &TypeContext<'_>) -> bool {
+    matches!(
+        ty,
+        Type::Array(_) | Type::Vec(_) | Type::String | Type::Utf8String
+    ) && !ty.stores_some(types, |part| {
+        part.has_user_drop(types)
+            || part.is_owned_function(types)
+            || part.objc_weak_target(types).is_some()
+            || part.is_objc_block(types)
+            || matches!(
+                part,
+                Type::Shared(..)
+                    | Type::Handle(..)
+                    | Type::Function(..)
+                    | Type::Once(_)
+                    | Type::Dyn(_)
+                    | Type::Reference(..)
+                    | Type::FnPtr(_)
+            )
+    })
+}
+
+/// PM34: whether a value of `ty` could hold a borrow/loan, raw handle, closure, or deferred view
+/// (`virtual_concats`, `deferred_splits`, `stack_split_views`, `deferred_joins`) referencing an
+/// earlier buffer in the same block.
+fn may_hold_borrow_or_deferred(ty: &Type, types: &TypeContext<'_>) -> bool {
+    if let Type::ArrayView(el) = ty {
+        return may_hold_borrow_or_deferred(el, types);
+    }
+    if ty.carries_loans(types) {
+        return true;
+    }
+    if matches!(ty, Type::String | Type::Utf8String)
+        || matches!(ty, Type::Array(el) if matches!(**el, Type::String | Type::Utf8String))
+    {
+        return true;
+    }
+    ty.stores_some(types, |part| {
+        matches!(
+            part,
+            Type::Handle(..) | Type::Once(_) | Type::Dyn(_) | Type::FnPtr(_)
+        )
+    })
+}
+
+/// PM34: whether evaluating `expr` may perform a heap allocation.
+fn expr_may_allocate(expr: &TypedExpr) -> bool {
+    match &expr.kind {
+        TypedExprKind::NewArray(..)
+        | TypedExprKind::NewList(..)
+        | TypedExprKind::NewLiteral(..)
+        | TypedExprKind::Call(..) => return true,
+        TypedExprKind::Array(elements)
+            if !elements.is_empty() && matches!(expr.ty, Type::Array(_)) =>
+        {
+            return true;
+        }
+        TypedExprKind::List(elements) if !elements.is_empty() => return true,
+        TypedExprKind::Closure(_, captures) if !captures.is_empty() => return true,
+        TypedExprKind::Binary(BinaryOp::Add, left, _) if left.ty.is_string() => return true,
+        _ => {}
+    }
+    expr.children().into_iter().any(expr_may_allocate)
+}
+
+/// PM34: collects all `Local(id)` mentions in `expr`.
+fn collect_mentioned_locals(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
+    if let TypedExprKind::Local(id) = expr.kind {
+        out.insert(id);
+    }
+    for child in expr.children() {
+        collect_mentioned_locals(child, out);
+    }
+}
+
+/// PM34: records the highest binding position (`pos`, with `n` for `result`) mentioning each local.
+fn record_last_mentions(expr: &TypedExpr, pos: usize, out: &mut BTreeMap<usize, usize>) {
+    if let TypedExprKind::Local(id) = expr.kind {
+        out.entry(id).or_insert(pos);
+    }
+    for child in expr.children() {
+        record_last_mentions(child, pos, out);
+    }
+}
+
+/// PM34: whether `expr` assigns to, mutably borrows, or touches an interior-mutable handle that
+/// could retain a borrow beyond the current binding.
+fn expr_writes_borrow_place(expr: &TypedExpr, types: &TypeContext<'_>) -> bool {
+    if matches!(&expr.ty, Type::Reference(inner, true) if may_hold_borrow_or_deferred(inner, types))
+        || expr.ty.stores_some(types, |part| {
+            matches!(part, Type::Shared(..) | Type::Handle(..))
+        })
+    {
+        return true;
+    }
+    match &expr.kind {
+        TypedExprKind::Assign(place, value)
+            if may_hold_borrow_or_deferred(&place.ty, types)
+                || may_hold_borrow_or_deferred(&value.ty, types) =>
+        {
+            return true;
+        }
+        TypedExprKind::Borrow(target, true) if may_hold_borrow_or_deferred(&target.ty, types) => {
+            return true;
+        }
+        _ => {}
+    }
+    expr.children()
+        .into_iter()
+        .any(|child| expr_writes_borrow_place(child, types))
+}
+
 impl FunctionEmitter<'_, '_> {
     /// Plans the drops of the body that `emit` is about to write.
     pub(super) fn plan_drops(&mut self) {
@@ -1561,6 +1812,10 @@ impl FunctionEmitter<'_, '_> {
             return;
         }
         let borrowed_params = self.borrowed_param_flags();
+        let early_free = self.globals.drop_plan == DropPlanMode::Static
+            && !self.globals.counting_allocator
+            && !self.globals.wasm_limited_heap
+            && self.debug_scope.is_none();
         self.drop_plan = DropPlan::analyze(
             self.function,
             self.module,
@@ -1569,9 +1824,79 @@ impl FunctionEmitter<'_, '_> {
             &self.borrowed_locals,
             self.self_tail.as_ref(),
             &borrowed_params,
+            early_free,
         );
         for id in self.borrowed_field_paths.keys() {
             self.drop_plan.statics.remove(id);
+        }
+    }
+
+    /// PM34: emits early `@tz.free` for pure heap buffers whose last use finished at `after_local`.
+    pub(super) fn emit_early_frees(&mut self, after_local: usize) {
+        let Some(steps) = self.drop_plan.early_frees.get(&after_local).cloned() else {
+            return;
+        };
+        if self.globals.drop_plan != DropPlanMode::Static
+            || self.globals.counting_allocator
+            || self.globals.wasm_limited_heap
+            || self.debug_scope.is_some()
+            || !self.try_targets.is_empty()
+        {
+            for (id, _) in steps {
+                self.make_dynamic(id);
+            }
+            return;
+        }
+        for (id, step) in steps {
+            if !self.drop_plan.is_static(id) {
+                continue;
+            }
+            if self.borrowed_locals.contains(&id)
+                || self.givers.contains(&id)
+                || self.virtual_concats.contains_key(&id)
+                || self.deferred_splits.contains_key(&id)
+                || self.deferred_joins.contains_key(&id)
+                || self.borrowed_field_paths.contains_key(&id)
+            {
+                self.make_dynamic(id);
+                continue;
+            }
+            let Some(slot) = self.locals.get(&id).cloned() else {
+                self.make_dynamic(id);
+                continue;
+            };
+            let is_owned_local_slot = self.scopes.iter().rev().flatten().any(|owned| {
+                owned
+                    .of
+                    .as_ref()
+                    .is_some_and(|(oid, path)| *oid == id && path.is_empty())
+                    && owned.slot == slot
+            });
+            if !is_owned_local_slot
+                || self.unowned_slots.contains(&slot)
+                || self.moved_slots.contains(&slot)
+                || self.frame_slots.contains_key(&slot)
+                || self.borrowed_slot_paths.contains_key(&slot)
+            {
+                self.make_dynamic(id);
+                continue;
+            }
+            let Some(ty) = self.drop_plan.early_free_types.get(&id).cloned() else {
+                continue;
+            };
+            if self.can_outline_drop(&ty) {
+                self.call_drop_helper(&ty, &slot);
+            } else {
+                let value = self.value(format!("load {}, ptr {slot}", self.ty(&ty)));
+                self.drop_value(&ty, &value);
+            }
+            let zeroed = self.lines.len();
+            self.store_preserving_padding(&ty, "zeroinitializer", &slot);
+            let written = self.written_moves.entry(id).or_default();
+            written.moves |= step.bit;
+            written.last = written.last.max(step.order);
+            written.zeroes.push(zeroed..self.lines.len());
+            self.audit_move(id, step.bit);
         }
     }
 
@@ -1604,6 +1929,7 @@ impl FunctionEmitter<'_, '_> {
             &self.last_uses,
             &self.borrowed_locals,
             None,
+            false,
             last_use::BUDGET,
         );
         planner.owned.extend(holders.keys());
@@ -2036,6 +2362,7 @@ def both :: i64 -> (Vec<i64> * Vec<i64>) = \\n -> (make n, make (n + 1))
                     &BTreeSet::new(),
                     self_tail.as_ref(),
                     &borrowed_params,
+                    false,
                     budget,
                 )
             };
@@ -2460,6 +2787,7 @@ def both :: i64 -> (Vec<i64> * Vec<i64>) = \\n -> (make n, make (n + 1))
             &BTreeSet::new(),
             None,
             &borrowed_params,
+            false,
         );
         assert!(!plan.is_static(function.parameters[1].id));
     }

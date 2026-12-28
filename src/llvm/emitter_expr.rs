@@ -247,6 +247,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         } else {
             crate::self_tail::plan(self.function_id, self.function, &self.module.types())
         };
+        self.staying_arrays = escape::staying_array_locals(&self.function.body, self.module);
+        self.staying_vecs = escape::staying_vec_locals(&self.function.body, self.module);
         self.plan_drops();
         // With debug information every binding keeps its slot, which `llvm.dbg.declare` describes
         // and whose store is the line that a debugger stops at (G16 D7).
@@ -262,8 +264,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 &self.specializations.eligible,
             )
         };
-        self.staying_arrays = escape::staying_array_locals(&self.function.body, self.module);
-        self.staying_vecs = escape::staying_vec_locals(&self.function.body, self.module);
         // The overflow report asks the intervals too, of the bodies that it covers (A23).
         let entry = self.globals.entry_facts.get(self.function_id);
         let static_entry = self.module.refinement_entries.get(&self.function_id);
@@ -1680,6 +1680,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let vc = self.emit_virtual_concat_binding(expression, peel_lhs, peel_rhs);
                 self.virtual_concats.insert(local.id, vc);
                 created_virtual.push(local.id);
+                self.emit_early_frees(local.id);
                 continue;
             }
             if let Some(deferred) = self.try_defer_split_loop(
@@ -1693,6 +1694,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         .insert(local.id, len_slot.clone());
                 }
                 self.deferred_splits.insert(local.id, deferred);
+                self.emit_early_frees(local.id);
                 continue;
             }
             if self.try_emit_stack_split_views(
@@ -1701,6 +1703,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 &bindings[bind_index + 1..],
                 block_result,
             ) {
+                self.emit_early_frees(local.id);
                 continue;
             }
             if let Some(deferred) = self.try_defer_join_producer(
@@ -1710,6 +1713,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 block_result,
             ) {
                 self.deferred_joins.insert(local.id, deferred);
+                self.emit_early_frees(local.id);
                 continue;
             }
             if local.provenance == crate::syntax::Provenance::Generated
@@ -1878,6 +1882,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             if let Some(target) = target {
                 self.known_closures.insert(local.id, target);
             }
+            self.emit_early_frees(local.id);
         }
         if self.counted
             && let Some((_, last)) = bindings.last()
@@ -4572,6 +4577,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 {
                     return self.allocate_filled_array(element, &length, fill);
                 }
+                if self.globals.coverage.is_none()
+                    && let Some(array) =
+                        self.try_slice_copy_array_init(element, &length, initializer)
+                {
+                    return array;
+                }
                 let direct = self.prepare_known_call(initializer, 1);
                 let callee = direct.is_none().then(|| self.expression(initializer));
                 let (array, data) = self.allocate_array(element, &length);
@@ -5722,6 +5733,290 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
         ));
         self.value(format!("insertvalue %tz.array {array}, i64 {length}, 1"))
+    }
+
+    /// PM34: lowers `new [T](n, \i -> src[i])` and `new [T](n, \i -> src[base + i])` (for plain
+    /// `!needs_drop` `Copy` elements where `src` is an `Array`, slice, `FixedArray`, or `Vec`, and
+    /// `base` is side-effect-free) to a single bounds check plus `@llvm.memcpy`.
+    fn try_slice_copy_array_init(
+        &mut self,
+        element: &Type,
+        length: &str,
+        initializer: &TypedExpr,
+    ) -> Option<String> {
+        if !self.plain_element(element) {
+            return None;
+        }
+        let mut init = initializer;
+        while let TypedExprKind::Cast(inner) = &init.kind {
+            if inner.ty.function_purity().is_some() && init.ty.function_purity().is_some() {
+                init = inner;
+            } else {
+                break;
+            }
+        }
+        let (fn_id, captures): (usize, &[TypedExpr]) = match &init.kind {
+            TypedExprKind::Closure(id, captures) => (*id, captures.as_slice()),
+            TypedExprKind::Function(FunctionRef::User(id)) => (*id, &[]),
+            _ => return None,
+        };
+        let function = &self.module.functions[fn_id];
+        if function.capture_count != captures.len()
+            || function.parameters.len() != function.capture_count + 1
+            || captures.len() > 2
+        {
+            return None;
+        }
+        let cap_params = &function.parameters[..function.capture_count];
+        let index_param = function.parameters.last()?.id;
+        let body = Self::unwrap_wildcard_body(&function.body);
+        let TypedExprKind::Index(src_in_body, idx_in_body) = &body.kind else {
+            return None;
+        };
+        let src_elem = match &src_in_body.ty {
+            Type::Array(el) | Type::Vec(el) | Type::FixedArray(el, _) => el.as_ref(),
+            _ => return None,
+        };
+        if src_elem != element {
+            return None;
+        }
+
+        enum SourceKind {
+            Static(usize),
+            Capture(usize),
+        }
+        enum BaseKind {
+            Zero,
+            Const(i64),
+            Capture(usize),
+        }
+
+        let mut src_core = src_in_body.as_ref();
+        while let TypedExprKind::ReferenceOperand(inner)
+        | TypedExprKind::Dereference(inner)
+        | TypedExprKind::Borrow(inner, false)
+        | TypedExprKind::BorrowOperand(inner) = &src_core.kind
+        {
+            src_core = inner;
+        }
+        let source_kind = match &src_core.kind {
+            TypedExprKind::Static(id) => SourceKind::Static(*id),
+            TypedExprKind::Local(id) => {
+                let idx = cap_params.iter().position(|p| p.id == *id)?;
+                let cap_ty = &captures[idx].ty;
+                let ok_ty = match cap_ty {
+                    Type::Array(el) | Type::Vec(el) | Type::FixedArray(el, _) => {
+                        el.as_ref() == element
+                    }
+                    Type::Reference(inner, _) => match inner.as_ref() {
+                        Type::Array(el) | Type::Vec(el) | Type::FixedArray(el, _) => {
+                            el.as_ref() == element
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if !ok_ty {
+                    return None;
+                }
+                SourceKind::Capture(idx)
+            }
+            _ => return None,
+        };
+
+        let parse_base_expr = |expr: &TypedExpr| -> Option<BaseKind> {
+            match &expr.kind {
+                TypedExprKind::Int(v) if expr.ty == Type::I64 => {
+                    i64::try_from(*v).ok().map(BaseKind::Const)
+                }
+                TypedExprKind::Unary(UnaryOp::Negate, inner) if expr.ty == Type::I64 => {
+                    if let TypedExprKind::Int(v) = inner.kind {
+                        i64::try_from(v)
+                            .ok()
+                            .and_then(i64::checked_neg)
+                            .map(BaseKind::Const)
+                    } else {
+                        None
+                    }
+                }
+                TypedExprKind::Local(id) if expr.ty == Type::I64 => {
+                    let idx = cap_params.iter().position(|p| p.id == *id)?;
+                    if captures[idx].ty == Type::I64 && self.is_pure_read_expr(&captures[idx]) {
+                        Some(BaseKind::Capture(idx))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        };
+
+        let base_kind = match &idx_in_body.kind {
+            TypedExprKind::Local(id) if *id == index_param => BaseKind::Zero,
+            _ => {
+                let (BinaryOp::Add, left, right, _) =
+                    call_specialization::binary_operation(idx_in_body, self.module)?
+                else {
+                    return None;
+                };
+                if matches!(right.kind, TypedExprKind::Local(id) if id == index_param) {
+                    parse_base_expr(left)?
+                } else if matches!(left.kind, TypedExprKind::Local(id) if id == index_param) {
+                    parse_base_expr(right)?
+                } else {
+                    return None;
+                }
+            }
+        };
+
+        // Ensure every capture is accounted for so no side-effecting or owned capture is skipped.
+        let mut used_caps = [false; 2];
+        if let SourceKind::Capture(i) = source_kind {
+            used_caps[i] = true;
+        }
+        if let BaseKind::Capture(i) = base_kind {
+            if used_caps[i] {
+                return None;
+            }
+            used_caps[i] = true;
+        }
+        if (0..captures.len()).any(|i| !used_caps[i]) {
+            return None;
+        }
+
+        // Evaluate captures in left-to-right order matching normal closure capture evaluation.
+        let mut cleanup: Vec<(Type, String, Vec<Frame>)> = Vec::new();
+        let mut src_data_len: Option<(String, String)> = None;
+        let mut base_val: Option<String> = match base_kind {
+            BaseKind::Zero => None,
+            BaseKind::Const(0) => None,
+            BaseKind::Const(k) => Some(k.to_string()),
+            BaseKind::Capture(_) => None,
+        };
+
+        if let SourceKind::Static(static_id) = source_kind {
+            let static_expr = TypedExpr {
+                kind: TypedExprKind::Static(static_id),
+                ty: src_in_body.ty.clone(),
+                span: src_in_body.span,
+            };
+            let (data, len) = self.static_array_data(&static_expr)?;
+            src_data_len = Some((data.unwrap_or_else(|| "null".into()), len.to_string()));
+        }
+
+        for (index, cap) in captures.iter().enumerate() {
+            if matches!(source_kind, SourceKind::Capture(i) if i == index) {
+                let (data, len) = match &cap.ty {
+                    Type::FixedArray(..) => {
+                        let (base_ptr, operand) = self.fixed_base(cap);
+                        if let Some((val, frames)) = operand {
+                            cleanup.push((cap.ty.clone(), val, frames));
+                        }
+                        (base_ptr, fixed_length(&cap.ty).to_string())
+                    }
+                    Type::Reference(inner, _) if matches!(inner.as_ref(), Type::FixedArray(..)) => {
+                        let ptr = self.expression(cap);
+                        (ptr, fixed_length(inner).to_string())
+                    }
+                    Type::Reference(inner, _) if matches!(inner.as_ref(), Type::Vec(_)) => {
+                        let ptr = self.expression(cap);
+                        let data_field = self.value(format!(
+                            "getelementptr inbounds %tz.vec, ptr {ptr}, i32 0, i32 0"
+                        ));
+                        let data = self.value(format!("load ptr, ptr {data_field}"));
+                        let len_field = self.value(format!(
+                            "getelementptr inbounds %tz.vec, ptr {ptr}, i32 0, i32 1"
+                        ));
+                        let len = self.value(format!("load i64, ptr {len_field}"));
+                        self.assume_length(&len);
+                        (data, len)
+                    }
+                    Type::Reference(..) if cap.ty.slice_element().is_some() => {
+                        let view = self.expression(cap);
+                        let data = self.value(format!("extractvalue %tz.array {view}, 0"));
+                        let len = self.value(format!("extractvalue %tz.array {view}, 1"));
+                        self.assume_length(&len);
+                        (data, len)
+                    }
+                    Type::Array(_) | Type::Vec(_) => {
+                        let types = self.module.types();
+                        let borrow_in_place = cap.ty.is_copy(&types)
+                            && cap.ty.needs_drop(&types)
+                            && !cap.ty.has_user_drop(&types)
+                            && self.is_place(cap)
+                            && drop_plan::copies_on_take(
+                                cap,
+                                &types,
+                                &self.single_use,
+                                &self.last_uses,
+                                &self.borrowed_locals,
+                            )
+                            && call_specialization::field_root(cap).is_some_and(|(root_id, _)| {
+                                !self.mutated_locals.contains(&root_id)
+                            });
+                        let val = if borrow_in_place {
+                            self.expression_mode(cap, false)
+                        } else {
+                            let (val, frames) = self.take_operand(cap);
+                            if cap.ty.needs_drop(&types) {
+                                cleanup.push((cap.ty.clone(), val.clone(), frames));
+                            }
+                            val
+                        };
+                        let llvm_ty = self.ty(&cap.ty);
+                        let data = self.value(format!("extractvalue {llvm_ty} {val}, 0"));
+                        let len = self.value(format!("extractvalue {llvm_ty} {val}, 1"));
+                        self.assume_length(&len);
+                        (data, len)
+                    }
+                    _ => unreachable!("source capture type already verified"),
+                };
+                src_data_len = Some((data, len));
+            } else if matches!(base_kind, BaseKind::Capture(i) if i == index) {
+                base_val = Some(self.expression(cap));
+            }
+        }
+
+        let (src_data, src_len) = src_data_len?;
+
+        // 1. Allocate target array first (`TrapKind::AllocationSize` + `@tz.alloc`), matching
+        //    ordinary `NewArray` evaluation order so OOM traps before initializer bounds traps.
+        let (array, data) = self.allocate_array(element, length);
+        let empty = self.value(format!("icmp eq i64 {length}, 0"));
+
+        // 2. Single upfront bounds check (`TrapKind::BoundsCheck`) preserving `length == 0` no-op.
+        if let Some(base) = &base_val {
+            let base_ok = self.value(format!("icmp ule i64 {base}, {src_len}"));
+            let remaining = self.value(format!("sub i64 {src_len}, {base}"));
+            let len_ok = self.value(format!("icmp ule i64 {length}, {remaining}"));
+            let range_ok = self.value(format!("and i1 {base_ok}, {len_ok}"));
+            let valid = self.value(format!("or i1 {empty}, {range_ok}"));
+            self.guard(&valid, TrapKind::BoundsCheck);
+        } else {
+            let valid = self.value(format!("icmp ule i64 {length}, {src_len}"));
+            self.guard(&valid, TrapKind::BoundsCheck);
+        }
+
+        // 3. Copy elements via `@llvm.memcpy` only when `length != 0` so an OOB `base` with
+        //    `length == 0` never produces an out-of-bounds `getelementptr inbounds`.
+        let non_empty = self.value(format!("icmp ne i64 {length}, 0"));
+        let copy_label = self.label();
+        let done_label = self.label();
+        self.branch(&non_empty, &copy_label, &done_label);
+        self.begin(&copy_label);
+        let src_ptr = match &base_val {
+            Some(base) => self.element_pointer(element, &src_data, base),
+            None => src_data,
+        };
+        self.vector_copy_slots(element, &data, &src_ptr, length, false);
+        self.jump(&done_label);
+        self.begin(&done_label);
+
+        for (ty, value, frames) in cleanup.into_iter().rev() {
+            self.drop_framed(&ty, &value, &frames);
+        }
+
+        Some(array)
     }
 
     /// Returns `Some(None)` for an all-bits-zero initializer (including tuples/records/fixed arrays

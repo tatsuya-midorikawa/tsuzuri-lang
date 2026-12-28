@@ -2203,3 +2203,198 @@ test "non-inlined owning forwarding wrapper frees consumed input" =
     }
 }
 
+#[test]
+fn pm34_slice_copy_new_array_lowers_to_memcpy_and_preserves_traps() {
+    let ir_source = r#"
+const STATIC_DATA: [i64] = [10, 20, 30, 40, 50]
+
+def copy_vec_ref :: ref Vec<i64> -> i64 -> [i64] = \starts size ->
+    new [i64](size, \index -> starts[index])
+
+def copy_array_offset :: ref [i64] -> i64 -> i64 -> [i64] = \src base n ->
+    new [i64](n, \i -> src[base + i])
+
+def copy_fixed :: ref [i64; 4] -> i64 -> [i64] = \src n ->
+    new [i64](n, \i -> src[i])
+
+def copy_static :: i64 -> [i64] = \n ->
+    new [i64](n, \i -> STATIC_DATA[1 + i])
+
+def copy_nested_arrays :: ref [[i64]] -> i64 -> [[i64]] = \src n ->
+    new [[i64]](n, \i -> src[i])
+"#;
+    let module = analyze(ir_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        let width = if wasm { "i32" } else { "i64" };
+        let memcpy = format!("@llvm.memcpy.p0.p0.{width}(");
+        for name in [
+            "copy_vec_ref",
+            "copy_array_offset",
+            "copy_fixed",
+            "copy_static",
+        ] {
+            let start = ir.find(&format!("@tz.fn.Main.{name}(")).unwrap();
+            let start = ir[..start].rfind("define internal ").unwrap();
+            let body = &ir[start..start + ir[start..].find("\n}\n").unwrap() + 3];
+            assert!(
+                body.contains(&memcpy),
+                "expected {memcpy} in {name} (wasm={wasm}):\n{body}"
+            );
+        }
+        // `Copy` + `needs_drop` element (`[i64]`) must fall back to the element-cloning loop,
+        // not a raw outer `@llvm.memcpy`.
+        let start = ir.find("@tz.fn.Main.copy_nested_arrays(").unwrap();
+        let start = ir[..start].rfind("define internal ").unwrap();
+        let body = &ir[start..start + ir[start..].find("\n}\n").unwrap() + 3];
+        assert!(
+            !body.contains(&memcpy) && body.contains("phi i64"),
+            "owning [i64] element array must use cloning loop, not raw memcpy (wasm={wasm}):\n{body}"
+        );
+        // Destination allocation must happen before the source-range bounds guard (matching
+        // ordinary NewArray trap ordering when both OOM and OOB would fail).
+        let start = ir.find("@tz.fn.Main.copy_array_offset(").unwrap();
+        let start = ir[..start].rfind("define internal ").unwrap();
+        let off_body = &ir[start..start + ir[start..].find("\n}\n").unwrap() + 3];
+        let alloc_pos = off_body.find("@tz.alloc").unwrap_or_else(|| {
+            panic!("expected @tz.alloc in copy_array_offset (wasm={wasm}):\n{off_body}")
+        });
+        let last_trap = off_body
+            .rfind("call void @llvm.trap()")
+            .expect("expected bounds trap in copy_array_offset");
+        assert!(
+            alloc_pos < last_trap,
+            "expected @tz.alloc before bounds trap in copy_array_offset (wasm={wasm}):\n{off_body}"
+        );
+    }
+
+    let e2e_source = r#"
+const STATIC_DATA: [i64] = [10, 20, 30, 40, 50]
+
+test "slice-copy NewArray across Array, slice, FixedArray, Vec, static, and 0-length with OOB base" =
+    let arr = [10i64, 20, 30, 40, 50]
+    let c_arr = new [i64](4, \i -> arr[i])
+    Test.equal (ref [10i64, 20, 30, 40]) (ref c_arr)
+
+    let base = 2i64
+    let c_off = new [i64](3, \i -> arr[base + i])
+    Test.equal (ref [30i64, 40, 50]) (ref c_off)
+
+    let c_comm = new [i64](3, \i -> arr[i + base])
+    Test.equal (ref [30i64, 40, 50]) (ref c_comm)
+
+    let sub = ref arr[1 ..= 3]
+    let c_slice = new [i64](2, \i -> sub[1 + i])
+    Test.equal (ref [30i64, 40]) (ref c_slice)
+
+    let mut v = Vec.of_array [1i64, 2, 3, 4, 5]
+    let rv = ref v
+    let c_vec_ref = new [i64](4, \i -> rv[i])
+    Test.equal (ref [1i64, 2, 3, 4]) (ref c_vec_ref)
+    let c_vec_val = new [i64](3, \i -> v[2 + i])
+    Test.equal (ref [3i64, 4, 5]) (ref c_vec_val)
+
+    let fixed: [i64; 4] = [7, 8, 9, 10]
+    let c_fixed = new [i64](3, \i -> fixed[1 + i])
+    Test.equal (ref [8i64, 9, 10]) (ref c_fixed)
+    let rf = ref fixed
+    let c_fixed_ref = new [i64](4, \i -> rf[i])
+    Test.equal (ref [7i64, 8, 9, 10]) (ref c_fixed_ref)
+
+    let c_static = new [i64](3, \i -> STATIC_DATA[1 + i])
+    Test.equal (ref [20i64, 30, 40]) (ref c_static)
+
+    // 0-length copy must succeed even when base is negative or past end, or Vec is empty.
+    let neg_base = -5i64
+    let far_base = 999i64
+    let z1 = new [i64](0, \i -> arr[neg_base + i])
+    let z2 = new [i64](0, \i -> arr[far_base + i])
+    let empty_v: Vec<i64> = Vec.empty()
+    let rev = ref empty_v
+    let z3 = new [i64](0, \i -> rev[i])
+    Test.equal (ref 0i64) (ref z1.length)
+    Test.equal (ref 0i64) (ref z2.length)
+    Test.equal (ref 0i64) (ref z3.length)
+"#;
+    let e2e_mod = analyze(e2e_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &e2e_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let trap_source = r#"
+@inline(never)
+def make_copy :: ref [i64] -> i64 -> i64 -> [i64] = \src base n ->
+    new [i64](n, \i -> src[base + i])
+
+test "slice-copy NewArray traps with exact TrapKind on negative length, overflow, negative base, and base+n overflow" =
+    let src = [10i64, 20, 30]
+
+    // n < 0 -> AllocationSize (not BoundsCheck)
+    match Domain.run (\() -> (make_copy (ref src) (-99) (-1)).length) with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err -> Test.is_true (String.contains "allocation" (ref err.message))
+
+    // n * sizeof(i64) overflow -> AllocationSize
+    match Domain.run (\() -> (make_copy (ref src) 0 (9223372036854775807i64 / 2)).length) with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err -> Test.is_true (String.contains "allocation" (ref err.message))
+
+    // base < 0 with n > 0 -> BoundsCheck
+    match Domain.run (\() -> (make_copy (ref src) (-1) 1).length) with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err -> Test.is_true (String.contains "bounds" (ref err.message))
+
+    // base + n > src.length -> BoundsCheck
+    match Domain.run (\() -> (make_copy (ref src) 2 2).length) with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err -> Test.is_true (String.contains "bounds" (ref err.message))
+
+    // base + n signed i64 overflow -> BoundsCheck (never wraps to pass)
+    match Domain.run (\() -> (make_copy (ref src) 9223372036854775807i64 1).length) with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err -> Test.is_true (String.contains "bounds" (ref err.message))
+"#;
+        let trap_mod = analyze(trap_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &trap_mod,
+                &TestOptions {
+                    target: Target::Native,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("Native -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "Native -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
