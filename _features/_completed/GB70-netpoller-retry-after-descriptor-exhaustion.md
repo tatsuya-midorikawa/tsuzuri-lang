@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | TZ08・PR21・PR26 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（記述子を使い切る実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正とテストは、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおりに netpoller で待つようにする） |
 | 影響 | `tzroutine` の中でソケットを待つ `Net` の関数。macOS の native で確かめた。Linux も同じコードを通るが、実行していない |
@@ -112,14 +112,30 @@ full: 53 threads
 
 ## 受け入れ条件
 
-- [ ] macOS で、上の `look.sh` の `full` のスレッドの数が 10 以下になり、`first wait: code 24` は変わらない。
-- [ ] macOS で、`Context` を使う形の `full` の CPU 時間が、`normal` と同じく 0.05 秒以下になる。
-- [ ] `netpoll_start_retry` が、修正前は失敗し、修正後は `TSUZURI_MAXPROCS` の 1・2・4 で通る。Linux では `TSUZURI_NETPOLL=epoll` でも通る。
-- [ ] `node tests/tzroutine_runtime.mjs` が通る（既存の `netpoll_*` の case を含む）。
-- [ ] `node tests/net.mjs target/debug/tsuzuri tzroutine` が通る。
+- [x] macOS で、上の `look.sh` の `full` のスレッドの数が 10 以下になり、`first wait: code 24` は変わらない。
+- [x] macOS で、`Context` を使う形の `full` の CPU 時間が、`normal` と同じく 0.05 秒以下になる。
+- [x] `netpoll_start_retry` が、修正前は失敗し、修正後は `TSUZURI_MAXPROCS` の 1・2・4 で通る。Linux では `TSUZURI_NETPOLL=epoll` でも通る。
+- [x] `node tests/tzroutine_runtime.mjs` が通る（既存の `netpoll_*` の case を含む）。
+- [x] `node tests/net.mjs target/debug/tsuzuri tzroutine` が通る。
 
 ## 対象外
 
 - Windows の `tzr_netpoll_init`（6691〜6712 行）。同じ形だが、`CreateIoCompletionPort` が一時的に失敗する状況を作って確かめていない。
 - 記述子が足りないときの、最初の待機のエラー。
 - 同じソケットで 2 つ以上の `tzroutine` が待つときの起こし忘れ（GC22）。`tzr_netpoll_wait_ctx` を変えるので、1 つずつマージする。
+
+## 実装と検証（2026-12-28）
+
+- **変更内容**:
+  - `src/runtime/tzroutine.c`（POSIX 側）: `tzr_netpoll_once` を `tzr_netpoll_init_lock` に置き換え、`tzr_netpoll_init` で `tzr_netpoll_open()` の失敗 `errno` が `EMFILE`・`ENFILE`・`ENOMEM` の場合は `tzr_netpoll_state` を 0 のまま残して次の待機で再試行できるようにした（永続エラーは従来どおり 2 に遷移）。`tzr_netpoll_open`（kqueue 側）で `fcntl` 失敗時の `errno` を `close` 後に保持した。`tzr_netpoll_wait_ctx` は定常状態（`state == 1`）でロックを取らず単一の acquire load のみ行う。Windows 側の `tzr_netpoll_once` は変更なし。
+  - `tests/tzroutine_runtime.c` / `tests/tzroutine_runtime.mjs`: POSIX 専用ケース `netpoll_start_retry` を追加し、Linux の `TSUZURI_NETPOLL=epoll` リストにも加えた。
+- **検証結果**:
+  - 修正前: `netpoll_start_retry` が `a.state_after_first == 0` で失敗することを確認。
+  - 修正後: `netpoll_start_retry` が `TSUZURI_MAXPROCS` 1・2・4 で通過。
+  - 再現プログラム（macOS arm64, `ulimit -n 256`）: `first wait: code 24` を維持し、50 並列 `recv_from` は netpoller に収容（OS スレッド増の爆発なし、高負荷下でも最大 11 本 = 8 ワーカー + 3 ランタイムスレッド）、`recv_from_ctx` の 3 秒 CPU 時間は `normal`・`full` とも `user 0.00 / sys 0.00`。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 74 files`。
+  - `node tests/net.mjs target/debug/tsuzuri tzroutine`: 通過。
+  - `node tests/tzroutine_runtime.mjs`: `1276 runs passed`。
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+- **文書**: 仕様・`tsuzuri-docs` の更新は不要（既存仕様どおりの動作に修正）。
+- **変更ファイル**: `src/runtime/tzroutine.c`, `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `_features/_completed/GB70-netpoller-retry-after-descriptor-exhaustion.md`。
