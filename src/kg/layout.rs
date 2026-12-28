@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::ids::type_id_text_with;
-use super::model::{LayoutRow, LayoutShape};
+use super::model::{LayoutRow, LayoutShape, RecordFieldLayout};
 use crate::check::kg_capture::Capture;
 use crate::check::{CheckedModule, Type, TypedExpr};
 use crate::llvm::layout::{self, NicheKind, UnionLayout};
@@ -178,6 +178,7 @@ pub(crate) fn build_subset(
         let upper = layout::layout_bound(&ty, module, false);
         let (kind, shape) = match &ty {
             Type::Record(id, args) => {
+                let packed = module.records[*id].packed.as_ref();
                 let slots = layout::record_slots(*id, args, module);
                 let fields = module.records[*id]
                     .fields
@@ -185,11 +186,14 @@ pub(crate) fn build_subset(
                     .zip(types.record_fields(*id, args))
                     .enumerate()
                     .map(|(index, ((name, _), field))| {
-                        (
-                            name.clone(),
-                            field.display(&types),
-                            slots.as_ref().map_or(index, |slots| slots[index]),
-                        )
+                        let packed_field = packed.and_then(|layout| layout.fields.get(index));
+                        RecordFieldLayout {
+                            name: name.clone(),
+                            ty: field.display(&types),
+                            slot: slots.as_ref().map_or(index, |slots| slots[index]),
+                            bit_offset: packed_field.map(|field| field.offset),
+                            bits: packed_field.map(|field| field.width),
+                        }
                     })
                     .collect();
                 (
@@ -197,6 +201,7 @@ pub(crate) fn build_subset(
                     LayoutShape::Record {
                         fields,
                         reordered: slots.is_some(),
+                        packed: packed.map(|layout| layout.backing.name()),
                     },
                 )
             }

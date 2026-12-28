@@ -33,9 +33,9 @@ pub fn effect_class(input: &Input, id: &str) -> Option<&'static str> {
     };
     if has(&IO_EFFECTS) {
         Some("io")
-    } else if has(&["alloc", "copy"]) {
+    } else if facts.has_alloc_or_copy {
         Some("alloc")
-    } else if has(&["trap", "diverge"]) {
+    } else if facts.has_unproven_trap {
         Some("trap")
     } else if facts.effects_complete || symbol.pure {
         Some("pure")

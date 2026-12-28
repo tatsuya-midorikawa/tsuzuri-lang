@@ -265,34 +265,37 @@ fn calls_needs_a_function_id() {
 
 #[test]
 fn effect_class_follows_the_table() {
-    let nodes = ["a", "b", "c", "d", "e", "f"]
+    let nodes = ["a", "b", "c", "d", "e", "f", "g", "h"]
         .iter()
         .map(|name| format!("{{\"id\":\"M.{name}\",\"kind\":\"def\",\"module\":\"M\",\"name\":\"{name}\",\"params\":[],\"result\":\"i64\",\"pure\":{},\"origin\":\"project\",\"span\":{{\"path\":\"M.tz\",\"line\":1,\"column\":1}}}}\n", *name == "e"))
         .collect::<String>();
-    let edges = ["b", "c", "d", "e", "f"]
+    let edges = ["b", "c", "d", "e", "f", "g", "h"]
         .iter()
         .map(|name| format!("{{\"rel\":\"calls\",\"from\":\"M.a\",\"to\":\"M.{name}\",\"args\":[],\"span\":{{\"line\":1,\"column\":1}}}}\n"))
         .collect::<String>()
         + "{\"rel\":\"calls\",\"from\":\"M.a\",\"to\":\"sqrt\",\"args\":[],\"span\":{\"line\":2,\"column\":1}}\n";
-    let facts = "{\"id\":\"M.a\",\"effects\":[\"net\",\"alloc\"],\"effects_complete\":false}\n\
-                 {\"id\":\"M.b\",\"effects\":[\"copy\",\"trap\"],\"effects_complete\":false}\n\
-                 {\"id\":\"M.c\",\"effects\":[\"diverge\"],\"effects_complete\":false}\n\
+    let facts = "{\"id\":\"M.a\",\"effects\":[\"net\"],\"effects_complete\":false,\"alloc_sites\":[{\"kind\":\"array\"}]}\n\
+                 {\"id\":\"M.b\",\"effects\":[],\"effects_complete\":false,\"copy_sites\":[{\"kind\":\"copy\"}],\"trap_sites\":[{\"kind\":\"div\",\"proven\":false}]}\n\
+                 {\"id\":\"M.c\",\"effects\":[],\"effects_complete\":false,\"trap_sites\":[{\"kind\":\"div\",\"proven\":false}]}\n\
                  {\"id\":\"M.d\",\"effects\":[],\"effects_complete\":true}\n\
-                 {\"id\":\"M.e\",\"effects\":[],\"effects_complete\":false}\n";
+                 {\"id\":\"M.e\",\"effects\":[],\"effects_complete\":false}\n\
+                 {\"id\":\"M.g\",\"effects\":[],\"effects_complete\":false,\"trap_sites\":[{\"kind\":\"div\",\"proven\":true}]}\n\
+                 {\"id\":\"M.h\",\"effects\":[],\"effects_complete\":false,\"trap_sites\":[{\"kind\":\"div\",\"proven\":true}],\"truncated\":{\"trap_sites\":1}}\n";
     let input = Input::from_texts(&nodes, &edges, &[facts], &[], "").unwrap();
     let text = draw(&input, &request(Kind::Calls, Some("M.a")));
     for line in [
-        "    class n7 pure\n".replace("n7", "n4,n5"),
-        "    class n1 io\n".to_owned(),
-        "    class n2 alloc\n".to_owned(),
-        "    class n3 trap\n".to_owned(),
-        "    class n7 ext\n".to_owned(),
+        "    class n1 io\n",
+        "    class n2 alloc\n",
+        "    class n3,n8 trap\n",
+        "    class n4,n5 pure\n",
+        "    class n9 ext\n",
     ] {
-        assert!(text.contains(&line), "{line}{text}");
+        assert!(text.contains(line), "{line}{text}");
     }
-    assert!(text.contains("    n7([\"sqrt\"])\n"), "{text}");
-    // `M.f` has no facts row: no class.
+    assert!(text.contains("    n9([\"sqrt\"])\n"), "{text}");
+    // `M.f` (no facts row) and `M.g` (only proven traps) have no class.
     assert!(!text.contains("n6 "), "{text}");
+    assert!(!text.contains("n7 "), "{text}");
 }
 
 #[test]
@@ -1918,4 +1921,359 @@ fn gb60_ownership_diagram_restarts_after_terminal_reports_truncation_params_and_
         "{}",
         out.text
     );
+}
+
+/// GB77: transitions cover guarded/refutable arms, `_`-prefixed bindings, whole-pattern self
+/// returns, `return e`, `x |> C`, active patterns, exhaustive bool/record payloads; calls colors
+/// derive from `alloc_sites`/`copy_sites`/`trap_sites`; layout handles `@packed` bit offsets and
+/// unsigned `i8u`..`i64u` primitives.
+#[test]
+fn gb77_transitions_effect_colors_and_packed_layout() {
+    let run_cli = |dir: &std::path::Path, args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("run tsuzuri")
+    };
+    let make_dir = |name: &str, src: &str| {
+        let dir = std::env::temp_dir().join(format!(
+            "tsuzuri-gb77-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Main.tz"), src).unwrap();
+        let build = run_cli(&dir, &["kg", "build"]);
+        assert!(
+            build.status.success(),
+            "{name}: kg build failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        dir
+    };
+
+    // Part A1: GB77 repro program produces all 9 edges.
+    let job_src = "\
+union Job =
+    | Idle
+    | Running of i64
+    | Done
+
+def reset :: Job -> i64 -> Job = \\job n ->
+    match job with
+    | Running 0 -> Done
+    | Done when n > 0 -> Running n
+    | _ -> Idle
+
+def cancel :: Job -> Job = \\job ->
+    match job with
+    | Done -> Idle
+    | _other -> Done
+
+def step :: Job -> Job = \\job ->
+    match job with
+    | Idle -> return Running 1
+    | rest -> rest
+
+def main :: unit -> i32 = \\() -> 0
+";
+    let dir = make_dir("a1", job_src);
+    let out = run_cli(&dir, &["kg", "diagram", "transitions", "Job"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mmd = String::from_utf8_lossy(&out.stdout);
+    let expected = "\
+stateDiagram-v2
+    direction LR
+    state \"Idle\" as s1
+    state \"Running of i64\" as s2
+    state \"Done\" as s3
+    s1 --> s1 : reset
+    s1 --> s2 : step
+    s1 --> s3 : cancel
+    s2 --> s1 : reset
+    s2 --> s2 : step
+    s2 --> s3 : cancel, reset
+    s3 --> s1 : cancel, reset
+    s3 --> s2 : reset
+    s3 --> s3 : step
+";
+    assert_eq!(mmd, expected);
+    validate_mermaid(&mmd).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Part A2: `finish`-only program (`return Done` and parameter `job`) + pipe `n + 1 |> Running`.
+    let finish_src = "\
+union Job =
+    | Idle
+    | Done
+
+def finish :: Job -> Job = \\job ->
+    match job with
+    | Idle -> return Done
+    | Done -> job
+
+def main :: unit -> i32 = \\() -> 0
+";
+    let dir = make_dir("a2-finish", finish_src);
+    let out = run_cli(&dir, &["kg", "diagram", "transitions", "Job"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mmd = String::from_utf8_lossy(&out.stdout);
+    assert!(mmd.contains("    s1 --> s2 : finish\n"), "{mmd}");
+    assert!(mmd.contains("    s2 --> s2 : finish\n"), "{mmd}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let pipe_src = "\
+union Job =
+    | Idle
+    | Running of i64
+
+def start :: Job -> i64 -> Job = \\job n ->
+    match job with
+    | Idle -> n + 1 |> Running
+    | other -> other
+
+def main :: unit -> i32 = \\() -> 0
+";
+    let dir = make_dir("a2-pipe", pipe_src);
+    let out = run_cli(&dir, &["kg", "diagram", "transitions", "Job"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mmd = String::from_utf8_lossy(&out.stdout);
+    assert!(mmd.contains("    s1 --> s2 : start\n"), "{mmd}");
+    assert!(mmd.contains("    s2 --> s2 : start\n"), "{mmd}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Part A3: exhaustive bool payload and irrefutable record payload cover the case before `_`.
+    let bool_rec_src = "\
+record Pos { x: i64, y: i64 }
+
+union State =
+    | Idle
+    | Running of bool
+    | At of Pos
+    | Done
+
+def advance :: State -> State = \\s ->
+    match s with
+    | Running true -> Done
+    | Running false -> Done
+    | At ({ x, y }) ->
+        let _ = x + y
+        Done
+    | _ -> Idle
+
+def main :: unit -> i32 = \\() -> 0
+";
+    let dir = make_dir("a3-bool-rec", bool_rec_src);
+    let out = run_cli(&dir, &["kg", "diagram", "transitions", "State"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mmd = String::from_utf8_lossy(&out.stdout);
+    assert!(mmd.contains("    s2 --> s4 : advance\n"), "{mmd}");
+    assert!(mmd.contains("    s3 --> s4 : advance\n"), "{mmd}");
+    assert!(
+        !mmd.contains("    s2 --> s1"),
+        "Running covered by true/false: {mmd}"
+    );
+    assert!(
+        !mmd.contains("    s3 --> s1"),
+        "At covered by record pattern: {mmd}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Part A4: active pattern `(|Fresh|_|)` draws `Idle -> Done`.
+    let active_src = "\
+union Job =
+    | Idle
+    | Done
+
+def (|Fresh|_|) :: Job -> Maybe<unit> = \\job ->
+    match job with
+    | Idle -> Some ()
+    | Done -> None
+
+def promote :: Job -> Job = \\job ->
+    match job with
+    | Fresh -> Done
+    | _ -> Idle
+
+def main :: unit -> i32 = \\() -> 0
+";
+    let dir = make_dir("a4-active", active_src);
+    let out = run_cli(&dir, &["kg", "diagram", "transitions", "Job"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mmd = String::from_utf8_lossy(&out.stdout);
+    assert!(mmd.contains("    s1 --> s2 : promote\n"), "{mmd}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Part B: calls effect coloring (`grow`/`dup` alloc, `div` trap, `twice` pure, `main` io,
+    // `safe` uncolored) in both Mermaid and DOT.
+    let calls_src = "\
+def grow :: i64 -> [i64] = \\n -> new [n, n + 1]
+
+def dup :: ref [i64] -> [i64] = \\xs -> deref xs
+
+def div :: i64 -> i64 -> i64 = \\a b -> a / b
+
+def safe :: i64 -> i64 = \\n -> n / 2
+
+pure def twice :: i64 -> i64 = \\n -> n * 2
+
+def main :: unit -> i32 = \\() ->
+    let xs = grow 4
+    let ys = dup (ref xs)
+    do! IO.puts (div ys[1] (twice 1) + safe 2)
+    0
+";
+    let dir = make_dir("b-calls", calls_src);
+    let mmd_out = run_cli(&dir, &["kg", "diagram", "calls", "main"]);
+    assert!(
+        mmd_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mmd_out.stderr)
+    );
+    let mmd = String::from_utf8_lossy(&mmd_out.stdout);
+    validate_mermaid(&mmd).unwrap();
+    let id_of = |label: &str| -> String {
+        mmd.lines()
+            .find_map(|line| {
+                let trimmed = line.trim();
+                trimmed
+                    .contains(&format!("[\"{label}\"]"))
+                    .then(|| trimmed.split('[').next().unwrap().to_owned())
+            })
+            .unwrap_or_else(|| panic!("missing node for {label} in:\n{mmd}"))
+    };
+    let class_of = |node_id: &str| -> Option<String> {
+        mmd.lines().find_map(|line| {
+            let rest = line.trim().strip_prefix("class ")?;
+            let (nodes, cls) = rest.split_once(' ')?;
+            nodes
+                .split(',')
+                .any(|n| n == node_id)
+                .then(|| cls.to_owned())
+        })
+    };
+    assert_eq!(
+        class_of(&id_of("Main.main")).as_deref(),
+        Some("io"),
+        "{mmd}"
+    );
+    assert_eq!(
+        class_of(&id_of("Main.grow")).as_deref(),
+        Some("alloc"),
+        "{mmd}"
+    );
+    assert_eq!(
+        class_of(&id_of("Main.dup")).as_deref(),
+        Some("alloc"),
+        "{mmd}"
+    );
+    assert_eq!(
+        class_of(&id_of("Main.div")).as_deref(),
+        Some("trap"),
+        "{mmd}"
+    );
+    assert_eq!(
+        class_of(&id_of("Main.twice")).as_deref(),
+        Some("pure"),
+        "{mmd}"
+    );
+    assert_eq!(class_of(&id_of("Main.safe")), None, "{mmd}");
+
+    let dot_out = run_cli(&dir, &["kg", "diagram", "calls", "main", "--format", "dot"]);
+    assert!(
+        dot_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dot_out.stderr)
+    );
+    let dot_text = String::from_utf8_lossy(&dot_out.stdout);
+    let dot_line = |label: &str| -> &str {
+        dot_text
+            .lines()
+            .find(|line| line.contains(&format!("label=\"{label}\"")))
+            .unwrap_or_else(|| panic!("missing dot node for {label}:\n{dot_text}"))
+    };
+    assert!(dot_line("Main.grow").contains("#fff8c5"), "{dot_text}");
+    assert!(dot_line("Main.dup").contains("#fff8c5"), "{dot_text}");
+    assert!(dot_line("Main.div").contains("#ffebe9"), "{dot_text}");
+    assert!(dot_line("Main.twice").contains("#dafbe1"), "{dot_text}");
+    assert!(dot_line("Main.main").contains("#ddf4ff"), "{dot_text}");
+    assert!(!dot_line("Main.safe").contains("fillcolor="), "{dot_text}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Part C: `@packed(i32u)` Flags bit-layout table and unsigned `i32u` Header byte-layout table.
+    let layout_src = "\
+@packed(i32u)
+record Flags { on: bool, level: i8, code: i16 }
+
+record Header { id: i32u, len: i32, crc: i32 }
+
+def main :: unit -> i32 = \\() ->
+    let _ = Flags { on: false, level: 1, code: 0 } as i32u
+    let h = Header { id: 1, len: 2, crc: 3 }
+    do! IO.puts (h.len + h.crc)
+    0
+";
+    let dir = make_dir("c-layout", layout_src);
+    let flags_out = run_cli(&dir, &["kg", "diagram", "layout", "Flags"]);
+    assert!(
+        flags_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&flags_out.stderr)
+    );
+    let flags_md = String::from_utf8_lossy(&flags_out.stdout);
+    for expected_line in [
+        "| packed | i32u |",
+        "| slot | field | type | bits | bit offset |",
+        "| 0 | on | `bool` | 1 | 0 |",
+        "| 1 | level | `i8` | 8 | 1 |",
+        "| 2 | code | `i16` | 16 | 9 |",
+        "| - | (unused) | - | 7 | 25 |",
+    ] {
+        assert!(
+            flags_md.contains(expected_line),
+            "missing {expected_line:?} in:\n{flags_md}"
+        );
+    }
+
+    let header_out = run_cli(&dir, &["kg", "diagram", "layout", "Header"]);
+    assert!(
+        header_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&header_out.stderr)
+    );
+    let header_md = String::from_utf8_lossy(&header_out.stdout);
+    for expected_line in [
+        "| 0 | id | `i32u` | 4 | 4 | 0 |",
+        "| 1 | len | `i32` | 4 | 4 | 4 |",
+        "| 2 | crc | `i32` | 4 | 4 | 8 |",
+        "| - | (tail padding) | - | 0 | - | 12 |",
+    ] {
+        assert!(
+            header_md.contains(expected_line),
+            "missing {expected_line:?} in:\n{header_md}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::escape::{dot_esc, esc, transition};
 use super::input::{Input, Symbol};
 use super::{DiagramError, MAX_EDGES};
-use crate::syntax::{Edition, Expr, ExprKind, Pattern, PatternKind};
+use crate::syntax::{BinaryOp, Edition, Expr, ExprKind, Pattern, PatternKind};
 use crate::target::TargetProfile;
 
 /// Where `transitions` reads the sources: `render` never opens files itself (D14).
@@ -115,38 +115,122 @@ fn find_matches<'a>(body: &'a Expr, name: &str, found: &mut Vec<&'a [crate::synt
     }
 }
 
-/// The cases a pattern starts from: `None` for a wildcard (every case no earlier arm names).
-enum Start {
-    Cases(BTreeSet<String>),
-    Rest,
+/// What one match arm pattern starts from and marks as covered (GB77).
+#[derive(Default)]
+struct PatternStart {
+    cases: BTreeSet<String>,
+    rest: bool,
+    /// Cases whose payload pattern is irrefutable (added to `named` when unguarded).
+    exhaustive: BTreeSet<String>,
+    /// Cases matched with a single `true`/`false` literal payload (added to `named` once both
+    /// boolean values are seen in unguarded arms).
+    bool_cases: Vec<(String, bool)>,
 }
 
-fn starts(pattern: &Pattern, cases: &[&str]) -> Option<Start> {
+fn is_irrefutable(pattern: &Pattern) -> bool {
     match &pattern.kind {
-        PatternKind::Wildcard => Some(Start::Rest),
-        PatternKind::Binding(id) | PatternKind::Apply(id, _) => {
+        PatternKind::Wildcard => true,
+        PatternKind::Binding(id) => {
+            let word = last_word(&id.text);
+            word.starts_with(|c: char| c.is_lowercase() || c == '_')
+        }
+        PatternKind::As(inner, _) | PatternKind::Annotated(inner, _) => is_irrefutable(inner),
+        PatternKind::Argument(_, Some(inner)) => is_irrefutable(inner),
+        PatternKind::Tuple(items) => items.iter().all(is_irrefutable),
+        PatternKind::Record(_, fields) => fields.iter().all(|field| is_irrefutable(&field.pattern)),
+        PatternKind::Or(left, right) => is_irrefutable(left) || is_irrefutable(right),
+        _ => false,
+    }
+}
+
+fn bool_literal(pattern: &Pattern) -> Option<bool> {
+    match &pattern.kind {
+        PatternKind::Literal(expr) => match &expr.kind {
+            ExprKind::Bool(value) => Some(*value),
+            _ => None,
+        },
+        PatternKind::Argument(expr, inner) => {
+            inner
+                .as_deref()
+                .and_then(bool_literal)
+                .or(match &expr.kind {
+                    ExprKind::Bool(value) => Some(*value),
+                    _ => None,
+                })
+        }
+        PatternKind::As(inner, _) | PatternKind::Annotated(inner, _) => bool_literal(inner),
+        _ => None,
+    }
+}
+
+fn analyze_pattern(pattern: &Pattern, cases: &[&str], out: &mut PatternStart) {
+    match &pattern.kind {
+        PatternKind::Wildcard => out.rest = true,
+        PatternKind::Binding(id) => {
             let word = last_word(&id.text);
             if cases.contains(&word) {
-                Some(Start::Cases(BTreeSet::from([word.to_owned()])))
-            } else if matches!(pattern.kind, PatternKind::Binding(_))
-                && word.starts_with(|c: char| c.is_lowercase())
-            {
-                Some(Start::Rest)
+                out.cases.insert(word.to_owned());
+                out.exhaustive.insert(word.to_owned());
             } else {
-                None
+                // Lowercase / `_` binding (all remaining cases) or uppercase active pattern
+                // (cannot statically narrow the starting case, leaves `exhaustive` unchanged).
+                out.rest = true;
             }
         }
-        PatternKind::Or(left, right) => match (starts(left, cases), starts(right, cases)) {
-            (Some(Start::Rest), _) | (_, Some(Start::Rest)) => Some(Start::Rest),
-            (Some(Start::Cases(mut a)), Some(Start::Cases(b))) => {
-                a.extend(b);
-                Some(Start::Cases(a))
+        PatternKind::Apply(id, args) => {
+            let word = last_word(&id.text);
+            if cases.contains(&word) {
+                out.cases.insert(word.to_owned());
+                if args.iter().all(is_irrefutable) {
+                    out.exhaustive.insert(word.to_owned());
+                } else if args.len() == 1
+                    && let Some(value) = bool_literal(&args[0])
+                {
+                    out.bool_cases.push((word.to_owned(), value));
+                }
+            } else {
+                // Active pattern with arguments: starts from all remaining cases without covering
+                // any case in `named`.
+                out.rest = true;
             }
-            (Some(one), None) | (None, Some(one)) => Some(one),
-            (None, None) => None,
-        },
-        PatternKind::As(inner, _) | PatternKind::Annotated(inner, _) => starts(inner, cases),
-        _ => None,
+        }
+        PatternKind::Or(left, right) => {
+            analyze_pattern(left, cases, out);
+            analyze_pattern(right, cases, out);
+        }
+        PatternKind::As(inner, _) | PatternKind::Annotated(inner, _) => {
+            analyze_pattern(inner, cases, out);
+        }
+        PatternKind::And(left, _) => {
+            let mut inner = PatternStart::default();
+            analyze_pattern(left, cases, &mut inner);
+            out.cases.extend(inner.cases);
+            out.rest |= inner.rest;
+        }
+        _ => {}
+    }
+}
+
+/// Names bound to the entire matched value by `pattern` (a variable pattern like `rest` or
+/// `_other`, or an `as` alias on the outer pattern).
+fn whole_pattern_names(pattern: &Pattern, cases: &[&str], out: &mut BTreeSet<String>) {
+    match &pattern.kind {
+        PatternKind::Binding(id) => {
+            let word = last_word(&id.text);
+            if !cases.contains(&word) && word.starts_with(|c: char| c.is_lowercase() || c == '_') {
+                out.insert(id.text.clone());
+            }
+        }
+        PatternKind::As(inner, alias) => {
+            out.insert(alias.text.clone());
+            whole_pattern_names(inner, cases, out);
+        }
+        PatternKind::Annotated(inner, _) => whole_pattern_names(inner, cases, out),
+        PatternKind::Or(left, right) => {
+            whole_pattern_names(left, cases, out);
+            whole_pattern_names(right, cases, out);
+        }
+        _ => {}
     }
 }
 
@@ -159,10 +243,25 @@ fn case_name(expr: &Expr) -> Option<&str> {
     }
 }
 
-/// The cases an arm's body ends in.
-fn ends(body: &Expr, cases: &[&str], out: &mut BTreeSet<String>) {
+/// The cases an arm's body ends in, given the arm's starting `start_case` and the unshadowed names
+/// (`self_names`) that refer to the matched value itself.
+fn ends(
+    body: &Expr,
+    cases: &[&str],
+    start_case: &str,
+    self_names: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
     match &body.kind {
-        ExprKind::Name(_) | ExprKind::Field(..) => {
+        ExprKind::Name(id) => {
+            let word = last_word(&id.text);
+            if cases.contains(&word) {
+                out.insert(word.to_owned());
+            } else if self_names.contains(&id.text) {
+                out.insert(start_case.to_owned());
+            }
+        }
+        ExprKind::Field(..) => {
             if let Some(name) = case_name(body)
                 && cases.contains(&name)
             {
@@ -176,25 +275,60 @@ fn ends(body: &Expr, cases: &[&str], out: &mut BTreeSet<String>) {
                 out.insert(name.to_owned());
             }
         }
+        ExprKind::Binary(BinaryOp::Pipe, _, right) => {
+            let target = match &right.kind {
+                ExprKind::Call(callee, _) => case_name(callee),
+                _ => case_name(right),
+            };
+            if let Some(name) = target
+                && cases.contains(&name)
+            {
+                out.insert(name.to_owned());
+            }
+        }
+        ExprKind::Return(Some(inner)) => ends(inner, cases, start_case, self_names, out),
         ExprKind::If {
             then_branch,
             else_branch,
             ..
         } => {
-            ends(then_branch, cases, out);
-            ends(else_branch, cases, out);
+            ends(then_branch, cases, start_case, self_names, out);
+            ends(else_branch, cases, start_case, self_names, out);
         }
         ExprKind::IfLet(if_let) => {
-            ends(&if_let.then_branch, cases, out);
-            ends(&if_let.else_branch, cases, out);
+            let mut bound = Vec::new();
+            if_let.pattern.bound_names(&mut bound);
+            let mut then_self = self_names.clone();
+            for ident in bound {
+                then_self.remove(&ident.text);
+            }
+            ends(&if_let.then_branch, cases, start_case, &then_self, out);
+            ends(&if_let.else_branch, cases, start_case, self_names, out);
         }
-        ExprKind::Block { result, .. } => ends(result, cases, out),
+        ExprKind::Block { bindings, result } => {
+            let mut next_self = self_names.clone();
+            let mut bound = Vec::new();
+            for binding in bindings {
+                next_self.remove(&binding.name.text);
+                binding.bound_names(&mut bound);
+            }
+            for ident in bound {
+                next_self.remove(&ident.text);
+            }
+            ends(result, cases, start_case, &next_self, out);
+        }
         ExprKind::Match { arms, .. } => {
             for arm in arms {
-                ends(&arm.body, cases, out);
+                let mut bound = Vec::new();
+                arm.pattern.bound_names(&mut bound);
+                let mut arm_self = self_names.clone();
+                for ident in bound {
+                    arm_self.remove(&ident.text);
+                }
+                ends(&arm.body, cases, start_case, &arm_self, out);
             }
         }
-        ExprKind::Checked(inner) => ends(inner, cases, out),
+        ExprKind::Checked(inner) => ends(inner, cases, start_case, self_names, out),
         _ => {}
     }
 }
@@ -288,6 +422,7 @@ pub fn extract(
     let edition = Edition::parse(&input.edition).unwrap_or(Edition::LATEST);
     let mut programs: BTreeMap<String, crate::syntax::Program> = BTreeMap::new();
     let mut edges = Vec::new();
+    let mut saw_match = false;
     for candidate in candidates {
         let Some(module) = input
             .modules
@@ -335,27 +470,53 @@ pub fn extract(
         };
         let mut matches = Vec::new();
         find_matches(&function.body, &parameter.name.text, &mut matches);
+        if !matches.is_empty() {
+            saw_match = true;
+        }
         // Each `match` names its own cases before its wildcard.
         for arms in matches {
             let mut named: BTreeSet<String> = BTreeSet::new();
+            let mut bool_seen: BTreeMap<String, (bool, bool)> = BTreeMap::new();
             for arm in arms {
-                let from = match starts(&arm.pattern, &names) {
-                    Some(Start::Cases(cases)) => {
-                        named.extend(cases.iter().cloned());
-                        cases
+                let mut start = PatternStart::default();
+                analyze_pattern(&arm.pattern, &names, &mut start);
+                let mut from = start.cases;
+                if start.rest {
+                    for name in &names {
+                        if !named.contains(*name) {
+                            from.insert((*name).to_owned());
+                        }
                     }
-                    Some(Start::Rest) => names
-                        .iter()
-                        .filter(|name| !named.contains(**name))
-                        .map(|name| (*name).to_owned())
-                        .collect(),
-                    None => continue,
-                };
-                let mut to = BTreeSet::new();
-                ends(&arm.body, &names, &mut to);
+                }
+                if arm.guard.is_none() {
+                    named.extend(start.exhaustive);
+                    for (case, value) in start.bool_cases {
+                        let seen = bool_seen.entry(case.clone()).or_insert((false, false));
+                        if value {
+                            seen.0 = true;
+                        } else {
+                            seen.1 = true;
+                        }
+                        if seen.0 && seen.1 {
+                            named.insert(case);
+                        }
+                    }
+                }
+                let mut self_names = BTreeSet::new();
+                whole_pattern_names(&arm.pattern, &names, &mut self_names);
+                let mut all_bound = Vec::new();
+                arm.pattern.bound_names(&mut all_bound);
+                if all_bound
+                    .iter()
+                    .all(|ident| ident.text != parameter.name.text)
+                {
+                    self_names.insert(parameter.name.text.clone());
+                }
                 for source in &from {
-                    for target in &to {
-                        edges.push((source.clone(), target.clone(), candidate.name.clone()));
+                    let mut to = BTreeSet::new();
+                    ends(&arm.body, &names, source, &self_names, &mut to);
+                    for target in to {
+                        edges.push((source.clone(), target, candidate.name.clone()));
                     }
                 }
             }
@@ -364,10 +525,17 @@ pub fn extract(
     if edges.is_empty() {
         return Err(DiagramError {
             kind: "diagram_unavailable",
-            message: format!(
-                "no function of type {} -> \u{2026} -> {} with a 'match' over its first parameter was found",
-                union.id, union.id
-            ),
+            message: if saw_match {
+                format!(
+                    "functions matching over {} produce no recognizable target cases",
+                    union.id
+                )
+            } else {
+                format!(
+                    "no function of type {} -> \u{2026} -> {} with a 'match' over its first parameter was found",
+                    union.id, union.id
+                )
+            },
         });
     }
     Ok(edges)
