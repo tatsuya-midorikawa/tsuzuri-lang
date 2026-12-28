@@ -986,3 +986,100 @@ process.stdout.write(Buffer.concat(chunks));
 
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn lone_surrogate_utf8_conversion_reports_encoding_trap() {
+    use std::{
+        fs,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-gb75-surrogate-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+
+    let debug_dir = root.join("debug_print");
+    let top_dir = root.join("top_level");
+    let domain_dir = root.join("domain");
+    for dir in [&debug_dir, &top_dir, &domain_dir] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(
+        debug_dir.join("Main.tz"),
+        "let text = \"caf\\uD83D\"\nDebug.print text\n",
+    )
+    .unwrap();
+    fs::write(top_dir.join("Main.tz"), "let text = \"caf\\uD83D\"\ntext\n").unwrap();
+    fs::write(
+        domain_dir.join("Main.tz"),
+        "def reason :: Result<i64, Domain.Failure> -> string = \\r -> match r with\n\
+         \x20   | Ok n -> $\"ok {n}\"\n\
+         \x20   | Error f -> $\"kind {f.kind}: {f.message}\"\n\
+         \n\
+         do! IO.puts (reason (Domain.run (\\() -> { let t = Utf8String.of_str \"a\\uD800\"; t.length })))\n\
+         do! IO.puts (reason (Domain.run (\\() -> { let s = \"a\\uD800\"; let t = u8$\"<{s}>\"; t.length })))\n",
+    )
+    .unwrap();
+
+    for opt in ["-O0", "-O3"] {
+        let debug_out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", "Main.tz", opt])
+            .current_dir(&debug_dir)
+            .output()
+            .unwrap();
+        assert_eq!(debug_out.status.code(), Some(1), "debug {opt}");
+        let debug_err = String::from_utf8(debug_out.stderr)
+            .unwrap()
+            .replace('\\', "/");
+        assert!(
+            debug_err.contains("trap: invalid Unicode encoding at ./Main.tz:2:1"),
+            "debug {opt}: {debug_err}"
+        );
+
+        let top_out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", "Main.tz", opt])
+            .current_dir(&top_dir)
+            .output()
+            .unwrap();
+        assert_eq!(top_out.status.code(), Some(1), "top {opt}");
+        let top_err = String::from_utf8(top_out.stderr)
+            .unwrap()
+            .replace('\\', "/");
+        assert!(
+            top_err.contains("trap: invalid Unicode encoding at ./Main.tz:1:1"),
+            "top {opt}: {top_err}"
+        );
+
+        let domain_out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", "Main.tz", opt])
+            .current_dir(&domain_dir)
+            .output()
+            .unwrap();
+        assert_eq!(
+            domain_out.status.code(),
+            Some(0),
+            "domain {opt}: {}",
+            String::from_utf8_lossy(&domain_out.stderr)
+        );
+        let domain_stdout = String::from_utf8(domain_out.stdout)
+            .unwrap()
+            .replace('\\', "/");
+        let lines: Vec<_> = domain_stdout.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "kind 12: invalid Unicode encoding at ./Main.tz:5:51",
+                "kind 12: invalid Unicode encoding at ./Main.tz:6:70",
+            ],
+            "domain {opt}: {domain_stdout}"
+        );
+    }
+
+    fs::remove_dir_all(root).unwrap();
+}

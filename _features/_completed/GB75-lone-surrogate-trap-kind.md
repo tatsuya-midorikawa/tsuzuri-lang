@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | B10 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（仕様のトラップの記述を 1 つずつ実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書が約束する種別に合わせる） |
 | 影響 | UTF-16 の文字列を UTF-8 に変換するトラップ（`Debug.print`、`Utf8String.of_str`、`u8$"..."`、トップレベルの結果の表示）の理由の文、`E2005`、`.trap.json` の `kind`、`tsuzuri_trap_info.kind`、`Domain.Failure.kind`。すべての最適化レベル |
@@ -62,11 +62,20 @@ do! IO.puts (reason (Domain.run (\() -> { let s = "a\uD800"; let t = u8$"<{s}>";
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、`-O0` と `-O3` で `trap: invalid Unicode encoding at ./Main.tz:2:1` で終わる。
-- [ ] `Domain.run` のプログラムの 2 行が、`kind 12: invalid Unicode encoding at ./Main.tz:5:51` と `kind 12: invalid Unicode encoding at ./Main.tz:6:70` になる。
-- [ ] `let text = "caf\uD83D"` と `text` の 2 行のプログラムも、理由が `invalid Unicode encoding` になる。
-- [ ] `cargo nextest run --locked --test suite_codegen trap_locations::` と `cargo nextest run --locked --test suite_concurrency domain::` が通る。
+- [x] `Main.tz` が、`-O0` と `-O3` で `trap: invalid Unicode encoding at ./Main.tz:2:1` で終わる。
+- [x] `Domain.run` のプログラムの 2 行が、`kind 12: invalid Unicode encoding at ./Main.tz:5:51` と `kind 12: invalid Unicode encoding at ./Main.tz:6:70` になる。
+- [x] `let text = "caf\uD83D"` と `text` の 2 行のプログラムも、理由が `invalid Unicode encoding` になる。
+- [x] `cargo nextest run --locked --test suite_codegen trap_locations::` と `cargo nextest run --locked --test suite_concurrency domain::` が通る。
 
 ## 対象外
 
 - `IO.puts`・`IO.print`・`IO.eputs`・`IO.eprint` に同じ文字列を渡したときの理由 `non-exhaustive match`。`std/IO.tc` のこれらの関数は、`try_` の付く関数の `Error` を `Result.get` に渡し、`Result.get` は `unreachable ()` を呼ぶ。`unreachable ()` が種別 7 になることは文書どおりで、`tests/io.mjs` と `tests/trap_locations.rs` が、書き込みの失敗でこの文を確かめている。理由を区別したいプログラムは、`IO.try_puts` で `IO.InvalidEncoding` を受け取れる。
+
+## 実装と検証（2026-12-28）
+
+- 実装: `src/llvm_traps.rs` の `runtime_kind` にある `TrapKind::Encoding` 条件に `function.starts_with("@tz.utf8string.from_string")` を追加。`tests/trap_locations.rs` に `lone_surrogate_utf8_conversion_reports_encoding_trap` を追加（`Debug.print`、`Utf8String.of_str`、`u8$"<{s}>"`、トップレベル結果の 4 ケースを `-O0`・`-O3` で検証）。
+- 検証:
+  - `cargo fmt --all -- --check` / `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_codegen -E 'test(trap_locations::)'`: 11 passed（新規テスト含む）
+  - `cargo nextest run --locked --test suite_concurrency -E 'test(domain::)'`: 10 passed
+- 文書: `tsuzuri-docs/docs/stdlib/core/domain.md` の種別 12 の説明の更新が必要（別リポジトリのため完了報告で申し送り）。
