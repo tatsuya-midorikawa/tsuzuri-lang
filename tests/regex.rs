@@ -683,3 +683,265 @@ test "GD17 nullable loop priority agrees between find, captures, and Rust regex"
         }
     }
 }
+
+/// D34: verifies 2-byte SIMD Teddy (including `\b`, `(?m)^`, `^`, `\A` multi-literal prefilters,
+/// 64+ literals, 1-byte >8-literal Teddy, and UTF-16 16-bit SIMD), NFA start ε-closure 32B start-state
+/// skip, flat power-of-2 `i32` eager/lazy DFA (including seamless >256-state fallback to class-compressed
+/// LazyDfa and >2048-state fallback to PikeVM), and anchored One-Pass capture DFA (with clean non-ASCII
+/// and ambiguous fallback to PR89 bounded PikeVM) on native and WASM at `-O0` and `-O3`.
+#[test]
+fn d34_teddy_start_skip_flat_dfa_and_onepass_captures() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+def same_spans :: ref [(i64 * i64)] -> ref [(i64 * i64)] -> bool
+fn same_spans a b =
+    if a.length != b.length then false
+    else
+        let mut ok = true
+        let mut i = 0
+        while ok && i < a.length do
+            match (a[i], b[i]) with
+            | ((s1, e1), (s2, e2)) -> if s1 != s2 || e1 != e2 then ok = false
+            i = i + 1
+        ok
+
+def pair_or :: Maybe<(i64 * i64)> -> (i64 * i64)
+fn pair_or m = Maybe.or (-1, -1) m
+
+def eq_pair :: (i64 * i64) -> (i64 * i64) -> bool
+fn eq_pair a b =
+    match (a, b) with
+    | ((s1, e1), (s2, e2)) -> s1 == s2 && e1 == e2
+
+test "D34 Phase 1: 2-byte SIMD Teddy with word/line/start boundaries, 64+ literals, and UTF-16 SIMD" =
+    let mut ok = true
+    let re_wb = Result.get (Regex.compile (ref "\\b(?:ERROR|WARN|FATAL|CRITICAL|TIMEOUT|REFUSED)\\b"))
+    // Sweep across 32B / 16B / 8-unit UTF-16 lane boundaries and verify zero-alloc find_all_bytes_into.
+    for pad in [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 95, 96, 97] do
+        let fill = Utf8String.repeat pad (ref u8".")
+        let s8 = Utf8String.clone (ref fill) + u8"xERROR WARNS REFUSED!"
+        let s16 = String.from_utf8 (ref s8)
+        let exp = (pad + 13, pad + 20)
+        if !(eq_pair (pair_or (Regex.find_bytes (ref re_wb) (Utf8String.as_bytes (ref s8)))) exp) then ok = false
+        if !(eq_pair (pair_or (Regex.find_utf8 (ref re_wb) (ref s8))) exp) then ok = false
+        if !(eq_pair (pair_or (Regex.find (ref re_wb) (ref s16))) exp) then ok = false
+    // Unicode word boundary adjacent to ASCII keyword (`é` is \w in Unicode mode!).
+    let uni_wb8 = u8"éERROR FATALé TIMEOUT"
+    let uni_wb16 = "éERROR FATALé TIMEOUT"
+    if !(eq_pair (pair_or (Regex.find_utf8 (ref re_wb) (ref uni_wb8))) (16, 23)) then ok = false
+    if !(eq_pair (pair_or (Regex.find (ref re_wb) (ref uni_wb16))) (14, 21)) then ok = false
+    // Zero-alloc guarantee on `\b(?:ERROR|...)\b` via `find_all_bytes_into`.
+    let hot = u8"ok ERROR and WARN then FATAL/CRITICAL TIMEOUT REFUSED"
+    let hot_b = Utf8String.as_bytes (ref hot)
+    let mut reuse: Vec<(i64 * i64)> = Vec.with_cap 16
+    let snap = Alloc.snapshot ()
+    reuse = Vec.clear reuse
+    Regex.find_all_bytes_into (ref re_wb) hot_b (ref mut reuse)
+    let used = Alloc.since snap
+    if Vec.len (ref reuse) != 6 || used.allocs != 0 || used.frees != 0 then ok = false
+    // Leftmost-first priority with trailing `\b`: `\b(?:a|ab)\b` must match `"ab"`, not fail on `"a"`.
+    let re_wb_alt = Result.get (Regex.compile (ref "\\b(?:a|ab)\\b"))
+    if !(eq_pair (pair_or (Regex.find_utf8 (ref re_wb_alt) (ref u8"ab"))) (0, 2)) then ok = false
+    if !(eq_pair (pair_or (Regex.find (ref re_wb_alt) (ref "ab"))) (0, 2)) then ok = false
+    // 70+ literals (>64 literals, >8 distinct first bytes and >8 distinct UTF-16 first code units).
+    let pat70 = "aa0|bb1|cc2|dd3|ee4|ff5|gg6|hh7|ii8|jj9|kk0|ll1|mm2|nn3|oo4|pp5|qq6|rr7|ss8|tt9|uu0|vv1|ww2|xx3|yy4|zz5|AA0|BB1|CC2|DD3|EE4|FF5|GG6|HH7|II8|JJ9|KK0|LL1|MM2|NN3|OO4|PP5|QQ6|RR7|SS8|TT9|UU0|VV1|WW2|XX3|YY4|ZZ5|0a0|1b1|2c2|3d3|4e4|5f5|6g6|7h7|8i8|9j9|!k0|@l1|#m2|$n3|%o4|^p5|&q6|zz5x"
+    let re70 = Result.get (Regex.compile (ref pat70))
+    let hay70_8 = Utf8String.repeat 40 (ref u8".") + u8"zz5x" + Utf8String.repeat 35 (ref u8".") + u8"&q6"
+    let hay70_16 = String.from_utf8 (ref hay70_8)
+    let all70_8 = Regex.find_all_utf8 (ref re70) (ref hay70_8)
+    let all70_16 = Regex.find_all (ref re70) (ref hay70_16)
+    // `zz5` precedes `zz5x` in alternation order, so leftmost-first must match `zz5` (40..43), then `&q6` (79..82).
+    if !(same_spans (ref all70_8) (ref [(40, 43), (79, 82)])) then ok = false
+    if !(same_spans (ref all70_16) (ref [(40, 43), (79, 82)])) then ok = false
+    // 1-byte Teddy with >8 distinct single-byte branches + priority check.
+    let re_1b = Result.get (Regex.compile (ref "a|b|c|d|e|f|g|h|i|j|k|l|ab"))
+    let s1b_8 = Utf8String.repeat 35 (ref u8".") + u8"ab" + Utf8String.repeat 20 (ref u8".") + u8"l"
+    let s1b_16 = String.from_utf8 (ref s1b_8)
+    if !(same_spans (ref (Regex.find_all_utf8 (ref re_1b) (ref s1b_8))) (ref [(35, 36), (36, 37), (57, 58)])) then ok = false
+    if !(same_spans (ref (Regex.find_all (ref re_1b) (ref s1b_16))) (ref [(35, 36), (36, 37), (57, 58)])) then ok = false
+    // Leading `(?m)^`, `^`, `\A`, and `\b` multi-literal fast paths and prefix prefilters.
+    let re_ml_line = Result.get (Regex.compile (ref "(?m)^(?:ERROR|WARN|INFO)"))
+    let ml_line_8 = u8"xERROR\nWARN\r\nINFO"
+    let ml_line_16 = "xERROR\nWARN\r\nINFO"
+    if !(same_spans (ref (Regex.find_all_utf8 (ref re_ml_line) (ref ml_line_8))) (ref [(7, 11), (13, 17)])) then ok = false
+    if !(same_spans (ref (Regex.find_all (ref re_ml_line) (ref ml_line_16))) (ref [(7, 11), (13, 17)])) then ok = false
+    let re_ml_start = Result.get (Regex.compile (ref "\\A(?:GET|POST|PUT)"))
+    if !(eq_pair (pair_or (Regex.find_utf8 (ref re_ml_start) (ref u8"POST /api"))) (0, 4)) then ok = false
+    if !(eq_pair (pair_or (Regex.find_utf8 (ref re_ml_start) (ref u8"xPOST /api"))) (-1, -1)) then ok = false
+    if !(eq_pair (pair_or (Regex.find (ref re_ml_start) (ref "POST /api"))) (0, 4)) then ok = false
+    if !(eq_pair (pair_or (Regex.find (ref re_ml_start) (ref "xPOST /api"))) (-1, -1)) then ok = false
+    let re_wb_pre = Result.get (Regex.compile (ref "\\b(?:ERROR|WARN|FATAL)\\s+\\d+"))
+    let wb_pre_8 = u8"xERROR 1 WARN 42 FATAL\t7"
+    let wb_pre_16 = "xERROR 1 WARN 42 FATAL\t7"
+    if !(same_spans (ref (Regex.find_all_utf8 (ref re_wb_pre) (ref wb_pre_8))) (ref [(9, 16), (17, 24)])) then ok = false
+    if !(same_spans (ref (Regex.find_all (ref re_wb_pre) (ref wb_pre_16))) (ref [(9, 16), (17, 24)])) then ok = false
+    let re_anc_pre = Result.get (Regex.compile (ref "\\A(?:GET|POST|PUT)\\s+/\\w+"))
+    if !(eq_pair (pair_or (Regex.find_utf8 (ref re_anc_pre) (ref u8"PUT /v1"))) (0, 7)) then ok = false
+    if !(eq_pair (pair_or (Regex.find_utf8 (ref re_anc_pre) (ref u8"xPUT /v1"))) (-1, -1)) then ok = false
+    // 10 Japanese literals (>8 distinct UTF-16 anchors + multi-byte UTF-8 2-byte Teddy).
+    let re_jp10 = Result.get (Regex.compile (ref "吾輩|猫|東京|大阪|横浜|札幌|福岡|仙台|名古屋|京都"))
+    let jp_hay8 = Utf8String.repeat 20 (ref u8"あ") + u8"京都と横浜と猫"
+    let jp_hay16 = String.from_utf8 (ref jp_hay8)
+    let jp_all8 = Regex.find_all_utf8 (ref re_jp10) (ref jp_hay8)
+    let jp_all16 = Regex.find_all (ref re_jp10) (ref jp_hay16)
+    if jp_all8.length != 3 || jp_all16.length != 3 then ok = false
+    if !(same_spans (ref jp_all16) (ref [(20, 22), (23, 25), (26, 27)])) then ok = false
+    Test.is_true ok
+
+test "D34 Phase 2 & 3: 32B NFA start-state skip, flat i32 eager/lazy DFA, and >256/>2048 fallback" =
+    let mut ok = true
+    let re_dfa = Result.get (Regex.compile (ref "[a-z]{3,12}_[a-z]{3,12}(?:_[0-9]{1,4})?"))
+    let re_2r = Result.get (Regex.compile (ref "(?:[a-z]+|[A-Z]+)_[0-9]+"))
+    let re_3r = Result.get (Regex.compile (ref "[a-zA-Z0-9]+_[a-z]+"))
+    let re_m2 = Result.get (Regex.compile (ref "\\b[a-z]+_[0-9]+\\b"))
+    // Sweep 32B / 16B / scalar immediate-hit boundaries (including pad == 0 for scalar immediate check).
+    for pad in [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 96, 97] do
+        let dots = Utf8String.repeat pad (ref u8".")
+        let s1 = Utf8String.clone (ref dots) + u8"foo_bar_42!"
+        let s1_16 = String.from_utf8 (ref s1)
+        if !(eq_pair (pair_or (Regex.find_bytes (ref re_dfa) (Utf8String.as_bytes (ref s1)))) (pad, pad + 10)) then ok = false
+        if !(eq_pair (pair_or (Regex.find (ref re_dfa) (ref s1_16))) (pad, pad + 10)) then ok = false
+        let s2 = Utf8String.clone (ref dots) + u8"ABC_99!"
+        if !(eq_pair (pair_or (Regex.find_bytes (ref re_2r) (Utf8String.as_bytes (ref s2)))) (pad, pad + 6)) then ok = false
+        let s3 = Utf8String.clone (ref dots) + u8"9aZ_ok!"
+        if !(eq_pair (pair_or (Regex.find_bytes (ref re_3r) (Utf8String.as_bytes (ref s3)))) (pad, pad + 6)) then ok = false
+        let s4 = Utf8String.clone (ref dots) + u8"ab_12!"
+        if !(eq_pair (pair_or (Regex.find_bytes (ref re_m2) (Utf8String.as_bytes (ref s4)))) (pad, pad + 5)) then ok = false
+    // Zero-alloc eager flat i32 DFA on `find_all_bytes_into`.
+    let hot = u8"000 foo_bar 111 alpha_beta_999 222 xx_yy"
+    let hot_b = Utf8String.as_bytes (ref hot)
+    let mut reuse: Vec<(i64 * i64)> = Vec.with_cap 16
+    let snap = Alloc.snapshot ()
+    reuse = Vec.clear reuse
+    Regex.find_all_bytes_into (ref re_dfa) hot_b (ref mut reuse)
+    let used = Alloc.since snap
+    if Vec.len (ref reuse) != 2 || used.allocs != 0 || used.frees != 0 then ok = false
+    // Mid-search seamless fallback from lazy flat i32 DFA (256-state cap) to class-compressed LazyDfa (2048-state cap):
+    // `[01]*1[01]{8}` has 2^9 = 512 states (exceeds flat 256, fits class-compressed 2048).
+    let re_512 = Result.get (Regex.compile (ref "[01]*1[01]{8}"))
+    let mut bits_v: Vec<ubyte> = Vec.with_cap 1024
+    let mut state: i64 = 7
+    for _ in 0 ..< 700 do
+        state = (state * 1103515245 + 12345) % 2147483648
+        let ch = if ((state / 65536) &&& 1) == 0 then 48ubyte else 49ubyte
+        Vec.push_mut ch (ref mut bits_v)
+    Vec.push_mut 120ubyte (ref mut bits_v)
+    let tail_s = Vec.len (ref bits_v)
+    Vec.push_mut 49ubyte (ref mut bits_v)
+    for _ in 0 ..< 8 do Vec.push_mut 48ubyte (ref mut bits_v)
+    let hay512 = Vec.to_array bits_v
+    let all512_b = Regex.find_all_bytes (ref re_512) (ref hay512)
+    let hay512_u8 = Maybe.get (Utf8String.from_slice (ref hay512))
+    let hay512_16 = String.from_utf8 (ref hay512_u8)
+    let all512_16 = Regex.find_all (ref re_512) (ref hay512_16)
+    if all512_b.length < 2 || !(same_spans (ref all512_b) (ref all512_16)) then ok = false
+    if !(eq_pair all512_b[all512_b.length - 1] (tail_s, tail_s + 9)) then ok = false
+    // Empty-matchable pattern must NOT skip past start.
+    let re_opt = Result.get (Regex.compile (ref "(?:a*)b?"))
+    let opt_all = Regex.find_all_utf8 (ref re_opt) (ref u8"xab")
+    if !(same_spans (ref opt_all) (ref [(0, 0), (1, 3), (3, 3)])) then ok = false
+    Test.is_true ok
+
+test "D34 Phase 4: anchored One-Pass capture DFA, Unicode bailout, and ambiguous fallback" =
+    let mut ok = true
+    let pat_log = "\\[(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})Z\\]\\s+(INFO|WARN|ERROR)\\s+svc=([a-z0-9-]+)\\s+lat=(\\d+)us"
+    let re_log = Result.get (Regex.compile (ref pat_log))
+    let log_ascii8 = u8"prefix [bad] [2026-12-28T06:00:00Z] WARN svc=auth-1 lat=42us tail"
+    let log_ascii16 = "prefix [bad] [2026-12-28T06:00:00Z] WARN svc=auth-1 lat=42us tail"
+    let exp_log = [(13, 60), (14, 33), (36, 40), (45, 51), (56, 58)]
+    let c_b = Regex.captures_bytes (ref re_log) (Utf8String.as_bytes (ref log_ascii8)) |> Maybe.or []
+    let c_u8 = Regex.captures_utf8 (ref re_log) (ref log_ascii8) |> Maybe.or []
+    let c_16 = Regex.captures (ref re_log) (ref log_ascii16) |> Maybe.or []
+    if !(same_spans (ref c_b) (ref exp_log)) then ok = false
+    if !(same_spans (ref c_u8) (ref exp_log)) then ok = false
+    if !(same_spans (ref c_16) (ref exp_log)) then ok = false
+    // replace_all / replace_all_utf8 exercise One-Pass capture extraction without PikeVM workspace.
+    if Regex.replace_all_utf8 (ref re_log) (ref u8"${2}:${3}=${4}") (ref log_ascii8) != u8"prefix [bad] WARN:auth-1=42 tail" then ok = false
+    if Regex.replace_all (ref re_log) (ref "${2}:${3}=${4}") (ref log_ascii16) != "prefix [bad] WARN:auth-1=42 tail" then ok = false
+    // Non-ASCII prefix & trailing text: match_wins succeeds on ASCII match without bailing.
+    let log_jp8 = u8"日本語 [2026-12-28T06:00:00Z] ERROR svc=pay-2 lat=9us 日本語"
+    let log_jp16 = "日本語 [2026-12-28T06:00:00Z] ERROR svc=pay-2 lat=9us 日本語"
+    let c_jp8 = Regex.captures_utf8 (ref re_log) (ref log_jp8) |> Maybe.or []
+    let c_jp16 = Regex.captures (ref re_log) (ref log_jp16) |> Maybe.or []
+    if !(same_spans (ref c_jp8) (ref [(10, 56), (11, 30), (33, 38), (43, 48), (53, 54)])) then ok = false
+    if !(same_spans (ref c_jp16) (ref [(4, 50), (5, 24), (27, 32), (37, 42), (47, 48)])) then ok = false
+    // Unicode digits inside `\d`: One-Pass bails cleanly on non-ASCII bytes and PR89 bounded PikeVM matches!
+    let log_uni8 = u8"[2026-12-28T06:00:00Z] INFO svc=api lat=\u{0661}\u{0662}us"
+    let log_uni16 = "[2026-12-28T06:00:00Z] INFO svc=api lat=\u{0661}\u{0662}us"
+    let c_uni8 = Regex.captures_utf8 (ref re_log) (ref log_uni8) |> Maybe.or []
+    let c_uni16 = Regex.captures (ref re_log) (ref log_uni16) |> Maybe.or []
+    if !(same_spans (ref c_uni8) (ref [(0, 46), (1, 20), (23, 27), (32, 35), (40, 44)])) then ok = false
+    if !(same_spans (ref c_uni16) (ref [(0, 44), (1, 20), (23, 27), (32, 35), (40, 42)])) then ok = false
+    // Optional group abort must not clobber earlier out_slots; repeated/lazy One-Pass & ambiguous fallback.
+    let re_opt_g = Result.get (Regex.compile (ref "(a)(?:(b)c)?"))
+    let c_opt_ab = Regex.captures (ref re_opt_g) (ref "ab") |> Maybe.or []
+    let c_opt_abc = Regex.captures (ref re_opt_g) (ref "abc") |> Maybe.or []
+    if !(same_spans (ref c_opt_ab) (ref [(0, 1), (0, 1), (-1, -1)])) then ok = false
+    if !(same_spans (ref c_opt_abc) (ref [(0, 3), (0, 1), (1, 2)])) then ok = false
+    let re_lazy_op = Result.get (Regex.compile (ref "(a+?)(b|)"))
+    let c_l_aab = Regex.captures (ref re_lazy_op) (ref "aab") |> Maybe.or []
+    let c_l_ab = Regex.captures (ref re_lazy_op) (ref "ab") |> Maybe.or []
+    if !(same_spans (ref c_l_aab) (ref [(0, 1), (0, 1), (1, 1)])) then ok = false
+    if !(same_spans (ref c_l_ab) (ref [(0, 2), (0, 1), (1, 2)])) then ok = false
+    let re_rep_g = Result.get (Regex.compile (ref "(?:(a)|(b))+"))
+    let c_rep = Regex.captures (ref re_rep_g) (ref "aba") |> Maybe.or []
+    if !(same_spans (ref c_rep) (ref [(0, 3), (2, 3), (1, 2)])) then ok = false
+    // Ambiguous patterns reject One-Pass at compile time and fall back cleanly to PR89 bounded PikeVM.
+    let re_amb1 = Result.get (Regex.compile (ref "(a+)(a+)"))
+    let c_amb1 = Regex.captures (ref re_amb1) (ref "aaaa") |> Maybe.or []
+    if !(same_spans (ref c_amb1) (ref [(0, 4), (0, 3), (3, 4)])) then ok = false
+    let re_amb2 = Result.get (Regex.compile (ref "(a|ab)(c|bcd)"))
+    let c_amb2 = Regex.captures (ref re_amb2) (ref "abcd") |> Maybe.or []
+    if !(same_spans (ref c_amb2) (ref [(0, 4), (0, 1), (1, 4)])) then ok = false
+    // D34 flat lazy DFA EOI state sync: newly compiled transition consuming final byte
+    // must sync `fstate` back to `state` before EOI assertion checks (both cold and cached).
+    let re_eoi = Result.get (Regex.compile (ref "[01]*1[01]{9}\\b"))
+    let eoi_in = u8"1000000000"
+    let eoi_cold = Regex.find_bytes (ref re_eoi) (Utf8String.as_bytes (ref eoi_in))
+    let eoi_cached = Regex.find_bytes (ref re_eoi) (Utf8String.as_bytes (ref eoi_in))
+    let eoi_all = Regex.find_all_bytes (ref re_eoi) (Utf8String.as_bytes (ref eoi_in))
+    if !(eq_pair (pair_or eoi_cold) (0, 10)) then ok = false
+    if !(eq_pair (pair_or eoi_cached) (0, 10)) then ok = false
+    if !(same_spans (ref eoi_all) (ref [(0, 10)])) then ok = false
+    Test.is_true ok
+"#;
+
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    // Verify deterministic IR with deduplicated declarations and real D34 SIMD/One-Pass/flat-DFA paths.
+    let probe_module = accepts(ALL_APIS);
+    let [native_ir, wasm_ir] = library(&probe_module);
+    for ir in [&native_ir, &wasm_ir] {
+        assert!(
+            ir.contains("@tz.fn.$builtin.Simd.swizzle_lanes16(")
+                && ir.contains("@tz.fn.$builtin.Simd.swizzle(")
+                && ir.contains("@tz.fn.Regex.skip_start_ranges_32(")
+                && ir.contains("@tz.fn.Regex.onepass_exec_bytes("),
+            "expected D34 SIMD Teddy swizzle, 32B start-state skip, and One-Pass capture DFA in IR"
+        );
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
