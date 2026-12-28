@@ -1,0 +1,50 @@
+name: LLVM on Windows
+description: The pinned LLVM of the Windows jobs, installed below RUNNER_TEMP.
+
+inputs:
+  installer:
+    description: The LLVM installer
+    required: true
+  checksum:
+    description: The SHA-256 of the LLVM installer
+    required: true
+  export:
+    description: >
+      Set LLVM_PREFIX for the later steps, 'true' or 'false'. The suites take that variable as a promise that every tool is there and
+      fail where they would skip a check, such as the one of tests/codegen_units.mjs that no Windows host can run.
+    required: true
+
+outputs:
+  prefix:
+    description: The directory of the installation
+    value: ${{ steps.install.outputs.prefix }}
+
+runs:
+  using: composite
+  steps:
+    # The runner's own LLVM (C:\Program Files\LLVM) changes with the image, so the jobs install their own. The
+    # installer comes from download() of scripts/toolchain/bundle.mjs (AGENTS.md): it verifies the pinned SHA-256
+    # whether or not the file came from this cache, skips a source that is silent for 30 seconds, and makes three
+    # passes. No public mirror carries this release (TUNA keeps only the newest), so the cache is the second source.
+    - uses: actions/cache@v6
+      with:
+        path: target/llvm-installer
+        key: windows-llvm-installer-${{ inputs.checksum }}
+    - name: LLVM 21.1.8
+      id: install
+      shell: pwsh
+      env:
+        EXPORT: ${{ inputs.export }}
+        LLVM_INSTALLER: ${{ inputs.installer }}
+        LLVM_INSTALLER_SHA256: ${{ inputs.checksum }}
+      run: |
+        $installer = Join-Path $PWD "target\llvm-installer\$env:LLVM_INSTALLER"
+        New-Item -ItemType Directory -Force (Split-Path $installer) | Out-Null
+        $env:LLVM_INSTALLER_PATH = $installer
+        node --input-type=module -e "import { download } from './scripts/toolchain/bundle.mjs'; await download(['https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/' + process.env.LLVM_INSTALLER], process.env.LLVM_INSTALLER_PATH, process.env.LLVM_INSTALLER_SHA256)"
+        if ($LASTEXITCODE -ne 0) { throw "LLVM installer download failed: $LASTEXITCODE" }
+        $prefix = Join-Path $env:RUNNER_TEMP 'llvm21'
+        $process = Start-Process $installer -ArgumentList '/S', "/D=$prefix" -Wait -PassThru
+        if ($process.ExitCode -ne 0) { throw "LLVM installation failed: $($process.ExitCode)" }
+        "prefix=$prefix" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+        if ($env:EXPORT -eq 'true') { "LLVM_PREFIX=$prefix" | Out-File -FilePath $env:GITHUB_ENV -Append }

@@ -572,6 +572,16 @@ const workflows = {
 for (const command of ["cargo nextest archive --locked --workspace --bins --test '*' --archive-file", 'cargo nextest run --locked --workspace --lib --profile ci']) {
   assert.ok(new RegExp(`^ +(?:run: )?${command.replaceAll('*', '\\*')}`, 'm').test(workflows['ci.yml']), `ci.yml lacks '${command}'`);
 }
+// The same on Windows: the unit tests, and every slice of the integration tests.
+for (const command of ['cargo nextest run --locked --workspace --lib --profile ci\n',
+  `cargo nextest run --locked --workspace --bins --test '*' --profile ci --partition "slice:$env:PART"\n`]) {
+  assert.ok(workflows['windows.yml'].includes(` ${command}`), `windows-host.yml lacks '${command.trim()}'`);
+}
+const windowsParts = [...readRepository('.github/workflows/windows.yml').matchAll(/^ +tests: '(\[.+\])'$/gm)].map(match => JSON.parse(match[1]));
+assert.equal(windowsParts.length, 2, 'windows.yml must give both hosts the parts of the Rust tests');
+for (const parts of windowsParts) {
+  assert.deepEqual(parts, ['unit', ...Array.from({ length: parts.length - 1 }, (_, index) => `${index + 1}/${parts.length - 1}`)]);
+}
 const coverage = checkFeatureSuiteCoverage({ suites: suiteNames, workflows, required: REQUIRED_CI_SUITES });
 assert.ok(coverage.ok, coverage.errors.join('\n'));
 for (const required of ['bytes', 'bytes_search', 'string_library']) {

@@ -1,0 +1,70 @@
+name: Windows bundle checks
+description: >
+  The sockets, the GUI stage and the OS API of programs that the bundled MinGW toolchain of a Windows host builds: what the extension
+  ships. The job `bundle` of windows-host.yml runs them, and vscode.yml does for a `vsc-v*` tag and a manual run, whose packages may
+  be published.
+  LLVM_PREFIX names the LLVM of .github/actions/windows-llvm.
+
+inputs:
+  toolchain:
+    description: The directory of the bundle, relative to the repository
+    required: true
+  msvc:
+    description: Run the socket tests with the LLVM MSVC toolchain too, 'true' or 'false'
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # E09: the sockets of the Net module, natively and on WebAssembly. Only the blocks that do not need POSIX descriptors or
+    # sanitizers run here (address, resolve, and portable, which includes the accept after a reset connection and the datagram sent
+    # to a closed port that the runtime handles for Windows, runtime, which on Windows is the instrumented harness of PR11 and G80
+    # without sanitizers: the lock and clock counts of the immediate path and a handle closed in the middle of a call (G84), and
+    # tzroutine, the IOCP netpoller of TZ08 and PR21). Every step runs all of its commands even when one fails, so that one failure
+    # does not hide the others.
+    - name: Net sockets and WebAssembly on Windows
+      shell: bash
+      env:
+        BUNDLE: ${{ inputs.toolchain }}
+      run: |
+        export TSUZURI_CLANG="$(node -p "require('node:path').resolve(process.env.BUNDLE, 'bin/tsuzuri-clang.exe')")"
+        export TSUZURI_WASM_LD="$(node -p "require('node:path').resolve(process.env.BUNDLE, 'bin/wasm-ld.exe')")"
+        export TSUZURI_WASM64=0
+        status=0
+        for block in address resolve portable runtime tzroutine; do
+          node tests/net.mjs "$BUNDLE/bin/tsuzuri.exe" "$block" || status=1
+        done
+        # JSPI needs Node.js 24.
+        node tests/net_wasm.mjs "$BUNDLE/bin/tsuzuri.exe" || status=1
+        exit $status
+    - name: Net sockets with the LLVM MSVC toolchain
+      if: ${{ !cancelled() && inputs.msvc == 'true' }}
+      shell: bash
+      env:
+        BUNDLE: ${{ inputs.toolchain }}
+      run: |
+        export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang.exe"
+        export TSUZURI_WASM_LD="$LLVM_PREFIX/bin/wasm-ld.exe"
+        status=0
+        for block in resolve portable runtime tzroutine; do
+          node tests/net.mjs "$BUNDLE/bin/tsuzuri.exe" "$block" || status=1
+        done
+        exit $status
+    - name: Windows GUI stage with the bundled toolchain
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        BUNDLE: ${{ inputs.toolchain }}
+      run: |
+        export TSUZURI_CLANG="$(node -p "require('node:path').resolve(process.env.BUNDLE, 'bin/tsuzuri-clang.exe')")"
+        export TSUZURI_WASM_LD="$(node -p "require('node:path').resolve(process.env.BUNDLE, 'bin/wasm-ld.exe')")"
+        node tests/windows.mjs "$BUNDLE/bin/tsuzuri.exe" --stage gui
+    - name: Windows OS API with the bundled toolchain (W11)
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        BUNDLE: ${{ inputs.toolchain }}
+      run: |
+        export TSUZURI_CLANG="$(node -p "require('node:path').resolve(process.env.BUNDLE, 'bin/tsuzuri-clang.exe')")"
+        export TSUZURI_WASM_LD="$(node -p "require('node:path').resolve(process.env.BUNDLE, 'bin/wasm-ld.exe')")"
+        node tests/os.mjs "$BUNDLE/bin/tsuzuri.exe"

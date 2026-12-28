@@ -42,34 +42,22 @@ runs:
         arch: ${{ inputs.arch }}
         toolset: ${{ inputs.toolset }}
         sdk: ${{ inputs.sdk }}
-    # The runner's own LLVM (C:\Program Files\LLVM) changes with the image, so the gate installs its own. The
-    # installer comes from download() of scripts/toolchain/bundle.mjs (AGENTS.md): it verifies the pinned SHA-256
-    # whether or not the file came from this cache, skips a source that is silent for 30 seconds, and makes three
-    # passes. No public mirror carries this release (TUNA keeps only the newest), so the cache is the second source.
-    - uses: actions/cache@v6
+    - uses: ./.github/actions/windows-llvm
+      id: llvm
       if: inputs.installer != ''
       with:
-        path: target/llvm-installer
-        key: windows-llvm-installer-${{ inputs.checksum }}
-    - name: LLVM 21.1.8
+        installer: ${{ inputs.installer }}
+        checksum: ${{ inputs.checksum }}
+        export: 'false'
+    - name: Clang of the gate
       if: inputs.installer != ''
       shell: pwsh
       env:
-        # The same installer and SHA-256 as vscode.yml.
-        LLVM_INSTALLER: ${{ inputs.installer }}
-        LLVM_INSTALLER_SHA256: ${{ inputs.checksum }}
+        PREFIX: ${{ steps.llvm.outputs.prefix }}
       run: |
-        $installer = Join-Path $PWD "target\llvm-installer\$env:LLVM_INSTALLER"
-        New-Item -ItemType Directory -Force (Split-Path $installer) | Out-Null
-        $env:LLVM_INSTALLER_PATH = $installer
-        node --input-type=module -e "import { download } from './scripts/toolchain/bundle.mjs'; await download(['https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/' + process.env.LLVM_INSTALLER], process.env.LLVM_INSTALLER_PATH, process.env.LLVM_INSTALLER_SHA256)"
-        if ($LASTEXITCODE -ne 0) { throw "LLVM installer download failed: $LASTEXITCODE" }
-        $prefix = Join-Path $env:RUNNER_TEMP 'llvm21'
-        $process = Start-Process $installer -ArgumentList '/S', "/D=$prefix" -Wait -PassThru
-        if ($process.ExitCode -ne 0) { throw "LLVM installation failed: $($process.ExitCode)" }
-        "$prefix\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-        "TSUZURI_CLANG=$prefix\bin\clang.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
-        "TSUZURI_WASM_LD=$prefix\bin\wasm-ld.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+        "$env:PREFIX\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+        "TSUZURI_CLANG=$env:PREFIX\bin\clang.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+        "TSUZURI_WASM_LD=$env:PREFIX\bin\wasm-ld.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
     # The environment of the gate: it fails here, not later with a link error, when the runner image drifts.
     - name: Show tools
       shell: pwsh

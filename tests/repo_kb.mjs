@@ -16,7 +16,7 @@ import { indexDocs } from '../scripts/repo-kb/docs-index.mjs';
 import { build, collect, isFresh, loadKb } from '../scripts/repo-kb/build.mjs';
 import { ticketText, decisionText, filesText, diagText, searchText, sectionText } from '../scripts/repo-kb/query.mjs';
 import { brief, cut, CURRENT_CAPS, STAGES } from '../scripts/repo-kb/brief.mjs';
-import { ciLabelsForFiles, ciLabelsForTicket, fetchOpenPrs, isMacosTicket, isWindowsTicket, pathsOverlap, planTrain, trainText } from '../scripts/repo-kb/train.mjs';
+import { ciLabelsForFiles, ciLabelsForTicket, fetchOpenPrs, isMacosTicket, isWindowsTicket, mergeCiLabels, pathsOverlap, planTrain, trainText } from '../scripts/repo-kb/train.mjs';
 import { checkGuideLite } from '../scripts/check-guide-lite.mjs';
 import { checkNodeVersion } from '../scripts/repo-kb.mjs';
 
@@ -978,9 +978,11 @@ test('train_shared_gates_glob_directories_and_paginated_prs', () => {
     for (const targetPath of ['spec/', 'spec', 'scripts/conformance/', 'scripts/conformance', 'scripts/conformance.mjs', '.github/workflows/targets.yml', '.github/workflows/targets-host.yml', '.github/actions/llvm-posix/action.yml', '.github/actions/macos-crash-reports/action.yml']) {
         assert.deepEqual(ciLabelsForFiles([targetPath]), ['ci:targets'], targetPath);
     }
-    for (const winPath of ['.github/workflows/windows-host.yml', '.github/actions/windows-msvc/action.yml', 'tests/windows.rs', 'tests/windows_launch.c', 'tests/windows-pe.mjs', 'tests/os_windows_reference.c', 'src/winres.rs', 'tests/bindgen_winmd.mjs']) {
+    for (const winPath of ['.github/workflows/windows-host.yml', '.github/actions/windows-msvc/action.yml', '.github/actions/windows-bundle-checks/action.yml', 'tests/windows.rs', 'tests/windows_launch.c', 'tests/windows-pe.mjs', 'tests/os_windows_reference.c', 'src/winres.rs', 'tests/bindgen_winmd.mjs']) {
         assert.deepEqual(ciLabelsForFiles([winPath]), ['ci:windows'], winPath);
     }
+    // windows.yml and vscode.yml install LLVM with the same action (GE14).
+    assert.deepEqual(ciLabelsForFiles(['.github/actions/windows-llvm/action.yml']), mergeCiLabels(['ci:windows', 'ci:vscode']));
     assert.deepEqual(ciLabelsForFiles(['tests/tzroutine_runtime.c']), ['ci:targets']);
     const g68 = real().tickets.find(t => t.id === 'G68');
     if (g68) assert.ok(ciLabelsForTicket(g68, ['tests/tzroutine_runtime.c', 'tests/tzroutine_runtime.mjs']).includes('ci:targets'));
