@@ -56,6 +56,24 @@ pub fn format_source_with_edition(
 fn print_tokens(source: &str, hints: &mut Hints, edition: Edition) -> Result<String, Diagnostic> {
     use crate::lexer::TriviaKind;
     let tokens = crate::lexer::lex_with_trivia(source, edition)?;
+    // GC51: a parenthesized unary expression's span starts at `(`, so propagate prefix hints past
+    // any leading `(` tokens onto the prefix operator token itself.
+    for index in 0..tokens.len() {
+        if tokens[index].token.kind == TokenKind::LeftParen
+            && hints.prefixes.contains(&tokens[index].token.span.start)
+        {
+            let mut inner = index + 1;
+            while tokens
+                .get(inner)
+                .is_some_and(|retained| retained.token.kind == TokenKind::LeftParen)
+            {
+                inner += 1;
+            }
+            if let Some(retained) = tokens.get(inner) {
+                hints.prefixes.insert(retained.token.span.start);
+            }
+        }
+    }
     let source_lines = SourceLines::new(source);
     let generic = generic_tokens(&tokens, hints);
     hints.type_tests = type_test_colons(&tokens, &hints.type_test_patterns);

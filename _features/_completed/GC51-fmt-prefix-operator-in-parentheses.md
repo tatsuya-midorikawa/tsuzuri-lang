@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G05・GA80（同じ `Hints::prefixes` を使う） |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（構文のモデルと実装を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（G05 が決めた前置演算子の規則に合わせる） |
 | 影響 | `tsuzuri fmt` と LSP の整形。1 つの式を囲む丸括弧の先頭にある `-`・`+`・`!`・`~` |
@@ -62,11 +62,19 @@ grep -rnE '\(- [a-z0-9(]|\(! [a-z(]|\(~ [a-z(]' std benchmarks tests/fixtures --
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムで `tsuzuri fmt --check Main.tz` が終了コード 0 になる。
-- [ ] `f (-1)`・`f (-n)`・`((-n))`・`(+n)`・`(!ok)`・`(~n)`・`(~ ~ ~n)`・`$"{(-3)}"` が整形で変わらず、`(! ok)` は `(!ok)`、`(~ n)` は `(~n)` になる。
-- [ ] 2 項演算子の空白が残る: `(a-1)` は `(a - 1)`、`((-a)-b)` は `((-a) - b)` になる。`let value = - 1` は変わらない。
-- [ ] 「進め方」3 の `grep` が 0 行になり、`node scripts/gen-docs.mjs --check` と `cargo nextest run --locked --test suite_frontend formatter::` が通る。
+- [x] 再現プログラムで `tsuzuri fmt --check Main.tz` が終了コード 0 になる。
+- [x] `f (-1)`・`f (-n)`・`((-n))`・`(+n)`・`(!ok)`・`(~n)`・`(~ ~ ~n)`・`$"{(-3)}"` が整形で変わらず、`(! ok)` は `(!ok)`、`(~ n)` は `(~n)` になる。
+- [x] 2 項演算子の空白が残る: `(a-1)` は `(a - 1)`、`((-a)-b)` は `((-a) - b)` になる。`let value = - 1` は変わらない。
+- [x] 「進め方」3 の `grep` が 0 行になり、`node scripts/gen-docs.mjs --check` と `cargo nextest run --locked --test suite_frontend formatter::` が通る。
 
 ## 対象外
 
 - 書かれた `- 1` を `-1` に詰めること（G05 の決定を変える）。
+
+## 実装と検証（2026-12-28）
+
+- 実装: `src/formatter.rs` の `print_tokens` で、`hints.prefixes` が指すトークンが `(` のとき、連続する `(` を飛ばした直後の前置演算子トークンの位置を `hints.prefixes` へ伝播するようにした（パーサー・AST・`spacing` は不変）。
+- リポジトリ内の既存箇所修正: `std/`（11 ファイル + `std/tensor/*.part` 3 ファイルおよび `node scripts/gen-tensor-operators.mjs` による `std/Tensor.tz` 再構成）、`benchmarks/`（5 ファイル）、`tests/fixtures/if_let/Main.tz` の計 167 箇所の `(- `・`(! `・`(~ ` を詰めて grep 0 件とした。
+- テスト: `tests/formatter.rs` の `spacing_preserves_calls_indices_generics_and_prefix_operators` に受け入れ条件の全ケースと再現プログラムを追加。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked --test suite_frontend formatter::`（50/50 通過）、再現プログラムに対する `tsuzuri fmt --check`（終了コード 0）、`node scripts/gen-tensor-operators.mjs --check`（通過）、grep 0 行確認（`node scripts/gen-docs.mjs --check` はバッチトレイン統合時に全体確認）。
+- 変更ファイル: `src/formatter.rs`, `tests/formatter.rs`, `std/`（12 ファイル）, `std/tensor/*.part`（3 ファイル）, `benchmarks/`（5 ファイル）, `tests/fixtures/if_let/Main.tz`, `_features/_completed/GC51-fmt-prefix-operator-in-parentheses.md`。

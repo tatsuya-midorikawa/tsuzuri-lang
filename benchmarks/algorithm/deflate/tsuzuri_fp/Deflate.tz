@@ -107,7 +107,7 @@ record CompressScratch {
 
 def make_scratch :: unit -> CompressScratch = \() ->
     CompressScratch {
-        head: Vec.of_array (Array.create HASH_SIZE (- 1s)),
+        head: Vec.of_array (Array.create HASH_SIZE (-1s)),
         prev: Vec.of_array (Array.create WINDOW_SIZE 0xffffus),
         tokens: Vec.with_cap BLOCK_SIZE,
         freq_ll: Vec.of_array (Array.zero_create 288),
@@ -564,7 +564,7 @@ def compress_fast_with :: ref [ubyte] -> own CompressScratch -> ([ubyte] * Compr
         let bw1 = bw0 |> bw_put 3 3 |> bw_put 0 7 |> bw_align
         (Vec.to_array bw1.out, sc)
     else
-        let init_head = Vec.fill (- 1s) sc.head
+        let init_head = Vec.fill (-1s) sc.head
         let init_toks = Vec.clear sc.tokens
         let init_fll = Vec.fill 0u sc.freq_ll
         let init_fd = Vec.fill 0u sc.freq_d
@@ -696,7 +696,7 @@ def compress_default_with :: ref [ubyte] -> own CompressScratch -> ([ubyte] * Co
         let bw1 = bw0 |> bw_put 3 3 |> bw_put 0 7 |> bw_align
         (Vec.to_array bw1.out, sc)
     else
-        let init_head = Vec.fill (- 1s) sc.head
+        let init_head = Vec.fill (-1s) sc.head
         let init_prev = Vec.fill 0xffffus sc.prev
         let init_toks = Vec.clear sc.tokens
         let init_fll = Vec.fill 0u sc.freq_ll

@@ -449,7 +449,7 @@ def compress_fast :: ref [ubyte] -> ref mut Scratch -> ref mut [ubyte..] -> i64 
         return bw.pos
 
     assert (scratch.head.length >= HASH_SIZE && scratch.tokens.length >= BLOCK_SIZE)
-    Array.fill 0 HASH_SIZE (- 1) (ref mut scratch.head)
+    Array.fill 0 HASH_SIZE (-1) (ref mut scratch.head)
     let mut freq_ll: [i32u; 288] = FixedArray.init (\_ -> 0)
     let mut freq_d: [i32u; 32] = FixedArray.init (\_ -> 0)
     let mut block_start = 0
@@ -546,7 +546,7 @@ def compress_default :: ref [ubyte] -> ref mut Scratch -> ref mut [ubyte..] -> i
         return bw.pos
 
     assert (scratch.head.length >= HASH_SIZE && scratch.prev.length >= WINDOW_SIZE && scratch.tokens.length >= BLOCK_SIZE)
-    Array.fill 0 HASH_SIZE (- 1) (ref mut scratch.head)
+    Array.fill 0 HASH_SIZE (-1) (ref mut scratch.head)
     Array.fill 0 WINDOW_SIZE 0xffff (ref mut scratch.prev)
     let mut freq_ll: [i32u; 288] = FixedArray.init (\_ -> 0)
     let mut freq_d: [i32u; 32] = FixedArray.init (\_ -> 0)

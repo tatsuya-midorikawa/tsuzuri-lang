@@ -7,7 +7,7 @@ private def gather :: own i64 -> Result<[ubyte], Os.Error> = \count ->
     | (status, _) -> Result.Error (Os.error_of_status status)
 
 private def little_endian :: own [ubyte] -> i64u = \bytes ->
-    let mut value = 0i64u
+    let mut value = 0ul
     let mut index = 7
     while index >= 0 do
         value = (value <<< 8) | (bytes[index] as i64u)
@@ -37,7 +37,7 @@ def bytes :: own i64 -> IO<Result<[ubyte], Os.Error>> = \count -> IO.map (\() ->
 /// ```
 def next_u64 :: own unit -> IO<Result<i64u, Os.Error>> = \_unit -> IO.map (\() -> word (gather 8)) (IO.pure ())
 
-private pure def advance :: own i64u -> own i64u -> i64u = \state increment -> state * 6364136223846793005i64u + increment
+private pure def advance :: own i64u -> own i64u -> i64u = \state increment -> state * 6364136223846793005ul + increment
 
 /// A generator from a seed and a stream number (pcg32_srandom_r of pcg-c-basic).
 ///
@@ -47,8 +47,8 @@ private pure def advance :: own i64u -> own i64u -> i64u = \state increment -> s
 /// | (first, _) -> first
 /// ```
 pure def pcg :: own i64u -> own i64u -> Pcg = \seed sequence ->
-    let increment = (sequence <<< 1) | 1i64u
-    let started = advance 0i64u increment
+    let increment = (sequence <<< 1) | 1ul
+    let started = advance 0ul increment
     Pcg { state: advance (started + seed) increment, increment: increment }
 
 /// The next 32 bits and the following generator (pcg32_random_r).
@@ -89,15 +89,15 @@ record SeedSequence { entropy: [i32u], spawn_key: [i32u], pool: [i32u], spawned:
 // The 32-bit words of a seed, low word first: one word below 2^32, two above.
 private pure def seed_words :: own i64u -> own Vec<i32u> -> Vec<i32u> = \value words ->
     let low = Vec.push_owned (value as i32u) words
-    if value >>> 32 == 0i64u then low else Vec.push_owned ((value >>> 32) as i32u) low
+    if value >>> 32 == 0ul then low else Vec.push_owned ((value >>> 32) as i32u) low
 
 private pure def hash_mix :: own i32u -> own i32u -> (i32u * i32u) = \value constant ->
-    let next = constant * 0x931e8875i32u
+    let next = constant * 0x931e8875u
     let mixed = (value ^ constant) * next
     (mixed ^ (mixed >>> 16), next)
 
 private pure def mix_words :: own i32u -> own i32u -> i32u = \left right ->
-    let mixed = 0xca01f9ddi32u * left - 0x4973f715i32u * right
+    let mixed = 0xca01f9ddu * left - 0x4973f715u * right
     mixed ^ (mixed >>> 16)
 
 // The pool of a seed sequence: four words that every word of the entropy and of the spawn key is mixed into. A
@@ -106,13 +106,13 @@ private pure def seed_pool :: ref [i32u] -> ref [i32u] -> [i32u] = \entropy spaw
     let mut gathered = Vec.empty()
     for index in 0 ..< entropy.length do gathered = Vec.push_owned entropy[index] gathered
     if spawn_key.length > 0 then
-        for _ in entropy.length ..< 4 do gathered = Vec.push_owned 0i32u gathered
+        for _ in entropy.length ..< 4 do gathered = Vec.push_owned 0u gathered
     for index in 0 ..< spawn_key.length do gathered = Vec.push_owned spawn_key[index] gathered
     let words = Vec.to_array gathered
-    let mut pool = [0i32u, 0i32u, 0i32u, 0i32u]
-    let mut constant = 0x43b0d7e5i32u
+    let mut pool = [0u, 0u, 0u, 0u]
+    let mut constant = 0x43b0d7e5u
     for index in 0 ..< 4 do
-        let (mixed, next) = hash_mix (if index < words.length then words[index] else 0i32u) constant
+        let (mixed, next) = hash_mix (if index < words.length then words[index] else 0u) constant
         constant = next
         pool[index] = mixed
     for source in 0 ..< 4 do
@@ -130,11 +130,11 @@ private pure def seed_pool :: ref [i32u] -> ref [i32u] -> [i32u] = \entropy spaw
 
 // The four 64-bit words that a pool expands to: each from two 32-bit outputs, the first as the low half.
 private pure def seed_state :: ref [i32u] -> [i64u] = \pool ->
-    let mut constant = 0x8b51f9ddi32u
-    let mut state = [0i64u, 0i64u, 0i64u, 0i64u]
+    let mut constant = 0x8b51f9ddu
+    let mut state = [0ul, 0ul, 0ul, 0ul]
     for index in 0 ..< 8 do
         let masked = pool[index % 4] ^ constant
-        constant = constant * 0x58f38dedi32u
+        constant = constant * 0x58f38dedu
         let scaled = masked * constant
         let word = (scaled ^ (scaled >>> 16)) as i64u
         state[index / 2] = if index % 2 == 0 then word else state[index / 2] | (word <<< 32)
@@ -182,7 +182,7 @@ pure def seed_sequence_spawn :: own i64 -> own SeedSequence -> ([SeedSequence] *
     | SeedSequence { entropy: entropy, spawn_key: spawn_key, pool: pool, spawned: spawned } ->
         (Vec.to_array children, SeedSequence { entropy: entropy, spawn_key: spawn_key, pool: pool, spawned: spawned + count })
 
-private pure def pcg64_advance :: own i128u -> own i128u -> i128u = \state increment -> state * 47026247687942121848144207491837523525i128u + increment
+private pure def pcg64_advance :: own i128u -> own i128u -> i128u = \state increment -> state * 47026247687942121848144207491837523525uq + increment
 
 /// A generator from seed material: 256 bits of the sequence become the state and the stream
 /// (pcg_setseq_128_srandom_r). `numpy.random.PCG64(numpy.random.SeedSequence(...))` gives the same stream.
@@ -197,8 +197,8 @@ pure def pcg64_from_seed :: ref SeedSequence -> Pcg64 = \seed ->
     let words = seed_state (ref seed.pool)
     let initial = ((words[0] as i128u) <<< 64) | (words[1] as i128u)
     let stream = ((words[2] as i128u) <<< 64) | (words[3] as i128u)
-    let increment = (stream <<< 1) | 1i128u
-    Pcg64 { state: pcg64_advance (pcg64_advance 0i128u increment + initial) increment, increment: increment }
+    let increment = (stream <<< 1) | 1uq
+    Pcg64 { state: pcg64_advance (pcg64_advance 0uq increment + initial) increment, increment: increment }
 
 /// A generator from one seed: `pcg64_from_seed (seed_sequence [seed])`. The same seed gives the same stream on every
 /// target and at every optimization level, and it is the stream of `numpy.random.PCG64(seed)`.
@@ -215,7 +215,7 @@ private def pcg64_of_entropy :: own Result<[ubyte], Os.Error> -> Result<Pcg64, O
     match gathered with
     | Result.Error error -> Result.Error error
     | Result.Ok data ->
-        let mut entropy = [0i64u, 0i64u, 0i64u, 0i64u]
+        let mut entropy = [0ul, 0ul, 0ul, 0ul]
         for index in 0 ..< 32 do
             entropy[index / 8] = (entropy[index / 8] | ((data[index] as i64u) <<< (((index % 8) * 8) as i64u)))
         let sequence = seed_sequence entropy
@@ -270,7 +270,7 @@ pure def pcg64_next_i64_range :: own i64 -> own i64 -> own Pcg64 -> (i64 * Pcg64
     let mut state = after
     let mut product = (first as i128u) * (span as i128u)
     if (product as i64u) < span then
-        let threshold = (Int.wrapping_sub 0i64u span) % span
+        let threshold = (Int.wrapping_sub 0ul span) % span
         while (product as i64u) < threshold do
             let (bits, next) = pcg64_next_u64 state
             state = next

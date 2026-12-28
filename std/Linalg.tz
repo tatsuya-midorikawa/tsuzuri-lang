@@ -85,8 +85,8 @@ private def normalize_axis_checked :: own i64 -> own i64 -> Maybe<i64> = \axis r
     if norm >= 0 && norm < rank then Maybe.Some norm else Maybe.None
 
 private def machine_eps :: Elementary<'a> => unit -> 'a = \_unit ->
-    let one: 'a = 1i64 as 'a
-    let two: 'a = 2i64 as 'a
+    let one: 'a = 1il as 'a
+    let two: 'a = 2il as 'a
     let mut eps = one
     while one + eps / two > one do
         eps = eps / two
@@ -119,13 +119,13 @@ private def gemm_2d_raw :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a
         let a_cs = a_st[1]
         let b_rs = b_st[0]
         let b_cs = b_st[1]
-        for i in 0i64 ..< m do
+        for i in 0il ..< m do
             let row_out = i * n
             let row_a = a_off + i * a_rs
-            for k in 0i64 ..< k_len do
+            for k in 0il ..< k_len do
                 let aik = a_data[row_a + k * a_cs]
                 let row_b = b_off + k * b_rs
-                for j in 0i64 ..< n do
+                for j in 0il ..< n do
                     let cur = out[row_out + j]
                     let prod = mul_fn aik b_data[row_b + j * b_cs]
                     Array.write (row_out + j) (add_fn cur prod) (ref mut out)
@@ -158,7 +158,7 @@ private def rec matmul_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> 
             let l_st = (Tensor.strides left)[0]
             let r_st = (Tensor.strides right)[0]
             let mut acc = zero_val
-            for i in 0i64 ..< k do
+            for i in 0il ..< k do
                 acc = add_fn acc (mul_fn l_data[l_off + i * l_st] r_data[r_off + i * r_st])
             Result.Ok (Tensor.of_array [] [acc])
     elif lr == 1 then
@@ -212,7 +212,7 @@ private def rec matmul_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> 
                     let l_bst = broadcast_batch_strides (ref l_batch) (ref l_st_batch) (ref bcast_batch)
                     let r_bst = broadcast_batch_strides (ref r_batch) (ref r_st_batch) (ref bcast_batch)
                     let mut b_shared = true
-                    for d in 0i64 ..< br do
+                    for d in 0il ..< br do
                         if bcast_batch[d] > 1 && r_bst[d] != 0 then b_shared = false
                     // Shared-B row-folding fast path: contiguous A without batch broadcast + shared B across batches.
                     if b_shared && l_batch == bcast_batch && Tensor.is_contiguous left then
@@ -232,10 +232,10 @@ private def rec matmul_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> 
                         let l_k_st = l_st[lr - 1]
                         let r_k_st = r_st[rr - 2]
                         let r_n_st = r_st[rr - 1]
-                        for b in 0i64 ..< batch_count do
+                        for b in 0il ..< batch_count do
                             let mut loff = l_base
                             let mut roff = r_base
-                            for d in 0i64 ..< br do
+                            for d in 0il ..< br do
                                 let c = (b / b_dense[d]) % bcast_batch[d]
                                 loff = loff + c * l_bst[d]
                                 roff = roff + c * r_bst[d]
@@ -243,7 +243,7 @@ private def rec matmul_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> 
                             let bv = Tensor.strided roff [k1, n] [r_k_st, r_n_st] r_data
                             let block = gemm_2d_raw zero_val add_fn mul_fn (ref av) (ref bv)
                             let dst_base = b * cell_len
-                            for idx in 0i64 ..< cell_len do
+                            for idx in 0il ..< cell_len do
                                 Array.write (dst_base + idx) block[idx] (ref mut out)
                         Result.Ok (Tensor.of_array out_shape out)
 
@@ -259,12 +259,12 @@ private def pack_b_strip_range :: Numeric<'a> => ref Tensor.View<'a> -> own i64 
     let b_rs = b_st[0]
     let b_cs = b_st[1]
     let b_unit = b_cs == 1 && b_rs >= 0
-    for si in 0i64 ..< count do
+    for si in 0il ..< count do
         let col0 = jc + (s0 + si) * 8
         let dst = ref mut dst_all[si * kb * 8 ..< (si + 1) * kb * 8]
         if b_unit then
-            let mut d = 0i64
-            for k in 0i64 ..< kb do
+            let mut d = 0il
+            for k in 0il ..< kb do
                 let rb = b_off + (kc + k) * b_rs + col0
                 let src = ref b_data[rb ..< rb + 8]
                 if d <= dst.length - 8 && src.length >= 8 then
@@ -278,8 +278,8 @@ private def pack_b_strip_range :: Numeric<'a> => ref Tensor.View<'a> -> own i64 
                     Array.write (d + 7) src[7] dst
                 d = d + 8
         else
-            let mut d = 0i64
-            for k in 0i64 ..< kb do
+            let mut d = 0il
+            for k in 0il ..< kb do
                 let rb = b_off + (kc + k) * b_rs + col0 * b_cs
                 if d <= dst.length - 8 then
                     Array.write d b_data[rb] dst
@@ -300,17 +300,17 @@ private def pack_b_tail :: Numeric<'a> => ref Tensor.View<'a> -> own i64 -> own 
     let b_rs = b_st[0]
     let b_cs = b_st[1]
     if b_cs == 1 && b_rs >= 0 then
-        for k in 0i64 ..< kb do
+        for k in 0il ..< kb do
             let rb = b_off + (kc + k) * b_rs + col0
             let src = ref b_data[rb ..< rb + n_rem]
             let d0 = k * n_rem
-            for c in 0i64 ..< n_rem do
+            for c in 0il ..< n_rem do
                 Array.write (d0 + c) src[c] dst
     else
-        for k in 0i64 ..< kb do
+        for k in 0il ..< kb do
             let rb = b_off + (kc + k) * b_rs + col0 * b_cs
             let d0 = k * n_rem
-            for c in 0i64 ..< n_rem do
+            for c in 0il ..< n_rem do
                 Array.write (d0 + c) b_data[rb + c * b_cs] dst
 
 @cpu ["avx2", "avx512"]
@@ -361,8 +361,8 @@ private def pack_a_4rows :: Numeric<'a> => ref Tensor.View<'a> -> own i64 -> own
         let s1 = ref a_data[ra1 + kc ..< ra1 + kc + kb]
         let s2 = ref a_data[ra2 + kc ..< ra2 + kc + kb]
         let s3 = ref a_data[ra3 + kc ..< ra3 + kc + kb]
-        let mut d = 0i64
-        for k in 0i64 ..< kb do
+        let mut d = 0il
+        for k in 0il ..< kb do
             if d <= dst.length - 4 then
                 Array.write d s0[k] dst
                 Array.write (d + 1) s1[k] dst
@@ -370,8 +370,8 @@ private def pack_a_4rows :: Numeric<'a> => ref Tensor.View<'a> -> own i64 -> own
                 Array.write (d + 3) s3[k] dst
             d = d + 4
     else
-        let mut d = 0i64
-        for k in 0i64 ..< kb do
+        let mut d = 0il
+        for k in 0il ..< kb do
             let kc_off = (kc + k) * a_cs
             if d <= dst.length - 4 then
                 Array.write d a_data[ra0 + kc_off] dst
@@ -390,7 +390,7 @@ private def gemm_micro_4x8 :: Numeric<'a> => ref ['a] -> ref ['a] -> own bool ->
     let o1 = stride + col0
     let o2 = 2 * stride + col0
     let o3 = 3 * stride + col0
-    let zero: 'a = 0i64 as 'a
+    let zero: 'a = 0il as 'a
     let mut t0a = [zero, zero, zero, zero]
     let mut t0b = [zero, zero, zero, zero]
     let mut t1a = [zero, zero, zero, zero]
@@ -404,7 +404,7 @@ private def gemm_micro_4x8 :: Numeric<'a> => ref ['a] -> ref ['a] -> own bool ->
         let s1 = ref block4[o1 ..< o1 + 8]
         let s2 = ref block4[o2 ..< o2 + 8]
         let s3 = ref block4[o3 ..< o3 + 8]
-        for j in 0i64 ..< 4 do
+        for j in 0il ..< 4 do
             Array.write j s0[j] (ref mut t0a)
             Array.write j s0[j + 4] (ref mut t0b)
             Array.write j s1[j] (ref mut t1a)
@@ -413,8 +413,8 @@ private def gemm_micro_4x8 :: Numeric<'a> => ref ['a] -> ref ['a] -> own bool ->
             Array.write j s2[j + 4] (ref mut t2b)
             Array.write j s3[j] (ref mut t3a)
             Array.write j s3[j + 4] (ref mut t3b)
-    let mut ao = 0i64
-    let mut bo = 0i64
+    let mut ao = 0il
+    let mut bo = 0il
     while ao <= a_strip.length - 4 && bo <= b_strip.length - 8 do
         let a_win = ref a_strip[ao ..< ao + 4]
         let b_lo = ref b_strip[bo ..< bo + 4]
@@ -423,7 +423,7 @@ private def gemm_micro_4x8 :: Numeric<'a> => ref ['a] -> ref ['a] -> own bool ->
         let a1 = a_win[1]
         let a2 = a_win[2]
         let a3 = a_win[3]
-        for j in 0i64 ..< 4 do
+        for j in 0il ..< 4 do
             let bl = b_lo[j]
             let bh = b_hi[j]
             Array.write j (t0a[j] + a0 * bl) (ref mut t0a)
@@ -437,26 +437,26 @@ private def gemm_micro_4x8 :: Numeric<'a> => ref ['a] -> ref ['a] -> own bool ->
         ao = ao + 4
         bo = bo + 8
     let w0a = ref mut block4[o0 ..< o0 + 4]
-    for j in 0i64 ..< 4 do Array.write j t0a[j] w0a
+    for j in 0il ..< 4 do Array.write j t0a[j] w0a
     let w0b = ref mut block4[o0 + 4 ..< o0 + 8]
-    for j in 0i64 ..< 4 do Array.write j t0b[j] w0b
+    for j in 0il ..< 4 do Array.write j t0b[j] w0b
     let w1a = ref mut block4[o1 ..< o1 + 4]
-    for j in 0i64 ..< 4 do Array.write j t1a[j] w1a
+    for j in 0il ..< 4 do Array.write j t1a[j] w1a
     let w1b = ref mut block4[o1 + 4 ..< o1 + 8]
-    for j in 0i64 ..< 4 do Array.write j t1b[j] w1b
+    for j in 0il ..< 4 do Array.write j t1b[j] w1b
     let w2a = ref mut block4[o2 ..< o2 + 4]
-    for j in 0i64 ..< 4 do Array.write j t2a[j] w2a
+    for j in 0il ..< 4 do Array.write j t2a[j] w2a
     let w2b = ref mut block4[o2 + 4 ..< o2 + 8]
-    for j in 0i64 ..< 4 do Array.write j t2b[j] w2b
+    for j in 0il ..< 4 do Array.write j t2b[j] w2b
     let w3a = ref mut block4[o3 ..< o3 + 4]
-    for j in 0i64 ..< 4 do Array.write j t3a[j] w3a
+    for j in 0il ..< 4 do Array.write j t3a[j] w3a
     let w3b = ref mut block4[o3 + 4 ..< o3 + 8]
-    for j in 0i64 ..< 4 do Array.write j t3b[j] w3b
+    for j in 0il ..< 4 do Array.write j t3b[j] w3b
 
 @cpu ["avx2", "avx512"]
 private def gemm_micro_1x8 :: Numeric<'a> => ref ['a] -> ref ['a] -> own bool -> ref mut ['a..] -> unit = \a_row b_strip first_k r0 ->
     assert (r0.length >= 8)
-    let zero: 'a = 0i64 as 'a
+    let zero: 'a = 0il as 'a
     let mut c0 = if first_k then zero else r0[0]
     let mut c1 = if first_k then zero else r0[1]
     let mut c2 = if first_k then zero else r0[2]
@@ -465,8 +465,8 @@ private def gemm_micro_1x8 :: Numeric<'a> => ref ['a] -> ref ['a] -> own bool ->
     let mut c5 = if first_k then zero else r0[5]
     let mut c6 = if first_k then zero else r0[6]
     let mut c7 = if first_k then zero else r0[7]
-    let mut k = 0i64
-    let mut bo = 0i64
+    let mut k = 0il
+    let mut bo = 0il
     while k < a_row.length && bo <= b_strip.length - 8 do
         let a = a_row[k]
         c0 = c0 + a * b_strip[bo]
@@ -492,7 +492,7 @@ private def gemm_micro_1x8 :: Numeric<'a> => ref ['a] -> ref ['a] -> own bool ->
 // using a pre-packed `pack_b` buffer (`n_full` strips of `kb * 8` followed by `kb * n_rem`).
 @cpu ["avx2", "avx512"]
 private def gemm_2d_numeric_panel_rows :: Numeric<'a> => ref Tensor.View<'a> -> ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own bool -> own i64 -> own i64 -> ref mut ['a..] -> ref mut ['a..] -> unit = \a_view pack_b kc kb jc jb n first_k first rows pack_a out ->
-    let zero: 'a = 0i64 as 'a
+    let zero: 'a = 0il as 'a
     let n_full = jb / 8
     let n_rem = jb - n_full * 8
     let a_data = Tensor.data a_view
@@ -501,19 +501,19 @@ private def gemm_2d_numeric_panel_rows :: Numeric<'a> => ref Tensor.View<'a> -> 
     let a_rs = a_st[0]
     let a_cs = a_st[1]
     let a_unit = a_cs == 1 && a_rs >= 0
-    let mut r = 0i64
+    let mut r = 0il
     while r + 4 <= rows do
         pack_a_4rows a_view (first + r) kc kb pack_a
         let a_strip = ref pack_a[0 ..< kb * 4]
         let block4 = ref mut out[r * n ..< (r + 4) * n]
-        for s in 0i64 ..< n_full do
+        for s in 0il ..< n_full do
             let j0 = jc + s * 8
             let b_strip = ref pack_b[s * kb * 8 ..< (s + 1) * kb * 8]
             gemm_micro_4x8 a_strip b_strip first_k j0 n block4
         if n_rem > 0 then
             let j_rem = jc + n_full * 8
             let b_tail = ref pack_b[n_full * kb * 8 ..< n_full * kb * 8 + kb * n_rem]
-            for c in 0i64 ..< n_rem do
+            for c in 0il ..< n_rem do
                 let o0 = j_rem + c
                 let o1 = n + o0
                 let o2 = 2 * n + o0
@@ -522,9 +522,9 @@ private def gemm_2d_numeric_panel_rows :: Numeric<'a> => ref Tensor.View<'a> -> 
                 let mut c1 = if first_k then zero else block4[o1]
                 let mut c2 = if first_k then zero else block4[o2]
                 let mut c3 = if first_k then zero else block4[o3]
-                let mut ao = 0i64
+                let mut ao = 0il
                 let mut bo = c
-                for _k in 0i64 ..< kb do
+                for _k in 0il ..< kb do
                     let b = b_tail[bo]
                     c0 = c0 + a_strip[ao] * b
                     c1 = c1 + a_strip[ao + 1] * b
@@ -540,11 +540,11 @@ private def gemm_2d_numeric_panel_rows :: Numeric<'a> => ref Tensor.View<'a> -> 
     while r < rows do
         let ra = a_off + (first + r) * a_rs
         if !a_unit then
-            for k in 0i64 ..< kb do
+            for k in 0il ..< kb do
                 Array.write k a_data[ra + (kc + k) * a_cs] pack_a
         let a_row = if a_unit then ref a_data[ra + kc ..< ra + kc + kb] else ref pack_a[0 ..< kb]
         let row_all = ref mut out[r * n ..< (r + 1) * n]
-        for s in 0i64 ..< n_full do
+        for s in 0il ..< n_full do
             let j0 = jc + s * 8
             let b_strip = ref pack_b[s * kb * 8 ..< (s + 1) * kb * 8]
             let r0 = ref mut row_all[j0 ..< j0 + 8]
@@ -552,11 +552,11 @@ private def gemm_2d_numeric_panel_rows :: Numeric<'a> => ref Tensor.View<'a> -> 
         if n_rem > 0 then
             let j_rem = jc + n_full * 8
             let b_tail = ref pack_b[n_full * kb * 8 ..< n_full * kb * 8 + kb * n_rem]
-            for c in 0i64 ..< n_rem do
+            for c in 0il ..< n_rem do
                 let col = j_rem + c
                 let mut acc = if first_k then zero else row_all[col]
                 let mut bo = c
-                for k in 0i64 ..< kb do
+                for k in 0il ..< kb do
                     acc = acc + a_row[k] * b_tail[bo]
                     bo = bo + n_rem
                 Array.write col acc row_all
@@ -580,36 +580,36 @@ private def gemm_2d_numeric_rows :: Numeric<'a> => ref Tensor.View<'a> -> ref Te
     let b_cs = b_st[1]
     if rows < 4 || n < 8 || k_len < 8 then
         if b_cs == 1 && b_rs >= 0 then
-            for r in 0i64 ..< rows do
+            for r in 0il ..< rows do
                 let row = ref mut out[r * n ..< (r + 1) * n]
                 let row_a = a_off + (first + r) * a_rs
-                for k in 0i64 ..< k_len do
+                for k in 0il ..< k_len do
                     let aik = a_data[row_a + k * a_cs]
                     let rb = b_off + k * b_rs
                     let src_b = ref b_data[rb ..< rb + n]
-                    for j in 0i64 ..< n do
+                    for j in 0il ..< n do
                         Array.write j (row[j] + aik * src_b[j]) row
         else
-            for r in 0i64 ..< rows do
+            for r in 0il ..< rows do
                 let row = ref mut out[r * n ..< (r + 1) * n]
                 let row_a = a_off + (first + r) * a_rs
-                for k in 0i64 ..< k_len do
+                for k in 0il ..< k_len do
                     let aik = a_data[row_a + k * a_cs]
                     let rb = b_off + k * b_rs
-                    for j in 0i64 ..< n do
+                    for j in 0il ..< n do
                         Array.write j (row[j] + aik * b_data[rb + j * b_cs]) row
     else
-        let zero: 'a = 0i64 as 'a
-        let kc_block = 256i64
-        let nc_block = 256i64
+        let zero: 'a = 0il as 'a
+        let kc_block = 256il
+        let nc_block = 256il
         let max_kb = if k_len < kc_block then k_len else kc_block
         let max_jb = if n < nc_block then n else nc_block
         let mut pack_b = new ['a](max_kb * max_jb, \_ -> zero)
         let mut pack_a = new ['a](4 * max_kb, \_ -> zero)
-        let mut jc = 0i64
+        let mut jc = 0il
         while jc < n do
             let jb = if n - jc < nc_block then n - jc else nc_block
-            let mut kc = 0i64
+            let mut kc = 0il
             while kc < k_len do
                 let kb = if k_len - kc < kc_block then k_len - kc else kc_block
                 pack_b_panel b_view kc kb jc jb (ref mut pack_b[0 ..< kb * jb])
@@ -625,9 +625,9 @@ private def gemm_2d_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.
     let k_len = a_sh[1]
     let n = b_sh[1]
     if m == 0 || n == 0 then []
-    elif k_len == 0 then new ['a](m * n, \_ -> 0i64 as 'a)
+    elif k_len == 0 then new ['a](m * n, \_ -> 0il as 'a)
     else
-        let mut out = new ['a](m * n, \_ -> 0i64 as 'a)
+        let mut out = new ['a](m * n, \_ -> 0il as 'a)
         gemm_2d_numeric_rows a_view b_view 0 m (ref mut out)
         out
 
@@ -647,23 +647,23 @@ private def gemm_2d_numeric_parallel :: (Numeric<'a>, Send<'a>) => ref Tensor.Vi
     let k_len = a_sh[1]
     let n = b_sh[1]
     if m == 0 || n == 0 then []
-    elif k_len == 0 then new ['a](m * n, \_ -> 0i64 as 'a)
+    elif k_len == 0 then new ['a](m * n, \_ -> 0il as 'a)
     else
-        let mut out = new ['a](m * n, \_ -> 0i64 as 'a)
+        let mut out = new ['a](m * n, \_ -> 0il as 'a)
         let rpc = gemm_rows_per_chunk m k_len n
         if m <= rpc || n < 8 || k_len < 8 || m * k_len * n < 262144 then
             gemm_2d_numeric_rows a_view b_view 0 m (ref mut out)
         else
-            let zero: 'a = 0i64 as 'a
-            let kc_block = 256i64
-            let nc_block = 512i64
+            let zero: 'a = 0il as 'a
+            let kc_block = 256il
+            let nc_block = 512il
             let max_kb = if k_len < kc_block then k_len else kc_block
             let max_jb = if n < nc_block then n else nc_block
             let mut pack_b = new ['a](max_kb * max_jb, \_ -> zero)
-            let mut jc = 0i64
+            let mut jc = 0il
             while jc < n do
                 let jb = if n - jc < nc_block then n - jc else nc_block
-                let mut kc = 0i64
+                let mut kc = 0il
                 while kc < k_len do
                     let kb = if k_len - kc < kc_block then k_len - kc else kc_block
                     pack_b_panel_parallel b_view kc kb jc jb (ref mut pack_b[0 ..< kb * jb])
@@ -672,14 +672,14 @@ private def gemm_2d_numeric_parallel :: (Numeric<'a>, Send<'a>) => ref Tensor.Vi
                     Parallel.for_each_chunk_with (rpc * n) (ref shared) (\ctx start chunk ->
                         match ctx with
                         | (av, bp, k0, klen, j0, jlen, cols, is_first) ->
-                            let mut local_a = new ['a](4 * klen, \_ -> 0i64 as 'a)
+                            let mut local_a = new ['a](4 * klen, \_ -> 0il as 'a)
                             gemm_2d_numeric_panel_rows av bp k0 klen j0 jlen cols is_first (start / cols) (chunk.length / cols) (ref mut local_a) chunk) (ref mut out)
                     kc = kc + kb
                 jc = jc + jb
         out
 
 private def rec matmul_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \left right ->
-    let zero_val: 'a = 0i64 as 'a
+    let zero_val: 'a = 0il as 'a
     let l_sh = Tensor.shape left
     let r_sh = Tensor.shape right
     let lr = l_sh.length
@@ -699,10 +699,10 @@ private def rec matmul_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tens
             if l_st == 1 && r_st == 1 && l_off >= 0 && r_off >= 0 then
                 let ls = ref l_data[l_off ..< l_off + k]
                 let rs = ref r_data[r_off ..< r_off + k]
-                for i in 0i64 ..< k do
+                for i in 0il ..< k do
                     acc = acc + ls[i] * rs[i]
             else
-                for i in 0i64 ..< k do
+                for i in 0il ..< k do
                     acc = acc + l_data[l_off + i * l_st] * r_data[r_off + i * r_st]
             Result.Ok (Tensor.of_array [] [acc])
     elif lr == 1 then
@@ -763,7 +763,7 @@ private def rec matmul_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tens
                     let l_bst = broadcast_batch_strides (ref l_batch) (ref l_st_batch) (ref bcast_batch)
                     let r_bst = broadcast_batch_strides (ref r_batch) (ref r_st_batch) (ref bcast_batch)
                     let mut b_shared = true
-                    for d in 0i64 ..< br do
+                    for d in 0il ..< br do
                         if bcast_batch[d] > 1 && r_bst[d] != 0 then b_shared = false
                     if b_shared && l_batch == bcast_batch && Tensor.is_contiguous left then
                         let folded_a = Tensor.reshape_view [batch_count * m, k1] left
@@ -781,10 +781,10 @@ private def rec matmul_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tens
                         let l_k_st = l_st[lr - 1]
                         let r_k_st = r_st[rr - 2]
                         let r_n_st = r_st[rr - 1]
-                        for b in 0i64 ..< batch_count do
+                        for b in 0il ..< batch_count do
                             let mut loff = l_base
                             let mut roff = r_base
-                            for d in 0i64 ..< br do
+                            for d in 0il ..< br do
                                 let c = (b / b_dense[d]) % bcast_batch[d]
                                 loff = loff + c * l_bst[d]
                                 roff = roff + c * r_bst[d]
@@ -915,8 +915,8 @@ def vdot :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<
         let rp = Tensor.own right
         let la = Tensor.as_array (ref lp)
         let ra = Tensor.as_array (ref rp)
-        let mut acc = 0i64 as 'a
-        for i in 0i64 ..< la.length do
+        let mut acc = 0il as 'a
+        for i in 0il ..< la.length do
             acc = acc + la[i] * ra[i]
         Result.Ok acc
 
@@ -940,7 +940,7 @@ def vdot_complex :: (Float<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> -> ref 
         let la = Tensor.as_array (ref lp)
         let ra = Tensor.as_array (ref rp)
         let mut acc: Complex<'a> = Complex.zero ()
-        for i in 0i64 ..< la.length do
+        for i in 0il ..< la.length do
             let cj = Complex.conj (ref la[i])
             let prod = Complex.mul (ref cj) (ref ra[i])
             acc = Complex.add (ref acc) (ref prod)
@@ -1039,7 +1039,7 @@ def kron :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Tensor<
             let data = new ['a](total, \idx ->
                 let mut li = 0
                 let mut ri = 0
-                for d in 0i64 ..< rank do
+                for d in 0il ..< rank do
                     let c = (idx / o_strides[d]) % out_sh[d]
                     let cl = c / rs[d]
                     let cr = c % rs[d]
@@ -1091,8 +1091,8 @@ def cross :: Numeric<'a> => own i64 -> ref Tensor.View<'a> -> ref Tensor.View<'a
                         la[base] * ra[base + 1] - la[base + 1] * ra[base])
                     Result.Ok (Tensor.of_array batch_sh out)
                 else
-                    let mut out = new ['a](batch_n * 3, \_ -> 0i64 as 'a)
-                    for b in 0i64 ..< batch_n do
+                    let mut out = new ['a](batch_n * 3, \_ -> 0il as 'a)
+                    for b in 0il ..< batch_n do
                         let base = b * 3
                         let a0 = la[base]
                         let a1 = la[base + 1]
@@ -1142,7 +1142,7 @@ def diagonal_view :: own i64 -> own i64 -> own i64 -> ref Tensor.View<'a> -> Res
                 let mut rem_sh = new [i64](rank - 1, \_ -> 0)
                 let mut rem_st = new [i64](rank - 1, \_ -> 0)
                 let mut pos = 0
-                for d in 0i64 ..< rank do
+                for d in 0il ..< rank do
                     if d != a1 && d != a2 then
                         Array.write pos sh[d] (ref mut rem_sh)
                         Array.write pos st[d] (ref mut rem_st)
@@ -1180,18 +1180,18 @@ def diagonal :: Copy<'a> => own i64 -> own i64 -> own i64 -> ref Tensor.View<'a>
 /// ```
 def trace :: Numeric<'a> => own i64 -> own i64 -> own i64 -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \offset axis1 axis2 view ->
     match diagonal_view offset axis1 axis2 view with
-    | Result.Ok dv -> Result.Ok (Tensor.sum_axis (- 1) (ref dv))
+    | Result.Ok dv -> Result.Ok (Tensor.sum_axis (-1) (ref dv))
     | Result.Error e -> Result.Error e
 
 private def normalize_contract_axes :: ref [i64] -> own i64 -> Maybe<[i64]> = \raw rank ->
     let k = raw.length
     let mut out = new [i64](k, \_ -> 0)
     let mut ok = true
-    for i in 0i64 ..< k do
+    for i in 0il ..< k do
         match normalize_axis_checked raw[i] rank with
         | Maybe.None -> ok = false
         | Maybe.Some ax ->
-            for j in 0i64 ..< i do
+            for j in 0il ..< i do
                 if out[j] == ax then ok = false
             Array.write i ax (ref mut out)
     if ok then Maybe.Some out else Maybe.None
@@ -1206,7 +1206,7 @@ private def tensordot_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> o
         match (normalize_contract_axes (ref raw_a) l_sh.length, normalize_contract_axes (ref raw_b) r_sh.length) with
         | (Maybe.Some ax_a, Maybe.Some ax_b) ->
             let mut match_ext = true
-            for i in 0i64 ..< ax_a.length do
+            for i in 0il ..< ax_a.length do
                 if l_sh[ax_a[i]] != r_sh[ax_b[i]] then match_ext = false
             if !match_ext then
                 Result.Error (Error.ShapeMismatch (Array.copy l_sh, Array.copy r_sh))
@@ -1215,7 +1215,7 @@ private def tensordot_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> o
                 let free_b_len = r_sh.length - ax_b.length
                 let mut free_a = new [i64](free_a_len, \_ -> 0)
                 let mut pa = 0
-                for d in 0i64 ..< l_sh.length do
+                for d in 0il ..< l_sh.length do
                     let mut contracted = false
                     for c in ref ax_a do
                         if c == d then contracted = true
@@ -1224,7 +1224,7 @@ private def tensordot_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> o
                         pa = pa + 1
                 let mut free_b = new [i64](free_b_len, \_ -> 0)
                 let mut pb = 0
-                for d in 0i64 ..< r_sh.length do
+                for d in 0il ..< r_sh.length do
                     let mut contracted = false
                     for c in ref ax_b do
                         if c == d then contracted = true
@@ -1251,7 +1251,7 @@ private def tensordot_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> o
                 let out_shape = new [i64](free_a_len + free_b_len, \i ->
                     if i < free_a_len then l_sh[free_a[i]] else r_sh[free_b[i - free_a_len]])
                 Result.Ok (Tensor.of_array out_shape out_flat)
-        | _ -> Result.Error (Error.InvalidRank (- 1))
+        | _ -> Result.Error (Error.InvalidRank (-1))
 
 /// Tensor contraction over paired axes `(axes_left, axes_right)` (`np.tensordot`).
 ///
@@ -1264,7 +1264,7 @@ private def tensordot_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> o
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
-def tensordot :: Numeric<'a> => own ([i64] * [i64]) -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \axes left right -> tensordot_generic (0i64 as 'a) (\x y -> x + y) (\x y -> x * y) axes left right
+def tensordot :: Numeric<'a> => own ([i64] * [i64]) -> ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \axes left right -> tensordot_generic (0il as 'a) (\x y -> x + y) (\x y -> x * y) axes left right
 
 /// Complex tensor contraction over paired axes `(axes_left, axes_right)` (`np.tensordot`).
 ///
@@ -1305,7 +1305,7 @@ private def parse_einsum_term :: ref string -> Maybe<[i64]> = \term ->
         elif c == '.' then
             if !has_ell && i + 2 < n && cs[i + 1] == '.' && cs[i + 2] == '.' then
                 has_ell = true
-                labels = Vec.push_owned (- 1) labels
+                labels = Vec.push_owned (-1) labels
                 i = i + 3
             else
                 ok = false
@@ -1319,7 +1319,7 @@ private def parse_einsum_term :: ref string -> Maybe<[i64]> = \term ->
 private def expand_ellipsis :: ref [i64] -> own i64 -> own i64 -> [i64] = \raw full_rank own_rank ->
     let mut has_ell = false
     for x in raw do
-        if x == (- 1) then has_ell = true
+        if x == (-1) then has_ell = true
     if !has_ell then Array.copy raw
     else
         let offset = full_rank - own_rank
@@ -1327,9 +1327,9 @@ private def expand_ellipsis :: ref [i64] -> own i64 -> own i64 -> [i64] = \raw f
         let mut out = new [i64](out_len, \_ -> 0)
         let mut pos = 0
         for x in raw do
-            if x == (- 1) then
-                for b in 0i64 ..< own_rank do
-                    Array.write pos ((- 1000) + offset + b) (ref mut out)
+            if x == (-1) then
+                for b in 0il ..< own_rank do
+                    Array.write pos ((-1000) + offset + b) (ref mut out)
                     pos = pos + 1
             else
                 Array.write pos x (ref mut out)
@@ -1338,7 +1338,7 @@ private def expand_ellipsis :: ref [i64] -> own i64 -> own i64 -> [i64] = \raw f
 
 private def lookup_label_size :: ref [i64] -> ref [i64] -> own i64 -> i64 = \labels sizes lbl ->
     let mut res = -1
-    for i in 0i64 ..< labels.length do
+    for i in 0il ..< labels.length do
         if labels[i] == lbl then res = sizes[i]
     res
 
@@ -1354,7 +1354,7 @@ private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript,
             let n_ops = shapes.length
             let mut raw_inputs = Vec.with_cap n_ops
             let mut ok = true
-            for i in 0i64 ..< n_ops do
+            for i in 0il ..< n_ops do
                 match parse_einsum_term (ref lhs_terms[i]) with
                 | Maybe.Some t -> raw_inputs = Vec.push_owned t raw_inputs
                 | Maybe.None -> ok = false
@@ -1362,19 +1362,19 @@ private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript,
             if !ok then Result.Error (Error.InvalidEinsum (String.trim spec))
             else
                 let mut ell_shapes = Vec.with_cap n_ops
-                for i in 0i64 ..< n_ops do
+                for i in 0il ..< n_ops do
                     let rt = ref raw_in_arr[i]
                     let sh = ref shapes[i]
                     let mut has_ell = false
                     for x in rt do
-                        if x == (- 1) then has_ell = true
+                        if x == (-1) then has_ell = true
                     if has_ell then
                         let named = rt.length - 1
                         if sh.length < named then ok = false
                         else
                             let mut ell_pos = 0
-                            for k in 0i64 ..< rt.length do
-                                if rt[k] == (- 1) then ell_pos = k
+                            for k in 0il ..< rt.length do
+                                if rt[k] == (-1) then ell_pos = k
                             let ell_len = sh.length - named
                             ell_shapes = Vec.push_owned (Array.sub ell_pos ell_len sh) ell_shapes
                     else
@@ -1383,7 +1383,7 @@ private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript,
                 else
                     let ell_arr = Vec.to_array ell_shapes
                     let mut bcast_ell: [i64] = []
-                    for i in 0i64 ..< ell_arr.length do
+                    for i in 0il ..< ell_arr.length do
                         if ok then
                             match Tensor.broadcast_shape (ref bcast_ell) (ref ell_arr[i]) with
                             | Result.Ok b -> bcast_ell = b
@@ -1394,13 +1394,13 @@ private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript,
                         let inputs = new [[i64]](n_ops, \i -> expand_ellipsis (ref raw_in_arr[i]) ell_rank (shapes[i].length - raw_in_arr[i].length + 1))
                         let mut dim_labels = Vec.with_cap 16
                         let mut dim_sizes = Vec.with_cap 16
-                        for b in 0i64 ..< ell_rank do
-                            dim_labels = Vec.push_owned ((- 1000) + b) dim_labels
+                        for b in 0il ..< ell_rank do
+                            dim_labels = Vec.push_owned ((-1000) + b) dim_labels
                             dim_sizes = Vec.push_owned bcast_ell[b] dim_sizes
-                        for op in 0i64 ..< n_ops do
+                        for op in 0il ..< n_ops do
                             let term = ref inputs[op]
                             let sh = ref shapes[op]
-                            for ax in 0i64 ..< term.length do
+                            for ax in 0il ..< term.length do
                                 let lbl = term[ax]
                                 if lbl >= 0 then
                                     let pos_idx = Vec.index_of lbl (ref dim_labels)
@@ -1421,34 +1421,34 @@ private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript,
                             | Maybe.Some raw_out ->
                                 let mut raw_has_ell = false
                                 for x in ref raw_out do
-                                    if x == (- 1) then raw_has_ell = true
+                                    if x == (-1) then raw_has_ell = true
                                 if ell_arr.length > 0 && !raw_has_ell && ell_rank > 0 then
                                     // Explicit output without `...` sums over ellipsis batch axes (`...ij->ij`).
                                     ()
                                 let out_exp = expand_ellipsis (ref raw_out) ell_rank ell_rank
                                 // Output labels must be unique and appear in inputs.
-                                for i in 0i64 ..< out_exp.length do
+                                for i in 0il ..< out_exp.length do
                                     let lbl = out_exp[i]
                                     if lookup_label_size (ref dl_arr) (ref ds_arr) lbl < 0 then ok = false
-                                    for j in 0i64 ..< i do
+                                    for j in 0il ..< i do
                                         if out_exp[j] == lbl then ok = false
                                 if !ok then Result.Error (Error.InvalidEinsum (String.trim spec))
                                 else Result.Ok (ParsedSubscript { inputs: inputs, output: out_exp, dim_labels: dl_arr, dim_sizes: ds_arr })
                         else
                             // Implicit output: `...` axes first (if any operand used `...`), followed by ASCII labels appearing once.
                             let mut counts = new [i64](dl_arr.length, \_ -> 0)
-                            for op in 0i64 ..< n_ops do
+                            for op in 0il ..< n_ops do
                                 for lbl in ref inputs[op] do
-                                    for idx in 0i64 ..< dl_arr.length do
+                                    for idx in 0il ..< dl_arr.length do
                                         if dl_arr[idx] == lbl then
                                             Array.write idx (counts[idx] + 1) (ref mut counts)
                             let mut named_unique = Vec.with_cap dl_arr.length
-                            for idx in 0i64 ..< dl_arr.length do
+                            for idx in 0il ..< dl_arr.length do
                                 if dl_arr[idx] >= 0 && counts[idx] == 1 then
                                     named_unique = Vec.push_owned dl_arr[idx] named_unique
                             let named_arr = Vec.to_array named_unique
                             let sorted_named = Array.sort (ref named_arr)
-                            let ell_out: [i64] = if ell_arr.length > 0 then new [i64](ell_rank, \b -> (- 1000) + b) else []
+                            let ell_out: [i64] = if ell_arr.length > 0 then new [i64](ell_rank, \b -> (-1000) + b) else []
                             let out_labels = Array.append (ref ell_out) (ref sorted_named)
                             Result.Ok (ParsedSubscript { inputs: inputs, output: out_labels, dim_labels: dl_arr, dim_sizes: ds_arr })
 
@@ -1462,7 +1462,7 @@ private def label_needed_outside_pair :: own i64 -> own i64 -> own i64 -> ref [[
     if label_present_in lbl final_out then true
     else
         let mut needed = false
-        for k in 0i64 ..< terms.length do
+        for k in 0il ..< terms.length do
             if k != i_op && k != j_op && label_present_in lbl (ref terms[k]) then
                 needed = true
         needed
@@ -1481,33 +1481,33 @@ private def pair_result_labels :: own i64 -> own i64 -> ref [[i64]] -> ref [i64]
     Vec.to_array res
 
 private def label_index_of :: ref [i64] -> own i64 -> i64 = \dim_labels lbl ->
-    let mut idx = 0i64
+    let mut idx = 0il
     while idx < dim_labels.length && dim_labels[idx] != lbl do
         idx = idx + 1
     idx
 
 private def label_bit_of :: ref [i64] -> own i64 -> i64u = \dim_labels lbl ->
     let idx = label_index_of dim_labels lbl
-    1i64u <<< (idx as i64u)
+    1ul <<< (idx as i64u)
 
 private def mask_product :: own i64u -> ref [i64] -> i64 = \mask sizes ->
     let mut rem = mask
-    let mut prod = 1i64
-    while rem != 0i64u do
+    let mut prod = 1il
+    while rem != 0ul do
         let bit = Int.trailing_zeros rem
         prod = Int.saturating_mul prod sizes[bit]
-        rem = rem & (rem - 1i64u)
+        rem = rem & (rem - 1ul)
     prod
 
 private def mask_product_wide :: ref [i64u] -> own i64 -> own i64 -> ref [i64] -> i64 = \masks offset words sizes ->
-    let mut prod = 1i64
-    for w in 0i64 ..< words do
+    let mut prod = 1il
+    for w in 0il ..< words do
         let mut rem = masks[offset + w]
         let base = w * 64
-        while rem != 0i64u do
+        while rem != 0ul do
             let bit = Int.trailing_zeros rem
             prod = Int.saturating_mul prod sizes[base + bit]
-            rem = rem & (rem - 1i64u)
+            rem = rem & (rem - 1ul)
     prod
 
 private def rec emit_tree_steps :: ref [i64] -> own i64 -> ref mut [i64..] -> ref mut i64 -> ref mut [(i64 * i64)..] -> ref mut i64 -> unit = \dp_left state active rem_count steps out_idx ->
@@ -1517,9 +1517,9 @@ private def rec emit_tree_steps :: ref [i64] -> own i64 -> ref mut [i64..] -> re
         emit_tree_steps dp_left left active rem_count steps out_idx
         emit_tree_steps dp_left right active rem_count steps out_idx
         let count = deref rem_count
-        let mut pos_l = 0i64
-        let mut pos_r = 0i64
-        for k in 0i64 ..< count do
+        let mut pos_l = 0il
+        let mut pos_r = 0il
+        for k in 0il ..< count do
             if active[k] == left then pos_l = k
             elif active[k] == right then pos_r = k
         let lo = if pos_l < pos_r then pos_l else pos_r
@@ -1527,8 +1527,8 @@ private def rec emit_tree_steps :: ref [i64] -> own i64 -> ref mut [i64..] -> re
         let idx = deref out_idx
         Array.write idx (lo, hi) steps
         deref out_idx = idx + 1
-        let mut dst = 0i64
-        for k in 0i64 ..< count do
+        let mut dst = 0il
+        for k in 0il ..< count do
             if k != lo && k != hi then
                 Array.write dst active[k] active
                 dst = dst + 1
@@ -1536,22 +1536,22 @@ private def rec emit_tree_steps :: ref [i64] -> own i64 -> ref mut [i64..] -> re
         deref rem_count = count - 1
 
 private def cheapest_steps :: own i64 -> ref [i64u] -> own i64u -> ref [i64] -> own i64 -> [(i64 * i64)] = \n_ops op_masks out_mask bit_sizes greedy_limit ->
-    let total_states = 1i64 <<< n_ops
+    let total_states = 1il <<< n_ops
     let full = total_states - 1
-    let mut sub_union = new [i64u](total_states, \_ -> 0i64u)
-    for s in 1i64 ..< total_states do
+    let mut sub_union = new [i64u](total_states, \_ -> 0ul)
+    for s in 1il ..< total_states do
         let lsb = Int.trailing_zeros s
-        Array.write s (sub_union[s ^ (1i64 <<< lsb)] | op_masks[lsb]) (ref mut sub_union)
+        Array.write s (sub_union[s ^ (1il <<< lsb)] | op_masks[lsb]) (ref mut sub_union)
     let sub_out = new [i64u](total_states, \s ->
-        if s == 0 then 0i64u
+        if s == 0 then 0ul
         else sub_union[s] & (out_mask | sub_union[full ^ s]))
     let mut dp_cost = new [i64](total_states, \s ->
-        if s != 0 && (s & (s - 1)) == 0 then 0i64 else greedy_limit)
-    let mut dp_left = new [i64](total_states, \_ -> 0i64)
-    for s in 1i64 ..< total_states do
+        if s != 0 && (s & (s - 1)) == 0 then 0il else greedy_limit)
+    let mut dp_left = new [i64](total_states, \_ -> 0il)
+    for s in 1il ..< total_states do
         if (s & (s - 1)) != 0 then
             let mut best = greedy_limit
-            let mut best_left = 0i64
+            let mut best_left = 0il
             let s_out = sub_out[s]
             let mut a = (s - 1) & s
             while a > s - a do
@@ -1571,34 +1571,34 @@ private def cheapest_steps :: own i64 -> ref [i64u] -> own i64u -> ref [i64] -> 
             Array.write s best_left (ref mut dp_left)
     if dp_left[full] == 0 then []
     else
-        let mut active = new [i64](n_ops, \i -> 1i64 <<< i)
+        let mut active = new [i64](n_ops, \i -> 1il <<< i)
         let mut rem_count = n_ops
         let mut steps = new [(i64 * i64)](n_ops - 1, \_ -> (0, 0))
-        let mut out_idx = 0i64
+        let mut out_idx = 0il
         emit_tree_steps (ref dp_left) full (ref mut active) (ref mut rem_count) (ref mut steps) (ref mut out_idx)
         steps
 
 private def cheapest_steps_wide :: own i64 -> own i64 -> ref [i64u] -> ref [i64u] -> ref [i64] -> own i64 -> [(i64 * i64)] = \n_ops words op_masks out_mask sizes greedy_limit ->
-    let total_states = 1i64 <<< n_ops
+    let total_states = 1il <<< n_ops
     let full = total_states - 1
-    let mut sub_union = new [i64u](total_states * words, \_ -> 0i64u)
-    for s in 1i64 ..< total_states do
+    let mut sub_union = new [i64u](total_states * words, \_ -> 0ul)
+    for s in 1il ..< total_states do
         let lsb = Int.trailing_zeros s
-        let prev = s ^ (1i64 <<< lsb)
-        for w in 0i64 ..< words do
+        let prev = s ^ (1il <<< lsb)
+        for w in 0il ..< words do
             Array.write (s * words + w) (sub_union[prev * words + w] | op_masks[lsb * words + w]) (ref mut sub_union)
-    let mut sub_out = new [i64u](total_states * words, \_ -> 0i64u)
-    for s in 1i64 ..< total_states do
+    let mut sub_out = new [i64u](total_states * words, \_ -> 0ul)
+    for s in 1il ..< total_states do
         let comp = full ^ s
-        for w in 0i64 ..< words do
+        for w in 0il ..< words do
             Array.write (s * words + w) (sub_union[s * words + w] & (out_mask[w] | sub_union[comp * words + w])) (ref mut sub_out)
     let mut dp_cost = new [i64](total_states, \s ->
-        if s != 0 && (s & (s - 1)) == 0 then 0i64 else greedy_limit)
-    let mut dp_left = new [i64](total_states, \_ -> 0i64)
-    for s in 1i64 ..< total_states do
+        if s != 0 && (s & (s - 1)) == 0 then 0il else greedy_limit)
+    let mut dp_left = new [i64](total_states, \_ -> 0il)
+    for s in 1il ..< total_states do
         if (s & (s - 1)) != 0 then
             let mut best = greedy_limit
-            let mut best_left = 0i64
+            let mut best_left = 0il
             let mut a = (s - 1) & s
             while a > s - a do
                 let b = s - a
@@ -1607,14 +1607,14 @@ private def cheapest_steps_wide :: own i64 -> own i64 -> ref [i64u] -> ref [i64u
                     let cb = dp_cost[b]
                     let sub_sum = Int.saturating_add ca cb
                     if sub_sum < best then
-                        let mut step_mul = 1i64
-                        for w in 0i64 ..< words do
+                        let mut step_mul = 1il
+                        for w in 0il ..< words do
                             let mut rem = sub_out[s * words + w] | (sub_out[a * words + w] & sub_out[b * words + w])
                             let base = w * 64
-                            while rem != 0i64u do
+                            while rem != 0ul do
                                 let bit = Int.trailing_zeros rem
                                 step_mul = Int.saturating_mul step_mul sizes[base + bit]
-                                rem = rem & (rem - 1i64u)
+                                rem = rem & (rem - 1ul)
                         let total = Int.saturating_add sub_sum step_mul
                         if total < best then
                             best = total
@@ -1624,10 +1624,10 @@ private def cheapest_steps_wide :: own i64 -> own i64 -> ref [i64u] -> ref [i64u
             Array.write s best_left (ref mut dp_left)
     if dp_left[full] == 0 then []
     else
-        let mut active = new [i64](n_ops, \i -> 1i64 <<< i)
+        let mut active = new [i64](n_ops, \i -> 1il <<< i)
         let mut rem_count = n_ops
         let mut steps = new [(i64 * i64)](n_ops - 1, \_ -> (0, 0))
-        let mut out_idx = 0i64
+        let mut out_idx = 0il
         emit_tree_steps (ref dp_left) full (ref mut active) (ref mut rem_count) (ref mut steps) (ref mut out_idx)
         steps
 
@@ -1635,84 +1635,84 @@ private def contraction_steps_wide :: ref ParsedSubscript -> [(i64 * i64)] = \pa
     let n_ops = parsed.inputs.length
     let n_labels = parsed.dim_labels.length
     let words = (n_labels + 63) / 64
-    let mut op_masks = new [i64u](n_ops * words, \_ -> 0i64u)
-    for op in 0i64 ..< n_ops do
+    let mut op_masks = new [i64u](n_ops * words, \_ -> 0ul)
+    for op in 0il ..< n_ops do
         for lbl in ref parsed.inputs[op] do
             let idx = label_index_of (ref parsed.dim_labels) lbl
             let w = idx / 64
             let bit = idx % 64
             let off = op * words + w
-            Array.write off (op_masks[off] | (1i64u <<< (bit as i64u))) (ref mut op_masks)
-    let mut out_mask = new [i64u](words, \_ -> 0i64u)
+            Array.write off (op_masks[off] | (1ul <<< (bit as i64u))) (ref mut op_masks)
+    let mut out_mask = new [i64u](words, \_ -> 0ul)
     for lbl in ref parsed.output do
         let idx = label_index_of (ref parsed.dim_labels) lbl
         let w = idx / 64
         let bit = idx % 64
-        Array.write w (out_mask[w] | (1i64u <<< (bit as i64u))) (ref mut out_mask)
+        Array.write w (out_mask[w] | (1ul <<< (bit as i64u))) (ref mut out_mask)
     let mut active = new [i64u](n_ops * words, \i -> op_masks[i])
-    let mut suff = new [i64u]((n_ops + 1) * words, \_ -> 0i64u)
-    let mut pref = new [i64u](words, \_ -> 0i64u)
-    let mut mid = new [i64u](words, \_ -> 0i64u)
-    let mut best_out = new [i64u](words, \_ -> 0i64u)
-    let mut best_mul = new [i64u](words, \_ -> 0i64u)
+    let mut suff = new [i64u]((n_ops + 1) * words, \_ -> 0ul)
+    let mut pref = new [i64u](words, \_ -> 0ul)
+    let mut mid = new [i64u](words, \_ -> 0ul)
+    let mut best_out = new [i64u](words, \_ -> 0ul)
+    let mut best_mul = new [i64u](words, \_ -> 0ul)
     let mut greedy_steps = new [(i64 * i64)](n_ops - 1, \_ -> (0, 0))
     let mut rem_count = n_ops
-    let mut greedy_mul_total = 0i64
-    for step in 0i64 ..< (n_ops - 1) do
-        for w in 0i64 ..< words do
+    let mut greedy_mul_total = 0il
+    for step in 0il ..< (n_ops - 1) do
+        for w in 0il ..< words do
             Array.write (rem_count * words + w) out_mask[w] (ref mut suff)
         let mut k = rem_count - 1
         while k >= 0 do
-            for w in 0i64 ..< words do
+            for w in 0il ..< words do
                 Array.write (k * words + w) (suff[(k + 1) * words + w] | active[k * words + w]) (ref mut suff)
             k = k - 1
-        let mut best_i = 0i64
-        let mut best_j = 1i64
-        let mut best_size = 9223372036854775807i64
+        let mut best_i = 0il
+        let mut best_j = 1il
+        let mut best_size = 9223372036854775807il
         let mut has_best = false
-        for w in 0i64 ..< words do
+        for w in 0il ..< words do
             Array.write w out_mask[w] (ref mut pref)
-        for i in 0i64 ..< rem_count do
-            for w in 0i64 ..< words do
-                Array.write w 0i64u (ref mut mid)
+        for i in 0il ..< rem_count do
+            for w in 0il ..< words do
+                Array.write w 0ul (ref mut mid)
             for j in (i + 1) ..< rem_count do
-                let mut size_cost = 1i64
-                for w in 0i64 ..< words do
+                let mut size_cost = 1il
+                for w in 0il ..< words do
                     let ai = active[i * words + w]
                     let aj = active[j * words + w]
                     let outside = pref[w] | mid[w] | suff[(j + 1) * words + w]
                     let mut rem = (ai | aj) & outside
                     let base = w * 64
-                    while rem != 0i64u do
+                    while rem != 0ul do
                         let bit = Int.trailing_zeros rem
                         size_cost = Int.saturating_mul size_cost parsed.dim_sizes[base + bit]
-                        rem = rem & (rem - 1i64u)
+                        rem = rem & (rem - 1ul)
                 if !has_best || size_cost < best_size then
                     has_best = true
                     best_size = size_cost
                     best_i = i
                     best_j = j
-                    for w in 0i64 ..< words do
+                    for w in 0il ..< words do
                         let ai = active[i * words + w]
                         let aj = active[j * words + w]
                         let outside = pref[w] | mid[w] | suff[(j + 1) * words + w]
                         let po = (ai | aj) & outside
                         Array.write w po (ref mut best_out)
                         Array.write w (po | (ai & aj)) (ref mut best_mul)
-                for w in 0i64 ..< words do
+                for w in 0il ..< words do
                     Array.write w (mid[w] | active[j * words + w]) (ref mut mid)
-            for w in 0i64 ..< words do
+            for w in 0il ..< words do
                 Array.write w (pref[w] | active[i * words + w]) (ref mut pref)
         Array.write step (best_i, best_j) (ref mut greedy_steps)
         greedy_mul_total = Int.saturating_add greedy_mul_total (mask_product_wide (ref best_mul) 0 words (ref parsed.dim_sizes))
-        let mut dst = 0i64
-        for idx in 0i64 ..< rem_count do
+        let mut dst = 0il
+        for idx in 0il ..< rem_count do
             if idx != best_i && idx != best_j then
                 if dst != idx then
-                    for w in 0i64 ..< words do
+                    for w in 0il ..< words do
                         Array.write (dst * words + w) active[idx * words + w] (ref mut active)
                 dst = dst + 1
-        for w in 0i64 ..< words do
+        for w in 0il ..< words do
             Array.write (dst * words + w) best_out[w] (ref mut active)
         rem_count = rem_count - 1
     if n_ops <= 6 then
@@ -1729,34 +1729,34 @@ private def contraction_steps :: ref ParsedSubscript -> [(i64 * i64)] = \parsed 
         let n_labels = parsed.dim_labels.length
         let bit_sizes = new [i64](n_labels, \i -> parsed.dim_sizes[i])
         let op_masks = new [i64u](n_ops, \op ->
-            let mut m = 0i64u
+            let mut m = 0ul
             for lbl in ref parsed.inputs[op] do
                 m = m | label_bit_of (ref parsed.dim_labels) lbl
             m)
-        let mut out_mask = 0i64u
+        let mut out_mask = 0ul
         for lbl in ref parsed.output do
             out_mask = out_mask | label_bit_of (ref parsed.dim_labels) lbl
         let mut active = new [i64u](n_ops, \i -> op_masks[i])
         let mut suff = new [i64u](n_ops + 1, \_ -> out_mask)
         let mut greedy_steps = new [(i64 * i64)](n_ops - 1, \_ -> (0, 0))
         let mut rem_count = n_ops
-        let mut greedy_mul_total = 0i64
-        for step in 0i64 ..< (n_ops - 1) do
+        let mut greedy_mul_total = 0il
+        for step in 0il ..< (n_ops - 1) do
             Array.write rem_count out_mask (ref mut suff)
             let mut k = rem_count - 1
             while k >= 0 do
                 Array.write k (suff[k + 1] | active[k]) (ref mut suff)
                 k = k - 1
-            let mut best_i = 0i64
-            let mut best_j = 1i64
-            let mut best_size = 9223372036854775807i64
-            let mut best_out = 0i64u
-            let mut best_mul = 0i64u
+            let mut best_i = 0il
+            let mut best_j = 1il
+            let mut best_size = 9223372036854775807il
+            let mut best_out = 0ul
+            let mut best_mul = 0ul
             let mut has_best = false
             let mut pref = out_mask
-            for i in 0i64 ..< rem_count do
+            for i in 0il ..< rem_count do
                 let ai = active[i]
-                let mut mid = 0i64u
+                let mut mid = 0ul
                 for j in (i + 1) ..< rem_count do
                     let aj = active[j]
                     let outside = pref | mid | suff[j + 1]
@@ -1773,8 +1773,8 @@ private def contraction_steps :: ref ParsedSubscript -> [(i64 * i64)] = \parsed 
                 pref = pref | ai
             Array.write step (best_i, best_j) (ref mut greedy_steps)
             greedy_mul_total = Int.saturating_add greedy_mul_total (mask_product best_mul (ref bit_sizes))
-            let mut dst = 0i64
-            for idx in 0i64 ..< rem_count do
+            let mut dst = 0il
+            for idx in 0il ..< rem_count do
                 if idx != best_i && idx != best_j then
                     Array.write dst active[idx] (ref mut active)
                     dst = dst + 1
@@ -1805,7 +1805,7 @@ private def labels_equal :: ref [i64] -> ref [i64] -> bool = \a b ->
     if a.length != b.length then false
     else
         let mut eq = true
-        for i in 0i64 ..< a.length do
+        for i in 0il ..< a.length do
             if a[i] != b[i] then eq = false
         eq
 
@@ -1833,7 +1833,7 @@ private def simplify_contiguous :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) ->
             else
                 let perm = new [i64](kept_arr.length, \i ->
                     let mut found = 0
-                    for j in 0i64 ..< cur_labels.length do
+                    for j in 0il ..< cur_labels.length do
                         if cur_labels[j] == kept_arr[i] then found = j
                     found)
                 let bv = Tensor.view tensor
@@ -1853,21 +1853,21 @@ private def simplify_contiguous :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) ->
                 let out_strides = row_major_strides (ref out_shape)
                 let cur_to_u = new [i64](cur_labels.length, \ax ->
                     let mut idx = 0
-                    for u in 0i64 ..< uniq_arr.length do
+                    for u in 0il ..< uniq_arr.length do
                         if uniq_arr[u] == cur_labels[ax] then idx = u
                     idx)
                 let kept_to_u = new [i64](kept_arr.length, \k ->
                     let mut idx = 0
-                    for u in 0i64 ..< uniq_arr.length do
+                    for u in 0il ..< uniq_arr.length do
                         if uniq_arr[u] == kept_arr[k] then idx = u
                     idx)
-                for u_idx in 0i64 ..< u_total do
+                for u_idx in 0il ..< u_total do
                     let u_coords = new [i64](uniq_arr.length, \u -> (u_idx / u_strides[u]) % u_sizes[u])
                     let mut src_off = 0
-                    for ax in 0i64 ..< cur_labels.length do
+                    for ax in 0il ..< cur_labels.length do
                         src_off = src_off + u_coords[cur_to_u[ax]] * src_strides[ax]
                     let mut dst_off = 0
-                    for k in 0i64 ..< kept_arr.length do
+                    for k in 0il ..< kept_arr.length do
                         dst_off = dst_off + u_coords[kept_to_u[k]] * out_strides[k]
                     Array.write dst_off (add_fn out_data[dst_off] src_arr[src_off]) (ref mut out_data)
                 (Tensor.of_array out_shape out_data, kept_arr)
@@ -1878,7 +1878,7 @@ private def simplify_single_operand :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a
     let tv0 = Tensor.view tensor
     let sh0 = Tensor.shape (ref tv0)
     let mut needs_bcast = false
-    for ax in 0i64 ..< cur_labels.length do
+    for ax in 0il ..< cur_labels.length do
         let gsz = lookup_label_size dim_labels dim_sizes cur_labels[ax]
         if sh0[ax] == 1 && gsz > 1 then needs_bcast = true
     if !needs_bcast then
@@ -1902,14 +1902,14 @@ private def batched_gemm_flat :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> o
     elif n_dim == 1 then
         let mut out = new ['a](total_out, \_ -> zero_val)
         let a_b_stride = m_dim * k_dim
-        for b in 0i64 ..< b_dim do
+        for b in 0il ..< b_dim do
             let a_b = b * a_b_stride
             let b_b = b * k_dim
             let o_b = b * m_dim
-            for i in 0i64 ..< m_dim do
+            for i in 0il ..< m_dim do
                 let a_row = a_b + i * k_dim
                 let mut acc = zero_val
-                for p in 0i64 ..< k_dim do
+                for p in 0il ..< k_dim do
                     acc = add_fn acc (mul_fn a_arr[a_row + p] b_arr[b_b + p])
                 Array.write (o_b + i) acc (ref mut out)
         out
@@ -1918,17 +1918,17 @@ private def batched_gemm_flat :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> o
         let a_b_stride = m_dim * k_dim
         let b_b_stride = k_dim * n_dim
         let o_b_stride = m_dim * n_dim
-        for b in 0i64 ..< b_dim do
+        for b in 0il ..< b_dim do
             let a_b = b * a_b_stride
             let b_b = b * b_b_stride
             let o_b = b * o_b_stride
-            for i in 0i64 ..< m_dim do
+            for i in 0il ..< m_dim do
                 let a_row = a_b + i * k_dim
                 let o_row = o_b + i * n_dim
-                for p in 0i64 ..< k_dim do
+                for p in 0il ..< k_dim do
                     let a_ip = a_arr[a_row + p]
                     let b_row = b_b + p * n_dim
-                    for j in 0i64 ..< n_dim do
+                    for j in 0il ..< n_dim do
                         let dst = o_row + j
                         Array.write dst (add_fn out[dst] (mul_fn a_ip b_arr[b_row + j])) (ref mut out)
         out
@@ -2007,7 +2007,7 @@ private def einsum_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own 
             let schedule = contraction_steps (ref parsed)
             let mut cur_tensors: Vec<Tensor<'a>> = Vec.with_cap n_ops
             let mut cur_terms: Vec<[i64]> = Vec.with_cap n_ops
-            for op in 0i64 ..< n_ops do
+            for op in 0il ..< n_ops do
                 let in_lbls = ref parsed.inputs[op]
                 let mut u = Vec.with_cap in_lbls.length
                 for lbl in in_lbls do
@@ -2016,7 +2016,7 @@ private def einsum_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own 
                 let t_in = Tensor.own (ref operands[op])
                 let sh0 = ref shapes[op]
                 let mut needs_bcast = false
-                for ax in 0i64 ..< in_lbls.length do
+                for ax in 0il ..< in_lbls.length do
                     let gsz = lookup_label_size (ref parsed.dim_labels) (ref parsed.dim_sizes) in_lbls[ax]
                     if sh0[ax] == 1 && gsz > 1 then needs_bcast = true
                 if u_arr.length == in_lbls.length && !needs_bcast then
@@ -2026,7 +2026,7 @@ private def einsum_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own 
                     let (simp_t, simp_lbls) = simplify_single_operand zero_val add_fn (ref parsed.dim_labels) (ref parsed.dim_sizes) (ref t_in) in_lbls (ref u_arr)
                     cur_tensors = Vec.push_owned simp_t cur_tensors
                     cur_terms = Vec.push_owned simp_lbls cur_terms
-            for step_idx in 0i64 ..< schedule.length do
+            for step_idx in 0il ..< schedule.length do
                 let (i_op, j_op) = schedule[step_idx]
                 let out_lbls =
                     if step_idx == schedule.length - 1 then Array.copy (ref parsed.output)
@@ -2054,7 +2054,7 @@ private def einsum_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own 
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
-def einsum :: Numeric<'a> => ref string -> ref [Tensor.View<'a>] -> Result<Tensor<'a>, Error> = \spec operands -> einsum_generic (0i64 as 'a) (\x y -> x + y) (\x y -> x * y) spec operands
+def einsum :: Numeric<'a> => ref string -> ref [Tensor.View<'a>] -> Result<Tensor<'a>, Error> = \spec operands -> einsum_generic (0il as 'a) (\x y -> x + y) (\x y -> x * y) spec operands
 
 /// Evaluates an Einstein summation convention string over complex `operands` (`np.einsum`).
 ///
@@ -2079,12 +2079,12 @@ def einsum_complex :: (Float<'a>, Neg<'a>) => ref string -> ref [Tensor.View<Com
 // The factor (a power of two) for a vector of length `size` before a reflector is made from it. Entries near the smallest
 // numbers have few bits, so that the normalized vector would not have length 1. Only the direction of the vector counts.
 private def lift :: Elementary<'a> => own 'a -> own 'a -> 'a = \eps size ->
-    let one: 'a = 1i64 as 'a
-    let least: 'a = Math.nextafter (0i64 as 'a) one
+    let one: 'a = 1il as 'a
+    let least: 'a = Math.nextafter (0il as 'a) one
     if size < least / eps / eps then one / eps / eps else one
 
 private def max_abs_slice :: Elementary<'a> => ref ['a] -> 'a = \a ->
-    let mut mx = 0i64 as 'a
+    let mut mx = 0il as 'a
     for x in a do
         let ax = Math.abs x
         if Math.is_nan ax then mx = ax
@@ -2096,13 +2096,13 @@ private def append_dims :: ref [i64] -> ref [i64] -> [i64] = \prefix suffix -> A
 // 2-D partial-pivoting LU factorization `A = P * L * U` on flat `[m * n]` slice,
 // returning `(P [m*m], L [m*k], U [k*n], perm [m], swap_parity)`.
 private def lu_2d_core :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -> (['a] * ['a] * ['a] * [i64] * i64) = \m n src ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
     let k_min = if m <= n then m else n
     let mut work = Array.copy src
     let mut perm = new [i64](m, \i -> i)
     let mut swaps = 0
-    for k in 0i64 ..< k_min do
+    for k in 0il ..< k_min do
         let mut piv_row = k
         let mut best = Math.abs work[k * n + k]
         for r in (k + 1) ..< m do
@@ -2115,7 +2115,7 @@ private def lu_2d_core :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -> ([
             let p_tmp = perm[k]
             Array.write k perm[piv_row] (ref mut perm)
             Array.write piv_row p_tmp (ref mut perm)
-            for c in 0i64 ..< n do
+            for c in 0il ..< n do
                 let tmp = work[k * n + c]
                 Array.write (k * n + c) work[piv_row * n + c] (ref mut work)
                 Array.write (piv_row * n + c) tmp (ref mut work)
@@ -2129,7 +2129,7 @@ private def lu_2d_core :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -> ([
                     Array.write (i * n + j) updated (ref mut work)
     // Build P (`P[perm[i], i] = 1` so `P * L * U == A`), L (`[m, k_min]`), U (`[k_min, n]`).
     let mut p_mat = new ['a](m * m, \_ -> zero)
-    for i in 0i64 ..< m do
+    for i in 0il ..< m do
         Array.write (perm[i] * m + i) one (ref mut p_mat)
     let l_mat = new ['a](m * k_min, \idx ->
         let r = idx / k_min
@@ -2182,7 +2182,7 @@ def lu :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'
         if batch_n == 0 then
             Result.Ok (Tensor.of_array p_sh [], Tensor.of_array l_sh [], Tensor.of_array u_sh [], Tensor.of_array piv_sh [])
         else
-            let zero: 'a = 0i64 as 'a
+            let zero: 'a = 0il as 'a
             let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut p_out = new ['a](batch_n * m * m, \_ -> zero)
@@ -2190,13 +2190,13 @@ def lu :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor<'
             let mut u_out = new ['a](batch_n * k_min * n, \_ -> zero)
             let mut piv_out = new [i64](batch_n * m, \_ -> 0)
             let stride_in = m * n
-            for b in 0i64 ..< batch_n do
+            for b in 0il ..< batch_n do
                 let sub = Array.sub (b * stride_in) stride_in pd
                 let (pm, lm, um, prm, _) = lu_2d_core m n (ref sub)
-                for i in 0i64 ..< (m * m) do Array.write (b * m * m + i) pm[i] (ref mut p_out)
-                for i in 0i64 ..< (m * k_min) do Array.write (b * m * k_min + i) lm[i] (ref mut l_out)
-                for i in 0i64 ..< (k_min * n) do Array.write (b * k_min * n + i) um[i] (ref mut u_out)
-                for i in 0i64 ..< m do Array.write (b * m + i) prm[i] (ref mut piv_out)
+                for i in 0il ..< (m * m) do Array.write (b * m * m + i) pm[i] (ref mut p_out)
+                for i in 0il ..< (m * k_min) do Array.write (b * m * k_min + i) lm[i] (ref mut l_out)
+                for i in 0il ..< (k_min * n) do Array.write (b * k_min * n + i) um[i] (ref mut u_out)
+                for i in 0il ..< m do Array.write (b * m + i) prm[i] (ref mut piv_out)
             Result.Ok (Tensor.of_array p_sh p_out, Tensor.of_array l_sh l_out, Tensor.of_array u_sh u_out, Tensor.of_array piv_sh piv_out)
 
 @cpu ["avx2", "avx512"]
@@ -2204,7 +2204,7 @@ private def chol_sub_dot1 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> ow
     let ri = ref l[i * n ..< i * n + len]
     let rj = ref l[j * n ..< j * n + len]
     let mut acc = init
-    for k in 0i64 ..< len do
+    for k in 0il ..< len do
         acc = acc - ri[k] * rj[k]
     acc
 
@@ -2215,7 +2215,7 @@ private def chol_sub_dot2x1 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> 
     let rj = ref l[j * n ..< j * n + len]
     let mut s0 = init0
     let mut s1 = init1
-    for k in 0i64 ..< len do
+    for k in 0il ..< len do
         let bj = rj[k]
         s0 = s0 - ri0[k] * bj
         s1 = s1 - ri1[k] * bj
@@ -2234,7 +2234,7 @@ private def chol_sub_dot2x2 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> 
         let mut s01 = src[i * n + j + 1]
         let mut s10 = src[(i + 1) * n + j]
         let mut s11 = src[(i + 1) * n + j + 1]
-        for k in 0i64 ..< len do
+        for k in 0il ..< len do
             let a0 = ri0[k]
             let a1 = ri1[k]
             let b0 = rj0[k]
@@ -2247,14 +2247,14 @@ private def chol_sub_dot2x2 :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> 
 
 @cpu ["avx2", "avx512"]
 private def cholesky_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<['a], Error> = \n src ->
-    let zero: 'a = 0i64 as 'a
+    let zero: 'a = 0il as 'a
     if n == 0 then Result.Ok []
     else
         let eps = machine_eps ()
         let scale = max_abs_slice src
         let sym_tol = eps * ((if n > 4 then n else 4) as 'a) * scale
         let mut ok_sym = !(Math.is_nan scale)
-        for i in 0i64 ..< n do
+        for i in 0il ..< n do
             for j in (i + 1) ..< n do
                 if Math.abs (src[i * n + j] - src[j * n + i]) > sym_tol then ok_sym = false
         if !ok_sym then Result.Error Error.NotPositiveDefinite
@@ -2336,12 +2336,12 @@ def cholesky :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Erro
         let out_sh = Array.copy sh
         if batch_n == 0 || n == 0 then Result.Ok (Tensor.of_array out_sh [])
         else
-            let zero: 'a = 0i64 as 'a
+            let zero: 'a = 0il as 'a
             let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut out = new ['a](batch_n * n * n, \_ -> zero)
             let mut err: Maybe<Error> = Maybe.None
-            for b in 0i64 ..< batch_n do
+            for b in 0il ..< batch_n do
                 match err with
                 | Maybe.Some _ -> ()
                 | Maybe.None ->
@@ -2349,21 +2349,21 @@ def cholesky :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Erro
                     match cholesky_2d_core n (ref sub) with
                     | Result.Error e -> err = Maybe.Some e
                     | Result.Ok lb ->
-                        for i in 0i64 ..< (n * n) do
+                        for i in 0il ..< (n * n) do
                             Array.write (b * n * n + i) lb[i] (ref mut out)
             match err with
             | Maybe.Some e -> Result.Error e
             | Maybe.None -> Result.Ok (Tensor.of_array out_sh out)
 
 private def qr_2d_core :: Elementary<'a> => own QrMode -> own i64 -> own i64 -> ref ['a] -> (['a] * ['a]) = \mode m n src ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
-    let two: 'a = 2i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
+    let two: 'a = 2il as 'a
     let eps: 'a = machine_eps ()
     let k_min = if m <= n then m else n
     let mut r_full = Array.copy src
     let mut q_full = new ['a](m * m, \idx -> if idx / m == idx % m then one else zero)
-    for k in 0i64 ..< k_min do
+    for k in 0il ..< k_min do
         let mut norm_x = zero
         for i in k ..< m do
             norm_x = Math.hypot norm_x r_full[i * n + k]
@@ -2384,29 +2384,29 @@ private def qr_2d_core :: Elementary<'a> => own QrMode -> own i64 -> own i64 -> 
             let mut norm_v = zero
             for x in ref v do norm_v = Math.hypot norm_v x
             if norm_v > zero then
-                for idx in 0i64 ..< v_len do
+                for idx in 0il ..< v_len do
                     Array.write idx (v[idx] / norm_v) (ref mut v)
                 // R <- (I - 2 v v^T) R on rows k..m, cols k..n
                 for col in k ..< n do
                     let mut dot_vr = zero
-                    for idx in 0i64 ..< v_len do
+                    for idx in 0il ..< v_len do
                         dot_vr = dot_vr + v[idx] * r_full[(k + idx) * n + col]
                     let scale = two * dot_vr
-                    for idx in 0i64 ..< v_len do
+                    for idx in 0il ..< v_len do
                         let row = k + idx
                         Array.write (row * n + col) (r_full[row * n + col] - scale * v[idx]) (ref mut r_full)
                 // Q <- Q (I - 2 v v^T) on rows 0..m, cols k..m
-                for row in 0i64 ..< m do
+                for row in 0il ..< m do
                     let mut dot_qv = zero
-                    for idx in 0i64 ..< v_len do
+                    for idx in 0il ..< v_len do
                         dot_qv = dot_qv + q_full[row * m + (k + idx)] * v[idx]
                     let scale = two * dot_qv
-                    for idx in 0i64 ..< v_len do
+                    for idx in 0il ..< v_len do
                         let col = k + idx
                         Array.write (row * m + col) (q_full[row * m + col] - scale * v[idx]) (ref mut q_full)
     // Zero strict lower triangle of R cleanly.
-    for r in 0i64 ..< m do
-        for c in 0i64 ..< (if r < n then r else n) do
+    for r in 0il ..< m do
+        for c in 0il ..< (if r < n then r else n) do
             Array.write (r * n + c) zero (ref mut r_full)
     match mode with
     | QrMode.Complete -> (q_full, r_full)
@@ -2453,39 +2453,39 @@ def qr :: Elementary<'a> => own QrMode -> ref Tensor.View<'a> -> Result<(Tensor<
         let r_sh = append_dims (ref batch_sh) [r_rows, n]
         if batch_n == 0 then Result.Ok (Tensor.of_array q_sh [], Tensor.of_array r_sh [])
         else
-            let zero: 'a = 0i64 as 'a
+            let zero: 'a = 0il as 'a
             let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut q_out = new ['a](batch_n * m * q_cols, \_ -> zero)
             let mut r_out = new ['a](batch_n * r_rows * n, \_ -> zero)
-            for b in 0i64 ..< batch_n do
+            for b in 0il ..< batch_n do
                 let sub = Array.sub (b * m * n) (m * n) pd
                 let (qb, rb) = qr_2d_core mode m n (ref sub)
-                for i in 0i64 ..< (m * q_cols) do Array.write (b * m * q_cols + i) qb[i] (ref mut q_out)
-                for i in 0i64 ..< (r_rows * n) do Array.write (b * r_rows * n + i) rb[i] (ref mut r_out)
+                for i in 0il ..< (m * q_cols) do Array.write (b * m * q_cols + i) qb[i] (ref mut q_out)
+                for i in 0il ..< (r_rows * n) do Array.write (b * r_rows * n + i) rb[i] (ref mut r_out)
             Result.Ok (Tensor.of_array q_sh q_out, Tensor.of_array r_sh r_out)
 
 private def solve_tri_2d_core :: Elementary<'a> => own Triangle -> own bool -> own i64 -> own i64 -> ref ['a] -> ref ['a] -> Result<['a], Error> = \tri unit_diag n nrhs t_mat rhs ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
     if n == 0 || nrhs == 0 then Result.Ok []
     else
         let mut x = Array.copy rhs
         let mut ok = true
         match tri with
         | Triangle.Lower ->
-            for i in 0i64 ..< n do
+            for i in 0il ..< n do
                 if ok then
                     let diag = if unit_diag then one else t_mat[i * n + i]
                     if !unit_diag && (diag == zero || Math.is_nan diag) then
                         ok = false
                     else
-                        for k in 0i64 ..< i do
+                        for k in 0il ..< i do
                             if Math.is_nan t_mat[i * n + k] then ok = false
                         if ok then
-                            for col in 0i64 ..< nrhs do
+                            for col in 0il ..< nrhs do
                                 let mut s = x[i * nrhs + col]
-                                for k in 0i64 ..< i do
+                                for k in 0il ..< i do
                                     s = s - t_mat[i * n + k] * x[k * nrhs + col]
                                 let val = if unit_diag then s else s / diag
                                 Array.write (i * nrhs + col) val (ref mut x)
@@ -2501,7 +2501,7 @@ private def solve_tri_2d_core :: Elementary<'a> => own Triangle -> own bool -> o
                     for k in (i + 1) ..< n do
                         if Math.is_nan t_mat[i * n + k] then ok = false
                     if ok then
-                        for col in 0i64 ..< nrhs do
+                        for col in 0il ..< nrhs do
                             let mut s = x[i * nrhs + col]
                             for k in (i + 1) ..< n do
                                 s = s - t_mat[i * n + k] * x[k * nrhs + col]
@@ -2511,15 +2511,15 @@ private def solve_tri_2d_core :: Elementary<'a> => own Triangle -> own bool -> o
 
 // Whether some pivot `U[k, k]` is not larger than `4 * n * eps * (|L| * |U|)[k, k]`, a multiple of its own rounding error.
 private def lost_pivot :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] -> bool = \n l u ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
     let tol = machine_eps () * ((4 * n) as 'a)
     let mut lost = false
-    for k in 0i64 ..< n do
+    for k in 0il ..< n do
         let piv = Math.abs u[k * n + k]
         let mut scale = piv
         let mut sum = if piv > zero then one else zero
-        for j in 0i64 ..< k do
+        for j in 0il ..< k do
             let term = Math.abs l[k * n + j] * Math.abs u[j * n + k]
             if term > scale then
                 sum = sum * (scale / term) + one
@@ -2585,10 +2585,10 @@ def solve_triangular :: Elementary<'a> => own Triangle -> own bool -> ref Tensor
         let out_sh = if is_vec then append_dims (ref batch) [n] else append_dims (ref batch) [n, nrhs]
         if batch_n == 0 || n == 0 || nrhs == 0 then Result.Ok (Tensor.of_array out_sh [])
         else
-            let zero: 'a = 0i64 as 'a
+            let zero: 'a = 0il as 'a
             let mut out = new ['a](batch_n * n * nrhs, \_ -> zero)
             let mut err: Maybe<Error> = Maybe.None
-            for b in 0i64 ..< batch_n do
+            for b in 0il ..< batch_n do
                 match err with
                 | Maybe.Some _ -> ()
                 | Maybe.None ->
@@ -2597,7 +2597,7 @@ def solve_triangular :: Elementary<'a> => own Triangle -> own bool -> ref Tensor
                     match solve_tri_2d_core tri unit_diagonal n nrhs (ref t_sub) (ref r_sub) with
                     | Result.Error e -> err = Maybe.Some e
                     | Result.Ok xb ->
-                        for i in 0i64 ..< (n * nrhs) do
+                        for i in 0il ..< (n * nrhs) do
                             Array.write (b * n * nrhs + i) xb[i] (ref mut out)
             match err with
             | Maybe.Some e -> Result.Error e
@@ -2653,10 +2653,10 @@ def lu_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> 
                     let out_sh = if is_vec then append_dims (ref batch) [n] else append_dims (ref batch) [n, nrhs]
                     if batch_n == 0 || n == 0 || nrhs == 0 then Result.Ok (Tensor.of_array out_sh [])
                     else
-                        let zero: 'a = 0i64 as 'a
+                        let zero: 'a = 0il as 'a
                         let mut out = new ['a](batch_n * n * nrhs, \_ -> zero)
                         let mut err: Maybe<Error> = Maybe.None
-                        for b in 0i64 ..< batch_n do
+                        for b in 0il ..< batch_n do
                             match err with
                             | Maybe.Some _ -> ()
                             | Maybe.None ->
@@ -2676,7 +2676,7 @@ def lu_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> 
                                         match solve_tri_2d_core Triangle.Upper false n nrhs (ref u_sub) (ref y) with
                                         | Result.Error e -> err = Maybe.Some e
                                         | Result.Ok xb ->
-                                            for i in 0i64 ..< (n * nrhs) do
+                                            for i in 0il ..< (n * nrhs) do
                                                 Array.write (b * n * nrhs + i) xb[i] (ref mut out)
                         match err with
                         | Maybe.Some e -> Result.Error e
@@ -2707,10 +2707,10 @@ def cholesky_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'
         let out_sh = if is_vec then append_dims (ref batch) [n] else append_dims (ref batch) [n, nrhs]
         if batch_n == 0 || n == 0 || nrhs == 0 then Result.Ok (Tensor.of_array out_sh [])
         else
-            let zero: 'a = 0i64 as 'a
+            let zero: 'a = 0il as 'a
             let mut out = new ['a](batch_n * n * nrhs, \_ -> zero)
             let mut err: Maybe<Error> = Maybe.None
-            for b in 0i64 ..< batch_n do
+            for b in 0il ..< batch_n do
                 match err with
                 | Maybe.Some _ -> ()
                 | Maybe.None ->
@@ -2723,7 +2723,7 @@ def cholesky_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'
                         match solve_tri_2d_core Triangle.Upper false n nrhs (ref lt_sub) (ref y) with
                         | Result.Error e -> err = Maybe.Some e
                         | Result.Ok xb ->
-                            for i in 0i64 ..< (n * nrhs) do
+                            for i in 0il ..< (n * nrhs) do
                                 Array.write (b * n * nrhs + i) xb[i] (ref mut out)
             match err with
             | Maybe.Some e -> Result.Error e
@@ -2799,20 +2799,20 @@ def slogdet :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Ten
         if batch_n == 0 then
             Result.Ok (Tensor.of_array (Array.copy (ref batch_sh)) [], Tensor.of_array batch_sh [])
         else
-            let zero: 'a = 0i64 as 'a
-            let one: 'a = 1i64 as 'a
+            let zero: 'a = 0il as 'a
+            let one: 'a = 1il as 'a
             let neg_inf: 'a = (zero - one) / zero
             let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut signs = new ['a](batch_n, \_ -> one)
             let mut logs = new ['a](batch_n, \_ -> zero)
-            for b in 0i64 ..< batch_n do
+            for b in 0il ..< batch_n do
                 if n > 0 then
                     let sub = Array.sub (b * n * n) (n * n) pd
                     let (_, _, u_mat, _, swaps) = lu_2d_core n n (ref sub)
                     let mut sgn: 'a = if swaps % 2 == 0 then one else zero - one
                     let mut log_acc = zero
-                    for i in 0i64 ..< n do
+                    for i in 0il ..< n do
                         let d = u_mat[i * n + i]
                         if Math.is_nan d then
                             sgn = zero / zero
@@ -2848,8 +2848,8 @@ def det :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = 
         let batch_n = prod_shape (ref batch_sh)
         if batch_n == 0 then Result.Ok (Tensor.of_array batch_sh [])
         else
-            let zero: 'a = 0i64 as 'a
-            let one: 'a = 1i64 as 'a
+            let zero: 'a = 0il as 'a
+            let one: 'a = 1il as 'a
             let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let out = new ['a](batch_n, \b ->
@@ -2858,7 +2858,7 @@ def det :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = 
                     let sub = Array.sub (b * n * n) (n * n) pd
                     let (_, _, u_mat, _, swaps) = lu_2d_core n n (ref sub)
                     let mut prod = if swaps % 2 == 0 then one else zero - one
-                    for i in 0i64 ..< n do
+                    for i in 0il ..< n do
                         prod = prod * u_mat[i * n + i]
                     prod)
             Result.Ok (Tensor.of_array batch_sh out)
@@ -2903,8 +2903,8 @@ def matrix_power :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<T
                 let mut acc = id_bcast
                 let mut has_acc = false
                 let mut base = base_init
-                while exp_left > 0i64u do
-                    if exp_left % 2i64u == 1i64u then
+                while exp_left > 0ul do
+                    if exp_left % 2ul == 1ul then
                         if !has_acc then
                             acc = Tensor.clone (ref base)
                             has_acc = true
@@ -2912,16 +2912,16 @@ def matrix_power :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<T
                             match mul_owned_tensors (ref acc) (ref base) with
                             | Result.Ok nxt -> acc = nxt
                             | Result.Error _ -> ()
-                    exp_left = exp_left / 2i64u
-                    if exp_left > 0i64u then
+                    exp_left = exp_left / 2ul
+                    if exp_left > 0ul then
                         match mul_owned_tensors (ref base) (ref base) with
                         | Result.Ok sq -> base = sq
                         | Result.Error _ -> ()
                 Result.Ok acc
 
 private def slice_vec_norm :: Elementary<'a> => own VectorNorm -> ref ['a] -> 'a = \ord values ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
     if values.length == 0 then zero
     else
         match ord with
@@ -2940,14 +2940,14 @@ private def slice_vec_norm :: Elementary<'a> => own VectorNorm -> ref ['a] -> 'a
                 scale * Math.sqrt sum_sq
         | VectorNorm.Inf ->
             let mut mx = Math.abs values[0]
-            for i in 1i64 ..< values.length do
+            for i in 1il ..< values.length do
                 let a = Math.abs values[i]
                 if Math.is_nan a then mx = a
                 elif !(Math.is_nan mx) && a > mx then mx = a
             mx
         | VectorNorm.NegInf ->
             let mut mn = Math.abs values[0]
-            for i in 1i64 ..< values.length do
+            for i in 1il ..< values.length do
                 let a = Math.abs values[i]
                 if Math.is_nan a then mn = a
                 elif !(Math.is_nan mn) && a < mn then mn = a
@@ -2987,7 +2987,7 @@ def vector_norm :: Elementary<'a> => own VectorNorm -> own Maybe<i64> -> own boo
         match ord with
         | VectorNorm.P p -> !(Math.is_nan p) && p > 0.0
         | _ -> true
-    if !valid_p then Result.Error (Error.InvalidRank (- 1))
+    if !valid_p then Result.Error (Error.InvalidRank (-1))
     else
         let sh = Tensor.shape view
         match axis with
@@ -3017,7 +3017,7 @@ def vector_norm :: Elementary<'a> => own VectorNorm -> own Maybe<i64> -> own boo
                     let ax_st = v_st[ax]
                     let out_data = new ['a](out_len, \idx ->
                         let mut base = v_off
-                        for r in 0i64 ..< rem_rank do
+                        for r in 0il ..< rem_rank do
                             let c = (idx / rem_strides[r]) % rem_sh[r]
                             base = base + c * v_st[rem_axes[r]]
                         let line: ['a] =
@@ -3033,9 +3033,9 @@ def vector_norm :: Elementary<'a> => own VectorNorm -> own Maybe<i64> -> own boo
 
 // Tall (`m >= n`) one-sided Hestenes-Jacobi SVD returning `(U [m * u_cols], S [n], Vt [n * n])`.
 private def svd_tall_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64 -> ref ['a] -> Result<(['a] * ['a] * ['a]), Error> = \full_matrices m n src ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
-    let two: 'a = 2i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
+    let two: 'a = 2il as 'a
     let u_cols = if full_matrices then m else n
     if n == 0 then
         let u_id = new ['a](m * u_cols, \idx -> if idx / u_cols == idx % u_cols then one else zero)
@@ -3058,12 +3058,12 @@ private def svd_tall_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64
             while sweep < max_sweeps && !converged do
                 sweep = sweep + 1
                 let mut rotated = false
-                for p in 0i64 ..< (n - 1) do
+                for p in 0il ..< (n - 1) do
                     for q in (p + 1) ..< n do
                         let mut alpha = zero
                         let mut beta = zero
                         let mut gamma = zero
-                        for i in 0i64 ..< m do
+                        for i in 0il ..< m do
                             let wp = w[i * n + p]
                             let wq = w[i * n + q]
                             alpha = alpha + wp * wp
@@ -3077,12 +3077,12 @@ private def svd_tall_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64
                             let t = sgn_z / (Math.abs zeta + Math.hypot one zeta)
                             let c = one / Math.hypot one t
                             let s = c * t
-                            for i in 0i64 ..< m do
+                            for i in 0il ..< m do
                                 let wp = w[i * n + p]
                                 let wq = w[i * n + q]
                                 Array.write (i * n + p) (c * wp - s * wq) (ref mut w)
                                 Array.write (i * n + q) (s * wp + c * wq) (ref mut w)
-                            for i in 0i64 ..< n do
+                            for i in 0il ..< n do
                                 let vp = v_mat[i * n + p]
                                 let vq = v_mat[i * n + q]
                                 Array.write (i * n + p) (c * vp - s * vq) (ref mut v_mat)
@@ -3092,7 +3092,7 @@ private def svd_tall_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64
             else
                 let raw_s = new ['a](n, \j ->
                     let mut col_nrm = zero
-                    for i in 0i64 ..< m do
+                    for i in 0il ..< m do
                         col_nrm = Math.hypot col_nrm w[i * n + j]
                     col_nrm)
                 let idx_init = new [i64](n, \j -> j)
@@ -3107,20 +3107,20 @@ private def svd_tall_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64
                 // Build orthonormal U columns (`m x u_cols`) with two-pass Gram-Schmidt completion for nullspace.
                 let mut u_mat = new ['a](m * u_cols, \_ -> zero)
                 let mut filled = 0
-                for j in 0i64 ..< n do
+                for j in 0il ..< n do
                     let orig = order[j]
                     let sj = raw_s[orig]
                     if sj > rank_tol && sj > zero then
                         let mut col_vec = new ['a](m, \i -> w[i * n + orig] / sj)
                         // Re-orthogonalize against previous columns for tight orthogonality.
-                        for prev in 0i64 ..< filled do
+                        for prev in 0il ..< filled do
                             let mut proj = zero
-                            for i in 0i64 ..< m do proj = proj + u_mat[i * u_cols + prev] * col_vec[i]
-                            for i in 0i64 ..< m do Array.write i (col_vec[i] - proj * u_mat[i * u_cols + prev]) (ref mut col_vec)
+                            for i in 0il ..< m do proj = proj + u_mat[i * u_cols + prev] * col_vec[i]
+                            for i in 0il ..< m do Array.write i (col_vec[i] - proj * u_mat[i * u_cols + prev]) (ref mut col_vec)
                         let mut nrm = zero
                         for x in ref col_vec do nrm = Math.hypot nrm x
                         if nrm > zero then
-                            for i in 0i64 ..< m do
+                            for i in 0il ..< m do
                                 Array.write (i * u_cols + filled) (col_vec[i] / nrm) (ref mut u_mat)
                             filled = filled + 1
                 // Complete remaining `filled ..< u_cols` orthonormal columns from standard basis `e_0 .. e_{m-1}`.
@@ -3128,15 +3128,15 @@ private def svd_tall_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64
                 while filled < u_cols && basis_try < m do
                     let mut cand = new ['a](m, \i -> if i == basis_try then one else zero)
                     basis_try = basis_try + 1
-                    for _ in 0i64 ..< 2 do
-                        for prev in 0i64 ..< filled do
+                    for _ in 0il ..< 2 do
+                        for prev in 0il ..< filled do
                             let mut proj = zero
-                            for i in 0i64 ..< m do proj = proj + u_mat[i * u_cols + prev] * cand[i]
-                            for i in 0i64 ..< m do Array.write i (cand[i] - proj * u_mat[i * u_cols + prev]) (ref mut cand)
+                            for i in 0il ..< m do proj = proj + u_mat[i * u_cols + prev] * cand[i]
+                            for i in 0il ..< m do Array.write i (cand[i] - proj * u_mat[i * u_cols + prev]) (ref mut cand)
                     let mut nrm = zero
                     for x in ref cand do nrm = Math.hypot nrm x
                     if nrm > eps * ((if m > 1 then m else 1) as 'a) then
-                        for i in 0i64 ..< m do
+                        for i in 0il ..< m do
                             Array.write (i * u_cols + filled) (cand[i] / nrm) (ref mut u_mat)
                         filled = filled + 1
                 // If rank deficiency skipped columns inside `0 ..< n`, realign active singular vectors with their indices:
@@ -3213,14 +3213,14 @@ def svd :: Elementary<'a> => own SvdOptions -> ref Tensor.View<'a> -> Result<(Te
         if batch_n == 0 then
             Result.Ok (Tensor.of_array u_sh [], Tensor.of_array s_sh [], Tensor.of_array vt_sh [])
         else
-            let zero: 'a = 0i64 as 'a
+            let zero: 'a = 0il as 'a
             let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut u_out = new ['a](batch_n * m * u_cols, \_ -> zero)
             let mut s_out = new ['a](batch_n * k_min, \_ -> zero)
             let mut vt_out = new ['a](batch_n * vt_rows * n, \_ -> zero)
             let mut err: Maybe<Error> = Maybe.None
-            for b in 0i64 ..< batch_n do
+            for b in 0il ..< batch_n do
                 match err with
                 | Maybe.Some _ -> ()
                 | Maybe.None ->
@@ -3228,9 +3228,9 @@ def svd :: Elementary<'a> => own SvdOptions -> ref Tensor.View<'a> -> Result<(Te
                     match svd_2d_core opts.full_matrices m n (ref sub) with
                     | Result.Error e -> err = Maybe.Some e
                     | Result.Ok (ub, sb, vtb) ->
-                        for i in 0i64 ..< (m * u_cols) do Array.write (b * m * u_cols + i) ub[i] (ref mut u_out)
-                        for i in 0i64 ..< k_min do Array.write (b * k_min + i) sb[i] (ref mut s_out)
-                        for i in 0i64 ..< (vt_rows * n) do Array.write (b * vt_rows * n + i) vtb[i] (ref mut vt_out)
+                        for i in 0il ..< (m * u_cols) do Array.write (b * m * u_cols + i) ub[i] (ref mut u_out)
+                        for i in 0il ..< k_min do Array.write (b * k_min + i) sb[i] (ref mut s_out)
+                        for i in 0il ..< (vt_rows * n) do Array.write (b * vt_rows * n + i) vtb[i] (ref mut vt_out)
             match err with
             | Maybe.Some e -> Result.Error e
             | Maybe.None -> Result.Ok (Tensor.of_array u_sh u_out, Tensor.of_array s_sh s_out, Tensor.of_array vt_sh vt_out)
@@ -3282,19 +3282,19 @@ def pinv :: Elementary<'a> => own 'a -> ref Tensor.View<'a> -> Result<Tensor<'a>
             let out_sh = append_dims (ref batch_sh) [n, m]
             if batch_n == 0 || m == 0 || n == 0 then Result.Ok (Tensor.of_array out_sh [])
             else
-                let zero: 'a = 0i64 as 'a
-                let one: 'a = 1i64 as 'a
+                let zero: 'a = 0il as 'a
+                let one: 'a = 1il as 'a
                 let ud = Tensor.as_array (ref u)
                 let sd = Tensor.as_array (ref s)
                 let vtd = Tensor.as_array (ref vt)
                 let mut out = new ['a](batch_n * n * m, \_ -> zero)
-                for b in 0i64 ..< batch_n do
+                for b in 0il ..< batch_n do
                     let s_max = sd[b * k]
                     let cutoff = rcond * s_max
-                    for i in 0i64 ..< n do
-                        for j in 0i64 ..< m do
+                    for i in 0il ..< n do
+                        for j in 0il ..< m do
                             let mut acc = zero
-                            for r in 0i64 ..< k do
+                            for r in 0il ..< k do
                                 let sv = sd[b * k + r]
                                 if sv > cutoff && sv > zero then
                                     // V[i, r] = Vt[r, i], U^T[r, j] = U[j, r]
@@ -3325,7 +3325,7 @@ def matrix_rank :: Elementary<'a> => own 'a -> ref Tensor.View<'a> -> Result<Ten
             let max_mn = if m >= n then m else n
             let batch_sh = Array.sub 0 (rank - 2) sh
             let batch_n = prod_shape (ref batch_sh)
-            let zero: 'a = 0i64 as 'a
+            let zero: 'a = 0il as 'a
             let eps = machine_eps ()
             let sd = Tensor.as_array (ref s)
             let counts = new [i64](batch_n, \b ->
@@ -3334,7 +3334,7 @@ def matrix_rank :: Elementary<'a> => own 'a -> ref Tensor.View<'a> -> Result<Ten
                     let s0 = sd[b * k]
                     let thresh = if tol > zero then tol else (max_mn as 'a) * eps * s0
                     let mut cnt = 0
-                    for r in 0i64 ..< k do
+                    for r in 0il ..< k do
                         if sd[b * k + r] > thresh then cnt = cnt + 1
                     cnt)
             Result.Ok (Tensor.of_array batch_sh counts)
@@ -3359,7 +3359,7 @@ def matrix_norm :: Elementary<'a> => own MatrixNorm -> ref Tensor.View<'a> -> Re
         let batch_n = prod_shape (ref batch_sh)
         if batch_n == 0 then Result.Ok (Tensor.of_array batch_sh [])
         else
-            let zero: 'a = 0i64 as 'a
+            let zero: 'a = 0il as 'a
             match ord with
             | MatrixNorm.Frobenius ->
                 let packed = Tensor.own view
@@ -3373,9 +3373,9 @@ def matrix_norm :: Elementary<'a> => own MatrixNorm -> ref Tensor.View<'a> -> Re
                 let pd = Tensor.as_array (ref packed)
                 let out = new ['a](batch_n, \b ->
                     let mut best = zero
-                    for col in 0i64 ..< n do
+                    for col in 0il ..< n do
                         let mut col_sum = zero
-                        for row in 0i64 ..< m do
+                        for row in 0il ..< m do
                             col_sum = col_sum + Math.abs pd[b * m * n + row * n + col]
                         if col == 0 || col_sum > best || Math.is_nan col_sum then best = col_sum
                     best)
@@ -3385,9 +3385,9 @@ def matrix_norm :: Elementary<'a> => own MatrixNorm -> ref Tensor.View<'a> -> Re
                 let pd = Tensor.as_array (ref packed)
                 let out = new ['a](batch_n, \b ->
                     let mut best = zero
-                    for row in 0i64 ..< m do
+                    for row in 0il ..< m do
                         let mut row_sum = zero
-                        for col in 0i64 ..< n do
+                        for col in 0il ..< n do
                             row_sum = row_sum + Math.abs pd[b * m * n + row * n + col]
                         if row == 0 || row_sum > best || Math.is_nan row_sum then best = row_sum
                     best)
@@ -3397,7 +3397,7 @@ def matrix_norm :: Elementary<'a> => own MatrixNorm -> ref Tensor.View<'a> -> Re
                 | Result.Error e -> Result.Error e
                 | Result.Ok s ->
                     let sv = Tensor.view (ref s)
-                    Result.Ok (Tensor.sum_axis (- 1) (ref sv))
+                    Result.Ok (Tensor.sum_axis (-1) (ref sv))
             | MatrixNorm.Spectral ->
                 match svdvals view with
                 | Result.Error e -> Result.Error e
@@ -3433,8 +3433,8 @@ def cond :: Elementary<'a> => own MatrixNorm -> ref Tensor.View<'a> -> Result<Te
                 | Result.Ok s ->
                     let batch_sh = Array.sub 0 (rank - 2) sh
                     let batch_n = prod_shape (ref batch_sh)
-                    let zero: 'a = 0i64 as 'a
-                    let one: 'a = 1i64 as 'a
+                    let zero: 'a = 0il as 'a
+                    let one: 'a = 1il as 'a
                     let pos_inf: 'a = one / zero
                     let sd = Tensor.as_array (ref s)
                     let out = new ['a](batch_n, \b ->
@@ -3493,8 +3493,8 @@ def lstsq :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Res
             match svd (SvdOptions { full_matrices: false }) coeff with
             | Result.Error e -> Result.Error e
             | Result.Ok (u, s, vt) ->
-                let zero: 'a = 0i64 as 'a
-                let one: 'a = 1i64 as 'a
+                let zero: 'a = 0il as 'a
+                let one: 'a = 1il as 'a
                 let eps = machine_eps ()
                 let k = if m <= n then m else n
                 let max_mn = if m >= n then m else n
@@ -3506,18 +3506,18 @@ def lstsq :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Res
                 let s0 = if k > 0 then sd[0] else zero
                 let thresh = (max_mn as 'a) * eps * s0
                 let mut rnk = 0
-                for r in 0i64 ..< k do
+                for r in 0il ..< k do
                     if sd[r] > thresh then rnk = rnk + 1
                 // `X = V * diag(1/s_r) * U^T * B` (`[n, nrhs]`)
                 let mut x_data = new ['a](n * nrhs, \_ -> zero)
-                for col in 0i64 ..< nrhs do
-                    for r in 0i64 ..< k do
+                for col in 0il ..< nrhs do
+                    for r in 0il ..< k do
                         if sd[r] > thresh && sd[r] > zero then
                             let mut ut_b = zero
-                            for i in 0i64 ..< m do
+                            for i in 0il ..< m do
                                 ut_b = ut_b + ud[i * k + r] * bd[i * nrhs + col]
                             let coeff_r = ut_b / sd[r]
-                            for j in 0i64 ..< n do
+                            for j in 0il ..< n do
                                 let cur = x_data[j * nrhs + col]
                                 Array.write (j * nrhs + col) (cur + vtd[r * n + j] * coeff_r) (ref mut x_data)
                 let sol_sh = if is_vec then [n] else [n, nrhs]
@@ -3529,9 +3529,9 @@ def lstsq :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Res
                         let ad = Tensor.as_array (ref ap)
                         let res_vals = new ['a](nrhs, \col ->
                             let mut rss = zero
-                            for i in 0i64 ..< m do
+                            for i in 0il ..< m do
                                 let mut ax = zero
-                                for j in 0i64 ..< n do
+                                for j in 0il ..< n do
                                     ax = ax + ad[i * n + j] * x_data[j * nrhs + col]
                                 let diff = ax - bd[i * nrhs + col]
                                 rss = rss + diff * diff
@@ -3551,9 +3551,9 @@ def lstsq :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Res
 // Implicit QL with Wilkinson shift on real symmetric tridiagonal `(d [n], e [n])` (`e[n-1] = 0`),
 // accumulating orthogonal Givens rotations into `z [n * n]` and sorting eigenvalues ascending.
 private def tql2_tridiag :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] -> ref ['a] -> Result<(['a] * ['a]), Error> = \n d_in e_in z_in ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
-    let two: 'a = 2i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
+    let two: 'a = 2il as 'a
     if n == 0 then Result.Ok ([], [])
     elif n == 1 then Result.Ok (Array.copy d_in, Array.copy z_in)
     else
@@ -3564,7 +3564,7 @@ private def tql2_tridiag :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] ->
         let mut z = Array.copy z_in
         let max_iter = 40 * n
         let mut ok = true
-        for l in 0i64 ..< n do
+        for l in 0il ..< n do
             if ok then
                 let mut iter = 0
                 let mut done_l = false
@@ -3611,7 +3611,7 @@ private def tql2_tridiag :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] ->
                                 p = s * r2
                                 Array.write (i + 1) (g + p) (ref mut d)
                                 g = c * r2 - b
-                                for k in 0i64 ..< n do
+                                for k in 0il ..< n do
                                     let fz = z[k * n + i + 1]
                                     let zi = z[k * n + i]
                                     Array.write (k * n + i + 1) (s * zi + c * fz) (ref mut z)
@@ -3637,9 +3637,9 @@ private def tql2_tridiag :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] ->
 
 // Dense single-component Householder reduction of real symmetric `A` to tridiagonal `Q^T A Q = T`.
 private def eigh_2d_dense :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a] * ['a]), Error> = \n src ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
-    let two: 'a = 2i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
+    let two: 'a = 2il as 'a
     let half: 'a = one / two
     if n == 0 then Result.Ok ([], [])
     elif n == 1 then Result.Ok ([src[0]], [one])
@@ -3647,29 +3647,29 @@ private def eigh_2d_dense :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['
         let eps: 'a = machine_eps ()
         let mx = max_abs_slice src
         let scale_exp: i32 =
-            if mx == zero || Math.is_nan mx || Math.is_infinite mx then 0i32
+            if mx == zero || Math.is_nan mx || Math.is_infinite mx then 0i
             else
                 let (_, exp_mx) = Math.frexp mx
                 exp_mx
-        let neg_exp = 0i32 - scale_exp
+        let neg_exp = 0i - scale_exp
         let mut a = new ['a](n * n, \idx ->
             let r = idx / n
             let c = idx % n
-            let sr = if scale_exp == 0i32 then src[r * n + c] else Math.ldexp src[r * n + c] neg_exp
-            let sc = if scale_exp == 0i32 then src[c * n + r] else Math.ldexp src[c * n + r] neg_exp
+            let sr = if scale_exp == 0i then src[r * n + c] else Math.ldexp src[r * n + c] neg_exp
+            let sc = if scale_exp == 0i then src[c * n + r] else Math.ldexp src[c * n + r] neg_exp
             half * (sr + sc))
         let mut q = new ['a](n * n, \idx -> if idx / n == idx % n then one else zero)
-        for k in 0i64 ..< (n - 2) do
+        for k in 0il ..< (n - 2) do
             let v_len = n - (k + 1)
             let mut sigma = zero
-            for i in 0i64 ..< v_len do
+            for i in 0il ..< v_len do
                 sigma = Math.hypot sigma a[(k + 1 + i) * n + k]
             if sigma > zero then
                 let up = lift eps sigma
                 let sigma_scaled =
                     if up > one then
                         let mut s = zero
-                        for i in 0i64 ..< v_len do
+                        for i in 0il ..< v_len do
                             s = Math.hypot s (a[(k + 1 + i) * n + k] * up)
                         s
                     else sigma
@@ -3680,35 +3680,35 @@ private def eigh_2d_dense :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['
                 let mut norm_v = zero
                 for x in ref v do norm_v = Math.hypot norm_v x
                 if norm_v > zero then
-                    for i in 0i64 ..< v_len do Array.write i (v[i] / norm_v) (ref mut v)
+                    for i in 0il ..< v_len do Array.write i (v[i] / norm_v) (ref mut v)
                     // Symmetrized similarity update: `p = 2 * A_sub * v`, `K = v^T p`, `q_vec = p - K v`,
                     // `A_sub <- A_sub - v q_vec^T - q_vec v^T`, plus column/row `k` update!
                     let p_vec = new ['a](v_len, \i ->
                         let mut acc = zero
-                        for j in 0i64 ..< v_len do
+                        for j in 0il ..< v_len do
                             acc = acc + a[(k + 1 + i) * n + (k + 1 + j)] * v[j]
                         two * acc)
                     let mut vtp = zero
-                    for i in 0i64 ..< v_len do vtp = vtp + v[i] * p_vec[i]
+                    for i in 0il ..< v_len do vtp = vtp + v[i] * p_vec[i]
                     let q_vec = new ['a](v_len, \i -> p_vec[i] - vtp * v[i])
-                    for i in 0i64 ..< v_len do
-                        for j in 0i64 ..< v_len do
+                    for i in 0il ..< v_len do
+                        for j in 0il ..< v_len do
                             let r = k + 1 + i
                             let c = k + 1 + j
                             Array.write (r * n + c) (a[r * n + c] - v[i] * q_vec[j] - q_vec[i] * v[j]) (ref mut a)
                     let alpha_unscaled = alpha / up
                     Array.write ((k + 1) * n + k) alpha_unscaled (ref mut a)
                     Array.write (k * n + (k + 1)) alpha_unscaled (ref mut a)
-                    for i in 1i64 ..< v_len do
+                    for i in 1il ..< v_len do
                         Array.write ((k + 1 + i) * n + k) zero (ref mut a)
                         Array.write (k * n + (k + 1 + i)) zero (ref mut a)
                     // Accumulate `Q <- Q * (I - 2 v v^T)` on cols `k+1 ..< n`
-                    for row in 0i64 ..< n do
+                    for row in 0il ..< n do
                         let mut dot_qv = zero
-                        for i in 0i64 ..< v_len do
+                        for i in 0il ..< v_len do
                             dot_qv = dot_qv + q[row * n + (k + 1 + i)] * v[i]
                         let sc = two * dot_qv
-                        for i in 0i64 ..< v_len do
+                        for i in 0il ..< v_len do
                             let col = k + 1 + i
                             Array.write (row * n + col) (q[row * n + col] - sc * v[i]) (ref mut q)
         let d = new ['a](n, \i -> a[i * n + i])
@@ -3716,28 +3716,28 @@ private def eigh_2d_dense :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['
         match tql2_tridiag n (ref d) (ref e) (ref q) with
         | Result.Error err -> Result.Error err
         | Result.Ok (evals, evecs) ->
-            if scale_exp == 0i32 then Result.Ok (evals, evecs)
+            if scale_exp == 0i then Result.Ok (evals, evecs)
             else
                 let scaled_evals = new ['a](n, \i -> Math.ldexp evals[i] scale_exp)
                 Result.Ok (scaled_evals, evecs)
 
 // Partition real symmetric `A` into connected components so independent small blocks keep their own scale (GD45).
 private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a] * ['a]), Error> = \n src ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
     if n == 0 then Result.Ok ([], [])
     elif n == 1 then Result.Ok ([src[0]], [one])
     else
         let mut visited = new [bool](n, \_ -> false)
-        let mut queue = new [i64](n, \_ -> 0i64)
+        let mut queue = new [i64](n, \_ -> 0il)
         Array.write 0 true (ref mut visited)
-        Array.write 0 0i64 (ref mut queue)
-        let mut head = 0i64
-        let mut tail = 1i64
+        Array.write 0 0il (ref mut queue)
+        let mut head = 0il
+        let mut tail = 1il
         while head < tail do
             let u = queue[head]
             head = head + 1
-            for v in 0i64 ..< n do
+            for v in 0il ..< n do
                 if !visited[v] && u != v && (src[u * n + v] != zero || src[v * n + u] != zero) then
                     Array.write v true (ref mut visited)
                     Array.write tail v (ref mut queue)
@@ -3746,10 +3746,10 @@ private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a
         else
             let mut evals = new ['a](n, \_ -> zero)
             let mut evecs = new ['a](n * n, \_ -> zero)
-            let mut offset = 0i64
+            let mut offset = 0il
             let mut err: Maybe<Error> = Maybe.None
             let mut first_done = false
-            for start in 0i64 ..< n do
+            for start in 0il ..< n do
                 match err with
                 | Maybe.Some _ -> ()
                 | Maybe.None ->
@@ -3761,12 +3761,12 @@ private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a
                             else
                                 Array.write start true (ref mut visited)
                                 Array.write 0 start (ref mut queue)
-                                let mut h = 0i64
-                                let mut t = 1i64
+                                let mut h = 0il
+                                let mut t = 1il
                                 while h < t do
                                     let u = queue[h]
                                     h = h + 1
-                                    for v in 0i64 ..< n do
+                                    for v in 0il ..< n do
                                         if !visited[v] && u != v && (src[u * n + v] != zero || src[v * n + u] != zero) then
                                             Array.write v true (ref mut visited)
                                             Array.write t v (ref mut queue)
@@ -3782,15 +3782,15 @@ private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a
                             match eigh_2d_dense m (ref sub) with
                             | Result.Error e -> err = Maybe.Some e
                             | Result.Ok (bw, bv) ->
-                                for c in 0i64 ..< m do
+                                for c in 0il ..< m do
                                     Array.write (offset + c) bw[c] (ref mut evals)
-                                    for r in 0i64 ..< m do
+                                    for r in 0il ..< m do
                                         Array.write (queue[r] * n + (offset + c)) bv[r * m + c] (ref mut evecs)
                                 offset = offset + m
             match err with
             | Maybe.Some e -> Result.Error e
             | Maybe.None ->
-                for i in 0i64 ..< (n - 1) do
+                for i in 0il ..< (n - 1) do
                     let mut best = i
                     for j in (i + 1) ..< n do
                         if evals[j] < evals[best] then best = j
@@ -3798,7 +3798,7 @@ private def eigh_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a
                         let tmp = evals[i]
                         Array.write i evals[best] (ref mut evals)
                         Array.write best tmp (ref mut evals)
-                        for r in 0i64 ..< n do
+                        for r in 0il ..< n do
                             let tv = evecs[r * n + i]
                             Array.write (r * n + i) evecs[r * n + best] (ref mut evecs)
                             Array.write (r * n + best) tv (ref mut evecs)
@@ -3830,13 +3830,13 @@ def eigh :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor
         let v_sh = Array.copy sh
         if batch_n == 0 || n == 0 then Result.Ok (Tensor.of_array w_sh [], Tensor.of_array v_sh [])
         else
-            let zero: 'a = 0i64 as 'a
+            let zero: 'a = 0il as 'a
             let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut w_out = new ['a](batch_n * n, \_ -> zero)
             let mut v_out = new ['a](batch_n * n * n, \_ -> zero)
             let mut err: Maybe<Error> = Maybe.None
-            for b in 0i64 ..< batch_n do
+            for b in 0il ..< batch_n do
                 match err with
                 | Maybe.Some _ -> ()
                 | Maybe.None ->
@@ -3844,8 +3844,8 @@ def eigh :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Tensor
                     match eigh_2d_core n (ref sub) with
                     | Result.Error e -> err = Maybe.Some e
                     | Result.Ok (wb, vb) ->
-                        for i in 0i64 ..< n do Array.write (b * n + i) wb[i] (ref mut w_out)
-                        for i in 0i64 ..< (n * n) do Array.write (b * n * n + i) vb[i] (ref mut v_out)
+                        for i in 0il ..< n do Array.write (b * n + i) wb[i] (ref mut w_out)
+                        for i in 0il ..< (n * n) do Array.write (b * n * n + i) vb[i] (ref mut v_out)
             match err with
             | Maybe.Some e -> Result.Error e
             | Maybe.None -> Result.Ok (Tensor.of_array w_sh w_out, Tensor.of_array v_sh v_out)
@@ -3870,9 +3870,9 @@ def eigvalsh :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Erro
 
 // Dense single-component complex Hermitian tridiagonalization + diagonal unitary phase normalization + real `tql2`.
 private def eigh_complex_2d_dense :: (Elementary<'a>, Neg<'a>) => own i64 -> ref [Complex<'a>] -> Result<(['a] * [Complex<'a>]), Error> = \n src ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
-    let two: 'a = 2i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
+    let two: 'a = 2il as 'a
     let half: 'a = one / two
     let z0: Complex<'a> = Complex.zero ()
     let z1: Complex<'a> = Complex.one ()
@@ -3889,38 +3889,38 @@ private def eigh_complex_2d_dense :: (Elementary<'a>, Neg<'a>) => own i64 -> ref
             if Math.is_nan ai then mx = ai
             elif !(Math.is_nan mx) && ai > mx then mx = ai
         let scale_exp: i32 =
-            if mx == zero || Math.is_nan mx || Math.is_infinite mx then 0i32
+            if mx == zero || Math.is_nan mx || Math.is_infinite mx then 0i
             else
                 let (_, exp_mx) = Math.frexp mx
                 exp_mx
-        let neg_exp = 0i32 - scale_exp
+        let neg_exp = 0i - scale_exp
         // Hermitianize `H <- 0.5 * (H + H^*)` (`np.linalg.eigh` convention).
         let mut h = new [Complex<'a>](n * n, \idx ->
             let r = idx / n
             let c = idx % n
             if r == c then
-                let dre = if scale_exp == 0i32 then src[idx].re else Math.ldexp src[idx].re neg_exp
+                let dre = if scale_exp == 0i then src[idx].re else Math.ldexp src[idx].re neg_exp
                 Complex.of dre zero
             else
                 let a = src[r * n + c]
                 let b = src[c * n + r]
-                let are = if scale_exp == 0i32 then a.re else Math.ldexp a.re neg_exp
-                let aim = if scale_exp == 0i32 then a.im else Math.ldexp a.im neg_exp
-                let bre = if scale_exp == 0i32 then b.re else Math.ldexp b.re neg_exp
-                let bim = if scale_exp == 0i32 then b.im else Math.ldexp b.im neg_exp
+                let are = if scale_exp == 0i then a.re else Math.ldexp a.re neg_exp
+                let aim = if scale_exp == 0i then a.im else Math.ldexp a.im neg_exp
+                let bre = if scale_exp == 0i then b.re else Math.ldexp b.re neg_exp
+                let bim = if scale_exp == 0i then b.im else Math.ldexp b.im neg_exp
                 Complex.of (half * (are + bre)) (half * (aim - bim)))
         let mut q = new [Complex<'a>](n * n, \idx -> if idx / n == idx % n then z1 else z0)
-        for k in 0i64 ..< (n - 2) do
+        for k in 0il ..< (n - 2) do
             let v_len = n - (k + 1)
             let mut sigma = zero
-            for i in 0i64 ..< v_len do
+            for i in 0il ..< v_len do
                 sigma = Math.hypot sigma (Complex.abs (ref h[(k + 1 + i) * n + k]))
             if sigma > zero then
                 let up = lift eps sigma
                 let sigma_scaled =
                     if up > one then
                         let mut s = zero
-                        for i in 0i64 ..< v_len do
+                        for i in 0il ..< v_len do
                             let hij = h[(k + 1 + i) * n + k]
                             let scaled_hij = Complex.of (hij.re * up) (hij.im * up)
                             s = Math.hypot s (Complex.abs (ref scaled_hij))
@@ -3941,25 +3941,25 @@ private def eigh_complex_2d_dense :: (Elementary<'a>, Neg<'a>) => own i64 -> ref
                 let mut norm_v = zero
                 for vi in ref v do norm_v = Math.hypot norm_v (Complex.abs (ref vi))
                 if norm_v > zero then
-                    for i in 0i64 ..< v_len do
+                    for i in 0il ..< v_len do
                         Array.write i (Complex.of (v[i].re / norm_v) (v[i].im / norm_v)) (ref mut v)
                     // `P = I - 2 v v^*`: `p = 2 H_sub v`, `v^* p` (real for Hermitian `H_sub`!), `w_vec = p - (v^* p) v`,
                     // `H_sub <- H_sub - v w_vec^* - w_vec v^*`!
                     let p_vec = new [Complex<'a>](v_len, \i ->
                         let mut acc = z0
-                        for j in 0i64 ..< v_len do
+                        for j in 0il ..< v_len do
                             let prod = Complex.mul (ref h[(k + 1 + i) * n + (k + 1 + j)]) (ref v[j])
                             acc = Complex.add (ref acc) (ref prod)
                         Complex.of (two * acc.re) (two * acc.im))
                     let mut vhp_re = zero
-                    for i in 0i64 ..< v_len do
+                    for i in 0il ..< v_len do
                         let vc = Complex.conj (ref v[i])
                         let prod = Complex.mul (ref vc) (ref p_vec[i])
                         vhp_re = vhp_re + prod.re
                     let w_vec = new [Complex<'a>](v_len, \i ->
                         Complex.of (p_vec[i].re - vhp_re * v[i].re) (p_vec[i].im - vhp_re * v[i].im))
-                    for i in 0i64 ..< v_len do
-                        for j in 0i64 ..< v_len do
+                    for i in 0il ..< v_len do
+                        for j in 0il ..< v_len do
                             let r = k + 1 + i
                             let c = k + 1 + j
                             let wj_c = Complex.conj (ref w_vec[j])
@@ -3973,17 +3973,17 @@ private def eigh_complex_2d_dense :: (Elementary<'a>, Neg<'a>) => own i64 -> ref
                     let alpha_c = Complex.conj (ref alpha_unscaled)
                     Array.write ((k + 1) * n + k) alpha_unscaled (ref mut h)
                     Array.write (k * n + (k + 1)) alpha_c (ref mut h)
-                    for i in 1i64 ..< v_len do
+                    for i in 1il ..< v_len do
                         Array.write ((k + 1 + i) * n + k) z0 (ref mut h)
                         Array.write (k * n + (k + 1 + i)) z0 (ref mut h)
                     // `Q <- Q * (I - 2 v v^*)` on cols `k+1 ..< n`
-                    for row in 0i64 ..< n do
+                    for row in 0il ..< n do
                         let mut dot_qv = z0
-                        for i in 0i64 ..< v_len do
+                        for i in 0il ..< v_len do
                             let prod = Complex.mul (ref q[row * n + (k + 1 + i)]) (ref v[i])
                             dot_qv = Complex.add (ref dot_qv) (ref prod)
                         let sc = Complex.of (two * dot_qv.re) (two * dot_qv.im)
-                        for i in 0i64 ..< v_len do
+                        for i in 0il ..< v_len do
                             let col = k + 1 + i
                             let vi_c = Complex.conj (ref v[i])
                             let delta = Complex.mul (ref sc) (ref vi_c)
@@ -3994,7 +3994,7 @@ private def eigh_complex_2d_dense :: (Elementary<'a>, Neg<'a>) => own i64 -> ref
         // Verify: `conj(D[i] * sub[i] / |sub[i]|) * sub[i] * D[i] = |D[i]|^2 * |sub[i]|^2 / |sub[i]| = |sub[i]|`! YES!
         let mut phases = new [Complex<'a>](n, \_ -> z1)
         let mut e_real = new ['a](n, \_ -> zero)
-        for i in 0i64 ..< (n - 1) do
+        for i in 0il ..< (n - 1) do
             let sub = h[(i + 1) * n + i]
             let mag = Complex.abs (ref sub)
             Array.write i mag (ref mut e_real)
@@ -4004,9 +4004,9 @@ private def eigh_complex_2d_dense :: (Elementary<'a>, Neg<'a>) => own i64 -> ref
             else
                 Array.write (i + 1) phases[i] (ref mut phases)
         // Multiply `Q <- Q * D`
-        for col in 0i64 ..< n do
+        for col in 0il ..< n do
             let ph = phases[col]
-            for row in 0i64 ..< n do
+            for row in 0il ..< n do
                 Array.write (row * n + col) (Complex.mul (ref q[row * n + col]) (ref ph)) (ref mut q)
         let d_real = new ['a](n, \i -> h[i * n + i].re)
         let id_real = new ['a](n * n, \idx -> if idx / n == idx % n then one else zero)
@@ -4018,34 +4018,34 @@ private def eigh_complex_2d_dense :: (Elementary<'a>, Neg<'a>) => own i64 -> ref
                 let r = idx / n
                 let c = idx % n
                 let mut acc = z0
-                for k in 0i64 ..< n do
+                for k in 0il ..< n do
                     let qrk = q[r * n + k]
                     let zr = z_real[k * n + c]
                     acc = Complex.of (acc.re + qrk.re * zr) (acc.im + qrk.im * zr)
                 acc)
             let scaled_evals =
-                if scale_exp == 0i32 then evals
+                if scale_exp == 0i then evals
                 else new ['a](n, \i -> Math.ldexp evals[i] scale_exp)
             Result.Ok (scaled_evals, u_out)
 
 // Partition complex Hermitian `H` into connected components so independent small blocks keep their own scale (GD45).
 private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref [Complex<'a>] -> Result<(['a] * [Complex<'a>]), Error> = \n src ->
-    let zero: 'a = 0i64 as 'a
+    let zero: 'a = 0il as 'a
     let z0: Complex<'a> = Complex.zero ()
     let z1: Complex<'a> = Complex.one ()
     if n == 0 then Result.Ok ([], [])
     elif n == 1 then Result.Ok ([src[0].re], [z1])
     else
         let mut visited = new [bool](n, \_ -> false)
-        let mut queue = new [i64](n, \_ -> 0i64)
+        let mut queue = new [i64](n, \_ -> 0il)
         Array.write 0 true (ref mut visited)
-        Array.write 0 0i64 (ref mut queue)
-        let mut head = 0i64
-        let mut tail = 1i64
+        Array.write 0 0il (ref mut queue)
+        let mut head = 0il
+        let mut tail = 1il
         while head < tail do
             let u = queue[head]
             head = head + 1
-            for v in 0i64 ..< n do
+            for v in 0il ..< n do
                 if !visited[v] && u != v then
                     let a = src[u * n + v]
                     let b = src[v * n + u]
@@ -4057,10 +4057,10 @@ private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref 
         else
             let mut evals = new ['a](n, \_ -> zero)
             let mut evecs = new [Complex<'a>](n * n, \_ -> z0)
-            let mut offset = 0i64
+            let mut offset = 0il
             let mut err: Maybe<Error> = Maybe.None
             let mut first_done = false
-            for start in 0i64 ..< n do
+            for start in 0il ..< n do
                 match err with
                 | Maybe.Some _ -> ()
                 | Maybe.None ->
@@ -4072,12 +4072,12 @@ private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref 
                             else
                                 Array.write start true (ref mut visited)
                                 Array.write 0 start (ref mut queue)
-                                let mut h = 0i64
-                                let mut t = 1i64
+                                let mut h = 0il
+                                let mut t = 1il
                                 while h < t do
                                     let u = queue[h]
                                     h = h + 1
-                                    for v in 0i64 ..< n do
+                                    for v in 0il ..< n do
                                         if !visited[v] && u != v then
                                             let a = src[u * n + v]
                                             let b = src[v * n + u]
@@ -4096,15 +4096,15 @@ private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref 
                             match eigh_complex_2d_dense m (ref sub) with
                             | Result.Error e -> err = Maybe.Some e
                             | Result.Ok (bw, bv) ->
-                                for c in 0i64 ..< m do
+                                for c in 0il ..< m do
                                     Array.write (offset + c) bw[c] (ref mut evals)
-                                    for r in 0i64 ..< m do
+                                    for r in 0il ..< m do
                                         Array.write (queue[r] * n + (offset + c)) bv[r * m + c] (ref mut evecs)
                                 offset = offset + m
             match err with
             | Maybe.Some e -> Result.Error e
             | Maybe.None ->
-                for i in 0i64 ..< (n - 1) do
+                for i in 0il ..< (n - 1) do
                     let mut best = i
                     for j in (i + 1) ..< n do
                         if evals[j] < evals[best] then best = j
@@ -4112,7 +4112,7 @@ private def eigh_complex_2d_core :: (Elementary<'a>, Neg<'a>) => own i64 -> ref 
                         let tmp = evals[i]
                         Array.write i evals[best] (ref mut evals)
                         Array.write best tmp (ref mut evals)
-                        for r in 0i64 ..< n do
+                        for r in 0il ..< n do
                             let tv = evecs[r * n + i]
                             Array.write (r * n + i) evecs[r * n + best] (ref mut evecs)
                             Array.write (r * n + best) tv (ref mut evecs)
@@ -4144,14 +4144,14 @@ def eigh_complex :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> ->
         let u_sh = Array.copy sh
         if batch_n == 0 || n == 0 then Result.Ok (Tensor.of_array w_sh [], Tensor.of_array u_sh [])
         else
-            let zero: 'a = 0i64 as 'a
+            let zero: 'a = 0il as 'a
             let z0: Complex<'a> = Complex.zero ()
             let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut w_out = new ['a](batch_n * n, \_ -> zero)
             let mut u_out = new [Complex<'a>](batch_n * n * n, \_ -> z0)
             let mut err: Maybe<Error> = Maybe.None
-            for b in 0i64 ..< batch_n do
+            for b in 0il ..< batch_n do
                 match err with
                 | Maybe.Some _ -> ()
                 | Maybe.None ->
@@ -4159,8 +4159,8 @@ def eigh_complex :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>> ->
                     match eigh_complex_2d_core n (ref sub) with
                     | Result.Error e -> err = Maybe.Some e
                     | Result.Ok (wb, ub) ->
-                        for i in 0i64 ..< n do Array.write (b * n + i) wb[i] (ref mut w_out)
-                        for i in 0i64 ..< (n * n) do Array.write (b * n * n + i) ub[i] (ref mut u_out)
+                        for i in 0il ..< n do Array.write (b * n + i) wb[i] (ref mut w_out)
+                        for i in 0il ..< (n * n) do Array.write (b * n * n + i) ub[i] (ref mut u_out)
             match err with
             | Maybe.Some e -> Result.Error e
             | Maybe.None -> Result.Ok (Tensor.of_array w_sh w_out, Tensor.of_array u_sh u_out)
@@ -4186,8 +4186,8 @@ def eigvalsh_complex :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>
 // ---- General Real Nonsymmetric Eigenvalue Decomposition (Balance + Hessenberg + Francis Double-Shift Real Schur) ----
 
 private def max_abs_mat :: Elementary<'a> => own i64 -> ref ['a] -> 'a = \len a ->
-    let mut mx = 0i64 as 'a
-    for i in 0i64 ..< len do
+    let mut mx = 0il as 'a
+    for i in 0il ..< len do
         let ax = Math.abs a[i]
         if Math.is_nan ax then mx = ax
         elif !(Math.is_nan mx) && ax > mx then mx = ax
@@ -4196,18 +4196,18 @@ private def max_abs_mat :: Elementary<'a> => own i64 -> ref ['a] -> 'a = \len a 
 // `D^-1 A D` in place for a diagonal `D` of powers of two that gives row `i` and column `i` about the same length outside
 // the diagonal (Parlett and Reinsch, LAPACK dgebal). Returns the diagonal of `D`, `[]` for the identity. Only an underflow rounds.
 private def balance_2d_core :: Elementary<'a> => own i64 -> ref mut ['a..] -> ['a] = \n a ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
-    let two: 'a = 2i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
+    let two: 'a = 2il as 'a
     let shrink: 'a = 0.95 as 'a
     let mut d: ['a] = []
     let mut again = true
     while again do
         again = false
-        for i in 0i64 ..< n do
+        for i in 0il ..< n do
             let mut c = zero
             let mut r = zero
-            for j in 0i64 ..< n do
+            for j in 0il ..< n do
                 if j != i then
                     c = c + Math.abs a[j * n + i]
                     r = r + Math.abs a[i * n + j]
@@ -4227,7 +4227,7 @@ private def balance_2d_core :: Elementary<'a> => own i64 -> ref mut ['a..] -> ['
                     again = true
                     if d.length == 0 then d = new ['a](n, \_ -> one)
                     Array.write i di (ref mut d)
-                    for j in 0i64 ..< n do
+                    for j in 0il ..< n do
                         if j != i then
                             Array.write (i * n + j) (a[i * n + j] / f) a
                             Array.write (j * n + i) (a[j * n + i] * f) a
@@ -4236,7 +4236,7 @@ private def balance_2d_core :: Elementary<'a> => own i64 -> ref mut ['a..] -> ['
 // Whether the subdiagonal entry left of `t[i, i]` counts as zero in the active block that ends at `hi`: it is at most `least`,
 // or small next to the diagonal and without effect on the smaller of the two eigenvalues (Ahues and Tisseur, LAPACK dlahqr).
 private def negligible :: Elementary<'a> => own i64 -> ref ['a] -> own i64 -> own i64 -> own 'a -> own 'a -> bool = \n t i hi eps least ->
-    let zero: 'a = 0i64 as 'a
+    let zero: 'a = 0il as 'a
     let below = Math.abs t[i * n + (i - 1)]
     let lower = Math.abs t[i * n + i]
     let mut near = Math.abs t[(i - 1) * n + (i - 1)] + lower
@@ -4252,21 +4252,21 @@ private def negligible :: Elementary<'a> => own i64 -> ref ['a] -> own i64 -> ow
         Math.min below above * (Math.max below above / wide) <= eps * (Math.min lower gap * (Math.max lower gap / wide))
 
 private def hessenberg_2d_core :: Elementary<'a> => own bool -> own i64 -> ref mut ['a..] -> ['a] = \want_vec n h ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
-    let two: 'a = 2i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
+    let two: 'a = 2il as 'a
     let mut q: ['a] = if want_vec then new ['a](n * n, \idx -> if idx / n == idx % n then one else zero) else []
     let eps = machine_eps ()
-    for k in 0i64 ..< (n - 2) do
+    for k in 0il ..< (n - 2) do
         let v_len = n - (k + 1)
         let mut sigma = zero
-        for i in 0i64 ..< v_len do
+        for i in 0il ..< v_len do
             sigma = Math.hypot sigma h[(k + 1 + i) * n + k]
         if sigma > zero then
             let up = lift eps sigma
             if up > one then
                 sigma = zero
-                for i in 0i64 ..< v_len do
+                for i in 0il ..< v_len do
                     sigma = Math.hypot sigma (h[(k + 1 + i) * n + k] * up)
             let x0 = h[(k + 1) * n + k] * up
             let alpha = if x0 >= zero then zero - sigma else sigma
@@ -4275,45 +4275,45 @@ private def hessenberg_2d_core :: Elementary<'a> => own bool -> own i64 -> ref m
             let mut norm_v = zero
             for x in ref v do norm_v = Math.hypot norm_v x
             if norm_v > zero then
-                for i in 0i64 ..< v_len do Array.write i (v[i] / norm_v) (ref mut v)
+                for i in 0il ..< v_len do Array.write i (v[i] / norm_v) (ref mut v)
                 // Left multiply `H[k+1..n, k..n] <- (I - 2 v v^T) H[k+1..n, k..n]`
                 for col in k ..< n do
                     let mut dot_vh = zero
-                    for i in 0i64 ..< v_len do
+                    for i in 0il ..< v_len do
                         dot_vh = dot_vh + v[i] * h[(k + 1 + i) * n + col]
                     let sc = two * dot_vh
-                    for i in 0i64 ..< v_len do
+                    for i in 0il ..< v_len do
                         let row = k + 1 + i
                         Array.write (row * n + col) (h[row * n + col] - sc * v[i]) h
                 // Right multiply `H[0..n, k+1..n] <- H[0..n, k+1..n] (I - 2 v v^T)`
-                for row in 0i64 ..< n do
+                for row in 0il ..< n do
                     let mut dot_hv = zero
-                    for i in 0i64 ..< v_len do
+                    for i in 0il ..< v_len do
                         dot_hv = dot_hv + h[row * n + (k + 1 + i)] * v[i]
                     let sc = two * dot_hv
-                    for i in 0i64 ..< v_len do
+                    for i in 0il ..< v_len do
                         let col = k + 1 + i
                         Array.write (row * n + col) (h[row * n + col] - sc * v[i]) h
                 if want_vec then
                     // Accumulate `Q <- Q (I - 2 v v^T)`
-                    for row in 0i64 ..< n do
+                    for row in 0il ..< n do
                         let mut dot_qv = zero
-                        for i in 0i64 ..< v_len do
+                        for i in 0il ..< v_len do
                             dot_qv = dot_qv + q[row * n + (k + 1 + i)] * v[i]
                         let sc = two * dot_qv
-                        for i in 0i64 ..< v_len do
+                        for i in 0il ..< v_len do
                             let col = k + 1 + i
                             Array.write (row * n + col) (q[row * n + col] - sc * v[i]) (ref mut q)
-                for i in 1i64 ..< v_len do
+                for i in 1il ..< v_len do
                     Array.write ((k + 1 + i) * n + k) zero h
     q
 
 // Francis implicit double-shift QR iteration reducing upper Hessenberg `t` in place to real Schur form `A = Q * T * Q^T`.
 // When `want_vec` is false, `q` is unused and updates stay inside the active block `lo ..= hi`.
 private def real_schur_2d_core :: Elementary<'a> => own bool -> own i64 -> ref mut ['a..] -> ref mut ['a] -> Result<unit, Error> = \want_vec n t q ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
-    let two: 'a = 2i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
+    let two: 'a = 2il as 'a
     let half: 'a = one / two
     let eps = machine_eps ()
     let tiny = Math.nextafter zero one / eps / eps * (n as 'a)
@@ -4355,14 +4355,14 @@ private def real_schur_2d_core :: Elementary<'a> => own bool -> own i64 -> ref m
                         let r2 = t[hi * n + col]
                         Array.write (lo * n + col) (cs * r1 + sn * r2) t
                         Array.write (hi * n + col) (cs * r2 - sn * r1) t
-                    let row_start = if want_vec then 0i64 else lo
+                    let row_start = if want_vec then 0il else lo
                     for row in row_start ..= hi do
                         let c1 = t[row * n + lo]
                         let c2 = t[row * n + hi]
                         Array.write (row * n + lo) (cs * c1 + sn * c2) t
                         Array.write (row * n + hi) (cs * c2 - sn * c1) t
                     if want_vec then
-                        for row in 0i64 ..< n do
+                        for row in 0il ..< n do
                             let q1 = q[row * n + lo]
                             let q2 = q[row * n + hi]
                             Array.write (row * n + lo) (cs * q1 + sn * q2) q
@@ -4389,8 +4389,8 @@ private def real_schur_2d_core :: Elementary<'a> => own bool -> own i64 -> ref m
             // Exceptional shift every 10 local steps.
             if local_iter % 10 == 0 then
                 let w_ex = Math.abs t[hi * n + (hi - 1)] + Math.abs t[(hi - 1) * n + (hi - 2)]
-                mid = (3i64 as 'a) / (4i64 as 'a) * w_ex
-                rest = (7i64 as 'a) / (16i64 as 'a) * w_ex * w_ex
+                mid = (3il as 'a) / (4il as 'a) * w_ex
+                rest = (7il as 'a) / (16il as 'a) * w_ex * w_ex
             let d0 = t[lo * n + lo] - mid
             let d1 = t[(lo + 1) * n + (lo + 1)] - mid
             let h10 = t[(lo + 1) * n + lo]
@@ -4398,7 +4398,7 @@ private def real_schur_2d_core :: Elementary<'a> => own bool -> own i64 -> ref m
             let mut y = h10 * (d0 + d1)
             let mut z_b = h10 * t[(lo + 2) * n + (lo + 1)]
             let col_end = if want_vec then n else hi + 1
-            let row_start = if want_vec then 0i64 else lo
+            let row_start = if want_vec then 0il else lo
             for k in lo ..= (hi - 1) do
                 let nr = if k < hi - 1 then 3 else 2
                 let mut sigma = Math.hypot x y
@@ -4440,7 +4440,7 @@ private def real_schur_2d_core :: Elementary<'a> => own bool -> own i64 -> ref m
                             if nr == 3 then
                                 Array.write (row * n + (k + 2)) (t[row * n + (k + 2)] - sc * v2) t
                         if want_vec then
-                            for row in 0i64 ..< n do
+                            for row in 0il ..< n do
                                 let mut d_qv = q[row * n + k] * v0 + q[row * n + (k + 1)] * v1
                                 if nr == 3 then d_qv = d_qv + q[row * n + (k + 2)] * v2
                                 let sc = two * d_qv
@@ -4461,20 +4461,20 @@ private def real_schur_2d_core :: Elementary<'a> => own bool -> own i64 -> ref m
 // Solves the 2x2 system `m * x = rhs` by elimination with complete pivoting. A pivot smaller than `smin` counts as
 // `smin`, so the result solves a system whose matrix differs by a small multiple of `smin` (LAPACK `dlaln2`).
 private def solve_pair :: (Elementary<'a>, Neg<'a>) => own 'a -> own Complex<'a> -> own Complex<'a> -> own Complex<'a> -> own Complex<'a> -> own Complex<'a> -> own Complex<'a> -> (Complex<'a> * Complex<'a>) = \smin m00 m01 m10 m11 rhs0 rhs1 ->
-    let zero: 'a = 0i64 as 'a
-    let mut top = 0i64
+    let zero: 'a = 0il as 'a
+    let mut top = 0il
     let mut top_abs = Complex.abs (ref m00)
     let a01 = Complex.abs (ref m01)
     if a01 > top_abs then
-        top = 1i64
+        top = 1il
         top_abs = a01
     let a10 = Complex.abs (ref m10)
     if a10 > top_abs then
-        top = 2i64
+        top = 2il
         top_abs = a10
     let a11 = Complex.abs (ref m11)
     if a11 > top_abs then
-        top = 3i64
+        top = 3il
         top_abs = a11
     let (piv, right, below, diag, r_hi, r_lo) = match top with
         | 0 -> (m00, m01, m10, m11, rhs0, rhs1)
@@ -4496,9 +4496,9 @@ private def solve_pair :: (Elementary<'a>, Neg<'a>) => own 'a -> own Complex<'a>
 
 // Extracts unscaled complex eigenvalues from normalized real Schur matrix `t` into `w_out[w_off ..< w_off + n]`.
 private def schur_evals :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> ref mut [Complex<'a>] -> own i64 -> unit = \n t w_out w_off ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
-    let two: 'a = 2i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
+    let two: 'a = 2il as 'a
     let half: 'a = one / two
     let mut idx = 0
     while idx < n do
@@ -4525,15 +4525,15 @@ private def schur_evals :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> r
 
 // Extracts unit-norm right eigenvectors `V = D * Q * W` into `v_out[v_off ..< v_off + n * n]`.
 private def schur_evecs :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> ref ['a] -> ref mut ['a] -> ref [Complex<'a>] -> own i64 -> ref mut [Complex<'a>] -> own i64 -> unit = \n t q d evals w_off v_out v_off ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
+    let zero: 'a = 0il as 'a
+    let one: 'a = 1il as 'a
     let z0: Complex<'a> = Complex.zero ()
     let z1: Complex<'a> = Complex.one ()
     let eps = machine_eps ()
     let t_scale = max_abs_mat (n * n) t
     let smin = eps * (if t_scale > zero then t_scale else one)
     let mut w = new [Complex<'a>](n, \_ -> z0)
-    for k in 0i64 ..< n do
+    for k in 0il ..< n do
         let lam = evals[w_off + k]
         let k_top = if k + 1 < n && t[(k + 1) * n + k] != zero then k + 1 else k
         if k_top == k && !(k > 0 && t[k * n + (k - 1)] != zero) then
@@ -4607,11 +4607,11 @@ private def schur_evecs :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> r
         let mut nrm = zero
         if d.length > 0 then
             let mut has_nz = false
-            let mut max_e = 0i32
-            for row in 0i64 ..< n do
+            let mut max_e = 0i
+            for row in 0il ..< n do
                 let mut re_acc = zero
                 let mut im_acc = zero
-                for j in 0i64 ..= k_top do
+                for j in 0il ..= k_top do
                     let q_rj = q[row * n + j]
                     let wj = w[j]
                     re_acc = re_acc + q_rj * wj.re
@@ -4626,7 +4626,7 @@ private def schur_evecs :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> r
                         max_e = e_sum
                         has_nz = true
             if has_nz then
-                for row in 0i64 ..< n do
+                for row in 0il ..< n do
                     let idx = v_off + row * n + k
                     let vr = v_out[idx]
                     let (m_d, e_d) = Math.frexp d[row]
@@ -4645,10 +4645,10 @@ private def schur_evecs :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> r
                     Array.write idx (Complex.of re_s im_s) v_out
                     nrm = Math.hypot nrm (Math.hypot re_s im_s)
         else
-            for row in 0i64 ..< n do
+            for row in 0il ..< n do
                 let mut re_acc = zero
                 let mut im_acc = zero
-                for j in 0i64 ..= k_top do
+                for j in 0il ..= k_top do
                     let q_rj = q[row * n + j]
                     let wj = w[j]
                     re_acc = re_acc + q_rj * wj.re
@@ -4656,7 +4656,7 @@ private def schur_evecs :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> r
                 Array.write (v_off + row * n + k) (Complex.of re_acc im_acc) v_out
                 nrm = Math.hypot nrm (Math.hypot re_acc im_acc)
         if nrm > zero then
-            for row in 0i64 ..< n do
+            for row in 0il ..< n do
                 let idx = v_off + row * n + k
                 let vr = v_out[idx]
                 Array.write idx (Complex.of (vr.re / nrm) (vr.im / nrm)) v_out
@@ -4664,7 +4664,7 @@ private def schur_evecs :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> r
             Array.write (v_off + k * n + k) z1 v_out
 
 private def eigen :: (Elementary<'a>, Neg<'a>) => own bool -> own i64 -> own i64 -> ref Tensor.View<'a> -> Result<([Complex<'a>] * [Complex<'a>]), Error> = \want_vec batch_n n view ->
-    let zero: 'a = 0i64 as 'a
+    let zero: 'a = 0il as 'a
     let z0: Complex<'a> = Complex.zero ()
     let z1: Complex<'a> = Complex.one ()
     let mat_len = n * n
@@ -4672,7 +4672,7 @@ private def eigen :: (Elementary<'a>, Neg<'a>) => own bool -> own i64 -> own i64
     let mut w_out = new [Complex<'a>](batch_n * n, \_ -> z0)
     let mut v_out: [Complex<'a>] = if want_vec then new [Complex<'a>](batch_n * mat_len, \_ -> z0) else []
     let mut err: Maybe<Error> = Maybe.None
-    for b in 0i64 ..< batch_n do
+    for b in 0il ..< batch_n do
         match err with
         | Maybe.Some _ -> ()
         | Maybe.None ->
@@ -4689,11 +4689,11 @@ private def eigen :: (Elementary<'a>, Neg<'a>) => own bool -> own i64 -> own i64
                     err = Maybe.Some Error.DidNotConverge
                 elif scale0 == zero then
                     if want_vec then
-                        for i in 0i64 ..< n do Array.write (v_off + i * n + i) z1 (ref mut v_out)
+                        for i in 0il ..< n do Array.write (v_off + i * n + i) z1 (ref mut v_out)
                 else
                     let mut d = balance_2d_core n sub
                     let scale = if d.length == 0 then scale0 else max_abs_mat mat_len (ref sub)
-                    for i in 0i64 ..< mat_len do Array.write i (sub[i] / scale) sub
+                    for i in 0il ..< mat_len do Array.write i (sub[i] / scale) sub
                     let mut q = hessenberg_2d_core want_vec n sub
                     match real_schur_2d_core want_vec n sub (ref mut q) with
                     | Result.Error e -> err = Maybe.Some e
@@ -4701,7 +4701,7 @@ private def eigen :: (Elementary<'a>, Neg<'a>) => own bool -> own i64 -> own i64
                         schur_evals n (ref sub) (ref mut w_out) w_off
                         if want_vec then
                             schur_evecs n (ref sub) (ref q) (ref mut d) (ref w_out) w_off (ref mut v_out) v_off
-                        for i in 0i64 ..< n do
+                        for i in 0il ..< n do
                             let wi = w_out[w_off + i]
                             Array.write (w_off + i) (Complex.of (wi.re * scale) (wi.im * scale)) (ref mut w_out)
     match err with

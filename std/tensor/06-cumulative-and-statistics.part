@@ -607,7 +607,7 @@ private def locate_hist_bin :: Float<'a> => ref ['a] -> own 'a -> i64 = \edges x
 private def check_monotonic_edges :: Float<'a> => ref ['a] -> unit = \edges ->
     assert (edges.length >= 2)
     for i in 0i64 ..< edges.length do
-        assert (! (Math.is_nan edges[i]))
+        assert (!(Math.is_nan edges[i]))
         if i > 0 then assert (edges[i - 1] <= edges[i])
 
 /// Computes a 1-D histogram with `bins` (`>= 1`) uniform bins over `[min, max]`, returning `(counts, edges)`.

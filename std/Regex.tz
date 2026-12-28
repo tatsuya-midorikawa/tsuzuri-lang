@@ -240,7 +240,7 @@ private def closing :: ref string -> own i64 -> i64 = \pattern start ->
     let mut index = start
     let mut searching = true
     while searching do
-        if index >= pattern.length || pattern[index] == 125i16u then searching = false else index = index + 1
+        if index >= pattern.length || pattern[index] == 125us then searching = false else index = index + 1
     index
 
 /// What an escape stands for. `Perl` holds the class (0 `\d`, 1 `\s`, 2 `\w`) times 2 plus 1 when negated;
@@ -626,7 +626,7 @@ private def read_flags :: ref string -> own i64 -> own i64 -> (i64 * i64 * i64) 
         let code = unit pattern index
         let bit = flag_bit code
         if bit > 0 then
-            result = if clear then result &&& (~~~ bit) else result ||| bit
+            result = if clear then result &&& (~~~bit) else result ||| bit
             count = count + 1
             index = index + 1
         elif code == 45 && !clear then
@@ -789,7 +789,7 @@ private def parse :: ref string -> Result<Tree, Error> = \pattern ->
                     elif bad >= 0 then problem = Maybe.Some (failure Syntax bad ("unknown flag '" + text_at pattern bad + "'; use i, m, s or u"))
                     elif unit pattern finish == 41 && pos > 0 then problem = Maybe.Some (failure Unsupported pos "inline flags are allowed only at the start; use (?flags:...)")
                     else
-                        if unit pattern finish != 41 then frames = Vec.push_owned pos (Vec.push_owned flags (Vec.push_owned (- 1) (Vec.push_owned (Vec.len (ref alternatives)) (Vec.push_owned (Vec.len (ref items)) frames))))
+                        if unit pattern finish != 41 then frames = Vec.push_owned pos (Vec.push_owned flags (Vec.push_owned (-1) (Vec.push_owned (Vec.len (ref alternatives)) (Vec.push_owned (Vec.len (ref items)) frames))))
                         flags = updated
                         pos = finish + 1
             else
@@ -2502,7 +2502,7 @@ def escape :: ref string -> string = \text ->
     let mut output: Vec<i16u> = Vec.with_cap text.length
     let mut index = 0
     while index < text.length do
-        if is_syntax (text[index] as i64) then output = Vec.push_owned 92i16u output
+        if is_syntax (text[index] as i64) then output = Vec.push_owned 92us output
         output = Vec.push_owned text[index] output
         index = index + 1
     String.of_u16 (Vec.to_array output)
@@ -2858,7 +2858,7 @@ private def capture :: ref Regex -> ref string -> ref [ubyte] -> own bool -> ref
         Array.write (out + 1) last ws
         let mut s = 2
         while s < slots do
-            Array.write (out + s) (- 1) ws
+            Array.write (out + s) (-1) ws
             s = s + 1
         let buf = Vec.as_slice log
         let mut cur = best_rec
@@ -2912,7 +2912,7 @@ private def find_literal_bytes :: ref [ubyte] -> own i64 -> own ubyte -> own i64
     let n = bytes.length
     if m == 0 then (if start >= 0 && start <= n then start else -1)
     elif start < 0 || m > n - start then -1
-    elif m == 1 then Maybe.or (- 1) (Bytes.find_from start lit[0] bytes)
+    elif m == 1 then Maybe.or (-1) (Bytes.find_from start lit[0] bytes)
     elif a1_off == 0 && a2_off == m - 1 then
         match Bytes.find_sub lit (ref bytes[start ..]) with
         | Maybe.Some rel -> start + rel
@@ -2941,14 +2941,14 @@ private def find_literal_bytes :: ref [ubyte] -> own i64 -> own ubyte -> own i64
                         elif lane_blk == 2 then Simd.to_bitmask m2
                         else Simd.to_bitmask m3
                     let base = pos + lane_blk * 16
-                    while bits != 0i32u do
+                    while bits != 0u do
                         let tz = Int.trailing_zeros bits
                         let cand = base + tz
                         if bytes_match_at lit 0 m bytes cand then
                             found = cand
                             break
                         checks = checks + 1
-                        bits = bits &&& (bits - 1i32u)
+                        bits = bits &&& (bits - 1u)
                     lane_blk = lane_blk + 1
                 if found >= 0 then break
                 if checks >= 64 && (pos - start) < checks * 8 then
@@ -2964,13 +2964,13 @@ private def find_literal_bytes :: ref [ubyte] -> own i64 -> own ubyte -> own i64
             while pos <= limit - 15 do
                 let mask: mask8x16 = Simd.eq (Simd.load bytes (pos + a1_off)) v1 &&& Simd.eq (Simd.load bytes (pos + a2_off)) v2
                 let mut bits: i32u = Simd.to_bitmask mask
-                while bits != 0i32u do
+                while bits != 0u do
                     let tz = Int.trailing_zeros bits
                     let cand = pos + tz
                     if bytes_match_at lit 0 m bytes cand then
                         found = cand
                         break
-                    bits = bits &&& (bits - 1i32u)
+                    bits = bits &&& (bits - 1u)
                 if found >= 0 then break
                 pos = pos + 16
             if found >= 0 then found
@@ -3030,13 +3030,13 @@ private def find_any_byte_in :: ref [ubyte] -> ref [ubyte] -> own i64 -> own i64
                 let m3: mask8x16 = Simd.eq c3 v0 ||| Simd.eq c3 v1 ||| Simd.eq c3 v2 ||| Simd.eq c3 v3 ||| Simd.eq c3 v4
                 if Simd.any (m0 ||| m1 ||| m2 ||| m3) then
                     let bits0 = Simd.to_bitmask m0
-                    if bits0 != 0i32u then hit = pos + Int.trailing_zeros bits0
+                    if bits0 != 0u then hit = pos + Int.trailing_zeros bits0
                     else
                         let bits1 = Simd.to_bitmask m1
-                        if bits1 != 0i32u then hit = pos + 16 + Int.trailing_zeros bits1
+                        if bits1 != 0u then hit = pos + 16 + Int.trailing_zeros bits1
                         else
                             let bits2 = Simd.to_bitmask m2
-                            if bits2 != 0i32u then hit = pos + 32 + Int.trailing_zeros bits2
+                            if bits2 != 0u then hit = pos + 32 + Int.trailing_zeros bits2
                             else hit = pos + 48 + Int.trailing_zeros (Simd.to_bitmask m3)
                     break
                 pos = pos + 64
@@ -3044,7 +3044,7 @@ private def find_any_byte_in :: ref [ubyte] -> ref [ubyte] -> own i64 -> own i64
                 let c0: i8ux16 = Simd.load bytes pos
                 let m0: mask8x16 = Simd.eq c0 v0 ||| Simd.eq c0 v1 ||| Simd.eq c0 v2 ||| Simd.eq c0 v3 ||| Simd.eq c0 v4
                 let bits = Simd.to_bitmask m0
-                if bits != 0i32u then
+                if bits != 0u then
                     hit = pos + Int.trailing_zeros bits
                     break
                 pos = pos + 16
@@ -3056,7 +3056,7 @@ private def find_any_byte_in :: ref [ubyte] -> ref [ubyte] -> own i64 -> own i64
                 let m1: mask8x16 = Simd.eq c1 v0 ||| Simd.eq c1 v1 ||| Simd.eq c1 v2 ||| Simd.eq c1 v3 ||| Simd.eq c1 v4 ||| Simd.eq c1 v5 ||| Simd.eq c1 v6 ||| Simd.eq c1 v7
                 if Simd.any (m0 ||| m1) then
                     let bits0 = Simd.to_bitmask m0
-                    if bits0 != 0i32u then hit = pos + Int.trailing_zeros bits0
+                    if bits0 != 0u then hit = pos + Int.trailing_zeros bits0
                     else hit = pos + 16 + Int.trailing_zeros (Simd.to_bitmask m1)
                     break
                 pos = pos + 32
@@ -3064,7 +3064,7 @@ private def find_any_byte_in :: ref [ubyte] -> ref [ubyte] -> own i64 -> own i64
                 let c0: i8ux16 = Simd.load bytes pos
                 let m0: mask8x16 = Simd.eq c0 v0 ||| Simd.eq c0 v1 ||| Simd.eq c0 v2 ||| Simd.eq c0 v3 ||| Simd.eq c0 v4 ||| Simd.eq c0 v5 ||| Simd.eq c0 v6 ||| Simd.eq c0 v7
                 let bits = Simd.to_bitmask m0
-                if bits != 0i32u then
+                if bits != 0u then
                     hit = pos + Int.trailing_zeros bits
                     break
                 pos = pos + 16
@@ -3081,7 +3081,7 @@ private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
     let n = bytes.length
     if start >= n then -1
     elif re.cls_simd_kind == CLS_SIMD_BYTE1 then
-        Maybe.or (- 1) (Bytes.find_from start re.cls_simd_p[0] bytes)
+        Maybe.or (-1) (Bytes.find_from start re.cls_simd_p[0] bytes)
     elif re.cls_simd_kind == CLS_SIMD_BYTE2 then
         match Bytes.find_byte2 re.cls_simd_p[0] re.cls_simd_p[1] (ref bytes[start ..]) with
         | Maybe.Some rel -> start + rel
@@ -3108,7 +3108,7 @@ private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
             while pos <= n - 16 do
                 let c: i8ux16 = Simd.load bytes pos
                 let bits = Simd.to_bitmask (Simd.ge c lo0 &&& Simd.le c hi0)
-                if bits != 0i32u then
+                if bits != 0u then
                     hit = pos + Int.trailing_zeros bits
                     break
                 pos = pos + 16
@@ -3116,7 +3116,7 @@ private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
             while pos <= n - 16 do
                 let c: i8ux16 = Simd.load bytes pos
                 let bits = Simd.to_bitmask ((Simd.ge c lo0 &&& Simd.le c hi0) ||| (Simd.ge c lo1 &&& Simd.le c hi1))
-                if bits != 0i32u then
+                if bits != 0u then
                     hit = pos + Int.trailing_zeros bits
                     break
                 pos = pos + 16
@@ -3126,7 +3126,7 @@ private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
                 let m0 = (Simd.ge c lo0 &&& Simd.le c hi0) ||| (Simd.ge c lo1 &&& Simd.le c hi1)
                 let m1 = (Simd.ge c lo2 &&& Simd.le c hi2) ||| (Simd.ge c lo3 &&& Simd.le c hi3)
                 let bits = Simd.to_bitmask (m0 ||| m1)
-                if bits != 0i32u then
+                if bits != 0u then
                     hit = pos + Int.trailing_zeros bits
                     break
                 pos = pos + 16
@@ -3537,7 +3537,7 @@ private def run_fwd_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -> 
         | (res, scanned) ->
             cache.last_scanned = scanned
             res
-    elif ensure_fwd_lazy re cache (! re.dfa_anchored) (re.dfa_anchored || anchored) then
+    elif ensure_fwd_lazy re cache (!re.dfa_anchored) (re.dfa_anchored || anchored) then
         match lazy_fwd_bytes re (ref mut cache.fwd) bytes start anchored stop_first with
         | (res, scanned) ->
             cache.last_scanned = scanned
@@ -3933,7 +3933,7 @@ private def step_dfa_byte :: ref Regex -> ref mut SearchCache -> own bool -> own
 /// Returns match end in UTF-16 code units, `-1`, or `DFA_QUIT` (lone surrogate / cap / Unicode `\b` non-ASCII).
 private def run_fwd_utf16 :: ref Regex -> ref mut SearchCache -> ref string -> own i64 -> own bool -> own bool -> i64 = \re cache text start anchored stop_first ->
     cache.last_scanned = 0
-    let ready = if re.dfa_eager then true else ensure_fwd_lazy re cache (! re.dfa_anchored) (re.dfa_anchored || anchored)
+    let ready = if re.dfa_eager then true else ensure_fwd_lazy re cache (!re.dfa_anchored) (re.dfa_anchored || anchored)
     if !ready then DFA_QUIT
     else
         let n = text.length
@@ -4229,7 +4229,7 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
             match String.__find_from scan (ref re.fast_lit_utf16) text with
             | Maybe.None -> break
             | Maybe.Some pos ->
-                if pos == 0 || text[pos - 1] == 10i16u then
+                if pos == 0 || text[pos - 1] == 10us then
                     res_s = pos
                     res_e = pos + m
                     break

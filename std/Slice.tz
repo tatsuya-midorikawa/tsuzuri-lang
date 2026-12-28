@@ -90,7 +90,7 @@ private pure def clamp_pos :: own i64 -> own i64 -> i64 = \index len ->
 
 private pure def clamp_neg :: own i64 -> own i64 -> i64 = \index len ->
     let norm = if index < 0 then len + index else index
-    if norm < (- 1) then (- 1)
+    if norm < (-1) then (-1)
     elif norm >= len then len - 1
     else norm
 
@@ -119,7 +119,7 @@ private pure def resolve_step :: own i64 -> Maybe<i64> -> Maybe<i64> -> own i64 
         let stop =
             match stop_opt with
             | Maybe.Some e -> clamp_neg e len
-            | Maybe.None -> (- 1)
+            | Maybe.None -> (-1)
         if start <= stop then Resolved.Slice (0, 0, stride)
         else
             let dist = (start as i64u) - (stop as i64u)

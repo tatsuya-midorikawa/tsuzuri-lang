@@ -100,7 +100,7 @@ private def bignum :: own Vec<ubyte> -> own bool -> ref string -> Vec<ubyte> = \
 private def number :: own Vec<ubyte> -> ref Json.Numeral -> Result<Vec<ubyte>, Json.Error> = \output numeral ->
     let text = ref numeral.text
     let checked = Json.numeral text
-    if Maybe.is_none (ref checked) then Result.Error (failure Json.Syntax (- 1))
+    if Maybe.is_none (ref checked) then Result.Error (failure Json.Syntax (-1))
     elif !(is_integer_text text) then
         match Json.to_f64 numeral with
         | Result.Ok value -> Result.Ok (float_head output value)
@@ -109,8 +109,8 @@ private def number :: own Vec<ubyte> -> ref Json.Numeral -> Result<Vec<ubyte>, J
         let negative = text[0] == 45uy
         let digits = if negative then Maybe.get (Utf8String.slice 1 text.length text) else Utf8String.clone text
         let wide = String.from_utf8 (ref digits)
-        if wide == "0" && negative then Result.Ok (float_head output (- 0.0))
-        elif wide.length > 4096 then Result.Error (failure Json.NumberRange (- 1))
+        if wide == "0" && negative then Result.Ok (float_head output (-0.0))
+        elif wide.length > 4096 then Result.Error (failure Json.NumberRange (-1))
         elif wide.length > 20 then Result.Ok (bignum output negative (ref wide))
         else
             let magnitude: i128u = Maybe.get (Parse.parse (ref wide))
@@ -120,7 +120,7 @@ private def number :: own Vec<ubyte> -> ref Json.Numeral -> Result<Vec<ubyte>, J
 
 /// The bytes of `text` as a CBOR text string; a lone surrogate gives `LoneSurrogate`.
 private def text_item :: own Vec<ubyte> -> ref string -> Result<Vec<ubyte>, Json.Error> = \output text ->
-    if !(String.is_well_formed text) then Result.Error (failure Json.LoneSurrogate (- 1)) else
+    if !(String.is_well_formed text) then Result.Error (failure Json.LoneSurrogate (-1)) else
         let bytes = Utf8String.to_bytes (Utf8String.of_str text)
         let mut out = head output 3 (bytes.length as i64u)
         for byte in bytes do out = Vec.push_owned byte out
@@ -165,7 +165,7 @@ private def rec item :: own Vec<ubyte> -> ref Json.Value -> Result<Vec<ubyte>, J
                     | (other, _, _) -> if key == other && (repeated < 0 || position < repeated) then repeated = position
             if repeated >= 0 then
                 match members[repeated] with
-                | (key, _) -> Result.Error (failure (Json.DuplicateKey (strdup (ref key))) (- 1))
+                | (key, _) -> Result.Error (failure (Json.DuplicateKey (strdup (ref key))) (-1))
             else
                 let mut bytes = head output 5 (members.length as i64u)
                 for index in 0 ..= (sorted.length - 1) do
@@ -241,7 +241,7 @@ private def numeral_of :: own string -> Json.Value = \text -> Json.Number (Maybe
 private def bignum_text :: ref [ubyte] -> own i64 -> own i64 -> own bool -> string = \bytes first last negative ->
     let mut value = BigInt.of_i64 0
     for index in first ..= (last - 1) do value = value * BigInt.of_i64 256 + BigInt.of_i64 (bytes[index] as i64)
-    if negative then str (BigInt.of_i64 (- 1) - value) else str value
+    if negative then str (BigInt.of_i64 (-1) - value) else str value
 
 /// The repeated key of a map that comes first, as `Json.parse` reports it.
 private def repeated :: ref Vec<(string * Json.Value)> -> i64 = \members ->

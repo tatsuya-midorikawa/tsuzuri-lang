@@ -621,7 +621,7 @@ private def nfa_add_class :: own CharSet -> own NfaBuilder -> (i64 * NfaBuilder)
 private def rec compile_ast :: ref RegexAst -> own bool -> own bool -> own NfaBuilder -> (i64 * i64 * NfaBuilder) = \ast rev with_saves b ->
     match ast with
     | Empty ->
-        let (s, b1) = nfa_emit (NfaJmp (- 1)) b
+        let (s, b1) = nfa_emit (NfaJmp (-1)) b
         (s, s, b1)
     | Byte bv ->
         let (s, b1) = nfa_emit (NfaByte (bv, - 1)) b
@@ -632,7 +632,7 @@ private def rec compile_ast :: ref RegexAst -> own bool -> own bool -> own NfaBu
         (s, s, b2)
     | Assert ak ->
         if rev then
-            let (s, b1) = nfa_emit (NfaJmp (- 1)) b
+            let (s, b1) = nfa_emit (NfaJmp (-1)) b
             (s, s, b1)
         else
             let (s, b1) = nfa_emit (NfaAssert (ak, - 1)) b
@@ -657,7 +657,7 @@ private def rec compile_ast :: ref RegexAst -> own bool -> own bool -> own NfaBu
         chain 1 ce0 b0
     | Alt xs ->
         let cnt = xs.length
-        let (end_jmp, b0) = nfa_emit (NfaJmp (- 1)) b
+        let (end_jmp, b0) = nfa_emit (NfaJmp (-1)) b
         let (ls, le, b1) = compile_ast (ref xs[cnt - 1]) rev with_saves b0
         let b2 = nfa_patch le end_jmp b1
         let rec join_alt = \k cur_start cur_b ->
@@ -672,7 +672,7 @@ private def rec compile_ast :: ref RegexAst -> own bool -> own bool -> own NfaBu
         let greedy = if rev then true else greedy_in
         match rmax_opt with
         | Maybe.Some 0 ->
-            let (s, b1) = nfa_emit (NfaJmp (- 1)) b
+            let (s, b1) = nfa_emit (NfaJmp (-1)) b
             (s, s, b1)
         | _ ->
             let rec build_req = \i acc_opt cur_b ->
@@ -685,7 +685,7 @@ private def rec compile_ast :: ref RegexAst -> own bool -> own bool -> own NfaBu
             let (req_opt, b1) = build_req 0 Maybe.None b
             match rmax_opt with
             | Maybe.None ->
-                let (end_jmp, b2) = nfa_emit (NfaJmp (- 1)) b1
+                let (end_jmp, b2) = nfa_emit (NfaJmp (-1)) b1
                 let (bs, be, b3) = compile_ast (ref inner) rev with_saves b2
                 let sp_op = if greedy then NfaSplit (bs, end_jmp) else NfaSplit (end_jmp, bs)
                 let (sp, b4) = nfa_emit sp_op b3
@@ -699,10 +699,10 @@ private def rec compile_ast :: ref RegexAst -> own bool -> own bool -> own NfaBu
                         match acc_opt with
                         | Maybe.Some (as_, ae) -> (as_, ae, cur_b)
                         | Maybe.None ->
-                            let (s, nb) = nfa_emit (NfaJmp (- 1)) cur_b
+                            let (s, nb) = nfa_emit (NfaJmp (-1)) cur_b
                             (s, s, nb)
                     else
-                        let (end_jmp, nb1) = nfa_emit (NfaJmp (- 1)) cur_b
+                        let (end_jmp, nb1) = nfa_emit (NfaJmp (-1)) cur_b
                         let (bs, be, nb2) = compile_ast (ref inner) rev with_saves nb1
                         let sp_op = if greedy then NfaSplit (bs, end_jmp) else NfaSplit (end_jmp, bs)
                         let (sp, nb3) = nfa_emit sp_op nb2
@@ -785,7 +785,7 @@ private def build_onepass :: ref [NfaOp] -> own i64 -> ref [CharSet] -> own bool
     if !enabled || insts.length == 0 || insts.length > 256 then empty_op
     else
         let init_ep = Vec.push_owned start_pc (Vec.with_cap 64)
-        let init_p2s = Vec.of_array (Array.create insts.length (- 1i)) |> Vec.set start_pc 0i
+        let init_p2s = Vec.of_array (Array.create insts.length (-1i)) |> Vec.set start_pc 0i
         match collect_op_entries insts 0 init_ep init_p2s with
         | Maybe.None -> empty_op
         | Maybe.Some (ep_vec, p2s_vec) ->
@@ -959,7 +959,7 @@ def compile :: ref [ubyte] -> CompiledRegex = \pat ->
     let rev_insts = Vec.to_array br3.insts
     let classes = Vec.to_array br3.classes
     let (byte_cls, cls_rep) = build_byte_classes (ref fwd_insts) (ref classes)
-    let onepass = build_onepass (ref vm_insts) s0 (ref classes) (! has_assertions)
+    let onepass = build_onepass (ref vm_insts) s0 (ref classes) (!has_assertions)
     let start_ranges =
         if !has_assertions then compute_start_ranges (ref fwd_insts) fws (ref classes)
         else NoRange
@@ -1004,8 +1004,8 @@ def make_cache :: ref CompiledRegex -> DfaCache = \re ->
         rev: Unseeded,
         visited: Vec.of_array (Array.zero_create max_nfa),
         visit_gen: 1u,
-        work_slots: Vec.of_array (Array.create nslots (- 1)),
-        out_slots: Vec.of_array (Array.create nslots (- 1))
+        work_slots: Vec.of_array (Array.create nslots (-1)),
+        out_slots: Vec.of_array (Array.create nslots (-1))
     }
 
 private def bump_gen :: own DfaCache -> (i32u * DfaCache) = \sc ->
@@ -1179,7 +1179,7 @@ private def seed_fwd_dfa :: ref CompiledRegex -> own LazyDfa -> own Vec<i32u> ->
         nfa_len = d0.nfa_len |> Vec.set 1 (fcnt as i32) |> Vec.set 2 (fcnt as i32);
         nfa_pool = pool1;
         is_match = d0.is_match |> Vec.set 1 has_m |> Vec.set 2 has_m;
-        spawn_mode = d0.spawn_mode |> Vec.set 1 (! has_m) |> Vec.set 2 false;
+        spawn_mode = d0.spawn_mode |> Vec.set 1 (!has_m) |> Vec.set 2 false;
         first_match = d0.first_match |> Vec.set 1 first_m |> Vec.set 2 first_m;
         trans = fill_uncompiled 256 768 d0.trans
     }
@@ -1322,7 +1322,7 @@ private def rec pikevm_step_pos :: ref CompiledRegex -> ref [ubyte] -> ref [i64]
 
 private def pikevm_exec :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> own bool -> own DfaCache -> (Maybe<[i64]> * DfaCache) = \re text start_pos limit_end anchored sc ->
     let nslots = re.num_groups * 2
-    let init_slots = Array.create nslots (- 1)
+    let init_slots = Array.create nslots (-1)
     let (gen0, sc0) = bump_gen sc
     let (vis0, curr0, _) = vm_add_thread re re.vm_start text start_pos gen0 (Array.copy (ref init_slots)) sc0.visited (Vec.with_cap 32)
     pikevm_step_pos re text (ref init_slots) start_pos limit_end anchored start_pos curr0 Maybe.None ({ sc0 with visited = vis0 })
@@ -1335,8 +1335,8 @@ private def rec apply_saves :: own i32u -> own i64 -> own Vec<i64> -> Vec<i64> =
 
 private def onepass_exec_anchored_into :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> own Vec<i64> -> own Vec<i64> -> (bool * Vec<i64> * Vec<i64>) = \re text start_pos limit_end work_in out_in ->
     let op = ref re.onepass
-    let work0 = Vec.fill (- 1) work_in |> Vec.set 0 start_pos
-    let out0 = Vec.fill (- 1) out_in
+    let work0 = Vec.fill (-1) work_in |> Vec.set 0 start_pos
+    let out0 = Vec.fill (-1) out_in
     let rec go = \pos sid work out matched ->
         let (out1, matched1, wins) =
             if op.has_match[sid] then

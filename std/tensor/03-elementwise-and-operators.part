@@ -29,7 +29,7 @@ private def resolve_infer_shape :: ref [i64] -> own i64 -> Maybe<[i64]> = \spec 
         let mut ok = true
         for i in 0i64 ..= (spec.length - 1) do
             let d = spec[i]
-            if d == (- 1) then
+            if d == (-1) then
                 if infer_pos >= 0 then ok = false
                 else infer_pos = i
             elif d < 0 then ok = false
@@ -282,7 +282,7 @@ def flip { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
         let dim = view.shape[d]
         if dim > 1 then
             new_offset = new_offset + (dim - 1) * view.strides[d]
-            Array.write d (- view.strides[d]) (ref mut new_strides)
+            Array.write d (-view.strides[d]) (ref mut new_strides)
     View { data: view.data, offset: new_offset, shape: Array.copy (ref view.shape), strides: new_strides }
 
 /// Reverses axis 1 (left-right flip); traps if `rank < 2`.
@@ -327,7 +327,7 @@ def rot90 { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \k view ->
         // fliplr then swapaxes 0 1
         if new_shape[1] > 1 then
             new_offset = new_offset + (new_shape[1] - 1) * new_strides[1]
-            Array.write 1 (- new_strides[1]) (ref mut new_strides)
+            Array.write 1 (-new_strides[1]) (ref mut new_strides)
         else ()
         let s0 = new_shape[0]
         let s1 = new_shape[1]
@@ -340,11 +340,11 @@ def rot90 { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \k view ->
     | 2 ->
         if new_shape[0] > 1 then
             new_offset = new_offset + (new_shape[0] - 1) * new_strides[0]
-            Array.write 0 (- new_strides[0]) (ref mut new_strides)
+            Array.write 0 (-new_strides[0]) (ref mut new_strides)
         else ()
         if new_shape[1] > 1 then
             new_offset = new_offset + (new_shape[1] - 1) * new_strides[1]
-            Array.write 1 (- new_strides[1]) (ref mut new_strides)
+            Array.write 1 (-new_strides[1]) (ref mut new_strides)
         else ()
     | 3 ->
         // swapaxes 0 1 then fliplr
@@ -358,7 +358,7 @@ def rot90 { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \k view ->
         Array.write 1 st0 (ref mut new_strides)
         if new_shape[1] > 1 then
             new_offset = new_offset + (new_shape[1] - 1) * new_strides[1]
-            Array.write 1 (- new_strides[1]) (ref mut new_strides)
+            Array.write 1 (-new_strides[1]) (ref mut new_strides)
         else ()
     | _ -> ()
     View { data: view.data, offset: new_offset, shape: new_shape, strides: new_strides }

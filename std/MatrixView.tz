@@ -16,7 +16,7 @@ private def checked_count :: own i64 -> own i64 -> i64 = \rows cols ->
 // of the data as `last < length` and never as `last + 1 <= length`, which would wrap.
 private def last_index :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64 = \offset rows cols row_stride col_stride ->
     assert (offset >= 0 && rows >= 0 && cols >= 0 && row_stride >= 0 && col_stride >= 0)
-    if rows == 0 || cols == 0 then (- 1) else
+    if rows == 0 || cols == 0 then (-1) else
         let last_row = rows - 1
         let last_col = cols - 1
         assert (row_stride == 0 || last_row <= (9223372036854775807 - offset) / row_stride)

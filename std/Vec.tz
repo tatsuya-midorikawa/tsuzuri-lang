@@ -657,14 +657,14 @@ private def sort_view_by :: own (ref 'a -> ref 'a -> i64) -> ref mut ['a..] -> o
 private def sort_slice_by :: own (ref 'a -> ref 'a -> i64) -> ref mut ['a..] -> unit = \comparison values ->
     let length = values.length
     let blocks = length / 20
-    for block in 0i64 ..= (blocks - 1) do
+    for block in 0il ..= (blocks - 1) do
         insertion_by comparison values (block * 20) (block * 20 + 20)
     insertion_by comparison values (blocks * 20) length
-    let mut width = 20i64
-    let mut double = 40i64
+    let mut width = 20il
+    let mut double = 40il
     while width < length do
         let pairs = length / double
-        for pair in 0i64 ..= (pairs - 1) do
+        for pair in 0il ..= (pairs - 1) do
             merge_by comparison values (pair * double) (pair * double + width) (pair * double + double)
         let rest = pairs * double
         if rest + width < length then merge_by comparison values rest (rest + width) length
@@ -718,10 +718,10 @@ private def rotate_slice :: ref mut ['a..] -> own i64 -> own i64 -> own i64 -> u
         let count = if left > right then right else left
         let source = middle - left
         let target = if left > right then middle else middle + right - left
-        for step in 0i64 ..= (count - 1) do
+        for step in 0il ..= (count - 1) do
             Array.swap_in (source + step) (target + step) values
         if left > right then left = left - right else right = right - left
-    for step in 0i64 ..= (left - 1) do
+    for step in 0il ..= (left - 1) do
         Array.swap_in (middle - left + step) (middle + step) values
 
 // ---- Searching ----
