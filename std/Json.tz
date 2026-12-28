@@ -1532,20 +1532,15 @@ private def rec decode_tuple_slot :: Decode<'a> => ref [ubyte] -> ref mut SliceR
         match Decode.decode_from input reader with
         | Result.Ok item -> Maybe.Some item
         | Result.Error error ->
-            if error.offset >= 0 then
-                deref problem = Maybe.Some error
+            deref reader = before
+            match skip_value_checked input reader with
+            | Result.Error parse_err ->
+                deref problem = Maybe.Some parse_err
                 deref ended = true
                 Maybe.None
-            else
-                deref reader = before
-                match skip_value_checked input reader with
-                | Result.Error parse_err ->
-                    deref problem = Maybe.Some parse_err
-                    deref ended = true
-                    Maybe.None
-                | Result.Ok _ ->
-                    if Maybe.is_none problem then deref problem = Maybe.Some error
-                    Maybe.None
+            | Result.Ok _ ->
+                if Maybe.is_none problem then deref problem = Maybe.Some error
+                Maybe.None
 
 private def finish_tuple_from :: ref [ubyte] -> ref mut SliceReader -> own i64 -> ref mut Maybe<Error> -> ref mut bool -> unit = \input reader count problem ended ->
     if !(deref ended) then
@@ -1645,19 +1640,15 @@ private def rec decode_entries_from :: (Decode<'k>, Decode<'v>) => ref [ubyte] -
                             let decoded_v = Decode.decode_from input reader
                             match decoded_v with
                             | Result.Error verr ->
-                                if verr.offset >= 0 then
-                                    fatal = Maybe.Some verr
+                                deref reader = before
+                                match skip_value_checked input reader with
+                                | Result.Error parse_err ->
+                                    fatal = Maybe.Some parse_err
                                     open = false
-                                else
-                                    deref reader = before
-                                    match skip_value_checked input reader with
-                                    | Result.Error parse_err ->
-                                        fatal = Maybe.Some parse_err
-                                        open = false
-                                    | Result.Ok _ ->
-                                        schema_err = match decoded_k with
-                                            | Result.Error kerr -> Maybe.Some kerr
-                                            | Result.Ok _ -> Maybe.Some verr
+                                | Result.Ok _ ->
+                                    schema_err = match decoded_k with
+                                        | Result.Error kerr -> Maybe.Some kerr
+                                        | Result.Ok _ -> Maybe.Some verr
                             | Result.Ok item ->
                                 match decoded_k with
                                 | Result.Ok decoded ->
@@ -2958,8 +2949,7 @@ def rec decode_bytes :: Decode<'a> => ref [ubyte] -> Result<'a, Error> = \input 
             | Result.Error error -> Result.Error error
             | Result.Ok _ -> Result.Error (failure Syntax reader.position)
         | Result.Error error ->
-            if error.offset >= 0 then Result.Error error
-            elif reader.state == 7 then
+            if error.offset < 0 && reader.state == 7 then
                 match next_token input (ref mut reader) with
                 | Result.Error parse_err -> Result.Error parse_err
                 | Result.Ok _ -> Result.Error error
@@ -3185,15 +3175,13 @@ def rec decode_slot :: Decode<'a> => own i64 -> ref [ubyte] -> ref mut SliceRead
             match Decode.decode_from input reader with
             | Result.Ok value -> deref slot = Maybe.Some value
             | Result.Error error ->
-                if error.offset >= 0 then state.fatal = Maybe.Some error
-                else
-                    deref reader = before
-                    match skip_value_checked input reader with
-                    | Result.Error parse_err -> state.fatal = Maybe.Some parse_err
-                    | Result.Ok _ ->
-                        if index < state.err_field then
-                            state.err_field = index
-                            state.err = Maybe.Some error
+                deref reader = before
+                match skip_value_checked input reader with
+                | Result.Error parse_err -> state.fatal = Maybe.Some parse_err
+                | Result.Ok _ ->
+                    if index < state.err_field then
+                        state.err_field = index
+                        state.err = Maybe.Some error
 
 /// Decodes a packed integer field `index` into `slot`, rejecting values outside `[-negative, positive]` with `NumberRange`.
 def decode_slot_in :: own i64 -> own i64u -> own i64u -> ref [ubyte] -> ref mut SliceReader -> ref mut Maybe<i64> -> ref mut DecodeObjectState -> unit = \index negative positive input reader slot state ->
@@ -3213,15 +3201,13 @@ def decode_slot_in :: own i64 -> own i64u -> own i64u -> ref [ubyte] -> ref mut 
             match decoded with
             | Result.Ok value -> deref slot = Maybe.Some value
             | Result.Error error ->
-                if error.offset >= 0 then state.fatal = Maybe.Some error
-                else
-                    deref reader = before
-                    match skip_value_checked input reader with
-                    | Result.Error parse_err -> state.fatal = Maybe.Some parse_err
-                    | Result.Ok _ ->
-                        if index < state.err_field then
-                            state.err_field = index
-                            state.err = Maybe.Some error
+                deref reader = before
+                match skip_value_checked input reader with
+                | Result.Error parse_err -> state.fatal = Maybe.Some parse_err
+                | Result.Ok _ ->
+                    if index < state.err_field then
+                        state.err_field = index
+                        state.err = Maybe.Some error
 
 /// Decodes a wide (`>= 64`-bit) packed integer field `index` into `slot`, rejecting values outside `[-negative, positive]` with `NumberRange`.
 def decode_slot_in_wide :: own i64 -> own i128u -> own i128u -> ref [ubyte] -> ref mut SliceReader -> ref mut Maybe<i128> -> ref mut DecodeObjectState -> unit = \index negative positive input reader slot state ->
@@ -3241,15 +3227,13 @@ def decode_slot_in_wide :: own i64 -> own i128u -> own i128u -> ref [ubyte] -> r
             match decoded with
             | Result.Ok value -> deref slot = Maybe.Some value
             | Result.Error error ->
-                if error.offset >= 0 then state.fatal = Maybe.Some error
-                else
-                    deref reader = before
-                    match skip_value_checked input reader with
-                    | Result.Error parse_err -> state.fatal = Maybe.Some parse_err
-                    | Result.Ok _ ->
-                        if index < state.err_field then
-                            state.err_field = index
-                            state.err = Maybe.Some error
+                deref reader = before
+                match skip_value_checked input reader with
+                | Result.Error parse_err -> state.fatal = Maybe.Some parse_err
+                | Result.Ok _ ->
+                    if index < state.err_field then
+                        state.err_field = index
+                        state.err = Maybe.Some error
 
 /// Skips an unknown field's value while tracking unknown keys for duplicate-key rejection.
 def skip_unknown_field :: ref [ubyte] -> ref mut SliceReader -> ref mut DecodeObjectState -> unit = \input reader state ->
@@ -3424,17 +3408,15 @@ def rec decode_union_case :: Decode<'p> => own ('p -> 'u) -> ref [ubyte] -> ref 
             | Result.Error error -> Result.Error error
             | Result.Ok _ -> Result.Error (failure Syntax reader.position)
         | Result.Error error ->
-            if error.offset >= 0 then Result.Error error
-            else
-                deref reader = before
-                match skip_value_checked input reader with
+            deref reader = before
+            match skip_value_checked input reader with
+            | Result.Error parse_err -> Result.Error parse_err
+            | Result.Ok _ ->
+                match step input reader with
+                | Result.Ok ObjectEnd -> Result.Error error
+                | Result.Ok (KeyToken second) -> Result.Error (finish_extra_union_members input reader state.key second)
                 | Result.Error parse_err -> Result.Error parse_err
-                | Result.Ok _ ->
-                    match step input reader with
-                    | Result.Ok ObjectEnd -> Result.Error error
-                    | Result.Ok (KeyToken second) -> Result.Error (finish_extra_union_members input reader state.key second)
-                    | Result.Error parse_err -> Result.Error parse_err
-                    | Result.Ok _ -> Result.Error (failure Syntax reader.position)
+                | Result.Ok _ -> Result.Error (failure Syntax reader.position)
 
 /// Finishes decoding a payload-less union case matched in `state`.
 def decode_union_tag :: own 'u -> ref [ubyte] -> ref mut SliceReader -> own DecodeUnionState -> Result<'u, Error> = \value input reader state ->
