@@ -15,11 +15,13 @@ import {
     EXEMPT_STD_REFS,
     checkCli,
     checkCodes,
+    checkConstStringFunctions,
     checkStd,
     checkStdReferences,
     checkVersion,
     documentedCodes,
     extractCli,
+    extractConstStringFunctions,
     extractStdReferences,
     resolveMissingStdNames,
     scanEmittedCodes,
@@ -189,6 +191,19 @@ test('resolveMissingStdNames rejects compiler crashes, signals, and non-JSON fai
             rmSync(dir, { recursive: true, force: true });
         }
     }
+});
+test('checkConstStringFunctions flags extra reference names and missing phrases', () => {
+    const spec = '`String`／`Utf8String` の読み取り・変換関数（`len`・`slice`・`compare`）';
+    const matching = '`String`／`Utf8String` の読み取り・変換関数（`compare`・`len`・`slice`）';
+    const extra = '`String`／`Utf8String` の読み取り・変換関数（`len`・`rfind`・`slice`）';
+    assert.deepEqual(extractConstStringFunctions(spec), ['compare', 'len', 'slice']);
+    assert.equal(extractConstStringFunctions('no list here'), null);
+    assert.deepEqual(checkConstStringFunctions(spec, matching), []);
+    const extraMessages = checkConstStringFunctions(spec, extra);
+    assert.equal(extraMessages.length, 1);
+    assert.match(extraMessages[0], /rfind/);
+    assert.equal(checkConstStringFunctions(spec, 'no list here').length, 1);
+    assert.equal(checkConstStringFunctions('no list here', matching).length, 1);
 });
 test('the command line reports usage errors with 2', () => {
     const script = join(root, 'scripts/check-cli-docs.mjs');

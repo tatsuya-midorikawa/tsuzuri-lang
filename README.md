@@ -191,9 +191,10 @@ let sized = new [i64](4, i -> i) // 実行時に長さを決定してヒープ�
 ```text
 def add :: Add<'a> -> 'a -> 'a = \x -> \y -> x + y
 
-def identity :: 'a -> 'a = \x -> x
+def identity :: own 'a -> 'a = \x -> x
 
-let add20 = add 20
+let twenty = 20
+let add20 = add twenty
 let integer = add20 22
 let decimal: d128 = add 0.1 0.2
 let text = identity "こんにちは"

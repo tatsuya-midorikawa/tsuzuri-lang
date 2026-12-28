@@ -1,0 +1,12 @@
+def identity :: own 'a -> 'a = \x -> x
+
+def add :: Add<'a> -> 'a -> 'a = \x y ->
+    x + y
+
+def apply :: ('a -> 'b) -> 'a -> 'b = \f x -> f x
+
+let n: i32 = add 20 22
+let text = identity "owned"
+$"{apply identity n} {text}"
+// rule: OWN-038
+// expect: stdout "42 owned\n"

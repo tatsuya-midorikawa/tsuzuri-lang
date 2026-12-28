@@ -117,7 +117,7 @@ Copy 型の要素で構成されたコレクションを値として明示的に
 
 ### Ownership / Borrowing
 
-<!-- rule: OWN-001 --> <!-- rule: OWN-005 --> <!-- rule: OWN-006 --> <!-- rule: OWN-008 --> <!-- rule: OWN-014 --> <!-- rule: OWN-016 --> <!-- rule: OWN-017 --> <!-- rule: OWN-020 --> <!-- rule: OWN-021 --> <!-- rule: OWN-037 -->
+<!-- rule: OWN-001 --> <!-- rule: OWN-005 --> <!-- rule: OWN-006 --> <!-- rule: OWN-008 --> <!-- rule: OWN-014 --> <!-- rule: OWN-016 --> <!-- rule: OWN-017 --> <!-- rule: OWN-020 --> <!-- rule: OWN-021 --> <!-- rule: OWN-037 --> <!-- rule: OWN-038 -->
 
 通常の `def` は、無修飾のヒープを所有する具体的な引数（`string`、
 配列・リスト・`Vec`、解放が必要な record・union・tuple など）、無修飾の型変数、関数型を `ref T` として受け取ります。
