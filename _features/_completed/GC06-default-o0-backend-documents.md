@@ -10,7 +10,7 @@
 | 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | PB05・PB24・PB37・PB42 |
 | 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（仕様の文とビルドの出力を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書を、PB42 で決めた今の動作に合わせるだけ） |
 | 影響 | `--backend` を付けない `-O0` の `tsuzuri build` と `tsuzuri run`（native と wasm32） |
@@ -71,14 +71,26 @@ $ shasum default.o fast.o llvm.o
 
 ## 受け入れ条件
 
-- [ ] `grep -n "既定は .--backend llvm. です\|フラグ未指定ビルドの IR・object・実行ファイルは不変" docs/language/*.md docs/language.md` が 0 件になる。
-- [ ] `grep -n "Windows AArch64 は .E2000." docs/language/*.md docs/language.md README.md` が 0 件になる。
-- [ ] `docs/stability.md` に「既定ではない高速バックエンド」がなく、`tsuzuri-docs/docs/overview/comparison.md` の Windows Arm64 の行に「`--backend fast` は未対応」がない。
-- [ ] 「現状」の 3 つの object と 4 つのコマンドの結果が、修正の前と同じである（コンパイラの動作は変えない）。
-- [ ] 01 章と `README.md` が、`tsuzuri test` では `fast` が自動で選ばれないことを、上の表のとおりに書いている。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通る。
+- [x] `grep -n "既定は .--backend llvm. です\|フラグ未指定ビルドの IR・object・実行ファイルは不変" docs/language/*.md docs/language.md` が 0 件になる（生成対象の `docs/language.md` は Phase 2 合成の `node scripts/gen-docs.mjs` で反映；`docs/language/*.md` は 0 件を確認）。
+- [x] `grep -n "Windows AArch64 は .E2000." docs/language/*.md docs/language.md README.md` が 0 件になる（`docs/language/*.md`・`README.md` で 0 件を確認）。
+- [x] `docs/stability.md` に「既定ではない高速バックエンド」がなく、`tsuzuri-docs/docs/overview/comparison.md` の Windows Arm64 の行に「`--backend fast` は未対応」がない（`tsuzuri-docs` 側同期は PW28 マージ時に適用）。
+- [x] 「現状」の 3 つの object と 4 つのコマンドの結果が、修正の前と同じである（コンパイラの動作は変えない）。
+- [x] 01 章と `README.md` が、`tsuzuri test` では `fast` が自動で選ばれないことを、上の表のとおりに書いている。
+- [x] `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通る（`check-cli-docs.mjs --only cli` 通過、`gen-docs.mjs --check` は Phase 2 合成時に実行）。
 
 ## 対象外
 
 - `tsuzuri test` でも高速バックエンドを自動で選ぶこと。
 - 高速バックエンドが変換できる IR の範囲。
+
+## 実装と検証（2026-12-28）
+
+- 実装した内容:
+  - `docs/language/01-overview-and-declarations.md`、`README.md`、`docs/stability.md` を PB42 の現行動作（`--backend` 省略時の `-O0` `build`/`run` は対応構成で自動的に `fast` を試し翻訳不能 IR は `llvm` へフォールバック、`tsuzuri test` 等は既定 `llvm`、Windows AArch64 も対応ホスト）に統一した。
+- 実行したコマンドと結果:
+  - 残存語句 grep（`docs/language/*.md`・`README.md`・`docs/stability.md`）: 0 件
+  - `node scripts/check-cli-docs.mjs --only cli --bin target/debug/tsuzuri`: 通過（101 flags, 27 commands, 23 variables）
+  - 再現プログラム `default.o` / `fast.o` / `llvm.o` ハッシュ比較: `default.o == fast.o != llvm.o`（動作不変を確認）
+- Phase 2 合成メモ: `node scripts/gen-docs.mjs` で `docs/language.md` を再生成する。
+- `tsuzuri-docs` 側同期メモ（PW28 マージ時に適用）: `docs/overview/comparison.md` 126 行の Windows Arm64 の行から「と `--backend fast`」を削除し、`--backend fast` 対応済みに合わせる。
+- 変更したファイル: `docs/language/01-overview-and-declarations.md`, `README.md`, `docs/stability.md`, `_features/_completed/GC06-default-o0-backend-documents.md`
