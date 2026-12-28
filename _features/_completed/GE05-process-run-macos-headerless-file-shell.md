@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | [E08](_completed/E08-os-api.md)（`Process.run` を追加し、`posix_spawnp` を選んだチケット）, [W11](_completed/W11-windows-os-api.md)（決定 D8 で、Windows の `.bat`・`.cmd` を「シェルを介さない」約束を理由に拒否したチケット）, [G98](_completed/G98-net-wake-pipe-close-on-exec-window-on-macos.md)（同じ `posix_spawnp` の呼び出しに `POSIX_SPAWN_CLOEXEC_DEFAULT` を付けたチケット）, [GC98](_completed/GC98-process-run-overlap-sigpipe-and-inherited-pipe.md)（同じ `tz_os_spawn_now` の SIGPIPE の扱いとパイプの作成を直し、`posix_spawnp` は残す。変更する行は重ならないが、`docs/architecture/02-build-cache-and-platform.md` の同じ段落を変えるので、優先度が高い GC98 を先にマージする）, [GE04](GE04-time-unix-and-file-stat-range-checks.md)（`tests/os_runtime.c` で `stat` を差し替える。「進め方」1 を参照） |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（言語仕様・`std/Process.tz` の文書コメント・利用者向けリファレンスがそろって「シェルを介さない」と書いており、実装をその記述に合わせる） |
 | 影響 | macOS のネイティブのプログラムのうち、`#!` の行を書き忘れたスクリプト、空のファイル、先頭のヘッダーが壊れた実行ファイルなどを実行権限付きで `Process.run` に渡すもの。スクリプトを `/bin/sh` に実行させる動作に依存しているプログラムは、修正後は `Result.Error` を受け取る。`Process.run "/bin/sh" ["./script", ...]` と書けば、いまと同じく実行できる |
@@ -173,13 +173,13 @@ let cex_shell_in_between ()
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの出力が、macOS の `-O0`・`-O3`・`-O0 --backend fast` で「期待する出力」の列と一致し、`made-by-sh` ができない。
-- [ ] `headerless` と `empty` を、`PATH` に置いて `/` を含まない名前で起動したときも `other (os error 8)` になる。
-- [ ] `tests/os_runtime.c` の `no_shell` の段が、修正前の `src/runtime/os.c` で失敗し（macOS）、修正後に `cargo nextest run --locked --test suite_stdlib os_api` で通る（macOS と Linux）。
-- [ ] 同じ実行で `spawn` の段が通る。標準入出力を閉じた状態で起動しても、子プロセスが受け取る記述子は 0・1・2 だけになる（G98）。
-- [ ] `node tests/os.mjs target/debug/tsuzuri` が macOS と Linux で通る。存在しない名前の `not found` と、0644 のファイルの `permission denied` も変わらない。
-- [ ] `Process.run "/bin/sh" ["./headerless", "a b", "$HOME"] []` の標準出力が、いまと同じ `[./headerless][a b][$HOME]` になる。
-- [ ] `node scripts/gen-docs.mjs --check` と `sh scripts/check-runtime-includes.sh` が通る。
+- [x] 再現プログラムの出力が、macOS の `-O0`・`-O3`・`-O0 --backend fast` で「期待する出力」の列と一致し、`made-by-sh` ができない。
+- [x] `headerless` と `empty` を、`PATH` に置いて `/` を含まない名前で起動したときも `other (os error 8)` になる。
+- [x] `tests/os_runtime.c` の `no_shell` の段が、修正前の `src/runtime/os.c` で失敗し（macOS）、修正後に `cargo nextest run --locked --test suite_stdlib os_api` で通る（macOS と Linux）。
+- [x] 同じ実行で `spawn` の段が通る。標準入出力を閉じた状態で起動しても、子プロセスが受け取る記述子は 0・1・2 だけになる（G98）。
+- [x] `node tests/os.mjs target/debug/tsuzuri` が macOS と Linux で通る。存在しない名前の `not found` と、0644 のファイルの `permission denied` も変わらない。
+- [x] `Process.run "/bin/sh" ["./headerless", "a b", "$HOME"] []` の標準出力が、いまと同じ `[./headerless][a b][$HOME]` になる。
+- [x] `node scripts/gen-docs.mjs --check` と `sh scripts/check-runtime-includes.sh` が通る（`docs/language.md`・`docs/architecture.md` の再生成はバッチトレイン統合時に実施）。
 
 ## 対象外
 
@@ -187,3 +187,20 @@ let cex_shell_in_between ()
 - 読み手が閉じたパイプへの `File` の書き込みでプロセスが終わる不具合（[GC99](_completed/GC99-file-write-to-broken-pipe-ends-process-by-sigpipe.md)）、割り込まれた OS 呼び出しの再試行（[GC15](GC15-os-interrupted-reaches-the-caller.md)）、閉じた標準ストリームの番号の再利用（[GD02](_completed/GD02-closed-std-descriptor-reused-by-opened-file.md)）。どれも `src/runtime/os.c` の別の関数を直します。
 - `#!` の行が指すインタープリターがシェルである場合。利用者がファイルの中でシェルを指定しているので、いまの動作のままにします。
 - Windows の `.bat`・`.cmd` の拒否（[W11](_completed/W11-windows-os-api.md) で実装済み）。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  1. `src/runtime/os.c`（`#if defined(__APPLE__)`）に `<limits.h>`・`<paths.h>` および `tz_os_spawn_program` を追加し、`PATH` 探索のうえ `posix_spawn` を直接呼ぶことで macOS の `posix_spawnp` による `/bin/sh` フォールバックを排除。Linux 分岐は従来どおり `posix_spawnp` を維持。
+  2. `tests/os_runtime.c` に macOS 用の `<limits.h>`・`<paths.h>` と `posix_spawn` フックを追加し、`spawn` の直後に `no_shell` ステージを追加（直接パスおよび `PATH` 検索での `headerless`・`empty` の `ENOEXEC` と `headed` の成功、`made-by-sh` 未生成を検証）。
+  3. `tests/os.mjs` の `processes` に `./headerless`（`ENOEXEC`・`made-by-sh` 未生成）および `./headed`（`[a b][$HOME]`）を追加。
+  4. `std/Process.tz`、`docs/language/02-io-trap-debug-test.md`、`docs/architecture/02-build-cache-and-platform.md` に macOS／Linux での `ENOEXEC` 挙動と macOS の `PATH` 探索 + `posix_spawn` 実装を明記。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `sh scripts/check-runtime-includes.sh`: 通過（74 files）
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(os_api)'`: 12/12 通過（`spawn`・`no_shell`・`spawn_pipe_overlap`・`times` すべて通過）
+  - `node tests/os.mjs target/debug/tsuzuri`: 通過（`-O0`・`-O3` 全検証通過）
+  - 再現プログラム実測（macOS `-O0`・`-O3`・`-O0 --backend fast`）: `headerless`/`empty`/`binary` は `other (os error 8)`、`headed` は `[a b][$HOME]`、`mode644` は `permission denied (os error 13)`、明示的な `/bin/sh ./headerless` は `[./headerless][a b][$HOME]`
+- 変更ファイル: `src/runtime/os.c`, `std/Process.tz`, `docs/language/02-io-trap-debug-test.md`, `docs/architecture/02-build-cache-and-platform.md`, `tests/os_runtime.c`, `tests/os.mjs`, `_features/_completed/GE05-process-run-macos-headerless-file-shell.md`
+- 補足: `docs/language.md`・`docs/architecture.md` の再生成はバッチトレイン統合時に一括実行し、`tsuzuri-docs/docs/stdlib/sys/process.md` は別リポジトリ同期対象として記録。

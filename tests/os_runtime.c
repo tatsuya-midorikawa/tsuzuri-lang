@@ -50,6 +50,8 @@
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <crt_externs.h>
+#include <limits.h>
+#include <paths.h>
 #include <sys/random.h>
 #endif
 #endif
@@ -166,6 +168,15 @@ static int tz_test_pipe2(int ends[2], int flags) {
 #define pipe2 tz_test_pipe2
 #endif
 
+#if defined(__APPLE__)
+static int tz_test_posix_spawn(pid_t *child, const char *file, const posix_spawn_file_actions_t *actions,
+                               const posix_spawnattr_t *attributes, char *const argv[], char *const envp[]) {
+    int result = posix_spawn(child, file, actions, attributes, argv, envp);
+    atomic_store(&tz_test_child_started, 1);
+    return result;
+}
+#define posix_spawn tz_test_posix_spawn
+#else
 static int tz_test_posix_spawnp(pid_t *child, const char *file, const posix_spawn_file_actions_t *actions,
                                 const posix_spawnattr_t *attributes, char *const argv[], char *const envp[]) {
     int result = posix_spawnp(child, file, actions, attributes, argv, envp);
@@ -173,6 +184,7 @@ static int tz_test_posix_spawnp(pid_t *child, const char *file, const posix_spaw
     return result;
 }
 #define posix_spawnp tz_test_posix_spawnp
+#endif
 #endif
 
 #define TZ_OS_IO_CHUNK ((size_t)7)
@@ -885,6 +897,74 @@ int main(int argc, char **argv) {
         CHECK(close(unmarked[0]) == 0 && close(unmarked[1]) == 0);
 #endif
         CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
+    }
+
+    // GE05: an executable file with neither a native binary header nor a #! line must fail with ENOEXEC
+    // rather than being handed to /bin/sh, both by path and via PATH lookup.
+    stage = "no_shell";
+    fprintf(stderr, "os_runtime: %s\n", stage);
+    {
+        char made_by_sh[2304];
+        CHECK(snprintf(made_by_sh, sizeof made_by_sh, "%s/made-by-sh", directory) < (int)sizeof made_by_sh);
+        unlink(made_by_sh);
+
+        char headerless_script[2400];
+        CHECK(snprintf(headerless_script, sizeof headerless_script, ": > '%s'\n", made_by_sh) < (int)sizeof headerless_script);
+        put_file("headerless", headerless_script);
+        put_file("empty", "");
+        put_file("headed", "#!/bin/sh\nprintf '[%s]' \"$@\"\n");
+
+        char headerless_path[2304], empty_path[2304], headed_path[2304];
+        CHECK(snprintf(headerless_path, sizeof headerless_path, "%s/headerless", directory) < (int)sizeof headerless_path);
+        CHECK(snprintf(empty_path, sizeof empty_path, "%s/empty", directory) < (int)sizeof empty_path);
+        CHECK(snprintf(headed_path, sizeof headed_path, "%s/headed", directory) < (int)sizeof headed_path);
+        CHECK(chmod(headerless_path, 0755) == 0);
+        CHECK(chmod(empty_path, 0755) == 0);
+        CHECK(chmod(headed_path, 0755) == 0);
+
+        const unsigned char spawn_args[] = "a b\0$HOME";
+        const int64_t spawn_args_len = (int64_t)sizeof spawn_args;
+        const int64_t enoexec_status = tz_os_status(TZ_OS_OTHER, ENOEXEC);
+        struct tz_os_buffer out;
+
+        const char *direct_names[3] = { headerless_path, empty_path, headed_path };
+        const char *bare_names[3] = { "headerless", "empty", "headed" };
+        const char *saved_path_env = getenv("PATH");
+        char *saved_path_copy = saved_path_env != NULL ? strdup(saved_path_env) : NULL;
+        CHECK(saved_path_env == NULL || saved_path_copy != NULL);
+
+        for (int round = 0; round < 2; round++) {
+            const char *const *names = round == 0 ? direct_names : bare_names;
+            if (round == 1) CHECK(setenv("PATH", directory, 1) == 0);
+
+            CHECK_STATUS(tsuzuri_os_spawn(&out, bytes(names[0]), (int64_t)strlen(names[0]), spawn_args, spawn_args_len, bytes(""), 0), enoexec_status);
+            CHECK_STATUS(tsuzuri_os_spawn(&out, bytes(names[1]), (int64_t)strlen(names[1]), spawn_args, spawn_args_len, bytes(""), 0), enoexec_status);
+            CHECK_STATUS(tsuzuri_os_spawn(&out, bytes(names[2]), (int64_t)strlen(names[2]), spawn_args, spawn_args_len, bytes(""), 0), 0);
+            CHECK(out.length >= 24);
+            uint32_t exit_code = (uint32_t)out.data[0] | ((uint32_t)out.data[1] << 8)
+                | ((uint32_t)out.data[2] << 16) | ((uint32_t)out.data[3] << 24);
+            uint32_t term_sig = (uint32_t)out.data[4] | ((uint32_t)out.data[5] << 8)
+                | ((uint32_t)out.data[6] << 16) | ((uint32_t)out.data[7] << 24);
+            uint64_t out_len = 0, err_len = 0;
+            for (int b = 0; b < 8; b++) {
+                out_len |= (uint64_t)out.data[8 + b] << (8 * b);
+                err_len |= (uint64_t)out.data[16 + b] << (8 * b);
+            }
+            CHECK(exit_code == 0 && term_sig == 0);
+            CHECK(out_len == 12 && memcmp(out.data + 24, "[a b][$HOME]", 12) == 0);
+            CHECK(err_len == 0);
+            tsuzuri_free(out.data);
+        }
+
+        if (saved_path_copy != NULL) {
+            CHECK(setenv("PATH", saved_path_copy, 1) == 0);
+            free(saved_path_copy);
+        } else {
+            CHECK(unsetenv("PATH") == 0);
+        }
+
+        struct stat st;
+        CHECK(stat(made_by_sh, &st) != 0 && errno == ENOENT);
     }
 
     // GC98: spawning a second child between pipe/pipe2 and fcntl(FD_CLOEXEC) must not leak the first
