@@ -415,7 +415,7 @@ let impl_does_not_refine_spec ()
 ## 対象外
 
 - 実行されないことがある代入（`&&`・`||`、`when` ガード、`try`、`select`）の事実が後続へ伝わる欠陥は、[GA62](GA62-ranges-flow-cfg-soundness.md) が扱います。
-- `TSUZURI_RANGE_FLAGS` の既定値についての `docs/language.md` と `docs/architecture.md` の記述の不一致は、[GA88](../GA88-docs-mismatches-range-flags-generics-example-const-callable.md) が扱います。
+- `TSUZURI_RANGE_FLAGS` の既定値についての `docs/language.md` と `docs/architecture.md` の記述の不一致は、[GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md) が扱います。
 - 同じ代入が代入する添字を含むタプル代入の重複ターゲットは、[GA84](GA84-tuple-assignment-duplicate-element-targets.md) が扱います。
 - 式の走査より前の状態で判定する `access_proof`（`Simd.load`・`Simd.store`・`Bytes` のワード。`:814-823`）と `slice_proof`（`:879-884`）は変更しません。区間による証明は代入されないローカルとリテラルだけを使います。窓による証明は、オフセットと境界が `based` の形（`b`・`b + c`。`src/ranges.rs:1883-1900`）のときに限られ、その中にも、先に評価される配列の引数（`view_target`・`slice_target` が場所と認める式）にも代入を書けません。実コンパイラでは `Simd`・`Bytes`・スライスのプログラムを実行していません。
 - 代入を含む式について、証明できる範囲を広げることは扱いません。

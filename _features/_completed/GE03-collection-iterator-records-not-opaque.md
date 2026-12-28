@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW24](../../_perfs/_completed/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（8 種のレコードを追加した）, [C19](C19-zero-alloc-value-iterator-protocol.md)（`Iterator` と `Iter` のレコード）, [C06](C06-map-set.md), [C09](C09-hash-map.md), [C18](C18-small-bytes-and-small-vec.md), [C22](C22-priority-queue-four-ary-heap.md), [C10](C10-shared-ownership.md)（C06 からの 5 件は、それぞれのコンテナのレコードを `opaque_record` に登録した）, [GC07](../GC07-language-reference-contradictions.md)（同じ章の API の表で、`iter` の戻り値の型を直す。どちらを先に直してもよい） |
+| 関連 | [PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（8 種のレコードを追加した）, [C19](C19-zero-alloc-value-iterator-protocol.md)（`Iterator` と `Iter` のレコード）, [C06](C06-map-set.md), [C09](C09-hash-map.md), [C18](C18-small-bytes-and-small-vec.md), [C22](C22-priority-queue-four-ary-heap.md), [C10](C10-shared-ownership.md)（C06 からの 5 件は、それぞれのコンテナのレコードを `opaque_record` に登録した）, [GC07](GC07-language-reference-contradictions.md)（同じ章の API の表で、`iter` の戻り値の型を直す。どちらを先に直してもよい） |
 | 親 | [PW24](../../_perfs/_completed/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | done（2026-12-27） |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない）。2026-12-24 に、既定案を生成コードが変わらない形へ替え、HEAD `46034af5` の複製に当てて試した（D-76） |
@@ -239,7 +239,7 @@ native の `-O0`・`-O1`・`-O2`・`-O3` と `-O0 --backend fast` で、終了�
 
 ## 対象外
 
-- `docs/language/05-control-and-expressions.md` の `HashMap.iter`・`HashSet.iter`・`PriorityQueue.iter`・`Arena.iter` の説明で、戻り値の型が `Seq` のままになっている不一致（[GC07](../GC07-language-reference-contradictions.md)）。
+- `docs/language/05-control-and-expressions.md` の `HashMap.iter`・`HashSet.iter`・`PriorityQueue.iter`・`Arena.iter` の説明で、戻り値の型が `Seq` のままになっている不一致（[GC07](GC07-language-reference-contradictions.md)）。
 - `Seq.of_iter` に渡した反復子が `Rc` を持つとき、その列を別の tzroutine へ渡しても拒否されない不具合（[GC79](GC79-seq-hidden-state-capture-check.md)）。
 - ほかのモジュールの `private` な共用体のケース名と同じ名前のアクティブパターンが `E1022` になる不具合（[GB46](GB46-private-case-hides-own-active-pattern.md)）。
 - `Arena` の要素へのブラケット形の書き込みで、キーの評価中にベースへガードが置かれない不具合（[GD88](GD88-arena-bracket-write-without-base-guard.md)）。
