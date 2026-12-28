@@ -26,6 +26,8 @@ for (const name of ["TSUZURI_CLANG", "TSUZURI_WASM_LD"]) {
 }
 process.chdir(repository);
 const selected = process.argv[3];
+// The most bytes that Net.send_file sends through its buffer on Windows; a longer send is TransmitFile's (GE15).
+const sendFileCopied = Number(/^#define TZ_NET_SEND_FILE_COPIED (\d+)\r?$/m.exec(readFileSync(join(repository, "src/runtime/net.c"), "utf8"))[1]);
 const clang = process.env.TSUZURI_CLANG ?? "clang";
 const sanitized = process.env.TSUZURI_NO_SANITIZERS !== "1";
 const threadSanitized = sanitized && process.env.TSUZURI_TSAN === "1";
@@ -1500,11 +1502,12 @@ def main :: Array<string> -> i32 = \\args ->
 
     Debug.print (ref "e26: stage 2")
     // 2. A range from the middle (bytes 100 to 499), 50 times, without a heap allocation; the position of the
-    //    handle stays at the start of the file all the while.
+    //    handle stays at the start of the file all the while. Nobody reads while a send is on its way, and a short one
+    //    does not wait for that: TransmitFile did, for a second, and would miss this deadline (GE15).
     let mut check = Array.init 4096 (\\_ -> 0ubyte)
     let snap = Alloc.snapshot ()
     for _round in 0 ..< 50 do
-        assert (sent_is (Net.send_file client file 100 400 (Maybe.Some 5000)) 400)
+        assert (sent_is (Net.send_file client file 100 400 (Maybe.Some 500)) 400)
         let mut got = 0
         while got < 400 do
             match Net.read_into server (ref mut check[got..<400]) (Maybe.Some 5000) with
@@ -1520,15 +1523,28 @@ def main :: Array<string> -> i32 = \\args ->
         assert (n > 0)
         for k in 0 ..< n do assert (check[k] == pat k)
     | Result.Error _ -> assert false
-    assert (sent_is (Net.send_file client file 100 400 (Maybe.Some 5000)) 400)
+    assert (sent_is (Net.send_file client file 100 400 (Maybe.Some 500)) 400)
     assert (expect_range server 100 400)
 
     Debug.print (ref "e26: stage 3")
     // 3. A count past the end of the file sends what the file has.
-    assert (sent_is (Net.send_file client file (size - 1000) 1099511627776 (Maybe.Some 5000)) 1000)
+    assert (sent_is (Net.send_file client file (size - 1000) 1099511627776 (Maybe.Some 500)) 1000)
     assert (expect_range server (size - 1000) 1000)
     assert (sent_is (Net.send_file client file (size - 7) 9223372036854775807 Maybe.None) 7)
     assert (expect_range server (size - 7) 7)
+    //    A byte more than the runtime's buffer holds, and the last length that Windows sends through that buffer and the
+    //    first that it does not (GE15), to a tzroutine that reads meanwhile.
+    let counts = [16385, ${sendFileCopied}, ${sendFileCopied + 1}]
+    for i in 0 ..< 3 do
+        let count = counts[i]
+        let wg_cut = WaitGroup.create ()
+        let cut_good = Arc.new (Atomic.create 0)
+        let cut_ref = Arc.share (ref cut_good)
+        WaitGroup.go (ref wg_cut) (Owned.function (\\() ->
+            if expect_range server 4093 count then Atomic.store (Arc.get (ref cut_ref)) 1))
+        assert (sent_is (Net.send_file client file 4093 count (Maybe.Some 60000)) count)
+        WaitGroup.wait (ref wg_cut)
+        assert (Atomic.load (Arc.get (ref cut_good)) == 1)
 
     Debug.print (ref "e26: stage 4")
     // 4. The whole file (16 MiB and 123 bytes) to a reader that starts late: the socket fills again and again.
@@ -3199,7 +3215,8 @@ static void tz_g83_waits(int64_t listener, int port) {
 
 // G82: a send_file ends its count before TZ_BLOCKING_EXIT, where a tzroutine waits for a P. In the first exit of the
 // send_file (its system call is over, and a tzroutine would have no P yet) another thread closes the stream, and
-// that close returns, with the descriptor closed, before the exit goes on.
+// that close returns, with the descriptor closed, before the exit goes on. On Windows that call is the ReadFile of a
+// short send, which finds the stream closed before it sends, and the TransmitFile of a long one (GE15).
 static _Atomic int64_t tz_g82_sending;
 
 static void tz_g82_exit_hook(void) {
@@ -3217,7 +3234,7 @@ static void tz_g82_exit_hook(void) {
     tz_g82_close_end();
 }
 
-static void tz_g82_send_file(int64_t listener, int port, const char *path) {
+static void tz_g82_send_file(int64_t listener, int port, const char *path, int64_t count) {
 #if defined(_WIN32)
     HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     assert(file != INVALID_HANDLE_VALUE);
@@ -3227,15 +3244,15 @@ static void tz_g82_send_file(int64_t listener, int port, const char *path) {
 #endif
     int64_t peer = tz_connect(port), stream = tz_accept(listener);
     atomic_store(&tz_g82_sending, stream);
-    int64_t sent = tsuzuri_net_send_file(0, stream, (int64_t)(intptr_t)file, 0, 4, 5000);
+    int64_t sent = tsuzuri_net_send_file(0, stream, (int64_t)(intptr_t)file, 0, count, 5000);
     assert(atomic_load(&tz_g82_sending) == 0 && "the send_file went through its system call");
-    if (sent != 4) fprintf(stderr, "g82: the send_file whose stream was closed: %lld\\n", (long long)sent);
+    if (sent != count) fprintf(stderr, "g82: the send_file of %lld bytes whose stream was closed: %lld\\n", (long long)count, (long long)sent);
 #if defined(_WIN32)
     // The close ends the request that TransmitFile had taken, and the call may report that.
-    assert(sent == 4 || sent < 0);
+    assert(count == 4 ? sent == -BAD_HANDLE : sent == count || sent < 0);
     assert(CloseHandle(file));
 #else
-    assert(sent == 4);
+    assert(sent == count);
     assert(close(file) == 0);
 #endif
     assert(tsuzuri_net_close(0, stream) == BAD_HANDLE);
@@ -3243,7 +3260,7 @@ static void tz_g82_send_file(int64_t listener, int port, const char *path) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 2 && "the path of a file of 4 bytes");
+    assert(argc == 3 && "the path of a file, and its length: the shortest that TransmitFile sends");
     atomic_store(&tsuzuri_blocking_enter_hook, tz_g82_enter_hook);
     atomic_store(&tsuzuri_blocking_exit_hook, tz_g82_exit_hook);
     struct tz_net_buffer names, bytes;
@@ -3350,7 +3367,10 @@ int main(int argc, char **argv) {
     tz_g80_cases(listener, port);
     tz_g80_orders(listener, port);
     tz_g83_waits(listener, port);
-    tz_g82_send_file(listener, port, argv[1]);
+    tz_g82_send_file(listener, port, argv[1], 4);
+#if defined(_WIN32)
+    tz_g82_send_file(listener, port, argv[1], atoll(argv[2]));
+#endif
 
     // Multi-chunk growth (> 256 concurrent sockets) + concurrent lock-free readers and writers racing with
     // close/reopen (G80: no byte crosses to another connection).
@@ -3417,11 +3437,11 @@ int main(int argc, char **argv) {
 `);
     const fastpathLibs = process.platform === "win32" ? ["-lws2_32"] : ["-pthread"];
     const sentFile = join(root, "g82-send.bin");
-    writeFileSync(sentFile, "G82!");
+    writeFileSync(sentFile, Buffer.alloc(sendFileCopied + 1, "G82!"));
     for (const [name, flags] of configurations) {
       const exe = join(root, `net-pr11-${name || "plain"}${process.platform === "win32" ? ".exe" : ""}`);
       execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-g", "-fno-omit-frame-pointer", ...flags, ...fastpathLibs, fastpathHarness, fastpathNet, "-o", exe]);
-      const result = execute(exe, [sentFile], { env: { ...process.env, ASAN_OPTIONS: "detect_stack_use_after_return=1", TSAN_OPTIONS: "halt_on_error=1" } });
+      const result = execute(exe, [sentFile, String(sendFileCopied + 1)], { env: { ...process.env, ASAN_OPTIONS: "detect_stack_use_after_return=1", TSAN_OPTIONS: "halt_on_error=1" } });
       assert.match(result.stdout, /pr11 fastpath runtime passed/);
     }
 
