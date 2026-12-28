@@ -553,7 +553,8 @@ pub fn build_debug_runner(
     if effective_cf != CfGuard::Off {
         text = llvm::with_cfguard(text, effective_cf == CfGuard::Checks);
     }
-    let mut sys_libraries = crate::driver::system_libraries(module, &text, links);
+    let attr_link_libraries = crate::driver::system_libraries(module, &text, links);
+    let mut sys_libraries = attr_link_libraries.clone();
     crate::driver::add_objc_libraries(&mut sys_libraries, &text, platform, links);
     crate::driver::add_com_libraries(&mut sys_libraries, &text, platform, links)?;
     let sys_frameworks = crate::driver::system_frameworks(module, &text, links);
@@ -1110,6 +1111,7 @@ fn build_runner(
             &text,
             &wasm_summary,
             &LinkInputs::default(),
+            &[],
             cid,
             Some(wid),
         )
@@ -1353,7 +1355,8 @@ fn compile_native_runner(
             text = llvm::with_cfguard(text, effective_cf == CfGuard::Checks);
         }
     }
-    let mut sys_libraries = crate::driver::system_libraries(module, &text, links);
+    let attr_link_libraries = crate::driver::system_libraries(module, &text, links);
+    let mut sys_libraries = attr_link_libraries.clone();
     crate::driver::add_objc_libraries(&mut sys_libraries, &text, platform, links);
     crate::driver::add_com_libraries(&mut sys_libraries, &text, platform, links)?;
     let sys_frameworks = crate::driver::system_frameworks(module, &text, links);
@@ -1442,15 +1445,23 @@ fn compile_native_runner(
         runner.cf_guard,
     );
     let runner_cache = match (&cache_root, &clang_id) {
-        (Some(root), Some(cid)) if links.is_cacheable() => crate::cache::runner_build_key(
-            &format!("{}-runner-native", runner.kind),
-            &text,
-            &native_summary,
-            links,
-            cid,
-            None,
-        )
-        .and_then(|key| crate::cache::BuildCache::open(root).ok().map(|c| (c, key))),
+        (Some(root), Some(cid)) if links.is_cacheable() => {
+            crate::driver::link_library_fingerprints(platform, &attr_link_libraries)
+                .ok()
+                .flatten()
+                .and_then(|link_lib_fps| {
+                    crate::cache::runner_build_key(
+                        &format!("{}-runner-native", runner.kind),
+                        &text,
+                        &native_summary,
+                        links,
+                        &link_lib_fps,
+                        cid,
+                        None,
+                    )
+                })
+                .and_then(|key| crate::cache::BuildCache::open(root).ok().map(|c| (c, key)))
+        }
         _ => None,
     };
     if let Some((cache, key)) = &runner_cache
