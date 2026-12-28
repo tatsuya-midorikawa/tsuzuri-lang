@@ -1026,7 +1026,8 @@ fn gc74_arch_filtered_constants_and_skipped_functions_do_not_claim_names() {
         generated.skipped
     );
 
-    // Non-skipped colliding functions (unattributed openPath and open_path) still disambiguate to _2.
+    // Non-skipped colliding functions (unattributed openPath and open_path): per GC76 D1,
+    // the first keeps `open_path` and the second is skipped with W2002.
     let mut unattr = ARCH_WINMD.to_vec();
     let needle = b"AnsiAttribute";
     let pos = unattr
@@ -1043,8 +1044,16 @@ fn gc74_arch_filtered_constants_and_skipped_functions_do_not_claim_names() {
         "expected openPath to claim open_path:\n{unattr_probe}"
     );
     assert!(
-        unattr_probe.contains("extern \"open_path\" def open_path_2 :: i32 -> i32\n"),
-        "expected colliding non-skipped open_path to become open_path_2:\n{unattr_probe}"
+        !unattr_probe.contains("open_path_2"),
+        "colliding open_path must not be silently renamed to _2:\n{unattr_probe}"
+    );
+    assert!(
+        unattr_gen.skipped.iter().any(|s| {
+            s.name == "open_path"
+                && s.reason == "name 'open_path' collides with an earlier declaration"
+        }),
+        "expected W2002 collision for open_path, got: {:?}",
+        unattr_gen.skipped
     );
 }
 
@@ -1069,4 +1078,140 @@ fn gc75_skips_unused_foreign_attributes_without_decoding() {
         wanted.contains("const WANTED: i32u = 7i32u\n"),
         "expected WANTED constant in Wanted.tz:\n{wanted}"
     );
+}
+
+#[test]
+fn gc76_name_collisions_are_skipped_with_w2002_and_check_cleanly() {
+    const NAMES_WINMD: &[u8] = include_bytes!("fixtures/winmd/Names.winmd");
+    let md = Metadata::read(NAMES_WINMD).expect("valid Names.winmd");
+    let info = WinmdHeaderInfo {
+        winmd_name: "Names.winmd",
+        winmd_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        api_name: "api.txt",
+        api_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    };
+
+    // 1. Only `open_path` requested -> emitted cleanly with no warnings.
+    let single = generate_winmd(&md, "open_path\n", &info).expect("generate single");
+    assert!(
+        single.skipped.is_empty(),
+        "expected no skips for open_path alone: {:?}",
+        single.skipped
+    );
+    assert!(
+        single.files["Probe.tz"].contains("extern \"open_path\" def open_path :: i32 -> i32\n"),
+        "unexpected single Probe.tz:\n{}",
+        single.files["Probe.tz"]
+    );
+
+    // 2. Both `open_path` and `OpenPath` requested -> OpenPath wins, open_path skipped with W2002.
+    let pair = generate_winmd(&md, "open_path\nOpenPath\n", &info).expect("generate pair");
+    let pair_probe = &pair.files["Probe.tz"];
+    assert!(
+        pair_probe.contains("extern \"OpenPath\" def open_path :: i32 -> i32\n"),
+        "expected OpenPath to claim open_path:\n{pair_probe}"
+    );
+    assert!(
+        pair_probe.contains(
+            "// skipped open_path: name 'open_path' collides with an earlier declaration\n"
+        ),
+        "expected skipped comment for open_path:\n{pair_probe}"
+    );
+    assert!(!pair_probe.contains("_2"), "unexpected _2:\n{pair_probe}");
+    assert_eq!(pair.skipped.len(), 1);
+    assert_eq!(pair.skipped[0].name, "open_path");
+
+    // 3. Full `Windows.Win32.Probe.*` wildcard.
+    let all_probe =
+        generate_winmd(&md, "Windows.Win32.Probe.*\n", &info).expect("generate Probe.*");
+    let probe = &all_probe.files["Probe.tz"];
+    assert!(
+        !probe.contains("_2"),
+        "expected no _2 names in Probe.tz:\n{probe}"
+    );
+    assert!(
+        probe.contains("const LIMIT: i32u = 9i32u\n"),
+        "expected Apis LIMIT:\n{probe}"
+    );
+    assert!(
+        probe.contains("extern \"close_path\" def close_path :: i32 -> i32\n"),
+        "expected close_path after skipped closePath:\n{probe}"
+    );
+    let skipped_names: Vec<&str> = all_probe.skipped.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        skipped_names,
+        vec![
+            "LIMIT",
+            "Item_Data",
+            "Size",
+            "UseA",
+            "closePath",
+            "open_path"
+        ],
+        "expected exact 6 W2002 skips for Probe.*, got: {:?}",
+        all_probe.skipped
+    );
+
+    // 4. Colliding handle, delegate, and COM interface (+ derived interface) do not panic and check cleanly.
+    let all = generate_winmd(
+        &md,
+        "Windows.Win32.Probe.*\nWindows.Win32.ProbeTypes.*\n",
+        &info,
+    )
+    .expect("generate Probe.* + ProbeTypes.*");
+    let ptypes = &all.files["ProbeTypes.tz"];
+    assert!(
+        !ptypes.contains("_2"),
+        "expected no _2 names in ProbeTypes.tz:\n{ptypes}"
+    );
+    assert!(ptypes.contains("extern type copy HToken\n"), "{ptypes}");
+    assert!(
+        ptypes.contains("// skipped H_Token: name 'HToken' collides with an earlier declaration\n"),
+        "{ptypes}"
+    );
+    assert!(ptypes.contains("type CallBack = "), "{ptypes}");
+    assert!(
+        ptypes.contains(
+            "// skipped Call_Back: name 'CallBack' collides with an earlier declaration\n"
+        ),
+        "{ptypes}"
+    );
+    assert!(
+        ptypes.contains("extern interface INode : Com.IUnknown"),
+        "{ptypes}"
+    );
+    assert!(
+        ptypes.contains("// skipped I_Node: name 'INode' collides with an earlier declaration\n"),
+        "{ptypes}"
+    );
+    assert!(
+        ptypes.contains("// skipped INodeChild: base interface 'I_Node' was skipped\n"),
+        "{ptypes}"
+    );
+
+    let dir = scratch_dir("gc76_check");
+    for (rel, body) in &all.files {
+        let full = dir.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(full, body).unwrap();
+    }
+    fs::write(dir.join("Main.tz"), "IO.print \"ok\"\n").unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_tsuzuri"));
+    let out = Command::new(exe)
+        .args([
+            "check",
+            dir.to_str().unwrap(),
+            "--target",
+            "x86_64-pc-windows-msvc",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "check --target x86_64-pc-windows-msvc failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
 }

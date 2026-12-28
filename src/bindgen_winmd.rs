@@ -1040,42 +1040,36 @@ struct ModuleNames {
 }
 
 impl ModuleNames {
-    fn alloc_type(&mut self, base: String) -> String {
+    fn alloc_type(&mut self, base: String) -> Result<String, String> {
         let candidate = type_name(base);
         if self.types.insert(candidate.clone()) {
-            return candidate;
+            Ok(candidate)
+        } else {
+            Err(format!(
+                "name '{candidate}' collides with an earlier declaration"
+            ))
         }
-        for n in 2.. {
-            let next = format!("{candidate}_{n}");
-            if self.types.insert(next.clone()) {
-                return next;
-            }
-        }
-        unreachable!()
     }
 
-    fn peek_value(&self, base: String) -> String {
+    fn peek_value(&self, base: String) -> Result<String, String> {
         let candidate = value_name(base);
         if !self.values.contains(&candidate) {
-            return candidate;
+            Ok(candidate)
+        } else {
+            Err(format!(
+                "name '{candidate}' collides with an earlier declaration"
+            ))
         }
-        for n in 2.. {
-            let next = format!("{candidate}_{n}");
-            if !self.values.contains(&next) {
-                return next;
-            }
-        }
-        unreachable!()
     }
 
     fn commit_value(&mut self, name: String) {
         self.values.insert(name);
     }
 
-    fn alloc_value(&mut self, base: String) -> String {
-        let name = self.peek_value(base);
+    fn alloc_value(&mut self, base: String) -> Result<String, String> {
+        let name = self.peek_value(base)?;
         self.commit_value(name.clone());
-        name
+        Ok(name)
     }
 }
 
@@ -1299,6 +1293,7 @@ pub fn generate_winmd(
     // Reserve deterministic Tsuzuri names for all types first so cross-module references resolve cleanly.
     let mut module_names: BTreeMap<String, ModuleNames> = BTreeMap::new();
     let mut type_plans: BTreeMap<(String, String), TypePlan> = BTreeMap::new();
+    let mut type_collisions: BTreeMap<(String, String), String> = BTreeMap::new();
 
     for (ns, names) in &type_items {
         let Some(segs) = ns_segments.get(ns) else {
@@ -1321,7 +1316,13 @@ pub fn generate_winmd(
                 | TypeKind::Struct { .. }
                 | TypeKind::Delegate { .. }
                 | TypeKind::ComInterface { .. } => {
-                    let tz_name = mnames.alloc_type(pascal_case(&name));
+                    let tz_name = match mnames.alloc_type(pascal_case(&name)) {
+                        Ok(n) => n,
+                        Err(reason) => {
+                            type_collisions.insert((ns.clone(), name.clone()), reason);
+                            String::new()
+                        }
+                    };
                     type_plans.insert(
                         (ns.clone(), name),
                         TypePlan {
@@ -1339,9 +1340,11 @@ pub fn generate_winmd(
 
     // Determine which structs, delegates, handles, and COM interfaces can be emitted (fixed point
     // so a struct referencing a skipped struct is also skipped rather than emitting dangling names).
-    // Step A: handles are always emittable.
+    // Step A: handles are always emittable unless their type name collided.
     for ((ns, name), plan) in &mut type_plans {
-        if matches!(index.type_kind(ns, name), Some(TypeKind::Handle { .. })) {
+        if matches!(index.type_kind(ns, name), Some(TypeKind::Handle { .. }))
+            && !type_collisions.contains_key(&(ns.clone(), name.clone()))
+        {
             plan.emitted = true;
         }
     }
@@ -1354,19 +1357,24 @@ pub fn generate_winmd(
         .cloned()
         .collect();
     for (ns, name) in &delegate_keys {
+        let key = (ns.clone(), name.clone());
+        if let Some(reason) = type_collisions.get(&key) {
+            delegate_sigs.insert(key, Err(reason.clone()));
+            continue;
+        }
         let Some(TypeKind::Delegate { invoke_row, .. }) = index.type_kind(ns, name) else {
             continue;
         };
         let caller_segs = &ns_segments[ns];
         match map_callback_sig(&index, *invoke_row, caller_segs, &type_plans, &all_modules)? {
             Ok(sig_text) => {
-                if let Some(plan) = type_plans.get_mut(&(ns.clone(), name.clone())) {
+                if let Some(plan) = type_plans.get_mut(&key) {
                     plan.emitted = true;
                 }
-                delegate_sigs.insert((ns.clone(), name.clone()), Ok(sig_text));
+                delegate_sigs.insert(key, Ok(sig_text));
             }
             Err(reason) => {
-                delegate_sigs.insert((ns.clone(), name.clone()), Err(reason));
+                delegate_sigs.insert(key, Err(reason));
             }
         }
     }
@@ -1378,10 +1386,17 @@ pub fn generate_winmd(
         .cloned()
         .collect();
     let mut struct_bodies: BTreeMap<(String, String), Result<StructBody, String>> = BTreeMap::new();
+    for (ns, name) in &struct_keys {
+        let key = (ns.clone(), name.clone());
+        if let Some(reason) = type_collisions.get(&key) {
+            struct_bodies.insert(key, Err(reason.clone()));
+        }
+    }
     loop {
         let mut progress = false;
         for (ns, name) in &struct_keys {
-            if type_plans[&(ns.clone(), name.clone())].emitted {
+            let key = (ns.clone(), name.clone());
+            if type_plans[&key].emitted || type_collisions.contains_key(&key) {
                 continue;
             }
             let Some(TypeKind::Struct { row, .. }) = index.type_kind(ns, name) else {
@@ -1390,14 +1405,14 @@ pub fn generate_winmd(
             let caller_segs = &ns_segments[ns];
             match map_struct_fields(&index, *row, caller_segs, &type_plans, &all_modules)? {
                 Ok(body) => {
-                    let plan = type_plans.get_mut(&(ns.clone(), name.clone())).unwrap();
+                    let plan = type_plans.get_mut(&key).unwrap();
                     plan.emitted = true;
                     plan.input_only = body.input_only;
-                    struct_bodies.insert((ns.clone(), name.clone()), Ok(body));
+                    struct_bodies.insert(key, Ok(body));
                     progress = true;
                 }
                 Err(reason) => {
-                    struct_bodies.insert((ns.clone(), name.clone()), Err(reason));
+                    struct_bodies.insert(key, Err(reason));
                 }
             }
         }
@@ -1491,6 +1506,14 @@ pub fn generate_winmd(
     // Validate COM interface methods; if any method fails, drop the whole interface (preserving vtable slot integrity) and re-check dependents.
     let mut iface_methods: BTreeMap<(String, String), Result<Vec<String>, String>> =
         BTreeMap::new();
+    // Apply COM interface type-name collisions only after the IUnknown-reachability check so derived
+    // interfaces report `"base interface '...' was skipped"` rather than `"interface does not inherit from IUnknown"`.
+    for key in &iface_keys {
+        if let Some(reason) = type_collisions.get(key) {
+            type_plans.get_mut(key).unwrap().emitted = false;
+            iface_methods.insert(key.clone(), Err(reason.clone()));
+        }
+    }
     loop {
         let mut pruned = false;
         // Collect inherited method names in base-before-derived order.
@@ -1599,22 +1622,27 @@ pub fn generate_winmd(
         let mut sorted = list.clone();
         sorted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         for (mname, mrow) in sorted {
-            let tz_name = mnames.peek_value(snake_case(&mname));
-            let mapped = map_api_function(
-                &index,
-                mrow,
-                &mname,
-                &tz_name,
-                segs,
-                &type_plans,
-                &all_modules,
-            )?;
-            let (lines, single_handle_param) = match mapped {
-                Ok(m) => {
-                    mnames.commit_value(tz_name.clone());
-                    (Ok(m.lines), m.single_handle_param)
+            let (tz_name, lines, single_handle_param) = match mnames.peek_value(snake_case(&mname))
+            {
+                Ok(tz_name) => {
+                    let mapped = map_api_function(
+                        &index,
+                        mrow,
+                        &mname,
+                        &tz_name,
+                        segs,
+                        &type_plans,
+                        &all_modules,
+                    )?;
+                    match mapped {
+                        Ok(m) => {
+                            mnames.commit_value(tz_name.clone());
+                            (tz_name, Ok(m.lines), m.single_handle_param)
+                        }
+                        Err(reason) => (tz_name, Err(reason), None),
+                    }
                 }
-                Err(reason) => (Err(reason), None),
+                Err(reason) => (String::new(), Err(reason), None),
             };
             if lines.is_ok() {
                 fn_by_win32_name
@@ -1698,8 +1726,17 @@ pub fn generate_winmd(
                         });
                         continue;
                     }
-                    let cname = mnames.alloc_value(format!("CLSID_{tname}"));
-                    const_lines.push(format!("const {cname}: string = \"{iid}\""));
+                    let raw_clsid = format!("CLSID_{tname}");
+                    match mnames.alloc_value(raw_clsid.clone()) {
+                        Ok(cname) => const_lines.push(format!("const {cname}: string = \"{iid}\"")),
+                        Err(reason) => {
+                            const_lines.push(skipped_comment(&raw_clsid, &reason));
+                            skipped.push(WinmdSkipped {
+                                name: sanitize(&raw_clsid),
+                                reason: sanitize(&reason),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -1732,8 +1769,18 @@ pub fn generate_winmd(
                         if let Some(cval) = index.md.constant_for_field(frow)?
                             && let Some(lit) = format_constant_for_scalar(underlying, &cval)
                         {
-                            let cname = mnames.alloc_value(ename.to_owned());
-                            enum_lines.push(format!("const {cname}: {underlying} = {lit}"));
+                            match mnames.alloc_value(ename.to_owned()) {
+                                Ok(cname) => {
+                                    enum_lines.push(format!("const {cname}: {underlying} = {lit}"));
+                                }
+                                Err(reason) => {
+                                    enum_lines.push(skipped_comment(ename, &reason));
+                                    skipped.push(WinmdSkipped {
+                                        name: sanitize(ename),
+                                        reason: sanitize(&reason),
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -1753,7 +1800,16 @@ pub fn generate_winmd(
                     local, raii_free, ..
                 }) = index.type_kind(ns, &tname)
                 {
-                    let plan = &type_plans[&(ns.clone(), tname.clone())];
+                    let key = (ns.clone(), tname.clone());
+                    if let Some(reason) = type_collisions.get(&key) {
+                        handle_lines.push(skipped_comment(&tname, reason));
+                        skipped.push(WinmdSkipped {
+                            name: sanitize(&tname),
+                            reason: sanitize(reason),
+                        });
+                        continue;
+                    }
+                    let plan = &type_plans[&key];
                     let modifier = if *local { "local" } else { "copy" };
                     handle_lines.push(format!("extern type {modifier} {}", plan.tsuzuri_name));
                     if !*local
@@ -1765,25 +1821,36 @@ pub fn generate_winmd(
                         && hns == ns
                         && hname == &tname
                     {
-                        let owned_name = mnames.alloc_type(format!("Owned{}", plan.tsuzuri_name));
-                        let callee = qualify_value(
-                            segs,
-                            &fplan.module_segments,
-                            &fplan.tsuzuri_name,
-                            &all_modules,
-                        )?;
-                        let arg_expr = if *optional {
-                            "Maybe.Some value.handle".to_owned()
-                        } else {
-                            "value.handle".to_owned()
-                        };
-                        handle_lines.push(format!(
-                            "record {owned_name} {{ handle: {} }}",
-                            plan.tsuzuri_name
-                        ));
-                        handle_lines.push(format!(
-                            "instance Drop<{owned_name}> {{ fn drop value = {{ let _ = {callee} ({arg_expr}); () }} }}"
-                        ));
+                        let raw_owned = format!("Owned{}", plan.tsuzuri_name);
+                        match mnames.alloc_type(raw_owned.clone()) {
+                            Ok(owned_name) => {
+                                let callee = qualify_value(
+                                    segs,
+                                    &fplan.module_segments,
+                                    &fplan.tsuzuri_name,
+                                    &all_modules,
+                                )?;
+                                let arg_expr = if *optional {
+                                    "Maybe.Some value.handle".to_owned()
+                                } else {
+                                    "value.handle".to_owned()
+                                };
+                                handle_lines.push(format!(
+                                    "record {owned_name} {{ handle: {} }}",
+                                    plan.tsuzuri_name
+                                ));
+                                handle_lines.push(format!(
+                                    "instance Drop<{owned_name}> {{ fn drop value = {{ let _ = {callee} ({arg_expr}); () }} }}"
+                                ));
+                            }
+                            Err(reason) => {
+                                handle_lines.push(skipped_comment(&raw_owned, &reason));
+                                skipped.push(WinmdSkipped {
+                                    name: sanitize(&raw_owned),
+                                    reason: sanitize(&reason),
+                                });
+                            }
+                        }
                     }
                 }
             }
@@ -1822,18 +1889,38 @@ pub fn generate_winmd(
                                 if !body.input_only
                                     && MESSAGE_VIEW_STRUCTS.contains(&tname.as_str())
                                 {
-                                    let read_name =
-                                        mnames.alloc_value(format!("read_{}", snake_case(&tname)));
-                                    let write_name =
-                                        mnames.alloc_value(format!("write_{}", snake_case(&tname)));
-                                    struct_lines.push(format!(
-                                        "extern view def {read_name} :: ExternAddr -> {}",
-                                        plan.tsuzuri_name
-                                    ));
-                                    struct_lines.push(format!(
-                                        "extern view def {write_name} :: ExternAddr -> ref {} -> unit",
-                                        plan.tsuzuri_name
-                                    ));
+                                    let raw_read = format!("read_{}", snake_case(&tname));
+                                    match mnames.alloc_value(raw_read.clone()) {
+                                        Ok(read_name) => {
+                                            struct_lines.push(format!(
+                                                "extern view def {read_name} :: ExternAddr -> {}",
+                                                plan.tsuzuri_name
+                                            ));
+                                        }
+                                        Err(reason) => {
+                                            struct_lines.push(skipped_comment(&raw_read, &reason));
+                                            skipped.push(WinmdSkipped {
+                                                name: sanitize(&raw_read),
+                                                reason: sanitize(&reason),
+                                            });
+                                        }
+                                    }
+                                    let raw_write = format!("write_{}", snake_case(&tname));
+                                    match mnames.alloc_value(raw_write.clone()) {
+                                        Ok(write_name) => {
+                                            struct_lines.push(format!(
+                                                "extern view def {write_name} :: ExternAddr -> ref {} -> unit",
+                                                plan.tsuzuri_name
+                                            ));
+                                        }
+                                        Err(reason) => {
+                                            struct_lines.push(skipped_comment(&raw_write, &reason));
+                                            skipped.push(WinmdSkipped {
+                                                name: sanitize(&raw_write),
+                                                reason: sanitize(&reason),
+                                            });
+                                        }
+                                    }
                                 }
                             }
                             Some(Err(reason)) => {
@@ -2008,7 +2095,10 @@ fn emit_api_constant(
         .find(|a| is_win32_attr(a, "GuidAttribute"))
         .and_then(DecodedAttr::guid_string)
     {
-        let cname = mnames.alloc_value(fname.to_owned());
+        let cname = match mnames.alloc_value(fname.to_owned()) {
+            Ok(n) => n,
+            Err(reason) => return Ok(Err(reason)),
+        };
         return Ok(Ok(format!("const {cname}: string = \"{guid}\"")));
     }
     let sig = index.md.decode_field_sig(f.signature)?;
@@ -2035,7 +2125,10 @@ fn emit_api_constant(
         if let Some(scalar) = target_scalar
             && let Some(lit) = format_constant_for_scalar(scalar, &cval)
         {
-            let cname = mnames.alloc_value(fname.to_owned());
+            let cname = match mnames.alloc_value(fname.to_owned()) {
+                Ok(n) => n,
+                Err(reason) => return Ok(Err(reason)),
+            };
             return Ok(Ok(format!("const {cname}: {scalar} = {lit}")));
         }
     }
@@ -2063,7 +2156,6 @@ fn emit_api_constant(
         if let Some(scalar) = scalar {
             let trimmed = text.trim();
             if let Ok(v) = trimmed.parse::<i128>() {
-                let cname = mnames.alloc_value(fname.to_owned());
                 let lit = if scalar.ends_with('u') {
                     if let Ok(uv) = u64::try_from(v) {
                         format_uint_constant(scalar, uv)
@@ -2072,6 +2164,10 @@ fn emit_api_constant(
                     }
                 } else {
                     format_int_constant(scalar, v)
+                };
+                let cname = match mnames.alloc_value(fname.to_owned()) {
+                    Ok(n) => n,
+                    Err(reason) => return Ok(Err(reason)),
                 };
                 return Ok(Ok(format!("const {cname}: {scalar} = {lit}")));
             }
@@ -2250,15 +2346,11 @@ fn map_struct_fields(
             }
         };
 
-        let mut fname = field_name(raw_name);
+        let fname = field_name(raw_name);
         if !used_names.insert(fname.clone()) {
-            for n in 2.. {
-                let next = format!("{fname}_{n}");
-                if used_names.insert(next.clone()) {
-                    fname = next;
-                    break;
-                }
-            }
+            return Ok(Err(format!(
+                "field '{raw_name}' collides with an earlier field as '{fname}'"
+            )));
         }
         fields.push((fname, field_ty));
     }

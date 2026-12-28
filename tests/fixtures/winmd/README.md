@@ -28,4 +28,10 @@ To regenerate `ForeignAttributes.winmd` (GC75) with `csc.exe` on Windows:
 & "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /unsafe /out:tests\fixtures\winmd\ForeignAttributes.winmd tests\fixtures\winmd\ForeignAttributes.cs
 ```
 
+To regenerate `Names.winmd` (GC76) with `csc.exe` on Windows:
+
+```powershell
+& "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /unsafe /out:tests\fixtures\winmd\Names.winmd tests\fixtures\winmd\Names.cs
+```
+
 Then update `FIXTURE_SHA256` in `tests/bindgen_winmd.rs` if `Fixture.cs` changed.

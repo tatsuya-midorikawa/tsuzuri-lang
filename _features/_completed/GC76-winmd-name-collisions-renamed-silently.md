@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | W27・E11 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（自作のメタデータで仕様の文を確かめて見つけ、起草の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。名前の衝突した宣言は、先に割り当てたものだけを生成し、残りを `W2002` で省く |
 | 影響 | `tsuzuri bindgen --winmd` が生成する関数、定数、enum の定数、型、構造体のフィールドの名前 |
@@ -112,16 +112,30 @@ GC74 も、省いた関数が名前を使用済みにしないように、同じ
 
 ## 受け入れ条件
 
-- [ ] `api.txt` が `open_path` と `OpenPath` の 2 行のとき、`extern "OpenPath" def open_path` だけが生成され、`open_path` の `// skipped` の行と `W2002` が 1 つ出る。
-- [ ] `api.txt` が `open_path` だけのとき、出力の宣言が今と同じで、警告が出ない。
-- [ ] `Windows.Win32.Probe.*` のとき、`_2` で終わる名前が出力にない。`MODE` の `LIMIT`、`Item_Data`、`Item_Data` を引数に取る `UseA`、`Size`、`open_path`、`closePath` の `// skipped` の行と `W2002` が、1 つずつ出る。
-- [ ] 同じ出力に、`extern "close_path" def close_path` がある。
-- [ ] ハンドル、デリゲート、COM のインターフェースの名前が衝突したときも、2 つ目の `// skipped` の行と `W2002` が出て、`bindgen` がパニックしない（`Names.cs` に 1 組ずつ足して確かめる）。
-- [ ] そのときの出力が `tsuzuri check --target x86_64-pc-windows-msvc` を通る。
-- [ ] `tests/fixtures/winmd/api.txt` からの出力が、修正の前後で 1 バイトも変わらない（COM のメソッドの `get_value_2` を含む）。
-- [ ] `cargo nextest run --locked --test suite_ffi bindgen_winmd::` が通る。
+- [x] `api.txt` が `open_path` と `OpenPath` の 2 行のとき、`extern "OpenPath" def open_path` だけが生成され、`open_path` の `// skipped` の行と `W2002` が 1 つ出る。
+- [x] `api.txt` が `open_path` だけのとき、出力の宣言が今と同じで、警告が出ない。
+- [x] `Windows.Win32.Probe.*` のとき、`_2` で終わる名前が出力にない。`MODE` の `LIMIT`、`Item_Data`、`Item_Data` を引数に取る `UseA`、`Size`、`open_path`、`closePath` の `// skipped` の行と `W2002` が、1 つずつ出る。
+- [x] 同じ出力に、`extern "close_path" def close_path` がある。
+- [x] ハンドル、デリゲート、COM のインターフェースの名前が衝突したときも、2 つ目の `// skipped` の行と `W2002` が出て、`bindgen` がパニックしない（`Names.cs` に 1 組ずつ足して確かめる）。
+- [x] そのときの出力が `tsuzuri check --target x86_64-pc-windows-msvc` を通る。
+- [x] `tests/fixtures/winmd/api.txt` からの出力が、修正の前後で 1 バイトも変わらない（COM のメソッドの `get_value_2` を含む）。
+- [x] `cargo nextest run --locked --test suite_ffi bindgen_winmd::` が通る。
 
 ## 対象外
 
 - 定数の `SupportedArchitecture` の確認。GC74 で扱う。
 - Objective-C の生成（`--objc`）の `_2`。別の規則が文書にある。
+
+## 実装と検証（2026-12-28）
+
+- 実装（D1）:
+  - `src/bindgen_winmd.rs` の `ModuleNames::alloc_type`・`peek_value`・`alloc_value` を `Result<String, String>` に変更し、既使用の名前には `_2` を付けず `name '<名前>' collides with an earlier declaration` を `Err` で返すようにした。
+  - 関数・定数（`emit_api_constant` の `[ConstantAttribute]` 範囲検査後に割り当て）・`CLSID_*`・enum 定数・`Owned*`・`read_*`／`write_*`・ハンドル・デリゲート・構造体・COM インターフェースのすべてで衝突を `// skipped` と `W2002` に変換した。COM インターフェースの衝突適用は `IUnknown` 到達検査の直後に置き、派生インターフェースが `base interface '...' was skipped` になるようにした。
+  - `map_struct_fields` で構造体フィールド名の衝突を `field '<raw>' collides with an earlier field as '<name>'` の `Err` で返し、構造体全体を `W2002` で省くようにした。COM 継承メソッドの `_2`（`alloc_com_method_name`）は維持。
+- フィクスチャ・回帰テスト: `tests/fixtures/winmd/Names.cs`・`tests/fixtures/winmd/Names.winmd`・`tests/fixtures/winmd/README.md` を追加し、`tests/bindgen_winmd.rs` に `gc76_name_collisions_are_skipped_with_w2002_and_check_cleanly` を追加（併せて GC74 の非スキップ衝突テストを D1 の `W2002` 期待に更新）。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告なし
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi -E 'test(/bindgen_winmd::/)'`: 14 passed, 0 failed（`Names.winmd` 出力の `tsuzuri check --target x86_64-pc-windows-msvc` を含む）
+- 文書: 言語仕様の記述（C ヘッダー生成と同一の衝突規則）に一致するため変更不要。
+- 変更ファイル: `src/bindgen_winmd.rs`, `tests/bindgen_winmd.rs`, `tests/fixtures/winmd/Names.cs`, `tests/fixtures/winmd/Names.winmd`, `tests/fixtures/winmd/README.md`, `_features/_completed/GC76-winmd-name-collisions-renamed-silently.md`
