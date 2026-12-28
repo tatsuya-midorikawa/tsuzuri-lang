@@ -7,10 +7,10 @@
 | 優先度 | P3（位置のあるエラーを返す手書きの `Decode` と、入力の 2 つ目の誤りが重なったときだけ起きる。入力は拒否される） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
+| 後続 | [PW26](../../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | D08・D29 |
-| 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 親 | [PW26](../../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（標準ライブラリの直列化のコードを読んで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様が約束する `Json.deserialize` との互換に合わせる修正） |
 | 影響 | `Json.decode_bytes`・`Json.decode_utf8` と、レコード・タプル・マップ・共用体の `Decode.decode_from`。すべてのバックエンド（std のコードの誤り） |
@@ -112,12 +112,27 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` の 7 行すべてで、`|` の左右が同じになる。左の値は今と変わらない（`-O0`・`-O3`・`--backend fast`）。
-- [ ] `std/Json.tz` で、`offset >= 0` を使う場所が `Display<Json.Error>` の表示（568 行）だけになる。
-- [ ] 未知のキーが 17 個以上で重複があり、後ろに余分なトークンがある入力で、`decode_utf8` が重複キーを返す（ほかに誤りがない入力では今と同じ。`Body` の誤りが前にある入力では、今の構文エラー、1 から変わる）。
-- [ ] `node tests/json.mjs target/debug/tsuzuri` と `cargo nextest run --locked --test suite_stdlib json::` が通る。
+- [x] `Main.tz` の 7 行すべてで、`|` の左右が同じになる。左の値は今と変わらない（`-O0`・`-O3`・`--backend fast`）。
+- [x] `std/Json.tz` で、`offset >= 0` を使う場所が `Display<Json.Error>` の表示（568 行）だけになる。
+- [x] 未知のキーが 17 個以上で重複があり、後ろに余分なトークンがある入力で、`decode_utf8` が重複キーを返す（ほかに誤りがない入力では今と同じ。`Body` の誤りが前にある入力では、今の構文エラー、1 から変わる）。
+- [x] `node tests/json.mjs target/debug/tsuzuri` と `cargo nextest run --locked --test suite_stdlib json::` が通る。
 
 ## 対象外
 
 - `Body` のエラーの位置が中のテキストの位置になること（対照の行）。手書きのインスタンスが決めた値で、`deserialize` も同じ値を返す。
 - 重複キーの後ろのコロンの誤り。GC08 で直す。同じ関数を変えるので、1 つずつマージする。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `std/Json.tz`: `decode_tuple_slot`・`decode_entries_from`・`decode_slot`・`decode_slot_in`・`decode_slot_in_wide`・`decode_union_case` から `offset >= 0` の早期返却分岐を削除し、失敗時は常に位置を巻き戻して `skip_value_checked` で外側の構文・重複キーを検査するように変更（`decode_slot_in`・`decode_slot_in_wide` はチケット起票後に追加されたパック整数ヘルパのため合わせて対応）。`decode_bytes` では `reader.state == 7` の近道を `error.offset < 0` のみに限定し、それ以外は `validate_json_bytes` で入力全体を検査するように変更。`std/Json.tz` で `offset >= 0` を使う箇所は `Display<Json.Error>`（579 行）のみとなった。
+  - `tests/json.rs`: `direct_streaming_json_full_parity` に `Order`・手書き `Decode<Body>`・`Message`・`OptMessage`・`BodyEvent` を追加し、チケットの表の 7 ケース、`"{?" x`、`Maybe<Body>`、および 17 個超の未知キーの重複＋末尾トークンの回帰テストを追加。
+- 検証:
+  - `grep -nE 'offset\s*>=' std/Json.tz`: 579 行（`Display<Json.Error>`）のみ
+  - `cargo fmt --all -- --check`: PASS
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `cargo nextest run --locked --test suite_stdlib json::`: 24/24 PASS
+  - `node tests/json.mjs target/debug/tsuzuri`: PASS（299 inputs, 3129 checks; native & WASM at `-O0` and `-O3`）
+  - 再現プログラム `Main.tz` を `-O0`・`-O3`・`--backend fast` で実行し、全 7 行で `deserialize` と `decode_utf8` が一致することを確認。
+- 仕様・`tsuzuri-docs`: 既存仕様どおりの修正のため更新なし。
+- 変更ファイル: `std/Json.tz`, `tests/json.rs`, `_features/_completed/GC09-streaming-json-decode-misreads-user-error-offset.md`。

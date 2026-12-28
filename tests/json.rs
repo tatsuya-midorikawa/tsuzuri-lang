@@ -1277,6 +1277,20 @@ instance Decode<Meters> {
 }
 record Wrapped { m: Meters, label: string } deriving (Eq, Encode, Decode)
 
+record Order { id: i64 } deriving (Eq, Decode)
+record Body { order: Order } deriving (Eq)
+instance Decode<Body> {
+    fn rec decode value =
+        match value with
+        | Json.Text text ->
+            let inner = Utf8String.of_str text
+            Result.map (\order -> Body { order: order }) (Json.deserialize (ref inner))
+        | _ -> Error (Json.Error { kind: Json.ExpectedType "string", offset: -1 })
+}
+record Message { count: i64, body: Body } deriving (Eq, Decode)
+record OptMessage { count: i64, body: Maybe<Body> } deriving (Eq, Decode)
+union BodyEvent = BodyStop | BodySent of Body deriving (Eq, Decode)
+
 def same_encode :: Encode<'a> => ref 'a -> bool
 fn same_encode value = Json.encode_utf8 value == Json.serialize value
 
@@ -1493,8 +1507,35 @@ test "duplicate keys missing colon report duplicate before colon error across al
         && decode_error_parity (ref u8"{\"No\":1,\"No\"}") (ref ws)
     let val_ok = decode_error_parity (ref u8"[{\"k\":1,\"k\"}]") (ref wj)
     Test.is_true (map_ok && rec_ok && union_ok && val_ok)
+
+test "hand-written Decode returning non-negative offset matches deserialize across containers" =
+    let wb = Body { order: Order { id: 0 } }
+    let wmsg = Message { count: 0, body: Body { order: Order { id: 0 } } }
+    let womsg = OptMessage { count: 0, body: None }
+    let wpair = (Body { order: Order { id: 0 } }, 0i64)
+    let witems: [Body] = []
+    let wmap: Map<string, Body> = Map.empty()
+    let wevent = BodyStop
+    let many_dup_trailing = u8"{\"body\":\"{?\",\"k0\":0,\"k1\":1,\"k2\":2,\"k3\":3,\"k4\":4,\"k5\":5,\"k6\":6,\"k7\":7,\"k8\":8,\"k9\":9,\"k10\":10,\"k11\":11,\"k12\":12,\"k13\":13,\"k14\":14,\"k15\":15,\"k16\":16,\"k5\":99,\"count\":1} x"
+    let many_dup_r: Result<Message, Json.Error> = Json.decode_utf8 (ref many_dup_trailing)
+    let many_dup_is_dup = match many_dup_r with
+        | Error (Json.Error { kind: Json.DuplicateKey k, offset: _ }) -> k == "k5"
+        | _ -> false
+    let ok = decode_error_parity (ref u8"{\"count\":1,\"body\":\"{?\"}") (ref wmsg)
+        && decode_error_parity (ref u8"{\"body\":\"{?\",\"count\":}") (ref wmsg)
+        && decode_error_parity (ref u8"{\"body\":\"{?\",\"count\":\"one\"}") (ref wmsg)
+        && decode_error_parity (ref u8"{\"body\":\"{?\",\"count\":}") (ref womsg)
+        && decode_error_parity (ref u8"{\"body\":\"{?\",\"count\":\"one\"}") (ref womsg)
+        && decode_error_parity (ref u8"[\"{?\",1,]") (ref wpair)
+        && decode_error_parity (ref u8"[\"{?\",1") (ref witems)
+        && decode_error_parity (ref u8"{\"k\":\"{?\",\"k\":2}") (ref wmap)
+        && decode_error_parity (ref u8"{\"BodySent\":\"{?\"} x") (ref wevent)
+        && decode_error_parity (ref u8"\"{?\" x") (ref wb)
+        && decode_error_parity (ref many_dup_trailing) (ref wmsg)
+        && many_dup_is_dup
+    Test.is_true ok
 "#;
-    runs_everywhere(source, 5);
+    runs_everywhere(source, 6);
 }
 
 #[test]
