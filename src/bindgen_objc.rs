@@ -16,9 +16,7 @@ use std::rc::Rc;
 
 use serde_json::Value;
 
-use crate::bindgen::{
-    MARKER, TRUSTED_NOTE, ascii_identifier, pascal_case, sanitize, type_name, value_name,
-};
+use crate::bindgen::{MARKER, TRUSTED_NOTE, ascii_identifier, pascal_case, sanitize, value_name};
 use crate::bindgen_objc_input::{
     Availability, FileTracker, NodeFiles, SwiftAttr, Version, optional_members, skip,
     swift_attr_at, visit,
@@ -29,6 +27,13 @@ pub const MAX_API_CLOSURE: usize = 65_536;
 const MAX_TYPEDEF_DEPTH: usize = 32;
 const OPTIONS: &str =
     "bindgen --objc accepts only --framework, -F, --api, -o/--output, --min-version, and --json";
+/// Unqualified standard library type names emitted by the Objective-C generator.
+/// Add a name here whenever this generator starts emitting a new unqualified std type.
+const OBJC_UNQUALIFIED_STD_TYPES: &[&str] = &["Maybe", "Result", "ExternAddr", "ZUtf8String"];
+
+fn type_name(name: String) -> String {
+    crate::bindgen::type_name(name, OBJC_UNQUALIFIED_STD_TYPES)
+}
 
 /// `tsuzuri bindgen --objc --framework NAME... --api LIST -o DIR [-F DIR]... [--min-version X.Y] [--json]`.
 #[derive(Clone, Debug, PartialEq, Eq)]

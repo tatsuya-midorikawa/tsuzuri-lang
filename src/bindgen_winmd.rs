@@ -1061,9 +1061,13 @@ struct ModuleNames {
     values: BTreeSet<String>,
 }
 
+/// Unqualified standard library type names emitted by the winmd generator.
+/// Add a name here whenever this generator starts emitting a new unqualified std type.
+const WINMD_UNQUALIFIED_STD_TYPES: &[&str] = &["Maybe", "Result", "ZString", "ExternAddr"];
+
 impl ModuleNames {
     fn alloc_type(&mut self, base: String) -> Result<String, String> {
-        let candidate = type_name(base);
+        let candidate = type_name(base, WINMD_UNQUALIFIED_STD_TYPES);
         if self.types.insert(candidate.clone()) {
             Ok(candidate)
         } else {

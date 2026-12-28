@@ -1997,9 +1997,17 @@ pub(crate) fn value_name(name: String) -> String {
     }
 }
 
-/// A record, alias, or extern type name the checker accepts.
-pub(crate) fn type_name(name: String) -> String {
-    if !plain_identifier(&name) || crate::check::reserved_type_name(&name) {
+/// Unqualified standard library type names emitted by the C header generator.
+/// Add a name here whenever this generator starts emitting a new unqualified std type.
+const C_UNQUALIFIED_STD_TYPES: &[&str] = &["Maybe"];
+
+/// A record, alias, or extern type name the checker accepts without shadowing any
+/// unqualified standard library type emitted by the calling generator.
+pub(crate) fn type_name(name: String, unqualified_std_types: &[&str]) -> String {
+    if !plain_identifier(&name)
+        || crate::check::reserved_type_name(&name)
+        || unqualified_std_types.contains(&name.as_str())
+    {
         name + "_"
     } else {
         name
@@ -2203,7 +2211,7 @@ impl<'t, 'a> Emitter<'t, 'a> {
         if !ascii_identifier(tag) {
             return skip("name is not an ASCII C identifier".into());
         }
-        let handle = type_name(pascal_case(tag));
+        let handle = type_name(pascal_case(tag), C_UNQUALIFIED_STD_TYPES);
         if !self.types.insert(handle.clone()) {
             return skip(format!(
                 "name '{handle}' collides with an earlier declaration"
@@ -2314,7 +2322,7 @@ impl<'t, 'a> Emitter<'t, 'a> {
             }
             rendered.push(format!("{converted}: {scalar}"));
         }
-        let record = type_name(pascal_case(tag));
+        let record = type_name(pascal_case(tag), C_UNQUALIFIED_STD_TYPES);
         if !self.types.insert(record.clone()) {
             return skip(
                 tag,
@@ -2344,7 +2352,7 @@ impl<'t, 'a> Emitter<'t, 'a> {
                 None,
             ));
         }
-        let alias = type_name(pascal_case(typedef));
+        let alias = type_name(pascal_case(typedef), C_UNQUALIFIED_STD_TYPES);
         if !self.types.insert(alias.clone()) {
             return Some(TypeDecision::Skip(
                 typedef.to_owned(),
