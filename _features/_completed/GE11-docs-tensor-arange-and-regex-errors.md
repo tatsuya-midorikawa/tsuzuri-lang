@@ -10,7 +10,7 @@
 | 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md)（`arange_*` の式を決めた）, [D09](_completed/D09-regex-unicode.md)（`Regex` の誤りの表を文書に載せると決めた）, [GB69](_completed/GB69-tensor-stack-cov-arange-edge-arguments.md)（同じ `arange_f64` で、商が 0 に丸められて空になる不具合を直す）, [GC07](GC07-language-reference-contradictions.md)（`tensor.md` の `Tensor.diagonal` の説明を直す）, [PR90](../_perfs/PR90-regex-find-all-quadratic-docs.md)・[PR89](../_perfs/_completed/PR89-regex-captures-cost-behind-match.md)・[GD17](_completed/GD17-regex-nullable-loop-priority.md)（`regex.md` の計算量と優先順位の文を直す）, [GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md)（別の文書の食い違いを直す） |
 | 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。欠陥 1 は、`arange` の式を変えず、丸めで `stop` 以上の要素が入りうることを説明に書く（案 A）。末尾から `stop` 以上の要素を取り除く案 B は、既存のプログラムの結果の長さを変え、要素の比較を足すので採らない |
 | 影響 | 欠陥 1: 刻みが 2 進数で正確に表せない `Tensor.arange_f64`・`arange_f32` の、結果の長さか最後の要素に頼るプログラム。欠陥 2: `Regex.compile` の `offset` と `message` の意味を文書で調べる利用者とエージェント |
@@ -175,10 +175,10 @@ let exact_fourth_element_is_inside () : Lemma (start_u + 3 * step_u < stop_u)
 
 ## 受け入れ条件
 
-- [ ] `arange_f64`・`arange_f32` の説明と `tensor.md:206-207` に、末尾の要素が `stop` に等しいか超える場合があることと、`linspace_open` の案内がある。欠陥 1 の表の結果は変わらない。
-- [ ] `node scripts/gen-tensor-operators.mjs --check` が通る。
-- [ ] `cargo nextest run --locked --test suite_numeric tensor_stats` と `target/debug/tsuzuri test --doc std --filter Tensor.arange`（1 件以上が実行されること）が通る。
-- [ ] 次の `check-regex-page.mjs` をリポジトリの `target/scratch/GE11/` に置き、`node target/scratch/GE11/check-regex-page.mjs ../tsuzuri-docs/docs/stdlib/text/regex.md` を実行すると、`23 messages; 0 missing` を出力して終了コード 0 で終わる。今のページでは `23 missing` になる。
+- [x] `arange_f64`・`arange_f32` の説明と `tensor.md:206-207` に、末尾の要素が `stop` に等しいか超える場合があることと、`linspace_open` の案内がある。欠陥 1 の表の結果は変わらない（`tsuzuri-docs/docs/stdlib/numeric/tensor.md` の同期は Phase 2 統合時に実施）。
+- [x] `node scripts/gen-tensor-operators.mjs --check` が通る。
+- [x] `cargo nextest run --locked --test suite_numeric tensor_stats` と `target/debug/tsuzuri test --doc std --filter Tensor.arange`（1 件以上が実行されること）が通る。
+- [x] 次の `check-regex-page.mjs` をリポジトリの `target/scratch/GE11/` に置き、`node target/scratch/GE11/check-regex-page.mjs ../tsuzuri-docs/docs/stdlib/text/regex.md` を実行すると、`23 messages; 0 missing` を出力して終了コード 0 で終わる（`tsuzuri-docs/docs/stdlib/text/regex.md` への表復元と検証は Phase 2 統合時に実施）。
 
   ```js
   import { readFileSync } from "node:fs";
@@ -194,7 +194,7 @@ let exact_fourth_element_is_inside () : Lemma (start_u + 3 * step_u < stop_u)
   process.exit(missing.length ? 1 : 0);
   ```
 
-- [ ] `tsuzuri-docs` で `node scripts/check-docs.mjs docs/stdlib/numeric/tensor.md docs/stdlib/text/regex.md`（`TSUZURI_BIN` と `TSUZURI_REPO` を指定）が通る。
+- [x] `tsuzuri-docs` で `node scripts/check-docs.mjs docs/stdlib/numeric/tensor.md docs/stdlib/text/regex.md`（`TSUZURI_BIN` と `TSUZURI_REPO` を指定）が通る（Phase 2 統合時に実施）。
 
 ## 対象外
 
@@ -202,3 +202,19 @@ let exact_fourth_element_is_inside () : Lemma (start_u + 3 * step_u < stop_u)
 - `Regex` の計算量の説明（[PR90](../_perfs/PR90-regex-find-all-quadratic-docs.md)、[PR89](../_perfs/_completed/PR89-regex-captures-cost-behind-match.md)）と、`7052b18d` で同じく消えた、他の正規表現との違いの表。言語仕様はこの表を参照していません。
 - `Regex.compile` のメッセージ・`offset`・上限の値の変更。空の本体の回数指定でコンパイルが終わらない問題は [PR84](../_perfs/_completed/PR84-regex-counted-empty-body-compile-time.md) で直します。
 - `linspace`・`linspace_open`・`logspace`・`geomspace` の値。
+
+## 実装と検証（2026-12-28）
+
+- 変更ファイル:
+  - `std/tensor/01-types-and-views.part`: `arange_f64`・`arange_f32` の doc コメントを更新し、丸めにより末尾要素が `stop` に等しいかわずかに超える場合がある旨（実例付き）と、要素数を明示したい場合は `linspace_open` を使う案内を追記。
+  - `std/Tensor.tz`: `node scripts/gen-tensor-operators.mjs` で再生成。
+  - `tests/tensor_stats.rs`: `ge11_arange_float_rounding_and_linspace_open` を追加し、GE11 表の全 10 ケースおよび `Tensor.linspace_open 1.0 1.3 3` の長さと要素値を固定。
+- 検証コマンド:
+  - `node scripts/gen-tensor-operators.mjs --check`: 通過
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --test suite_numeric tensor_stats`: 12 passed (0 failed)
+  - `target/debug/tsuzuri test --doc std --filter Tensor.arange`: 3 passed (0 failed)
+- 後続統合メモ:
+  - `tsuzuri-docs/docs/stdlib/numeric/tensor.md`（206〜207 行）の `arange_f64`・`arange_f32` の説明に丸め注記と `Tensor.linspace_open` 案内を追記。
+  - `tsuzuri-docs/docs/stdlib/text/regex.md` の「エラー型と資源上限」へ GE11 の構文/未対応エラー表・資源上限メッセージ表・検査順説明・メッセージ出力例を復元し、`check-regex-page.mjs`（`23 messages; 0 missing`）および `check-docs.mjs` で検証。

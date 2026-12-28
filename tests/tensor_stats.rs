@@ -968,3 +968,48 @@ def main :: unit -> i32 = \() -> 0i32
 "#,
     );
 }
+
+#[test]
+fn ge11_arange_float_rounding_and_linspace_open() {
+    run_tz_test(
+        r#"using std
+
+test "ge11_arange_float_rounding_table" =
+    let a1 = Tensor.to_array (Tensor.arange_f64 1.0 1.3 0.1)
+    assert (a1.length == 4 && a1[3] == 1.3)
+
+    let a2 = Tensor.to_array (Tensor.arange_f64 (-1.0) (-1.3) (-0.1))
+    assert (a2.length == 4 && a2[3] == -1.3)
+
+    let a3 = Tensor.to_array (Tensor.arange_f64 0.3 0.9 0.1)
+    assert (a3.length == 7 && a3[6] == 0.9000000000000001)
+
+    let a4 = Tensor.to_array (Tensor.arange_f64 0.6 1.8 0.1)
+    assert (a4.length == 13 && a4[12] == 1.8000000000000003)
+
+    let a5 = Tensor.to_array (Tensor.arange_f64 1.0e16 1.0000000000000004e16 0.5)
+    assert (a5.length == 8 && a5[6] == 1.0000000000000004e16 && a5[7] == 1.0000000000000004e16)
+
+    let a6 = Tensor.to_array (Tensor.arange_f32 0.0f32 0.3f32 0.1f32)
+    assert (a6.length == 4 && a6[3] == 0.3f32)
+
+    let a7 = Tensor.to_array (Tensor.arange_f64 0.0 0.3 0.1)
+    assert (a7.length == 3 && a7[2] == 0.2)
+
+    let a8 = Tensor.to_array (Tensor.arange_f64 0.0 1.0 0.1)
+    assert (a8.length == 10 && a8[9] == 0.9)
+
+    let a9 = Tensor.to_array (Tensor.arange_f32 1.0f32 1.3f32 0.1f32)
+    assert (a9.length == 3 && a9[2] == 1.2f32)
+
+    let a10 = Tensor.to_array (Tensor.arange_f64 0.0 1.0 0.25)
+    assert (a10 == [0.0, 0.25, 0.5, 0.75])
+
+    let open = Tensor.to_array (Tensor.linspace_open 1.0 1.3 3)
+    assert (open == [1.0, 1.1, 1.2])
+    Test.is_true true
+
+def main :: unit -> i32 = \() -> 0i32
+"#,
+    );
+}
