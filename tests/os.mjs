@@ -382,6 +382,20 @@ def main :: Array<string> -> i32 = \\args ->
     do! say (unit_text rm_junc_file)
     let! rm_made = Dir.rm "made"
     do! say (unit_text rm_made)
+    let! cwd_res = Env.cwd ()
+    let cwd_str = Result.get cwd_res
+    let drive = Maybe.get (String.slice 0 2 (ref cwd_str))
+    let! ls_drive = Dir.ls (clone_str (ref drive))
+    let! ls_dot = Dir.ls "."
+    let ls_dot_text = names_text ls_dot
+    do! say ("drive_ls:" + str (names_text ls_drive == ls_dot_text))
+    let! walk_drive = Dir.walk (clone_str (ref drive))
+    let! walk_dot = Dir.walk "."
+    do! say ("drive_walk:" + str (names_text walk_drive == names_text walk_dot))
+    let! ls_root = Dir.ls (clone_str (ref drive) + "\\\\")
+    do! say ("drive_root:" + (match ls_root with
+        | Result.Ok xs -> str (xs.length > 0 && names_text (Result.Ok xs) != ls_dot_text)
+        | Result.Error e -> Os.message (ref e)))
     0
 `);
 
@@ -716,6 +730,9 @@ def main :: unit -> i32 = \\() ->
         "not found",
         "ok",
         "ok",
+        "drive_ls:true",
+        "drive_walk:true",
+        "drive_root:true",
       ]);
       assert.equal(existsSync(join(cwd, "junc")), false);
       assert.equal(existsSync(join(cwd, "targetdir", "inside.txt")), true);
@@ -1962,6 +1979,25 @@ def main :: unit -> i32 = \\() ->
       assert.equal(output[5], message("permission denied", errno.EACCES));
     }
     restoreWalk(cwd);
+  }
+  // GC16: on POSIX, a directory literally named "C:" is still traversed with "/".
+  const driveColon = program("drive-colon", `
+def main :: unit -> i32 = \\() ->
+    let! listed = Dir.ls "C:"
+    do! say (names_text listed)
+    let! walked = Dir.walk "C:"
+    do! say (names_text walked)
+    0
+`);
+  for (const optimization of optimizations) {
+    const cwd = scratch("drive-colon", optimization);
+    mkdirSync(join(cwd, "C:", "sub"), { recursive: true });
+    writeFileSync(join(cwd, "C:", "a.txt"), "a");
+    writeFileSync(join(cwd, "C:", "sub", "b.txt"), "b");
+    assert.deepEqual(lines(run(driveColon(optimization), cwd)), [
+      "ok:2:a.txt|sub",
+      "ok:3:a.txt|sub|sub/b.txt",
+    ]);
   }
 
   // 21. Process.run: no shell, exact arguments and streams, exit codes and signals, and no hanging on large data.

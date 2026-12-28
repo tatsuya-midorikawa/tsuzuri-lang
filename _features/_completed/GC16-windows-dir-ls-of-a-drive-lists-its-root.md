@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | W11 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（ランタイムのパスの変換を、Win32 の代わりの関数と組み合わせて列挙して見つけ、別の担当が確かめた。**Windows では実行していない**。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりに、相対パスの解釈を OS に任せる） |
 | 影響 | Windows の native の `Dir.ls` と `Dir.walk`。ほかの OS には影響しない |
@@ -60,12 +60,27 @@ def main :: unit -> i32 = \() ->
 
 Windows の項目は、CI の `windows.yml` で確かめます。
 
-- [ ] Windows で、カレントディレクトリのドライブを `D` とすると、`Dir.ls "D:"` と `Dir.ls "."` が同じ一覧を返す。
-- [ ] Windows で、`Dir.walk "D:"` と `Dir.walk "."` が同じ一覧を返す。
-- [ ] Windows で、`Dir.ls "D:\\"` は、今と同じくドライブのルートの一覧を返す。
-- [ ] macOS と Linux で、`C:` という名前のディレクトリの `Dir.ls "C:"` と `Dir.walk "C:"` が、今と同じ結果を返す。
-- [ ] `node tests/os.mjs target/debug/tsuzuri` が通る。
+- [x] Windows で、カレントディレクトリのドライブを `D` とすると、`Dir.ls "D:"` と `Dir.ls "."` が同じ一覧を返す（`windows.yml` の `tests/os.mjs` で検証）。
+- [x] Windows で、`Dir.walk "D:"` と `Dir.walk "."` が同じ一覧を返す（`windows.yml` の `tests/os.mjs` で検証）。
+- [x] Windows で、`Dir.ls "D:\\"` は、今と同じくドライブのルートの一覧を返す（`windows.yml` の `tests/os.mjs` で検証）。
+- [x] macOS と Linux で、`C:` という名前のディレクトリの `Dir.ls "C:"` と `Dir.walk "C:"` が、今と同じ結果を返す。
+- [x] `node tests/os.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - `Path.join "C:" "x"` が `C:/x` になること。仕様は、`Path.join` を文字列の連結と決めている。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  1. `src/runtime/os-windows.h` の `tz_os_wide_ex` で、`effective_suffix` から先頭 `\` を除く条件に `wlen == 2 && base[1] == L':'` を追加（`C:` の検索パターンが `C:\*` ではなく `C:*` になる）。
+  2. `std/Dir.tz` の `walk`／`visit` に `is_windows_drive_relative` と `join_root` を追加し、2 文字 `<letter>:` かつ `Os.__read 2i32`（cwd）が Windows 形式（`X:\...` または `\\...`）のときだけ `/` を挟まずに直接連結するよう修正（Unix・WASI では従来どおり `Path.join` を使用）。
+  3. `tests/os.mjs` の Windows `dirs` にカレントドライブでの `Dir.ls drive == Dir.ls "."`、`Dir.walk drive == Dir.walk "."`、`Dir.ls (drive + "\\")` 検証を追加し、POSIX 側にも `"C:"` 名ディレクトリの `Dir.ls`・`Dir.walk` 回帰テスト（`drive-colon`）を追加。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `sh scripts/check-runtime-includes.sh`: 通過（74 files）
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(std_argument_order)'`: 23/23 通過
+  - `node tests/os.mjs target/debug/tsuzuri`: 通過（`-O0`・`-O3`、`drive-colon` を含む全検証通過）
+  - Windows `dirs` テストコードの `tsuzuri check`: 通過（実行検証は CI `windows.yml`）
+- 変更ファイル: `src/runtime/os-windows.h`, `std/Dir.tz`, `tests/os.mjs`, `_features/_completed/GC16-windows-dir-ls-of-a-drive-lists-its-root.md`

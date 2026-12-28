@@ -117,7 +117,7 @@ static wchar_t *tz_os_wide_ex(const char *utf8, const wchar_t *suffix, int allow
 
     const wchar_t *effective_suffix = suffix;
     size_t effective_suffix_len = suffix_len;
-    if (suffix != NULL && suffix[0] == L'\\' && wlen > 0 && (base[wlen - 1] == L'\\' || base[wlen - 1] == L'/')) {
+    if (suffix != NULL && suffix[0] == L'\\' && wlen > 0 && (base[wlen - 1] == L'\\' || base[wlen - 1] == L'/' || (wlen == 2 && base[1] == L':'))) {
         effective_suffix = suffix + 1;
         effective_suffix_len = suffix_len - 1;
     }
