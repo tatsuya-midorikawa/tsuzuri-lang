@@ -56,6 +56,7 @@ pub fn format_source_with_edition(
 fn print_tokens(source: &str, hints: &mut Hints, edition: Edition) -> Result<String, Diagnostic> {
     use crate::lexer::TriviaKind;
     let tokens = crate::lexer::lex_with_trivia(source, edition)?;
+    let source_lines = SourceLines::new(source);
     let generic = generic_tokens(&tokens, hints);
     hints.type_tests = type_test_colons(&tokens, &hints.type_test_patterns);
     let mut layout = Layout::new(&tokens);
@@ -66,17 +67,18 @@ fn print_tokens(source: &str, hints: &mut Hints, edition: Edition) -> Result<Str
         .count();
     let lf = source.bytes().filter(|byte| *byte == b'\n').count() - crlf;
     let newline = if crlf > lf { "\r\n" } else { "\n" };
-    let mut output = if source.starts_with('\u{feff}') {
+    let initial = if source.starts_with('\u{feff}') {
         "\u{feff}".to_owned()
     } else {
         // The lexer leaves out a `#!` line, so it is copied as it is.
         source[..crate::lexer::shebang_length(source)].to_owned()
     };
+    let mut output = OutputBuffer::new(initial);
     let mut pending = String::new();
     for (index, retained) in tokens.iter().enumerate() {
         let previous = index.checked_sub(1).map(|previous| &tokens[previous].token);
         let indent = layout.before(
-            source,
+            &source_lines,
             previous,
             &retained.token,
             tokens.get(index + 1).map(|next| &next.token),
@@ -93,7 +95,7 @@ fn print_tokens(source: &str, hints: &mut Hints, edition: Edition) -> Result<Str
                 }
                 TriviaKind::LineComment | TriviaKind::BlockComment => {
                     comments = true;
-                    if let Some(original) = line_indent(source, trivia.span.start) {
+                    if let Some(original) = source_lines.line_indent(trivia.span.start) {
                         set_indent(&mut pending, layout.comment_indent(original));
                     }
                     emitted_newline |= pending.contains(['\r', '\n']);
@@ -120,18 +122,12 @@ fn print_tokens(source: &str, hints: &mut Hints, edition: Edition) -> Result<Str
             emitted_newline |= pending.contains(['\r', '\n']);
             output.push_str(&pending);
             pending.clear();
-            let token_indent = output
-                .rsplit(['\r', '\n'])
-                .next()
-                .unwrap_or("")
-                .bytes()
-                .take_while(|byte| *byte == b' ')
-                .count();
+            let token_indent = output.indent();
             layout.token(
-                source,
+                &source_lines,
                 &retained.token,
                 tokens.get(index + 1).map(|next| &next.token),
-                column(&output, output.len()),
+                output.column(),
                 token_indent,
                 hints,
             );
@@ -157,7 +153,7 @@ fn print_tokens(source: &str, hints: &mut Hints, edition: Edition) -> Result<Str
         }
     }
     output.push_str(newline);
-    Ok(output)
+    Ok(output.into_string())
 }
 
 pub fn ast_fingerprint(program: Program) -> String {
@@ -556,22 +552,103 @@ struct Hints {
     objc_headers: BTreeSet<usize>,
 }
 
-fn column(source: &str, offset: usize) -> usize {
-    offset
-        - source[..offset]
-            .rfind(['\r', '\n'])
-            .map_or(0, |index| index + 1)
+/// Precomputed byte offsets of every line start in the input source (PR81), using `\r` and `\n`
+/// as line breaks so `line_start` / `column` / `line_indent` run in O(log lines) instead of
+/// rescanning long lines backwards for every token.
+struct SourceLines<'a> {
+    source: &'a str,
+    starts: Vec<usize>,
 }
 
-fn line_indent(source: &str, offset: usize) -> Option<usize> {
-    let start = offset - column(source, offset);
-    let prefix = source[start..offset]
-        .strip_prefix('\u{feff}')
-        .unwrap_or(&source[start..offset]);
-    prefix
-        .bytes()
-        .all(|byte| matches!(byte, b' ' | b'\t' | b'\x0b' | b'\x0c'))
-        .then_some(prefix.len())
+impl<'a> SourceLines<'a> {
+    fn new(source: &'a str) -> Self {
+        let mut starts = vec![0];
+        for (index, byte) in source.bytes().enumerate() {
+            if matches!(byte, b'\r' | b'\n') {
+                starts.push(index + 1);
+            }
+        }
+        Self { source, starts }
+    }
+
+    fn line_start(&self, offset: usize) -> usize {
+        let next = self.starts.partition_point(|&start| start <= offset);
+        self.starts[next - 1]
+    }
+
+    fn column(&self, offset: usize) -> usize {
+        offset - self.line_start(offset)
+    }
+
+    fn line_indent(&self, offset: usize) -> Option<usize> {
+        let start = self.line_start(offset);
+        let prefix = self.source[start..offset]
+            .strip_prefix('\u{feff}')
+            .unwrap_or(&self.source[start..offset]);
+        prefix
+            .bytes()
+            .all(|byte| matches!(byte, b' ' | b'\t' | b'\x0b' | b'\x0c'))
+            .then_some(prefix.len())
+    }
+}
+
+/// Output buffer that tracks the current line's byte start and leading space count incrementally
+/// on every append (PR81), avoiding O(line_len) rescans per token.
+struct OutputBuffer {
+    text: String,
+    line_start: usize,
+    indent: usize,
+    in_indent: bool,
+}
+
+impl OutputBuffer {
+    fn new(initial: String) -> Self {
+        let mut buffer = Self {
+            text: String::new(),
+            line_start: 0,
+            indent: 0,
+            in_indent: true,
+        };
+        buffer.push_str(&initial);
+        buffer
+    }
+
+    fn push_str(&mut self, part: &str) {
+        if part.is_empty() {
+            return;
+        }
+        let base = self.text.len();
+        self.text.push_str(part);
+        if let Some(rel) = part
+            .as_bytes()
+            .iter()
+            .rposition(|&byte| matches!(byte, b'\r' | b'\n'))
+        {
+            self.line_start = base + rel + 1;
+            let tail = &part[rel + 1..];
+            let spaces = tail.bytes().take_while(|&byte| byte == b' ').count();
+            self.indent = spaces;
+            self.in_indent = spaces == tail.len();
+        } else if self.in_indent {
+            let spaces = part.bytes().take_while(|&byte| byte == b' ').count();
+            self.indent += spaces;
+            if spaces < part.len() {
+                self.in_indent = false;
+            }
+        }
+    }
+
+    fn column(&self) -> usize {
+        self.text.len() - self.line_start
+    }
+
+    fn indent(&self) -> usize {
+        self.indent
+    }
+
+    fn into_string(self) -> String {
+        self.text
+    }
 }
 
 fn set_indent(pending: &mut String, indent: usize) {
@@ -645,13 +722,13 @@ impl Layout {
 
     fn before(
         &mut self,
-        source: &str,
+        source_lines: &SourceLines<'_>,
         previous: Option<&Token>,
         token: &Token,
         next: Option<&Token>,
         hints: &Hints,
     ) -> Option<usize> {
-        let original = line_indent(source, token.span.start)?;
+        let original = source_lines.line_indent(token.span.start)?;
         while self.levels.len() > 1 && self.levels.last().unwrap().end <= token.span.start {
             self.levels.pop();
         }
@@ -738,7 +815,7 @@ impl Layout {
             next.and_then(|next| hints.arm_owners.get(&next.span.start).copied())
                 .filter(|owner| {
                     self.anchors.get(owner).is_some_and(|(_, original_column)| {
-                        *original_column == column(source, token.span.start)
+                        *original_column == source_lines.column(token.span.start)
                     })
                 })
         } else {
@@ -841,7 +918,7 @@ impl Layout {
 
     fn token(
         &mut self,
-        source: &str,
+        source_lines: &SourceLines<'_>,
         token: &Token,
         next: Option<&Token>,
         formatted_column: usize,
@@ -860,8 +937,10 @@ impl Layout {
                 if (token.kind != TokenKind::Let || *start == token.span.start)
                     && token.span.start < *end
                 {
-                    self.anchors
-                        .insert(*start, (formatted_column, column(source, token.span.start)));
+                    self.anchors.insert(
+                        *start,
+                        (formatted_column, source_lines.column(token.span.start)),
+                    );
                 }
             }
         }
@@ -890,10 +969,8 @@ impl Layout {
                 .insert(token.span.start, formatted_column);
         }
         if token.kind == TokenKind::Let && hints.and_groups.contains_key(&token.span.start) {
-            let start_of_line = source[..token.span.start]
-                .rfind(['\n', '\r'])
-                .map_or(0, |index| index + 1);
-            let before = source[start_of_line..token.span.start].trim_start();
+            let start_of_line = source_lines.line_start(token.span.start);
+            let before = source_lines.source[start_of_line..token.span.start].trim_start();
             if before.is_empty()
                 || before
                     .strip_prefix("@checked")

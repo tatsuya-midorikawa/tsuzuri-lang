@@ -10,7 +10,7 @@
 | 後続 | [PW27](PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G05 |
 | 親 | [PW27](PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（大きさを変えた 77 種類のソースの実行時間を測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（整形の結果を変えない） |
 | 影響 | `tsuzuri fmt`・`fmt --check` と LSP の整形。1 行のトークンが数千個を超えるファイル |
@@ -61,10 +61,21 @@ print('const DATA: [i64] = [\n    ' + ',\n    '.join(rows) + '\n]\n\nDATA[1]')
 
 ## 受け入れ条件
 
-- [ ] 手元の測定で、`n = 16000`・`per = 16000` の時間が、`per = 20` の時間の 3 倍以下になる（今は約 50 倍）。`n = 4000`・`gap = 200` の時間が、`gap = 1` の 5 倍以下になる（今は約 16 倍。ソースの長さは約 50 倍）。
-- [ ] `std/`・`examples/`・`benchmarks/`・`tests/fixtures/` の各ファイルの整形の結果が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_frontend formatter::` が通る（CRLF、BOM、`#!` の行、複数行のコメントのテストを含む）。
+- [x] 手元の測定で、`n = 16000`・`per = 16000` の時間が、`per = 20` の時間の 3 倍以下になる（今は約 50 倍）。`n = 4000`・`gap = 200` の時間が、`gap = 1` の 5 倍以下になる（今は約 16 倍。ソースの長さは約 50 倍）。
+- [x] `std/`・`examples/`・`benchmarks/`・`tests/fixtures/` の各ファイルの整形の結果が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_frontend formatter::` が通る（CRLF、BOM、`#!` の行、複数行のコメントのテストを含む）。
 
 ## 対象外
 
 - 長い行を `fmt` が折り返すこと。
+
+## 実装と検証（2026-12-28）
+
+- 実装: `src/formatter.rs` に `SourceLines`（入力の `\r`・`\n` に基づく行頭オフセット配列と `partition_point` 二分探索による `line_start`・`column`・`line_indent`）と `OutputBuffer`（すべての `push_str` を経由して現在行の開始位置 `line_start` と先頭空白数 `indent` を増分更新）を導入し、`print_tokens`・`Layout::before`・`Layout::token` から行頭への後方走査をすべて除去した。
+- 手元測定（`target/debug/tsuzuri fmt --check`、macOS arm64）:
+  - `n=16000, per=16000, gap=1`: 4.4624s → 0.0439s（`per=20` の 0.0437s に対して **1.00 倍**、目標 3 倍以下）
+  - `n=4000, per=4000, gap=200`: 4.7524s → 0.0217s（`gap=1` の 0.0226s に対して **0.96 倍**、目標 5 倍以下）
+  - `n=8000, per=8000, gap=1`: 1.0740s → 0.0285s / `n=4000, per=4000, gap=50`: 1.3914s → 0.0160s
+- 出力不変検証: `std/`・`examples/`・`benchmarks/`・`tests/fixtures/` の整形可能な全 522 ファイルで修正前後の SHA-256 が 1 バイトも変わらず一致。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked --test suite_frontend formatter::`（50/50 通過）。
+- 変更ファイル: `src/formatter.rs`, `_perfs/_completed/PR81-fmt-quadratic-in-line-length.md`。
