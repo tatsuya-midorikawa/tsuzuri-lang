@@ -2405,6 +2405,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     && !parameter.mutable
                     && alone
                     && matches!(argument.kind, TypedExprKind::Local(local) if local == parameter.id)
+                    && !arguments[index + 1..].iter().any(Self::expr_contains_jump)
                 {
                     forwarded.insert(self.param_name(index));
                     passed.push(Passed::Forwarded(index));
@@ -2770,7 +2771,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     .is_some()
                     && !arguments.iter().enumerate().any(|(other, arg)| {
                         other != index && call_specialization::mentions_local(arg, local_id)
-                    }) {
+                    })
+                    && !arguments[index + 1..].iter().any(Self::expr_contains_jump)
+                {
                     Some(caller_idx)
                 } else {
                     None
@@ -2989,6 +2992,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         && !arguments.iter().enumerate().any(|(other, arg)| {
                             other != index && call_specialization::mentions_local(arg, param.id)
                         })
+                        && !arguments[index + 1..].iter().any(Self::expr_contains_jump)
                     {
                         // Forward unchanged `OwnedMove` slot directly across the back-edge with
                         // zero loads, stores, or drops (keeps hot loops like `dfa_fwd_loop` O(1)).
