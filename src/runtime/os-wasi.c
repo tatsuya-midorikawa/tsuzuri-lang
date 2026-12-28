@@ -335,7 +335,10 @@ static void tz_put_i64(unsigned char *at, int64_t value) {
 // then the size and the modification time in Unix nanoseconds. `follow` selects a symbolic link's target.
 static int64_t tz_stat(struct tz_os_buffer *output, uint32_t directory, const char *path, uint32_t path_length, int follow) {
     unsigned char status[64];
-    uint32_t error = tz_wasi_path_filestat_get(directory, follow ? TZ_LOOKUP_FOLLOW : 0, path, path_length, status);
+    uint32_t error;
+    do {
+        error = tz_wasi_path_filestat_get(directory, follow ? TZ_LOOKUP_FOLLOW : 0, path, path_length, status);
+    } while (error == TZ_WASI_INTR);
     if (error != 0) return tz_error(error);
     uint64_t size, modified;
     tz_copy(&size, status + 32, sizeof size);
@@ -400,7 +403,9 @@ static int64_t tz_list_directory(struct tz_os_buffer *output, uint32_t directory
     int64_t status = 0;
     for (;;) {
         uint32_t used = 0;
-        error = tz_wasi_fd_readdir(descriptor, entries, (uint32_t)buffer_size, cookie, &used);
+        do {
+            error = tz_wasi_fd_readdir(descriptor, entries, (uint32_t)buffer_size, cookie, &used);
+        } while (error == TZ_WASI_INTR);
         if (error != 0) {
             status = tz_error(error);
             break;
@@ -608,13 +613,19 @@ int64_t tsuzuri_os_write(int32_t operation, const unsigned char *path, int64_t p
     case 1:
         return tz_write_file(directory, rest, rest_length, TZ_OPEN_CREATE, TZ_FD_APPEND, data, data_length);
     case 2:
-        error = tz_wasi_path_create_directory(directory, rest, rest_length);
+        do {
+            error = tz_wasi_path_create_directory(directory, rest, rest_length);
+        } while (error == TZ_WASI_INTR);
         break;
     case 3:
-        error = tz_wasi_path_remove_directory(directory, rest, rest_length);
+        do {
+            error = tz_wasi_path_remove_directory(directory, rest, rest_length);
+        } while (error == TZ_WASI_INTR);
         break;
     case 4:
-        error = tz_wasi_path_unlink_file(directory, rest, rest_length);
+        do {
+            error = tz_wasi_path_unlink_file(directory, rest, rest_length);
+        } while (error == TZ_WASI_INTR);
         break;
     default:
         return tz_invalid_input();

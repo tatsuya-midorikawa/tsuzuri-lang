@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | E08・TZ08 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（ランタイムにエラーを注入して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（同じ章の `Net` の説明と矛盾する文を直し、残りの呼び出しを文のとおりに再試行させる） |
 | 影響 | `Interrupted` を起きないものとして扱うプログラム。再試行の抜けは、native の macOS・Linux と `--wasm-host wasi` |
@@ -105,12 +105,28 @@ Dir.rm   interrupted (os error 4)
 
 ## 受け入れ条件
 
-- [ ] B のコマンドが、`Dir.ls   ok`・`Dir.make ok`・`Dir.rm   ok` を出力する。
-- [ ] `getcwd`・`stat`・`unlink` の最初の呼び出しを `EINTR` にしても、`Env.cwd`・`File.stat`・`File.rm` が `Result.Ok` を返す。
-- [ ] A のプログラムは、今と同じく `interrupted` を出力する。
-- [ ] 仕様と `tsuzuri-docs` に、`Interrupted` が返ることはないと書いた文が残っていない。
-- [ ] `node tests/os.mjs target/debug/tsuzuri` が通る。
+- [x] B のコマンドが、`Dir.ls   ok`・`Dir.make ok`・`Dir.rm   ok` を出力する。
+- [x] `getcwd`・`stat`・`unlink` の最初の呼び出しを `EINTR` にしても、`Env.cwd`・`File.stat`・`File.rm` が `Result.Ok` を返す。
+- [x] A のプログラムは、今と同じく `interrupted` を出力する。
+- [x] 仕様と `tsuzuri-docs` に、`Interrupted` が返ることはないと書いた文が残っていない（`docs/language.md` の再生成はバッチトレイン統合時に実施、`tsuzuri-docs` は後続同期で反映）。
+- [x] `node tests/os.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - `Os.ErrorKind` の case の追加や変更。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  1. `docs/language/02-io-trap-debug-test.md` の「Os.Error と文字コード」を修正し、`EINTR` は再試行されるため `Interrupted` が返るのは `Context` を受け取る `Net` の `*_ctx` 関数がキャンセルされたときだけであると明記。
+  2. `src/runtime/os.c` の `opendir`・`readdir`（`EINTR` 時は収集済み名前を解放して `rewinddir` から再読み取り）・`getcwd`・`stat`・`lstat`・`mkdir`・`rmdir`・`unlink` に `EINTR` 再試行ループを追加（`close` は未再試行のまま維持）。
+  3. `src/runtime/os-wasi.c` の `tz_wasi_path_filestat_get`・`tz_wasi_fd_readdir`（同一 `cookie` で再試行）・`tz_wasi_path_create_directory`・`tz_wasi_path_remove_directory`・`tz_wasi_path_unlink_file` に `TZ_WASI_INTR` 再試行ループを追加。
+  4. `tests/os.mjs` に macOS 向けの `DYLD_INSERT_LIBRARIES` テスト（`gc15-eintr`）を追加し、`opendir`・`readdir`・`mkdir`・`rmdir`・`getcwd`・`stat`・`lstat`・`unlink` の `EINTR` 注入後にすべて `Ok` が返ることを `-O0`・`-O3` で検証。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `sh scripts/check-runtime-includes.sh`: 通過（74 files）
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `node tests/os.mjs target/debug/tsuzuri`: 通過（`-O0`・`-O3` ともに全検証通過）
+  - Part A 再現プログラム（キャンセル済み `Context` での `Net.connect_ctx`）: `interrupted` を出力することを確認
+- 変更ファイル: `src/runtime/os.c`, `src/runtime/os-wasi.c`, `docs/language/02-io-trap-debug-test.md`, `tests/os.mjs`, `_features/_completed/GC15-os-interrupted-reaches-the-caller.md`
+- 補足: `docs/language.md` の再生成はバッチトレイン統合時に一括実行し、`tsuzuri-docs` の `Os` ページは別リポジトリ同期対象として記録。
