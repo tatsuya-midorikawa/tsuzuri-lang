@@ -1305,4 +1305,88 @@ mod tests {
         );
         assert!(i32::try_from(largest).is_ok(), "{largest}");
     }
+
+    /// GC91: keep the documented `TrapKind` numbering, formula multiplier, and stable source-block limit
+    /// in `docs/language/02-io-trap-debug-test.md` and `docs/architecture/02-build-cache-and-platform.md`
+    /// synchronized with `TrapKind::ALL` and `STABLE_SOURCES`.
+    #[test]
+    fn trap_kind_docs_match_trap_kind_all() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let lang_doc = std::fs::read_to_string(root.join("docs/language/02-io-trap-debug-test.md"))
+            .expect("read docs/language/02-io-trap-debug-test.md");
+        let line = lang_doc
+            .lines()
+            .find(|line| line.starts_with("`TrapKind` の番号（"))
+            .expect("find TrapKind numbering line in docs/language/02-io-trap-debug-test.md");
+
+        let expected_formula = format!("`1 + n × {} + kind`", TrapKind::ALL.len());
+        assert!(
+            line.contains(&expected_formula),
+            "TrapKind site formula multiplier out of sync: expected {expected_formula} in {line}"
+        );
+
+        let list_text = line
+            .split_once("）: ")
+            .map(|(_, rest)| rest.trim_end_matches('。'))
+            .expect("parse TrapKind list prefix");
+        let parsed: Vec<(u32, &str)> = list_text
+            .split('、')
+            .map(|entry| {
+                let (num_str, rest) = entry
+                    .split_once(" `")
+                    .unwrap_or_else(|| panic!("expected `<num> `<desc>`` entry, got: {entry}"));
+                let num: u32 = num_str
+                    .parse()
+                    .unwrap_or_else(|err| panic!("invalid TrapKind number `{num_str}`: {err}"));
+                let desc = rest
+                    .split_once('`')
+                    .map(|(desc, _)| desc)
+                    .unwrap_or_else(|| panic!("unterminated backtick in entry: {entry}"));
+                (num, desc)
+            })
+            .collect();
+        let expected: Vec<(u32, &str)> = TrapKind::ALL
+            .iter()
+            .map(|kind| (*kind as u32, kind.description()))
+            .collect();
+        assert_eq!(parsed, expected);
+
+        let arch_doc =
+            std::fs::read_to_string(root.join("docs/architecture/02-build-cache-and-platform.md"))
+                .expect("read docs/architecture/02-build-cache-and-platform.md");
+        let stable_line = arch_doc
+            .lines()
+            .find(|line| line.contains("`TrapNumbering::Stable`"))
+            .expect("find TrapNumbering::Stable paragraph");
+
+        let count = TrapKind::ALL.len();
+        let formatted_sources = format_with_commas(STABLE_SOURCES);
+        let expected_count = format!("種類の数は `TrapKind::ALL` の {count}。");
+        let expected_limit = format!("{count} 種類で {formatted_sources}）");
+        let expected_overflow = format!("範囲の数が {formatted_sources} ファイルか");
+        assert!(
+            stable_line.contains(&expected_count),
+            "architecture doc TrapKind count out of sync: expected `{expected_count}`"
+        );
+        assert!(
+            stable_line.contains(&expected_limit),
+            "architecture doc STABLE_SOURCES count out of sync: expected `{expected_limit}`"
+        );
+        assert!(
+            stable_line.contains(&expected_overflow),
+            "architecture doc STABLE_SOURCES fallback out of sync: expected `{expected_overflow}`"
+        );
+    }
+
+    fn format_with_commas(value: u64) -> String {
+        let digits = value.to_string();
+        let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+        for (index, ch) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index).is_multiple_of(3) {
+                out.push(',');
+            }
+            out.push(ch);
+        }
+        out
+    }
 }

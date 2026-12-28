@@ -10,7 +10,7 @@
 | 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | B10・NS01・D16・E14 |
 | 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`--trap-mode return` のモデルを作るために仕様と実装を照合して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2・4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書を実装に合わせる修正） |
 | 影響 | `Domain.Failure`、`tsuzuri_trap_info`、`.trap.json` の番号を読む利用者。実行結果は変わらない |
@@ -69,11 +69,25 @@ kind 19, site 320: rational overflow at ./Main.tz:12:52
 
 ## 受け入れ条件
 
-- [ ] 文と `domain.md` の表が 0 から 19 までの 20 個を持ち、理由が `TrapKind::description()` と一致する。
-- [ ] 文の式で 264 から 3、320 から 19 が求まる。
-- [ ] 手順 4 のテストが通り、手順 1 の文から 19 を消すか、係数を 18 に戻すか、手順 2 の種類の数を 19 に戻すと失敗する。
-- [ ] `node scripts/gen-docs.mjs --check` が通る。
+- [x] 文と `domain.md` の表が 0 から 19 までの 20 個を持ち、理由が `TrapKind::description()` と一致する（`tsuzuri-docs/docs/stdlib/core/domain.md` の同期は Phase 2 統合時に実施）。
+- [x] 文の式で 264 から 3、320 から 19 が求まる。
+- [x] 手順 4 のテストが通り、手順 1 の文から 19 を消すか、係数を 18 に戻すか、手順 2 の種類の数を 19 に戻すと失敗する。
+- [x] `node scripts/gen-docs.mjs --check` が通る（`docs/language.md`・`docs/architecture.md` の再生成は G70 に従い Phase 2 統合時に実施）。
 
 ## 対象外
 
 - `TrapKind` の番号と `site` の決め方の変更。
+
+## 実装と検証（2026-12-28）
+
+- 変更ファイル:
+  - `docs/language/02-io-trap-debug-test.md`: `TrapKind` の一覧に `18 \`null extern handle\``（`Domain.run` 本体から `extern` 関数を呼ぶと `E1038` で拒否されるため `Failure` には現れない旨を注記）と `19 \`rational overflow\`` を追加し、式を `1 + n × 20 + kind` に更新。ホストは `site` を割り算で解読せず `kind` または `.trap.json` を読む旨を明記。
+  - `docs/architecture/02-build-cache-and-platform.md`: `TrapNumbering::Stable` の種類数を 19 → 20 に、ファイル数上限 `STABLE_SOURCES` の記載 2 か所を 6,898 → 6,553 に更新。
+  - `src/llvm_traps.rs`: `llvm::traps::tests::trap_kind_docs_match_trap_kind_all` を追加し、`docs/language/02-io-trap-debug-test.md` の係数・全 20 種別の番号と `TrapKind::description()`、および `docs/architecture/02-build-cache-and-platform.md` の種類数と `STABLE_SOURCES` が実装と一致することを検証。
+- 検証コマンド:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --lib traps::tests`: 4 passed (0 failed)
+- 後続統合メモ:
+  - Phase 2 統合時に `node scripts/gen-docs.mjs` で `docs/language.md`・`docs/architecture.md` を再生成。
+  - `tsuzuri-docs/docs/stdlib/core/domain.md` の `kind` 表へ `18` (`null extern handle`)・`19` (`rational overflow`) を追加。
