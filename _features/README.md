@@ -875,6 +875,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GE11 | [`Tensor.arange_f64`・`arange_f32` の説明は `stop` を含まないと書くが、丸めで `stop` 以上の要素が入ることがあり、言語仕様が `Regex.compile` の誤りの一覧とメッセージの参照先とするページには、その一覧がない](GE11-docs-tensor-arange-and-regex-errors.md) | P3 | S | – | todo |
 | GE12 | [`Effects::expr_disjoint_with_env` が `StructuralCompare`・`StructuralHash`・`StructuralDisplay`・`Interpolated` の要素インスタンスを辿らない](GE12-effects-expr-disjoint-skips-structural-and-interpolation-element-instances.md) | P2 | S | – | todo |
 | GE13 | [CI のコンパイル結果をホスト単位で共有し、最長ジョブを分割して PR の待ち時間を短縮する](_completed/GE13-share-compiler-builds-across-ci-jobs.md) | P1 | M | – | done（2026-12-27。`targets.yml`・`windows.yml` がホストごとに 1 回ビルドした release コンパイラを全ジョブで共有し、`ci.yml` は `matrix` スイートと単体テストを独立ジョブで実行し、PR の `vscode.yml` は PGO を省く。クレート分割は、4 ジョブの CPU 使用率が 96% で短縮の上限が約 4% と分かったので行わない） |
+| GE15 | [Windows の `Net.send_file` が、短い送信でも相手が読むまで戻らず、相手が読まなければ 1 回に 1 秒かかる](_completed/GE15-windows-send-file-waits-for-the-reader.md) | P1 | S | – | done（2026-12-28。Windows の 64 KiB 以下の送信は、`TransmitFile` ではなくスタックのバッファと `send` で送る） |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -2670,3 +2671,11 @@ GA68〜GA88 の検証の続きです。型と名前の解決、構文解析と�
 | チケット | 分類 | 要旨 | 承認 |
 | --- | --- | --- | --- |
 | [GE13](_completed/GE13-share-compiler-builds-across-ci-jobs.md) | CI ワークフロー・テスト基盤 | release コンパイラとテストバイナリをホストごとに 1 回だけビルドして共有し、`matrix` スイート・単体テスト・macOS の Rust テストを別ジョブに分け、PR の VS Code ビルドで PGO を省く | 承認済み（2026-12-27） |
+
+## 追加チケット（2026-12-28。Windows の CI の待ち時間と `Net.send_file`：GE15）
+
+GE13 の後に残った最長の経路（win32-x64 の Rust テストと VS Code のパッケージ）を、ステップとテストの単位で測りました。その中で、Windows の `Net.send_file` が短い送信でも相手の読み取りを待つ不具合を見つけました。
+
+| チケット | 分類 | 要旨 | 承認 |
+| --- | --- | --- | --- |
+| [GE15](_completed/GE15-windows-send-file-waits-for-the-reader.md) | 不具合（ランタイム、Windows のファイル送信の性能） | Windows の 64 KiB 以下の `Net.send_file` を、相手の読み取りを待たない経路で送る | 承認済み（2026-12-28） |

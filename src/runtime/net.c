@@ -271,6 +271,11 @@ enum {
 #define TZ_NET_STACK_IOV 16
 // What the fallback of tsuzuri_net_send_file reads of the file at once, on the stack (E26).
 #define TZ_NET_SEND_FILE_BUFFER 16384
+// Windows: the most bytes that tsuzuri_net_send_file sends through that buffer rather than with TransmitFile (GE15).
+// On Windows Server 2022 and 2025, TransmitFile to a peer on the same host is over when the peer reads, whatever the
+// size, and after one second when it does not: 51 sends of 400 bytes took 53 s. `send` has the bytes copied and
+// returns in 10 to 20 microseconds, so a short send takes the copy. A long one keeps the transfer inside the system.
+#define TZ_NET_SEND_FILE_COPIED 65536
 #if !defined(_WIN32) && defined(IOV_MAX) && IOV_MAX > 0 && IOV_MAX < 1024
 #define TZ_NET_MAX_IOV IOV_MAX
 #else
@@ -2221,34 +2226,27 @@ TZ_NET_API int64_t tsuzuri_net_send_file(int32_t operation, int64_t handle, int6
     // TransmitFile sends to the end of the file when it is asked for 0 bytes and fails past it, so the count
     // stays inside the file.
     LARGE_INTEGER size;
-    int64_t result = 0;
-    int ready = 0;
-    if (!GetFileSizeEx(send.file, &size)) {
-        result = -tz_net_error((int)GetLastError());
-    } else if (offset < size.QuadPart) {
-        if (count > size.QuadPart - offset) count = size.QuadPart - offset;
-        send.done = CreateEventW(NULL, TRUE, FALSE, NULL);
-        if (send.done == NULL) {
-            result = -tz_net_error((int)GetLastError());
-        } else {
-            ready = 1;
-        }
-    }
-    if (ready) {
+    if (!GetFileSizeEx(send.file, &size)) return -tz_net_error((int)GetLastError());
+    if (offset >= size.QuadPart) return 0;
+    if (count > size.QuadPart - offset) count = size.QuadPart - offset;
+    send.transmit = NULL;
+    send.done = NULL;
+    // A Unix socket goes through the buffer: nothing says that its provider takes TransmitFile. So does a short send.
+    if (operation == 0 && count > TZ_NET_SEND_FILE_COPIED) {
         GUID extension = {0xb5367df0, 0xcbac, 0x11cf, {0x95, 0xca, 0x00, 0x80, 0x5f, 0x48, 0xa1, 0x92}}; // WSAID_TRANSMITFILE
         DWORD returned = 0;
-        send.transmit = NULL;
-        // A Unix socket goes through the buffer: nothing says that its provider takes TransmitFile.
-        int kernel = 0;
-        if (operation == 0 && tz_net_pin(handle, 0, &socket_entry)) {
-            kernel = WSAIoctl(socket_entry.descriptor, SIO_GET_EXTENSION_FUNCTION_POINTER, &extension, (DWORD)sizeof extension,
-                              &send.transmit, (DWORD)sizeof send.transmit, &returned, NULL, NULL) == 0
-                && send.transmit != NULL;
+        send.done = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (send.done == NULL) return -tz_net_error((int)GetLastError());
+        if (tz_net_pin(handle, 0, &socket_entry)) {
+            if (WSAIoctl(socket_entry.descriptor, SIO_GET_EXTENSION_FUNCTION_POINTER, &extension, (DWORD)sizeof extension,
+                         &send.transmit, (DWORD)sizeof send.transmit, &returned, NULL, NULL) != 0) {
+                send.transmit = NULL;
+            }
             tz_net_unpin(&socket_entry);
         }
-        result = tz_net_file_send(&send, kernel, offset, count);
-        CloseHandle(send.done);
     }
+    int64_t result = tz_net_file_send(&send, send.transmit != NULL, offset, count);
+    if (send.done != NULL) CloseHandle(send.done);
     return result;
 #else
     send.file = (tz_net_file)file;
