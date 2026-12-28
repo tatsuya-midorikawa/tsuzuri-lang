@@ -1890,6 +1890,8 @@ def main :: unit -> i32 = \\() ->
     do! say (meta_text stamped)
     let! pre_epoch = File.stat "pre1970.txt"
     do! say (meta_text pre_epoch)
+    let! ancient = File.stat "ancient.txt"
+    do! say (meta_text ancient)
     0
 `);
   const prepareMetadata = cwd => {
@@ -1903,6 +1905,8 @@ def main :: unit -> i32 = \\() ->
     writeFileSync(join(cwd, "pre1970.txt"), "old");
     const pre1970 = new Date(-31536000 * 1000);
     utimesSync(join(cwd, "pre1970.txt"), pre1970, pre1970);
+    writeFileSync(join(cwd, "ancient.txt"), "old");
+    utimesSync(join(cwd, "ancient.txt"), new Date(1700000000000), new Date(-9223372036500));
   };
   const statLine = (path, kind, follow = true) => {
     const stat = (follow ? statSync : lstatSync)(path, { bigint: true });
@@ -1916,8 +1920,9 @@ def main :: unit -> i32 = \\() ->
       statLine(join(cwd, "data.txt"), "file"), statLine(join(cwd, "folder"), "dir"), statLine(join(cwd, "link"), "file"),
       statLine(join(cwd, "link"), "link", false), message("not found", errno.ENOENT), statLine(join(cwd, "broken"), "link", false),
       message("not found", errno.ENOENT), "invalid input", "invalid encoding", statLine(join(cwd, "pipe"), "other"),
-      "file 3 1700000000250000000", "file 3 -31536000000000000",
+      "file 3 1700000000250000000", "file 3 -31536000000000000", statLine(join(cwd, "ancient.txt"), "file"),
     ]);
+    if (process.platform === "darwin") assert.equal(output.at(-1), "file 3 -9223372036500000000");
   }
 
   // 20. Dir.walk against a reference walk: pre-order, UTF-8 byte order, symbolic links listed but never followed.
@@ -2220,7 +2225,7 @@ def main :: unit -> i32 = \\() ->
   };
   const programs = { files, failures, directories, handles, metadata: metadataProgram, walks };
   // Modification times differ between two fresh directories, so only the stamped file keeps its.
-  const withoutTimes = list => list.map(line => line.replace(/^(file|dir|link|other) (\d+) \d+$/, "$1 $2"));
+  const withoutTimes = list => list.map(line => line.replace(/^(file|dir|link|other) (\d+) -?\d+$/, "$1 $2"));
   for (const [name, prepare] of Object.entries(fixtures)) {
     for (const optimization of optimizations) {
       const nativeDirectory = scratch(`native-${name}`, optimization), wasiDirectory = scratch(`wasi-${name}`, optimization);
