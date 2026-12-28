@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | M15 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`plutil` の出力との網羅的な比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりのバイト列にする） |
 | 影響 | `tsuzuri build --emit app` の `Info.plist`。`info_plist` のファイルが、最上位の辞書から数えて 9 段以上深い `<data>` を持つときだけ |
@@ -52,10 +52,24 @@
 
 ## 受け入れ条件
 
-- [ ] 上の `Extra.plist` のビルドが書いた `Info.plist` を `plutil -convert xml1` に通しても、1 バイトも変わらない。
-- [ ] 深さ 9 と 12 の、20 バイトと空の `<data>` を足した `info_plist_matches_plutil_canonical_form` が通る（`cargo nextest run --locked --test suite_ffi macos_bundle::`）。
-- [ ] 深さ 1〜8 の `<data>` の出力が、修正の前後で変わらない。
+- [x] 上の `Extra.plist` のビルドが書いた `Info.plist` を `plutil -convert xml1` に通しても、1 バイトも変わらない。
+- [x] 深さ 9 と 12 の、20 バイトと空の `<data>` を足した `info_plist_matches_plutil_canonical_form` が通る（`cargo nextest run --locked --test suite_ffi macos_bundle::`）。
+- [x] 深さ 1〜8 の `<data>` の出力が、修正の前後で変わらない。
 
 ## 対象外
 
 - 数値と日付の正規化。仕様は、`plutil` と違って書かれたままコピーすると決めている。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/plist.rs` の `write_value`（`Value::Data`）で `write_base64(out, bytes, depth.min(8))` を呼んだ後に実深さ `depth` のインデントと `</data>\n` を書き出すように変更し、`write_base64` では行上限 `76 - 8 * depth`（`depth <= 8` のため `>= 12`）と各行頭のタブを `depth.min(8)` に固定した（空データ時は何も書かず、行境界ぴったりのデータでも閉じタグが実深さのインデントになる）。コメントも Core Foundation の挙動に合わせて更新した。
+- フィクスチャ・回帰テスト: `tests/fixtures/macos_bundle/Extra.source.plist`・`Info.source.plist` に深さ 9 と 12 の `<data>`（20 バイト・空・9 バイト境界）を追加し、`plutil -convert xml1` で `Extra.plist`・`Info.plist` を再生成した（深さ 1〜8 の `<data>` は変更なし）。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告なし
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi -E 'test(/macos_bundle::/)'`: 12 passed, 0 failed（`info_plist_matches_plutil_canonical_form`・`plist_read_round_trips` を含む）
+  - `node tests/macos_bundle.mjs target/debug/tsuzuri --stage bundle`: passed
+  - 再現 `Extra.plist` の実ビルド `Info.plist` と `plutil -convert xml1` の比較: 845 バイト完全一致
+- 文書: 言語仕様の記述と一致させる修正のため変更不要。
+- 変更ファイル: `src/plist.rs`, `tests/fixtures/macos_bundle/Extra.source.plist`, `tests/fixtures/macos_bundle/Extra.plist`, `tests/fixtures/macos_bundle/Info.source.plist`, `tests/fixtures/macos_bundle/Info.plist`, `_features/_completed/GC14-plist-deep-data-lines-differ-from-plutil.md`

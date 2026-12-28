@@ -109,8 +109,8 @@ fn write_value(out: &mut String, value: &Value, depth: usize) {
         Value::Bool(false) => out.push_str("<false/>\n"),
         Value::Data(bytes) => {
             out.push_str("<data>\n");
+            write_base64(out, bytes, depth.min(8));
             indent(out, depth);
-            write_base64(out, bytes, depth);
             out.push_str("</data>\n");
         }
         Value::Array(items) if items.is_empty() => out.push_str("<array/>\n"),
@@ -138,13 +138,16 @@ fn write_value(out: &mut String, value: &Value, depth: usize) {
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// Base64 in Core Foundation's layout: a line ends once it holds `76 - 8 * depth` characters (the check
-/// runs after each input byte, so a deep value gets very short lines), and each line starts with the
-/// indentation. The text ends with a line end and the indentation of the closing tag.
+/// Base64 in Core Foundation's layout: indentation and the line limit `76 - 8 * depth` cap at depth 8
+/// (`limit >= 12`), and each emitted line starts with `depth` tabs and ends with `\n`. Empty data
+/// writes nothing so the caller's closing `</data>` keeps its full indentation.
 fn write_base64(out: &mut String, bytes: &[u8], depth: usize) {
-    let limit = 76isize - 8 * depth as isize;
-    let mut held = 0isize;
+    let limit = 76 - 8 * depth;
+    let mut held = 0usize;
     for (index, byte) in bytes.iter().enumerate() {
+        if held == 0 {
+            indent(out, depth);
+        }
         match index % 3 {
             0 => {
                 out.push(BASE64[usize::from(byte >> 2)] as char);
@@ -164,17 +167,22 @@ fn write_base64(out: &mut String, bytes: &[u8], depth: usize) {
         }
         if held >= limit {
             out.push('\n');
-            indent(out, depth);
             held = 0;
         }
     }
     match bytes.len() % 3 {
         1 => {
+            if held == 0 {
+                indent(out, depth);
+            }
             out.push(BASE64[usize::from((bytes[bytes.len() - 1] << 4) & 0x30)] as char);
             out.push_str("==");
             held += 3;
         }
         2 => {
+            if held == 0 {
+                indent(out, depth);
+            }
             out.push(BASE64[usize::from((bytes[bytes.len() - 1] << 2) & 0x3c)] as char);
             out.push('=');
             held += 2;
@@ -183,7 +191,6 @@ fn write_base64(out: &mut String, bytes: &[u8], depth: usize) {
     }
     if held > 0 {
         out.push('\n');
-        indent(out, depth);
     }
 }
 
