@@ -669,7 +669,7 @@ def reserve_mut :: own i64 -> ref mut HashMap<'key, 'value> -> unit = \additiona
     assert (additional <= 1152921504606846976 - count)
     let needed = count + additional
     if needed > 0 then
-        Vec.reserve_mut additional (ref mut map.entries)
+        Vec.grow_mut needed (ref mut map.entries)
         let required_slots = table_size needed
         if slots_len (ref map.slots) < required_slots then
             map.slots = rebuild (ref map.entries) required_slots

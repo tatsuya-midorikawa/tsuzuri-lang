@@ -142,6 +142,20 @@ fn ensure_capacity_of capacity extra =
     let grown = Vec.grow (capacity + extra) (filled capacity)
     Vec.cap (ref grown)
 
+test "push_n, resize and extend_within grow by the same rule as grow" =
+    eq (filled 3 |> Vec.push_n 1 0 |> Vec.cap) 6
+    eq (filled 3 |> Vec.resize 4 0 |> Vec.cap) 6
+    eq (filled 3 |> Vec.extend_within 0 1 |> Vec.cap) 6
+    eq (filled 3 |> Vec.push_n 10 0 |> Vec.cap) 13
+    eq (filled 3 |> Vec.resize 13 0 |> Vec.cap) 13
+    eq (filled 3 |> Vec.extend_within 0 10 |> Vec.cap) 13
+    eq (filled 3 |> Vec.reserve 10 |> Vec.cap) 24
+    let mut repeated: Vec<i64> = Vec.empty()
+    for _ in 0i64 ..< 1000 do
+        repeated = Vec.push_n 1 0 repeated
+    eq (Vec.len (ref repeated)) 1000
+    eq (Vec.cap (ref repeated)) 1024
+
 // ---- Adding ----
 
 test "add appends and doubles the capacity from 4" =
