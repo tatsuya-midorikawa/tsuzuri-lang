@@ -220,10 +220,7 @@ instance Iterator<ByteLines, ref [ubyte]> {
                 | Maybe.None ->
                     self.pos = n
                     self.done = true
-                    let line_end =
-                        if n > pos && bytes[n - 1] == 13uy then n - 1
-                        else n
-                    Maybe.Some (ref bytes[pos ..< line_end])
+                    Maybe.Some (ref bytes[pos ..< n])
 }
 
 instance Iterator<ByteSplitByte, ref [ubyte]> {
@@ -362,10 +359,7 @@ instance Iterator<LineRanges, (i64 * i64)> {
                 | Maybe.None ->
                     self.pos = n
                     self.done = true
-                    let line_end =
-                        if n > pos && text[n - 1] == 13i16u then n - 1
-                        else n
-                    Maybe.Some (pos, line_end)
+                    Maybe.Some (pos, n)
 }
 
 instance Iterator<SplitRanges, (i64 * i64)> {

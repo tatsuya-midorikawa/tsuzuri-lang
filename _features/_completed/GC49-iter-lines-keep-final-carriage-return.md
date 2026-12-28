@@ -7,10 +7,10 @@
 | 優先度 | P3（最後の行に `\n` がなく、末尾が `\r` のときだけ、1 バイトか 1 コード単位が失われる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
+| 後続 | [PW26](../../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | C19 |
-| 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 親 | [PW26](../../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書のとおりの動作に直す） |
 | 影響 | `Iter.lines_bytes`・`Iter.lines_utf8`・`Iter.lines_ranges`。すべてのバックエンド、最適化レベル、ターゲット |
@@ -74,8 +74,8 @@ read_line 3
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を既定・`-O0`・`-O3`・`--backend fast` で実行すると、`lines_bytes 3`、`lines_utf8 3`、`lines_ranges 0..3`、`read_line 3` を出力する。
-- [ ] 3 つの関数が、次の長さの行を返す。
+- [x] `Main.tz` を既定・`-O0`・`-O3`・`--backend fast` で実行すると、`lines_bytes 3`、`lines_utf8 3`、`lines_ranges 0..3`、`read_line 3` を出力する。
+- [x] 3 つの関数が、次の長さの行を返す。
 
 | 入力 | 今 | 直した後 |
 | --- | --- | --- |
@@ -88,8 +88,21 @@ read_line 3
 | `"a\rb"`（変わらない） | 3 | 3 |
 | `""`（変わらない） | 行なし | 行なし |
 
-- [ ] `cargo nextest run --locked --test suite_stdlib iteration_protocol::` が通る。
+- [x] `cargo nextest run --locked --test suite_stdlib iteration_protocol::` が通る。
 
 ## 対象外
 
 - `\r` だけを改行として扱うこと。文書は、改行を `\n` と `\r\n` だけと定めている。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `std/Iter.tz`: `ByteLines` の `next` と `LineRanges` の `next` の `Maybe.None` アームから末尾 `\r` の除去を削除し、それぞれ `Maybe.Some (ref bytes[pos ..< n])` と `Maybe.Some (pos, n)` を返すように修正。
+  - `tests/iteration_protocol.rs`: `c19_value_iterators_run_native_and_wasm_with_zero_allocations` 内の `Iter text/byte boundary cases and Regex.*_iter zero-allocation parity` に、受け入れ条件の表の全 8 入力および `"ab\r"` を `Iter.lines_bytes`・`Iter.lines_utf8`・`Iter.lines_ranges` で検証する回帰テストを追加（native・wasm32 の `-O0`・`-O3` で実行）。
+- 検証:
+  - `cargo fmt --all -- --check`: PASS
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `cargo nextest run --locked --test suite_stdlib iteration_protocol::`: 20/20 PASS
+  - 再現プログラム `Main.tz` を既定・`-O0`・`-O3`・`--backend fast` で実行し、すべて `lines_bytes 3` / `lines_utf8 3` / `lines_ranges 0..3` / `read_line 3` を出力することを確認。
+- 仕様・`tsuzuri-docs`: 既存文書どおりの動作への修正のため更新なし。
+- 変更ファイル: `std/Iter.tz`, `tests/iteration_protocol.rs`, `_features/_completed/GC49-iter-lines-keep-final-carriage-return.md`。
