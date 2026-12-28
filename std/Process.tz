@@ -45,8 +45,11 @@ private def run_with :: ref string -> ref [string] -> ref [ubyte] -> Result<Outp
 /// Runs a program and waits for it, with no shell in between: `args` are its arguments after its own name,
 /// each passed as one argument whatever it contains, and `input` is written to its standard input, which is
 /// then closed. A program name without "/" is looked up on PATH, and the child inherits the environment and
-/// the working directory. Both output streams are collected, up to 2^30 bytes together, after which the child
-/// is killed and the call is `Other`. Not available under `--wasm-host wasi`, where it is `Other`.
+/// the working directory. On macOS and Linux, an executable file that is neither a native binary nor a `#!`
+/// script is not handed to a shell and fails with `Other` (`ENOEXEC`, code 8); pass `"/bin/sh"` explicitly
+/// (`Process.run "/bin/sh" ["./script"] []`) to run it through a shell. Both output streams are collected,
+/// up to 2^30 bytes together, after which the child is killed and the call is `Other`. Not available under
+/// `--wasm-host wasi`, where it is `Other`.
 ///
 /// ```tsuzuri
 /// let! sorted = Process.run "sort" [] (Utf8String.to_bytes u8"pear\napple\n")

@@ -2069,6 +2069,8 @@ def main :: unit -> i32 = \\() ->
     do! run_say "/bin/sh" ["-c", "kill -15 $$"] nothing
     do! run_say "definitely-not-a-program" [] nothing
     do! run_say "./plain.txt" [] nothing
+    do! run_say "./headerless" ["a b", "$HOME"] nothing
+    do! run_say "./headed" ["a b", "$HOME"] nothing
     do! run_say "a\\0b" [] nothing
     do! run_say "/bin/sh" ["x\\0y"] nothing
     do! run_say "/bin/sh" ["\\uD800"] nothing
@@ -2095,6 +2097,10 @@ def main :: unit -> i32 = \\() ->
     const cwd = scratch("processes", optimization);
     writeFileSync(join(cwd, "plain.txt"), "not a program");
     chmodSync(join(cwd, "plain.txt"), 0o644);
+    writeFileSync(join(cwd, "headerless"), 'printf "[%s]" "$0" "$@"\n: > made-by-sh\n');
+    chmodSync(join(cwd, "headerless"), 0o755);
+    writeFileSync(join(cwd, "headed"), '#!/bin/sh\nprintf "[%s]" "$@"\n');
+    chmodSync(join(cwd, "headed"), 0o755);
     const output = lines(run(processes(optimization), cwd, { env: { TZ_E08: "v\u00e4rde", TZ_FD_DIR: process.platform === "linux" ? "/proc/self/fd" : "/dev/fd" } }));
     assert.deepEqual(output, [
       "code=0 signal=0 out=[[a b][; touch pwned][][$HOME][\u00e9]] err=[]",
@@ -2105,6 +2111,8 @@ def main :: unit -> i32 = \\() ->
       "code=-1 signal=15 out=[] err=[]",
       message("not found", errno.ENOENT),
       message("permission denied", errno.EACCES),
+      message("other", errno.ENOEXEC),
+      "code=0 signal=0 out=[[a b][$HOME]] err=[]",
       "invalid input", "invalid input", "invalid encoding", "invalid input",
       "code=0 signal=0 out=[v\u00e4rde] err=[]",
       `code=0 signal=0 out=[${realpathSync(cwd)}] err=[]`,
@@ -2118,6 +2126,7 @@ def main :: unit -> i32 = \\() ->
       "spawned failures:0 same:true",
     ]);
     assert.ok(!existsSync(join(cwd, "pwned")), "an argument is never run as shell code");
+    assert.ok(!existsSync(join(cwd, "made-by-sh")), "a headerless executable is never run through /bin/sh");
   }
 
   // GC98: overlapping Process.run calls must neither kill the process with SIGPIPE nor leak SIG_IGN to children.

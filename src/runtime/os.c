@@ -196,6 +196,8 @@ static size_t tz_stdin_take_buffered(unsigned char *dst, size_t limit) {
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <crt_externs.h>
+#include <limits.h>
+#include <paths.h>
 #include <sys/random.h>
 #define TZ_OS_ENVIRON (*_NSGetEnviron())
 #else
@@ -1338,6 +1340,39 @@ static int tz_os_spawn_stdio(posix_spawn_file_actions_t *actions, int source, in
     return posix_spawn_file_actions_adddup2(actions, source, target);
 }
 
+#if defined(__APPLE__)
+// Darwin's posix_spawnp runs a file that the kernel refuses with ENOEXEC through /bin/sh, and Process.run starts
+// no shell: this searches PATH in the same way and calls posix_spawn, which returns the error.
+static int tz_os_spawn_program(pid_t *child, const char *name, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attributes, char *const argv[], char *const environment[]) {
+    if (strchr(name, '/') != NULL) return posix_spawn(child, name, actions, attributes, argv, environment);
+    const char *directories = getenv("PATH");
+    if (directories == NULL) directories = _PATH_DEFPATH;
+    size_t name_length = strlen(name);
+    char path[PATH_MAX];
+    int result = ENOENT;
+    for (;;) {
+        size_t length = strcspn(directories, ":");
+        // An empty element is the working directory.
+        const char *directory = length == 0 ? "." : directories;
+        size_t directory_length = length == 0 ? 1 : length;
+        if (directory_length + name_length + 2 <= sizeof path) {
+            memcpy(path, directory, directory_length);
+            path[directory_length] = '/';
+            memcpy(path + directory_length + 1, name, name_length + 1);
+            int error = posix_spawn(child, path, actions, attributes, argv, environment);
+            if (error == EACCES) {
+                // Remember EACCES (including an unsearchable PATH directory) and keep searching later entries.
+                result = EACCES;
+            } else if (error != ENOENT && error != ENOTDIR && error != ELOOP && error != ENAMETOOLONG) {
+                return error;
+            }
+        }
+        if (directories[length] == '\0') return result;
+        directories += length + 1;
+    }
+}
+#endif
+
 // Runs a program without a shell: `arguments` is the NUL-terminated argument list after the program name,
 // `input` goes to its standard input, which is then closed. The result is two little-endian i32 (the exit
 // code, or -1 and then the signal that ended it), two little-endian u64 (the lengths of the output and the
@@ -1403,7 +1438,7 @@ static int64_t tz_os_spawn_now(struct tz_os_buffer *output, const unsigned char 
             if (error == 0) error = tz_os_spawn_stdio(&actions, standard_input[0], 0);
             if (error == 0) error = tz_os_spawn_stdio(&actions, standard_output[1], 1);
             if (error == 0) error = tz_os_spawn_stdio(&actions, standard_error[1], 2);
-            if (error == 0) error = posix_spawnp(&child, name, &actions, &attributes, argv, TZ_OS_ENVIRON);
+            if (error == 0) error = tz_os_spawn_program(&child, name, &actions, &attributes, argv, TZ_OS_ENVIRON);
             posix_spawnattr_destroy(&attributes);
         }
 #else
