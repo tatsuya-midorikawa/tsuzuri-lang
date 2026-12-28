@@ -849,3 +849,322 @@ def main :: unit -> i32 = \\() -> if label 42 == \"42\" then 0i32 else 1i32
     assert_eq!(status, 0, "{stderr}");
     assert_eq!(read(&dir.join("Main.tz")), mod_fn_shadowed);
 }
+
+#[test]
+fn ge07_ineffective_nested_match_fix_is_dropped_without_breaking_chains() {
+    let parse_json = |stdout: &str| -> (Vec<serde_json::Value>, serde_json::Value) {
+        let mut rows: Vec<serde_json::Value> = stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let summary = rows.pop().unwrap();
+        assert_eq!(summary["event"], "summary");
+        (rows, summary)
+    };
+
+    let repro = "\
+union Color = Red | Green | Blue
+
+def pick :: Color -> Color -> i64 = \\x y ->
+    match x with
+    | Red -> 10
+    | Green ->
+        match y with
+        | Red -> 20
+        | Green -> 30
+        | Blue -> 40
+
+Debug.print (pick Red Green)
+";
+    let variants = [
+        ("repro", repro),
+        (
+            "inline",
+            "\
+union Color = Red | Green | Blue
+
+def pick :: Color -> Color -> i64 = \\x y ->
+    match x with
+    | Red -> 10
+    | Green -> match y with | Red -> 20 | Green -> 30 | Blue -> 40
+
+Debug.print (pick Red Green)
+",
+        ),
+        (
+            "wildcard",
+            "\
+union Color = Red | Green | Blue
+
+def pick :: Color -> Color -> i64 = \\x y ->
+    match x with
+    | Red -> 10
+    | Green ->
+        match y with
+        | Red -> 20
+        | _ -> 40
+
+Debug.print (pick Red Green)
+",
+        ),
+        (
+            "else-branch",
+            "\
+union Color = Red | Green | Blue
+
+def pick :: bool -> Color -> Color -> i64 = \\b x y ->
+    match x with
+    | Red -> 10
+    | Green ->
+        if b then 1
+        else
+            match y with
+            | Red -> 20
+            | Green -> 30
+            | Blue -> 40
+
+Debug.print (pick true Red Green)
+",
+        ),
+        (
+            "inner-missing",
+            "\
+union Color = Red | Green | Blue
+
+def pick :: Color -> Color -> i64 = \\x y ->
+    match x with
+    | Red -> 10
+    | Green ->
+        match y with
+        | Red -> 20
+        | Green -> 30
+
+Debug.print (pick Red Green)
+",
+        ),
+    ];
+
+    for (name, source) in variants {
+        let dir = root(&format!("ge07-{name}"), &[("Main.tz", source)]);
+        let (status, stdout, stderr) = tsuzuri(
+            &[
+                "fix",
+                "--applicability",
+                "maybe",
+                "--dry-run",
+                "--json",
+                ".",
+            ],
+            Some(&dir),
+        );
+        assert_eq!(status, 0, "{name}: {stderr}");
+        let (rows, summary) = parse_json(&stdout);
+        assert_eq!(summary["rounds"], 0, "{name}: {stdout}");
+        assert_eq!(summary["stop"], "fixed_point", "{name}: {stdout}");
+        assert_eq!(summary["applied"], 0, "{name}: {stdout}");
+        assert_eq!(summary["skipped"], 1, "{name}: {stdout}");
+        assert_eq!(summary["remaining_errors"], 1, "{name}: {stdout}");
+        assert!(
+            rows.iter().all(|row| row["event"] != "file"),
+            "{name}: {stdout}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row["status"] == "skipped" && row["reason"] == "no_effect"),
+            "{name}: {stdout}"
+        );
+        let (status, text_stdout, _) = tsuzuri(
+            &["fix", "--applicability", "maybe", "--dry-run", "."],
+            Some(&dir),
+        );
+        assert_eq!(status, 0, "{name}");
+        assert!(
+            text_stdout.contains("note: left out 1 fix that does not remove its diagnostic"),
+            "{name}: {text_stdout}"
+        );
+        assert!(
+            !text_stdout.contains("run tsuzuri fix again"),
+            "{name}: {text_stdout}"
+        );
+    }
+
+    // Sibling flat match still fixes in 1 round while nested pick is dropped.
+    let with_flat = "\
+union Color = Red | Green | Blue
+
+def pick :: Color -> Color -> i64 = \\x y ->
+    match x with
+    | Red -> 10
+    | Green ->
+        match y with
+        | Red -> 20
+        | Green -> 30
+        | Blue -> 40
+
+def flat :: Color -> i64 = \\x ->
+    match x with
+    | Red -> 10
+    | Green -> 20
+
+Debug.print (pick Red Green + flat Red)
+";
+    let dir = root("ge07-flat", &[("Main.tz", with_flat)]);
+    let (status, stdout, stderr) = tsuzuri(
+        &[
+            "fix",
+            "--applicability",
+            "maybe",
+            "--dry-run",
+            "--json",
+            ".",
+        ],
+        Some(&dir),
+    );
+    assert_eq!(status, 0, "{stderr}");
+    let (rows, summary) = parse_json(&stdout);
+    assert_eq!(summary["rounds"], 1, "{stdout}");
+    assert_eq!(summary["applied"], 1, "{stdout}");
+    assert_eq!(summary["skipped"], 1, "{stdout}");
+    assert_eq!(summary["remaining_errors"], 1, "{stdout}");
+    let file_row = rows.iter().find(|row| row["event"] == "file").unwrap();
+    let diff = file_row["diff"].as_str().unwrap();
+    assert!(
+        diff.contains("+    | Green -> 20 | Blue -> unreachable ()"),
+        "{diff}"
+    );
+    assert!(!diff.contains("| Blue -> 40 | Blue"), "{diff}");
+
+    // Parenthesized inner match and flat match fix in 1 round with 0 remaining errors.
+    let parenthesized = "\
+union Color = Red | Green | Blue
+
+def pick :: Color -> Color -> i64 = \\x y ->
+    match x with
+    | Red -> 10
+    | Green -> (match y with | Red -> 20 | Green -> 30 | Blue -> 40)
+
+Debug.print (pick Red Green)
+";
+    let dir = root("ge07-paren", &[("Main.tz", parenthesized)]);
+    let (status, stdout, stderr) = tsuzuri(
+        &[
+            "fix",
+            "--applicability",
+            "maybe",
+            "--dry-run",
+            "--json",
+            ".",
+        ],
+        Some(&dir),
+    );
+    assert_eq!(status, 0, "{stderr}");
+    let (_, summary) = parse_json(&stdout);
+    assert_eq!(summary["rounds"], 1, "{stdout}");
+    assert_eq!(summary["remaining_errors"], 0, "{stdout}");
+
+    let flat_only = "\
+union Color = Red | Green | Blue
+
+def pick :: Color -> i64 = \\x ->
+    match x with
+    | Red -> 10
+    | Green -> 20
+
+Debug.print (pick Red)
+";
+    let dir = root("ge07-flat-only", &[("Main.tz", flat_only)]);
+    let (status, stdout, stderr) = tsuzuri(
+        &[
+            "fix",
+            "--applicability",
+            "maybe",
+            "--dry-run",
+            "--json",
+            ".",
+        ],
+        Some(&dir),
+    );
+    assert_eq!(status, 0, "{stderr}");
+    let (_, summary) = parse_json(&stdout);
+    assert_eq!(summary["rounds"], 1, "{stdout}");
+    assert_eq!(summary["remaining_errors"], 0, "{stdout}");
+
+    // Non-nested pick with unused parameter `y` fixes in 2 rounds (E1021 then W1001).
+    let two_round_pick = "\
+union Color = Red | Green | Blue
+
+def pick :: Color -> Color -> i64 = \\x y ->
+    match x with
+    | Red -> 10
+    | Green -> 20
+
+Debug.print (pick Red Green)
+";
+    let dir = root("ge07-two-round", &[("Main.tz", two_round_pick)]);
+    let (status, stdout, stderr) = tsuzuri(
+        &[
+            "fix",
+            "--applicability",
+            "maybe",
+            "--dry-run",
+            "--json",
+            ".",
+        ],
+        Some(&dir),
+    );
+    assert_eq!(status, 0, "{stderr}");
+    let (rows, summary) = parse_json(&stdout);
+    assert_eq!(summary["rounds"], 2, "{stdout}");
+    assert_eq!(summary["applied"], 2, "{stdout}");
+    assert_eq!(summary["remaining_errors"], 0, "{stdout}");
+    assert!(
+        rows.iter().any(
+            |row| row["event"] == "file" && row["diff"].as_str().unwrap().contains("\\x _y ->")
+        ),
+        "{stdout}"
+    );
+
+    // Chained E1042 still fixes in 2 rounds because the diagnostic end shifts differently.
+    let chained_e1042 = "\
+let t = Tensor.init [4, 4] (\\i -> i)
+let w = t[[Slice.range 0 2]][[Slice.range 0 1]]
+Debug.print (Tensor.count w)
+";
+    let dir = root("ge07-e1042", &[("Main.tz", chained_e1042)]);
+    let (status, stdout, stderr) = tsuzuri(&["fix", "--json", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    let (_, summary) = parse_json(&stdout);
+    assert_eq!(summary["rounds"], 2, "{stdout}");
+    assert_eq!(summary["stop"], "fixed_point", "{stdout}");
+    assert_eq!(summary["applied"], 2, "{stdout}");
+    assert_eq!(summary["skipped"], 0, "{stdout}");
+    assert_eq!(summary["remaining_errors"], 0, "{stdout}");
+    let (status, _, stderr) = tsuzuri(&["run", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(stderr.trim(), "4");
+
+    // Inner bool match still aborts with E2008 because the arm introduces E1003.
+    let inner_bool = "\
+union Color = Red | Green | Blue
+
+def pick :: Color -> bool -> i64 = \\x b ->
+    match x with
+    | Red -> 10
+    | Green ->
+        match b with
+        | true -> 20
+        | false -> 30
+
+Debug.print (pick Red true)
+";
+    let dir = root("ge07-bool", &[("Main.tz", inner_bool)]);
+    let (status, _, stderr) = tsuzuri(
+        &["fix", "--applicability", "maybe", "--dry-run", "."],
+        Some(&dir),
+    );
+    assert_eq!(status, 1, "{stderr}");
+    assert!(
+        stderr.contains("E2008") && stderr.contains("E1003"),
+        "{stderr}"
+    );
+}

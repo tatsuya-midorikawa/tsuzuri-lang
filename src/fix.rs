@@ -4,7 +4,7 @@
 //! project again; a round that makes the diagnostics worse aborts without a change. Rounds repeat
 //! until no fix applies or `MAX_ROUNDS`, and the changed files are then written together.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt::Write;
 use std::path::PathBuf;
@@ -92,6 +92,8 @@ pub enum Skip {
     InvalidEdit,
     /// It is left for another run after `MAX_ROUNDS`.
     RoundLimit,
+    /// Applying the fix left the same diagnostic in place.
+    NoEffect,
 }
 
 impl Skip {
@@ -102,6 +104,7 @@ impl Skip {
             Self::OutsideInput => "outside_input",
             Self::InvalidEdit => "invalid_edit",
             Self::RoundLimit => "round_limit",
+            Self::NoEffect => "no_effect",
         }
     }
 }
@@ -188,7 +191,77 @@ struct ResolvedEdit {
     text: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DiagnosticKey {
+    source: usize,
+    start: usize,
+    end: usize,
+    code: &'static str,
+    title: String,
+}
+
+fn diagnostic_key(project: &Project, diagnostic: &Diagnostic, fix: &Fix) -> DiagnosticKey {
+    DiagnosticKey {
+        source: diagnostic.span.source.unwrap_or(project.root),
+        start: diagnostic.span.start,
+        end: diagnostic.span.end,
+        code: diagnostic.code,
+        title: fix.title.clone(),
+    }
+}
+
+/// Shifts `(start, end)` in `source` across the edits of `chosen`. Returns `None` when an edit
+/// strictly contains either endpoint, in which case the post-round diagnostic is not the same one.
+fn shift_span(
+    source: usize,
+    start: usize,
+    end: usize,
+    chosen: &[Candidate],
+    own_candidate: Option<usize>,
+) -> Option<(usize, usize)> {
+    let mut start_delta: isize = 0;
+    let mut end_delta: isize = 0;
+    for (index, candidate) in chosen.iter().enumerate() {
+        let is_own = own_candidate == Some(index);
+        for edit in &candidate.edits {
+            if edit.source != source {
+                continue;
+            }
+            let delta = edit.text.len() as isize - (edit.end - edit.start) as isize;
+            if edit.start >= start {
+                // An edit starting at or after the diagnostic start leaves `start` in place.
+            } else if edit.end <= start {
+                start_delta += delta;
+            } else {
+                return None;
+            }
+            if edit.start < end && end < edit.end {
+                return None;
+            } else if edit.start < end || (is_own && edit.start == end && edit.end == end) {
+                end_delta += delta;
+            }
+        }
+    }
+    let shifted_start = usize::try_from(start as isize + start_delta).ok()?;
+    let shifted_end = usize::try_from(end as isize + end_delta).ok()?;
+    Some((shifted_start, shifted_end))
+}
+
+fn shift_keys(keys: &BTreeSet<DiagnosticKey>, chosen: &[Candidate]) -> BTreeSet<DiagnosticKey> {
+    keys.iter()
+        .filter_map(|key| {
+            let (start, end) = shift_span(key.source, key.start, key.end, chosen, None)?;
+            Some(DiagnosticKey {
+                start,
+                end,
+                ..key.clone()
+            })
+        })
+        .collect()
+}
+
 struct Candidate {
+    key: DiagnosticKey,
     record: FixRecord,
     edits: Vec<ResolvedEdit>,
 }
@@ -383,6 +456,7 @@ fn collect(
     project: &Project,
     analysis: &Analysis,
     options: &Options,
+    no_effect: &BTreeSet<DiagnosticKey>,
 ) -> Result<(Vec<Candidate>, Vec<FixRecord>), SourceError> {
     let mut candidates = Vec::new();
     let mut skipped = Vec::new();
@@ -408,8 +482,19 @@ fn collect(
             ));
             continue;
         };
+        let key = diagnostic_key(project, diagnostic, fix);
+        if no_effect.contains(&key) {
+            skipped.push(record(
+                &mut positions,
+                diagnostic,
+                fix,
+                Status::Skipped(Skip::NoEffect),
+            ));
+            continue;
+        }
         match validate(project, fix, options.scope) {
             Ok(edits) => candidates.push(Candidate {
+                key,
                 record: record(
                     &mut positions,
                     diagnostic,
@@ -589,7 +674,12 @@ fn worsened<'a>(
 /// edits the project. A round may bring such diagnostics to light, as a rename that lets the
 /// checker go further finds more uses of the old name (`E1040`, TZ03); `run` compares the end
 /// with the start as well.
-fn without_fixable(project: &Project, analysis: &Analysis, options: &Options) -> Analysis {
+fn without_fixable(
+    project: &Project,
+    analysis: &Analysis,
+    options: &Options,
+    no_effect: &BTreeSet<DiagnosticKey>,
+) -> Analysis {
     let fixable = |diagnostic: &Diagnostic| {
         options
             .only_codes
@@ -598,7 +688,10 @@ fn without_fixable(project: &Project, analysis: &Analysis, options: &Options) ->
                 .fixes
                 .iter()
                 .find(|fix| options.threshold.admits(fix.applicability))
-                .is_some_and(|fix| validate(project, fix, options.scope).is_ok())
+                .is_some_and(|fix| {
+                    !no_effect.contains(&diagnostic_key(project, diagnostic, fix))
+                        && validate(project, fix, options.scope).is_ok()
+                })
     };
     let mut errors = analysis.errors.clone();
     errors.diagnostics.retain(|diagnostic| !fixable(diagnostic));
@@ -654,11 +747,12 @@ pub fn run_with_initial(
 ) -> Result<Report, SourceError> {
     let mut saved = BTreeMap::new();
     let mut applied: Vec<(FixRecord, Vec<ResolvedEdit>)> = Vec::new();
+    let mut no_effect: BTreeSet<DiagnosticKey> = BTreeSet::new();
     let mut current = initial;
     let original = current.clone();
     let mut rounds = 0;
     let (stop, skipped) = loop {
-        let (chosen, mut skipped) = collect(project, &current, options)?;
+        let (chosen, mut skipped) = collect(project, &current, options, &no_effect)?;
         if chosen.is_empty() {
             break (Stop::FixedPoint, skipped);
         }
@@ -679,18 +773,65 @@ pub fn run_with_initial(
                 last: current,
             });
         }
+        let mut round_saved = BTreeMap::new();
+        for edit in chosen.iter().flat_map(|candidate| &candidate.edits) {
+            round_saved
+                .entry(edit.source)
+                .or_insert_with(|| project.sources[edit.source].text.clone());
+        }
         if apply(project, &chosen, &mut saved) {
             // A fix may name an opt-in std module that the sources did not (`DataChannel`, TZ03).
             project.require_named_std();
         }
         let next = analyze(project);
-        if let Some(diagnostic) =
-            worsened(project, &current, &without_fixable(project, &next, options))
-        {
+        let shifted_no_effect = shift_keys(&no_effect, &chosen);
+        if let Some(diagnostic) = worsened(
+            project,
+            &current,
+            &without_fixable(project, &next, options, &shifted_no_effect),
+        ) {
             let error = verification_failed(project, diagnostic);
             restore(project, &saved);
             return Err(error);
         }
+        let next_keys: BTreeSet<DiagnosticKey> = next
+            .errors
+            .diagnostics
+            .iter()
+            .chain(&next.warnings)
+            .filter_map(|diagnostic| {
+                let fix = diagnostic
+                    .fixes
+                    .iter()
+                    .find(|fix| options.threshold.admits(fix.applicability))?;
+                Some(diagnostic_key(project, diagnostic, fix))
+            })
+            .collect();
+        let ineffective: Vec<DiagnosticKey> = chosen
+            .iter()
+            .enumerate()
+            .filter_map(|(index, candidate)| {
+                let (start, end) = shift_span(
+                    candidate.key.source,
+                    candidate.key.start,
+                    candidate.key.end,
+                    &chosen,
+                    Some(index),
+                )?;
+                let shifted = DiagnosticKey {
+                    start,
+                    end,
+                    ..candidate.key.clone()
+                };
+                next_keys.contains(&shifted).then(|| candidate.key.clone())
+            })
+            .collect();
+        if !ineffective.is_empty() {
+            restore(project, &round_saved);
+            no_effect.extend(ineffective);
+            continue;
+        }
+        no_effect = shifted_no_effect;
         rounds += 1;
         applied.extend(chosen.into_iter().map(|candidate| {
             (
@@ -890,17 +1031,43 @@ pub(crate) fn render_text(
             if likely == 1 { "fix" } else { "fixes" }
         );
     }
+    let no_effect = report
+        .records
+        .iter()
+        .filter(|record| record.status == Status::Skipped(Skip::NoEffect))
+        .count();
+    if no_effect > 0 {
+        let _ = writeln!(
+            text,
+            "note: left out {} {}",
+            plural(no_effect, "fix", "fixes"),
+            if no_effect == 1 {
+                "that does not remove its diagnostic"
+            } else {
+                "that do not remove their diagnostics"
+            }
+        );
+    }
     if report.stop == Stop::RoundLimit {
         let remaining = report
             .records
             .iter()
             .filter(|record| record.status == Status::Skipped(Skip::RoundLimit))
             .count();
-        let _ = writeln!(
-            text,
-            "note: stopped after {MAX_ROUNDS} rounds; run tsuzuri fix again to apply the remaining {}",
-            plural(remaining, "fix", "fixes")
-        );
+        if dry_run {
+            let _ = writeln!(
+                text,
+                "note: stopped after {MAX_ROUNDS} rounds; {} {}",
+                plural(remaining, "fix", "fixes"),
+                if remaining == 1 { "remains" } else { "remain" }
+            );
+        } else {
+            let _ = writeln!(
+                text,
+                "note: stopped after {MAX_ROUNDS} rounds; run tsuzuri fix again to apply the remaining {}",
+                plural(remaining, "fix", "fixes")
+            );
+        }
     }
     text
 }
@@ -1297,7 +1464,13 @@ mod tests {
                 Applicability::Certain,
             ));
         }
-        let (chosen, skipped) = collect(&project, &analysis, &options(Scope::Project)).unwrap();
+        let (chosen, skipped) = collect(
+            &project,
+            &analysis,
+            &options(Scope::Project),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         let spans: Vec<_> = chosen
             .iter()
             .map(|candidate| (candidate.edits[0].start, candidate.edits[0].end))
@@ -1335,7 +1508,13 @@ mod tests {
                 ),
             ],
         );
-        let (chosen, _) = collect(&project, &analysis, &options(Scope::Project)).unwrap();
+        let (chosen, _) = collect(
+            &project,
+            &analysis,
+            &options(Scope::Project),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(chosen.len(), 1);
         assert_eq!(chosen[0].record.title, "first");
     }
@@ -1379,7 +1558,13 @@ mod tests {
                 ),
             ],
         );
-        let (chosen, skipped) = collect(&project, &analysis, &options(Scope::Project)).unwrap();
+        let (chosen, skipped) = collect(
+            &project,
+            &analysis,
+            &options(Scope::Project),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(chosen.len(), 1);
         assert_eq!(chosen[0].edits[0].text, "b");
         assert_eq!(skipped.len(), 1);
@@ -1429,7 +1614,13 @@ mod tests {
             analysis.warnings.extend(analysis.warnings.clone());
             analysis
         };
-        let (chosen, _) = collect(&project, &twice(&project), &options(Scope::Project)).unwrap();
+        let (chosen, _) = collect(
+            &project,
+            &twice(&project),
+            &options(Scope::Project),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(chosen.len(), 1);
         let report = run(&mut project, &options(Scope::Project), &mut twice, &never).unwrap();
         assert_eq!(applied(&report), 1);
@@ -1677,6 +1868,82 @@ mod tests {
         assert!(text.ends_with(
             "note: stopped after 5 rounds; run tsuzuri fix again to apply the remaining 1 fix\n"
         ));
+        let dry_text = render_text(&report, &project, true, Threshold::Certain);
+        assert!(dry_text.ends_with("note: stopped after 5 rounds; 1 fix remains\n"));
+        assert!(!dry_text.contains("run tsuzuri fix again"));
+    }
+
+    #[test]
+    fn ineffective_fix_is_dropped_and_effective_siblings_still_apply() {
+        let m_error = |text: &str| {
+            let mut errors = Vec::new();
+            if let Some(start) = text.find('m') {
+                let end = text[start..]
+                    .find(';')
+                    .map_or(text.len(), |offset| start + offset);
+                let mut diagnostic = Diagnostic::of(
+                    DiagnosticKind::NonExhaustiveMatch,
+                    "non-exhaustive",
+                    Span::new(start, end).in_source(0),
+                );
+                diagnostic.fixes.push(Fix {
+                    title: "append arm".to_owned(),
+                    applicability: Applicability::Maybe,
+                    edits: vec![edit(0, end, end, "x")],
+                });
+                errors.push(diagnostic);
+            }
+            errors
+        };
+        let maybe_options = Options {
+            threshold: Threshold::Maybe,
+            scope: Scope::Project,
+            only_codes: None,
+        };
+
+        let mut single = project("m");
+        let report = run(
+            &mut single,
+            &maybe_options,
+            &mut |project| analysis(m_error(&project.sources[0].text), 0, Vec::new()),
+            &never,
+        )
+        .unwrap();
+        assert_eq!((report.rounds, report.stop), (0, Stop::FixedPoint));
+        assert_eq!(single.sources[0].text, "m");
+        assert!(report.files.is_empty());
+        assert_eq!(report.records.len(), 1);
+        assert_eq!(report.records[0].status, Status::Skipped(Skip::NoEffect));
+        let text = render_text(&report, &single, true, Threshold::Maybe);
+        assert!(
+            text.contains("note: left out 1 fix that does not remove its diagnostic\n"),
+            "{text}"
+        );
+
+        let mut mixed = project("a;m;a");
+        let report = run(
+            &mut mixed,
+            &maybe_options,
+            &mut |project| {
+                let mut combined = renames(project, &[('a', "bb")]);
+                combined
+                    .errors
+                    .diagnostics
+                    .extend(m_error(&project.sources[0].text));
+                combined
+            },
+            &never,
+        )
+        .unwrap();
+        assert_eq!((report.rounds, report.stop), (1, Stop::FixedPoint));
+        assert_eq!(mixed.sources[0].text, "bb;m;bb");
+        assert_eq!(applied(&report), 2);
+        let no_effect_count = report
+            .records
+            .iter()
+            .filter(|record| record.status == Status::Skipped(Skip::NoEffect))
+            .count();
+        assert_eq!(no_effect_count, 1);
     }
 
     #[test]

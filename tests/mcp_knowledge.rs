@@ -704,6 +704,50 @@ fn tz_fix_plan_keeps_source_lines_that_name_the_root() {
     assert_eq!(fixes[0]["edits"][0]["path"], "sub/Main.tz");
 }
 
+#[test]
+fn ge07_tz_fix_plan_drops_ineffective_nested_match_fix() {
+    let root = root_with("tests/fixtures/kg_shop");
+    std::fs::create_dir_all(root.join("nested")).unwrap();
+    std::fs::write(
+        root.join("nested/Main.tz"),
+        "\
+union Color = Red | Green | Blue
+
+def pick :: Color -> Color -> i64 = \\x y ->
+    match x with
+    | Red -> 10
+    | Green ->
+        match y with
+        | Red -> 20
+        | Green -> 30
+        | Blue -> 40
+
+Debug.print (pick Red Green)
+",
+    )
+    .unwrap();
+    let output = call(
+        &backend(&root),
+        "tz_fix_plan",
+        json!({"path": "nested", "applicability": "maybe"}),
+    )
+    .unwrap();
+    assert!(
+        output.structured["fixes"].as_array().unwrap().is_empty(),
+        "{}",
+        output.structured
+    );
+    assert_eq!(output.structured["rounds"], 0, "{}", output.structured);
+    let dropped = output.structured["dropped"].as_array().unwrap();
+    assert_eq!(dropped.len(), 1, "{}", output.structured);
+    assert_eq!(dropped[0]["reason"], "no_effect", "{}", output.structured);
+    assert!(
+        !output.text.contains("run tsuzuri fix again"),
+        "{}",
+        output.text
+    );
+}
+
 /// `tz_check` of a project below the root is cached by that project's inputs.
 #[test]
 fn result_cache_follows_the_project_at_path() {
