@@ -237,7 +237,7 @@ fn every_mode_drops_the_same_values_in_the_same_order() {
         (
             "drop-plan-run",
             include_str!("fixtures/drop_plan/Main.tz"),
-            "11 passed; 0 failed",
+            "12 passed; 0 failed",
         ),
         // Calls that consume a function value, and arguments that take what their call borrows (PR65).
         (
