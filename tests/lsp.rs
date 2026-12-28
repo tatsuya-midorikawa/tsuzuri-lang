@@ -6387,3 +6387,150 @@ fn gb78_rename_and_references_across_path_dependents() {
         server.finish();
     }
 }
+
+/// GB79: generated locals (computation sources, callback adapters) and synthetic callback-adapter
+/// wrappers do not shadow user definitions or hovers on `Array.map` callbacks or `let!`/`and!`
+/// right-hand sides.
+#[test]
+fn gb79_definition_and_hover_ignore_generated_locals_and_callback_adapters() {
+    use serde_json::json;
+
+    let main = "\
+union Tree = Leaf of i64 | Empty
+
+def halve :: i64 -> i64 = \\n -> n / 2
+
+def by_ref :: ref i64 -> i64 = \\n -> deref n / 2
+
+def add :: i64 -> i64 -> i64 = \\a b -> a + b
+
+def next :: Maybe<i64> -> Maybe<i64> = \\m ->
+    let! x = m
+    return x + 1
+
+def both :: Maybe<i64> -> Maybe<i64> -> Maybe<i64> = \\p q ->
+    Maybe {
+        let! x = p
+        and! y = q
+        return x + y
+    }
+
+def main :: unit -> i32 = \\() ->
+    let xs = [2, 4]
+    let f = \\n -> n / 2
+    let a = Array.map halve xs
+    let d = Array.map f xs
+    let b = Array.map by_ref xs
+    let c = Array.map Leaf xs
+    let e = Array.map (add 1) xs
+    do! IO.puts (a[0] + b[0] + d[0] + e[0] + halve 6)
+    do! IO.puts (Array.len (ref c))
+    do! IO.puts (Maybe.or 0 (next (Some 1)) + Maybe.or 0 (both (Some 1) (Some 2)))
+    0
+";
+    let responses = scripted(&[("Main.tz", main)], "utf-16", |path| {
+        let uri = path("Main.tz");
+        let def_req = |id: u64, needle: &str| {
+            json!({
+                "id": id,
+                "method": "textDocument/definition",
+                "params": {"textDocument": {"uri": uri}, "position": position(main, needle, "utf-16")}
+            })
+        };
+        let hover_req = |id: u64, needle: &str| {
+            json!({
+                "id": id,
+                "method": "textDocument/hover",
+                "params": {"textDocument": {"uri": uri}, "position": position(main, needle, "utf-16")}
+            })
+        };
+        vec![
+            def_req(1, "halve xs"),
+            hover_req(2, "halve xs"),
+            def_req(3, "m\n    return"),
+            hover_req(4, "m\n    return"),
+            def_req(5, "p\n        and!"),
+            hover_req(6, "p\n        and!"),
+            def_req(7, "q\n        return"),
+            hover_req(8, "q\n        return"),
+            def_req(9, "by_ref xs"),
+            hover_req(10, "by_ref xs"),
+            def_req(11, "Leaf xs"),
+            def_req(12, "f xs"),
+            hover_req(13, "(add 1) xs"),
+            def_req(14, "add 1) xs"),
+            hover_req(15, "add 1) xs"),
+        ]
+    });
+
+    let def_start = |idx: usize| -> (u64, u64) {
+        let start = &responses[idx]["result"]["range"]["start"];
+        (
+            start["line"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("idx={idx}: {:?}", responses[idx])),
+            start["character"].as_u64().unwrap(),
+        )
+    };
+    let hover_code = |idx: usize| -> &str {
+        responses[idx]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("idx={idx}: {:?}", responses[idx]))
+    };
+    let expected_pos = |needle: &str| -> (u64, u64) {
+        let p = position(main, needle, "utf-16");
+        (
+            p["line"].as_u64().unwrap(),
+            p["character"].as_u64().unwrap(),
+        )
+    };
+
+    assert_eq!(def_start(0), expected_pos("halve ::"));
+    assert!(
+        hover_code(1).contains("```tsuzuri\ni64 -> i64\n```"),
+        "{}",
+        hover_code(1)
+    );
+
+    assert_eq!(def_start(2), expected_pos("m ->"));
+    assert!(
+        hover_code(3).contains("```tsuzuri\nm: Maybe<i64>\n```"),
+        "{}",
+        hover_code(3)
+    );
+
+    assert_eq!(def_start(4), expected_pos("p q ->"));
+    assert!(
+        hover_code(5).contains("```tsuzuri\np: Maybe<i64>\n```"),
+        "{}",
+        hover_code(5)
+    );
+
+    assert_eq!(def_start(6), expected_pos("q ->"));
+    assert!(
+        hover_code(7).contains("```tsuzuri\nq: Maybe<i64>\n```"),
+        "{}",
+        hover_code(7)
+    );
+
+    assert_eq!(def_start(8), expected_pos("by_ref ::"));
+    assert!(
+        hover_code(9).contains("```tsuzuri\nref i64 -> i64\n```"),
+        "{}",
+        hover_code(9)
+    );
+
+    assert_eq!(def_start(10), expected_pos("Leaf of"));
+    assert_eq!(def_start(11), expected_pos("f = \\n"));
+    assert!(
+        hover_code(12).contains("```tsuzuri\ni64 -> i64\n```"),
+        "{}",
+        hover_code(12)
+    );
+    assert_eq!(def_start(13), expected_pos("add ::"));
+    assert!(
+        hover_code(14).contains("```tsuzuri\ni64 -> i64 -> i64\n```"),
+        "{}",
+        hover_code(14)
+    );
+}
