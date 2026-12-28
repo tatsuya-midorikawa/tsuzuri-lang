@@ -495,11 +495,21 @@ pub struct LayoutRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordFieldLayout {
+    pub name: String,
+    pub ty: String,
+    pub slot: usize,
+    pub bit_offset: Option<u16>,
+    pub bits: Option<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayoutShape {
     Record {
-        /// Name, type and slot of each field in declaration order.
-        fields: Vec<(String, String, usize)>,
+        /// Name, type, slot, and optional bit layout of each field in declaration order.
+        fields: Vec<RecordFieldLayout>,
         reordered: bool,
+        packed: Option<&'static str>,
     },
     Union {
         layout: &'static str,
@@ -519,18 +529,36 @@ impl LayoutRow {
             .raw("size", &pair(self.size))
             .raw("align", &pair(self.align));
         let object = match &self.shape {
-            LayoutShape::Record { fields, reordered } => object
-                .raw(
-                    "fields",
-                    &json::array(fields.iter().map(|(name, ty, slot)| {
-                        Object::new()
-                            .string("name", name)
-                            .string("type", ty)
-                            .uint("slot", *slot)
-                            .finish()
-                    })),
-                )
-                .boolean("reordered", *reordered),
+            LayoutShape::Record {
+                fields,
+                reordered,
+                packed,
+            } => {
+                let object = object
+                    .raw(
+                        "fields",
+                        &json::array(fields.iter().map(|field| {
+                            let obj = Object::new()
+                                .string("name", &field.name)
+                                .string("type", &field.ty)
+                                .uint("slot", field.slot);
+                            let obj = match field.bit_offset {
+                                Some(offset) => obj.uint("bit_offset", usize::from(offset)),
+                                None => obj,
+                            };
+                            let obj = match field.bits {
+                                Some(bits) => obj.uint("bits", usize::from(bits)),
+                                None => obj,
+                            };
+                            obj.finish()
+                        })),
+                    )
+                    .boolean("reordered", *reordered);
+                match packed {
+                    Some(backing) => object.string("packed", backing),
+                    None => object,
+                }
+            }
             LayoutShape::Union {
                 layout,
                 tag_bytes,

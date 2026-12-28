@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G30・G26・A50 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索とソースの読解で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書が約束する図と表にする修正。知識グラフの行にはキーを足すだけで、`docs/stability.md` が互換の変更としている） |
 | 影響 | `tsuzuri kg diagram transitions`・`calls`（Mermaid と DOT）、`layout`（Markdown）、MCP の `tz_diagram` |
@@ -186,7 +186,7 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A のプログラムの図の辺が、次の 9 本になる。
+- [x] A のプログラムの図の辺が、次の 9 本になる。
 
 ```text
     s1 --> s1 : reset
@@ -200,17 +200,31 @@ def main :: unit -> i32 = \() ->
     s3 --> s3 : step
 ```
 
-- [ ] `finish` だけのプログラムの図の辺が、`Idle → Done` と `Done → Done` の 2 本になる。`Idle -> n + 1 |> Running` のアームから `Idle → Running` の辺が出る。
-- [ ] `| Running true -> Done`、`| Running false -> Done`、`| _ -> Idle` の関数（`Running of bool`）の図に、今と同じく `Running → Idle` の辺がない。レコードのペイロード `| At ({ x, y }) -> Done` の後の `_` からも、`At` から始まる辺が出ない。
-- [ ] アクティブパターン `(|Fresh|_|)` を使う `| Fresh -> Done`、`| _ -> Idle` の関数の図に、`Idle → Done` の辺がある。
-- [ ] ガードもテストもない `light.transitions.mmd` の golden が変わらない。
-- [ ] B のプログラムの図で、`grow` と `dup` が `alloc`、`div` が `trap`、`twice` が `pure`、`main` が `io` のクラスになり、`safe` にはクラスがない。DOT も同じ色になる。
-- [ ] `Flags` の表が、`on` のビット 0（幅 1）、`level` のビット 1（幅 8）、`code` のビット 9（幅 16）、未使用の 7 ビットを示す。
-- [ ] `Header` の表の `offset` が 0、4、8、`(tail padding)` が 0 になる。`layout.packed.md`（`@packed` でない record）の golden が変わらない。
-- [ ] `cargo nextest run --locked --test suite_tooling diagram` と `cargo nextest run --locked --test suite_tooling kg` が通る。
+- [x] `finish` だけのプログラムの図の辺が、`Idle → Done` と `Done → Done` の 2 本になる。`Idle -> n + 1 |> Running` のアームから `Idle → Running` の辺が出る。
+- [x] `| Running true -> Done`、`| Running false -> Done`、`| _ -> Idle` の関数（`Running of bool`）の図に、今と同じく `Running → Idle` の辺がない。レコードのペイロード `| At ({ x, y }) -> Done` の後の `_` からも、`At` から始まる辺が出ない。
+- [x] アクティブパターン `(|Fresh|_|)` を使う `| Fresh -> Done`、`| _ -> Idle` の関数の図に、`Idle → Done` の辺がある。
+- [x] ガードもテストもない `light.transitions.mmd` の golden が変わらない。
+- [x] B のプログラムの図で、`grow` と `dup` が `alloc`、`div` が `trap`、`twice` が `pure`、`main` が `io` のクラスになり、`safe` にはクラスがない。DOT も同じ色になる。
+- [x] `Flags` の表が、`on` のビット 0（幅 1）、`level` のビット 1（幅 8）、`code` のビット 9（幅 16）、未使用の 7 ビットを示す。
+- [x] `Header` の表の `offset` が 0、4、8、`(tail padding)` が 0 になる。`layout.packed.md`（`@packed` でない record）の golden が変わらない。
+- [x] `cargo nextest run --locked --test suite_tooling diagram` と `cargo nextest run --locked --test suite_tooling kg` が通る。
 
 ## 対象外
 
 - アクティブパターンやガードが成り立つ case を絞り込むこと。図は、起きうる遷移を多めに描く。
 - `transitions` がほかの関数やローカル変数を通る値を追うこと。文書は図を「静的近似」としている。
 - `pure def` と書かれていない純粋な関数を緑にすること（`effects_complete` は今、常に `false` である）。
+
+## 実装と検証（2026-12-28）
+
+- 実装した内容:
+  - A (`src/diagram/transitions.rs`): ガードなし・不可否ペイロード（`_`・変数・`as`・型注釈・タプル・レコード・両値の `bool` リテラル）のみを `named` に登録するようにし、`_` 始まりの束縛とアクティブパターンを残りすべて扱いとし、`ends` で引数・パターン全体の束縛名（シャドーイング考慮）・`return e`・`x |> C` を追うようにした。`match` があるのに遷移が 0 本の場合の `diagram_unavailable` メッセージも改善した。
+  - B (`src/diagram/input.rs`, `src/diagram/calls.rs`): `FactRow` で `alloc_sites`・`copy_sites`・`trap_sites`（未証明 `proven == false`）および `truncated.trap_sites` を読み取り、`effect_class` で `alloc`・`trap` の判定をこれらへ切り替えた。
+  - C (`src/kg/model.rs`, `src/kg/layout.rs`, `src/kg/dependency.rs`, `src/diagram/input.rs`, `src/diagram/layout.rs`): `@packed` レコードのレイアウト行に `"packed"` と各フィールドの `"bit_offset"`・`"bits"` を出力し、`GRAPH_FORMAT` を `4 -> 5` へ上げた。`diagram layout` で `@packed` 用のビット表・`(unused)` 行を描画し、`primitive` の符号なし整数名を `i8u`〜`i64u` に修正した。
+  - 回帰テスト (`tests/diagram.rs`, `tests/kg.rs`): `effect_class_follows_the_table` を実フォーマットへ更新し、`gb77_transitions_effect_colors_and_packed_layout` と `gb77_packed_record_layout_row_emits_bit_positions` を追加した。
+  - `tsuzuri-docs`（`diagrams.md`・`knowledge-graph-format.md`）は要追随として報告。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_tooling -E 'test(/^diagram::|^kg::/)'`: 118 passed
+- 変更したファイル: `src/diagram/transitions.rs`, `src/diagram/calls.rs`, `src/diagram/layout.rs`, `src/diagram/input.rs`, `src/kg/model.rs`, `src/kg/layout.rs`, `src/kg/dependency.rs`, `tests/diagram.rs`, `tests/kg.rs`, `_features/_completed/GB77-diagram-missing-transitions-effect-colors-packed-layout.md`, `_features/_completed/GB77-appendix-model.md`

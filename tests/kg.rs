@@ -2291,3 +2291,44 @@ def loop_break :: unit -> i64 = \\() ->
     let loop_break = events_of("Main.loop_break");
     assert_eq!(kinds(&loop_break), ["borrow", "drop"], "{loop_break:?}");
 }
+
+/// GB77: `@packed(i32u)` records emit `"packed"`, `"bit_offset"`, and `"bits"` in `layout/*.jsonl`,
+/// while ordinary records omit those keys.
+#[test]
+fn gb77_packed_record_layout_row_emits_bit_positions() {
+    let source = "\
+@packed(i32u)
+record Flags { on: bool, level: i8, code: i16 }
+
+record Header { id: i32u, len: i32, crc: i32 }
+
+def main :: unit -> i32 = \\() -> 0
+";
+    let model = one(source);
+    let layouts = rows(&text(|o| model.write_layout("Main", o)));
+    let flags = layouts
+        .iter()
+        .find(|r| r["id"] == "Main.Flags")
+        .unwrap_or_else(|| panic!("missing Main.Flags: {layouts:?}"));
+    assert_eq!(flags["packed"], "i32u", "{flags}");
+    let fields = flags["fields"].as_array().unwrap();
+    assert_eq!(fields[0]["name"], "on");
+    assert_eq!(fields[0]["bit_offset"], 0);
+    assert_eq!(fields[0]["bits"], 1);
+    assert_eq!(fields[1]["name"], "level");
+    assert_eq!(fields[1]["bit_offset"], 1);
+    assert_eq!(fields[1]["bits"], 8);
+    assert_eq!(fields[2]["name"], "code");
+    assert_eq!(fields[2]["bit_offset"], 9);
+    assert_eq!(fields[2]["bits"], 16);
+
+    let header = layouts
+        .iter()
+        .find(|r| r["id"] == "Main.Header")
+        .unwrap_or_else(|| panic!("missing Main.Header: {layouts:?}"));
+    assert!(header.get("packed").is_none(), "{header}");
+    for field in header["fields"].as_array().unwrap() {
+        assert!(field.get("bit_offset").is_none(), "{field}");
+        assert!(field.get("bits").is_none(), "{field}");
+    }
+}

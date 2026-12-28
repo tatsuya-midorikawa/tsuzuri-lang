@@ -57,6 +57,8 @@ pub struct Event {
 pub struct FactRow {
     pub effects: Vec<String>,
     pub effects_complete: bool,
+    pub has_alloc_or_copy: bool,
+    pub has_unproven_trap: bool,
     pub ownership: Option<Vec<Event>>,
     pub truncated_ownership: usize,
 }
@@ -66,6 +68,8 @@ pub struct LayoutField {
     pub name: String,
     pub ty: String,
     pub slot: u64,
+    pub bit_offset: Option<u64>,
+    pub bits: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +85,7 @@ pub struct LayoutRow {
     pub kind: String,
     pub size: (u64, u64),
     pub align: (u64, u64),
+    pub packed: Option<String>,
     pub reordered: bool,
     pub layout: Option<String>,
     pub tag_bytes: Option<u64>,
@@ -292,15 +297,31 @@ fn events(value: Option<&Value>) -> Option<Vec<Event>> {
     )
 }
 
-fn truncated_ownership(value: &Value) -> usize {
+fn truncated_count(value: &Value, key: &str) -> usize {
     value
         .get("truncated")
-        .and_then(|truncated| truncated.get("ownership"))
+        .and_then(|truncated| truncated.get(key))
         .and_then(Value::as_u64)
         .unwrap_or(0) as usize
 }
 
 fn fact(row: &Row<'_>) -> Result<(String, FactRow), DiagramError> {
+    let non_empty = |key: &str| {
+        row.value
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+    };
+    let has_unproven_trap = row
+        .value
+        .get("trap_sites")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| !item.get("proven").and_then(Value::as_bool).unwrap_or(false))
+        })
+        || truncated_count(row.value, "trap_sites") > 0;
     Ok((
         row.string("id")?,
         FactRow {
@@ -310,8 +331,10 @@ fn fact(row: &Row<'_>) -> Result<(String, FactRow), DiagramError> {
                 .filter_map(|item| item.as_str().map(str::to_owned))
                 .collect(),
             effects_complete: row.flag("effects_complete"),
+            has_alloc_or_copy: non_empty("alloc_sites") || non_empty("copy_sites"),
+            has_unproven_trap,
             ownership: events(row.value.get("ownership")),
-            truncated_ownership: truncated_ownership(row.value),
+            truncated_ownership: truncated_count(row.value, "ownership"),
         },
     ))
 }
@@ -334,6 +357,8 @@ fn layout(row: &Row<'_>) -> Result<LayoutRow, DiagramError> {
                     .unwrap_or_default()
                     .to_owned(),
                 slot: field.get("slot").and_then(Value::as_u64).unwrap_or(0),
+                bit_offset: field.get("bit_offset").and_then(Value::as_u64),
+                bits: field.get("bits").and_then(Value::as_u64),
             })
             .collect()
     } else {
@@ -361,6 +386,11 @@ fn layout(row: &Row<'_>) -> Result<LayoutRow, DiagramError> {
         id: row.string("id")?,
         size: row.bounds("size")?,
         align: row.bounds("align")?,
+        packed: row
+            .value
+            .get("packed")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         reordered: row.flag("reordered"),
         layout: if record {
             None
@@ -520,8 +550,12 @@ impl Input {
                     FactRow {
                         effects: fact.effects.clone(),
                         effects_complete: fact.effects_complete,
+                        has_alloc_or_copy: !fact.alloc_sites.is_empty()
+                            || !fact.copy_sites.is_empty(),
+                        has_unproven_trap: fact.trap_sites.iter().any(|site| !site.proven)
+                            || truncated_count(&fact.raw, "trap_sites") > 0,
                         ownership: events(fact.raw.get("ownership")),
-                        truncated_ownership: truncated_ownership(&fact.raw),
+                        truncated_ownership: truncated_count(&fact.raw, "ownership"),
                     },
                 )
             })

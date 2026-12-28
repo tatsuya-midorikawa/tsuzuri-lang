@@ -9,10 +9,10 @@ pub const WASM_NOTE: &str = "Native only. On wasm32 a pointer is 4 bytes and the
 
 fn primitive(ty: &str) -> Option<(u64, u64)> {
     match ty {
-        "i8" | "u8" | "bool" => Some((1, 1)),
-        "i16" | "u16" => Some((2, 2)),
-        "i32" | "u32" | "f32" => Some((4, 4)),
-        "i64" | "u64" | "f64" => Some((8, 8)),
+        "i8" | "i8u" | "bool" => Some((1, 1)),
+        "i16" | "i16u" => Some((2, 2)),
+        "i32" | "i32u" | "f32" => Some((4, 4)),
+        "i64" | "i64u" | "f64" => Some((8, 8)),
         _ => None,
     }
 }
@@ -45,6 +45,9 @@ pub fn markdown(row: &LayoutRow) -> String {
     ];
     let record = row.kind == "record";
     if record {
+        if let Some(backing) = &row.packed {
+            lines.push(format!("| packed | {backing} |"));
+        }
         lines.push(format!("| reordered | {} |", flag(row.reordered)));
     } else {
         lines.push(format!(
@@ -64,44 +67,91 @@ pub fn markdown(row: &LayoutRow) -> String {
     lines.push(format!("| drop flag | {} |", flag(row.drop_flag)));
     lines.push(String::new());
     if record {
-        lines.push("| slot | field | type | size | align | offset |".to_owned());
-        lines.push("| --- | --- | --- | --- | --- | --- |".to_owned());
-        let mut fields: Vec<_> = row.fields.iter().collect();
-        fields.sort_by_key(|field| field.slot);
-        let (mut offset, mut known) = (0u64, true);
-        for field in fields {
-            match primitive(&field.ty).filter(|_| known) {
-                Some((size, align)) => {
-                    let start = offset.div_ceil(align) * align;
-                    lines.push(format!(
-                        "| {} | {} | {} | {size} | {align} | {start} |",
-                        field.slot,
-                        field.name,
-                        cell_type(&field.ty)
-                    ));
-                    offset = start + size;
+        if let Some(backing) = &row.packed {
+            lines.push("| slot | field | type | bits | bit offset |".to_owned());
+            lines.push("| --- | --- | --- | --- | --- |".to_owned());
+            let mut fields: Vec<_> = row.fields.iter().collect();
+            fields.sort_by_key(|field| field.slot);
+            let mut used_bits = 0u64;
+            let mut known = true;
+            for field in fields {
+                match (field.bits, field.bit_offset) {
+                    (Some(bits), Some(bit_offset)) => {
+                        lines.push(format!(
+                            "| {} | {} | {} | {bits} | {bit_offset} |",
+                            field.slot,
+                            field.name,
+                            cell_type(&field.ty)
+                        ));
+                        used_bits = used_bits.max(bit_offset + bits);
+                    }
+                    _ => {
+                        known = false;
+                        lines.push(format!(
+                            "| {} | {} | {} | ? | ? |",
+                            field.slot,
+                            field.name,
+                            cell_type(&field.ty)
+                        ));
+                    }
                 }
-                None => {
-                    known = false;
+            }
+            if known {
+                let backing_bits = match backing.as_str() {
+                    "i8u" => Some(8u64),
+                    "i16u" => Some(16),
+                    "i32u" => Some(32),
+                    "i64u" => Some(64),
+                    "i128u" => Some(128),
+                    _ => (row.size.0 == row.size.1).then_some(row.size.0 * 8),
+                };
+                if let Some(total_bits) = backing_bits {
                     lines.push(format!(
-                        "| {} | {} | {} | ? | ? | ? |",
-                        field.slot,
-                        field.name,
-                        cell_type(&field.ty)
+                        "| - | (unused) | - | {} | {used_bits} |",
+                        total_bits.saturating_sub(used_bits)
                     ));
                 }
             }
-        }
-        // A Drop record's live flag (`i8 1`, `llvm_layout::drop_flag`) follows its fields.
-        if known && row.drop_flag {
-            lines.push(format!("| - | (live flag) | `i8` | 1 | 1 | {offset} |"));
-            offset += 1;
-        }
-        if known && row.size.0 == row.size.1 {
-            lines.push(format!(
-                "| - | (tail padding) | - | {} | - | {offset} |",
-                row.size.0.saturating_sub(offset)
-            ));
+        } else {
+            lines.push("| slot | field | type | size | align | offset |".to_owned());
+            lines.push("| --- | --- | --- | --- | --- | --- |".to_owned());
+            let mut fields: Vec<_> = row.fields.iter().collect();
+            fields.sort_by_key(|field| field.slot);
+            let (mut offset, mut known) = (0u64, true);
+            for field in fields {
+                match primitive(&field.ty).filter(|_| known) {
+                    Some((size, align)) => {
+                        let start = offset.div_ceil(align) * align;
+                        lines.push(format!(
+                            "| {} | {} | {} | {size} | {align} | {start} |",
+                            field.slot,
+                            field.name,
+                            cell_type(&field.ty)
+                        ));
+                        offset = start + size;
+                    }
+                    None => {
+                        known = false;
+                        lines.push(format!(
+                            "| {} | {} | {} | ? | ? | ? |",
+                            field.slot,
+                            field.name,
+                            cell_type(&field.ty)
+                        ));
+                    }
+                }
+            }
+            // A Drop record's live flag (`i8 1`, `llvm_layout::drop_flag`) follows its fields.
+            if known && row.drop_flag {
+                lines.push(format!("| - | (live flag) | `i8` | 1 | 1 | {offset} |"));
+                offset += 1;
+            }
+            if known && row.size.0 == row.size.1 {
+                lines.push(format!(
+                    "| - | (tail padding) | - | {} | - | {offset} |",
+                    row.size.0.saturating_sub(offset)
+                ));
+            }
         }
     } else {
         lines.push("| case | payload |".to_owned());
