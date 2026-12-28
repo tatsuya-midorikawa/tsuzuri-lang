@@ -1,0 +1,17 @@
+// filler
+// filler
+// filler
+// filler
+// filler
+// filler
+// filler
+// filler
+// filler
+let x: i64 = "s"
+x
+
+// rule: DIA-007
+// cli: check $DIR
+// expect: exit 1
+// expect: stderr-has "Main.tz:10:14: error[E1003]: "
+// expect: stderr-has "\n  10 | let x: i64 = \"s\"\n     |              ^"

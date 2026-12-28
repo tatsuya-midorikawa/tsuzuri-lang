@@ -775,8 +775,19 @@ fn write_quote(output: &mut String, source: &str, line: usize, column: usize) {
             .take(120)
             .map(|ch| if ch == '\r' { ' ' } else { ch })
             .collect();
-        let indent = " ".repeat(column - 1 - start);
-        let _ = write!(output, "\n  {line} | {snippet}\n    | {indent}^");
+        // A tab stays a tab, so the caret follows the tab stops of the terminal.
+        let indent: String = snippet
+            .chars()
+            .chain(std::iter::repeat(' '))
+            .take(column - 1 - start)
+            .map(|character| if character == '\t' { '\t' } else { ' ' })
+            .collect();
+        let digits = line.to_string().len();
+        let _ = write!(
+            output,
+            "\n  {line} | {snippet}\n  {:digits$} | {indent}^",
+            ""
+        );
     }
 }
 
@@ -1143,6 +1154,134 @@ mod tests {
         assert_eq!(
             apply_edits(text, &[&edit(1, 3, "-"), &edit(3, 4, "+")]).as_deref(),
             Some("a-+ef")
+        );
+    }
+
+    fn expand_tabs(line: &str) -> String {
+        let mut out = String::new();
+        for ch in line.chars() {
+            if ch == '\t' {
+                let spaces = 8 - (out.chars().count() % 8);
+                for _ in 0..spaces {
+                    out.push(' ');
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn caret_aligns_for_multi_digit_lines_and_related_notes() {
+        let filler = "// filler\n";
+        for line_number in [9usize, 10, 99, 100, 1000] {
+            let mut source = filler.repeat(line_number - 1);
+            let offset = source.len() + "let x: i64 = ".len();
+            source.push_str("let x: i64 = true\n");
+            let diagnostic = Diagnostic::of(
+                DiagnosticKind::TypeMismatch,
+                "expected i64, found bool",
+                Span::new(offset, offset + 4),
+            );
+            let rendered = diagnostic.render("Main.tz", &source);
+            let pad = " ".repeat(line_number.to_string().len());
+            let expected = format!(
+                "Main.tz:{line_number}:14: error[E1003]: expected i64, found bool\n  {line_number} | let x: i64 = true\n  {pad} |              ^"
+            );
+            assert_eq!(rendered, expected);
+        }
+
+        // Primary on line 10, related note on line 9.
+        let mut source = filler.repeat(8);
+        let note_offset = source.len() + "let a = consume ".len();
+        source.push_str("let a = consume text\n");
+        let primary_offset = source.len() + "let b = consume ".len();
+        source.push_str("let b = consume text\n");
+        let diagnostic = Diagnostic::of(
+            DiagnosticKind::UseAfterMove,
+            "use of moved value 'text'",
+            Span::new(primary_offset, primary_offset + 4),
+        )
+        .related(
+            RelatedRole::MovedHere,
+            "value moved here",
+            Span::new(note_offset, note_offset + 4),
+        );
+        assert_eq!(
+            diagnostic.render("Main.tz", &source),
+            "Main.tz:10:17: error[E1012]: use of moved value 'text'\n  10 | let b = consume text\n     |                 ^\n  note: value moved here\n    --> Main.tz:9:17\n  9 | let a = consume text\n    |                 ^"
+        );
+    }
+
+    #[test]
+    fn caret_aligns_for_long_line_snippets_tabs_and_line_ends() {
+        // Line 12, column 103: snippet begins mid-line (column 63, skip = 62).
+        let mut long_source = "// filler\n".repeat(11);
+        let line_text = format!("let {}: i64 = true", "a".repeat(90));
+        let offset = long_source.len() + line_text.find("true").unwrap();
+        long_source.push_str(&line_text);
+        long_source.push('\n');
+        let diagnostic = Diagnostic::of(
+            DiagnosticKind::TypeMismatch,
+            "expected i64, found bool",
+            Span::new(offset, offset + 4),
+        );
+        let rendered = diagnostic.render("Main.tz", &long_source);
+        let lines: Vec<&str> = rendered.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[1], format!("  12 | {}: i64 = true", "a".repeat(32)));
+        assert_eq!(lines[2], format!("     | {}^", " ".repeat(40)));
+        assert_eq!(lines[1].find("true").unwrap(), lines[2].find('^').unwrap());
+
+        // Leading tab and mid-line tab on lines 2 and 100.
+        for (line_number, line_body) in [
+            (2usize, "\tlet y: i64 = true"),
+            (100usize, "\tlet y: i64 = true"),
+            (2usize, "let x: i64 =\ttrue"),
+            (100usize, "let x: i64 =\ttrue"),
+        ] {
+            let mut source = "// filler\n".repeat(line_number - 1);
+            let offset = source.len() + line_body.find("true").unwrap();
+            source.push_str(line_body);
+            source.push('\n');
+            let diagnostic = Diagnostic::of(
+                DiagnosticKind::TypeMismatch,
+                "expected i64, found bool",
+                Span::new(offset, offset + 4),
+            );
+            let rendered = diagnostic.render("Main.tz", &source);
+            let lines: Vec<&str> = rendered.lines().collect();
+            let expanded_code = expand_tabs(lines[1]);
+            let expanded_caret = expand_tabs(lines[2]);
+            assert_eq!(
+                expanded_code.find("true").unwrap(),
+                expanded_caret.find('^').unwrap(),
+                "misaligned caret for line {line_number}: {rendered}"
+            );
+        }
+
+        // Column = line length + 1 (at LF) and column = line length + 2 (at LF after CR).
+        let lf_source = "let x: i64 = (\n";
+        let lf_diag = Diagnostic::of(
+            DiagnosticKind::ExpectedToken,
+            "unexpected end of line",
+            Span::new(lf_source.len() - 1, lf_source.len()),
+        );
+        assert_eq!(
+            lf_diag.render("Main.tz", lf_source),
+            "Main.tz:1:15: error[E0002]: unexpected end of line\n  1 | let x: i64 = (\n    |               ^"
+        );
+
+        let crlf_source = "let x: i64 = (\r\n";
+        let crlf_diag = Diagnostic::of(
+            DiagnosticKind::ExpectedToken,
+            "unexpected end of line",
+            Span::new(crlf_source.len() - 1, crlf_source.len()),
+        );
+        assert_eq!(
+            crlf_diag.render("Main.tz", crlf_source),
+            "Main.tz:1:16: error[E0002]: unexpected end of line\n  1 | let x: i64 = (\n    |                ^"
         );
     }
 }
