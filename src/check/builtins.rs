@@ -414,6 +414,7 @@ impl Builtin {
         Self::StringRfind,
         Self::StringSplitSingle,
         Self::StringReplaceSingle,
+        Self::StringJoin,
         Self::Utf8StringCompare,
         Self::IntMin,
         Self::IntMax,
@@ -1036,6 +1037,7 @@ impl Builtin {
             Self::StringRfind => "String.__rfind",
             Self::StringSplitSingle => "String.__split_single",
             Self::StringReplaceSingle => "String.__replace_single",
+            Self::StringJoin => "String.__join",
             Self::Utf8StringCompare => "Utf8String.compare",
             Self::IntMin => "Int.min",
             Self::IntMax => "Int.max",
@@ -1983,6 +1985,11 @@ impl Builtin {
                     Concrete(Type::String),
                     Vec::new(),
                 )
+            }
+            Self::StringJoin => {
+                let text = Reference(Box::new(Concrete(Type::String)), false);
+                let parts = Reference(Box::new(Array(Box::new(Concrete(Type::String)))), false);
+                (vec![text, parts], Concrete(Type::String), Vec::new())
             }
             Self::CharToU16 => (
                 vec![Concrete(Type::Char)],

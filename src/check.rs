@@ -2597,6 +2597,10 @@ pub enum Builtin {
     /// single-pass SIMD replace for a 1-code-unit needle with stack offset buffer and exact
     /// single output string allocation. Private to the std `String` module.
     StringReplaceSingle,
+    /// `String.__join :: ref string -> ref [string] -> string` (PM30): single-allocation join
+    /// lowered to `@tz.string.join` (or fused into a streaming output buffer for single-use
+    /// comprehension producers). Private to the std `String` module.
+    StringJoin,
     Utf8StringCompare,
     IntMin,
     IntMax,

@@ -225,6 +225,7 @@ pub(super) fn is_const_builtin(builtin: Builtin) -> bool {
             | Builtin::StringRfind
             | Builtin::StringSplitSingle
             | Builtin::StringReplaceSingle
+            | Builtin::StringJoin
             | Builtin::Utf8StringToBytes
             | Builtin::Utf8StringFromBytes
             | Builtin::Utf8StringAsBytes
@@ -294,12 +295,14 @@ pub(super) fn builtin_arg_position(builtin: Builtin, index: usize) -> Position {
             | StringRfind
             | StringSplitSingle
             | StringReplaceSingle
+            | StringJoin
             | Utf8StringCompare,
             0,
         )
         | (
             VecGet | VecInsertSlice | Utf8StringDecodeAt | StringCompare | StringFindFrom
-            | StringRfind | StringSplitSingle | StringReplaceSingle | Utf8StringCompare,
+            | StringRfind | StringSplitSingle | StringReplaceSingle | StringJoin
+            | Utf8StringCompare,
             1,
         )
         | (

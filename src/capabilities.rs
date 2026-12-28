@@ -537,7 +537,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 118] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 119] = [
     "Net.__classify",
     // PR71 Phase 4: state-machine Seq box holds only caller-supplied closures, env, and state in memory.
     "Seq.__state",
@@ -587,6 +587,7 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 118] = [
     "String.__rfind",
     "String.__split_single",
     "String.__replace_single",
+    "String.__join",
     "Array.__set",
     "Array.__sort_with",
     "Array.__sort_with_value",

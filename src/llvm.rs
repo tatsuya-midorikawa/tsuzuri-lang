@@ -4435,6 +4435,7 @@ fn emit_program_in_sections(
     // fixpoint so closures created inside workers and borrowed workers requested by adapters are
     // all covered in deterministic visit order.
     let mut emitted_closures = BTreeSet::new();
+    let mut emitted_join_workers = BTreeSet::new();
     loop {
         call_specialization::emit_workers(
             module,
@@ -4445,12 +4446,41 @@ fn emit_program_in_sections(
             drain,
             &mut output,
         );
+        let mut pending_joins: Vec<(usize, usize)> = globals
+            .join_workers
+            .difference(&emitted_join_workers)
+            .copied()
+            .collect();
+        pending_joins
+            .sort_unstable_by_key(|&(id, borrowed)| (emitted_names.order_pos[id], id, borrowed));
+        let had_joins = !pending_joins.is_empty();
+        for (id, borrowed) in pending_joins {
+            emitted_join_workers.insert((id, borrowed));
+            let function = &module.functions[id];
+            let start = output.len();
+            output.push_str(
+                &FunctionEmitter::new(
+                    module,
+                    function,
+                    id,
+                    &mut builtins,
+                    &mut intrinsics,
+                    &mut globals,
+                    &mut specializations,
+                )
+                .join_worker(borrowed)
+                .emit(),
+            );
+            if let Some(marks) = &mut globals.traps {
+                marks.source(&output[start..], function);
+            }
+        }
         let mut pending: Vec<usize> = globals
             .closure_wrappers
             .difference(&emitted_closures)
             .copied()
             .collect();
-        if pending.is_empty() {
+        if pending.is_empty() && !had_joins {
             break;
         }
         pending.sort_unstable_by_key(|&id| (emitted_names.order_pos[id], id));
@@ -6324,6 +6354,7 @@ struct WorkerFunctionChunk {
     drop_helpers: BTreeSet<Type>,
     clone_helpers: BTreeSet<Type>,
     closure_wrappers: BTreeSet<usize>,
+    join_workers: BTreeSet<(usize, usize)>,
     callbacks: BTreeSet<usize>,
     objc_blocks: BTreeSet<usize>,
     data_symbols: BTreeMap<String, Span>,
@@ -6482,6 +6513,7 @@ fn emit_function_worker(
         drop_helpers: globals.drop_helpers,
         clone_helpers: globals.clone_helpers,
         closure_wrappers: globals.closure_wrappers,
+        join_workers: globals.join_workers,
         callbacks: globals.callbacks,
         objc_blocks: globals.objc_blocks,
         data_symbols: globals.data_symbols,
@@ -6615,6 +6647,7 @@ fn merge_worker_chunk(
     globals.drop_helpers.append(&mut chunk.drop_helpers);
     globals.clone_helpers.append(&mut chunk.clone_helpers);
     globals.closure_wrappers.append(&mut chunk.closure_wrappers);
+    globals.join_workers.append(&mut chunk.join_workers);
     globals.callbacks.append(&mut chunk.callbacks);
     globals.objc_blocks.append(&mut chunk.objc_blocks);
     for (symbol, span) in chunk.data_symbols {
@@ -6681,6 +6714,9 @@ struct Globals {
     drop_weights: BTreeMap<Type, usize>,
     /// PB33: function IDs whose closure adapters (`@tz.apply.*`, `@tz.env.*`, `@tz.desc.*`) are referenced.
     closure_wrappers: BTreeSet<usize>,
+    /// PM30: `(function_id, borrowed_captures)` pairs whose `@tz.specialized.join.*` streaming
+    /// element-appender workers are emitted.
+    join_workers: BTreeSet<(usize, usize)>,
     /// PR23: whether `Vec.push` or `Vec.push_mut` was emitted and needs the shared `@tz.vec.grow_one`
     /// `cold noinline` slow-path helper.
     vec_grow_one: bool,
@@ -6937,6 +6973,7 @@ impl Default for Globals {
             clone_helpers: BTreeSet::new(),
             drop_weights: BTreeMap::new(),
             closure_wrappers: BTreeSet::new(),
+            join_workers: BTreeSet::new(),
             vec_grow_one: false,
             bytes_repeat_copy: false,
             user_drops: std::sync::Arc::default(),
@@ -10154,6 +10191,9 @@ struct FunctionEmitter<'a, 'b> {
     ranges: crate::ranges::RangeFacts,
     self_tail: Option<crate::self_tail::Plan>,
     borrowed_worker: bool,
+    /// PM30: when true, this emitter generates a `void` streaming join worker that appends its
+    /// returned `string` directly into `%tz.join.sink` (`{ %tz.array, i64, i8 }`).
+    join_sink: bool,
     builtins: &'b mut Builtins,
     intrinsics: &'b mut BTreeSet<String>,
     lines: Vec<String>,
@@ -10218,6 +10258,9 @@ struct FunctionEmitter<'a, 'b> {
     /// PR44: single-use immutable `let fields = String.split sep text` bindings deferred into a
     /// non-escaping `for field in fields` zero-copy scan loop in the same block.
     deferred_splits: BTreeMap<usize, DeferredSplitLoop>,
+    /// PM30: single-use immutable `let parts = new [string](n, init)` bindings deferred into a
+    /// streaming `String.__join` output buffer in the same block.
+    deferred_joins: BTreeMap<usize, DeferredJoinProducer>,
     /// PR44: non-escaping immutable `let s = a + b` bindings used only in string comparisons and
     /// `.length`/`String.len`, materialized as two `%tz.string` stack slots without heap copying.
     virtual_concats: BTreeMap<usize, VirtualConcat2>,
@@ -10282,6 +10325,10 @@ struct DeferredSplitLoop {
     split_fn_id: usize,
     sep_slot: String,
     txt_slot: String,
+}
+
+struct DeferredJoinProducer {
+    producer_expr: TypedExpr,
 }
 
 #[derive(Clone)]
@@ -10717,6 +10764,7 @@ fn emit_builtin(
                 || builtin.is_bytes_repeat()
                 || builtin.is_bytes_search()
                 || builtin.is_string_search()
+                || builtin == Builtin::StringJoin
                 || builtin.is_bytes_write_ascii()
                 || builtin.is_byte_writer()
                 || builtin.is_checksum() =>
@@ -11151,6 +11199,8 @@ fn emit_typed_builtin(
         emitter.bytes_search(instance.builtin, ty)
     } else if instance.builtin.is_string_search() {
         emitter.string_search(instance.builtin, ty)
+    } else if instance.builtin == Builtin::StringJoin {
+        emitter.string_join_builtin()
     } else if instance.builtin.is_bytes_write_ascii() {
         emitter.bytes_write_ascii(instance.builtin)
     } else if instance.builtin.is_byte_writer() {

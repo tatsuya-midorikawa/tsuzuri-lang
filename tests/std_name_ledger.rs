@@ -1029,6 +1029,7 @@ const LEDGER: &[Entry] = &[
             "Rational",
             "Seq",
             "Some",
+            "String",
             "TensorCodec",
             "TensorIO",
             "Utf8String",

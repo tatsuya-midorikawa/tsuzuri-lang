@@ -3114,6 +3114,15 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if builtin == Builtin::StringJoin
+            && !(self.module == "String" && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "String.__join is private to the standard String module; use String.join instead",
+                span,
+            ));
+        }
         if builtin.is_string_search()
             && !(matches!(self.module, "String" | "Regex" | "Iter")
                 && self.names.origin(self.module) == ModuleOrigin::Std)
