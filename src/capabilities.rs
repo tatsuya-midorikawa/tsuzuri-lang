@@ -472,6 +472,8 @@ pub struct Declared {
     pub pure: usize,
     /// In `syntax::EffectKind::ALL` order: `no_alloc`, `no_copy`, `no_trap`, `terminates`.
     pub asserted: [usize; 4],
+    /// GC93: user-written generic functions and methods with no specialized instance in the program.
+    pub not_analysed: usize,
 }
 
 /// The capability that a reference to the builtin `name` from the std file `file` stands for.
@@ -499,6 +501,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
         | "Time.after"
         | "Time.tick"
         | "Time.after_func"
+        | "MainThread.after"
         | "Timer.__create"
         | "Ticker.__create"
         | "Timer.__reset"
@@ -678,13 +681,18 @@ fn multiplexed(name: &str) -> bool {
 }
 
 /// The std functions whose capability comes from intent, not from their body (appendix A.3):
-/// only a program that names another backend reroutes them to the private `Gpu` builtins, and
-/// `File.stdin`/`stdout`/`stderr` return reserved standard-stream handles (E27).
+/// only a program that names another backend reroutes `Gpu` device operations (`DEVICE_FORMS`) to
+/// the private `Gpu` builtins, and `File.stdin`/`stdout`/`stderr` return reserved standard-stream
+/// handles (E27, GC93).
 fn explicit(declared: &str) -> Option<Capability> {
+    if let Some(name) = declared.strip_prefix("Gpu.")
+        && crate::gpu_devices::DEVICE_FORMS
+            .iter()
+            .any(|form| form.public_name == name)
+    {
+        return Some(Capability::Gpu);
+    }
     match declared {
-        "Gpu.request" | "Gpu.init" | "Gpu.map" | "Gpu.init_relaxed" | "Gpu.map_relaxed" => {
-            Some(Capability::Gpu)
-        }
         "File.stdin" | "File.stdout" | "File.stderr" => Some(Capability::Stdio),
         _ => None,
     }
@@ -1614,6 +1622,40 @@ pub fn analyze_with_limits(
             counts.asserted[index] += usize::from(origin.asserts.contains(kind));
         }
     }
+    // GC93: count user-written generic functions and methods that had no specialization in the
+    // program (methods stay excluded from `effects.declared` above).
+    let instantiated: BTreeSet<String> = functions
+        .iter()
+        .enumerate()
+        .filter(|(id, function)| {
+            !is_std(*id) && !is_extern(*id) && !function.module.starts_with('$')
+        })
+        .map(|(_, function)| declared_name_key(function))
+        .collect();
+    let mut seen_unanalysed = BTreeSet::new();
+    for declaration in &module.generic_declarations {
+        if !declaration.origin.user_written_body
+            || declaration.origin.test.is_some()
+            || declaration.origin.bench.is_some()
+        {
+            continue;
+        }
+        let Some(source) = declaration
+            .span
+            .source
+            .and_then(|source| sources.get(source))
+        else {
+            continue;
+        };
+        if !instantiated.contains(&declaration.qualified_name)
+            && seen_unanalysed.insert(declaration.qualified_name.clone())
+        {
+            declared
+                .entry(source.package.clone())
+                .or_default()
+                .not_analysed += 1;
+        }
+    }
     Ok(Analysis {
         sites,
         externs: extern_uses,
@@ -2270,6 +2312,17 @@ impl Report {
                     ));
                 }
             }
+            if package.effects.not_analysed > 0 {
+                out.push_str(&format!(
+                    "  not analysed: {} generic {} without an instance\n",
+                    package.effects.not_analysed,
+                    if package.effects.not_analysed == 1 {
+                        "function"
+                    } else {
+                        "functions"
+                    }
+                ));
+            }
             out.push_str(&format!("  denied: {}\n", words(package.denied)));
             if self.policy_enforced {
                 out.push_str(&format!("  unused: {}\n", words(package.unused)));
@@ -2409,8 +2462,13 @@ impl Report {
                 )
                 .map(|(name, count)| format!("{}:{count}", json_string(name)))
                 .collect();
+            let not_analysed = if effects.not_analysed > 0 {
+                format!(",\"not_analysed\":{}", effects.not_analysed)
+            } else {
+                String::new()
+            };
             out.push_str(&format!(
-                "{{\"type\":\"package\",\"name\":{},\"version\":{},\"root\":{},\"allowed\":{},\"granted\":[{}],\"used\":[{}],\"denied\":{},\"unused\":{},\"effects\":{{\"declared\":{},\"asserted\":{{{}}}}}}}\n",
+                "{{\"type\":\"package\",\"name\":{},\"version\":{},\"root\":{},\"allowed\":{},\"granted\":[{}],\"used\":[{}],\"denied\":{},\"unused\":{},\"effects\":{{\"declared\":{},\"asserted\":{{{}}}}}{not_analysed}}}\n",
                 json_string(&info.name),
                 info.version
                     .as_deref()
@@ -2577,6 +2635,54 @@ mod tests {
         }
         assert!(world > 0);
         assert_eq!(private.len(), world + PRIVATE_WITHOUT_CAPABILITY.len());
+        // GC93: every public effectful builtin must also be classified either in `primitive` or in
+        // the explicit capability-free lists below (`ObjC` and `Com` derive `ffi` from `extern`
+        // declarations rather than from `primitive`).
+        const PUBLIC_EFFECTFUL_MODULES_WITHOUT_CAPABILITY: [&str; 19] = [
+            "Anchor",
+            "Arc",
+            "Atomic",
+            "Channel",
+            "Com",
+            "Cond",
+            "DataChannel",
+            "Mutex",
+            "ObjC",
+            "Once",
+            "OnceValue",
+            "Parallel",
+            "Rc",
+            "ReceiveOnly",
+            "Routine",
+            "RwMutex",
+            "Semaphore",
+            "SendOnly",
+            "WaitGroup",
+        ];
+        const PUBLIC_EFFECTFUL_BUILTINS_WITHOUT_CAPABILITY: [&str; 2] =
+            ["MainThread.post", "MainThread.is_current"];
+        for &builtin in crate::check::Builtin::ALL {
+            let name = builtin.name();
+            if name.contains("__") || name.starts_with("Bench.") {
+                continue;
+            }
+            if crate::check::effects::builtin_facts(builtin)
+                .effect
+                .is_none()
+            {
+                continue;
+            }
+            let touches = ["File", "Dir", "Env", "Main"]
+                .iter()
+                .any(|file| primitive(name, file).is_some());
+            let module = name.split('.').next().unwrap_or("");
+            let quiet = PUBLIC_EFFECTFUL_MODULES_WITHOUT_CAPABILITY.contains(&module)
+                || PUBLIC_EFFECTFUL_BUILTINS_WITHOUT_CAPABILITY.contains(&name);
+            assert!(
+                touches != quiet,
+                "public effectful builtin `{name}` must be in primitive() or the capability-free list"
+            );
+        }
         // The multiplexed builtins follow their file.
         assert_eq!(primitive("Os.__read", "Env"), Some(Capability::Env));
         assert_eq!(primitive("Os.__read", "Dir"), Some(Capability::Fs));

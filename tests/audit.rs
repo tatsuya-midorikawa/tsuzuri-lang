@@ -664,3 +664,191 @@ fn e26_send_file_requires_net_and_the_open_requires_fs() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn gc93_audit_reports_unanalysed_generic_functions_and_methods() {
+    let root = scratch("gc93-unanalysed");
+
+    // 1. Plain uninstantiated generic function in a library and in its `.tzlib`.
+    write(
+        &root,
+        "lib/Tsuzuri.toml",
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\nnamespace = \"Lib\"\n",
+    );
+    write(
+        &root,
+        "lib/K.tz",
+        "namespace Lib\n\n\
+         def log :: ref 'a -> unit = \\_ -> Debug.print \"x\"\n\n\
+         def plain :: i64 -> i64 = \\n -> n\n",
+    );
+    let lib_text = audit(&["lib"], &root);
+    assert_eq!(lib_text.status.code(), Some(0));
+    let text = stdout(&lib_text);
+    assert!(
+        text.contains(
+            "  used: none\n  not analysed: 1 generic function without an instance\n  denied: none\n"
+        ),
+        "{text}"
+    );
+    let lib_json = audit(&["lib", "--json"], &root);
+    assert_eq!(lib_json.status.code(), Some(0));
+    let json = stdout(&lib_json);
+    assert!(
+        json.contains("\"declared\":2") && json.contains(",\"not_analysed\":1}\n"),
+        "{json}"
+    );
+
+    let tzlib_path = root.join("lib.tzlib");
+    let build_tzlib = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["build", "lib", "--emit", "tzlib", "-o"])
+        .arg(&tzlib_path)
+        .current_dir(&root)
+        .env("TSUZURI_CACHE_DIR", "")
+        .output()
+        .unwrap();
+    assert!(
+        build_tzlib.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build_tzlib.stderr)
+    );
+    let tzlib_text = audit(&[tzlib_path.to_str().unwrap()], &root);
+    assert_eq!(tzlib_text.status.code(), Some(0));
+    assert!(
+        stdout(&tzlib_text).contains("  not analysed: 1 generic function without an instance\n"),
+        "{}",
+        stdout(&tzlib_text)
+    );
+
+    // When an application calls `Lib::K.log`, `lib` has no unanalysed generic functions.
+    write(
+        &root,
+        "app/Tsuzuri.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n",
+    );
+    write(
+        &root,
+        "app/Main.tz",
+        "def main :: unit -> i32 = \\() ->\n    let x = 1i64\n    Lib::K.log (ref x)\n    0\n",
+    );
+    let app_text = audit(&["app"], &root);
+    assert_eq!(app_text.status.code(), Some(0));
+    assert!(
+        !stdout(&app_text).contains("not analysed:"),
+        "{}",
+        stdout(&app_text)
+    );
+    let app_json = audit(&["app", "--json"], &root);
+    assert_eq!(app_json.status.code(), Some(0));
+    assert!(
+        !stdout(&app_json).contains("not_analysed"),
+        "{}",
+        stdout(&app_json)
+    );
+
+    // 2. Unused class default method: counted in `not_analysed`, not in `effects.declared`.
+    write(
+        &root,
+        "defmethod/Tsuzuri.toml",
+        "[package]\nname = \"defmethod\"\nversion = \"0.1.0\"\nnamespace = \"Defmethod\"\n",
+    );
+    write(
+        &root,
+        "defmethod/Tell.tt",
+        "namespace Defmethod\n\nclass Tell<'a> {\n    def tell :: ref 'a -> unit = \\_ -> Debug.print \"x\"\n}\n",
+    );
+    let dm_text = audit(&["defmethod"], &root);
+    assert_eq!(
+        dm_text.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&dm_text),
+        String::from_utf8_lossy(&dm_text.stderr)
+    );
+    assert!(
+        stdout(&dm_text).contains("  not analysed: 1 generic function without an instance\n"),
+        "{}",
+        stdout(&dm_text)
+    );
+    let dm_json = audit(&["defmethod", "--json"], &root);
+    assert_eq!(
+        dm_json.status.code(),
+        Some(0),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&dm_json.stderr)
+    );
+    let dm_json_str = stdout(&dm_json);
+    assert!(
+        dm_json_str.contains("\"declared\":0") && dm_json_str.contains(",\"not_analysed\":1}\n"),
+        "{dm_json_str}"
+    );
+
+    // 3. Unused polymorphic instance method: counted in `not_analysed`, not in `effects.declared`.
+    write(
+        &root,
+        "instmethod/Tsuzuri.toml",
+        "[package]\nname = \"instmethod\"\nversion = \"0.1.0\"\nnamespace = \"Instmethod\"\n",
+    );
+    write(
+        &root,
+        "instmethod/Tell.tt",
+        "namespace Instmethod\n\nclass Tell<'a> {\n    def tell :: ref 'a -> unit\n}\n",
+    );
+    write(
+        &root,
+        "instmethod/K.tz",
+        "namespace Instmethod\n\n\
+         record Box<'a> { value: 'a }\n\n\
+         instance Tell<Box<'a>> {\n    fn tell _ = Debug.print \"x\"\n}\n",
+    );
+    let im_text = audit(&["instmethod"], &root);
+    assert_eq!(
+        im_text.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(&im_text),
+        String::from_utf8_lossy(&im_text.stderr)
+    );
+    assert!(
+        stdout(&im_text).contains("  not analysed: 1 generic function without an instance\n"),
+        "{}",
+        stdout(&im_text)
+    );
+    let im_json = audit(&["instmethod", "--json"], &root);
+    assert_eq!(im_json.status.code(), Some(0));
+    let im_json_str = stdout(&im_json);
+    assert!(
+        im_json_str.contains("\"declared\":0") && im_json_str.contains(",\"not_analysed\":1}\n"),
+        "{im_json_str}"
+    );
+
+    // 4. Plural phrasing for 2+ unanalysed generic functions.
+    write(
+        &root,
+        "two/Tsuzuri.toml",
+        "[package]\nname = \"two\"\nversion = \"0.1.0\"\nnamespace = \"Two\"\n",
+    );
+    write(
+        &root,
+        "two/K.tz",
+        "namespace Two\n\n\
+         def a :: ref 'a -> unit = \\_ -> Debug.print \"a\"\n\
+         def b :: ref 'a -> unit = \\_ -> Debug.print \"b\"\n",
+    );
+    let two_text = audit(&["two"], &root);
+    assert_eq!(two_text.status.code(), Some(0));
+    assert!(
+        stdout(&two_text).contains("  not analysed: 2 generic functions without an instance\n"),
+        "{}",
+        stdout(&two_text)
+    );
+    let two_json = audit(&["two", "--json"], &root);
+    assert_eq!(two_json.status.code(), Some(0));
+    assert!(
+        stdout(&two_json).contains(",\"not_analysed\":2}\n"),
+        "{}",
+        stdout(&two_json)
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
