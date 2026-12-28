@@ -479,18 +479,21 @@ static int64_t tz_os_current_directory(struct tz_os_buffer *output) {
     }
 }
 
-static int64_t tz_os_filetime_to_unix_ns(FILETIME ft) {
+// Nanoseconds since 1970 of a FILETIME (100-ns ticks since 1601-01-01). Returns 0, or -1 or 1 when the count is
+// below or above what an i64 holds.
+static int tz_os_filetime_to_unix_ns(FILETIME ft, int64_t *count) {
     uint64_t ticks = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
     const uint64_t epoch = UINT64_C(116444736000000000);
     if (ticks >= epoch) {
         uint64_t diff = ticks - epoch;
-        if (diff > (uint64_t)INT64_MAX / 100) return INT64_MAX;
-        return (int64_t)(diff * 100);
-    } else {
-        uint64_t diff = epoch - ticks;
-        if (diff > (uint64_t)INT64_MAX / 100) return INT64_MIN;
-        return -(int64_t)(diff * 100);
+        if (diff > (uint64_t)INT64_MAX / 100) return 1;
+        *count = (int64_t)(diff * 100);
+        return 0;
     }
+    uint64_t diff = epoch - ticks;
+    if (diff > (uint64_t)INT64_MAX / 100) return -1;
+    *count = -(int64_t)(diff * 100);
+    return 0;
 }
 
 static int64_t tz_os_stat(struct tz_os_buffer *output, const char *name, int follow) {
@@ -544,7 +547,11 @@ static int64_t tz_os_stat(struct tz_os_buffer *output, const char *name, int fol
         ? 0
         : (int64_t)(((uint64_t)info.nFileSizeHigh << 32) | (uint64_t)info.nFileSizeLow);
     tz_os_put_i64(record + 8, file_size);
-    tz_os_put_i64(record + 16, tz_os_filetime_to_unix_ns(info.ftLastWriteTime));
+    int64_t modified_ns = 0;
+    int range = tz_os_filetime_to_unix_ns(info.ftLastWriteTime, &modified_ns);
+    if (range < 0) modified_ns = INT64_MIN;
+    else if (range > 0) modified_ns = INT64_MAX;
+    tz_os_put_i64(record + 16, modified_ns);
     return tz_os_deliver(output, record, sizeof record);
 }
 
@@ -1923,12 +1930,8 @@ TZ_OS_API int64_t tsuzuri_os_clock(int32_t operation) {
     }
     FILETIME ft;
     GetSystemTimePreciseAsFileTime(&ft);
-    uint64_t ticks = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
-    const uint64_t epoch = UINT64_C(116444736000000000);
-    if (ticks < epoch) return INT64_MIN;
-    uint64_t diff = ticks - epoch;
-    if (diff > (uint64_t)INT64_MAX / 100) return INT64_MIN;
-    return (int64_t)(diff * 100);
+    int64_t nanoseconds = 0;
+    return tz_os_filetime_to_unix_ns(ft, &nanoseconds) == 0 ? nanoseconds : INT64_MIN;
 }
 
 TZ_OS_API int64_t tsuzuri_os_sleep(int64_t milliseconds) {

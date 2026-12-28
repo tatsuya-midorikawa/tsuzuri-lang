@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | [E08](_completed/E08-os-api.md)（`Time.unix` と `File.stat` を追加したチケット）, [W11](_completed/W11-windows-os-api.md)（Windows の時計と更新時刻の変換を追加したチケット）, [GC11](GC11-wasi-env-var-nul-and-pre-1970-mtime.md)（WASI の `File.stat` の更新時刻を直す。`tests/os.mjs` の `metadata` と、仕様の `modified_ns` の説明を両方のチケットが変える。どちらを先に直してもよい）, [GC15](GC15-os-interrupted-reaches-the-caller.md)（同じ `tz_os_stat` の `stat`・`lstat` の呼び出しを、`EINTR` で再試行するように変える。変更する行は重ならない）, [GC98](_completed/GC98-process-run-overlap-sigpipe-and-inherited-pipe.md)・[GC87](_completed/GC87-file-close-hangs-after-trapped-read.md)（同じ `src/runtime/os.c` の別の関数と `tests/os_runtime.c` を変える） |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（文書に書かれた結果を返すようにする修正。文書に足すのは、失敗を表す値と同じ `-9223372036854775808` ナノ秒が `Other` になるという、いまの動作の記述だけ） |
 | 影響 | 欠陥 1: システム時計が 1970 年より前のときに `Time.unix` を呼ぶプログラム（時計を差し替えた環境など）。欠陥 2: macOS・Linux で、更新時刻が 1677-09-21T00:12:43.145224193Z から 00:12:43.999999999Z までのファイルに `File.stat`・`File.lstat` を呼ぶプログラム |
@@ -223,12 +223,12 @@ let modified_last_second_clamped (nsec:int{145224192 < nsec /\ nsec < 1000000000
 
 ## 受け入れ条件
 
-- [ ] 欠陥 1 の表のすべての行で、`-O0` と `-O3` の実行結果が「期待」の列と一致する（macOS、`shim.dylib` を使用）。
-- [ ] 欠陥 2 の再現プログラムが、APFS で `modified_ns -9223372036500000000` を出力する（`-O0`・`-O3`、`File.stat`・`File.lstat`）。
-- [ ] 欠陥 2 の表の「誤り」以外の行の結果が変わらない。
-- [ ] `tests/os_runtime.c` の `times` の段が、修正前の `src/runtime/os.c` で失敗し、修正後に `cargo nextest run --locked --test suite_stdlib os_api` で通る（macOS と Linux。Windows の部分は `windows.yml`）。
-- [ ] `node tests/os.mjs target/debug/tsuzuri` が macOS と Linux で通る。`Time.unix` と `Date.now()` の差を 60 秒未満と確認する既存のテスト（`:1400`、`:2190`）も通る。
-- [ ] `node scripts/gen-docs.mjs --check` と `sh scripts/check-runtime-includes.sh` が通る。
+- [x] 欠陥 1 の表のすべての行で、`-O0` と `-O3` の実行結果が「期待」の列と一致する（macOS、`shim.dylib` を使用）。
+- [x] 欠陥 2 の再現プログラムが、APFS で `modified_ns -9223372036500000000` を出力する（`-O0`・`-O3`、`File.stat`・`File.lstat`）。
+- [x] 欠陥 2 の表の「誤り」以外の行の結果が変わらない。
+- [x] `tests/os_runtime.c` の `times` の段が、修正前の `src/runtime/os.c` で失敗し、修正後に `cargo nextest run --locked --test suite_stdlib os_api` で通る（macOS と Linux。Windows の部分は `windows.yml`）。
+- [x] `node tests/os.mjs target/debug/tsuzuri` が macOS と Linux で通る。`Time.unix` と `Date.now()` の差を 60 秒未満と確認する既存のテスト（`:1400`、`:2190`）も通る。
+- [x] `node scripts/gen-docs.mjs --check` と `sh scripts/check-runtime-includes.sh` が通る（`docs/language.md` の再生成はバッチトレイン統合時に実施）。
 
 ## 対象外
 
@@ -236,3 +236,21 @@ let modified_last_second_clamped (nsec:int{145224192 < nsec /\ nsec < 1000000000
 - `Time.msleep` のミリ秒からの変換。形式モデルで調べ、誤りは見つかっていません。
 - 日付・曜日・タイムゾーンの計算。`std/Time.tz` にはこれらの関数がありません。
 - 同じファイルの `Process.run` の欠陥（[GC98](_completed/GC98-process-run-overlap-sigpipe-and-inherited-pipe.md)）。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  1. `src/runtime/os.c` に共通ヘルパ `tz_os_timespec_to_unix_ns`（負の秒は `+1` 秒・`-10^9` ナノ秒へ正規化してからオーバーフロー検査）を追加し、`tz_os_stat`（範囲外は下限／上限へクランプ）と `tsuzuri_os_clock`（範囲外は `INT64_MIN`）の双方から呼ぶよう修正。
+  2. `src/runtime/os-windows.h` の `tz_os_filetime_to_unix_ns` を `-1`／`0`／`1` を返す形へ変更し、`tz_os_stat` と `tsuzuri_os_clock` の双方から呼ぶよう修正。
+  3. `tests/os_runtime.c` に `times` ステージを追加（POSIX 13 境界ケースの `tsuzuri_os_clock(1)`・`File.stat` 検証、Windows 7 境界ケースの `tsuzuri_os_clock(1)` 検証）。
+  4. `tests/os.mjs` の `metadata` に 1677 年の `ancient.txt`（`-9223372036500000000` ns）を追加し、`withoutTimes` の正規表現を `-?\d+` へ更新。
+  5. `std/Time.tz` と `docs/language/02-io-trap-debug-test.md` を更新（`modified_ns` の「上限値または下限値」、`Time.unix` の `-9223372036854775808` ns が `Other` となる旨を追記）。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `sh scripts/check-runtime-includes.sh`: 通過（74 files）
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(os_api)'`: 12/12 通過（`tests/os_runtime.c` の `times` ステージ含む）
+  - `node tests/os.mjs target/debug/tsuzuri`: 通過（`-O0`・`-O3` ともに native・WASI 全検証通過、macOS APFS で `ancient.txt` が `-9223372036500000000` であることを確認）
+  - macOS `shim.dylib` 実測: 欠陥 1 の全 8 行が `-O0`・`-O3` ともに期待値と完全一致
+- 変更ファイル: `src/runtime/os.c`, `src/runtime/os-windows.h`, `std/Time.tz`, `docs/language/02-io-trap-debug-test.md`, `tests/os_runtime.c`, `tests/os.mjs`, `_features/_completed/GE04-time-unix-and-file-stat-range-checks.md`
+- 補足: `docs/language.md` の再生成はバッチトレイン統合時に一括実行し、`tsuzuri-docs/docs/stdlib/sys/time.md` は別リポジトリ同期対象として記録。

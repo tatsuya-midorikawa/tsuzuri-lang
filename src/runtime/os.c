@@ -473,6 +473,23 @@ static int64_t tz_os_current_directory(struct tz_os_buffer *output) {
     }
 }
 
+// Nanoseconds since 1970 of a time (0 <= tv_nsec < 10^9). Returns 0, or -1 or 1 when the count is below or above
+// what an i64 holds.
+static int tz_os_timespec_to_unix_ns(struct timespec time, int64_t *count) {
+    int64_t seconds = (int64_t)time.tv_sec;
+    int64_t rest = (int64_t)time.tv_nsec;
+    // The product of the second that holds INT64_MIN does not fit, but its sum may: move one second into the rest.
+    if (seconds < 0) {
+        seconds += 1;
+        rest -= INT64_C(1000000000);
+    }
+    int64_t product;
+    if (__builtin_mul_overflow(seconds, INT64_C(1000000000), &product) || __builtin_add_overflow(product, rest, count)) {
+        return time.tv_sec < 0 ? -1 : 1;
+    }
+    return 0;
+}
+
 // The 24 bytes of File.stat: the kind (0 file, 1 directory, 2 symbolic link, 3 other), then the size
 // and the modification time in Unix nanoseconds, both little endian. `follow` selects stat over lstat.
 static int64_t tz_os_stat(struct tz_os_buffer *output, const char *name, int follow) {
@@ -491,11 +508,10 @@ static int64_t tz_os_stat(struct tz_os_buffer *output, const char *name, int fol
 #else
     struct timespec modified = information.st_mtim;
 #endif
-    int64_t nanoseconds;
-    if (__builtin_mul_overflow((int64_t)modified.tv_sec, INT64_C(1000000000), &nanoseconds) || __builtin_add_overflow(nanoseconds, (int64_t)modified.tv_nsec, &nanoseconds)) {
-        // Beyond the year 2262 or before 1677 the time is clamped to what an i64 holds.
-        nanoseconds = modified.tv_sec < 0 ? INT64_MIN : INT64_MAX;
-    }
+    int64_t nanoseconds = 0;
+    int range = tz_os_timespec_to_unix_ns(modified, &nanoseconds);
+    if (range < 0) nanoseconds = INT64_MIN;
+    else if (range > 0) nanoseconds = INT64_MAX;
     tz_os_put_i64(record + 16, nanoseconds);
     return tz_os_deliver(output, record, sizeof record);
 }
@@ -1553,8 +1569,8 @@ TZ_OS_API int64_t tsuzuri_os_random(struct tz_os_buffer *output, int64_t count) 
 TZ_OS_API int64_t tsuzuri_os_clock(int32_t operation) {
     struct timespec now;
     if (clock_gettime(operation == 0 ? CLOCK_MONOTONIC : CLOCK_REALTIME, &now) != 0) return INT64_MIN;
-    if (now.tv_sec < 0 || now.tv_sec > (INT64_MAX - now.tv_nsec) / INT64_C(1000000000)) return INT64_MIN;
-    return (int64_t)now.tv_sec * INT64_C(1000000000) + (int64_t)now.tv_nsec;
+    int64_t nanoseconds = 0;
+    return tz_os_timespec_to_unix_ns(now, &nanoseconds) == 0 ? nanoseconds : INT64_MIN;
 }
 
 TZ_OS_API int64_t tsuzuri_os_sleep(int64_t milliseconds) {

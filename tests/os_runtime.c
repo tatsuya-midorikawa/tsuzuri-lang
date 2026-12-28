@@ -75,6 +75,19 @@ static BOOL tz_test_write_file(HANDLE file, LPCVOID data, DWORD size, LPDWORD do
 }
 #define ReadFile tz_test_read_file
 #define WriteFile tz_test_write_file
+
+// GE04: when enabled, overrides GetSystemTimePreciseAsFileTime with a fixed FILETIME.
+static int tz_test_override_filetime;
+static FILETIME tz_test_fixed_filetime;
+
+static void tz_test_get_system_time(LPFILETIME out) {
+    if (tz_test_override_filetime) {
+        *out = tz_test_fixed_filetime;
+        return;
+    }
+    GetSystemTimePreciseAsFileTime(out);
+}
+#define GetSystemTimePreciseAsFileTime tz_test_get_system_time
 #else
 // GA23: while a stage sets the limit, a request above it fails with EINVAL and moves nothing, as macOS
 // refuses one above INT_MAX; the largest request is kept for the check.
@@ -101,6 +114,32 @@ static ssize_t tz_test_write(int descriptor, const void *data, size_t size) {
 }
 #define read tz_test_read
 #define write tz_test_write
+
+// GE04: when enabled, overrides clock_gettime(CLOCK_REALTIME) and stat() with a fixed timespec.
+static int tz_test_override_time;
+static struct timespec tz_test_fixed_time;
+
+static int tz_test_clock_gettime(clockid_t which, struct timespec *out) {
+    if (tz_test_override_time && which == CLOCK_REALTIME) {
+        *out = tz_test_fixed_time;
+        return 0;
+    }
+    return clock_gettime(which, out);
+}
+#define clock_gettime tz_test_clock_gettime
+
+static int tz_test_stat(const char *path, struct stat *out) {
+    int rc = stat(path, out);
+    if (rc == 0 && tz_test_override_time) {
+#if defined(__APPLE__)
+        out->st_mtimespec = tz_test_fixed_time;
+#else
+        out->st_mtim = tz_test_fixed_time;
+#endif
+    }
+    return rc;
+}
+#define stat(path, out) tz_test_stat(path, out)
 
 // GC98: fires once right after pipe/pipe2 succeeds, before os.c sets FD_CLOEXEC with fcntl on macOS.
 static void (*_Atomic tz_test_after_pipe)(void);
@@ -1100,6 +1139,62 @@ int main(int argc, char **argv) {
         CHECK(atomic_load(&tz_test_live_blocks) == live_before);
         CHECK_STATUS(tsuzuri_os_close(write_handle), 0);
         CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
+    }
+
+    // GE04: Time.unix and File.stat nanosecond range checks across epoch and i64 boundaries.
+    {
+        stage = "times";
+        fprintf(stderr, "os_runtime: %s\n", stage);
+#if defined(_WIN32)
+        const uint64_t epoch = UINT64_C(116444736000000000);
+        const struct { uint64_t ticks; int64_t expected; } cases[] = {
+            { epoch - UINT64_C(10000000), INT64_C(-1000000000) },
+            { epoch - UINT64_C(92233720368547758), INT64_C(-9223372036854775800) },
+            { epoch - UINT64_C(92233720368547759), INT64_MIN },
+            { 0, INT64_MIN },
+            { epoch, 0 },
+            { epoch + UINT64_C(92233720368547758), INT64_C(9223372036854775800) },
+            { epoch + UINT64_C(92233720368547759), INT64_MIN },
+        };
+        tz_test_override_filetime = 1;
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            tz_test_fixed_filetime.dwLowDateTime = (DWORD)(cases[i].ticks & UINT64_C(0xffffffff));
+            tz_test_fixed_filetime.dwHighDateTime = (DWORD)(cases[i].ticks >> 32);
+            CHECK(tsuzuri_os_clock(1) == cases[i].expected);
+        }
+        tz_test_override_filetime = 0;
+#else
+        const struct { int64_t sec; long nsec; int64_t clock_expected; int64_t stat_expected; } cases[] = {
+            { 0, 0, 0, 0 },
+            { INT64_C(2147483648), 0, INT64_C(2147483648000000000), INT64_C(2147483648000000000) },
+            { INT64_C(9223372036), 854775807, INT64_MAX, INT64_MAX },
+            { INT64_C(9223372036), 854775808, INT64_MIN, INT64_MAX },
+            { INT64_C(253402300799), 999999999, INT64_MIN, INT64_MAX },
+            { -1, 0, INT64_C(-1000000000), INT64_C(-1000000000) },
+            { -1, 999999999, -1, -1 },
+            { INT64_C(-9223372036), 0, INT64_C(-9223372036000000000), INT64_C(-9223372036000000000) },
+            { INT64_C(-9223372037), 999999999, INT64_C(-9223372036000000001), INT64_C(-9223372036000000001) },
+            { INT64_C(-9223372037), 145224193, INT64_MIN + 1, INT64_MIN + 1 },
+            { INT64_C(-9223372037), 145224192, INT64_MIN, INT64_MIN },
+            { INT64_C(-9223372037), 145224191, INT64_MIN, INT64_MIN },
+            { INT64_C(-9223372038), 999999999, INT64_MIN, INT64_MIN },
+        };
+        const char *stat_target = path_of("victim.txt");
+        tz_test_override_time = 1;
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            tz_test_fixed_time.tv_sec = (time_t)cases[i].sec;
+            tz_test_fixed_time.tv_nsec = cases[i].nsec;
+            CHECK(tsuzuri_os_clock(1) == cases[i].clock_expected);
+            struct tz_os_buffer rec;
+            CHECK_STATUS(tsuzuri_os_read(&rec, 4, bytes(stat_target), (int64_t)strlen(stat_target)), 0);
+            CHECK(rec.length == 24);
+            uint64_t raw_ns = 0;
+            for (int b = 0; b < 8; b++) raw_ns |= (uint64_t)rec.data[16 + b] << (8 * b);
+            CHECK((int64_t)raw_ns == cases[i].stat_expected);
+            tsuzuri_free(rec.data);
+        }
+        tz_test_override_time = 0;
+#endif
     }
 
 #if !defined(_WIN32)
