@@ -692,12 +692,58 @@ impl FunctionEmitter<'_, '_> {
                 let count = self.value("sub i64 %arg1, %arg0");
                 (from, count)
             };
-            // One block of exactly the bytes (none for an empty text), filled by one `llvm.memcpy`.
-            let text = self.value(format!(
-                "call %tz.utf8string @tz.utf8string.allocate(i64 {count})"
-            ));
-            let target = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
-            self.vector_copy_slots(&Type::Integer(8, false), &target, &source, &count, false);
+            // PM32: pack 1..=15 byte slices directly into inline SSO on 64-bit targets with zero
+            // heap allocation; otherwise allocate one exact heap block and fill with `llvm.memcpy`.
+            let text = if self.uses_sso() {
+                let out_slot = self.fresh();
+                self.allocas
+                    .push(format!("{out_slot} = alloca %tz.utf8string, align 8"));
+                let nonempty = self.value(format!("icmp ne i64 {count}, 0"));
+                let small = self.value(format!(
+                    "icmp ule i64 {count}, {}",
+                    strings::INLINE_LATIN1_MAX
+                ));
+                let use_inl = self.value(format!("and i1 {nonempty}, {small}"));
+                let inl_blk = self.label();
+                let heap_blk = self.label();
+                let done_blk = self.label();
+                self.branch(&use_inl, &inl_blk, &heap_blk);
+
+                self.begin(&inl_blk);
+                self.instruction(format!(
+                    "store %tz.utf8string zeroinitializer, ptr {out_slot}, align 8"
+                ));
+                self.vector_copy_slots(&Type::Integer(8, false), &out_slot, &source, &count, false);
+                let len8 = self.value(format!("trunc i64 {count} to i8"));
+                let tag = self.value(format!("or i8 {len8}, 32"));
+                let tag_ptr =
+                    self.value(format!("getelementptr inbounds i8, ptr {out_slot}, i64 15"));
+                self.instruction(format!("store i8 {tag}, ptr {tag_ptr}, align 1"));
+                let packed = self.value(format!("load %tz.utf8string, ptr {out_slot}, align 8"));
+                let inl_end = self.block.clone();
+                self.jump(&done_blk);
+
+                self.begin(&heap_blk);
+                let heap_text = self.value(format!(
+                    "call %tz.utf8string @tz.utf8string.allocate(i64 {count})"
+                ));
+                let target = self.value(format!("extractvalue %tz.utf8string {heap_text}, 0"));
+                self.vector_copy_slots(&Type::Integer(8, false), &target, &source, &count, false);
+                let heap_end = self.block.clone();
+                self.jump(&done_blk);
+
+                self.begin(&done_blk);
+                self.value(format!(
+                    "phi %tz.utf8string [ {packed}, %{inl_end} ], [ {heap_text}, %{heap_end} ]"
+                ))
+            } else {
+                let text = self.value(format!(
+                    "call %tz.utf8string @tz.utf8string.allocate(i64 {count})"
+                ));
+                let target = self.value(format!("extractvalue %tz.utf8string {text}, 0"));
+                self.vector_copy_slots(&Type::Integer(8, false), &target, &source, &count, false);
+                text
+            };
             return if instance.builtin == Utf8StringFromSlice {
                 self.integer_some(&result, &Type::Utf8String, &text)
             } else {
@@ -709,6 +755,9 @@ impl FunctionEmitter<'_, '_> {
         if instance.builtin == StringToCodeUnits && self.globals.strings == StringForm::Compact {
             // The array of units owns UTF-16 units: a Latin-1 string is widened first.
             input = self.value("call %tz.string @tz.string.to_utf16(%tz.string %arg0)");
+        } else if instance.builtin == Utf8StringToBytes && self.uses_sso() {
+            // PM32: `[ubyte]` owns a heap buffer, so an inline SSO `utf8string` materializes first.
+            input = self.value("call %tz.utf8string @tz.utf8string.to_heap(%tz.utf8string %arg0)");
         }
         let data = self.value(format!("extractvalue {input_type} {input}, 0"));
         let length = self.value(format!("extractvalue {input_type} {input}, 1"));
@@ -2264,7 +2313,9 @@ impl FunctionEmitter<'_, '_> {
     }
 
     pub(super) fn borrowed_element(&mut self, element: &Type, pointer: &str) -> String {
-        if matches!(element, Type::Array(_) | Type::Utf8String) {
+        if *element == Type::Utf8String && self.uses_sso() {
+            self.resolve_utf8_ref_from_ptr(pointer)
+        } else if matches!(element, Type::Array(_) | Type::Utf8String) {
             self.value(format!("load {}, ptr {pointer}", self.ty(element)))
         } else {
             pointer.to_owned()

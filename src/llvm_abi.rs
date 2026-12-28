@@ -2241,6 +2241,10 @@ pub(super) fn wrapper(
                 emitter.value(format!(
                     "call %tz.string @tz.string.to_utf16(%tz.string {value})"
                 ))
+            } else if *result == Type::Utf8String && emitter.uses_sso() {
+                emitter.value(format!(
+                    "call %tz.utf8string @tz.utf8string.to_heap(%tz.utf8string {value})"
+                ))
             } else {
                 value
             };

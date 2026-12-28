@@ -1489,7 +1489,7 @@ impl FunctionEmitter<'_, '_> {
                 let length = self.value(format!("extractvalue {llvm} {value}, 1"));
                 let nonempty = self.value(format!("icmp ne i64 {length}, 0"));
                 let hit = self.value(format!("and i1 {same}, {nonempty}"));
-                if *ty == Type::String && self.uses_sso() {
+                if (*ty == Type::String || *ty == Type::Utf8String) && self.uses_sso() {
                     let is_inline = self.string_is_inline(&length);
                     let not_inline = self.value(format!("xor i1 {is_inline}, true"));
                     return self.value(format!("and i1 {hit}, {not_inline}"));

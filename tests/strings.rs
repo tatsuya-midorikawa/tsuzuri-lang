@@ -701,6 +701,7 @@ test "is_valid, from_slice and from_bytes agree on every class of UTF-8" =
 test "an invalid slice allocates nothing and a valid one allocates its bytes once" =
     let bad: [ubyte] = [0x68, 0xED, 0xA0, 0x80]
     let good: [ubyte] = [0x68, 0xC3, 0xA9]
+    let good_heap: [ubyte] = [0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0xC3, 0xA9]
     let empty = new [ubyte](0, \index -> 0ubyte)
     let start = Alloc.snapshot ()
     let none = Utf8String.from_slice (ref bad)
@@ -708,10 +709,14 @@ test "an invalid slice allocates nothing and a valid one allocates its bytes onc
     let next = Alloc.snapshot ()
     let some = Utf8String.from_slice (ref good)
     let valid = Alloc.since next
+    let heap_start = Alloc.snapshot ()
+    let some_heap = Utf8String.from_slice (ref good_heap)
+    let valid_heap = Alloc.since heap_start
     let last = Alloc.snapshot ()
     let nothing = Utf8String.from_slice (ref empty)
     let blank = Alloc.since last
-    Test.is_true (invalid.allocs == 0 && invalid.frees == 0 && Maybe.is_none (ref none) && valid.allocs == 1 && valid.bytes == 3 && Maybe.get some == u8"hé" && blank.allocs == 0 && Maybe.get nothing == u8"")
+    let short_ok = (valid.allocs == 0 && valid.bytes == 0) || (valid.allocs == 1 && valid.bytes == 3)
+    Test.is_true (invalid.allocs == 0 && invalid.frees == 0 && Maybe.is_none (ref none) && short_ok && Maybe.get some == u8"hé" && valid_heap.allocs == 1 && valid_heap.bytes == 16 && Maybe.get some_heap == u8"0123456789abcdé" && blank.allocs == 0 && Maybe.get nothing == u8"")
 
 test "the bytes of a text are lent without a copy" =
     let text = u8"héllo, wörld"
@@ -724,6 +729,7 @@ test "the bytes of a text are lent without a copy" =
 
 test "the std functions copy whole characters once" =
     let text = u8"  héllo, wörld  "
+    let long_text = u8"  héllo, wörld 0123456789  "
     let comma = u8","
     let umlaut = u8"ö"
     let parts = [u8"a", u8"é", u8"", u8"日"]
@@ -736,7 +742,14 @@ test "the std functions copy whole characters once" =
     let repeated = Utf8String.repeat 3 (ref comma)
     let lower = Utf8String.upper (ref trimmed)
     let used = Alloc.since start
-    Test.is_true (used.allocs == 6 && used.reallocs == 0 && Maybe.get piece == u8"hé" && Maybe.is_none (ref inside) && trimmed == u8"héllo, wörld" && joined == u8"a,é,,日" && replaced == u8"héllo, w,rld" && repeated == u8",,," && lower == u8"HéLLO, WöRLD")
+    let long_start = Alloc.snapshot ()
+    let long_piece = Utf8String.slice 2 20 (ref long_text)
+    let long_trimmed = Utf8String.trim (ref long_text)
+    let used_long = Alloc.since long_start
+    // PM32: on 64-bit SSO, `piece` (3 B) and `trimmed` (14 B) stay inline (0 heap allocs),
+    // so short `used.allocs` is 4 on 64-bit and 6 on wasm32; >= 16 B outputs allocate once each.
+    let short_allocs_ok = used.allocs == 4 || used.allocs == 6
+    Test.is_true (short_allocs_ok && used.reallocs == 0 && used_long.allocs == 2 && used_long.reallocs == 0 && Maybe.get piece == u8"hé" && Maybe.is_none (ref inside) && trimmed == u8"héllo, wörld" && joined == u8"a,é,,日" && replaced == u8"héllo, w,rld" && repeated == u8",,," && lower == u8"HéLLO, WöRLD" && Maybe.get long_piece == u8"héllo, wörld 012" && long_trimmed == u8"héllo, wörld 0123456789")
 "#;
     let module =
         analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
@@ -3565,6 +3578,252 @@ test "4. GD67 soundness: mutating or consuming text after split keeps materializ
                     result.output
                 );
             }
+        }
+    }
+}
+
+/// PM32: 15-byte inline SSO (`bit 61`) for owned `utf8string` on 64-bit targets (`Native` and
+/// `Wasm64`) with untagged `ref utf8string` borrow resolution, preserved `Maybe<utf8string>` 16 B
+/// layout & `-1` niche, and zero heap allocations for lengths `0, 1, 14, 15` across `of_str`,
+/// `slice`, `trim`, `split`, `from_slice`, `concat`, `clone`, and interpolation.
+#[test]
+fn pm32_utf8string_inline_sso_boundaries_niche_and_zero_alloc() {
+    // Verify Maybe<utf8string> layout stays 16 bytes (niche-optimized) in native & wasm64 IR.
+    let layout_mod = analyze(
+        r#"def maybe_u8 :: own i64 -> Maybe<utf8string> = \n ->
+    if n == 0 then Maybe.None else Maybe.Some u8"abc"
+
+export def check_maybe :: i64 -> i64 = \n ->
+    match maybe_u8 n with
+    | Maybe.Some s -> s.length
+    | Maybe.None -> -1
+"#,
+    )
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let native_ir = llvm::emit_target(&layout_mod, llvm::Entry::Library, false).unwrap();
+    assert!(
+        native_ir.contains("%tz.union.Maybe.Maybe.utf8string = type { %tz.utf8string }")
+            || native_ir.contains("define internal fastcc %tz.utf8string @tz.fn.Main.maybe_u8("),
+        "Maybe<utf8string> must stay 16-byte niche layout:\n{native_ir}"
+    );
+
+    let source = r#"def eq :: own i64 -> own i64 -> unit
+fn eq a b = Test.equal (ref a) (ref b)
+
+def mk_u8 :: own i64 -> utf8string
+fn mk_u8 n =
+    let base = u8"0123456789abcdef0123"
+    match Utf8String.slice 0 n (ref base) with
+    | Maybe.Some s -> s
+    | Maybe.None -> u8""
+
+test "PM32 utf8string SSO boundaries 0, 1, 7, 8, 14, 15, 16, 17 across std, hash, match, and Maybe niche" =
+    let lens = [0i64, 1, 7, 8, 14, 15, 16, 17]
+    let mut map: HashMap<utf8string, i64> = HashMap.empty()
+    let mut set: HashSet<utf8string> = HashSet.empty()
+    for n in lens do
+        let a = mk_u8 n
+        eq n a.length
+        let a_clone = Utf8String.clone (ref a)
+        Test.is_true (a == a_clone && Utf8String.compare (ref a) (ref a_clone) == 0)
+        let bytes = Utf8String.to_bytes (Utf8String.clone (ref a))
+        eq n bytes.length
+        let back = Maybe.get (Utf8String.from_slice (ref bytes))
+        Test.is_true (back == a && Utf8String.compare (ref back) (ref a) == 0)
+        let wide = String.from_utf8 (ref a)
+        eq n wide.length
+        let round = Utf8String.of_str (ref wide)
+        Test.is_true (round == a)
+        let mut sum_idx = 0i64
+        for i in 0i64 ..< n do sum_idx = sum_idx + (a[i] as i64)
+        let mut sum_for = 0i64
+        for b in a do sum_for = sum_for + (b as i64)
+        eq sum_idx sum_for
+        let view = Utf8String.as_bytes (ref a)
+        eq n view.length
+        let some_a: Maybe<utf8string> = Maybe.Some (Utf8String.clone (ref a))
+        let none_u: Maybe<utf8string> = Maybe.None
+        Test.is_true (Maybe.is_some (ref some_a) && Maybe.is_none (ref none_u))
+        eq n (match some_a with | Maybe.Some s -> s.length | Maybe.None -> -1)
+        map = HashMap.insert (Utf8String.clone (ref a)) (n + 200) map
+        set = HashSet.insert (Utf8String.clone (ref a)) set
+        Test.is_true (HashMap.has_ref (ref round) (ref map))
+        eq (n + 200) (match HashMap.get_ref (ref round) (ref map) with | Maybe.Some v -> v | Maybe.None -> -1)
+        Test.is_true (HashSet.contains_ref (ref a_clone) (ref set))
+
+    // Multibyte UTF-8 across 1..=15 inline and 16+ heap boundaries (including 4-byte emoji)
+    for s_src in ["", "é", "日本語", "日本語😀a", "0123456789abcde", "0123456789abcdef", "日本語日本語😀"] do
+        let u = Utf8String.of_str (ref s_src)
+        let uc = Utf8String.clone (ref u)
+        Test.is_true (u == uc && String.from_utf8 (ref u) == s_src)
+        let shown = str (Utf8String.clone (ref u))
+        let disp = Display.display (ref u)
+        Test.is_true (shown == s_src && disp == s_src)
+
+    // Pattern match on owned inline and heap utf8string
+    let hit = \s -> match s with
+        | u8"" -> 0
+        | u8"0" -> 1
+        | u8"0123456789abcd" -> 14
+        | u8"0123456789abcde" -> 15
+        | u8"0123456789abcdef" -> 16
+        | _ -> -1
+    eq 0 (hit (mk_u8 0))
+    eq 1 (hit (mk_u8 1))
+    eq 14 (hit (mk_u8 14))
+    eq 15 (hit (mk_u8 15))
+    eq 16 (hit (mk_u8 16))
+
+    // Interpolation, concat, trim, split, and Array.map_ref / Vec.at borrow resolution
+    let interp = u8$"k_{42}_v"
+    Test.is_true (interp == u8"k_42_v")
+    let joined = Utf8String.clone (ref interp) + u8"_end"
+    Test.is_true (joined == u8"k_42_v_end")
+    let padded = u8"  0123456789abcde  "
+    let trimmed = Utf8String.trim (ref padded)
+    Test.is_true (trimmed == u8"0123456789abcde")
+    let csv = u8"a,bb,0123456789abcd,0123456789abcde,0123456789abcdef"
+    let parts = Utf8String.split (ref u8",") (ref csv)
+    eq 5 parts.length
+    let part_lens = Array.mapr (\p -> p.length) (ref parts)
+    Test.equal (ref [1, 2, 14, 15, 16]) (ref part_lens)
+    let mut v: Vec<utf8string> = Vec.empty()
+    v = Vec.push_owned (mk_u8 1) v
+    v = Vec.push_owned (mk_u8 15) v
+    v = Vec.push_owned (mk_u8 16) v
+    eq 1 (Vec.at 0 (ref v)).length
+    eq 15 (Vec.at 1 (ref v)).length
+    eq 16 (Vec.at 2 (ref v)).length
+
+test "PM32 balanced allocations across native, wasm32, and wasm64" =
+    let s0 = Alloc.snapshot ()
+    let big = u8"  0123456789abcdef_0123456789  "
+    let mut acc = 0i64
+    for n in [0i64, 1, 14, 15, 16] do
+        let piece = Maybe.get (Utf8String.slice 2 (2 + n) (ref big))
+        let copy = Utf8String.clone (ref piece)
+        let back = Utf8String.of_str (ref (String.from_utf8 (ref copy)))
+        acc = acc + piece.length + copy.length + back.length
+    let stats = Alloc.since s0
+    Test.is_true (acc > 0)
+    Test.equal (ref stats.allocs) (ref stats.frees)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32, Target::Wasm64] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target != Target::Native).then_some(32 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // Strict 0-alloc test for lengths 0, 1, 14, 15 on 64-bit targets (Native and Wasm64),
+    // and 1-alloc check for length 16.
+    let zero_alloc_source = r#"test "PM32 strict zero heap allocs for 0, 1, 14, 15 byte utf8string on 64-bit targets" =
+    let src_u16 = ["", "a", "0123456789abcd", "0123456789abcde", "日本語", "日本語😀a"]
+    let padded_0 = u8"   "
+    let padded_1 = u8"  a  "
+    let padded_14 = u8"  0123456789abcd  "
+    let padded_15 = u8"  0123456789abcde  "
+    let raw_15: [ubyte] = [0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0x65]
+    let raw_16: [ubyte] = [0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66]
+
+    let s0 = Alloc.snapshot ()
+    let mut acc = 0i64
+    for s in src_u16 do
+        let u = Utf8String.of_str (ref s)
+        let c = Utf8String.clone (ref u)
+        acc = acc + u.length + c.length
+    for n in [0i64, 1, 14, 15] do
+        let sl = Maybe.get (Utf8String.slice 2 (2 + n) (ref padded_15))
+        let left = Maybe.get (Utf8String.slice 0 (n / 2) (ref sl))
+        let right = Maybe.get (Utf8String.slice (n / 2) n (ref sl))
+        let joined = left + right
+        let interp = u8$"x{n}y"
+        acc = acc + sl.length + joined.length + interp.length
+    let t0 = Utf8String.trim (ref padded_0)
+    let t1 = Utf8String.trim (ref padded_1)
+    let t14 = Utf8String.trim (ref padded_14)
+    let t15 = Utf8String.trim (ref padded_15)
+    let fs15 = Maybe.get (Utf8String.from_slice (ref raw_15))
+    acc = acc + t0.length + t1.length + t14.length + t15.length + fs15.length
+    let stats_short = Alloc.since s0
+    Test.is_true (acc > 0)
+    Test.equal (ref 0i64) (ref stats_short.allocs)
+    Test.equal (ref 0i64) (ref stats_short.frees)
+
+    // split of 4 <=15-byte parts allocates ONLY the outer [utf8string] array (1 alloc, 0 string allocs)
+    let csv_short = u8",a,0123456789abcd,0123456789abcde"
+    let s1 = Alloc.snapshot ()
+    let split_sum = (\() ->
+        let parts = Utf8String.split (ref u8",") (ref csv_short)
+        parts[0].length + parts[1].length + parts[2].length + parts[3].length
+    ) ()
+    let stats_split = Alloc.since s1
+    Test.equal (ref 30i64) (ref split_sum)
+    Test.equal (ref 1i64) (ref stats_split.allocs)
+    Test.equal (ref 1i64) (ref stats_split.frees)
+
+    // 16-byte utf8string still allocates on the heap (1 alloc, 1 free)
+    let s2 = Alloc.snapshot ()
+    let len16 = (\() -> (Maybe.get (Utf8String.from_slice (ref raw_16))).length) ()
+    let stats_heap = Alloc.since s2
+    Test.equal (ref 16i64) (ref len16)
+    Test.equal (ref 1i64) (ref stats_heap.allocs)
+    Test.equal (ref 1i64) (ref stats_heap.frees)
+
+    // Empty heap-backed Utf8String.from_bytes appended via `+` must free its consumed left buffer.
+    let s3 = Alloc.snapshot ()
+    let empty_concat_len = (\() ->
+        let mut total = 0i64
+        for _i in 0i64 ..< 8i64 do
+            let empty_buf = new [ubyte](0, \_ -> 0uy)
+            let left = Maybe.get (Utf8String.from_bytes empty_buf)
+            let joined = left + u8"hello"
+            total = total + joined.length
+        total
+    ) ()
+    let stats_empty_concat = Alloc.since s3
+    Test.equal (ref 40i64) (ref empty_concat_len)
+    Test.equal (ref stats_empty_concat.allocs) (ref stats_empty_concat.frees)
+"#;
+    let zero_mod =
+        analyze(zero_alloc_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm64] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &zero_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm64).then_some(32 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
         }
     }
 }

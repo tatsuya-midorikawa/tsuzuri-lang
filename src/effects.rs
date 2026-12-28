@@ -565,7 +565,6 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | CharOfU16
         | Utf8CharToU32
         | Utf8CharOfU32
-        | Utf8StringToBytes
         | Utf8StringFromBytes
         | Utf8StringAsBytes
         | Utf8StringIsValid
@@ -750,7 +749,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | Parse | DisplayQuoted | DisplayQuotedInto | DisplayFinish
         | ListCons | ArrayConcat | ArrayAppend | ArrayToList | ListReverse | ListToArray
         | VecPush | VecPushMut | VecPushMutStd | VecGrowOneMut | VecClone | StringToCodeUnits
-        | StringFromCodeUnits | TensorCodecToBytes
+        | StringFromCodeUnits | Utf8StringToBytes | TensorCodecToBytes
         // C16: a word push grows the vector as `Vec.push_mut` does and checks nothing else.
         | BytesPushU16Le | BytesPushU16Be | BytesPushU32Le | BytesPushU32Be | BytesPushU64Le
         | BytesPushU64Be => {

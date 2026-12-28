@@ -37,7 +37,8 @@ try {
     "    let plain = Plain { descriptor: 5, environment: 6 }",
     "    let old = Old { code: 1, environment: 2, clone: 3, drop: 4 }",
     "    let add = \\offset -> seed + offset",
-    "    shaped.environment + plain.descriptor + old.code + add 1 - 14",
+    "    let sample_u8 = u8\"hello\"",
+    "    shaped.environment + plain.descriptor + old.code + add 1 + sample_u8.length - 19",
     "",
     "inspect 5",
     "",
@@ -60,6 +61,12 @@ try {
     "descriptor = find('i64 -> i64').GetFieldAtIndex(0).GetType().GetPointeeType()",
     "print('descriptor', descriptor.GetName(), tsuzuri_lldb.field_names(descriptor), descriptor.GetByteSize())",
     "print('code', descriptor.GetFieldAtIndex(0).GetType().GetPointeeType().IsFunctionType())",
+    // PM32: inline SSO utf8string (`bit 61` set, byte 15 = 0x20 | len) and empty utf8string.
+    "u8_type = find('utf8string')",
+    "inl_val = lldb.target.CreateValueFromData('u8_inl', lldb.SBData.CreateDataFromUInt64Array(lldb.eByteOrderLittle, 8, [0x6968, 0x22 << 56]), u8_type)",
+    "print('utf8_inline', tsuzuri_lldb.utf8_summary(inl_val, None))",
+    "empty_val = lldb.target.CreateValueFromData('u8_empty', lldb.SBData.CreateDataFromUInt64Array(lldb.eByteOrderLittle, 8, [0, 0]), u8_type)",
+    "print('utf8_empty', tsuzuri_lldb.utf8_summary(empty_val, None))",
   ].join("\n"));
   // macOS keeps the DWARF in the `.dwarf` file beside the executable; Linux keeps it inside.
   const options = ["-b", "-o", `command script import ${JSON.stringify(formatter)}`];
@@ -76,6 +83,8 @@ try {
     "summary <fn 0x0>",
     "descriptor closure.descriptor ['code', 'clone', 'drop'] 24",
     "code True",
+    'utf8_inline u8"hi"',
+    'utf8_empty u8""',
   ]) assert.ok(output.includes(line + "\n"), `${line}\n${output}`);
   console.log("debugger_static: function values are told from records that name their fields alike");
 } finally {

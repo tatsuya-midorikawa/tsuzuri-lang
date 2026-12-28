@@ -212,9 +212,28 @@ def string_summary(valobj):
 @guarded
 def utf8_summary(valobj):
     value = target(valobj)
-    length = length_of(value)
-    count = min(length, TEXT_LIMIT)
-    data = read(valobj, member(value, "data").GetValueAsUnsigned(), count)
+    word = member(value, "length").GetValueAsSigned()
+    if word < 0:
+        raise Unreadable(f"<invalid length {word}>")
+    if word & INLINE:
+        length = (word >> 56) & 15
+        if length == 0 or length > 15:
+            raise Unreadable(f"<invalid inline length {length}>")
+        count = min(length, TEXT_LIMIT)
+        raw = value.GetData()
+        error = lldb.SBError()
+        data = raw.ReadRawData(error, 0, count)
+        if error.Fail() or data is None or len(data) != count:
+            address = value.GetLoadAddress()
+            if address == lldb.LLDB_INVALID_ADDRESS:
+                raise Unreadable()
+            data = read(valobj, address, count)
+    else:
+        if word >= LENGTH_LIMIT:
+            raise Unreadable(f"<invalid length {word}>")
+        length = word
+        count = min(length, TEXT_LIMIT)
+        data = read(valobj, member(value, "data").GetValueAsUnsigned(), count)
     codes = [ord(character) for character in data.decode("utf-8", errors="replace")]
     return 'u8"' + text(codes, '"', length > count) + '"'
 

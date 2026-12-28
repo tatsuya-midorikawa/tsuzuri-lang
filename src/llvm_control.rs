@@ -991,6 +991,8 @@ impl FunctionEmitter<'_, '_> {
         let word = self.value(format!("extractvalue {aggregate} {value}, 1"));
         let data = if kind == SeqKind::Utf16 {
             self.string_data(&Type::String, &value, &word)
+        } else if kind == SeqKind::Utf8 && !local.ty.is_descriptor_ref() {
+            self.string_data(&Type::Utf8String, &value, &word)
         } else {
             self.value(format!("extractvalue {aggregate} {value}, 0"))
         };
@@ -1393,6 +1395,9 @@ impl FunctionEmitter<'_, '_> {
                 );
             }
             self.begin(&utf16_label);
+            self.emit_seq_length_switch(&data, &length, &run.buckets, body_labels, fallback);
+        } else if kind == SeqKind::Utf8 && !local.ty.is_descriptor_ref() && self.uses_sso() {
+            let length = self.string_count(&Type::Utf8String, &word);
             self.emit_seq_length_switch(&data, &length, &run.buckets, body_labels, fallback);
         } else {
             self.emit_seq_length_switch(&data, &word, &run.buckets, body_labels, fallback);
