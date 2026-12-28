@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | TZ05・TZ03 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（実装と仕様の文を読み比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。D1 の既定案の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Timer.stop` と `Timer.reset` は、タイマー自身が送った時刻だけを捨て、プログラムが送った値を残す。チャンネルの送受信の処理は変わらない |
 | 影響 | `Timer.stop`・`Timer.reset`・`Ticker.stop`・`Ticker.reset`。native の `-O0`・`-O3`・`--backend fast` と、`--wasm-feature jspi` の wasm32 で同じ |
@@ -102,13 +102,29 @@ stop, close: closed
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、既定・`-O0`・`-O0 --backend fast` で、5 行とも `received 7` を出す。
-- [ ] 7 がバッファーにあり 8 が待つときに `Timer.stop` を呼ぶと、7、8 の順に受け取れる。
-- [ ] `Ticker.stop` と `Ticker.reset` の後も、プログラムが送った 7 を受け取れる。
-- [ ] `node tests/tzroutine_runtime.mjs` が、変えた `timer_senders` と、変えていない `timer_stop`・`ticker`（自分の時刻を捨てることを確かめる）を含めて通る。
-- [ ] `node tests/features.mjs target/debug/tsuzuri timers` と `node tests/tzroutine_wasm.mjs target/debug/tsuzuri` が、足した関数を含めて通る。
+- [x] 再現プログラムが、既定・`-O0`・`-O0 --backend fast` で、5 行とも `received 7` を出す。
+- [x] 7 がバッファーにあり 8 が待つときに `Timer.stop` を呼ぶと、7、8 の順に受け取れる。
+- [x] `Ticker.stop` と `Ticker.reset` の後も、プログラムが送った 7 を受け取れる。
+- [x] `node tests/tzroutine_runtime.mjs` が、変えた `timer_senders` と、変えていない `timer_stop`・`ticker`（自分の時刻を捨てることを確かめる）を含めて通る。
+- [x] `node tests/features.mjs target/debug/tsuzuri timers` と `node tests/tzroutine_wasm.mjs target/debug/tsuzuri` が、足した関数を含めて通る。
 
 ## 対象外
 
 - プログラムの値がバッファーにある間に期限が来ると、タイマーの時刻が送られずに消えること。容量 1 のチャンネルをプログラムと分け合う限り、避けられない。
 - `Time.after` と `Time.tick`。止める操作がないので、この問題は起きない。
+
+## 実装と検証（2026-12-28）
+
+- **変更内容**（D1 既定案）:
+  - `src/runtime/tzroutine.c`: `struct tzr_timer` に `sent`（最後に送れた時刻）と `offered`（直前の `stop` / `reset` より後に送ったか）を追加。`tzr_timer_offer` が `tzr_chan_send` の戻り値 `TZR_OK` 時のみ 2 フィールドを記録し、`tzr_timer_discard` が `offered` を下ろしたうえで、直前に立っておりかつバッファーの先頭値が `sent` と一致する場合に限り値を捨てて待機中の送り手を 1 人受け入れるように修正。
+  - `tests/tzroutine_runtime.c`: `test_timer_senders` を更新し、プログラム送信値 7 + 待機送り手 42 が `7 → 42` 順で残ること、0 が残ること、タイマー発火後の時刻は捨てられて待機送り手 42 が入ることを `stop`・`reset` の両方で検証。
+  - `tests/fixtures/timers/Main.tz`・`tests/features.mjs`・`tests/tzroutine_wasm.mjs`: `timer_stop_keeps_sent`（5）と `ticker_stop_keeps_sent`（1）を追加。
+  - `docs/language/05-control-and-expressions.md`: 「タイマー」節にプログラムが送った値は残る旨を追記（`docs/language.md` の再生成はバッチトレイン統合時に実施）。`tsuzuri-docs` の `Timer` ページも同期対象として記録。
+- **検証結果**:
+  - 再現プログラム（既定・`-O0`・`-O0 --backend fast`）: 3 経路とも 5 行すべて `received 7`。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 74 files`。
+  - `node tests/features.mjs target/debug/tsuzuri timers`: `11 cases passed`（O0/O3）。
+  - `node tests/tzroutine_wasm.mjs target/debug/tsuzuri`: JSPI `-O0`・`-O3` 全スイート通過。
+  - `node tests/tzroutine_runtime.mjs`: `1276 runs passed`。
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+- **変更ファイル**: `src/runtime/tzroutine.c`, `tests/tzroutine_runtime.c`, `tests/fixtures/timers/Main.tz`, `tests/features.mjs`, `tests/tzroutine_wasm.mjs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GC48-timer-stop-discards-values-sent-by-the-program.md`。

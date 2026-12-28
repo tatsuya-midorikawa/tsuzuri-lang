@@ -161,6 +161,8 @@ const suites = {
       ["after_func_runs", [], 1n],
       ["after_func_stopped", [], 1n],
       ["pending_at_exit", [], 1n],
+      ["timer_stop_keeps_sent", [], 5n],
+      ["ticker_stop_keeps_sent", [], 1n],
     ],
   },
   sync_types: {
