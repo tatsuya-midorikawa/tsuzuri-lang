@@ -7,10 +7,10 @@
 | 優先度 | P3（プログラムの動作は正しい。診断の直し方を読んだ利用者が、使えないコマンドと設定を試す） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
+| 後続 | [PW28](../../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | G81・G23・NC17・GA86（`mutate_immutable_value.md` の `## Why` に、捕捉した変数の説明を足す） |
-| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 親 | [PW28](../../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（診断コードのページの記述を 1 つずつコンパイラで試して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（今の言語に説明を合わせるだけで、診断コードも kind も変えない） |
 | 影響 | `tsuzuri explain <コード>` と `tsuzuri explain <kind>` の 16 ページ |
@@ -96,12 +96,26 @@ $"{sum} {C}"
 
 ## 受け入れ条件
 
-- [ ] `grep -rniE "edition|--warn canonical" src/explain/` が 0 件になる。
-- [ ] `grep -nE "202[67] (の|は|では|以降)" docs/language/*.md docs/architecture/*.md` が 0 件になる。
-- [ ] 手順 2 のテストが、今のページでは失敗し、直した後に通る（`cargo nextest run --locked --test suite_frontend explain::`）。
-- [ ] B の `Main.tz` が `44 12` を表示し、`E0004`・`E1005`・`E1025`・`E1026` のページに、これを禁止する文がない。
-- [ ] `node scripts/gen-docs.mjs --check` が通る。
+- [x] `grep -rniE "edition|--warn canonical" src/explain/` が 0 件になる。
+- [x] `grep -nE "202[67] (の|は|では|以降)" docs/language/*.md docs/architecture/*.md` が 0 件になる。
+- [x] 手順 2 のテストが、今のページでは失敗し、直した後に通る（`cargo nextest run --locked --test suite_frontend explain::`）。
+- [x] B の `Main.tz` が `44 12` を表示し、`E0004`・`E1005`・`E1025`・`E1026` のページに、これを禁止する文がない。
+- [ ] `node scripts/gen-docs.mjs --check` が通る。（G70 バッチトレインの Phase 2 統合で `node scripts/gen-docs.mjs` 実行後に検証）
 
 ## 対象外
 
 - 利用者の入力からは使われない内部の文と型（`src/parser.rs` の `EDITION_2028_RANGE_HELP`、`src/canonical.rs` の `BareSliceRangeMeaningChanged` の文、`Edition` 型）。G81 が、単体テストのために残すと決めている。
+
+## 実装と検証（2026-12-28）
+
+- **実施内容**:
+  - `src/explain/` の 16 ページ（`codes/E0002.md`, `E0004.md`, `E1005.md`, `E1012.md`, `E1021.md`, `E1025.md`, `E1026.md`, `E2008.md`, `W1007.md`, `W1012.md`, `W1013.md`, `W1014.md`, `assign_to_immutable_place.md`, `mutate_immutable_value.md`, `refutable_binding_pattern.md`, `slice_must_be_borrowed.md`）から廃止済み edition 前提の記述と `--edition`・`--warn canonical` を除去し、現行の単一仕様へ更新。`W1007`・`W1012`・`W1013` は予約済みコードであることと現行挙動を明記。`E0004`・`E1005`・`E1025`・`E1026` の 4 文（`for` の `..`、固定長配列の排他スライス、`deriving (Arbitrary)`、`const def` の `|>` と共有スライス）を現行仕様に合わせた。
+  - `tests/explain.rs` に 3 テスト（`pages_do_not_mention_removed_editions`, `page_cli_options_exist_in_help`, `e1025_page_lists_every_derivable_class`）を追加。修正前は 3 件とも失敗（17 passed, 3 failed）、修正後は全件通過（20 passed）を確認。
+  - `docs/language/03-types-and-memory.md`・`docs/language/05-control-and-expressions.md`・`docs/architecture/04-ownership-and-lowering.md` から残存する `2026`/`2027` 時期区分を削除（`docs/language.md`・`docs/architecture.md` の再生成は G70 Phase 2 統合で実施）。
+- **検証結果**:
+  - `grep -rniE "edition|--warn canonical" src/explain/`: 0 件
+  - `grep -nE "202[67] (の|は|では|以降)" docs/language/*.md docs/architecture/*.md`: 0 件
+  - B の `Main.tz` を `target/debug/tsuzuri run` で実行し `44 12` を確認
+  - `cargo fmt --all -- --check`: PASS
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: PASS
+  - `cargo nextest run --locked --test suite_frontend explain::`: 20 passed, 0 failed

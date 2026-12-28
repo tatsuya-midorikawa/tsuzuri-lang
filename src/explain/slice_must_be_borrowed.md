@@ -1,7 +1,7 @@
 # Array slice that is not borrowed
 
 ## Why
-A slice `xs[a..<b]` does not copy the elements: it borrows them. Write `ref xs[a..<b]` for a read-only slice or `ref mut xs[a..<b]` for an exclusive one (`E0002`). `..<` excludes `b` in every edition (`..=` includes `b`; bare `..` excludes `b` in editions 2026–2027 and includes `b` from edition 2028).
+A slice `xs[a..<b]` does not copy the elements: it borrows them. Write `ref xs[a..<b]` for a read-only slice or `ref mut xs[a..<b]` for an exclusive one (`E0002`). `..<` excludes `b`, whereas `..` and `..=` include `b`.
 
 ## Bad
 ```tsuzuri
