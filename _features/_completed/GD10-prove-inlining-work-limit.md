@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | A21 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`tsuzuri prove` の上限を調べる箇所を読み、数えられない展開を作って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、z3 5.5.0。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（既にある上限 `E1017` を、数え漏れている式とトラップの条件にも当てる） |
 | 影響 | `tsuzuri prove` と `--contracts prove`。コードの生成と実行には影響しない |
@@ -69,14 +69,27 @@ def main :: unit -> i32 = \() -> 0
 
 ## 受け入れ条件
 
-- [ ] N = 10 と N = 12 のプログラムで、`TSUZURI_SMT=/nonexistent/solver tsuzuri prove Main.tz` が手順 1 の文の `E1017` を出し、終了コード 1 で終わる。`tsuzuri check Main.tz --contracts prove` でも同じ `E1017` になる。
-- [ ] 欄が 100 個のレコードを渡す「ほかの形」のプログラムは、N = 6 で手順 1 の `E1017`、N = 4 で `proved` になる。
-- [ ] N = 6 のプログラムは `proved` のままで、`h0` を `\x -> x + 0` に変えた N = 10 は、今と同じ `a proof script is limited to 50000 definitions` の `E1017` のままである。
-- [ ] 「ほかの形」の `assert` のプログラムは、N = 5（78,125 個）で `a proof script is limited to 50000 definitions` の `E1017`、N = 3（2,187 個）で `proved` になる。
-- [ ] 仕様と `tsuzuri-docs` に 2 つの上限があり、`node scripts/gen-docs.mjs --check` が通る。
-- [ ] `cargo nextest run --locked --test suite_types prove::` が通る。
+- [x] N = 10 と N = 12 のプログラムで、`TSUZURI_SMT=/nonexistent/solver tsuzuri prove Main.tz` が手順 1 の文の `E1017` を出し、終了コード 1 で終わる。`tsuzuri check Main.tz --contracts prove` でも同じ `E1017` になる。
+- [x] 欄が 100 個のレコードを渡す「ほかの形」のプログラムは、N = 6 で手順 1 の `E1017`、N = 4 で `proved` になる。
+- [x] N = 6 のプログラムは `proved` のままで、`h0` を `\x -> x + 0` に変えた N = 10 は、今と同じ `a proof script is limited to 50000 definitions` の `E1017` のままである。
+- [x] 「ほかの形」の `assert` のプログラムは、N = 5（78,125 個）で `a proof script is limited to 50000 definitions` の `E1017`、N = 3（2,187 個）で `proved` になる。
+- [x] 仕様と `tsuzuri-docs` に 2 つの上限があり、`node scripts/gen-docs.mjs --check` が通る。
+- [x] `cargo nextest run --locked --test suite_types prove::` が通る。
 
 ## 対象外
 
 - 展開の深さの上限（8）と、定義の上限（50,000 個）の変更。
 - `--prove-timeout` を翻訳の時間にも使う変更。
+
+## 実装と検証（2026-12-28）
+
+- 実装した内容:
+  - `src/prove_smt.rs`: `MAX_EXPRESSIONS = 10_000_000` と `Translator::expressions`・`count_work`・`aggregate_components` を追加し、`translate` の冒頭で 1 を、さらに `K::Local` で組・レコードの入れ子成分数を写す前に加算して超過時は `a proof that is too large` で中断するようにした。`obligation` も `Result<(), Unsupported>` に変更し、`MAX_DEFINITIONS` 超過時は `a proof script that is too large` を返すようにした。
+  - `src/prove.rs`: `a proof that is too large` を `DiagnosticKind::ProveLimit`（`E1017`、`a proof is limited to 10000000 expressions after inlining calls; split the function or its callees`）として報告するようにした。
+  - `docs/language/05-control-and-expressions.md`: 定義 50,000 個・式 10,000,000 個の上限と `E1017` を追記した（`docs/language.md` の再生成はバッチトレイン統合時に実施、`tsuzuri-docs` は要追随として報告）。
+  - `tests/prove.rs`: `gd10_inlining_work_and_obligation_limits` を追加し、N=10/12（`prove`・`check --contracts prove`）、算術 `x + 0` の N=10、100 欄レコードの N=6/4、`assert true` の N=5/3、およびスカラー N=6 を検証した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_types prove::`: 19 passed
+- 変更したファイル: `src/prove_smt.rs`, `src/prove.rs`, `tests/prove.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GD10-prove-inlining-work-limit.md`

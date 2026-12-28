@@ -1537,3 +1537,216 @@ fn gd09_counterexample_values_and_precondition_traps() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+fn gd10_chain(
+    n: usize,
+    levels: usize,
+    ty: &str,
+    h0_body: &str,
+    f_contract: &str,
+    f_body: &str,
+) -> String {
+    let nested = |callee: &str| {
+        let mut expr = "x".to_owned();
+        for _ in 0..n {
+            expr = format!("{callee} ({expr})");
+        }
+        expr
+    };
+    let mut source = format!("private def h0 :: {ty} -> {ty} = \\x ->\n    {h0_body}\n");
+    for level in 1..=levels {
+        let prev = format!("h{}", level - 1);
+        source.push_str(&format!(
+            "private def h{level} :: {ty} -> {ty} = \\x -> {}\n",
+            nested(&prev)
+        ));
+    }
+    source.push_str(&format!(
+        "def f :: {ty} -> i32 = \\x ->\n    {f_contract}\n    {f_body}\n\ndef main :: unit -> i32 = \\() -> 0\n"
+    ));
+    source
+}
+
+/// GD10: `tsuzuri prove` enforces the 10,000,000-expression inlining work limit (including copied
+/// aggregate components) and counts trap obligations against the 50,000-definition limit.
+#[test]
+fn gd10_inlining_work_and_obligation_limits() {
+    let missing = PathBuf::from("/nonexistent/solver");
+    let expr_msg = "a proof is limited to 10000000 expressions after inlining calls; split the function or its callees";
+    let def_msg = "a proof script is limited to 50000 definitions";
+
+    // 1. N = 10 and N = 12 stop at the expression limit (`E1017`) before invoking the solver, both
+    //    via `tsuzuri prove` and `tsuzuri check --contracts prove`.
+    for n in [10usize, 12] {
+        let body = {
+            let mut expr = "x".to_owned();
+            for _ in 0..n {
+                expr = format!("h7 ({expr})");
+            }
+            expr
+        };
+        let src = gd10_chain(n, 7, "i32", "x", "@ensures \\r -> r == x", &body);
+        let root = project(&format!("gd10-n{n}"), &src);
+        let (code, _stdout, stderr) = prove(&[], &root, Some(&missing));
+        assert_eq!(code, 1, "n={n}: {stderr}");
+        assert!(
+            stderr.contains("error[E1017]") && stderr.contains(expr_msg),
+            "n={n}: {stderr}"
+        );
+
+        let check = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["check"])
+            .arg(&root)
+            .args(["--contracts", "prove"])
+            .env("TSUZURI_SMT", &missing)
+            .output()
+            .unwrap();
+        assert!(!check.status.success(), "n={n}");
+        let check_err = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            check_err.contains("error[E1017]") && check_err.contains(expr_msg),
+            "n={n}: {check_err}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 2. N = 10 with arithmetic (`x + 0`) still hits the 50,000-definition limit first.
+    {
+        let mut body = "x".to_owned();
+        for _ in 0..10 {
+            body = format!("h7 ({body})");
+        }
+        let src = gd10_chain(10, 7, "i32", "x + 0", "@ensures \\r -> r == x", &body);
+        let root = project("gd10-arith", &src);
+        let (code, _stdout, stderr) = prove(&[], &root, Some(&missing));
+        assert_eq!(code, 1, "{stderr}");
+        assert!(
+            stderr.contains("error[E1017]") && stderr.contains(def_msg),
+            "{stderr}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 3. 100-field record: N = 6 hits the expression limit via copied components.
+    let make_record_src = |n: usize| {
+        let fields = (0..100)
+            .map(|i| format!("f{i}: i32"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut body = "x".to_owned();
+        for _ in 0..n {
+            body = format!("h7 ({body})");
+        }
+        format!(
+            "record R {{ {fields} }}\n{}",
+            gd10_chain(
+                n,
+                7,
+                "R",
+                "x",
+                "@ensures \\r -> r == x.f0",
+                &format!("({body}).f0")
+            )
+        )
+    };
+    {
+        let root = project("gd10-rec6", &make_record_src(6));
+        let (code, _stdout, stderr) = prove(&[], &root, Some(&missing));
+        assert_eq!(code, 1, "{stderr}");
+        assert!(
+            stderr.contains("error[E1017]") && stderr.contains(expr_msg),
+            "{stderr}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 3b. Empty-record components (Value::Tuple([])): 100 empty-record fields in N = 6 chain
+    //     also hits the 10,000,000-expression work limit (cannot bypass budget via zero-field records).
+    {
+        let fields = (0..100)
+            .map(|i| format!("f{i}: Empty"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut body = "x".to_owned();
+        for _ in 0..6 {
+            body = format!("h7 ({body})");
+        }
+        let mut src = format!("record Empty {{}}\nrecord WideEmpty {{ {fields} }}\n");
+        src.push_str(&gd10_chain(
+            6,
+            7,
+            "WideEmpty",
+            "x",
+            "@requires true",
+            &format!("let _ = {body}\n    0"),
+        ));
+        let root = project("gd10-empty-rec6", &src);
+        let (code, _stdout, stderr) = prove(&[], &root, Some(&missing));
+        assert_eq!(code, 1, "{stderr}");
+        assert!(
+            stderr.contains("error[E1017]") && stderr.contains(expr_msg),
+            "{stderr}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 4. `assert true` obligations: N = 5 (78,125 obligations) hits the 50,000-definition limit.
+    let make_assert_src = |n: usize| {
+        let mut body = "x".to_owned();
+        for _ in 0..n {
+            body = format!("h6 ({body})");
+        }
+        gd10_chain(
+            n,
+            6,
+            "i32",
+            "let _ = assert true\n    x",
+            "@requires true",
+            &body,
+        )
+    };
+    {
+        let root = project("gd10-assert5", &make_assert_src(5));
+        let (code, _stdout, stderr) = prove(&[], &root, Some(&missing));
+        assert_eq!(code, 1, "{stderr}");
+        assert!(
+            stderr.contains("error[E1017]") && stderr.contains(def_msg),
+            "{stderr}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 5. Below-limit programs reach the solver and succeed (`proved` with fake `unsat` solver):
+    //    scalar N = 6, 100-field record N = 4, and `assert true` N = 3 (2,187 obligations).
+    #[cfg(unix)]
+    {
+        let unsat = fake("gd10-unsat", "unsat\\n");
+
+        let mut body6 = "x".to_owned();
+        for _ in 0..6 {
+            body6 = format!("h7 ({body6})");
+        }
+        let root6 = project(
+            "gd10-n6",
+            &gd10_chain(6, 7, "i32", "x", "@ensures \\r -> r == x", &body6),
+        );
+        let (code, stdout, stderr) = prove(&[], &root6, Some(&unsat));
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert_eq!(stdout, "proved Main.f\n", "{stderr}");
+        let _ = std::fs::remove_dir_all(root6);
+
+        let root_rec4 = project("gd10-rec4", &make_record_src(4));
+        let (code, stdout, stderr) = prove(&[], &root_rec4, Some(&unsat));
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert_eq!(stdout, "proved Main.f\n", "{stderr}");
+        let _ = std::fs::remove_dir_all(root_rec4);
+
+        let root_assert3 = project("gd10-assert3", &make_assert_src(3));
+        let (code, stdout, stderr) = prove(&[], &root_assert3, Some(&unsat));
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert_eq!(stdout, "proved Main.f\n", "{stderr}");
+        let _ = std::fs::remove_dir_all(root_assert3);
+
+        let _ = std::fs::remove_file(unsat);
+    }
+}
