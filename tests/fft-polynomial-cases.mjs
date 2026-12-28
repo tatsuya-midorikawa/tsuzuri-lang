@@ -111,7 +111,7 @@ export const fftCases = [
   ...pair("plan_agrees", [1, 2, 8, 12, 17, 30, 100, 127].map((n) => [n]), () => 1n),
   // More than one parallel chunk of 16384 values, and lengths of every kind of kernel.
   ...pair("parallel_agrees", [[1, 1, 1], [2, 3, 5], [2, 64, 300], [3, 17, 512], [1, 130, 131]], () => 1n),
-  ...pair("error_codes", [[0], [1], [2], [3], [4], [5], [6], [7]], (which) => [101n, 0n, 227n, 303n, 443n, 521n, 101n, 0n][which]),
+  ...pair("error_codes", [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]], (which) => [101n, 0n, 227n, 303n, 443n, 521n, 101n, 0n, 100n, 100n][which]),
   ["gd55_extreme_boundaries", [0n], 1n],
 ];
 

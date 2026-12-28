@@ -1589,8 +1589,8 @@ private def parallel_2d :: Elementary<'a> => own bool -> ref Tensor.View<Complex
     let shape = Tensor.shape view
     let rank = shape.length
     if rank < 2 then Result.Error (Error.InvalidAxis (-2, rank))
-    elif shape[rank - 1] == 0 then Result.Error (Error.EmptyAxis (rank - 1))
     elif shape[rank - 2] == 0 then Result.Error (Error.EmptyAxis (rank - 2))
+    elif shape[rank - 1] == 0 then Result.Error (Error.EmptyAxis (rank - 1))
     else
         let rows = shape[rank - 2]
         let cols = shape[rank - 1]

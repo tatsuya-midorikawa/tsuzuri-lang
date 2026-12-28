@@ -213,6 +213,14 @@ fn error_codes which =
     elif which == 4 then code (Fft.fwd_with (Fft.Options { axis: -1, n: Maybe.Some (-7), norm: Fft.Norm.Backward }) (ref v))
     elif which == 5 then code (Fft.fwdn_with (Fft.NdOptions { axes: Maybe.Some [0, 1], shape: Maybe.Some [4], norm: Fft.Norm.Backward }) (ref v))
     elif which == 6 then code (Fft.fwd2_parallel (ref ev))
+    elif which == 8 then
+        let both: Tensor<Complex<f64>> = Tensor.of_array [0, 0] []
+        let bv = Tensor.view (ref both)
+        code (Fft.fwd2_parallel (ref bv))
+    elif which == 9 then
+        let both: Tensor<Complex<f64>> = Tensor.of_array [0, 0] []
+        let bv = Tensor.view (ref both)
+        code (Fft.inv2_parallel (ref bv))
     else code (Fft.fwd2 (ref v))
 
 export def trap_fftfreq_without_samples :: own i64 -> i64

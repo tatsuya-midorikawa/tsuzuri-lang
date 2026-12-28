@@ -729,6 +729,21 @@ test "parallel errors are the serial ones" =
     assert (fails_with (Fft.Error.InvalidAxis (-2, 1)) (Fft.fwd2_parallel (Tensor.view z)))
     let scalar = Tensor.scalar (Complex.of 2.0 1.0)
     assert (fails_with (Fft.Error.InvalidAxis (-1, 0)) (Fft.fwd_parallel (Tensor.view scalar)))
+    let both_empty: Tensor<Complex<f64>> = Tensor.of_array [0, 0] []
+    assert (fails_with (Fft.Error.EmptyAxis 0) (Fft.fwd2_parallel (Tensor.view both_empty)))
+    assert (fails_with (Fft.Error.EmptyAxis 0) (Fft.inv2_parallel (Tensor.view both_empty)))
+    let batch_both_empty: Tensor<Complex<f64>> = Tensor.of_array [3, 0, 0] []
+    assert (fails_with (Fft.Error.EmptyAxis 1) (Fft.fwd2_parallel (Tensor.view batch_both_empty)))
+    assert (fails_with (Fft.Error.EmptyAxis 1) (Fft.inv2_parallel (Tensor.view batch_both_empty)))
+    for shape in [[0, 0], [3, 0, 0], [0, 0, 0], [2, 3, 0, 0], [0, 4], [4, 0], [3, 0, 4], [3, 4, 0], [0, 2, 3], [0]] do
+        let t: Tensor<Complex<f64>> = Tensor.of_array (Array.copy (ref shape)) []
+        let v = Tensor.view t
+        assert (Fft.fwd2_parallel v == Fft.fwd2 v)
+        assert (Fft.inv2_parallel v == Fft.inv2 v)
+    assert (Fft.fwd2_parallel (Tensor.view z) == Fft.fwd2 (Tensor.view z))
+    assert (Fft.inv2_parallel (Tensor.view z) == Fft.inv2 (Tensor.view z))
+    assert (Fft.fwd2_parallel (Tensor.view scalar) == Fft.fwd2 (Tensor.view scalar))
+    assert (Fft.inv2_parallel (Tensor.view scalar) == Fft.inv2 (Tensor.view scalar))
 "#,
     );
 }
