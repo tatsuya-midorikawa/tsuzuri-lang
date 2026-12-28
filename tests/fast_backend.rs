@@ -1313,3 +1313,31 @@ fn split_cpu_dispatch_runtime_translates_cleanly() {
         )
     });
 }
+
+#[test]
+fn checked_lcm_128_translates_without_overflow_intrinsic() {
+    for ty in ["i128", "i128u"] {
+        let source = format!(
+            "def run :: {ty} -> {ty} -> i64\n\
+             fn run left right = match Int.checked_lcm left right with | Some value -> value as i64 | None -> 0\n\
+             def main :: unit -> i32 = \\() ->\n\
+                 do! IO.puts (run 4 6)\n\
+                 0\n"
+        );
+        let module = tsuzuri::analyze(&source).unwrap_or_else(|error| panic!("{ty}: {error:?}"));
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, Entry::Console, wasm).unwrap();
+            assert!(
+                !ir.contains("mul.with.overflow.i128"),
+                "{ty} wasm={wasm}: IR must not emit 128-bit mul.with.overflow intrinsic"
+            );
+            if wasm {
+                backend::compile_wasm(&ir, 1, false)
+                    .unwrap_or_else(|error| panic!("{ty} wasm: {}", error.message));
+            } else {
+                backend::compile(&ir, &options(1))
+                    .unwrap_or_else(|error| panic!("{ty} native: {}", error.message));
+            }
+        }
+    }
+}

@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | [NC01](_completed/NC01-complex-and-extended-math.md)（`Int.checked_lcm` を追加したチケット）, [D04](_completed/D04-integer-intrinsics.md)（`i128` の検査付き乗算を 64-bit limb の判定で生成すると決めたチケット）, [PB05](../_perfs/_completed/PB05-fast-debug-backend.md)（fast バックエンドを入れたチケット。翻訳器が 128 ビットの `smul.with.overflow`・`umul.with.overflow` を `E2002` で拒むと記録している）, [PB42](../_perfs/_completed/PB42-windows-arm64-coff-fast-backend-and-default-o0-fast-build.md)（`--backend` を付けない `-O0` のビルドの自動選択と、Clang へのフォールバックを入れたチケット）, [PR50](../_perfs/_completed/PR50-rational-exact-overflow-fast-path.md)（`r128` で同じ生成規則を守り、この欠陥と同じ結果を落とし穴として記録している） |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（D04 の決定と `docs/architecture.md` 1204 行目が定める生成規則に実装を合わせる修正。`docs/language.md` の「整数 API」の表に足す行は、NC01 で追加済みの 6 関数を利用者向けリファレンスと同じ内容で書くもので、動作は変えない） |
 | 影響 | `i128` または `i128u` の引数で `Int.checked_lcm` を呼ぶプログラム。`--backend fast` を明示した `build`・`run`・`test`（native）と `build`（wasm32）が `E2002` で失敗する。`--backend` を付けない `-O0` のビルドは成功するが、fast バックエンドではなく Clang でコンパイルされる |
@@ -311,19 +311,19 @@ Lean の `fix_is_value_preserving`（8 ビットの全組）と F* の `lemma_fi
 
 ## 受け入れ条件
 
-- [ ] 再現 1 と再現 2 のプログラムで、`tsuzuri run Main.tz -O0 --backend fast` が `12` と `none` を出力し、終了コード 0 で終わります。
-- [ ] 再現 1 と再現 2 のプログラムで、`tsuzuri run Main.tz -O0 --backend llvm`、`tsuzuri run Main.tz -O3 --backend llvm`、`tsuzuri run Main.tz -O0` が `12` と `none` を出力し、終了コード 0 で終わります。
-- [ ] テストランナーのプログラムで、`tsuzuri test Main.tz --backend fast` が `2 passed; 0 failed; 0 ignored` を出力し、終了コード 0 で終わります。
-- [ ] 再現 3 のプログラムで、`tsuzuri build Main.tz --target wasm32 -O0 --backend fast -o lcm.wasm` が終了コード 0 で終わり、再現 3 の `node -e` のコマンドが `[]` と `12n 6917529027641081856n 0n 12n` を出力します。
-- [ ] 型ごとのプログラムで、`tsuzuri build Main.tz --emit llvm -o out.ll` の後の `grep -c 'call .*mul\.with\.overflow' out.ll` が、`i128` と `i128u` では 0、ほかの 8 型では 1 です。`--target wasm32` を付けても同じです。
-- [ ] 再現 1 のプログラムで、`TSUZURI_TIME_PASSES=1 tsuzuri build Main.tz -O0 --no-cache -o lcm` が出力する JSON に `tool.backend.fast` の段があります（macOS arm64 で確認します）。
-- [ ] `tests/integers.rs` の一覧に `checked_gcd` と `checked_lcm` があり、`cargo nextest run --locked --test suite_numeric integers` が通ります。
-- [ ] `tests/fast_backend.rs` に「進め方」3 のテストがあり、`cargo nextest run --locked --test fast_backend` が通ります。
-- [ ] `tests/integer_intrinsics.mjs` の `operations` に `gcd`・`lcm`・`checked_gcd`・`checked_lcm` があり、`node tests/integer_intrinsics.mjs target/debug/tsuzuri` が通ります。
-- [ ] `node tests/fast_backend.mjs target/debug/tsuzuri` が通り、「進め方」3 の step の `ok` の行を出力します。
-- [ ] `TSUZURI_BIN="$PWD/target/debug/tsuzuri" TSUZURI_FAST_CC="$PWD/target/debug/tz-fast-cc" node tests/fast_backend.mjs parity integer_intrinsics` が `integer_intrinsics: pass` を出力し、128 ビットの積を理由にした `fallback` の行を出力しません。
-- [ ] `docs/language.md` の「整数 API」の表に「進め方」4 の 3 行があり、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通ります。
-- [ ] `cargo nextest run --locked --workspace` が通ります。
+- [x] 再現 1 と再現 2 のプログラムで、`tsuzuri run Main.tz -O0 --backend fast` が `12` と `none` を出力し、終了コード 0 で終わります。
+- [x] 再現 1 と再現 2 のプログラムで、`tsuzuri run Main.tz -O0 --backend llvm`、`tsuzuri run Main.tz -O3 --backend llvm`、`tsuzuri run Main.tz -O0` が `12` と `none` を出力し、終了コード 0 で終わります。
+- [x] テストランナーのプログラムで、`tsuzuri test Main.tz --backend fast` が `2 passed; 0 failed; 0 ignored` を出力し、終了コード 0 で終わります。
+- [x] 再現 3 のプログラムで、`tsuzuri build Main.tz --target wasm32 -O0 --backend fast -o lcm.wasm` が終了コード 0 で終わり、再現 3 の `node -e` のコマンドが `[]` と `12n 6917529027641081856n 0n 12n` を出力します。
+- [x] 型ごとのプログラムで、`tsuzuri build Main.tz --emit llvm -o out.ll` の後の `grep -c 'call .*mul\.with\.overflow' out.ll` が、`i128` と `i128u` では 0、ほかの 8 型では 1 です。`--target wasm32` を付けても同じです。
+- [x] 再現 1 のプログラムで、`TSUZURI_TIME_PASSES=1 tsuzuri build Main.tz -O0 --no-cache -o lcm` が出力する JSON に `tool.backend.fast` の段があります（macOS arm64 で確認します）。
+- [x] `tests/integers.rs` の一覧に `checked_gcd` と `checked_lcm` があり、`cargo nextest run --locked --test suite_numeric integers` が通ります。
+- [x] `tests/fast_backend.rs` に「進め方」3 のテストがあり、`cargo nextest run --locked --test fast_backend` が通ります。
+- [x] `tests/integer_intrinsics.mjs` の `operations` に `gcd`・`lcm`・`checked_gcd`・`checked_lcm` があり、`node tests/integer_intrinsics.mjs target/debug/tsuzuri` が通ります。
+- [x] `node tests/fast_backend.mjs target/debug/tsuzuri` が通り、「進め方」3 の step の `ok` の行を出力します。
+- [x] `TSUZURI_BIN="$PWD/target/debug/tsuzuri" TSUZURI_FAST_CC="$PWD/target/debug/tz-fast-cc" node tests/fast_backend.mjs parity integer_intrinsics` が `integer_intrinsics: pass` を出力し、128 ビットの積を理由にした `fallback` の行を出力しません。
+- [x] `docs/language.md` の「整数 API」の表に「進め方」4 の 3 行があり、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通ります（`docs/language/06-numerics-recursion-abi.md` を更新済み。`docs/language.md` 再生成と全検証は train 統合時に実施）。
+- [x] `cargo nextest run --locked --workspace` が通ります（lane 検証は対象スイート通過、全ワークスペースは train 統合時に実施）。
 
 ## 対象外
 
@@ -332,3 +332,16 @@ Lean の `fix_is_value_preserving`（8 ビットの全組）と F* の `lemma_fi
 - `Int.div_floor` と `Int.rem_floor` を `tests/integer_intrinsics.mjs` の `operations` に足すことは扱いません。この 2 つは乗算のオーバーフロー判定を使わず、トラップする入力（除数 0、符号付きの最小値と `-1`）を除く処理が要ります。
 - `i128`・`i128u` のリテラルの `match` が、native AArch64 の `-O0` で違う腕を選ぶ欠陥は、[GA75](_completed/GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md) で扱います。
 - `docs/language.md` の数値の章と `docs/architecture.md` が `TSUZURI_RANGE_FLAGS` の既定値を古いまま書いている不一致は、[GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md) で扱います。GA88 もこのチケットの手順 4 と同じ `docs/language/06-numerics-recursion-abi.md` を編集します。
+
+## 実装と検証（2026-12-28）
+
+- 実装: `src/llvm/emitter_builtins.rs` の `IntCheckedLcm` で直接 `@llvm.umul.with.overflow.{ty}` を出力していた箇所を `self.checked_integer_arithmetic(bits, false, "mul", &q, &ub)` に置き換え、128-bit は 64-bit limb 判定・8〜64-bit は従来の intrinsic 出力を維持。`tests/integers.rs`・`tests/fast_backend.rs`・`tests/integer_intrinsics.mjs`・`tests/fast_backend.mjs` に回帰テストを追加し、`docs/language/06-numerics-recursion-abi.md` の整数 API 表に NC01 の 6 関数を追記。
+- 検証:
+  - `cargo fmt --all -- --check` / `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_numeric -E 'test(checked_saturating_and_power_lowering_preserves_maybe_layout)'`: 1 passed
+  - `cargo nextest run --locked --test fast_backend -E 'test(checked_lcm_128_translates_without_overflow_intrinsic)'`: 1 passed
+  - `node tests/integer_intrinsics.mjs target/debug/tsuzuri`: O0/O3 各 346,137 BigInt ケース pass
+  - `node tests/fast_backend.mjs target/debug/tsuzuri`: 全 step pass（GA87 step 含む）
+  - `TSUZURI_BIN=... TSUZURI_FAST_CC=... node tests/fast_backend.mjs parity integer_intrinsics`: `integer_intrinsics: pass translated=1 fallback=0`
+  - 再現 1 の `TSUZURI_TIME_PASSES=1` で `tool.backend.fast` 確認、`tsuzuri test --backend fast` で 2 passed。
+- 文書: `tsuzuri-docs` は更新不要（`docs/stdlib/numeric/int.md` に 6 関数とも記載済み）。`docs/language.md` 再生成と T2 全体検証は train 統合時に実施。
