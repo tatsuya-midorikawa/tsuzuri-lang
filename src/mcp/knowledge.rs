@@ -592,9 +592,9 @@ pub(crate) fn find(
         limit,
         ..find::Query::default()
     };
-    let (found, searched) = find::search(&view, &query)
+    let (found, searched, skipped) = find::search(&view, &query)
         .map_err(|error| ToolError(format!("cannot parse the type query: {}", error.0)))?;
-    let (rendered, _) = find::render(text, &query, &found, searched, None);
+    let (rendered, _) = find::render(text, &query, &found, searched, skipped, None);
     // The tool's argument is `limit`, at most 10.
     let rendered = rendered.replace(
         "; raise --limit (at most 100)\n",

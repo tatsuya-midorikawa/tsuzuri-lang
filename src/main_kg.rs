@@ -851,7 +851,7 @@ fn kg_find(arguments: &KgArguments, positional: &[String], usage: &str) -> Resul
         }
     };
     let view = query_view(arguments)?;
-    let (found, searched) = find::search(&view, &query).map_err(|error| {
+    let (found, searched, skipped) = find::search(&view, &query).map_err(|error| {
         command_line_error(
             DiagnosticKind::OptionInvalidValue,
             format!("cannot parse the type query: {}", error.0),
@@ -863,7 +863,7 @@ fn kg_find(arguments: &KgArguments, positional: &[String], usage: &str) -> Resul
         tsuzuri::kg::query::BUDGET_RANGE,
         "--budget must be an integer from 100 to 100000",
     )?;
-    let (text, rows) = find::render(&query_text, &query, &found, searched, budget);
+    let (text, rows) = find::render(&query_text, &query, &found, searched, skipped, budget);
     let output = tsuzuri::kg::query::Output { text, rows };
     print_output(&view, &output, arguments.json())?;
     Ok(EXIT_SUCCESS)

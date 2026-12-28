@@ -176,7 +176,7 @@ pub(crate) fn find_command(arguments: &[OsString]) -> ExitCode {
         module: options.module.clone(),
         limit: options.limit,
     };
-    let (found, searched) = match find::search(&view, &query) {
+    let (found, searched, skipped) = match find::search(&view, &query) {
         Ok(found) => found,
         Err(error) => {
             return usage(&bad_arguments(format!(
@@ -186,7 +186,14 @@ pub(crate) fn find_command(arguments: &[OsString]) -> ExitCode {
         }
     };
     let budget = tsuzuri::kg::query::BUDGET_RANGE.1;
-    let (text, rows) = find::render(&options.text(), &query, &found, searched, Some(budget));
+    let (text, rows) = find::render(
+        &options.text(),
+        &query,
+        &found,
+        searched,
+        skipped,
+        Some(budget),
+    );
     if let Err(error) = view.intact() {
         print_diagnostic(&error, Path::new("<command line>"), "", json);
         return ExitCode::from(EXIT_FAILURE);

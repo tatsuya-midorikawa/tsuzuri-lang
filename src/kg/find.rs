@@ -7,7 +7,9 @@
 //! query's parameters among the entry's, in order, with the extra count). A named type of an entry
 //! is the type node that its module, its `uses_type` edges or its namespace give, so that `A.Point`
 //! and `B.Point` stay apart; two names match when one is the other or ends with it after a `.` or
-//! `::`. The length of a fixed array is a literal or a variable bound once per match. A constraint (`=>`)
+//! `::`. The length of a fixed array or const type argument is a literal, a named constant, a
+//! parenthesized expression or a length variable bound once per match across `[T; N]` and const
+//! type arguments (`Buf<N>`). A constraint (`=>`)
 //! whose variable the match binds to a primitive type is checked with the checker's own rule for
 //! the builtin classes (`Float<i64>` fails), unless an instance node says otherwise; the other
 //! constraints are shown, not checked (the graph does not hold every instance).
@@ -26,14 +28,21 @@ pub const DEFAULT_LIMIT: usize = 20;
 enum Ty {
     /// A type variable or `_` (a fresh variable per occurrence), numbered.
     Var(usize),
+    /// A type-constructor variable applied to arguments: `'f<'a>`.
+    App(usize, Vec<Ty>),
     /// A named type with its arguments: `i64`, `Maybe<'a>`, `Shapes.Point`, or the ID of the type
     /// node that an entry's name resolves to.
     Named(String, Vec<Ty>),
+    /// A dynamic class object (`dyn Shape`, `dyn (Shape, Send)`), sorted and deduplicated.
+    Dyn(Vec<String>),
+    /// A constant length or const type argument: a literal (`"4"`), a named constant (`"SIZE"`,
+    /// `"P::Main.SIZE"`), or a whitespace-normalized parenthesized expression (`"(SIZE + 1)"`).
+    Const(String),
     Ref(Box<Ty>, bool),
     Array(Box<Ty>),
     View(Box<Ty>),
     List(Box<Ty>),
-    /// A fixed array and its length: a literal (`Named("4")`) or a variable (`N`).
+    /// A fixed array and its length: a constant (`Ty::Const`) or a length variable (`Ty::Var`).
     Fixed(Box<Ty>, Box<Ty>),
     Tuple(Vec<Ty>),
     /// An anonymous union `(A | B)` (A24): its members flattened and sorted by `member_key`, so
@@ -57,8 +66,27 @@ fn member_key(ty: &Ty) -> String {
     };
     match ty {
         Ty::Var(_) => "_".into(),
+        Ty::App(_, arguments) => format!("_<{}>", all(arguments, ", ")),
         Ty::Named(name, arguments) if arguments.is_empty() => last_segment(name).to_owned(),
         Ty::Named(name, arguments) => format!("{}<{}>", last_segment(name), all(arguments, ", ")),
+        Ty::Dyn(classes) => match classes.as_slice() {
+            [single] => format!("dyn {}", last_segment(single)),
+            _ => format!(
+                "dyn ({})",
+                classes
+                    .iter()
+                    .map(|class| last_segment(class))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        },
+        Ty::Const(text) => {
+            if text.starts_with('(') {
+                text.clone()
+            } else {
+                last_segment(text).to_owned()
+            }
+        }
         Ty::Ref(inner, mutable) => {
             format!(
                 "ref {}{}",
@@ -78,11 +106,28 @@ fn member_key(ty: &Ty) -> String {
     }
 }
 
+/// Context for parsing lengths and `const` type arguments: which parameter positions of a named
+/// type are `const`, and which names denote constants rather than length variables.
+struct ParseContext<'a> {
+    is_const_param: &'a dyn Fn(&str, usize) -> bool,
+    const_name: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl ParseContext<'static> {
+    fn plain() -> Self {
+        Self {
+            is_const_param: &|_, _| false,
+            const_name: &|_| None,
+        }
+    }
+}
+
 struct Parser<'a> {
     chars: Vec<char>,
     at: usize,
     variables: &'a mut BTreeMap<String, usize>,
     next: &'a mut usize,
+    ctx: &'a ParseContext<'a>,
 }
 
 impl Parser<'_> {
@@ -131,14 +176,22 @@ impl Parser<'_> {
         id
     }
 
-    /// A name, qualified with `.` or `::`; it stops before `..`, which ends a view (`[i64..]`).
+    /// A name, qualified with `.` or `::`; it stops before `..` (which ends a view `[i64..]`)
+    /// and before a single `:` (as in `const N: i64`).
     fn name(&mut self) -> Option<String> {
         self.skip();
         let start = self.at;
         while let Some(&c) = self.chars.get(self.at) {
+            if c == ':' {
+                if self.chars.get(self.at + 1) == Some(&':') {
+                    self.at += 2;
+                    continue;
+                }
+                break;
+            }
             let part = match c {
                 '.' => self.chars.get(self.at + 1) != Some(&'.'),
-                _ => c.is_alphanumeric() || c == '_' || c == ':' || c == '#',
+                _ => c.is_alphanumeric() || c == '_' || c == '#',
             };
             if !part {
                 break;
@@ -202,6 +255,83 @@ impl Parser<'_> {
         })
     }
 
+    /// Reads a parenthesized const expression after its opening `(` has been consumed.
+    fn paren_const_expr(&mut self) -> Option<String> {
+        let start = self.at;
+        let mut depth = 1usize;
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        while let Some(&c) = self.chars.get(self.at) {
+            self.at += 1;
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match c {
+                '"' | '\'' => quote = Some(c),
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let raw: String = self.chars[start..self.at - 1].iter().collect();
+                        let normalized = super::brief::norm(&raw);
+                        return (!normalized.is_empty()).then(|| format!("({normalized})"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Reads a fixed-array length or `const` type argument: a literal, a named constant, a
+    /// parenthesized expression `(expr)`, a `const N: T` parameter declaration, `_`, `'n`, or a
+    /// length variable `N`.
+    fn length(&mut self) -> Option<Ty> {
+        self.skip();
+        if self.eat("const") {
+            let name = self.name()?;
+            if self.eat(":") {
+                let _ = self.function()?;
+            }
+            return Some(Ty::Var(self.variable(format!(";{name}"))));
+        }
+        if self.eat("'") {
+            let name = self.name()?;
+            return Some(Ty::Var(self.variable(name)));
+        }
+        if self.eat("(") {
+            return self.paren_const_expr().map(Ty::Const);
+        }
+        if self.eat("-") {
+            let digits = self.name()?;
+            return digits
+                .chars()
+                .all(|c| c.is_ascii_digit())
+                .then(|| Ty::Const(format!("-{digits}")));
+        }
+        let name = self.name()?;
+        if name == "_" {
+            return Some(Ty::Var(self.fresh()));
+        }
+        if name.starts_with(|c: char| c.is_ascii_digit()) || name == "true" || name == "false" {
+            return Some(Ty::Const(name));
+        }
+        if let Some(resolved) = (self.ctx.const_name)(&name) {
+            return Some(Ty::Const(resolved));
+        }
+        if name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+            return Some(Ty::Var(self.variable(format!(";{name}"))));
+        }
+        None
+    }
+
     fn atom(&mut self) -> Option<Ty> {
         self.skip();
         if self.eat("ref") {
@@ -213,6 +343,23 @@ impl Parser<'_> {
         }
         if self.eat("pure") {
             return self.atom();
+        }
+        if self.eat("dyn") {
+            let mut classes = Vec::new();
+            if self.eat("(") {
+                classes.push(self.name()?);
+                while self.eat(",") {
+                    classes.push(self.name()?);
+                }
+                if !self.eat(")") {
+                    return None;
+                }
+            } else {
+                classes.push(self.name()?);
+            }
+            classes.sort_by(|a, b| (last_segment(a), a).cmp(&(last_segment(b), b)));
+            classes.dedup();
+            return Some(Ty::Dyn(classes));
         }
         if self.eat("fn()") {
             // The result is a whole type, as in the compiler: `fn() -> A -> B` returns `A -> B`.
@@ -230,13 +377,7 @@ impl Parser<'_> {
                 return self.eat("]").then(|| Ty::View(Box::new(element)));
             }
             if self.eat(";") {
-                let length = self.name()?;
-                // `N` is a length variable (apart from the type variable `'N`), `4` a length.
-                let length = if length.starts_with(char::is_alphabetic) {
-                    Ty::Var(self.variable(format!(";{length}")))
-                } else {
-                    Ty::Named(length, Vec::new())
-                };
+                let length = self.length()?;
                 return self
                     .eat("]")
                     .then(|| Ty::Fixed(Box::new(element), Box::new(length)));
@@ -252,7 +393,18 @@ impl Parser<'_> {
         }
         if self.eat("'") {
             let name = self.name()?;
-            return Some(Ty::Var(self.variable(name)));
+            let id = self.variable(name);
+            if self.eat("<") {
+                let mut arguments = vec![self.function()?];
+                while self.eat(",") {
+                    arguments.push(self.function()?);
+                }
+                if !self.eat(">") {
+                    return None;
+                }
+                return Some(Ty::App(id, arguments));
+            }
+            return Some(Ty::Var(id));
         }
         if self.eat("_") {
             return Some(Ty::Var(self.fresh()));
@@ -260,9 +412,18 @@ impl Parser<'_> {
         let name = self.name()?;
         let mut arguments = Vec::new();
         if self.eat("<") {
-            arguments.push(self.function()?);
-            while self.eat(",") {
-                arguments.push(self.function()?);
+            let mut arg_index = 0;
+            loop {
+                let arg = if (self.ctx.is_const_param)(&name, arg_index) {
+                    self.length()?
+                } else {
+                    self.function()?
+                };
+                arguments.push(arg);
+                arg_index += 1;
+                if !self.eat(",") {
+                    break;
+                }
             }
             if !self.eat(">") {
                 return None;
@@ -285,14 +446,182 @@ fn same_name(a: &str, b: &str) -> bool {
     ends_with_name(a, b) || ends_with_name(b, a)
 }
 
-/// The types of a graph (records, unions, aliases and handles) by the last segment of their IDs.
+/// Whether two `dyn` class sets match element-for-element via `same_name`, ignoring order.
+fn same_dyn(xs: &[String], ys: &[String]) -> bool {
+    fn match_all(xs: &[String], ys: &[String], used: &mut [bool]) -> bool {
+        let Some((first, rest)) = xs.split_first() else {
+            return true;
+        };
+        for (index, y) in ys.iter().enumerate() {
+            if !used[index] && same_name(first, y) {
+                used[index] = true;
+                if match_all(rest, ys, used) {
+                    return true;
+                }
+                used[index] = false;
+            }
+        }
+        false
+    }
+    xs.len() == ys.len() && match_all(xs, ys, &mut vec![false; ys.len()])
+}
+
+/// Whether two constant lengths or const expressions match.
+fn same_const(a: &str, b: &str) -> bool {
+    if a.starts_with('(') || b.starts_with('(') {
+        a == b
+    } else {
+        same_name(a, b)
+    }
+}
+
+/// Which parameter positions in a type signature such as `record SmallVec<'a, const N: i64>` are
+/// `const` parameters.
+fn const_param_positions(signature: &str) -> Vec<bool> {
+    let head = signature
+        .split(['{', '='])
+        .next()
+        .unwrap_or(signature)
+        .trim();
+    let Some(open) = head.find('<') else {
+        return Vec::new();
+    };
+    let rest = &head[open + 1..];
+    let mut depth = 0i32;
+    let mut close = None;
+    for (index, c) in rest.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => {
+                if depth == 0 {
+                    close = Some(index);
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return Vec::new();
+    };
+    let inner = &rest[..close];
+    let mut positions = Vec::new();
+    let mut start = 0;
+    let mut nested = 0i32;
+    for (index, c) in inner.char_indices() {
+        match c {
+            '<' | '(' | '[' => nested += 1,
+            '>' | ')' | ']' => nested -= 1,
+            ',' if nested == 0 => {
+                positions.push(inner[start..index].trim_start().starts_with("const "));
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    positions.push(inner[start..].trim_start().starts_with("const "));
+    positions
+}
+
+/// Knowledge-graph metadata shared while parsing queries and entries: which type parameters are
+/// `const`, and which names denote `const` declarations.
+struct Schema {
+    const_params: BTreeMap<String, Vec<bool>>,
+    module_consts: BTreeMap<String, BTreeSet<String>>,
+    all_const_names: BTreeSet<String>,
+    const_ids: BTreeSet<String>,
+}
+
+impl Schema {
+    fn of(view: &KgView) -> Self {
+        let mut const_params = BTreeMap::new();
+        let mut module_consts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut all_const_names = BTreeSet::new();
+        let mut const_ids = BTreeSet::new();
+        for (data, is_std) in [
+            view.project().map(|d| (d, false)),
+            view.std().map(|d| (d, true)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for node in &data.nodes {
+                if matches!(node.kind.as_str(), "record" | "union" | "alias" | "handle") {
+                    let flags = const_param_positions(&node.signature);
+                    if flags.iter().any(|is_const| *is_const) {
+                        const_params.insert(node.id.clone(), flags);
+                    }
+                } else if node.kind == "const" {
+                    module_consts
+                        .entry(node.module.clone())
+                        .or_default()
+                        .insert(node.name.clone());
+                    if !is_std || node.public {
+                        all_const_names.insert(last_segment(&node.id).to_owned());
+                        const_ids.insert(node.id.clone());
+                    }
+                }
+            }
+        }
+        Self {
+            const_params,
+            module_consts,
+            all_const_names,
+            const_ids,
+        }
+    }
+
+    fn is_const_param_id(&self, id: &str, index: usize) -> bool {
+        if let Some(flags) = self.const_params.get(id) {
+            return flags.get(index).copied().unwrap_or(false);
+        }
+        self.const_params
+            .iter()
+            .any(|(known, flags)| ends_with_name(known, id) && flags.get(index) == Some(&true))
+    }
+
+    fn entry_const(&self, module: &str, name: &str) -> Option<String> {
+        if name.contains('.') || name.contains("::") {
+            if let Some((namespace, _)) = module.rsplit_once("::") {
+                let candidate = format!("{namespace}::{name}");
+                if self.const_ids.contains(&candidate) {
+                    return Some(candidate);
+                }
+            }
+            return Some(name.to_owned());
+        }
+        if self
+            .module_consts
+            .get(module)
+            .is_some_and(|names| names.contains(name))
+        {
+            return Some(format!("{module}.{name}"));
+        }
+        None
+    }
+
+    fn query_const(&self, name: &str) -> Option<String> {
+        if name.contains('.') || name.contains("::") || self.all_const_names.contains(name) {
+            Some(name.to_owned())
+        } else {
+            None
+        }
+    }
+}
+
+/// The types and classes of a graph (records, unions, aliases, handles and classes) by the last
+/// segment of their IDs.
 struct Types<'a>(BTreeMap<&'a str, Vec<&'a str>>);
 
 impl<'a> Types<'a> {
     fn of(data: &'a KgData) -> Self {
         let mut types: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for node in &data.nodes {
-            if matches!(node.kind.as_str(), "record" | "union" | "alias" | "handle") {
+            if matches!(
+                node.kind.as_str(),
+                "record" | "union" | "alias" | "handle" | "class"
+            ) {
                 types
                     .entry(last_segment(&node.id))
                     .or_default()
@@ -343,7 +672,15 @@ fn qualify(ty: Ty, resolve: &dyn Fn(&str) -> String) -> Ty {
         |types: Vec<Ty>| -> Vec<Ty> { types.into_iter().map(|ty| qualify(ty, resolve)).collect() };
     match ty {
         Ty::Var(id) => Ty::Var(id),
+        Ty::App(id, arguments) => Ty::App(id, all(arguments)),
         Ty::Named(name, arguments) => Ty::Named(resolve(&name), all(arguments)),
+        Ty::Dyn(classes) => {
+            let mut classes: Vec<String> = classes.into_iter().map(|c| resolve(&c)).collect();
+            classes.sort_by(|a, b| (last_segment(a), a).cmp(&(last_segment(b), b)));
+            classes.dedup();
+            Ty::Dyn(classes)
+        }
+        Ty::Const(text) => Ty::Const(text),
         Ty::Ref(inner, mutable) => Ty::Ref(Box::new(qualify(*inner, resolve)), mutable),
         Ty::Array(inner) => Ty::Array(Box::new(qualify(*inner, resolve))),
         Ty::View(inner) => Ty::View(Box::new(qualify(*inner, resolve))),
@@ -358,7 +695,12 @@ fn qualify(ty: Ty, resolve: &dyn Fn(&str) -> String) -> Ty {
 }
 
 /// The type of `text`, with its variables numbered from `next`.
-fn parse(text: &str, next: &mut usize, variables: &mut BTreeMap<String, usize>) -> Option<Ty> {
+fn parse_with(
+    text: &str,
+    next: &mut usize,
+    variables: &mut BTreeMap<String, usize>,
+    ctx: &ParseContext<'_>,
+) -> Option<Ty> {
     // A signature's constraints come before `=>`; the search does not check them.
     let text = match text.rfind("=>") {
         Some(at) if !text[..at].contains("->") => &text[at + 2..],
@@ -369,10 +711,15 @@ fn parse(text: &str, next: &mut usize, variables: &mut BTreeMap<String, usize>) 
         at: 0,
         variables,
         next,
+        ctx,
     };
     let ty = parser.function()?;
     parser.skip();
     (parser.at >= parser.chars.len()).then_some(ty)
+}
+
+fn parse(text: &str, next: &mut usize, variables: &mut BTreeMap<String, usize>) -> Option<Ty> {
+    parse_with(text, next, variables, &ParseContext::plain())
 }
 
 /// Unification with one substitution for both sides.
@@ -382,21 +729,44 @@ struct Subst(BTreeMap<usize, Ty>);
 impl Subst {
     fn resolve(&self, ty: &Ty) -> Ty {
         let mut ty = ty.clone();
-        while let Ty::Var(id) = ty {
-            match self.0.get(&id) {
-                Some(bound) => ty = bound.clone(),
-                None => break,
+        loop {
+            match ty {
+                Ty::Var(id) => match self.0.get(&id) {
+                    Some(bound) => ty = bound.clone(),
+                    None => return Ty::Var(id),
+                },
+                Ty::App(id, args) => match self.resolve(&Ty::Var(id)) {
+                    Ty::Var(next_id) => return Ty::App(next_id, args),
+                    Ty::Named(name, tail)
+                        if name == "$Array" && tail.is_empty() && args.len() == 1 =>
+                    {
+                        return Ty::Array(Box::new(args.into_iter().next().unwrap()));
+                    }
+                    Ty::Named(name, tail)
+                        if name == "$List" && tail.is_empty() && args.len() == 1 =>
+                    {
+                        return Ty::List(Box::new(args.into_iter().next().unwrap()));
+                    }
+                    Ty::Named(name, tail) => {
+                        let mut full = args;
+                        full.extend(tail);
+                        return Ty::Named(name, full);
+                    }
+                    _ => return Ty::App(id, args),
+                },
+                other => return other,
             }
         }
-        ty
     }
 
     fn occurs(&self, id: usize, ty: &Ty) -> bool {
         match self.resolve(ty) {
             Ty::Var(other) => other == id,
+            Ty::App(other, args) => other == id || args.iter().any(|arg| self.occurs(id, arg)),
             Ty::Named(_, args) | Ty::Tuple(args) | Ty::Union(args) => {
                 args.iter().any(|arg| self.occurs(id, arg))
             }
+            Ty::Dyn(_) | Ty::Const(_) => false,
             Ty::Ref(inner, _) | Ty::Array(inner) | Ty::View(inner) | Ty::List(inner) => {
                 self.occurs(id, &inner)
             }
@@ -425,11 +795,18 @@ impl Subst {
     fn each_variable(&self, ty: &Ty, visit: &mut dyn FnMut(usize)) {
         match self.shallow(ty) {
             Ty::Var(id) => visit(*id),
+            Ty::App(id, args) => {
+                self.each_variable(&Ty::Var(*id), visit);
+                for arg in args {
+                    self.each_variable(arg, visit);
+                }
+            }
             Ty::Named(_, types) | Ty::Tuple(types) | Ty::Union(types) => {
                 for ty in types {
                     self.each_variable(ty, visit);
                 }
             }
+            Ty::Dyn(_) | Ty::Const(_) => {}
             Ty::Ref(inner, _) | Ty::Array(inner) | Ty::View(inner) | Ty::List(inner) => {
                 self.each_variable(inner, visit);
             }
@@ -454,7 +831,25 @@ impl Subst {
         match self.shallow(ty) {
             Ty::Var(id) if alone(*id) => Ty::Var(usize::MAX),
             Ty::Var(id) => Ty::Var(*id),
+            Ty::App(id, args) => match self.shallow(&Ty::Var(*id)) {
+                Ty::Var(bound) => {
+                    Ty::App(if alone(*bound) { usize::MAX } else { *bound }, all(args))
+                }
+                _ => match self.resolve(ty) {
+                    Ty::App(resolved_id, resolved_args) => Ty::App(
+                        if alone(resolved_id) {
+                            usize::MAX
+                        } else {
+                            resolved_id
+                        },
+                        all(&resolved_args),
+                    ),
+                    resolved => self.shape(&resolved, alone),
+                },
+            },
             Ty::Named(name, arguments) => Ty::Named(name.clone(), all(arguments)),
+            Ty::Dyn(classes) => Ty::Dyn(classes.clone()),
+            Ty::Const(text) => Ty::Const(text.clone()),
             Ty::Ref(inner, mutable) => Ty::Ref(one(inner), *mutable),
             Ty::Array(inner) => Ty::Array(one(inner)),
             Ty::View(inner) => Ty::View(one(inner)),
@@ -709,6 +1104,7 @@ impl Subst {
             goals.extend(xs.into_iter().zip(ys).rev().map(|(x, y)| Goal::Same(x, y)));
         };
         match (self.resolve(&a), self.resolve(&b)) {
+            (Ty::App(f, _), _) | (_, Ty::App(f, _)) if self.0.contains_key(&f) => false,
             (Ty::Var(x), Ty::Var(y)) if x == y => true,
             (Ty::Var(x), other) | (other, Ty::Var(x)) => {
                 if self.occurs(x, &other) {
@@ -723,6 +1119,48 @@ impl Subst {
                     pairs(goals, xs, ys);
                 }
                 agree
+            }
+            (Ty::Dyn(xs), Ty::Dyn(ys)) => same_dyn(&xs, &ys),
+            (Ty::Const(x), Ty::Const(y)) => same_const(&x, &y),
+            (Ty::App(f, xs), Ty::App(g, ys)) => {
+                let agree = xs.len() == ys.len();
+                if agree {
+                    pairs(goals, xs, ys);
+                    if f != g {
+                        goals.push(Goal::Same(Ty::Var(f), Ty::Var(g)));
+                    }
+                }
+                agree
+            }
+            (Ty::App(f, xs), Ty::Named(name, mut ys))
+            | (Ty::Named(name, mut ys), Ty::App(f, xs)) => {
+                if ys.len() < xs.len() {
+                    return false;
+                }
+                let tail = ys.split_off(xs.len());
+                let ctor = Ty::Named(name, tail);
+                if self.occurs(f, &ctor) {
+                    return false;
+                }
+                self.0.insert(f, ctor);
+                pairs(goals, xs, ys);
+                true
+            }
+            (Ty::App(f, mut xs), Ty::Array(elem)) | (Ty::Array(elem), Ty::App(f, mut xs)) => {
+                if xs.len() != 1 {
+                    return false;
+                }
+                self.0.insert(f, Ty::Named("$Array".into(), Vec::new()));
+                goals.push(Goal::Same(xs.pop().unwrap(), *elem));
+                true
+            }
+            (Ty::App(f, mut xs), Ty::List(elem)) | (Ty::List(elem), Ty::App(f, mut xs)) => {
+                if xs.len() != 1 {
+                    return false;
+                }
+                self.0.insert(f, Ty::Named("$List".into(), Vec::new()));
+                goals.push(Goal::Same(xs.pop().unwrap(), *elem));
+                true
             }
             (Ty::Ref(x, m), Ty::Ref(y, n)) => {
                 if m == n {
@@ -953,6 +1391,7 @@ fn owner_type(
     member: &Node,
     next: &mut usize,
     variables: &mut BTreeMap<String, usize>,
+    ctx: &ParseContext<'_>,
 ) -> (String, Ty) {
     let owner = member.id.rsplit_once('.').map_or("", |(owner, _)| owner);
     let name = last_segment(owner).to_owned();
@@ -962,16 +1401,22 @@ fn owner_type(
         .and_then(|node| node.signature.split_once(' '))
         .map(|(_, rest)| rest.split('{').next().unwrap_or(rest).trim().to_owned())
         .filter(|text| !text.is_empty());
-    match declared.and_then(|text| Some((parse(&text, next, variables)?, text))) {
+    match declared.and_then(|text| Some((parse_with(&text, next, variables, ctx)?, text))) {
         Some((Ty::Named(_, arguments), text)) => (text, Ty::Named(owner.to_owned(), arguments)),
         Some((ty, text)) => (text, ty),
         None => (name, Ty::Named(owner.to_owned(), Vec::new())),
     }
 }
 
-fn entries<'a>(data: &'a KgData, origin: &'static str, next: &mut usize) -> Vec<Entry<'a>> {
+fn entries<'a>(
+    data: &'a KgData,
+    origin: &'static str,
+    schema: &Schema,
+    next: &mut usize,
+) -> (Vec<Entry<'a>>, Vec<&'a str>) {
     let types = Types::of(data);
     let mut found = Vec::new();
+    let mut skipped = Vec::new();
     for node in &data.nodes {
         if node.name.starts_with('$') || (origin == "std" && !node.public) {
             continue;
@@ -985,8 +1430,17 @@ fn entries<'a>(data: &'a KgData, origin: &'static str, next: &mut usize) -> Vec<
             .map(|edge| edge.to.as_str())
             .collect();
         let resolve = |name: &str| types.resolve(name, &node.module, &used);
+        let is_const_param = |name: &str, index: usize| {
+            let resolved = resolve(name);
+            schema.is_const_param_id(&resolved, index)
+        };
+        let const_name = |name: &str| schema.entry_const(&node.module, name);
+        let ctx = ParseContext {
+            is_const_param: &is_const_param,
+            const_name: &const_name,
+        };
         let typed = |text: &str, next: &mut usize, variables: &mut BTreeMap<String, usize>| {
-            parse(text, next, variables).map(|ty| qualify(ty, &resolve))
+            parse_with(text, next, variables, &ctx).map(|ty| qualify(ty, &resolve))
         };
         let mut variables = BTreeMap::new();
         let mut constraints = Vec::new();
@@ -1017,7 +1471,7 @@ fn entries<'a>(data: &'a KgData, origin: &'static str, next: &mut usize) -> Vec<
                 (kind, parameters, result, text)
             }
             "field" => {
-                let (record, owner) = owner_type(data, node, next, &mut variables);
+                let (record, owner) = owner_type(data, node, next, &mut variables, &ctx);
                 let result = node
                     .result
                     .as_deref()
@@ -1030,7 +1484,7 @@ fn entries<'a>(data: &'a KgData, origin: &'static str, next: &mut usize) -> Vec<
                 )
             }
             "case" => {
-                let (union, owner) = owner_type(data, node, next, &mut variables);
+                let (union, owner) = owner_type(data, node, next, &mut variables, &ctx);
                 let parameters = match node.result.as_deref() {
                     Some(payload) => typed(payload, next, &mut variables).map(|ty| vec![ty]),
                     None => Some(Vec::new()),
@@ -1044,6 +1498,7 @@ fn entries<'a>(data: &'a KgData, origin: &'static str, next: &mut usize) -> Vec<
             _ => continue,
         };
         let (Some(parameters), Some(result)) = (parameters, result) else {
+            skipped.push(node.module.as_str());
             continue;
         };
         found.push(Entry {
@@ -1056,7 +1511,7 @@ fn entries<'a>(data: &'a KgData, origin: &'static str, next: &mut usize) -> Vec<
             constraints,
         });
     }
-    found
+    (found, skipped)
 }
 
 /// What the search looks for.
@@ -1188,13 +1643,20 @@ pub fn has_module(view: &KgView, module: &str) -> bool {
         })
 }
 
-/// The matches of `query` among the project's and std's function-like nodes, and the number of
-/// entries searched.
-pub fn search(view: &KgView, query: &Query) -> Result<(Vec<Match>, usize), QueryTypeError> {
+/// The matches of `query` among the project's and std's function-like nodes, the number of
+/// entries searched, and the number of declarations whose types could not be parsed.
+pub fn search(view: &KgView, query: &Query) -> Result<(Vec<Match>, usize, usize), QueryTypeError> {
+    let schema = Schema::of(view);
+    let is_const_param = |name: &str, index: usize| schema.is_const_param_id(name, index);
+    let const_name = |name: &str| schema.query_const(name);
+    let query_ctx = ParseContext {
+        is_const_param: &is_const_param,
+        const_name: &const_name,
+    };
     let mut next = 0;
     let mut variables = BTreeMap::new();
     let parse_query = |text: &str, next: &mut usize, variables: &mut BTreeMap<String, usize>| {
-        parse(text, next, variables)
+        parse_with(text, next, variables, &query_ctx)
             .ok_or_else(|| QueryTypeError(format!("cannot parse the type '{text}'")))
     };
     let whole = match &query.text {
@@ -1211,19 +1673,31 @@ pub fn search(view: &KgView, query: &Query) -> Result<(Vec<Match>, usize), Query
         .map(|text| parse_query(text, &mut next, &mut variables))
         .collect::<Result<Vec<_>, _>>()?;
     let mut all = Vec::new();
+    let mut skipped_modules = Vec::new();
     if let Some(data) = view.project() {
-        all.extend(entries(data, "user", &mut next));
+        let (found_entries, found_skipped) = entries(data, "user", &schema, &mut next);
+        all.extend(found_entries);
+        skipped_modules.extend(found_skipped);
     }
     if let Some(data) = view.std() {
-        all.extend(entries(data, "std", &mut next));
+        let (found_entries, found_skipped) = entries(data, "std", &schema, &mut next);
+        all.extend(found_entries);
+        skipped_modules.extend(found_skipped);
     }
-    let module_matches = |entry: &Entry<'_>| match &query.module {
+    let module_matches = |module: &str| match &query.module {
         None => true,
-        Some(module) => module_named(&entry.node.module, module),
+        Some(wanted) => module_named(module, wanted),
     };
+    let skipped = skipped_modules
+        .iter()
+        .filter(|module| module_matches(module))
+        .count();
     let mut searched = 0;
     let mut matches: BTreeMap<(usize, usize, String, usize), Match> = BTreeMap::new();
-    for entry in all.iter().filter(|entry| module_matches(entry)) {
+    for entry in all
+        .iter()
+        .filter(|entry| module_matches(&entry.node.module))
+    {
         searched += 1;
         let tier = match &whole {
             Some(Ty::Function(parameters, result)) => tier_of(entry, parameters, result, view),
@@ -1258,7 +1732,7 @@ pub fn search(view: &KgView, query: &Query) -> Result<(Vec<Match>, usize), Query
             found.push(item);
         }
     }
-    Ok((found, searched))
+    Ok((found, searched, skipped))
 }
 
 /// The text and JSON Lines of a search.
@@ -1269,6 +1743,7 @@ pub fn render(
     query: &Query,
     found: &[Match],
     searched: usize,
+    skipped: usize,
     budget: Option<usize>,
 ) -> (String, Vec<String>) {
     let shown: Vec<&Match> = found.iter().take(query.limit).collect();
@@ -1295,6 +1770,13 @@ pub fn render(
             LIMIT_RANGE.1
         ));
     }
+    if skipped > 0 {
+        footer.push(if skipped == 1 {
+            "1 declaration has a type that find cannot read".to_owned()
+        } else {
+            format!("{skipped} declarations have types that find cannot read")
+        });
+    }
     let text = super::query::listing(
         &header,
         items,
@@ -1320,16 +1802,17 @@ pub fn render(
             object.finish()
         })
         .collect();
-    rows.push(
-        Object::new()
-            .string("event", "summary")
-            .string("query", query_text)
-            .uint("matches", found.len())
-            .uint("shown", shown.len())
-            .uint("limit", query.limit)
-            .uint("searched", searched)
-            .finish(),
-    );
+    let mut summary = Object::new()
+        .string("event", "summary")
+        .string("query", query_text)
+        .uint("matches", found.len())
+        .uint("shown", shown.len())
+        .uint("limit", query.limit)
+        .uint("searched", searched);
+    if skipped > 0 {
+        summary = summary.uint("skipped", skipped);
+    }
+    rows.push(summary.finish());
     (text, rows)
 }
 
@@ -1950,5 +2433,112 @@ mod tests {
         assert!(Subst::default().unify(&other, &apart));
         assert!(Subst::default().unify(&ty("[i64; N] -> 'N"), &ty("[i64; 4] -> string")));
         assert!(!Subst::default().unify(&ty("[i64; 4]"), &ty("[i64; 5]")));
+    }
+
+    #[test]
+    fn gc92_dyn_hkt_const_expr_and_skipped_rendering() {
+        let unifies = |left: &str, right: &str| {
+            let mut next = 0;
+            let left = parse(left, &mut next, &mut BTreeMap::new()).unwrap();
+            let right = parse(right, &mut next, &mut BTreeMap::new()).unwrap();
+            Subst::default().unify(&left, &right)
+        };
+        assert!(unifies(
+            "ref dyn Shape -> i64",
+            "ref dyn P::Shape.Shape -> i64"
+        ));
+        assert!(unifies("dyn (Shape, Send)", "dyn (Send, P::Shape.Shape)"));
+        assert!(!unifies("ref dyn Shape -> i64", "ref dyn Other -> i64"));
+        assert!(unifies(
+            "('a -> 'a) -> 'f<'a> -> 'f<'a>",
+            "(i64 -> i64) -> Maybe<i64> -> Maybe<i64>"
+        ));
+        assert!(unifies(
+            "('a -> 'a) -> 'f<'a> -> 'f<'a>",
+            "(i64 -> i64) -> [i64] -> [i64]"
+        ));
+        assert!(unifies(
+            "('a -> 'a) -> 'f<'a> -> 'f<'a>",
+            "(i64 -> i64) -> [|i64|] -> [|i64|]"
+        ));
+        assert!(unifies(
+            "('a -> 'a) -> 'f<'a> -> 'f<'a>",
+            "(i64 -> i64) -> Result<i64, string> -> Result<i64, string>"
+        ));
+        assert!(!unifies(
+            "('a -> 'a) -> 'f<'a> -> 'f<'a>",
+            "(i64 -> i64) -> Maybe<i64> -> [i64]"
+        ));
+        assert!(!unifies(
+            "('a -> 'a) -> 'f<'a> -> 'f<'a>",
+            "(i64 -> i64) -> Result<i64, string> -> Result<i64, i64>"
+        ));
+        assert!(unifies(
+            "ref [i64; (SIZE + 1)] -> i64",
+            "ref [i64; (  SIZE   +  1 )] -> i64"
+        ));
+        assert!(unifies(
+            "ref [i64; (SIZE + 1)] -> i64",
+            "ref [i64; N] -> i64"
+        ));
+        assert!(unifies(
+            "ref [i64; (SIZE + 1)] -> i64",
+            "ref [i64; _] -> i64"
+        ));
+        assert!(!unifies("'f -> ('f<i64> | bool)", "[i64] -> (i64 | bool)"));
+        assert!(!unifies(
+            "'f -> ('f<i64> | bool)",
+            "[i64] -> ([i64] | bool)"
+        ));
+        assert!(!unifies(
+            "ref [i64; (SIZE + 1)] -> i64",
+            "ref [i64; (SIZE + 2)] -> i64"
+        ));
+        let const_ctx = ParseContext {
+            const_name: &|name| (name == "_SIZE").then(|| "Main._SIZE".into()),
+            ..ParseContext::plain()
+        };
+        let mut next = 0;
+        let parsed_const = parse_with(
+            "ref [i64; _SIZE] -> i64",
+            &mut next,
+            &mut BTreeMap::new(),
+            &const_ctx,
+        )
+        .unwrap();
+        let parsed_wild = parse_with(
+            "ref [i64; _] -> i64",
+            &mut next,
+            &mut BTreeMap::new(),
+            &const_ctx,
+        )
+        .unwrap();
+        let parsed_other = parse_with(
+            "ref [i64; 4] -> i64",
+            &mut next,
+            &mut BTreeMap::new(),
+            &const_ctx,
+        )
+        .unwrap();
+        assert!(Subst::default().unify(&parsed_const, &parsed_const));
+        assert!(Subst::default().unify(&parsed_const, &parsed_wild));
+        assert!(!Subst::default().unify(&parsed_const, &parsed_other));
+        let query = Query {
+            text: Some("'q".into()),
+            limit: 20,
+            ..Query::default()
+        };
+        let (text1, rows1) = render("'q", &query, &[], 4, 1, None);
+        assert!(
+            text1.contains("1 declaration has a type that find cannot read"),
+            "{text1}"
+        );
+        assert!(rows1.last().unwrap().contains("\"skipped\":1"), "{rows1:?}");
+        let (text2, rows2) = render("'q", &query, &[], 4, 2, None);
+        assert!(
+            text2.contains("2 declarations have types that find cannot read"),
+            "{text2}"
+        );
+        assert!(rows2.last().unwrap().contains("\"skipped\":2"), "{rows2:?}");
     }
 }

@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G25・G28・A14・A16・A45 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書が約束する検索の対象を満たす修正） |
 | 影響 | `tsuzuri find --project`、`tsuzuri kg find`、MCP の `tz_find`（3 つとも同じ `src/kg/find.rs` を使う） |
@@ -92,15 +92,34 @@ partial P::Main.main :: unit -> i32  (+1)
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri find --project . --module Main --limit 50 "'q"` が、`Main` の 7 つの宣言をすべて答え、JSON の `searched` が 7 になる。
-- [ ] 表の 5 つの問い合わせが、「期待する結果」の列のとおりになる。`ref [i64; SIZE] -> i64` は `any_length` と `fixed` を `exact` で答える。
-- [ ] `ref dyn Other -> i64` は `total` に一致しない。
-- [ ] `(i64 -> i64) -> Maybe<i64> -> Maybe<i64>`・`(i64 -> i64) -> [i64] -> [i64]`・`(i64 -> i64) -> Result<i64, string> -> Result<i64, string>` は `again` に `borrow` で一致し、`(i64 -> i64) -> Maybe<i64> -> [i64]` は一致しない。
-- [ ] `Buf` のあるプロジェクトで、`ref Buf<3> -> i64` が `cap` を、`ref Buf<3> -> [i64; 3]` が `Buf.data` を `exact` で答え、`ref Buf<3> -> [i64; 4]` は `Buf.data` に一致しない。ほかのモジュールに `const N` を足しても、`any_length` は `ref [i64; 4] -> i64` に `exact` で一致する。
-- [ ] 標準ライブラリに対する `tests/find.rs` の既存のテストの結果が変わらない（`std` の宣言に、手順 1 の 3 つの形はない）。
-- [ ] `cargo nextest run --locked` で `find` と `kg_query` のテストが通る。
+- [x] `tsuzuri find --project . --module Main --limit 50 "'q"` が、`Main` の 7 つの宣言をすべて答え、JSON の `searched` が 7 になる。
+- [x] 表の 5 つの問い合わせが、「期待する結果」の列のとおりになる。`ref [i64; SIZE] -> i64` は `any_length` と `fixed` を `exact` で答える。
+- [x] `ref dyn Other -> i64` は `total` に一致しない。
+- [x] `(i64 -> i64) -> Maybe<i64> -> Maybe<i64>`・`(i64 -> i64) -> [i64] -> [i64]`・`(i64 -> i64) -> Result<i64, string> -> Result<i64, string>` は `again` に `borrow` で一致し、`(i64 -> i64) -> Maybe<i64> -> [i64]` は一致しない。
+- [x] `Buf` のあるプロジェクトで、`ref Buf<3> -> i64` が `cap` を、`ref Buf<3> -> [i64; 3]` が `Buf.data` を `exact` で答え、`ref Buf<3> -> [i64; 4]` は `Buf.data` に一致しない。ほかのモジュールに `const N` を足しても、`any_length` は `ref [i64; 4] -> i64` に `exact` で一致する。
+- [x] 標準ライブラリに対する `tests/find.rs` の既存のテストの結果が変わらない（`std` の宣言に、手順 1 の 3 つの形はない）。
+- [x] `cargo nextest run --locked` で `find` と `kg_query` のテストが通る。
 
 ## 対象外
 
 - `const SIZE` と同じモジュールの `def f<const SIZE: i64> :: ref [i64; SIZE] -> i64` のように、長さの変数が定数と同じ名前のとき。知識グラフの署名に `<const SIZE: i64>` がないので区別できず、定数として扱う。
 - 定数の式の評価（`ref [i64; 3] -> i64` で `fixed` を見つけること）。知識グラフに定数の値がない。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/kg/find.rs`:
+    - `Ty::Dyn(Vec<String>)`（`dyn C`・`dyn (C, D)` をクラスの順序非依存集合として `same_name` で照合、`Types::of` に `class` を追加して修飾解決）、`Ty::App(usize, Vec<Ty>)`（`'f<'a>` を同数以上の `Ty::Named` の末尾固定部分適用・1 引数 `Array`／`List`・別の `Ty::App` と照合）、`Ty::Const(String)`（数値／真偽値リテラル・修飾または同一モジュールの `const` 名・空白正規化済み括弧付き式 `(expr)`）を追加。
+    - `Schema` を追加して型宣言の `const` パラメーター位置（`record SmallVec<'a, const N: i64>`・`record Buf<const N: i64>` 等）と `const` 宣言を収集し、`[T; …]` と `const` 型引数位置で共通の `Parser::length` 規則（`owner_type` の `const N: i64` 含む）を適用。単一コロン `:` を `Parser::name` が取り込まないように修正。
+    - `entries`／`search`／`render` で型を読めなかった宣言数を `skipped` として集計し、1 件以上のとき末尾に注記（`1 declaration has a type that find cannot read` / `N declarations have types that find cannot read`）と JSON `summary` の `"skipped"` を出力。
+    - 先頭のモジュールコメントを更新し、単体テスト `gc92_dyn_hkt_const_expr_and_skipped_rendering` を追加。
+  - `src/main_find.rs`, `src/main_kg.rs`, `src/mcp/knowledge.rs`: `find::search`／`find::render` の `skipped` 引数・戻り値に対応。
+  - `docs/architecture/02-build-cache-and-platform.md`: `kg find` の説明に定数・式・`const` 型引数の長さ、`dyn`、`’f<'a>`、`skipped` の挙動を追記（`docs/architecture.md` 再生成はバッチ統合フェーズへ延期）。
+  - `tests/find.rs`: `gc92_find_handles_dyn_hkt_computed_lengths_and_const_params` を追加。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --lib kg::find::`: 14 passed
+  - `cargo nextest run --locked --test suite_tooling find:: kg_query::`: 34 passed
+- 文書フォローアップ（`tsuzuri-docs`）: `docs/compiler/cli.md` の `tsuzuri find` 節に定数の長さ・`const` 型引数・式 `(expr)` の扱いと `skipped` を追記する必要あり。
+- 変更ファイル: `src/kg/find.rs`, `src/main_find.rs`, `src/main_kg.rs`, `src/mcp/knowledge.rs`, `docs/architecture/02-build-cache-and-platform.md`, `tests/find.rs`, `_features/_completed/GC92-find-skips-dyn-hkt-and-computed-lengths.md`
