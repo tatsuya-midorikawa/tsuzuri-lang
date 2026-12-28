@@ -4,11 +4,11 @@
 | --- | --- |
 | ID | PW30 |
 | 分類 | Wave（実装単位の親チケット。Blood・Rust・Tsuzuri のメモリ管理方式比較から特定した構造的弱点 3 領域の解消） |
-| 優先度 | P1（[PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) 完了後に、① 関数間所有権解析と自動ヒープ昇格の透明化・API 互換性検知、② 新予約語なしの opt-in 線形リソース消費検査と `use!` / `Owned.function` 拡張、③ `unsafe` なしの非 `Copy` 要素置換とゼロコピー型付きバイトビューを 4 本の並列レーンで実装する） |
+| 優先度 | P1（[PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) 完了後に、① 関数間所有権解析と自動ヒープ昇格の透明化・API 互換性検知、② 新予約語なしの opt-in 線形リソース消費検査と `use!` / `Owned.function` 拡張、③ `unsafe` なしの非 `Copy` 要素置換とゼロコピー型付きバイトビューを 4 本の並列レーンで実装する） |
 | 規模 | XL（子チケット 7 件：S 1 件・M 4 件・L 2 件） |
-| 依存 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md), [E39](../_features/E39-api-diff-effective-ownership-contracts.md), [A61](../_features/A61-ownership-propagation-traces-and-stack-escape-warnings.md), [A62](../_features/A62-mutable-local-per-region-slot-tracking.md), [A63](../_features/A63-must-consume-linear-resource-attributes.md), [B18](../_features/B18-computation-dispose-protocol-and-multi-arg-owned-function.md), [C25](../_features/C25-array-slice-in-place-element-replace.md), [C26](../_features/C26-safe-zero-copy-pod-slice-views.md) |
+| 依存 | [PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md), [E39](../_features/E39-api-diff-effective-ownership-contracts.md), [A61](../_features/A61-ownership-propagation-traces-and-stack-escape-warnings.md), [A62](../_features/A62-mutable-local-per-region-slot-tracking.md), [A63](../_features/A63-must-consume-linear-resource-attributes.md), [B18](../_features/B18-computation-dispose-protocol-and-multi-arg-owned-function.md), [C25](../_features/C25-array-slice-in-place-element-replace.md), [C26](../_features/C26-safe-zero-copy-pod-slice-views.md) |
 | 後続 | – |
-| 関連 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md)・[A60](../_features/_completed/A60-zero-cost-refinement-types-and-static-contracts.md)・[C17](../_features/_completed/C17-bump-arena-scoped-allocator.md)・[E38](../_features/_completed/E38-api-diff-and-doc-read-only-the-host-target.md) |
+| 関連 | [PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)・[A60](../_features/_completed/A60-zero-cost-refinement-types-and-static-contracts.md)・[C17](../_features/_completed/C17-bump-arena-scoped-allocator.md)・[E38](../_features/_completed/E38-api-diff-and-doc-read-only-the-host-target.md) |
 | 子チケット | E39・A61・A62・A63・B18・C25・C26 |
 | 状態 | todo |
 | 起票 | 2026-12-29（`anomalyco/blood`・Rust・Tsuzuri のメモリ管理方式比較および `src/`・`std/`・`docs/` 監査に基づき起票） |
@@ -17,7 +17,7 @@
 
 ## 実装者向け早見
 
-- このチケットは **Wave 30（PW30）の親チケット**です。別端末で実装進行中の **[PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md)（11 件）がすべて完了して `main` にマージされた状態を着手前提**としています。
+- このチケットは **Wave 30（PW30）の親チケット**です。別端末で実装進行中の **[PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)（11 件）がすべて完了して `main` にマージされた状態を着手前提**としています。
 - Blood（`anomalyco/blood`）および Rust とのメモリ管理比較で見つかった Tsuzuri の 3 つの課題領域を、Tsuzuri の原則（新しい予約語を増やさない・`unsafe` を導入しない・標準ライブラリ全体に `Discard` 境界を波及させない・関数型パイプラインの記述性を損なわない）を守ったまま解消する **7 件の子チケット**を束ねています。
 - 共有合成ホットスポット（`docs/language.md`・`docs/architecture.md`・`_features/README.md`・`_perfs/README.md`）は各並列レーンでは編集せず、章ファイル（`docs/language/*.md`・`docs/architecture/*.md`）の更新と `_completed/` への移動のみを各コミットで行い、トレイン統合ブランチの最終コミットで `node scripts/gen-docs.mjs` と `node scripts/repo-kb.mjs build` を 1 回実行します（G70）。
 
@@ -38,7 +38,7 @@
 
 ### 着手条件
 
-- [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) の全 11 子チケット（特に `src/ownership.rs`・`src/frontend_cache.rs` を変更する [PB56](PB56-disk-persisted-root-incremental-check-and-kg-reuse.md) と `src/llvm_drop_plan.rs`・`std/Array.tz` を変更する [PM33](PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md)・[PM34](PM34-pure-heap-early-free-and-slice-copy-new-array.md)）が完了して `main` にマージ済みであること。
+- [PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) の全 11 子チケット（特に `src/ownership.rs`・`src/frontend_cache.rs` を変更する [PB56](_completed/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md) と `src/llvm_drop_plan.rs`・`std/Array.tz` を変更する [PM33](_completed/PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md)・[PM34](_completed/PM34-pure-heap-early-free-and-slice-copy-new-array.md)）が完了して `main` にマージ済みであること。
 - 着手対象チケットの `要承認` 事項（[GUIDE D-80](../_features/GUIDE.md#d-80-wave-30所有権コントラクト透明化opt-in-線形リソース検査付きゼロコピービューの起票pw30e39a61a63b18c25c26)）が利用者に承認されていること（`A61` Phase 1 のみ承認不要）。
 
 ### 停止条件
@@ -80,6 +80,6 @@
 
 ## 受け入れ条件
 
-- [ ] [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) 完了後、子チケット 7 件（`E39`・`A61`・`A62`・`A63`・`B18`・`C25`・`C26`）がそれぞれの受け入れ条件を満たして完了し、`_completed/` へ移動されている。
+- [ ] [PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) 完了後、子チケット 7 件（`E39`・`A61`・`A62`・`A63`・`B18`・`C25`・`C26`）がそれぞれの受け入れ条件を満たして完了し、`_completed/` へ移動されている。
 - [ ] 全追加機能の回帰テスト（native / wasm32 / wasm64、`-O0` / `-O3`、ASan、`live == 0`）、`node scripts/check-pr-ready.mjs`、および必要な `ci:*` ラベル付き CI がすべて通過している。
 - [ ] `docs/language.md`、`docs/architecture.md`、`docs/stability.md`、`README.md`、および `tsuzuri-docs` が同期更新されている。

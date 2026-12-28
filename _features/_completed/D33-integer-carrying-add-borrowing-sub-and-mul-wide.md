@@ -7,9 +7,9 @@
 | 優先度 | P2（`control/integer128_mix` で Blood 0.4756 ms が C/Rust/Tsuzuri 0.508〜0.510 ms を上回った明示的キャリー・ワイド乗算プリミティブを `i128u` まで型安全に提供する） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW29](../../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
+| 後続 | [PW29](../../_perfs/_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 関連 | [D04](D04-integer-intrinsics.md)・[D22](D22-const-def-in-place-mutation-and-pure-builtins.md)・[A23](A23-integer-overflow-intent.md)・[GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)・[GA87](GA87-checked-lcm-i128-fast-backend-e2002.md) |
-| 親 | [PW29](../../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
+| 親 | [PW29](../../_perfs/_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 状態 | done |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と AArch64 機械語比較から起票） |
 | 承認 | 承認済み（2026-12-25、D-78）: D1（案 A）。符号なし整数 `UnsignedInteger<'a>`（`ubyte`〜`i128u`）を対象に `Int.carrying_add`・`Int.borrowing_sub`・`Int.mul_wide` の 3 公開組み込み関数を追加する |

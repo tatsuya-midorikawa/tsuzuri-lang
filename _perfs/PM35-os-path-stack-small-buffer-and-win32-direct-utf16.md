@@ -6,7 +6,7 @@
 | 分類 | 性能（OS ランタイム・一時ヒープ確保除去・文字コード変換高速化） |
 | 優先度 | P1（`File`・`Dir`・`Env.var`・`Process.run` のパス／名前受け渡しで毎回 2〜3 回発生している一時ヒープ確保を通常長パスで 0 回にし、Windows での UTF-16 → UTF-8 → UTF-16 往復変換を解消する） |
 | 規模 | M |
-| 依存 | ([PM32](PM32-utf8string-inline-sso-and-untagged-borrow.md)) |
+| 依存 | ([PM32](_completed/PM32-utf8string-inline-sso-and-untagged-borrow.md)) |
 | 後続 | [E40](../_features/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md), [PW31](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
 | 関連 | [PM03](_completed/PM03-compact-strings.md)・[PM13](_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)・[PM16](_completed/PM16-inline-small-string-optimization.md)・[PM23](_completed/PM23-single-buffer-whole-file-read.md)・[E08](../_features/_completed/E08-os-api.md) |
 | 親 | [PW31](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
@@ -29,7 +29,7 @@
 
 ### 着手条件
 
-- `PW29` の [PM32](PM32-utf8string-inline-sso-and-untagged-borrow.md) が同じ文字列境界周辺を変更している場合は、そのマージ後に着手する（単独での先行実装も可能）。
+- `PW29` の [PM32](_completed/PM32-utf8string-inline-sso-and-untagged-borrow.md) が同じ文字列境界周辺を変更している場合は、そのマージ後に着手する（単独での先行実装も可能）。
 
 ### 停止条件
 

@@ -6,7 +6,7 @@
 | 分類 | 機能（モジュール・パッケージ互換性・公開 API 差分検証） |
 | 優先度 | P1（関数シグネチャを変えずに関数本体のみを変更した結果、呼び出し元が `E1013`・`E1014`・`E1005` でコンパイルエラーになる非互換変更を公開前に検出する） |
 | 規模 | M |
-| 依存 | [PB56](../_perfs/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md) |
+| 依存 | [PB56](../_perfs/_completed/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md) |
 | 後続 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 関連 | [E38](_completed/E38-api-diff-and-doc-read-only-the-host-target.md)・[E28](_completed/E28-tzlib-portable-package-archive.md)・[A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md) |
 | 親 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
@@ -29,7 +29,7 @@
 
 ### 着手条件
 
-- 別端末で進行中の [PW29](../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)（特に `CallFacts` と `drop_environments` の要約保存を整理する [PB56](../_perfs/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md)）が `main` にマージ済みであること。
+- 別端末で進行中の [PW29](../_perfs/_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)（特に `CallFacts` と `drop_environments` の要約保存を整理する [PB56](../_perfs/_completed/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md)）が `main` にマージ済みであること。
 - `E39` の D1 が承認されていること。
 
 ### 停止条件
@@ -69,7 +69,7 @@
 
 ### 前提とする他チケットのインターフェース
 
-- **[PB56](../_perfs/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md)**: `CallFacts`（`closed`・`retained`・`stores`・`drop_environments`）のモジュール間比較ヘルパ（`is_fact_neutral_pair` 相当の正規化表現）が `src/ownership.rs` および `src/ownership/call_facts.rs` に整備されていることを前提とする。
+- **[PB56](../_perfs/_completed/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md)**: `CallFacts`（`closed`・`retained`・`stores`・`drop_environments`）のモジュール間比較ヘルパ（`is_fact_neutral_pair` 相当の正規化表現）が `src/ownership.rs` および `src/ownership/call_facts.rs` に整備されていることを前提とする。
 
 ### 他チケットへの提供インターフェース
 

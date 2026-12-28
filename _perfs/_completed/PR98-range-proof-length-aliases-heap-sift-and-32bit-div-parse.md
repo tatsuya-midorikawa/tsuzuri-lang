@@ -7,9 +7,9 @@
 | 優先度 | P1（`std/Regex`・`RegexEngine`・`PriorityQueue`・`Dijkstra` の残留境界検査と `graph_bfs` の 64-bit 除算、`format_join` / `csv_aggregate` の 1〜7 桁・20 桁整数解析オーバーヘッドを一括解消する） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW29](../PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
-| 関連 | [PR15](PR15-loop-slack-margin-bounds-proofs.md)・[PR33](PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)・[PR44](PR44-zero-copy-string-split-loop-swar-parse-and-concat-compare.md)・[PR58](PR58-priority-queue-owned-pop-hole-sift-and-tournament.md)・[GA91](../../_features/_completed/GA91-let-rec-group-entry-facts.md)・[D34](../../_features/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) |
-| 親 | [PW29](../PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
+| 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
+| 関連 | [PR15](PR15-loop-slack-margin-bounds-proofs.md)・[PR33](PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)・[PR44](PR44-zero-copy-string-split-loop-swar-parse-and-concat-compare.md)・[PR58](PR58-priority-queue-owned-pop-hole-sift-and-tournament.md)・[GA91](../../_features/_completed/GA91-let-rec-group-entry-facts.md)・[D34](../../_features/_completed/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) |
+| 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 状態 | done |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と `src/` 監査から起票） |
 | 承認 | 不要（トラップ条件・数値意味論・公開 API を変えない内部最適化） |

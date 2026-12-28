@@ -763,6 +763,52 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 - `apps`（11 種目）: `filter_pipeline` の `alloc_calls` が **`1 → 0`**（他 10 種目は確保回数不変）。`PW07-before/apps` は高負荷時のノイズを含んでいたため（例: `tokenize` `7.185 → 2.195 ms`）、wall time の減少幅は改善値として主張せず退行なしと記録します。
 - `build`（`build-lazy-fusion`）: 実サンプル 8 種目はすべて `0.37×`〜`1.006×`。`synthetic/200` は `-O0` `459.788 → 496.041 ms`（`+7.9%`、`cpu_time` `1430 → 1470 ms`）、`-O3` `1705.767 → 1775.146 ms`（`+4.1%`、S6 上限 `+5%` 内、`executable_bytes` `259,768 → 226,744 B` **`-12.7%`**、`phase_time:emit` `117.189 → 194.93 ms`、`peak_rss` `136.6 → 173.0 MiB`）。
 
+### Wave 29（`PW29`）再計測の記録（`PW29-before` → `PW29-after`）
+
+- **計測日**: `2026-12-28`（Apple M3 / 8 cores / macOS 27.2.0、`cpu_mode: generic`、`-O3 --cpu generic`、静穏環境で連続計測）
+- **コンパイラ（before）**: `tsuzuri 2026.12.22+stable.1`（`train/pw28-all` `780f88265`、SHA-256 `7f881511a7b075394a9a5c44f3a3a0620c20b70b8f23f4e898355690f22a4fba`、`target/perf/PW29-before`）
+- **コンパイラ（after）**: `tsuzuri 2026.12.22+stable.1`（`train/pw29-all` `4456dfa13`、SHA-256 `1708541d69a6312415357a2a5cd70b40ee5e204e4f2cd0b9d086e0ff8c7a6949`、`target/perf/PW29-after`）
+- **ツールチェーン**: Apple clang 21.0.0（`TSUZURI_CLANG=/usr/bin/clang`）、`rustc 1.100.1`、Node.js `v26.15.1`
+- **生データ保存先**: `target/perf/PW29-before/{apps,algorithm,cpp}.jsonl`・`pw29-focused.json`、および `target/perf/PW29-after/{apps,algorithm,cpp}.jsonl`・`pw29-focused.json`
+
+#### `benchmarks/run-apps.mjs`（`-O3 --cpu generic`、中央値・ピーク RSS・確保回数・確保量）
+
+全 11 ワークロードで Native `-O0`/`-O3` および WebAssembly `-O0`/`-O3` の各 275 件の正当性検証を通過し、全件 `live: 0` を確認しました。
+
+| ワークロード | Wall Time（Before → After） | Peak RSS（Before → After） | 確保回数（Before → After） | 確保量（Before → After） | 同条件参考（C++ / Rust） |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `format_join`（`PM30`・`PM31`・`PR98`） | 3.636 → **1.395 ms（2.61×）** | 8.20 → **3.59 MiB（−56.2%）** | 99,998 → **1** | 5.58 → **2.10 MB（−62.4%）** | C++ 5.061 ms / Rust 7.004 ms |
+| `csv_aggregate`（`PM30`・`PM31`・`PM34`・`PR98`） | 5.652 → **1.698 ms（3.33×）** | 6.39 → **2.44 MiB（−61.9%）** | 100,016 → **4** | 9.32 → **1.72 MB（−81.5%）** | C++ 8.224 ms / Rust 13.837 ms |
+| `tokenize`（`PM30`・`PM31`） | 2.161 → 2.514 ms（0.86×） | 11.53 → **4.86 MiB（−57.9%）** | 15 → **3** | 11.74 → **4.30 MB（−63.4%）** | C++ 3.898 ms / Rust 9.089 ms |
+| `record_sort`（`PM33`） | 2.737 → **2.623 ms（1.04×）** | 10.86 → **7.80 MiB（−28.2%）** | 3 → **2** | 9.60 → **6.40 MB（−33.3%）** | C++ 2.975 ms / Rust 4.475 ms |
+| `graph_bfs`（`PM34`） | 2.932 → **2.914 ms（1.01×）** | 14.66 → **13.13 MiB（−10.4%）** | 7 → 7 | 13.60 → 13.60 MB | C++ 2.754 ms / Rust 2.861 ms |
+| `tree_transform` | 7.114 → **6.762 ms（1.05×）** | 1.77 → **1.73 MiB** | 397,202 → 397,202 | 9.53 → 9.53 MB | – |
+| `map_count`・`binary_trees`・`closure_pipeline`・`filter_pipeline`・`spectral_norm` | 0.99×〜1.01×（退行なし） | 0.99×〜1.00× | 不変 | 不変 | – |
+
+#### `std/Regex` 1 MiB コーパス（`D34`）・`benchmarks/run-algorithm.mjs`・`benchmarks/run-cpp.mjs --quick`
+
+- **`std/Regex` 1 MiB コーパス（`D34`、3 種目幾何平均）**:
+  - `prefilter`: `3.270 → 0.351 ms`（**9.32×**、470 件一致）
+  - `dfa`: `2.630 → 3.532 ms`（1,243 件一致）
+  - `captures`: `3.271 → 0.290 ms`（**11.28×**、checksum 13,203 一致）
+  - **幾何平均**: **`3.041 → 0.711 ms`（4.28×、Blood `v0.0.22` 基準 0.834 ms を下回る）**
+- **`benchmarks/run-algorithm.mjs`（`tsuzuri` / `tsuzuri_fp`、`--cpu generic`）**:
+  - `deflate`（`fast`/`default`/`decompress`）: `default` `1.578/6.989/0.595 → 1.562/6.995/0.609 ms`、`functional` `1.775/8.672/0.901 → 1.783/8.648/0.871 ms`（`-O3` ビルド `481.4 → 482.4 ms`）
+  - `regex`（独自エンジン比較、`prefilter`/`dfa`/`captures`）: `default` `0.525/3.185/0.450 → 0.570/3.256/0.464 ms`、`functional` `0.649/3.995/0.499 → 0.673/4.008/0.500 ms`（`-O3` ビルド `606.6 → 608.6 ms`）
+  - `dijkstra`（`graph-build`/`sssp`/`bidir`）: `default` `1.262/3.710/4.331 → 1.285/3.686/4.391 ms`、ピーク RSS は `PM34` 早期解放により `sssp` `5.11 → 4.77 MiB`（**−6.7%**）・`bidir` **`5.69 → 4.81 MiB`（−15.4%）**
+- **`benchmarks/run-cpp.mjs --quick`（`--cpu generic`）**: 全 12 種目で正当性チェックサム一致および確保回数不変を確認しました（`--quick` スモーク実行のため、実行時間・他言語比は公開値に含めません）。
+
+#### 単発 CLI `tsuzuri check`（`build20`、`PB55`・`PB56`）
+
+| モード | 条件 | Before 中央値 / RSS | After 中央値 / RSS | 倍率 / 改善 |
+| --- | --- | ---: | ---: | --- |
+| 既定（KG 有効） | 無変更 warm `check`（`PB55`） | 33.60 ms / 31.67 MiB | **6.76 ms（min 6.68 ms） / 7.31 MiB** | **4.97×（RSS −76.9%）** |
+| 既定（KG 有効） | 1 関数本体編集 `check`（`PB56`） | 65.50 ms / 39.36 MiB | **46.54 ms（min 46.24 ms） / 34.03 MiB** | **1.41×（RSS −13.5%）** |
+| `--no-kg` | 無変更 warm `check`（`PB55`） | 33.47 ms / 31.36 MiB | **6.51 ms（min 6.33 ms） / 6.94 MiB** | **5.14×（RSS −77.9%）** |
+| `--no-kg` | 1 関数本体編集 `check`（`PB56`） | 34.37 ms / 33.14 MiB | **26.18 ms（min 26.04 ms） / 29.19 MiB** | **1.31×（RSS −11.9%）** |
+
+なお、初回 cold `check`（キャッシュ未生成時）はディスク永続ルートスナップショット（`.tzrc`/`.tzs`）の書き出しを伴うため `--no-kg` で `71.90 → 75.66 ms`、KG 有効時で `116.94 → 684.81 ms`（初回のみ KG 索引構築＋永続化）となり、2 回目以降の無変更・1 関数編集で上記の短縮効果を得ます。
+
 ### PX01 形式の記録と公開値
 
 PX01 形式は `schema: 1` の決定論的 JSON Lines フォーマットです。各レコードは生サンプル配列、中央値、最小値、最大値、`run_id`、`commit`、`dirty` フラグ、ホスト環境（CPU・コア数・OS・Clang・`rustc`・Node.js）、および計測対象 `tsuzuri` バイナリの SHA-256 を保持します。生データは `target/perf/<run_id>/<suite>.jsonl` に出力し、公開集計データは [metrics.json](benchmarks-data/metrics.json) から `node scripts/gen-docs.mjs` によって以下のブロックへ自動展開されます。

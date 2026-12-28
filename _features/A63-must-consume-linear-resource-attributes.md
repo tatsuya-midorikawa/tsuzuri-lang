@@ -6,7 +6,7 @@
 | 分類 | 機能（型システム・所有権検査・外部リソースおよびハンドルの閉じ忘れ静的防止） |
 | 優先度 | P1（失敗しうるクローズ処理やホスト解放関数を持つため `instance Drop` を使えないハンドル・トランザクションの閉じ忘れを、新しい予約語や汎用ジェネリクス汚染なしでコンパイル時に防止する） |
 | 規模 | L |
-| 依存 | [PB56](../_perfs/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md), [PM34](../_perfs/PM34-pure-heap-early-free-and-slice-copy-new-array.md), [A62](A62-mutable-local-per-region-slot-tracking.md) |
+| 依存 | [PB56](../_perfs/_completed/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md), [PM34](../_perfs/_completed/PM34-pure-heap-early-free-and-slice-copy-new-array.md), [A62](A62-mutable-local-per-region-slot-tracking.md) |
 | 後続 | [B18](B18-computation-dispose-protocol-and-multi-arg-owned-function.md), [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 関連 | [B07](_completed/B07-user-drop.md)・[E12](_completed/E12-ffi-extensions.md)・[E15](_completed/E15-trust-boundary-and-capabilities.md)・[A60](_completed/A60-zero-cost-refinement-types-and-static-contracts.md) |
 | 親 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
@@ -35,7 +35,7 @@ Tsuzuri の通常のアフィン所有権は「最大 1 回ムーブでき、未
 
 ### 着手条件
 
-- [PW29](../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)（特に `frontend_cache.rs` を触る [PB56](../_perfs/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md) と `llvm_drop_plan.rs` を触る [PM34](../_perfs/PM34-pure-heap-early-free-and-slice-copy-new-array.md)）および先行レーンの [A62](A62-mutable-local-per-region-slot-tracking.md) が完了していること。
+- [PW29](../_perfs/_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)（特に `frontend_cache.rs` を触る [PB56](../_perfs/_completed/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md) と `llvm_drop_plan.rs` を触る [PM34](../_perfs/_completed/PM34-pure-heap-early-free-and-slice-copy-new-array.md)）および先行レーンの [A62](A62-mutable-local-per-region-slot-tracking.md) が完了していること。
 - D1〜D3 が承認されていること。
 
 ### 停止条件
@@ -96,8 +96,8 @@ extern "sqlite3_finalize" def finalize :: SqliteStmt -> i32
 
 ### 前提とする他チケットのインターフェース
 
-- **[PB56](../_perfs/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md)**: `CheckedRecord`・`CheckedUnion`・`ExternType` のメタデータをディスク永続ヘッダにシリアライズする箇所へ `must_consume: bool` を追加する。
-- **[PM34](../_perfs/PM34-pure-heap-early-free-and-slice-copy-new-array.md)**: `is_must_consume` 型は早期解放の対象外（そもそも未ムーブ破棄自体がコンパイルエラー）であることを `llvm_drop_plan.rs` の不変条件と整合させる。
+- **[PB56](../_perfs/_completed/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md)**: `CheckedRecord`・`CheckedUnion`・`ExternType` のメタデータをディスク永続ヘッダにシリアライズする箇所へ `must_consume: bool` を追加する。
+- **[PM34](../_perfs/_completed/PM34-pure-heap-early-free-and-slice-copy-new-array.md)**: `is_must_consume` 型は早期解放の対象外（そもそも未ムーブ破棄自体がコンパイルエラー）であることを `llvm_drop_plan.rs` の不変条件と整合させる。
 - **[A62](A62-mutable-local-per-region-slot-tracking.md)**: `ownership_control.rs` の分岐・ループ合流状態と直列に統合する。
 
 ### 他チケットへの提供インターフェース
