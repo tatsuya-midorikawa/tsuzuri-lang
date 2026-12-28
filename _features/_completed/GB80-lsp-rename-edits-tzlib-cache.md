@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G12・E28 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（言語サーバーの調査で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（残らない編集を返す代わりに拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `tsuzuri lsp` の `textDocument/prepareRename` と `textDocument/rename`。`.tzlib` の依存があるプロジェクト |
@@ -78,13 +78,24 @@ Main.tz:2:29: error[E1002]: module 'Money::Tax' has no function or union case 't
 
 ## 受け入れ条件
 
-- [ ] 上のプログラムで、`app/Main.tz` の `gross` への `prepareRename` と `rename` が、パッケージ名 `money` を含むメッセージで拒否される。
-- [ ] 展開先の `Tax.tz` を開いて `gross` とパラメーター `net` の名前を変えるリクエストが、拒否される。
-- [ ] `money = { path = "../money" }` に変えると、`app/Main.tz` から始めた変更が `app/Main.tz` と `money/Tax.tz` を編集し、編集後の `tsuzuri check app` が成功する。
-- [ ] `app` の中で定義した関数の名前は、`.tzlib` の依存があっても変更できる。
-- [ ] `cargo nextest run --locked --test suite_tooling lsp::` が通る。
+- [x] 上のプログラムで、`app/Main.tz` の `gross` への `prepareRename` と `rename` が、パッケージ名 `money` を含むメッセージで拒否される。
+- [x] 展開先の `Tax.tz` を開いて `gross` とパラメーター `net` の名前を変えるリクエストが、拒否される。
+- [x] `money = { path = "../money" }` に変えると、`app/Main.tz` から始めた変更が `app/Main.tz` と `money/Tax.tz` を編集し、編集後の `tsuzuri check app` が成功する。
+- [x] `app` の中で定義した関数の名前は、`.tzlib` の依存があっても変更できる。
+- [x] `cargo nextest run --locked --test suite_tooling lsp::` が通る。
 
 ## 対象外
 
 - `.tzlib` を作り直して名前を変えること。
 - git の依存。今も拒否されます。手順 1 の 2 つ目の条件で、`E2007` の代わりに同じ拒否のメッセージになることは、かまいません。
+
+## 実装と検証（2026-12-28）
+
+- 実装した内容:
+  - `src/lsp.rs`: `packaged_dependency` を追加し、`project.archives` に含まれる依存パッケージおよび正準化した `crate::cache::package_store()` 配下のファイルを配布パッケージとして判定するようにした。`rename_target`・`Session::rename` で該当ファイルへのリネームを `-32803` で拒否し、`Session::fix_edit` でも編集対象から除外した。
+  - `tests/lsp.rs`: `gb80_rename_rejects_tzlib_packaged_dependency_and_cache_files` を追加し、`.tzlib` 依存での `prepareRename`/`rename` 拒否、展開先 `Tax.tz` からの `gross`/`net` リネーム拒否、`app` 内関数のリネーム成功、ディレクトリパス依存での 2 ファイル編集と `tsuzuri check app` 成功を検証した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_tooling lsp::`: 109 passed
+- 変更したファイル: `src/lsp.rs`, `tests/lsp.rs`, `_features/_completed/GB80-lsp-rename-edits-tzlib-cache.md`
