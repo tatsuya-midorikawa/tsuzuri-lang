@@ -1484,7 +1484,13 @@ impl Session {
                     .span
                     .source
                     .expect("occurrences carry their source");
-                let path = proj_state.project.sources[id].path.clone();
+                let file = &proj_state.project.sources[id];
+                if let Some(pkg) = packaged_dependency(&proj_state.project, file) {
+                    return Err(failed(format!(
+                        "cannot rename '{def_name}' because it is used in the packaged dependency '{pkg}'"
+                    )));
+                }
+                let path = file.path.clone();
                 let key = (path.clone(), occurrence.span.start, occurrence.span.end);
                 edit_map.entry(key).or_insert_with(|| {
                     if proj_index.is_shorthand_field(occurrence.span) {
@@ -1953,12 +1959,10 @@ impl Session {
         let mut edited: BTreeMap<usize, Vec<&Edit>> = BTreeMap::new();
         for edit in &fix.edits {
             let id = edit.span.source.unwrap_or(state.project.root);
-            if state
-                .project
-                .sources
-                .get(id)
-                .is_none_or(|file| file.origin != ModuleOrigin::User)
-            {
+            if state.project.sources.get(id).is_none_or(|file| {
+                file.origin != ModuleOrigin::User
+                    || packaged_dependency(&state.project, file).is_some()
+            }) {
                 return Err("an edit is outside the project's own files".into());
             }
             edited.entry(id).or_default().push(edit);
@@ -2099,6 +2103,31 @@ fn is_user(project: &Project, span: Span) -> bool {
     span.source
         .and_then(|source| project.sources.get(source))
         .is_some_and(|source| source.origin == ModuleOrigin::User)
+}
+
+/// Returns the package name if `file` comes from a packaged dependency (`.tzlib` archive or
+/// anything unpacked inside the build-cache package store) whose files are overwritten on rebuild.
+fn packaged_dependency(project: &Project, file: &crate::driver::SourceFile) -> Option<String> {
+    if let Some(pkg) = project.dependency_package(file)
+        && project.archives.contains_key(&pkg.root)
+    {
+        return Some(pkg.name.clone());
+    }
+    if let Some(store) = crate::cache::package_store().and_then(|dir| dir.canonicalize().ok()) {
+        let path = file
+            .path
+            .canonicalize()
+            .unwrap_or_else(|_| file.path.clone());
+        if path.starts_with(&store) {
+            return Some(
+                file.package
+                    .as_ref()
+                    .map(|pkg| pkg.name.clone())
+                    .unwrap_or_else(|| "a packaged dependency".to_owned()),
+            );
+        }
+    }
+    None
 }
 
 fn is_builder_source(project: &Project, span: Span) -> bool {
@@ -2517,6 +2546,14 @@ fn rename_target(
     if !is_user(&state.project, definition.span) {
         return Err(failed(format!(
             "cannot rename '{name}' because it is defined in the standard library"
+        )));
+    }
+    if let Some(id) = definition.span.source
+        && let Some(file) = state.project.sources.get(id)
+        && let Some(pkg) = packaged_dependency(&state.project, file)
+    {
+        return Err(failed(format!(
+            "cannot rename '{name}' because it is defined in the packaged dependency '{pkg}'"
         )));
     }
     if definition.exported {

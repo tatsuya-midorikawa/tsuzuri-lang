@@ -6534,3 +6534,193 @@ def main :: unit -> i32 = \\() ->
         hover_code(14)
     );
 }
+
+/// GB80: renaming a symbol defined in a `.tzlib` dependency (whether invoked from the consumer or
+/// directly inside the unpacked cache directory) is rejected instead of editing the cache, while
+/// renaming symbols in the consumer or in a directory path dependency still succeeds.
+#[test]
+fn gb80_rename_rejects_tzlib_packaged_dependency_and_cache_files() {
+    use serde_json::json;
+
+    let money_toml = "[package]\nname = \"money\"\nversion = \"0.1.0\"\n";
+    let tax_src = "namespace Money\n\ndef gross :: i64 -> i64 = \\net -> net + net / 10\n";
+    let main_src = "\
+def helper :: i64 -> i64 = \\x -> x + 1
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts (Money::Tax.gross (helper 200))
+    0
+";
+
+    // Part 1: `.tzlib` dependency rejects prepareRename and rename both from `app/Main.tz` and
+    // from the unpacked `Tax.tz` in the package store, while local consumer renames still work.
+    {
+        let fixture = live::Fixture::new();
+        fixture.write("money/Tsuzuri.toml", money_toml);
+        fixture.write("money/Tax.tz", tax_src);
+        std::fs::create_dir_all(fixture.base.join("app/vendor")).unwrap();
+        let tzlib_path = fixture.base.join("app/vendor/money.tzlib");
+        let built = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args([
+                "build",
+                fixture.base.join("money").to_str().unwrap(),
+                "--emit",
+                "tzlib",
+                "-o",
+                tzlib_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("build money.tzlib");
+        assert!(
+            built.status.success(),
+            "build tzlib failed:\n{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+
+        fixture.write(
+            "app/Tsuzuri.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmoney = { path = \"vendor/money.tzlib\" }\n",
+        );
+        fixture.write("app/Main.tz", main_src);
+
+        let mut server = live::Server::start(&fixture.uri("app"), "utf-16");
+        let main_uri = fixture.uri("app/Main.tz");
+        server.open(&main_uri, main_src);
+        server.settle();
+
+        let prep = server.request(
+            "textDocument/prepareRename",
+            json!({
+                "textDocument": {"uri": main_uri},
+                "position": position(main_src, "gross (", "utf-16"),
+            }),
+        );
+        assert_eq!(prep["error"]["code"], -32803, "{prep}");
+        assert!(
+            prep["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("money"),
+            "{prep}"
+        );
+
+        let ren = server.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": {"uri": main_uri},
+                "position": position(main_src, "gross (", "utf-16"),
+                "newName": "total",
+            }),
+        );
+        assert_eq!(ren["error"]["code"], -32803, "{ren}");
+        assert!(
+            ren["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("money"),
+            "{ren}"
+        );
+
+        // Jumping to definition opens the unpacked cache file; renaming `gross` or `net` there
+        // must also be rejected.
+        let def = server.request(
+            "textDocument/definition",
+            json!({
+                "textDocument": {"uri": main_uri},
+                "position": position(main_src, "gross (", "utf-16"),
+            }),
+        );
+        let unpacked_uri = def["result"]["uri"]
+            .as_str()
+            .unwrap_or_else(|| panic!("expected definition uri, got {def}"))
+            .to_owned();
+        server.open(&unpacked_uri, tax_src);
+        server.settle();
+
+        let unpacked_gross = server.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": {"uri": unpacked_uri},
+                "position": position(tax_src, "gross ::", "utf-16"),
+                "newName": "total",
+            }),
+        );
+        assert_eq!(unpacked_gross["error"]["code"], -32803, "{unpacked_gross}");
+
+        let unpacked_net = server.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": {"uri": unpacked_uri},
+                "position": position(tax_src, "net ->", "utf-16"),
+                "newName": "amount",
+            }),
+        );
+        assert_eq!(unpacked_net["error"]["code"], -32803, "{unpacked_net}");
+
+        // Functions defined in `app` can still be renamed even with a `.tzlib` dependency.
+        let app_ren = server.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": {"uri": main_uri},
+                "position": position(main_src, "helper ::", "utf-16"),
+                "newName": "bump",
+            }),
+        );
+        let app_changes = app_ren["result"]["changes"]
+            .as_object()
+            .unwrap_or_else(|| panic!("expected app rename to succeed, got {app_ren}"));
+        assert_eq!(app_changes.len(), 1, "{app_changes:?}");
+        assert_eq!(
+            app_changes[&main_uri].as_array().unwrap().len(),
+            2,
+            "{app_changes:?}"
+        );
+        server.finish();
+    }
+
+    // Part 2: directory path dependency still allows renaming across both files and compiles.
+    {
+        let fixture = live::Fixture::new();
+        fixture.write("money/Tsuzuri.toml", money_toml);
+        fixture.write("money/Tax.tz", tax_src);
+        fixture.write(
+            "app/Tsuzuri.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmoney = { path = \"../money\" }\n",
+        );
+        fixture.write("app/Main.tz", main_src);
+
+        let mut server = live::Server::start(&fixture.uri("app"), "utf-16");
+        let main_uri = fixture.uri("app/Main.tz");
+        let tax_uri = fixture.uri("money/Tax.tz");
+        server.open(&main_uri, main_src);
+        server.settle();
+
+        let ren = server.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": {"uri": main_uri},
+                "position": position(main_src, "gross (", "utf-16"),
+                "newName": "total",
+            }),
+        );
+        let changes = ren["result"]["changes"]
+            .as_object()
+            .unwrap_or_else(|| panic!("expected directory path rename to succeed, got {ren}"));
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        let new_main = apply_text_edits(main_src, changes[&main_uri].as_array().unwrap());
+        let new_tax = apply_text_edits(tax_src, changes[&tax_uri].as_array().unwrap());
+        fixture.write("app/Main.tz", &new_main);
+        fixture.write("money/Tax.tz", &new_tax);
+        server.finish();
+
+        let check = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["check", fixture.base.join("app").to_str().unwrap()])
+            .output()
+            .expect("run tsuzuri check app");
+        assert!(
+            check.status.success(),
+            "tsuzuri check app failed:\n{}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
+}
