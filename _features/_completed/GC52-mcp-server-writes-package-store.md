@@ -7,10 +7,10 @@
 | 優先度 | P3（書くのはコンパイラ自身のキャッシュだけで、プロジェクトのファイルと答えは変わらない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
+| 後続 | [PW27](../../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G29・E28 |
-| 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 親 | [PW27](../../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（実行の前後のファイルの一覧を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（「ファイルを書かず」という仕様に合わせる） |
 | 影響 | `.tzlib` の path 依存があるプロジェクトで、プロジェクトを読み込むすべてのツールと、`tz://kg/brief/…` のリソース |
@@ -73,11 +73,29 @@ $ (cd store; find . -type f)
 
 ## 受け入れ条件
 
-- [ ] 再現の手順の後で `store` が空であり、`tz_check` の答えが今と同じ `OK: 0 errors, 0 warnings in 2 files` である。`tz_symbol`・`tz_fix_plan`・`tz_impact`・`tz_diagram` の後でも `store` が空である。
-- [ ] `app/Main.tz` の `3` を `"x"` に変えると、`tz_check` が `Main.tz:2:42` の `E1003` を返し、`related` の `path` が `geometry.tzlib/Shapes.tz` になる。
-- [ ] `tsuzuri check app` は、今と同じく `.tzlib` を保存先へ展開する。
-- [ ] `cargo nextest run --locked --test suite_tooling mcp_knowledge::` が通る。
+- [x] 再現の手順の後で `store` が空であり、`tz_check` の答えが今と同じ `OK: 0 errors, 0 warnings in 2 files` である。`tz_symbol`・`tz_fix_plan`・`tz_impact`・`tz_diagram` の後でも `store` が空である。
+- [x] `app/Main.tz` の `3` を `"x"` に変えると、`tz_check` が `Main.tz:2:42` の `E1003` を返し、`related` の `path` が `geometry.tzlib/Shapes.tz` になる。
+- [x] `tsuzuri check app` は、今と同じく `.tzlib` を保存先へ展開する。
+- [x] `cargo nextest run --locked --test suite_tooling mcp_knowledge::` が通る。
 
 ## 対象外
 
 - git・registry・`.tzlib` の URL の依存。サーバーは、`tsuzuri fetch` が展開した内容を読むだけで、取得も展開もしない（`src/driver/project.rs` の `offline_package`）。
+
+## 実装と検証（2026-12-28）
+
+- 実装内容:
+  - `src/mcp/backend.rs`: `ProjectBackend::call` および `ProjectBackend::read_resource` の先頭で `crate::tzlib::InMemoryScope::enter(true)` に入り、`.tzlib` 依存をビルドキャッシュへ展開せずメモリ上で読むよう修正。
+  - `tests/mcp_knowledge.rs`: 子プロセスで `tsuzuri mcp --root app` を空の `TSUZURI_CACHE_DIR` で起動し、`tz_check`・`tz_symbol`・`tz_fix_plan`・`tz_impact`・`tz_diagram`・`resources/read`（`tz://kg/brief/L0`）の後に `store` が空のまま保たれること、`E1003` 発生時の `related[0].path` が `geometry.tzlib/Shapes.tz` になること、および通常の `tsuzuri check app` は従来通り `packages/tzlib` へ展開することを検証する回帰テストを追加。
+  - `docs/language/01-overview-and-declarations.md`、`docs/architecture/02-build-cache-and-platform.md`: `.tzlib` を展開しない場合の一覧に `tsuzuri mcp` を追記し、MCP サーバー節に `InMemoryScope` の使用を追記（`docs/language.md`・`docs/architecture.md` の再生成は PW27 統合フェーズへ送る）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_tooling mcp_knowledge::`: 26 passed
+  - `cargo nextest run --locked --test suite_tooling mcp::`: 51 passed
+- 変更したファイル:
+  - `src/mcp/backend.rs`
+  - `tests/mcp_knowledge.rs`
+  - `docs/language/01-overview-and-declarations.md`
+  - `docs/architecture/02-build-cache-and-platform.md`
+  - `_features/_completed/GC52-mcp-server-writes-package-store.md`

@@ -847,3 +847,170 @@ fn result_cache_keeps_eight_entries() {
     call(&backend, "tz_check", path(0)).unwrap();
     assert_eq!(backend.analysis_count(), 10);
 }
+
+#[test]
+fn gc52_mcp_does_not_extract_tzlib_to_package_store() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let base = std::env::temp_dir().join(format!(
+        "tsuzuri-gc52-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let lib = base.join("lib");
+    let app = base.join("app");
+    let store = base.join("store");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(&store).unwrap();
+
+    std::fs::write(
+        lib.join("Tsuzuri.toml"),
+        "[package]\nname = \"geometry\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib.join("Shapes.tz"),
+        "def area :: i64 -> i64 -> i64 = \\w h -> w * h\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("Tsuzuri.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ngeometry = { path = \"geometry.tzlib\" }\n",
+    )
+    .unwrap();
+    let ok_main =
+        "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Geometry::Shapes.area 2 3)\n    0\n";
+    std::fs::write(app.join("Main.tz"), ok_main).unwrap();
+
+    let build_out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .current_dir(&base)
+        .args([
+            "build",
+            "--emit",
+            "tzlib",
+            "lib",
+            "-o",
+            "app/geometry.tzlib",
+        ])
+        .env("TSUZURI_CACHE_DIR", base.join("build-cache"))
+        .output()
+        .unwrap();
+    assert!(
+        build_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+
+    let run_mcp = |requests: &[Value]| -> Vec<Value> {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["mcp", "--root"])
+            .arg(&app)
+            .env("TSUZURI_CACHE_DIR", &store)
+            .env_remove("TSUZURI_KG")
+            .env_remove("TSUZURI_KG_DIR")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            for req in requests {
+                writeln!(stdin, "{req}").unwrap();
+            }
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "mcp stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect()
+    };
+
+    let init = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-06-18" }
+    });
+    let responses = run_mcp(&[
+        init.clone(),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tz_check", "arguments": {}}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tz_symbol", "arguments": {"id": "area"}}}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tz_fix_plan", "arguments": {}}}),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tz_impact", "arguments": {"old": "."}}}),
+        json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "tz_diagram", "arguments": {"kind": "module"}}}),
+        json!({"jsonrpc": "2.0", "id": 7, "method": "resources/read", "params": {"uri": "tz://kg/brief/L0"}}),
+    ]);
+    assert_eq!(responses.len(), 7, "{responses:?}");
+    for resp in &responses[1..] {
+        assert!(resp.get("error").is_none(), "{resp}");
+        assert_ne!(resp["result"]["isError"], json!(true), "{resp}");
+    }
+    let check_text = responses[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert_eq!(check_text, "OK: 0 errors, 0 warnings in 2 files");
+    assert!(
+        std::fs::read_dir(&store).unwrap().next().is_none(),
+        "MCP wrote to package store: {:?}",
+        std::fs::read_dir(&store)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect::<Vec<_>>()
+    );
+
+    // Changing `3` to `"x"` produces E1003 at Main.tz:2:42 with related path `geometry.tzlib/Shapes.tz` and still writes nothing.
+    std::fs::write(
+        app.join("Main.tz"),
+        "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Geometry::Shapes.area 2 \"x\")\n    0\n",
+    )
+    .unwrap();
+    let err_responses = run_mcp(&[
+        init,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tz_check", "arguments": {}}}),
+    ]);
+    let structured = &err_responses[1]["result"]["structuredContent"];
+    assert_eq!(structured["ok"], false, "{structured}");
+    let diag = &structured["diagnostics"][0];
+    assert_eq!(diag["code"], "E1003", "{diag}");
+    assert_eq!(diag["path"], "Main.tz", "{diag}");
+    assert_eq!(diag["span"]["line"], 2, "{diag}");
+    assert_eq!(diag["span"]["column"], 42, "{diag}");
+    assert_eq!(
+        diag["related"][0]["path"], "geometry.tzlib/Shapes.tz",
+        "{diag}"
+    );
+    assert!(std::fs::read_dir(&store).unwrap().next().is_none());
+
+    // Normal `tsuzuri check app` still extracts `.tzlib` into the store as before.
+    std::fs::write(app.join("Main.tz"), ok_main).unwrap();
+    let check_out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .current_dir(&base)
+        .args(["check", "app"])
+        .env("TSUZURI_CACHE_DIR", &store)
+        .output()
+        .unwrap();
+    assert!(
+        check_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+    assert!(
+        store.join("packages/tzlib").is_dir(),
+        "normal check should extract .tzlib into store"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

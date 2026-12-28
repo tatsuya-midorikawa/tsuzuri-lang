@@ -163,6 +163,7 @@ impl Backend for ProjectBackend {
     }
 
     fn call(&self, request: &ToolRequest<'_>) -> Result<ToolOutput, ToolError> {
+        let _in_memory = crate::tzlib::InMemoryScope::enter(true);
         super::cache::cached(self, request, |request| match request.name {
             "tz_check" => super::check::run(self, request),
             "tz_guide" => super::knowledge::guide(self, request),
@@ -183,6 +184,7 @@ impl Backend for ProjectBackend {
     }
 
     fn read_resource(&self, uri: &str, cancel: &Cancel) -> Result<Option<String>, ToolError> {
+        let _in_memory = crate::tzlib::InMemoryScope::enter(true);
         super::resources::read(self, uri, cancel)
     }
 }
