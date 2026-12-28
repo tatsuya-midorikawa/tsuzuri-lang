@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | E08 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルを作るための調査で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。WASI の更新時刻を符号付きで読み、2262 年より後の時刻を区別できないことを仕様に書く |
 | 影響 | `--target wasm32 --wasm-host wasi` の `Env.var`・`File.stat`・`File.lstat`。すべての最適化レベル |
@@ -88,10 +88,25 @@ D1 を選ぶ理由は、1970 年より前の更新時刻のほうが、2262 年�
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの WASI の出力が、`-O0` と `-O3` で、上の表の native の列と 4 行とも同じになる（macOS）。
-- [ ] `Env.var ""` と `Env.var "A=B"` が WASI で `invalid input` を返し、設定した変数と未設定の変数の結果が変わらない。
-- [ ] `node tests/os.mjs target/debug/tsuzuri` が通る。
+- [x] 再現プログラムの WASI の出力が、`-O0` と `-O3` で、上の表の native の列と 4 行とも同じになる（macOS）。
+- [x] `Env.var ""` と `Env.var "A=B"` が WASI で `invalid input` を返し、設定した変数と未設定の変数の結果が変わらない。
+- [x] `node tests/os.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - `node:wasi` がパスの `.` と `..` を文字列の上で解決することによる、native との違い。ホストの動作で、ランタイムでは変えられない。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  1. `src/runtime/os-wasi.c` の `tz_environment` で、`name[index] == '=' || name[index] == 0` を `InvalidInput` として拒否するよう修正。
+  2. `src/runtime/os-wasi.c` の `tz_stat` で、`modified` を `(int64_t)modified` としてそのまま符号付き解釈するよう修正（D1）。
+  3. `docs/language/02-io-trap-debug-test.md` の `modified_ns` 説明に、WASI では符号付き 64 ビットとして解釈するため 2262 年より後の時刻と区別できない旨を追記。
+  4. `tests/os.mjs` の `environment`（native・WASI）に `Env.var "A\0B"` を、`metadata`（native・WASI）に 1969 年（`-31536000000000000` ns）の `pre1970.txt` を追加。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `sh scripts/check-runtime-includes.sh`: 通過（74 files）
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `node tests/os.mjs target/debug/tsuzuri`: 通過（`-O0`・`-O3` ともに native・WASI 全検証通過）
+- 変更ファイル: `src/runtime/os-wasi.c`, `docs/language/02-io-trap-debug-test.md`, `tests/os.mjs`, `_features/_completed/GC11-wasi-env-var-nul-and-pre-1970-mtime.md`
+- 補足: `docs/language.md` の再生成はバッチトレイン統合時に一括実行し、`tsuzuri-docs/docs/stdlib/sys/file.md` は別リポジトリ同期対象として記録。
