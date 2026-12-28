@@ -402,23 +402,23 @@ private def nfa_add_class :: ref [i64u; 4] -> ref mut NfaBuilder -> i32 = \bm b 
 private def rec compile_ast :: ref ParseState -> own i32 -> own bool -> own bool -> ref mut NfaBuilder -> (i32 * i32) = \st node_id rev with_saves b ->
     let n = st.nodes[node_id as i64]
     if n.kind == AST_EMPTY then
-        let s = nfa_emit OP_JMP (- 1) (- 1) b
+        let s = nfa_emit OP_JMP (-1) (-1) b
         (s, s)
     elif n.kind == AST_BYTE then
-        let s = nfa_emit OP_BYTE (- 1) (- 1) b
+        let s = nfa_emit OP_BYTE (-1) (-1) b
         nfa_set_meta s n.bval 0 b
         (s, s)
     elif n.kind == AST_CLASS then
         let cid = nfa_add_class (ref st.ast_classes[n.gid as i64]) b
-        let s = nfa_emit OP_CLASS (- 1) (- 1) b
+        let s = nfa_emit OP_CLASS (-1) (-1) b
         nfa_set_meta s 0 cid b
         (s, s)
     elif n.kind == AST_ASSERT then
         if rev then
-            let s = nfa_emit OP_JMP (- 1) (- 1) b
+            let s = nfa_emit OP_JMP (-1) (-1) b
             (s, s)
         else
-            let s = nfa_emit OP_ASSERT (- 1) (- 1) b
+            let s = nfa_emit OP_ASSERT (-1) (-1) b
             nfa_set_meta s n.bval 0 b
             (s, s)
     elif n.kind == AST_GROUP then
@@ -426,9 +426,9 @@ private def rec compile_ast :: ref ParseState -> own i32 -> own bool -> own bool
         let gid = n.gid as i64
         if !with_saves || rev || gid >= MAX_GROUPS then (is, ie)
         else
-            let s_open = nfa_emit OP_SAVE is (- 1) b
+            let s_open = nfa_emit OP_SAVE is (-1) b
             nfa_set_meta s_open 0 ((gid * 2) as i32) b
-            let s_close = nfa_emit OP_SAVE (- 1) (- 1) b
+            let s_close = nfa_emit OP_SAVE (-1) (-1) b
             nfa_set_meta s_close 0 ((gid * 2 + 1) as i32) b
             nfa_patch_out1 ie s_close b
             (s_open, s_close)
@@ -447,7 +447,7 @@ private def rec compile_ast :: ref ParseState -> own i32 -> own bool -> own bool
     elif n.kind == AST_ALT then
         let cnt = n.ccount as i64
         let cstart = n.cstart as i64
-        let end_jmp = nfa_emit OP_JMP (- 1) (- 1) b
+        let end_jmp = nfa_emit OP_JMP (-1) (-1) b
         let (ls, le) = compile_ast st st.children[cstart + cnt - 1] rev with_saves b
         nfa_patch_out1 le end_jmp b
         let mut cur_start = ls
@@ -461,7 +461,7 @@ private def rec compile_ast :: ref ParseState -> own i32 -> own bool -> own bool
         let rmax = n.rmax as i64
         let greedy = if rev then true else n.greedy
         if rmax == 0 then
-            let s = nfa_emit OP_JMP (- 1) (- 1) b
+            let s = nfa_emit OP_JMP (-1) (-1) b
             return (s, s)
         let mut acc_s = -1
         let mut acc_e = -1
@@ -474,7 +474,7 @@ private def rec compile_ast :: ref ParseState -> own i32 -> own bool -> own bool
                 nfa_patch_out1 acc_e fs b
                 acc_e = fe
         if rmax < 0 then
-            let end_jmp = nfa_emit OP_JMP (- 1) (- 1) b
+            let end_jmp = nfa_emit OP_JMP (-1) (-1) b
             let (bs, be) = compile_ast st n.cstart rev with_saves b
             let split = if greedy then nfa_emit OP_SPLIT bs end_jmp b else nfa_emit OP_SPLIT end_jmp bs b
             nfa_patch_out1 be split b
@@ -482,7 +482,7 @@ private def rec compile_ast :: ref ParseState -> own i32 -> own bool -> own bool
             nfa_patch_out1 acc_e split b
             return (acc_s, end_jmp)
         for _i in rmin ..< rmax do
-            let end_jmp = nfa_emit OP_JMP (- 1) (- 1) b
+            let end_jmp = nfa_emit OP_JMP (-1) (-1) b
             let (bs, be) = compile_ast st n.cstart rev with_saves b
             let split = if greedy then nfa_emit OP_SPLIT bs end_jmp b else nfa_emit OP_SPLIT end_jmp bs b
             nfa_patch_out1 be end_jmp b
@@ -922,24 +922,24 @@ def compile :: ref [ubyte] -> CompiledRegex = \pat ->
         else ([], [], [], [], false)
 
     let mut b_vm = NfaBuilder { insts: Vec.empty(), classes: Vec.empty() }
-    let s0 = nfa_emit OP_SAVE (- 1) (- 1) (ref mut b_vm)
+    let s0 = nfa_emit OP_SAVE (-1) (-1) (ref mut b_vm)
     nfa_set_meta s0 0 0 (ref mut b_vm)
     let (vms, vme) = compile_ast (ref st) root false true (ref mut b_vm)
     nfa_patch_out1 s0 vms (ref mut b_vm)
-    let s1 = nfa_emit OP_SAVE (- 1) (- 1) (ref mut b_vm)
+    let s1 = nfa_emit OP_SAVE (-1) (-1) (ref mut b_vm)
     nfa_set_meta s1 0 1 (ref mut b_vm)
     nfa_patch_out1 vme s1 (ref mut b_vm)
-    let m_vm = nfa_emit OP_MATCH (- 1) (- 1) (ref mut b_vm)
+    let m_vm = nfa_emit OP_MATCH (-1) (-1) (ref mut b_vm)
     nfa_patch_out1 s1 m_vm (ref mut b_vm)
 
     let mut b_fwd = NfaBuilder { insts: Vec.empty(), classes: b_vm.classes }
     let (fws, fwe) = compile_ast (ref st) root false false (ref mut b_fwd)
-    let m_fwd = nfa_emit OP_MATCH (- 1) (- 1) (ref mut b_fwd)
+    let m_fwd = nfa_emit OP_MATCH (-1) (-1) (ref mut b_fwd)
     nfa_patch_out1 fwe m_fwd (ref mut b_fwd)
 
     let mut b_rev = NfaBuilder { insts: Vec.empty(), classes: b_fwd.classes }
     let (rvs, rve) = compile_ast (ref st) root true false (ref mut b_rev)
-    let m_rev = nfa_emit OP_MATCH (- 1) (- 1) (ref mut b_rev)
+    let m_rev = nfa_emit OP_MATCH (-1) (-1) (ref mut b_rev)
     nfa_patch_out1 rve m_rev (ref mut b_rev)
 
     let vm_insts = Vec.to_array b_vm.insts
@@ -947,7 +947,7 @@ def compile :: ref [ubyte] -> CompiledRegex = \pat ->
     let rev_insts = Vec.to_array b_rev.insts
     let classes = Vec.to_array b_rev.classes
     let (byte_cls, cls_rep) = build_byte_classes (ref fwd_insts) (ref classes)
-    let onepass = build_onepass (ref vm_insts) s0 (ref classes) (! has_assertions)
+    let onepass = build_onepass (ref vm_insts) s0 (ref classes) (!has_assertions)
     let (sr_cnt, sr_lo0, sr_hi0, sr_lo1, sr_hi1) =
         if !has_assertions then compute_start_ranges (ref fwd_insts) fws (ref classes)
         else (0, 0, 0, 0, 0)
@@ -1415,7 +1415,7 @@ private def dfa_find_anchored :: ref CompiledRegex -> ref [ubyte] -> own i64 -> 
                 break
             else
                 last_end = p + 1
-                state = ((- next) as i64) & 0xff00
+                state = ((-next) as i64) & 0xff00
     last_end
 
 private def dfa_find_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> ref mut Scratch -> (i64 * i64) = \re text start_pos sc ->
@@ -1477,7 +1477,7 @@ private def dfa_find_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> ref mu
             break
         else
             last_end = p + 1
-            state = ((- next) as i64) & 0xff00
+            state = ((-next) as i64) & 0xff00
             p += 1
 
     if last_end < 0 || last_end > len then return (-1, -1)
@@ -1511,7 +1511,7 @@ private def dfa_find_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> ref mu
             break
         else
             best_start = q
-            rstate = ((- rnext) as i64) & 0xff00
+            rstate = ((-rnext) as i64) & 0xff00
     (best_start, last_end)
 
 def find_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> ref mut Scratch -> (i64 * i64) = \re text start_pos sc ->

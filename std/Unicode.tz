@@ -413,7 +413,7 @@ private def grapheme_breaks :: ref [i64] -> [bool] = \codes ->
             elif indic == 2 && conjunct == 2 then true
             elif previous == 5 && pictographic && emoji == 2 then true
             else previous == 6 && group == 6 && regional % 2 == 1
-        breaks = Vec.push_owned (! joined) breaks
+        breaks = Vec.push_owned (!joined) breaks
         emoji = if pictographic then 1 elif emoji == 1 && group == 4 then 1 elif emoji == 1 && group == 5 then 2 else 0
         conjunct = if indic == 2 then 1 elif conjunct > 0 && indic == 3 then conjunct elif conjunct > 0 && indic == 1 then 2 else 0
         regional = if group == 6 then regional + 1 else 0
@@ -476,7 +476,7 @@ private def word_breaks :: ref [i64] -> [bool] = \codes ->
             elif (is_letter left || left == 16 || left == 8 || left == 17) && current == 17 then true
             elif left == 17 && (is_letter current || current == 16 || current == 8) then true
             else left == 6 && current == 6 && regional[anchor] % 2 == 1
-        breaks = Vec.push_owned (! joined) breaks
+        breaks = Vec.push_owned (!joined) breaks
     Vec.to_array breaks
 
 /// The offsets where `breaks` starts a segment, then the end of the text.
@@ -594,7 +594,7 @@ private def append_mapped :: own Vec<i64> -> own i64 -> own i64 -> Vec<i64> = \o
 private def append_lower :: own Vec<i64> -> ref [i64] -> own i64 -> Vec<i64> = \output codes index ->
     if codes[index] != 931 then append_mapped output codes[index] 0
     else
-        let before = uncased_neighbor codes (index - 1) (- 1)
+        let before = uncased_neighbor codes (index - 1) (-1)
         let after = uncased_neighbor codes (index + 1) 1
         let final = before >= 0 && in_ranges CASED_RANGES before && !(after >= 0 && in_ranges CASED_RANGES after)
         Vec.push_owned (if final then 962 else 963) output

@@ -382,7 +382,7 @@ private def connect_with :: own Address -> own Maybe<i64> -> Result<TcpStream, O
         | Result.Error error -> Result.Error error
 
 private def bind_at :: own Address -> Result<TcpListener, Os.Error> = \address ->
-    match open_with 1i32 address (- 1) with
+    match open_with 1i32 address (-1) with
     | Result.Ok (handle, bytes) -> Result.Ok (TcpListener { id: handle, local: address_at (ref bytes) 0 })
     | Result.Error error -> Result.Error error
 
@@ -395,7 +395,7 @@ private def bind_options_at :: own ListenOptions -> own Address -> Result<TcpLis
         | Result.Error error -> Result.Error error
 
 private def bind_udp_with :: own Address -> Result<UdpSocket, Os.Error> = \address ->
-    match open_with 2i32 address (- 1) with
+    match open_with 2i32 address (-1) with
     | Result.Ok (handle, bytes) -> Result.Ok (UdpSocket { id: handle, local: address_at (ref bytes) 0 })
     | Result.Error error -> Result.Error error
 
@@ -810,7 +810,7 @@ def bind_udp :: own Address -> IO<Result<UdpSocket, Os.Error>> = \address -> IO.
 /// let target = Maybe.get (Net.parse_address "127.0.0.1:9000")
 /// let! sent = Net.send_to socket (Utf8String.to_bytes u8"ping") target
 /// ```
-def send_to :: own UdpSocket -> own [ubyte] -> own Address -> IO<Result<unit, Os.Error>> = \socket data target -> IO.map (\() -> no_value (Net.__write 1i32 socket.id (ref data) (meta_of target) (high_of target) (low_of target) (- 1))) (IO.pure ())
+def send_to :: own UdpSocket -> own [ubyte] -> own Address -> IO<Result<unit, Os.Error>> = \socket data target -> IO.map (\() -> no_value (Net.__write 1i32 socket.id (ref data) (meta_of target) (high_of target) (low_of target) (-1))) (IO.pure ())
 
 /// Receives one datagram of at most `count` bytes (1 to 16777216) and where it came from. A datagram that is longer
 /// than `count` is dropped and the result is `InvalidInput`, never a shortened datagram. The source address is not
@@ -1146,7 +1146,7 @@ def connect_unix_ctx :: ref string -> ref Context -> Result<UnixStream, Os.Error
 /// | Result.Ok listener -> IO.map (\_ -> ()) (Net.close_unix_listener listener)
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def bind_unix :: own string -> IO<Result<UnixListener, Os.Error>> = \path -> IO.map (\() -> bind_unix_at 1i32 (ref path) (- 1)) (IO.pure ())
+def bind_unix :: own string -> IO<Result<UnixListener, Os.Error>> = \path -> IO.map (\() -> bind_unix_at 1i32 (ref path) (-1)) (IO.pure ())
 
 /// Binds and listens on a Unix domain stream socket at `path` with explicit `backlog` (`>= 1`; `<= 0`
 /// returns `InvalidInput`).

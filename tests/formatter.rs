@@ -127,6 +127,41 @@ fn spacing_preserves_calls_indices_generics_and_prefix_operators() {
         ),
         ("(\\ ()->42) ()", "(\\() -> 42) ()\n"),
         ("let value = - 1\nvalue", "let value = - 1\nvalue\n"),
+        // GC51: prefix operators at the start of parenthesized expressions.
+        ("f (-1)", "f (-1)\n"),
+        ("f (-n)", "f (-n)\n"),
+        ("((-n))", "((-n))\n"),
+        ("(+n)", "(+n)\n"),
+        ("(!ok)", "(!ok)\n"),
+        ("(! ok)", "(!ok)\n"),
+        ("(~n)", "(~n)\n"),
+        ("(~ n)", "(~n)\n"),
+        ("(~ ~ ~n)", "(~ ~ ~n)\n"),
+        ("$\"{(-3)}\"", "$\"{(-3)}\"\n"),
+        ("(a-1)", "(a - 1)\n"),
+        ("((-a)-b)", "((-a) - b)\n"),
+        (
+            "def twice :: i64 -> i64 = \\x -> x * 2\n\n\
+             def main :: unit -> i32 = \\() ->\n\
+             \x20   let n = 3\n\
+             \x20   let ok = false\n\
+             \x20   let a = twice (-1) + (~n)\n\
+             \x20   let b = [-1, -n]\n\
+             \x20   let _c = (-n, 0)\n\
+             \x20   if (!ok) && !ok then\n\
+             \x20       do! IO.puts $\"{a} {b.length} {-n + 1}\"\n\
+             \x20   0\n",
+            "def twice :: i64 -> i64 = \\x -> x * 2\n\n\
+             def main :: unit -> i32 = \\() ->\n\
+             \x20   let n = 3\n\
+             \x20   let ok = false\n\
+             \x20   let a = twice (-1) + (~n)\n\
+             \x20   let b = [-1, -n]\n\
+             \x20   let _c = (-n, 0)\n\
+             \x20   if (!ok) && !ok then\n\
+             \x20       do! IO.puts $\"{a} {b.length} {-n + 1}\"\n\
+             \x20   0\n",
+        ),
     ] {
         let formatted = format_source("Main.tz", source, SourceKind::Code)
             .unwrap_or_else(|error| panic!("{source}: {}", error.message));

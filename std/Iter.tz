@@ -350,7 +350,7 @@ instance Iterator<LineRanges, (i64 * i64)> {
                 match String.__find_from pos "\n" text with
                 | Maybe.Some nl ->
                     let line_end =
-                        if nl > pos && nl <= n && text[nl - 1] == 13i16u then nl - 1
+                        if nl > pos && nl <= n && text[nl - 1] == 13us then nl - 1
                         else nl
                     let next_pos = nl + 1
                     self.pos = next_pos

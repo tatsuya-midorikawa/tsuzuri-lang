@@ -221,7 +221,7 @@ private def repeated :: ref Vec<(string * Value)> -> own i64 -> own i64 -> Maybe
 /// The offset of the opening quote of the key of member `member` of the object whose `{` is at `start`. The members
 /// before it parsed, so reading them again cannot fail; only an object with a repeated key reads them again.
 private def key_offset :: ref [ubyte] -> own i64 -> own i64 -> i64 = \input start member ->
-    let mut reader = SliceReader { position: start + 1, depth: 1, objects: 1i64u, deeper: 0i64u, state: 4 }
+    let mut reader = SliceReader { position: start + 1, depth: 1, objects: 1ul, deeper: 0ul, state: 4 }
     let mut seen = 0
     let mut offset = -1
     while offset < 0 do
@@ -402,20 +402,20 @@ private def has_fraction :: ref utf8string -> bool = \text ->
     found
 
 private def rec integer_of :: Parse<'a> => ref Numeral -> Result<'a, Error> = \numeral ->
-    if has_fraction (ref numeral.text) then Result.Error (failure (ExpectedType "integer") (- 1))
-    elif numeral.text.length > 4096 then Result.Error (failure NumberRange (- 1))
+    if has_fraction (ref numeral.text) then Result.Error (failure (ExpectedType "integer") (-1))
+    elif numeral.text.length > 4096 then Result.Error (failure NumberRange (-1))
     else
         let digits = if numeral.text == u8"-0" then "0" else String.from_utf8 (ref numeral.text)
         match Parse.parse (ref digits) with
         | Maybe.Some value -> Result.Ok value
-        | Maybe.None -> Result.Error (failure NumberRange (- 1))
+        | Maybe.None -> Result.Error (failure NumberRange (-1))
 
 private def rec float_of :: Parse<'a> => ref Numeral -> Result<'a, Error> = \numeral ->
-    if numeral.text.length > 4096 then Result.Error (failure NumberRange (- 1)) else
+    if numeral.text.length > 4096 then Result.Error (failure NumberRange (-1)) else
         let digits = String.from_utf8 (ref numeral.text)
         match Parse.parse (ref digits) with
         | Maybe.Some value -> Result.Ok value
-        | Maybe.None -> Result.Error (failure NumberRange (- 1))
+        | Maybe.None -> Result.Error (failure NumberRange (-1))
 
 /// The `i64` that `numeral` spells: `ExpectedType "integer"` for a fraction or exponent, `NumberRange` out of range.
 ///
@@ -579,12 +579,12 @@ instance Display<Error> {
         if error.offset >= 0 then text + " at byte " + str error.offset else text
 }
 
-private def expected :: own string -> Error = \name -> failure (ExpectedType name) (- 1)
+private def expected :: own string -> Error = \name -> failure (ExpectedType name) (-1)
 
 /// The number that `value` displays, or `NonFinite` when its text is `nan`, `inf`, or `-inf`.
 private def rec encode_number :: Display<'a> => ref 'a -> Result<Value, Error> = \value ->
     let text = Utf8String.of_str (ref (Display.display value))
-    if is_numeral (ref text) then Result.Ok (Number (Numeral { text: text })) else Result.Error (failure NonFinite (- 1))
+    if is_numeral (ref text) then Result.Ok (Number (Numeral { text: text })) else Result.Error (failure NonFinite (-1))
 
 private def rec decode_integer :: Parse<'a> => ref Value -> Result<'a, Error> = \value ->
     match value with
@@ -605,11 +605,11 @@ private def rec decode_rational :: Parse<'a> => ref Value -> Result<'a, Error> =
     match value with
     | Number numeral -> float_of numeral
     | Text text ->
-        if text.length > 4096 then Result.Error (failure NumberRange (- 1))
+        if text.length > 4096 then Result.Error (failure NumberRange (-1))
         else
             match Parse.parse text with
             | Maybe.Some parsed -> Result.Ok parsed
-            | Maybe.None -> Result.Error (failure NumberRange (- 1))
+            | Maybe.None -> Result.Error (failure NumberRange (-1))
     | _ -> Result.Error (expected "rational")
 
 // ---- D29: Direct UTF-8 streaming encode/decode primitives ----
@@ -710,13 +710,13 @@ private def write_u64_with_digits :: ref utf8string -> own i64u -> ref mut Vec<u
     let mut buf: [ubyte; 20] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let mut pos = 20
     let mut n = value
-    while n >= 100i64u do
-        let rem = ((n % 100i64u) as i64) * 2
-        n = n / 100i64u
+    while n >= 100ul do
+        let rem = ((n % 100ul) as i64) * 2
+        n = n / 100ul
         pos = pos - 2
         buf[pos] = digits[rem]
         buf[pos + 1] = digits[rem + 1]
-    if n >= 10i64u then
+    if n >= 10ul then
         let rem = (n as i64) * 2
         pos = pos - 2
         buf[pos] = digits[rem]
@@ -731,7 +731,7 @@ private def write_u64_ascii :: own i64u -> ref mut Vec<ubyte> -> unit = \value o
 private def write_i64_ascii :: own i64 -> ref mut Vec<ubyte> -> unit = \value output ->
     if value < 0 then
         Vec.push_mut 45uy output
-        write_u64_ascii (0i64u - (value as i64u)) output
+        write_u64_ascii (0ul - (value as i64u)) output
     else write_u64_ascii (value as i64u) output
 
 private def write_u128_with_digits :: ref utf8string -> own i128u -> ref mut Vec<ubyte> -> unit = \digits_text value output ->
@@ -739,13 +739,13 @@ private def write_u128_with_digits :: ref utf8string -> own i128u -> ref mut Vec
     let mut buf: [ubyte; 40] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let mut pos = 40
     let mut n = value
-    while n >= 100i128u do
-        let rem = ((n % 100i128u) as i64) * 2
-        n = n / 100i128u
+    while n >= 100uq do
+        let rem = ((n % 100uq) as i64) * 2
+        n = n / 100uq
         pos = pos - 2
         buf[pos] = digits[rem]
         buf[pos + 1] = digits[rem + 1]
-    if n >= 10i128u then
+    if n >= 10uq then
         let rem = (n as i64) * 2
         pos = pos - 2
         buf[pos] = digits[rem]
@@ -758,31 +758,31 @@ private def write_u128_with_digits :: ref utf8string -> own i128u -> ref mut Vec
 private def write_u128_ascii :: own i128u -> ref mut Vec<ubyte> -> unit = \value output -> write_u128_with_digits (ref u8"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899") value output
 
 private def write_i128_ascii :: own i128 -> ref mut Vec<ubyte> -> unit = \value output ->
-    if value < 0i128 then
+    if value < 0q then
         Vec.push_mut 45uy output
-        write_u128_ascii (0i128u - (value as i128u)) output
+        write_u128_ascii (0uq - (value as i128u)) output
     else write_u128_ascii (value as i128u) output
 
-private def is_digit_u16 :: own i16u -> bool = \unit -> unit >= 48i16u && unit <= 57i16u
+private def is_digit_u16 :: own i16u -> bool = \unit -> unit >= 48us && unit <= 57us
 
 private def is_numeral_string :: ref string -> bool = \text ->
     let len = text.length
     if len == 0 then false else
         let mut index = 0
         let mut ok = true
-        if index < len && text[index] == 45i16u then index = index + 1
-        if index < len && text[index] == 48i16u then index = index + 1
+        if index < len && text[index] == 45us then index = index + 1
+        if index < len && text[index] == 48us then index = index + 1
         elif index < len && is_digit_u16 text[index] then
             while index < len && is_digit_u16 text[index] do index = index + 1
         else ok = false
-        if ok && index < len && text[index] == 46i16u then
+        if ok && index < len && text[index] == 46us then
             index = index + 1
             let first = index
             while index < len && is_digit_u16 text[index] do index = index + 1
             if index == first then ok = false
-        if ok && index < len && (text[index] == 101i16u || text[index] == 69i16u) then
+        if ok && index < len && (text[index] == 101us || text[index] == 69us) then
             index = index + 1
-            if index < len && (text[index] == 43i16u || text[index] == 45i16u) then index = index + 1
+            if index < len && (text[index] == 43us || text[index] == 45us) then index = index + 1
             let first = index
             while index < len && is_digit_u16 text[index] do index = index + 1
             if index == first then ok = false
@@ -796,12 +796,12 @@ private def rec encode_number_into :: Display<'a> => ref 'a -> ref mut Vec<ubyte
     if is_numeral_string (ref text) then
         push_ascii_string_into (ref text) output
         Result.Ok ()
-    else Result.Error (failure NonFinite (- 1))
+    else Result.Error (failure NonFinite (-1))
 
 /// Whether `text`, the shortest text of a finite float, has a point or an exponent.
 private def has_point :: ref string -> bool = \text ->
     let mut index = 0
-    while index < text.length && text[index] != 46i16u && text[index] != 101i16u do index = index + 1
+    while index < text.length && text[index] != 46us && text[index] != 101us do index = index + 1
     index < text.length
 
 /// Writes every digit of `value`, an integer whose magnitude is below 1e23, with 64-bit arithmetic.
@@ -813,33 +813,33 @@ private def write_whole :: own f64 -> ref mut Vec<ubyte> -> unit = \value output
         let high = (magnitude / 18446744073709551616.0) as i64u
         let low = (magnitude - (high as f64) * 18446744073709551616.0) as i64u
         // 2^64 = 18446744073 * 10^9 + 709551616
-        let rest = high * 709551616i64u + low % 1000000000i64u
-        write_u64_ascii (high * 18446744073i64u + low / 1000000000i64u + rest / 1000000000i64u) output
-        let mut part = rest % 1000000000i64u
-        let mut place = 100000000i64u
-        while place > 0i64u do
+        let rest = high * 709551616ul + low % 1000000000ul
+        write_u64_ascii (high * 18446744073ul + low / 1000000000ul + rest / 1000000000ul) output
+        let mut part = rest % 1000000000ul
+        let mut place = 100000000ul
+        while place > 0ul do
             Vec.push_mut ((part / place) as ubyte + 48uy) output
             part = part % place
-            place = place / 10i64u
+            place = place / 10ul
 
 /// The value of `magnitude` when it is an integer whose shortest text has no exponent, and 0 when that is not certain.
 /// A float is shown with an exponent when its shortest text would end in seven zeros. `precision` is the number of
 /// significand bits, so `whole >>> precision` is at least half the distance to the next value: without a multiple of
 /// 10^7 that near, the shortest text cannot end in seven zeros.
 private def plain_whole :: own i64u -> own f64 -> i64u = \precision magnitude ->
-    if !(magnitude < 18446744073709551616.0) then 0i64u
+    if !(magnitude < 18446744073709551616.0) then 0ul
     else
         let whole = magnitude as i64u
-        let rest = whole % 10000000i64u
+        let rest = whole % 10000000ul
         let near = whole >>> precision
-        if whole as f64 == magnitude && rest > near && 10000000i64u - rest > near then whole else 0i64u
+        if whole as f64 == magnitude && rest > near && 10000000ul - rest > near then whole else 0ul
 
 /// Whether every digit of a value that `plain_whole` left open has to be written: it is an integer above the exact
 /// range, and its shortest text has no exponent.
 private def needs_digits :: own i64u -> own f64 -> ref string -> bool = \precision magnitude text ->
     if magnitude < 18446744073709551616.0 then
         let whole = magnitude as i64u
-        whole >>> precision != 0i64u && whole as f64 == magnitude && !(has_point text)
+        whole >>> precision != 0ul && whole as f64 == magnitude && !(has_point text)
     else magnitude < 1e23 && !(has_point text)
 
 /// Whether `number` has a fraction. Every float of at least 2^53 is an integer, so 2^64 bounds the conversion.
@@ -850,12 +850,12 @@ private def fractional :: own f64 -> bool = \number ->
 private def rec encode_whole :: Display<'a> => ref 'a -> own f64 -> own i64u -> Result<Value, Error> = \value number precision ->
     let magnitude = if number < 0.0 then - number else number
     let whole = plain_whole precision magnitude
-    if whole != 0i64u then
+    if whole != 0ul then
         let mut digits: Vec<ubyte> = Vec.with_cap 24
         if number < 0.0 then Vec.push_mut 45uy (ref mut digits)
         write_u64_ascii whole (ref mut digits)
         Result.Ok (Number (Numeral { text: text_of digits }))
-    elif !(magnitude < 1.0 / 0.0) then Result.Error (failure NonFinite (- 1))
+    elif !(magnitude < 1.0 / 0.0) then Result.Error (failure NonFinite (-1))
     else
         let text = Display.display value
         if needs_digits precision magnitude (ref text) then
@@ -871,11 +871,11 @@ private def rec encode_float :: Display<'a> => ref 'a -> own f64 -> own i64u -> 
 private def rec encode_whole_into :: Display<'a> => ref 'a -> own f64 -> own i64u -> ref mut Vec<ubyte> -> Result<unit, Error> = \value number precision output ->
     let magnitude = if number < 0.0 then - number else number
     let whole = plain_whole precision magnitude
-    if whole != 0i64u then
+    if whole != 0ul then
         if number < 0.0 then Vec.push_mut 45uy output
         write_u64_ascii whole output
         Result.Ok ()
-    elif !(magnitude < 1.0 / 0.0) then Result.Error (failure NonFinite (- 1))
+    elif !(magnitude < 1.0 / 0.0) then Result.Error (failure NonFinite (-1))
     else
         let text = Display.display value
         if needs_digits precision magnitude (ref text) then write_whole number output
@@ -889,8 +889,8 @@ private def rec encode_float_into :: Display<'a> => ref 'a -> own f64 -> own i64
     else encode_whole_into value number precision output
 
 private def digits_value :: own i64 -> own i64 -> ref Vec<ubyte> -> i64u = \start finish digits ->
-    let mut value = 0i64u
-    for index in start ..< finish do value = value * 10i64u + ((digits[index] - 48uy) as i64u)
+    let mut value = 0ul
+    for index in start ..< finish do value = value * 10ul + ((digits[index] - 48uy) as i64u)
     value
 
 /// Turns `digits[start ..]`, the shortest text of an integer `f128` with 35 to 42 digits, into every digit of the
@@ -899,20 +899,20 @@ private def digits_value :: own i64 -> own i64 -> ref Vec<ubyte> -> i64u = \star
 private def exact_f128 :: own i64 -> ref mut Vec<ubyte> -> unit = \start digits ->
     let split = digits.length - 19
     let first = Int.max start (split - 19)
-    let tail = (digits_value first split digits as i128u) * 10000000000000000000i128u + (digits_value split digits.length digits as i128u)
+    let tail = (digits_value first split digits as i128u) * 10000000000000000000uq + (digits_value split digits.length digits as i128u)
     let upper = digits_value start first digits
     // 10^38 modulo 2^64, and 10^38 / 2^38 = 5^38.
-    let low = tail as i64u + upper * 687399551400673280i64u
-    let mut head = (((upper as i128u) * 363797880709171295166015625i128u + (tail >>> 38)) >>> 75) as i64u
+    let low = tail as i64u + upper * 687399551400673280ul
+    let mut head = (((upper as i128u) * 363797880709171295166015625uq + (tail >>> 38)) >>> 75) as i64u
     let mut shift = 0
-    while head != 0i64u do
+    while head != 0ul do
         shift = shift + 1
         head = head >>> 1
     if shift > 0 then
-        let size = 1i64u <<< shift
-        let below = low &&& (size - 1i64u)
+        let size = 1ul <<< shift
+        let below = low &&& (size - 1ul)
         let half = size >>> 1
-        let up = below > half || (below == half && ((low >>> shift) &&& 1i64u) == 1i64u)
+        let up = below > half || (below == half && ((low >>> shift) &&& 1ul) == 1ul)
         let mut rest = if up then (size - below) as i64 else 0 - (below as i64)
         let mut index = digits.length - 1
         while rest != 0 && index >= start do
@@ -926,9 +926,9 @@ private def exact_f128 :: own i64 -> ref mut Vec<ubyte> -> unit = \start digits 
 private def write_f128 :: own f128 -> ref mut Vec<ubyte> -> Result<unit, Error> = \number output ->
     let text = str number
     // `nan`, `inf` and `-inf` are the texts that do not end in a digit.
-    if text[text.length - 1] > 57i16u then Result.Error (failure NonFinite (- 1))
+    if text[text.length - 1] > 57us then Result.Error (failure NonFinite (-1))
     else
-        let sign = if text[0] == 45i16u then 1 else 0
+        let sign = if text[0] == 45us then 1 else 0
         let start = output.length + sign
         push_ascii_string_into (ref text) output
         // Integers of at most 34 digits are below 2^113 and exact.
@@ -951,30 +951,30 @@ private def has_fraction_slice :: ref [ubyte] -> own i64 -> own i64 -> bool = \i
     found
 
 private def parse_u64_digits :: ref [ubyte] -> own i64 -> own i64 -> own i64u -> Result<i64u, Error> = \input start finish limit ->
-    let mut acc = 0i64u
+    let mut acc = 0ul
     let mut index = start
     let mut overflow = false
-    let max_div = limit / 10i64u
-    let max_rem = limit % 10i64u
+    let max_div = limit / 10ul
+    let max_rem = limit % 10ul
     while !overflow && index < finish do
         let digit = ((input[index] as i64) - 48) as i64u
         if acc > max_div || (acc == max_div && digit > max_rem) then overflow = true
-        else acc = acc * 10i64u + digit
+        else acc = acc * 10ul + digit
         index = index + 1
-    if overflow then Result.Error (failure NumberRange (- 1)) else Result.Ok acc
+    if overflow then Result.Error (failure NumberRange (-1)) else Result.Ok acc
 
 private def parse_u128_digits :: ref [ubyte] -> own i64 -> own i64 -> own i128u -> Result<i128u, Error> = \input start finish limit ->
-    let mut acc = 0i128u
+    let mut acc = 0uq
     let mut index = start
     let mut overflow = false
-    let max_div = limit / 10i128u
-    let max_rem = limit % 10i128u
+    let max_div = limit / 10uq
+    let max_rem = limit % 10uq
     while !overflow && index < finish do
         let digit = ((input[index] as i64) - 48) as i128u
         if acc > max_div || (acc == max_div && digit > max_rem) then overflow = true
-        else acc = acc * 10i128u + digit
+        else acc = acc * 10uq + digit
         index = index + 1
-    if overflow then Result.Error (failure NumberRange (- 1)) else Result.Ok acc
+    if overflow then Result.Error (failure NumberRange (-1)) else Result.Ok acc
 
 private def integer_within :: ref [ubyte] -> own i64 -> own i64 -> own i64u -> own i64u -> Result<i64, Error> = \input start finish negative positive ->
     let neg = start < finish && input[start] == 45uy
@@ -983,9 +983,9 @@ private def integer_within :: ref [ubyte] -> own i64 -> own i64 -> own i64u -> o
     if digits <= 0 then Result.Error (expected "integer")
     elif digits > 19 then
         if has_fraction_slice input pos finish then Result.Error (expected "integer")
-        else Result.Error (failure NumberRange (- 1))
+        else Result.Error (failure NumberRange (-1))
     else
-        let mut acc = 0i64u
+        let mut acc = 0ul
         let mut index = pos
         let mut bad = false
         while index < finish do
@@ -993,26 +993,26 @@ private def integer_within :: ref [ubyte] -> own i64 -> own i64 -> own i64u -> o
             if byte < 48uy || byte > 57uy then
                 bad = true
                 break
-            acc = acc * 10i64u + ((byte - 48uy) as i64u)
+            acc = acc * 10ul + ((byte - 48uy) as i64u)
             index = index + 1
         if bad then Result.Error (expected "integer")
         elif neg then
-            if acc == 0i64u then Result.Ok 0
-            elif acc > negative then Result.Error (failure NumberRange (- 1))
-            else Result.Ok ((0i64u - acc) as i64)
-        elif acc > positive then Result.Error (failure NumberRange (- 1))
+            if acc == 0ul then Result.Ok 0
+            elif acc > negative then Result.Error (failure NumberRange (-1))
+            else Result.Ok ((0ul - acc) as i64)
+        elif acc > positive then Result.Error (failure NumberRange (-1))
         else Result.Ok (acc as i64)
 
 private def integer_within_wide :: ref [ubyte] -> own i64 -> own i64 -> own i128u -> own i128u -> Result<i128, Error> = \input start finish negative positive ->
     if has_fraction_slice input start finish then Result.Error (expected "integer")
-    elif finish - start > 4096 then Result.Error (failure NumberRange (- 1))
+    elif finish - start > 4096 then Result.Error (failure NumberRange (-1))
     elif start >= finish then Result.Error (expected "integer")
     elif input[start] == 45uy then
-        if finish - start == 2 && input[start + 1] == 48uy then Result.Ok 0i128
-        elif negative == 0i128u then Result.Error (failure NumberRange (- 1))
+        if finish - start == 2 && input[start + 1] == 48uy then Result.Ok 0q
+        elif negative == 0uq then Result.Error (failure NumberRange (-1))
         else
             match parse_u128_digits input (start + 1) finish negative with
-            | Result.Ok mag -> Result.Ok ((0i128u - mag) as i128)
+            | Result.Ok mag -> Result.Ok ((0uq - mag) as i128)
             | Result.Error error -> Result.Error error
     else
         match parse_u128_digits input start finish positive with
@@ -1024,12 +1024,12 @@ private def decode_signed_u64_from :: ref [ubyte] -> ref mut SliceReader -> own 
     | Result.Error error -> Result.Error error
     | Result.Ok (NumberToken token) ->
         if has_fraction_slice input token.start token.finish then Result.Error (expected "integer")
-        elif token.finish - token.start > 4096 then Result.Error (failure NumberRange (- 1))
+        elif token.finish - token.start > 4096 then Result.Error (failure NumberRange (-1))
         elif input[token.start] == 45uy then
             if token.finish - token.start == 2 && input[token.start + 1] == 48uy then Result.Ok 0
             else
                 match parse_u64_digits input (token.start + 1) token.finish max_neg with
-                | Result.Ok mag -> Result.Ok ((0i64u - mag) as i64)
+                | Result.Ok mag -> Result.Ok ((0ul - mag) as i64)
                 | Result.Error error -> Result.Error error
         else
             match parse_u64_digits input token.start token.finish max_pos with
@@ -1042,10 +1042,10 @@ private def decode_unsigned_u64_from :: ref [ubyte] -> ref mut SliceReader -> ow
     | Result.Error error -> Result.Error error
     | Result.Ok (NumberToken token) ->
         if has_fraction_slice input token.start token.finish then Result.Error (expected "integer")
-        elif token.finish - token.start > 4096 then Result.Error (failure NumberRange (- 1))
+        elif token.finish - token.start > 4096 then Result.Error (failure NumberRange (-1))
         elif input[token.start] == 45uy then
-            if token.finish - token.start == 2 && input[token.start + 1] == 48uy then Result.Ok 0i64u
-            else Result.Error (failure NumberRange (- 1))
+            if token.finish - token.start == 2 && input[token.start + 1] == 48uy then Result.Ok 0ul
+            else Result.Error (failure NumberRange (-1))
         else parse_u64_digits input token.start token.finish max_val
     | Result.Ok _ -> Result.Error (expected "integer")
 
@@ -1054,16 +1054,16 @@ private def decode_i128_from :: ref [ubyte] -> ref mut SliceReader -> Result<i12
     | Result.Error error -> Result.Error error
     | Result.Ok (NumberToken token) ->
         if has_fraction_slice input token.start token.finish then Result.Error (expected "integer")
-        elif token.finish - token.start > 4096 then Result.Error (failure NumberRange (- 1))
+        elif token.finish - token.start > 4096 then Result.Error (failure NumberRange (-1))
         elif input[token.start] == 45uy then
-            if token.finish - token.start == 2 && input[token.start + 1] == 48uy then Result.Ok 0i128
+            if token.finish - token.start == 2 && input[token.start + 1] == 48uy then Result.Ok 0q
             else
-                let max_neg = 1i128u <<< 127i128u
+                let max_neg = 1uq <<< 127uq
                 match parse_u128_digits input (token.start + 1) token.finish max_neg with
-                | Result.Ok mag -> Result.Ok ((0i128u - mag) as i128)
+                | Result.Ok mag -> Result.Ok ((0uq - mag) as i128)
                 | Result.Error error -> Result.Error error
         else
-            let max_pos = (1i128u <<< 127i128u) - 1i128u
+            let max_pos = (1uq <<< 127uq) - 1uq
             match parse_u128_digits input token.start token.finish max_pos with
             | Result.Ok mag -> Result.Ok (mag as i128)
             | Result.Error error -> Result.Error error
@@ -1074,11 +1074,11 @@ private def decode_i128u_from :: ref [ubyte] -> ref mut SliceReader -> Result<i1
     | Result.Error error -> Result.Error error
     | Result.Ok (NumberToken token) ->
         if has_fraction_slice input token.start token.finish then Result.Error (expected "integer")
-        elif token.finish - token.start > 4096 then Result.Error (failure NumberRange (- 1))
+        elif token.finish - token.start > 4096 then Result.Error (failure NumberRange (-1))
         elif input[token.start] == 45uy then
-            if token.finish - token.start == 2 && input[token.start + 1] == 48uy then Result.Ok 0i128u
-            else Result.Error (failure NumberRange (- 1))
-        else parse_u128_digits input token.start token.finish (0i128u - 1i128u)
+            if token.finish - token.start == 2 && input[token.start + 1] == 48uy then Result.Ok 0uq
+            else Result.Error (failure NumberRange (-1))
+        else parse_u128_digits input token.start token.finish (0uq - 1uq)
     | Result.Ok _ -> Result.Error (expected "integer")
 
 private def ascii_string_of :: ref [ubyte] -> own i64 -> own i64 -> string = \input start finish ->
@@ -1089,30 +1089,30 @@ private def rec decode_float_from :: Parse<'a> => ref [ubyte] -> ref mut SliceRe
     match next_token input reader with
     | Result.Error error -> Result.Error error
     | Result.Ok (NumberToken token) ->
-        if token.finish - token.start > 4096 then Result.Error (failure NumberRange (- 1)) else
+        if token.finish - token.start > 4096 then Result.Error (failure NumberRange (-1)) else
             let digits = ascii_string_of input token.start token.finish
             match Parse.parse (ref digits) with
             | Maybe.Some value -> Result.Ok value
-            | Maybe.None -> Result.Error (failure NumberRange (- 1))
+            | Maybe.None -> Result.Error (failure NumberRange (-1))
     | Result.Ok _ -> Result.Error (expected "number")
 
 private def rec decode_rational_from :: Parse<'a> => ref [ubyte] -> ref mut SliceReader -> Result<'a, Error> = \input reader ->
     match next_token input reader with
     | Result.Error error -> Result.Error error
     | Result.Ok (NumberToken token) ->
-        if token.finish - token.start > 4096 then Result.Error (failure NumberRange (- 1)) else
+        if token.finish - token.start > 4096 then Result.Error (failure NumberRange (-1)) else
             let digits = ascii_string_of input token.start token.finish
             match Parse.parse (ref digits) with
             | Maybe.Some value -> Result.Ok value
-            | Maybe.None -> Result.Error (failure NumberRange (- 1))
+            | Maybe.None -> Result.Error (failure NumberRange (-1))
     | Result.Ok (TextToken token) ->
         match parse_string input (token.start - 1) with
         | Result.Error error -> Result.Error error
         | Result.Ok (text, _) ->
-            if text.length > 4096 then Result.Error (failure NumberRange (- 1)) else
+            if text.length > 4096 then Result.Error (failure NumberRange (-1)) else
                 match Parse.parse (ref text) with
                 | Maybe.Some value -> Result.Ok value
-                | Maybe.None -> Result.Error (failure NumberRange (- 1))
+                | Maybe.None -> Result.Error (failure NumberRange (-1))
     | Result.Ok _ -> Result.Error (expected "rational")
 
 /// The byte offset of the first byte of the next value expected by `reader`, or -1 if none / syntax error.
@@ -1569,7 +1569,7 @@ private def finish_tuple_from :: ref [ubyte] -> ref mut SliceReader -> own i64 -
             | Maybe.None -> deref problem = Maybe.Some (expected ("array of " + str count))
 
 private def value_text_at :: ref [ubyte] -> own i64 -> string = \input offset ->
-    let mut reader = SliceReader { position: offset, depth: 0, objects: 0i64u, deeper: 0i64u, state: 0 }
+    let mut reader = SliceReader { position: offset, depth: 0, objects: 0ul, deeper: 0ul, state: 0 }
     match parse_value_from input (ref mut reader) with
     | Result.Ok value ->
         let utf8 = to_utf8 (ref value)
@@ -1634,7 +1634,7 @@ private def rec decode_entries_from :: (Decode<'k>, Decode<'v>) => ref [ubyte] -
                                 open = false
                         else
                             let key_slice = ref input[key.start - 1 ..< key.finish + 1]
-                            let mut kr = SliceReader { position: 0, depth: 0, objects: 0i64u, deeper: 0i64u, state: 0 }
+                            let mut kr = SliceReader { position: 0, depth: 0, objects: 0ul, deeper: 0ul, state: 0 }
                             let decoded_k = Decode.decode_from key_slice (ref mut kr)
                             let before = deref reader
                             let decoded_v = Decode.decode_from input reader
@@ -1825,16 +1825,16 @@ instance Encode<i128u> {
         Result.Ok ()
 }
 instance Encode<f16> {
-    fn rec encode value = encode_float value ((deref value) as f64) 11i64u
-    fn rec encode_into value output = encode_float_into value ((deref value) as f64) 11i64u output
+    fn rec encode value = encode_float value ((deref value) as f64) 11ul
+    fn rec encode_into value output = encode_float_into value ((deref value) as f64) 11ul output
 }
 instance Encode<f32> {
-    fn rec encode value = encode_float value ((deref value) as f64) 24i64u
-    fn rec encode_into value output = encode_float_into value ((deref value) as f64) 24i64u output
+    fn rec encode value = encode_float value ((deref value) as f64) 24ul
+    fn rec encode_into value output = encode_float_into value ((deref value) as f64) 24ul output
 }
 instance Encode<f64> {
-    fn rec encode value = encode_float value (deref value) 53i64u
-    fn rec encode_into value output = encode_float_into value (deref value) 53i64u output
+    fn rec encode value = encode_float value (deref value) 53ul
+    fn rec encode_into value output = encode_float_into value (deref value) 53ul output
 }
 instance Encode<f128> {
     fn rec encode value =
@@ -1875,19 +1875,19 @@ instance Encode<r128> {
 
 instance Decode<i8> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = Result.map (\v -> v as i8) (decode_signed_u64_from input reader 127i64u 128i64u)
+    fn rec decode_from input reader = Result.map (\v -> v as i8) (decode_signed_u64_from input reader 127ul 128ul)
 }
 instance Decode<i16> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = Result.map (\v -> v as i16) (decode_signed_u64_from input reader 32767i64u 32768i64u)
+    fn rec decode_from input reader = Result.map (\v -> v as i16) (decode_signed_u64_from input reader 32767ul 32768ul)
 }
 instance Decode<i32> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = Result.map (\v -> v as i32) (decode_signed_u64_from input reader 2147483647i64u 2147483648i64u)
+    fn rec decode_from input reader = Result.map (\v -> v as i32) (decode_signed_u64_from input reader 2147483647ul 2147483648ul)
 }
 instance Decode<i64> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = decode_signed_u64_from input reader 9223372036854775807i64u 9223372036854775808i64u
+    fn rec decode_from input reader = decode_signed_u64_from input reader 9223372036854775807ul 9223372036854775808ul
 }
 instance Decode<i128> {
     fn rec decode value = decode_integer value
@@ -1895,19 +1895,19 @@ instance Decode<i128> {
 }
 instance Decode<i8u> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = Result.map (\v -> v as i8u) (decode_unsigned_u64_from input reader 255i64u)
+    fn rec decode_from input reader = Result.map (\v -> v as i8u) (decode_unsigned_u64_from input reader 255ul)
 }
 instance Decode<i16u> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = Result.map (\v -> v as i16u) (decode_unsigned_u64_from input reader 65535i64u)
+    fn rec decode_from input reader = Result.map (\v -> v as i16u) (decode_unsigned_u64_from input reader 65535ul)
 }
 instance Decode<i32u> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = Result.map (\v -> v as i32u) (decode_unsigned_u64_from input reader 4294967295i64u)
+    fn rec decode_from input reader = Result.map (\v -> v as i32u) (decode_unsigned_u64_from input reader 4294967295ul)
 }
 instance Decode<i64u> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = decode_unsigned_u64_from input reader 18446744073709551615i64u
+    fn rec decode_from input reader = decode_unsigned_u64_from input reader 18446744073709551615ul
 }
 instance Decode<i128u> {
     fn rec decode value = decode_integer value
@@ -1990,7 +1990,7 @@ instance Encode<utf8string> {
 instance Decode<utf8string> {
     fn rec decode value =
         match value with
-        | Text text -> if String.is_well_formed text then Result.Ok (Utf8String.of_str text) else Result.Error (failure LoneSurrogate (- 1))
+        | Text text -> if String.is_well_formed text then Result.Ok (Utf8String.of_str text) else Result.Error (failure LoneSurrogate (-1))
         | _ -> Result.Error (expected "string")
     fn rec decode_from input reader =
         match next_token input reader with
@@ -2002,7 +2002,7 @@ instance Decode<utf8string> {
                 match unescape_into input (ref token) (ref mut buf) with
                 | Result.Ok _ -> Result.Ok (Maybe.get (Utf8String.from_bytes (Vec.to_array buf)))
                 | Result.Error error ->
-                    if error.kind == LoneSurrogate then Result.Error (failure LoneSurrogate (- 1))
+                    if error.kind == LoneSurrogate then Result.Error (failure LoneSurrogate (-1))
                     else Result.Error error
         | Result.Ok _ -> Result.Error (expected "string")
 }
@@ -2478,7 +2478,7 @@ private def entry_name :: ref Value -> own i64 -> string = \value index ->
         String.from_utf8 (ref element)
     | _ -> ""
 
-private def duplicate_entry :: ref Value -> own i64 -> Error = \value index -> failure (DuplicateKey (entry_name value index)) (- 1)
+private def duplicate_entry :: ref Value -> own i64 -> Error = \value index -> failure (DuplicateKey (entry_name value index)) (-1)
 
 instance (Encode<'k>, Encode<'v>) => Encode<Map<'k, 'v>> {
     fn rec encode map = end_entries (Map.fold (\entries key item -> push_entry entries key item) (Result.Ok (Vec.with_cap (Map.len map))) map)
@@ -2575,7 +2575,7 @@ instance (Decode<'k>, Decode<'v>, Ord<'k>) => Decode<Map<'k, 'v>> {
                     | (remaining, Maybe.None) -> rest = remaining
                 if duplicate >= 0 then
                     let name = if is_object then key_text_at input offsets[duplicate] else value_text_at input offsets[duplicate]
-                    Result.Error (failure (DuplicateKey name) (- 1))
+                    Result.Error (failure (DuplicateKey name) (-1))
                 else Result.Ok map
 }
 
@@ -2678,7 +2678,7 @@ instance (Decode<'k>, Decode<'v>, Hash<'k>, Eq<'k>) => Decode<HashMap<'k, 'v>> {
                     map = HashMap.insert entry.key entry.value map
                     if HashMap.len (ref map) == before then
                         let name = if is_object then key_text_at input offsets[index] else value_text_at input offsets[index]
-                        problem = Maybe.Some (failure (DuplicateKey name) (- 1))
+                        problem = Maybe.Some (failure (DuplicateKey name) (-1))
                 | (remaining, Maybe.None) -> rest = remaining
             match problem with
             | Maybe.Some error -> Result.Error error
@@ -2721,7 +2721,7 @@ instance (Decode<'k>, Ord<'k>) => Decode<Set<'k>> {
                         rest = remaining
                         set = Set.insert element.key set
                     | (remaining, Maybe.None) -> rest = remaining
-                if duplicate >= 0 then Result.Error (failure (DuplicateKey (element_name value duplicate)) (- 1)) else Result.Ok set
+                if duplicate >= 0 then Result.Error (failure (DuplicateKey (element_name value duplicate)) (-1)) else Result.Ok set
     fn rec decode_from input reader =
         match decode_elements_from input reader with
         | Result.Error error -> Result.Error error
@@ -2736,7 +2736,7 @@ instance (Decode<'k>, Ord<'k>) => Decode<Set<'k>> {
                         rest = remaining
                         set = Set.insert element.key set
                     | (remaining, Maybe.None) -> rest = remaining
-                if duplicate >= 0 then Result.Error (failure (DuplicateKey (value_text_at input starts[duplicate])) (- 1)) else Result.Ok set
+                if duplicate >= 0 then Result.Error (failure (DuplicateKey (value_text_at input starts[duplicate])) (-1)) else Result.Ok set
 }
 
 instance Encode<'k> => Encode<HashSet<'k>> {
@@ -2775,7 +2775,7 @@ instance (Decode<'k>, Hash<'k>, Eq<'k>) => Decode<HashSet<'k>> {
                     rest = remaining
                     let before = HashSet.len (ref set)
                     set = HashSet.insert key set
-                    if HashSet.len (ref set) == before then problem = Maybe.Some (failure (DuplicateKey (element_name value index)) (- 1))
+                    if HashSet.len (ref set) == before then problem = Maybe.Some (failure (DuplicateKey (element_name value index)) (-1))
                 | (remaining, Maybe.None) -> rest = remaining
                 index = index + 1
             match problem with
@@ -2795,7 +2795,7 @@ instance (Decode<'k>, Hash<'k>, Eq<'k>) => Decode<HashSet<'k>> {
                     let before = HashSet.len (ref set)
                     let index = element.index
                     set = HashSet.insert element.key set
-                    if HashSet.len (ref set) == before then problem = Maybe.Some (failure (DuplicateKey (value_text_at input starts[index])) (- 1))
+                    if HashSet.len (ref set) == before then problem = Maybe.Some (failure (DuplicateKey (value_text_at input starts[index])) (-1))
                 | (remaining, Maybe.None) -> rest = remaining
             match problem with
             | Maybe.Some error -> Result.Error error
@@ -2924,7 +2924,7 @@ def rec encode_utf8 :: Encode<'a> => ref 'a -> Result<utf8string, Error> = \valu
     | Result.Ok _ ->
         match Utf8String.from_bytes (Vec.to_array output) with
         | Maybe.Some text -> Result.Ok text
-        | Maybe.None -> Result.Error (failure InvalidUtf8 (- 1))
+        | Maybe.None -> Result.Error (failure InvalidUtf8 (-1))
     | Result.Error error -> Result.Error error
 
 /// Decodes one value directly from raw UTF-8 JSON bytes without building an intermediate `Json.Value` tree.
@@ -3037,8 +3037,8 @@ def begin_decode_object :: own i64 -> ref [ubyte] -> ref mut SliceReader -> Deco
     DecodeObjectState {
         active: active,
         key: empty_lexeme (),
-        seen0: 0i64u,
-        seen1: 0i64u,
+        seen0: 0ul,
+        seen1: 0ul,
         seen_more: seen_more,
         unknown_count: 0,
         u0: empty_lexeme (),
@@ -3152,13 +3152,13 @@ def find_key_in_table :: ref utf8string -> ref [ubyte] -> ref DecodeObjectState 
 def find_key_utf16 :: ref [string] -> ref [ubyte] -> ref DecodeObjectState -> i64 = \keys input state -> find_in_utf16_keys keys input (ref state.key)
 
 private def is_field_seen :: own i64 -> ref DecodeObjectState -> bool = \index state ->
-    if index < 64 then ((state.seen0 >>> (index as i64u)) &&& 1i64u) == 1i64u
-    elif index < 128 then ((state.seen1 >>> ((index - 64) as i64u)) &&& 1i64u) == 1i64u
+    if index < 64 then ((state.seen0 >>> (index as i64u)) &&& 1ul) == 1ul
+    elif index < 128 then ((state.seen1 >>> ((index - 64) as i64u)) &&& 1ul) == 1ul
     else deref (Vec.at (index - 128) (ref state.seen_more))
 
 private def mark_field_seen :: own i64 -> ref mut DecodeObjectState -> unit = \index state ->
-    if index < 64 then state.seen0 = state.seen0 ||| (1i64u <<< (index as i64u))
-    elif index < 128 then state.seen1 = state.seen1 ||| (1i64u <<< ((index - 64) as i64u))
+    if index < 64 then state.seen0 = state.seen0 ||| (1ul <<< (index as i64u))
+    elif index < 128 then state.seen1 = state.seen1 ||| (1ul <<< ((index - 64) as i64u))
     else deref (Vec.at_mut (index - 128) (ref mut state.seen_more)) = true
 
 /// Decodes field `index` into `slot`, rejecting duplicate keys via `state`'s bitmask and recording
@@ -3263,7 +3263,7 @@ def skip_unknown_field :: ref [ubyte] -> ref mut SliceReader -> ref mut DecodeOb
 
 private def rec decode_null_with :: Decode<'a> => ref utf8string -> Result<'a, Error> = \text ->
     let bytes = Utf8String.as_bytes text
-    let mut r = SliceReader { position: 0, depth: 0, objects: 0i64u, deeper: 0i64u, state: 0 }
+    let mut r = SliceReader { position: 0, depth: 0, objects: 0ul, deeper: 0ul, state: 0 }
     Decode.decode_from bytes (ref mut r)
 
 /// Fills an absent field `index` by decoding `null` (0 allocations for `Maybe<T>`), or records
@@ -3274,7 +3274,7 @@ def rec finish_slot :: Decode<'a> => own i64 -> ref utf8string -> ref mut Maybe<
         | Result.Ok value -> deref slot = Maybe.Some value
         | Result.Error _ ->
             state.err_field = index
-            state.err = Maybe.Some (failure (MissingField (String.from_utf8 name)) (- 1))
+            state.err = Maybe.Some (failure (MissingField (String.from_utf8 name)) (-1))
 
 /// UTF-16 counterpart of `finish_slot` for `@json` names containing lone surrogates.
 def rec finish_slot_utf16 :: Decode<'a> => own i64 -> ref string -> ref mut Maybe<'a> -> ref mut DecodeObjectState -> unit = \index name slot state ->
@@ -3283,7 +3283,7 @@ def rec finish_slot_utf16 :: Decode<'a> => own i64 -> ref string -> ref mut Mayb
         | Result.Ok value -> deref slot = Maybe.Some value
         | Result.Error _ ->
             state.err_field = index
-            state.err = Maybe.Some (failure (MissingField (strdup name)) (- 1))
+            state.err = Maybe.Some (failure (MissingField (strdup name)) (-1))
 
 /// Whether streaming record decoding recorded a fatal parse error or field error.
 def object_failed :: ref DecodeObjectState -> bool = \state -> Maybe.is_some (ref state.fatal) || Maybe.is_some (ref state.err)
@@ -3436,13 +3436,13 @@ def unknown_union_case :: ref [ubyte] -> ref mut SliceReader -> own DecodeUnionS
     let name = match parse_string input (state.key.start - 1) with
         | Result.Ok (text, _) -> text
         | Result.Error _ -> ""
-    if state.kind == 1 then Result.Error (failure (UnknownCase name) (- 1))
+    if state.kind == 1 then Result.Error (failure (UnknownCase name) (-1))
     else
         match skip_value_checked input reader with
         | Result.Error parse_err -> Result.Error parse_err
         | Result.Ok _ ->
             match step input reader with
-            | Result.Ok ObjectEnd -> Result.Error (failure (UnknownCase name) (- 1))
+            | Result.Ok ObjectEnd -> Result.Error (failure (UnknownCase name) (-1))
             | Result.Ok (KeyToken second) -> Result.Error (finish_extra_union_members input reader state.key second)
             | Result.Error parse_err -> Result.Error parse_err
             | Result.Ok _ -> Result.Error (failure Syntax reader.position)
@@ -3506,7 +3506,7 @@ def rec decode_field :: Decode<'a> => ref Value -> own string -> Result<'a, Erro
         let null = Null
         match Decode.decode (ref null) with
         | Result.Ok decoded -> Result.Ok decoded
-        | Result.Error _ -> Result.Error (failure (MissingField key) (- 1))
+        | Result.Error _ -> Result.Error (failure (MissingField key) (-1))
 
 /// Decodes a packed integer member `key` of `value`, rejecting values outside `[-negative, positive]` with `NumberRange`.
 def decode_field_in :: own i64u -> own i64u -> ref Value -> own string -> Result<i64, Error> = \negative positive value key ->
@@ -3520,7 +3520,7 @@ def decode_field_in :: own i64u -> own i64u -> ref Value -> own string -> Result
                 integer_within bytes 0 bytes.length negative positive
             | _ -> Result.Error (expected "integer")
         | _ -> unreachable ()
-    else Result.Error (failure (MissingField key) (- 1))
+    else Result.Error (failure (MissingField key) (-1))
 
 /// Decodes a wide (`>= 64`-bit) packed integer member `key` of `value`, rejecting values outside `[-negative, positive]` with `NumberRange`.
 def decode_field_in_wide :: own i128u -> own i128u -> ref Value -> own string -> Result<i128, Error> = \negative positive value key ->
@@ -3534,7 +3534,7 @@ def decode_field_in_wide :: own i128u -> own i128u -> ref Value -> own string ->
                 integer_within_wide bytes 0 bytes.length negative positive
             | _ -> Result.Error (expected "integer")
         | _ -> unreachable ()
-    else Result.Error (failure (MissingField key) (- 1))
+    else Result.Error (failure (MissingField key) (-1))
 
 /// `first`, or the error of `result` when `first` is `None`. It drops `result`.
 def keep_error :: own Maybe<Error> -> own Result<'a, Error> -> Maybe<Error> = \first result ->
@@ -3559,7 +3559,7 @@ def case_index :: ref Value -> ref [string] -> ref [bool] -> Result<i64, Error> 
     match value with
     | Text name ->
         let index = name_index names name
-        if index < 0 then Result.Error (failure (UnknownCase (strdup name)) (- 1))
+        if index < 0 then Result.Error (failure (UnknownCase (strdup name)) (-1))
         elif payloads[index] then Result.Error (expected "object")
         else Result.Ok index
     | Object members ->
@@ -3567,7 +3567,7 @@ def case_index :: ref Value -> ref [string] -> ref [bool] -> Result<i64, Error> 
             match members[0] with
             | (name, _) ->
                 let index = name_index names name
-                if index < 0 then Result.Error (failure (UnknownCase (strdup name)) (- 1))
+                if index < 0 then Result.Error (failure (UnknownCase (strdup name)) (-1))
                 elif payloads[index] then Result.Ok index
                 else Result.Error (expected "string")
     | _ -> Result.Error (expected "string or object")
@@ -3607,7 +3607,7 @@ record Reader { cursor: SliceReader, keys: Vec<Lexeme>, marks: Vec<i64> }
 /// ```
 def reader :: ref utf8string -> Result<Reader, Error> = \text ->
     if text.length > 67108864 then Result.Error (failure TooLarge 0)
-    else Result.Ok (Reader { cursor: SliceReader { position: 0, depth: 0, objects: 0i64u, deeper: 0i64u, state: 0 }, keys: Vec.empty(), marks: Vec.empty() })
+    else Result.Ok (Reader { cursor: SliceReader { position: 0, depth: 0, objects: 0ul, deeper: 0ul, state: 0 }, keys: Vec.empty(), marks: Vec.empty() })
 
 /// A pull parse of the bytes `input`, which need not be a `utf8string`: `TooLarge` above 64 MiB, otherwise a reader
 /// before the first token. `next_token` and `skip_value` move it in place.
@@ -3622,7 +3622,7 @@ def reader :: ref utf8string -> Result<Reader, Error> = \text ->
 /// ```
 def slice_reader :: ref [ubyte] -> Result<SliceReader, Error> = \input ->
     if input.length > 67108864 then Result.Error (failure TooLarge 0)
-    else Result.Ok (SliceReader { position: 0, depth: 0, objects: 0i64u, deeper: 0i64u, state: 0 })
+    else Result.Ok (SliceReader { position: 0, depth: 0, objects: 0ul, deeper: 0ul, state: 0 })
 
 /// The end of the UTF-8 sequence whose lead byte (from 0x80) is at `index`, or `-1 - bad` for the first byte `bad`
 /// that no well-formed sequence (RFC 3629) allows there: the length of the input when the input ends inside it.
@@ -3719,8 +3719,8 @@ private def reader_failure :: ref utf8string -> ref Reader -> own Error -> Resul
 /// Whether the innermost open container is an object.
 private def in_object :: ref SliceReader -> bool = \reader ->
     let level = reader.depth - 1
-    if level < 64 then ((reader.objects >>> (level as i64u)) &&& 1i64u) == 1i64u
-    else ((reader.deeper >>> ((level - 64) as i64u)) &&& 1i64u) == 1i64u
+    if level < 64 then ((reader.objects >>> (level as i64u)) &&& 1ul) == 1ul
+    else ((reader.deeper >>> ((level - 64) as i64u)) &&& 1ul) == 1ul
 
 private def after_value :: ref mut SliceReader -> own i64 -> unit = \reader position ->
     reader.position = position
@@ -3730,10 +3730,10 @@ private def open_container :: ref mut SliceReader -> own i64 -> own bool -> Resu
     let level = reader.depth
     if level >= 128 then Result.Error (failure TooDeep index) else
         if level < 64 then
-            let bit = 1i64u <<< (level as i64u)
+            let bit = 1ul <<< (level as i64u)
             reader.objects = if object then reader.objects ||| bit else reader.objects &&& ~~~bit
         else
-            let bit = 1i64u <<< ((level - 64) as i64u)
+            let bit = 1ul <<< ((level - 64) as i64u)
             reader.deeper = if object then reader.deeper ||| bit else reader.deeper &&& ~~~bit
         reader.depth = level + 1
         reader.position = index + 1

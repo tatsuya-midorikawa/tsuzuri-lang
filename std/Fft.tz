@@ -159,16 +159,16 @@ private def build_perm :: own i64 -> ref [i64] -> [i64] = \n factors ->
 
 private def stage2 :: Elementary<'a> => own i64 -> own i64 -> ref [Complex<'a>] -> ref mut [Complex<'a>..] -> unit = \fstride m tw data ->
     if m == 1 then
-        for block in 0i64 ..< fstride do
+        for block in 0il ..< fstride do
             let base = block * 2
             let a = data[base]
             let b = data[base + 1]
             data[base] = Complex { re: a.re + b.re, im: a.im + b.im }
             data[base + 1] = Complex { re: a.re - b.re, im: a.im - b.im }
     else
-        for block in 0i64 ..< fstride do
+        for block in 0il ..< fstride do
             let base = block * 2 * m
-            for j in 0i64 ..< m do
+            for j in 0il ..< m do
                 let w = tw[j * fstride]
                 let a = data[base + j]
                 let b = data[base + m + j]
@@ -179,7 +179,7 @@ private def stage2 :: Elementary<'a> => own i64 -> own i64 -> ref [Complex<'a>] 
 
 private def stage4 :: Elementary<'a> => own bool -> own i64 -> own i64 -> ref [Complex<'a>] -> ref mut [Complex<'a>..] -> unit = \inverse fstride m tw data ->
     if m == 1 then
-        for block in 0i64 ..< fstride do
+        for block in 0il ..< fstride do
             let base = block * 4
             let a0 = data[base]
             let a1 = data[base + 1]
@@ -202,9 +202,9 @@ private def stage4 :: Elementary<'a> => own bool -> own i64 -> own i64 -> ref [C
                 data[base + 1] = Complex { re: s5r + s4i, im: s5i - s4r }
                 data[base + 3] = Complex { re: s5r - s4i, im: s5i + s4r }
     else
-        for block in 0i64 ..< fstride do
+        for block in 0il ..< fstride do
             let base = block * 4 * m
-            for j in 0i64 ..< m do
+            for j in 0il ..< m do
                 let w1 = tw[j * fstride]
                 let w2 = tw[2 * j * fstride]
                 let w3 = tw[3 * j * fstride]
@@ -238,9 +238,9 @@ private def stage4 :: Elementary<'a> => own bool -> own i64 -> own i64 -> ref [C
 private def stage3 :: Elementary<'a> => own i64 -> own i64 -> ref [Complex<'a>] -> ref mut [Complex<'a>..] -> unit = \fstride m tw data ->
     let epi = tw[fstride * m].im
     let half = 0.5 as 'a
-    for block in 0i64 ..< fstride do
+    for block in 0il ..< fstride do
         let base = block * 3 * m
-        for j in 0i64 ..< m do
+        for j in 0il ..< m do
             let w1 = tw[j * fstride]
             let w2 = tw[2 * j * fstride]
             let a0 = data[base + j]
@@ -263,9 +263,9 @@ private def stage3 :: Elementary<'a> => own i64 -> own i64 -> ref [Complex<'a>] 
 private def stage5 :: Elementary<'a> => own i64 -> own i64 -> ref [Complex<'a>] -> ref mut [Complex<'a>..] -> unit = \fstride m tw data ->
     let ya = tw[fstride * m]
     let yb = tw[2 * fstride * m]
-    for block in 0i64 ..< fstride do
+    for block in 0il ..< fstride do
         let base = block * 5 * m
-        for j in 0i64 ..< m do
+        for j in 0il ..< m do
             let w1 = tw[j * fstride]
             let w2 = tw[2 * j * fstride]
             let w3 = tw[3 * j * fstride]
@@ -354,7 +354,7 @@ private def make_plan :: Elementary<'a> => own bool -> own 'a -> own bool -> own
             root inverse (square as i64) (2 * n))
         let zero: Complex<'a> = Complex.zero ()
         let mut spectrum = new [Complex<'a>](m, \_ -> zero)
-        for j in 0i64 ..< n do
+        for j in 0il ..< n do
             let c = chirp[j]
             let conjugate = Complex { re: c.re, im: (0.0 as 'a) - c.im }
             spectrum[perm[j]] = conjugate
@@ -372,11 +372,11 @@ private def work_length :: ref Plan<'a> -> i64 = \plan ->
 private def load :: Elementary<'a> => ref Plan<'a> -> ref [Complex<'a>] -> own i64 -> own i64 -> ref mut [Complex<'a>..] -> unit = \plan source offset stride work ->
     let n = plan.n
     if plan.chirp.length == 0 then
-        for i in 0i64 ..< n do
+        for i in 0il ..< n do
             work[plan.perm[i]] = source[offset + i * stride]
     else
         let m = plan.perm.length
-        for j in 0i64 ..< n do
+        for j in 0il ..< n do
             let x = source[offset + j * stride]
             let c = plan.chirp[j]
             work[j] = Complex { re: x.re * c.re - x.im * c.im, im: x.re * c.im + x.im * c.re }
@@ -391,14 +391,14 @@ private def kernel :: Elementary<'a> => ref Plan<'a> -> ref mut [Complex<'a>..] 
         butterflies plan.inverse (ref plan.factors) (ref plan.twiddles) (ref mut work[0 ..< plan.n])
     else
         let m = plan.perm.length
-        for i in 0i64 ..< m do
+        for i in 0il ..< m do
             work[m + plan.perm[i]] = work[i]
         butterflies false (ref plan.factors) (ref plan.twiddles) (ref mut work[m ..< 2 * m])
-        for k in 0i64 ..< m do
+        for k in 0il ..< m do
             let a = work[m + k]
             let g = plan.filter[k]
             work[k] = Complex { re: a.re * g.re + a.im * g.im, im: a.re * g.im - a.im * g.re }
-        for i in 0i64 ..< m do
+        for i in 0il ..< m do
             work[m + plan.perm[i]] = work[i]
         butterflies false (ref plan.factors) (ref plan.twiddles) (ref mut work[m ..< 2 * m])
 
@@ -407,17 +407,17 @@ private def store :: Elementary<'a> => ref Plan<'a> -> ref [Complex<'a>] -> own 
     let n = plan.n
     if plan.chirp.length == 0 then
         if plan.unit_scale then
-            for i in 0i64 ..< n do
+            for i in 0il ..< n do
                 target[offset + i * stride] = work[i]
         else
             let scale = plan.scale
-            for i in 0i64 ..< n do
+            for i in 0il ..< n do
                 let z = work[i]
                 target[offset + i * stride] = Complex { re: z.re * scale, im: z.im * scale }
     else
         let m = plan.perm.length
         let scale = plan.scale
-        for k in 0i64 ..< n do
+        for k in 0il ..< n do
             let r = work[m + k]
             let c = plan.chirp[k]
             let re = c.re * r.re + c.im * r.im
@@ -441,8 +441,8 @@ private def apply_axis :: Elementary<'a> => ref Plan<'a> -> ref [i64] -> own i64
         let outer = data.length / (n * stride)
         let zero: Complex<'a> = Complex.zero ()
         let mut work = new [Complex<'a>](work_length plan, \_ -> zero)
-        for block in 0i64 ..< outer do
-            for inner in 0i64 ..< stride do
+        for block in 0il ..< outer do
+            for inner in 0il ..< stride do
                 line plan (block * n * stride + inner) stride (ref mut work) data
 
 // ============================================================================
@@ -472,17 +472,17 @@ private def same_shape :: ref [i64] -> ref [i64] -> bool = \left right ->
     if left.length != right.length then false
     else
         let mut same = true
-        for axis in 0i64 ..< left.length do
+        for axis in 0il ..< left.length do
             if left[axis] != right[axis] then same = false
         same
 
 private def rec pack_axis :: Copy<'t> => ref ['t] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> ref [i64] -> ref [i64] -> own i64 -> ref mut ['t..] -> unit = \source source_shape source_strides axis source_offset target_shape target_strides target_offset target ->
     let count = if source_shape[axis] < target_shape[axis] then source_shape[axis] else target_shape[axis]
     if axis == source_shape.length - 1 then
-        for step in 0i64 ..< count do
+        for step in 0il ..< count do
             target[target_offset + step * target_strides[axis]] = source[source_offset + step * source_strides[axis]]
     else
-        for step in 0i64 ..< count do
+        for step in 0il ..< count do
             pack_axis source source_shape source_strides (axis + 1) (source_offset + step * source_strides[axis]) target_shape target_strides (target_offset + step * target_strides[axis]) target
 
 // The elements of `view` as a dense row-major buffer of `shape`: an axis longer than the view's is padded
@@ -506,10 +506,10 @@ private def resolve_nd :: ref NdOptions -> ref [i64] -> Result<([i64] * [i64]), 
         match (ref options.axes, ref options.shape) with
         | (Maybe.Some listed, _) ->
             let mut resolved = new [i64](listed.length, \_ -> 0)
-            for index in 0i64 ..< listed.length do
+            for index in 0il ..< listed.length do
                 match resolve_axis listed[index] rank with
                 | Result.Ok axis ->
-                    for earlier in 0i64 ..< index do
+                    for earlier in 0il ..< index do
                         if resolved[earlier] == axis then
                             match failure with
                             | Maybe.None -> failure = Maybe.Some (Error.RepeatedAxis listed[index])
@@ -537,7 +537,7 @@ private def resolve_nd :: ref NdOptions -> ref [i64] -> Result<([i64] * [i64]), 
                     new [i64](0, \_ -> 0)
                 else Array.copy given
             | Maybe.None -> new [i64](axes.length, \index -> shape[axes[index]])
-        for index in 0i64 ..< lengths.length do
+        for index in 0il ..< lengths.length do
             match failure with
             | Maybe.Some _ -> ()
             | Maybe.None ->
@@ -577,7 +577,7 @@ private def complex_nd :: Elementary<'a> => own bool -> ref NdOptions -> ref Ten
     | Result.Error problem -> Result.Error problem
     | Result.Ok (axes, lengths) ->
         let mut target = Array.copy shape
-        for index in 0i64 ..< axes.length do
+        for index in 0il ..< axes.length do
             target[axes[index]] = lengths[index]
         let zero: Complex<'a> = Complex.zero ()
         let mut data = pack zero (ref target) view
@@ -804,17 +804,17 @@ private def real_forward :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
     let half_scale = (0.5 as 'a) * scale
     let quarter = 0.25 as 'a
     let twice = (2.0 as 'a) * scale
-    for block in 0i64 ..< outer do
-        for inner in 0i64 ..< stride do
+    for block in 0il ..< outer do
+        for inner in 0il ..< stride do
             let origin = block * n * stride + inner
             let dest = block * kept * stride + inner
             if plan.even then
                 let half = n / 2
-                for j in 0i64 ..< half do
+                for j in 0il ..< half do
                     packed[j] = Complex { re: source[origin + 2 * j * stride], im: source[origin + (2 * j + 1) * stride] }
                 line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
                 let mut overflowed = false
-                for k in 0i64 ..= half do
+                for k in 0il ..= half do
                     let zk = packed[if k == half then 0 else k]
                     let zc = packed[if k == 0 then 0 else half - k]
                     let er = zk.re + zc.re
@@ -843,13 +843,13 @@ private def real_forward :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                     if !(is_finite_float out_re) || !(is_finite_float out_im) then overflowed = true
                 if overflowed then
                     let mut all_finite = true
-                    for j in 0i64 ..< n do
+                    for j in 0il ..< n do
                         if !(is_finite_float source[origin + j * stride]) then all_finite = false
                     if all_finite then
-                        for j in 0i64 ..< half do
+                        for j in 0il ..< half do
                             packed[j] = Complex { re: quarter * source[origin + 2 * j * stride], im: quarter * source[origin + (2 * j + 1) * stride] }
                         line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
-                        for k in 0i64 ..= half do
+                        for k in 0il ..= half do
                             let cur = out[dest + k * stride]
                             if !(is_finite_float cur.re) || !(is_finite_float cur.im) then
                                 let zk = packed[if k == half then 0 else k]
@@ -865,10 +865,10 @@ private def real_forward :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                                 let next_im = if is_finite_float cur.im then cur.im else (ei - pr) * twice
                                 out[dest + k * stride] = Complex { re: next_re, im: next_im }
             else
-                for j in 0i64 ..< n do
+                for j in 0il ..< n do
                     packed[j] = Complex { re: source[origin + j * stride], im: 0.0 as 'a }
                 line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
-                for k in 0i64 ..< kept do
+                for k in 0il ..< kept do
                     let z = packed[k]
                     out[dest + k * stride] = Complex { re: z.re * scale, im: z.im * scale }
     out
@@ -890,8 +890,8 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
     let scale = plan.scale
     let half_one = 0.5 as 'a
     let twice = (2.0 as 'a) * scale
-    for block in 0i64 ..< outer do
-        for inner in 0i64 ..< stride do
+    for block in 0il ..< outer do
+        for inner in 0il ..< stride do
             let origin = block * kept * stride + inner
             let dest = block * n * stride + inner
             if plan.even then
@@ -899,7 +899,7 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                 let f0 = source[origin].re
                 let fl = source[origin + half * stride].re
                 packed[0] = Complex { re: f0 + fl, im: f0 - fl }
-                for k in 1i64 ..< half do
+                for k in 1il ..< half do
                     let a = source[origin + k * stride]
                     let b = source[origin + (half - k) * stride]
                     let sr = a.re + b.re
@@ -912,7 +912,7 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                     packed[k] = Complex { re: sr - odd_im, im: si + odd_re }
                 line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
                 let mut overflowed = false
-                for j in 0i64 ..< half do
+                for j in 0il ..< half do
                     let z = packed[j]
                     let even_out = z.re * scale
                     let odd_out = z.im * scale
@@ -921,14 +921,14 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                     if !(is_finite_float even_out) || !(is_finite_float odd_out) then overflowed = true
                 if overflowed then
                     let mut all_finite = is_finite_float f0 && is_finite_float fl
-                    for k in 1i64 ..< half do
+                    for k in 1il ..< half do
                         let a = source[origin + k * stride]
                         if !(is_finite_float a.re) || !(is_finite_float a.im) then all_finite = false
                     if all_finite then
                         let first = half_one * f0
                         let last = half_one * fl
                         packed[0] = Complex { re: first + last, im: first - last }
-                        for k in 1i64 ..< half do
+                        for k in 1il ..< half do
                             let a = source[origin + k * stride]
                             let b = source[origin + (half - k) * stride]
                             let sr = half_one * a.re + half_one * b.re
@@ -940,7 +940,7 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                             let odd_im = di * w.re - dr * w.im
                             packed[k] = Complex { re: sr - odd_im, im: si + odd_re }
                         line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
-                        for j in 0i64 ..< half do
+                        for j in 0il ..< half do
                             let z = packed[j]
                             if !(is_finite_float out[dest + 2 * j * stride]) then
                                 out[dest + 2 * j * stride] = z.re * twice
@@ -948,17 +948,17 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                                 out[dest + (2 * j + 1) * stride] = z.im * twice
             else
                 packed[0] = Complex { re: source[origin].re, im: 0.0 as 'a }
-                for k in 1i64 ..= (n - 1) / 2 do
+                for k in 1il ..= (n - 1) / 2 do
                     let a = source[origin + k * stride]
                     packed[k] = a
                     packed[n - k] = Complex { re: a.re, im: (0.0 as 'a) - a.im }
                 line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
-                for j in 0i64 ..< n do
+                for j in 0il ..< n do
                     out[dest + j * stride] = packed[j].re * scale
     out
 
 private def conjugate_in_place :: Elementary<'a> => ref mut [Complex<'a>..] -> unit = \data ->
-    for index in 0i64 ..< data.length do
+    for index in 0il ..< data.length do
         let z = data[index]
         data[index] = Complex { re: z.re, im: (0.0 as 'a) - z.im }
 
@@ -1037,7 +1037,7 @@ private def resolve_real_nd :: own bool -> ref NdOptions -> ref [i64] -> Result<
                 let last = axes[axes.length - 1]
                 let lengths = new [i64](axes.length, \index -> if index == axes.length - 1 then 2 * (shape[last] - 1) else shape[axes[index]])
                 let mut failure: Maybe<Error> = Maybe.None
-                for index in 0i64 ..< lengths.length do
+                for index in 0il ..< lengths.length do
                     match failure with
                     | Maybe.Some _ -> ()
                     | Maybe.None -> if lengths[index] <= 0 then failure = Maybe.Some (Error.EmptyAxis axes[index])
@@ -1052,7 +1052,7 @@ private def real_forward_nd :: Elementary<'a> => ref NdOptions -> ref Tensor.Vie
     | Result.Error problem -> Result.Error problem
     | Result.Ok (axes, lengths) ->
         let mut source_shape = Array.copy shape
-        for index in 0i64 ..< axes.length do
+        for index in 0il ..< axes.length do
             source_shape[axes[index]] = lengths[index]
         let last = axes.length - 1
         let data = pack (0.0 as 'a) (ref source_shape) view
@@ -1076,11 +1076,11 @@ private def real_inverse_nd :: Elementary<'a> => ref NdOptions -> ref Tensor.Vie
     | Result.Ok (axes, lengths) ->
         let last = axes.length - 1
         let mut source_shape = Array.copy shape
-        for index in 0i64 ..< axes.length do
+        for index in 0il ..< axes.length do
             source_shape[axes[index]] = if index == last then lengths[index] / 2 + 1 else lengths[index]
         let zero: Complex<'a> = Complex.zero ()
         let mut data = pack zero (ref source_shape) view
-        for index in 0i64 ..< last do
+        for index in 0il ..< last do
             let n = lengths[index]
             let (scale, unit_scale) = norm_scale options.norm true n
             let complex_plan = make_plan true scale unit_scale n
@@ -1326,12 +1326,12 @@ private def rotate_axis :: Copy<'t> => ref [i64] -> own i64 -> own i64 -> ref mu
         let outer = data.length / (n * stride)
         let first = data[0]
         let mut scratch = new ['t](n, \_ -> first)
-        for block in 0i64 ..< outer do
-            for inner in 0i64 ..< stride do
+        for block in 0il ..< outer do
+            for inner in 0il ..< stride do
                 let origin = block * n * stride + inner
-                for index in 0i64 ..< n do
+                for index in 0il ..< n do
                     scratch[index] = data[origin + index * stride]
-                for index in 0i64 ..< n do
+                for index in 0il ..< n do
                     data[origin + ((index + shift) % n) * stride] = scratch[index]
 
 private def shift_axes_impl :: Copy<'t> => own bool -> ref [i64] -> ref Tensor.View<'t> -> Tensor<'t> = \inverse axes view ->
@@ -1345,7 +1345,7 @@ private def shift_axes_impl :: Copy<'t> => own bool -> ref [i64] -> ref Tensor.V
 private def resolve_shift_axes :: ref [i64] -> own i64 -> Result<[i64], Error> = \axes rank ->
     let mut failure: Maybe<Error> = Maybe.None
     let mut resolved = new [i64](axes.length, \_ -> 0)
-    for index in 0i64 ..< axes.length do
+    for index in 0il ..< axes.length do
         match resolve_axis axes[index] rank with
         | Result.Ok axis -> resolved[index] = axis
         | Result.Error problem ->
@@ -1525,7 +1525,7 @@ def exec_mut :: Elementary<'a> => ref Plan<'a> -> ref mut [Complex<'a>..] -> ref
     if data.length % plan.n != 0 then Result.Error (Error.LengthMismatch (plan.n, data.length))
     elif work.length < needed then Result.Error (Error.LengthMismatch (needed, work.length))
     else
-        for index in 0i64 ..< data.length / plan.n do
+        for index in 0il ..< data.length / plan.n do
             line plan (index * plan.n) 1 work data
         Result.Ok ()
 
@@ -1544,7 +1544,7 @@ private def parallel_lines :: Elementary<'a> => ref Plan<'a> -> ref mut [Complex
         let zero: Complex<'a> = Complex.zero ()
         Parallel.for_each_chunk_with (lines_per_chunk n * n) plan (\shared _start chunk ->
             let mut work = new [Complex<'a>](work_length shared, \_ -> zero)
-            for index in 0i64 ..< chunk.length / shared.n do
+            for index in 0il ..< chunk.length / shared.n do
                 line shared (index * shared.n) 1 (ref mut work) chunk) data
 
 // turned[batch, col, row] = the transform over `row` of data[batch, row, col], one chunk of columns per job.
@@ -1556,7 +1556,7 @@ private def turn_lines :: Elementary<'a> => ref Plan<'a> -> own i64 -> own i64 -
         | (source, column_plan) ->
             let mut work = new [Complex<'a>](work_length column_plan, \_ -> zero)
             let first = start / rows
-            for index in 0i64 ..< chunk.length / rows do
+            for index in 0il ..< chunk.length / rows do
                 let column = first + index
                 load column_plan source ((column / cols) * rows * cols + column % cols) cols (ref mut work)
                 kernel column_plan (ref mut work)
@@ -1566,10 +1566,10 @@ private def turn_lines :: Elementary<'a> => ref Plan<'a> -> own i64 -> own i64 -
 private def turn_back :: Elementary<'a> => own i64 -> own i64 -> ref [Complex<'a>] -> ref mut [Complex<'a>..] -> unit = \rows cols turned data ->
     Parallel.for_each_chunk_with (lines_per_chunk cols * cols) turned (\source start chunk ->
         let first = start / cols
-        for index in 0i64 ..< chunk.length / cols do
+        for index in 0il ..< chunk.length / cols do
             let line_index = first + index
             let origin = (line_index / rows) * rows * cols + line_index % rows
-            for col in 0i64 ..< cols do
+            for col in 0il ..< cols do
                 chunk[index * cols + col] = source[origin + col * rows]) data
 
 private def parallel_1d :: Elementary<'a> => own bool -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \inverse view ->

@@ -270,7 +270,7 @@ private def run_sssp_indices_with :: ref Graph -> own i32 -> own i32 -> own Sear
     let ep_shift = sc.epoch <<< 32
     let si = s as i64
     let dist0 = Vec.set si (pack_dist ep_shift 0) sc.dist_f
-    let prev0 = Vec.set si (- 1) sc.prev_f
+    let prev0 = Vec.set si (-1) sc.prev_f
     let pq0 = sc.pq_f |> PriorityQueue.clear |> PriorityQueue.push s 0
     let (dist1, prev1, pq1, visited) = sssp_loop g ep_shift dist0 prev0 pq0 0
     let ti = t as i64
@@ -389,13 +389,13 @@ private def run_bidir_indices_with :: ref Graph -> own i32 -> own i32 -> own Sea
         let sc1 = {
             sc with
             dist_f = Vec.set si (pack_dist ep_shift 0) sc.dist_f;
-            prev_f = Vec.set si (- 1) sc.prev_f;
+            prev_f = Vec.set si (-1) sc.prev_f;
             dist_b = Vec.set ti (pack_dist ep_shift 0) sc.dist_b;
-            prev_b = Vec.set ti (- 1) sc.prev_b;
+            prev_b = Vec.set ti (-1) sc.prev_b;
             pq_f = sc.pq_f |> PriorityQueue.clear |> PriorityQueue.push s 0;
             pq_b = sc.pq_b |> PriorityQueue.clear |> PriorityQueue.push t 0
         }
-        let (sc2, best_dist, meet) = bidir_step g ep_shift sc1 (DIST_INF as i64) (- 1)
+        let (sc2, best_dist, meet) = bidir_step g ep_shift sc1 (DIST_INF as i64) (-1)
         let route =
             if meet >= 0 then
                 let nodes = stitch_bidir_route (ref g.idx2id) (ref sc2.prev_f) (ref sc2.prev_b) meet

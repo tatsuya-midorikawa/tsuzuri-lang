@@ -18,7 +18,7 @@ fn greet_len mode =
 
 export def mixed_elif :: own i64 -> i64
 fn mixed_elif k =
-    let m = if k == 1 then Some 7 elif k == 2 then Some (- 4) else None
+    let m = if k == 1 then Some 7 elif k == 2 then Some (-4) else None
     let r: Result<string, i64> = if k == 3 then Ok ("ab" + "cde") else Error 9
     if k == 0 then
         100
@@ -60,7 +60,7 @@ fn anon_and_computations k =
                 do! IO.pure ()
             return x_or_zero k
         }
-    base + Maybe.or (- 9) m + CONST_HITS
+    base + Maybe.or (-9) m + CONST_HITS
 
 def x_or_zero :: own i64 -> i64
 fn x_or_zero k = if k > 0 then k else 0
@@ -203,7 +203,7 @@ fn run_let_else_order trace mode =
             Ok (make_order trace 8, make_order trace 5)
     let Ok (kept, _) = input else
         let _in_else = make_order trace 3
-        return Error (- 7)
+        return Error (-7)
     let _after = make_order trace 6
     Ok kept
 

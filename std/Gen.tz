@@ -17,14 +17,14 @@ private def search :: own i64u -> own i64u -> Source = \seed stream ->
     let replay: [i64u] = []
     (Random.pcg seed stream, replay, false, Vec.empty())
 
-private def replay :: own [i64u] -> Source = \choices -> (Random.pcg 0i64u 0i64u, choices, true, Vec.empty())
+private def replay :: own [i64u] -> Source = \choices -> (Random.pcg 0ul 0ul, choices, true, Vec.empty())
 
 /// The next random number while searching; 0 while replaying. It records nothing.
 private def random_bits :: own Source -> (i64u * Source) = \source ->
     match source with
     | (random, recorded, replaying, choices) ->
         if replaying then
-            (0i64u, (random, recorded, replaying, choices))
+            (0ul, (random, recorded, replaying, choices))
         else
             match Random.pcg_next_u64 random with
             | (bits, next) -> (bits, (next, recorded, replaying, choices))
@@ -33,8 +33,8 @@ private def random_bits :: own Source -> (i64u * Source) = \source ->
 /// recorded choice while replaying (0 past the end). Larger values become `bound`. A choice
 /// with bound 0 has one value and is not recorded.
 private def choose :: own Source -> own i64u -> own i64u -> (i64u * Source) = \source bound proposal ->
-    if bound == 0i64u then
-        (0i64u, source)
+    if bound == 0ul then
+        (0ul, source)
     else
         record_choice source bound proposal
 
@@ -48,12 +48,12 @@ private def record_choice :: own Source -> own i64u -> own i64u -> (i64u * Sourc
             elif position < recorded.length then
                 recorded[position]
             else
-                0i64u
+                0ul
         let value = if wanted > bound then bound else wanted
         (value, (random, recorded, replaying, Vec.push_owned value choices))
 
 /// `bits` reduced to [0, bound].
-private def below :: own i64u -> own i64u -> i64u = \bits bound -> if bound == 18446744073709551615i64u then bits else bits % (bound + 1i64u)
+private def below :: own i64u -> own i64u -> i64u = \bits bound -> if bound == 18446744073709551615ul then bits else bits % (bound + 1ul)
 
 /// A choice in [0, bound] whose random proposal is nearly uniform.
 private def uniform :: own Source -> own i64u -> (i64u * Source) = \source bound ->
@@ -76,19 +76,19 @@ private def integer :: own i64 -> own i64 -> own bool -> own bool -> own Source 
         | (second, next) ->
             let uniform_value = low + ((below first ((high - low) as i64u)) as i64)
             let proposal_lower =
-                if up == 0i64u then
+                if up == 0ul then
                     true
-                elif down == 0i64u then
+                elif down == 0ul then
                     false
                 elif scaled then
-                    first % 2i64u == 1i64u
+                    first % 2ul == 1ul
                 else
                     uniform_value < origin
             let limit = if proposal_lower then down else up
-            let width = below second 64i64u
-            let widest = if width >= 64i64u then 18446744073709551615i64u else (1i64u <<< width) - 1i64u
+            let width = below second 64ul
+            let widest = if width >= 64ul then 18446744073709551615ul else (1ul <<< width) - 1ul
             let proposal_distance =
-                if bounds && (second >>> 60) == 0i64u then
+                if bounds && (second >>> 60) == 0ul then
                     limit
                 elif scaled then
                     below (first >>> 1) (Int.min limit widest)
@@ -96,10 +96,10 @@ private def integer :: own i64 -> own i64 -> own bool -> own bool -> own Source 
                     (origin - uniform_value) as i64u
                 else
                     (uniform_value - origin) as i64u
-            let side_bound = if up > 0i64u && down > 0i64u then 1i64u else 0i64u
-            match choose next side_bound (if proposal_lower && up > 0i64u then 1i64u else 0i64u) with
+            let side_bound = if up > 0ul && down > 0ul then 1ul else 0ul
+            match choose next side_bound (if proposal_lower && up > 0ul then 1ul else 0ul) with
             | (side, after) ->
-                let lower = side == 1i64u || up == 0i64u
+                let lower = side == 1ul || up == 0ul
                 match choose after (if lower then down else up) proposal_distance with
                 | (taken, last) ->
                     (if lower then origin - (taken as i64) else origin + (taken as i64), last)
@@ -130,7 +130,7 @@ def i64 :: Gen<i64> = Gen { run: \source -> integer (-9223372036854775807 - 1) 9
 ///     Gen.for_all (Gen.i32()) (\n -> ((n as i64) as i32) == n)
 /// ```
 def i32 :: Gen<i32> = Gen { run: \source ->
-    match integer (- 2147483648) 2147483647 true true source with
+    match integer (-2147483648) 2147483647 true true source with
     | (value, rest) -> (value as i32, rest) }
 
 /// `false` or `true`, shrinking toward `false`.
@@ -139,8 +139,8 @@ def i32 :: Gen<i32> = Gen { run: \source ->
 /// test "double negation" = Gen.for_all (Gen.bool()) (\b -> !(!b) == b)
 /// ```
 def bool :: Gen<bool> = Gen { run: \source ->
-    match uniform source 1i64u with
-    | (value, rest) -> (value == 1i64u, rest) }
+    match uniform source 1ul with
+    | (value, rest) -> (value == 1ul, rest) }
 
 /// Finite f64 values with up to 52 integral bits and 20 fractional bits, shrinking toward 0.0,
 /// integers, and simple fractions. They never are NaN, infinite, or -0.0.
@@ -149,14 +149,14 @@ def bool :: Gen<bool> = Gen { run: \source ->
 /// test "values are finite" = Gen.for_all (Gen.f64()) (\x -> x - x == 0.0)
 /// ```
 def f64 :: Gen<f64> = Gen { run: \source ->
-    match uniform source 1i64u with
+    match uniform source 1ul with
     | (sign, rest) ->
         match integer 0 4503599627370496 true false rest with
         | (whole, next) ->
-            match uniform next 1048575i64u with
+            match uniform next 1048575ul with
             | (fraction, last) ->
                 let magnitude = (whole as f64) + (fraction as f64) / 1048576.0
-                (if sign == 1i64u && magnitude != 0.0 then -magnitude else magnitude, last) }
+                (if sign == 1ul && magnitude != 0.0 then -magnitude else magnitude, last) }
 
 /// The character `offset` places after 'a' in a cycle of `count` code units from `first`.
 private def cycled :: own i64 -> own i64 -> own i64 -> char = \first count offset ->
@@ -170,7 +170,7 @@ private def cycled :: own i64 -> own i64 -> own i64 -> char = \first count offse
 ///     Gen.for_all (Gen.char()) (\c -> Char.to_u16 c >= 32i16u && Char.to_u16 c <= 126i16u)
 /// ```
 def char :: Gen<char> = Gen { run: \source ->
-    match uniform source 94i64u with
+    match uniform source 94ul with
     | (offset, rest) -> (cycled 32 95 (offset as i64), rest) }
 
 /// UTF-16 code units that are not surrogates, shrinking toward 'a'.
@@ -182,7 +182,7 @@ def char :: Gen<char> = Gen { run: \source ->
 ///         unit < 55296i16u || unit > 57343i16u)
 /// ```
 def unicode_char :: Gen<char> = Gen { run: \source ->
-    match uniform source 63487i64u with
+    match uniform source 63487ul with
     | (offset, rest) ->
         let index = (97 + (offset as i64)) % 63488
         let unit = if index < 55296 then index else index + 2048
@@ -208,9 +208,9 @@ def array_up_to :: own i64 -> own Gen<'a> -> Gen<['a]> = \limit element ->
             else
                 match random_bits current with
                 | (bits, rest) ->
-                    match choose rest 1i64u (if bits % 8i64u == 0i64u then 0i64u else 1i64u) with
+                    match choose rest 1ul (if bits % 8ul == 0ul then 0ul else 1ul) with
                     | (more, next) ->
-                        if more == 0i64u then
+                        if more == 0ul then
                             current = next
                             going = false
                         else
@@ -257,8 +257,8 @@ def string :: Gen<string> = string_of (Gen.char())
 def maybe :: own Gen<'a> -> Gen<Maybe<'a>> = \value -> Gen { run: \source ->
     match random_bits source with
     | (bits, rest) ->
-        match choose rest 1i64u (if bits % 4i64u == 0i64u then 0i64u else 1i64u) with
-        | (0i64u, next) -> (Maybe.None, next)
+        match choose rest 1ul (if bits % 4ul == 0ul then 0ul else 1ul) with
+        | (0ul, next) -> (Maybe.None, next)
         | (_, next) ->
             match value.run next with
             | (inner, last) -> (Maybe.Some inner, last) }
@@ -273,8 +273,8 @@ def maybe :: own Gen<'a> -> Gen<Maybe<'a>> = \value -> Gen { run: \source ->
 ///         | Result.Error text -> text.length <= 32)
 /// ```
 def result :: own Gen<'a> -> own Gen<'e> -> Gen<Result<'a, 'e>> = \ok error -> Gen { run: \source ->
-    match uniform source 1i64u with
-    | (0i64u, rest) ->
+    match uniform source 1ul with
+    | (0ul, rest) ->
         match ok.run rest with
         | (value, last) -> (Result.Ok value, last)
     | (_, rest) ->
@@ -400,11 +400,11 @@ private def shrink :: own Gen<'a> -> own ('a -> bool) -> own [i64u] -> ([i64u] *
             size = size - 1
         let mut position = 0
         while position < current.length && attempts < shrink_budget() do
-            let mut low = 0i64u
+            let mut low = 0ul
             let mut high = current[position]
             let mut first = true
             while high > low && attempts < shrink_budget() do
-                let middle = if first then 0i64u else low + (high - low) / 2i64u
+                let middle = if first then 0ul else low + (high - low) / 2ul
                 first = false
                 attempts = attempts + 1
                 match attempt generator property (replay (Array.__set position middle current)) with
@@ -412,8 +412,8 @@ private def shrink :: own Gen<'a> -> own ('a -> bool) -> own [i64u] -> ([i64u] *
                     current = found
                     shrinks = shrinks + 1
                     changed = true
-                    high = if position < current.length then current[position] else 0i64u
-                | _ -> low = middle + 1i64u
+                    high = if position < current.length then current[position] else 0ul
+                | _ -> low = middle + 1ul
             position = position + 1
     (current, shrinks)
 

@@ -946,7 +946,7 @@ def step_mut { r } :: own i64 -> own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'
 /// Tensor.write [2] 3 (ref mut rev)
 /// $"{data}"
 /// ```
-def flip_mut { r } :: own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r } = \axis view -> step_mut axis (- 1) view
+def flip_mut { r } :: own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r } = \axis view -> step_mut axis (-1) view
 
 // ---------------------------------------------------------------------------
 // Broadcasting
