@@ -2089,20 +2089,28 @@ fn probe sep repl text =
         let ir = llvm::emit_with_options(&ir_probe, options).unwrap();
         assert!(llvm::duplicate_declarations(&ir).is_empty());
         assert_eq!(ir, llvm::emit_with_options(&ir_probe, options).unwrap());
-        for builtin in [
-            "@tz.builtin.String.__split_single(",
-            "@tz.builtin.String.__replace_single(",
-        ] {
-            let body = function_body(&ir, builtin);
-            assert!(
-                !body.contains("@llvm.ctpop."),
-                "{builtin} must retain overflow offsets in a single pass instead of rescanning:\n{body}"
-            );
-            assert!(
-                body.contains("@tz.realloc("),
-                "{builtin} must grow overflow offset buffer instead of dropping matches > 64:\n{body}"
-            );
-        }
+        // PM31: `String.__split_single` eliminates the heap `offsets_ptr` buffer by counting > 64
+        // overflow matches write-free via `@llvm.ctpop.*` and slicing directly into the single
+        // exact-size result array (`String.__replace_single` still retains its overflow offset
+        // buffer via `@tz.realloc`).
+        let split_body = function_body(&ir, "@tz.builtin.String.__split_single(");
+        assert!(
+            split_body.contains("@llvm.ctpop."),
+            "@tz.builtin.String.__split_single( must count > 64 overflow matches with @llvm.ctpop:\n{split_body}"
+        );
+        assert!(
+            !split_body.contains("@tz.realloc("),
+            "@tz.builtin.String.__split_single( must not allocate/realloc heap offsets_ptr:\n{split_body}"
+        );
+        let replace_body = function_body(&ir, "@tz.builtin.String.__replace_single(");
+        assert!(
+            !replace_body.contains("@llvm.ctpop."),
+            "@tz.builtin.String.__replace_single( must retain overflow offsets in a single pass instead of rescanning:\n{replace_body}"
+        );
+        assert!(
+            replace_body.contains("@tz.realloc("),
+            "@tz.builtin.String.__replace_single( must grow overflow offset buffer instead of dropping matches > 64:\n{replace_body}"
+        );
     }
     for target in [Target::Native, Target::Wasm32] {
         for optimization in [0, 3] {
@@ -3346,5 +3354,217 @@ test "wasm limited heap traps when eliminated array exceeds 4 MiB" =
             report.results[0].failure.is_some(),
             "wasm32 -O{optimization}: 300,000 * 16 B eliminated array must trap under 4 MiB limit"
         );
+    }
+}
+
+#[test]
+fn pm31_zero_copy_string_split_length_and_stack_views() {
+    let source = r#"
+def parse_u64 :: ref string -> i64u
+fn parse_u64 text =
+    let parsed: Maybe<i64u> = Parse.parse text
+    Maybe.get parsed
+
+def ref_split_escaped :: ref string -> ref string -> [string]
+fn ref_split_escaped sep text =
+    String.split sep text
+
+def make_csv :: own i64 -> string
+fn make_csv n =
+    let parts = new [string](n, \i -> str (i & 15) + "," + str (i * 7 + 3))
+    let nl = "\n"
+    String.join (ref nl) (ref parts)
+
+def make_delim :: own i64 -> ref string -> string
+fn make_delim parts sep =
+    let items = new [string](parts, \i -> "t" + str i)
+    String.join sep (ref items)
+
+def check_big_views :: own i64 -> ref string -> ref string -> bool
+fn check_big_views n text expected_last =
+    let sep_c = ","
+    let views = String.split (ref sep_c) text
+    let ok0 = views.length == n && views[0] == "t0" && views[15] == "t15" && views[16] == "t16"
+    let ok_last = views[n - 1] == expected_last
+    ok0 && ok_last
+
+def check_split_single :: own i64 -> ref string -> ref string -> bool
+fn check_split_single parts text expected_last =
+    let sep_c = ","
+    let arr = ref_split_escaped (ref sep_c) text
+    let ok_len = arr.length == parts
+    let ok_edges = arr[0] == "t0" && arr[parts - 1] == expected_last
+    ok_len && ok_edges
+
+def check_wide_split :: ref string -> bool
+fn check_wide_split wide_text =
+    let sep_w = "\u30FB"
+    let arr = ref_split_escaped (ref sep_w) wide_text
+    arr.length == 70 && arr[0] == "\u3042" && arr[1] == "\uD83D\uDE00" && arr[69] == "\uD83D\uDE00"
+
+test "1. deferred split loop with .length before, inside, after, break, and non-pure between statements" =
+    let text = make_delim 200 (ref " ")
+    let sep = " "
+
+    // Pattern A (apps/tokenize): .length read BEFORE ForEach -> 0 allocations!
+    let s0 = Alloc.snapshot ()
+    let tokens = String.split (ref sep) (ref text)
+    let mut sum_a = tokens.length * 10000
+    for tok in tokens do
+        sum_a = sum_a + tok.length
+    let used_a = Alloc.since s0
+    Test.equal (ref 0i64) (ref used_a.allocs)
+    Test.equal (ref 0i64) (ref used_a.frees)
+
+    // Pattern B (apps/csv_aggregate): Vec.of_array between split and ForEach + .length AFTER -> 0 split allocs!
+    let csv = make_csv 64
+    let nl = "\n"
+    let comma = ","
+    let s1 = Alloc.snapshot ()
+    let lines = String.split (ref nl) (ref csv)
+    let mut buckets = Vec.of_array (new [i64u](16, \_ -> 0))
+    for line in lines do
+        let fields = String.split (ref comma) (ref line)
+        assert (fields.length == 2)
+        let cat = parse_u64 (ref fields[0]) as i64
+        let amt = parse_u64 (ref fields[1])
+        buckets = Vec.set cat (buckets[cat] + amt) buckets
+    let line_count = lines.length
+    let mut total_amt = 0i64u
+    for b in 0i64 ..= 15i64 do total_amt = total_amt + buckets[b]
+    let used_b = Alloc.since s1
+    Test.equal (ref 64i64) (ref line_count)
+    Test.equal (ref 14304i64u) (ref total_amt)
+    // Only `buckets` allocation (at most 1 alloc, 0 from `lines` or inner `fields`)!
+    Test.is_true (used_b.allocs <= 1)
+
+    // Pattern C: .length after a ForEach that breaks early must still return full length!
+    let s2 = Alloc.snapshot ()
+    let brk_parts = String.split (ref sep) (ref text)
+    let mut seen = 0i64
+    for tok in brk_parts do
+        seen = seen + 1
+        if tok == "t5" then break
+    let full_len = brk_parts.length
+    let used_c = Alloc.since s2
+    Test.equal (ref 6i64) (ref seen)
+    Test.equal (ref 200i64) (ref full_len)
+    Test.equal (ref 0i64) (ref used_c.allocs)
+
+    // Pattern D: slow-path (multi-char & UTF-16 sep, empty sep) with .length before & after
+    let s3 = Alloc.snapshot ()
+    let check_slow = \() ->
+        let t_u16 = "a\u30FBb\u30FB\uD83D\uDE00\u30FBc"
+        let s_u16 = "\u30FB"
+        let p_u16 = String.split (ref s_u16) (ref t_u16)
+        let l0 = p_u16.length
+        let mut c0 = 0i64
+        for x in p_u16 do c0 = c0 + x.length
+        let t_multi = "aa--bbb----c"
+        let s_multi = "--"
+        let p_multi = String.split (ref s_multi) (ref t_multi)
+        let mut c1 = 0i64
+        for x in p_multi do c1 = c1 + x.length
+        let l1 = p_multi.length
+        let t_empty = "x\u3042y"
+        let s_empty = ""
+        let p_empty = String.split (ref s_empty) (ref t_empty)
+        let l2 = p_empty.length
+        let mut c2 = 0i64
+        for x in p_empty do c2 = c2 + x.length
+        l0 * 10000 + c0 * 1000 + l1 * 100 + c1 * 10 + l2 + c2
+    let slow_res = check_slow ()
+    let used_d = Alloc.since s3
+    Test.equal (ref 45466i64) (ref slow_res)
+    Test.equal (ref used_d.allocs) (ref used_d.frees)
+
+    // Keep source strings alive past snapshot checks
+    Test.is_true (text.length > 0 && csv.length > 0 && sum_a > 0)
+
+test "2. stack split views across 1/15/16/17/64/65 boundaries and UTF-16 fallback" =
+    let comma = ","
+    // 1, 2, 15, 16 parts: 0 heap allocations!
+    for n in [1i64, 2i64, 15i64, 16i64] do
+        let text = make_delim n (ref comma)
+        let before = Alloc.snapshot ()
+        let views = String.split (ref comma) (ref text)
+        let len_ok = views.length == n
+        let first_ok = views[0] == "t0"
+        let last_ok = views[n - 1].length > 0
+        let mut loop_sum = 0i64
+        for v in views do loop_sum = loop_sum + v.length
+        let used = Alloc.since before
+        Test.is_true (len_ok && first_ok && last_ok && loop_sum > 0)
+        Test.equal (ref 0i64) (ref used.allocs)
+
+    // 17, 64, 65 parts: spills view array once (1 alloc, 0 reallocs, live == 0 after scope)!
+    for n in [17i64, 64i64, 65i64] do
+        let text = make_delim n (ref comma)
+        let expected_last = "t" + str (n - 1)
+        let before = Alloc.snapshot ()
+        let ok = check_big_views n (ref text) (ref expected_last)
+        let used = Alloc.since before
+        Test.is_true ok
+        Test.equal (ref 1i64) (ref used.allocs)
+        Test.equal (ref 0i64) (ref used.reallocs)
+        Test.equal (ref used.allocs) (ref used.frees)
+
+test "3. String.__split_single eliminates offsets_ptr heap allocs on 0/1/16/64/65/200 matches" =
+    let comma = ","
+    for parts in [1i64, 2i64, 16i64, 17i64, 64i64, 65i64, 66i64, 200i64] do
+        let text = make_delim parts (ref comma)
+        let expected_last = "t" + str (parts - 1)
+        let before = Alloc.snapshot ()
+        let ok = check_split_single parts (ref text) (ref expected_last)
+        let used = Alloc.since before
+        Test.is_true ok
+        // All tokens are <= 4 bytes (SSO on 64-bit; on wasm32 each token allocates too, so reallocs == 0 always!)
+        Test.equal (ref 0i64) (ref used.reallocs)
+        Test.equal (ref used.allocs) (ref used.frees)
+
+    // UTF-16 text with > 64 matches (66 parts) including surrogate pairs
+    let wide_parts = new [string](70, \i -> if (i & 1) == 0 then "\u3042" else "\uD83D\uDE00")
+    let wide_sep = "\u30FB"
+    let wide_text = String.join (ref wide_sep) (ref wide_parts)
+    let before_w = Alloc.snapshot ()
+    let ok_w = check_wide_split (ref wide_text)
+    let used_w = Alloc.since before_w
+    Test.is_true ok_w
+    Test.equal (ref 0i64) (ref used_w.reallocs)
+    Test.equal (ref used_w.allocs) (ref used_w.frees)
+
+test "4. GD67 soundness: mutating or consuming text after split keeps materialized copy" =
+    let mut s = "alpha,beta,gamma,delta"
+    let parts = String.split "," (ref s)
+    s = "00000000000000000000000000000000"
+    let ok0 = parts.length == 4 && parts[0] == "alpha" && parts[3] == "delta"
+    let mut total = 0i64
+    for p in parts do total = total + p.length
+    Test.is_true (ok0 && total == 19 && s.length == 32)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(16 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 4, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
     }
 }
