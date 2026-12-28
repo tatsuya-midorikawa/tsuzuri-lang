@@ -555,12 +555,15 @@ impl Archive {
 
     /// Reads and verifies the `.tzlib` at `path`; a failure is reported at `span`.
     pub fn read(path: &Path, span: Span) -> Result<Self, Diagnostic> {
+        let (file, _) = crate::driver::open_regular_file(path, "read .tzlib", false).map_err(
+            |mut diagnostic| {
+                diagnostic.span = span;
+                diagnostic
+            },
+        )?;
         let mut bytes = Vec::new();
-        fs::File::open(path)
-            .and_then(|file| {
-                file.take(MAX_ARCHIVE_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)
-            })
+        file.take(MAX_ARCHIVE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
             .map_err(|error| {
                 let mut diagnostic = io_error("read .tzlib", path, error);
                 diagnostic.span = span;

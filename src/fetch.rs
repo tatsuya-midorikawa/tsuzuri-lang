@@ -327,7 +327,7 @@ type Publication = (String, Version, BTreeMap<String, Vec<Version>>);
 
 fn publication(path: &Path) -> Result<Publication, SourceError> {
     // The manifest of a `.tzlib` is a file inside it.
-    let text = crate::driver::read_source_text(path)
+    let text = crate::driver::read_source_text(path, false)
         .or_else(|error| crate::tzlib::member_text(path).ok_or(error))
         .map_err(|error| SourceError::new(path, error))?;
     let manifest =
@@ -855,7 +855,7 @@ impl Fetcher {
                 ),
             )
         };
-        let manifest = crate::driver::read_source_text(&root.join("Tsuzuri.toml"))
+        let manifest = crate::driver::read_source_text(&root.join("Tsuzuri.toml"), false)
             .ok()
             .and_then(|text| crate::package::parse_manifest(&text, 0).ok())
             .ok_or_else(|| mismatch("its Tsuzuri.toml is not valid".to_owned()))?;
@@ -1992,7 +1992,7 @@ fn package_sha256(root: &Path) -> Option<String> {
     if !fs::symlink_metadata(&manifest).is_ok_and(|metadata| metadata.is_file()) {
         return None;
     }
-    let manifest = crate::driver::read_source_text(&manifest).ok()?;
+    let manifest = crate::driver::read_source_text(&manifest, false).ok()?;
     let sources = crate::package::sources_of(&manifest);
     let mut files = BTreeMap::new();
     files.insert("Tsuzuri.toml".to_owned(), manifest);
@@ -2003,7 +2003,7 @@ fn package_sha256(root: &Path) -> Option<String> {
             .map(|part| part.as_os_str().to_str())
             .collect::<Option<Vec<_>>>()?
             .join("/");
-        files.insert(key, crate::driver::read_source_text(&path).ok()?);
+        files.insert(key, crate::driver::read_source_text(&path, false).ok()?);
     }
     Some(crate::package::content_sha256(&files))
 }

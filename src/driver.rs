@@ -3444,20 +3444,174 @@ fn protect_documentation(project: &Project, output: &Path) -> Result<bool, Diagn
 }
 
 pub fn read_source(path: &Path) -> Result<String, Diagnostic> {
+    read_source_with(path, true)
+}
+
+pub(in crate::driver) fn read_source_with(
+    path: &Path,
+    follow_links: bool,
+) -> Result<String, Diagnostic> {
     if source_kind(path).is_none() {
         return Err(driver_error_of(
             DiagnosticKind::InputExtensionInvalid,
             "input files must use '.tz' (code), '.tt' (type classes), or '.tc' (computation builder); rename old '.tzr' code files to '.tz'",
         ));
     }
-    read_source_text(path)
+    read_source_text(path, follow_links)
 }
 
-pub(crate) fn read_source_text(path: &Path) -> Result<String, Diagnostic> {
+/// Result of verifying an already-opened file against `path` without following a trailing symlink (GC54).
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenedLinkCheck {
+    /// `path` still names the exact regular file that was opened.
+    Ok,
+    /// `path` was replaced by a different regular file (for example an editor atomic save); reopen.
+    Retry,
+    /// `path` is now a symbolic link (or no longer a regular file).
+    Symlink,
+}
+
+/// GC54: verifies after `File::open` that `path` is not a symbolic link and still refers to the
+/// same `(dev, ino)` as `opened`.
+#[cfg(unix)]
+pub(crate) fn check_opened_no_symlink(
+    path: &Path,
+    opened: &fs::Metadata,
+) -> io::Result<OpenedLinkCheck> {
+    use std::os::unix::fs::MetadataExt;
+    let current = fs::symlink_metadata(path)?;
+    if current.file_type().is_symlink() {
+        return Ok(OpenedLinkCheck::Symlink);
+    }
+    if current.dev() == opened.dev() && current.ino() == opened.ino() {
+        Ok(OpenedLinkCheck::Ok)
+    } else if current.is_file() {
+        Ok(OpenedLinkCheck::Retry)
+    } else {
+        Ok(OpenedLinkCheck::Symlink)
+    }
+}
+
+/// Opens `path` as a regular file. When `follow_links` is `false` (GC54), verifies after opening
+/// that the trailing path component was not swapped to a symbolic link (retrying up to 3 times on
+/// Unix when replaced by another regular file such as an atomic save).
+pub(crate) fn open_regular_file(
+    path: &Path,
+    action: &str,
+    follow_links: bool,
+) -> Result<(fs::File, fs::Metadata), Diagnostic> {
+    if follow_links {
+        let file = fs::File::open(path).map_err(|error| io_error(action, path, error))?;
+        let opened = file
+            .metadata()
+            .map_err(|error| io_error("inspect source", path, error))?;
+        if !opened.is_file() {
+            return Err(driver_error_of(
+                DiagnosticKind::InputNotRegularFile,
+                "the source must be a regular file",
+            ));
+        }
+        return Ok((file, opened));
+    }
+
+    #[cfg(unix)]
+    {
+        const MAX_RETRIES: usize = 3;
+        for attempt in 0..=MAX_RETRIES {
+            let file = fs::File::open(path).map_err(|error| io_error(action, path, error))?;
+            let opened = file
+                .metadata()
+                .map_err(|error| io_error("inspect source", path, error))?;
+            match check_opened_no_symlink(path, &opened)
+                .map_err(|error| io_error(action, path, error))?
+            {
+                OpenedLinkCheck::Ok => {
+                    if !opened.is_file() {
+                        return Err(driver_error_of(
+                            DiagnosticKind::InputNotRegularFile,
+                            "the source must be a regular file",
+                        ));
+                    }
+                    return Ok((file, opened));
+                }
+                OpenedLinkCheck::Retry if attempt < MAX_RETRIES => continue,
+                OpenedLinkCheck::Symlink | OpenedLinkCheck::Retry => {
+                    return Err(driver_error_of(
+                        DiagnosticKind::SymlinkNotFollowed,
+                        "source inputs must not be symbolic links",
+                    ));
+                }
+            }
+        }
+        unreachable!("retry loop always returns")
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|error| io_error(action, path, error))?;
+        let opened = file
+            .metadata()
+            .map_err(|error| io_error("inspect source", path, error))?;
+        if opened.file_type().is_symlink() {
+            return Err(driver_error_of(
+                DiagnosticKind::SymlinkNotFollowed,
+                "source inputs must not be symbolic links",
+            ));
+        }
+        if !opened.is_file() {
+            return Err(driver_error_of(
+                DiagnosticKind::InputNotRegularFile,
+                "the source must be a regular file",
+            ));
+        }
+        Ok((file, opened))
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let file = fs::File::open(path).map_err(|error| io_error(action, path, error))?;
+        let opened = file
+            .metadata()
+            .map_err(|error| io_error("inspect source", path, error))?;
+        let current = fs::symlink_metadata(path).map_err(|error| io_error(action, path, error))?;
+        if current.file_type().is_symlink() {
+            return Err(driver_error_of(
+                DiagnosticKind::SymlinkNotFollowed,
+                "source inputs must not be symbolic links",
+            ));
+        }
+        if !opened.is_file() {
+            return Err(driver_error_of(
+                DiagnosticKind::InputNotRegularFile,
+                "the source must be a regular file",
+            ));
+        }
+        Ok((file, opened))
+    }
+}
+
+pub(crate) fn read_source_text(path: &Path, follow_links: bool) -> Result<String, Diagnostic> {
     // A resident process remembers a text while the stamp of its file is the same, and then does not open the file.
     if let Some(started) = crate::resident::clock() {
-        let metadata =
-            fs::metadata(path).map_err(|error| io_error("inspect source", path, error))?;
+        let metadata = if follow_links {
+            fs::metadata(path)
+        } else {
+            fs::symlink_metadata(path)
+        }
+        .map_err(|error| io_error("inspect source", path, error))?;
+        if !follow_links && metadata.file_type().is_symlink() {
+            return Err(driver_error_of(
+                DiagnosticKind::SymlinkNotFollowed,
+                "source inputs must not be symbolic links",
+            ));
+        }
         if !metadata.is_file() {
             return Err(driver_error_of(
                 DiagnosticKind::InputNotRegularFile,
@@ -3467,41 +3621,44 @@ pub(crate) fn read_source_text(path: &Path) -> Result<String, Diagnostic> {
         if let Some(text) = crate::resident::cached_source(path, &metadata) {
             return Ok(text);
         }
-        let source = read_open_source(path)?;
-        crate::resident::remember_source(path, &metadata, started, &source);
+        let (source, opened) = read_open_source(path, follow_links)?;
+        crate::resident::remember_source(path, &opened, started, &source);
         return Ok(source);
     }
-    read_source_uncached(path, false).map(|(source, _)| source)
+    read_source_uncached(path, false, follow_links).map(|(source, _)| source)
 }
 
 pub(in crate::driver) fn read_source_uncached(
     path: &Path,
     remember: bool,
+    follow_links: bool,
 ) -> Result<(String, Option<(fs::Metadata, std::time::SystemTime)>), Diagnostic> {
-    // Capture `started` strictly before `fs::metadata` so racily-clean checks remain sound (PB19).
+    // Capture `started` strictly before inspection/open so racily-clean checks remain sound (PB19).
     let started = remember.then(std::time::SystemTime::now);
-    let metadata = fs::metadata(path).map_err(|error| io_error("inspect source", path, error))?;
+    let metadata = if follow_links {
+        fs::metadata(path)
+    } else {
+        fs::symlink_metadata(path)
+    }
+    .map_err(|error| io_error("inspect source", path, error))?;
+    if !follow_links && metadata.file_type().is_symlink() {
+        return Err(driver_error_of(
+            DiagnosticKind::SymlinkNotFollowed,
+            "source inputs must not be symbolic links",
+        ));
+    }
     if !metadata.is_file() {
         return Err(driver_error_of(
             DiagnosticKind::InputNotRegularFile,
             "the source must be a regular file",
         ));
     }
-    let source = read_open_source(path)?;
-    Ok((source, started.map(|started| (metadata, started))))
+    let (source, opened) = read_open_source(path, follow_links)?;
+    Ok((source, started.map(|started| (opened, started))))
 }
 
-fn read_open_source(path: &Path) -> Result<String, Diagnostic> {
-    let file = fs::File::open(path).map_err(|error| io_error("read source", path, error))?;
-    let opened = file
-        .metadata()
-        .map_err(|error| io_error("inspect source", path, error))?;
-    if !opened.is_file() {
-        return Err(driver_error_of(
-            DiagnosticKind::InputNotRegularFile,
-            "the source must be a regular file",
-        ));
-    }
+fn read_open_source(path: &Path, follow_links: bool) -> Result<(String, fs::Metadata), Diagnostic> {
+    let (file, opened) = open_regular_file(path, "read source", follow_links)?;
     if opened.len() > MAX_SOURCE_BYTES as u64 {
         return Err(driver_error_of(
             DiagnosticKind::SourceTooLarge,
@@ -3512,7 +3669,7 @@ fn read_open_source(path: &Path) -> Result<String, Diagnostic> {
     file.take(MAX_SOURCE_BYTES as u64 + 1)
         .read_to_string(&mut source)
         .map_err(|error| io_error("read UTF-8 source", path, error))?;
-    Ok(source)
+    Ok((source, opened))
 }
 
 pub fn format_sources(input: &Path, check_only: bool) -> Result<Vec<PathBuf>, SourceError> {
@@ -3651,7 +3808,7 @@ pub(crate) fn replace_source_atomically(
     formatted: &str,
 ) -> Result<(), Diagnostic> {
     let metadata = require_regular_source(path)?;
-    if read_source_text(path)? != original {
+    if read_source_text(path, false)? != original {
         return Err(driver_error_of(
             DiagnosticKind::SourceChangedDuringFormatting,
             "source changed during formatting; no replacement made",
@@ -3673,7 +3830,7 @@ pub(crate) fn replace_source_atomically(
         .map_err(|error| io_error("flush formatted source", &staged, error))?;
     drop(file);
     require_regular_source(path)?;
-    if read_source_text(path)? != original {
+    if read_source_text(path, false)? != original {
         return Err(driver_error_of(
             DiagnosticKind::SourceChangedDuringFormatting,
             "source changed during formatting; no replacement made",
@@ -3744,7 +3901,7 @@ fn replace_file(path: &Path, original: &str, replacement: &str) -> Result<(), Re
                 "refusing symlinks, directories, and special files".to_owned(),
             ));
         }
-        match read_source_text(path) {
+        match read_source_text(path, false) {
             Ok(text) if text == original => Ok(metadata),
             Ok(_) => Err(ReplaceFailure::Changed {
                 path: path.to_owned(),
