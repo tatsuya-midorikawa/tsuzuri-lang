@@ -463,6 +463,9 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::IntDivFloor
         | Builtin::IntRemFloor
         | Builtin::IntSelect
+        | Builtin::IntCarryingAdd
+        | Builtin::IntBorrowingSub
+        | Builtin::IntMulWide
         | Builtin::BytesLoadU16Le
         | Builtin::BytesLoadU16Be
         | Builtin::BytesLoadU32Le

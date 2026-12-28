@@ -695,3 +695,469 @@ test "PR98 Phase 3 u64/i64 decimal fast parser covers 1..=20 digits, overflows, 
         }
     }
 }
+
+#[test]
+fn d33_carrying_add_borrowing_sub_and_mul_wide() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // 1. Type signatures and UnsignedInteger constraint checks (all 5 unsigned widths).
+    for (suffix, bits) in [
+        ("i8u", 8u16),
+        ("i16u", 16),
+        ("i32u", 32),
+        ("i64u", 64),
+        ("i128u", 128),
+    ] {
+        let u = Type::Integer(bits, false);
+        for (source, expected) in [
+            (
+                format!(
+                    "def check :: unit -> (i{bits}u * bool) = \\_ -> Int.carrying_add 1{suffix} 2{suffix} false"
+                ),
+                Type::Tuple(vec![u.clone(), Type::Bool]),
+            ),
+            (
+                format!(
+                    "def check :: unit -> (i{bits}u * bool) = \\_ -> Int.borrowing_sub 2{suffix} 1{suffix} true"
+                ),
+                Type::Tuple(vec![u.clone(), Type::Bool]),
+            ),
+            (
+                format!(
+                    "def check :: unit -> (i{bits}u * i{bits}u) = \\_ -> Int.mul_wide 3{suffix} 4{suffix}"
+                ),
+                Type::Tuple(vec![u.clone(), u.clone()]),
+            ),
+        ] {
+            let module = analyze(&source).unwrap_or_else(|e| panic!("{source}: {}", e.message));
+            let func = module
+                .functions
+                .iter()
+                .find(|f| f.name == "check")
+                .expect("check function");
+            assert_eq!(func.signature.result, expected, "{source}");
+        }
+    }
+
+    // Signed integers, floats, and strings are rejected with E1005; mismatched arg types with E1003.
+    for (source, code) in [
+        ("Int.carrying_add 1i8 2i8 false", "E1005"),
+        ("Int.carrying_add 1i16 2i16 false", "E1005"),
+        ("Int.carrying_add 1i32 2i32 false", "E1005"),
+        ("Int.carrying_add 1i64 2i64 false", "E1005"),
+        ("Int.carrying_add 1i128 2i128 false", "E1005"),
+        ("Int.borrowing_sub 1i64 2i64 false", "E1005"),
+        ("Int.mul_wide 1i64 2i64", "E1005"),
+        ("Int.mul_wide 1i128 2i128", "E1005"),
+        ("Int.carrying_add 1.0 2.0 false", "E1005"),
+        ("Int.mul_wide \"a\" \"b\"", "E1005"),
+        ("Int.carrying_add 1i64u 2i64u 0i64u", "E1003"),
+        ("Int.borrowing_sub 1i64u 2i32u false", "E1003"),
+        ("Int.mul_wide 1i64u 2i32u", "E1003"),
+    ] {
+        let error = analyze(source).expect_err(source);
+        assert_eq!(error.code, code, "{source}\n{}", error.message);
+    }
+
+    // 2. Effect annotations, polymorphic wrappers, IR determinism, intrinsic deduplication, and no i256.
+    let ir_src = r#"
+@no_alloc
+@no_copy
+@no_trap
+@terminates
+pure def step_mix :: i64u -> i64u -> i64u -> (i64u * i64u) = \lo hi x ->
+    let (p_lo, p_hi) = Int.mul_wide (lo ^ x) 0x9e3779b97f4a7c15i64u
+    let (next_lo, c1) = Int.carrying_add p_lo hi false
+    let (next_hi, _) = Int.carrying_add p_hi x c1
+    (next_lo, next_hi)
+
+@no_alloc
+@no_copy
+@no_trap
+@terminates
+pure def sub128 :: i64u -> i64u -> i64u -> i64u -> (i64u * i64u * bool) = \a_lo a_hi b_lo b_hi ->
+    let (d_lo, b1) = Int.borrowing_sub a_lo b_lo false
+    let (d_hi, b2) = Int.borrowing_sub a_hi b_hi b1
+    (d_lo, d_hi, b2)
+
+@no_alloc
+@no_copy
+@no_trap
+@terminates
+pure def mul128_wide :: i128u -> i128u -> (i128u * i128u) = \a b -> Int.mul_wide a b
+
+@no_alloc
+@no_copy
+@no_trap
+@terminates
+pure def add128_carry :: i128u -> i128u -> bool -> (i128u * bool) = \a b c ->
+    Int.carrying_add a b c
+
+@no_alloc
+@no_copy
+@no_trap
+@terminates
+pure def sub128_borrow :: i128u -> i128u -> bool -> (i128u * bool) = \a b c ->
+    Int.borrowing_sub a b c
+"#;
+    let ir_mod = analyze(ir_src).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&ir_mod, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&ir_mod, llvm::Entry::Library, wasm).unwrap(),
+            "IR must be deterministic (wasm={wasm})"
+        );
+        assert_eq!(
+            ir.matches("declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)")
+                .count(),
+            1,
+            "deduplicated uadd.with.overflow.i64 (wasm={wasm})"
+        );
+        assert_eq!(
+            ir.matches("declare { i64, i1 } @llvm.usub.with.overflow.i64(i64, i64)")
+                .count(),
+            1,
+            "deduplicated usub.with.overflow.i64 (wasm={wasm})"
+        );
+        assert_eq!(
+            ir.matches("declare { i128, i1 } @llvm.uadd.with.overflow.i128(i128, i128)")
+                .count(),
+            1,
+            "deduplicated uadd.with.overflow.i128 (wasm={wasm})"
+        );
+        assert_eq!(
+            ir.matches("declare { i128, i1 } @llvm.usub.with.overflow.i128(i128, i128)")
+                .count(),
+            1,
+            "deduplicated usub.with.overflow.i128 (wasm={wasm})"
+        );
+        assert!(
+            llvm::duplicate_declarations(&ir).is_empty(),
+            "duplicate declarations (wasm={wasm})"
+        );
+        assert!(
+            !ir.contains("i256"),
+            "i128u mul_wide must not emit i256 IR (wasm={wasm})"
+        );
+        assert!(
+            !ir.contains("@tz.builtin.Int.carrying_add")
+                && !ir.contains("@tz.builtin.Int.borrowing_sub")
+                && !ir.contains("@tz.builtin.Int.mul_wide"),
+            "full applications should be lowered inline (wasm={wasm})"
+        );
+        for fn_name in [
+            "@tz.fn.Main.step_mix(",
+            "@tz.fn.Main.sub128(",
+            "@tz.fn.Main.mul128_wide(",
+            "@tz.fn.Main.add128_carry(",
+            "@tz.fn.Main.sub128_borrow(",
+        ] {
+            let start = ir
+                .find(fn_name)
+                .unwrap_or_else(|| panic!("missing {fn_name} (wasm={wasm})"));
+            let end = start + ir[start..].find("\n}\n").unwrap();
+            let body = &ir[start..end];
+            assert!(
+                !body.contains("Int.carrying_add")
+                    && !body.contains("Int.borrowing_sub")
+                    && !body.contains("Int.mul_wide"),
+                "{fn_name} must lower calls inline without helper calls (wasm={wasm}):\n{body}"
+            );
+        }
+    }
+
+    // 3. Full runtime + const eval + higher-order / partial / pipe + evaluation-order tests.
+    let run_src = r#"
+const U8_MAX: ubyte = 255i8u
+const U16_MAX: i16u = 65535i16u
+const U32_MAX: i32u = 4294967295i32u
+const U64_MAX: i64u = 18446744073709551615i64u
+const U128_MAX: i128u = 340282366920938463463374607431768211455i128u
+
+const def c_add_u64 :: i64u -> i64u -> bool -> (i64u * bool) = \a b c ->
+    Int.carrying_add a b c
+
+const def c_sub_u64 :: i64u -> i64u -> bool -> (i64u * bool) = \a b c ->
+    Int.borrowing_sub a b c
+
+const def c_mul_u128 :: i128u -> i128u -> (i128u * i128u) = \a b ->
+    Int.mul_wide a b
+
+const C_U8_ADD: (ubyte * bool) = Int.carrying_add U8_MAX U8_MAX true
+const C_U8_SUB: (ubyte * bool) = Int.borrowing_sub 0i8u 0i8u true
+const C_U8_MUL: (ubyte * ubyte) = Int.mul_wide U8_MAX U8_MAX
+
+const C_U16_ADD: (i16u * bool) = Int.carrying_add U16_MAX 0i16u true
+const C_U16_SUB: (i16u * bool) = Int.borrowing_sub 0i16u U16_MAX true
+const C_U16_MUL: (i16u * i16u) = Int.mul_wide U16_MAX U16_MAX
+
+const C_U32_ADD: (i32u * bool) = Int.carrying_add U32_MAX 1i32u false
+const C_U32_SUB: (i32u * bool) = Int.borrowing_sub 10i32u 10i32u true
+const C_U32_MUL: (i32u * i32u) = Int.mul_wide U32_MAX U32_MAX
+
+const C_U64_ADD: (i64u * bool) = c_add_u64 U64_MAX U64_MAX true
+const C_U64_SUB: (i64u * bool) = c_sub_u64 0i64u 1i64u false
+const C_U64_MUL: (i64u * i64u) = Int.mul_wide U64_MAX U64_MAX
+
+const C_U128_ADD: (i128u * bool) = Int.carrying_add U128_MAX U128_MAX true
+const C_U128_SUB: (i128u * bool) = Int.borrowing_sub 0i128u 0i128u true
+const C_U128_MUL: (i128u * i128u) = c_mul_u128 U128_MAX U128_MAX
+const C_U128_MUL_POW2: (i128u * i128u) = c_mul_u128 (1i128u <<< 64) (1i128u <<< 64)
+
+def id_u8 :: ubyte -> ubyte = \x -> x
+def id_u16 :: i16u -> i16u = \x -> x
+def id_u32 :: i32u -> i32u = \x -> x
+def id_u64 :: i64u -> i64u = \x -> x
+def id_u128 :: i128u -> i128u = \x -> x
+
+test "D33 const evaluation matches mathematical values across all 5 widths" =
+    Test.equal (ref (255i8u, true)) (ref C_U8_ADD)
+    Test.equal (ref (255i8u, true)) (ref C_U8_SUB)
+    Test.equal (ref (1i8u, 254i8u)) (ref C_U8_MUL)
+
+    Test.equal (ref (0i16u, true)) (ref C_U16_ADD)
+    Test.equal (ref (0i16u, true)) (ref C_U16_SUB)
+    Test.equal (ref (1i16u, 65534i16u)) (ref C_U16_MUL)
+
+    Test.equal (ref (0i32u, true)) (ref C_U32_ADD)
+    Test.equal (ref (U32_MAX, true)) (ref C_U32_SUB)
+    Test.equal (ref (1i32u, 4294967294i32u)) (ref C_U32_MUL)
+
+    Test.equal (ref (U64_MAX, true)) (ref C_U64_ADD)
+    Test.equal (ref (U64_MAX, true)) (ref C_U64_SUB)
+    Test.equal (ref (1i64u, 18446744073709551614i64u)) (ref C_U64_MUL)
+
+    Test.equal (ref (U128_MAX, true)) (ref C_U128_ADD)
+    Test.equal (ref (U128_MAX, true)) (ref C_U128_SUB)
+    Test.equal (ref (1i128u, U128_MAX - 1i128u)) (ref C_U128_MUL)
+    Test.equal (ref (0i128u, 1i128u)) (ref C_U128_MUL_POW2)
+
+test "D33 runtime boundary values across ubyte, i16u, i32u, i64u, i128u" =
+    // ubyte
+    let u8_0 = id_u8 0i8u
+    let u8_1 = id_u8 1i8u
+    let u8_max = id_u8 U8_MAX
+    Test.equal (ref (0i8u, false)) (ref (Int.carrying_add u8_0 u8_0 false))
+    Test.equal (ref (1i8u, false)) (ref (Int.carrying_add u8_0 u8_0 true))
+    Test.equal (ref (0i8u, true)) (ref (Int.carrying_add u8_max u8_0 true))
+    Test.equal (ref (0i8u, true)) (ref (Int.carrying_add u8_max u8_1 false))
+    Test.equal (ref (255i8u, true)) (ref (Int.carrying_add u8_max u8_max true))
+    Test.equal (ref (254i8u, true)) (ref (Int.carrying_add u8_max u8_max false))
+    Test.equal (ref (0i8u, false)) (ref (Int.borrowing_sub u8_0 u8_0 false))
+    Test.equal (ref (255i8u, true)) (ref (Int.borrowing_sub u8_0 u8_0 true))
+    Test.equal (ref (255i8u, true)) (ref (Int.borrowing_sub u8_0 u8_1 false))
+    Test.equal (ref (254i8u, true)) (ref (Int.borrowing_sub u8_0 u8_1 true))
+    Test.equal (ref (0i8u, true)) (ref (Int.borrowing_sub u8_0 u8_max true))
+    Test.equal (ref (255i8u, true)) (ref (Int.borrowing_sub u8_max u8_max true))
+    Test.equal (ref (0i8u, 0i8u)) (ref (Int.mul_wide u8_max u8_0))
+    Test.equal (ref (255i8u, 0i8u)) (ref (Int.mul_wide u8_max u8_1))
+    Test.equal (ref (1i8u, 254i8u)) (ref (Int.mul_wide u8_max u8_max))
+    Test.equal (ref (0i8u, 64i8u)) (ref (Int.mul_wide (id_u8 128i8u) (id_u8 128i8u)))
+
+    // i16u
+    let u16_0 = id_u16 0i16u
+    let u16_max = id_u16 U16_MAX
+    Test.equal (ref (0i16u, true)) (ref (Int.carrying_add u16_max u16_0 true))
+    Test.equal (ref (U16_MAX, true)) (ref (Int.carrying_add u16_max u16_max true))
+    Test.equal (ref (0i16u, true)) (ref (Int.borrowing_sub u16_0 u16_max true))
+    Test.equal (ref (U16_MAX, true)) (ref (Int.borrowing_sub u16_max u16_max true))
+    Test.equal (ref (1i16u, 65534i16u)) (ref (Int.mul_wide u16_max u16_max))
+
+    // i32u
+    let u32_0 = id_u32 0i32u
+    let u32_max = id_u32 U32_MAX
+    Test.equal (ref (0i32u, true)) (ref (Int.carrying_add u32_max u32_0 true))
+    Test.equal (ref (U32_MAX, true)) (ref (Int.carrying_add u32_max u32_max true))
+    Test.equal (ref (0i32u, true)) (ref (Int.borrowing_sub u32_0 u32_max true))
+    Test.equal (ref (U32_MAX, true)) (ref (Int.borrowing_sub u32_max u32_max true))
+    Test.equal (ref (1i32u, 4294967294i32u)) (ref (Int.mul_wide u32_max u32_max))
+
+    // i64u
+    let u64_0 = id_u64 0i64u
+    let u64_1 = id_u64 1i64u
+    let u64_max = id_u64 U64_MAX
+    Test.equal (ref (0i64u, true)) (ref (Int.carrying_add u64_max u64_0 true))
+    Test.equal (ref (U64_MAX, true)) (ref (Int.carrying_add u64_max u64_max true))
+    Test.equal (ref (0i64u, true)) (ref (Int.borrowing_sub u64_0 u64_max true))
+    Test.equal (ref (U64_MAX, true)) (ref (Int.borrowing_sub u64_0 u64_0 true))
+    Test.equal (ref (0i64u, false)) (ref (Int.borrowing_sub u64_max u64_max false))
+    Test.equal (ref (U64_MAX, true)) (ref (Int.borrowing_sub u64_max u64_max true))
+    Test.equal (ref (1i64u, U64_MAX - 1i64u)) (ref (Int.mul_wide u64_max u64_max))
+    Test.equal (ref (0i64u, 0i64u)) (ref (Int.mul_wide u64_max u64_0))
+    Test.equal (ref (U64_MAX, 0i64u)) (ref (Int.mul_wide u64_max u64_1))
+    Test.equal (ref (0i64u, 1i64u)) (ref (Int.mul_wide (id_u64 0x100000000i64u) (id_u64 0x100000000i64u)))
+
+    // i128u (including cross-64-bit limb carries and full 256-bit product)
+    let u128_0 = id_u128 0i128u
+    let u128_1 = id_u128 1i128u
+    let u128_max = id_u128 U128_MAX
+    let pow64 = id_u128 (1i128u <<< 64)
+    let low64_max = id_u128 18446744073709551615i128u
+    Test.equal (ref (0i128u, false)) (ref (Int.carrying_add u128_0 u128_0 false))
+    Test.equal (ref (0i128u, true)) (ref (Int.carrying_add u128_max u128_0 true))
+    Test.equal (ref (U128_MAX, true)) (ref (Int.carrying_add u128_max u128_max true))
+    Test.equal (ref (U128_MAX, true)) (ref (Int.borrowing_sub u128_0 u128_0 true))
+    Test.equal (ref (0i128u, true)) (ref (Int.borrowing_sub u128_0 u128_max true))
+    Test.equal (ref (U128_MAX, true)) (ref (Int.borrowing_sub u128_max u128_max true))
+    Test.equal (ref (0i128u, 0i128u)) (ref (Int.mul_wide u128_max u128_0))
+    Test.equal (ref (U128_MAX, 0i128u)) (ref (Int.mul_wide u128_max u128_1))
+    Test.equal (ref (1i128u, U128_MAX - 1i128u)) (ref (Int.mul_wide u128_max u128_max))
+    Test.equal (ref (0i128u, 1i128u)) (ref (Int.mul_wide pow64 pow64))
+    Test.equal (ref (1i128u + (18446744073709551614i128u <<< 64), 0i128u)) (ref (Int.mul_wide low64_max low64_max))
+    // Asymmetric limb test: (2^64 + 3) * (2^64 + 5) = 2^128 + 8*2^64 + 15
+    Test.equal (ref ((8i128u <<< 64) + 15i128u, 1i128u)) (ref (Int.mul_wide (pow64 + 3i128u) (pow64 + 5i128u)))
+    // High-bit limb carry into hi: (2^127) * (2^127) = 2^254 = (0, 2^126)
+    let pow127 = id_u128 (1i128u <<< 127)
+    Test.equal (ref (0i128u, 1i128u <<< 126)) (ref (Int.mul_wide pow127 pow127))
+
+test "D33 higher-order, partial application, pipe, and left-to-right evaluation order" =
+    let f_add = Int.carrying_add
+    let f_sub = Int.borrowing_sub
+    let f_mul = Int.mul_wide
+    let add_max = Int.carrying_add (id_u64 U64_MAX)
+    let sub_zero = Int.borrowing_sub (id_u64 0i64u)
+    let mul_max = Int.mul_wide (id_u64 U64_MAX)
+
+    Test.equal (ref (U64_MAX, true)) (ref (f_add U64_MAX U64_MAX true))
+    Test.equal (ref (0i64u, true)) (ref (add_max 0i64u true))
+    Test.equal (ref (0i64u, true)) (ref (true |> Int.carrying_add U64_MAX 0i64u))
+    Test.equal (ref (U64_MAX, true)) (ref (f_sub 0i64u 0i64u true))
+    Test.equal (ref (0i64u, true)) (ref (sub_zero U64_MAX true))
+    Test.equal (ref (1i64u, U64_MAX - 1i64u)) (ref (f_mul U64_MAX U64_MAX))
+    Test.equal (ref (1i64u, U64_MAX - 1i64u)) (ref (mul_max U64_MAX))
+
+    let mut trace = 0
+    let r1 = Int.carrying_add ({ trace = trace * 10 + 1; U64_MAX }) ({ trace = trace * 10 + 2; 0i64u }) ({ trace = trace * 10 + 3; true })
+    let mut trace2 = 0
+    let r2 = Int.borrowing_sub ({ trace2 = trace2 * 10 + 1; 0i64u }) ({ trace2 = trace2 * 10 + 2; 0i64u }) ({ trace2 = trace2 * 10 + 3; true })
+    let mut trace3 = 0
+    let r3 = Int.mul_wide ({ trace3 = trace3 * 10 + 1; U64_MAX }) ({ trace3 = trace3 * 10 + 2; U64_MAX })
+    Test.equal (ref (0i64u, true)) (ref r1)
+    Test.equal (ref 123) (ref trace)
+    Test.equal (ref (U64_MAX, true)) (ref r2)
+    Test.equal (ref 123) (ref trace2)
+    Test.equal (ref (1i64u, U64_MAX - 1i64u)) (ref r3)
+    Test.equal (ref 12) (ref trace3)
+"#;
+
+    let run_mod = analyze(run_src).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &run_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    #[cfg(all(feature = "fast-backend", unix))]
+    {
+        let report = run_tests(
+            &run_mod,
+            &TestOptions {
+                target: Target::Native,
+                optimization: 0,
+                backend: tsuzuri::driver::Backend::Fast,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("fast-backend Native: {}: {}", e.code, e.message));
+        assert_eq!(report.results.len(), 3);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "fast-backend Native {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+
+    // Also verify Wasm32 fast-backend lowering for u8..u128 carrying_add, borrowing_sub, mul_wide.
+    #[cfg(all(
+        feature = "fast-backend",
+        not(all(target_os = "windows", target_arch = "aarch64"))
+    ))]
+    {
+        use tsuzuri::driver::{Backend, BuildOptions, Emit, OptLevel};
+        let scratch =
+            std::env::temp_dir().join(format!("tsuzuri-d33-wasm-fast-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let wasm_src = r#"
+export def d33_check :: own i64 -> i64
+fn d33_check x =
+    let u64_max = 18446744073709551615i64u
+    let u128_max = 340282366920938463463374607431768211455i128u
+    let (a_sum, a_c) = Int.carrying_add u64_max (x as i64u) true
+    let (s_diff, s_b) = Int.borrowing_sub 0i64u (x as i64u) true
+    let (m_lo, m_hi) = Int.mul_wide u64_max u64_max
+    let (w_lo, w_hi) = Int.mul_wide u128_max u128_max
+    let (c128_v, c128_c) = Int.carrying_add u128_max u128_max true
+    let (b128_v, b128_b) = Int.borrowing_sub 0i128u 0i128u true
+    if a_sum == (x as i64u) && a_c
+        && s_diff == (u64_max - (x as i64u)) && s_b
+        && m_lo == 1i64u && m_hi == u64_max - 1i64u
+        && w_lo == 1i128u && w_hi == u128_max - 1i128u
+        && c128_v == u128_max && c128_c
+        && b128_v == u128_max && b128_b
+    then 1i64
+    else 0i64
+"#;
+        std::fs::write(scratch.join("Main.tz"), wasm_src).unwrap();
+        let project = tsuzuri::driver::Project::load(&scratch).unwrap();
+        let built_mod = project.analyze().unwrap();
+        let wasm_path = scratch.join("d33.wasm");
+        tsuzuri::driver::build(
+            &built_mod,
+            &project,
+            &wasm_path,
+            BuildOptions {
+                emit: Emit::Wasm,
+                target: Target::Wasm32,
+                optimization: OptLevel::O0,
+                backend: Backend::Fast,
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("Fast Wasm32 -O0: {}", e.message));
+        let js = "\
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const bytes = fs.readFileSync(process.argv[1]);
+const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+assert.equal(inst.exports.tz_d33_check(42n), 1n);
+";
+        let out = std::process::Command::new("node")
+            .arg("-e")
+            .arg(js)
+            .arg(&wasm_path)
+            .output()
+            .expect("node executes fast-backend wasm");
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert!(
+            out.status.success(),
+            "Fast Wasm32 -O0 failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

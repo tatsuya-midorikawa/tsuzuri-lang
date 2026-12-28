@@ -608,6 +608,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | IntCheckedGcd
         | IntCheckedLcm
         | IntSelect
+        | IntCarryingAdd
+        | IntBorrowingSub
+        | IntMulWide
         // D25: a search reads only inside the bytes and returns `None` where nothing matches.
         | BytesFindByte
         | BytesFindByteFrom

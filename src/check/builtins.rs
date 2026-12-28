@@ -454,6 +454,9 @@ impl Builtin {
         Self::IntDivFloor,
         Self::IntRemFloor,
         Self::IntSelect,
+        Self::IntCarryingAdd,
+        Self::IntBorrowingSub,
+        Self::IntMulWide,
         Self::BytesLoadU16Le,
         Self::BytesLoadU16Be,
         Self::BytesLoadU32Le,
@@ -1078,6 +1081,9 @@ impl Builtin {
             Self::IntDivFloor => "Int.div_floor",
             Self::IntRemFloor => "Int.rem_floor",
             Self::IntSelect => "Int.select",
+            Self::IntCarryingAdd => "Int.carrying_add",
+            Self::IntBorrowingSub => "Int.borrowing_sub",
+            Self::IntMulWide => "Int.mul_wide",
             Self::BytesLoadU16Le => "Bytes.load_u16_le",
             Self::BytesLoadU16Be => "Bytes.load_u16_be",
             Self::BytesLoadU32Le => "Bytes.load_u32_le",
@@ -2826,7 +2832,10 @@ impl Builtin {
             | Self::IntCheckedLcm
             | Self::IntDivFloor
             | Self::IntRemFloor
-            | Self::IntSelect => {
+            | Self::IntSelect
+            | Self::IntCarryingAdd
+            | Self::IntBorrowingSub
+            | Self::IntMulWide => {
                 let parameters = match self {
                     Self::IntAbs
                     | Self::IntUnsignedAbs
@@ -2844,6 +2853,9 @@ impl Builtin {
                     | Self::IntCheckedPow => vec![a(), Concrete(Type::I64)],
                     Self::IntClamp => vec![a(), a(), a()],
                     Self::IntSelect => vec![Concrete(Type::Bool), a(), a()],
+                    Self::IntCarryingAdd | Self::IntBorrowingSub => {
+                        vec![a(), a(), Concrete(Type::Bool)]
+                    }
                     _ => vec![a(), a()],
                 };
                 let result = match self {
@@ -2855,6 +2867,10 @@ impl Builtin {
                         BuiltinType::UnsignedOf(Box::new(a()))
                     }
                     Self::IntWideningMul => BuiltinType::WidenOf(Box::new(a())),
+                    Self::IntCarryingAdd | Self::IntBorrowingSub => {
+                        BuiltinType::Tuple(vec![a(), Concrete(Type::Bool)])
+                    }
+                    Self::IntMulWide => BuiltinType::Tuple(vec![a(), a()]),
                     Self::IntCheckedAdd
                     | Self::IntCheckedSub
                     | Self::IntCheckedMul
@@ -2875,7 +2891,10 @@ impl Builtin {
                     | Self::IntUnsignedAbs
                     | Self::IntCheckedNeg
                     | Self::IntWrappingNeg => "SignedInteger",
-                    Self::IntIsPowerOfTwo => "UnsignedInteger",
+                    Self::IntIsPowerOfTwo
+                    | Self::IntCarryingAdd
+                    | Self::IntBorrowingSub
+                    | Self::IntMulWide => "UnsignedInteger",
                     _ => "Integer",
                 };
                 (

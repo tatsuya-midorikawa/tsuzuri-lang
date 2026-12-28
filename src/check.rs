@@ -2644,6 +2644,12 @@ pub enum Builtin {
     /// `Int.select :: Integer<'a> => bool -> 'a -> 'a -> 'a` (D24) eagerly evaluates `(cond, when_true, when_false)`
     /// left-to-right and lowers directly to a single branchless LLVM `select` instruction.
     IntSelect,
+    /// `Int.carrying_add :: UnsignedInteger<'a> => 'a -> 'a -> bool -> ('a * bool)` (D33).
+    IntCarryingAdd,
+    /// `Int.borrowing_sub :: UnsignedInteger<'a> => 'a -> 'a -> bool -> ('a * bool)` (D33).
+    IntBorrowingSub,
+    /// `Int.mul_wide :: UnsignedInteger<'a> => 'a -> 'a -> ('a * 'a)` returning `(lo, hi)` (D33).
+    IntMulWide,
     /// `Bytes.load_u16_le :: i64 -> ref [ubyte] -> i16u` (D18) and the other loads read the `W` bytes from the
     /// position as an unsigned integer, in little-endian (`_le`) or big-endian (`_be`) order: one unaligned load
     /// after one check `W <= length && 0 <= position <= length - W` (`BoundsCheck`).

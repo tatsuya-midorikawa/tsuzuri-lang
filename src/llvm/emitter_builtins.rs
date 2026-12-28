@@ -481,6 +481,9 @@ impl FunctionEmitter<'_, '_> {
                 let right = self.value(format!("{extension} {ty} %arg1 to {result}"));
                 self.value(format!("mul {result} {left}, {right}"))
             }
+            IntCarryingAdd => self.emit_carrying_add(bits, "%arg0", "%arg1", "%arg2"),
+            IntBorrowingSub => self.emit_borrowing_sub(bits, "%arg0", "%arg1", "%arg2"),
+            IntMulWide => self.emit_mul_wide(bits, "%arg0", "%arg1"),
             IntSaturatingAdd | IntSaturatingSub => {
                 let operation = if instance.builtin == IntSaturatingAdd {
                     "add"
@@ -713,12 +716,114 @@ impl FunctionEmitter<'_, '_> {
                     "select i1 {cond}, {ty} {when_true}, {ty} {when_false}"
                 )))
             }
+            (Builtin::IntCarryingAdd, [left, right, carry]) => {
+                let Type::Integer(bits, false) = left.ty else {
+                    unreachable!("Int.carrying_add requires unsigned integer operand");
+                };
+                let left = self.expression(left);
+                let right = self.expression(right);
+                let carry = self.expression(carry);
+                Some(self.emit_carrying_add(bits, &left, &right, &carry))
+            }
+            (Builtin::IntBorrowingSub, [left, right, borrow]) => {
+                let Type::Integer(bits, false) = left.ty else {
+                    unreachable!("Int.borrowing_sub requires unsigned integer operand");
+                };
+                let left = self.expression(left);
+                let right = self.expression(right);
+                let borrow = self.expression(borrow);
+                Some(self.emit_borrowing_sub(bits, &left, &right, &borrow))
+            }
+            (Builtin::IntMulWide, [left, right]) => {
+                let Type::Integer(bits, false) = left.ty else {
+                    unreachable!("Int.mul_wide requires unsigned integer operand");
+                };
+                let left = self.expression(left);
+                let right = self.expression(right);
+                Some(self.emit_mul_wide(bits, &left, &right))
+            }
             (Builtin::BoolLikely | Builtin::BoolUnlikely, [operand]) => {
                 let operand = self.expression(operand);
                 Some(self.emit_bool_expect(builtin, &operand))
             }
             _ => None,
         }
+    }
+
+    /// D33: unsigned add with carry-in and carry-out, returning `{ iN, i1 }`.
+    fn emit_carrying_add(&mut self, bits: u16, left: &str, right: &str, carry: &str) -> String {
+        let ty = format!("i{bits}");
+        let (sum1, carry1) = self.checked_integer_arithmetic(bits, false, "add", left, right);
+        let carry_ext = self.value(format!("zext i1 {carry} to {ty}"));
+        let (sum2, carry2) = self.checked_integer_arithmetic(bits, false, "add", &sum1, &carry_ext);
+        let out_carry = self.value(format!("or i1 {carry1}, {carry2}"));
+        let pair = self.value(format!(
+            "insertvalue {{ {ty}, i1 }} zeroinitializer, {ty} {sum2}, 0"
+        ));
+        self.value(format!(
+            "insertvalue {{ {ty}, i1 }} {pair}, i1 {out_carry}, 1"
+        ))
+    }
+
+    /// D33: unsigned subtract with borrow-in and borrow-out, returning `{ iN, i1 }`.
+    fn emit_borrowing_sub(&mut self, bits: u16, left: &str, right: &str, borrow: &str) -> String {
+        let ty = format!("i{bits}");
+        let (diff1, borrow1) = self.checked_integer_arithmetic(bits, false, "sub", left, right);
+        let borrow_ext = self.value(format!("zext i1 {borrow} to {ty}"));
+        let (diff2, borrow2) =
+            self.checked_integer_arithmetic(bits, false, "sub", &diff1, &borrow_ext);
+        let out_borrow = self.value(format!("or i1 {borrow1}, {borrow2}"));
+        let pair = self.value(format!(
+            "insertvalue {{ {ty}, i1 }} zeroinitializer, {ty} {diff2}, 0"
+        ));
+        self.value(format!(
+            "insertvalue {{ {ty}, i1 }} {pair}, i1 {out_borrow}, 1"
+        ))
+    }
+
+    /// D33: unsigned widening multiplication returning `(lo, hi)` as `{ iN, iN }`.
+    /// For `i128` uses 64-bit limbs in `i128` (no `i256`) so native, WASM, and `--backend fast`
+    /// all lower identically without backend-specific 256-bit integer support.
+    fn emit_mul_wide(&mut self, bits: u16, left: &str, right: &str) -> String {
+        let ty = format!("i{bits}");
+        let (lo, hi) = if bits < 128 {
+            let wide = format!("i{}", bits * 2);
+            let lhs = self.value(format!("zext {ty} {left} to {wide}"));
+            let rhs = self.value(format!("zext {ty} {right} to {wide}"));
+            let prod = self.value(format!("mul {wide} {lhs}, {rhs}"));
+            let lo = self.value(format!("trunc {wide} {prod} to {ty}"));
+            let hi_wide = self.value(format!("lshr {wide} {prod}, {bits}"));
+            let hi = self.value(format!("trunc {wide} {hi_wide} to {ty}"));
+            (lo, hi)
+        } else {
+            let a_lo = self.value(format!("and i128 {left}, 18446744073709551615"));
+            let a_hi = self.value(format!("lshr i128 {left}, 64"));
+            let b_lo = self.value(format!("and i128 {right}, 18446744073709551615"));
+            let b_hi = self.value(format!("lshr i128 {right}, 64"));
+            let p0 = self.value(format!("mul i128 {a_lo}, {b_lo}"));
+            let p1 = self.value(format!("mul i128 {a_lo}, {b_hi}"));
+            let p2 = self.value(format!("mul i128 {a_hi}, {b_lo}"));
+            let p3 = self.value(format!("mul i128 {a_hi}, {b_hi}"));
+            let p0_lo = self.value(format!("and i128 {p0}, 18446744073709551615"));
+            let p0_hi = self.value(format!("lshr i128 {p0}, 64"));
+            let p1_lo = self.value(format!("and i128 {p1}, 18446744073709551615"));
+            let p1_hi = self.value(format!("lshr i128 {p1}, 64"));
+            let p2_lo = self.value(format!("and i128 {p2}, 18446744073709551615"));
+            let p2_hi = self.value(format!("lshr i128 {p2}, 64"));
+            let mid1 = self.value(format!("add i128 {p0_hi}, {p1_lo}"));
+            let mid = self.value(format!("add i128 {mid1}, {p2_lo}"));
+            let mid_shl = self.value(format!("shl i128 {mid}, 64"));
+            let lo = self.value(format!("or i128 {p0_lo}, {mid_shl}"));
+            let mid_hi = self.value(format!("lshr i128 {mid}, 64"));
+            let hi1 = self.value(format!("add i128 {p3}, {p1_hi}"));
+            let hi2 = self.value(format!("add i128 {hi1}, {p2_hi}"));
+            let hi = self.value(format!("add i128 {hi2}, {mid_hi}"));
+            (lo, hi)
+        };
+        let pair = self.value(format!(
+            "insertvalue {{ {ty}, {ty} }} zeroinitializer, {ty} {lo}, 0"
+        ));
+        self.value(format!("insertvalue {{ {ty}, {ty} }} {pair}, {ty} {hi}, 1"))
     }
 
     /// F24: emits `@llvm.expect.i1` for `Bool.likely` (`true`) or `Bool.unlikely` (`false`).
