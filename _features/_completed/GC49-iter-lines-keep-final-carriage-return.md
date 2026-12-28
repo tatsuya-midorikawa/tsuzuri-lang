@@ -7,9 +7,9 @@
 | 優先度 | P3（最後の行に `\n` がなく、末尾が `\r` のときだけ、1 バイトか 1 コード単位が失われる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW26](../../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
+| 後続 | [PW26](../../_perfs/_completed/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | C19 |
-| 親 | [PW26](../../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
+| 親 | [PW26](../../_perfs/_completed/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書のとおりの動作に直す） |
