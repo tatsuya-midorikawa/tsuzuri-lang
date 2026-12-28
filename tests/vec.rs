@@ -1406,7 +1406,7 @@ def cmp_tbl_ref :: ref Vec<(string * i64)> -> ref i64 -> ref i64 -> i64
 fn cmp_tbl_ref tbl l r =
     cmp_tbl_val tbl (deref l) (deref r)
 
-test "Vec.sort_with on 1000 i64 allocates only 2 blocks" =
+test "Vec.sort_with on 1000 i64 allocates only 1 block" =
     let v = Vec.of_array (make_i64_input 1000)
     let start = Alloc.snapshot ()
     let v = Vec.sort_with (\a b -> a - b) v
@@ -1414,9 +1414,9 @@ test "Vec.sort_with on 1000 i64 allocates only 2 blocks" =
     let mut ok = Vec.len (ref v) == 1000
     for i in 1i64 ..< 1000 do
         if v[i - 1] > v[i] then ok = false
-    Test.is_true (used.allocs == 2 && used.reallocs == 0 && ok)
+    Test.is_true (used.allocs == 1 && used.reallocs == 0 && ok)
 
-test "Vec.sort_with capturing ref Vec<(string * i64)> allocates only 2 blocks" =
+test "Vec.sort_with capturing ref Vec<(string * i64)> allocates only 1 block" =
     let tbl = make_table 1000
     let tbl_ref = ref tbl
     let v = Vec.of_array (new [i64](1000, \i -> i))
@@ -1426,7 +1426,7 @@ test "Vec.sort_with capturing ref Vec<(string * i64)> allocates only 2 blocks" =
     let mut ok = Vec.len (ref v) == 1000
     for i in 1i64 ..< 1000 do
         if cmp_tbl_val tbl_ref v[i - 1] v[i] > 0 then ok = false
-    Test.is_true (used.allocs == 2 && used.reallocs == 0 && ok)
+    Test.is_true (used.allocs == 1 && used.reallocs == 0 && ok)
 
 test "Vec.sort_withr on 1000 non-Copy strings and capturing comparator allocates nothing" =
     let mut words: Vec<string> = Vec.with_cap 1000

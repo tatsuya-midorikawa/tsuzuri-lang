@@ -202,6 +202,10 @@ pub fn emit_with_export_style(
     })
 }
 
+pub(crate) fn inline_sort_builtin(module: &CheckedModule, callee_id: usize) -> Option<Builtin> {
+    FunctionEmitter::resolve_sort_builtin_id(module, callee_id)
+}
+
 pub use traps::with_unwind_tables;
 pub use traps::without_memset_pattern16;
 
@@ -10776,6 +10780,7 @@ fn emit_builtin(
         | Builtin::ArrayToList
         | Builtin::ArraySortBy
         | Builtin::ArraySortWith
+        | Builtin::ArraySortWithMut
         | Builtin::ListMap
         | Builtin::ListMapRef
         | Builtin::ListReverse

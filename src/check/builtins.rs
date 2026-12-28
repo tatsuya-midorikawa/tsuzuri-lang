@@ -302,6 +302,7 @@ impl Builtin {
         Self::ArrayToList,
         Self::ArraySortBy,
         Self::ArraySortWith,
+        Self::ArraySortWithMut,
         Self::ListMap,
         Self::ListMapRef,
         Self::ListReverse,
@@ -921,6 +922,7 @@ impl Builtin {
             Self::ArrayToList => "Array.to_list",
             Self::ArraySortBy => "Array.__sort_with",
             Self::ArraySortWith => "Array.__sort_with_value",
+            Self::ArraySortWithMut => "Array.__sort_with_value_mut",
             Self::ListMap => "List.map",
             Self::ListMapRef => "List.mapr",
             Self::ListReverse => "List.rev",
@@ -2232,6 +2234,7 @@ impl Builtin {
             | Self::ArrayToList
             | Self::ArraySortBy
             | Self::ArraySortWith
+            | Self::ArraySortWithMut
             | Self::ListMap
             | Self::ListMapRef
             | Self::ListReverse
@@ -2271,6 +2274,14 @@ impl Builtin {
                             read_array(),
                         ],
                         array(),
+                        copy,
+                    ),
+                    Self::ArraySortWithMut => (
+                        vec![
+                            BuiltinType::Function(vec![a(), a()], Box::new(Concrete(Type::I64))),
+                            Reference(Box::new(BuiltinType::ArrayView(Box::new(a()))), true),
+                        ],
+                        Concrete(Type::Unit),
                         copy,
                     ),
                     Self::ListMap | Self::ListMapRef => {

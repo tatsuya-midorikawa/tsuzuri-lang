@@ -26,6 +26,7 @@ pub(crate) struct LastUses {
     /// The locals that a call never consumes: their closures move none of their captures.
     pub(crate) called_in_place: BTreeSet<usize>,
     reads: BTreeSet<ReadKey>,
+    borrow_last_uses: BTreeSet<ReadKey>,
     bindings: BTreeSet<SpanKey>,
     /// Pattern bindings of heap-bearing or large `Copy` types that are read-only in their arm
     /// while the scrutinee remains stable, so emission keeps them as in-place views (PR56).
@@ -68,6 +69,7 @@ impl LastUses {
             return_live: Live::new(),
             recording: true,
             reads: BTreeMap::new(),
+            borrow_reads: BTreeMap::new(),
             bindings: BTreeMap::new(),
             tail_candidates: BTreeMap::new(),
             budget,
@@ -113,6 +115,11 @@ impl LastUses {
                 .into_iter()
                 .filter_map(|(k, last)| last.then_some(k))
                 .collect(),
+            borrow_last_uses: analysis
+                .borrow_reads
+                .into_iter()
+                .filter_map(|(k, last)| last.then_some(k))
+                .collect(),
             bindings,
             readonly_views,
         })
@@ -132,6 +139,11 @@ impl LastUses {
 
     pub(crate) fn moves_read_at(&self, span: Span, local: usize) -> bool {
         self.reads.contains(&(key(span), local))
+    }
+
+    /// PM33: whether a shared borrow of array local `local` at `span` is its last live use.
+    pub(crate) fn borrows_last_at(&self, span: Span, local: usize) -> bool {
+        self.borrow_last_uses.contains(&(key(span), local))
     }
 
     pub(crate) fn moves_binding(&self, span: Span) -> bool {
@@ -256,6 +268,61 @@ fn is_direct_non_extern_callee(callee: &TypedExpr, module: &CheckedModule) -> bo
     }
 }
 
+fn is_pure_sort_callee<'a>(mut callee: &'a TypedExpr, module: &'a CheckedModule) -> bool {
+    fn forwards_param(mut expr: &TypedExpr, param: &crate::check::Local) -> bool {
+        if expr.ty != param.ty {
+            return false;
+        }
+        loop {
+            match &expr.kind {
+                TypedExprKind::Local(id) => return *id == param.id,
+                TypedExprKind::Borrow(inner, _)
+                | TypedExprKind::BorrowOperand(inner)
+                | TypedExprKind::Dereference(inner)
+                | TypedExprKind::ReferenceOperand(inner) => expr = inner,
+                _ => return false,
+            }
+        }
+    }
+    let mut visited = BTreeSet::new();
+    loop {
+        match &callee.kind {
+            TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                return matches!(
+                    instance.builtin,
+                    crate::check::Builtin::ArraySortBy | crate::check::Builtin::ArraySortWith
+                );
+            }
+            TypedExprKind::Function(FunctionRef::User(id)) => {
+                if !visited.insert(*id) {
+                    return false;
+                }
+                let Some(function) = module.functions.get(*id) else {
+                    return false;
+                };
+                if function.capture_count != 0
+                    || function.parameters.len() != 2
+                    || !matches!(function.parameters[1].ty, Type::Reference(..))
+                    || function.read_by_default.first().copied().unwrap_or(false)
+                {
+                    return false;
+                }
+                let TypedExprKind::Call(inner, args) = &function.body.kind else {
+                    return false;
+                };
+                if args.len() != 2
+                    || !forwards_param(&args[0], &function.parameters[0])
+                    || !forwards_param(&args[1], &function.parameters[1])
+                {
+                    return false;
+                }
+                callee = inner;
+            }
+            _ => return false,
+        }
+    }
+}
+
 fn is_immut_param_callee(callee: &TypedExpr, immut_params: &BTreeSet<usize>) -> bool {
     let mut expr = callee;
     if let TypedExprKind::BorrowOperand(inner) = &expr.kind {
@@ -290,6 +357,7 @@ struct Analysis<'a> {
     return_live: Live,
     recording: bool,
     reads: BTreeMap<ReadKey, bool>,
+    borrow_reads: BTreeMap<ReadKey, bool>,
     bindings: BTreeMap<SpanKey, bool>,
     /// Candidate list tail handoffs (PR68): `None` disqualifies the tail span.
     tail_candidates: BTreeMap<SpanKey, Option<(usize, Vec<usize>)>>,
@@ -472,14 +540,24 @@ impl Analysis<'_> {
         let mut call_b1_args: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
 
         for &(call_expr, depth) in &calls {
-            let (arguments, direct_ok, param_ok) = match &call_expr.kind {
+            let (arguments, direct_ok, param_ok, is_sort_call) = match &call_expr.kind {
                 TypedExprKind::Call(callee, arguments) => {
                     let direct_ok = is_direct_non_extern_callee(callee, self.module);
                     let param_ok = !direct_ok && is_immut_param_callee(callee, &immut_params);
-                    (arguments.iter().collect::<Vec<_>>(), direct_ok, param_ok)
+                    let is_sort = (arguments.len() == 2
+                        && is_pure_sort_callee(callee, self.module))
+                        || (arguments.len() == 1
+                            && matches!(&callee.kind, TypedExprKind::Call(inner, partial) if partial.len() == 1 && is_pure_sort_callee(inner, self.module)));
+                    (
+                        arguments.iter().collect::<Vec<_>>(),
+                        direct_ok,
+                        param_ok,
+                        is_sort,
+                    )
                 }
                 TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
-                    if matches!(callee.kind, TypedExprKind::Call(..)) {
+                    if let TypedExprKind::Call(inner, partial) = &callee.kind {
+                        let is_sort = partial.len() == 1 && is_pure_sort_callee(inner, self.module);
                         let Some(sat) = crate::llvm::call_specialization::as_saturated_direct_call(
                             call_expr,
                             self.module,
@@ -490,7 +568,7 @@ impl Analysis<'_> {
                             self.module.functions[sat.function].body.kind,
                             TypedExprKind::HostCall(..)
                         );
-                        (sat.arguments, direct_ok, false)
+                        (sat.arguments, direct_ok, false, is_sort)
                     } else {
                         if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind
                             && self.module.functions[id].parameters.len() != 1
@@ -499,7 +577,7 @@ impl Analysis<'_> {
                         }
                         let direct_ok = is_direct_non_extern_callee(callee, self.module);
                         let param_ok = !direct_ok && is_immut_param_callee(callee, &immut_params);
-                        (vec![argument.as_ref()], direct_ok, param_ok)
+                        (vec![argument.as_ref()], direct_ok, param_ok, false)
                     }
                 }
                 _ => continue,
@@ -522,7 +600,11 @@ impl Analysis<'_> {
                 if param_ok && own_loan_params.contains(&r_id) {
                     continue;
                 }
-                let others_can_store = store_count > usize::from(can_store[idx]);
+                // PM33: a synchronous sort builtin (`Array.__sort_with` / `Array.__sort_with_value`
+                // and its 2-arg wrapper `Array.sort_with`) never lets its comparator store a loan
+                // of the input array, so the array borrow is B1-safe.
+                let sort_array_arg = is_sort_call && idx + 1 == arguments.len();
+                let others_can_store = !sort_array_arg && store_count > usize::from(can_store[idx]);
                 if others_can_store {
                     continue;
                 }
@@ -671,6 +753,54 @@ impl Analysis<'_> {
                 .and_modify(|old| *old &= last)
                 .or_insert(last);
         }
+    }
+
+    /// PM33: records whether a shared borrow of an array local passed as the final argument of a
+    /// call or pipe is its last live use (checked against `live` *before* `call_borrowed_roots`
+    /// adds this call's own borrowed roots, and ensuring no sibling argument or callee uses `id`
+    /// directly or via a transitive B3 borrow).
+    fn record_borrow_last_use(&mut self, argument: &TypedExpr, live: &Live, others: &[&TypedExpr]) {
+        if !self.recording {
+            return;
+        }
+        let inner = match &argument.kind {
+            TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner)
+                if matches!(inner.ty, Type::Array(_)) =>
+            {
+                inner
+            }
+            _ => return,
+        };
+        let TypedExprKind::Local(id) = inner.kind else {
+            return;
+        };
+        let used_in_others = others.iter().any(|expr| {
+            let mut stack = vec![*expr];
+            while let Some(node) = stack.pop() {
+                if let TypedExprKind::Local(other_id) = node.kind
+                    && (other_id == id
+                        || self
+                            .b3_roots
+                            .get(&other_id)
+                            .is_some_and(|roots| roots.contains(&id)))
+                {
+                    return true;
+                }
+                let _ = node.try_for_each_child(&mut |child| {
+                    stack.push(child);
+                    Ok(())
+                });
+            }
+            false
+        });
+        let last = unread(live, id)
+            && !self.lent.contains(&id)
+            && !self.excluded.contains(&id)
+            && !used_in_others;
+        self.borrow_reads
+            .entry((key(inner.span), id))
+            .and_modify(|old| *old &= last)
+            .or_insert(last);
     }
 
     /// Whether `operand`, lent to a call, is a `match`, an `if` or a block whose value is an
@@ -838,6 +968,7 @@ impl Analysis<'_> {
                 self.visit(a, live, depth + 1);
             }
             Binary(BinaryOp::Pipe, argument, callee) => {
+                self.record_borrow_last_use(argument, live, &[callee]);
                 if let Some(roots) = self.call_borrowed_roots.get(&expr_addr(expression)) {
                     live.extend(roots);
                 }
@@ -868,6 +999,12 @@ impl Analysis<'_> {
                 self.visit(a, live, depth + 1);
             }
             Call(callee, arguments) => {
+                if let Some(last_arg) = arguments.last() {
+                    let mut others: Vec<&TypedExpr> = Vec::with_capacity(arguments.len());
+                    others.push(callee);
+                    others.extend(arguments[..arguments.len() - 1].iter());
+                    self.record_borrow_last_use(last_arg, live, &others);
+                }
                 if let Some(roots) = self.call_borrowed_roots.get(&expr_addr(expression)) {
                     live.extend(roots);
                 }
