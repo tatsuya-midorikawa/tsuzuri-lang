@@ -1661,6 +1661,20 @@ fn hostile_inputs_never_break_the_session() {
         |code: i64| move |answer: &Value| assert_eq!(answer["error"]["code"], code, "{answer}");
     let is_error = |answer: &Value| assert_eq!(answer["result"]["isError"], true, "{answer}");
     expect(&client, vec![0xFF, 0xFE], &code(-32700));
+    let nested_ping = |depth: usize| {
+        let k = depth - 2;
+        format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{depth},\"method\":\"ping\",\"params\":{{\"x\":{}{}}}}}",
+            "[".repeat(k),
+            "]".repeat(k)
+        )
+        .into_bytes()
+    };
+    expect(&client, nested_ping(127), &|answer: &Value| {
+        assert_eq!(answer["id"], json!(127), "{answer}");
+        assert!(answer.get("error").is_none(), "{answer}");
+    });
+    expect(&client, nested_ping(128), &code(-32700));
     let nested = format!("{}{}", "[".repeat(129), "]".repeat(129));
     expect(&client, nested.into_bytes(), &code(-32700));
     expect(

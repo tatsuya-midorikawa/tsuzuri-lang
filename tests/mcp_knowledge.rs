@@ -1014,3 +1014,167 @@ fn gc52_mcp_does_not_extract_tzlib_to_package_store() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn gc53_mcp_text_follows_declared_limits_and_reports_truncation() {
+    let make_root = |suffix: &str, main_tz: &str| -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "tsuzuri-gc53-{suffix}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Tsuzuri.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("Main.tz"), main_tz).unwrap();
+        tsuzuri::mcp::project_root(&root).unwrap()
+    };
+
+    // 60 callers of base_function
+    let mut src60 = String::from("def base_function :: i64 -> i64 = \\n -> n + 1\n");
+    for i in 0..60 {
+        src60.push_str(&format!(
+            "def caller_number_{i:02} :: i64 -> i64 = \\n -> base_function n + {i}\n"
+        ));
+    }
+    src60.push_str("def main :: unit -> i32 = \\() -> 0\n");
+    let root60 = make_root("callers60", &src60);
+    let b60 = backend(&root60);
+
+    // tz_callers with limit 200 returns all 60 rows with no "more" line
+    let c200 = call(
+        &b60,
+        "tz_callers",
+        json!({"id": "base_function", "limit": 200}),
+    )
+    .unwrap();
+    assert_eq!(c200.structured["truncated"], false);
+    assert_eq!(c200.structured["callers"].as_array().unwrap().len(), 60);
+    let c200_lines: Vec<&str> = c200.text.lines().collect();
+    assert_eq!(c200_lines.len(), 62, "{}", c200.text);
+    assert!(!c200.text.contains("more"), "{}", c200.text);
+    assert_eq!(c200_lines[61], "summary: 60 callers, depth 1");
+
+    // tz_callers with default limit (50) returns 50 rows with `args copy`, `…10 more; raise limit`, summary
+    let c50 = call(&b60, "tz_callers", json!({"id": "base_function"})).unwrap();
+    assert_eq!(c50.structured["truncated"], true);
+    assert_eq!(c50.structured["callers"].as_array().unwrap().len(), 50);
+    let c50_lines: Vec<&str> = c50.text.lines().collect();
+    assert_eq!(c50_lines.len(), 53, "{}", c50.text);
+    for row in &c50_lines[1..=50] {
+        assert!(row.contains("args copy"), "{row}");
+    }
+    assert_eq!(c50_lines[51], "\u{2026}10 more; raise limit");
+    assert_eq!(c50_lines[52], "summary: 60 callers, depth 1");
+
+    // tz_search with default limit (20) returns 20 rows, `…40 more; raise limit`, `summary: 60 matches`
+    let s20 = call(&b60, "tz_search", json!({"query": "caller"})).unwrap();
+    assert_eq!(s20.structured["truncated"], true);
+    assert_eq!(s20.structured["matches"].as_array().unwrap().len(), 20);
+    let s20_lines: Vec<&str> = s20.text.lines().collect();
+    assert_eq!(s20_lines.len(), 23, "{}", s20.text);
+    assert_eq!(s20_lines[21], "\u{2026}40 more; raise limit");
+    assert_eq!(s20_lines[22], "summary: 60 matches");
+
+    // tz_search at schema max limit (50) suggests narrowing the query
+    let s50_max = call(&b60, "tz_search", json!({"query": "caller", "limit": 50})).unwrap();
+    assert_eq!(s50_max.structured["truncated"], true);
+    let s50_max_lines: Vec<&str> = s50_max.text.lines().collect();
+    assert_eq!(s50_max_lines.len(), 53, "{}", s50_max.text);
+    assert_eq!(s50_max_lines[51], "\u{2026}10 more; narrow the query");
+    assert_eq!(s50_max_lines[52], "summary: 60 matches");
+
+    // tz_symbol and tz_brief report truncated when cut by character budget
+    let sym = call(&b60, "tz_symbol", json!({"id": "base_function"})).unwrap();
+    assert_eq!(sym.structured["truncated"], true, "{}", sym.text);
+    let brief_default = call(&b60, "tz_brief", json!({"id": "Main"})).unwrap();
+    assert_eq!(
+        brief_default.structured["truncated"], true,
+        "{}",
+        brief_default.text
+    );
+    let brief_6000 = call(&b60, "tz_brief", json!({"id": "Main", "budget": 6000})).unwrap();
+    assert_eq!(
+        brief_6000.structured["truncated"], false,
+        "{}",
+        brief_6000.text
+    );
+    // L2 card shows 5 callers regardless of budget; that fixed cap is not counted as truncated
+    let brief_fn = call(&b60, "tz_brief", json!({"id": "base_function"})).unwrap();
+    assert_eq!(brief_fn.structured["truncated"], false, "{}", brief_fn.text);
+    let _ = std::fs::remove_dir_all(&root60);
+
+    // 40 callers: tz_search with limit 50 returns all 40 lines and no "more" line
+    let mut src40 = String::from("def base_function :: i64 -> i64 = \\n -> n + 1\n");
+    for i in 0..40 {
+        src40.push_str(&format!(
+            "def caller_number_{i:02} :: i64 -> i64 = \\n -> base_function n + {i}\n"
+        ));
+    }
+    src40.push_str("def main :: unit -> i32 = \\() -> 0\n");
+    let root40 = make_root("callers40", &src40);
+    let b40 = backend(&root40);
+    let s40 = call(&b40, "tz_search", json!({"query": "caller", "limit": 50})).unwrap();
+    assert_eq!(s40.structured["truncated"], false);
+    assert_eq!(s40.structured["matches"].as_array().unwrap().len(), 40);
+    let s40_lines: Vec<&str> = s40.text.lines().collect();
+    assert_eq!(s40_lines.len(), 42, "{}", s40.text);
+    assert!(!s40.text.contains("more"), "{}", s40.text);
+    assert_eq!(s40_lines[41], "summary: 40 matches");
+    let _ = std::fs::remove_dir_all(&root40);
+
+    // 16-step path with long function names: all 16 steps appear in text with no "more" line
+    let prefix = "long_function_name_to_fill_the_text_of_the_answer_of_the_tool_number";
+    let mut src_path = format!("def {prefix}_00 :: i64 -> i64 = \\n -> n + 1\n");
+    for i in 1..=16 {
+        src_path.push_str(&format!(
+            "def {prefix}_{i:02} :: i64 -> i64 = \\n -> {prefix}_{:02} n\n",
+            i - 1
+        ));
+    }
+    src_path.push_str("def main :: unit -> i32 = \\() -> 0\n");
+    let root_path = make_root("path16", &src_path);
+    let b_path = backend(&root_path);
+    let path = call(
+        &b_path,
+        "tz_path",
+        json!({
+            "from": format!("{prefix}_16"),
+            "to": format!("{prefix}_00"),
+            "depth": 16
+        }),
+    )
+    .unwrap();
+    assert_eq!(path.structured["found"], true);
+    assert_eq!(path.structured["steps"].as_array().unwrap().len(), 16);
+    let path_lines: Vec<&str> = path.text.lines().collect();
+    assert_eq!(path_lines.len(), 18, "{}", path.text);
+    assert!(!path.text.contains("more"), "{}", path.text);
+    assert_eq!(path_lines[17], "summary: 16 steps");
+    let _ = std::fs::remove_dir_all(&root_path);
+
+    // tools/list schema for tz_brief budget has no 6000 and documents 2400 / 1600 / 700
+    let tools = tsuzuri::mcp::tools::Registry::load().list(
+        tsuzuri::mcp::tools::Version::V2025_06_18,
+        tsuzuri::mcp::Capabilities::all(),
+    );
+    let brief_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "tz_brief")
+        .unwrap();
+    let budget = &brief_tool["inputSchema"]["properties"]["budget"];
+    assert!(budget.get("default").is_none(), "{budget}");
+    let desc = budget["description"].as_str().unwrap();
+    assert!(!desc.contains("6000"), "{desc}");
+    assert!(
+        desc.contains("2400") && desc.contains("1600") && desc.contains("700"),
+        "{desc}"
+    );
+}

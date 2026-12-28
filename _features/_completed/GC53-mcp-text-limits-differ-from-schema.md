@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G28・G29 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（スキーマと答えを比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`tz_brief` のスキーマの既定値を、実装に合わせて直す |
 | 影響 | `tsuzuri mcp` の `tz_callers`・`tz_search`・`tz_path`・`tz_symbol`・`tz_brief`。プロトコル `2024-11-05` と `2025-03-26` のクライアントは、本文だけを受け取る |
@@ -91,15 +91,31 @@ nest 127; nest 128
 
 ## 受け入れ条件
 
-- [ ] A のプログラムで、`tz_callers {"id":"base_function","limit":200}` の本文に 60 個の呼び出し元があり、`more` の行がない。`{"id":"base_function"}` の本文は 50 行と `…10 more; raise limit` と `summary: 60 callers, depth 1` で、各行が `args copy` を含む。
-- [ ] `tz_search {"query":"caller"}` の本文が、20 行と `…40 more; raise limit` と `summary: 60 matches` になる。呼び出し元が 40 個のプログラムでは、`{"query":"caller","limit":50}` の本文に 40 行があり、`more` の行がない。
-- [ ] `tz_path` のプログラムの 16 段の経路で、`tz_path` の本文に 16 段があり、`more` の行がない。
-- [ ] `tz_symbol {"id":"base_function"}` と `tz_brief {"id":"Main"}` が `truncated: true` を返し、`tz_brief {"id":"Main","budget":6000}` が `truncated: false` を返す。
-- [ ] `tools/list` の `tz_brief` の `budget` に `6000` がなく、説明に 2400・1600・700 がある。
-- [ ] 127 段の `ping` に答え、128 段に `-32700` を返すテストが通る。
-- [ ] 切られない答えは変わらず、`cargo nextest run --locked --test suite_tooling mcp_knowledge::`（`kg_tools_agree_with_the_cli`、`tz_callers_follows_depth_and_stops_on_cycles` を含む）と `cargo nextest run --locked --test suite_tooling mcp::` が通る。
+- [x] A のプログラムで、`tz_callers {"id":"base_function","limit":200}` の本文に 60 個の呼び出し元があり、`more` の行がない。`{"id":"base_function"}` の本文は 50 行と `…10 more; raise limit` と `summary: 60 callers, depth 1` で、各行が `args copy` を含む。
+- [x] `tz_search {"query":"caller"}` の本文が、20 行と `…40 more; raise limit` と `summary: 60 matches` になる。呼び出し元が 40 個のプログラムでは、`{"query":"caller","limit":50}` の本文に 40 行があり、`more` の行がない。
+- [x] `tz_path` のプログラムの 16 段の経路で、`tz_path` の本文に 16 段があり、`more` の行がない。
+- [x] `tz_symbol {"id":"base_function"}` と `tz_brief {"id":"Main"}` が `truncated: true` を返し、`tz_brief {"id":"Main","budget":6000}` が `truncated: false` を返す。
+- [x] `tools/list` の `tz_brief` の `budget` に `6000` がなく、説明に 2400・1600・700 がある。
+- [x] 127 段の `ping` に答え、128 段に `-32700` を返すテストが通る。
+- [x] 切られない答えは変わらず、`cargo nextest run --locked --test suite_tooling mcp_knowledge::`（`kg_tools_agree_with_the_cli`、`tz_callers_follows_depth_and_stops_on_cycles` を含む）と `cargo nextest run --locked --test suite_tooling mcp::` が通る。
 
 ## 対象外
 
 - `tsuzuri kg` のコマンドの既定の文字数。CLI は `--budget` で変えられる。
 - JSON の入れ子を 128 段まで受理すること。`serde_json` の上限は変えられず、上限をなくすとスタックを使い切る入力を受け付ける。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/mcp/knowledge.rs`: `callers`（`calls`・`uses_type`）・`search`・`path` に `budget: Some(usize::MAX)` を渡して CLI の 2,000 文字上限による中間省略を解消。`limited_text` は照会本文の見出し・先頭 `limit` 行（`args`・`+N sites`・`via` を保持）・`…N more; raise limit`（上限 200 では `…N more`）・末尾の `note:`／`summary:` 行をそのまま組み立てる形へ変更。`search` は `kind` 絞り込み後の全件数を `total` として `summary:` に出力し、件数超過時は `…N more; raise limit`（上限 50 では `…N more; narrow the query`）を付加。`symbol` と `brief` は `budget: Some(usize::MAX)` の結果と本文を比較して文字数上限による切り詰めを `truncated: true` として報告。
+  - `src/mcp/tools.json`: D1 に従い `tz_brief.inputSchema.properties.budget` の `"default": 6000` を削除し、説明に既定値（2400 / 1600 / 700）を明記。
+  - `docs/architecture/02-build-cache-and-platform.md`: `tsuzuri lsp` の JSON 再帰深度上限を 128 から 127 へ修正（`docs/architecture.md` の再生成はバッチ統合フェーズへ延期）。
+  - `tests/mcp_knowledge.rs`: `gc53_mcp_text_follows_declared_limits_and_reports_truncation` を追加。
+  - `tests/mcp.rs`: `hostile_inputs_never_break_the_session` に 127 段の受理と 128 段の `-32700` 拒否を追加。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --lib mcp::tools::`: 6 passed
+  - `cargo nextest run --locked --test suite_tooling mcp_knowledge:: mcp::`: 78 passed
+- 文書フォローアップ（`tsuzuri-docs`）: `docs/compiler/mcp.md` の JSON ネスト深さ上限 128 を 127 に更新する必要あり。
+- 変更ファイル: `src/mcp/knowledge.rs`, `src/mcp/tools.json`, `docs/architecture/02-build-cache-and-platform.md`, `tests/mcp_knowledge.rs`, `tests/mcp.rs`, `_features/_completed/GC53-mcp-text-limits-differ-from-schema.md`

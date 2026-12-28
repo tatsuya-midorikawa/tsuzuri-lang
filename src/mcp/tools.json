@@ -340,8 +340,7 @@
           "type": "integer",
           "minimum": 200,
           "maximum": 200000,
-          "default": 6000,
-          "description": "Largest answer in characters; lower-priority lines are replaced by an 'N more' line."
+          "description": "Largest answer in characters; lower-priority lines are replaced by an 'N more' line. Default: 2400 for the project, 1600 for a module, 700 for a declaration."
         }
       },
       "additionalProperties": false
