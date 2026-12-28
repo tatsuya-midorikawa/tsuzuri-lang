@@ -7,10 +7,10 @@
 | 優先度 | P3（`Format.parse` の動作は正しく、仕様書の表の 1 行だけが違う。その行を信じて、実行時に作った書式から ESC などを除いたつもりになる利用者が誤る） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
+| 後続 | [PW28](../../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | D07 |
-| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 親 | [PW28](../../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（字句解析器と `Format.parse` の受理する書式を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（実装、`std/Format.tz` の説明、仕様の別の表、利用者向けリファレンスが一致している動作に、残りの 1 行を合わせる） |
 | 影響 | 仕様書だけ。コンパイラと標準ライブラリの動作は変えない |
@@ -71,10 +71,19 @@ e    Some width=0
 
 ## 受け入れ条件
 
-- [ ] `docs/language/03-types-and-memory.md` の `Format.parse` の行に「制御文字」がなく、CR・LF と `\` を拒否することと、種別と精度の組み合わせを検査しないことが書いてある。
-- [ ] `node scripts/gen-docs.mjs --check` が通る。
-- [ ] `node tests/features.mjs target/debug/tsuzuri string_interpolation` が、タブの埋め文字を含めて通る。
+- [x] `docs/language/03-types-and-memory.md` の `Format.parse` の行に「制御文字」がなく、CR・LF と `\` を拒否することと、種別と精度の組み合わせを検査しないことが書いてある。
+- [ ] `node scripts/gen-docs.mjs --check` が通る。（G70 バッチトレインの Phase 2 統合で `node scripts/gen-docs.mjs` 実行後に検証）
+- [x] `node tests/features.mjs target/debug/tsuzuri string_interpolation` が、タブの埋め文字を含めて通る。
 
 ## 対象外
 
 - `Format.parse` と字句解析器の動作の変更。
+
+## 実装と検証（2026-12-28）
+
+- **実施内容**:
+  - `docs/language/03-types-and-memory.md` の「Format 型クラス」の表の `Format.parse` 行から「制御文字」を除去し、拒否する埋め文字（`{`・`}`・`"`・`\`・CR・LF、サロゲートペアの片割れ）および種別と精度の組み合わせ（`.2x` や精度のない `e` など）を検査しないことを明記。
+  - `tests/fixtures/string_interpolation/Main.tz` の `format_parse` と `tests/features.mjs` の `formatParseSpecs` に `"\t<2"` を追加。
+- **検証結果**:
+  - `node tests/features.mjs target/debug/tsuzuri string_interpolation`: native/WASM at O0/O3 passed（82 cases passed）
+  - `tsuzuri-docs/docs/stdlib/text/format.md` はすでに実装と一致しているため追従不要。

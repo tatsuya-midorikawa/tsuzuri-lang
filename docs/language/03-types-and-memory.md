@@ -772,7 +772,7 @@ $"[{p:>10}][{p:+}][{p:.2}][{p:*^6}]"    // [       1,2][+1,2][1,2/2][*1,2**]
 | `Format.Align` | 直和型 `AlignAuto \| AlignLeft \| AlignCenter \| AlignRight`。`AlignAuto` は書式で揃えが未指定であったことを示し、パディング時は左寄せとして機能 |
 | `Format.Kind` | 直和型 `KindPlain \| KindLowerHex \| KindUpperHex \| KindOctal \| KindBinary \| KindExponent \| KindFixed`。出力種別が未指定の場合は `KindPlain` |
 | `Format.Spec` | レコード型 `{ fill: string, align: Align, plus: bool, width: i64, precision: i64, kind: Kind }`。デフォルト値は fill が空白文字、width が 0、precision が -1 |
-| `Format.parse` | `ref string -> Maybe<Format.Spec>`。書式指定文字列を解析し、文法違反、不正な数値（先頭の `0` や `.05` のような不正精度）、4096 超過、不正な文字（波括弧、引用符、制御文字、不正サロゲート）を含む場合は `None` を返却（空文字列はデフォルトの `Spec` を返却） |
+| `Format.parse` | `ref string -> Maybe<Format.Spec>`。書式指定文字列を解析し、書式の文法に合わない文字列、先頭が `0` の幅、`.00` や `.05` のような 2 桁以上で先頭が `0` の精度（`.0` や `.0f` の精度 0 は許容）、4096 を超える値、使えない埋め文字（`{`・`}`・`"`・`\`・CR・LF、サロゲートペアの片割れ）を含む場合は `None` を返却（空文字列はデフォルトの `Spec` を返却）。種別と精度の組み合わせ（`.2x` や精度のない `e` など）は検査しない |
 | `Format.pad` | `ref Format.Spec -> string -> string`。指定文字列を指定された `width` の Unicode スカラー数になるまで `fill` 文字でパディング整形（すでに幅を満たしている場合は変更なし） |
 
 ### Maybe と Result
