@@ -10,7 +10,7 @@
 | 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 関連 | [PR34](_completed/PR34-sort-with-comparator-call-allocations.md)・[PR37](_completed/PR37-merge-sort-copy-zeroinit-elision-and-small-run-insertion.md) |
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と `src/` 監査から起票） |
 | 承認 | 不要（比較順序・安定性・公開 API 不変） |
 | 主な影響ファイル | `src/llvm/emitter_expr.rs`, `src/llvm_bulk.rs`, `src/check/builtins.rs`, `std/Array.tz`, `tests/arrays.rs` |
@@ -48,6 +48,19 @@ ping-pong マージの `scratch` を `n/2` 要素の左ラン退避方式に変�
 
 ## 受け入れ条件
 
-- [ ] `apps/record_sort` で `@tz.alloc` が `3 → 2` 回（`9.60 MB → 6.40 MB`）、ピーク RSS が `10.52 → 約 7.47 MiB` へ減少し、実行時間が非退行または改善する。
-- [ ] `Array.sort_with_mut` / `sort_by_mut` の一時確保が `2n → 1n` に半減する。
-- [ ] 引き継ぎ不可のケース（ソート後も `items` を読む、比較クロージャが `items` を参照、`Frame::Array` スタック配列）で安全に複製が残ること、および `needs_drop` 要素で二重解放・リークがないことを `tests/arrays.rs`（`--allocator counting`・ASan・native/wasm32 `-O0` / `-O3`）で確認する。
+- [x] `apps/record_sort` で `@tz.alloc` が `3 → 2` 回（`9.60 MB → 6.40 MB`）、ピーク RSS が `10.52 → 約 7.47 MiB` へ減少し、実行時間が非退行または改善する。
+- [x] `Array.sort_with_mut` / `sort_by_mut` の一時確保が `2n → 1n` に半減する。
+- [x] 引き継ぎ不可のケース（ソート後も `items` を読む、比較クロージャが `items` を参照、`Frame::Array` スタック配列）で安全に複製が残ること、および `needs_drop` 要素で二重解放・リークがないことを `tests/arrays.rs`（`--allocator counting`・ASan・native/wasm32 `-O0` / `-O3`）で確認する。
+
+## 実装と検証（2026-12-28）
+
+- **最終使用借用解析（`src/last_use.rs`）**:
+  - `LastUses::borrows_last_at`（`borrow_last_uses`）を追加。`Call` / `BinaryOp::Pipe` の `call_borrowed_roots` 拡張直前の post-call `live` に対して配列ローカル共有借用の最終使用を判定し、同期ソート（`Array.__sort_with` / `Array.__sort_with_value` と 2 引数転送ラッパー `Array.sort_with`）の配列引数を B1 承認することで、他引数やクロージャに捕捉されない最終使用配列を安全に識別（既存の `reads`・`DropPlan`・`copies::sites` は不変）。
+- **安定ソート引き継ぎ＆単一スクラッチ（`src/llvm_bulk.rs`, `src/llvm/emitter_expr.rs`, `src/check.rs`, `src/check/builtins.rs`, `src/capabilities.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/llvm.rs`, `src/llvm_concurrency.rs`, `src/call_specialization.rs`, `src/ownership/checker_body.rs`, `std/Array.tz`, `tests/std_name_ledger.rs`）**:
+  - `SortBufferMode`（`CloneInput` / `StealOwned` / `InPlaceMut`）を `stable_array_sort` に導入し、マージスクラッチ確保を `length > 16` に遅延（`<= 16` 要素は 0 スクラッチ）。
+  - `try_emit_array_sort_call`（直接・カリー化・`BorrowOperand` より前で処理）および `try_emit_array_sort_pipe` で、`Array.sort_with` / `Array.__sort_with` / `Array.__sort_with_value` の最終使用ローカル・所有一時右辺値（`indices keys.length` や `make_items n` を含む）を引き継ぎ（ローカル時はスロット 0 埋め + `make_dynamic` + `moved_slots` 登録、`Frame::Array`・静的定数配列・後続読み取り・比較クロージャ参照・ループ再利用時は安全に複製）。
+  - プライベート組込み `Builtin::ArraySortWithMut`（`Array.__sort_with_value_mut`）を追加し、`Array.sort_with_mut` を `1n` 単一スクラッチ（奇数パスのみ `llvm.memcpy` 書き戻し、`<= 16` は 0 確保）へ移行。`Array.sort_by_mut` を `order` サイクル分解のインプレース置換へ移行し、要素型 `'a` の一時配列確保を 0 化（`5 → 3` 確保）。
+- **検証結果**:
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings` 通過。
+  - ユニットテスト（`capabilities::`, `last_use::`, `honors_the_exact_specialization_limit` 全 17 件）・`TSUZURI_DROP_PLAN=audit` 下の `suite_stdlib`（`arrays::`, `std_name_ledger`, `std_argument_order` 全 77 件、新規 `pm33_sort_buffer_theft_and_single_scratch_mut_sort` 含む Native / Wasm32 `-O0`/`-O3`）・`std/Array.tz` ソート doc テスト（25/25）通過。
+  - `apps/record_sort`（`size = 200,000`, `-O3 --cpu generic`, Apple Silicon）: `@tz.alloc` `3 → 2` 回（ユーザー要求 `6,400,000 B`、`frees=2`, `live=0`, ASan/UBSan エラー 0）、実行時間 `3.790 ms → 3.027 ms`、ピーク RSS `10.52 → 7.72 MiB`。

@@ -8005,7 +8005,10 @@ impl<'a, 'run> Checker<'a, 'run> {
         for (index, argument) in arguments.iter().enumerate().take(scheme.parameters.len()) {
             if !callbacks.iter().any(|(callback, ..)| *callback == index) {
                 let arg = value(self, index);
-                if builtin == crate::check::Builtin::ArraySortWith {
+                if matches!(
+                    builtin,
+                    crate::check::Builtin::ArraySortWith | crate::check::Builtin::ArraySortWithMut
+                ) {
                     if matches!(argument.kind, E::BorrowOperand(_)) {
                         others.absorb(&arg);
                     } else {

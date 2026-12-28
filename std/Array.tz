@@ -1996,12 +1996,6 @@ def rsort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> ['a] = 
     let order = key_order::<true> (ref keys)
     new ['a](values.length, \position -> values[order[position]])
 
-private def overwrite :: Copy<'a> => ref mut ['a..] -> ref ['a] -> unit = \target source ->
-    let mut index = 0
-    while index < source.length do
-        Array.write index source[index] target
-        index = index + 1
-
 /// Sorts an exclusive slice in place with a comparer, stably. Unlike `sort_mut`, it needs a temporary array.
 ///
 /// @complexity O(n log n)
@@ -2012,8 +2006,7 @@ private def overwrite :: Copy<'a> => ref mut ['a..] -> ref ['a] -> unit = \targe
 /// values
 /// ```
 def sort_with_mut :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] -> unit = \comparer values ->
-    let sorted = Array.__sort_with_value comparer values
-    overwrite values (ref sorted)
+    Array.__sort_with_value_mut comparer values
 
 /// Sorts an exclusive slice in place by a key, stably. Unlike `sort_mut`, it needs a temporary array.
 ///
@@ -2026,16 +2019,21 @@ def sort_with_mut :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] -> unit
 /// ```
 def sort_by_mut :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref mut ['a..] -> unit = \projection values ->
     let keys = keys_of projection values
-    let order = key_order::<false> (ref keys)
-    let mut sorted: Vec<'a> = Vec.with_cap values.length
-    let mut position = 0
-    while position < values.length do
-        sorted = Vec.push_owned values[order[position]] sorted
-        position = position + 1
-    let mut index = 0
-    while index < values.length do
-        Array.write index sorted[index] values
-        index = index + 1
+    let mut order = key_order::<false> (ref keys)
+    let mut i = 0
+    while i < values.length do
+        let mut dst = i
+        let mut src = order[dst]
+        if src >= 0 && src != dst then
+            let saved = values[dst]
+            while src != i do
+                Array.write dst values[src] values
+                Array.write dst (-1) (ref mut order)
+                dst = src
+                src = order[dst]
+            Array.write dst saved values
+            Array.write dst (-1) (ref mut order)
+        i = i + 1
 
 /// Sorts an exclusive slice in place, stably and without allocating: the order of `Array.sort` for arrays without NaN
 /// (it does not move a NaN last). Insertion sorts blocks of 20 elements, then merges them by rotation (SymMerge, as

@@ -788,6 +788,7 @@ const LEDGER: &[Entry] = &[
             "ArcNewCyclic",
             "ArraySortBy",
             "ArraySortWith",
+            "ArraySortWithMut",
             "ArrayUpdate",
             "BumpArenaInitSlice",
             "CondWaitWith",

@@ -2371,6 +2371,9 @@ pub enum Builtin {
     /// `Array.__sort_with_value :: Copy<'a> => ('a -> 'a -> i64) -> ref ['a] -> ['a]` is the stable merge sort behind
     /// `Array.sort_with`, passing copied values directly to the comparer without an adapter closure.
     ArraySortWith,
+    /// `Array.__sort_with_value_mut :: Copy<'a> => ('a -> 'a -> i64) -> ref mut ['a..] -> unit` is the in-place
+    /// single-scratch (`1n`) stable merge sort behind `Array.sort_with_mut` (PM33).
+    ArraySortWithMut,
     ListMap,
     ListMapRef,
     ListReverse,

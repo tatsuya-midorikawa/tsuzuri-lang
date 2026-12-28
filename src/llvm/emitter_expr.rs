@@ -4346,6 +4346,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if let Some(result) = self.try_emit_fused_string_join_pipe(argument, callee) {
                     return result;
                 }
+                if let Some(result) = self.try_emit_array_sort_pipe(argument, callee) {
+                    return result;
+                }
                 if matches!(callee.kind, TypedExprKind::Function(_)) {
                     return self.call(callee, std::slice::from_ref(argument.as_ref()));
                 }
@@ -6274,7 +6277,304 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.element_pointer(element, &data, &index)
     }
 
+    /// PM33: resolves a user function id that unwraps (through 0+ thin 2-argument forwarding
+    /// wrappers) to an inline-lowered sort builtin (`ArraySortBy` / `ArraySortWith` /
+    /// `ArraySortWithMut`). Shared with `src/effects.rs` so caller-local `Effect::Alloc` matches
+    /// the emitted IR.
+    pub(crate) fn resolve_sort_builtin_id(
+        module: &CheckedModule,
+        callee_id: usize,
+    ) -> Option<Builtin> {
+        let synthetic = TypedExpr {
+            kind: TypedExprKind::Function(FunctionRef::User(callee_id)),
+            ty: Type::Unit,
+            span: Span::default(),
+        };
+        Self::resolve_sort_builtin(module, &synthetic).map(|(instance, _)| instance.builtin)
+    }
+
     /// PR24: a `Vec.at` call whose index `ranges` proved in bounds.
+    /// Evaluates an expression into a local or temporary slot without duplicating the value.
+    pub(in crate::llvm) fn resolve_sort_builtin<'m>(
+        module: &'m CheckedModule,
+        mut callee: &'m TypedExpr,
+    ) -> Option<(&'m BuiltinInstance, Option<usize>)> {
+        fn forwards_param(mut expr: &TypedExpr, param: &crate::check::Local) -> bool {
+            if expr.ty != param.ty {
+                return false;
+            }
+            loop {
+                match &expr.kind {
+                    TypedExprKind::Local(id) => return *id == param.id,
+                    TypedExprKind::Borrow(inner, _)
+                    | TypedExprKind::BorrowOperand(inner)
+                    | TypedExprKind::Dereference(inner)
+                    | TypedExprKind::ReferenceOperand(inner) => expr = inner,
+                    _ => return false,
+                }
+            }
+        }
+        let mut visited = BTreeSet::new();
+        let mut outer_wrapper: Option<usize> = None;
+        loop {
+            match &callee.kind {
+                TypedExprKind::Function(FunctionRef::Builtin(instance))
+                    if matches!(
+                        instance.builtin,
+                        Builtin::ArraySortBy | Builtin::ArraySortWith | Builtin::ArraySortWithMut
+                    ) =>
+                {
+                    return Some((instance, outer_wrapper));
+                }
+                TypedExprKind::Function(FunctionRef::User(id)) => {
+                    if !visited.insert(*id) {
+                        return None;
+                    }
+                    let function = module.functions.get(*id)?;
+                    if function.capture_count != 0
+                        || function.parameters.len() != 2
+                        || !matches!(function.parameters[1].ty, Type::Reference(..))
+                        || function.read_by_default.first().copied().unwrap_or(false)
+                    {
+                        return None;
+                    }
+                    let TypedExprKind::Call(inner, args) = &function.body.kind else {
+                        return None;
+                    };
+                    if args.len() != 2
+                        || !forwards_param(&args[0], &function.parameters[0])
+                        || !forwards_param(&args[1], &function.parameters[1])
+                    {
+                        return None;
+                    }
+                    outer_wrapper.get_or_insert(*id);
+                    callee = inner;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn sort_borrow_inner(array: &TypedExpr) -> Option<&TypedExpr> {
+        match &array.kind {
+            TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner)
+                if matches!(inner.ty, Type::Array(_)) =>
+            {
+                Some(inner)
+            }
+            _ => None,
+        }
+    }
+
+    fn can_steal_sort_array(&self, array: &TypedExpr, comparator: &TypedExpr) -> bool {
+        let Some(inner) = Self::sort_borrow_inner(array) else {
+            return false;
+        };
+        if let TypedExprKind::Local(id) = inner.kind {
+            if self.borrowed_locals.contains(&id)
+                || self.readonly_byval_locals.contains(&id)
+                || self.borrowed_field_paths.contains_key(&id)
+                || self.ssa_locals.contains_key(&id)
+                || call_specialization::mentions_local(comparator, id)
+                || !self.last_uses.borrows_last_at(inner.span, id)
+            {
+                return false;
+            }
+            let Some(slot) = self.locals.get(&id) else {
+                return false;
+            };
+            !self.unowned_slots.contains(slot) && !self.frame_slots.contains_key(slot)
+        } else {
+            !self.is_place(inner)
+        }
+    }
+
+    fn eval_sort_array_arg(
+        &mut self,
+        array: &TypedExpr,
+        comparator: &TypedExpr,
+        allow_steal: bool,
+        cleanup: &mut Vec<(Type, String, String, Vec<Frame>)>,
+    ) -> (String, bulk::SortBufferMode) {
+        if allow_steal
+            && self.can_steal_sort_array(array, comparator)
+            && let Some(inner) = Self::sort_borrow_inner(array)
+        {
+            if let TypedExprKind::Local(id) = inner.kind {
+                let slot = self.locals[&id].clone();
+                let loaded = self.value(format!("load %tz.array, ptr {slot}"));
+                self.instruction(format!("store %tz.array zeroinitializer, ptr {slot}"));
+                self.make_dynamic(id);
+                if self.try_targets.is_empty() {
+                    self.moved_slots.insert(slot);
+                }
+                return (loaded, bulk::SortBufferMode::StealOwned);
+            }
+            let evaluated = self.expression(inner);
+            if self.is_unowned_ssa(&inner.ty, &evaluated) {
+                self.forget_temporary(&evaluated);
+                return (evaluated, bulk::SortBufferMode::CloneInput);
+            }
+            self.forget_temporary(&evaluated);
+            return (evaluated, bulk::SortBufferMode::StealOwned);
+        }
+        let value = if let TypedExprKind::BorrowOperand(operand) = &array.kind {
+            self.operand_borrow(array, operand, cleanup)
+        } else {
+            self.expression(array)
+        };
+        (value, bulk::SortBufferMode::CloneInput)
+    }
+
+    fn try_emit_array_sort_call(
+        &mut self,
+        callee: &TypedExpr,
+        arguments: &[TypedExpr],
+    ) -> Option<String> {
+        let (instance, wrapper_id, comparator, array) = match arguments {
+            [comparator, array] => {
+                let (instance, wrapper_id) = Self::resolve_sort_builtin(self.module, callee)?;
+                (instance, wrapper_id, comparator, array)
+            }
+            [array] => {
+                let TypedExprKind::Call(inner_callee, partial) = &callee.kind else {
+                    return None;
+                };
+                let [comparator] = partial.as_slice() else {
+                    return None;
+                };
+                let (instance, wrapper_id) = Self::resolve_sort_builtin(self.module, inner_callee)?;
+                (instance, wrapper_id, comparator, array)
+            }
+            _ => return None,
+        };
+        if matches!(comparator.kind, TypedExprKind::BorrowOperand(_)) {
+            return None;
+        }
+        let is_mut = instance.builtin == Builtin::ArraySortWithMut;
+        let by_value = matches!(
+            instance.builtin,
+            Builtin::ArraySortWith | Builtin::ArraySortWithMut
+        );
+        let unaffected = self.closure_unaffected_by(comparator, std::slice::from_ref(array));
+        if unaffected && let Some(direct) = self.prepare_known_call_before(comparator, 2, &[array])
+        {
+            let mut cleanup = Vec::new();
+            let (array_value, mode) = if is_mut {
+                let value = if let TypedExprKind::BorrowOperand(operand) = &array.kind {
+                    self.operand_borrow(array, operand, &mut cleanup)
+                } else {
+                    self.expression(array)
+                };
+                (value, bulk::SortBufferMode::InPlaceMut)
+            } else {
+                self.eval_sort_array_arg(array, comparator, true, &mut cleanup)
+            };
+            let result = self.stable_array_sort(
+                &instance.types[0],
+                &array_value,
+                None,
+                Some(&direct),
+                by_value,
+                mode,
+            );
+            self.finish_borrowed_call(&direct);
+            self.release_operands(cleanup);
+            if let Some(id) = wrapper_id {
+                self.cover_call(id);
+            }
+            return Some(result);
+        }
+        if !is_mut && unaffected && self.can_steal_sort_array(array, comparator) {
+            let cmp_val = self.expression(comparator);
+            let mut cleanup = Vec::new();
+            let (array_value, mode) =
+                self.eval_sort_array_arg(array, comparator, true, &mut cleanup);
+            let result = self.stable_array_sort(
+                &instance.types[0],
+                &array_value,
+                Some((&cmp_val, &comparator.ty)),
+                None,
+                by_value,
+                mode,
+            );
+            self.release_operands(cleanup);
+            if let Some(id) = wrapper_id {
+                self.cover_call(id);
+            }
+            return Some(result);
+        }
+        None
+    }
+
+    fn try_emit_array_sort_pipe(
+        &mut self,
+        argument: &TypedExpr,
+        callee: &TypedExpr,
+    ) -> Option<String> {
+        let TypedExprKind::Call(inner_callee, partial) = &callee.kind else {
+            return None;
+        };
+        let [comparator] = partial.as_slice() else {
+            return None;
+        };
+        let (instance, wrapper_id) = Self::resolve_sort_builtin(self.module, inner_callee)?;
+        if Self::expr_contains_jump(comparator)
+            || matches!(comparator.kind, TypedExprKind::BorrowOperand(_))
+        {
+            return None;
+        }
+        let is_mut = instance.builtin == Builtin::ArraySortWithMut;
+        let by_value = matches!(
+            instance.builtin,
+            Builtin::ArraySortWith | Builtin::ArraySortWithMut
+        );
+        let can_steal = !is_mut
+            && self.closure_unaffected_by(comparator, std::slice::from_ref(argument))
+            && self.can_steal_sort_array(argument, comparator);
+        if !is_mut && !can_steal {
+            return None;
+        }
+        let mut cleanup = Vec::new();
+        let (array_value, mode) = if is_mut {
+            let value = if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
+                self.operand_borrow(argument, operand, &mut cleanup)
+            } else {
+                self.expression(argument)
+            };
+            (value, bulk::SortBufferMode::InPlaceMut)
+        } else {
+            self.eval_sort_array_arg(argument, comparator, true, &mut cleanup)
+        };
+        let result = if let Some(direct) = self.prepare_known_call(comparator, 2) {
+            let out = self.stable_array_sort(
+                &instance.types[0],
+                &array_value,
+                None,
+                Some(&direct),
+                by_value,
+                mode,
+            );
+            self.finish_borrowed_call(&direct);
+            out
+        } else {
+            let cmp_val = self.expression(comparator);
+            self.stable_array_sort(
+                &instance.types[0],
+                &array_value,
+                Some((&cmp_val, &comparator.ty)),
+                None,
+                by_value,
+                mode,
+            )
+        };
+        self.release_operands(cleanup);
+        if let Some(id) = wrapper_id {
+            self.cover_call(id);
+        }
+        Some(result)
+    }
+
     pub(in crate::llvm) fn unchecked_vec_at(
         &mut self,
         element: &Type,
@@ -6892,6 +7192,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if let Some(result) = self.try_emit_fused_string_join_call(callee, arguments) {
             return result;
         }
+        // PR34 + PM33: direct comparator calls, last-use/rvalue buffer theft (`CloneInput` ->
+        // `StealOwned`), and single-scratch in-place `Array.sort_with_mut` (`InPlaceMut`) for
+        // `Array.__sort_with`, `Array.__sort_with_value`, `Array.__sort_with_value_mut`, and their
+        // thin 2-argument forwarding wrappers (`Array.sort_with`, `Array.sort_with_mut`). Must run
+        // before the generic `BorrowOperand` -> `comparison_call` fallback so temporary rvalues
+        // such as `indices keys.length` and `make_items n` steal their buffers instead of cloning.
+        if let Some(result) = self.try_emit_array_sort_call(callee, arguments) {
+            return result;
+        }
         // W25 / GD26: the built-ins of `Com` lower inline at their call sites, including when
         // `Com.clone` or `Com.cast` receives a temporary `BorrowOperand`.
         if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
@@ -6962,30 +7271,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let ty = callee.ty.after_arguments(1);
             let slot = self.emit_fixed_array_init_slot(&ty, initializer);
             return self.value(format!("load {}, ptr {slot}", self.ty(&ty)));
-        }
-        // PR34: a known comparator passed to `Array.__sort_with` or `Array.__sort_with_value` is
-        // invoked directly with its borrowed captures instead of curried through two `apply_value`
-        // calls that heap-allocate a partial-application closure on every comparison.
-        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
-            && matches!(
-                instance.builtin,
-                Builtin::ArraySortBy | Builtin::ArraySortWith
-            )
-            && let [comparator, array] = arguments
-            && self.closure_unaffected_by(comparator, std::slice::from_ref(array))
-            && let Some(direct) = self.prepare_known_call_before(comparator, 2, &[array])
-        {
-            let array_value = self.expression(array);
-            let by_value = instance.builtin == Builtin::ArraySortWith;
-            let result = self.stable_array_sort(
-                &instance.types[0],
-                &array_value,
-                None,
-                Some(&direct),
-                by_value,
-            );
-            self.finish_borrowed_call(&direct);
-            return result;
         }
         // A23 D8: a full application of `Int.wrapping_add x y` (or `wrapping_sub`, `wrapping_mul`,
         // `wrapping_neg`) is the operator's instruction without flags, as `Add.add` is (PR02 D10):

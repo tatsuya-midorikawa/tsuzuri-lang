@@ -1889,7 +1889,9 @@ fn non_escaping_slot(
                                 && (builtin_callback_params(instance.builtin).contains(&index)
                                     || (matches!(
                                         instance.builtin,
-                                        Builtin::ArraySortBy | Builtin::ArraySortWith
+                                        Builtin::ArraySortBy
+                                            | Builtin::ArraySortWith
+                                            | Builtin::ArraySortWithMut
                                     ) && index == 0))
                         }
                         _ => false,

@@ -1,5 +1,16 @@
 use super::*;
 
+/// PM33: how `stable_array_sort` acquires and returns its primary element buffer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::llvm) enum SortBufferMode {
+    /// Clone the borrowed `%tz.array` before sorting; return the sorted owned array.
+    CloneInput,
+    /// Consume an owned `%tz.array` directly as the primary buffer (0 input copy); return the sorted owned array.
+    StealOwned,
+    /// Sort an exclusive slice `%tz.array` in place using at most 1 scratch buffer; return `unit` (`"0"`).
+    InPlaceMut,
+}
+
 /// PR23: Outlined `cold noinline` slow-path growth helper shared by `Vec.push` and `Vec.push_mut`.
 /// Takes `(data, capacity, elem_size)` when `length == capacity` and returns `{ new_data,
 /// new_capacity }`, keeping the .NET `List<T>` growth rule (0 -> 4, otherwise `capacity * 2`) and
@@ -2416,6 +2427,7 @@ impl FunctionEmitter<'_, '_> {
                 Some(("%arg0", &parameters[0])),
                 None,
                 false,
+                SortBufferMode::CloneInput,
             ),
             Builtin::ArraySortWith => self.stable_array_sort(
                 element,
@@ -2423,6 +2435,15 @@ impl FunctionEmitter<'_, '_> {
                 Some(("%arg0", &parameters[0])),
                 None,
                 true,
+                SortBufferMode::CloneInput,
+            ),
+            Builtin::ArraySortWithMut => self.stable_array_sort(
+                element,
+                "%arg1",
+                Some(("%arg0", &parameters[0])),
+                None,
+                true,
+                SortBufferMode::InPlaceMut,
             ),
             Builtin::ListMap
             | Builtin::ListMapRef
@@ -2538,15 +2559,24 @@ impl FunctionEmitter<'_, '_> {
         dynamic_comparator: Option<(&str, &Type)>,
         direct: Option<&BorrowedCall>,
         by_value: bool,
+        mode: SortBufferMode,
     ) -> String {
         const SORT_RUN_WIDTH: u64 = 16;
         let elem_ty = self.ty(element);
         let align = layout_bound(element, self.module, true).1.max(1);
         let array_type = Type::Array(Box::new(element.clone()));
-        let copied = self.clone_value(&array_type, array_value);
-        let data = self.value(format!("extractvalue %tz.array {copied}, 0"));
+        let (copied, data) = match mode {
+            SortBufferMode::CloneInput => {
+                let copied = self.clone_value(&array_type, array_value);
+                let data = self.value(format!("extractvalue %tz.array {copied}, 0"));
+                (copied, data)
+            }
+            SortBufferMode::StealOwned | SortBufferMode::InPlaceMut => {
+                let data = self.value(format!("extractvalue %tz.array {array_value}, 0"));
+                (array_value.to_owned(), data)
+            }
+        };
         let length = self.value(format!("extractvalue %tz.array {array_value}, 1"));
-        let (_, scratch) = self.allocate_array(element, &length);
 
         // PR37: stable small-run insertion sort in place on the cloned `data` buffer before
         // bottom-up merge passes begin at `width = SORT_RUN_WIDTH`.
@@ -2663,6 +2693,21 @@ impl FunctionEmitter<'_, '_> {
         self.jump(&ins_block);
 
         self.begin(&merge_init);
+        let needs_merge = self.value(format!("icmp ugt i64 {length}, {SORT_RUN_WIDTH}"));
+        let alloc_scratch = self.label();
+        let merge_ready = self.label();
+        let merge_init_end = self.block.clone();
+        self.branch(&needs_merge, &alloc_scratch, &merge_ready);
+
+        self.begin(&alloc_scratch);
+        let (_, scratch_alloc) = self.allocate_array(element, &length);
+        let alloc_scratch_end = self.block.clone();
+        self.jump(&merge_ready);
+
+        self.begin(&merge_ready);
+        let scratch = self.value(format!(
+            "phi ptr [ null, %{merge_init_end} ], [ {scratch_alloc}, %{alloc_scratch_end} ]"
+        ));
         let pointer_type = Type::Reference(Box::new(Type::Unit), false);
         let source_slot = self.spill(&pointer_type, &data);
         let target_slot = self.spill(&pointer_type, &scratch);
@@ -2778,6 +2823,21 @@ impl FunctionEmitter<'_, '_> {
         self.begin(&done);
         let final_data = self.value(format!("load ptr, ptr {source_slot}"));
         let empty_data = self.value(format!("load ptr, ptr {target_slot}"));
+        if mode == SortBufferMode::InPlaceMut {
+            let need_copy_back = self.value(format!("icmp ne ptr {final_data}, {data}"));
+            let copy_back = self.label();
+            let finish_mut = self.label();
+            self.branch(&need_copy_back, &copy_back, &finish_mut);
+            self.begin(&copy_back);
+            self.vector_copy_slots(element, &data, &final_data, &length, false);
+            self.jump(&finish_mut);
+            self.begin(&finish_mut);
+            self.instruction(format!("call void @tz.free(ptr {scratch})"));
+            if let Some((comparator_value, comparator_type)) = dynamic_comparator {
+                self.drop_value(comparator_type, comparator_value);
+            }
+            return "0".to_owned();
+        }
         self.instruction(format!("call void @tz.free(ptr {empty_data})"));
         if let Some((comparator_value, comparator_type)) = dynamic_comparator {
             self.drop_value(comparator_type, comparator_value);

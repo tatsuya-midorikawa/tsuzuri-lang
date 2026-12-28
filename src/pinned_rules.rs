@@ -307,6 +307,7 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::ArrayToList
         | Builtin::ArraySortBy
         | Builtin::ArraySortWith
+        | Builtin::ArraySortWithMut
         | Builtin::ListMap
         | Builtin::ListMapRef
         | Builtin::ListReverse

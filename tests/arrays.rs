@@ -465,7 +465,8 @@ test "Array.sort_with on 1000 i64 allocates only output copy and scratch" =
     let start = Alloc.snapshot ()
     let sorted = Array.sort_with (\a b -> a - b) (ref input)
     let used = Alloc.since start
-    Test.is_true (used.allocs == 2 && used.reallocs == 0 && sorted.length == 1000 && is_sorted_i64 (ref sorted))
+    // PM33: `input` is dead after `Array.sort_with`, so its buffer is stolen (1 scratch alloc).
+    Test.is_true (used.allocs == 1 && used.reallocs == 0 && sorted.length == 1000 && is_sorted_i64 (ref sorted))
 
 test "Array.__sort_with on 1000 i64 and 8-element temporary input has constant allocations" =
     let input = make_i64_input 1000
@@ -476,7 +477,8 @@ test "Array.__sort_with on 1000 i64 and 8-element temporary input has constant a
     let tmp = new [i64](8, \i -> 8 - i)
     let r2 = Array.__sort_with (\l r -> if deref r < deref l then 1i64 else 0i64) (ref tmp)
     let u2 = Alloc.since s2
-    Test.is_true (u1.allocs == 2 && u1.reallocs == 0 && is_sorted_i64 (ref r1) && u2.allocs == 2 && r2[0] == 1 && r2[7] == 8)
+    // PM33: `input` (1000) is stolen (1 scratch alloc); `tmp` (8 <= 16) needs no merge scratch (1 output alloc).
+    Test.is_true (u1.allocs == 1 && u1.reallocs == 0 && is_sorted_i64 (ref r1) && u2.allocs == 1 && r2[0] == 1 && r2[7] == 8)
 
 test "capturing ref Vec<(string * i64)> comparator allocates only output copy and scratch" =
     let tbl = make_table 1000
@@ -491,7 +493,8 @@ test "capturing ref Vec<(string * i64)> comparator allocates only output copy an
     let mut same = r1.length == 1000 && r2.length == 1000
     for i in 0i64 ..< 1000 do
         if r1[i] != r2[i] then same = false
-    Test.is_true (u1.allocs == 2 && u1.reallocs == 0 && u2.allocs == 2 && u2.reallocs == 0 && same && is_sorted_by_tbl tbl_ref (ref r2))
+    // PM33: `idx` is still live for `r2` during `r1` (2 allocs), then stolen on last-use `r2` (1 alloc).
+    Test.is_true (u1.allocs == 2 && u1.reallocs == 0 && u2.allocs == 1 && u2.reallocs == 0 && same && is_sorted_by_tbl tbl_ref (ref r2))
 
 test "Array.sort_by with integer and string keys does not allocate per comparison" =
     let input = make_i64_input 1000
@@ -507,10 +510,10 @@ test "Array.sort_by with integer and string keys does not allocate per compariso
     let s2 = Alloc.snapshot ()
     let r2 = Array.sort_by (\i -> match Vec.at i tbl_ref with | (k, _) -> String.trim k) (ref idx)
     let u2 = Alloc.since s2
-    // 5 constant structural allocations (keys vec, indices, sort copy, scratch, output) + 1000
-    // projected strings (0 heap allocs per short key with PM16 inline SSO on 64-bit targets,
+    // PM33: 4 constant structural allocations (keys vec, indices stolen in-place, scratch, output)
+    // + 1000 projected strings (0 heap allocs per short key with PM16 inline SSO on 64-bit targets,
     // 1000 heap allocs on wasm32).
-    Test.is_true (u1.allocs == 5 && ok1 && (u2.allocs == 5 || u2.allocs == 1005) && is_sorted_by_tbl tbl_ref (ref r2))
+    Test.is_true (u1.allocs == 4 && ok1 && (u2.allocs == 4 || u2.allocs == 1004) && is_sorted_by_tbl tbl_ref (ref r2))
 
 test "owned Drop capture, Copy+Drop elements, NaN, curried factory, and dynamic comparator" =
     let tag = "offset"
@@ -1950,3 +1953,253 @@ test "multi-stage trap order preserved for trapping and pure later stages" =
         }
     }
 }
+
+#[test]
+fn pm33_sort_buffer_theft_and_single_scratch_mut_sort() {
+    let source = r#"record Item { key: i64, id: i64 }
+
+def cmp_item :: own Item -> own Item -> i64
+fn cmp_item a b = a.key - b.key
+
+def make_items :: own i64 -> [Item]
+fn make_items n = new [Item](n, \i -> Item { key: ((i * 37 + 11) % 29), id: i })
+
+def is_stable_items :: ref [Item] -> own i64 -> bool
+fn is_stable_items arr n =
+    let mut ok = arr.length == n
+    for i in 1i64 ..< arr.length do
+        let a = arr[i - 1]
+        let b = arr[i]
+        if !(a.key < b.key || (a.key == b.key && a.id < b.id)) then ok = false
+    ok
+
+test "1. last-use local, rvalue, and pipeline Array.sort_with steal input buffer (2 total allocs)" =
+    let s0 = Alloc.snapshot ()
+    let ok_direct = (\() ->
+        let items = make_items 200
+        let sorted = Array.sort_with cmp_item (ref items)
+        is_stable_items (ref sorted) 200
+    ) ()
+    let u0 = Alloc.since s0
+    Test.is_true ok_direct
+    Test.equal (ref 2i64) (ref u0.allocs)
+    Test.equal (ref 2i64) (ref u0.frees)
+    Test.equal (ref (200i64 * 16 * 2)) (ref u0.bytes)
+
+    let s1 = Alloc.snapshot ()
+    let ok_pipe = (\() ->
+        let items = make_items 200
+        let sorted = items |> Array.sort_with cmp_item
+        is_stable_items (ref sorted) 200
+    ) ()
+    let u1 = Alloc.since s1
+    Test.is_true ok_pipe
+    Test.equal (ref 2i64) (ref u1.allocs)
+    Test.equal (ref 2i64) (ref u1.frees)
+
+    let s2 = Alloc.snapshot ()
+    let ok_rvalue = (\() ->
+        let sorted = Array.sort_with cmp_item (make_items 200)
+        is_stable_items (ref sorted) 200
+    ) ()
+    let u2 = Alloc.since s2
+    Test.is_true ok_rvalue
+    Test.equal (ref 2i64) (ref u2.allocs)
+    Test.equal (ref 2i64) (ref u2.frees)
+
+test "2. non-stealable cases preserve original array and avoid double-free or invalid free" =
+    // (a) input read after sort
+    let items = make_items 64
+    let orig0 = items[0].key
+    let s_live = Alloc.snapshot ()
+    let sorted = Array.sort_with cmp_item (ref items)
+    let u_live = Alloc.since s_live
+    Test.is_true (is_stable_items (ref sorted) 64 && items[0].key == orig0 && items.length == 64)
+    Test.equal (ref 2i64) (ref u_live.allocs)
+
+    // (b) comparator captures input
+    let cap_items = make_items 64
+    let cap0 = cap_items[0].key
+    let s_cap = Alloc.snapshot ()
+    let cap_sorted = Array.sort_with (\a b -> (a.key + cap_items[0].key) - (b.key + cap_items[0].key)) (ref cap_items)
+    let u_cap = Alloc.since s_cap
+    Test.is_true (is_stable_items (ref cap_sorted) 64 && cap_items[0].key == cap0)
+    Test.equal (ref 2i64) (ref u_cap.allocs)
+
+    // (c) Frame::Array stack-allocated small array and static constant literal
+    let stack_arr = new [i64](8, \i -> 8 - i)
+    let sorted_stack = Array.sort_with (\a b -> a - b) (ref stack_arr)
+    let sorted_lit = Array.sort_with (\a b -> a - b) [5i64, 1, 4, 2, 3]
+    Test.is_true (sorted_stack[0] == 1 && sorted_stack[7] == 8 && sorted_lit[0] == 1 && sorted_lit[4] == 5)
+
+    // (d) loop reuse keeps input intact across iterations
+    let loop_items = make_items 40
+    let mut loop_ok = true
+    for _ in 0i64 ..< 3 do
+        let r = Array.sort_with cmp_item (ref loop_items)
+        if !is_stable_items (ref r) 40 || loop_items[0].key != 11 then loop_ok = false
+    Test.is_true loop_ok
+
+    // (e) conditional branch stealing on one branch only
+    let s_br = Alloc.snapshot ()
+    let br_ok = (\() ->
+        let mut ok = true
+        for pick in [true, false] do
+            let xs = make_items 40
+            let out = if pick then Array.sort_with cmp_item (ref xs) else make_items 40
+            if out.length != 40 then ok = false
+        ok
+    ) ()
+    let u_br = Alloc.since s_br
+    Test.is_true br_ok
+    Test.equal (ref u_br.allocs) (ref u_br.frees)
+
+test "3. needs_drop (Copy + Drop) elements have balanced allocs and zero double-free on steal and mut sort" =
+    let s0 = Alloc.snapshot ()
+    let ok = (\() ->
+        let rows = new [[i64]](40, \i -> [((40 - i) % 11), i])
+        let sorted = Array.sort_with (\a b -> a[0] - b[0]) (ref rows)
+        let mut mut_rows = new [[i64]](40, \i -> [((40 - i) % 11), i])
+        Array.sort_with_mut (\a b -> a[0] - b[0]) (ref mut mut_rows)
+        let mut by_rows = new [[i64]](40, \i -> [((40 - i) % 11), i])
+        Array.sort_by_mut (\r -> r[0]) (ref mut by_rows)
+        let mut same = sorted.length == 40 && mut_rows.length == 40 && by_rows.length == 40
+        for i in 0i64 ..< 40 do
+            if sorted[i][0] != mut_rows[i][0] || sorted[i][1] != mut_rows[i][1] then same = false
+            if sorted[i][0] != by_rows[i][0] || sorted[i][1] != by_rows[i][1] then same = false
+        same
+    ) ()
+    let u0 = Alloc.since s0
+    Test.is_true ok
+    Test.equal (ref u0.allocs) (ref u0.frees)
+
+test "4. Array.sort_with_mut uses 1n scratch (0 for <= 16) and Array.sort_by_mut uses zero element buffer across odd/even passes and subslices" =
+    // Odd and even merge pass counts: 0, 1, 16 (0 passes), 17, 32 (1 pass -> odd copy-back),
+    // 33, 64 (2 passes -> even no copy-back), 65, 200 (4 passes -> even)
+    for n in [0i64, 1, 16, 17, 32, 33, 64, 65, 200] do
+        let mut a = make_items n
+        let s_m = Alloc.snapshot ()
+        Array.sort_with_mut cmp_item (ref mut a)
+        let u_m = Alloc.since s_m
+        Test.is_true (is_stable_items (ref a) n)
+        let expect_allocs = if n > 16 then 1i64 else 0i64
+        Test.equal (ref expect_allocs) (ref u_m.allocs)
+        Test.equal (ref expect_allocs) (ref u_m.frees)
+        if n > 16 then Test.equal (ref (n * 16)) (ref u_m.bytes)
+
+        let mut b = make_items n
+        let s_b = Alloc.snapshot ()
+        Array.sort_by_mut (\it -> it.key) (ref mut b)
+        let u_b = Alloc.since s_b
+        Test.is_true (is_stable_items (ref b) n)
+        Test.equal (ref u_b.allocs) (ref u_b.frees)
+        if n > 16 then
+            // 3 allocs: keys [i64] + indices [i64] + scratch [i64] (0 Item buffer allocations!)
+            Test.equal (ref 3i64) (ref u_b.allocs)
+
+    // Subslice sorting leaves elements outside the slice untouched
+    let mut sub_a = [99i64, 98, 5, 1, 4, 2, 3, 97]
+    Array.sort_with_mut (\x y -> x - y) (ref mut sub_a[2 ..< 7])
+    Test.equal (ref [99i64, 98, 1, 2, 3, 4, 5, 97]) (ref sub_a)
+
+    let mut sub_b = [99i64, 98, 25, 11, 34, 22, 13, 97]
+    Array.sort_by_mut (\x -> x % 10) (ref mut sub_b[2 ..< 7])
+    Test.equal (ref [99i64, 98, 11, 22, 13, 34, 25, 97]) (ref sub_b)
+
+    // Pipeline form of sort_with_mut
+    let mut piped = make_items 40
+    let s_p = Alloc.snapshot ()
+    (ref mut piped) |> Array.sort_with_mut cmp_item
+    let u_p = Alloc.since s_p
+    Test.is_true (is_stable_items (ref piped) 40)
+    Test.equal (ref 1i64) (ref u_p.allocs)
+    Test.equal (ref 1i64) (ref u_p.frees)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(32 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 4, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn pm33_two_arg_forwarding_cycles_do_not_overflow_compiler_stack() {
+    let source = r#"
+def rec spin :: i64 -> i64 -> i64 = \a b -> spin a b
+def rec ping :: i64 -> i64 -> i64 = \a b -> pong a b
+and pong :: i64 -> i64 -> i64 = \a b -> ping a b
+
+export def use_cycles :: i64 -> i64 = \n ->
+    if n < 0 then spin n 1 else if n > 1000 then ping n 2 else n + 1
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert!(ir.contains("use_cycles"), "wasm={wasm}");
+    }
+}
+
+#[test]
+fn pm33_owning_forwarding_wrapper_does_not_leak_consumed_input() {
+    let source = r#"
+@inline(never)
+def sorted_owned :: own (i64 -> i64 -> i64) -> own [i64] -> [i64] = \cmp xs ->
+    Array.sort_with cmp (ref xs)
+
+test "non-inlined owning forwarding wrapper frees consumed input" =
+    let s = Alloc.snapshot ()
+    let sum = (\() ->
+        let mut acc = 0i64
+        for _i in 0i64 ..< 8i64 do
+            let xs = new [i64](8, \j -> 8i64 - j)
+            let ys = sorted_owned (\a b -> a - b) xs
+            acc = acc + ys[0] + ys[7]
+        acc
+    ) ()
+    let stats = Alloc.since s
+    Test.equal (ref 72i64) (ref sum)
+    Test.equal (ref stats.allocs) (ref stats.frees)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+

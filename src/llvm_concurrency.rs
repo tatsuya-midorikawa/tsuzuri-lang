@@ -565,6 +565,7 @@ fn is_sync_higher_order_builtin(builtin: Builtin) -> bool {
             | Builtin::ArrayUpdate
             | Builtin::ArraySortBy
             | Builtin::ArraySortWith
+            | Builtin::ArraySortWithMut
             | Builtin::ListMap
             | Builtin::ListMapRef
             | Builtin::ListFoldRef

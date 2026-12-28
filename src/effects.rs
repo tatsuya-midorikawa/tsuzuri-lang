@@ -782,7 +782,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // D19: the range of the bytes is checked, and the std module checks it first.
         Utf8StringFromValidSlice => facts(None, true, true, false, false, false, None),
         // B7
-        ArraySortBy | ArraySortWith | ListMap | ListMapRef => {
+        ArraySortBy | ArraySortWith | ArraySortWithMut | ListMap | ListMapRef => {
             facts(None, true, false, false, true, false, None)
         }
         // B8
@@ -2233,6 +2233,15 @@ impl<'s, 'a> Scan<'s, 'a> {
             && builtin_facts(instance.builtin).trap
         {
             self.source_why(Effect::Trap, span, builtin_why(instance.builtin));
+        }
+        // PM33: inline-lowered 2-argument sort builtins (and thin 2-argument wrappers such as
+        // `Array.sort_with` / `Array.sort_with_mut`) emit their allocation directly in the caller,
+        // so record the direct `alloc` source on the caller as well.
+        if supplied.len() == 2
+            && let Some(builtin) = crate::llvm::inline_sort_builtin(self.state.module, callee)
+            && builtin_facts(builtin).alloc
+        {
+            self.source_why(Effect::Alloc, span, builtin_why(builtin));
         }
         let open: Vec<bool> = target
             .parameters

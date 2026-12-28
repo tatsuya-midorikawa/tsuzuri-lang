@@ -537,7 +537,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 119] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 120] = [
     "Net.__classify",
     // PR71 Phase 4: state-machine Seq box holds only caller-supplied closures, env, and state in memory.
     "Seq.__state",
@@ -591,6 +591,7 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 119] = [
     "Array.__set",
     "Array.__sort_with",
     "Array.__sort_with_value",
+    "Array.__sort_with_value_mut",
     // PR12: the body of `Array.append` copies the two arrays it borrows into a new one.
     "Array.__append",
     // C13: the bulk paths of `Array.blit`, `fill` and `copy_within` touch only the arrays they get.
