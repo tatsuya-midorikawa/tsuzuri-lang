@@ -2368,3 +2368,272 @@ test "eigh and eigh_complex preserve mixed-scale independent blocks" =
 "#,
     );
 }
+
+#[test]
+fn pr93_einsum_path_cheapest_tree_and_i64_exactness() {
+    run_tz_test(
+        r#"
+private def step_mask_prod :: own i64 -> ref [i64] -> i64 = \mask sizes ->
+    let mut rem = mask
+    let mut p = 1i64
+    let mut idx = 0i64
+    while rem > 0 do
+        if (rem & 1) != 0 then p = Int.saturating_mul p sizes[idx]
+        rem = rem >>> 1
+        idx = idx + 1
+    p
+
+private def eval_schedule_cost :: ref [i64] -> own i64 -> ref [i64] -> ref [(i64 * i64)] -> i64 = \op_masks out_mask sizes steps ->
+    let mut active = Array.copy op_masks
+    let mut rem = active.length
+    let mut total = 0i64
+    for s in 0i64 ..< steps.length do
+        let (i, j) = steps[s]
+        let mut outside = out_mask
+        for k in 0i64 ..< rem do
+            if k != i && k != j then outside = outside | active[k]
+        let pair_out = (active[i] | active[j]) & outside
+        let mul_mask = pair_out | (active[i] & active[j])
+        total = Int.saturating_add total (step_mask_prod mul_mask sizes)
+        let mut next = new [i64](rem - 1, \_ -> 0i64)
+        let mut dst = 0i64
+        for k in 0i64 ..< rem do
+            if k != i && k != j then
+                Array.write dst active[k] (ref mut next)
+                dst = dst + 1
+        Array.write dst pair_out (ref mut next)
+        active = next
+        rem = rem - 1
+    total
+
+private def greedy_schedule :: ref [i64] -> own i64 -> ref [i64] -> [(i64 * i64)] = \op_masks out_mask sizes ->
+    let mut active = Array.copy op_masks
+    let mut rem = active.length
+    let mut steps = new [(i64 * i64)](rem - 1, \_ -> (0, 0))
+    for s in 0i64 ..< (op_masks.length - 1) do
+        let mut best_i = 0i64
+        let mut best_j = 1i64
+        let mut best_sz = 9223372036854775807i64
+        let mut best_out = 0i64
+        let mut has_best = false
+        for i in 0i64 ..< rem do
+            for j in (i + 1) ..< rem do
+                let mut outside = out_mask
+                for k in 0i64 ..< rem do
+                    if k != i && k != j then outside = outside | active[k]
+                let pair_out = (active[i] | active[j]) & outside
+                let sz = step_mask_prod pair_out sizes
+                if !has_best || sz < best_sz then
+                    has_best = true
+                    best_sz = sz
+                    best_i = i
+                    best_j = j
+                    best_out = pair_out
+        Array.write s (best_i, best_j) (ref mut steps)
+        let mut next = new [i64](rem - 1, \_ -> 0i64)
+        let mut dst = 0i64
+        for k in 0i64 ..< rem do
+            if k != best_i && k != best_j then
+                Array.write dst active[k] (ref mut next)
+                dst = dst + 1
+        Array.write dst best_out (ref mut next)
+        active = next
+        rem = rem - 1
+    steps
+
+private def rec brute_min_cost :: ref [i64] -> own i64 -> ref [i64] -> i64 = \active out_mask sizes ->
+    let m = active.length
+    if m <= 1 then 0i64
+    else
+        let mut best = 9223372036854775807i64
+        for i in 0i64 ..< m do
+            for j in (i + 1) ..< m do
+                let mut outside = out_mask
+                for k in 0i64 ..< m do
+                    if k != i && k != j then outside = outside | active[k]
+                let pair_out = (active[i] | active[j]) & outside
+                let step_cost = step_mask_prod (pair_out | (active[i] & active[j])) sizes
+                let mut next = new [i64](m - 1, \_ -> 0i64)
+                let mut dst = 0i64
+                for k in 0i64 ..< m do
+                    if k != i && k != j then
+                        Array.write dst active[k] (ref mut next)
+                        dst = dst + 1
+                Array.write dst pair_out (ref mut next)
+                let cand = Int.saturating_add step_cost (brute_min_cost (ref next) out_mask sizes)
+                if cand < best then best = cand
+        best
+
+private def label_char :: own i64 -> string = \idx ->
+    if idx == 0 then "a"
+    elif idx == 1 then "b"
+    elif idx == 2 then "c"
+    elif idx == 3 then "d"
+    elif idx == 4 then "e"
+    else "f"
+
+test "PR93 repro, chain, precision boundary, 2/7 operands, and 64+ labels" =
+    assert (Result.get (Linalg.einsum_path "ni,nj,j->i" [[4000, 60], [4000, 60], [60]]) == [(1, 2), (0, 1)])
+    assert (Result.get (Linalg.einsum_path "ab,bc,cd,de->ae" [[1, 1], [1, 5], [5, 5], [5, 1]]) == [(2, 3), (1, 2), (0, 1)])
+    assert (Result.get (Linalg.einsum_path "ij,jk,kl->il" [[1, 134217729], [134217729, 134217728], [134217728, 1]]) == [(0, 1), (0, 1)])
+    assert (Result.get (Linalg.einsum_path "ij,jk,kl->il" [[1, 134217728], [134217728, 134217729], [134217729, 1]]) == [(1, 2), (0, 1)])
+    assert (Result.get (Linalg.einsum_path "ij,jk,kl->il" [[2, 10], [10, 10], [10, 1]]) == [(1, 2), (0, 1)])
+    assert (Result.get (Linalg.einsum_path "ij,jk,kl->il" [[2, 4], [4, 3], [3, 2]]) == [(0, 1), (0, 1)])
+    assert (Result.get (Linalg.einsum_path "ij,jk->ik" [[3, 4], [4, 5]]) == [(0, 1)])
+    assert (Result.get (Linalg.einsum_path "a,b,c,d,e,f,g->" [[2], [2], [2], [2], [2], [2], [2]]) == [(0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1)])
+    // 64 distinct labels (52 ASCII letters + 12 ellipsis axes) and 65 distinct labels (13 ellipsis axes).
+    let spec64 = "...abcdefghijklmnopqrstuvwxyz,...ABCDEFGHIJKLMNOPQRSTUVWXYZ,...aA->..."
+    let sh64_0 = new [i64](38, \_ -> 1i64)
+    let sh64_1 = new [i64](38, \_ -> 1i64)
+    let sh64_2 = new [i64](14, \_ -> 1i64)
+    assert (Result.get (Linalg.einsum_path (ref spec64) [sh64_0, sh64_1, sh64_2]) == [(0, 1), (0, 1)])
+    let sh65_0 = new [i64](39, \_ -> 1i64)
+    let sh65_1 = new [i64](39, \_ -> 1i64)
+    let sh65_2 = new [i64](15, \_ -> 1i64)
+    assert (Result.get (Linalg.einsum_path (ref spec64) [sh65_0, sh65_1, sh65_2]) == [(0, 1), (0, 1)])
+
+private def next_seed :: own i64u -> i64u = \seed ->
+    Int.wrapping_add (Int.wrapping_mul seed 6364136223846793005i64u) 1442695040888963407i64u
+
+test "PR93 1500 random 3..6-operand schedules achieve minimum multiplications and keep greedy on ties" =
+    let mut seed = 0x123456789abcdef1i64u
+    for _trial in 0i64 ..< 1500 do
+        seed = next_seed seed
+        let n_ops = 3 + (((seed >>> 32) % 4i64u) as i64)
+        let n_lbls = 4 + (((seed >>> 40) % 3i64u) as i64)
+        let mut sizes = new [i64](n_lbls, \_ -> 1i64)
+        for l in 0i64 ..< n_lbls do
+            seed = next_seed seed
+            let sz = 1 + (((seed >>> 33) % 5i64u) as i64)
+            Array.write l sz (ref mut sizes)
+        let mut op_masks = new [i64](n_ops, \_ -> 0i64)
+        let mut all_used = 0i64
+        let mut spec = ""
+        let mut shapes: Vec<[i64]> = Vec.with_cap n_ops
+        for op in 0i64 ..< n_ops do
+            if op > 0 then spec = spec + ","
+            seed = next_seed seed
+            let mut m = (((seed >>> 32) % ((1i64u <<< (n_lbls as i64u)) - 1i64u)) as i64) + 1
+            // Cap each operand to at most 3 axes so shapes stay realistic.
+            let mut kept = 0i64
+            let mut term_sh: Vec<i64> = Vec.with_cap 3
+            for l in 0i64 ..< n_lbls do
+                if (m & (1 <<< l)) != 0 && Vec.len (ref term_sh) < 3 then
+                    kept = kept | (1 <<< l)
+                    spec = spec + label_char l
+                    term_sh = Vec.push_owned sizes[l] term_sh
+            Array.write op kept (ref mut op_masks)
+            all_used = all_used | kept
+            shapes = Vec.push_owned (Vec.to_array term_sh) shapes
+        seed = next_seed seed
+        let out_mask = (((seed >>> 32) as i64) & all_used)
+        spec = spec + "->"
+        for l in 0i64 ..< n_lbls do
+            if (out_mask & (1 <<< l)) != 0 then spec = spec + label_char l
+        let shapes_arr = Vec.to_array shapes
+        let got = Result.get (Linalg.einsum_path (ref spec) (ref shapes_arr))
+        let got_cost = eval_schedule_cost (ref op_masks) out_mask (ref sizes) (ref got)
+        let greedy = greedy_schedule (ref op_masks) out_mask (ref sizes)
+        let greedy_cost = eval_schedule_cost (ref op_masks) out_mask (ref sizes) (ref greedy)
+        // Check against independent brute-force minimum across all 3..=6 operands.
+        let opt_cost = brute_min_cost (ref op_masks) out_mask (ref sizes)
+        assert (got_cost == opt_cost)
+        if greedy_cost == opt_cost then assert (got == greedy)
+
+test "PR93 more than 64 distinct labels do not alias in einsum_path" =
+    let spec = "...abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWX,Y,Z->Y"
+    let sh0 = new [i64](63, \_ -> 1i64)
+    let shapes: [[i64]] = [sh0, [2], [3]]
+    let got = Result.get (Linalg.einsum_path (ref spec) (ref shapes))
+    assert (got == [(0, 2), (0, 1)])
+
+test "PR93 random 3..6-operand i64 einsum values match brute-force summation" =
+    let mut seed = 0xfeedfacecafebeefi64u
+    for _trial in 0i64 ..< 60 do
+        seed = next_seed seed
+        let n_ops = 3 + (((seed >>> 32) % 4i64u) as i64)
+        let n_lbls = 4i64
+        let mut sizes = new [i64](n_lbls, \_ -> 1i64)
+        let mut total_coords = 1i64
+        for l in 0i64 ..< n_lbls do
+            seed = next_seed seed
+            let sz = 1 + (((seed >>> 33) % 3i64u) as i64)
+            Array.write l sz (ref mut sizes)
+            total_coords = total_coords * sz
+        let mut op_axes: Vec<[i64]> = Vec.with_cap n_ops
+        let mut all_used = 0i64
+        let mut spec = ""
+        let mut tensors: Vec<Tensor<i64>> = Vec.with_cap n_ops
+        for op in 0i64 ..< n_ops do
+            if op > 0 then spec = spec + ","
+            seed = next_seed seed
+            let r = 1 + (((seed >>> 32) % 2i64u) as i64)
+            let mut axes = new [i64](r, \_ -> 0i64)
+            let mut sh = new [i64](r, \_ -> 1i64)
+            let mut len = 1i64
+            for ax in 0i64 ..< r do
+                seed = next_seed seed
+                let l = ((seed >>> 35) % (n_lbls as i64u)) as i64
+                Array.write ax l (ref mut axes)
+                Array.write ax sizes[l] (ref mut sh)
+                len = len * sizes[l]
+                all_used = all_used | (1 <<< l)
+                spec = spec + label_char l
+            let mut data = new [i64](len, \_ -> 0i64)
+            for idx in 0i64 ..< len do
+                seed = next_seed seed
+                Array.write idx ((((seed >>> 33) % 5i64u) as i64) - 2) (ref mut data)
+            tensors = Vec.push_owned (Tensor.of_array sh data) tensors
+            op_axes = Vec.push_owned axes op_axes
+        seed = next_seed seed
+        let out_mask = (((seed >>> 32) as i64) & all_used)
+        spec = spec + "->"
+        let mut out_axes: Vec<i64> = Vec.with_cap n_lbls
+        let mut out_sh: Vec<i64> = Vec.with_cap n_lbls
+        let mut out_len = 1i64
+        for l in 0i64 ..< n_lbls do
+            if (out_mask & (1 <<< l)) != 0 then
+                spec = spec + label_char l
+                out_axes = Vec.push_owned l out_axes
+                out_sh = Vec.push_owned sizes[l] out_sh
+                out_len = out_len * sizes[l]
+        let got =
+            if n_ops == 3 then
+                Result.get (Linalg.einsum (ref spec) [Tensor.view (Vec.at 0 (ref tensors)), Tensor.view (Vec.at 1 (ref tensors)), Tensor.view (Vec.at 2 (ref tensors))])
+            elif n_ops == 4 then
+                Result.get (Linalg.einsum (ref spec) [Tensor.view (Vec.at 0 (ref tensors)), Tensor.view (Vec.at 1 (ref tensors)), Tensor.view (Vec.at 2 (ref tensors)), Tensor.view (Vec.at 3 (ref tensors))])
+            elif n_ops == 5 then
+                Result.get (Linalg.einsum (ref spec) [Tensor.view (Vec.at 0 (ref tensors)), Tensor.view (Vec.at 1 (ref tensors)), Tensor.view (Vec.at 2 (ref tensors)), Tensor.view (Vec.at 3 (ref tensors)), Tensor.view (Vec.at 4 (ref tensors))])
+            else
+                Result.get (Linalg.einsum (ref spec) [Tensor.view (Vec.at 0 (ref tensors)), Tensor.view (Vec.at 1 (ref tensors)), Tensor.view (Vec.at 2 (ref tensors)), Tensor.view (Vec.at 3 (ref tensors)), Tensor.view (Vec.at 4 (ref tensors)), Tensor.view (Vec.at 5 (ref tensors))])
+        let out_sh_arr = Vec.to_array out_sh
+        let out_axes_arr = Vec.to_array out_axes
+        let mut expected = new [i64](out_len, \_ -> 0i64)
+        for coord_idx in 0i64 ..< total_coords do
+            let mut rem = coord_idx
+            let mut coords = new [i64](n_lbls, \_ -> 0i64)
+            let mut skip = false
+            for l in 0i64 ..< n_lbls do
+                let c = rem % sizes[l]
+                rem = rem / sizes[l]
+                if (all_used & (1 <<< l)) == 0 && c != 0 then skip = true
+                Array.write l c (ref mut coords)
+            if !skip then
+                let mut prod = 1i64
+                for op in 0i64 ..< n_ops do
+                    let ax = Vec.at op (ref op_axes)
+                    let mut off = 0i64
+                    for k in 0i64 ..< ax.length do
+                        off = off * sizes[ax[k]] + coords[ax[k]]
+                    let t_data = Tensor.as_array (Vec.at op (ref tensors))
+                    prod = prod * t_data[off]
+                let mut dst = 0i64
+                for k in 0i64 ..< out_axes_arr.length do
+                    dst = dst * sizes[out_axes_arr[k]] + coords[out_axes_arr[k]]
+                Array.write dst (expected[dst] + prod) (ref mut expected)
+        let got_v = Tensor.view (ref got)
+        assert (Tensor.shape (ref got_v) == out_sh_arr)
+        assert (Tensor.as_array (ref got) == expected)
+"#,
+    );
+}

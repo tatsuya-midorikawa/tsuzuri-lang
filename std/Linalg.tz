@@ -1470,14 +1470,325 @@ private def label_needed_outside_pair :: own i64 -> own i64 -> own i64 -> ref [[
 private def pair_result_labels :: own i64 -> own i64 -> ref [[i64]] -> ref [i64] -> [i64] = \i_op j_op terms final_out ->
     let mut res = Vec.with_cap (terms[i_op].length + terms[j_op].length)
     for lbl in ref terms[i_op] do
-        if !(Vec.contains lbl (ref res)) && label_needed_outside_pair lbl i_op j_op terms final_out then
+        if label_present_in lbl (ref terms[j_op]) && !(Vec.contains lbl (ref res)) && label_needed_outside_pair lbl i_op j_op terms final_out then
+            res = Vec.push_owned lbl res
+    for lbl in ref terms[i_op] do
+        if !(label_present_in lbl (ref terms[j_op])) && !(Vec.contains lbl (ref res)) && label_needed_outside_pair lbl i_op j_op terms final_out then
             res = Vec.push_owned lbl res
     for lbl in ref terms[j_op] do
-        if !(Vec.contains lbl (ref res)) && label_needed_outside_pair lbl i_op j_op terms final_out then
+        if !(label_present_in lbl (ref terms[i_op])) && !(Vec.contains lbl (ref res)) && label_needed_outside_pair lbl i_op j_op terms final_out then
             res = Vec.push_owned lbl res
     Vec.to_array res
 
-/// Computes a greedy minimum-intermediate pairwise contraction schedule `[(i, j), ...]` for `einsum` (`NC08`).
+private def label_index_of :: ref [i64] -> own i64 -> i64 = \dim_labels lbl ->
+    let mut idx = 0i64
+    while idx < dim_labels.length && dim_labels[idx] != lbl do
+        idx = idx + 1
+    idx
+
+private def label_bit_of :: ref [i64] -> own i64 -> i64u = \dim_labels lbl ->
+    let idx = label_index_of dim_labels lbl
+    1i64u <<< (idx as i64u)
+
+private def mask_product :: own i64u -> ref [i64] -> i64 = \mask sizes ->
+    let mut rem = mask
+    let mut prod = 1i64
+    while rem != 0i64u do
+        let bit = Int.trailing_zeros rem
+        prod = Int.saturating_mul prod sizes[bit]
+        rem = rem & (rem - 1i64u)
+    prod
+
+private def mask_product_wide :: ref [i64u] -> own i64 -> own i64 -> ref [i64] -> i64 = \masks offset words sizes ->
+    let mut prod = 1i64
+    for w in 0i64 ..< words do
+        let mut rem = masks[offset + w]
+        let base = w * 64
+        while rem != 0i64u do
+            let bit = Int.trailing_zeros rem
+            prod = Int.saturating_mul prod sizes[base + bit]
+            rem = rem & (rem - 1i64u)
+    prod
+
+private def rec emit_tree_steps :: ref [i64] -> own i64 -> ref mut [i64..] -> ref mut i64 -> ref mut [(i64 * i64)..] -> ref mut i64 -> unit = \dp_left state active rem_count steps out_idx ->
+    let left = dp_left[state]
+    if left != 0 then
+        let right = state ^ left
+        emit_tree_steps dp_left left active rem_count steps out_idx
+        emit_tree_steps dp_left right active rem_count steps out_idx
+        let count = deref rem_count
+        let mut pos_l = 0i64
+        let mut pos_r = 0i64
+        for k in 0i64 ..< count do
+            if active[k] == left then pos_l = k
+            elif active[k] == right then pos_r = k
+        let lo = if pos_l < pos_r then pos_l else pos_r
+        let hi = if pos_l < pos_r then pos_r else pos_l
+        let idx = deref out_idx
+        Array.write idx (lo, hi) steps
+        deref out_idx = idx + 1
+        let mut dst = 0i64
+        for k in 0i64 ..< count do
+            if k != lo && k != hi then
+                Array.write dst active[k] active
+                dst = dst + 1
+        Array.write dst state active
+        deref rem_count = count - 1
+
+private def cheapest_steps :: own i64 -> ref [i64u] -> own i64u -> ref [i64] -> own i64 -> [(i64 * i64)] = \n_ops op_masks out_mask bit_sizes greedy_limit ->
+    let total_states = 1i64 <<< n_ops
+    let full = total_states - 1
+    let mut sub_union = new [i64u](total_states, \_ -> 0i64u)
+    for s in 1i64 ..< total_states do
+        let lsb = Int.trailing_zeros s
+        Array.write s (sub_union[s ^ (1i64 <<< lsb)] | op_masks[lsb]) (ref mut sub_union)
+    let sub_out = new [i64u](total_states, \s ->
+        if s == 0 then 0i64u
+        else sub_union[s] & (out_mask | sub_union[full ^ s]))
+    let mut dp_cost = new [i64](total_states, \s ->
+        if s != 0 && (s & (s - 1)) == 0 then 0i64 else greedy_limit)
+    let mut dp_left = new [i64](total_states, \_ -> 0i64)
+    for s in 1i64 ..< total_states do
+        if (s & (s - 1)) != 0 then
+            let mut best = greedy_limit
+            let mut best_left = 0i64
+            let s_out = sub_out[s]
+            let mut a = (s - 1) & s
+            while a > s - a do
+                let b = s - a
+                let ca = dp_cost[a]
+                if ca < best then
+                    let cb = dp_cost[b]
+                    let sub_sum = Int.saturating_add ca cb
+                    if sub_sum < best then
+                        let step_mul = mask_product (s_out | (sub_out[a] & sub_out[b])) bit_sizes
+                        let total = Int.saturating_add sub_sum step_mul
+                        if total < best then
+                            best = total
+                            best_left = b
+                a = (a - 1) & s
+            Array.write s best (ref mut dp_cost)
+            Array.write s best_left (ref mut dp_left)
+    if dp_left[full] == 0 then []
+    else
+        let mut active = new [i64](n_ops, \i -> 1i64 <<< i)
+        let mut rem_count = n_ops
+        let mut steps = new [(i64 * i64)](n_ops - 1, \_ -> (0, 0))
+        let mut out_idx = 0i64
+        emit_tree_steps (ref dp_left) full (ref mut active) (ref mut rem_count) (ref mut steps) (ref mut out_idx)
+        steps
+
+private def cheapest_steps_wide :: own i64 -> own i64 -> ref [i64u] -> ref [i64u] -> ref [i64] -> own i64 -> [(i64 * i64)] = \n_ops words op_masks out_mask sizes greedy_limit ->
+    let total_states = 1i64 <<< n_ops
+    let full = total_states - 1
+    let mut sub_union = new [i64u](total_states * words, \_ -> 0i64u)
+    for s in 1i64 ..< total_states do
+        let lsb = Int.trailing_zeros s
+        let prev = s ^ (1i64 <<< lsb)
+        for w in 0i64 ..< words do
+            Array.write (s * words + w) (sub_union[prev * words + w] | op_masks[lsb * words + w]) (ref mut sub_union)
+    let mut sub_out = new [i64u](total_states * words, \_ -> 0i64u)
+    for s in 1i64 ..< total_states do
+        let comp = full ^ s
+        for w in 0i64 ..< words do
+            Array.write (s * words + w) (sub_union[s * words + w] & (out_mask[w] | sub_union[comp * words + w])) (ref mut sub_out)
+    let mut dp_cost = new [i64](total_states, \s ->
+        if s != 0 && (s & (s - 1)) == 0 then 0i64 else greedy_limit)
+    let mut dp_left = new [i64](total_states, \_ -> 0i64)
+    for s in 1i64 ..< total_states do
+        if (s & (s - 1)) != 0 then
+            let mut best = greedy_limit
+            let mut best_left = 0i64
+            let mut a = (s - 1) & s
+            while a > s - a do
+                let b = s - a
+                let ca = dp_cost[a]
+                if ca < best then
+                    let cb = dp_cost[b]
+                    let sub_sum = Int.saturating_add ca cb
+                    if sub_sum < best then
+                        let mut step_mul = 1i64
+                        for w in 0i64 ..< words do
+                            let mut rem = sub_out[s * words + w] | (sub_out[a * words + w] & sub_out[b * words + w])
+                            let base = w * 64
+                            while rem != 0i64u do
+                                let bit = Int.trailing_zeros rem
+                                step_mul = Int.saturating_mul step_mul sizes[base + bit]
+                                rem = rem & (rem - 1i64u)
+                        let total = Int.saturating_add sub_sum step_mul
+                        if total < best then
+                            best = total
+                            best_left = b
+                a = (a - 1) & s
+            Array.write s best (ref mut dp_cost)
+            Array.write s best_left (ref mut dp_left)
+    if dp_left[full] == 0 then []
+    else
+        let mut active = new [i64](n_ops, \i -> 1i64 <<< i)
+        let mut rem_count = n_ops
+        let mut steps = new [(i64 * i64)](n_ops - 1, \_ -> (0, 0))
+        let mut out_idx = 0i64
+        emit_tree_steps (ref dp_left) full (ref mut active) (ref mut rem_count) (ref mut steps) (ref mut out_idx)
+        steps
+
+private def contraction_steps_wide :: ref ParsedSubscript -> [(i64 * i64)] = \parsed ->
+    let n_ops = parsed.inputs.length
+    let n_labels = parsed.dim_labels.length
+    let words = (n_labels + 63) / 64
+    let mut op_masks = new [i64u](n_ops * words, \_ -> 0i64u)
+    for op in 0i64 ..< n_ops do
+        for lbl in ref parsed.inputs[op] do
+            let idx = label_index_of (ref parsed.dim_labels) lbl
+            let w = idx / 64
+            let bit = idx % 64
+            let off = op * words + w
+            Array.write off (op_masks[off] | (1i64u <<< (bit as i64u))) (ref mut op_masks)
+    let mut out_mask = new [i64u](words, \_ -> 0i64u)
+    for lbl in ref parsed.output do
+        let idx = label_index_of (ref parsed.dim_labels) lbl
+        let w = idx / 64
+        let bit = idx % 64
+        Array.write w (out_mask[w] | (1i64u <<< (bit as i64u))) (ref mut out_mask)
+    let mut active = new [i64u](n_ops * words, \i -> op_masks[i])
+    let mut suff = new [i64u]((n_ops + 1) * words, \_ -> 0i64u)
+    let mut pref = new [i64u](words, \_ -> 0i64u)
+    let mut mid = new [i64u](words, \_ -> 0i64u)
+    let mut best_out = new [i64u](words, \_ -> 0i64u)
+    let mut best_mul = new [i64u](words, \_ -> 0i64u)
+    let mut greedy_steps = new [(i64 * i64)](n_ops - 1, \_ -> (0, 0))
+    let mut rem_count = n_ops
+    let mut greedy_mul_total = 0i64
+    for step in 0i64 ..< (n_ops - 1) do
+        for w in 0i64 ..< words do
+            Array.write (rem_count * words + w) out_mask[w] (ref mut suff)
+        let mut k = rem_count - 1
+        while k >= 0 do
+            for w in 0i64 ..< words do
+                Array.write (k * words + w) (suff[(k + 1) * words + w] | active[k * words + w]) (ref mut suff)
+            k = k - 1
+        let mut best_i = 0i64
+        let mut best_j = 1i64
+        let mut best_size = 9223372036854775807i64
+        let mut has_best = false
+        for w in 0i64 ..< words do
+            Array.write w out_mask[w] (ref mut pref)
+        for i in 0i64 ..< rem_count do
+            for w in 0i64 ..< words do
+                Array.write w 0i64u (ref mut mid)
+            for j in (i + 1) ..< rem_count do
+                let mut size_cost = 1i64
+                for w in 0i64 ..< words do
+                    let ai = active[i * words + w]
+                    let aj = active[j * words + w]
+                    let outside = pref[w] | mid[w] | suff[(j + 1) * words + w]
+                    let mut rem = (ai | aj) & outside
+                    let base = w * 64
+                    while rem != 0i64u do
+                        let bit = Int.trailing_zeros rem
+                        size_cost = Int.saturating_mul size_cost parsed.dim_sizes[base + bit]
+                        rem = rem & (rem - 1i64u)
+                if !has_best || size_cost < best_size then
+                    has_best = true
+                    best_size = size_cost
+                    best_i = i
+                    best_j = j
+                    for w in 0i64 ..< words do
+                        let ai = active[i * words + w]
+                        let aj = active[j * words + w]
+                        let outside = pref[w] | mid[w] | suff[(j + 1) * words + w]
+                        let po = (ai | aj) & outside
+                        Array.write w po (ref mut best_out)
+                        Array.write w (po | (ai & aj)) (ref mut best_mul)
+                for w in 0i64 ..< words do
+                    Array.write w (mid[w] | active[j * words + w]) (ref mut mid)
+            for w in 0i64 ..< words do
+                Array.write w (pref[w] | active[i * words + w]) (ref mut pref)
+        Array.write step (best_i, best_j) (ref mut greedy_steps)
+        greedy_mul_total = Int.saturating_add greedy_mul_total (mask_product_wide (ref best_mul) 0 words (ref parsed.dim_sizes))
+        let mut dst = 0i64
+        for idx in 0i64 ..< rem_count do
+            if idx != best_i && idx != best_j then
+                if dst != idx then
+                    for w in 0i64 ..< words do
+                        Array.write (dst * words + w) active[idx * words + w] (ref mut active)
+                dst = dst + 1
+        for w in 0i64 ..< words do
+            Array.write (dst * words + w) best_out[w] (ref mut active)
+        rem_count = rem_count - 1
+    if n_ops <= 6 then
+        let dp_steps = cheapest_steps_wide n_ops words (ref op_masks) (ref out_mask) (ref parsed.dim_sizes) greedy_mul_total
+        if dp_steps.length > 0 then dp_steps else greedy_steps
+    else greedy_steps
+
+private def contraction_steps :: ref ParsedSubscript -> [(i64 * i64)] = \parsed ->
+    let n_ops = parsed.inputs.length
+    if n_ops <= 1 then []
+    elif n_ops == 2 then [(0, 1)]
+    elif parsed.dim_labels.length > 64 then contraction_steps_wide parsed
+    else
+        let n_labels = parsed.dim_labels.length
+        let bit_sizes = new [i64](n_labels, \i -> parsed.dim_sizes[i])
+        let op_masks = new [i64u](n_ops, \op ->
+            let mut m = 0i64u
+            for lbl in ref parsed.inputs[op] do
+                m = m | label_bit_of (ref parsed.dim_labels) lbl
+            m)
+        let mut out_mask = 0i64u
+        for lbl in ref parsed.output do
+            out_mask = out_mask | label_bit_of (ref parsed.dim_labels) lbl
+        let mut active = new [i64u](n_ops, \i -> op_masks[i])
+        let mut suff = new [i64u](n_ops + 1, \_ -> out_mask)
+        let mut greedy_steps = new [(i64 * i64)](n_ops - 1, \_ -> (0, 0))
+        let mut rem_count = n_ops
+        let mut greedy_mul_total = 0i64
+        for step in 0i64 ..< (n_ops - 1) do
+            Array.write rem_count out_mask (ref mut suff)
+            let mut k = rem_count - 1
+            while k >= 0 do
+                Array.write k (suff[k + 1] | active[k]) (ref mut suff)
+                k = k - 1
+            let mut best_i = 0i64
+            let mut best_j = 1i64
+            let mut best_size = 9223372036854775807i64
+            let mut best_out = 0i64u
+            let mut best_mul = 0i64u
+            let mut has_best = false
+            let mut pref = out_mask
+            for i in 0i64 ..< rem_count do
+                let ai = active[i]
+                let mut mid = 0i64u
+                for j in (i + 1) ..< rem_count do
+                    let aj = active[j]
+                    let outside = pref | mid | suff[j + 1]
+                    let pair_out = (ai | aj) & outside
+                    let size_cost = mask_product pair_out (ref bit_sizes)
+                    if !has_best || size_cost < best_size then
+                        has_best = true
+                        best_size = size_cost
+                        best_i = i
+                        best_j = j
+                        best_out = pair_out
+                        best_mul = pair_out | (ai & aj)
+                    mid = mid | aj
+                pref = pref | ai
+            Array.write step (best_i, best_j) (ref mut greedy_steps)
+            greedy_mul_total = Int.saturating_add greedy_mul_total (mask_product best_mul (ref bit_sizes))
+            let mut dst = 0i64
+            for idx in 0i64 ..< rem_count do
+                if idx != best_i && idx != best_j then
+                    Array.write dst active[idx] (ref mut active)
+                    dst = dst + 1
+            Array.write dst best_out (ref mut active)
+            rem_count = rem_count - 1
+        if n_ops <= 6 then
+            let dp_steps = cheapest_steps n_ops (ref op_masks) out_mask (ref bit_sizes) greedy_mul_total
+            if dp_steps.length > 0 then dp_steps else greedy_steps
+        else greedy_steps
+
+/// Computes a pairwise contraction schedule `[(i, j), ...]` for `einsum` (`NC08`, `PR93`).
+/// Greedily picks the pair with the smallest intermediate element count (earlier pair on ties); for 3 to 6 operands,
+/// replaces the greedy schedule with a minimum-multiplication tree whenever a strictly cheaper tree exists (counted
+/// per step over the result labels and shared labels, saturating at `2^63 - 1`).
 /// At each step, the pair `(i, j)` (`0 <= i < j < remaining`) is removed and its contracted result is appended.
 ///
 /// ```tsuzuri run=[(0,%201),%20(0,%201)]
@@ -1488,56 +1799,17 @@ private def pair_result_labels :: own i64 -> own i64 -> ref [[i64]] -> ref [i64]
 def einsum_path :: ref string -> ref [[i64]] -> Result<[(i64 * i64)], Error> = \spec shapes ->
     match parse_einsum spec shapes with
     | Result.Error e -> Result.Error e
-    | Result.Ok parsed ->
-        let mut terms = new [[i64]](parsed.inputs.length, \op ->
-            // Deduplicate within each operand before pairwise scheduling.
-            let mut u = Vec.with_cap parsed.inputs[op].length
-            for lbl in ref parsed.inputs[op] do
-                if !(Vec.contains lbl (ref u)) then u = Vec.push_owned lbl u
-            Vec.to_array u)
-        let mut steps: Vec<(i64 * i64)> = Vec.with_cap (if terms.length > 1 then terms.length - 1 else 0)
-        while terms.length > 1 do
-            let m = terms.length
-            let mut best_i = 0
-            let mut best_j = 1
-            let mut best_cost = 9223372036854775807
-            for i in 0i64 ..< m do
-                for j in (i + 1) ..< m do
-                    let out_lbls = pair_result_labels i j (ref terms) (ref parsed.output)
-                    let mut cost = 1
-                    for lbl in ref out_lbls do
-                        let sz = lookup_label_size (ref parsed.dim_labels) (ref parsed.dim_sizes) lbl
-                        if sz > 0 && cost <= 9223372036854775807 / sz then cost = cost * sz
-                    if cost < best_cost then
-                        best_cost = cost
-                        best_i = i
-                        best_j = j
-            steps = Vec.push_owned (best_i, best_j) steps
-            let merged = pair_result_labels best_i best_j (ref terms) (ref parsed.output)
-            let mut next_terms = Vec.with_cap (m - 1)
-            for k in 0i64 ..< m do
-                if k != best_i && k != best_j then
-                    next_terms = Vec.push_owned (Array.copy (ref terms[k])) next_terms
-            next_terms = Vec.push_owned merged next_terms
-            terms = Vec.to_array next_terms
-        Result.Ok (Vec.to_array steps)
+    | Result.Ok parsed -> Result.Ok (contraction_steps (ref parsed))
 
-// Simplifies a single operand `(tensor, labels)` to target `keep_labels` (extracting repeated-label diagonals,
-// summing unkept axes, broadcasting extent-1 ellipsis axes if needed, and permuting to `keep_labels`).
-private def simplify_single_operand :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> ref [i64] -> ref [i64] -> own Tensor<'a> -> ref [i64] -> ref [i64] -> (Tensor<'a> * [i64]) = \zero_val add_fn dim_labels dim_sizes tensor cur_labels target_keep ->
-    // Broadcast any extent-1 ellipsis axis to its global extent first.
-    let tv0 = Tensor.view (ref tensor)
-    let sh0 = Tensor.shape (ref tv0)
-    let want_sh0 = new [i64](cur_labels.length, \ax ->
-        let lbl = cur_labels[ax]
-        let gsz = lookup_label_size dim_labels dim_sizes lbl
-        if sh0[ax] == 1 && gsz > 1 then gsz else sh0[ax])
-    let bcast_t =
-        if want_sh0 == sh0 then Tensor.clone (ref tensor)
-        else
-            match Tensor.broadcast_to want_sh0 (ref tv0) with
-            | Result.Ok bv -> Tensor.own (ref bv)
-            | Result.Error _ -> Tensor.clone (ref tensor)
+private def labels_equal :: ref [i64] -> ref [i64] -> bool = \a b ->
+    if a.length != b.length then false
+    else
+        let mut eq = true
+        for i in 0i64 ..< a.length do
+            if a[i] != b[i] then eq = false
+        eq
+
+private def simplify_contiguous :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> ref [i64] -> ref [i64] -> ref Tensor<'a> -> ref [i64] -> ref [i64] -> ref [i64] -> (Tensor<'a> * [i64]) = \zero_val add_fn dim_labels dim_sizes tensor want_sh0 cur_labels target_keep ->
     // Build unique labels present in `cur_labels`.
     let mut uniq = Vec.with_cap cur_labels.length
     for lbl in cur_labels do
@@ -1554,16 +1826,19 @@ private def simplify_single_operand :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a
     let out_total = prod_shape (ref out_shape)
     if out_total == 0 then (Tensor.of_array out_shape [], kept_arr)
     else
-        // If no duplicate labels AND no summed labels, simple `permute`!
+        // If no duplicate labels AND no summed labels, simple `permute` (or clone if already ordered)!
         if uniq_arr.length == cur_labels.length && kept_arr.length == cur_labels.length then
-            let perm = new [i64](kept_arr.length, \i ->
-                let mut found = 0
-                for j in 0i64 ..< cur_labels.length do
-                    if cur_labels[j] == kept_arr[i] then found = j
-                found)
-            let bv = Tensor.view (ref bcast_t)
-            let pv = Tensor.permute perm (ref bv)
-            (Tensor.own (ref pv), kept_arr)
+            if labels_equal cur_labels (ref kept_arr) then
+                (Tensor.clone tensor, kept_arr)
+            else
+                let perm = new [i64](kept_arr.length, \i ->
+                    let mut found = 0
+                    for j in 0i64 ..< cur_labels.length do
+                        if cur_labels[j] == kept_arr[i] then found = j
+                    found)
+                let bv = Tensor.view tensor
+                let pv = Tensor.permute perm (ref bv)
+                (Tensor.own (ref pv), kept_arr)
         else
             // General single-operand diagonal + sum reduction over unique coordinate space `uniq_arr`.
             let u_sizes = new [i64](uniq_arr.length, \i -> lookup_label_size dim_labels dim_sizes uniq_arr[i])
@@ -1572,8 +1847,8 @@ private def simplify_single_operand :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a
                 (Tensor.of_array out_shape (new ['a](out_total, \_ -> zero_val)), kept_arr)
             else
                 let mut out_data = new ['a](out_total, \_ -> zero_val)
-                let src_arr = Tensor.as_array (ref bcast_t)
-                let src_strides = row_major_strides (ref want_sh0)
+                let src_arr = Tensor.as_array tensor
+                let src_strides = row_major_strides want_sh0
                 let u_strides = row_major_strides (ref u_sizes)
                 let out_strides = row_major_strides (ref out_shape)
                 let cur_to_u = new [i64](cur_labels.length, \ax ->
@@ -1597,8 +1872,69 @@ private def simplify_single_operand :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a
                     Array.write dst_off (add_fn out_data[dst_off] src_arr[src_off]) (ref mut out_data)
                 (Tensor.of_array out_shape out_data, kept_arr)
 
-// Contracts two already-deduplicated operands `(ta, la)` and `(tb, lb)` into `out_labels` via batched/2-D `matmul`!
-private def contract_einsum_pair :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> ref [i64] -> ref [i64] -> own Tensor<'a> -> ref [i64] -> own Tensor<'a> -> ref [i64] -> ref [i64] -> Tensor<'a> = \zero_val add_fn mul_fn dim_labels dim_sizes ta la tb lb out_labels ->
+// Simplifies a single operand `(tensor, labels)` to target `keep_labels` (extracting repeated-label diagonals,
+// summing unkept axes, broadcasting extent-1 ellipsis axes if needed, and permuting to `keep_labels`).
+private def simplify_single_operand :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> ref [i64] -> ref [i64] -> ref Tensor<'a> -> ref [i64] -> ref [i64] -> (Tensor<'a> * [i64]) = \zero_val add_fn dim_labels dim_sizes tensor cur_labels target_keep ->
+    let tv0 = Tensor.view tensor
+    let sh0 = Tensor.shape (ref tv0)
+    let mut needs_bcast = false
+    for ax in 0i64 ..< cur_labels.length do
+        let gsz = lookup_label_size dim_labels dim_sizes cur_labels[ax]
+        if sh0[ax] == 1 && gsz > 1 then needs_bcast = true
+    if !needs_bcast then
+        simplify_contiguous zero_val add_fn dim_labels dim_sizes tensor sh0 cur_labels target_keep
+    else
+        let want_sh0 = new [i64](cur_labels.length, \ax ->
+            let lbl = cur_labels[ax]
+            let gsz = lookup_label_size dim_labels dim_sizes lbl
+            if sh0[ax] == 1 && gsz > 1 then gsz else sh0[ax])
+        match Tensor.broadcast_to (Array.copy (ref want_sh0)) (ref tv0) with
+        | Result.Ok bv ->
+            let bcast_t = Tensor.own (ref bv)
+            simplify_contiguous zero_val add_fn dim_labels dim_sizes (ref bcast_t) (ref want_sh0) cur_labels target_keep
+        | Result.Error _ ->
+            simplify_contiguous zero_val add_fn dim_labels dim_sizes tensor sh0 cur_labels target_keep
+
+private def batched_gemm_flat :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> own i64 -> own i64 -> own i64 -> own i64 -> ref ['a] -> ref ['a] -> ['a] = \zero_val add_fn mul_fn b_dim m_dim k_dim n_dim a_arr b_arr ->
+    let total_out = b_dim * m_dim * n_dim
+    if total_out == 0 then []
+    elif k_dim == 0 then new ['a](total_out, \_ -> zero_val)
+    elif n_dim == 1 then
+        let mut out = new ['a](total_out, \_ -> zero_val)
+        let a_b_stride = m_dim * k_dim
+        for b in 0i64 ..< b_dim do
+            let a_b = b * a_b_stride
+            let b_b = b * k_dim
+            let o_b = b * m_dim
+            for i in 0i64 ..< m_dim do
+                let a_row = a_b + i * k_dim
+                let mut acc = zero_val
+                for p in 0i64 ..< k_dim do
+                    acc = add_fn acc (mul_fn a_arr[a_row + p] b_arr[b_b + p])
+                Array.write (o_b + i) acc (ref mut out)
+        out
+    else
+        let mut out = new ['a](total_out, \_ -> zero_val)
+        let a_b_stride = m_dim * k_dim
+        let b_b_stride = k_dim * n_dim
+        let o_b_stride = m_dim * n_dim
+        for b in 0i64 ..< b_dim do
+            let a_b = b * a_b_stride
+            let b_b = b * b_b_stride
+            let o_b = b * o_b_stride
+            for i in 0i64 ..< m_dim do
+                let a_row = a_b + i * k_dim
+                let o_row = o_b + i * n_dim
+                for p in 0i64 ..< k_dim do
+                    let a_ip = a_arr[a_row + p]
+                    let b_row = b_b + p * n_dim
+                    for j in 0i64 ..< n_dim do
+                        let dst = o_row + j
+                        Array.write dst (add_fn out[dst] (mul_fn a_ip b_arr[b_row + j])) (ref mut out)
+        out
+
+// Contracts two already-deduplicated operands `(ta, la)` and `(tb, lb)` into `out_labels` via direct flat batched GEMM.
+private def contract_einsum_pair :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> ref [i64] -> ref [i64] -> ref Tensor<'a> -> ref [i64] -> ref Tensor<'a> -> ref [i64] -> ref [i64] -> Tensor<'a> = \zero_val add_fn mul_fn dim_labels dim_sizes ta la tb lb out_labels ->
     // Partition labels of `la` and `lb` into:
     // - `batch`: in `la` AND `lb` AND `out_labels`
     // - `contract`: in `la` AND `lb` AND NOT in `out_labels`
@@ -1625,8 +1961,6 @@ private def contract_einsum_pair :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -
     let tail_b = Array.append (ref contract) (ref free_b)
     let want_a = Array.append (ref batch) (ref tail_a)
     let want_b = Array.append (ref batch) (ref tail_b)
-    let (sa, _) = simplify_single_operand zero_val add_fn dim_labels dim_sizes ta la (ref want_a)
-    let (sb, _) = simplify_single_operand zero_val add_fn dim_labels dim_sizes tb lb (ref want_b)
     let b_ext = new [i64](batch.length, \i -> lookup_label_size dim_labels dim_sizes batch[i])
     let fa_ext = new [i64](free_a.length, \i -> lookup_label_size dim_labels dim_sizes free_a[i])
     let k_ext = new [i64](contract.length, \i -> lookup_label_size dim_labels dim_sizes contract[i])
@@ -1635,20 +1969,29 @@ private def contract_einsum_pair :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -
     let m_dim = prod_shape (ref fa_ext)
     let k_dim = prod_shape (ref k_ext)
     let n_dim = prod_shape (ref fb_ext)
-    let sa_3d = Tensor.reshape [b_dim, m_dim, k_dim] sa
-    let sb_3d = Tensor.reshape [b_dim, k_dim, n_dim] sb
-    let sa_3dv = Tensor.view (ref sa_3d)
-    let sb_3dv = Tensor.view (ref sb_3d)
-    let prod_3d =
-        match matmul_generic zero_val add_fn mul_fn (ref sa_3dv) (ref sb_3dv) with
-        | Result.Ok p -> p
-        | Result.Error _ -> Tensor.of_array [b_dim, m_dim, n_dim] []
+    let same_a = labels_equal la (ref want_a)
+    let same_b = labels_equal lb (ref want_b)
+    let prod_data =
+        if same_a && same_b then
+            batched_gemm_flat zero_val add_fn mul_fn b_dim m_dim k_dim n_dim (Tensor.as_array ta) (Tensor.as_array tb)
+        elif same_a then
+            let (sb, _) = simplify_single_operand zero_val add_fn dim_labels dim_sizes tb lb (ref want_b)
+            batched_gemm_flat zero_val add_fn mul_fn b_dim m_dim k_dim n_dim (Tensor.as_array ta) (Tensor.as_array (ref sb))
+        elif same_b then
+            let (sa, _) = simplify_single_operand zero_val add_fn dim_labels dim_sizes ta la (ref want_a)
+            batched_gemm_flat zero_val add_fn mul_fn b_dim m_dim k_dim n_dim (Tensor.as_array (ref sa)) (Tensor.as_array tb)
+        else
+            let (sa, _) = simplify_single_operand zero_val add_fn dim_labels dim_sizes ta la (ref want_a)
+            let (sb, _) = simplify_single_operand zero_val add_fn dim_labels dim_sizes tb lb (ref want_b)
+            batched_gemm_flat zero_val add_fn mul_fn b_dim m_dim k_dim n_dim (Tensor.as_array (ref sa)) (Tensor.as_array (ref sb))
     let tail_free = Array.append (ref free_a) (ref free_b)
     let merged_labels = Array.append (ref batch) (ref tail_free)
     let merged_shape = new [i64](merged_labels.length, \i -> lookup_label_size dim_labels dim_sizes merged_labels[i])
-    let merged_t = Tensor.reshape merged_shape prod_3d
-    let (ordered, _) = simplify_single_operand zero_val add_fn dim_labels dim_sizes merged_t (ref merged_labels) out_labels
-    ordered
+    let merged_t = Tensor.of_array merged_shape prod_data
+    if labels_equal (ref merged_labels) out_labels then merged_t
+    else
+        let (ordered, _) = simplify_single_operand zero_val add_fn dim_labels dim_sizes (ref merged_t) (ref merged_labels) out_labels
+        ordered
 
 private def einsum_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own ('a -> 'a -> 'a) -> ref string -> ref [Tensor.View<'a>] -> Result<Tensor<'a>, Error> = \zero_val add_fn mul_fn spec operands ->
     let shapes = new [[i64]](operands.length, \i -> Array.copy (Tensor.shape (ref operands[i])))
@@ -1658,49 +2001,49 @@ private def einsum_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own 
         let n_ops = operands.length
         if n_ops == 1 then
             let t0 = Tensor.own (ref operands[0])
-            let (res, _) = simplify_single_operand zero_val add_fn (ref parsed.dim_labels) (ref parsed.dim_sizes) t0 (ref parsed.inputs[0]) (ref parsed.output)
+            let (res, _) = simplify_single_operand zero_val add_fn (ref parsed.dim_labels) (ref parsed.dim_sizes) (ref t0) (ref parsed.inputs[0]) (ref parsed.output)
             Result.Ok res
         else
-            match einsum_path spec (ref shapes) with
-            | Result.Error e -> Result.Error e
-            | Result.Ok schedule ->
-                let mut cur_tensors: Vec<Tensor<'a>> = Vec.with_cap n_ops
-                let mut cur_terms: Vec<[i64]> = Vec.with_cap n_ops
-                for op in 0i64 ..< n_ops do
-                    let mut u = Vec.with_cap parsed.inputs[op].length
-                    for lbl in ref parsed.inputs[op] do
-                        if !(Vec.contains lbl (ref u)) then u = Vec.push_owned lbl u
-                    let u_arr = Vec.to_array u
-                    let t_in = Tensor.own (ref operands[op])
-                    let (simp_t, simp_lbls) = simplify_single_operand zero_val add_fn (ref parsed.dim_labels) (ref parsed.dim_sizes) t_in (ref parsed.inputs[op]) (ref u_arr)
+            let schedule = contraction_steps (ref parsed)
+            let mut cur_tensors: Vec<Tensor<'a>> = Vec.with_cap n_ops
+            let mut cur_terms: Vec<[i64]> = Vec.with_cap n_ops
+            for op in 0i64 ..< n_ops do
+                let in_lbls = ref parsed.inputs[op]
+                let mut u = Vec.with_cap in_lbls.length
+                for lbl in in_lbls do
+                    if !(Vec.contains lbl (ref u)) then u = Vec.push_owned lbl u
+                let u_arr = Vec.to_array u
+                let t_in = Tensor.own (ref operands[op])
+                let sh0 = ref shapes[op]
+                let mut needs_bcast = false
+                for ax in 0i64 ..< in_lbls.length do
+                    let gsz = lookup_label_size (ref parsed.dim_labels) (ref parsed.dim_sizes) in_lbls[ax]
+                    if sh0[ax] == 1 && gsz > 1 then needs_bcast = true
+                if u_arr.length == in_lbls.length && !needs_bcast then
+                    cur_tensors = Vec.push_owned t_in cur_tensors
+                    cur_terms = Vec.push_owned u_arr cur_terms
+                else
+                    let (simp_t, simp_lbls) = simplify_single_operand zero_val add_fn (ref parsed.dim_labels) (ref parsed.dim_sizes) (ref t_in) in_lbls (ref u_arr)
                     cur_tensors = Vec.push_owned simp_t cur_tensors
                     cur_terms = Vec.push_owned simp_lbls cur_terms
-                for step_idx in 0i64 ..< schedule.length do
-                    let (i_op, j_op) = schedule[step_idx]
-                    let terms_arr = Vec.to_array cur_terms
-                    let tensors_arr = Vec.to_array cur_tensors
-                    let out_lbls =
-                        if step_idx == schedule.length - 1 then Array.copy (ref parsed.output)
-                        else pair_result_labels i_op j_op (ref terms_arr) (ref parsed.output)
-                    let lhs_t = Tensor.clone (ref tensors_arr[i_op])
-                    let rhs_t = Tensor.clone (ref tensors_arr[j_op])
-                    let contracted = contract_einsum_pair zero_val add_fn mul_fn (ref parsed.dim_labels) (ref parsed.dim_sizes) lhs_t (ref terms_arr[i_op]) rhs_t (ref terms_arr[j_op]) (ref out_lbls)
-                    let m = terms_arr.length
-                    let mut next_tensors = Vec.with_cap (m - 1)
-                    let mut next_terms = Vec.with_cap (m - 1)
-                    for k in 0i64 ..< m do
-                        if k != i_op && k != j_op then
-                            next_tensors = Vec.push_owned (Tensor.clone (ref tensors_arr[k])) next_tensors
-                            next_terms = Vec.push_owned (Array.copy (ref terms_arr[k])) next_terms
-                    next_tensors = Vec.push_owned contracted next_tensors
-                    next_terms = Vec.push_owned out_lbls next_terms
-                    cur_tensors = next_tensors
-                    cur_terms = next_terms
-                let final_arr = Vec.to_array cur_tensors
-                Result.Ok (Tensor.clone (ref final_arr[0]))
+            for step_idx in 0i64 ..< schedule.length do
+                let (i_op, j_op) = schedule[step_idx]
+                let out_lbls =
+                    if step_idx == schedule.length - 1 then Array.copy (ref parsed.output)
+                    else pair_result_labels i_op j_op (Vec.as_slice (ref cur_terms)) (ref parsed.output)
+                let contracted = contract_einsum_pair zero_val add_fn mul_fn (ref parsed.dim_labels) (ref parsed.dim_sizes) (Vec.at i_op (ref cur_tensors)) (Vec.at i_op (ref cur_terms)) (Vec.at j_op (ref cur_tensors)) (Vec.at j_op (ref cur_terms)) (ref out_lbls)
+                cur_tensors = Vec.remove_at j_op cur_tensors
+                cur_tensors = Vec.remove_at i_op cur_tensors
+                cur_tensors = Vec.push_owned contracted cur_tensors
+                cur_terms = Vec.remove_at j_op cur_terms
+                cur_terms = Vec.remove_at i_op cur_terms
+                cur_terms = Vec.push_owned out_lbls cur_terms
+            match Vec.pop cur_tensors with
+            | (_, Maybe.Some final_t) -> Result.Ok final_t
+            | _ -> Result.Error (Error.InvalidEinsum (String.trim spec))
 
 /// Evaluates an Einstein summation convention string over `operands` (`np.einsum`), supporting explicit `->`,
-/// implicit output, `...` batch broadcasting (operands may have different numbers of `...` axes, right-aligned), traces/diagonals, and optimal multi-operand contraction trees.
+/// implicit output, `...` batch broadcasting (operands may have different numbers of `...` axes, right-aligned), traces/diagonals, and pairwise contraction scheduling (`einsum_path`).
 ///
 /// ```tsuzuri run=[19,%2022,%2043,%2050]
 /// let a = Tensor.of_array [2, 2] [1, 2, 3, 4]
