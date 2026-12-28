@@ -94,11 +94,11 @@ while true do
 - **型規則**: `return <expr>` のオペランド `<expr>`（単独 `return` では `()`）は包含関数の戻り値型と単一化されます（無名関数ラムダの戻り値型が未注釈の場合は推論制約として統合されます）。`return` の直後で改行した場合、通常の本体では常にオペランド省略の単独 `return` になります。`do!`・`let!` などを含む本体および `Builder { ... }` 内では、次の行の先頭トークンが `return` の行の先頭より深い列にあるときだけオペランドとして読み、同じか浅い列なら単独 `return` になります。一方、`return` 式自身の型は発散型（ボトム）として任意の期待型と単一化されるため（未制約時は `unit` に既定化）、`if cond then return -1 else "ok"` や `match opt with | Some v -> v | None -> return -1`、ならびに `else` を省略した `if cond then return -1` をそのまま記述できます。
 - **評価順序と確定的解放（`Drop`）**: `<expr>` を先行評価したのち、評価途中の未解放一時値を生成の逆順に解放し、続いて現在の関数フレーム内の全活性スコープ（内側のブロック・`match` 節・ループ本体・`for` の走査元の一時的なコレクション・文の匿名一時スロットから外側のローカル変数、最後に関数仮引数）の未移動所有値およびユーザー定義 `Drop` を宣言の逆順（LIFO）に 1 回だけ解放してから関数を終了します（明示の `ref` が使う匿名一時スロットと未解放一時値の順序は上の `for` / `while` のジャンプ時の解放順序と同一です）。戻り値として移動返却される所有値自身は解放されません。
 - **コンピュテーション式・スコープ境界・契約・末尾呼び出しとの統合**:
-  - 明示的コンピュテーション式 `Builder { ... }`（`IO { ... }`・`Maybe { ... }`・`Result { ... }`・カスタム `.tc`）および `let!`・`do!`・`return!`・`yield` 等を含むビルダー合成の暗黙コンピュテーション式の文の位置では、`return`・`return!` は従来どおりビルダー操作（`B.Return`・`B.ReturnFrom`）として解釈されます。コンピュテーション式の内部で定義した無名関数ラムダ `\x -> ...` の本体内にある `return` はそのラムダ自身からの早期リターンとなります。一方、ラムダを介さずにコンピュテーション式境界や `finally` 節を持つ `try` 式を跨ぐ `return`、ならびに関数外（トップレベル式・`const` 初期化子・`@requires`／`@ensures`／`@old` 条件式内）の `return` は `E1023` で拒否されます（コンピュテーション式外の `return!` は `E0002`）。
+  - 明示的コンピュテーション式 `Builder { ... }`（`IO { ... }`・`Maybe { ... }`・`Result { ... }`・カスタム `.tc`）および `let!`・`do!`・`return!`・`yield` 等を含むビルダー合成の暗黙コンピュテーション式の文の位置では、`return`・`return!` は従来どおりビルダー操作（`B.Return`・`B.ReturnFrom`）として解釈されます。コンピュテーション式の内部で定義した無名関数ラムダ `\x -> ...` の本体内にある `return` はそのラムダ自身からの早期リターンとなります。一方、ラムダを介さずにコンピュテーション式境界や `finally` 節を持つ `try` 式を跨ぐ `return`、ならびに関数外（トップレベル式・`@requires`／`@ensures`／`@old` 条件式内）の `return` は `E1023`、`const` 初期化子内の `return` は `E1026` で拒否されます（コンピュテーション式外の `return!` は `E0002`）。
   - `@ensures` 契約を持つ関数では、早期リターンも出口の合流ブロックを経由してすべての `@ensures` 事後条件検査を実行します。
   - 明示的な `return f x` は `f x` の評価後に呼び出し元の活性スコープを解放するため通常の関数呼び出しとなり、構文上の末尾位置にある `return` なしの呼び出しのみが自己末尾再帰ループ化および保証された末尾呼び出し（`musttail`）の対象となります（別分岐に早期 `return` が存在しても末尾分岐の最適化は維持されます）。
   - 効果解析では、`return` 構文自体は `alloc`・`copy`・`trap`・`diverge` のいずれの効果も追加しません。また、同一ブロック内で確実に早期リターンする式の直後に到達不能な後続文がある場合は警告 `W1003` が報告されます。
-`for` 構文のパターン分解において網羅性の静的検査は行われず、コレクション内にパターンと一致しない要素が存在した場合は実行時に安全にトラップします（要素を暗黙にスキップすることはありません）。
+`for` 構文のパターン分解でも網羅性が静的に検査され、反駁可能なパターンは `E1021`（`refutable_binding_pattern`）で拒否されます（[match と分解](#match-と分解)）。
 
 反復走査の実行のためだけにコレクション全体がコピーされることはありません。ループの実行中は列挙元のコレクションが共有借用され、
 ループの途中でコレクション自身を上書き置換したり、move したり、排他借用したりする操作は借用チェッカーによって厳格に禁止されます。一時的なコレクション式を走査元に指定した場合は、ループ終了までメモリが保持された後に安全に解放されます。
@@ -136,7 +136,7 @@ match value with
 なお、OR パターン（`|`）の一部の側のみが到達不能である場合には警告は出されません。
 定数パターンの重複判定は実行時の等価比較と同一のルールで行われ、例えば `0.0` と `-0.0`、あるいは `1.0d64` と `1.00d64` は同一の値として扱われます。
 
-網羅性を検査しない束縛の不一致、ガードの失敗、長さやリテラルの照合の失敗は、実行時に安全にトラップします。共用体の全ケースを並べた `match` には、既定（`TSUZURI_TAG_FACTS=proven`）ではトラップのコードを出力しません。共用体のタグはコンパイラが出力したコードだけが書くので、ホストが ABI の約束に反してメモリを書き換えた場合の動作は未定義です。`audit` は、タグを読むたびに範囲を検査します。
+網羅性を検査しない束縛の不一致、ガードの失敗、長さやリテラルの照合の失敗は、実行時に安全にトラップします。共用体そのものの全ケースを並べたガードなしの `match` には、既定（`TSUZURI_TAG_FACTS=proven`）では `switch` の既定先にトラップを出力せず `unreachable` のみとします（`ref` を通した `match` や `switch` に下がらない形にはトラップが残ります。共用体のタグはコンパイラが出力したコードだけが書くので、ホストが ABI の約束に反してメモリを書き換えた場合の動作は未定義です）。`audit` は、タグを読むたびに範囲を検査します。
 不変の `let <pattern> [: Type] = <expr>` でもタプル・レコード・単一ケース union などの反駁不可能なパターン分解を書くことができ、反駁可能なパターン（`let Some x = ...` など）は `E1021`（`refutable_binding_pattern`）として拒否されます（`let mut` は単一識別子のみ）。
 一方、ブロック内部（関数本体・無名関数ラムダ本体・ループ本体・分岐本体・波括弧ブロック・コンピュテーション式の通常 `let` 文）では、反駁可能なパターン不一致時に現在のスコープから確定的に脱出し、一致した束縛変数をネストなしで外側のフラットな後続スコープへ導入する発散ガード束縛 `let <pattern> [: Type] = <expr> else <diverging_expr>`（B15、予約語追加・暗黙型変換なし）を記述できます。
 `<diverging_expr>` の全実行経路は必ず発散（包含関数からの語彙的早期 `return`、包含ループの `break`／`continue`、または `unreachable ()` や制約なし多相ボトム戻り値関数呼び出し）しなければならず、通常の値へフォールスルー可能な場合は `E1003` で拒否されます（`let mut`・`let rec`・`use`・`let!`・`where` およびモジュールトップレベルでの `let ... else` は `E0002`）。
@@ -365,7 +365,7 @@ def calculate :: i64 -> i64 = \value -> {
 ```text
 def first :: ref [i64] -> i64 = \values -> values[0]
 def empty :: [i64] = []
-def squares :: i64 -> [i64] = \count -> new [i64](count, i -> i * i)
+def squares :: i64 -> [i64] = \count -> new [i64](count, \i -> i * i)
 def length :: i64 -> i64 = \count -> {
     let values: [i64] = squares count;
     values.length
@@ -398,7 +398,7 @@ def choose :: bool -> [i32] = \flag -> if flag { [1] } else { [2, 3, 4] }
 `Array.get` や `Vec.insert` などの標準ライブラリ関数の添字・個数の引数は `i64` のままです。
 空配列リテラル `[]` は、戻り値型、引数型、または `let` の型注釈等から要素型が一意に推論可能な文脈において記述できます。
 配列を構成する各要素はすべて同一の型である必要があり、生成後の長さは不変、要素内容は共有されている間は不変です。配列自身の動的な伸縮はサポートしません。可変な所有者・排他参照を通じた `values[index] = value`、または後述の排他スライスによってその場での更新を行えます。
-所有権を受け取って更新された新しい配列を返却する関数として、`Array.update_at index value values`（F# の `Array.updateAt`）、`Array.update index (old -> replacement) values`、および
+所有権を受け取って更新された新しい配列を返却する関数として、`Array.update_at index value values`（F# の `Array.updateAt`）、`Array.update index (\old -> replacement) values`、および
 `Array.swap first second values` が提供されています。これらはすべての引数式を左から右へ評価した後に厳密な境界検査を行い、
 検査に成功した場合にのみ要素へのアクセスを実行します。`update_at` は上書きされた古い要素を解放し、`update` は古い要素の所有権を更新関数へ引き渡します。
 `swap` は同一インデックスが指定された場合は配列を変更せず、異なるインデックスであっても不要な要素の複製や解放を伴わずに安全に要素を入れ替えます。
@@ -454,7 +454,7 @@ Array.sort_mut (ref mut values[1..])
 
 ```text
 def first_list :: ref [|i32|] -> i32 = \values -> values[0]
-def squares_list :: i64 -> [|i32|] = \count -> new [|i32|](count, i -> (i * i) as i32)
+def squares_list :: i64 -> [|i32|] = \count -> new [|i32|](count, \i -> (i * i) as i32)
 def empty_list :: [|i32|] = [||]
 
 let values: [|i32|] = [|10, 20, 30|]
@@ -702,9 +702,9 @@ Json.decode_bytes :: Decode<'a> => ref [ubyte] -> Result<'a, Error>
 明示的に GPU バックエンドを要求したコードに対して勝手に CPU 実装を割り当てて成功扱いに偽装することはありません。`Gpu.Auto` は、その呼び出しの結果が同じ意味を保つ範囲で、どちらで動かすかを測ったコストで選ぶバックエンドで、CPU フォールバックとは別のものです。
 
 `Gpu.Device` および `Gpu.Buffer<'a>` は、外部から内部を覗けないオペーク（内部表現非公開）な非 Copy 所有型です。`Device` インスタンスは各操作に対して共有借用参照経由で引き渡します。
-`Gpu.init (&device) count (\index -> index * index)` における `index` は `i32`、`count` は 0 〜 2,147,483,647 の範囲の `i64` 整数です。
-`Gpu.map (&device) transform buffer` は入力バッファを消費し、`Gpu.from_array (&device) (&values)` は配列をディープコピーしてバッファを生成し、`Gpu.to_array buffer` はバッファを消費して配列を返却します。
-さらに 2 入力要素単位演算 `Gpu.map2 (&device) combine (&left) (&right)`（等長または長さ 1 のスカラーブロードキャスト）、256 レーン完全二分木による決定論的縮約 `Gpu.reduce (&device) identity combine (&buffer)`（空バッファでは `combine` を呼ばず `identity` を返却、1 要素以上では縮約値 `r` に対し `combine identity r` を返却）、および 64×64 レジスタブロック化共有メモリタイル行優先 2 次元行列積 `Gpu.matmul (&device) m k n (&left) (&right)`（16×16 スレッドが 1 スレッドあたり 4×4 出力をレジスタに保持、形状 `[m, k] × [k, n] -> [m, n]`、出力要素ごとに `p = 0 ..< k` を昇順加算、`k == 0` はゼロ行列）と、それぞれの緩和精度版 `Gpu.map2_relaxed`・`Gpu.reduce_relaxed`・`Gpu.matmul_relaxed` を提供します（いずれも D-59 に従い `Buffer` 引数が末尾に位置します）。`Gpu.reduce`・`Gpu.reduce_relaxed` では、`combine` が結合律と交換律を満たし `identity` がその単位元のとき、結果は `Array.fold combine identity` と一致します。要素を結合する順序は入力の順序ではないため、交換律を満たさない `combine` では結合律を満たしていても `Array.fold` や `Parallel.reduce` と異なる値になりますが、厳密な `Gpu.reduce` の値はどの `combine` でも CPU 参照実装と GPU デバイスで一致します。
+`Gpu.init (ref device) count (\index -> index * index)` における `index` は `i32`、`count` は 0 〜 2,147,483,647 の範囲の `i64` 整数です。
+`Gpu.map (ref device) transform buffer` は入力バッファを消費し、`Gpu.from_array (ref device) (ref values)` は配列をディープコピーしてバッファを生成し、`Gpu.to_array buffer` はバッファを消費して配列を返却します。
+さらに 2 入力要素単位演算 `Gpu.map2 (ref device) combine (ref left) (ref right)`（等長または長さ 1 のスカラーブロードキャスト）、256 レーン完全二分木による決定論的縮約 `Gpu.reduce (ref device) identity combine (ref buffer)`（空バッファでは `combine` を呼ばず `identity` を返却、1 要素以上では縮約値 `r` に対し `combine identity r` を返却）、および 64×64 レジスタブロック化共有メモリタイル行優先 2 次元行列積 `Gpu.matmul (ref device) m k n (ref left) (ref right)`（16×16 スレッドが 1 スレッドあたり 4×4 出力をレジスタに保持、形状 `[m, k] × [k, n] -> [m, n]`、出力要素ごとに `p = 0 ..< k` を昇順加算、`k == 0` はゼロ行列）と、それぞれの緩和精度版 `Gpu.map2_relaxed`・`Gpu.reduce_relaxed`・`Gpu.matmul_relaxed` を提供します（いずれも D-59 に従い `Buffer` 引数が末尾に位置します）。`Gpu.reduce`・`Gpu.reduce_relaxed` では、`combine` が結合律と交換律を満たし `identity` がその単位元のとき、結果は `Array.fold combine identity` と一致します。要素を結合する順序は入力の順序ではないため、交換律を満たさない `combine` では結合律を満たしていても `Array.fold` や `Parallel.reduce` と異なる値になりますが、厳密な `Gpu.reduce` の値はどの `combine` でも CPU 参照実装と GPU デバイスで一致します。
 CPU 参照バッファの要素型として `i32`、`i32u`、`i64`、`i64u`、`f16`、`f32`、`f64` がサポートされています（`matmul`／`matmul_relaxed` は `Numeric<'a>`）。これらは標準の配列アロケータとデストラクタによって安全に管理されます。バッファは、WebGPU・Vulkan デバイスでもホストの配列のままで、GPU メモリ上に常駐しません。
 `init`、`map`、`map2`、`reduce`、`matmul`、`from_array`、および各 `_relaxed` 関数は直接の完全適用呼び出しのみが許可されます。コールバック関数は、既知の静的関数または環境キャプチャを持たない純粋な無名ラムダ式に限定され、スカラー局所変数、ワイルドカード引数（`_`）や型注釈付きスカラー引数を含む無条件単一アームのパターン束縛（ガード・照合テストなし）、算術演算、比較演算、型キャスト、`if` 分岐、および既知の関数の呼び出しのみが許可されます。
 ヒープメモリの動的確保、借用参照の生成、ホスト関数の呼び出し、tzroutine、ループ構文、再帰呼び出し、`assert`、複数アームやガード・値照合を伴う `match`、および動的な未知の関数ポインタ値の呼び出しはコンパイルエラー `E1018` となり、カーネル抽出のネスト深度 128、関数呼び出し数 1024、式数 65536 を超過した場合は `E1017` エラーとなります。
@@ -810,7 +810,7 @@ Simd.sum_lanes shifted
 
 ベクトルの構築には、全レーンに同一のスカラー値をブロードキャストする `Simd.splat scalar`、または個別レーンを指定する `Simd.of_lanes2/4/8/16/32` を使用します。結果となるベクトル型を明示注釈し、レーンの型および要素数を厳密に対応させます。
 特定レーンのスカラー値を読み取る `Simd.extract vector index`、および特定レーンを置換する `Simd.replace vector index scalar` は、負のインデックスやレーン数以上の範囲外アクセスに対して安全にトラップします。
-`Simd.load (&array) index` は数値ベクトル専用のロード関数であり、すべてのレーンが配列の有効範囲内に完全に収まっているかをロード実行前に厳密に検査したうえで、アライメント非依存の連続読み出しを行います。
+`Simd.load (ref array) index` は数値ベクトル専用のロード関数であり、すべてのレーンが配列の有効範囲内に完全に収まっているかをロード実行前に厳密に検査したうえで、アライメント非依存の連続読み出しを行います。
 `Simd.store slice index vector` は排他スライス `ref mut [T..]` への書き込みであり、同じく全レーンの範囲を書き込み前に検査します。範囲外ならどの要素も書き換えずにトラップし、共有スライスやマスク型は受け付けません。
 すべての数値ベクトル型は加減乗算（`+`、`-`、`*`）に対応し、浮動小数点ベクトル型は除算（`/`）、符号付き整数および浮動小数点ベクトル型は単項負符号（`-`）、整数ベクトルおよびマスク型はビット演算（`&&&`、`|||`、`^^^`、`~~~`、および複合代入 `&=`・`|=`・`^=`・`<<<=`・`>>>=`）をサポートしています。
 整数レーンでの演算はオーバーフロー時にレーンごとにモジュロ折り返しされ、ビットシフト量は各レーンのビット幅マイナス 1 のマスクによって保護されます（整数ベクトルへの `<<<`・`>>>`・`<<<=`・`>>>=` は同型ベクトルに加え任意のスカラー整数型シフト量も受理します。WASM `simd128` では LLVM WebAssembly バックエンドが 8・16 ビットレーンの可変長論理右シフトや回転で上位ビットを混入させる不具合を避けるため、同型ベクトルの `>>>`・`Bits.ushr` を `@llvm.wasm.swizzle` による 2 の冪表引き・倍幅乗算・右シフト・`@llvm.wasm.narrow.unsigned` の列へ下降させます。整数除算・剰余演算、およびスカラーとベクトルの暗黙の型変換は提供されません）。
@@ -853,7 +853,7 @@ Simd.sum_lanes shifted
 型チェッカーは本体を `Block`（`$requires` の呼び出し → `@old` の束縛 → 結果の束縛 → `$ensures` の呼び出し → 結果）へ展開します。`@requires` は入口で、`@ensures` は出口で評価し、偽ならトラップします（`TrapKind` の 16 `contract requires failed`・17 `contract ensures failed`。位置は契約の行。`run` の `E2005` の kind は `contract_requires`・`contract_ensures`）。評価は通常の式と同じで、契約を最適化の前提にしません。`@ensures` を持つ関数の自己末尾呼び出しは末尾でなくなります。
 モードは `--contracts off|check|test|prove` です（既定は `build`・`bench` が `off`、`run`・`script`・`test` が `check`、`check`・`doc`・LSP は常に型検査する）。`off` は特殊化の直前に契約展開を除去し、生成 IR は契約の行がないのと 1 byte も同じです（契約のあるプロジェクトは先に `check` の形で 1 回検査し、`off` と `check` で受理と診断が変わらない）。`test` は `tsuzuri test` が関数ごとに `Gen.for_all_where` の試験 `contract <名前>` を作り（関数と同じ引数を持つ非公開の関数 `$contract_<名前>` を生成した引数で呼び、その中で `@requires`・本体・`@ensures` を評価する。引数は関数の呼び出しと同じ規約で渡るので、`pure def` や既定で借用する引数は参照に見える。結果の名前はそれを付けた行の中だけで結果を指す。生成できない関数は `W1009`）、`prove` は SMT ソルバーで証明してから `check` として続けます。`@ensures` の中の `@old (式)` は入口の値です（フラット `Copy` 型のみ）。
 言語サーバーでは、`@ensures` の結果の名前が行ごとの定義になります（hover・定義へ移動・参照・名前の変更。契約展開が束縛する生成の局所の名前は出さない）。ライブラリの `Project::analyze_cached_with_contracts` は `test` モードで `Gen` を自分の源へ加えます（`Project::prepare_contracts`）。
-`tsuzuri prove [PATH] [--function NAME]... [--prove-timeout SECONDS] [--json]` は、関数ごとに `trap_free`（`@requires` のもとで本体がトラップしない）と各 `@ensures` を、`QF_BV` のスクリプトに変換して外部ソルバー（`TSUZURI_SMT`、`z3`、`cvc5`。同梱しない）に問います（1 問 1 プロセス、決定的なスクリプト）。対応するのは整数・`bool`・組・レコード・ペイロードのない union、`if`・`match`・`Block`、深さ 8 までのインライン展開と `Int.min`・`Int.max`・`Int.abs`・`assert` で（どの節にも合わない `match` の値は `pattern mismatch` のトラップとして問う。網羅性を検査しないラムダの引数の `when` ガードのため）、ループ・文字列・配列・クロージャ・浮動小数点・再帰・契約の条件の中の除算は `unsupported` です。値の破棄で実行される利用者の `Drop.drop`（結果として返す値の破棄を除く）も本体の一部として変換し、破棄する値の `Drop.drop` が対応外の式を含む関数は `unsupported` になります（GB05）。ジェネリック関数の特殊化は型・定数引数ごとに `Module.name::<T, ...>`（例: `Main.larger::<i32>`・`Main.constant::<2>`）として表示し、アクティブパターンは `Module.(|Next|)`・`Module.(|Positive|_|)`・`Module.(|Even|Odd|)` として表示します（GB06）。`--function` では、ジェネリック関数は `Module.name` を指定すると特殊化した関数をすべて選び、アクティブパターンは同じ表示名を指定します。一度も特殊化されないジェネリック関数は、ルートパッケージの宣言と `--function` で指定した依存パッケージの宣言を対象として `unsupported Module.name (a generic function that nothing instantiates)` と `E1034` を出します（`test` ブロックからの呼び出しでも特殊化されます）。結果は `proved`・`counterexample`・`unsupported`・`unknown`・`error` の 1 行で、`proved` 以外は `E1034` です。1 つの関数の証明には定義 50,000 個と式 10,000,000 個（読んだ組とレコードの成分も数える）の上限があり、超えると `E1017` になります。`@requires` の行をすべて真にする引数がない関数は、どの `@ensures` でも `proved` になります（満たす引数があるかは `tsuzuri test --contracts test` の `property gave up: 0 of 100 values were valid` で確かめられます）。`@requires` の評価がトラップしうる引数がある関数は `unsupported` になります。証明しても実行時の検査は取り除きません。
+`tsuzuri prove [PATH] [--function NAME]... [--prove-timeout SECONDS] [--json]` は、関数ごとに `trap_free`（`@requires` のもとで本体がトラップしない）と各 `@ensures` を、`QF_BV` のスクリプトに変換して外部ソルバー（`TSUZURI_SMT`、`z3`、`cvc5`。同梱しない）に問います（1 問 1 プロセス、決定的なスクリプト）。対応するのは整数・`bool`・組・レコード・ペイロードのない union、`if`・`match`・`Block`、深さ 8 までのインライン展開と `Int.min`・`Int.max`・`Int.abs`・`assert` で（どの節にも合わない `match` の値は `pattern mismatch` のトラップとして問う）、ループ・文字列・配列・クロージャ・浮動小数点・再帰・契約の条件の中の除算は `unsupported` です。値の破棄で実行される利用者の `Drop.drop`（結果として返す値の破棄を除く）も本体の一部として変換し、破棄する値の `Drop.drop` が対応外の式を含む関数は `unsupported` になります（GB05）。ジェネリック関数の特殊化は型・定数引数ごとに `Module.name::<T, ...>`（例: `Main.larger::<i32>`・`Main.constant::<2>`）として表示し、アクティブパターンは `Module.(|Next|)`・`Module.(|Positive|_|)`・`Module.(|Even|Odd|)` として表示します（GB06）。`--function` では、ジェネリック関数は `Module.name` を指定すると特殊化した関数をすべて選び、アクティブパターンは同じ表示名を指定します。一度も特殊化されないジェネリック関数は、ルートパッケージの宣言と `--function` で指定した依存パッケージの宣言を対象として `unsupported Module.name (a generic function that nothing instantiates)` と `E1034` を出します（`test` ブロックからの呼び出しでも特殊化されます）。結果は `proved`・`counterexample`・`unsupported`・`unknown`・`error` の 1 行で、`proved` 以外は `E1034` です。1 つの関数の証明には定義 50,000 個と式 10,000,000 個（読んだ組とレコードの成分も数える）の上限があり、超えると `E1017` になります。`@requires` の行をすべて真にする引数がない関数は、どの `@ensures` でも `proved` になります（満たす引数があるかは `tsuzuri test --contracts test` の `property gave up: 0 of 100 values were valid` で確かめられます）。`@requires` の評価がトラップしうる引数がある関数は `unsupported` になります。証明しても実行時の検査は取り除きません。
 `tsuzuri doc` と hover は契約の行をシグネチャの下に出し、`api-diff` は `@requires` の追加と `@ensures` の削除を互換のない変更とします。
 
 ### 静的リファインメント契約（`@refines`・`@returns`）
@@ -874,7 +874,7 @@ Simd.sum_lanes shifted
 `Seq<'a>` は、同期的かつ 1 回消費限りの遅延シーケンス（ジェネレータ）型です。常に非 Copy 型であり、`Seq.next sequence` は現在のシーケンスの所有権を消費して、タプル `(Seq<'a> * Maybe<'a>)` を返却します。
 要素が尽きている場合は `None`、次の要素が存在する場合は `Some value` と遷移後の新しいシーケンス状態のペアが返されます。ループ構文 `for pattern in sequence do body` もシーケンスの所有権を 1 回だけ消費し、各ステップで次状態を回収しながらループ本体を実行します。
 `break` や `continue` による脱出規則は通常のループと同一であり、途中で脱出した場合は残された未走査シーケンスおよび未消費要素のメモリが安全に解放されます。なお、シーケンスから取り出した要素が借用参照を含んでいる場合、その参照が元の所有者の生存期間を超えて生存することはできず、イテレーション内のローカル変数への借用をループの外へ持ち出すことは禁止されます。
-配列、連結リスト、文字列、および整数範囲に対する直接の `for` ループは、従来の高効率な専用走査パスが維持されます。ユーザー定義型に対するイテレータ関数をコンパイラが暗黙に探索することはなく、明示的に `for item in Module.iter (&source) do ...` のように記述します。
+配列、連結リスト、文字列、および整数範囲に対する直接の `for` ループは、従来の高効率な専用走査パスが維持されます。ユーザー定義型に対するイテレータ関数をコンパイラが暗黙に探索することはなく、明示的に `for item in Module.iter (ref source) do ...` のように記述します。
 
 ```text
 let sequence = Seq.unfold (\value ->
@@ -940,21 +940,21 @@ for x in range_counter 0 10 do
 
 ```text
 let map = Map.insert 1 "one" (Map.singleton 2 "two")
-let word = Map.at 1 (&map)
+let word = Map.at 1 (ref map)
 assert (word.length == 3)
 let map = Map.remove 2 map
 ```
 
 `Map` モジュールが提供する主な API は以下のとおりです:
-`empty()`、`singleton key value`、`len (&map)`、`is_empty (&map)`、`insert key value map`、`change key f map`、`remove key map`、
-`has key (&map)`、`get key (&map)`、`at key (&map)`、`to_array (&map)`、`keys (&map)`、`values (&map)`、`fold folder initial (&map)`、診断用の `chunk_count (&map)`（エントリを持つチャンクの個数。空なら 0）と `invariants_hold (&map)`（チャンクの規則を満たすか）。
+`empty()`、`singleton key value`、`len (ref map)`、`is_empty (ref map)`、`insert key value map`、`change key f map`、`remove key map`、
+`has key (ref map)`、`get key (ref map)`、`at key (ref map)`、`to_array (ref map)`、`keys (ref map)`、`values (ref map)`、`fold folder initial (ref map)`、診断用の `chunk_count (ref map)`（エントリを持つチャンクの個数。空なら 0）と `invariants_hold (ref map)`（チャンクの規則を満たすか）。
 `get` は Copy 型の値に対して `Maybe<V>` を返し、`at` はキーが存在しない場合に安全にトラップする共有借用参照 `ref V` を返します。`change` は Copy 型の値に対して 1 回の二分探索で既存値（存在すれば `Some v`、なければ `None`）を `f` に渡し、`Some new_val` が返れば挿入またはインプレース置換し、`None` が返れば削除します（PR45）。検索キーは通常の値渡しで渡され、関数呼び出し完了時に安全に解放されます。
 既存のキーと同一のキーに対して `insert` を行った場合は、最初に格納されていたキーの代表値がそのまま維持され、新しく渡されたキーと古い値が解放されて値のみが新しい値へと置換されます（キーが存在しない `remove` はマップを変更せずにそのまま返却します）。
 `to_array` はキーと値の双方に Copy 制約を要求し、`keys` はキーのみ、`values` は値のみに Copy 制約を要求します。`fold` のコールバックシグネチャは `state -> ref K -> ref V -> state` です。
 
 `Set` モジュールが提供する主な API は以下のとおりです:
-`empty()`、`singleton key`、`len`、`is_empty`、`insert key set`、`remove key set`、`contains key (&set)`、
-`to_array (&set)`、`fold folder initial (&set)`、`union left right`、`intersect (&left) (&right)`、`difference (&left) (&right)`、診断用の `chunk_count (&set)` と `invariants_hold (&set)`。
+`empty()`、`singleton key`、`len`、`is_empty`、`insert key set`、`remove key set`、`contains key (ref set)`、
+`to_array (ref set)`、`fold folder initial (ref set)`、`union left right`、`intersect (ref left) (ref right)`、`difference (ref left) (ref right)`、診断用の `chunk_count (ref set)` と `invariants_hold (ref set)`。
 `union` は両方の Set の所有権を消費して統合し、重複キーが存在した場合は左辺側のキー代表値が維持されます。`intersect`、`difference`、および `to_array` は返却配列を構築するためキー型に `Copy` 制約を要求します。
 `fold` のコールバックシグネチャは `state -> ref K -> state` であり、非 Copy なキーに対しても安全に適用可能です。
 
@@ -1184,7 +1184,7 @@ str (HashMap.keys (ref ages))      // [10, 40, 30]
 | 提供 API | 型シグネチャおよび仕様契約 |
 |---|---|
 | `empty()`／`with_cap count` | 空のマップ、または `count` 件まで再確保なしで挿入可能な容量を事前確保したマップを生成（`count` は 0 以上 $2^{60}$ 以下の整数、範囲外はトラップ。0 は `empty()` と同一） |
-| `len (&map)`／`is_empty (&map)` | マップ内の要素数、および空かどうかの真偽値を返却 |
+| `len (ref map)`／`is_empty (ref map)` | マップ内の要素数、および空かどうかの真偽値を返却 |
 | `insert key value map` | マップを消費して更新結果を返却。新しいキーは末尾に追加。`Eq` で等しい既存キーが存在する場合は最初のキー代表値を維持し、新しいキーと古い値を解放して値のみをインプレース置換（順序位置は変更なし） |
 | `insert_mut key value (ref mut map)` | `ref mut HashMap` をインプレース更新し、既存キーを置換した場合は旧値を `Maybe.Some old`、新規挿入なら `Maybe.None` を返却（単一ハッシュ・単一プローブ。A31 により `key`・`value` が保持する借用は `map` の所有者へ記録される） |
 | `remove key map` | マップを消費して結果を返却。キーが存在しなければそのまま返し、存在すればエントリを安全に解放（要素順序への影響は後述） |
@@ -1192,16 +1192,16 @@ str (HashMap.keys (ref ages))      // [10, 40, 30]
 | `clear_mut (ref mut map)`／`reserve_mut additional (ref mut map)` | `clear_mut` は確保済み `entries`／`slots` 容量を維持したまま全エントリを削除して空にする。`reserve_mut` は追加 `additional` 件分の容量をインプレースで事前確保する |
 | `get_or_insert_mut key default (ref mut map)`／`get_or_insert_with_mut key make (ref mut map)`／`get_or_insert_with_ref_mut key make (ref mut map)` | 単一ハッシュ・単一プローブで検索し、キーが存在すれば `make` を評価せず既存値（`_ref_mut` は非 `Copy` 値にも使える `ref 'value`）を返却、不在時のみ 1 回挿入して返却（テーブル拡張時もハッシュ再計算なし）。所有渡し版 `get_or_insert`／`get_or_insert_with` は `(HashMap * 'value)` を返却 |
 | `try_insert key value map` | 単一ハッシュ・単一プローブで所有渡し挿入を行う。キーが存在すればマップを変更せず `(map, existing, false)` を返却、不在時のみ `(key, value)` を挿入して `(map, value, true)` を返却（ノード ID インターン等で 2 回プローブを排除可能） |
-| `has key (&map)`／`get key (&map)`／`at key (&map)` | 検索キーは値渡しで渡され、比較完了時に安全に解放。`get` は `Maybe<V>`（`Copy<V>` 制約が必要）、`at` はキーが存在しない場合にトラップする共有借用参照 `ref V` を返却 |
+| `has key (ref map)`／`get key (ref map)`／`at key (ref map)` | 検索キーは値渡しで渡され、比較完了時に安全に解放。`get` は `Maybe<V>`（`Copy<V>` 制約が必要）、`at` はキーが存在しない場合にトラップする共有借用参照 `ref V` を返却 |
 | `has_ref`／`get_ref`／`at_ref`／`remove_ref` | 上記と同一の操作を、キーを `ref 'key` の共有借用参照で受け取る形式。キーの所有権を手放さずに検索可能であり、`at_ref` の戻り値はマップ自身のみを借用 |
-| `to_array (&map)`／`keys (&map)`／`values (&map)` | 内部走査順序に従った `[(K * V)]`、`[K]`、`[V]` の配列を生成（複製される型に `Copy` 制約を要求） |
-| `fold folder initial (&map)`／`iter (&map)` | `folder` の型は `'state -> ref K -> ref V -> 'state`、`iter` は `Seq<(ref K * ref V)>` を返却（テーブル破損を防ぐためキーの排他借用は提供されない） |
+| `to_array (ref map)`／`keys (ref map)`／`values (ref map)` | 内部走査順序に従った `[(K * V)]`、`[K]`、`[V]` の配列を生成（複製される型に `Copy` 制約を要求） |
+| `fold folder initial (ref map)`／`iter (ref map)` | `folder` の型は `'state -> ref K -> ref V -> 'state`、`iter` は具体 `Iterator` レコード `HashMap.Iter<K, V> { r }` を返却（`Seq` が必要な場合は `Seq.of_iter` を使用。テーブル破損を防ぐためキーの排他借用は提供されない） |
 | `with_seed seed`／`with_cap_seed count seed` | 指定された `seed: i64u` でハッシュ計算を鍵付けしたマップを生成（後述の [seed と HashDoS](#seed-と-hashdos) 参照） |
 | `randomized ()`／`try_randomized ()` | OS の暗号論的乱数によって安全にシード鍵付けされたマップを生成する `IO` アクション（[seed と HashDoS](#seed-と-hashdos) 参照） |
-| `longest_probe (&map)` | 理想のハッシュ位置から最も遠いエントリまでの最大探査距離（空マップでは 0、内部診断用） |
+| `longest_probe (ref map)` | 理想のハッシュ位置から最も遠いエントリまでの最大探査距離（空マップでは 0、内部診断用） |
 | `sip13 key0 key1 word` | `i64u` の 1 ワードに対する SipHash-1-3 を計算して返す純粋関数（シード付きマップが内部で使用するアルゴリズムと同一） |
 
-`HashSet` モジュールも同様に、`empty()`、`with_cap`、`len`、`is_empty`、`insert key set`、`insert_mut key (ref mut set)`（新規追加時 `true`・既存時 `false`）、`remove`、`remove_mut (ref key) (ref mut set)`（削除時 `true`）、`clear_mut (ref mut set)`、`reserve_mut additional (ref mut set)`、`contains key (&set)`、`remove_ref`、`contains_ref`、`to_array`、`fold`、`iter`、`with_seed`、`with_cap_seed`、`randomized`、`try_randomized`、`longest_probe` を備えており、動作契約は `HashMap` と完全に同一です（`fold` のコールバックシグネチャは `'state -> ref K -> 'state`、`iter` は `Seq<ref K>`、`to_array` は `[K]` を返します）。
+`HashSet` モジュールも同様に、`empty()`、`with_cap`、`len`、`is_empty`、`insert key set`、`insert_mut key (ref mut set)`（新規追加時 `true`・既存時 `false`）、`remove`、`remove_mut (ref key) (ref mut set)`（削除時 `true`）、`clear_mut (ref mut set)`、`reserve_mut additional (ref mut set)`、`contains key (ref set)`、`remove_ref`、`contains_ref`、`to_array`、`fold`、`iter`、`with_seed`、`with_cap_seed`、`randomized`、`try_randomized`、`longest_probe` を備えており、動作契約は `HashMap` と完全に同一です（`fold` のコールバックシグネチャは `'state -> ref K -> 'state`、`iter` は具体 `Iterator` レコード `HashSet.Iter<K> { r }`（`Seq` が必要な場合は `Seq.of_iter` を使用）、`to_array` は `[K]` を返します）。
 所有権の管理規則は `Map` と同一です。`insert` や `remove` によって消費されたマップ変数を再利用しようとするとコンパイルエラー `E1012`、`at` による借用参照の生存中にマップ自身を更新・移動しようとすると `E1014`、`at` で得た参照を関数の外側へ返却しようとすると `E1013` エラーとなります。また、キー型に `Hash` または `Eq` インスタンスが定義されていない場合、ならびに `get`、`keys`、`values`、`to_array` において対象型に `Copy` 制約が満たされていない場合は `E1005` エラーとなります。
 
 #### 反復順序
@@ -1255,22 +1255,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-なお、メモリ領域の縮小（`shrink_to_fit`）、集合演算（`union`、`intersect`、`difference`）、`singleton`、`pop`、`retain`、スレッドセーフな並行 HashMap、値の排他借用参照を返すイテレータ、および SIMD 命令を活用したグループ探査機能は現時点で未実装です（`Hash.hash` の出力形式自体は変更されません）。
-`with_seed seed` のmapは、`Hash.hash` の結果を、seed から作った 128 bit の鍵（SplitMix64 の出力二つ）の SipHash-1-3 で混合します。同じ 600 個のキーでの `longest_probe` は、200 個の seed（0〜199）で 2 から 13 でした（実測値で、上限の保証ではありません）。
-これは部分的な防御にすぎません。`Hash.hash` の 64 bit 全体が衝突するキーは seed があっても衝突し（FNV-1a は鍵付きではありません）、seed を攻撃者が予測できないことも前提です。信頼できない入力をキーにするなら、順序付きの `Map`／`Set` を使うか、`randomized` の seed を使ったうえでこの限界を考慮してください。
-seed は反復順序に影響せず、seed 付きのmapの順序は同じ操作列の seed なしと同じです。
-
-`randomized ()`／`try_randomized ()` は OS の乱数（`Random.next_u64`）から seed を作る `IO` アクションで、OS API です。native と `--wasm-host wasi` で使え、既定の wasm32 では `E2000` です。`randomized` は seed を得られないとトラップし、`try_randomized` は `Result<..., Os.Error>` で返します。どちらも、seed を得られなかったときに固定の seed へ黙って切り替えることはしません。既定の wasm32 では、ホストが選んだ seed を `with_seed` に渡してください。
-
-```text
-def main :: unit -> i32 = \() ->
-    let! made = HashMap.randomized ()
-    let filled: HashMap<string, i64> = HashMap.insert "a" 1 made
-    do! IO.puts (str (HashMap.len (ref filled)))
-    0
-```
-
-なお、メモリ領域の縮小（`shrink_to_fit`）、集合演算（`union`、`intersect`、`difference`）、`singleton`、`pop`、`retain`、スレッドセーフな並行 HashMap、値の排他借用参照を返すイテレータ、および SIMD 命令を活用したグループ探査機能は現時点で未実装です（`Hash.hash` の出力形式自体は変更されません）。
+なお、メモリ領域の縮小（`shrink_to_fit`）、集合演算（`union`、`intersect`、`difference`）、`singleton`、`pop`、`retain`、値の排他借用参照を返すイテレータ、および SIMD 命令を活用したグループ探査機能は現時点で未実装です（並行利用には [SyncMap](#syncmap) を使用してください。`Hash.hash` の出力形式自体は変更されません）。
 
 ### PriorityQueue
 
@@ -1278,7 +1263,7 @@ def main :: unit -> i32 = \() ->
 `PriorityQueue<'element, 'priority>` は常に非 Copy のオペークな標準レコードであり、外部からの構築・フィールド参照・パターン分解・更新構文は `E1022`、公開 ABI への export は `E1008` です。モジュール名 `PriorityQueue` は予約済み（`E1011`）です。
 
 - **順序規則**: `Ord<'priority>` に基づく最小値優先（min-heap）です。`NaN` など自己等価性を満たさない優先度は `Vec.sort` および `.NET` と同じくすべての有限・無限値より先に整列し、無限ループや範囲外アクセスを起こしません。
-- **構築と検査**: `empty`（$O(1)$・確保なし）、`with_cap`（負数はトラップ）、`of_array`・`of_seq`（Floyd のボトムアップ法による $O(n)$ 構築）、`len`・`cap`・`is_empty`・`peek`（先頭要素と優先度の共有借用 `Maybe<(ref 'element * ref 'priority)>`）・`iter`（内部配列順の未整列反復 `Seq<(ref 'element * ref 'priority)>`）。
+- **構築と検査**: `empty`（$O(1)$・確保なし）、`with_cap`（負数はトラップ）、`of_array`・`of_seq`（Floyd のボトムアップ法による $O(n)$ 構築）、`len`・`cap`・`is_empty`・`peek`（先頭要素と優先度の共有借用 `Maybe<(ref 'element * ref 'priority)>`）・`iter`（内部配列順の未整列反復 `PriorityQueue.Iter<'element, 'priority> { r }`。`Seq` が必要な場合は `Seq.of_iter` を使用）。
 - **所有渡し版とインプレース版**:
   - 所有渡し版（`push`・`pop`・`pop_push`・`push_pop`・`clear`・`grow`・`shrink`）は非 `Copy` 型やユーザー `Drop` 型を含む任意の `'element`・`'priority` で動作します。`push`・`pop`・`pop_push` は冗長な `Vec.truncate` を省き、フル 4 子内部ノードに対する 2 段トーナメント比較で最小子を選択します。`pop_push` および `push_pop` は単一の `sift_down` のみで先頭置換を完了し、非空時は再確保を行いません（`push_pop` は空または新要素が最小以下のとき即座に返却します）。`clear` は要素を解放しつつ内部バッファ容量を保持します。
   - 排他参照版（`push_mut`・`clear_mut` は任意型、`pop_mut`・`pop_push_mut`・`push_pop_mut`・`grow_mut` は `Copy` 型を対象）は、フル 4 子 2 段トーナメント比較と単一代入の hole sifting によりバッファ容量を保持したまま再確保ゼロで反復利用できます（`clear_mut` も容量を保持します）。
@@ -1288,7 +1273,7 @@ def main :: unit -> i32 = \() ->
 `SmallBytes` および `SmallVec<'a, const N: i64>` は、短いバイト列や少数の要素列を値自身の固定長配列領域にヒープ確保ゼロでインライン保持し、容量を超過した時点で自動的にヒープの `Vec` へ移行（spill）する opt-in 標準コンテナです（C18。標準ライブラリ規約 D-59 に従って対象コンテナを最後の引数に取ります）。どちらも常に非 Copy のオペークな標準レコードであり、外部からの構築・フィールド参照・パターン分解・更新構文は `E1022`、公開 ABI への export は `E1008`、モジュール名 `SmallBytes`・`SmallVec` は予約済み（`E1011`）です。
 
 - **`SmallBytes`**: 0〜30 バイト（`SmallBytes.inline_cap()`）までを内部固定長配列 `[ubyte; 30]` にヒープ確保 0 回で保持し、31 バイト以上で `Vec<ubyte>` へ移行します。構築（`empty`・`of_slice`・`of`・`of_utf8`）、検査（`len`・`cap`・`is_empty`・`is_inline`・`as_slice`・`get`・`at`・`clone`・`to_array`・`to_utf8`）、更新（`push`・`push_mut`・`extend_slice`・`pop`・`pop_mut`・`set`・`set_mut`・`clear`・`clear_mut`）および `Eq`・`Ord`・`Hash`・`Display`・`Default` インスタンスを提供します。`as_slice` はコピー・確保なしで連続する `ref [ubyte]` を返し、インライン状態とヒープ移行後で同一のバイト列であれば `Eq`・`Ord`・`Hash`・`Display` が完全に一致します。
-- **`SmallVec<'a, const N: i64>`**: 長さパラメーター `N`（$0 \le N \le 1024$）個までの `Copy` 要素を `[ 'a; N ]` にヒープ確保 0 回でインライン保持し、超過時は `Vec<'a>` へ移行します。構築（`empty`・`with_fill`・`of_slice`・`of_array`）、検査（`len`・`cap`・`inline_cap`・`is_empty`・`is_inline`・`as_slice`・`get`・`at`・`iter`・`clone`・`to_array`）、更新（`push`・`push_mut`・`extend_slice`・`pop`・`pop_mut`・`set`・`set_mut`・`clear`・`clear_mut`）および `Eq`・`Ord`・`Hash`・`Display`・`Default` インスタンスを提供します。`Default` を持たない `Copy` 型には `with_fill` を使用できます。
+- **`SmallVec<'a, const N: i64>`**: 長さパラメーター `N`（$0 \le N \le 65536$、かつ型レイアウト全体が 64 KiB 以内）個までの `Copy` 要素を `[ 'a; N ]` にヒープ確保 0 回でインライン保持し、超過時は `Vec<'a>` へ移行します。構築（`empty`・`with_fill`・`of_slice`・`of_array`）、検査（`len`・`cap`・`inline_cap`・`is_empty`・`is_inline`・`as_slice`・`get`・`at`・`iter`・`clone`・`to_array`）、更新（`push`・`push_mut`・`extend_slice`・`pop`・`pop_mut`・`set`・`set_mut`・`clear`・`clear_mut`）および `Eq`・`Ord`・`Hash`・`Display`・`Default` インスタンスを提供します。`Default` を持たない `Copy` 型には `with_fill` を使用できます。
 
 ### Arena
 
@@ -1326,7 +1311,7 @@ na.value + nb.value
 | `Arena.remove_owned handle arena` | `own Arena.Handle<'a> -> own Arena<'a> -> (Arena<'a> * Maybe<'a>)` | $O(1)$ | 無変更の arena と `None` |
 | `Arena.update handle change arena` | `own Arena.Handle<'a> -> own ('a -> 'a) -> ref mut Arena<'a> -> unit` | $O(1)$ ＋ `change` | トラップ（`change` 未呼出） |
 | `Arena.update_owned handle change arena` | `own Arena.Handle<'a> -> own ('a -> 'a) -> own Arena<'a> -> Arena<'a>` | $O(1)$ ＋ `change` | トラップ（`change` 未呼出） |
-| `Arena.iter arena` | `ref Arena<'a> -> Seq<(Arena.Handle<'a> * ref 'a)>` | 全体で $O(n)$ | – |
+| `Arena.iter arena` | `ref Arena<'a> -> Arena.Iter<'a> { r }`（`Seq` が必要な場合は `Seq.of_iter` を使用） | 全体で $O(n)$ | – |
 
 ハンドルが有効なのは、同じ arena の中で、`insert`（または `reserve` したハンドルへの `put`）完了後から `remove` されるまでの間だけです。`update`・`update_owned` は同じハンドルを有効なまま保ちます。
 無効とは、ハンドルの arena ID が arena と異なる、添字が slot の範囲外、または slot の世代がハンドルの世代と異なる（削除済み・退役済み・別の値に再利用済み）ことです。`reserve` 直後で `put` 未完了の予約中 slot（内部表現 `position == -2`）は `values`・`owners` に要素を持たず、`contains` は `false`、`get`・`get_mut`・`remove`・`remove_owned` は無変更で `None`、`at`・`at_mut`・`update`・`update_owned` は未初期化メモリを参照せず即座にトラップします。予約したまま `put` せずに `Arena` が解放された場合も、`values` には初期化済み要素のみが密に格納されているため安全に解放されます。
@@ -1641,7 +1626,7 @@ F# にはない `cons`（式の `x :: xs` に当たります）と `copy` も提
 `distinct`、`distinct_by`、`except`、`count_by`、`group_by` はハッシュ表を使い、F# と同じく NaN を 1 つの値として扱います（`HashMap` のキーが自分自身と等しくないときのトラップは、これらの関数では起きません）。自分自身と等しくないキー（NaN、または NaN を含むタプルやレコード）は `Hash.hash` が同じものを同じキーとし、NaN はすべて 1 つのキー、`(0, nan)` と `(1, nan)` は別のキーです。キーは最初に現れた順に並びます。
 `sum` および `product` は数値型専用の集約関数であり、空コレクションに対してはそれぞれ 0 または 1 を返し、浮動小数点数に対しても左から右への厳格な逐次加算・乗算を実行します。整数の `sum`、`sum_by`、`product` は言語の整数演算と同じく桁あふれで折り返し、トラップしません（F# の `sum` と `sum_by` は桁あふれを検査して例外にします）。
 `min` および `max` は、比較によって値の改善が認められた場合にのみ最良値を更新するため、同値の要素、符号付きゼロ（`+0` と `-0`）、および先頭に現れた NaN の順序関係が忠実に維持されます。空のコレクションでは `min`、`max`、`reduce`、`average` などがトラップします。
-`sort`、`rsort`、`sort_by`、`rsort_by`、`sort_with` は新しい配列を返し、`sort_mut`、`sort_by_mut`、`sort_with_mut` は排他スライスをその場で整列します。いずれも安定ソート（同値キーの入力順を保持）であり、`Array`／`List`／`Vec` の整列と `sort_by_mut`／`sort_with_mut` は長さ 16 の小ランに対する安定挿入ソート前処理ののち幅 16, 32, 64, ... のボトムアップ安定マージソートを実行します（`sort_mut` は作業領域なしの幅 1, 2, 4, ... 回転マージ、`sort_by_mut` と `sort_with_mut` は一時配列を使います）。
+`sort`、`rsort`、`sort_by`、`rsort_by`、`sort_with` は新しい配列を返し、`sort_mut`、`sort_by_mut`、`sort_with_mut` は排他スライスをその場で整列します。いずれも安定ソート（同値キーの入力順を保持）です。`Array.sort_mut`・`Vec.sort`・`Vec.sort_range`・`Vec.sort_withr`・`Vec.sort_range_withr` は長さ 20 要素のブロック単位で安定挿入ソートを行ったうえで回転マージ（in-place merge）を行い、作業領域を確保しません。一方、`Array.sort`・`Array.rsort`・`Array.sort_with`・`Array.sort_with_mut`・`Vec.sort_with`・`Vec.sort_range_with`（およびキー配列も確保する `Array.sort_by`・`Array.rsort_by`・`Array.sort_by_mut`）は長さ 16 要素ランの安定挿入ソートとボトムアップマージを用い、入力配列の複製と同サイズの作業配列を確保します。
 `sort_with` の比較関数（comparator）は左右の要素を値で受け取り、負・ゼロ・正の `i64` 値を返します（各比較で左右の要素を 1 回ずつ受け取り、同値の場合は入力順を維持します）。`sort_by`・`rsort_by`・`sort_by_mut` はキー `f x` を各要素につき 1 回だけ計算して、キーの `Ord` で整列します。自分自身と等しくないキー（NaN、および NaN を含むタプルやレコード）は、昇順でも降順でも最後に、入力の順のまま置かれます。
 `f32` および `f64` においては、`sort`、`rsort`、`sort_with`（と `sort_with_mut`）で、比較関数呼び出し後に非数 NaN が通常の数値の後方に整列配置され、NaN 同士の元の入力順序や、デフォルト比較における符号付きゼロの入力順序が安定ソートとして保持されます。`f16`、`f128`、`decimal` の NaN と、`sort_mut` には、この特別扱いはありません。
 `bsearch` は同一の順序関係であらかじめ整列済みのコレクションを入力として要求し、重複要素が存在する場合は先頭の一致インデックスを返します。`Array.bsearch` で NaN（および自分自身と等しくない値）を探索した場合は `None` を返します。
@@ -2345,11 +2330,11 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | 12 | `*`、`/`、`%`（乗算・除算・剰余） |
 | 13 | `**`（べき乗・右結合） |
 | 14 | 数値型キャスト `as Type` |
-| 15 | 単項演算子 `-`、`+`、`!`、`~`、`~~~`、`ref`、`ref mut`、`deref`、`&`、`&mut`、`*` |
+| 15 | 単項演算子 `-`、`+`、`!`、`~`、`~~~`、`ref`、`ref mut`、`deref`（記号形式の `&`、`&mut`、`*` は `E0004`） |
 | 16 | 関数呼び出し、`.field` プロパティアクセス、`[index]` 添字インデックスアクセス、`?.field`・`?[key]` オプショナルチェイニング、`@[container]`・`?@[container]` 後置ルックアップ |
 
-`ref`、`ref mut`、`deref`、ならびに関数引数位置に置かれた `&`、`&mut`、`*` のオペランドは、単一の構文項（順位 16 の後置演算子を含む）として扱われます。
-引数位置における `&` や `*` を二項演算子として意図して記述する場合は、必ず両側に空白を置くか、空白を挟まずに密着させて記述してください（例: `a * b` または `a*b`）。
+`ref`、`ref mut`、`deref` のオペランドは、単一の構文項（順位 16 の後置演算子を含む）として扱われます。
+二項演算子の `&` や `*` は両側に空白を置くか、空白を挟まずに密着させて記述してください（例: `a * b` または `a*b`）。
 
 - 単項プラス `+x` は数値オペランドをそのまま返却します。単項演算子はべき乗 `**` よりも強く結合するため、例えば `-2 ** 2` は `(-2) ** 2` として解釈され、結果は `4` となります。
 - `**` はべき乗演算子であり、右結合であるため `2 ** 3 ** 2` は `2 ** (3 ** 2) = 2 ** 9 = 512` と計算されます。整数型（指数も同一型）、`f32`、`f64`、および `bigint` に対して使用可能であり、組み込み型クラス `Pow` に対応します。

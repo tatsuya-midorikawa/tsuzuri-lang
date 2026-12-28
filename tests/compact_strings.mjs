@@ -1,9 +1,9 @@
-// PM03: the form matrix of the strings. tests/fixtures/compact_strings makes every kind of string
+// PM03/PB44: the string form matrix. tests/fixtures/compact_strings makes every kind of string
 // (literals, concatenations, slices, joins, interpolations, parses, code units, Maybe and Result payloads, map
-// keys) from ten texts in four ways each, and its exports fold the strings into one number. The numbers must
-// be the same in `TSUZURI_STRINGS=utf16` (every string is UTF-16) and `compact` (a string is Latin-1 when its
-// producer can tell), for wasm32 and native, at -O0 and -O3, and no allocation may be left behind (the counting
-// allocator of each build says so after every call).
+// keys) from ten texts in four ways each, and its exports fold the strings into one number. Since PB44 retired
+// the legacy UTF-16-only string mode, compact (Latin-1/UTF-16 adaptive) strings are always used and
+// `TSUZURI_STRINGS` is ignored; the numbers must still match across wasm32 and native, at -O0 and -O3, and no
+// allocation may be left behind (the counting allocator of each build says so after every call).
 //
 //   node tests/compact_strings.mjs [compiler] [--quick]
 //

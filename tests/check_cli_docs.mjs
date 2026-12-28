@@ -17,6 +17,7 @@ import {
     checkCodes,
     checkConstStringFunctions,
     checkStd,
+    checkStdPages,
     checkStdReferences,
     checkVersion,
     documentedCodes,
@@ -114,6 +115,17 @@ test('checkStd looks for each function on its module page', () => {
     // `Sample.bc` does not mention `Sample.b`.
     assert.deepEqual(checkStd({ Sample: [{ name: 'b' }] }, () => 'Use `Sample.bc`.'), ['Sample.b is not mentioned in stdlib/sample.md']);
     assert.deepEqual(checkStd({ Map: [{ name: 'get' }] }, () => 'Use HashMap.get.'), ['Map.get is not mentioned in stdlib/collections/map.md']);
+    assert.deepEqual(
+        checkStdPages((page) => (page === 'stdlib/numeric/int.md' ? '# Int' : null), {
+            Fixed: 'stdlib/numeric/fixed.md',
+            Int: 'stdlib/numeric/int.md',
+            Rational: 'stdlib/numeric/rational.md',
+        }),
+        [
+            'Fixed is listed in STD_PAGES as stdlib/numeric/fixed.md but that file does not exist',
+            'Rational is listed in STD_PAGES as stdlib/numeric/rational.md but that file does not exist',
+        ],
+    );
 });
 test('extractStdReferences collects backtick prose/table refs and filters non-API names', () => {
     const pages = {

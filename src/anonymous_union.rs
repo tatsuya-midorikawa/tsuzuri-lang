@@ -124,8 +124,11 @@ impl Order {
     }
 }
 
-/// The rank of a type's head, in the declaration order of `Type`. `Once`, `ArrayView`, `Length`,
-/// `Reference` and a borrowing `Dyn` are never members; their ranks only keep the order total.
+/// The canonical rank of a type's head (GC07 D1 Option A). Most variants follow `Type`'s
+/// declaration order, while `FnPtr` (25), `FixedPoint` (26), and `Rational` (27) are ranked after
+/// `Shared` (24) to preserve existing `Ord`/`Hash` stability for anonymous unions. `Once`,
+/// `ArrayView`, `Length`, `Reference` and a borrowing `Dyn` are never members; their ranks only
+/// keep the order total.
 fn rank(ty: &Type) -> Option<u8> {
     Some(match ty {
         Type::Error

@@ -1,4 +1,5 @@
-// PM03: the string runtime of `TSUZURI_STRINGS=compact`, called directly with raw length words.
+// PM03/PB44: the compact string runtime (always active since PB44 retired legacy UTF-16-only mode;
+// `TSUZURI_STRINGS` is ignored), called directly with raw length words.
 //
 // The compiler writes the IR of tests/fixtures/compact_strings_raw for wasm32, with and without
 // `--wasm-feature simd128` (which selects the 128-bit vector kernels of the Latin-1 runtime); the IR has

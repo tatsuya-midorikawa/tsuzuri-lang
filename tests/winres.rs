@@ -213,3 +213,24 @@ fn invalid_inputs() {
     let bomb_err = winres::icon(&bomb_ico).unwrap_err();
     assert!(bomb_err.contains("exceeds the 64 MiB limit"), "{bomb_err}");
 }
+
+#[test]
+fn gc07_manifest_example_in_language_spec_matches_fixture() {
+    let spec_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs/language/06-numerics-recursion-abi.md");
+    let spec = std::fs::read_to_string(&spec_path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let start = spec
+        .find("```xml\n<?xml version=\"1.0\"")
+        .expect("manifest xml block in 06-numerics-recursion-abi.md");
+    let body = &spec[start + "```xml\n".len()..];
+    let end = body
+        .find("\n```")
+        .expect("closing fence for manifest xml block");
+    let example = body[..end].trim();
+    let fixture = std::str::from_utf8(APP_MANIFEST)
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(example, fixture.trim());
+}

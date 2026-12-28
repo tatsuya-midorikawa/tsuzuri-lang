@@ -96,7 +96,7 @@ C/C++ を上回る性能や C#/F# 以上の書きやすさは設計目標であ�
 | コンピュテーション式 | `.tc` によるユーザー定義ビルダー（`@alias` による小文字の別名を含む）。明示的ブロックと型推論による暗黙本体。束縛・短絡・分岐・反復を標準の関数呼び出しへ展開。 |
 | 並行処理と並列処理 | `tzroutine { ... }` と `Routine`（M:N のスケジューラー、P の数は `TSUZURI_MAXPROCS`）、借用を共有する子の `Routine.scope`、データ並列の `Parallel.*`、`Channel`・`select`・`WaitGroup`・`ErrGroup`・`Context`・`Mutex`・`Atomic`。macOS では、処理をメインスレッドへ戻す `MainThread.post`・`after` と、メインスレッド専用のハンドル（`extern type main`・`extern class main`）。旧 `task { ... }`・`Task<T>`・`Task.*` は削除済み（`E1040`）。 |
 | モジュール構成 | 1 ファイル = 1 モジュール。同一ディレクトリ内の自動解決と `Main.tz` によるエントリーポイント。ローカルパッケージ、commit 固定の git 依存、自前の index による registry 依存と最小版選択（`Tsuzuri.toml`、`tsuzuri fetch`、`tsuzuri publish`、`Tsuzuri.lock`）。パッケージを 1 つのファイルにまとめる `.tzlib`（`tsuzuri build --emit tzlib`、`path = "vendor/name.tzlib"`）と、その URL・registry での配布（`{ tzlib = "https://...", sha256 = "..." }`、`tsuzuri publish --tzlib-url`）。非推奨アノテーション（`@deprecated`、警告 `W1005`）、公開 API の差分（`tsuzuri api-diff`）と互換性の方針（[docs/stability.md](docs/stability.md)）。 |
-| メモリモデル | 所有権の移動（move）と借用検査（`ref T`／`ref mut T`、Rust 互換の `&T`／`&mut T` も可）。最後の使用と非重複の match 束縛でのコピー省略。明示的なヒープ確保（`new`）とスタック配置の区別。文字列・配列・リスト・環境の自動解放、`instance Drop` による RAII（GC は不使用。共有は明示的な `Rc` / `Arc`）。 |
+| メモリモデル | 所有権の移動（move）と借用検査（`ref T`／`ref mut T`）。最後の使用と非重複の match 束縛でのコピー省略。明示的なヒープ確保（`new`）とスタック配置の区別。文字列・配列・リスト・環境の自動解放、`instance Drop` による RAII（GC は不使用。共有は明示的な `Rc` / `Arc`）。 |
 | 最適化 | 既定で LLVM `-O3`、自動 SIMD 化、基本数値変換の直接 lowering。所有権・借用から証明した内部参照属性、scoped alias、限定した scalar TBAA・値・memory effects の情報を付与（public wrapper・slice ABI は維持）。`--cpu native` によるビルド機向け最適化。直接の自己末尾再帰は `-O0` でもループ化し、同じ再帰グループへの末尾呼び出しは native で保証された末尾呼び出し（`musttail`）。 |
 | 安全性 | ゼロ除算や配列・リスト境界アクセスの実行時検査。LLVM の未定義動作に依存しない数値仕様。`@checked` による整数オーバーフローは `try` で `Result` に変換可能。 |
 | ホスト連携 | スカラー・バッファ・レコードの C ABI 連携および WebAssembly（WASM）のエクスポート／インポート。`extern` のリンク名指定・オペークハンドル・静的コールバック、`@c_layout` レコードの C 構造体としての値渡し、ネイティブのホストリンク。macOS では Objective-C のクラスの型と型付きのメッセージ送信。標準入出力と OS API は `IO`、I/O を待ちながら別の計算を進めるのは tzroutine、UI のイベントループはホスト側に委譲。 |
@@ -123,7 +123,7 @@ def main :: string =
     result
 ```
 
-- **借用と参照外し**: 共有借用は `ref x`、排他借用は `ref mut x`、参照先へのアクセスは `deref r` と記述します。Rust との互換性のため、`&x`／`&mut x`／`*r` や `&T`／`&mut T` という表記も同等に解釈されます。参照に対して再度 `ref` や `ref mut` を適用した場合は一段だけ再借用するため、所有値か参照かによって書き分ける必要はありません。
+- **借用と参照外し**: 共有借用は `ref x`、排他借用は `ref mut x`、参照先へのアクセスは `deref r` と記述します。参照に対して再度 `ref` や `ref mut` を適用した場合は一段だけ再借用するため、所有値か参照かによって書き分ける必要はありません。
 - **Copy と Move**: 数値、真偽値（`bool`）、`unit`、共有参照、関数値は自動的に Copy となります（関数値のコピーには捕捉環境の複製が伴う場合があります）。レコードや配列も、全要素が Copy であれば Copy、非 Copy の要素を含む場合は所有権が移動（move）します。
 - **スタックとヒープのメモリ領域**: `new` を使って生成した値はヒープ、`new` なしで生成して束縛した値はスタック（関数のスタックフレーム）に配置されます。スタック上の値を戻り値やクロージャの捕捉などで関数外へ移動させる際は、その時点で自動的に要素がヒープへ昇格されるため、安全性や意味論が変わることはありません。関数外へ返すことが確定している値は、最初から `new` で生成することでこのコピーを省けます。
   文字列リテラルの連結と長さだけを使う連結の確保は省き、エスケープしない小さな連結・局所の捕捉環境は上限付きのスタック領域を使います。ただし native Windows では、束縛の初期化に使うこの追加領域を安全性のためヒープへ確保します。
@@ -140,7 +140,7 @@ def main :: string =
 let local = [1, 2, 3]            // 要素はスタック（関数のフレーム）に配置
 let text = "hello"               // 静的領域を参照（確保は発生しない）
 let heap = new [1, 2, 3]         // 最初からヒープに確保
-let sized = new [i64](4, i -> i) // 実行時に長さを決定してヒープに確保
+let sized = new [i64](4, \i -> i) // 実行時に長さを決定してヒープに確保
 ```
 
 - **ライフタイムとリソース解放 (RAII)**: 所有者より長く生存する（アウトライブする）参照や、借用中の移動、共有借用と排他借用の競合はコンパイル時に拒否されます。レコードには region を付けた共有・排他の借用フィールド（`ref {r} T`／`ref mut {r} T`）を置けます。レコードや共用体に `instance Drop<T> { fn drop value = ... }` を実装すると、値がスコープを抜ける際や再代入時に自動的に `drop` が一度だけ呼び出されます。ファイルやホストハンドルの確実なクローズに活用できます。`use` 束縛は、対象の値が `Drop` を実装していることを静的に検査します。
@@ -167,7 +167,7 @@ let sized = new [i64](4, i -> i) // 実行時に長さを決定してヒープ�
 
 #### 配列・リスト・コレクション
 
-- **配列 (`[T]`)**: 固定長の連続メモリ領域です。`[1, 2, 3]` のように記述し、生成後の長さや要素は不変です。`ref values[start..end]` で終端を含まない共有スライス（型: `ref [T]`）を作成でき、コピーを発生させずに部分列を読み取れます。動的な初期化には `new [i32](count, i -> i as i32)` を使用します。F# の `Array` モジュールの関数は、F# と同じ名前（snake_case）で、配列を最後の引数にして使えます（F# で配列が最後にない `get`・`sub`・`fold_back` などだけ、F# と引数の順が違います）。詳細は [Array](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/collections/array.md) を参照してください。
+- **配列 (`[T]`)**: 固定長の連続メモリ領域です。`[1, 2, 3]` のように記述し、生成後の長さや要素は不変です。`ref values[start..end]` で終端を含まない共有スライス（型: `ref [T]`）を作成でき、コピーを発生させずに部分列を読み取れます。動的な初期化には `new [i32](count, \i -> i as i32)` を使用します。F# の `Array` モジュールの関数は、F# と同じ名前（snake_case）で、配列を最後の引数にして使えます（F# で配列が最後にない `get`・`sub`・`fold_back` などだけ、F# と引数の順が違います）。詳細は [Array](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/collections/array.md) を参照してください。
 - **連結リスト (`[|T|]`)**: 不変のリストです。リテラルは `[|1, 2, 3|]`、空リストは `[||]` です。F# の `List` モジュールの関数（`List.map`・`List.filter`・`List.fold` など）は、F# と同じ名前（snake_case）で、リストを最後の引数にして使えます（F# でリストが最後にない `fold_back` などだけ、F# と引数の順が違います）。要素は連続した領域（chunk）に並び、一度に作ったリスト（`new`・リテラル・複製）は 1 つの chunk、`List.cons` で伸ばしたリストは chunk の連なりです。要素への添字アクセスは、一度に作ったリストなら $O(1)$、`List.cons` で伸ばしたリストなら先行する chunk の数に比例します。要素数が定数の小さなリストを 1 つの関数の中で作って使って捨てる処理は、以前の node の連結（LLVM が確保を全部消して約 1 ns）より遅くなることがあります（`List.map`・`List.rev`・`List.copy`・`List.cons` の連鎖・文字列のリストで 25〜80 ns）。要素数が実行時に決まるリストは速くなります。詳細は [List](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/collections/list.md) を参照してください。
 - **ベクター (`Vec<T>`)**: 伸縮可能な所有バッファです。.NET の `List<T>` のメンバーの関数が、同じ名前（snake_case）で使えます。引数は .NET の順で、`Vec` は最後に渡すので、`values |> Vec.add 3 |> Vec.sort` のようにパイプでつなげられます。容量の増え方と、範囲外などでのトラップ、`-1` と二分探索の補数の戻り値も .NET と同じです。詳細は [Vec](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/collections/vec.md) を参照してください。
 - **順序付きマップ・セット (`Map<K, V>` / `Set<K>`)**: キーの昇順に並べたエントリを、1,024 エントリ以下では単層のソート済み配列、超過時は 1〜512 エントリのチャンク列で保持する、所有権を消費して更新するコレクションです（木ではありません）。検索は $O(\log n)$ 回の比較（単層時は 1 段の二分探索）、挿入および削除は $O(\log n)$ 回の比較と 1 チャンク内の要素移動（単層時は最大 1,023 エントリ、複数チャンク時は最大 511 エントリ）で動作し、チャンクの分割と併合はチャンク数に比例する移動を伴います。詳細は [Map](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/collections/map.md) / [Set](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/collections/set.md) を参照してください。

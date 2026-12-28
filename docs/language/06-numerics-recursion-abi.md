@@ -75,7 +75,7 @@ CPU の専用拡張命令や SIMD 命令の活用は純粋にコンパイラ内�
   - `as` キャストは実数値ベースの変換を行い、縮小スケール時は最近接偶数丸め、整数への変換時はゼロ方向切り捨て、表現範囲外は最小値／最大値へ飽和、`NaN` は `0` となります。
   - `Display`（`str`）はスケール桁数 $S$ を保持した 10 進文字列（例: `fix64<2>` の `1.2` は `"1.20"`）を出力し、補間書式指定（`f`・`e`・精度・`+`）、`Parse`、`Hash`、`const`／`const def` コンパイル時評価、`Json`（`f64` 非経由の厳密 10 進数値トークン往復）、`Monoids.Sum`／`MaxOf`／`MinOf`、`Tensor`（インメモリ多次元配列）、および `tsuzuri prove`（加減算・比較のビットベクタ検証）に対応します。
   - 公開 C／WASM ABI（`export def`／`extern def`）やスケールメタデータを持たない外部バイナリ形式（`TensorCodec` の `.npy`／Safetensors）では、異なるスケール間の暗黙混同を防止するため直接公開・暗黙変換せず（ABI は `E1008`）、`Fixed.to_raw`／`Fixed.from_raw` で明示的に `i64`／`i128` へ変換して受け渡します。
-- **`std::Fixed` モジュール（opt-in）**: `from_raw`・`to_raw`・`scale`、1 ulp の丸めも許容しない `div_exact`・`mul_exact`・`rescale_exact`（非ゼロ端数・ゼロ除算・オーバーフロー時は `Maybe.None`）、明示丸め `rescale_round_even`・`rescale_trunc`・`mul_trunc`・`div_trunc`、検査／飽和／折り返し算術 `checked_add`・`checked_sub`・`checked_mul`・`checked_div`・`checked_neg`・`saturating_add`・`saturating_sub`・`saturating_mul`・`wrapping_add`・`wrapping_sub`、および `abs`・`min`・`max`・`clamp`・`floor`・`ceil`・`trunc`・`round`・`round_even` を提供します。`floor`・`ceil`・`round`・`round_even`・`mul_trunc`・`div_trunc` で丸め後の結果が $W$-bit の表現範囲を超過したときは、`*`・`/` と同様に $2^W$ モジュロ折り返しとなり、全引数を渡す直接の呼び出し（`|>` パイプを含む）に対して `@checked` スコープ内では `OverflowException` が送出され、`--overflow-report`／`tsuzuri test` では式の先頭位置が検出報告されます（報告の演算名はそれぞれ `floor`・`ceil`・`round`・`round_even`・`mul`・`div`、`div_trunc` のゼロ除算は `IntegerDivisionByZero` でトラップします。関数値として間接的に渡された呼び出しや `abs` の最小値折り返しは対象外です）。
+- **`std::Fixed` モジュール（opt-in）**: `from_raw`・`to_raw`・`scale`、1 ulp の丸めも許容しない `div_exact`・`mul_exact`・`rescale_exact`（非ゼロ端数・ゼロ除算・オーバーフロー時は `Maybe.None`）、明示丸め `rescale_round_even`・`rescale_trunc`・`mul_trunc`・`div_trunc`、検査／飽和／折り返し算術 `checked_add`・`checked_sub`・`checked_mul`・`checked_div`・`checked_neg`・`saturating_add`・`saturating_sub`・`saturating_mul`・`wrapping_add`・`wrapping_sub`、および `abs`・`min`・`max`・`clamp`・`floor`・`ceil`・`trunc`・`round`・`round_even` を提供します。`Fixed.clamp low high value` は引数を**下限・上限・値**の順で受け取り（値・下限・上限の `Int.clamp`・`Math.clamp` とは異なり、D-59 の主語末尾順に従います）、`low > high` の場合は数値ランタイムトラップ（`numeric runtime trap`）を発生させます。`floor`・`ceil`・`round`・`round_even`・`mul_trunc`・`div_trunc` で丸め後の結果が $W$-bit の表現範囲を超過したときは、`*`・`/` と同様に $2^W$ モジュロ折り返しとなり、全引数を渡す直接の呼び出し（`|>` パイプを含む）に対して `@checked` スコープ内では `OverflowException` が送出され、`--overflow-report`／`tsuzuri test` では式の先頭位置が検出報告されます（報告の演算名はそれぞれ `floor`・`ceil`・`round`・`round_even`・`mul`・`div`、`div_trunc` のゼロ除算は `IntegerDivisionByZero` でトラップします。関数値として間接的に渡された呼び出しや `abs` の最小値折り返しは対象外です）。
 
 ### 固定幅有理数プリミティブ型（`r64`・`r128`）と `Rational` モジュール
 
@@ -156,37 +156,41 @@ CPU の専用拡張命令や SIMD 命令の活用は純粋にコンパイラ内�
 
 | 提供 API | 型シグネチャ |
 |---|---|
-| `sqrt`、`floor`、`ceil`、`trunc`、`round`、`round_even`、`abs` | `'a -> 'a` |
+| `sqrt`、`floor`、`ceil`、`trunc`、`round`、`round_even`、`abs`、`sign` | `'a -> 'a` |
 | `min`、`max`、`copysign` | `'a -> 'a -> 'a` |
 | `clamp` | `'a -> 'a -> 'a -> 'a`（値・下限値・上限値） |
 | `fma` | `'a -> 'a -> 'a -> 'a`（乗数・被乗数・加数、単一丸め融合積和） |
-| `is_nan`、`is_infinite`、`is_finite` | `'a -> bool` |
+| `is_nan`、`is_infinite`、`is_finite`、`signbit` | `'a -> bool` |
 | `pi`、`e` | 引数を取らずに対象型の定数を返す関数値（`Math.pi()` のように呼び出す） |
 
 平方根 `sqrt` は対象の型へと正確に最近接偶数丸めを行い、負の有限値および負の無限大に対しては NaN、`sqrt(-0)` に対しては `-0` を返します。
 `floor` は負の無限大方向（切り捨て）、`ceil` は正の無限大方向（切り上げ）、`trunc` はゼロ方向、`round` はちょうど中間の値をゼロから離れる方向（四捨五入）、
 `round_even` は中間の値を最も近い偶数方向へと丸めます（丸め結果が 0 となる場合は元の符号ビットを忠実に保持します）。
-`abs` は符号ビットをクリアし、`copysign` は第 1 引数の絶対値に対して第 2 引数の符号ビットを付与した値を返します。
+`abs` は符号ビットをクリアし、`sign` は負値なら `-1`、ゼロなら同符号の `0`、正値なら `+1`、NaN なら NaN を返します。`signbit` は符号ビットが立っている場合に `true`（`-0.0` でも `true`）を返します。`copysign` は第 1 引数の絶対値に対して第 2 引数の符号ビットを付与した値を返します。
 `min` および `max` は NaN を伝播し、異符号のゼロ同士に対してはそれぞれ `-0` および `+0` を返します。
 `clamp x low high` は `low <= high` が `false` である場合は NaN を返し、それ以外は $\min(\max(x, low), high)$ を計算します。
 数学定数 `pi` および `e` は、十分な精度の 10 進定数データから目的の浮動小数点形式へと 1 回だけ正確に丸められます（引数を伴わない `Math.pi` は定数値ではなく関数ポインタ値となります）。
 
-以下の高度な超越関数群は、`Elementary<'a>` 型クラス制約を通じて `f32` および `f64` に対して提供されています。
+以下の高度な超越関数・分解・剰余関数群は、`Elementary<'a>` 型クラス制約を通じて `f32` および `f64` に対して提供されています（いずれも定義域外やゼロ除算等の例外条件は IEEE 754 どおり NaN または `±inf` を返し、言語トラップは発生しません）。
 
 | 提供 API | 型シグネチャ |
 |---|---|
-| `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`exp`、`exp2`、`log`、`log2`、`log10`、`cbrt` | `'a -> 'a` |
-| `atan2`、`pow`、`hypot` | `'a -> 'a -> 'a`（`atan2` は $y$、$x$ の順序） |
+| `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`sinh`、`cosh`、`tanh`、`asinh`、`acosh`、`atanh`、`sinc`、`degrees`、`radians`、`exp`、`exp2`、`expm1`、`log`、`log2`、`log10`、`log1p`、`cbrt` | `'a -> 'a` |
+| `atan2`、`pow`、`hypot`、`logaddexp`、`logaddexp2`、`fmod`、`floor_div`、`floor_mod`、`ieee_remainder`、`nextafter` | `'a -> 'a -> 'a`（`atan2` は $y$、$x$ の順序） |
+| `modf` | `'a -> ('a * 'a)`（`(小数部, 整数部)` への分解） |
+| `frexp` | `'a -> ('a * i32)`（$x = m \cdot 2^e$ の `(仮数 m, 指数 e)` への分解） |
+| `ldexp` | `'a -> i32 -> 'a`（$x \cdot 2^{\text{exp}}$ の計算） |
 
 精度契約として、最終計算結果の誤差は 1 ulp（Unit in the Last Place）以内に抑えられます（正確丸めとは区別されます）。ただし、`logaddexp` と `logaddexp2` の誤差上限は「結果の 1 ulp と $2^{-59}$ の大きい方」です（結果の絶対値が `f64` で $2^{-7}$ 以上、`f32` で $2^{-36}$ 以上なら 1 ulp 以内）。非 NaN の計算結果は、ネイティブと WASM、`-O0` と `-O3` の最適化レベルの相違によらず、完全に同一のビット列となることが保証されます。
 ホスト OS の C 言語 `libm` には一切依存せず、同梱の musl libc 1.2.5 実装に加え、1 ulp 以内（`logaddexp`・`logaddexp2` は上記上限以内）へ精度を高めた独自の `f64 atan2`・`f32 atan2`・双曲線／逆双曲線関数・`sinc`・`logaddexp`／`logaddexp2` ルーチンが使用されます（コンパイラによる `fast-math`、式の再結合、および暗黙の FMA は厳格に無効化されています）。
 なお、`f16`、`f128`、および decimal 型に対する超越関数呼び出しはコンパイルエラー `E1005` として安全に拒否され、精度の低い `f64` 近似計算へ勝手に置き換えられることはありません。
 
-- 三角関数に対する無限大の入力、`asin` および `acos` に対する定義域外の入力、および対数関数に対する負数の入力は NaN となります（対数関数に対する $\pm 0$ の入力は負の無限大 $-\infty$ を返します）。
-- `sin`、`tan`、`asin`、`atan`、`cbrt` に対する $\pm 0$ は符号を忠実に保持し、`exp` および `exp2` に対する負の無限大は `+0`、正の無限大は正の無限大を返します。
+- 三角関数に対する無限大の入力、`asin` および `acos` に対する `[-1, 1]` 外の入力、`acosh` に対する `x < 1` の入力、`atanh` に対する `|x| > 1` の入力（`atanh(±1)` は `±inf`）、`log`・`log2`・`log10` に対する負数の入力は NaN となります（`log`・`log2`・`log10` に対する $\pm 0$ の入力は負の無限大 $-\infty$ を返します）。`log1p` は `x < -1` で NaN、`x == -1` で `-inf` を返し、$\pm 0$ は次項のとおり符号を保持します。
+- `sin`、`tan`、`asin`、`atan`、`sinh`、`tanh`、`asinh`、`atanh`、`expm1`、`log1p`、`cbrt` に対する $\pm 0$ は符号を忠実に保持します。`cosh(±0)`・`sinc(±0)` は `1`（`sinc(±inf)` は `0`）、`degrees`／`radians` はラジアン⇔度変換、`exp`・`exp2` に対する負の無限大は `+0`、正の無限大は正の無限大を返します。`logaddexp`／`logaddexp2` は中間オーバーフローを防いで $\ln(e^x + e^y)$・$\log_2(2^x + 2^y)$ を計算します。
 - `atan2` は符号付きゼロおよび幾何学的な象限を厳密に保持します（$\text{atan2}(\pm 0, \text{負数})$ は $\pm \pi$、$\text{atan2}(\pm 0, \text{正数})$ は $\pm 0$ を返します）。
 - $\text{pow}(x, \pm 0)$、$\text{pow}(1, \text{NaN})$、および $\text{pow}(-1, \pm\infty)$ は規格どおり厳密に `1` を返します。負の底に対する非整数指数の計算は NaN となります。負のゼロや負の無限大に対する奇数整数の指数は符号を正しく保持します。
 - `hypot` は内部でスケーリングを行い、二乗計算に伴う中間オーバーフローやアンダーフローを完全に回避します（無限大の入力は NaN よりも優先され、正の無限大を返します）。
+- `fmod` はゼロ方向切り捨て商に対する剰余（被除数と同符号、`y == ±0` または `x == ±inf` は NaN）、`floor_div` は床除算商 $\lfloor x / y \rfloor$、`floor_mod` は床除算に基づく剰余（除数と同符号）、`ieee_remainder` は最近接偶数整数商に基づく IEEE 754 `remainder`、`modf` は符号を保持した `(小数部, 整数部)`、`frexp` は $|m| \in [0.5, 1)$（`x == ±0` や非有限値では `m = x, e = 0`）の `(m, e)`、`ldexp` は $x \cdot 2^{\text{exp}}$、`nextafter from toward` は `from` から `toward` 方向の次の表現可能値（同値時は `toward`）を返します。
 
 `Math` モジュールの各種演算自身がヒープメモリを確保することはありません（部分適用された関数ポインタ値が一般的なクロージャ環境を確保する場合を除きます）。
 整数の絶対値を計算したい場合は `Int.abs` を明示的に使用してください。なお、SIMD ベクトルに対する超越関数演算、および実行時の丸めモードの動的変更は現時点でサポートされていません。
@@ -695,7 +699,7 @@ resources = ["dialogs.rc", "prebuilt.res"]
   <asmv3:application><asmv3:windowsSettings>
     <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
     <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
-    <longPathAware xmlns="http://schemas.microsoft-com/SMI/2016/WindowsSettings">true</longPathAware>
+    <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
   </asmv3:windowsSettings></asmv3:application>
 </assembly>
 ```
