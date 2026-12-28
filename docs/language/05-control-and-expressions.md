@@ -1597,7 +1597,7 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 
 標準ライブラリの関数は、その関数が読む・変換する・更新する値（対象）を、最後の引数に取ります。対象は、コレクション（`Array`・`List`・`Vec`・`Map`・`Set`・`HashMap`・`HashSet`・`Arena`・`Seq`・`Iter`・`Gen`）、`Bytes` のバイト列、文字列（`String`・`Utf8String`・`Unicode`、`Regex` の検索対象）、`Maybe`・`Result`・`IO` の値、`Matrix`・`MatrixView`・`Tensor` の view、`Json` の値・ライタ・リーダです。キー、添字、個数、位置、コールバック、区切りのようなほかの引数は、F# または .NET の順のまま、対象の前に並べます（`Map.insert key value map`、`String.sub first count text`、`Maybe.bind f maybe`、`Regex.find_at re start text`）。これで、パイプ `xs |> M.f a` と合成 `M.f a >> M.g b`（`\v -> g (f v)` に展開されます）が、どのモジュールでも同じ形で書けます。`Map`・`Set`・`Option`・`Result` の関数と `String.replicate` に当たる `String.repeat` は、F# と同じ順序です。
 
-- 対象を複数取る関数（`append`・`zip`・`union`・`mul`）は F# の順に並べ、最後の対象が最後の引数です。一方だけを書き換える関数は、書き換えられる方が最後です（`MatrixView.copy_from source target`）。
+- 対象を複数取る関数（`append`・`zip`・`union`・`mul`）は F# の順に並べ、最後の対象が最後の引数です。一方だけを書き換える関数は、書き換えられる方が最後です（`MatrixView.copy_from source target`）。`Vec.append other values` は `values` の末尾へ `other` をつなぐ関数なので、延ばす `values` が最後です。`a |> Vec.append b` は `a`、`b` の順、直接書いた `Vec.append a b` は `b`、`a` の順になります。
 - 対象を持たない関数（`empty`・`init`・`of_array`・`parse` など）は、この規則の外です。借用版の関数（`get_ref`・`foldr` など）は、値渡し版と同じ順序です。
 - 対象は最後に移動または借用されるので、それより前の引数の式は対象を読めます（`Array.write 0 (v[1] * 10) v`）。パイプは対象を先に借りるので、`v |> Array.write 0 (v[1] * 10)` は `E1014` です。
 - `Regex.replace_all` は `re replacement text` の順です。置換文字列とテキストはどちらも `ref string` なので、取り違えても型検査を通ります。`String.replace needle replacement text` も、3 つとも `ref string` です。
