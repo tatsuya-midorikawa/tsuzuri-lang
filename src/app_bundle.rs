@@ -670,40 +670,172 @@ fn copy_file(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the symbolic link at `inside` (the directories from the root of the copied tree to the link)
-/// with the target `target` stays in the tree: a relative path that never climbs above the root.
-fn link_stays_inside(inside: &Path, target: &Path) -> bool {
-    let mut depth = inside.components().count();
-    for component in target.components() {
-        match component {
-            Component::Normal(_) => depth += 1,
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if depth == 0 {
+/// Maximum symbolic-link hops followed by [`link_stays_inside`] before rejecting an acyclic chain.
+const MAX_SYMLINK_HOPS: usize = 32;
+
+/// Whether the symbolic link at `inside` (the directories from `root` to the link) with the target
+/// `target` stays inside `root`: a relative path that never climbs above `root` or jumps to an
+/// absolute path, even when intermediate components are themselves symbolic links inside `root`.
+/// Once a component does not exist under `root`, remaining components are checked by depth alone.
+fn link_stays_inside(root: &Path, inside: &Path, target: &Path) -> bool {
+    enum Step {
+        Normal(OsString),
+        Parent,
+        FinishLink(PathBuf),
+    }
+
+    fn push_steps(path: &Path, stack: &mut Vec<Step>) -> bool {
+        let mut steps = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::Normal(part) => steps.push(Step::Normal(part.to_os_string())),
+                Component::CurDir => {}
+                Component::ParentDir => steps.push(Step::Parent),
+                Component::RootDir | Component::Prefix(_) => return false,
+            }
+        }
+        stack.extend(steps.into_iter().rev());
+        true
+    }
+
+    let mut current: Vec<OsString> = inside
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_os_string()),
+            _ => None,
+        })
+        .collect();
+    let mut stack = Vec::new();
+    if !push_steps(target, &mut stack) {
+        return false;
+    }
+
+    let mut links_followed = 0usize;
+    let mut active = std::collections::HashSet::new();
+    let mut missing = false;
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::FinishLink(path) => {
+                active.remove(&path);
+            }
+            Step::Parent => {
+                if current.pop().is_none() {
                     return false;
                 }
-                depth -= 1;
             }
-            Component::RootDir | Component::Prefix(_) => return false,
+            Step::Normal(part) => {
+                if missing {
+                    current.push(part);
+                    continue;
+                }
+                let mut disk = root.to_path_buf();
+                for segment in &current {
+                    disk.push(segment);
+                }
+                disk.push(&part);
+                match fs::symlink_metadata(&disk) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        if active.contains(&disk) {
+                            return true;
+                        }
+                        links_followed += 1;
+                        if links_followed > MAX_SYMLINK_HOPS {
+                            return false;
+                        }
+                        let Ok(next_target) = fs::read_link(&disk) else {
+                            return false;
+                        };
+                        active.insert(disk.clone());
+                        stack.push(Step::FinishLink(disk));
+                        if !push_steps(&next_target, &mut stack) {
+                            return false;
+                        }
+                    }
+                    Ok(_) => current.push(part),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        missing = true;
+                        current.push(part);
+                    }
+                    Err(_) => return false,
+                }
+            }
         }
     }
     true
 }
 
-/// Copies the file or directory `entry` to `destination`. The top-level path is followed when it is a
-/// symbolic link; inside a directory, a link is copied as the same link when it is relative and stays in
-/// the tree, and is an error otherwise, as is anything that is not a file, a directory or a link.
-fn copy_entry(entry: &Entry, destination: &Path) -> Result<(), Diagnostic> {
-    let metadata =
-        fs::metadata(&entry.source).map_err(|error| unreadable(&entry.relative, error))?;
-    if metadata.is_dir() {
-        copy_tree(entry, &entry.source, destination, Path::new(""), 0)
-    } else {
-        copy_file(&entry.source, destination).map_err(|error| unreadable(&entry.relative, error))
+fn volume_collision_error(first: Option<&Path>, second: &Path) -> Diagnostic {
+    match first {
+        Some(first) => invalid_input(format!(
+            "'{}' and '{}' resolve to the same name on the destination volume; rename one of them",
+            shown(first),
+            shown(second)
+        )),
+        None => invalid_input(format!(
+            "'{}' resolves to the same name as another input on the destination volume; rename one of them",
+            shown(second)
+        )),
     }
 }
 
-fn copy_tree(
+fn map_copy_error(
+    error: io::Error,
+    destination: &Path,
+    relative: &Path,
+    placed: &[(Option<(u64, u64)>, PathBuf)],
+) -> Diagnostic {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        let target_id = file_identity(destination);
+        let first = placed
+            .iter()
+            .find(|(id, _)| target_id.is_some() && *id == target_id)
+            .map(|(_, path)| path.as_path());
+        return volume_collision_error(first, relative);
+    }
+    unreadable(relative, error)
+}
+
+/// Copies a list of `resources` or `embed` entries into `directory`, returning each entry's
+/// destination path. Reports `AlreadyExists` collisions (e.g. case-insensitive or Unicode-equivalent
+/// names on the destination volume) as `E2001` naming both inputs.
+fn copy_entries(entries: &[Entry], directory: &Path) -> Result<Vec<PathBuf>, Diagnostic> {
+    let mut placed: Vec<(Option<(u64, u64)>, PathBuf)> = Vec::with_capacity(entries.len());
+    let mut destinations = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let destination = directory.join(&entry.name);
+        copy_entry(entry, &destination, &placed)?;
+        placed.push((file_identity(&destination), entry.relative.clone()));
+        destinations.push(destination);
+    }
+    Ok(destinations)
+}
+
+/// Copies the file or directory `entry` to `destination`. The top-level path is followed when it is a
+/// symbolic link; inside a directory, a link is copied as the same link when it is relative and stays in
+/// the tree, and is an error otherwise, as is anything that is not a file, a directory or a link.
+fn copy_entry(
+    entry: &Entry,
+    destination: &Path,
+    placed: &[(Option<(u64, u64)>, PathBuf)],
+) -> Result<(), Diagnostic> {
+    let metadata =
+        fs::metadata(&entry.source).map_err(|error| unreadable(&entry.relative, error))?;
+    if metadata.is_dir() {
+        fs::create_dir(destination)
+            .map_err(|error| map_copy_error(error, destination, &entry.relative, placed))?;
+        copy_tree_contents(entry, &entry.source, destination, Path::new(""), 0)
+    } else {
+        copy_file(&entry.source, destination)
+            .map_err(|error| map_copy_error(error, destination, &entry.relative, placed))
+    }
+}
+
+fn copy_tree_contents(
     entry: &Entry,
     source: &Path,
     destination: &Path,
@@ -711,13 +843,6 @@ fn copy_tree(
     depth: usize,
 ) -> Result<(), Diagnostic> {
     let failed = |error: io::Error| unreadable(&entry.relative.join(inside), error);
-    if depth > MAX_TREE_DEPTH {
-        return Err(invalid_input(format!(
-            "'{}' nests directories deeper than {MAX_TREE_DEPTH} levels",
-            shown(&entry.relative)
-        )));
-    }
-    fs::create_dir(destination).map_err(failed)?;
     // The order of a directory listing is the file system's; the copy is the same for any order, and the
     // sort makes the first error the same one on every machine.
     let mut names = Vec::new();
@@ -725,37 +850,50 @@ fn copy_tree(
         names.push(item.map_err(failed)?.file_name());
     }
     names.sort();
+    let mut placed_children: Vec<(Option<(u64, u64)>, PathBuf)> = Vec::with_capacity(names.len());
     for name in names {
         let from = source.join(&name);
         let to = destination.join(&name);
         let within = inside.join(&name);
-        let failed = |error: io::Error| unreadable(&entry.relative.join(&within), error);
-        let kind = fs::symlink_metadata(&from).map_err(failed)?.file_type();
+        let rel_within = entry.relative.join(&within);
+        let failed = |error: io::Error| map_copy_error(error, &to, &rel_within, &placed_children);
+        let kind = fs::symlink_metadata(&from)
+            .map_err(|error| unreadable(&rel_within, error))?
+            .file_type();
         if kind.is_symlink() {
-            let target = fs::read_link(&from).map_err(failed)?;
-            if !link_stays_inside(inside, &target) {
+            let target = fs::read_link(&from).map_err(|error| unreadable(&rel_within, error))?;
+            if !link_stays_inside(&entry.source, inside, &target) {
                 return Err(invalid_input(format!(
                     "the symbolic link '{}' points outside '{}'; a bundle keeps only relative links that stay inside the copied directory",
-                    shown(&entry.relative.join(&within)),
+                    shown(&rel_within),
                     shown(&entry.relative)
                 )));
             }
             #[cfg(unix)]
             std::os::unix::fs::symlink(&target, &to).map_err(failed)?;
             #[cfg(not(unix))]
-            return Err(failed(io::Error::other(
-                "symbolic links are copied only on macOS",
-            )));
+            return Err(unreadable(
+                &rel_within,
+                io::Error::other("symbolic links are copied only on macOS"),
+            ));
         } else if kind.is_dir() {
-            copy_tree(entry, &from, &to, &within, depth + 1)?;
+            if depth + 1 > MAX_TREE_DEPTH {
+                return Err(invalid_input(format!(
+                    "'{}' nests directories deeper than {MAX_TREE_DEPTH} levels",
+                    shown(&entry.relative)
+                )));
+            }
+            fs::create_dir(&to).map_err(failed)?;
+            copy_tree_contents(entry, &from, &to, &within, depth + 1)?;
         } else if kind.is_file() {
             copy_file(&from, &to).map_err(failed)?;
         } else {
             return Err(invalid_input(format!(
                 "'{}' is not a file, a directory or a symbolic link",
-                shown(&entry.relative.join(&within))
+                shown(&rel_within)
             )));
         }
+        placed_children.push((file_identity(&to), rel_within));
     }
     Ok(())
 }
@@ -998,18 +1136,51 @@ impl Outputs {
     }
 }
 
-/// Whether `path` (an output file, which may not exist yet) is a `[macos]` input of the build or lies inside
-/// one: the entitlements, `info_plist`, and each entry of `icon`, `resources` and `embed` (a directory holds
-/// what is below it). Paths are compared after resolving links.
+/// Resolves `path` by canonicalizing its nearest existing ancestor and appending the remaining
+/// non-existent components (normalizing `.` and `..`). This allows checking whether a not-yet-created
+/// output path lies inside a `[macos]` input before creating any parent directories.
+fn resolve_with_existing_ancestor(path: &Path) -> Option<PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut current = abs.as_path();
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(canon) = fs::canonicalize(current) {
+            let mut resolved = canon;
+            for component in tail.into_iter().rev() {
+                match component {
+                    Component::Normal(part) => {
+                        resolved.push(part);
+                        if let Ok(canon) = fs::canonicalize(&resolved) {
+                            resolved = canon;
+                        }
+                    }
+                    Component::CurDir => {}
+                    Component::ParentDir => {
+                        resolved.pop();
+                    }
+                    Component::RootDir | Component::Prefix(_) => {}
+                }
+            }
+            return Some(resolved);
+        }
+        let next = current.parent()?;
+        if let Some(comp) = current.components().next_back() {
+            tail.push(comp);
+        }
+        current = next;
+    }
+}
+
+/// Whether `path` (an output file or bundle, which may not exist yet and whose parent directories may
+/// not exist yet) is a `[macos]` input of the build or lies inside one: the entitlements, `info_plist`,
+/// and each entry of `icon`, `resources` and `embed` (a directory holds what is below it). Paths are
+/// compared after resolving links.
 fn macos_input_holds(inputs: &Inputs, root: &Path, settings: &MacosSettings, path: &Path) -> bool {
-    let target = fs::canonicalize(path).ok().or_else(|| {
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        Some(fs::canonicalize(parent).ok()?.join(path.file_name()?))
-    });
-    let Some(target) = target else {
+    let Some(target) = resolve_with_existing_ancestor(path) else {
         return false;
     };
     inputs
@@ -1347,6 +1518,18 @@ pub fn build_app(
     // The conflicts of `info_plist` are reported before anything is built; the version comes later.
     info_plist(&executable, settings, "0", extra)?;
 
+    // Refuse an output inside a `[macos]` input before creating any parent or temporary directory,
+    // so nothing is created inside a resource/embed directory (and copying cannot recurse into itself).
+    if macos_input_holds(&inputs, &root, settings, output) {
+        return Err(driver_error_of(
+            DiagnosticKind::OutputOverwritesInput,
+            format!(
+                "refusing to write '{}': it is a [macos] input of this build or inside one; choose a different -o path",
+                file_name_of(output)
+            ),
+        ));
+    }
+
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -1377,13 +1560,34 @@ pub fn build_app(
         &executable,
     )?;
 
-    // The executable is built outside the staged bundle: its sidecars (`.dwarf`, `.trap.json`) come next
-    // to it, and a file that is not code in `Contents/MacOS` breaks the signature.
+    // Stage resources and embedded code before building the executable so any invalid entry inside
+    // a copied directory (escaping symlink, unreadable file, FIFO, volume name collision) is reported
+    // before compilation/linking. The executable is built outside the staged bundle so its sidecars
+    // (`.dwarf`, `.trap.json`) never land in `Contents/MacOS`.
     let mut temporary = TemporaryDirectory::new(&parent)?;
+    let contents = Path::new("Contents");
+    let staged_bundle = temporary.path.join(bundle_name);
+    let staged_contents = staged_bundle.join(contents);
+    if !inputs.resources.is_empty() {
+        let directory = staged_contents.join("Resources");
+        create_directories(&directory)?;
+        copy_entries(&inputs.resources, &directory)?;
+    }
+    let mut nested = Vec::new();
+    if !inputs.embed.is_empty() {
+        let directory = staged_contents.join("Frameworks");
+        create_directories(&directory)?;
+        let destinations = copy_entries(&inputs.embed, &directory)?;
+        for (entry, destination) in inputs.embed.iter().zip(destinations) {
+            // The code inside a framework first, deepest first, so that each signature covers signed code.
+            nested.extend(entry.nested.iter().map(|inside| destination.join(inside)));
+            nested.push(destination);
+        }
+    }
+
     let build = temporary.path.join("build");
     create_directories(&build)?;
     let program = build.join("program");
-    let contents = Path::new("Contents");
     let final_program = outputs
         .bundle
         .join(contents)
@@ -1414,8 +1618,6 @@ pub fn build_app(
         extra,
     )?;
 
-    let staged_bundle = temporary.path.join(bundle_name);
-    let staged_contents = staged_bundle.join(contents);
     let code = staged_contents.join("MacOS");
     create_directories(&code)?;
     let staged_program = code.join(&executable);
@@ -1426,25 +1628,6 @@ pub fn build_app(
         &plist::write(&Value::Dict(info)),
     )?;
     write_file(&staged_contents.join("PkgInfo"), b"APPL????")?;
-    if !inputs.resources.is_empty() {
-        let directory = staged_contents.join("Resources");
-        create_directories(&directory)?;
-        for entry in &inputs.resources {
-            copy_entry(entry, &directory.join(&entry.name))?;
-        }
-    }
-    let mut nested = Vec::new();
-    if !inputs.embed.is_empty() {
-        let directory = staged_contents.join("Frameworks");
-        create_directories(&directory)?;
-        for entry in &inputs.embed {
-            let destination = directory.join(&entry.name);
-            copy_entry(entry, &destination)?;
-            // The code inside a framework first, deepest first, so that each signature covers signed code.
-            nested.extend(entry.nested.iter().map(|inside| destination.join(inside)));
-            nested.push(destination);
-        }
-    }
 
     let mut staged = Vec::new();
     let staged_dsym = match &outputs.dsym {
@@ -1520,8 +1703,27 @@ mod tests {
 
     #[test]
     fn links_stay_inside_the_copied_tree() {
+        let root = std::env::temp_dir().join(format!("tsuzuri-gc13-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("Versions/A")).unwrap();
+        fs::write(root.join("Versions/A/Foo"), b"bin").unwrap();
+        fs::create_dir_all(root.join("d")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // Framework-style internal chain: Versions/Current -> A, Foo -> Versions/Current/Foo.
+            symlink("A", root.join("Versions/Current")).unwrap();
+            // Symlink-chain escape: d/up -> .., then d/up/../secret.txt leaves root.
+            symlink("..", root.join("d/up")).unwrap();
+            // Indirect absolute escape: abs -> /etc/hosts.
+            symlink("/etc/hosts", root.join("abs")).unwrap();
+            // Internal cycle: cyc_a -> cyc_b, cyc_b -> cyc_a (never leaves root).
+            symlink("cyc_b", root.join("cyc_a")).unwrap();
+            symlink("cyc_a", root.join("cyc_b")).unwrap();
+        }
+
         let inside = |directory: &str, target: &str| {
-            link_stays_inside(Path::new(directory), Path::new(target))
+            link_stays_inside(&root, Path::new(directory), Path::new(target))
         };
         assert!(inside("", "A"));
         assert!(inside("Versions", "A"));
@@ -1533,6 +1735,21 @@ mod tests {
         assert!(!inside("Versions", "/usr/lib/libz.dylib"));
         // A link that leaves and comes back is refused: the name outside the tree is not ours.
         assert!(!inside("", "../Foo.framework/Foo"));
+        #[cfg(unix)]
+        {
+            // GC13 B: following d/up -> .. climbs to root, so the next `..` escapes root.
+            assert!(!inside("", "d/up/../secret.txt"));
+            assert!(!inside("d", "up/../secret.txt"));
+            // Reaching root itself through an internal symlink stays inside.
+            assert!(inside("", "d/up"));
+            assert!(inside("", "d/up/Versions/Current/Foo"));
+            // Following a symlink to an absolute path escapes root.
+            assert!(!inside("", "abs"));
+            // An internal symlink cycle stops at MAX_SYMLINK_HOPS without escaping root.
+            assert!(inside("", "cyc_a"));
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1775,6 +1992,56 @@ mod tests {
         assert!(stale_lock.exists());
         drop(recovered);
         assert!(!stale_lock.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn link_stays_inside_distinguishes_cycles_from_long_acyclic_chains() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "tsuzuri-link-stays-inside-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("sub")).unwrap();
+
+        // Genuine internal cycle: cannot resolve past the cycle to reach trailing `..`.
+        symlink("b", root.join("a")).unwrap();
+        symlink("a", root.join("b")).unwrap();
+        assert!(link_stays_inside(
+            &root,
+            Path::new(""),
+            Path::new("a/../../secret")
+        ));
+
+        // 33-hop finite chain exceeding MAX_SYMLINK_HOPS: fail closed before trailing `..`.
+        for i in 0..=MAX_SYMLINK_HOPS {
+            let next = if i == MAX_SYMLINK_HOPS {
+                "sub".to_string()
+            } else {
+                format!("chain_{}", i + 1)
+            };
+            symlink(next, root.join(format!("chain_{i}"))).unwrap();
+        }
+        assert!(!link_stays_inside(
+            &root,
+            Path::new(""),
+            Path::new("chain_0/../../secret")
+        ));
+
+        // Repeated non-cyclic link (`dot -> .`): must not be mistaken for a cycle.
+        symlink(".", root.join("dot")).unwrap();
+        assert!(!link_stays_inside(
+            &root,
+            Path::new(""),
+            Path::new("dot/dot/../../secret")
+        ));
 
         let _ = fs::remove_dir_all(&root);
     }

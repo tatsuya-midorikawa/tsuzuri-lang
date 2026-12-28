@@ -290,6 +290,25 @@ try {
       // The failed build left the bundle of the build before.
       verified(bundle);
       assert.ok(!existsSync(join(resources, "help", "Outside.txt")));
+
+      // GC13 B: a relative symlink chain that climbs outside the copied directory via another
+      // internal symlink (res/d/up -> .., res/leak -> d/up/../secret.txt) is rejected with E2001.
+      const chainRoot = join(scratch, "gc13-chain");
+      const chainRes = join(chainRoot, "res");
+      const chainProj = join(chainRoot, "proj");
+      mkdirSync(join(chainRes, "d"), { recursive: true });
+      mkdirSync(chainProj, { recursive: true });
+      writeFileSync(join(chainRoot, "secret.txt"), "outside\n");
+      symlinkSync("..", join(chainRes, "d", "up"));
+      symlinkSync("d/up/../secret.txt", join(chainRes, "leak"));
+      writeFileSync(join(chainProj, "Tsuzuri.toml"), PACKAGE + '[macos]\nbundle_id = "dev.example.chain"\nresources = ["../res"]\n');
+      writeFileSync(join(chainProj, "Main.tz"), "def main :: unit -> i32 = \\() -> 0i32\n");
+      const chainMsg = rejected(
+        ["build", chainProj, "--emit", "app", "-O0", "-l", "tz_no_such_library", "-o", join(chainRoot, "out", "Chain.app")],
+        "E2001",
+        "macos_bundle_input_invalid",
+      );
+      assert.match(chainMsg, /symbolic link '\.\.\/res\/leak' points outside '\.\.\/res'/);
     }
 
     // E4 and E7: embedded code is signed from the inside, and `--rpath` lets the executable load it.
@@ -572,6 +591,95 @@ try {
       writeFileSync(join(inside, "Contents", "Info.plist"), plist("<dict><key>CFBundleIdentifier</key><string>dev.example.inside</string><key>CFBundleExecutable</key><string>Inside</string></dict>"));
       rejected(["build", inside, "--emit", "app", "-O0", "-o", inside], "E2003", "output_overwrites_input");
       assert.ok(existsSync(join(inside, "Main.tz")));
+
+      // GC13 A: errors inside `resources` directories are reported before linking (-l tz_no_such_library
+      // must fail with E2001 rather than E2002), and outputs inside a resource directory fail with E2003
+      // before creating any subdirectory or temp directory inside it.
+      const gc13Hosts = project('[macos]\nbundle_id = "dev.example.gc13"\nresources = ["assets"]\n');
+      mkdirSync(join(gc13Hosts, "assets"), { recursive: true });
+      symlinkSync("/etc/hosts", join(gc13Hosts, "assets", "hosts"));
+      assert.match(
+        rejected(
+          ["build", gc13Hosts, "--emit", "app", "-O0", "-l", "tz_no_such_library", "-o", join(scratch, "gc13-hosts", "In.app")],
+          "E2001",
+          "macos_bundle_input_invalid",
+        ),
+        /symbolic link 'assets\/hosts' points outside 'assets'/,
+      );
+
+      const gc13NoPerm = project('[macos]\nbundle_id = "dev.example.gc13"\nresources = ["assets"]\n');
+      mkdirSync(join(gc13NoPerm, "assets"), { recursive: true });
+      const unreadableFile = join(gc13NoPerm, "assets", "a.txt");
+      writeFileSync(unreadableFile, "secret\n");
+      chmodSync(unreadableFile, 0o000);
+      try {
+        if (process.getuid && process.getuid() !== 0) {
+          assert.match(
+            rejected(
+              ["build", gc13NoPerm, "--emit", "app", "-O0", "-l", "tz_no_such_library", "-o", join(scratch, "gc13-noperm", "In.app")],
+              "E2001",
+              "io_failure",
+            ),
+            /cannot read macOS bundle input 'assets\/a\.txt'/,
+          );
+        }
+      } finally {
+        chmodSync(unreadableFile, 0o644);
+      }
+
+      const gc13Pipe = project('[macos]\nbundle_id = "dev.example.gc13"\nresources = ["assets"]\n');
+      mkdirSync(join(gc13Pipe, "assets"), { recursive: true });
+      must("mkfifo", [join(gc13Pipe, "assets", "pipe")]);
+      assert.match(
+        rejected(
+          ["build", gc13Pipe, "--emit", "app", "-O0", "-l", "tz_no_such_library", "-o", join(scratch, "gc13-pipe", "In.app")],
+          "E2001",
+          "macos_bundle_input_invalid",
+        ),
+        /'assets\/pipe' is not a file, a directory or a symbolic link/,
+      );
+
+      // Volume-level name collision (É.txt vs é.txt on case-insensitive APFS) reports E2001 naming both inputs.
+      const gc13Case = project('[macos]\nbundle_id = "dev.example.gc13"\nresources = ["r1/\u00C9.txt", "r2/\u00E9.txt"]\n');
+      mkdirSync(join(gc13Case, "r1"), { recursive: true });
+      mkdirSync(join(gc13Case, "r2"), { recursive: true });
+      writeFileSync(join(gc13Case, "r1", "\u00C9.txt"), "upper\n");
+      writeFileSync(join(gc13Case, "r2", "\u00E9.txt"), "lower\n");
+      // Only assert collision when the scratch volume actually folds É.txt and é.txt to the same entry.
+      const probeDir = join(scratch, "gc13-case-probe");
+      mkdirSync(probeDir, { recursive: true });
+      writeFileSync(join(probeDir, "\u00C9.txt"), "a");
+      if (existsSync(join(probeDir, "\u00E9.txt"))) {
+        const collideMsg = rejected(
+          ["build", gc13Case, "--emit", "app", "-O0", "-l", "tz_no_such_library", "-o", join(scratch, "gc13-case", "In.app")],
+          "E2001",
+          "macos_bundle_input_invalid",
+        );
+        assert.ok(
+          collideMsg.includes("r1/\u00C9.txt") && collideMsg.includes("r2/\u00E9.txt"),
+          `expected both colliding paths in message, got: ${collideMsg}`,
+        );
+      }
+
+      // Output directly inside or in a not-yet-created subdirectory of a resource directory fails with E2003
+      // and leaves nothing inside `assets`.
+      const gc13OutIn = project('[macos]\nbundle_id = "dev.example.gc13"\nresources = ["assets"]\n');
+      const gc13Assets = join(gc13OutIn, "assets");
+      mkdirSync(gc13Assets, { recursive: true });
+      writeFileSync(join(gc13Assets, "keep.txt"), "ok\n");
+      const beforeAssets = readdirSync(gc13Assets).sort();
+      rejected(
+        ["build", gc13OutIn, "--emit", "app", "-O0", "-o", join(gc13Assets, "In.app")],
+        "E2003",
+        "output_overwrites_input",
+      );
+      assert.deepEqual(readdirSync(gc13Assets).sort(), beforeAssets);
+      rejected(
+        ["build", gc13OutIn, "--emit", "app", "-O0", "-o", join(gc13Assets, "new", "In.app")],
+        "E2003",
+        "output_overwrites_input",
+      );
+      assert.deepEqual(readdirSync(gc13Assets).sort(), beforeAssets);
     }
     console.log("macOS application bundles: bundle stage passed");
   }
