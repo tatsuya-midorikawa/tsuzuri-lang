@@ -4975,9 +4975,90 @@ fn cli(
     // KG manifest parsing when the KG marker/manifest stat fingerprints already confirm freshness.
     let frontend_settings = arguments.input_frontend_settings(program_arguments.is_some());
     let mut pending_input_key: Option<String> = None;
+    let mut pending_check_key: Option<String> = None;
     let mut deferred_failed_run: Option<Box<driver::FailedCachedRun>> = None;
     let mut kg_notice = None;
     let mut plan: Option<tsuzuri::kg::build::Plan> = None;
+    let can_use_check_input_cache = arguments.action == Action::Check
+        && arguments.options.cache
+        && arguments.contract_mode() != ContractMode::Prove
+        && arguments.report.is_none();
+    if can_use_check_input_cache {
+        match driver::lookup_pre_analysis_check_cache(&project, kind, frontend_settings) {
+            driver::PreAnalysisCheckLookup::Hit(hit) => {
+                let hit_input_key = hit.input_key().to_owned();
+                let mut kg_fresh_hit = false;
+                let mut kg_refresh_dir = None;
+                let kg_plan = match &kg_settings {
+                    Some(settings) if settings.wants(&project) => {
+                        let kg_dir = settings.directory(&project);
+                        match tsuzuri::kg::build::protect(&kg_dir, &project) {
+                            Err(error) => {
+                                kg_notice = Some(tsuzuri::kg::build::notice(&error));
+                                tsuzuri::kg::build::Plan::Off
+                            }
+                            Ok(()) if hit.kg_matches_fresh(&kg_dir) => {
+                                kg_fresh_hit = true;
+                                tsuzuri::kg::build::Plan::Fresh
+                            }
+                            Ok(()) => {
+                                match tsuzuri::kg::build::target_for(&kg_dir, &project, false) {
+                                    Ok(p) => {
+                                        if matches!(p, tsuzuri::kg::build::Plan::Fresh) {
+                                            kg_refresh_dir = Some(kg_dir);
+                                        }
+                                        p
+                                    }
+                                    Err(error) => {
+                                        kg_notice = Some(tsuzuri::kg::build::notice(&error));
+                                        tsuzuri::kg::build::Plan::Off
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => tsuzuri::kg::build::Plan::Off,
+                };
+                if kg_notice.is_none()
+                    && matches!(
+                        kg_plan,
+                        tsuzuri::kg::build::Plan::Off | tsuzuri::kg::build::Plan::Fresh
+                    )
+                {
+                    if !kg_fresh_hit && let Some(kg_dir) = kg_refresh_dir.as_deref() {
+                        let hash =
+                            tsuzuri::kg::input::hex(&tsuzuri::kg::input::source_hash(&project));
+                        driver::record_pre_analysis_check_cache(
+                            &hit_input_key,
+                            hit.warnings_text.clone(),
+                            hit.warnings_json.clone(),
+                            hit.has_warnings,
+                            Some((kg_dir, hash.as_str())),
+                        );
+                    }
+                    let rendered_warnings = if arguments.json {
+                        &hit.warnings_json
+                    } else {
+                        &hit.warnings_text
+                    };
+                    if !rendered_warnings.is_empty() {
+                        let _ = err.write_all(rendered_warnings.as_bytes());
+                    }
+                    if arguments.deny_warnings && hit.has_warnings {
+                        return EXIT_FAILURE;
+                    }
+                    return EXIT_SUCCESS;
+                }
+                if matches!(kg_plan, tsuzuri::kg::build::Plan::Build(_)) {
+                    pending_check_key = Some(hit_input_key);
+                }
+                plan = Some(kg_plan);
+            }
+            driver::PreAnalysisCheckLookup::Miss { input_key } => {
+                pending_check_key = input_key;
+            }
+        }
+    }
     let can_use_input_cache = matches!(arguments.action, Action::Build | Action::Run)
         && arguments.options.cache
         && matches!(arguments.profile, driver::Profile::None)
@@ -5269,11 +5350,46 @@ fn cli(
             .chain(unwraps),
         0,
     );
+    let record_check_cache = |check_key: &Option<String>, kg_notice: &Option<String>| {
+        if let Some(check_key) = check_key {
+            let (warnings_text, warnings_json) = if warnings.is_empty() {
+                (String::new(), String::new())
+            } else {
+                let mut text_buf = Vec::new();
+                write_diagnostics(&mut text_buf, &warnings, &project, false);
+                let mut json_buf = Vec::new();
+                write_diagnostics(&mut json_buf, &warnings, &project, true);
+                (
+                    String::from_utf8_lossy(&text_buf).into_owned(),
+                    String::from_utf8_lossy(&json_buf).into_owned(),
+                )
+            };
+            let kg_fresh_expected = kg_settings
+                .as_ref()
+                .filter(|settings| kg_notice.is_none() && settings.wants(&project))
+                .map(|settings| {
+                    (
+                        settings.directory(&project),
+                        tsuzuri::kg::input::hex(&tsuzuri::kg::input::source_hash(&project)),
+                    )
+                });
+            driver::record_pre_analysis_check_cache(
+                check_key,
+                warnings_text,
+                warnings_json,
+                !warnings.is_empty(),
+                kg_fresh_expected
+                    .as_ref()
+                    .map(|(dir, hash)| (dir.as_path(), hash.as_str())),
+            );
+        }
+    };
     write_diagnostics(err, &warnings, &project, arguments.json);
     if arguments.deny_warnings && !warnings.is_empty() {
         if let Some(pending) = pending {
             kg_notice = tsuzuri::kg::build::complete(pending, &project, Ok(&module));
         }
+        record_check_cache(&pending_check_key, &kg_notice);
         write_messages(err, kg_notice.as_slice(), arguments.json);
         return EXIT_FAILURE;
     }
@@ -5405,6 +5521,7 @@ fn cli(
     };
     match result {
         Ok(messages) => {
+            record_check_cache(&pending_check_key, &kg_notice);
             if let (Some(input_key), Some(artifact_key)) =
                 (&pending_input_key, driver::take_last_artifact_key())
             {
