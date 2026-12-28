@@ -126,8 +126,9 @@ private def smooth_factors :: own i64 -> Maybe<[i64]> = \n ->
 // `value` doubled until it is at least `least`.
 private def rec doubled_to :: own i64 -> own i64 -> i64 = \least value -> if value < least then doubled_to least (value * 2) else value
 
-// The smallest `2^a 3^b 5^c` that is at least `least` (`least >= 1`).
+// The smallest `2^a 3^b 5^c` that is at least `least` (`1 <= least <= 2^61`).
 private def next_smooth :: own i64 -> i64 = \least ->
+    assert (least >= 1 && least <= 2305843009213693952)
     let mut best = doubled_to least 1
     let mut five = 1
     while five < best do
@@ -773,6 +774,18 @@ private def make_real_plan :: Elementary<'a> => own bool -> own Norm -> own i64 
     else
         RealPlan { n: n, even: false, inner: make_plan inverse one true n, roots: [], scale: scale }
 
+private def is_finite_float :: Elementary<'a> => own 'a -> bool = \x -> x - x == (0.0 as 'a)
+
+private def half_sum :: Elementary<'a> => own 'a -> own 'a -> 'a = \a b ->
+    let s = a + b
+    if is_finite_float s || !(is_finite_float a) || !(is_finite_float b) then (0.5 as 'a) * s
+    else (0.5 as 'a) * a + (0.5 as 'a) * b
+
+private def half_diff :: Elementary<'a> => own 'a -> own 'a -> 'a = \a b ->
+    let d = a - b
+    if is_finite_float d || !(is_finite_float a) || !(is_finite_float b) then (0.5 as 'a) * d
+    else (0.5 as 'a) * a - (0.5 as 'a) * b
+
 // The first `n / 2 + 1` terms of the transform of every real line of `source` (dense, `shape`) along `axis`.
 // An even length packs the line into `n / 2` complex values `x[2j] + i x[2j+1]`, transforms them and
 // separates the transforms of the even and the odd samples; an odd length transforms the line as complex.
@@ -789,6 +802,8 @@ private def real_forward :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
     let mut work = new [Complex<'a>](work_length (ref plan.inner), \_ -> zero)
     let scale = plan.scale
     let half_scale = (0.5 as 'a) * scale
+    let quarter = 0.25 as 'a
+    let twice = (2.0 as 'a) * scale
     for block in 0i64 ..< outer do
         for inner in 0i64 ..< stride do
             let origin = block * n * stride + inner
@@ -798,6 +813,7 @@ private def real_forward :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                 for j in 0i64 ..< half do
                     packed[j] = Complex { re: source[origin + 2 * j * stride], im: source[origin + (2 * j + 1) * stride] }
                 line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
+                let mut overflowed = false
                 for k in 0i64 ..= half do
                     let zk = packed[if k == half then 0 else k]
                     let zc = packed[if k == 0 then 0 else half - k]
@@ -808,7 +824,46 @@ private def real_forward :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                     let w = plan.roots[k]
                     let pr = w.re * dr - w.im * di
                     let pi = w.re * di + w.im * dr
-                    out[dest + k * stride] = Complex { re: (er + pi) * half_scale, im: (ei - pr) * half_scale }
+                    let mut out_re = (er + pi) * half_scale
+                    let mut out_im = (ei - pr) * half_scale
+                    if (!(is_finite_float out_re) || !(is_finite_float out_im)) && is_finite_float zk.re && is_finite_float zk.im && is_finite_float zc.re && is_finite_float zc.im then
+                        let er_h = half_sum zk.re zc.re
+                        let ei_h = half_diff zk.im zc.im
+                        let dr_h = half_diff zk.re zc.re
+                        let di_h = half_sum zk.im zc.im
+                        let pr_h = w.re * dr_h - w.im * di_h
+                        let pi_h = w.re * di_h + w.im * dr_h
+                        let re_sum = er_h + pi_h
+                        let im_sum = ei_h - pr_h
+                        if !(is_finite_float out_re) then
+                            out_re = if is_finite_float re_sum || !(is_finite_float er_h) || !(is_finite_float pi_h) then re_sum * scale else (er_h * scale) + (pi_h * scale)
+                        if !(is_finite_float out_im) then
+                            out_im = if is_finite_float im_sum || !(is_finite_float ei_h) || !(is_finite_float pr_h) then im_sum * scale else (ei_h * scale) - (pr_h * scale)
+                    out[dest + k * stride] = Complex { re: out_re, im: out_im }
+                    if !(is_finite_float out_re) || !(is_finite_float out_im) then overflowed = true
+                if overflowed then
+                    let mut all_finite = true
+                    for j in 0i64 ..< n do
+                        if !(is_finite_float source[origin + j * stride]) then all_finite = false
+                    if all_finite then
+                        for j in 0i64 ..< half do
+                            packed[j] = Complex { re: quarter * source[origin + 2 * j * stride], im: quarter * source[origin + (2 * j + 1) * stride] }
+                        line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
+                        for k in 0i64 ..= half do
+                            let cur = out[dest + k * stride]
+                            if !(is_finite_float cur.re) || !(is_finite_float cur.im) then
+                                let zk = packed[if k == half then 0 else k]
+                                let zc = packed[if k == 0 then 0 else half - k]
+                                let er = zk.re + zc.re
+                                let ei = zk.im - zc.im
+                                let dr = zk.re - zc.re
+                                let di = zk.im + zc.im
+                                let w = plan.roots[k]
+                                let pr = w.re * dr - w.im * di
+                                let pi = w.re * di + w.im * dr
+                                let next_re = if is_finite_float cur.re then cur.re else (er + pi) * twice
+                                let next_im = if is_finite_float cur.im then cur.im else (ei - pr) * twice
+                                out[dest + k * stride] = Complex { re: next_re, im: next_im }
             else
                 for j in 0i64 ..< n do
                     packed[j] = Complex { re: source[origin + j * stride], im: 0.0 as 'a }
@@ -833,15 +888,17 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
     let mut packed = new [Complex<'a>](plan.inner.n, \_ -> zero)
     let mut work = new [Complex<'a>](work_length (ref plan.inner), \_ -> zero)
     let scale = plan.scale
+    let half_one = 0.5 as 'a
+    let twice = (2.0 as 'a) * scale
     for block in 0i64 ..< outer do
         for inner in 0i64 ..< stride do
             let origin = block * kept * stride + inner
             let dest = block * n * stride + inner
             if plan.even then
                 let half = n / 2
-                let first = source[origin].re
-                let last = source[origin + half * stride].re
-                packed[0] = Complex { re: first + last, im: first - last }
+                let f0 = source[origin].re
+                let fl = source[origin + half * stride].re
+                packed[0] = Complex { re: f0 + fl, im: f0 - fl }
                 for k in 1i64 ..< half do
                     let a = source[origin + k * stride]
                     let b = source[origin + (half - k) * stride]
@@ -854,10 +911,41 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                     let odd_im = di * w.re - dr * w.im
                     packed[k] = Complex { re: sr - odd_im, im: si + odd_re }
                 line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
+                let mut overflowed = false
                 for j in 0i64 ..< half do
                     let z = packed[j]
-                    out[dest + 2 * j * stride] = z.re * scale
-                    out[dest + (2 * j + 1) * stride] = z.im * scale
+                    let even_out = z.re * scale
+                    let odd_out = z.im * scale
+                    out[dest + 2 * j * stride] = even_out
+                    out[dest + (2 * j + 1) * stride] = odd_out
+                    if !(is_finite_float even_out) || !(is_finite_float odd_out) then overflowed = true
+                if overflowed then
+                    let mut all_finite = is_finite_float f0 && is_finite_float fl
+                    for k in 1i64 ..< half do
+                        let a = source[origin + k * stride]
+                        if !(is_finite_float a.re) || !(is_finite_float a.im) then all_finite = false
+                    if all_finite then
+                        let first = half_one * f0
+                        let last = half_one * fl
+                        packed[0] = Complex { re: first + last, im: first - last }
+                        for k in 1i64 ..< half do
+                            let a = source[origin + k * stride]
+                            let b = source[origin + (half - k) * stride]
+                            let sr = half_one * a.re + half_one * b.re
+                            let si = half_one * a.im - half_one * b.im
+                            let dr = half_one * a.re - half_one * b.re
+                            let di = half_one * a.im + half_one * b.im
+                            let w = plan.roots[k]
+                            let odd_re = dr * w.re + di * w.im
+                            let odd_im = di * w.re - dr * w.im
+                            packed[k] = Complex { re: sr - odd_im, im: si + odd_re }
+                        line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
+                        for j in 0i64 ..< half do
+                            let z = packed[j]
+                            if !(is_finite_float out[dest + 2 * j * stride]) then
+                                out[dest + 2 * j * stride] = z.re * twice
+                            if !(is_finite_float out[dest + (2 * j + 1) * stride]) then
+                                out[dest + (2 * j + 1) * stride] = z.im * twice
             else
                 packed[0] = Complex { re: source[origin].re, im: 0.0 as 'a }
                 for k in 1i64 ..= (n - 1) / 2 do

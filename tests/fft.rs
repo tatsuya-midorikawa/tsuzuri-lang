@@ -732,3 +732,254 @@ test "parallel errors are the serial ones" =
 "#,
     );
 }
+
+#[test]
+fn gd55_real_transforms_avoid_intermediate_overflow() {
+    run_tz_test(
+        r#"def max_complex_abs :: ref [Complex<f64>] -> f64 = \xs ->
+    let mut best = 0.0
+    for i in 0i64 ..< xs.length do
+        let m = Math.hypot xs[i].re xs[i].im
+        if m > best then best = m
+    best
+
+def max_real_abs :: ref [f64] -> f64 = \xs ->
+    let mut best = 0.0
+    for i in 0i64 ..< xs.length do
+        let m = Math.abs xs[i]
+        if m > best then best = m
+    best
+
+test "gd55 repro r2c and c2r match fwd and inv near f64 max" =
+    let z2 = Tensor.of_array [2] [Complex.of 1e308 0.0, Complex.of 0.0 0.0]
+    let x2 = Tensor.of_array [2] [1e308, 0.0]
+    let fwd2 = complex_of (Fft.fwd (Tensor.view (ref z2)))
+    let r2c2 = complex_of (Fft.r2c (Tensor.view (ref x2)))
+    assert (same_bits (ref r2c2) (ref fwd2))
+
+    let w12 = Tensor.of_array [12] (Array.init 12 (\k -> Complex.of 0.0 (if k == 5 then 8.5e307 elif k == 7 then -8.5e307 else 0.0)))
+    let h7 = Tensor.of_array [7] (Array.init 7 (\k -> Complex.of 0.0 (if k == 5 then 8.5e307 else 0.0)))
+    let inv12 = complex_of (Fft.inv (Tensor.view (ref w12)))
+    let c2r12 = real_of (Fft.c2r (Tensor.view (ref h7)))
+    assert (c2r12.length == 12)
+    for i in 0i64 ..< 12 do
+        assert (Math.is_finite c2r12[i])
+        let expected = inv12[i].re
+        if expected == 0.0 then
+            assert (Math.abs c2r12[i] <= 1e-14 * 1e307)
+        else
+            assert (Math.abs (c2r12[i] - expected) <= 1e-14 * Math.abs expected)
+
+test "gd55 table inputs match fwd and inv without overflow" =
+    // 1. r2c [1.7e308, 0, 0, 0]
+    let x4 = Tensor.of_array [4] [1.7e308, 0.0, 0.0, 0.0]
+    let z4 = Tensor.of_array [4] [Complex.of 1.7e308 0.0, Complex.of 0.0 0.0, Complex.of 0.0 0.0, Complex.of 0.0 0.0]
+    let f4 = Array.sub 0 3 (ref (complex_of (Fft.fwd (Tensor.view (ref z4)))))
+    let r4 = complex_of (Fft.r2c (Tensor.view (ref x4)))
+    assert (gap (ref r4) (ref f4) <= 1e-14 * max_complex_abs (ref f4))
+
+    // 2. r2c [v, 0, 0, v, -v, 0, 0, -v] with v = 5e307
+    let v = 5e307
+    let raw8 = [v, 0.0, 0.0, v, -v, 0.0, 0.0, -v]
+    let x8 = Tensor.of_array [8] (Array.copy (ref raw8))
+    let z8 = Tensor.of_array [8] (Array.map (\a -> Complex.of a 0.0) (ref raw8))
+    let f8 = Array.sub 0 5 (ref (complex_of (Fft.fwd (Tensor.view (ref z8)))))
+    let r8 = complex_of (Fft.r2c (Tensor.view (ref x8)))
+    for k in 0i64 ..< 5 do
+        assert (Math.is_finite r8[k].re && Math.is_finite r8[k].im)
+    assert (gap (ref r8) (ref f8) <= 1e-14 * max_complex_abs (ref f8))
+
+    // 3. r2c f32 [2e38f, 0.0f]
+    let x32 = Tensor.of_array [2] [2e38f, 0.0f]
+    let z32 = Tensor.of_array [2] [Complex.of 2e38f 0.0f, Complex.of 0.0f 0.0f]
+    match (Fft.r2c (Tensor.view (ref x32)), Fft.fwd (Tensor.view (ref z32))) with
+    | (Result.Ok rt, Result.Ok ft) ->
+        let ra = Tensor.as_array (ref rt)
+        let fa = Tensor.as_array (ref ft)
+        let mut worst = 0.0
+        let mut scale = 0.0
+        for k in 0i64 ..< 2 do
+            assert (Math.is_finite (ra[k].re as f64) && Math.is_finite (ra[k].im as f64))
+            let d = Math.hypot ((ra[k].re as f64) - (fa[k].re as f64)) ((ra[k].im as f64) - (fa[k].im as f64))
+            if d > worst then worst = d
+            let s = Math.hypot (fa[k].re as f64) (fa[k].im as f64)
+            if s > scale then scale = s
+        assert (worst <= 1e-6 * scale)
+    | _ -> assert false
+
+    // 4. r2c_with Norm.Forward [1e308, 0.0]
+    let x2f = Tensor.of_array [2] [1e308, 0.0]
+    let z2f = Tensor.of_array [2] [Complex.of 1e308 0.0, Complex.of 0.0 0.0]
+    let opts_fwd = Fft.Options { axis: -1, n: Maybe.None, norm: Fft.Norm.Forward }
+    let f2f = complex_of (Fft.fwd_with opts_fwd (Tensor.view (ref z2f)))
+    let r2f = complex_of (Fft.r2c_with opts_fwd (Tensor.view (ref x2f)))
+    assert (gap (ref r2f) (ref f2f) <= 1e-14 * max_complex_abs (ref f2f))
+
+    // 5. c2r length 14 (8 terms, k = 3 is 8.5e307i)
+    let w14 = Tensor.of_array [14] (Array.init 14 (\k -> Complex.of 0.0 (if k == 3 then 8.5e307 elif k == 11 then -8.5e307 else 0.0)))
+    let h8 = Tensor.of_array [8] (Array.init 8 (\k -> Complex.of 0.0 (if k == 3 then 8.5e307 else 0.0)))
+    let inv14_c = complex_of (Fft.inv (Tensor.view (ref w14)))
+    let inv14 = Array.map (\z -> z.re) (ref inv14_c)
+    let c2r14 = real_of (Fft.c2r (Tensor.view (ref h8)))
+    for i in 0i64 ..< 14 do
+        assert (Math.is_finite c2r14[i])
+    assert (gap_real (ref c2r14) (ref inv14) <= 1e-14 * max_real_abs (ref inv14))
+
+test "gd55 subnormal r2c and c2r preserve f64 and f32 values" =
+    // f64 minimum positive subnormal (5e-324): r2c and c2r must not flush to zero.
+    let sub64 = 5e-324
+    let xr64 = Tensor.of_array [2] [sub64, 0.0]
+    let r2c64 = complex_of (Fft.r2c (Tensor.view (ref xr64)))
+    assert (r2c64.length == 2)
+    assert (r2c64[0].re == sub64 && r2c64[0].im == 0.0)
+    assert (r2c64[1].re == sub64 && r2c64[1].im == 0.0)
+
+    let xc64 = Tensor.of_array [2] [Complex.of sub64 0.0, Complex.of sub64 0.0]
+    let c2r64 = real_of (Fft.c2r (Tensor.view (ref xc64)))
+    assert (c2r64.length == 2)
+    assert (c2r64[0] == sub64 && c2r64[1] == 0.0)
+
+    // f32 minimum positive subnormal (1.401298464e-45f): r2c and c2r must not flush to zero.
+    let sub32 = 1.401298464e-45f
+    let xr32 = Tensor.of_array [2] [sub32, 0.0f]
+    match Fft.r2c (Tensor.view (ref xr32)) with
+    | Result.Ok rt ->
+        let ra = Tensor.as_array (ref rt)
+        assert (ra.length == 2)
+        assert (ra[0].re == sub32 && ra[0].im == 0.0f)
+        assert (ra[1].re == sub32 && ra[1].im == 0.0f)
+    | Result.Error _ -> assert false
+
+    let xc32 = Tensor.of_array [2] [Complex.of sub32 0.0f, Complex.of sub32 0.0f]
+    match Fft.c2r (Tensor.view (ref xc32)) with
+    | Result.Ok rt ->
+        let ra = Tensor.as_array (ref rt)
+        assert (ra.length == 2)
+        assert (ra[0] == sub32 && ra[1] == 0.0f)
+    | Result.Error _ -> assert false
+
+test "gd55 mixed-magnitude r2c and c2r preserve tiny subnormal components" =
+    // r2c [5e307, 5e-324, -5e307, 5e-324]: DC real component must be 1e-323 and k=1 must be 1e308.
+    let mix_r = Tensor.of_array [4] [5e307, 5e-324, -5e307, 5e-324]
+    let mix_r2c = complex_of (Fft.r2c (Tensor.view (ref mix_r)))
+    assert (mix_r2c.length == 3)
+    assert (mix_r2c[0].re == 1e-323 && mix_r2c[0].im == 0.0)
+    assert (mix_r2c[1].re == 1e308 && mix_r2c[1].im == 0.0)
+    assert (mix_r2c[2].re == -1e-323 && mix_r2c[2].im == 0.0)
+
+    // c2r_with Norm.Forward [5e307, 5e-324, -5e307]: must preserve +/-1e-323 beside 1e308.
+    let mix_c = Tensor.of_array [3] [Complex.of 5e307 0.0, Complex.of 5e-324 0.0, Complex.of (-5e307) 0.0]
+    let opts_fwd = Fft.Options { axis: -1, n: Maybe.None, norm: Fft.Norm.Forward }
+    let mix_c2r = real_of (Fft.c2r_with opts_fwd (Tensor.view (ref mix_c)))
+    assert (mix_c2r.length == 4)
+    assert (mix_c2r[0] == 1e-323 && mix_c2r[1] == 1e308)
+    assert (mix_c2r[2] == -1e-323 && mix_c2r[3] == 1e308)
+
+    // 8-point subnormal input preserves unscaled reconstruction rounding (bin 1 imag == -5e-324).
+    let sub8 = Tensor.of_array [8] [0.0, 5e-324, 0.0, 5e-324, 0.0, 0.0, 0.0, 0.0]
+    let r2c8 = complex_of (Fft.r2c (Tensor.view (ref sub8)))
+    assert (r2c8.length == 5)
+    assert (r2c8[1].im == -5e-324)
+"#,
+    );
+}
+
+#[test]
+fn gd55_huge_plan_and_empty_axis_lengths_trap_promptly() {
+    use std::time::{Duration, Instant};
+
+    let cases: &[(&str, &str)] = &[
+        (
+            "plan_2p61_plus_1",
+            r#"using std
+def main :: unit -> i32 = \() ->
+    let _made: Result<Fft.Plan<f64>, Fft.Error> = Fft.plan 2305843009213693953 Fft.Direction.Direct
+    0i32
+"#,
+        ),
+        (
+            "plan_3_times_2p60_plus_1",
+            r#"using std
+def main :: unit -> i32 = \() ->
+    let _made: Result<Fft.Plan<f64>, Fft.Error> = Fft.plan 3458764513820540929 Fft.Direction.Direct
+    0i32
+"#,
+        ),
+        (
+            "empty_rows_fwd_with_huge_n",
+            r#"using std
+def main :: unit -> i32 = \() ->
+    let rows: Tensor<Complex<f64>> = Tensor.of_array [0, 4] []
+    let _ = Fft.fwd_with (Fft.Options { axis: -1, n: Maybe.Some 2305843009213693953, norm: Fft.Norm.Backward }) (Tensor.view (ref rows))
+    0i32
+"#,
+        ),
+        (
+            "empty_rows_r2c_with_huge_n",
+            r#"using std
+def main :: unit -> i32 = \() ->
+    let rows: Tensor<f64> = Tensor.of_array [0, 4] []
+    let _ = Fft.r2c_with (Fft.Options { axis: -1, n: Maybe.Some 2305843009213693953, norm: Fft.Norm.Backward }) (Tensor.view (ref rows))
+    0i32
+"#,
+        ),
+    ];
+
+    let build_modes: &[&[&str]] = &[
+        &["build"],
+        &["build", "-O0"],
+        &["build", "-O3"],
+        &["build", "--backend", "fast"],
+    ];
+
+    for (name, src) in cases {
+        let modes: &[&[&str]] = if name.starts_with("plan_") {
+            build_modes
+        } else {
+            &[&["build"]]
+        };
+        for mode in modes {
+            let root = scratch_dir(name);
+            std::fs::create_dir_all(&root).unwrap();
+            let src_path = root.join("Main.tz");
+            let bin_path = root.join("out");
+            std::fs::write(&src_path, src).unwrap();
+            let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(*mode)
+                .args([src_path.to_str().unwrap(), "-o", bin_path.to_str().unwrap()])
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "gd55 build {name} {mode:?} failed:\n{}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            let mut child = Command::new(&bin_path)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            let timeout = Duration::from_secs(1);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break Some(status);
+                }
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let _ = std::fs::remove_dir_all(&root);
+            let status = status.unwrap_or_else(|| {
+                panic!("gd55 case `{name}` ({mode:?}) hung for >= 1s instead of trapping")
+            });
+            assert!(
+                !status.success(),
+                "gd55 case `{name}` ({mode:?}) exited 0 instead of trapping"
+            );
+        }
+    }
+}

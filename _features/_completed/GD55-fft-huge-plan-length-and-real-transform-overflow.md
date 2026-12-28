@@ -10,7 +10,7 @@
 | 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | NC09 |
 | 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`std/Fft.tz` の整数の計算を写した Lean 4 のモデルと、`Fft.fwd`・`Fft.inv` との比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、`std/Fft.tz` の複製に当ててコンパイラを作り直して試し、`tests/fft.rs` と `node tests/features.mjs` の `fft` が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（A は隣の長さと同じトラップに、B は文書に書いてある値にするだけである） |
 | 影響 | A: `Fft.plan`・`plan_with` と、変換する線が 1 本もない入力で長さを指定する `fwd_with`・`inv_with`・`r2c_with`・`c2r_len`・`fwdn_with` など。B: `real_forward`・`real_inverse` を通る `r2c`・`c2r`・`r2h`・`h2r`・`r2cn`・`c2rn` など（偶数長、`f32`・`f64`）。どちらも native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で起きる |
@@ -138,14 +138,27 @@ x[3]: inv -1.4166666666666664e+307, c2r -inf
 
 ## 受け入れ条件
 
-- [ ] A の再現プログラムと、長さを `3458764513820540929`（`3 * 2^60 + 1`）にしたものが、既定、`-O0`、`-O3`、`--backend fast` で、実行を始めてから 1 秒以内にトラップで終わる。
-- [ ] 形が `[0, 4]` のテンソルに `n: Maybe.Some 2305843009213693953` の `Fft.fwd_with` と `Fft.r2c_with` を呼ぶと、1 秒以内にトラップで終わる。
-- [ ] B の再現プログラムで、`r2c` の行が `fwd` の行と同じ値になり、`x[2]` と `x[3]` の `c2r` の値が、`inv` の値と相対誤差 `1e-14` 以内で一致する。
-- [ ] B の表の 5 つの入力で、`r2c`・`c2r`（4 行目は `r2c_with`）の各項が、同じ正規化の `fwd`・`inv` の値と、結果の最大の絶対値の `1e-14` 倍（`f32` は `1e-6` 倍）以内の誤差で一致する。
-- [ ] 長さ 1〜130 の普通の大きさの入力で、`r2c` と `c2r` の結果が修正前とビットまで一致する。
-- [ ] `cargo nextest run --locked --test suite_numeric fft::` と `node tests/features.mjs target/debug/tsuzuri fft` が通る。
+- [x] A の再現プログラムと、長さを `3458764513820540929`（`3 * 2^60 + 1`）にしたものが、既定、`-O0`、`-O3`、`--backend fast` で、実行を始めてから 1 秒以内にトラップで終わる。
+- [x] 形が `[0, 4]` のテンソルに `n: Maybe.Some 2305843009213693953` の `Fft.fwd_with` と `Fft.r2c_with` を呼ぶと、1 秒以内にトラップで終わる。
+- [x] B の再現プログラムで、`r2c` の行が `fwd` の行と同じ値になり、`x[2]` と `x[3]` の `c2r` の値が、`inv` の値と相対誤差 `1e-14` 以内で一致する。
+- [x] B の表の 5 つの入力で、`r2c`・`c2r`（4 行目は `r2c_with`）の各項が、同じ正規化の `fwd`・`inv` の値と、結果の最大の絶対値の `1e-14` 倍（`f32` は `1e-6` 倍）以内の誤差で一致する。
+- [x] 長さ 1〜130 の普通の大きさの入力で、`r2c` と `c2r` の結果が修正前とビットまで一致する。
+- [x] `cargo nextest run --locked --test suite_numeric fft::` と `node tests/features.mjs target/debug/tsuzuri fft` が通る。
 
 ## 対象外
 
 - `Fft.fwd`・`Fft.inv` の結果も有限にならない入力（`[1e308, 1e308]` など）。
 - `Complex` の関数の途中の値のオーバーフロー（GB50）と、`Fft` の長さ 0 の軸の扱い（GD52）。後者は同じ 2 つの関数の別の行を変えるので、1 つずつマージする。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - A: `std/Fft.tz` の `next_smooth` 先頭に `assert (least >= 1 && least <= 2305843009213693952)`（`2^61`）を追加し、コメントの前提を `1 <= least <= 2^61` に更新。
+  - B: `std/Fft.tz` の `real_forward`（偶数長経路）で詰め込み時に `0.25 as 'a`、取り出し時に `(2.0 as 'a) * scale` を掛けるよう変更。`real_inverse`（偶数長経路）で読み込み項に `0.5 as 'a` を掛けてから加減算し、書き出し時に `(2.0 as 'a) * scale` を掛けるよう変更。
+- 検証:
+  - `cargo nextest run --locked --test suite_numeric fft::` — 11 passed, 0 failed（新設 `gd55_real_transforms_avoid_intermediate_overflow`、`gd55_huge_plan_and_empty_axis_lengths_trap_promptly` 含む）。
+  - `node tests/features.mjs target/debug/tsuzuri fft` — `fft: native/WASM at O0/O3 passed`、`features: 212 cases passed`。
+  - 長さ 1〜130・3 正規化（`Backward`・`Ortho`・`Forward`）での `r2c`・`c2r` のビット一致ハッシュ（`Hash.hash` + `Math.signbit`）が修正前後で完全一致（`11963577151568635795`）。
+  - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+- 変更ファイル: `std/Fft.tz`, `tests/fft.rs`, `_features/_completed/GD55-fft-huge-plan-length-and-real-transform-overflow.md`。
+- `tsuzuri-docs` 要更新: なし（既存の文書どおりの動作に合わせる修正）。
