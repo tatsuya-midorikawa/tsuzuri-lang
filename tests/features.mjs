@@ -2645,8 +2645,8 @@ const suites = {
       return (this.computed ??= regexCases(regexV8));
     },
     inspect(ir) {
-      const matching = [...ir.matchAll(/^define internal [^\n]*@tz\.fn\.Regex\.(?:add_thread|search|copy_slots|in_class|holds|consumes)\([^\n]*\{([\s\S]*?)^\}/gm)];
-      assert.equal(matching.length, 6);
+      const matching = [...ir.matchAll(/^define internal [^\n]*@tz\.fn\.Regex\.(?:add_thread|search|in_class|holds|consumes)\([^\n]*\{([\s\S]*?)^\}/gm)];
+      assert.equal(matching.length, 5);
       for (const [, body] of matching) assert.doesNotMatch(body, /@tz\.(?:alloc|realloc)\(/);
       assert.match(ir, /^@tz\.unicode\.table\.0 = internal unnamed_addr constant/m);
     },

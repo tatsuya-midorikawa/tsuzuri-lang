@@ -10,7 +10,7 @@
 | 後続 | [PW26](PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | D09・D27・PR90 |
 | 親 | [PW26](PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（仕様の計算量の文を実測と比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「採らない案」1 の修正と「進め方」4 の 3 つのパターンのテストは、GD17 の修正と一緒にソースの複製に当てて試し、`regex` の E2E テスト（native と wasm32 の `-O0`・`-O3`）と `tests/regex.rs` が通った。リポジトリのテスト全体は試していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。グループの範囲を、スレッドごとの配列ではなく共有する記録に持たせ、一致の範囲だけを読む。仕様の計算量の文を変えずに、実装が守る |
 | 影響 | グループのあるパターンの `captures`・`captures_utf8`・`captures_bytes`・`captures_text` と、`${1}` 以降を含む `replace_all`・`replace_all_utf8`・`replace_all_text`。最適化レベルとターゲットによらない（WebAssembly と x86-64 では測っていない） |
@@ -115,14 +115,37 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` の 400,000 文字の行で、`captures` の時間が `find` の時間の 3 倍以下になる（手元で確かめ、CI の合否には使わない）。
-- [ ] B のパターンの `captures` の命令数が、128 グループでも 1 グループの 1.1 倍以下になる（`/usr/bin/time -l` か `perf stat -e instructions`、`-O3`。CI の合否には使わない）。
-- [ ] 「進め方」5 の表のどの行でも、命令数が修正前を超えない（同じマシンで、修正前と修正後のコンパイラを比べる。CI の合否には使わない）。
-- [ ] 「進め方」4 の 6 つのパターンの `captures` が、そこに書いた値（最初の 3 つは `[(0, 2), (0, 2)]`、`[(0, 2), (0, 2)]`、`[(0, 3), (0, 2), (2, 3)]`）を返す。どれも今と同じ値である。
-- [ ] `node tests/regex-cases.mjs`、`node tests/features.mjs target/debug/tsuzuri regex`、`cargo nextest run --locked --test suite_stdlib regex::` が、既存の期待値を変えずに通る。
-- [ ] 仕様の「その区間に対してのみアンカー付き Pike VM を実行します」と「$O(\text{命令数} \times \text{入力のスカラー数})$」の文を変えていない。
+- [x] `Main.tz` の 400,000 文字の行で、`captures` の時間が `find` の時間の 3 倍以下になる（手元で確かめ、CI の合否には使わない）。
+- [x] B のパターンの `captures` の命令数が、128 グループでも 1 グループの 1.1 倍以下になる（`/usr/bin/time -l` か `perf stat -e instructions`、`-O3`。CI の合否には使わない）。
+- [x] 「進め方」5 の表のどの行でも、命令数が修正前を超えない（同じマシンで、修正前と修正後のコンパイラを比べる。CI の合否には使わない）。
+- [x] 「進め方」4 の 6 つのパターンの `captures` が、そこに書いた値（最初の 3 つは `[(0, 2), (0, 2)]`、`[(0, 2), (0, 2)]`、`[(0, 3), (0, 2), (2, 3)]`）を返す。どれも今と同じ値である。
+- [x] `node tests/regex-cases.mjs`、`node tests/features.mjs target/debug/tsuzuri regex`、`cargo nextest run --locked --test suite_stdlib regex::` が、既存の期待値を変えずに通る。
+- [x] 仕様の「その区間に対してのみアンカー付き Pike VM を実行します」と「$O(\text{命令数} \times \text{入力のスカラー数})$」の文を変えていない。
 
 ## 対象外
 
 - `find` 自身が一致の後ろを読むこと。優先順位の高い選択肢が一致しないと分かるまで読む必要がある。
 - `find_all`・`replace_all`・`split` が探索を繰り返す時間（PR90）。
+
+## 実装と検証（2026-12-28）
+
+- 実装（D1）:
+  - `std/Regex.tz` に `capture_workspace`・`follow`・`compact_in_place`・`compact`・`capture` を追加し、`fast_captures_bytes`・`fast_captures_utf16`・`replace_all`・`replace_all_utf8` で使用。
+    - `capture` は既知の一致範囲 `[first, last]` のみ進み、`last` より先へ読み進めない（`$`・`(?m)$`・`\b` のため `last` の次のスカラーのみ参照）。
+    - `follow` は文字消費命令のみを優先順位順にスレッド表へ入れ、連続する `OP_SAVE`（グループ 0 除く）を 1 件の 2 ワード記録 `(prev <<< 16) ||| pc, pos` にまとめて共有ログ `Vec<i64>` へ追加。
+    - ログが閾値（初期 2,048 整数、圧縮後は `max(2048, 2 * 残存整数数)`）を超えたとき、`compact`（3 パスのインプレース圧縮）で生存スレッドから到達可能な記録のみを残し、分岐のない区間内の古い同一スロット記録を破棄。`replace_all` / `replace_all_utf8` では作業領域とログ `Vec` を一致間で再利用。
+  - `workspace`・`add_thread`・`search` を一致範囲（開始位置のみ）専用に縮小し、`slots`・`copy_slots`・`best_slots` を削除（`search_steps` の歩数は不変）。`tests/features.mjs` の無確保 IR 検査一覧から `copy_slots` を削除（6 → 5）。
+  - `tests/regex-cases.mjs`（および `node tests/regex-cases.mjs --write` で再生成した `tests/fixtures/regex/Cases.tz`・`tests/regex-v8.mjs`）へ `(?m)(a+?)$`・`(\w+?)\b`・`(a+?)(b|$)` の 3 件を追加し、`tests/fixtures/regex/Main.tz` へ共有ログ圧縮を何度も通る長大一致 3 件（`compact_captures`）を追加。
+- 検証（macOS arm64、`-O3`）:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `npx --yes --package=node@24 node tests/regex-cases.mjs`: 2,712 expectations 通過（Unicode 17.0 V8 再計算一致）
+  - `node tests/features.mjs target/debug/tsuzuri regex regex_text`: `regex` 2,712 cases passed、`regex_text` 66 cases passed（native/WASM、O0/O3）
+  - `cargo nextest run --locked --test suite_stdlib regex::`: 8 passed, 0 failed
+  - 性能測定（修正前 → 修正後、`/usr/bin/time -l` の `instructions retired` / 実行時間）:
+    - `(a+b|a)` 400,000 文字: `find 1066 us / captures 15169 us (14.2x)` → `find 619 us / captures 626 us (1.01x)`
+    - B パターン 1 グループ vs 128 グループ（20,000 文字）: `422.6M → 720.4M (1.70x)` → `232.7M → 224.1M (0.96x)`（128 グループで命令数 3.22x 削減、サイクル 7.8x 削減）
+    - `(\w+)` 100 万文字: `1,977.1M` → `1,175.3M`（-40.6%）
+    - `(?:(\w+)=(\w+);)+` 100 万文字: `1,705.5M` → `1,145.4M`（-32.8%）
+    - `replace_all` `(?s)(/\*.*?\*/|/)` `<${1}>` 5,000 回: `30,129.0M` → `1,335.8M`（22.6x 削減）
+- 変更したファイル: `std/Regex.tz`, `tests/features.mjs`, `tests/regex-cases.mjs`, `tests/regex-v8.mjs`, `tests/fixtures/regex/Cases.tz`, `tests/fixtures/regex/Main.tz`, `_perfs/_completed/PR89-regex-captures-cost-behind-match.md`（仕様文の変更なし、`tsuzuri-docs` 更新不要）。

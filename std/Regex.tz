@@ -2539,89 +2539,64 @@ private def holds :: ref Regex -> own i64 -> own i64 -> own i64 -> own i64 -> bo
 private def consumes :: ref Regex -> own i64 -> own i64 -> own i64 -> bool = \re op operand code ->
     code >= 0 && code <= LAST_SCALAR && (if op == OP_CHAR then code == operand elif op == OP_CLASS then in_class re operand code elif op == OP_ANY then true else op == OP_ANY_NO_NEWLINE && code != 10)
 
-// The workspace of a search with `slots` capture slots over n instructions: the step counter at 0, the
-// dense and sparse arrays of two thread lists, their slot tables, the working and best slots, and the stack
-// of `add_thread`.
-private def workspace :: ref Regex -> own i64 -> [i64] = \re slots ->
+// The workspace of `search` over n instructions:
+//   [0]: step counter
+//   [1]: best match start
+//   [2]: best match end
+//   [3 .. 3 + 2n]: dense thread lists (list 0 and list 1)
+//   [3 + 2n .. 3 + 4n]: sparse indices (list 0 and list 1)
+//   [3 + 4n .. 3 + 6n]: thread start positions (list 0 and list 1)
+//   [3 + 6n .. 3 + 8n]: DFS stack of `add_thread`
+private def workspace :: ref Regex -> [i64] = \re ->
     let count = re.code.length / 3
-    new [i64](3 + 8 * count + 2 * count * slots + 2 * slots, \_index -> 0)
-
-private def best_slots :: ref Regex -> own i64 -> i64 = \re slots ->
-    let count = re.code.length / 3
-    1 + 4 * count + 2 * count * slots + slots
-
-private def copy_slots :: ref mut [i64..] -> own i64 -> own i64 -> own i64 -> unit = \ws from into count ->
-    for index in 0 ..= count - 1 do
-        let value = ws[from + index]
-        Array.write (into + index) value ws
+    new [i64](3 + 8 * count, \_index -> 0)
 
 /// Adds the thread at `start` and every thread that it reaches without consuming input to list `list` in
-/// priority order, with the working slots as its slots, and returns the new length of the list. The stack
-/// replaces recursion: an entry `pc, 0` explores `pc`, and `-1 - slot, old` restores a working slot.
-private def add_thread :: ref Regex -> ref mut [i64..] -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64 = \re ws slots list length start pos prev next ->
+/// priority order, recording `origin` as its match start, and returns the new length of the list.
+private def add_thread :: ref Regex -> ref mut [i64..] -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64 = \re ws list length start origin prev next ->
     let count = re.code.length / 3
-    let dense = 1 + list * count
-    let sparse = 1 + 2 * count + list * count
-    let table = 1 + 4 * count + list * count * slots
-    let work = 1 + 4 * count + 2 * count * slots
-    let stack = work + 2 * slots
+    let dense = 3 + list * count
+    let sparse = 3 + 2 * count + list * count
+    let starts = 3 + 4 * count + list * count
+    let stack = 3 + 6 * count
     let mut size = length
     let mut steps = 0
-    let mut top = 2
+    let mut top = 1
     Array.write stack start ws
-    Array.write (stack + 1) 0 ws
     while top > 0 do
-        top = top - 2
+        top = top - 1
         let target = ws[stack + top]
-        if target < 0 then
-            let old = ws[stack + top + 1]
-            Array.write (work - 1 - target) old ws
-        else
-            let seen = ws[sparse + target]
-            if seen >= size || ws[dense + seen] != target then
-                Array.write (sparse + target) size ws
-                Array.write (dense + size) target ws
-                size = size + 1
-                steps = steps + 1
-                let op = re.code[3 * target]
-                if op == OP_JUMP then
-                    Array.write (stack + top) re.code[3 * target + 1] ws
-                    Array.write (stack + top + 1) 0 ws
-                    top = top + 2
-                elif op == OP_SPLIT then
-                    Array.write (stack + top) re.code[3 * target + 2] ws
-                    Array.write (stack + top + 1) 0 ws
-                    Array.write (stack + top + 2) re.code[3 * target + 1] ws
-                    Array.write (stack + top + 3) 0 ws
-                    top = top + 4
-                elif op == OP_SAVE then
-                    let slot = re.code[3 * target + 1]
-                    if slot < slots then
-                        let old = ws[work + slot]
-                        Array.write (stack + top) (-1 - slot) ws
-                        Array.write (stack + top + 1) old ws
-                        Array.write (work + slot) pos ws
-                        top = top + 2
+        let seen = ws[sparse + target]
+        if seen >= size || ws[dense + seen] != target then
+            Array.write (sparse + target) size ws
+            Array.write (dense + size) target ws
+            size = size + 1
+            steps = steps + 1
+            let op = re.code[3 * target]
+            if op == OP_JUMP then
+                Array.write (stack + top) re.code[3 * target + 1] ws
+                top = top + 1
+            elif op == OP_SPLIT then
+                Array.write (stack + top) re.code[3 * target + 2] ws
+                Array.write (stack + top + 1) re.code[3 * target + 1] ws
+                top = top + 2
+            elif op == OP_SAVE then
+                Array.write (stack + top) (target + 1) ws
+                top = top + 1
+            elif op == OP_ASSERT then
+                if holds re re.code[3 * target + 1] re.code[3 * target + 2] prev next then
                     Array.write (stack + top) (target + 1) ws
-                    Array.write (stack + top + 1) 0 ws
-                    top = top + 2
-                elif op == OP_ASSERT then
-                    if holds re re.code[3 * target + 1] re.code[3 * target + 2] prev next then
-                        Array.write (stack + top) (target + 1) ws
-                        Array.write (stack + top + 1) 0 ws
-                        top = top + 2
-                else copy_slots ws work (table + target * slots) slots
+                    top = top + 1
+            else Array.write (starts + target) origin ws
     let total = ws[0] + steps
     Array.write 0 total ws
     size
 
-/// Runs the Pike VM from `start` and returns whether a match was found; its slots are the best slots of
-/// the workspace, and the step counter at index 0 grows by the steps taken. `first` stops at any match;
+/// Runs the Pike VM from `start` and returns whether a match was found; the winning span is in `ws[1]` and
+/// `ws[2]`, and the step counter at `ws[0]` grows by the steps taken. `first` stops at any match;
 /// `anchored_only` only spawns a match attempt at `pos == start`.
-private def search :: ref Regex -> ref string -> ref [ubyte] -> own bool -> ref mut [i64..] -> own i64 -> own i64 -> own bool -> own bool -> bool = \re text bytes utf8 ws start slots first anchored_only ->
+private def search :: ref Regex -> ref string -> ref [ubyte] -> own bool -> ref mut [i64..] -> own i64 -> own bool -> own bool -> bool = \re text bytes utf8 ws start first anchored_only ->
     let count = re.code.length / 3
-    let work = 1 + 4 * count + 2 * count * slots
-    let best = work + slots
     let mut list = 0
     let mut length = 0
     let mut matched = false
@@ -2632,15 +2607,14 @@ private def search :: ref Regex -> ref string -> ref [ubyte] -> own bool -> ref 
     while running do
         let code = if here < 0 then -1 else here / 8
         if !matched && (pos == start || (!re.anchored && !anchored_only)) then
-            for slot in 0 ..= slots - 1 do Array.write (work + slot) (- 1) ws
-            length = add_thread re ws slots list length 0 pos prev code
+            length = add_thread re ws list length 0 pos prev code
         if length == 0 then running = false
         else
             let next_pos = if here < 0 then pos else pos + here % 8
             let after = if here < 0 then -1 elif utf8 then scalar_bytes bytes next_pos else scalar16 text next_pos
             let following = if after < 0 then -1 else after / 8
-            let dense = 1 + list * count
-            let table = 1 + 4 * count + list * count * slots
+            let dense = 3 + list * count
+            let starts = 3 + 4 * count + list * count
             let mut next_length = 0
             let mut index = 0
             while index < length do
@@ -2650,13 +2624,13 @@ private def search :: ref Regex -> ref string -> ref [ubyte] -> own bool -> ref 
                 let op = re.code[3 * target]
                 if op == OP_MATCH then
                     matched = true
-                    copy_slots ws (table + target * slots) best slots
+                    Array.write 1 ws[starts + target] ws
+                    Array.write 2 pos ws
                     if first then running = false
                     index = length
                 else
                     if consumes re op re.code[3 * target + 1] code then
-                        copy_slots ws (table + target * slots) work slots
-                        next_length = add_thread re ws slots (1 - list) next_length (target + 1) next_pos code following
+                        next_length = add_thread re ws (1 - list) next_length (target + 1) ws[starts + target] code following
                     index = index + 1
             if running && code < 0 then running = false
             elif running then
@@ -2666,6 +2640,240 @@ private def search :: ref Regex -> ref string -> ref [ubyte] -> own bool -> ref 
                 prev = code
                 here = after
     matched
+
+// The workspace of `capture` over n instructions and `slots = 2 * (re.groups + 1)`:
+//   [0]: monotonically increasing visited-generation counter (allows reuse across matches)
+//   [1 .. 1 + 2n]: dense consuming-thread PCs (list 0 and list 1)
+//   [1 + 2n .. 1 + 4n]: save-log record ID for each thread in `dense` (list 0 and list 1)
+//   [1 + 4n .. 1 + 5n]: visited generation per instruction
+//   [1 + 5n .. 1 + 7n]: DFS stack of `follow` (pairs of pc, rec)
+//   [1 + 7n .. 1 + 7n + slots]: scratch slot stamps during `compact`, and final capture slots
+private def capture_workspace :: ref Regex -> [i64] = \re ->
+    let count = re.code.length / 3
+    let slots = 2 * (re.groups + 1)
+    new [i64](1 + 7 * count + slots, \_index -> 0)
+
+/// Explores epsilon transitions from `(start_pc, start_rec)` in priority order, pushing only consuming
+/// instructions into `list`. Consecutive `OP_SAVE` instructions (excluding group 0) are coalesced into one
+/// 2-word record `(prev <<< 16) ||| pc, pos` in `log`. Returns `(new_length, match_rec)` where `match_rec`
+/// is `-1` unless `OP_MATCH` was reached (in which case exploration stops immediately).
+private def follow :: ref Regex -> ref mut [i64..] -> ref mut Vec<i64> -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> (i64 * i64) = \re ws log list length gen start_pc start_rec pos prev next ->
+    let count = re.code.length / 3
+    let dense = 1 + list * count
+    let recs = 1 + 2 * count + list * count
+    let visited = 1 + 4 * count
+    let stack = 1 + 5 * count
+    let mut size = length
+    let mut matched = -1
+    let mut top = 2
+    Array.write stack start_pc ws
+    Array.write (stack + 1) start_rec ws
+    while top > 0 do
+        top = top - 2
+        let mut target = ws[stack + top]
+        let mut node = ws[stack + top + 1]
+        while true do
+            if ws[visited + target] == gen then break
+            Array.write (visited + target) gen ws
+            let op = re.code[3 * target]
+            if op == OP_JUMP then
+                target = re.code[3 * target + 1]
+            elif op == OP_SPLIT then
+                Array.write (stack + top) re.code[3 * target + 2] ws
+                Array.write (stack + top + 1) node ws
+                top = top + 2
+                target = re.code[3 * target + 1]
+            elif op == OP_SAVE then
+                if re.code[3 * target + 1] < 2 then
+                    target = target + 1
+                else
+                    let run_start = target
+                    let mut p = target + 1
+                    let mut dominated = false
+                    while p < count && re.code[3 * p] == OP_SAVE do
+                        if ws[visited + p] == gen then
+                            dominated = true
+                            break
+                        Array.write (visited + p) gen ws
+                        p = p + 1
+                    if dominated then break
+                    let next_id = (Vec.len log >>> 1) + 1
+                    Vec.push_mut ((node <<< 16) ||| run_start) log
+                    Vec.push_mut pos log
+                    node = next_id
+                    target = p
+            elif op == OP_ASSERT then
+                if holds re re.code[3 * target + 1] re.code[3 * target + 2] prev next then
+                    target = target + 1
+                else break
+            elif op == OP_MATCH then
+                matched = node
+                top = 0
+                break
+            else
+                Array.write (dense + size) target ws
+                Array.write (recs + size) node ws
+                size = size + 1
+                break
+    (size, matched)
+
+/// In-place 3-pass compaction of `buf` (`n` save records) for the `length` live threads in `list`, using
+/// `st` (`>= n + 1` entries) as temporary state. Shared ancestor records are kept at most once, and records
+/// whose slots are all overwritten along the same unbranched segment are dropped. Returns the kept record
+/// count and remaps the live thread record pointers in `ws`.
+private def compact_in_place :: ref Regex -> ref mut [i64..] -> ref mut [i64..] -> ref mut [i64..] -> own i64 -> own i64 -> own i64 -> i64 = \re ws buf st list length n ->
+    let count = re.code.length / 3
+    let slots = 2 * (re.groups + 1)
+    let recs = 1 + 2 * count + list * count
+    let seen = 1 + 7 * count
+    let mut k = 0
+    while k <= n do
+        Array.write k 0 st
+        k = k + 1
+    // Pass 1: mark thread heads (>= 2) and count live children in reverse topological order.
+    let mut i = 0
+    while i < length do
+        let r = ws[recs + i]
+        if r > 0 then Array.write r (st[r] + 2) st
+        i = i + 1
+    let mut r = n
+    while r > 0 do
+        if st[r] > 0 then
+            let p = buf[2 * (r - 1)] >>> 16
+            if p > 0 then Array.write p (st[p] + 1) st
+        r = r - 1
+    // Pass 2: deduplicate each unbranched segment from its head/branch point (st[r] >= 2).
+    let mut s = 2
+    while s < slots do
+        Array.write (seen + s) 0 ws
+        s = s + 1
+    let mut stamp = 0
+    r = n
+    while r > 0 do
+        if st[r] >= 2 then
+            stamp = stamp + 1
+            let mut cur = r
+            while cur > 0 do
+                let word0 = buf[2 * (cur - 1)]
+                let mut q = word0 &&& 65535
+                let mut any_new = false
+                while q < count && re.code[3 * q] == OP_SAVE do
+                    let slot = re.code[3 * q + 1]
+                    if slot >= 2 && ws[seen + slot] != stamp then
+                        any_new = true
+                        Array.write (seen + slot) stamp ws
+                    q = q + 1
+                let prev = word0 >>> 16
+                Array.write cur (if any_new then -1 else 0) st
+                if prev == 0 || st[prev] >= 2 then break
+                cur = prev
+        r = r - 1
+    // Pass 3: compact kept records in place and compute the remap table in `st`.
+    let mut write_id = 0
+    r = 1
+    while r <= n do
+        let word0 = buf[2 * (r - 1)]
+        let pos = buf[2 * (r - 1) + 1]
+        let new_prev = st[word0 >>> 16]
+        if st[r] == -1 then
+            write_id = write_id + 1
+            let pc = word0 &&& 65535
+            Array.write (2 * (write_id - 1)) ((new_prev <<< 16) ||| pc) buf
+            Array.write (2 * (write_id - 1) + 1) pos buf
+            Array.write r write_id st
+        else Array.write r new_prev st
+        r = r + 1
+    i = 0
+    while i < length do
+        let old_r = ws[recs + i]
+        if old_r > 0 then Array.write (recs + i) st[old_r] ws
+        i = i + 1
+    write_id
+
+/// Compacts `log` when it exceeds `limit`, keeping only records reachable from live threads and dropping
+/// shadowed saves within each unbranched segment. Returns the next compaction threshold (in integers).
+private def compact :: ref Regex -> ref mut [i64..] -> ref mut Vec<i64> -> ref mut Vec<i64> -> own i64 -> own i64 -> i64 = \re ws log scratch list length ->
+    let n = Vec.len log >>> 1
+    while Vec.len scratch <= n do Vec.push_mut 0 scratch
+    let write_id = compact_in_place re ws (Vec.as_mut_slice log) (Vec.as_mut_slice scratch) list length n
+    let kept_ints = 2 * write_id
+    Vec.truncate_mut kept_ints log
+    Int.max 2048 (2 * kept_ints)
+
+/// Runs the anchored Pike VM over the known match span `[first, last]` (reading input up to `last` without
+/// consuming the scalar at `last`, while inspecting it for `$`, `(?m)$`, and `\b`), and writes all capture
+/// group boundaries into `ws[1 + 7 * count ..]`. Reuses `ws`, `log`, and `scratch` across calls.
+private def capture :: ref Regex -> ref string -> ref [ubyte] -> own bool -> ref mut [i64..] -> ref mut Vec<i64> -> ref mut Vec<i64> -> own i64 -> own i64 -> bool = \re text bytes utf8 ws log scratch first last ->
+    let count = re.code.length / 3
+    let slots = 2 * (re.groups + 1)
+    let out = 1 + 7 * count
+    Vec.clear_mut log
+    let mut limit = 2048
+    let mut list = 0
+    let mut gen = ws[0] + 1
+    Array.write 0 gen ws
+    let mut pos = first
+    let mut prev = if utf8 then before_bytes bytes first else before16 text first
+    let mut here = if utf8 then scalar_bytes bytes first else scalar16 text first
+    let mut code = if here < 0 then -1 else here / 8
+    let mut length = 0
+    let mut best_rec = -1
+    match follow re ws log list 0 gen 0 0 pos prev code with
+    | (len0, hit0) ->
+        length = len0
+        if pos == last then best_rec = hit0
+    while pos < last && length > 0 do
+        let next_pos = pos + here % 8
+        let after = if utf8 then scalar_bytes bytes next_pos else scalar16 text next_pos
+        let following = if after < 0 then -1 else after / 8
+        let dense = 1 + list * count
+        let recs = 1 + 2 * count + list * count
+        let next_list = 1 - list
+        gen = gen + 1
+        Array.write 0 gen ws
+        let mut next_length = 0
+        let mut index = 0
+        while index < length do
+            let target = ws[dense + index]
+            let op = re.code[3 * target]
+            if consumes re op re.code[3 * target + 1] code then
+                let node = ws[recs + index]
+                match follow re ws log next_list next_length gen (target + 1) node next_pos code following with
+                | (nlen, hit) ->
+                    next_length = nlen
+                    if hit >= 0 then
+                        if next_pos == last then best_rec = hit
+                        break
+            index = index + 1
+        pos = next_pos
+        prev = code
+        here = after
+        code = following
+        list = next_list
+        length = next_length
+        if pos < last && Vec.len log > limit then
+            limit = compact re ws log scratch list length
+    if best_rec >= 0 then
+        Array.write out first ws
+        Array.write (out + 1) last ws
+        let mut s = 2
+        while s < slots do
+            Array.write (out + s) (- 1) ws
+            s = s + 1
+        let buf = Vec.as_slice log
+        let mut cur = best_rec
+        while cur > 0 do
+            let word0 = buf[2 * (cur - 1)]
+            let save_pos = buf[2 * (cur - 1) + 1]
+            let mut q = word0 &&& 65535
+            while q < count && re.code[3 * q] == OP_SAVE do
+                let slot = re.code[3 * q + 1]
+                if slot >= 2 && ws[out + slot] < 0 then
+                    Array.write (out + slot) save_pos ws
+                q = q + 1
+            cur = word0 >>> 16
+        true
+    else false
 
 private def boundary_utf16 :: ref string -> own i64 -> bool = \text index ->
     index >= 0 && index <= text.length && !(index > 0 && is_low (unit text index) && is_high (unit text (index - 1)))
@@ -3347,16 +3555,14 @@ private def run_rev_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -> 
 
 private def pike_find_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 * i64) = \re bytes start ->
     let empty_u16 = ""
-    let mut ws = workspace re 2
-    if search re (ref empty_u16) bytes true (ref mut ws) start 2 false false then
-        let best = best_slots re 2
-        (ws[best], ws[best + 1])
+    let mut ws = workspace re
+    if search re (ref empty_u16) bytes true (ref mut ws) start false false then (ws[1], ws[2])
     else (-1, -1)
 
 private def pike_is_match_bytes :: ref Regex -> ref [ubyte] -> bool = \re bytes ->
     let empty_u16 = ""
-    let mut ws = workspace re 0
-    search re (ref empty_u16) bytes true (ref mut ws) 0 0 true false
+    let mut ws = workspace re
+    search re (ref empty_u16) bytes true (ref mut ws) 0 true false
 
 /// Finds the leftmost-first match in `bytes[start..]` (assuming `start` is already a valid boundary).
 /// Returns `(match_start, match_end)` or `(-1, -1)`.
@@ -3483,22 +3689,20 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
                         res_e = end_p
                         break
                     elif end_p == DFA_QUIT then
-                        if ws.length == 0 then ws = workspace re 2
+                        if ws.length == 0 then ws = workspace re
                         let prev_steps = ws[0]
-                        if search re (ref empty_u16) bytes true (ref mut ws) run_start 2 false true then
-                            let best = best_slots re 2
-                            res_s = ws[best]
-                            res_e = ws[best + 1]
+                        if search re (ref empty_u16) bytes true (ref mut ws) run_start false true then
+                            res_s = ws[1]
+                            res_e = ws[2]
                             break
                         scanned = scanned + (ws[0] - prev_steps) + 1
                     else scanned = scanned + cache.last_scanned + 1
                 else
-                    if ws.length == 0 then ws = workspace re 2
+                    if ws.length == 0 then ws = workspace re
                     let prev_steps = ws[0]
-                    if search re (ref empty_u16) bytes true (ref mut ws) run_start 2 false true then
-                        let best = best_slots re 2
-                        res_s = ws[best]
-                        res_e = ws[best + 1]
+                    if search re (ref empty_u16) bytes true (ref mut ws) run_start false true then
+                        res_s = ws[1]
+                        res_e = ws[2]
                         break
                     scanned = scanned + (ws[0] - prev_steps) + 1
             let h = scalar_bytes bytes lit_pos
@@ -3666,15 +3870,16 @@ private def fast_captures_bytes :: ref Regex -> ref [ubyte] -> Maybe<[(i64 * i64
         elif re.groups == 0 then Maybe.Some [(first, last)]
         else
             let empty_u16 = ""
-            let slots = 2 * (re.groups + 1)
-            let mut ws = workspace re slots
-            if search re (ref empty_u16) bytes true (ref mut ws) first slots false true then
-                let best = best_slots re slots
+            let mut ws = capture_workspace re
+            let mut log: Vec<i64> = Vec.empty()
+            let mut scratch: Vec<i64> = Vec.empty()
+            if capture re (ref empty_u16) bytes true (ref mut ws) (ref mut log) (ref mut scratch) first last then
+                let out_base = 1 + 7 * (re.code.length / 3)
                 let mut out: Vec<(i64 * i64)> = Vec.with_cap (re.groups + 1)
                 let mut g = 0
                 while g <= re.groups do
-                    let a = ws[best + 2 * g]
-                    let b = ws[best + 2 * g + 1]
+                    let a = ws[out_base + 2 * g]
+                    let b = ws[out_base + 2 * g + 1]
                     Vec.push_mut (if a < 0 || b < 0 then (-1, -1) else (a, b)) (ref mut out)
                     g = g + 1
                 Maybe.Some (Vec.to_array out)
@@ -3909,16 +4114,14 @@ private def run_rev_utf16 :: ref Regex -> ref mut SearchCache -> ref string -> o
 
 private def pike_find_utf16 :: ref Regex -> ref string -> own i64 -> (i64 * i64) = \re text start ->
     let empty_b: [ubyte] = []
-    let mut ws = workspace re 2
-    if search re text (ref empty_b) false (ref mut ws) start 2 false false then
-        let best = best_slots re 2
-        (ws[best], ws[best + 1])
+    let mut ws = workspace re
+    if search re text (ref empty_b) false (ref mut ws) start false false then (ws[1], ws[2])
     else (-1, -1)
 
 private def pike_is_match_utf16 :: ref Regex -> ref string -> bool = \re text ->
     let empty_b: [ubyte] = []
-    let mut ws = workspace re 0
-    search re text (ref empty_b) false (ref mut ws) 0 0 true false
+    let mut ws = workspace re
+    search re text (ref empty_b) false (ref mut ws) 0 true false
 
 private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string -> own i64 -> (i64 * i64) = \re cache text start ->
     let n = text.length
@@ -4056,12 +4259,11 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
                         run_count = run_count + 1
                     else break
                 if run_count >= min_c then
-                    if ws.length == 0 then ws = workspace re 2
+                    if ws.length == 0 then ws = workspace re
                     let prev_steps = ws[0]
-                    if search re text (ref empty_b) false (ref mut ws) run_start 2 false true then
-                        let best = best_slots re 2
-                        res_s = ws[best]
-                        res_e = ws[best + 1]
+                    if search re text (ref empty_b) false (ref mut ws) run_start false true then
+                        res_s = ws[1]
+                        res_e = ws[2]
                         break
                     scanned = scanned + (ws[0] - prev_steps) + 1
                 let h = scalar16 text lit_pos
@@ -4184,15 +4386,16 @@ private def fast_captures_utf16 :: ref Regex -> ref string -> Maybe<[(i64 * i64)
         elif re.groups == 0 then Maybe.Some [(first, last)]
         else
             let empty_b: [ubyte] = []
-            let slots = 2 * (re.groups + 1)
-            let mut ws = workspace re slots
-            if search re text (ref empty_b) false (ref mut ws) first slots false true then
-                let best = best_slots re slots
+            let mut ws = capture_workspace re
+            let mut log: Vec<i64> = Vec.empty()
+            let mut scratch: Vec<i64> = Vec.empty()
+            if capture re text (ref empty_b) false (ref mut ws) (ref mut log) (ref mut scratch) first last then
+                let out_base = 1 + 7 * (re.code.length / 3)
                 let mut out: Vec<(i64 * i64)> = Vec.with_cap (re.groups + 1)
                 let mut g = 0
                 while g <= re.groups do
-                    let a = ws[best + 2 * g]
-                    let b = ws[best + 2 * g + 1]
+                    let a = ws[out_base + 2 * g]
+                    let b = ws[out_base + 2 * g + 1]
                     Vec.push_mut (if a < 0 || b < 0 then (-1, -1) else (a, b)) (ref mut out)
                     g = g + 1
                 Maybe.Some (Vec.to_array out)
@@ -4328,9 +4531,10 @@ def replace_all :: ref Regex -> ref string -> ref string -> string = \re replace
     if mcount == 0 then strdup text
     else
         let needs_sub = template_needs_groups (ref parts) re.groups
-        let slots = if needs_sub then 2 * (re.groups + 1) else 0
-        let best = if needs_sub then best_slots re slots else 0
-        let mut ws = if needs_sub then workspace re slots else []
+        let out_base = 1 + 7 * (re.code.length / 3)
+        let mut ws = if needs_sub then capture_workspace re else []
+        let mut log: Vec<i64> = Vec.empty()
+        let mut scratch: Vec<i64> = Vec.empty()
         let empty_b: [ubyte] = []
         let mut output: Vec<i16u> = Vec.with_cap text.length
         let mut start = 0
@@ -4340,7 +4544,7 @@ def replace_all :: ref Regex -> ref string -> ref string -> string = \re replace
             | (m_first, m_last) ->
                 output = units output text start m_first
                 if needs_sub then
-                    let _ok = search re text (ref empty_b) false (ref mut ws) m_first slots false true
+                    let _ok = capture re text (ref empty_b) false (ref mut ws) (ref mut log) (ref mut scratch) m_first m_last
                     let mut part = 0
                     while part < Vec.len (ref parts) do
                         if parts[part] == 0 then output = units output replacement parts[part + 1] parts[part + 2]
@@ -4348,8 +4552,8 @@ def replace_all :: ref Regex -> ref string -> ref string -> string = \re replace
                             let g = parts[part + 1]
                             if g == 0 then output = units output text m_first m_last
                             elif g <= re.groups then
-                                let gs = ws[best + 2 * g]
-                                let ge = ws[best + 2 * g + 1]
+                                let gs = ws[out_base + 2 * g]
+                                let ge = ws[out_base + 2 * g + 1]
                                 if gs >= 0 && ge >= 0 then output = units output text gs ge
                         part = part + 3
                 else
@@ -4395,8 +4599,8 @@ def split :: ref Regex -> ref string -> [string] = \re text ->
 /// ```
 def search_steps :: ref Regex -> ref string -> i64 = \re text ->
     let bytes: [ubyte] = []
-    let mut ws = workspace re 2
-    let _found = search re text (ref bytes) false (ref mut ws) 0 2 false false
+    let mut ws = workspace re
+    let _found = search re text (ref bytes) false (ref mut ws) 0 false false
     ws[0]
 
 /// `is_match` on a `utf8string`.
@@ -4480,9 +4684,10 @@ def replace_all_utf8 :: ref Regex -> ref utf8string -> ref utf8string -> utf8str
     if mcount == 0 then Utf8String.clone text
     else
         let needs_sub = template_needs_groups (ref parts) re.groups
-        let slots = if needs_sub then 2 * (re.groups + 1) else 0
-        let best = if needs_sub then best_slots re slots else 0
-        let mut ws = if needs_sub then workspace re slots else []
+        let out_base = 1 + 7 * (re.code.length / 3)
+        let mut ws = if needs_sub then capture_workspace re else []
+        let mut log: Vec<i64> = Vec.empty()
+        let mut scratch: Vec<i64> = Vec.empty()
         let mut output: Vec<ubyte> = Vec.with_cap text.length
         let mut start = 0
         let mut mi = 0
@@ -4491,7 +4696,7 @@ def replace_all_utf8 :: ref Regex -> ref utf8string -> ref utf8string -> utf8str
             | (m_first, m_last) ->
                 Vec.extend_slice (ref text_bytes[start ..< m_first]) (ref mut output)
                 if needs_sub then
-                    let _ok = search re (ref empty_u16) text_bytes true (ref mut ws) m_first slots false true
+                    let _ok = capture re (ref empty_u16) text_bytes true (ref mut ws) (ref mut log) (ref mut scratch) m_first m_last
                     let mut part = 0
                     while part < Vec.len (ref parts) do
                         if parts[part] == 0 then
@@ -4501,8 +4706,8 @@ def replace_all_utf8 :: ref Regex -> ref utf8string -> ref utf8string -> utf8str
                             if g == 0 then
                                 Vec.extend_slice (ref text_bytes[m_first ..< m_last]) (ref mut output)
                             elif g <= re.groups then
-                                let gs = ws[best + 2 * g]
-                                let ge = ws[best + 2 * g + 1]
+                                let gs = ws[out_base + 2 * g]
+                                let ge = ws[out_base + 2 * g + 1]
                                 if gs >= 0 && ge >= 0 then
                                     Vec.extend_slice (ref text_bytes[gs ..< ge]) (ref mut output)
                         part = part + 3

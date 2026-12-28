@@ -236,3 +236,25 @@ fn linear which =
         let two = steps (ref re) (ref unit) (ref suffix) 2000
         let four = steps (ref re) (ref unit) (ref suffix) 4000
         one > 0 && four - two == 2 * (two - one)
+
+// PR89: long matches that repeatedly compact the shared save log; checks UTF-16 and UTF-8 captures agree.
+export def compact_captures :: own i64 -> i64
+fn compact_captures which =
+    let pattern =
+        if which == 0 then "(?:(\\w+)=(\\w+);)+"
+        elif which == 1 then "(?:a?(a)(a)(a))*"
+        else "(?:(?:(a)|(b))(c)?)*"
+    let text =
+        if which == 0 then String.repeat 2000 "key=val12;"
+        elif which == 1 then String.repeat 3001 "a"
+        else String.repeat 1000 "abcbac"
+    match Regex.compile (ref pattern) with
+    | Result.Error _ -> -2
+    | Result.Ok re ->
+        let utf8 = Utf8String.of_str (ref text)
+        match (Regex.captures (ref re) (ref text), Regex.captures_utf8 (ref re) (ref utf8)) with
+        | (Maybe.Some spans16, Maybe.Some spans8) ->
+            let h16 = hash_spans (ref spans16)
+            let h8 = hash_spans (ref spans8)
+            if h16 == h8 then h16 else -3
+        | _ -> -1
