@@ -983,9 +983,9 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         assert!(ir.contains(
             "call i1 @tz.integer.parse(ptr %data, i64 %length, i32 32, i1 false, ptr %slot)"
         ));
-        assert!(ir.contains(
-            "call i1 @tz.integer.parse(ptr %data, i64 %length, i32 64, i1 true, ptr %slot)"
-        ));
+        assert!(
+            ir.contains("call { i64, i1 } @tz.integer.parse_i64.latin1(ptr %data, i64 %count)")
+        );
         assert!(
             ir.contains(
                 "call i1 @tz.integer.parse128(ptr %data, i64 %length, i1 false, ptr %slot)"
@@ -993,7 +993,7 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         );
         assert!(ir.contains("%value = trunc i64 %wide to i8\n"));
         assert!(ir.contains("%value = trunc i64 %wide to i32\n"));
-        assert!(ir.contains("%value = load i64, ptr %slot\n"));
+        assert!(ir.contains("%value = extractvalue { i64, i1 } %res, 0\n"));
         assert!(ir.contains("%value = load i128, ptr %slot\n"));
         // The format specs take the value extended to 64 bits, or the i128, and the flags of a hole.
         assert!(ir.contains("call i32 @tz.integer.spec(ptr "), "{ir}");

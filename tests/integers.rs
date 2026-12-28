@@ -572,3 +572,126 @@ test "when_true traps before when_false even when cond is false" =
         );
     }
 }
+
+#[test]
+fn pr98_specialized_u64_i64_decimal_latin1_parser_boundaries_and_ir() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+def parse_u64 :: ref string -> Maybe<i64u> = \s -> Parse.parse s
+def parse_i64 :: ref string -> Maybe<i64> = \s -> Parse.parse s
+
+test "PR98 Phase 3 u64/i64 decimal fast parser covers 1..=20 digits, overflows, signs, prefixes, and underscores" =
+    // 1..=3 digits
+    Test.equal (ref (Maybe.Some 0i64u)) (ref (parse_u64 (ref "0")))
+    Test.equal (ref (Maybe.Some 9i64u)) (ref (parse_u64 (ref "9")))
+    Test.equal (ref (Maybe.Some 42i64u)) (ref (parse_u64 (ref "42")))
+    Test.equal (ref (Maybe.Some 999i64u)) (ref (parse_u64 (ref "999")))
+    Test.equal (ref (Maybe.Some 0i64)) (ref (parse_i64 (ref "0")))
+    Test.equal (ref (Maybe.Some 9i64)) (ref (parse_i64 (ref "9")))
+    Test.equal (ref (Maybe.Some 42i64)) (ref (parse_i64 (ref "42")))
+    Test.equal (ref (Maybe.Some 999i64)) (ref (parse_i64 (ref "999")))
+
+    // 4..=7 digits (i32 SWAR + 0..=3 tail)
+    Test.equal (ref (Maybe.Some 1000i64u)) (ref (parse_u64 (ref "1000")))
+    Test.equal (ref (Maybe.Some 12345i64u)) (ref (parse_u64 (ref "12345")))
+    Test.equal (ref (Maybe.Some 654321i64u)) (ref (parse_u64 (ref "654321")))
+    Test.equal (ref (Maybe.Some 9999999i64u)) (ref (parse_u64 (ref "9999999")))
+    Test.equal (ref (Maybe.Some 1234i64)) (ref (parse_i64 (ref "1234")))
+    Test.equal (ref (Maybe.Some 7654321i64)) (ref (parse_i64 (ref "7654321")))
+
+    // 8..=19 digits (i64 SWAR 1x/2x + tail)
+    Test.equal (ref (Maybe.Some 10000000i64u)) (ref (parse_u64 (ref "10000000")))
+    Test.equal (ref (Maybe.Some 123456789i64u)) (ref (parse_u64 (ref "123456789")))
+    Test.equal (ref (Maybe.Some 123456789012i64u)) (ref (parse_u64 (ref "123456789012")))
+    Test.equal (ref (Maybe.Some 123456789012345i64u)) (ref (parse_u64 (ref "123456789012345")))
+    Test.equal (ref (Maybe.Some 1234567890123456i64u)) (ref (parse_u64 (ref "1234567890123456")))
+    Test.equal (ref (Maybe.Some 9999999999999999999i64u)) (ref (parse_u64 (ref "9999999999999999999")))
+    Test.equal (ref (Maybe.Some 9223372036854775807i64)) (ref (parse_i64 (ref "9223372036854775807")))
+    Test.equal (ref Maybe.None) (ref (parse_i64 (ref "9223372036854775808")))
+    Test.equal (ref Maybe.None) (ref (parse_i64 (ref "9999999999999999999")))
+    Test.equal (ref (Maybe.Some (-9223372036854775807i64 - 1i64))) (ref (parse_i64 (ref "-9223372036854775808")))
+    Test.equal (ref Maybe.None) (ref (parse_i64 (ref "-9223372036854775809")))
+
+    // 20-digit u64 boundaries (u64::MAX, u64::MAX + 1, overflow)
+    Test.equal (ref (Maybe.Some 10000000000000000000i64u)) (ref (parse_u64 (ref "10000000000000000000")))
+    Test.equal (ref (Maybe.Some 18446744073709551615i64u)) (ref (parse_u64 (ref "18446744073709551615")))
+    Test.equal (ref Maybe.None) (ref (parse_u64 (ref "18446744073709551616")))
+    Test.equal (ref Maybe.None) (ref (parse_u64 (ref "18446744073709551620")))
+    Test.equal (ref Maybe.None) (ref (parse_u64 (ref "99999999999999999999")))
+
+    // Fallback paths: signs, prefixes, leading zeros, underscores, invalid inputs, UTF-16
+    Test.equal (ref (Maybe.Some 31i64u)) (ref (parse_u64 (ref "0x1f")))
+    Test.equal (ref (Maybe.Some 11i64u)) (ref (parse_u64 (ref "0b1011")))
+    Test.equal (ref (Maybe.Some 7i64u)) (ref (parse_u64 (ref "007")))
+    Test.equal (ref (Maybe.Some 42i64u)) (ref (parse_u64 (ref "+42")))
+    Test.equal (ref Maybe.None) (ref (parse_u64 (ref "-1")))
+    Test.equal (ref (Maybe.Some 1000i64u)) (ref (parse_u64 (ref "1_000")))
+    Test.equal (ref (Maybe.Some 1000000000000000000i64u)) (ref (parse_u64 (ref "1_000_000_000_000_000_000")))
+    Test.equal (ref (Maybe.Some 1844674407370955165i64u)) (ref (parse_u64 (ref "184467440737095516_5")))
+    Test.equal (ref (Maybe.Some (-42i64))) (ref (parse_i64 (ref "-42")))
+    Test.equal (ref (Maybe.Some 1000i64)) (ref (parse_i64 (ref "1_000")))
+    Test.equal (ref (Maybe.Some 31i64)) (ref (parse_i64 (ref "0x1f")))
+    Test.equal (ref Maybe.None) (ref (parse_u64 (ref "")))
+    Test.equal (ref Maybe.None) (ref (parse_i64 (ref "")))
+    Test.equal (ref Maybe.None) (ref (parse_i64 (ref "-")))
+    Test.equal (ref Maybe.None) (ref (parse_u64 (ref "123a")))
+    Test.equal (ref Maybe.None) (ref (parse_u64 (ref "_1")))
+    Test.equal (ref Maybe.None) (ref (parse_u64 (ref "1_")))
+    Test.equal (ref Maybe.None) (ref (parse_u64 (ref "123😀")))
+"#;
+
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        assert!(
+            ir.contains("call { i64, i1 } @tz.integer.parse_u64.latin1("),
+            "wasm={wasm}"
+        );
+        assert!(
+            ir.contains("call { i64, i1 } @tz.integer.parse_i64.latin1("),
+            "wasm={wasm}"
+        );
+        let u64_start = ir
+            .find("define internal { i64, i1 } @tz.integer.parse_u64.latin1(")
+            .unwrap();
+        let u64_body = &ir[u64_start..u64_start + ir[u64_start..].find("\n}\n").unwrap() + 3];
+        assert!(
+            !u64_body.contains("udiv ") && !u64_body.contains("alloca "),
+            "parse_u64.latin1 must have zero udiv and zero alloca:\n{u64_body}"
+        );
+        let i64_start = ir
+            .find("define internal { i64, i1 } @tz.integer.parse_i64.latin1(")
+            .unwrap();
+        let i64_body = &ir[i64_start..i64_start + ir[i64_start..].find("\n}\n").unwrap() + 3];
+        assert!(
+            !i64_body.contains("udiv ") && !i64_body.contains("alloca "),
+            "parse_i64.latin1 must have zero udiv and zero alloca:\n{i64_body}"
+        );
+    }
+
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}

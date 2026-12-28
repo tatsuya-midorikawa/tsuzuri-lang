@@ -438,12 +438,6 @@ impl FunctionEmitter<'_, '_> {
         self.branch(&valid, &work, &exit);
         self.begin(&work);
         let narrowed = self.value(format!("trunc i64 {current} to {ty}"));
-        // The body is bounded by extended narrow endpoints; expose this proven range without overflow flags.
-        let restored = self.value(format!("{extension} {ty} {narrowed} to i64"));
-        let in_range = self.value(format!("icmp eq i64 {current}, {restored}"));
-        self.intrinsics
-            .insert("declare void @llvm.assume(i1)".into());
-        self.instruction(format!("call void @llvm.assume(i1 {in_range})"));
         self.set_counter(local, &narrowed);
         self.loop_body(body, &exit, &advance);
         self.jump(&advance);

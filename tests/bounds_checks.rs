@@ -779,27 +779,28 @@ test "PR31 scalar Vec and record-field descriptor loads agree across boundaries"
 fn wasm32_unifies_scalar_vec_and_record_field_descriptor_loads() {
     use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
 
-    const COVERED: &[(&str, bool)] = &[
-        ("vec_let4", true),
-        ("vec_prop4", true),
-        ("vec_mut4", true),
-        ("record_vec4", true),
-        ("record_arr4", true),
-        ("vec_short4", false),
+    const COVERED: &[(&str, usize, bool)] = &[
+        ("vec_let4", 0, true),
+        ("vec_prop4", 0, true),
+        ("vec_mut4", 0, true),
+        ("record_vec4", 0, true),
+        ("record_arr4", 0, true),
+        ("vec_short4", 1, false),
     ];
-    let symbols: Vec<&str> = COVERED.iter().map(|(name, _)| *name).collect();
+    let symbols: Vec<&str> = COVERED.iter().map(|(name, _, _)| *name).collect();
 
     for wasm in [false, true] {
         let raw_ir = library_ir(PR31_UNPROVEN_VEC_AND_RECORD, wasm);
         assert_eq!(assumes_beyond_lengths(&raw_ir), Vec::<String>::new());
-        // None of these six shapes is proven at the frontend: each keeps all four bounds traps in
-        // unoptimized IR, and none emits a padded aggregate `load %tz.vec, ptr` reload.
-        for &(name, _) in COVERED {
+        // PR98 resolves length aliases (`let count = Vec.len data` / `data.length` / record fields)
+        // directly at the frontend (0 traps for the 5 covered shapes, 1 remaining trap on `pos + 3`
+        // for `vec_short4`), and none emits a padded aggregate `load %tz.vec, ptr` reload.
+        for &(name, expected_raw_traps, _) in COVERED {
             let body = function(&raw_ir, &format!("@tz.fn.Main.{name}("));
             assert_eq!(
                 body.matches("call void @llvm.trap()").count(),
-                4,
-                "frontend IR must retain 4 checks in {name} wasm={wasm}\n{body}"
+                expected_raw_traps,
+                "frontend IR trap count mismatch in {name} wasm={wasm}\n{body}"
             );
             assert!(
                 !body.contains("load %tz.vec, ptr"),
@@ -808,7 +809,7 @@ fn wasm32_unifies_scalar_vec_and_record_field_descriptor_loads() {
         }
 
         let opt_ir = optimized_symbols(&raw_ir, wasm, &symbols, &["-emit-llvm"], "pr31-ir");
-        for &(name, covered) in COVERED {
+        for &(name, _, covered) in COVERED {
             let body = function(&opt_ir, &format!("@tz.fn.Main.{name}("));
             let checks = body.matches("call void @llvm.trap()").count();
             if covered {
@@ -4129,6 +4130,165 @@ export def choose :: i64 -> i64 = \n ->
         assert!(
             found.iter().any(|site| site == expected),
             "{name}: expected {expected:?} in {found:?}"
+        );
+    }
+}
+
+#[test]
+fn pr98_length_aliases_bytes_find_and_4ary_heap_eliminate_bounds_checks() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+def scan_alias :: ref [ubyte] -> i64 = \text ->
+    let len = text.length
+    let mut pos = 0i64
+    let mut acc = 0i64
+    while pos <= len - 16 do
+        let chunk: i8ux16 = Simd.load text pos
+        acc = acc + (Simd.extract chunk 0 as i64)
+        pos = pos + 16
+    while pos < len do
+        acc = acc + (text[pos] as i64)
+        pos = pos + 1
+    acc
+
+def find_index :: ref [ubyte] -> ubyte -> i64 = \bytes needle ->
+    let a = match Bytes.find needle bytes with
+        | Maybe.Some idx -> (bytes[idx] as i64) + (ref bytes[0 ..< idx]).length + (ref bytes[idx ..]).length
+        | Maybe.None -> 0
+    let b = match Bytes.find_from 0 needle bytes with
+        | Maybe.Some idx -> bytes[idx] as i64
+        | Maybe.None -> 0
+    let c = match Bytes.rfind needle bytes with
+        | Maybe.Some idx -> bytes[idx] as i64
+        | Maybe.None -> 0
+    a + b + c
+
+def find_sub_unproven :: ref [ubyte] -> ref [ubyte] -> i64 = \bytes needle ->
+    match Bytes.find_sub needle bytes with
+    | Maybe.Some idx -> bytes[idx] as i64
+    | Maybe.None -> 0
+
+def sift_down_4ary :: ref [i64u] -> own i64 -> i64u = \data new_len ->
+    if new_len <= 0 || new_len >= data.length then 0i64u
+    else
+        let mut acc = data[0] + data[new_len]
+        let mut i = 0i64
+        let full_end = new_len - 3
+        while (i <<< 2) + 1 < full_end do
+            let c0 = (i <<< 2) + 1
+            if c0 >= 0 && c0 + 3 < data.length then
+                let v0 = data[c0]
+                let v1 = data[c0 + 1]
+                let v2 = data[c0 + 2]
+                let v3 = data[c0 + 3]
+                let m01_v = if v1 < v0 then v1 else v0
+                let m01_i = if v1 < v0 then c0 + 1 else c0
+                let m23_v = if v3 < v2 then v3 else v2
+                let m23_i = if v3 < v2 then c0 + 3 else c0 + 2
+                let best_v = if m23_v < m01_v then m23_v else m01_v
+                let best_i = if m23_v < m01_v then m23_i else m01_i
+                acc = acc + data[i] + best_v
+                i = best_i
+            else break
+        acc + data[i]
+
+test "PR98 Phase 1 runtime agreement" =
+    let raw = new [ubyte](35, \i -> ((i + 1) & 127) as ubyte)
+    Test.is_true (scan_alias (ref raw) > 0)
+    Test.equal (ref (10 + 35 + 10 + 10)) (ref (find_index (ref raw) 10uy))
+    Test.equal (ref 0i64) (ref (find_index (ref raw) 250uy))
+    let heap: [i64u] = [1i64u, 5, 3, 7, 9, 10, 12, 14, 16, 2]
+    Test.equal (ref (1i64u + 2 + 1 + 3 + 3)) (ref (sift_down_4ary (ref heap) 9))
+    let mut pq: PriorityQueue<i64, i64> = PriorityQueue.empty()
+    for i in 0i64 ..< 20 do PriorityQueue.push_mut i (20 - i) (ref mut pq)
+    match PriorityQueue.pop_mut (ref mut pq) with
+    | Maybe.Some (e, p) ->
+        Test.equal (ref 19i64) (ref e)
+        Test.equal (ref 1i64) (ref p)
+    | Maybe.None -> Test.is_true false
+"#;
+
+    for wasm in [false, true] {
+        let ir = library_ir(source, wasm);
+        for name in ["scan_alias", "find_index", "sift_down_4ary"] {
+            let body = function(&ir, &format!("@tz.fn.Main.{name}("));
+            assert_eq!(
+                body.matches("call void @llvm.trap()").count(),
+                0,
+                "expected 0 traps in {name} (wasm={wasm}):\n{body}"
+            );
+            assert_eq!(
+                checked_calls(body, &SIMD_WRAPPERS),
+                0,
+                "expected 0 checked Simd calls in {name} (wasm={wasm}):\n{body}"
+            );
+        }
+        // Empty-needle `Bytes.find_sub` may return `Some bytes.length`, so `bytes[idx]` must keep its check.
+        let sub_body = function(&ir, "@tz.fn.Main.find_sub_unproven(");
+        assert!(
+            sub_body.contains("call void @llvm.trap()"),
+            "find_sub must retain bounds check (wasm={wasm}):\n{sub_body}"
+        );
+        // PriorityQueue.sift_down_hole must have 0 bounds traps.
+        if let Some(pos) = ir.find("PriorityQueue.sift_down_hole.") {
+            let def_start = ir[..pos].rfind("define ").unwrap();
+            let pq_body = &ir[def_start..def_start + ir[def_start..].find("\n}\n").unwrap() + 3];
+            assert_eq!(
+                pq_body.matches("call void @llvm.trap()").count(),
+                0,
+                "PriorityQueue.sift_down_hole must have 0 traps (wasm={wasm}):\n{pq_body}"
+            );
+        }
+    }
+
+    let module = tsuzuri::analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
+#[test]
+fn pr98_zero_trip_loop_assertion_does_not_leak_expr_bounds() {
+    let source = r#"
+export def zero_trip_assert :: ref [i64] -> i64 -> i64
+fn zero_trip_assert values i =
+    let count = values.length
+    let mut run = false
+    while run do
+        assert (i * 4 + 1 < count)
+        run = false
+    let child = i * 4 + 1
+    if child >= 0 then values[child] else 0
+"#;
+    let sites = sites_in(source, TrapKind::BoundsCheck, Some(Edition::E2028));
+    assert!(
+        sites.iter().any(|site| site == "values[child]"),
+        "assertion inside zero-trip loop must not eliminate post-loop bounds check: {sites:?}"
+    );
+    for wasm in [false, true] {
+        let ir = library_ir(source, wasm);
+        let body = function(&ir, "@tz.fn.Main.zero_trip_assert(");
+        assert!(
+            body.contains("call void @llvm.trap()"),
+            "zero_trip_assert must retain bounds trap (wasm={wasm}):\n{body}"
         );
     }
 }

@@ -21,16 +21,20 @@ private def precedes<const NAN: bool> :: Ord<'priority> => ref 'priority -> ref 
     else !(Eq.eq left left) && Eq.eq right right
 
 /// 4-ary sift-up on a mutable slice for arbitrary (possibly non-`Copy` / `Drop`) entries.
-private def sift_up :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> unit = \view start ->
+private def sift_up<const NAN: bool> :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> unit = \view start ->
     if start > 0 && start < view.length then
         let mut index = start
         while index > 0 do
             let parent = (index - 1) >>> 2
-            if precedes::<true> (ref view[index].priority) (ref view[parent].priority) then
+            if precedes::<NAN> (ref view[index].priority) (ref view[parent].priority) then
                 Array.swap_in index parent view
                 index = parent
             else
                 break
+
+@inline(never)
+private def sift_up_nan :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> unit = \view start ->
+    sift_up::<true> view start
 
 /// 4-ary sift-down on a mutable slice for arbitrary (possibly non-`Copy` / `Drop`) entries,
 /// using a 2-stage tournament comparison on full 4-child internal nodes.
@@ -273,13 +277,18 @@ def iter { r } :: ref { r } PriorityQueue<'element, 'priority> -> Iter<'element,
 /// ```
 def push_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> unit = \element priority queue ->
     let index = queue.count
+    let not_nan = Eq.eq (ref priority) (ref priority)
     let entry = Entry { element: element, priority: priority }
     if index < Vec.len (ref queue.items) then
         Array.write index entry (Vec.as_mut_slice (ref mut queue.items))
     else
         Vec.__push_mut entry (ref mut queue.items)
     queue.count = index + 1
-    sift_up (Vec.as_mut_slice (ref mut queue.items)) index
+    if index > 0 then
+        if not_nan && Eq.eq (ref queue.items[0].priority) (ref queue.items[0].priority) then
+            sift_up::<false> (Vec.as_mut_slice (ref mut queue.items)) index
+        else
+            sift_up_nan (Vec.as_mut_slice (ref mut queue.items)) index
 
 /// Inserts `element` with `priority` and returns the updated queue.
 ///
@@ -294,13 +303,18 @@ def push_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut Prior
 /// ```
 def push :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \element priority queue ->
     let index = queue.count
+    let not_nan = Eq.eq (ref priority) (ref priority)
     let entry = Entry { element: element, priority: priority }
     let mut items = queue.items
     if index < Vec.len (ref items) then
         Array.write index entry (Vec.as_mut_slice (ref mut items))
     else
         items = Vec.push_owned entry items
-    sift_up (Vec.as_mut_slice (ref mut items)) index
+    if index > 0 then
+        if not_nan && Eq.eq (ref items[0].priority) (ref items[0].priority) then
+            sift_up::<false> (Vec.as_mut_slice (ref mut items)) index
+        else
+            sift_up_nan (Vec.as_mut_slice (ref mut items)) index
     PriorityQueue { items: items, count: index + 1 }
 
 /// Removes and returns the minimal `(element, priority)` pair, or `None` when empty.

@@ -10865,6 +10865,7 @@ fn emit_builtin(
             instance,
             ty,
             module,
+            globals.strings == StringForm::Compact,
             globals.strings == StringForm::Compact && (!wasm || globals.memory64),
         ),
         Builtin::ToFloat => format!(

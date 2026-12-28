@@ -1561,6 +1561,7 @@ pub(in crate::llvm) fn emit_parse(
     instance: &BuiltinInstance,
     ty: &Type,
     module: &CheckedModule,
+    compact: bool,
     sso: bool,
 ) -> String {
     let symbol = builtin_symbol(instance, module);
@@ -1636,37 +1637,71 @@ pub(in crate::llvm) fn emit_parse(
                br i1 %ok, label %some, label %none\nsome:"
         );
     } else if let Type::Integer(bits, signed) = payload {
-        // The integer parser reads the UTF-16 units itself and stores its result whole: an i128 for a
-        // 128-bit integer, else an i64 whose low bits are the value.
-        let (slot_type, call, load) = if *bits == 128 {
-            (
-                "i128",
-                format!(
-                    "call i1 @tz.integer.parse128(ptr %data, i64 %length, i1 {signed}, ptr %slot)"
-                ),
-                "  %value = load i128, ptr %slot".to_string(),
-            )
-        } else {
-            let truncate = if *bits == 64 {
-                "  %value = load i64, ptr %slot".to_string()
+        // PR98 Phase 3: compact-string `i64` / `i64u` bypass `alloca i64` and `@tz.integer.scan.latin1`
+        // via register-returning `{ i64, i1 }` Latin-1 decimal fast parsers.
+        if compact && *bits == 64 {
+            let (count, count_operand) = compact_count();
+            let fast_fn = if *signed {
+                "@tz.integer.parse_i64.latin1"
             } else {
-                format!("  %wide = load i64, ptr %slot\n  %value = trunc i64 %wide to {value_type}")
+                "@tz.integer.parse_u64.latin1"
             };
-            (
-                "i64",
-                format!(
-                    "call i1 @tz.integer.parse(ptr %data, i64 %length, i32 {bits}, i1 {signed}, ptr %slot)"
-                ),
-                truncate,
-            )
-        };
-        let _ = writeln!(
-            body,
-            "{extract_text}\
-               %slot = alloca {slot_type}, align 16\n\
-               %ok = {call}\n\
-               br i1 %ok, label %some, label %none\nsome:\n{load}"
-        );
+            let _ = writeln!(
+                body,
+                "{extract_text}\
+                   {count}\
+                   %marked = and i64 %length, {}\n\
+                   %latin1 = icmp ne i64 %marked, 0\n\
+                   br i1 %latin1, label %fast, label %utf16\n\
+                 fast:\n\
+                   %fast_res = call {{ i64, i1 }} {fast_fn}(ptr %data, i64 {count_operand})\n\
+                   br label %merge\n\
+                 utf16:\n\
+                   %utf16_res = call {{ i64, i1 }} @tz.integer.parse_64.slow(ptr %data, i64 {count_operand}, i1 {signed}, i1 false)\n\
+                   br label %merge\n\
+                 merge:\n\
+                   %res = phi {{ i64, i1 }} [ %fast_res, %fast ], [ %utf16_res, %utf16 ]\n\
+                   %ok = extractvalue {{ i64, i1 }} %res, 1\n\
+                   br i1 %ok, label %some, label %none\n\
+                 some:\n\
+                   %value = extractvalue {{ i64, i1 }} %res, 0",
+                strings::LATIN1,
+            );
+        } else {
+            // The integer parser reads the UTF-16 units itself and stores its result whole: an i128 for a
+            // 128-bit integer, else an i64 whose low bits are the value.
+            let (slot_type, call, load) = if *bits == 128 {
+                (
+                    "i128",
+                    format!(
+                        "call i1 @tz.integer.parse128(ptr %data, i64 %length, i1 {signed}, ptr %slot)"
+                    ),
+                    "  %value = load i128, ptr %slot".to_string(),
+                )
+            } else {
+                let truncate = if *bits == 64 {
+                    "  %value = load i64, ptr %slot".to_string()
+                } else {
+                    format!(
+                        "  %wide = load i64, ptr %slot\n  %value = trunc i64 %wide to {value_type}"
+                    )
+                };
+                (
+                    "i64",
+                    format!(
+                        "call i1 @tz.integer.parse(ptr %data, i64 %length, i32 {bits}, i1 {signed}, ptr %slot)"
+                    ),
+                    truncate,
+                )
+            };
+            let _ = writeln!(
+                body,
+                "{extract_text}\
+                   %slot = alloca {slot_type}, align 16\n\
+                   %ok = {call}\n\
+                   br i1 %ok, label %some, label %none\nsome:\n{load}"
+            );
+        }
     } else if let Type::Decimal(bits @ (32 | 64)) = payload {
         let (count, count_operand) = compact_count();
         let _ = writeln!(
