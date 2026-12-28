@@ -6,11 +6,11 @@
 | 分類 | Wave（実装単位の親チケット。Blood `v0.0.22` 10 言語横断ベンチマーク比較からの改善施策） |
 | 優先度 | P1（Blood `v0.0.22` 横断ベンチマーク比較で判明した文字列 join/split・`utf8string` SSO・範囲証明・`std/Regex`・`tzroutine`・多倍長算術・単発 CLI 増分 `check` の全 11 施策を束ねる） |
 | 規模 | XL（子チケット 11 件：S 2 件・M 7 件・L 2 件） |
-| 依存 | [PB55](PB55-pre-analysis-warm-check-short-circuit.md), [PB56](PB56-disk-persisted-root-incremental-check-and-kg-reuse.md), [PM30](PM30-streaming-string-join-producer-fusion.md), [PM31](PM31-zero-copy-string-split-length-and-stack-views.md), [PM32](PM32-utf8string-inline-sso-and-untagged-borrow.md), [PM33](PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md), [PM34](PM34-pure-heap-early-free-and-slice-copy-new-array.md), [PR98](PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md), [PR99](PR99-tzroutine-scope-inline-caller-and-batch-multi-wakeup.md), [D33](../_features/D33-integer-carrying-add-borrowing-sub-and-mul-wide.md), [D34](../_features/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) |
+| 依存 | [PB55](PB55-pre-analysis-warm-check-short-circuit.md), [PB56](PB56-disk-persisted-root-incremental-check-and-kg-reuse.md), [PM30](PM30-streaming-string-join-producer-fusion.md), [PM31](PM31-zero-copy-string-split-length-and-stack-views.md), [PM32](PM32-utf8string-inline-sso-and-untagged-borrow.md), [PM33](PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md), [PM34](PM34-pure-heap-early-free-and-slice-copy-new-array.md), [PR98](PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md), [PR99](PR99-tzroutine-scope-inline-caller-and-batch-multi-wakeup.md), [D33](../../_features/_completed/D33-integer-carrying-add-borrowing-sub-and-mul-wide.md), [D34](../../_features/_completed/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) |
 | 後続 | – |
-| 関連 | [PW28](_completed/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md), [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PW07](_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 関連 | [PW28](PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 子チケット | PB55・PB56・PM30・PM31・PM32・PM33・PM34・PR98・PR99・D33・D34 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-25（Blood `v0.0.22` との 10 言語・全 58 ワークロード + `build20` + `hello` 比較計測と全既存チケット重複監査に基づいて起票。生データ保存先: `target/perf/blood-comparison/`） |
 | 承認 | 不要（承認が要った `PM32` D1・`D33` D1 は 2026-12-25 に D-78 で承認済み。全 11 件に着手可） |
 | 主な影響ファイル | `src/llvm_strings.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_bytes_search.rs`, `src/llvm_bulk.rs`, `src/llvm_drop_plan.rs`, `src/ranges.rs`, `src/ranges_flow.rs`, `src/runtime/integer_compact.ll`, `src/runtime/tzroutine.c`, `src/check_incremental.rs`, `src/kg/build.rs`, `std/String.tz`, `std/Regex.tz`, `std/PriorityQueue.tz`, `std/Array.tz` |
@@ -19,7 +19,7 @@
 
 - このチケットは **Wave 29（PW29）の親チケット**です。Blood `v0.0.22` との横断ベンチマーク比較（Apple M1 Max、`-O3 --cpu generic`、独立 3 試行）で明確な改善余地が確認され、既存の `todo` / `_completed` チケットと重複しない **11 件**を束ねています。
 - `PW12`〜`PW28`（形式モデル検証の 369 件）の件数・構造を変更しないため、独立した Wave 29 として起票しました。
-- `PM32`（D1）と `D33`（D1）は 2026-12-25 に [GUIDE D-78](../_features/GUIDE.md#d-78-wave-29-の要承認事項-2-件の承認pm32d33) で承認済みです。全 11 件が、各前提チケット（`PB56`: `GD18`・`GD19`、`D34`: `GD17`・`PR89`）を満たせば着手可能です。
+- `PM32`（D1）と `D33`（D1）は 2026-12-25 に [GUIDE D-78](../../_features/GUIDE.md#d-78-wave-29-の要承認事項-2-件の承認pm32d33) で承認済みです。全 11 件が、各前提チケット（`PB56`: `GD18`・`GD19`、`D34`: `GD17`・`PR89`）を満たせば着手可能です。
 
 ## 目的
 
@@ -41,8 +41,8 @@
 | [PM34](PM34-pure-heap-early-free-and-slice-copy-new-array.md) | 純粋ヒープバッファ早期解放と添字複写 `new [T](n, \i -> src[i])` の `memcpy` 化 | P2 | M | 不要 |
 | [PR98](PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md) | 範囲証明拡張・32-bit 除算縮小・特化 `u64`/`i64` SWAR 整数解析 | P1 | M | 不要 |
 | [PR99](PR99-tzroutine-scope-inline-caller-and-batch-multi-wakeup.md) | `tsuzuri_tz_scope_run` スタック一括確保・呼び出しスレッド参加・並列起床 | P2 | M | 不要 |
-| [D33](../_features/D33-integer-carrying-add-borrowing-sub-and-mul-wide.md) | `Int.carrying_add`・`borrowing_sub`・`mul_wide` 組み込み関数 | P2 | M | 承認済み（D-78: D1） |
-| [D34](../_features/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) | `std/Regex` の 2-byte SIMD Teddy・平坦 `i32` DFA・One-Pass キャプチャ DFA | P2 | L | 不要 |
+| [D33](../../_features/_completed/D33-integer-carrying-add-borrowing-sub-and-mul-wide.md) | `Int.carrying_add`・`borrowing_sub`・`mul_wide` 組み込み関数 | P2 | M | 承認済み（D-78: D1） |
+| [D34](../../_features/_completed/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) | `std/Regex` の 2-byte SIMD Teddy・平坦 `i32` DFA・One-Pass キャプチャ DFA | P2 | L | 不要 |
 
 ## レーン構成（ファイル非重複・並列実装単位）
 
@@ -56,6 +56,6 @@
 
 ## 受け入れ条件
 
-- [ ] 子チケット 11 件すべてが完了し、`_completed/` へ移動されている。
-- [ ] 各チケットの回帰テスト・`node scripts/check-pr-ready.mjs`・必要な `ci:*` ラベル付き CI がすべて通過している。
-- [ ] 実装前後で Blood `v0.0.22` 比較計測を再実行し、`docs/benchmarks.md` に記録する。
+- [x] 子チケット 11 件すべてが完了し、`_completed/` へ移動されている。
+- [x] 各チケットの回帰テスト・`node scripts/check-pr-ready.mjs`・必要な `ci:*` ラベル付き CI がすべて通過している。
+- [x] 実装前後で Blood `v0.0.22` 比較計測を再実行し、`docs/benchmarks.md` に記録する。

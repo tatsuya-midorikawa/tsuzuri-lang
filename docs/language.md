@@ -5320,9 +5320,9 @@ Go の `context`（取り消しと期限）と `golang.org/x/sync/errgroup` に�
 
 ### Regex
 
-`Regex` は線形時間の正規表現です。`Regex.compile :: ref string -> Result<Regex, Regex.Error>` がパターン（常に `string`）を Pike VM 命令列（捕捉付きの Thompson NFA）と、AST から抽出した SIMD プレフィルタおよび UTF-8 バイトレベル NFA／DFA（状態上限付き、超過時は Pike VM へ自動フォールバック）にコンパイルします。
-後戻りをしないため、信頼できないパターンや入力でも指数時間の照合は発生しません。1 回の探索（`is_match`・`find`・`find_at`・`captures`）の最悪時間計算量は $O(\text{命令数} \times \text{入力のスカラー数})$ であり、通常のパターンでは SIMD プレフィルタとバイト DFA により高速に走査します。`find_all`・`replace_all`・`split` と反復子（`find_iter` など）は一致ごとに探索を繰り返すので、入力のスカラー数を $n$ として、最悪 $O(\text{命令数} \times n^2)$ です。
-`captures`・`captures_utf8`・`captures_bytes` およびグループ参照（`${1}` 等）を含む `replace_all`・`replace_all_utf8` も、まず高速経路で全体一致区間 `[start, end)` を特定してから、その区間に対してのみアンカー付き Pike VM を実行します。
+`Regex` は線形時間の正規表現です。`Regex.compile :: ref string -> Result<Regex, Regex.Error>` がパターン（常に `string`）を Pike VM 命令列（捕捉付きの Thompson NFA）と、AST から抽出した SIMD プレフィルタ（2-byte ニブルマスク SIMD Teddy・`\b`/`^`/`\A` 越しの多肢プレフィルタ・UTF-16 16-bit SIMD・NFA 開始 ε 閉包導出の 32B 開始状態スキップ）、UTF-8 バイトレベル NFA／平坦 `i32` バイト DFA（状態上限付き、上限超過時はクラス圧縮 DFA・Pike VM へ自動フォールバック）、および曖昧性のない捕捉パターン向けアンカー付き One-Pass キャプチャ DFA にコンパイルします。
+後戻りをしないため、信頼できないパターンや入力でも指数時間の照合は発生しません。1 回の探索（`is_match`・`find`・`find_at`・`captures`）の最悪時間計算量は $O(\text{命令数} \times \text{入力のスカラー数})$ であり、通常のパターンでは SIMD プレフィルタと平坦 `i32` バイト DFA により高速に走査します。`find_all`・`replace_all`・`split` と反復子（`find_iter` など）は一致ごとに探索を繰り返すので、入力のスカラー数を $n$ として、最悪 $O(\text{命令数} \times n^2)$ です。
+`captures`・`captures_utf8`・`captures_bytes` およびグループ参照（`${1}` 等）を含む `replace_all`・`replace_all_utf8` も、まず高速経路で全体一致区間 `[start, end)` を特定（あるいは先頭リテラルと One-Pass キャプチャ DFA の単一パスで直接捕捉）し、非適合・非 ASCII 時にはその区間に対してのみアンカー付き Pike VM を実行します。
 
 ```text
 match Regex.compile (ref "(\\w+)@(\\w+)") with
@@ -5402,7 +5402,7 @@ F# にはない `cons`（式の `x :: xs` に当たります）と `copy` も提
 `distinct`、`distinct_by`、`except`、`count_by`、`group_by` はハッシュ表を使い、F# と同じく NaN を 1 つの値として扱います（`HashMap` のキーが自分自身と等しくないときのトラップは、これらの関数では起きません）。自分自身と等しくないキー（NaN、または NaN を含むタプルやレコード）は `Hash.hash` が同じものを同じキーとし、NaN はすべて 1 つのキー、`(0, nan)` と `(1, nan)` は別のキーです。キーは最初に現れた順に並びます。
 `sum` および `product` は数値型専用の集約関数であり、空コレクションに対してはそれぞれ 0 または 1 を返し、浮動小数点数に対しても左から右への厳格な逐次加算・乗算を実行します。整数の `sum`、`sum_by`、`product` は言語の整数演算と同じく桁あふれで折り返し、トラップしません（F# の `sum` と `sum_by` は桁あふれを検査して例外にします）。
 `min` および `max` は、比較によって値の改善が認められた場合にのみ最良値を更新するため、同値の要素、符号付きゼロ（`+0` と `-0`）、および先頭に現れた NaN の順序関係が忠実に維持されます。空のコレクションでは `min`、`max`、`reduce`、`average` などがトラップします。
-`sort`、`rsort`、`sort_by`、`rsort_by`、`sort_with` は新しい配列を返し、`sort_mut`、`sort_by_mut`、`sort_with_mut` は排他スライスをその場で整列します。いずれも安定ソート（同値キーの入力順を保持）です。`Array.sort_mut`・`Vec.sort`・`Vec.sort_range`・`Vec.sort_withr`・`Vec.sort_range_withr` は長さ 20 要素のブロック単位で安定挿入ソートを行ったうえで回転マージ（in-place merge）を行い、作業領域を確保しません。一方、`Array.sort`・`Array.rsort`・`Array.sort_with`・`Array.sort_with_mut`・`Vec.sort_with`・`Vec.sort_range_with`（およびキー配列も確保する `Array.sort_by`・`Array.rsort_by`・`Array.sort_by_mut`）は長さ 16 要素ランの安定挿入ソートとボトムアップマージを用い、入力配列の複製と同サイズの作業配列を確保します。
+`sort`、`rsort`、`sort_by`、`rsort_by`、`sort_with` は新しい配列を返し、`sort_mut`、`sort_by_mut`、`sort_with_mut` は排他スライスをその場で整列します。いずれも安定ソート（同値キーの入力順を保持）です。`Array.sort_mut`・`Vec.sort`・`Vec.sort_range`・`Vec.sort_withr`・`Vec.sort_range_withr` は長さ 20 要素のブロック単位で安定挿入ソートを行ったうえで回転マージ（in-place merge）を行い、作業領域を確保しません。一方、`Array.sort`・`Array.rsort`・`Array.sort_with`（およびキー配列も確保する `Array.sort_by`・`Array.rsort_by`）は長さ 16 要素ランの安定挿入ソートとボトムアップマージを用い、入力配列が所有権付きの最終使用（last-use）で渡された場合はそのバッファを複製せず再利用し（そうでない場合は複製を確保し）、要素数 17 以上では同サイズの作業配列を 1 本確保します。`Array.sort_with_mut`・`Vec.sort_with`・`Vec.sort_range_with` は入力バッファを直接整列し、要素数 17 以上でのみ作業配列を 1 本確保します（要素数 16 以下では追加確保なし）。`Array.sort_by_mut` はキー配列と添字順列で要素をその場で並べ替えるため、要素配列の作業バッファを確保しません。
 `sort_with` の比較関数（comparator）は左右の要素を値で受け取り、負・ゼロ・正の `i64` 値を返します（各比較で左右の要素を 1 回ずつ受け取り、同値の場合は入力順を維持します）。`sort_by`・`rsort_by`・`sort_by_mut` はキー `f x` を各要素につき 1 回だけ計算して、キーの `Ord` で整列します。自分自身と等しくないキー（NaN、および NaN を含むタプルやレコード）は、昇順でも降順でも最後に、入力の順のまま置かれます。
 `f32` および `f64` においては、`sort`、`rsort`、`sort_with`（と `sort_with_mut`）で、比較関数呼び出し後に非数 NaN が通常の数値の後方に整列配置され、NaN 同士の元の入力順序や、デフォルト比較における符号付きゼロの入力順序が安定ソートとして保持されます。`f16`、`f128`、`decimal` の NaN と、`sort_mut` には、この特別扱いはありません。
 `bsearch` は同一の順序関係であらかじめ整列済みのコレクションを入力として要求し、重複要素が存在する場合は先頭の一致インデックスを返します。`Array.bsearch` で NaN（および自分自身と等しくない値）を探索した場合は `None` を返します。
@@ -6381,6 +6381,8 @@ sum = next
 | `wrapping_neg` | 符号付き整数専用。単項 `-` と同じく折り返す（MIN の符号反転は MIN）。符号なしの否定は `wrapping_sub 0 x`。`wrapping_*` の演算は `--overflow-report` の報告の対象外 |
 | `wrapping_pow`／`checked_pow` | 指数を `i64` とする二乗法によるべき乗。指数 0 は 1、負の指数に対しては `wrapping` はトラップ、`checked` は `None` を返却 |
 | `widening_mul` | 同一符号の倍幅整数型へと拡張して積を計算（128-bit 整数に対する呼び出しは `E1005` エラー） |
+| `carrying_add`／`borrowing_sub` | `UnsignedInteger<'a> => 'a -> 'a -> bool -> ('a * bool)`。符号なし整数（`ubyte`〜`i128u`）のキャリー付き加算 `a + b + carry`・ボロー付き減算 `a - b - borrow` を計算し、`(下位ビット結果, 出力キャリーまたはボロー)` のタプルを返却（`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates`・`pure`・`const def`・`--backend fast`・WebAssembly 対応。符号付き整数への適用は `E1005`） |
+| `mul_wide` | `UnsignedInteger<'a> => 'a -> 'a -> ('a * 'a)`。符号なし整数（`ubyte`〜`i128u`）の全幅乗算 $a \times b$ を計算し、`(lo, hi)`（下位ワード、上位ワード）の順で同幅タプルを返却（`i128u` の 256-bit 積を含む全幅に対応。`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates`・`pure`・`const def`・`--backend fast`・WebAssembly 対応。符号付き整数への適用は `E1005`） |
 | `gcd`／`lcm` | 引数の絶対値の最大公約数・最小公倍数（`gcd 0 0` は `0`、いずれかの引数が `0` の `lcm` は `0`）。数学上の結果が入力型に収まらない場合（符号付き最小値どうしの `gcd`、符号付き最小値と `0` の `gcd`、`lcm` の溢れ）は同幅で折り返す |
 | `checked_gcd`／`checked_lcm` | `gcd`・`lcm` の数学上の結果が入力型に収まれば `Some`、収まらなければ `None`（いずれかの引数が `0` の `checked_lcm` は `Some 0`） |
 | `div_floor`／`rem_floor` | 負の無限大方向へ丸める床除算と、その剰余（除数と同じ符号または `0`）。ゼロ除算と `MIN / -1`・`MIN % -1` は `/`・`%` と同じくトラップ |

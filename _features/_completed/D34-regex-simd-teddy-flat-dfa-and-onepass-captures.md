@@ -6,10 +6,10 @@
 | 分類 | 機能・性能（`std/Regex` 内部アルゴリズム層の刷新。[D27](D27-regex-hybrid-dfa-and-simd-prefilters.md) の後続） |
 | 優先度 | P2（`algorithm/regex` で Blood 0.834 ms が示した 2-byte SIMD Teddy・単語境界多肢プレフィルタ・32B 開始状態スキップ・単一ロード平坦 `i32` DFA・One-Pass キャプチャ DFA を `std/Regex` に統合する） |
 | 規模 | L |
-| 依存 | [GD17](GD17-regex-nullable-loop-priority.md), [PR89](../../_perfs/_completed/PR89-regex-captures-cost-behind-match.md), ([PR98](../../_perfs/PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md)) |
-| 後続 | [PW29](../../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
+| 依存 | [GD17](GD17-regex-nullable-loop-priority.md), [PR89](../../_perfs/_completed/PR89-regex-captures-cost-behind-match.md), ([PR98](../../_perfs/_completed/PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md)) |
+| 後続 | [PW29](../../_perfs/_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 関連 | [D27](D27-regex-hybrid-dfa-and-simd-prefilters.md)・[F20](F20-simd-saturating-minmax-and-swizzle.md)・[F23](F23-simd-alignr-and-256bit-lane-swizzle.md)・[PR84](../../_perfs/_completed/PR84-regex-counted-empty-body-compile-time.md)・[PR90](../../_perfs/_completed/PR90-regex-find-all-quadratic-docs.md) |
-| 親 | [PW29](../../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
+| 親 | [PW29](../../_perfs/_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 状態 | done |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と `std/Regex.tz` 監査から起票） |
 | 承認 | 不要（`std/Regex` の公開 API・マッチ意味論・状態上限超過時の線形時間フォールバックを 100% 維持する内部刷新） |
@@ -36,7 +36,7 @@
 
 ## 進め方
 
-[GD17](GD17-regex-nullable-loop-priority.md) および [PR89](../../_perfs/_completed/PR89-regex-captures-cost-behind-match.md) の後に着手し、[PR98](../../_perfs/PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md) の長さエイリアス範囲証明を活用する。
+[GD17](GD17-regex-nullable-loop-priority.md) および [PR89](../../_perfs/_completed/PR89-regex-captures-cost-behind-match.md) の後に着手し、[PR98](../../_perfs/_completed/PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md) の長さエイリアス範囲証明を活用する。
 
 1. **2-byte ニブルマスク SIMD Teddy＋`\b` 多肢プレフィルタ＋UTF-16 高速化**:
    - `find_multi_lit_bytes` を `Simd.swizzle`（16B）/ `Simd.swizzle_lanes16`（32B）による 2-byte Teddy（最大 8 バケット・64 リテラル以上対応）へ置き換える。

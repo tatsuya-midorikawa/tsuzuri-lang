@@ -6,7 +6,7 @@
 | 分類 | 機能（型システム・所有権検査・多リージョン型の精度向上） |
 | 優先度 | P2（`Pair {r s}` や `Editor {r s}` などの多リージョン型を `let` から `let mut` に変えただけで全リージョンが単一集合へ統合され `E1013`・`E1014` になる過剰拒否を解消する） |
 | 規模 | M |
-| 依存 | [PB56](../_perfs/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md), [A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md) |
+| 依存 | [PB56](../_perfs/_completed/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md), [A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md) |
 | 後続 | [A63](A63-must-consume-linear-resource-attributes.md), [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 関連 | [A51](_completed/A51-array-element-exclusive-borrow-and-at-mut.md)・[A52](_completed/A52-scoped-callback-exclusive-borrow-capture.md) |
 | 親 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
@@ -29,7 +29,7 @@
 
 ### 着手条件
 
-- [PB56](../_perfs/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md) および同一ファイルを触る先行チケット [A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md) が完了していること。
+- [PB56](../_perfs/_completed/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md) および同一ファイルを触る先行チケット [A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md) が完了していること。
 - D1 が承認されていること。
 
 ### 停止条件
@@ -68,7 +68,7 @@
 
 ### 前提とする他チケットのインターフェース
 
-- **[PB56](../_perfs/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md)**: `ownership.rs` のスナップショットインターフェースが確定していること（本チケットは関数内の局所変数状態 `State` の精度向上であり、`CallFacts` の外部スキーマは変えない）。
+- **[PB56](../_perfs/_completed/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md)**: `ownership.rs` のスナップショットインターフェースが確定していること（本チケットは関数内の局所変数状態 `State` の精度向上であり、`CallFacts` の外部スキーマは変えない）。
 - **[A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md)**: 同じ `src/ownership/checker_body.rs` を編集するため、マージ衝突を避けて直列に進める。
 
 ### 他チケットへの提供インターフェース

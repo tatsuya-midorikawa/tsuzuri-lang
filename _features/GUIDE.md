@@ -2449,13 +2449,13 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-78 Wave 29 の要承認事項 2 件の承認（PM32・D33）
 
-- **経緯**: 2026-12-25、利用者の承認により、[PW29](../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)（Blood `v0.0.22` 横断ベンチマーク比較から導出した改善 11 件）のうち要承認だった 2 件について、それぞれの推奨案（案 A）を採用決定した（起票コミット `9089cf09`、承認反映時 HEAD `df10c90e`）。
+- **経緯**: 2026-12-25、利用者の承認により、[PW29](../_perfs/_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)（Blood `v0.0.22` 横断ベンチマーク比較から導出した改善 11 件）のうち要承認だった 2 件について、それぞれの推奨案（案 A）を採用決定した（起票コミット `9089cf09`、承認反映時 HEAD `df10c90e`）。
 - **承認したチケット**:
 
 | チケット | 決定事項 | 採用した案（案 A） | 不採用案と理由 |
 | --- | --- | --- | --- |
-| [PM32](../_perfs/PM32-utf8string-inline-sso-and-untagged-borrow.md) | D1 | 64-bit ターゲット（native / `wasm64`）の所有 `utf8string`（`%tz.utf8string = { ptr, i64 }`、16 B）に 1〜15 B のインライン SSO（`bit 61 = INLINE`、バイト 15 = `0x20 \| len`、`bit 63 = 0` で `Maybe<utf8string>::None` `{ null, -1 }` ニッチ保持、未使用バイト 0 埋め）を導入し、`utf8string → ref utf8string` の借用生成境界で 1 回だけ `select` で無タグ `{ ptr, i64 }` に解決する（`ref utf8string` 消費者の無分岐走査、`wasm32` の表現、`export def` C ABI の `@tz.utf8string.to_heap` 正規化を維持） | 24B ディスクリプタ拡張（案 B）は要素密度と既存 ABI を損なうため不採用 |
-| [D33](D33-integer-carrying-add-borrowing-sub-and-mul-wide.md) | D1 | `Int` モジュールに符号なし整数 `UnsignedInteger<'a>`（`ubyte`, `i16u`, `i32u`, `i64u`, `i128u`）を対象とする `@no_alloc @no_copy @no_trap @terminates` 純粋・`const def`・LLVM / `--backend fast` / WASM 全対応の公開組み込み関数 3 個 `Int.carrying_add :: 'a -> 'a -> bool -> ('a * bool)`・`Int.borrowing_sub :: 'a -> 'a -> bool -> ('a * bool)`・`Int.mul_wide :: 'a -> 'a -> ('a * 'a)`（`(lo, hi)`、`i128u` 対応）を追加する | 符号付き `SignedInteger` への `mul_wide` 拡張（案 B）は戻り値型の符号が非対称かつ 64-bit 以下は `Int.widening_mul` で対応済みのため不採用 |
+| [PM32](../_perfs/_completed/PM32-utf8string-inline-sso-and-untagged-borrow.md) | D1 | 64-bit ターゲット（native / `wasm64`）の所有 `utf8string`（`%tz.utf8string = { ptr, i64 }`、16 B）に 1〜15 B のインライン SSO（`bit 61 = INLINE`、バイト 15 = `0x20 \| len`、`bit 63 = 0` で `Maybe<utf8string>::None` `{ null, -1 }` ニッチ保持、未使用バイト 0 埋め）を導入し、`utf8string → ref utf8string` の借用生成境界で 1 回だけ `select` で無タグ `{ ptr, i64 }` に解決する（`ref utf8string` 消費者の無分岐走査、`wasm32` の表現、`export def` C ABI の `@tz.utf8string.to_heap` 正規化を維持） | 24B ディスクリプタ拡張（案 B）は要素密度と既存 ABI を損なうため不採用 |
+| [D33](_completed/D33-integer-carrying-add-borrowing-sub-and-mul-wide.md) | D1 | `Int` モジュールに符号なし整数 `UnsignedInteger<'a>`（`ubyte`, `i16u`, `i32u`, `i64u`, `i128u`）を対象とする `@no_alloc @no_copy @no_trap @terminates` 純粋・`const def`・LLVM / `--backend fast` / WASM 全対応の公開組み込み関数 3 個 `Int.carrying_add :: 'a -> 'a -> bool -> ('a * bool)`・`Int.borrowing_sub :: 'a -> 'a -> bool -> ('a * bool)`・`Int.mul_wide :: 'a -> 'a -> ('a * 'a)`（`(lo, hi)`、`i128u` 対応）を追加する | 符号付き `SignedInteger` への `mul_wide` 拡張（案 B）は戻り値型の符号が非対称かつ 64-bit 以下は `Int.widening_mul` で対応済みのため不採用 |
 
 ### D-79 ゼロコスト篩型と静的篩契約の導入（A60）
 
@@ -2470,7 +2470,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-80 Wave 30：所有権コントラクト透明化・opt-in 線形リソース・検査付きゼロコピービューの起票（PW30：E39・A61〜A63・B18・C25〜C26）
 
-- **経緯**: 2026-12-29、`anomalyco/blood`・Rust・Tsuzuri のメモリ管理方式比較から特定された 3 領域の構造的課題（① 関数間所有権解析・自動ヒープ昇格の不透明さと非モジュラー破壊リスク、② `instance Drop` を使えない外部ハンドルや失敗可能クローズ処理の閉じ忘れ、③ `unsafe` を持たないことによるスライス要素置換・ゼロコピー構造体ビューの不足）を解消するため、[PW29](../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) 完了を着手前提とする Wave 30（[PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md)、子チケット 7 件）を起票した。
+- **経緯**: 2026-12-29、`anomalyco/blood`・Rust・Tsuzuri のメモリ管理方式比較から特定された 3 領域の構造的課題（① 関数間所有権解析・自動ヒープ昇格の不透明さと非モジュラー破壊リスク、② `instance Drop` を使えない外部ハンドルや失敗可能クローズ処理の閉じ忘れ、③ `unsafe` を持たないことによるスライス要素置換・ゼロコピー構造体ビューの不足）を解消するため、[PW29](../_perfs/_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) 完了を着手前提とする Wave 30（[PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md)、子チケット 7 件）を起票した。
 - **計画・要承認事項の一覧**:
   1. **[E39](E39-api-diff-effective-ownership-contracts.md)**（要承認 D1）: `tsuzuri api-diff --effective` に公開関数の実効所有権コントラクト 4 項目（`closed_return`・`retained_params`・`store_facts`・`inferred_copy_params`）の非互換検査を追加する。
   2. **[A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md)**（Phase 1 承認不要、Phase 2 要承認 D1）: 関数間借用エラー（`E1013`・`E1014`）への最大 3 ホップの `related` 伝播トレース追加と、`--warn stack-escape`（予約枠 `W1015`、kind `implicit_stack_escape`、`new` 挿入の `likely` 修正案）による暗黙ヒープ昇格の可視化を行う。

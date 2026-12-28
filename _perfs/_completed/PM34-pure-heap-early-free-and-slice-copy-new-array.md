@@ -7,9 +7,9 @@
 | 優先度 | P2（`apps/graph_bfs` のピーク RSS を 14.33 → 約 12.2 MiB へ削減して Blood 12.23 MiB に並べ、添字複写配列構築を `@llvm.memcpy` へ単一パス化する） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW29](../PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
+| 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 関連 | [PR13](PR13-zero-init-array-calloc-and-memset.md)・[PR62](PR62-static-drop-plan-for-moved-values.md)・[GB91](../../_features/_completed/GB91-drop-order-spec-and-implementation-mismatches.md)・[PR74](PR74-drop-plan-short-circuit-self-tail.md)・[PR85](PR85-drop-code-inlined-per-site.md) |
-| 親 | [PW29](../PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
+| 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 状態 | done |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と `src/` 監査から起票） |
 | 承認 | 不要（`Drop` 順序・`Alloc.since` 計数・WASM メモリ上限トラップ・意味論不変） |

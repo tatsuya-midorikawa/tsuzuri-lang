@@ -6,7 +6,7 @@
 | 分類 | 機能（所有権診断・コスト可視化・LSP インレイヒント・自動修正） |
 | 優先度 | P1（関数間不動点解析が報告する `E1013`・`E1014` の原因箇所を可視化し、スタック配置リテラルの暗黙ヒープ昇格を `--warn stack-escape` と `tsuzuri fix` で制御できるようにする） |
 | 規模 | M |
-| 依存 | [PM34](../_perfs/PM34-pure-heap-early-free-and-slice-copy-new-array.md) |
+| 依存 | [PM34](../_perfs/_completed/PM34-pure-heap-early-free-and-slice-copy-new-array.md) |
 | 後続 | [A62](A62-mutable-local-per-region-slot-tracking.md), [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 関連 | [A15](_completed/A15-copy-cost-visibility.md)・[E39](E39-api-diff-effective-ownership-contracts.md) |
 | 親 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
@@ -31,7 +31,7 @@
 
 ### 着手条件
 
-- [PW29](../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)（特に `llvm_drop_plan.rs` とエスケープ境界に触れる [PM34](../_perfs/PM34-pure-heap-early-free-and-slice-copy-new-array.md)）が完了していること。
+- [PW29](../_perfs/_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)（特に `llvm_drop_plan.rs` とエスケープ境界に触れる [PM34](../_perfs/_completed/PM34-pure-heap-early-free-and-slice-copy-new-array.md)）が完了していること。
 - Phase 2 に着手する際は D1 が承認されていること（Phase 1 は単独で先行着手できる）。
 
 ### 停止条件
@@ -71,7 +71,7 @@
 
 ### 前提とする他チケットのインターフェース
 
-- **[PM34](../_perfs/PM34-pure-heap-early-free-and-slice-copy-new-array.md)**: `llvm_drop_plan.rs` と `llvm_escape.rs` のローカル生存境界が確定していること。
+- **[PM34](../_perfs/_completed/PM34-pure-heap-early-free-and-slice-copy-new-array.md)**: `llvm_drop_plan.rs` と `llvm_escape.rs` のローカル生存境界が確定していること。
 
 ### 他チケットへの提供インターフェース
 

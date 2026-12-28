@@ -6,7 +6,7 @@
 | 分類 | 機能（組み込み関数・標準ライブラリ・非 `Copy` 所有値のゼロ確保 in-place 置換） |
 | 優先度 | P1（`unsafe` を使わずに排他スライス `ref mut ['a..]` 内の非 `Copy` 要素をヒープ確保・クローン・旧値破棄なしで入れ替えて旧所有値を取り出せるようにする） |
 | 規模 | S |
-| 依存 | [PM33](../_perfs/PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md), [PM34](../_perfs/PM34-pure-heap-early-free-and-slice-copy-new-array.md) |
+| 依存 | [PM33](../_perfs/_completed/PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md), [PM34](../_perfs/_completed/PM34-pure-heap-early-free-and-slice-copy-new-array.md) |
 | 後続 | [C26](C26-safe-zero-copy-pod-slice-views.md), [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 関連 | [C08](_completed/C08-mutable-slices.md)・[A51](_completed/A51-array-element-exclusive-borrow-and-at-mut.md)・[C21](_completed/C21-slice-to-fixed-array-borrow-views.md)・[A63](A63-must-consume-linear-resource-attributes.md) |
 | 親 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
@@ -29,7 +29,7 @@
 
 ### 着手条件
 
-- [PW29](../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) の配列・スライス関連チケット（[PM33](../_perfs/PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md)・[PM34](../_perfs/PM34-pure-heap-early-free-and-slice-copy-new-array.md)）が完了していること。
+- [PW29](../_perfs/_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) の配列・スライス関連チケット（[PM33](../_perfs/_completed/PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md)・[PM34](../_perfs/_completed/PM34-pure-heap-early-free-and-slice-copy-new-array.md)）が完了していること。
 - D1 が承認されていること。
 
 ### 停止条件
@@ -72,7 +72,7 @@ Array.try_replace_in :: own i64 -> own 'a -> ref mut ['a..] -> Result<'a, 'a>
 
 ### 前提とする他チケットのインターフェース
 
-- **[PM33](../_perfs/PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md)**・**[PM34](../_perfs/PM34-pure-heap-early-free-and-slice-copy-new-array.md)**: `src/llvm/emitter_builtins.rs` と `std/Array.tz` の変更完了後に着手する。
+- **[PM33](../_perfs/_completed/PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md)**・**[PM34](../_perfs/_completed/PM34-pure-heap-early-free-and-slice-copy-new-array.md)**: `src/llvm/emitter_builtins.rs` と `std/Array.tz` の変更完了後に着手する。
 
 ### 他チケットへの提供インターフェース
 

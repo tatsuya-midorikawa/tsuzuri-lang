@@ -8,7 +8,7 @@
 | 規模 | XL（全体）。Phase 1: M ／ Phase 2: L ／ Phase 3: L ／ Phase 4: M |
 | 依存 | [A20](A20-effect-summary-and-checked-attributes.md), [A21](A21-contracts-requires-ensures.md), [A45](A45-fixed-array-const-expr-length-and-byte-limit.md), [A49](A49-const-generic-function-specialization.md) |
 | 後続 | – |
-| 関連 | [A50](A50-bit-packed-integer-records.md)・[D11](D11-const-evaluation.md)・[D15](D15-fixed-point-decimal-primitives.md)・[F12](F12-bounds-check-elimination.md)・[PM01](../../_perfs/_completed/PM01-value-layout.md)・[PM28](../../_perfs/_completed/PM28-recursive-union-niche-and-padding-tag-packing.md)・[PR02](../../_perfs/_completed/PR02-integer-ranges.md)・[PR72](../../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md)・[PR98](../../_perfs/PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md) |
+| 関連 | [A50](A50-bit-packed-integer-records.md)・[D11](D11-const-evaluation.md)・[D15](D15-fixed-point-decimal-primitives.md)・[F12](F12-bounds-check-elimination.md)・[PM01](../../_perfs/_completed/PM01-value-layout.md)・[PM28](../../_perfs/_completed/PM28-recursive-union-niche-and-padding-tag-packing.md)・[PR02](../../_perfs/_completed/PR02-integer-ranges.md)・[PR72](../../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md)・[PR98](../../_perfs/_completed/PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md) |
 | 状態 | done（2026-12-26、Phase 1〜4 完了） |
 | 起票 | 2026-12-26（HEAD `ae80bbbe` / `2026.12.22+stable.1` で確認） |
 | 承認 | 承認済み（2026-12-26、[GUIDE D-79](../GUIDE.md#d-79-ゼロコスト篩型と静的篩契約の導入a60)）: D1〜D6（透過篩型 `{ v: T | P }`、名目的篩型 `@newtype`、自動導出関数 `make`／`try_make`／`get`／`get_ref`、静的篩契約 `@refines`／`@returns` と既存 `@requires`／`@ensures` の非破壊共存、単相化前述語消去と外部 SMT 非依存の内蔵決定手続き） |
