@@ -4928,9 +4928,11 @@ enum { TZR_TIMER_PENDING, TZR_TIMER_FIRED, TZR_TIMER_STOPPED, TZR_TIMER_DORMANT 
 struct tzr_timer {
     int64_t when;               /* the deadline, on tzr_nanotime's clock */
     int64_t period;             /* TICK */
+    int64_t sent;               /* last time sent by this timer (tzr_timers.lock) */
     int kind;
     int state;                  /* tzr_timers.lock, as every field below that changes */
     int handle;                 /* a Timer or Ticker handle owns the record */
+    int offered;                /* 1 when `sent` was sent since the last stop or reset (tzr_timers.lock) */
     size_t index;               /* its place in the heap while PENDING */
     tzr_g *g;                   /* WAKE: the sleeper */
     tzr_chan *chan;             /* SEND, TICK, and FUNC's closed one: the record holds one reference */
@@ -5359,16 +5361,35 @@ static void tzr_timer_unlist(tzr_timer *t) {
 
 /* Sends the time to a timer's channel without waiting: a receiver takes it, or the buffer of one
  * keeps it, or it is dropped (a receiver that has not taken the last one misses this one). */
-static void tzr_timer_offer(tzr_chan *c, int64_t now) {
-    (void)tzr_chan_send(c, &now, 0);
+static void tzr_timer_offer(tzr_timer *t, int64_t now) {
+    if (tzr_chan_send(t->chan, &now, 0) == TZR_OK) {
+        t->sent = now;
+        t->offered = 1;
+    }
 }
 
-/* Empties a timer's channel: after a stop or a reset, no time sent before is received (Go 1.23).
- * The item is an i64, which needs no drop. The channel is a program's Channel<i64>, which it may
- * send on too: a sender that waits for room (the buffer of one was full) puts its item in the freed
- * slot and goes on, as a receive would let it, so that no sender waits on a buffer with room. */
-static void tzr_timer_discard(tzr_chan *c) {
+/* Empties the time that this timer sent to its channel: after a stop or a reset, no time sent
+ * before is received (Go 1.23), while values sent by the program stay (GC48). The item is an i64,
+ * which needs no drop. When the timer's time is discarded and a program sender waits for room, that
+ * sender puts its item in the freed slot and goes on, as a receive would let it, so that no sender
+ * waits on a buffer with room. */
+static void tzr_timer_discard(tzr_timer *t) {
+    int offered = t->offered;
+    int64_t sent = t->sent;
+    t->offered = 0;
+    if (!offered) return;
+    tzr_chan *c = t->chan;
     tzr_lock_acquire(&c->lock);
+    if (c->count == 0) {
+        tzr_lock_release(&c->lock);
+        return;
+    }
+    int64_t item = 0;
+    memcpy(&item, TZR_CHAN_BUF(c, c->recvx), sizeof item);
+    if (item != sent) {
+        tzr_lock_release(&c->lock);
+        return;
+    }
     c->count = 0;
     c->sendx = c->recvx = 0;
     tzr_sudog *s = tzr_dequeue(&c->sendq);
@@ -5420,7 +5441,7 @@ static int64_t tzr_timers_run(void) {
                 tzr_netwait_post(top->net, TZR_NW_TIMEDOUT);
                 break;
             case TZR_TIMER_SEND:
-                tzr_timer_offer(top->chan, now);
+                tzr_timer_offer(top, now);
                 tzr_timer_unlist(top);
                 if (!top->handle) {
                     tzr_timer_unref(top->chan, top->release);
@@ -5435,7 +5456,7 @@ static int64_t tzr_timers_run(void) {
                     free(top);
                     break;
                 }
-                tzr_timer_offer(top->chan, now); /* dropped when the receiver has not taken the last one */
+                tzr_timer_offer(top, now); /* dropped when the receiver has not taken the last one */
                 top->when = top->when > INT64_MAX - top->period ? INT64_MAX : top->when + top->period;
                 if (top->when <= now) top->when = tzr_deadline(now, top->period); /* late: from now */
                 tzr_heap_push(top);
@@ -5648,7 +5669,7 @@ TZR_API int32_t tsuzuri_tz_timer_stop(void *timer) {
     tzr_timer *t = timer;
     tzr_lock_acquire(&tzr_timers.lock);
     int taken = tzr_timer_take(t);
-    if (t->kind != TZR_TIMER_FUNC) tzr_timer_discard(t->chan);
+    if (t->kind != TZR_TIMER_FUNC) tzr_timer_discard(t);
     tzr_lock_release(&tzr_timers.lock);
     if (taken == 2) tzr_timers_gone(1);
     return taken != 0;
@@ -5668,7 +5689,7 @@ TZR_API int32_t tsuzuri_tz_timer_reset(void *timer, int64_t ns) {
     }
     int taken = tzr_timer_take(t);
     tzr_timer_unlist(t);
-    if (t->kind != TZR_TIMER_FUNC) tzr_timer_discard(t->chan);
+    if (t->kind != TZR_TIMER_FUNC) tzr_timer_discard(t);
     t->when = when;
     if (t->kind == TZR_TIMER_TICK) t->period = ns;
     tzr_timer_list(t, scope);

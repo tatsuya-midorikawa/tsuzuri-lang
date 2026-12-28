@@ -5670,6 +5670,8 @@ const suites = {
       ["after_func_runs", [], 1n],
       ["after_func_stopped", [], 1n],
       ["pending_at_exit", [], 1n],
+      ["timer_stop_keeps_sent", [], 5n],
+      ["ticker_stop_keeps_sent", [], 1n],
     ],
     inspect(ir) {
       for (const declaration of ["declare ptr @tsuzuri_tz_timer_new(ptr, ptr, i64, i64, i32, i32, ptr, ptr, ptr)",

@@ -166,3 +166,63 @@ fn pending_at_exit =
         let _inner = Time.after Time.hour()
     }
     1
+
+def take_seven :: ref Channel<i64> -> i64
+fn take_seven ch =
+    match Channel.try_recv ch with
+    | Channel.Item value -> if value == 7i64 then 1i64 else 0i64
+    | _ -> 0i64
+
+// GC48: Timer.stop and Timer.reset discard only times sent by the timer itself, keeping
+// program-sent values across stop, repeated stop, reset, and stop+close.
+export def timer_stop_keeps_sent :: i64
+fn timer_stop_keeps_sent =
+    let timer = Timer.create Time.hour()
+    let wake = Timer.channel timer
+    let mut kept = 0i64
+    Channel.send wake 7i64
+    kept = kept + take_seven (ref wake)
+    Channel.send wake 7i64
+    let _ = Timer.stop timer
+    kept = kept + take_seven (ref wake)
+    Channel.send wake 7i64
+    let _ = Timer.stop timer
+    kept = kept + take_seven (ref wake)
+    Channel.send wake 7i64
+    let _ = Timer.reset timer Time.hour()
+    kept = kept + take_seven (ref wake)
+    Channel.send wake 7i64
+    let _ = Timer.stop timer
+    Channel.close wake
+    kept = kept + take_seven (ref wake)
+    kept
+
+// GC48: Ticker.stop and Ticker.reset also keep program-sent values, and a waiting sender
+// behind a program-sent 7 is received in order (7 then 8).
+export def ticker_stop_keeps_sent :: i64
+fn ticker_stop_keeps_sent =
+    let ticker = Ticker.create Time.hour()
+    let ticks = Ticker.channel ticker
+    let mut kept = 0i64
+    Channel.send ticks 7i64
+    Ticker.stop ticker
+    kept = kept + take_seven (ref ticks)
+    Channel.send ticks 7i64
+    Ticker.reset ticker Time.hour()
+    kept = kept + take_seven (ref ticks)
+    let timer = Timer.create Time.hour()
+    let wake = Timer.channel timer
+    Channel.send wake 7i64
+    let out = Channel.share wake
+    tzroutine {
+        Channel.send out 8i64
+    }
+    Time.sleep (10 * Time.millisecond())
+    let _ = Timer.stop timer
+    let first = match Channel.recv wake with
+        | Maybe.Some v -> v
+        | Maybe.None -> 0i64
+    let second = match Channel.recv wake with
+        | Maybe.Some v -> v
+        | Maybe.None -> 0i64
+    if kept == 2i64 && first == 7i64 && second == 8i64 then 1i64 else 0i64

@@ -1543,6 +1543,7 @@ static int sender_queued(tzr_chan *c) {
 static void test_timer_senders(void) {
     for (int reset = 0; reset < 2; reset++) {
         void *scope = tsuzuri_tz_scope_enter();
+        /* 1. Program sends 7 and queues 42: stop/reset keeps 7, so 7 then 42 are received (GC48). */
         void *t = timer_handle(TZR_TIMER_SEND, INT64_MAX);
         tzr_chan *c = tsuzuri_tz_timer_chan(t);
         int64_t v = 7;
@@ -1551,6 +1552,29 @@ static void test_timer_senders(void) {
         while (!sender_queued(c)) CHECK(tsuzuri_tz_sleep(100000) == 0);
         if (reset) CHECK(tsuzuri_tz_timer_reset(t, INT64_MAX) == 1);
         else CHECK(tsuzuri_tz_timer_stop(t) == 1);
+        CHECK(sender_queued(c) && tsuzuri_tz_chan_length(c) == 1);
+        CHECK(tsuzuri_tz_chan_recv(c, &v, 0) == TZR_OK && v == 7);
+        CHECK(!sender_queued(c) && tsuzuri_tz_chan_length(c) == 1);
+        CHECK(tsuzuri_tz_chan_recv(c, &v, 0) == TZR_OK && v == 42);
+        CHECK(tsuzuri_tz_chan_recv(c, &v, 0) == TZR_WOULD_BLOCK);
+        /* 2. Program sends 0 before any timer fires: 0 is not confused with an unsent timestamp. */
+        v = 0;
+        CHECK(tsuzuri_tz_chan_send(c, &v, 0) == TZR_OK);
+        if (reset) CHECK(tsuzuri_tz_timer_reset(t, INT64_MAX) == 1);
+        else CHECK(tsuzuri_tz_timer_stop(t) == 0);
+        CHECK(tsuzuri_tz_chan_recv(c, &v, 0) == TZR_OK && v == 0);
+        CHECK(tsuzuri_tz_chan_recv(c, &v, 0) == TZR_WOULD_BLOCK);
+        tsuzuri_tz_timer_free(t);
+        timer_chan_drop(c);
+        /* 3. Timer fires and fills the buffer, then 42 queues: stop/reset discards the timer's
+         * timestamp and admits the waiting sender into the buffer. */
+        t = timer_handle(TZR_TIMER_SEND, 1);
+        c = tsuzuri_tz_timer_chan(t);
+        while (tsuzuri_tz_chan_length(c) == 0) CHECK(tsuzuri_tz_sleep(100000) == 0);
+        tsuzuri_tz_go(timer_chan_sender, c);
+        while (!sender_queued(c)) CHECK(tsuzuri_tz_sleep(100000) == 0);
+        if (reset) CHECK(tsuzuri_tz_timer_reset(t, INT64_MAX) == 0);
+        else CHECK(tsuzuri_tz_timer_stop(t) == 0);
         CHECK(!sender_queued(c) && tsuzuri_tz_chan_length(c) == 1);
         CHECK(tsuzuri_tz_chan_recv(c, &v, 0) == TZR_OK && v == 42);
         CHECK(tsuzuri_tz_chan_recv(c, &v, 0) == TZR_WOULD_BLOCK);
