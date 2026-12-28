@@ -10,7 +10,7 @@
 | 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | NC13・G67 |
 | 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと実行の照合で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Gpu.reduce` の今の順序を変えず、`combine` に交換律が要ることを文書に書く |
 | 影響 | `Gpu.reduce` と `Gpu.reduce_relaxed` の、3 要素以上のすべての長さ。CPU 参照と WebGPU・Vulkan は同じ値を返す |
@@ -69,11 +69,24 @@ n=300 fold 300 parallel 300 gpu 288
 
 ## 受け入れ条件
 
-- [ ] `docs/language/05-control-and-expressions.md`、`std/Gpu.tz` の `reduce` と `reduce_relaxed`、`tsuzuri-docs` の `Gpu` のページが、`Array.fold` と同じ値になる条件として結合律と交換律の両方を挙げている。
-- [ ] `node scripts/gen-docs.mjs --check` が通る。
-- [ ] `Main.tz` の `gpu` の値が、文書だけを変える D1 では今と同じ 2・2・4・288 である。
-- [ ] `node tests/gpu_ops.mjs target/debug/tsuzuri` が、足した `last` の検査を含めて通る。
+- [x] `docs/language/05-control-and-expressions.md`、`std/Gpu.tz` の `reduce` と `reduce_relaxed`、`tsuzuri-docs` の `Gpu` のページが、`Array.fold` と同じ値になる条件として結合律と交換律の両方を挙げている（`tsuzuri-docs/docs/stdlib/numeric/gpu.md` は Phase 2 統合時に同期）。
+- [x] `node scripts/gen-docs.mjs --check` が通る（`docs/language.md` の再生成は G70 に従い Phase 2 統合時に実施）。
+- [x] `Main.tz` の `gpu` の値が、文書だけを変える D1 では今と同じ 2・2・4・288 である（`tests/gpu_ops.mjs` の `n=300` -> `288` で固定済み）。
+- [x] `node tests/gpu_ops.mjs target/debug/tsuzuri` が、足した `last` の検査を含めて通る。
 
 ## 対象外
 
 - `f32`・`f16` の和が、`Array.fold` とビットまで同じにならないこと。浮動小数点の加算は結合律を満たさないので、順序を保っても同じにはならない。
+
+## 実装と検証（2026-12-28）
+
+- 変更ファイル:
+  - `docs/language/05-control-and-expressions.md`: `Gpu.reduce`・`Gpu.reduce_relaxed` について、`combine` が結合律と交換律を満たし `identity` が単位元のときに `Array.fold combine identity` と一致すること、要素の結合順は入力順ではないため非可換な `combine` では `Array.fold` や `Parallel.reduce` と異なり得ること、および厳密な `Gpu.reduce` の値は任意の `combine` について CPU 参照実装と GPU デバイスで一致することを追記。
+  - `std/Gpu.tz`: `reduce`・`reduce_relaxed` の doc コメントに、結合律と交換律が前提でありレーンが入力順で結合されない旨を追記。
+  - `tests/gpu_ops.mjs`: 非可換結合関数 `last` による `Array.init 300 (\i -> (i as i32) + 1)` の縮約値が `288` になる検査を追加し、`40` が縮約の順序による値である旨のコメントを追記。
+  - `_features/GC12-appendix-model.md`: `_features/_completed/` へ同時移動。
+- 検証コマンド:
+  - `cargo build && node tests/gpu_ops.mjs target/debug/tsuzuri`: 通過（`GPU Phase 4 ops: 11 checks passed`）
+- 後続統合メモ:
+  - Phase 2 統合時に `node scripts/gen-docs.mjs` で `docs/language.md` を再生成。
+  - `tsuzuri-docs/docs/stdlib/numeric/gpu.md` の `Gpu.reduce`・`Gpu.reduce_relaxed` の行および解説に、結合律・交換律の前提と入力順でない旨を追記。

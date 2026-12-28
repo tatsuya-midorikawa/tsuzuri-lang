@@ -139,7 +139,10 @@ private def reduce_tree_cpu :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> ref
         combine identity cur[0]
 
 /// Reduces `buffer` on `device` in deterministic 256-lane binary trees and combines `identity` with
-/// the reduced value (`identity` alone when `buffer` is empty).
+/// the reduced value (`identity` alone when `buffer` is empty). `combine` must be associative and
+/// commutative (with `identity` as its identity element) for the result to equal a sequential
+/// `Array.fold`; the lanes are not combined in input order, though strict `Gpu.reduce` produces the
+/// same value on `CpuReference` and GPU devices for any `combine`.
 ///
 /// ```tsuzuri run=10
 /// let device = Result.get (Gpu.request Gpu.CpuReference)
@@ -150,6 +153,8 @@ def reduce :: Copy<'a> => ref Device -> own 'a -> own ('a -> 'a -> 'a) -> ref Bu
     reduce_tree_cpu identity combine (ref buffer.values)
 
 /// Reduces `buffer` as `reduce` does, allowing relaxed `f32`/`f16` precision on a GPU device.
+/// `combine` must be associative and commutative for the result to equal a sequential fold; the
+/// lanes are not combined in input order.
 ///
 /// ```tsuzuri run=6
 /// let device = Result.get (Gpu.request Gpu.CpuReference)

@@ -85,6 +85,7 @@ fn check_ops dev expected_backend =
     let w_both = Gpu.to_array (Gpu.map2 dev (\\_ _ -> 42) (ref a) (ref b))
     assert (w_both == [42, 42, 42, 42, 42])
     assert (Gpu.reduce dev 99 (\\acc _ -> acc) (ref a) == 99)
+    // 40 comes from the strided tree reduction order rather than input order (GC12).
     assert (Gpu.reduce dev 99 (\\_ elem -> elem) (ref a) == 40)
     assert (Gpu.reduce dev 99 (\\_ _ -> 77) (ref a) == 77)
     let wrap_in = [-2147483648, 2147483647, -1, 0, 1]
@@ -120,6 +121,11 @@ fn check_ops dev expected_backend =
     let m_exp = Array.fold (\\a x -> if a > x then a else x) (-10000) (ref m_arr)
     let m_buf = Gpu.from_array dev (ref m_arr)
     assert (Gpu.reduce dev (-10000) (\\a x -> if a > x then a else x) (ref m_buf) == m_exp)
+
+    // Non-commutative associative reduction (GC12): pins the strided tree order across CPU and GPU
+    let last_arr = Array.init 300 (\\i -> (i as i32) + 1)
+    let last_buf = Gpu.from_array dev (ref last_arr)
+    assert (Gpu.reduce dev 0 (\\a b -> if b != 0 then b else a) (ref last_buf) == 288)
 
     // Relaxed f32 reduce across 3 passes (65537 lanes) vs CPU reference
     let cpu_ref = Result.get (Gpu.request Gpu.CpuReference)
