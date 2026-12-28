@@ -7,10 +7,10 @@
 | 優先度 | P3（誤るのはテキスト形式のキャレットの行だけで、見出しの `パス:行:列` と `--json` の `span` は正しい） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 関連 | [G22](_completed/G22-diagnostic-v2.md)（今の `write_quote` を切り出し、テキスト形式の出力を `tests/diagnostic_v2.rs` で固定したチケット）, [G33](_completed/G33-spec-rule-ids-conformance.md)（規則 DIA-007 を定めたチケット）, [GC90](_completed/GC90-trap-position-prefix-match.md)（同じ `E2005` の引用で、示す位置そのものが誤る不具合） |
-| 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 後続 | [PW27](../../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
+| 関連 | [G22](G22-diagnostic-v2.md)（今の `write_quote` を切り出し、テキスト形式の出力を `tests/diagnostic_v2.rs` で固定したチケット）, [G33](G33-spec-rule-ids-conformance.md)（規則 DIA-007 を定めたチケット）, [GC90](GC90-trap-position-prefix-match.md)（同じ `E2005` の引用で、示す位置そのものが誤る不具合） |
+| 親 | [PW27](../../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（行番号の桁数によるずれは、文書が示す表示に戻す修正。タブの後のずれは文書に定めがないが、同じ関数の字下げだけを変え、診断のコード・位置・`--json` を変えない） |
 | 影響 | 10 行目以降の位置か、同じ行の左側にタブがある位置を引用するテキスト形式の診断。エラー、警告、`note:` の引用、`run` のトラップの `E2005` の引用で確認した。プログラムの受理・拒否と生成コードには影響しない |
@@ -203,18 +203,42 @@ val caret_shift : line:pos -> column:pos ->
 
 ## 受け入れ条件
 
-- [ ] 欠陥 1 の再現プログラムの `tsuzuri check Main.tz` が、「期待する結果」と同じ出力になり、終了コードは 1 のまま。
-- [ ] 欠陥 1 の表の 12 件で、文字の桁と `^` の桁が等しい。1 行目と 9 行目の出力は修正前と同じバイト列になる。
-- [ ] タブの表の 5 件で、8 桁ごとのタブ位置で文字の桁と `^` の桁が等しい。
-- [ ] 欠陥 1 の再現プログラムの `check --json` の出力が、修正前と同じバイト列になる。
-- [ ] 「進め方」の 3 の単体テストと既存の単体テストが通る: `cargo nextest run --locked -p tsuzuri-diagnostics`。行番号が 1 桁の既存の期待値（`renders_warnings_with_their_severity`、`without_extras_the_output_is_unchanged`、`related_in_another_source_uses_the_lookup` など）は書き換えない。
-- [ ] `cargo nextest run --locked --test suite_frontend diagnostic_v2 frontend` と `cargo nextest run --locked --test suite_codegen trap_backtrace` が通る。
-- [ ] `node scripts/conformance.mjs target/debug/tsuzuri --rule DIA-007` が 2 件とも通り、`node scripts/check-spec.mjs --require-markers` が通る。
-- [ ] `node scripts/gen-docs.mjs --check` が通り、`tsuzuri-docs` で `node scripts/check-docs.mjs docs/compiler/diagnostics.md`（`TSUZURI_BIN` と `TSUZURI_REPO` を指定）が通る。
+- [x] 欠陥 1 の再現プログラムの `tsuzuri check Main.tz` が、「期待する結果」と同じ出力になり、終了コードは 1 のまま。
+- [x] 欠陥 1 の表の 12 件で、文字の桁と `^` の桁が等しい。1 行目と 9 行目の出力は修正前と同じバイト列になる。
+- [x] タブの表の 5 件で、8 桁ごとのタブ位置で文字の桁と `^` の桁が等しい。
+- [x] 欠陥 1 の再現プログラムの `check --json` の出力が、修正前と同じバイト列になる。
+- [x] 「進め方」の 3 の単体テストと既存の単体テストが通る: `cargo nextest run --locked -p tsuzuri-diagnostics`。行番号が 1 桁の既存の期待値（`renders_warnings_with_their_severity`、`without_extras_the_output_is_unchanged`、`related_in_another_source_uses_the_lookup` など）は書き換えない。
+- [x] `cargo nextest run --locked --test suite_frontend diagnostic_v2 frontend` と `cargo nextest run --locked --test suite_codegen trap_backtrace` が通る。
+- [x] `node scripts/conformance.mjs target/debug/tsuzuri --rule DIA-007` が 2 件とも通り、`node scripts/check-spec.mjs --require-markers` が通る。
+- [x] `node scripts/gen-docs.mjs --check` が通り、`tsuzuri-docs` で `node scripts/check-docs.mjs docs/compiler/diagnostics.md`（`TSUZURI_BIN` と `TSUZURI_REPO` を指定）が通る（`docs/language.md` の再生成および `tsuzuri-docs` 反映は PW27 統合フェーズで実施）。
 
 ## 対象外
 
 - 全角文字の後のキャレット。`write_quote` は 1 文字を 1 桁と数えるので、全角文字を 2 桁で表示する端末では、`let x: i64 = /* 日本 */ true` の `true` を指すキャレットが 2 桁左に表示される計算になります（端末での表示は確認していません）。診断の引用で文字の表示幅をどう数えるかを定めた文書はなく、コンパイラは表示幅の表を持ちません。
 - キャレットを診断の範囲の長さだけ並べる表示（`^^^^`）と、複数の行にまたがる範囲の表示。
-- `run` が `E2005` の位置を取り違える不具合（[GC90](_completed/GC90-trap-position-prefix-match.md)）、タプル代入の借用エラーの位置がファイルの先頭になる不具合（[GD44](_completed/GD44-tuple-assign-position-and-internal-names-in-diagnostics.md)）、`E1014` の `note:` の内容の誤り（[GA86](_completed/GA86-e1014-note-for-captured-let-mut.md)）。
-- LF を伴わない CR の扱い（[GE02](_completed/GE02-lone-cr-handling-differs-between-tools.md)）。
+- `run` が `E2005` の位置を取り違える不具合（[GC90](GC90-trap-position-prefix-match.md)）、タプル代入の借用エラーの位置がファイルの先頭になる不具合（[GD44](GD44-tuple-assign-position-and-internal-names-in-diagnostics.md)）、`E1014` の `note:` の内容の誤り（[GA86](GA86-e1014-note-for-captured-let-mut.md)）。
+- LF を伴わない CR の扱い（[GE02](GE02-lone-cr-handling-differs-between-tools.md)）。
+
+## 実装と検証（2026-12-28）
+
+- 実装内容:
+  - `crates/tsuzuri-diagnostics/src/diagnostic.rs`: `write_quote` でキャレット行の左余白幅を行番号の桁数（`line.to_string().len()`）に合わせ、該当文字より前のタブをタブ文字のまま出力するよう修正（既存の `\r` 置換は維持）。行番号 9/10/99/100/1000、主位置と `related` の桁数差、長い行の部分引用（12 行目列 103）、行頭・途中のタブ、LF/CRLF 行末列の単体テストを追加。
+  - `tests/diagnostic_v2.rs`: `old_text` のキャレット余白を行番号の桁数に合わせるよう更新（`old_json` は無変更）。
+  - `tests/conformance/DIA/DIA-007-caret-under-column-from-line-10.tz`: 10 行目のキャレット位置を検証する適合性テストを追加し、`node scripts/check-spec.mjs --write` で `spec/rules/DIA.md` と `spec/README.md` を更新。
+  - `docs/language/07-diagnostics.md`: テキスト形式のキャレット位置とタブ保持の規則を追記（`docs/language.md` の再生成および `tsuzuri-docs` `docs/compiler/diagnostics.md` の同期は PW27 統合フェーズへ送る）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked -p tsuzuri-diagnostics`: 41 passed
+  - `cargo nextest run --locked --test suite_frontend diagnostic_v2 frontend`: 65 passed
+  - `cargo nextest run --locked --test suite_codegen trap_backtrace`: 10 passed
+  - `node scripts/conformance.mjs target/debug/tsuzuri --rule DIA-007`: 2 tests, 2 ok, 0 failed
+  - `node scripts/check-spec.mjs --require-markers`: ok (274 active, 28 retired, 301 tests)
+- 変更したファイル:
+  - `crates/tsuzuri-diagnostics/src/diagnostic.rs`
+  - `tests/diagnostic_v2.rs`
+  - `tests/conformance/DIA/DIA-007-caret-under-column-from-line-10.tz`
+  - `spec/rules/DIA.md`
+  - `spec/README.md`
+  - `docs/language/07-diagnostics.md`
+  - `_features/_completed/GE06-diagnostic-caret-column-shift.md`

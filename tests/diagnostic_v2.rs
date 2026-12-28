@@ -417,7 +417,8 @@ fn has_text_extras(diagnostic: &Diagnostic) -> bool {
     !diagnostic.related.is_empty() || diagnostic.help.is_some() || !diagnostic.fixes.is_empty()
 }
 
-/// The text form that HEAD printed, written out here as the reference.
+/// The text form that G22 printed, written out here as the reference (updated for GE06:
+/// the caret gutter matches the width of the line number).
 fn old_text(diagnostic: &Diagnostic, path: &str, source: &str) -> String {
     let (line, column) = location(source, diagnostic.span.start);
     let mut output = format!(
@@ -430,8 +431,10 @@ fn old_text(diagnostic: &Diagnostic, path: &str, source: &str) -> String {
     if !text.is_empty() {
         let skip = column.saturating_sub(41);
         let snippet: String = text.chars().skip(skip).take(120).collect();
+        let digits = line.to_string().len();
         output.push_str(&format!(
-            "\n  {line} | {snippet}\n    | {}^",
+            "\n  {line} | {snippet}\n  {:digits$} | {}^",
+            "",
             " ".repeat(column - 1 - skip)
         ));
     }
