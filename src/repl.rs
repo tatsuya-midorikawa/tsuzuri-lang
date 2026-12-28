@@ -1826,7 +1826,7 @@ impl Repl {
                             &mut non_binders,
                             &mut std_non_binders,
                         );
-                        match self.evaluate(&checked, &generated, &input, errors)? {
+                        match self.evaluate(&checked, &generated, &input, Some(output), errors)? {
                             Some(stdout) => {
                                 output.write_all(&stdout)?;
                                 true
@@ -1868,7 +1868,7 @@ impl Repl {
         };
         if !input.bindings.is_empty()
             && self
-                .evaluate(&checked, &generated, input, errors)?
+                .evaluate(&checked, &generated, input, None, errors)?
                 .is_none()
         {
             return Ok(false);
@@ -1910,7 +1910,7 @@ impl Repl {
             Ok((module, index)) => {
                 let ty = it_type(index.as_ref().expect("checked with an index"), &show);
                 let Some(stdout) =
-                    self.evaluate(&(project, module.clone(), None), &show, input, errors)?
+                    self.evaluate(&(project, module.clone(), None), &show, input, None, errors)?
                 else {
                     return Ok(false);
                 };
@@ -1940,7 +1940,10 @@ impl Repl {
             self.report(errors, &failed, &show, &project, input)?;
             return Ok(false);
         }
-        if self.evaluate(&checked, &check, input, errors)?.is_none() {
+        if self
+            .evaluate(&checked, &check, input, None, errors)?
+            .is_none()
+        {
             return Ok(false);
         }
         collect_non_binders(&checked.1, merged_decls, non_binders, std_non_binders);
@@ -1980,15 +1983,25 @@ impl Repl {
     }
 
     /// Builds and runs a checked program like `tsuzuri run`; returns its stdout, or `None`
-    /// after reporting a failure.
+    /// after reporting a failure. When `partial_output` is `Some` (only for `Body::Action`,
+    /// GC95), any stdout produced before a trap, nonzero exit, or timeout is written and flushed
+    /// before the diagnostic is rendered.
     fn evaluate(
         &mut self,
         (project, module, _): &Checked,
         generated: &Generated,
         input: &Input,
+        partial_output: Option<&mut dyn Write>,
         errors: &mut impl Write,
     ) -> io::Result<Option<Vec<u8>>> {
-        match driver::run_captured(module, project, self.options.build, self.options.timeout) {
+        let mut partial = Vec::new();
+        match driver::run_captured(
+            module,
+            project,
+            self.options.build,
+            self.options.timeout,
+            &mut partial,
+        ) {
             Ok((messages, stdout)) => {
                 for message in messages {
                     let message = message.trim().to_owned();
@@ -1999,6 +2012,12 @@ impl Repl {
                 Ok(Some(stdout))
             }
             Err(error) => {
+                if !partial.is_empty()
+                    && let Some(output) = partial_output
+                {
+                    output.write_all(&partial)?;
+                    output.flush()?;
+                }
                 let set = DiagnosticSet::from_diagnostics([error], 0);
                 self.report(errors, &set, generated, project, input)?;
                 Ok(None)

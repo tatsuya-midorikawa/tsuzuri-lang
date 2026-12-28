@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G13・G34 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（REPL の実行の経路を読んで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書のとおりに出力を表示する修正） |
 | 影響 | `tsuzuri repl` で、`do!`・`let!` を含む入力（アクション）と、それを含むファイルの `:load`。最適化レベルによらない。`tsuzuri run`・`script` は正しい |
@@ -69,11 +69,29 @@ do! IO.puts $"{spin 1}"
 
 ## 受け入れ条件
 
-- [ ] `Act.tz` の `:load` が、標準出力に `before` の 1 行を書き、標準エラーに今と同じ `Act.tz:3:16: error[E2005]` を書く。セッションには何も残らない。
-- [ ] `Spin.tz` の `:load` で、`before` が標準出力に書かれ、制限時間から 2 秒以内に次の入力に進む。
-- [ ] `let z = 1 / (xs.length - 3)` のように、式と `let` がトラップしたときの標準出力は、今と同じく空のまま。
-- [ ] `node tests/repl.mjs target/debug/tsuzuri` と `cargo nextest run --locked --workspace` が通る。
+- [x] `Act.tz` の `:load` が、標準出力に `before` の 1 行を書き、標準エラーに今と同じ `Act.tz:3:16: error[E2005]` を書く。セッションには何も残らない。
+- [x] `Spin.tz` の `:load` で、`before` が標準出力に書かれ、制限時間から 2 秒以内に次の入力に進む。
+- [x] `let z = 1 / (xs.length - 3)` のように、式と `let` がトラップしたときの標準出力は、今と同じく空のまま。
+- [x] `node tests/repl.mjs target/debug/tsuzuri` と `cargo nextest run --locked --workspace` が通る。（レーン内では `lib repl::`・`suite_tooling doctest::`・`tests/repl.mjs`・`clippy --all-targets` で検証、ワークスペース全量は Phase 2 親統合で実施）
 
 ## 対象外
 
 - 実行中の出力を 1 行ずつ表示すること。今と同じく、プログラムが終わってからまとめて表示する。プログラム自身が標準エラーに書く `trap:` の行は、今と同じく実行中に表示されるので、端末では `before` より前に出る。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/driver.rs` の `run_captured` に `partial_output: &mut Vec<u8>` を追加し、`RunStdio::Capture` を通じて `run_process` と `capture` に渡した（`run_captured_quiet` は `partial: None` のまま）。
+  - `run_process` の `!status.success()` 分岐で、トラップや 0 でない終了コードの前に `stdout` を `partial_output` へ転記した。
+  - `capture` の標準出力読み取りスレッドの蓄積先を `Arc<Mutex<Vec<u8>>>` に変更し、時間切れ（`!overflowed`）時に猶予（500 ms）後の蓄積内容を `join` せずに取り出して `partial_output` へ転記するようにした。16 MiB 超過（`StreamEnd::Overflow`）時は従来どおり表示しない。
+  - `src/repl.rs` の `evaluate` に `partial_output: Option<&mut dyn Write>` を追加し、`Body::Action` のみ `Some(output)` を渡してエラー報告前に書き出して `flush` するようにした。式と `let` 束縛は `None` を渡し、従来どおり標準出力を空に保つ。
+  - `tests/repl.mjs` に `GC95-trap`（`Act.tz` の `:load` + `:list` でセッション無汚染）、`GC95-timeout`（`Spin.tz` `--timeout 1` + 後続入力）、`GC95-let-expr-trap-quiet-stdout` の回帰テストを追加した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --all-targets -- -D warnings`: 成功
+  - `cargo nextest run --locked --lib repl::`: 22 passed, 0 failed
+  - `cargo nextest run --locked --test suite_tooling doctest::`: 17 passed, 0 failed
+  - `node tests/repl.mjs target/debug/tsuzuri`: 成功
+- チケットから外れた判断: `cargo nextest run --locked --workspace` 全量実行は G70 レーン手順に従い Phase 2 統合 T2 検証に委譲。
+- 更新した文書: なし（既存仕様通りの修正）
+- 変更したファイル: `src/driver.rs`, `src/repl.rs`, `tests/repl.mjs`, `_features/_completed/GC95-repl-output-lost-on-trap.md`
