@@ -1158,8 +1158,10 @@ def arange_i64 :: own i64 -> own i64 -> own i64 -> Tensor<i64> = \start stop ste
         let count = count_u as i64
         Tensor { shape: [count], data: new [i64](count, \i -> ((start as i64u) - (i as i64u) * s) as i64) }
 
-/// Evenly spaced `f64` values in `[start, stop)` separated by `step`; traps on `step == 0.0`,
-/// non-finite inputs, or overflowing length.
+/// Evenly spaced `f64` values `start + i * step` from `start` towards `stop`; traps on `step == 0.0`,
+/// non-finite inputs, or overflowing length. Because of rounding, the last elements can equal `stop` or
+/// pass it slightly (`arange_f64 1.0 1.3 0.1` is `[1, 1.1, 1.2, 1.3]`). Use `linspace_open`, which takes
+/// the number of elements, when the length matters.
 ///
 /// ```tsuzuri run=[0,%200.5,%201,%201.5]
 /// Tensor.to_array (Tensor.arange_f64 0.0 2.0 0.5)
@@ -1175,8 +1177,10 @@ def arange_f64 :: own f64 -> own f64 -> own f64 -> Tensor<f64> = \start stop ste
         let count = if raw_count > 1 then raw_count else 1
         Tensor { shape: [count], data: new [f64](count, \i -> start + (i as f64) * step) }
 
-/// Evenly spaced `f32` values in `[start, stop)` separated by `step`; traps on `step == 0.0f32`,
-/// non-finite inputs, or overflowing length.
+/// Evenly spaced `f32` values `start + i * step` from `start` towards `stop`; traps on `step == 0.0f32`,
+/// non-finite inputs, or overflowing length. Because of rounding, the last elements can equal `stop` or
+/// pass it slightly (`arange_f32 0.0f32 0.3f32 0.1f32` is `[0, 0.1, 0.2, 0.3]`). Use `linspace_open`,
+/// which takes the number of elements, when the length matters.
 ///
 /// ```tsuzuri run=[0,%200.5,%201,%201.5]
 /// Tensor.to_array (Tensor.arange_f32 0.0f32 2.0f32 0.5f32)
