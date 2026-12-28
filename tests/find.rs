@@ -397,3 +397,268 @@ fn a_module_with_only_types_is_known() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stdout(&output), "no matches\n");
 }
+
+#[test]
+fn gc92_find_handles_dyn_hkt_computed_lengths_and_const_params() {
+    let root = Root::new("gc92");
+    let project = root.project(
+        "app",
+        &[
+            (
+                "Shape.tt",
+                "class Shape<'a> {\n    def area :: ref 'a -> i64\n}\n",
+            ),
+            (
+                "Mapper.tt",
+                "class Mapper<'f: * -> *> {\n    def map_over :: ('a -> 'b) -> 'f<'a> -> 'f<'b>\n}\n",
+            ),
+            (
+                "Main.tz",
+                "\
+const SIZE: i64 = 3
+
+def total :: ref dyn Shape -> i64 = \\s -> Shape.area s
+
+def again :: Mapper<'f> => ('a -> 'a) -> 'f<'a> -> 'f<'a> = \\f v -> Mapper.map_over f v
+
+def computed :: ref [i64; (SIZE + 1)] -> i64 = \\v -> v[0]
+
+def fixed :: ref [i64; SIZE] -> i64 = \\v -> v[0]
+
+def any_length<const N: i64> :: ref [i64; N] -> i64 = \\v -> v.length
+
+def main :: unit -> i32 = \\() -> 0
+",
+            ),
+        ],
+    );
+    let path = project.to_str().unwrap();
+
+    // All 7 declarations of Main are searchable and reported in `searched`.
+    let all_out = find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "--limit",
+            "50",
+            "--json",
+            "'q",
+        ],
+    );
+    assert_eq!(all_out.status.code(), Some(0), "{}", stderr(&all_out));
+    let rows: Vec<serde_json::Value> = stdout(&all_out)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let names: Vec<&str> = rows
+        .iter()
+        .filter(|row| row["event"] == "result")
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "Finder::Main.SIZE",
+        "Finder::Main.again",
+        "Finder::Main.any_length",
+        "Finder::Main.computed",
+        "Finder::Main.fixed",
+        "Finder::Main.main",
+        "Finder::Main.total",
+    ] {
+        assert!(names.contains(&expected), "missing {expected} in {names:?}");
+    }
+    let summary = rows.last().unwrap();
+    assert_eq!(summary["searched"], 7, "{summary}");
+    assert!(summary.get("skipped").is_none(), "{summary}");
+
+    // Table queries
+    let q_dyn = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "ref dyn Shape -> i64",
+        ],
+    ));
+    assert!(
+        q_dyn.contains("exact   Finder::Main.total :: ref dyn Shape -> i64\n"),
+        "{q_dyn}"
+    );
+    let q_other_dyn = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "ref dyn Other -> i64",
+        ],
+    ));
+    assert!(!q_other_dyn.contains("Finder::Main.total"), "{q_other_dyn}");
+
+    let q_hkt = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "('a -> 'a) -> 'f<'a> -> 'f<'a>",
+        ],
+    ));
+    assert!(q_hkt.contains("borrow  Finder::Main.again :: "), "{q_hkt}");
+    for matching_hkt in [
+        "(i64 -> i64) -> Maybe<i64> -> Maybe<i64>",
+        "(i64 -> i64) -> [i64] -> [i64]",
+        "(i64 -> i64) -> Result<i64, string> -> Result<i64, string>",
+    ] {
+        let out = stdout(&find(
+            &root,
+            &["--project", path, "--module", "Main", matching_hkt],
+        ));
+        assert!(
+            out.contains("borrow  Finder::Main.again :: "),
+            "{matching_hkt}: {out}"
+        );
+    }
+    let mismatch_hkt = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "(i64 -> i64) -> Maybe<i64> -> [i64]",
+        ],
+    ));
+    assert!(
+        !mismatch_hkt.contains("Finder::Main.again"),
+        "{mismatch_hkt}"
+    );
+
+    let q_computed = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "ref [i64; (SIZE + 1)] -> i64",
+        ],
+    ));
+    assert!(
+        q_computed.contains("exact   Finder::Main.computed :: "),
+        "{q_computed}"
+    );
+
+    let q_four = stdout(&find(
+        &root,
+        &["--project", path, "--module", "Main", "ref [i64; 4] -> i64"],
+    ));
+    assert!(
+        q_four.contains("exact   Finder::Main.any_length :: "),
+        "{q_four}"
+    );
+    assert!(!q_four.contains("Finder::Main.fixed"), "{q_four}");
+
+    let q_size = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "ref [i64; SIZE] -> i64",
+        ],
+    ));
+    assert!(
+        q_size.contains("exact   Finder::Main.any_length :: "),
+        "{q_size}"
+    );
+    assert!(
+        q_size.contains("exact   Finder::Main.fixed :: "),
+        "{q_size}"
+    );
+
+    // SmallVec in std: numeric const argument matches `SmallVec<'a, N>`
+    let q_sv = stdout(&find(
+        &root,
+        &["--module", "SmallVec", "ref SmallVec<i64, 8> -> i64"],
+    ));
+    for name in ["SmallVec.cap", "SmallVec.inline_cap", "SmallVec.len"] {
+        assert!(q_sv.contains(&format!("exact   {name} :: ")), "{q_sv}");
+    }
+
+    // User record `Buf<const N: i64>` and a `const N` in another module
+    let buf_project = root.project(
+        "buf",
+        &[
+            ("Other.tz", "const N: i64 = 5\n"),
+            (
+                "Main.tz",
+                "\
+record Buf<const N: i64> { data: [i64; N] }
+
+def cap<const N: i64> :: ref Buf<N> -> i64 = \\b -> b.data.length
+
+def any_length<const N: i64> :: ref [i64; N] -> i64 = \\v -> v.length
+
+def main :: unit -> i32 = \\() -> 0
+",
+            ),
+        ],
+    );
+    let bpath = buf_project.to_str().unwrap();
+    let q_cap = stdout(&find(
+        &root,
+        &["--project", bpath, "--module", "Main", "ref Buf<3> -> i64"],
+    ));
+    assert!(q_cap.contains("exact   Finder::Main.cap :: "), "{q_cap}");
+    let q_data = stdout(&find(
+        &root,
+        &[
+            "--project",
+            bpath,
+            "--module",
+            "Main",
+            "ref Buf<3> -> [i64; 3]",
+        ],
+    ));
+    assert!(
+        q_data.contains("exact   Finder::Main.Buf.data :: "),
+        "{q_data}"
+    );
+    let q_data_bad = stdout(&find(
+        &root,
+        &[
+            "--project",
+            bpath,
+            "--module",
+            "Main",
+            "ref Buf<3> -> [i64; 4]",
+        ],
+    ));
+    assert!(
+        !q_data_bad.contains("Finder::Main.Buf.data"),
+        "{q_data_bad}"
+    );
+    // `Other.N` does not turn `Main.any_length`'s `N` into a constant.
+    let q_any4 = stdout(&find(
+        &root,
+        &[
+            "--project",
+            bpath,
+            "--module",
+            "Main",
+            "ref [i64; 4] -> i64",
+        ],
+    ));
+    assert!(
+        q_any4.contains("exact   Finder::Main.any_length :: "),
+        "{q_any4}"
+    );
+}
