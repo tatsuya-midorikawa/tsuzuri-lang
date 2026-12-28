@@ -985,3 +985,65 @@ fn gc69_shared_count_parameter_is_preserved() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gc74_arch_filtered_constants_and_skipped_functions_do_not_claim_names() {
+    const ARCH_WINMD: &[u8] = include_bytes!("fixtures/winmd/Arch.winmd");
+    let md = Metadata::read(ARCH_WINMD).expect("valid Arch.winmd");
+    let info = WinmdHeaderInfo {
+        winmd_name: "Arch.winmd",
+        winmd_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        api_name: "api.txt",
+        api_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    };
+    let generated = generate_winmd(&md, "Windows.Win32.Probe.*\n", &info).expect("generate arch");
+    let probe = &generated.files["Probe.tz"];
+    assert!(
+        probe.contains("const ALIGN_OF_A: i32u = 16i32u\n"),
+        "expected x64/Arm64 ALIGN_OF_A without _2:\n{probe}"
+    );
+    assert!(
+        probe.contains("extern \"QueryArea\" def query_area :: i64 -> i32\n"),
+        "expected x64/Arm64 query_area without _2:\n{probe}"
+    );
+    assert!(
+        probe.contains("extern \"open_path\" def open_path :: i32 -> i32\n"),
+        "expected open_path without _2:\n{probe}"
+    );
+    assert!(
+        !probe.contains("_2"),
+        "expected no _2 suffix in Probe.tz:\n{probe}"
+    );
+    assert!(
+        !probe.contains("ONLY_X64: i32u"),
+        "ONLY_X64 must be skipped:\n{probe}"
+    );
+    let skipped_names: Vec<&str> = generated.skipped.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        skipped_names,
+        vec!["ALIGN_OF_A", "ONLY_X64", "QueryArea", "openPath"],
+        "expected exactly one W2002 each for ALIGN_OF_A, ONLY_X64, QueryArea, openPath: {:?}",
+        generated.skipped
+    );
+
+    // Non-skipped colliding functions (unattributed openPath and open_path) still disambiguate to _2.
+    let mut unattr = ARCH_WINMD.to_vec();
+    let needle = b"AnsiAttribute";
+    let pos = unattr
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("AnsiAttribute string");
+    unattr[pos] = b'X';
+    let unattr_md = Metadata::read(&unattr).expect("valid patched Arch.winmd");
+    let unattr_gen =
+        generate_winmd(&unattr_md, "Windows.Win32.Probe.*\n", &info).expect("generate unattr");
+    let unattr_probe = &unattr_gen.files["Probe.tz"];
+    assert!(
+        unattr_probe.contains("extern \"openPath\" def open_path :: i32 -> i32\n"),
+        "expected openPath to claim open_path:\n{unattr_probe}"
+    );
+    assert!(
+        unattr_probe.contains("extern \"open_path\" def open_path_2 :: i32 -> i32\n"),
+        "expected colliding non-skipped open_path to become open_path_2:\n{unattr_probe}"
+    );
+}

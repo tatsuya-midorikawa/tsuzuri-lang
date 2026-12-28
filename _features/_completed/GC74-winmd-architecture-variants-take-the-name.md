@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | W27 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（自作のメタデータで仕様の文を 1 つずつ確かめて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書のとおりに省き、文書のとおりの名前を付ける） |
 | 影響 | `tsuzuri bindgen --winmd` の出力。直した後は、`_2` の付いていた関数と定数の名前が変わることがある |
@@ -112,14 +112,27 @@ extern "open_path" def open_path_2 :: i32 -> i32
 
 ## 受け入れ条件
 
-- [ ] `Arch.winmd` から `const ALIGN_OF_A: i32u = 16i32u`、`def query_area :: i64 -> i32`、`def open_path :: i32 -> i32` が生成され、`_2` で終わる名前がない。
-- [ ] `ALIGN_OF_A`・`ONLY_X64`・`QueryArea`・`openPath` の `W2002` が 1 つずつ出る。
-- [ ] 省かれない 2 つの関数の名前が衝突するとき（属性のない `openPath` と `open_path`）は、今と同じように片方が `open_path_2` になる。
-- [ ] `tests/fixtures/winmd/api.txt` からの出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_ffi bindgen_winmd::` が通る。
+- [x] `Arch.winmd` から `const ALIGN_OF_A: i32u = 16i32u`、`def query_area :: i64 -> i32`、`def open_path :: i32 -> i32` が生成され、`_2` で終わる名前がない。
+- [x] `ALIGN_OF_A`・`ONLY_X64`・`QueryArea`・`openPath` の `W2002` が 1 つずつ出る。
+- [x] 省かれない 2 つの関数の名前が衝突するとき（属性のない `openPath` と `open_path`）は、今と同じように片方が `open_path_2` になる。
+- [x] `tests/fixtures/winmd/api.txt` からの出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_ffi bindgen_winmd::` が通る。
 
 ## 対象外
 
 - 省かれない 2 つの宣言の名前が衝突したとき、警告なしに `_2` を付けること。生成済みの名前が変わる別の判断なので、GC76 で扱う。
 - 省いた構造体が型の名前を取ること。フィールドの型のために省いた `FOOT` の後の `FOO_T` は、`FOOT_2` になる。型の名前は、省くかどうかを決める前に、ほかの宣言から参照するために割り当てるので、関数とは別の変更になる。
 - x86 向けの生成。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/bindgen_winmd.rs` の `emit_api_constant` で、属性を読んだ直後に `supports_x64_and_arm64` を確認し、x64/Arm64 両立でない定数を `architecture-specific layout` として `W2002` で省くようにした（名前割り当て前のため `_2` にならない）。
+  - `ModuleNames::alloc_value` を `peek_value` と `commit_value` に分離し、`generate_winmd` の関数計画で `map_api_function` が `Ok` を返したときだけ名前を確定するよう変更した。
+- フィクスチャ・回帰テスト: `tests/fixtures/winmd/Arch.cs`・`tests/fixtures/winmd/Arch.winmd`・`tests/fixtures/winmd/README.md` を追加し、`tests/bindgen_winmd.rs` に `gc74_arch_filtered_constants_and_skipped_functions_do_not_claim_names` を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告なし
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi -E 'test(/bindgen_winmd::/)'`: 12 passed, 0 failed
+- 文書: 言語仕様の記述は修正後の動作と一致しているため変更不要。
+- 変更ファイル: `src/bindgen_winmd.rs`, `tests/bindgen_winmd.rs`, `tests/fixtures/winmd/Arch.cs`, `tests/fixtures/winmd/Arch.winmd`, `tests/fixtures/winmd/README.md`, `_features/_completed/GC74-winmd-architecture-variants-take-the-name.md`

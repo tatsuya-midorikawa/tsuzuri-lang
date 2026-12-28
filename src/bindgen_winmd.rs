@@ -1018,18 +1018,28 @@ impl ModuleNames {
         unreachable!()
     }
 
-    fn alloc_value(&mut self, base: String) -> String {
+    fn peek_value(&self, base: String) -> String {
         let candidate = value_name(base);
-        if self.values.insert(candidate.clone()) {
+        if !self.values.contains(&candidate) {
             return candidate;
         }
         for n in 2.. {
             let next = format!("{candidate}_{n}");
-            if self.values.insert(next.clone()) {
+            if !self.values.contains(&next) {
                 return next;
             }
         }
         unreachable!()
+    }
+
+    fn commit_value(&mut self, name: String) {
+        self.values.insert(name);
+    }
+
+    fn alloc_value(&mut self, base: String) -> String {
+        let name = self.peek_value(base);
+        self.commit_value(name.clone());
+        name
     }
 }
 
@@ -1553,7 +1563,7 @@ pub fn generate_winmd(
         let mut sorted = list.clone();
         sorted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         for (mname, mrow) in sorted {
-            let tz_name = mnames.alloc_value(snake_case(&mname));
+            let tz_name = mnames.peek_value(snake_case(&mname));
             let mapped = map_api_function(
                 &index,
                 mrow,
@@ -1564,7 +1574,10 @@ pub fn generate_winmd(
                 &all_modules,
             )?;
             let (lines, single_handle_param) = match mapped {
-                Ok(m) => (Ok(m.lines), m.single_handle_param),
+                Ok(m) => {
+                    mnames.commit_value(tz_name.clone());
+                    (Ok(m.lines), m.single_handle_param)
+                }
                 Err(reason) => (Err(reason), None),
             };
             if lines.is_ok() {
@@ -1950,6 +1963,9 @@ fn emit_api_constant(
     }
     let f = index.md.field(frow)?;
     let fattrs = index.md.custom_attributes_for(AttrParent::field(frow))?;
+    if !supports_x64_and_arm64(&fattrs) {
+        return Ok(Err("architecture-specific layout".to_owned()));
+    }
     // GUID constant?
     if let Some(guid) = fattrs
         .iter()

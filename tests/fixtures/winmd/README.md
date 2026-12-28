@@ -15,4 +15,11 @@ To regenerate `SharedCount.winmd` (GC69) with `csc.exe` on Windows:
 & "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /unsafe /out:tests\fixtures\winmd\SharedCount.winmd tests\fixtures\winmd\Fixture.cs tests\fixtures\winmd\SharedCount.cs
 ```
 
+To regenerate `Arch.winmd` (GC74) with `csc.exe` on Windows (then align the duplicate constant name):
+
+```powershell
+& "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /unsafe /out:tests\fixtures\winmd\Arch.winmd tests\fixtures\winmd\Arch.cs
+perl -pi -e 's/ALIGN_OF_B/ALIGN_OF_A/' tests/fixtures/winmd/Arch.winmd
+```
+
 Then update `FIXTURE_SHA256` in `tests/bindgen_winmd.rs` if `Fixture.cs` changed.
