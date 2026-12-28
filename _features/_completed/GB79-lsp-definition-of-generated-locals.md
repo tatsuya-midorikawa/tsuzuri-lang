@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G12・GA10・GA08・GA29 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（言語サーバーへの定義のリクエストの列挙で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（README にある定義ジャンプと型ホバーの誤りを直す） |
 | 影響 | `tsuzuri lsp` の `textDocument/definition` と `textDocument/hover` |
@@ -76,13 +76,24 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 上の表のすべての名前で、定義の移動先とホバーが「期待する」列のとおりになる。
-- [ ] `Array.map Leaf xs` の `Leaf` の定義の移動先が、`union Tree` の `Leaf` になる。
-- [ ] ローカル変数に入れたラムダ `f` を `Array.map f xs` と渡したとき、定義の移動先が `f` の束縛になる。
-- [ ] `def add :: i64 -> i64 -> i64` の部分適用 `Array.map (add 1) xs` で、`(` の上のホバーが `i64 -> i64` になる。`add` の移動先とホバー（`i64 -> i64 -> i64`）は今と同じである。
-- [ ] `cargo nextest run --locked --test suite_tooling lsp::` が通る（GA08・GA10 の、暗黙の参照外しと `$` のホバーのテストを含む）。
+- [x] 上の表のすべての名前で、定義の移動先とホバーが「期待する」列のとおりになる。
+- [x] `Array.map Leaf xs` の `Leaf` の定義の移動先が、`union Tree` の `Leaf` になる。
+- [x] ローカル変数に入れたラムダ `f` を `Array.map f xs` と渡したとき、定義の移動先が `f` の束縛になる。
+- [x] `def add :: i64 -> i64 -> i64` の部分適用 `Array.map (add 1) xs` で、`(` の上のホバーが `i64 -> i64` になる。`add` の移動先とホバー（`i64 -> i64 -> i64`）は今と同じである。
+- [x] `cargo nextest run --locked --test suite_tooling lsp::` が通る（GA08・GA10 の、暗黙の参照外しと `$` のホバーのテストを含む）。
 
 ## 対象外
 
 - `and!` の右辺の参照の検索と名前の変更（GB61 の B）。
 - `let` の型注釈の中の型名の定義とホバー（GB62）。
+
+## 実装と検証（2026-12-28）
+
+- 実装した内容:
+  - `src/semantic.rs`: `index_function` で、明示的な `$`（`PIPE_TOPIC`）以外の `Provenance::Generated` なローカル変数の参照と、`callback_adapter` が生成する合成 `Block`・`Lambda`・`Call`・合成引数の `SemanticEntry` を優先順位 3 で登録し、同じ範囲にある利用者の名前・式・`CaseConstructor` の定義ジャンプと型ホバーを隠さないようにした。
+  - `tests/lsp.rs`: `gb79_definition_and_hover_ignore_generated_locals_and_callback_adapters` を追加し、`halve`・`by_ref`・`Leaf`・`f`・`(add 1)`・`m`・`p`・`q` の定義ジャンプとホバーを検証した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_tooling lsp::`: 108 passed（GA07・GA08・GA10 を含む）
+- 変更したファイル: `src/semantic.rs`, `tests/lsp.rs`, `_features/_completed/GB79-lsp-definition-of-generated-locals.md`

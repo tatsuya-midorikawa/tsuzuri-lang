@@ -1971,6 +1971,7 @@ fn index_function(
         })
         .collect();
     let mut expressions = Vec::new();
+    let mut adapter_exprs = BTreeSet::new();
     let mut pending: Vec<&TypedExpr> = uses
         .iter()
         .filter_map(|(_, target)| match target {
@@ -1988,6 +1989,30 @@ fn index_function(
             expression.span.end,
         )) {
             continue;
+        }
+        // GB79: mark synthetic nodes created by `callback_adapter` so they rank below the wrapped
+        // user expression that shares their span.
+        if let TypedExprKind::Block { bindings, result } = &expression.kind
+            && bindings.len() == 1
+            && bindings[0].0.provenance == Provenance::Generated
+            && bindings[0].0.span == expression.span
+            && result.span == expression.span
+            && callback_adapter_call(result).is_some()
+        {
+            adapter_exprs.insert(expression as *const TypedExpr as usize);
+        }
+        if let Some(call) = callback_adapter_call(expression) {
+            adapter_exprs.insert(expression as *const TypedExpr as usize);
+            adapter_exprs.insert(call as *const TypedExpr as usize);
+            if let TypedExprKind::Call(_, arguments) = &call.kind {
+                let mut arg_stack: Vec<&TypedExpr> = arguments.iter().collect();
+                while let Some(arg) = arg_stack.pop() {
+                    if arg.span == expression.span {
+                        adapter_exprs.insert(arg as *const TypedExpr as usize);
+                        arg_stack.extend(arg.children());
+                    }
+                }
+            }
         }
         let end = expression.span.end;
         match &expression.kind {
@@ -2211,9 +2236,23 @@ fn index_function(
         } else {
             expression.ty.display(types)
         };
+        let is_generated_local = matches!(
+            expression.kind,
+            TypedExprKind::Local(id)
+                if locals.get(&id).is_some_and(|local| {
+                    local.provenance == Provenance::Generated
+                        && local.name != crate::parser::PIPE_TOPIC
+                })
+        );
         // GA08: an implicit dereference ranks below the expression written at its span, which
         // has the same span; it stays an entry for the receivers of `.` below.
-        let priority = if implicit_dereference(expression) {
+        // GB79: generated locals and synthetic callback-adapter nodes rank below user expressions
+        // that share their span while remaining available as fallback hovers.
+        let priority = if is_generated_local
+            || adapter_exprs.contains(&(expression as *const TypedExpr as usize))
+        {
+            3
+        } else if implicit_dereference(expression) {
             2
         } else {
             u8::from(!matches!(expression.kind, TypedExprKind::Local(_)))
@@ -2387,6 +2426,25 @@ fn index_function(
         if let Some(definition) = definition {
             index.reference(span, definition, role);
         }
+    }
+}
+
+fn callback_adapter_call(expression: &TypedExpr) -> Option<&TypedExpr> {
+    let TypedExprKind::Lambda(lam) = &expression.kind else {
+        return None;
+    };
+    if lam.parameters.is_empty()
+        || !lam
+            .parameters
+            .iter()
+            .all(|param| param.provenance == Provenance::Generated && param.span == expression.span)
+    {
+        return None;
+    }
+    if matches!(&lam.body.kind, TypedExprKind::Call(..)) && lam.body.span == expression.span {
+        Some(&lam.body)
+    } else {
+        None
     }
 }
 
