@@ -417,21 +417,22 @@ console.log("leaked " + await loaded.exports.leak(0n));
           if (ports.length < 2) return;
           flow = (async () => {
             const flooded = made.servers.at(-2);
-            const everyone = Promise.withResolvers();
-            flooded.on("connection", socket => { queued.push(socket); if (queued.length === 200) everyone.resolve(); });
-            for (let batch = 0; batch < 5; batch++) {
-              // Forty at a time, each batch connected before the next, so that the system's own queue never overflows (its
-              // dropped connection requests would only be retried a second later).
+            flooded.on("connection", socket => queued.push(socket));
+            // The system may refuse or reset some of them (macOS does), so each round opens a client for every connection that is missing.
+            const deadline = Date.now() + 20_000;
+            while (queued.length < 200 && Date.now() < deadline) {
               const connecting = [];
-              for (let index = 0; index < 40; index++) {
+              const missing = Math.min(40, 200 - queued.length);
+              for (let index = 0; index < missing; index++) {
                 const client = net.connect({ host: "127.0.0.1", port: ports[0] });
                 client.on("error", () => {});
                 clients.push(client);
                 connecting.push(new Promise(resolveConnect => { client.once("connect", resolveConnect); client.once("error", resolveConnect); }));
               }
               await within(Promise.all(connecting), "a batch of clients to connect");
+              await pause(10);
             }
-            await within(everyone.promise, "the listener to see 200 connections");
+            assert.ok(queued.length >= 200, `the listener saw ${queued.length} of 200 connections`);
             // A failure of the listener (a descriptor that ran out) and of a connection that waits: no unhandled event.
             queued[0].emit("error", new Error("reset while it waits"));
             flooded.emit("error", Object.assign(new Error("too many open files"), { code: "EMFILE" }));
@@ -442,8 +443,9 @@ console.log("leaked " + await loaded.exports.leak(0n));
           flow.catch(() => {});
         };
         try {
-          assert.equal(await call("accept_flood"), 128n * 1000n + BigInt(errno.EMFILE), "accept_flood");
+          const result = await call("accept_flood");
           await flow;
+          assert.equal(result, 128n * 1000n + BigInt(errno.EMFILE), "accept_flood");
         } finally {
           for (const client of clients) client.destroy();
         }
