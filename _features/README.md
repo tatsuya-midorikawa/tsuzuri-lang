@@ -2702,3 +2702,13 @@ GE13 の後に残った最長の経路（win32-x64 の Rust テストと VS Code
 | [B18](B18-computation-dispose-protocol-and-multi-arg-owned-function.md) | 機能（コンピュテーション式・所有クロージャ） | `.tc` ビルダーの `Dispose` 操作による非 `Drop` 型 `use!` 展開と、2〜8 引数 `Owned.function` のタプル脱糖を追加する | 要承認（D1〜D2） |
 | [C25](C25-array-slice-in-place-element-replace.md) | 機能（組み込み関数・スライス更新） | 排他スライス上の非 `Copy` 要素をゼロ確保で置換して旧所有値を返す `Array.replace_in`・`Array.try_replace_in` を追加する | 要承認（D1） |
 | [C26](C26-safe-zero-copy-pod-slice-views.md) | 機能（ゼロコピーメモリビュー） | 平坦 `@c_layout` レコード等を検証する封印クラス `PlainBytes<'a>` と `Bytes` / `BumpArena` のゼロコピー投影 API を追加する | 要承認（D1〜D3） |
+
+## 追加チケット（2026-12-29。直接実行 `io def` と標準 OS/IO API の共有借用化：Wave 31 / A64・E40・E41）
+
+`IO<Result<T, E>>` の 2 層ネスト・遅延サンク確保・`own string` / `own [ubyte]` 伝染を解消するため、C ランタイムのパス変換スタック小バッファ化（[PM35](../_perfs/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md)）と合わせた 4 件を Wave 31（[PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md)、[GUIDE D-81](GUIDE.md#d-81-wave-31直接実行-io-def標準-osio-api-の共有借用化os-パス変換スタック小バッファ化の起票pw31pm35a64e40e41)）として起票しました。
+
+| チケット | 分類 | 要旨 | 承認 |
+| --- | --- | --- | --- |
+| [A64](A64-direct-style-io-def-and-io-effect-boundaries.md) | 機能（関数宣言・エフェクト境界） | `pure def` と対称なサンク確保 0 回の直接実行 `io def` と `io (...)` 関数型・呼び出し境界検査・暗黙 `Result`/`Maybe` 期待型伝播を導入する | 要承認（D1〜D3） |
+| [E40](E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md) | 機能（標準ライブラリ・自動移行） | 標準 OS・ソケット・入出力 API を直接実行 `io def` と共有借用引数へ統一し、旧記述への `E1040` + `tsuzuri fix` 自動書き換えを追加する | 要承認（D1〜D3） |
+| [E41](E41-tooling-doc-api-diff-kg-lsp-for-io-def.md) | 機能（開発ツール連携） | `doc`・`api-diff`・`kg`・`find`・LSP・`guide`・VS Code 拡張を `io def` / `io (...)` に対応させる | 要承認（D1） |
