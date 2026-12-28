@@ -32,7 +32,7 @@ def main :: unit -> i32 = \() ->
 - `type Id = i64` is a transparent alias. `const LIMIT: i64 = 100` (`UPPER_SNAKE_CASE`) is compile-time.
 - `deriving (Eq, Ord, Display, Hash, Default)` follows a record or union; `Ord` needs `Eq`.
 - `Maybe<'a>` (`Some x`/`None`), `Result<'a, 'e>` (`Ok x`/`Error e`), subject last: `Maybe.map f m`, `Maybe.bind f m`, `Maybe.or d m`, `Result.map_err f r`. `Maybe.get` traps on `None`.
-- There is no `let (a, b) = pair`: use `match` or a lambda pattern.
+- `let (a, b) = (1, 2)` takes a tuple apart; `let { first = a, second = b } = pair` takes a record apart.
 
 ## Control flow and patterns
 - `if c then a elif d then b else e` is an expression. Conditions are `bool` only.
@@ -93,7 +93,7 @@ def main :: unit -> i32 = \() ->
 - Failures are values; traps (`assert`, bounds, `/ 0`) abort. `@checked` raises `OverflowException`, caught in the same fn by `try @checked x + 1 with | e -> e` (no cross-fn unwinding).
 - `IO<T>` is an action that runs only when bound. In `main`, `do! a` runs `a` and `let! x = a` binds its result. `IO { ... }` builds an action to return.
 - In a body returning `Maybe` or `Result` (or in `Maybe { }`, `Result { }`), `let! x = m` unwraps, the first `None` or `Error` skips the rest, and `return v` wraps.
-- `return` only ends a builder block; it is not an early exit. `and!` runs left to right. `match! m with` unwraps, then matches.
+- `return e` leaves the fn or lambda early; in a builder block it ends the block. `and!` runs left to right. `match! m with` unwraps, then matches.
 - A `.tc` file is one builder (`Bind`, `Return`...): `Name.tc` gives `Name { ... }`.
 
 ## Concurrency and parallelism

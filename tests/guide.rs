@@ -740,3 +740,50 @@ fn ge03_guide_std_marks_collection_iterators_opaque() {
         );
     }
 }
+
+#[test]
+fn gb83_guide_allows_early_return_and_let_patterns() {
+    let (status, level_one, stderr) = tsuzuri(&["guide", "--level", "1"]);
+    assert_eq!((status, stderr.as_str()), (0, ""));
+    assert!(
+        !level_one.contains("There is no `let"),
+        "stale let pattern claim still present"
+    );
+    assert!(
+        !level_one.contains("not an early exit"),
+        "stale early return claim still present"
+    );
+    assert!(
+        level_one.contains(
+            "- `let (a, b) = (1, 2)` takes a tuple apart; `let { first = a, second = b } = pair` takes a record apart."
+        ),
+        "missing updated let pattern sentence"
+    );
+    assert!(
+        level_one.contains(
+            "- `return e` leaves the fn or lambda early; in a builder block it ends the block."
+        ),
+        "missing updated early return sentence"
+    );
+
+    let source = r#"def divide :: i64 -> i64 -> i64 * i64 = \n d -> (n / d, n % d)
+
+def first_multiple :: i64 -> [i64] -> i64 = \d xs ->
+    if d == 0 then return -1
+    for x in xs do
+        let (_quotient, rest) = divide x d
+        if rest == 0 then return x
+    0
+
+def main :: unit -> i32 = \() ->
+    do! IO.puts $"{first_multiple 4 [6, 7, 8, 12]} {first_multiple 0 [6]}"
+    0
+"#;
+    let directory = root("gb83", &[("Main.tz", source), ("Tsuzuri.toml", MANIFEST)]);
+    let (status, _, stderr) = tsuzuri_in(
+        &["check", "--deny-warnings", directory.to_str().unwrap()],
+        None,
+    );
+    assert_eq!(status, 0, "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+}
