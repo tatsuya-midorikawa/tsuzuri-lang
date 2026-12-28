@@ -962,6 +962,31 @@ fn analyze_inputs_unannotated(
         } else {
             None
         };
+    // PB56: disk-persisted root incremental check for non-resident `tsuzuri check` (body edits).
+    if !resident::is_active()
+        && semantic.is_none()
+        && editor.is_none()
+        && contracts == check::contracts::ContractMode::Check
+        && reduction == AnalysisReduction::Check
+        && !capture
+            .as_ref()
+            .is_some_and(|c| c.include_std || c.disable_root_incremental)
+        && let Some(cache) = cache.as_deref_mut()
+    {
+        let std_for_root = std_summary_state
+            .as_ref()
+            .and_then(|(first_std, _, summary)| summary.as_ref().map(|s| (*first_std, s)));
+        if let Some(module) = try_disk_root_incremental(
+            inputs,
+            std_slice,
+            cache,
+            std_for_root,
+            capture.as_deref_mut(),
+            parallelism,
+        ) {
+            return Ok(module);
+        }
+    }
     if let Some(cache) = cache.as_deref_mut().filter(|_| {
         semantic.is_none()
             && editor.is_none()
@@ -1185,6 +1210,31 @@ fn analyze_inputs_unannotated(
     if answered.is_some() {
         recording = None;
     }
+    let want_disk_record = !resident::is_active()
+        && answered.is_none()
+        && semantic.is_none()
+        && editor.is_none()
+        && contracts == check::contracts::ContractMode::Check
+        && reduction == AnalysisReduction::Check
+        && cache.is_some()
+        && !capture.as_ref().is_some_and(|c| c.include_std);
+    let mut disk_record: Option<check::disk::DiskRootRecord> = None;
+    let disk_pre_snapshot = want_disk_record
+        .then(|| {
+            let user_count = embedded_std_from.unwrap_or_else(|| {
+                inputs
+                    .iter()
+                    .position(|input| input.origin == ModuleOrigin::Std)
+                    .unwrap_or(inputs.len())
+            });
+            prepare_disk_pre_snapshot(
+                &mut programs,
+                inputs,
+                user_count,
+                cache.as_deref()?.identity(),
+            )
+        })
+        .flatten();
     let checked = match answered {
         Some(answer) => answer,
         None => {
@@ -1193,20 +1243,39 @@ fn analyze_inputs_unannotated(
             let owned_functions =
                 (!resident::is_active()).then(|| take_function_declarations(&mut programs));
             let modules = module_inputs(&programs, inputs);
-            check::check_modules_with_capture_std_owned(
-                &modules,
-                owned_functions,
-                if capture.is_some() { None } else { semantic },
-                capture.as_deref_mut(),
-                parallelism,
-                contracts,
-                editor,
-                embedded_std_from,
-                Some(inputs),
-                Some(&cfg_diagnostics),
-            )
+            if disk_pre_snapshot.is_some() {
+                check::check_modules_with_disk_record(
+                    &modules,
+                    owned_functions,
+                    capture.as_deref_mut(),
+                    parallelism,
+                    contracts,
+                    embedded_std_from,
+                    Some(inputs),
+                    Some(&cfg_diagnostics),
+                    &mut disk_record,
+                )
+            } else {
+                check::check_modules_with_capture_std_owned(
+                    &modules,
+                    owned_functions,
+                    if capture.is_some() { None } else { semantic },
+                    capture.as_deref_mut(),
+                    parallelism,
+                    contracts,
+                    editor,
+                    embedded_std_from,
+                    Some(inputs),
+                    Some(&cfg_diagnostics),
+                )
+            }
         }
     };
+    if let (Some(pre), Some(record), Some(cache), Ok(_)) =
+        (disk_pre_snapshot, disk_record, cache.as_deref(), &checked)
+    {
+        persist_disk_root_snapshot(cache, inputs, contracts, pre, record);
+    }
     if let (Some((key, stored)), Some(cache), Ok(module)) = (recording, cache.as_deref(), &checked)
         && let Some(world) = package_summary::root_world(
             inputs,
@@ -1314,6 +1383,500 @@ fn take_function_declarations(programs: &mut [ParsedInput]) -> Vec<(String, synt
         }
     }
     out
+}
+
+struct DiskPreSnapshot {
+    user_count: usize,
+    user_text_hashes: Vec<[u8; 32]>,
+    user_parse_keys: Vec<[u8; 32]>,
+    module_identities: Vec<(String, String, bool)>,
+    module_hashes: Vec<([u8; 32], [u8; 32])>,
+    header_programs: Vec<Vec<u8>>,
+    syntactic_masks: Vec<Vec<bool>>,
+    fn_hashes: Vec<[u8; 32]>,
+}
+
+fn prepare_disk_pre_snapshot(
+    programs: &mut [ParsedInput],
+    inputs: &[SourceInput<'_>],
+    user_count: usize,
+    identity: &[u8; 32],
+) -> Option<DiskPreSnapshot> {
+    if user_count == 0
+        || programs.len() < user_count
+        || inputs.len() < user_count
+        || !inputs[..user_count]
+            .iter()
+            .all(|i| i.origin == ModuleOrigin::User)
+        || !inputs[user_count..]
+            .iter()
+            .all(|i| i.origin == ModuleOrigin::Std)
+    {
+        return None;
+    }
+    let mut user_text_hashes = Vec::with_capacity(user_count);
+    let mut user_parse_keys = Vec::with_capacity(user_count);
+    let mut module_identities = Vec::with_capacity(user_count);
+    let mut module_hashes = Vec::with_capacity(user_count);
+    let mut header_programs = Vec::with_capacity(user_count);
+    let mut syntactic_masks = Vec::with_capacity(user_count);
+    let mut fn_hashes = Vec::new();
+    for src in 0..user_count {
+        let ((name, namespace, entry), prog, _) = &mut programs[src];
+        let input = &inputs[src];
+        user_text_hashes.push(check::disk::disk_source_text_hash(input.text));
+        user_parse_keys.push(frontend_cache::parse_key(
+            identity,
+            input.edition,
+            input.text,
+        ));
+        module_identities.push((name.clone(), namespace.clone(), *entry));
+        module_hashes.push(check::disk::disk_hash_user_program(prog, src)?);
+        let mod_ok = check::disk::module_structurally_elidable(prog);
+        let mut mask = Vec::with_capacity(prog.functions.len());
+        for f in &prog.functions {
+            fn_hashes.push(check::disk::disk_fn_full_hash(f, src)?);
+            mask.push(mod_ok && check::disk::fn_syntactically_elidable(f));
+        }
+        let header = if mod_ok {
+            check::disk::encode_header_program(prog, src, &mask)?
+        } else {
+            Vec::new()
+        };
+        header_programs.push(header);
+        syntactic_masks.push(mask);
+    }
+    Some(DiskPreSnapshot {
+        user_count,
+        user_text_hashes,
+        user_parse_keys,
+        module_identities,
+        module_hashes,
+        header_programs,
+        syntactic_masks,
+        fn_hashes,
+    })
+}
+
+fn persist_disk_root_snapshot(
+    cache: &frontend_cache::FrontendCache,
+    inputs: &[SourceInput<'_>],
+    contracts: check::contracts::ContractMode,
+    mut pre: DiskPreSnapshot,
+    record: check::disk::DiskRootRecord,
+) {
+    if record.user_count != pre.user_count {
+        return;
+    }
+    let mut elidable_fn_masks = Vec::with_capacity(pre.user_count);
+    let mut decl_cursor = 0usize;
+    for src in 0..pre.user_count {
+        let fn_count = pre.syntactic_masks[src].len();
+        if decl_cursor + fn_count > record.elidable_decls.len() {
+            return;
+        }
+        let mut mask = Vec::with_capacity(fn_count);
+        let mut header_valid = !pre.header_programs[src].is_empty();
+        for i in 0..fn_count {
+            let can_elide = pre.syntactic_masks[src][i] && record.elidable_decls[decl_cursor + i];
+            // If `header_programs[src]` elided function `i` syntactically, but post-check
+            // determined `i` is not elidable (e.g., it carries a warning), drop the header blob
+            // so `src` loads its full AST from `p-<hash>.tzp` instead.
+            if pre.syntactic_masks[src][i] && !can_elide {
+                header_valid = false;
+            }
+            mask.push(can_elide);
+        }
+        if !header_valid {
+            pre.header_programs[src].clear();
+        }
+        elidable_fn_masks.push(mask);
+        decl_cursor += fn_count;
+    }
+    if decl_cursor != record.user_decl_count || pre.fn_hashes.len() != record.user_decl_count {
+        return;
+    }
+    let final_elidable_decls: Vec<bool> = elidable_fn_masks
+        .iter()
+        .flat_map(|m| m.iter().copied())
+        .collect();
+    let final_editable_decls: Vec<bool> = pre
+        .syntactic_masks
+        .iter()
+        .flat_map(|m| m.iter().copied())
+        .zip(&record.editable_decls)
+        .map(|(syn, &rec)| syn && rec)
+        .collect();
+    let snap = check::disk::DiskRootSnapshot {
+        identity: *cache.identity(),
+        inputs_key: check::disk::compute_disk_inputs_key(inputs, contracts),
+        user_count: pre.user_count,
+        user_decl_count: record.user_decl_count,
+        user_text_hashes: pre.user_text_hashes,
+        user_parse_keys: pre.user_parse_keys,
+        module_identities: pre.module_identities,
+        module_hashes: pre.module_hashes,
+        header_programs: pre.header_programs,
+        elidable_fn_masks,
+        decl_owner_source: record.decl_owner_source,
+        elidable_decls: final_elidable_decls,
+        editable_decls: final_editable_decls,
+        fn_hashes: pre.fn_hashes,
+        call_targets: record.call_targets,
+        fn_borrows_by_source: record.fn_borrows_by_source,
+        fn_generic_layouts_by_source: record.fn_generic_layouts_by_source,
+        ownership: record.ownership,
+        summary_counts: record.summary_counts,
+        kg_source_hash: record.kg_source_hash,
+    };
+    cache.write_root_check(&snap.encode());
+}
+
+fn load_saved_user_program(
+    cache: &frontend_cache::FrontendCache,
+    parse_key: &[u8; 32],
+    source: usize,
+    input: &SourceInput<'_>,
+) -> Option<syntax::Program> {
+    let mut prog = if let Some(bytes) = cache.read_root_slice(parse_key)
+        && let Ok(prog) = syntax_codec::decode(&bytes, source)
+    {
+        prog
+    } else {
+        cache.lookup_packed(parse_key, source)?.program
+    };
+    let extension = std::path::Path::new(input.path)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str);
+    prog.source_kind = extension.and_then(syntax::SourceKind::from_extension);
+    let _ = prog.filter_cfg(input.target);
+    Some(prog)
+}
+
+const MAX_DISK_CHANGED_MODULES: usize = 8;
+
+/// PB56: attempts a disk-persisted root incremental check on a non-resident CLI `tsuzuri check`.
+/// Parses only modified user files, reuses compact header-only ASTs + ownership summaries for
+/// unchanged modules, optionally splices root KG rows, and falls back (`None`) on any violation.
+fn try_disk_root_incremental(
+    inputs: &[SourceInput<'_>],
+    std_slice: Option<usize>,
+    cache: &mut frontend_cache::FrontendCache,
+    std_summary: Option<(usize, &package_summary::StdSummary)>,
+    mut capture: Option<&mut check::kg_capture::Capture>,
+    parallelism: parallel::Parallelism,
+) -> Option<check::CheckedModule> {
+    let user_count = std_slice.unwrap_or_else(|| {
+        inputs
+            .iter()
+            .position(|input| input.origin == ModuleOrigin::Std)
+            .unwrap_or(inputs.len())
+    });
+    if user_count == 0
+        || !inputs[..user_count]
+            .iter()
+            .all(|input| input.origin == ModuleOrigin::User)
+        || !inputs[user_count..]
+            .iter()
+            .all(|input| input.origin == ModuleOrigin::Std)
+    {
+        return None;
+    }
+    let want_key =
+        check::disk::compute_disk_inputs_key(inputs, check::contracts::ContractMode::Check);
+    let raw = cache.read_root_check()?;
+    let mut snap = check::disk::DiskRootSnapshot::decode(&raw, cache.identity(), &want_key)?;
+    if snap.user_count != user_count {
+        return None;
+    }
+    let want_kg_splice = match capture.as_deref() {
+        None => false,
+        Some(cap) => {
+            cap.prev_kg_source_hash.is_some() && cap.prev_kg_source_hash == snap.kg_source_hash
+        }
+    };
+    if capture.is_some() && !want_kg_splice {
+        return None;
+    }
+    let new_text_hashes: Vec<[u8; 32]> = inputs[..user_count]
+        .iter()
+        .map(|input| check::disk::disk_source_text_hash(input.text))
+        .collect();
+    let changed_sources: Vec<usize> = new_text_hashes
+        .iter()
+        .zip(&snap.user_text_hashes)
+        .enumerate()
+        .filter_map(|(idx, (new_h, old_h))| (new_h != old_h).then_some(idx))
+        .collect();
+    if changed_sources.is_empty() || changed_sources.len() > MAX_DISK_CHANGED_MODULES {
+        return None;
+    }
+    let parse_time = timings::Phase::start("parse");
+    let mut parsed_changed: std::collections::BTreeMap<
+        usize,
+        (syntax::Program, syntax::CfgDiagnostics),
+    > = std::collections::BTreeMap::new();
+    for &src in &changed_sources {
+        let (parsed, _, _, cfg_diag) = parse_input(src, &inputs[src], None, None);
+        let Ok((identity, program, _)) = parsed else {
+            drop(parse_time);
+            return None;
+        };
+        if identity != snap.module_identities[src]
+            || !cfg_diag.active.is_empty()
+            || !cfg_diag.excluded.is_empty()
+        {
+            drop(parse_time);
+            return None;
+        }
+        parsed_changed.insert(src, (program, cfg_diag));
+    }
+    let mut decl_offsets = Vec::with_capacity(user_count);
+    let mut offset = 0usize;
+    for mask in &snap.elidable_fn_masks {
+        decl_offsets.push(offset);
+        offset += mask.len();
+    }
+    if offset != snap.user_decl_count {
+        drop(parse_time);
+        return None;
+    }
+    let mut new_module_hashes = snap.module_hashes.clone();
+    let mut new_fn_hashes = snap.fn_hashes.clone();
+    let mut changed_user_decls = Vec::new();
+    let mut changed_set = std::collections::BTreeSet::new();
+    let mut changed_full_bytes: std::collections::BTreeMap<usize, ([u8; 32], Vec<u8>)> =
+        std::collections::BTreeMap::new();
+    for &src in &changed_sources {
+        let (ref new_prog, _) = parsed_changed[&src];
+        // Prefer the persisted header AST (resilient across failed edits that overwrite `p-*.tzp`);
+        // fall back to full saved AST when `header_programs[src]` is empty (e.g. warning module).
+        let old_prog = if !snap.header_programs[src].is_empty() {
+            syntax_codec::decode(&snap.header_programs[src], src).ok()?
+        } else {
+            load_saved_user_program(cache, &snap.user_parse_keys[src], src, &inputs[src])?
+        };
+        let (new_full, new_iface) = check::disk::disk_hash_user_program(new_prog, src)?;
+        let (_, old_iface) = snap.module_hashes[src];
+        if new_iface != old_iface
+            && !check::disk::disk_param_names_only_iface_match(new_prog, &old_prog, src, old_iface)
+        {
+            drop(parse_time);
+            return None;
+        }
+        if !check::disk::disk_module_body_only_eligible(new_prog, &old_prog, src) {
+            drop(parse_time);
+            return None;
+        }
+        if !new_prog
+            .tests
+            .iter()
+            .zip(&old_prog.tests)
+            .all(|(a, b)| check::disk::disk_test_encoded_eq(a, b, src))
+        {
+            drop(parse_time);
+            return None;
+        }
+        let base = decl_offsets[src];
+        for (i, nf) in new_prog.functions.iter().enumerate() {
+            let decl_id = base + i;
+            let new_fn_hash = check::disk::disk_fn_full_hash(nf, src)?;
+            if new_fn_hash != snap.fn_hashes[decl_id] {
+                if !snap.editable_decls[decl_id] {
+                    drop(parse_time);
+                    return None;
+                }
+                new_fn_hashes[decl_id] = new_fn_hash;
+                changed_user_decls.push(decl_id);
+            }
+        }
+        new_module_hashes[src] = (new_full, new_iface);
+        changed_set.insert(src);
+        let new_parse_key =
+            frontend_cache::parse_key(cache.identity(), inputs[src].edition, inputs[src].text);
+        if snap.header_programs[src].is_empty() {
+            let full_encoded =
+                syntax_codec::encode(new_prog, src, syntax_codec::Mode::Full).ok()?;
+            changed_full_bytes.insert(src, (new_parse_key, full_encoded));
+        } else {
+            snap.user_parse_keys[src] = new_parse_key;
+        }
+    }
+    if changed_user_decls.is_empty() {
+        drop(parse_time);
+        return None;
+    }
+
+    // Build `elided_user_decls`: un-elide changed decls, all decls of any changed module when
+    // splicing the KG (so `KgModel::build_changed_subset` captures complete edges/facts for every
+    // function in the changed module), and all decls of any changed module declaring private types
+    // (so `unused_private` sees sibling bodies).
+    let mut elided_user_decls = snap.elidable_decls.clone();
+    for &decl_id in &changed_user_decls {
+        elided_user_decls[decl_id] = false;
+    }
+    for &src in &changed_sources {
+        if want_kg_splice || check::disk::module_has_private_types(&parsed_changed[&src].0) {
+            let base = decl_offsets[src];
+            for i in 0..snap.elidable_fn_masks[src].len() {
+                elided_user_decls[base + i] = false;
+            }
+        }
+    }
+
+    // Assemble `programs`: changed modules from fresh parse, unchanged user modules from compact
+    // header ASTs (or full AST when a module has un-elided warnings), std modules with optional
+    // PB36 `std_summary` elision.
+    let std_plan = std_summary.and_then(|(first_std, summary)| {
+        summary.plan(inputs, first_std).filter(|plan| {
+            !plan.removed[first_std..]
+                .iter()
+                .flatten()
+                .all(Vec::is_empty)
+        })
+    });
+    let mut programs: Vec<ParsedInput> = Vec::with_capacity(inputs.len());
+    let mut cfg_diagnostics: Vec<syntax::CfgDiagnostics> = Vec::with_capacity(inputs.len());
+    let mut updated_headers: std::collections::BTreeMap<usize, Vec<u8>> =
+        std::collections::BTreeMap::new();
+    for src in 0..user_count {
+        let identity = snap.module_identities[src].clone();
+        if let Some((mut prog, cfg_diag)) = parsed_changed.remove(&src) {
+            let mask = &snap.elidable_fn_masks[src];
+            if mask.iter().any(|&b| b) {
+                if let Some(encoded) = check::disk::encode_header_program(&mut prog, src, mask) {
+                    updated_headers.insert(src, encoded);
+                } else {
+                    drop(parse_time);
+                    return None;
+                }
+            }
+            programs.push((identity, prog, None));
+            cfg_diagnostics.push(cfg_diag);
+        } else if !snap.header_programs[src].is_empty() {
+            let Ok(prog) = syntax_codec::decode(&snap.header_programs[src], src) else {
+                drop(parse_time);
+                return None;
+            };
+            programs.push((identity, prog, None));
+            cfg_diagnostics.push(syntax::CfgDiagnostics::default());
+        } else {
+            let prog =
+                load_saved_user_program(cache, &snap.user_parse_keys[src], src, &inputs[src])?;
+            programs.push((identity, prog, None));
+            cfg_diagnostics.push(syntax::CfgDiagnostics::default());
+        }
+    }
+    let shared_cache: &frontend_cache::FrontendCache = &*cache;
+    let std_count = inputs.len().saturating_sub(user_count);
+    let std_workers = parallelism.workers(std_count.max(1), 4);
+    let mut std_failed = false;
+    parallel::ordered_for_each(
+        std_count,
+        std_workers,
+        1,
+        None,
+        |offset| {
+            let src = user_count + offset;
+            let (parsed, _, _, cfg_diag) = parse_input(src, &inputs[src], Some(shared_cache), None);
+            let Ok(mut parsed) = parsed else {
+                return None;
+            };
+            if let Some(ref plan) = std_plan
+                && let Some(removed) = plan.removed[src].as_deref()
+                && !package_summary::elide(&mut parsed.1, removed)
+            {
+                return None;
+            }
+            Some((parsed, cfg_diag))
+        },
+        |_, outcome| match outcome.get() {
+            Some((parsed, cfg_diag)) => {
+                programs.push(parsed);
+                cfg_diagnostics.push(cfg_diag);
+                ControlFlow::Continue(())
+            }
+            None => {
+                std_failed = true;
+                ControlFlow::Break(())
+            }
+        },
+    );
+    if std_failed {
+        drop(parse_time);
+        return None;
+    }
+    drop(parse_time);
+
+    package_summary::reset_counts();
+    let parked = resident::parked();
+    let owned_functions = Some(take_function_declarations(&mut programs));
+    let modules = module_inputs(&programs, inputs);
+    let mut disk_run = check::disk::DiskIncrementalRun {
+        snap: &snap,
+        changed_sources: changed_set,
+        elided_user_decls,
+        changed_user_decls,
+        want_kg_splice,
+        updated_record: None,
+    };
+    let checked = {
+        let _plan_scope = std_plan.as_ref().map(package_summary::PlanScope::enter);
+        check::check_modules_disk_incremental(
+            &modules,
+            owned_functions,
+            capture.as_deref_mut(),
+            parallelism,
+            Some(user_count),
+            Some(inputs),
+            Some(&cfg_diagnostics),
+            &mut disk_run,
+        )
+    };
+    let counts = package_summary::counts();
+    let accepted = checked.filter(|module| {
+        let limits_ok = package_summary::under_limits(&counts, &snap.summary_counts)
+            && package_summary::same_summaries(&counts, &snap.summary_counts);
+        let std_ok = match (&std_plan, std_summary) {
+            (Some(_), Some((first_std, summary))) => {
+                summary.accept(first_std, &module.warnings, &counts)
+            }
+            _ => true,
+        };
+        limits_ok && std_ok
+    });
+    let Some(module) = accepted else {
+        if let Some(cap) = capture {
+            *cap = check::kg_capture::Capture {
+                reduction: cap.reduction,
+                include_std: cap.include_std,
+                prev_kg_source_hash: cap.prev_kg_source_hash.clone(),
+                target_kg_source_hash: cap.target_kg_source_hash.clone(),
+                ..Default::default()
+            };
+        }
+        resident::drop_parked_after(parked);
+        return None;
+    };
+    if let Some(updated) = disk_run.updated_record {
+        for (src, (new_parse_key, full_bytes)) in changed_full_bytes {
+            cache.write_root_slice(&new_parse_key, &full_bytes);
+            snap.user_parse_keys[src] = new_parse_key;
+        }
+        for (src, header_bytes) in updated_headers {
+            snap.header_programs[src] = header_bytes;
+        }
+        snap.user_text_hashes = new_text_hashes;
+        snap.module_hashes = new_module_hashes;
+        snap.fn_hashes = new_fn_hashes;
+        snap.call_targets = updated.call_targets;
+        snap.fn_borrows_by_source = updated.fn_borrows_by_source;
+        snap.fn_generic_layouts_by_source = updated.fn_generic_layouts_by_source;
+        snap.kg_source_hash = updated.kg_source_hash;
+        cache.write_root_check(&snap.encode());
+    }
+    timings::finish("disk-root-incremental", timings::start());
+    Some(module)
 }
 
 /// The modules that the checker reads, from the parsed programs of `inputs`.
@@ -1676,23 +2239,44 @@ fn run_std_reduced(
     } else {
         Ok(())
     };
+    let want_disk_record = !resident::is_active()
+        && contracts == check::contracts::ContractMode::Check
+        && !capture.as_ref().is_some_and(|c| c.include_std);
+    let mut disk_record: Option<check::disk::DiskRootRecord> = None;
+    let disk_pre_snapshot = want_disk_record
+        .then(|| prepare_disk_pre_snapshot(&mut programs, inputs, first_std, cache.identity()))
+        .flatten();
     let checked = precheck.and_then(|()| {
         let owned_functions =
             (!resident::is_active()).then(|| take_function_declarations(&mut programs));
         let modules = module_inputs(&programs, inputs);
         let _plan_scope = package_summary::PlanScope::enter(plan);
-        check::check_modules_with_capture_std_owned(
-            &modules,
-            owned_functions,
-            None,
-            capture.as_deref_mut(),
-            parallelism,
-            contracts,
-            None,
-            None,
-            Some(inputs),
-            Some(&cfg_diagnostics),
-        )
+        if disk_pre_snapshot.is_some() {
+            check::check_modules_with_disk_record(
+                &modules,
+                owned_functions,
+                capture.as_deref_mut(),
+                parallelism,
+                contracts,
+                Some(first_std),
+                Some(inputs),
+                Some(&cfg_diagnostics),
+                &mut disk_record,
+            )
+        } else {
+            check::check_modules_with_capture_std_owned(
+                &modules,
+                owned_functions,
+                None,
+                capture.as_deref_mut(),
+                parallelism,
+                contracts,
+                None,
+                None,
+                Some(inputs),
+                Some(&cfg_diagnostics),
+            )
+        }
     });
     let counts = package_summary::counts();
     let accepted = match checked {
@@ -1712,6 +2296,11 @@ fn run_std_reduced(
             {
                 let _cache_time = timings::Phase::start("cache");
                 cache.finish(&module_records(&programs, inputs));
+            }
+            if matches!(outcome, StdReduced::Passed(_))
+                && let (Some(pre), Some(record)) = (disk_pre_snapshot, disk_record)
+            {
+                persist_disk_root_snapshot(cache, inputs, contracts, pre, record);
             }
             outcome
         }

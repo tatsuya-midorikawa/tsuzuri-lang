@@ -95,6 +95,7 @@ pub(in crate::check) fn specialize_saving(
     recursive_functions: &BTreeSet<usize>,
     parallelism: crate::parallel::Parallelism,
     save: Option<&mut Option<SavedSpecializer>>,
+    mono_keys_out: Option<&mut Vec<(usize, usize)>>,
     before_specialization: impl FnOnce(&CheckedModule) -> bool,
 ) -> Result<CheckedModule, Diagnostic> {
     let _clear_spec_cache = ClearThreadSpecCache;
@@ -742,6 +743,13 @@ pub(in crate::check) fn specialize_saving(
         for (instance, (template_id, _)) in specializer.requests.iter().enumerate() {
             if let Some(facts) = module.refinement_entries.get(template_id) {
                 refinement_entries.insert(instance, facts.clone());
+            }
+        }
+    }
+    if let Some(out) = mono_keys_out {
+        for ((decl_id, type_args), &spec_id) in &specializer.keys {
+            if type_args.is_empty() {
+                out.push((*decl_id, spec_id));
             }
         }
     }

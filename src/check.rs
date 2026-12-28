@@ -75,6 +75,7 @@ pub mod contracts;
 pub mod effects;
 #[path = "check_incremental.rs"]
 mod incremental;
+pub(crate) use incremental::disk;
 #[path = "pure_rules.rs"]
 pub(crate) mod pure_rules;
 #[path = "recursion.rs"]
@@ -6191,6 +6192,8 @@ pub(crate) fn check_modules_with_capture_std_owned(
         source_inputs,
         source_inputs.is_some().then_some(&mut multiline_candidates),
         cfg_diagnostics,
+        None,
+        None,
     ) {
         Ok(module) => Ok(module),
         Err(error) => {
@@ -6250,6 +6253,95 @@ pub(crate) fn try_editor_diagnostics_resident(
     incremental::try_reuse_or_update_inputs(inputs, true, embedded_std_from, parse_one)
 }
 
+/// Like `check_modules_with_capture_std_owned`, additionally recording a `DiskRootRecord` on a
+/// clean check so subsequent CLI runs can take the disk-persisted root incremental path (PB56).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_modules_with_disk_record(
+    modules: &[ModuleInput<'_>],
+    owned_functions: Option<Vec<(String, FunctionDecl)>>,
+    capture: Option<&mut kg_capture::Capture>,
+    parallelism: Parallelism,
+    contracts: contracts::ContractMode,
+    embedded_std_from: Option<usize>,
+    source_inputs: Option<&[crate::SourceInput<'_>]>,
+    cfg_diagnostics: Option<&[crate::syntax::CfgDiagnostics]>,
+    disk_record: &mut Option<disk::DiskRootRecord>,
+) -> Result<CheckedModule, DiagnosticSet> {
+    let mut diagnostics = Diagnostics::new(0);
+    let mut multiline_candidates = Vec::new();
+    match check_modules_collect(
+        modules,
+        owned_functions,
+        &mut diagnostics,
+        warnings::WarningOptions::default(),
+        None,
+        capture,
+        parallelism,
+        contracts,
+        None,
+        embedded_std_from,
+        None,
+        source_inputs,
+        source_inputs.is_some().then_some(&mut multiline_candidates),
+        cfg_diagnostics,
+        None,
+        Some(disk_record),
+    ) {
+        Ok(module) => Ok(module),
+        Err(error) => {
+            diagnostics.push(error);
+            if let Some(inputs) = source_inputs {
+                crate::hints::apply_multiline_call_hints(
+                    &mut diagnostics,
+                    &multiline_candidates,
+                    inputs,
+                );
+            }
+            Err(diagnostics.finish())
+        }
+    }
+}
+
+/// Runs a disk-persisted root incremental check (`PB56`) over header-only unchanged user modules
+/// and full changed user modules. Returns `None` whenever any soundness or eligibility guard
+/// declines so the caller falls back cleanly to a full cold analysis.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_modules_disk_incremental(
+    modules: &[ModuleInput<'_>],
+    owned_functions: Option<Vec<(String, FunctionDecl)>>,
+    capture: Option<&mut kg_capture::Capture>,
+    parallelism: Parallelism,
+    embedded_std_from: Option<usize>,
+    source_inputs: Option<&[crate::SourceInput<'_>]>,
+    cfg_diagnostics: Option<&[crate::syntax::CfgDiagnostics]>,
+    disk_run: &mut disk::DiskIncrementalRun<'_>,
+) -> Option<CheckedModule> {
+    let mut diagnostics = Diagnostics::new(0);
+    let module = check_modules_collect(
+        modules,
+        owned_functions,
+        &mut diagnostics,
+        warnings::WarningOptions::default(),
+        None,
+        capture,
+        parallelism,
+        contracts::ContractMode::Check,
+        None,
+        embedded_std_from,
+        None,
+        source_inputs,
+        None,
+        cfg_diagnostics,
+        Some(disk_run),
+        None,
+    )
+    .ok()?;
+    if !diagnostics.is_empty() {
+        return None;
+    }
+    Some(module)
+}
+
 fn build_std_template_inner(
     modules: &[ModuleInput<'_>],
     parallelism: Parallelism,
@@ -6268,6 +6360,8 @@ fn build_std_template_inner(
         None,
         None,
         Some(&mut slot),
+        None,
+        None,
         None,
         None,
         None,
@@ -6296,6 +6390,8 @@ fn check_modules_collect(
     source_inputs: Option<&[crate::SourceInput<'_>]>,
     mut multiline_candidates: Option<&mut Vec<crate::hints::MultilineCallCandidate>>,
     cfg_diagnostics: Option<&[crate::syntax::CfgDiagnostics]>,
+    disk_run: Option<&mut disk::DiskIncrementalRun<'_>>,
+    disk_record: Option<&mut Option<disk::DiskRootRecord>>,
 ) -> Result<CheckedModule, Diagnostic> {
     let check_time = std_template_out
         .is_none()
@@ -9418,12 +9514,66 @@ fn check_modules_collect(
         && names.com.is_empty()
         && active_results.is_empty()
         && modules.iter().all(|m| m.program.entry.is_none());
+    let disk_bail = || {
+        Diagnostic::of(
+            DiagnosticKind::IoFailure,
+            "disk incremental fallback",
+            Span::default(),
+        )
+    };
+    let disk_user_count = embedded_std_from.unwrap_or_else(|| {
+        modules
+            .iter()
+            .position(|m| m.origin == ModuleOrigin::Std)
+            .unwrap_or(modules.len())
+    });
+    let disk_user_order_ok = disk_user_count > 0
+        && modules[..disk_user_count]
+            .iter()
+            .all(|m| m.origin == ModuleOrigin::User)
+        && modules[disk_user_count..]
+            .iter()
+            .all(|m| m.origin == ModuleOrigin::Std);
+    let disk_source_by_name: BTreeMap<&str, usize> = modules[..disk_user_count]
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.name, i))
+        .collect();
+    let disk_user_decl_count: usize = modules[..disk_user_count]
+        .iter()
+        .map(|m| m.program.functions.len())
+        .sum();
+    let disk_user_decls_contiguous = disk_user_order_ok
+        && disk_user_decl_count <= function_declarations.len()
+        && function_declarations[..disk_user_decl_count]
+            .iter()
+            .all(|(m, _)| disk_source_by_name.contains_key(m.as_str()));
+    let want_disk_record = disk_record.is_some()
+        && disk_run.is_none()
+        && std_template_out.is_none()
+        && deprecations.is_empty()
+        && declared_attributes.is_empty()
+        && contract_mode == contracts::ContractMode::Check
+        && names.objc.is_empty()
+        && names.com.is_empty()
+        && active_results.is_empty()
+        && cpu_levels.is_empty()
+        && disk_user_decls_contiguous
+        && modules[..disk_user_count]
+            .iter()
+            .all(|m| m.program.entry.is_none());
     let mut name_uses = Vec::new();
     let mut reference_borrows: Vec<Span> = Vec::new();
     let mut compound_assigns = CompoundOwnershipMeta::default();
     let mut snap_fn_warnings: Vec<Vec<Diagnostic>> = Vec::new();
     let mut snap_fn_borrows: Vec<Vec<Span>> = Vec::new();
     let mut snap_fn_compounds: Vec<CompoundOwnershipMeta> = Vec::new();
+    let mut disk_decl_has_warning: Vec<bool> = if want_disk_record || disk_run.is_some() {
+        vec![false; disk_user_decl_count]
+    } else {
+        Vec::new()
+    };
+    let mut disk_borrows_by_source: BTreeMap<usize, Vec<Span>> = BTreeMap::new();
     type CapturedFn = (
         CheckedFunction,
         Vec<(Span, NameTarget)>,
@@ -9439,22 +9589,44 @@ fn check_modules_collect(
             .iter()
             .any(|c| matches!(c.name, ConstraintName::Function(..)))
     });
+    if let Some(ref dr) = disk_run
+        && (!deprecations.is_empty()
+            || !declared_attributes.is_empty()
+            || any_member_constraints
+            || !names.objc.is_empty()
+            || !names.com.is_empty()
+            || !active_results.is_empty()
+            || !cpu_levels.is_empty()
+            || !disk_user_decls_contiguous
+            || disk_user_count != dr.snap.user_count
+            || disk_user_decl_count != dr.snap.user_decl_count
+            || dr.elided_user_decls.len() != disk_user_decl_count
+            || (capture.is_some() && !dr.want_kg_splice))
+    {
+        return Err(disk_bail());
+    }
     // PB39 Phase 1: when no function declares `#member` constraints and `std_remap` is inactive,
     // `solve_members` is a guaranteed no-op; fuse `check_one` + `finish_one` per worker so each
     // `Checker` and its `Inference` table drop immediately rather than accumulating in `pending`.
     let fuse_finish = !any_member_constraints && std_remap.is_none();
     let mut deferred_finish_errors: Vec<Diagnostic> = Vec::new();
+    let disk_elided_slice: Option<&[bool]> = disk_run
+        .as_deref()
+        .map(|dr| dr.elided_user_decls.as_slice());
     // The bodies of different functions are checked in parallel: each reads the shared tables and
     // changes only its own declaration (`computation::expand`). The loop that collects the results
     // runs in declaration order, stops once `diagnostics` is full, and a stage on one thread does
     // not even check the later bodies, so the outcome does not depend on the number of threads.
+    let elided_count = disk_elided_slice.map_or(0, |s| s.iter().filter(|&&b| b).count());
     let active_body_count = function_declarations
         .len()
-        .saturating_sub(std_remap.as_ref().map_or(0, |r| r.by_target_decl.len()));
+        .saturating_sub(std_remap.as_ref().map_or(0, |r| r.by_target_decl.len()))
+        .saturating_sub(elided_count);
     let workers = parallelism.workers(active_body_count.max(1), FUNCTIONS_PER_WORKER);
     if fuse_finish {
         #[allow(clippy::large_enum_variant)]
         enum FusedOutcome<'a> {
+            ElidedStub(CheckedFunction),
             Finished {
                 recovered: Vec<Diagnostic>,
                 multiline: Vec<crate::hints::MultilineCallCandidate>,
@@ -9483,6 +9655,63 @@ fn check_modules_collect(
             FUNCTION_CHUNK,
             None,
             |id, item| {
+                if disk_elided_slice.is_some_and(|mask| id < mask.len() && mask[id]) {
+                    let scheme = &signatures[id];
+                    let reads = default_reads.get(&id).map_or(&[][..], Vec::as_slice);
+                    let parameters = scheme
+                        .signature
+                        .parameters
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, ty)| Local {
+                            id: idx,
+                            ty: ty.clone(),
+                            name: item
+                                .1
+                                .parameters
+                                .get(idx)
+                                .map_or_else(|| format!("$p{idx}"), |p| p.name.text.clone()),
+                            mutable: false,
+                            span: item
+                                .1
+                                .parameters
+                                .get(idx)
+                                .map_or(item.1.name.span, |p| p.name.span),
+                            provenance: Provenance::Generated,
+                        })
+                        .collect();
+                    return Some(FusedOutcome::ElidedStub(CheckedFunction {
+                        module: item.0.clone(),
+                        region_sources: scheme.region_sources.clone(),
+                        callback_contracts: Vec::new(),
+                        region_slots: None,
+                        origin: FunctionOrigin {
+                            pure: scheme.pure,
+                            provenance: item.1.name.provenance,
+                            ..FunctionOrigin::source(ModuleOrigin::User)
+                        },
+                        name: item.1.name.text.clone(),
+                        read_by_default: reads.to_vec(),
+                        visibility: item.1.visibility,
+                        exported: item.1.exported,
+                        parameters,
+                        signature: scheme.signature.clone(),
+                        body: TypedExpr {
+                            kind: TypedExprKind::Error,
+                            ty: scheme.signature.result.clone(),
+                            span: item.1.body.span,
+                        },
+                        span: item.1.name.span,
+                        type_parameters: scheme.variables.clone(),
+                        constraints: scheme.constraints.clone(),
+                        declared_captures: Vec::new(),
+                        members: Vec::new(),
+                        capture_count: 0,
+                        is_once: false,
+                        owned_captures: false,
+                        contracts: Default::default(),
+                    }));
+                }
                 let (recovered, checked, mut checker) = body_ctx.check_one(id, item)?;
                 let multiline = std::mem::take(&mut checker.multiline_candidates);
                 Some(match checked {
@@ -9521,6 +9750,11 @@ fn check_modules_collect(
                     return ControlFlow::Continue(());
                 };
                 match outcome {
+                    FusedOutcome::ElidedStub(function) => {
+                        ids.push(id);
+                        functions.push(function);
+                        name_uses.push(Vec::new());
+                    }
                     FusedOutcome::Finished {
                         recovered,
                         multiline,
@@ -9547,6 +9781,18 @@ fn check_modules_collect(
                             snap_fn_warnings.push(warns.clone());
                             snap_fn_borrows.push(refs.clone());
                             snap_fn_compounds.push(comps.clone());
+                        }
+                        if (want_disk_record || disk_run.is_some()) && id < disk_user_decl_count {
+                            if !warns.is_empty() {
+                                disk_decl_has_warning[id] = true;
+                            }
+                            for &span in &refs {
+                                if let Some(src) = span.source
+                                    && src < disk_user_count
+                                {
+                                    disk_borrows_by_source.entry(src).or_default().push(span);
+                                }
+                            }
                         }
                         ids.push(id);
                         functions.push(function);
@@ -10046,7 +10292,14 @@ fn check_modules_collect(
     if let Some(zutf8string_id) = zutf8string_record_id {
         lower_zutf8string_literals(&mut functions, zutf8string_id, &mut statics, &types)?;
     }
-    let precomputed_calls: Vec<Option<Vec<usize>>> = if let Some(ref remap) = std_remap {
+    let precomputed_calls: Vec<Option<Vec<usize>>> = if let Some(ref dr) = disk_run {
+        (0..functions.len())
+            .map(|id| {
+                (id < dr.elided_user_decls.len() && dr.elided_user_decls[id])
+                    .then(|| dr.snap.call_targets[id].clone())
+            })
+            .collect()
+    } else if let Some(ref remap) = std_remap {
         (0..functions.len())
             .map(|id| {
                 remap
@@ -10070,23 +10323,60 @@ fn check_modules_collect(
     for (constant, callee) in const_uses {
         references[constant].push(callee);
     }
-    let unused_priv_warnings = warnings::unused_private(
-        &functions,
-        &function_declarations,
-        modules,
-        &names,
-        types,
-        &references,
-        entry,
-    );
+    let unused_priv_warnings = if let Some(ref dr) = disk_run {
+        let mut check_sources = dr.changed_sources.clone();
+        for src in 0..disk_user_count {
+            let has_unelided = dr
+                .snap
+                .decl_owner_source
+                .iter()
+                .enumerate()
+                .any(|(id, &owner)| owner == src && !dr.elided_user_decls[id]);
+            if has_unelided {
+                check_sources.insert(src);
+            }
+        }
+        let check_mods: Vec<ModuleInput<'_>> =
+            check_sources.iter().map(|&src| modules[src]).collect();
+        let check_mod_names: BTreeSet<&str> =
+            check_sources.iter().map(|&src| modules[src].name).collect();
+        let mod_fns = functions.iter().enumerate().filter(|(_, f)| {
+            f.origin.module == ModuleOrigin::User && check_mod_names.contains(f.module.as_str())
+        });
+        warnings::unused_private_subset(
+            mod_fns,
+            &function_declarations,
+            &check_mods,
+            &names,
+            types,
+            &references,
+            entry,
+        )
+    } else {
+        warnings::unused_private(
+            &functions,
+            &function_declarations,
+            modules,
+            &names,
+            types,
+            &references,
+            entry,
+        )
+    };
+    let mut disk_unused_private_sources: BTreeSet<usize> = BTreeSet::new();
     let mut snap_unused_by_source: BTreeMap<usize, Vec<Diagnostic>> = BTreeMap::new();
-    if want_resident_snapshot {
+    if want_resident_snapshot || want_disk_record || disk_run.is_some() {
         for w in &unused_priv_warnings {
             if let Some(src) = w.span.source {
-                snap_unused_by_source
-                    .entry(src)
-                    .or_default()
-                    .push(w.clone());
+                if (want_disk_record || disk_run.is_some()) && src < disk_user_count {
+                    disk_unused_private_sources.insert(src);
+                }
+                if want_resident_snapshot {
+                    snap_unused_by_source
+                        .entry(src)
+                        .or_default()
+                        .push(w.clone());
+                }
             }
         }
     }
@@ -10103,7 +10393,22 @@ fn check_modules_collect(
         function_declarations.clear();
         function_declarations.shrink_to_fit();
     }
+    if let Some(ref dr) = disk_run {
+        for (&src, spans) in &dr.snap.fn_borrows_by_source {
+            if !dr.changed_sources.contains(&src) {
+                reference_borrows.extend(spans.iter().copied());
+            }
+        }
+    }
     let noncanonical = root_noncanonical(modules, &reference_borrows);
+    let disk_noncanonical_sources: BTreeSet<usize> = if want_disk_record || disk_run.is_some() {
+        noncanonical
+            .iter()
+            .filter_map(|item| item.span.source.filter(|&src| src < disk_user_count))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     warnings.extend(crate::canonical::default_warnings(
         &noncanonical,
         |source| {
@@ -10205,7 +10510,13 @@ fn check_modules_collect(
     // F09 Phase 2: a program that names a non-CPU `Gpu.Backend` calls the device-aware std functions.
     crate::gpu_devices::retarget_calls(&mut module);
     module.method_instances = classes.method_instances(&module.functions, &module.types());
-    let precomputed_copy: Vec<Option<BTreeSet<String>>> = if let Some(ref remap) = std_remap {
+    let precomputed_copy: Vec<Option<BTreeSet<String>>> = if let Some(ref dr) = disk_run {
+        (0..module.functions.len())
+            .map(|id| {
+                (id < dr.elided_user_decls.len() && dr.elided_user_decls[id]).then(BTreeSet::new)
+            })
+            .collect()
+    } else if let Some(ref remap) = std_remap {
         (0..module.functions.len())
             .map(|id| {
                 remap
@@ -10292,22 +10603,152 @@ fn check_modules_collect(
     drop(check_time);
     // G26: the declaration view of the knowledge graph, while the module still has the abstract
     // bodies; its own phase, so that the phases of `TSUZURI_TIME_PASSES` do not overlap.
+    let disk_kg_target_hash = capture
+        .as_deref()
+        .and_then(|c| c.target_kg_source_hash.clone());
     if let Some(capture) = capture {
         let _kg_time = crate::timings::Phase::start("kg-capture");
-        kg_capture::collect_abstract(
-            capture,
-            &kg_capture::Abstract {
-                modules,
-                module: &module,
-                names: &names,
-                classes: &classes,
-                references: &references,
-            },
-        );
+        if let Some(ref dr) = disk_run {
+            let call_targets_unchanged = dr.changed_user_decls.iter().all(|&id| {
+                let new_edges = references[id]
+                    .iter()
+                    .copied()
+                    .filter(|&t| t < disk_user_decl_count);
+                new_edges.eq(dr.snap.call_targets[id].iter().copied())
+            });
+            let mut callee_sources = BTreeSet::new();
+            for &id in &dr.changed_user_decls {
+                for &target in &references[id] {
+                    if target < disk_user_decl_count {
+                        callee_sources.insert(dr.snap.decl_owner_source[target]);
+                    }
+                }
+            }
+            kg_capture::collect_abstract_subset(
+                capture,
+                &kg_capture::Abstract {
+                    modules,
+                    module: &module,
+                    names: &names,
+                    classes: &classes,
+                    references: &references,
+                },
+                &dr.changed_sources,
+            );
+            capture.root_splice = Some(kg_capture::RootSpliceInfo {
+                changed_sources: dr.changed_sources.clone(),
+                prev_kg_source_hash: capture.prev_kg_source_hash.clone().unwrap_or_default(),
+                call_targets_unchanged,
+                callee_sources,
+            });
+        } else {
+            kg_capture::collect_abstract(
+                capture,
+                &kg_capture::Abstract {
+                    modules,
+                    module: &module,
+                    names: &names,
+                    classes: &classes,
+                    references: &references,
+                },
+            );
+        }
     }
+    let disk_saved_references: Vec<Vec<usize>> = if want_disk_record || disk_run.is_some() {
+        references[..disk_user_decl_count]
+            .iter()
+            .map(|edges| {
+                edges
+                    .iter()
+                    .copied()
+                    .filter(|&t| t < disk_user_decl_count)
+                    .collect()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let disk_has_external_calls: Vec<bool> = if want_disk_record {
+        references[..disk_user_decl_count]
+            .iter()
+            .map(|edges| {
+                edges.iter().any(|&t| {
+                    t >= disk_user_decl_count
+                        && module.functions[t].origin.module == ModuleOrigin::User
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let disk_has_std_calls: Vec<bool> = if want_disk_record {
+        references[..disk_user_decl_count]
+            .iter()
+            .map(|edges| {
+                edges.iter().any(|&t| {
+                    t >= disk_user_decl_count
+                        && module.functions[t].origin.module == ModuleOrigin::Std
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let disk_decl_owner_source: Vec<usize> = if want_disk_record {
+        module.functions[..disk_user_decl_count]
+            .iter()
+            .map(|f| disk_source_by_name[f.module.as_str()])
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let disk_has_pure_or_contracts = (want_disk_record || disk_run.is_some())
+        && module.functions.iter().any(|f| {
+            f.origin.module == ModuleOrigin::User
+                && (f.origin.pure || f.origin.pure_values || !f.contracts.is_empty())
+        });
+    let disk_has_refinements = (want_disk_record || disk_run.is_some())
+        && (names
+            .function_refinements
+            .keys()
+            .any(|&id| id < disk_user_decl_count)
+            || !module.compound_assigns.local_refinements.is_empty()
+            || modules[..disk_user_count]
+                .iter()
+                .any(|m| disk::program_has_refinements_pub(m.program)));
+    let disk_user_bound = (want_disk_record || disk_run.is_some())
+        && modules[..disk_user_count].iter().any(|input| {
+            input
+                .program
+                .extern_types
+                .iter()
+                .any(|decl| decl.kind.thread_bound() || decl.kind.main_thread())
+                || input
+                    .program
+                    .extern_classes
+                    .iter()
+                    .any(|class| class.sync.is_none() || class.main.is_some())
+                || !input.program.extern_protocols.is_empty()
+                || !input.program.extern_interfaces.is_empty()
+        });
     if !want_resident_snapshot {
         references.clear();
         references.shrink_to_fit();
+    }
+    if disk_run.is_some()
+        && (disk_has_pure_or_contracts
+            || disk_has_refinements
+            || disk_user_bound
+            || !module.gpu.kernels.is_empty()
+            || crate::gpu_devices::uses_devices(&module)
+            || names
+                .objc_object_used
+                .load(std::sync::atomic::Ordering::Relaxed)
+            || names
+                .com_iunknown_used
+                .load(std::sync::atomic::Ordering::Relaxed))
+    {
+        return Err(disk_bail());
     }
     // A21: `off` removes the woven contract lines before specialization numbers the instances,
     // so that the IR is the IR without the lines. Every check before this saw them.
@@ -10317,6 +10758,7 @@ fn check_modules_collect(
         }
     }
     let mut saved_spec = None;
+    let mut disk_mono_keys: Vec<(usize, usize)> = Vec::new();
     let specialize_time = std_template_out
         .is_none()
         .then(|| crate::timings::Phase::start("specialize"));
@@ -10330,6 +10772,7 @@ fn check_modules_collect(
         &recursive_functions,
         parallelism,
         can_save_snapshot.then_some(&mut saved_spec),
+        (want_disk_record || disk_run.is_some()).then_some(&mut disk_mono_keys),
         |module| {
             if resolve_api && let Some(index) = semantic {
                 index.resolved_api = Some(semantic::collect_api(modules, module, &names, &classes));
@@ -10361,6 +10804,108 @@ fn check_modules_collect(
                 .is_some_and(|slots| slots.writes)
     }) {
         regions::validate_contract_calls(&module)?;
+    }
+    if let Some(dr) = disk_run {
+        let ownership_time = crate::timings::Phase::start("ownership");
+        let mut decl_to_spec = BTreeMap::new();
+        for &(decl_id, spec_id) in &disk_mono_keys {
+            if decl_id < disk_user_decl_count {
+                decl_to_spec.insert(decl_id, spec_id);
+            }
+        }
+        let mut elided_spec_to_decl: Vec<Option<usize>> = vec![None; module.functions.len()];
+        for (&decl_id, &spec_id) in &decl_to_spec {
+            if dr.elided_user_decls[decl_id] && spec_id < elided_spec_to_decl.len() {
+                elided_spec_to_decl[spec_id] = Some(decl_id);
+            }
+        }
+        let mut changed_spec_to_decl = Vec::with_capacity(dr.changed_user_decls.len());
+        for &decl_id in &dr.changed_user_decls {
+            let Some(&spec_id) = decl_to_spec.get(&decl_id) else {
+                return Err(disk_bail());
+            };
+            changed_spec_to_decl.push((spec_id, decl_id));
+        }
+        let active_check_ids: Vec<usize> = (0..module.functions.len())
+            .filter(|&spec_id| elided_spec_to_decl[spec_id].is_none())
+            .collect();
+        let Some(consuming_list) = crate::ownership::verify_and_check_disk_incremental(
+            &module,
+            &dr.snap.ownership,
+            &elided_spec_to_decl,
+            &changed_spec_to_decl,
+            &active_check_ids,
+        ) else {
+            return Err(disk_bail());
+        };
+        for (fn_id, ids) in consuming_list {
+            strip_borrowed_bindings(&mut module.functions[fn_id].body, &ids);
+        }
+        drop(ownership_time);
+        if crate::gpu::validate_calls(&module).is_err()
+            || validate_cpu_functions(&module).is_err()
+            || !domain_rules::validate(&module).is_empty()
+            || !pinned_rules::validate(&module).is_empty()
+            || crate::gpu_devices::uses_devices(&module)
+            || dr
+                .changed_user_decls
+                .iter()
+                .any(|&d| dr.snap.elidable_decls[d] && disk_decl_has_warning[d])
+            || dr.changed_sources.iter().any(|&src| {
+                dr.snap.elidable_fn_masks[src].iter().any(|&b| b)
+                    && (disk_unused_private_sources.contains(&src)
+                        || disk_noncanonical_sources.contains(&src))
+            })
+        {
+            return Err(disk_bail());
+        }
+        crate::package_summary::note(crate::package_summary::Counter::EffectChecks, 1);
+        names.flush_renamed(diagnostics).check()?;
+        if !diagnostics.is_empty() {
+            return Err(disk_bail());
+        }
+        let mut new_generic_layouts = disk::collect_source_generic_layouts(
+            &module,
+            disk_user_count,
+            Some(&dr.changed_sources),
+        );
+        if disk_kg_target_hash.is_some()
+            && dr.changed_sources.iter().any(|src| {
+                dr.snap.fn_generic_layouts_by_source.get(src) != new_generic_layouts.get(src)
+            })
+        {
+            return Err(disk_bail());
+        }
+        let mut merged_borrows = dr.snap.fn_borrows_by_source.clone();
+        for &src in &dr.changed_sources {
+            if let Some(spans) = disk_borrows_by_source.remove(&src) {
+                merged_borrows.insert(src, spans);
+            } else {
+                merged_borrows.remove(&src);
+            }
+        }
+        let mut merged_generic_layouts = dr.snap.fn_generic_layouts_by_source.clone();
+        for &src in &dr.changed_sources {
+            if let Some(layouts) = new_generic_layouts.remove(&src) {
+                merged_generic_layouts.insert(src, layouts);
+            } else {
+                merged_generic_layouts.remove(&src);
+            }
+        }
+        dr.updated_record = Some(disk::DiskRootRecord {
+            user_count: disk_user_count,
+            user_decl_count: disk_user_decl_count,
+            decl_owner_source: dr.snap.decl_owner_source.clone(),
+            elidable_decls: dr.snap.elidable_decls.clone(),
+            editable_decls: dr.snap.editable_decls.clone(),
+            call_targets: disk_saved_references,
+            fn_borrows_by_source: merged_borrows,
+            fn_generic_layouts_by_source: merged_generic_layouts,
+            ownership: dr.snap.ownership.clone(),
+            summary_counts: dr.snap.summary_counts,
+            kg_source_hash: disk_kg_target_hash,
+        });
+        return Ok(module);
     }
     let ownership_time = std_template_out
         .is_none()
@@ -10441,6 +10986,87 @@ fn check_modules_collect(
         && !rewritten
     {
         editor.copy_facts = Some(facts.clone());
+    }
+    if want_disk_record
+        && !rewritten
+        && diagnostics.is_empty()
+        && !disk_has_pure_or_contracts
+        && !disk_has_refinements
+        && !disk_user_bound
+        && module.gpu.kernels.is_empty()
+        && !crate::gpu_devices::uses_devices(&module)
+        && !names
+            .objc_object_used
+            .load(std::sync::atomic::Ordering::Relaxed)
+        && !names
+            .com_iunknown_used
+            .load(std::sync::atomic::Ordering::Relaxed)
+        && let Some(record_slot) = disk_record
+    {
+        let user_mono_keys: Vec<(usize, usize)> = disk_mono_keys
+            .iter()
+            .copied()
+            .filter(|&(decl_id, _)| decl_id < disk_user_decl_count)
+            .collect();
+        let user_mono_set: BTreeSet<usize> = user_mono_keys.iter().map(|&(d, _)| d).collect();
+        let any_user_instances = modules[..disk_user_count]
+            .iter()
+            .any(|m| !m.program.instances.is_empty());
+        let source_structurally_ok: Vec<bool> = modules[..disk_user_count]
+            .iter()
+            .enumerate()
+            .map(|(src, m)| {
+                disk::module_structurally_elidable(m.program)
+                    && !disk_unused_private_sources.contains(&src)
+                    && !disk_noncanonical_sources.contains(&src)
+            })
+            .collect();
+        let editable_decls: Vec<bool> = (0..disk_user_decl_count)
+            .map(|decl_id| {
+                let owner = disk_decl_owner_source[decl_id];
+                disk::module_structurally_elidable(modules[owner].program)
+                    && user_mono_set.contains(&decl_id)
+                    && !external_functions.contains_key(&decl_id)
+                    && !test_functions.contains_key(&decl_id)
+                    && !bench_functions.contains_key(&decl_id)
+                    && !names.constants.contains(&decl_id)
+                    && !names.const_functions.contains(&decl_id)
+                    && signatures[decl_id].variables.is_empty()
+                    && signatures[decl_id].constraints.is_empty()
+                    && signatures[decl_id].members.is_empty()
+                    && !disk_has_external_calls[decl_id]
+            })
+            .collect();
+        let elidable_decls: Vec<bool> = (0..disk_user_decl_count)
+            .map(|decl_id| {
+                let owner = disk_decl_owner_source[decl_id];
+                editable_decls[decl_id]
+                    && source_structurally_ok[owner]
+                    && !disk_decl_has_warning[decl_id]
+                    && !(any_user_instances && disk_has_std_calls[decl_id])
+            })
+            .collect();
+        if let Some(ownership_snap) =
+            crate::ownership::extract_disk_ownership_snapshot(&module, &facts, &user_mono_keys)
+        {
+            *record_slot = Some(disk::DiskRootRecord {
+                user_count: disk_user_count,
+                user_decl_count: disk_user_decl_count,
+                decl_owner_source: disk_decl_owner_source,
+                elidable_decls,
+                editable_decls,
+                call_targets: disk_saved_references,
+                fn_borrows_by_source: disk_borrows_by_source,
+                fn_generic_layouts_by_source: disk::collect_source_generic_layouts(
+                    &module,
+                    disk_user_count,
+                    None,
+                ),
+                ownership: ownership_snap,
+                summary_counts: crate::package_summary::counts(),
+                kg_source_hash: disk_kg_target_hash,
+            });
+        }
     }
     if can_save_snapshot
         && !rewritten

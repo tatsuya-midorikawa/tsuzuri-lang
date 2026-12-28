@@ -36,11 +36,19 @@ pub enum Plan {
     Build(Target),
 }
 
-/// The declaration view of a checked analysis: what the checker captured, or the graph that was
-/// built of it already (`analyze`).
+/// The declaration view of a checked analysis: what the checker captured, the graph that was
+/// built of it already (`analyze`), or pre-spliced root-incremental graph files (PB56).
 pub(crate) enum View {
     Capture(Box<Capture>),
     Model(Box<KgModel>),
+    Spliced(Box<SplicedGraph>),
+}
+
+pub(crate) struct SplicedGraph {
+    files: Files,
+    model_modules: Vec<super::ModuleInfo>,
+    fact_keys: Vec<String>,
+    known_digests: BTreeMap<String, String>,
 }
 
 /// The analysis that `finish` writes the graph of.
@@ -360,10 +368,12 @@ fn parallel_digests(
     result
 }
 
-/// Computes which dependency modules and nodes have identical rows, facts, and incident edges
-/// compared to a previous complete KG at `target`, so `add_cards_reusing` skips regenerating
-/// their L1 and L2 brief cards (PB29 Phase 1).
+/// Computes which root and dependency modules and nodes have identical rows, facts, and incident
+/// edges compared to a previous complete KG at `target`, so `add_cards_reusing` skips regenerating
+/// their L1 and L2 brief cards (PB29 Phase 1, PB56).
+#[allow(clippy::too_many_arguments)]
 fn compute_reusable_briefs<'a>(
+    project: &Project,
     target: &'a Target,
     prev_manifest: &'a Manifest,
     data: &KgData,
@@ -372,10 +382,12 @@ fn compute_reusable_briefs<'a>(
     files: &Files,
     known_digests: &mut BTreeMap<String, String>,
 ) -> Option<super::brief::ReusableBriefs<'a>> {
-    if !model_modules
-        .iter()
-        .any(|module| module.origin.starts_with("dependency:"))
-    {
+    if model_modules.is_empty() {
+        return None;
+    }
+    // GC82 / PB56: manifest edits can change project/package metadata or edition, so skip card reuse.
+    let current_manifests = hex(&super::input::manifests_hash(project));
+    if prev_manifest.manifests.as_deref() != Some(current_manifests.as_str()) {
         return None;
     }
     let marker_before = read_marker(&target.dir)?;
@@ -420,7 +432,7 @@ fn compute_reusable_briefs<'a>(
     ) {
         return None;
     }
-    // Check `facts/` digests per module key.
+    // Check `facts/` digests per module key (both root and dependency modules).
     let fact_entries: Vec<(&String, &Vec<u8>)> = files
         .0
         .iter()
@@ -437,16 +449,15 @@ fn compute_reusable_briefs<'a>(
         .collect();
     let prev_fact_names = super::write::unique_names(&prev_fact_keys);
     for module in model_modules {
-        if !module.origin.starts_with("dependency:") {
+        let file_key = super::write::module_file_key(&module.key, &module.id);
+        let new_name = fact_names.get(&file_key);
+        let prev_name = prev_fact_names.get(&file_key);
+        if new_name != prev_name {
+            dirty_modules.insert(module.id.clone());
             continue;
         }
-        let file_key = super::write::module_file_key(&module.key, &module.id);
-        let new_path = fact_names
-            .get(&file_key)
-            .map(|name| format!("facts/{name}.jsonl"));
-        let prev_path = prev_fact_names
-            .get(&file_key)
-            .map(|name| format!("facts/{name}.jsonl"));
+        let new_path = new_name.map(|name| format!("facts/{name}.jsonl"));
+        let prev_path = prev_name.map(|name| format!("facts/{name}.jsonl"));
         let new_sha = new_path
             .as_deref()
             .and_then(|path| known_digests.get(path))
@@ -477,20 +488,23 @@ fn compute_reusable_briefs<'a>(
     ) {
         return None;
     }
+    // Guard against case-insensitive L2 filename renumbering if a colliding node was added/removed.
+    let dirty_stems: BTreeSet<String> = dirty_nodes
+        .iter()
+        .map(|id| super::write::stem(id).to_lowercase())
+        .collect();
     let clean_modules: BTreeSet<String> = model_modules
         .iter()
-        .filter(|module| {
-            module.origin.starts_with("dependency:") && !dirty_modules.contains(&module.id)
-        })
+        .filter(|module| !dirty_modules.contains(&module.id))
         .map(|module| module.id.clone())
         .collect();
     let clean_nodes: BTreeSet<String> = data
         .nodes
         .iter()
         .filter(|node| {
-            node.origin.starts_with("dependency:")
-                && clean_modules.contains(&node.module)
+            clean_modules.contains(&node.module)
                 && !dirty_nodes.contains(&node.id)
+                && !dirty_stems.contains(&super::write::stem(&node.id).to_lowercase())
         })
         .map(|node| node.id.clone())
         .collect();
@@ -510,8 +524,15 @@ pub fn checked_files(
     warnings: &DiagnosticSet,
 ) -> Result<(Files, Vec<(String, u64)>), Diagnostic> {
     let (files, model_modules, fact_keys) = emit_model_files(project, model, warnings)?;
-    let (files, counts, _, _) =
-        checked_files_from_emitted(project, files, &model_modules, &fact_keys, warnings, None)?;
+    let (files, counts, _, _) = checked_files_from_emitted(
+        project,
+        files,
+        &model_modules,
+        &fact_keys,
+        warnings,
+        None,
+        BTreeMap::new(),
+    )?;
     Ok((files, counts))
 }
 
@@ -559,6 +580,7 @@ fn checked_files_from_emitted(
     fact_keys: &[String],
     warnings: &DiagnosticSet,
     target: Option<&Target>,
+    mut known_digests: BTreeMap<String, String>,
 ) -> Result<CheckedGraphFiles, Diagnostic> {
     let (errors, warning_count) = severities(warnings);
     let nodes = files.get("nodes.jsonl");
@@ -586,7 +608,6 @@ fn checked_files_from_emitted(
         ("errors".to_owned(), errors),
         ("warnings".to_owned(), warning_count),
     ];
-    let mut known_digests = BTreeMap::new();
     let prev_manifest = target
         .filter(|target| !target.force)
         .filter(|target| marker_stamp(&target.dir).as_deref() == Some(target.stamp.as_str()))
@@ -596,6 +617,7 @@ fn checked_files_from_emitted(
     let data = interim_data(project, model_modules, &files, warning_count)?;
     let reusable = match (target, &prev_manifest) {
         (Some(target), Some(prev)) => compute_reusable_briefs(
+            project,
             target,
             prev,
             &data,
@@ -606,9 +628,7 @@ fn checked_files_from_emitted(
         ),
         _ => None,
     };
-    if reusable.is_none()
-        && let Some(facts) = &data.facts
-    {
+    if let Some(facts) = &data.facts {
         facts.preload();
     }
     let modules: Vec<(String, String)> = model_modules
@@ -814,28 +834,44 @@ fn files_of_target(
             view,
             warnings,
         } => {
-            let (emitted, model_modules, fact_keys) = {
-                let model = match view {
-                    View::Capture(mut capture) => {
-                        let record = capture.record.take();
-                        let model_time = crate::timings::Phase::start("kg-model");
-                        let (model, dep_graph) = KgModel::build_with_ticket(
-                            &project.inputs(),
-                            module,
-                            *capture,
-                            record.as_deref(),
-                        );
-                        drop(model_time);
-                        if let (Some(ticket), Some(dep_graph)) = (record, dep_graph) {
-                            record_dependencies(dep_graph, *ticket);
+            let (emitted, model_modules, fact_keys, initial_digests) = match view {
+                View::Spliced(mut spliced) => {
+                    spliced
+                        .files
+                        .put("diag.jsonl", diagnostics_jsonl(warnings, project));
+                    (
+                        spliced.files,
+                        spliced.model_modules,
+                        spliced.fact_keys,
+                        spliced.known_digests,
+                    )
+                }
+                other => {
+                    let model = match other {
+                        View::Capture(mut capture) => {
+                            let record = capture.record.take();
+                            let model_time = crate::timings::Phase::start("kg-model");
+                            let (model, dep_graph) = KgModel::build_with_ticket(
+                                &project.inputs(),
+                                module,
+                                *capture,
+                                record.as_deref(),
+                            );
+                            drop(model_time);
+                            if let (Some(ticket), Some(dep_graph)) = (record, dep_graph) {
+                                record_dependencies(dep_graph, *ticket);
+                            }
+                            model
                         }
-                        model
-                    }
-                    View::Model(model) => *model,
-                };
-                // Drop `KgModel` immediately after emitting JSONL files so it never overlaps with
-                // `interim_data`, brief card rendering, views, or manifest digests (PB35 Phase 2).
-                emit_model_files(project, &model, warnings)?
+                        View::Model(model) => *model,
+                        View::Spliced(_) => unreachable!(),
+                    };
+                    // Drop `KgModel` immediately after emitting JSONL files so it never overlaps with
+                    // `interim_data`, brief card rendering, views, or manifest digests (PB35 Phase 2).
+                    let (emitted, model_modules, fact_keys) =
+                        emit_model_files(project, &model, warnings)?;
+                    (emitted, model_modules, fact_keys, BTreeMap::new())
+                }
             };
             let (mut files, counts, known_digests, deferred) = checked_files_from_emitted(
                 project,
@@ -844,6 +880,7 @@ fn files_of_target(
                 &fact_keys,
                 warnings,
                 target,
+                initial_digests,
             )?;
             let manifest = manifest_for_modules(
                 project,
@@ -974,6 +1011,464 @@ pub struct Pending {
     view: View,
 }
 
+/// Parses `(id, effects)` for every JSONL line in a `facts/<module>.jsonl` file.
+fn parse_fact_effects(bytes: &[u8]) -> Option<BTreeMap<String, Vec<String>>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let val: serde_json::Value = serde_json::from_str(line).ok()?;
+        let id = val.get("id")?.as_str()?.to_owned();
+        let effects = val
+            .get("effects")?
+            .as_array()?
+            .iter()
+            .map(|e| e.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        out.insert(id, effects);
+    }
+    Some(out)
+}
+
+/// Fast zero-allocation extractor for simple unescaped JSON string fields (`"key":"value"`),
+/// falling back to `serde_json` if the value contains backslash escapes.
+fn fast_json_str<'a>(line: &'a str, needle: &str) -> Option<std::borrow::Cow<'a, str>> {
+    let start = line.find(needle)? + needle.len();
+    let rest = &line[start..];
+    let bytes = rest.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\\' {
+            let val: serde_json::Value = serde_json::from_str(line).ok()?;
+            let key = needle.trim_start_matches('"').split('"').next()?;
+            return Some(std::borrow::Cow::Owned(val.get(key)?.as_str()?.to_owned()));
+        }
+        if b == b'"' {
+            return Some(std::borrow::Cow::Borrowed(&rest[..i]));
+        }
+    }
+    None
+}
+
+fn fast_json_usize(line: &str, needle: &str) -> Option<usize> {
+    let start = line.find(needle)? + needle.len();
+    let rest = &line[start..];
+    let end = rest
+        .bytes()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// Parses an edge row's sorting key `(rel, from, to, path, start, end)` matching `EdgeRow::key`.
+fn parse_edge_sort_key(line: &str) -> Option<super::dependency::EdgeKey> {
+    if !line.contains('\\')
+        && let (Some(rel), Some(from), Some(to), Some(path), Some(start), Some(end)) = (
+            fast_json_str(line, "\"rel\":\""),
+            fast_json_str(line, "\"from\":\""),
+            fast_json_str(line, "\"to\":\""),
+            fast_json_str(line, "\"path\":\""),
+            fast_json_usize(line, "\"start\":"),
+            fast_json_usize(line, "\"end\":"),
+        )
+    {
+        return Some((
+            rel.into_owned(),
+            from.into_owned(),
+            to.into_owned(),
+            path.into_owned(),
+            start,
+            end,
+        ));
+    }
+    let val: serde_json::Value = serde_json::from_str(line).ok()?;
+    let rel = val.get("rel")?.as_str()?.to_owned();
+    let from = val.get("from")?.as_str()?.to_owned();
+    let to = val.get("to")?.as_str()?.to_owned();
+    let span = val.get("span")?;
+    let path = span.get("path")?.as_str()?.to_owned();
+    let start = span.get("start")?.as_u64()? as usize;
+    let end = span.get("end")?.as_u64()? as usize;
+    Some((rel, from, to, path, start, end))
+}
+
+/// Splices fresh KG rows and facts for `changed_sources` (captured during a disk-persisted root
+/// incremental check, PB56) into a verified complete previous KG on disk. Returns `None` whenever
+/// any locality invariant fails so `kg::build::analyze` falls back cleanly to a full analysis.
+fn try_splice_root_kg(
+    target: &Target,
+    project: &Project,
+    module: &CheckedModule,
+    mut capture: Capture,
+) -> Option<SplicedGraph> {
+    let splice = capture.root_splice.take()?;
+    if target.force {
+        return None;
+    }
+    let marker_before = read_marker(&target.dir)?;
+    if super::write::stamp_of(&marker_before) != target.stamp {
+        return None;
+    }
+    let prev_manifest = super::manifest::read(&target.dir).ok()?;
+    if !prev_manifest.complete
+        || prev_manifest.schema != SCHEMA
+        || prev_manifest.source_hash != splice.prev_kg_source_hash
+    {
+        return None;
+    }
+    let current_manifests = hex(&super::input::manifests_hash(project));
+    if prev_manifest.manifests.as_deref() != Some(current_manifests.as_str()) {
+        return None;
+    }
+    if prev_manifest.target
+        != project
+            .cache_target
+            .map(|profile| profile.cache_key().to_owned())
+    {
+        return None;
+    }
+
+    let model_time = crate::timings::Phase::start("kg-model");
+    let partial_model =
+        KgModel::build_changed_subset(&project.inputs(), module, capture, &splice.changed_sources);
+    drop(model_time);
+    if partial_model.overflows() {
+        return None;
+    }
+
+    let model_modules = partial_model.modules().to_vec();
+    let fact_keys: Vec<String> = partial_model
+        .fact_modules()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let changed_module_ids: BTreeSet<String> = model_modules
+        .iter()
+        .filter(|m| splice.changed_sources.contains(&m.source))
+        .map(|m| m.id.clone())
+        .collect();
+    let changed_module_keys: BTreeSet<String> = model_modules
+        .iter()
+        .filter(|m| splice.changed_sources.contains(&m.source))
+        .map(|m| m.key.clone())
+        .collect();
+    let changed_file_keys: BTreeSet<String> = model_modules
+        .iter()
+        .filter(|m| splice.changed_sources.contains(&m.source))
+        .map(|m| super::write::module_file_key(&m.key, &m.id))
+        .collect();
+
+    // If a changed function instantiated a generic function in an unchanged user module, fall
+    // back so that unchanged module's `facts/<M>.jsonl` records the specialization accurately.
+    if module.functions.iter().any(|f| {
+        f.origin.module == crate::check::ModuleOrigin::User
+            && f.name.contains(".$mono.")
+            && !changed_module_keys.contains(&f.module)
+    }) {
+        return None;
+    }
+
+    let fact_names = super::write::unique_names(&fact_keys);
+    let prev_fact_keys: Vec<String> = prev_manifest
+        .modules
+        .iter()
+        .map(|m| super::write::module_file_key(&m.key, &m.name))
+        .collect();
+    let prev_fact_names = super::write::unique_names(&prev_fact_keys);
+    if fact_names != prev_fact_names {
+        return None;
+    }
+
+    // Check that no unchanged callee module called by `changed_sources` carries transitive effects.
+    for callee_src in &splice.callee_sources {
+        if splice.changed_sources.contains(callee_src) {
+            continue;
+        }
+        let Some(callee_mod) = model_modules.iter().find(|m| m.source == *callee_src) else {
+            continue;
+        };
+        let file_key = super::write::module_file_key(&callee_mod.key, &callee_mod.id);
+        let name = fact_names.get(&file_key)?;
+        let path = format!("facts/{name}.jsonl");
+        let sha = prev_manifest.files.get(&path)?;
+        let prev_bytes = super::store::read_verified_file(&target.dir, &path, sha).ok()?;
+        let prev_effects = parse_fact_effects(&prev_bytes)?;
+        if prev_effects.values().any(|effects| !effects.is_empty()) {
+            return None;
+        }
+    }
+
+    let fresh_rows = super::emit::emit_rows(&partial_model).ok()?;
+    let fresh_facts = super::emit::emit_facts(&partial_model).ok()?;
+
+    // Verify every changed module kept identical per-function `effects` lists so callers' facts
+    // remain exact without re-propagating effects.
+    for file_key in &changed_file_keys {
+        let name = fact_names.get(file_key)?;
+        let path = format!("facts/{name}.jsonl");
+        let prev_sha = prev_manifest.files.get(&path)?;
+        let prev_bytes = super::store::read_verified_file(&target.dir, &path, prev_sha).ok()?;
+        let prev_effects = parse_fact_effects(&prev_bytes)?;
+        let new_bytes = fresh_facts.get(&path).unwrap_or_default();
+        let new_effects = parse_fact_effects(new_bytes)?;
+        if prev_effects != new_effects {
+            return None;
+        }
+    }
+
+    let prev_nodes_sha = prev_manifest.files.get("nodes.jsonl")?;
+    let prev_edges_sha = prev_manifest.files.get("edges.jsonl")?;
+    let prev_tests_sha = prev_manifest.files.get("tests.jsonl")?;
+    let prev_nodes =
+        super::store::read_verified_file(&target.dir, "nodes.jsonl", prev_nodes_sha).ok()?;
+    let prev_edges =
+        super::store::read_verified_file(&target.dir, "edges.jsonl", prev_edges_sha).ok()?;
+    let prev_tests =
+        super::store::read_verified_file(&target.dir, "tests.jsonl", prev_tests_sha).ok()?;
+
+    // Require unchanged `call_targets` in changed modules so inter-procedural facts (such as
+    // mutual-recursion status in unchanged modules) and `tested_by` edges stay byte-identical
+    // to a cold analysis.
+    if !splice.call_targets_unchanged {
+        return None;
+    }
+    let prev_tests_text = std::str::from_utf8(&prev_tests).ok()?;
+
+    // Splice `tests.jsonl` and verify changed-module test rows did not shift spans.
+    let mut prev_changed_tests = Vec::new();
+    let mut kept_tests: Vec<(String, String)> = Vec::new();
+    for line in prev_tests_text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let val: serde_json::Value = serde_json::from_str(line).ok()?;
+        let module_id = val.get("module")?.as_str()?;
+        let id = val.get("id")?.as_str()?.to_owned();
+        if changed_module_ids.contains(module_id) {
+            prev_changed_tests.push(line.to_owned());
+        } else {
+            kept_tests.push((id, line.to_owned()));
+        }
+    }
+    let mut new_changed_tests = Vec::new();
+    let fresh_tests_text =
+        std::str::from_utf8(fresh_rows.get("tests.jsonl").unwrap_or_default()).ok()?;
+    for line in fresh_tests_text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let val: serde_json::Value = serde_json::from_str(line).ok()?;
+        let module_id = val.get("module")?.as_str()?;
+        if changed_module_ids.contains(module_id) {
+            let id = val.get("id")?.as_str()?.to_owned();
+            new_changed_tests.push(line.to_owned());
+            kept_tests.push((id, line.to_owned()));
+        }
+    }
+    if prev_changed_tests != new_changed_tests {
+        return None;
+    }
+    kept_tests.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut spliced_tests = Vec::with_capacity(prev_tests.len());
+    for (_, line) in kept_tests {
+        spliced_tests.extend_from_slice(line.as_bytes());
+        spliced_tests.push(b'\n');
+    }
+
+    // Splice `nodes.jsonl` using zero-alloc field scanning (lines stay sorted by `id`).
+    let mut changed_node_ids: BTreeSet<String> = BTreeSet::new();
+    let mut kept_nodes: Vec<(&str, &str)> = Vec::new();
+    let prev_nodes_text = std::str::from_utf8(&prev_nodes).ok()?;
+    for line in prev_nodes_text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let id = fast_json_str(line, "\"id\":\"")?;
+        let module_id = fast_json_str(line, "\"module\":\"")?;
+        if changed_module_ids.contains(module_id.as_ref()) {
+            changed_node_ids.insert(id.into_owned());
+        } else if let std::borrow::Cow::Borrowed(id_slice) = id {
+            kept_nodes.push((id_slice, line));
+        } else {
+            return None;
+        }
+    }
+    let fresh_nodes_text =
+        std::str::from_utf8(fresh_rows.get("nodes.jsonl").unwrap_or_default()).ok()?;
+    for line in fresh_nodes_text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let id = fast_json_str(line, "\"id\":\"")?;
+        let module_id = fast_json_str(line, "\"module\":\"")?;
+        if changed_module_ids.contains(module_id.as_ref()) {
+            changed_node_ids.insert(id.clone().into_owned());
+            if let std::borrow::Cow::Borrowed(id_slice) = id {
+                kept_nodes.push((id_slice, line));
+            } else {
+                return None;
+            }
+        }
+    }
+    kept_nodes.sort_unstable_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
+    kept_nodes.dedup();
+    let mut spliced_nodes = Vec::with_capacity(prev_nodes.len());
+    for (_, line) in kept_nodes {
+        spliced_nodes.extend_from_slice(line.as_bytes());
+        spliced_nodes.push(b'\n');
+    }
+
+    // Splice `edges.jsonl`: keep `tested_by` and all edges whose `from` is outside changed modules.
+    let prev_edges_text = std::str::from_utf8(&prev_edges).ok()?;
+    let fresh_edges_text =
+        std::str::from_utf8(fresh_rows.get("edges.jsonl").unwrap_or_default()).ok()?;
+    // `prev_edges_text` is already sorted; collect kept lines in order and merge-sort only if fresh
+    // lines are inserted.
+    let mut kept_prev_edges: Vec<&str> = Vec::new();
+    for line in prev_edges_text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let rel = fast_json_str(line, "\"rel\":\"")?;
+        let from = fast_json_str(line, "\"from\":\"")?;
+        if rel.as_ref() == "tested_by" || !changed_node_ids.contains(from.as_ref()) {
+            kept_prev_edges.push(line);
+        }
+    }
+    let mut fresh_edge_rows: Vec<(super::dependency::EdgeKey, &str)> = Vec::new();
+    for line in fresh_edges_text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let key = parse_edge_sort_key(line)?;
+        if key.0 != "tested_by" && changed_node_ids.contains(&key.1) {
+            fresh_edge_rows.push((key, line));
+        }
+    }
+    fresh_edge_rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    fresh_edge_rows.dedup();
+    // Two-way merge of already-sorted `kept_prev_edges` and `fresh_edge_rows` (only parses edge
+    // sort keys lazily for `kept_prev_edges` when merging, zero heap vec of keys!).
+    let mut spliced_edges = Vec::with_capacity(prev_edges.len());
+    let mut prev_idx = 0usize;
+    let mut fresh_idx = 0usize;
+    let mut last_written: Option<&str> = None;
+    let mut prev_key_cache: Option<super::dependency::EdgeKey> = None;
+    while prev_idx < kept_prev_edges.len() && fresh_idx < fresh_edge_rows.len() {
+        let prev_line = kept_prev_edges[prev_idx];
+        let prev_key = match &prev_key_cache {
+            Some(k) => k,
+            None => {
+                prev_key_cache = Some(parse_edge_sort_key(prev_line)?);
+                prev_key_cache.as_ref().unwrap()
+            }
+        };
+        let (ref fresh_key, fresh_line) = fresh_edge_rows[fresh_idx];
+        let take_prev = match prev_key.cmp(fresh_key) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+            std::cmp::Ordering::Equal => prev_line <= fresh_line,
+        };
+        let chosen = if take_prev {
+            prev_idx += 1;
+            prev_key_cache = None;
+            prev_line
+        } else {
+            fresh_idx += 1;
+            fresh_line
+        };
+        if last_written != Some(chosen) {
+            spliced_edges.extend_from_slice(chosen.as_bytes());
+            spliced_edges.push(b'\n');
+            last_written = Some(chosen);
+        }
+    }
+    for &line in &kept_prev_edges[prev_idx..] {
+        if last_written != Some(line) {
+            spliced_edges.extend_from_slice(line.as_bytes());
+            spliced_edges.push(b'\n');
+            last_written = Some(line);
+        }
+    }
+    for &(_, line) in &fresh_edge_rows[fresh_idx..] {
+        if last_written != Some(line) {
+            spliced_edges.extend_from_slice(line.as_bytes());
+            spliced_edges.push(b'\n');
+            last_written = Some(line);
+        }
+    }
+
+    // Assemble `Files` and `known_digests`, reusing verified unchanged `facts/` and `layout/` files.
+    let mut files = Files::default();
+    let mut known_digests = BTreeMap::new();
+    files.put("nodes.jsonl", spliced_nodes);
+    files.put("edges.jsonl", spliced_edges);
+    files.put("tests.jsonl", spliced_tests);
+    let mut unchanged_paths: Vec<(String, String)> = Vec::new();
+    for (file_key, name) in &fact_names {
+        let path = format!("facts/{name}.jsonl");
+        if changed_file_keys.contains(file_key) {
+            if let Some(bytes) = fresh_facts.get(&path) {
+                files.put(path, bytes.to_vec());
+            }
+        } else if let Some(prev_sha) = prev_manifest.files.get(&path) {
+            unchanged_paths.push((path, prev_sha.clone()));
+        }
+    }
+    for (path, prev_sha) in &prev_manifest.files {
+        if path.starts_with("layout/") {
+            unchanged_paths.push((path.clone(), prev_sha.clone()));
+        }
+    }
+    let workers = crate::parallel::Parallelism::command_line().workers(unchanged_paths.len(), 8);
+    if workers < 2 {
+        for (path, prev_sha) in unchanged_paths {
+            let bytes = super::store::read_verified_file(&target.dir, &path, &prev_sha).ok()?;
+            known_digests.insert(path.clone(), prev_sha);
+            files.put(path, bytes);
+        }
+    } else {
+        let chunk = unchanged_paths.len().div_ceil(workers);
+        let dir = &target.dir;
+        let parts: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = unchanged_paths
+                .chunks(chunk)
+                .map(|part| {
+                    scope.spawn(move || {
+                        let mut out = Vec::with_capacity(part.len());
+                        for (path, prev_sha) in part {
+                            let bytes =
+                                super::store::read_verified_file(dir, path, prev_sha).ok()?;
+                            out.push((path.clone(), prev_sha.clone(), bytes));
+                        }
+                        Some(out)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().ok().flatten())
+                .collect()
+        });
+        for part in parts {
+            for (path, prev_sha, bytes) in part? {
+                known_digests.insert(path.clone(), prev_sha);
+                files.put(path, bytes);
+            }
+        }
+    }
+    if read_marker(&target.dir).as_ref() != Some(&marker_before) {
+        return None;
+    }
+    Some(SplicedGraph {
+        files,
+        model_modules,
+        fact_keys,
+        known_digests,
+    })
+}
+
 /// Runs the analysis of a command (`check`, `build`, `run`, `test`) once: with a capture when
 /// `plan` writes the graph, and as `analyze_cached` otherwise. The project first gets the std
 /// modules that `contracts` uses (`Project::prepare_contracts`).
@@ -991,12 +1486,46 @@ pub fn analyze(
     project.prepare_contracts(contracts);
     match plan {
         Plan::Build(target) => {
+            let prev_kg_source_hash = (!target.force
+                && marker_stamp(&target.dir).as_deref() == Some(target.stamp.as_str()))
+            .then(|| super::manifest::read(&target.dir).ok())
+            .flatten()
+            .filter(|manifest| {
+                manifest.complete
+                    && manifest.schema == SCHEMA
+                    && manifest.manifests.as_deref()
+                        == Some(hex(&super::input::manifests_hash(project)).as_str())
+            })
+            .map(|manifest| manifest.source_hash);
             let mut capture = Capture {
                 reduction,
+                prev_kg_source_hash,
+                target_kg_source_hash: Some(target.hash.clone()),
                 ..Capture::default()
             };
             let mut result = project.analyze_cached_captured(cache, kind, &mut capture, contracts);
             let view = match &result {
+                // PB56: splice fresh rows/facts for edited root module(s) into verified previous KG,
+                // falling back cleanly to full cold analysis if any locality invariant fails.
+                Ok(module) if capture.root_splice.is_some() => {
+                    if let Some(spliced) = try_splice_root_kg(&target, project, module, capture) {
+                        View::Spliced(Box::new(spliced))
+                    } else {
+                        let mut fresh_capture = Capture {
+                            reduction,
+                            target_kg_source_hash: Some(target.hash.clone()),
+                            disable_root_incremental: true,
+                            ..Capture::default()
+                        };
+                        result = project.analyze_cached_captured(
+                            cache,
+                            kind,
+                            &mut fresh_capture,
+                            contracts,
+                        );
+                        View::Capture(Box::new(fresh_capture))
+                    }
+                }
                 // The graph of an analysis that left functions out is built now: only the
                 // traversals tell whether the recorded rows stand for those of this program.
                 Ok(module) if capture.spliced.is_some() => {
@@ -1004,7 +1533,10 @@ pub fn analyze(
                     let model = KgModel::build(&project.inputs(), module, capture);
                     drop(model_time);
                     if model.overflows() {
-                        let mut capture = Capture::default();
+                        let mut capture = Capture {
+                            disable_root_incremental: true,
+                            ..Capture::default()
+                        };
                         result =
                             project.analyze_cached_captured(cache, kind, &mut capture, contracts);
                         View::Capture(Box::new(capture))

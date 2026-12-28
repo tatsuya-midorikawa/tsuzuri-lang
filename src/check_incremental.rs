@@ -8,6 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "check_incremental_disk.rs"]
+pub(crate) mod disk;
+
 use super::*;
 use crate::cache::Sha256;
 use crate::syntax_codec::{self, Mode};

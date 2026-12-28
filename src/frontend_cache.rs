@@ -498,6 +498,50 @@ impl FrontendCache {
         self.directory.join(format!("std-{}.tzs", hex(key)))
     }
 
+    fn root_check_path(&self) -> PathBuf {
+        self.directory
+            .join(format!("rc-{}.tzrc", hex(&self.project.selected)))
+    }
+
+    fn root_slice_path(&self, key: &[u8; 32]) -> PathBuf {
+        self.directory.join(format!("rs-{}.tzs", hex(key)))
+    }
+
+    /// Reads the disk-persisted root incremental check header snapshot (PB56), if present.
+    pub(crate) fn read_root_check(&self) -> Option<Vec<u8>> {
+        read_regular(&self.root_check_path(), MAX_ENTRY_BYTES).ok()
+    }
+
+    /// Writes the disk-persisted root incremental check header snapshot atomically (PB56).
+    pub(crate) fn write_root_check(&self, bytes: &[u8]) {
+        if bytes.len() as u64 <= MAX_ENTRY_BYTES
+            && self.write(&self.root_check_path(), bytes).is_ok()
+        {
+            let _ = self.evict();
+        }
+    }
+
+    /// Reads a per-module full AST slice written by an incremental root edit (PB56).
+    pub(crate) fn read_root_slice(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
+        read_regular(&self.root_slice_path(key), MAX_ENTRY_BYTES).ok()
+    }
+
+    /// Writes a per-module full AST slice atomically (PB56).
+    pub(crate) fn write_root_slice(&self, key: &[u8; 32], bytes: &[u8]) {
+        if bytes.len() as u64 <= MAX_ENTRY_BYTES
+            && self.write(&self.root_slice_path(key), bytes).is_ok()
+        {
+            let _ = self.evict();
+        }
+    }
+
+    /// Decodes a single cached module AST by its `parse_key` from the pack without scanning
+    /// unrelated entries (PB56).
+    pub(crate) fn lookup_packed(&self, key: &[u8; 32], source: usize) -> Option<Parsed> {
+        let range = self.packed.get(key)?;
+        load(&self.pack[range.clone()], key, source)
+    }
+
     /// The file of the project's dependency summary (PB20), if there is one.
     pub(crate) fn read_summary(&self) -> Option<Vec<u8>> {
         read_regular(
@@ -904,6 +948,8 @@ fn owned_name(name: &str) -> bool {
         ("m-", ".json"),
         ("s-", ".tzs"),
         ("std-", ".tzs"),
+        ("rc-", ".tzrc"),
+        ("rs-", ".tzs"),
     ]
     .into_iter()
     .find_map(|(prefix, suffix)| name.strip_prefix(prefix)?.strip_suffix(suffix))

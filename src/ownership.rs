@@ -997,6 +997,276 @@ pub(crate) fn drop_environments_match(module: &CheckedModule, facts: &CopyFacts)
     module.user_drops.is_empty() || drop_environments(module) == facts.0.drop_environments
 }
 
+/// Compact per-function fact-neutrality fingerprint mirroring `is_fact_neutral_pair` (PB56).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FnFactNeutral {
+    pub(crate) is_user_drop: bool,
+    pub(crate) owned_body: bool,
+    pub(crate) retention_applies_result: bool,
+    pub(crate) calls_read_through: bool,
+    pub(crate) lends_mutable_false: bool,
+    pub(crate) lends_mutable_true: bool,
+    pub(crate) opaque_direct: bool,
+    pub(crate) opaque_environment: bool,
+    pub(crate) opaque_has_callees: bool,
+    pub(crate) has_closure_targets: bool,
+    pub(crate) params_neutral: bool,
+    pub(crate) has_loan_seed_or_retention_call: bool,
+}
+
+impl FnFactNeutral {
+    fn compute(
+        module: &CheckedModule,
+        spec_id: usize,
+        opaque_cache: &mut BTreeMap<crate::check::Builtin, bool>,
+    ) -> Self {
+        let func = &module.functions[spec_id];
+        let types = module.types();
+        let oc = opaque_calls(&func.body, module, opaque_cache);
+        Self {
+            is_user_drop: module
+                .user_drops
+                .values()
+                .any(|&drop_id| drop_id == spec_id),
+            owned_body: owned(&func.body.ty, module),
+            retention_applies_result: retention_applies(&func.signature.result, &types),
+            calls_read_through: calls_read_through(module, &func.body),
+            lends_mutable_false: lends_mutable(&func.body, &types, false),
+            lends_mutable_true: lends_mutable(&func.body, &types, true),
+            opaque_direct: oc.direct,
+            opaque_environment: oc.environment,
+            opaque_has_callees: !oc.callees.is_empty(),
+            has_closure_targets: !closure_targets(&func.body).is_empty(),
+            params_neutral: func
+                .parameters
+                .iter()
+                .all(|p| !matches!(p.ty, Type::Function(..) | Type::Reference(_, false))),
+            has_loan_seed_or_retention_call: has_loan_seed_or_retention_call(
+                module, &func.body, &types,
+            ),
+        }
+    }
+}
+
+/// Persisted `CallFacts` entry + fact-neutrality fingerprint for one monomorphic user declaration (PB56).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SavedDeclOwnership {
+    pub(crate) closed: bool,
+    pub(crate) retained: Option<Vec<bool>>,
+    pub(crate) lending_facts: bool,
+    pub(crate) lending_reads: bool,
+    pub(crate) lending_opaque: bool,
+    pub(crate) revoked: bool,
+    pub(crate) share_returns: Option<Vec<bool>>,
+    pub(crate) direct_share_returns: Option<Vec<bool>>,
+    pub(crate) contents_returns: Option<Vec<bool>>,
+    pub(crate) serial_callbacks: Vec<usize>,
+    pub(crate) neutral: FnFactNeutral,
+}
+
+/// Whole-program disk-persisted ownership summary for incremental root checks (PB56).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DiskOwnershipSnapshot {
+    pub(crate) has_user_drops: bool,
+    pub(crate) drops_store: bool,
+    pub(crate) by_decl: BTreeMap<usize, SavedDeclOwnership>,
+}
+
+fn facts_simple(facts: &CallFacts) -> bool {
+    !facts.seeded
+        && !facts.drops_write
+        && !facts.sinks
+        && !facts.owned_sinks
+        && !facts.escapes
+        && !facts.reference_sinks
+        && !facts.self_borrow_any
+        && !facts.seq_state
+        && facts.self_borrow_types.is_empty()
+        && facts.self_borrow_paths.is_empty()
+        && facts.dyn_types.is_empty()
+        && facts.dyn_targets.is_empty()
+        && facts.owned_types.is_empty()
+        && facts.sink_types.is_empty()
+        && facts.lend_types.is_empty()
+        && facts.lock_types.is_empty()
+        && facts.drop_environments.functions.is_empty()
+        && !facts.drop_environments.others
+        && facts.failed.iter().all(|&failed| !failed)
+}
+
+/// Extracts a compact, `Type`-free ownership snapshot for all monomorphic user declarations when
+/// `facts` satisfies the simple fact-neutrality baseline (PB56).
+pub(crate) fn extract_disk_ownership_snapshot(
+    module: &CheckedModule,
+    facts: &CopyFacts,
+    mono_decl_to_spec: &[(usize, usize)],
+) -> Option<DiskOwnershipSnapshot> {
+    let f = &facts.0;
+    if !facts_simple(f) {
+        return None;
+    }
+    let mut opaque_cache = BTreeMap::new();
+    let mut by_decl = BTreeMap::new();
+    for &(decl_id, spec_id) in mono_decl_to_spec {
+        if spec_id >= module.functions.len() || spec_id >= f.closed.len() {
+            return None;
+        }
+        by_decl.insert(
+            decl_id,
+            SavedDeclOwnership {
+                closed: f.closed[spec_id],
+                retained: f.retained[spec_id].as_deref().map(<[bool]>::to_vec),
+                lending_facts: f.lending.facts[spec_id],
+                lending_reads: f.lending.reads[spec_id],
+                lending_opaque: f.lending.opaque[spec_id],
+                revoked: f.revoked[spec_id],
+                share_returns: f.share_returns[spec_id].as_deref().map(<[bool]>::to_vec),
+                direct_share_returns: f.direct_share_returns[spec_id]
+                    .as_deref()
+                    .map(<[bool]>::to_vec),
+                contents_returns: f.contents_returns[spec_id].as_deref().map(<[bool]>::to_vec),
+                serial_callbacks: f.serial_callbacks[spec_id].iter().copied().collect(),
+                neutral: FnFactNeutral::compute(module, spec_id, &mut opaque_cache),
+            },
+        );
+    }
+    Some(DiskOwnershipSnapshot {
+        has_user_drops: !module.user_drops.is_empty(),
+        drops_store: f.lending.drops_store,
+        by_decl,
+    })
+}
+
+fn body_calls_nontrivial_elided(
+    body: &TypedExpr,
+    elided_spec_to_decl: &[Option<usize>],
+    saved: &DiskOwnershipSnapshot,
+) -> bool {
+    let mut pending = vec![body];
+    while let Some(expr) = pending.pop() {
+        let callee = match &expr.kind {
+            E::Function(crate::check::FunctionRef::User(id)) => Some(*id),
+            E::Closure(id, _) => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = callee
+            && let Some(Some(decl_id)) = elided_spec_to_decl.get(id)
+        {
+            let Some(entry) = saved.by_decl.get(decl_id) else {
+                return true;
+            };
+            if !entry.closed
+                || entry.lending_facts
+                || entry.lending_reads
+                || entry.lending_opaque
+                || entry.revoked
+            {
+                return true;
+            }
+        }
+        expr.try_for_each_child(&mut |child| {
+            pending.push(child);
+            Ok(())
+        })
+        .expect("infallible child scan");
+    }
+    false
+}
+
+/// Verifies global/per-function fact-neutrality (including GD18 `drop_environments`), patches
+/// saved `CallFacts` for elided unchanged monomorphic functions, and runs ownership checking on
+/// `active_check_ids` (PB56). Returns `None` whenever full cold analysis is required.
+pub(crate) fn verify_and_check_disk_incremental(
+    module: &CheckedModule,
+    saved: &DiskOwnershipSnapshot,
+    elided_spec_to_decl: &[Option<usize>],
+    changed_spec_to_decl: &[(usize, usize)],
+    active_check_ids: &[usize],
+) -> Option<ConsumingListMap> {
+    let mut facts = call_facts(module, false);
+    if !facts_simple(&facts) {
+        return None;
+    }
+    if saved.has_user_drops != !module.user_drops.is_empty() {
+        return None;
+    }
+    if facts.lending.drops_store && !saved.drops_store {
+        return None;
+    }
+    facts.lending.drops_store |= saved.drops_store;
+    // Patch exact saved `CallFacts` for every elided unchanged monomorphic function.
+    for (spec_id, maybe_decl) in elided_spec_to_decl.iter().enumerate() {
+        let Some(decl_id) = maybe_decl else {
+            continue;
+        };
+        let entry = saved.by_decl.get(decl_id)?;
+        if spec_id >= facts.closed.len() {
+            return None;
+        }
+        facts.closed[spec_id] = entry.closed;
+        facts.retained[spec_id] = entry.retained.as_deref().map(Box::from);
+        facts.lending.facts[spec_id] = entry.lending_facts;
+        facts.lending.reads[spec_id] = entry.lending_reads;
+        facts.lending.opaque[spec_id] = entry.lending_opaque;
+        facts.revoked[spec_id] = entry.revoked;
+        facts.share_returns[spec_id] = entry.share_returns.as_deref().map(Box::from);
+        facts.direct_share_returns[spec_id] = entry.direct_share_returns.as_deref().map(Box::from);
+        facts.contents_returns[spec_id] = entry.contents_returns.as_deref().map(Box::from);
+        facts.serial_callbacks[spec_id] = entry.serial_callbacks.iter().copied().collect();
+    }
+    // Verify fact-neutrality for every changed function before trusting unchanged callers.
+    let mut opaque_cache = BTreeMap::new();
+    for &(spec_id, decl_id) in changed_spec_to_decl {
+        let old = saved.by_decl.get(&decl_id)?;
+        if spec_id >= module.functions.len() || spec_id >= facts.closed.len() {
+            return None;
+        }
+        if body_calls_nontrivial_elided(&module.functions[spec_id].body, elided_spec_to_decl, saved)
+        {
+            return None;
+        }
+        let new_neutral = FnFactNeutral::compute(module, spec_id, &mut opaque_cache);
+        if old.neutral.is_user_drop
+            || new_neutral.is_user_drop
+            || !old.neutral.owned_body
+            || !new_neutral.owned_body
+            || old.neutral.retention_applies_result
+            || new_neutral.retention_applies_result
+            || !old.neutral.params_neutral
+            || !new_neutral.params_neutral
+            || old.neutral.has_loan_seed_or_retention_call
+            || new_neutral.has_loan_seed_or_retention_call
+            || old.neutral.has_closure_targets
+            || new_neutral.has_closure_targets
+            || old.neutral.opaque_has_callees
+            || new_neutral.opaque_has_callees
+            || old.neutral != new_neutral
+        {
+            return None;
+        }
+        if facts.closed[spec_id] != old.closed
+            || facts.retained[spec_id].as_deref() != old.retained.as_deref()
+            || facts.lending.facts[spec_id] != old.lending_facts
+            || facts.lending.reads[spec_id] != old.lending_reads
+            || facts.lending.opaque[spec_id] != old.lending_opaque
+            || facts.revoked[spec_id] != old.revoked
+            || facts.share_returns[spec_id].as_deref() != old.share_returns.as_deref()
+            || facts.direct_share_returns[spec_id].as_deref() != old.direct_share_returns.as_deref()
+            || facts.contents_returns[spec_id].as_deref() != old.contents_returns.as_deref()
+            || !facts.serial_callbacks[spec_id]
+                .iter()
+                .copied()
+                .eq(old.serial_callbacks.iter().copied())
+        {
+            return None;
+        }
+    }
+    let wrapped = CopyFacts(std::sync::Arc::new(facts));
+    let (_, consuming_list) =
+        check_subset_with_facts(module, active_check_ids, false, &wrapped).ok()?;
+    Some(consuming_list)
+}
+
 pub(crate) fn check_subset_with_facts(
     module: &CheckedModule,
     ids: &[usize],

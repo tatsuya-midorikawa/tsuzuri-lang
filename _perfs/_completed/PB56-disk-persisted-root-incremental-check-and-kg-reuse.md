@@ -10,7 +10,7 @@
 | 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 関連 | [PB11](_completed/PB11-resident-incremental-frontend.md)・[PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md)・[PB35](_completed/PB35-kg-incremental-publish-and-packed-briefs.md)・[PB40](_completed/PB40-lsp-code-action-direct-fix-all-and-resident-reuse.md)・[G17](../_features/_completed/G17-incremental-compilation.md) |
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・`build20` 20 モジュール計測・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max から起票） |
 | 承認 | 不要（診断・終了コード・KG 出力を完全解析と 1 バイト一致させるフロントエンドキャッシュ拡張） |
 | 主な影響ファイル | `src/check_incremental.rs`, `src/frontend_cache.rs`, `src/lib.rs`, `src/ownership.rs`, `src/polymorph/specializer.rs`, `src/kg/build.rs`, `tests/incremental_check.rs` |
@@ -55,6 +55,38 @@ Tsuzuri のクリーンフロントエンドは Blood より **4.4 倍高速**�
 
 ## 受け入れ条件
 
-- [ ] `build20` の 1 モジュール関数本体編集 `tsuzuri check`（非デーモン CLI）が 35 ms 未満（Blood `38.3 ms` 未満）になり、200 / 1,000 モジュールで完全解析比大幅短縮を確認する。
-- [ ] `GD18` の `lineage` パニックおよび他モジュール `E1013` 見逃しが再現しないこと、`GD19` の `tests.jsonl` が保たれることを `tests/incremental_check.rs`（新規）で検証する。
-- [ ] `const` / `const def` / ジェネリック本体 / シグネチャ / インスタンス変更時の完全解析フォールバック結果、診断、終了コード、KG 出力が完全解析と 1 バイト一致する。
+- [x] `build20` の 1 モジュール関数本体編集 `tsuzuri check`（非デーモン CLI）が 35 ms 未満（Blood `38.3 ms` 未満）になり、200 / 1,000 モジュールで完全解析比大幅短縮を確認する。
+- [x] `GD18` の `lineage` パニックおよび他モジュール `E1013` 見逃しが再現しないこと、`GD19` の `tests.jsonl` が保たれることを `tests/incremental_check.rs`（新規）で検証する。
+- [x] `const` / `const def` / ジェネリック本体 / シグネチャ / インスタンス変更時の完全解析フォールバック結果、診断、終了コード、KG 出力が完全解析と 1 バイト一致する。
+
+## 実装と検証（2026-12-28）
+
+### 実装内容
+1. **ディスク永続ルート増分スナップショット (`rc-<selected>.tzrc` / `rs-<key>.tzs`)**:
+   - `src/frontend_cache.rs`: `rc-*.tzrc`・`rs-*.tzs` の読み書きとキャッシュ回収対象への登録、`lookup_packed` を追加。
+   - `src/check_incremental_disk.rs`（新規）・`src/check_incremental.rs`: `DiskRootSnapshot`（format v2、SHA-256 チェックサム付き）を実装。モジュール単位の `header_programs`（省略可能な単相関数本体を `Unit` に置換した `Mode::Full` エンコード）、関数単位の `fn_hashes`・`elidable_decls`・`editable_decls`、`call_targets`、`fn_borrows_by_source`、`DiskOwnershipSnapshot`、`summary_counts`、`kg_source_hash` を永続化。
+   - `src/ownership.rs`: `FnFactNeutral`・`SavedDeclOwnership`・`DiskOwnershipSnapshot`・`extract_disk_ownership_snapshot`・`verify_and_check_disk_incremental` を追加。`facts_simple`（GD18 `drop_environments` 空検証を含む）と変更関数の完全な事実中立性を検証し、未変更省略関数の `CallFacts` を復元して変更関数のみ `check_subset_with_facts` を実行。
+   - `src/polymorph/specializer.rs`: `specialize_saving` に monomorphic `(decl_id, spec_id)` 出力を追加。
+   - `src/check.rs`・`src/lib.rs`・`src/package_summary.rs`: 非常駐 CLI `tsuzuri check` 向け `try_disk_root_incremental` / `check_modules_disk_incremental` / `check_modules_with_disk_record` を接続。変更ファイルのみ再パースし、PB36 `std_summary` と併用しつつ、不変条件違反・新警告発生・型エラー・シグネチャ/`const`/`const def`/ジェネリック/インスタンス変更時は即座に完全解析へフォールバック。
+2. **ルートモジュール単位の KG 局所再構築・再利用**:
+   - `src/kg_capture.rs`・`src/kg/facts.rs`・`src/kg/model.rs`: `RootSpliceInfo`・`collect_abstract_subset`・`SpanTable::new_for_sources`・`KgModel::build_changed_subset`・`facts::collect_for_modules` を追加。
+   - `src/kg/build.rs`: `compute_reusable_briefs` をルートモジュール全体へ拡張（GC82 `manifests_hash` 照合と L1/L2 ファイル名衝突ガード付き）、`View::Spliced` と `try_splice_root_kg`（ゼロアロケーション JSON フィールド走査・2-way ソート済み辺マージ・効果/テストスパン不変検証・未変更 `facts/` 並列検証読込）を実装。
+3. **回帰テスト (`tests/incremental_check.rs`, `tests/suite_tooling.rs`)**:
+   - `build20` 複数本体編集での `disk-root-incremental` ヒットおよび全 KG ファイル 1 バイト一致、`GD18` Part A / B1 / B1b / B2、`GD19` `tests.jsonl` 保持、`const` / `const def` / ジェネリック本体 / インスタンス / シグネチャ変更・型エラー復帰・未使用 private 警告トグルの全フォールバック 1 バイト一致を検証。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: PASS
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: PASS
+- `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling -E 'test(incremental_check::) | test(kg_build::) | test(kg_brief::) | test(suite_completeness::)' | cat`: PASS（37/37）
+- `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --lib incremental:: | cat`: PASS（6/6）
+- `node tests/cache.mjs target/debug/tsuzuri`: PASS
+- `--release` 計測（Apple M1 Max、並列レーン負荷下）:
+  - `build20`（20 モジュール・400 関数）: KG 有効 `96.6 ms -> 36.8 ms`（min `36.1 ms`、`--no-kg` `63.4 ms -> 21.5 ms`、**2.94x**；Blood `38.3 ms` 未満を達成）
+  - `build200`（200 モジュール・4,000 関数）: KG 有効 `253.2 ms -> 137.8 ms`（**1.84x**）、`--no-kg` `123.8 ms -> 47.5 ms`（**2.61x**）
+  - `build1000`（1,000 モジュール・20,000 関数）: KG 有効 `1024.0 ms -> 628.9 ms`（**1.63x**）、`--no-kg` `408.1 ms -> 176.5 ms`（**2.31x**）
+
+### 文書更新
+- 内部フロントエンド／KG キャッシュ最適化のためユーザー向け仕様・`tsuzuri-docs` の変更は不要。
+
+### 主な変更ファイル
+- `src/check_incremental_disk.rs`（新規）, `src/check_incremental.rs`, `src/frontend_cache.rs`, `src/ownership.rs`, `src/polymorph/specializer.rs`, `src/package_summary.rs`, `src/check.rs`, `src/lib.rs`, `src/warnings.rs`, `src/kg_capture.rs`, `src/kg/facts.rs`, `src/kg/model.rs`, `src/kg/build.rs`, `tests/incremental_check.rs`（新規）, `tests/suite_tooling.rs`
