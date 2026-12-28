@@ -618,6 +618,26 @@ pub(crate) fn collect(
     dep_seed_nodes: Option<&BTreeSet<String>>,
     keep_parts: bool,
 ) -> (BTreeMap<String, FactsRow>, [u64; 2], CollectedFacts) {
+    collect_filtered(module, capture, table, dep_seed_nodes, keep_parts, None)
+}
+
+pub(crate) fn collect_for_modules(
+    module: &CheckedModule,
+    capture: &Capture,
+    table: &SpanTable,
+    only_modules: &BTreeSet<String>,
+) -> (BTreeMap<String, FactsRow>, [u64; 2], CollectedFacts) {
+    collect_filtered(module, capture, table, None, false, Some(only_modules))
+}
+
+fn collect_filtered(
+    module: &CheckedModule,
+    capture: &Capture,
+    table: &SpanTable,
+    dep_seed_nodes: Option<&BTreeSet<String>>,
+    keep_parts: bool,
+    only_modules: Option<&BTreeSet<String>>,
+) -> (BTreeMap<String, FactsRow>, [u64; 2], CollectedFacts) {
     let types = module.types();
     let count = module.functions.len();
     let names = chain_names(module, capture);
@@ -629,6 +649,11 @@ pub(crate) fn collect(
             continue;
         }
         let function = &module.functions[at];
+        if let Some(only) = only_modules
+            && !only.contains(&function.module)
+        {
+            continue;
+        }
         let base = function
             .name
             .split(".$mono.")
@@ -678,7 +703,13 @@ pub(crate) fn collect(
         let mut drops = BTreeMap::new();
         let scans: Vec<_> = (0..count)
             .map(|function| {
-                effects::scan(module, function, FUNCTION_NODES, &mut budget, &mut drops)
+                if only_modules.is_some()
+                    && matches!(module.functions[function].body.kind, TypedExprKind::Error)
+                {
+                    effects::Scan::default()
+                } else {
+                    effects::scan(module, function, FUNCTION_NODES, &mut budget, &mut drops)
+                }
             })
             .collect();
         let truncated_scans: Vec<bool> = scans.iter().map(|scan| scan.truncated).collect();

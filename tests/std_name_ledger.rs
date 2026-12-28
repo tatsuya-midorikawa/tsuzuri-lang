@@ -558,7 +558,7 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/kg/facts.rs",
-        function: "collect",
+        function: "collect_filtered",
         kinds: "K3",
         names: &[],
         class: Class::Kept(REPORT),

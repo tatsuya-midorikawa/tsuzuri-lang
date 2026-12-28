@@ -197,7 +197,7 @@ try {
     const cold = cli(["check", s200], { threads, cache });
     assert.equal(cold.status, 0, cold.stderr);
     const files = Object.fromEntries(readdirSync(join(cache, "frontend")).sort().map(file => [file, readFileSync(join(cache, "frontend", file))]));
-    assert.equal(Object.keys(files).length, 3, "a pack, a manifest, and a std summary");
+    assert.equal(Object.keys(files).length, 4, "a pack, a manifest, a std summary, and a root check snapshot");
     assert.deepEqual(cli(["check", s200], { threads, cache }), cold);
     for (const [file, bytes] of Object.entries(files)) assert.deepEqual(readFileSync(join(cache, "frontend", file)), bytes, file);
     return { cache, files };

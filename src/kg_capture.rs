@@ -29,6 +29,16 @@ pub(crate) struct TypeUse {
     pub(crate) name: String,
 }
 
+/// Metadata produced by disk-persisted root incremental check (`PB56`) so `kg::build` can
+/// splice fresh rows and facts for only `changed_sources` into a verified previous KG on disk.
+#[derive(Clone, Debug)]
+pub(crate) struct RootSpliceInfo {
+    pub(crate) changed_sources: BTreeSet<usize>,
+    pub(crate) prev_kg_source_hash: String,
+    pub(crate) call_targets_unchanged: bool,
+    pub(crate) callee_sources: BTreeSet<usize>,
+}
+
 #[derive(Default)]
 pub(crate) struct Capture {
     /// Type references collected for `uses_type` edges and drained during `collect_abstract`.
@@ -69,6 +79,16 @@ pub(crate) struct Capture {
     /// Where the graph of this analysis, of the whole program, records the rows of the dependency
     /// sources for later analyses.
     pub(crate) record: Option<Box<crate::kg::dependency::Ticket>>,
+    /// PB56: verified previous KG `source_hash` on disk, supplied by `kg::build::analyze` so
+    /// disk root incremental check can splice root KG rows when it matches the snapshot.
+    pub(crate) prev_kg_source_hash: Option<String>,
+    /// PB56: `target.hash` of the KG being built, stored in the disk root snapshot so subsequent
+    /// edits can match `prev_kg_source_hash`.
+    pub(crate) target_kg_source_hash: Option<String>,
+    /// PB56: populated when disk root incremental check captured only `changed_sources`.
+    pub(crate) root_splice: Option<RootSpliceInfo>,
+    /// PB56: disables disk root incremental check when `kg::build::analyze` retries full analysis.
+    pub(crate) disable_root_incremental: bool,
 }
 
 pub(crate) struct CapturedModule {
@@ -302,6 +322,22 @@ fn documented(node: &mut CapturedNode, doc: Option<&Documentation>) {
 }
 
 pub(super) fn collect_abstract(capture: &mut Capture, input: &Abstract<'_>) {
+    collect_abstract_filtered(capture, input, None);
+}
+
+pub(super) fn collect_abstract_subset(
+    capture: &mut Capture,
+    input: &Abstract<'_>,
+    only_sources: &BTreeSet<usize>,
+) {
+    collect_abstract_filtered(capture, input, Some(only_sources));
+}
+
+fn collect_abstract_filtered(
+    capture: &mut Capture,
+    input: &Abstract<'_>,
+    only_sources: Option<&BTreeSet<usize>>,
+) {
     let types = input.module.types();
     let mut builder = Builder {
         input,
@@ -434,24 +470,31 @@ pub(super) fn collect_abstract(capture: &mut Capture, input: &Abstract<'_>) {
             test.module = module_id;
         }
     }
-    contains_edges(&mut builder);
+    contains_edges(&mut builder, only_sources);
     let mut budget = VIEW_NODES;
-    function_edges(&mut builder, &mut budget);
+    function_edges(&mut builder, &mut budget, only_sources);
     builder.capture.visited = VIEW_NODES - budget;
-    declared_edges(&mut builder);
+    declared_edges(&mut builder, only_sources);
     uses_type_edges(&mut builder);
-    recursion(&mut builder);
-    ownership_events(&mut builder);
+    recursion(&mut builder, only_sources);
+    ownership_events(&mut builder, only_sources);
 }
 
 /// The ownership events of the function-like nodes (G26 phase 5), from their abstract bodies:
 /// a generic function is checked once, and a type variable that it needs as Copy is copied.
-fn ownership_events(builder: &mut Builder<'_, '_>) {
+fn ownership_events(builder: &mut Builder<'_, '_>, only_sources: Option<&BTreeSet<usize>>) {
     let owners: BTreeMap<usize, String> = builder
         .capture
         .nodes
         .iter()
-        .filter(|node| matches!(node.kind, "def" | "extern" | "test" | "bench" | "method"))
+        .filter(|node| {
+            matches!(node.kind, "def" | "extern" | "test" | "bench" | "method")
+                && only_sources.is_none_or(|only| {
+                    node.span
+                        .source
+                        .is_some_and(|source| only.contains(&source))
+                })
+        })
         .filter_map(|node| Some((node.function?, node.id.clone())))
         .collect();
     let functions: Vec<usize> = owners.keys().copied().collect();
@@ -1235,10 +1278,17 @@ fn declare_module(
 }
 
 /// `contains`: every node but a module has the node that declares it as its parent.
-fn contains_edges(builder: &mut Builder<'_, '_>) {
+fn contains_edges(builder: &mut Builder<'_, '_>, only_sources: Option<&BTreeSet<usize>>) {
     let nodes = &builder.capture.nodes;
     let edges: Vec<_> = nodes
         .iter()
+        .filter(|node| {
+            only_sources.is_none_or(|only| {
+                node.span
+                    .source
+                    .is_some_and(|source| only.contains(&source))
+            })
+        })
         .filter_map(|node| {
             let parent = &nodes[node.parent?];
             Some(CapturedEdge {
@@ -1300,11 +1350,22 @@ fn target_of(builder: &Builder<'_, '_>, expression: &TypedExpr) -> Vec<String> {
 
 /// `calls` and the loops of every function-like node, from the abstract bodies (appendix D1, D2,
 /// E1): a call names its callee; a function used as a value is a call without arguments.
-fn function_edges(builder: &mut Builder<'_, '_>, budget: &mut usize) {
+fn function_edges(
+    builder: &mut Builder<'_, '_>,
+    budget: &mut usize,
+    only_sources: Option<&BTreeSet<usize>>,
+) {
     let owners: Vec<(String, usize)> = builder
         .capture
         .nodes
         .iter()
+        .filter(|node| {
+            only_sources.is_none_or(|only| {
+                node.span
+                    .source
+                    .is_some_and(|source| only.contains(&source))
+            })
+        })
         .filter_map(|node| Some((node.id.clone(), node.function.or(node.default_function)?)))
         .collect();
     let types = builder.types;
@@ -1433,7 +1494,7 @@ fn function_edges(builder: &mut Builder<'_, '_>, budget: &mut usize) {
 }
 
 /// `implements`, `instance_of` and `imports` (appendix D5).
-fn declared_edges(builder: &mut Builder<'_, '_>) {
+fn declared_edges(builder: &mut Builder<'_, '_>, only_sources: Option<&BTreeSet<usize>>) {
     let types = builder.types;
     let views = builder.input.classes.instance_views();
     let mut edges = Vec::new();
@@ -1441,7 +1502,14 @@ fn declared_edges(builder: &mut Builder<'_, '_>) {
         .capture
         .nodes
         .iter()
-        .filter(|node| node.kind == "instance")
+        .filter(|node| {
+            node.kind == "instance"
+                && only_sources.is_none_or(|only| {
+                    node.span
+                        .source
+                        .is_some_and(|source| only.contains(&source))
+                })
+        })
         .map(|node| ((node.span.source, node.span.start), node))
         .collect();
     for view in &views {
@@ -1593,7 +1661,7 @@ fn reference_graph(references: &[Vec<usize>]) -> algo::Digraph {
 }
 
 /// `recursion` (algorithm A4): the strongly connected components of the reference graph.
-fn recursion(builder: &mut Builder<'_, '_>) {
+fn recursion(builder: &mut Builder<'_, '_>, only_sources: Option<&BTreeSet<usize>>) {
     let graph = reference_graph(builder.input.references);
     let component = algo::strongly_connected(&graph);
     let mut sizes = BTreeMap::new();
@@ -1608,6 +1676,14 @@ fn recursion(builder: &mut Builder<'_, '_>) {
             continue;
         };
         if !matches!(node.kind, "def" | "method" | "extern" | "test" | "bench") {
+            continue;
+        }
+        if let Some(only) = only_sources
+            && !node
+                .span
+                .source
+                .is_some_and(|source| only.contains(&source))
+        {
             continue;
         }
         let class = if function >= component.len() {

@@ -21,6 +21,8 @@ mod doctest;
 mod find;
 #[path = "guide.rs"]
 mod guide;
+#[path = "incremental_check.rs"]
+mod incremental_check;
 #[path = "kg.rs"]
 mod kg;
 #[path = "kg_brief.rs"]

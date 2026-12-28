@@ -87,10 +87,44 @@ impl<'a> SpanTable<'a> {
         }
     }
 
+    pub(crate) fn new_for_sources(
+        inputs: &[SourceInput<'a>],
+        only_sources: &BTreeSet<usize>,
+    ) -> Self {
+        Self {
+            sources: inputs
+                .iter()
+                .enumerate()
+                .map(|(idx, input)| {
+                    let starts = if only_sources.contains(&idx) {
+                        std::iter::once(0)
+                            .chain(
+                                input
+                                    .text
+                                    .bytes()
+                                    .enumerate()
+                                    .filter(|(_, byte)| *byte == b'\n')
+                                    .map(|(at, _)| at + 1),
+                            )
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    (
+                        crate::package::without_instance_path(&input.path.replace('\\', "/"))
+                            .to_owned(),
+                        input.text,
+                        starts,
+                    )
+                })
+                .collect(),
+        }
+    }
+
     /// The location of `span`, or `None` when it names no source or lies outside its text.
     pub(crate) fn locate(&self, span: Span) -> Option<Location> {
         let (path, text, starts) = self.sources.get(span.source?)?;
-        if span.start > span.end || span.end > text.len() {
+        if starts.is_empty() || span.start > span.end || span.end > text.len() {
             return None;
         }
         let mut offset = span.start;
@@ -665,6 +699,160 @@ impl KgModel {
         capture: Capture,
     ) -> Self {
         Self::build_with_ticket(inputs, module, capture, None).0
+    }
+
+    /// Builds a partial `KgModel` containing rows and facts ONLY for `changed_sources` (PB56),
+    /// skipping unchanged module span tables, unchanged node rows, `tested_by`, and `layout::build`.
+    pub(crate) fn build_changed_subset(
+        inputs: &[SourceInput<'_>],
+        module: &CheckedModule,
+        mut capture: Capture,
+        changed_sources: &BTreeSet<usize>,
+    ) -> Self {
+        let visited_calls = capture.visited as u64;
+        let table = SpanTable::new_for_sources(inputs, changed_sources);
+        let mut modules: Vec<ModuleInfo> = capture
+            .modules
+            .iter()
+            .map(|module| {
+                let declarations =
+                    if module.declarations.is_empty() && module.declaration_spans.is_empty() {
+                        String::new()
+                    } else {
+                        let mut hash = crate::cache::Sha256::new();
+                        hash.field("tz-kg-decls", &module.declarations);
+                        let text = inputs.get(module.source).map(|input| input.text);
+                        for &(start, end) in &module.declaration_spans {
+                            match text.and_then(|source| source.get(start..end)) {
+                                Some(slice) => hash.field("slice", slice.as_bytes()),
+                                None => hash.field("missing", b""),
+                            }
+                        }
+                        super::input::hex(&hash.finalize())
+                    };
+                ModuleInfo {
+                    id: module.id.clone(),
+                    key: module.key.clone(),
+                    origin: module.origin.clone(),
+                    source: module.source,
+                    declarations,
+                }
+            })
+            .collect();
+        modules.sort_by(|a, b| a.id.cmp(&b.id));
+        let changed_module_keys: BTreeSet<String> = modules
+            .iter()
+            .filter(|m| changed_sources.contains(&m.source))
+            .map(|m| m.key.clone())
+            .collect();
+        let mut nodes: Vec<NodeRow> = capture
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.span
+                    .source
+                    .is_some_and(|src| changed_sources.contains(&src))
+            })
+            .filter_map(|node| {
+                Some(NodeRow {
+                    id: node.id.clone(),
+                    kind: node.kind,
+                    module: node.module.clone(),
+                    name: node.name.clone(),
+                    signature: node.signature.clone(),
+                    params: node
+                        .params
+                        .iter()
+                        .map(|param| ParamRow {
+                            name: param.name.clone(),
+                            ty: param.ty.clone(),
+                            conv: param.conv,
+                        })
+                        .collect(),
+                    result: node.result.clone(),
+                    public: node.public,
+                    export: node.export,
+                    pure: node.pure,
+                    doc: node.doc.clone(),
+                    deprecated: node.deprecated.clone(),
+                    origin: node.origin.clone(),
+                    span: table.locate(node.span)?,
+                })
+            })
+            .collect();
+        nodes.sort_by(|a, b| a.id.cmp(&b.id));
+        nodes.dedup();
+        let mut edges: Vec<EdgeRow> = std::mem::take(&mut capture.edges)
+            .into_iter()
+            .filter_map(|edge| {
+                Some(EdgeRow {
+                    rel: edge.rel,
+                    from: edge.from,
+                    to: edge.to,
+                    args: edge.args,
+                    span: table.locate(edge.span)?,
+                })
+            })
+            .collect();
+        edges.sort_by(|a, b| a.key().cmp(&b.key()).then_with(|| a.json().cmp(&b.json())));
+        edges.dedup();
+        let mut tests: Vec<TestRow> = std::mem::take(&mut capture.tests)
+            .into_iter()
+            .filter(|test| {
+                test.span
+                    .source
+                    .is_some_and(|src| changed_sources.contains(&src))
+            })
+            .filter_map(|test| {
+                Some(TestRow {
+                    id: test.id,
+                    kind: test.kind,
+                    module: test.module,
+                    name: test.name,
+                    index: test.index,
+                    span: table.locate(test.span)?,
+                })
+            })
+            .collect();
+        tests.sort_by(|a, b| a.id.cmp(&b.id));
+        let (rows, scanned, _) =
+            super::facts::collect_for_modules(module, &capture, &table, &changed_module_keys);
+        drop(table);
+        let file_keys: BTreeMap<&str, String> = modules
+            .iter()
+            .map(|module| {
+                (
+                    module.id.as_str(),
+                    super::write::module_file_key(&module.key, &module.id),
+                )
+            })
+            .collect();
+        let mut facts: BTreeMap<String, Vec<FactsRow>> = BTreeMap::new();
+        let module_of: BTreeMap<&str, &str> = capture
+            .nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node.module.as_str()))
+            .collect();
+        for (id, row) in rows {
+            if let Some(file_key) = module_of
+                .get(id.as_str())
+                .and_then(|module| file_keys.get(module))
+            {
+                facts.entry(file_key.clone()).or_default().push(row);
+            }
+        }
+        Self {
+            modules,
+            nodes,
+            edges,
+            tests,
+            facts,
+            layouts: BTreeMap::new(),
+            dependency_paths: BTreeSet::new(),
+            visited: [visited_calls, scanned[0], scanned[1]],
+            dependency: None,
+            overflows: false,
+        }
     }
 
     /// `build`, also computing the `DependencyGraph` for `ticket` when recording a full analysis

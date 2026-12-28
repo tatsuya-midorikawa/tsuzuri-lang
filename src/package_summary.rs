@@ -143,7 +143,7 @@ fn limits() -> [u64; COUNTERS] {
 /// Whether the full analysis stays under every whole-program limit when the reduced analysis
 /// counted `reduced` and the recorded full analysis counted `full`: what the reduction left out
 /// counts at most what the whole recorded program did.
-fn under_limits(reduced: &[u64; COUNTERS], full: &[u64; COUNTERS]) -> bool {
+pub(crate) fn under_limits(reduced: &[u64; COUNTERS], full: &[u64; COUNTERS]) -> bool {
     limits()
         .iter()
         .zip(reduced.iter().zip(full))
@@ -153,7 +153,7 @@ fn under_limits(reduced: &[u64; COUNTERS], full: &[u64; COUNTERS]) -> bool {
 /// Whether the summaries of every function are in both analyses or in neither: a body that only
 /// one of them reads can be what turns them on, and then the recorded count says nothing about
 /// the functions that were left out.
-fn same_summaries(reduced: &[u64; COUNTERS], full: &[u64; COUNTERS]) -> bool {
+pub(crate) fn same_summaries(reduced: &[u64; COUNTERS], full: &[u64; COUNTERS]) -> bool {
     let whole = Counter::WholeEffectSummaries as usize;
     (reduced[whole] == 0) == (full[whole] == 0)
 }
