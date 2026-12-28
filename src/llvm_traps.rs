@@ -201,6 +201,7 @@ fn runtime_kind(function: &str) -> TrapKind {
     } else if function.contains("decode")
         || function.contains("character")
         || function.contains("Utf8Char")
+        || function.starts_with("@tz.utf8string.from_string")
     {
         TrapKind::Encoding
     } else if function.contains(".allocate") || function.contains(".from_ascii") {
