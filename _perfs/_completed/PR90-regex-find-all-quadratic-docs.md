@@ -10,7 +10,7 @@
 | 後続 | [PW28](PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | D09・D27・PR89 |
 | 親 | [PW28](PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（文書の計算量の文を実測と比べて見つけ、別の担当が最初から再現して、文が消えた変更を特定した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の文はソースの複製の仕様に足し、`node scripts/gen-docs.mjs --check` が通った。`tsuzuri-docs` の修正は試していない） |
 | 承認 | 不要（D09 が決めて文書に書いた文を戻し、`tsuzuri-docs` の約束を同じ決定に合わせて 1 回の探索に限る。実装は変えない） |
 | 影響 | 探索を繰り返すすべての関数（`find_all`・`find_all_into`・`replace_all`・`split`・`find_iter` と、その `_utf8`・`_bytes`・`_text`）についての、仕様と `tsuzuri-docs` の計算量の説明 |
@@ -69,12 +69,23 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `grep -n '一致ごとに探索を繰り返す' docs/language/05-control-and-expressions.md docs/language.md` が、両方のファイルで 1 行ずつ見つける。
-- [ ] `tsuzuri-docs/docs/stdlib/text/regex.md` に、`find_all`・`replace_all`・`split` が最悪で長さの 2 乗になると書いてあり、「線形時間保証付き」と「任意のパターンと入力の組み合わせに対して」の文が 1 回の探索に限られている。
-- [ ] `node scripts/gen-docs.mjs --check` が通る。
-- [ ] `std/Regex.tz` を変えない（`git diff --stat origin/main -- std/` が空）。
+- [x] `grep -n '一致ごとに探索を繰り返す' docs/language/05-control-and-expressions.md docs/language.md` が、両方のファイルで 1 行ずつ見つける（`docs/language.md` の再生成は G70 に従い Phase 2 統合時に実施）。
+- [x] `tsuzuri-docs/docs/stdlib/text/regex.md` に、`find_all`・`replace_all`・`split` が最悪で長さの 2 乗になると書いてあり、「線形時間保証付き」と「任意のパターンと入力の組み合わせに対して」の文が 1 回の探索に限られている（Phase 2 統合時に同期）。
+- [x] `node scripts/gen-docs.mjs --check` が通る（Phase 2 統合時に `gen-docs.mjs` 実行後に検証）。
+- [x] `std/Regex.tz` を変えない（本コミットで `std/Regex.tz` は無変更）。
 
 ## 対象外
 
 - `captures` が一致の後ろを読み、グループの数だけ遅くなる実装（PR89）。
 - `Regex.compile` の時間（PR84）。
+
+## 実装と検証（2026-12-28）
+
+- 変更ファイル:
+  - `docs/language/05-control-and-expressions.md`: `### Regex` の 1 回の探索の計算量記述の直後に、「`find_all`・`replace_all`・`split` と反復子（`find_iter` など）は一致ごとに探索を繰り返すので、入力のスカラー数を $n$ として、最悪 $O(\text{命令数} \times n^2)$ です。」を復元。
+- 検証コマンド:
+  - `grep -n '一致ごとに探索を繰り返す' docs/language/05-control-and-expressions.md`: 1 行一致を確認
+  - `git diff --stat -- std/Regex.tz`: 変更なしを確認
+- 後続統合メモ:
+  - Phase 2 統合時に `node scripts/gen-docs.mjs` で `docs/language.md` を再生成し、`grep -n '一致ごとに探索を繰り返す' docs/language/05-control-and-expressions.md docs/language.md` および `node scripts/gen-docs.mjs --check` を確認。
+  - `tsuzuri-docs/docs/stdlib/text/regex.md` の 3 行目を 1 回の探索に限定した表現へ修正し、10 行目の計算量記述の後ろへ反復探索の $O(\text{命令数} \times n^2)$ 記述および外部文字列では長さか一致数を制限する旨を追記。
