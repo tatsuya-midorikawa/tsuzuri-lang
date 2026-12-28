@@ -4108,6 +4108,21 @@ pub struct PreAnalysisHit {
     payload: PreAnalysisPayload,
 }
 
+fn kg_memo_matches_fresh(
+    recorded: Option<&[crate::cache::PublishedFileMemo]>,
+    kg_dir: &Path,
+) -> bool {
+    let Some(recorded) = recorded else {
+        return false;
+    };
+    if recorded.len() != 2 {
+        return false;
+    }
+    let marker_path = kg_dir.join(crate::kg::write::MARKER);
+    let manifest_path = kg_dir.join(crate::kg::write::MANIFEST);
+    recorded[0].matches(&marker_path) && recorded[1].matches(&manifest_path)
+}
+
 impl PreAnalysisHit {
     pub fn input_key(&self) -> &str {
         &self.input_key
@@ -4116,16 +4131,80 @@ impl PreAnalysisHit {
     /// Whether `kg_dir`'s `.tsuzuri-kg` marker and `manifest.json` still match the stat
     /// fingerprints recorded when this `input_key` already confirmed a complete, fresh KG (PB38).
     pub fn kg_matches_fresh(&self, kg_dir: &Path) -> bool {
-        let Some(recorded) = &self.kg_fresh else {
-            return false;
-        };
-        if recorded.len() != 2 {
-            return false;
-        }
-        let marker_path = kg_dir.join(crate::kg::write::MARKER);
-        let manifest_path = kg_dir.join(crate::kg::write::MANIFEST);
-        recorded[0].matches(&marker_path) && recorded[1].matches(&manifest_path)
+        kg_memo_matches_fresh(self.kg_fresh.as_deref(), kg_dir)
     }
+}
+
+pub struct PreAnalysisCheckHit {
+    pub warnings_text: String,
+    pub warnings_json: String,
+    pub has_warnings: bool,
+    input_key: String,
+    kg_fresh: Option<Vec<crate::cache::PublishedFileMemo>>,
+}
+
+impl PreAnalysisCheckHit {
+    pub fn input_key(&self) -> &str {
+        &self.input_key
+    }
+
+    /// Whether `kg_dir`'s `.tsuzuri-kg` marker and `manifest.json` still match the stat
+    /// fingerprints recorded when this `input_key` already confirmed a complete, fresh KG (PB55).
+    pub fn kg_matches_fresh(&self, kg_dir: &Path) -> bool {
+        kg_memo_matches_fresh(self.kg_fresh.as_deref(), kg_dir)
+    }
+}
+
+pub enum PreAnalysisCheckLookup {
+    Hit(Box<PreAnalysisCheckHit>),
+    Miss { input_key: Option<String> },
+}
+
+/// PB55: looks up the lightweight `check`-only first-stage memo in `<cache>/inputs/` before
+/// `Project::analyze_cached` and full KG manifest parsing run, without touching Clang/LLD.
+pub fn lookup_pre_analysis_check_cache(
+    project: &Project,
+    kind: AnalysisKind,
+    frontend: crate::cache::InputFrontendSettings,
+) -> PreAnalysisCheckLookup {
+    if crate::cache::default_root().is_none() {
+        return PreAnalysisCheckLookup::Miss { input_key: None };
+    }
+    let _cache_time = crate::timings::Phase::start("cache");
+    let Some(input_key) = crate::cache::input_check_key(project, kind, frontend) else {
+        return PreAnalysisCheckLookup::Miss { input_key: None };
+    };
+    if let Some(memo) = crate::cache::load_check_memo(&input_key) {
+        return PreAnalysisCheckLookup::Hit(Box::new(PreAnalysisCheckHit {
+            warnings_text: memo.warnings_text,
+            warnings_json: memo.warnings_json,
+            has_warnings: memo.has_warnings,
+            input_key,
+            kg_fresh: memo.kg_fresh,
+        }));
+    }
+    PreAnalysisCheckLookup::Miss {
+        input_key: Some(input_key),
+    }
+}
+
+pub fn record_pre_analysis_check_cache(
+    input_key: &str,
+    warnings_text: String,
+    warnings_json: String,
+    has_warnings: bool,
+    kg_fresh_expected: Option<(&Path, &str)>,
+) {
+    let kg_fresh = kg_fresh_expected.and_then(|(dir, hash)| capture_kg_fresh(dir, hash));
+    crate::cache::store_check_memo(
+        input_key,
+        &crate::cache::CheckMemoRecord {
+            warnings_text,
+            warnings_json,
+            has_warnings,
+            kg_fresh,
+        },
+    );
 }
 
 fn capture_kg_fresh(

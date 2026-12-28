@@ -16,6 +16,7 @@ const TOOL_MEMO_FORMAT: u64 = 1;
 const TOOL_MEMO_MAX_ENTRIES: usize = 256;
 const TOOL_MEMO_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const INPUT_MEMO_FORMAT: u64 = 3;
+const CHECK_MEMO_FORMAT: u64 = 1;
 const INPUT_MEMO_MAX_ENTRIES: usize = 512;
 const INPUT_MEMO_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// How long a unit object counts as used after a load (see `BuildCache::for_units`).
@@ -2043,6 +2044,17 @@ pub(crate) struct InputMemoRecord {
     pub link_libraries: Option<LinkLibrariesMemo>,
 }
 
+/// Lightweight check-only pre-analysis memo stored in `<cache>/inputs/c-<key>.json` (PB55).
+#[derive(Clone, Debug)]
+pub(crate) struct CheckMemoRecord {
+    pub warnings_text: String,
+    pub warnings_json: String,
+    pub has_warnings: bool,
+    /// Stat fingerprints of `[<kg_dir>/.tsuzuri-kg, <kg_dir>/manifest.json]` when the KG was
+    /// known complete and fresh for this exact `input_check_key` (PB55 / PB38).
+    pub kg_fresh: Option<Vec<PublishedFileMemo>>,
+}
+
 fn source_digests_parallel(sources: &[crate::driver::SourceFile]) -> Vec<[u8; 32]> {
     let hash_one = |source: &crate::driver::SourceFile| {
         let mut h = Sha256::new();
@@ -2529,6 +2541,176 @@ pub(crate) fn store_input_memo(key: &str, record: &InputMemoRecord) {
         && bytes.len() <= 2 * 1024 * 1024
     {
         write_memo_atomic(&dir, &format!("{key}.json"), &bytes);
+        evict_memo_dir(&dir, INPUT_MEMO_MAX_ENTRIES, INPUT_MEMO_MAX_BYTES);
+    }
+}
+
+/// First-stage `check`-only cache key computed strictly from frontend inputs without probing any
+/// native compiler/linker tools or hashing the whole compiler executable (PB55).
+pub(crate) fn input_check_key(
+    project: &crate::driver::Project,
+    kind: crate::driver::AnalysisKind,
+    frontend: InputFrontendSettings,
+) -> Option<String> {
+    let identity = crate::frontend_cache::compiler_identity()?;
+    let mut hash = Sha256::new();
+    hash.field("check-input-format", &CHECK_MEMO_FORMAT.to_le_bytes());
+    hash.field("compiler-identity", &identity);
+    hash.field("host-os", std::env::consts::OS.as_bytes());
+    hash.field("host-arch", std::env::consts::ARCH.as_bytes());
+    hash.field("analysis-kind", kind.name().as_bytes());
+    hash.field(
+        "orphan-as-dependency",
+        &[u8::from(project.orphan_as_dependency)],
+    );
+    match project.cache_target {
+        Some(target) => {
+            hash.field("cache-target", &[1]);
+            hash.field("cache-target-key", target.cache_key().as_bytes());
+        }
+        None => hash.field("cache-target", &[0]),
+    }
+    hash.field("frontend", format!("{frontend:?}").as_bytes());
+    hash.field(
+        "capabilities",
+        format!("{:?}", project.capabilities).as_bytes(),
+    );
+    hash.field("root-index", &(project.root as u64).to_le_bytes());
+    if let Some(root_source) = project.sources.get(project.root) {
+        hash.field(
+            "root-relative",
+            root_source.relative_path.as_os_str().as_encoded_bytes(),
+        );
+    }
+    let source_digests = source_digests_parallel(&project.sources);
+    let manifest_digests = source_digests_parallel(&project.manifests);
+    hash.field(
+        "sources-count",
+        &(project.sources.len() as u64).to_le_bytes(),
+    );
+    for (source, digest) in project.sources.iter().zip(&source_digests) {
+        hash.field("path", source.path.as_os_str().as_encoded_bytes());
+        hash.field(
+            "relative-path",
+            source.relative_path.as_os_str().as_encoded_bytes(),
+        );
+        hash.field("source-sha256", digest);
+        hash.field(
+            "origin",
+            format!(
+                "{:?}:{:?}:{}:{:?}",
+                source.origin, source.package, source.namespace, source.edition
+            )
+            .as_bytes(),
+        );
+    }
+    hash.field(
+        "manifests-count",
+        &(project.manifests.len() as u64).to_le_bytes(),
+    );
+    for (manifest, digest) in project.manifests.iter().zip(&manifest_digests) {
+        hash.field("path", manifest.path.as_os_str().as_encoded_bytes());
+        hash.field(
+            "relative-path",
+            manifest.relative_path.as_os_str().as_encoded_bytes(),
+        );
+        hash.field("source-sha256", digest);
+        hash.field(
+            "origin",
+            format!(
+                "{:?}:{:?}:{}:{:?}",
+                manifest.origin, manifest.package, manifest.namespace, manifest.edition
+            )
+            .as_bytes(),
+        );
+    }
+    Some(hash.hex())
+}
+
+pub(crate) fn load_check_memo(key: &str) -> Option<CheckMemoRecord> {
+    if !key_name(key) {
+        return None;
+    }
+    let dir = open_cache_subdir("inputs")?;
+    let raw = read_regular(&dir.join(format!("c-{key}.json")), 4 * 1024 * 1024).ok()?;
+    let parsed: Value = serde_json::from_slice(&raw).ok()?;
+    if parsed["format"].as_u64() != Some(CHECK_MEMO_FORMAT) {
+        return None;
+    }
+    let warnings_text = parsed["warnings_text"].as_str()?;
+    let warnings_json = parsed["warnings_json"].as_str()?;
+    let has_warnings = parsed["has_warnings"].as_bool()?;
+    let kg_fresh = match parsed.get("kg_fresh") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_array()?
+                .iter()
+                .map(PublishedFileMemo::from_json)
+                .collect::<Option<Vec<_>>>()?,
+        ),
+    };
+    let checksum = parsed["checksum"].as_str()?;
+    let mut verify = Sha256::new();
+    verify.field("kind", b"check-memo");
+    verify.field("wt", warnings_text.as_bytes());
+    verify.field("wj", warnings_json.as_bytes());
+    verify.field("hw", &[u8::from(has_warnings)]);
+    if let Some(kg) = &kg_fresh {
+        verify.field("kg", &[1]);
+        verify.field("kg-count", &(kg.len() as u64).to_le_bytes());
+        for file in kg {
+            file.hash_into(&mut verify);
+        }
+    } else {
+        verify.field("kg", &[0]);
+    }
+    if verify.hex() != checksum {
+        return None;
+    }
+    Some(CheckMemoRecord {
+        warnings_text: warnings_text.to_owned(),
+        warnings_json: warnings_json.to_owned(),
+        has_warnings,
+        kg_fresh,
+    })
+}
+
+pub(crate) fn store_check_memo(key: &str, record: &CheckMemoRecord) {
+    if !key_name(key) {
+        return;
+    }
+    let Some(dir) = open_cache_subdir("inputs") else {
+        return;
+    };
+    let mut sum = Sha256::new();
+    sum.field("kind", b"check-memo");
+    sum.field("wt", record.warnings_text.as_bytes());
+    sum.field("wj", record.warnings_json.as_bytes());
+    sum.field("hw", &[u8::from(record.has_warnings)]);
+    let kg_fresh_json = if let Some(kg) = &record.kg_fresh {
+        sum.field("kg", &[1]);
+        sum.field("kg-count", &(kg.len() as u64).to_le_bytes());
+        for file in kg {
+            file.hash_into(&mut sum);
+        }
+        Value::Array(kg.iter().map(PublishedFileMemo::to_json).collect())
+    } else {
+        sum.field("kg", &[0]);
+        Value::Null
+    };
+    let value = json!({
+        "format": CHECK_MEMO_FORMAT,
+        "warnings_text": record.warnings_text,
+        "warnings_json": record.warnings_json,
+        "has_warnings": record.has_warnings,
+        "kg_fresh": kg_fresh_json,
+        "checksum": sum.hex(),
+    });
+    if let Ok(bytes) = serde_json::to_vec(&value)
+        && bytes.len() <= 2 * 1024 * 1024
+    {
+        write_memo_atomic(&dir, &format!("c-{key}.json"), &bytes);
         evict_memo_dir(&dir, INPUT_MEMO_MAX_ENTRIES, INPUT_MEMO_MAX_BYTES);
     }
 }

@@ -11,6 +11,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Removes PB55 pre-analysis `check` input memos (`inputs/c-*.json`) so `package_summary` tests
+/// exercise `<cache>/frontend/` summaries (`s-*.tzs` / `std-*.tzs`) on repeated `check` runs.
+fn clear_check_input_memos(cache_dir: &Path) {
+    let Ok(entries) = fs::read_dir(cache_dir.join("inputs")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("c-") && name.ends_with(".json"))
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// A scratch directory below Cargo's target directory, removed when the test passes.
 struct Scratch(PathBuf);
 
@@ -115,7 +133,9 @@ impl Scratch {
             None => command.env("TSUZURI_KG", "0"),
         };
         if cached {
-            command.env("TSUZURI_CACHE_DIR", self.path("cache"));
+            let cache_dir = self.path("cache");
+            clear_check_input_memos(&cache_dir);
+            command.env("TSUZURI_CACHE_DIR", cache_dir);
         } else {
             command.env("TSUZURI_CACHE_DIR", "");
         }
@@ -2297,7 +2317,9 @@ fn std_summary_matches_full_check_and_kg_across_examples_and_fixtures() {
             .env("TSUZURI_KG", "1")
             .env("TSUZURI_KG_DIR", scratch.path(kg_dir));
         if cached {
-            command.env("TSUZURI_CACHE_DIR", scratch.path("cache"));
+            let cache_dir = scratch.path("cache");
+            clear_check_input_memos(&cache_dir);
+            command.env("TSUZURI_CACHE_DIR", cache_dir);
         } else {
             command.env("TSUZURI_CACHE_DIR", "");
         }
@@ -2686,6 +2708,7 @@ fn assert_std_summary_build_equivalence(
             .env("TSUZURI_KG", "0");
         match cache_dir {
             Some(dir) => {
+                clear_check_input_memos(dir);
                 command.env("TSUZURI_CACHE_DIR", dir);
             }
             None => {
@@ -2953,6 +2976,7 @@ fn pb36_std_summary_preserves_edition_2027_borrowing_api_redirects() {
             "cold {fixture}: {}",
             String::from_utf8_lossy(&cold.stderr)
         );
+        clear_check_input_memos(&scratch.path("cache"));
         let warm = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
             .args(["check", "--no-server"])
             .arg(&dir)

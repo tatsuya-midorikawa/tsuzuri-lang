@@ -703,7 +703,8 @@ int wmain(void) {
     assert.match(server.log, /serve: shutdown requested; stopping/);
     assert.ok(!existsSync(socketOf(app)));
     // 9: TSUZURI_TIME_PASSES: the server's report is the report of the command, once, at the end.
-    const timed = { env: { TSUZURI_TIME_PASSES: "1" } };
+    // Disable the disk check cache so `check` runs the analysis passes rather than a PB55 cache hit.
+    const timed = { env: { TSUZURI_TIME_PASSES: "1", TSUZURI_CACHE_DIR: "" } };
     server = startServer([app], timed);
     await ready(server, app, timed);
     const reportOf = (result) => {

@@ -3407,7 +3407,7 @@ pub enum AnalysisKind {
 }
 
 impl AnalysisKind {
-    pub(in crate::driver) fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Program => "program",
             Self::Tests => "tests",

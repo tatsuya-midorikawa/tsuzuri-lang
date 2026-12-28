@@ -594,6 +594,150 @@ int main(int argc, char **argv) {
     assert.ok(!existsSync(join(pb51TouchCache, staleSynth)), "PB51: untouched 31-day-old entry must be removed");
   }
 
+  // PB55: pre-analysis warm `tsuzuri check` short-circuit cache (text/JSON warning replay,
+  // `--deny-warnings`, `--warn-*`, `--target`, `[capabilities]`, KG deletion/tampering rebuild,
+  // `TSUZURI_CACHE_DIR=""`, no-clang probing, and error non-caching).
+  {
+    const pb55Cache = join(directory, "pb55-cache");
+    const pb55Proj = join(directory, "pb55-proj");
+    mkdirSync(pb55Proj);
+    const pb55Main = join(pb55Proj, "Main.tz");
+    writeFileSync(
+      pb55Main,
+      "private def unused_helper :: i64\nfn unused_helper = 7\nexport def answer :: i64 = 42\n",
+    );
+    const pb55Env = { TSUZURI_CACHE_DIR: pb55Cache };
+    const phasesOf = (result) => {
+      const last = result.stderr.trim().split("\n").at(-1);
+      return JSON.parse(last).phases.map(p => p.name);
+    };
+
+    // Cold baseline without cache (`TSUZURI_CACHE_DIR=""`) for text and JSON.
+    const coldText = cli(["check", pb55Main, "--no-kg"], true, { TSUZURI_CACHE_DIR: "" });
+    const coldJson = cli(["check", pb55Main, "--no-kg", "--json"], true, { TSUZURI_CACHE_DIR: "" });
+    assert.match(coldText.stderr, /warning/);
+    assert.match(coldJson.stderr, /"severity":"warning"/);
+    const coldNoCacheTimed = cli(["check", pb55Main, "--no-kg"], true, { TSUZURI_CACHE_DIR: "", TSUZURI_TIME_PASSES: "1" });
+    assert.ok(phasesOf(coldNoCacheTimed).includes("check"), "PB55: TSUZURI_CACHE_DIR='' must disable check cache");
+
+    // First cached check (default KG enabled) populates memo and writes `target/tz/kg/`.
+    const firstCheck = cli(["check", pb55Main], true, { ...pb55Env, TSUZURI_TIME_PASSES: "1" });
+    assert.ok(phasesOf(firstCheck).includes("check"), "PB55: cold cached check must run check phase");
+    const kgDir = join(pb55Proj, "target", "tz", "kg");
+    assert.ok(existsSync(join(kgDir, ".tsuzuri-kg")), "PB55: cold check must create KG marker");
+    assert.ok(existsSync(join(kgDir, "manifest.json")), "PB55: cold check must create KG manifest");
+
+    // Warm check hits Stage-1 (no `check` phase) and matches cold text/JSON warnings byte-for-byte.
+    const warmText = cli(["check", pb55Main], true, pb55Env);
+    assert.equal(warmText.stderr, coldText.stderr, "PB55: warm check text warnings must match cold");
+    const warmJson = cli(["check", pb55Main, "--json"], true, pb55Env);
+    assert.equal(warmJson.stderr, coldJson.stderr, "PB55: warm check JSON warnings must match cold");
+    const warmTimed = cli(["check", pb55Main], true, { ...pb55Env, TSUZURI_TIME_PASSES: "1" });
+    assert.ok(!phasesOf(warmTimed).includes("check"), `PB55: warm check with fresh KG must skip check phase, got: ${phasesOf(warmTimed).join(",")}`);
+    const warmNoKgTimed = cli(["check", pb55Main, "--no-kg"], true, { ...pb55Env, TSUZURI_TIME_PASSES: "1" });
+    assert.ok(!phasesOf(warmNoKgTimed).includes("check"), `PB55: warm check --no-kg must skip check phase, got: ${phasesOf(warmNoKgTimed).join(",")}`);
+
+    // `--deny-warnings` exits non-zero on warm hit with identical warnings.
+    const coldDeny = cli(["check", pb55Main, "--no-kg", "--deny-warnings"], false, { TSUZURI_CACHE_DIR: "" });
+    const warmDeny = cli(["check", pb55Main, "--deny-warnings"], false, pb55Env);
+    assert.notEqual(coldDeny.status, 0);
+    assert.equal(warmDeny.status, coldDeny.status, "PB55: warm --deny-warnings exit code must match cold");
+    assert.equal(warmDeny.stderr, coldDeny.stderr, "PB55: warm --deny-warnings output must match cold");
+
+    // Deleting or tampering with `target/tz/kg/` must miss Stage-1 and rebuild KG, then subsequent check hits again.
+    rmSync(kgDir, { recursive: true, force: true });
+    const afterKgDelete = cli(["check", pb55Main], true, { ...pb55Env, TSUZURI_TIME_PASSES: "1" });
+    assert.ok(phasesOf(afterKgDelete).includes("check"), "PB55: deleted KG dir must trigger rebuild");
+    assert.ok(existsSync(join(kgDir, "manifest.json")), "PB55: deleted KG dir must be recreated");
+    const warmAfterRebuild = cli(["check", pb55Main], true, { ...pb55Env, TSUZURI_TIME_PASSES: "1" });
+    assert.ok(!phasesOf(warmAfterRebuild).includes("check"), "PB55: check after KG rebuild must hit Stage-1");
+    writeFileSync(join(kgDir, "manifest.json"), "{corrupt");
+    const afterKgTamper = cli(["check", pb55Main], true, { ...pb55Env, TSUZURI_TIME_PASSES: "1" });
+    assert.ok(phasesOf(afterKgTamper).includes("check"), "PB55: tampered KG manifest must trigger rebuild");
+    assert.doesNotThrow(() => JSON.parse(readFileSync(join(kgDir, "manifest.json"), "utf8")));
+
+    // Never invokes clang on check cache miss or hit.
+    if (process.platform !== "win32") {
+      const noClangLog = join(directory, "pb55-clang.log");
+      writeFileSync(noClangLog, "");
+      const noClangWrap = join(directory, "pb55-clang.mjs");
+      writeFileSync(noClangWrap, `#!${process.execPath}\nimport { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(noClangLog)}, "invoked\\n");\nprocess.exit(1);\n`);
+      chmodSync(noClangWrap, 0o755);
+      const pb55NoClangCache = join(directory, "pb55-noclang-cache");
+      cli(["check", pb55Main, "--no-kg"], true, { TSUZURI_CACHE_DIR: pb55NoClangCache, TSUZURI_CLANG: noClangWrap });
+      const hitNoClang = cli(["check", pb55Main, "--no-kg"], true, { TSUZURI_CACHE_DIR: pb55NoClangCache, TSUZURI_CLANG: noClangWrap, TSUZURI_TIME_PASSES: "1" });
+      assert.ok(!phasesOf(hitNoClang).includes("check"));
+      assert.equal(readFileSync(noClangLog, "utf8"), "", "PB55: check cache must never invoke clang");
+    }
+
+    // `--warn-unwrap` change invalidates key and replays extra warning on hit.
+    const pb55UnwrapProj = join(directory, "pb55-unwrap");
+    mkdirSync(pb55UnwrapProj);
+    const pb55UnwrapMain = join(pb55UnwrapProj, "Main.tz");
+    writeFileSync(
+      pb55UnwrapMain,
+      "def unwrap_it :: own Maybe<i64> -> i64 = \\m -> Maybe.get m\nunwrap_it (Some 1)\n",
+    );
+    const plainUnwrap = cli(["check", pb55UnwrapMain, "--no-kg"], true, pb55Env);
+    assert.equal(plainUnwrap.stderr, "");
+    const coldWarnUnwrap = cli(["check", pb55UnwrapMain, "--no-kg", "--warn", "unwrap"], true, { TSUZURI_CACHE_DIR: "" });
+    assert.match(coldWarnUnwrap.stderr, /warning/);
+    const cachedWarnUnwrap1 = cli(["check", pb55UnwrapMain, "--no-kg", "--warn", "unwrap"], true, pb55Env);
+    assert.equal(cachedWarnUnwrap1.stderr, coldWarnUnwrap.stderr);
+    const cachedWarnUnwrap2 = cli(["check", pb55UnwrapMain, "--no-kg", "--warn", "unwrap"], true, { ...pb55Env, TSUZURI_TIME_PASSES: "1" });
+    assert.ok(!phasesOf(cachedWarnUnwrap2).includes("check"), "PB55: --warn unwrap second run must hit check cache");
+    assert.equal(cli(["check", pb55UnwrapMain, "--no-kg", "--warn", "unwrap"], true, pb55Env).stderr, coldWarnUnwrap.stderr);
+
+    // `--target` change on a `@cfg` project must not reuse another target's check memo.
+    const pb55CfgProj = join(directory, "pb55-cfg");
+    mkdirSync(pb55CfgProj);
+    const pb55CfgMain = join(pb55CfgProj, "Main.tz");
+    writeFileSync(
+      pb55CfgMain,
+      "@cfg(family = \"wasm\")\nprivate def wasm_only_unused :: i64 = 1\nexport def ok :: i64 = 1\n",
+    );
+    const cfgNative = cli(["check", pb55CfgMain, "--no-kg"], true, pb55Env);
+    assert.equal(cfgNative.stderr, "");
+    const cfgWasmCold = cli(["check", pb55CfgMain, "--no-kg", "--target", "wasm32"], true, { TSUZURI_CACHE_DIR: "" });
+    assert.match(cfgWasmCold.stderr, /warning/);
+    const cfgWasmCached = cli(["check", pb55CfgMain, "--no-kg", "--target", "wasm32"], true, pb55Env);
+    assert.equal(cfgWasmCached.stderr, cfgWasmCold.stderr, "PB55: --target change must invalidate @cfg check cache");
+
+    // `[capabilities]` change in `Tsuzuri.toml` must invalidate check cache.
+    const pb55CapProj = join(directory, "pb55-cap");
+    mkdirSync(pb55CapProj);
+    writeFileSync(
+      join(pb55CapProj, "Tsuzuri.toml"),
+      '[package]\nname = "pb55-cap"\nversion = "1"\n\n[capabilities]\nallow = ["stdio"]\n',
+    );
+    writeFileSync(
+      join(pb55CapProj, "Main.tz"),
+      'def main :: own unit -> i32 = \\() ->\n    do! IO.puts "ok"\n    0\n',
+    );
+    cli(["check", pb55CapProj, "--no-kg"], true, pb55Env);
+    const capWarm = cli(["check", pb55CapProj, "--no-kg"], true, { ...pb55Env, TSUZURI_TIME_PASSES: "1" });
+    assert.ok(!phasesOf(capWarm).includes("check"), "PB55: allowed capabilities warm check must hit");
+    writeFileSync(
+      join(pb55CapProj, "Tsuzuri.toml"),
+      '[package]\nname = "pb55-cap"\nversion = "1"\n\n[capabilities]\nallow = []\n',
+    );
+    const capDenied = cli(["check", pb55CapProj, "--no-kg"], false, pb55Env);
+    assert.notEqual(capDenied.status, 0, "PB55: tightened [capabilities] must miss check cache and fail");
+
+    // Erroring `check` must never be cached and must return identical diagnostics on repeated runs.
+    const pb55ErrProj = join(directory, "pb55-err");
+    mkdirSync(pb55ErrProj);
+    const pb55ErrMain = join(pb55ErrProj, "Main.tz");
+    writeFileSync(pb55ErrMain, 'export def bad :: i64 = "not an int"\n');
+    const err1 = cli(["check", pb55ErrMain, "--no-kg"], false, pb55Env);
+    assert.notEqual(err1.status, 0);
+    const err2 = cli(["check", pb55ErrMain, "--no-kg"], false, pb55Env);
+    assert.equal(err2.status, err1.status);
+    assert.equal(err2.stderr, err1.stderr, "PB55: repeated failing check must return identical diagnostics");
+    const errTimed = cli(["check", pb55ErrMain, "--no-kg"], false, { ...pb55Env, TSUZURI_TIME_PASSES: "1" });
+    assert.ok(phasesOf(errTimed).includes("check"), "PB55: failing check must never be cached");
+  }
+
   console.log("Cache: SHA-256, byte-identical hits, Stage-1 input short-circuit, tool memoization, link file caching, corruption repair, concurrent writes, no-cache, output protection, executable permissions and sidecars passed");
 } finally {
   rmSync(directory, { recursive: true, force: true });
