@@ -117,6 +117,11 @@ def grow_mut :: own i64 -> ref mut Vec<'a> -> unit = \capacity values ->
     let current = Vec.cap values
     if current < capacity then Vec.__set_capacity_mut (grown_capacity current capacity) values
 
+private def grow_by_mut :: own i64 -> ref mut Vec<'a> -> unit = \count values ->
+    let length = Vec.len values
+    if count > 9223372036854775807 - length then Vec.reserve_mut count values
+    else Vec.grow_mut (length + count) values
+
 /// Removes and returns the last element in place, or `None` when the vector is empty; the capacity stays.
 ///
 /// @complexity O(1)
@@ -207,7 +212,7 @@ def resize :: Copy<'a> => own i64 -> own 'a -> own Vec<'a> -> Vec<'a> = \length 
         owned
     elif length > current then
         let extra = length - current
-        Vec.reserve_mut extra (ref mut owned)
+        Vec.grow_mut length (ref mut owned)
         let mut remaining = extra
         while remaining > 0 do
             Vec.push_mut value (ref mut owned)
@@ -300,7 +305,7 @@ def extend_within :: Copy<'a> => own i64 -> own i64 -> own Vec<'a> -> Vec<'a> = 
             Vec.__extend_from_within start count (ref mut owned)
             owned
         else
-            Vec.reserve_mut count (ref mut owned)
+            grow_by_mut count (ref mut owned)
             Vec.__extend_from_within start period (ref mut owned)
             let mut written = period
             while written < count do
@@ -325,7 +330,7 @@ def push_n :: Copy<'a> => own i64 -> own 'a -> own Vec<'a> -> Vec<'a> = \count v
     if count == 0 then values
     else
         let mut owned = values
-        Vec.reserve_mut count (ref mut owned)
+        grow_by_mut count (ref mut owned)
         let mut remaining = count
         while remaining > 0 do
             Vec.push_mut value (ref mut owned)

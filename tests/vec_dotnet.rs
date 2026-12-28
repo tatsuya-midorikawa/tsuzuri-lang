@@ -754,3 +754,53 @@ test "GB53 exhaustive Vec.bsearch on Vec.sort tuple arrays" =
         }
     }
 }
+
+#[test]
+fn pr79_bulk_growth_fits_wasm32_and_matches_hashmap_with_cap() {
+    let source = r#"
+test "PR79 push_n 1100000 fits default wasm32 memory" =
+    let n = 1100000i64
+    let v: Vec<i64> = Vec.empty() |> Vec.push_n n 7
+    Test.equal (ref (Vec.len (ref v) + v[n - 1])) (ref 1100007i64)
+    Test.equal (ref (Vec.cap (ref v))) (ref n)
+
+test "PR79 HashMap reserve_mut bytes match with_cap" =
+    let s1 = Alloc.snapshot ()
+    let mut m1: HashMap<i64, i64> = HashMap.empty()
+    HashMap.reserve_mut 1100 (ref mut m1)
+    let u1 = Alloc.since s1
+    let s2 = Alloc.snapshot ()
+    let m2: HashMap<i64, i64> = HashMap.with_cap 1100
+    let u2 = Alloc.since s2
+    Test.equal (ref u1.bytes) (ref u2.bytes)
+    Test.equal (ref (HashMap.len (ref m1))) (ref (HashMap.len (ref m2)))
+"#;
+    let module = analyze_modules(&[("Main.tz", source)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let outcome = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+        assert_eq!(outcome.results.len(), 2);
+        for result in &outcome.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+}

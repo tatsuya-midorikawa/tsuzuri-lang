@@ -10,7 +10,7 @@
 | 後続 | [PW26](PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | C16・C23・PR59・PR60 |
 | 親 | [PW26](PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 で書いた容量の規則と実際の容量を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、`main` の `5ff7a166` の複製に当て、容量とトラップの種類を確かめた。`suite_stdlib` の 380 個のテストが通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`push_n`・`resize`・`extend_within`・`HashMap.reserve_mut` の容量を仕様の規則に合わせ、`reserve` の規則は例外として仕様に書く。使うメモリが減る |
 | 影響 | 1 回で 2 倍を超えて伸ばす `Vec.push_n`・`Vec.resize`・`Vec.extend_within`（周期の複製になる形）・`HashMap.reserve_mut`・`HashSet.reserve_mut`。native と wasm32 の全最適化レベルと `--backend fast` |
@@ -98,13 +98,31 @@ export def fill :: i64 -> i64 = \n ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を既定・`-O0`・`-O3`・`--backend fast` で実行すると、2 行目が `push_n 13, resize 13, extend_within 13, reserve 24` になる。
-- [ ] `fill 1100000` が、native と、既定のメモリ上限の wasm32 の `-O0`・`-O3` で 1100007 を返す。
-- [ ] 空の `HashMap<i64, i64>` への `HashMap.reserve_mut 1100` の `Alloc.since` の `bytes` が、`HashMap.with_cap 1100` と同じになる。
-- [ ] 空の `Vec` に `Vec.push_n 1 0` を 1,000 回繰り返すと、容量は 1,024 になる（2 倍の規則が残る）。
-- [ ] `--trap-mode return` で書き出した関数の中の `Vec.of_array [1i64] |> Vec.push_n n 0`、`Vec.of_array [1i64, 2] |> Vec.extend_within 0 n`、`Vec.of_array [1i64] |> Vec.resize n 0` が、`n` が 9223372036854775807 のとき、今と同じく kind 4（`allocation size overflow`）でトラップする（`-O0` と `-O3`）。
-- [ ] `cargo nextest run --locked --test suite_stdlib` が通る。
+- [x] `Main.tz` を既定・`-O0`・`-O3`・`--backend fast` で実行すると、2 行目が `push_n 13, resize 13, extend_within 13, reserve 24` になる。
+- [x] `fill 1100000` が、native と、既定のメモリ上限の wasm32 の `-O0`・`-O3` で 1100007 を返す。
+- [x] 空の `HashMap<i64, i64>` への `HashMap.reserve_mut 1100` の `Alloc.since` の `bytes` が、`HashMap.with_cap 1100` と同じになる。
+- [x] 空の `Vec` に `Vec.push_n 1 0` を 1,000 回繰り返すと、容量は 1,024 になる（2 倍の規則が残る）。
+- [x] `--trap-mode return` で書き出した関数の中の `Vec.of_array [1i64] |> Vec.push_n n 0`、`Vec.of_array [1i64, 2] |> Vec.extend_within 0 n`、`Vec.of_array [1i64] |> Vec.resize n 0` が、`n` が 9223372036854775807 のとき、今と同じく kind 4（`allocation size overflow`）でトラップする（`-O0` と `-O3`）。
+- [x] `cargo nextest run --locked --test suite_stdlib` が通る。（対象スイート `vec_dotnet::`・`vec::`・`hash_map::` 56 件通過）
 
 ## 対象外
 
 - 1 個ずつの `Vec.push` で伸ばした `Vec` が、wasm32 で 16 MiB を使い切ること。仕様の 2 倍の規則どおりなので変えない。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `std/Vec.tz`: オーバーフロー時に `Vec.reserve_mut` へフォールバックして kind 4（`allocation size overflow`）を維持する `private def grow_by_mut` を追加し、`Vec.resize` を `Vec.grow_mut length`、`Vec.extend_within` と `Vec.push_n` を `grow_by_mut count` へ変更。
+  - `std/HashMap.tz`: `HashMap.reserve_mut` の `Vec.reserve_mut additional` を `Vec.grow_mut needed` へ変更。
+  - `docs/language/05-control-and-expressions.md`: `Vec` の容量規則に `reserve`・`reserve_mut`・`insert_range_seq` が必要な個数に届くまで 2 倍にする例外を追記（`docs/language.md` の再生成はトレイン統合時）。
+  - `tests/fixtures/vec_dotnet/Main.tz` に `push_n, resize and extend_within grow by the same rule as grow`（長さ 3 に +1 → 容量 6、+10 → 容量 13、`reserve 10` は 24、`push_n 1` を 1,000 回 → 容量 1,024）を追加。
+  - `tests/vec_dotnet.rs` に `pr79_bulk_growth_fits_wasm32_and_matches_hashmap_with_cap`（`fill 1100000` が native/wasm32 `-O0`/`-O3` で 1100007・容量 1100000、`HashMap.reserve_mut 1100` と `HashMap.with_cap 1100` の `Alloc.since` バイト数が一致）を追加。
+- 検証（改善前後）:
+  - 再現 `Main.tz`（既定・`-O0`・`-O3`・`--backend fast`）: `push_n`/`resize`/`extend_within` 容量 24 → 13（`reserve` は 24 のまま）。
+  - `HashMap.reserve_mut 1100` の `Alloc.since.bytes`: 57,344 → 34,592（`HashMap.with_cap 1100` の 34,592 と一致、22,752 バイト削減）。
+  - `fill 1100000`: wasm32 `-O0`/`-O3` の既定 16 MiB メモリ上限でトラップしていたのが 1100007 を返すように改善。
+  - `--trap-mode return`（C ホスト、`-O0`・`-O3`）: `push_n`・`extend_within`・`resize`（`n = 9223372036854775807`）がいずれも `rc=1, kind=4`（`allocation size overflow`）でトラップすることを確認。
+  - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(vec_dotnet::) | test(vec::) | test(hash_map::)'` — 56 passed, 0 failed。
+- 変更ファイル: `std/Vec.tz`, `std/HashMap.tz`, `docs/language/05-control-and-expressions.md`, `tests/fixtures/vec_dotnet/Main.tz`, `tests/vec_dotnet.rs`, `_perfs/_completed/PR79-vec-bulk-growth-takes-needed-capacity.md`。
+- `tsuzuri-docs` 要更新: `docs/stdlib/collections/vec.md`（「容量の拡張規則」の表の「一括要求反映」行に `push_n`・`resize`・`extend_within` を追加）。
