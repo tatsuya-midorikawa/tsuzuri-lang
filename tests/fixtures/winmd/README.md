@@ -36,4 +36,10 @@ To regenerate `Names.winmd` (GC76) with `csc.exe` on Windows:
 
 `Limits.winmd` (GC73) corresponds to `Limits.cs` (with 4,096 / 4,097 `int` fields, 2,048 / 2,049 `HWND` fields, and 128 / 129 parameter signatures expanded in metadata).
 
+To regenerate `StdNames.winmd` (GD37) with `csc.exe` on Windows:
+
+```powershell
+& "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /unsafe /out:tests\fixtures\winmd\StdNames.winmd tests\fixtures\winmd\Fixture.cs tests\fixtures\winmd\StdNames.cs
+```
+
 Then update `FIXTURE_SHA256` in `tests/bindgen_winmd.rs` if `Fixture.cs` changed.

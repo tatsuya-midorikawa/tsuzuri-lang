@@ -1366,3 +1366,111 @@ fn gc73_unchecked_limits_are_skipped_with_w2002_and_controls_check_cleanly() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gd37_winmd_escapes_unqualified_std_type_names_and_checks_cleanly() {
+    const STD_NAMES_WINMD: &[u8] = include_bytes!("fixtures/winmd/StdNames.winmd");
+    let md = Metadata::read(STD_NAMES_WINMD).expect("valid StdNames.winmd");
+    let info = WinmdHeaderInfo {
+        winmd_name: "StdNames.winmd",
+        winmd_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        api_name: "api.txt",
+        api_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    };
+
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "Windows.Win32.Names.A.*",
+            "Names/A.tz",
+            &[
+                "record Maybe_ { x: i32 }",
+                "extern \"Show\" def show :: Maybe<ref ZString> -> Maybe_ -> i32",
+            ],
+        ),
+        (
+            "Windows.Win32.Names.B.*",
+            "Names/B.tz",
+            &[
+                "record Result_ { x: i32 }",
+                "get_name :: unit -> Result<ZString, i32>",
+            ],
+        ),
+        (
+            "Windows.Win32.Names.C.*",
+            "Names/C.tz",
+            &[
+                "record ExternAddr_ { x: i32 }",
+                "extern view def read_nmhdr :: ExternAddr -> NMHDR",
+                "extern view def write_nmhdr :: ExternAddr -> ref NMHDR -> unit",
+            ],
+        ),
+        (
+            "Windows.Win32.Names.D.*",
+            "Names/D.tz",
+            &[
+                "record ZString_ { x: i32 }",
+                "extern \"Show\" def show :: ref ZString -> ZString_ -> i32",
+            ],
+        ),
+        (
+            "Windows.Win32.Names.E.*",
+            "Names/E.tz",
+            &[
+                "extern type copy Maybe_",
+                "extern \"Use\" def use :: Maybe<Maybe_> -> i32",
+            ],
+        ),
+    ];
+
+    let exe = Path::new(env!("CARGO_BIN_EXE_tsuzuri"));
+    for (idx, (pattern, rel_file, expected)) in cases.iter().enumerate() {
+        let generated = generate_winmd(&md, &format!("{pattern}\n"), &info)
+            .unwrap_or_else(|e| panic!("generate {pattern}: {e:?}"));
+        assert!(
+            generated.skipped.is_empty(),
+            "expected no skips for {pattern}, got: {:?}",
+            generated.skipped
+        );
+        let text = &generated.files[*rel_file];
+        for needle in *expected {
+            assert!(
+                text.contains(needle),
+                "expected '{needle}' in {rel_file}:\n{text}"
+            );
+        }
+
+        let dir = scratch_dir(&format!("gd37_{idx}"));
+        for (rel, body) in &generated.files {
+            let full = dir.join(rel);
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(full, body).unwrap();
+        }
+        // In case D, also verify `show` accepts a real std `ZString` (not the `ZString_` struct).
+        if *rel_file == "Names/D.tz" {
+            fs::write(
+                dir.join("Main.tz"),
+                "def probe :: ref ZString -> Names::D.ZString_ -> i32 = \\s v -> Names::D.show s v\ndef main :: unit -> i32 = \\() -> 0i32\n",
+            )
+            .unwrap();
+        } else {
+            fs::write(dir.join("Main.tz"), "IO.print \"ok\"\n").unwrap();
+        }
+        let out = Command::new(exe)
+            .args([
+                "check",
+                dir.to_str().unwrap(),
+                "--target",
+                "x86_64-pc-windows-msvc",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "check {pattern} failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

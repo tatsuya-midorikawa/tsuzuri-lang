@@ -2471,3 +2471,54 @@ fn gb03_skips_narrow_stack_pairs_only_on_apple_arm64() {
         linux.skipped
     );
 }
+
+#[test]
+fn gd37_escapes_maybe_without_renaming_unused_std_type_names() {
+    let generated = run(vec![
+        record("ZString", &[("x", "int")]),
+        record("Maybe", &[("x", "int")]),
+        record("Result", &[("x", "int")]),
+        record("ExternAddr", &[("x", "int")]),
+        function(
+            "show",
+            "int (const struct ZString *, const struct Maybe *)",
+            &["const struct ZString *", "const struct Maybe *"],
+        ),
+        function(
+            "inspect",
+            "int (const struct Result *, const struct ExternAddr *)",
+            &["const struct Result *", "const struct ExternAddr *"],
+        ),
+    ]);
+    assert!(
+        generated.skipped.is_empty(),
+        "expected no skips, got: {:?}",
+        generated.skipped
+    );
+    assert_eq!(
+        body(&generated),
+        vec![
+            "record ZString { x: i32 }",
+            "record Maybe_ { x: i32 }",
+            "record Result { x: i32 }",
+            "record ExternAddr { x: i32 }",
+            "extern \"show\" def show :: Maybe<ref ZString> -> Maybe<ref Maybe_> -> i32",
+            "extern \"inspect\" def inspect :: Maybe<ref Result> -> Maybe<ref ExternAddr> -> i32",
+        ]
+    );
+
+    let dir = std::env::temp_dir().join(format!("tsuzuri-gd37-c-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Names.tz"), &generated.text).unwrap();
+    std::fs::write(dir.join("Main.tz"), "IO.print \"ok\"\n").unwrap();
+    let project = tsuzuri::driver::Project::load(&dir).expect("load project");
+    let analyzed = project.analyze();
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(err) = analyzed {
+        panic!(
+            "generated C header module failed type check: [{}] {}",
+            err.code, err.message
+        );
+    }
+}

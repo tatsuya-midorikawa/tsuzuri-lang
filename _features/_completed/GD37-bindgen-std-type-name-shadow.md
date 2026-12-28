@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | E11・W27・M07 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（403 個の名前と 10 種類の使い方の組を生成して `check` にかけて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（予約された型名に `_` を付けるという文書の規則の対象を足すだけ） |
 | 影響 | `tsuzuri bindgen HEADER` と `tsuzuri bindgen --winmd`。`--objc` も同じ関数で名前を付けるが、確かめていない |
@@ -116,12 +116,24 @@ C ヘッダーでは、`Result`・`ZString`・`ExternAddr` という構造体は
 
 ## 受け入れ条件
 
-- [ ] `names.h` から `record ZString`・`record Maybe_` と `extern "show" def show :: Maybe<ref ZString> -> Maybe<ref Maybe_> -> i32` が生成され、`tsuzuri check app` が終了コード 0 で終わる。
-- [ ] 上の表の 5 つの形で、型の名前に `_` が付き、`check --target x86_64-pc-windows-msvc` が通る。`D` の `PCWSTR` の引数は、標準の `ZString` への参照になる（`show :: ref ZString -> ZString_ -> i32`）。
-- [ ] C ヘッダーの `struct Result`・`struct ExternAddr` からは、今と同じ `record Result`・`record ExternAddr` が生成され、`check` を通る。
-- [ ] `tests/fixtures/winmd/api.txt` からの出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_ffi bindgen` が通る。
+- [x] `names.h` から `record ZString`・`record Maybe_` と `extern "show" def show :: Maybe<ref ZString> -> Maybe<ref Maybe_> -> i32` が生成され、`tsuzuri check app` が終了コード 0 で終わる。
+- [x] 上の表の 5 つの形で、型の名前に `_` が付き、`check --target x86_64-pc-windows-msvc` が通る。`D` の `PCWSTR` の引数は、標準の `ZString` への参照になる（`show :: ref ZString -> ZString_ -> i32`）。
+- [x] C ヘッダーの `struct Result`・`struct ExternAddr` からは、今と同じ `record Result`・`record ExternAddr` が生成され、`check` を通る。
+- [x] `tests/fixtures/winmd/api.txt` からの出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_ffi bindgen` が通る。
 
 ## 対象外
 
 - 生成器が書く標準の型を、モジュール名で修飾する書き方に変えること。今ある生成物がすべて変わる。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/bindgen.rs` の `type_name` に生成器ごとの修飾なし標準型名リスト引数 `unqualified_std_types: &[&str]` を追加し、C ヘッダー生成器は `C_UNQUALIFIED_STD_TYPES = &["Maybe"]`、`src/bindgen_winmd.rs` は `WINMD_UNQUALIFIED_STD_TYPES = &["Maybe", "Result", "ZString", "ExternAddr"]`、`src/bindgen_objc.rs` は `OBJC_UNQUALIFIED_STD_TYPES = &["Maybe", "Result", "ExternAddr", "ZUtf8String"]` を渡すようにした（`reserved_type_name` は変更せず、C ヘッダーの `Result`・`ZString`・`ExternAddr` もそのまま維持）。
+- フィクスチャ・回帰テスト: `tests/bindgen.rs` に `gd37_escapes_maybe_without_renaming_unused_std_type_names`、`tests/fixtures/winmd/StdNames.cs`・`StdNames.winmd`・`README.md` と `tests/bindgen_winmd.rs` に `gd37_winmd_escapes_unqualified_std_type_names_and_checks_cleanly`（5 名前空間すべての生成と `tsuzuri check --target x86_64-pc-windows-msvc`、および `D` で標準 `ZString` として受け取れることの確認）を追加した。
+- 文書: `docs/language/01-overview-and-declarations.md` の「C ヘッダーからの生成」に `Maybe`、「win32metadata（`.winmd`）からの生成」に `Result`・`ZString`・`ExternAddr` の `_` 付与規則を追記した（`docs/language.md` の再生成はバッチトレイン統合時に実施）。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告なし
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi -E 'test(/bindgen/)'`: 93 passed, 0 failed
+- 変更ファイル: `src/bindgen.rs`, `src/bindgen_winmd.rs`, `src/bindgen_objc.rs`, `docs/language/01-overview-and-declarations.md`, `tests/bindgen.rs`, `tests/bindgen_winmd.rs`, `tests/fixtures/winmd/StdNames.cs`, `tests/fixtures/winmd/StdNames.winmd`, `tests/fixtures/winmd/README.md`, `_features/_completed/GD37-bindgen-std-type-name-shadow.md`
