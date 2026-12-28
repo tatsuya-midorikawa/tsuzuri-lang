@@ -415,6 +415,28 @@ fn scalar_byte_size(scalar: &str) -> u64 {
     }
 }
 
+fn scalar_c_type(scalar: &str) -> crate::abi::CType {
+    match scalar {
+        "i8" | "i8u" | "i16" | "i16u" | "i32" | "i32u" | "bool" => crate::abi::CType::I32,
+        "i64" | "i64u" => crate::abi::CType::I64,
+        "f32" => crate::abi::CType::F32,
+        "f64" => crate::abi::CType::F64,
+        _ => unreachable!("unexpected winmd scalar '{scalar}'"),
+    }
+}
+
+fn scalar_c_shape(scalar: &str) -> &'static str {
+    match scalar {
+        "i8" | "i8u" => "i8",
+        "i16" | "i16u" => "i16",
+        "i32" | "i32u" => "i32",
+        "i64" | "i64u" => "i64",
+        "f32" => "float",
+        "f64" => "double",
+        _ => unreachable!("unexpected winmd struct scalar '{scalar}'"),
+    }
+}
+
 fn scalar_from_clr_type_name(name: &str) -> Option<&'static str> {
     let short = name.split(',').next().unwrap_or(name).trim();
     match short {
@@ -1153,11 +1175,22 @@ fn format_uint_constant(ty: &str, val: u64) -> String {
 struct StructBody {
     fields: Vec<(String, String)>,
     input_only: bool,
+    value_bytes: usize,
+    c_shape: String,
+}
+
+struct MappedField {
+    ty: String,
+    input_only: bool,
+    value_bytes: usize,
+    c_shape: String,
 }
 
 struct MappedFunction {
     lines: Vec<String>,
     single_handle_param: Option<(String, String, bool)>,
+    entry_point: String,
+    c_signature: crate::abi::CSignature,
 }
 
 /// Checks if a `SigType` is a pointer or byref, returning the pointee type.
@@ -1399,11 +1432,19 @@ pub fn generate_winmd(
             if type_plans[&key].emitted || type_collisions.contains_key(&key) {
                 continue;
             }
-            let Some(TypeKind::Struct { row, .. }) = index.type_kind(ns, name) else {
+            let Some(TypeKind::Struct { row, pack }) = index.type_kind(ns, name) else {
                 continue;
             };
             let caller_segs = &ns_segments[ns];
-            match map_struct_fields(&index, *row, caller_segs, &type_plans, &all_modules)? {
+            match map_struct_fields(
+                &index,
+                *row,
+                *pack,
+                caller_segs,
+                &type_plans,
+                &struct_bodies,
+                &all_modules,
+            )? {
                 Ok(body) => {
                     let plan = type_plans.get_mut(&key).unwrap();
                     plan.emitted = true;
@@ -1609,6 +1650,7 @@ pub fn generate_winmd(
 
     let mut fn_plans: BTreeMap<u32, FnPlan> = BTreeMap::new();
     let mut fn_by_win32_name: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut seen_entry_points: BTreeMap<String, crate::abi::CSignature> = BTreeMap::new();
     for (ns, list) in &fn_items {
         let Some(segs) = ns_segments.get(ns) else {
             continue;
@@ -1632,12 +1674,30 @@ pub fn generate_winmd(
                         &tz_name,
                         segs,
                         &type_plans,
+                        &struct_bodies,
                         &all_modules,
                     )?;
                     match mapped {
                         Ok(m) => {
-                            mnames.commit_value(tz_name.clone());
-                            (tz_name, Ok(m.lines), m.single_handle_param)
+                            let mismatch = match seen_entry_points.entry(m.entry_point) {
+                                std::collections::btree_map::Entry::Vacant(slot) => {
+                                    slot.insert(m.c_signature);
+                                    false
+                                }
+                                std::collections::btree_map::Entry::Occupied(slot) => {
+                                    m.c_signature.mismatch(slot.get()).is_some()
+                                }
+                            };
+                            if mismatch {
+                                (
+                                    tz_name,
+                                    Err("entry point has a different signature".to_owned()),
+                                    None,
+                                )
+                            } else {
+                                mnames.commit_value(tz_name.clone());
+                                (tz_name, Ok(m.lines), m.single_handle_param)
+                            }
                         }
                         Err(reason) => (tz_name, Err(reason), None),
                     }
@@ -2153,27 +2213,65 @@ fn emit_api_constant(
             }
             other => scalar_from_sig(other),
         };
-        if let Some(scalar) = scalar {
-            let trimmed = text.trim();
-            if let Ok(v) = trimmed.parse::<i128>() {
-                let lit = if scalar.ends_with('u') {
-                    if let Ok(uv) = u64::try_from(v) {
-                        format_uint_constant(scalar, uv)
-                    } else {
-                        return Ok(Err("constant value out of range".to_owned()));
-                    }
-                } else {
-                    format_int_constant(scalar, v)
-                };
-                let cname = match mnames.alloc_value(fname.to_owned()) {
-                    Ok(n) => n,
-                    Err(reason) => return Ok(Err(reason)),
-                };
-                return Ok(Ok(format!("const {cname}: {scalar} = {lit}")));
-            }
+        if let Some(scalar) = scalar
+            && let Some(parsed) = format_constant_text_for_int_scalar(scalar, text.trim())
+        {
+            let lit = match parsed {
+                Ok(lit) => lit,
+                Err(reason) => return Ok(Err(reason.to_owned())),
+            };
+            let cname = match mnames.alloc_value(fname.to_owned()) {
+                Ok(n) => n,
+                Err(reason) => return Ok(Err(reason)),
+            };
+            return Ok(Ok(format!("const {cname}: {scalar} = {lit}")));
         }
     }
     Ok(Err("unsupported constant type".to_owned()))
+}
+
+fn format_constant_text_for_int_scalar(
+    scalar: &str,
+    trimmed: &str,
+) -> Option<Result<String, &'static str>> {
+    if !matches!(
+        scalar,
+        "i8" | "i8u" | "i16" | "i16u" | "i32" | "i32u" | "i64" | "i64u"
+    ) {
+        return None;
+    }
+    let v = match trimmed.parse::<i128>() {
+        Ok(v) => v,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow
+            ) =>
+        {
+            return Some(Err("constant value out of range"));
+        }
+        Err(_) => return None,
+    };
+    let in_range = match scalar {
+        "i8" => i8::try_from(v).is_ok(),
+        "i8u" => u8::try_from(v).is_ok(),
+        "i16" => i16::try_from(v).is_ok(),
+        "i16u" => u16::try_from(v).is_ok(),
+        "i32" => i32::try_from(v).is_ok(),
+        "i32u" => u32::try_from(v).is_ok(),
+        "i64" => i64::try_from(v).is_ok(),
+        "i64u" => u64::try_from(v).is_ok(),
+        _ => unreachable!(),
+    };
+    if !in_range {
+        return Some(Err("constant value out of range"));
+    }
+    let lit = if scalar.ends_with('u') {
+        format_uint_constant(scalar, v as u64)
+    } else {
+        format_int_constant(scalar, v)
+    };
+    Some(Ok(lit))
 }
 
 /// Maps a delegate's `Invoke` method signature to a Tsuzuri callback function type string.
@@ -2188,6 +2286,9 @@ fn map_callback_sig(
     let sig = index.md.decode_method_sig(md.signature)?;
     if sig.vararg {
         return Ok(Err("variadic callback".to_owned()));
+    }
+    if sig.params.len() > crate::syntax::MAX_NESTING {
+        return Ok(Err("too many parameters".to_owned()));
     }
     let param_rows = collect_param_meta(index.md, invoke_row)?;
     let mut param_types = Vec::new();
@@ -2274,17 +2375,21 @@ fn map_callback_value_type(
     }
 }
 
-/// Maps all instance fields of a sequential `@c_layout` struct. Returns `(fields, input_only)`.
+/// Maps all instance fields of a sequential `@c_layout` struct.
 fn map_struct_fields(
     index: &Index<'_>,
     type_row: u32,
+    pack: Option<u16>,
     caller_segs: &[String],
     type_plans: &BTreeMap<(String, String), TypePlan>,
+    struct_bodies: &BTreeMap<(String, String), Result<StructBody, String>>,
     all_modules: &BTreeSet<Vec<String>>,
 ) -> Result<Result<StructBody, String>, WinmdGenError> {
     let mut fields = Vec::new();
+    let mut field_shapes = Vec::new();
     let mut used_names = BTreeSet::new();
     let mut input_only = false;
+    let mut total_bytes: usize = 0;
 
     for frow in index.md.type_def_field_range(type_row)? {
         let f = index.md.field(frow)?;
@@ -2299,7 +2404,7 @@ fn map_struct_fields(
         let is_const = has_win32_attr(&fattrs, "ConstAttribute");
 
         // C# `fixed T name[N]` compiles to `[FixedBufferAttribute(typeof(T), N)]`.
-        let field_ty = if let Some(fb) = fattrs
+        let (field_ty, field_bytes, field_shape) = if let Some(fb) = fattrs
             .iter()
             .find(|a| attr_is(a, COMPILER_NS, "FixedBufferAttribute"))
         {
@@ -2318,7 +2423,12 @@ fn map_struct_fields(
                                     <= crate::check::MAX_VALUE_BYTES as u64
                         }) =>
                 {
-                    format!("[{scalar}; {n}]")
+                    let bytes = (n as u64).saturating_mul(scalar_byte_size(scalar)) as usize;
+                    (
+                        format!("[{scalar}; {n}]"),
+                        bytes.next_multiple_of(16),
+                        format!("[{n} x {}]", scalar_c_shape(scalar)),
+                    )
                 }
                 (Some(_), Some(n)) if n > 0 => {
                     return Ok(Err(format!(
@@ -2336,15 +2446,24 @@ fn map_struct_fields(
                 is_const,
                 caller_segs,
                 type_plans,
+                struct_bodies,
                 all_modules,
             )? {
-                Ok((ty_str, field_input_only)) => {
-                    input_only |= field_input_only;
-                    ty_str
+                Ok(field) => {
+                    input_only |= field.input_only;
+                    (field.ty, field.value_bytes, field.c_shape)
                 }
                 Err(reason) => return Ok(Err(reason)),
             }
         };
+
+        total_bytes = total_bytes.saturating_add(field_bytes);
+        if total_bytes > crate::check::MAX_VALUE_BYTES {
+            return Ok(Err(format!(
+                "struct exceeds {} bytes",
+                crate::check::MAX_VALUE_BYTES
+            )));
+        }
 
         let fname = field_name(raw_name);
         if !used_names.insert(fname.clone()) {
@@ -2353,12 +2472,25 @@ fn map_struct_fields(
             )));
         }
         fields.push((fname, field_ty));
+        field_shapes.push(field_shape);
     }
 
     if fields.is_empty() {
         return Ok(Err("empty struct".to_owned()));
     }
-    Ok(Ok(StructBody { fields, input_only }))
+    let mut c_shape = String::from("struct");
+    if let Some(p) = pack {
+        c_shape.push_str(&format!(" pack({p})"));
+    }
+    c_shape.push_str(" { ");
+    c_shape.push_str(&field_shapes.join(", "));
+    c_shape.push_str(" }");
+    Ok(Ok(StructBody {
+        fields,
+        input_only,
+        value_bytes: total_bytes,
+        c_shape,
+    }))
 }
 
 fn map_struct_field_type(
@@ -2367,16 +2499,21 @@ fn map_struct_field_type(
     is_const: bool,
     caller_segs: &[String],
     type_plans: &BTreeMap<(String, String), TypePlan>,
+    struct_bodies: &BTreeMap<(String, String), Result<StructBody, String>>,
     all_modules: &BTreeSet<Vec<String>>,
-) -> Result<Result<(String, bool), String>, WinmdGenError> {
+) -> Result<Result<MappedField, String>, WinmdGenError> {
+    let scalar_field = |s: &str| MappedField {
+        ty: s.to_owned(),
+        input_only: false,
+        value_bytes: 16,
+        c_shape: scalar_c_shape(s).to_owned(),
+    };
     if let Some(s) = scalar_from_sig(ty) {
-        return Ok(Ok((s.to_owned(), false)));
+        return Ok(Ok(scalar_field(s)));
     }
     match ty {
-        SigType::Bool => Ok(Ok(("i8u".to_owned(), false))),
-        SigType::Ptr(inner) if matches!(**inner, SigType::Void) => {
-            Ok(Ok(("i64".to_owned(), false)))
-        }
+        SigType::Bool => Ok(Ok(scalar_field("i8u"))),
+        SigType::Ptr(inner) if matches!(**inner, SigType::Void) => Ok(Ok(scalar_field("i64"))),
         SigType::Array {
             element,
             rank,
@@ -2394,29 +2531,37 @@ fn map_struct_field_type(
                 ));
             };
             let count = u64::from(sizes[0]);
+            let bytes = count.saturating_mul(scalar_byte_size(elem_scalar));
             if count > crate::check::MAX_FIXED_ARRAY_LENGTH
-                || count.saturating_mul(scalar_byte_size(elem_scalar))
-                    > crate::check::MAX_VALUE_BYTES as u64
+                || bytes > crate::check::MAX_VALUE_BYTES as u64
             {
                 return Ok(Err(format!(
                     "fixed-length array exceeds {} bytes",
                     crate::check::MAX_VALUE_BYTES
                 )));
             }
-            Ok(Ok((format!("[{elem_scalar}; {}]", sizes[0]), false)))
+            Ok(Ok(MappedField {
+                ty: format!("[{elem_scalar}; {}]", sizes[0]),
+                input_only: false,
+                value_bytes: (bytes as usize).next_multiple_of(16),
+                c_shape: format!("[{} x {}]", sizes[0], scalar_c_shape(elem_scalar)),
+            }))
         }
         SigType::ValueType(tdr) | SigType::Class(tdr) => {
             let Some((tns, tname)) = index.resolve_tdr(*tdr)? else {
                 return Ok(Err("unresolved struct field type".to_owned()));
             };
             match index.type_kind(&tns, &tname) {
-                Some(TypeKind::ScalarAlias(s)) => Ok(Ok(((*s).to_owned(), false))),
-                Some(TypeKind::Enum { underlying, .. }) => {
-                    Ok(Ok(((*underlying).to_owned(), false)))
-                }
+                Some(TypeKind::ScalarAlias(s)) => Ok(Ok(scalar_field(s))),
+                Some(TypeKind::Enum { underlying, .. }) => Ok(Ok(scalar_field(underlying))),
                 Some(TypeKind::Pwstr) => {
                     if is_const {
-                        Ok(Ok(("Maybe<ref ZString>".to_owned(), true)))
+                        Ok(Ok(MappedField {
+                            ty: "Maybe<ref ZString>".to_owned(),
+                            input_only: true,
+                            value_bytes: 32,
+                            c_shape: "ptr".to_owned(),
+                        }))
                     } else {
                         Ok(Err("mutable PWSTR field".to_owned()))
                     }
@@ -2428,7 +2573,12 @@ fn map_struct_field_type(
                     };
                     let q = qualify_type(caller_segs, plan, all_modules)?;
                     // Win32 struct handle fields are commonly NULL (e.g. WNDCLASSEXW.hIcon, MSG.hwnd).
-                    Ok(Ok((format!("Maybe<{q}>"), false)))
+                    Ok(Ok(MappedField {
+                        ty: format!("Maybe<{q}>"),
+                        input_only: false,
+                        value_bytes: 32,
+                        c_shape: "ptr".to_owned(),
+                    }))
                 }
                 Some(TypeKind::Handle { local: true, .. }) => {
                     Ok(Err("thread-local handle in @c_layout struct".to_owned()))
@@ -2441,16 +2591,30 @@ fn map_struct_field_type(
                         type_plans,
                         all_modules,
                     )? {
-                        Ok(sig_text) => Ok(Ok((format!("FnPtr<({sig_text})>"), true))),
+                        Ok(sig_text) => Ok(Ok(MappedField {
+                            ty: format!("FnPtr<({sig_text})>"),
+                            input_only: true,
+                            value_bytes: 16,
+                            c_shape: "ptr".to_owned(),
+                        })),
                         Err(reason) => Ok(Err(reason)),
                     }
                 }
                 Some(TypeKind::Struct { .. }) => {
-                    let Some(plan) = type_plans.get(&(tns, tname)).filter(|p| p.emitted) else {
+                    let key = (tns, tname);
+                    let Some(plan) = type_plans.get(&key).filter(|p| p.emitted) else {
+                        return Ok(Err("contains unsupported nested struct".to_owned()));
+                    };
+                    let Some(Ok(nested)) = struct_bodies.get(&key) else {
                         return Ok(Err("contains unsupported nested struct".to_owned()));
                     };
                     let q = qualify_type(caller_segs, plan, all_modules)?;
-                    Ok(Ok((q, plan.input_only)))
+                    Ok(Ok(MappedField {
+                        ty: q,
+                        input_only: plan.input_only,
+                        value_bytes: nested.value_bytes,
+                        c_shape: nested.c_shape.clone(),
+                    }))
                 }
                 Some(TypeKind::Skipped(reason)) => Ok(Err(reason.clone())),
                 _ => Ok(Err(format!("unsupported struct field type {tname}"))),
@@ -2644,6 +2808,9 @@ fn map_com_interface_methods(
         }
 
         let effective_count = if drop_last { nparams - 1 } else { nparams };
+        if effective_count > crate::syntax::MAX_NESTING {
+            return Ok(Err(format!("COM method {raw_name}: too many parameters")));
+        }
         let mut params_out = Vec::new();
         for (idx, pty) in sig.params.iter().enumerate().take(effective_count) {
             if refiid_param == Some(idx) {
@@ -2859,7 +3026,7 @@ fn map_com_return(
 }
 
 /// Maps one Win32 `Apis` P/Invoke function.
-/// Returns `Ok(Ok((emitted_lines, single_handle_param_info)))` or `Ok(Err(skip_reason))`.
+/// Returns `Ok(Ok(MappedFunction))` or `Ok(Err(skip_reason))`.
 #[allow(clippy::too_many_arguments)]
 fn map_api_function(
     index: &Index<'_>,
@@ -2868,6 +3035,7 @@ fn map_api_function(
     tz_name: &str,
     caller_segs: &[String],
     type_plans: &BTreeMap<(String, String), TypePlan>,
+    struct_bodies: &BTreeMap<(String, String), Result<StructBody, String>>,
     all_modules: &BTreeSet<Vec<String>>,
 ) -> Result<Result<MappedFunction, String>, WinmdGenError> {
     let md = index.md.method_def(mrow)?;
@@ -2955,6 +3123,7 @@ fn map_api_function(
 
     // Map parameters, handling `[NativeArrayInfo(CountParamIndex = n)]` buffer/count pairing.
     let mut ts_params: Vec<String> = Vec::new();
+    let mut c_params: Vec<crate::abi::CType> = Vec::new();
     let mut count_attrs: Vec<String> = Vec::new();
     let mut absorbed_count_indices: BTreeSet<usize> = BTreeSet::new();
     let mut single_handle_param: Option<(String, String, bool)> = None;
@@ -2990,9 +3159,11 @@ fn map_api_function(
                 return Ok(Err("pointer without a length".to_owned()));
             }
             let ts_pos = ts_params.len() + 1;
+            c_params.push(crate::abi::CType::Ptr);
             if let Some(len_scalar) = can_absorb_count(idx, count_idx) {
                 absorbed_count_indices.insert(count_idx);
                 count_attrs.push(format!("@count({ts_pos}, {len_scalar})"));
+                c_params.push(scalar_c_type(len_scalar));
             } else {
                 count_attrs.push(format!("@count({ts_pos}, none)"));
             }
@@ -3007,9 +3178,11 @@ fn map_api_function(
             && buffer_element_scalar(elem_scalar)
         {
             let ts_pos = ts_params.len() + 1;
+            c_params.push(crate::abi::CType::Ptr);
             if let Some(len_scalar) = can_absorb_count(idx, count_idx) {
                 absorbed_count_indices.insert(count_idx);
                 count_attrs.push(format!("@count({ts_pos}, {len_scalar})"));
+                c_params.push(scalar_c_type(len_scalar));
             } else {
                 count_attrs.push(format!("@count({ts_pos}, none)"));
             }
@@ -3047,14 +3220,21 @@ fn map_api_function(
             is_const,
             caller_segs,
             type_plans,
+            struct_bodies,
             all_modules,
         )?;
         match mapped {
-            Ok(s) => ts_params.push(s),
+            Ok((s, c_ty)) => {
+                ts_params.push(s);
+                c_params.push(c_ty);
+            }
             Err(reason) => return Ok(Err(reason)),
         }
     }
 
+    if ts_params.len() > crate::syntax::MAX_NESTING {
+        return Ok(Err("too many parameters".to_owned()));
+    }
     if ts_params.is_empty() {
         ts_params.push("unit".to_owned());
     }
@@ -3067,9 +3247,10 @@ fn map_api_function(
         ret_opt,
         caller_segs,
         type_plans,
+        struct_bodies,
         all_modules,
     )?;
-    let ret_ty = match mapped_ret {
+    let (ret_ty, c_ret) = match mapped_ret {
         Ok(r) => r,
         Err(reason) => return Ok(Err(reason)),
     };
@@ -3093,6 +3274,11 @@ fn map_api_function(
     Ok(Ok(MappedFunction {
         lines,
         single_handle_param,
+        entry_point: entry_point.to_owned(),
+        c_signature: crate::abi::CSignature {
+            parameters: c_params,
+            result: c_ret,
+        },
     }))
 }
 
@@ -3120,26 +3306,34 @@ fn map_api_param(
     is_const: bool,
     caller_segs: &[String],
     type_plans: &BTreeMap<(String, String), TypePlan>,
+    struct_bodies: &BTreeMap<(String, String), Result<StructBody, String>>,
     all_modules: &BTreeSet<Vec<String>>,
-) -> Result<Result<String, String>, WinmdGenError> {
+) -> Result<Result<(String, crate::abi::CType), String>, WinmdGenError> {
     if let Some(s) = scalar_from_sig(ty) {
-        return Ok(Ok(s.to_owned()));
+        return Ok(Ok((s.to_owned(), scalar_c_type(s))));
     }
     match ty {
-        SigType::Bool => Ok(Ok("bool".to_owned())),
-        SigType::Ptr(inner) if matches!(**inner, SigType::Void) => Ok(Ok("i64".to_owned())),
+        SigType::Bool => Ok(Ok(("bool".to_owned(), crate::abi::CType::I32))),
+        SigType::Ptr(inner) if matches!(**inner, SigType::Void) => {
+            Ok(Ok(("i64".to_owned(), crate::abi::CType::I64)))
+        }
         SigType::ValueType(tdr) | SigType::Class(tdr) => {
             let Some((tns, tname)) = index.resolve_tdr(*tdr)? else {
                 return Ok(Err("unresolved parameter type".to_owned()));
             };
             match index.type_kind(&tns, &tname) {
-                Some(TypeKind::ScalarAlias(s)) => Ok(Ok((*s).to_owned())),
-                Some(TypeKind::Enum { underlying, .. }) => Ok(Ok((*underlying).to_owned())),
-                Some(TypeKind::Pwstr) if is_const => Ok(Ok(if is_opt {
-                    "Maybe<ref ZString>".to_owned()
-                } else {
-                    "ref ZString".to_owned()
-                })),
+                Some(TypeKind::ScalarAlias(s)) => Ok(Ok(((*s).to_owned(), scalar_c_type(s)))),
+                Some(TypeKind::Enum { underlying, .. }) => {
+                    Ok(Ok(((*underlying).to_owned(), scalar_c_type(underlying))))
+                }
+                Some(TypeKind::Pwstr) if is_const => Ok(Ok((
+                    if is_opt {
+                        "Maybe<ref ZString>".to_owned()
+                    } else {
+                        "ref ZString".to_owned()
+                    },
+                    crate::abi::CType::Ptr,
+                ))),
                 Some(TypeKind::Pwstr) => Ok(Err("pointer without a length".to_owned())),
                 Some(TypeKind::Pstr) => Ok(Err("ANSI variant; use the W function".to_owned())),
                 Some(TypeKind::Handle {
@@ -3157,19 +3351,28 @@ fn map_api_param(
                     } else {
                         q
                     };
-                    Ok(Ok(if is_opt {
-                        format!("Maybe<{inner}>")
-                    } else {
-                        inner
-                    }))
+                    Ok(Ok((
+                        if is_opt {
+                            format!("Maybe<{inner}>")
+                        } else {
+                            inner
+                        },
+                        crate::abi::CType::Ptr,
+                    )))
                 }
                 Some(TypeKind::Struct { .. }) => {
                     // W36: by-value `@c_layout` record argument.
-                    let Some(plan) = type_plans.get(&(tns, tname.clone())).filter(|p| p.emitted)
-                    else {
+                    let key = (tns, tname.clone());
+                    let Some(plan) = type_plans.get(&key).filter(|p| p.emitted) else {
                         return Ok(Err(format!("skipped struct {tname}")));
                     };
-                    Ok(Ok(qualify_type(caller_segs, plan, all_modules)?))
+                    let Some(Ok(body)) = struct_bodies.get(&key) else {
+                        return Ok(Err(format!("skipped struct {tname}")));
+                    };
+                    Ok(Ok((
+                        qualify_type(caller_segs, plan, all_modules)?,
+                        crate::abi::CType::ByValue(body.c_shape.clone()),
+                    )))
                 }
                 Some(TypeKind::Delegate { invoke_row, .. }) => {
                     match map_callback_sig(
@@ -3179,26 +3382,32 @@ fn map_api_param(
                         type_plans,
                         all_modules,
                     )? {
-                        Ok(sig_text) => Ok(Ok(format!("({sig_text})"))),
+                        Ok(sig_text) => Ok(Ok((format!("({sig_text})"), crate::abi::CType::Ptr))),
                         Err(reason) => Ok(Err(reason)),
                     }
                 }
-                Some(TypeKind::IUnknown) => Ok(Ok(if is_opt {
-                    "Maybe<ref Com.IUnknown>".to_owned()
-                } else {
-                    "ref Com.IUnknown".to_owned()
-                })),
+                Some(TypeKind::IUnknown) => Ok(Ok((
+                    if is_opt {
+                        "Maybe<ref Com.IUnknown>".to_owned()
+                    } else {
+                        "ref Com.IUnknown".to_owned()
+                    },
+                    crate::abi::CType::Ptr,
+                ))),
                 Some(TypeKind::ComInterface { .. }) => {
                     let Some(plan) = type_plans.get(&(tns, tname.clone())).filter(|p| p.emitted)
                     else {
                         return Ok(Err(format!("skipped interface {tname}")));
                     };
                     let q = qualify_type(caller_segs, plan, all_modules)?;
-                    Ok(Ok(if is_opt {
-                        format!("Maybe<ref {q}>")
-                    } else {
-                        format!("ref {q}")
-                    }))
+                    Ok(Ok((
+                        if is_opt {
+                            format!("Maybe<ref {q}>")
+                        } else {
+                            format!("ref {q}")
+                        },
+                        crate::abi::CType::Ptr,
+                    )))
                 }
                 Some(TypeKind::Skipped(reason)) => Ok(Err(reason.clone())),
                 _ => Ok(Err(format!("unsupported parameter type {tname}"))),
@@ -3208,7 +3417,7 @@ fn map_api_param(
             // `[Out]` scalar pointer -> `ref mut T`
             if let Some(s) = scalar_from_sig(inner) {
                 if is_out {
-                    return Ok(Ok(format!("ref mut {s}")));
+                    return Ok(Ok((format!("ref mut {s}"), crate::abi::CType::Ptr)));
                 }
                 return Ok(Err("pointer without a length".to_owned()));
             }
@@ -3217,10 +3426,13 @@ fn map_api_param(
             {
                 match index.type_kind(&tns, &tname) {
                     Some(TypeKind::ScalarAlias(s)) if is_out => {
-                        return Ok(Ok(format!("ref mut {s}")));
+                        return Ok(Ok((format!("ref mut {s}"), crate::abi::CType::Ptr)));
                     }
                     Some(TypeKind::Enum { underlying, .. }) if is_out => {
-                        return Ok(Ok(format!("ref mut {underlying}")));
+                        return Ok(Ok((
+                            format!("ref mut {underlying}"),
+                            crate::abi::CType::Ptr,
+                        )));
                     }
                     Some(TypeKind::Handle { local: false, .. }) if is_out => {
                         let Some(plan) =
@@ -3229,7 +3441,7 @@ fn map_api_param(
                             return Ok(Err(format!("unresolved handle {tname}")));
                         };
                         let q = qualify_type(caller_segs, plan, all_modules)?;
-                        return Ok(Ok(format!("ref mut {q}")));
+                        return Ok(Ok((format!("ref mut {q}"), crate::abi::CType::Ptr)));
                     }
                     Some(TypeKind::Struct { .. }) => {
                         let Some(plan) =
@@ -3244,14 +3456,17 @@ fn map_api_param(
                                     "out parameter of input-only struct {tname}"
                                 )));
                             }
-                            return Ok(Ok(format!("ref mut {q}")));
+                            return Ok(Ok((format!("ref mut {q}"), crate::abi::CType::Ptr)));
                         }
                         if is_in || is_const {
-                            return Ok(Ok(if is_opt {
-                                format!("Maybe<ref {q}>")
-                            } else {
-                                format!("ref {q}")
-                            }));
+                            return Ok(Ok((
+                                if is_opt {
+                                    format!("Maybe<ref {q}>")
+                                } else {
+                                    format!("ref {q}")
+                                },
+                                crate::abi::CType::Ptr,
+                            )));
                         }
                     }
                     Some(TypeKind::Skipped(reason)) => return Ok(Err(reason.clone())),
@@ -3270,24 +3485,29 @@ fn map_api_return(
     ret_opt: bool,
     caller_segs: &[String],
     type_plans: &BTreeMap<(String, String), TypePlan>,
+    struct_bodies: &BTreeMap<(String, String), Result<StructBody, String>>,
     all_modules: &BTreeSet<Vec<String>>,
-) -> Result<Result<String, String>, WinmdGenError> {
+) -> Result<Result<(String, crate::abi::CType), String>, WinmdGenError> {
     if matches!(ty, SigType::Void) {
-        return Ok(Ok("unit".to_owned()));
+        return Ok(Ok(("unit".to_owned(), crate::abi::CType::Void)));
     }
     if let Some(s) = scalar_from_sig(ty) {
-        return Ok(Ok(s.to_owned()));
+        return Ok(Ok((s.to_owned(), scalar_c_type(s))));
     }
     match ty {
-        SigType::Bool => Ok(Ok("bool".to_owned())),
-        SigType::Ptr(inner) if matches!(**inner, SigType::Void) => Ok(Ok("i64".to_owned())),
+        SigType::Bool => Ok(Ok(("bool".to_owned(), crate::abi::CType::I32))),
+        SigType::Ptr(inner) if matches!(**inner, SigType::Void) => {
+            Ok(Ok(("i64".to_owned(), crate::abi::CType::I64)))
+        }
         SigType::ValueType(tdr) => {
             let Some((tns, tname)) = index.resolve_tdr(*tdr)? else {
                 return Ok(Err("unresolved return type".to_owned()));
             };
             match index.type_kind(&tns, &tname) {
-                Some(TypeKind::ScalarAlias(s)) => Ok(Ok((*s).to_owned())),
-                Some(TypeKind::Enum { underlying, .. }) => Ok(Ok((*underlying).to_owned())),
+                Some(TypeKind::ScalarAlias(s)) => Ok(Ok(((*s).to_owned(), scalar_c_type(s)))),
+                Some(TypeKind::Enum { underlying, .. }) => {
+                    Ok(Ok(((*underlying).to_owned(), scalar_c_type(underlying))))
+                }
                 Some(TypeKind::Handle {
                     invalid_zero,
                     invalid_minus_one,
@@ -3304,20 +3524,26 @@ fn map_api_return(
                     };
                     let q = qualify_type(caller_segs, plan, all_modules)?;
                     if *invalid_zero || ret_opt {
-                        Ok(Ok(format!("Maybe<{q}>")))
+                        Ok(Ok((format!("Maybe<{q}>"), crate::abi::CType::Ptr)))
                     } else {
-                        Ok(Ok(q))
+                        Ok(Ok((q, crate::abi::CType::Ptr)))
                     }
                 }
                 Some(TypeKind::Struct { .. }) => {
-                    let Some(plan) = type_plans.get(&(tns, tname.clone())).filter(|p| p.emitted)
-                    else {
+                    let key = (tns, tname.clone());
+                    let Some(plan) = type_plans.get(&key).filter(|p| p.emitted) else {
+                        return Ok(Err(format!("skipped struct {tname}")));
+                    };
+                    let Some(Ok(body)) = struct_bodies.get(&key) else {
                         return Ok(Err(format!("skipped struct {tname}")));
                     };
                     if plan.input_only {
                         return Ok(Err(format!("input-only struct {tname} cannot be returned")));
                     }
-                    Ok(Ok(qualify_type(caller_segs, plan, all_modules)?))
+                    Ok(Ok((
+                        qualify_type(caller_segs, plan, all_modules)?,
+                        crate::abi::CType::ByValue(body.c_shape.clone()),
+                    )))
                 }
                 Some(TypeKind::Skipped(reason)) => Ok(Err(reason.clone())),
                 _ => Ok(Err(format!("unsupported return type {tname}"))),

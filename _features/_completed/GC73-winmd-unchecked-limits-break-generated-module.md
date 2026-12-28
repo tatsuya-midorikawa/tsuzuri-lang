@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | W27・A45・W14 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（生成した宣言の形を列挙して `check` にかけて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（表せない宣言を `W2002` で省くという文書の約束に合わせる） |
 | 影響 | `tsuzuri bindgen --winmd` の出力（x86-64 で確かめた。生成されるモジュールは AArch64 と共通） |
@@ -130,14 +130,29 @@ app/Shapes.tz:10:930: error[E0002]: too many function parameters
 
 ## 受け入れ条件
 
-- [ ] A〜D のどれでも、`bindgen` が問題の宣言（`FRAME_TABLE`、`FLAG`、`TransferReal`、`Wide`）の `W2002` を 1 つ出し、`check` が終了コード 0 で終わり、`OTHER` が残る。
-- [ ] A の本文の最後に挙げた 3 つの構造体（4,097 個の `i32`、2,049 個の `HWND`、入れ子）も `W2002` になり、`check` が通る。
-- [ ] 別の名前空間にある C の 2 つの関数、129 個の引数を持つ COM のメソッドのインターフェース、129 個の引数のコールバックの型も `W2002` になり、`check` が通る。C で省いた関数が `[RAIIFree]` の解放関数のとき、`Owned…` のラッパーを生成しない。
-- [ ] 次の対照は今と同じように生成され、`check` を通る: `long` が 4,000 個の配列を 2 つ持つ構造体、4,096 個の `i32` の構造体、2,048 個の `HWND` の構造体、`[Constant("-2147024891")]` の `HRESULT`、C の `HWND`・`long`・`ulong` の 3 つの関数、引数が 128 個の関数と COM のメソッドとコールバックの型、C の引数が 129 個で長さの引数を 1 つまとめる関数。
-- [ ] `tests/fixtures/winmd/api.txt` からの出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_ffi bindgen_winmd::` が通る。
+- [x] A〜D のどれでも、`bindgen` が問題の宣言（`FRAME_TABLE`、`FLAG`、`TransferReal`、`Wide`）の `W2002` を 1 つ出し、`check` が終了コード 0 で終わり、`OTHER` が残る。
+- [x] A の本文の最後に挙げた 3 つの構造体（4,097 個の `i32`、2,049 個の `HWND`、入れ子）も `W2002` になり、`check` が通る。
+- [x] 別の名前空間にある C の 2 つの関数、129 個の引数を持つ COM のメソッドのインターフェース、129 個の引数のコールバックの型も `W2002` になり、`check` が通る。C で省いた関数が `[RAIIFree]` の解放関数のとき、`Owned…` のラッパーを生成しない。
+- [x] 次の対照は今と同じように生成され、`check` を通る: `long` が 4,000 個の配列を 2 つ持つ構造体、4,096 個の `i32` の構造体、2,048 個の `HWND` の構造体、`[Constant("-2147024891")]` の `HRESULT`、C の `HWND`・`long`・`ulong` の 3 つの関数、引数が 128 個の関数と COM のメソッドとコールバックの型、C の引数が 129 個で長さの引数を 1 つまとめる関数。
+- [x] `tests/fixtures/winmd/api.txt` からの出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_ffi bindgen_winmd::` が通る。
 
 ## 対象外
 
 - `Maybe`・`Result`・`ZString`・`ExternAddr` という名前の型があると `check` が失敗すること。原因が名前の付け方にあり、C ヘッダーの生成でも起きるので、GD37 で直す。
 - 128 個の引数と 64 KiB の上限を上げること。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - A: `src/bindgen_winmd.rs` の `StructBody` に `value_bytes`（`Layouts::record` と同じくスカラー／`FnPtr` 16、`Maybe<…>` 32、固定長配列はバイト数を 16 の倍数に切り上げ、入れ子構造体は子 `StructBody.value_bytes`）と `c_shape` を追加し、合計が `MAX_VALUE_BYTES`（65536）を超える構造体を `struct exceeds 65536 bytes` で省くようにした。
+  - B: `emit_api_constant` の `[ConstantAttribute]` 解析に `format_constant_text_for_int_scalar` を導入し、符号付き／符号なしの全整数スカラー型（`i8`..`i64`・`i8u`..`i64u`）の厳密な範囲検査と `i128` オーバーフロー検出を名前割り当て前に行い、範囲外は `constant value out of range` で省くようにした。
+  - C: `MappedFunction` に `entry_point` と `crate::abi::CSignature`（吸収した `@count` 長さ引数と値渡し構造体の `c_shape` を含む）を追加し、モジュール・名前・行の順で最初の関数と `CSignature::mismatch` を比較し、`fn_by_win32_name` 登録・名前確定の前に不一致関数を `entry point has a different signature` で省くようにした。
+  - D: `map_api_function`（吸収した長さ引数を除いた生成引数数）、`map_com_interface_methods`（`effective_count`）、`map_callback_sig`（`sig.params.len()`）で `MAX_NESTING`（128）超過を `too many parameters` で省くようにした。
+- フィクスチャ・回帰テスト: `tests/fixtures/winmd/Limits.cs`・`tests/fixtures/winmd/Limits.winmd`・`tests/fixtures/winmd/README.md` を追加し、`tests/bindgen_winmd.rs` に `gc73_unchecked_limits_are_skipped_with_w2002_and_controls_check_cleanly`（`tsuzuri check --target x86_64-pc-windows-msvc` を含む）を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告なし
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi -E 'test(/bindgen_winmd::/)'`: 15 passed, 0 failed
+- 文書: 言語仕様の記述は修正後の動作と一致しているため変更不要。
+- 変更ファイル: `src/bindgen_winmd.rs`, `tests/bindgen_winmd.rs`, `tests/fixtures/winmd/Limits.cs`, `tests/fixtures/winmd/Limits.winmd`, `tests/fixtures/winmd/README.md`, `_features/_completed/GC73-winmd-unchecked-limits-break-generated-module.md`
