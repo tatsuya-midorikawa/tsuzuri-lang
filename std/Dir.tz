@@ -1,18 +1,12 @@
 private def list_with :: ref string -> Result<[string], Os.Error> = \path ->
-    match Os.encode path with
-    | Result.Error error -> Result.Error error
-    | Result.Ok name ->
-        match Os.__read 1i (ref name) with
-        | (0, bytes) -> Os.split_names (ref bytes)
-        | (status, _) -> Result.Error (Os.error_of_status status)
+    match Os.__read 1i path with
+    | (0, bytes) -> Os.split_names (ref bytes)
+    | (status, _) -> Result.Error (Os.error_of_status status)
 
 private def change :: own i32 -> ref string -> Result<unit, Os.Error> = \operation path ->
-    match Os.encode path with
-    | Result.Error error -> Result.Error error
-    | Result.Ok name ->
-        let nothing: [ubyte] = []
-        let status = Os.__write operation (ref name) (ref nothing)
-        if status == 0 then Result.Ok () else Result.Error (Os.error_of_status status)
+    let nothing: [ubyte] = []
+    let status = Os.__write operation path (ref nothing)
+    if status == 0 then Result.Ok () else Result.Error (Os.error_of_status status)
 
 /// Lists the names in a directory, without "." and "..", sorted by their UTF-8 bytes.
 /// A name that is not UTF-8 makes the whole call `InvalidEncoding`.
@@ -45,15 +39,12 @@ def make :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() -> c
 /// ```
 def rm :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() -> change 3i (ref path)) (IO.pure ())
 
-private def read_os :: own i32 -> ref utf8string -> (i64 * [ubyte]) = \operation name -> Os.__read operation name
+private def read_os :: own i32 -> ref string -> (i64 * [ubyte]) = \operation name -> Os.__read operation name
 
 private def is_directory :: ref string -> Result<bool, Os.Error> = \path ->
-    match Os.encode path with
-    | Result.Error error -> Result.Error error
-    | Result.Ok name ->
-        match read_os 5i (ref name) with
-        | (0, bytes) -> Result.Ok (bytes[0] == 1uy)
-        | (status, _) -> Result.Error (Os.error_of_status status)
+    match read_os 5i path with
+    | (0, bytes) -> Result.Ok (bytes[0] == 1uy)
+    | (status, _) -> Result.Error (Os.error_of_status status)
 
 private def is_windows_drive_relative :: ref string -> bool = \root ->
     if root.length != 2 then false
@@ -62,7 +53,7 @@ private def is_windows_drive_relative :: ref string -> bool = \root ->
         let is_letter = (first >= 65us && first <= 90us) || (first >= 97us && first <= 122us)
         if !is_letter || root[1] != 58us then false
         else
-            let empty = u8""
+            let empty = ""
             match read_os 2i (ref empty) with
             | (0, bytes) ->
                 if bytes.length < 2 then false

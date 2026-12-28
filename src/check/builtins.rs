@@ -1363,7 +1363,7 @@ impl Builtin {
                 let parameters = match self {
                     Self::OsRead => vec![
                         Concrete(Type::Integer(32, true)),
-                        Reference(Box::new(Concrete(Type::Utf8String)), false),
+                        Reference(Box::new(Concrete(Type::String)), false),
                     ],
                     Self::OsArgs | Self::OsVersion | Self::OsExecutablePath => {
                         vec![Concrete(Type::Unit)]
@@ -1375,7 +1375,7 @@ impl Builtin {
             Self::OsWrite => (
                 vec![
                     Concrete(Type::Integer(32, true)),
-                    Reference(Box::new(Concrete(Type::Utf8String)), false),
+                    Reference(Box::new(Concrete(Type::String)), false),
                     Reference(
                         Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
                         false,
@@ -1393,7 +1393,7 @@ impl Builtin {
                 (vec![Concrete(Type::I64)], Concrete(Type::I64), Vec::new())
             }
             Self::OsMap => (
-                vec![Reference(Box::new(Concrete(Type::Utf8String)), false)],
+                vec![Reference(Box::new(Concrete(Type::String)), false)],
                 BuiltinType::Tuple(vec![
                     Concrete(Type::I64),
                     Array(Box::new(Concrete(Type::Integer(8, false)))),
@@ -1440,14 +1440,14 @@ impl Builtin {
             Self::OsOpen => (
                 vec![
                     Concrete(Type::Integer(32, true)),
-                    Reference(Box::new(Concrete(Type::Utf8String)), false),
+                    Reference(Box::new(Concrete(Type::String)), false),
                 ],
                 Concrete(Type::I64),
                 Vec::new(),
             ),
             Self::OsSpawn => (
                 vec![
-                    Reference(Box::new(Concrete(Type::Utf8String)), false),
+                    Reference(Box::new(Concrete(Type::String)), false),
                     Reference(
                         Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
                         false,

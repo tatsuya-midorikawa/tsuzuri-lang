@@ -391,6 +391,24 @@ impl FunctionEmitter<'_, '_> {
         ))
     }
 
+    /// PM35: normalizes a borrowed `ref string` parameter (`ptr` to `%tz.string`) into
+    /// `(ptr data, i64 units, i32 is_wide)` once at the OS runtime boundary so C/WASI
+    /// transcodes directly into a small stack buffer without SSO tag coupling.
+    fn os_string_view(&mut self, slot_ptr: &str) -> (String, String, String) {
+        let text = self.value(format!("load %tz.string, ptr {slot_ptr}"));
+        let word = self.value(format!("extractvalue %tz.string {text}, 1"));
+        let data = self.string_data_from_ptr(slot_ptr, &text, &word);
+        let units = self.string_count(&Type::String, &word);
+        let is_wide = if self.marks_length(&Type::String) {
+            let marked = self.value(format!("and i64 {word}, {}", strings::LATIN1));
+            let wide_i1 = self.value(format!("icmp eq i64 {marked}, 0"));
+            self.value(format!("zext i1 {wide_i1} to i32"))
+        } else {
+            "1".to_owned()
+        };
+        (data, units, is_wide)
+    }
+
     /// The operating-system primitives of the standard `File`, `Dir`, `Env`, `Time`, and
     /// `Random` modules (E08). Each declares a C function that `src/runtime/os.c` defines,
     /// when the program reaches it. A status of 0 is success; otherwise it is
@@ -398,21 +416,21 @@ impl FunctionEmitter<'_, '_> {
     /// `Os.__open` returns a handle (not negative) or the negated status.
     pub(super) fn os_builtin(&mut self, builtin: Builtin, signature: &Type) -> String {
         let (name, parameters) = match builtin {
-            Builtin::OsRead => ("read", "ptr, i32, ptr, i64"),
+            Builtin::OsRead => ("read", "ptr, i32, ptr, i64, i32"),
             Builtin::OsArgs => ("args", "ptr"),
             Builtin::OsVersion => ("version", "ptr"),
             Builtin::OsExecutablePath => ("executable_path", "ptr"),
-            Builtin::OsWrite => ("write", "i32, ptr, i64, ptr, i64"),
+            Builtin::OsWrite => ("write", "i32, ptr, i64, i32, ptr, i64"),
             Builtin::OsRandom => ("random", "ptr, i64"),
             Builtin::OsClock => ("clock", "i32"),
             Builtin::OsSleep => ("sleep", "i64"),
-            Builtin::OsOpen => ("open", "i32, ptr, i64"),
+            Builtin::OsOpen => ("open", "i32, ptr, i64, i32"),
             Builtin::OsHandle => ("handle", "ptr, i32, i64, i64, ptr, i64"),
             Builtin::OsReadInto => ("read_into", "i64, ptr, i64"),
             Builtin::OsWriteSlice => ("write_slice", "i64, ptr, i64"),
             Builtin::OsClose => ("close", "i64"),
-            Builtin::OsSpawn => ("spawn", "ptr, ptr, i64, ptr, i64, ptr, i64"),
-            Builtin::OsMap => ("map", "ptr, ptr, i64"),
+            Builtin::OsSpawn => ("spawn", "ptr, ptr, i64, i32, ptr, i64, ptr, i64"),
+            Builtin::OsMap => ("map", "ptr, ptr, i64, i32"),
             Builtin::OsUnmap => ("unmap", "i64, i64"),
             _ => unreachable!(),
         };
@@ -433,22 +451,22 @@ impl FunctionEmitter<'_, '_> {
         let slot = owned.then(|| self.host_result_slot(&bytes));
         let call = match builtin {
             Builtin::OsRead | Builtin::OsOpen => {
-                let pointer = self.value("extractvalue %tz.utf8string %arg1, 0");
-                let length = self.value("extractvalue %tz.utf8string %arg1, 1");
+                let (pointer, units, is_wide) = self.os_string_view("%arg1");
                 if builtin == Builtin::OsOpen {
-                    format!("call i64 @tsuzuri_os_open(i32 %arg0, ptr {pointer}, i64 {length})")
+                    format!(
+                        "call i64 @tsuzuri_os_open(i32 %arg0, ptr {pointer}, i64 {units}, i32 {is_wide})"
+                    )
                 } else {
                     format!(
-                        "call i64 @tsuzuri_os_read(ptr {}, i32 %arg0, ptr {pointer}, i64 {length})",
+                        "call i64 @tsuzuri_os_read(ptr {}, i32 %arg0, ptr {pointer}, i64 {units}, i32 {is_wide})",
                         slot.as_ref().unwrap()
                     )
                 }
             }
             Builtin::OsMap => {
-                let pointer = self.value("extractvalue %tz.utf8string %arg0, 0");
-                let length = self.value("extractvalue %tz.utf8string %arg0, 1");
+                let (pointer, units, is_wide) = self.os_string_view("%arg0");
                 format!(
-                    "call i64 @tsuzuri_os_map(ptr {}, ptr {pointer}, i64 {length})",
+                    "call i64 @tsuzuri_os_map(ptr {}, ptr {pointer}, i64 {units}, i32 {is_wide})",
                     slot.as_ref().unwrap()
                 )
             }
@@ -488,10 +506,9 @@ impl FunctionEmitter<'_, '_> {
                         "call i64 @tsuzuri_os_handle(ptr {slot}, i32 %arg0, i64 %arg1, i64 %arg2, ptr {data_pointer}, i64 {data_length})"
                     )
                 } else {
-                    let pointer = self.value("extractvalue %tz.utf8string %arg1, 0");
-                    let length = self.value("extractvalue %tz.utf8string %arg1, 1");
+                    let (pointer, units, is_wide) = self.os_string_view("%arg1");
                     format!(
-                        "call i64 @tsuzuri_os_write(i32 %arg0, ptr {pointer}, i64 {length}, ptr {data_pointer}, i64 {data_length})"
+                        "call i64 @tsuzuri_os_write(i32 %arg0, ptr {pointer}, i64 {units}, i32 {is_wide}, ptr {data_pointer}, i64 {data_length})"
                     )
                 }
             }
@@ -510,14 +527,13 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             Builtin::OsSpawn => {
-                let program = self.value("extractvalue %tz.utf8string %arg0, 0");
-                let program_length = self.value("extractvalue %tz.utf8string %arg0, 1");
+                let (program, program_units, program_wide) = self.os_string_view("%arg0");
                 let arguments = self.value("extractvalue %tz.array %arg1, 0");
                 let arguments_length = self.value("extractvalue %tz.array %arg1, 1");
                 let input = self.value("extractvalue %tz.array %arg2, 0");
                 let input_length = self.value("extractvalue %tz.array %arg2, 1");
                 format!(
-                    "call i64 @tsuzuri_os_spawn(ptr {}, ptr {program}, i64 {program_length}, ptr {arguments}, i64 {arguments_length}, ptr {input}, i64 {input_length})",
+                    "call i64 @tsuzuri_os_spawn(ptr {}, ptr {program}, i64 {program_units}, i32 {program_wide}, ptr {arguments}, i64 {arguments_length}, ptr {input}, i64 {input_length})",
                     slot.as_ref().unwrap()
                 )
             }

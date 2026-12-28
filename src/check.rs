@@ -2123,7 +2123,7 @@ pub enum Builtin {
     DebugPrintString,
     IOReadLine,
     IOWrite,
-    /// `Os.__read :: i32 -> ref utf8string -> (i64 * [ubyte])` (E08): reads a file, a directory, the current directory, or an environment variable.
+    /// `Os.__read :: i32 -> ref string -> (i64 * [ubyte])` (E08, PM35): reads a file, a directory, the current directory, or an environment variable.
     OsRead,
     /// `Os.__args :: unit -> (i64 * [ubyte])`: the NUL-terminated command-line arguments after the program name.
     OsArgs,
@@ -2131,7 +2131,7 @@ pub enum Builtin {
     OsVersion,
     /// `Os.__executable_path :: unit -> (i64 * [ubyte])` (M15): the absolute path of the running executable.
     OsExecutablePath,
-    /// `Os.__write :: i32 -> ref utf8string -> ref [ubyte] -> i64`: writes a file, or creates or removes a file or directory.
+    /// `Os.__write :: i32 -> ref string -> ref [ubyte] -> i64` (PM35): writes a file, or creates or removes a file or directory.
     OsWrite,
     /// `Os.__random :: i64 -> (i64 * [ubyte])`: operating-system random bytes.
     OsRandom,
@@ -2139,7 +2139,7 @@ pub enum Builtin {
     OsClock,
     /// `Os.__sleep :: i64 -> i64`: sleeps for milliseconds.
     OsSleep,
-    /// `Os.__open :: i32 -> ref utf8string -> i64`: opens a file; a negative result is the negated error status.
+    /// `Os.__open :: i32 -> ref string -> i64` (PM35): opens a file; a negative result is the negated error status.
     OsOpen,
     /// `Os.__handle :: i32 -> i64 -> i64 -> ref [ubyte] -> (i64 * [ubyte])`: reads, writes, or flushes an open file.
     OsHandle,
@@ -2150,10 +2150,10 @@ pub enum Builtin {
     OsWriteSlice,
     /// `Os.__close :: i64 -> i64`: closes an open file.
     OsClose,
-    /// `Os.__spawn :: ref utf8string -> ref [ubyte] -> ref [ubyte] -> (i64 * [ubyte])`: runs a program without a
+    /// `Os.__spawn :: ref string -> ref [ubyte] -> ref [ubyte] -> (i64 * [ubyte])` (PM35): runs a program without a
     /// shell, given its NUL-terminated arguments and its input, and returns the encoded outcome.
     OsSpawn,
-    /// `Os.__map :: ref utf8string -> (i64 * [ubyte])` (NC11): maps a file read-only. The 16 bytes are the address
+    /// `Os.__map :: ref string -> (i64 * [ubyte])` (NC11, PM35): maps a file read-only. The 16 bytes are the address
     /// and the length of the mapping as little-endian `i64`s (0 and 0 for an empty file). Private to the std
     /// `TensorIO` module.
     OsMap,
