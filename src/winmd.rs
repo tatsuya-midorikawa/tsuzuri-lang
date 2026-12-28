@@ -390,7 +390,7 @@ pub enum ConstantValue {
 
 /// Decoded custom attribute argument value (II.23.3).
 #[derive(Clone, Debug, PartialEq)]
-pub enum AttrValue {
+pub enum AttrValue<'a> {
     Bool(bool),
     Char(u16),
     I1(i8),
@@ -403,14 +403,14 @@ pub enum AttrValue {
     U8(u64),
     R4(f32),
     R8(f64),
-    String(Option<String>),
-    Type(Option<String>),
+    String(Option<&'a str>),
+    Type(Option<&'a str>),
 }
 
-impl AttrValue {
-    pub fn as_str(&self) -> Option<&str> {
+impl<'a> AttrValue<'a> {
+    pub fn as_str(&self) -> Option<&'a str> {
         match self {
-            Self::String(Some(s)) => Some(s.as_str()),
+            Self::String(Some(s)) => Some(*s),
             _ => None,
         }
     }
@@ -460,26 +460,26 @@ impl AttrValue {
 
 /// Decoded custom attribute with full attribute name and fixed / named arguments.
 #[derive(Clone, Debug, PartialEq)]
-pub struct DecodedAttr {
-    pub namespace: String,
-    pub name: String,
-    pub fixed: Vec<AttrValue>,
-    pub named: Vec<(String, AttrValue)>,
+pub struct DecodedAttr<'a> {
+    pub namespace: &'a str,
+    pub name: &'a str,
+    pub fixed: Vec<AttrValue<'a>>,
+    pub named: Vec<(&'a str, AttrValue<'a>)>,
 }
 
-impl DecodedAttr {
+impl<'a> DecodedAttr<'a> {
     pub fn full_name(&self) -> String {
         if self.namespace.is_empty() {
-            self.name.clone()
+            self.name.to_owned()
         } else {
             format!("{}.{}", self.namespace, self.name)
         }
     }
 
-    pub fn named_arg(&self, name: &str) -> Option<&AttrValue> {
+    pub fn named_arg(&self, name: &str) -> Option<&AttrValue<'a>> {
         self.named
             .iter()
-            .find(|(k, _)| k == name)
+            .find(|(k, _)| *k == name)
             .map(|(_, value)| value)
     }
 
@@ -712,7 +712,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// CustomAttribute SerString (II.23.3): `0xFF` = null, otherwise compressed length + UTF-8 bytes.
-    fn ser_string(&mut self) -> Result<Option<String>, WinmdError> {
+    fn ser_string(&mut self) -> Result<Option<&'a str>, WinmdError> {
         let peek = *self
             .bytes
             .get(self.pos)
@@ -725,7 +725,7 @@ impl<'a> Cursor<'a> {
         let slice = self.take(len)?;
         let text = std::str::from_utf8(slice)
             .map_err(|_| WinmdError::new("custom attribute string is not valid UTF-8"))?;
-        Ok(Some(text.to_owned()))
+        Ok(Some(text))
     }
 }
 
@@ -2031,11 +2031,11 @@ impl Metadata {
         None
     }
 
-    fn decode_attr_value(
+    fn decode_attr_value<'a>(
         &self,
         ty: &SigType,
-        cur: &mut Cursor<'_>,
-    ) -> Result<AttrValue, WinmdError> {
+        cur: &mut Cursor<'a>,
+    ) -> Result<AttrValue<'a>, WinmdError> {
         match ty {
             SigType::Bool => Ok(AttrValue::Bool(cur.u8()? != 0)),
             SigType::Char => Ok(AttrValue::Char(cur.u16()?)),
@@ -2088,8 +2088,8 @@ impl Metadata {
             0x50 => Ok(SigType::Class(TypeDefOrRef::Null)), // System.Type
             0x55 => {
                 // Enum: SerString enum name, then value as enum underlying type (usually I4).
-                let enum_name = cur.ser_string()?.unwrap_or_default();
-                let short = enum_name.split(',').next().unwrap_or(&enum_name).trim();
+                let enum_name = cur.ser_string()?.unwrap_or("");
+                let short = enum_name.split(',').next().unwrap_or(enum_name).trim();
                 let underlying = self
                     .find_type_def_by_full_name(short)
                     .and_then(|row| self.enum_underlying_type(TypeDefOrRef::TypeDef(row)))
@@ -2118,14 +2118,27 @@ impl Metadata {
     pub fn custom_attributes_for(
         &self,
         parent: AttrParent,
-    ) -> Result<Vec<DecodedAttr>, WinmdError> {
+    ) -> Result<Vec<DecodedAttr<'_>>, WinmdError> {
+        self.custom_attributes_for_matching(parent, |_, _| true)
+    }
+
+    /// Decodes custom attributes attached to `parent` whose `(namespace, name)` satisfy `keep`.
+    /// Attributes rejected by `keep` skip constructor-signature and blob decoding completely.
+    pub fn custom_attributes_for_matching<'a>(
+        &'a self,
+        parent: AttrParent,
+        mut keep: impl FnMut(&str, &str) -> bool,
+    ) -> Result<Vec<DecodedAttr<'a>>, WinmdError> {
         let Some(indices) = self.attrs_by_parent.get(&parent) else {
             return Ok(Vec::new());
         };
-        let mut out = Vec::with_capacity(indices.len());
+        let mut out = Vec::new();
         for &idx in indices {
             let row = &self.custom_attributes[idx];
             let (ns, name, sig_blob) = self.attr_ctor_info(row.ctor)?;
+            if !keep(ns, name) {
+                continue;
+            }
             let sig = self.decode_method_sig(sig_blob)?;
             let blob = self.blob(row.value)?;
             if blob.is_empty() {
@@ -2135,8 +2148,8 @@ impl Metadata {
                     ));
                 }
                 out.push(DecodedAttr {
-                    namespace: ns.to_owned(),
-                    name: name.to_owned(),
+                    namespace: ns,
+                    name,
                     fixed: Vec::new(),
                     named: Vec::new(),
                 });
@@ -2173,8 +2186,8 @@ impl Metadata {
                 return Err(WinmdError::new("trailing bytes in custom attribute blob"));
             }
             out.push(DecodedAttr {
-                namespace: ns.to_owned(),
-                name: name.to_owned(),
+                namespace: ns,
+                name,
                 fixed,
                 named,
             });

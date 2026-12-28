@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | W27 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（正しい C# から作ったメタデータを読ませて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（壊れていないファイルを受理し、言語と出力は変えない） |
 | 影響 | `tsuzuri bindgen --winmd`。一覧にない型に付いた属性でも起きる |
@@ -121,12 +121,27 @@ winmd Note.winmd Note.cs
 
 ## 受け入れ条件
 
-- [ ] `Tags.cs` と表の 3 つの形のどれでも、`bindgen` が警告なしに終了コード 0 で終わり、`Wanted.tz` に `const WANTED: i32u = 7i32u` がある。
-- [ ] B の 8,000 行・100,000 バイトのファイルで、`Vendor.Note` でも `RAIIFreeAttribute` でも、最大常駐メモリが 50 MB 以下になる（手元で 1 回測る。CI の条件にはしない）。
-- [ ] 表にある属性の blob が壊れたファイルは、今と同じように `E2002` になる（`tests/bindgen_winmd.rs` の `rejects_truncated_and_corrupted_input`）。
-- [ ] `tests/fixtures/winmd/api.txt` からの出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_ffi bindgen_winmd::` が通る。
+- [x] `Tags.cs` と表の 3 つの形のどれでも、`bindgen` が警告なしに終了コード 0 で終わり、`Wanted.tz` に `const WANTED: i32u = 7i32u` がある。
+- [x] B の 8,000 行・100,000 バイトのファイルで、`Vendor.Note` でも `RAIIFreeAttribute` でも、最大常駐メモリが 50 MB 以下になる（手元で 1 回測る。CI の条件にはしない）。
+- [x] 表にある属性の blob が壊れたファイルは、今と同じように `E2002` になる（`tests/bindgen_winmd.rs` の `rejects_truncated_and_corrupted_input`）。
+- [x] `tests/fixtures/winmd/api.txt` からの出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_ffi bindgen_winmd::` が通る。
 
 ## 対象外
 
 - 一覧から届く型だけを分類する変更。上の修正で、使わない属性は読まれなくなる。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/winmd.rs` の `DecodedAttr<'a>`・`AttrValue<'a>`・`Cursor<'a>::ser_string` をメタデータの文字列／blob ヒープからの借用（`&'a str`）へ変更し、カスタム属性の文字列複製をなくした。
+  - `Metadata::custom_attributes_for_matching` を追加し、コールバックが偽を返した属性はコンストラクター署名と blob の復号を丸ごと飛ばすようにした（`custom_attributes_for` は互換維持）。
+  - `src/bindgen_winmd.rs` に生成器が読む 16 属性の `(namespace, name)` 表 `KNOWN_WINMD_ATTRS` と `read_winmd_attrs` を追加し、すべての属性読み取りを経由させ、`attr_is` の `debug_assert!` で表漏れを防ぐようにした。
+- フィクスチャ・回帰テスト: `tests/fixtures/winmd/ForeignAttributes.cs`・`tests/fixtures/winmd/ForeignAttributes.winmd`・`tests/fixtures/winmd/README.md` を追加し、`tests/bindgen_winmd.rs` に `gc75_skips_unused_foreign_attributes_without_decoding` を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告なし
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi -E 'test(/bindgen_winmd::/)'`: 13 passed, 0 failed（`rejects_truncated_and_corrupted_input` を含む）
+  - 最大常駐メモリ（`/usr/bin/time -l`、8,000 行・100,000 バイト共有 blob）: `Vendor.Note` 6.3 MB（6,602,752 bytes）、`RAIIFreeAttribute` 7.2 MB（7,503,872 bytes）（いずれも 50 MB 以下）
+- 文書: 言語仕様の変更なし。
+- 変更ファイル: `src/winmd.rs`, `src/bindgen_winmd.rs`, `tests/bindgen_winmd.rs`, `tests/fixtures/winmd/ForeignAttributes.cs`, `tests/fixtures/winmd/ForeignAttributes.winmd`, `tests/fixtures/winmd/README.md`, `_features/_completed/GC75-winmd-decodes-unused-attributes.md`

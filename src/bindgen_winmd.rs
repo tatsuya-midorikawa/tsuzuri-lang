@@ -325,15 +325,51 @@ const WIN32_META_NS: &str = "Windows.Win32.Foundation.Metadata";
 const INTEROP_NS: &str = "System.Runtime.InteropServices";
 const COMPILER_NS: &str = "System.Runtime.CompilerServices";
 
-fn attr_is(attr: &DecodedAttr, namespace: &str, name: &str) -> bool {
+/// Exhaustive table of `(namespace, name)` custom attributes consumed by `bindgen_winmd`.
+/// Any other attribute is skipped without decoding its signature or blob (GC75).
+const KNOWN_WINMD_ATTRS: &[(&str, &str)] = &[
+    (WIN32_META_NS, "SupportedArchitectureAttribute"),
+    (WIN32_META_NS, "GuidAttribute"),
+    (WIN32_META_NS, "NativeTypedefAttribute"),
+    (WIN32_META_NS, "InvalidHandleValueAttribute"),
+    (WIN32_META_NS, "RAIIFreeAttribute"),
+    (WIN32_META_NS, "NativeBitfieldAttribute"),
+    (WIN32_META_NS, "FlexibleArrayAttribute"),
+    (WIN32_META_NS, "NativeArrayInfoAttribute"),
+    (WIN32_META_NS, "ConstantAttribute"),
+    (WIN32_META_NS, "ConstAttribute"),
+    (WIN32_META_NS, "ComOutPtrAttribute"),
+    (WIN32_META_NS, "MemorySizeAttribute"),
+    (WIN32_META_NS, "NullNullTerminatedAttribute"),
+    (WIN32_META_NS, "AnsiAttribute"),
+    (INTEROP_NS, "UnmanagedFunctionPointerAttribute"),
+    (COMPILER_NS, "FixedBufferAttribute"),
+];
+
+fn is_known_winmd_attr(namespace: &str, name: &str) -> bool {
+    KNOWN_WINMD_ATTRS.contains(&(namespace, name))
+}
+
+fn read_winmd_attrs<'a>(
+    md: &'a Metadata,
+    parent: AttrParent,
+) -> Result<Vec<DecodedAttr<'a>>, WinmdGenError> {
+    Ok(md.custom_attributes_for_matching(parent, is_known_winmd_attr)?)
+}
+
+fn attr_is(attr: &DecodedAttr<'_>, namespace: &str, name: &str) -> bool {
+    debug_assert!(
+        is_known_winmd_attr(namespace, name),
+        "winmd attribute {namespace}.{name} is not listed in KNOWN_WINMD_ATTRS"
+    );
     attr.namespace == namespace && attr.name == name
 }
 
-fn is_win32_attr(attr: &DecodedAttr, name: &str) -> bool {
+fn is_win32_attr(attr: &DecodedAttr<'_>, name: &str) -> bool {
     attr_is(attr, WIN32_META_NS, name)
 }
 
-fn supported_arch_mask(attrs: &[DecodedAttr]) -> Option<i64> {
+fn supported_arch_mask(attrs: &[DecodedAttr<'_>]) -> Option<i64> {
     for attr in attrs {
         if is_win32_attr(attr, "SupportedArchitectureAttribute")
             && let Some(first) = attr.fixed.first()
@@ -345,7 +381,7 @@ fn supported_arch_mask(attrs: &[DecodedAttr]) -> Option<i64> {
     None
 }
 
-fn supports_x64_and_arm64(attrs: &[DecodedAttr]) -> bool {
+fn supports_x64_and_arm64(attrs: &[DecodedAttr<'_>]) -> bool {
     match supported_arch_mask(attrs) {
         None => true,
         Some(mask) => (mask & ARCH_BOTH_64) == ARCH_BOTH_64,
@@ -468,7 +504,7 @@ impl<'a> Index<'a> {
         // Pick the single definition covering both x64 and Arm64 if multiple architecture variants exist.
         let mut matching = Vec::new();
         for &row in rows {
-            let attrs = self.md.custom_attributes_for(AttrParent::type_def(row))?;
+            let attrs = read_winmd_attrs(self.md, AttrParent::type_def(row))?;
             if supports_x64_and_arm64(&attrs) {
                 matching.push((row, attrs));
             }
@@ -688,7 +724,7 @@ impl<'a> Index<'a> {
                     "union (no union layout in Tsuzuri)".to_owned(),
                 ));
             }
-            let fattrs = self.md.custom_attributes_for(AttrParent::field(frow))?;
+            let fattrs = read_winmd_attrs(self.md, AttrParent::field(frow))?;
             if fattrs
                 .iter()
                 .any(|a| is_win32_attr(a, "NativeBitfieldAttribute"))
@@ -915,7 +951,7 @@ fn collect_closure(
                         if f.flags & FIELD_ATTR_STATIC != 0 {
                             continue;
                         }
-                        let fattrs = index.md.custom_attributes_for(AttrParent::field(frow))?;
+                        let fattrs = read_winmd_attrs(index.md, AttrParent::field(frow))?;
                         if fattrs
                             .iter()
                             .any(|a| attr_is(a, COMPILER_NS, "FixedBufferAttribute"))
@@ -1139,7 +1175,7 @@ fn as_pointer(ty: &SigType) -> Option<&SigType> {
 }
 
 /// Extracts `NativeArrayInfoAttribute.CountParamIndex` (0-based parameter index).
-fn native_array_count_param(attrs: &[DecodedAttr]) -> Option<usize> {
+fn native_array_count_param(attrs: &[DecodedAttr<'_>]) -> Option<usize> {
     for attr in attrs {
         if is_win32_attr(attr, "NativeArrayInfoAttribute")
             && let Some(val) = attr.named_arg("CountParamIndex").and_then(|v| v.as_i64())
@@ -1151,7 +1187,7 @@ fn native_array_count_param(attrs: &[DecodedAttr]) -> Option<usize> {
     None
 }
 
-fn has_win32_attr(attrs: &[DecodedAttr], short: &str) -> bool {
+fn has_win32_attr(attrs: &[DecodedAttr<'_>], short: &str) -> bool {
     attrs.iter().any(|a| is_win32_attr(a, short))
 }
 
@@ -1962,7 +1998,7 @@ fn emit_api_constant(
         return Ok(Err("non-identifier constant name".to_owned()));
     }
     let f = index.md.field(frow)?;
-    let fattrs = index.md.custom_attributes_for(AttrParent::field(frow))?;
+    let fattrs = read_winmd_attrs(index.md, AttrParent::field(frow))?;
     if !supports_x64_and_arm64(&fattrs) {
         return Ok(Err("architecture-specific layout".to_owned()));
     }
@@ -2163,7 +2199,7 @@ fn map_struct_fields(
         if !ascii_identifier(raw_name) {
             return Ok(Err("non-identifier field name".to_owned()));
         }
-        let fattrs = index.md.custom_attributes_for(AttrParent::field(frow))?;
+        let fattrs = read_winmd_attrs(index.md, AttrParent::field(frow))?;
         let is_const = has_win32_attr(&fattrs, "ConstAttribute");
 
         // C# `fixed T name[N]` compiles to `[FixedBufferAttribute(typeof(T), N)]`.
@@ -2173,7 +2209,7 @@ fn map_struct_fields(
         {
             let elem_name = fb.fixed.first().and_then(|v| match v {
                 crate::winmd::AttrValue::Type(Some(s))
-                | crate::winmd::AttrValue::String(Some(s)) => Some(s.as_str()),
+                | crate::winmd::AttrValue::String(Some(s)) => Some(*s),
                 _ => None,
             });
             let len = fb.fixed.get(1).and_then(|v| v.as_i64());
@@ -2332,19 +2368,19 @@ fn map_struct_field_type(
     }
 }
 
-struct ParamMeta {
+struct ParamMeta<'a> {
     flags: u16,
-    attrs: Vec<DecodedAttr>,
+    attrs: Vec<DecodedAttr<'a>>,
 }
 
-fn collect_param_meta(
-    md: &Metadata,
+fn collect_param_meta<'a>(
+    md: &'a Metadata,
     method_row: u32,
-) -> Result<BTreeMap<usize, ParamMeta>, WinmdGenError> {
+) -> Result<BTreeMap<usize, ParamMeta<'a>>, WinmdGenError> {
     let mut map = BTreeMap::new();
     for prow in md.method_def_param_range(method_row)? {
         let p = md.param(prow)?;
-        let attrs = md.custom_attributes_for(AttrParent::param(prow))?;
+        let attrs = read_winmd_attrs(md, AttrParent::param(prow))?;
         map.insert(
             usize::from(p.sequence),
             ParamMeta {
@@ -2421,9 +2457,7 @@ fn map_com_interface_methods(
         if !ascii_identifier(raw_name) {
             return Ok(Err("non-identifier COM method name".to_owned()));
         }
-        let mattrs = index
-            .md
-            .custom_attributes_for(AttrParent::method_def(mrow))?;
+        let mattrs = read_winmd_attrs(index.md, AttrParent::method_def(mrow))?;
         if !supports_x64_and_arm64(&mattrs) {
             return Ok(Err(format!(
                 "COM method {raw_name}: architecture-specific layout"
@@ -2551,7 +2585,7 @@ fn map_com_interface_methods(
 fn map_com_param(
     index: &Index<'_>,
     ty: &SigType,
-    meta: Option<&ParamMeta>,
+    meta: Option<&ParamMeta<'_>>,
     caller_segs: &[String],
     type_plans: &BTreeMap<(String, String), TypePlan>,
     all_modules: &BTreeSet<Vec<String>>,
@@ -2745,9 +2779,7 @@ fn map_api_function(
     all_modules: &BTreeSet<Vec<String>>,
 ) -> Result<Result<MappedFunction, String>, WinmdGenError> {
     let md = index.md.method_def(mrow)?;
-    let mattrs = index
-        .md
-        .custom_attributes_for(AttrParent::method_def(mrow))?;
+    let mattrs = read_winmd_attrs(index.md, AttrParent::method_def(mrow))?;
     if !supports_x64_and_arm64(&mattrs) {
         return Ok(Err("architecture-specific layout".to_owned()));
     }

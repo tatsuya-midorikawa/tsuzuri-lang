@@ -1047,3 +1047,26 @@ fn gc74_arch_filtered_constants_and_skipped_functions_do_not_claim_names() {
         "expected colliding non-skipped open_path to become open_path_2:\n{unattr_probe}"
     );
 }
+
+#[test]
+fn gc75_skips_unused_foreign_attributes_without_decoding() {
+    const FOREIGN_WINMD: &[u8] = include_bytes!("fixtures/winmd/ForeignAttributes.winmd");
+    let md = Metadata::read(FOREIGN_WINMD).expect("valid ForeignAttributes.winmd");
+    let info = WinmdHeaderInfo {
+        winmd_name: "ForeignAttributes.winmd",
+        winmd_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        api_name: "api.txt",
+        api_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    };
+    let generated = generate_winmd(&md, "WANTED\n", &info).expect("generate wanted");
+    assert!(
+        generated.skipped.is_empty(),
+        "expected no W2002 skips, got: {:?}",
+        generated.skipped
+    );
+    let wanted = &generated.files["Wanted.tz"];
+    assert!(
+        wanted.contains("const WANTED: i32u = 7i32u\n"),
+        "expected WANTED constant in Wanted.tz:\n{wanted}"
+    );
+}

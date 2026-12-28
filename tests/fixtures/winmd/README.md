@@ -22,4 +22,10 @@ To regenerate `Arch.winmd` (GC74) with `csc.exe` on Windows (then align the dupl
 perl -pi -e 's/ALIGN_OF_B/ALIGN_OF_A/' tests/fixtures/winmd/Arch.winmd
 ```
 
+To regenerate `ForeignAttributes.winmd` (GC75) with `csc.exe` on Windows:
+
+```powershell
+& "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /unsafe /out:tests\fixtures\winmd\ForeignAttributes.winmd tests\fixtures\winmd\ForeignAttributes.cs
+```
+
 Then update `FIXTURE_SHA256` in `tests/bindgen_winmd.rs` if `Fixture.cs` changed.
