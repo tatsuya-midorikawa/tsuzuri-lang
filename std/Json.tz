@@ -4212,18 +4212,43 @@ def write_text :: ref string -> own Writer -> Result<Writer, Error> = \text writ
         Result.Ok (wrote ready.containers bytes)
     | Result.Error error -> Result.Error error
 
-/// Writes a whole value as `to_utf8` writes it.
+private def rec deeper_than :: own i64 -> ref Value -> bool = \room value ->
+    match value with
+    | Items items ->
+        if room <= 0 then true
+        else
+            let mut deep = false
+            let mut index = 0
+            while !deep && index < items.length do
+                if deeper_than (room - 1) (ref items[index]) then deep = true
+                index = index + 1
+            deep
+    | Object members ->
+        if room <= 0 then true
+        else
+            let mut deep = false
+            let mut index = 0
+            while !deep && index < members.length do
+                match members[index] with
+                | (_, item) -> if deeper_than (room - 1) item then deep = true
+                index = index + 1
+            deep
+    | _ -> false
+
+/// Writes a whole value as `to_utf8` writes it. A value whose nesting together with the open arrays and
+/// objects exceeds 128 gives `TooDeep` at the end of the output.
 ///
 /// ```tsuzuri run=[1,{"a":null}]
 /// let value = Json.parse u8"[1, {\"a\": null}]" |> Result.get
 /// Json.writer () |> Json.put_raw value |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def put_raw :: ref Value -> own Writer -> Result<Writer, Error> = \value writer ->
-    match value_slot writer with
-    | Result.Ok ready ->
-        let bytes = emit_value ready.bytes value
-        Result.Ok (wrote ready.containers bytes)
-    | Result.Error error -> Result.Error error
+    if deeper_than (128 - Vec.len (ref writer.containers)) value then Result.Error (failure TooDeep (Vec.len (ref writer.bytes))) else
+        match value_slot writer with
+        | Result.Ok ready ->
+            let bytes = emit_value ready.bytes value
+            Result.Ok (wrote ready.containers bytes)
+        | Result.Error error -> Result.Error error
 
 /// Writes the key of the next member of the innermost open object, with its `,` and `:`.
 ///

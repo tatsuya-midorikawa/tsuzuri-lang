@@ -1561,3 +1561,76 @@ test "Cbor.decode reports earlier duplicate key before value, later-member, or n
 "#;
     runs_everywhere(source, 1);
 }
+
+#[test]
+fn json_put_raw_enforces_depth_limit() {
+    let source = r#"
+def nest_arrays :: own i64 -> Json.Value = \depth ->
+    let mut value = Json.Items []
+    for _i in 1 ..< depth do value = Json.Items [value]
+    value
+
+def nest_objects :: own i64 -> Json.Value = \depth ->
+    let mut value = Json.Object []
+    for _i in 1 ..< depth do value = Json.Object [("a", value)]
+    value
+
+def open_arrays :: own i64 -> Result<Json.Writer, Json.Error> = \count ->
+    let mut state: Result<Json.Writer, Json.Error> = Ok (Json.writer ())
+    for _i in 0 ..< count do state = Result.bind Json.open_array state
+    state
+
+def finish_arrays :: own Result<Json.Writer, Json.Error> -> own i64 -> Result<utf8string, Json.Error> = \start count ->
+    let mut state = start
+    for _i in 0 ..< count do state = Result.bind Json.close_array state
+    Result.bind Json.finish state
+
+test "Json.put_raw rejects values whose combined nesting exceeds 128" =
+    let empty = Json.Items []
+    let r127 = finish_arrays (Result.bind (Json.put_raw (ref empty)) (open_arrays 127)) 127
+    let ok127 = match r127 with
+        | Ok text -> text.length == 256 && Result.is_ok (ref (Json.parse (ref text)))
+        | Error _ -> false
+    let r128_scalar = finish_arrays (Result.bind (Json.put_raw (ref (Json.Bool true))) (open_arrays 128)) 128
+    let ok128_scalar = match r128_scalar with
+        | Ok text -> text.length == 260 && Result.is_ok (ref (Json.parse (ref text)))
+        | Error _ -> false
+    let r128_open = finish_arrays (Result.bind Json.open_array (open_arrays 128)) 129
+    let ok128_open = r128_open == Error (Json.Error { kind: Json.TooDeep, offset: 128 })
+    let r128_empty = finish_arrays (Result.bind (Json.put_raw (ref empty)) (open_arrays 128)) 128
+    let ok128_empty = r128_empty == Error (Json.Error { kind: Json.TooDeep, offset: 128 })
+
+    let arr128 = nest_arrays 128
+    let arr129 = nest_arrays 129
+    let obj128 = nest_objects 128
+    let obj129 = nest_objects 129
+    let root_arr128 = Json.writer () |> Json.put_raw (ref arr128) |> Result.bind Json.finish
+    let ok_root_arr128 = match root_arr128 with
+        | Ok text -> Result.is_ok (ref (Json.parse (ref text)))
+        | Error _ -> false
+    let root_arr129 = Json.writer () |> Json.put_raw (ref arr129) |> Result.bind Json.finish
+    let ok_root_arr129 = root_arr129 == Error (Json.Error { kind: Json.TooDeep, offset: 0 })
+    let root_obj128 = Json.writer () |> Json.put_raw (ref obj128) |> Result.bind Json.finish
+    let ok_root_obj128 = match root_obj128 with
+        | Ok text -> Result.is_ok (ref (Json.parse (ref text)))
+        | Error _ -> false
+    let root_obj129 = Json.writer () |> Json.put_raw (ref obj129) |> Result.bind Json.finish
+    let ok_root_obj129 = root_obj129 == Error (Json.Error { kind: Json.TooDeep, offset: 0 })
+
+    let arr127 = nest_arrays 127
+    let payload_key = "payload"
+    let payload127 = Json.writer () |> Json.open_object |> Result.bind (Json.write_key (ref payload_key))
+        |> Result.bind (Json.put_raw (ref arr127)) |> Result.bind Json.close_object |> Result.bind Json.finish
+    let ok_payload127 = match payload127 with
+        | Ok text -> Result.is_ok (ref (Json.parse (ref text)))
+        | Error _ -> false
+    let payload128 = Json.writer () |> Json.open_object |> Result.bind (Json.write_key (ref payload_key))
+        |> Result.bind (Json.put_raw (ref arr128)) |> Result.bind Json.close_object |> Result.bind Json.finish
+    let ok_payload128 = payload128 == Error (Json.Error { kind: Json.TooDeep, offset: 11 })
+
+    Test.is_true (ok127 && ok128_scalar && ok128_open && ok128_empty
+        && ok_root_arr128 && ok_root_arr129 && ok_root_obj128 && ok_root_obj129
+        && ok_payload127 && ok_payload128)
+"#;
+    runs_everywhere(source, 1);
+}

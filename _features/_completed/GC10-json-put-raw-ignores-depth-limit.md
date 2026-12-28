@@ -7,10 +7,10 @@
 | 優先度 | P3（入れ子が 128 段を超える値を書いたときだけ起きる。メモリ安全性の問題はない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
+| 後続 | [PW26](../../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | D08 |
-| 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 親 | [PW26](../../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（標準ライブラリの直列化のコードを読んで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様に書かれた `TooDeep` の検査を足す修正） |
 | 影響 | `Json.put_raw`。すべてのバックエンド（std のコードの誤り） |
@@ -73,11 +73,25 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` の 4 行目が `json: nesting deeper than 128 at byte 128` になり、1〜3 行目は変わらない（`-O0`・`-O3`・`--backend fast`）。
-- [ ] 何も開いていないライタに、128 段の配列を `put_raw` で書くと `Ok` で、`Json.parse` が読める。129 段では位置 0 の `TooDeep` になる。
-- [ ] `{"payload":` の後に `put_raw` で書く値が 127 段なら `Ok`、128 段なら位置 11 の `TooDeep` になる。
-- [ ] `node tests/json.mjs target/debug/tsuzuri` と `cargo nextest run --locked --test suite_stdlib json::` が通る。
+- [x] `Main.tz` の 4 行目が `json: nesting deeper than 128 at byte 128` になり、1〜3 行目は変わらない（`-O0`・`-O3`・`--backend fast`）。
+- [x] 何も開いていないライタに、128 段の配列を `put_raw` で書くと `Ok` で、`Json.parse` が読める。129 段では位置 0 の `TooDeep` になる。
+- [x] `{"payload":` の後に `put_raw` で書く値が 127 段なら `Ok`、128 段なら位置 11 の `TooDeep` になる。
+- [x] `node tests/json.mjs target/debug/tsuzuri` と `cargo nextest run --locked --test suite_stdlib json::` が通る。
 
 ## 対象外
 
 - `Json.to_utf8`・`Json.serialize`・`Json.encode_utf8`・`Cbor.serialize` の段数。仕様は、これらに上限を約束していない。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `std/Json.tz`: 値の入れ子が `room` 段を超えるかを判定する `private def rec deeper_than :: own i64 -> ref Value -> bool`（`room <= 0` で即座に打ち切り、最大 129 段まで再帰）を追加し、`put_raw` で `value_slot` の前に `deeper_than (128 - Vec.len (ref writer.containers)) value` を検査して `TooDeep`（位置 `Vec.len (ref writer.bytes)`）を返すように修正。`put_raw` の doc コメントに 128 段上限と `TooDeep` の説明を追記。
+  - `tests/json.rs`: `json_put_raw_enforces_depth_limit` を追加（`runs_everywhere` で native・wasm32 の `-O0`・`-O3` 実行。127/128 段オープン配列＋`[]`/`true`/`open_array`、空ライタでの 128/129 段配列・オブジェクト、`{"payload":` 後の 127/128 段配列の境界値）。
+- 検証:
+  - `cargo fmt --all -- --check`: PASS
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `cargo nextest run --locked --test suite_stdlib json::`: 25/25 PASS
+  - `node tests/json.mjs target/debug/tsuzuri`: PASS（299 inputs, 3129 checks; native & WASM at `-O0` and `-O3`）
+  - 再現プログラム `Main.tz` を `-O0`・`-O3`・`--backend fast` で実行し、4 行目が `json: nesting deeper than 128 at byte 128`、1〜3 行目が不変であることを確認。
+- 仕様・`tsuzuri-docs`: 言語仕様（`docs/language/05-control-and-expressions.md`）は変更なし。`tsuzuri-docs` の Json ページの「129 段目の開始は `TooDeep` として検出されます」に `put_raw` も含む旨の同期更新が必要。
+- 変更ファイル: `std/Json.tz`, `tests/json.rs`, `_features/_completed/GC10-json-put-raw-ignores-depth-limit.md`。
