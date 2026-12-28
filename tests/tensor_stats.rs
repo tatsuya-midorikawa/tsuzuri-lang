@@ -198,6 +198,28 @@ test "cumulative_diff_convolve_interp" =
     assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Same (ref sv) (ref kv)) == [2.0, 3.5, 3.0])
     assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Valid (ref sv) (ref kv)) == [3.5])
 
+    // GB68: correlate Same with shorter even-length left matches np.correlate reversal symmetry
+    let c_short = Tensor.of_array [2] [2, 3]
+    let c_long = Tensor.of_array [3] [1, 100, 10000]
+    let csv = Tensor.view (ref c_short)
+    let clv = Tensor.view (ref c_long)
+    assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Full (ref csv) (ref clv)) == [20000, 30200, 302, 3])
+    assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Full (ref clv) (ref csv)) == [3, 302, 30200, 20000])
+    assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Same (ref csv) (ref clv)) == [30200, 302, 3])
+    assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Same (ref clv) (ref csv)) == [3, 302, 30200])
+    assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Valid (ref csv) (ref clv)) == [30200, 302])
+    assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Valid (ref clv) (ref csv)) == [302, 30200])
+    for m in 1i64 ..= 6 do
+        for n in 1i64 ..= 6 do
+            if m != n || m % 2 == 1 then
+                let a = Tensor.init [m] (\i -> i + 2)
+                let v = Tensor.init [n] (\i -> 10 * i + 1)
+                let av = Tensor.view (ref a)
+                let vv = Tensor.view (ref v)
+                let fwd = Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Same (ref av) (ref vv))
+                let bwd = Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Same (ref vv) (ref av))
+                assert (fwd == Array.rev (ref bwd))
+
     let qx = Tensor.of_array [5] [-1.0, 0.5, 2.0, 5.0, 0.0 / 0.0]
     let qxv = Tensor.view (ref qx)
     let interp_res = Tensor.to_array (Tensor.interp (ref xpv) (ref ypv) (ref qxv))
@@ -858,6 +880,54 @@ def main :: unit -> i32 = \() ->
         assert!(
             run.status.success(),
             "gb67 wasm run {opt} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
+
+#[test]
+fn gb68_correlate_same_shorter_left_across_backends() {
+    let src = r#"using std
+
+def main :: unit -> i32 = \() ->
+    let short = Tensor.of_array [2] [2, 3]
+    let long = Tensor.of_array [3] [1, 100, 10000]
+    let sv = Tensor.view (ref short)
+    let lv = Tensor.view (ref long)
+    assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Full (ref sv) (ref lv)) == [20000, 30200, 302, 3])
+    assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Full (ref lv) (ref sv)) == [3, 302, 30200, 20000])
+    assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Same (ref sv) (ref lv)) == [30200, 302, 3])
+    assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Same (ref lv) (ref sv)) == [3, 302, 30200])
+    assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Valid (ref sv) (ref lv)) == [30200, 302])
+    assert (Tensor.to_array (Tensor.correlate Tensor.ConvolveMode.Valid (ref lv) (ref sv)) == [302, 30200])
+    0i32
+"#;
+    for args in [
+        vec!["build", "-O0"],
+        vec!["build", "-O3"],
+        vec!["build", "--backend", "fast"],
+    ] {
+        let root = scratch_dir("gb68-native");
+        std::fs::create_dir_all(&root).unwrap();
+        let src_path = root.join("Main.tz");
+        std::fs::write(&src_path, src).unwrap();
+        let bin_path = root.join("out");
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(&args)
+            .args([src_path.to_str().unwrap(), "-o", bin_path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "gb68 build {args:?} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin_path).output().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            run.status.success(),
+            "gb68 run {args:?} failed:\nstdout:\n{}\nstderr:\n{}",
             String::from_utf8_lossy(&run.stdout),
             String::from_utf8_lossy(&run.stderr)
         );
