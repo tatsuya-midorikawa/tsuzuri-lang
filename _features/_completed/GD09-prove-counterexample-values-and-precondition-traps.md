@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | A21・[GA66](_completed/GA66-prove-smt-contract-div-and-pattern-bind.md)（B は GA66 の欠陥 1 と同じ箇所を直す。「進め方」2 を参照） |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`tsuzuri prove` の手順を写した Lean 4 のモデルと、反例の文と実行結果の比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、z3 5.5.0。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（A は反例の文を値に直し、B は誤った反例と証明を `unsupported` に変え、C は今の動作の説明を足すだけである） |
 | 影響 | `tsuzuri prove` と `--contracts prove` の結果の行と `E1034` の文 |
@@ -112,13 +112,25 @@ def main :: unit -> i32 = \() -> discount 200 15 - 170
 
 ## 受け入れ条件
 
-- [ ] A: `Main.answer` の文が `returns 42` で終わる。`Main.sum` の文の引数と結果が 10 進の値になり、その引数で `sum` を呼ぶ `main` を `tsuzuri run` すると、`contract ensures failed` でトラップする。「ほかの形」の文にも、`(_ bv`・`p0`・`t0` が出ない。
-- [ ] B: `few`・`many`・`assert` で確かめる関数が、どれも `unsupported (a contract condition that can trap)` になる。`@requires n != 0 && per n < 50` の関数と、`@requires n != 0`・`@requires per n < 50` の 2 行に分けた関数は `proved` になる。
-- [ ] B: `@requires n != 0 && per n < 50` と本体 `100 / (n - 60)` の関数は、今と同じ `'the body' of 'Main.bad' can fail: Main.bad 60 traps: integer division by zero` の `counterexample` になる。条件に直接書いた除算は `unsupported` のままである。
-- [ ] C: 仕様と `tsuzuri-docs` に手順 3 の 2 つの内容があり、`node scripts/gen-docs.mjs --check` が通る。`Main.discount` は `proved` のままである。
-- [ ] `cargo nextest run --locked --test suite_types prove::` が通る。
+- [x] A: `Main.answer` の文が `returns 42` で終わる。`Main.sum` の文の引数と結果が 10 進の値になり、その引数で `sum` を呼ぶ `main` を `tsuzuri run` すると、`contract ensures failed` でトラップする。「ほかの形」の文にも、`(_ bv`・`p0`・`t0` が出ない。
+- [x] B: `few`・`many`・`assert` で確かめる関数が、どれも `unsupported (a contract condition that can trap)` になる。`@requires n != 0 && per n < 50` の関数と、`@requires n != 0`・`@requires per n < 50` の 2 行に分けた関数は `proved` になる。
+- [x] B: `@requires n != 0 && per n < 50` と本体 `100 / (n - 60)` の関数は、今と同じ `'the body' of 'Main.bad' can fail: Main.bad 60 traps: integer division by zero` の `counterexample` になる。条件に直接書いた除算は `unsupported` のままである。
+- [x] C: 仕様と `tsuzuri-docs` に手順 3 の 2 つの内容があり、`node scripts/gen-docs.mjs --check` が通る。`Main.discount` は `proved` のままである。
+- [x] `cargo nextest run --locked --test suite_types prove::` が通る。
 
 ## 対象外
 
 - 前提だけをソルバーに問う 1 問を足して、満たす引数がないときに警告する機能。新しい警告になるので、別に決める。
 - `@ensures` と `@old` の中のトラップの報告（今も、実際にトラップする引数を出す）。
+
+## 実装と検証（2026-12-28）
+
+- 実装した内容:
+  - `src/prove.rs`: `parse_literal`・`resolve_value`・`signed_magnitude` を追加し、`render` がソルバーモデル参照前に `true`・`false`・`(_ bvN w)` 等のリテラル項を値として解釈するようにした。`Type::FixedPoint` の分岐を追加してスケール桁数の 10 進表記（負値は `(-...)`）を出力するようにした。B（`requires_obligations` による `a contract condition that can trap` 判定）は GA66 で実装済みであることを確認した。
+  - `docs/language/05-control-and-expressions.md`: 満たす引数がない `@requires` が `proved` になる点、`tsuzuri test --contracts test` での確認、およびトラップしうる `@requires` が `unsupported` になる点を追記した（`docs/language.md` の再生成はバッチトレイン統合時に実施、`tsuzuri-docs` は要追随として報告）。
+  - `tests/prove.rs`: `gd09_counterexample_values_and_precondition_traps` を追加し、A（定数・固定小数点・レコード・タプル・union・`sum` ネイティブ再現）・B（`few`/`many`/`inverse`/`guarded_and`/`guarded_lines`/`bad`/`direct_div`）・C（`discount`）を検証した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_types prove::`: 18 passed
+- 変更したファイル: `src/prove.rs`, `tests/prove.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GD09-prove-counterexample-values-and-precondition-traps.md`

@@ -1374,3 +1374,166 @@ fn proves_pipes_and_tuple_comparisons() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+const GD09_VALUES: &str = "\
+union Level = Low | High
+record Size { w: i32, h: i32 }
+
+def answer :: i32 -> i32 = \\n ->
+    @ensures \\r -> r > n
+    42
+
+def sum :: fix64<2> -> fix64<2> -> fix64<2> = \\a b ->
+    @ensures \\r -> r == a
+    a + b
+
+def whole_fix :: fix64<0> -> fix64<0> = \\a ->
+    @ensures \\r -> r == a
+    a + 6
+
+def const_rec :: i32 -> Size = \\w ->
+    @ensures \\r -> r.w > 0
+    Size { w: w, h: 7 }
+
+def const_pair :: i32 -> (i32 * bool) = \\x ->
+    @ensures \\r -> x > 0
+    (5, false)
+
+def const_union :: i32 -> Level = \\x ->
+    @ensures \\r -> x > 0
+    Low
+
+def main :: unit -> i32 = \\() -> 0
+";
+
+const GD09_PRECONDITIONS: &str = "\
+def per :: i32 -> i32 = \\n -> 100 / n
+
+def check_pos :: i32 -> bool = \\n ->
+    let _ = assert (n > 0)
+    true
+
+def few :: i32 -> i32 = \\n ->
+    @requires per n > 0
+    @ensures \\r -> r != 0
+    n
+
+def many :: i32 -> i32 = \\n ->
+    @requires per n < 50
+    @ensures \\r -> r != 0
+    n
+
+def inverse :: i32 -> i32 = \\n ->
+    @requires check_pos n
+    @ensures \\r -> r > 0
+    n
+
+def guarded_and :: i32 -> i32 = \\n ->
+    @requires n != 0 && per n < 50
+    @ensures \\r -> r != 0
+    n
+
+def guarded_lines :: i32 -> i32 = \\n ->
+    @requires n != 0
+    @requires per n < 50
+    @ensures \\r -> r != 0
+    n
+
+def bad :: i32 -> i32 = \\n ->
+    @requires n != 0 && per n < 50
+    @ensures \\r -> r >= 0
+    100 / (n - 60)
+
+def direct_div :: i32 -> i32 = \\n ->
+    @requires 100 / n > 0
+    @ensures \\r -> r != 0
+    n
+
+def discount :: i32 -> i32 -> i32 = \\price percent ->
+    @requires percent < 0 && percent > 100
+    @ensures \\r -> r <= price
+    price - price * percent / 100
+
+def main :: unit -> i32 = \\() -> 0
+";
+
+/// GD09: counterexamples render SMT literals and fixed-point values as Tsuzuri syntax, trapping
+/// preconditions report `unsupported (a contract condition that can trap)` instead of body traps,
+/// and vacuous `@requires` remain `proved`.
+#[test]
+fn gd09_counterexample_values_and_precondition_traps() {
+    if !z3() {
+        println!("skipped: z3 not found");
+        return;
+    }
+    // Part A: literal terms and fixed-point values render cleanly, and `sum` counterexample traps
+    // natively on `@ensures`.
+    let root = project("gd09-values", GD09_VALUES);
+    let (code, stdout, stderr) = prove(&[], &root, None);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("of 'Main.answer' can fail:") && stderr.contains("returns 42\n"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("(_ bv") && !stderr.contains(" p0") && !stderr.contains(" t0"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("h: 7 }"), "{stderr}");
+    assert!(stderr.contains("(5, false)"), "{stderr}");
+    assert!(stderr.contains("returns Main.Low"), "{stderr}");
+
+    let call = stderr
+        .split("can fail: Main.sum ")
+        .nth(1)
+        .and_then(|rest| rest.split(" returns").next())
+        .unwrap_or_else(|| panic!("{stderr}"))
+        .to_owned();
+    assert!(
+        call.contains('.'),
+        "expected decimal fixed-point args: {call}"
+    );
+    let replay = project(
+        "gd09-sum-replay",
+        &GD09_VALUES.replace(
+            "def main :: unit -> i32 = \\() -> 0\n",
+            &format!("def main :: unit -> i32 = \\() ->\n    let _ = sum {call}\n    0\n"),
+        ),
+    );
+    let run = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .arg("run")
+        .arg(&replay)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("trap: contract ensures failed"),
+        "call={call}\nstderr={}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(replay);
+
+    // Part B & C: trapping `@requires` vs guarded `@requires` vs vacuous `@requires`.
+    let root = project("gd09-preconds", GD09_PRECONDITIONS);
+    let (code, stdout, stderr) = prove(&[], &root, None);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "unsupported Main.few (a contract condition that can trap)\n\
+         unsupported Main.many (a contract condition that can trap)\n\
+         unsupported Main.inverse (a contract condition that can trap)\n\
+         proved Main.guarded_and\n\
+         proved Main.guarded_lines\n\
+         counterexample Main.bad\n\
+         unsupported Main.direct_div (a division in a contract)\n\
+         proved Main.discount\n",
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "'the body' of 'Main.bad' can fail: Main.bad 60 traps: integer division by zero"
+        ),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
