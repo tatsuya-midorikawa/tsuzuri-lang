@@ -1298,6 +1298,10 @@ fn split_cpu_dispatch_runtime_translates_cleanly() {
          declare void @tz.free(ptr)\n\
          declare ptr @tz.realloc(ptr, i64, i64)\n\
          declare i16 @llvm.vector.reduce.add.v8i16(<8 x i16>)\n\
+         define internal i1 @tz.string.sso_enabled() nounwind {{\n\
+         entry:\n\
+           ret i1 true\n\
+         }}\n\
          {}{}{}{}",
         include_str!("../src/runtime/string.ll"),
         include_str!("../src/runtime/utf8string.ll"),

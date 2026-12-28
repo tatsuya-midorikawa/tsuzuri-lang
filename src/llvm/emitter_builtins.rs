@@ -1370,6 +1370,26 @@ pub(in crate::llvm) fn emit_display(
                %r = call %tz.string @tz.string.new(ptr %data, i64 %length)\n\
                ret %tz.string %r\n",
         ),
+        Type::Utf8String if !borrowed && sso => {
+            let _ = writeln!(
+                body,
+                "  %slot = alloca %tz.utf8string, align 8\n\
+                   store %tz.utf8string %x, ptr %slot, align 8\n\
+                   %raw = extractvalue %tz.utf8string %x, 0\n\
+                   %word = extractvalue %tz.utf8string %x, 1\n\
+                   %inl_bit = and i64 %word, {}\n\
+                   %is_inl = icmp ne i64 %inl_bit, 0\n\
+                   %data = select i1 %is_inl, ptr %slot, ptr %raw\n\
+                   %top = lshr i64 %word, 56\n\
+                   %small = and i64 %top, 15\n\
+                   %length = select i1 %is_inl, i64 %small, i64 %word\n\
+                   %r = call %tz.string @tz.string.from_valid_utf8(ptr %data, i64 %length)\n\
+                   %free_ptr = select i1 %is_inl, ptr null, ptr %raw\n\
+                   call void @tz.free(ptr %free_ptr)\n\
+                   ret %tz.string %r",
+                strings::INLINE,
+            );
+        }
         Type::Utf8String => {
             let value = "%x";
             let _ = writeln!(

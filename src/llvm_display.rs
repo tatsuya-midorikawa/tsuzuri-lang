@@ -138,8 +138,44 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
         }
-        let allocated = self.value(format!("call {ty} {allocate}(i64 {total})"));
-        let output = self.value(format!("extractvalue {ty} {allocated}, 0"));
+        let (allocated, output, sso_out) = if utf8 && self.uses_sso() {
+            let out_slot = self.fresh();
+            self.allocas
+                .push(format!("{out_slot} = alloca %tz.utf8string, align 8"));
+            let nonempty = self.value(format!("icmp ne i64 {total}, 0"));
+            let fits_inl = self.value(format!(
+                "icmp ule i64 {total}, {}",
+                strings::INLINE_LATIN1_MAX
+            ));
+            let use_inl = self.value(format!("and i1 {nonempty}, {fits_inl}"));
+            let alloc_inl = self.label();
+            let alloc_heap = self.label();
+            let alloc_done = self.label();
+            self.branch(&use_inl, &alloc_inl, &alloc_heap);
+            self.begin(&alloc_inl);
+            self.instruction(format!(
+                "store %tz.utf8string zeroinitializer, ptr {out_slot}, align 8"
+            ));
+            let inl_end = self.block.clone();
+            self.jump(&alloc_done);
+            self.begin(&alloc_heap);
+            let heap_alloc = self.value(format!("call {ty} {allocate}(i64 {total})"));
+            let heap_out = self.value(format!("extractvalue {ty} {heap_alloc}, 0"));
+            let heap_end = self.block.clone();
+            self.jump(&alloc_done);
+            self.begin(&alloc_done);
+            let alloc_phi = self.value(format!(
+                "phi {ty} [ zeroinitializer, %{inl_end} ], [ {heap_alloc}, %{heap_end} ]"
+            ));
+            let out_phi = self.value(format!(
+                "phi ptr [ {out_slot}, %{inl_end} ], [ {heap_out}, %{heap_end} ]"
+            ));
+            (alloc_phi, out_phi, Some((use_inl, out_slot)))
+        } else {
+            let allocated = self.value(format!("call {ty} {allocate}(i64 {total})"));
+            let output = self.value(format!("extractvalue {ty} {allocated}, 0"));
+            (allocated, output, None)
+        };
         let noinline =
             if interpolation_writes(interpolation, &pieces) > INTERPOLATION_INLINE_WRITE_LIMIT {
                 " noinline"
@@ -194,7 +230,26 @@ impl FunctionEmitter<'_, '_> {
             }
         }
         self.release_operands(cleanup);
-        allocated
+        if let Some((use_inl, out_slot)) = sso_out {
+            let pack_inl = self.label();
+            let pack_done = self.label();
+            let from_heap = self.block.clone();
+            self.branch(&use_inl, &pack_inl, &pack_done);
+            self.begin(&pack_inl);
+            let tot8 = self.value(format!("trunc i64 {total} to i8"));
+            let tag = self.value(format!("or i8 {tot8}, 32"));
+            let tag_ptr = self.value(format!("getelementptr inbounds i8, ptr {out_slot}, i64 15"));
+            self.instruction(format!("store i8 {tag}, ptr {tag_ptr}, align 1"));
+            let packed = self.value(format!("load %tz.utf8string, ptr {out_slot}, align 8"));
+            let from_inl = self.block.clone();
+            self.jump(&pack_done);
+            self.begin(&pack_done);
+            self.value(format!(
+                "phi %tz.utf8string [ {allocated}, %{from_heap} ], [ {packed}, %{from_inl} ]"
+            ))
+        } else {
+            allocated
+        }
     }
 
     /// `interpolation` for a `string` result of the compact form: the result is Latin-1 when every
@@ -634,9 +689,12 @@ impl FunctionEmitter<'_, '_> {
         ));
         self.drop_value(&Type::String, &shown);
         self.remember_temporary(&Type::Utf8String, &converted, &[]);
+        let conv_word = self.string_word(&Type::Utf8String, &converted);
+        let conv_data = self.string_data(&Type::Utf8String, &converted, &conv_word);
+        let conv_len = self.string_count(&Type::Utf8String, &conv_word);
         Piece {
-            data: self.value(format!("extractvalue %tz.utf8string {converted}, 0")),
-            length: self.value(format!("extractvalue %tz.utf8string {converted}, 1")),
+            data: conv_data,
+            length: conv_len,
             owned: Some(Owned::Value(Type::Utf8String, converted)),
             ascii: false,
             pad: None,

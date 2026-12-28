@@ -4064,12 +4064,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     "call {ty} @{}.new(ptr {name}, i64 {word})",
                     &ty[1..]
                 ));
-                if expression.ty == Type::String
-                    && self.uses_sso()
-                    && let StringLiteral::Utf16(units) = text
-                    && ((units.len() <= strings::INLINE_LATIN1_MAX
-                        && units.iter().all(|&unit| unit <= 0xFF))
-                        || units.len() <= strings::INLINE_UTF16_MAX)
+                if self.uses_sso()
+                    && match (&expression.ty, text) {
+                        (Type::String, StringLiteral::Utf16(units)) => {
+                            (units.len() <= strings::INLINE_LATIN1_MAX
+                                && units.iter().all(|&unit| unit <= 0xFF))
+                                || units.len() <= strings::INLINE_UTF16_MAX
+                        }
+                        (Type::Utf8String, StringLiteral::Utf8(bytes)) => {
+                            bytes.len() <= strings::INLINE_LATIN1_MAX
+                        }
+                        _ => false,
+                    }
                 {
                     self.mark_unowned_ssa(&value);
                 }
@@ -4129,7 +4135,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                                 | Frame::List { bytes: Some(_), .. }
                         )
                     });
-                    if unowned && expression.ty.is_descriptor_ref() && !has_lifetime {
+                    let needs_utf8_resolve = value.ty == Type::Utf8String && self.uses_sso();
+                    if unowned
+                        && expression.ty.is_descriptor_ref()
+                        && !has_lifetime
+                        && !needs_utf8_resolve
+                    {
                         self.forget_temporary(&evaluated);
                         return evaluated;
                     }
@@ -4151,9 +4162,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         }
                     }
                     if expression.ty.is_descriptor_ref() {
+                        if needs_utf8_resolve {
+                            return self.resolve_utf8_ref_from_ptr(&slot);
+                        }
                         return evaluated;
                     }
                     return slot;
+                }
+                if !mutable && value.ty == Type::Utf8String && self.uses_sso() {
+                    if let Some(reference) = Self::shared_array_deref(value) {
+                        return self.expression_mode(reference, false);
+                    }
+                    let slot = self.place(value);
+                    return self.resolve_utf8_ref_from_ptr(&slot);
                 }
                 if !mutable && matches!(value.ty, Type::Array(_) | Type::Utf8String) {
                     return self.expression_mode(value, false);
@@ -4652,7 +4673,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         let data = self.string_data(&string.ty, &value, &word);
                         self.string_unit(&data, &word, &index)
                     } else {
-                        let data = self.value(format!("extractvalue {ty} {value}, 0"));
+                        let data = if string.ty == Type::Utf8String && self.uses_sso() {
+                            let word = self.string_word(&string.ty, &value);
+                            self.string_data(&string.ty, &value, &word)
+                        } else {
+                            self.value(format!("extractvalue {ty} {value}, 0"))
+                        };
                         let pointer = self.value(format!(
                             "getelementptr inbounds {element}, ptr {data}, i64 {index}"
                         ));
@@ -5339,15 +5365,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             // A14: the vtable's drop slot drops the stored value and frees its data.
             Type::Dyn(_) => self.instruction(format!("call void @tz.dyn.drop(%tz.dyn {value})")),
             Type::Shared(shared, kind) => self.drop_shared(shared, *kind, value),
-            Type::String if self.uses_sso() => {
-                // PM16: skip `@tz.free` on a 1-bit check for inline SSO strings.
-                let word = self.value(format!("extractvalue %tz.string {value}, 1"));
+            Type::String | Type::Utf8String if self.uses_sso() => {
+                // PM16 / PM32: skip `@tz.free` on a 1-bit check for inline SSO strings.
+                let llvm = self.ty(ty);
+                let word = self.value(format!("extractvalue {llvm} {value}, 1"));
                 let is_inline = self.string_is_inline(&word);
                 let free_blk = self.label();
                 let done_blk = self.label();
                 self.branch(&is_inline, &done_blk, &free_blk);
                 self.begin(&free_blk);
-                let pointer = self.value(format!("extractvalue %tz.string {value}, 0"));
+                let pointer = self.value(format!("extractvalue {llvm} {value}, 0"));
                 self.instruction(format!("call void @tz.free(ptr {pointer})"));
                 self.jump(&done_blk);
                 self.begin(&done_blk);
@@ -5540,24 +5567,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 assert!(dyn_type.copy, "dyn values without Copy cannot be cloned");
                 self.value(format!("call %tz.dyn @tz.dyn.clone(%tz.dyn {value})"))
             }
-            Type::String if self.uses_sso() => {
-                // PM16: inline SSO strings copy bitwise without allocation.
-                let word = self.value(format!("extractvalue %tz.string {value}, 1"));
+            Type::String | Type::Utf8String if self.uses_sso() => {
+                // PM16 / PM32: inline SSO strings copy bitwise without allocation.
+                let llvm = self.ty(ty);
+                let word = self.value(format!("extractvalue {llvm} {value}, 1"));
                 let is_inline = self.string_is_inline(&word);
                 let entry_blk = self.block.clone();
                 let heap_blk = self.label();
                 let done_blk = self.label();
                 self.branch(&is_inline, &done_blk, &heap_blk);
                 self.begin(&heap_blk);
-                let pointer = self.value(format!("extractvalue %tz.string {value}, 0"));
+                let pointer = self.value(format!("extractvalue {llvm} {value}, 0"));
                 let copy = self.value(format!(
-                    "call %tz.string @tz.string.new(ptr {pointer}, i64 {word})"
+                    "call {llvm} @{}.new(ptr {pointer}, i64 {word})",
+                    &llvm[1..]
                 ));
                 let heap_end = self.block.clone();
                 self.jump(&done_blk);
                 self.begin(&done_blk);
                 self.value(format!(
-                    "phi %tz.string [ {value}, %{entry_blk} ], [ {copy}, %{heap_end} ]"
+                    "phi {llvm} [ {value}, %{entry_blk} ], [ {copy}, %{heap_end} ]"
                 ))
             }
             Type::String | Type::Utf8String => {
@@ -6677,8 +6706,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         cleanup: &mut Vec<(Type, String, String, Vec<Frame>)>,
     ) -> String {
         if argument.ty.is_descriptor_ref() {
+            let needs_utf8_resolve = matches!(
+                &argument.ty,
+                Type::Reference(inner, false) if **inner == Type::Utf8String
+            ) && self.uses_sso();
             if self.is_place(operand) {
-                self.expression_mode(operand, false)
+                if needs_utf8_resolve && operand.ty == Type::Utf8String {
+                    if let Some(reference) = Self::shared_array_deref(operand) {
+                        self.expression_mode(reference, false)
+                    } else {
+                        let slot = self.place(operand);
+                        self.resolve_utf8_ref_from_ptr(&slot)
+                    }
+                } else {
+                    self.expression_mode(operand, false)
+                }
             } else {
                 let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
                 let previous_vec = self.vec_max_pushes.take();
@@ -6686,8 +6728,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.vec_max_pushes = previous_vec;
                 self.array_heap_initializer = previous_array;
                 let slot = self.spill(&operand.ty, &value);
-                cleanup.push((operand.ty.clone(), slot, value.clone(), frames));
-                value
+                cleanup.push((operand.ty.clone(), slot.clone(), value.clone(), frames));
+                if needs_utf8_resolve && operand.ty == Type::Utf8String {
+                    self.resolve_utf8_ref_from_ptr(&slot)
+                } else {
+                    value
+                }
             }
         } else if self.is_place(operand) {
             self.place(operand)

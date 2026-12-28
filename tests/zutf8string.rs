@@ -247,3 +247,25 @@ fn roundtrip =
         assert_eq!(err.kind, Some(DiagnosticKind::AbiNativeOnly.id()));
     }
 }
+
+#[test]
+fn pm32_export_utf8string_normalizes_inline_sso_to_heap() {
+    let source = r#"
+export def echo_short :: ref utf8string -> utf8string
+fn echo_short text = Utf8String.clone text
+
+export def from_z :: i32 -> utf8string
+fn from_z _n = ZUtf8String.utf8 (ZUtf8String.literal "hi")
+"#;
+    let module = analyze(source).expect("export utf8string analyzes");
+    let native_ir = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+    assert!(
+        native_ir.contains("call %tz.utf8string @tz.utf8string.to_heap("),
+        "64-bit native C ABI export must normalize inline SSO utf8string to heap:\n{native_ir}"
+    );
+    let wasm32_ir = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    assert!(
+        !wasm32_ir.contains("call %tz.utf8string @tz.utf8string.to_heap("),
+        "wasm32 does not enable utf8string SSO and must not materialize on export:\n{wasm32_ir}"
+    );
+}

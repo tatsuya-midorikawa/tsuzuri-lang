@@ -56,6 +56,8 @@ const STRING_TAKEN: &[&str] = &[
     "tz.string.to_ascii",
     "tz.string.equal",
     "tz.string.compare",
+    "tz.utf8string.equal",
+    "tz.utf8string.compare",
     "tz.string.from_utf8",
     "tz.string.from_valid_utf8",
     "tz.string.try_from_utf8",
@@ -603,20 +605,42 @@ impl FunctionEmitter<'_, '_> {
     }
 
     /// The readable data pointer of `value` (whose length word is `word`): for an inline SSO
-    /// `Type::String`, spills `value` into an entry-block `%tz.string` slot (strictly scoped to
-    /// this function — S3) and selects that address; otherwise returns field 0.
+    /// `Type::String` or `Type::Utf8String`, spills `value` into an entry-block slot (strictly
+    /// scoped to this function — S3) and selects that address; otherwise returns field 0.
     pub(super) fn string_data(&mut self, ty: &Type, value: &str, word: &str) -> String {
-        let raw = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
-        if *ty == Type::String && self.uses_sso() {
+        let llvm = self.ty(ty);
+        let raw = self.value(format!("extractvalue {llvm} {value}, 0"));
+        if (*ty == Type::String || *ty == Type::Utf8String) && self.uses_sso() {
             let slot = self.fresh();
             self.allocas
-                .push(format!("{slot} = alloca %tz.string, align 8"));
-            self.instruction(format!("store %tz.string {value}, ptr {slot}, align 8"));
+                .push(format!("{slot} = alloca {llvm}, align 8"));
+            self.instruction(format!("store {llvm} {value}, ptr {slot}, align 8"));
             let inline = self.string_is_inline(word);
             self.value(format!("select i1 {inline}, ptr {slot}, ptr {raw}"))
         } else {
             raw
         }
+    }
+
+    /// PM32: resolves an owned `%tz.utf8string` stored at `slot_ptr` into an untagged
+    /// `ref utf8string` descriptor `{ ptr data, i64 byte_len }` (bit 61 always clear) once at the
+    /// borrow boundary so all `ref utf8string` consumers stay branchless.
+    pub(super) fn resolve_utf8_ref_from_ptr(&mut self, slot_ptr: &str) -> String {
+        let val = self.value(format!("load %tz.utf8string, ptr {slot_ptr}"));
+        if !self.uses_sso() {
+            return val;
+        }
+        let raw_ptr = self.value(format!("extractvalue %tz.utf8string {val}, 0"));
+        let raw_word = self.value(format!("extractvalue %tz.utf8string {val}, 1"));
+        let is_inl = self.string_is_inline(&raw_word);
+        let data = self.value(format!("select i1 {is_inl}, ptr {slot_ptr}, ptr {raw_ptr}"));
+        let top = self.value(format!("lshr i64 {raw_word}, 56"));
+        let small = self.value(format!("and i64 {top}, 15"));
+        let len = self.value(format!("select i1 {is_inl}, i64 {small}, i64 {raw_word}"));
+        let r0 = self.value(format!(
+            "insertvalue %tz.utf8string zeroinitializer, ptr {data}, 0"
+        ));
+        self.value(format!("insertvalue %tz.utf8string {r0}, i64 {len}, 1"))
     }
 
     /// Same as `string_data` when `slot_ptr` already points to the `%tz.string` in memory (e.g. a
@@ -644,6 +668,11 @@ impl FunctionEmitter<'_, '_> {
             let top = self.value(format!("lshr i64 {word}, 56"));
             let small = self.value(format!("and i64 {top}, 15"));
             self.value(format!("select i1 {inline}, i64 {small}, i64 {heap}"))
+        } else if *ty == Type::Utf8String && self.uses_sso() {
+            let inline = self.string_is_inline(word);
+            let top = self.value(format!("lshr i64 {word}, 56"));
+            let small = self.value(format!("and i64 {top}, 15"));
+            self.value(format!("select i1 {inline}, i64 {small}, i64 {word}"))
         } else if self.marks_length(ty) {
             self.value(format!("and i64 {word}, {MASK}"))
         } else {

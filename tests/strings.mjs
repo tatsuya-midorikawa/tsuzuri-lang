@@ -175,12 +175,14 @@ try {
     ["encode", "utf8string", "tz.utf8string.from_string"],
     ["repair", "string", "tz.string.to_well_formed"],
   ].map(([name, type, implementation]) => {
-    const widen = compactStrings && (name === "decode" || name === "repair");
+    const normalize = compactStrings
+      ? (name === "decode" || name === "repair" ? "tz.string.to_utf16" : name === "encode" ? "test.utf8_to_heap" : null)
+      : null;
     return `
 define i64 @test_${name}(ptr %input, i64 %length, ptr %output) {
   %value = call %tz.${type} @${implementation}(ptr %input, i64 %length)
-${widen ? "  %wide = call %tz.string @tz.string.to_utf16(%tz.string %value)\n" : ""}  %data = extractvalue %tz.${type} %${widen ? "wide" : "value"}, 0
-  %size = extractvalue %tz.${type} %${widen ? "wide" : "value"}, 1
+${normalize ? `  %wide = call %tz.${type} @${normalize}(%tz.${type} %value)\n` : ""}  %data = extractvalue %tz.${type} %${normalize ? "wide" : "value"}, 0
+  %size = extractvalue %tz.${type} %${normalize ? "wide" : "value"}, 1
   store ptr %data, ptr %output
   ret i64 %size
 }

@@ -673,16 +673,279 @@ utf16:
   ret %tz.string %legacy
 }
 
+; PM32: SSO-aware `@tz.utf8string.equal`: untagged descriptors go straight to the SIMD/scalar
+; `.utf16` baseline; two inline SSO values compare in 2 register `icmp eq` instructions; mixed
+; inline/untagged pairs resolve and delegate to `.utf16`.
+define internal i1 @tz.utf8string.equal(%tz.utf8string %left, %tz.utf8string %right) nounwind {
+entry:
+  %left_slot = alloca %tz.utf8string, align 8
+  %right_slot = alloca %tz.utf8string, align 8
+  %a_raw = extractvalue %tz.utf8string %left, 0
+  %aw = extractvalue %tz.utf8string %left, 1
+  %b_raw = extractvalue %tz.utf8string %right, 0
+  %bw = extractvalue %tz.utf8string %right, 1
+  %any_inl_bits = or i64 %aw, %bw
+  %any_inl_masked = and i64 %any_inl_bits, 2305843009213693952
+  %none_inl = icmp eq i64 %any_inl_masked, 0
+  br i1 %none_inl, label %untagged, label %check_both_inline
+untagged:
+  %legacy = call i1 @tz.utf8string.equal.utf16(%tz.utf8string %left, %tz.utf8string %right)
+  ret i1 %legacy
+check_both_inline:
+  %both_inl_bits = and i64 %aw, %bw
+  %both_inl_masked = and i64 %both_inl_bits, 2305843009213693952
+  %both_inl = icmp ne i64 %both_inl_masked, 0
+  br i1 %both_inl, label %inline_eq, label %mixed
+inline_eq:
+  %eq0 = icmp eq ptr %a_raw, %b_raw
+  %eq1 = icmp eq i64 %aw, %bw
+  %eq_both = and i1 %eq0, %eq1
+  ret i1 %eq_both
+mixed:
+  %a_inl_bit = and i64 %aw, 2305843009213693952
+  %a_inl = icmp ne i64 %a_inl_bit, 0
+  %b_inl_bit = and i64 %bw, 2305843009213693952
+  %b_inl = icmp ne i64 %b_inl_bit, 0
+  %a_top = lshr i64 %aw, 56
+  %a_small = and i64 %a_top, 15
+  %an = select i1 %a_inl, i64 %a_small, i64 %aw
+  %b_top = lshr i64 %bw, 56
+  %b_small = and i64 %b_top, 15
+  %bn = select i1 %b_inl, i64 %b_small, i64 %bw
+  %same_len = icmp eq i64 %an, %bn
+  br i1 %same_len, label %compare_bytes, label %different
+compare_bytes:
+  store %tz.utf8string %left, ptr %left_slot, align 8
+  store %tz.utf8string %right, ptr %right_slot, align 8
+  %a = select i1 %a_inl, ptr %left_slot, ptr %a_raw
+  %b = select i1 %b_inl, ptr %right_slot, ptr %b_raw
+  %lu0 = insertvalue %tz.utf8string zeroinitializer, ptr %a, 0
+  %lu = insertvalue %tz.utf8string %lu0, i64 %an, 1
+  %ru0 = insertvalue %tz.utf8string zeroinitializer, ptr %b, 0
+  %ru = insertvalue %tz.utf8string %ru0, i64 %bn, 1
+  %res = call i1 @tz.utf8string.equal.utf16(%tz.utf8string %lu, %tz.utf8string %ru)
+  ret i1 %res
+different:
+  ret i1 false
+}
+
+; PM32: SSO-aware `@tz.utf8string.compare`: untagged descriptors go straight to `.utf16`.
+define internal i32 @tz.utf8string.compare(%tz.utf8string %left, %tz.utf8string %right) nounwind {
+entry:
+  %left_slot = alloca %tz.utf8string, align 8
+  %right_slot = alloca %tz.utf8string, align 8
+  %a_raw = extractvalue %tz.utf8string %left, 0
+  %aw = extractvalue %tz.utf8string %left, 1
+  %b_raw = extractvalue %tz.utf8string %right, 0
+  %bw = extractvalue %tz.utf8string %right, 1
+  %any_inl_bits = or i64 %aw, %bw
+  %any_inl_masked = and i64 %any_inl_bits, 2305843009213693952
+  %none_inl = icmp eq i64 %any_inl_masked, 0
+  br i1 %none_inl, label %untagged, label %resolve
+untagged:
+  %legacy = call i32 @tz.utf8string.compare.utf16(%tz.utf8string %left, %tz.utf8string %right)
+  ret i32 %legacy
+resolve:
+  store %tz.utf8string %left, ptr %left_slot, align 8
+  store %tz.utf8string %right, ptr %right_slot, align 8
+  %a_inl_bit = and i64 %aw, 2305843009213693952
+  %a_inl = icmp ne i64 %a_inl_bit, 0
+  %b_inl_bit = and i64 %bw, 2305843009213693952
+  %b_inl = icmp ne i64 %b_inl_bit, 0
+  %a_top = lshr i64 %aw, 56
+  %a_small = and i64 %a_top, 15
+  %an = select i1 %a_inl, i64 %a_small, i64 %aw
+  %b_top = lshr i64 %bw, 56
+  %b_small = and i64 %b_top, 15
+  %bn = select i1 %b_inl, i64 %b_small, i64 %bw
+  %a = select i1 %a_inl, ptr %left_slot, ptr %a_raw
+  %b = select i1 %b_inl, ptr %right_slot, ptr %b_raw
+  %lu0 = insertvalue %tz.utf8string zeroinitializer, ptr %a, 0
+  %lu = insertvalue %tz.utf8string %lu0, i64 %an, 1
+  %ru0 = insertvalue %tz.utf8string zeroinitializer, ptr %b, 0
+  %ru = insertvalue %tz.utf8string %ru0, i64 %bn, 1
+  %res = call i32 @tz.utf8string.compare.utf16(%tz.utf8string %lu, %tz.utf8string %ru)
+  ret i32 %res
+}
+
 define internal %tz.utf8string @tz.utf8string.from_string(ptr %source, i64 %word) nounwind {
 entry:
+  %small_buf = alloca [32 x i8], align 8
+  %out_slot = alloca %tz.utf8string, align 8
   %marked = and i64 %word, 4611686018427387904
   %latin1 = icmp ne i64 %marked, 0
   %length = call i64 @tz.string.word_count(i64 %word)
+  %empty = icmp eq i64 %length, 0
+  br i1 %empty, label %ret_empty, label %check_small
+ret_empty:
+  ret %tz.utf8string zeroinitializer
+check_small:
+  %sso = call i1 @tz.string.sso_enabled()
+  %short_units = icmp ule i64 %length, 15
+  %try_sso = and i1 %sso, %short_units
   br i1 %latin1, label %bytes, label %units
 bytes:
+  br i1 %try_sso, label %bytes_small, label %bytes_heap
+bytes_small:
+  br label %l1_loop
+l1_loop:
+  %li = phi i64 [ 0, %bytes_small ], [ %li_next, %l1_step ]
+  %lo = phi i64 [ 0, %bytes_small ], [ %lo_next, %l1_step ]
+  %l_done = icmp eq i64 %li, %length
+  br i1 %l_done, label %l1_finish, label %l1_body
+l1_body:
+  %lsrc = getelementptr inbounds i8, ptr %source, i64 %li
+  %lb = load i8, ptr %lsrc
+  %is_ascii = icmp sge i8 %lb, 0
+  br i1 %is_ascii, label %l1_ascii, label %l1_two
+l1_ascii:
+  %ldst1 = getelementptr inbounds i8, ptr %small_buf, i64 %lo
+  store i8 %lb, ptr %ldst1
+  %lo_ascii = add i64 %lo, 1
+  br label %l1_step
+l1_two:
+  %lhi_raw = lshr i8 %lb, 6
+  %lhi = or i8 %lhi_raw, -64
+  %llo_raw = and i8 %lb, 63
+  %llo = or i8 %llo_raw, -128
+  %ldst2a = getelementptr inbounds i8, ptr %small_buf, i64 %lo
+  store i8 %lhi, ptr %ldst2a
+  %lo1 = add i64 %lo, 1
+  %ldst2b = getelementptr inbounds i8, ptr %small_buf, i64 %lo1
+  store i8 %llo, ptr %ldst2b
+  %lo_two = add i64 %lo, 2
+  br label %l1_step
+l1_step:
+  %lo_next = phi i64 [ %lo_ascii, %l1_ascii ], [ %lo_two, %l1_two ]
+  %li_next = add i64 %li, 1
+  br label %l1_loop
+l1_finish:
+  %l1_res = call %tz.utf8string @tz.utf8string.new(ptr %small_buf, i64 %lo)
+  ret %tz.utf8string %l1_res
+bytes_heap:
   %result = call %tz.utf8string @tz.utf8string.from_latin1(ptr %source, i64 %length)
   ret %tz.utf8string %result
 units:
+  br i1 %try_sso, label %units_check_len, label %units_heap
+units_check_len:
+  %utf8_len = call i64 @tz.utf8string.utf16_to_utf8_length(ptr %source, i64 %length)
+  %fits_sso = icmp ule i64 %utf8_len, 15
+  br i1 %fits_sso, label %units_sso, label %units_heap
+units_sso:
+  store %tz.utf8string zeroinitializer, ptr %out_slot, align 8
+  br label %u16_loop
+u16_loop:
+  %ui = phi i64 [ 0, %units_sso ], [ %ui_next, %u16_step ]
+  %uo = phi i64 [ 0, %units_sso ], [ %uo_next, %u16_step ]
+  %u_done = icmp eq i64 %ui, %length
+  br i1 %u_done, label %u16_finish, label %u16_body
+u16_body:
+  %usrc = getelementptr inbounds i16, ptr %source, i64 %ui
+  %u16 = load i16, ptr %usrc
+  %u32 = zext i16 %u16 to i32
+  %u_lt80 = icmp ult i32 %u32, 128
+  br i1 %u_lt80, label %u16_b1, label %u16_check2
+u16_b1:
+  %ub1 = trunc i32 %u32 to i8
+  %up1 = getelementptr inbounds i8, ptr %out_slot, i64 %uo
+  store i8 %ub1, ptr %up1
+  %uo1 = add i64 %uo, 1
+  %ui1 = add i64 %ui, 1
+  br label %u16_step
+u16_check2:
+  %u_lt800 = icmp ult i32 %u32, 2048
+  br i1 %u_lt800, label %u16_b2, label %u16_check_surr
+u16_b2:
+  %u2_h0 = lshr i32 %u32, 6
+  %u2_h1 = or i32 %u2_h0, 192
+  %u2_b0 = trunc i32 %u2_h1 to i8
+  %u2_l0 = and i32 %u32, 63
+  %u2_l1 = or i32 %u2_l0, 128
+  %u2_b1 = trunc i32 %u2_l1 to i8
+  %up2a = getelementptr inbounds i8, ptr %out_slot, i64 %uo
+  store i8 %u2_b0, ptr %up2a
+  %uo2a = add i64 %uo, 1
+  %up2b = getelementptr inbounds i8, ptr %out_slot, i64 %uo2a
+  store i8 %u2_b1, ptr %up2b
+  %uo2 = add i64 %uo, 2
+  %ui2 = add i64 %ui, 1
+  br label %u16_step
+u16_check_surr:
+  %u_masked = and i32 %u32, 64512
+  %u_is_high = icmp eq i32 %u_masked, 55296
+  br i1 %u_is_high, label %u16_b4, label %u16_b3
+u16_b3:
+  %u3_0 = lshr i32 %u32, 12
+  %u3_0o = or i32 %u3_0, 224
+  %u3_b0 = trunc i32 %u3_0o to i8
+  %u3_1 = lshr i32 %u32, 6
+  %u3_1m = and i32 %u3_1, 63
+  %u3_1o = or i32 %u3_1m, 128
+  %u3_b1 = trunc i32 %u3_1o to i8
+  %u3_2m = and i32 %u32, 63
+  %u3_2o = or i32 %u3_2m, 128
+  %u3_b2 = trunc i32 %u3_2o to i8
+  %up3a = getelementptr inbounds i8, ptr %out_slot, i64 %uo
+  store i8 %u3_b0, ptr %up3a
+  %uo3a = add i64 %uo, 1
+  %up3b = getelementptr inbounds i8, ptr %out_slot, i64 %uo3a
+  store i8 %u3_b1, ptr %up3b
+  %uo3b = add i64 %uo, 2
+  %up3c = getelementptr inbounds i8, ptr %out_slot, i64 %uo3b
+  store i8 %u3_b2, ptr %up3c
+  %uo3 = add i64 %uo, 3
+  %ui3 = add i64 %ui, 1
+  br label %u16_step
+u16_b4:
+  %ui_lo = add i64 %ui, 1
+  %usrc_lo = getelementptr inbounds i16, ptr %source, i64 %ui_lo
+  %lo16 = load i16, ptr %usrc_lo
+  %lo32 = zext i16 %lo16 to i32
+  %hi_off = sub i32 %u32, 55296
+  %hi_sh = shl i32 %hi_off, 10
+  %lo_off = sub i32 %lo32, 56320
+  %cp0 = or i32 %hi_sh, %lo_off
+  %cp = add i32 %cp0, 65536
+  %u4_0 = lshr i32 %cp, 18
+  %u4_0o = or i32 %u4_0, 240
+  %u4_b0 = trunc i32 %u4_0o to i8
+  %u4_1 = lshr i32 %cp, 12
+  %u4_1m = and i32 %u4_1, 63
+  %u4_1o = or i32 %u4_1m, 128
+  %u4_b1 = trunc i32 %u4_1o to i8
+  %u4_2 = lshr i32 %cp, 6
+  %u4_2m = and i32 %u4_2, 63
+  %u4_2o = or i32 %u4_2m, 128
+  %u4_b2 = trunc i32 %u4_2o to i8
+  %u4_3m = and i32 %cp, 63
+  %u4_3o = or i32 %u4_3m, 128
+  %u4_b3 = trunc i32 %u4_3o to i8
+  %up4a = getelementptr inbounds i8, ptr %out_slot, i64 %uo
+  store i8 %u4_b0, ptr %up4a
+  %uo4a = add i64 %uo, 1
+  %up4b = getelementptr inbounds i8, ptr %out_slot, i64 %uo4a
+  store i8 %u4_b1, ptr %up4b
+  %uo4b = add i64 %uo, 2
+  %up4c = getelementptr inbounds i8, ptr %out_slot, i64 %uo4b
+  store i8 %u4_b2, ptr %up4c
+  %uo4c = add i64 %uo, 3
+  %up4d = getelementptr inbounds i8, ptr %out_slot, i64 %uo4c
+  store i8 %u4_b3, ptr %up4d
+  %uo4 = add i64 %uo, 4
+  %ui4 = add i64 %ui, 2
+  br label %u16_step
+u16_step:
+  %uo_next = phi i64 [ %uo1, %u16_b1 ], [ %uo2, %u16_b2 ], [ %uo3, %u16_b3 ], [ %uo4, %u16_b4 ]
+  %ui_next = phi i64 [ %ui1, %u16_b1 ], [ %ui2, %u16_b2 ], [ %ui3, %u16_b3 ], [ %ui4, %u16_b4 ]
+  br label %u16_loop
+u16_finish:
+  %ulen8 = trunc i64 %utf8_len to i8
+  %utag = or i8 %ulen8, 32
+  %utag_ptr = getelementptr inbounds i8, ptr %out_slot, i64 15
+  store i8 %utag, ptr %utag_ptr, align 1
+  %upacked = load %tz.utf8string, ptr %out_slot, align 8
+  ret %tz.utf8string %upacked
+units_heap:
   %legacy = call %tz.utf8string @tz.utf8string.from_string.utf16(ptr %source, i64 %length)
   ret %tz.utf8string %legacy
 }

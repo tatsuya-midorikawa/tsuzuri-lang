@@ -6,8 +6,16 @@ entry:
 define internal void @tz.debug.write(%tz.utf8string %text) nounwind {
 entry:
   %line_buf = alloca [255 x i8], align 1
-  %data = extractvalue %tz.utf8string %text, 0
-  %length = extractvalue %tz.utf8string %text, 1
+  %slot = alloca %tz.utf8string, align 8
+  store %tz.utf8string %text, ptr %slot, align 8
+  %raw_data = extractvalue %tz.utf8string %text, 0
+  %raw_word = extractvalue %tz.utf8string %text, 1
+  %inl_bit = and i64 %raw_word, 2305843009213693952
+  %is_inl = icmp ne i64 %inl_bit, 0
+  %data = select i1 %is_inl, ptr %slot, ptr %raw_data
+  %top = lshr i64 %raw_word, 56
+  %small = and i64 %top, 15
+  %length = select i1 %is_inl, i64 %small, i64 %raw_word
   %prev = call ptr @_set_thread_local_invalid_parameter_handler(ptr @tz.debug.quiet)
   %std_err = call ptr @GetStdHandle(i32 -12)
   %std_null = icmp eq ptr %std_err, null
@@ -71,7 +79,8 @@ finish:
   %restored_done = call ptr @_set_thread_local_invalid_parameter_handler(ptr %prev)
   br label %free_only
 free_only:
-  call void @tz.free(ptr %data)
+  %free_data = select i1 %is_inl, ptr null, ptr %raw_data
+  call void @tz.free(ptr %free_data)
   ret void
 restore_bad:
   %restored_bad = call ptr @_set_thread_local_invalid_parameter_handler(ptr %prev)

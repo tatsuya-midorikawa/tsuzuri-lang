@@ -611,7 +611,7 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
                 .next()
                 .unwrap();
             assert!(body.contains("call %tz.string @tz.string.from_valid_utf8("));
-            assert_eq!(body.contains("call void @tz.free(ptr %data)"), consumed);
+            assert_eq!(body.contains("call void @tz.free(ptr %free_ptr)"), consumed);
         }
         // An integer is shown by the integer formatter, which writes into a stack buffer whose
         // start the call computes; a float is parsed by the numeric runtime from an ASCII copy.
@@ -3113,8 +3113,9 @@ export def run :: ref string -> bool = \s -> parse_all s
         let ir = "\
 define internal void @tz.debug.write(%tz.utf8string %text, i32 %tz.context) nounwind {
 entry:
-  %data = extractvalue %tz.utf8string %text, 0
-  call void @tz.free(ptr %data, i32 %tz.context)
+  %raw_data = extractvalue %tz.utf8string %text, 0
+  %free_data = select i1 false, ptr null, ptr %raw_data
+  call void @tz.free(ptr %free_data, i32 %tz.context)
   ret void
 bad:
   %tz.trap.0 = add i32 %tz.context, 1
@@ -3128,8 +3129,8 @@ bad:
         assert!(out.contains(
             "define internal void @tz.debug.write(%tz.utf8string %text, i32 %tz.context) nounwind {"
         ));
-        assert!(out.contains("  call void @tz.free(ptr %data, i32 %tz.context)\n"));
-        assert!(!out.contains("  call void @tz.free(ptr %data)\n"));
+        assert!(out.contains("  call void @tz.free(ptr %free_data, i32 %tz.context)\n"));
+        assert!(!out.contains("  call void @tz.free(ptr %free_data)\n"));
     }
 
     #[test]

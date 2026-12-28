@@ -10,7 +10,7 @@
 | 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 関連 | [PM16](_completed/PM16-inline-small-string-optimization.md)・[PR30](_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md)・[GA78](../_features/_completed/GA78-const-utf8string-of-str-lone-surrogate.md)・[GB75](../_features/_completed/GB75-lone-surrogate-trap-kind.md)・[PR88](_completed/PR88-interpolation-many-holes-compile-time.md) |
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と `src/` 監査から起票） |
 | 承認 | 承認済み（2026-12-25、D-78）: D1（案 A）。64-bit ターゲット（native / `wasm64`）における所有 `utf8string` 16B ディスクリプタ内 `bit 61` インライン SSO（1〜15B）と借用境界での無タグ `{ ptr, i64 }` 解決を導入する。外部 C ABI・`wasm32` 表現は不変 |
 | 主な影響ファイル | `src/llvm_strings.rs`, `src/runtime/utf8string.ll`, `src/llvm/emitter_expr.rs`, `src/llvm/emitter_builtins.rs`, `src/llvm_bulk.rs`, `src/llvm_abi.rs`, `scripts/lldb/tsuzuri_lldb.py`, `src/runtime/tsuzuri.natvis`, `docs/architecture/04-ownership-and-lowering.md`, `tests/zutf8string.rs` |
@@ -43,6 +43,21 @@
 
 ## 受け入れ条件
 
-- [ ] 長さ `0, 1, 14, 15` バイトの所有 `utf8string`（`of_str`・`slice`・`trim`・`split`）のヒープ確保が native / `wasm64` で 0 回になる（`16` バイト以上は従来どおりヒープ確保）。
-- [ ] `Maybe<utf8string>` のサイズ（16 B）と `None` ニッチ、`cpp/utf8_roundtrip` の性能が維持され、長文字列に対する退行がない。
-- [ ] `tests/zutf8string.rs`・`tests/debugger_static.mjs`・`wasm64` `-O0` / `-O3`・ASan/UBSan・`--allocator counting` が通過し、C ABI 往復でヒープ正規化される。
+- [x] 長さ `0, 1, 14, 15` バイトの所有 `utf8string`（`of_str`・`slice`・`trim`・`split`）のヒープ確保が native / `wasm64` で 0 回になる（`16` バイト以上は従来どおりヒープ確保）。
+- [x] `Maybe<utf8string>` のサイズ（16 B）と `None` ニッチ、`cpp/utf8_roundtrip` の性能が維持され、長文字列に対する退行がない。
+- [x] `tests/zutf8string.rs`・`tests/debugger_static.mjs`・`wasm64` `-O0` / `-O3`・ASan/UBSan・`--allocator counting` が通過し、C ABI 往復でヒープ正規化される。
+
+## 実装と検証（2026-12-28）
+
+- **ランタイム（`src/runtime/utf8string.ll`, `src/runtime/string_compact.ll`, `src/runtime/debug.ll`, `src/runtime/debug-windows.ll`）**:
+  - 64-bit ターゲット（`@tz.string.sso_enabled() == true`: native / `wasm64`）で所有 `%tz.utf8string`（16 B）の `1..=15 B` をオフセット `0..15` に 0 埋め格納し、バイト 15（`word1 >> 56`）へ `0x20 | len`（`bit 61 = INLINE`, `bit 63 = 0`）を刻むインライン SSO を実装。
+  - `@tz.utf8string.new` / `@tz.utf8string.to_heap` / `@tz.utf8string.concat` / `@tz.utf8string.append` / `@tz.utf8string.concat_into` / `@tz.utf8string.from_string`（`<= 15` 単位のゼロ確保 SSO 高速パス、単独サロゲートトラップ保持）および SSO 対応 `@tz.utf8string.equal`（両者インライン時は 2 レジスタ `icmp eq`）・`@tz.utf8string.compare` を追加。
+  - `debug.ll` / `debug-windows.ll` の `@tz.debug.write` をインライン SSO 対応・インライン時 `@tz.free` スキップへ更新。
+- **コンパイラ下降（`src/llvm_strings.rs`, `src/llvm/emitter_expr.rs`, `src/llvm/emitter_builtins.rs`, `src/llvm_bulk.rs`, `src/llvm_abi.rs`, `src/llvm_frame.rs`, `src/llvm_display.rs`, `src/llvm_control.rs`, `src/llvm.rs`, `src/effects.rs`）**:
+  - `resolve_utf8_ref_from_ptr` を導入し、`TypedExprKind::Borrow`・`prepare_operand`・`borrowed_element`（`Anchor.read`, `RwMutex.with_read`, `Parallel.map_ref`, `Array.mapr`, `Vec.at`, `compare`/`hash`/`display`）の借用境界で 1 回だけ無タグ `{ ptr, i64 }` ディスクリプタへ解決。全 `ref utf8string` 消費者は無分岐のまま維持。
+  - `Utf8StringFromSlice` / `Utf8StringFromValidSlice`・`u8$"..."` 補間・`drop_value`・`clone_value`・`ToString<utf8string>`・`console_main`・`Debug.print`・`seq` パターンマッチ・`Frame::Buffer` をインライン SSO 対応。
+  - `Utf8String.to_bytes`（`src/llvm_bulk.rs`, `src/effects.rs`）および C ABI `export def` 戻り値（`src/llvm_abi.rs`）で `@tz.utf8string.to_heap` によりヒープ正規化。
+- **デバッガ・設計書・テスト（`scripts/lldb/tsuzuri_lldb.py`, `src/runtime/tsuzuri.natvis`, `docs/architecture/04-ownership-and-lowering.md`, `tests/strings.rs`, `tests/zutf8string.rs`, `tests/debugger_static.mjs`）**:
+  - `sh scripts/check-runtime-includes.sh`（74 files）・`cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings` 通過。
+  - `suite_stdlib` + `suite_ffi`（`strings::`, `compact_strings::`, `zutf8string::`, `host_abi::`, `std_name_ledger`, `std_argument_order` 全 91 テスト、Native / `wasm32` / `wasm64` `-O0`/`-O3`、0-alloc 厳密検証・16 B `Maybe<utf8string>` ニッチ検証・C ABI ラウンドトリップ含む）通過。
+  - `node tests/debugger_static.mjs target/debug/tsuzuri`・`node tests/compact_strings.mjs target/debug/tsuzuri`・`node benchmarks/run-cpp.mjs target/debug/tsuzuri --quick --cpu generic`（`utf8_roundtrip` 含む）通過。

@@ -240,9 +240,14 @@ fn replace_windows_debug_write(mut ir: String) -> (String, bool) {
     let mut replacement = include_str!("runtime/debug-windows.ll").replace("\r\n", "\n");
     if let Some(free_line) = original
         .lines()
-        .find(|line| line.starts_with("  call void @tz.free(ptr %data,"))
+        .find(|line| line.starts_with("  call void @tz.free(ptr ") && line.contains(", "))
+        && let Some(extra_args) = free_line.split_once(", ").map(|(_, rest)| rest)
     {
-        let updated = replacement.replacen("  call void @tz.free(ptr %data)", free_line, 1);
+        let updated = replacement.replacen(
+            "  call void @tz.free(ptr %free_data)",
+            &format!("  call void @tz.free(ptr %free_data, {extra_args}"),
+            1,
+        );
         assert_ne!(
             updated, replacement,
             "unexpected @tz.free call in debug-windows.ll"
@@ -10668,6 +10673,7 @@ fn emit_builtin(
             if sso {
                 let mut body = String::from(
                     "  %slot = alloca %tz.string, align 8\n\
+                       %utf8_slot = alloca %tz.utf8string, align 8\n\
                        store %tz.string %text, ptr %slot, align 8\n\
                        %data = extractvalue %tz.string %text, 0\n\
                        %units = extractvalue %tz.string %text, 1\n\
@@ -10680,7 +10686,20 @@ fn emit_builtin(
                            %utf8 = call %tz.utf8string @tz.utf8string.from_string(ptr %src, i64 %units)\n",
                     );
                     if wasm {
-                        body.push_str("  %bytes = extractvalue %tz.utf8string %utf8, 0\n  %length = extractvalue %tz.utf8string %utf8, 1\n  call void @tsuzuri_debug_write(ptr %bytes, i64 %length)\n  call void @tz.free(ptr %bytes)\n");
+                        body.push_str(
+                            "  store %tz.utf8string %utf8, ptr %utf8_slot, align 8\n\
+                               %u_raw = extractvalue %tz.utf8string %utf8, 0\n\
+                               %u_word = extractvalue %tz.utf8string %utf8, 1\n\
+                               %u_inl_bit = and i64 %u_word, 2305843009213693952\n\
+                               %u_inl = icmp ne i64 %u_inl_bit, 0\n\
+                               %bytes = select i1 %u_inl, ptr %utf8_slot, ptr %u_raw\n\
+                               %u_top = lshr i64 %u_word, 56\n\
+                               %u_small = and i64 %u_top, 15\n\
+                               %length = select i1 %u_inl, i64 %u_small, i64 %u_word\n\
+                               call void @tsuzuri_debug_write(ptr %bytes, i64 %length)\n\
+                               %u_free = select i1 %u_inl, ptr null, ptr %u_raw\n\
+                               call void @tz.free(ptr %u_free)\n",
+                        );
                     } else {
                         body.push_str("  call void @tz.debug.write(%tz.utf8string %utf8)\n");
                     }
@@ -11655,7 +11674,10 @@ fn console_main(
     };
     let allocas = match ty {
         Type::Char | Type::Utf8Char => "  %buffer = alloca [4 x i8], align 4\n".to_owned(),
-        Type::String if sso => "  %result_slot = alloca %tz.string, align 8\n".to_owned(),
+        Type::String if sso => {
+            "  %result_slot = alloca %tz.string, align 8\n  %utf8_slot = alloca %tz.utf8string, align 8\n".to_owned()
+        }
+        Type::Utf8String if sso => "  %utf8_slot = alloca %tz.utf8string, align 8\n".to_owned(),
         Type::Integer(_, _) => INTEGER_TEXT_BUFFER.to_owned(),
         Type::Decimal(32 | 64) => "  %buffer = alloca [128 x i8], align 16\n".to_owned(),
         Type::FixedPoint(_, _) => "  %buffer = alloca [64 x i8], align 16\n".to_owned(),
@@ -11709,10 +11731,18 @@ fn console_main(
                    %is_inl = icmp ne i64 %inl_bit, 0\n\
                    %src = select i1 %is_inl, ptr %result_slot, ptr %data\n\
                    %utf8 = call %tz.utf8string @tz.utf8string.from_string(ptr %src, i64 %length)\n\
-                   %bytes = extractvalue %tz.utf8string %utf8, 0\n\
-                   %byte_length = extractvalue %tz.utf8string %utf8, 1\n\
+                   store %tz.utf8string %utf8, ptr %utf8_slot, align 8\n\
+                   %u_raw = extractvalue %tz.utf8string %utf8, 0\n\
+                   %u_word = extractvalue %tz.utf8string %utf8, 1\n\
+                   %u_inl_bit = and i64 %u_word, 2305843009213693952\n\
+                   %u_inl = icmp ne i64 %u_inl_bit, 0\n\
+                   %bytes = select i1 %u_inl, ptr %utf8_slot, ptr %u_raw\n\
+                   %u_top = lshr i64 %u_word, 56\n\
+                   %u_small = and i64 %u_top, 15\n\
+                   %byte_length = select i1 %u_inl, i64 %u_small, i64 %u_word\n\
                    %printed = call i32 @tz.console.write(ptr %bytes, i64 %byte_length)\n\
-                   call void @tz.free(ptr %bytes)\n\
+                   %u_free = select i1 %u_inl, ptr null, ptr %u_raw\n\
+                   call void @tz.free(ptr %u_free)\n\
                    %free_data = select i1 %is_inl, ptr null, ptr %data\n\
                    call void @tz.free(ptr %free_data)\n",
             );
@@ -11727,6 +11757,22 @@ fn console_main(
                    %printed = call i32 @tz.console.write(ptr %bytes, i64 %byte_length)\n\
                    call void @tz.free(ptr %bytes)\n\
                    call void @tz.free(ptr %data)\n",
+            );
+        }
+        Type::Utf8String if sso => {
+            output.push_str(
+                "  store %tz.utf8string %result, ptr %utf8_slot, align 8\n\
+                   %u_raw = extractvalue %tz.utf8string %result, 0\n\
+                   %u_word = extractvalue %tz.utf8string %result, 1\n\
+                   %u_inl_bit = and i64 %u_word, 2305843009213693952\n\
+                   %u_inl = icmp ne i64 %u_inl_bit, 0\n\
+                   %data = select i1 %u_inl, ptr %utf8_slot, ptr %u_raw\n\
+                   %u_top = lshr i64 %u_word, 56\n\
+                   %u_small = and i64 %u_top, 15\n\
+                   %length = select i1 %u_inl, i64 %u_small, i64 %u_word\n\
+                   %printed = call i32 @tz.console.write(ptr %data, i64 %length)\n\
+                   %u_free = select i1 %u_inl, ptr null, ptr %u_raw\n\
+                   call void @tz.free(ptr %u_free)\n",
             );
         }
         Type::Utf8String => {
