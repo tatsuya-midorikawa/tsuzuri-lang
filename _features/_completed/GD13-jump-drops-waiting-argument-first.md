@@ -7,10 +7,10 @@
 | 優先度 | P3（利用者の `Drop` 2 つの順だけが違う。二重解放も解放の漏れもなく、すべての設定で同じ順になる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
+| 後続 | [PW28](../../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | A48・B11・GB91・GA83 |
-| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 親 | [PW28](../../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。今の解放の順を仕様に書く。生成するコードは変わらない |
 | 影響 | `own` の引数を評価した後で、別の引数の中の `ref (値)` を貸し、その後の引数が `return`・`break`・`try` が受け止める例外で抜ける文。native の既定・`-O0`・`-O3`・`--backend fast` で同じ |
@@ -129,12 +129,26 @@ def main :: Array<string> -> i32 = \args ->
 
 ## 受け入れ条件
 
-- [ ] 仕様の 3 か所と設計文書に D1 の内容があり、`node scripts/gen-docs.mjs --check` が通る。
-- [ ] 再現プログラムの出力が、既定・`-O0`・`-O3`・`--backend fast` で「実際の結果」と同じになる。
-- [ ] `nested` のプログラムの 1 回目の呼び出しが、`-O0` と `-O3` で `release file`、`user of lock`、`release lock` の順になる。
-- [ ] `cargo nextest run --locked --test suite_codegen drop_plan::` が通る。
+- [x] 仕様の 3 か所と設計文書に D1 の内容があり、`node scripts/gen-docs.mjs --check` が通る。（`docs/language.md`・`docs/architecture.md` の再生成と `--check` は G70 Phase 2 統合で実施）
+- [x] 再現プログラムの出力が、既定・`-O0`・`-O3`・`--backend fast` で「実際の結果」と同じになる。
+- [x] `nested` のプログラムの 1 回目の呼び出しが、`-O0` と `-O3` で `release file`、`user of lock`、`release lock` の順になる。
+- [x] `cargo nextest run --locked --test suite_codegen drop_plan::` が通る。
 
 ## 対象外
 
 - 正常に終わったときの順。`owned` の形の仮引数の順も変えない。
 - ヒープに置くリテラルを途中で抜けたときの要素の順（GB91 の C）。
+
+## 実装と検証（2026-12-28）
+
+- **実施内容（D1 承認済み）**:
+  - `docs/language/05-control-and-expressions.md`（「for / while」のジャンプ時の解放順序と「早期リターン（`return`）」）と `docs/language/03-types-and-memory.md`（「Ownership / Borrowing」の匿名一時スロット）に、GA83 の区別（文の匿名一時スロットを使う `ref <rvalue>`）と整合する形で、ジャンプ時は未解放の一時値（待機中の `own` 引数など）を先に逆順解放し、その後で匿名一時スロットをスコープ内の変数と同じ組として生成の逆順に解放する規則を明記。
+  - `docs/architecture/04-ownership-and-lowering.md` の `ref <rvalue>`（A48）の段落に `drop_on_jump` での解放順序を追記。
+  - `tests/fixtures/drop_plan/Main.tz` に `jump_borrowed`・`jump_owned`・`jump_nested` を検証するテスト `"jump drop order with borrowed temporary slots"` を追加し、`tests/drop_plan.rs` の期待通過件数を `11 passed` から `12 passed` に更新。
+- **検証結果**:
+  - 再現プログラム（`borrowed`/`owned`）を既定・`-O0`・`-O3`・`--backend fast` で実行し、全条件で `release file` → `release lock`（`owned` は `release lock` → `release file`）を確認。
+  - `nested` プログラムを `-O0`・`-O3` で実行し、1 回目の呼び出しで `release file` → `user of lock` → `release lock` の順を確認。
+  - `cargo fmt --all -- --check`: PASS
+  - `cargo nextest run --locked --test suite_codegen drop_plan::`: 12 passed, 0 failed（`Off`/`Static`/`Audit` × `native`/`wasm32` × `-O0`/`-O3` を含む）
+- **追従メモ（`tsuzuri-docs`）**:
+  - `tsuzuri-docs/docs/ownership/drop.md` の「関数呼び出しが借用した一時値」に、文の匿名一時スロットを使う `ref <rvalue>` のジャンプ時解放順序（待機中 `own` 引数の後、スコープ変数と合わせて生成の逆順）を追記。

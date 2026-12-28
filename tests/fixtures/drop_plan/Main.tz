@@ -321,6 +321,47 @@ def taken_by_leaving_argument :: ref Arc<Atomic<i64>> -> own bool -> i64 = \log 
     let two = bag log 2
     f (if leaves then return applied_once f else two.size) 0
 
+// GD13: an explicit `ref <rvalue>` that uses a statement temporary slot belongs to the statement
+// scope, so an early jump drops waiting `own` arguments first and then scope locals and slots in
+// reverse creation order (preserving references held by later locals such as `Holder`).
+record Holder {r} { bag: ref {r} Bag, digit: i64, log: Arc<Atomic<i64>> }
+instance Drop<Holder {r}> {
+    fn drop holder =
+        assert (holder.bag.size > 0)
+        let log = Arc.get (ref holder.log)
+        Atomic.store log (Atomic.load log * 10 + holder.digit)
+}
+
+@inline(never)
+def size_held :: Maybe<ref Bag> -> i64 = \held -> match held with | Some b -> b.size | None -> 0
+@inline(never)
+def look_bag :: Maybe<ref Bag> -> Maybe<ref Bag> = \held -> held
+@inline(never)
+def store_one :: own Bag -> i64 -> i64 -> i64 = \file length value -> file.size + length + value
+@inline(never)
+def store_two :: own Bag -> own Bag -> i64 -> i64 = \file lock value -> file.size + lock.size + value
+@inline(never)
+def store_nested :: own Bag -> i64 -> i64 = \file value -> file.size + value
+
+@inline(never)
+def jump_borrowed :: ref Arc<Atomic<i64>> -> Maybe<i64> -> i64 = \log given ->
+    let n = store_one (bag log 1) (size_held (Some (ref (bag log 2)))) (match given with | Some v -> v | None -> return -1)
+    n + 1
+
+@inline(never)
+def jump_owned :: ref Arc<Atomic<i64>> -> Maybe<i64> -> i64 = \log given ->
+    let n = store_two (bag log 1) (bag log 2) (match given with | Some v -> v | None -> return -1)
+    n + 1
+
+@inline(never)
+def jump_nested :: ref Arc<Atomic<i64>> -> i64 -> i64 = \log k ->
+    store_nested (bag log 1) (match look_bag (Some (ref (bag log 2))) with
+        | Some guard ->
+            let user = Holder { bag: guard, digit: 3, log: Arc.share log }
+            if k == 0 then return -1
+            user.bag.size
+        | None -> 0)
+
 // What a scenario returns, the order of its drops, and that it frees every block it allocates.
 def check :: own i64 -> own i64 -> own (ref Arc<Atomic<i64>> -> i64) -> unit = \result order scenario ->
     let log = new_log ()
@@ -418,3 +459,11 @@ test "calls" =
     // Only `f` and `f 0` where the call does not apply `f`. 2 * 100 and the owners `f` and `f 2`.
     check 2 12 (\log -> taken_by_leaving_argument log true)
     check 202 21 (\log -> taken_by_leaving_argument log false)
+
+test "jump drop order with borrowed temporary slots" =
+    check (-1) 12 (\log -> jump_borrowed log None)
+    check 9 12 (\log -> jump_borrowed log (Some 5))
+    check (-1) 21 (\log -> jump_owned log None)
+    check 9 21 (\log -> jump_owned log (Some 5))
+    check (-1) 132 (\log -> jump_nested log 0)
+    check 3 321 (\log -> jump_nested log 1)
