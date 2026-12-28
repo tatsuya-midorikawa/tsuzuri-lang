@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G12・C15・GB61 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（別の不具合を確かめている途中で、実行で見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（拒否していた正しい変更を返す修正で、言語の意味は変えない） |
 | 影響 | `tsuzuri lsp` の `textDocument/rename`。コンパイル結果には関わらない |
@@ -66,12 +66,23 @@ rename would change the meaning of the program (E1002: unknown value 'Figure'); 
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの変更が受理され、編集は `Shape.tz` の 1 か所だけになる。編集後のプログラムの出力は `3` である。
-- [ ] 表のどの形も受理される。型の位置の `Shape` と `Shape.Circle` の両方を `Main.tz` に書くと、型だけが `Figure` に変わる。
-- [ ] 名前を変える前の `Main.tz` の `Shape.Circle` の `Shape` から、共用体の定義へ移動できる。参照の検索の結果も、今と同じ 4 件（宣言と `Main.tz` の 3 か所）である。
-- [ ] `cargo nextest run --locked --test suite_tooling lsp::` が通る。
+- [x] 再現プログラムの変更が受理され、編集は `Shape.tz` の 1 か所だけになる。編集後のプログラムの出力は `3` である。
+- [x] 表のどの形も受理される。型の位置の `Shape` と `Shape.Circle` の両方を `Main.tz` に書くと、型だけが `Figure` に変わる。
+- [x] 名前を変える前の `Main.tz` の `Shape.Circle` の `Shape` から、共用体の定義へ移動できる。参照の検索の結果も、今と同じ 4 件（宣言と `Main.tz` の 3 か所）である。
+- [x] `cargo nextest run --locked --test suite_tooling lsp::` が通る。
 
 ## 対象外
 
 - 索引が使用を落とすために、名前の変更がプログラムの意味を変える誤り（GB61）。同じ `Session::rename` を変えるので、1 つずつマージする。
 - 共用体の名前を、モジュールと違う名前から同じ名前に変えること。
+
+## 実装と検証（2026-12-28）
+
+- 実装した内容:
+  - `src/lsp.rs`: `followed_by_dot`（空白・改行・`//` 行コメント・ネストする `/* ... */` ブロックコメントを飛ばして次の `.` を判定）を追加し、`Session::rename` でモジュール名の末尾と同名の共用体に対する別モジュール内の case 修飾子（`Shape.Circle` 等）を編集対象から除外しつつ、`verify_edits` に渡す `skipped_refs` で再解析時の期待バインディング比較からも除外した。`note_case`/`note_case_path` は変更せず、リネーム前の定義ジャンプと参照検索 4 件を維持した。
+  - `tests/lsp.rs`: `gd12_rename_union_named_like_its_module` を追加し、再現プログラム（リネーム前の定義ジャンプ・参照 4 件、リネーム後の `Shape.tz` のみ 1 件編集、`tsuzuri run` 出力 `3`）および表の全 6 パターンを検証した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_tooling lsp::`: 110 passed
+- 変更したファイル: `src/lsp.rs`, `tests/lsp.rs`, `_features/_completed/GD12-rename-union-named-like-module.md`

@@ -1407,6 +1407,7 @@ impl Session {
             }
         }
         let mut edit_map: BTreeMap<(PathBuf, usize, usize), RenameEdit> = BTreeMap::new();
+        let mut skipped_refs: BTreeSet<(PathBuf, usize, usize)> = BTreeSet::new();
         for root in &roots {
             let Some(proj_state) = self.projects.get(root) else {
                 return Err(failed(format!(
@@ -1476,6 +1477,11 @@ impl Session {
             // C15: renaming a local variable or field that appears in a shorthand pun (`Rec { x }`,
             // `{ base with x }`, or pattern `Rec { x }`) expands that site so the other side keeps
             // its original name (`x: x2` when renaming the local, `x2: x` when renaming the field).
+            // GD12: when a union shares its module's short name, `Shape.Circle` in another module
+            // remains valid as module-qualified `Shape.Circle` after renaming the union, so leave
+            // those qualifiers untouched and exclude them from `verify_edits`'s expected bindings.
+            let union_matches_module = def_kind == SymbolKind::Union
+                && proj_def.module.rsplit("::").next() == Some(def_name.as_str());
             for occurrence in proj_index.occurrences(proj_def_id) {
                 if !is_user(&proj_state.project, occurrence.span) {
                     continue;
@@ -1485,6 +1491,17 @@ impl Session {
                     .source
                     .expect("occurrences carry their source");
                 let file = &proj_state.project.sources[id];
+                if union_matches_module
+                    && file.path != def_path
+                    && followed_by_dot(&file.text, occurrence.span.end)
+                {
+                    skipped_refs.insert((
+                        file.path.clone(),
+                        occurrence.span.start,
+                        occurrence.span.end,
+                    ));
+                    continue;
+                }
                 if let Some(pkg) = packaged_dependency(&proj_state.project, file) {
                     return Err(failed(format!(
                         "cannot rename '{def_name}' because it is used in the packaged dependency '{pkg}'"
@@ -1564,7 +1581,7 @@ impl Session {
         }
         for root in &roots {
             let proj_state = &self.projects[root];
-            self.verify_edits(root, proj_state, &overlays, &edits_by_path)
+            self.verify_edits(root, proj_state, &overlays, &edits_by_path, &skipped_refs)
                 .map_err(|detail| {
                     failed(if root == directory {
                         format!(
@@ -1610,6 +1627,7 @@ impl Session {
         state: &ProjectState,
         overlays: &BTreeMap<PathBuf, String>,
         edits_by_path: &BTreeMap<&Path, Vec<&RenameEdit>>,
+        skipped_refs: &BTreeSet<(PathBuf, usize, usize)>,
     ) -> Result<(), String> {
         let index = state
             .index
@@ -1691,11 +1709,32 @@ impl Session {
                     .insert((target, definition));
             }
         }
+        let skipped_in_state: BTreeSet<(usize, usize, usize)> = if skipped_refs.is_empty() {
+            BTreeSet::new()
+        } else {
+            state
+                .project
+                .sources
+                .iter()
+                .enumerate()
+                .flat_map(|(id, src)| {
+                    skipped_refs
+                        .iter()
+                        .filter(move |(path, _, _)| path == &src.path)
+                        .map(move |(_, start, end)| (id, *start, *end))
+                })
+                .collect()
+        };
         let mut expected: BTreeMap<(usize, usize), BTreeSet<(usize, usize)>> = BTreeMap::new();
         for occurrence in index
             .all_occurrences()
             .filter(|occurrence| is_user(&state.project, occurrence.span))
         {
+            if let Some(source) = occurrence.span.source
+                && skipped_in_state.contains(&(source, occurrence.span.start, occurrence.span.end))
+            {
+                continue;
+            }
             let def = &index.definitions[occurrence.definition];
             let is_field = def.kind == SymbolKind::Field;
             let at = place_span(occurrence.span, is_field).ok_or_else(moved)?;
@@ -2481,6 +2520,39 @@ fn matching_definition(
             && def.span.end == def_end
             && def.kind == def_kind
     })
+}
+
+/// GD12: whether the next non-trivia token after `pos` (skipping ASCII whitespace, `//` line
+/// comments, and nested `/* ... */` block comments) is a single `.` case qualifier.
+fn followed_by_dot(text: &str, mut pos: usize) -> bool {
+    let bytes = text.as_bytes();
+    while pos < bytes.len() {
+        if bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        } else if text[pos..].starts_with("//") {
+            pos += 2;
+            while pos < bytes.len() && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+        } else if text[pos..].starts_with("/*") {
+            pos += 2;
+            let mut depth = 1usize;
+            while pos < bytes.len() && depth > 0 {
+                if text[pos..].starts_with("/*") {
+                    depth += 1;
+                    pos += 2;
+                } else if text[pos..].starts_with("*/") {
+                    depth -= 1;
+                    pos += 2;
+                } else {
+                    pos += text[pos..].chars().next().unwrap().len_utf8();
+                }
+            }
+        } else {
+            return bytes[pos] == b'.' && bytes.get(pos + 1) != Some(&b'.');
+        }
+    }
+    false
 }
 
 fn is_identifier(name: &str) -> bool {

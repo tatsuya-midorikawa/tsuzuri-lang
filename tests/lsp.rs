@@ -6724,3 +6724,183 @@ def main :: unit -> i32 = \\() ->
         );
     }
 }
+
+/// GD12: renaming a union that shares its module's name keeps `Shape.Circle` qualifiers in other
+/// modules intact while still renaming type positions, same-module qualifiers, and preserving
+/// go-to-definition and references before the rename.
+#[test]
+fn gd12_rename_union_named_like_its_module() {
+    use serde_json::json;
+
+    let shape_src = "union Shape = Circle of i64 | Dot\n";
+    let repro_main = "\
+def main :: unit -> i32 = \\() ->
+    let s = Shape.Circle 3
+    do! IO.puts (match s with | Shape.Circle n -> n | Shape.Dot -> 0)
+    0
+";
+
+    // 1. Repro program: before rename, definition from `Shape.Circle` reaches `Shape.tz` and
+    //    references returns 4 locations; renaming `Shape` -> `Figure` edits only `Shape.tz` (1
+    //    edit), and the edited program runs and prints `3`.
+    {
+        let fixture = live::Fixture::new();
+        fixture.write("Shape.tz", shape_src);
+        fixture.write("Main.tz", repro_main);
+        let mut server = live::Server::start(&fixture.uri(""), "utf-16");
+        let shape_uri = fixture.uri("Shape.tz");
+        let main_uri = fixture.uri("Main.tz");
+        server.open(&shape_uri, shape_src);
+        server.open(&main_uri, repro_main);
+        server.settle();
+
+        let def = server.request(
+            "textDocument/definition",
+            json!({
+                "textDocument": {"uri": main_uri},
+                "position": position(repro_main, "Shape.Circle 3", "utf-16"),
+            }),
+        );
+        assert_eq!(def["result"]["uri"], shape_uri, "{def}");
+        assert_eq!(
+            def["result"]["range"]["start"],
+            position(shape_src, "Shape =", "utf-16"),
+            "{def}"
+        );
+
+        let refs = server.request(
+            "textDocument/references",
+            json!({
+                "textDocument": {"uri": shape_uri},
+                "position": position(shape_src, "Shape =", "utf-16"),
+                "context": {"includeDeclaration": true},
+            }),
+        );
+        let locs = refs["result"]
+            .as_array()
+            .unwrap_or_else(|| panic!("expected references array, got {refs}"));
+        assert_eq!(locs.len(), 4, "{locs:?}");
+
+        let ren = server.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": {"uri": shape_uri},
+                "position": position(shape_src, "Shape =", "utf-16"),
+                "newName": "Figure",
+            }),
+        );
+        let changes = ren["result"]["changes"]
+            .as_object()
+            .unwrap_or_else(|| panic!("expected rename changes, got {ren}"));
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        let shape_edits = changes[&shape_uri].as_array().unwrap();
+        assert_eq!(shape_edits.len(), 1, "{shape_edits:?}");
+        let new_shape = apply_text_edits(shape_src, shape_edits);
+        fixture.write("Shape.tz", &new_shape);
+        server.finish();
+
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", fixture.base.to_str().unwrap()])
+            .output()
+            .expect("run renamed program");
+        assert!(
+            run.status.success(),
+            "tsuzuri run failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "3");
+    }
+
+    // 2. All forms in GD12's table via `scripted` + `rename_request`.
+    let table_cases: &[(&str, &str, &str, &str, usize, usize)] = &[
+        (
+            "pattern_only",
+            "Shape.tz",
+            "union Shape = Circle of i64 | Dot\ndef mk :: i64 -> Shape = \\n -> Circle n\n",
+            "def main :: unit -> i32 = \\() ->\n    do! IO.puts (match Shape.mk 3 with | Shape.Circle n -> n | Shape.Dot -> 0)\n    0\n",
+            2, // Shape decl + return type in Shape.tz
+            0, // Main.tz unchanged
+        ),
+        (
+            "expr_only_spaced_and_comment",
+            "Shape.tz",
+            shape_src,
+            "def main :: unit -> i32 = \\() ->\n    let _a = Shape . Circle 3\n    let _b = Shape /* c */ . Circle 4\n    0\n",
+            1,
+            0,
+        ),
+        (
+            "type_position_only",
+            "Shape.tz",
+            "union Shape = Circle of i64 | Dot\ndef mk :: i64 -> Shape = \\n -> Circle n\n",
+            "def show :: Shape -> i64 = \\_ -> 3\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (show (Shape.mk 1))\n    0\n",
+            2,
+            1,
+        ),
+        (
+            "type_and_expr_together",
+            "Shape.tz",
+            shape_src,
+            "def show :: Shape -> i64 = \\s -> match s with | Shape.Circle n -> n | Shape.Dot -> 0\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (show (Shape.Circle 3))\n    0\n",
+            1,
+            1, // only the type position `Shape` in `show :: Shape -> i64`
+        ),
+        (
+            "different_module_name",
+            "Ty.tz",
+            shape_src,
+            "def main :: unit -> i32 = \\() ->\n    let _ = Ty.Circle 3\n    0\n",
+            1,
+            0,
+        ),
+        (
+            "same_module_qualifier",
+            "Shape.tz",
+            "union Shape = Circle of i64 | Dot\ndef mk :: i64 -> Shape = \\n -> Shape.Circle n\n",
+            "def main :: unit -> i32 = \\() ->\n    let _ = Shape.mk 3\n    0\n",
+            3, // union Shape, -> Shape, Shape.Circle in Shape.tz
+            0,
+        ),
+    ];
+
+    for &(label, def_file, def_src, main_src, expected_def_edits, expected_main_edits) in
+        table_cases
+    {
+        let responses = scripted(
+            &[(def_file, def_src), ("Main.tz", main_src)],
+            "utf-16",
+            |uri| {
+                let def_uri = uri(def_file);
+                vec![rename_request(1, &def_uri, def_src, "Shape =", "Figure")]
+            },
+        );
+        let changes = responses[0]["result"]["changes"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{label}: expected rename changes, got {:?}", responses[0]));
+        let def_edits: usize = changes
+            .iter()
+            .filter(|(k, _)| k.ends_with(def_file))
+            .map(|(_, v)| v.as_array().unwrap().len())
+            .sum();
+        let main_edits: usize = changes
+            .iter()
+            .filter(|(k, _)| k.ends_with("Main.tz"))
+            .map(|(_, v)| v.as_array().unwrap().len())
+            .sum();
+        assert_eq!(def_edits, expected_def_edits, "{label}: {changes:?}");
+        assert_eq!(main_edits, expected_main_edits, "{label}: {changes:?}");
+        if label == "type_and_expr_together" {
+            let (_, main_edit_list) = changes
+                .iter()
+                .find(|(k, _)| k.ends_with("Main.tz"))
+                .unwrap();
+            let edited_main = apply_text_edits(main_src, main_edit_list.as_array().unwrap());
+            assert!(
+                edited_main.contains("def show :: Figure -> i64"),
+                "{edited_main}"
+            );
+            assert!(edited_main.contains("Shape.Circle 3"), "{edited_main}");
+            assert!(edited_main.contains("Shape.Circle n"), "{edited_main}");
+        }
+    }
+}
