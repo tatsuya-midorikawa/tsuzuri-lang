@@ -1215,3 +1215,154 @@ fn gc76_name_collisions_are_skipped_with_w2002_and_check_cleanly() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gc73_unchecked_limits_are_skipped_with_w2002_and_controls_check_cleanly() {
+    const LIMITS_WINMD: &[u8] = include_bytes!("fixtures/winmd/Limits.winmd");
+    let md = Metadata::read(LIMITS_WINMD).expect("valid Limits.winmd");
+    let info = WinmdHeaderInfo {
+        winmd_name: "Limits.winmd",
+        winmd_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        api_name: "api.txt",
+        api_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    };
+
+    let generated = generate_winmd(
+        &md,
+        "Windows.Win32.Shapes.*\nWindows.Win32.ShapesExtra.*\n",
+        &info,
+    )
+    .expect("generate Limits");
+
+    let skipped: BTreeMap<&str, &str> = generated
+        .skipped
+        .iter()
+        .map(|s| (s.name.as_str(), s.reason.as_str()))
+        .collect();
+    assert_eq!(
+        skipped.len(),
+        12,
+        "expected exactly 12 W2002 skips, got: {:?}",
+        generated.skipped
+    );
+
+    // Part A: structs exceeding 65536 bytes.
+    for name in [
+        "FRAME_TABLE",
+        "TOO_MANY_INTS",
+        "TOO_MANY_HANDLES",
+        "NESTED_BIG",
+    ] {
+        assert_eq!(
+            skipped.get(name).copied(),
+            Some("struct exceeds 65536 bytes"),
+            "expected {name} skipped for exceeding 65536 bytes, got: {skipped:?}"
+        );
+    }
+
+    // Part B: out-of-range [Constant("...")].
+    for name in ["FLAG", "BAD_HRESULT"] {
+        assert_eq!(
+            skipped.get(name).copied(),
+            Some("constant value out of range"),
+            "expected {name} skipped for constant range, got: {skipped:?}"
+        );
+    }
+
+    // Part C: conflicting entry-point C ABI signatures (same namespace, cross-namespace, RAIIFree).
+    for name in ["TransferReal", "CrossSecond", "FreeConflict"] {
+        assert_eq!(
+            skipped.get(name).copied(),
+            Some("entry point has a different signature"),
+            "expected {name} skipped for entry point mismatch, got: {skipped:?}"
+        );
+    }
+
+    // Part D: >128 parameters (function, COM interface method, callback delegate).
+    assert_eq!(skipped.get("Wide").copied(), Some("too many parameters"));
+    assert_eq!(skipped.get("WIDE_CB").copied(), Some("too many parameters"));
+    assert!(
+        skipped
+            .get("IWideCom")
+            .is_some_and(|r| r.contains("too many parameters")),
+        "expected IWideCom skipped for too many parameters, got: {skipped:?}"
+    );
+
+    let shapes = &generated.files["Shapes.tz"];
+    let extra = &generated.files["ShapesExtra.tz"];
+
+    // Emitted controls.
+    assert!(shapes.contains("const OTHER: i32u = 1i32u\n"), "{shapes}");
+    assert!(
+        shapes.contains("const OK_HRESULT: i32 = -2147024891i32\n"),
+        "{shapes}"
+    );
+    assert!(shapes.contains("record OKARRAYS {"), "{shapes}");
+    assert!(shapes.contains("record HALFTABLE {"), "{shapes}");
+    assert!(shapes.contains("record EXACTINTS {"), "{shapes}");
+    assert!(shapes.contains("record EXACTHANDLES {"), "{shapes}");
+    assert!(shapes.contains("type OKCB = "), "{shapes}");
+    assert!(
+        shapes.contains("extern interface IOkCom : Com.IUnknown"),
+        "{shapes}"
+    );
+    assert!(
+        shapes.contains("extern \"Transfer\" def transfer_int :: i32 -> i32\n"),
+        "{shapes}"
+    );
+    assert!(
+        shapes.contains("extern \"CrossSym\" def cross_first :: i32 -> i32\n"),
+        "{shapes}"
+    );
+    assert!(
+        shapes.contains("extern \"SameWord64\" def same_handle :: Foundation.HWND -> i32\n")
+            && shapes.contains("extern \"SameWord64\" def same_long :: i64 -> i32\n")
+            && shapes.contains("extern \"SameWord64\" def same_ulong :: i64u -> i32\n"),
+        "expected all 3 same-ABI SameWord64 declarations:\n{shapes}"
+    );
+    assert!(
+        shapes.contains("extern \"Ok128\" def ok128 :: "),
+        "{shapes}"
+    );
+    assert!(
+        shapes.contains("@count(1, i32)\nextern \"Ok129WithCount\" def ok129_with_count :: "),
+        "{shapes}"
+    );
+    // Skipped FreeConflict must NOT produce an OwnedHBadOwned wrapper.
+    assert!(
+        shapes.contains("extern type copy HBadOwned\n") && !shapes.contains("OwnedHBadOwned"),
+        "skipped RAIIFree function must not synthesize OwnedHBadOwned:\n{shapes}"
+    );
+    assert!(
+        extra.contains("// skipped CrossSecond: entry point has a different signature\n"),
+        "{extra}"
+    );
+
+    // Every emitted module (including 4096-field struct, 2048-handle struct, 128-param functions/COM/delegate)
+    // must pass `tsuzuri check --target x86_64-pc-windows-msvc`.
+    let dir = scratch_dir("gc73_check");
+    for (rel, body) in &generated.files {
+        let full = dir.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(full, body).unwrap();
+    }
+    fs::write(dir.join("Main.tz"), "IO.print \"ok\"\n").unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_tsuzuri"));
+    let out = Command::new(exe)
+        .args([
+            "check",
+            dir.to_str().unwrap(),
+            "--target",
+            "x86_64-pc-windows-msvc",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "check --target x86_64-pc-windows-msvc failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
