@@ -156,6 +156,13 @@ export class Pcg64 {
       if (Math.log(u) < 0.5 * (x * x) + d * (1 - v + Math.log(v))) return d * v;
     }
   }
+  gammaUnitLog(shape) {
+    if (shape >= 1) return [Math.log(this.gammaUnit(shape)), 1];
+    const boosted = this.gammaUnit(shape + 1);
+    const unit = this.nextF64();
+    const safeUnit = unit > 0 ? unit : 2 ** -54;
+    return [Math.log(boosted) + Math.log(safeUnit) / shape, safeUnit];
+  }
   gamma(shape, scale) {
     return this.gammaUnit(shape) * scale;
   }
@@ -171,15 +178,25 @@ export class Pcg64 {
           let logX = Math.log(u) / a;
           let logY = Math.log(v) / b;
           const largest = Math.max(logX, logY);
-          logX -= largest;
-          logY -= largest;
-          return Math.exp(logX - Math.log(Math.exp(logX) + Math.exp(logY)));
+          if (Number.isFinite(largest)) {
+            logX -= largest;
+            logY -= largest;
+            return Math.exp(logX - Math.log(Math.exp(logX) + Math.exp(logY)));
+          }
+          if (u === 0) return 0;
+          if (v === 0) return 1;
+          const s = Math.min(a, b);
+          return 1 / (1 + Math.exp((Math.log(v) / (b / s) - Math.log(u) / (a / s)) / s));
         }
       }
     }
     const x = this.gammaUnit(a);
     const y = this.gammaUnit(b);
-    return x / (x + y);
+    const total = x + y;
+    if (Number.isFinite(total)) return x / total;
+    const halfX = 0.5 * x;
+    const halfY = 0.5 * y;
+    return halfX / (halfX + halfY);
   }
   chisquare(df) {
     return 2 * this.gammaUnit(df / 2);
@@ -200,9 +217,25 @@ export class Pcg64 {
     return (Math.sqrt(df / 2) * z) / Math.sqrt(g);
   }
   fDist(dfnum, dfden) {
+    const saved = this.state;
     const above = this.gammaUnit(dfnum / 2);
     const below = this.gammaUnit(dfden / 2);
-    return (2 * above * dfden) / (2 * below * dfnum);
+    const numerator = 2 * above * dfden;
+    const denominator = 2 * below * dfnum;
+    if (numerator > 0 && Number.isFinite(numerator) && denominator > 0 && Number.isFinite(denominator)) {
+      return numerator / denominator;
+    }
+    const endState = this.state;
+    this.state = saved;
+    const [logAbove, unitAbove] = this.gammaUnitLog(dfnum / 2);
+    const [logBelow, unitBelow] = this.gammaUnitLog(dfden / 2);
+    this.state = endState;
+    const diff = logAbove - logBelow;
+    if (Number.isNaN(diff)) {
+      const s = Math.min(dfnum, dfden);
+      return Math.exp(((Math.log(unitAbove) / (dfnum / s) - Math.log(unitBelow) / (dfden / s)) / s) * 2);
+    }
+    return Math.exp(diff + (Math.log(dfden) - Math.log(dfnum)));
   }
   bernoulli(p) {
     return this.nextF64() < p;
@@ -496,8 +529,8 @@ for (const [low, high] of ranges) {
 const reals = [
   [0, 0, 0], [1, -1, 3], [1, 1e10, 1e10 + 1], [1, -1e300, 1e300], [2, 0, 0], [3, 10, 2.5], [3, -4, 0], [4, 2, 0], [4, 0, 0],
   [5, 2.5, 1.5], [5, 0.3, 2], [5, 1, 1], [5, 100, 0.01], [5, 0.01, 1], [6, 2, 5], [6, 0.5, 0.5], [6, 0.2, 0.9], [6, 1, 3], [6, 1, 1],
-  [6, 0.001, 0.002], [6, 30, 0.5], [7, 3, 0], [7, 0.5, 0], [8, -3, 1.5], [8, 2, 0], [9, 0.5, 0.75], [10, 5, 0], [10, 0.7, 0], [11, 4, 12],
-  [11, 0.8, 3],
+  [6, 0.001, 0.002], [6, 30, 0.5], [6, 1e-310, 1e-310], [6, 1e308, 1e308], [7, 3, 0], [7, 0.5, 0], [8, -3, 1.5], [8, 2, 0],
+  [9, 0.5, 0.75], [10, 5, 0], [10, 0.7, 0], [11, 4, 12], [11, 0.8, 3], [11, 5, 1e308],
 ];
 const drawReal = (generator, kind, a, b) => [
   () => generator.nextF64(), () => generator.uniform(a, b), () => generator.standardNormal(), () => generator.normal(a, b),
@@ -518,6 +551,26 @@ for (const [kind, a, b] of reals) {
   let total = 0;
   for (let i = 0; i < 500; i++) total += draw();
   cases.push(["real_sum_close", [BigInt(kind), a, b, 7n, 500n, total, signed(generator.nextU64())], 1n]);
+}
+// GC71: extreme `f_dist` and `beta` parameters must not underflow/overflow into NaN or 0.
+for (const [seed, expected] of [
+  [8n, 7.405241099580855e-176],
+  [22n, 3.333218901378459e139],
+  [29n, 4.504197184337717e93],
+]) {
+  const actual = Pcg64.seeded(seed).fDist(0.001, 0.001);
+  assert.ok(Math.abs(actual - expected) <= 1e-9 * Math.abs(expected), `f_dist(0.001, 0.001) seed ${seed}: ${actual}`);
+  cases.push(["real_close_at", [11n, 0.001, 0.001, seed, 0n, expected], 1n]);
+}
+for (const [kind, a, b] of [
+  [11n, 0.001, 0.001],
+  [11n, 5, 1e308],
+  [11n, 1e-310, 1e-310],
+  [11n, 5e-324, 5e-324],
+  [6n, 1e-310, 1e-310],
+  [6n, 1e308, 1e308],
+]) {
+  cases.push(["real_nan_count", [kind, a, b, 42n, 1000n], 0n]);
 }
 
 // [kind, n, p]: 0 binomial, 1 poisson (rate p), 2 geometric, 3 bernoulli.
@@ -604,10 +657,23 @@ function choiceWeighted(generator, count, replace, weights) {
   // Exponential clocks of rate `weight`: the order of the clocks is the order of draws without replacement.
   const clocks = [];
   weights.forEach((weight, index) => {
-    if (weight > 0) clocks.push([(0 - Math.log(1 - generator.nextF64())) / weight, index]);
+    if (weight > 0) {
+      const draw = 0 - Math.log(1 - generator.nextF64());
+      clocks.push([draw / weight, draw, weight, index]);
+    }
   });
-  clocks.sort((left, right) => left[0] - right[0] || left[1] - right[1]);
-  return clocks.slice(0, count).map(([, index]) => index);
+  clocks.sort((left, right) => {
+    if (left[0] < right[0]) return -1;
+    if (left[0] > right[0]) return 1;
+    if (!Number.isFinite(left[0]) && !Number.isFinite(right[0])) {
+      const leftLog = Math.log(left[1]) - Math.log(left[2]);
+      const rightLog = Math.log(right[1]) - Math.log(right[2]);
+      if (leftLog < rightLog) return -1;
+      if (leftLog > rightLog) return 1;
+    }
+    return left[3] - right[3];
+  });
+  return clocks.slice(0, count).map(([, , , index]) => index);
 }
 
 function dirichlet(generator, alpha, rows) {
@@ -628,8 +694,13 @@ function dirichlet(generator, alpha, rows) {
     return values;
   }
   for (let row = 0; row < rows; row++) {
-    const samples = alpha.map((parameter) => generator.gamma(parameter, 1));
-    const total = samples.reduce((sum, sample) => sum + sample, 0);
+    let samples = alpha.map((parameter) => generator.gamma(parameter, 1));
+    let total = samples.reduce((sum, sample) => sum + sample, 0);
+    if (!Number.isFinite(total)) {
+      const peak = Math.max(...samples);
+      samples = samples.map((sample) => sample / peak);
+      total = samples.reduce((sum, sample) => sum + sample, 0);
+    }
     values.push(...samples.map((sample) => sample / total));
   }
   return values;
@@ -719,7 +790,7 @@ for (const seed of [1n, 42n]) {
   tensorCases.push(["shuffle_cube_mix", [seed], mixGenerator(mixAll(0, values), generator)]);
 }
 
-const weightSets = [[0.1, 0.2, 0.3, 0.4], [0, 5, 0, 1, 2, 0], [1], [1e-300, 1, 1e300], new Array(12).fill(3)];
+const weightSets = [[0.1, 0.2, 0.3, 0.4], [0, 5, 0, 1, 2, 0], [1], [1e-300, 1, 1e300], new Array(12).fill(3), [1e-309, 1e-309]];
 weightSets.forEach((weights, kind) => {
   const positive = weights.filter((weight) => weight > 0).length;
   for (const replace of [1, 0]) {
@@ -735,8 +806,18 @@ weightSets.forEach((weights, kind) => {
     }
   }
 });
+// GC71: tiny equal weights without replacement stay balanced instead of breaking ties by index.
+{
+  const generator = Pcg64.seeded(42n);
+  let firstHits = 0;
+  for (let i = 0; i < 1000; i++) {
+    if (choiceWeighted(generator, 1, false, [1e-309, 1e-309])[0] === 0) firstHits++;
+  }
+  assert.ok(firstHits >= 440 && firstHits <= 560, `tiny-weight choice_weighted balance: ${firstHits}`);
+  tensorCases.push(["choice_tiny_first_hits", [42n, 1000n], BigInt(firstHits)]);
+}
 
-const alphaSets = [[1, 2, 3], [0.05, 0.02, 0.01, 0.09], [5], [0.5, 0.5], [0.09, 30]];
+const alphaSets = [[1, 2, 3], [0.05, 0.02, 0.01, 0.09], [5], [0.5, 0.5], [0.09, 30], [1e-310, 1e-310], [1e308, 1e308]];
 alphaSets.forEach((alpha, kind) => {
   for (const seed of [1n, 42n]) {
     const rows = 6;
@@ -752,6 +833,9 @@ alphaSets.forEach((alpha, kind) => {
     tensorCases.push(["dirichlet_generator_after", [BigInt(kind), BigInt(rows), seed], mixGenerator(0n, generator)]);
   }
 });
+// GC71: extreme Dirichlet parameters sum to 1 across 1,000 vectors.
+tensorCases.push(["dirichlet_unit_sum_count", [5n, 1000n, 42n], 1000n]);
+tensorCases.push(["dirichlet_unit_sum_count", [6n, 1000n, 42n], 1000n]);
 
 const normalSets = [
   [[1, -1], [2, 0.5, 0.5, 1]],

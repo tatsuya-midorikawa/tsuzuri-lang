@@ -181,7 +181,7 @@ def main :: unit -> i32 = \() ->
 
   | 関数 | 分布と算法 |
   |---|---|
-  | `pcg64_uniform low high` | `[low, high)` の一様分布。`low + (high - low) * u`（幅が `low` に比べて非常に大きいと、丸めで `high` が出ることがあります） |
+  | `pcg64_uniform low high` | `[low, high)` の一様分布。`low + (high - low) * u`（幅が `high` の近くの `f64` の間隔に近いほど、丸めで `high` が出やすくなります（確率は約 `ulp(high) / (2 * (high - low))`）） |
   | `pcg64_standard_normal`、`pcg64_normal loc scale` | 正規分布。Leva の一様乱数の比（表なし。対数は標本 80 個に 1 回ほど） |
   | `pcg64_exponential scale` | 平均 `scale` の指数分布。逆関数法 `-scale * log (1 - u)` |
   | `pcg64_gamma shape scale`、`pcg64_chisquare df` | ガンマ分布（平均 `shape * scale`）とカイ二乗分布。Marsaglia-Tsang の方法（`shape < 1` は `shape + 1` の標本に `u ** (1 / shape)` を掛けます） |
