@@ -8761,7 +8761,7 @@ fn check_modules_collect(
                     {
                         return Err(Diagnostic::of(
                             DiagnosticKind::FnptrSignature,
-                            "FnPtr requires a C-callable function signature over scalar, unit, and extern handle types; buffers, records, and nested functions are not supported",
+                            "FnPtr requires a C-callable function signature over scalar, unit, extern handle, '@c_layout' record and array slice types; strings, other records and nested functions are not supported",
                             function.name.span,
                         ));
                     }
@@ -8770,7 +8770,7 @@ fn check_modules_collect(
                     }) {
                         return Err(Diagnostic::of(
                             DiagnosticKind::UnsupportedExternSignature,
-                            "extern callback parameters support functions over scalar, unit and extern handle types; buffers, records and nested functions are not supported",
+                            "extern callback parameters support functions over scalar, unit, extern handle, '@c_layout' record and array slice types; strings, other records and nested functions are not supported",
                             function.name.span,
                         ));
                     }
@@ -13380,7 +13380,7 @@ fn validate_c_layout_records(
                     if !crate::abi::fnptr(field_ty, types) {
                         diagnostics.push(Diagnostic::of(
                             DiagnosticKind::FnptrSignature,
-                            "FnPtr requires a C-callable function signature over scalar, unit, and extern handle types; buffers, records, and nested functions are not supported",
+                            "FnPtr requires a C-callable function signature over scalar, unit, extern handle, '@c_layout' record and array slice types; strings, other records and nested functions are not supported",
                             field_span,
                         ));
                     }
@@ -13871,7 +13871,7 @@ impl Validation<'_> {
                 if !crate::abi::callback(inner, &self.layouts.types) {
                     return Err(Diagnostic::of(
                         DiagnosticKind::FnptrSignature,
-                        "FnPtr requires a C-callable function signature over scalar, unit, and extern handle types; buffers, records, and nested functions are not supported",
+                        "FnPtr requires a C-callable function signature over scalar, unit, extern handle, '@c_layout' record and array slice types; strings, other records and nested functions are not supported",
                         span,
                     ));
                 }

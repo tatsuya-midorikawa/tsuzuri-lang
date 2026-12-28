@@ -835,7 +835,7 @@ fn ident value = value
 ";
     let named = "callback arguments must name a top-level user function without captures; move the logic into a 'def' and pass its name";
     let direct = "extern 'apply' takes a callback and must be called directly with all arguments";
-    let shape = "extern callback parameters support functions over scalar, unit and extern handle types; buffers, records and nested functions are not supported";
+    let shape = "extern callback parameters support functions over scalar, unit, extern handle, '@c_layout' record and array slice types; strings, other records and nested functions are not supported";
     for (body, message) in [
         // A name of a top-level user function is the only callback.
         ("apply (\\value -> value + 1) 1", named),

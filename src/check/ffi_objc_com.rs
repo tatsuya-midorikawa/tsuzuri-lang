@@ -646,7 +646,7 @@ pub(in crate::check) fn validate_callbacks(module: &CheckedModule) -> Result<(),
                 if !crate::abi::fnptr(&expression.ty, &types) {
                     return Err(Diagnostic::of(
                         DiagnosticKind::FnptrSignature,
-                        "FnPtr requires a C-callable function signature over scalar, unit, and extern handle types; buffers, records, pure, and nested functions are not supported",
+                        "FnPtr requires a C-callable function signature over scalar, unit, extern handle, '@c_layout' record and array slice types; strings, other records and nested functions are not supported",
                         expression.span,
                     ));
                 }

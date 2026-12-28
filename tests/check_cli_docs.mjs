@@ -53,6 +53,23 @@ test('checkCli names what a page lacks', () => {
         'README.md lacks variable TSUZURI_SYSROOT',
         'option.md lacks variable TSUZURI_SYSROOT',
     ]);
+    assert.deepEqual(
+        checkCli(
+            { flags: ['--json'], commands: [], variables: [] },
+            {
+                'README.md': [
+                    '| `--json` | json |',
+                    '| `-o`, `--output PATH` | out |',
+                    '| `--doc` / `--allow-overflow` | test |',
+                ].join('\n'),
+            },
+        ),
+        [
+            '--help lacks flag --allow-overflow documented in README.md',
+            '--help lacks flag --doc documented in README.md',
+            '--help lacks flag --output documented in README.md',
+        ],
+    );
 });
 test('documentedCodes expands ranges and joined cells', () => {
     assert.deepEqual(documentedCodes('| `E1001`–`E1003` | x |\n| `E2001` / `E2002` | y |\n| 項目 | 説明 |\n'), ['E1001', 'E1002', 'E1003', 'E2001', 'E2002']);
