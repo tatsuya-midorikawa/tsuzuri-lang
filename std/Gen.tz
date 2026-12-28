@@ -423,9 +423,11 @@ private def describe :: own (ref 'a -> string) -> own Gen<'a> -> own [i64u] -> s
     | (value, _) -> show (ref value)
 
 /// Checks `property` on `cases` values of `generator` and traps on the first value where it is
-/// false, after shrinking it and printing the seed, the case, and both values with `show` to
-/// stderr. The cases use the seed of `tsuzuri test --seed`, or a fixed one, so every run tries
-/// the same values. A property that traps itself ends the test without shrinking.
+/// false, printing the seed, the case, and the failing value with `show` to stderr before
+/// shrinking it and printing the shrunk counterexample. The cases use the seed of
+/// `tsuzuri test --seed`, or a fixed one, so every run tries the same values. A property that
+/// traps itself ends the test without shrinking; if it traps while shrinking, the case, seed,
+/// and failing value have already been printed.
 ///
 /// ```tsuzuri test
 /// test "squares are not negative" =
@@ -444,12 +446,14 @@ def check :: own (ref 'a -> string) -> own i64 -> own Gen<'a> -> own ('a -> bool
             failing = choices
             failed = true
     if failed then
+        let header = "property failed at case " + str (case + 1) + " of " + str cases + " (seed " + str seed + ")"
+        let failing_line = "failing value: " + describe show generator failing
+        Debug.print (ref header)
+        Debug.print (ref failing_line)
         match shrink generator property failing with
         | (smallest, shrinks) ->
-            let header = "property failed at case " + str (case + 1) + " of " + str cases + " (seed " + str seed + ")"
             let found = "counterexample: " + describe show generator smallest
             let original = "shrunk " + str shrinks + " times from " + describe show generator failing
-            Debug.print (ref header)
             Debug.print (ref found)
             Debug.print (ref original)
             assert false
@@ -504,6 +508,10 @@ def check_where :: own (ref 'a -> string) -> own i64 -> own Gen<'a> -> own ('a -
             tried = tried + 1
         | (None, _) -> tried = tried + 1
     if failed then
+        let header = "property failed after " + str (tried + 1) + " tries (seed " + str seed + ")"
+        let failing_line = "failing value: " + describe show generator failing
+        Debug.print (ref header)
+        Debug.print (ref failing_line)
         // A discarded value counts as holding, so that shrinking does not escape to one.
         let holds = \value ->
             match property value with
@@ -511,10 +519,8 @@ def check_where :: own (ref 'a -> string) -> own i64 -> own Gen<'a> -> own ('a -
             | _ -> true
         match shrink generator holds failing with
         | (smallest, shrinks) ->
-            let header = "property failed after " + str (tried + 1) + " tries (seed " + str seed + ")"
             let found = "counterexample: " + describe show generator smallest
             let original = "shrunk " + str shrinks + " times from " + describe show generator failing
-            Debug.print (ref header)
             Debug.print (ref found)
             Debug.print (ref original)
             assert false
