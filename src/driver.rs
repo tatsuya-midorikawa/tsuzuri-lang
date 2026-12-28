@@ -9293,12 +9293,15 @@ pub const MAX_CAPTURED_OUTPUT: usize = 16 * 1024 * 1024;
 /// Builds and runs the program like `tsuzuri run`, but with an empty standard input and its
 /// standard output collected and returned; its standard error is relayed as `run` relays it.
 /// A program that runs longer than `timeout` or writes more than [`MAX_CAPTURED_OUTPUT`]
-/// bytes is killed and reported as `E2005` without a source position. The REPL uses it.
+/// bytes is killed and reported as `E2005` without a source position. On a trap, nonzero exit,
+/// or timeout (but not on output-limit overflow), any standard output collected before the
+/// program stopped is appended to `partial_output` (GC95). The REPL uses it.
 pub fn run_captured(
     module: &CheckedModule,
     project: &Project,
     options: BuildOptions,
     timeout: Option<std::time::Duration>,
+    partial_output: &mut Vec<u8>,
 ) -> Result<(Vec<String>, Vec<u8>), Diagnostic> {
     run_process(
         module,
@@ -9309,6 +9312,7 @@ pub fn run_captured(
             timeout,
             limit: MAX_CAPTURED_OUTPUT,
             echo: true,
+            partial: Some(partial_output),
         },
         &Profile::None,
         &BoltProfile::None,
@@ -9333,6 +9337,7 @@ pub fn run_captured_quiet(
             timeout,
             limit: MAX_CAPTURED_OUTPUT,
             echo: false,
+            partial: None,
         },
         &Profile::None,
         &BoltProfile::None,
@@ -9353,6 +9358,7 @@ enum RunStdio<'a> {
         timeout: Option<std::time::Duration>,
         limit: usize,
         echo: bool,
+        partial: Option<&'a mut Vec<u8>>,
     },
 }
 
@@ -9410,6 +9416,7 @@ fn run_process(
     let json = matches!(stdio, RunStdio::Inherit { json: true, .. });
     // B10: the program appends the chain of frames of a trap to this file (src/runtime/backtrace.c).
     let report = temporary.path.join("trap-report");
+    let mut partial_out = None;
     let (status, stderr, stdout) = match stdio {
         RunStdio::Inherit { json, arguments } => {
             let mut child = program_command(runner.as_ref(), &output)
@@ -9436,7 +9443,19 @@ fn run_process(
             timeout,
             limit,
             echo,
-        } => capture(runner.as_ref(), &output, &report, timeout, limit, echo)?,
+            partial,
+        } => {
+            partial_out = partial;
+            capture(
+                runner.as_ref(),
+                &output,
+                &report,
+                timeout,
+                limit,
+                echo,
+                partial_out.as_deref_mut(),
+            )?
+        }
     };
     // The first line is the program's own: a child process that inherited the variable writes after it.
     let raw = (!status.success())
@@ -9455,6 +9474,9 @@ fn run_process(
     });
     temporary.close()?;
     if !status.success() {
+        if let Some(partial) = partial_out {
+            partial.extend_from_slice(&stdout);
+        }
         let stderr = String::from_utf8_lossy(&stderr);
         let found = project
             .with_trap_sources(|sources| select_trap_site(&sites, sources, &stderr, raw.as_ref()));
@@ -9693,7 +9715,9 @@ fn capture(
     timeout: Option<std::time::Duration>,
     limit: usize,
     echo: bool,
+    partial: Option<&mut Vec<u8>>,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), Diagnostic> {
+    use std::sync::Mutex;
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::{Duration, Instant};
     let mut child = program_command(runner, output)
@@ -9707,8 +9731,9 @@ fn capture(
     let (sender, receiver) = channel();
     let stdout = child.stdout.take().expect("stdout is piped");
     let stdout_sender = sender.clone();
+    let collected_stdout = Arc::new(Mutex::new(Vec::new()));
+    let reader_stdout = Arc::clone(&collected_stdout);
     let stdout_reader = std::thread::spawn(move || {
-        let mut collected = Vec::new();
         let mut stream = stdout;
         let mut buffer = [0; 8192];
         let end = loop {
@@ -9720,13 +9745,13 @@ fn capture(
             if count == 0 {
                 break StreamEnd::Closed;
             }
+            let mut collected = reader_stdout.lock().unwrap_or_else(|e| e.into_inner());
             if collected.len() + count > limit {
                 break StreamEnd::Overflow;
             }
             collected.extend_from_slice(&buffer[..count]);
         };
         let _ = stdout_sender.send(end);
-        collected
     });
     let stderr = child.stderr.take().expect("stderr is piped");
     let stderr_reader = std::thread::spawn(move || {
@@ -9750,11 +9775,13 @@ fn capture(
     };
     let mut open = 2;
     let mut stopped = None;
+    let mut overflowed = false;
     while open > 0 && stopped.is_none() {
         match next(deadline) {
             Ok(StreamEnd::Closed) => open -= 1,
             Ok(StreamEnd::Overflow) => {
                 open -= 1;
+                overflowed = true;
                 stopped = Some(format!(
                     "program output exceeded {} MiB and the program was stopped",
                     limit >> 20
@@ -9806,15 +9833,22 @@ fn capture(
         while open > 0 && next(Some(grace)).is_ok() {
             open -= 1;
         }
+        // GC95: expose stdout collected before timeout without joining the reader thread (a child
+        // process may still hold the pipe open); keep output-limit overflows quiet.
+        if !overflowed && let Some(partial) = partial {
+            let collected = collected_stdout.lock().unwrap_or_else(|e| e.into_inner());
+            partial.extend_from_slice(&collected);
+        }
         return Err(Diagnostic::of(
             DiagnosticKind::ProgramTimeLimitExceeded,
             message,
             Span::default(),
         ));
     }
-    let stdout = stdout_reader
+    stdout_reader
         .join()
         .expect("the stdout reader does not panic");
+    let stdout = std::mem::take(&mut *collected_stdout.lock().unwrap_or_else(|e| e.into_inner()));
     let stderr = stderr_reader
         .join()
         .expect("the stderr reader does not panic");

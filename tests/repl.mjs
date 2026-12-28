@@ -367,5 +367,40 @@ const gc89note = check("GC89-note", [":load Note.tz", ":list"], [
 ], { files: { "Note.tz": gc89Note }, quiet: true });
 assert.ok(gc89note.stdout.includes("// note\nlet offset = 100"), gc89note.stdout);
 
+// GC95: `do!` actions preserve stdout written before a trap or timeout; session stays clean on
+// failure, while trapping `let` bindings and expressions keep stdout empty.
+const gc95Act = "let xs = [1, 2, 3]\ndo! IO.puts \"before\"\ndo! IO.puts $\"{1 / (xs.length - 3)}\"\n";
+check("GC95-trap", [":load Act.tz", ":list"], ["before"], {
+  files: { "Act.tz": gc95Act },
+  errors: ["Act.tz:3:16: error[E2005]"],
+});
+
+const gc95Spin = [
+  "def spin :: i64 -> i64 = \\n ->",
+  "    let mut k = n",
+  "    while k != 0 do",
+  "        k = if k > 1000 then 1 else k + 1",
+  "    k",
+  "do! IO.puts \"before\"",
+  "do! IO.puts $\"{spin 1}\"",
+  "",
+].join("\n");
+const spinStart = Date.now();
+check("GC95-timeout", [":load Spin.tz", "1 + 1"], ["before", "it: i32 = 2"], {
+  args: ["--timeout", "1"],
+  files: { "Spin.tz": gc95Spin },
+  errors: ["evaluation exceeded the 1-second limit and was stopped"],
+});
+const spinElapsed = Date.now() - spinStart;
+assert.ok(spinElapsed < 60_000, `GC95-timeout took unexpectedly long: ${spinElapsed} ms`);
+
+check("GC95-let-expr-trap-quiet-stdout", [
+  "let xs = [1, 2, 3]",
+  "let z = 1 / (xs.length - 3)",
+  "1 / (xs.length - 3)",
+], ["xs: [i32]"], {
+  errors: ["input:1:9: error[E2005]", "input:1:1: error[E2005]"],
+});
+
 rmSync(root, { recursive: true, force: true });
 console.log("REPL: scripted sessions, redefinition, session state, commands, limits, diagnostics, and -O0/-O3 passed");
