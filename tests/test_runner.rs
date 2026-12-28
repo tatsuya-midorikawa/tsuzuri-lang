@@ -723,3 +723,129 @@ fn gd49_brace_first_test_body_executes_following_assert() {
     assert_eq!(report.results.len(), 1);
     assert!(report.results[0].failure.is_some());
 }
+
+#[cfg(unix)]
+#[test]
+fn gb29_runner_cache_key_includes_link_attribute_names() {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-gb29-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let project = root.join("project");
+    let cache = root.join("cache");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&cache).unwrap();
+
+    let real_clang = std::env::var("TSUZURI_CLANG").unwrap_or_else(|_| "clang".into());
+    let log_file = root.join("clang.log");
+    let wrapper = root.join("clang-wrap.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            log_file.display(),
+            real_clang
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let main_file = project.join("Main.tz");
+    let write_lib = |attr: &str| {
+        fs::write(
+            &main_file,
+            format!(
+                "{attr}\nextern \"cos\" def c_cos :: f64 -> f64\n\ntest \"cos\" = assert (c_cos 0.0 == 1.0)\n\nbench \"cos\" = Bench.of (\\() -> c_cos 0.0)\n"
+            ),
+        )
+        .unwrap();
+    };
+    let take_calls = || -> Vec<String> {
+        let content = fs::read_to_string(&log_file).unwrap_or_default();
+        let _ = fs::write(&log_file, "");
+        content
+            .lines()
+            .filter(|line| *line != "--version")
+            .map(str::to_owned)
+            .collect()
+    };
+    let run_cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .arg(&main_file)
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .env("TSUZURI_CLANG", &wrapper)
+            .output()
+            .unwrap()
+    };
+
+    let mut modes: Vec<&[&str]> = vec![&["test"], &["test", "-O3"], &["bench", "--samples", "1"]];
+    if cfg!(feature = "fast-backend") {
+        modes.push(&["test", "--backend", "fast"]);
+    }
+
+    // 1. Populate cache with @link("m").
+    write_lib("@link(\"m\")");
+    for mode in &modes {
+        let out = run_cli(mode);
+        assert!(out.status.success(), "{mode:?}: {out:?}");
+    }
+    let _ = take_calls();
+
+    // 2. Unchanged source hits whole-runner cache without invoking clang for linking.
+    let warm = run_cli(&["test"]);
+    assert!(warm.status.success(), "{warm:?}");
+    let warm_calls = take_calls();
+    assert!(
+        warm_calls.is_empty(),
+        "unchanged @link(\"m\") must hit runner cache without invoking clang: {warm_calls:?}"
+    );
+
+    // 3. Changing @link name to a missing library must miss cache and fail with E2002.
+    write_lib("@link(\"no_such_library\")");
+    for mode in &modes {
+        let out = run_cli(mode);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("E2002"),
+            "{mode:?} should fail with E2002: {out:?}\nstderr: {stderr}"
+        );
+    }
+
+    // 4. Restoring @link("m") succeeds again.
+    write_lib("@link(\"m\")");
+    for mode in [&["test"][..], &["bench", "--samples", "1"][..]] {
+        let out = run_cli(mode);
+        assert!(out.status.success(), "{mode:?}: {out:?}");
+    }
+
+    // 5. On macOS, changing @link(framework = ...) must also miss cache and fail with E2002.
+    if cfg!(target_os = "macos") {
+        write_lib("@link(framework = \"Foundation\")");
+        for mode in [&["test"][..], &["bench", "--samples", "1"][..]] {
+            let out = run_cli(mode);
+            assert!(out.status.success(), "Foundation {mode:?}: {out:?}");
+        }
+        write_lib("@link(framework = \"NoSuch\")");
+        for mode in [&["test"][..], &["bench", "--samples", "1"][..]] {
+            let out = run_cli(mode);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success() && stderr.contains("E2002"),
+                "NoSuch framework {mode:?} should fail with E2002: {out:?}\nstderr: {stderr}"
+            );
+        }
+    }
+
+    fs::remove_dir_all(root).unwrap();
+}

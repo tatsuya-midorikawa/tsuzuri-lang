@@ -1431,7 +1431,7 @@ fn compile_native_runner(
         .as_ref()
         .and_then(|_| crate::cache::tool_identity("TSUZURI_CLANG", "clang", Cpu::Generic).ok());
     let native_summary = format!(
-        "native:{}:{:?}:opt={}:backend={:?}:defs={:?}:macos={:?}:cet={:?}:cf={:?}:{effective_cf:?}:pools={objc_pools}",
+        "native:{}:{:?}:opt={}:backend={:?}:defs={:?}:macos={:?}:cet={:?}:cf={:?}:{effective_cf:?}:pools={objc_pools}:libs={sys_libraries:?}:frameworks={sys_frameworks:?}",
         runner.kind,
         platform,
         runner.optimization,

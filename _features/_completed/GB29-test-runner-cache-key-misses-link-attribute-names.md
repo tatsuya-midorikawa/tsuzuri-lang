@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | PB12・W17・M20 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（キャッシュのキーに入る値をソースで調べ、名前だけを変えたプログラムで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（キャッシュがない場合と同じ結果に直す修正） |
 | 影響 | ネイティブの `tsuzuri test`（`-O0`・`-O3`・`--backend fast`）と `tsuzuri bench`。`@link("名前")` と `@link(framework = "名前")` |
@@ -63,11 +63,24 @@ clang: error: linker command failed with exit code 1 (use -v to see invocation)
 
 ## 受け入れ条件
 
-- [ ] 上の手順の 2 回目の `tsuzuri test Main.tz` が `E2002` で終わる。`tsuzuri test` の `-O3`・`--backend fast` と、`tsuzuri bench Main.tz` でも同じである。
-- [ ] macOS で、`@link(framework = "Foundation")` を `@link(framework = "NoSuch")` に変えた後の `test` と `bench` が `E2002` で終わる。
-- [ ] ソースを変えずに `tsuzuri test Main.tz` を 2 回実行すると、2 回目は Clang のリンクが実行されない（`runner_caches_runtime_whole_binary_and_split_units_while_rerunning_tests` と同じく、`TSUZURI_CLANG` のラッパーの記録で確かめる）。
-- [ ] `cargo nextest run --locked --test suite_tooling test_runner::` が通る。
+- [x] 上の手順の 2 回目の `tsuzuri test Main.tz` が `E2002` で終わる。`tsuzuri test` の `-O3`・`--backend fast` と、`tsuzuri bench Main.tz` でも同じである。
+- [x] macOS で、`@link(framework = "Foundation")` を `@link(framework = "NoSuch")` に変えた後の `test` と `bench` が `E2002` で終わる。
+- [x] ソースを変えずに `tsuzuri test Main.tz` を 2 回実行すると、2 回目は Clang のリンクが実行されない（`runner_caches_runtime_whole_binary_and_split_units_while_rerunning_tests` と同じく、`TSUZURI_CLANG` のラッパーの記録で確かめる）。
+- [x] `cargo nextest run --locked --test suite_tooling test_runner::` が通る。
 
 ## 対象外
 
 - 名前が同じまま、ライブラリのファイルの内容だけが変わったときの古いキャッシュ。`tsuzuri build` にもある別の誤りなので、GD33 で直す。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/test_runner.rs` の `compile_native_runner` で、`native_summary` に `:libs={sys_libraries:?}:frameworks={sys_frameworks:?}` を追加し、`@link` のライブラリ名・フレームワーク名をランナーのキャッシュキーに含めた。
+  - `tests/test_runner.rs` に回帰テスト `gb29_runner_cache_key_includes_link_attribute_names` を追加し、`@link("m")` のキャッシュヒット（`TSUZURI_CLANG` ラッパーで再リンク 0 回）、`no_such_library` 変更時の `test`（`-O0` / `-O3` / `--backend fast`）および `bench` の `E2002` 失敗、`m` 復元時の再成功、macOS での `@link(framework = ...)` 変更時の `E2002` 失敗を検証した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_tooling test_runner::`: 14 passed, 0 failed
+- チケットから外れた判断: なし
+- 更新した文書: なし（既存仕様通りの修正）
+- 変更したファイル: `src/test_runner.rs`, `tests/test_runner.rs`, `_features/_completed/GB29-test-runner-cache-key-misses-link-attribute-names.md`
