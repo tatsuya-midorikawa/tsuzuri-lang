@@ -2,16 +2,21 @@ name: Windows MSVC of one host
 
 # The jobs of one Windows host of windows.yml, which calls this file once per host (GE13), so that the jobs of one host wait only for
 # the compiler of their own.
-#   compiler  W4 on win32-x64, `cargo build --release --locked` (or the cache of an earlier run with the same inputs,
-#             .github/actions/release-compiler), for `gate` and `fast`. On win32-arm64 only `gate` runs it, so that job builds it;
-#   gate      every step but the Rust tests: W1 cargo fmt, W2 cargo clippy, the release compiler of W4, W5 tests/windows.mjs, W6
+#   compiler  W4, `cargo build --release --locked` (or the cache of an earlier run with the same inputs,
+#             .github/actions/release-compiler), for the four jobs that test it;
+#   gate      W1 cargo fmt, W2 cargo clippy, the tzroutine runtime, and the first half of the suites: W5 tests/windows.mjs, W6
 #             tests/cache.mjs, W7 tests/examples.mjs, W8 tests/wasm_threads.mjs, tests/host_bindings.mjs (W05 shared libraries and
-#             bindings), and the suites added since;
+#             bindings), and the suites of the platform and the concurrency types;
+#   suites    the second half: numbers, memory, watch mode and the build server, codegen units, the runtime cache, and sizes;
+#   bundle    the toolchain bundle of the extension, and the sockets, GUI and OS API of programs that it builds;
 #   fast      win32-x64: the suites of the fast backend. Its lints and Rust tests are W2 and W3: the feature `fast-backend` is a default
 #             one (PB37), so a separate run with `--features fast-backend` compiled and ran the same code again;
-#   tests     W3, the Rust tests: cargo-nextest, in slices of the whole list (`--partition slice:N/M`), three on win32-x64, whose
-#             runner takes 1.7 times as long as Linux's for the same tests, and two on win32-arm64. linux-arm64 in targets.yml keeps
-#             the `cargo test` run that shares one process per binary.
+#   tests     W3, the Rust tests: cargo-nextest, the unit tests in one job and the integration tests in slices (`--partition
+#             slice:N/M`), four on win32-x64, whose runner takes 1.7 times as long as Linux's for the same tests, and two on
+#             win32-arm64. The unit tests need a second compilation of the root crate, seven minutes on win32-x64, which every slice
+#             had to wait for when the slices were of the whole list. Every job compiles its own tests: a windows-11-arm runner has
+#             the workspace on C: or on D:, and the tests hold the path that they were compiled in, so another runner may not run
+#             them. linux-arm64 in targets.yml keeps the `cargo test` run that shares one process per binary.
 # A step that fails does not hide the ones after it, except that W5-W8 and the numeric casts run the tsuzuri.exe of W4, so a failed W4
 # skips them. tests/numeric_casts.mjs, a reference record of G10 that passed on the first run, stays as a step.
 # The MSVC toolset and the Windows SDK are selected and checked by .github/actions/windows-msvc, so the documents that
@@ -48,9 +53,9 @@ on:
         description: The SHA-256 of the LLVM installer
         type: string
         required: true
-      slices:
-        description: The number of slices of the Rust tests, 2 or 3
-        type: number
+      tests:
+        description: The parts of the Rust tests, a JSON list of `unit` and every slice K/N of the integration tests
+        type: string
         required: true
       rust_tests:
         description: Run W3, the Rust tests
@@ -63,7 +68,6 @@ permissions:
 jobs:
   compiler:
     name: compiler
-    if: inputs.host == 'win32-x64'
     runs-on: ${{ inputs.os }}
     timeout-minutes: 60
     steps:
@@ -122,10 +126,6 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target/release/.fingerprint
-            target/release/build
-            target/release/deps
-            !target/release/deps/tsuzuri*
             target/debug/.fingerprint
             target/debug/build
             target/debug/deps
@@ -151,17 +151,12 @@ jobs:
       - name: tzroutine runtime (TZ01)
         if: ${{ !cancelled() }}
         run: node tests/tzroutine_runtime.mjs
-      # W4, `cargo build --release --locked`: the job `compiler` on win32-x64, which the job `fast` shares; this job on win32-arm64.
+      # W4, `cargo build --release --locked`, is the job `compiler`.
       - uses: actions/download-artifact@v7
-        if: ${{ !cancelled() && inputs.host == 'win32-x64' }}
+        if: ${{ !cancelled() }}
         with:
           name: compiler-${{ inputs.host }}
           path: target/release-compiler
-      - name: W4 release build
-        if: ${{ !cancelled() && inputs.host == 'win32-arm64' }}
-        uses: ./.github/actions/release-compiler
-        with:
-          target: ${{ inputs.host }}
       - name: W4 release compiler
         id: build
         if: ${{ !cancelled() }}
@@ -255,6 +250,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "WASM heap failed: $LASTEXITCODE" }
           node tests/small_allocator.mjs target/release/tsuzuri.exe
           if ($LASTEXITCODE -ne 0) { throw "Small allocator failed: $LASTEXITCODE" }
+
+  suites:
+    name: suites
+    needs: compiler
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 120
+    steps:
+      # The runner checks out with core.autocrlf=true, which turns the fixtures and src/runtime/*.ll into CRLF.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/windows-msvc
+        with:
+          host: ${{ inputs.host }}
+          arch: ${{ inputs.arch }}
+          vs_directory: ${{ inputs.vs_directory }}
+          installer: ${{ inputs.installer }}
+          checksum: ${{ inputs.checksum }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: compiler-${{ inputs.host }}
+          path: target/release-compiler
+      - name: W4 release compiler
+        id: build
+        run: node scripts/toolchain/release-compiler.mjs target/release-compiler target/release
       - name: Numeric casts and decimal/fixed-point suites (D15, D17)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -356,8 +377,60 @@ jobs:
           node tests/display_parse_exhaustive.mjs --f32-samples 100000 --f64 100000 --jobs 2 --baseline-runtime target/numeric-ci/before.ll
           if ($LASTEXITCODE -ne 0) { throw "Numeric differential failed: $LASTEXITCODE" }
 
+  # The bundle that the extension ships, laid out with the shared compiler, and the programs that its MinGW toolchain builds. This job
+  # does not load the MSVC environment: the bundle must work without Visual Studio.
+  bundle:
+    name: bundle
+    needs: compiler
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 90
+    steps:
+      # The runner checks out with core.autocrlf=true, which turns the fixtures and src/runtime/*.ll into CRLF.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      # The crates, whose licenses the bundle lists, and the llvm-mingw archive that scripts/toolchain/bundle.mjs downloads (it
+      # verifies the pinned SHA-256 whether or not the file came from here).
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/vsc-downloads
+          key: windows-${{ inputs.arch }}-downloads-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'scripts/toolchain/bundle.mjs') }}
+          restore-keys: windows-${{ inputs.arch }}-downloads-
+      - name: Check host architecture
+        env:
+          EXPECTED_HOST: ${{ inputs.host }}
+        shell: bash
+        run: node -e 'if (`${process.platform}-${process.arch}` !== process.env.EXPECTED_HOST) process.exit(1)'
+      - uses: ./.github/actions/windows-llvm
+        with:
+          installer: ${{ inputs.installer }}
+          checksum: ${{ inputs.checksum }}
+          export: 'true'
+      - uses: actions/download-artifact@v7
+        with:
+          name: compiler-${{ inputs.host }}
+          path: target/release-compiler
+      - name: Bundled toolchain
+        env:
+          TSUZURI_PREBUILT_TOOLCHAIN_BINS: target/release-compiler
+        run: node scripts/toolchain/bundle.mjs target/toolchain
+      - name: Bundle checks
+        uses: ./.github/actions/windows-bundle-checks
+        with:
+          toolchain: target/toolchain
+          msvc: ${{ inputs.host == 'win32-x64' }}
+
   fast:
     name: fast
+    if: inputs.host == 'win32-x64'
     needs: compiler
     runs-on: ${{ inputs.os }}
     timeout-minutes: 60
@@ -396,12 +469,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "server.mjs with fast-backend failed: $LASTEXITCODE" }
 
   tests:
-    name: tests (${{ matrix.slice }}/${{ inputs.slices }})
+    name: tests (${{ matrix.part }})
     if: ${{ inputs.rust_tests }}
     strategy:
       fail-fast: false
       matrix:
-        slice: ${{ fromJSON(inputs.slices == 3 && '[1, 2, 3]' || '[1, 2]') }}
+        part: ${{ fromJSON(inputs.tests) }}
     runs-on: ${{ inputs.os }}
     timeout-minutes: 120
     steps:
@@ -456,8 +529,11 @@ jobs:
       - name: W3 Rust tests
         env:
           RUST_MIN_STACK: "4194304"
-          SLICE: ${{ matrix.slice }}
-          SLICES: ${{ inputs.slices }}
+          PART: ${{ matrix.part }}
         run: |
-          cargo nextest run --locked --workspace --profile ci --partition "slice:$env:SLICE/$env:SLICES"
+          if ($env:PART -eq 'unit') {
+            cargo nextest run --locked --workspace --lib --profile ci
+          } else {
+            cargo nextest run --locked --workspace --bins --test '*' --profile ci --partition "slice:$env:PART"
+          }
           if ($LASTEXITCODE -ne 0) { throw "cargo nextest failed: $LASTEXITCODE" }

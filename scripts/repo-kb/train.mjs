@@ -105,6 +105,8 @@ const WINDOWS_PATTERNS = [
     '.github/workflows/windows.yml',
     '.github/workflows/windows-host.yml',
     '.github/actions/windows-msvc/',
+    '.github/actions/windows-llvm/',
+    '.github/actions/windows-bundle-checks/',
 ];
 
 const MACOS_OR_TARGETS_PATTERNS = [
@@ -128,7 +130,8 @@ export function ciLabelsForFiles(files) {
             labels.add('ci:full');
             continue;
         }
-        if (pathsOverlap(raw, 'vsc/') || pathsOverlap(raw, '.github/workflows/vscode.yml')) labels.add('ci:vscode');
+        if (pathsOverlap(raw, 'vsc/') || pathsOverlap(raw, '.github/workflows/vscode.yml')
+            || pathsOverlap(raw, '.github/actions/windows-llvm/')) labels.add('ci:vscode');
         if (pathsOverlap(raw, 'spec/') || pathsOverlap(raw, 'scripts/conformance.mjs')
             || pathsOverlap(raw, 'scripts/conformance/') || pathsOverlap(raw, 'scripts/check-spec.mjs')
             || MACOS_OR_TARGETS_PATTERNS.some(pattern => pathsOverlap(raw, pattern))) {

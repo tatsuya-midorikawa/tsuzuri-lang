@@ -32,7 +32,10 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   `compiler` of `targets-host.yml` and `windows-host.yml` hands them to the other jobs of the host as an artifact, and
   `scripts/toolchain/release-compiler.mjs` puts them into `target/release`. A new job of these workflows `needs: compiler` instead
   of running `cargo build --release`; `tests/platforms.mjs` rejects a second release build. Two builds stay separate on
-  Windows: the gate tests the default C runtime, and the bundle is built with `-C target-feature=+crt-static`.
+  Windows: the gate tests the default C runtime, and the published bundle is built with `-C target-feature=+crt-static`. The job
+  `bundle` of `windows-host.yml` assembles a bundle around the compiler of the gate, so that the sockets, GUI and OS API of
+  programs from the MinGW toolchain are not steps of `vscode.yml` on a pull request (GE14). `.github/actions/windows-bundle-checks`
+  holds those steps, and `vscode.yml` runs them for a `vsc-v*` tag and a manual run, whose packages may be published.
 - `targets.yml` and `windows.yml` hold the triggers and the hosts, and call `targets-host.yml` and `windows-host.yml` once per host. A job
   that `needs` a matrix job waits for every entry of that matrix, so with the hosts in one matrix Linux would wait for macOS.
   A new step goes into the `-host.yml` file. In a branch, both are dispatched under the name of the caller
@@ -68,10 +71,12 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   elsewhere. A C test host that calls the code under test inside `assert(...)` then skips the call, and later steps see
   a state that never happened (a C host test died with `0xC000001D` at `-O1` and passed at `-O0`). Start such
   hosts with `#undef NDEBUG`, and read a pass of an optimized run as meaningful only if its checks were compiled in.
-- `windows.yml` is the Windows gate (G10). The job `gate` of `windows-host.yml` runs every step but the Rust tests; W3 runs them with
-  `cargo nextest` in jobs of their own (three slices on `windows-2022`, two on `windows-11-arm`). The first Windows run of a
+- `windows.yml` is the Windows gate (G10). The jobs `gate` and `suites` of `windows-host.yml` run the end-to-end suites, `bundle` runs the
+  sockets, GUI and OS API of programs that the bundled MinGW toolchain builds, and W3 runs the Rust tests with
+  `cargo nextest` in jobs of their own (the unit tests in one; the integration tests in four slices on `windows-2022` and two on
+  `windows-11-arm`). The first Windows run of a
   step is rarely the last: dispatch the workflow on your branch with `fast` set (`gh workflow run windows.yml --ref <branch>
-  -f fast=true`), which skips W3 and reads every other step in about 10 minutes, and merge the fixes back. The log
+  -f fast=true`), which skips W3 and reads every other step in about 35 minutes, and merge the fixes back. The log
   of a running job cannot be read. `cargo test`, which runs a binary's tests as threads of one process, stays on
   linux-arm64 in `targets-host.yml`.
 - Defender's real-time protection is off on `windows-2022` (actions/runner-images turns it off) and on on
