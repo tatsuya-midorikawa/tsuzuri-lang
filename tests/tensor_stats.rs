@@ -687,3 +687,179 @@ verify_gd08_wasm 0
         );
     }
 }
+
+#[test]
+fn gb67_set_ops_distinguish_nan_containing_elements_across_backends() {
+    let src = r#"using std
+
+record OnlyOrd { x: i64 } deriving (Eq, Ord)
+
+def pair_key_eq :: own (i64 * f64) -> own (i64 * f64) -> bool = \a b ->
+    match (a, b) with
+    | ((a0, a1), (b0, b1)) ->
+        a0 == b0 && ((Math.is_nan a1 && Math.is_nan b1) || a1 == b1)
+
+def rev_pair_key_eq :: own (f64 * i64) -> own (f64 * i64) -> bool = \a b ->
+    match (a, b) with
+    | ((a0, a1), (b0, b1)) ->
+        a1 == b1 && ((Math.is_nan a0 && Math.is_nan b0) || a0 == b0)
+
+def has_pair :: own (i64 * f64) -> ref [(i64 * f64)] -> bool = \target items ->
+    let mut found = false
+    for i in 0i64 ..< items.length do
+        if pair_key_eq target items[i] then found = true
+    found
+
+def check_all :: unit -> i64 = \() ->
+    let nan = 0.0 / 0.0
+    let rows = Tensor.of_array [4] [(1, nan), (2, nan), (3, nan), (4, 7.5)]
+    let one = Tensor.of_array [1] [(1, nan)]
+    let two = Tensor.of_array [2] [(2, nan), (9, nan)]
+    let u = Tensor.to_array (Tensor.unique (Tensor.view (ref rows)))
+    assert (u.length == 4)
+    assert (pair_key_eq u[0] (4, 7.5))
+    assert (has_pair (1, nan) (ref u) && has_pair (2, nan) (ref u) && has_pair (3, nan) (ref u))
+    assert (Tensor.to_array (Tensor.isin (Tensor.view (ref one)) (Tensor.view (ref two))) == [false, false])
+    assert ((Tensor.to_array (Tensor.intersect1d (Tensor.view (ref one)) (Tensor.view (ref two)))).length == 0)
+    let uni = Tensor.to_array (Tensor.union1d (Tensor.view (ref one)) (Tensor.view (ref two)))
+    assert (uni.length == 3 && has_pair (1, nan) (ref uni) && has_pair (2, nan) (ref uni) && has_pair (9, nan) (ref uni))
+    let diff = Tensor.to_array (Tensor.setdiff1d (Tensor.view (ref two)) (Tensor.view (ref one)))
+    assert (diff.length == 2 && has_pair (2, nan) (ref diff) && has_pair (9, nan) (ref diff))
+    let xor = Tensor.to_array (Tensor.setxor1d (Tensor.view (ref two)) (Tensor.view (ref one)))
+    assert (xor.length == 3 && has_pair (1, nan) (ref xor) && has_pair (2, nan) (ref xor) && has_pair (9, nan) (ref xor))
+
+    // Duplicate (1, nan) collapses to one row; distinct (nan, 1) and (nan, 2) stay separate
+    let dup = Tensor.of_array [5] [(1, nan), (2, nan), (1, nan), (4, 7.5), (1, nan)]
+    let uf = Tensor.unique_full (Tensor.view (ref dup))
+    let uv = Tensor.as_array (ref uf.values)
+    let ui = Tensor.as_array (ref uf.indices)
+    let uinv = Tensor.as_array (ref uf.inverse)
+    let uc = Tensor.as_array (ref uf.counts)
+    assert (uv.length == 3 && pair_key_eq uv[0] (4, 7.5))
+    let dup_arr = Tensor.as_array (ref dup)
+    for i in 0i64 ..< dup_arr.length do
+        assert (pair_key_eq uv[uinv[i]] dup_arr[i])
+    for g in 0i64 ..< uv.length do
+        assert (pair_key_eq uv[g] dup_arr[ui[g]])
+    assert (uc[0] + uc[1] + uc[2] == 5)
+
+    let rev = Tensor.of_array [4] [(nan, 1), (nan, 2), (nan, 1), (1.0, 3)]
+    let ur = Tensor.unique_full (Tensor.view (ref rev))
+    let urv = Tensor.as_array (ref ur.values)
+    let urinv = Tensor.as_array (ref ur.inverse)
+    assert (urv.length == 3 && rev_pair_key_eq urv[0] (1.0, 3))
+    let rev_arr = Tensor.as_array (ref rev)
+    for i in 0i64 ..< rev_arr.length do
+        assert (rev_pair_key_eq urv[urinv[i]] rev_arr[i])
+
+    // isin with NaN-free test_elements must return false for NaN-containing query elements
+    let clean = Tensor.of_array [2] [(1, 2.0), (2, 3.0)]
+    let query = Tensor.of_array [3] [(1, nan), (1, 2.0), (2, nan)]
+    assert (Tensor.to_array (Tensor.isin (Tensor.view (ref clean)) (Tensor.view (ref query))) == [false, true, false])
+
+    // Plain f64 and f32 NaNs still collapse into one trailing NaN and match in isin
+    let f64s = Tensor.of_array [5] [2.0, nan, 1.0, nan, 2.0]
+    let uf64 = Tensor.to_array (Tensor.unique (Tensor.view (ref f64s)))
+    assert (uf64.length == 3 && uf64[0] == 1.0 && uf64[1] == 2.0 && Math.is_nan uf64[2])
+    let n64 = Tensor.of_array [1] [nan]
+    assert (Tensor.to_array (Tensor.isin (Tensor.view (ref n64)) (Tensor.view (ref f64s))) == [false, true, false, true, false])
+
+    let nan32: f32 = 0.0f / 0.0f
+    let f32s = Tensor.of_array [4] [2.0f, nan32, 1.0f, nan32]
+    let uf32 = Tensor.to_array (Tensor.unique (Tensor.view (ref f32s)))
+    assert (uf32.length == 3 && uf32[0] == 1.0f && uf32[1] == 2.0f && Math.is_nan (uf32[2] as f64))
+    let n32 = Tensor.of_array [1] [nan32]
+    assert (Tensor.to_array (Tensor.isin (Tensor.view (ref n32)) (Tensor.view (ref f32s))) == [false, true, false, true])
+
+    // sort, argsort, searchsorted do not require Hash
+    let oo = Tensor.of_array [3] [OnlyOrd { x: 3 }, OnlyOrd { x: 1 }, OnlyOrd { x: 2 }]
+    let oov = Tensor.view (ref oo)
+    let oo_sorted = Tensor.sort 0 (ref oov)
+    assert ((Tensor.as_array (ref oo_sorted))[0].x == 1)
+    assert (Tensor.to_array (Tensor.argsort 0 (ref oov)) == [1, 2, 0])
+    let oo_q = Tensor.of_array [1] [OnlyOrd { x: 2 }]
+    assert (Tensor.to_array (Tensor.searchsorted Tensor.SearchSide.Left (Tensor.view (ref oo_sorted)) (Tensor.view (ref oo_q))) == [1])
+    42
+
+export def verify_gb67 :: own i64 -> i64
+fn verify_gb67 seed = check_all () + seed
+
+def main :: unit -> i32 = \() ->
+    if check_all () == 42 then 0i32 else 1i32
+"#;
+
+    // Native: -O0, -O3, --backend fast
+    for args in [
+        vec!["build", "-O0"],
+        vec!["build", "-O3"],
+        vec!["build", "--backend", "fast"],
+    ] {
+        let root = scratch_dir("gb67-native");
+        std::fs::create_dir_all(&root).unwrap();
+        let src_path = root.join("Main.tz");
+        std::fs::write(&src_path, src).unwrap();
+        let bin_path = root.join("out");
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(&args)
+            .args([src_path.to_str().unwrap(), "-o", bin_path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "gb67 build {args:?} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin_path).output().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            run.status.success(),
+            "gb67 run {args:?} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    // wasm32: -O0 and -O3
+    for opt in ["-O0", "-O3"] {
+        let root = scratch_dir("gb67-wasm");
+        std::fs::create_dir_all(&root).unwrap();
+        let src_path = root.join("Main.tz");
+        std::fs::write(&src_path, src).unwrap();
+        let wasm_path = root.join("out.wasm");
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args([
+                "build",
+                opt,
+                "--target",
+                "wasm32-unknown-unknown",
+                src_path.to_str().unwrap(),
+                "-o",
+                wasm_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "gb67 wasm build {opt} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let js = format!(
+            "const fs = require('node:fs');\n\
+             const bytes = fs.readFileSync({});\n\
+             const imports = {{ tsuzuri_trap: {{ trap: () => {{ throw new Error('wasm trap'); }} }} }};\n\
+             WebAssembly.instantiate(bytes, imports).then(({{ instance }}) => {{\n\
+               const res = instance.exports.tz_verify_gb67(0n);\n\
+               if (BigInt(res) !== 42n) {{ console.error('got', res); process.exit(1); }}\n\
+             }}).catch(e => {{ console.error(e); process.exit(1); }});",
+            serde_json::to_string(wasm_path.to_str().unwrap()).unwrap()
+        );
+        let run = Command::new("node").args(["-e", &js]).output().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            run.status.success(),
+            "gb67 wasm run {opt} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
