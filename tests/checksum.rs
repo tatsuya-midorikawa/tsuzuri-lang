@@ -81,9 +81,22 @@ fn verify_pipes a b =
     .unwrap()
     .ir;
     assert!(llvm::duplicate_declarations(&native_ir).is_empty());
-    assert!(native_ir.contains("declare i32 @tsuzuri_cpu_crc32(i32, ptr, i64)"));
-    assert!(native_ir.contains("declare i32 @tsuzuri_cpu_crc32c(i32, ptr, i64)"));
-    assert!(native_ir.contains("declare i32 @tsuzuri_cpu_adler32(i32, ptr, i64)"));
+    assert!(native_ir.contains(
+        "declare i32 @tsuzuri_cpu_crc32(i32, ptr, i64) nounwind memory(argmem: read, inaccessiblemem: readwrite)"
+    ));
+    assert!(native_ir.contains(
+        "declare i32 @tsuzuri_cpu_crc32c(i32, ptr, i64) nounwind memory(argmem: read, inaccessiblemem: readwrite)"
+    ));
+    assert!(native_ir.contains(
+        "declare i32 @tsuzuri_cpu_adler32(i32, ptr, i64) nounwind memory(argmem: read, inaccessiblemem: readwrite)"
+    ));
+    assert!(!native_ir.contains("declare i32 @tsuzuri_cpu_crc32(i32, ptr, i64) nounwind readonly"));
+    assert!(
+        !native_ir.contains("declare i32 @tsuzuri_cpu_crc32c(i32, ptr, i64) nounwind readonly")
+    );
+    assert!(
+        !native_ir.contains("declare i32 @tsuzuri_cpu_adler32(i32, ptr, i64) nounwind readonly")
+    );
 
     for (bad, expected_code) in [
         (
