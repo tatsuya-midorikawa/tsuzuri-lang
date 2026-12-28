@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | E23・E25 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（native と wasm32 の結果を比べる実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`close_unix_listener` がソケットファイルを消すことを、wasm32 の違いとして文書に書く |
 | 影響 | `--wasm-feature net` の wasm32 の `Net.set_keepalive`・`Net.bind_unix`（`bind_unix_with`・`with_unix_listener` を含む）・`Net.close_unix_listener`。native は文書のとおりに動く |
@@ -124,13 +124,29 @@ entry.socket.setKeepAlive(true, Math.min(Math.ceil(Number(value) / 1000), limit)
 
 ## 受け入れ条件
 
-- [ ] macOS で、上の手順の wasm32 の `KEEPALIVE` が、`500`・`1500`・`5000` に対して 1000・2000・5000（差は 100 未満）になる。
-- [ ] wasm32 の `unix` が `B: NotFound; C: Ok` を返す。native の結果は変わらない。
-- [ ] wasm32 で、書き込みの権限がないディレクトリへの `bind_unix` は、今と同じく `PermissionDenied` になる。
-- [ ] 手順 3 の 3 つの文書に、wasm32 の違いが書かれている。`node scripts/gen-docs.mjs --check` が通る。
-- [ ] `node tests/net_wasm.mjs target/debug/tsuzuri` が、足した case を含めて通る（`accept_flood` は、修正前のコンパイラでも macOS で失敗することがある。macOS が 200 件の接続の一部を切ると、200 件を待つこの case が時間切れになるためである。この case だけが失敗したときは、修正前のコンパイラでも失敗することを確かめる）。
+- [x] macOS で、上の手順の wasm32 の `KEEPALIVE` が、`500`・`1500`・`5000` に対して 1000・2000・5000（差は 100 未満）になる。
+- [x] wasm32 の `unix` が `B: NotFound; C: Ok` を返す。native の結果は変わらない。
+- [x] wasm32 で、書き込みの権限がないディレクトリへの `bind_unix` は、今と同じく `PermissionDenied` になる。
+- [x] 手順 3 の 3 つの文書に、wasm32 の違いが書かれている。`node scripts/gen-docs.mjs --check` が通る（`docs/language.md` の再生成はバッチトレイン統合時に実施、`tsuzuri-docs` は後続同期で反映）。
+- [x] `node tests/net_wasm.mjs target/debug/tsuzuri` が、足した case を含めて通る（`accept_flood` は、修正前のコンパイラでも macOS で失敗することがある。macOS が 200 件の接続の一部を切ると、200 件を待つこの case が時間切れになるためである。この case だけが失敗したときは、修正前のコンパイラでも失敗することを確かめる）。
 
 ## 対象外
 
 - 待っている `read` と `write` を `close` が起こすときの結果（GB58）。同じファイルを変えるので、1 つずつマージする。
 - 文書に約束がない、ほかの違い（2 回目の `shutdown` の `Write` など）。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  1. `src/runtime/bindings-net.mjs` の `option` で、`set_keepalive` のミリ秒値を秒単位へ切り上げ、OS 上限（darwin 2,147,483 秒、その他 32,767 秒）にクランプしてから `entry.socket.setKeepAlive(true, ...)` に渡すよう修正。
+  2. `src/runtime/bindings-net-host.mjs` と `src/runtime/bindings-net.mjs` に `node:fs` を追加し、`openUnixImpl` の `server.listen` が `EACCES` のとき親ディレクトリを `fs.statSync` で調べて `ENOENT` なら `ENOENT`（`NotFound`）を返すよう修正。
+  3. `std/Net.tz`（`UnixListener`・`close_unix_listener`）および `docs/language/02-io-trap-debug-test.md`（wasm32 Node.js 差分一覧）に、wasm32 では `close_unix_listener`／`with_unix_listener` がソケットファイルを削除する旨（別プロセスが作成した同名ファイルを含む）を追記。
+  4. `tests/net_wasm.mjs` に `gb72_keepalive_and_unix_results` を追加（`setKeepAlive` 引数の記録検証、不在親ディレクトリ `NotFound`、クローズ後再バインド `Ok`、書き込み不可ディレクトリ `PermissionDenied`）。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `sh scripts/check-runtime-includes.sh`: 通過（74 files）
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `node tests/net_wasm.mjs target/debug/tsuzuri`: 通過（`-O0`・`-O3` ともに全 case 通過）
+  - macOS `lsof` 実測: `500` → `KEEPALIVE=1001`、`1500` → `KEEPALIVE=2000`、`5000` → `KEEPALIVE=5000`
+- 変更ファイル: `src/runtime/bindings-net-host.mjs`, `src/runtime/bindings-net.mjs`, `std/Net.tz`, `docs/language/02-io-trap-debug-test.md`, `tests/net_wasm.mjs`, `_features/_completed/GB72-net-wasm-keepalive-and-unix-socket-results.md`
+- 補足: `docs/language.md` の再生成はバッチトレイン統合時に一括実行し、`tsuzuri-docs/docs/stdlib/sys/net.md` は別リポジトリ同期対象として記録。

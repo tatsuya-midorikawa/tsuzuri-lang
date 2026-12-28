@@ -8,7 +8,7 @@
   // destroyed when the instance is discarded (`owner.dispose`, called by `fail`), because nothing could close them then.
   function netImports(owner) {
     if (NODE_NET === undefined) throw new Error("Net sockets need Node.js (node:net, node:dgram, and node:dns); a browser has no raw TCP or UDP");
-    const { net, dgram, dns, os, util } = NODE_NET;
+    const { net, dgram, dns, fs, os, util } = NODE_NET;
     // The error numbers by name: those of `os.constants.errno`, then the names that libuv gives to errors that it reports and
     // the system lists no constant for (EHOSTDOWN, ENONET, ...), with libuv's number negated, which is the system's own where
     // the system has the error. The table is the glue's alone, so that an error which Node names always has a status.
@@ -911,7 +911,22 @@
       });
       const outcome = await new Promise((resolve) => {
         const listening = () => { server.off("error", refused); resolve(0n); };
-        const refused = (error) => { server.off("listening", listening); resolve(failed(error)); };
+        const refused = (error) => {
+          server.off("listening", listening);
+          if (error?.code === "EACCES") {
+            const slash = socketPath.lastIndexOf("/");
+            const parent = slash < 0 ? "." : slash === 0 ? "/" : socketPath.slice(0, slash);
+            try {
+              fs.statSync(parent);
+            } catch (statError) {
+              if (statError?.code === "ENOENT") {
+                resolve(named("ENOENT"));
+                return;
+              }
+            }
+          }
+          resolve(failed(error));
+        };
         server.once("error", refused);
         server.once("listening", listening);
         try {
@@ -984,7 +999,10 @@
         return 0n;
       }
       if (value < 0n) entry.socket.setKeepAlive(false);
-      else entry.socket.setKeepAlive(true, Number(value));
+      else {
+        const limit = os.platform() === "darwin" ? 2147483 : 32767;
+        entry.socket.setKeepAlive(true, Math.min(Math.ceil(Number(value) / 1000), limit) * 1000);
+      }
       return 0n;
     }
 

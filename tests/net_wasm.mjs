@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import dgram from "node:dgram";
 import dns from "node:dns";
 import { once } from "node:events";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os, { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -959,6 +959,103 @@ export def run_unix_case :: i64 -> i64 = \\which ->
             const inst = await loadGb58();
             assert.equal(await within(inst.exports.run_unix_case(BigInt(c)), `gb58 unix case ${c} (${optimization})`, 5_000), ebadf, `gb58 unix case ${c}`);
             rmSync(sock, { force: true });
+          }
+        }
+      }
+    });
+
+    // GB72: set_keepalive rounds sub-second/fractional ms up to whole seconds (clamped to OS limit),
+    // bind_unix maps missing parent directory EACCES to NotFound while preserving PermissionDenied,
+    // and close_unix_listener unlinks the socket path on Node.js.
+    await check("gb72_keepalive_and_unix_results", async () => {
+      const gb72Dir = join(root, "gb72-wasm");
+      const sockRoot = join(root, "u");
+      const roDir = join(sockRoot, "r");
+      mkdirSync(gb72Dir, { recursive: true });
+      mkdirSync(roDir, { recursive: true });
+      const missingPath = join(sockRoot, "m", "s").replaceAll("\\", "/");
+      const roPath = join(roDir, "s").replaceAll("\\", "/");
+      const okPath = join(sockRoot, "s").replaceAll("\\", "/");
+      writeFileSync(join(gb72Dir, "Main.tz"), `def kind_name :: own Result<Net.UnixListener, Os.Error> -> string = \\bound ->
+    match bound with
+    | Result.Ok _ -> "Ok"
+    | Result.Error e ->
+        match e.kind with
+        | Os.NotFound -> "NotFound"
+        | Os.PermissionDenied -> "PermissionDenied"
+        | Os.AlreadyExists -> "AlreadyExists"
+        | _ -> $"code {e.code}"
+
+export def keepalive :: i64 -> i64 = \\_ ->
+    let! bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let listener = Result.get bound
+    let! connected = Net.connect (Net.local_addr listener) (Maybe.Some 2000)
+    let client = Result.get connected
+    let! accepted = Net.accept listener (Maybe.Some 2000)
+    let server = Result.get accepted
+    let mut ok = 0
+    for ms in [500, 1500, 5000, 2147483647] do
+        let! set = Net.set_keepalive client (Maybe.Some ms)
+        if Result.is_ok (ref set) then ok = ok + 1
+    let! off = Net.set_keepalive client Maybe.None
+    if Result.is_ok (ref off) then ok = ok + 1
+    let! _ = Net.close client
+    let! _ = Net.close server
+    let! _ = Net.close_listener listener
+    ok
+
+export def unix_missing_and_rebind :: i64 -> string = \\_ ->
+    let! missing = Net.bind_unix ${JSON.stringify(missingPath)}
+    let! bound = Net.bind_unix ${JSON.stringify(okPath)}
+    let! _ = Net.close_unix_listener (Result.get bound)
+    let! again = Net.bind_unix ${JSON.stringify(okPath)}
+    match again with
+    | Result.Ok listener ->
+        let! _ = Net.close_unix_listener listener
+        $"B: {kind_name missing}; C: Ok"
+    | Result.Error e ->
+        $"B: {kind_name missing}; C: {kind_name (Result.Error e)}"
+
+export def unix_ro :: i64 -> string = \\_ ->
+    let! denied = Net.bind_unix ${JSON.stringify(roPath)}
+    kind_name denied
+`);
+      const maxKeepaliveMs = (process.platform === "darwin" ? 2147483 : 32767) * 1000;
+      for (const optimization of ["-O0", "-O3"]) {
+        level = optimization;
+        const w = join(root, `gb72${optimization}.wasm`);
+        const g = join(root, `gb72${optimization}.mjs`);
+        execute(["build", gb72Dir, "--target", "wasm32", ...features, optimization, "-o", w]);
+        execute(["build", gb72Dir, "--target", "wasm32", ...features, optimization, "--emit", "bindings-js", "-o", g]);
+        const inst = await (await import(`${pathToFileURL(g).href}?gb72${optimization}`)).load(readFileSync(w));
+        const recorded = [];
+        const origSetKeepAlive = net.Socket.prototype.setKeepAlive;
+        net.Socket.prototype.setKeepAlive = function (enable, initialDelay) {
+          recorded.push([enable, initialDelay]);
+          return origSetKeepAlive.call(this, enable, initialDelay);
+        };
+        try {
+          assert.equal(await within(inst.exports.keepalive(0n), `gb72 keepalive (${optimization})`, callWait), 5n);
+        } finally {
+          net.Socket.prototype.setKeepAlive = origSetKeepAlive;
+        }
+        assert.deepEqual(recorded, [
+          [true, 1000],
+          [true, 2000],
+          [true, 5000],
+          [true, maxKeepaliveMs],
+          [false, undefined],
+        ], `gb72 setKeepAlive calls (${optimization})`);
+        if (process.platform !== "win32") {
+          rmSync(okPath, { force: true });
+          assert.equal(await within(inst.exports.unix_missing_and_rebind(0n), `gb72 unix (${optimization})`, callWait), "B: NotFound; C: Ok");
+          if (typeof process.getuid !== "function" || process.getuid() !== 0) {
+            chmodSync(roDir, 0o555);
+            try {
+              assert.equal(await within(inst.exports.unix_ro(0n), `gb72 unix_ro (${optimization})`, callWait), "PermissionDenied");
+            } finally {
+              chmodSync(roDir, 0o755);
+            }
           }
         }
       }

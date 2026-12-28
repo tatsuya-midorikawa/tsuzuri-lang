@@ -310,7 +310,10 @@ record UdpSocket { id: i64, local: Address }
 record UnixStream { id: i64 }
 
 /// A listening Unix domain stream socket (`AF_UNIX`); close it with `close_unix_listener` (or use
-/// `with_unix_listener`). Closing the listener does not unlink the socket file on disk.
+/// `with_unix_listener`). On native hosts, closing the listener does not unlink the socket file on
+/// disk; on `wasm32` (Node.js, `--wasm-feature net`), `close_unix_listener` and
+/// `with_unix_listener` unlink the socket path (including a file created at that path by another
+/// process).
 record UnixListener { id: i64 }
 
 /// Options for `bind_with` and `with_listener_with`: the accept queue `backlog` (`>= 1`) and whether
@@ -1192,7 +1195,10 @@ def accept_unix_ctx :: own UnixListener -> ref Context -> Result<UnixStream, Os.
     let handle = Net.__accept_unix_ctx listener.id context
     if handle > 0 then Result.Ok (UnixStream { id: handle }) else failed (0 - handle)
 
-/// Closes a `UnixListener`. Does not unlink the socket file from the filesystem.
+/// Closes a `UnixListener`. On native hosts this does not unlink the socket file from the
+/// filesystem; on `wasm32` (Node.js, `--wasm-feature net`), `close_unix_listener` and
+/// `with_unix_listener` unlink the socket path (including a file created at that path by another
+/// process).
 ///
 /// ```tsuzuri
 /// # let! bound = Net.bind_unix "service.sock"
