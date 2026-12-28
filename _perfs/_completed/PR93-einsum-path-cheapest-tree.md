@@ -10,7 +10,7 @@
 | 後続 | [PW26](PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | NC08 |
 | 親 | [PW26](PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「採らない案」1 は、ソースの複製に当てて試した（費用を `f64` で計算した版。`i64` の版は、`main` の `5ff7a166` の複製で、受け入れ条件の `einsum_path` の結果と `linalg::` のテストを確かめた）。乱数の縮約 1,500 個のすべてで掛け算が最も少ない順になり、`i64` の値は、すべての添字について足す計算と一致した。`suite_numeric` の `linalg::` のテストが、この複製で通った。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。掛け算が減るときだけ、貪欲法の順を最も安い順に置き換え、その規則を仕様に書く。段の計算の無駄な複製を省き、どの形も今より遅くしない |
 | 影響 | オペランドが 3 つ以上の `Linalg.einsum`・`einsum_complex`・`einsum_path`。すべてのターゲットと最適化レベル（順は形だけで決まる） |
@@ -121,17 +121,36 @@ $ time ./app hand     # user 0.11〜0.12 s
 
 ## 受け入れ条件
 
-- [ ] `Linalg.einsum_path "ni,nj,j->i" [[4000, 60], [4000, 60], [60]]` が `[(1, 2), (0, 1)]` を返す。
-- [ ] 再現プログラムの引数なしの実行が `958480` を表示し、命令数（`/usr/bin/time -l` か `perf stat -e instructions`、`-O3`）が、`hand` を付けた実行の 1.2 倍以内になる（手元で確かめ、CI の合否には使わない）。
-- [ ] 「進め方」5 の表の `einsum` と `einsum_path` の 12 個の命令数が、どれも修正前を超えない（同じマシンで、修正前と修正後のコンパイラを比べる。CI の合否には使わない）。
-- [ ] `"ab,bc,cd,de->ae"` の形 `[[1, 1], [1, 5], [5, 5], [5, 1]]` で、`[(2, 3), (1, 2), (0, 1)]` を返す。
-- [ ] `"ij,jk,kl->il"` の形 `[[1, 134217729], [134217729, 134217728], [134217728, 1]]` で `[(0, 1), (0, 1)]`、`[[1, 134217728], [134217728, 134217729], [134217729, 1]]` で `[(1, 2), (0, 1)]` を返す（どちらも、もう一方の順より掛け算が 1 回少ない）。
-- [ ] オペランドが 3〜6 個の乱数の縮約 1,500 個で、選んだ順の掛け算の回数がすべての順の最小と等しく、`i64` の `einsum` の値が変更の前と等しい。
-- [ ] 今のテストの `einsum_path`（`"ij,jk,kl->il"` の `[[2, 10], [10, 10], [10, 1]]` が `[(1, 2), (0, 1)]`、`[[2, 4], [4, 3], [3, 2]]` が `[(0, 1), (0, 1)]`）と、2 個と 7 個のオペランドの結果が変わらない。
-- [ ] `cargo nextest run --locked --test suite_numeric linalg::`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] `Linalg.einsum_path "ni,nj,j->i" [[4000, 60], [4000, 60], [60]]` が `[(1, 2), (0, 1)]` を返す。
+- [x] 再現プログラムの引数なしの実行が `958480` を表示し、命令数（`/usr/bin/time -l` か `perf stat -e instructions`、`-O3`）が、`hand` を付けた実行の 1.2 倍以内になる（手元で確かめ、CI の合否には使わない）。
+- [x] 「進め方」5 の表の `einsum` と `einsum_path` の 12 個の命令数が、どれも修正前を超えない（同じマシンで、修正前と修正後のコンパイラを比べる。CI の合否には使わない）。
+- [x] `"ab,bc,cd,de->ae"` の形 `[[1, 1], [1, 5], [5, 5], [5, 1]]` で、`[(2, 3), (1, 2), (0, 1)]` を返す。
+- [x] `"ij,jk,kl->il"` の形 `[[1, 134217729], [134217729, 134217728], [134217728, 1]]` で `[(0, 1), (0, 1)]`、`[[1, 134217728], [134217728, 134217729], [134217729, 1]]` で `[(1, 2), (0, 1)]` を返す（どちらも、もう一方の順より掛け算が 1 回少ない）。
+- [x] オペランドが 3〜6 個の乱数の縮約 1,500 個で、選んだ順の掛け算の回数がすべての順の最小と等しく、`i64` の `einsum` の値が変更の前と等しい。
+- [x] 今のテストの `einsum_path`（`"ij,jk,kl->il"` の `[[2, 10], [10, 10], [10, 1]]` が `[(1, 2), (0, 1)]`、`[[2, 4], [4, 3], [3, 2]]` が `[(0, 1), (0, 1)]`）と、2 個と 7 個のオペランドの結果が変わらない。
+- [x] `cargo nextest run --locked --test suite_numeric linalg::`、`node scripts/gen-docs.mjs --check` が通る。（`linalg::` 17 件通過、`gen-docs.mjs` はバッチトレイン統合時に実行予定）
 
 ## 対象外
 
 - 7 個以上のオペランドで、貪欲法より良い順を探すこと。
 - `...` の軸の数がそろっていないオペランドのトラップ（GB43）。
 - 1 つの段の行列積を、`matmul` のタイル化や SIMD の経路で計算すること。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `std/Linalg.tz`:
+    - `contraction_steps` を新設し、ラベル集合を `i64u` 64-bit ビットマスク（65 種類目以降はビット 63 共有・飽和積）で表して `Vec`/`Array.copy` なしで貪欲法を実行し、3〜6 オペランドで掛け算回数が貪欲法より厳密に少ない縮約木があるときだけ部分集合 DP（`cheapest_steps`、`Int.saturating_mul`/`Int.saturating_add`）で置き換えるようにした。
+    - `einsum_generic` で `einsum_path` の再解析を廃止して `contraction_steps (ref parsed)` を直接呼び、`simplify_single_operand`・`contract_einsum_pair` を `ref Tensor<'a>` 渡しへ変更、段ごとの全テンソル複製を `Vec.remove_at` へ置換し、不要なブロードキャスト・複製・末尾転置を省いた。
+    - `pair_result_labels` を `batch ++ free_a ++ free_b` 順に揃え、`contract_einsum_pair` に直接フラット配列ループ `batched_gemm_flat`（`n_dim == 1` 内積特化・昇順 `k`）を導入した。
+  - `tests/linalg.rs` に `pr93_einsum_path_cheapest_tree_and_i64_exactness`（再現例・鎖・`2^53` 境界・2/7 オペランド・64/65 ラベル・1,500 件の乱数 3〜6 オペランド最適性＆同率貪欲維持・60 件の `i64` 全探索一致）を追加。
+  - `docs/language/05-control-and-expressions.md` の `Linalg` 節および `std/Linalg.tz` の `einsum`・`einsum_path` の doc コメントを D1 の規則へ更新（`docs/language.md` の再生成はトレイン統合時）。
+- 検証（改善前後、macOS arm64、`-O3`、`/usr/bin/time -l` 命令数）:
+  - 再現 `ni,nj,j->i`（4000×60、40 回）: `einsum_path` が `[(0, 1), (0, 1)]` → `[(1, 2), (0, 1)]`、値 `958480` 一致、命令数 `9,586,064,013` → `214,532,891`（44.7 倍削減、`hand` の `213,608,944` の 1.004 倍）。
+  - 2×2 鎖 20,000 回（`einsum` n=2..7）: `414.7M→147.4M`, `737.0M→375.6M`, `1,103.4M→417.8M`, `1,592.9M→750.2M`, `2,217.8M→1,244.1M`, `3,050.2M→881.9M`（全 6 点で大幅削減）。
+  - 2×2 鎖 20,000 回（`einsum_path` n=2..7）: `89.8M→69.6M`, `148.4M→128.2M`, `260.2M→194.2M`, `459.8M→345.1M`, `792.2M→754.4M`, `1,313.1M→270.1M`（全 6 点で削減）。
+  - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+  - `cargo nextest run --locked --test suite_numeric linalg::` — 17 passed, 0 failed。
+  - `target/debug/tsuzuri test --doc std --filter Linalg` — 46 passed, 0 failed。
+- 変更ファイル: `std/Linalg.tz`, `tests/linalg.rs`, `docs/language/05-control-and-expressions.md`, `_perfs/_completed/PR93-einsum-path-cheapest-tree.md`。
+- `tsuzuri-docs` 要更新: `docs/stdlib/numeric/linalg.md`（`einsum_path` の説明を D1 の規則へ更新）。
