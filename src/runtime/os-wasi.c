@@ -344,7 +344,7 @@ static int64_t tz_stat(struct tz_os_buffer *output, uint32_t directory, const ch
     for (size_t index = 0; index < sizeof record; index++) record[index] = 0;
     record[0] = status[16] == 4 ? 0 : status[16] == TZ_FILETYPE_DIRECTORY ? 1 : status[16] == 7 ? 2 : 3;
     tz_put_i64(record + 8, size > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)size);
-    tz_put_i64(record + 16, modified > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)modified);
+    tz_put_i64(record + 16, (int64_t)modified);
     unsigned char *copy = tsuzuri_alloc((int64_t)sizeof record);
     tz_copy(copy, record, sizeof record);
     return tz_hand_over(output, copy, sizeof record);
@@ -476,7 +476,7 @@ static int tz_variable_matches(const char *entry, const unsigned char *name, int
 static int64_t tz_environment(struct tz_os_buffer *output, const unsigned char *name, int64_t length) {
     if (length == 0) return tz_invalid_input();
     for (int64_t index = 0; index < length; index++) {
-        if (name[index] == '=') return tz_invalid_input();
+        if (name[index] == '=' || name[index] == 0) return tz_invalid_input();
     }
     uint32_t count = 0, size = 0;
     uint32_t error = tz_wasi_environ_sizes_get(&count, &size);

@@ -1111,6 +1111,8 @@ def main :: unit -> i32 = \\() ->
     do! say (option_text equals)
     let! empty = Env.var ""
     do! say (option_text empty)
+    let! nul = Env.var "A\\0B"
+    do! say (option_text nul)
     let! directory = Env.cwd ()
     do! say (text_text directory)
     0
@@ -1118,7 +1120,7 @@ def main :: unit -> i32 = \\() ->
   for (const optimization of optimizations) {
     const cwd = scratch("environment", optimization);
     const result = run(environment(optimization), cwd, { args: ["\u03b1", "", "b c"], env: { TZ_E08: "v\u00e4rde" } });
-    assert.deepEqual(lines(result), ["ok:3:\u03b1||b c", "some:v\u00e4rde", "none", "invalid input", "invalid input", `ok:${realpathSync(cwd)}`]);
+    assert.deepEqual(lines(result), ["ok:3:\u03b1||b c", "some:v\u00e4rde", "none", "invalid input", "invalid input", "invalid input", `ok:${realpathSync(cwd)}`]);
     assert.deepEqual(lines(run(environment(optimization), cwd, { env: { TZ_E08: "" } })).slice(0, 2), ["ok:0:", "some:"]);
   }
 
@@ -1869,6 +1871,8 @@ def main :: unit -> i32 = \\() ->
     do! say (meta_text pipe)
     let! stamped = File.stat "stamped.txt"
     do! say (meta_text stamped)
+    let! pre_epoch = File.stat "pre1970.txt"
+    do! say (meta_text pre_epoch)
     0
 `);
   const prepareMetadata = cwd => {
@@ -1879,6 +1883,9 @@ def main :: unit -> i32 = \\() ->
     execute("mkfifo", [join(cwd, "pipe")]);
     writeFileSync(join(cwd, "stamped.txt"), "abc");
     utimesSync(join(cwd, "stamped.txt"), 1700000000, 1700000000.25);
+    writeFileSync(join(cwd, "pre1970.txt"), "old");
+    const pre1970 = new Date(-31536000 * 1000);
+    utimesSync(join(cwd, "pre1970.txt"), pre1970, pre1970);
   };
   const statLine = (path, kind, follow = true) => {
     const stat = (follow ? statSync : lstatSync)(path, { bigint: true });
@@ -1892,7 +1899,7 @@ def main :: unit -> i32 = \\() ->
       statLine(join(cwd, "data.txt"), "file"), statLine(join(cwd, "folder"), "dir"), statLine(join(cwd, "link"), "file"),
       statLine(join(cwd, "link"), "link", false), message("not found", errno.ENOENT), statLine(join(cwd, "broken"), "link", false),
       message("not found", errno.ENOENT), "invalid input", "invalid encoding", statLine(join(cwd, "pipe"), "other"),
-      "file 3 1700000000250000000",
+      "file 3 1700000000250000000", "file 3 -31536000000000000",
     ]);
   }
 
@@ -2202,6 +2209,7 @@ def main :: unit -> i32 = \\() ->
       if (name === "metadata") {
         assert.equal(wasi[0], statLine(join(wasiDirectory, "data.txt"), "file"), "WASI reports the modification time");
         assert.equal(wasi[10], "file 3 1700000000250000000");
+        assert.equal(wasi[11], "file 3 -31536000000000000");
       }
       if (name === "walks") {
         restoreWalk(wasiDirectory);
@@ -2229,7 +2237,7 @@ def main :: unit -> i32 = \\() ->
   for (const optimization of optimizations) {
     const cwd = scratch("wasi-environment", optimization);
     const result = runWasi("environment", optimization, cwd, { args: ["\u03b1", "", "b c"], env: { TZ_E08: "v\u00e4rde" } });
-    assert.deepEqual(lines(result), ["ok:3:\u03b1||b c", "some:v\u00e4rde", "none", "invalid input", "invalid input", "ok:/work"]);
+    assert.deepEqual(lines(result), ["ok:3:\u03b1||b c", "some:v\u00e4rde", "none", "invalid input", "invalid input", "invalid input", "ok:/work"]);
     const timed = lines(runWasi("timing", optimization, cwd));
     assert.ok(BigInt(timed[0].slice("elapsed:".length)) >= 50_000_000n, timed[0]);
     assert.equal(timed[1], "ok");
