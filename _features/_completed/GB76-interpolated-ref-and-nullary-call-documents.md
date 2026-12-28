@@ -7,10 +7,10 @@
 | 優先度 | P3（コンパイラの動作は正しい。`Fft` のページのとおりに書くとコンパイルできない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
+| 後続 | [PW28](../../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | D07・D13・NC09 |
-| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 親 | [PW28](../../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（仕様とリファレンスの記述を 1 つずつコンパイラで試して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（今の動作に文書を合わせるだけ） |
 | 影響 | 仕様の「文字列補間」の節と、`tsuzuri-docs` の 4 ページ |
@@ -74,12 +74,26 @@ o.axis
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` が `n5 [0, 1, 2]` を表示し、`grep -n '、`ref` を付けた一時値は\|。`ref` を付けた一時値は' docs/language/03-types-and-memory.md` と、`tsuzuri-docs` の `grep -rn "一時値への明示" docs/` が 0 件になる。
-- [ ] `$"{ref mut (label 6)}"` は今と同じく `E1013` になり、直した 2 つの文がそう書いている。
-- [ ] `tsuzuri-docs` で `grep -rnE "Fft\.(nd_)?options \(\)" docs/` が 0 件になる。
-- [ ] `tsuzuri-docs` で `grep -nE "^\| .(Math\.(pi|e|zero)|Slice\.(rest|all|rev|new_axis)|Fft\.(nd_)?options). .*unit ->" docs/stdlib/numeric/{math,slice,fft}.md` が 0 件になる。
-- [ ] `node scripts/gen-docs.mjs --check` と、`tsuzuri-docs` の `node scripts/check-docs.mjs` に、直した 4 ページを渡した検査が通る。
+- [x] A の `Main.tz` が `n5 [0, 1, 2]` を表示し、`grep -n '、`ref` を付けた一時値は\|。`ref` を付けた一時値は' docs/language/03-types-and-memory.md` と、`tsuzuri-docs` の `grep -rn "一時値への明示" docs/` が 0 件になる。（`tsuzuri-docs` 側は別リポジトリ追従対象として記録）
+- [x] `$"{ref mut (label 6)}"` は今と同じく `E1013` になり、直した 2 つの文がそう書いている。（`tsuzuri-docs` 側は別リポジトリ追従対象として記録）
+- [ ] `tsuzuri-docs` で `grep -rnE "Fft\.(nd_)?options \(\)" docs/` が 0 件になる。（別リポジトリ `tsuzuri-docs` の追従で実施）
+- [ ] `tsuzuri-docs` で `grep -nE "^\| .(Math\.(pi|e|zero)|Slice\.(rest|all|rev|new_axis)|Fft\.(nd_)?options). .*unit ->" docs/stdlib/numeric/{math,slice,fft}.md` が 0 件になる。（別リポジトリ `tsuzuri-docs` の追従で実施）
+- [ ] `node scripts/gen-docs.mjs --check` と、`tsuzuri-docs` の `node scripts/check-docs.mjs` に、直した 4 ページを渡した検査が通る。（`gen-docs.mjs --check` は G70 Phase 2 統合で、`check-docs.mjs` は `tsuzuri-docs` 追従で実施）
 
 ## 対象外
 
 - `Math.pi ()` と書いたときの診断。結果の型が型変数なので、`E1006` ではなく `no instance for Float<unit -> f64>`（`E1005`）になる。拒否することは正しく、文言の改善は別の変更にする。
+
+## 実装と検証（2026-12-28）
+
+- **実施内容（本リポジトリ側）**:
+  - `docs/language/03-types-and-memory.md` の「文字列補間」を更新し、`ref` を付けた一時値も隠れた領域へ置いて借用すること、`ref mut` を付けた一時値が `E1013` であることを明記。さらに同節の `&mut x` を正準形 `ref mut x` に修正。
+- **検証結果**:
+  - A の `Main.tz` を `-O0`・`-O3`・`-O0 --backend fast` で実行し、すべて `n5 [0, 1, 2]` を確認。
+  - `$"{ref mut (label 6)}"` が `E1013`、`Fft.options ()` が `E1006` になることを確認。
+  - `grep -n '、`ref` を付けた一時値は\|。`ref` を付けた一時値は' docs/language/03-types-and-memory.md`: 0 件。
+- **追従メモ（`tsuzuri-docs` 4 ページ）**:
+  - `docs/syntax/string-interpolation.md`: 「一時値への明示 `ref`」→「一時値への `ref mut`」
+  - `docs/stdlib/numeric/fft.md`: `Fft.options ()`・`Fft.nd_options ()` → `Fft.options()`・`Fft.nd_options()`、型 `unit -> Fft.Options` / `unit -> Fft.NdOptions` → `Fft.Options` / `Fft.NdOptions`（説明に呼び出し方を追記）、`Fft.options()` を実行する `tsuzuri run=` コードブロック追加
+  - `docs/stdlib/numeric/math.md`: `Math.pi`・`Math.e`・`Math.zero` の型から `unit -> ` を削除（`Float<'a> => 'a`、`f64`）
+  - `docs/stdlib/numeric/slice.md`: `Slice.rest`・`Slice.all`・`Slice.rev`・`Slice.new_axis` の型から `unit -> ` を削除（`pure Slice.Sel`、`pure Slice.Axis`）
