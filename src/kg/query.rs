@@ -573,23 +573,53 @@ fn walk<'a>(data: &'a KgData, start: &str, depth: usize, forward: bool) -> Vec<R
     reached
 }
 
-/// The graph to walk from `id`. Forward (callees, a path's start): the graph that declares `id`,
-/// since the project's graph knows a std function only as the end of its calls. Backward
-/// (callers): the project's first, whose calls into std end at std IDs.
-fn graph_data<'a>(view: &'a KgView, id: &str, forward: bool) -> Option<&'a KgData> {
-    if forward
-        && let Some(owner) = view
+/// Whether `id` is an external std declaration not defined in `data` (excluding compiler builtins
+/// and builtin class methods, which have no further calls inside std).
+fn is_external_std(data: &KgData, id: &str) -> bool {
+    if data.node(id).is_some() {
+        return false;
+    }
+    if crate::check::Builtin::ALL
+        .iter()
+        .any(|builtin| builtin.name() == id)
+    {
+        return false;
+    }
+    if let Some((prefix, _)) = id.rsplit_once('.')
+        && crate::check::is_builtin_class(prefix)
+    {
+        return false;
+    }
+    true
+}
+
+/// The graph to walk from `id` and whether it is the std graph. Forward (callees, a path's start):
+/// the graph that declares `id`, since the project's graph knows a std function only as the end of
+/// its calls. Backward (callers): the project's first, whose calls into std end at std IDs.
+fn graph_data<'a>(view: &'a KgView, id: &str, forward: bool) -> Option<(&'a KgData, bool)> {
+    if forward {
+        if let Some(project) = view
             .project()
             .filter(|data| data.edges.is_some() && data.node(id).is_some())
-            .or_else(|| view.std().filter(|data| data.node(id).is_some()))
+        {
+            return Some((project, false));
+        }
+        if let Some(std) = view.std().filter(|data| data.node(id).is_some()) {
+            return Some((std, true));
+        }
+    }
+    if let Some(project) = view
+        .project()
+        .filter(|data| data.edges.is_some() && data.index.number(id).is_some())
     {
-        return Some(owner);
+        return Some((project, false));
+    }
+    if let Some(std) = view.std().filter(|data| data.index.number(id).is_some()) {
+        return Some((std, true));
     }
     view.project()
         .filter(|data| data.edges.is_some())
-        .filter(|data| data.index.number(id).is_some())
-        .or_else(|| view.std().filter(|data| data.index.number(id).is_some()))
-        .or(view.project().filter(|data| data.edges.is_some()))
+        .map(|project| (project, false))
 }
 
 /// `kg callers` (`forward` false) and `kg callees`.
@@ -610,9 +640,31 @@ pub fn calls(
             options,
         ));
     }
-    let reached = graph_data(view, &id, forward)
-        .map(|data| walk(data, &id, depth, forward))
+    let chosen = graph_data(view, &id, forward);
+    let reached = chosen
+        .map(|(data, _)| walk(data, &id, depth, forward))
         .unwrap_or_default();
+    let note = match chosen {
+        Some((data, is_std)) if forward => (!is_std)
+            .then(|| {
+                reached
+                    .iter()
+                    .find(|item| item.depth < depth && is_external_std(data, &item.id))
+                    .map(|item| {
+                        format!(
+                            "note: calls inside std are not followed; ask for a std function by its ID (tsuzuri kg callees {})",
+                            item.id
+                        )
+                    })
+            })
+            .flatten(),
+        Some((_, true)) => Some("note: only callers in std are listed".to_owned()),
+        Some((data, false)) if is_external_std(data, &id) => {
+            Some("note: only callers in the project are listed".to_owned())
+        }
+        _ => None,
+    };
+    let stopped_at_std = note.is_some();
     let mut items = Vec::new();
     let mut rows = Vec::new();
     for item in &reached {
@@ -641,21 +693,27 @@ pub fn calls(
         };
         rows.push(object.finish());
     }
-    rows.push(
-        Object::new()
-            .string("type", "summary")
-            .uint("count", reached.len())
-            .uint("depth", depth)
-            .finish(),
-    );
+    let mut summary_row = Object::new()
+        .string("type", "summary")
+        .uint("count", reached.len())
+        .uint("depth", depth);
+    if stopped_at_std {
+        summary_row = summary_row.boolean("stopped_at_std", true);
+    }
+    rows.push(summary_row.finish());
     let singular = &word[..word.len() - 1];
+    let mut footer = Vec::new();
+    if let Some(note) = note {
+        footer.push(note);
+    }
+    footer.push(format!(
+        "summary: {}, depth {depth}",
+        plural(reached.len(), singular, word)
+    ));
     let text = listing(
         &[header],
         items,
-        &[format!(
-            "summary: {}, depth {depth}",
-            plural(reached.len(), singular, word)
-        )],
+        &footer,
         options.budget.unwrap_or(LIST_BUDGET),
     );
     Ok(Output { text, rows })
@@ -844,12 +902,12 @@ pub fn path(
     let end = resolve_one(view, to, false)?;
     let relations_text = relations.join(" or ");
     let header = format!("path from {start} to {end} (by {relations_text}, depth {depth})");
-    let data = if view.project().is_some_and(|data| data.edges.is_none()) {
+    let chosen = if view.project().is_some_and(|data| data.edges.is_none()) {
         None
     } else {
         graph_data(view, &start, true)
     };
-    let Some(data) = data else {
+    let Some((data, is_std)) = chosen else {
         return Ok(no_graph(
             header,
             format!("summary: no path within depth {depth}"),
@@ -861,6 +919,15 @@ pub fn path(
         (Some(a), Some(b)) => algo::shortest_path(&graph, a, b, depth),
         _ => None,
     };
+    let stopped_at_std = found.is_none()
+        && !is_std
+        && relations.contains(&"calls")
+        && depth > 1
+        && data.index.number(&start).is_some_and(|origin| {
+            algo::bfs(&graph, &[origin], depth - 1, usize::MAX)
+                .into_iter()
+                .any(|visit| visit.depth > 0 && is_external_std(data, data.index.name(visit.node)))
+        });
     let mut items = Vec::new();
     let mut rows = Vec::new();
     let steps = found
@@ -891,16 +958,19 @@ pub fn path(
             );
         }
     }
-    rows.push(
-        Object::new()
-            .string("type", "summary")
-            .boolean("found", found.is_some())
-            .uint("steps", steps)
-            .uint("depth", depth)
-            .finish(),
-    );
+    let mut summary_row = Object::new()
+        .string("type", "summary")
+        .boolean("found", found.is_some())
+        .uint("steps", steps)
+        .uint("depth", depth);
+    if stopped_at_std {
+        summary_row = summary_row.boolean("stopped_at_std", true);
+    }
+    rows.push(summary_row.finish());
     let summary = if found.is_some() {
         format!("summary: {}", plural(steps, "step", "steps"))
+    } else if stopped_at_std {
+        format!("summary: no path within depth {depth} (calls inside std are not followed)")
     } else {
         format!("summary: no path within depth {depth}")
     };

@@ -11264,7 +11264,6 @@ fn validate_objc_builtins(
 mod ffi_objc_com;
 pub(crate) use ffi_objc_com::constant_string;
 use ffi_objc_com::*;
-#[cfg(test)]
 pub(crate) fn is_builtin_class(name: &str) -> bool {
     polymorph::BUILTIN_CLASSES.contains(&name)
 }

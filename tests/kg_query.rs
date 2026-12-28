@@ -902,6 +902,106 @@ fn forward_queries_of_std_functions_walk_the_std_graph() {
     // A search reads the whole first line of a description, past the 100 characters a card shows.
     let found = run(&["search", "NaN", "--std", "--budget", "20000"]);
     assert!(found.contains(" Array.sort_mut  "), "{found}");
+
+    // GC94: queries that stop at the std boundary report a note and `"stopped_at_std":true`.
+    let p_root = outer.join("gc94");
+    std::fs::create_dir_all(&p_root).unwrap();
+    std::fs::write(
+        p_root.join("Tsuzuri.toml"),
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let base_main = "\
+def suffix :: ref string -> Maybe<string> = \\name -> Path.ext name
+
+def main :: unit -> i32 = \\() -> match suffix (ref \"a.b\") with | Some _ -> 0 | None -> 1
+
+def only_builtin :: i64 -> string = \\n ->
+    assert (n >= 0)
+    $\"{n}\"
+";
+    std::fs::write(p_root.join("Main.tz"), base_main).unwrap();
+    let run_p = |arguments: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .current_dir(&p_root)
+            .args(["kg"])
+            .args(arguments)
+            .env("TSUZURI_CACHE_DIR", outer.join("cache"))
+            .env_remove("TSUZURI_KG")
+            .env_remove("TSUZURI_KG_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
+        stdout(&output)
+    };
+    let path_txt = run_p(&["path", "Main.main", "Path.base"]);
+    assert!(
+        path_txt
+            .trim_end()
+            .ends_with("summary: no path within depth 8 (calls inside std are not followed)"),
+        "{path_txt}"
+    );
+    let path_json = run_p(&["path", "Main.main", "Path.base", "--json"]);
+    assert!(path_json.contains("\"stopped_at_std\":true"), "{path_json}");
+
+    let callees_txt = run_p(&["callees", "Main.main", "--depth", "8"]);
+    assert!(
+        callees_txt.contains(
+            "note: calls inside std are not followed; ask for a std function by its ID (tsuzuri kg callees Path.ext)\nsummary: 2 callees, depth 8"
+        ),
+        "{callees_txt}"
+    );
+    let callees_json = run_p(&["callees", "Main.main", "--depth", "8", "--json"]);
+    assert!(
+        callees_json.contains("\"stopped_at_std\":true"),
+        "{callees_json}"
+    );
+
+    // Depth-1 callees do not stop early at std, nor do builtins / builtin class methods.
+    let suffix_callees = run_p(&["callees", "Main.suffix"]);
+    assert!(!suffix_callees.contains("note:"), "{suffix_callees}");
+    let builtin_callees = run_p(&["callees", "Main.only_builtin", "--depth", "8"]);
+    assert!(!builtin_callees.contains("note:"), "{builtin_callees}");
+    let builtin_callees_json = run_p(&["callees", "Main.only_builtin", "--depth", "8", "--json"]);
+    assert!(
+        !builtin_callees_json.contains("stopped_at_std"),
+        "{builtin_callees_json}"
+    );
+
+    // callers of a std ID not directly called by the project walks the std KG.
+    let std_callers = run_p(&["callers", "Path.base", "--depth", "8"]);
+    assert!(
+        std_callers.contains("note: only callers in std are listed\n"),
+        "{std_callers}"
+    );
+    let std_callers_json = run_p(&["callers", "Path.base", "--depth", "8", "--json"]);
+    assert!(
+        std_callers_json.contains("\"stopped_at_std\":true"),
+        "{std_callers_json}"
+    );
+
+    // Once the project calls Path.base directly, callers walks the project KG and notes that.
+    std::fs::write(
+        p_root.join("Main.tz"),
+        format!(
+            "{base_main}\ndef direct_base :: ref string -> Maybe<string> = \\name -> Path.base name\n"
+        ),
+    )
+    .unwrap();
+    let proj_callers = run_p(&["callers", "Path.base", "--depth", "8"]);
+    assert!(
+        proj_callers.contains("note: only callers in the project are listed\n"),
+        "{proj_callers}"
+    );
+    let proj_callers_json = run_p(&["callers", "Path.base", "--depth", "8", "--json"]);
+    assert!(
+        proj_callers_json.contains("\"stopped_at_std\":true"),
+        "{proj_callers_json}"
+    );
 }
 
 #[test]

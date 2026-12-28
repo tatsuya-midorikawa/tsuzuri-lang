@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G27・G28・G29 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（たどる範囲は変えず、範囲を出力と文書に書く） |
 | 影響 | `tsuzuri kg path`・`callees`・`callers`、MCP の `tz_path`・`tz_callers`・`tz_callees` |
@@ -59,11 +59,27 @@ std の `Path.ext` は、本体で `Path.base` を呼びます（`std/Path.tz` �
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri kg path Main.main Path.base` が、`summary: no path within depth 8 (calls inside std are not followed)` で終わる。`--json` の `summary` に `"stopped_at_std":true` がある。
-- [ ] `tsuzuri kg callees Main.main --depth 8` と `tsuzuri kg callers Path.base --depth 8` に、手順 1 の `note:` の行が出る。
-- [ ] `tsuzuri kg callees Main.suffix`（深さ 1）と、std の関数を呼ばない関数の `callees`・`path` の出力は、今と同じである（`tests/golden/kg/queries/` で変わるのは `callees_main_3.txt` だけである）。`assert` と `$"{n}"` だけを使うテストの `callees --depth 8` にも、`note:` の行は出ない。
-- [ ] `cargo nextest run --locked --test suite_tooling kg_query` が通る。
+- [x] `tsuzuri kg path Main.main Path.base` が、`summary: no path within depth 8 (calls inside std are not followed)` で終わる。`--json` の `summary` に `"stopped_at_std":true` がある。
+- [x] `tsuzuri kg callees Main.main --depth 8` と `tsuzuri kg callers Path.base --depth 8` に、手順 1 の `note:` の行が出る。
+- [x] `tsuzuri kg callees Main.suffix`（深さ 1）と、std の関数を呼ばない関数の `callees`・`path` の出力は、今と同じである（`tests/golden/kg/queries/` で変わるのは `callees_main_3.txt` だけである）。`assert` と `$"{n}"` だけを使うテストの `callees --depth 8` にも、`note:` の行は出ない。
+- [x] `cargo nextest run --locked --test suite_tooling kg_query` が通る。
 
 ## 対象外
 
 - 2 つの知識グラフをまたいでたどること。ID は同じ形なので後から足せるが、std の知識グラフを作る時間が、プロジェクトだけの照会にもかかるようになる。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/check.rs`: `is_builtin_class` の `#[cfg(test)]` を外し、知識グラフの照会から組み込み class のメソッドを除外できるように変更。
+  - `src/kg/query.rs`: `is_external_std`（選択済み `KgData` に宣言ノードがなく、組み込み関数 `Builtin::ALL` と組み込み class メソッドを除いた外部 std ID を判定）を追加し、`graph_data` が std グラフ使用有無も返すように拡張。`callees` は深さ上限未満で外部 std ID に到達した場合に `note: calls inside std are not followed; ask for a std function by its ID (tsuzuri kg callees <id>)` と JSON `summary` の `"stopped_at_std":true` を出力。`callers` は std ID の照会時に使用グラフに応じて `note: only callers in the project are listed` / `note: only callers in std are listed` と `"stopped_at_std":true` を出力。`path` は `calls` を含み経路未発見かつ深さ上限未満で外部 std ID に到達した場合に `summary: no path within depth N (calls inside std are not followed)` と `"stopped_at_std":true` を出力。
+  - `tests/golden/kg/queries/callees_main_3.txt`: 深さ 2 で `IO.puts` に到達するため `note:` 行を更新。
+  - `tests/kg_query.rs`: `forward_queries_of_std_functions_walk_the_std_graph` に `path`・`callees`・`callers`（std グラフ／プロジェクトグラフ両方）・深さ 1・`assert`／`$"{n}"` のみ使用ケースの検証を追加。
+  - `docs/architecture/02-build-cache-and-platform.md`: 知識グラフ照会の std 境界 `note:` と `"stopped_at_std":true` の挙動を追記（`docs/architecture.md` 再生成はバッチ統合フェーズへ延期）。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --test suite_tooling kg_query::`: 19 passed
+  - `cargo nextest run --locked --test suite_tooling kg_std:: mcp_knowledge::`: 31 passed（直前ランで確認）
+- 文書フォローアップ（`tsuzuri-docs`）: `docs/compiler/knowledge-graph-format.md`（「解析範囲の既知の制限」）と `docs/compiler/mcp.md`（`tz_path`・`tz_callers` の行）に std 境界と `stopped_at_std` を追記する必要あり。
+- 変更ファイル: `src/check.rs`, `src/kg/query.rs`, `tests/golden/kg/queries/callees_main_3.txt`, `tests/kg_query.rs`, `docs/architecture/02-build-cache-and-platform.md`, `_features/_completed/GC94-kg-queries-stop-at-std-without-note.md`
