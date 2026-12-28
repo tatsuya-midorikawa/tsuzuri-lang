@@ -1,8 +1,9 @@
-// Linear-time regular expressions (D09, D27). `compile` turns a pattern (a `string`) into an immutable `Regex`
-// carrying a Pike VM program together with AST-extracted SIMD prefilters and a UTF-8 byte-level NFA / eager-or-lazy
-// DFA. Non-capture operations use SIMD prefilters and the byte DFA (capped in state count with seamless fallback to
-// the linear-time Pike VM), while capture APIs narrow to the match span first before running Pike VM on the window.
-// Matching is leftmost-first, like Rust's `regex` and RE2.
+// Linear-time regular expressions (D09, D27, D34). `compile` turns a pattern (a `string`) into an immutable
+// `Regex` carrying a Pike VM program together with AST-extracted SIMD prefilters (2-byte nibble-mask Teddy,
+// 16-bit UTF-16 SIMD, and NFA-derived 32B start-state range skip), a UTF-8 byte-level NFA / flat `i32` eager-or-lazy
+// DFA (capped in state count with seamless fallback to class-compressed DFA and linear-time Pike VM), and an
+// anchored One-Pass capture DFA for unambiguous capture patterns. Matching is leftmost-first, like Rust's `regex`
+// and RE2.
 
 /// Why `compile` rejected a pattern.
 union ErrorKind = Syntax | Unsupported | TooLarge deriving (Eq, Display)
@@ -35,15 +36,42 @@ record Regex {
     mlit_u16: [string],
     mlit_anchor_off: i64,
     mlit_min_len: i64,
+    mlit_two_byte: bool,
     mlit_anchors: [ubyte],
+    mlit_lo0: [ubyte],
+    mlit_hi0: [ubyte],
+    mlit_lo1: [ubyte],
+    mlit_hi1: [ubyte],
     mlit_bucket_off: [i64],
     mlit_bucket_len: [i64],
     mlit_bucket_ids: [i64],
+    mlit_word_left: bool,
+    mlit_word_right: bool,
+    mlit_line_start: bool,
+    mlit_start_anchored: bool,
+    mlit_first_w: [ubyte],
+    mlit_last_w: [ubyte],
+    mlit_u16_min_len: i64,
+    mlit_u16_anchors: [i16u],
+    mlit_u16_lo0: [ubyte],
+    mlit_u16_hi0: [ubyte],
+    mlit_u16_lo1: [ubyte],
+    mlit_u16_hi1: [ubyte],
     cls_table: [ubyte],
     cls_simd_kind: i64,
     cls_simd_count: i64,
     cls_simd_p: [ubyte],
     pre_kind: i64,
+    sr_count: i64,
+    sr_lo0: ubyte,
+    sr_hi0: ubyte,
+    sr_span0: ubyte,
+    sr_lo1: ubyte,
+    sr_hi1: ubyte,
+    sr_span1: ubyte,
+    sr_lo2: ubyte,
+    sr_hi2: ubyte,
+    sr_span2: ubyte,
     dfa_mode: i64,
     dfa_quit_non_ascii: bool,
     dfa_anchored: bool,
@@ -60,11 +88,21 @@ record Regex {
     fwd_start_anchored: [i64],
     fwd_start_match: [i64],
     fwd_eoi_match: [i64],
+    flat_fwd_trans: [i32],
+    flat_fwd_start_u: [i64],
+    flat_fwd_start_a: [i64],
     rev_eager: bool,
     rev_trans: [i64],
     rev_start: [i64],
     rev_start_match: [i64],
-    rev_eoi_match: [i64]
+    rev_eoi_match: [i64],
+    flat_rev_trans: [i32],
+    flat_rev_start: [i64],
+    op_ok: bool,
+    op_table: [i64u],
+    op_has_match: [ubyte],
+    op_match_wins: [ubyte],
+    op_match_saves: [i64u]
 }
 
 private const OP_MATCH: i64 = 0
@@ -135,7 +173,8 @@ private const BOP_SPLIT: i64 = 3
 private const BOP_JUMP: i64 = 4
 private const BOP_ASSERT: i64 = 5
 
-// D27 DFA limits and transition sentinels.
+// D27/D34 DFA limits and transition sentinels.
+private const MAX_MULTI_LITS: i64 = 128
 private const MAX_BYTE_NFA_SOURCE_SIZE: i64 = 512
 private const MAX_BYTE_NFA_STATES: i64 = 1536
 private const COMPILE_FWD_DFA_STATES: i64 = 512
@@ -148,6 +187,29 @@ private const DFA_UNKNOWN: i64 = 0
 private const DFA_DEAD: i64 = -1
 private const DFA_QUIT: i64 = -2
 private const DFA_MATCH_DEAD: i64 = -3
+
+// D34 flat power-of-2 i32 DFA constants.
+private const FLAT_DFA_MAX_STATES: i64 = 256
+private const FLAT_LAZY_SIZE: i64 = 65536
+private const FLAT_LAZY_MASK: i64 = 65535
+private const FLAT_UNCOMPILED: i32 = -1i32
+private const FLAT_DEAD: i32 = -2i32
+private const FLAT_MATCH_DEAD: i32 = -3i32
+private const FLAT_QUIT: i32 = -4i32
+private const FLAT_START_SKIP: i32 = -5i32
+private const FLAT_MATCH_BASE: i32 = 65536i32
+
+// D34 anchored One-Pass capture DFA constants.
+private const OP_NFA_MATCH: i64 = 0
+private const OP_NFA_BYTE: i64 = 1
+private const OP_NFA_CLASS: i64 = 2
+private const OP_NFA_SPLIT: i64 = 3
+private const OP_NFA_JUMP: i64 = 4
+private const OP_NFA_SAVE: i64 = 5
+private const MAX_ONEPASS_INSTS: i64 = 256
+private const MAX_ONEPASS_STATES: i64 = 128
+private const MAX_ONEPASS_GROUPS: i64 = 15
+private const ONEPASS_DEAD: i64 = 65535
 
 private def failure :: own ErrorKind -> own i64 -> own string -> Error = \kind offset message -> Error { kind: kind, offset: offset, message: message }
 
@@ -1146,32 +1208,71 @@ private record MultiLitInfo {
     u16: [string],
     anchor_off: i64,
     min_len: i64,
+    two_byte: bool,
     anchors: [ubyte],
+    lo0: [ubyte],
+    hi0: [ubyte],
+    lo1: [ubyte],
+    hi1: [ubyte],
     bucket_off: [i64],
     bucket_len: [i64],
-    bucket_ids: [i64]
+    bucket_ids: [i64],
+    word_left: bool,
+    word_right: bool,
+    line_start: bool,
+    start_anchored: bool,
+    first_w: [ubyte],
+    last_w: [ubyte],
+    u16_min_len: i64,
+    u16_anchors: [i16u],
+    u16_lo0: [ubyte],
+    u16_hi0: [ubyte],
+    u16_lo1: [ubyte],
+    u16_hi1: [ubyte]
 }
 
 private def empty_multi_lit :: unit -> MultiLitInfo = \_ -> MultiLitInfo {
     ok: false, bytes: [], off: [], len: [], u16: [],
-    anchor_off: 0, min_len: 0, anchors: [],
-    bucket_off: [], bucket_len: [], bucket_ids: []
+    anchor_off: 0, min_len: 0, two_byte: false, anchors: [],
+    lo0: [], hi0: [], lo1: [], hi1: [],
+    bucket_off: [], bucket_len: [], bucket_ids: [],
+    word_left: false, word_right: false, line_start: false, start_anchored: false,
+    first_w: [], last_w: [],
+    u16_min_len: 0, u16_anchors: [], u16_lo0: [], u16_hi0: [], u16_lo1: [], u16_hi1: []
 }
 
-/// Extracts a 2..=32 non-empty pure-literal alternation with optimal SIMD anchor offset (<= 8 distinct anchor bytes)
-/// and a 256-entry bucket table preserving exact leftmost-first alternation order.
+/// Computes per-literal first/last word-class membership flags for `\b`-bounded multi-literals.
+private def fill_multi_word_flags :: ref MultiLitInfo -> ref [i64] -> ref [i64] -> own i64 -> ([ubyte] * [ubyte]) = \ml classes ranges wcls ->
+    let count = ml.len.length
+    let mut fw = new [ubyte](count, \_ -> 0uy)
+    let mut lw = new [ubyte](count, \_ -> 0uy)
+    let mut k = 0
+    while k < count do
+        let off = ml.off[k]
+        let l = ml.len[k]
+        let f_sc = scalar_bytes (ref ml.bytes) off / 8
+        let l_sc = before_bytes (ref ml.bytes) (off + l)
+        if in_raw_class classes ranges wcls f_sc then fw[k] = 1uy
+        if in_raw_class classes ranges wcls l_sc then lw[k] = 1uy
+        k = k + 1
+    (fw, lw)
+
+/// Extracts a 2..=128 non-empty pure-literal alternation into 8-bucket 2-byte (or 1-byte) SIMD Teddy
+/// nibble masks (`Simd.swizzle_lanes16` / `Simd.swizzle`) and 16-bit UTF-16 SIMD tables, preserving
+/// exact leftmost-first alternation order within and across buckets.
 private def extract_multi_literal :: ref [i64] -> own i64 -> MultiLitInfo = \nodes alt_id ->
     let cur = unwrap_node nodes alt_id
     if nodes[cur] != NODE_ALTERNATE then empty_multi_lit ()
     else
         let count = nodes[cur + 1]
-        if count < 2 || count > 32 then empty_multi_lit ()
+        if count < 2 || count > MAX_MULTI_LITS then empty_multi_lit ()
         else
             let mut all_bytes: Vec<ubyte> = Vec.empty()
             let mut offs: Vec<i64> = Vec.with_cap count
             let mut lens: Vec<i64> = Vec.with_cap count
             let mut u16s: Vec<string> = Vec.with_cap count
             let mut min_len = 1000000
+            let mut u16_min_len = 1000000
             let mut ok = true
             let mut i = 0
             while ok && i < count do
@@ -1185,81 +1286,159 @@ private def extract_multi_literal :: ref [i64] -> own i64 -> MultiLitInfo = \nod
                         Vec.push_mut o (ref mut offs)
                         Vec.push_mut b8.length (ref mut lens)
                         if b8.length < min_len then min_len = b8.length
+                        if s16.length < u16_min_len then u16_min_len = s16.length
                         Vec.extend_slice (ref b8) (ref mut all_bytes)
                         Vec.push_mut s16 (ref mut u16s)
                 i = i + 1
-            if !ok || min_len <= 0 then empty_multi_lit ()
+            if !ok || min_len <= 0 || u16_min_len <= 0 then empty_multi_lit ()
             else
                 let flat = Vec.to_array all_bytes
                 let off_arr = Vec.to_array offs
                 let len_arr = Vec.to_array lens
-                // Pick anchor offset in 0 ..< min(min_len, 16) with <= 8 distinct bytes and lowest combined frequency rank.
-                let max_off = if min_len < 16 then min_len else 16
-                let mut best_off = -1
-                let mut best_score = 1000000000
-                let mut d = 0
-                while d < max_off do
-                    let mut seen = new [ubyte](256, \_ -> 0uy)
-                    let mut distinct = 0
-                    let mut score = 0
-                    let mut k = 0
-                    while k < count do
-                        let b = flat[off_arr[k] + d] as i64
-                        if seen[b] == 0uy then
-                            seen[b] = 1uy
-                            distinct = distinct + 1
-                            score = score + byte_freq_rank b
-                        k = k + 1
-                    if distinct >= 1 && distinct <= 8 then
-                        // Slight bias toward offset 0 when scores tie so ASCII prefixes scan from index 0.
-                        let adj = score + (if d == 0 then 0 else 5)
-                        if adj < best_score then
-                            best_score = adj
+                let u16_arr = Vec.to_array u16s
+                // Build 8 Teddy buckets (k &&& 7) in ascending alternation order.
+                let mut bcounts = new [i64](8, \_ -> 0)
+                let mut k = 0
+                while k < count do
+                    let bk = k &&& 7
+                    bcounts[bk] = bcounts[bk] + 1
+                    k = k + 1
+                let mut boff = new [i64](8, \_ -> 0)
+                let mut bcur = new [i64](8, \_ -> 0)
+                let mut total = 0
+                let mut b = 0
+                while b < 8 do
+                    boff[b] = total
+                    bcur[b] = total
+                    total = total + bcounts[b]
+                    b = b + 1
+                let mut bids = new [i64](total, \_ -> 0)
+                k = 0
+                while k < count do
+                    let bk = k &&& 7
+                    let slot = bcur[bk]
+                    bids[slot] = k
+                    bcur[bk] = slot + 1
+                    k = k + 1
+                // Choose optimal 2-byte Teddy window offset (min_len >= 2) or 1-byte offset 0 (min_len == 1).
+                let two_byte = min_len >= 2
+                let mut best_off = 0
+                if two_byte then
+                    let max_off = if min_len - 1 < 15 then min_len - 1 else 15
+                    let mut best_score = 1000000000
+                    let mut d = 0
+                    while d < max_off do
+                        let mut tlo0 = new [ubyte](16, \_ -> 0uy)
+                        let mut thi0 = new [ubyte](16, \_ -> 0uy)
+                        let mut tlo1 = new [ubyte](16, \_ -> 0uy)
+                        let mut thi1 = new [ubyte](16, \_ -> 0uy)
+                        k = 0
+                        while k < count do
+                            let bit = (1 <<< (k &&& 7)) as ubyte
+                            let b0 = flat[off_arr[k] + d] as i64
+                            let b1 = flat[off_arr[k] + d + 1] as i64
+                            tlo0[b0 &&& 15] = tlo0[b0 &&& 15] ||| bit
+                            thi0[b0 >>> 4] = thi0[b0 >>> 4] ||| bit
+                            tlo1[b1 &&& 15] = tlo1[b1 &&& 15] ||| bit
+                            thi1[b1 >>> 4] = thi1[b1 >>> 4] ||| bit
+                            k = k + 1
+                        let mut score = if d == 0 then 0 else 100
+                        let mut c = 0
+                        while c < 256 do
+                            let r = byte_freq_rank c
+                            if (tlo0[c &&& 15] &&& thi0[c >>> 4]) != 0uy then score = score + r
+                            if (tlo1[c &&& 15] &&& thi1[c >>> 4]) != 0uy then score = score + r
+                            c = c + 1
+                        if score < best_score then
+                            best_score = score
                             best_off = d
-                    d = d + 1
-                if best_off < 0 then empty_multi_lit ()
-                else
-                    let mut seen = new [ubyte](256, \_ -> 0uy)
-                    let mut anchors_v: Vec<ubyte> = Vec.empty()
-                    let mut bcounts = new [i64](256, \_ -> 0)
-                    let mut k = 0
-                    while k < count do
-                        let b = flat[off_arr[k] + best_off] as i64
-                        if seen[b] == 0uy then
-                            seen[b] = 1uy
-                            Vec.push_mut (b as ubyte) (ref mut anchors_v)
-                        bcounts[b] = bcounts[b] + 1
-                        k = k + 1
-                    let mut boff = new [i64](256, \_ -> 0)
-                    let mut bcur = new [i64](256, \_ -> 0)
-                    let mut total = 0
-                    let mut b = 0
-                    while b < 256 do
-                        boff[b] = total
-                        bcur[b] = total
-                        total = total + bcounts[b]
-                        b = b + 1
-                    let mut bids = new [i64](total, \_ -> 0)
-                    k = 0
-                    while k < count do
-                        let byte_val = flat[off_arr[k] + best_off] as i64
-                        let slot = bcur[byte_val]
-                        bids[slot] = k
-                        bcur[byte_val] = slot + 1
-                        k = k + 1
-                    MultiLitInfo {
-                        ok: true,
-                        bytes: flat,
-                        off: off_arr,
-                        len: len_arr,
-                        u16: Vec.to_array u16s,
-                        anchor_off: best_off,
-                        min_len: min_len,
-                        anchors: Vec.to_array anchors_v,
-                        bucket_off: boff,
-                        bucket_len: bcounts,
-                        bucket_ids: bids
-                    }
+                        d = d + 1
+                // Build 32-byte duplicated nibble masks for Simd.swizzle_lanes16 (32B) and Simd.swizzle (16B).
+                let mut lo0 = new [ubyte](32, \_ -> 0uy)
+                let mut hi0 = new [ubyte](32, \_ -> 0uy)
+                let mut lo1 = if two_byte then new [ubyte](32, \_ -> 0uy) else []
+                let mut hi1 = if two_byte then new [ubyte](32, \_ -> 0uy) else []
+                let mut seen = new [ubyte](256, \_ -> 0uy)
+                let mut anchors_v: Vec<ubyte> = Vec.empty()
+                k = 0
+                while k < count do
+                    let bit = (1 <<< (k &&& 7)) as ubyte
+                    let b0 = flat[off_arr[k] + best_off] as i64
+                    lo0[b0 &&& 15] = lo0[b0 &&& 15] ||| bit
+                    hi0[b0 >>> 4] = hi0[b0 >>> 4] ||| bit
+                    if !two_byte && seen[b0] == 0uy then
+                        seen[b0] = 1uy
+                        if Vec.len (ref anchors_v) < 4 then Vec.push_mut (b0 as ubyte) (ref mut anchors_v)
+                    if two_byte then
+                        let b1 = flat[off_arr[k] + best_off + 1] as i64
+                        lo1[b1 &&& 15] = lo1[b1 &&& 15] ||| bit
+                        hi1[b1 >>> 4] = hi1[b1 >>> 4] ||| bit
+                    k = k + 1
+                let mut ni = 0
+                while ni < 16 do
+                    lo0[16 + ni] = lo0[ni]
+                    hi0[16 + ni] = hi0[ni]
+                    if two_byte then
+                        lo1[16 + ni] = lo1[ni]
+                        hi1[16 + ni] = hi1[ni]
+                    ni = ni + 1
+                // Build UTF-16 first-code-unit SIMD tables (direct i16ux8 anchors when <= 8 distinct,
+                // plus 16-bit nibble Teddy masks for > 8 distinct first units).
+                let mut u16_anch_v: Vec<i16u> = Vec.empty()
+                let mut u16_lo0 = new [ubyte](16, \_ -> 0uy)
+                let mut u16_hi0 = new [ubyte](16, \_ -> 0uy)
+                let mut u16_lo1 = new [ubyte](16, \_ -> 0uy)
+                let mut u16_hi1 = new [ubyte](16, \_ -> 0uy)
+                k = 0
+                while k < count do
+                    let bit = (1 <<< (k &&& 7)) as ubyte
+                    let u = u16_arr[k][0]
+                    let u_lo = (u as i64) &&& 255
+                    let u_hi = ((u as i64) >>> 8) &&& 255
+                    u16_lo0[u_lo &&& 15] = u16_lo0[u_lo &&& 15] ||| bit
+                    u16_hi0[u_lo >>> 4] = u16_hi0[u_lo >>> 4] ||| bit
+                    u16_lo1[u_hi &&& 15] = u16_lo1[u_hi &&& 15] ||| bit
+                    u16_hi1[u_hi >>> 4] = u16_hi1[u_hi >>> 4] ||| bit
+                    if Vec.len (ref u16_anch_v) <= 8 then
+                        let mut dup = false
+                        let mut ai = 0
+                        while ai < Vec.len (ref u16_anch_v) do
+                            if u16_anch_v[ai] == u then
+                                dup = true
+                                break
+                            ai = ai + 1
+                        if !dup then Vec.push_mut u (ref mut u16_anch_v)
+                    k = k + 1
+                MultiLitInfo {
+                    ok: true,
+                    bytes: flat,
+                    off: off_arr,
+                    len: len_arr,
+                    u16: u16_arr,
+                    anchor_off: best_off,
+                    min_len: min_len,
+                    two_byte: two_byte,
+                    anchors: Vec.to_array anchors_v,
+                    lo0: lo0,
+                    hi0: hi0,
+                    lo1: lo1,
+                    hi1: hi1,
+                    bucket_off: boff,
+                    bucket_len: bcounts,
+                    bucket_ids: bids,
+                    word_left: false,
+                    word_right: false,
+                    line_start: false,
+                    start_anchored: false,
+                    first_w: [],
+                    last_w: [],
+                    u16_min_len: u16_min_len,
+                    u16_anchors: Vec.to_array u16_anch_v,
+                    u16_lo0: u16_lo0,
+                    u16_hi0: u16_hi0,
+                    u16_lo1: u16_lo1,
+                    u16_hi1: u16_hi1
+                }
 
 private record FastPlan {
     fast_kind: i64,
@@ -1342,15 +1521,50 @@ private def build_fast_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] ->
                             lit_utf8: b8, lit_utf16: s16, a1_off: a1o, a1_byte: a1b, a2_off: a2o, a2_byte: a2b,
                             mlit: empty_multi_lit (), cls: empty_ascii_class (), pre_kind: PRE_NONE
                         }
-        // 3. Exact multi-literal alternation: L0|L1|...|Lk.
-        if plan.fast_kind == FAST_NONE && slen == 1 then
-            let ml = extract_multi_literal nodes seq[0]
-            if ml.ok then
-                plan = FastPlan {
-                    fast_kind: FAST_MULTI_LITERAL, fast_min: 0, fast_word_class: -1,
-                    lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0uy, a2_off: -1, a2_byte: 0uy,
-                    mlit: ml, cls: empty_ascii_class (), pre_kind: PRE_NONE
-                }
+        // 3. Exact multi-literal alternation (bare or bounded by \b, (?m)^, ^, \A).
+        if plan.fast_kind == FAST_NONE then
+            if slen == 1 then
+                let ml = extract_multi_literal nodes seq[0]
+                if ml.ok then
+                    plan = FastPlan {
+                        fast_kind: FAST_MULTI_LITERAL, fast_min: 0, fast_word_class: -1,
+                        lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0uy, a2_off: -1, a2_byte: 0uy,
+                        mlit: ml, cls: empty_ascii_class (), pre_kind: PRE_NONE
+                    }
+            elif slen >= 2 && slen <= 3 then
+                let wcls_l = is_word_assert nodes seq[0]
+                let wcls_r = is_word_assert nodes seq[slen - 1]
+                let has_wl = wcls_l >= 0
+                let has_wr = wcls_r >= 0
+                if (has_wl || has_wr) && (!has_wl || !has_wr || wcls_l == wcls_r) then
+                    let s_idx = if has_wl then 1 else 0
+                    let e_idx = if has_wr then slen - 1 else slen
+                    if e_idx - s_idx == 1 then
+                        let wcls = if has_wl then wcls_l else wcls_r
+                        let mut ml = extract_multi_literal nodes seq[s_idx]
+                        if ml.ok then
+                            match fill_multi_word_flags (ref ml) classes ranges wcls with
+                            | (fw, lw) ->
+                                ml.word_left = has_wl
+                                ml.word_right = has_wr
+                                ml.first_w = fw
+                                ml.last_w = lw
+                                plan = FastPlan {
+                                    fast_kind: FAST_MULTI_LITERAL, fast_min: 0, fast_word_class: wcls,
+                                    lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0uy, a2_off: -1, a2_byte: 0uy,
+                                    mlit: ml, cls: empty_ascii_class (), pre_kind: PRE_NONE
+                                }
+                elif slen == 2 && nodes[seq[0]] == NODE_ASSERT && (nodes[seq[0] + 1] == 2 || nodes[seq[0] + 1] == 0) then
+                    let ak = nodes[seq[0] + 1]
+                    let mut ml = extract_multi_literal nodes seq[1]
+                    if ml.ok then
+                        ml.line_start = ak == 2
+                        ml.start_anchored = ak == 0
+                        plan = FastPlan {
+                            fast_kind: FAST_MULTI_LITERAL, fast_min: 0, fast_word_class: -1,
+                            lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0uy, a2_off: -1, a2_byte: 0uy,
+                            mlit: ml, cls: empty_ascii_class (), pre_kind: PRE_NONE
+                        }
         // 4. Pure ASCII class loop: C+ / C{min,} (greedy, min >= 1).
         if plan.fast_kind == FAST_NONE && slen == 1 then
             let n0 = seq[0]
@@ -1402,49 +1616,68 @@ private def build_fast_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] ->
                             lit_utf8: b8, lit_utf16: s16, a1_off: a1o, a1_byte: a1b, a2_off: a2o, a2_byte: a2b,
                             mlit: empty_multi_lit (), cls: empty_ascii_class (), pre_kind: PRE_NONE
                         }
-        // 6. General-pattern prefilters (skip if leading \A/^ anchor).
+        // 6. General-pattern prefilters.
         let is_start_anchored = nodes[seq[0]] == NODE_ASSERT && nodes[seq[0] + 1] == 0
-        if plan.fast_kind == FAST_NONE && !is_start_anchored then
-            // 6a. Leading literal prefix.
-            let mut pre_sc: Vec<i64> = Vec.empty()
-            let mut idx = 0
-            while idx < slen do
-                let mut one_sc: Vec<i64> = Vec.empty()
-                if collect_literal_scalars nodes seq[idx] (ref mut one_sc) then
-                    let mut j = 0
-                    while j < Vec.len (ref one_sc) do
-                        Vec.push_mut one_sc[j] (ref mut pre_sc)
-                        j = j + 1
-                    idx = idx + 1
-                else break
-            if Vec.len (ref pre_sc) > 0 then
-                match encode_scalars (ref pre_sc) with
-                | (b8, s16) ->
-                    match pick_literal_anchors (ref b8) with
-                    | (a1o, a1b, a2o, a2b) ->
-                        plan = FastPlan {
-                            fast_kind: FAST_NONE, fast_min: 0, fast_word_class: -1,
-                            lit_utf8: b8, lit_utf16: s16, a1_off: a1o, a1_byte: a1b, a2_off: a2o, a2_byte: a2b,
-                            mlit: empty_multi_lit (), cls: empty_ascii_class (), pre_kind: PRE_LITERAL_PREFIX
-                        }
-            // 6b. Leading multi-literal prefix.
+        if plan.fast_kind == FAST_NONE then
+            // 6a. Leading literal prefix (unanchored only).
+            if !is_start_anchored then
+                let mut pre_sc: Vec<i64> = Vec.empty()
+                let mut idx = 0
+                while idx < slen do
+                    let mut one_sc: Vec<i64> = Vec.empty()
+                    if collect_literal_scalars nodes seq[idx] (ref mut one_sc) then
+                        let mut j = 0
+                        while j < Vec.len (ref one_sc) do
+                            Vec.push_mut one_sc[j] (ref mut pre_sc)
+                            j = j + 1
+                        idx = idx + 1
+                    else break
+                if Vec.len (ref pre_sc) > 0 then
+                    match encode_scalars (ref pre_sc) with
+                    | (b8, s16) ->
+                        match pick_literal_anchors (ref b8) with
+                        | (a1o, a1b, a2o, a2b) ->
+                            plan = FastPlan {
+                                fast_kind: FAST_NONE, fast_min: 0, fast_word_class: -1,
+                                lit_utf8: b8, lit_utf16: s16, a1_off: a1o, a1_byte: a1b, a2_off: a2o, a2_byte: a2b,
+                                mlit: empty_multi_lit (), cls: empty_ascii_class (), pre_kind: PRE_LITERAL_PREFIX
+                            }
+            // 6b. Leading multi-literal prefix (bare or after leading \b, (?m)^, ^, \A).
             if plan.pre_kind == PRE_NONE then
-                let ml = extract_multi_literal nodes seq[0]
-                if ml.ok then
+                let ml0 = if !is_start_anchored then extract_multi_literal nodes seq[0] else empty_multi_lit ()
+                if ml0.ok then
                     plan = FastPlan {
                         fast_kind: FAST_NONE, fast_min: 0, fast_word_class: -1,
                         lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0uy, a2_off: -1, a2_byte: 0uy,
-                        mlit: ml, cls: empty_ascii_class (), pre_kind: PRE_MULTI_LITERAL_PREFIX
+                        mlit: ml0, cls: empty_ascii_class (), pre_kind: PRE_MULTI_LITERAL_PREFIX
                     }
+                elif slen >= 2 && nodes[seq[0]] == NODE_ASSERT && (nodes[seq[0] + 1] == 4 || nodes[seq[0] + 1] == 2 || nodes[seq[0] + 1] == 0) then
+                    let ak = nodes[seq[0] + 1]
+                    let mut ml1 = extract_multi_literal nodes seq[1]
+                    if ml1.ok then
+                        let wcls = if ak == 4 then nodes[seq[0] + 2] else -1
+                        if ak == 4 then
+                            match fill_multi_word_flags (ref ml1) classes ranges wcls with
+                            | (fw, lw) ->
+                                ml1.word_left = true
+                                ml1.first_w = fw
+                                ml1.last_w = lw
+                        elif ak == 2 then ml1.line_start = true
+                        else ml1.start_anchored = true
+                        plan = FastPlan {
+                            fast_kind: FAST_NONE, fast_min: 0, fast_word_class: wcls,
+                            lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0uy, a2_off: -1, a2_byte: 0uy,
+                            mlit: ml1, cls: empty_ascii_class (), pre_kind: PRE_MULTI_LITERAL_PREFIX
+                        }
             // 6b2. Unbounded greedy class C{min,} followed immediately by a disjoint required literal (e.g. (\w+)@(\w+)).
-            if plan.pre_kind == PRE_NONE && slen >= 2 then
+            if plan.pre_kind == PRE_NONE && !is_start_anchored && slen >= 2 then
                 let n0 = seq[0]
                 if nodes[n0] == NODE_REPEAT && nodes[n0 + 2] >= 1 && nodes[n0 + 3] < 0 && nodes[n0 + 4] == 1 then
                     let body0 = unwrap_node nodes nodes[n0 + 1]
                     if nodes[body0] == NODE_CLASS then
                         let cid = nodes[body0 + 1]
                         let mut lit_sc: Vec<i64> = Vec.empty()
-                        idx = 1
+                        let mut idx = 1
                         while idx < slen do
                             let mut one_sc: Vec<i64> = Vec.empty()
                             if collect_literal_scalars nodes seq[idx] (ref mut one_sc) && Vec.len (ref one_sc) > 0 then
@@ -1465,10 +1698,10 @@ private def build_fast_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] ->
                                         mlit: empty_multi_lit (), cls: empty_ascii_class (), pre_kind: PRE_CLASS_DISJOINT_INNER
                                     }
             // 6c. Required inner literal (longest contiguous pure literal in top-level concat, e.g. "@" or "://").
-            if plan.pre_kind == PRE_NONE && slen >= 2 then
+            if plan.pre_kind == PRE_NONE && !is_start_anchored && slen >= 2 then
                 let mut best_sc: Vec<i64> = Vec.empty()
                 let mut cur_sc: Vec<i64> = Vec.empty()
-                idx = 0
+                let mut idx = 0
                 while idx < slen do
                     let mut one_sc: Vec<i64> = Vec.empty()
                     if collect_literal_scalars nodes seq[idx] (ref mut one_sc) && Vec.len (ref one_sc) > 0 then
@@ -1494,7 +1727,7 @@ private def build_fast_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] ->
                                 mlit: empty_multi_lit (), cls: empty_ascii_class (), pre_kind: PRE_INNER_LITERAL
                             }
             // 6d. Leading ASCII start class (single class or C{min >= 1, ...}).
-            if plan.pre_kind == PRE_NONE then
+            if plan.pre_kind == PRE_NONE && !is_start_anchored then
                 let n0 = seq[0]
                 let target =
                     if nodes[n0] == NODE_REPEAT && nodes[n0 + 2] >= 1 then nodes[n0 + 1]
@@ -1818,7 +2051,105 @@ private def rec emit_bnfa :: ref mut BnfaBuilder -> ref [i64] -> ref [i64] -> re
                     req_c = req_c + 1
                 cur
 
-private def build_bnfa_from_seq :: ref [i64] -> ref [i64] -> ref [i64] -> ref Vec<i64> -> own i64 -> own bool -> (bool * [i64] * [i64]) = \nodes classes ranges seq start_idx rev ->
+/// Emits an ASCII-only Byte NFA (`0..127`) used as a `quit_non_ascii` fallback when a full UTF-8 Byte NFA
+/// exceeds `MAX_BYTE_NFA_STATES` (e.g., patterns repeating Unicode `\d` / `\s` / `\w` many times).
+private def rec emit_bnfa_ascii :: ref mut BnfaBuilder -> ref [i64] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> own bool -> i64 = \b nodes classes ranges id out_pc rev ->
+    if b.overflow then out_pc
+    else
+        let kind = nodes[id]
+        let a = nodes[id + 1]
+        let bv = nodes[id + 2]
+        if kind == NODE_EMPTY then out_pc
+        elif kind == NODE_GROUP then emit_bnfa_ascii b nodes classes ranges bv out_pc rev
+        elif kind == NODE_CHAR then
+            if a < 0 || a >= 128 then
+                b.overflow = true
+                out_pc
+            else bnfa_push b BOP_BYTE_RANGE a a out_pc
+        elif kind == NODE_CLASS then
+            let start = classes[2 * a]
+            let count = classes[2 * a + 1]
+            let mut w0 = 0
+            let mut w1 = 0
+            let mut i = 0
+            while i < count do
+                let lo = ranges[start + 2 * i]
+                let hi = ranges[start + 2 * i + 1]
+                if lo >= 128 then break
+                let top = if hi < 127 then hi else 127
+                let mut c = lo
+                while c <= top do
+                    if c < 64 then w0 = w0 ||| (1 <<< c)
+                    else w1 = w1 ||| (1 <<< (c - 64))
+                    c = c + 1
+                i = i + 1
+            let cid = bnfa_add_bclass b w0 w1 0 0
+            bnfa_push b BOP_BYTE_CLASS cid 0 out_pc
+        elif kind == NODE_ANY then
+            let w0 = if a == 1 then -1 else ~~~(1 <<< 10)
+            let cid = bnfa_add_bclass b w0 (- 1) 0 0
+            bnfa_push b BOP_BYTE_CLASS cid 0 out_pc
+        elif kind == NODE_ASSERT then
+            let ak = if rev then flip_assert a else a
+            bnfa_push b BOP_ASSERT ak 0 out_pc
+        elif kind == NODE_CONCAT then
+            let mut cur = out_pc
+            if !rev then
+                let mut idx = a - 1
+                while !b.overflow && idx >= 0 do
+                    cur = emit_bnfa_ascii b nodes classes ranges nodes[id + 6 + idx] cur false
+                    idx = idx - 1
+            else
+                let mut idx = 0
+                while !b.overflow && idx < a do
+                    cur = emit_bnfa_ascii b nodes classes ranges nodes[id + 6 + idx] cur true
+                    idx = idx + 1
+            cur
+        elif kind == NODE_ALTERNATE then
+            let mut cur = emit_bnfa_ascii b nodes classes ranges nodes[id + 6 + a - 1] out_pc rev
+            let mut idx = a - 2
+            while !b.overflow && idx >= 0 do
+                let left = emit_bnfa_ascii b nodes classes ranges nodes[id + 6 + idx] out_pc rev
+                cur = bnfa_push b BOP_SPLIT left cur 0
+                idx = idx - 1
+            cur
+        else
+            let maximum = nodes[id + 3]
+            let greedy = nodes[id + 4] == 1
+            if maximum < 0 && bv == 0 then
+                let sp = bnfa_push b BOP_SPLIT 0 0 0
+                let exit_pc = if nullable nodes a then bnfa_push b BOP_SPLIT 0 0 0 else sp
+                let body = emit_bnfa_ascii b nodes classes ranges a exit_pc rev
+                let first = if greedy then body else out_pc
+                let second = if greedy then out_pc else body
+                bnfa_patch b sp BOP_SPLIT first second 0
+                if exit_pc != sp then bnfa_patch b exit_pc BOP_SPLIT first second 0
+                sp
+            elif maximum < 0 then
+                let sp = bnfa_push b BOP_SPLIT 0 0 0
+                let loop_body = emit_bnfa_ascii b nodes classes ranges a sp rev
+                if greedy then bnfa_patch b sp BOP_SPLIT loop_body out_pc 0
+                else bnfa_patch b sp BOP_SPLIT out_pc loop_body 0
+                let mut cur = loop_body
+                let mut c = 1
+                while !b.overflow && c < bv do
+                    cur = emit_bnfa_ascii b nodes classes ranges a cur rev
+                    c = c + 1
+                cur
+            else
+                let mut cur = out_pc
+                let mut opt_c = bv
+                while !b.overflow && opt_c < maximum do
+                    let body = emit_bnfa_ascii b nodes classes ranges a cur rev
+                    cur = if greedy then bnfa_push b BOP_SPLIT body out_pc 0 else bnfa_push b BOP_SPLIT out_pc body 0
+                    opt_c = opt_c + 1
+                let mut req_c = 0
+                while !b.overflow && req_c < bv do
+                    cur = emit_bnfa_ascii b nodes classes ranges a cur rev
+                    req_c = req_c + 1
+                cur
+
+private def build_bnfa_from_seq :: ref [i64] -> ref [i64] -> ref [i64] -> ref Vec<i64> -> own i64 -> own bool -> own bool -> (bool * [i64] * [i64]) = \nodes classes ranges seq start_idx rev ascii_only ->
     let mut b = BnfaBuilder { code: Vec.empty(), bclasses: Vec.empty(), overflow: false }
     let _entry_slot = bnfa_push (ref mut b) BOP_JUMP 1 0 0
     let match_pc = bnfa_push (ref mut b) BOP_MATCH 0 0 0
@@ -1827,12 +2158,14 @@ private def build_bnfa_from_seq :: ref [i64] -> ref [i64] -> ref [i64] -> ref Ve
     if !rev then
         let mut i = slen - 1
         while !b.overflow && i >= start_idx do
-            cur = emit_bnfa (ref mut b) nodes classes ranges seq[i] cur false
+            cur = if ascii_only then emit_bnfa_ascii (ref mut b) nodes classes ranges seq[i] cur false
+                  else emit_bnfa (ref mut b) nodes classes ranges seq[i] cur false
             i = i - 1
     else
         let mut i = start_idx
         while !b.overflow && i < slen do
-            cur = emit_bnfa (ref mut b) nodes classes ranges seq[i] cur true
+            cur = if ascii_only then emit_bnfa_ascii (ref mut b) nodes classes ranges seq[i] cur true
+                  else emit_bnfa (ref mut b) nodes classes ranges seq[i] cur true
             i = i + 1
     bnfa_patch (ref mut b) 0 BOP_JUMP cur 0 0
     if b.overflow then (false, [], [])
@@ -1906,7 +2239,7 @@ private def compute_byte_classes :: ref [i64] -> ref [i64] -> own i64 -> own boo
         splits[96] = 1uy
         splits[97] = 1uy
         splits[123] = 1uy
-        if quit_non_ascii then splits[128] = 1uy
+    if quit_non_ascii then splits[128] = 1uy
     let mut byte_class = new [i64](256, \_ -> 0)
     let mut reps: Vec<i64> = Vec.empty()
     let mut cur_cls = -1
@@ -1918,6 +2251,98 @@ private def compute_byte_classes :: ref [i64] -> ref [i64] -> own i64 -> own boo
         byte_class[b] = cur_cls
         b = b + 1
     (Vec.len (ref reps), byte_class, Vec.to_array reps)
+
+/// D34 Phase 2: derives up to 3 contiguous start-byte ranges `[lo, hi]` from the ε-closure of `fwd_bnfa`
+/// (when the NFA cannot match empty at start and has no start assertions).
+private record StartRanges {
+    count: i64,
+    lo0: ubyte, hi0: ubyte, span0: ubyte,
+    lo1: ubyte, hi1: ubyte, span1: ubyte,
+    lo2: ubyte, hi2: ubyte, span2: ubyte
+}
+
+private def empty_start_ranges :: unit -> StartRanges = \_ -> StartRanges {
+    count: 0,
+    lo0: 0uy, hi0: 0uy, span0: 0uy,
+    lo1: 0uy, hi1: 0uy, span1: 0uy,
+    lo2: 0uy, hi2: 0uy, span2: 0uy
+}
+
+private def compute_bnfa_start_ranges :: ref [i64] -> ref [i64] -> own bool -> StartRanges = \bnfa bclasses quit_non_ascii ->
+    let n = bnfa.length / 4
+    if n == 0 then empty_start_ranges ()
+    else
+        let mut visited = new [ubyte](n, \_ -> 0uy)
+        let mut stack: Vec<i64> = Vec.with_cap 32
+        Vec.push_mut 0 (ref mut stack)
+        let mut active = new [ubyte](256, \_ -> 0uy)
+        let mut abort = false
+        while !abort && Vec.len (ref stack) > 0 do
+            let top_idx = Vec.len (ref stack) - 1
+            let pc = stack[top_idx]
+            Vec.truncate_mut top_idx (ref mut stack)
+            if visited[pc] == 0uy then
+                visited[pc] = 1uy
+                let op = bnfa[4 * pc]
+                if op == BOP_MATCH || op == BOP_ASSERT then abort = true
+                elif op == BOP_JUMP then Vec.push_mut bnfa[4 * pc + 1] (ref mut stack)
+                elif op == BOP_SPLIT then
+                    Vec.push_mut bnfa[4 * pc + 2] (ref mut stack)
+                    Vec.push_mut bnfa[4 * pc + 1] (ref mut stack)
+                elif op == BOP_BYTE_RANGE then
+                    let mut b = bnfa[4 * pc + 1]
+                    let hi = bnfa[4 * pc + 2]
+                    while b <= hi do
+                        active[b] = 1uy
+                        b = b + 1
+                elif op == BOP_BYTE_CLASS then
+                    let cid = bnfa[4 * pc + 1]
+                    let mut b = 0
+                    while b < 256 do
+                        if bclass_contains bclasses cid b then active[b] = 1uy
+                        b = b + 1
+        // If quit_non_ascii is active, non-ASCII bytes (>= 128) must NOT be skipped past silently:
+        // treat 128..255 as active (or disable skipping) so non-ASCII bytes trigger DFA_QUIT cleanly.
+        if abort || quit_non_ascii then empty_start_ranges ()
+        else
+            let mut rcnt = 0
+            let mut total = 0
+            let mut lo0 = 0uy
+            let mut hi0 = 0uy
+            let mut lo1 = 0uy
+            let mut hi1 = 0uy
+            let mut lo2 = 0uy
+            let mut hi2 = 0uy
+            let mut c = 0
+            let mut too_many = false
+            while c < 256 && !too_many do
+                if active[c] != 0uy then
+                    let s = c
+                    while c < 256 && active[c] != 0uy do
+                        total = total + 1
+                        c = c + 1
+                    let e = c - 1
+                    if rcnt == 0 then
+                        lo0 = s as ubyte
+                        hi0 = e as ubyte
+                        rcnt = 1
+                    elif rcnt == 1 then
+                        lo1 = s as ubyte
+                        hi1 = e as ubyte
+                        rcnt = 2
+                    elif rcnt == 2 then
+                        lo2 = s as ubyte
+                        hi2 = e as ubyte
+                        rcnt = 3
+                    else too_many = true
+                else c = c + 1
+            if too_many || rcnt == 0 || total >= 192 then empty_start_ranges ()
+            else StartRanges {
+                count: rcnt,
+                lo0: lo0, hi0: hi0, span0: hi0 - lo0,
+                lo1: lo1, hi1: hi1, span1: hi1 - lo1,
+                lo2: lo2, hi2: hi2, span2: hi2 - lo2
+            }
 
 private def ascii_byte_kind :: own i64 -> i64 = \b ->
     if b < 0 then 0
@@ -1934,6 +2359,8 @@ private def bnfa_assert_holds :: own i64 -> own i64 -> own i64 -> bool = \kind p
     else (prev_k == 2) == (next_k == 2)
 
 /// Mutable Byte DFA table used both for compile-time eager small DFA compilation and runtime lazy DFA caching.
+/// When `use_flat` is true (runtime lazy DFA while `num_states < 256`), `flat_trans` caches single-load `i32`
+/// transitions indexed by `(state | byte) & FLAT_LAZY_MASK`.
 private record LazyDfa {
     mode: i64,
     stride: i64,
@@ -1961,10 +2388,15 @@ private record LazyDfa {
     // Start rows: unanchored (1 or 4 entries) and anchored (1 or 4 entries), plus mode-1 start_match flags.
     start_unanchored: [i64],
     start_anchored: [i64],
-    start_match: [i64]
+    start_match: [i64],
+    // D34 flat power-of-2 i32 lazy transition cache (65536 entries for up to 255 states).
+    use_flat: bool,
+    mark_start_skip: bool,
+    start_u_sid: i64,
+    flat_trans: [i32]
 }
 
-private def lazy_dfa_new :: own i64 -> own i64 -> own bool -> own bool -> own i64 -> own i64 -> own i64 -> LazyDfa = \mode stride is_rev quit_non_ascii bnfa_count max_states max_cells ->
+private def lazy_dfa_new :: own i64 -> own i64 -> own bool -> own bool -> own i64 -> own i64 -> own i64 -> own bool -> own bool -> LazyDfa = \mode stride is_rev quit_non_ascii bnfa_count max_states max_cells alloc_flat mark_skip ->
     let hash_sz = if max_states <= 256 then 1024 else LAZY_DFA_HASH_SIZE
     let mut trans: Vec<i64> = Vec.with_cap (stride * 16)
     let mut i = 0
@@ -1978,6 +2410,7 @@ private def lazy_dfa_new :: own i64 -> own i64 -> own bool -> own bool -> own i6
     let mut slen: Vec<i64> = Vec.with_cap 16
     Vec.push_mut 0 (ref mut slen)
     let starts_n = if mode == 2 then 4 else 1
+    let flat_t = if alloc_flat then new [i32](FLAT_LAZY_SIZE, \_ -> FLAT_UNCOMPILED) else []
     LazyDfa {
         mode: mode,
         stride: stride,
@@ -2003,7 +2436,11 @@ private def lazy_dfa_new :: own i64 -> own i64 -> own bool -> own bool -> own i6
         next_pcs_len: 0,
         start_unanchored: new [i64](starts_n, \_ -> DFA_DEAD),
         start_anchored: new [i64](starts_n, \_ -> DFA_DEAD),
-        start_match: new [i64](2, \_ -> 0)
+        start_match: new [i64](2, \_ -> 0),
+        use_flat: alloc_flat,
+        mark_start_skip: mark_skip,
+        start_u_sid: -1,
+        flat_trans: flat_t
     }
 
 /// Explores Byte NFA epsilon-closure from `start_pc` into `dfa.closed` in priority order.
@@ -2123,15 +2560,29 @@ private def dfa_intern_state :: ref [i64] -> ref mut LazyDfa -> own i64 -> i64 =
                 Vec.push_mut DFA_UNKNOWN (ref mut dfa.trans)
                 c = c + 1
             dfa.num_states = next_id
+            if next_id >= FLAT_DFA_MAX_STATES then dfa.use_flat = false
             Array.write slot next_id (ref mut dfa.hash_slots)
             next_id * dfa.stride
 
+/// Encodes a class-compressed transition entry into the flat power-of-2 `i32` representation.
+private def encode_flat_entry :: own i64 -> own i64 -> own i64 -> own bool -> own i64 -> i32 = \entry stride sid mark_skip start_u_sid ->
+    if entry == DFA_DEAD then FLAT_DEAD
+    elif entry == DFA_MATCH_DEAD then FLAT_MATCH_DEAD
+    elif entry == DFA_QUIT then FLAT_QUIT
+    else
+        let next_sid = (entry >>> 1) / stride
+        if next_sid >= FLAT_DFA_MAX_STATES then FLAT_QUIT
+        elif (entry &&& 1) != 0 then -(FLAT_MATCH_BASE ||| ((next_sid as i32) <<< 8))
+        elif mark_skip && sid == start_u_sid && next_sid == start_u_sid then FLAT_START_SKIP
+        else (next_sid as i32) <<< 8
+
 /// Computes and caches transition `trans[state_row + cls]` for representative byte `byte_val`.
-private def dfa_compute_trans :: ref [i64] -> ref [i64] -> ref mut LazyDfa -> own i64 -> own i64 -> own i64 -> i64 = \bnfa bclasses dfa state_row cls byte_val ->
+/// Also populates all equivalent bytes in `dfa.flat_trans` when `dfa.use_flat` is active.
+private def dfa_compute_trans :: ref [i64] -> ref [i64] -> ref [i64] -> ref mut LazyDfa -> own i64 -> own i64 -> own i64 -> i64 = \bnfa bclasses byte_class dfa state_row cls byte_val ->
+    let sid = state_row / dfa.stride
     let entry =
         if dfa.quit_non_ascii && byte_val >= 128 then DFA_QUIT
         else
-            let sid = state_row / dfa.stride
             let koff = dfa.state_off[sid]
             let klen = dfa.state_len[sid]
             let header = dfa.state_keys[koff]
@@ -2225,6 +2676,13 @@ private def dfa_compute_trans :: ref [i64] -> ref [i64] -> ref mut LazyDfa -> ow
                     if next_row < 0 then DFA_QUIT
                     else (next_row <<< 1) ||| (if is_match then 1 else 0)
     Array.write (state_row + cls) entry (Vec.as_mut_slice (ref mut dfa.trans))
+    if dfa.use_flat && sid < FLAT_DFA_MAX_STATES && dfa.flat_trans.length >= FLAT_LAZY_SIZE then
+        let fval = encode_flat_entry entry dfa.stride sid dfa.mark_start_skip dfa.start_u_sid
+        let frow = sid <<< 8
+        let mut c = 0
+        while c < 256 do
+            if byte_class[c] == cls then Array.write (frow ||| c) fval (ref mut dfa.flat_trans)
+            c = c + 1
     entry
 
 /// Initializes the start state(s) of a `LazyDfa`. Returns `false` only if state budget was exceeded.
@@ -2252,7 +2710,10 @@ private def dfa_init_starts :: ref [i64] -> ref mut LazyDfa -> own bool -> own b
                 dfa.next_pcs_len = n
                 let hdr = if hit then 2 else 1
                 let row = dfa_intern_state bnfa dfa hdr
-                if row < 0 then ok = false else Array.write 0 row (ref mut dfa.start_unanchored)
+                if row < 0 then ok = false
+                else
+                    Array.write 0 row (ref mut dfa.start_unanchored)
+                    if !hit then dfa.start_u_sid = row / dfa.stride
             if ok && need_anchored then
                 let mut i = 0
                 while i < n do
@@ -2282,7 +2743,7 @@ private def dfa_init_starts :: ref [i64] -> ref mut LazyDfa -> own bool -> own b
 
 /// Eagerly completes all reachable transitions of `dfa` within its state/cell budget.
 /// Returns `true` iff every reachable transition was computed without hitting the budget.
-private def dfa_build_eager :: ref [i64] -> ref [i64] -> ref [i64] -> ref mut LazyDfa -> bool = \bnfa bclasses class_rep dfa ->
+private def dfa_build_eager :: ref [i64] -> ref [i64] -> ref [i64] -> ref [i64] -> ref mut LazyDfa -> bool = \bnfa bclasses byte_class class_rep dfa ->
     let mut sid = 1
     let mut complete = true
     while complete && sid <= dfa.num_states do
@@ -2291,11 +2752,35 @@ private def dfa_build_eager :: ref [i64] -> ref [i64] -> ref [i64] -> ref mut La
         while complete && cls < dfa.stride do
             if dfa.trans[row + cls] == DFA_UNKNOWN then
                 let byte_val = class_rep[cls]
-                let entry = dfa_compute_trans bnfa bclasses dfa row cls byte_val
+                let entry = dfa_compute_trans bnfa bclasses byte_class dfa row cls byte_val
                 if entry == DFA_QUIT && !(dfa.quit_non_ascii && byte_val >= 128) then complete = false
             cls = cls + 1
         sid = sid + 1
     complete
+
+/// Builds a compact power-of-2 flat `i32` transition table (`cap_states * 256` entries) from a completed
+/// eager class-compressed DFA when `num_states < FLAT_DFA_MAX_STATES`.
+private def build_flat_eager_table :: ref [i64] -> own i64 -> own i64 -> ref [i64] -> own bool -> own i64 -> [i32] = \trans num_states stride byte_class mark_skip start_u_sid ->
+    if num_states <= 0 || num_states >= FLAT_DFA_MAX_STATES then []
+    else
+        let mut cap_states = 16
+        while cap_states <= num_states && cap_states < FLAT_DFA_MAX_STATES do
+            cap_states = cap_states * 2
+        let mut flat = new [i32](cap_states * 256, \_ -> FLAT_DEAD)
+        let mut sid = 1
+        while sid <= num_states do
+            let row = sid * stride
+            let frow = sid <<< 8
+            let mut b = 0
+            while b < 256 do
+                let entry = trans[row + byte_class[b]]
+                flat[frow ||| b] = encode_flat_entry entry stride sid mark_skip start_u_sid
+                b = b + 1
+            sid = sid + 1
+        flat
+
+private def convert_flat_starts :: ref [i64] -> own i64 -> [i64] = \starts stride ->
+    new [i64](starts.length, \i -> if starts[i] < 0 then -2 else (starts[i] / stride) <<< 8)
 
 private record DfaPlan {
     mode: i64,
@@ -2314,11 +2799,17 @@ private record DfaPlan {
     fwd_start_anchored: [i64],
     fwd_start_match: [i64],
     fwd_eoi_match: [i64],
+    flat_fwd_trans: [i32],
+    flat_fwd_start_u: [i64],
+    flat_fwd_start_a: [i64],
     rev_eager: bool,
     rev_trans: [i64],
     rev_start: [i64],
     rev_start_match: [i64],
-    rev_eoi_match: [i64]
+    rev_eoi_match: [i64],
+    flat_rev_trans: [i32],
+    flat_rev_start: [i64],
+    sr: StartRanges
 }
 
 private def empty_dfa_plan :: unit -> DfaPlan = \_ -> DfaPlan {
@@ -2326,7 +2817,10 @@ private def empty_dfa_plan :: unit -> DfaPlan = \_ -> DfaPlan {
     byte_class: [], class_rep: [],
     fwd_bnfa: [], fwd_bclasses: [], rev_bnfa: [], rev_bclasses: [],
     fwd_eager: false, fwd_trans: [], fwd_start_unanchored: [], fwd_start_anchored: [], fwd_start_match: [], fwd_eoi_match: [],
-    rev_eager: false, rev_trans: [], rev_start: [], rev_start_match: [], rev_eoi_match: []
+    flat_fwd_trans: [], flat_fwd_start_u: [], flat_fwd_start_a: [],
+    rev_eager: false, rev_trans: [], rev_start: [], rev_start_match: [], rev_eoi_match: [],
+    flat_rev_trans: [], flat_rev_start: [],
+    sr: empty_start_ranges ()
 }
 
 private def build_dfa_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> DfaPlan = \nodes root classes ranges fast_kind pre_kind ->
@@ -2342,50 +2836,72 @@ private def build_dfa_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] -> 
             let has_lead_anchor = slen > 0 && nodes[seq[0]] == NODE_ASSERT && nodes[seq[0] + 1] == 0
             let pure_lead_only = has_lead_anchor && flags[1] == 1
             let mode = if flags[1] == 0 || pure_lead_only then 1 else 2
-            let quit_non_ascii = mode == 2 && flags[2] != 0
+            let mut quit_non_ascii = mode == 2 && flags[2] != 0
             let start_idx = if pure_lead_only then 1 else 0
-            match build_bnfa_from_seq nodes classes ranges (ref seq) start_idx false with
+            let mut ascii_fallback = false
+            let fwd_built =
+                match build_bnfa_from_seq nodes classes ranges (ref seq) start_idx false false with
+                | (true, bnfa, bcls) -> (true, bnfa, bcls)
+                | (false, _, _) ->
+                    ascii_fallback = true
+                    quit_non_ascii = true
+                    build_bnfa_from_seq nodes classes ranges (ref seq) start_idx false true
+            match fwd_built with
             | (fwd_ok, fwd_bnfa, fwd_bclasses) ->
                 if !fwd_ok then empty_dfa_plan ()
                 else
                     let anchored_only_fwd = pure_lead_only || pre_kind == PRE_LITERAL_PREFIX || pre_kind == PRE_CLASS_DISJOINT_INNER
                     let need_rev = !anchored_only_fwd
                     let rev_built =
-                        if need_rev then build_bnfa_from_seq nodes classes ranges (ref seq) start_idx true
+                        if need_rev then build_bnfa_from_seq nodes classes ranges (ref seq) start_idx true ascii_fallback
                         else (true, [], [])
                     match rev_built with
                     | (rev_ok, rev_bnfa, rev_bclasses) ->
                         if !rev_ok then empty_dfa_plan ()
                         else
+                            let sr =
+                                if mode == 1 && !anchored_only_fwd then compute_bnfa_start_ranges (ref fwd_bnfa) (ref fwd_bclasses) quit_non_ascii
+                                else empty_start_ranges ()
+                            let mark_skip = mode == 1 && !anchored_only_fwd && (sr.count > 0 || pre_kind == PRE_ASCII_FIRST_CLASS)
                             match compute_byte_classes (ref fwd_bnfa) (ref fwd_bclasses) mode quit_non_ascii with
                             | (stride, byte_class, class_rep) ->
                                 let need_unanchored = !anchored_only_fwd
                                 let need_anchored = anchored_only_fwd || pre_kind == PRE_MULTI_LITERAL_PREFIX
-                                let mut fdfa = lazy_dfa_new mode stride false quit_non_ascii (fwd_bnfa.length / 4) COMPILE_FWD_DFA_STATES COMPILE_FWD_DFA_CELLS
+                                let mut fdfa = lazy_dfa_new mode stride false quit_non_ascii (fwd_bnfa.length / 4) COMPILE_FWD_DFA_STATES COMPILE_FWD_DFA_CELLS false false
                                 let f_init_ok = dfa_init_starts (ref fwd_bnfa) (ref mut fdfa) need_unanchored need_anchored
-                                let fwd_eager = f_init_ok && dfa_build_eager (ref fwd_bnfa) (ref fwd_bclasses) (ref class_rep) (ref mut fdfa)
+                                let fwd_eager = f_init_ok && dfa_build_eager (ref fwd_bnfa) (ref fwd_bclasses) (ref byte_class) (ref class_rep) (ref mut fdfa)
                                 let mut rev_eager = false
                                 let mut rev_trans: [i64] = []
                                 let mut rev_start: [i64] = []
                                 let mut rev_start_match: [i64] = []
                                 let mut rev_eoi_match: [i64] = []
+                                let mut flat_rev_trans: [i32] = []
+                                let mut flat_rev_start: [i64] = []
                                 if need_rev then
-                                    let mut rdfa = lazy_dfa_new mode stride true quit_non_ascii (rev_bnfa.length / 4) COMPILE_REV_DFA_STATES COMPILE_REV_DFA_CELLS
+                                    let mut rdfa = lazy_dfa_new mode stride true quit_non_ascii (rev_bnfa.length / 4) COMPILE_REV_DFA_STATES COMPILE_REV_DFA_CELLS false false
                                     let r_init_ok = dfa_init_starts (ref rev_bnfa) (ref mut rdfa) false true
-                                    if r_init_ok && dfa_build_eager (ref rev_bnfa) (ref rev_bclasses) (ref class_rep) (ref mut rdfa) then
+                                    if r_init_ok && dfa_build_eager (ref rev_bnfa) (ref rev_bclasses) (ref byte_class) (ref class_rep) (ref mut rdfa) then
                                         rev_eager = true
+                                        let r_nstates = rdfa.num_states
                                         match rdfa with
                                         | LazyDfa { trans = rt, start_anchored = rs, start_match = rsm, eoi_match = reoi } ->
                                             rev_trans = Vec.to_array rt
                                             rev_start = rs
                                             rev_start_match = rsm
                                             rev_eoi_match = Vec.to_array reoi
+                                            flat_rev_trans = build_flat_eager_table (ref rev_trans) r_nstates stride (ref byte_class) false (- 1)
+                                            if flat_rev_trans.length > 0 then flat_rev_start = convert_flat_starts (ref rev_start) stride
                                 let mut fwd_trans: [i64] = []
                                 let mut fwd_su: [i64] = []
                                 let mut fwd_sa: [i64] = []
                                 let mut fwd_sm: [i64] = []
                                 let mut fwd_eoi: [i64] = []
+                                let mut flat_fwd_trans: [i32] = []
+                                let mut flat_fwd_start_u: [i64] = []
+                                let mut flat_fwd_start_a: [i64] = []
                                 if fwd_eager then
+                                    let f_nstates = fdfa.num_states
+                                    let f_su_sid = fdfa.start_u_sid
                                     match fdfa with
                                     | LazyDfa { trans = ft, start_unanchored = fsu, start_anchored = fsa, start_match = fsm, eoi_match = feoi } ->
                                         fwd_trans = Vec.to_array ft
@@ -2393,6 +2909,10 @@ private def build_dfa_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] -> 
                                         fwd_sa = fsa
                                         fwd_sm = fsm
                                         fwd_eoi = Vec.to_array feoi
+                                        flat_fwd_trans = build_flat_eager_table (ref fwd_trans) f_nstates stride (ref byte_class) mark_skip f_su_sid
+                                        if flat_fwd_trans.length > 0 then
+                                            flat_fwd_start_u = convert_flat_starts (ref fwd_su) stride
+                                            flat_fwd_start_a = convert_flat_starts (ref fwd_sa) stride
                                 DfaPlan {
                                     mode: mode,
                                     quit_non_ascii: quit_non_ascii,
@@ -2410,12 +2930,283 @@ private def build_dfa_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] -> 
                                     fwd_start_anchored: fwd_sa,
                                     fwd_start_match: fwd_sm,
                                     fwd_eoi_match: fwd_eoi,
+                                    flat_fwd_trans: flat_fwd_trans,
+                                    flat_fwd_start_u: flat_fwd_start_u,
+                                    flat_fwd_start_a: flat_fwd_start_a,
                                     rev_eager: rev_eager,
                                     rev_trans: rev_trans,
                                     rev_start: rev_start,
                                     rev_start_match: rev_start_match,
-                                    rev_eoi_match: rev_eoi_match
+                                    rev_eoi_match: rev_eoi_match,
+                                    flat_rev_trans: flat_rev_trans,
+                                    flat_rev_start: flat_rev_start,
+                                    sr: sr
                                 }
+
+// ---- D34 Phase 4: Anchored One-Pass Capture DFA Compiler ----
+
+private record OnePassPlan {
+    ok: bool,
+    table: [i64u],
+    has_match: [ubyte],
+    match_wins: [ubyte],
+    match_saves: [i64u]
+}
+
+private def empty_onepass_plan :: unit -> OnePassPlan = \_ -> OnePassPlan {
+    ok: false, table: [], has_match: [], match_wins: [], match_saves: []
+}
+
+private record OpNfaBuilder {
+    code: Vec<i64>,
+    classes: Vec<i64>,
+    overflow: bool
+}
+
+private def op_push :: ref mut OpNfaBuilder -> own i64 -> own i64 -> own i64 -> own i64 -> i64 = \b op a x y ->
+    let pc = Vec.len (ref b.code) / 4
+    if pc >= MAX_ONEPASS_INSTS then
+        b.overflow = true
+        0
+    else
+        Vec.push_mut op (ref mut b.code)
+        Vec.push_mut a (ref mut b.code)
+        Vec.push_mut x (ref mut b.code)
+        Vec.push_mut y (ref mut b.code)
+        pc
+
+private def op_patch :: ref mut OpNfaBuilder -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> unit = \b pc op a x y ->
+    if !b.overflow then
+        let base = 4 * pc
+        let s = Vec.as_mut_slice (ref mut b.code)
+        Array.write base op s
+        Array.write (base + 1) a s
+        Array.write (base + 2) x s
+        Array.write (base + 3) y s
+
+private def op_add_class :: ref mut OpNfaBuilder -> own i64 -> own i64 -> i64 = \b w0 w1 ->
+    let cid = Vec.len (ref b.classes) / 2
+    Vec.push_mut w0 (ref mut b.classes)
+    Vec.push_mut w1 (ref mut b.classes)
+    cid
+
+private def rec emit_op_nfa :: ref mut OpNfaBuilder -> ref [i64] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> i64 = \b nodes classes ranges id out_pc ->
+    if b.overflow then out_pc
+    else
+        let kind = nodes[id]
+        let a = nodes[id + 1]
+        let bv = nodes[id + 2]
+        if kind == NODE_EMPTY then out_pc
+        elif kind == NODE_ASSERT then
+            b.overflow = true
+            out_pc
+        elif kind == NODE_CHAR then
+            if a < 0 || a >= 128 then
+                b.overflow = true
+                out_pc
+            else op_push b OP_NFA_BYTE a out_pc 0
+        elif kind == NODE_CLASS then
+            let start = classes[2 * a]
+            let count = classes[2 * a + 1]
+            let mut w0 = 0
+            let mut w1 = 0
+            let mut i = 0
+            while i < count do
+                let lo = ranges[start + 2 * i]
+                let hi = ranges[start + 2 * i + 1]
+                if lo >= 128 then break
+                let top = if hi < 127 then hi else 127
+                let mut c = lo
+                while c <= top do
+                    if c < 64 then w0 = w0 ||| (1 <<< c)
+                    else w1 = w1 ||| (1 <<< (c - 64))
+                    c = c + 1
+                i = i + 1
+            let cid = op_add_class b w0 w1
+            op_push b OP_NFA_CLASS cid out_pc 0
+        elif kind == NODE_ANY then
+            let w0 = if a == 1 then -1 else ~~~(1 <<< 10)
+            let cid = op_add_class b w0 (- 1)
+            op_push b OP_NFA_CLASS cid out_pc 0
+        elif kind == NODE_GROUP then
+            if a > 0 && a <= MAX_ONEPASS_GROUPS then
+                let s_close = op_push b OP_NFA_SAVE (2 * a + 1) out_pc 0
+                let inner = emit_op_nfa b nodes classes ranges bv s_close
+                op_push b OP_NFA_SAVE (2 * a) inner 0
+            else emit_op_nfa b nodes classes ranges bv out_pc
+        elif kind == NODE_CONCAT then
+            let mut cur = out_pc
+            let mut idx = a - 1
+            while !b.overflow && idx >= 0 do
+                cur = emit_op_nfa b nodes classes ranges nodes[id + 6 + idx] cur
+                idx = idx - 1
+            cur
+        elif kind == NODE_ALTERNATE then
+            let mut cur = emit_op_nfa b nodes classes ranges nodes[id + 6 + a - 1] out_pc
+            let mut idx = a - 2
+            while !b.overflow && idx >= 0 do
+                let left = emit_op_nfa b nodes classes ranges nodes[id + 6 + idx] out_pc
+                cur = op_push b OP_NFA_SPLIT left cur 0
+                idx = idx - 1
+            cur
+        else
+            let maximum = nodes[id + 3]
+            let greedy = nodes[id + 4] == 1
+            if maximum < 0 && bv == 0 then
+                let sp = op_push b OP_NFA_SPLIT 0 0 0
+                let body = emit_op_nfa b nodes classes ranges a sp
+                let first = if greedy then body else out_pc
+                let second = if greedy then out_pc else body
+                op_patch b sp OP_NFA_SPLIT first second 0
+                sp
+            elif maximum < 0 then
+                let sp = op_push b OP_NFA_SPLIT 0 0 0
+                let loop_body = emit_op_nfa b nodes classes ranges a sp
+                if greedy then op_patch b sp OP_NFA_SPLIT loop_body out_pc 0
+                else op_patch b sp OP_NFA_SPLIT out_pc loop_body 0
+                let mut cur = loop_body
+                let mut c = 1
+                while !b.overflow && c < bv do
+                    cur = emit_op_nfa b nodes classes ranges a cur
+                    c = c + 1
+                cur
+            else
+                let mut cur = out_pc
+                let mut opt_c = bv
+                while !b.overflow && opt_c < maximum do
+                    let body = emit_op_nfa b nodes classes ranges a cur
+                    cur = if greedy then op_push b OP_NFA_SPLIT body out_pc 0 else op_push b OP_NFA_SPLIT out_pc body 0
+                    opt_c = opt_c + 1
+                let mut req_c = 0
+                while !b.overflow && req_c < bv do
+                    cur = emit_op_nfa b nodes classes ranges a cur
+                    req_c = req_c + 1
+                cur
+
+/// Attempts to compile an unambiguous ASCII-fast anchored One-Pass capture DFA (128-wide table,
+/// up to 128 states and 15 capture groups). Returns `ok: false` if the pattern is ambiguous, has
+/// assertions, non-ASCII literals, or exceeds state/save-slot limits (caller falls back to PikeVM).
+private def build_onepass_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] -> own i64 -> OnePassPlan = \nodes root classes ranges groups ->
+    if groups < 1 || groups > MAX_ONEPASS_GROUPS || nodes[root + 5] > MAX_ONEPASS_INSTS then empty_onepass_plan ()
+    else
+        let mut b = OpNfaBuilder { code: Vec.empty(), classes: Vec.empty(), overflow: false }
+        let match_pc = op_push (ref mut b) OP_NFA_MATCH 0 0 0
+        let start_pc = emit_op_nfa (ref mut b) nodes classes ranges root match_pc
+        if b.overflow then empty_onepass_plan ()
+        else
+            let insts = Vec.as_slice (ref b.code)
+            let op_cls = Vec.as_slice (ref b.classes)
+            let n_insts = insts.length / 4
+            if n_insts == 0 || n_insts > MAX_ONEPASS_INSTS then empty_onepass_plan ()
+            else
+                let mut entry_pcs = new [i64](MAX_ONEPASS_STATES, \_ -> -1)
+                let mut pc_to_sid = new [i64](n_insts, \_ -> -1)
+                entry_pcs[0] = start_pc
+                pc_to_sid[start_pc] = 0
+                let mut num_states = 1
+                let mut ok = true
+                let mut i = 0
+                while ok && i < n_insts do
+                    let op = insts[4 * i]
+                    if op == OP_NFA_BYTE || op == OP_NFA_CLASS then
+                        let nxt = insts[4 * i + 2]
+                        if nxt >= 0 && pc_to_sid[nxt] < 0 then
+                            if num_states >= MAX_ONEPASS_STATES then ok = false
+                            else
+                                pc_to_sid[nxt] = num_states
+                                entry_pcs[num_states] = nxt
+                                num_states = num_states + 1
+                    i = i + 1
+                if !ok then empty_onepass_plan ()
+                else
+                    let mut table = new [i64u](num_states * 128, \_ -> 65535i64u)
+                    let mut has_match = new [ubyte](num_states, \_ -> 0uy)
+                    let mut match_wins = new [ubyte](num_states, \_ -> 0uy)
+                    let mut match_saves = new [i64u](num_states, \_ -> 0i64u)
+                    let mut stk_pc = new [i64](MAX_ONEPASS_INSTS, \_ -> 0)
+                    let mut stk_cnt = new [i64](MAX_ONEPASS_INSTS, \_ -> 0)
+                    let mut stk_sv = new [i64u](MAX_ONEPASS_INSTS, \_ -> 0i64u)
+                    let mut visited = new [ubyte](n_insts, \_ -> 0uy)
+                    let mut sid = 0
+                    while ok && sid < num_states do
+                        let mut k = 0
+                        while k < n_insts do
+                            visited[k] = 0uy
+                            k = k + 1
+                        let mut sp = 1
+                        stk_pc[0] = entry_pcs[sid]
+                        stk_cnt[0] = 0
+                        stk_sv[0] = 0i64u
+                        let mut saw_consuming = false
+                        let base = sid * 128
+                        while ok && sp > 0 do
+                            sp = sp - 1
+                            let pc = stk_pc[sp]
+                            let scnt = stk_cnt[sp]
+                            let sbits = stk_sv[sp]
+                            if visited[pc] != 0uy then ok = false
+                            else
+                                visited[pc] = 1uy
+                                let op = insts[4 * pc]
+                                if op == OP_NFA_JUMP then
+                                    stk_pc[sp] = insts[4 * pc + 1]
+                                    stk_cnt[sp] = scnt
+                                    stk_sv[sp] = sbits
+                                    sp = sp + 1
+                                elif op == OP_NFA_SPLIT then
+                                    if sp + 2 > MAX_ONEPASS_INSTS then ok = false
+                                    else
+                                        stk_pc[sp] = insts[4 * pc + 2]
+                                        stk_cnt[sp] = scnt
+                                        stk_sv[sp] = sbits
+                                        stk_pc[sp + 1] = insts[4 * pc + 1]
+                                        stk_cnt[sp + 1] = scnt
+                                        stk_sv[sp + 1] = sbits
+                                        sp = sp + 2
+                                elif op == OP_NFA_SAVE then
+                                    if scnt >= 6 then ok = false
+                                    else
+                                        let slot_code = ((insts[4 * pc + 1] + 1) as i64u) &&& 255i64u
+                                        let nbits = sbits ||| (slot_code <<< (scnt * 8))
+                                        stk_pc[sp] = insts[4 * pc + 2]
+                                        stk_cnt[sp] = scnt + 1
+                                        stk_sv[sp] = nbits
+                                        sp = sp + 1
+                                elif op == OP_NFA_MATCH then
+                                    has_match[sid] = 1uy
+                                    match_saves[sid] = sbits
+                                    if !saw_consuming then match_wins[sid] = 1uy
+                                    sp = 0
+                                elif op == OP_NFA_BYTE then
+                                    saw_consuming = true
+                                    let c = insts[4 * pc + 1]
+                                    if (table[base + c] &&& 65535i64u) != 65535i64u then ok = false
+                                    else
+                                        let nsid = pc_to_sid[insts[4 * pc + 2]] as i64u
+                                        table[base + c] = nsid ||| (sbits <<< 16)
+                                elif op == OP_NFA_CLASS then
+                                    saw_consuming = true
+                                    let cid = insts[4 * pc + 1]
+                                    let w0 = op_cls[2 * cid]
+                                    let w1 = op_cls[2 * cid + 1]
+                                    let nsid = pc_to_sid[insts[4 * pc + 2]] as i64u
+                                    let entry = nsid ||| (sbits <<< 16)
+                                    let mut c = 0
+                                    while ok && c < 128 do
+                                        let word = if c < 64 then w0 else w1
+                                        if (word &&& (1 <<< (c &&& 63))) != 0 then
+                                            if (table[base + c] &&& 65535i64u) != 65535i64u then ok = false
+                                            else table[base + c] = entry
+                                        c = c + 1
+                        sid = sid + 1
+                    if !ok then empty_onepass_plan ()
+                    else OnePassPlan {
+                        ok: true,
+                        table: table,
+                        has_match: has_match,
+                        match_wins: match_wins,
+                        match_saves: match_saves
+                    }
 
 /// Compiles a pattern, or explains why it is rejected (the error tables are in the language reference).
 ///
@@ -2444,6 +3235,7 @@ def compile :: ref string -> Result<Regex, Error> = \pattern ->
                 let anchored = tree.nodes[lead] == NODE_ASSERT && tree.nodes[lead + 1] == 0
                 let fplan = build_fast_plan (ref tree.nodes) tree.root (ref tree.classes) (ref tree.ranges)
                 let dplan = build_dfa_plan (ref tree.nodes) tree.root (ref tree.classes) (ref tree.ranges) fplan.fast_kind fplan.pre_kind
+                let opplan = build_onepass_plan (ref tree.nodes) tree.root (ref tree.classes) (ref tree.ranges) tree.groups
                 match tree with
                 | Tree { classes = classes, ranges = ranges, groups = groups } ->
                     match fplan with
@@ -2456,8 +3248,13 @@ def compile :: ref string -> Result<Regex, Error> = \pattern ->
                         match mlit with
                         | MultiLitInfo {
                             bytes = mlit_bytes, off = mlit_off, len = mlit_len, u16 = mlit_u16,
-                            anchor_off = mlit_anchor_off, min_len = mlit_min_len, anchors = mlit_anchors,
-                            bucket_off = mlit_bucket_off, bucket_len = mlit_bucket_len, bucket_ids = mlit_bucket_ids
+                            anchor_off = mlit_anchor_off, min_len = mlit_min_len, two_byte = mlit_two_byte, anchors = mlit_anchors,
+                            lo0 = mlit_lo0, hi0 = mlit_hi0, lo1 = mlit_lo1, hi1 = mlit_hi1,
+                            bucket_off = mlit_bucket_off, bucket_len = mlit_bucket_len, bucket_ids = mlit_bucket_ids,
+                            word_left = mlit_word_left, word_right = mlit_word_right, line_start = mlit_line_start, start_anchored = mlit_start_anchored,
+                            first_w = mlit_first_w, last_w = mlit_last_w,
+                            u16_min_len = mlit_u16_min_len, u16_anchors = mlit_u16_anchors,
+                            u16_lo0 = mlit_u16_lo0, u16_hi0 = mlit_u16_hi0, u16_lo1 = mlit_u16_lo1, u16_hi1 = mlit_u16_hi1
                         } ->
                             match cls with
                             | AsciiClassInfo {
@@ -2470,27 +3267,55 @@ def compile :: ref string -> Result<Regex, Error> = \pattern ->
                                     fwd_bnfa = fwd_bnfa, fwd_bclasses = fwd_bclasses, rev_bnfa = rev_bnfa, rev_bclasses = rev_bclasses,
                                     fwd_eager = dfa_eager, fwd_trans = fwd_trans, fwd_start_unanchored = fwd_start_unanchored,
                                     fwd_start_anchored = fwd_start_anchored, fwd_start_match = fwd_start_match, fwd_eoi_match = fwd_eoi_match,
+                                    flat_fwd_trans = flat_fwd_trans, flat_fwd_start_u = flat_fwd_start_u, flat_fwd_start_a = flat_fwd_start_a,
                                     rev_eager = rev_eager, rev_trans = rev_trans, rev_start = rev_start,
-                                    rev_start_match = rev_start_match, rev_eoi_match = rev_eoi_match
+                                    rev_start_match = rev_start_match, rev_eoi_match = rev_eoi_match,
+                                    flat_rev_trans = flat_rev_trans, flat_rev_start = flat_rev_start,
+                                    sr = sr
                                 } ->
-                                    Result.Ok (Regex {
-                                        code: code, classes: classes, ranges: ranges, groups: groups, anchored: anchored,
-                                        fast_kind: fast_kind, fast_min: fast_min, fast_word_class: fast_word_class,
-                                        fast_lit_utf8: lit_utf8, fast_lit_utf16: lit_utf16,
-                                        fast_a1_off: a1_off, fast_a1_byte: a1_byte, fast_a2_off: a2_off, fast_a2_byte: a2_byte,
-                                        mlit_bytes: mlit_bytes, mlit_off: mlit_off, mlit_len: mlit_len, mlit_u16: mlit_u16,
-                                        mlit_anchor_off: mlit_anchor_off, mlit_min_len: mlit_min_len, mlit_anchors: mlit_anchors,
-                                        mlit_bucket_off: mlit_bucket_off, mlit_bucket_len: mlit_bucket_len, mlit_bucket_ids: mlit_bucket_ids,
-                                        cls_table: cls_table, cls_simd_kind: cls_simd_kind, cls_simd_count: cls_simd_count, cls_simd_p: cls_simd_p,
-                                        pre_kind: pre_kind,
-                                        dfa_mode: dfa_mode, dfa_quit_non_ascii: dfa_quit_non_ascii, dfa_anchored: dfa_anchored,
-                                        dfa_stride: dfa_stride, dfa_byte_class: dfa_byte_class, dfa_class_rep: dfa_class_rep,
-                                        fwd_bnfa: fwd_bnfa, fwd_bclasses: fwd_bclasses, rev_bnfa: rev_bnfa, rev_bclasses: rev_bclasses,
-                                        dfa_eager: dfa_eager, fwd_trans: fwd_trans, fwd_start_unanchored: fwd_start_unanchored,
-                                        fwd_start_anchored: fwd_start_anchored, fwd_start_match: fwd_start_match, fwd_eoi_match: fwd_eoi_match,
-                                        rev_eager: rev_eager, rev_trans: rev_trans, rev_start: rev_start,
-                                        rev_start_match: rev_start_match, rev_eoi_match: rev_eoi_match
-                                    })
+                                    match sr with
+                                    | StartRanges {
+                                        count = sr_count,
+                                        lo0 = sr_lo0, hi0 = sr_hi0, span0 = sr_span0,
+                                        lo1 = sr_lo1, hi1 = sr_hi1, span1 = sr_span1,
+                                        lo2 = sr_lo2, hi2 = sr_hi2, span2 = sr_span2
+                                    } ->
+                                        match opplan with
+                                        | OnePassPlan {
+                                            ok = op_ok, table = op_table, has_match = op_has_match,
+                                            match_wins = op_match_wins, match_saves = op_match_saves
+                                        } ->
+                                            Result.Ok (Regex {
+                                                code: code, classes: classes, ranges: ranges, groups: groups, anchored: anchored,
+                                                fast_kind: fast_kind, fast_min: fast_min, fast_word_class: fast_word_class,
+                                                fast_lit_utf8: lit_utf8, fast_lit_utf16: lit_utf16,
+                                                fast_a1_off: a1_off, fast_a1_byte: a1_byte, fast_a2_off: a2_off, fast_a2_byte: a2_byte,
+                                                mlit_bytes: mlit_bytes, mlit_off: mlit_off, mlit_len: mlit_len, mlit_u16: mlit_u16,
+                                                mlit_anchor_off: mlit_anchor_off, mlit_min_len: mlit_min_len, mlit_two_byte: mlit_two_byte, mlit_anchors: mlit_anchors,
+                                                mlit_lo0: mlit_lo0, mlit_hi0: mlit_hi0, mlit_lo1: mlit_lo1, mlit_hi1: mlit_hi1,
+                                                mlit_bucket_off: mlit_bucket_off, mlit_bucket_len: mlit_bucket_len, mlit_bucket_ids: mlit_bucket_ids,
+                                                mlit_word_left: mlit_word_left, mlit_word_right: mlit_word_right, mlit_line_start: mlit_line_start, mlit_start_anchored: mlit_start_anchored,
+                                                mlit_first_w: mlit_first_w, mlit_last_w: mlit_last_w,
+                                                mlit_u16_min_len: mlit_u16_min_len, mlit_u16_anchors: mlit_u16_anchors,
+                                                mlit_u16_lo0: mlit_u16_lo0, mlit_u16_hi0: mlit_u16_hi0, mlit_u16_lo1: mlit_u16_lo1, mlit_u16_hi1: mlit_u16_hi1,
+                                                cls_table: cls_table, cls_simd_kind: cls_simd_kind, cls_simd_count: cls_simd_count, cls_simd_p: cls_simd_p,
+                                                pre_kind: pre_kind,
+                                                sr_count: sr_count,
+                                                sr_lo0: sr_lo0, sr_hi0: sr_hi0, sr_span0: sr_span0,
+                                                sr_lo1: sr_lo1, sr_hi1: sr_hi1, sr_span1: sr_span1,
+                                                sr_lo2: sr_lo2, sr_hi2: sr_hi2, sr_span2: sr_span2,
+                                                dfa_mode: dfa_mode, dfa_quit_non_ascii: dfa_quit_non_ascii, dfa_anchored: dfa_anchored,
+                                                dfa_stride: dfa_stride, dfa_byte_class: dfa_byte_class, dfa_class_rep: dfa_class_rep,
+                                                fwd_bnfa: fwd_bnfa, fwd_bclasses: fwd_bclasses, rev_bnfa: rev_bnfa, rev_bclasses: rev_bclasses,
+                                                dfa_eager: dfa_eager, fwd_trans: fwd_trans, fwd_start_unanchored: fwd_start_unanchored,
+                                                fwd_start_anchored: fwd_start_anchored, fwd_start_match: fwd_start_match, fwd_eoi_match: fwd_eoi_match,
+                                                flat_fwd_trans: flat_fwd_trans, flat_fwd_start_u: flat_fwd_start_u, flat_fwd_start_a: flat_fwd_start_a,
+                                                rev_eager: rev_eager, rev_trans: rev_trans, rev_start: rev_start,
+                                                rev_start_match: rev_start_match, rev_eoi_match: rev_eoi_match,
+                                                flat_rev_trans: flat_rev_trans, flat_rev_start: flat_rev_start,
+                                                op_ok: op_ok, op_table: op_table, op_has_match: op_has_match,
+                                                op_match_wins: op_match_wins, op_match_saves: op_match_saves
+                                            })
 
 /// `text` with a `\` before each of the 14 syntax characters `^ $ \ . * + ? ( ) [ ] { } |`, so that the
 /// pattern matches `text` literally.
@@ -3076,10 +3901,110 @@ private def find_any_byte_in :: ref [ubyte] -> ref [ubyte] -> own i64 -> own i64
             pos = pos + 1
         hit
 
-/// Scans `bytes[start..]` for the first byte belonging to `re.cls_*` using SIMD range or byte-set checks.
+/// D34 Phase 2: scans `bytes[start..]` for the first byte in 1..=3 NFA-derived contiguous start ranges
+/// `[lo, hi]`, using an immediate 1-byte scalar check followed by 32B `i8ux32` unsigned subtraction
+/// `(chunk - lo) <= (hi - lo)`, 16B `i8ux16` tail, and scalar tail.
+private def skip_start_ranges_32 :: own i64 -> own ubyte -> own ubyte -> own ubyte -> own ubyte -> own ubyte -> own ubyte -> own ubyte -> own ubyte -> own ubyte -> ref [ubyte] -> own i64 -> i64 = \rc lo0 hi0 span0 lo1 hi1 span1 lo2 hi2 span2 bytes start ->
+    let n = bytes.length
+    if start < 0 || start >= n then -1
+    else
+        // Immediate 1-byte scalar check before vector setup.
+        let b0 = bytes[start]
+        let hit0 =
+            if rc == 1 then b0 >= lo0 && b0 <= hi0
+            elif rc == 2 then (b0 >= lo0 && b0 <= hi0) || (b0 >= lo1 && b0 <= hi1)
+            else (b0 >= lo0 && b0 <= hi0) || (b0 >= lo1 && b0 <= hi1) || (b0 >= lo2 && b0 <= hi2)
+        if hit0 then start
+        else
+            let mut p = start + 1
+            let mut hit = -1
+            if p + 32 <= n then
+                let vlo0: i8ux32 = Simd.splat lo0
+                let vsp0: i8ux32 = Simd.splat span0
+                if rc == 1 then
+                    while p >= 0 && p + 32 <= bytes.length do
+                        let chunk: i8ux32 = Simd.load bytes p
+                        let bits = Simd.to_bitmask (Simd.le (chunk - vlo0) vsp0)
+                        if bits != 0i32u then
+                            hit = p + Int.trailing_zeros bits
+                            break
+                        p = p + 32
+                elif rc == 2 then
+                    let vlo1: i8ux32 = Simd.splat lo1
+                    let vsp1: i8ux32 = Simd.splat span1
+                    while p >= 0 && p + 32 <= bytes.length do
+                        let chunk: i8ux32 = Simd.load bytes p
+                        let m = Simd.le (chunk - vlo0) vsp0 ||| Simd.le (chunk - vlo1) vsp1
+                        let bits = Simd.to_bitmask m
+                        if bits != 0i32u then
+                            hit = p + Int.trailing_zeros bits
+                            break
+                        p = p + 32
+                else
+                    let vlo1: i8ux32 = Simd.splat lo1
+                    let vsp1: i8ux32 = Simd.splat span1
+                    let vlo2: i8ux32 = Simd.splat lo2
+                    let vsp2: i8ux32 = Simd.splat span2
+                    while p >= 0 && p + 32 <= bytes.length do
+                        let chunk: i8ux32 = Simd.load bytes p
+                        let m = Simd.le (chunk - vlo0) vsp0 ||| Simd.le (chunk - vlo1) vsp1 ||| Simd.le (chunk - vlo2) vsp2
+                        let bits = Simd.to_bitmask m
+                        if bits != 0i32u then
+                            hit = p + Int.trailing_zeros bits
+                            break
+                        p = p + 32
+            if hit < 0 && p + 16 <= bytes.length then
+                let vlo0: i8ux16 = Simd.splat lo0
+                let vsp0: i8ux16 = Simd.splat span0
+                if rc == 1 then
+                    while p >= 0 && p + 16 <= bytes.length do
+                        let chunk: i8ux16 = Simd.load bytes p
+                        let bits = Simd.to_bitmask (Simd.le (chunk - vlo0) vsp0)
+                        if bits != 0i32u then
+                            hit = p + Int.trailing_zeros bits
+                            break
+                        p = p + 16
+                elif rc == 2 then
+                    let vlo1: i8ux16 = Simd.splat lo1
+                    let vsp1: i8ux16 = Simd.splat span1
+                    while p >= 0 && p + 16 <= bytes.length do
+                        let chunk: i8ux16 = Simd.load bytes p
+                        let m = Simd.le (chunk - vlo0) vsp0 ||| Simd.le (chunk - vlo1) vsp1
+                        let bits = Simd.to_bitmask m
+                        if bits != 0i32u then
+                            hit = p + Int.trailing_zeros bits
+                            break
+                        p = p + 16
+                else
+                    let vlo1: i8ux16 = Simd.splat lo1
+                    let vsp1: i8ux16 = Simd.splat span1
+                    let vlo2: i8ux16 = Simd.splat lo2
+                    let vsp2: i8ux16 = Simd.splat span2
+                    while p >= 0 && p + 16 <= bytes.length do
+                        let chunk: i8ux16 = Simd.load bytes p
+                        let m = Simd.le (chunk - vlo0) vsp0 ||| Simd.le (chunk - vlo1) vsp1 ||| Simd.le (chunk - vlo2) vsp2
+                        let bits = Simd.to_bitmask m
+                        if bits != 0i32u then
+                            hit = p + Int.trailing_zeros bits
+                            break
+                        p = p + 16
+            while hit < 0 && p < n do
+                let b = bytes[p]
+                let ok =
+                    if rc == 1 then b >= lo0 && b <= hi0
+                    elif rc == 2 then (b >= lo0 && b <= hi0) || (b >= lo1 && b <= hi1)
+                    else (b >= lo0 && b <= hi0) || (b >= lo1 && b <= hi1) || (b >= lo2 && b <= hi2)
+                if ok then
+                    hit = p
+                    break
+                p = p + 1
+            hit
+
+/// Scans `bytes[start..]` for the first byte belonging to `re.cls_*` using 32B/16B SIMD range subtraction
+/// `(chunk - lo) <= (hi - lo)` or byte-set checks.
 private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64 = \re bytes start ->
     let n = bytes.length
-    if start >= n then -1
+    if start < 0 || start >= n then -1
     elif re.cls_simd_kind == CLS_SIMD_BYTE1 then
         Maybe.or (-1) (Bytes.find_from start re.cls_simd_p[0] bytes)
     elif re.cls_simd_kind == CLS_SIMD_BYTE2 then
@@ -3094,48 +4019,69 @@ private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
         find_any_byte_in (ref re.cls_simd_p) bytes start n
     elif re.cls_simd_kind == CLS_SIMD_RANGES then
         let rc = re.cls_simd_count
-        let lo0: i8ux16 = Simd.splat re.cls_simd_p[0]
-        let hi0: i8ux16 = Simd.splat re.cls_simd_p[1]
-        let lo1: i8ux16 = Simd.splat (if rc > 1 then re.cls_simd_p[2] else re.cls_simd_p[0])
-        let hi1: i8ux16 = Simd.splat (if rc > 1 then re.cls_simd_p[3] else re.cls_simd_p[1])
-        let lo2: i8ux16 = Simd.splat (if rc > 2 then re.cls_simd_p[4] else re.cls_simd_p[0])
-        let hi2: i8ux16 = Simd.splat (if rc > 2 then re.cls_simd_p[5] else re.cls_simd_p[1])
-        let lo3: i8ux16 = Simd.splat (if rc > 3 then re.cls_simd_p[6] else re.cls_simd_p[0])
-        let hi3: i8ux16 = Simd.splat (if rc > 3 then re.cls_simd_p[7] else re.cls_simd_p[1])
-        let mut pos = start
-        let mut hit = -1
-        if rc == 1 then
-            while pos <= n - 16 do
-                let c: i8ux16 = Simd.load bytes pos
-                let bits = Simd.to_bitmask (Simd.ge c lo0 &&& Simd.le c hi0)
-                if bits != 0u then
-                    hit = pos + Int.trailing_zeros bits
-                    break
-                pos = pos + 16
-        elif rc == 2 then
-            while pos <= n - 16 do
-                let c: i8ux16 = Simd.load bytes pos
-                let bits = Simd.to_bitmask ((Simd.ge c lo0 &&& Simd.le c hi0) ||| (Simd.ge c lo1 &&& Simd.le c hi1))
-                if bits != 0u then
-                    hit = pos + Int.trailing_zeros bits
-                    break
-                pos = pos + 16
+        if rc <= 3 then
+            let lo0 = re.cls_simd_p[0]
+            let hi0 = re.cls_simd_p[1]
+            let lo1 = if rc > 1 then re.cls_simd_p[2] else lo0
+            let hi1 = if rc > 1 then re.cls_simd_p[3] else hi0
+            let lo2 = if rc > 2 then re.cls_simd_p[4] else lo0
+            let hi2 = if rc > 2 then re.cls_simd_p[5] else hi0
+            skip_start_ranges_32 rc lo0 hi0 (hi0 - lo0) lo1 hi1 (hi1 - lo1) lo2 hi2 (hi2 - lo2) bytes start
         else
-            while pos <= n - 16 do
-                let c: i8ux16 = Simd.load bytes pos
-                let m0 = (Simd.ge c lo0 &&& Simd.le c hi0) ||| (Simd.ge c lo1 &&& Simd.le c hi1)
-                let m1 = (Simd.ge c lo2 &&& Simd.le c hi2) ||| (Simd.ge c lo3 &&& Simd.le c hi3)
-                let bits = Simd.to_bitmask (m0 ||| m1)
-                if bits != 0u then
-                    hit = pos + Int.trailing_zeros bits
-                    break
-                pos = pos + 16
-        while hit < 0 && pos < n do
-            if re.cls_table[bytes[pos] as i64] != 0uy then
-                hit = pos
-                break
-            pos = pos + 1
-        hit
+            if re.cls_table[bytes[start] as i64] != 0uy then start
+            else
+                let lo0_b = re.cls_simd_p[0]
+                let sp0_b = re.cls_simd_p[1] - lo0_b
+                let lo1_b = re.cls_simd_p[2]
+                let sp1_b = re.cls_simd_p[3] - lo1_b
+                let lo2_b = re.cls_simd_p[4]
+                let sp2_b = re.cls_simd_p[5] - lo2_b
+                let lo3_b = re.cls_simd_p[6]
+                let sp3_b = re.cls_simd_p[7] - lo3_b
+                let mut pos = start + 1
+                let mut hit = -1
+                if pos + 32 <= n then
+                    let vlo0: i8ux32 = Simd.splat lo0_b
+                    let vsp0: i8ux32 = Simd.splat sp0_b
+                    let vlo1: i8ux32 = Simd.splat lo1_b
+                    let vsp1: i8ux32 = Simd.splat sp1_b
+                    let vlo2: i8ux32 = Simd.splat lo2_b
+                    let vsp2: i8ux32 = Simd.splat sp2_b
+                    let vlo3: i8ux32 = Simd.splat lo3_b
+                    let vsp3: i8ux32 = Simd.splat sp3_b
+                    while pos >= 0 && pos + 32 <= bytes.length do
+                        let c: i8ux32 = Simd.load bytes pos
+                        let m0 = Simd.le (c - vlo0) vsp0 ||| Simd.le (c - vlo1) vsp1
+                        let m1 = Simd.le (c - vlo2) vsp2 ||| Simd.le (c - vlo3) vsp3
+                        let bits = Simd.to_bitmask (m0 ||| m1)
+                        if bits != 0i32u then
+                            hit = pos + Int.trailing_zeros bits
+                            break
+                        pos = pos + 32
+                if hit < 0 && pos + 16 <= bytes.length then
+                    let vlo0: i8ux16 = Simd.splat lo0_b
+                    let vsp0: i8ux16 = Simd.splat sp0_b
+                    let vlo1: i8ux16 = Simd.splat lo1_b
+                    let vsp1: i8ux16 = Simd.splat sp1_b
+                    let vlo2: i8ux16 = Simd.splat lo2_b
+                    let vsp2: i8ux16 = Simd.splat sp2_b
+                    let vlo3: i8ux16 = Simd.splat lo3_b
+                    let vsp3: i8ux16 = Simd.splat sp3_b
+                    while pos >= 0 && pos + 16 <= bytes.length do
+                        let c: i8ux16 = Simd.load bytes pos
+                        let m0 = Simd.le (c - vlo0) vsp0 ||| Simd.le (c - vlo1) vsp1
+                        let m1 = Simd.le (c - vlo2) vsp2 ||| Simd.le (c - vlo3) vsp3
+                        let bits = Simd.to_bitmask (m0 ||| m1)
+                        if bits != 0i32u then
+                            hit = pos + Int.trailing_zeros bits
+                            break
+                        pos = pos + 16
+                while hit < 0 && pos < n do
+                    if re.cls_table[bytes[pos] as i64] != 0uy then
+                        hit = pos
+                        break
+                    pos = pos + 1
+                hit
     else
         let mut pos = start
         let mut hit = -1
@@ -3146,47 +4092,274 @@ private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
             pos = pos + 1
         hit
 
-/// Verifies multi-literal candidates in bucket `bytes[cand + anchor_off]` in exact alternation order.
-/// Returns matched byte length (`> 0`) or `-1`.
-private def match_multi_at_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64 = \re bytes cand ->
-    let ab = bytes[cand + re.mlit_anchor_off] as i64
-    let boff = re.mlit_bucket_off[ab]
-    let blen = re.mlit_bucket_len[ab]
-    let n = bytes.length
-    let mut matched_len = -1
-    let mut idx = 0
-    while idx < blen do
-        let lid = re.mlit_bucket_ids[boff + idx]
-        let l = re.mlit_len[lid]
-        if cand + l <= n && bytes_match_at (ref re.mlit_bytes) re.mlit_off[lid] l bytes cand then
-            matched_len = l
-            break
-        idx = idx + 1
-    matched_len
+private def is_ascii_word :: own ubyte -> bool = \b ->
+    (b >= 97uy && b <= 122uy) || (b >= 65uy && b <= 90uy) || (b >= 48uy && b <= 57uy) || b == 95uy
 
-/// Finds the leftmost-first match of `re.mlit_*` in `bytes[start..]`, returning `(start, end)` or `(-1, -1)`.
+private def byte_is_word_before :: ref Regex -> own i64 -> ref [ubyte] -> own i64 -> bool = \re wcls bytes pos ->
+    if pos <= 0 then false
+    else
+        let b = bytes[pos - 1]
+        if b < 128uy then is_ascii_word b
+        else
+            let sc = before_bytes bytes pos
+            sc >= 0 && in_class re wcls sc
+
+private def byte_is_word_at :: ref Regex -> own i64 -> ref [ubyte] -> own i64 -> bool = \re wcls bytes pos ->
+    if pos >= bytes.length then false
+    else
+        let b = bytes[pos]
+        if b < 128uy then is_ascii_word b
+        else
+            let h = scalar_bytes bytes pos
+            h >= 0 && in_class re wcls (h / 8)
+
+private def u16_is_word_before :: ref Regex -> own i64 -> ref string -> own i64 -> bool = \re wcls text pos ->
+    if pos <= 0 then false
+    else
+        let u = text[pos - 1]
+        if u < 128i16u then is_ascii_word (u as ubyte)
+        else
+            let sc = before16 text pos
+            sc >= 0 && in_class re wcls sc
+
+private def u16_is_word_at :: ref Regex -> own i64 -> ref string -> own i64 -> bool = \re wcls text pos ->
+    if pos >= text.length then false
+    else
+        let u = text[pos]
+        if u < 128i16u then is_ascii_word (u as ubyte)
+        else
+            let h = scalar16 text pos
+            h >= 0 && in_class re wcls (h / 8)
+
+/// Verifies Teddy multi-literal candidates matching `bmask` at `cand` in exact leftmost-first
+/// alternation order, checking optional `\b` / `(?m)^` / `\A` boundaries. Returns matched length or `-1`.
+private def verify_multi_at_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own ubyte -> i64 = \re bytes cand bmask ->
+    let n = bytes.length
+    if cand < 0 || bmask == 0uy then -1
+    elif re.mlit_start_anchored && cand != 0 then -1
+    elif re.mlit_line_start && cand > 0 && bytes[cand - 1] != 10uy then -1
+    else
+        let check_wl = re.mlit_word_left
+        let check_wr = re.mlit_word_right
+        let wcls = re.fast_word_class
+        let prev_w = if check_wl then byte_is_word_before re wcls bytes cand else false
+        let count = re.mlit_len.length
+        let mut matched_len = -1
+        if count <= 8 then
+            let mut bits: i32u = bmask as i32u
+            while bits != 0i32u do
+                let lid = Int.trailing_zeros bits
+                if lid < count then
+                    let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0uy))
+                    if l_ok then
+                        let l = re.mlit_len[lid]
+                        if cand + l <= n && bytes_match_at (ref re.mlit_bytes) re.mlit_off[lid] l bytes cand then
+                            let r_ok = !check_wr || (byte_is_word_at re wcls bytes (cand + l) != (re.mlit_last_w[lid] != 0uy))
+                            if r_ok then
+                                matched_len = l
+                                break
+                bits = bits &&& (bits - 1i32u)
+        elif (bmask &&& (bmask - 1uy)) == 0uy then
+            let bk = Int.trailing_zeros (bmask as i32u)
+            let boff = re.mlit_bucket_off[bk]
+            let blen = re.mlit_bucket_len[bk]
+            let mut idx = 0
+            while idx < blen do
+                let lid = re.mlit_bucket_ids[boff + idx]
+                let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0uy))
+                if l_ok then
+                    let l = re.mlit_len[lid]
+                    if cand + l <= n && bytes_match_at (ref re.mlit_bytes) re.mlit_off[lid] l bytes cand then
+                        let r_ok = !check_wr || (byte_is_word_at re wcls bytes (cand + l) != (re.mlit_last_w[lid] != 0uy))
+                        if r_ok then
+                            matched_len = l
+                            break
+                idx = idx + 1
+        else
+            let mut lid = 0
+            while lid < count do
+                if (bmask &&& ((1 <<< (lid &&& 7)) as ubyte)) != 0uy then
+                    let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0uy))
+                    if l_ok then
+                        let l = re.mlit_len[lid]
+                        if cand + l <= n && bytes_match_at (ref re.mlit_bytes) re.mlit_off[lid] l bytes cand then
+                            let r_ok = !check_wr || (byte_is_word_at re wcls bytes (cand + l) != (re.mlit_last_w[lid] != 0uy))
+                            if r_ok then
+                                matched_len = l
+                                break
+                lid = lid + 1
+        matched_len
+
+/// Computes the 8-bucket Teddy mask at anchor offset `hit` in `bytes`.
+private def teddy_mask_at :: ref Regex -> ref [ubyte] -> own i64 -> ubyte = \re bytes hit ->
+    let b0 = bytes[hit] as i64
+    let m0 = re.mlit_lo0[b0 &&& 15] &&& re.mlit_hi0[b0 >>> 4]
+    if m0 != 0uy && re.mlit_two_byte then
+        let b1 = bytes[hit + 1] as i64
+        m0 &&& re.mlit_lo1[b1 &&& 15] &&& re.mlit_hi1[b1 >>> 4]
+    else m0
+
+/// Finds the leftmost-first match of `re.mlit_*` in `bytes[start..]` using 32B `Simd.swizzle_lanes16` /
+/// 16B `Simd.swizzle` 2-byte (or 1-byte) nibble-mask SIMD Teddy. Returns `(start, end)` or `(-1, -1)`.
 private def find_multi_lit_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 * i64) = \re bytes start ->
     let n = bytes.length
     if re.mlit_min_len <= 0 || start < 0 || re.mlit_min_len > n - start then (-1, -1)
+    elif re.mlit_start_anchored then
+        if start != 0 then (-1, -1)
+        else
+            let bmask = teddy_mask_at re bytes re.mlit_anchor_off
+            let mlen = verify_multi_at_bytes re bytes 0 bmask
+            if mlen > 0 then (0, mlen) else (-1, -1)
     else
         let aoff = re.mlit_anchor_off
         let scan_end = n - re.mlit_min_len + aoff + 1
-        let mut scan = start + aoff
+        let mut pos = start + aoff
         let mut res_s = -1
         let mut res_e = -1
-        while scan < scan_end do
-            let hit = find_any_byte_in (ref re.mlit_anchors) bytes scan scan_end
-            if hit < 0 then break
-            let cand = hit - aoff
-            let mlen = match_multi_at_bytes re bytes cand
-            if mlen > 0 then
-                res_s = cand
-                res_e = cand + mlen
-                break
-            scan = hit + 1
+        if re.mlit_two_byte && re.mlit_lo0.length >= 32 && re.mlit_hi0.length >= 32 && re.mlit_lo1.length >= 32 && re.mlit_hi1.length >= 32 then
+            if pos + 32 <= scan_end && pos + 33 <= n then
+                let vlo0: i8ux32 = Simd.load (ref re.mlit_lo0) 0
+                let vhi0: i8ux32 = Simd.load (ref re.mlit_hi0) 0
+                let vlo1: i8ux32 = Simd.load (ref re.mlit_lo1) 0
+                let vhi1: i8ux32 = Simd.load (ref re.mlit_hi1) 0
+                let mask0f: i8ux32 = Simd.splat 15uy
+                let zero: i8ux32 = Simd.splat 0uy
+                while pos >= 0 && pos + 32 <= scan_end && pos + 33 <= bytes.length do
+                    let c0: i8ux32 = Simd.load bytes pos
+                    let c1: i8ux32 = Simd.load bytes (pos + 1)
+                    let r0 = Simd.swizzle_lanes16 vlo0 (c0 &&& mask0f) &&& Simd.swizzle_lanes16 vhi0 (c0 >>> 4)
+                    let r1 = Simd.swizzle_lanes16 vlo1 (c1 &&& mask0f) &&& Simd.swizzle_lanes16 vhi1 (c1 >>> 4)
+                    let mut bits: i32u = Simd.to_bitmask (Simd.ne (r0 &&& r1) zero)
+                    if Bool.unlikely (bits != 0i32u) then
+                        while bits != 0i32u do
+                            let k = Int.trailing_zeros bits
+                            let hit = pos + k
+                            let bmask = teddy_mask_at re bytes hit
+                            let cand = hit - aoff
+                            let mlen = verify_multi_at_bytes re bytes cand bmask
+                            if mlen > 0 then
+                                res_s = cand
+                                res_e = cand + mlen
+                                break
+                            bits = bits &&& (bits - 1i32u)
+                        if res_s >= 0 then break
+                    pos = pos + 32
+            if res_s < 0 && pos + 16 <= scan_end && pos + 17 <= n then
+                let vlo0: i8ux16 = Simd.load (ref re.mlit_lo0) 0
+                let vhi0: i8ux16 = Simd.load (ref re.mlit_hi0) 0
+                let vlo1: i8ux16 = Simd.load (ref re.mlit_lo1) 0
+                let vhi1: i8ux16 = Simd.load (ref re.mlit_hi1) 0
+                let mask0f: i8ux16 = Simd.splat 15uy
+                let zero: i8ux16 = Simd.splat 0uy
+                while pos >= 0 && pos + 16 <= scan_end && pos + 17 <= bytes.length do
+                    let c0: i8ux16 = Simd.load bytes pos
+                    let c1: i8ux16 = Simd.load bytes (pos + 1)
+                    let r0 = Simd.swizzle vlo0 (c0 &&& mask0f) &&& Simd.swizzle vhi0 (c0 >>> 4)
+                    let r1 = Simd.swizzle vlo1 (c1 &&& mask0f) &&& Simd.swizzle vhi1 (c1 >>> 4)
+                    let mut bits: i32u = Simd.to_bitmask (Simd.ne (r0 &&& r1) zero)
+                    if Bool.unlikely (bits != 0i32u) then
+                        while bits != 0i32u do
+                            let k = Int.trailing_zeros bits
+                            let hit = pos + k
+                            let bmask = teddy_mask_at re bytes hit
+                            let cand = hit - aoff
+                            let mlen = verify_multi_at_bytes re bytes cand bmask
+                            if mlen > 0 then
+                                res_s = cand
+                                res_e = cand + mlen
+                                break
+                            bits = bits &&& (bits - 1i32u)
+                        if res_s >= 0 then break
+                    pos = pos + 16
+            while res_s < 0 && pos < scan_end do
+                let bmask = teddy_mask_at re bytes pos
+                if bmask != 0uy then
+                    let cand = pos - aoff
+                    let mlen = verify_multi_at_bytes re bytes cand bmask
+                    if mlen > 0 then
+                        res_s = cand
+                        res_e = cand + mlen
+                        break
+                pos = pos + 1
+        elif re.mlit_anchors.length >= 1 && re.mlit_anchors.length <= 3 then
+            while pos < scan_end do
+                let hit = find_any_byte_in (ref re.mlit_anchors) bytes pos scan_end
+                if hit < 0 then break
+                let bmask = teddy_mask_at re bytes hit
+                let cand = hit - aoff
+                let mlen = verify_multi_at_bytes re bytes cand bmask
+                if mlen > 0 then
+                    res_s = cand
+                    res_e = cand + mlen
+                    break
+                pos = hit + 1
+        else
+            if re.mlit_lo0.length >= 32 && re.mlit_hi0.length >= 32 then
+                if pos + 32 <= scan_end then
+                    let vlo0: i8ux32 = Simd.load (ref re.mlit_lo0) 0
+                    let vhi0: i8ux32 = Simd.load (ref re.mlit_hi0) 0
+                    let mask0f: i8ux32 = Simd.splat 15uy
+                    let zero: i8ux32 = Simd.splat 0uy
+                    while pos >= 0 && pos + 32 <= scan_end && pos + 32 <= bytes.length do
+                        let c0: i8ux32 = Simd.load bytes pos
+                        let r0 = Simd.swizzle_lanes16 vlo0 (c0 &&& mask0f) &&& Simd.swizzle_lanes16 vhi0 (c0 >>> 4)
+                        let mut bits: i32u = Simd.to_bitmask (Simd.ne r0 zero)
+                        if Bool.unlikely (bits != 0i32u) then
+                            while bits != 0i32u do
+                                let k = Int.trailing_zeros bits
+                                let hit = pos + k
+                                let bmask = teddy_mask_at re bytes hit
+                                let cand = hit - aoff
+                                let mlen = verify_multi_at_bytes re bytes cand bmask
+                                if mlen > 0 then
+                                    res_s = cand
+                                    res_e = cand + mlen
+                                    break
+                                bits = bits &&& (bits - 1i32u)
+                            if res_s >= 0 then break
+                        pos = pos + 32
+                if res_s < 0 && pos + 16 <= scan_end then
+                    let vlo0: i8ux16 = Simd.load (ref re.mlit_lo0) 0
+                    let vhi0: i8ux16 = Simd.load (ref re.mlit_hi0) 0
+                    let mask0f: i8ux16 = Simd.splat 15uy
+                    let zero: i8ux16 = Simd.splat 0uy
+                    while pos >= 0 && pos + 16 <= scan_end && pos + 16 <= bytes.length do
+                        let c0: i8ux16 = Simd.load bytes pos
+                        let r0 = Simd.swizzle vlo0 (c0 &&& mask0f) &&& Simd.swizzle vhi0 (c0 >>> 4)
+                        let mut bits: i32u = Simd.to_bitmask (Simd.ne r0 zero)
+                        if Bool.unlikely (bits != 0i32u) then
+                            while bits != 0i32u do
+                                let k = Int.trailing_zeros bits
+                                let hit = pos + k
+                                let bmask = teddy_mask_at re bytes hit
+                                let cand = hit - aoff
+                                let mlen = verify_multi_at_bytes re bytes cand bmask
+                                if mlen > 0 then
+                                    res_s = cand
+                                    res_e = cand + mlen
+                                    break
+                                bits = bits &&& (bits - 1i32u)
+                            if res_s >= 0 then break
+                        pos = pos + 16
+            while res_s < 0 && pos < scan_end do
+                let bmask = teddy_mask_at re bytes pos
+                if bmask != 0uy then
+                    let cand = pos - aoff
+                    let mlen = verify_multi_at_bytes re bytes cand bmask
+                    if mlen > 0 then
+                        res_s = cand
+                        res_e = cand + mlen
+                        break
+                pos = pos + 1
         (res_s, res_e)
 
-// ---- D27: Tier 1 Eager & Lazy Byte DFA Execution ----
+/// Finds the next candidate start offset for `PRE_MULTI_LITERAL_PREFIX` in `bytes[start..]` using 2-byte/1-byte
+/// SIMD Teddy, returning the verified candidate start offset or `-1`.
+private def find_multi_prefix_cand_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64 = \re bytes start ->
+    match find_multi_lit_bytes re bytes start with
+    | (s, _) -> s
+
+// ---- D27/D34: Tier 1 Eager & Lazy Flat i32 / Class-Compressed Byte DFA Execution ----
 
 private def prev_kind_bytes :: ref [ubyte] -> own i64 -> own bool -> i64 = \bytes pos quit_non_ascii ->
     if pos <= 0 then 0
@@ -3202,11 +4375,95 @@ private def next_kind_bytes :: ref [ubyte] -> own i64 -> own bool -> i64 = \byte
         if quit_non_ascii && b >= 128 then -1
         else ascii_byte_kind b
 
-/// Runs the pre-compiled eager forward Byte DFA on `bytes[start..]`.
-/// Returns `(match_end_or_status, bytes_scanned)` where status is `>= start`, `-1` (no match), or `DFA_QUIT`.
+/// Runs the pre-compiled eager forward Byte DFA on `bytes[start..]`, preferring the single-load flat
+/// power-of-2 `i32` table (`ftrans[(state | b) & mask]`) with 32B start-state range skip when available.
 private def eager_fwd_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own bool -> own bool -> (i64 * i64) = \re bytes start anchored stop_first ->
     let n = bytes.length
-    if re.dfa_mode == 1 then
+    if re.flat_fwd_trans.length >= 256 then
+        let ftrans = ref re.flat_fwd_trans
+        let mask = ftrans.length - 1
+        if re.dfa_mode == 1 then
+            let start_state = if anchored then re.flat_fwd_start_a[0] else re.flat_fwd_start_u[0]
+            let mut last_match = if re.fwd_start_match[0] == 1 then start else -1
+            if last_match >= 0 && (stop_first || start_state < 0) then (last_match, 0)
+            elif start_state < 0 then (-1, 0)
+            else
+                let mut state = start_state
+                let mut pos = start
+                let mut quit = false
+                let use_sr = re.sr_count > 0
+                if mask >= 0 && mask < ftrans.length then
+                    while pos < bytes.length do
+                        while pos >= 0 && pos < bytes.length do
+                            let next = ftrans[(state ||| (bytes[pos] as i64)) &&& mask]
+                            if Bool.unlikely (next < 0i32) then break
+                            state = next as i64
+                            pos = pos + 1
+                        if pos >= bytes.length then break
+                        let next = ftrans[(state ||| (bytes[pos] as i64)) &&& mask]
+                        if next == FLAT_START_SKIP then
+                            let skip =
+                                if use_sr then skip_start_ranges_32 re.sr_count re.sr_lo0 re.sr_hi0 re.sr_span0 re.sr_lo1 re.sr_hi1 re.sr_span1 re.sr_lo2 re.sr_hi2 re.sr_span2 bytes (pos + 1)
+                                else find_ascii_class_bytes re bytes (pos + 1)
+                            if skip < 0 then break
+                            pos = skip
+                        elif next == FLAT_MATCH_DEAD then
+                            last_match = pos + 1
+                            break
+                        elif next == FLAT_DEAD then break
+                        elif next == FLAT_QUIT then
+                            quit = true
+                            break
+                        else
+                            last_match = pos + 1
+                            if stop_first then break
+                            state = ((- next) as i64) &&& 65280
+                            pos = pos + 1
+                let scanned = pos - start
+                if quit then (DFA_QUIT, scanned) else (last_match, scanned)
+        else
+            let pk = prev_kind_bytes bytes start re.dfa_quit_non_ascii
+            if pk < 0 then (DFA_QUIT, 0)
+            else
+                let mut state = if anchored then re.flat_fwd_start_a[pk] else re.flat_fwd_start_u[pk]
+                let mut last_match = -1
+                let mut pos = start
+                let mut alive = state > 0
+                let mut quit = false
+                if alive && mask >= 0 && mask < ftrans.length then
+                    while alive && pos < bytes.length do
+                        while pos >= 0 && pos < bytes.length do
+                            let next = ftrans[(state ||| (bytes[pos] as i64)) &&& mask]
+                            if Bool.unlikely (next < 0i32) then break
+                            state = next as i64
+                            pos = pos + 1
+                        if pos >= bytes.length then break
+                        let next = ftrans[(state ||| (bytes[pos] as i64)) &&& mask]
+                        if next == FLAT_MATCH_DEAD then
+                            last_match = pos
+                            alive = false
+                            break
+                        elif next == FLAT_DEAD then
+                            alive = false
+                            break
+                        elif next == FLAT_QUIT then
+                            quit = true
+                            alive = false
+                            break
+                        else
+                            last_match = pos
+                            if stop_first then
+                                alive = false
+                                break
+                            state = ((- next) as i64) &&& 65280
+                            pos = pos + 1
+                let scanned = pos - start
+                if quit then (DFA_QUIT, scanned)
+                elif alive && pos == n then
+                    if (re.fwd_eoi_match[state >>> 8] &&& 1) != 0 then last_match = n
+                    (last_match, scanned)
+                else (last_match, scanned)
+    elif re.dfa_mode == 1 then
         let start_row = if anchored then re.fwd_start_anchored[0] else re.fwd_start_unanchored[0]
         let mut last_match = if re.fwd_start_match[0] == 1 then start else -1
         if last_match >= 0 && (stop_first || start_row < 0) then (last_match, 0)
@@ -3215,12 +4472,18 @@ private def eager_fwd_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own bool -
             let mut state = start_row
             let mut pos = start
             let mut quit = false
-            let use_cls_pre = !anchored && re.pre_kind == PRE_ASCII_FIRST_CLASS
+            let use_sr = !anchored && re.sr_count > 0
+            let use_cls_pre = !anchored && !use_sr && re.pre_kind == PRE_ASCII_FIRST_CLASS
             while pos < n do
-                if use_cls_pre && state == start_row then
-                    let skip = find_ascii_class_bytes re bytes pos
-                    if skip < 0 then break
-                    pos = skip
+                if state == start_row && last_match < 0 then
+                    if use_sr then
+                        let skip = skip_start_ranges_32 re.sr_count re.sr_lo0 re.sr_hi0 re.sr_span0 re.sr_lo1 re.sr_hi1 re.sr_span1 re.sr_lo2 re.sr_hi2 re.sr_span2 bytes pos
+                        if skip < 0 then break
+                        pos = skip
+                    elif use_cls_pre then
+                        let skip = find_ascii_class_bytes re bytes pos
+                        if skip < 0 then break
+                        pos = skip
                 let cls = re.dfa_byte_class[bytes[pos] as i64]
                 let entry = re.fwd_trans[state + cls]
                 if entry > 0 then
@@ -3279,7 +4542,81 @@ private def eager_fwd_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own bool -
 /// Runs the pre-compiled eager reverse Byte DFA from `end_pos` down to `search_start`.
 /// Returns earliest match start (`search_start..=end_pos`), `-1`, or `DFA_QUIT`.
 private def eager_rev_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own i64 -> i64 = \re bytes search_start end_pos ->
-    if re.dfa_mode == 1 then
+    let n = bytes.length
+    if re.flat_rev_trans.length >= 256 then
+        let rtrans = ref re.flat_rev_trans
+        let mask = rtrans.length - 1
+        if re.dfa_mode == 1 then
+            let start_state = re.flat_rev_start[0]
+            let mut best = if re.rev_start_match[0] == 1 then end_pos else -1
+            if start_state < 0 then best
+            else
+                let mut state = start_state
+                let mut pos = end_pos
+                let mut quit = false
+                if mask >= 0 && mask < rtrans.length then
+                    while pos > search_start do
+                        while pos > search_start && pos <= bytes.length do
+                            let next = rtrans[(state ||| (bytes[pos - 1] as i64)) &&& mask]
+                            if Bool.unlikely (next < 0i32) then break
+                            state = next as i64
+                            pos = pos - 1
+                        if pos <= search_start then break
+                        pos = pos - 1
+                        let next = rtrans[(state ||| (bytes[pos] as i64)) &&& mask]
+                        if next == FLAT_MATCH_DEAD then
+                            best = pos
+                            break
+                        elif next == FLAT_DEAD then break
+                        elif next == FLAT_QUIT then
+                            quit = true
+                            break
+                        else
+                            best = pos
+                            state = ((- next) as i64) &&& 65280
+                if quit then DFA_QUIT else best
+        else
+            let nk = next_kind_bytes bytes end_pos re.dfa_quit_non_ascii
+            if nk < 0 then DFA_QUIT
+            else
+                let mut state = re.flat_rev_start[nk]
+                let mut best = -1
+                let mut pos = end_pos
+                let mut alive = state > 0
+                let mut quit = false
+                if alive && mask >= 0 && mask < rtrans.length then
+                    while alive && pos > search_start do
+                        while pos > search_start && pos <= bytes.length do
+                            let next = rtrans[(state ||| (bytes[pos - 1] as i64)) &&& mask]
+                            if Bool.unlikely (next < 0i32) then break
+                            state = next as i64
+                            pos = pos - 1
+                        if pos <= search_start then break
+                        let next = rtrans[(state ||| (bytes[pos - 1] as i64)) &&& mask]
+                        if next == FLAT_MATCH_DEAD then
+                            best = pos
+                            alive = false
+                            break
+                        elif next == FLAT_DEAD then
+                            alive = false
+                            break
+                        elif next == FLAT_QUIT then
+                            quit = true
+                            alive = false
+                            break
+                        else
+                            best = pos
+                            state = ((- next) as i64) &&& 65280
+                            pos = pos - 1
+                if quit then DFA_QUIT
+                elif alive && pos == search_start then
+                    let pk = prev_kind_bytes bytes search_start re.dfa_quit_non_ascii
+                    if pk < 0 then DFA_QUIT
+                    else
+                        if (re.rev_eoi_match[state >>> 8] &&& (1 <<< pk)) != 0 then best = search_start
+                        best
+                else best
+    elif re.dfa_mode == 1 then
         let start_row = re.rev_start[0]
         let mut best = if re.rev_start_match[0] == 1 then end_pos else -1
         if start_row < 0 then best
@@ -3339,8 +4676,9 @@ private def eager_rev_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own i64 ->
                     best
             else best
 
-/// Runs a runtime lazy forward Byte DFA (computing transitions on demand up to `LAZY_DFA_MAX_STATES`)
-/// on `bytes[start..]`. Returns match end, `-1`, or `DFA_QUIT` (cap reached / Unicode `\b` non-ASCII).
+/// Runs a runtime lazy forward Byte DFA: uses the flat power-of-2 `i32` table (`ftrans[(state | b) & 65535]`)
+/// while `num_states < 256`, seamlessly switching to the class-compressed `LazyDfa` table up to
+/// `LAZY_DFA_MAX_STATES`, and returning `DFA_QUIT` beyond the cap (falling back to linear-time PikeVM).
 private def lazy_fwd_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own i64 -> own bool -> own bool -> (i64 * i64) = \re dfa bytes start anchored stop_first ->
     let n = bytes.length
     if dfa.mode == 1 then
@@ -3352,17 +4690,76 @@ private def lazy_fwd_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own
             let mut state = start_row
             let mut pos = start
             let mut quit = false
-            let use_cls_pre = !anchored && re.pre_kind == PRE_ASCII_FIRST_CLASS
-            while pos < n do
-                if use_cls_pre && state == start_row then
-                    let skip = find_ascii_class_bytes re bytes pos
-                    if skip < 0 then break
-                    pos = skip
+            let mut done = false
+            let use_sr = !anchored && re.sr_count > 0
+            let use_cls_pre = !anchored && !use_sr && re.pre_kind == PRE_ASCII_FIRST_CLASS
+            if dfa.use_flat && dfa.flat_trans.length >= FLAT_LAZY_SIZE then
+                let mut fstate = (start_row / dfa.stride) <<< 8
+                while !done && dfa.use_flat && pos < n do
+                    let ftrans = ref dfa.flat_trans
+                    if ftrans.length >= FLAT_LAZY_SIZE then
+                        while pos >= 0 && pos < bytes.length do
+                            let next = ftrans[(fstate ||| (bytes[pos] as i64)) &&& FLAT_LAZY_MASK]
+                            if Bool.unlikely (next < 0i32) then break
+                            fstate = next as i64
+                            pos = pos + 1
+                    if pos >= n then
+                        done = true
+                        break
+                    let b = bytes[pos] as i64
+                    let mut next = dfa.flat_trans[(fstate ||| b) &&& FLAT_LAZY_MASK]
+                    if next == FLAT_UNCOMPILED then
+                        let srow = (fstate >>> 8) * dfa.stride
+                        let cls = re.dfa_byte_class[b]
+                        let _e = dfa_compute_trans (ref re.fwd_bnfa) (ref re.fwd_bclasses) (ref re.dfa_byte_class) dfa srow cls re.dfa_class_rep[cls]
+                        if !dfa.use_flat then
+                            state = srow
+                            break
+                        next = dfa.flat_trans[(fstate ||| b) &&& FLAT_LAZY_MASK]
+                    if next >= 0i32 then
+                        fstate = next as i64
+                        pos = pos + 1
+                    elif next == FLAT_START_SKIP then
+                        let skip =
+                            if use_sr then skip_start_ranges_32 re.sr_count re.sr_lo0 re.sr_hi0 re.sr_span0 re.sr_lo1 re.sr_hi1 re.sr_span1 re.sr_lo2 re.sr_hi2 re.sr_span2 bytes (pos + 1)
+                            else find_ascii_class_bytes re bytes (pos + 1)
+                        if skip < 0 then
+                            done = true
+                            break
+                        pos = skip
+                    elif next == FLAT_MATCH_DEAD then
+                        last_match = pos + 1
+                        done = true
+                        break
+                    elif next == FLAT_DEAD then
+                        done = true
+                        break
+                    elif next == FLAT_QUIT then
+                        quit = true
+                        done = true
+                        break
+                    else
+                        last_match = pos + 1
+                        if stop_first then
+                            done = true
+                            break
+                        fstate = ((- next) as i64) &&& 65280
+                        pos = pos + 1
+            while !done && pos < n do
+                if state == start_row && last_match < 0 then
+                    if use_sr then
+                        let skip = skip_start_ranges_32 re.sr_count re.sr_lo0 re.sr_hi0 re.sr_span0 re.sr_lo1 re.sr_hi1 re.sr_span1 re.sr_lo2 re.sr_hi2 re.sr_span2 bytes pos
+                        if skip < 0 then break
+                        pos = skip
+                    elif use_cls_pre then
+                        let skip = find_ascii_class_bytes re bytes pos
+                        if skip < 0 then break
+                        pos = skip
                 let b = bytes[pos] as i64
                 let cls = re.dfa_byte_class[b]
                 let mut entry = dfa.trans[state + cls]
                 if entry == DFA_UNKNOWN then
-                    entry = dfa_compute_trans (ref re.fwd_bnfa) (ref re.fwd_bclasses) dfa state cls re.dfa_class_rep[cls]
+                    entry = dfa_compute_trans (ref re.fwd_bnfa) (ref re.fwd_bclasses) (ref re.dfa_byte_class) dfa state cls re.dfa_class_rep[cls]
                 if entry > 0 then
                     if (entry &&& 1) != 0 then
                         last_match = pos + 1
@@ -3387,12 +4784,58 @@ private def lazy_fwd_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own
             let mut pos = start
             let mut alive = state > 0
             let mut quit = false
+            if alive && dfa.use_flat && dfa.flat_trans.length >= FLAT_LAZY_SIZE then
+                let mut fstate = (state / dfa.stride) <<< 8
+                while alive && dfa.use_flat && pos < n do
+                    let ftrans = ref dfa.flat_trans
+                    if ftrans.length >= FLAT_LAZY_SIZE then
+                        while pos >= 0 && pos < bytes.length do
+                            let next = ftrans[(fstate ||| (bytes[pos] as i64)) &&& FLAT_LAZY_MASK]
+                            if Bool.unlikely (next < 0i32) then break
+                            fstate = next as i64
+                            pos = pos + 1
+                    if pos >= n then
+                        state = (fstate >>> 8) * dfa.stride
+                        break
+                    let b = bytes[pos] as i64
+                    let mut next = dfa.flat_trans[(fstate ||| b) &&& FLAT_LAZY_MASK]
+                    if next == FLAT_UNCOMPILED then
+                        let srow = (fstate >>> 8) * dfa.stride
+                        let cls = re.dfa_byte_class[b]
+                        let _e = dfa_compute_trans (ref re.fwd_bnfa) (ref re.fwd_bclasses) (ref re.dfa_byte_class) dfa srow cls re.dfa_class_rep[cls]
+                        if !dfa.use_flat then
+                            state = srow
+                            break
+                        next = dfa.flat_trans[(fstate ||| b) &&& FLAT_LAZY_MASK]
+                    if next >= 0i32 then
+                        fstate = next as i64
+                        pos = pos + 1
+                    elif next == FLAT_MATCH_DEAD then
+                        last_match = pos
+                        alive = false
+                        break
+                    elif next == FLAT_DEAD then
+                        alive = false
+                        break
+                    elif next == FLAT_QUIT then
+                        quit = true
+                        alive = false
+                        break
+                    else
+                        last_match = pos
+                        if stop_first then
+                            alive = false
+                            break
+                        fstate = ((- next) as i64) &&& 65280
+                        pos = pos + 1
+                if alive && dfa.use_flat then
+                    state = (fstate >>> 8) * dfa.stride
             while alive && pos < n do
                 let b = bytes[pos] as i64
                 let cls = re.dfa_byte_class[b]
                 let mut entry = dfa.trans[state + cls]
                 if entry == DFA_UNKNOWN then
-                    entry = dfa_compute_trans (ref re.fwd_bnfa) (ref re.fwd_bclasses) dfa state cls re.dfa_class_rep[cls]
+                    entry = dfa_compute_trans (ref re.fwd_bnfa) (ref re.fwd_bclasses) (ref re.dfa_byte_class) dfa state cls re.dfa_class_rep[cls]
                 if entry > 0 then
                     if (entry &&& 1) != 0 then
                         last_match = pos
@@ -3420,6 +4863,7 @@ private def lazy_fwd_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own
             else (last_match, scanned)
 
 private def lazy_rev_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own i64 -> own i64 -> i64 = \re dfa bytes search_start end_pos ->
+    let n = bytes.length
     if dfa.mode == 1 then
         let start_row = dfa.start_anchored[0]
         let mut best = if dfa.start_match[0] == 1 then end_pos else -1
@@ -3428,13 +4872,53 @@ private def lazy_rev_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own
             let mut state = start_row
             let mut pos = end_pos
             let mut quit = false
-            while pos > search_start do
+            let mut done = false
+            if dfa.use_flat && dfa.flat_trans.length >= FLAT_LAZY_SIZE then
+                let mut fstate = (start_row / dfa.stride) <<< 8
+                while !done && dfa.use_flat && pos > search_start do
+                    let rtrans = ref dfa.flat_trans
+                    if rtrans.length >= FLAT_LAZY_SIZE then
+                        while pos > search_start && pos <= bytes.length do
+                            let next = rtrans[(fstate ||| (bytes[pos - 1] as i64)) &&& FLAT_LAZY_MASK]
+                            if Bool.unlikely (next < 0i32) then break
+                            fstate = next as i64
+                            pos = pos - 1
+                    if pos <= search_start then
+                        done = true
+                        break
+                    let b = bytes[pos - 1] as i64
+                    let mut next = dfa.flat_trans[(fstate ||| b) &&& FLAT_LAZY_MASK]
+                    if next == FLAT_UNCOMPILED then
+                        let srow = (fstate >>> 8) * dfa.stride
+                        let cls = re.dfa_byte_class[b]
+                        let _e = dfa_compute_trans (ref re.rev_bnfa) (ref re.rev_bclasses) (ref re.dfa_byte_class) dfa srow cls re.dfa_class_rep[cls]
+                        if !dfa.use_flat then
+                            state = srow
+                            break
+                        next = dfa.flat_trans[(fstate ||| b) &&& FLAT_LAZY_MASK]
+                    pos = pos - 1
+                    if next >= 0i32 then fstate = next as i64
+                    elif next == FLAT_MATCH_DEAD then
+                        best = pos
+                        done = true
+                        break
+                    elif next == FLAT_DEAD then
+                        done = true
+                        break
+                    elif next == FLAT_QUIT then
+                        quit = true
+                        done = true
+                        break
+                    else
+                        best = pos
+                        fstate = ((- next) as i64) &&& 65280
+            while !done && pos > search_start do
                 pos = pos - 1
                 let b = bytes[pos] as i64
                 let cls = re.dfa_byte_class[b]
                 let mut entry = dfa.trans[state + cls]
                 if entry == DFA_UNKNOWN then
-                    entry = dfa_compute_trans (ref re.rev_bnfa) (ref re.rev_bclasses) dfa state cls re.dfa_class_rep[cls]
+                    entry = dfa_compute_trans (ref re.rev_bnfa) (ref re.rev_bclasses) (ref re.dfa_byte_class) dfa state cls re.dfa_class_rep[cls]
                 if entry > 0 then
                     if (entry &&& 1) != 0 then best = pos
                     state = entry >>> 1
@@ -3460,7 +4944,7 @@ private def lazy_rev_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own
                 let cls = re.dfa_byte_class[b]
                 let mut entry = dfa.trans[state + cls]
                 if entry == DFA_UNKNOWN then
-                    entry = dfa_compute_trans (ref re.rev_bnfa) (ref re.rev_bclasses) dfa state cls re.dfa_class_rep[cls]
+                    entry = dfa_compute_trans (ref re.rev_bnfa) (ref re.rev_bclasses) (ref re.dfa_byte_class) dfa state cls re.dfa_class_rep[cls]
                 if entry > 0 then
                     if (entry &&& 1) != 0 then best = pos
                     state = entry >>> 1
@@ -3502,7 +4986,8 @@ private def empty_lazy_dfa :: unit -> LazyDfa = \_ -> LazyDfa {
     state_keys: Vec.empty(), hash_slots: [], hash_mask: 0,
     seen_mark: [], seen_gen: 0,
     stack: [], stack_top: 0, closed: [], closed_len: 0, next_pcs: [], next_pcs_len: 0,
-    start_unanchored: [], start_anchored: [], start_match: []
+    start_unanchored: [], start_anchored: [], start_match: [],
+    use_flat: false, mark_start_skip: false, start_u_sid: -1, flat_trans: []
 }
 
 private def empty_search_cache :: unit -> SearchCache = \_ -> SearchCache {
@@ -3516,7 +5001,8 @@ private def empty_search_cache :: unit -> SearchCache = \_ -> SearchCache {
 private def ensure_fwd_lazy :: ref Regex -> ref mut SearchCache -> own bool -> own bool -> bool = \re cache need_unanchored need_anchored ->
     if cache.has_fwd then true
     else
-        let mut d = lazy_dfa_new re.dfa_mode re.dfa_stride false re.dfa_quit_non_ascii (re.fwd_bnfa.length / 4) LAZY_DFA_MAX_STATES (LAZY_DFA_MAX_STATES * re.dfa_stride + re.dfa_stride)
+        let mark_skip = re.dfa_mode == 1 && need_unanchored && (re.sr_count > 0 || re.pre_kind == PRE_ASCII_FIRST_CLASS)
+        let mut d = lazy_dfa_new re.dfa_mode re.dfa_stride false re.dfa_quit_non_ascii (re.fwd_bnfa.length / 4) LAZY_DFA_MAX_STATES (LAZY_DFA_MAX_STATES * re.dfa_stride + re.dfa_stride) true mark_skip
         let ok = dfa_init_starts (ref re.fwd_bnfa) (ref mut d) need_unanchored need_anchored
         cache.fwd = d
         cache.has_fwd = ok
@@ -3525,7 +5011,7 @@ private def ensure_fwd_lazy :: ref Regex -> ref mut SearchCache -> own bool -> o
 private def ensure_rev_lazy :: ref Regex -> ref mut SearchCache -> bool = \re cache ->
     if cache.has_rev then true
     else
-        let mut d = lazy_dfa_new re.dfa_mode re.dfa_stride true re.dfa_quit_non_ascii (re.rev_bnfa.length / 4) LAZY_DFA_MAX_STATES (LAZY_DFA_MAX_STATES * re.dfa_stride + re.dfa_stride)
+        let mut d = lazy_dfa_new re.dfa_mode re.dfa_stride true re.dfa_quit_non_ascii (re.rev_bnfa.length / 4) LAZY_DFA_MAX_STATES (LAZY_DFA_MAX_STATES * re.dfa_stride + re.dfa_stride) true false
         let ok = dfa_init_starts (ref re.rev_bnfa) (ref mut d) false true
         cache.rev = d
         cache.has_rev = ok
@@ -3551,7 +5037,132 @@ private def run_rev_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -> 
     elif ensure_rev_lazy re cache then lazy_rev_bytes re (ref mut cache.rev) bytes search_start end_pos
     else DFA_QUIT
 
-// ---- D27: Unified Fast Engine for `[ubyte]` / `utf8string` ----
+// ---- D34 Phase 4: Anchored One-Pass Capture DFA Execution ----
+
+private def apply_op_saves :: own i64u -> own i64 -> ref mut [i64..] -> unit = \packed pos slots ->
+    let mut p = packed
+    while p != 0i64u do
+        let s = ((p &&& 255i64u) as i64) - 1
+        Array.write s pos slots
+        p = p >>> 8
+
+/// Runs the anchored One-Pass capture DFA over `bytes[start_pos ..< limit_end]` with zero heap
+/// allocations and zero thread queues. Returns `(status, bytes_read)` where `status` is `1` (matched,
+/// all slots written to `out_slots`), `0` (definitively no match, ASCII only), or `-1` (bailed on a
+/// non-ASCII byte `>= 128`, caller falls back to PR89 bounded PikeVM).
+private def onepass_exec_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own i64 -> ref mut [i64..] -> (i64 * i64) = \re bytes start_pos limit_end out_slots ->
+    let nslots = 2 * (re.groups + 1)
+    let mut work: [i64; 32] = FixedArray.init (\_ -> -1)
+    let mut i = 0
+    while i < nslots do
+        Array.write i (- 1) out_slots
+        i = i + 1
+    work[0] = start_pos
+    let mut matched = false
+    let mut sid = 0
+    let mut pos = start_pos
+    let mut status = 0
+    let mut running = true
+    while running && pos < limit_end do
+        if re.op_has_match[sid] != 0uy then
+            let mut k = 0
+            while k < nslots do
+                Array.write k work[k] out_slots
+                k = k + 1
+            Array.write 1 pos out_slots
+            let ms = re.op_match_saves[sid]
+            if ms != 0i64u then apply_op_saves ms pos out_slots
+            matched = true
+            if re.op_match_wins[sid] != 0uy then
+                status = 1
+                running = false
+                break
+        let b = bytes[pos]
+        if b >= 128uy then
+            status = -1
+            running = false
+            break
+        let entry = re.op_table[(sid <<< 7) ||| (b as i64)]
+        let next_sid = (entry &&& 65535i64u) as i64
+        if next_sid == ONEPASS_DEAD then
+            status = if matched then 1 else 0
+            running = false
+            break
+        let saves = entry >>> 16
+        if saves != 0i64u then apply_op_saves saves pos (ref mut work[0 ..< nslots])
+        sid = next_sid
+        pos = pos + 1
+    if running then
+        if re.op_has_match[sid] != 0uy then
+            let mut k = 0
+            while k < nslots do
+                Array.write k work[k] out_slots
+                k = k + 1
+            Array.write 1 pos out_slots
+            let ms = re.op_match_saves[sid]
+            if ms != 0i64u then apply_op_saves ms pos out_slots
+            matched = true
+        status = if matched then 1 else 0
+    (status, pos - start_pos)
+
+/// Anchored One-Pass capture DFA over UTF-16 `text[start_pos ..< limit_end]`, sharing the same
+/// 128-wide ASCII table (bails cleanly on any code unit `>= 128`).
+private def onepass_exec_utf16 :: ref Regex -> ref string -> own i64 -> own i64 -> ref mut [i64..] -> (i64 * i64) = \re text start_pos limit_end out_slots ->
+    let nslots = 2 * (re.groups + 1)
+    let mut work: [i64; 32] = FixedArray.init (\_ -> -1)
+    let mut i = 0
+    while i < nslots do
+        Array.write i (- 1) out_slots
+        i = i + 1
+    work[0] = start_pos
+    let mut matched = false
+    let mut sid = 0
+    let mut pos = start_pos
+    let mut status = 0
+    let mut running = true
+    while running && pos < limit_end do
+        if re.op_has_match[sid] != 0uy then
+            let mut k = 0
+            while k < nslots do
+                Array.write k work[k] out_slots
+                k = k + 1
+            Array.write 1 pos out_slots
+            let ms = re.op_match_saves[sid]
+            if ms != 0i64u then apply_op_saves ms pos out_slots
+            matched = true
+            if re.op_match_wins[sid] != 0uy then
+                status = 1
+                running = false
+                break
+        let u = text[pos] as i64
+        if u >= 128 then
+            status = -1
+            running = false
+            break
+        let entry = re.op_table[(sid <<< 7) ||| u]
+        let next_sid = (entry &&& 65535i64u) as i64
+        if next_sid == ONEPASS_DEAD then
+            status = if matched then 1 else 0
+            running = false
+            break
+        let saves = entry >>> 16
+        if saves != 0i64u then apply_op_saves saves pos (ref mut work[0 ..< nslots])
+        sid = next_sid
+        pos = pos + 1
+    if running then
+        if re.op_has_match[sid] != 0uy then
+            let mut k = 0
+            while k < nslots do
+                Array.write k work[k] out_slots
+                k = k + 1
+            Array.write 1 pos out_slots
+            let ms = re.op_match_saves[sid]
+            if ms != 0i64u then apply_op_saves ms pos out_slots
+            matched = true
+        status = if matched then 1 else 0
+    (status, pos - start_pos)
+
+// ---- D27/D34: Unified Fast Engine for `[ubyte]` / `utf8string` ----
 
 private def pike_find_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 * i64) = \re bytes start ->
     let empty_u16 = ""
@@ -3584,11 +5195,8 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
         while scan <= n - m do
             let pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
             if pos < 0 then break
-            let prev_sc = before_bytes bytes pos
-            let next_h = scalar_bytes bytes (pos + m)
-            let next_sc = if next_h < 0 then -1 else next_h / 8
-            let left_ok = (prev_sc >= 0 && in_class re wcls prev_sc) != first_is_w
-            let right_ok = (next_sc >= 0 && in_class re wcls next_sc) != last_is_w
+            let left_ok = byte_is_word_before re wcls bytes pos != first_is_w
+            let right_ok = byte_is_word_at re wcls bytes (pos + m) != last_is_w
             if left_ok && right_ok then
                 res_s = pos
                 res_e = pos + m
@@ -3712,22 +5320,62 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
                 break
         if need_pike then pike_find_bytes re bytes lit_scan else (res_s, res_e)
     elif re.dfa_mode == 0 then
-        // No Byte DFA: still apply PRE_INNER_LITERAL / PRE_LITERAL_PREFIX quick rejection before PikeVM!
-        if re.pre_kind == PRE_INNER_LITERAL || re.pre_kind == PRE_LITERAL_PREFIX then
+        // No Byte DFA: still apply PRE_INNER_LITERAL / PRE_LITERAL_PREFIX / PRE_MULTI_LITERAL_PREFIX quick rejection!
+        if re.pre_kind == PRE_LITERAL_PREFIX && re.op_ok then
+            let mut slots: [i64; 32] = FixedArray.init (\_ -> -1)
+            let mut scan = start
+            let mut res_s = -1
+            let mut res_e = -1
+            let mut scanned = 0
+            let mut need_pike = false
+            while scan <= n - re.fast_lit_utf8.length do
+                let cand = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
+                if cand < 0 then break
+                match onepass_exec_bytes re bytes cand n (ref mut slots[0 ..< 2 * (re.groups + 1)]) with
+                | (st, rd) ->
+                    if st == 1 then
+                        res_s = slots[0]
+                        res_e = slots[1]
+                        break
+                    elif st < 0 then
+                        scan = cand
+                        need_pike = true
+                        break
+                    let h = scalar_bytes bytes cand
+                    scan = cand + (if h < 0 then 1 else h % 8)
+                    scanned = scanned + rd + 1
+                    if scanned > (cand - start) * 2 + 256 then
+                        need_pike = true
+                        break
+            if need_pike then pike_find_bytes re bytes scan else (res_s, res_e)
+        elif re.pre_kind == PRE_INNER_LITERAL || re.pre_kind == PRE_LITERAL_PREFIX then
             let hit = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes start
             if hit < 0 then (-1, -1)
             elif re.pre_kind == PRE_LITERAL_PREFIX then pike_find_bytes re bytes hit
             else pike_find_bytes re bytes start
+        elif re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
+            let hit = find_multi_prefix_cand_bytes re bytes start
+            if hit < 0 then (-1, -1)
+            else pike_find_bytes re bytes hit
         else pike_find_bytes re bytes start
     else
         // Tier 1 Byte DFA (with Tier 0 prefilter acceleration!).
         if re.dfa_anchored then
             if start > 0 then (-1, -1)
             else
-                let end_p = run_fwd_bytes re cache bytes 0 true false
-                if end_p == DFA_QUIT then pike_find_bytes re bytes 0
-                elif end_p < 0 then (-1, -1)
-                else (0, end_p)
+                if re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
+                    let hit = find_multi_prefix_cand_bytes re bytes 0
+                    if hit != 0 then (-1, -1)
+                    else
+                        let end_p = run_fwd_bytes re cache bytes 0 true false
+                        if end_p == DFA_QUIT then pike_find_bytes re bytes 0
+                        elif end_p < 0 then (-1, -1)
+                        else (0, end_p)
+                else
+                    let end_p = run_fwd_bytes re cache bytes 0 true false
+                    if end_p == DFA_QUIT then pike_find_bytes re bytes 0
+                    elif end_p < 0 then (-1, -1)
+                    else (0, end_p)
         elif re.pre_kind == PRE_LITERAL_PREFIX then
             let mut scan = start
             let mut res_s = -1
@@ -3754,36 +5402,33 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
                     break
             if need_pike then pike_find_bytes re bytes scan else (res_s, res_e)
         elif re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
-            let aoff = re.mlit_anchor_off
-            let scan_end = n - re.mlit_min_len + aoff + 1
-            let mut scan = start + aoff
+            let mut scan = start
             let mut res_s = -1
             let mut res_e = -1
             let mut scanned = 0
             let mut need_pike = false
             let mut need_unanchored = false
             let mut fallback_from = start
-            while scan < scan_end do
-                let hit = find_any_byte_in (ref re.mlit_anchors) bytes scan scan_end
-                if hit < 0 then break
-                let cand = hit - aoff
-                if match_multi_at_bytes re bytes cand > 0 then
-                    let end_p = run_fwd_bytes re cache bytes cand true false
-                    if end_p == DFA_QUIT then
-                        need_pike = true
-                        fallback_from = cand
-                        break
-                    elif end_p >= 0 then
-                        res_s = cand
-                        res_e = end_p
-                        break
-                    scanned = scanned + cache.last_scanned + 1
-                    if scanned > (cand - start) * 2 + 256 then
-                        let h = scalar_bytes bytes cand
-                        fallback_from = cand + (if h < 0 then 1 else h % 8)
-                        need_unanchored = true
-                        break
-                scan = hit + 1
+            while scan <= n - re.mlit_min_len do
+                let cand = find_multi_prefix_cand_bytes re bytes scan
+                if cand < 0 then break
+                let end_p = run_fwd_bytes re cache bytes cand true false
+                if end_p == DFA_QUIT then
+                    need_pike = true
+                    fallback_from = cand
+                    break
+                elif end_p >= 0 then
+                    res_s = cand
+                    res_e = end_p
+                    break
+                let h = scalar_bytes bytes cand
+                let next_scan = cand + (if h < 0 then 1 else h % 8)
+                scanned = scanned + cache.last_scanned + 1
+                if scanned > (cand - start) * 2 + 256 then
+                    fallback_from = next_scan
+                    need_unanchored = true
+                    break
+                scan = next_scan
             if need_pike then pike_find_bytes re bytes fallback_from
             elif need_unanchored then
                 let end_p = run_fwd_bytes re cache bytes fallback_from false false
@@ -3827,8 +5472,14 @@ private def fast_is_match_bytes :: ref Regex -> ref [ubyte] -> bool = \re bytes 
         let mut cache = empty_search_cache ()
         match fast_find_bytes re (ref mut cache) bytes 0 with | (s, _) -> s >= 0
     elif re.dfa_mode == 0 then
-        if re.pre_kind == PRE_INNER_LITERAL || re.pre_kind == PRE_LITERAL_PREFIX then
+        if re.pre_kind == PRE_LITERAL_PREFIX && re.op_ok then
+            let mut cache = empty_search_cache ()
+            match fast_find_bytes re (ref mut cache) bytes 0 with | (s, _) -> s >= 0
+        elif re.pre_kind == PRE_INNER_LITERAL || re.pre_kind == PRE_LITERAL_PREFIX then
             if find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes 0 < 0 then false
+            else pike_is_match_bytes re bytes
+        elif re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
+            if find_multi_prefix_cand_bytes re bytes 0 < 0 then false
             else pike_is_match_bytes re bytes
         else pike_is_match_bytes re bytes
     else
@@ -3862,30 +5513,84 @@ private def fast_find_all_bytes_into :: ref Regex -> ref [ubyte] -> ref mut Vec<
                 elif last >= n then more = false
                 else start = last + scalar_bytes bytes last % 8
 
-private def fast_captures_bytes :: ref Regex -> ref [ubyte] -> Maybe<[(i64 * i64)]> = \re bytes ->
-    let mut cache = empty_search_cache ()
-    match fast_find_bytes re (ref mut cache) bytes 0 with
-    | (first, last) ->
-        if first < 0 then Maybe.None
-        elif re.groups == 0 then Maybe.Some [(first, last)]
-        else
-            let empty_u16 = ""
-            let mut ws = capture_workspace re
-            let mut log: Vec<i64> = Vec.empty()
-            let mut scratch: Vec<i64> = Vec.empty()
-            if capture re (ref empty_u16) bytes true (ref mut ws) (ref mut log) (ref mut scratch) first last then
-                let out_base = 1 + 7 * (re.code.length / 3)
-                let mut out: Vec<(i64 * i64)> = Vec.with_cap (re.groups + 1)
-                let mut g = 0
-                while g <= re.groups do
-                    let a = ws[out_base + 2 * g]
-                    let b = ws[out_base + 2 * g + 1]
-                    Vec.push_mut (if a < 0 || b < 0 then (-1, -1) else (a, b)) (ref mut out)
-                    g = g + 1
-                Maybe.Some (Vec.to_array out)
-            else Maybe.None
+private def slots_to_pairs :: ref [i64] -> own i64 -> [(i64 * i64)] = \slots groups ->
+    let mut out: Vec<(i64 * i64)> = Vec.with_cap (groups + 1)
+    let mut g = 0
+    while g <= groups do
+        let a = slots[2 * g]
+        let b = slots[2 * g + 1]
+        Vec.push_mut (if a < 0 || b < 0 then (-1, -1) else (a, b)) (ref mut out)
+        g = g + 1
+    Vec.to_array out
 
-// ---- D27: Unified Fast Engine for UTF-16 `string` ----
+private def fast_captures_bytes :: ref Regex -> ref [ubyte] -> Maybe<[(i64 * i64)]> = \re bytes ->
+    let n = bytes.length
+    // D34 Phase 4 direct single-pass: PRE_LITERAL_PREFIX + One-Pass capture DFA finds and captures
+    // in one scan with zero PikeVM workspace or thread-queue allocations.
+    if re.op_ok && re.fast_kind == FAST_NONE && !re.anchored && re.pre_kind == PRE_LITERAL_PREFIX then
+        let nslots = 2 * (re.groups + 1)
+        let mut slots: [i64; 32] = FixedArray.init (\_ -> -1)
+        let mut scan = 0
+        let mut scanned = 0
+        let mut fallback_from = -1
+        let mut found = false
+        while scan <= n - re.fast_lit_utf8.length do
+            let cand = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
+            if cand < 0 then break
+            match onepass_exec_bytes re bytes cand n (ref mut slots[0 ..< nslots]) with
+            | (st, rd) ->
+                if st == 1 then
+                    found = true
+                    break
+                elif st < 0 then
+                    fallback_from = cand
+                    break
+                let h = scalar_bytes bytes cand
+                scan = cand + (if h < 0 then 1 else h % 8)
+                scanned = scanned + rd + 1
+                if scanned > cand * 2 + 256 then
+                    fallback_from = scan
+                    break
+        if found then Maybe.Some (slots_to_pairs (ref slots[0 ..< nslots]) re.groups)
+        elif fallback_from < 0 then Maybe.None
+        else
+            let mut cache = empty_search_cache ()
+            match fast_find_bytes re (ref mut cache) bytes fallback_from with
+            | (first, last) ->
+                if first < 0 then Maybe.None
+                else
+                    let empty_u16 = ""
+                    let mut ws = capture_workspace re
+                    let mut log: Vec<i64> = Vec.empty()
+                    let mut scratch: Vec<i64> = Vec.empty()
+                    if capture re (ref empty_u16) bytes true (ref mut ws) (ref mut log) (ref mut scratch) first last then
+                        let out_base = 1 + 7 * (re.code.length / 3)
+                        Maybe.Some (slots_to_pairs (ref ws[out_base ..< out_base + nslots]) re.groups)
+                    else Maybe.None
+    else
+        let mut cache = empty_search_cache ()
+        match fast_find_bytes re (ref mut cache) bytes 0 with
+        | (first, last) ->
+            if first < 0 then Maybe.None
+            elif re.groups == 0 then Maybe.Some [(first, last)]
+            else
+                let nslots = 2 * (re.groups + 1)
+                if re.op_ok then
+                    let mut slots: [i64; 32] = FixedArray.init (\_ -> -1)
+                    match onepass_exec_bytes re bytes first last (ref mut slots[0 ..< nslots]) with
+                    | (st, _) ->
+                        if st == 1 && slots[0] == first && slots[1] == last then
+                            return Maybe.Some (slots_to_pairs (ref slots[0 ..< nslots]) re.groups)
+                let empty_u16 = ""
+                let mut ws = capture_workspace re
+                let mut log: Vec<i64> = Vec.empty()
+                let mut scratch: Vec<i64> = Vec.empty()
+                if capture re (ref empty_u16) bytes true (ref mut ws) (ref mut log) (ref mut scratch) first last then
+                    let out_base = 1 + 7 * (re.code.length / 3)
+                    Maybe.Some (slots_to_pairs (ref ws[out_base ..< out_base + nslots]) re.groups)
+                else Maybe.None
+
+// ---- D27/D34: Unified Fast Engine for UTF-16 `string` ----
 
 private def utf16_match_at :: ref string -> ref string -> own i64 -> bool = \needle text pos ->
     if pos + needle.length > text.length then false
@@ -3893,6 +5598,180 @@ private def utf16_match_at :: ref string -> ref string -> own i64 -> bool = \nee
         let mut i = 0
         while i < needle.length && needle[i] == text[pos + i] do i = i + 1
         i == needle.length
+
+/// Verifies UTF-16 multi-literal candidates matching `bmask` at `cand` in exact leftmost-first
+/// alternation order, checking optional `\b` / `(?m)^` / `\A` boundaries. Returns matched UTF-16 length or `-1`.
+private def verify_multi_at_utf16 :: ref Regex -> ref string -> own i64 -> own ubyte -> i64 = \re text cand bmask ->
+    let n = text.length
+    if cand < 0 || cand >= n || bmask == 0uy then -1
+    elif re.mlit_start_anchored && cand != 0 then -1
+    elif re.mlit_line_start && cand > 0 && text[cand - 1] != 10i16u then -1
+    elif is_low (text[cand] as i64) && cand > 0 && is_high (text[cand - 1] as i64) then -1
+    else
+        let check_wl = re.mlit_word_left
+        let check_wr = re.mlit_word_right
+        let wcls = re.fast_word_class
+        let prev_w = if check_wl then u16_is_word_before re wcls text cand else false
+        let count = re.mlit_u16.length
+        let mut matched_len = -1
+        if count <= 8 then
+            let mut bits: i32u = bmask as i32u
+            while bits != 0i32u do
+                let lid = Int.trailing_zeros bits
+                if lid < count then
+                    let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0uy))
+                    if l_ok && utf16_match_at (ref re.mlit_u16[lid]) text cand then
+                        let l = re.mlit_u16[lid].length
+                        let r_ok = !check_wr || (u16_is_word_at re wcls text (cand + l) != (re.mlit_last_w[lid] != 0uy))
+                        if r_ok then
+                            matched_len = l
+                            break
+                bits = bits &&& (bits - 1i32u)
+        elif (bmask &&& (bmask - 1uy)) == 0uy then
+            let bk = Int.trailing_zeros (bmask as i32u)
+            let boff = re.mlit_bucket_off[bk]
+            let blen = re.mlit_bucket_len[bk]
+            let mut idx = 0
+            while idx < blen do
+                let lid = re.mlit_bucket_ids[boff + idx]
+                let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0uy))
+                if l_ok && utf16_match_at (ref re.mlit_u16[lid]) text cand then
+                    let l = re.mlit_u16[lid].length
+                    let r_ok = !check_wr || (u16_is_word_at re wcls text (cand + l) != (re.mlit_last_w[lid] != 0uy))
+                    if r_ok then
+                        matched_len = l
+                        break
+                idx = idx + 1
+        else
+            let mut lid = 0
+            while lid < count do
+                if (bmask &&& ((1 <<< (lid &&& 7)) as ubyte)) != 0uy then
+                    let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0uy))
+                    if l_ok && utf16_match_at (ref re.mlit_u16[lid]) text cand then
+                        let l = re.mlit_u16[lid].length
+                        let r_ok = !check_wr || (u16_is_word_at re wcls text (cand + l) != (re.mlit_last_w[lid] != 0uy))
+                        if r_ok then
+                            matched_len = l
+                            break
+                lid = lid + 1
+        matched_len
+
+private def u16_teddy_mask_at :: ref Regex -> ref string -> own i64 -> ubyte = \re text pos ->
+    let u = text[pos] as i64
+    let lo = u &&& 255
+    let hi = (u >>> 8) &&& 255
+    let m0 = re.mlit_u16_lo0[lo &&& 15] &&& re.mlit_u16_hi0[lo >>> 4]
+    if m0 != 0uy then m0 &&& re.mlit_u16_lo1[hi &&& 15] &&& re.mlit_u16_hi1[hi >>> 4]
+    else 0uy
+
+/// D34 Phase 1: 16-bit SIMD prefilter for UTF-16 `FAST_MULTI_LITERAL` and `PRE_MULTI_LITERAL_PREFIX`.
+/// Uses `i16ux8` direct equality for <= 8 distinct first code units and `i8ux16` 16-bit nibble Teddy
+/// for > 8 distinct first code units, preserving exact leftmost-first alternation order.
+private def find_multi_lit_utf16 :: ref Regex -> ref string -> own i64 -> (i64 * i64) = \re text start ->
+    let n = text.length
+    if re.mlit_u16_min_len <= 0 || start < 0 || re.mlit_u16_min_len > n - start then (-1, -1)
+    elif re.mlit_start_anchored then
+        if start != 0 then (-1, -1)
+        else
+            let bmask = u16_teddy_mask_at re text 0
+            let mlen = verify_multi_at_utf16 re text 0 bmask
+            if mlen > 0 then (0, mlen) else (-1, -1)
+    else
+        let scan_end = n - re.mlit_u16_min_len + 1
+        let mut pos = start
+        let mut res_s = -1
+        let mut res_e = -1
+        let k = re.mlit_u16_anchors.length
+        if k >= 1 && k <= 8 && pos + 8 <= scan_end then
+            let a0 = re.mlit_u16_anchors[0]
+            let a1 = if k > 1 then re.mlit_u16_anchors[1] else a0
+            let a2 = if k > 2 then re.mlit_u16_anchors[2] else a0
+            let a3 = if k > 3 then re.mlit_u16_anchors[3] else a0
+            let a4 = if k > 4 then re.mlit_u16_anchors[4] else a0
+            let a5 = if k > 5 then re.mlit_u16_anchors[5] else a0
+            let a6 = if k > 6 then re.mlit_u16_anchors[6] else a0
+            let a7 = if k > 7 then re.mlit_u16_anchors[7] else a0
+            let v0: i16ux8 = Simd.splat a0
+            let v1: i16ux8 = Simd.splat a1
+            let v2: i16ux8 = Simd.splat a2
+            let v3: i16ux8 = Simd.splat a3
+            if k <= 4 then
+                while pos >= 0 && pos + 8 <= scan_end do
+                    let c: i16ux8 = Simd.of_lanes8 text[pos] text[pos + 1] text[pos + 2] text[pos + 3] text[pos + 4] text[pos + 5] text[pos + 6] text[pos + 7]
+                    let m: mask16x8 = Simd.eq c v0 ||| Simd.eq c v1 ||| Simd.eq c v2 ||| Simd.eq c v3
+                    let mut bits: i32u = Simd.to_bitmask m
+                    if Bool.unlikely (bits != 0i32u) then
+                        while bits != 0i32u do
+                            let lane = Int.trailing_zeros bits
+                            let cand = pos + lane
+                            let bmask = u16_teddy_mask_at re text cand
+                            let mlen = verify_multi_at_utf16 re text cand bmask
+                            if mlen > 0 then
+                                res_s = cand
+                                res_e = cand + mlen
+                                break
+                            bits = bits &&& (bits - 1i32u)
+                        if res_s >= 0 then break
+                    pos = pos + 8
+            else
+                let v4: i16ux8 = Simd.splat a4
+                let v5: i16ux8 = Simd.splat a5
+                let v6: i16ux8 = Simd.splat a6
+                let v7: i16ux8 = Simd.splat a7
+                while pos >= 0 && pos + 8 <= scan_end do
+                    let c: i16ux8 = Simd.of_lanes8 text[pos] text[pos + 1] text[pos + 2] text[pos + 3] text[pos + 4] text[pos + 5] text[pos + 6] text[pos + 7]
+                    let m0: mask16x8 = Simd.eq c v0 ||| Simd.eq c v1 ||| Simd.eq c v2 ||| Simd.eq c v3
+                    let m1: mask16x8 = Simd.eq c v4 ||| Simd.eq c v5 ||| Simd.eq c v6 ||| Simd.eq c v7
+                    let mut bits: i32u = Simd.to_bitmask (m0 ||| m1)
+                    if Bool.unlikely (bits != 0i32u) then
+                        while bits != 0i32u do
+                            let lane = Int.trailing_zeros bits
+                            let cand = pos + lane
+                            let bmask = u16_teddy_mask_at re text cand
+                            let mlen = verify_multi_at_utf16 re text cand bmask
+                            if mlen > 0 then
+                                res_s = cand
+                                res_e = cand + mlen
+                                break
+                            bits = bits &&& (bits - 1i32u)
+                        if res_s >= 0 then break
+                    pos = pos + 8
+        elif pos + 16 <= scan_end && re.mlit_u16_lo0.length >= 16 && re.mlit_u16_hi0.length >= 16 && re.mlit_u16_lo1.length >= 16 && re.mlit_u16_hi1.length >= 16 then
+            let vlo0: i8ux16 = Simd.load (ref re.mlit_u16_lo0) 0
+            let vhi0: i8ux16 = Simd.load (ref re.mlit_u16_hi0) 0
+            let vlo1: i8ux16 = Simd.load (ref re.mlit_u16_lo1) 0
+            let vhi1: i8ux16 = Simd.load (ref re.mlit_u16_hi1) 0
+            let mask0f: i8ux16 = Simd.splat 15uy
+            let zero: i8ux16 = Simd.splat 0uy
+            while pos >= 0 && pos + 16 <= scan_end do
+                let c_lo: i8ux16 = Simd.of_lanes16 (text[pos] as ubyte) (text[pos + 1] as ubyte) (text[pos + 2] as ubyte) (text[pos + 3] as ubyte) (text[pos + 4] as ubyte) (text[pos + 5] as ubyte) (text[pos + 6] as ubyte) (text[pos + 7] as ubyte) (text[pos + 8] as ubyte) (text[pos + 9] as ubyte) (text[pos + 10] as ubyte) (text[pos + 11] as ubyte) (text[pos + 12] as ubyte) (text[pos + 13] as ubyte) (text[pos + 14] as ubyte) (text[pos + 15] as ubyte)
+                let c_hi: i8ux16 = Simd.of_lanes16 ((text[pos] >>> 8i16u) as ubyte) ((text[pos + 1] >>> 8i16u) as ubyte) ((text[pos + 2] >>> 8i16u) as ubyte) ((text[pos + 3] >>> 8i16u) as ubyte) ((text[pos + 4] >>> 8i16u) as ubyte) ((text[pos + 5] >>> 8i16u) as ubyte) ((text[pos + 6] >>> 8i16u) as ubyte) ((text[pos + 7] >>> 8i16u) as ubyte) ((text[pos + 8] >>> 8i16u) as ubyte) ((text[pos + 9] >>> 8i16u) as ubyte) ((text[pos + 10] >>> 8i16u) as ubyte) ((text[pos + 11] >>> 8i16u) as ubyte) ((text[pos + 12] >>> 8i16u) as ubyte) ((text[pos + 13] >>> 8i16u) as ubyte) ((text[pos + 14] >>> 8i16u) as ubyte) ((text[pos + 15] >>> 8i16u) as ubyte)
+                let r0 = Simd.swizzle vlo0 (c_lo &&& mask0f) &&& Simd.swizzle vhi0 (c_lo >>> 4)
+                let r1 = Simd.swizzle vlo1 (c_hi &&& mask0f) &&& Simd.swizzle vhi1 (c_hi >>> 4)
+                let mut bits: i32u = Simd.to_bitmask (Simd.ne (r0 &&& r1) zero)
+                if Bool.unlikely (bits != 0i32u) then
+                    while bits != 0i32u do
+                        let lane = Int.trailing_zeros bits
+                        let cand = pos + lane
+                        let bmask = u16_teddy_mask_at re text cand
+                        let mlen = verify_multi_at_utf16 re text cand bmask
+                        if mlen > 0 then
+                            res_s = cand
+                            res_e = cand + mlen
+                            break
+                        bits = bits &&& (bits - 1i32u)
+                    if res_s >= 0 then break
+                pos = pos + 16
+        while res_s < 0 && pos < scan_end do
+            let bmask = u16_teddy_mask_at re text pos
+            if bmask != 0uy then
+                let mlen = verify_multi_at_utf16 re text pos bmask
+                if mlen > 0 then
+                    res_s = pos
+                    res_e = pos + mlen
+                    break
+            pos = pos + 1
+        (res_s, res_e)
 
 private def prev_kind_utf16 :: ref string -> own i64 -> own bool -> i64 = \text pos quit_non_ascii ->
     if pos <= 0 then 0
@@ -3919,14 +5798,14 @@ private def step_dfa_byte :: ref Regex -> ref mut SearchCache -> own bool -> own
         else
             let mut entry = cache.fwd.trans[state + cls]
             if entry == DFA_UNKNOWN then
-                entry = dfa_compute_trans (ref re.fwd_bnfa) (ref re.fwd_bclasses) (ref mut cache.fwd) state cls re.dfa_class_rep[cls]
+                entry = dfa_compute_trans (ref re.fwd_bnfa) (ref re.fwd_bclasses) (ref re.dfa_byte_class) (ref mut cache.fwd) state cls re.dfa_class_rep[cls]
             entry
     else
         if re.rev_eager then re.rev_trans[state + cls]
         else
             let mut entry = cache.rev.trans[state + cls]
             if entry == DFA_UNKNOWN then
-                entry = dfa_compute_trans (ref re.rev_bnfa) (ref re.rev_bclasses) (ref mut cache.rev) state cls re.dfa_class_rep[cls]
+                entry = dfa_compute_trans (ref re.rev_bnfa) (ref re.rev_bclasses) (ref re.dfa_byte_class) (ref mut cache.rev) state cls re.dfa_class_rep[cls]
             entry
 
 /// Feeds UTF-16 scalars of `text[start..]` as UTF-8 bytes directly through the forward Byte DFA.
@@ -4143,35 +6022,15 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
             match String.__find_from scan (ref re.fast_lit_utf16) text with
             | Maybe.None -> break
             | Maybe.Some pos ->
-                let prev_sc = before16 text pos
-                let next_h = scalar16 text (pos + m)
-                let next_sc = if next_h < 0 then -1 else next_h / 8
-                let left_ok = (prev_sc >= 0 && in_class re wcls prev_sc) != first_is_w
-                let right_ok = (next_sc >= 0 && in_class re wcls next_sc) != last_is_w
+                let left_ok = u16_is_word_before re wcls text pos != first_is_w
+                let right_ok = u16_is_word_at re wcls text (pos + m) != last_is_w
                 if left_ok && right_ok then
                     res_s = pos
                     res_e = pos + m
                     break
                 scan = pos + 1
         (res_s, res_e)
-    elif re.fast_kind == FAST_MULTI_LITERAL then
-        let count = re.mlit_u16.length
-        let mut pos = start
-        let mut res_s = -1
-        let mut res_e = -1
-        while pos < n && res_s < 0 do
-            let u = text[pos] as i64
-            if is_low u && pos > 0 && is_high (text[pos - 1] as i64) then pos = pos + 1
-            else
-                let mut idx = 0
-                while idx < count do
-                    if utf16_match_at (ref re.mlit_u16[idx]) text pos then
-                        res_s = pos
-                        res_e = pos + re.mlit_u16[idx].length
-                        break
-                    idx = idx + 1
-                if res_s < 0 then pos = pos + 1
-        (res_s, res_e)
+    elif re.fast_kind == FAST_MULTI_LITERAL then find_multi_lit_utf16 re text start
     elif re.fast_kind == FAST_ASCII_CLASS_PLUS then
         let min_c = re.fast_min
         let mut scan = start
@@ -4279,15 +6138,28 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
             | Maybe.Some hit ->
                 if re.pre_kind == PRE_LITERAL_PREFIX then pike_find_utf16 re text hit
                 else pike_find_utf16 re text start
+        elif re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
+            match find_multi_lit_utf16 re text start with
+            | (hit, _) -> if hit < 0 then (-1, -1) else pike_find_utf16 re text hit
         else pike_find_utf16 re text start
     else
         if re.dfa_anchored then
             if start > 0 then (-1, -1)
             else
-                let end_p = run_fwd_utf16 re cache text 0 true false
-                if end_p == DFA_QUIT then pike_find_utf16 re text 0
-                elif end_p < 0 then (-1, -1)
-                else (0, end_p)
+                if re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
+                    match find_multi_lit_utf16 re text 0 with
+                    | (hit, _) ->
+                        if hit != 0 then (-1, -1)
+                        else
+                            let end_p = run_fwd_utf16 re cache text 0 true false
+                            if end_p == DFA_QUIT then pike_find_utf16 re text 0
+                            elif end_p < 0 then (-1, -1)
+                            else (0, end_p)
+                else
+                    let end_p = run_fwd_utf16 re cache text 0 true false
+                    if end_p == DFA_QUIT then pike_find_utf16 re text 0
+                    elif end_p < 0 then (-1, -1)
+                    else (0, end_p)
         elif re.pre_kind == PRE_LITERAL_PREFIX then
             let mut scan = start
             let mut res_s = -1
@@ -4314,6 +6186,45 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
                         need_pike = true
                         break
             if need_pike then pike_find_utf16 re text scan else (res_s, res_e)
+        elif re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
+            let mut scan = start
+            let mut res_s = -1
+            let mut res_e = -1
+            let mut scanned = 0
+            let mut need_pike = false
+            let mut need_unanchored = false
+            let mut fallback_from = start
+            while scan <= n - re.mlit_u16_min_len do
+                let cand = match find_multi_lit_utf16 re text scan with | (s, _) -> s
+                if cand < 0 then break
+                let end_p = run_fwd_utf16 re cache text cand true false
+                if end_p == DFA_QUIT then
+                    need_pike = true
+                    fallback_from = cand
+                    break
+                elif end_p >= 0 then
+                    res_s = cand
+                    res_e = end_p
+                    break
+                let h = scalar16 text cand
+                let next_scan = cand + (if h < 0 then 1 else h % 8)
+                scanned = scanned + cache.last_scanned + 1
+                if scanned > (cand - start) * 2 + 256 then
+                    fallback_from = next_scan
+                    need_unanchored = true
+                    break
+                scan = next_scan
+            if need_pike then pike_find_utf16 re text fallback_from
+            elif need_unanchored then
+                let end_p = run_fwd_utf16 re cache text fallback_from false false
+                if end_p == DFA_QUIT then pike_find_utf16 re text fallback_from
+                elif end_p < 0 then (-1, -1)
+                else
+                    let st = run_rev_utf16 re cache text fallback_from end_p
+                    if st == DFA_QUIT then pike_find_utf16 re text fallback_from
+                    elif st < 0 then (-1, -1)
+                    else (st, end_p)
+            else (res_s, res_e)
         else
             if re.pre_kind == PRE_INNER_LITERAL then
                 match String.__find_from start (ref re.fast_lit_utf16) text with
@@ -4347,6 +6258,9 @@ private def fast_is_match_utf16 :: ref Regex -> ref string -> bool = \re text ->
         if re.pre_kind == PRE_INNER_LITERAL || re.pre_kind == PRE_LITERAL_PREFIX then
             if Maybe.is_none (ref (String.__find_from 0 (ref re.fast_lit_utf16) text)) then false
             else pike_is_match_utf16 re text
+        elif re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
+            match find_multi_lit_utf16 re text 0 with
+            | (s, _) -> if s < 0 then false else pike_is_match_utf16 re text
         else pike_is_match_utf16 re text
     else
         if re.pre_kind == PRE_INNER_LITERAL then
@@ -4355,7 +6269,7 @@ private def fast_is_match_utf16 :: ref Regex -> ref string -> bool = \re text ->
                 let mut cache = empty_search_cache ()
                 let res = run_fwd_utf16 re (ref mut cache) text 0 re.dfa_anchored true
                 if res == DFA_QUIT then pike_is_match_utf16 re text else res >= 0
-        elif re.pre_kind == PRE_LITERAL_PREFIX then
+        elif re.pre_kind == PRE_LITERAL_PREFIX || re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
             let mut cache = empty_search_cache ()
             match fast_find_utf16 re (ref mut cache) text 0 with | (s, _) -> s >= 0
         else
@@ -4385,20 +6299,20 @@ private def fast_captures_utf16 :: ref Regex -> ref string -> Maybe<[(i64 * i64)
         if first < 0 then Maybe.None
         elif re.groups == 0 then Maybe.Some [(first, last)]
         else
+            let nslots = 2 * (re.groups + 1)
+            if re.op_ok then
+                let mut slots: [i64; 32] = FixedArray.init (\_ -> -1)
+                match onepass_exec_utf16 re text first last (ref mut slots[0 ..< nslots]) with
+                | (st, _) ->
+                    if st == 1 && slots[0] == first && slots[1] == last then
+                        return Maybe.Some (slots_to_pairs (ref slots[0 ..< nslots]) re.groups)
             let empty_b: [ubyte] = []
             let mut ws = capture_workspace re
             let mut log: Vec<i64> = Vec.empty()
             let mut scratch: Vec<i64> = Vec.empty()
             if capture re text (ref empty_b) false (ref mut ws) (ref mut log) (ref mut scratch) first last then
                 let out_base = 1 + 7 * (re.code.length / 3)
-                let mut out: Vec<(i64 * i64)> = Vec.with_cap (re.groups + 1)
-                let mut g = 0
-                while g <= re.groups do
-                    let a = ws[out_base + 2 * g]
-                    let b = ws[out_base + 2 * g + 1]
-                    Vec.push_mut (if a < 0 || b < 0 then (-1, -1) else (a, b)) (ref mut out)
-                    g = g + 1
-                Maybe.Some (Vec.to_array out)
+                Maybe.Some (slots_to_pairs (ref ws[out_base ..< out_base + nslots]) re.groups)
             else Maybe.None
 
 private def template_needs_groups :: ref Vec<i64> -> own i64 -> bool = \parts groups ->
@@ -4531,8 +6445,10 @@ def replace_all :: ref Regex -> ref string -> ref string -> string = \re replace
     if mcount == 0 then strdup text
     else
         let needs_sub = template_needs_groups (ref parts) re.groups
+        let nslots = 2 * (re.groups + 1)
         let out_base = 1 + 7 * (re.code.length / 3)
-        let mut ws = if needs_sub then capture_workspace re else []
+        let mut op_slots: [i64; 32] = FixedArray.init (\_ -> -1)
+        let mut ws: [i64] = if needs_sub && !re.op_ok then capture_workspace re else []
         let mut log: Vec<i64> = Vec.empty()
         let mut scratch: Vec<i64> = Vec.empty()
         let empty_b: [ubyte] = []
@@ -4544,7 +6460,14 @@ def replace_all :: ref Regex -> ref string -> ref string -> string = \re replace
             | (m_first, m_last) ->
                 output = units output text start m_first
                 if needs_sub then
-                    let _ok = capture re text (ref empty_b) false (ref mut ws) (ref mut log) (ref mut scratch) m_first m_last
+                    let mut used_op = false
+                    if re.op_ok then
+                        match onepass_exec_utf16 re text m_first m_last (ref mut op_slots[0 ..< nslots]) with
+                        | (st, _) ->
+                            if st == 1 && op_slots[0] == m_first && op_slots[1] == m_last then used_op = true
+                    if !used_op then
+                        if ws.length == 0 then ws = capture_workspace re
+                        let _ok = capture re text (ref empty_b) false (ref mut ws) (ref mut log) (ref mut scratch) m_first m_last
                     let mut part = 0
                     while part < Vec.len (ref parts) do
                         if parts[part] == 0 then output = units output replacement parts[part + 1] parts[part + 2]
@@ -4552,8 +6475,8 @@ def replace_all :: ref Regex -> ref string -> ref string -> string = \re replace
                             let g = parts[part + 1]
                             if g == 0 then output = units output text m_first m_last
                             elif g <= re.groups then
-                                let gs = ws[out_base + 2 * g]
-                                let ge = ws[out_base + 2 * g + 1]
+                                let gs = if used_op then op_slots[2 * g] else ws[out_base + 2 * g]
+                                let ge = if used_op then op_slots[2 * g + 1] else ws[out_base + 2 * g + 1]
                                 if gs >= 0 && ge >= 0 then output = units output text gs ge
                         part = part + 3
                 else
@@ -4684,8 +6607,10 @@ def replace_all_utf8 :: ref Regex -> ref utf8string -> ref utf8string -> utf8str
     if mcount == 0 then Utf8String.clone text
     else
         let needs_sub = template_needs_groups (ref parts) re.groups
+        let nslots = 2 * (re.groups + 1)
         let out_base = 1 + 7 * (re.code.length / 3)
-        let mut ws = if needs_sub then capture_workspace re else []
+        let mut op_slots: [i64; 32] = FixedArray.init (\_ -> -1)
+        let mut ws: [i64] = if needs_sub && !re.op_ok then capture_workspace re else []
         let mut log: Vec<i64> = Vec.empty()
         let mut scratch: Vec<i64> = Vec.empty()
         let mut output: Vec<ubyte> = Vec.with_cap text.length
@@ -4696,7 +6621,14 @@ def replace_all_utf8 :: ref Regex -> ref utf8string -> ref utf8string -> utf8str
             | (m_first, m_last) ->
                 Vec.extend_slice (ref text_bytes[start ..< m_first]) (ref mut output)
                 if needs_sub then
-                    let _ok = capture re (ref empty_u16) text_bytes true (ref mut ws) (ref mut log) (ref mut scratch) m_first m_last
+                    let mut used_op = false
+                    if re.op_ok then
+                        match onepass_exec_bytes re text_bytes m_first m_last (ref mut op_slots[0 ..< nslots]) with
+                        | (st, _) ->
+                            if st == 1 && op_slots[0] == m_first && op_slots[1] == m_last then used_op = true
+                    if !used_op then
+                        if ws.length == 0 then ws = capture_workspace re
+                        let _ok = capture re (ref empty_u16) text_bytes true (ref mut ws) (ref mut log) (ref mut scratch) m_first m_last
                     let mut part = 0
                     while part < Vec.len (ref parts) do
                         if parts[part] == 0 then
@@ -4706,8 +6638,8 @@ def replace_all_utf8 :: ref Regex -> ref utf8string -> ref utf8string -> utf8str
                             if g == 0 then
                                 Vec.extend_slice (ref text_bytes[m_first ..< m_last]) (ref mut output)
                             elif g <= re.groups then
-                                let gs = ws[out_base + 2 * g]
-                                let ge = ws[out_base + 2 * g + 1]
+                                let gs = if used_op then op_slots[2 * g] else ws[out_base + 2 * g]
+                                let ge = if used_op then op_slots[2 * g + 1] else ws[out_base + 2 * g + 1]
                                 if gs >= 0 && ge >= 0 then
                                     Vec.extend_slice (ref text_bytes[gs ..< ge]) (ref mut output)
                         part = part + 3

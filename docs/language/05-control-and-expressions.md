@@ -1544,9 +1544,9 @@ Go の `context`（取り消しと期限）と `golang.org/x/sync/errgroup` に�
 
 ### Regex
 
-`Regex` は線形時間の正規表現です。`Regex.compile :: ref string -> Result<Regex, Regex.Error>` がパターン（常に `string`）を Pike VM 命令列（捕捉付きの Thompson NFA）と、AST から抽出した SIMD プレフィルタおよび UTF-8 バイトレベル NFA／DFA（状態上限付き、超過時は Pike VM へ自動フォールバック）にコンパイルします。
-後戻りをしないため、信頼できないパターンや入力でも指数時間の照合は発生しません。1 回の探索（`is_match`・`find`・`find_at`・`captures`）の最悪時間計算量は $O(\text{命令数} \times \text{入力のスカラー数})$ であり、通常のパターンでは SIMD プレフィルタとバイト DFA により高速に走査します。`find_all`・`replace_all`・`split` と反復子（`find_iter` など）は一致ごとに探索を繰り返すので、入力のスカラー数を $n$ として、最悪 $O(\text{命令数} \times n^2)$ です。
-`captures`・`captures_utf8`・`captures_bytes` およびグループ参照（`${1}` 等）を含む `replace_all`・`replace_all_utf8` も、まず高速経路で全体一致区間 `[start, end)` を特定してから、その区間に対してのみアンカー付き Pike VM を実行します。
+`Regex` は線形時間の正規表現です。`Regex.compile :: ref string -> Result<Regex, Regex.Error>` がパターン（常に `string`）を Pike VM 命令列（捕捉付きの Thompson NFA）と、AST から抽出した SIMD プレフィルタ（2-byte ニブルマスク SIMD Teddy・`\b`/`^`/`\A` 越しの多肢プレフィルタ・UTF-16 16-bit SIMD・NFA 開始 ε 閉包導出の 32B 開始状態スキップ）、UTF-8 バイトレベル NFA／平坦 `i32` バイト DFA（状態上限付き、上限超過時はクラス圧縮 DFA・Pike VM へ自動フォールバック）、および曖昧性のない捕捉パターン向けアンカー付き One-Pass キャプチャ DFA にコンパイルします。
+後戻りをしないため、信頼できないパターンや入力でも指数時間の照合は発生しません。1 回の探索（`is_match`・`find`・`find_at`・`captures`）の最悪時間計算量は $O(\text{命令数} \times \text{入力のスカラー数})$ であり、通常のパターンでは SIMD プレフィルタと平坦 `i32` バイト DFA により高速に走査します。`find_all`・`replace_all`・`split` と反復子（`find_iter` など）は一致ごとに探索を繰り返すので、入力のスカラー数を $n$ として、最悪 $O(\text{命令数} \times n^2)$ です。
+`captures`・`captures_utf8`・`captures_bytes` およびグループ参照（`${1}` 等）を含む `replace_all`・`replace_all_utf8` も、まず高速経路で全体一致区間 `[start, end)` を特定（あるいは先頭リテラルと One-Pass キャプチャ DFA の単一パスで直接捕捉）し、非適合・非 ASCII 時にはその区間に対してのみアンカー付き Pike VM を実行します。
 
 ```text
 match Regex.compile (ref "(\\w+)@(\\w+)") with

@@ -870,19 +870,25 @@ mod tests {
     }
 
     /// Whether `source` has the identifier token `word` (comments and strings do not
-    /// count), anywhere or only where it is not a member after `.` or `::`.
-    fn mentions_as(source: &str, word: &str, unqualified: bool) -> bool {
+    /// count), anywhere or only where it is not a member after `.` or `::` (and not a module
+    /// qualifier before `.` unless `allow_dot_after` is true, as for type-class `Class.method`).
+    fn mentions_as(source: &str, word: &str, unqualified: bool, allow_dot_after: bool) -> bool {
         use crate::syntax::TokenKind;
         let tokens =
             crate::lexer::lex(source, crate::syntax::Edition::LATEST).expect("std sources lex");
         tokens.iter().enumerate().any(|(index, token)| {
             matches!(&token.kind, TokenKind::Ident(name) if name == word)
                 && !(unqualified
-                    && index > 0
-                    && matches!(
-                        tokens[index - 1].kind,
-                        TokenKind::Dot | TokenKind::DoubleColon
-                    ))
+                    && ((index > 0
+                        && matches!(
+                            tokens[index - 1].kind,
+                            TokenKind::Dot | TokenKind::DoubleColon
+                        ))
+                        || (!allow_dot_after
+                            && matches!(
+                                tokens.get(index + 1).map(|next| &next.kind),
+                                Some(TokenKind::Dot)
+                            ))))
         })
     }
 
@@ -1039,9 +1045,9 @@ mod tests {
                         .find(|(path, _)| module_name(path) == Some(other.module))
                         .unwrap();
                     let named = mentions_needing(source, other.module)
-                        || public_names(other_source).iter().any(|(_, name)| {
+                        || public_names(other_source).iter().any(|(kind, name)| {
                             !crate::check::is_builtin_class(name)
-                                && mentions_as(source, name, true)
+                                && mentions_as(source, name, true, *kind == "class")
                                 && !declared.iter().any(|(_, declared)| declared == name)
                                 && !(other.module == "Slice"
                                     && name == "Step"
