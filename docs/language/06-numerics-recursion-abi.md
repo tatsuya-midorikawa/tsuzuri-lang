@@ -434,7 +434,7 @@ and rebound n =
 
 | 実行環境 | スタックの大きさ | 枯渇したときの動き |
 |---|---|---|
-| ネイティブのメインスレッド | OS の設定（`ulimit -s`。この環境では 8176 KiB） | 再帰を含むプログラムの実行ファイルは、標準エラーに `trap: stack overflow` を出して `abort()` します（`tsuzuri run` は `E2005`） |
+| ネイティブのメインスレッド | OS の設定（`ulimit -s`。この環境では 8176 KiB） | 直接の呼び出しで再帰するプログラムと、大きいローカルの値を持つプログラムの実行ファイルは、標準エラーに `trap: stack overflow` を出して `abort()` します（`tsuzuri run` は `E2005`） |
 | WASM（既定） | 1 MiB（`--wasm-stack-size`）。呼び出しの深さはエンジンの上限にも従います | V8 は `RangeError: Maximum call stack size exceeded` を投げます（`-O0` の相互再帰、深さ 10,000,000） |
 
 関数のフレームの大きさは、`--emit llvm` の IR を `clang -x ir -Rpass-analysis=prologepilog` に渡して測ります（手順と結果は [スタックとフレームの大きさ](benchmarks.md#スタックとフレームの大きさ)）。

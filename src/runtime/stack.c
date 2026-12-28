@@ -14,16 +14,36 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#if defined(__linux__)
+#if defined(__APPLE__)
+#include <sys/ucontext.h>
+#elif defined(__linux__)
 #include <sys/auxv.h>
 #include <sys/resource.h>
+#include <ucontext.h>
+#endif
+
+#if defined(__APPLE__) && defined(__aarch64__)
+#define TZ_UC_SP(uc) ((uintptr_t)(uc)->uc_mcontext->__ss.__sp)
+#elif defined(__APPLE__)
+#define TZ_UC_SP(uc) ((uintptr_t)(uc)->uc_mcontext->__ss.__rsp)
+#elif defined(__linux__) && defined(__aarch64__)
+#define TZ_UC_SP(uc) ((uintptr_t)(uc)->uc_mcontext.sp)
+#elif defined(__linux__) && defined(__x86_64__)
+#define TZ_UC_SP(uc) ((uintptr_t)(uc)->uc_mcontext.gregs[REG_RSP])
 #endif
 
 /* The memory a fault must hit to count as an overflow: the guard page of a stack and the pages
    around it, so a frame that skips part of the guard is still recognised. */
-enum { TZ_STACK_THREADS = 64, TZ_STACK_REACH = 128 * 1024, TZ_STACK_ALTSTACK = 64 * 1024 };
+enum {
+    TZ_STACK_THREADS = 64,
+    TZ_STACK_REACH = 128 * 1024,
+    TZ_STACK_ALTSTACK = 64 * 1024,
+    TZ_STACK_LARGE_FRAME_LIMIT = 16 * 1024 * 1024,
+    TZ_STACK_SP_BELOW_SLOP = 16384
+};
 
 static struct {
+    _Atomic uintptr_t low;
     _Atomic uintptr_t start;
     _Atomic uintptr_t end;
 } tz_stack_windows[TZ_STACK_THREADS];
@@ -44,7 +64,15 @@ void tsuzuri_report_whole(int32_t category, const char *text, int64_t length);
 /* The report is written before anything can end the process, by every thread that overflows, so
    it is never lost to a second thread that overflows at the same time. */
 static void tz_stack_fault(int signal, siginfo_t *info, void *context) {
+    uintptr_t sp = 0;
+#ifdef TZ_UC_SP
+    if (context != NULL) {
+        ucontext_t *uc = (ucontext_t *)context;
+        sp = TZ_UC_SP(uc);
+    }
+#else
     (void)context;
+#endif
     uintptr_t address = (uintptr_t)info->si_addr;
     int32_t (*guard)(uintptr_t) = atomic_load_explicit(&tsuzuri_stack_guard_hook, memory_order_acquire);
     if (guard != 0 && guard(address)) {
@@ -63,7 +91,13 @@ static void tz_stack_fault(int signal, siginfo_t *info, void *context) {
     for (unsigned slot = 0; slot < count; ++slot) {
         uintptr_t end = atomic_load_explicit(&tz_stack_windows[slot].end, memory_order_acquire);
         uintptr_t start = atomic_load_explicit(&tz_stack_windows[slot].start, memory_order_relaxed);
-        if (end != 0 && address >= start && address < end) {
+        uintptr_t low = atomic_load_explicit(&tz_stack_windows[slot].low, memory_order_relaxed);
+        int in_window = end != 0 && address >= start && address < end;
+        int in_large_frame = end != 0 && sp != 0 && sp < low
+            && low - sp <= (uintptr_t)TZ_STACK_LARGE_FRAME_LIMIT
+            && address >= (sp > (uintptr_t)TZ_STACK_SP_BELOW_SLOP ? sp - (uintptr_t)TZ_STACK_SP_BELOW_SLOP : 0)
+            && address < end;
+        if (in_window || in_large_frame) {
             static const char message[] = "trap: stack overflow\n";
 #if defined(__APPLE__) && defined(TZ_REPORT_OSLOG)
             if (tsuzuri_report_to_log()) {
@@ -86,6 +120,7 @@ static void tz_stack_fault(int signal, siginfo_t *info, void *context) {
 static void tz_stack_register(uintptr_t low) {
     unsigned slot = atomic_fetch_add_explicit(&tz_stack_count, 1, memory_order_acq_rel);
     if (slot >= TZ_STACK_THREADS) return;
+    atomic_store_explicit(&tz_stack_windows[slot].low, low, memory_order_relaxed);
     atomic_store_explicit(&tz_stack_windows[slot].start, low > TZ_STACK_REACH ? low - TZ_STACK_REACH : 0, memory_order_relaxed);
     atomic_store_explicit(&tz_stack_windows[slot].end, low + TZ_STACK_REACH / 2, memory_order_release);
 }

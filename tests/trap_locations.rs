@@ -132,7 +132,7 @@ fn run_reports_stack_overflow() {
             assert!(stderr.contains("trap: stack overflow"), "{stderr}");
             if !json {
                 assert!(
-                    stderr.contains("stack overflow: the stack was exhausted by deep recursion"),
+                    stderr.contains("stack overflow: the stack was exhausted by deep recursion or large local values"),
                     "{stderr}"
                 );
             }

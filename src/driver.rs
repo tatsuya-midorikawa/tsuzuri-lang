@@ -4351,11 +4351,11 @@ pub fn diagnose_failed_cached_run(
     let message = if !json || stderr_str.trim().is_empty() {
         if site.is_none() && stderr_str.contains(STACK_OVERFLOW_REPORT) {
             format!(
-                "program terminated with {status}; stack overflow: the stack was exhausted by deep recursion; reduce the recursion depth or use a loop"
+                "program terminated with {status}; stack overflow: the stack was exhausted by deep recursion or large local values; reduce the recursion depth, use a loop, or keep large arrays on the heap"
             )
         } else if site.is_none() && probable_stack_exhaustion(&status) {
             format!(
-                "program terminated with {status}; the stack was probably exhausted by deep recursion; reduce the recursion depth or use a loop"
+                "program terminated with {status}; the stack was probably exhausted by deep recursion or large local values; reduce the recursion depth, use a loop, or keep large arrays on the heap"
             )
         } else {
             format!(
@@ -5321,16 +5321,19 @@ fn build_complete_keyed_inner(
         trap_runtime,
         other_native_runtime,
     );
-    // Native executables of programs that can recurse report a stack overflow themselves (E14 Phase 3);
-    // objects leave the host's signals alone, and a program without recursion cannot exhaust its stack.
-    // A tzroutine's stack is smaller than a thread's, so a program with tzroutines reports its
-    // overflows too (TZ02).
+    // Native executables of programs that can recurse or hold large local stack frames report a
+    // stack overflow themselves (E14 Phase 3, GB28); objects leave the host's signals alone, and
+    // small non-recursive programs skip linking stack.c to keep builds fast. A tzroutine's stack
+    // is smaller than a thread's, so a program with tzroutines reports its overflows too (TZ02).
     let stack_runtime = options.target == Target::Native
         && options.emit == Emit::Executable
         && platform.unix()
         && (match &direct_sections {
-            Some(secs) => secs.iter().any(|s| llvm::has_recursion(s)),
-            None => llvm::has_recursion(&text),
+            Some(secs) => {
+                let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                secs.iter().any(|s| llvm::has_recursion(s)) || llvm::large_stack_allocas(&refs)
+            }
+            None => llvm::has_recursion(&text) || llvm::large_stack_allocas(&[text.as_str()]),
         } || tzroutine_runtime);
     // TZ10 Phase 2: an executable that spawns stops a tzroutine that runs generated code without a
     // check with SIGURG (macOS and Linux). The generated code goes into its own section, which tells
@@ -9006,11 +9009,11 @@ fn run_process(
         let message = if !json || stderr.trim().is_empty() {
             if site.is_none() && stderr.contains(STACK_OVERFLOW_REPORT) {
                 format!(
-                    "program terminated with {status}; stack overflow: the stack was exhausted by deep recursion; reduce the recursion depth or use a loop"
+                    "program terminated with {status}; stack overflow: the stack was exhausted by deep recursion or large local values; reduce the recursion depth, use a loop, or keep large arrays on the heap"
                 )
             } else if site.is_none() && probable_stack_exhaustion(&status) {
                 format!(
-                    "program terminated with {status}; the stack was probably exhausted by deep recursion; reduce the recursion depth or use a loop"
+                    "program terminated with {status}; the stack was probably exhausted by deep recursion or large local values; reduce the recursion depth, use a loop, or keep large arrays on the heap"
                 )
             } else {
                 format!(

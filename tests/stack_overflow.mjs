@@ -29,10 +29,39 @@ function project(name, source) {
 
 // The multiplication keeps the recursion non-tail, so LLVM cannot turn it into a loop.
 const depth = "def rec depth :: i64 -> i64\nfn rec depth n = if n == 0 then 0 else depth (n - 1) * 3 + n\n\n";
+const largeTable = "def table :: i64 -> [i64; 8000] = \\seed -> FixedArray.init (\\k -> k * seed % 1000)\n\n";
+const largeRec = `${largeTable}def rec solve :: i64 -> i64 = \\level ->
+    if level == 0 then 1
+    else
+        let a = table (level + 1)
+        let b = table (level + 2)
+        let c = table (level + 3)
+        let d = table (level + 4)
+        let e = table (level + 5)
+        let f = table (level + 6)
+        let g = table (level + 7)
+        let at = solve (level - 1) % 8000
+        a[at] + b[at] + c[at] + d[at] + e[at] + f[at] + g[at] + level
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts (solve 100)
+    0
+`;
+const chainNames = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"];
+const largeChainFns = Array.from({ length: 12 }, (_, idx) => {
+  const n = idx + 1;
+  const lets = chainNames.map((v, k) => `    let ${v} = table (seed + ${k + 1})`).join("\n");
+  const at = n < 12 ? `level${n + 1} (seed + 1) % 8000` : "seed % 8000";
+  const sum = `${chainNames.map((v) => `${v}[at]`).join(" + ")} + seed`;
+  return `def level${n} :: i64 -> i64 = \\seed ->\n${lets}\n    let at = ${at}\n    ${sum}\n`;
+}).join("\n");
+const largeChain = `${largeTable}${largeChainFns}\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (level1 1)\n    0\n`;
 const projects = {
   deep: project("deep", `${depth}let result = depth 100000000\nresult\n`),
   // Four tzroutines, each on a stack of its own with a guard page (TZ02).
   routine: project("routine", `${depth}for i in 0 ..< 4 do\n    tzroutine {\n        let _r = depth (100000000 + (i as i64))\n    }\n0\n`),
+  large_rec: project("large_rec", largeRec),
+  large_chain: project("large_chain", largeChain),
   shallow: project("shallow", `${depth}let result = depth 20\nresult\n`),
   hello: project("hello", "let value = 6 * 7\nvalue\n"),
   foreign: project("foreign", `${depth}extern "e14_crash" def crash :: i64 -> i64\n\ncrash (depth 4)\n`),
@@ -62,19 +91,25 @@ if (!isWindows) {
 const aborted = (result) => isWindows ? (result.status >>> 0) === 0xc00000fd : result.signal === "SIGABRT";
 const invalidAccess = (result) => ["SIGSEGV", "SIGBUS"].includes(result.signal);
 const symbols = (file) => execute("nm", ["-u", file]).stdout;
+const executeWith8MiBStack = (command, args) =>
+  isWindows
+    ? execute(command, args, false)
+    : execute("/bin/sh", ["-c", 'ulimit -s 8192 && exec "$0" "$@"', command, ...args], false);
 let cases = 0;
 
 try {
   for (const optimization of ["-O0", "-O3"]) {
-    // A deep recursion on the main thread and in tzroutines: the report, then abort/fail-fast.
-    for (const name of ["deep", "routine"]) {
+    // A deep recursion on the main thread, large local frames (GB28), and tzroutines: the report, then abort/fail-fast.
+    for (const name of ["deep", "routine", "large_rec", "large_chain"]) {
       const program = join(root, `${name}${optimization}${exeExt}`);
       execute(compiler, ["build", projects[name], optimization, "-o", program]);
-      const result = execute(program, [], false);
+      const result = (name === "large_rec" || name === "large_chain")
+        ? executeWith8MiBStack(program, [])
+        : execute(program, [], false);
       assert.ok(aborted(result), `${name} ${optimization}: ${result.signal} ${result.status}`);
       assert.match(result.stderr, new RegExp(`^${report}\\r?\\n`), `${name} ${optimization}`);
       // Every tzroutine that overflows may write it before the first fault ends the process.
-      if (name === "deep") assert.equal(result.stderr.split(report).length, 2, "the report is written once");
+      if (name !== "routine") assert.equal(result.stderr.split(report).length, 2, `${name} ${optimization}: the report is written once`);
       cases++;
     }
 
@@ -85,8 +120,13 @@ try {
     cases++;
     const run = execute(compiler, ["run", projects.deep, optimization], false);
     assert.equal(run.status, 1);
-    assert.match(run.stderr, /E2005.*stack overflow: the stack was exhausted by deep recursion; reduce the recursion depth or use a loop/s);
+    assert.match(run.stderr, /E2005.*stack overflow: the stack was exhausted by deep recursion or large local values; reduce the recursion depth, use a loop, or keep large arrays on the heap/s);
     assert.doesNotMatch(run.stderr, /probably/);
+    cases++;
+    const runChain = executeWith8MiBStack(compiler, ["run", projects.large_chain, optimization]);
+    assert.equal(runChain.status, 1);
+    assert.match(runChain.stderr, /E2005.*stack overflow: the stack was exhausted by deep recursion or large local values/s);
+    assert.doesNotMatch(runChain.stderr, /probably/);
     cases++;
     // B10: the JSON diagnostic carries the trap, a stack overflow without a site or frames.
     const json = execute(compiler, ["run", projects.deep, optimization, "--json"], false);
@@ -126,7 +166,7 @@ try {
       cases++;
       const inferred = execute(compiler, ["run", projects.foreign, optimization, "--link", hostObject], false);
       assert.equal(inferred.status, 1);
-      assert.match(inferred.stderr, /E2005.*the stack was probably exhausted by deep recursion/s);
+      assert.match(inferred.stderr, /E2005.*the stack was probably exhausted by deep recursion or large local values/s);
       cases++;
 
       const signals = join(root, `signals${optimization}`);

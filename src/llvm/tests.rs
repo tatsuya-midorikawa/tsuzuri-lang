@@ -517,6 +517,28 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
     }
 
     #[test]
+    fn detects_large_entry_allocas_across_sections() {
+        let types = "%tz.block = type { [8000 x i64], i64 }\n";
+        let small = "define internal void @tz.fn.small() {\nentry:\n  %a = alloca %tz.block, align 8\n  ret void\n}\n";
+        assert!(!large_stack_allocas(&[types, small]));
+        let mut big = String::from("define internal void @tz.fn.big() {\nentry:\n");
+        for i in 0..17 {
+            big.push_str(&format!("  %a{i} = alloca %tz.block, align 8\n"));
+        }
+        big.push_str("  ret void\n}\n");
+        assert!(large_stack_allocas(&[types, &big]));
+        // Allocas outside `entry:` are ignored.
+        let mut non_entry = String::from(
+            "define internal void @tz.fn.later() {\nentry:\n  br label %body\nbody:\n",
+        );
+        for i in 0..20 {
+            non_entry.push_str(&format!("  %a{i} = alloca [8000 x i64], align 8\n"));
+        }
+        non_entry.push_str("  ret void\n}\n");
+        assert!(!large_stack_allocas(&[&non_entry]));
+    }
+
+    #[test]
     fn emits_portable_bool_abi_and_c_header() {
         let module = analyze("export fn invert(x: bool) -> bool { !x }").unwrap();
         let ir = emit(&module, Entry::Library).unwrap();
