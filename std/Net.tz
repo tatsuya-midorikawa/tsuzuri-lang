@@ -317,8 +317,11 @@ record UnixStream { id: i64 }
 record UnixListener { id: i64 }
 
 /// Options for `bind_with` and `with_listener_with`: the accept queue `backlog` (`>= 1`) and whether
-/// `SO_REUSEPORT` is enabled on platforms that provide safe kernel load-balancing (Linux and macOS;
-/// rejected with `InvalidInput` on Windows and WebAssembly, never falling back to `SO_REUSEADDR`).
+/// `SO_REUSEPORT` is enabled on Linux and macOS (rejected with `InvalidInput` on Windows and
+/// WebAssembly, never falling back to `SO_REUSEADDR`). Linux kernel load-balancing distributes new
+/// connections across listeners sharing a port; macOS only permits duplicate `bind` calls and
+/// delivers all new connections to the listener that called `bind` last (closing it shifts delivery
+/// to the most recently bound remaining listener).
 record ListenOptions { backlog: i64, reuse_port: bool } deriving (Eq)
 
 /// Default listener options (`{ backlog: 1024, reuse_port: false }`).
