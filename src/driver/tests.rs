@@ -3831,4 +3831,93 @@ mod tests {
             vec!["-O1", "-flto=thin", "-Wl,--thinlto-jobs=4"]
         );
     }
+
+    #[test]
+    fn gd33_is_self_contained_library_rejects_thin_archives_and_linker_scripts() {
+        let dir = std::env::temp_dir().join(format!(
+            "tsuzuri-gd33-self-contained-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let thin = dir.join("libthin.a");
+        fs::write(&thin, b"!<thin>\nfoo.o/\n").unwrap();
+        assert!(!super::is_self_contained_library(&thin).unwrap());
+
+        let script = dir.join("libscript.so");
+        fs::write(&script, b"/* GNU ld script */\nGROUP ( libfoo.so.1 )\n").unwrap();
+        assert!(!super::is_self_contained_library(&script).unwrap());
+
+        let ar = dir.join("libstd.a");
+        fs::write(&ar, b"!<arch>\n").unwrap();
+        assert!(super::is_self_contained_library(&ar).unwrap());
+
+        let elf = dir.join("libelf.so");
+        fs::write(&elf, b"\x7fELF\x02\x01\x01\x00").unwrap();
+        assert!(super::is_self_contained_library(&elf).unwrap());
+
+        let macho = dir.join("libmac.dylib");
+        fs::write(&macho, [0xcf, 0xfa, 0xed, 0xfe, 0x00, 0x00, 0x00, 0x00]).unwrap();
+        assert!(super::is_self_contained_library(&macho).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gd33_linux_gcc_search_dir_fingerprinted_and_unaccounted_library_bypasses_cache() {
+        let sysroot = std::env::temp_dir().join(format!(
+            "tsuzuri-gd33-gcc-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let gcc_dir = sysroot.join("usr/lib/gcc/x86_64-linux-gnu/13");
+        fs::create_dir_all(&gcc_dir).unwrap();
+        let archive = gcc_dir.join("libgccdemo.a");
+        fs::write(&archive, b"!<arch>\nv1").unwrap();
+
+        let linux = crate::target::Platform::new(Some(crate::target::Triple::X86_64LinuxGnu));
+        let libs = vec!["gccdemo".to_owned()];
+        let first = super::link_library_fingerprints_with_search(
+            linux,
+            &libs,
+            &[],
+            Some(sysroot.as_path()),
+        )
+        .unwrap()
+        .expect("archive inside GCC installation directory must be fingerprinted");
+        assert_eq!(first.len(), 1);
+        assert!(first[0].path.ends_with("libgccdemo.a"));
+
+        fs::write(&archive, b"!<arch>\nv2").unwrap();
+        let second = super::link_library_fingerprints_with_search(
+            linux,
+            &libs,
+            &[],
+            Some(sysroot.as_path()),
+        )
+        .unwrap()
+        .expect("updated archive must remain fingerprinted");
+        assert_ne!(first[0].sha256, second[0].sha256);
+
+        let missing = super::link_library_fingerprints_with_search(
+            linux,
+            &["unaccounted_custom_lib".to_owned()],
+            &[],
+            Some(sysroot.as_path()),
+        )
+        .unwrap();
+        assert!(
+            missing.is_none(),
+            "Linux library missing from all discovered search dirs must bypass cache"
+        );
+
+        let _ = fs::remove_dir_all(sysroot);
+    }
 }

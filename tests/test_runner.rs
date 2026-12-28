@@ -747,6 +747,32 @@ fn gb29_runner_cache_key_includes_link_attribute_names() {
     fs::create_dir_all(&cache).unwrap();
 
     let real_clang = std::env::var("TSUZURI_CLANG").unwrap_or_else(|_| "clang".into());
+    let lib_dir = root.join("lib");
+    fs::create_dir_all(&lib_dir).unwrap();
+    let demo_c = root.join("tzdemo.c");
+    let demo_o = root.join("tzdemo.o");
+    let demo_a = lib_dir.join("libtzdemo.a");
+    fs::write(
+        &demo_c,
+        "double gb29_demo_unit(double x) { return x + 1.0; }\n",
+    )
+    .unwrap();
+    let cc = Command::new(&real_clang)
+        .args(["-c", "-O2"])
+        .arg(&demo_c)
+        .arg("-o")
+        .arg(&demo_o)
+        .output()
+        .expect("compile test archive object");
+    assert!(cc.status.success(), "clang -c failed: {cc:?}");
+    let ar = Command::new("ar")
+        .args(["rcs"])
+        .arg(&demo_a)
+        .arg(&demo_o)
+        .output()
+        .expect("archive test library");
+    assert!(ar.status.success(), "ar rcs failed: {ar:?}");
+
     let log_file = root.join("clang.log");
     let wrapper = root.join("clang-wrap.sh");
     fs::write(
@@ -765,7 +791,7 @@ fn gb29_runner_cache_key_includes_link_attribute_names() {
         fs::write(
             &main_file,
             format!(
-                "{attr}\nextern \"cos\" def c_cos :: f64 -> f64\n\ntest \"cos\" = assert (c_cos 0.0 == 1.0)\n\nbench \"cos\" = Bench.of (\\() -> c_cos 0.0)\n"
+                "{attr}\nextern \"gb29_demo_unit\" def c_unit :: f64 -> f64\n\ntest \"unit\" = assert (c_unit 0.0 == 1.0)\n\nbench \"unit\" = Bench.of (\\() -> c_unit 0.0)\n"
             ),
         )
         .unwrap();
@@ -785,6 +811,7 @@ fn gb29_runner_cache_key_includes_link_attribute_names() {
             .arg(&main_file)
             .env("TSUZURI_CACHE_DIR", &cache)
             .env("TSUZURI_CLANG", &wrapper)
+            .env("LIBRARY_PATH", &lib_dir)
             .output()
             .unwrap()
     };
@@ -794,8 +821,8 @@ fn gb29_runner_cache_key_includes_link_attribute_names() {
         modes.push(&["test", "--backend", "fast"]);
     }
 
-    // 1. Populate cache with @link("m").
-    write_lib("@link(\"m\")");
+    // 1. Populate cache with a self-contained test-local archive (@link("tzdemo")).
+    write_lib("@link(\"tzdemo\")");
     for mode in &modes {
         let out = run_cli(mode);
         assert!(out.status.success(), "{mode:?}: {out:?}");
@@ -808,7 +835,7 @@ fn gb29_runner_cache_key_includes_link_attribute_names() {
     let warm_calls = take_calls();
     assert!(
         warm_calls.is_empty(),
-        "unchanged @link(\"m\") must hit runner cache without invoking clang: {warm_calls:?}"
+        "unchanged @link(\"tzdemo\") must hit runner cache without invoking clang: {warm_calls:?}"
     );
 
     // 3. Changing @link name to a missing library must miss cache and fail with E2002.
@@ -822,8 +849,8 @@ fn gb29_runner_cache_key_includes_link_attribute_names() {
         );
     }
 
-    // 4. Restoring @link("m") succeeds again.
-    write_lib("@link(\"m\")");
+    // 4. Restoring @link("tzdemo") succeeds again.
+    write_lib("@link(\"tzdemo\")");
     for mode in [&["test"][..], &["bench", "--samples", "1"][..]] {
         let out = run_cli(mode);
         assert!(out.status.success(), "{mode:?}: {out:?}");
@@ -831,12 +858,21 @@ fn gb29_runner_cache_key_includes_link_attribute_names() {
 
     // 5. On macOS, changing @link(framework = ...) must also miss cache and fail with E2002.
     if cfg!(target_os = "macos") {
-        write_lib("@link(framework = \"Foundation\")");
+        let write_framework = |attr: &str| {
+            fs::write(
+                &main_file,
+                format!(
+                    "{attr}\nextern \"cos\" def c_cos :: f64 -> f64\n\ntest \"cos\" = assert (c_cos 0.0 == 1.0)\n\nbench \"cos\" = Bench.of (\\() -> c_cos 0.0)\n"
+                ),
+            )
+            .unwrap();
+        };
+        write_framework("@link(framework = \"Foundation\")");
         for mode in [&["test"][..], &["bench", "--samples", "1"][..]] {
             let out = run_cli(mode);
             assert!(out.status.success(), "Foundation {mode:?}: {out:?}");
         }
-        write_lib("@link(framework = \"NoSuch\")");
+        write_framework("@link(framework = \"NoSuch\")");
         for mode in [&["test"][..], &["bench", "--samples", "1"][..]] {
             let out = run_cli(mode);
             let stderr = String::from_utf8_lossy(&out.stderr);

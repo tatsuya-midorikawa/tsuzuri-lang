@@ -15,7 +15,7 @@ const UNIT_FORMAT: u64 = 1;
 const TOOL_MEMO_FORMAT: u64 = 1;
 const TOOL_MEMO_MAX_ENTRIES: usize = 256;
 const TOOL_MEMO_MAX_BYTES: u64 = 16 * 1024 * 1024;
-const INPUT_MEMO_FORMAT: u64 = 2;
+const INPUT_MEMO_FORMAT: u64 = 3;
 const INPUT_MEMO_MAX_ENTRIES: usize = 512;
 const INPUT_MEMO_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// How long a unit object counts as used after a load (see `BuildCache::for_units`).
@@ -527,7 +527,7 @@ fn write_memo_atomic(dir: &Path, name: &str, bytes: &[u8]) {
     }
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -1027,6 +1027,7 @@ pub(crate) fn runner_build_key(
     ir: &str,
     options_summary: &str,
     links: &crate::driver::LinkInputs,
+    link_libraries: &[LinkLibraryFingerprint],
     clang: &ToolIdentity,
     wasm_ld: Option<&ToolIdentity>,
 ) -> Option<String> {
@@ -1035,6 +1036,7 @@ pub(crate) fn runner_build_key(
         ir,
         options_summary,
         links,
+        link_libraries,
         clang,
         wasm_ld,
         read_key_env,
@@ -1047,6 +1049,7 @@ fn runner_build_key_with_env(
     ir: &str,
     options_summary: &str,
     links: &crate::driver::LinkInputs,
+    link_libraries: &[LinkLibraryFingerprint],
     clang: &ToolIdentity,
     wasm_ld: Option<&ToolIdentity>,
     mut var_os: impl FnMut(&str) -> Option<std::ffi::OsString>,
@@ -1065,6 +1068,15 @@ fn runner_build_key_with_env(
     for link_path in &links.paths {
         hash.field("link-path", link_path.as_os_str().as_encoded_bytes());
         hash.field("link-digest", &file_digest(link_path).ok()?);
+    }
+    if !link_libraries.is_empty() {
+        hash.field(
+            "link-libraries-count",
+            &(link_libraries.len() as u64).to_le_bytes(),
+        );
+        for entry in link_libraries {
+            entry.hash_into(&mut hash);
+        }
     }
     hash_key_environment_with(&mut hash, &mut var_os);
     if let Some(linker) = std::env::var_os(crate::driver::LINKER_VARIABLE)
@@ -1343,6 +1355,7 @@ pub(crate) fn build_key(
     ir: &str,
     output: &Path,
     links: &crate::driver::LinkInputs,
+    link_libraries: &[LinkLibraryFingerprint],
     clang: Option<&ToolIdentity>,
     profile: Option<(&str, &[u8])>,
     bolt: Option<(&str, &[u8], &std::ffi::OsStr)>,
@@ -1355,6 +1368,7 @@ pub(crate) fn build_key(
         &[ir],
         output,
         links,
+        link_libraries,
         clang,
         profile,
         bolt,
@@ -1370,6 +1384,7 @@ pub(crate) fn build_key_chunks(
     ir_chunks: &[&str],
     output: &Path,
     links: &crate::driver::LinkInputs,
+    link_libraries: &[LinkLibraryFingerprint],
     clang: Option<&ToolIdentity>,
     profile: Option<(&str, &[u8])>,
     bolt: Option<(&str, &[u8], &std::ffi::OsStr)>,
@@ -1382,6 +1397,7 @@ pub(crate) fn build_key_chunks(
         ir_chunks,
         output,
         links,
+        link_libraries,
         clang,
         profile,
         bolt,
@@ -1398,6 +1414,7 @@ fn build_key_chunks_with_env(
     ir_chunks: &[&str],
     output: &Path,
     links: &crate::driver::LinkInputs,
+    link_libraries: &[LinkLibraryFingerprint],
     clang: Option<&ToolIdentity>,
     profile: Option<(&str, &[u8])>,
     bolt: Option<(&str, &[u8], &std::ffi::OsStr)>,
@@ -1434,6 +1451,17 @@ fn build_key_chunks_with_env(
         for link_path in &links.paths {
             hash.field("link-path", link_path.as_os_str().as_encoded_bytes());
             hash.field("link-digest", &file_digest(link_path)?);
+        }
+    }
+    // GD33: candidate external library files discovered for reached `@link` names. Omitted when
+    // empty so builds without reached `@link` libraries keep identical keys.
+    if !link_libraries.is_empty() {
+        hash.field(
+            "link-libraries-count",
+            &(link_libraries.len() as u64).to_le_bytes(),
+        );
+        for entry in link_libraries {
+            entry.hash_into(&mut hash);
         }
     }
     for source in project.sources.iter().chain(&project.manifests) {
@@ -1915,6 +1943,92 @@ impl PublishedOutputsMemo {
     }
 }
 
+/// Fingerprint of a candidate external library file discovered on linker search paths for `@link` (GD33).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinkLibraryFingerprint {
+    pub path: String,
+    pub target: Option<String>,
+    pub sha256: Option<String>,
+}
+
+impl LinkLibraryFingerprint {
+    fn hash_into(&self, hash: &mut Sha256) {
+        hash.field("link-lib-path", self.path.as_bytes());
+        if let Some(target) = &self.target {
+            hash.field("link-lib-target", target.as_bytes());
+        }
+        if let Some(sha256) = &self.sha256 {
+            hash.field("link-lib-sha256", sha256.as_bytes());
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "path": self.path,
+            "target": self.target,
+            "sha256": self.sha256,
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let path = value["path"].as_str()?.to_owned();
+        let target = match value.get("target") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_str()?.to_owned()),
+        };
+        let sha256 = match value.get("sha256") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_str()?.to_owned()),
+        };
+        Some(Self {
+            path,
+            target,
+            sha256,
+        })
+    }
+}
+
+/// Reached `@link` library names and discovered candidate file fingerprints stored in `InputMemoRecord` (GD33).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinkLibrariesMemo {
+    pub names: Vec<String>,
+    pub files: Vec<LinkLibraryFingerprint>,
+}
+
+impl LinkLibrariesMemo {
+    fn hash_into(&self, hash: &mut Sha256) {
+        hash.field("ll-names", &(self.names.len() as u64).to_le_bytes());
+        for name in &self.names {
+            hash.field("ll-name", name.as_bytes());
+        }
+        hash.field("ll-files", &(self.files.len() as u64).to_le_bytes());
+        for file in &self.files {
+            file.hash_into(hash);
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "names": self.names,
+            "files": self.files.iter().map(LinkLibraryFingerprint::to_json).collect::<Vec<_>>(),
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let names = value["names"]
+            .as_array()?
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        let files = value["files"]
+            .as_array()?
+            .iter()
+            .map(LinkLibraryFingerprint::from_json)
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { names, files })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct InputMemoRecord {
     pub artifact_key: String,
@@ -1925,6 +2039,8 @@ pub(crate) struct InputMemoRecord {
     /// Stat fingerprints of `[<kg_dir>/.tsuzuri-kg, <kg_dir>/manifest.json]` when the KG was
     /// known complete and fresh for this exact `input_key` (PB38).
     pub kg_fresh: Option<Vec<PublishedFileMemo>>,
+    /// Reached `@link` library names and candidate file fingerprints verified before reusing this memo (GD33).
+    pub link_libraries: Option<LinkLibrariesMemo>,
 }
 
 fn source_digests_parallel(sources: &[crate::driver::SourceFile]) -> Vec<[u8; 32]> {
@@ -2314,6 +2430,10 @@ pub(crate) fn load_input_memo(key: &str) -> Option<InputMemoRecord> {
                 .collect::<Option<Vec<_>>>()?,
         ),
     };
+    let link_libraries = match parsed.get("link_libraries") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(LinkLibrariesMemo::from_json(value)?),
+    };
     let checksum = parsed["checksum"].as_str()?;
     let mut verify = Sha256::new();
     verify.field("artifact", artifact_key.as_bytes());
@@ -2335,6 +2455,12 @@ pub(crate) fn load_input_memo(key: &str) -> Option<InputMemoRecord> {
     } else {
         verify.field("kg", &[0]);
     }
+    if let Some(ll) = &link_libraries {
+        verify.field("ll", &[1]);
+        ll.hash_into(&mut verify);
+    } else {
+        verify.field("ll", &[0]);
+    }
     if verify.hex() != checksum {
         return None;
     }
@@ -2345,6 +2471,7 @@ pub(crate) fn load_input_memo(key: &str) -> Option<InputMemoRecord> {
         has_warnings,
         published,
         kg_fresh,
+        link_libraries,
     })
 }
 
@@ -2379,6 +2506,14 @@ pub(crate) fn store_input_memo(key: &str, record: &InputMemoRecord) {
         sum.field("kg", &[0]);
         Value::Null
     };
+    let link_libraries_json = if let Some(ll) = &record.link_libraries {
+        sum.field("ll", &[1]);
+        ll.hash_into(&mut sum);
+        ll.to_json()
+    } else {
+        sum.field("ll", &[0]);
+        Value::Null
+    };
     let value = json!({
         "format": INPUT_MEMO_FORMAT,
         "artifact_key": record.artifact_key,
@@ -2387,6 +2522,7 @@ pub(crate) fn store_input_memo(key: &str, record: &InputMemoRecord) {
         "has_warnings": record.has_warnings,
         "published": published_json,
         "kg_fresh": kg_fresh_json,
+        "link_libraries": link_libraries_json,
         "checksum": sum.hex(),
     });
     if let Ok(bytes) = serde_json::to_vec(&value)
@@ -3805,7 +3941,17 @@ mod tests {
         let links = crate::driver::LinkInputs::default();
         let out = Path::new("app.exe");
         let without = build_key(
-            &project, options, "build", "; ir", out, &links, None, None, None, None,
+            &project,
+            options,
+            "build",
+            "; ir",
+            out,
+            &links,
+            &[],
+            None,
+            None,
+            None,
+            None,
         )
         .unwrap();
         let res_a = build_key(
@@ -3815,6 +3961,7 @@ mod tests {
             "; ir",
             out,
             &links,
+            &[],
             None,
             None,
             None,
@@ -3828,6 +3975,7 @@ mod tests {
             "; ir",
             out,
             &links,
+            &[],
             None,
             None,
             None,
@@ -3845,6 +3993,7 @@ mod tests {
                 "; ir",
                 out,
                 &links,
+                &[],
                 None,
                 None,
                 None,
@@ -4174,15 +4323,17 @@ mod tests {
 
         // 3. runner_build_key
         let run_unset =
-            runner_build_key_with_env("test", "; ir", "opts", &links, &clang, None, env_unset)
+            runner_build_key_with_env("test", "; ir", "opts", &links, &[], &clang, None, env_unset)
                 .unwrap();
         let run_empty =
-            runner_build_key_with_env("test", "; ir", "opts", &links, &clang, None, env_empty)
+            runner_build_key_with_env("test", "; ir", "opts", &links, &[], &clang, None, env_empty)
                 .unwrap();
         let run_a =
-            runner_build_key_with_env("test", "; ir", "opts", &links, &clang, None, env_a).unwrap();
+            runner_build_key_with_env("test", "; ir", "opts", &links, &[], &clang, None, env_a)
+                .unwrap();
         let run_b =
-            runner_build_key_with_env("test", "; ir", "opts", &links, &clang, None, env_b).unwrap();
+            runner_build_key_with_env("test", "; ir", "opts", &links, &[], &clang, None, env_b)
+                .unwrap();
         assert_eq!(run_unset, run_empty);
         assert_ne!(run_unset, run_a);
         assert_ne!(run_a, run_b);
@@ -4195,6 +4346,7 @@ mod tests {
             &["; ir"],
             out,
             &links,
+            &[],
             Some(&clang),
             None,
             None,
@@ -4209,6 +4361,7 @@ mod tests {
             &["; ir"],
             out,
             &links,
+            &[],
             Some(&clang),
             None,
             None,
@@ -4223,6 +4376,7 @@ mod tests {
             &["; ir"],
             out,
             &links,
+            &[],
             Some(&clang),
             None,
             None,
@@ -4237,6 +4391,7 @@ mod tests {
             &["; ir"],
             out,
             &links,
+            &[],
             Some(&clang),
             None,
             None,
@@ -4959,6 +5114,7 @@ mod tests {
                     &["; ir"],
                     out,
                     &links,
+                    &[],
                     Some(&bundled),
                     None,
                     None,
@@ -4973,6 +5129,7 @@ mod tests {
                     &["; ir"],
                     out,
                     &links,
+                    &[],
                     Some(&bundled),
                     None,
                     None,
@@ -5009,10 +5166,28 @@ mod tests {
             );
         }
         assert_eq!(
-            runner_build_key_with_env("test", "; ir", "opts", &links, &bundled, None, env_unset)
-                .unwrap(),
-            runner_build_key_with_env("test", "; ir", "opts", &links, &bundled, None, env_empty)
-                .unwrap()
+            runner_build_key_with_env(
+                "test",
+                "; ir",
+                "opts",
+                &links,
+                &[],
+                &bundled,
+                None,
+                env_unset
+            )
+            .unwrap(),
+            runner_build_key_with_env(
+                "test",
+                "; ir",
+                "opts",
+                &links,
+                &[],
+                &bundled,
+                None,
+                env_empty
+            )
+            .unwrap()
         );
 
         // Non-bundled Clang and relocatable `--emit object` do not look up LLD for native builds.
@@ -5024,6 +5199,7 @@ mod tests {
                 &["; ir"],
                 out,
                 &links,
+                &[],
                 Some(&plain),
                 None,
                 None,
@@ -5040,6 +5216,7 @@ mod tests {
                 &["; ir"],
                 Path::new("app.o"),
                 &links,
+                &[],
                 Some(&bundled),
                 None,
                 None,
@@ -5054,6 +5231,7 @@ mod tests {
                 "; ir",
                 "opts",
                 &links,
+                &[],
                 &plain,
                 None,
                 env_missing_wld,
@@ -5069,6 +5247,7 @@ mod tests {
                 &["; ir"],
                 out,
                 &links,
+                &[],
                 Some(&bundled),
                 None,
                 None,
@@ -5097,6 +5276,7 @@ mod tests {
                 "; ir",
                 "opts",
                 &links,
+                &[],
                 &bundled,
                 None,
                 env_missing_wld,
@@ -5124,6 +5304,7 @@ mod tests {
                     &["; ir"],
                     out,
                     &links,
+                    &[],
                     Some(&bundled),
                     None,
                     None,
@@ -5138,6 +5319,7 @@ mod tests {
                     &["; ir"],
                     Path::new("libapp.dylib"),
                     &links,
+                    &[],
                     Some(&bundled),
                     None,
                     None,
@@ -5170,7 +5352,14 @@ mod tests {
                 )
                 .unwrap();
                 let run = runner_build_key_with_env(
-                    "test", "; ir", "opts", &links, &bundled, None, env_fn,
+                    "test",
+                    "; ir",
+                    "opts",
+                    &links,
+                    &[],
+                    &bundled,
+                    None,
+                    env_fn,
                 )
                 .unwrap();
                 (b_exe, b_sh, i_exe, i_sh, run)

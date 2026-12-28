@@ -449,6 +449,278 @@ pub(crate) fn system_libraries_from_symbols(
     found.into_iter().collect()
 }
 
+fn push_unique_dir(dirs: &mut Vec<PathBuf>, dir: PathBuf) {
+    if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
+        dirs.push(dir);
+    }
+}
+
+fn push_gcc_library_dirs(base: Option<&Path>, arch: &str, dirs: &mut Vec<PathBuf>) {
+    let prefix = format!("{arch}-");
+    for root_rel in ["usr/lib/gcc", "usr/lib64/gcc", "usr/lib/gcc-cross"] {
+        let gcc_root = match base {
+            Some(root) => root.join(root_rel),
+            None => PathBuf::from(format!("/{root_rel}")),
+        };
+        let Ok(triples) = fs::read_dir(&gcc_root) else {
+            continue;
+        };
+        let mut triple_paths: Vec<PathBuf> = triples
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(&prefix))
+            })
+            .map(|entry| entry.path())
+            .collect();
+        triple_paths.sort();
+        for triple_dir in triple_paths {
+            let Ok(versions) = fs::read_dir(&triple_dir) else {
+                continue;
+            };
+            let mut version_paths: Vec<PathBuf> = versions
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_dir()))
+                .map(|entry| entry.path())
+                .collect();
+            version_paths.sort();
+            for version_dir in version_paths {
+                push_unique_dir(dirs, version_dir);
+            }
+        }
+    }
+}
+
+fn push_default_library_dirs(base: Option<&Path>, platform: Platform, dirs: &mut Vec<PathBuf>) {
+    let join_dir = |rel: &str| match base {
+        Some(root) => root.join(rel),
+        None => PathBuf::from(format!("/{rel}")),
+    };
+    if platform.mach_o() {
+        // Apple Clang adds `-L/usr/local/lib`; SDK `/usr/lib` and frameworks are excluded (GD33).
+        push_unique_dir(dirs, join_dir("usr/local/lib"));
+    } else if platform.windows() {
+        if base.is_some() {
+            push_unique_dir(dirs, join_dir("lib"));
+            push_unique_dir(dirs, join_dir("usr/lib"));
+        }
+    } else {
+        let arch = platform.arch_name();
+        for rel in [
+            "usr/local/lib",
+            "usr/local/lib64",
+            "usr/lib",
+            "usr/lib64",
+            "lib",
+            "lib64",
+        ] {
+            push_unique_dir(dirs, join_dir(rel));
+        }
+        for rel in [
+            format!("usr/local/lib/{arch}-linux-gnu"),
+            format!("usr/lib/{arch}-linux-gnu"),
+            format!("lib/{arch}-linux-gnu"),
+            format!("usr/local/lib/{arch}-linux-musl"),
+            format!("usr/lib/{arch}-linux-musl"),
+            format!("lib/{arch}-linux-musl"),
+        ] {
+            push_unique_dir(dirs, join_dir(&rel));
+        }
+        push_gcc_library_dirs(base, arch, dirs);
+    }
+}
+
+/// Returns `true` when `path` is a self-contained static archive, shared library, object, or
+/// Apple `.tbd` stub whose bytes alone determine what the linker reads. Thin archives (`!<thin>\n`)
+/// and text linker scripts (e.g. GNU `.so` `INPUT(...)`/`GROUP(...)` files) reference external
+/// files outside their own digest, so callers bypass caching for them.
+fn is_self_contained_library(path: &Path) -> io::Result<bool> {
+    use std::io::Read;
+
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tbd"))
+    {
+        return Ok(true);
+    }
+    let mut file = fs::File::open(path)?;
+    let mut header = [0u8; 16];
+    let n = file.read(&mut header)?;
+    let bytes = &header[..n];
+    if bytes.starts_with(b"!<thin>\n") {
+        return Ok(false);
+    }
+    if bytes.starts_with(b"!<arch>\n")
+        || bytes.starts_with(b"\x7fELF")
+        || bytes.starts_with(b"MZ")
+        || bytes.starts_with(b"--- !tapi")
+    {
+        return Ok(true);
+    }
+    if bytes.len() >= 4 {
+        let magic4 = &bytes[..4];
+        if matches!(
+            magic4,
+            [0xfe, 0xed, 0xfa, 0xcf]
+                | [0xcf, 0xfa, 0xed, 0xfe]
+                | [0xfe, 0xed, 0xfa, 0xce]
+                | [0xce, 0xfa, 0xed, 0xfe]
+                | [0xca, 0xfe, 0xba, 0xbe]
+                | [0xbe, 0xba, 0xfe, 0xca]
+                | [0xca, 0xfe, 0xba, 0xbf]
+                | [0xbf, 0xba, 0xfe, 0xca]
+                | [0x00, 0x00, 0xff, 0xff]
+        ) {
+            return Ok(true);
+        }
+    }
+    Ok(bytes.len() >= 2 && matches!(&bytes[..2], [0x4c, 0x01] | [0x64, 0x86] | [0x64, 0xaa]))
+}
+
+/// GD33: discovers candidate external library files that the linker could resolve for reached
+/// `@link("name")` `libraries` on `platform` and returns their paths, symlink targets, and
+/// SHA-256 content digests. Returns `Ok(Some(Vec::new()))` immediately when `libraries` is empty,
+/// and `Ok(None)` when any discovered candidate is non-self-contained (such as a thin archive or
+/// linker script) so callers bypass caching.
+pub(crate) fn link_library_fingerprints(
+    platform: Platform,
+    libraries: &[String],
+) -> io::Result<Option<Vec<crate::cache::LinkLibraryFingerprint>>> {
+    if libraries.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let mut env_dirs = Vec::new();
+    if platform.windows()
+        && let Some(value) = env::var_os("LIB")
+    {
+        for dir in env::split_paths(&value) {
+            push_unique_dir(&mut env_dirs, dir);
+        }
+    }
+    if let Some(value) = env::var_os("LIBRARY_PATH") {
+        for dir in env::split_paths(&value) {
+            push_unique_dir(&mut env_dirs, dir);
+        }
+    }
+    let sysroot = env::var_os(SYSROOT_VARIABLE)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    link_library_fingerprints_with_search(platform, libraries, &env_dirs, sysroot.as_deref())
+}
+
+fn link_library_fingerprints_with_search(
+    platform: Platform,
+    libraries: &[String],
+    env_dirs: &[PathBuf],
+    sysroot: Option<&Path>,
+) -> io::Result<Option<Vec<crate::cache::LinkLibraryFingerprint>>> {
+    if libraries.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let mut dirs = Vec::new();
+    for dir in env_dirs {
+        push_unique_dir(&mut dirs, dir.clone());
+    }
+    if let Some(root) = sysroot {
+        push_default_library_dirs(Some(root), platform, &mut dirs);
+    }
+    if !platform.cross() {
+        push_default_library_dirs(None, platform, &mut dirs);
+    }
+
+    let mut out = Vec::new();
+    for name in libraries {
+        let candidates: Vec<String> = if platform.windows() {
+            vec![
+                format!("{name}.lib"),
+                format!("lib{name}.dll.a"),
+                format!("lib{name}.a"),
+            ]
+        } else if platform.mach_o() {
+            vec![
+                format!("lib{name}.dylib"),
+                format!("lib{name}.tbd"),
+                format!("lib{name}.a"),
+            ]
+        } else {
+            vec![format!("lib{name}.so"), format!("lib{name}.a")]
+        };
+        let mut matched_any = false;
+        for dir in &dirs {
+            for file_name in &candidates {
+                let candidate = dir.join(file_name);
+                let meta = match fs::symlink_metadata(&candidate) {
+                    Ok(meta) => meta,
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
+                if meta.file_type().is_symlink() {
+                    let raw_target = fs::read_link(&candidate)?;
+                    match fs::metadata(&candidate) {
+                        Ok(target_meta) if target_meta.is_file() => {
+                            if !is_self_contained_library(&candidate)? {
+                                return Ok(None);
+                            }
+                            let digest = crate::cache::file_digest(&candidate)?;
+                            let resolved = crate::cache::real_path(&candidate)
+                                .unwrap_or_else(|_| raw_target.clone());
+                            out.push(crate::cache::LinkLibraryFingerprint {
+                                path: candidate.to_string_lossy().into_owned(),
+                                target: Some(resolved.to_string_lossy().into_owned()),
+                                sha256: Some(crate::cache::hex_encode(&digest)),
+                            });
+                            matched_any = true;
+                        }
+                        Ok(_) => {}
+                        Err(err)
+                            if matches!(
+                                err.kind(),
+                                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            out.push(crate::cache::LinkLibraryFingerprint {
+                                path: candidate.to_string_lossy().into_owned(),
+                                target: Some(raw_target.to_string_lossy().into_owned()),
+                                sha256: None,
+                            });
+                            matched_any = true;
+                        }
+                        Err(err) => return Err(err),
+                    }
+                } else if meta.is_file() {
+                    if !is_self_contained_library(&candidate)? {
+                        return Ok(None);
+                    }
+                    let digest = crate::cache::file_digest(&candidate)?;
+                    out.push(crate::cache::LinkLibraryFingerprint {
+                        path: candidate.to_string_lossy().into_owned(),
+                        target: None,
+                        sha256: Some(crate::cache::hex_encode(&digest)),
+                    });
+                    matched_any = true;
+                }
+            }
+        }
+        // On ELF Linux targets, every resolved `-l<name>` comes from a real library file rather
+        // than an Apple dyld/SDK cache or Windows Kits implicit path. If none of the discovered
+        // search directories contained `name`, it may reside in an unaccounted compiler-specific
+        // directory, so bypass caching rather than reusing a stale executable (GD33).
+        if !matched_any && !platform.mach_o() && !platform.windows() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(out))
+}
+
 /// M01 D11: the libraries that the IR of an Objective-C image needs at link time. The compiler
 /// calls libobjc (`objc_retain`, `objc_release`, ...) for a program that holds Objective-C
 /// objects, so a Mach-O link of such IR names `objc`; any other IR and any other platform get
@@ -3636,6 +3908,7 @@ type Built = (
 thread_local! {
     static LAST_ARTIFACT_KEY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static LAST_PUBLISHED_DIGESTS: std::cell::RefCell<Option<std::collections::BTreeMap<PathBuf, String>>> = const { std::cell::RefCell::new(None) };
+    static LAST_LINK_LIBRARIES: std::cell::RefCell<Option<crate::cache::LinkLibrariesMemo>> = const { std::cell::RefCell::new(None) };
     static PRE_ANALYSIS_CLANG_IDENTITY: std::cell::RefCell<Option<(Cpu, crate::cache::ToolIdentity)>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -3674,6 +3947,7 @@ pub struct PreAnalysisHit {
     input_key: String,
     artifact_key: String,
     kg_fresh: Option<Vec<crate::cache::PublishedFileMemo>>,
+    link_libraries: Option<crate::cache::LinkLibrariesMemo>,
     payload: PreAnalysisPayload,
 }
 
@@ -3921,13 +4195,44 @@ pub fn lookup_pre_analysis_cache(
     // mtimes), skip `BuildCache::load` and let `finish_pre_analysis_build` validate source
     // protections before returning directly.
     if let Some(memo) = crate::cache::load_input_memo(&input_key) {
-        if action == "build"
-            && !options.debug_map
-            && let Some(published) = &memo.published
-            && cache.has_entry_metadata(&memo.artifact_key)
-        {
-            let requested = requested_output_paths(key_output, options, platform);
-            if published.matches(&requested) {
+        // GD33: verify that any external libraries discovered for reached `@link` names still
+        // have the same paths, symlink targets, and contents before trusting either fast path.
+        let link_libraries_fresh = match &memo.link_libraries {
+            None => true,
+            Some(recorded) => link_library_fingerprints(platform, &recorded.names)
+                .is_ok_and(|current| current.as_ref() == Some(&recorded.files)),
+        };
+        if link_libraries_fresh {
+            if action == "build"
+                && !options.debug_map
+                && let Some(published) = &memo.published
+                && cache.has_entry_metadata(&memo.artifact_key)
+            {
+                let requested = requested_output_paths(key_output, options, platform);
+                if published.matches(&requested) {
+                    return PreAnalysisLookup::Hit(Box::new(PreAnalysisHit {
+                        warnings_text: memo.warnings_text,
+                        warnings_json: memo.warnings_json,
+                        has_warnings: memo.has_warnings,
+                        input_key,
+                        artifact_key: memo.artifact_key,
+                        kg_fresh: memo.kg_fresh,
+                        link_libraries: memo.link_libraries,
+                        payload: PreAnalysisPayload::UpToDate {
+                            messages: published.messages.clone(),
+                        },
+                    }));
+                }
+            }
+            // PB23: the entry of a `--debug-map` executable counts while the objects that it names are still there.
+            if let Ok(Some(cached)) = cache.load(&memo.artifact_key)
+                && (cached
+                    .files
+                    .keys()
+                    .map(String::as_str)
+                    .eq(expected.iter().copied())
+                    || (options.debug_map && debug_map::usable(&cached, expected.iter().copied())))
+            {
                 return PreAnalysisLookup::Hit(Box::new(PreAnalysisHit {
                     warnings_text: memo.warnings_text,
                     warnings_json: memo.warnings_json,
@@ -3935,30 +4240,10 @@ pub fn lookup_pre_analysis_cache(
                     input_key,
                     artifact_key: memo.artifact_key,
                     kg_fresh: memo.kg_fresh,
-                    payload: PreAnalysisPayload::UpToDate {
-                        messages: published.messages.clone(),
-                    },
+                    link_libraries: memo.link_libraries,
+                    payload: PreAnalysisPayload::Loaded(cached),
                 }));
             }
-        }
-        // PB23: the entry of a `--debug-map` executable counts while the objects that it names are still there.
-        if let Ok(Some(cached)) = cache.load(&memo.artifact_key)
-            && (cached
-                .files
-                .keys()
-                .map(String::as_str)
-                .eq(expected.iter().copied())
-                || (options.debug_map && debug_map::usable(&cached, expected.iter().copied())))
-        {
-            return PreAnalysisLookup::Hit(Box::new(PreAnalysisHit {
-                warnings_text: memo.warnings_text,
-                warnings_json: memo.warnings_json,
-                has_warnings: memo.has_warnings,
-                input_key,
-                artifact_key: memo.artifact_key,
-                kg_fresh: memo.kg_fresh,
-                payload: PreAnalysisPayload::Loaded(cached),
-            }));
         }
     }
     if let Some(identity) = clang_identity {
@@ -3980,6 +4265,7 @@ pub fn record_pre_analysis_cache(
     kg_fresh_expected: Option<(&Path, &str)>,
 ) {
     let expected_digests = LAST_PUBLISHED_DIGESTS.with(|slot| slot.borrow_mut().take());
+    let link_libraries = LAST_LINK_LIBRARIES.with(|slot| slot.borrow_mut().take());
     let published = published_output.and_then(|(output, options, messages)| {
         if options.debug_map {
             return None;
@@ -3998,6 +4284,7 @@ pub fn record_pre_analysis_cache(
             has_warnings,
             published,
             kg_fresh,
+            link_libraries,
         },
     );
 }
@@ -4189,6 +4476,7 @@ pub fn finish_pre_analysis_build(
                 has_warnings: hit.has_warnings,
                 published,
                 kg_fresh: hit.kg_fresh,
+                link_libraries: hit.link_libraries,
             },
         );
     }
@@ -4437,6 +4725,7 @@ fn build_complete_keyed_inner(
 ) -> Result<Option<Built>, Diagnostic> {
     LAST_ARTIFACT_KEY.with(|slot| *slot.borrow_mut() = None);
     LAST_PUBLISHED_DIGESTS.with(|slot| *slot.borrow_mut() = None);
+    LAST_LINK_LIBRARIES.with(|slot| *slot.borrow_mut() = None);
     let _ = llvm::take_specialization_refusals();
     options.validate()?;
     profile.validate(options)?;
@@ -5159,7 +5448,8 @@ fn build_complete_keyed_inner(
     } else {
         MacosChoice::None
     };
-    let mut sys_libraries = system_libraries_from_symbols(module, &runtime_symbols, links);
+    let attr_link_libraries = system_libraries_from_symbols(module, &runtime_symbols, links);
+    let mut sys_libraries = attr_link_libraries.clone();
     if options.target == Target::Native {
         let ir_probe = direct_sections
             .as_ref()
@@ -5696,6 +5986,7 @@ fn build_complete_keyed_inner(
         PRE_ANALYSIS_CLANG_IDENTITY.with(|slot| *slot.borrow_mut() = None);
         None
     };
+    let mut link_libraries_memo = None;
     let cache = if options.cache
         && !matches!(options.emit, Emit::Header | Emit::Bitcode)
         && !options.emit.is_spirv()
@@ -5704,6 +5995,15 @@ fn build_complete_keyed_inner(
         let prepared = (|| -> io::Result<_> {
             let root = crate::cache::default_root()
                 .ok_or_else(|| io::Error::other("no cache directory is configured"))?;
+            let link_lib_fps = if options.target == Target::Native
+                && matches!(options.emit, Emit::Executable | Emit::Shared)
+                && !attr_link_libraries.is_empty()
+            {
+                link_library_fingerprints(platform, &attr_link_libraries)?
+                    .ok_or_else(|| io::Error::other("non-self-contained @link library"))?
+            } else {
+                Vec::new()
+            };
             let bolt_key = staged_bolt.as_ref().map(|bolt| {
                 let (tag, bytes) = bolt.cache_field();
                 (tag, bytes, bolt.tool())
@@ -5718,6 +6018,7 @@ fn build_complete_keyed_inner(
                         &refs,
                         key_output,
                         links,
+                        &link_lib_fps,
                         clang_identity.as_deref(),
                         staged_profile
                             .as_ref()
@@ -5733,6 +6034,7 @@ fn build_complete_keyed_inner(
                     &text,
                     key_output,
                     links,
+                    &link_lib_fps,
                     clang_identity.as_deref(),
                     staged_profile
                         .as_ref()
@@ -5742,10 +6044,20 @@ fn build_complete_keyed_inner(
                 )?,
             };
             let cache = crate::cache::BuildCache::open(&root)?;
-            Ok((cache, key))
+            let memo = (options.target == Target::Native
+                && matches!(options.emit, Emit::Executable | Emit::Shared)
+                && !attr_link_libraries.is_empty())
+            .then(|| crate::cache::LinkLibrariesMemo {
+                names: attr_link_libraries.clone(),
+                files: link_lib_fps,
+            });
+            Ok((cache, key, memo))
         })();
         match prepared {
-            Ok(value) => Some(value),
+            Ok((cache, key, memo)) => {
+                link_libraries_memo = memo;
+                Some((cache, key))
+            }
             Err(error) => {
                 messages.push(format!("build cache disabled: {error}"));
                 None
@@ -7297,6 +7609,7 @@ fn build_complete_keyed_inner(
     if stored_in_cache && let Some((_, key)) = &cache {
         LAST_ARTIFACT_KEY.with(|slot| *slot.borrow_mut() = Some(key.clone()));
         LAST_PUBLISHED_DIGESTS.with(|slot| *slot.borrow_mut() = expected_digests);
+        LAST_LINK_LIBRARIES.with(|slot| *slot.borrow_mut() = link_libraries_memo);
     }
     units::remove_files(&temporary.path.join("units"));
     temporary.close()?;

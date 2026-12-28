@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | W17・M20・E12・PB12・PB17・PB38 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（キャッシュのキーに入る値をソースで調べ、ライブラリを置き換えるプログラムで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（`@link` でビルドキャッシュを維持する W17 の D5 を変えずに、キャッシュがない場合と同じ結果に直す修正） |
 | 影響 | ネイティブの `build`・`run`（`-O0`・`-O3`・`--backend fast`）と `test`。`bench` は、`test` と同じ関数でキーを作るので同じ【推定】。Linux と Windows は確かめていない |
@@ -90,12 +90,31 @@ $ tsuzuri run --no-cache Main.tz
 
 ## 受け入れ条件
 
-- [ ] 上の手順で、`sh lib.sh 7` の後の `build` と `run` のプログラムが `35` を出力し、`test` が `E2006` で失敗する。`run -O0` と `run -O0 --backend fast` も `35` を出力する。
-- [ ] 共有ライブラリのリンク先を変えた後の `run` が、`--no-cache` と同じ結果になる。
-- [ ] ライブラリを変えずに 2 回目の `build` を実行すると、Clang のリンクが実行されない。`tests/link_attribute.rs` の `link_attribute_keeps_the_build_cache` が、そのまま通る。
-- [ ] `@link` のないプログラムでは、`LIBRARY_PATH` のディレクトリにあるライブラリを置き換えても、2 回目の `build` で Clang が実行されない。
-- [ ] `cargo nextest run --locked --test suite_ffi link_attribute::` と `node tests/cache.mjs target/debug/tsuzuri` が通る。
+- [x] 上の手順で、`sh lib.sh 7` の後の `build` と `run` のプログラムが `35` を出力し、`test` が `E2006` で失敗する。`run -O0` と `run -O0 --backend fast` も `35` を出力する。
+- [x] 共有ライブラリのリンク先を変えた後の `run` が、`--no-cache` と同じ結果になる。
+- [x] ライブラリを変えずに 2 回目の `build` を実行すると、Clang のリンクが実行されない。`tests/link_attribute.rs` の `link_attribute_keeps_the_build_cache` が、そのまま通る。
+- [x] `@link` のないプログラムでは、`LIBRARY_PATH` のディレクトリにあるライブラリを置き換えても、2 回目の `build` で Clang が実行されない。
+- [x] `cargo nextest run --locked --test suite_ffi link_attribute::` と `node tests/cache.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - `@link` の名前を変えたときに、`test` と `bench` が古い実行ファイルを使う誤り。GB29 で直す。どちらも `compile_native_runner` のキーを変えるので、1 つずつマージする。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/driver.rs` に `link_library_fingerprints` を追加し、到達した `@link("名前")` ライブラリに対して `LIBRARY_PATH`（Windows は `LIB`・`LIBRARY_PATH`）・`TSUZURI_SYSROOT` およびリンカーの既定探索先にある候補ライブラリファイル（`.dylib`/`.tbd`/`.so`/`.a`/`.lib`/`.dll.a`）のパス・シンボリックリンク解決先・SHA-256 を収集するようにした。到達した `@link` がない場合は即座に空を返す。
+  - `src/cache.rs` に `LinkLibraryFingerprint` と `LinkLibrariesMemo` を追加し、`build_key` / `build_key_chunks` / `runner_build_key` に候補一覧を含めた（空のときは何も追加せず既存キーを維持）。`INPUT_MEMO_FORMAT` を `3` に上げ、`InputMemoRecord` に `link_libraries` を記録・チェックサム検証するようにした。
+  - `src/driver.rs` の `lookup_pre_analysis_cache` で、PB38 の出力 stat 省略経路および `cache.load` 経路の双方より前に `memo.link_libraries` を再計算・照合し、不一致ならキャッシュミスとするようにした。また `PreAnalysisHit`・`finish_pre_analysis_build`・`record_pre_analysis_cache`・`build_complete` で `link_libraries` を引き継ぐようにした。
+  - `src/test_runner.rs` の `compile_native_runner` でも到達した `@link` の候補ハッシュを `runner_build_key` に渡すようにした。
+  - `docs/language/01-overview-and-declarations.md` の「リンク入力」の `@link` 記述を更新した（`docs/language.md` の再生成は親ブランチの Phase 2 統合で実施）。
+  - `tests/link_attribute.rs` に回帰テスト `gd33_build_cache_detects_replaced_link_libraries_and_symlinks` を追加した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_ffi link_attribute::`: 11 passed, 0 failed
+  - `cargo nextest run --locked --lib cache::`: 47 passed, 0 failed
+  - `node tests/cache.mjs target/debug/tsuzuri`: 成功
+- チケットから外れた判断: `node scripts/gen-docs.mjs` の実行と `tsuzuri-docs` の更新は G70 レーン手順に従い Phase 2 統合／フォローアップに委譲。
+- 更新した文書: `docs/language/01-overview-and-declarations.md`
+- 変更したファイル: `src/cache.rs`, `src/driver.rs`, `src/test_runner.rs`, `tests/link_attribute.rs`, `docs/language/01-overview-and-declarations.md`, `_features/_completed/GD33-build-cache-keeps-stale-link-library.md`
