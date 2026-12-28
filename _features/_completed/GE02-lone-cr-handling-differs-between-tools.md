@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW24](../../_perfs/_completed/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [G07](G07-lsp.md)（`PositionMapper` を設計したチケット）, [E28](E28-tzlib-portable-package-archive.md)（単独の CR を `E2007` で拒否する `.tzlib` のチケット）, [GE06](../GE06-diagnostic-caret-column-shift.md)（このチケットが変える `write_quote` を、キャレットの位置のために変えるチケット）, [PR81](../../_perfs/PR81-fmt-quadratic-in-line-length.md)（`src/formatter.rs` の行の先頭の探し方を変えるチケット。行の区切りが `\r` と `\n` であることは変えない） |
+| 関連 | [G07](G07-lsp.md)（`PositionMapper` を設計したチケット）, [E28](E28-tzlib-portable-package-archive.md)（単独の CR を `E2007` で拒否する `.tzlib` のチケット）, [GE06](GE06-diagnostic-caret-column-shift.md)（このチケットが変える `write_quote` を、キャレットの位置のために変えるチケット）, [PR81](../../_perfs/_completed/PR81-fmt-quadratic-in-line-length.md)（`src/formatter.rs` の行の先頭の探し方を変えるチケット。行の区切りが `\r` と `\n` であることは変えない） |
 | 親 | [PW24](../../_perfs/_completed/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -208,7 +208,7 @@ let cex_trailing_cr () : Lemma (impl_pos unit16 [98; 13] 2 == 1 /\ off_of unit16
    - 構文解析キャッシュのキーはコンパイラの識別情報を含むので（`src/frontend_cache.rs:111-114`）、`FRONTEND_FORMAT` は上げません。
 4. **引用行の単独の CR を空白 1 文字にして表示します（`crates/tsuzuri-diagnostics/src/diagnostic.rs:767-776` の `write_quote`）**
    - この `E0001` の引用行は単独の CR を含みます。CR をそのまま端末に書くと、カーソルが行頭に戻って引用が上書きされます。`snippet` を作るときに `\r` を `' '` に置き換えます。文字数は変わらないので、キャレットの桁は変わりません。
-   - [GE06](../GE06-diagnostic-caret-column-shift.md) も `write_quote` を変えます。どちらを先に直しても、もう一方の変更の内容は変わりません。
+   - [GE06](GE06-diagnostic-caret-column-shift.md) も `write_quote` を変えます。どちらを先に直しても、もう一方の変更の内容は変わりません。
 5. **テストを直し、足します**
    - `src/lexer.rs` の単体テスト: `:1748` の入力を `"x\r\nusing a::b"` に変えます。`"let a = 1 // c\rb\n"`（14..15）、`"#!x\rlet a = 1\n"`（3..4）、`"/* a\rb */"`（4..5）、`"a\r"`（1..2）、`"a\r\r\nb"`（1..2）が `lone_carriage_return` を 1 件出すことと、「変えてはいけない動作」の表の内容が診断を出さないことを確かめます。
    - `tests/modules.rs:1026-1034`（`suite_frontend`）: 改行を `\r\n` に変えて受理を確かめ、単独の CR のままの版が `E0001` になることも確かめます。
@@ -250,8 +250,8 @@ let cex_trailing_cr () : Lemma (impl_pos unit16 [98; 13] 2 == 1 /\ off_of unit16
 
 ## 対象外
 
-- キャレットの位置が 10 行目以降とタブの後でずれる件は [GE06](../GE06-diagnostic-caret-column-shift.md) で扱います。
-- `tsuzuri fmt` のほかの不具合（空白の誤りと、コンパイラが受理するプログラムの拒否）は [GD93](GD93-formatter-keyword-member-names-and-and-bang.md)・[GC38](GC38-fmt-refuses-accepted-layouts.md)・[GC51](../GC51-fmt-prefix-operator-in-parentheses.md) で扱います。
+- キャレットの位置が 10 行目以降とタブの後でずれる件は [GE06](GE06-diagnostic-caret-column-shift.md) で扱います。
+- `tsuzuri fmt` のほかの不具合（空白の誤りと、コンパイラが受理するプログラムの拒否）は [GD93](GD93-formatter-keyword-member-names-and-and-bang.md)・[GC38](GC38-fmt-refuses-accepted-layouts.md)・[GC51](GC51-fmt-prefix-operator-in-parentheses.md) で扱います。
 - `Iter.lines_bytes` などが最後の行の `\r` を捨てる不具合は [GC49](GC49-iter-lines-keep-final-carriage-return.md) で扱います。実行時のデータの行の分割で、ソースの読み方とは別の処理です。
 - VS Code 拡張の `sourcePosition` は変えません。`E0001` の位置（最初の単独の CR）までに単独の CR がないので、言語サーバーと同じ位置になります。
 - `IO.gets` などが実行時の入力から読む CR と、`TensorCodec` が読むテキストの CR の扱いは変えません。
