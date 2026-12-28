@@ -10,7 +10,7 @@
 | 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | G21・NS04・B11 |
 | 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（ガイドと仕様を読み比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（ガイドを仕様と動作に合わせる） |
 | 影響 | `tsuzuri guide --level 1` と、`language` の章の出力 |
@@ -64,9 +64,22 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri guide --level 1` の出力に ``There is no `let`` と `not an early exit` がなく、手順 1 の 2 つの文がある。
-- [ ] `cargo nextest run --locked --test suite_tooling guide::` と `node scripts/check-guide.mjs` が通る（文字数の上限と、ガイドの例を含む）。
+- [x] `tsuzuri guide --level 1` の出力に ``There is no `let`` と `not an early exit` がなく、手順 1 の 2 つの文がある。
+- [x] `cargo nextest run --locked --test suite_tooling guide::` と `node scripts/check-guide.mjs` が通る（文字数の上限と、ガイドの例を含む）。
 
 ## 対象外
 
 - レベル 0 のカードの「The last expression is the value (no `return`)」。最後の式に `return` が要らないという意味では正しい。
+
+## 実装と検証（2026-12-28）
+
+- 実装した内容:
+  - `guide/language.md` の 2 箇所（`let (a, b) = pair` と `return e`）を仕様どおりの表現に更新した（文字数上限 8,500 以内）。
+  - `tests/guide.rs` に `gb83_guide_allows_early_return_and_let_patterns` を追加し、`tsuzuri guide --level 1` に旧文言がなく新文言が含まれること、および再現プログラムが `tsuzuri check --deny-warnings` で警告なし受理されることを検証した。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling guide:: | cat`: 27 passed
+  - `TSUZURI_BIN=target/debug/tsuzuri node scripts/check-guide.mjs`: 通過（9 checked examples, 17 native runs, 2 test projects）
+- 更新した文書: `guide/language.md`（`tsuzuri-docs` の変更は不要）
+- 変更したファイル: `guide/language.md`, `tests/guide.rs`, `_features/_completed/GB83-guide-denies-early-return-and-let-patterns.md`
