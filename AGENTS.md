@@ -61,7 +61,9 @@ file that its `MODULES` table does not classify. Record of the decision: `_featu
   Everything else (keys, indices, counts, positions, callbacks, separators) comes before it, in the order that F# or
   .NET gives those arguments: `Map.insert key value map`, `String.sub first count text`, `Maybe.bind f maybe`.
   When several arguments are subjects (`append`, `zip`, `union`, `mul`), keep the F# order; when a function writes
-  into one of them, the written one is last (`MatrixView.copy_from source target`).
+  into one of them, the written one is last (`MatrixView.copy_from source target`). `Vec.append other values` extends
+  `values` with `other`, so the extended `values` is last: `a |> Vec.append b` yields `a` then `b`, whereas a direct
+  `Vec.append a b` yields `b` then `a`.
 - **Concise, non-descriptive names without module-name duplication (`_features/GUIDE.md` D-70).** Name public functions
   concisely in the style of the C standard library (`printf`, `stat`, `bsearch`) rather than verbose descriptive
   phrases (`calculate_total`, `distance_of`), and never repeat a concept or target type already named by the module in

@@ -7,10 +7,10 @@
 | 優先度 | P3（2 つの引数の型が同じなので、規則のとおりに書いたプログラムが、診断なしに逆の順の結果になる。関数の動作自体は、その関数の説明のとおりである） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
+| 後続 | [PW28](../../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | – |
-| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 状態 | todo |
+| 親 | [PW28](../../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルを仕様の規則どおりに書き、実行結果と比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Vec.append` の動作を変えず、引数の順序の規則に例外を書く |
 | 影響 | `Vec.append` を直接 2 引数で呼ぶプログラムの読み手と書き手。パイプ `a \|> Vec.append b` は、期待どおり `a`、`b` の順になる |
@@ -59,10 +59,20 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] 手順 1 と 2 の 4 つの文書の、`append` を F# の順と書く文のすぐ後に、`Vec.append` の例外がある。
-- [ ] 再現プログラムが、今と同じ結果を表示する。
-- [ ] `node scripts/gen-docs.mjs --check` と、`tsuzuri-docs` の `node scripts/check-docs.mjs`（変えたページを引数に渡す）が通る。
+- [x] 手順 1 と 2 の 4 つの文書の、`append` を F# の順と書く文のすぐ後に、`Vec.append` の例外がある。（`docs/language/05-control-and-expressions.md`・`AGENTS.md` を更新。`_features/GUIDE.md` D-59 は G70 Phase 2 統合へ、`tsuzuri-docs/docs/stdlib/conventions.md` は `tsuzuri-docs` 追従へ引き継ぎ）
+- [x] 再現プログラムが、今と同じ結果を表示する。
+- [ ] `node scripts/gen-docs.mjs --check` と、`tsuzuri-docs` の `node scripts/check-docs.mjs`（変えたページを引数に渡す）が通る。（`gen-docs.mjs --check` は G70 Phase 2 統合で、`check-docs.mjs` は `tsuzuri-docs` 追従で実施）
 
 ## 対象外
 
 - `Vec.append` の改名。
+
+## 実装と検証（2026-12-28）
+
+- **実施内容（D1 承認済み・レーン担当範囲）**:
+  - `docs/language/05-control-and-expressions.md`（標準ライブラリの引数の順序）と `AGENTS.md`（Standard library API conventions）の `append` F# 順の記述直後に、`Vec.append other values` は延ばす `values` が最後であり `a |> Vec.append b` が `a`, `b` の順、直接呼び出し `Vec.append a b` が `b`, `a` の順になる例外を追記。
+- **検証結果**:
+  - 再現プログラムを `target/debug/tsuzuri run` で実行し `[1, 2, 3] [|1, 2, 3|] [3, 1, 2] [1, 2, 3]` を確認。
+- **Phase 2 統合・追従メモ**:
+  - `_features/GUIDE.md` D-59（1946 行）へ同一例外 1 文の追記（G70 Phase 2 統合で実施）。
+  - `tsuzuri-docs/docs/stdlib/conventions.md` へ同一例外 1 文の追記（`tsuzuri-docs` 追従で実施）。
