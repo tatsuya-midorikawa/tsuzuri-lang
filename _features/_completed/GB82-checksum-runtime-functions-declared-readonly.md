@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | D21・PM22 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（宣言した属性と C のソースを照合して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（言語の意味も文書の約束も変えない） |
 | 影響 | `Checksum.crc32`・`crc32c`・`adler32` を使う native の実行ファイルと `--emit object` の出力（`src/runtime/cpu.c` の関数を呼ぶ経路）。WebAssembly と `--emit llvm` の出力は、この宣言を使わない |
@@ -63,9 +63,9 @@ tz_cpu_forced_cache before 0, after -2 (crc b63cfbcd)
 
 ## 受け入れ条件
 
-- [ ] `src/runtime/checksum_cpu.ll` の 3 つの宣言が `nounwind memory(argmem: read, inaccessiblemem: readwrite)` で、`readonly` は `ptr readonly %data` の引数だけに残る。
-- [ ] `python3 src/runtime/generate_checksum.py <空のディレクトリ>` の出力が、コミットしたファイルと 1 バイトも違わない（`tests/cpu_kernels.mjs` も確かめる）。
-- [ ] 次のプログラムが、`-O0` と `-O3` で今と同じ `907060870`、`true`、`2591144780`、`103547413` を表示する。
+- [x] `src/runtime/checksum_cpu.ll` の 3 つの宣言が `nounwind memory(argmem: read, inaccessiblemem: readwrite)` で、`readonly` は `ptr readonly %data` の引数だけに残る。
+- [x] `python3 src/runtime/generate_checksum.py <空のディレクトリ>` の出力が、コミットしたファイルと 1 バイトも違わない（`tests/cpu_kernels.mjs` も確かめる）。
+- [x] 次のプログラムが、`-O0` と `-O3` で今と同じ `907060870`、`true`、`2591144780`、`103547413` を表示する。
 
 ```text
 def main :: unit -> i32 = \() ->
@@ -78,8 +78,23 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `cargo nextest run --locked --test suite_stdlib checksum::` が通る。
+- [x] `cargo nextest run --locked --test suite_stdlib checksum::` が通る。
 
 ## 対象外
 
 - `cpu.c` の変数の保存のしかた。初回だけ書く今の動作は正しい。
+
+## 実装と検証（2026-12-28）
+
+- **変更内容**:
+  - `src/runtime/generate_checksum.py`: `CHECKSUM_CPU` の `@tsuzuri_cpu_crc32`・`@tsuzuri_cpu_crc32c`・`@tsuzuri_cpu_adler32` の属性を `nounwind readonly` から `nounwind memory(argmem: read, inaccessiblemem: readwrite)` に修正し、`python3 src/runtime/generate_checksum.py` で `src/runtime/checksum_cpu.ll` を再生成。
+  - `tests/checksum.rs`: `checksum_types_effects_private_builtins_and_ir_contracts` で native IR の 3 宣言が `nounwind memory(argmem: read, inaccessiblemem: readwrite)` を持ち `nounwind readonly` を持たないことを検証。
+- **検証結果**:
+  - `python3 src/runtime/generate_checksum.py <空のディレクトリ>` とコミット済みファイル（`checksum_scalar.ll`, `checksum_v128.ll`, `checksum_cpu.ll`, `cpu.c`）の 1 バイト単位一致を確認。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 74 files`。
+  - `cargo nextest run --locked --test suite_stdlib checksum::`: `2 passed`。
+  - 再現プログラム（`-O0`・`-O3`）: どちらも `907060870`・`true`・`2591144780`・`103547413` を出力。
+  - `node tests/cpu_kernels.mjs target/debug/tsuzuri`: 通過。
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+- **文書**: 仕様・`tsuzuri-docs` の更新は不要（内部 IR 属性の修正のみ）。
+- **変更ファイル**: `src/runtime/generate_checksum.py`, `src/runtime/checksum_cpu.ll`, `tests/checksum.rs`, `_features/_completed/GB82-checksum-runtime-functions-declared-readonly.md`。
