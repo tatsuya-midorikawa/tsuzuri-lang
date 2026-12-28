@@ -1553,6 +1553,195 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
+    /// PM31: scans `start_pos .. txt_len` in `lanes` SIMD/SWAR blocks + scalar tail, returning
+    /// the exact number of matches using `@llvm.ctpop` without allocating or writing offsets.
+    fn count_single_unit_matches_from(
+        &mut self,
+        lanes: Lanes,
+        pattern: &Pattern<'_>,
+        start_pos: &str,
+        txt_len: &str,
+    ) -> String {
+        let width = lanes.width();
+        let bits_ty = lanes.bits();
+        let ctpop = format!("@llvm.ctpop.{bits_ty}");
+        self.intrinsics
+            .insert(format!("declare {bits_ty} {ctpop}({bits_ty})"));
+
+        let pos_slot = self.spill(&Type::I64, start_pos);
+        let count_slot = self.spill(&Type::I64, "0");
+        let vec_head = self.label();
+        let vec_body = self.label();
+        let tail_head = self.label();
+        let tail_body = self.label();
+        let done = self.label();
+
+        self.jump(&vec_head);
+        self.begin(&vec_head);
+        let pos = self.value(format!("load i64, ptr {pos_slot}"));
+        let rem = self.value(format!("sub i64 {txt_len}, {pos}"));
+        let can_vec = self.value(format!("icmp uge i64 {rem}, {width}"));
+        self.branch(&can_vec, &vec_body, &tail_head);
+
+        self.begin(&vec_body);
+        let mask = self.probe_block(lanes, pattern, &pos);
+        let bits = self.mask_bits(lanes, &mask);
+        let pop_raw = self.value(format!("call {bits_ty} {ctpop}({bits_ty} {bits})"));
+        let pop = if bits_ty == "i64" {
+            pop_raw
+        } else {
+            self.value(format!("zext {bits_ty} {pop_raw} to i64"))
+        };
+        let cur = self.value(format!("load i64, ptr {count_slot}"));
+        let next = self.value(format!("add i64 {cur}, {pop}"));
+        self.instruction(format!("store i64 {next}, ptr {count_slot}"));
+        let next_pos = self.value(format!("add i64 {pos}, {width}"));
+        self.instruction(format!("store i64 {next_pos}, ptr {pos_slot}"));
+        self.jump(&vec_head);
+
+        self.begin(&tail_head);
+        let tpos = self.value(format!("load i64, ptr {pos_slot}"));
+        let more_tail = self.value(format!("icmp ult i64 {tpos}, {txt_len}"));
+        self.branch(&more_tail, &tail_body, &done);
+
+        self.begin(&tail_body);
+        let matched = self.probe_unit(pattern, &tpos);
+        let inc = self.value(format!("zext i1 {matched} to i64"));
+        let tcur = self.value(format!("load i64, ptr {count_slot}"));
+        let tnext = self.value(format!("add i64 {tcur}, {inc}"));
+        self.instruction(format!("store i64 {tnext}, ptr {count_slot}"));
+        let tpos_next = self.value(format!("add i64 {tpos}, 1"));
+        self.instruction(format!("store i64 {tpos_next}, ptr {pos_slot}"));
+        self.jump(&tail_head);
+
+        self.begin(&done);
+        self.value(format!("load i64, ptr {count_slot}"))
+    }
+
+    /// PM31: scans `resume_pos .. txt_len` and writes each sliced segment directly into
+    /// `result_data[k..]`, updating `start_slot` and `k_slot` without any intermediate heap
+    /// offset buffer.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_single_unit_split_tail_write(
+        &mut self,
+        lanes: Lanes,
+        pattern: &Pattern<'_>,
+        txt_data: &str,
+        txt_word: &str,
+        txt_len: &str,
+        resume_pos: &str,
+        result_data: &str,
+        start_slot: &str,
+        k_slot: &str,
+    ) {
+        let width = lanes.width();
+        let bits_ty = lanes.bits();
+        let bits_type_ir = match bits_ty {
+            "i8" => Type::Integer(8, false),
+            "i16" => Type::Integer(16, false),
+            _ => Type::I64,
+        };
+        let pos_slot = self.spill(&Type::I64, resume_pos);
+        let bits_slot = self.slot(&bits_type_ir);
+
+        let vec_head = self.label();
+        let vec_body = self.label();
+        let vec_extract_init = self.label();
+        let vec_extract = self.label();
+        let vec_extract_one = self.label();
+        let vec_step = self.label();
+        let tail_head = self.label();
+        let tail_body = self.label();
+        let tail_hit = self.label();
+        let tail_step = self.label();
+        let done = self.label();
+
+        self.jump(&vec_head);
+        self.begin(&vec_head);
+        let pos = self.value(format!("load i64, ptr {pos_slot}"));
+        let rem = self.value(format!("sub i64 {txt_len}, {pos}"));
+        let can_vec = self.value(format!("icmp uge i64 {rem}, {width}"));
+        self.branch(&can_vec, &vec_body, &tail_head);
+
+        self.begin(&vec_body);
+        let mask = self.probe_block(lanes, pattern, &pos);
+        let bits = self.mask_bits(lanes, &mask);
+        let has_hit = self.value(format!("icmp ne {bits_ty} {bits}, 0"));
+        self.branch(&has_hit, &vec_extract_init, &vec_step);
+
+        self.begin(&vec_extract_init);
+        self.instruction(format!("store {bits_ty} {bits}, ptr {bits_slot}"));
+        self.jump(&vec_extract);
+
+        self.begin(&vec_extract);
+        let rem_bits = self.value(format!("load {bits_ty}, ptr {bits_slot}"));
+        let more_bits = self.value(format!("icmp ne {bits_ty} {rem_bits}, 0"));
+        self.branch(&more_bits, &vec_extract_one, &vec_step);
+
+        self.begin(&vec_extract_one);
+        let lane_idx =
+            self.marked_byte(bits_ty, lanes.bit_count(), lanes.shift(), &rem_bits, false);
+        let hit_pos = self.value(format!("add i64 {pos}, {lane_idx}"));
+        let start_pos = self.value(format!("load i64, ptr {start_slot}"));
+        let k = self.value(format!("load i64, ptr {k_slot}"));
+        let piece = self.value(format!(
+            "call %tz.string @tz.string.slice(ptr {txt_data}, i64 {txt_word}, i64 {start_pos}, i64 {hit_pos})"
+        ));
+        let out_ptr = self.value(format!(
+            "getelementptr inbounds %tz.string, ptr {result_data}, i64 {k}"
+        ));
+        self.instruction(format!("store %tz.string {piece}, ptr {out_ptr}"));
+        let next_start = self.value(format!("add i64 {hit_pos}, 1"));
+        self.instruction(format!("store i64 {next_start}, ptr {start_slot}"));
+        let k_next = self.value(format!("add i64 {k}, 1"));
+        self.instruction(format!("store i64 {k_next}, ptr {k_slot}"));
+        let bits_m1 = self.value(format!("sub {bits_ty} {rem_bits}, 1"));
+        let cleared = self.value(format!("and {bits_ty} {rem_bits}, {bits_m1}"));
+        self.instruction(format!("store {bits_ty} {cleared}, ptr {bits_slot}"));
+        self.jump(&vec_extract);
+
+        self.begin(&vec_step);
+        let next_pos = self.value(format!("add i64 {pos}, {width}"));
+        self.instruction(format!("store i64 {next_pos}, ptr {pos_slot}"));
+        self.jump(&vec_head);
+
+        self.begin(&tail_head);
+        let tpos = self.value(format!("load i64, ptr {pos_slot}"));
+        let more_tail = self.value(format!("icmp ult i64 {tpos}, {txt_len}"));
+        self.branch(&more_tail, &tail_body, &done);
+
+        self.begin(&tail_body);
+        let matched = self.probe_unit(pattern, &tpos);
+        self.branch(&matched, &tail_hit, &tail_step);
+
+        self.begin(&tail_hit);
+        let tstart = self.value(format!("load i64, ptr {start_slot}"));
+        let tk = self.value(format!("load i64, ptr {k_slot}"));
+        let tpiece = self.value(format!(
+            "call %tz.string @tz.string.slice(ptr {txt_data}, i64 {txt_word}, i64 {tstart}, i64 {tpos})"
+        ));
+        let tout_ptr = self.value(format!(
+            "getelementptr inbounds %tz.string, ptr {result_data}, i64 {tk}"
+        ));
+        self.instruction(format!("store %tz.string {tpiece}, ptr {tout_ptr}"));
+        let tnext_start = self.value(format!("add i64 {tpos}, 1"));
+        self.instruction(format!("store i64 {tnext_start}, ptr {start_slot}"));
+        let tk_next = self.value(format!("add i64 {tk}, 1"));
+        self.instruction(format!("store i64 {tk_next}, ptr {k_slot}"));
+        self.jump(&tail_step);
+
+        self.begin(&tail_step);
+        let tpos_next = self.value(format!("add i64 {tpos}, 1"));
+        self.instruction(format!("store i64 {tpos_next}, ptr {pos_slot}"));
+        self.jump(&tail_head);
+
+        self.begin(&done);
+    }
+
+    /// PM31: single-unit `String.__split_single` without heap `offsets_ptr`.
+    /// Records up to 64 match positions on the stack; on overflow (> 64 matches), counts the
+    /// remaining separators write-free with SIMD/SWAR `ctpop`, allocates `result_arr` once at
+    /// exact size, emits the first 64 parts, and writes the remainder in one direct SIMD pass.
     fn emit_single_unit_split(
         &mut self,
         elem: ElemWidth,
@@ -1561,6 +1750,7 @@ impl FunctionEmitter<'_, '_> {
         txt_len: &str,
         sep_val: &str,
     ) -> String {
+        const STACK_CAP: i64 = 64;
         let vector = !(self.globals.wasm && !self.globals.wasm_simd128);
         let lanes = Lanes::new(elem, vector);
         let splat = self.splat(lanes, sep_val);
@@ -1570,57 +1760,223 @@ impl FunctionEmitter<'_, '_> {
             tests: vec![(None, sep_val, splat)],
             all: false,
         };
+        let width = lanes.width();
+        let bits_ty = lanes.bits();
+        let bits_type_ir = match bits_ty {
+            "i8" => Type::Integer(8, false),
+            "i16" => Type::Integer(16, false),
+            _ => Type::I64,
+        };
         let offsets_buf = self.fresh();
         self.allocas
             .push(format!("{offsets_buf} = alloca [64 x i64], align 16"));
+        let pos_slot = self.spill(&Type::I64, "0");
+        let count_slot = self.spill(&Type::I64, "0");
+        let bits_slot = self.slot(&bits_type_ir);
 
-        let (total_matches, offsets_ptr) =
-            self.scan_single_unit_offsets(lanes, &pattern, txt_len, &offsets_buf);
-        let total_parts = self.value(format!("add i64 {total_matches}, 1"));
-        let (result_arr, result_data) = self.allocate_array(&Type::String, &total_parts);
+        let vec_head = self.label();
+        let vec_body = self.label();
+        let vec_extract_init = self.label();
+        let vec_extract = self.label();
+        let vec_extract_one = self.label();
+        let vec_store = self.label();
+        let vec_step = self.label();
+        let tail_head = self.label();
+        let tail_body = self.label();
+        let tail_hit = self.label();
+        let tail_store = self.label();
+        let tail_step = self.label();
+        let small_done = self.label();
+        let overflow_path = self.label();
 
-        let start_slot = self.spill(&Type::I64, "0");
-        let k_slot = self.spill(&Type::I64, "0");
-        let fill_head = self.label();
-        let fill_body = self.label();
-        let write_final = self.label();
+        // Phase 1: bounded scan into `[64 x i64]` stack buffer.
+        self.jump(&vec_head);
+        self.begin(&vec_head);
+        let pos = self.value(format!("load i64, ptr {pos_slot}"));
+        let rem = self.value(format!("sub i64 {txt_len}, {pos}"));
+        let can_vec = self.value(format!("icmp uge i64 {rem}, {width}"));
+        self.branch(&can_vec, &vec_body, &tail_head);
 
-        self.jump(&fill_head);
-        self.begin(&fill_head);
-        let k = self.value(format!("load i64, ptr {k_slot}"));
-        let more_buf = self.value(format!("icmp ult i64 {k}, {total_matches}"));
-        self.branch(&more_buf, &fill_body, &write_final);
+        self.begin(&vec_body);
+        let mask = self.probe_block(lanes, &pattern, &pos);
+        let bits = self.mask_bits(lanes, &mask);
+        let has_hit = self.value(format!("icmp ne {bits_ty} {bits}, 0"));
+        self.branch(&has_hit, &vec_extract_init, &vec_step);
 
-        self.begin(&fill_body);
+        self.begin(&vec_extract_init);
+        self.instruction(format!("store {bits_ty} {bits}, ptr {bits_slot}"));
+        self.jump(&vec_extract);
+
+        self.begin(&vec_extract);
+        let rem_bits = self.value(format!("load {bits_ty}, ptr {bits_slot}"));
+        let more_bits = self.value(format!("icmp ne {bits_ty} {rem_bits}, 0"));
+        self.branch(&more_bits, &vec_extract_one, &vec_step);
+
+        self.begin(&vec_extract_one);
+        let c = self.value(format!("load i64, ptr {count_slot}"));
+        let is_full = self.value(format!("icmp eq i64 {c}, {STACK_CAP}"));
+        self.branch(&is_full, &overflow_path, &vec_store);
+
+        self.begin(&vec_store);
+        let lane_idx =
+            self.marked_byte(bits_ty, lanes.bit_count(), lanes.shift(), &rem_bits, false);
+        let hit_pos = self.value(format!("add i64 {pos}, {lane_idx}"));
         let off_ptr = self.value(format!(
-            "getelementptr inbounds i64, ptr {offsets_ptr}, i64 {k}"
+            "getelementptr inbounds i64, ptr {offsets_buf}, i64 {c}"
         ));
-        let end_pos = self.value(format!("load i64, ptr {off_ptr}"));
-        let start_pos = self.value(format!("load i64, ptr {start_slot}"));
-        let piece = self.value(format!(
-            "call %tz.string @tz.string.slice(ptr {txt_data}, i64 {txt_word}, i64 {start_pos}, i64 {end_pos})"
-        ));
-        let out_ptr = self.value(format!(
-            "getelementptr inbounds %tz.string, ptr {result_data}, i64 {k}"
-        ));
-        self.instruction(format!("store %tz.string {piece}, ptr {out_ptr}"));
-        let next_start = self.value(format!("add i64 {end_pos}, 1"));
-        self.instruction(format!("store i64 {next_start}, ptr {start_slot}"));
-        let k_next = self.value(format!("add i64 {k}, 1"));
-        self.instruction(format!("store i64 {k_next}, ptr {k_slot}"));
-        self.jump(&fill_head);
+        self.instruction(format!("store i64 {hit_pos}, ptr {off_ptr}"));
+        let c_next = self.value(format!("add i64 {c}, 1"));
+        self.instruction(format!("store i64 {c_next}, ptr {count_slot}"));
+        let bits_m1 = self.value(format!("sub {bits_ty} {rem_bits}, 1"));
+        let cleared = self.value(format!("and {bits_ty} {rem_bits}, {bits_m1}"));
+        self.instruction(format!("store {bits_ty} {cleared}, ptr {bits_slot}"));
+        self.jump(&vec_extract);
 
-        self.begin(&write_final);
-        self.free_overflow_offsets(&offsets_buf, &offsets_ptr);
-        let final_start = self.value(format!("load i64, ptr {start_slot}"));
-        let final_piece = self.value(format!(
-            "call %tz.string @tz.string.slice(ptr {txt_data}, i64 {txt_word}, i64 {final_start}, i64 {txt_len})"
+        self.begin(&vec_step);
+        let next_pos = self.value(format!("add i64 {pos}, {width}"));
+        self.instruction(format!("store i64 {next_pos}, ptr {pos_slot}"));
+        self.jump(&vec_head);
+
+        self.begin(&tail_head);
+        let tpos = self.value(format!("load i64, ptr {pos_slot}"));
+        let more_tail = self.value(format!("icmp ult i64 {tpos}, {txt_len}"));
+        self.branch(&more_tail, &tail_body, &small_done);
+
+        self.begin(&tail_body);
+        let matched = self.probe_unit(&pattern, &tpos);
+        self.branch(&matched, &tail_hit, &tail_step);
+
+        self.begin(&tail_hit);
+        let tc = self.value(format!("load i64, ptr {count_slot}"));
+        let tfull = self.value(format!("icmp eq i64 {tc}, {STACK_CAP}"));
+        self.branch(&tfull, &overflow_path, &tail_store);
+
+        self.begin(&tail_store);
+        let toff_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {offsets_buf}, i64 {tc}"
         ));
-        let last_ptr = self.value(format!(
-            "getelementptr inbounds %tz.string, ptr {result_data}, i64 {total_matches}"
+        self.instruction(format!("store i64 {tpos}, ptr {toff_ptr}"));
+        let tc_next = self.value(format!("add i64 {tc}, 1"));
+        self.instruction(format!("store i64 {tc_next}, ptr {count_slot}"));
+        self.jump(&tail_step);
+
+        self.begin(&tail_step);
+        let tpos_next = self.value(format!("add i64 {tpos}, 1"));
+        self.instruction(format!("store i64 {tpos_next}, ptr {pos_slot}"));
+        self.jump(&tail_head);
+
+        // Fast small finish (<= 64 matches): allocate exact result array and slice directly.
+        self.begin(&small_done);
+        let small_matches = self.value(format!("load i64, ptr {count_slot}"));
+        let small_parts = self.value(format!("add i64 {small_matches}, 1"));
+        let (small_arr, small_data) = self.allocate_array(&Type::String, &small_parts);
+        let s_start_slot = self.spill(&Type::I64, "0");
+        let s_k_slot = self.spill(&Type::I64, "0");
+        let s_fill_head = self.label();
+        let s_fill_body = self.label();
+        let s_write_final = self.label();
+        self.jump(&s_fill_head);
+
+        self.begin(&s_fill_head);
+        let sk = self.value(format!("load i64, ptr {s_k_slot}"));
+        let s_more = self.value(format!("icmp ult i64 {sk}, {small_matches}"));
+        self.branch(&s_more, &s_fill_body, &s_write_final);
+
+        self.begin(&s_fill_body);
+        let s_off_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {offsets_buf}, i64 {sk}"
         ));
-        self.instruction(format!("store %tz.string {final_piece}, ptr {last_ptr}"));
-        result_arr
+        let s_end = self.value(format!("load i64, ptr {s_off_ptr}"));
+        let s_start = self.value(format!("load i64, ptr {s_start_slot}"));
+        let s_piece = self.value(format!(
+            "call %tz.string @tz.string.slice(ptr {txt_data}, i64 {txt_word}, i64 {s_start}, i64 {s_end})"
+        ));
+        let s_out = self.value(format!(
+            "getelementptr inbounds %tz.string, ptr {small_data}, i64 {sk}"
+        ));
+        self.instruction(format!("store %tz.string {s_piece}, ptr {s_out}"));
+        let s_next_start = self.value(format!("add i64 {s_end}, 1"));
+        self.instruction(format!("store i64 {s_next_start}, ptr {s_start_slot}"));
+        let sk_next = self.value(format!("add i64 {sk}, 1"));
+        self.instruction(format!("store i64 {sk_next}, ptr {s_k_slot}"));
+        self.jump(&s_fill_head);
+
+        self.begin(&s_write_final);
+        let s_final_start = self.value(format!("load i64, ptr {s_start_slot}"));
+        let s_final_piece = self.value(format!(
+            "call %tz.string @tz.string.slice(ptr {txt_data}, i64 {txt_word}, i64 {s_final_start}, i64 {txt_len})"
+        ));
+        let s_last = self.value(format!(
+            "getelementptr inbounds %tz.string, ptr {small_data}, i64 {small_matches}"
+        ));
+        self.instruction(format!("store %tz.string {s_final_piece}, ptr {s_last}"));
+        self.instruction(format!("ret %tz.array {small_arr}"));
+
+        // Phase 2: overflow (> 64 matches) — zero heap offset buffer.
+        self.begin(&overflow_path);
+        let last64_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {offsets_buf}, i64 63"
+        ));
+        let last64 = self.value(format!("load i64, ptr {last64_ptr}"));
+        let resume_pos = self.value(format!("add i64 {last64}, 1"));
+        let extra_matches =
+            self.count_single_unit_matches_from(lanes, &pattern, &resume_pos, txt_len);
+        let total_matches = self.value(format!("add i64 {STACK_CAP}, {extra_matches}"));
+        let total_parts = self.value(format!("add i64 {total_matches}, 1"));
+        let (big_arr, big_data) = self.allocate_array(&Type::String, &total_parts);
+
+        let b_start_slot = self.spill(&Type::I64, "0");
+        let b_k_slot = self.spill(&Type::I64, "0");
+        let b_head = self.label();
+        let b_body = self.label();
+        let b_tail_scan = self.label();
+        self.jump(&b_head);
+
+        self.begin(&b_head);
+        let bk = self.value(format!("load i64, ptr {b_k_slot}"));
+        let b_more = self.value(format!("icmp ult i64 {bk}, {STACK_CAP}"));
+        self.branch(&b_more, &b_body, &b_tail_scan);
+
+        self.begin(&b_body);
+        let b_off_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {offsets_buf}, i64 {bk}"
+        ));
+        let b_end = self.value(format!("load i64, ptr {b_off_ptr}"));
+        let b_start = self.value(format!("load i64, ptr {b_start_slot}"));
+        let b_piece = self.value(format!(
+            "call %tz.string @tz.string.slice(ptr {txt_data}, i64 {txt_word}, i64 {b_start}, i64 {b_end})"
+        ));
+        let b_out = self.value(format!(
+            "getelementptr inbounds %tz.string, ptr {big_data}, i64 {bk}"
+        ));
+        self.instruction(format!("store %tz.string {b_piece}, ptr {b_out}"));
+        let b_next_start = self.value(format!("add i64 {b_end}, 1"));
+        self.instruction(format!("store i64 {b_next_start}, ptr {b_start_slot}"));
+        let bk_next = self.value(format!("add i64 {bk}, 1"));
+        self.instruction(format!("store i64 {bk_next}, ptr {b_k_slot}"));
+        self.jump(&b_head);
+
+        self.begin(&b_tail_scan);
+        self.emit_single_unit_split_tail_write(
+            lanes,
+            &pattern,
+            txt_data,
+            txt_word,
+            txt_len,
+            &resume_pos,
+            &big_data,
+            &b_start_slot,
+            &b_k_slot,
+        );
+        let b_final_start = self.value(format!("load i64, ptr {b_start_slot}"));
+        let b_final_piece = self.value(format!(
+            "call %tz.string @tz.string.slice(ptr {txt_data}, i64 {txt_word}, i64 {b_final_start}, i64 {txt_len})"
+        ));
+        let b_last = self.value(format!(
+            "getelementptr inbounds %tz.string, ptr {big_data}, i64 {total_matches}"
+        ));
+        self.instruction(format!("store %tz.string {b_final_piece}, ptr {b_last}"));
+        big_arr
     }
 
     /// PR40: body of `String.__replace_single` (1-code-unit needle `%arg0`, replacement `%arg1`,

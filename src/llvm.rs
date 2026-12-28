@@ -10258,6 +10258,9 @@ struct FunctionEmitter<'a, 'b> {
     /// PR44: single-use immutable `let fields = String.split sep text` bindings deferred into a
     /// non-escaping `for field in fields` zero-copy scan loop in the same block.
     deferred_splits: BTreeMap<usize, DeferredSplitLoop>,
+    /// PM31: `i64` length slots for deferred `String.split` locals whose `.length` / `Array.len`
+    /// is read before or after their fused `ForEach` loop.
+    deferred_split_lengths: BTreeMap<usize, String>,
     /// PM30: single-use immutable `let parts = new [string](n, init)` bindings deferred into a
     /// streaming `String.__join` output buffer in the same block.
     deferred_joins: BTreeMap<usize, DeferredJoinProducer>,
@@ -10325,6 +10328,10 @@ struct DeferredSplitLoop {
     split_fn_id: usize,
     sep_slot: String,
     txt_slot: String,
+    len_slot: Option<String>,
+    /// Pre-materialized slow-path state `(is_slow_slot, arr_slot)` when length was computed
+    /// eagerly before the loop (or because the loop body contains `break`).
+    eager_slow: Option<(String, String)>,
 }
 
 struct DeferredJoinProducer {

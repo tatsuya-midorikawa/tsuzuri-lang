@@ -126,6 +126,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             convention: None,
             entry_lines: Vec::new(),
             deferred_splits: BTreeMap::new(),
+            deferred_split_lengths: BTreeMap::new(),
             deferred_joins: BTreeMap::new(),
             virtual_concats: BTreeMap::new(),
             immutable_inits: BTreeMap::new(),
@@ -1687,7 +1688,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 &bindings[bind_index + 1..],
                 block_result,
             ) {
+                if let Some(len_slot) = &deferred.len_slot {
+                    self.deferred_split_lengths
+                        .insert(local.id, len_slot.clone());
+                }
                 self.deferred_splits.insert(local.id, deferred);
+                continue;
+            }
+            if self.try_emit_stack_split_views(
+                local,
+                expression,
+                &bindings[bind_index + 1..],
+                block_result,
+            ) {
                 continue;
             }
             if let Some(deferred) = self.try_defer_join_producer(
@@ -4765,6 +4778,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     fn emit_array_length(&mut self, array: &TypedExpr) -> String {
+        if let TypedExprKind::Local(id) = Self::peel_ref_operand(array).kind
+            && let Some(len_slot) = self.deferred_split_lengths.get(&id).cloned()
+        {
+            let length = self.value(format!("load i64, ptr {len_slot}"));
+            self.assume_length(&length);
+            return length;
+        }
         if matches!(array.ty, Type::FixedArray(..)) {
             let (_, operand) = self.fixed_base(array);
             if let Some((value, frames)) = operand {
@@ -11401,6 +11421,229 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         slot
     }
 
+    /// PM31: counts occurrences of `sep_byte` in `txt_data[start_pos .. txt_len]` using
+    /// `<16 x i8>` SIMD + `@llvm.ctpop.i16` (or a scalar loop on non-SIMD WASM).
+    fn emit_count_byte_simd(
+        &mut self,
+        txt_data: &str,
+        start_pos: &str,
+        txt_len: &str,
+        sep_byte: &str,
+        splat_vec: Option<&str>,
+    ) -> String {
+        let pos_slot = self.spill(&Type::I64, start_pos);
+        let cnt_slot = self.spill(&Type::I64, "0");
+        let sc_head = self.label();
+        if let Some(sp_vec) = splat_vec {
+            self.intrinsics
+                .insert("declare i16 @llvm.ctpop.i16(i16)".into());
+            let v_head = self.label();
+            let v_body = self.label();
+            self.jump(&v_head);
+            self.begin(&v_head);
+            let vp_idx = self.value(format!("load i64, ptr {pos_slot}"));
+            let vend = self.value(format!("add i64 {vp_idx}, 16"));
+            let has16 = self.value(format!("icmp ule i64 {vend}, {txt_len}"));
+            self.branch(&has16, &v_body, &sc_head);
+            self.begin(&v_body);
+            let vp = self.value(format!(
+                "getelementptr inbounds i8, ptr {txt_data}, i64 {vp_idx}"
+            ));
+            let chunk = self.value(format!("load <16 x i8>, ptr {vp}, align 1"));
+            let cmp = self.value(format!("icmp eq <16 x i8> {chunk}, {sp_vec}"));
+            let mask = self.value(format!("bitcast <16 x i1> {cmp} to i16"));
+            let pop16 = self.value(format!("call i16 @llvm.ctpop.i16(i16 {mask})"));
+            let pop = self.value(format!("zext i16 {pop16} to i64"));
+            let cur = self.value(format!("load i64, ptr {cnt_slot}"));
+            let nxt = self.value(format!("add i64 {cur}, {pop}"));
+            self.instruction(format!("store i64 {nxt}, ptr {cnt_slot}"));
+            self.instruction(format!("store i64 {vend}, ptr {pos_slot}"));
+            self.jump(&v_head);
+        } else {
+            self.jump(&sc_head);
+        }
+        let sc_body = self.label();
+        let sc_done = self.label();
+        self.begin(&sc_head);
+        let ci = self.value(format!("load i64, ptr {pos_slot}"));
+        let c_more = self.value(format!("icmp ult i64 {ci}, {txt_len}"));
+        self.branch(&c_more, &sc_body, &sc_done);
+        self.begin(&sc_body);
+        let cp = self.value(format!(
+            "getelementptr inbounds i8, ptr {txt_data}, i64 {ci}"
+        ));
+        let cb = self.value(format!("load i8, ptr {cp}"));
+        let ceq = self.value(format!("icmp eq i8 {cb}, {sep_byte}"));
+        let cinc = self.value(format!("zext i1 {ceq} to i64"));
+        let cur = self.value(format!("load i64, ptr {cnt_slot}"));
+        let nxt = self.value(format!("add i64 {cur}, {cinc}"));
+        self.instruction(format!("store i64 {nxt}, ptr {cnt_slot}"));
+        let ci_next = self.value(format!("add i64 {ci}, 1"));
+        self.instruction(format!("store i64 {ci_next}, ptr {pos_slot}"));
+        self.jump(&sc_head);
+        self.begin(&sc_done);
+        self.value(format!("load i64, ptr {cnt_slot}"))
+    }
+
+    fn is_array_length_of(&self, expr: &TypedExpr, target_id: usize) -> bool {
+        match &expr.kind {
+            TypedExprKind::Length(inner) => {
+                matches!(Self::peel_ref_operand(inner).kind, TypedExprKind::Local(id) if id == target_id)
+            }
+            TypedExprKind::Call(callee, args) if args.len() == 1 => {
+                if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind {
+                    let func = &self.module.functions[id];
+                    func.parameters.len() == 1
+                        && matches!(
+                            &func.body.kind,
+                            TypedExprKind::Length(inner)
+                                if matches!(Self::peel_ref_operand(inner).kind, TypedExprKind::Local(pid) if pid == func.parameters[0].id)
+                        )
+                        && matches!(Self::peel_ref_operand(&args[0]).kind, TypedExprKind::Local(lid) if lid == target_id)
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Checks whether every mention of `target_id` inside `expr` is strictly a `.length` /
+    /// `Array.len` read (returning `Some(count)`), or `None` if any other use occurs.
+    fn count_only_length_mentions(&self, expr: &TypedExpr, target_id: usize) -> Option<usize> {
+        if self.is_array_length_of(expr, target_id) {
+            return Some(1);
+        }
+        if matches!(expr.kind, TypedExprKind::Local(id) if id == target_id) {
+            return None;
+        }
+        let mut total = 0usize;
+        for child in expr.children() {
+            total += self.count_only_length_mentions(child, target_id)?;
+        }
+        Some(total)
+    }
+
+    fn expr_breaks_current_loop(expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::Break => true,
+            TypedExprKind::While { .. }
+            | TypedExprKind::ForRange(_)
+            | TypedExprKind::ForEach(_)
+            | TypedExprKind::Closure(..) => false,
+            _ => expr
+                .children()
+                .into_iter()
+                .any(Self::expr_breaks_current_loop),
+        }
+    }
+
+    fn is_borrowed_index_of(expr: &TypedExpr, target_id: usize) -> Option<&TypedExpr> {
+        let inner = match &expr.kind {
+            TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::ReferenceOperand(inner) => inner.as_ref(),
+            _ => return None,
+        };
+        if let TypedExprKind::Index(base, idx) = &inner.kind
+            && matches!(Self::peel_ref_operand(base).kind, TypedExprKind::Local(id) if id == target_id)
+        {
+            Some(idx.as_ref())
+        } else {
+            None
+        }
+    }
+
+    fn is_direct_index_of(expr: &TypedExpr, target_id: usize) -> Option<&TypedExpr> {
+        if let TypedExprKind::Index(base, idx) = &expr.kind
+            && matches!(Self::peel_ref_operand(base).kind, TypedExprKind::Local(id) if id == target_id)
+        {
+            Some(idx.as_ref())
+        } else {
+            None
+        }
+    }
+
+    /// PM31: verifies that every mention of `target_id` in `expr` is a non-escaping borrowed view
+    /// read (`.length`, `Array.len`, borrowed `ref fields[i]` passed to a call or pipe,
+    /// `fields[i].length`, string comparison on `fields[i]`, or borrowed `ForEach`).
+    fn all_uses_are_stack_split_views(&self, expr: &TypedExpr, target_id: usize) -> bool {
+        if self.is_array_length_of(expr, target_id) {
+            return true;
+        }
+        match &expr.kind {
+            TypedExprKind::Local(id) if *id == target_id => false,
+            TypedExprKind::StringLength(inner) => {
+                if let Some(idx) =
+                    Self::is_direct_index_of(Self::peel_ref_operand(inner), target_id)
+                {
+                    self.all_uses_are_stack_split_views(idx, target_id)
+                } else {
+                    self.all_uses_are_stack_split_views(inner, target_id)
+                }
+            }
+            TypedExprKind::Call(callee, args) => {
+                if !self.all_uses_are_stack_split_views(callee, target_id) {
+                    return false;
+                }
+                for arg in args {
+                    if let Some(idx) = Self::is_borrowed_index_of(arg, target_id) {
+                        if !self.all_uses_are_stack_split_views(idx, target_id) {
+                            return false;
+                        }
+                    } else if !self.all_uses_are_stack_split_views(arg, target_id) {
+                        return false;
+                    }
+                }
+                true
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, arg, callee) => {
+                let arg_ok = if let Some(idx) = Self::is_borrowed_index_of(arg, target_id) {
+                    self.all_uses_are_stack_split_views(idx, target_id)
+                } else {
+                    self.all_uses_are_stack_split_views(arg, target_id)
+                };
+                arg_ok && self.all_uses_are_stack_split_views(callee, target_id)
+            }
+            TypedExprKind::Binary(
+                BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::Less
+                | BinaryOp::LessEqual
+                | BinaryOp::Greater
+                | BinaryOp::GreaterEqual,
+                left,
+                right,
+            ) => {
+                let check_side = |side: &TypedExpr| {
+                    if let Some(idx) =
+                        Self::is_direct_index_of(Self::peel_ref_operand(side), target_id)
+                    {
+                        self.all_uses_are_stack_split_views(idx, target_id)
+                    } else {
+                        self.all_uses_are_stack_split_views(side, target_id)
+                    }
+                };
+                check_side(left) && check_side(right)
+            }
+            TypedExprKind::ForEach(fe)
+                if matches!(
+                    Self::peel_ref_operand(&fe.source).kind,
+                    TypedExprKind::Local(id) if id == target_id
+                ) =>
+            {
+                !fe.local.mutable
+                    && self.split_item_stays_borrowed(fe.local.id, &fe.body)
+                    && self.all_uses_are_stack_split_views(&fe.body, target_id)
+            }
+            TypedExprKind::Closure(_, _) => Self::count_local_mentions(target_id, &[expr]) == 0,
+            _ => expr
+                .children()
+                .into_iter()
+                .all(|child| self.all_uses_are_stack_split_views(child, target_id)),
+        }
+    }
+
     fn try_defer_split_loop(
         &mut self,
         local: &Local,
@@ -11415,19 +11658,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         {
             return None;
         }
+        // PR92: reject non-split bindings before scanning subsequent statements.
         let (split_fn_id, pipe_order, sep, text) = self.extract_std_string_split(init)?;
-        let mut scope_exprs: Vec<&TypedExpr> = rest_bindings.iter().map(|(_, e)| e).collect();
-        if let Some(res) = block_result {
-            scope_exprs.push(res);
-        }
-        if Self::count_local_mentions(local.id, &scope_exprs) != 1 {
-            return None;
-        }
+
         let mut cur_bindings = rest_bindings;
         let mut cur_result = block_result;
+        let mut before_exprs: Vec<&TypedExpr> = Vec::new();
+        let mut after_exprs: Vec<&TypedExpr> = Vec::new();
+        let mut need_len_before = false;
+        let mut need_len_after = false;
+        let mut all_between_pure = true;
+
         let fe = loop {
             let mut hit = None;
-            for (_, expr) in cur_bindings {
+            for (idx, (_, expr)) in cur_bindings.iter().enumerate() {
                 if let TypedExprKind::ForEach(fe) = &expr.kind
                     && matches!(
                         Self::peel_ref_operand(&fe.source).kind,
@@ -11435,13 +11679,22 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     )
                 {
                     hit = Some(fe.as_ref());
+                    for (_, tail_expr) in &cur_bindings[idx + 1..] {
+                        after_exprs.push(tail_expr);
+                    }
+                    if let Some(res) = cur_result {
+                        after_exprs.push(res);
+                    }
                     break;
                 }
-                if !self.is_pure_read_expr(expr)
-                    || Self::count_local_mentions(local.id, &[expr]) != 0
-                {
-                    return None;
+                let len_uses = self.count_only_length_mentions(expr, local.id)?;
+                if len_uses > 0 {
+                    need_len_before = true;
                 }
+                if !self.is_pure_read_expr(expr) {
+                    all_between_pure = false;
+                }
+                before_exprs.push(expr);
             }
             if let Some(fe) = hit {
                 break fe;
@@ -11462,13 +11715,29 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 _ => return None,
             }
         };
+
+        // Any mention of `local.id` inside `fe.body` or after the loop must be `.length` only.
+        let body_len_uses = self.count_only_length_mentions(&fe.body, local.id)?;
+        if body_len_uses > 0 {
+            need_len_before = true;
+        }
+        for expr in &after_exprs {
+            if self.count_only_length_mentions(expr, local.id)? > 0 {
+                need_len_after = true;
+            }
+        }
+
+        // Check `fe.body` eligibility and GD67 stability across all intermediate statements and the loop.
+        let mut stability_exprs: Vec<&TypedExpr> = before_exprs;
+        stability_exprs.push(&fe.body);
         if fe.local.mutable
             || !Self::expr_node_budget_ok(&fe.body, 256)
             || !self.split_item_stays_borrowed(fe.local.id, &fe.body)
-            || !self.split_inputs_stable_across(sep, text, &[&fe.body], true)
+            || !self.split_inputs_stable_across(sep, text, &stability_exprs, true)
         {
             return None;
         }
+
         let previous = std::mem::replace(&mut self.current_span, init.span);
         let (sep_slot, txt_slot) = if pipe_order {
             let t = self.materialize_split_ref_to_scope_slot(text);
@@ -11479,12 +11748,505 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let t = self.materialize_split_ref_to_scope_slot(text);
             (s, t)
         };
+
+        let body_has_break = Self::expr_breaks_current_loop(&fe.body);
+        let need_eager = need_len_before
+            || (need_len_after && body_has_break)
+            || (self.globals.wasm_limited_heap && !all_between_pure);
+
+        let (len_slot, eager_slow) = if need_eager {
+            let l_slot = self.spill(&Type::I64, "0");
+            let is_slow_slot = self.spill(&Type::Bool, "0");
+            let arr_ty = Type::Array(Box::new(Type::String));
+            let arr_slot = self.slot(&arr_ty);
+            self.instruction(format!("store %tz.array zeroinitializer, ptr {arr_slot}"));
+            self.scopes
+                .last_mut()
+                .unwrap()
+                .push(Owned::temporary(&arr_slot, &arr_ty));
+
+            let sep_val = self.value(format!("load %tz.string, ptr {sep_slot}"));
+            let sep_word = self.value(format!("extractvalue %tz.string {sep_val}, 1"));
+            let sep_len = self.string_count(&Type::String, &sep_word);
+            let sep_one = self.value(format!("icmp eq i64 {sep_len}, 1"));
+            let sep_lat = self.string_is_latin1(&sep_word);
+            let sep_fast = self.value(format!("and i1 {sep_one}, {sep_lat}"));
+
+            let txt_val = self.value(format!("load %tz.string, ptr {txt_slot}"));
+            let txt_word = self.value(format!("extractvalue %tz.string {txt_val}, 1"));
+            let txt_len = self.string_count(&Type::String, &txt_word);
+            let txt_data = self.string_data_from_ptr(&txt_slot, &txt_val, &txt_word);
+            let txt_empty = self.value(format!("icmp eq i64 {txt_len}, 0"));
+            let txt_lat = self.string_is_latin1(&txt_word);
+            let txt_fast = self.value(format!("or i1 {txt_empty}, {txt_lat}"));
+            let can_fast = self.value(format!("and i1 {sep_fast}, {txt_fast}"));
+
+            let fast_cnt = self.label();
+            let slow_cnt = self.label();
+            let cnt_done = self.label();
+            self.branch(&can_fast, &fast_cnt, &slow_cnt);
+
+            self.begin(&fast_cnt);
+            let sep_data = self.string_data_from_ptr(&sep_slot, &sep_val, &sep_word);
+            let sep_byte = self.value(format!("load i8, ptr {sep_data}"));
+            let vector = !(self.globals.wasm && !self.globals.wasm_simd128);
+            let sp_vec = vector.then(|| {
+                let ins = self.value(format!(
+                    "insertelement <16 x i8> poison, i8 {sep_byte}, i64 0"
+                ));
+                self.value(format!(
+                    "shufflevector <16 x i8> {ins}, <16 x i8> poison, <16 x i32> zeroinitializer"
+                ))
+            });
+            let matches =
+                self.emit_count_byte_simd(&txt_data, "0", &txt_len, &sep_byte, sp_vec.as_deref());
+            let parts = self.value(format!("add i64 {matches}, 1"));
+            if self.globals.wasm_limited_heap {
+                let arr_bytes = self.value(format!("shl i64 {parts}, 4"));
+                self.instruction(format!("call void @tz.wasm.heap_fits(i64 {arr_bytes})"));
+            }
+            self.instruction(format!("store i64 {parts}, ptr {l_slot}"));
+            self.jump(&cnt_done);
+
+            self.begin(&slow_cnt);
+            self.instruction(format!("store i1 true, ptr {is_slow_slot}"));
+            let fn_name = self.globals.function_name(split_fn_id);
+            let fb = self.value(format!(
+                "call fastcc %tz.array @tz.fn.{fn_name}(ptr {sep_slot}, ptr {txt_slot})"
+            ));
+            self.instruction(format!("store %tz.array {fb}, ptr {arr_slot}"));
+            let fb_len = self.value(format!("extractvalue %tz.array {fb}, 1"));
+            self.instruction(format!("store i64 {fb_len}, ptr {l_slot}"));
+            self.jump(&cnt_done);
+
+            self.begin(&cnt_done);
+            (Some(l_slot), Some((is_slow_slot, arr_slot)))
+        } else if need_len_after {
+            (Some(self.spill(&Type::I64, "0")), None)
+        } else {
+            (None, None)
+        };
+
         self.current_span = previous;
         Some(DeferredSplitLoop {
             split_fn_id,
             sep_slot,
             txt_slot,
+            len_slot,
+            eager_slow,
         })
+    }
+
+    /// PM31: lowers a non-escaping `let fields = String.split sep text` whose uses are solely
+    /// `.length`, borrowed indexing (`ref fields[i]`), comparisons, or borrowed `ForEach` into a
+    /// stack `[16 x %tz.string]` buffer of non-owned Latin-1 views (spilling to a single exact
+    /// heap view array only if > 16 parts, or calling `String.split` on slow-path UTF-16/multi-char
+    /// separators).
+    fn try_emit_stack_split_views(
+        &mut self,
+        local: &Local,
+        init: &TypedExpr,
+        rest_bindings: &[(Local, TypedExpr)],
+        block_result: Option<&TypedExpr>,
+    ) -> bool {
+        if self.debug_scope.is_some()
+            || self.overflow_counted
+            || self.counted
+            || self.globals.strings != strings::StringForm::Compact
+            || local.mutable
+            || self.mutated_locals.contains(&local.id)
+        {
+            return false;
+        }
+        let Some((split_fn_id, pipe_order, sep, text)) = self.extract_std_string_split(init) else {
+            return false;
+        };
+        let mut scope_exprs: Vec<&TypedExpr> = rest_bindings.iter().map(|(_, e)| e).collect();
+        if let Some(res) = block_result {
+            scope_exprs.push(res);
+        }
+        if Self::count_local_mentions(local.id, &scope_exprs) == 0 {
+            return false;
+        }
+        if !scope_exprs
+            .iter()
+            .all(|e| self.all_uses_are_stack_split_views(e, local.id))
+        {
+            return false;
+        }
+        if !self.split_inputs_stable_across(sep, text, &scope_exprs, true) {
+            return false;
+        }
+
+        let previous = std::mem::replace(&mut self.current_span, init.span);
+        self.cover_call(split_fn_id);
+        let (sep_slot, txt_slot) = if pipe_order {
+            let t = self.materialize_split_ref_to_scope_slot(text);
+            let s = self.materialize_split_ref_to_scope_slot(sep);
+            (s, t)
+        } else {
+            let s = self.materialize_split_ref_to_scope_slot(sep);
+            let t = self.materialize_split_ref_to_scope_slot(text);
+            (s, t)
+        };
+
+        let stack_buf = self.fresh();
+        self.allocas
+            .push(format!("{stack_buf} = alloca [16 x %tz.string], align 16"));
+        let arr_ty = Type::Array(Box::new(Type::String));
+        let arr_slot = self.slot(&arr_ty);
+        self.instruction(format!("store %tz.array zeroinitializer, ptr {arr_slot}"));
+
+        // Cleanup slots registered AFTER `sep_slot` / `txt_slot` so they drop before the source text.
+        let byte_arr_ty = Type::Array(Box::new(Type::Integer(8, false)));
+        let heap_views_slot = self.slot(&byte_arr_ty);
+        self.instruction(format!(
+            "store %tz.array zeroinitializer, ptr {heap_views_slot}"
+        ));
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .push(Owned::temporary(&heap_views_slot, &byte_arr_ty));
+
+        let fallback_slot = self.slot(&arr_ty);
+        self.instruction(format!(
+            "store %tz.array zeroinitializer, ptr {fallback_slot}"
+        ));
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .push(Owned::temporary(&fallback_slot, &arr_ty));
+
+        let sep_val = self.value(format!("load %tz.string, ptr {sep_slot}"));
+        let sep_word = self.value(format!("extractvalue %tz.string {sep_val}, 1"));
+        let sep_len = self.string_count(&Type::String, &sep_word);
+        let sep_one = self.value(format!("icmp eq i64 {sep_len}, 1"));
+        let sep_lat = self.string_is_latin1(&sep_word);
+        let sep_fast = self.value(format!("and i1 {sep_one}, {sep_lat}"));
+
+        let txt_val = self.value(format!("load %tz.string, ptr {txt_slot}"));
+        let txt_word = self.value(format!("extractvalue %tz.string {txt_val}, 1"));
+        let txt_len = self.string_count(&Type::String, &txt_word);
+        let txt_data = self.string_data_from_ptr(&txt_slot, &txt_val, &txt_word);
+        let txt_empty = self.value(format!("icmp eq i64 {txt_len}, 0"));
+        let txt_lat = self.string_is_latin1(&txt_word);
+        let txt_fast = self.value(format!("or i1 {txt_empty}, {txt_lat}"));
+        let can_fast = self.value(format!("and i1 {sep_fast}, {txt_fast}"));
+
+        let fast_entry = self.label();
+        let slow_entry = self.label();
+        let done = self.label();
+        self.branch(&can_fast, &fast_entry, &slow_entry);
+
+        // Fast path: 1-byte Latin-1 separator over empty or Latin-1 text into `[16 x %tz.string]`.
+        self.begin(&fast_entry);
+        let sep_data = self.string_data_from_ptr(&sep_slot, &sep_val, &sep_word);
+        let sep_byte = self.value(format!("load i8, ptr {sep_data}"));
+        let vector = !(self.globals.wasm && !self.globals.wasm_simd128);
+        let sp_vec = vector.then(|| {
+            self.intrinsics
+                .insert("declare i16 @llvm.cttz.i16(i16, i1 immarg)".into());
+            let ins = self.value(format!(
+                "insertelement <16 x i8> poison, i8 {sep_byte}, i64 0"
+            ));
+            self.value(format!(
+                "shufflevector <16 x i8> {ins}, <16 x i8> poison, <16 x i32> zeroinitializer"
+            ))
+        });
+        if self.globals.wasm_limited_heap {
+            let m =
+                self.emit_count_byte_simd(&txt_data, "0", &txt_len, &sep_byte, sp_vec.as_deref());
+            let parts = self.value(format!("add i64 {m}, 1"));
+            let arr_bytes = self.value(format!("shl i64 {parts}, 4"));
+            self.instruction(format!("call void @tz.wasm.heap_fits(i64 {arr_bytes})"));
+        }
+
+        let pos_slot = self.spill(&Type::I64, "0");
+        let cnt_slot = self.spill(&Type::I64, "0");
+        let cur_slot = self.slot(&Type::I64);
+        let end_slot = self.slot(&Type::I64);
+
+        let scan_head = self.label();
+        let found_sep = self.label();
+        let found_eof = self.label();
+        let spill_heap = self.label();
+
+        self.jump(&scan_head);
+        self.begin(&scan_head);
+        let pos = self.value(format!("load i64, ptr {pos_slot}"));
+        self.instruction(format!("store i64 {pos}, ptr {cur_slot}"));
+        if let Some(sv) = &sp_vec {
+            let v_head = self.label();
+            let v_body = self.label();
+            let v_hit = self.label();
+            let v_step = self.label();
+            let sc_head = self.label();
+            self.jump(&v_head);
+
+            self.begin(&v_head);
+            let vc = self.value(format!("load i64, ptr {cur_slot}"));
+            let vend = self.value(format!("add i64 {vc}, 16"));
+            let has16 = self.value(format!("icmp ule i64 {vend}, {txt_len}"));
+            self.branch(&has16, &v_body, &sc_head);
+
+            self.begin(&v_body);
+            let vp = self.value(format!(
+                "getelementptr inbounds i8, ptr {txt_data}, i64 {vc}"
+            ));
+            let chunk = self.value(format!("load <16 x i8>, ptr {vp}, align 1"));
+            let cmp = self.value(format!("icmp eq <16 x i8> {chunk}, {sv}"));
+            let mask = self.value(format!("bitcast <16 x i1> {cmp} to i16"));
+            let any = self.value(format!("icmp ne i16 {mask}, 0"));
+            self.branch(&any, &v_hit, &v_step);
+
+            self.begin(&v_hit);
+            let tz = self.value(format!("call i16 @llvm.cttz.i16(i16 {mask}, i1 true)"));
+            let tzw = self.value(format!("zext i16 {tz} to i64"));
+            let hit = self.value(format!("add i64 {vc}, {tzw}"));
+            self.instruction(format!("store i64 {hit}, ptr {end_slot}"));
+            self.jump(&found_sep);
+
+            self.begin(&v_step);
+            self.instruction(format!("store i64 {vend}, ptr {cur_slot}"));
+            self.jump(&v_head);
+
+            self.begin(&sc_head);
+        } else {
+            let sc_head = self.label();
+            self.jump(&sc_head);
+            self.begin(&sc_head);
+        }
+        let sc_lbl = self.block.clone();
+        let sc_body = self.label();
+        let sc_hit = self.label();
+        let sc_step = self.label();
+        let sc = self.value(format!("load i64, ptr {cur_slot}"));
+        let smore = self.value(format!("icmp ult i64 {sc}, {txt_len}"));
+        self.branch(&smore, &sc_body, &found_eof);
+
+        self.begin(&sc_body);
+        let sp = self.value(format!(
+            "getelementptr inbounds i8, ptr {txt_data}, i64 {sc}"
+        ));
+        let sb = self.value(format!("load i8, ptr {sp}"));
+        let seq = self.value(format!("icmp eq i8 {sb}, {sep_byte}"));
+        self.branch(&seq, &sc_hit, &sc_step);
+
+        self.begin(&sc_hit);
+        self.instruction(format!("store i64 {sc}, ptr {end_slot}"));
+        self.jump(&found_sep);
+
+        self.begin(&sc_step);
+        let sc_next = self.value(format!("add i64 {sc}, 1"));
+        self.instruction(format!("store i64 {sc_next}, ptr {cur_slot}"));
+        self.jump(&sc_lbl);
+
+        // Separator matched at `end_slot`: store view into `stack_buf[cnt]`, spill if `cnt+1 == 16`.
+        self.begin(&found_sep);
+        let hit_end = self.value(format!("load i64, ptr {end_slot}"));
+        let tok_len = self.value(format!("sub i64 {hit_end}, {pos}"));
+        let tok_empty = self.value(format!("icmp eq i64 {tok_len}, 0"));
+        let tok_ptr = self.value(format!(
+            "getelementptr inbounds i8, ptr {txt_data}, i64 {pos}"
+        ));
+        let tok_word = self.value(format!("or i64 {tok_len}, {}", strings::LATIN1));
+        let d0 = self.value(format!(
+            "insertvalue %tz.string zeroinitializer, ptr {tok_ptr}, 0"
+        ));
+        let d1 = self.value(format!("insertvalue %tz.string {d0}, i64 {tok_word}, 1"));
+        let view = self.value(format!(
+            "select i1 {tok_empty}, %tz.string zeroinitializer, %tz.string {d1}"
+        ));
+        let cnt = self.value(format!("load i64, ptr {cnt_slot}"));
+        let dst = self.value(format!(
+            "getelementptr inbounds %tz.string, ptr {stack_buf}, i64 {cnt}"
+        ));
+        self.instruction(format!("store %tz.string {view}, ptr {dst}"));
+        let next_cnt = self.value(format!("add i64 {cnt}, 1"));
+        let next_pos = self.value(format!("add i64 {hit_end}, 1"));
+        self.instruction(format!("store i64 {next_cnt}, ptr {cnt_slot}"));
+        self.instruction(format!("store i64 {next_pos}, ptr {pos_slot}"));
+        let reached_cap = self.value(format!("icmp eq i64 {next_cnt}, 16"));
+        self.branch(&reached_cap, &spill_heap, &scan_head);
+
+        // EOF within 16 elements: write trailing view into `stack_buf[cnt]`, zero heap allocations.
+        self.begin(&found_eof);
+        let eof_len = self.value(format!("sub i64 {txt_len}, {pos}"));
+        let eof_empty = self.value(format!("icmp eq i64 {eof_len}, 0"));
+        let eof_ptr = self.value(format!(
+            "getelementptr inbounds i8, ptr {txt_data}, i64 {pos}"
+        ));
+        let eof_word = self.value(format!("or i64 {eof_len}, {}", strings::LATIN1));
+        let e0 = self.value(format!(
+            "insertvalue %tz.string zeroinitializer, ptr {eof_ptr}, 0"
+        ));
+        let e1 = self.value(format!("insertvalue %tz.string {e0}, i64 {eof_word}, 1"));
+        let eof_view = self.value(format!(
+            "select i1 {eof_empty}, %tz.string zeroinitializer, %tz.string {e1}"
+        ));
+        let eof_cnt = self.value(format!("load i64, ptr {cnt_slot}"));
+        let eof_dst = self.value(format!(
+            "getelementptr inbounds %tz.string, ptr {stack_buf}, i64 {eof_cnt}"
+        ));
+        self.instruction(format!("store %tz.string {eof_view}, ptr {eof_dst}"));
+        let final_cnt = self.value(format!("add i64 {eof_cnt}, 1"));
+        let st0 = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {stack_buf}, 0"
+        ));
+        let st1 = self.value(format!("insertvalue %tz.array {st0}, i64 {final_cnt}, 1"));
+        self.instruction(format!("store %tz.array {st1}, ptr {arr_slot}"));
+        self.jump(&done);
+
+        // Overflow (> 16 elements): count remaining matches, allocate exact heap view array once,
+        // copy 16 stack views, and fill remaining non-owned Latin-1 views.
+        self.begin(&spill_heap);
+        let resume = self.value(format!("load i64, ptr {pos_slot}"));
+        let rem_matches =
+            self.emit_count_byte_simd(&txt_data, &resume, &txt_len, &sep_byte, sp_vec.as_deref());
+        let total_parts = self.value(format!("add i64 {rem_matches}, 17"));
+        let (heap_arr, heap_buf) = self.allocate_array(&Type::String, &total_parts);
+        self.instruction(format!("store %tz.array {heap_arr}, ptr {heap_views_slot}"));
+        self.instruction(format!("store %tz.array {heap_arr}, ptr {arr_slot}"));
+        self.instruction(format!(
+            "call void @tz.string.copy_bytes(ptr {heap_buf}, ptr {stack_buf}, i64 256)"
+        ));
+
+        let h_head = self.label();
+        let h_found = self.label();
+        let h_eof = self.label();
+        self.jump(&h_head);
+
+        self.begin(&h_head);
+        let hpos = self.value(format!("load i64, ptr {pos_slot}"));
+        self.instruction(format!("store i64 {hpos}, ptr {cur_slot}"));
+        if let Some(sv) = &sp_vec {
+            let hv_head = self.label();
+            let hv_body = self.label();
+            let hv_hit = self.label();
+            let hv_step = self.label();
+            let hsc_head = self.label();
+            self.jump(&hv_head);
+
+            self.begin(&hv_head);
+            let vc = self.value(format!("load i64, ptr {cur_slot}"));
+            let vend = self.value(format!("add i64 {vc}, 16"));
+            let has16 = self.value(format!("icmp ule i64 {vend}, {txt_len}"));
+            self.branch(&has16, &hv_body, &hsc_head);
+
+            self.begin(&hv_body);
+            let vp = self.value(format!(
+                "getelementptr inbounds i8, ptr {txt_data}, i64 {vc}"
+            ));
+            let chunk = self.value(format!("load <16 x i8>, ptr {vp}, align 1"));
+            let cmp = self.value(format!("icmp eq <16 x i8> {chunk}, {sv}"));
+            let mask = self.value(format!("bitcast <16 x i1> {cmp} to i16"));
+            let any = self.value(format!("icmp ne i16 {mask}, 0"));
+            self.branch(&any, &hv_hit, &hv_step);
+
+            self.begin(&hv_hit);
+            let tz = self.value(format!("call i16 @llvm.cttz.i16(i16 {mask}, i1 true)"));
+            let tzw = self.value(format!("zext i16 {tz} to i64"));
+            let hit = self.value(format!("add i64 {vc}, {tzw}"));
+            self.instruction(format!("store i64 {hit}, ptr {end_slot}"));
+            self.jump(&h_found);
+
+            self.begin(&hv_step);
+            self.instruction(format!("store i64 {vend}, ptr {cur_slot}"));
+            self.jump(&hv_head);
+
+            self.begin(&hsc_head);
+        } else {
+            let hsc_head = self.label();
+            self.jump(&hsc_head);
+            self.begin(&hsc_head);
+        }
+        let hsc_lbl = self.block.clone();
+        let hsc_body = self.label();
+        let hsc_hit = self.label();
+        let hsc_step = self.label();
+        let hsc = self.value(format!("load i64, ptr {cur_slot}"));
+        let hsmore = self.value(format!("icmp ult i64 {hsc}, {txt_len}"));
+        self.branch(&hsmore, &hsc_body, &h_eof);
+
+        self.begin(&hsc_body);
+        let hsp = self.value(format!(
+            "getelementptr inbounds i8, ptr {txt_data}, i64 {hsc}"
+        ));
+        let hsb = self.value(format!("load i8, ptr {hsp}"));
+        let hseq = self.value(format!("icmp eq i8 {hsb}, {sep_byte}"));
+        self.branch(&hseq, &hsc_hit, &hsc_step);
+
+        self.begin(&hsc_hit);
+        self.instruction(format!("store i64 {hsc}, ptr {end_slot}"));
+        self.jump(&h_found);
+
+        self.begin(&hsc_step);
+        let hsc_next = self.value(format!("add i64 {hsc}, 1"));
+        self.instruction(format!("store i64 {hsc_next}, ptr {cur_slot}"));
+        self.jump(&hsc_lbl);
+
+        self.begin(&h_found);
+        let hend = self.value(format!("load i64, ptr {end_slot}"));
+        let hlen = self.value(format!("sub i64 {hend}, {hpos}"));
+        let hempty = self.value(format!("icmp eq i64 {hlen}, 0"));
+        let hptr = self.value(format!(
+            "getelementptr inbounds i8, ptr {txt_data}, i64 {hpos}"
+        ));
+        let hword = self.value(format!("or i64 {hlen}, {}", strings::LATIN1));
+        let hd0 = self.value(format!(
+            "insertvalue %tz.string zeroinitializer, ptr {hptr}, 0"
+        ));
+        let hd1 = self.value(format!("insertvalue %tz.string {hd0}, i64 {hword}, 1"));
+        let hview = self.value(format!(
+            "select i1 {hempty}, %tz.string zeroinitializer, %tz.string {hd1}"
+        ));
+        let hcnt = self.value(format!("load i64, ptr {cnt_slot}"));
+        let hdst = self.value(format!(
+            "getelementptr inbounds %tz.string, ptr {heap_buf}, i64 {hcnt}"
+        ));
+        self.instruction(format!("store %tz.string {hview}, ptr {hdst}"));
+        let hnext_cnt = self.value(format!("add i64 {hcnt}, 1"));
+        let hnext_pos = self.value(format!("add i64 {hend}, 1"));
+        self.instruction(format!("store i64 {hnext_cnt}, ptr {cnt_slot}"));
+        self.instruction(format!("store i64 {hnext_pos}, ptr {pos_slot}"));
+        self.jump(&h_head);
+
+        self.begin(&h_eof);
+        let heof_len = self.value(format!("sub i64 {txt_len}, {hpos}"));
+        let heof_empty = self.value(format!("icmp eq i64 {heof_len}, 0"));
+        let heof_ptr = self.value(format!(
+            "getelementptr inbounds i8, ptr {txt_data}, i64 {hpos}"
+        ));
+        let heof_word = self.value(format!("or i64 {heof_len}, {}", strings::LATIN1));
+        let he0 = self.value(format!(
+            "insertvalue %tz.string zeroinitializer, ptr {heof_ptr}, 0"
+        ));
+        let he1 = self.value(format!("insertvalue %tz.string {he0}, i64 {heof_word}, 1"));
+        let heof_view = self.value(format!(
+            "select i1 {heof_empty}, %tz.string zeroinitializer, %tz.string {he1}"
+        ));
+        let heof_cnt = self.value(format!("load i64, ptr {cnt_slot}"));
+        let heof_dst = self.value(format!(
+            "getelementptr inbounds %tz.string, ptr {heap_buf}, i64 {heof_cnt}"
+        ));
+        self.instruction(format!("store %tz.string {heof_view}, ptr {heof_dst}"));
+        self.jump(&done);
+
+        // Slow path: empty/multi-char separator or UTF-16 strings call `String.split`.
+        self.begin(&slow_entry);
+        let fn_name = self.globals.function_name(split_fn_id);
+        let fb = self.value(format!(
+            "call fastcc %tz.array @tz.fn.{fn_name}(ptr {sep_slot}, ptr {txt_slot})"
+        ));
+        self.instruction(format!("store %tz.array {fb}, ptr {fallback_slot}"));
+        self.instruction(format!("store %tz.array {fb}, ptr {arr_slot}"));
+        self.jump(&done);
+
+        self.begin(&done);
+        self.unowned_slots.insert(arr_slot.clone());
+        self.bind_storage(local.id, arr_slot);
+        self.current_span = previous;
+        true
     }
 
     fn try_emit_split_for_each(
@@ -11502,6 +12264,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 &deferred.sep_slot,
                 &deferred.txt_slot,
                 body,
+                deferred.len_slot.as_deref(),
+                deferred
+                    .eager_slow
+                    .as_ref()
+                    .map(|(s, a)| (s.as_str(), a.as_str())),
             );
             return true;
         }
@@ -11530,7 +12297,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let t = self.materialize_split_ref_to_scope_slot(text);
             (s, t)
         };
-        self.emit_split_scan_loop(local, split_fn_id, &sep_slot, &txt_slot, body);
+        self.emit_split_scan_loop(local, split_fn_id, &sep_slot, &txt_slot, body, None, None);
         let scope = self.scopes.pop().unwrap();
         self.drop_scope(&scope);
         true
@@ -11550,6 +12317,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.loop_targets.pop();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_split_scan_loop(
         &mut self,
         local: &Local,
@@ -11557,6 +12325,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         sep_slot: &str,
         txt_slot: &str,
         body: &TypedExpr,
+        len_slot: Option<&str>,
+        eager_slow: Option<(&str, &str)>,
     ) {
         self.cover_call(split_fn_id);
         let arr_ty = Type::Array(Box::new(Type::String));
@@ -11566,19 +12336,24 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
         let sep_val = self.value(format!("load %tz.string, ptr {sep_slot}"));
         let sep_word = self.value(format!("extractvalue %tz.string {sep_val}, 1"));
-        let sep_len = self.string_count(&Type::String, &sep_word);
-        let sep_one = self.value(format!("icmp eq i64 {sep_len}, 1"));
-        let sep_lat = self.string_is_latin1(&sep_word);
-        let sep_fast = self.value(format!("and i1 {sep_one}, {sep_lat}"));
-
         let txt_val = self.value(format!("load %tz.string, ptr {txt_slot}"));
         let txt_word = self.value(format!("extractvalue %tz.string {txt_val}, 1"));
         let txt_len = self.string_count(&Type::String, &txt_word);
         let txt_data = self.string_data_from_ptr(txt_slot, &txt_val, &txt_word);
-        let txt_empty = self.value(format!("icmp eq i64 {txt_len}, 0"));
-        let txt_lat = self.string_is_latin1(&txt_word);
-        let txt_fast = self.value(format!("or i1 {txt_empty}, {txt_lat}"));
-        let can_fast = self.value(format!("and i1 {sep_fast}, {txt_fast}"));
+
+        let can_fast = if let Some((eager_is_slow, _)) = eager_slow {
+            let s = self.value(format!("load i1, ptr {eager_is_slow}"));
+            self.value(format!("xor i1 {s}, 1"))
+        } else {
+            let sep_len = self.string_count(&Type::String, &sep_word);
+            let sep_one = self.value(format!("icmp eq i64 {sep_len}, 1"));
+            let sep_lat = self.string_is_latin1(&sep_word);
+            let sep_fast = self.value(format!("and i1 {sep_one}, {sep_lat}"));
+            let txt_empty = self.value(format!("icmp eq i64 {txt_len}, 0"));
+            let txt_lat = self.string_is_latin1(&txt_word);
+            let txt_fast = self.value(format!("or i1 {txt_empty}, {txt_lat}"));
+            self.value(format!("and i1 {sep_fast}, {txt_fast}"))
+        };
 
         let vector = !(self.globals.wasm && !self.globals.wasm_simd128);
         let sep_byte_slot = self.spill(&Type::Integer(8, false), "0");
@@ -11612,7 +12387,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let sep_data = self.string_data_from_ptr(sep_slot, &sep_val, &sep_word);
         let entry_sep_byte = self.value(format!("load i8, ptr {sep_data}"));
         self.instruction(format!("store i8 {entry_sep_byte}, ptr {sep_byte_slot}"));
-        if let Some(sp_slot) = &splat_slot {
+        let sp_vec_init = splat_slot.as_ref().map(|sp_slot| {
             let ins = self.value(format!(
                 "insertelement <16 x i8> poison, i8 {entry_sep_byte}, i64 0"
             ));
@@ -11620,38 +12395,17 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 "shufflevector <16 x i8> {ins}, <16 x i8> poison, <16 x i32> zeroinitializer"
             ));
             self.instruction(format!("store <16 x i8> {sp_vec}, ptr {sp_slot}, align 16"));
-        }
-        if self.globals.wasm_limited_heap {
-            let cnt_pre = self.block.clone();
-            let cnt_head = self.label();
-            let cnt_body = self.label();
-            let cnt_done = self.label();
-            let ci = self.fresh();
-            let ci_next = self.fresh();
-            let cm = self.fresh();
-            let cm_next = self.fresh();
-            self.jump(&cnt_head);
-            self.begin(&cnt_head);
-            self.instruction(format!(
-                "{ci} = phi i64 [ 0, %{cnt_pre} ], [ {ci_next}, %{cnt_body} ]"
-            ));
-            self.instruction(format!(
-                "{cm} = phi i64 [ 0, %{cnt_pre} ], [ {cm_next}, %{cnt_body} ]"
-            ));
-            let c_more = self.value(format!("icmp ult i64 {ci}, {txt_len}"));
-            self.branch(&c_more, &cnt_body, &cnt_done);
-            self.begin(&cnt_body);
-            let cp = self.value(format!(
-                "getelementptr inbounds i8, ptr {txt_data}, i64 {ci}"
-            ));
-            let cb = self.value(format!("load i8, ptr {cp}"));
-            let ceq = self.value(format!("icmp eq i8 {cb}, {entry_sep_byte}"));
-            let cinc = self.value(format!("zext i1 {ceq} to i64"));
-            self.instruction(format!("{cm_next} = add i64 {cm}, {cinc}"));
-            self.instruction(format!("{ci_next} = add i64 {ci}, 1"));
-            self.jump(&cnt_head);
-            self.begin(&cnt_done);
-            let parts = self.value(format!("add i64 {cm}, 1"));
+            sp_vec
+        });
+        if self.globals.wasm_limited_heap && eager_slow.is_none() {
+            let matches = self.emit_count_byte_simd(
+                &txt_data,
+                "0",
+                &txt_len,
+                &entry_sep_byte,
+                sp_vec_init.as_deref(),
+            );
+            let parts = self.value(format!("add i64 {matches}, 1"));
             let arr_bytes = self.value(format!("shl i64 {parts}, 4"));
             self.instruction(format!("call void @tz.wasm.heap_fits(i64 {arr_bytes})"));
         }
@@ -11750,6 +12504,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.jump(&emit_tok);
 
         self.begin(&emit_tok);
+        if eager_slow.is_none()
+            && let Some(l_slot) = len_slot
+        {
+            let cur_l = self.value(format!("load i64, ptr {l_slot}"));
+            let next_l = self.value(format!("add i64 {cur_l}, 1"));
+            self.instruction(format!("store i64 {next_l}, ptr {l_slot}"));
+        }
         let tok_end = self.value(format!("load i64, ptr {end_slot}"));
         let tok_len = self.value(format!("sub i64 {tok_end}, {pos}"));
         let tok_empty = self.value(format!("icmp eq i64 {tok_len}, 0"));
@@ -11767,16 +12528,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.instruction(format!("store %tz.string {slice}, ptr {field_slot}"));
         self.jump(&iter_body);
 
-        // Fallback path: empty/multi-unit separator or UTF-16 strings call `String.split`.
+        // Fallback path: reuse pre-materialized `eager_arr` or call `String.split`.
         self.begin(&slow_entry);
         self.instruction(format!("store i1 true, ptr {is_slow_slot}"));
-        let fn_name = self.globals.function_name(split_fn_id);
-        let fallback_arr = self.value(format!(
-            "call fastcc %tz.array @tz.fn.{fn_name}(ptr {sep_slot}, ptr {txt_slot})"
-        ));
-        self.instruction(format!("store %tz.array {fallback_arr}, ptr {arr_slot}"));
+        let fallback_arr = if let Some((_, eager_arr)) = eager_slow {
+            self.value(format!("load %tz.array, ptr {eager_arr}"))
+        } else {
+            let fn_name = self.globals.function_name(split_fn_id);
+            let fb = self.value(format!(
+                "call fastcc %tz.array @tz.fn.{fn_name}(ptr {sep_slot}, ptr {txt_slot})"
+            ));
+            self.instruction(format!("store %tz.array {fb}, ptr {arr_slot}"));
+            fb
+        };
         let fb_data = self.value(format!("extractvalue %tz.array {fallback_arr}, 0"));
         let fb_len = self.value(format!("extractvalue %tz.array {fallback_arr}, 1"));
+        if eager_slow.is_none()
+            && let Some(l_slot) = len_slot
+        {
+            self.instruction(format!("store i64 {fb_len}, ptr {l_slot}"));
+        }
         self.instruction(format!("store ptr {fb_data}, ptr {slow_data_slot}"));
         self.instruction(format!("store i64 {fb_len}, ptr {slow_len_slot}"));
         self.jump(&slow_head);
