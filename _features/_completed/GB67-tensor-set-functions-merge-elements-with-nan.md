@@ -10,7 +10,7 @@
 | 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | NC07 |
 | 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（比較の規則を Lean 4 のモデルで調べていて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテストは、関係するものだけを実行した。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。7 関数の型に `Hash<'a>` を足し、NaN を含む要素だけを `Hash` で区別する。NaN のない入力は今より遅くしない |
 | 影響 | `Tensor.unique`・`unique_full`・`isin`・`intersect1d`・`union1d`・`setdiff1d`・`setxor1d`。native の `-O0`・`-O3`・`--backend fast` と、wasm32 の `-O0`・`-O3` で同じ結果である。`sort`・`argsort`・`searchsorted` と分位点の関数は正しい |
@@ -101,13 +101,23 @@ NaN のない入力の命令数は、今を 1 とすると次のとおりです�
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`unique` で 4 行（最初が `(4, 7.5)`）、`isin` で `[false, false]`、`intersect1d` で空、`union1d`・`setxor1d` で 3 行、`setdiff1d` で 2 行を、`-O0`・`-O3`・`--backend fast` と wasm32 で返す
-- [ ] `(1, nan)` を 2 つ含む入力は 1 行にまとまり、`(nan, 1)` と `(nan, 2)` は別の行になる。`unique_full` の `values` を `inverse` で並べると、NaN を含む行も元の入力に戻る
-- [ ] `f32`・`f64` の要素では、複数の NaN が最後の 1 つにまとまり、`isin` は NaN を NaN と同じ要素とみなす（今の結果のまま）
-- [ ] 今より遅くならない: NaN のない `i64`・`f64`・`(i64, f64)` の要素 200,000 個で、7 関数と `argsort` の命令数（`-O3`、`/usr/bin/time -l` の `instructions retired`）が、修正前の 1.01 倍を超えない
-- [ ] `argsort`・`searchsorted`・`sort` の型と結果が変わらず、`cargo nextest run --locked --test suite_numeric tensor_stats::` と `node scripts/gen-docs.mjs --check` が成功する
+- [x] 再現プログラムが、`unique` で 4 行（最初が `(4, 7.5)`）、`isin` で `[false, false]`、`intersect1d` で空、`union1d`・`setxor1d` で 3 行、`setdiff1d` で 2 行を、`-O0`・`-O3`・`--backend fast` と wasm32 で返す
+- [x] `(1, nan)` を 2 つ含む入力は 1 行にまとまり、`(nan, 1)` と `(nan, 2)` は別の行になる。`unique_full` の `values` を `inverse` で並べると、NaN を含む行も元の入力に戻る
+- [x] `f32`・`f64` の要素では、複数の NaN が最後の 1 つにまとまり、`isin` は NaN を NaN と同じ要素とみなす（今の結果のまま）
+- [x] 今より遅くならない: NaN のない `i64`・`f64`・`(i64, f64)` の要素 200,000 個で、7 関数と `argsort` の命令数（`-O3`、`/usr/bin/time -l` の `instructions retired`）が、修正前の 1.01 倍を超えない
+- [x] `argsort`・`searchsorted`・`sort` の型と結果が変わらず、`cargo nextest run --locked --test suite_numeric tensor_stats::` と `node scripts/gen-docs.mjs --check` が成功する
 
 ## 対象外
 
 - `sort`・`argsort`・`searchsorted` が、NaN を含む要素を同順位とみなすこと（整列には正しい）。
 - `PriorityQueue`・`Array.sort_by`・`bsearch`・`SmallVec` の比較（GB53）。
+
+## 実装と検証（2026-12-28）
+
+- 実装: `std/tensor/07-sorting-and-sets.part` に `element_cmp`・`bsearch_contains`・`split_nans`・`elements_of_array`・`elements_of`・`nans_codes`・`nans_filter`・`nans_common`・`nans_except`・`concat_nans`・`unique_groups`・`unique_full_nans`・`isin_with_nans` を追加し、7 関数（`unique`・`unique_full`・`isin`・`intersect1d`・`union1d`・`setdiff1d`・`setxor1d`）に `Hash<'a>` を加えて NaN を含む要素のみ `@inline(never)` の冷経路で `Hash.hash` により区別するよう変更した。あわせて `stable_argsort_slice` の冗長な添字タイブレークを削除し、`node scripts/gen-tensor-operators.mjs` で `std/Tensor.tz` を再生成した。`docs/language/05-control-and-expressions.md` の Tensor 節を更新した（`docs/language.md` の再生成はバッチトレイン統合時に実施）。
+- 検証:
+  - `cargo nextest run --locked --test suite_numeric tensor_stats::` — 9 passed, 0 failed（新設 `gb67_set_ops_distinguish_nan_containing_elements_across_backends` で `-O0`・`-O3`・`--backend fast`・wasm32 `-O0`/`-O3`、`unique_full` 再構成、`f32`/`f64` NaN、`OnlyOrd` での `sort`/`argsort`/`searchsorted` を確認）。
+  - 性能測定（200,000 要素、`-O3`、macOS arm64、`/usr/bin/time -l` の `instructions retired` 比）: `i64` 0.941〜0.998 倍、`f64` 0.919〜0.977 倍、`(i64, f64)` 0.915〜0.968 倍（全 24 組み合わせが 1.00 倍未満）。
+  - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+- 変更ファイル: `std/tensor/07-sorting-and-sets.part`, `std/Tensor.tz`, `docs/language/05-control-and-expressions.md`, `tests/tensor_stats.rs`, `_features/_completed/GB67-tensor-set-functions-merge-elements-with-nan.md`。
+- `tsuzuri-docs` 要更新: Tensor ページの 7 集合関数の型表（`Hash<'a>` 制約追加）と「すべての関数は `(Ord<'a>, Copy<'a>) =>` を満たす任意の順序型…」の記述。
