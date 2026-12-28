@@ -252,9 +252,98 @@ static const char *path_of(const char *name) {
     return path;
 }
 
+struct test_compact_path {
+    uint16_t utf16[4096];
+    int64_t len;
+    int32_t wide;
+    const void *data;
+};
+
+// Decodes a native UTF-8 C string into compact-string storage (Latin-1 when pure ASCII, else UTF-16).
+static void encode_compact_path(struct test_compact_path *out, const char *utf8) {
+    const unsigned char *s = (const unsigned char *)utf8;
+    size_t n = strlen(utf8);
+    int ascii = 1;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] >= 0x80u) {
+            ascii = 0;
+            break;
+        }
+    }
+    if (ascii) {
+        out->data = s;
+        out->len = (int64_t)n;
+        out->wide = 0;
+        return;
+    }
+    int64_t pos = 0;
+    size_t i = 0;
+    while (i < n) {
+        uint32_t cp = 0;
+        unsigned char c = s[i];
+        if (c < 0x80u) {
+            cp = c;
+            i += 1;
+        } else if ((c & 0xE0u) == 0xC0u && i + 1 < n) {
+            cp = ((uint32_t)(c & 0x1Fu) << 6) | (uint32_t)(s[i + 1] & 0x3Fu);
+            i += 2;
+        } else if ((c & 0xF0u) == 0xE0u && i + 2 < n) {
+            cp = ((uint32_t)(c & 0x0Fu) << 12) | ((uint32_t)(s[i + 1] & 0x3Fu) << 6) | (uint32_t)(s[i + 2] & 0x3Fu);
+            i += 3;
+        } else if ((c & 0xF8u) == 0xF0u && i + 3 < n) {
+            cp = ((uint32_t)(c & 0x07u) << 18) | ((uint32_t)(s[i + 1] & 0x3Fu) << 12)
+                 | ((uint32_t)(s[i + 2] & 0x3Fu) << 6) | (uint32_t)(s[i + 3] & 0x3Fu);
+            i += 4;
+        } else {
+            cp = 0xFFFDu;
+            i += 1;
+        }
+        if (cp <= 0xFFFFu) {
+            CHECK(pos < 4096);
+            out->utf16[pos++] = (uint16_t)cp;
+        } else {
+            CHECK(pos + 1 < 4096);
+            cp -= 0x10000u;
+            out->utf16[pos++] = (uint16_t)(0xD800u + (cp >> 10));
+            out->utf16[pos++] = (uint16_t)(0xDC00u + (cp & 0x3FFu));
+        }
+    }
+    out->data = out->utf16;
+    out->len = pos;
+    out->wide = 1;
+}
+
+static int64_t os_open_utf8(int32_t mode, const char *path) {
+    struct test_compact_path cp;
+    encode_compact_path(&cp, path);
+    return tsuzuri_os_open(mode, cp.data, cp.len, cp.wide);
+}
+
+static int64_t os_read_utf8(struct tz_os_buffer *out, int32_t mode, const char *path) {
+    struct test_compact_path cp;
+    encode_compact_path(&cp, path);
+    return tsuzuri_os_read(out, mode, cp.data, cp.len, cp.wide);
+}
+
+#if !defined(_WIN32)
+static int64_t os_write_utf8(int32_t mode, const char *path, const unsigned char *data, int64_t len) {
+    struct test_compact_path cp;
+    encode_compact_path(&cp, path);
+    return tsuzuri_os_write(mode, cp.data, cp.len, cp.wide, data, len);
+}
+
+static int64_t os_spawn_utf8(struct tz_os_buffer *out, const char *program,
+                             const unsigned char *args, int64_t args_len,
+                             const unsigned char *stdin_data, int64_t stdin_len) {
+    struct test_compact_path cp;
+    encode_compact_path(&cp, program);
+    return tsuzuri_os_spawn(out, cp.data, cp.len, cp.wide, args, args_len, stdin_data, stdin_len);
+}
+#endif
+
 static int64_t open_file(int32_t mode, const char *name) {
     const char *path = path_of(name);
-    int64_t handle = tsuzuri_os_open(mode, (const unsigned char *)path, (int64_t)strlen(path));
+    int64_t handle = os_open_utf8(mode, path);
     if (handle <= 0) {
         fprintf(stderr, "os_runtime: stage %s: open %s (mode %d) is %lld (kind %lld, code %lld)\n", stage, name, (int)mode,
                 (long long)handle, (long long)(-handle >> 32), (long long)(-handle & 0xffffffff));
@@ -321,8 +410,8 @@ static struct tz_os_buffer overlap_output;
 
 static void *overlap_holder(void *unused) {
     (void)unused;
-    overlap_status = tsuzuri_os_spawn(&overlap_output, bytes(overlap_exe), (int64_t)strlen(overlap_exe),
-                                      (const unsigned char *)overlap_args, overlap_args_len, bytes(""), 0);
+    overlap_status = os_spawn_utf8(&overlap_output, overlap_exe,
+                                   (const unsigned char *)overlap_args, overlap_args_len, bytes(""), 0);
     atomic_store(&overlap_done, 1);
     return NULL;
 }
@@ -567,7 +656,7 @@ static void write_whole_file(const char *path, const unsigned char *data, size_t
 static void whole_append_before_read(void) {
 #if defined(_WIN32)
     int64_t status = 0;
-    wchar_t *wpath = tz_os_wide(whole_target_path, NULL, &status);
+    wchar_t *wpath = tz_os_wide_ex(whole_target_path, NULL, 1, &status);
     CHECK(wpath != NULL);
     HANDLE h = tz_os_open_file(wpath, FILE_APPEND_DATA, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
     free(wpath);
@@ -586,7 +675,7 @@ static void whole_append_before_read(void) {
 static void whole_truncate_before_read(void) {
 #if defined(_WIN32)
     int64_t status = 0;
-    wchar_t *wpath = tz_os_wide(whole_target_path, NULL, &status);
+    wchar_t *wpath = tz_os_wide_ex(whole_target_path, NULL, 1, &status);
     CHECK(wpath != NULL);
     HANDLE h = tz_os_open_file(wpath, GENERIC_WRITE, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
     free(wpath);
@@ -616,7 +705,7 @@ static TEST_THREAD_RESULT first_init_worker(void *unused) {
         sched_yield();
 #endif
     }
-    int64_t handle = tsuzuri_os_open(0, bytes(first_init_path), (int64_t)strlen(first_init_path));
+    int64_t handle = os_open_utf8(0, first_init_path);
     CHECK(handle > 0);
     unsigned char buf[4];
     int64_t got = tsuzuri_os_read_into(handle, buf, 2);
@@ -785,7 +874,7 @@ int main(int argc, char **argv) {
     snprintf(pipe_path, sizeof pipe_path, "\\\\.\\pipe\\tsuzuri-os-runtime-%lu", (unsigned long)GetCurrentProcessId());
     HANDLE far_end = CreateNamedPipeA(pipe_path, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 16, 16, 0, NULL);
     CHECK(far_end != INVALID_HANDLE_VALUE);
-    victim = tsuzuri_os_open(0, (const unsigned char *)pipe_path, (int64_t)strlen(pipe_path));
+    victim = os_open_utf8(0, pipe_path);
     CHECK_STATUS(victim > 0 ? 0 : -victim, 0);
 #else
     // A reader that does not wait lets the writer open, and the writer lets the runtime's reader open.
@@ -867,8 +956,8 @@ int main(int argc, char **argv) {
                 if (mask & (1 << s)) CHECK(close(s) == 0);
             }
             struct tz_os_buffer spawned;
-            int64_t spawn_status = tsuzuri_os_spawn(
-                &spawned, bytes(argv[0]), (int64_t)strlen(argv[0]), (const unsigned char *)child_args, child_args_len,
+            int64_t spawn_status = os_spawn_utf8(
+                &spawned, argv[0], (const unsigned char *)child_args, child_args_len,
                 bytes("in"), 2);
             for (int s = 0; s < 3; s++) {
                 if (mask & (1 << s)) CHECK(dup2(saved_std[s], s) == s);
@@ -937,9 +1026,9 @@ int main(int argc, char **argv) {
             const char *const *names = round == 0 ? direct_names : bare_names;
             if (round == 1) CHECK(setenv("PATH", directory, 1) == 0);
 
-            CHECK_STATUS(tsuzuri_os_spawn(&out, bytes(names[0]), (int64_t)strlen(names[0]), spawn_args, spawn_args_len, bytes(""), 0), enoexec_status);
-            CHECK_STATUS(tsuzuri_os_spawn(&out, bytes(names[1]), (int64_t)strlen(names[1]), spawn_args, spawn_args_len, bytes(""), 0), enoexec_status);
-            CHECK_STATUS(tsuzuri_os_spawn(&out, bytes(names[2]), (int64_t)strlen(names[2]), spawn_args, spawn_args_len, bytes(""), 0), 0);
+            CHECK_STATUS(os_spawn_utf8(&out, names[0], spawn_args, spawn_args_len, bytes(""), 0), enoexec_status);
+            CHECK_STATUS(os_spawn_utf8(&out, names[1], spawn_args, spawn_args_len, bytes(""), 0), enoexec_status);
+            CHECK_STATUS(os_spawn_utf8(&out, names[2], spawn_args, spawn_args_len, bytes(""), 0), 0);
             CHECK(out.length >= 24);
             uint32_t exit_code = (uint32_t)out.data[0] | ((uint32_t)out.data[1] << 8)
                 | ((uint32_t)out.data[2] << 16) | ((uint32_t)out.data[3] << 24);
@@ -988,9 +1077,9 @@ int main(int argc, char **argv) {
 
         const char cat_args[] = "--spawn-cat";
         struct tz_os_buffer cat_out;
-        int64_t cat_status = tsuzuri_os_spawn(&cat_out, bytes(argv[0]), (int64_t)strlen(argv[0]),
-                                              (const unsigned char *)cat_args, (int64_t)sizeof cat_args,
-                                              bytes("hi"), 2);
+        int64_t cat_status = os_spawn_utf8(&cat_out, argv[0],
+                                           (const unsigned char *)cat_args, (int64_t)sizeof cat_args,
+                                           bytes("hi"), 2);
         CHECK(atomic_load(&tz_test_after_pipe) == NULL);
         // The holder must still be waiting on the FIFO when the first call returns; otherwise the
         // first call waited for the holder to exit because the holder inherited its pipe.
@@ -1063,15 +1152,15 @@ int main(int argc, char **argv) {
         // Whole-file read of a regular file (initial st_size + 1 exceeds TZ_OS_IO_CHUNK).
         struct tz_os_buffer output;
         const char *chunks_path = path_of("chunks.bin");
-        CHECK_STATUS(tsuzuri_os_read(&output, 0, bytes(chunks_path), (int64_t)strlen(chunks_path)), 0);
+        CHECK_STATUS(os_read_utf8(&output, 0, chunks_path), 0);
         CHECK(output.length == (int64_t)sizeof pattern && memcmp(output.data, pattern, sizeof pattern) == 0);
         tsuzuri_free(output.data);
 
         // Whole-file write (op 0 truncate, op 1 append).
         const char *kept_path = path_of("kept.bin");
-        CHECK_STATUS(tsuzuri_os_write(0, bytes(kept_path), (int64_t)strlen(kept_path), pattern, (int64_t)sizeof pattern), 0);
+        CHECK_STATUS(os_write_utf8(0, kept_path, pattern, (int64_t)sizeof pattern), 0);
         expect_bytes("kept.bin", pattern, sizeof pattern);
-        CHECK_STATUS(tsuzuri_os_write(1, bytes(kept_path), (int64_t)strlen(kept_path), pattern, (int64_t)sizeof pattern), 0);
+        CHECK_STATUS(os_write_utf8(1, kept_path, pattern, (int64_t)sizeof pattern), 0);
         expect_bytes("kept.bin", doubled, sizeof doubled);
 
         // Handle writes (Write handle op 1 + write_slice, then Append handle write_slice).
@@ -1087,7 +1176,7 @@ int main(int argc, char **argv) {
         // Unknown-size input (FIFO, exercises initial 4096-byte buffer growth).
         test_thread fifo_writer;
         start_thread(&fifo_writer, write_chunks_fifo);
-        CHECK_STATUS(tsuzuri_os_read(&output, 0, bytes(chunks_fifo_path), (int64_t)strlen(chunks_fifo_path)), 0);
+        CHECK_STATUS(os_read_utf8(&output, 0, chunks_fifo_path), 0);
         CHECK(output.length == (int64_t)sizeof chunks_fifo_payload
               && memcmp(output.data, chunks_fifo_payload, sizeof chunks_fifo_payload) == 0);
         tsuzuri_free(output.data);
@@ -1128,7 +1217,7 @@ int main(int argc, char **argv) {
         live_before = atomic_load(&tz_test_live_blocks);
         atomic_store(&tz_test_alloc_calls, 0);
         atomic_store(&tz_test_last_alloc_size, 0);
-        CHECK_STATUS(tsuzuri_os_read(&whole_out, 0, bytes(whole_target_path), (int64_t)strlen(whole_target_path)), 0);
+        CHECK_STATUS(os_read_utf8(&whole_out, 0, whole_target_path), 0);
         CHECK(whole_out.length == (int64_t)sizeof base && memcmp(whole_out.data, base, sizeof base) == 0);
         CHECK(atomic_load(&tz_test_alloc_calls) == 1);
         CHECK(atomic_load(&tz_test_last_alloc_size) == (int64_t)sizeof base);
@@ -1141,7 +1230,7 @@ int main(int argc, char **argv) {
         whole_extra_length = 3;
         tz_test_in_use = whole_append_before_read;
         live_before = atomic_load(&tz_test_live_blocks);
-        CHECK_STATUS(tsuzuri_os_read(&whole_out, 0, bytes(whole_target_path), (int64_t)strlen(whole_target_path)), 0);
+        CHECK_STATUS(os_read_utf8(&whole_out, 0, whole_target_path), 0);
         CHECK(tz_test_in_use == NULL);
         CHECK(whole_out.length == (int64_t)sizeof grown_small && memcmp(whole_out.data, grown_small, sizeof grown_small) == 0);
         tsuzuri_free(whole_out.data);
@@ -1152,7 +1241,7 @@ int main(int argc, char **argv) {
         tz_test_in_use = whole_append_before_read;
         live_before = atomic_load(&tz_test_live_blocks);
         atomic_store(&tz_test_alloc_calls, 0);
-        CHECK_STATUS(tsuzuri_os_read(&whole_out, 0, bytes(whole_target_path), (int64_t)strlen(whole_target_path)), 0);
+        CHECK_STATUS(os_read_utf8(&whole_out, 0, whole_target_path), 0);
         CHECK(tz_test_in_use == NULL);
         CHECK(whole_out.length == (int64_t)sizeof grown_large && memcmp(whole_out.data, grown_large, sizeof grown_large) == 0);
         CHECK(atomic_load(&tz_test_alloc_calls) == 3);
@@ -1165,7 +1254,7 @@ int main(int argc, char **argv) {
         whole_truncate_length = 10;
         tz_test_in_use = whole_truncate_before_read;
         live_before = atomic_load(&tz_test_live_blocks);
-        CHECK_STATUS(tsuzuri_os_read(&whole_out, 0, bytes(whole_target_path), (int64_t)strlen(whole_target_path)), 0);
+        CHECK_STATUS(os_read_utf8(&whole_out, 0, whole_target_path), 0);
         CHECK(tz_test_in_use == NULL);
         CHECK(whole_out.length == 10 && memcmp(whole_out.data, base, 10) == 0);
         tsuzuri_free(whole_out.data);
@@ -1177,7 +1266,7 @@ int main(int argc, char **argv) {
         whole_truncate_length = 0;
         tz_test_in_use = whole_truncate_before_read;
         live_before = atomic_load(&tz_test_live_blocks);
-        CHECK_STATUS(tsuzuri_os_read(&whole_out, 0, bytes(whole_target_path), (int64_t)strlen(whole_target_path)), 0);
+        CHECK_STATUS(os_read_utf8(&whole_out, 0, whole_target_path), 0);
         CHECK(tz_test_in_use == NULL);
         CHECK(whole_out.data == NULL && whole_out.length == 0);
         CHECK(atomic_load(&tz_test_live_blocks) == live_before);
@@ -1266,7 +1355,7 @@ int main(int argc, char **argv) {
             tz_test_fixed_time.tv_nsec = cases[i].nsec;
             CHECK(tsuzuri_os_clock(1) == cases[i].clock_expected);
             struct tz_os_buffer rec;
-            CHECK_STATUS(tsuzuri_os_read(&rec, 4, bytes(stat_target), (int64_t)strlen(stat_target)), 0);
+            CHECK_STATUS(os_read_utf8(&rec, 4, stat_target), 0);
             CHECK(rec.length == 24);
             uint64_t raw_ns = 0;
             for (int b = 0; b < 8; b++) raw_ns |= (uint64_t)rec.data[16 + b] << (8 * b);
@@ -1274,6 +1363,165 @@ int main(int argc, char **argv) {
             tsuzuri_free(rec.data);
         }
         tz_test_override_time = 0;
+#endif
+    }
+
+    // PM35: stack small-buffer path transcoding (0 malloc below limit, heap fallback above,
+    // exact lone-surrogate before NUL error priority, Latin-1 and UTF-16 boundary checks).
+    {
+        stage = "pm35_path_buf";
+        fprintf(stderr, "os_runtime: %s\n", stage);
+        const int64_t enc_err = tz_os_status(TZ_OS_INVALID_ENCODING, 0);
+        const int64_t nul_err = tz_os_invalid_input();
+#if defined(_WIN32)
+        struct tz_os_wide_buf wb;
+        // Empty string: stack, 0 malloc.
+        CHECK_STATUS(tz_os_wide_init(&wb, NULL, 0, 0, NULL, 1), 0);
+        CHECK(wb.heap == NULL && wb.ptr == wb.stack && wb.ptr[0] == 0 && wb.length == 0);
+        tz_os_wide_free(&wb);
+
+        // Latin-1 ASCII + non-ASCII (0xE9) at 247 units -> stack (0 malloc).
+        unsigned char lat247[247];
+        memset(lat247, 'a', sizeof lat247);
+        lat247[10] = 0xE9u;
+        CHECK_STATUS(tz_os_wide_init(&wb, lat247, 247, 0, NULL, 1), 0);
+        CHECK(wb.heap == NULL && wb.ptr == wb.stack && wb.length == 247 && wb.ptr[10] == (wchar_t)0x00E9u);
+        tz_os_wide_free(&wb);
+
+        // 248 units with allow_long_prefix=1 -> heap fallback with \\?\ expansion.
+        unsigned char lat248[248];
+        memset(lat248, 'b', sizeof lat248);
+        CHECK_STATUS(tz_os_wide_init(&wb, lat248, 248, 0, NULL, 1), 0);
+        CHECK(wb.heap != NULL && wb.ptr == wb.heap && tz_os_has_device_prefix(wb.ptr));
+        tz_os_wide_free(&wb);
+
+        // Device-prefixed 259 units -> stack (0 malloc); 260 -> heap.
+        unsigned char dev260[260];
+        dev260[0] = '\\'; dev260[1] = '\\'; dev260[2] = '?'; dev260[3] = '\\';
+        memset(dev260 + 4, 'c', sizeof dev260 - 4);
+        CHECK_STATUS(tz_os_wide_init(&wb, dev260, 259, 0, NULL, 1), 0);
+        CHECK(wb.heap == NULL && wb.ptr == wb.stack && wb.length == 259);
+        tz_os_wide_free(&wb);
+        CHECK_STATUS(tz_os_wide_init(&wb, dev260, 260, 0, NULL, 1), 0);
+        CHECK(wb.heap != NULL && wb.ptr == wb.heap && wb.length == 260);
+        tz_os_wide_free(&wb);
+
+        // UTF-16 BMP + surrogate pair -> stack (0 malloc).
+        uint16_t u16_ok[4] = { 0x65E5u, 0x672Cu, 0xD83Du, 0xDE00u };
+        CHECK_STATUS(tz_os_wide_init(&wb, u16_ok, 4, 1, NULL, 1), 0);
+        CHECK(wb.heap == NULL && wb.length == 4 && wb.ptr[0] == 0x65E5u && wb.ptr[3] == 0xDE00u);
+        tz_os_wide_free(&wb);
+
+        // Surrogate-before-NUL priority (both orders, short and long).
+        uint16_t nul_then_surr[3] = { 0x0000u, 'a', 0xD800u };
+        CHECK_STATUS(tz_os_wide_init(&wb, nul_then_surr, 3, 1, NULL, 1), enc_err);
+        CHECK(wb.heap == NULL);
+        uint16_t surr_then_nul[3] = { 0xDC00u, 'a', 0x0000u };
+        CHECK_STATUS(tz_os_wide_init(&wb, surr_then_nul, 3, 1, NULL, 1), enc_err);
+        CHECK(wb.heap == NULL);
+        uint16_t only_nul[3] = { 'a', 0x0000u, 'b' };
+        CHECK_STATUS(tz_os_wide_init(&wb, only_nul, 3, 1, NULL, 1), nul_err);
+        CHECK(wb.heap == NULL);
+
+        uint16_t long_both[300];
+        for (int k = 0; k < 300; k++) long_both[k] = 'x';
+        long_both[5] = 0x0000u;
+        long_both[290] = 0xD800u;
+        CHECK_STATUS(tz_os_wide_init(&wb, long_both, 300, 1, NULL, 1), enc_err);
+        CHECK(wb.heap == NULL);
+        long_both[290] = 'y';
+        CHECK_STATUS(tz_os_wide_init(&wb, long_both, 300, 1, NULL, 1), nul_err);
+        CHECK(wb.heap == NULL);
+#else
+        struct tz_os_path_buf pb;
+        // Empty string: stack, 0 malloc.
+        CHECK_STATUS(tz_os_path_init(&pb, NULL, 0, 0), 0);
+        CHECK(pb.heap == NULL && pb.ptr == pb.stack && pb.ptr[0] == '\0');
+        tz_os_path_free(&pb);
+
+        // ASCII boundary: 0, 15, 510, 511 -> stack; 512, 513, 4096 -> heap.
+        unsigned char ascii[4096];
+        memset(ascii, 'a', sizeof ascii);
+        const int64_t ascii_lens[] = { 0, 15, 510, 511, 512, 513, 4096 };
+        for (size_t i = 0; i < sizeof ascii_lens / sizeof ascii_lens[0]; i++) {
+            int64_t n = ascii_lens[i];
+            CHECK_STATUS(tz_os_path_init(&pb, ascii, n, 0), 0);
+            CHECK((int64_t)strlen(pb.ptr) == n);
+            CHECK(n <= 511 ? pb.heap == NULL : pb.heap != NULL);
+            if (n > 0) CHECK(memcmp(pb.ptr, ascii, (size_t)n) == 0);
+            tz_os_path_free(&pb);
+        }
+
+        // Latin-1 non-ASCII (0xE9 -> 2 UTF-8 bytes 0xC3 0xA9) around 510..513 UTF-8 bytes.
+        unsigned char lat[257];
+        memset(lat, 0xE9u, sizeof lat);
+        // 255 * 2 = 510 bytes -> stack.
+        CHECK_STATUS(tz_os_path_init(&pb, lat, 255, 0), 0);
+        CHECK(pb.heap == NULL && strlen(pb.ptr) == 510 && (unsigned char)pb.ptr[0] == 0xC3u && (unsigned char)pb.ptr[1] == 0xA9u);
+        tz_os_path_free(&pb);
+        // 255 * 2 + 1 ASCII = 511 bytes -> stack.
+        lat[255] = 'z';
+        CHECK_STATUS(tz_os_path_init(&pb, lat, 256, 0), 0);
+        CHECK(pb.heap == NULL && strlen(pb.ptr) == 511 && pb.ptr[510] == 'z');
+        tz_os_path_free(&pb);
+        // 256 * 2 = 512 bytes -> heap.
+        lat[255] = 0xE9u;
+        CHECK_STATUS(tz_os_path_init(&pb, lat, 256, 0), 0);
+        CHECK(pb.heap != NULL && strlen(pb.ptr) == 512);
+        tz_os_path_free(&pb);
+
+        // UTF-16 3-byte BMP (U+65E5 -> E6 97 A5): 170 * 3 = 510 + 'a' = 511 -> stack; 171 * 3 = 513 -> heap.
+        uint16_t jp[172];
+        for (int k = 0; k < 171; k++) jp[k] = 0x65E5u;
+        jp[170] = 'a';
+        CHECK_STATUS(tz_os_path_init(&pb, jp, 171, 1), 0);
+        CHECK(pb.heap == NULL && strlen(pb.ptr) == 511 && (unsigned char)pb.ptr[0] == 0xE6u && pb.ptr[510] == 'a');
+        tz_os_path_free(&pb);
+        jp[170] = 0x65E5u;
+        CHECK_STATUS(tz_os_path_init(&pb, jp, 171, 1), 0);
+        CHECK(pb.heap != NULL && strlen(pb.ptr) == 513);
+        tz_os_path_free(&pb);
+
+        // UTF-16 4-byte emoji (U+1F600 -> F0 9F 98 80): 127 * 4 = 508 + 3 ASCII = 511 -> stack; 128 * 4 = 512 -> heap.
+        uint16_t em[260];
+        for (int k = 0; k < 128; k++) {
+            em[2 * k] = 0xD83Du;
+            em[2 * k + 1] = 0xDE00u;
+        }
+        em[254] = 'a'; em[255] = 'b'; em[256] = 'c';
+        CHECK_STATUS(tz_os_path_init(&pb, em, 257, 1), 0);
+        CHECK(pb.heap == NULL && strlen(pb.ptr) == 511 && (unsigned char)pb.ptr[0] == 0xF0u && pb.ptr[510] == 'c');
+        tz_os_path_free(&pb);
+        em[254] = 0xD83Du; em[255] = 0xDE00u;
+        CHECK_STATUS(tz_os_path_init(&pb, em, 256, 1), 0);
+        CHECK(pb.heap != NULL && strlen(pb.ptr) == 512);
+        tz_os_path_free(&pb);
+
+        // Lone surrogates, interior NUL, and surrogate-before-NUL priority (short and > 512 B).
+        uint16_t nul_then_surr[3] = { 0x0000u, 'a', 0xD800u };
+        CHECK_STATUS(tz_os_path_init(&pb, nul_then_surr, 3, 1), enc_err);
+        CHECK(pb.heap == NULL);
+        uint16_t surr_then_nul[3] = { 0xDC00u, 'a', 0x0000u };
+        CHECK_STATUS(tz_os_path_init(&pb, surr_then_nul, 3, 1), enc_err);
+        CHECK(pb.heap == NULL);
+        uint16_t only_nul[3] = { 'a', 0x0000u, 'b' };
+        CHECK_STATUS(tz_os_path_init(&pb, only_nul, 3, 1), nul_err);
+        CHECK(pb.heap == NULL);
+
+        uint16_t long_both[600];
+        for (int k = 0; k < 600; k++) long_both[k] = 'x';
+        long_both[550] = 0x0000u;
+        long_both[580] = 0xD800u;
+        CHECK_STATUS(tz_os_path_init(&pb, long_both, 600, 1), enc_err);
+        CHECK(pb.heap == NULL);
+        long_both[580] = 'y';
+        CHECK_STATUS(tz_os_path_init(&pb, long_both, 600, 1), nul_err);
+        CHECK(pb.heap == NULL);
+        long_both[550] = 'z';
+        long_both[10] = 0x0000u;
+        long_both[580] = 0xDC00u;
+        CHECK_STATUS(tz_os_path_init(&pb, long_both, 600, 1), enc_err);
+        CHECK(pb.heap == NULL);
 #endif
     }
 

@@ -1,17 +1,11 @@
 private def read_with :: ref string -> Result<[ubyte], Os.Error> = \path ->
-    match Os.encode path with
-    | Result.Error error -> Result.Error error
-    | Result.Ok name ->
-        match Os.__read 0i32 (ref name) with
-        | (0, bytes) -> Result.Ok bytes
-        | (status, _) -> Result.Error (Os.error_of_status status)
+    match Os.__read 0i32 path with
+    | (0, bytes) -> Result.Ok bytes
+    | (status, _) -> Result.Error (Os.error_of_status status)
 
 private def write_with :: own i32 -> ref string -> ref [ubyte] -> Result<unit, Os.Error> = \mode path data ->
-    match Os.encode path with
-    | Result.Error error -> Result.Error error
-    | Result.Ok name ->
-        let status = Os.__write mode (ref name) data
-        if status == 0 then Result.Ok () else Result.Error (Os.error_of_status status)
+    let status = Os.__write mode path data
+    if status == 0 then Result.Ok () else Result.Error (Os.error_of_status status)
 
 private def write_text_with :: own i32 -> ref string -> ref string -> Result<unit, Os.Error> = \mode path text ->
     match Os.encode text with
@@ -107,11 +101,8 @@ private def mode_number :: own Mode -> i32 = \mode ->
     | CreateNew -> 3i32
 
 private def open_with :: ref string -> own Mode -> Result<Handle, Os.Error> = \path mode ->
-    match Os.encode path with
-    | Result.Error error -> Result.Error error
-    | Result.Ok name ->
-        let opened = Os.__open (mode_number mode) (ref name)
-        if opened >= 0 then Result.Ok (Handle { id: opened }) else Result.Error (Os.error_of_status (0 - opened))
+    let opened = Os.__open (mode_number mode) path
+    if opened >= 0 then Result.Ok (Handle { id: opened }) else Result.Error (Os.error_of_status (0 - opened))
 
 private def handle_with :: own i32 -> own Handle -> own i64 -> ref [ubyte] -> Result<[ubyte], Os.Error> = \operation handle count data ->
     match Os.__handle operation handle.id count data with
@@ -282,19 +273,16 @@ union EntryKind = Regular | Directory | Symlink | Other
 record Metadata { kind: EntryKind, size: i64, modified_ns: i64 }
 
 private def metadata_with :: own i32 -> ref string -> Result<Metadata, Os.Error> = \operation path ->
-    match Os.encode path with
-    | Result.Error error -> Result.Error error
-    | Result.Ok name ->
-        match Os.__read operation (ref name) with
-        | (0, bytes) ->
-            let kind =
-                match bytes[0] with
-                | 0uy -> Regular
-                | 1uy -> Directory
-                | 2uy -> Symlink
-                | _ -> Other
-            Result.Ok (Metadata { kind: kind, size: Os.decode_i64 8 (ref bytes), modified_ns: Os.decode_i64 16 (ref bytes) })
-        | (status, _) -> Result.Error (Os.error_of_status status)
+    match Os.__read operation path with
+    | (0, bytes) ->
+        let kind =
+            match bytes[0] with
+            | 0uy -> Regular
+            | 1uy -> Directory
+            | 2uy -> Symlink
+            | _ -> Other
+        Result.Ok (Metadata { kind: kind, size: Os.decode_i64 8 (ref bytes), modified_ns: Os.decode_i64 16 (ref bytes) })
+    | (status, _) -> Result.Error (Os.error_of_status status)
 
 /// Describes a path, following a symbolic link to what it points at.
 ///

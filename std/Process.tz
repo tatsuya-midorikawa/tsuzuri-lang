@@ -5,25 +5,29 @@ record Output { code: i32, signal: i32, stdout: [ubyte], stderr: [ubyte] }
 /// The arguments as the runtime takes them: each followed by a NUL byte. A lone surrogate is
 /// `InvalidEncoding` and a NUL inside an argument is `InvalidInput`, since it would split the argument.
 private def join_arguments :: ref [string] -> Result<[ubyte], Os.Error> = \args ->
-    let mut joined: Vec<ubyte> = Vec.with_cap 0
-    let mut problem = 0
-    let mut index = 0
-    while index < args.length && problem == 0 do
-        match Os.encode (ref args[index]) with
-        | Result.Error _ -> problem = 1
-        | Result.Ok text ->
-            let bytes = Utf8String.to_bytes text
-            let mut at = 0
-            while at < bytes.length do
-                if bytes[at] == 0uy then problem = 2
-                joined = Vec.push_owned bytes[at] joined
-                at = at + 1
-            joined = Vec.push_owned 0uy joined
-        index = index + 1
-    match problem with
-    | 1 -> Result.Error (Os.Error { kind: Os.InvalidEncoding, code: 0i32 })
-    | 2 -> Result.Error (Os.Error { kind: Os.InvalidInput, code: 0i32 })
-    | _ -> Result.Ok (Vec.to_array joined)
+    if args.length == 0 then
+        let empty: [ubyte] = []
+        Result.Ok empty
+    else
+        let mut joined: Vec<ubyte> = Vec.with_cap 0
+        let mut problem = 0
+        let mut index = 0
+        while index < args.length && problem == 0 do
+            match Os.encode (ref args[index]) with
+            | Result.Error _ -> problem = 1
+            | Result.Ok text ->
+                let bytes = Utf8String.to_bytes text
+                let mut at = 0
+                while at < bytes.length do
+                    if bytes[at] == 0uy then problem = 2
+                    joined = Vec.push_owned bytes[at] joined
+                    at = at + 1
+                joined = Vec.push_owned 0uy joined
+            index = index + 1
+        match problem with
+        | 1 -> Result.Error (Os.Error { kind: Os.InvalidEncoding, code: 0i32 })
+        | 2 -> Result.Error (Os.Error { kind: Os.InvalidInput, code: 0i32 })
+        | _ -> Result.Ok (Vec.to_array joined)
 
 private def output_of :: ref [ubyte] -> Output = \bytes ->
     let word = Os.decode_i64 0 bytes
@@ -32,13 +36,12 @@ private def output_of :: ref [ubyte] -> Output = \bytes ->
     Output { code: word as i32, signal: (word >>> 32) as i32, stdout: Array.sub 24 out_length bytes, stderr: Array.sub (24 + out_length) error_length bytes }
 
 private def run_with :: ref string -> ref [string] -> ref [ubyte] -> Result<Output, Os.Error> = \program args input ->
-    match Os.encode program with
-    | Result.Error error -> Result.Error error
-    | Result.Ok name ->
+    if !(String.is_well_formed program) then Result.Error (Os.Error { kind: Os.InvalidEncoding, code: 0i32 })
+    else
         match join_arguments args with
         | Result.Error error -> Result.Error error
         | Result.Ok joined ->
-            match Os.__spawn (ref name) (ref joined) input with
+            match Os.__spawn program (ref joined) input with
             | (0, bytes) -> Result.Ok (output_of (ref bytes))
             | (status, _) -> Result.Error (Os.error_of_status status)
 

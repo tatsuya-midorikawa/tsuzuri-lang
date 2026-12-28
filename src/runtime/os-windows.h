@@ -183,8 +183,283 @@ static wchar_t *tz_os_wide_ex(const char *utf8, const wchar_t *suffix, int allow
     return result;
 }
 
-static wchar_t *tz_os_wide(const char *utf8, const wchar_t *suffix, int64_t *status) {
-    return tz_os_wide_ex(utf8, suffix, 1, status);
+_Static_assert(sizeof(wchar_t) == 2, "Windows wchar_t is 16-bit UTF-16");
+
+#define TZ_OS_WIDE_STACK 260
+
+struct tz_os_wide_buf {
+    wchar_t stack[TZ_OS_WIDE_STACK];
+    wchar_t *heap;
+    const wchar_t *ptr;
+    size_t length;
+};
+
+static void tz_os_wide_free(struct tz_os_wide_buf *buf) {
+    if (buf->heap != NULL) {
+        free(buf->heap);
+        buf->heap = NULL;
+    }
+    buf->ptr = NULL;
+    buf->length = 0;
+}
+
+static inline uint16_t tz_os_unit_at(const void *data, int64_t index, uint32_t is_wide) {
+    if (!is_wide) return ((const unsigned char *)data)[index];
+    return tz_os_load_u16((const unsigned char *)data, index);
+}
+
+static void tz_os_copy_units_to_wide(wchar_t *dst, const void *data, int64_t units, uint32_t is_wide) {
+    if (units <= 0) return;
+    if (is_wide) {
+        memcpy(dst, data, (size_t)units * sizeof(wchar_t));
+    } else {
+        const unsigned char *src = (const unsigned char *)data;
+        for (int64_t i = 0; i < units; i++) dst[i] = (wchar_t)src[i];
+    }
+}
+
+// PM35: converts a borrowed Tsuzuri compact string view { data, units, is_wide } directly to
+// NUL-terminated UTF-16LE wchar_t without a UTF-8 round-trip, using stack[260] (0 malloc) when
+// below the 248-unit Win32 long-path threshold (or < 260 when device-prefixed or non-path).
+// Preserves lone-surrogate (InvalidEncoding) before interior-NUL (InvalidInput) priority.
+static TZ_OS_NOINLINE int64_t tz_os_wide_init(
+    struct tz_os_wide_buf *buf,
+    const void *data,
+    int64_t units,
+    uint32_t is_wide,
+    const wchar_t *suffix,
+    int allow_long_prefix
+) {
+    buf->heap = NULL;
+    buf->ptr = NULL;
+    buf->length = 0;
+    if (units < 0) return tz_os_invalid_input();
+    if ((uint64_t)units > (uint64_t)INT_MAX) return tz_os_win_error(ERROR_FILENAME_EXCED_RANGE);
+    if (units > 0 && data == NULL) return tz_os_invalid_input();
+
+    size_t wlen = (size_t)units;
+    size_t suffix_len = suffix != NULL ? wcslen(suffix) : 0;
+    const wchar_t *effective_suffix = suffix;
+    size_t effective_suffix_len = suffix_len;
+    if (suffix != NULL && suffix[0] == L'\\' && wlen > 0) {
+        uint16_t last = tz_os_unit_at(data, units - 1, is_wide);
+        if (last == L'\\' || last == L'/' || (wlen == 2 && last == L':')) {
+            effective_suffix = suffix + 1;
+            effective_suffix_len = suffix_len - 1;
+        }
+    }
+    int has_dev_prefix = units >= 4
+        && tz_os_unit_at(data, 0, is_wide) == L'\\'
+        && tz_os_unit_at(data, 1, is_wide) == L'\\'
+        && (tz_os_unit_at(data, 2, is_wide) == L'?' || tz_os_unit_at(data, 2, is_wide) == L'.')
+        && tz_os_unit_at(data, 3, is_wide) == L'\\';
+    int needs_long_prefix = allow_long_prefix && !has_dev_prefix && (wlen + effective_suffix_len >= 248);
+
+    if (!needs_long_prefix && wlen + effective_suffix_len < TZ_OS_WIDE_STACK) {
+        if (wlen > 0) {
+            if (!is_wide) {
+                const unsigned char *src = (const unsigned char *)data;
+                if (memchr(src, 0, wlen) != NULL) return tz_os_invalid_input();
+                for (size_t i = 0; i < wlen; i++) buf->stack[i] = (wchar_t)src[i];
+            } else {
+                const unsigned char *src = (const unsigned char *)data;
+                for (int64_t i = 0; i < units; ) {
+                    uint16_t u = tz_os_load_u16(src, i);
+                    if (u == 0) {
+                        return tz_os_utf16_has_lone_surrogate(src, i + 1, units)
+                            ? tz_os_status(TZ_OS_INVALID_ENCODING, 0)
+                            : tz_os_invalid_input();
+                    }
+                    if (u >= 0xD800u && u <= 0xDBFFu) {
+                        if (i + 1 >= units) return tz_os_status(TZ_OS_INVALID_ENCODING, 0);
+                        uint16_t lo = tz_os_load_u16(src, i + 1);
+                        if (lo < 0xDC00u || lo > 0xDFFFu) return tz_os_status(TZ_OS_INVALID_ENCODING, 0);
+                        buf->stack[i] = (wchar_t)u;
+                        buf->stack[i + 1] = (wchar_t)lo;
+                        i += 2;
+                    } else if (u >= 0xDC00u && u <= 0xDFFFu) {
+                        return tz_os_status(TZ_OS_INVALID_ENCODING, 0);
+                    } else {
+                        buf->stack[i] = (wchar_t)u;
+                        i++;
+                    }
+                }
+            }
+        }
+        if (effective_suffix_len > 0) {
+            memcpy(buf->stack + wlen, effective_suffix, effective_suffix_len * sizeof(wchar_t));
+        }
+        buf->stack[wlen + effective_suffix_len] = 0;
+        buf->ptr = buf->stack;
+        buf->length = wlen + effective_suffix_len;
+        return 0;
+    }
+
+    if (wlen > 0) {
+        if (!is_wide) {
+            if (memchr(data, 0, wlen) != NULL) return tz_os_invalid_input();
+        } else {
+            const unsigned char *src = (const unsigned char *)data;
+            int has_nul = 0;
+            for (int64_t i = 0; i < units; ) {
+                uint16_t u = tz_os_load_u16(src, i);
+                if (u == 0) {
+                    has_nul = 1;
+                    i++;
+                } else if (u >= 0xD800u && u <= 0xDBFFu) {
+                    if (i + 1 >= units) return tz_os_status(TZ_OS_INVALID_ENCODING, 0);
+                    uint16_t lo = tz_os_load_u16(src, i + 1);
+                    if (lo < 0xDC00u || lo > 0xDFFFu) return tz_os_status(TZ_OS_INVALID_ENCODING, 0);
+                    i += 2;
+                } else if (u >= 0xDC00u && u <= 0xDFFFu) {
+                    return tz_os_status(TZ_OS_INVALID_ENCODING, 0);
+                } else {
+                    i++;
+                }
+            }
+            if (has_nul) return tz_os_invalid_input();
+        }
+    }
+
+    if (needs_long_prefix) {
+        wchar_t *base_heap = NULL;
+        wchar_t *base;
+        if (wlen < TZ_OS_WIDE_STACK) {
+            base = buf->stack;
+        } else {
+            base_heap = (wchar_t *)malloc((wlen + 1) * sizeof(wchar_t));
+            if (base_heap == NULL) return tz_os_status(TZ_OS_OTHER, ERROR_NOT_ENOUGH_MEMORY);
+            base = base_heap;
+        }
+        tz_os_copy_units_to_wide(base, data, units, is_wide);
+        base[wlen] = 0;
+
+        DWORD need = GetFullPathNameW(base, 0, NULL, NULL);
+        if (need == 0) {
+            DWORD err = GetLastError();
+            free(base_heap);
+            return tz_os_win_error(err);
+        }
+        wchar_t *full = (wchar_t *)malloc((size_t)need * sizeof(wchar_t));
+        if (full == NULL) {
+            free(base_heap);
+            return tz_os_status(TZ_OS_OTHER, ERROR_NOT_ENOUGH_MEMORY);
+        }
+        DWORD got = GetFullPathNameW(base, need, full, NULL);
+        free(base_heap);
+        if (got == 0 || got >= need) {
+            DWORD err = got == 0 ? GetLastError() : ERROR_INSUFFICIENT_BUFFER;
+            free(full);
+            return tz_os_win_error(err);
+        }
+        const wchar_t *suf = suffix;
+        size_t suf_len = suffix_len;
+        if (suffix != NULL && suffix[0] == L'\\' && got > 0 && (full[got - 1] == L'\\' || full[got - 1] == L'/')) {
+            suf = suffix + 1;
+            suf_len = suffix_len - 1;
+        }
+        int is_unc = full[0] == L'\\' && full[1] == L'\\' && !tz_os_has_device_prefix(full);
+        const wchar_t *prefix = tz_os_has_device_prefix(full) ? L"" : (is_unc ? L"\\\\?\\UNC\\" : L"\\\\?\\");
+        size_t prefix_len = wcslen(prefix);
+        const wchar_t *body = is_unc ? full + 2 : full;
+        size_t body_len = is_unc ? (size_t)got - 2 : (size_t)got;
+        size_t total_len = prefix_len + body_len + suf_len;
+        wchar_t *result = (wchar_t *)malloc((total_len + 1) * sizeof(wchar_t));
+        if (result == NULL) {
+            free(full);
+            return tz_os_status(TZ_OS_OTHER, ERROR_NOT_ENOUGH_MEMORY);
+        }
+        if (prefix_len > 0) memcpy(result, prefix, prefix_len * sizeof(wchar_t));
+        if (body_len > 0) memcpy(result + prefix_len, body, body_len * sizeof(wchar_t));
+        if (suf_len > 0) memcpy(result + prefix_len + body_len, suf, suf_len * sizeof(wchar_t));
+        result[total_len] = 0;
+        free(full);
+        buf->heap = result;
+        buf->ptr = result;
+        buf->length = total_len;
+        return 0;
+    }
+
+    size_t total_len = wlen + effective_suffix_len;
+    wchar_t *result = (wchar_t *)malloc((total_len + 1) * sizeof(wchar_t));
+    if (result == NULL) return tz_os_status(TZ_OS_OTHER, ERROR_NOT_ENOUGH_MEMORY);
+    tz_os_copy_units_to_wide(result, data, units, is_wide);
+    if (effective_suffix_len > 0) {
+        memcpy(result + wlen, effective_suffix, effective_suffix_len * sizeof(wchar_t));
+    }
+    result[total_len] = 0;
+    buf->heap = result;
+    buf->ptr = result;
+    buf->length = total_len;
+    return 0;
+}
+
+// Cold fallback when a short relative path (< 248 units on stack[260]) exceeds MAX_PATH / 248 once
+// resolved against a deep working directory: expands buf->stack via GetFullPathNameW + \\?\ only if
+// the resolved path actually reaches 248 WCHARs. Costs 0 syscalls and 0 malloc on the normal path.
+static TZ_OS_NOINLINE int tz_os_wide_retry_long(struct tz_os_wide_buf *buf, DWORD err, const wchar_t *suffix) {
+    if (buf->heap != NULL || buf->length == 0 || (err != ERROR_FILENAME_EXCED_RANGE && err != ERROR_PATH_NOT_FOUND)) {
+        return 0;
+    }
+    if (buf->length >= 4 && tz_os_has_device_prefix(buf->stack)) return 0;
+    size_t suffix_len = suffix != NULL ? wcslen(suffix) : 0;
+    size_t base_len = buf->length;
+    if (suffix_len > 0 && base_len >= suffix_len
+        && memcmp(buf->stack + base_len - suffix_len, suffix, suffix_len * sizeof(wchar_t)) == 0) {
+        base_len -= suffix_len;
+    } else if (suffix_len > 1 && suffix[0] == L'\\' && base_len >= suffix_len - 1
+        && memcmp(buf->stack + base_len - (suffix_len - 1), suffix + 1, (suffix_len - 1) * sizeof(wchar_t)) == 0) {
+        base_len -= (suffix_len - 1);
+    }
+    if (base_len == 0) return 0;
+    wchar_t saved = buf->stack[base_len];
+    buf->stack[base_len] = 0;
+    DWORD need = GetFullPathNameW(buf->stack, 0, NULL, NULL);
+    if (need == 0 || (size_t)need - 1 + suffix_len < 248) {
+        buf->stack[base_len] = saved;
+        SetLastError(err);
+        return 0;
+    }
+    wchar_t *full = (wchar_t *)malloc((size_t)need * sizeof(wchar_t));
+    if (full == NULL) {
+        buf->stack[base_len] = saved;
+        SetLastError(err);
+        return 0;
+    }
+    DWORD got = GetFullPathNameW(buf->stack, need, full, NULL);
+    buf->stack[base_len] = saved;
+    if (got == 0 || got >= need) {
+        free(full);
+        SetLastError(err);
+        return 0;
+    }
+    const wchar_t *suf = suffix;
+    size_t suf_len = suffix_len;
+    if (suffix != NULL && suffix[0] == L'\\' && got > 0 && (full[got - 1] == L'\\' || full[got - 1] == L'/')) {
+        suf = suffix + 1;
+        suf_len = suffix_len - 1;
+    }
+    int is_unc = full[0] == L'\\' && full[1] == L'\\' && !tz_os_has_device_prefix(full);
+    const wchar_t *prefix = tz_os_has_device_prefix(full) ? L"" : (is_unc ? L"\\\\?\\UNC\\" : L"\\\\?\\");
+    size_t prefix_len = wcslen(prefix);
+    const wchar_t *body = is_unc ? full + 2 : full;
+    size_t body_len = is_unc ? (size_t)got - 2 : (size_t)got;
+    size_t total_len = prefix_len + body_len + suf_len;
+    wchar_t *result = (wchar_t *)malloc((total_len + 1) * sizeof(wchar_t));
+    if (result == NULL) {
+        free(full);
+        SetLastError(err);
+        return 0;
+    }
+    if (prefix_len > 0) memcpy(result, prefix, prefix_len * sizeof(wchar_t));
+    if (body_len > 0) memcpy(result + prefix_len, body, body_len * sizeof(wchar_t));
+    if (suf_len > 0) memcpy(result + prefix_len + body_len, suf, suf_len * sizeof(wchar_t));
+    result[total_len] = 0;
+    free(full);
+    buf->heap = result;
+    buf->ptr = result;
+    buf->length = total_len;
+    return 1;
 }
 
 static char *tz_os_wide_to_utf8(const wchar_t *wide, size_t wlen, size_t *out_len, int64_t *status) {
@@ -245,6 +520,14 @@ static HANDLE tz_os_open_file(const wchar_t *path, DWORD access, DWORD dispositi
         flags,
         NULL
     );
+}
+
+static HANDLE tz_os_open_wide(struct tz_os_wide_buf *buf, DWORD access, DWORD disposition, DWORD flags) {
+    HANDLE h = tz_os_open_file(buf->ptr, access, disposition, flags);
+    if (h == INVALID_HANDLE_VALUE && tz_os_wide_retry_long(buf, GetLastError(), NULL)) {
+        h = tz_os_open_file(buf->ptr, access, disposition, flags);
+    }
+    return h;
 }
 
 static int tz_os_is_directory_path(const wchar_t *path) {
@@ -322,18 +605,18 @@ static int64_t tz_os_read_regular(struct tz_os_buffer *output, HANDLE h, size_t 
     return 0;
 }
 
-static int64_t tz_os_read_file(struct tz_os_buffer *output, const char *name) {
-    int64_t status = 0;
-    wchar_t *wpath = tz_os_wide(name, NULL, &status);
-    if (wpath == NULL) return status;
-    HANDLE h = tz_os_open_file(wpath, GENERIC_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
+static TZ_OS_NOINLINE int64_t tz_os_read_file(struct tz_os_buffer *output, const void *path, int64_t units, uint32_t is_wide) {
+    struct tz_os_wide_buf wbuf;
+    int64_t status = tz_os_wide_init(&wbuf, path, units, is_wide, NULL, 1);
+    if (status != 0) return status;
+    HANDLE h = tz_os_open_wide(&wbuf, GENERIC_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
-        int is_dir = (err == ERROR_ACCESS_DENIED) && tz_os_is_directory_path(wpath);
-        free(wpath);
+        int is_dir = (err == ERROR_ACCESS_DENIED) && tz_os_is_directory_path(wbuf.ptr);
+        tz_os_wide_free(&wbuf);
         return is_dir ? tz_os_invalid_input() : tz_os_win_error(err);
     }
-    free(wpath);
+    tz_os_wide_free(&wbuf);
     BY_HANDLE_FILE_INFORMATION info;
     if (GetFileInformationByHandle(h, &info) && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         CloseHandle(h);
@@ -389,26 +672,28 @@ static int64_t tz_os_read_file(struct tz_os_buffer *output, const char *name) {
     return status;
 }
 
-static int64_t tz_os_list_directory(struct tz_os_buffer *output, const char *name) {
-    if (name[0] == '\0') return tz_os_win_error(ERROR_PATH_NOT_FOUND);
-    int64_t status = 0;
-    wchar_t *wbase = tz_os_wide(name, NULL, &status);
-    if (wbase == NULL) return status;
-    wchar_t *pattern = tz_os_wide(name, L"\\*", &status);
-    if (pattern == NULL) {
-        free(wbase);
-        return status;
-    }
+static TZ_OS_NOINLINE int64_t tz_os_list_directory(struct tz_os_buffer *output, const void *path, int64_t units, uint32_t is_wide) {
+    if (units == 0) return tz_os_win_error(ERROR_PATH_NOT_FOUND);
+    struct tz_os_wide_buf wbuf;
+    int64_t status = tz_os_wide_init(&wbuf, path, units, is_wide, L"\\*", 1);
+    if (status != 0) return status;
     WIN32_FIND_DATAW entry;
-    HANDLE find = FindFirstFileExW(pattern, FindExInfoBasic, &entry, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
-    free(pattern);
-    if (find == INVALID_HANDLE_VALUE) {
-        DWORD err = GetLastError();
-        int is_dir = (err == ERROR_FILE_NOT_FOUND) && tz_os_is_directory_path(wbase);
-        free(wbase);
-        return is_dir ? 0 : tz_os_win_error(err);
+    HANDLE find = FindFirstFileExW(wbuf.ptr, FindExInfoBasic, &entry, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    if (find == INVALID_HANDLE_VALUE && tz_os_wide_retry_long(&wbuf, GetLastError(), L"\\*")) {
+        find = FindFirstFileExW(wbuf.ptr, FindExInfoBasic, &entry, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
     }
-    free(wbase);
+    DWORD find_err = find == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    tz_os_wide_free(&wbuf);
+    if (find == INVALID_HANDLE_VALUE) {
+        int is_dir = 0;
+        if (find_err == ERROR_FILE_NOT_FOUND) {
+            status = tz_os_wide_init(&wbuf, path, units, is_wide, NULL, 1);
+            if (status != 0) return status;
+            is_dir = tz_os_is_directory_path(wbuf.ptr);
+            tz_os_wide_free(&wbuf);
+        }
+        return is_dir ? 0 : tz_os_win_error(find_err);
+    }
 
     char **names = NULL;
     size_t count = 0, capacity = 0, total = 0;
@@ -496,14 +781,15 @@ static int tz_os_filetime_to_unix_ns(FILETIME ft, int64_t *count) {
     return 0;
 }
 
-static int64_t tz_os_stat(struct tz_os_buffer *output, const char *name, int follow) {
-    int64_t status = 0;
-    wchar_t *wpath = tz_os_wide(name, NULL, &status);
-    if (wpath == NULL) return status;
+static TZ_OS_NOINLINE int64_t tz_os_stat(struct tz_os_buffer *output, const void *path, int64_t units, uint32_t is_wide, int follow) {
+    struct tz_os_wide_buf wbuf;
+    int64_t status = tz_os_wide_init(&wbuf, path, units, is_wide, NULL, 1);
+    if (status != 0) return status;
     DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | (follow ? 0u : FILE_FLAG_OPEN_REPARSE_POINT);
-    HANDLE h = tz_os_open_file(wpath, FILE_READ_ATTRIBUTES, OPEN_EXISTING, flags);
-    free(wpath);
-    if (h == INVALID_HANDLE_VALUE) return tz_os_win_error(GetLastError());
+    HANDLE h = tz_os_open_wide(&wbuf, FILE_READ_ATTRIBUTES, OPEN_EXISTING, flags);
+    DWORD open_err = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    tz_os_wide_free(&wbuf);
+    if (h == INVALID_HANDLE_VALUE) return tz_os_win_error(open_err);
 
     BY_HANDLE_FILE_INFORMATION info;
     if (!GetFileInformationByHandle(h, &info)) {
@@ -555,24 +841,27 @@ static int64_t tz_os_stat(struct tz_os_buffer *output, const char *name, int fol
     return tz_os_deliver(output, record, sizeof record);
 }
 
-static int64_t tz_os_environment(struct tz_os_buffer *output, const char *name) {
-    if (name[0] == '\0' || strchr(name, '=') != NULL) return tz_os_invalid_input();
-    int64_t status = 0;
-    wchar_t *wname = tz_os_wide_ex(name, NULL, 0, &status);
-    if (wname == NULL) return status;
+static TZ_OS_NOINLINE int64_t tz_os_environment(struct tz_os_buffer *output, const void *name, int64_t units, uint32_t is_wide) {
+    struct tz_os_wide_buf wbuf;
+    int64_t status = tz_os_wide_init(&wbuf, name, units, is_wide, NULL, 0);
+    if (status != 0) return status;
+    if (wbuf.length == 0 || wcschr(wbuf.ptr, L'=') != NULL) {
+        tz_os_wide_free(&wbuf);
+        return tz_os_invalid_input();
+    }
     DWORD cap = 256;
     for (;;) {
         wchar_t *buf = (wchar_t *)malloc((size_t)cap * sizeof(wchar_t));
         if (buf == NULL) {
-            free(wname);
+            tz_os_wide_free(&wbuf);
             return tz_os_status(TZ_OS_OTHER, ERROR_NOT_ENOUGH_MEMORY);
         }
         SetLastError(0);
-        DWORD got = GetEnvironmentVariableW(wname, buf, cap);
+        DWORD got = GetEnvironmentVariableW(wbuf.ptr, buf, cap);
         if (got == 0) {
             DWORD err = GetLastError();
             free(buf);
-            free(wname);
+            tz_os_wide_free(&wbuf);
             if (err == ERROR_ENVVAR_NOT_FOUND) return tz_os_status(TZ_OS_NOT_FOUND, 0);
             if (err == 0) return 0; // Present with empty value.
             return tz_os_win_error(err);
@@ -580,7 +869,7 @@ static int64_t tz_os_environment(struct tz_os_buffer *output, const char *name) 
         if (got < cap) {
             status = tz_os_narrow(buf, (size_t)got, output);
             free(buf);
-            free(wname);
+            tz_os_wide_free(&wbuf);
             return status;
         }
         free(buf);
@@ -588,37 +877,28 @@ static int64_t tz_os_environment(struct tz_os_buffer *output, const char *name) 
     }
 }
 
-static int64_t tz_os_read_now(struct tz_os_buffer *output, int32_t operation, const unsigned char *path, int64_t length) {
+static int64_t tz_os_read_now(struct tz_os_buffer *output, int32_t operation, const void *path, int64_t units, uint32_t is_wide) {
     tz_os_clear(output);
-    if (operation == 2) return tz_os_current_directory(output);
-    int64_t status = 0;
-    char *name = tz_os_name(path, length, &status);
-    if (name == NULL) return status;
     switch (operation) {
     case 0:
-        status = tz_os_read_file(output, name);
-        break;
+        return tz_os_read_file(output, path, units, is_wide);
     case 1:
-        status = tz_os_list_directory(output, name);
-        break;
+        return tz_os_list_directory(output, path, units, is_wide);
+    case 2:
+        return tz_os_current_directory(output);
     case 3:
-        status = tz_os_environment(output, name);
-        break;
+        return tz_os_environment(output, path, units, is_wide);
     case 4:
     case 5:
-        status = tz_os_stat(output, name, operation == 4);
-        break;
+        return tz_os_stat(output, path, units, is_wide, operation == 4);
     default:
-        status = tz_os_invalid_input();
-        break;
+        return tz_os_invalid_input();
     }
-    free(name);
-    return status;
 }
 
-TZ_OS_API int64_t tsuzuri_os_read(struct tz_os_buffer *output, int32_t operation, const unsigned char *path, int64_t length) {
+TZ_OS_API int64_t tsuzuri_os_read(struct tz_os_buffer *output, int32_t operation, const void *path, int64_t units, uint32_t is_wide) {
     TZ_BLOCKING_ENTER();
-    int64_t status = tz_os_read_now(output, operation, path, length);
+    int64_t status = tz_os_read_now(output, operation, path, units, is_wide);
     TZ_BLOCKING_EXIT();
     return status;
 }
@@ -705,79 +985,83 @@ static int64_t tz_os_write_all(HANDLE h, const unsigned char *data, int64_t leng
     return 0;
 }
 
-static int64_t tz_os_write_file(const char *name, DWORD access, DWORD disposition, const unsigned char *data, int64_t length) {
-    int64_t status = 0;
-    wchar_t *wpath = tz_os_wide(name, NULL, &status);
-    if (wpath == NULL) return status;
-    HANDLE h = tz_os_open_file(wpath, access, disposition, FILE_ATTRIBUTE_NORMAL);
+static TZ_OS_NOINLINE int64_t tz_os_write_file(struct tz_os_wide_buf *wbuf, DWORD access, DWORD disposition, const unsigned char *data, int64_t length) {
+    HANDLE h = tz_os_open_wide(wbuf, access, disposition, FILE_ATTRIBUTE_NORMAL);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
-        int is_dir = (err == ERROR_ACCESS_DENIED) && tz_os_is_directory_path(wpath);
-        free(wpath);
+        int is_dir = (err == ERROR_ACCESS_DENIED) && tz_os_is_directory_path(wbuf->ptr);
         return is_dir ? tz_os_invalid_input() : tz_os_win_error(err);
     }
-    free(wpath);
-    status = tz_os_write_all(h, data, length);
+    int64_t status = tz_os_write_all(h, data, length);
     if (!CloseHandle(h) && status == 0) status = tz_os_win_error(GetLastError());
     return status;
 }
 
-static int64_t tz_os_write_now(int32_t operation, const unsigned char *path, int64_t path_length, const unsigned char *data, int64_t data_length) {
-    int64_t status = 0;
-    char *name = tz_os_name(path, path_length, &status);
-    if (name == NULL) return status;
+static int64_t tz_os_write_now(int32_t operation, const void *path, int64_t path_units, uint32_t path_wide, const unsigned char *data, int64_t data_length) {
+    struct tz_os_wide_buf wbuf;
+    int64_t status = tz_os_wide_init(&wbuf, path, path_units, path_wide, NULL, 1);
+    if (status != 0) return status;
     switch (operation) {
     case 0:
-        status = tz_os_write_file(name, GENERIC_WRITE, CREATE_ALWAYS, data, data_length);
+        status = tz_os_write_file(&wbuf, GENERIC_WRITE, CREATE_ALWAYS, data, data_length);
         break;
     case 1:
-        status = tz_os_write_file(name, FILE_APPEND_DATA, OPEN_ALWAYS, data, data_length);
+        status = tz_os_write_file(&wbuf, FILE_APPEND_DATA, OPEN_ALWAYS, data, data_length);
         break;
-    case 2: {
-        wchar_t *wpath = tz_os_wide(name, NULL, &status);
-        if (wpath != NULL) {
-            if (!CreateDirectoryW(wpath, NULL)) status = tz_os_win_error(GetLastError());
-            free(wpath);
-        }
-        break;
-    }
-    case 3: {
-        wchar_t *wpath = tz_os_wide(name, NULL, &status);
-        if (wpath != NULL) {
-            if (tz_os_is_name_surrogate_dir(wpath)) {
-                status = tz_os_status(TZ_OS_NOT_FOUND, 0);
-            } else if (!RemoveDirectoryW(wpath)) {
+    case 2:
+        if (!CreateDirectoryW(wbuf.ptr, NULL)) {
+            DWORD err = GetLastError();
+            if (!tz_os_wide_retry_long(&wbuf, err, NULL) || !CreateDirectoryW(wbuf.ptr, NULL)) {
                 status = tz_os_win_error(GetLastError());
             }
-            free(wpath);
         }
         break;
-    }
-    case 4: {
-        wchar_t *wpath = tz_os_wide(name, NULL, &status);
-        if (wpath != NULL) {
-            if (tz_os_is_name_surrogate_dir(wpath)) {
-                if (!RemoveDirectoryW(wpath)) status = tz_os_win_error(GetLastError());
-            } else if (!DeleteFileW(wpath)) {
-                DWORD err = GetLastError();
-                int is_dir = (err == ERROR_ACCESS_DENIED) && tz_os_is_directory_path(wpath);
+    case 3:
+        if (tz_os_is_name_surrogate_dir(wbuf.ptr)) {
+            status = tz_os_status(TZ_OS_NOT_FOUND, 0);
+        } else if (!RemoveDirectoryW(wbuf.ptr)) {
+            DWORD err = GetLastError();
+            if (tz_os_wide_retry_long(&wbuf, err, NULL)) {
+                if (tz_os_is_name_surrogate_dir(wbuf.ptr)) {
+                    status = tz_os_status(TZ_OS_NOT_FOUND, 0);
+                } else if (!RemoveDirectoryW(wbuf.ptr)) {
+                    status = tz_os_win_error(GetLastError());
+                }
+            } else {
+                status = tz_os_win_error(err);
+            }
+        }
+        break;
+    case 4:
+        if (tz_os_is_name_surrogate_dir(wbuf.ptr)) {
+            if (!RemoveDirectoryW(wbuf.ptr)) status = tz_os_win_error(GetLastError());
+        } else if (!DeleteFileW(wbuf.ptr)) {
+            DWORD err = GetLastError();
+            if (tz_os_wide_retry_long(&wbuf, err, NULL)) {
+                if (tz_os_is_name_surrogate_dir(wbuf.ptr)) {
+                    if (!RemoveDirectoryW(wbuf.ptr)) status = tz_os_win_error(GetLastError());
+                } else if (!DeleteFileW(wbuf.ptr)) {
+                    DWORD retry_err = GetLastError();
+                    int is_dir = (retry_err == ERROR_ACCESS_DENIED) && tz_os_is_directory_path(wbuf.ptr);
+                    status = is_dir ? tz_os_invalid_input() : tz_os_win_error(retry_err);
+                }
+            } else {
+                int is_dir = (err == ERROR_ACCESS_DENIED) && tz_os_is_directory_path(wbuf.ptr);
                 status = is_dir ? tz_os_invalid_input() : tz_os_win_error(err);
             }
-            free(wpath);
         }
         break;
-    }
     default:
         status = tz_os_invalid_input();
         break;
     }
-    free(name);
+    tz_os_wide_free(&wbuf);
     return status;
 }
 
-TZ_OS_API int64_t tsuzuri_os_write(int32_t operation, const unsigned char *path, int64_t path_length, const unsigned char *data, int64_t data_length) {
+TZ_OS_API int64_t tsuzuri_os_write(int32_t operation, const void *path, int64_t path_units, uint32_t path_wide, const unsigned char *data, int64_t data_length) {
     TZ_BLOCKING_ENTER();
-    int64_t status = tz_os_write_now(operation, path, path_length, data, data_length);
+    int64_t status = tz_os_write_now(operation, path, path_units, path_wide, data, data_length);
     TZ_BLOCKING_EXIT();
     return status;
 }
@@ -815,10 +1099,10 @@ static struct tz_os_file *tz_os_file_of(int64_t handle) {
     return file->generation == generation && generation != 0 ? file : NULL;
 }
 
-static int64_t tz_os_open_now(int32_t mode, const unsigned char *path, int64_t length) {
-    int64_t status = 0;
-    char *name = tz_os_name(path, length, &status);
-    if (name == NULL) return -status;
+static int64_t tz_os_open_now(int32_t mode, const void *path, int64_t units, uint32_t is_wide) {
+    struct tz_os_wide_buf wbuf;
+    int64_t status = tz_os_wide_init(&wbuf, path, units, is_wide, NULL, 1);
+    if (status != 0) return -status;
     DWORD access = 0, disposition = 0;
     int readable = 0, writable = 1;
     switch (mode) {
@@ -841,20 +1125,17 @@ static int64_t tz_os_open_now(int32_t mode, const unsigned char *path, int64_t l
         disposition = CREATE_NEW;
         break;
     default:
-        free(name);
+        tz_os_wide_free(&wbuf);
         return -tz_os_invalid_input();
     }
-    wchar_t *wpath = tz_os_wide(name, NULL, &status);
-    free(name);
-    if (wpath == NULL) return -status;
-    HANDLE os_handle = tz_os_open_file(wpath, access, disposition, FILE_ATTRIBUTE_NORMAL);
+    HANDLE os_handle = tz_os_open_wide(&wbuf, access, disposition, FILE_ATTRIBUTE_NORMAL);
     if (os_handle == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
-        int is_dir = (err == ERROR_ACCESS_DENIED) && tz_os_is_directory_path(wpath);
-        free(wpath);
+        int is_dir = (err == ERROR_ACCESS_DENIED) && tz_os_is_directory_path(wbuf.ptr);
+        tz_os_wide_free(&wbuf);
         return -(is_dir ? tz_os_invalid_input() : tz_os_win_error(err));
     }
-    free(wpath);
+    tz_os_wide_free(&wbuf);
     // The kind is asked here, where no call can be reading the file: a question about a pipe waits for a read of
     // it that is in progress. Only a disk file can be a directory.
     int regular = GetFileType(os_handle) == FILE_TYPE_DISK;
@@ -903,9 +1184,9 @@ static int64_t tz_os_open_now(int32_t mode, const unsigned char *path, int64_t l
     return handle;
 }
 
-TZ_OS_API int64_t tsuzuri_os_open(int32_t mode, const unsigned char *path, int64_t length) {
+TZ_OS_API int64_t tsuzuri_os_open(int32_t mode, const void *path, int64_t units, uint32_t is_wide) {
     TZ_BLOCKING_ENTER();
-    int64_t status = tz_os_open_now(mode, path, length);
+    int64_t status = tz_os_open_now(mode, path, units, is_wide);
     TZ_BLOCKING_EXIT();
     return status;
 }
@@ -1557,30 +1838,27 @@ static void tz_os_cancel_and_close(HANDLE *h, OVERLAPPED *ov, int *pending) {
     }
 }
 
-static int64_t tz_os_spawn_now(struct tz_os_buffer *output, const unsigned char *program, int64_t program_length, const unsigned char *arguments, int64_t arguments_length, const unsigned char *input, int64_t input_length) {
+static int64_t tz_os_spawn_now(struct tz_os_buffer *output, const void *program, int64_t program_units, uint32_t program_wide, const unsigned char *arguments, int64_t arguments_length, const unsigned char *input, int64_t input_length) {
     tz_os_clear(output);
-    int64_t status = 0;
-    char *name = tz_os_name(program, program_length, &status);
-    if (name == NULL) return status;
-    if (name[0] == '\0' || strchr(name, '"') != NULL || arguments_length < 0 || input_length < 0) {
-        free(name);
+    struct tz_os_wide_buf wprog_buf;
+    int64_t status = tz_os_wide_init(&wprog_buf, program, program_units, program_wide, NULL, 0);
+    if (status != 0) return status;
+    if (wprog_buf.length == 0 || wcschr(wprog_buf.ptr, L'"') != NULL || arguments_length < 0 || input_length < 0) {
+        tz_os_wide_free(&wprog_buf);
         return tz_os_invalid_input();
     }
-    wchar_t *wprog = tz_os_wide_ex(name, NULL, 0, &status);
-    free(name);
-    if (wprog == NULL) return status;
 
-    wchar_t *resolved = tz_os_resolve_program(wprog, &status);
+    wchar_t *resolved = tz_os_resolve_program(wprog_buf.ptr, &status);
     if (resolved == NULL) {
-        free(wprog);
+        tz_os_wide_free(&wprog_buf);
         return status;
     }
 
     struct tz_os_wbuf cmd = {NULL, 0, 0};
     int cmd_ok = tz_os_wbuf_push(&cmd, L'"');
-    for (const wchar_t *p = wprog; cmd_ok && *p != 0; p++) cmd_ok = tz_os_wbuf_push(&cmd, *p);
+    for (const wchar_t *p = wprog_buf.ptr; cmd_ok && *p != 0; p++) cmd_ok = tz_os_wbuf_push(&cmd, *p);
     cmd_ok = cmd_ok && tz_os_wbuf_push(&cmd, L'"');
-    free(wprog);
+    tz_os_wide_free(&wprog_buf);
 
     size_t start = 0;
     for (int64_t index = 0; cmd_ok && index < arguments_length; index++) {
@@ -1889,9 +2167,9 @@ static int64_t tz_os_spawn_now(struct tz_os_buffer *output, const unsigned char 
     return result;
 }
 
-TZ_OS_API int64_t tsuzuri_os_spawn(struct tz_os_buffer *output, const unsigned char *program, int64_t program_length, const unsigned char *arguments, int64_t arguments_length, const unsigned char *input, int64_t input_length) {
+TZ_OS_API int64_t tsuzuri_os_spawn(struct tz_os_buffer *output, const void *program, int64_t program_units, uint32_t program_wide, const unsigned char *arguments, int64_t arguments_length, const unsigned char *input, int64_t input_length) {
     TZ_BLOCKING_ENTER();
-    int64_t status = tz_os_spawn_now(output, program, program_length, arguments, arguments_length, input, input_length);
+    int64_t status = tz_os_spawn_now(output, program, program_units, program_wide, arguments, arguments_length, input, input_length);
     TZ_BLOCKING_EXIT();
     return status;
 }
@@ -2005,21 +2283,18 @@ TZ_OS_API int64_t tsuzuri_os_version(struct tz_os_buffer *output) {
 // reaches the functions. The record is the address and the length as little-endian 64-bit integers; an
 // empty file has no view (0 and 0). The file and the mapping object are closed at once: the view keeps both.
 #if defined(TZ_OS_MAP)
-static int64_t tz_os_map_now(struct tz_os_buffer *output, const unsigned char *path, int64_t length) {
-    int64_t status = 0;
-    char *name = tz_os_name(path, length, &status);
-    if (name == NULL) return status;
-    wchar_t *wpath = tz_os_wide(name, NULL, &status);
-    free(name);
-    if (wpath == NULL) return status;
-    HANDLE file = tz_os_open_file(wpath, GENERIC_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
+static int64_t tz_os_map_now(struct tz_os_buffer *output, const void *path, int64_t units, uint32_t is_wide) {
+    struct tz_os_wide_buf wbuf;
+    int64_t status = tz_os_wide_init(&wbuf, path, units, is_wide, NULL, 1);
+    if (status != 0) return status;
+    HANDLE file = tz_os_open_wide(&wbuf, GENERIC_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
     if (file == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
-        int is_dir = (err == ERROR_ACCESS_DENIED) && tz_os_is_directory_path(wpath);
-        free(wpath);
+        int is_dir = (err == ERROR_ACCESS_DENIED) && tz_os_is_directory_path(wbuf.ptr);
+        tz_os_wide_free(&wbuf);
         return is_dir ? tz_os_invalid_input() : tz_os_win_error(err);
     }
-    free(wpath);
+    tz_os_wide_free(&wbuf);
     if (GetFileType(file) != FILE_TYPE_DISK) {
         CloseHandle(file);
         return tz_os_invalid_input();
@@ -2058,10 +2333,10 @@ static int64_t tz_os_map_now(struct tz_os_buffer *output, const unsigned char *p
 }
 
 // TZ08: a tzroutine in this call lets its P go.
-TZ_OS_API int64_t tsuzuri_os_map(struct tz_os_buffer *output, const unsigned char *path, int64_t length) {
+TZ_OS_API int64_t tsuzuri_os_map(struct tz_os_buffer *output, const void *path, int64_t units, uint32_t is_wide) {
     tz_os_clear(output);
     TZ_BLOCKING_ENTER();
-    int64_t status = tz_os_map_now(output, path, length);
+    int64_t status = tz_os_map_now(output, path, units, is_wide);
     TZ_BLOCKING_EXIT();
     return status;
 }

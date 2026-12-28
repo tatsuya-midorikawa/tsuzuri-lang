@@ -155,12 +155,9 @@ instance Drop<Mapping> {
 record MappedTensor { mapping: Mapping, dtype: TensorCodec.Dtype, shape: [i64], strides: [i64], data: i64, count: i64 }
 
 private def map_file :: ref string -> Result<Mapping, Error> = \path ->
-    match Os.encode path with
-    | Result.Error error -> Result.Error (Io error)
-    | Result.Ok name ->
-        match Os.__map (ref name) with
-        | (0, place) -> Result.Ok (Mapping { address: Os.decode_i64 0 (ref place), length: Os.decode_i64 8 (ref place) })
-        | (status, _) -> Result.Error (Io (Os.error_of_status status))
+    match Os.__map path with
+    | (0, place) -> Result.Ok (Mapping { address: Os.decode_i64 0 (ref place), length: Os.decode_i64 8 (ref place) })
+    | (status, _) -> Result.Error (Io (Os.error_of_status status))
 
 // The bytes of a mapping, lent for as long as the mapping is borrowed.
 private def mapped_bytes { r } :: ref { r } Mapping -> ref { r } [ubyte] = \mapping -> TensorIO.__mmap_slice mapping.address mapping.length mapping

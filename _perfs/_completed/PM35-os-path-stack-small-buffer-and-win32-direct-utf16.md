@@ -6,11 +6,11 @@
 | 分類 | 性能（OS ランタイム・一時ヒープ確保除去・文字コード変換高速化） |
 | 優先度 | P1（`File`・`Dir`・`Env.var`・`Process.run` のパス／名前受け渡しで毎回 2〜3 回発生している一時ヒープ確保を通常長パスで 0 回にし、Windows での UTF-16 → UTF-8 → UTF-16 往復変換を解消する） |
 | 規模 | M |
-| 依存 | ([PM32](_completed/PM32-utf8string-inline-sso-and-untagged-borrow.md)) |
-| 後続 | [E40](../_features/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md), [PW31](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
-| 関連 | [PM03](_completed/PM03-compact-strings.md)・[PM13](_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)・[PM16](_completed/PM16-inline-small-string-optimization.md)・[PM23](_completed/PM23-single-buffer-whole-file-read.md)・[E08](../_features/_completed/E08-os-api.md) |
-| 親 | [PW31](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
-| 状態 | todo |
+| 依存 | ([PM32](PM32-utf8string-inline-sso-and-untagged-borrow.md)) |
+| 後続 | [E40](../../_features/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md), [PW31](../PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 関連 | [PM03](PM03-compact-strings.md)・[PM13](PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)・[PM16](PM16-inline-small-string-optimization.md)・[PM23](PM23-single-buffer-whole-file-read.md)・[E08](../../_features/_completed/E08-os-api.md) |
+| 親 | [PW31](../PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 状態 | done |
 | 起票 | 2026-12-29（`std/File.tz`・`std/Os.tz`・`src/runtime/os.c`・`src/runtime/os-windows.h` のアロケーション監査から起票） |
 | 承認 | 不要（公開仕様・エラー種別・`errno` マッピング・孤立サロゲート／NUL 文字検証・外部 C ABI を一切変えない内部ランタイム最適化） |
 | 主な影響ファイル | `src/runtime/os.c`, `src/runtime/os-windows.h`, `src/runtime/os-wasi.c`, `src/check/builtins.rs`, `src/llvm/emitter_builtins.rs`, `crates/tsuzuri-fast-backend/src/lib.rs`, `std/Os.tz`, `std/File.tz`, `std/Dir.tz`, `std/Env.tz`, `std/Process.tz`, `tests/os_api.rs` |
@@ -19,7 +19,7 @@
 
 - **範囲**: 標準 OS モジュール（`File`・`Dir`・`Env.var`・`Process.run`）から C ランタイムへパスや環境変数名を渡す内部境界を、`Os.encode`（ヒープ `utf8string` 生成）＋ `tz_os_name`（`malloc(len + 1)`）の 2 段ヒープ確保方式から、借用 `%tz.string` の内部表現（SSO インライン／Latin-1／UTF-16）を C ランタイム側で直接スタック小バッファへ書き出す方式へ置き換える。
 - **最初に読む**: `src/runtime/os.c`（`tz_os_name`・`tz_os_read_now`・`tz_os_write_now`・`tz_os_open_now`）、`src/runtime/os-windows.h`（`tz_os_wide_ex`）、`src/runtime/os-wasi.c`、`src/llvm_strings.rs`（コンパクト文字列のタグ・SSO ビット表現）。
-- **スタック予算制約**: `tzroutine` Class 0（48 KiB スタック）向けに `@tsuzuri_os_*` のフレーム合計は 4,096 B 以内に収める（[PM13](_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)、`src/runtime/os.c:289`）。スタックバッファは POSIX / WASI で 512 B、Windows で `wchar_t[260]`（520 B）とし、単一フレーム内で重複確保しない。
+- **スタック予算制約**: `tzroutine` Class 0（48 KiB スタック）向けに `@tsuzuri_os_*` のフレーム合計は 4,096 B 以内に収める（[PM13](PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)、`src/runtime/os.c:289`）。スタックバッファは POSIX / WASI で 512 B、Windows で `wchar_t[260]`（520 B）とし、単一フレーム内で重複確保しない。
 
 ## 目的
 
@@ -29,7 +29,7 @@
 
 ### 着手条件
 
-- `PW29` の [PM32](_completed/PM32-utf8string-inline-sso-and-untagged-borrow.md) が同じ文字列境界周辺を変更している場合は、そのマージ後に着手する（単独での先行実装も可能）。
+- `PW29` の [PM32](PM32-utf8string-inline-sso-and-untagged-borrow.md) が同じ文字列境界周辺を変更している場合は、そのマージ後に着手する（単独での先行実装も可能）。
 
 ### 停止条件
 
@@ -77,6 +77,49 @@
 
 ## 受け入れ条件
 
-- [ ] 通常長パスでの `File`・`Dir`・`Env.var`・`Process.run` のパス文字列変換が `@tz.alloc` 0 回・`malloc` 0 回で動作する。
-- [ ] `@tsuzuri_os_*` 各関数のスタックフレームが 4,096 B 以内に収まっている。
-- [ ] 孤立サロゲート・NUL 文字・長大パス境界の全テストが native 5 環境と `--wasm-host wasi`（`-O0` / `-O3`）で通過する。
+- [x] 通常長パスでの `File`・`Dir`・`Env.var`・`Process.run` のパス文字列変換が `@tz.alloc` 0 回・`malloc` 0 回で動作する。
+- [x] `@tsuzuri_os_*` 各関数のスタックフレームが 4,096 B 以内に収まっている。
+- [x] 孤立サロゲート・NUL 文字・長大パス境界の全テストが native 5 環境と `--wasm-host wasi`（`-O0` / `-O3`）で通過する。
+
+## 実装と検証（2026-12-28）
+
+### 実装内容
+
+- **借用コンパクト文字列ビューの直接受け渡し**: 内部組み込み `Os.__read`・`Os.__write`・`Os.__open`・`Os.__spawn`・`Os.__map` のパス／名前引数を `ref utf8string` から `ref string` へ変更し、`src/llvm_io.rs` の `os_string_view` で SSO インライン展開済みの `(ptr data, i64 units, i32 is_wide)` へ正規化して `@tsuzuri_os_*` へ渡すようにした。公開 API（`Os.encode`・`Os.decode`・`File.*`・`Dir.*`・`Env.*`・`Process.*`）のシグネチャは変更していない。
+- **標準ライブラリのパス変換経路**: `std/File.tz`・`std/Dir.tz`・`std/Env.tz`・`std/Process.tz`・`std/TensorIO.tz` からパス用の `Os.encode` 呼び出しを除去した。`std/Process.tz` では `String.is_well_formed` のゼロ確保検証で `program` の孤立サロゲート優先順位を維持し、引数配列が空のときの `join_arguments` 確保も省いた。
+- **POSIX（`src/runtime/os.c`）**: `struct tz_os_path_buf`（512 B スタックバッファ）と `tz_os_path_init`（`noinline`）を導入し、`tz_os_name` を削除した。ASCII Latin-1 は `memchr` + `memcpy`、非 ASCII Latin-1・UTF-16 は 1 パスで孤立サロゲート優先（`InvalidEncoding`）→ NUL 検査（`InvalidInput`）と UTF-8 書き出しを行い、511 B 以下は `malloc` 0 回、512 B 以上はヒープへフォールバックする。
+- **Windows（`src/runtime/os-windows.h`）**: `struct tz_os_wide_buf`（`wchar_t[260]`、520 B）と `tz_os_wide_init`（`noinline`）を導入し、Latin-1 / UTF-16 から UTF-8 を経由せず直接 `wchar_t` へ変換する。`units + effective_suffix_len < 248`（デバイスプレフィックス付きまたは非パスは `< 260`）はスタック上で `malloc` 0 回で完結し、248 以上では `GetFullPathNameW` + `\\?\` / `\\?\UNC\` 長大パス展開へフォールバックする。`tz_os_list_directory` は 1 つの `tz_os_wide_buf` を再利用して二重変換とスタック重複を防いだ。
+- **WASI（`src/runtime/os-wasi.c`）**: `struct tz_wasi_path_buf`（512 B スタックバッファ、512 B 以上は `tsuzuri_alloc` / `tsuzuri_free`）を導入し、孤立サロゲート優先 → NUL 検査と UTF-8 書き出しを共通化した。既定の `wasm32` における不要インポート増加はない。
+
+### スタックフレーム計測（macOS arm64、`-O2 -Wframe-larger-than=4096`）
+
+- `clang -O2 -Wall -Wextra -Werror -Wframe-larger-than=4096 -DTZ_OS_MAP -DTZ_OS_VERSION -DTZ_OS_EXECUTABLE_PATH -c src/runtime/os.c` で警告 0 件。
+- `objdump -d` 計測結果: `_tsuzuri_os_read` 544 B（最深呼び出し先 `_tz_os_stat` 320 B を含め 864 B）、`_tsuzuri_os_write` 544 B（最深呼び出し先含め 736 B）、`_tsuzuri_os_open` 704 B、`_tsuzuri_os_map` 752 B、`_tz_os_path_init` < 64 B。Class 0 対象関数の最大フレーム合計は 864 B であり、上限 4,096 B 以内に収まっている。
+
+### 検証コマンドと結果
+
+- `sh scripts/check-runtime-includes.sh`: 通過（74 ファイル）
+- `cargo fmt --all -- --check`: 通過
+- `cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過（警告 0 件）
+- `clang --target=wasm32-unknown-unknown -O2 -Wall -Wextra -Werror -DTZ_OS_MAP -DTZ_OS_VERSION -DTZ_OS_EXECUTABLE_PATH -c src/runtime/os-wasi.c`: 通過（警告 0 件）
+- `clang -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer tests/os_runtime.c -pthread` 実行: 通過（`pm35_path_buf` 含む全ステージ通過）
+- `cargo nextest run --locked -E 'test(capabilities::std_world_primitives) | test(os_api) | test(std_argument_order) | test(honors_the_exact_specialization_limit)'`: 39 件通過（`pm35_zero_path_allocations_under_counting_allocator` と `pm35_path_transcoding_boundaries_and_error_priority` を含む）
+- `node tests/os.mjs target/debug/tsuzuri`: 通過（native / wasm32 WASI、`-O0` / `-O3`）
+- `node tests/tensor_io.mjs target/debug/tsuzuri`: 301 チェック通過（native / WASI、`-O0` / `-O3`）
+
+### 変更したファイル
+
+- `src/check.rs`
+- `src/check/builtins.rs`
+- `src/llvm_io.rs`
+- `src/runtime/os.c`
+- `src/runtime/os-windows.h`
+- `src/runtime/os-wasi.c`
+- `std/File.tz`
+- `std/Dir.tz`
+- `std/Env.tz`
+- `std/Process.tz`
+- `std/TensorIO.tz`
+- `tests/os_api.rs`
+- `tests/os_runtime.c`
+- `_perfs/_completed/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md`（`_perfs/` から移動）

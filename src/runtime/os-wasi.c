@@ -167,10 +167,216 @@ static void tz_clear(struct tz_os_buffer *output) {
     output->length = 0;
 }
 
-static int tz_has_nul(const unsigned char *bytes, int64_t length) {
-    for (int64_t index = 0; index < length; index++) {
-        if (bytes[index] == 0) return 1;
+static inline uint16_t tz_load_u16(const unsigned char *bytes, int64_t index) {
+    uint16_t unit;
+    tz_copy(&unit, bytes + (size_t)index * 2, sizeof unit);
+    return unit;
+}
+
+static int tz_utf16_has_lone_surrogate(const unsigned char *src, int64_t start, int64_t units) {
+    for (int64_t i = start; i < units; i++) {
+        uint16_t u = tz_load_u16(src, i);
+        if (u >= 0xD800u && u <= 0xDBFFu) {
+            if (i + 1 >= units) return 1;
+            uint16_t lo = tz_load_u16(src, i + 1);
+            if (lo < 0xDC00u || lo > 0xDFFFu) return 1;
+            i++;
+        } else if (u >= 0xDC00u && u <= 0xDFFFu) {
+            return 1;
+        }
     }
+    return 0;
+}
+
+// PM35: 512 B stack small-buffer UTF-8 transcoding directly from a borrowed compact string view
+// { data, units, is_wide } (Latin-1 = 0, UTF-16 = 1), falling back to tsuzuri_alloc/tsuzuri_free
+// only when the encoded path reaches 512 UTF-8 bytes. Preserves lone-surrogate before NUL priority.
+#define TZ_WASI_PATH_STACK 512
+
+struct tz_wasi_path_buf {
+    unsigned char stack[TZ_WASI_PATH_STACK];
+    unsigned char *heap;
+    const unsigned char *ptr;
+    int64_t length;
+};
+
+static void tz_wasi_path_free(struct tz_wasi_path_buf *buf) {
+    if (buf->heap != NULL) {
+        tsuzuri_free(buf->heap);
+        buf->heap = NULL;
+    }
+    buf->ptr = NULL;
+    buf->length = 0;
+}
+
+static __attribute__((noinline)) int64_t tz_wasi_path_init(
+    struct tz_wasi_path_buf *buf,
+    const void *data,
+    int64_t units,
+    uint32_t is_wide
+) {
+    buf->heap = NULL;
+    buf->ptr = NULL;
+    buf->length = 0;
+    if (units < 0 || units > INT32_MAX) return tz_invalid_input();
+    if (units == 0) {
+        buf->stack[0] = 0;
+        buf->ptr = buf->stack;
+        buf->length = 0;
+        return 0;
+    }
+    if (data == NULL) return tz_invalid_input();
+
+    if (!is_wide) {
+        const unsigned char *src = (const unsigned char *)data;
+        unsigned char high = 0;
+        for (int64_t i = 0; i < units; i++) {
+            unsigned char b = src[i];
+            if (b == 0) return tz_invalid_input();
+            high |= b;
+        }
+        if (units < TZ_WASI_PATH_STACK && (high & 0x80u) == 0) {
+            tz_copy(buf->stack, src, (size_t)units);
+            buf->stack[units] = 0;
+            buf->ptr = buf->stack;
+            buf->length = units;
+            return 0;
+        }
+        uint64_t utf8_len = (uint64_t)units;
+        for (int64_t i = 0; i < units; i++) utf8_len += (uint64_t)(src[i] >> 7);
+        if (utf8_len > (uint64_t)INT32_MAX) return tz_invalid_input();
+        unsigned char *dst;
+        if (utf8_len < TZ_WASI_PATH_STACK) {
+            dst = buf->stack;
+        } else {
+            dst = (unsigned char *)tsuzuri_alloc((int64_t)utf8_len + 1);
+            buf->heap = dst;
+        }
+        if (utf8_len == (uint64_t)units) {
+            tz_copy(dst, src, (size_t)units);
+            dst[units] = 0;
+        } else {
+            size_t out = 0;
+            for (int64_t i = 0; i < units; i++) {
+                unsigned char b = src[i];
+                if (b < 0x80u) {
+                    dst[out++] = b;
+                } else {
+                    dst[out++] = (unsigned char)(0xC0u | (b >> 6));
+                    dst[out++] = (unsigned char)(0x80u | (b & 0x3Fu));
+                }
+            }
+            dst[out] = 0;
+        }
+        buf->ptr = dst;
+        buf->length = (int64_t)utf8_len;
+        return 0;
+    }
+
+    const unsigned char *src = (const unsigned char *)data;
+    size_t out = 0;
+    int64_t i = 0;
+    while (i < units) {
+        uint16_t u = tz_load_u16(src, i);
+        if (u == 0) {
+            return tz_utf16_has_lone_surrogate(src, i + 1, units)
+                ? tz_status(TZ_OS_INVALID_ENCODING, 0)
+                : tz_invalid_input();
+        }
+        if (u < 0x80u) {
+            if (out + 1 >= TZ_WASI_PATH_STACK) goto heap_utf16;
+            buf->stack[out++] = (unsigned char)u;
+            i++;
+        } else if (u < 0x800u) {
+            if (out + 2 >= TZ_WASI_PATH_STACK) goto heap_utf16;
+            buf->stack[out++] = (unsigned char)(0xC0u | (u >> 6));
+            buf->stack[out++] = (unsigned char)(0x80u | (u & 0x3Fu));
+            i++;
+        } else if (u >= 0xD800u && u <= 0xDBFFu) {
+            if (i + 1 >= units) return tz_status(TZ_OS_INVALID_ENCODING, 0);
+            uint16_t lo = tz_load_u16(src, i + 1);
+            if (lo < 0xDC00u || lo > 0xDFFFu) return tz_status(TZ_OS_INVALID_ENCODING, 0);
+            if (out + 4 >= TZ_WASI_PATH_STACK) goto heap_utf16;
+            uint32_t cp = 0x10000u + (((uint32_t)(u - 0xD800u) << 10) | (uint32_t)(lo - 0xDC00u));
+            buf->stack[out++] = (unsigned char)(0xF0u | (cp >> 18));
+            buf->stack[out++] = (unsigned char)(0x80u | ((cp >> 12) & 0x3Fu));
+            buf->stack[out++] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
+            buf->stack[out++] = (unsigned char)(0x80u | (cp & 0x3Fu));
+            i += 2;
+        } else if (u >= 0xDC00u && u <= 0xDFFFu) {
+            return tz_status(TZ_OS_INVALID_ENCODING, 0);
+        } else {
+            if (out + 3 >= TZ_WASI_PATH_STACK) goto heap_utf16;
+            buf->stack[out++] = (unsigned char)(0xE0u | (u >> 12));
+            buf->stack[out++] = (unsigned char)(0x80u | ((u >> 6) & 0x3Fu));
+            buf->stack[out++] = (unsigned char)(0x80u | (u & 0x3Fu));
+            i++;
+        }
+    }
+    buf->stack[out] = 0;
+    buf->ptr = buf->stack;
+    buf->length = (int64_t)out;
+    return 0;
+
+heap_utf16:;
+    uint64_t total = (uint64_t)out;
+    int has_nul = 0;
+    for (int64_t j = i; j < units; ) {
+        uint16_t u = tz_load_u16(src, j);
+        if (u == 0) {
+            has_nul = 1;
+            j++;
+        } else if (u < 0x80u) {
+            total += 1;
+            j++;
+        } else if (u < 0x800u) {
+            total += 2;
+            j++;
+        } else if (u >= 0xD800u && u <= 0xDBFFu) {
+            if (j + 1 >= units) return tz_status(TZ_OS_INVALID_ENCODING, 0);
+            uint16_t lo = tz_load_u16(src, j + 1);
+            if (lo < 0xDC00u || lo > 0xDFFFu) return tz_status(TZ_OS_INVALID_ENCODING, 0);
+            total += 4;
+            j += 2;
+        } else if (u >= 0xDC00u && u <= 0xDFFFu) {
+            return tz_status(TZ_OS_INVALID_ENCODING, 0);
+        } else {
+            total += 3;
+            j++;
+        }
+    }
+    if (has_nul || total > (uint64_t)INT32_MAX) return tz_invalid_input();
+    unsigned char *dst = (unsigned char *)tsuzuri_alloc((int64_t)total + 1);
+    if (out > 0) tz_copy(dst, buf->stack, out);
+    size_t pos = out;
+    for (int64_t j = i; j < units; ) {
+        uint16_t u = tz_load_u16(src, j);
+        if (u < 0x80u) {
+            dst[pos++] = (unsigned char)u;
+            j++;
+        } else if (u < 0x800u) {
+            dst[pos++] = (unsigned char)(0xC0u | (u >> 6));
+            dst[pos++] = (unsigned char)(0x80u | (u & 0x3Fu));
+            j++;
+        } else if (u >= 0xD800u && u <= 0xDBFFu) {
+            uint16_t lo = tz_load_u16(src, j + 1);
+            uint32_t cp = 0x10000u + (((uint32_t)(u - 0xD800u) << 10) | (uint32_t)(lo - 0xDC00u));
+            dst[pos++] = (unsigned char)(0xF0u | (cp >> 18));
+            dst[pos++] = (unsigned char)(0x80u | ((cp >> 12) & 0x3Fu));
+            dst[pos++] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
+            dst[pos++] = (unsigned char)(0x80u | (cp & 0x3Fu));
+            j += 2;
+        } else {
+            dst[pos++] = (unsigned char)(0xE0u | (u >> 12));
+            dst[pos++] = (unsigned char)(0x80u | ((u >> 6) & 0x3Fu));
+            dst[pos++] = (unsigned char)(0x80u | (u & 0x3Fu));
+            j++;
+        }
+    }
+    dst[pos] = 0;
+    buf->heap = dst;
+    buf->ptr = dst;
+    buf->length = (int64_t)total;
     return 0;
 }
 
@@ -222,7 +428,7 @@ static void tz_load_preopens(void) {
 
 // Finds the directory a path starts in and what is left of it. A false result sets `*status`.
 static int tz_resolve(const unsigned char *path, int64_t length, uint32_t *directory, const char **rest, uint32_t *rest_length, int64_t *status) {
-    if (length < 0 || length > INT32_MAX || tz_has_nul(path, length)) {
+    if (length < 0 || length > INT32_MAX) {
         *status = tz_invalid_input();
         return 0;
     }
@@ -516,7 +722,7 @@ static int64_t tz_environment(struct tz_os_buffer *output, const unsigned char *
 // op 0 reads a file, 1 lists a directory, 2 returns the first preopened directory's name, 3 reads an
 // environment variable (a missing one is kind 1 with code 0), and 4 and 5 describe a path, following a
 // symbolic link (4) or not (5).
-int64_t tsuzuri_os_read(struct tz_os_buffer *output, int32_t operation, const unsigned char *path, int64_t length) {
+int64_t tsuzuri_os_read(struct tz_os_buffer *output, int32_t operation, const void *path, int64_t units, uint32_t is_wide) {
     tz_clear(output);
     if (operation == 2) {
         tz_load_preopens();
@@ -525,15 +731,26 @@ int64_t tsuzuri_os_read(struct tz_os_buffer *output, int32_t operation, const un
         tz_copy(name, tz_preopens[0].name, tz_preopens[0].length);
         return tz_hand_over(output, name, tz_preopens[0].length);
     }
-    if (operation == 3) return tz_environment(output, path, length);
+    struct tz_wasi_path_buf pbuf;
+    int64_t status = tz_wasi_path_init(&pbuf, path, units, is_wide);
+    if (status != 0) return status;
+    if (operation == 3) {
+        status = tz_environment(output, pbuf.ptr, pbuf.length);
+        tz_wasi_path_free(&pbuf);
+        return status;
+    }
     uint32_t directory = 0, rest_length = 0;
     const char *rest = NULL;
-    int64_t status = 0;
-    if (!tz_resolve(path, length, &directory, &rest, &rest_length, &status)) return status;
-    if (operation == 0) return tz_read_file(output, directory, rest, rest_length);
-    if (operation == 1) return tz_list_directory(output, directory, rest, rest_length);
-    if (operation == 4 || operation == 5) return tz_stat(output, directory, rest, rest_length, operation == 4);
-    return tz_invalid_input();
+    if (!tz_resolve(pbuf.ptr, pbuf.length, &directory, &rest, &rest_length, &status)) {
+        tz_wasi_path_free(&pbuf);
+        return status;
+    }
+    if (operation == 0) status = tz_read_file(output, directory, rest, rest_length);
+    else if (operation == 1) status = tz_list_directory(output, directory, rest, rest_length);
+    else if (operation == 4 || operation == 5) status = tz_stat(output, directory, rest, rest_length, operation == 4);
+    else status = tz_invalid_input();
+    tz_wasi_path_free(&pbuf);
+    return status;
 }
 
 void tsuzuri_os_set_args(int32_t count, char **arguments) {
@@ -601,17 +818,26 @@ static int64_t tz_write_file(uint32_t directory, const char *path, uint32_t path
 
 // op 0 creates or truncates and writes, 1 creates or appends, 2 makes a directory (parents are not
 // created), 3 removes an empty directory, and 4 unlinks a file or a symbolic link.
-int64_t tsuzuri_os_write(int32_t operation, const unsigned char *path, int64_t path_length, const unsigned char *data, int64_t data_length) {
+int64_t tsuzuri_os_write(int32_t operation, const void *path, int64_t path_units, uint32_t path_wide, const unsigned char *data, int64_t data_length) {
+    struct tz_wasi_path_buf pbuf;
+    int64_t status = tz_wasi_path_init(&pbuf, path, path_units, path_wide);
+    if (status != 0) return status;
     uint32_t directory = 0, rest_length = 0;
     const char *rest = NULL;
-    int64_t status = 0;
-    if (!tz_resolve(path, path_length, &directory, &rest, &rest_length, &status)) return status;
-    uint32_t error;
+    if (!tz_resolve(pbuf.ptr, pbuf.length, &directory, &rest, &rest_length, &status)) {
+        tz_wasi_path_free(&pbuf);
+        return status;
+    }
+    uint32_t error = 0;
     switch (operation) {
     case 0:
-        return tz_write_file(directory, rest, rest_length, TZ_OPEN_CREATE | TZ_OPEN_TRUNCATE, 0, data, data_length);
+        status = tz_write_file(directory, rest, rest_length, TZ_OPEN_CREATE | TZ_OPEN_TRUNCATE, 0, data, data_length);
+        tz_wasi_path_free(&pbuf);
+        return status;
     case 1:
-        return tz_write_file(directory, rest, rest_length, TZ_OPEN_CREATE, TZ_FD_APPEND, data, data_length);
+        status = tz_write_file(directory, rest, rest_length, TZ_OPEN_CREATE, TZ_FD_APPEND, data, data_length);
+        tz_wasi_path_free(&pbuf);
+        return status;
     case 2:
         do {
             error = tz_wasi_path_create_directory(directory, rest, rest_length);
@@ -628,15 +854,18 @@ int64_t tsuzuri_os_write(int32_t operation, const unsigned char *path, int64_t p
         } while (error == TZ_WASI_INTR);
         break;
     default:
+        tz_wasi_path_free(&pbuf);
         return tz_invalid_input();
     }
+    tz_wasi_path_free(&pbuf);
     return error == 0 ? 0 : tz_error(error);
 }
 
 // WASI has no way to start a process.
-int64_t tsuzuri_os_spawn(struct tz_os_buffer *output, const unsigned char *program, int64_t program_length, const unsigned char *arguments, int64_t arguments_length, const unsigned char *input, int64_t input_length) {
+int64_t tsuzuri_os_spawn(struct tz_os_buffer *output, const void *program, int64_t program_units, uint32_t program_wide, const unsigned char *arguments, int64_t arguments_length, const unsigned char *input, int64_t input_length) {
     (void)program;
-    (void)program_length;
+    (void)program_units;
+    (void)program_wide;
     (void)arguments;
     (void)arguments_length;
     (void)input;
@@ -733,11 +962,16 @@ static int64_t tz_bad_handle(void) {
     return tz_status(TZ_OS_INVALID_INPUT, TZ_WASI_BADF);
 }
 
-int64_t tsuzuri_os_open(int32_t mode, const unsigned char *path, int64_t length) {
+int64_t tsuzuri_os_open(int32_t mode, const void *path, int64_t units, uint32_t is_wide) {
+    struct tz_wasi_path_buf pbuf;
+    int64_t status = tz_wasi_path_init(&pbuf, path, units, is_wide);
+    if (status != 0) return -status;
     uint32_t directory = 0, rest_length = 0;
     const char *rest = NULL;
-    int64_t status = 0;
-    if (!tz_resolve(path, length, &directory, &rest, &rest_length, &status)) return -status;
+    if (!tz_resolve(pbuf.ptr, pbuf.length, &directory, &rest, &rest_length, &status)) {
+        tz_wasi_path_free(&pbuf);
+        return -status;
+    }
     uint32_t open_flags = 0, descriptor_flags = 0;
     uint64_t rights = TZ_RIGHTS_WRITE;
     int readable = 0, writable = 1;
@@ -758,10 +992,12 @@ int64_t tsuzuri_os_open(int32_t mode, const unsigned char *path, int64_t length)
         open_flags = TZ_OPEN_CREATE | TZ_OPEN_EXCLUSIVE;
         break;
     default:
+        tz_wasi_path_free(&pbuf);
         return -tz_invalid_input();
     }
     uint32_t descriptor;
     uint32_t error = tz_open(directory, rest, rest_length, open_flags, rights, descriptor_flags, &descriptor);
+    tz_wasi_path_free(&pbuf);
     if (error != 0) return -tz_error(error);
     if (tz_is_directory(descriptor)) {
         tz_wasi_fd_close(descriptor);
@@ -1004,10 +1240,11 @@ int64_t tsuzuri_os_version(struct tz_os_buffer *output) {
 
 // TensorIO (NC11): WASI preview 1 cannot map a file into the linear memory.
 #ifdef TZ_OS_MAP
-int64_t tsuzuri_os_map(struct tz_os_buffer *output, const unsigned char *path, int64_t length) {
-    (void)path;
-    (void)length;
+int64_t tsuzuri_os_map(struct tz_os_buffer *output, const void *path, int64_t units, uint32_t is_wide) {
     tz_clear(output);
+    if (is_wide && units > 0 && path != NULL && tz_utf16_has_lone_surrogate((const unsigned char *)path, 0, units)) {
+        return tz_status(TZ_OS_INVALID_ENCODING, 0);
+    }
     return tz_status(TZ_OS_OTHER, TZ_WASI_NOSYS);
 }
 
