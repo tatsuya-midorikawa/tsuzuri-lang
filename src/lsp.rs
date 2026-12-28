@@ -600,7 +600,9 @@ impl Session {
             .then(|| {
                 let text = match self.buffers.get(&error.path) {
                     Some(buffer) => std::borrow::Cow::Borrowed(buffer.text.as_str()),
-                    None => crate::driver::read_source_text(&error.path).ok()?.into(),
+                    None => crate::driver::read_source_text(&error.path, false)
+                        .ok()?
+                        .into(),
                 };
                 PositionMapper::new(&text, self.encoding).range(&text, span)
             })

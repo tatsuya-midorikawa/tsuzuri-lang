@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G29・PB19 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。最後の要素の置き換えを防ぎ、途中のディレクトリの置き換えからは守らないことを文書に書く |
 | 影響 | `tsuzuri mcp` の、プロジェクトのソース・マニフェスト・`Tsuzuri.lock` を読むツール。Linux と Windows では確かめていない |
@@ -80,12 +80,31 @@ server.stdout.on('data', data => {
 
 ## 受け入れ条件
 
-- [ ] `swap.mjs` を 20 秒ずつ 3 回実行して、`outside` が 0、`ok` が 1 以上である（修正前は、上の表のとおり `outside` が 0 でない）。`Main.tz` の代わりに、内容の誤った `Tsuzuri.lock` を入れ替えても `outside` が 0 である。
-- [ ] 手順 5 の 3 つの単体テストが通る。
-- [ ] `tsuzuri script` に、スクリプトへのシンボリックリンクを渡すと、今と同じく実行される。
-- [ ] `cargo test --locked --lib resident::` と `cargo nextest run --locked --test suite_tooling mcp::` が通る。
+- [x] `swap.mjs` を 20 秒ずつ 3 回実行して、`outside` が 0、`ok` が 1 以上である（修正前は、上の表のとおり `outside` が 0 でない）。`Main.tz` の代わりに、内容の誤った `Tsuzuri.lock` を入れ替えても `outside` が 0 である。
+- [x] 手順 5 の 3 つの単体テストが通る。
+- [x] `tsuzuri script` に、スクリプトへのシンボリックリンクを渡すと、今と同じく実行される。
+- [x] `cargo test --locked --lib resident::` と `cargo nextest run --locked --test suite_tooling mcp::` が通る。
 
 ## 対象外
 
 - ルートの外のファイルへのハードリンク。リンクではない通常のファイルなので、検査できない。
 - ルートの外を指す `path` の依存。マニフェストに書かれた依存の `.tz` を読むのは、仕様どおりの動作である。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/driver.rs` に開いた後の検査関数 `check_opened_no_symlink`（`OpenedLinkCheck::{Ok, Retry, Symlink}`）と共通ヘルパー `open_regular_file` を追加し、`read_source_text`・`read_source_uncached`・`read_open_source` に `follow_links: bool` を追加した。`follow_links == false` では Unix は開いた後の `symlink_metadata` でリンク拒否と `(dev, ino)` 一致検査（別通常ファイルへの原子保存に限り最大 3 回再オープン）、Windows は `FILE_FLAG_OPEN_REPARSE_POINT` でリンク自体を開いて拒否する。常駐キャッシュ `src/resident.rs` には開いた後の検査を通ったファイルのメタデータ（`opened`）と本文だけを記録するようにした。
+  - `src/driver/project.rs`（`SourceError::located_text`、`SourceFile::read_uncached`、`read_manifest`、`read_lockfile`、`lockfile_missing_message`、`load_with_options`）、`src/tzlib.rs`（`Archive::read`）、`src/fetch.rs`、`src/lsp.rs`、`src/driver.rs`（`replace_source_atomically`・`replace_file`）で `follow_links = false` / `open_regular_file(..., false)` を使うようにし、`load_script` と `read_source`（REPL `:load`）は `follow_links = true` のまま維持した。
+  - `src/resident.rs` に手順 5 の 3 つの単体テスト（`gc54_check_opened_no_symlink_accepts_unchanged_regular_file`・`gc54_check_opened_no_symlink_rejects_swapped_symlink`・`gc54_check_opened_no_symlink_requests_retry_on_atomic_regular_replacement`）を追加した。
+  - `docs/architecture/02-build-cache-and-platform.md` の「MCP サーバー」に手順 1 の規則と D1 の制限を追記した（`docs/architecture.md` の再生成は親ブランチの Phase 2 統合で実施）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --lib resident::`: 18 passed, 0 failed
+  - `cargo nextest run --locked --test suite_tooling mcp::`: 51 passed, 0 failed
+  - `swap.mjs`（`Main.tz` 20 秒 × 3 回）: run 1 `ok=9223, refused=170540, outside=0` / run 2 `ok=12342, refused=219204, outside=0` / run 3 `ok=11140, refused=210693, outside=0`
+  - `swap.mjs`（`Tsuzuri.lock` 10 秒）: `refused=42290, outside=0`
+  - シンボリックリンク経由の `tsuzuri script`: 正常実行を確認
+- チケットから外れた判断: `node scripts/gen-docs.mjs` の実行と `tsuzuri-docs/docs/compiler/mcp.md` の更新は G70 レーン手順に従い Phase 2 統合／フォローアップに委譲。
+- 更新した文書: `docs/architecture/02-build-cache-and-platform.md`
+- 変更したファイル: `src/driver.rs`, `src/driver/project.rs`, `src/tzlib.rs`, `src/fetch.rs`, `src/lsp.rs`, `src/resident.rs`, `docs/architecture/02-build-cache-and-platform.md`, `_features/_completed/GC54-mcp-follows-link-swapped-after-check.md`, `_features/_completed/GC54-appendix-model.md`

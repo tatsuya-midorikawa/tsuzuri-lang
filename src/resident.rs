@@ -745,7 +745,7 @@ mod tests {
     #[cfg(unix)]
     use crate::{
         cache::{Sha256, file_digest},
-        driver::read_source_text,
+        driver::{OpenedLinkCheck, check_opened_no_symlink, read_source_text},
     };
     use std::io::Write;
 
@@ -891,11 +891,11 @@ mod tests {
         {
             let _scope = Scope::enter(&mut state);
             // The first read is from the file, and a text that was read at once is racy.
-            assert_eq!(read_source_text(&path).unwrap(), "real\n");
-            assert_eq!(read_source_text(&path).unwrap(), "real\n");
+            assert_eq!(read_source_text(&path, false).unwrap(), "real\n");
+            assert_eq!(read_source_text(&path, false).unwrap(), "real\n");
             // A clean entry that is not what the file holds shows that the file is not opened.
             remember_source(&path, &metadata, stamp.time() + RACY, "planted\n");
-            assert_eq!(read_source_text(&path).unwrap(), "planted\n");
+            assert_eq!(read_source_text(&path, false).unwrap(), "planted\n");
             // A write changes the stamp, even with the same length and modification time.
             let modified = fs::metadata(&path).unwrap().modified().unwrap();
             fs::write(&path, "rewrit\n").unwrap();
@@ -905,20 +905,78 @@ mod tests {
                 .unwrap()
                 .set_modified(modified)
                 .unwrap();
-            assert_eq!(read_source_text(&path).unwrap(), "rewrit\n");
+            assert_eq!(read_source_text(&path, false).unwrap(), "rewrit\n");
             // Errors are those of a real read, every time.
             let missing = path.with_file_name("Missing.tz");
-            let first = read_source_text(&missing).unwrap_err().into_data().message;
-            assert_eq!(read_source_text(&missing).unwrap_err().message, first);
+            let first = read_source_text(&missing, false)
+                .unwrap_err()
+                .into_data()
+                .message;
+            assert_eq!(
+                read_source_text(&missing, false).unwrap_err().message,
+                first
+            );
             let invalid = path.with_file_name("Invalid.tz");
             fs::write(&invalid, [0xff, 0xfe, b'\n']).unwrap();
-            let first = read_source_text(&invalid).unwrap_err().into_data().message;
+            let first = read_source_text(&invalid, false)
+                .unwrap_err()
+                .into_data()
+                .message;
             assert!(first.contains("UTF-8"), "{first}");
-            assert_eq!(read_source_text(&invalid).unwrap_err().message, first);
+            assert_eq!(
+                read_source_text(&invalid, false).unwrap_err().message,
+                first
+            );
         }
         assert_eq!(state.source_hits, 1);
         // Without a state the file is read as it always was.
-        assert_eq!(read_source_text(&path).unwrap(), "rewrit\n");
+        assert_eq!(read_source_text(&path, false).unwrap(), "rewrit\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gc54_check_opened_no_symlink_accepts_unchanged_regular_file() {
+        let (_temporary, path) = file("ok\n");
+        let opened = fs::File::open(&path).unwrap().metadata().unwrap();
+        assert_eq!(
+            check_opened_no_symlink(&path, &opened).unwrap(),
+            OpenedLinkCheck::Ok
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gc54_check_opened_no_symlink_rejects_swapped_symlink() {
+        let (temporary, path) = file("ok\n");
+        let outside = temporary.path.join("outside.tz");
+        fs::write(&outside, "OUTSIDE = 1\n").unwrap();
+        let opened = fs::File::open(&path).unwrap().metadata().unwrap();
+        let link_tmp = temporary.path.join("Main.tz.link");
+        std::os::unix::fs::symlink(&outside, &link_tmp).unwrap();
+        fs::rename(&link_tmp, &path).unwrap();
+        assert_eq!(
+            check_opened_no_symlink(&path, &opened).unwrap(),
+            OpenedLinkCheck::Symlink
+        );
+        // Also ensure read_source_text(path, false) rejects the symlink with E1011,
+        // while follow_links = true (used by `tsuzuri script` and REPL `:load`) follows it.
+        let err = read_source_text(&path, false).unwrap_err();
+        assert_eq!(err.code, "E1011");
+        assert_eq!(read_source_text(&path, true).unwrap(), "OUTSIDE = 1\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gc54_check_opened_no_symlink_requests_retry_on_atomic_regular_replacement() {
+        let (temporary, path) = file("first\n");
+        let opened = fs::File::open(&path).unwrap().metadata().unwrap();
+        let replacement = temporary.path.join("Main.tz.new");
+        fs::write(&replacement, "second\n").unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        assert_eq!(
+            check_opened_no_symlink(&path, &opened).unwrap(),
+            OpenedLinkCheck::Retry
+        );
     }
 
     #[cfg(unix)]

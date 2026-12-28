@@ -70,7 +70,7 @@ impl SourceError {
         if self.diagnostic.span.end == 0 {
             return String::new();
         }
-        read_source_text(&self.path)
+        read_source_text(&self.path, false)
             .ok()
             .or_else(|| crate::tzlib::member_text(&self.path))
             .unwrap_or_default()
@@ -97,8 +97,8 @@ impl SourceFile {
                 ),
             ));
         }
-        let (text, stamped) =
-            read_source_uncached(path, remember).map_err(|error| SourceError::new(path, error))?;
+        let (text, stamped) = read_source_uncached(path, remember, false)
+            .map_err(|error| SourceError::new(path, error))?;
         let source = Self::from_loaded_text(path, edition, text)?;
         Ok((source, stamped))
     }
@@ -478,7 +478,7 @@ pub(crate) fn read_manifest(
             ),
         ));
     }
-    let text = read_source_text(path).map_err(|error| SourceError::new(path, error))?;
+    let text = read_source_text(path, false).map_err(|error| SourceError::new(path, error))?;
     let manifest =
         crate::package::parse_manifest(&text, 0).map_err(|error| SourceError::new(path, error))?;
     Ok((text, manifest))
@@ -1316,12 +1316,20 @@ pub(crate) fn read_lockfile(directory: &Path) -> Result<Option<Lockfile>, Source
             ),
         ));
     }
+    let (file, opened) = open_regular_file(&path, "read lockfile", false)
+        .map_err(|error| SourceError::new(&path, error))?;
+    if opened.len() > crate::package::MAX_PACKAGE_FILE_BYTES as u64 {
+        return Err(SourceError::new(
+            &path,
+            driver_error_of(
+                DiagnosticKind::LockfileTooLarge,
+                "Tsuzuri.lock exceeds 1 MiB",
+            ),
+        ));
+    }
     let mut bytes = Vec::new();
-    fs::File::open(&path)
-        .and_then(|file| {
-            file.take(crate::package::MAX_PACKAGE_FILE_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-        })
+    file.take(crate::package::MAX_PACKAGE_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|error| SourceError::new(&path, io_error("read lockfile", &path, error)))?;
     let text = String::from_utf8(bytes).map_err(|_| {
         SourceError::new(
@@ -1352,7 +1360,7 @@ fn lockfile_missing_message(input: &Path, request: &PackageRequest<'_>) -> Strin
         DependencySource::Path(_) => {}
     };
     note(request.source);
-    let text = read_source_text(request.manifest)
+    let text = read_source_text(request.manifest, false)
         .or_else(|error| crate::tzlib::member_text(request.manifest).ok_or(error));
     if let Ok(text) = text
         && let Ok(manifest) = crate::package::parse_manifest(&text, 0)
@@ -2583,7 +2591,7 @@ impl Project {
         } else {
             input.to_owned()
         };
-        read_source(&input).map_err(|error| SourceError::new(&input, error))?;
+        read_source_with(&input, false).map_err(|error| SourceError::new(&input, error))?;
         let parent = input
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
@@ -2615,7 +2623,7 @@ impl Project {
                 ),
             ));
         }
-        let text = read_source_text(path).map_err(|error| SourceError::new(path, error))?;
+        let text = read_source_text(path, true).map_err(|error| SourceError::new(path, error))?;
         Ok(Self::single_main(path.to_owned(), text))
     }
 
