@@ -203,6 +203,7 @@ pub fn emit_with_export_style(
 }
 
 pub use traps::with_unwind_tables;
+pub use traps::without_memset_pattern16;
 
 /// W42: the 128-bit routines that `windows_abi` appends. x86-64 Windows calls them with each i128
 /// operand in a temporary passed by pointer and takes the result in XMM0, the C ABI of `__int128`

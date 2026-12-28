@@ -5002,6 +5002,15 @@ fn build_complete_keyed_inner(
         text = rewritten;
         runtime_symbols = None;
     }
+    // GC17: Apple LLVM lowers constant-fill loops to `memset_pattern16`, which is outside the
+    // freestanding symbol contract; suppress that libcall on Mach-O freestanding builds.
+    if options.freestanding
+        && options.target == Target::Native
+        && options.emit != Emit::Header
+        && platform.mach_o()
+    {
+        text = llvm::without_memset_pattern16(&text);
+    }
     // Attributes only: the names stay.
     if finish.suppress_closure_inlining && !closure_inlining_suppressed {
         text = llvm::without_closure_inlining(text);
