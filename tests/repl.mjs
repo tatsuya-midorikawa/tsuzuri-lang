@@ -402,5 +402,37 @@ check("GC95-let-expr-trap-quiet-stdout", [
   errors: ["input:1:9: error[E2005]", "input:1:1: error[E2005]"],
 });
 
+// GC96: `let Display = ...` must not capture `Display.display` on subsequent expressions, and
+// helper name collisions (`show_it`) are disambiguated while non-Display values still show types.
+check("GC96-display-shadowed", [
+  "let Display = 3",
+  "1 + 1",
+  "Display",
+  "\"x\"",
+  "\\(x: i64) -> x + 1",
+  "let show_it = 4",
+  "show_it",
+], [
+  "it: i32 = 2",
+  "it: i32 = 3",
+  "it: string = x",
+  "it: i64 -> i64",
+  "show_it: i32",
+  "it: i32 = 4",
+], { quiet: true });
+
+check("GC96-display-pattern-and-rec", [
+  "let (Display, b) = (1, 2)",
+  "1 + 1",
+  ":reset",
+  "let rec Display = \\n -> if n == 0 then 0 else Display (n - 1)",
+  "1 + 1",
+], [
+  "b: i32",
+  "it: i32 = 2",
+  "Display: i32 -> i32",
+  "it: i32 = 2",
+], { quiet: true });
+
 rmSync(root, { recursive: true, force: true });
 console.log("REPL: scripted sessions, redefinition, session state, commands, limits, diagnostics, and -O0/-O3 passed");
