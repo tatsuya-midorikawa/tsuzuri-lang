@@ -1051,3 +1051,15 @@ export def gb33_pipe_ret :: i64 -> i64 = \n ->
     let log = Arc.new (Atomic.create 0)
     let _ = gb33_pipe_ret_inner (ref log) n
     gb34_read_log (ref log)
+
+// GA96: declining an over-applied pipe call must preserve the original `Pipe` shape without
+// staging the borrowed LHS into a `$pipe` local.
+def ga96_pick :: (i64 -> i64) -> i64 = \f -> f 1
+
+def ga96_twice :: own (i64 -> i64) -> (ref string -> i64) = \f ->
+    let offset = ga96_pick f + ga96_pick f
+    \text -> text.length + offset
+
+export def by_pipe :: i64 -> i64 = \k ->
+    let size = String.repeat k "ab" |> ga96_twice (\y -> y + k)
+    size

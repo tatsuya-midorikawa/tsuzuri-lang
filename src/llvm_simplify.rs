@@ -2311,6 +2311,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         }
         groups.reverse();
 
+        let mut done: Vec<TypedExpr> = Vec::new();
         let rewritten_head = self.rewrite_callee_head(head, state);
         if let Some((head_hoist, known)) =
             self.extract_known_with_block(&rewritten_head, state, true)
@@ -2328,6 +2329,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 in_scrutinee,
                 &group_types,
                 head_hoist,
+                &mut done,
                 state,
             ) {
                 return applied;
@@ -2335,11 +2337,14 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         }
 
         // Fallback: finish materializing callee head if `rewrite_callee_head` deferred it, then
-        // rebuild original nested `Call` chain with rewritten arguments.
+        // rebuild original nested `Call` chain reusing any args already rewritten by `apply_known_call`.
+        let mut done_iter = done.into_iter();
         let mut current = self.finish_callee_head(rewritten_head, state);
         for (g_args, g_ty, g_span) in groups {
-            let rewritten_args: Vec<TypedExpr> =
-                g_args.into_iter().map(|a| self.rewrite(a, state)).collect();
+            let rewritten_args: Vec<TypedExpr> = g_args
+                .into_iter()
+                .map(|a| done_iter.next().unwrap_or_else(|| self.rewrite(a, state)))
+                .collect();
             current = TypedExpr {
                 kind: TypedExprKind::Call(Box::new(current), rewritten_args),
                 ty: g_ty,
@@ -2388,6 +2393,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 || prefix_groups
                     .iter()
                     .any(|(args, _, _)| args.iter().any(|a| expr_may_jump(a, state.caught))));
+        let mut done: Vec<TypedExpr> = Vec::new();
         if !rhs_may_jump
             && let Some((head_hoist, known)) =
                 self.extract_known_with_block(&rewritten_head, state, true)
@@ -2409,6 +2415,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     in_scrutinee,
                     &group_types,
                     head_hoist,
+                    &mut done,
                     state,
                 ) {
                     return applied;
@@ -2416,11 +2423,15 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             }
         }
 
-        // Fallback: finish materializing callee head and rebuild original `Pipe` shape.
+        // Fallback: finish materializing callee head and rebuild original `Pipe` shape, reusing
+        // any prefix arguments already rewritten by `apply_known_call`.
+        let mut done_iter = done.into_iter();
         let mut rebuilt_rhs = self.finish_callee_head(rewritten_head, state);
         for (g_args, g_ty, g_span) in prefix_groups {
-            let rewritten_args: Vec<TypedExpr> =
-                g_args.into_iter().map(|a| self.rewrite(a, state)).collect();
+            let rewritten_args: Vec<TypedExpr> = g_args
+                .into_iter()
+                .map(|a| done_iter.next().unwrap_or_else(|| self.rewrite(a, state)))
+                .collect();
             rebuilt_rhs = TypedExpr {
                 kind: TypedExprKind::Call(Box::new(rebuilt_rhs), rewritten_args),
                 ty: g_ty,
@@ -2474,6 +2485,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         in_scrutinee: bool,
         group_types: &[(usize, Type, Span)],
         mut head_hoist: Vec<(Local, TypedExpr)>,
+        done: &mut Vec<TypedExpr>,
         state: &mut FnState,
     ) -> Option<TypedExpr> {
         let func = self.func(known.function)?.clone();
@@ -2578,25 +2590,38 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 false,
                 state,
             ) {
-                self.inline_call(
+                match self.inline_call(
                     known.function,
                     &func,
                     known,
-                    sat_args,
+                    sat_args.clone(),
                     &sat_eval_order,
                     false,
                     sat_ty.clone(),
                     outer_span,
                     state,
-                )
+                ) {
+                    Some(res) => res,
+                    None => {
+                        // GA96: return already-rewritten arguments to the caller so fallback
+                        // rebuilding never rewrites nested over-applications exponentially.
+                        done.extend(sat_args);
+                        if is_pipe {
+                            let mut rest = rest_prepared;
+                            rest.pop();
+                            done.extend(rest);
+                        }
+                        return None;
+                    }
+                }
             } else {
                 let callee = self.materialize_unborrowed(&known);
-                Some(TypedExpr {
+                TypedExpr {
                     kind: TypedExprKind::Call(Box::new(callee), sat_args),
                     ty: sat_ty,
                     span: outer_span,
-                })
-            }?;
+                }
+            };
 
             let rewritten_rest: Vec<TypedExpr> = if is_pipe {
                 rest_prepared

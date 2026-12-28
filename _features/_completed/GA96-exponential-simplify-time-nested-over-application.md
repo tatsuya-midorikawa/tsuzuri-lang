@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | PR70・GA70 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（出力するコードを変えずに、同じ計算の繰り返しを除く修正である） |
 | 影響 | 型付き AST の簡約（PR70）が動く `-O1`〜`-O3`（既定を含む）の `run`・`build` のコンパイル時間。結果の値は正しい |
@@ -86,13 +86,30 @@ export def by_pipe :: i64 -> i64 = \k ->
 
 ## 受け入れ条件
 
-- [ ] 40 段の `Main.tz` を、`tsuzuri build --emit llvm -O1` が、`TSUZURI_SIMPLIFY=off` を付けたときの 2 倍以内の時間でコンパイルする（手元で測る。CI の条件にはしない）。
-- [ ] 3 段・22 段・40 段の `Main.tz` が、`tsuzuri run` の既定と `-O0` で、`9`・`275`・`860` を表示する。
-- [ ] `by_pipe 4` が、native と wasm32 の `-O0`・`-O3` で `18` を返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。
-- [ ] 40 段のテストを含めて、`cargo nextest run --locked --test suite_codegen simplify::` が通る。
-- [ ] 関数を返す関数の展開が残る: `by_pipe` を足す前の `tests/fixtures/simplify/Main.tz`（`over_applied_fn` を含む）の `-O3 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] 40 段の `Main.tz` を、`tsuzuri build --emit llvm -O1` が、`TSUZURI_SIMPLIFY=off` を付けたときの 2 倍以内の時間でコンパイルする（手元で測る。CI の条件にはしない）。
+- [x] 3 段・22 段・40 段の `Main.tz` が、`tsuzuri run` の既定と `-O0` で、`9`・`275`・`860` を表示する。
+- [x] `by_pipe 4` が、native と wasm32 の `-O0`・`-O3` で `18` を返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。
+- [x] 40 段のテストを含めて、`cargo nextest run --locked --test suite_codegen simplify::` が通る。
+- [x] 関数を返す関数の展開が残る: `by_pipe` を足す前の `tests/fixtures/simplify/Main.tz`（`over_applied_fn` を含む）の `-O3 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
 
 ## 対象外
 
 - 展開を断る条件（3106〜3112 行）を変えること。
 - 展開できるかどうかを調べる前に、呼び出し先の関数全体を複製する処理（2301 行）の時間。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/llvm_simplify.rs`: `apply_known_call` に `done: &mut Vec<TypedExpr>` を追加し、過剰適用（`is_over_applied`）で `inline_call` が `None` を返したときに書き換え済みの `sat_args`（および `is_pipe` 時はパイプ左辺を除く `rest_prepared`）を `done` へ格納して返すようにした。`rewrite_call` と `rewrite_pipe` のフォールバックでは `done` から書き換え済み引数を先頭から消費し、未書き換えの引数だけを `rewrite` に渡すようにした。
+  - `tests/simplify.rs`: 40 段の過剰適用呼び出しとパイプ連鎖の `ga96_nested_over_application_is_linear` 回帰テストを追加した。
+  - `tests/fixtures/simplify/Main.tz`, `tests/features.mjs`: `by_pipe`（`by_pipe 4 == 18`）を追加した。
+- 検証と実測:
+  - `by_pipe` 追加前の `tests/fixtures/simplify/Main.tz` (`-O3 --emit llvm`): 修正前後で 1 バイトも変化なし（`cmp -s` 一致）。
+  - 再現プログラム（dev ビルド `target/debug/tsuzuri`）:
+    - 3 段・22 段・40 段の実行結果（既定および `-O0`）: `9`・`275`・`860`
+    - 40 段 `--emit llvm -O1` のユーザー CPU 時間: 既定 **0.67 秒** vs `TSUZURI_SIMPLIFY=off` **0.67 秒**（1.00 倍 ≤ 2 倍、修正前は 50 秒打ち切り）
+  - `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `cargo nextest run --locked --test suite_codegen simplify::`: PASS
+  - `node tests/features.mjs target/debug/tsuzuri simplify`: PASS（native / wasm32 × `-O0` / `-O3`）
+- 文書更新: なし（コンパイル時間の不具合修正のため `docs/` および `tsuzuri-docs` の更新不要）。
+- 変更ファイル: `src/llvm_simplify.rs`, `tests/simplify.rs`, `tests/fixtures/simplify/Main.tz`, `tests/features.mjs`, `_features/_completed/GA96-exponential-simplify-time-nested-over-application.md`

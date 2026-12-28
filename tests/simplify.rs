@@ -919,3 +919,36 @@ def pack_sum :: own Pack -> i64 = \pack ->
         );
     }
 }
+
+#[test]
+fn ga96_nested_over_application_is_linear() {
+    let mut call_expr = String::from("k");
+    let mut pipe_expr = String::from("k");
+    for i in 0..40 {
+        call_expr = format!("stage (\\y -> y + k) ({call_expr}) {i}");
+        pipe_expr = format!("{i} |> stage (\\y -> y + k) ({pipe_expr})");
+    }
+    let source = format!(
+        r#"
+def pick :: (i64 -> i64) -> i64 = \f -> f 1
+
+def stage :: own (i64 -> i64) -> i64 -> (i64 -> i64) = \f start ->
+    let offset = pick f + pick f + start
+    \z -> z + offset
+
+export def nested_calls :: i64 -> i64 = \k ->
+    {call_expr}
+
+export def nested_pipes :: i64 -> i64 = \k ->
+    {pipe_expr}
+"#
+    );
+    let module = analyze(&source).expect("ga96 source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must finish");
+    assert_eq!(
+        sim,
+        llvm::emit_simplified(&module, options()).expect("deterministic emit_simplified")
+    );
+    assert!(sim.contains("@tz.fn.Main.nested_calls("));
+    assert!(sim.contains("@tz.fn.Main.nested_pipes("));
+}

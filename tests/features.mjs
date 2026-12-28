@@ -4349,6 +4349,7 @@ const suites = {
       ["gb33_record", [1n], 21n],
       ["gb33_pipe_block", [1n], 12n],
       ["gb33_pipe_ret", [1n], 12n],
+      ["by_pipe", [4n], 18n],
     ],
     traps: [
       ["trap_second_arg", []],
