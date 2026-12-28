@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G12・G39・PB29 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（言語サーバーの調査で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（`docs/architecture/02-build-cache-and-platform.md` に書いてある動作に合わせる） |
 | 影響 | `tsuzuri lsp` の `textDocument/rename` と `textDocument/references`。パス依存のあるプロジェクトで、依存側のファイルからリクエストしたとき |
@@ -73,15 +73,28 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 上の表の 4 行のどれでも、`money/Tax.tz` と `shop/Main.tz` の 2 か所が編集され、編集後の `tsuzuri check shop` が成功する。
-- [ ] `shop` だけを開いたとき、`money/Tax.tz` からの `gross` の参照の検索が 2 件を返す。
-- [ ] `shop/Main.tz` にエラーがあるとき、`money/Tax.tz` からの変更が、`shop` を示すメッセージで拒否される。
-- [ ] `shop/Main.tz` にエラーがあっても、`money/Tax.tz` のパラメーター `net` の名前は変更できる。
-- [ ] 手順 1 の関数が、依存のないプロジェクトのファイルに対して、そのプロジェクト 1 つだけを返す（`src/lsp.rs` の単体テスト）。
-- [ ] `cargo nextest run --locked --test suite_tooling lsp::` が通る。
+- [x] 上の表の 4 行のどれでも、`money/Tax.tz` と `shop/Main.tz` の 2 か所が編集され、編集後の `tsuzuri check shop` が成功する。
+- [x] `shop` だけを開いたとき、`money/Tax.tz` からの `gross` の参照の検索が 2 件を返す。
+- [x] `shop/Main.tz` にエラーがあるとき、`money/Tax.tz` からの変更が、`shop` を示すメッセージで拒否される。
+- [x] `shop/Main.tz` にエラーがあっても、`money/Tax.tz` のパラメーター `net` の名前は変更できる。
+- [x] 手順 1 の関数が、依存のないプロジェクトのファイルに対して、そのプロジェクト 1 つだけを返す（`src/lsp.rs` の単体テスト）。
+- [x] `cargo nextest run --locked --test suite_tooling lsp::` が通る。
 
 ## 対象外
 
 - サーバーがまだ読み込んでいないプロジェクトの呼び出しを探すこと。
 - ワークスペースのフォルダーがないクライアントで、親のディレクトリの `Tsuzuri.toml` を探すこと。`docs/architecture/02-build-cache-and-platform.md` の「言語サーバー」は「未指定の場合は各ファイルの親ディレクトリが使われます」と決めています。
 - `.tzlib` の依存（GB80）。
+
+## 実装と検証（2026-12-28）
+
+- 実装した内容:
+  - `src/lsp.rs`: `Session::project_roots_for` を追加して `Session::schedule` と共有し、`Session::rename`・`Session::references` で定義ファイルを含む開いている依存先・利用側プロジェクトを最新化して編集・参照を集約した。`RenameEdit` と `verify_edits` をパス基準に改め、ローカル変数・パラメーターは単一プロジェクトのまま維持した。単体テスト `project_roots_for_returns_only_own_root_without_dependents` を追加した。
+  - `tests/lsp.rs`: `gb78_rename_and_references_across_path_dependents` を追加し、表の 4 行、`tsuzuri check shop`、参照 2 件、`shop` エラー時の拒否とパラメーター `net` の変更を検証した。
+  - `docs/architecture/02-build-cache-and-platform.md`: `Session::schedule` と `Session::rename`・`Session::references` の役割を実態に合わせて更新した。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --lib lsp::tests::project_roots_for`: 1 passed
+  - `cargo nextest run --locked --test suite_tooling lsp::`: 107 passed
+- 変更したファイル: `src/lsp.rs`, `tests/lsp.rs`, `docs/architecture/02-build-cache-and-platform.md`, `_features/_completed/GB78-lsp-rename-across-path-dependents.md`

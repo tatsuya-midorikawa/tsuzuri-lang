@@ -6197,3 +6197,193 @@ fn ge02_lsp_reports_lone_cr_span_and_refuses_to_format_trailing_cr() {
     }
     server.finish();
 }
+
+/// GB78: renaming or finding references from a path-dependency source merges every open dependent
+/// project that loads that file, while still allowing local/parameter renames if a dependent has
+/// errors.
+#[test]
+fn gb78_rename_and_references_across_path_dependents() {
+    use serde_json::json;
+
+    let money_toml = "[package]\nname = \"money\"\nversion = \"0.1.0\"\n";
+    let tax_src = "namespace Money\n\ndef gross :: i64 -> i64 = \\net -> net + net / 10\n";
+    let shop_toml = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n\n[dependencies]\nmoney = { path = \"../money\" }\n";
+    let main_src =
+        "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Money::Tax.gross 200)\n    0\n";
+
+    let make_fixture = || {
+        let fixture = live::Fixture::new();
+        fixture.write("money/Tsuzuri.toml", money_toml);
+        fixture.write("money/Tax.tz", tax_src);
+        fixture.write("shop/Tsuzuri.toml", shop_toml);
+        fixture.write("shop/Main.tz", main_src);
+        fixture
+    };
+
+    // All 4 workspace-folder / origin combinations from GB78's table.
+    let cases = [
+        (
+            "shop_only_from_tax",
+            vec!["shop"],
+            "money/Tax.tz",
+            tax_src,
+            "gross ::",
+        ),
+        (
+            "both_from_tax",
+            vec!["money", "shop"],
+            "money/Tax.tz",
+            tax_src,
+            "gross ::",
+        ),
+        (
+            "both_from_main",
+            vec!["money", "shop"],
+            "shop/Main.tz",
+            main_src,
+            "gross 200",
+        ),
+        (
+            "parent_from_tax",
+            vec![""],
+            "money/Tax.tz",
+            tax_src,
+            "gross ::",
+        ),
+    ];
+
+    for (label, folders, start_rel, start_src, needle) in cases {
+        let fixture = make_fixture();
+        let workspace_folders: Vec<_> = folders
+            .iter()
+            .map(|rel| json!({"uri": fixture.uri(rel), "name": rel}))
+            .collect();
+        let mut server = live::Server::start_with(json!({
+            "workspaceFolders": workspace_folders,
+            "capabilities": {},
+        }));
+        let tax_uri = fixture.uri("money/Tax.tz");
+        let main_uri = fixture.uri("shop/Main.tz");
+        server.open(&main_uri, main_src);
+        server.open(&tax_uri, tax_src);
+        server.settle();
+
+        let start_uri = fixture.uri(start_rel);
+        let resp = server.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": {"uri": start_uri},
+                "position": position(start_src, needle, "utf-16"),
+                "newName": "total",
+            }),
+        );
+        let changes = resp["result"]["changes"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{label}: expected rename changes, got {resp}"));
+        assert_eq!(changes.len(), 2, "{label}: {changes:?}");
+        let tax_edits = changes
+            .get(&tax_uri)
+            .and_then(|v| v.as_array())
+            .unwrap_or_else(|| panic!("{label}: missing edit for Tax.tz: {changes:?}"));
+        let main_edits = changes
+            .get(&main_uri)
+            .and_then(|v| v.as_array())
+            .unwrap_or_else(|| panic!("{label}: missing edit for Main.tz: {changes:?}"));
+        assert_eq!(tax_edits.len(), 1, "{label}: {tax_edits:?}");
+        assert_eq!(main_edits.len(), 1, "{label}: {main_edits:?}");
+
+        let new_tax = apply_text_edits(tax_src, tax_edits);
+        let new_main = apply_text_edits(main_src, main_edits);
+        fixture.write("money/Tax.tz", &new_tax);
+        fixture.write("shop/Main.tz", &new_main);
+        server.finish();
+
+        let check = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["check", fixture.base.join("shop").to_str().unwrap()])
+            .output()
+            .expect("run tsuzuri check shop");
+        assert!(
+            check.status.success(),
+            "{label}: tsuzuri check shop failed:\n{}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
+
+    // `shop` only: references on `gross` from `money/Tax.tz` returns both locations.
+    {
+        let fixture = make_fixture();
+        let mut server = live::Server::start(&fixture.uri("shop"), "utf-16");
+        let tax_uri = fixture.uri("money/Tax.tz");
+        let main_uri = fixture.uri("shop/Main.tz");
+        server.open(&main_uri, main_src);
+        server.open(&tax_uri, tax_src);
+        server.settle();
+
+        let refs = server.request(
+            "textDocument/references",
+            json!({
+                "textDocument": {"uri": tax_uri},
+                "position": position(tax_src, "gross ::", "utf-16"),
+                "context": {"includeDeclaration": true},
+            }),
+        );
+        let locs = refs["result"]
+            .as_array()
+            .unwrap_or_else(|| panic!("expected references array, got {refs}"));
+        assert_eq!(locs.len(), 2, "{locs:?}");
+        let uris: std::collections::BTreeSet<_> =
+            locs.iter().filter_map(|loc| loc["uri"].as_str()).collect();
+        assert!(uris.contains(tax_uri.as_str()), "{locs:?}");
+        assert!(uris.contains(main_uri.as_str()), "{locs:?}");
+        server.finish();
+    }
+
+    // Error in `shop/Main.tz` rejects renaming `gross` from `money/Tax.tz` with a message naming
+    // `shop`, while renaming parameter `net` in `money/Tax.tz` still succeeds.
+    {
+        let fixture = make_fixture();
+        let broken_main =
+            "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Money::Tax.gross true)\n    0\n";
+        fixture.write("shop/Main.tz", broken_main);
+        let mut server = live::Server::start(&fixture.uri("shop"), "utf-16");
+        let tax_uri = fixture.uri("money/Tax.tz");
+        let main_uri = fixture.uri("shop/Main.tz");
+        server.open(&main_uri, broken_main);
+        server.open(&tax_uri, tax_src);
+        server.settle();
+
+        let rejected = server.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": {"uri": tax_uri},
+                "position": position(tax_src, "gross ::", "utf-16"),
+                "newName": "total",
+            }),
+        );
+        assert_eq!(rejected["error"]["code"], -32803, "{rejected}");
+        let message = rejected["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            message.contains("shop"),
+            "expected error mentioning shop, got: {message}"
+        );
+
+        let param_ok = server.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": {"uri": tax_uri},
+                "position": position(tax_src, "net ->", "utf-16"),
+                "newName": "amount",
+            }),
+        );
+        let param_changes = param_ok["result"]["changes"]
+            .as_object()
+            .unwrap_or_else(|| panic!("expected parameter rename to succeed, got {param_ok}"));
+        assert_eq!(param_changes.len(), 1, "{param_changes:?}");
+        assert_eq!(
+            param_changes[&tax_uri].as_array().unwrap().len(),
+            3,
+            "{param_changes:?}"
+        );
+        server.finish();
+    }
+}

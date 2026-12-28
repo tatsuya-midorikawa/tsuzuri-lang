@@ -473,14 +473,20 @@ impl Session {
             .unwrap_or_else(|| path.parent().unwrap().to_owned())
     }
 
-    fn schedule(&mut self, path: &Path) {
+    /// The project roots that include `path`: its own `project_root` first, followed by any loaded
+    /// or last-good project whose `sources` contain `path`.
+    fn project_roots_for(&self, path: &Path) -> Vec<PathBuf> {
         let mut roots = vec![self.project_root(path)];
         for (dir, state) in self.projects.iter().chain(&self.good) {
-            if dir != &roots[0] && state.project.sources.iter().any(|s| s.path == path) {
+            if !roots.contains(dir) && state.project.sources.iter().any(|s| s.path == path) {
                 roots.push(dir.clone());
             }
         }
-        for directory in roots {
+        roots
+    }
+
+    fn schedule(&mut self, path: &Path) {
+        for directory in self.project_roots_for(path) {
             self.schedule_root(directory);
         }
     }
@@ -1045,10 +1051,11 @@ impl Session {
                     return Ok(Value::Null);
                 };
                 self.references(
-                    &self.projects[&directory],
+                    &directory,
                     source_id,
                     params,
                     method.ends_with("documentHighlight"),
+                    output,
                 )
             }
             "textDocument/prepareRename" | "textDocument/rename" => {
@@ -1081,7 +1088,7 @@ impl Session {
                             "placeholder": index.definitions[target.definition].name,
                         }))
                     }
-                    Some(name) => self.rename(&directory, source_id, offset, name),
+                    Some(name) => self.rename(&directory, source_id, offset, name, output),
                 }
             }
             "workspace/symbol" => {
@@ -1220,47 +1227,125 @@ impl Session {
     }
 
     fn references(
-        &self,
-        state: &ProjectState,
+        &mut self,
+        directory: &Path,
         source_id: usize,
         params: &Value,
         highlight: bool,
+        output: &mut impl Write,
     ) -> RpcResult {
-        let source = &state.project.sources[source_id];
-        let offset = position_offset(&state.mappers[source_id], &source.text, params)?;
-        let Some(index) = &state.index else {
-            return Ok(Value::Null);
-        };
-        let Some(occurrence) = index.occurrence_at(source_id, offset) else {
-            return Ok(Value::Null);
+        let (def_id, def_kind, def_span, def_path) = {
+            let state = &self.projects[directory];
+            let source = &state.project.sources[source_id];
+            let offset = position_offset(&state.mappers[source_id], &source.text, params)?;
+            let Some(index) = &state.index else {
+                return Ok(Value::Null);
+            };
+            let Some(occurrence) = index.occurrence_at(source_id, offset) else {
+                return Ok(Value::Null);
+            };
+            let definition = &index.definitions[occurrence.definition];
+            let def_path = definition
+                .span
+                .source
+                .and_then(|src| state.project.sources.get(src))
+                .map(|src| src.path.clone());
+            (
+                occurrence.definition,
+                definition.kind,
+                definition.span,
+                def_path,
+            )
         };
         let include = !params["context"]["includeDeclaration"]
             .as_bool()
             .is_some_and(|include| !include);
-        let found: Vec<_> = index
-            .occurrences(occurrence.definition)
-            .into_iter()
-            .filter(|found| is_user(&state.project, found.span))
-            .filter(|found| {
-                if highlight {
-                    found.span.source == Some(source_id)
-                } else {
-                    include || found.role != Role::Declaration
-                }
-            })
-            .take(MAX_LOCATIONS)
-            .filter_map(|found| {
-                let id = found.span.source?;
-                let file = &state.project.sources[id];
-                let range = state.mappers[id].range(&file.text, found.span)?;
-                Some(if highlight {
-                    let kind = if found.role == Role::Read { 2 } else { 3 };
-                    json!({"range": range, "kind": kind})
-                } else {
-                    json!({"uri": self.uri(&file.path), "range": range})
+        if highlight || matches!(def_kind, SymbolKind::Local | SymbolKind::Parameter) {
+            let state = &self.projects[directory];
+            let Some(index) = &state.index else {
+                return Ok(Value::Null);
+            };
+            let found: Vec<_> = index
+                .occurrences(def_id)
+                .into_iter()
+                .filter(|found| is_user(&state.project, found.span))
+                .filter(|found| {
+                    if highlight {
+                        found.span.source == Some(source_id)
+                    } else {
+                        include || found.role != Role::Declaration
+                    }
                 })
-            })
-            .collect();
+                .take(MAX_LOCATIONS)
+                .filter_map(|found| {
+                    let id = found.span.source?;
+                    let file = &state.project.sources[id];
+                    let range = state.mappers[id].range(&file.text, found.span)?;
+                    Some(if highlight {
+                        let kind = if found.role == Role::Read { 2 } else { 3 };
+                        json!({"range": range, "kind": kind})
+                    } else {
+                        json!({"uri": self.uri(&file.path), "range": range})
+                    })
+                })
+                .collect();
+            return Ok(if found.is_empty() {
+                Value::Null
+            } else {
+                json!(found)
+            });
+        }
+        let mut roots = vec![directory.to_path_buf()];
+        if let Some(def_path) = &def_path {
+            let due: Vec<_> = self.pending.keys().cloned().collect();
+            self.refresh_due(due, output)
+                .map_err(|error| (-32603, error.to_string()))?;
+            for root in self.project_roots_for(def_path) {
+                if !roots.contains(&root) && self.projects.contains_key(&root) {
+                    roots.push(root);
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        let mut found = Vec::new();
+        for root in &roots {
+            let Some(state) = self.projects.get(root) else {
+                continue;
+            };
+            let Some(index) = &state.index else {
+                continue;
+            };
+            let proj_def_id = if root == directory {
+                Some(def_id)
+            } else {
+                def_path.as_deref().and_then(|path| {
+                    matching_definition(state, index, path, def_span.start, def_span.end, def_kind)
+                })
+            };
+            let Some(proj_def_id) = proj_def_id else {
+                continue;
+            };
+            for occ in index
+                .occurrences(proj_def_id)
+                .into_iter()
+                .filter(|occ| is_user(&state.project, occ.span))
+                .filter(|occ| include || occ.role != Role::Declaration)
+            {
+                if found.len() >= MAX_LOCATIONS {
+                    break;
+                }
+                let Some(id) = occ.span.source else {
+                    continue;
+                };
+                let file = &state.project.sources[id];
+                if !seen.insert((file.path.clone(), occ.span.start, occ.span.end)) {
+                    continue;
+                }
+                if let Some(range) = state.mappers[id].range(&file.text, occ.span) {
+                    found.push(json!({"uri": self.uri(&file.path), "range": range}));
+                }
+            }
+        }
         Ok(if found.is_empty() {
             Value::Null
         } else {
@@ -1269,101 +1354,239 @@ impl Session {
     }
 
     fn rename(
-        &self,
+        &mut self,
         directory: &Path,
         source_id: usize,
         offset: usize,
         new_name: &str,
+        output: &mut impl Write,
     ) -> RpcResult {
-        let state = &self.projects[directory];
-        let target = rename_target(state, source_id, offset)?;
-        let index = state.index.as_ref().expect("a rename target has an index");
-        let definition = &index.definitions[target.definition];
-        if !is_valid_rename_name(definition.kind, new_name) {
-            return Err(invalid(&format!(
-                "'{new_name}' is not a valid identifier; use letters, digits and '_' and avoid keywords"
-            )));
-        }
-        if new_name == definition.name {
-            return Ok(json!({"changes": {}}));
-        }
-        if definition.kind == SymbolKind::Function {
-            if is_builder_source(&state.project, definition.span)
-                && crate::check::is_builder_operation(new_name)
-            {
-                return Err(failed(format!(
-                    "cannot rename '{}' to '{new_name}' because '{new_name}' is a computation builder operation name",
-                    definition.name
+        let (target_def_id, def_kind, def_name, def_span, def_path) = {
+            let state = &self.projects[directory];
+            let target = rename_target(state, source_id, offset)?;
+            let index = state.index.as_ref().expect("a rename target has an index");
+            let definition = &index.definitions[target.definition];
+            if !is_valid_rename_name(definition.kind, new_name) {
+                return Err(invalid(&format!(
+                    "'{new_name}' is not a valid identifier; use letters, digits and '_' and avoid keywords"
                 )));
             }
-            if is_root_main_source(&state.project, definition.span) && new_name == "main" {
-                return Err(failed(format!(
-                    "cannot rename '{}' to 'main' because 'main' is the program entry point name",
-                    definition.name
-                )));
+            if new_name == definition.name {
+                return Ok(json!({"changes": {}}));
+            }
+            let def_source = definition
+                .span
+                .source
+                .expect("user definitions have a source");
+            (
+                target.definition,
+                definition.kind,
+                definition.name.clone(),
+                definition.span,
+                state.project.sources[def_source].path.clone(),
+            )
+        };
+        let is_local = matches!(def_kind, SymbolKind::Local | SymbolKind::Parameter);
+        let mut roots = vec![directory.to_path_buf()];
+        if !is_local {
+            let due: Vec<_> = self.pending.keys().cloned().collect();
+            self.refresh_due(due, output)
+                .map_err(|error| (-32603, error.to_string()))?;
+            for root in self.project_roots_for(&def_path) {
+                if roots.contains(&root) {
+                    continue;
+                }
+                if self.projects.contains_key(&root) {
+                    roots.push(root);
+                } else if self.good.contains_key(&root) {
+                    return Err(failed(format!(
+                        "cannot rename while project '{}' has errors; fix the errors first",
+                        root.display()
+                    )));
+                }
             }
         }
-        if let Some(kind) = conflict(index, target.definition, new_name) {
-            return Err(failed(format!(
-                "renaming '{}' to '{new_name}' conflicts with {} '{new_name}'; choose another name",
-                definition.name,
-                kind.describe()
-            )));
-        }
-        let spans: Vec<_> = index
-            .occurrences(target.definition)
-            .into_iter()
-            .map(|occurrence| occurrence.span)
-            .filter(|span| is_user(&state.project, *span))
-            .collect();
-        if spans.len() > MAX_LOCATIONS {
-            return Err(failed(
-                "rename would change more than 10000 locations; rename in smaller steps",
-            ));
-        }
-        // C15: renaming a local variable or field that appears in a shorthand pun (`Rec { x }`,
-        // `{ base with x }`, or pattern `Rec { x }`) expands that site so the other side keeps its
-        // original name (`x: x2` when renaming the local, `x2: x` when renaming the field).
-        let edits: Vec<RenameEdit> = spans
-            .into_iter()
-            .map(|span| {
-                if index.is_shorthand_field(span) {
-                    if definition.kind == SymbolKind::Field {
-                        RenameEdit {
-                            span,
-                            replacement: format!("{new_name}: {}", definition.name),
-                            right_offset: Some(new_name.len() + 2),
+        let mut edit_map: BTreeMap<(PathBuf, usize, usize), RenameEdit> = BTreeMap::new();
+        for root in &roots {
+            let Some(proj_state) = self.projects.get(root) else {
+                return Err(failed(format!(
+                    "cannot rename while project '{}' has errors; fix the errors first",
+                    root.display()
+                )));
+            };
+            let Some(proj_index) = proj_state.index.as_ref().filter(|_| {
+                !proj_state
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.severity == Severity::Error)
+            }) else {
+                return Err(failed(if root == directory {
+                    "cannot rename while the project has errors; fix the errors first".to_owned()
+                } else {
+                    format!(
+                        "cannot rename while project '{}' has errors; fix the errors first",
+                        root.display()
+                    )
+                }));
+            };
+            let proj_def_id = if root == directory {
+                Some(target_def_id)
+            } else {
+                matching_definition(
+                    proj_state,
+                    proj_index,
+                    &def_path,
+                    def_span.start,
+                    def_span.end,
+                    def_kind,
+                )
+            };
+            let Some(proj_def_id) = proj_def_id else {
+                continue;
+            };
+            let proj_def = &proj_index.definitions[proj_def_id];
+            if proj_def.kind == SymbolKind::Function {
+                if is_builder_source(&proj_state.project, proj_def.span)
+                    && crate::check::is_builder_operation(new_name)
+                {
+                    return Err(failed(format!(
+                        "cannot rename '{def_name}' to '{new_name}' because '{new_name}' is a computation builder operation name"
+                    )));
+                }
+                if is_root_main_source(&proj_state.project, proj_def.span) && new_name == "main" {
+                    return Err(failed(format!(
+                        "cannot rename '{def_name}' to 'main' because 'main' is the program entry point name"
+                    )));
+                }
+            }
+            if let Some(kind) = conflict(proj_index, proj_def_id, new_name) {
+                return Err(failed(if root == directory {
+                    format!(
+                        "renaming '{def_name}' to '{new_name}' conflicts with {} '{new_name}'; choose another name",
+                        kind.describe()
+                    )
+                } else {
+                    format!(
+                        "renaming '{def_name}' to '{new_name}' conflicts with {} '{new_name}' in '{}'; choose another name",
+                        kind.describe(),
+                        root.display()
+                    )
+                }));
+            }
+            // C15: renaming a local variable or field that appears in a shorthand pun (`Rec { x }`,
+            // `{ base with x }`, or pattern `Rec { x }`) expands that site so the other side keeps
+            // its original name (`x: x2` when renaming the local, `x2: x` when renaming the field).
+            for occurrence in proj_index.occurrences(proj_def_id) {
+                if !is_user(&proj_state.project, occurrence.span) {
+                    continue;
+                }
+                let id = occurrence
+                    .span
+                    .source
+                    .expect("occurrences carry their source");
+                let path = proj_state.project.sources[id].path.clone();
+                let key = (path.clone(), occurrence.span.start, occurrence.span.end);
+                edit_map.entry(key).or_insert_with(|| {
+                    if proj_index.is_shorthand_field(occurrence.span) {
+                        if def_kind == SymbolKind::Field {
+                            RenameEdit {
+                                path,
+                                start: occurrence.span.start,
+                                end: occurrence.span.end,
+                                replacement: format!("{new_name}: {def_name}"),
+                                right_offset: Some(new_name.len() + 2),
+                            }
+                        } else {
+                            RenameEdit {
+                                path,
+                                start: occurrence.span.start,
+                                end: occurrence.span.end,
+                                replacement: format!("{def_name}: {new_name}"),
+                                right_offset: Some(def_name.len() + 2),
+                            }
                         }
                     } else {
                         RenameEdit {
-                            span,
-                            replacement: format!("{}: {new_name}", definition.name),
-                            right_offset: Some(definition.name.len() + 2),
+                            path,
+                            start: occurrence.span.start,
+                            end: occurrence.span.end,
+                            replacement: new_name.to_owned(),
+                            right_offset: None,
                         }
                     }
-                } else {
-                    RenameEdit {
-                        span,
-                        replacement: new_name.to_owned(),
-                        right_offset: None,
-                    }
-                }
-            })
+                });
+            }
+            if edit_map.len() > MAX_LOCATIONS {
+                return Err(failed(
+                    "rename would change more than 10000 locations; rename in smaller steps",
+                ));
+            }
+        }
+        let edits: Vec<RenameEdit> = edit_map.into_values().collect();
+        let mut overlays: BTreeMap<PathBuf, String> = self
+            .buffers
+            .iter()
+            .map(|(path, buffer)| (path.clone(), buffer.text.clone()))
             .collect();
-        self.verify_edits(directory, state, &edits)
-            .map_err(|detail| {
-                failed(format!(
-                    "rename would change the meaning of the program ({detail}); choose another name or rename manually"
-                ))
-            })?;
+        let mut edits_by_path: BTreeMap<&Path, Vec<&RenameEdit>> = BTreeMap::new();
+        for edit in &edits {
+            edits_by_path
+                .entry(edit.path.as_path())
+                .or_default()
+                .push(edit);
+        }
+        for (path, file_edits) in &edits_by_path {
+            let mut text = self
+                .buffers
+                .get(*path)
+                .map(|buffer| buffer.text.clone())
+                .or_else(|| {
+                    roots.iter().find_map(|root| {
+                        self.projects
+                            .get(root)?
+                            .project
+                            .sources
+                            .iter()
+                            .find_map(|source| (source.path == *path).then(|| source.text.clone()))
+                    })
+                })
+                .ok_or_else(|| (-32603, "cannot read a renamed file".into()))?;
+            for edit in file_edits.iter().rev() {
+                text.replace_range(edit.start..edit.end, &edit.replacement);
+            }
+            overlays.insert((*path).to_owned(), text);
+        }
+        for root in &roots {
+            let proj_state = &self.projects[root];
+            self.verify_edits(root, proj_state, &overlays, &edits_by_path)
+                .map_err(|detail| {
+                    failed(if root == directory {
+                        format!(
+                            "rename would change the meaning of the program ({detail}); choose another name or rename manually"
+                        )
+                    } else {
+                        format!(
+                            "rename would change the meaning of the program in '{}' ({detail}); choose another name or rename manually",
+                            root.display()
+                        )
+                    })
+                })?;
+        }
         let mut changes = serde_json::Map::new();
         for edit in edits {
-            let id = edit.span.source.expect("occurrences carry their source");
-            let file = &state.project.sources[id];
-            let (Some(uri), Some(range)) = (
-                self.uri(&file.path),
-                state.mappers[id].range(&file.text, edit.span),
-            ) else {
+            let range = roots.iter().find_map(|root| {
+                let proj_state = self.projects.get(root)?;
+                let id = proj_state
+                    .project
+                    .sources
+                    .iter()
+                    .position(|source| source.path == edit.path)?;
+                proj_state.mappers[id].range(
+                    &proj_state.project.sources[id].text,
+                    Span::new(edit.start, edit.end),
+                )
+            });
+            let (Some(uri), Some(range)) = (self.uri(&edit.path), range) else {
                 return Err((-32603, "cannot address a renamed location".into()));
             };
             if let Value::Array(file_edits) = changes.entry(uri).or_insert_with(|| json!([])) {
@@ -1379,33 +1602,14 @@ impl Session {
         &self,
         directory: &Path,
         state: &ProjectState,
-        edits: &[RenameEdit],
+        overlays: &BTreeMap<PathBuf, String>,
+        edits_by_path: &BTreeMap<&Path, Vec<&RenameEdit>>,
     ) -> Result<(), String> {
         let index = state
             .index
             .as_ref()
             .expect("verified edits start from an index");
-        let mut overlays: BTreeMap<PathBuf, String> = self
-            .buffers
-            .iter()
-            .map(|(path, buffer)| (path.clone(), buffer.text.clone()))
-            .collect();
-        let mut edited: BTreeMap<usize, Vec<&RenameEdit>> = BTreeMap::new();
-        for edit in edits {
-            edited
-                .entry(edit.span.source.expect("occurrences carry their source"))
-                .or_default()
-                .push(edit);
-        }
-        for (source, file_edits) in &edited {
-            let file = &state.project.sources[*source];
-            let mut text = file.text.clone();
-            for edit in file_edits.iter().rev() {
-                text.replace_range(edit.span.start..edit.span.end, &edit.replacement);
-            }
-            overlays.insert(file.path.clone(), text);
-        }
-        let project = Project::load_for_editor(directory, &overlays)
+        let project = Project::load_for_editor(directory, overlays)
             .map_err(|error| format!("{}: {}", error.diagnostic.code, error.diagnostic.message))?;
         let (renamed, diagnostics, _, _) = analyze(&project);
         let describe =
@@ -1446,19 +1650,18 @@ impl Session {
             .collect();
         let place_span = |span: Span, is_field: bool| -> Option<(usize, usize)> {
             let source = span.source?;
-            let id = *new_ids.get(state.project.sources.get(source)?.path.as_path())?;
-            let file_edits = edited.get(&source).map(Vec::as_slice).unwrap_or(&[]);
+            let path = state.project.sources.get(source)?.path.as_path();
+            let id = *new_ids.get(path)?;
+            let file_edits = edits_by_path.get(path).map(Vec::as_slice).unwrap_or(&[]);
             let shift: isize = file_edits
                 .iter()
-                .filter(|edit| edit.span.end <= span.start)
-                .map(|edit| {
-                    edit.replacement.len() as isize - (edit.span.end - edit.span.start) as isize
-                })
+                .filter(|edit| edit.end <= span.start)
+                .map(|edit| edit.replacement.len() as isize - (edit.end - edit.start) as isize)
                 .sum();
             let inner: usize = if !is_field {
                 file_edits
                     .iter()
-                    .find(|edit| edit.span.start == span.start && edit.span.end == span.end)
+                    .find(|edit| edit.start == span.start && edit.end == span.end)
                     .and_then(|edit| edit.right_offset)
                     .unwrap_or(0)
             } else {
@@ -2223,9 +2426,32 @@ fn add_function_heads_subset(
 }
 
 struct RenameEdit {
-    span: Span,
+    path: PathBuf,
+    start: usize,
+    end: usize,
     replacement: String,
     right_offset: Option<usize>,
+}
+
+fn matching_definition(
+    state: &ProjectState,
+    index: &SemanticIndex,
+    def_path: &Path,
+    def_start: usize,
+    def_end: usize,
+    def_kind: SymbolKind,
+) -> Option<usize> {
+    let source = state
+        .project
+        .sources
+        .iter()
+        .position(|source| source.path == def_path)?;
+    index.definitions.iter().position(|def| {
+        def.span.source == Some(source)
+            && def.span.start == def_start
+            && def.span.end == def_end
+            && def.kind == def_kind
+    })
 }
 
 fn is_identifier(name: &str) -> bool {
@@ -5169,5 +5395,34 @@ mod tests {
         let same = StaleMap::new("same", "same");
         assert_eq!(same.forward(4), Some(4));
         assert_eq!(same.backward(2), Some(2));
+    }
+
+    #[test]
+    fn project_roots_for_returns_only_own_root_without_dependents() {
+        let base = std::env::temp_dir().join(format!(
+            "tsuzuri-lsp-roots-for-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let alpha = base.join("alpha");
+        let beta = base.join("beta");
+        std::fs::create_dir_all(&alpha).unwrap();
+        std::fs::create_dir_all(&beta).unwrap();
+        std::fs::write(alpha.join("Main.tz"), "def a :: i64 = 1\n").unwrap();
+        std::fs::write(beta.join("Main.tz"), "def b :: i64 = 2\n").unwrap();
+        let alpha = alpha.canonicalize().unwrap();
+        let beta = beta.canonicalize().unwrap();
+        let mut session = Session::default();
+        session
+            .client_roots
+            .push(ClientRoot::new(&file_uri(&alpha).unwrap()).unwrap());
+        session
+            .client_roots
+            .push(ClientRoot::new(&file_uri(&beta).unwrap()).unwrap());
+        session.refresh(&alpha, &mut Vec::new()).unwrap();
+        session.refresh(&beta, &mut Vec::new()).unwrap();
+        let roots = session.project_roots_for(&alpha.join("Main.tz"));
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(roots, vec![alpha]);
     }
 }
