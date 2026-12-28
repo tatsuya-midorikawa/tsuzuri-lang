@@ -350,7 +350,7 @@ pub(in crate::check) fn specialize_saving(
             !function.type_parameters.is_empty()
                 && function.origin.module == ModuleOrigin::User
                 && !function.module.starts_with('$')
-                && (function.origin.provenance == Provenance::User
+                && (function.origin.user_written_body
                     || (!function.contracts.is_empty() && function.origin.test.is_none()))
         })
         .map(|(id, function)| {

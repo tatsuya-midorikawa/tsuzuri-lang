@@ -329,8 +329,10 @@ fn std_table_file_lists_the_88_functions() {
     // E25 added `Net.accept_ctx`, `Net.bind_with`, `Net.connect_ctx`, `Net.read_ctx`,
     // `Net.read_into_ctx`, `Net.recv_from_ctx`, `Net.set_keepalive`, `Net.with_listener_with`,
     // `Net.write_ctx`, and `Net.write_slice_ctx`; E23 added the 2 vectored TCP writers and 22
-    // Unix domain socket operations; E26 added `Net.send_file` and `Net.send_file_unix`.
-    assert_eq!(lines.len(), 158);
+    // Unix domain socket operations; E26 added `Net.send_file` and `Net.send_file_unix`;
+    // GC93 added `Gpu.map2`, `Gpu.map2_relaxed`, `Gpu.reduce`, `Gpu.reduce_relaxed`,
+    // `Gpu.matmul`, and `Gpu.matmul_relaxed`.
+    assert_eq!(lines.len(), 164);
     let derived: Vec<String> = corpus_table()
         .into_iter()
         .map(|(name, set)| {
@@ -969,5 +971,129 @@ fn audit_reports_link_attribute_without_changing_unannotated_externs() {
         json.contains("\"name\":\"c_abs\",\"symbol\":\"abs\",\"path\":\"Main.tz\",\"line\":6,\"column\":18,\"trusted\":true,\"properties\":[],\"used\":1}"),
         "{json}"
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn gc93_gpu_device_ops_require_gpu_and_main_thread_after_requires_time() {
+    let root = scratch("gc93-gpu-time");
+    write(
+        &root,
+        "greduce/Tsuzuri.toml",
+        "[package]\nname = \"greduce\"\nversion = \"0.1.0\"\nnamespace = \"Greduce\"\n",
+    );
+    write(
+        &root,
+        "greduce/K.tz",
+        "namespace Greduce\n\n\
+         def total :: ref Gpu.Device -> ref Gpu.Buffer<i32> -> i32 = \\d b -> Gpu.reduce d 0 (\\x y -> x + y) b\n\n\
+         def add :: ref Gpu.Device -> ref Gpu.Buffer<i32> -> Gpu.Buffer<i32> = \\d b -> Gpu.map2 d (\\x y -> x + y) b b\n\n\
+         def product :: ref Gpu.Device -> ref Gpu.Buffer<f32> -> Gpu.Buffer<f32> = \\d b -> Gpu.matmul d 1 1 1 b b\n",
+    );
+    let audit_gpu = tsuzuri(&["audit", "greduce"], &root);
+    assert!(
+        audit_gpu.status.success(),
+        "{}",
+        String::from_utf8_lossy(&audit_gpu.stderr)
+    );
+    let gpu_text = String::from_utf8_lossy(&audit_gpu.stdout);
+    assert!(gpu_text.contains("  used: gpu\n"), "{gpu_text}");
+    assert!(gpu_text.contains("    gpu: 3 sites\n"), "{gpu_text}");
+    assert!(gpu_text.contains("K.tz:3:"), "{gpu_text}");
+    assert!(gpu_text.contains("K.tz:5:"), "{gpu_text}");
+    assert!(gpu_text.contains("K.tz:7:"), "{gpu_text}");
+
+    for (name, backend) in [
+        ("app-metal", "Gpu.Backend.Metal"),
+        ("app-cpu", "Gpu.Backend.CpuReference"),
+    ] {
+        write(
+            &root,
+            &format!("{name}/Tsuzuri.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n\
+             [dependencies]\ngreduce = { path = \"../greduce\", capabilities = [] }\n\n\
+             [capabilities]\nallow = [\"gpu\"]\n",
+        );
+        write(
+            &root,
+            &format!("{name}/Main.tz"),
+            &format!(
+                "def main :: unit -> i32 = \\() ->\n\
+                 \x20   let _d = Gpu.request {backend}\n\
+                 \x20   0\n"
+            ),
+        );
+        let check = tsuzuri(&["check", name], &root);
+        assert!(!check.status.success(), "{name} should fail E1036");
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert_eq!(
+            stderr.matches("error[E1036]").count(),
+            3,
+            "{name}:\n{stderr}"
+        );
+    }
+
+    write(
+        &root,
+        "tick/Tsuzuri.toml",
+        "[package]\nname = \"tick\"\nversion = \"0.1.0\"\nnamespace = \"Tick\"\n",
+    );
+    write(
+        &root,
+        "tick/K.tz",
+        "namespace Tick\n\n\
+         def later :: i64 -> unit = \\ns -> MainThread.after ns (Owned.function (\\() -> ()))\n\n\
+         def other :: i64 -> unit = \\ns ->\n\
+         \x20   let _t = Time.after_func ns (Owned.function (\\() -> ()))\n\
+         \x20   ()\n",
+    );
+    let audit_tick = tsuzuri(&["audit", "tick"], &root);
+    assert!(
+        audit_tick.status.success(),
+        "{}",
+        String::from_utf8_lossy(&audit_tick.stderr)
+    );
+    let tick_text = String::from_utf8_lossy(&audit_tick.stdout);
+    assert!(tick_text.contains("    time: 2 sites\n"), "{tick_text}");
+    assert!(
+        tick_text.contains("K.tz:3:") && tick_text.contains("MainThread.after"),
+        "{tick_text}"
+    );
+    assert!(
+        tick_text.contains("K.tz:6:") && tick_text.contains("Time.after_func"),
+        "{tick_text}"
+    );
+
+    write(
+        &root,
+        "tick-app/Tsuzuri.toml",
+        "[package]\nname = \"tick-app\"\nversion = \"0.1.0\"\n\n\
+         [dependencies]\ntick = { path = \"../tick\", capabilities = [] }\n\n\
+         [capabilities]\nallow = [\"time\"]\n",
+    );
+    write(&root, "tick-app/Main.tz", MAIN);
+    let tick_check = tsuzuri(&["check", "tick-app"], &root);
+    assert!(!tick_check.status.success());
+    let tick_err = String::from_utf8_lossy(&tick_check.stderr);
+    assert_eq!(tick_err.matches("error[E1036]").count(), 2, "{tick_err}");
+
+    write(
+        &root,
+        "postonly/Tsuzuri.toml",
+        "[package]\nname = \"postonly\"\nversion = \"0.1.0\"\nnamespace = \"Postonly\"\n",
+    );
+    write(
+        &root,
+        "postonly/K.tz",
+        "namespace Postonly\n\ndef send :: unit -> unit = \\() -> MainThread.post (Owned.function (\\() -> ()))\n",
+    );
+    let audit_post = tsuzuri(&["audit", "postonly"], &root);
+    assert!(
+        audit_post.status.success(),
+        "{}",
+        String::from_utf8_lossy(&audit_post.stderr)
+    );
+    let post_text = String::from_utf8_lossy(&audit_post.stdout);
+    assert!(post_text.contains("  used: none\n"), "{post_text}");
     let _ = std::fs::remove_dir_all(root);
 }

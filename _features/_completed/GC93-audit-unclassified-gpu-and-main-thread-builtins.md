@@ -10,7 +10,7 @@
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | E15・F09・NC13・M09・PR49 |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（コンパイラのすべての組み込み関数の表の比較と、権限の使い方の列挙で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Gpu.map2`・`Gpu.reduce`・`Gpu.matmul` と `_relaxed` に `gpu`、`MainThread.after` に `time` の権限を求める |
 | 影響 | `tsuzuri audit`、権限の検査（`check`・`build`・`run`・`test`・`bench` の `E1036`）。最適化レベルには関係しない |
@@ -91,14 +91,24 @@ def plain :: i64 -> i64 = \n -> n
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri audit greduce` が `used: gpu` と 3 つの地点（`K.tz` の 3・5・7 行目）を報告する。`capabilities = []` の依存にすると、`Gpu.Backend.Metal` でも `Gpu.CpuReference` でも `E1036` が 3 つ出る。
-- [ ] `tsuzuri audit tick` が `time: 2 sites`（3 行目の `MainThread.after` と 6 行目の `Time.after_func`）を報告し、`capabilities = []` の依存では両方が `E1036` になる。`MainThread.post` だけのパッケージは `used: none` のままである。
-- [ ] `tsuzuri audit lib` とその `.tzlib` が、`not analysed: 1 generic function without an instance` を表示する。`log` を呼ぶアプリケーションの `tsuzuri audit app` では、`lib` にこの行が出ない。
-- [ ] 使われない既定のメソッドだけのパッケージと、型引数を持つ instance のメソッドだけのパッケージでも、同じ行が出る。どちらでも、JSON の `"declared"` の数は今と同じである。
-- [ ] `primitive` から `MainThread.after` の行を消すと、手順 3 の単体テストが失敗する。
-- [ ] `cargo test --locked --lib capabilities::` と、`cargo nextest run --locked` で `capabilities` と `audit` の統合テストが通る。
+- [x] `tsuzuri audit greduce` が `used: gpu` と 3 つの地点（`K.tz` の 3・5・7 行目）を報告する。`capabilities = []` の依存にすると、`Gpu.Backend.Metal` でも `Gpu.CpuReference` でも `E1036` が 3 つ出る。
+- [x] `tsuzuri audit tick` が `time: 2 sites`（3 行目の `MainThread.after` と 6 行目の `Time.after_func`）を報告し、`capabilities = []` の依存では両方が `E1036` になる。`MainThread.post` だけのパッケージは `used: none` のままである。
+- [x] `tsuzuri audit lib` とその `.tzlib` が、`not analysed: 1 generic function without an instance` を表示する。`log` を呼ぶアプリケーションの `tsuzuri audit app` では、`lib` にこの行が出ない。
+- [x] 使われない既定のメソッドだけのパッケージと、型引数を持つ instance のメソッドだけのパッケージでも、同じ行が出る。どちらでも、JSON の `"declared"` の数は今と同じである。
+- [x] `primitive` から `MainThread.after` の行を消すと、手順 3 の単体テストが失敗する。
+- [x] `cargo test --locked --lib capabilities::` と、`cargo nextest run --locked` で `capabilities` と `audit` の統合テストが通る。
 
 ## 対象外
 
 - 特殊化されていないジェネリック関数の権限を調べること。型引数で決まる instance の呼び出し先が分からないので、数だけを表示する。
 - `ObjC`・`Com` の組み込み関数の分類。`ffi` は、それらが使う `extern` の宣言から決まる。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - A: `src/capabilities.rs` の `explicit` で `Gpu.` 接頭辞を `crate::gpu_devices::DEVICE_FORMS` の `public_name` と照合するよう統一し、`Gpu.map2`・`Gpu.reduce`・`Gpu.matmul` および `_relaxed` の 6 関数を `gpu` 権限へ分類。
+  - B: `src/capabilities.rs` の `primitive` の `Time` 腕に `MainThread.after` を追加。単体テスト `every_private_builtin_is_classified` を拡張し、`builtin_facts(builtin).effect.is_some()` の全公開組み込み関数が `primitive` か明示的な無権限リスト（19 モジュールと `MainThread.post`・`MainThread.is_current`）のちょうど一方へ属することを検証。
+  - C: `src/polymorph/specializer.rs` の `generic_entries` 収集条件を `function.origin.user_written_body` に拡張し、ユーザー記述のクラス既定メソッドとジェネリックインスタンスメソッドも保持。`src/capabilities.rs` で `Declared.not_analysed` を追加して特殊化されなかったジェネリック関数・メソッドをパッケージごとに集計し、`render_text`（`denied:` の直前に `  not analysed: N generic function(s) without an instance`）と `render_json`（`package` 行末尾に `"not_analysed":N`）へ出力（0 件時は省略、`effects.declared` と終了コードは不変）。
+- テスト・文書: `tests/fixtures/capabilities/std-table.txt`（158 → 164 行）、`tests/capabilities.rs`（`std_table_file_lists_the_88_functions` 更新と `gc93_gpu_device_ops_require_gpu_and_main_thread_after_requires_time` 追加）、`tests/audit.rs`（`gc93_audit_reports_unanalysed_generic_functions_and_methods` 追加）、`docs/language/01-overview-and-declarations.md` 更新（`docs/language.md` の再生成および `tsuzuri-docs` 同期は後続統合時に実施）。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked --lib capabilities::`（5/5 通過）、`cargo nextest run --locked --test suite_types -E 'test(/^capabilities::/) | test(/^audit::/)'`（31/31 通過）。
+- 変更ファイル: `src/capabilities.rs`, `src/polymorph/specializer.rs`, `tests/fixtures/capabilities/std-table.txt`, `tests/capabilities.rs`, `tests/audit.rs`, `docs/language/01-overview-and-declarations.md`, `_features/_completed/GC93-audit-unclassified-gpu-and-main-thread-builtins.md`。
