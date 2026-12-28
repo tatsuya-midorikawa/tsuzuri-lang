@@ -1104,7 +1104,7 @@ let (order, rng) = RandomTensor.permutation 100 rng                // Tensor<i64
 - `NdOptions.axes` に同じ軸を 2 回書くと `RepeatedAxis` です（NumPy は 2 回変換します）。`axes` が `Maybe.None` で `shape` が k 個なら、最後の k 軸を変換します。
 - `Fft.Plan<'a>` は 1 つの長さと向き（`Fft.Direction.Direct`・`Inverse`）の回転因子・置換・Bluestein のフィルターを持つ不変のオペークレコードです。隠れたキャッシュはなく、1 つの計画を複数のスレッドが共有借用で同時に使えます。`exec` は最後の軸を変換した新しいテンソルを返し、`exec_into plan input work output`（長さ `n` の入力と出力）・`exec_mut plan work data`（`n` 個ずつが 1 本の線）は排他スライスへ書き込み、ヒープを確保しません。`work` は `plan_work_len plan` 個以上が要り、呼び出しの後の中身は未規定です。
 - `ref mut` を取る `exec_into`・`exec_mut` と `*_parallel` 以外は `pure def` です。
-- `fwd_parallel`・`inv_parallel`（最後の軸のバッチ）と `fwd2_parallel`・`inv2_parallel`（最後の 2 軸）は、16384 要素以上を 1 チャンクとして `Parallel.for_each_chunk_with` で線を分け合います。各線の計算は直列版と同じなので結果はビットまで同じで、スレッドのない WebAssembly では逐次に実行します。
+- `fwd_parallel`・`inv_parallel`（最後の軸のバッチ）と `fwd2_parallel`・`inv2_parallel`（最後の 2 軸）は、16384 要素以上を 1 チャンクとして `Parallel.for_each_chunk_with` で線を分け合います。各線の計算は直列版と同じなので結果はビットまで同じで、スレッドのない WebAssembly では逐次に実行します。エラーの値も直列版と同じです。
 - カーネルの方針（基数 4、混合基数、畳み込み長）と並列版の実測は [benchmarks.md](benchmarks.md#fft-の変換の核と並列バッチnc092026-11-28) にあります。SIMD・GPU カーネル、外部の FFTW／vDSP への接続、窓関数・STFT はありません。
 
 ### Polynomial

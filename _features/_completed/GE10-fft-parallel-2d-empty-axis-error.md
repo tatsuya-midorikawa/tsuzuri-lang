@@ -10,7 +10,7 @@
 | 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | [NC09](_completed/NC09-fft-and-polynomial.md)（直列版と並列版を追加した）, [GD52](_completed/GD52-fft-real-transforms-empty-axes.md)（実数の変換の 0 除算と、`c2r`・`h2r` が `EmptyAxis` の代わりに返す `InvalidLength (-2)` を直す）, [GD55](GD55-fft-huge-plan-length-and-real-transform-overflow.md)（計画の長さの無限ループと、実数の変換のオーバーフローを直す） |
 | 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（並列版の結果が直列版と同じだとする文書とテストに合わせる修正。直列版の値、受理するプログラム、公開する型は変えない） |
 | 影響 | 最後の 2 軸の長さがどちらも 0 の複素数のテンソルを `fwd2_parallel`・`inv2_parallel` に渡し、エラーの軸番号を使うか、直列版の結果と `==` で比べるプログラム |
@@ -121,15 +121,31 @@ let cex_fwd2_err_order () : Lemma (fwd2_err 0 0 == Some 0 /\ fwd2_parallel_err 0
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`-O0`・`-O3` と `-O0 --backend fast` で、標準エラー出力の 1 行目と 2 行目に `Error axis 0 has no elements to transform`、3 行目に `true` を書き、標準出力は空のまま終了コード 0 で終わる。
-- [ ] 上の表のすべての形で、`Fft.fwd2_parallel v == Fft.fwd2 v` と `Fft.inv2_parallel v == Fft.inv2 v` が成り立つ。`fwd2`・`inv2` の列の値は変わらない。
-- [ ] `cargo nextest run --locked --test suite_numeric fft::` が通る。
-- [ ] `cargo build` の後の `node tests/features.mjs target/debug/tsuzuri fft` が、足した `error_codes` の 2 件を含めて通る。
-- [ ] `target/debug/tsuzuri test --doc std --filter Fft` が通る。
-- [ ] `node scripts/gen-docs.mjs --check` が通り、`tsuzuri-docs` で `node scripts/check-docs.mjs docs/stdlib/numeric/fft.md`（`TSUZURI_BIN` と `TSUZURI_REPO` を指定）が通る。
+- [x] 再現プログラムが、`-O0`・`-O3` と `-O0 --backend fast` で、標準エラー出力の 1 行目と 2 行目に `Error axis 0 has no elements to transform`、3 行目に `true` を書き、標準出力は空のまま終了コード 0 で終わる。
+- [x] 上の表のすべての形で、`Fft.fwd2_parallel v == Fft.fwd2 v` と `Fft.inv2_parallel v == Fft.inv2 v` が成り立つ。`fwd2`・`inv2` の列の値は変わらない。
+- [x] `cargo nextest run --locked --test suite_numeric fft::` が通る。
+- [x] `cargo build` の後の `node tests/features.mjs target/debug/tsuzuri fft` が、足した `error_codes` の 2 件を含めて通る。
+- [x] `target/debug/tsuzuri test --doc std --filter Fft` が通る。
+- [ ] `node scripts/gen-docs.mjs --check` が通り、`tsuzuri-docs` で `node scripts/check-docs.mjs docs/stdlib/numeric/fft.md`（`TSUZURI_BIN` と `TSUZURI_REPO` を指定）が通る。（`gen-docs.mjs` はバッチトレイン統合時に実行予定、`tsuzuri-docs` は同期対象として報告）
 
 ## 対象外
 
 - 実数・エルミートの変換が長さ 0 の軸で 0 除算のトラップになることと、`c2r`・`h2r` が `InvalidLength (-2)` を返すこと（[GD52](_completed/GD52-fft-real-transforms-empty-axes.md)）。
 - 計画の長さが大きいときの無限ループと、`r2c`・`c2r` の途中の値のオーバーフロー（[GD55](GD55-fft-huge-plan-length-and-real-transform-overflow.md)）。
 - 2 つ以上の変換軸が空のときに、直列版の `fwd2`・`fwdn_with` などが報告する軸の選び方。今の値を変えません。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `std/Fft.tz` の `parallel_2d` で `shape[rank - 2] == 0` を `shape[rank - 1] == 0` より先に検査するよう順序を入れ替え、直列版（`resolve_nd` の `[-2, -1]`）と同じ軸番号の `EmptyAxis` を返すようにした。
+  - `tests/fft.rs` の `parallel_transforms_give_the_bits_of_the_serial_ones` に `[0, 0]`・`[3, 0, 0]` の `EmptyAxis` 検査と表の全形での `fwd2_parallel == fwd2`・`inv2_parallel == inv2` 比較を追加した。
+  - `tests/fixtures/fft/Main.tz` と `tests/fft-polynomial-cases.mjs` の `error_codes` に `which == 8`（`fwd2_parallel [0, 0]`）・`which == 9`（`inv2_parallel [0, 0]`）を追加し、native/WASM の `-O0`/`-O3` で `EmptyAxis 0`（コード `100`）を検証するようにした。
+  - `docs/language/05-control-and-expressions.md` の `Fft` 並列版の記述に「エラーの値も直列版と同じです。」を追記した（`docs/language.md` の再生成はトレイン統合時）。
+- 検証:
+  - 再現プログラム: `-O0`・`-O3`・`-O0 --backend fast` でいずれも標準エラー出力に `Error axis 0 has no elements to transform` × 2 と `true`、標準出力空・終了コード 0 を確認。
+  - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+  - `cargo nextest run --locked --test suite_numeric fft::` — 11 passed, 0 failed。
+  - `node tests/features.mjs target/debug/tsuzuri fft` — `fft: native/WASM at O0/O3 passed`, `features: 214 cases passed`。
+  - `target/debug/tsuzuri test --doc std --filter Fft` — 48 passed, 0 failed。
+- 変更ファイル: `std/Fft.tz`, `tests/fft.rs`, `tests/fixtures/fft/Main.tz`, `tests/fft-polynomial-cases.mjs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GE10-fft-parallel-2d-empty-axis-error.md`。
+- `tsuzuri-docs` 要更新: `docs/stdlib/numeric/fft.md`（並列版の段落に「エラーの値も直列版と同じです」を追記）。
