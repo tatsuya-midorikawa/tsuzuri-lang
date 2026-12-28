@@ -178,6 +178,10 @@ export const matchCases = [
   { pattern: "(a*?)*", js: "()", input: "aaa" },
   { pattern: "((?:a|b*?)+)", js: "(ab|)", input: "abb" },
   { pattern: "((?:a|b*?)*)", js: "(ab|)", input: "abb" },
+  // PR89: capture stops at the match end while still inspecting the next scalar for $, (?m)$, and \b.
+  { pattern: "(?m)(a+?)$", js: `(a+?)${EOL}`, input: "aa\nb" },
+  { pattern: "(\\w+?)\\b", js: `(${W}+?)${B}`, input: "aa b" },
+  { pattern: "(a+?)(b|$)", input: "aab" },
 ];
 
 // Rejected and accepted patterns: [pattern, kind or null, offset, message]. `repeat` builds a pattern from
@@ -508,6 +512,12 @@ function suiteCases(v8) {
   })));
   cases.push(v8("fold_orbit_hash", [], foldOrbitHash));
   linearCases.forEach((_, which) => cases.push(["linear", [BigInt(which)], 1]));
+  // PR89: long matches that trigger save-log compaction repeatedly.
+  [
+    [[0, 20000], [19990, 19993], [19994, 19999]],
+    [[0, 3000], [2997, 2998], [2998, 2999], [2999, 3000]],
+    [[0, 6000], [5998, 5999], [5997, 5998], [5999, 6000]],
+  ].forEach((expected, which) => cases.push(["compact_captures", [BigInt(which)], hashRanges(expected)]));
   return cases;
 }
 
