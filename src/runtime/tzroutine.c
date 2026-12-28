@@ -793,6 +793,8 @@ struct tzr_g {
     uint32_t held_count, held_capacity;
     tzr_m *lockedm;     /* the M that it stays on (TZ08: a callback, Routine.with_locked_thread) */
     uint32_t locks;     /* how many locks to its M it holds; the last unlock lets it move */
+    tzr_scope boundary_scope; /* PR99: reusable inline scope for non-nested tsuzuri_tz_scope_enter */
+    uint8_t boundary_scope_used;
 #if !defined(_WIN32)
     tzr_slab *slab;     /* 2 MiB slab owning this small/medium stack slot, or NULL */
     uint32_t slab_slot;
@@ -1206,6 +1208,14 @@ static void tzr_globrunqput(tzr_g *g) {
     atomic_fetch_add(&tzr_sched.runq_size, 1);
 }
 
+static void tzr_globrunqput_batch(tzr_g *head, tzr_g *tail, uint64_t count) {
+    tail->link = NULL;
+    if (tzr_sched.runq_tail) tzr_sched.runq_tail->link = head;
+    else tzr_sched.runq_head = head;
+    tzr_sched.runq_tail = tail;
+    atomic_fetch_add(&tzr_sched.runq_size, (int64_t)count);
+}
+
 static tzr_g *tzr_globrunqget(tzr_p *p, int max);
 
 static void tzr_runqput_slow(tzr_p *p, tzr_g *g, uint32_t head, uint32_t tail) {
@@ -1238,6 +1248,22 @@ static void tzr_runqput(tzr_p *p, tzr_g *g, int next) {
         return;
     }
     tzr_runqput_slow(p, g, head, tail);
+}
+
+static void tzr_runqput_batch(tzr_p *p, tzr_g *const *batch, uint64_t count) {
+    if (count == 0) return;
+    uint32_t head = atomic_load_explicit(&p->head, memory_order_acquire);
+    uint32_t tail = atomic_load_explicit(&p->tail, memory_order_relaxed);
+    if ((uint64_t)(tail - head) + count <= TZR_RUNQ) {
+        for (uint64_t i = 0; i < count; i++) {
+            atomic_store_explicit(&p->runq[(tail + (uint32_t)i) % TZR_RUNQ], batch[i], memory_order_relaxed);
+        }
+        atomic_store_explicit(&p->tail, tail + (uint32_t)count, memory_order_release);
+        return;
+    }
+    for (uint64_t i = 0; i < count; i++) {
+        tzr_runqput(p, batch[i], 0);
+    }
 }
 
 static tzr_g *tzr_runnext_take(tzr_p *p) {
@@ -1441,6 +1467,83 @@ static void tzr_wakep(void) {
     int expected = 0;
     if (atomic_load(&tzr_sched.nmspinning) != 0 || !atomic_compare_exchange_strong(&tzr_sched.nmspinning, &expected, 1)) return;
     tzr_startm(NULL, 1);
+}
+
+/* PR99: pops up to `min(need - nmspinning, npidle, TZR_WAKE_BATCH)` idle P/M pairs under
+ * tzr_sched.lock (held on entry and exit) so a multi-task burst wakes idle cores in parallel
+ * instead of chaining serial `tzr_wakep` hops. Caller calls `tzr_wakep_n_finish` after unlock. */
+#define TZR_WAKE_BATCH 64
+
+static void tzr_wakep_n_locked(
+    int need,
+    tzr_m **wake,
+    int *nwake,
+    tzr_m **new_ms,
+    int *nnew
+) {
+    int w = 0, c = 0;
+    int already_spinning = atomic_load_explicit(&tzr_sched.nmspinning, memory_order_relaxed);
+    need -= already_spinning;
+    int idle = atomic_load_explicit(&tzr_sched.npidle, memory_order_relaxed);
+    if (need > idle) need = idle;
+    if (need > TZR_WAKE_BATCH) need = TZR_WAKE_BATCH;
+    if (need <= 0) {
+        *nwake = 0;
+        *nnew = 0;
+        return;
+    }
+    for (int i = 0; i < need; i++) {
+        tzr_p *p = tzr_pidleget();
+        if (p == NULL) break;
+        tzr_m *m = tzr_sched.midle;
+        if (m) {
+            tzr_sched.midle = m->link;
+            tzr_sched.nmidle--;
+            m->nextp = p;
+            m->spinning = 1;
+            wake[w++] = m;
+        } else {
+            m = calloc(1, sizeof *m);
+            if (m == NULL) tzr_fatal("out of memory starting a scheduler thread");
+            tzr_note_init(&m->park);
+            m->nextp = p;
+            m->spinning = 1;
+            m->rand = tzr_seed(m);
+            tzr_sched.mcount++;
+#if defined(TZR_TEST_INTROSPECTION) && !defined(TZR_ASYNC)
+            atomic_store_explicit(&m->all_next, atomic_load_explicit(&tzr_sched.allm, memory_order_relaxed), memory_order_relaxed);
+            atomic_store_explicit(&tzr_sched.allm, m, memory_order_release); /* tzr_sched.lock is held */
+#endif
+            new_ms[c++] = m;
+        }
+    }
+    if (w + c > 0) {
+        atomic_fetch_add(&tzr_sched.nmspinning, w + c);
+    }
+    *nwake = w;
+    *nnew = c;
+}
+
+static void tzr_wakep_n_finish(tzr_m *const *wake, int nwake, tzr_m *const *new_ms, int nnew) {
+    for (int i = 0; i < nwake; i++) tzr_note_wake(&wake[i]->park);
+    for (int i = 0; i < nnew; i++)
+        tzr_thread_start(tzr_mstart, new_ms[i], TZR_G0_STACK, "cannot start a scheduler thread");
+}
+
+static void tzr_wakep_n(int need) {
+    if (need <= 0) return;
+    if (need == 1) {
+        tzr_wakep();
+        return;
+    }
+    if (atomic_load_explicit(&tzr_sched.npidle, memory_order_seq_cst) == 0) return;
+    tzr_m *wake[TZR_WAKE_BATCH];
+    tzr_m *new_ms[TZR_WAKE_BATCH];
+    int nwake = 0, nnew = 0;
+    tzr_mutex_lock(&tzr_sched.lock);
+    tzr_wakep_n_locked(need, wake, &nwake, new_ms, &nnew);
+    tzr_mutex_unlock(&tzr_sched.lock);
+    if (nwake + nnew > 0) tzr_wakep_n_finish(wake, nwake, new_ms, nnew);
 }
 
 static void tzr_checkdead(void);
@@ -2041,7 +2144,7 @@ static void tzr_pseudo_destroy(void *arg) {
     tzr_mutex_unlock(&tzr_sched.lock);
     tzr_note_destroy(&g->note);
     free(g->held);
-    free(g);
+    if (!g->boundary_scope_used) free(g);
 }
 
 #if defined(_WIN32)
@@ -2487,7 +2590,7 @@ static void tzr_gdestroy(int cls, tzr_g *g) {
 #endif
     if (g->note_ready) tzr_note_destroy(&g->note);
     free(g->held);
-    free(g);
+    if (!g->boundary_scope_used) free(g);
 }
 
 static void tzr_after_exit(tzr_m *m, tzr_g *g) {
@@ -2580,28 +2683,8 @@ static void tzr_gstart(void) {
 
 static tzr_scope tzr_root_scope = {.boundary = &tzr_root_scope};
 
-static tzr_g *tzr_galloc(int cls) {
-    tzr_m *m = tzr_this_m();
-    tzr_g *g = NULL;
-    if (m && m->p && m->p->gfree[cls]) {
-        g = m->p->gfree[cls];
-        m->p->gfree[cls] = g->link;
-        m->p->gfree_count[cls]--;
-        atomic_fetch_sub_explicit(&tzr_sched.local_cached[cls], 1, memory_order_relaxed);
-        return g;
-    }
-    if (atomic_load_explicit(&tzr_sched.gfree_count[cls], memory_order_relaxed) > 0) {
-        tzr_lock_acquire(&tzr_sched.gfree_lock[cls]);
-        if (tzr_sched.gfree[cls]) {
-            g = tzr_sched.gfree[cls];
-            tzr_sched.gfree[cls] = g->link;
-            int cur = atomic_load_explicit(&tzr_sched.gfree_count[cls], memory_order_relaxed);
-            atomic_store_explicit(&tzr_sched.gfree_count[cls], cur - 1, memory_order_relaxed);
-        }
-        tzr_lock_release(&tzr_sched.gfree_lock[cls]);
-        if (g) return g;
-    }
-    g = calloc(1, sizeof *g);
+static tzr_g *tzr_galloc_new(int cls) {
+    tzr_g *g = calloc(1, sizeof *g);
     if (g == NULL) return NULL;
 #if defined(_WIN32)
     size_t reserve = cls == TZR_CLASS_DEFAULT
@@ -2645,6 +2728,70 @@ static tzr_g *tzr_galloc(int cls) {
     tzr_sched.allgs = g;
     tzr_lock_release(&tzr_sched.allgs_lock);
     return g;
+}
+
+static tzr_g *tzr_galloc(int cls) {
+    tzr_m *m = tzr_this_m();
+    tzr_g *g = NULL;
+    if (m && m->p && m->p->gfree[cls]) {
+        g = m->p->gfree[cls];
+        m->p->gfree[cls] = g->link;
+        m->p->gfree_count[cls]--;
+        atomic_fetch_sub_explicit(&tzr_sched.local_cached[cls], 1, memory_order_relaxed);
+        return g;
+    }
+    if (atomic_load_explicit(&tzr_sched.gfree_count[cls], memory_order_relaxed) > 0) {
+        tzr_lock_acquire(&tzr_sched.gfree_lock[cls]);
+        if (tzr_sched.gfree[cls]) {
+            g = tzr_sched.gfree[cls];
+            tzr_sched.gfree[cls] = g->link;
+            int cur = atomic_load_explicit(&tzr_sched.gfree_count[cls], memory_order_relaxed);
+            atomic_store_explicit(&tzr_sched.gfree_count[cls], cur - 1, memory_order_relaxed);
+        }
+        tzr_lock_release(&tzr_sched.gfree_lock[cls]);
+        if (g) return g;
+    }
+    return tzr_galloc_new(cls);
+}
+
+/* PR99: allocates `count` Gs in one local/global gfree_lock pass before falling back to new stacks. */
+static void tzr_galloc_batch(int cls, tzr_g **out, uint64_t count) {
+    uint64_t got = 0;
+    tzr_m *m = tzr_this_m();
+    if (m && m->p && m->p->gfree[cls]) {
+        tzr_p *p = m->p;
+        uint64_t took = 0;
+        while (got < count && p->gfree[cls]) {
+            tzr_g *g = p->gfree[cls];
+            p->gfree[cls] = g->link;
+            out[got++] = g;
+            took++;
+        }
+        if (took > 0) {
+            p->gfree_count[cls] -= (int)took;
+            atomic_fetch_sub_explicit(&tzr_sched.local_cached[cls], (int)took, memory_order_relaxed);
+        }
+    }
+    if (got < count && atomic_load_explicit(&tzr_sched.gfree_count[cls], memory_order_relaxed) > 0) {
+        tzr_lock_acquire(&tzr_sched.gfree_lock[cls]);
+        int took = 0;
+        while (got < count && tzr_sched.gfree[cls]) {
+            tzr_g *g = tzr_sched.gfree[cls];
+            tzr_sched.gfree[cls] = g->link;
+            out[got++] = g;
+            took++;
+        }
+        if (took > 0) {
+            int cur = atomic_load_explicit(&tzr_sched.gfree_count[cls], memory_order_relaxed);
+            atomic_store_explicit(&tzr_sched.gfree_count[cls], cur - took, memory_order_relaxed);
+        }
+        tzr_lock_release(&tzr_sched.gfree_lock[cls]);
+    }
+    while (got < count) {
+        tzr_g *g = tzr_galloc_new(cls);
+        if (g == NULL) tzr_fatal("cannot allocate a tzroutine stack (out of memory or address space)");
+        out[got++] = g;
+    }
 }
 
 /* The scope that counts what `g` spawns: its spawn scope, the scope it is counted in, or the root. */
@@ -2716,6 +2863,92 @@ static void tzr_spawn_sized(tzr_scope *scope, void (*code)(void *), void *env, u
 
 static void tzr_spawn(tzr_scope *scope, void (*code)(void *), void *env, int reserved) {
     tzr_spawn_sized(scope, code, env, 0, reserved);
+}
+
+/* PR99: spawns `count` default-stack Gs into `scope` using batched gfree allocation, a single
+ * scope->live reservation, batched runq insertion, and parallel `tzr_wakep_n` multi-wakeup.
+ * Each G `i` receives `env_stride ? (char *)env_base + i * env_stride : env_base`. */
+#define TZR_SPAWN_BATCH_CHUNK 64
+
+static void tzr_spawn_batch(
+    tzr_scope *scope,
+    void (*code)(void *),
+    void *env_base,
+    size_t env_stride,
+    uint64_t count
+) {
+    if (count == 0) return;
+    if (count == 1) {
+        tzr_spawn(scope, code, env_base, 0);
+        return;
+    }
+    tzr_sysmon_start();
+    int cls = tzr_select_class(0);
+#if defined(TZR_TEST_INTROSPECTION)
+    atomic_fetch_add_explicit(&tzr_sched.spawns_by_class[cls], count, memory_order_relaxed);
+#endif
+    tzr_lock_acquire(&scope->lock);
+    scope->live += (int64_t)count;
+    tzr_lock_release(&scope->lock);
+    atomic_fetch_add(&tzr_sched.ngoroutines, (int64_t)count);
+    uint64_t base_id = atomic_fetch_add(&tzr_sched.next_id, count);
+    tzr_m *m = tzr_this_m();
+    tzr_g *batch[TZR_SPAWN_BATCH_CHUNK];
+    uint64_t offset = 0;
+    while (offset < count) {
+        uint64_t chunk = count - offset;
+        if (chunk > TZR_SPAWN_BATCH_CHUNK) chunk = TZR_SPAWN_BATCH_CHUNK;
+        tzr_galloc_batch(cls, batch, chunk);
+        for (uint64_t i = 0; i < chunk; i++) {
+            tzr_g *g = batch[i];
+            g->code = code;
+            g->env = env_stride ? (void *)((char *)env_base + (offset + i) * env_stride) : env_base;
+            g->scope = scope;
+            g->id = base_id + offset + i + 1;
+            g->wait_reason = NULL;
+#if !defined(_WIN32)
+            g->sp = tzr_initial_frame(g->stack + g->guard_size + g->stack_size, tzr_gstart);
+#endif
+            atomic_store(&g->status, TZR_G_RUNNABLE);
+        }
+        if (m != NULL && m->p != NULL) {
+            tzr_runqput_batch(m->p, batch, chunk);
+            atomic_thread_fence(memory_order_seq_cst);
+            tzr_wakep_n((int)chunk);
+        } else {
+            for (uint64_t i = 0; i + 1 < chunk; i++) batch[i]->link = batch[i + 1];
+            batch[chunk - 1]->link = NULL;
+            tzr_m *wake[TZR_WAKE_BATCH];
+            tzr_m *new_ms[TZR_WAKE_BATCH];
+            int nwake = 0, nnew = 0;
+            tzr_mutex_lock(&tzr_sched.lock);
+            tzr_globrunqput_batch(batch[0], batch[chunk - 1], chunk);
+            tzr_wakep_n_locked((int)chunk, wake, &nwake, new_ms, &nnew);
+            tzr_mutex_unlock(&tzr_sched.lock);
+            if (nwake + nnew > 0) tzr_wakep_n_finish(wake, nwake, new_ms, nnew);
+        }
+        offset += chunk;
+    }
+}
+
+/* Cold deadlock path: if a stack- or inline-allocated `tzr_scope` returns early because the
+ * deadlock detector woke its waiter, migrate any still-living Gs' scope pointers to a heap copy so
+ * unwinding the caller's frame (or reusing `g->boundary_scope`) never leaves a dangling pointer. */
+static void tzr_scope_reparent_deadlocked(tzr_scope *local_scope) {
+    tzr_scope *orphaned = calloc(1, sizeof *orphaned);
+    if (orphaned == NULL) tzr_fatal("out of memory");
+    tzr_lock_acquire(&local_scope->lock);
+    orphaned->live = local_scope->live;
+    orphaned->boundary = local_scope->boundary;
+    local_scope->live = 0;
+    local_scope->waiter = NULL;
+    tzr_lock_release(&local_scope->lock);
+    tzr_lock_acquire(&tzr_sched.allgs_lock);
+    for (tzr_g *g = tzr_sched.allgs; g != NULL; g = g->all_next) {
+        if (g->scope == local_scope) g->scope = orphaned;
+        if (g->spawn_scope == local_scope) g->spawn_scope = orphaned;
+    }
+    tzr_lock_release(&tzr_sched.allgs_lock);
 }
 
 TZR_API void tsuzuri_tz_spawn_sized(void (*code)(void *), void *env, uint64_t min_stack_bytes) {
@@ -2791,10 +3024,20 @@ TZR_API void tsuzuri_tz_host_leave(void *token) {
 /* A scope of a boundary (main, an export call, a test, a bench sample, a pool worker's item): the
  * timers made in it are stopped at its end (TZ05). */
 TZR_API void *tsuzuri_tz_scope_enter(void) {
-    tzr_scope *scope = calloc(1, sizeof *scope);
-    if (scope == NULL) tzr_fatal("out of memory");
-    scope->boundary = scope;
     tzr_g *g = tzr_current();
+    tzr_scope *scope;
+#if !defined(TZR_JSPI)
+    if (!g->boundary_scope_used) {
+        g->boundary_scope_used = 1;
+        scope = &g->boundary_scope;
+        memset(scope, 0, sizeof *scope);
+    } else
+#endif
+    {
+        scope = calloc(1, sizeof *scope);
+        if (scope == NULL) tzr_fatal("out of memory");
+    }
+    scope->boundary = scope;
     tzr_host_enter(g);
     scope->outer = g->spawn_scope;
     g->spawn_scope = scope;
@@ -2832,8 +3075,22 @@ TZR_API int32_t tsuzuri_tz_scope_leave(void *opaque) {
     tzr_g *g = tzr_current();
     g->spawn_scope = scope->outer;
     if (!doomed) {
-        free(scope);
+#if !defined(TZR_JSPI)
+        if (scope == &g->boundary_scope) {
+            g->boundary_scope_used = 0;
+        } else
+#endif
+        {
+            free(scope);
+        }
         tzr_host_leave(g);
+    } else {
+#if !defined(TZR_JSPI)
+        if (scope == &g->boundary_scope) {
+            tzr_scope_reparent_deadlocked(scope);
+            g->boundary_scope_used = 0;
+        }
+#endif
     }
     return doomed;
 }
@@ -2851,7 +3108,14 @@ TZR_API void tsuzuri_tz_boundary_leave(void *opaque) {
     } while (tzr_boundary_settle(scope));
     tzr_g *g = tzr_current();
     g->spawn_scope = scope->outer;
-    free(scope);
+#if !defined(TZR_JSPI)
+    if (scope == &g->boundary_scope) {
+        g->boundary_scope_used = 0;
+    } else
+#endif
+    {
+        free(scope);
+    }
     tzr_host_leave(g);
 }
 
@@ -4020,7 +4284,7 @@ TZR_API int32_t tsuzuri_tz_parallel(void (*cb)(void *, uint64_t), void *ctx, uin
     uint64_t helpers = (n < procs ? n : procs) - (g->kind == TZR_KIND_ROUTINE ? 1 : 0);
     tzr_parallel job = {cb, ctx, n, 0, helpers};
     tzr_scope *scope = tzr_spawn_scope(g);
-    for (uint64_t k = 0; k < helpers; k++) tzr_spawn(scope, tzr_parallel_helper, &job, 0);
+    tzr_spawn_batch(scope, tzr_parallel_helper, &job, 0, helpers);
     tzr_parallel_work(&job);
     for (uint64_t r; (r = atomic_load_explicit(&job.remaining, memory_order_acquire)) != 0;)
         if (tzr_addr_wait(&job.remaining, r, 1, "Parallel")) TZR_TRAP();
@@ -4067,7 +4331,7 @@ TZR_API int32_t tsuzuri_tz_parallel_worker(void (*cb)(void *, uint64_t), void *c
     }
     tzr_parallel_worker job = {cb, ctx, 1, helpers};
     tzr_scope *scope = tzr_spawn_scope(g);
-    for (uint64_t k = 0; k < helpers; k++) tzr_spawn(scope, tzr_parallel_worker_helper, &job, 0);
+    tzr_spawn_batch(scope, tzr_parallel_worker_helper, &job, 0, helpers);
     cb(ctx, 0);
     for (uint64_t r; (r = atomic_load_explicit(&job.remaining, memory_order_acquire)) != 0;)
         if (tzr_addr_wait(&job.remaining, r, 1, "Parallel")) TZR_TRAP();
@@ -4078,6 +4342,8 @@ TZR_API int32_t tsuzuri_tz_parallel_worker(void (*cb)(void *, uint64_t), void *c
  * every child, and every tzroutine that they spawned, has finished. Its scope is no boundary: the
  * timers that the children make belong to the caller's boundary, as the caller's own do. Returns
  * 0, or 2 when the deadlock detector ended the wait. */
+#define TZR_SCOPE_INLINE_CHILDREN 32
+
 typedef struct {
     void (*cb)(void *, uint64_t);
     void *ctx;
@@ -4085,26 +4351,69 @@ typedef struct {
 } tzr_scope_child;
 
 static void tzr_scope_child_run(void *arg) {
-    tzr_scope_child child = *(tzr_scope_child *)arg;
-    free(arg);
+    tzr_scope_child child = *(const tzr_scope_child *)arg;
     child.cb(child.ctx, child.index);
 }
 
 TZR_API int32_t tsuzuri_tz_scope_run(void (*cb)(void *, uint64_t), void *ctx, uint64_t n) {
+    if (n == 0) return 0;
     tzr_start();
     tzr_g *g = tzr_current();
+#if defined(TZR_JSPI)
     tzr_scope *scope = calloc(1, sizeof *scope);
     if (scope == NULL) tzr_fatal("out of memory");
     scope->boundary = tzr_spawn_scope(g)->boundary;
-    for (uint64_t i = 0; i < n; i++) {
-        tzr_scope_child *child = malloc(sizeof *child);
-        if (child == NULL) tzr_fatal("out of memory");
-        *child = (tzr_scope_child){cb, ctx, i};
-        tzr_spawn(scope, tzr_scope_child_run, child, 0);
+    tzr_scope_child stack_children[TZR_SCOPE_INLINE_CHILDREN];
+    tzr_scope_child *children = stack_children;
+    int heap_children = 0;
+    if (n > TZR_SCOPE_INLINE_CHILDREN) {
+        children = malloc((size_t)n * sizeof *children);
+        if (children == NULL) tzr_fatal("out of memory");
+        heap_children = 1;
     }
+    for (uint64_t i = 0; i < n; i++) children[i] = (tzr_scope_child){cb, ctx, i};
+    tzr_spawn_batch(scope, tzr_scope_child_run, children, sizeof *children, n);
     if (tzr_scope_wait(scope)) return 2; /* the scope stays: a child may still end and touch it */
+    if (heap_children) free(children);
     free(scope);
     return 0;
+#else
+    /* PR99: stack-allocate `tzr_scope` and up to 32 `tzr_scope_child` descriptors (eliminating
+     * per-call malloc/free and cross-thread frees), batch-spawn children `1..n-1` with parallel
+     * `tzr_wakep_n`, and execute chunk 0 inline on the caller when outside a trap boundary. */
+    tzr_scope local_scope;
+    memset(&local_scope, 0, sizeof local_scope);
+    local_scope.boundary = tzr_spawn_scope(g)->boundary;
+    int inline_zero = !tzr_trap_boundary();
+    uint64_t first_spawn = inline_zero ? 1 : 0;
+    uint64_t spawn_count = n - first_spawn;
+    tzr_scope_child stack_children[TZR_SCOPE_INLINE_CHILDREN];
+    tzr_scope_child *children = stack_children;
+    int heap_children = 0;
+    if (spawn_count > TZR_SCOPE_INLINE_CHILDREN) {
+        children = malloc((size_t)spawn_count * sizeof *children);
+        if (children == NULL) tzr_fatal("out of memory");
+        heap_children = 1;
+    }
+    for (uint64_t i = 0; i < spawn_count; i++) {
+        children[i] = (tzr_scope_child){cb, ctx, first_spawn + i};
+    }
+    if (spawn_count > 0) {
+        tzr_spawn_batch(&local_scope, tzr_scope_child_run, children, sizeof *children, spawn_count);
+    }
+    if (inline_zero) {
+        tzr_scope *prev_spawn_scope = g->spawn_scope;
+        g->spawn_scope = &local_scope;
+        cb(ctx, 0);
+        g->spawn_scope = prev_spawn_scope;
+    }
+    if (tzr_scope_wait(&local_scope)) {
+        tzr_scope_reparent_deadlocked(&local_scope);
+        return 2;
+    }
+    if (heap_children) free(children);
+    return 0;
+#endif
 }
 
 /* The parking lot for the sync types that TZ06 writes in C (RwMutex, Once, Cond, Semaphore). */
@@ -5018,7 +5327,15 @@ static void tzr_abandon(const tsuzuri_boundary_state *state) {
         tzr_lock_acquire(&tzr_timers.lock);
         int has_timers = scope->timers != NULL;
         tzr_lock_release(&tzr_timers.lock);
-        if (live == 0 && !has_timers) free(scope);
+        if (scope == &g->boundary_scope) {
+            if (live == 0 && !has_timers) {
+                g->boundary_scope_used = 0;
+            }
+            /* Otherwise keep boundary_scope_used = 1 so live children, timers, and nested
+             * scopes' boundary pointers remain valid without freeing &g->boundary_scope. */
+        } else if (live == 0 && !has_timers) {
+            free(scope);
+        }
     }
     if (is_worker) {
         while (g->locks > state->locks) tzr_unlockm(g);

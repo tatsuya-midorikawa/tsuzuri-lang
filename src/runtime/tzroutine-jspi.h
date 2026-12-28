@@ -339,6 +339,19 @@ static void tzr_spawn(tzr_scope *scope, void (*code)(void *), void *env, int res
     tzr_jspi_spawned(g);
 }
 
+static void tzr_spawn_batch(
+    tzr_scope *scope,
+    void (*code)(void *),
+    void *env_base,
+    size_t env_stride,
+    uint64_t count
+) {
+    for (uint64_t i = 0; i < count; i++) {
+        void *env = env_stride ? (void *)((char *)env_base + i * env_stride) : env_base;
+        tzr_spawn(scope, code, env, 0);
+    }
+}
+
 TZR_API void tsuzuri_tz_spawn_sized(void (*code)(void *), void *env, uint64_t min_stack_bytes) {
     (void)min_stack_bytes;
     tzr_spawn(tzr_spawn_scope(tzr_current()), code, env, 0);

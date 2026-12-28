@@ -401,6 +401,51 @@ int main(void) { return (int)tz_nested(0); }
     const splitRun = execute(splitExe, [], false);
     assert.notEqual(splitRun.status, 0);
     assert.match(splitRun.stderr, /Mutex\.with_lock cannot be nested/, splitRun.stderr);
+
+    // PR99: a --trap-mode return export that uses the scheduler installs `&g->boundary_scope`
+    // in `tsuzuri_tz_scope_enter`. Trapping before spawning children must not `free(scope)` on
+    // the embedded scope in `tzr_abandon`, and subsequent calls on the same thread must work.
+    const pr99Dir = join(root, "pr99_boundary_trap");
+    mkdirSync(pr99Dir, { recursive: true });
+    const pr99Tz = join(pr99Dir, "Main.tz");
+    writeFileSync(pr99Tz, `export def sched_or_trap :: i64 -> i64
+fn sched_or_trap n =
+    assert (n > 0)
+    let results = Parallel.init 4 (\\i -> i + n)
+    Array.sum (ref results)
+`);
+    const pr99Hdr = join(pr99Dir, "pr99.h");
+    const pr99Ll = join(pr99Dir, "pr99.ll");
+    const pr99Obj = join(pr99Dir, "pr99.o");
+    const pr99Host = join(pr99Dir, "pr99_host.c");
+    const pr99Exe = join(pr99Dir, "pr99");
+    execute(compiler, ["build", pr99Tz, "--emit", "header", "--trap-mode", "return", "-o", pr99Hdr]);
+    execute(compiler, ["build", pr99Tz, "--emit", "llvm", "--trap-mode", "return", "-O3", "-o", pr99Ll]);
+    assert.ok(readFileSync(pr99Ll, "utf8").includes("call ptr @tsuzuri_tz_scope_enter()"), "expected tsuzuri_tz_scope_enter in PR99 export");
+    execute(compiler, ["build", pr99Tz, "--emit", "object", "--trap-mode", "return", "-O3", "--no-cache", "-o", pr99Obj]);
+    writeFileSync(pr99Host, `#undef NDEBUG
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "pr99.h"
+
+int main(void) {
+    tsuzuri_trap_info trap = { 0, 0 };
+    int64_t out = -1;
+    assert(tsuzuri_try_sched_or_trap(&trap, &out, 0) != 0);
+    out = -1;
+    assert(tsuzuri_try_sched_or_trap(&trap, &out, 5) == 0);
+    assert(out == 26);
+    assert(tsuzuri_try_sched_or_trap(&trap, &out, 0) != 0);
+    out = -1;
+    assert(tsuzuri_try_sched_or_trap(&trap, &out, 3) == 0);
+    assert(out == 18);
+    printf("pr99 ok\\n");
+    return 0;
+}
+`);
+    execute(clang, ["-std=c11", "-O1", "-pthread", ...sanitizer, `-I${pr99Dir}`, pr99Host, pr99Obj, "-o", pr99Exe]);
+    assert.equal(execute(pr99Exe, []).stdout.trim(), "pr99 ok");
   }
   console.log("trap_return_sync: a trap inside Mutex.with_lock releases the lock, and a deadlock or a trap in a channel program is a trap of the call (object and linked IR, 1, 2 and 8 Ps, -O0 and -O3)");
 } finally {

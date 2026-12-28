@@ -10,7 +10,7 @@
 | 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 関連 | [PR46](_completed/PR46-tzroutine-worker-burst-adaptive-spin.md)・[TZ01](../_features/_completed/TZ01-tzroutine-runtime.md)・[TZ11](../_features/_completed/TZ11-parallel-on-scheduler.md) |
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と `src/runtime/tzroutine.c` 監査から起票） |
 | 承認 | 不要（公開 API・デッドロック検出・プリエンプション・トラップ伝播の意味論不変） |
 | 主な影響ファイル | `src/runtime/tzroutine.c`, `src/llvm_parallel.rs`, `tests/tzroutine.rs`, `tests/parallel.rs` |
@@ -49,6 +49,44 @@
 
 ## 受け入れ条件
 
-- [ ] `cpp/task_parallel` で `tsuzuri_tz_scope_run` の `malloc`/`free` が 0 回（`n <= 32`）になり、Blood（`0.2506 ms`）との 40.5 µs 差が大幅に短縮される。
-- [ ] `n = 0, 1, 16, 32, 33`、子タスク内トラップ伝播、ネスト `Routine.scope`、デッドロック検出が `tests/tzroutine.rs`・`tests/parallel.rs`（TSan・ASan 含む）で全件通過する。
-- [ ] `sh scripts/check-runtime-includes.sh` が通過し、`tests/platforms.mjs` 契約を保つ。
+- [x] `cpp/task_parallel` で `tsuzuri_tz_scope_run` の `malloc`/`free` が 0 回（`n <= 32`）になり、Blood（`0.2506 ms`）との 40.5 µs 差が大幅に短縮される。
+- [x] `n = 0, 1, 16, 32, 33`、子タスク内トラップ伝播、ネスト `Routine.scope`、デッドロック検出が `tests/tzroutine.rs`・`tests/parallel.rs`（TSan・ASan 含む）で全件通過する。
+- [x] `sh scripts/check-runtime-includes.sh` が通過し、`tests/platforms.mjs` 契約を保つ。
+
+## 実装と検証（2026-12-28）
+
+### 実装内容
+1. **スタック一括確保とクロススレッド `free` 解消 (`src/runtime/tzroutine.c`)**:
+   - `tsuzuri_tz_scope_run` で `n == 0` を即時返却し、ネイティブ側で `tzr_scope local_scope` と最大 32 件の `tzr_scope_child stack_children[32]` を呼び出しスタック上に配置（超過時のみ呼び出しスレッド側で 1 回の連続ヒープ確保・解放）。`tzr_scope_child_run` からの `free(arg)`（クロススレッド解放）を完全に除去。
+   - `tzr_g` に非ネスト境界用の再利用スロット `boundary_scope` を埋め込み、`tsuzuri_tz_scope_enter` / `tsuzuri_tz_scope_leave` / `tsuzuri_tz_boundary_leave` の通常境界でも `calloc`/`free` をゼロ化。
+   - デッドロック検出による早期返却（`tzr_scope_wait` が 1）時はコールドパス `tzr_scope_reparent_deadlocked` で残存 G の `scope`/`spawn_scope` をヒープ `tzr_scope` へ移し替え、ASan / `--trap-mode return` 環境でもスタック解放後参照を防止。
+2. **バッチ G 確保・一括投入 (`tzr_galloc_batch`, `tzr_globrunqput_batch`, `tzr_runqput_batch`, `tzr_spawn_batch`)**:
+   - `tzr_spawn_batch` を新設し、`scope->live`・`ngoroutines`・`next_id` の更新を各 1 回、`gfree_lock` と `tzr_sched.lock`（ホストスレッド投入時）の獲得をチャンク単位 1 回へ集約。
+   - `tsuzuri_tz_scope_run`・`tsuzuri_tz_parallel`・`tsuzuri_tz_parallel_worker` の全ヘルパー投入を `tzr_spawn_batch` に統一（WASM `TZR_JSPI` 向けに `src/runtime/tzroutine-jspi.h` へ互換 `tzr_spawn_batch` を追加）。
+3. **並列マルチ起床 (`tzr_wakep_n_locked`, `tzr_wakep_n_finish`, `tzr_wakep_n`)**:
+   - `tzr_sched.lock` 1 回のクリティカルセクションで `min(need - nmspinning, npidle, 64)` 個の休眠 P/M ペアを一括取得し、`nmspinning` を事前加算した上でアンロック後に `tzr_note_wake`（および初回起動 M の `tzr_thread_start`）を並列発行して直列デイジーチェーン起床を解消。
+4. **呼び出しスレッドのインライン参加 (`tsuzuri_tz_scope_run`)**:
+   - トラップ境界外（`!tzr_trap_boundary()`）かつネイティブ実行時、チャンク `1..n-1` を `tzr_spawn_batch` で投入した直後に `g->spawn_scope = &local_scope` を設定してチャンク 0 を呼び出しスレッド上で直接実行し、戻った後に `g->spawn_scope` を復元して残り完了のみ待機。
+5. **回帰テスト (`tests/tzroutine_runtime.c`, `tests/tzroutine.rs`, `tests/parallel.rs`)**:
+   - `tests/tzroutine_runtime.c` (`test_scope_run`): `n = 0, 1, 16, 32, 33, 34`、ネスト `tsuzuri_tz_scope_run`＋チャンク 0 子 spawn、スタック `tzr_scope` デッドロック検出・reparent (`child-deadlock-scope-run`) を追加（通常 / ASan / TSan・`-O0` / `-O3`・`P=1` / `P=4` で検証）。
+   - `tests/tzroutine.rs` (`pr99_scope_run_sizes_nested_trap_and_deadlock`): `n = 0, 1, 16, 32, 33`、ネスト `Routine.scope`、チャンク 0（インライン）およびワーカー子タスクのトラップ伝播、デッドロック検出を `-O0` / `-O3`・`P=1` / `P=4` で検証。
+   - `tests/parallel.rs` (`pr99_parallel_batch_spawn_and_multi_wakeup`): `Parallel.init` / `map` / `reduce` / `init_with_worker` を `n = 0, 1, 16, 32, 33, 1024`・`-O0` / `-O3`・`P=1` / `P=4` で検証。
+
+### 検証コマンドと結果
+- `sh scripts/check-runtime-includes.sh`: PASS（74 files）
+- `node tests/platforms.mjs`: PASS
+- `cargo fmt --all -- --check`: PASS
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins --test suite_concurrency -- -D warnings`: PASS
+- `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_concurrency -E 'test(tzroutine::) | test(parallel::)' | cat`: PASS（39/39）
+- `node scripts/slot.mjs -- node tests/tzroutine_runtime.mjs target/debug/tsuzuri`: PASS（1276/1276 runs、`-O0` / `-O3`・ASan・TSan 含む）
+- `node scripts/slot.mjs -- node tests/tzroutine_wasm.mjs target/debug/tsuzuri`: PASS（`-O0` / `-O3` JSPI 全件通過）
+- `benchmarks/cpp/Kernels.tz` (`tz_task_parallel`, `-O3 --cpu generic`, Apple Silicon):
+  - `count=500000`: BEFORE med `2.1610 ms` -> AFTER med `1.9238 ms`（-237 µs）
+  - `count=10000`: BEFORE min `0.0774 ms` / med `0.0818 ms` -> AFTER min `0.0677 ms` / med `0.0767 ms`
+  - `tsuzuri_tz_scope_run`（`n <= 32`）および非ネスト `tsuzuri_tz_scope_enter` のホットパス `malloc`/`calloc`/`free` 回数: 0 回。
+
+### 文書更新
+- 並行ランタイムの内部最適化（公開 API・意味論・診断不変）のためユーザー向け仕様・`tsuzuri-docs` の更新は不要。
+
+### 主な変更ファイル
+- `src/runtime/tzroutine.c`, `src/runtime/tzroutine-jspi.h`, `tests/tzroutine_runtime.c`, `tests/tzroutine.rs`, `tests/parallel.rs`

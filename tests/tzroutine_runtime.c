@@ -2824,6 +2824,27 @@ static void scope_burst_task(void *ctx, uint64_t i) {
     }
     atomic_fetch_add_explicit(acc, (int64_t)(i + 1 + (state & 0)), memory_order_relaxed);
 }
+static void scope_nested_inner(void *ctx, uint64_t j) {
+    _Atomic int64_t *acc = (_Atomic int64_t *)ctx;
+    if (j == 0) tsuzuri_tz_go(incr, (void *)(uintptr_t)1);
+    atomic_fetch_add_explicit(acc, (int64_t)(j + 1), memory_order_relaxed);
+}
+static void scope_nested_outer(void *ctx, uint64_t i) {
+    _Atomic int64_t *acc = (_Atomic int64_t *)ctx;
+    int32_t rc = tsuzuri_tz_scope_run(scope_nested_inner, acc, (i % 4) + 1);
+    CHECK(rc == 0);
+}
+static void scope_deadlock_child(void *ctx, uint64_t i) {
+    if (i == 1) {
+        int64_t v = 0;
+        (void)tsuzuri_tz_chan_recv(ctx, &v, 1);
+    }
+}
+static void deadlock_scope_run_body(void) {
+    tzr_chan *c = chan_make(8, 0);
+    int32_t rc = tsuzuri_tz_scope_run(scope_deadlock_child, c, 4);
+    _exit(rc == 2 ? 44 : 1);
+}
 static void test_scope_run(void) {
     for (int i = 0; i < RING; i++) ring[i] = chan_make(sizeof(int64_t), 0);
     int32_t rc = tsuzuri_tz_scope_run(ring_child, ring, RING);
@@ -2835,8 +2856,25 @@ static void test_scope_run(void) {
         CHECK(rel == 1);
         free(ring[i]);
     }
-    rc = tsuzuri_tz_scope_run(ring_child, ring, 0);
+    /* PR99: boundary counts n = 0, 1, 16, 32 (stack path), 33, 34 (heap path). */
+    const uint64_t sizes[] = {0, 1, 16, 32, 33, 34};
+    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+        _Atomic int64_t sum = 0;
+        rc = tsuzuri_tz_scope_run(scope_burst_task, &sum, sizes[s]);
+        CHECK(rc == 0);
+        int64_t expected = (int64_t)(sizes[s] * (sizes[s] + 1) / 2);
+        CHECK(atomic_load_explicit(&sum, memory_order_acquire) == expected);
+    }
+    /* PR99: nested tsuzuri_tz_scope_run (inline child 0 + worker children) and child-0 sub-spawns. */
+    atomic_store(&counter, 0);
+    _Atomic int64_t nested_sum = 0;
+    rc = tsuzuri_tz_scope_run(scope_nested_outer, &nested_sum, 8);
     CHECK(rc == 0);
+    CHECK(atomic_load(&counter) == 8);
+    /* sizes are 1,2,3,4,1,2,3,4 -> triangle sums 1+3+6+10 = 20, times 2 = 40 */
+    CHECK(atomic_load_explicit(&nested_sum, memory_order_acquire) == 40);
+    /* PR99: deadlock inside stack-allocated tsuzuri_tz_scope_run returns 2 and reparents cleanly. */
+    CHECK_EXITED(run_child("child-deadlock-scope-run"), 44);
     /* the call waits for what the children spawned too */
     atomic_store(&counter, 0);
     rc = tsuzuri_tz_scope_run(scope_spawner, NULL, 100);
@@ -6281,6 +6319,7 @@ int main(int argc, char **argv) {
     self_path = argv[0];
     if (only && strcmp(only, "child-deadlock") == 0) deadlock_body();
     if (only && strcmp(only, "child-deadlock-scope") == 0) deadlock_scope_body();
+    if (only && strcmp(only, "child-deadlock-scope-run") == 0) deadlock_scope_run_body();
     if (only && strcmp(only, "child-overflow") == 0) overflow_body();
     if (only && strcmp(only, "child-small-overflow") == 0) small_overflow_body();
     if (only && strcmp(only, "child-medium-jump") == 0) medium_jump_body();
