@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | E09、GB58、GB72 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（テストを実行して見つけ、別の担当が再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15.1。「進め方」の修正は、テストの複製に当てて、この case だけを実行した） |
 | 承認 | 不要（テストだけの変更） |
 | 影響 | macOS で実行する `node tests/net_wasm.mjs`。`.github/workflows/vscode.yml` の 324 行も macOS で実行する |
@@ -68,12 +68,21 @@ assert.ok(queued.length >= 200, `the listener saw ${queued.length} of 200 connec
 
 ## 受け入れ条件
 
-- [ ] 「必ず再現する方法」の変更を、直したテストの同じ行に一時的に入れても、`accept_flood` が `-O0` と `-O3` で通る。
-- [ ] すべてのクライアントを閉じたポートへ送る一時的な変更では、`the listener saw 0 of 200 connections` で失敗する。
-- [ ] macOS で `node tests/net_wasm.mjs target/debug/tsuzuri` を 5 回続けて実行し、`accept_flood` が 1 回も失敗しない。
-- [ ] 期待する値が、128024（Linux と Windows では、128000 にその OS の `EMFILE` を足した値）のままである。
+- [x] 「必ず再現する方法」の変更を、直したテストの同じ行に一時的に入れても、`accept_flood` が `-O0` と `-O3` で通る。
+- [x] すべてのクライアントを閉じたポートへ送る一時的な変更では、`the listener saw 0 of 200 connections` で失敗する。
+- [x] macOS で `node tests/net_wasm.mjs target/debug/tsuzuri` を 5 回続けて実行し、`accept_flood` が 1 回も失敗しない。
+- [x] 期待する値が、128024（Linux と Windows では、128000 にその OS の `EMFILE` を足した値）のままである。
 
 ## 対象外
 
 - グルー（キューの上限と `EMFILE` の扱い）とプログラム（`tests/fixtures/net_wasm/Main.tz`）の変更。どちらも正しい。
 - GB58 と GB72 の受け入れ条件にある、この case についての注意。このチケットを先にマージすれば、要らなくなる。
+
+## 実装と検証（2026-12-28）
+
+- 実装: `tests/net_wasm.mjs` の `accept_flood` を、リスナーが 200 接続を受け取るまで不足分を再試行するループに書き換え、`queued.length >= 200` を `assert.ok` で検査し、`call("accept_flood")` 結果の比較を `await flow` の後に移動。
+- 検証:
+  - `node tests/net_wasm.mjs target/debug/tsuzuri` を macOS で 5 回連続実行＋最終確認: すべて pass
+  - 最初の 10 接続を閉じたポート 1 へ送る複製: `-O0`・`-O3` とも pass
+  - 全接続を閉じたポート 1 へ送る複製: `-O0`・`-O3` とも `AssertionError [ERR_ASSERTION]: the listener saw 0 of 200 connections` で失敗することを確認。
+- 文書: テストのみの修正のため `tsuzuri-docs` 更新不要。
