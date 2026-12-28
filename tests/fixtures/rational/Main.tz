@@ -164,16 +164,44 @@ def check_casts_rounding_oei_format_parse_json :: unit -> bool = \() ->
         && $"{5r64:+}" == "+5"
         && $"{1r64 / 8r64:.3f}" == "0.125"
         && $"{2r64 / 3r64:.4f}" == "0.6667"
-        && $"{1r64 / 40r64:.2e}" == "2.50e-02"
+        && $"{1r64 / 40r64:.2e}" == "2.50e-2"
+        && $"{0.05r:.1e}" == "5.0e-2"
+        && $"{0r:.2e}" == "0.00e0"
+        && $"{0r128:.2e}" == "0.00e0"
+        && $"{1234.5r:.2e}" == "1.23e3"
+        && $"{9.96r:.1e}" == "1.0e1"
+        && $"{1e-30qr:.3e}" == "1.000e-30"
 
     let p1: Maybe<r64> = Parse.parse " -6/9"
     let p2: Maybe<r64> = Parse.parse "-6/9"
     let p3: Maybe<r64> = Parse.parse "0.125"
     let p4: Maybe<r64> = Parse.parse "5/0"
+    let pu1: Maybe<r64> = Parse.parse "1_234.5"
+    let pu2: Maybe<r64> = Parse.parse "1e1_0"
+    let pu3: Maybe<r64> = Parse.parse "1_0/3"
+    let pu4: Maybe<r64> = Parse.parse "1/1_0"
+    let qu1: Maybe<r128> = Parse.parse "1_234.5"
+    let qu2: Maybe<r128> = Parse.parse "1e1_0"
+    let qu3: Maybe<r128> = Parse.parse "1_0/3"
+    let qu4: Maybe<r128> = Parse.parse "1/1_0"
+    let mut bad_u_ok = true
+    for bad in ["_1", "1_", "1__0", "1_.5", "1e_2", "1_/3", "1/_3"] do
+        let b64: Maybe<r64> = Parse.parse bad
+        let b128: Maybe<r128> = Parse.parse bad
+        if Maybe.is_some (ref b64) || Maybe.is_some (ref b128) then bad_u_ok = false
     let parse_ok = Maybe.is_none (ref p1)
         && (p2 |> Maybe.or 0r64) == (-2r64 / 3r64)
         && (p3 |> Maybe.or 0r64) == (1r64 / 8r64)
         && Maybe.is_none (ref p4)
+        && pu1 == Maybe.Some (2469r64 / 2r64)
+        && pu2 == Maybe.Some 10000000000r64
+        && pu3 == Maybe.Some (10r64 / 3r64)
+        && pu4 == Maybe.Some (1r64 / 10r64)
+        && qu1 == Maybe.Some (2469r128 / 2r128)
+        && qu2 == Maybe.Some 10000000000r128
+        && qu3 == Maybe.Some (10r128 / 3r128)
+        && qu4 == Maybe.Some (1r128 / 10r128)
+        && bad_u_ok
 
     let def_val: r64 = Default.default()
     let j_bytes = Json.serialize (ref (1r64 / 3r64)) |> Result.or u8""
