@@ -718,3 +718,136 @@ let kid: IKid = Com.object 7 (IKid.Methods { base: FnPtr.of base_impl, own: FnPt
     let err = analyze_err(&missing);
     assert_eq!(err.code, "E1002");
 }
+
+#[test]
+fn gd36_rejects_duplicate_iids_and_uncounted_buffers_and_allows_valid_shapes() {
+    // A1: Two distinct interfaces sharing the same IID on one `Com.object` -> E1008 `com_duplicate_interface`.
+    let dup_iid = analyze_err(
+        r#"
+extern interface IA : Com.IUnknown "11111111-1111-1111-1111-111111111111" {
+    a :: unit -> i32
+}
+extern interface IB : Com.IUnknown "11111111-1111-1111-1111-111111111111" {
+    b :: unit -> i32
+}
+def fa :: ref IA -> i64 -> i32 = \_self _token -> 1i32
+def fb :: ref IB -> i64 -> i32 = \_self _token -> 2i32
+def main :: unit -> i32 = \() ->
+    let _o: IA = Com.object 7 (IA.Methods { a: FnPtr.of fa }, IB.Methods { b: FnPtr.of fb })
+    0
+"#,
+    );
+    assert_eq!(dup_iid.code, "E1008");
+    assert_eq!(dup_iid.kind, Some("com_duplicate_interface"));
+    assert!(
+        dup_iid
+            .message
+            .contains("11111111-1111-1111-1111-111111111111"),
+        "{}",
+        dup_iid.message
+    );
+
+    // A2: Interface colliding with `Com.IUnknown`'s IID on `Com.object` -> E1008 `com_duplicate_interface`.
+    let dup_iunk = analyze_err(
+        r#"
+extern interface IA : Com.IUnknown "11111111-1111-1111-1111-111111111111" {
+    a :: unit -> i32
+}
+extern interface IB : Com.IUnknown "00000000-0000-0000-c000-000000000046" {
+    b :: unit -> i32
+}
+def fa :: ref IA -> i64 -> i32 = \_self _token -> 1i32
+def fb :: ref IB -> i64 -> i32 = \_self _token -> 2i32
+def main :: unit -> i32 = \() ->
+    let _o: IA = Com.object 7 (IA.Methods { a: FnPtr.of fa }, IB.Methods { b: FnPtr.of fb })
+    0
+"#,
+    );
+    assert_eq!(dup_iunk.code, "E1008");
+    assert_eq!(dup_iunk.kind, Some("com_duplicate_interface"));
+    assert!(
+        dup_iunk.message.contains("Com.IUnknown")
+            && dup_iunk
+                .message
+                .contains("00000000-0000-0000-c000-000000000046"),
+        "{}",
+        dup_iunk.message
+    );
+
+    // A3: Same IID on two separate `Com.object` instances is allowed.
+    analyze_ok(
+        r#"
+extern interface IA : Com.IUnknown "11111111-1111-1111-1111-111111111111" {
+    a :: unit -> i32
+}
+extern interface IB : Com.IUnknown "11111111-1111-1111-1111-111111111111" {
+    b :: unit -> i32
+}
+def fa :: ref IA -> i64 -> i32 = \_self _token -> 1i32
+def fb :: ref IB -> i64 -> i32 = \_self _token -> 2i32
+def main :: unit -> i32 = \() ->
+    let _a: IA = Com.object 1 (IA.Methods { a: FnPtr.of fa })
+    let _b: IB = Com.object 2 (IB.Methods { b: FnPtr.of fb })
+    0
+"#,
+    );
+
+    // A4: Diamond / shared common base interface on one `Com.object` is allowed.
+    analyze_ok(
+        r#"
+extern interface IBase : Com.IUnknown "10000000-0000-0000-0000-000000000001" {
+    base :: unit -> i32
+}
+extern interface ILeft : IBase "10000000-0000-0000-0000-000000000002" {
+    left :: unit -> i32
+}
+extern interface IRight : IBase "10000000-0000-0000-0000-000000000003" {
+    right :: unit -> i32
+}
+def bl :: ref ILeft -> i64 -> i32 = \_self _t -> 1i32
+def ll :: ref ILeft -> i64 -> i32 = \_self _t -> 2i32
+def br :: ref IRight -> i64 -> i32 = \_self _t -> 3i32
+def rr :: ref IRight -> i64 -> i32 = \_self _t -> 4i32
+def main :: unit -> i32 = \() ->
+    let _o: ILeft = Com.object 1 (
+        ILeft.Methods { base: FnPtr.of bl, left: FnPtr.of ll },
+        IRight.Methods { base: FnPtr.of br, right: FnPtr.of rr },
+    )
+    0
+"#,
+    );
+
+    // C1: Implementing an interface with `@count(1, none)` in `Com.object` -> E1008 `com_uncounted_buffer`.
+    let uncounted = analyze_err(
+        r#"
+extern interface IWriter : Com.IUnknown "11111111-1111-1111-1111-111111111111" {
+    @count(1, none)
+    write :: ref [i32] -> i32
+}
+def write_impl :: ref IWriter -> i64 -> ref [i32] -> i32 = \_self _token values -> values.length as i32
+def main :: unit -> i32 = \() ->
+    let writer: IWriter = Com.object 1 (IWriter.Methods { write: FnPtr.of write_impl })
+    IWriter.write (ref writer) (ref [5i32, 6i32])
+"#,
+    );
+    assert_eq!(uncounted.code, "E1008");
+    assert_eq!(uncounted.kind, Some("com_uncounted_buffer"));
+    assert!(
+        uncounted.message.contains("i64"),
+        "expected i64 guidance in message: {}",
+        uncounted.message
+    );
+
+    // C2: Declaring and calling `@count(1, none)` without `Com.object` remains accepted.
+    analyze_ok(
+        r#"
+extern interface IWriter : Com.IUnknown "11111111-1111-1111-1111-111111111111" {
+    @count(1, none)
+    write :: ref [i32] -> i32
+}
+def call_writer :: ref IWriter -> i32 = \writer ->
+    IWriter.write writer (ref [5i32, 6i32])
+def main :: unit -> i32 = \() -> 0
+"#,
+    );
+}

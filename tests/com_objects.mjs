@@ -111,6 +111,80 @@ try {
     });
   }
 
+  // GD36 B: failed E_POINTER calls must zero non-NULL `[out]` interface pointers
+  // (NULL record, NULL buffer with length 1, negative buffer length) and reject NULL `out`.
+  const gd36Dir = join(root, "gd36-out-null");
+  mkdirSync(gd36Dir, { recursive: true });
+  writeFileSync(
+    join(gd36Dir, "Main.tz"),
+    [
+      "@c_layout",
+      "record Probe { x: i32 }",
+      "@trusted",
+      'extern interface IOutProbe : Com.IUnknown "6c3f6a52-9b0d-4e7a-8f21-5d6c7b8a9e08" {',
+      "    from_record :: ref Probe -> Result<IOutProbe, i32>",
+      "    @count(1, i32)",
+      "    from_buf :: ref [i32] -> Result<IOutProbe, i32>",
+      "}",
+      '@trusted extern "gd36_check_out_null" def gd36_check_out_null :: ref IOutProbe -> i32',
+      "def on_from_record :: ref IOutProbe -> i64 -> ref Probe -> Result<IOutProbe, i32> = \\self _tok _p ->",
+      "    Ok (Com.clone self)",
+      "def on_from_buf :: ref IOutProbe -> i64 -> ref [i32] -> Result<IOutProbe, i32> = \\self _tok _xs ->",
+      "    Ok (Com.clone self)",
+      "def main :: unit -> i32 = \\() ->",
+      "    let m = IOutProbe.Methods { from_record: FnPtr.of on_from_record, from_buf: FnPtr.of on_from_buf }",
+      "    let o: IOutProbe = Com.object 1 m",
+      "    gd36_check_out_null (ref o)",
+    ].join("\n") + "\n",
+  );
+  const gd36HostC = join(root, "gd36_host.c");
+  writeFileSync(
+    gd36HostC,
+    [
+      "#include <stdint.h>",
+      "#include <stddef.h>",
+      "#define E_POINTER_HR ((int32_t)0x80004003u)",
+      "typedef struct { int32_t x; } Probe;",
+      "typedef struct IOutProbe IOutProbe;",
+      "typedef struct IOutProbeVtbl {",
+      "    int32_t (*QueryInterface)(IOutProbe *self, const void *riid, void **ppv);",
+      "    uint32_t (*AddRef)(IOutProbe *self);",
+      "    uint32_t (*Release)(IOutProbe *self);",
+      "    int32_t (*from_record)(IOutProbe *self, const Probe *p, IOutProbe **out);",
+      "    int32_t (*from_buf)(IOutProbe *self, const int32_t *xs, int32_t len, IOutProbe **out);",
+      "} IOutProbeVtbl;",
+      "struct IOutProbe { const IOutProbeVtbl *lpVtbl; };",
+      "int32_t gd36_check_out_null(IOutProbe *obj) {",
+      "    IOutProbe *out = (IOutProbe *)(uintptr_t)0x10;",
+      "    if (obj->lpVtbl->from_record(obj, NULL, &out) != E_POINTER_HR || out != NULL) return 1;",
+      "    out = (IOutProbe *)(uintptr_t)0x10;",
+      "    if (obj->lpVtbl->from_buf(obj, NULL, 1, &out) != E_POINTER_HR || out != NULL) return 2;",
+      "    int32_t vals[2] = { 1, 2 };",
+      "    out = (IOutProbe *)(uintptr_t)0x10;",
+      "    if (obj->lpVtbl->from_buf(obj, vals, -1, &out) != E_POINTER_HR || out != NULL) return 3;",
+      "    Probe p = { 7 };",
+      "    if (obj->lpVtbl->from_record(obj, &p, NULL) != E_POINTER_HR) return 4;",
+      "    if (obj->lpVtbl->from_buf(obj, vals, 2, NULL) != E_POINTER_HR) return 5;",
+      "    out = NULL;",
+      "    if (obj->lpVtbl->from_record(obj, &p, &out) != 0 || out == NULL) return 6;",
+      "    out->lpVtbl->Release(out);",
+      "    out = NULL;",
+      "    if (obj->lpVtbl->from_buf(obj, vals, 2, &out) != 0 || out == NULL) return 7;",
+      "    out->lpVtbl->Release(out);",
+      "    return 0;",
+      "}",
+    ].join("\n") + "\n",
+  );
+  const gd36HostObj = join(root, `gd36_host.${objExt}`);
+  execute(clang, [...hostCompileFlags(), "-O1", "-c", gd36HostC, "-o", gd36HostObj]);
+  for (const opt of ["-O0", "-O3"]) {
+    const exe = join(root, `gd36-out-null${opt}${exeSuffix}`);
+    execute(compiler, ["build", gd36Dir, "--no-cache", opt, "--link", gd36HostObj, "-o", exe]);
+    const res = execute(exe, [], false, { TSUZURI_MAXPROCS: "1" });
+    assert.equal(res.status, 0, `gd36 ${opt} expected exit 0:\n${res.stdout}\n${res.stderr}`);
+  }
+  console.log("com objects (GD36 B): E_POINTER zeroes [out] interface pointer at -O0 and -O3");
+
   // WASM target reaching `Com.object` is rejected with `E1008` (`abi_native_only`).
   const wasmOut = join(root, "com-obj.wasm");
   const wasmRes = execute(

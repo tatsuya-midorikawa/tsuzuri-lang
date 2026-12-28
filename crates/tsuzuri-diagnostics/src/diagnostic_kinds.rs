@@ -379,6 +379,7 @@ diagnostic_kinds! {
         (ComOwnedInterfaceArgument, "com_owned_interface_argument", "E1008"),
         (ComRecordResult, "com_record_result", "E1008"),
         (ComRedundantInterface, "com_redundant_interface", "E1008"),
+        (ComUncountedBuffer, "com_uncounted_buffer", "E1008"),
         (ConflictingExternDeclaration, "conflicting_extern_declaration", "E1008"),
         (CountNotBuffer, "count_not_buffer", "E1008"),
         (CountPositionOutOfRange, "count_position_out_of_range", "E1008"),
