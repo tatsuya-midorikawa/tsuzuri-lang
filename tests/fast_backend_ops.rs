@@ -1419,6 +1419,13 @@ fn value_cases(suite: &mut Suite) {
         ),
     );
     add(
+        "select of large phis on backedge",
+        vec![],
+        format!(
+            "entry:\n{x}{y}  %c = icmp slt i64 %a, %b\n  br label %loop\nloop:\n  %X = phi [20 x i64] [ %xv19, %entry ], [ %yv19, %loop ]\n  %Y = phi [20 x i64] [ %yv19, %entry ], [ %s, %loop ]\n  %i = phi i64 [ 0, %entry ], [ %i2, %loop ]\n  %s = select i1 %c, [20 x i64] %X, [20 x i64] %Y\n  %i2 = add i64 %i, 1\n  %m = icmp ult i64 %i2, 2\n  br i1 %m, label %loop, label %done\ndone:\n  %o = extractvalue [20 x i64] %Y, 7\n  ret i64 %o\n"
+        ),
+    );
+    add(
         "conditional edges into a large phi",
         vec![],
         format!(

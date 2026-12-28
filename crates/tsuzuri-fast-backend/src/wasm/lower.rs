@@ -1203,11 +1203,13 @@ impl<'w, 'a> Lower<'w, 'a> {
             self.local_set(local);
         }
         // The phis of a block change together: when one takes the value that another is about to
-        // overwrite, every incoming value is copied away first.
+        // overwrite, every incoming value is copied away first. A local address (such as a select
+        // of large aggregates) may point to another phi's slot at runtime, so stage copies too.
         let slots: Vec<Atom> = large.iter().map(|(slot, ..)| slot.clone()).collect();
-        let overlapping = large
-            .iter()
-            .any(|(slot, source, ..)| source != slot && slots.contains(source));
+        let overlapping = large.len() > 1
+            && large.iter().any(|(slot, source, ..)| {
+                source != slot && (matches!(source, Atom::Local(_)) || slots.contains(source))
+            });
         if overlapping {
             let mut staged = Vec::with_capacity(large.len());
             for (slot, source, size, align) in large {
