@@ -583,3 +583,133 @@ fn the_docs_list_every_kind() {
         "replace the block between the markers of docs/language.md with:\n{expected}"
     );
 }
+
+/// Inline code spans in markdown text, skipping fenced code blocks and handling multi-backtick spans.
+fn inline_code_spans(markdown: &str) -> Vec<&str> {
+    let mut spans = Vec::new();
+    let mut in_fence = false;
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'`' {
+                let start = i;
+                while i < bytes.len() && bytes[i] == b'`' {
+                    i += 1;
+                }
+                let ticks = i - start;
+                let content_start = i;
+                let mut found = None;
+                while i < bytes.len() {
+                    if bytes[i] == b'`' {
+                        let close_start = i;
+                        while i < bytes.len() && bytes[i] == b'`' {
+                            i += 1;
+                        }
+                        if i - close_start == ticks {
+                            found = Some(&line[content_start..close_start]);
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                if let Some(span) = found {
+                    spans.push(span);
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+    spans
+}
+
+#[test]
+fn pages_do_not_mention_removed_editions() {
+    for (id, page) in KIND_PAGES.iter().chain(CODE_PAGES.iter()) {
+        assert!(
+            !page.to_ascii_lowercase().contains("edition"),
+            "{id}: page still mentions removed 'edition'"
+        );
+        assert!(
+            !page.contains("--warn canonical"),
+            "{id}: page still mentions removed '--warn canonical'"
+        );
+    }
+}
+
+#[test]
+fn page_cli_options_exist_in_help() {
+    // Options mentioned in backticks that are intentionally absent from `tsuzuri --help`:
+    // - `unknown_option.md` shows `--release` as an invalid option example.
+    // - `E2006.md` and `E2011.md` mention `--doc`, which `tsuzuri test` accepts but `--help` omits.
+    const ALLOWED_MISSING: &[(&str, &str)] = &[
+        ("unknown_option", "--release"),
+        ("E2006", "--doc"),
+        ("E2011", "--doc"),
+    ];
+    let output = tsuzuri(&["--help"]);
+    assert_eq!(output.status.code(), Some(0));
+    let help = String::from_utf8(output.stdout).unwrap();
+    for (id, page) in KIND_PAGES.iter().chain(CODE_PAGES.iter()) {
+        for span in inline_code_spans(page) {
+            for token in span.split_whitespace() {
+                if !token.starts_with("--") || token.len() <= 2 {
+                    continue;
+                }
+                let option =
+                    token.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+                if option.len() <= 2 {
+                    continue;
+                }
+                if ALLOWED_MISSING.contains(&(*id, option)) {
+                    continue;
+                }
+                assert!(
+                    help.contains(option),
+                    "{id}: option `{option}` (from `{span}`) is not listed in `tsuzuri --help`"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn e1025_page_lists_every_derivable_class() {
+    let Err(set) = analyze_modules_all(&[("Main", "record Point { x: i64 } deriving (Unknown)")])
+    else {
+        panic!("expected E1025 for unknown derived class");
+    };
+    let message = set
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.kind == Some("underivable_class"))
+        .map(|diagnostic| diagnostic.message.as_str())
+        .expect("underivable_class diagnostic");
+    let list = message
+        .strip_prefix("only ")
+        .and_then(|rest| rest.strip_suffix(" can be derived"))
+        .unwrap_or_else(|| panic!("unexpected E1025 message shape: {message}"));
+    let classes: Vec<&str> = list
+        .split(", ")
+        .flat_map(|part| part.split(" and "))
+        .filter(|name| !name.is_empty())
+        .collect();
+    assert!(!classes.is_empty(), "{message}");
+    let page = explain::code_page("E1025").expect("E1025 page");
+    for class in classes {
+        assert!(
+            page.contains(&format!("`{class}`")),
+            "E1025.md is missing derivable class `{class}` (from `{message}`)"
+        );
+    }
+}

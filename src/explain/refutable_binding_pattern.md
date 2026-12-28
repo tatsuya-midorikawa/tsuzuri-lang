@@ -1,7 +1,7 @@
 # Refutable pattern in a single-pattern binding
 
 ## Why
-A single-pattern binding (`let <pattern> = ...`, or in edition 2027 a lambda parameter, `for...in`, or computation binding) must cover every value of the bound type (`E1021`). The message lists a missing case; a `when` guard may also fail at runtime.
+A single-pattern binding (`let <pattern> = ...`, a lambda parameter, `for...in`, or a computation binding) must cover every value of the bound type (`E1021`). The message lists a missing case; a `when` guard may also fail at runtime.
 
 ## Bad
 ```tsuzuri
