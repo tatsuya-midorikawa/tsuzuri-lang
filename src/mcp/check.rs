@@ -9,12 +9,35 @@ use crate::check::ModuleOrigin;
 use crate::diagnostic::{Diagnostic, DiagnosticSet, Severity};
 use crate::driver::{Project, SourceFile};
 
+/// Resolves `path` to a plain (non-verbatim) canonical path; for virtual paths inside a `.tzlib`
+/// archive whose leaf does not exist on disk, resolves the deepest existing ancestor and appends
+/// the remaining relative tail so Windows verbatim prefixes (`\\?\`) and 8.3 short names match
+/// the canonicalized project root.
+fn real_or_virtual_plain_path(path: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(resolved) = crate::cache::real_path(path) {
+        return crate::cache::strip_verbatim_path(&resolved);
+    }
+    let plain = crate::cache::strip_verbatim_path(path);
+    for ancestor in plain.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(resolved) = crate::cache::real_path(ancestor)
+            && let Ok(tail) = plain.strip_prefix(ancestor)
+        {
+            return crate::cache::strip_verbatim_path(&resolved).join(tail);
+        }
+    }
+    plain
+}
+
 /// The path a diagnostic shows for `source`: from the root, or the source's own relative path
 /// for a dependency or std.
 fn shown_path(root: &std::path::Path, source: &SourceFile) -> String {
-    let real = crate::cache::real_path(&source.path).unwrap_or_else(|_| source.path.clone());
-    if real.starts_with(root) {
-        relative_text(root, &real)
+    let root_plain = crate::cache::strip_verbatim_path(root);
+    let real = real_or_virtual_plain_path(&source.path);
+    if real.starts_with(&root_plain) {
+        relative_text(&root_plain, &real)
     } else {
         crate::package::without_instance_path(
             &source.relative_path.to_string_lossy().replace('\\', "/"),
@@ -323,5 +346,39 @@ mod tests {
             edition: crate::syntax::Edition::LATEST,
         };
         assert_eq!(shown_path(root, &source), "Common/Value.tz");
+    }
+
+    #[test]
+    fn shown_path_handles_virtual_tzlib_paths_with_verbatim_prefix() {
+        #[cfg(windows)]
+        {
+            let root = std::path::Path::new(r"C:\work\app");
+            let source = SourceFile {
+                path: std::path::PathBuf::from(r"\\?\C:\work\app\geometry.tzlib\Shapes.tz"),
+                relative_path: std::path::PathBuf::from("Geometry/Shapes.tz"),
+                name: "Shapes".to_owned(),
+                text: String::new(),
+                origin: ModuleOrigin::User,
+                package: None,
+                namespace: "Geometry".to_owned(),
+                edition: crate::syntax::Edition::LATEST,
+            };
+            assert_eq!(shown_path(root, &source), "geometry.tzlib/Shapes.tz");
+        }
+        #[cfg(not(windows))]
+        {
+            let root = std::path::Path::new("/work/app");
+            let source = SourceFile {
+                path: std::path::PathBuf::from("/work/app/geometry.tzlib/Shapes.tz"),
+                relative_path: std::path::PathBuf::from("Geometry/Shapes.tz"),
+                name: "Shapes".to_owned(),
+                text: String::new(),
+                origin: ModuleOrigin::User,
+                package: None,
+                namespace: "Geometry".to_owned(),
+                edition: crate::syntax::Edition::LATEST,
+            };
+            assert_eq!(shown_path(root, &source), "geometry.tzlib/Shapes.tz");
+        }
     }
 }
