@@ -1146,3 +1146,64 @@ test "a return in a later argument of a tail call leaves the result alone" =
     check 781 1278 (\log -> match early_maybe log 1 with | Some x -> sink x | None -> -1)
     check 122 12 (\log -> match early_state log 0 with | EarlyRun x -> sink x | EarlyIdle -> -1)
     check 781 1278 (\log -> match early_state log 1 with | EarlyRun x -> sink x | EarlyIdle -> -1)
+
+@inline(never)
+def rec early_walk :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i64 -> i64 = \log kept other n ->
+    let _local = bag log 5
+    if n == 0 then look (ref kept)
+    else early_walk log kept (if n == 1 then return 77 else other) (n - 1)
+
+@inline(never)
+def rec early_ping :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i64 -> i64
+@inline(never)
+def and early_pong :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i64 -> i64
+fn rec early_ping log kept other n =
+    let _local = bag log 5
+    if n == 0 then look (ref kept)
+    else early_pong log kept (if n == 1 then return 77 else other) (n - 1)
+and early_pong log kept other n =
+    if n == 0 then look (ref other)
+    else early_ping log kept other (n - 1)
+
+@inline(never)
+def rec early_swap_ping :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i64 -> i64
+@inline(never)
+def and early_swap_pong :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i64 -> i64
+fn rec early_swap_ping log kept other n =
+    let _local = bag log 5
+    if n == 0 then look (ref kept)
+    else early_swap_pong log kept (if n == 1 then return 77 else other) (n - 1)
+and early_swap_pong log kept other n =
+    if n == 0 then look (ref other)
+    else early_swap_ping log other kept (n - 1)
+
+@inline(never)
+def rec early_ping_go :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i64 -> i64
+@inline(never)
+def and early_pong_go :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i64 -> i64
+fn rec early_ping_go log kept other n =
+    if n == 0 then look (ref kept)
+    else early_pong_go log kept (if n == 1 then return 77 else other) (n - 1)
+and early_pong_go log kept other n =
+    if n == 0 then look (ref other)
+    else early_ping_go log kept other (n - 1)
+
+@inline(never)
+def rec early_swap_ping_go :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i64 -> i64
+@inline(never)
+def and early_swap_pong_go :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i64 -> i64
+fn rec early_swap_ping_go log kept other n =
+    if n == 0 then look (ref kept)
+    else early_swap_pong_go log kept (if n == 1 then return 77 else other) (n - 1)
+and early_swap_pong_go log kept other n =
+    if n == 0 then look (ref other)
+    else early_swap_ping_go log other kept (n - 1)
+
+test "a parameter that a tail call passes on is a finished argument for a later return" =
+    check 77 12534 (\log -> early_walk log (duo log 1) (duo log 3) 1)
+    check 77 12534 (\log -> early_ping log (duo log 1) (duo log 3) 1)
+    check 77 12534 (\log -> early_swap_ping log (duo log 1) (duo log 3) 1)
+    check 121 53412 (\log -> early_walk log (duo log 1) (duo log 3) 0)
+    check 77 512534 (\log -> early_walk log (duo log 1) (duo log 3) 2)
+    check 121 3412 (\log -> early_ping_go log (duo log 1) (duo log 3) 2)
+    check 343 1234 (\log -> early_swap_ping_go log (duo log 1) (duo log 3) 2)

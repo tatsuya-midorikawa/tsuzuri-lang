@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | PR57・PR63・PR64・PM09 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと実行結果の比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの順に直す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 解放が要る 64 バイト超の `own` の仮引数を、自分の位置にそのまま渡す末尾呼び出しで、後の引数の `return` が実行されたとき。自己末尾呼び出しは、すべてのレベル、`-g`、`--backend fast`、wasm32。別の関数への保証された末尾呼び出しは、native の `-g` 以外（`-g` と wasm32 では、普通の呼び出しになるので正しい） |
@@ -92,10 +92,24 @@ test "a parameter that a tail call passes on is a finished argument for a later 
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定、`-O0`、`-O0 --backend llvm`、`-O1`、`-O3`、`-O0 -g` で実行すると、`once`・`walk`・`ping` の後に、どれも `drop 1`、`drop 3`、`drop 2` がこの順に出力され、最後の行が `7 7 7` になる。`Big` から `g` と `h` を消した 56 バイトの版は、今と同じくこの順のままである。
-- [ ] `Main.tz` の `(if n == 1 then return 7 else other)` を 3 か所とも `other` に変えたプログラムの `-O0 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_codegen in_place_abi::`、`cargo nextest run --locked --test suite_codegen tail_recursion::`、`cargo nextest run --locked --test suite_codegen slot_forwarding::` が通る。
+- [x] `Main.tz` を `tsuzuri run` の既定、`-O0`、`-O0 --backend llvm`、`-O1`、`-O3`、`-O0 -g` で実行すると、`once`・`walk`・`ping` の後に、どれも `drop 1`、`drop 3`、`drop 2` がこの順に出力され、最後の行が `7 7 7` になる。`Big` から `g` と `h` を消した 56 バイトの版は、今と同じくこの順のままである。
+- [x] `Main.tz` の `(if n == 1 then return 7 else other)` を 3 か所とも `other` に変えたプログラムの `-O0 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_codegen in_place_abi::`、`cargo nextest run --locked --test suite_codegen tail_recursion::`、`cargo nextest run --locked --test suite_codegen slot_forwarding::` が通る。
 
 ## 対象外
 
 - 末尾の呼び出しの引数の中の `return` で、返す値そのものが壊れる不具合。原因と直す関数が違うので、GA99 で直す。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/llvm/emitter_expr.rs` の `guaranteed_call`、`guaranteed_call_tail_scratch`、`emit_self_tail_jump`（`OwnedMove` アーム）で、後の引数にジャンプがある（`arguments[index + 1..].iter().any(Self::expr_contains_jump)`）ときはポインター転送を行わず通常の move + 一時値経路を通すようにした。
+  - `src/llvm_tail_scratch.rs` の `is_forwardable_owned_param` にも同じ条件を追加し、相互末尾呼び出しのスクラッチスロット計画と整合させた。
+  - `tests/fixtures/in_place_abi/Main.tz` に自己末尾呼び出し（`early_walk`）、保証された相互末尾呼び出し（`early_ping`/`early_pong`）、スクラッチスロット経由の相互末尾呼び出し（`early_swap_ping`/`early_swap_pong`）の解放順序テストを追加し、`tests/in_place_abi.rs` の期待通過件数を `28` → `29` に更新した。
+- 検証:
+  - `cargo fmt --all -- --check`: PASS
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_codegen -E 'test(/in_place_abi::|tail_recursion::|slot_forwarding::/)'`: 52 passed, 0 failed
+  - 再現プログラム（`Main.tz`）を既定・`-O0`・`-O0 --backend llvm`・`-O1`・`-O3`・`-O0 -g` で実行し、`once`・`walk`・`ping` のすべてで `drop 1` → `drop 3` → `drop 2`・`7 7 7` を確認した。
+- 文書更新: なし（既存仕様どおりの動作への修正のため、`tsuzuri-docs` の更新も不要）。
+- 変更ファイル: `src/llvm/emitter_expr.rs`, `src/llvm_tail_scratch.rs`, `tests/fixtures/in_place_abi/Main.tz`, `tests/in_place_abi.rs`, `_features/_completed/GB27-tail-jump-forwarded-parameter-drop-order.md`

@@ -550,7 +550,11 @@ fn is_forwardable_owned_param(
         .iter()
         .enumerate()
         .any(|(other, arg)| other != arg_pos && call_specialization::mentions_local(arg, local_id));
-    alone.then_some(param_index)
+    (alone
+        && !args[arg_pos + 1..]
+            .iter()
+            .any(FunctionEmitter::expr_contains_jump))
+    .then_some(param_index)
 }
 
 /// Checks whether a record parameter type can participate in scalar-field extraction.
