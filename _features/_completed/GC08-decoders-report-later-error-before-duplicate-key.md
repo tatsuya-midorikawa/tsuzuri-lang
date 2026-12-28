@@ -7,10 +7,10 @@
 | 優先度 | P3（誤りが 2 つある入力だけで起きる。入力は拒否され、返るエラーも実在する誤りだが、いちばん前の誤りではない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
+| 後続 | [PW26](../../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | D08・D28・D29 |
-| 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 親 | [PW26](../../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索と、参照デコーダとの比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりのエラーを返す修正で、受理する入力は変わらない） |
 | 影響 | `Json.decode_bytes`・`Json.decode_utf8` と、object を読む `Decode.decode_from`（std のインスタンスと、`deriving (Decode)` が作るもの）。`Cbor.decode`・`Cbor.deserialize`。すべてのバックエンド（std のコードの誤り） |
@@ -148,13 +148,28 @@ cut:     json: unexpected end of input at byte 6
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` の 4 行がすべて `json: duplicate key "a" at byte 7` で終わる（`-O0`・`-O3`・`--backend fast`）。
-- [ ] A の表のすべての行で、`decode_utf8` の結果が `deserialize` と一致する。対照の行は 13 バイト目の構文エラーのまま変わらない。
-- [ ] B の `Main.tz` の 5 行がすべて `json: duplicate key "a" at byte 4` で終わる。「B」に書いた入れ子の形も `duplicate key "a" at byte 4` になる。重複のない `[0xa1, 0x61, 0x61, 0xf7]` は `unsupported undefined at byte 3` のまま変わらない。
-- [ ] `node tests/json.mjs target/debug/tsuzuri` と `cargo nextest run --locked --test suite_stdlib json::` が通る（`byte_reader_allocates_nothing_and_checks_as_parse_does` と `direct_streaming_json_zero_alloc_and_rollback` が、ヒープ確保 0 回を確かめる）。
+- [x] A の `Main.tz` の 4 行がすべて `json: duplicate key "a" at byte 7` で終わる（`-O0`・`-O3`・`--backend fast`）。
+- [x] A の表のすべての行で、`decode_utf8` の結果が `deserialize` と一致する。対照の行は 13 バイト目の構文エラーのまま変わらない。
+- [x] B の `Main.tz` の 5 行がすべて `json: duplicate key "a" at byte 4` で終わる。「B」に書いた入れ子の形も `duplicate key "a" at byte 4` になる。重複のない `[0xa1, 0x61, 0x61, 0xf7]` は `unsupported undefined at byte 3` のまま変わらない。
+- [x] `node tests/json.mjs target/debug/tsuzuri` と `cargo nextest run --locked --test suite_stdlib json::` が通る（`byte_reader_allocates_nothing_and_checks_as_parse_does` と `direct_streaming_json_zero_alloc_and_rollback` が、ヒープ確保 0 回を確かめる）。
 
 ## 対象外
 
 - `Json.next_token`・`Json.skip_value` が重複キーを検査しないこと（仕様どおり）。
 - マップと配列の宣言した要素数が、残りのバイト数で足りないとわかる CBOR。`value_at`（`std/Cbor.tz` の 320〜321 行）が中を読む前に `UnexpectedEnd` を返すので、`[0xa5, 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]` は直した後も重複キーではなく `unexpected end of input at byte 7` になる。`tsuzuri-docs` の CBOR のページが、メモリ確保の前に `UnexpectedEnd` を返すと書いている動作である。
 - 手書きの `decode` が返した位置を `decode_utf8` が外側の位置と扱う誤り。GC09 で直す。同じ関数を変えるので、1 つずつマージする。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `std/Json.tz`: `skip_object_checked`・`parse_object_from`・`decode_entries_from`・`next_object_key`・`finish_extra_union_members`・`decode_union_case`・`decode_union_tag`・`unknown_union_case` で `next_token` の代わりに `step` を呼び、重複キー検査・キー記録の後に `colon` を読むように変更。`decode_slot`・`decode_slot_in`・`decode_slot_in_wide`・`skip_unknown_field` でも重複検査・記録の後に `colon` を呼び、`before` は `colon` の後の位置を保存するように変更（`decode_slot_in`・`decode_slot_in_wide` はチケット起票後に追加されたパック整数ヘルパのため合わせて対応）。
+  - `std/Cbor.tz`: `members_at` で値の復号が失敗したアームでも `(key, Json.Null)` とオフセットを記録し、ループ後に `problem` の有無に関わらず先に `repeated` を検査して `DuplicateKey` を返すように変更。
+  - `tests/json.mjs`・`tests/json.rs`: 重複キーの直後にコロンがない JSON の各デコーダ（`Map`・レコード・パック整数レコード・17 個超の未知キー・ユニオン・`Json.Value`）および CBOR の 5 ケース＋入れ子・対照ケースの回帰テストを追加。
+- 検証:
+  - `cargo fmt --all -- --check`: PASS
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `cargo nextest run --locked --test suite_stdlib json::`: 24/24 PASS（`byte_reader_allocates_nothing_and_checks_as_parse_does`, `direct_streaming_json_zero_alloc_and_rollback`, `direct_streaming_json_full_parity`, `cbor_duplicate_key_beats_later_errors` を含む）
+  - `node tests/json.mjs target/debug/tsuzuri`: PASS（299 inputs, 3129 checks; native & WASM at `-O0` and `-O3`）
+  - A の再現プログラムを `-O0`・`-O3`・`--backend fast` で実行し、全行 `json: duplicate key "a" at byte 7` を確認。
+- 仕様・`tsuzuri-docs`: 既存仕様どおりの修正のため更新なし。
+- 変更ファイル: `std/Json.tz`, `std/Cbor.tz`, `tests/json.mjs`, `tests/json.rs`, `_features/_completed/GC08-decoders-report-later-error-before-duplicate-key.md`, `_features/_completed/GC08-appendix-model.md`。

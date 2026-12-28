@@ -354,21 +354,24 @@ private def and members_at :: ref [ubyte] -> own i64 -> own i64 -> own i64 -> Re
             | Result.Error error -> problem = Maybe.Some error
             | Result.Ok (Json.Text key, after) ->
                 match value_at bytes after (depth + 1) with
-                | Result.Error error -> problem = Maybe.Some error
+                | Result.Error error ->
+                    members = Vec.push_owned (key, Json.Null) members
+                    offsets = Vec.push_owned position offsets
+                    problem = Maybe.Some error
                 | Result.Ok (element, next) ->
                     members = Vec.push_owned (key, element) members
                     offsets = Vec.push_owned position offsets
                     position = next
             | Result.Ok (_, _) -> problem = Maybe.Some (failure (Json.Unsupported "map key that is not a text string") position)
         index = index + 1
-    match problem with
-    | Maybe.Some error -> Result.Error error
-    | Maybe.None ->
-        let duplicate = repeated (ref members)
-        if duplicate >= 0 then
-            match members[duplicate] with
-            | (key, _) -> Result.Error (failure (Json.DuplicateKey (strdup (ref key))) offsets[duplicate])
-        else Result.Ok (Json.Object (Vec.to_array members), position)
+    let duplicate = repeated (ref members)
+    if duplicate >= 0 then
+        match members[duplicate] with
+        | (key, _) -> Result.Error (failure (Json.DuplicateKey (strdup (ref key))) offsets[duplicate])
+    else
+        match problem with
+        | Maybe.Some error -> Result.Error error
+        | Maybe.None -> Result.Ok (Json.Object (Vec.to_array members), position)
 /// The `Json.Value` of one CBOR data item (RFC 8949) of at most 64 MiB. It reads the JSON data
 /// model: integers, bignums (tags 2 and 3), finite floats, text strings, arrays, maps with text
 /// keys, booleans, and null, with definite lengths and at most 128 nested arrays and maps. Other

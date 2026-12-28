@@ -177,6 +177,8 @@ rejected("{\"a\":1,\"\\u0061\":2}", DuplicateKey, 7, hashText("{\"a\":1,\"a\":2}
 rejected("{\"a\":{\"b\":1,\"b\":2},\"a\":3}", DuplicateKey, 12, hashText("{\"a\":{\"b\":1,\"b\":2},\"a\":3}"));
 rejected("{\"a\":1,\"a\":[1,]}", DuplicateKey, 7, status(Syntax, 14));
 rejected("{\"a\":1,\"a\":2", DuplicateKey, 7, status(UnexpectedEnd, 12));
+rejected("{\"a\":1,\"a\"", DuplicateKey, 7, status(UnexpectedEnd, 10));
+rejected("{\"a\":1,\"a\" 2}", DuplicateKey, 7, status(Syntax, 11));
 rejected("[".repeat(129) + "]".repeat(129), TooDeep, 128);
 rejected("[".repeat(100000), TooDeep, 128);
 rejected("{\"a\":".repeat(129) + "1" + "}".repeat(129), TooDeep, 640);
