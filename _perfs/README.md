@@ -87,6 +87,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PW28 | [Wave 28: 言語仕様・設計文書・`explain`・組み込みガイド・リファレンス検査を実装と一致させる（P3 の 15 件の一括実装）](_completed/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) | P3 | XL | GB73, GB83, GB74, GA88, GC06, GC07, GB76, GB81, GC72, GC91, GD13, GB71, GC12, GE11, PR90 | done |
 | PW29 | [Wave 29: Blood `v0.0.22` 横断ベンチマーク比較から導出した性能・省メモリ・単発増分検査の改善（11 件）](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) | P1 | XL | PB55, PB56, PM30, PM31, PM32, PM33, PM34, PR98, PR99, D33, D34 | todo |
 | PW30 | [Wave 30: Blood・Rust 比較に基づく所有権コントラクト透明化・opt-in 線形リソース・検査付きゼロコピービュー（7 件）](PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) | P1 | XL | PW29, E39, A61, A62, A63, B18, C25, C26 | todo |
+| PW31 | [Wave 31: 直接実行 `io def`・標準 OS/IO API の共有借用化・OS パス変換スタック小バッファ化（4 件）](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) | P1 | L | PW30, PM35, A64, E40, E41 | todo |
 
 ### PX. 計測基盤
 
@@ -242,6 +243,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PM32 | [所有 `utf8string`（`%tz.utf8string`）の 15 バイトインライン SSO と無タグ `ref utf8string` 借用解決](PM32-utf8string-inline-sso-and-untagged-borrow.md) | P2 | M | – | todo |
 | PM33 | [`Array.sort_with` / `sort_by` の最終使用バッファ引き継ぎと単一スクラッチ `sort_*_mut`](PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md) | P2 | S | (PR77), (GB53) | todo |
 | PM34 | [純粋ヒープバッファの最終使用直後早期解放と添字複写 `new [T](n, \i -> src[i])` の `memcpy` 化](PM34-pure-heap-early-free-and-slice-copy-new-array.md) | P2 | M | – | todo |
+| PM35 | [OS パス変換の 512 B スタック小バッファ化と Windows 直接 UTF-16 `WCHAR` 変換による一時ヒープ確保の除去](PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md) | P1 | M | (PM32) | todo |
 
 ### PB. ビルド速度
 
@@ -333,6 +335,16 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | [D10](../_features/_completed/D10-f16-hardware.md) f16 のハードウェア経路 | 数値型の演算経路は D10 |
 
 ## 推奨フェーズ
+
+### 第18フェーズ（Wave 31：直接実行 `io def`・標準 OS/IO API の共有借用化・OS パス変換スタック小バッファ化）の実装方針（2026-12-29）
+
+`IO<Result<T, E>>` の 2 層ネスト・遅延サンク環境確保・`own string` / `own [ubyte]` 伝染・OS 境界でのパス文字列一時ヒープ確保（2〜3 回／呼び出し）を同時に解消する **4 件**（`_perfs/` の `PM35` と、`_features/` の `A64`・`E40`・`E41`）を、Wave 31（[PW31](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md)、[GUIDE D-81](../_features/GUIDE.md#d-81-wave-31直接実行-io-def標準-osio-api-の共有借用化os-パス変換スタック小バッファ化の起票pw31pm35a64e40e41)）として束ねました。
+
+| Wave | 親 | 子チケット | 承認 |
+| --- | --- | --- | --- |
+| 31. 直接実行 `io def`・標準 OS/IO API の共有借用化・OS パス変換スタック小バッファ化（4 件） | [PW31](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) | [PM35](PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md)・[A64](../_features/A64-direct-style-io-def-and-io-effect-boundaries.md)・[E40](../_features/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md)・[E41](../_features/E41-tooling-doc-api-diff-kg-lsp-for-io-def.md) | `PM35` は承認不要。`A64`・`E40`・`E41` は方針採用済み・個別詳細要確認（D-81） |
+
+- 第 1 段でファイル非重複の `PM35`（C ランタイム）と `A64`（コア言語）を並列実装し、第 2 段で `E40`（標準ライブラリ移行）と `E41`（開発ツール・LSP・VS Code）を並列実装できます。
 
 ### 第17フェーズ（Wave 30：Blood・Rust 比較に基づく所有権コントラクト透明化・opt-in 線形リソース・検査付きゼロコピービュー）の実装方針（2026-12-29）
 
@@ -1259,7 +1271,7 @@ graph LR
 | PR89 | 承認済み（2026-12-24、D-75）: D1。グループの範囲を、スレッドごとの配列ではなく共有する記録に持たせ、一致の範囲だけを読む。仕様の計算量の文を変えずに、実装が守る |
 | PR93 | 承認済み（2026-12-24、D-75）: D1。掛け算が減るときだけ、貪欲法の順を最も安い順に置き換え、その規則を仕様に書く。段の計算の無駄な複製を省き、どの形も今より遅くしない |
 | PM32 | 承認済み（2026-12-25、D-78）: D1（案 A）。64-bit ターゲットの所有 `utf8string` への 15B インライン SSO と借用境界での無タグ解決を導入（`wasm32` と外部 C ABI は不変） |
-| PB55・PB56・PM30・PM31・PM33・PM34・PR98・PR99 | なし（言語の意味・公開 API・外部 ABI を変えない内部最適化） |
+| PB55・PB56・PM30・PM31・PM33・PM34・PM35・PR98・PR99 | なし（言語の意味・公開 API・外部 ABI を変えない内部最適化） |
 
 第2フェーズの 7 件（PB01・PB02・PR01・PM06・PM07・PR04・PR05）の `要承認` は 2026-10-14 の依頼で、第3フェーズの 8 件
 （PM01・PM05・PR03・PB03・PB04・PR06・PM08・PR02）の `要承認` は 2026-10-16 の全フェーズ実装の依頼で、第4フェーズの 7 件
