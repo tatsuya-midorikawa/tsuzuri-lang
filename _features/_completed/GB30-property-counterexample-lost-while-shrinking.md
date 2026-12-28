@@ -10,7 +10,7 @@
 | 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | G18・A21 |
 | 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（縮小のモデルと実際の報告を比べる調査の中で、縮小の候補がトラップするプログラムを試して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。縮小の前に `property failed ...` と `failing value: ...` の 2 行を書く |
 | 影響 | `Gen.check`・`Gen.check_where` と、それを使う `for_all`・`for_all_cases`・`for_all_where`。native の `-O0`・`-O3` と wasm32 |
@@ -73,13 +73,27 @@ not ok 3 - Main valid values
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri test Main.tz` の `limit` の出力に、`property failed at case 1 of 100 (seed 11400714819323198485)` と `failing value: [99, 100, 17, ...]`（上の 26 要素）が含まれる。`-O3` と `--target wasm32` でも同じである。
-- [ ] `valid values` の出力に、`property failed after 1 tries (seed 11400714819323198485)` と、同じ `failing value: ...` の行が含まれる。
-- [ ] `empty holds` の `counterexample: [91]` と `shrunk 10 times from ...` の 2 行が、今と同じ内容で残る。
-- [ ] 縮小が制限時間を超えるテストの出力に、`timed out after 30000ms` のほかに `property failed ...` と `failing value: ...` が含まれる（手元で 1 回確かめ、30 秒かかるので CI には入れない）。
-- [ ] `cargo nextest run --locked --test suite_stdlib property::` と `cargo nextest run --locked --test suite_types contracts_property::` が通る。
+- [x] `tsuzuri test Main.tz` の `limit` の出力に、`property failed at case 1 of 100 (seed 11400714819323198485)` と `failing value: [99, 100, 17, ...]`（上の 26 要素）が含まれる。`-O3` と `--target wasm32` でも同じである。
+- [x] `valid values` の出力に、`property failed after 1 tries (seed 11400714819323198485)` と、同じ `failing value: ...` の行が含まれる。
+- [x] `empty holds` の `counterexample: [91]` と `shrunk 10 times from ...` の 2 行が、今と同じ内容で残る。
+- [x] 縮小が制限時間を超えるテストの出力に、`timed out after 30000ms` のほかに `property failed ...` と `failing value: ...` が含まれる（手元で 1 回確かめ、30 秒かかるので CI には入れない）。
+- [x] `cargo nextest run --locked --test suite_stdlib property::` と `cargo nextest run --locked --test suite_types contracts_property::` が通る。
 
 ## 対象外
 
 - トラップした候補を失敗として扱い、縮小を続けること。トラップはプロセスを終わらせるので、候補ごとに別のプロセスが要る。
 - 見つけた値を最初に試した時点で性質がトラップする場合（`false` が返っていない）。
+
+## 実装と検証（2026-12-28）
+
+- 実装（D1）:
+  - `std/Gen.tz` の `check`・`check_where` で `shrink` の呼び出し前に `property failed ...` と `failing value: ...` の 2 行を `Debug.print` で出力し、縮小完了後に `counterexample: ...` と `shrunk K times from ...` の 2 行を出力する計 4 行形式へ変更。`check` のドキュメントコメントにも縮小中トラップ時の挙動を追記。
+  - `docs/language/02-io-trap-debug-test.md` の「プロパティテスト」を 4 行形式と縮小中トラップ／時間切れ時の挙動に更新（`docs/language.md` の再生成はバッチトレイン統合時に実施）。
+  - `tests/property.rs` の既存検査を 4 行形式へ合わせ、縮小中にトラップする `limit`・`empty holds`・`valid values` を native（既定・`-O3`）と `--target wasm32` で検証する回帰テスト `counterexample_is_reported_when_shrinking_traps` を追加。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --test suite_stdlib property::`: 7 passed, 0 failed
+  - `cargo nextest run --locked --test suite_types contracts_property::`: 11 passed, 0 failed
+  - 手元の時間切れテスト（`slow shrink`）で `failure: timed out after 30000ms` の下に `property failed at case 1 of 100 (seed 11400714819323198485)` と `failing value: [99, 100, ...]` が出力されることを確認。
+- 変更したファイル: `std/Gen.tz`, `docs/language/02-io-trap-debug-test.md`, `tests/property.rs`, `_features/_completed/GB30-property-counterexample-lost-while-shrinking.md`（`tsuzuri-docs` の `Gen` ページの出力例更新は別途反映）。

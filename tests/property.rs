@@ -115,7 +115,7 @@ fn properties_shrink_to_the_simplest_counterexample() {
         assert_eq!(result["status"], "failed", "{result}");
         assert_eq!(result["failure"], TRAPPED, "{result}");
         let lines = report(result);
-        assert_eq!(lines.len(), 3, "{name}: {lines:?}");
+        assert_eq!(lines.len(), 4, "{name}: {lines:?}");
         let cases = if name == "seven cases" { 7 } else { 100 };
         let case: u32 = lines[0]
             .strip_prefix("property failed at case ")
@@ -123,12 +123,16 @@ fn properties_shrink_to_the_simplest_counterexample() {
             .and_then(|case| case.parse().ok())
             .unwrap_or_else(|| panic!("{name}: {}", lines[0]));
         assert!((1..=cases).contains(&case), "{name}: {}", lines[0]);
-        assert_eq!(lines[1], format!("counterexample: {simplest}"), "{name}");
-        let shrinks = lines[2]
+        let initial = lines[1]
+            .strip_prefix("failing value: ")
+            .unwrap_or_else(|| panic!("{name}: {}", lines[1]));
+        assert_eq!(lines[2], format!("counterexample: {simplest}"), "{name}");
+        let shrinks = lines[3]
             .strip_prefix("shrunk ")
             .and_then(|rest| rest.split_once(" times from "))
-            .unwrap_or_else(|| panic!("{name}: {}", lines[2]));
-        assert!(shrinks.0.parse::<u32>().is_ok(), "{name}: {}", lines[2]);
+            .unwrap_or_else(|| panic!("{name}: {}", lines[3]));
+        assert!(shrinks.0.parse::<u32>().is_ok(), "{name}: {}", lines[3]);
+        assert_eq!(shrinks.1, initial, "{name}");
     }
     // The text report puts the property's lines under the failure.
     let text = tsuzuri(&root, &["--filter", "Props.i64 below 100"]);
@@ -136,7 +140,8 @@ fn properties_shrink_to_the_simplest_counterexample() {
     assert!(
         stdout.contains(&format!(
             "not ok 3 - Props i64 below 100\n  failure: {TRAPPED}\n  property failed at case "
-        )) && stdout.contains("\n  counterexample: 100\n  shrunk "),
+        )) && stdout.contains("\n  failing value: ")
+            && stdout.contains("\n  counterexample: 100\n  shrunk "),
         "{stdout}"
     );
     clean(&root);
@@ -171,13 +176,17 @@ fn integer_generators_reach_their_bounds_and_shrink_from_them() {
             .find(|result| result["name"] == name)
             .unwrap_or_else(|| panic!("{name}"));
         let lines = report(result);
+        assert_eq!(lines.len(), 4, "{name}: {lines:?}");
         let case: u32 = lines[0]
             .strip_prefix("property failed at case ")
             .and_then(|rest| rest.strip_suffix(&format!(" of 100 (seed {DEFAULT_SEED})")))
             .and_then(|case| case.parse().ok())
             .unwrap_or_else(|| panic!("{name}: {}", lines[0]));
         cases.push(case);
-        assert_eq!(lines[1], format!("counterexample: {simplest}"), "{name}");
+        let initial = lines[1]
+            .strip_prefix("failing value: ")
+            .unwrap_or_else(|| panic!("{name}: {}", lines[1]));
+        assert_eq!(lines[2], format!("counterexample: {simplest}"), "{name}");
         if let Some(minimum) = [
             ("i64 shrinks from the minimum", "-9223372036854775808"),
             ("i32 shrinks from the minimum", "-2147483648"),
@@ -188,16 +197,18 @@ fn integer_generators_reach_their_bounds_and_shrink_from_them() {
             // The search meets the minimum first: other proposals of the lower half are random
             // distances, which fall within 1,000 of it with a chance of about 2^-21 (i32) or
             // 2^-53 (i64) each.
-            let (shrinks, start) = lines[2]
+            let (shrinks, start) = lines[3]
                 .strip_prefix("shrunk ")
                 .and_then(|rest| rest.split_once(" times from "))
-                .unwrap_or_else(|| panic!("{name}: {}", lines[2]));
-            assert!(shrinks.parse::<u32>().unwrap() > 0, "{name}: {}", lines[2]);
+                .unwrap_or_else(|| panic!("{name}: {}", lines[3]));
+            assert!(shrinks.parse::<u32>().unwrap() > 0, "{name}: {}", lines[3]);
             assert_eq!(start, minimum, "{name}");
+            assert_eq!(initial, minimum, "{name}");
         } else {
             // Only the bound fails, and no simpler choices make it.
+            assert_eq!(initial, simplest, "{name}");
             assert_eq!(
-                lines[2],
+                lines[3],
                 format!("shrunk 0 times from {simplest}"),
                 "{name}"
             );
@@ -301,8 +312,9 @@ fn seed_option_sets_the_search_and_is_validated() {
     assert_eq!(seeded.len(), 1);
     let lines = report(&seeded[0]);
     assert!(lines[0].ends_with(" of 100 (seed 7)"), "{lines:?}");
+    assert!(lines[1].starts_with("failing value: "), "{lines:?}");
     // The simplest counterexample does not depend on where the search started.
-    assert_eq!(lines[1], "counterexample: 100");
+    assert_eq!(lines[2], "counterexample: 100");
     assert_eq!(seeded, results(&tsuzuri(&root, &filter)));
     let largest = [
         "--json",
@@ -316,7 +328,8 @@ fn seed_option_sets_the_search_and_is_validated() {
         lines[0].ends_with(" (seed 18446744073709551615)"),
         "{lines:?}"
     );
-    assert_eq!(lines[1], "counterexample: 4");
+    assert!(lines[1].starts_with("failing value: "), "{lines:?}");
+    assert_eq!(lines[2], "counterexample: 4");
     for (arguments, message) in [
         (
             vec!["--seed", "18446744073709551616"],
@@ -405,4 +418,74 @@ fn seed_reaches_only_the_generator_and_gen_internals_are_private() {
             .iter()
             .any(|(path, _)| *path == "std/Gen.tz")
     );
+}
+
+/// GB30: a property that traps while shrinking still reports the case/tries, seed, and initial
+/// failing value printed before `shrink` runs, on native (`-O0`, `-O3`) and `wasm32`.
+#[test]
+fn counterexample_is_reported_when_shrinking_traps() {
+    let source = "\
+def largest :: ref [i64] -> i64 = \\xs ->
+    let mut best = xs[0]
+    for x in xs do
+        best = Int.max best x
+    best
+
+test \"limit\" =
+    Gen.for_all (Gen.array (Gen.range 0 100)) (\\xs -> largest (ref xs) <= 90)
+
+test \"empty holds\" =
+    Gen.for_all (Gen.array (Gen.range 0 100)) (\\xs -> xs.length == 0 || largest (ref xs) <= 90)
+
+test \"valid values\" =
+    Gen.for_all_where (Gen.array (Gen.range 0 100)) (\\xs -> Some (largest (ref xs) <= 90))
+";
+    let expected_initial = "[99, 100, 17, 92, 89, 36, 9, 9, 96, 97, 14, 37, 73, 33, 62, 7, 56, 75, 82, 44, 85, 17, 78, 29, 23, 40]";
+    let root = project_with("gb30-shrink-trap", "Main.tz", source);
+    for args in [
+        &["--json"][..],
+        &["--json", "-O3"][..],
+        &["--json", "--target", "wasm32"][..],
+    ] {
+        let output = tsuzuri(&root, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        let found = results(&output);
+        assert_eq!(found.len(), 3, "{args:?}: {found:?}");
+
+        let limit = found.iter().find(|r| r["name"] == "limit").unwrap();
+        assert_eq!(limit["status"], "failed", "{args:?}: {limit}");
+        assert_eq!(
+            report(limit),
+            vec![
+                format!("property failed at case 1 of 100 (seed {DEFAULT_SEED})"),
+                format!("failing value: {expected_initial}"),
+            ],
+            "{args:?}: {limit}"
+        );
+
+        let empty_holds = found.iter().find(|r| r["name"] == "empty holds").unwrap();
+        assert_eq!(empty_holds["status"], "failed", "{args:?}: {empty_holds}");
+        assert_eq!(
+            report(empty_holds),
+            vec![
+                format!("property failed at case 1 of 100 (seed {DEFAULT_SEED})"),
+                format!("failing value: {expected_initial}"),
+                "counterexample: [91]".to_owned(),
+                format!("shrunk 10 times from {expected_initial}"),
+            ],
+            "{args:?}: {empty_holds}"
+        );
+
+        let valid_values = found.iter().find(|r| r["name"] == "valid values").unwrap();
+        assert_eq!(valid_values["status"], "failed", "{args:?}: {valid_values}");
+        assert_eq!(
+            report(valid_values),
+            vec![
+                format!("property failed after 1 tries (seed {DEFAULT_SEED})"),
+                format!("failing value: {expected_initial}"),
+            ],
+            "{args:?}: {valid_values}"
+        );
+    }
+    clean(&root);
 }
