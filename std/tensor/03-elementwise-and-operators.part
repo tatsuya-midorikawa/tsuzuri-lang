@@ -658,8 +658,15 @@ def stack :: Copy<'a> => own i64 -> ref [View<'a>] -> Result<Tensor<'a>, Error> 
         if new_rank > 64 then Result.Error (Error.InvalidShape (Array.copy (ref views[0].shape)))
         elif norm < 0 || norm >= new_rank then Result.Error (Error.InvalidAxis (axis, new_rank))
         else
-            let expanded = new [View<'a>](views.length, \i -> expand_dims norm (ref views[i]))
-            concatenate norm (ref expanded)
+            let mut mismatch = -1
+            for i in 1i64 ..< views.length do
+                if mismatch < 0 && !(same_shape (ref views[0].shape) (ref views[i].shape)) then
+                    mismatch = i
+            if mismatch >= 0 then
+                Result.Error (Error.ShapeMismatch (Array.copy (ref views[0].shape), Array.copy (ref views[mismatch].shape)))
+            else
+                let expanded = new [View<'a>](views.length, \i -> expand_dims norm (ref views[i]))
+                concatenate norm (ref expanded)
 
 /// Stacks views vertically (row-wise, promoting 0D/1D inputs via `atleast_2d`).
 ///

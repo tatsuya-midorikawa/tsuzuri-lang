@@ -10,7 +10,7 @@
 | 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | NC02・NC05・NC07 |
 | 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（境界の引数を与えた呼び出しで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（説明と仕様にある結果に合わせる修正） |
 | 影響 | `Tensor.stack`、`Tensor.cov`・`cov_with`、`Tensor.arange_f64`。native の `-O0`・`-O3`・`--backend fast` と wasm32 の `-O0`・`-O3` で同じ結果になる |
@@ -104,12 +104,25 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] A のプログラムが、`-O0`・`-O3`・`--backend fast` で、4 行とも `shape mismatch` のエラーを出力して終了コード 0 で終わる
-- [ ] 階数 3 と 1 の 2 つのビューの `stack` が、軸 0〜3 のすべてで `Error.ShapeMismatch` を返し、軸 4 と -5 では `Error.InvalidAxis` を返す。階数 1 と 64 の 2 つのビューの `stack 0` も `Error.ShapeMismatch` を返す
-- [ ] B の `Tensor.cov` がトラップし、形 `[3, 0]` の `cov` は、今と同じく NaN 9 個の `[3, 3]` を返す
-- [ ] C のプログラムが 3 行とも `[0]` を出力し、`Tensor.arange_f64 0.0 2.0 0.5` は `[0, 0.5, 1, 1.5]` のままである
-- [ ] `cargo nextest run --locked --test suite_numeric tensor_stats:: tensor_ops::` と `node scripts/gen-docs.mjs --check` が成功する
+- [x] A のプログラムが、`-O0`・`-O3`・`--backend fast` で、4 行とも `shape mismatch` のエラーを出力して終了コード 0 で終わる
+- [x] 階数 3 と 1 の 2 つのビューの `stack` が、軸 0〜3 のすべてで `Error.ShapeMismatch` を返し、軸 4 と -5 では `Error.InvalidAxis` を返す。階数 1 と 64 の 2 つのビューの `stack 0` も `Error.ShapeMismatch` を返す
+- [x] B の `Tensor.cov` がトラップし、形 `[3, 0]` の `cov` は、今と同じく NaN 9 個の `[3, 3]` を返す
+- [x] C のプログラムが 3 行とも `[0]` を出力し、`Tensor.arange_f64 0.0 2.0 0.5` は `[0, 0.5, 1, 1.5]` のままである
+- [x] `cargo nextest run --locked --test suite_numeric tensor_stats:: tensor_ops::` と `node scripts/gen-docs.mjs --check` が成功する
 
 ## 対象外
 
 - `Tensor.diagonal` に `i64` の最小値を渡したときのトラップ（GD45）。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - A: `std/tensor/03-elementwise-and-operators.part` の `stack` で、`expand_dims` を呼ぶ前に全ビューの形を `same_shape` で `views[0]` と比較し、不一致なら渡された形のまま `Error.ShapeMismatch` を返すよう修正（空配列・65 軸以上・軸範囲の検査順は維持）。
+  - B: `std/tensor/06-cumulative-and-statistics.part` の `cov_with`（`f16` 経路・`f32`/`f64` 経路の両方）で、`n_vars == 0` の直後に `volume (ref out_shape)` を 1 回呼んで要素数オーバーフローを検査し、確保に流用するよう修正。
+  - C: `std/tensor/01-types-and-views.part` の `arange_f64` で、非空区間の個数を `max(Math.ceil span as i64, 1)` とするよう修正。
+  - `node scripts/gen-tensor-operators.mjs` で `std/Tensor.tz` を再生成。
+- 検証:
+  - `cargo nextest run --locked --test suite_numeric tensor_stats:: tensor_ops::` — 13 passed, 0 failed（`tests/tensor_ops.rs` に `gb69_stack_shape_mismatch_returns_error_instead_of_trapping`、`tests/tensor_stats.rs` に `gb69_cov_volume_overflow_and_arange_f64_underflow` を追加）。
+  - `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+- 変更ファイル: `std/tensor/01-types-and-views.part`, `std/tensor/03-elementwise-and-operators.part`, `std/tensor/06-cumulative-and-statistics.part`, `std/Tensor.tz`, `tests/tensor_ops.rs`, `tests/tensor_stats.rs`, `_features/_completed/GB69-tensor-stack-cov-arange-edge-arguments.md`。
+- `tsuzuri-docs` 要更新: なし（既存の説明と仕様に合致させる修正）。

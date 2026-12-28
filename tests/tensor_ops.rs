@@ -179,3 +179,67 @@ fn main _ =
     run_native(source, "-O0");
     run_native(source, "-O3");
 }
+
+#[test]
+fn gb69_stack_shape_mismatch_returns_error_instead_of_trapping() {
+    let source = r#"
+def is_shape_mismatch :: own [i64] -> own [i64] -> own i64 -> ref [Tensor.View<i64>] -> bool = \exp_a exp_b axis views ->
+    match Tensor.stack axis views with
+    | Result.Error (Tensor.Error.ShapeMismatch (a, b)) -> a == exp_a && b == exp_b
+    | _ -> false
+
+def is_invalid_axis :: own i64 -> ref [Tensor.View<i64>] -> bool = \axis views ->
+    match Tensor.stack axis views with
+    | Result.Error (Tensor.Error.InvalidAxis _) -> true
+    | _ -> false
+
+def main :: unit -> i32 = \() ->
+    let matrix = Tensor.init [2, 3] (\i -> i)
+    let flat = Tensor.init [6] (\i -> i)
+    let views = [Tensor.view (ref matrix), Tensor.view (ref flat)]
+    let swapped = [Tensor.view (ref flat), Tensor.view (ref matrix)]
+    assert (is_shape_mismatch [2, 3] [6] 0 (ref views))
+    assert (is_shape_mismatch [2, 3] [6] 1 (ref views))
+    assert (is_shape_mismatch [6] [2, 3] (-1) (ref swapped))
+    assert (is_shape_mismatch [2, 3] [6] 2 (ref views))
+
+    let rank3 = Tensor.init [2, 2, 2] (\i -> i)
+    let r3_r1 = [Tensor.view (ref rank3), Tensor.view (ref flat)]
+    for ax in 0i64 ..= 3 do
+        assert (is_shape_mismatch [2, 2, 2] [6] ax (ref r3_r1))
+    assert (is_invalid_axis 4 (ref r3_r1))
+    assert (is_invalid_axis (-5) (ref r3_r1))
+
+    let shape64 = new [i64](64, \_ -> 1)
+    let rank64 = Tensor.init (Array.copy (ref shape64)) (\i -> i)
+    let r1_r64 = [Tensor.view (ref flat), Tensor.view (ref rank64)]
+    assert (is_shape_mismatch [6] shape64 0 (ref r1_r64))
+    0i32
+"#;
+    for args in [
+        vec!["run", "-O0"],
+        vec!["run", "-O3"],
+        vec!["run", "--backend", "fast"],
+    ] {
+        let dir = std::env::temp_dir().join(format!(
+            "tsuzuri-gb69-{}-{}",
+            std::process::id(),
+            args.join("_").replace('-', "")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Main.tz"), source).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(&args)
+            .arg(dir.to_str().unwrap())
+            .output()
+            .expect("run tsuzuri");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "gb69 stack {args:?} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
