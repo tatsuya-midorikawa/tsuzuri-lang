@@ -51,7 +51,7 @@ aggregate の noundef、trap・分岐・反復・未知呼出しの memory effec
 Tsuzuri が出力する LLVM IR（プロファイル指定ビルドではループ展開ヒント `llvm.loop.unroll.enable` を付与しない点のみ相違）・診断・終了コード、fast-math 不使用方針、整数のラップアラウンド・NaN・符号付きゼロ・トラップはプロファイルの有無で変化せず、フラグ未指定ビルドの成果物とキャッシュキーも不変です。
 プロファイルは IR の関数単位の制御フローに紐付くため、計装ビルドと適用ビルドは同一のコンパイラ・ソース・Clang・オプション（`--lto full`／`--lto thin` を含む）で実行します。不一致関数はプロファイルなしで最適化され、1 行の `W2001` 警告で通知されます。
 
-高速バックエンド（PB05・PB24・PB37）の `--backend fast` は、`-O0` の native `build`・`run`・`test` と wasm32 の `build` で、Tsuzuri が出力する `-O0` の LLVM IR を Clang に渡さずにトランスレータで object へ変換します（native は Cranelift で native object を生成して Clang にリンクを委譲し、wasm32 は WebAssembly 命令を直接出力する再配置可能 object を生成して `wasm-ld` にリンクを委譲します）。既定は `--backend llvm` です。IR・診断・終了コード、整数の折り返し・NaN・符号付きゼロ・トラップ・`E2005` の報告・`--trap-info` の位置表は `llvm` と同一で、フラグ未指定ビルドの IR・object・実行ファイルは不変です。macOS／Linux（AArch64・x86-64）および Windows x86-64（COFF `.xdata`/`.pdata` SEH アンワインド情報・`IMAGE_COMDAT_SELECT_ANY` 弱シンボル対応）の標準ビルド（`default = ["fast-backend"]`）で利用でき、`-O0` 以外、`--lto thin`、native と wasm32 以外の target（`wasm64`・`--target TRIPLE`）、native の `exe`・`object` と wasm32 の `wasm`・`object` 以外の `--emit`、`--cpu native`・`--profile-generate`・`--profile-use`・`--emit-relocs`・`--bolt-use`、wasm32 の SIMD・threads・jspi・webgpu・net・tail-call・`--wasm-host wasi`・`--wasm-opt`・`-g`、Windows の `-g` と `--emit object --trap-mode return`、および Windows AArch64 は `E2000` となります。Unix native の `-g` は関数名と行番号対応の DWARF を出力します。翻訳不能な構成要素は `E2002` です。詳細は [コード生成器](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/options.md) にあります。
+高速バックエンド（PB05・PB24・PB37・PB42）の `--backend fast` は、`-O0` の native `build`・`run`・`test` と wasm32 の `build` で、Tsuzuri が出力する `-O0` の LLVM IR を Clang に渡さずにトランスレータで object へ変換します（native は Cranelift で native object を生成して Clang にリンクを委譲し、wasm32 は WebAssembly 命令を直接出力する再配置可能 object を生成して `wasm-ld` にリンクを委譲します）。`--backend` を省略した `-O0` の `build`・`run`（native の `exe`・`object` と wasm32 の `wasm`・`object`）は、対応する構成では自動で `fast` を試し、翻訳不能な IR があればメッセージを出さずに `llvm` へフォールバックします。それ以外（`-O1` 以上（`-Os`・`-Oz` を含む）、`tsuzuri test`（`--backend fast` を明示すれば使用可）、`-g`、`--trap-mode return`、`--freestanding`、`--overflow-report`、`--emit-relocs`、`--lto thin`、`--cet-compat`、`--cf-guard`、`--cpu native`、`--target TRIPLE`（クロスビルド）、`--profile-generate`・`--profile-use`・`--bolt-use`、wasm32 の SIMD・threads・jspi・webgpu・net・tail-call・`--wasm-host wasi`・`--wasm-opt`、`wasm64`、標準名（`clang`・`clang-<数字>`・`tsuzuri-clang`）以外の `TSUZURI_CLANG`）の既定は `llvm` です。明示した `--backend llvm` は常に Clang を使い、明示した `--backend fast` は翻訳不能な構成要素を `E2002` にします。`--emit llvm` の LLVM IR は `--backend` の影響を受けず（`--backend fast` との併用は `E2000`）、診断・終了コード、整数の折り返し・NaN・符号付きゼロ・トラップ・`E2005` の報告・`--trap-info` の位置表は `llvm` と同一ですが、object と実行ファイルのバイト列はコード生成器によって異なります。macOS／Linux／Windows（AArch64・x86-64。Windows x86-64 は COFF `.xdata`/`.pdata` SEH アンワインド情報・`IMAGE_COMDAT_SELECT_ANY` 弱シンボル対応）の標準ビルド（`default = ["fast-backend"]`）で利用でき、`-O0` 以外、`--lto thin`、native と wasm32 以外の target（`wasm64`・`--target TRIPLE`）、native の `exe`・`object` と wasm32 の `wasm`・`object` 以外の `--emit`、`--cpu native`・`--profile-generate`・`--profile-use`・`--emit-relocs`・`--bolt-use`、wasm32 の SIMD・threads・jspi・webgpu・net・tail-call・`--wasm-host wasi`・`--wasm-opt`・`-g`、および Windows の `-g` と `--emit object --trap-mode return` は `E2000` となります。Unix native の `-g` は関数名と行番号対応の DWARF を出力します。詳細は [コード生成器](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/options.md) にあります。
 `.profraw` ディレクトリは `llvm-profdata`（`TSUZURI_LLVM_PROFDATA`、Clang と同一ディレクトリ、Clang ツールチェーンの順で探索）でマージし、マージ済み内容の SHA-256 をビルドキャッシュキーおよび `--lto thin` の `<cache>/units/`・`<cache>/thinlto/` キャッシュキーに含めます。システム LLVM Clang（Windows MSVC では `clang_rt.profile-<arch>.lib` と `llvm-profdata.exe` が必須、Arm64 MSVC の計装リンクでは Microsoft `link.exe` のプロファイルセクションパディング不具合を回避するため `lld-link` があれば優先使用）が必要で、同梱 `tsuzuri-clang` ランチャーや不足ツールは `E2002`、Windows MinGW やクロスビルド `--target` は `E2000` となります。
 速くなる種目も遅くなる種目もあります（`benchmarks/control` は 2 種目が 12〜17% 速く、4 種目が 20〜63% 遅い）。
 また Linux ELF ネイティブ実行ファイル（`*-unknown-linux-gnu`・`*-unknown-linux-musl`、`build`・`run`）では、Post-Link 最適化（PR19 Phase 2）として `--emit-relocs`（リンカーへ `-Wl,--emit-relocs` を付与し外部の `perf2bolt`／`llvm-bolt` ワークフローへ接続）および `--bolt-use PATH`（`-Wl,--emit-relocs` リンク後に `TSUZURI_LLVM_BOLT` または `llvm-bolt` へ `-data=<staged.fdata> -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-all-cold -icf=1`、`-g` 併用時は `-update-debug-sections` を追加して出力バイナリをアトミックに最適化）を利用できます。`--profile-use` や `--lto thin` と併用でき、プロファイル内容の SHA-256 とツール識別子がビルドキャッシュキーに含まれます。非 Linux ターゲット・WASM・非実行ファイル出力・`--backend fast`・`build`/`run` 以外のコマンドは `E2000`、`llvm-bolt` 不在・失敗は `E2002`、実行意味論とトラップ動作は不変です。
@@ -95,7 +95,7 @@ codegen unit に分けた `-g` のビルド（`--debug-map`、`run -g -O0`、`TS
 `watch check` と `serve`（`check`・`build`）は、プロセスが保持している解析（省いた解析を含みます）で答えられる編集（関数本体だけの編集）にはそれを使い、答えられない編集のときに省略を使います（PB27・PB28・PB29）。
 言語サーバー（`tsuzuri lsp`）は、完全な解析が成功したときに、要約と、依存パッケージのソースの定義・参照・semantic token の索引をプロセス内に保持し（`frontend/` には記録しません）、依存パッケージのファイルをエディターで開いていないときは同じ省略を使います（PB29）。補完・ワークスペースのシンボル・定義・参照の検索・名前の変更・semantic token・診断は、完全な解析のときと同じです。依存パッケージのファイルを開いているときと、要約が使えないときは全体を解析します。
 
-`tsuzuri watch check|build|test` は、そのコマンドを同じプロセスで実行し、読むファイル（ユーザーのソースとマニフェスト）が変わるたびにもう一度実行します（PB06）。
+`tsuzuri watch check|build|test` は、そのコマンドを同じプロセスで実行し、読むファイル（ユーザーのソース、マニフェスト、および path 依存の `.tzlib`）が変わるたびにもう一度実行します（PB06）。
 各回の診断・警告・IR・終了コードは、同じ引数の単独のコマンドと同じです。変更は `stat`（Unix では状態変更時刻を含みます）で見つけ、
 本文が同じ保存では実行しません。ファイルを切り詰めてから書く 2 段の保存では、その間のポーリングが空のファイルを読んで 1 回実行することがあり、続けて書き終えた本文で実行します。Unix では、実行の間に書き換えられたソース（`stat` が実行の前のコピーと違うもの）を、その実行が読んだ本文と比べ、違えばコピーと同じ本文に戻っていてももう一度実行し、同じなら（テストが同じ本文を書き直すなど）実行しません。だから最後の実行はソースの今の本文を読みます。Unix 以外のソースとマニフェストでは実行が読んだ本文が分からないので、実行の間に `stat` が変わったファイルがコピーと同じ本文に戻っていれば、念のためにもう 1 回だけ実行します（その実行の後に同じファイルに同じ書き直しがあっても、もう実行しません）。Unix 以外の `stat` は長さと変更時刻だけなので、それらまで元に戻す書き換えは見つけられません。プロセスは、読んだソースの本文と内容ハッシュを `stat` つきで覚え、書き換えられていないファイルは開き直さず、
 起動したコンパイラのファイルが差し替えられると、次の回を始める前に（待っているあいだも）止まります（[コンパイラの使い方](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/cli.md)）。
@@ -170,7 +170,7 @@ native と `--wasm-feature simd128` の WebAssembly は Latin-1 の走査・比�
   さらに `to` および `downto` は、レコードフィールド宣言・レコードリテラル／更新／パターンのフィールドラベル、ドットに後続するフィールド／メンバー／メソッド名（例: `edge.to`、`Slice.to`）、ならびにモジュール関数・型クラスメソッドの宣言名として使用可能です（G72）。無修飾のローカル変数名・裸の式位置では予約語のまま維持されるため、`select` の `| send edge.to to ch ->` や `for i = a to b` と競合しません。
 - コメント構文には、行末までをコメントアウトする `//`（行コメント）と、ネスト記述が可能な `/* ... */`（ブロックコメント）が利用できます。 <!-- rule: LEX-004 -->
 - ファイルの先頭（バイト 0）が `#!` で始まる場合、その 1 行（shebang 行。例: `#!/usr/bin/env -S tsuzuri script`）は行コメントとして読み飛ばされ、改行はそのまま残ります（G13）。`.tz`・`.tt`・`.tc` のどのソースにも同じ規則が適用され、位置（行・列）は shebang 行を含むファイルのまま数えます。BOM の後や 2 行目以降の `#!` はこれまでどおり構文エラーです。`#` で始まる正しいプログラムはないため、この規則で意味が変わる既存のプログラムはありません。
-- `=`, `then`, `do`, `->` などのトークンに続く複数行の式ブロック（インデント本体）は、最初の式のインデントレベルを基準として解釈され、それより浅いインデントが出現した時点でブロックが終了します。明示的な波括弧 `{ ... }` によるブロック構文も使用可能です。ただし、次の行から始まりキーワード行の先頭より深く字下げされた `{ ... }` は、対応する `}`（直後の `;` を除く）の次が改行後のより浅い行かブロック終端トークンである場合のみ本体の全体となり、同じ列以上の行や同じ行の演算子・`;` の後の文が続く場合はそれらもインデント本体に含まれます（GD49）。また、キーワードと同じ行で本体が始まって終了した直後の行が、キーワード行の先頭より深く字下げされている場合は `E0002` です（D1、`let rec` を続ける `and` と行頭の継続演算子を除く）。空白区切りの関数適用は丸括弧 `( ... )` の内部でのみ改行を跨ぐことができます（GD51 D1。行頭の `*b`・`&b` と本体直後の行を除く）。
+- `=`, `then`, `do`, `->` などのトークンに続く複数行の式ブロック（インデント本体）は、最初の式のインデントレベルを基準として解釈され、それより浅いインデントが出現した時点でブロックが終了します。明示的な波括弧 `{ ... }` によるブロック構文も使用可能です。ただし、次の行から始まりキーワード行の先頭より深く字下げされた `{ ... }` は、対応する `}`（直後の `;` を除く）の次が改行後のより浅い行かブロック終端トークンである場合のみ本体の全体となり、同じ列以上の行や同じ行の演算子・`;` の後の文が続く場合はそれらもインデント本体に含まれます（GD49）。また、キーワードと同じ行で本体が始まって終了した直後の行が、キーワード行の先頭より深く字下げされている場合は `E0002` です（D1、`let rec` を続ける `and` と行頭の継続演算子を除く）。空白区切りの関数適用は丸括弧 `( ... )` の内部でのみ改行を跨ぐことができます（GD51 D1。`E0004` となる行頭の記号 `*b`・`&b` と本体直後の行を除く）。
   インデントブロック内の `let` 文や式列は改行によって区切られ、ブロック途中の結果式には `unit` 型が要求されます。
   明示的な波括弧ブロック内の `let` 文は、従来どおりセミコロン `;` で区切ります。
 - 関数定義は `def name :: 型 = ラムダ式` で記述し、C 言語や WASM ホストへ公開するエクスポート関数は `export def`、モジュール内非公開関数は `private def` とします。従来の `def` によるシグネチャ宣言と `fn`／`let` による実装を分離する記法も受理されます。そのほか、`record`／`private record`、`union`／`private union`、`type`／`private type`、`class`、`instance` の各宣言が用意されています。
@@ -430,7 +430,7 @@ geometry-core = { path = "vendor/geometry-core-0.2.0.tzlib", capabilities = [] }
 - キャッシュの保存先がないとき（`TSUZURI_CACHE_DIR=`）、保存先に書けないとき、`build`・`run`（`watch build` を含む）に `--no-cache` を付けたとき、および `tsuzuri mcp` を実行するときは、展開されません。ビルドは成功し、生成される IR は同じです。このときソースのパスは `vendor/geometry-core-0.2.0.tzlib/Shapes/Area.tz` のように `.tzlib` のパスの下の名前になり、実ファイルはありません。
 - 内容が同じ `.tzlib` は、置き場所やファイル名が違っても 1 つのパッケージです。展開されるかどうかで、プロジェクトが読み込めるかどうかは変わりません。ただし、その `.tzlib` の path 依存が、ファイルごとのディレクトリから違うパッケージ（同じファイルでも、内容が同じファイルでもないもの）を指すときは、1 つのパッケージにできないので `E1011`（`conflicting_dependency_source`）です。メッセージは 2 つのファイルと、その依存のキーを示します。path 依存は、どちらのファイルについても依存の走査と同じ規則で解決されるので、シンボリックリンクを通る path は、2 つ目のファイルでも `E1011`（`symlink_not_followed`）です。
 - `.tzlib` を依存にしたプロジェクトの出力は、その `.tzlib` を置き換えられません（`E2003`）。内容が同じ `.tzlib` を複数の場所で名指ししたときは、そのどのファイルも、それぞれのファイルの path 依存の `.tzlib` も置き換えられません。`tsuzuri doc` の出力先のディレクトリが、入力または依存の `.tzlib` を含むときも `E2003`（`doc_output_contains_sources`）です。`tsuzuri kg build`・`tsuzuri kg clean` の知識グラフのディレクトリが依存の `.tzlib` を含むときは `E2009`（`kg_not_ours`）、`--emit app` が置き換える `.app` が含むときは `E2003`（`output_overwrites_input`）です。
-- path 依存の `.tzlib` は `Tsuzuri.lock` に記録されません。コマンドのたびにファイルが読まれ、検証されます。`tsuzuri watch` は `.tzlib` の差し替えを監視しません。
+- path 依存の `.tzlib` は `Tsuzuri.lock` に記録されません。コマンドのたびにファイルが読まれ、検証されます。`tsuzuri watch` は path 依存の `.tzlib` の差し替えも監視し、変更を検知すると再実行します。
 
 **入力としての `.tzlib`**: `tsuzuri check <pkg.tzlib>`、`tsuzuri doc <pkg.tzlib> -o <outdir>`、`tsuzuri audit <pkg.tzlib>`、`tsuzuri api-diff <old> <new>`（ディレクトリと混ぜられます）は、`.tzlib` をルートのパッケージとして読みます。入力の `.tzlib` は展開されず、`.tzlib` の隣にも何も書かれません（`check` は知識グラフを書きません）。`.tzlib` が持つ `.tzlib` の path 依存は、上の規則で読み込まれ、展開されます。版の要求か URL 依存を持つ `.tzlib` を入力にしたとき、依存を読むコマンド（`check`、`doc`、`audit`、`api-diff --effective`、`publish`）は、その `.tzlib` と同じディレクトリの `Tsuzuri.lock` を使います。`--emit tzlib` の既定の出力先はパッケージのディレクトリなので、そこにはパッケージの `tsuzuri fetch` が書いた lockfile があります。単体の `.tzlib` には `tsuzuri fetch <pkg.tzlib>` で同じディレクトリに `Tsuzuri.lock` を書けます（GA40。同じディレクトリに `Tsuzuri.toml` があるとき、またはほかの `.tzlib` がありそのどれかが lockfile を要するときは `E2000` で拒否し、何も書きません）。同じディレクトリに `Tsuzuri.lock` がなければ `E2007`（`lockfile_missing`）です。`build`・`run`・`test`・`bench` に `.tzlib` を渡すと `E2000`（`input_extension_invalid`。`check`・`doc`・`api-diff`・`audit`・`publish` を案内します）、`.tzlib` へのシンボリックリンクを渡すと `E1011`（`symlink_not_followed`）です。
 
@@ -1167,14 +1167,14 @@ decimal 型については、リテラル、符号反転、および同一型間
 許容された純粋関数・`const def` 以外の関数や型クラスメソッドの呼び出し、連結リスト、`new` 式、ループ構文、`match` 式、`FixedArray.init` の実引数以外のラムダ式、`tzroutine { }`、排他借用・任意の共有借用束縛、および代入処理は、初期化式に直接は記述できません（`E1026`）。これらを使う計算は `const def` の本体に書き、初期化式から呼び出します。また、トップレベル `const` の最終型に `Vec<T>` を含めることはできません（`const def` 内で `Vec.to_array` により不変配列 `[T]` へ凍結して返却します）。
 
 定数を値として使う箇所（`let t = TABLE`、値の引数、`GREETING + GREETING` など）には、コンパイル時評価が完了した値のリテラルノードが個別に展開され、所有権を持つメモリ実体が不用意に共有されることはありません。例えば `GREETING + GREETING` は 2 つの独立した文字列リテラルとして展開されます（変数への束縛後の move 規則は通常どおり機能します）。
-`String.len (&GREETING)` のような `string` の定数の一時的な借用は、単一段階の完全適用呼び出しであり、かつ戻り値に借用を含まない関数呼び出しの最中にのみ許可されます。`string` など、プレーンデータでない値の定数を関数の戻り値として返したり、データ構造へ格納したり、段階的な部分適用へ引き渡したりしたい場合は、事前に `let value = GREETING` のようにローカル変数へ束縛してから借用してください（`E1013` になります）。
+`String.len (ref GREETING)` のような `string` の定数の一時的な借用は、単一段階の完全適用呼び出しであり、かつ戻り値に借用を含まない関数呼び出しの最中にのみ許可されます。`string` など、プレーンデータでない値の定数を関数の戻り値として返したり、データ構造へ格納したり、段階的な部分適用へ引き渡したりしたい場合は、事前に `let value = GREETING` のようにローカル変数へ束縛してから借用してください（`E1013` になります）。
 
 #### 読み取り専用の静的データ
 
 値が「Copy な静的対象データ」だけでできた定数は、バイナリに読み取り専用の 1 つの実体（`.rodata` 静的データ）として置かれます。読むだけの使い方と `ref` での借用は、定数を作り直さずにその実体を直接指します。
 
 - **静的対象データの型:** 整数、`f16`〜`f128` と decimal を含む浮動小数点、`bool`、`char`、`utf8char`、`unit`、不変配列 `[T]`（ネスト配列 `[[T]]` を含む）、およびそれらだけからなるタプル・レコード（利用者の `Drop` や非 Copy 制約を持たないもの）・固定長配列 `[T; N]`・単一ペイロード型または列挙型／負長ニッチ表現の union（`Maybe<[T]>` 等）です。オートマトン構造体のように `[T]` フィールドを複数含むレコードも静的データとして昇格します。非 Copy である `string`・`utf8string`・リスト・`Vec` を含む定数は対象外で、従来どおり値として展開します。
-- **静的データを指す使い方:** `ref C`・`&C`、`ref C.field`・`ref C[i]`、`ref` 引数へ渡す `C` や `C.field`（`Array.len C`、`Array.sum C.table` など）、文字列補間のプレースホルダ、添字 `C[i]`・`C.field[i]`、`C.length`、フィールド `C.field`、スライス `ref C[a..b]`、固定長配列の定数を `ref [T]` 引数へ渡す `Array.sum Grid`、配列の定数を回す `for x in C` です。
+- **静的データを指す使い方:** `ref C`、`ref C.field`・`ref C[i]`、`ref` 引数へ渡す `C` や `C.field`（`Array.len C`、`Array.sum C.table` など）、文字列補間のプレースホルダ、添字 `C[i]`・`C.field[i]`、`C.length`、フィールド `C.field`、スライス `ref C[a..b]`、固定長配列の定数を `ref [T]` 引数へ渡す `Array.sum Grid`、配列の定数を回す `for x in C` です。
 - **値のままの使い方:** `let t = C`、`C` を値の引数や戻り値にする、`match C`、`C == D` は、これまでどおり評価済みの値の複製です。また、`let copy = deref (ref C)` や `let t = C.table` のように静的データから所有値を複製する場合は、`clone_value` が新しいヒープ領域へ複製するため、スコープ終了時の解放（`@tz.free`）が `.rodata` 領域へ到達することはありません。
 - **借用の寿命:** 静的データへの借用は実行全体で有効です。関数の戻り値にする、`ref` フィールドを持つレコードへ格納する、ほかの関数へ渡す、クロージャーの本体で名前から読む、といった使い方が `E1013` にならず、借用どうしや書き込みと衝突しません。静的データは `ref mut` で借用できず（`E1013`）、move も書き込みもできません。`Routine.scope`・`Parallel.*` の結果が借用を持つこと、tzroutine が借用を持つ変数を捕捉すること（`E1013`）は変わりません。静的データの借用は region の検査を受けませんが、`'static` のような名前付きの region や lifetime の記法は追加していません。
 - **上限:** 静的データは入れ子配列の要素バッファも含めプログラム全体で合計 4 MiB（4,194,304 バイト）までです。超えると、超えた定数の宣言を指して `E1026` になり、複製へ黙って戻ることはありません。評価前の定数の値は従来の予算（1,048,576 ノード）に数えます。
@@ -1206,7 +1206,7 @@ const CRC_TABLE: [i32u] = crc_table()
 
 | 分類 | 使えるもの | 使えないもの（`E1026`） |
 | --- | --- | --- |
-| 値 | 数値、`bool`、`unit`、文字、文字列、配列（`new [a, b]` を含む）、固定長配列、タプル、レコード（更新 `{ r with f = v }` を含む）、union の構築、局所 `Vec<T>`（`const def` 実行フレーム内でのみ保持でき、`Vec.to_array` で凍結してから返却する）、共有スライス読み取り `ref xs[a..<b]`（`deref` による複製・添字・長さ・`for` 反復を含む）、他の定数への参照 | リスト `[\|..\|]`、共有スライスおよび許可された読み取り／局所 `Vec` 更新引数以外の `ref`・`&`・`ref mut`・`&mut` 束縛、排他スライス、文字列補間 |
+| 値 | 数値、`bool`、`unit`、文字、文字列、配列（`new [a, b]` を含む）、固定長配列、タプル、レコード（更新 `{ r with f = v }` を含む）、union の構築、局所 `Vec<T>`（`const def` 実行フレーム内でのみ保持でき、`Vec.to_array` で凍結してから返却する）、共有スライス読み取り `ref xs[a..<b]`（`deref` による複製・添字・長さ・`for` 反復を含む）、他の定数への参照 | リスト `[\|..\|]`、共有スライスおよび許可された読み取り／局所 `Vec` 更新引数以外の `ref`・`ref mut` 束縛、排他スライス、文字列補間 |
 | 演算 | 算術（文字列連結 `+` を含む）、比較、論理（`&&`・`\|\|` は短絡）、ビット演算、べき乗、単項演算、パイプライン演算子 `\|>`、数値型の `as`、文字列の `.length`・添字（UTF-16 コード単位、`utf8string` はバイト） | decimal の演算、レコード・タプル・配列・union 全体への演算子（`==` など。フィールドや要素を比べます）、`@checked`、`try` |
 | 束縛と制御 | `let`、`let mut` への再代入および局所 `let mut` をルートとする配列・固定長配列・`Vec` 要素／レコードフィールドへの代入・複合代入（`arr[i] = v`、`v[i] = x`、`grid[y][x] += 1`、`rec.f = v` 等）、`if`、`match`（パターンとガード。active pattern は関数の呼び出しなので使えません）、`while`、範囲の `for`、配列・`Vec`・共有スライス・文字列の `for`、`break`、`continue` | 局所 `let mut` 以外への代入 |
 | 配列・`Vec` | `xs[i]`、`xs.length`、`new [T](n, f)`、`FixedArray.init f`（`f` はラムダか、引数 1 個の `const def` または許容された純粋組み込み関数）、局所 `Vec` 操作（`Vec.empty`、`Vec.with_cap`、`Vec.of_array`、`Vec.to_array`、`Vec.len`、`Vec.cap`、`Vec.is_empty`、`Vec.push`／`Vec.push_mut`／`Vec.push_owned`、`Vec.pop`、`Vec.clear`、`Vec.truncate`、`Vec.reserve`、`Vec.set`、`Vec.swap`、`Vec.get`、`Vec.clone` 等） | 上記以外のラムダ、関数値、部分適用、`Vec` を `const`／`const def` の引数や最終結果として使用すること |
@@ -1266,15 +1266,14 @@ export def answer :: i32 = add 20 22
 
 **Tsuzuri のすべての関数は完全にカリー化されています。** `add x y` という呼び出しは、数学的に `(add x) y` と同一の左結合の関数適用であり、`add x` は残りの引数を受け取る独立したファーストクラスの関数値として扱えます。名前付き関数、匿名関数、型クラスのメソッド、組み込み関数、高階関数の引数のいずれにおいても、[`dyn` 型の値のメソッド](#動的ディスパッチdyn)の部分適用を除き、この規則に例外はありません。関数適用はあらゆる二項演算子よりも強く結合するため、式を引数として渡す場合は `add (x + 1) (y * 2)` のように丸括弧で囲む必要があります（負数のリテラルを渡す際も `f (-1)` のように括弧で囲みます）。
 借用参照を引数へ渡す際は、括弧なしで `f ref x`、`f ref mut x`、`f deref r` と自然に記述できます。`ref`、`ref mut`、`deref` の被演算子は単一の項を形成するため、後続にさらに別の引数が続く場合は `f (ref mut x) 1` のように括弧でグループ化します（詳細は [Ownership / Borrowing](#ownership--borrowing) 参照）。
-Rust 互換の記号記法においても、空白の後に被演算子を隣接させて記述することで、`f &x y`、`f &mut x 1`、`f *r` のように単一の引数として正しく解釈されます。
 引数の型シグネチャが静的に確定している呼び出しにおいては、借用、再借用、および参照外しの明示的な指定を省略することが可能です。
-例えば `ref string` を受け取る `String.len` 関数に対しては単に `String.len text` と記述でき、これは `String.len ref text` や `String.len &text` と完全に同等の共有借用として処理されます。
+例えば `ref string` を受け取る `String.len` 関数に対しては単に `String.len text` と記述でき、これは `String.len ref text` と完全に同等の共有借用として処理されます。
 `ref mut T` 引数に対する可変変数や排他参照の受け渡し、ならびに値引数に対する参照の受け渡しにおいても、必要な操作が自動的に補完されます。
 この自動補完は、通常の関数、関数値、型クラスメソッド、組み込み関数、部分適用、パイプライン演算子 `|>`、およびアクティブパターン認識関数の追加引数のすべてで共通して適用されます（所有権、可変性、および生存期間の安全性制約が損なわれることはありません）。
-なお、`a * b` や `a*b`、`a & b` は従来どおり二項演算子として扱われ、`&&` は常に論理積を表します（`a *b` は `a` に対して `*b` を引数として適用する関数呼び出しとなります）。
+なお、`a * b` や `a*b`、`a & b` は従来どおり二項演算子として扱われ、`&&` は常に論理積を表します（`a *b` は `*` の位置で記号参照外し拒否の `E0004`（`write 'deref'`）となります。積は `a * b` か `a*b` と書きます）。
 `f x.field` は `f (x.field)`、`(f x).field` は関数呼び出しの結果に対するフィールドアクセスとなります。
 識別子に隣接した `xs[index]` は配列の添字アクセスを表し、空白を空けた `f [x, y]` は配列リテラルを引数として渡す関数適用となります。
-空白による関数適用が改行を跨ぐのは、最も内側の括弧が丸括弧 `( ... )` のときだけです（GD51 D1。行頭の `*b`・`&b` と、`->`・`then`・`else`・`do` の本体が終わった直後の行を除く）。演算子の直後で改行した場合や、丸括弧・配列・レコード・波括弧ブロックの内部では式を改行して継続でき（関数適用の引数を改行で並べる場合は `( ... )` で囲みます）、行頭に置かれた `|>`、`>>`、`<<`、`||`、`&&` も前の行の式から継続する演算として解釈されます。複数のローカル束縛を含む長い関数本体には、`= { ... }` またはインデントブロック構文を使用します。
+空白による関数適用が改行を跨ぐのは、最も内側の括弧が丸括弧 `( ... )` のときだけです（GD51 D1。`E0004` となる行頭の記号 `*b`・`&b` と、`->`・`then`・`else`・`do` の本体が終わった直後の行を除く）。演算子の直後で改行した場合や、丸括弧・配列・レコード・波括弧ブロックの内部では式を改行して継続でき（関数適用の引数を改行で並べる場合は `( ... )` で囲みます）、行頭に置かれた `|>`、`>>`、`<<`、`||`、`&&` も前の行の式から継続する演算として解釈されます。複数のローカル束縛を含む長い関数本体には、`= { ... }` またはインデントブロック構文を使用します。
 
 関数型の表記もカリー化規則に対応しており、`i32 -> i32` や `i32 -> i32 -> i32` のように記述します。
 `('a -> 'b) -> 'a -> 'b` は、「関数を一引数として受け取る」高階関数の型を表します。
@@ -1375,7 +1374,8 @@ def add :: Add<'a> -> 'a -> 'a = \x -> \y -> x + y
 def answer :: i32 =
     let offset: i32 = 20
     let shift = \x -> x + offset
-    let increment = add 1i32
+    let one = 1i32
+    let increment = add one
     increment (shift 21)
 ```
 
@@ -1386,14 +1386,14 @@ def answer :: i32 =
 `let f: i32 -> i32 = \x -> x + 1;` のように束縛側に型注釈を付与することも可能です。
 また、`\(x: i32) y -> x + y`、`\(f: i64 -> i64) x -> f x`、`\(x, y) -> x + y`、`\() -> 42` のように、引数位置での型注釈、パターンの構造分解、および unit パターンの指定にも柔軟に対応しています。
 旧構文の `fx x -> 式` は廃止され、`fx` は通常の識別子名として解放されています。
-引数パターンの網羅性は静的には検査されず、適用時にパターンが不一致となった場合は実行時トラップが発生します。`\x when x > 0 -> x * 2` のように引数の直後に `when` ガード条件を記述した場合、条件が false となった適用もパターン不一致として安全にトラップします。
+引数パターンの網羅性は静的に検査され、反駁可能なパターンおよび引数の直後の `when` ガードは `E1021`（`refutable_binding_pattern`）で拒否されます（[match と分解](#match-と分解)）。
 なお、`f ()` は `unit` 型の値を 1 つ渡す呼び出しであり、引数なしの呼び出し `f()` とは厳密に区別されます。
 `f (x, y)` はタプル値を 1 つ渡す呼び出しです。互換用のカリー化関数が複数の非タプル引数を要求している文脈に限り、従来のカンマ区切り適用としても解釈されますが、構文の曖昧さを避けるため、タプルを事前に変数束縛するか、空白適用の `f x y` を使用することを推奨します。
 匿名関数の本体コードは、クロージャ作成時ではなく、実際に関数が呼び出された適用時に評価されます。
 再帰関数を定義したい場合は、ラムダ式ではなく `def rec name :: 型 = ラムダ式` の名前付き関数構文か、関数の中の `let rec name = \x -> ...`（[ローカルな `let rec`](#ローカルな-let-rec)）を使用してください（通常のローカルな `let` 束縛は非再帰かつ単相として処理されます）。
 
 外側のスコープに存在する変数は、クロージャの生成時に環境へと捕捉（キャプチャ）されます。Copy 型の値はコピーされ、文字列などの非 Copy 型の値はクロージャ環境へと move されます。関数値の型は捕捉した値を表さず、名前付き region も書けないので、関数値を返す呼び出しの結果がどの引数の借用を持つかは、呼び出す関数の本体から決まります（[関数の結果が持つ借用](#関数の結果が持つ借用)）。また、どの関数値も tzroutine へ渡せるため、計数が atomic でない `Rc`／`Rc.Weak` とそれを持つ値は捕捉できません（`E1005`）。`Arc` は値が `Rc` を持たなければ捕捉でき、関数値の複製は `Arc.share` と同じく所有者を増やします（[Rc / Arc](#rc--arc)）。
-捕捉された変数は環境内部で常に不変（immutable）として扱われます。外側スコープで宣言された可変変数 `let mut` を捕捉した場合であっても、匿名関数の内部からその外側の変数を再代入して書き換えることはできません。
+通常の関数値として保持・返却される匿名関数では捕捉された変数は環境内部で常に不変（immutable）として扱われ、外側の `let mut` へ再代入できません。一方、同期・非エスケープの直列コールバック引数や `new` 初期化子へ直接記述した無名ラムダからは、排他借用捕捉によって外側の `let mut` を書き換えることができます（[Ownership / Borrowing](#ownership--borrowing) の排他借用捕捉の節を参照）。
 関数値自体は Copy 特性を持ちますが、環境を保持している場合は、文字列、集約値、および内包する関数値を含めて、完全に独立した環境スナップショットをディープコピーして複製します（関数を呼び出すために値を取り出す際も同一の規則が適用されます）。
 これにより、内部で所有値を消費するような匿名関数であっても安全に繰り返し呼び出すことが可能です（通常の文字列束縛自体は非 Copy のまま安全に維持されます）。
 関数値がスコープを脱出した時点で、環境メモリと残存する所有値は即座に解放され、ガベージコレクタ（GC）のオーバーヘッドは一切発生しません。
@@ -1433,7 +1433,7 @@ def answer :: i32 =
 値の引数については従来どおり空白区切りで適用し、配列 `[T]`、リスト `[|T|]`、借用 `ref T` の固有の型構文もそのまま維持されます。
 
 ```text
-def identity :: 'a -> 'a = \x -> x
+def identity :: own 'a -> 'a = \x -> x
 
 def add :: Add<'a> -> 'a -> 'a = \x y ->
     x + y
@@ -1444,6 +1444,8 @@ let n: i32 = add 20 22
 let text = identity "owned"
 apply identity n
 ```
+
+無修飾の `'a` の引数は共有借用（`ref 'a`）として渡されるので、受け取った値をそのまま返す `identity` は引数を `own 'a` と書きます（[Ownership / Borrowing](#ownership--borrowing)）。
 
 `'a` や `'value` のようにシングルクォーテーションで始まる識別子は型変数を表し、関数のシグネチャにおいて暗黙的に全称量化（すべての型に対して成立）されます。
 同一の識別子を持つ型変数は同一の型を表し、異なる識別子は互いに独立した任意の型を表します。
@@ -1610,7 +1612,7 @@ instance Eq<'a> => Total<Box<'a>> {}
 `Sync` 制約は `Routine.scope` が共有する値の型から要求され、`Arc` の中の値にも課されます。`Sync<'a>` や `Capture<'a>` を書いたジェネリック関数は、呼び出す型ごとに再検査されます。`instance` の文脈や `class` のスーパークラスに書いた `Capture` も、特殊化の際にメソッドや演算子の呼び出し位置で再検査されます。`Copy`、`Capture`、`Send`、`Sync`、`AtomicValue` は利用者の `instance` を持てず（`E1016`）、`dyn (C, Sync)` のように `dyn` のマーカーには並べられません（`E1028`）。
 関数型の引数や戻り値に参照型が出現することと、関数値自体が環境として参照を捕捉していることは厳密に区別されます。
 
-比較用型クラス `Eq` および `Ord` のメソッドは、引数として共有借用（`ref`）を受け取り、bool を返します（ビット演算のクラスは従来どおり値そのものを受け取ります。算術演算のクラスのメソッドは共有借用を受け取り、結果の借用規則は「関数の結果が持つ借用」に従います）。
+比較用型クラス `Eq` および `Ord` のメソッドは、引数として共有借用（`ref`）を受け取り、bool を返します（算術演算のクラスもユーザー定義型では共有借用を受け取るため、`a + b` の後も `a` を引き続き使用でき、結果の借用規則は「関数の結果が持つ借用」に従います。組み込み数値型およびビット演算のクラスは従来どおり値のままです）。
 比較演算子 `==`、`!=`、`<`、`<=`、`>`、`>=` は、すべての型において非消費（non-consuming）の操作です。左辺から右辺の順序でメモリ上の場所を共有借用し、被演算子が一時値である場合は比較処理中のみ内部スロットに保持したうえで、比較完了後に左・右の順序で安全に解放します。比較処理の実行中に同一のデータ所有者を move したり、置換したり、排他借用したりする操作は `E1014` エラーとなります。
 ユーザー定義の比較インスタンスの仮引数も `ref T` となり、フィールドアクセス時には自動的な参照外しが行われます。
 なお、演算子自身は参照型を自動で二重に参照外しすることはないため、借用引数を別の比較関数へ引き渡す際は `Eq.eq left right` などのメソッドを明示的に呼び出します。
@@ -1735,7 +1737,7 @@ Shapes.Shape.area (ref shapes[1])
 record Pair<'a, 'b> { first: 'a, second: 'b }
 record Box<'a> { value: 'a }
 
-def swap :: Pair<'a, 'b> -> Pair<'b, 'a> = \pair -> Pair { first: pair.second, second: pair.first }
+def swap :: own Pair<'a, 'b> -> Pair<'b, 'a> = \pair -> Pair { first: pair.second, second: pair.first }
 
 def total :: Box<Pair<i64, i64>> -> i64 = \box -> box.value.first + box.value.second
 
@@ -1749,7 +1751,7 @@ total (Box { value: Pair { first: 20, second: 22 } })
 なお、`'_` のような無名型変数は字句解析で `E0001` エラーとなります。
 型の適用は `Pair<i64, string>` のように記述し、型引数の個数は宣言時の型パラメーター数と厳密に一致させる必要があります。
 型引数には、他の具象型適用、関数型、タプル型、参照型を自由にネストして含めることができ、`Pair<Box<i64>, i64 -> i64>` のように追加の丸括弧なしで明快に記述できます。
-借用参照も `ref Pair<i64, i64>`／`&Pair<i64, i64>`、要素も `Vec<Pair<i64, i64>>` のように自然に表現可能です。
+借用参照も `ref Pair<i64, i64>`、要素も `Vec<Pair<i64, i64>>` のように自然に表現可能です。
 連続する閉じ括弧 `>>` や `>>>` は型引数の終端記号として正確に認識され、式内の関数合成演算子やビットシフト演算子と誤認されることはありません。
 非ジェネリックなレコードや組み込み型に対して型引数を指定する誤り、引数個数の不一致、および未知の型名の指定は `E1004` エラーとなります。
 
@@ -1892,7 +1894,7 @@ Copy、move、drop、借用、および tzroutine への送信（Send）の可�
 配列やリストの要素、あるいは参照先のデータ構造内に格納された非 Copy なペイロードは、内部に借用を含まない具象型であれば、所有権を奪うことなく読み取り専用のビュー（借用参照）として安全にパターン束縛できます。
 ビュー束縛は match 節の内部でさらに借用することは可能ですが、外側へ move することは禁止されています。ビューが生存している間は、元となるメモリ領域の置換、move、および排他借用はすべて拒否されます。
 ジェネリック union は `Maybe<ref T>` のように共有借用参照をペイロードとして保持することが可能です。この場合、元リソースの借用関係（loan）が保持され、コピー、パターンマッチ、および関数の戻り値返却を経由した場合であっても、参照先の生存期間を超えて生存することはできません。
-なお、排他借用の格納や、`Hold of &i64` のような型宣言自体に借用記号を直接記述する構文は禁止されており、`E1013` エラーとなります。
+なお、排他借用の格納や、`Hold of ref i64` のようなリージョン宣言なしの型宣言に借用型を直接記述する構文は禁止されており、`E1013` エラーとなります（記号の `&i64` 自体は `E0004` です）。
 
 メモリレイアウトは、識別用のタグ（tag）と、最大のペイロードを格納可能なメモリ領域の組み合わせで構成されます。タグは case の数に応じた最小の幅（256 個まで 1 バイト、65,536 個まで 2 バイト、それを超えると 4 バイト）で、ペイロードの領域は最大のペイロードのアライメント（16 バイトまで）に揃えます。case がちょうど 2 つで、1 つがペイロードなし、もう 1 つのペイロードが `string`・`utf8string`・配列の union は、タグを持たずペイロードそのものです（負の長さがペイロードなしの case）。ネイティブのターゲットでは、スライスでない `ref` のペイロードも同じです（null ポインタがペイロードなしの case）。WebAssembly は `--stack-first` でアドレス 0 も有効なオブジェクトの位置になり得るので、`ref` のペイロードにはタグが付いたままです。関数値のペイロードも同じで、null のディスクリプタ（関数値の先頭のポインター）がペイロードなしの case です。ディスクリプタは静的データでアドレス 0 には置かれないので、WebAssembly でもタグは付きません。case が 3 つ以上、両方の case にペイロードがある、`Drop` を実装している、再帰している union は対象外です。実際の大きさは [`union` のリファレンス](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/types/unions.md)と `docs/architecture.md` に書きます。
 `E1010` のための保守的なサイズ見積もりは、実際のレイアウトとは独立で、ペイロードを持たない union で 8 バイト、ペイロードを持つ union で 16 バイトと最大ペイロードサイズを 16 バイトアライメントに切り上げた値の合計となり、64 KiB のサイズ上限（`E1010`）が具象型ごとに厳密に検証されます。
@@ -1957,6 +1959,8 @@ union Shape = Circle of f64 | Rect of f64 * f64 | Empty deriving (Eq, Display, E
 |---|---|
 | `bool`／`unit` | タグ `0x01` ＋ 0/1、タグ `0x02` のみ |
 | 整数／binary／decimal | タグ `0x10`／`0x20`／`0x30` ＋ `log2(ビット幅/8)`、ペイロードビット列 |
+| 固定小数点数（`fix64<S>`／`fix128<S>`） | タグ `0x38`／`0x39`、スケール $S$、内部整数値ビット列（8 または 16 バイト） |
+| 有理数（`r64`／`r128`） | タグ `0x3a`／`0x3b`、正準既約形の分子と分母のビット列（各 8 または 16 バイト） |
 | `string`／`utf8string` | タグ `0x53`／`0x73`、コード単位数／バイト長、UTF-16 は 2 バイト単位／UTF-8 はバイト列 |
 | `char`／`utf8char` | タグ `0x43`／`0x63`、UTF-16 コード単位（2 バイト）／Unicode スカラー値（4 バイト） |
 | タプル／配列／リスト／レコード | タグ `0x54`／`0x41`／`0x4C`／`0x52`、要素数、各インデックスと子要素のハッシュ値 |
@@ -1981,7 +1985,7 @@ describe first                      // "int 42"
 
 匿名共用体 `(T1 | ... | Tn)` は、宣言を持たず、要素の型そのものがケースを表す直和型です（A24、D-62。F# の提案 FS-1092 に当たります）。型の構文は `type-primary = ... | "(" type { "|" type }+ ")"` で、括弧は省略できず、要素は 2 個以上です。各要素は型全体（`type_expr`）なので、`->` と `*` は `|` より強く結び付きます（`(i64 -> i64 | string)` は `((i64 -> i64) | string)`）。要素の間の `||` は `E0002`（`anonymous_union_double_bar`）、構文の入れ子の上限を超える要素の数は `E0002`（`too_many_anonymous_union_members`）です。
 型の解決では、各要素を解決し（型別名は展開済み）、要素が匿名共用体ならその要素で置き換えてフラット化します。平坦化の後の要素が 32 個を超えれば `E1017`（`anonymous_union_member_limit`）、`Type::Error` を含めば結果も `Type::Error`、要素の型に書いた借用（`ref T`・`dyn C {r}`。タプル・配列・リストと共用体の型引数の中、型別名の引数を含む。関数型の引数と結果は含まない）は `E1013`（`anonymous_union_borrowed_member`。名前付きの union のペイロードと同じ `contains_reference` で、レコードは中を見ないので借用を持つレコード（`View`、`Box<ref string>`）は要素にでき、型引数の具体化で入る共有借用も要素に入り、借用検査がその借用を追う。排他借用は具体化した型の検査で `union_payload_exclusive_borrow`）、型変数そのものか頭が型変数の要素は `E1041`（`anonymous_union_type_variable`）です。続けて要素を正準順序に並べ、順序を決められない組（型引数によっては同じ型になる `Maybe<'a>` と `Maybe<i64>`、`(i64 -> 'r)` と `(i64 -> i64 -> i64)`。関数型が純粋かどうかだけが違う `(i64 -> i64)` と `pure (i64 -> i64)`）は `E1041`（`anonymous_union_indistinct_members`）、等しい組（型別名を経た `(Meters | f64)` を含む）は `E1041`（`anonymous_union_duplicate_member`）です。
-正準順序は、まず型の種類の順位（整数 < 2 進浮動小数点 < 10 進浮動小数点 < SIMD < `bool` < `unit` < `char` < `utf8char` < `string` < `utf8string` < レコード < 共用体 < 配列 < スライス < 固定長配列 < 長さ < リスト < `Vec` < タプル < `Once` < ハンドル < 関数 < 参照 < `dyn` < `Rc`／`Arc`）で比べ、同じ種類どうしは中身で比べます。整数は `(ビット幅, 符号の有無)` の順（`i8u` < `i8` < `i16u` < ...）、レコードと共用体は宣言の修飾名の文字列順、次に型引数、配列・リスト・`Vec` は要素、タプルは要素数と要素、関数型は、純粋かどうかを除き、カリー化をフラット化した引数（純粋な関数型も、純粋でない関数型を返すなら、その引数を続けて読む。結果が純粋な関数型なら列はそこで終わる）を先頭から順に、次に引数の少ないほうを先に、最後に結果で比べ、引数の規約は比べません。純粋かどうかは順序のキーにしません: 純粋かどうかが違い、ほかの位置でも違う 2 つの型は、どちらの違いが先にあっても、ほかの位置の違いで並べます（`((pure (i64 -> i64) * i64) | ((i64 -> i64) * string))` は 2 番目の要素で決まる。純粋かどうかを先頭のキーにすると、3 つの要素の順序が循環しうる）。引数の数を先に比べないのは、関数型の結果が型変数のとき、型引数が関数型になると引数が増えるためです: `((i64 -> 'r) | (string -> i64))` は先頭の引数で決まり、`'r` が何でも順序は変わりません。そこまでの引数が同じで、結果が型変数（または推論変数・型構築子の適用）の短いほうは、長いほうと「決められない組」です。純粋な関数の値は純粋でない関数型の値としても使えるので、純粋かどうかだけが違う組（要素の中の関数型だけが違う組を含む）も「決められない組」です。純粋な関数型どうしで、カリー化の形だけが違う組（`pure (i64 -> (i64 -> i64))` と `pure (i64 -> i64 -> i64)`。別の型だが表示が同じ）も同じです。決まった順序と要素の区別は、型引数をどう置き換えても変わりません。型の内部の番号ではなく修飾名で比べるので、モジュールを足しても順序は変わりません。そのため `(A | B)` と `(B | A)`、`(A | (B | C))` と `((A | B) | C)` はどこで書いても同じ型で、表示（`Type::display`）もタグの番号もこの順です。
+正準順序は、まず型の種類の順位（整数 < 2 進浮動小数点 < 10 進浮動小数点 < SIMD < `bool` < `unit` < `char` < `utf8char` < `string` < `utf8string` < レコード < 共用体 < 配列 < スライス < 固定長配列 < 長さ < リスト < `Vec` < タプル < `Once` < ハンドル < 関数 < 参照 < `dyn` < `Rc`／`Arc` < C の関数ポインタ（`FnPtr`） < 固定小数点数（`fix64<S>`・`fix128<S>`） < 有理数（`r64`・`r128`））で比べ、同じ種類どうしは中身で比べます。整数は `(ビット幅, 符号の有無)` の順（`i8u` < `i8` < `i16u` < ...）、レコードと共用体は宣言の修飾名の文字列順、次に型引数、配列・リスト・`Vec` は要素、タプルは要素数と要素、関数型は、純粋かどうかを除き、カリー化をフラット化した引数（純粋な関数型も、純粋でない関数型を返すなら、その引数を続けて読む。結果が純粋な関数型なら列はそこで終わる）を先頭から順に、次に引数の少ないほうを先に、最後に結果で比べ、引数の規約は比べません。純粋かどうかは順序のキーにしません: 純粋かどうかが違い、ほかの位置でも違う 2 つの型は、どちらの違いが先にあっても、ほかの位置の違いで並べます（`((pure (i64 -> i64) * i64) | ((i64 -> i64) * string))` は 2 番目の要素で決まる。純粋かどうかを先頭のキーにすると、3 つの要素の順序が循環しうる）。引数の数を先に比べないのは、関数型の結果が型変数のとき、型引数が関数型になると引数が増えるためです: `((i64 -> 'r) | (string -> i64))` は先頭の引数で決まり、`'r` が何でも順序は変わりません。そこまでの引数が同じで、結果が型変数（または推論変数・型構築子の適用）の短いほうは、長いほうと「決められない組」です。純粋な関数の値は純粋でない関数型の値としても使えるので、純粋かどうかだけが違う組（要素の中の関数型だけが違う組を含む）も「決められない組」です。純粋な関数型どうしで、カリー化の形だけが違う組（`pure (i64 -> (i64 -> i64))` と `pure (i64 -> i64 -> i64)`。別の型だが表示が同じ）も同じです。決まった順序と要素の区別は、型引数をどう置き換えても変わりません。型の内部の番号ではなく修飾名で比べるので、モジュールを足しても順序は変わりません。そのため `(A | B)` と `(B | A)`、`(A | (B | C))` と `((A | B) | C)` はどこで書いても同じ型で、表示（`Type::display`）もタグの番号もこの順です。
 
 期待される型が匿名共用体 `U` の位置で、式の型が `U` の要素のどれか 1 つ `M` に決まるとき、式の値を `M` のケースとしてラップします（注入。型付き IR は `Some x` と同じ構築）。暗黙の変換をしない規則の、D-62 で定めた唯一の例外で、値は変えずにタグだけを付けます。期待される型を下へ渡す式（`if`・`match`・ブロック・`select`・`@checked`）は、アームごとに注入します。型付きホール `?` はラップせずに `U` を期待される型として報告します。接尾辞のない整数のリテラルは整数の要素、なければ `bigint` の要素、なければ浮動小数点の要素の組から、接尾辞のない浮動小数点のリテラルは浮動小数点の要素から選び、組に 2 つ以上あれば既定の型を選ばず `E1041`（`anonymous_union_ambiguous_literal`）です。ラムダは関数型の要素、`Dyn.of x` は `dyn` 型の要素、配列・リストのリテラルは配列・リストの要素、タプルのリテラルは同じ長さのタプルの要素がちょうど 1 つならそれを期待される型にして検査します。配列のリテラルは、配列か固定長配列の要素が 2 つ以上あれば、動的配列の要素と、長さがリテラルの要素数と同じ固定長配列の要素のうち、要素の型が合いうるものを数えます: 形（長さ）で 1 つに決まればそれを期待される型にし、そうでなければ期待される型なしで検査してから数え、固定長配列の要素 1 つだけならその固定長配列の値にし、固定長配列の要素とほかの要素の両方が合えば既定の型を選ばず `E1041`（`anonymous_union_ambiguous_member`、`this array literal could be [i64] or [i64; 3] in ([i64] | [i64; 3])`）です。値の中の配列のリテラルも既定の型を選びません: 期待される型なしで検査した値が配列のリテラルを含み、リテラルを固定長配列として読めば別の要素にも合うとき（リテラルの中のリテラルとタプルの要素は長さと要素を比べ、それ以外の形の値は、値の型の動的配列を要素の固定長配列と合いうるものとして数える）は同じ `E1041` です（`this value, which holds an array literal, could be Maybe<[i64]> or Maybe<[i64; 2]> in ...`）。それ以外の式は期待される型なしで検査し、得た型が匿名共用体ならラップせず、要素の数が `U` より少なければ拡大し（下の「拡大」）、多ければ `E1003`（`anonymous_union_not_subset`）、同じなら `U` と単一化し、数のリテラルでない未定の推論変数なら `U` と単一化し、参照 `ref T` なら `T` で、それ以外はその型で、合いうる要素を数えます（推論変数はどの型とも合いうるが、値の型に 2 回以上現れる推論変数は、1 つの要素と比べる間どこでも同じ型で、`(Maybe<?a> * Maybe<?a>)` は `(Maybe<i64> * Maybe<i64>)` に合い `(Maybe<i64> * Maybe<string>)` に合わない。ただし比較の中で推論変数の表す型が `E1017` の上限を超えて大きく・深くなるか、それを辿る手数が上限を超えれば、その先の推論変数は再びどの型とも合いうる。数のリテラルの推論変数は、そのリテラルが求めるクラス `Integer`・`SignedInteger`・`Float` のインスタンスを持つ型とだけ合うので、整数のリテラルは浮動小数点や `BigInt` の要素に、浮動小数点のリテラルは整数の要素に合わない。関数型は、単一化と同じく純粋かどうかと共通の引数を比べてから残りを比べるので、結果が推論変数の `string -> ?r` は `string -> i64 -> i64` とも合いうる。値そのものの関数型だけは、関数型を注釈した位置と同じく純粋かどうかを調整して比べる。数え方は、その要素を注釈した位置が受け入れる要素を落とさない）。1 つならラップし、2 個以上なら `E1041`（`anonymous_union_ambiguous_member`。数のリテラルの型が決まっていなければ `this value could be (i32 * i32) or (i64 * i64) in ...` と、型を示さない）です。0 個のとき、関数の値は、借用する引数（`ref T`）と値で受け取る引数（`T`）の違いを埋めるアダプター（関数型を注釈した位置と同じもの）を通して数え直し、1 つならその要素にします（`def len :: string -> i64` を `((string -> i64) | i64)` へ渡せる）。それでも 0 個なら `E1003`（`anonymous_union_not_member`、`expected (i64 | string), found bool; bool is not a member of the anonymous union`。値が型の決まっていない数のリテラルを含めば、help が接尾辞か注釈を案内する）です。引数の位置では、期待される型が `U` でも `ref U`（読み取りの引数）でも同じ判定で `U` の値を作り、一時値として借用します。パイプの左辺も同じです。並んだ式（配列・リストの要素、`if` のブランチ、`match` のアーム）は前の式の型を次の式の期待される型にするので、期待される型のない位置では `[a, 2]`（`a` が匿名共用体）の `2` はラップされ、`[3, a]` は `E1003` です。共用体の構築子は匿名共用体を期待される型として受け取らず（「それ以外の式」）、その引数は期待される型なしで検査します（`let v: (Maybe<[|i64|]> | string) = Some [||]` は `E1004`）。
 コンテナと関数の中（`[i64]` から `[(i64 | string)]`、`i64 -> unit` から `(i64 | string) -> unit`）、参照の型（`ref i64` から `ref (i64 | string)`）、期待される型のない位置（`let xs = [1, "a"]`）では注入せず、型変数の推論が要素の型を共用体へ広げることもありません。注入は値の使用で、Copy の値は複製し、非 Copy の値は共用体へ move します。注入する式は 1 回だけ評価し、評価順は変わりません。
@@ -2326,7 +2330,7 @@ Windows のネイティブビルド（x64・Arm64、MSVC と MinGW、`--target n
 
 `TcpStream { id, local, peer }`・`TcpListener { id, local }`・`UdpSocket { id, local }`・`UnixStream { id }`・`UnixListener { id }` は、runtime の世代検査付きのソケット表の添字（および TCP／UDP はアドレス）を持つオペークな `Copy` の値です（構築・フィールド参照は `E1022`）。`File.Handle` と同じ規則で、`Drop` にはしません（std の型は `Drop` の instance を持てず `E1016`、`Drop` の値は `let!` の継続をまたげず `E1005`）。開くたびに新しい世代が付くので、`close` 済みのハンドルは別のソケットに当たらず、使うと `InvalidInput`（`code` は `EBADF`）です。別のスレッドや tzroutine が呼び出しの途中で `close` した場合も同じです。進行中の送受信と `accept` は、呼び出したハンドルの元のソケットに対して終わるか、`InvalidInput`（`EBADF`）で終わり、その後に開かれた別のソケットへ送ることも、そこから受け取ることもありません（OS の記述子は、進行中のシステムコールが終わってから閉じます。`close` はそれを待ちます）。待機中の呼び出しは、別のスレッドや tzroutine の `close` で起床して `InvalidInput`（`EBADF`）を返します。期限の無い待機（`None`）も `close` で終わります。tzroutine の中で netpoller が待たせている呼び出しも、netpoller が引き受けない待機（tzroutine でないスレッドの `Context` を取らない呼び出し、同じソケットの同じ向きで 2 つ目以降に待つ呼び出し、OS を待つ区間の中からの呼び出しなど。OS の `poll`、Windows は `WSAPoll` で待ちます）も同じです。`close` は、別の呼び出しがそのソケットへのシステムコールの中にいる間はそのシステムコールの終了を、OS の `poll`（Windows は `WSAPoll`）で待っていた呼び出しを起床させた場合はその呼び出しが `poll` から抜けるのを待ってから、OS の記述子を閉じ、その結果を返します（G82）。`close` が戻った時点で、記述子は閉じており、進行中のシステムコールも `poll` の待機も、そのソケットを OS の中で保持していません（Linux は、`poll` の最中のソケットを、記述子を閉じた後も `poll` が終わるまで保持し、アドレスも解放しません）。そのため、この 2 つが原因で、直後の同じアドレスへの `bind`・`listen` が `AddressInUse` になることはありません。netpoller が待たせていた呼び出しには、この保証はありません。Linux の io_uring の netpoller は、待機の取り消しが成立しない場合に、kernel がソケットを保持し続ける可能性があります（未確認の事項で、G87 で調査中です）。`close` が待つのは、待機を含まないシステムコール 1 回の間か、起床した呼び出しが `poll` から抜けるまでの間です。tzroutine は待つ間 P を手放し、相手は P なしで抜けるので、P が 1 個でもデッドロックしません。閉じ忘れたソケットはプロセスが終わるまで開いたままで、終了時に OS が閉じます。`close` は失敗しても、また `EINTR` でも再試行せずに、ハンドルを無効にします。
 
-時間制限は `Maybe<i64>` のミリ秒で、呼び出し全体の期限（`CLOCK_MONOTONIC`）です。`None` は無期限、`Some n` は 1〜2,147,483,647 で、範囲外は OS を呼ばずに `InvalidInput`（`code` 0）です。期限が来ると `ETIMEDOUT` を `code` に持つ `Os.ErrorKind.Other` を返し、`Net.error_kind` は `TimedOut` です。ソケットは壊れません。`read`・`recv_from` の最大長は 1〜16,777,216 byte で、範囲外は `InvalidInput`（`code` 0）です。`read` は 1 回の受信で得た分だけを返し、空の配列は相手の送信終了です。`read_into` は呼び出し元の排他スライス `ref mut [ubyte..]` へヒープ確保・中間コピーなしで直接受信し、読み取ったバイト数（`0` はストリーム終端 EOF）を `Result.Ok n` で返します。オープン状態のストリームに対して空スライス（長さ 0）を渡した場合は `recv` を呼ばず即座に `Result.Ok 0` を返し（クローズ済みハンドルは `InvalidInput`／`EBADF`、範囲外のタイムアウトは `InvalidInput`／code 0）、`INT_MAX` を超えるスライス長も 1 回の受信上限（1 GiB）へ安全にクランプします。`write_slice` は共有スライス `ref [ubyte]` を消費せずに全バイト送信し、`write_vectored`（および `write_vectored_ctx`・`write_vectored_unix`・`write_vectored_unix_ctx`）は `ref [ref [ubyte]]` の複数スライスを事前連結コピーなしにスキャッタ・ギャザー送信（POSIX は `sendmsg` + `MSG_NOSIGNAL`、Windows は `WSASend`、空チャンク自動スキップ、`IOV_MAX` 超過時の自動バッチ分割、部分送信時のオフセット再開）し、Tsuzuri ヒープ確保をゼロにします（`--wasm-feature net` の Node.js JSPI グルーでは非同期 `socket.write` 中の線形メモリ拡張・タイムアウト安全性のため非空スライスをホストバッファへ複製して送信します）。Unix ドメインストリームソケット（`AF_UNIX`）は macOS・Linux・Windows（Winsock `AF_UNIX`）の全 5 ネイティブホストで動作し、空パス・NUL バイト（Linux 抽象名前空間の先頭 NUL を含む）・OS の `sun_path` 有効上限（macOS 103 byte、Linux／Windows 107 byte）超過はシステムコール前に `InvalidInput`（code 0）、不在パスは `NotFound`、既存パスへの `bind_unix` は `AlreadyExists`（`AddressInUse`）、クローズ後も残存するソケットファイルの削除は利用者の `File.rm` に委ねます（Node.js の `--wasm-feature net` は POSIX ホストの `node:net` IPC ソケットに対応し、Windows の Node.js は Named Pipe 専用のため `InvalidInput`／`EAFNOSUPPORT` を返却します）。`set_nodelay` と `nodelay` は `TcpStream` の `TCP_NODELAY` オプション（`IPPROTO_TCP`）を設定・取得し、クローズ済みハンドルは `InvalidInput`（`EBADF`）です。`set_keepalive` は TCP Keep-Alive を制御します（`None` は `SO_KEEPALIVE` を無効化、`Some idle_ms` は `1..=2147483647` ミリ秒を有効値とし、Linux `TCP_KEEPIDLE`・macOS `TCP_KEEPALIVE` では秒単位へ切り上げ、Windows は `WSAIoctl(SIO_KEEPALIVE_VALS)` でミリ秒設定、範囲外は `InvalidInput`／code 0）。`bind_with` は `ListenOptions { backlog, reuse_port }`（既定値 `default_listen_options` は `{ backlog: 1024, reuse_port: false }`）を指定してリスナーを構成し、`backlog <= 0` は `InvalidInput`（code 0）です。`reuse_port: true` は Linux・macOS で `SO_REUSEPORT` を有効化し、Windows（`SO_REUSEADDR` がポート乗っ取りを許容するため既定は `SO_EXCLUSIVEADDRUSE`）および `--wasm-feature net` では `SO_REUSEADDR` へフォールバックせず確定的に `InvalidInput` を返却します。`connect_ctx`・`accept_ctx`・`read_ctx`・`read_into_ctx`・`write_ctx`・`write_slice_ctx`・`recv_from_ctx` は `ref Context` を直接監視して実行する即時関数（`Drop` を実装する `Context` を未実行 `IO` サンクへ捕捉させない設計）であり、`Context.cancel` 時にはソケットを破壊せず `Os.Interrupted`（code 0）で待機から即時起床し、デッドライン超過時には `TimedOut`（`ETIMEDOUT`）を返却します（事前キャンセル済みの `Context` はシステムコールを発行せず即座にエラー返却します）。`recv_from` は最大長より長いデータグラムを切り詰めずに `InvalidInput`（`code` は `EMSGSIZE`）にし、そのデータグラムを捨てます。`write` は全 byte を送るまで繰り返し、途中で失敗しても送れた量は分かりません。`send_to` は 1 データグラムを送り、時間制限は取りません。`resolve` は host を UTF-8 にし（孤立サロゲートは `InvalidEncoding`）、空・NUL を含む・253 byte 超・port が 0〜65535 の外は `InvalidInput`（`code` 0）にします。アドレスに読める host は OS に渡さず、`parse_ip port host` だけで決めます。そのような host は、`:` か `%` を含む、空白か制御文字（0x20 以下と 0x7f）を含む、ASCII 以外のバイトを含む（Node.js の `dns.lookup` などが IDNA で ASCII に直し、全角の `１２７．０．０．１` を 127.0.0.1 に引くため。国際化ドメイン名は `xn--` の形で書く）、または最後のラベル（末尾の `.` が 1 つあれば除く）が数字だけか `0x`・`0X` で始まるものです。厳密に読めればシステムを呼ばずにそのアドレス 1 つの配列を返し、読めなければ `InvalidInput`（`code` 0）なので、`127.1`・`0x7f000001`・`2130706433`・`010.0.0.1`・`1.2.3`・`0`・`fe80::1%lo0`・`１２７．０．０．１` は拒否されます（`getaddrinfo` はこれらを数値のアドレスとして読み、読み方は OS で違います。`0177.0.0.1` は macOS が 177.0.0.1、先頭の 0 を 8 進数と読む実装は 127.0.0.1、ゾーンは捨てられます）。残りの名前だけが `getaddrinfo`（`AF_UNSPEC`、`SOCK_STREAM`、`AI_ADDRCONFIG` なし）に渡り、結果を OS の順で、重複を除き先頭 64 件まで返します。名前が無ければ `NotFound`（`code` 0）です。native のランタイムはさらに、`getaddrinfo` を `AI_NUMERICHOST` で呼び、システムが数値のアドレスと読む host を名前の問い合わせの前に `InvalidInput`（`code` 0）で断ります。分類が取りこぼした書き方があっても、システムのアドレス解析がアドレスを決めることはありません。
+時間制限は `Maybe<i64>` のミリ秒で、呼び出し全体の期限（`CLOCK_MONOTONIC`）です。`None` は無期限、`Some n` は 1〜2,147,483,647 で、範囲外は OS を呼ばずに `InvalidInput`（`code` 0）です。期限が来ると `ETIMEDOUT` を `code` に持つ `Os.ErrorKind.Other` を返し、`Net.error_kind` は `TimedOut` です。ソケットは壊れません。`read`・`recv_from` の最大長は 1〜16,777,216 byte で、範囲外は `InvalidInput`（`code` 0）です。`read` は 1 回の受信で得た分だけを返し、空の配列は相手の送信終了です。`read_into` は呼び出し元の排他スライス `ref mut [ubyte..]` へヒープ確保・中間コピーなしで直接受信し、読み取ったバイト数（`0` はストリーム終端 EOF）を `Result.Ok n` で返します。オープン状態のストリームに対して空スライス（長さ 0）を渡した場合は `recv` を呼ばず即座に `Result.Ok 0` を返し（クローズ済みハンドルは `InvalidInput`／`EBADF`、範囲外のタイムアウトは `InvalidInput`／code 0）、`INT_MAX` を超えるスライス長も 1 回の受信上限（1 GiB）へ安全にクランプします。`write_slice` は共有スライス `ref [ubyte]` を消費せずに全バイト送信し、`write_vectored`（および `write_vectored_ctx`・`write_vectored_unix`・`write_vectored_unix_ctx`）は `ref [ref [ubyte]]` の複数スライスを事前連結コピーなしにスキャッタ・ギャザー送信（POSIX は `sendmsg` + `MSG_NOSIGNAL`、Windows は `WSASend`、空チャンク自動スキップ、`IOV_MAX` 超過時の自動バッチ分割、部分送信時のオフセット再開）し、Tsuzuri ヒープ確保をゼロにします（`--wasm-feature net` の Node.js JSPI グルーでは非同期 `socket.write` 中の線形メモリ拡張・タイムアウト安全性のため非空スライスをホストバッファへ複製して送信します）。Unix ドメインストリームソケット（`AF_UNIX`）は macOS・Linux・Windows（Winsock `AF_UNIX`）の全 5 ネイティブホストで動作し、空パス・NUL バイト（Linux 抽象名前空間の先頭 NUL を含む）・OS の `sun_path` 有効上限（macOS 103 byte、Linux／Windows 107 byte）超過はシステムコール前に `InvalidInput`（code 0）、不在パスは `NotFound`、既存パスへの `bind_unix` は `AlreadyExists`（`AddressInUse`）、クローズ後も残存するソケットファイルの削除は利用者の `File.rm` に委ねます（Node.js の `--wasm-feature net` は POSIX ホストの `node:net` IPC ソケットに対応し、Windows の Node.js は Named Pipe 専用のため `InvalidInput`／`EAFNOSUPPORT` を返却します）。`set_nodelay` と `nodelay` は `TcpStream` の `TCP_NODELAY` オプション（`IPPROTO_TCP`）を設定・取得し、クローズ済みハンドルは `InvalidInput`（`EBADF`）です。`set_keepalive` は TCP Keep-Alive を制御します（`None` は `SO_KEEPALIVE` を無効化、`Some idle_ms` は `1..=2147483647` ミリ秒を有効値とし、Linux `TCP_KEEPIDLE`・macOS `TCP_KEEPALIVE` では秒単位へ切り上げ、Windows は `WSAIoctl(SIO_KEEPALIVE_VALS)` でミリ秒設定、範囲外は `InvalidInput`／code 0）。`bind_with` は `ListenOptions { backlog, reuse_port }`（既定値 `default_listen_options` は `{ backlog: 1024, reuse_port: false }`）を指定してリスナーを構成し、`backlog <= 0` は `InvalidInput`（code 0）です。`reuse_port: true` は Linux・macOS で `SO_REUSEPORT` を有効化し、Windows（`SO_REUSEADDR` がポート乗っ取りを許容するため既定は `SO_EXCLUSIVEADDRUSE`）および `--wasm-feature net` では `SO_REUSEADDR` へフォールバックせず確定的に `InvalidInput` を返却します。Linux はポートを共有するリスナー間で新規接続を負荷分散しますが、macOS は同一ポートへの重複 `bind` を許可するだけで最後に `bind` したリスナーが新規接続をすべて受け取ります（そのリスナーを閉じると、残存するリスナーのうち最後に `bind` したものが受け取ります）。`connect_ctx`・`accept_ctx`・`read_ctx`・`read_into_ctx`・`write_ctx`・`write_slice_ctx`・`recv_from_ctx` は `ref Context` を直接監視して実行する即時関数（`Drop` を実装する `Context` を未実行 `IO` サンクへ捕捉させない設計）であり、`Context.cancel` 時にはソケットを破壊せず `Os.Interrupted`（code 0）で待機から即時起床し、デッドライン超過時には `TimedOut`（`ETIMEDOUT`）を返却します（事前キャンセル済みの `Context` はシステムコールを発行せず即座にエラー返却します）。`recv_from` は最大長より長いデータグラムを切り詰めずに `InvalidInput`（`code` は `EMSGSIZE`）にし、そのデータグラムを捨てます。`write` は全 byte を送るまで繰り返し、途中で失敗しても送れた量は分かりません。`send_to` は 1 データグラムを送り、時間制限は取りません。`resolve` は host を UTF-8 にし（孤立サロゲートは `InvalidEncoding`）、空・NUL を含む・253 byte 超・port が 0〜65535 の外は `InvalidInput`（`code` 0）にします。アドレスに読める host は OS に渡さず、`parse_ip port host` だけで決めます。そのような host は、`:` か `%` を含む、空白か制御文字（0x20 以下と 0x7f）を含む、ASCII 以外のバイトを含む（Node.js の `dns.lookup` などが IDNA で ASCII に直し、全角の `１２７．０．０．１` を 127.0.0.1 に引くため。国際化ドメイン名は `xn--` の形で書く）、または最後のラベル（末尾の `.` が 1 つあれば除く）が数字だけか `0x`・`0X` で始まるものです。厳密に読めればシステムを呼ばずにそのアドレス 1 つの配列を返し、読めなければ `InvalidInput`（`code` 0）なので、`127.1`・`0x7f000001`・`2130706433`・`010.0.0.1`・`1.2.3`・`0`・`fe80::1%lo0`・`１２７．０．０．１` は拒否されます（`getaddrinfo` はこれらを数値のアドレスとして読み、読み方は OS で違います。`0177.0.0.1` は macOS が 177.0.0.1、先頭の 0 を 8 進数と読む実装は 127.0.0.1、ゾーンは捨てられます）。残りの名前だけが `getaddrinfo`（`AF_UNSPEC`、`SOCK_STREAM`、`AI_ADDRCONFIG` なし）に渡り、結果を OS の順で、重複を除き先頭 64 件まで返します。名前が無ければ `NotFound`（`code` 0）です。native のランタイムはさらに、`getaddrinfo` を `AI_NUMERICHOST` で呼び、システムが数値のアドレスと読む host を名前の問い合わせの前に `InvalidInput`（`code` 0）で断ります。分類が取りこぼした書き方があっても、システムのアドレス解析がアドレスを決めることはありません。
 
 失敗は `Os.Error` で、`Os.ErrorKind` に case を足せないため、`errno` を `code` に持つ `Other` が多くなります。`errno` から `Os.ErrorKind` への対応は、`EACCES`・`EPERM` が `PermissionDenied`、`EADDRINUSE` が `AlreadyExists`、`EINVAL`・`EAFNOSUPPORT`・`EADDRNOTAVAIL`・`EMSGSIZE` が `InvalidInput`、`getaddrinfo` の `EAI_NONAME`（と `EAI_NODATA`）が `NotFound`（`code` 0）、それ以外の `EAI_*` は `Other`（`code` 0）、残りは `Other` です。`Net.error_kind` は、`ETIMEDOUT` を `TimedOut`、`ECONNREFUSED` を `ConnectionRefused`、`ECONNRESET`・`ECONNABORTED`・`EPIPE` を `ConnectionReset`、`EADDRINUSE` を `AddressInUse`、`EADDRNOTAVAIL` を `AddressNotAvailable`、`ENETUNREACH`・`EHOSTUNREACH`・`ENETDOWN`・`EHOSTDOWN` を `Unreachable` に分類し、`code` 0 とそれ以外は `Unclassified` です。`errno` の値は OS ごとに違いますが、分類は同じ結果になります。`EINTR` はランタイムが再試行します。
 
@@ -2403,7 +2407,7 @@ opt-in の std モジュール `Domain`（`std/Domain.tz`）の `Domain.run :: (
 
 安全性は呼び出し地点の検査（`E1038`、`src/domain_rules.rs`）に依ります。呼び出しごとに順に、`Domain.run` を引数 1 つで直接呼んでいる（`domain_not_called_directly`）、引数がラムダか `pure def` の名前（`domain_argument_not_closure`）、捕捉した変数の型（`ref` は 1 段外す）がプレーンデータ（A19 の `own` 引数と同じ規則。`domain_capture_not_plain`）、本体が A19 の効果の源に到達しない（`domain_body_not_pure`。`Domain.run` 自体も不純で、入れ子は拒否）、結果型がプレーンデータ（`domain_result_not_plain`）を調べ、最初の違反だけを報告します。ターゲットの検査（`domain_target_unsupported`）は `build`・`run`・`test`・`bench` が行い、`--target wasm32`・`wasm64`、`--freestanding`、`--allocator host`・`counting`・`small`（`Alloc` で確保数を読むテストが自分で選ぶ計数の allocator を含む）、`--trap-mode return` のない `--emit llvm` を拒否します（`check` と LSP はターゲットを見ません。Windows ネイティブでは実行ファイル・共有ライブラリ・`run`・`test`・`--trap-mode return` 付き `--emit llvm` で利用でき、`Domain.Failure.message` が `cpu.c` の UTF-8 カーネルを参照するため Windows COFF の `--emit object` は `E2002` となります。W35 Phase 2）。extern の関数へ関数値を渡す（コールバックのある）プログラムは、`--trap-mode return` と同じく `E2000`（`option_conflict`）です。`argument |> Domain.run` は呼び出しと同じに扱います。名前で渡す関数は `pure def` だけで、ジェネリックな `def` の実体も純粋でなければ規則 1 です。`Domain.run` を呼ぶプログラムは `--trap-mode return` と同じ追跡付きのヒープとトラップの経路で作り（`emit_trap_mode`。`tsuzuri_try_` は足さない）、実行ファイル・object・shared・bitcode に `trap.c` を埋め込み、codegen unit に分けません。`Domain` を書かないプログラムの IR は変わりません。隔離対象外: スタック枯渇、停止しない計算、確保量の上限、領域の外のトラップ。
 
-`TrapKind` の番号（`Failure.kind`、`tsuzuri_trap_info.kind`。site は `1 + n × 18 + kind`）: 0 `assertion failed`、1 `integer division by zero`、2 `integer division overflow`、3 `index out of bounds`、4 `allocation size overflow`、5 `allocation failed`、6 `range step is zero`、7 `non-exhaustive match`、8 `pattern mismatch`、9 `string length overflow`、10 `numeric runtime trap`、11 `wasm runtime trap`、12 `invalid Unicode encoding`、13 `debug output failed`、14 `stack overflow`（隔離対象外のため `Failure` には現れない）、15 `unhandled OverflowException: arithmetic operation resulted in an overflow`、16 `contract requires failed`、17 `contract ensures failed`。
+`TrapKind` の番号（`Failure.kind`、`tsuzuri_trap_info.kind`。site は `1 + n × 20 + kind`。種類が増えると係数が変わるため、ホストは `site` を割り算で解読せず `kind` か `.trap.json` を読むこと）: 0 `assertion failed`、1 `integer division by zero`、2 `integer division overflow`、3 `index out of bounds`、4 `allocation size overflow`、5 `allocation failed`、6 `range step is zero`、7 `non-exhaustive match`、8 `pattern mismatch`、9 `string length overflow`、10 `numeric runtime trap`、11 `wasm runtime trap`、12 `invalid Unicode encoding`、13 `debug output failed`、14 `stack overflow`（隔離対象外のため `Failure` には現れない）、15 `unhandled OverflowException: arithmetic operation resulted in an overflow`、16 `contract requires failed`、17 `contract ensures failed`、18 `null extern handle`（`Domain.run` の本体から `extern` の関数を呼ぶと `E1038` で拒否されるため `Failure` には現れない）、19 `rational overflow`。
 
 ### トラップ時のクリーンアップ
 
@@ -2545,7 +2549,7 @@ seed は時刻に依存しない固定値 `11400714819323198485` で、`tsuzuri 
 | `[\|i32\|]` など | 要素型のみが静的に決定される単方向連結リスト。共有中は不変 |
 | `i32 -> i32` など | 名前付き関数、型クラスメソッド、または組み込み関数への静的参照・関数ポインタ |
 | `Rc<T>` / `Arc<T>` | 参照カウントで値を共有する非 Copy の所有ポインタ。`Rc.Weak<T>` / `Arc.Weak<T>` は値の寿命を延ばさない弱参照（[Rc / Arc](#rc--arc)） |
-| `ref T` / `ref mut T` | 共有借用および排他借用参照。所有者の生存期間を超えて保持することは不可能（Rust 互換の `&T` / `&mut T` も同一型） |
+| `ref T` / `ref mut T` | 共有借用および排他借用参照。所有者の生存期間を超えて保持することは不可能 |
 | `ref mut [i32..]` など | 配列 `[T]` や固定長配列 `[T; N]` の一部（または全体）を排他的に借用する排他スライス。長さは固定で、`Array.write` などで要素をその場で置き換えられる（`[T..]` は `ref mut` の直後にだけ書ける） |
 
 なお、旧仕様に存在した大文字始まりの型名 `Int`、`Float`、`Bool`、`Unit` は組み込み型ではありません。
@@ -2581,7 +2585,7 @@ let grid = [[1, 2], [3]]           // ネストしたリテラルの内部要素
 
 let heap = new [1, 2, 3]           // ヒープ上に要素領域を一括確保
 let list = new [|1, 2, 3|]         // ノードごとにヒープ上に動的確保
-let sized = new [i64](4, i -> i)   // 実行時に動的なサイズを決定する配列生成もヒープ確保
+let sized = new [i64](4, \i -> i)  // 実行時に動的なサイズを決定する配列生成もヒープ確保
 ```
 
 | 生成構文 | 確保されるメモリ領域 |
@@ -2633,7 +2637,7 @@ Copy 型の要素で構成されたコレクションを値として明示的に
 
 ### Ownership / Borrowing
 
-<!-- rule: OWN-001 --> <!-- rule: OWN-005 --> <!-- rule: OWN-006 --> <!-- rule: OWN-008 --> <!-- rule: OWN-014 --> <!-- rule: OWN-016 --> <!-- rule: OWN-017 --> <!-- rule: OWN-020 --> <!-- rule: OWN-021 --> <!-- rule: OWN-037 -->
+<!-- rule: OWN-001 --> <!-- rule: OWN-005 --> <!-- rule: OWN-006 --> <!-- rule: OWN-008 --> <!-- rule: OWN-014 --> <!-- rule: OWN-016 --> <!-- rule: OWN-017 --> <!-- rule: OWN-020 --> <!-- rule: OWN-021 --> <!-- rule: OWN-037 --> <!-- rule: OWN-038 -->
 
 通常の `def` は、無修飾のヒープを所有する具体的な引数（`string`、
 配列・リスト・`Vec`、解放が必要な record・union・tuple など）、無修飾の型変数、関数型を `ref T` として受け取ります。
@@ -2663,7 +2667,7 @@ extern の結果型が `own` の場合も後続の entry 呼び出しを取り�
 パターンの引数の後の関数ガードの節（`\(s: string) -> | t -> …`）は隠れた引数そのものをもう一度照合するので、Copy でない値ではムーブの後の照合として `E1012` で、文言は `these clauses match the parameter again after its pattern moved the value`、位置は節です（`value moved here` はパターン）。
 注釈が引数の参照の型そのものと合うこと（推論変数を解かない試しの `unify`）も条件で、合わない注釈（`[Read]` の `string` への `ref [string]` や `ref mut string`）の引数は値 view のままなので、
 診断は `E1003 expected ref [string], found string` のまま変わりません。`ref (A -> B)` と注釈した関数の引数は `(deref f) x` で呼び、`f x` の `E1005` の help は `deref` で参照外ししてから呼ぶよう案内します（呼び出す名前と引数は書きません。パイプライン `3 |> r` にも同じ help です）。`tsuzuri explain call_non_function` も、関数の参照の呼び出しと `(deref g) x` の直し方を示します。
-2027 の `Array`／`List` の読み取り callback（引数規約 `[Read]`）へ直接書くラムダも同じ規則です。
+`Array`／`List` の読み取り callback（引数規約 `[Read]`）へ直接書くラムダも同じ規則です。
 注釈した引数は `let` で束縛したラムダや明示の `ref` のシグネチャと同じく所有権検査を受けます。`Array.write` などその場の書き込み（A31）で、
 注釈した参照の借用を書き込み先へ残す呼び出しは、注釈のない綴りと同じ書き込みの事実で検査され、借用元より長く書き込み先を使うと `E1013` です。
 A31 のほかの規則も同じです。`ref mut` と注釈した引数の先の借用を書き込み先へ残した後の、借用した場所に届く書き込みは `E1014`（別のフィールドへの書き込みは受理）、
@@ -2686,13 +2690,13 @@ A31 の第8回〜第12回の規則（ロックがコールバックへ貸す中�
 期待型の引数が `ref ?t` や `ref (ref T)` のときと、参照先の型が型適用（`'container<i64>`）のときは従来どおり値 view と比べ、規約の無い関数型の値の引数への参照の注釈は `E1003` のままです。
 `\mut (pattern)` は隠れた引数を可変にするので、`def` の読み取り引数では値渡しになり（`!parameter.mutable`）、そのパターンへの参照の注釈は `E1003` のままです。
 関数型の metadata は `Own`・`Read`・`Mut` を引数リストに保持し、部分適用・特殊化でも保存します。
-矢印で書いた callback 内部の引数は既存の値・明示参照の契約です。2027 の Array／List の
+矢印で書いた callback 内部の引数は既存の値・明示参照の契約です。Array／List の
 `map`・`mapi`・`iter`・`iteri`・`fold`・`fold_back` は読み取り callback を使い、非 Copy 要素も読めます。
 従来の値 callback は全版で `_owned` 入口、明示参照 callback は `mapr`／`foldr` などを使えます。
 callback の安全な adapter は構築を 1 回だけ評価し、既存の Copy と loan の検査を通します。トップレベルの `def`、標準ライブラリ関数、および組み込み関数などの名前付き関数参照を渡す場合、adapter は関数値を捕捉せず本体から直接呼び出すためクロージャ環境を確保しません。
 `get`／`get_ref` のように返す所有権が違う API は別契約のままです。
 
-仮引数の型がまだ決まっていない関数値（型を書かない `let` のラムダ、その部分適用と合成、`def twice :: Add<'a> => own 'a -> 'a` のような総称の名前付き関数、`Int.max` のような総称の組み込み関数）を、仮引数が `ref T` の callback（読み取り callback、明示参照 callback、利用者の `own (ref T -> U)`）へ渡すと、その仮引数の型は次のように決まります（2027 以降）。
+仮引数の型がまだ決まっていない関数値（型を書かない `let` のラムダ、その部分適用と合成、`def twice :: Add<'a> => own 'a -> 'a` のような総称の名前付き関数、`Int.max` のような総称の組み込み関数）を、仮引数が `ref T` の callback（読み取り callback、明示参照 callback、利用者の `own (ref T -> U)`）へ渡すと、その仮引数の型は次のように決まります。
 
 - `ref T` にすると、本体の数値リテラルや演算子の class 制約（`Integer`・`Add`・`Eq` など）か、宣言の制約のどれかに候補がなくなるときは `T`。候補は、その制約を満たせるインスタンスと、検査している関数が宣言する同じクラスの制約（既定メソッドではクラスの上位クラス。`class Eq<ref 'a> => C<'a>` の既定メソッドでは `Eq<ref 'a>`）です。配列リテラルの要素のように `T` がまだ決まっていないときも同じ
 - ただし、`T` がヒープを所有する Copy の型（`def` の引数なら参照で読まれる型。`[i64]`、配列のフィールドを持つ record、`[[1, 2], [3]]` の要素など）のときは `ref T`。adapter が呼び出しのたびに要素を複製するためで、満たせない制約は `E1005` などになる
@@ -2772,13 +2776,11 @@ def example :: string = {
 キーワード形式の `ref` および `ref mut` は、対象となる式の型情報に基づいて「新たな借用」と「既存参照からの貸し直し（reborrow）」を自動的かつ安全に選択するため、所有値に対しても既存の参照に対しても同一の自然な記述構文を適用できます。
 オペランドの静的型がすでに参照型である場合は 1 段階だけ自動的に再借用（reborrow）を行い、非参照型であれば新規の借用参照を生成します。
 型変数 `'a` に対する操作は、将来の単相化で参照型に具象化される可能性を含め、常に新規の借用として扱われます。
-型検査の時点でオペランドの型が完全に確定していない場合は新規借用として仮処理され、後続の型推論によって参照型であることが判明した場合は多重借用の曖昧性を排除するため `E1015` エラーとなります。このような場合は、型注釈を明示するか、記号形式の `&x`（参照自身の参照を取得）または `&*x`（明示的な貸し直し）を用いて意図を明確化してください。
-記号形式は Rust と同様にオペランドの型にかかわらず厳密に 1 段階の借用ポインタを生成するため、参照 `r` に対して `&r` を適用した場合は `ref ref T`（参照の参照）型となります。
-両形式は構文上の表現が異なるのみであり、コンパイラ内部では完全に同一の型付き構文木へと変換されます。型検査、借用チェッカー、生成されるマシンコード、および実行時パフォーマンスは完全に同一であり、同一ファイル内や式の中で自由に混在させて記述することが可能です（なおコンパイラの診断メッセージでは、参照型は常に正規化された `ref T` / `ref mut T` として表示されます）。
-型表記における `&&T` や `&&mut T` は `& &T` や `& &mut T` と等価であり、式の中で使用される `&&` は常に論理積演算子として解釈されます。
+型検査の時点でオペランドの型が完全に確定していない場合は新規借用として仮処理され、後続の型推論によって参照型であることが判明した場合は多重借用の曖昧性を排除するため `E1015` エラーとなります。このような場合は、オペランドの型注釈を明示して意図を明確化してください（例: `\(x: ref T) -> ...`）。
+なお、コンパイラの診断メッセージでも参照型は常に `ref T` / `ref mut T` として表示されます。式の中で使用される `&&` は常に論理積演算子として解釈されます。
 
 <!-- rule: OWN-034 -->
-明示的共有借用 `ref expr` において、`expr` が局所プレースでない値式（文字列・配列・レコードリテラル、関数呼び出し結果、算術・構築式など）である場合、評価結果は包含する最小の文（`let` 初期化式、式文、ブロック末尾式、分岐アームや条件式の評価単位）の終端まで生存する匿名一時スロットへ自動的に束縛され、共有参照 `ref T` として安全に借用できます。同一文内に複数の `ref expr` 一時スロットが存在する場合は左から右へ評価され、文の終端で逆順に破棄（`Drop` 実行およびヒープ解放）されます。ただし、結果が借用を持たない呼び出しへ、仮引数をすべて一度に渡す形で直接渡した `ref expr`（`f (ref (g x)) (ref (h y))`。関数値の呼び出しは引数が 1 個のとき、領域契約の関数では結果の借用元でない仮引数）は、暗黙に借用された一時値と同じ呼び出しの一時値になり、その呼び出しが戻った直後に、作った順に破棄されます。タプルの要素、借用を返す関数を通した引数、引数 2 個以上で呼ぶ関数値の引数、パイプラインの左辺に書いた `ref expr`、およびフィールドを読む `(ref expr).field` は、文の一時スロットを使います。一時スロットの借用を `let` 変数束縛・関数の戻り値・外部コレクションへの格納によって文の終端より外側へ延長するコードは `E1013` で拒否されます。パターンで分解する `let`（`let ... else` を含みます）の文は初期化式までで、初期化式の値が一時スロットの借用を持つと `E1013` です。一方、排他借用 `ref mut expr` は引き続き変更可能なプレースのみを対象とし、プレースでない値式に対する `ref mut expr` はコンパイルエラーとして拒否されます。
+明示的共有借用 `ref expr` において、`expr` が局所プレースでない値式（文字列・配列・レコードリテラル、関数呼び出し結果、算術・構築式など）である場合、評価結果は包含する最小の文（`let` 初期化式、式文、ブロック末尾式、分岐アームや条件式の評価単位）の終端まで生存する匿名一時スロットへ自動的に束縛され、共有参照 `ref T` として安全に借用できます。同一文内に複数の `ref expr` 一時スロットが存在する場合は左から右へ評価され、文の終端で逆順に破棄（`Drop` 実行およびヒープ解放）されます。ただし、結果が借用を持たない呼び出しへ、仮引数をすべて一度に渡す形で直接渡した `ref expr`（`f (ref (g x)) (ref (h y))`。関数値の呼び出しは引数が 1 個のとき、領域契約の関数では結果の借用元でない仮引数）は、暗黙に借用された一時値と同じ呼び出しの一時値になり、その呼び出しが戻った直後に、作った順に破棄されます。タプルの要素、借用を返す関数を通した引数、引数 2 個以上で呼ぶ関数値の引数、パイプラインの左辺に書いた `ref expr`、およびフィールドを読む `(ref expr).field` は、文の一時スロットを使います。`return`・`break`・`continue` や `try` が受け止める例外で引数の評価途中などから抜けるとき、この匿名一時スロットはその文のスコープの変数と同じ組に入り、まだ解放していない式の一時値（評価を終えた `own` 引数など）を逆順に解放した後、スコープ内の変数と合わせて作った逆の順に解放されます（[for / while](#for--while) のジャンプ時の解放順序を参照）。一時スロットの借用を `let` 変数束縛・関数の戻り値・外部コレクションへの格納によって文の終端より外側へ延長するコードは `E1013` で拒否されます。パターンで分解する `let`（`let ... else` を含みます）の文は初期化式までで、初期化式の値が一時スロットの借用を持つと `E1013` です。一方、排他借用 `ref mut expr` は引き続き変更可能なプレースのみを対象とし、プレースでない値式に対する `ref mut expr` はコンパイルエラーとして拒否されます。
 
 #### 呼び出し引数の暗黙の借用
 
@@ -2786,15 +2788,15 @@ def example :: string = {
 呼び出し経路を使います。呼び出し側に `own` などの所有権マーカーは付けません。
 
 関数の呼び出し時において、実引数が呼び出し先の仮引数型シグネチャに自然に適合するように、コンパイラは実引数の変数や式に対して以下の操作を自動補完します。
-もちろん、`ref`、`ref mut`、`&`、`&mut` を用いた明示的な借用記述も引き続き完全にサポートされており、手動記述された借用の型と動作が変更されることはありません。
+もちろん、`ref`、`ref mut` を用いた明示的な借用記述も引き続き完全にサポートされており、手動記述された借用の型と動作が変更されることはありません。
 
 | 呼び出し先の仮引数型 | 呼び出し元が渡した実引数 | コンパイラが自動補完する操作 |
 | --- | --- | --- |
-| <!-- rule: OWN-004 -->`ref T` | 所有値 `value: T` | `ref value`（または `&value`）による自動共有借用 |
-| `ref mut T` | 可変な所有値 `value: T` | `ref mut value`（または `&mut value`）による自動排他借用 |
-| `ref T` | 参照 `reference: ref T` または `ref mut T` | `ref reference`（または `&*reference`）による安全な共有再借用 |
-| `ref mut T` | 排他参照 `reference: ref mut T` | `ref mut reference`（または `&mut *reference`）による排他再借用 |
-| 非参照の値型 `T` | 参照 `reference: ref T` または `ref mut T` | `deref reference`（または `*reference`）による自動逆参照（Copy 型のみ） |
+| <!-- rule: OWN-004 -->`ref T` | 所有値 `value: T` | `ref value` による自動共有借用 |
+| `ref mut T` | 可変な所有値 `value: T` | `ref mut value` による自動排他借用 |
+| `ref T` | 参照 `reference: ref T` または `ref mut T` | `ref reference` による安全な共有再借用 |
+| `ref mut T` | 排他参照 `reference: ref mut T` | `ref mut reference` による排他再借用 |
+| 非参照の値型 `T` | 参照 `reference: ref T` または `ref mut T` | `deref reference` による自動逆参照（Copy 型のみ） |
 | `ref mut [T..]` | 可変な配列 `values: [T]`、可変な固定長配列 `values: [T; N]`（`let mut` 束縛、可変レコードフィールド、`ref mut` 参照外し）、`ref mut values`、または参照 `reference: ref mut [T]`／`ref mut [T; N]` | 配列全体の排他スライス（`ref mut values[0..]` と同じ）へのヒープ確保なしの変換（明示的排他スライス `ref mut values[a..b]` や `let s: ref mut [T..] = ref mut values` も同様。不変値・共有参照・`const` 定数・一時値は `E1014`／`E1013`、固定長配列から全体置換を許す `ref mut [T]` への変換は `E1003`） |
 | `ref [T]` | 固定長配列の名前付きの値 `values: [T; N]`（束縛・フィールド・参照外し）、または参照 `reference: ref [T; N]` | 配列全体の共有スライス `ref values[0..]` への変換（一時値は `E1005`） |
 
@@ -2803,7 +2805,7 @@ def example :: string = {
 ```text
 let text = "😀"
 let len1 = String.len ref text
-let len2 = String.len &text
+let len2 = String.len (ref text)
 let len3 = String.len text
 let len4 = text |> String.len
 ```
@@ -2838,15 +2840,13 @@ let len4 = text |> String.len
 オペランドの後ろにさらに空白区切りで引数が後続するような曖昧な記述（例: `deref f x` や `mark ref mut value 1`）は構文エラー `E0002` として拒否され、`deref (f x)` と `(deref f) x` のどちらかに勝手に解釈されることはありません。意図に応じて `deref (f x)` や `mark (ref mut value) 1` のように明示的に丸括弧でグループ化してください。
 ただし、関数の最後の引数である場合（例: `replace ref mut text`）や、直後に二項演算子、`as`、または代入記号 `=` が続く場合（例: `deref r + 1` や `deref r = value`）は、結合が一意であるため丸括弧によるグループ化は不要です。
 
-記号形式については、式の先頭に現れた場合は従来どおり優先度 15 の単項前置演算子として機能し、例えば `*get r` は `*(get r)` として解釈されます。
-関数呼び出しの引数位置においては、直前に空白があり、かつ直後に空白を置かずにオペランドが密着している `&`、`&mut`、`*` が前置引数演算として認識され、その対象オペランドはキーワード形式と同一の単一の構文項となります（例: `f &x y`、`f &mut x 1`、`f *r 1`、`f &mut *r` など）。
-一方、演算子の両側に空白が置かれた `a * b` や `a & b`、ならびに空白が一切ない `a*b` や `a&b` は通常の二項演算子として解釈されます。
-仮に `a *b` のように記述した場合は、関数 `a` に対して引数 `*b` を渡す関数適用として解釈され、型エラーが発生した際には二項演算子の書き間違いを指摘する親切なエラーメッセージが表示されます。
+なお、二項演算子の両側に空白が置かれた `a * b` や `a & b`、ならびに空白が一切ない `a*b` や `a&b` は通常の二項演算子として解釈されます。
+仮に `a *b` のように記述した場合は、記号参照外しとして字句・構文解析されたのち `*` の位置で `E0004`（`write 'deref'`）となります。積は `a * b` または `a*b` と書いてください。
 
 <!-- rule: EVL-012 -->
 共有借用（`ref T`）は同一の所有対象に対して同時に複数発行して並行参照することが可能ですが、排他借用（`ref mut T`）が有効である期間中は、同一の所有者に対する他のすべてのアクセス（読み取り・書き込み・再借用）が完全に遮断されます。
 ローカル変数を可変に宣言したい場合は、`let mut name = value;` または `fn f mut name = ...` の構文を使用します。
-変数への再代入 `name = value;` や、参照先メモリの置換 `deref reference = value;`（記号形式では `*reference = value;`）は、値全体を新しい値で完全に上書きし、古い所有値のデストラクタを安全に実行してメモリを解放します。
+変数への再代入 `name = value;` や、参照先メモリの置換 `deref reference = value;` は、値全体を新しい値で完全に上書きし、古い所有値のデストラクタを安全に実行してメモリを解放します。
 代入式の評価結果型は `unit` であり、評価順序は常に「右辺の評価 → 代入先プレースの特定」（添字への代入 `b[k] = v` では、右辺の後にベース `b`、次にキー `k` の順）で確定します（なお、通常の `let` 束縛はデフォルトで厳格な不変です）。
 複合代入 `p += e`・`-=`・`*=`・`/=`・`%=`・`&=`（`&&&=`）・`|=`（`|||=`）・`^=`（`^^^=`）・`<<<=`・`>>>=`（型は `unit`）は、組み込みの算術・ビット演算を持つ型（算術 5 種は整数・浮動小数点・SIMD 数値ベクトル・`string`・`utf8string`、ビット・シフト 5 種は `Bits` 組み込みインスタンスを持つ整数型および非浮動小数点 SIMD ベクトル型。`bool` は二項ビット演算と同様に `E1005`）では `p = p op e` と同じ意味に下がり（ただし `string`・`utf8string` の `+=` は、対象がフィールド・要素・参照の先のとき古い値を場所から借用して読み、所有者からムーブしません。単純代入 `p = p + e` は左オペランドをムーブするため、これらの場所では `E1012` です）、組み込みでない型では算術 5 種について組み込みクラス `AddAssign<Target, Rhs>`〜`RemAssign<Target, Rhs>`（メソッド `add_assign :: ref Rhs -> ref mut Target -> unit`）のインスタンスがあるときだけ in-place で更新し（確保する `p = p + e` へ黙って落ちない。ビット・シフト複合代入は組み込み `Bits` 型専用で、非組み込み型では `E1005`）、`IndexBorrowMut<Self, Key, Output>`（std 限定、`ref mut t[1..3, ..]`・`ref mut t[[…]]` で `Tensor.Mut<'a>` の書き込みビューを返す）と組んでビューや要素への `t[1..3, ..] += u`・`t[i, j] += 1.0`・`t[i, j] |= 1` も書けます。
 可変参照自身を保持する変数について、単に参照先のメモリを置換するだけであれば、参照変数自身を `mut` として再代入可能に宣言する必要はありません。
@@ -2856,14 +2856,13 @@ let len4 = text |> String.len
 共有参照を要素に持つコレクションを構築することは可能ですが、借用チェッカーにより、そのコレクションを経由した最終アクセスが完了するまで、参照先の実体を書き換える操作は安全に拒否されます。
 
 <!-- rule: OWN-007 -->
-排他参照 `r` から一時的に別の排他参照を貸し出す（再借用する）場合は `ref mut r`、読み取り専用として貸し出す場合は `ref r` と記述します（記号形式では `&mut *r` または `&*r`）。
+排他参照 `r` から一時的に別の排他参照を貸し出す（再借用する）場合は `ref mut r`、読み取り専用として貸し出す場合は `ref r` と記述します。
 共有参照に対して不当に排他参照を取得しようとする記述は、コンパイルエラー `E1014` となります。
 貸し出された再借用参照が生存している期間中は、元の排他参照自身を直接使用したり他の場所へ move したりすることはできません。
 借用は、後続のコード（同一の文・式の中の後続の部分、分岐枝、および全体代入の右辺の後の代入先を含む）でその参照が二度と使われないことが静的に確定した時点で安全に終了しますが、ループ本体内の全体が参照する変数、条件分岐の合流地点、および配列要素間のエイリアス関係などは保守的に安全側に倒して検証されます。
 いずれかの実行パスで move された値は、分岐合流後に使用することはできません。排他参照をそのまま別の関数へ引数として渡した場合、関数の仮引数型に応じて自動的に共有または排他の再借用が行われるため、呼び出し先関数の実行が終了すれば、呼び出し元のスコープで元の排他参照を再び安全に使用できます。
 関数の戻り値や部分適用されたクロージャが借用参照を内部に保持して脱出する場合は、その戻り値やクロージャが最終使用される位置まで借用期間が自動的に延長されます。
 なお、排他参照を後から何度でも呼び出し可能な部分適用関数（クロージャ）の内部へキャプチャして永続化する操作は、データ競合を防ぐため `Capture` 制約によって安全に拒否されます。
-記号形式における `&mut r` は再借用（reborrow）ではなく、参照変数 `r` 自体のメモリアドレスに対する排他借用（多重ポインタの生成）を意味する点に留意してください。
 
 借用参照を戻り値として返却する関数では、関数本体が返す借用（loan）が確かに入力引数に由来する正当な借用であるかどうかが厳密に検査され、呼び出し側においては返却された参照の生存期間が、借用元の入力引数の生存期間と自動的に関連付けられます。
 借用参照を一切含まない `None` や、必ずパニック・トラップを引き起こす関数の戻り値シグネチャに参照型が含まれていた場合であっても、入力引数の参照個数のみを理由として機械的にコンパイルを拒否することはありません。
@@ -2931,7 +2930,7 @@ def parse_one {r} :: ref {r} [ubyte] -> Maybe<(RespView {r} * i64)> = \input -> 
 ```
 
 リージョン名（region name）には小文字の ASCII 識別子を使用し、`def`・`record`・`union` の宣言名（型パラメータがある場合は `<...>` の直後）に波括弧 `{r s}`（カンマ区切りも指定可能）を記述して明示宣言します。これは型変数の名前空間とは完全に独立した専用の名前空間を持ちます。
-`ref {r} T`／`&{r} T`、および `ref mut {r} T`／`&mut {r} T` の記法で特定の参照のリージョンを指定し、`View<T> {r}` や `RespView {r}` のように借用参照を内包する集約型（borrowed aggregate）全体の生存リージョンを指定します。
+`ref {r} T` および `ref mut {r} T` の記法で特定の参照のリージョンを指定し、`View<T> {r}` や `RespView {r}` のように借用参照を内包する集約型（borrowed aggregate）全体の生存リージョンを指定します。
 関数の戻り値に指定されたリージョンと同名のリージョンを持つ入力引数がその借用元（loan）として対応付けられ、関数本体から返される実際の借用参照が宣言された入力引数以外のデータを指していた場合はコンパイルエラー `E1013` となります。戻り値の型は `View {r}` や `ref {r} T` のように全体へリージョンを付与する形式に加え、`Maybe<(RespView {r} * i64)>` や `Result<RespView {r}, DecodeError>` のようにリージョン指定の外部に未注釈の借用や自由な型変数を含まない複合型も記述可能です。戻り値のリージョンに対応する入力引数が複数存在する場合、戻り値の生存期間はそれらの入力引数の共通生存期間（積集合）として安全に制限されます。
 名前付き関数に対する直接の完全適用呼び出しにおいては、戻り値のリージョンに関与しない無関係な入力引数の借用制約は呼び出し元で安全に除外されます。ただし、関数をファーストクラスの関数値として扱ったり部分適用したりした場合は、この高度な契約は型シグネチャへと持ち上げられず、従来どおりすべての入力引数の生存期間が保守的に統合して保持されます。
 リージョンの明示記述を省略した場合は従来の自動ライフタイム推論が適用されます。名前付きの静的ライフタイム（static lifetime）の記法は言語仕様として存在しません。ただし、プレーンデータ定数への借用（`ref Table`。「読み取り専用の静的データ」を参照）は読み取り専用の静的データを指すので実行全体で有効で、region の検査を受けません。
@@ -3200,8 +3199,8 @@ name.length + text.length    // 34
 - プレースホルダは 1 行に収め、改行とコメントは書けません（`E0001`）。長い式は `let` で束縛してから埋め込みます。プレースホルダの式には文字列リテラルや別の補間リテラルも書けます（`$"{$"{1}{2}":>5}"` は `   12`）。
 - プレースホルダの式の最上位の `:` が書式指定を始めます。括弧・角括弧・波括弧の内側の `:` と `::` は始めません。
 - 空のプレースホルダ（`$"{}"`）、1025 個目のプレースホルダ、深さ 128 を超える入れ子は `E0002`、閉じていないプレースホルダは `E0001` です。1 リテラルのプレースホルダは 1024 個まで、width と precision は 4096 までです。
-- 表示は各プレースホルダの値を消費せず借用して行います。プレースホルダの式は、書き方ではなく型付けした式で分類します。場所（ローカル変数・場所のフィールド・索引・参照外し・プレーンデータ定数の `C[i]`・`C.field`）は共有借用、場所でない `ref T` の値はそのまま、`ref mut T` の値は共有の再借用、それ以外（`.length`、文字列の索引、呼び出し結果のフィールドと索引、算術、`if`、`match`、呼び出し）は一時値として評価して隠れた領域へ置き、結合後に drop します。`ref` を付けた一時値は `E1013`、一時値から取り出す非 Copy のコレクション要素や `Drop` を持つ値の非 Copy のフィールドは `E1012` です。`str` と違い、非 Copy のローカルも場所のプレースホルダで表示した後は使えます。ただし `{if b then s else t}` のように一時値の評価が非 Copy のローカルを選ぶと、そのローカルは移ります。
-- プレースホルダは左から右へ、ちょうど一回ずつ評価します。表示は `Display.display` で行い、型に `Display` がなければ `E1005` です。型変数の値を埋め込む関数は、宣言に `Display<'a> =>` を書きます。場所のプレースホルダの借用は補間式の全体の間続くので、`$"{x}{bump (&mut x)}"` は `E1014` です。一時値のプレースホルダは評価した時点の値だけを持ち、`$"{a.length}{poke (ref mut a)}"` は通ります。
+- 表示は各プレースホルダの値を消費せず借用して行います。プレースホルダの式は、書き方ではなく型付けした式で分類します。場所（ローカル変数・場所のフィールド・索引・参照外し・プレーンデータ定数の `C[i]`・`C.field`）は共有借用、場所でない `ref T` の値はそのまま、`ref mut T` の値は共有の再借用、それ以外（`.length`、文字列の索引、呼び出し結果のフィールドと索引、算術、`if`、`match`、呼び出し）は一時値として評価して隠れた領域へ置き、結合後に drop します。`ref` を付けた一時値も、同じ隠れた領域へ置いて借用します。`ref mut` を付けた一時値は `E1013`、一時値から取り出す非 Copy のコレクション要素や `Drop` を持つ値の非 Copy のフィールドは `E1012` です。`str` と違い、非 Copy のローカルも場所のプレースホルダで表示した後は使えます。ただし `{if b then s else t}` のように一時値の評価が非 Copy のローカルを選ぶと、そのローカルは移ります。
+- プレースホルダは左から右へ、ちょうど一回ずつ評価します。表示は `Display.display` で行い、型に `Display` がなければ `E1005` です。型変数の値を埋め込む関数は、宣言に `Display<'a> =>` を書きます。場所のプレースホルダの借用は補間式の全体の間続くので、`$"{x}{bump (ref mut x)}"` は `E1014` です。一時値のプレースホルダは評価した時点の値だけを持ち、`$"{a.length}{poke (ref mut a)}"` は通ります。
 - 全プレースホルダの表示文字列を作ってから、結果を一度だけ確保して書き込みます。プレースホルダの表示文字列と一時値は、結果へコピーした後に解放します。結果の長さが string の上限（2^53 − 1 コード単位）を超えるとトラップします。
 - `u8$"..."` のプレースホルダも `Display` で表示し、結果を UTF-8 に変換して連結します。プレースホルダの表示文字列が孤立サロゲートを含むとトラップします。
 - `tsuzuri fmt` はプレースホルダの式も通常の式と同じ規則で整形し、書式指定と `{{`／`}}` は保ちます（`{ x   +  1 :>5}` は `{x + 1:>5}`。`{` で始まる式はエスケープの `{{` と混ざらないよう前に空白を 1 つ残します）。
@@ -3288,7 +3287,7 @@ $"[{p:>10}][{p:+}][{p:.2}][{p:*^6}]"    // [       1,2][+1,2][1,2/2][*1,2**]
 | `Format.Align` | 直和型 `AlignAuto \| AlignLeft \| AlignCenter \| AlignRight`。`AlignAuto` は書式で揃えが未指定であったことを示し、パディング時は左寄せとして機能 |
 | `Format.Kind` | 直和型 `KindPlain \| KindLowerHex \| KindUpperHex \| KindOctal \| KindBinary \| KindExponent \| KindFixed`。出力種別が未指定の場合は `KindPlain` |
 | `Format.Spec` | レコード型 `{ fill: string, align: Align, plus: bool, width: i64, precision: i64, kind: Kind }`。デフォルト値は fill が空白文字、width が 0、precision が -1 |
-| `Format.parse` | `ref string -> Maybe<Format.Spec>`。書式指定文字列を解析し、文法違反、不正な数値（先頭の `0` や `.05` のような不正精度）、4096 超過、不正な文字（波括弧、引用符、制御文字、不正サロゲート）を含む場合は `None` を返却（空文字列はデフォルトの `Spec` を返却） |
+| `Format.parse` | `ref string -> Maybe<Format.Spec>`。書式指定文字列を解析し、書式の文法に合わない文字列、先頭が `0` の幅、`.00` や `.05` のような 2 桁以上で先頭が `0` の精度（`.0` や `.0f` の精度 0 は許容）、4096 を超える値、使えない埋め文字（`{`・`}`・`"`・`\`・CR・LF、サロゲートペアの片割れ）を含む場合は `None` を返却（空文字列はデフォルトの `Spec` を返却）。種別と精度の組み合わせ（`.2x` や精度のない `e` など）は検査しない |
 | `Format.pad` | `ref Format.Spec -> string -> string`。指定文字列を指定された `width` の Unicode スカラー数になるまで `fill` 文字でパディング整形（すでに幅を満たしている場合は変更なし） |
 
 ### Maybe と Result
@@ -3344,7 +3343,7 @@ $"[{p:>10}][{p:+}][{p:.2}][{p:*^6}]"    // [       1,2][+1,2][1,2/2][*1,2**]
 - 使わないプログラムには、これらのメソッドを生成しません。
 
 `Result.map_ref` および `bind_ref` は、借用元のエラー値を複製して返却する可能性があるため、エラー型に対して `Copy<'e>` を要求します（成功ペイロード側には Copy 制約は不要です）。
-ジェネリック union は `Maybe<&T>` や `Result<&T, E>` のように共有借用の参照や借用集約型（`Maybe<RespView {r}>`、`Result<RespView {r}, DecodeError>` など）をペイロードとして保持できます。
+ジェネリック union は `Maybe<ref T>` や `Result<ref T, E>` のように共有借用の参照や借用集約型（`Maybe<RespView {r}>`、`Result<RespView {r}, DecodeError>` など）をペイロードとして保持できます。
 この際、返却される実際の借用元（loan）が厳密に検証され、名前付きリージョンを省略した呼び出し側においては借用参照を内包するすべての入力引数の共通生存期間に安全にバインドされます（なお、型パラメータ経由で排他借用参照を `Maybe`／`Result` のペイロードに保持することはできません）。
 パターンマッチによってローカルに生成された一時ビューへの参照をマッチ節の外部へ返却することは禁止されています。Copy 型のペイロードは変数束縛時に通常どおりディープコピーされるため、配列やリストなどの巨大な Copy 値を扱う際はコピーコストに配慮してください。
 なお、`get` の失敗は `unreachable ()` による言語トラップ（パニック）であり、例外のように呼び出し元でキャッチして回復できるものではありません。
@@ -3496,7 +3495,7 @@ do! IO.puts value
 同一ビルダー内における連続した `bind` 処理は従来どおり機能し、短絡評価の有無や継続の呼び出し回数は各ビルダーの `Bind` 実装の仕様に従います。
 
 `IO` や独自の遅延ビルダーは、任意の公開操作 `Using` を定義することで、異なる種類の計算を透過的に合成・統合できます。
-外側のビルダーを `B`、右辺式のビルダーを `M` とした場合、コンパイラは `M` の `Bind`、`Return`（該当時は `BindReturn` や `Bind2`）、`Delay`、および `Run` を利用して `source : (A -> R) -> S` という型のアクションを自動合成し、それを `B.Using source (value -> rest)` へと引き渡します。
+外側のビルダーを `B`、右辺式のビルダーを `M` とした場合、コンパイラは `M` の `Bind`、`Return`（該当時は `BindReturn` や `Bind2`）、`Delay`、および `Run` を利用して `source : (A -> R) -> S` という型のアクションを自動合成し、それを `B.Using source (\value -> rest)` へと引き渡します。
 標準ライブラリの `IO` ビルダーにおける `Using` のシグネチャは以下のとおりです。
 
 ```text
@@ -3600,7 +3599,7 @@ def Using :: (('a -> 'b) -> 'c) -> ('a -> IO<'b>) -> IO<'c>
 また、通常の高階関数、パイプライン演算子 `|>`、ならびに配列やリストの初期化関数に対しても、同一の最適化インライン化パスが適用されます（なお、生成される関数オブジェクトの内部 ABI、ならびに外部公開される C 言語／WASM の ABI が変更されることはありません）。
 
 一方、クロージャが関数の外部スコープへ脱出する場合、呼び出し先が動的にしか定まらない場合、キャプチャした所有変数を内部で消費・上書き置換する場合、あるいは借用参照を外部へ返却する場合などは、安全のために従来のヒープ確保を伴う所有環境へと自動的にフォールバックします。後続の引数がクロージャの所有者を変更する可能性がある場合も、呼び出し対象を先行評価して取得した安全な環境スナップショットが保持されます。
-コードサイズの爆発的な肥大化を抑止するため、自動生成される特殊化ワーカー関数の最大数は 1,024 個までに制限されており、これを超える箇所はコンパイルエラーではなく通常の安定したフォールバック経路によってコード生成されます。
+コードサイズの爆発的な肥大化を抑止するため、自動生成される特殊化ワーカー関数の最大数は 1 関数あたり 256 個、プログラム全体で 16,384 個までに制限されており、これを超える箇所はコンパイルエラーではなく通常の安定したフォールバック経路によってコード生成されます。
 これはコンパイラ内部の最適化予算であり、ビルダーの宣言数の制限ではありません。
 予算内に収まるプログラムは、ワーカーを要求された順に出力します。予算を使い切るプログラムは、2 回目の出力で、関数とその関数が参照する関数（束縛ごとのラムダなど）を深さ優先の順に出力し、各関数のワーカーをその直後に出力します。
 予算で完成できる分の連鎖（`let!` の連なりなど）は全体が直接呼び出しになり、残りの連鎖は最初から通常の経路になります。要求順に出力すると、すべての連鎖が途中で打ち切られて間接呼び出しが残りました（[測定](benchmarks.md#抽象化コストの除去pr032026-10-16)）。
@@ -3737,7 +3736,7 @@ extern 関数を使用するワーカーには同一のホスト環境定義が�
   - 規律: メインスレッド（`main` やメインスレッドのコールバック）で `Channel.recv`・`Time.sleep`・`WaitGroup.wait` を待つと run loop が止まります。処理は tzroutine で行い、結果を `post` で戻します。`[NSApp terminate:]` は `exit()` を呼び、境界の待ちも `Drop` も走らないので、`applicationShouldTerminate:` で取り消して run loop を戻し、`main` を返します。周期の処理は `after` を投入し直します（`Time.after_func`・`Timer`・`Ticker` はワーカーで発火します）。`MainThread.post`・`MainThread.after`（飽和して来ない期限 `UINT64_MAX` を除く）で投入した未実行または実行中の関数が残っている間は、メインスレッド自身が待っていない限りデッドロックと判定しません（その間は、メインスレッドが run loop を処理しないホストでの本当のデッドロックも報告されません。GB37）。
 - **共有の `Anchor`**（M09）: `Anchor.create_shared :: (Send<'a>, Sync<'a>) => own 'a -> Anchor.Shared<'a>`、`Anchor.shared_token :: ref Anchor.Shared<'a> -> i64`、`Anchor.read_shared :: (ref 'a -> 'b) -> i64 -> Result<'b, Anchor.Error>` は、どのスレッドからでも参照できる共有アンカーです。`Anchor.read` は作ったスレッド以外では `WrongThread` を返しますが、`read_shared` はランタイムに参加していないホストのスレッド（GCD のワーカー、完了ハンドラー）からも読めます。値は置き換えられません（状態を変えるなら `Mutex`・`Atomic`、tzroutine へ渡すなら `Channel` を値に入れます）。エラーは `Stale`（解放済み・無効なトークン）と `WrongType`（値の型が違う、またはスレッドの `Anchor` のトークン）だけで、共有トークンを `Anchor.read`・`Anchor.update` に渡しても `WrongType` です。所有者 `Anchor.Shared` を drop すると以後の読み取りは `Stale` になり、値は読み取りが残っていなければその場で、残っていれば最後の読み取りの終わりに（その読み取りのスレッドで）drop されます。`Anchor.detach_shared :: own Anchor.Shared<'a> -> i64` は所有者を手放してトークンを返し、値は `Anchor.release_shared :: i64 -> bool` がトークンで解放するまで残ります（所有者が残っているアンカーや解放済みのトークンには `false` を返して何もしません）。共有の `Anchor` が生きている（または値の `Drop` を終えていない）間は、ホストのスレッドが待ちを起こしうるためデッドロックと判定しません（解放し忘れた場合を含むその間は、本当のデッドロックも報告されません）。`read_shared` が待ちを起こしうる値（`Channel`、ロック、関数値、ハンドル、`Drop` を持つ型など）を返すか、捕捉がその種別を含みうるときは、読み取りを終える前に呼んだスレッドをランタイムの参加者として登録します（GB37）。結果の型の規則（`E1013` `anchor_result_retains_borrow`・`anchor_value_retains_borrow`）、`--trap-mode return`・`--freestanding` との組み合わせの拒否は `Anchor` と同じです。
 - **`Parallel` の実行（TZ11、TZ12）**: ネイティブのすべてのプログラムで、`Parallel.*` のチャンクは `tsuzuri_tz_parallel` が呼び出し元と `min(チャンク数, P) - 1` 個（呼び出し元が tzroutine でないスレッドなら `min(チャンク数, P)` 個）のワーカー tzroutine に配ります（結果・チャンクの分け方・トラップは変わらない）。`Domain.run` の中と `--trap-mode return` の export の呼び出しの中では、トラップフレームがスレッド単位のものなので、すべてのチャンクを呼び出したスレッドで添字の順に走らせます（[実行バックエンドと失敗](#実行バックエンドと失敗)）。
-- **実行**: ランタイムは `src/runtime/tzroutine.c` の M:N のスケジューラーです。P の数は `TSUZURI_MAXPROCS`（1〜256、既定はオンラインの CPU 数）、各 tzroutine のスタックの予約は `TSUZURI_TZROUTINE_STACK_KIB`（64〜1048576、既定 1024）で、下端の 128 KiB がガードです。Windows では OS が予約の中にガードを持ち、スタックの溢れはプロセスを `STATUS_STACK_OVERFLOW`（`0xC00000FD`）で終わらせます。例外の `CONTEXT` が 1 ページを超える x64 の機械（拡張状態に AMX を含む機械）では、この終了コードを保つための保証（`CONTEXT` + 1 ページ。確認した機械では 16 KiB）の分だけ、予約のうち使える部分が減ります。tzroutine を起動するプログラムでは、保守的コールグラフ上で tzroutine またはスコープ境界から到達しうる関数が大きな frame に stack probe を使います（PR36）。
+- **実行**: ランタイムは `src/runtime/tzroutine.c` の M:N のスケジューラーです。P の数は `TSUZURI_MAXPROCS`（1〜256、既定はオンラインの CPU 数）です。各 tzroutine のスタックは静的コールグラフ解析に基づき 3 段階のサイズクラスから選ばれます: Class 0（小: 48 KiB、POSIX ガード 16 KiB）、Class 1（中: 128 KiB、POSIX ガード 128 KiB）、Class 2（既定: 1 MiB、POSIX ガード 128 KiB）。`TSUZURI_TZROUTINE_STACK_KIB`（64〜1048576）を指定すると 3 クラスすべてを上書きします。Windows では OS が予約の中にガードを持ち、スタックの溢れはプロセスを `STATUS_STACK_OVERFLOW`（`0xC00000FD`）で終わらせます。例外の `CONTEXT` が 1 ページを超える x64 の機械（拡張状態に AMX を含む機械）では、この終了コードを保つための保証（`CONTEXT` + 1 ページ。確認した機械では 16 KiB）の分だけ、予約のうち使える部分が減ります。tzroutine を起動するプログラムでは、保守的コールグラフ上で tzroutine またはスコープ境界から到達しうる関数が大きな frame に stack probe を使います（PR36）。
 - **プリエンプション（TZ10）**: sysmon は、同じ tzroutine を 10 ms 以上走らせている P にプリエンプションを要求し（`tsuzuri_tz_preempt_pending`）、求められた tzroutine は全体の実行待ちの列の末尾へ回ります（`Routine.yield` と同じ。値・評価順序・所有権は変わらない）。検査（Phase 1、ネイティブのすべてのターゲット）: tzroutine を起動するネイティブのプログラムの生成コードは、保守的コールグラフ上で tzroutine 実行コンテキストから到達しうる関数について、次の位置で求めを読みます（`load atomic monotonic` と分岐。tzroutine から到達しない純粋計算関数には挿入しません。PR36）。(1) 再帰する関数の再帰呼び出しの前、(2) 関数値のアダプター（`@tz.apply.*`、1 回限りの `$once` を除く）で重い関数（入口に検査がある関数と、`unreachable` で終わるトラップ報告ブロックだけに重い呼び出しがある関数は除く）を呼ぶ前（GD46）、(3) 重い呼び出し（ランタイムの C 関数・C ライブラリ・`extern` 関数・再帰する関数、またはそれらを呼ぶ関数）を含むループの後ろへの分岐の前、(4) 長さが定数でない `@llvm.memcpy.*`・`@llvm.memmove.*`・`@llvm.memset.*` や、それらを推移的に含むか `getelementptr` で求めた位置へ書き込むループを含むランタイム IR 関数（`@tz.*`、ただしソース由来関数と確保関数 `@tz.alloc`・`@tz.calloc`・`@tz.realloc`・`@tz.free*` を除く）の呼び出しの前（同じ基本ブロックに複数ある場合は最初の 1 つの前のみ。GC21）、(5) 重い呼び出しも (4) の呼び出しも含まず `getelementptr` で求めた位置へ書き込むか、それを行うソース関数を呼ぶ最内の自然なループ（反復回数が 64 以下の定数と証明できるものを除く）へ入る分岐の前（GC21）。呼び出しのない読み取り専用ループ、インライン展開で消える関数・クロージャだけを呼ぶループ、確保だけを呼ぶループ（`@tz.realloc` を含む）、および読むだけのランタイム IR 関数（`String.compare`・`String.find` など）には検査を入れません（ベクトル化と S3 の 3 % の取り決めのため。`docs/benchmarks.md`）。信号（Phase 2、macOS と Linux の実行ファイル）: 求めから 10 ms 応じない tzroutine を `SIGURG` で止めます。止めるのは生成コードの専用のセクション（Mach-O の `__TEXT,__tz_text`、ELF の `tz_text`）の中だけで、すべてのレジスタを保存して戻します。このセクションには生成コードに加え、アトミック操作・`fence`・`volatile`・インラインアセンブリ・スレッドローカル記憶域を持たず外部の非確保関数や間接呼び出しを呼ばないループ付きランタイム IR 関数（`String.compare`・`String.find` などの読み取り専用ループ）も含みます（GC21）。Windows、`--emit object`・`shared`・`bitcode`、`--backend fast`、`tsuzuri test`・`bench` のランナーは検査だけです。検査だけのターゲットでは、計算だけのループに加えて、`String.compare`・`String.find` のように読むだけのランタイム IR 関数をくり返すループもプリエンプトされません。tzroutine でないスレッドと `Domain.run` の中はプリエンプトしません。WebAssembly（JSPI）はプリエンプトしません。tzroutine を起動しないプログラムの IR は変わりません。
 - **OS を待つ呼び出し（TZ08）**: tzroutine の `extern` 関数の呼び出し（すべて）、`os.c` の OS の呼び出し（`File`・`Dir`・`Process`・`Random`）、標準入出力、`Net.resolve` とソケットを閉じる呼び出し、GPU の装置の呼び出しの間、P は手放せる状態になり、監視スレッド（sysmon。最初の spawn で始まる 1 本）が、同じ呼び出しに 20 µs ほど留まった P を取り上げて別の OS スレッドに渡します（Windows では OS のタイマー分解能が巡回間隔の下限となり、Windows 10 1803 以降では高分解能待機タイマー（2026-11-29、Windows 11 10.0.26300 x64 で約 0.5 ms）、それ以前の環境では既定のタイマー周期が下限となるため、下限未満の短時間呼び出しでは P の回収は発生しません。W34）。戻った tzroutine は P を取り戻すか、空いた P を待ちます（`errno` は保つ）。ソケットの準備の待ちは netpoller（macOS は `kqueue`、Linux は `io_uring`（`io_uring` 非対応環境または `TSUZURI_NETPOLL=epoll` 指定時は `epoll`）、Windows は `IOCP`（`\Device\Afd\Tsuzuri` の `IOCTL_AFD_POLL`。ランタイム各部品を個別翻訳単位でコンパイルする Windows の `tsuzuri test`・`bench` ランナーでは `WSAPoll` にフォールバックし、その間 P は解放されます））で、その tzroutine だけが待ちます。時間切れの意味と、待っているソケットを閉じると待ちが終わることは変わりません。呼び出しの中のコールバックと、ホストが呼び出しの中から呼ぶ `export` 関数は、P を取り戻し、ホストの frame を持つ OS スレッドに固定されて走ります（`main` のトップレベルで呼ばれるコールバックは擬似 G 上で動作するため P の回収・再取得を行いません。`sysmon` に P を回収された後のコールバック入口で空き P が存在しない場合は、待機列 `pwait` の先頭に並び `sysmon` を即時起床させて、10 ms を待たずに実行中の P 1 個へ譲渡を要求します。ただし Windows では協調検査を通らないループの tzroutine は譲渡要求に応答しません。W29）。呼び出しの中の M と netpoller で待つ tzroutine がある間は、デッドロックと判定しません。マーカーは tzroutine を起動するネイティブのプログラムの `extern` の呼び出しと、コールバックと export の入口だけで、ほかのプログラムの IR は変わりません。
 - **ターゲット**: native の macOS・Linux・Windows（aarch64・x86-64）と、`--wasm-feature jspi` の wasm32（`wasm`・`object`・`llvm`・`bindings-js`）で動きます。`jspi` のない WebAssembly で tzroutine を起動するプログラムは `E2000`（`option_requires_option`）、wasm64 と `--wasm-feature webgpu` との組み合わせ、WebAssembly のテストランナー（`tsuzuri test --target wasm32`）は `E2000`（`option_conflict`）です。起動しないプログラムの `Channel` と `Routine` の問い合わせ（`count`・`max_procs`・`cpu_count` は 1、`yield` は何もしない）は、既定の WebAssembly で 1 本の実行として動きます。`--wasm-feature threads`・`--freestanding` と、tzroutine を起動するプログラムの `--trap-mode return` も `E2000` です。`--emit llvm`・`header` は拒否しません。tzroutine を使わないプログラムの IR・オブジェクト・実行ファイルは変わりません。
@@ -3771,7 +3770,7 @@ extern 関数を使用するワーカーには同一のホスト環境定義が�
 
 - 型の `Async.Step`・`Async.Next` と、ビルダーの操作（`Async.Return`・`ReturnFrom`・`Bind`・`Delay`・`Zero`・`Combine`・`For`）を名前で書いても `E1040`（`removed_async`）です。どれも確かな修正案を持たないので、`tsuzuri fix` は書き換えません。書き換えの例は [言語リファレンスの Async からの移行](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/concurrency/tzroutine.md) にあります。
 - `async` と `Async` は予約された名前ではありません。`async { … }` は、`@alias async` を宣言した利用者のビルダーが見えるときはそのビルダーの計算式です（[ビルダーの別名](#ビルダーの別名alias)）。利用者のモジュール `Async`（`Async.tz`、または `Async.tc` のビルダー）と型 `Async` は普通の名前として解決します。`E1040` になるのは、その名前がどの定義にも解決しないときだけです。見えるモジュール `Async` があれば、そこにない `Async.run` や型 `Async.Operation` は、ほかのモジュールと同じ `E1002`・`E1004` です（E18。以前は `E1040` でした）。`std::Async.run` も `E1040` です。
-- **ホスト駆動のエグゼキュータには後継がありません**（TZ13 の D2）。tzroutine は境界の中で終わる（D-61 の決定 1）ので、ホストのイベントループに計算を預けて、後から完了を渡す形とは合わないためです。ネイティブのホストは `export` 関数を呼び、その呼び出しは中で起動した tzroutine がすべて終わるまで戻りません（[tzroutine](#tzroutine)）。ホストのイベントループを止めたくないときは、ホストが別のスレッドから `export` を呼びます。WebAssembly では、`--wasm-feature jspi` の export は Promise を返し、ホストはそれを await します。JSPI で待つのは `--wasm-feature net` のソケットの呼び出しで、WebAssembly の tzroutine は今は `E2000` です（[WebAssembly への出力の JSPI](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/webassembly.md)）。
+- **ホスト駆動のエグゼキュータには後継がありません**（TZ13 の D2）。tzroutine は境界の中で終わる（D-61 の決定 1）ので、ホストのイベントループに計算を預けて、後から完了を渡す形とは合わないためです。ネイティブのホストは `export` 関数を呼び、その呼び出しは中で起動した tzroutine がすべて終わるまで戻りません（[tzroutine](#tzroutine)）。ホストのイベントループを止めたくないときは、ホストが別のスレッドから `export` を呼びます。WebAssembly では、`--wasm-feature jspi` の export は Promise を返し、ホストはそれを await します。`--wasm-feature jspi` では tzroutine と `Routine.scope` も動作し（`--wasm-feature jspi` なしの WebAssembly では `E2000`。詳細は上の「ターゲット」「WebAssembly（TZ09）」および [WebAssembly への出力の JSPI](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/webassembly.md)）。
 - **`Async.run` の仮想時刻にも後継がありません**（TZ13 の D3）。時刻に依存する処理を決定的に試すときは、時刻を関数の引数か `Channel` で渡します。
 - 出なくなった kind はレジストリに残します: `E1013` の `borrow_across_async_boundary`（`Async` の中断をまたぐ借用）、`E2000` の `net_async_needs_block_on`・`wasm_test_runner_async`。
 
@@ -3858,7 +3857,7 @@ while true do
 ガードを持たない `<pattern>` が反駁不可能である場合（終了枝が到達不能となる場合）、および `<expr>` がループ本体・ガード内で更新も排他借用もされず `break` 脱出もない単純なローカル変数（またはその共有借用）である場合には、意図しない無限ループを防ぐため到達不能警告 `W1003` が報告されます。`Array.write 0 9 v` のように `v` やそのフィールドを `ref mut [T..]` の引数として渡す式と、`ref mut v[a..b]` は、排他借用に数えます。`<guard>` が読むローカル変数をループ本体・ガード内で更新または排他借用する場合も、報告されません。
 `break` 式は最も内側の通常ループから即座に脱出し、`continue` 式は直ちに次の反復ステップへと進みます。
 整数範囲ループにおける `continue` は、終端判定およびオーバーフロー検査を正しく実行します。ジャンプによってスキップされた後続コードは実行されませんが、
-静的型検査および所有権検査は通常どおり厳格に行われます。評価済みの所有ローカル変数、パターンマッチで生成された一時値、およびコレクション構築の途中で生成された中間データは、ジャンプが実行される直前に漏れなく安全に解放されます。順序は、まだ解放していない式の一時値（評価を終えた引数など）を作った逆の順に解放し、次に抜けるスコープの変数を内側から束縛の逆順に解放します（呼び出しが借用した一時値は、正常に終わると呼び出しが戻った直後に作った順に解放されますが、ジャンプは引数の評価中、呼び出しの前に起きるので、その一時値はまだ借用を保持していません。`try` が受け止める例外も同じ順序です）。`for` の走査元の一時的なコレクションはこの一時値に含めません。本体の変数が要素を借用できるため、`return` や例外で抜けるときも本体の変数の後に解放します。
+静的型検査および所有権検査は通常どおり厳格に行われます。評価済みの所有ローカル変数、パターンマッチで生成された一時値、およびコレクション構築の途中で生成された中間データは、ジャンプが実行される直前に漏れなく安全に解放されます。順序は、まだ解放していない式の一時値（評価を終えた引数など）を作った逆の順に解放し、次に抜けるスコープの変数を内側から束縛の逆順に解放します（呼び出しが借用した一時値は、正常に終わると呼び出しが戻った直後に作った順に解放されますが、ジャンプは引数の評価中、呼び出しの前に起きるので、その一時値はまだ借用を保持していません。`try` が受け止める例外も同じ順序です）。`for` の走査元の一時的なコレクションはこの一時値に含めません。本体の変数が要素を借用できるため、`return` や例外で抜けるときも本体の変数の後に解放します。明示の `ref` が貸す一時値のうち、呼び出しの一時値にならず文の終端まで残る匿名一時スロットを使うもの（タプルの要素、借用を返す関数を通した引数、引数 2 個以上で呼ぶ関数値の引数など。詳細は [Ownership / Borrowing](#ownership--borrowing) を参照）も、その文のスコープの変数と同じ組に入ります。まだ解放していないほかの一時値（評価を終えた `own` 引数など）の後に、変数と合わせて作った逆の順に解放されます。後から束縛した変数が、その一時値への参照を持てるからです。
 `break` および `continue` はともに `unit` 型として型付けされるため、例えば `if condition then break else 1` のような型の不一致はコンパイルエラー `E1003` となります（値を持った脱出やラベル付きループ脱出構文はサポートされていません）。
 ループの外側で記述された場合、無名関数ラムダ・tzroutine の本体・ビルダーで組み立てるコンピュテーション式の境界を跨いで脱出しようとした場合、ビルダー自身の `For`／`While` を越えて脱出しようとした場合、および `finally` 節を持つ `try` 式の外部へ直接抜け出そうとした場合は、不正な脱出として `E1023` エラーとなります。
 一方、戻り値型にビルダーがなく `let!`・`do!` をその場で順次実行する直接形式の本体（`def main :: unit -> i32`、`unit` を返す関数、`tzroutine { }` の本体、式で終わる直接実行のトップレベルコードなど）は境界ではなく、その内部の `while`・`for` ループに対しては同じ本体内の `break`・`continue` をそのまま記述できます。
@@ -3869,13 +3868,13 @@ while true do
 通常の関数本体および無名関数ラムダ本体（ならびに `tzroutine { }` 本体・`test`・`bench`・`const def`）では、例外送出やスタック巻き戻し（D-10 で非採用）を用いずに、最も内側の包含関数から確定的にスコープを破棄して即座に値を返却する語彙的早期リターン `return <expr>`（`unit` 返却時はオペランド省略の単独 `return` も可）を記述できます。
 
 - **型規則**: `return <expr>` のオペランド `<expr>`（単独 `return` では `()`）は包含関数の戻り値型と単一化されます（無名関数ラムダの戻り値型が未注釈の場合は推論制約として統合されます）。`return` の直後で改行した場合、通常の本体では常にオペランド省略の単独 `return` になります。`do!`・`let!` などを含む本体および `Builder { ... }` 内では、次の行の先頭トークンが `return` の行の先頭より深い列にあるときだけオペランドとして読み、同じか浅い列なら単独 `return` になります。一方、`return` 式自身の型は発散型（ボトム）として任意の期待型と単一化されるため（未制約時は `unit` に既定化）、`if cond then return -1 else "ok"` や `match opt with | Some v -> v | None -> return -1`、ならびに `else` を省略した `if cond then return -1` をそのまま記述できます。
-- **評価順序と確定的解放（`Drop`）**: `<expr>` を先行評価したのち、評価途中の未解放一時値を生成の逆順に解放し、続いて現在の関数フレーム内の全活性スコープ（内側のブロック・`match` 節・ループ本体・`for` の走査元の一時的なコレクションから外側のローカル変数、最後に関数仮引数）の未移動所有値およびユーザー定義 `Drop` を宣言の逆順（LIFO）に 1 回だけ解放してから関数を終了します。戻り値として移動返却される所有値自身は解放されません。
+- **評価順序と確定的解放（`Drop`）**: `<expr>` を先行評価したのち、評価途中の未解放一時値を生成の逆順に解放し、続いて現在の関数フレーム内の全活性スコープ（内側のブロック・`match` 節・ループ本体・`for` の走査元の一時的なコレクション・文の匿名一時スロットから外側のローカル変数、最後に関数仮引数）の未移動所有値およびユーザー定義 `Drop` を宣言の逆順（LIFO）に 1 回だけ解放してから関数を終了します（明示の `ref` が使う匿名一時スロットと未解放一時値の順序は上の `for` / `while` のジャンプ時の解放順序と同一です）。戻り値として移動返却される所有値自身は解放されません。
 - **コンピュテーション式・スコープ境界・契約・末尾呼び出しとの統合**:
-  - 明示的コンピュテーション式 `Builder { ... }`（`IO { ... }`・`Maybe { ... }`・`Result { ... }`・カスタム `.tc`）および `let!`・`do!`・`return!`・`yield` 等を含むビルダー合成の暗黙コンピュテーション式の文の位置では、`return`・`return!` は従来どおりビルダー操作（`B.Return`・`B.ReturnFrom`）として解釈されます。コンピュテーション式の内部で定義した無名関数ラムダ `\x -> ...` の本体内にある `return` はそのラムダ自身からの早期リターンとなります。一方、ラムダを介さずにコンピュテーション式境界や `finally` 節を持つ `try` 式を跨ぐ `return`、ならびに関数外（トップレベル式・`const` 初期化子・`@requires`／`@ensures`／`@old` 条件式内）の `return` は `E1023` で拒否されます（コンピュテーション式外の `return!` は `E0002`）。
+  - 明示的コンピュテーション式 `Builder { ... }`（`IO { ... }`・`Maybe { ... }`・`Result { ... }`・カスタム `.tc`）および `let!`・`do!`・`return!`・`yield` 等を含むビルダー合成の暗黙コンピュテーション式の文の位置では、`return`・`return!` は従来どおりビルダー操作（`B.Return`・`B.ReturnFrom`）として解釈されます。コンピュテーション式の内部で定義した無名関数ラムダ `\x -> ...` の本体内にある `return` はそのラムダ自身からの早期リターンとなります。一方、ラムダを介さずにコンピュテーション式境界や `finally` 節を持つ `try` 式を跨ぐ `return`、ならびに関数外（トップレベル式・`@requires`／`@ensures`／`@old` 条件式内）の `return` は `E1023`、`const` 初期化子内の `return` は `E1026` で拒否されます（コンピュテーション式外の `return!` は `E0002`）。
   - `@ensures` 契約を持つ関数では、早期リターンも出口の合流ブロックを経由してすべての `@ensures` 事後条件検査を実行します。
   - 明示的な `return f x` は `f x` の評価後に呼び出し元の活性スコープを解放するため通常の関数呼び出しとなり、構文上の末尾位置にある `return` なしの呼び出しのみが自己末尾再帰ループ化および保証された末尾呼び出し（`musttail`）の対象となります（別分岐に早期 `return` が存在しても末尾分岐の最適化は維持されます）。
   - 効果解析では、`return` 構文自体は `alloc`・`copy`・`trap`・`diverge` のいずれの効果も追加しません。また、同一ブロック内で確実に早期リターンする式の直後に到達不能な後続文がある場合は警告 `W1003` が報告されます。
-`for` 構文のパターン分解において網羅性の静的検査は行われず、コレクション内にパターンと一致しない要素が存在した場合は実行時に安全にトラップします（要素を暗黙にスキップすることはありません）。
+`for` 構文のパターン分解でも網羅性が静的に検査され、反駁可能なパターンは `E1021`（`refutable_binding_pattern`）で拒否されます（[match と分解](#match-と分解)）。
 
 反復走査の実行のためだけにコレクション全体がコピーされることはありません。ループの実行中は列挙元のコレクションが共有借用され、
 ループの途中でコレクション自身を上書き置換したり、move したり、排他借用したりする操作は借用チェッカーによって厳格に禁止されます。一時的なコレクション式を走査元に指定した場合は、ループ終了までメモリが保持された後に安全に解放されます。
@@ -3913,7 +3912,7 @@ match value with
 なお、OR パターン（`|`）の一部の側のみが到達不能である場合には警告は出されません。
 定数パターンの重複判定は実行時の等価比較と同一のルールで行われ、例えば `0.0` と `-0.0`、あるいは `1.0d64` と `1.00d64` は同一の値として扱われます。
 
-網羅性を検査しない束縛の不一致、ガードの失敗、長さやリテラルの照合の失敗は、実行時に安全にトラップします。共用体の全ケースを並べた `match` には、既定（`TSUZURI_TAG_FACTS=proven`）ではトラップのコードを出力しません。共用体のタグはコンパイラが出力したコードだけが書くので、ホストが ABI の約束に反してメモリを書き換えた場合の動作は未定義です。`audit` は、タグを読むたびに範囲を検査します。
+網羅性を検査しない束縛の不一致、ガードの失敗、長さやリテラルの照合の失敗は、実行時に安全にトラップします。共用体そのものの全ケースを並べたガードなしの `match` には、既定（`TSUZURI_TAG_FACTS=proven`）では `switch` の既定先にトラップを出力せず `unreachable` のみとします（`ref` を通した `match` や `switch` に下がらない形にはトラップが残ります。共用体のタグはコンパイラが出力したコードだけが書くので、ホストが ABI の約束に反してメモリを書き換えた場合の動作は未定義です）。`audit` は、タグを読むたびに範囲を検査します。
 不変の `let <pattern> [: Type] = <expr>` でもタプル・レコード・単一ケース union などの反駁不可能なパターン分解を書くことができ、反駁可能なパターン（`let Some x = ...` など）は `E1021`（`refutable_binding_pattern`）として拒否されます（`let mut` は単一識別子のみ）。
 一方、ブロック内部（関数本体・無名関数ラムダ本体・ループ本体・分岐本体・波括弧ブロック・コンピュテーション式の通常 `let` 文）では、反駁可能なパターン不一致時に現在のスコープから確定的に脱出し、一致した束縛変数をネストなしで外側のフラットな後続スコープへ導入する発散ガード束縛 `let <pattern> [: Type] = <expr> else <diverging_expr>`（B15、予約語追加・暗黙型変換なし）を記述できます。
 `<diverging_expr>` の全実行経路は必ず発散（包含関数からの語彙的早期 `return`、包含ループの `break`／`continue`、または `unreachable ()` や制約なし多相ボトム戻り値関数呼び出し）しなければならず、通常の値へフォールスルー可能な場合は `E1003` で拒否されます（`let mut`・`let rec`・`use`・`let!`・`where` およびモジュールトップレベルでの `let ... else` は `E0002`）。
@@ -4142,7 +4141,7 @@ def calculate :: i64 -> i64 = \value -> {
 ```text
 def first :: ref [i64] -> i64 = \values -> values[0]
 def empty :: [i64] = []
-def squares :: i64 -> [i64] = \count -> new [i64](count, i -> i * i)
+def squares :: i64 -> [i64] = \count -> new [i64](count, \i -> i * i)
 def length :: i64 -> i64 = \count -> {
     let values: [i64] = squares count;
     values.length
@@ -4169,13 +4168,13 @@ def choose :: bool -> [i32] = \flag -> if flag { [1] } else { [2, 3, 4] }
 その値は常に 0 以上で、コンパイラはこの事実を LLVM に伝えます（PR09）。このため `if pos >= 0 && pos <= xs.length - 4 then` の内側の `xs[pos]`〜`xs[pos + 3]` は、長さについての `assert` を書かなくても、`Vec` や文字列でも `-O2` 以上（既定の `-O3` を含む）で LLVM が境界検査を除き、隣り合う読み出しを 1 回にまとめることができます（配列では、次の段落のとおりコンパイラが LLVM の前に検査を省きます）。計算の結果とトラップの有無・位置は変わりません。
 配列の添字が範囲内と証明できるとき、コンパイラは LLVM の最適化の前にその境界検査を生成しません（F12・PR10・PR72。`-O0`／`-O3`、ネイティブと WASM で同じ判定です）。証明できるのは、`0 ..< xs.length` などの長さのループのカウンター、定数の範囲のループ、リテラルや `new [T](N, f)` の定数長の配列の定数の添字、`if i >= 0 && i < xs.length` の then ブランチおよび `match` の `when` ガード（`when k when k >= 0 && k < xs.length -> xs[k]`。後続のアームには引き継ぎません。PR72 Phase 3）の `xs[i]`、ラムダ式の生成箇所 `Closure` および限定された呼び出し（局所束縛経由の飽和呼び出し `(α)`、または直接呼び出し先の仮引数が呼び出し先としてのみ使用される場合の区間のみの `(β)`）から得られる入口の事実（PR72 Phase 1。`is_once`・`owned_captures`・標準ライブラリの関数は除外）、閉じた内部関数（エントリー、`export`、テスト／ベンチマーク、`is_once`、`owned_captures`、`user_drops`、Objective-C 公開実装、vtable 関数、標準ライブラリ関数、`HostCall`、`DynDispatch` のいずれでもなく、モジュール内の全参照が飽和直接呼び出しのみである関数）のすべての呼び出しサイトでの実引数の事実の共通部分（区間・範囲内・長さ以下・長さの下限。PR72 Phase 2）、および同じ閉じた自己末尾再帰関数において非自己サイトの全実引数が 0 以上であり、かつすべての自己末尾ジャンプで 0 以上を保持する不変の 64 bit 以下の符号付き整数仮引数（PR69 Phase 2 を PR72 の入口の事実表へ統合。`TSUZURI_RANGE_FLAGS=audit` では入口またはループ先頭で適用済みの入口の事実を `TrapKind::Overflow` で検査）に加えて、次の添字です。これらの入口の事実は LLVM IR 出力のみが使用し、`@no_trap` の効果要約および知識グラフの検査結果には波及させません（PR72 D2）。同じブロックで前にある `assert`（と `@requires`）の条件は、`if` の then ブランチと同じ事実になります（`assert (i >= 0 && i < xs.length)` の後の `xs[i]`）。取りうる値が `0` 以上で配列の長さの下限未満に収まる添字は、マスク `h & 0xFFFF`、`ubyte` の添字（`0`〜`255`）、`(h & 0x7FFF) <<< 1`、それらを束縛した不変の `let` を含めて証明できます。長さの下限は、リテラルの長さか、`assert (xs.length >= 65536)` や `if xs.length > 255 then` のような条件から得ます。`assert (m >= 0 && m < xs.length)` の後では、`m` でマスクした添字（`xs[bits & m]`、`xs[(bits & (m as i64u)) as i64]`）も証明できます。可変ステップのループでは、`pos >= 0 && pos <= xs.length - k`（`pos < xs.length - k` は `k + 1`、`xs.length - pos >= k` は `k` と数えます）が成り立つ `if` の then ブランチ・`while` の本体・`assert` の後の文で、`pos` が次に変わるまで、`xs[pos + d]`（`0 <= d < k`）と `ref xs[pos + d1 ..< pos + d2]`（`0 <= d1 <= d2 <= k`。`..=` の終端は 1 足して数えます）を証明できます（PR15）。`pos` は可変で貸さない `i64` のローカルで、`let mut pos` でも構いません。`pos = pos + c`（`pos += c`。`c` は `0` 以上のリテラル）は残りの余裕を `c` 減らし、ほかの代入とループの始まりで事実は終わります（内側のループの中では、外側の条件の事実を使いません）。`if` の各ブランチと `match` の各アームは条件の時点の余裕から始まるので、タグで分岐してブランチごとに違う量だけ `pos` を進めるループでも、各ブランチの読み出しを証明できます。`pos >= 0` は同じ条件に書くか、外側の条件が示します（`while pos >= 0 && pos < xs.length do` の中の `if pos <= xs.length - 4 then`）。条件の中で `pos` を代入する条件（`... && { pos = pos + 1; true }` など）は、`pos` について何も証明しません（各項は評価した時点の `pos` を比べるためです）。可変のローカル変数の事実は、その変数を読んだ時点のものを使います。`let mut i = 0` から `i = i + c` だけで進むカウンターは、すべての `i = i + c` が `c` 以上の余裕を示す条件の中にあれば `i >= 0` を書かなくてよく、`while i < xs.length do ... xs[i] ...; i = i + 1` の添字も証明されます。整数の `+` は折り返すので、`pos + k <= xs.length` の形からは証明しません（`pos <= xs.length - k` と書きます）。いずれも、配列がその関数の中で全体として再代入も可変借用もされないことが条件です。要素への書き込み（`xs[i] = v`、`Array.write`）は長さを変えないので妨げにならず、`ref mut` のレコードの配列フィールド `st.table` も、`st` 全体や `st.table` を代入・可変借用しない関数では同じ扱いです（ほかのフィールドの更新や、`st` を可変で貸さない関数の呼び出しは構いません）。証明できない添字は従来どおり検査され、残る検査のトラップの種別と位置は変わりません。
 `Simd.load slice offset`・`Simd.store slice offset vector` の全レーンの検査（`0 <= offset` かつ `offset + lanes <= slice.length`）も、同じ解析で範囲内と証明できれば生成しません（F19）。対象のスライスは、全体として再代入も可変借用もされない配列（`ref xs`・`ref mut xs` が作る全体のスライス）か、`ref [T]`・`ref mut [T..]` のローカルです。証明できるのは、(1) `offset` の取りうる値が `0` 以上で、長さの下限から `lanes` を引いた値以下に収まるとき（`assert (xs.length >= 64)` の後の定数のオフセット `0`・`16`・`32`・`48`、リテラルの長さの配列）と、(2) `offset` が `b` か `b + c`（`c` は `0` 以上のリテラル）で、条件が `0 <= b` と `b + k <= xs.length`（`c + lanes <= k`）を示すときです。(2) の条件は `b <= xs.length - k`、`b < xs.length - k`（`k + 1`）、`xs.length - b >= k`、`b < xs.length`（`1`）とその鏡像で、`if` の then ブランチ、`while` の本体、前にある `assert` から得ます。`b` は可変で貸されない `i64` のローカルで、`0 <= b` は同じ条件の `b >= 0`、区間、外側の条件、または `let mut b = 0` のように `0` 以上のリテラルで始まり `b = b + c` だけで変わるカウンターであることから得ます（PR15 から、データで決まる量だけ進む `let mut` の `b` も、`b >= 0` を書けば使えます）。条件の中で `b` を代入する条件からは事実を作りません。事実は `b` の次の代入（`b = b + c` は余裕を `c` 減らします）とループの始まりで終わり、`b = b + c` のどれかが `c` 以上の余裕を示す条件の中にないカウンターは、カウンターであることに頼る証明をしません（`b` が負にならないことの帰納法です）。`while count <= data.length - 64 do` の中の `Simd.load data count`・`count + 16`・`count + 32`・`count + 48` の 4 回の検査はこうして消え、その後のスカラーの残りのループ（`while count < data.length do ... count = count + 1`）も妨げになりません。整数の `+` は折り返すので、`b + k <= xs.length` の形は `b` の区間が `b + k` の折り返さないことを示すとき（定数の範囲の `for` のカウンターなど）だけ使い、引数やカウンターでは `b <= xs.length - k` と書きます（`b` が最大値の近くなら `b + k` は負になり条件を満たすので、その `Simd.load` は検査を残してトラップします）。証明した呼び出しは検査のない読み書きをその場に書き、`@no_trap` の関数からも呼べます。
-配列・固定長配列・リスト・`Vec`・`string`・`utf8string` のインデックス添字 `xs[i]`（2027 の添字代入と `ref xs[i]` を含む）には、`i8`〜`i128` と `i8u`〜`i128u` のどの整数型の値も書けます。接尾辞のない整数リテラルと型の決まらない式は `i64` です。整数でない型の添字は `E1003`（`an index must have an integer type (i8 to i128 or i8u to i128u), found ...`）です。
+配列・固定長配列・リスト・`Vec`・`string`・`utf8string` のインデックス添字 `xs[i]`（添字代入と `ref xs[i]` を含む）には、`i8`〜`i128` と `i8u`〜`i128u` のどの整数型の値も書けます。接尾辞のない整数リテラルと型の決まらない式は `i64` です。整数でない型の添字は `E1003`（`an index must have an integer type (i8 to i128 or i8u to i128u), found ...`）です。
 添字は検査の前に `i64` へ変換されます。64 ビット以下の型は `as i64` と同じ変換（`i64u` はビットをそのまま `i64` として読む）で、`xs[i]` と `xs[i as i64]` は同じコードになります。`i128`・`i128u` と型変数の添字は `i64` の範囲へ飽和させます。
 したがって、負のインデックス、`length` 以上の範囲外アクセス、そして `i64` に収まらない値（`i64u` の $2^{63}$ 以上、`i128` の $2^{64} + 1$ など）は、下位ビットへ折り返して別の要素を読むことなく、安全にトラップします（負の整数リテラルを直接書いた添字 `xs[-1]` には既定で警告 `W1014` の `negative_literal_index` が出ます。また、これら 6 つの組み込み型には末尾からの位置 `xs[^k]`（`^0` が末尾の `length - 1`）も書けます）。
 `Array.get` や `Vec.insert` などの標準ライブラリ関数の添字・個数の引数は `i64` のままです。
 空配列リテラル `[]` は、戻り値型、引数型、または `let` の型注釈等から要素型が一意に推論可能な文脈において記述できます。
 配列を構成する各要素はすべて同一の型である必要があり、生成後の長さは不変、要素内容は共有されている間は不変です。配列自身の動的な伸縮はサポートしません。可変な所有者・排他参照を通じた `values[index] = value`、または後述の排他スライスによってその場での更新を行えます。
-所有権を受け取って更新された新しい配列を返却する関数として、`Array.update_at index value values`（F# の `Array.updateAt`）、`Array.update index (old -> replacement) values`、および
+所有権を受け取って更新された新しい配列を返却する関数として、`Array.update_at index value values`（F# の `Array.updateAt`）、`Array.update index (\old -> replacement) values`、および
 `Array.swap first second values` が提供されています。これらはすべての引数式を左から右へ評価した後に厳密な境界検査を行い、
 検査に成功した場合にのみ要素へのアクセスを実行します。`update_at` は上書きされた古い要素を解放し、`update` は古い要素の所有権を更新関数へ引き渡します。
 `swap` は同一インデックスが指定された場合は配列を変更せず、異なるインデックスであっても不要な要素の複製や解放を伴わずに安全に要素を入れ替えます。
@@ -4231,7 +4230,7 @@ Array.sort_mut (ref mut values[1..])
 
 ```text
 def first_list :: ref [|i32|] -> i32 = \values -> values[0]
-def squares_list :: i64 -> [|i32|] = \count -> new [|i32|](count, i -> (i * i) as i32)
+def squares_list :: i64 -> [|i32|] = \count -> new [|i32|](count, \i -> (i * i) as i32)
 def empty_list :: [|i32|] = [||]
 
 let values: [|i32|] = [|10, 20, 30|]
@@ -4244,12 +4243,12 @@ first_list ref values
 プロパティ `.length` による長さ取得は $O(1)$、読み取り専用のインデックスアクセス `values[index]` は、その要素より前の chunk の数だけ chunk をたどります。一度に作ったリスト（`new`・リテラル・複製・`Array.to_list`・`List.map`）は 1 つの chunk なので $O(1)$ で、`List.cons` で伸ばしたリストは 100 万要素でも約 260 個の chunk です。
 負のインデックスや範囲外アクセスは安全にトラップします。配列と連結リストは型システム上完全に別個の型であり、暗黙の相互変換は行われません。
 入れ子構造の `[|[i32]|]`、`[[|i32|]]`、`[|[|i32|]|]` も自由に構築可能です。
-リストは共有中は不変で、内部の次の chunk へのポインタを外部へ公開しません。2027 は可変な所有者・排他参照を通じた既存要素への代入を許しますが、長さや chunk の構造をこの代入で変えることはできません。
+リストは共有中は不変で、内部の次の chunk へのポインタを外部へ公開しません。可変な所有者・排他参照を通じた既存要素への代入を許しますが、長さや chunk の構造をこの代入で変えることはできません。
 `List.cons value values` は既存の所有リストの先頭に新しい要素を追加した新しいリストを返し、`List.tail values` は先頭要素を除外した残りの所有リストを返します。
 `List.cons` は、先頭の chunk に空きがあればそこへ書き、満杯なら新しい chunk を足します。新しい chunk の容量は直前の先頭の chunk の 1.5 倍で、header を含めて 32 KiB が上限です（最初の chunk は、要素が 8 バイト以下なら header 込みで 32 バイト以内に収まります。要素が 9 バイト以上なら slot が 1 つの chunk になり、32 バイトを超えます。16 バイトの `string` は 40 バイト、16 バイトにそろえる `i128` と 24 バイトの record は 48 バイトです。たとえば `i64` では 1、2、4、7、11、… 個、上限は 4,093 個です。要素 1 つが 32,744 バイトを超えるときは、1 slot の chunk がその 32 KiB を超えます）。要素が数個の小さいリストは、1 要素ごとにノードを確保していた以前より、確保の大きさの合計が大きくなることがあります（`i64` の要素 1 個のリストは 16 バイトから 32 バイトです）。要素が増えると小さくなり、`List.cons` で伸ばした 100 万要素の `i64` のリストは 16 MB から 8 MB です（測定は [PM04 の測定](benchmarks.md#pm04-連結リストの連続表現)）。
 要素数が定数の小さなリストを 1 つの関数の中で作って使って捨てる処理は、1 要素ごとにノードを確保していた以前より遅くなることがあります。以前は LLVM が確保を全部消して 1 回あたり約 1 ns で済みましたが、chunk の表現では、`new` のリテラルを走査するだけの場合（約 1 ns）を除き、`List.map`・`List.rev`・`List.copy`・`List.cons` を重ねたリストや要素が `string` のリストで 1〜3 個の chunk の確保と解放が残り、3 要素で 1 回あたり約 25〜80 ns かかります。要素数が実行時に決まるリストはこの逆で速くなります（100 万要素の構築が約 36 倍、`for` での走査が約 14 倍）。原因と数値は [PM04 の測定](benchmarks.md#pm04-連結リストの連続表現)にあります。
 `tail` は空リストに対して呼び出された場合は安全にトラップし、先頭要素を drop します。先頭の chunk はその最後の要素と一緒に解放されます（Copy 型のリストの旧値を後から参照する場合は、通常のコピー規則に従って独立したリストが複製されます）。所有リストの最後の使用での `p1 :: … :: pk :: t` パターンも同じ `list_pop_front` に下降するため、$O(k)$・確保なしで同じ費用になります。
-`let mut` や可変参照 `ref mut [|T|]` からはリスト全体を置換でき、2027 は要素や入れ子の field への代入もできます。
+`let mut` や可変参照 `ref mut [|T|]` からはリスト全体を置換でき、要素や入れ子の field への代入もできます。
 配列・リストの特定要素の排他借用 `ref mut values[0]` は全版で禁止されています。
 また、`[ref mut T]` や `[|ref mut T|]`、ならびに共有参照の奥深くに潜む可変参照の保持も安全のため拒否され、多相関数の単相化の段階においても同一の制約が適用されます。
 なお、関数型の引数や戻り値シグネチャに `ref mut T` を指定すること自体は完全に合法ですが、クロージャのキャプチャ環境の内部へ排他参照を取り込むことは固く禁止されています。
@@ -4339,7 +4338,7 @@ let total = sum3 point            // point は Copy なのでこの後も使え�
 配列リテラル `[a, b, c]` は、期待型が `[T; N]` の文脈（型注釈、引数、戻り値、フィールド）では固定長配列になり、要素数が `N` と異なると `E1003` です。期待型のないリテラルは従来どおり `[T]` で、`new` を付けたリテラルを `[T; N]` として使うと `E1005` です。
 `FixedArray.init f` は `f 0` から `f (N - 1)` までを昇順に 1 回ずつ呼んで固定長配列を作ります。長さは期待型から決まり、決まらないと `E1015` です。
 添字による読み取り `values[i]`、`.length`（常に `N`）、非 Copy 要素の借用 `ref values[i]` は可変長の配列と同じ規則で、範囲外の添字はトラップします。範囲内と分かる定数の添字では境界検査を省きます。
-名前付きの固定長配列（束縛、フィールド、参照外し）からは `ref values[a..b]` で `ref [T]` の共有スライスを作れ、`ref [T]` を受け取る関数へ渡すと配列全体の共有スライスに変換されます。可変の固定長配列（`let mut` の束縛、可変フィールド、`ref mut [T; N]` の参照外し）からは同様に `ref mut values[a..b]` で `ref mut [T..]` の排他スライスを作れ、`ref mut [T..]` を受け取る関数（`Array.write`・`Array.at_mut`・`Array.try_at_mut` など）へ渡すと配列全体の排他スライスに変換されます（A41・A51）。`let mut` の束縛へ全体を代入でき、2027 以降は可変な所有者・排他参照からの添字代入および要素単位の排他借用 `ref mut values[i]` も使えます。一時値のスライスは `E1005` です。
+名前付きの固定長配列（束縛、フィールド、参照外し）からは `ref values[a..b]` で `ref [T]` の共有スライスを作れ、`ref [T]` を受け取る関数へ渡すと配列全体の共有スライスに変換されます。可変の固定長配列（`let mut` の束縛、可変フィールド、`ref mut [T; N]` の参照外し）からは同様に `ref mut values[a..b]` で `ref mut [T..]` の排他スライスを作れ、`ref mut [T..]` を受け取る関数（`Array.write`・`Array.at_mut`・`Array.try_at_mut` など）へ渡すと配列全体の排他スライスに変換されます（A41・A51）。`let mut` の束縛へ全体を代入でき、可変な所有者・排他参照からの添字代入および要素単位の排他借用 `ref mut values[i]` も使えます。一時値のスライスは `E1005` です。
 固定長配列は列挙できないので `for x in values` は `E1005` で、`for i in 0 .. values.length - 1` と添字で走査します。パターンによる分解は `E1020` です。
 
 レコード、union、型エイリアスは、山括弧の中で `const N: i64` を宣言して長さをパラメーターにできます（`record Grid<'a, const N: i64> { cells: [['a; N]; N] }`）。使用側では型引数の位置に長さ（整数リテラル、`i64` 定数、括弧付き定数整数式、外側の長さパラメーター）を書きます（`Grid<f64, 4>`、`Grid<f64, (N * 2)>`）。
@@ -4479,9 +4478,9 @@ Json.decode_bytes :: Decode<'a> => ref [ubyte] -> Result<'a, Error>
 明示的に GPU バックエンドを要求したコードに対して勝手に CPU 実装を割り当てて成功扱いに偽装することはありません。`Gpu.Auto` は、その呼び出しの結果が同じ意味を保つ範囲で、どちらで動かすかを測ったコストで選ぶバックエンドで、CPU フォールバックとは別のものです。
 
 `Gpu.Device` および `Gpu.Buffer<'a>` は、外部から内部を覗けないオペーク（内部表現非公開）な非 Copy 所有型です。`Device` インスタンスは各操作に対して共有借用参照経由で引き渡します。
-`Gpu.init (&device) count (\index -> index * index)` における `index` は `i32`、`count` は 0 〜 2,147,483,647 の範囲の `i64` 整数です。
-`Gpu.map (&device) transform buffer` は入力バッファを消費し、`Gpu.from_array (&device) (&values)` は配列をディープコピーしてバッファを生成し、`Gpu.to_array buffer` はバッファを消費して配列を返却します。
-さらに 2 入力要素単位演算 `Gpu.map2 (&device) combine (&left) (&right)`（等長または長さ 1 のスカラーブロードキャスト）、256 レーン完全二分木による決定論的縮約 `Gpu.reduce (&device) identity combine (&buffer)`（空バッファでは `combine` を呼ばず `identity` を返却、1 要素以上では縮約値 `r` に対し `combine identity r` を返却）、および 64×64 レジスタブロック化共有メモリタイル行優先 2 次元行列積 `Gpu.matmul (&device) m k n (&left) (&right)`（16×16 スレッドが 1 スレッドあたり 4×4 出力をレジスタに保持、形状 `[m, k] × [k, n] -> [m, n]`、出力要素ごとに `p = 0 ..< k` を昇順加算、`k == 0` はゼロ行列）と、それぞれの緩和精度版 `Gpu.map2_relaxed`・`Gpu.reduce_relaxed`・`Gpu.matmul_relaxed` を提供します（いずれも D-59 に従い `Buffer` 引数が末尾に位置します）。
+`Gpu.init (ref device) count (\index -> index * index)` における `index` は `i32`、`count` は 0 〜 2,147,483,647 の範囲の `i64` 整数です。
+`Gpu.map (ref device) transform buffer` は入力バッファを消費し、`Gpu.from_array (ref device) (ref values)` は配列をディープコピーしてバッファを生成し、`Gpu.to_array buffer` はバッファを消費して配列を返却します。
+さらに 2 入力要素単位演算 `Gpu.map2 (ref device) combine (ref left) (ref right)`（等長または長さ 1 のスカラーブロードキャスト）、256 レーン完全二分木による決定論的縮約 `Gpu.reduce (ref device) identity combine (ref buffer)`（空バッファでは `combine` を呼ばず `identity` を返却、1 要素以上では縮約値 `r` に対し `combine identity r` を返却）、および 64×64 レジスタブロック化共有メモリタイル行優先 2 次元行列積 `Gpu.matmul (ref device) m k n (ref left) (ref right)`（16×16 スレッドが 1 スレッドあたり 4×4 出力をレジスタに保持、形状 `[m, k] × [k, n] -> [m, n]`、出力要素ごとに `p = 0 ..< k` を昇順加算、`k == 0` はゼロ行列）と、それぞれの緩和精度版 `Gpu.map2_relaxed`・`Gpu.reduce_relaxed`・`Gpu.matmul_relaxed` を提供します（いずれも D-59 に従い `Buffer` 引数が末尾に位置します）。`Gpu.reduce`・`Gpu.reduce_relaxed` では、`combine` が結合律と交換律を満たし `identity` がその単位元のとき、結果は `Array.fold combine identity` と一致します。要素を結合する順序は入力の順序ではないため、交換律を満たさない `combine` では結合律を満たしていても `Array.fold` や `Parallel.reduce` と異なる値になりますが、厳密な `Gpu.reduce` の値はどの `combine` でも CPU 参照実装と GPU デバイスで一致します。
 CPU 参照バッファの要素型として `i32`、`i32u`、`i64`、`i64u`、`f16`、`f32`、`f64` がサポートされています（`matmul`／`matmul_relaxed` は `Numeric<'a>`）。これらは標準の配列アロケータとデストラクタによって安全に管理されます。バッファは、WebGPU・Vulkan デバイスでもホストの配列のままで、GPU メモリ上に常駐しません。
 `init`、`map`、`map2`、`reduce`、`matmul`、`from_array`、および各 `_relaxed` 関数は直接の完全適用呼び出しのみが許可されます。コールバック関数は、既知の静的関数または環境キャプチャを持たない純粋な無名ラムダ式に限定され、スカラー局所変数、ワイルドカード引数（`_`）や型注釈付きスカラー引数を含む無条件単一アームのパターン束縛（ガード・照合テストなし）、算術演算、比較演算、型キャスト、`if` 分岐、および既知の関数の呼び出しのみが許可されます。
 ヒープメモリの動的確保、借用参照の生成、ホスト関数の呼び出し、tzroutine、ループ構文、再帰呼び出し、`assert`、複数アームやガード・値照合を伴う `match`、および動的な未知の関数ポインタ値の呼び出しはコンパイルエラー `E1018` となり、カーネル抽出のネスト深度 128、関数呼び出し数 1024、式数 65536 を超過した場合は `E1017` エラーとなります。
@@ -4587,7 +4586,7 @@ Simd.sum_lanes shifted
 
 ベクトルの構築には、全レーンに同一のスカラー値をブロードキャストする `Simd.splat scalar`、または個別レーンを指定する `Simd.of_lanes2/4/8/16/32` を使用します。結果となるベクトル型を明示注釈し、レーンの型および要素数を厳密に対応させます。
 特定レーンのスカラー値を読み取る `Simd.extract vector index`、および特定レーンを置換する `Simd.replace vector index scalar` は、負のインデックスやレーン数以上の範囲外アクセスに対して安全にトラップします。
-`Simd.load (&array) index` は数値ベクトル専用のロード関数であり、すべてのレーンが配列の有効範囲内に完全に収まっているかをロード実行前に厳密に検査したうえで、アライメント非依存の連続読み出しを行います。
+`Simd.load (ref array) index` は数値ベクトル専用のロード関数であり、すべてのレーンが配列の有効範囲内に完全に収まっているかをロード実行前に厳密に検査したうえで、アライメント非依存の連続読み出しを行います。
 `Simd.store slice index vector` は排他スライス `ref mut [T..]` への書き込みであり、同じく全レーンの範囲を書き込み前に検査します。範囲外ならどの要素も書き換えずにトラップし、共有スライスやマスク型は受け付けません。
 すべての数値ベクトル型は加減乗算（`+`、`-`、`*`）に対応し、浮動小数点ベクトル型は除算（`/`）、符号付き整数および浮動小数点ベクトル型は単項負符号（`-`）、整数ベクトルおよびマスク型はビット演算（`&&&`、`|||`、`^^^`、`~~~`、および複合代入 `&=`・`|=`・`^=`・`<<<=`・`>>>=`）をサポートしています。
 整数レーンでの演算はオーバーフロー時にレーンごとにモジュロ折り返しされ、ビットシフト量は各レーンのビット幅マイナス 1 のマスクによって保護されます（整数ベクトルへの `<<<`・`>>>`・`<<<=`・`>>>=` は同型ベクトルに加え任意のスカラー整数型シフト量も受理します。WASM `simd128` では LLVM WebAssembly バックエンドが 8・16 ビットレーンの可変長論理右シフトや回転で上位ビットを混入させる不具合を避けるため、同型ベクトルの `>>>`・`Bits.ushr` を `@llvm.wasm.swizzle` による 2 の冪表引き・倍幅乗算・右シフト・`@llvm.wasm.narrow.unsigned` の列へ下降させます。整数除算・剰余演算、およびスカラーとベクトルの暗黙の型変換は提供されません）。
@@ -4630,7 +4629,7 @@ Simd.sum_lanes shifted
 型チェッカーは本体を `Block`（`$requires` の呼び出し → `@old` の束縛 → 結果の束縛 → `$ensures` の呼び出し → 結果）へ展開します。`@requires` は入口で、`@ensures` は出口で評価し、偽ならトラップします（`TrapKind` の 16 `contract requires failed`・17 `contract ensures failed`。位置は契約の行。`run` の `E2005` の kind は `contract_requires`・`contract_ensures`）。評価は通常の式と同じで、契約を最適化の前提にしません。`@ensures` を持つ関数の自己末尾呼び出しは末尾でなくなります。
 モードは `--contracts off|check|test|prove` です（既定は `build`・`bench` が `off`、`run`・`script`・`test` が `check`、`check`・`doc`・LSP は常に型検査する）。`off` は特殊化の直前に契約展開を除去し、生成 IR は契約の行がないのと 1 byte も同じです（契約のあるプロジェクトは先に `check` の形で 1 回検査し、`off` と `check` で受理と診断が変わらない）。`test` は `tsuzuri test` が関数ごとに `Gen.for_all_where` の試験 `contract <名前>` を作り（関数と同じ引数を持つ非公開の関数 `$contract_<名前>` を生成した引数で呼び、その中で `@requires`・本体・`@ensures` を評価する。引数は関数の呼び出しと同じ規約で渡るので、`pure def` や既定で借用する引数は参照に見える。結果の名前はそれを付けた行の中だけで結果を指す。生成できない関数は `W1009`）、`prove` は SMT ソルバーで証明してから `check` として続けます。`@ensures` の中の `@old (式)` は入口の値です（フラット `Copy` 型のみ）。
 言語サーバーでは、`@ensures` の結果の名前が行ごとの定義になります（hover・定義へ移動・参照・名前の変更。契約展開が束縛する生成の局所の名前は出さない）。ライブラリの `Project::analyze_cached_with_contracts` は `test` モードで `Gen` を自分の源へ加えます（`Project::prepare_contracts`）。
-`tsuzuri prove [PATH] [--function NAME]... [--prove-timeout SECONDS] [--json]` は、関数ごとに `trap_free`（`@requires` のもとで本体がトラップしない）と各 `@ensures` を、`QF_BV` のスクリプトに変換して外部ソルバー（`TSUZURI_SMT`、`z3`、`cvc5`。同梱しない）に問います（1 問 1 プロセス、決定的なスクリプト）。対応するのは整数・`bool`・組・レコード・ペイロードのない union、`if`・`match`・`Block`、深さ 8 までのインライン展開と `Int.min`・`Int.max`・`Int.abs`・`assert` で（どの節にも合わない `match` の値は `pattern mismatch` のトラップとして問う。網羅性を検査しないラムダの引数の `when` ガードのため）、ループ・文字列・配列・クロージャ・浮動小数点・再帰・契約の条件の中の除算は `unsupported` です。値の破棄で実行される利用者の `Drop.drop`（結果として返す値の破棄を除く）も本体の一部として変換し、破棄する値の `Drop.drop` が対応外の式を含む関数は `unsupported` になります（GB05）。ジェネリック関数の特殊化は型・定数引数ごとに `Module.name::<T, ...>`（例: `Main.larger::<i32>`・`Main.constant::<2>`）として表示し、アクティブパターンは `Module.(|Next|)`・`Module.(|Positive|_|)`・`Module.(|Even|Odd|)` として表示します（GB06）。`--function` では、ジェネリック関数は `Module.name` を指定すると特殊化した関数をすべて選び、アクティブパターンは同じ表示名を指定します。一度も特殊化されないジェネリック関数は、ルートパッケージの宣言と `--function` で指定した依存パッケージの宣言を対象として `unsupported Module.name (a generic function that nothing instantiates)` と `E1034` を出します（`test` ブロックからの呼び出しでも特殊化されます）。結果は `proved`・`counterexample`・`unsupported`・`unknown`・`error` の 1 行で、`proved` 以外は `E1034` です。1 つの関数の証明には定義 50,000 個と式 10,000,000 個（読んだ組とレコードの成分も数える）の上限があり、超えると `E1017` になります。`@requires` の行をすべて真にする引数がない関数は、どの `@ensures` でも `proved` になります（満たす引数があるかは `tsuzuri test --contracts test` の `property gave up: 0 of 100 values were valid` で確かめられます）。`@requires` の評価がトラップしうる引数がある関数は `unsupported` になります。証明しても実行時の検査は取り除きません。
+`tsuzuri prove [PATH] [--function NAME]... [--prove-timeout SECONDS] [--json]` は、関数ごとに `trap_free`（`@requires` のもとで本体がトラップしない）と各 `@ensures` を、`QF_BV` のスクリプトに変換して外部ソルバー（`TSUZURI_SMT`、`z3`、`cvc5`。同梱しない）に問います（1 問 1 プロセス、決定的なスクリプト）。対応するのは整数・`bool`・組・レコード・ペイロードのない union、`if`・`match`・`Block`、深さ 8 までのインライン展開と `Int.min`・`Int.max`・`Int.abs`・`assert` で（どの節にも合わない `match` の値は `pattern mismatch` のトラップとして問う）、ループ・文字列・配列・クロージャ・浮動小数点・再帰・契約の条件の中の除算は `unsupported` です。値の破棄で実行される利用者の `Drop.drop`（結果として返す値の破棄を除く）も本体の一部として変換し、破棄する値の `Drop.drop` が対応外の式を含む関数は `unsupported` になります（GB05）。ジェネリック関数の特殊化は型・定数引数ごとに `Module.name::<T, ...>`（例: `Main.larger::<i32>`・`Main.constant::<2>`）として表示し、アクティブパターンは `Module.(|Next|)`・`Module.(|Positive|_|)`・`Module.(|Even|Odd|)` として表示します（GB06）。`--function` では、ジェネリック関数は `Module.name` を指定すると特殊化した関数をすべて選び、アクティブパターンは同じ表示名を指定します。一度も特殊化されないジェネリック関数は、ルートパッケージの宣言と `--function` で指定した依存パッケージの宣言を対象として `unsupported Module.name (a generic function that nothing instantiates)` と `E1034` を出します（`test` ブロックからの呼び出しでも特殊化されます）。結果は `proved`・`counterexample`・`unsupported`・`unknown`・`error` の 1 行で、`proved` 以外は `E1034` です。1 つの関数の証明には定義 50,000 個と式 10,000,000 個（読んだ組とレコードの成分も数える）の上限があり、超えると `E1017` になります。`@requires` の行をすべて真にする引数がない関数は、どの `@ensures` でも `proved` になります（満たす引数があるかは `tsuzuri test --contracts test` の `property gave up: 0 of 100 values were valid` で確かめられます）。`@requires` の評価がトラップしうる引数がある関数は `unsupported` になります。証明しても実行時の検査は取り除きません。
 `tsuzuri doc` と hover は契約の行をシグネチャの下に出し、`api-diff` は `@requires` の追加と `@ensures` の削除を互換のない変更とします。
 
 ### 静的リファインメント契約（`@refines`・`@returns`）
@@ -4651,7 +4650,7 @@ Simd.sum_lanes shifted
 `Seq<'a>` は、同期的かつ 1 回消費限りの遅延シーケンス（ジェネレータ）型です。常に非 Copy 型であり、`Seq.next sequence` は現在のシーケンスの所有権を消費して、タプル `(Seq<'a> * Maybe<'a>)` を返却します。
 要素が尽きている場合は `None`、次の要素が存在する場合は `Some value` と遷移後の新しいシーケンス状態のペアが返されます。ループ構文 `for pattern in sequence do body` もシーケンスの所有権を 1 回だけ消費し、各ステップで次状態を回収しながらループ本体を実行します。
 `break` や `continue` による脱出規則は通常のループと同一であり、途中で脱出した場合は残された未走査シーケンスおよび未消費要素のメモリが安全に解放されます。なお、シーケンスから取り出した要素が借用参照を含んでいる場合、その参照が元の所有者の生存期間を超えて生存することはできず、イテレーション内のローカル変数への借用をループの外へ持ち出すことは禁止されます。
-配列、連結リスト、文字列、および整数範囲に対する直接の `for` ループは、従来の高効率な専用走査パスが維持されます。ユーザー定義型に対するイテレータ関数をコンパイラが暗黙に探索することはなく、明示的に `for item in Module.iter (&source) do ...` のように記述します。
+配列、連結リスト、文字列、および整数範囲に対する直接の `for` ループは、従来の高効率な専用走査パスが維持されます。ユーザー定義型に対するイテレータ関数をコンパイラが暗黙に探索することはなく、明示的に `for item in Module.iter (ref source) do ...` のように記述します。
 
 ```text
 let sequence = Seq.unfold (\value ->
@@ -4717,21 +4716,21 @@ for x in range_counter 0 10 do
 
 ```text
 let map = Map.insert 1 "one" (Map.singleton 2 "two")
-let word = Map.at 1 (&map)
+let word = Map.at 1 (ref map)
 assert (word.length == 3)
 let map = Map.remove 2 map
 ```
 
 `Map` モジュールが提供する主な API は以下のとおりです:
-`empty()`、`singleton key value`、`len (&map)`、`is_empty (&map)`、`insert key value map`、`change key f map`、`remove key map`、
-`has key (&map)`、`get key (&map)`、`at key (&map)`、`to_array (&map)`、`keys (&map)`、`values (&map)`、`fold folder initial (&map)`、診断用の `chunk_count (&map)`（エントリを持つチャンクの個数。空なら 0）と `invariants_hold (&map)`（チャンクの規則を満たすか）。
+`empty()`、`singleton key value`、`len (ref map)`、`is_empty (ref map)`、`insert key value map`、`change key f map`、`remove key map`、
+`has key (ref map)`、`get key (ref map)`、`at key (ref map)`、`to_array (ref map)`、`keys (ref map)`、`values (ref map)`、`fold folder initial (ref map)`、診断用の `chunk_count (ref map)`（エントリを持つチャンクの個数。空なら 0）と `invariants_hold (ref map)`（チャンクの規則を満たすか）。
 `get` は Copy 型の値に対して `Maybe<V>` を返し、`at` はキーが存在しない場合に安全にトラップする共有借用参照 `ref V` を返します。`change` は Copy 型の値に対して 1 回の二分探索で既存値（存在すれば `Some v`、なければ `None`）を `f` に渡し、`Some new_val` が返れば挿入またはインプレース置換し、`None` が返れば削除します（PR45）。検索キーは通常の値渡しで渡され、関数呼び出し完了時に安全に解放されます。
 既存のキーと同一のキーに対して `insert` を行った場合は、最初に格納されていたキーの代表値がそのまま維持され、新しく渡されたキーと古い値が解放されて値のみが新しい値へと置換されます（キーが存在しない `remove` はマップを変更せずにそのまま返却します）。
 `to_array` はキーと値の双方に Copy 制約を要求し、`keys` はキーのみ、`values` は値のみに Copy 制約を要求します。`fold` のコールバックシグネチャは `state -> ref K -> ref V -> state` です。
 
 `Set` モジュールが提供する主な API は以下のとおりです:
-`empty()`、`singleton key`、`len`、`is_empty`、`insert key set`、`remove key set`、`contains key (&set)`、
-`to_array (&set)`、`fold folder initial (&set)`、`union left right`、`intersect (&left) (&right)`、`difference (&left) (&right)`、診断用の `chunk_count (&set)` と `invariants_hold (&set)`。
+`empty()`、`singleton key`、`len`、`is_empty`、`insert key set`、`remove key set`、`contains key (ref set)`、
+`to_array (ref set)`、`fold folder initial (ref set)`、`union left right`、`intersect (ref left) (ref right)`、`difference (ref left) (ref right)`、診断用の `chunk_count (ref set)` と `invariants_hold (ref set)`。
 `union` は両方の Set の所有権を消費して統合し、重複キーが存在した場合は左辺側のキー代表値が維持されます。`intersect`、`difference`、および `to_array` は返却配列を構築するためキー型に `Copy` 制約を要求します。
 `fold` のコールバックシグネチャは `state -> ref K -> state` であり、非 Copy なキーに対しても安全に適用可能です。
 
@@ -4961,7 +4960,7 @@ str (HashMap.keys (ref ages))      // [10, 40, 30]
 | 提供 API | 型シグネチャおよび仕様契約 |
 |---|---|
 | `empty()`／`with_cap count` | 空のマップ、または `count` 件まで再確保なしで挿入可能な容量を事前確保したマップを生成（`count` は 0 以上 $2^{60}$ 以下の整数、範囲外はトラップ。0 は `empty()` と同一） |
-| `len (&map)`／`is_empty (&map)` | マップ内の要素数、および空かどうかの真偽値を返却 |
+| `len (ref map)`／`is_empty (ref map)` | マップ内の要素数、および空かどうかの真偽値を返却 |
 | `insert key value map` | マップを消費して更新結果を返却。新しいキーは末尾に追加。`Eq` で等しい既存キーが存在する場合は最初のキー代表値を維持し、新しいキーと古い値を解放して値のみをインプレース置換（順序位置は変更なし） |
 | `insert_mut key value (ref mut map)` | `ref mut HashMap` をインプレース更新し、既存キーを置換した場合は旧値を `Maybe.Some old`、新規挿入なら `Maybe.None` を返却（単一ハッシュ・単一プローブ。A31 により `key`・`value` が保持する借用は `map` の所有者へ記録される） |
 | `remove key map` | マップを消費して結果を返却。キーが存在しなければそのまま返し、存在すればエントリを安全に解放（要素順序への影響は後述） |
@@ -4969,16 +4968,16 @@ str (HashMap.keys (ref ages))      // [10, 40, 30]
 | `clear_mut (ref mut map)`／`reserve_mut additional (ref mut map)` | `clear_mut` は確保済み `entries`／`slots` 容量を維持したまま全エントリを削除して空にする。`reserve_mut` は追加 `additional` 件分の容量をインプレースで事前確保する |
 | `get_or_insert_mut key default (ref mut map)`／`get_or_insert_with_mut key make (ref mut map)`／`get_or_insert_with_ref_mut key make (ref mut map)` | 単一ハッシュ・単一プローブで検索し、キーが存在すれば `make` を評価せず既存値（`_ref_mut` は非 `Copy` 値にも使える `ref 'value`）を返却、不在時のみ 1 回挿入して返却（テーブル拡張時もハッシュ再計算なし）。所有渡し版 `get_or_insert`／`get_or_insert_with` は `(HashMap * 'value)` を返却 |
 | `try_insert key value map` | 単一ハッシュ・単一プローブで所有渡し挿入を行う。キーが存在すればマップを変更せず `(map, existing, false)` を返却、不在時のみ `(key, value)` を挿入して `(map, value, true)` を返却（ノード ID インターン等で 2 回プローブを排除可能） |
-| `has key (&map)`／`get key (&map)`／`at key (&map)` | 検索キーは値渡しで渡され、比較完了時に安全に解放。`get` は `Maybe<V>`（`Copy<V>` 制約が必要）、`at` はキーが存在しない場合にトラップする共有借用参照 `ref V` を返却 |
+| `has key (ref map)`／`get key (ref map)`／`at key (ref map)` | 検索キーは値渡しで渡され、比較完了時に安全に解放。`get` は `Maybe<V>`（`Copy<V>` 制約が必要）、`at` はキーが存在しない場合にトラップする共有借用参照 `ref V` を返却 |
 | `has_ref`／`get_ref`／`at_ref`／`remove_ref` | 上記と同一の操作を、キーを `ref 'key` の共有借用参照で受け取る形式。キーの所有権を手放さずに検索可能であり、`at_ref` の戻り値はマップ自身のみを借用 |
-| `to_array (&map)`／`keys (&map)`／`values (&map)` | 内部走査順序に従った `[(K * V)]`、`[K]`、`[V]` の配列を生成（複製される型に `Copy` 制約を要求） |
-| `fold folder initial (&map)`／`iter (&map)` | `folder` の型は `'state -> ref K -> ref V -> 'state`、`iter` は `Seq<(ref K * ref V)>` を返却（テーブル破損を防ぐためキーの排他借用は提供されない） |
+| `to_array (ref map)`／`keys (ref map)`／`values (ref map)` | 内部走査順序に従った `[(K * V)]`、`[K]`、`[V]` の配列を生成（複製される型に `Copy` 制約を要求） |
+| `fold folder initial (ref map)`／`iter (ref map)` | `folder` の型は `'state -> ref K -> ref V -> 'state`、`iter` は具体 `Iterator` レコード `HashMap.Iter<K, V> { r }` を返却（`Seq` が必要な場合は `Seq.of_iter` を使用。テーブル破損を防ぐためキーの排他借用は提供されない） |
 | `with_seed seed`／`with_cap_seed count seed` | 指定された `seed: i64u` でハッシュ計算を鍵付けしたマップを生成（後述の [seed と HashDoS](#seed-と-hashdos) 参照） |
 | `randomized ()`／`try_randomized ()` | OS の暗号論的乱数によって安全にシード鍵付けされたマップを生成する `IO` アクション（[seed と HashDoS](#seed-と-hashdos) 参照） |
-| `longest_probe (&map)` | 理想のハッシュ位置から最も遠いエントリまでの最大探査距離（空マップでは 0、内部診断用） |
+| `longest_probe (ref map)` | 理想のハッシュ位置から最も遠いエントリまでの最大探査距離（空マップでは 0、内部診断用） |
 | `sip13 key0 key1 word` | `i64u` の 1 ワードに対する SipHash-1-3 を計算して返す純粋関数（シード付きマップが内部で使用するアルゴリズムと同一） |
 
-`HashSet` モジュールも同様に、`empty()`、`with_cap`、`len`、`is_empty`、`insert key set`、`insert_mut key (ref mut set)`（新規追加時 `true`・既存時 `false`）、`remove`、`remove_mut (ref key) (ref mut set)`（削除時 `true`）、`clear_mut (ref mut set)`、`reserve_mut additional (ref mut set)`、`contains key (&set)`、`remove_ref`、`contains_ref`、`to_array`、`fold`、`iter`、`with_seed`、`with_cap_seed`、`randomized`、`try_randomized`、`longest_probe` を備えており、動作契約は `HashMap` と完全に同一です（`fold` のコールバックシグネチャは `'state -> ref K -> 'state`、`iter` は `Seq<ref K>`、`to_array` は `[K]` を返します）。
+`HashSet` モジュールも同様に、`empty()`、`with_cap`、`len`、`is_empty`、`insert key set`、`insert_mut key (ref mut set)`（新規追加時 `true`・既存時 `false`）、`remove`、`remove_mut (ref key) (ref mut set)`（削除時 `true`）、`clear_mut (ref mut set)`、`reserve_mut additional (ref mut set)`、`contains key (ref set)`、`remove_ref`、`contains_ref`、`to_array`、`fold`、`iter`、`with_seed`、`with_cap_seed`、`randomized`、`try_randomized`、`longest_probe` を備えており、動作契約は `HashMap` と完全に同一です（`fold` のコールバックシグネチャは `'state -> ref K -> 'state`、`iter` は具体 `Iterator` レコード `HashSet.Iter<K> { r }`（`Seq` が必要な場合は `Seq.of_iter` を使用）、`to_array` は `[K]` を返します）。
 所有権の管理規則は `Map` と同一です。`insert` や `remove` によって消費されたマップ変数を再利用しようとするとコンパイルエラー `E1012`、`at` による借用参照の生存中にマップ自身を更新・移動しようとすると `E1014`、`at` で得た参照を関数の外側へ返却しようとすると `E1013` エラーとなります。また、キー型に `Hash` または `Eq` インスタンスが定義されていない場合、ならびに `get`、`keys`、`values`、`to_array` において対象型に `Copy` 制約が満たされていない場合は `E1005` エラーとなります。
 
 #### 反復順序
@@ -5032,22 +5031,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-なお、メモリ領域の縮小（`shrink_to_fit`）、集合演算（`union`、`intersect`、`difference`）、`singleton`、`pop`、`retain`、スレッドセーフな並行 HashMap、値の排他借用参照を返すイテレータ、および SIMD 命令を活用したグループ探査機能は現時点で未実装です（`Hash.hash` の出力形式自体は変更されません）。
-`with_seed seed` のmapは、`Hash.hash` の結果を、seed から作った 128 bit の鍵（SplitMix64 の出力二つ）の SipHash-1-3 で混合します。同じ 600 個のキーでの `longest_probe` は、200 個の seed（0〜199）で 2 から 13 でした（実測値で、上限の保証ではありません）。
-これは部分的な防御にすぎません。`Hash.hash` の 64 bit 全体が衝突するキーは seed があっても衝突し（FNV-1a は鍵付きではありません）、seed を攻撃者が予測できないことも前提です。信頼できない入力をキーにするなら、順序付きの `Map`／`Set` を使うか、`randomized` の seed を使ったうえでこの限界を考慮してください。
-seed は反復順序に影響せず、seed 付きのmapの順序は同じ操作列の seed なしと同じです。
-
-`randomized ()`／`try_randomized ()` は OS の乱数（`Random.next_u64`）から seed を作る `IO` アクションで、OS API です。native と `--wasm-host wasi` で使え、既定の wasm32 では `E2000` です。`randomized` は seed を得られないとトラップし、`try_randomized` は `Result<..., Os.Error>` で返します。どちらも、seed を得られなかったときに固定の seed へ黙って切り替えることはしません。既定の wasm32 では、ホストが選んだ seed を `with_seed` に渡してください。
-
-```text
-def main :: unit -> i32 = \() ->
-    let! made = HashMap.randomized ()
-    let filled: HashMap<string, i64> = HashMap.insert "a" 1 made
-    do! IO.puts (str (HashMap.len (ref filled)))
-    0
-```
-
-なお、メモリ領域の縮小（`shrink_to_fit`）、集合演算（`union`、`intersect`、`difference`）、`singleton`、`pop`、`retain`、スレッドセーフな並行 HashMap、値の排他借用参照を返すイテレータ、および SIMD 命令を活用したグループ探査機能は現時点で未実装です（`Hash.hash` の出力形式自体は変更されません）。
+なお、メモリ領域の縮小（`shrink_to_fit`）、集合演算（`union`、`intersect`、`difference`）、`singleton`、`pop`、`retain`、値の排他借用参照を返すイテレータ、および SIMD 命令を活用したグループ探査機能は現時点で未実装です（並行利用には [SyncMap](#同期の型tz06) を使用してください。`Hash.hash` の出力形式自体は変更されません）。
 
 ### PriorityQueue
 
@@ -5055,7 +5039,7 @@ def main :: unit -> i32 = \() ->
 `PriorityQueue<'element, 'priority>` は常に非 Copy のオペークな標準レコードであり、外部からの構築・フィールド参照・パターン分解・更新構文は `E1022`、公開 ABI への export は `E1008` です。モジュール名 `PriorityQueue` は予約済み（`E1011`）です。
 
 - **順序規則**: `Ord<'priority>` に基づく最小値優先（min-heap）です。`NaN` など自己等価性を満たさない優先度は `Vec.sort` および `.NET` と同じくすべての有限・無限値より先に整列し、無限ループや範囲外アクセスを起こしません。
-- **構築と検査**: `empty`（$O(1)$・確保なし）、`with_cap`（負数はトラップ）、`of_array`・`of_seq`（Floyd のボトムアップ法による $O(n)$ 構築）、`len`・`cap`・`is_empty`・`peek`（先頭要素と優先度の共有借用 `Maybe<(ref 'element * ref 'priority)>`）・`iter`（内部配列順の未整列反復 `Seq<(ref 'element * ref 'priority)>`）。
+- **構築と検査**: `empty`（$O(1)$・確保なし）、`with_cap`（負数はトラップ）、`of_array`・`of_seq`（Floyd のボトムアップ法による $O(n)$ 構築）、`len`・`cap`・`is_empty`・`peek`（先頭要素と優先度の共有借用 `Maybe<(ref 'element * ref 'priority)>`）・`iter`（内部配列順の未整列反復 `PriorityQueue.Iter<'element, 'priority> { r }`。`Seq` が必要な場合は `Seq.of_iter` を使用）。
 - **所有渡し版とインプレース版**:
   - 所有渡し版（`push`・`pop`・`pop_push`・`push_pop`・`clear`・`grow`・`shrink`）は非 `Copy` 型やユーザー `Drop` 型を含む任意の `'element`・`'priority` で動作します。`push`・`pop`・`pop_push` は冗長な `Vec.truncate` を省き、フル 4 子内部ノードに対する 2 段トーナメント比較で最小子を選択します。`pop_push` および `push_pop` は単一の `sift_down` のみで先頭置換を完了し、非空時は再確保を行いません（`push_pop` は空または新要素が最小以下のとき即座に返却します）。`clear` は要素を解放しつつ内部バッファ容量を保持します。
   - 排他参照版（`push_mut`・`clear_mut` は任意型、`pop_mut`・`pop_push_mut`・`push_pop_mut`・`grow_mut` は `Copy` 型を対象）は、フル 4 子 2 段トーナメント比較と単一代入の hole sifting によりバッファ容量を保持したまま再確保ゼロで反復利用できます（`clear_mut` も容量を保持します）。
@@ -5065,7 +5049,7 @@ def main :: unit -> i32 = \() ->
 `SmallBytes` および `SmallVec<'a, const N: i64>` は、短いバイト列や少数の要素列を値自身の固定長配列領域にヒープ確保ゼロでインライン保持し、容量を超過した時点で自動的にヒープの `Vec` へ移行（spill）する opt-in 標準コンテナです（C18。標準ライブラリ規約 D-59 に従って対象コンテナを最後の引数に取ります）。どちらも常に非 Copy のオペークな標準レコードであり、外部からの構築・フィールド参照・パターン分解・更新構文は `E1022`、公開 ABI への export は `E1008`、モジュール名 `SmallBytes`・`SmallVec` は予約済み（`E1011`）です。
 
 - **`SmallBytes`**: 0〜30 バイト（`SmallBytes.inline_cap()`）までを内部固定長配列 `[ubyte; 30]` にヒープ確保 0 回で保持し、31 バイト以上で `Vec<ubyte>` へ移行します。構築（`empty`・`of_slice`・`of`・`of_utf8`）、検査（`len`・`cap`・`is_empty`・`is_inline`・`as_slice`・`get`・`at`・`clone`・`to_array`・`to_utf8`）、更新（`push`・`push_mut`・`extend_slice`・`pop`・`pop_mut`・`set`・`set_mut`・`clear`・`clear_mut`）および `Eq`・`Ord`・`Hash`・`Display`・`Default` インスタンスを提供します。`as_slice` はコピー・確保なしで連続する `ref [ubyte]` を返し、インライン状態とヒープ移行後で同一のバイト列であれば `Eq`・`Ord`・`Hash`・`Display` が完全に一致します。
-- **`SmallVec<'a, const N: i64>`**: 長さパラメーター `N`（$0 \le N \le 1024$）個までの `Copy` 要素を `[ 'a; N ]` にヒープ確保 0 回でインライン保持し、超過時は `Vec<'a>` へ移行します。構築（`empty`・`with_fill`・`of_slice`・`of_array`）、検査（`len`・`cap`・`inline_cap`・`is_empty`・`is_inline`・`as_slice`・`get`・`at`・`iter`・`clone`・`to_array`）、更新（`push`・`push_mut`・`extend_slice`・`pop`・`pop_mut`・`set`・`set_mut`・`clear`・`clear_mut`）および `Eq`・`Ord`・`Hash`・`Display`・`Default` インスタンスを提供します。`Default` を持たない `Copy` 型には `with_fill` を使用できます。
+- **`SmallVec<'a, const N: i64>`**: 長さパラメーター `N`（$0 \le N \le 65536$、かつ型レイアウト全体が 64 KiB 以内）個までの `Copy` 要素を `[ 'a; N ]` にヒープ確保 0 回でインライン保持し、超過時は `Vec<'a>` へ移行します。構築（`empty`・`with_fill`・`of_slice`・`of_array`）、検査（`len`・`cap`・`inline_cap`・`is_empty`・`is_inline`・`as_slice`・`get`・`at`・`iter`・`clone`・`to_array`）、更新（`push`・`push_mut`・`extend_slice`・`pop`・`pop_mut`・`set`・`set_mut`・`clear`・`clear_mut`）および `Eq`・`Ord`・`Hash`・`Display`・`Default` インスタンスを提供します。`Default` を持たない `Copy` 型には `with_fill` を使用できます。
 
 ### Arena
 
@@ -5103,7 +5087,7 @@ na.value + nb.value
 | `Arena.remove_owned handle arena` | `own Arena.Handle<'a> -> own Arena<'a> -> (Arena<'a> * Maybe<'a>)` | $O(1)$ | 無変更の arena と `None` |
 | `Arena.update handle change arena` | `own Arena.Handle<'a> -> own ('a -> 'a) -> ref mut Arena<'a> -> unit` | $O(1)$ ＋ `change` | トラップ（`change` 未呼出） |
 | `Arena.update_owned handle change arena` | `own Arena.Handle<'a> -> own ('a -> 'a) -> own Arena<'a> -> Arena<'a>` | $O(1)$ ＋ `change` | トラップ（`change` 未呼出） |
-| `Arena.iter arena` | `ref Arena<'a> -> Seq<(Arena.Handle<'a> * ref 'a)>` | 全体で $O(n)$ | – |
+| `Arena.iter arena` | `ref Arena<'a> -> Arena.Iter<'a> { r }`（`Seq` が必要な場合は `Seq.of_iter` を使用） | 全体で $O(n)$ | – |
 
 ハンドルが有効なのは、同じ arena の中で、`insert`（または `reserve` したハンドルへの `put`）完了後から `remove` されるまでの間だけです。`update`・`update_owned` は同じハンドルを有効なまま保ちます。
 無効とは、ハンドルの arena ID が arena と異なる、添字が slot の範囲外、または slot の世代がハンドルの世代と異なる（削除済み・退役済み・別の値に再利用済み）ことです。`reserve` 直後で `put` 未完了の予約中 slot（内部表現 `position == -2`）は `values`・`owners` に要素を持たず、`contains` は `false`、`get`・`get_mut`・`remove`・`remove_owned` は無変更で `None`、`at`・`at_mut`・`update`・`update_owned` は未初期化メモリを参照せず即座にトラップします。予約したまま `put` せずに `Arena` が解放された場合も、`values` には初期化済み要素のみが密に格納されているため安全に解放されます。
@@ -5337,7 +5321,7 @@ Go の `context`（取り消しと期限）と `golang.org/x/sync/errgroup` に�
 ### Regex
 
 `Regex` は線形時間の正規表現です。`Regex.compile :: ref string -> Result<Regex, Regex.Error>` がパターン（常に `string`）を Pike VM 命令列（捕捉付きの Thompson NFA）と、AST から抽出した SIMD プレフィルタおよび UTF-8 バイトレベル NFA／DFA（状態上限付き、超過時は Pike VM へ自動フォールバック）にコンパイルします。
-後戻りをしないため、信頼できないパターンや入力でも指数時間の照合は発生しません。1 回の探索（`is_match`・`find`・`find_at`・`captures`）の最悪時間計算量は $O(\text{命令数} \times \text{入力のスカラー数})$ であり、通常のパターンでは SIMD プレフィルタとバイト DFA により高速に走査します。
+後戻りをしないため、信頼できないパターンや入力でも指数時間の照合は発生しません。1 回の探索（`is_match`・`find`・`find_at`・`captures`）の最悪時間計算量は $O(\text{命令数} \times \text{入力のスカラー数})$ であり、通常のパターンでは SIMD プレフィルタとバイト DFA により高速に走査します。`find_all`・`replace_all`・`split` と反復子（`find_iter` など）は一致ごとに探索を繰り返すので、入力のスカラー数を $n$ として、最悪 $O(\text{命令数} \times n^2)$ です。
 `captures`・`captures_utf8`・`captures_bytes` およびグループ参照（`${1}` 等）を含む `replace_all`・`replace_all_utf8` も、まず高速経路で全体一致区間 `[start, end)` を特定してから、その区間に対してのみアンカー付き Pike VM を実行します。
 
 ```text
@@ -5374,7 +5358,7 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 
 標準ライブラリの関数は、その関数が読む・変換する・更新する値（対象）を、最後の引数に取ります。対象は、コレクション（`Array`・`List`・`Vec`・`Map`・`Set`・`HashMap`・`HashSet`・`Arena`・`Seq`・`Iter`・`Gen`）、`Bytes` のバイト列、文字列（`String`・`Utf8String`・`Unicode`、`Regex` の検索対象）、`Maybe`・`Result`・`IO` の値、`Matrix`・`MatrixView`・`Tensor` の view、`Json` の値・ライタ・リーダです。キー、添字、個数、位置、コールバック、区切りのようなほかの引数は、F# または .NET の順のまま、対象の前に並べます（`Map.insert key value map`、`String.sub first count text`、`Maybe.bind f maybe`、`Regex.find_at re start text`）。これで、パイプ `xs |> M.f a` と合成 `M.f a >> M.g b`（`\v -> g (f v)` に展開されます）が、どのモジュールでも同じ形で書けます。`Map`・`Set`・`Option`・`Result` の関数と `String.replicate` に当たる `String.repeat` は、F# と同じ順序です。
 
-- 対象を複数取る関数（`append`・`zip`・`union`・`mul`）は F# の順に並べ、最後の対象が最後の引数です。一方だけを書き換える関数は、書き換えられる方が最後です（`MatrixView.copy_from source target`）。
+- 対象を複数取る関数（`append`・`zip`・`union`・`mul`）は F# の順に並べ、最後の対象が最後の引数です。一方だけを書き換える関数は、書き換えられる方が最後です（`MatrixView.copy_from source target`）。`Vec.append other values` は `values` の末尾へ `other` をつなぐ関数なので、延ばす `values` が最後です。`a |> Vec.append b` は `a`、`b` の順、直接書いた `Vec.append a b` は `b`、`a` の順になります。
 - 対象を持たない関数（`empty`・`init`・`of_array`・`parse` など）は、この規則の外です。借用版の関数（`get_ref`・`foldr` など）は、値渡し版と同じ順序です。
 - 対象は最後に移動または借用されるので、それより前の引数の式は対象を読めます（`Array.write 0 (v[1] * 10) v`）。パイプは対象を先に借りるので、`v |> Array.write 0 (v[1] * 10)` は `E1014` です。
 - `Regex.replace_all` は `re replacement text` の順です。置換文字列とテキストはどちらも `ref string` なので、取り違えても型検査を通ります。`String.replace needle replacement text` も、3 つとも `ref string` です。
@@ -5418,7 +5402,7 @@ F# にはない `cons`（式の `x :: xs` に当たります）と `copy` も提
 `distinct`、`distinct_by`、`except`、`count_by`、`group_by` はハッシュ表を使い、F# と同じく NaN を 1 つの値として扱います（`HashMap` のキーが自分自身と等しくないときのトラップは、これらの関数では起きません）。自分自身と等しくないキー（NaN、または NaN を含むタプルやレコード）は `Hash.hash` が同じものを同じキーとし、NaN はすべて 1 つのキー、`(0, nan)` と `(1, nan)` は別のキーです。キーは最初に現れた順に並びます。
 `sum` および `product` は数値型専用の集約関数であり、空コレクションに対してはそれぞれ 0 または 1 を返し、浮動小数点数に対しても左から右への厳格な逐次加算・乗算を実行します。整数の `sum`、`sum_by`、`product` は言語の整数演算と同じく桁あふれで折り返し、トラップしません（F# の `sum` と `sum_by` は桁あふれを検査して例外にします）。
 `min` および `max` は、比較によって値の改善が認められた場合にのみ最良値を更新するため、同値の要素、符号付きゼロ（`+0` と `-0`）、および先頭に現れた NaN の順序関係が忠実に維持されます。空のコレクションでは `min`、`max`、`reduce`、`average` などがトラップします。
-`sort`、`rsort`、`sort_by`、`rsort_by`、`sort_with` は新しい配列を返し、`sort_mut`、`sort_by_mut`、`sort_with_mut` は排他スライスをその場で整列します。いずれも安定ソート（同値キーの入力順を保持）であり、`Array`／`List`／`Vec` の整列と `sort_by_mut`／`sort_with_mut` は長さ 16 の小ランに対する安定挿入ソート前処理ののち幅 16, 32, 64, ... のボトムアップ安定マージソートを実行します（`sort_mut` は作業領域なしの幅 1, 2, 4, ... 回転マージ、`sort_by_mut` と `sort_with_mut` は一時配列を使います）。
+`sort`、`rsort`、`sort_by`、`rsort_by`、`sort_with` は新しい配列を返し、`sort_mut`、`sort_by_mut`、`sort_with_mut` は排他スライスをその場で整列します。いずれも安定ソート（同値キーの入力順を保持）です。`Array.sort_mut`・`Vec.sort`・`Vec.sort_range`・`Vec.sort_withr`・`Vec.sort_range_withr` は長さ 20 要素のブロック単位で安定挿入ソートを行ったうえで回転マージ（in-place merge）を行い、作業領域を確保しません。一方、`Array.sort`・`Array.rsort`・`Array.sort_with`・`Array.sort_with_mut`・`Vec.sort_with`・`Vec.sort_range_with`（およびキー配列も確保する `Array.sort_by`・`Array.rsort_by`・`Array.sort_by_mut`）は長さ 16 要素ランの安定挿入ソートとボトムアップマージを用い、入力配列の複製と同サイズの作業配列を確保します。
 `sort_with` の比較関数（comparator）は左右の要素を値で受け取り、負・ゼロ・正の `i64` 値を返します（各比較で左右の要素を 1 回ずつ受け取り、同値の場合は入力順を維持します）。`sort_by`・`rsort_by`・`sort_by_mut` はキー `f x` を各要素につき 1 回だけ計算して、キーの `Ord` で整列します。自分自身と等しくないキー（NaN、および NaN を含むタプルやレコード）は、昇順でも降順でも最後に、入力の順のまま置かれます。
 `f32` および `f64` においては、`sort`、`rsort`、`sort_with`（と `sort_with_mut`）で、比較関数呼び出し後に非数 NaN が通常の数値の後方に整列配置され、NaN 同士の元の入力順序や、デフォルト比較における符号付きゼロの入力順序が安定ソートとして保持されます。`f16`、`f128`、`decimal` の NaN と、`sort_mut` には、この特別扱いはありません。
 `bsearch` は同一の順序関係であらかじめ整列済みのコレクションを入力として要求し、重複要素が存在する場合は先頭の一致インデックスを返します。`Array.bsearch` で NaN（および自分自身と等しくない値）を探索した場合は `None` を返します。
@@ -6122,11 +6106,11 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | 12 | `*`、`/`、`%`（乗算・除算・剰余） |
 | 13 | `**`（べき乗・右結合） |
 | 14 | 数値型キャスト `as Type` |
-| 15 | 単項演算子 `-`、`+`、`!`、`~`、`~~~`、`ref`、`ref mut`、`deref`、`&`、`&mut`、`*` |
+| 15 | 単項演算子 `-`、`+`、`!`、`~`、`~~~`、`ref`、`ref mut`、`deref`（記号形式の `&`、`&mut`、`*` は `E0004`） |
 | 16 | 関数呼び出し、`.field` プロパティアクセス、`[index]` 添字インデックスアクセス、`?.field`・`?[key]` オプショナルチェイニング、`@[container]`・`?@[container]` 後置ルックアップ |
 
-`ref`、`ref mut`、`deref`、ならびに関数引数位置に置かれた `&`、`&mut`、`*` のオペランドは、単一の構文項（順位 16 の後置演算子を含む）として扱われます。
-引数位置における `&` や `*` を二項演算子として意図して記述する場合は、必ず両側に空白を置くか、空白を挟まずに密着させて記述してください（例: `a * b` または `a*b`）。
+`ref`、`ref mut`、`deref` のオペランドは、単一の構文項（順位 16 の後置演算子を含む）として扱われます。
+二項演算子の `&` や `*` は両側に空白を置くか、空白を挟まずに密着させて記述してください（例: `a * b` または `a*b`）。
 
 - 単項プラス `+x` は数値オペランドをそのまま返却します。単項演算子はべき乗 `**` よりも強く結合するため、例えば `-2 ** 2` は `(-2) ** 2` として解釈され、結果は `4` となります。
 - `**` はべき乗演算子であり、右結合であるため `2 ** 3 ** 2` は `2 ** (3 ** 2) = 2 ** 9 = 512` と計算されます。整数型（指数も同一型）、`f32`、`f64`、および `bigint` に対して使用可能であり、組み込み型クラス `Pow` に対応します。
@@ -6188,7 +6172,7 @@ let logical = Bits.ushr (-8) 28           // 15
 なお、各符号付き整数型の最小値（例: `i32` における `-2147483648`）も単一の負数リテラルとして安全に記述可能です。
 2 進浮動小数点リテラルは目的のビット幅へと直接丸められ、中間表現として `f64` を経由して `f128` の精度が劣化するような事故は発生しません。
 
-- 整数に対する `+`、`-`、`*`、`**`、単項負符号、およびビット演算は、指定されたビット幅のモジュロ算術に従って安全に折り返します。コンパイラは、オーバーフローしないと範囲から証明できた演算にだけ LLVM の `nsw`／`nuw` を書けますが（`TSUZURI_RANGE_FLAGS=proven`、既定は書かない）、値は変わりません。一方、`@checked` アノテーションが付与されたスコープ内における加減乗算および単項負符号は、オーバーフロー時にビット折り返しを行わず `OverflowException` を安全に送出します（[検査付き算術と例外](#検査付き算術と例外) 参照）。 <!-- rule: NUM-002 --> <!-- rule: NUM-003 --> <!-- rule: NUM-004 --> <!-- rule: NUM-005 -->
+- 整数に対する `+`、`-`、`*`、`**`、単項負符号、およびビット演算は、指定されたビット幅のモジュロ算術に従って安全に折り返します。コンパイラは、オーバーフローしないと範囲から証明できた演算にだけ LLVM の `nsw`／`nuw` を書きますが（既定の `TSUZURI_RANGE_FLAGS=proven`。`off` と `audit` は書きません）、値は変わりません。一方、`@checked` アノテーションが付与されたスコープ内における加減乗算および単項負符号は、オーバーフロー時にビット折り返しを行わず `OverflowException` を安全に送出します（[検査付き算術と例外](#検査付き算術と例外) 参照）。 <!-- rule: NUM-002 --> <!-- rule: NUM-003 --> <!-- rule: NUM-004 --> <!-- rule: NUM-005 -->
 - 単項負符号 `-` は符号付き整数型および浮動小数点型に対して使用可能です（符号なし整数型に対する単項負符号の適用はコンパイルエラーとなります）。
 - 整数の除算演算子 `/` はゼロ方向への切り捨て除算（truncate）を行い、剰余演算子 `%` は被除数と同符号の剰余を計算します。 <!-- rule: NUM-006 --> <!-- rule: NUM-007 -->
 - 整数におけるゼロ除算、ならびに符号付き整数型の最小値を `-1` で除算または剰余計算する操作は、整数のオーバーフローを防ぐため安全に言語トラップが発生します。 <!-- rule: NUM-008 --> <!-- rule: NUM-009 --> <!-- rule: NUM-010 -->
@@ -6228,7 +6212,7 @@ CPU の専用拡張命令や SIMD 命令の活用は純粋にコンパイラ内�
   - `as` キャストは実数値ベースの変換を行い、縮小スケール時は最近接偶数丸め、整数への変換時はゼロ方向切り捨て、表現範囲外は最小値／最大値へ飽和、`NaN` は `0` となります。
   - `Display`（`str`）はスケール桁数 $S$ を保持した 10 進文字列（例: `fix64<2>` の `1.2` は `"1.20"`）を出力し、補間書式指定（`f`・`e`・精度・`+`）、`Parse`、`Hash`、`const`／`const def` コンパイル時評価、`Json`（`f64` 非経由の厳密 10 進数値トークン往復）、`Monoids.Sum`／`MaxOf`／`MinOf`、`Tensor`（インメモリ多次元配列）、および `tsuzuri prove`（加減算・比較のビットベクタ検証）に対応します。
   - 公開 C／WASM ABI（`export def`／`extern def`）やスケールメタデータを持たない外部バイナリ形式（`TensorCodec` の `.npy`／Safetensors）では、異なるスケール間の暗黙混同を防止するため直接公開・暗黙変換せず（ABI は `E1008`）、`Fixed.to_raw`／`Fixed.from_raw` で明示的に `i64`／`i128` へ変換して受け渡します。
-- **`std::Fixed` モジュール（opt-in）**: `from_raw`・`to_raw`・`scale`、1 ulp の丸めも許容しない `div_exact`・`mul_exact`・`rescale_exact`（非ゼロ端数・ゼロ除算・オーバーフロー時は `Maybe.None`）、明示丸め `rescale_round_even`・`rescale_trunc`・`mul_trunc`・`div_trunc`、検査／飽和／折り返し算術 `checked_add`・`checked_sub`・`checked_mul`・`checked_div`・`checked_neg`・`saturating_add`・`saturating_sub`・`saturating_mul`・`wrapping_add`・`wrapping_sub`、および `abs`・`min`・`max`・`clamp`・`floor`・`ceil`・`trunc`・`round`・`round_even` を提供します。`floor`・`ceil`・`round`・`round_even`・`mul_trunc`・`div_trunc` で丸め後の結果が $W$-bit の表現範囲を超過したときは、`*`・`/` と同様に $2^W$ モジュロ折り返しとなり、全引数を渡す直接の呼び出し（`|>` パイプを含む）に対して `@checked` スコープ内では `OverflowException` が送出され、`--overflow-report`／`tsuzuri test` では式の先頭位置が検出報告されます（報告の演算名はそれぞれ `floor`・`ceil`・`round`・`round_even`・`mul`・`div`、`div_trunc` のゼロ除算は `IntegerDivisionByZero` でトラップします。関数値として間接的に渡された呼び出しや `abs` の最小値折り返しは対象外です）。
+- **`std::Fixed` モジュール（opt-in）**: `from_raw`・`to_raw`・`scale`、1 ulp の丸めも許容しない `div_exact`・`mul_exact`・`rescale_exact`（非ゼロ端数・ゼロ除算・オーバーフロー時は `Maybe.None`）、明示丸め `rescale_round_even`・`rescale_trunc`・`mul_trunc`・`div_trunc`、検査／飽和／折り返し算術 `checked_add`・`checked_sub`・`checked_mul`・`checked_div`・`checked_neg`・`saturating_add`・`saturating_sub`・`saturating_mul`・`wrapping_add`・`wrapping_sub`、および `abs`・`min`・`max`・`clamp`・`floor`・`ceil`・`trunc`・`round`・`round_even` を提供します。`Fixed.clamp low high value` は引数を**下限・上限・値**の順で受け取り（値・下限・上限の `Int.clamp`・`Math.clamp` とは異なり、D-59 の主語末尾順に従います）、`low > high` の場合は数値ランタイムトラップ（`numeric runtime trap`）を発生させます。`floor`・`ceil`・`round`・`round_even`・`mul_trunc`・`div_trunc` で丸め後の結果が $W$-bit の表現範囲を超過したときは、`*`・`/` と同様に $2^W$ モジュロ折り返しとなり、全引数を渡す直接の呼び出し（`|>` パイプを含む）に対して `@checked` スコープ内では `OverflowException` が送出され、`--overflow-report`／`tsuzuri test` では式の先頭位置が検出報告されます（報告の演算名はそれぞれ `floor`・`ceil`・`round`・`round_even`・`mul`・`div`、`div_trunc` のゼロ除算は `IntegerDivisionByZero` でトラップします。関数値として間接的に渡された呼び出しや `abs` の最小値折り返しは対象外です）。
 
 ### 固定幅有理数プリミティブ型（`r64`・`r128`）と `Rational` モジュール
 
@@ -6309,37 +6293,41 @@ CPU の専用拡張命令や SIMD 命令の活用は純粋にコンパイラ内�
 
 | 提供 API | 型シグネチャ |
 |---|---|
-| `sqrt`、`floor`、`ceil`、`trunc`、`round`、`round_even`、`abs` | `'a -> 'a` |
+| `sqrt`、`floor`、`ceil`、`trunc`、`round`、`round_even`、`abs`、`sign` | `'a -> 'a` |
 | `min`、`max`、`copysign` | `'a -> 'a -> 'a` |
 | `clamp` | `'a -> 'a -> 'a -> 'a`（値・下限値・上限値） |
 | `fma` | `'a -> 'a -> 'a -> 'a`（乗数・被乗数・加数、単一丸め融合積和） |
-| `is_nan`、`is_infinite`、`is_finite` | `'a -> bool` |
+| `is_nan`、`is_infinite`、`is_finite`、`signbit` | `'a -> bool` |
 | `pi`、`e` | 引数を取らずに対象型の定数を返す関数値（`Math.pi()` のように呼び出す） |
 
 平方根 `sqrt` は対象の型へと正確に最近接偶数丸めを行い、負の有限値および負の無限大に対しては NaN、`sqrt(-0)` に対しては `-0` を返します。
 `floor` は負の無限大方向（切り捨て）、`ceil` は正の無限大方向（切り上げ）、`trunc` はゼロ方向、`round` はちょうど中間の値をゼロから離れる方向（四捨五入）、
 `round_even` は中間の値を最も近い偶数方向へと丸めます（丸め結果が 0 となる場合は元の符号ビットを忠実に保持します）。
-`abs` は符号ビットをクリアし、`copysign` は第 1 引数の絶対値に対して第 2 引数の符号ビットを付与した値を返します。
+`abs` は符号ビットをクリアし、`sign` は負値なら `-1`、ゼロなら同符号の `0`、正値なら `+1`、NaN なら NaN を返します。`signbit` は符号ビットが立っている場合に `true`（`-0.0` でも `true`）を返します。`copysign` は第 1 引数の絶対値に対して第 2 引数の符号ビットを付与した値を返します。
 `min` および `max` は NaN を伝播し、異符号のゼロ同士に対してはそれぞれ `-0` および `+0` を返します。
 `clamp x low high` は `low <= high` が `false` である場合は NaN を返し、それ以外は $\min(\max(x, low), high)$ を計算します。
 数学定数 `pi` および `e` は、十分な精度の 10 進定数データから目的の浮動小数点形式へと 1 回だけ正確に丸められます（引数を伴わない `Math.pi` は定数値ではなく関数ポインタ値となります）。
 
-以下の高度な超越関数群は、`Elementary<'a>` 型クラス制約を通じて `f32` および `f64` に対して提供されています。
+以下の高度な超越関数・分解・剰余関数群は、`Elementary<'a>` 型クラス制約を通じて `f32` および `f64` に対して提供されています（いずれも定義域外やゼロ除算等の例外条件は IEEE 754 どおり NaN または `±inf` を返し、言語トラップは発生しません）。
 
 | 提供 API | 型シグネチャ |
 |---|---|
-| `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`exp`、`exp2`、`log`、`log2`、`log10`、`cbrt` | `'a -> 'a` |
-| `atan2`、`pow`、`hypot` | `'a -> 'a -> 'a`（`atan2` は $y$、$x$ の順序） |
+| `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`sinh`、`cosh`、`tanh`、`asinh`、`acosh`、`atanh`、`sinc`、`degrees`、`radians`、`exp`、`exp2`、`expm1`、`log`、`log2`、`log10`、`log1p`、`cbrt` | `'a -> 'a` |
+| `atan2`、`pow`、`hypot`、`logaddexp`、`logaddexp2`、`fmod`、`floor_div`、`floor_mod`、`ieee_remainder`、`nextafter` | `'a -> 'a -> 'a`（`atan2` は $y$、$x$ の順序） |
+| `modf` | `'a -> ('a * 'a)`（`(小数部, 整数部)` への分解） |
+| `frexp` | `'a -> ('a * i32)`（$x = m \cdot 2^e$ の `(仮数 m, 指数 e)` への分解） |
+| `ldexp` | `'a -> i32 -> 'a`（$x \cdot 2^{\text{exp}}$ の計算） |
 
 精度契約として、最終計算結果の誤差は 1 ulp（Unit in the Last Place）以内に抑えられます（正確丸めとは区別されます）。ただし、`logaddexp` と `logaddexp2` の誤差上限は「結果の 1 ulp と $2^{-59}$ の大きい方」です（結果の絶対値が `f64` で $2^{-7}$ 以上、`f32` で $2^{-36}$ 以上なら 1 ulp 以内）。非 NaN の計算結果は、ネイティブと WASM、`-O0` と `-O3` の最適化レベルの相違によらず、完全に同一のビット列となることが保証されます。
 ホスト OS の C 言語 `libm` には一切依存せず、同梱の musl libc 1.2.5 実装に加え、1 ulp 以内（`logaddexp`・`logaddexp2` は上記上限以内）へ精度を高めた独自の `f64 atan2`・`f32 atan2`・双曲線／逆双曲線関数・`sinc`・`logaddexp`／`logaddexp2` ルーチンが使用されます（コンパイラによる `fast-math`、式の再結合、および暗黙の FMA は厳格に無効化されています）。
 なお、`f16`、`f128`、および decimal 型に対する超越関数呼び出しはコンパイルエラー `E1005` として安全に拒否され、精度の低い `f64` 近似計算へ勝手に置き換えられることはありません。
 
-- 三角関数に対する無限大の入力、`asin` および `acos` に対する定義域外の入力、および対数関数に対する負数の入力は NaN となります（対数関数に対する $\pm 0$ の入力は負の無限大 $-\infty$ を返します）。
-- `sin`、`tan`、`asin`、`atan`、`cbrt` に対する $\pm 0$ は符号を忠実に保持し、`exp` および `exp2` に対する負の無限大は `+0`、正の無限大は正の無限大を返します。
+- 三角関数に対する無限大の入力、`asin` および `acos` に対する `[-1, 1]` 外の入力、`acosh` に対する `x < 1` の入力、`atanh` に対する `|x| > 1` の入力（`atanh(±1)` は `±inf`）、`log`・`log2`・`log10` に対する負数の入力は NaN となります（`log`・`log2`・`log10` に対する $\pm 0$ の入力は負の無限大 $-\infty$ を返します）。`log1p` は `x < -1` で NaN、`x == -1` で `-inf` を返し、$\pm 0$ は次項のとおり符号を保持します。
+- `sin`、`tan`、`asin`、`atan`、`sinh`、`tanh`、`asinh`、`atanh`、`expm1`、`log1p`、`cbrt` に対する $\pm 0$ は符号を忠実に保持します。`cosh(±0)`・`sinc(±0)` は `1`（`sinc(±inf)` は `0`）、`degrees`／`radians` はラジアン⇔度変換、`exp`・`exp2` に対する負の無限大は `+0`、正の無限大は正の無限大を返します。`logaddexp`／`logaddexp2` は中間オーバーフローを防いで $\ln(e^x + e^y)$・$\log_2(2^x + 2^y)$ を計算します。
 - `atan2` は符号付きゼロおよび幾何学的な象限を厳密に保持します（$\text{atan2}(\pm 0, \text{負数})$ は $\pm \pi$、$\text{atan2}(\pm 0, \text{正数})$ は $\pm 0$ を返します）。
 - $\text{pow}(x, \pm 0)$、$\text{pow}(1, \text{NaN})$、および $\text{pow}(-1, \pm\infty)$ は規格どおり厳密に `1` を返します。負の底に対する非整数指数の計算は NaN となります。負のゼロや負の無限大に対する奇数整数の指数は符号を正しく保持します。
 - `hypot` は内部でスケーリングを行い、二乗計算に伴う中間オーバーフローやアンダーフローを完全に回避します（無限大の入力は NaN よりも優先され、正の無限大を返します）。
+- `fmod` はゼロ方向切り捨て商に対する剰余（被除数と同符号、`y == ±0` または `x == ±inf` は NaN）、`floor_div` は床除算商 $\lfloor x / y \rfloor$、`floor_mod` は床除算に基づく剰余（除数と同符号）、`ieee_remainder` は最近接偶数整数商に基づく IEEE 754 `remainder`、`modf` は符号を保持した `(小数部, 整数部)`、`frexp` は $|m| \in [0.5, 1)$（`x == ±0` や非有限値では `m = x, e = 0`）の `(m, e)`、`ldexp` は $x \cdot 2^{\text{exp}}$、`nextafter from toward` は `from` から `toward` 方向の次の表現可能値（同値時は `toward`）を返します。
 
 `Math` モジュールの各種演算自身がヒープメモリを確保することはありません（部分適用された関数ポインタ値が一般的なクロージャ環境を確保する場合を除きます）。
 整数の絶対値を計算したい場合は `Int.abs` を明示的に使用してください。なお、SIMD ベクトルに対する超越関数演算、および実行時の丸めモードの動的変更は現時点でサポートされていません。
@@ -6848,7 +6836,7 @@ resources = ["dialogs.rc", "prebuilt.res"]
   <asmv3:application><asmv3:windowsSettings>
     <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
     <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
-    <longPathAware xmlns="http://schemas.microsoft-com/SMI/2016/WindowsSettings">true</longPathAware>
+    <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
   </asmv3:windowsSettings></asmv3:application>
 </assembly>
 ```

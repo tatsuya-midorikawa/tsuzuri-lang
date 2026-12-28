@@ -1255,7 +1255,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-なお、メモリ領域の縮小（`shrink_to_fit`）、集合演算（`union`、`intersect`、`difference`）、`singleton`、`pop`、`retain`、値の排他借用参照を返すイテレータ、および SIMD 命令を活用したグループ探査機能は現時点で未実装です（並行利用には [SyncMap](#syncmap) を使用してください。`Hash.hash` の出力形式自体は変更されません）。
+なお、メモリ領域の縮小（`shrink_to_fit`）、集合演算（`union`、`intersect`、`difference`）、`singleton`、`pop`、`retain`、値の排他借用参照を返すイテレータ、および SIMD 命令を活用したグループ探査機能は現時点で未実装です（並行利用には [SyncMap](#同期の型tz06) を使用してください。`Hash.hash` の出力形式自体は変更されません）。
 
 ### PriorityQueue
 

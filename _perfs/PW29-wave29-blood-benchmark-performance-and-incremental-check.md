@@ -8,7 +8,7 @@
 | 規模 | XL（子チケット 11 件：S 2 件・M 7 件・L 2 件） |
 | 依存 | [PB55](PB55-pre-analysis-warm-check-short-circuit.md), [PB56](PB56-disk-persisted-root-incremental-check-and-kg-reuse.md), [PM30](PM30-streaming-string-join-producer-fusion.md), [PM31](PM31-zero-copy-string-split-length-and-stack-views.md), [PM32](PM32-utf8string-inline-sso-and-untagged-borrow.md), [PM33](PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md), [PM34](PM34-pure-heap-early-free-and-slice-copy-new-array.md), [PR98](PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md), [PR99](PR99-tzroutine-scope-inline-caller-and-batch-multi-wakeup.md), [D33](../_features/D33-integer-carrying-add-borrowing-sub-and-mul-wide.md), [D34](../_features/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) |
 | 後続 | – |
-| 関連 | [PW28](PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md), [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PW07](_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 関連 | [PW28](_completed/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md), [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PW07](_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 子チケット | PB55・PB56・PM30・PM31・PM32・PM33・PM34・PR98・PR99・D33・D34 |
 | 状態 | todo |
 | 起票 | 2026-12-25（Blood `v0.0.22` との 10 言語・全 58 ワークロード + `build20` + `hello` 比較計測と全既存チケット重複監査に基づいて起票。生データ保存先: `target/perf/blood-comparison/`） |

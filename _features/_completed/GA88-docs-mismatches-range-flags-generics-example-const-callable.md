@@ -7,19 +7,19 @@
 | 優先度 | P3（文書だけの食い違いで、コンパイラが出す値と診断は決定済みの仕様のとおり） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
-| 関連 | [PB44](../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md)（`TSUZURI_RANGE_FLAGS` の既定を `proven` に変えたチケット）, [PR02](../_perfs/_completed/PR02-integer-ranges.md)（整数の範囲証明とフラグ）, [A18](_completed/A18-parameter-conventions.md)（無修飾の型変数の引数を共有借用にしたチケット）, [D27](_completed/D27-regex-hybrid-dfa-and-simd-prefilters.md)・[PR30](../_perfs/_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md)（非公開の組み込み `String.__find_from`・`String.__rfind`・`String.__try_from_utf8_slice` を足したチケット）, [GA21](_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（既定の記述が古い文書を直した前例）, [GA22](_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Tsuzuri-Reference の同期の前例） |
-| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
+| 後続 | [PW28](../../_perfs/_completed/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
+| 関連 | [PB44](../../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md)（`TSUZURI_RANGE_FLAGS` の既定を `proven` に変えたチケット）, [PR02](../../_perfs/_completed/PR02-integer-ranges.md)（整数の範囲証明とフラグ）, [A18](A18-parameter-conventions.md)（無修飾の型変数の引数を共有借用にしたチケット）, [D27](D27-regex-hybrid-dfa-and-simd-prefilters.md)・[PR30](../../_perfs/_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md)（非公開の組み込み `String.__find_from`・`String.__rfind`・`String.__try_from_utf8_slice` を足したチケット）, [GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（既定の記述が古い文書を直した前例）, [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md)（Tsuzuri-Reference の同期の前例） |
+| 親 | [PW28](../../_perfs/_completed/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
-| 承認 | 不要（3 件とも、文書を現在のコンパイラの動作と決定済みの記述にそろえる修正。決定済みの記述は、[PB44](../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md) の決定と `docs/language.md:115-118`・`:2628`・`:2805`・`:1212`。コンパイラの動作と言語仕様は変えない。`String.find`・`String.rfind` を `const def` から呼べるようにする案は言語の機能追加なので採らない） |
+| 承認 | 不要（3 件とも、文書を現在のコンパイラの動作と決定済みの記述にそろえる修正。決定済みの記述は、[PB44](../../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md) の決定と `docs/language.md:115-118`・`:2628`・`:2805`・`:1212`。コンパイラの動作と言語仕様は変えない。`String.find`・`String.rfind` を `const def` から呼べるようにする案は言語の機能追加なので採らない） |
 | 影響 | プログラムの結果は変わらない。影響を受けるのは文書の読み手: (1) 既定のビルドの IR に `nsw`／`nuw`（その向きでオーバーフローすると結果が poison になるフラグ）が付くかを、数値仕様の章・設計文書・ベンチマークの文書で調べる人、(2) 言語仕様の「多相関数と型クラス」「匿名関数と捕捉」と `README.md` の「関数の宣言と型シグネチャ」の例を書き写す人（`E1005`・`E1013` になる）、(3) Tsuzuri-Reference の一覧を見て `const def` に `String.rfind` などを書く人（`E1026`・`E1002` になる） |
 | 主な影響ファイル | `docs/language/06-numerics-recursion-abi.md`, `docs/architecture/03-frontend-and-types.md`, `docs/architecture/05-llvm-wasm-and-abi.md`, `docs/benchmarks.md`, `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`（規則のマーカー）, `README.md`, `spec/rules/OWN.md`, `tests/conformance/OWN/`, `scripts/check-cli-docs.mjs`, `tests/check_cli_docs.mjs`, 生成される `docs/language.md`・`docs/architecture.md`, `tsuzuri-docs` の `docs/expressions/bindings-and-values.md` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
 
-3 件とも文書の欠陥です。コンパイラの動作は、決定の記録（[PB44](../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md)）、規則の文（`docs/language.md:2628`・`:2805`）、言語仕様の表（`docs/language.md:1212`）のとおりで、プログラムの値は変わりません。起票時、`node scripts/gen-docs.mjs --check`、`node tests/check_cli_docs.mjs`、`node scripts/check-cli-docs.mjs --bin target/debug/tsuzuri --reference-dir ../tsuzuri-docs` は、3 件のどれも検出せずに通ります。
+3 件とも文書の欠陥です。コンパイラの動作は、決定の記録（[PB44](../../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md)）、規則の文（`docs/language.md:2628`・`:2805`）、言語仕様の表（`docs/language.md:1212`）のとおりで、プログラムの値は変わりません。起票時、`node scripts/gen-docs.mjs --check`、`node tests/check_cli_docs.mjs`、`node scripts/check-cli-docs.mjs --bin target/debug/tsuzuri --reference-dir ../tsuzuri-docs` は、3 件のどれも検出せずに通ります。
 
 再現は、HEAD `e01404da` の `target/debug/tsuzuri`（`tsuzuri 2026.12.22+stable.1`、macOS arm64）で、プログラムを 1 個ずつ別のディレクトリに `Main.tz` として置き、そのディレクトリで実行した結果です。コマンドの `tsuzuri` は、この `target/debug/tsuzuri` を絶対パスで指定したものです。コンパイルサーバーを使わないように `TSUZURI_SERVER_DIR=`（空）を設定し、`build` と `run` には `--no-cache` を付けました。`--backend fast` では実行していません。WebAssembly については、欠陥 2 に書いた `check --target wasm32` の 1 回だけを実行しました。
 
@@ -93,7 +93,7 @@ default.ll off.ll differ: char 532, line 17
 
 変数が未設定のビルドと空のビルドは、`proven` のビルドと 1 byte も違わず、ループのカウンターに `add nsw` が付きます。`off` のビルドとは 2 行が違います（フラグと、フラグのある関数の戻り値の `noundef`。`docs/architecture.md:1511` が書いている差です）。
 
-表の `docs/language.md:6115`・`docs/architecture.md:1507`・`:2170` の文のとおりなら、`default.ll` のフラグは 0 個で、`off.ll` と同じ内容になります。正しいのは実装の側です。[PB44](../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md) の決定（チケットの `:22`、`:61-62`、受け入れ条件の `:81`「既定ビルドで証明済み整数演算に `nsw` / `nuw` が付与され」）、`docs/language.md:115-118`、`docs/architecture.md:1902`、`tests/integer_ranges.rs:784-790`、`tsuzuri --help` が `proven` を既定としています。`AGENTS.md` の「Language reference」は、利用者から見える動作を変える変更が同じプルリクエストで仕様を更新することを求めています。
+表の `docs/language.md:6115`・`docs/architecture.md:1507`・`:2170` の文のとおりなら、`default.ll` のフラグは 0 個で、`off.ll` と同じ内容になります。正しいのは実装の側です。[PB44](../../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md) の決定（チケットの `:22`、`:61-62`、受け入れ条件の `:81`「既定ビルドで証明済み整数演算に `nsw` / `nuw` が付与され」）、`docs/language.md:115-118`、`docs/architecture.md:1902`、`tests/integer_ranges.rs:784-790`、`tsuzuri --help` が `proven` を既定としています。`AGENTS.md` の「Language reference」は、利用者から見える動作を変える変更が同じプルリクエストで仕様を更新することを求めています。
 
 起きる条件と起きない条件:
 
@@ -104,7 +104,7 @@ default.ll off.ll differ: char 532, line 17
 
 ### 欠陥 2: 言語仕様と `README.md` の例が `E1005`・`E1013` で拒否される
 
-- [A18](_completed/A18-parameter-conventions.md) から、通常の `def` の無修飾の型変数の引数は共有借用です。`read_by_default`（`src/check.rs:3571-3579`）は、解放が必要な型と、型変数か関数型に届く型を対象にします。`src/check.rs:7690-7703` が、`own`・`mut`・region のない対象の引数の型を `Type::Reference` で包み、`:8510-8520` が `ParameterConvention::Read` を付けます。`src/check/checker_expr.rs:257-274` は、参照先が型変数か関数型に届く引数を値の view（`read_value_parameters`）にします。
+- [A18](A18-parameter-conventions.md) から、通常の `def` の無修飾の型変数の引数は共有借用です。`read_by_default`（`src/check.rs:3571-3579`）は、解放が必要な型と、型変数か関数型に届く型を対象にします。`src/check.rs:7690-7703` が、`own`・`mut`・region のない対象の引数の型を `Type::Reference` で包み、`:8510-8520` が `ParameterConvention::Read` を付けます。`src/check/checker_expr.rs:257-274` は、参照先が型変数か関数型に届く引数を値の view（`read_value_parameters`）にします。
 - view を値として返す関数には `Copy<'a>` の制約が付きます。`identity "owned"` は `'a` を `string` にするので、`Copy<string>` の instance がなく `E1005` です。部分適用 `add 20` は、一時値 `20` の借用を持つ関数値を返すので `E1013` です。
 - 規則の文は次のとおりです。
   - `docs/language.md:2614-2615`: 「通常の `def` は、無修飾のヒープを所有する具体的な引数（`string`、配列・リスト・`Vec`、解放が必要な record・union・tuple など）、無修飾の型変数、関数型を `ref T` として受け取ります。」
@@ -340,7 +340,7 @@ let witness_const_eval_4 ()
    - `README.md:194` を `def identity :: own 'a -> 'a = \x -> x` にし、`README.md:196` の `let add20 = add 20` を `let twenty = 20` と `let add20 = add twenty` の 2 行にする。
    - 一時値を `let` で束縛する形にするのは、`docs/language.md:2805` が勧める書き方で、`:1451` が説明する `def add :: Add<'a> -> 'a -> 'a` のシグネチャを変えずに済むためである。`add` を `own` で受ける形にするときは `def add :: Add<'a> => own 'a -> own 'a -> 'a` と書く（`=>` を使わない形は `E1005` になる。欠陥 2 の表）。
 3. **`docs/language.md:2628` の規則に ID を付け、適合性テストを足す**（`spec/README.md` の「To add a rule」の手順）。この文には今日 `spec/rules/` の規則がなく、例が規則に反しても検出できない。
-   - `spec/rules/OWN.md` の末尾に、OWN の次の番号の行を足す（起票時の最後は OWN-037。[GA83](_completed/GA83-destructuring-let-ref-rvalue-and-own-034-wording.md) など同じ時期のチケットが先に番号を使ったら、その次）。文の例（200 文字）: ``A `def` that returns an unqualified type-variable parameter by value MUST require `Copy` of the argument type at each call (E1005 otherwise), and an `own 'a` parameter MUST accept a non-Copy argument.`` Doc の列は、ほかの OWN の行と同じ「Ownership / Borrowing」へのリンクにする（`node scripts/check-spec.mjs --link docs/language.md "Ownership / Borrowing"` が出力する）。
+   - `spec/rules/OWN.md` の末尾に、OWN の次の番号の行を足す（起票時の最後は OWN-037。[GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md) など同じ時期のチケットが先に番号を使ったら、その次）。文の例（200 文字）: ``A `def` that returns an unqualified type-variable parameter by value MUST require `Copy` of the argument type at each call (E1005 otherwise), and an `own 'a` parameter MUST accept a non-Copy argument.`` Doc の列は、ほかの OWN の行と同じ「Ownership / Borrowing」へのリンクにする（`node scripts/check-spec.mjs --link docs/language.md "Ownership / Borrowing"` が出力する）。
    - `tests/conformance/OWN/` に次の 4 個を足す（ファイル名は `<ID>-<語>.tz`。例: `<ID>-type-variable-returned-by-value-needs-copy.tz`）。起票時に、4 個を別の作業ディレクトリに置いて `node scripts/conformance.mjs target/debug/tsuzuri --root <作業ディレクトリ>` を実行し、4 個とも通ることを確認した（`stdout` の期待は native で実行される）。末尾の 2 行は `// rule: <ID>` と下の `// expect:` の行である。
      - 1 行目が `def identity :: 'a -> 'a = \x -> x`、空行、`let text = identity "owned"`、`text.length` のプログラム。`// expect: check-error E1005 line=3 kind=no_instance message "Copy<string>"`
      - 1 行目が同じで、空行、`let a = identity 42`、`let b = identity (1, 2.5)`、`$"{a} {b}"` のプログラム。`// expect: stdout "42 (1, 2.5)\n"`
@@ -370,13 +370,13 @@ let witness_const_eval_4 ()
 
 ## 対象外
 
-- `RangeFlags::DEFAULT` と、フラグを付ける規則の変更。既定を `proven` にしたのは [PB44](../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md) の決定で、既定のモードが書くフラグの健全性は「形式モデルでの反例」に書いたとおり証明されています。範囲の事実による境界検査の省略の欠陥は [GA62](_completed/GA62-ranges-flow-cfg-soundness.md) と [GA68](_completed/GA68-ranges-flow-facts-after-own-assignment.md) が扱います。
-- `Int.checked_lcm` の `i128`・`i128u` が `--backend fast` で `E2002` になる問題（[GA87](_completed/GA87-checked-lcm-i128-fast-backend-e2002.md)）。
-- サフィックスのない数値リテラルの型が記述順で決まる問題（[GA82](_completed/GA82-unsuffixed-literal-group-typing-order.md)）。
-- `ref <rvalue>` の一時値の寿命と OWN-034 の文の食い違い（[GA83](_completed/GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)）。このチケットが扱う一時値の規則は、`docs/language.md:2805` の部分適用の例の書き方だけです。
+- `RangeFlags::DEFAULT` と、フラグを付ける規則の変更。既定を `proven` にしたのは [PB44](../../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md) の決定で、既定のモードが書くフラグの健全性は「形式モデルでの反例」に書いたとおり証明されています。範囲の事実による境界検査の省略の欠陥は [GA62](GA62-ranges-flow-cfg-soundness.md) と [GA68](GA68-ranges-flow-facts-after-own-assignment.md) が扱います。
+- `Int.checked_lcm` の `i128`・`i128u` が `--backend fast` で `E2002` になる問題（[GA87](GA87-checked-lcm-i128-fast-backend-e2002.md)）。
+- サフィックスのない数値リテラルの型が記述順で決まる問題（[GA82](GA82-unsuffixed-literal-group-typing-order.md)）。
+- `ref <rvalue>` の一時値の寿命と OWN-034 の文の食い違い（[GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)）。このチケットが扱う一時値の規則は、`docs/language.md:2805` の部分適用の例の書き方だけです。
 - `String.find`・`String.rfind`・`String.split`・`String.replace` を `const def` から呼べるようにする変更。言語の機能追加で、`docs/language.md:1212` の変更と承認が要ります。
 - 呼ぶ経路が見つからない `src/const_machine.rs` の 5 つの arm と、`is_const_builtin`・`builtin_arg_position` の対応する行の削除。誤った結果を出さず、上の機能追加をするなら使うコードなので、その判断と一緒に扱います。`Utf8String.__from_valid_slice`（`:4057`）と `Utf8String.__from_valid_bytes`（`:4001`。公開の `from_bytes`・`from_slice` と共有）の arm も同じ状態に見えますが、起票時にはプログラムで確かめていません。
-- コンパイル時評価のほかの欠陥（[GA78](_completed/GA78-const-utf8string-of-str-lone-surrogate.md)、[GA79](_completed/GA79-const-eval-vec-holding-locals-false-e1026.md)）。
+- コンパイル時評価のほかの欠陥（[GA78](GA78-const-utf8string-of-str-lone-surrogate.md)、[GA79](GA79-const-eval-vec-holding-locals-false-e1026.md)）。
 - `docs/language.md` と `README.md` の `text` のコードブロックをコンパイルして検査する仕組み。`docs/language.md` には断片のブロックが多く、対象の選び方を決める必要があるので、別のチケットで扱います。
 - `TSUZURI_DROP_PLAN` などほかの環境変数の既定を、文書と `tsuzuri --help` で照合する検査。欠陥 1 の 5 文は 5 通りの書き方で既定を述べていて、決まった表記の照合では見つけられません。
 - `_perfs/README.md:664` など、過去の時点の記録として書かれた台帳の文。
