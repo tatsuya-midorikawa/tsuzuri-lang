@@ -730,6 +730,18 @@ mod tests {
             ("Vec.get", "Copy<'a> => i64 -> ref Vec<'a> -> Maybe<'a>"),
             ("Int.abs", "SignedInteger<'a> => 'a -> 'a"),
             ("Int.widening_mul", "Integer<'a> => 'a -> 'a -> Wide<'a>"),
+            (
+                "Int.carrying_add",
+                "UnsignedInteger<'a> => 'a -> 'a -> bool -> ('a * bool)",
+            ),
+            (
+                "Int.borrowing_sub",
+                "UnsignedInteger<'a> => 'a -> 'a -> bool -> ('a * bool)",
+            ),
+            (
+                "Int.mul_wide",
+                "UnsignedInteger<'a> => 'a -> 'a -> ('a * 'a)",
+            ),
             ("Math.pi", "Float<'a> => 'a"),
             ("Rc.new", "'a -> Rc<'a>"),
             ("Arc.downgrade", "ref Arc<'a> -> Arc.Weak<'a>"),

@@ -691,6 +691,9 @@ pub(super) fn wrapping_builtin(function: &CheckedFunction) -> Option<Builtin> {
             | Builtin::IntWrappingMul
             | Builtin::IntWrappingNeg
             | Builtin::IntSelect
+            | Builtin::IntCarryingAdd
+            | Builtin::IntBorrowingSub
+            | Builtin::IntMulWide
             | Builtin::BoolLikely
             | Builtin::BoolUnlikely
     )

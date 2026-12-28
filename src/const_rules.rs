@@ -173,6 +173,9 @@ pub(super) fn is_const_builtin(builtin: Builtin) -> bool {
             | Builtin::IntMax
             | Builtin::IntClamp
             | Builtin::IntSelect
+            | Builtin::IntCarryingAdd
+            | Builtin::IntBorrowingSub
+            | Builtin::IntMulWide
             | Builtin::IntAbs
             | Builtin::IntUnsignedAbs
             | Builtin::IntAbsDiff

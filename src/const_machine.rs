@@ -4977,6 +4977,112 @@ impl<'a> Run<'a, '_> {
             let chosen = if *flag { t } else { f };
             return Ok(EvalValue::leaf(TypedExprKind::Int(chosen & m), template));
         }
+        if matches!(instance.builtin, IntCarryingAdd | IntBorrowingSub) {
+            if is_signed {
+                return Err(unsupported(span));
+            }
+            let [lhs, rhs, flag_arg] =
+                <[EvalValue; 3]>::try_from(arguments).map_err(|_| unsupported(span))?;
+            let Some(a) = lhs.as_expr().and_then(integer) else {
+                return Err(unsupported(span));
+            };
+            let Some(b) = rhs.as_expr().and_then(integer) else {
+                return Err(unsupported(span));
+            };
+            let Some(TypedExprKind::Bool(flag)) = flag_arg.as_expr().map(|e| &e.kind) else {
+                return Err(unsupported(span));
+            };
+            let a = a & m;
+            let b = b & m;
+            let extra = u128::from(*flag);
+            let (value, out_flag) = if instance.builtin == IntCarryingAdd {
+                if bits == 128 {
+                    let (s1, c1) = a.overflowing_add(b);
+                    let (s2, c2) = s1.overflowing_add(extra);
+                    (s2, c1 || c2)
+                } else {
+                    let total = a + b + extra;
+                    (total & m, total > m)
+                }
+            } else {
+                let (d1, b1) = a.overflowing_sub(b);
+                let (d2, b2) = d1.overflowing_sub(extra);
+                (d2 & m, b1 || b2)
+            };
+            return Ok(EvalValue::expr(Value {
+                expr: TypedExpr {
+                    kind: TypedExprKind::Tuple(vec![
+                        TypedExpr {
+                            kind: TypedExprKind::Int(value),
+                            ty: elem_ty,
+                            span,
+                        },
+                        TypedExpr {
+                            kind: TypedExprKind::Bool(out_flag),
+                            ty: Type::Bool,
+                            span,
+                        },
+                    ]),
+                    ty: template.ty.clone(),
+                    span,
+                },
+                size: 3,
+                depth: 2,
+            }));
+        }
+        if instance.builtin == IntMulWide {
+            if is_signed {
+                return Err(unsupported(span));
+            }
+            let [lhs, rhs] =
+                <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+            let Some(a) = lhs.as_expr().and_then(integer) else {
+                return Err(unsupported(span));
+            };
+            let Some(b) = rhs.as_expr().and_then(integer) else {
+                return Err(unsupported(span));
+            };
+            let a = a & m;
+            let b = b & m;
+            let (lo, hi) = if bits < 128 {
+                let prod = a * b;
+                (prod & m, prod >> bits)
+            } else {
+                let mask64 = u64::MAX as u128;
+                let a_lo = a & mask64;
+                let a_hi = a >> 64;
+                let b_lo = b & mask64;
+                let b_hi = b >> 64;
+                let p0 = a_lo * b_lo;
+                let p1 = a_lo * b_hi;
+                let p2 = a_hi * b_lo;
+                let p3 = a_hi * b_hi;
+                let mid = (p0 >> 64) + (p1 & mask64) + (p2 & mask64);
+                let lo = (p0 & mask64) | (mid << 64);
+                let hi = p3 + (p1 >> 64) + (p2 >> 64) + (mid >> 64);
+                (lo, hi)
+            };
+            return Ok(EvalValue::expr(Value {
+                expr: TypedExpr {
+                    kind: TypedExprKind::Tuple(vec![
+                        TypedExpr {
+                            kind: TypedExprKind::Int(lo),
+                            ty: elem_ty.clone(),
+                            span,
+                        },
+                        TypedExpr {
+                            kind: TypedExprKind::Int(hi),
+                            ty: elem_ty,
+                            span,
+                        },
+                    ]),
+                    ty: template.ty.clone(),
+                    span,
+                },
+                size: 3,
+                depth: 2,
+            }));
+        }
         let ints: Vec<u128> = arguments
             .iter()
             .map(|arg| arg.as_expr().and_then(integer))

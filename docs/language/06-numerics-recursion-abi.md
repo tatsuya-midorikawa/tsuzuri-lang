@@ -244,6 +244,8 @@ sum = next
 | `wrapping_neg` | 符号付き整数専用。単項 `-` と同じく折り返す（MIN の符号反転は MIN）。符号なしの否定は `wrapping_sub 0 x`。`wrapping_*` の演算は `--overflow-report` の報告の対象外 |
 | `wrapping_pow`／`checked_pow` | 指数を `i64` とする二乗法によるべき乗。指数 0 は 1、負の指数に対しては `wrapping` はトラップ、`checked` は `None` を返却 |
 | `widening_mul` | 同一符号の倍幅整数型へと拡張して積を計算（128-bit 整数に対する呼び出しは `E1005` エラー） |
+| `carrying_add`／`borrowing_sub` | `UnsignedInteger<'a> => 'a -> 'a -> bool -> ('a * bool)`。符号なし整数（`ubyte`〜`i128u`）のキャリー付き加算 `a + b + carry`・ボロー付き減算 `a - b - borrow` を計算し、`(下位ビット結果, 出力キャリーまたはボロー)` のタプルを返却（`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates`・`pure`・`const def`・`--backend fast`・WebAssembly 対応。符号付き整数への適用は `E1005`） |
+| `mul_wide` | `UnsignedInteger<'a> => 'a -> 'a -> ('a * 'a)`。符号なし整数（`ubyte`〜`i128u`）の全幅乗算 $a \times b$ を計算し、`(lo, hi)`（下位ワード、上位ワード）の順で同幅タプルを返却（`i128u` の 256-bit 積を含む全幅に対応。`@no_alloc`・`@no_copy`・`@no_trap`・`@terminates`・`pure`・`const def`・`--backend fast`・WebAssembly 対応。符号付き整数への適用は `E1005`） |
 | `gcd`／`lcm` | 引数の絶対値の最大公約数・最小公倍数（`gcd 0 0` は `0`、いずれかの引数が `0` の `lcm` は `0`）。数学上の結果が入力型に収まらない場合（符号付き最小値どうしの `gcd`、符号付き最小値と `0` の `gcd`、`lcm` の溢れ）は同幅で折り返す |
 | `checked_gcd`／`checked_lcm` | `gcd`・`lcm` の数学上の結果が入力型に収まれば `Some`、収まらなければ `None`（いずれかの引数が `0` の `checked_lcm` は `Some 0`） |
 | `div_floor`／`rem_floor` | 負の無限大方向へ丸める床除算と、その剰余（除数と同じ符号または `0`）。ゼロ除算と `MIN / -1`・`MIN % -1` は `/`・`%` と同じくトラップ |
