@@ -1242,6 +1242,198 @@ pub(super) fn has_recursion(ir: &str) -> bool {
     false
 }
 
+const LARGE_STACK_ALLOCA_THRESHOLD: u64 = 1024 * 1024;
+
+/// GB28: whether the sum of `entry:` block `alloca` sizes across all defined functions in
+/// `sections` is at least 1 MiB. A non-recursive program visits each function at most once on any
+/// call path, so this upper bound catches programs whose local frames can exhaust the main stack
+/// without linking `stack.c` into ordinary small programs.
+pub(super) fn large_stack_allocas(sections: &[&str]) -> bool {
+    entry_alloca_bytes(sections) >= LARGE_STACK_ALLOCA_THRESHOLD
+}
+
+fn entry_alloca_bytes(sections: &[&str]) -> u64 {
+    use std::collections::HashMap;
+    let mut named_types: HashMap<&str, &str> = HashMap::new();
+    for section in sections {
+        for line in section.lines() {
+            if line.starts_with('%')
+                && let Some((name, rhs)) = line.split_once(" = type ")
+            {
+                named_types.insert(name.trim(), rhs.trim());
+            }
+        }
+    }
+    let mut cache: HashMap<&str, Option<(u64, u64)>> = HashMap::new();
+    let mut total: u64 = 0;
+    for section in sections {
+        let mut in_fn = false;
+        let mut in_entry = false;
+        for line in section.lines() {
+            if line.starts_with("define ") {
+                in_fn = true;
+                in_entry = false;
+                continue;
+            }
+            if !in_fn {
+                continue;
+            }
+            if line == "}" {
+                in_fn = false;
+                in_entry = false;
+                continue;
+            }
+            if line == "entry:" {
+                in_entry = true;
+                continue;
+            }
+            if !line.starts_with(' ') && !line.starts_with('\t') && line.ends_with(':') {
+                in_entry = false;
+                continue;
+            }
+            if in_entry && let Some((_, rest)) = line.split_once(" = alloca ") {
+                let mut parts = split_top_level_commas(rest);
+                let Some(raw_ty) = parts.next() else {
+                    continue;
+                };
+                let ty = raw_ty
+                    .trim()
+                    .strip_prefix("inalloca ")
+                    .unwrap_or(raw_ty)
+                    .trim();
+                let (size, _) = ir_type_layout(ty, &named_types, &mut cache);
+                let count = parts
+                    .next()
+                    .and_then(|part| {
+                        let part = part.trim();
+                        if part.starts_with("align ")
+                            || part.starts_with("addrspace(")
+                            || part.starts_with('!')
+                        {
+                            return None;
+                        }
+                        let mut words = part.split_whitespace();
+                        let int_ty = words.next()?;
+                        if !int_ty.starts_with('i') {
+                            return None;
+                        }
+                        words.next()?.parse::<u64>().ok()
+                    })
+                    .unwrap_or(1);
+                total = total.saturating_add(size.saturating_mul(count));
+            }
+        }
+    }
+    total
+}
+
+fn round_up_u64(value: u64, align: u64) -> u64 {
+    if align <= 1 {
+        return value;
+    }
+    value.saturating_add(align - 1) / align * align
+}
+
+fn split_top_level_commas(text: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    let mut in_quotes = false;
+    let mut start = 0usize;
+    let bytes = text.as_bytes();
+    let mut parts = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => in_quotes = !in_quotes,
+            b'{' | b'[' | b'<' | b'(' if !in_quotes => depth += 1,
+            b'}' | b']' | b'>' | b')' if !in_quotes => depth = depth.saturating_sub(1),
+            b',' if !in_quotes && depth == 0 => {
+                parts.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.push(&text[start..]);
+    parts.into_iter()
+}
+
+fn ir_type_layout<'a>(
+    ty: &'a str,
+    named: &std::collections::HashMap<&'a str, &'a str>,
+    cache: &mut std::collections::HashMap<&'a str, Option<(u64, u64)>>,
+) -> (u64, u64) {
+    let ty = ty.trim();
+    match ty {
+        "ptr" | "i64" | "double" => return (8, 8),
+        "i1" | "i8" => return (1, 1),
+        "i16" | "half" | "bfloat" => return (2, 2),
+        "i32" | "float" => return (4, 4),
+        "i128" | "fp128" => return (16, 16),
+        "void" | "opaque" | "" => return (0, 1),
+        _ => {}
+    }
+    if let Some(bits) = ty.strip_prefix('i').and_then(|s| s.parse::<u64>().ok()) {
+        let bytes = bits.div_ceil(8).max(1);
+        let align = bytes.next_power_of_two().clamp(1, 16);
+        return (round_up_u64(bytes, align), align);
+    }
+    if ty.starts_with('%') {
+        if let Some(&entry) = cache.get(ty) {
+            return entry.unwrap_or((0, 1));
+        }
+        cache.insert(ty, None);
+        let result = named
+            .get(ty)
+            .map(|&body| ir_type_layout(body, named, cache))
+            .unwrap_or((0, 1));
+        cache.insert(ty, Some(result));
+        return result;
+    }
+    if let Some(inner) = ty.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        && let Some((count, elem)) = inner.split_once(" x ")
+        && let Ok(count) = count.trim().parse::<u64>()
+    {
+        let (elem_size, elem_align) = ir_type_layout(elem, named, cache);
+        let stride = round_up_u64(elem_size, elem_align);
+        return (count.saturating_mul(stride), elem_align);
+    }
+    if let Some(inner) = ty.strip_prefix("<{").and_then(|s| s.strip_suffix("}>")) {
+        let mut size = 0u64;
+        for field in split_top_level_commas(inner) {
+            if !field.trim().is_empty() {
+                let (field_size, _) = ir_type_layout(field, named, cache);
+                size = size.saturating_add(field_size);
+            }
+        }
+        return (size, 1);
+    }
+    if let Some(inner) = ty.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+        let mut offset = 0u64;
+        let mut max_align = 1u64;
+        for field in split_top_level_commas(inner) {
+            if !field.trim().is_empty() {
+                let (field_size, field_align) = ir_type_layout(field, named, cache);
+                offset = round_up_u64(offset, field_align).saturating_add(field_size);
+                max_align = max_align.max(field_align);
+            }
+        }
+        return (round_up_u64(offset, max_align), max_align);
+    }
+    if let Some(inner) = ty.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+        let inner = inner.trim().strip_prefix("vscale x ").unwrap_or(inner);
+        if let Some((count, elem)) = inner.split_once(" x ")
+            && let Ok(count) = count.trim().parse::<u64>()
+        {
+            let (elem_size, _) = ir_type_layout(elem, named, cache);
+            let size = count.saturating_mul(elem_size);
+            let align = size.max(1).next_power_of_two().clamp(1, 64);
+            return (size, align);
+        }
+    }
+    (0, 1)
+}
+
 const PLAIN_ALLOCATOR: &str = "\ndefine weak ptr @tsuzuri_alloc(i64 %size) nounwind {\nentry:\n  %valid = icmp sge i64 %size, 0\n  br i1 %valid, label %allocate, label %bad\nbad:\n  call void @llvm.trap()\n  unreachable\nallocate:\n  %empty = icmp eq i64 %size, 0\n  %bytes = select i1 %empty, i64 1, i64 %size\n  %value = call ptr @tz.alloc(i64 %bytes)\n  ret ptr %value\n}\ndefine weak void @tsuzuri_free(ptr %value) nounwind {\nentry:\n  call void @tz.free(ptr %value)\n  ret void\n}\n";
 
 pub(super) fn allocator() -> &'static str {

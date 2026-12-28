@@ -6030,6 +6030,10 @@ pub fn has_recursion(ir: &str) -> bool {
     host_abi::has_recursion(ir)
 }
 
+pub fn large_stack_allocas(sections: &[&str]) -> bool {
+    host_abi::large_stack_allocas(sections)
+}
+
 /// The C header; with `trap_return` also the `tsuzuri_try_<name>` prototypes of `--trap-mode return`.
 pub fn header_with(module: &CheckedModule, trap_return: bool) -> String {
     header_full(module, trap_return, Allocator::System)

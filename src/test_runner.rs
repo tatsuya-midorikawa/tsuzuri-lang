@@ -927,7 +927,7 @@ fn termination_reason(status: &std::process::ExitStatus) -> String {
         use std::os::unix::process::ExitStatusExt;
         if let Some(signal) = status.signal() {
             return format!(
-                "terminated by signal {signal}; the stack was probably exhausted by deep recursion"
+                "terminated by signal {signal}; the stack was probably exhausted by deep recursion or large local values; reduce the recursion depth, use a loop, or keep large arrays on the heap"
             );
         }
     }
@@ -2629,7 +2629,7 @@ mod tests {
         for (script, expected) in [
             (
                 "kill -SEGV $$",
-                "terminated by signal 11; the stack was probably exhausted by deep recursion",
+                "terminated by signal 11; the stack was probably exhausted by deep recursion or large local values; reduce the recursion depth, use a loop, or keep large arrays on the heap",
             ),
             ("kill -TRAP $$", "trapped or terminated by signal"),
             ("exit 1", "trapped or exited with code 1"),

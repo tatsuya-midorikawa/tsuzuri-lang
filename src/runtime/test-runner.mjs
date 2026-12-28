@@ -27,7 +27,7 @@ try {
   // A trap, or the engine's stack limit under deep recursion (`RangeError` in V8, `InternalError`
   // elsewhere), as `trap-boundary.mjs` reads them: the test fails, and still reports below.
   if (error instanceof RangeError || error?.name === "InternalError") {
-    writeSync(2, `${error.name}: ${error.message}; the stack was probably exhausted by deep recursion\n`);
+    writeSync(2, `${error.name}: ${error.message}; the stack was probably exhausted by deep recursion or large local values; reduce the recursion depth, use a loop, or keep large arrays on the heap\n`);
   } else if (!(error instanceof WebAssembly.RuntimeError)) {
     throw error;
   }

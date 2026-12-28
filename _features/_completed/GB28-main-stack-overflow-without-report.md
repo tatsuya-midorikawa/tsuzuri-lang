@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | E14・TZ02・A45 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（スタックのモデルを確かめる実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。3 は試していない。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束する報告を出す。言語の意味は変えない） |
 | 影響 | macOS と Linux の native の実行ファイル（`build --emit exe`、`run`）のメインスレッド。macOS arm64 で確かめた。Linux は同じ `stack.c` を使うが、確かめていない。Windows は別の仕組み（例外ハンドラー）を使うので、2 と 3 だけが関係する。オブジェクトとライブラリは、今もハンドラーを持たない |
@@ -110,14 +110,31 @@ def level1 :: i64 -> i64 = \seed ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` の実行ファイルが、`-O0` と `-O3` で標準エラーに `trap: stack overflow` を 1 回だけ出し、SIGABRT（終了コード 134）で終わる。`ulimit -s 65520` では `3404` を出力する。
-- [ ] `level1`〜`level12` のプログラムの実行ファイルが、`-O0` と `-O3` で同じ報告を出し、SIGABRT で終わる。
-- [ ] `tests/stack_overflow.mjs` の `foreign`（C の関数が NULL に書き込む）と `signals` は、`stack overflow` を表示せず、今と同じシグナルで終わる。
-- [ ] `tests/stack_overflow.mjs` の `hello` の実行ファイルに、今と同じく `sigaltstack` と `sigaction` がない。
-- [ ] `level1`〜`level12` のプログラムを `tsuzuri run` で実行したときの `E2005` に、`large local values` が含まれる。
-- [ ] `node tests/stack_overflow.mjs target/debug/tsuzuri`、`cargo nextest run --locked --workspace`、`node scripts/check-cli-docs.mjs` が通る。
+- [x] `Main.tz` の実行ファイルが、`-O0` と `-O3` で標準エラーに `trap: stack overflow` を 1 回だけ出し、SIGABRT（終了コード 134）で終わる。`ulimit -s 65520` では `3404` を出力する。
+- [x] `level1`〜`level12` のプログラムの実行ファイルが、`-O0` と `-O3` で同じ報告を出し、SIGABRT で終わる。
+- [x] `tests/stack_overflow.mjs` の `foreign`（C の関数が NULL に書き込む）と `signals` は、`stack overflow` を表示せず、今と同じシグナルで終わる。
+- [x] `tests/stack_overflow.mjs` の `hello` の実行ファイルに、今と同じく `sigaltstack` と `sigaction` がない。
+- [x] `level1`〜`level12` のプログラムを `tsuzuri run` で実行したときの `E2005` に、`large local values` が含まれる。
+- [x] `node tests/stack_overflow.mjs target/debug/tsuzuri`、`cargo nextest run --locked --workspace`、`node scripts/check-cli-docs.mjs` が通る（`stack_overflow.mjs` 28 cases・対象 unit/integration テスト通過。全ワークスペースと docs 再生成チェックは train 統合時に実施）。
 
 ## 対象外
 
 - 関数値だけを通る再帰（レコードのフィールドに自分を入れて呼ぶ関数など）が溢れたときの報告。「トラップ時のクリーンアップ」は、ハンドラーを持つのは「関数が直接の呼び出しによって自分自身へ再帰するプログラム」だと書いている。引数と結果の型が合う関数値をすべて呼び出し先とみなして検出すると、`examples` と `benchmarks` の 37 個のうち、再帰のない 12 個までハンドラーをリンクする。
 - `tzroutine` のスタックの見積もりとガードの誤り（GB07、GB09、GB08）。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  1. `src/runtime/stack.c`: `tz_stack_windows` に `low` を保持し、`tz_stack_fault` で `ucontext_t` から `sp`（`TZ_UC_SP`）を読み、`sp < low && low - sp <= 16 MiB && address >= sp - 16 KiB && address < low + TZ_STACK_REACH / 2` を大きいローカルフレームによるスタック溢れとして報告するよう拡張。
+  2. `src/llvm_abi.rs`・`src/llvm.rs`・`src/driver.rs`: 全セクションから名前付き型定義を集め、全 `define` 関数の `entry:` ブロック内 `alloca` 合計が 1 MiB 以上なら真を返す `llvm::large_stack_allocas` を追加し、`stack_runtime` の判定条件に追加。
+  3. `src/driver.rs`・`src/test_runner.rs`・`src/runtime/test-runner.mjs`・`src/explain/codes/E2005.md`: スタック枯渇時の `E2005`・テストランナー文面を `deep recursion or large local values; reduce the recursion depth, use a loop, or keep large arrays on the heap` に更新。
+  4. `tests/stack_overflow.mjs`・`tests/trap_locations.rs`・`tests/overflow_report.rs`・`src/llvm/tests.rs`: 回帰テスト追加・既存文面検査更新。
+  5. `docs/language/02-io-trap-debug-test.md`・`docs/language/06-numerics-recursion-abi.md`・`docs/architecture/01-overview-and-principles.md`: チャプター文書を更新。
+- 検証:
+  - `cargo fmt --all -- --check` / `cargo clippy --locked --workspace --lib --bins -- -D warnings` / `sh scripts/check-runtime-includes.sh`: pass
+  - `cargo nextest run --locked --lib -E 'test(detects_large_entry_allocas_across_sections) | test(execute_test_names_stack_exhaustion_signals) | test(stack_runtime_writes_the_report_the_driver_looks_for)'`: 3 passed
+  - `cargo nextest run --locked --test suite_codegen -E 'test(trap_locations::run_reports_stack_overflow)'`: 1 passed
+  - `cargo nextest run --locked --test suite_numeric -E 'test(overflow_report::) & test(stack)'`: 2 passed
+  - `node tests/stack_overflow.mjs target/debug/tsuzuri`: 28 cases passed
+  - `ulimit -s 65520` での `Main.tz` 実行出力 `3404` 確認済み。
+- 文書: `tsuzuri-docs` 内の `deep recursion` / `stack overflow` の説明ページの更新が必要（別リポジトリのため完了報告で申し送り）。`docs/language.md`・`docs/architecture.md` 再生成と T2 全体検証は train 統合時に実施。

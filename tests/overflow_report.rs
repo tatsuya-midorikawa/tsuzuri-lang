@@ -636,7 +636,7 @@ fn wasm_tests_report_overflow_after_the_stack_is_exhausted() {
     assert!(
         result
             .output
-            .contains("the stack was probably exhausted by deep recursion"),
+            .contains("the stack was probably exhausted by deep recursion or large local values"),
         "{}",
         result.output
     );
