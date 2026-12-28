@@ -458,6 +458,12 @@ pub fn with_unwind_tables(ir: &str) -> String {
     with_function_attribute(ir, " uwtable")
 }
 
+/// GC17: prevents Apple LLVM from lowering constant-fill loops in Mach-O `--freestanding` builds
+/// into calls to Apple's `memset_pattern16` extension.
+pub fn without_memset_pattern16(ir: &str) -> String {
+    with_function_attribute(ir, " \"no-builtin-memset_pattern16\"")
+}
+
 fn with_function_attribute(ir: &str, attribute: &str) -> String {
     let mut output = String::with_capacity(ir.len() + ir.len() / 16);
     for line in ir.split_inclusive('\n') {
@@ -1255,6 +1261,9 @@ mod tests {
         ));
         assert!(with_unwind_tables(ir).starts_with(
             "define internal { i1, ptr } @tz.objc.boundary.0(ptr %a0) noinline nounwind uwtable personality ptr @__objc_personality_v0 {\n"
+        ));
+        assert!(without_memset_pattern16(ir).starts_with(
+            "define internal { i1, ptr } @tz.objc.boundary.0(ptr %a0) noinline nounwind \"no-builtin-memset_pattern16\" personality ptr @__objc_personality_v0 {\n"
         ));
     }
 

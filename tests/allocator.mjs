@@ -228,16 +228,48 @@ int main(void) {
   }
 
   // Phase 3: --freestanding objects reference no C library function.
+  // Freestanding C provides memcpy, memmove, memset, and memcmp (which LLVM may call as bcmp on Linux, PR12,
+  // and bzero / __bzero on Apple targets, GC17); the rest is the host's.
+  const freestandingAllowed = process.platform === "darwin"
+    ? /^_?(tsuzuri_host_(alloc|free|realloc)|memcpy|memmove|memset|memcmp|bcmp|bzero|__bzero)$/
+    : /^_?(tsuzuri_host_(alloc|free|realloc)|memcpy|memmove|memset|memcmp|bcmp)$/;
   for (const optimization of ["-O0", "-O3"]) {
     const object = join(work, `free${optimization}.o`);
     cli(["build", abi, "--emit", "object", "--allocator", "host", "--freestanding", optimization, "--no-cache", "-o", object]);
-    // Freestanding C still provides memcpy, memmove, memset, and memcmp (which LLVM may call as bcmp on Linux, PR12);
-    // the rest is the host's.
-    const allowed = /^_?(tsuzuri_host_(alloc|free|realloc)|memcpy|memmove|memset|memcmp|bcmp|bzero|__bzero)$/;
-    const unexpected = undefinedSymbols(object).filter((name) => !allowed.test(name));
+    const unexpected = undefinedSymbols(object).filter((name) => !freestandingAllowed.test(name));
     assert.deepEqual(unexpected, [], `freestanding ${optimization} undefined symbols`);
     assert.equal(runHost(object, `free${optimization}`).split(" ")[0], runHost(join(work, `host${optimization}.o`), `again${optimization}`).split(" ")[0]);
   }
+  // GC17: constant-fill and zero-fill arrays in --freestanding must not reference Apple's
+  // `memset_pattern16`, and non-Mach-O / non-freestanding IR must stay untouched.
+  const gc17FillDir = join(work, "freestanding_fill");
+  const gc17ZeroDir = join(work, "freestanding_zero");
+  mkdirSync(gc17FillDir);
+  mkdirSync(gc17ZeroDir);
+  writeFileSync(join(gc17FillDir, "Main.tz"), "export def filled :: i64 -> i64 = \\n ->\n    let xs = Array.init n (\\_ -> 77)\n    xs[n / 2]\n");
+  writeFileSync(join(gc17ZeroDir, "Main.tz"), "export def zeros :: i64 -> i64 = \\n ->\n    let xs: [i64] = Array.zero_create n\n    xs[n / 2]\n");
+  for (const optimization of ["-O0", "-O1", "-O3", "-Oz"]) {
+    const fillObj = join(work, `fill${optimization}.o`);
+    cli(["build", gc17FillDir, "--emit", "object", "--allocator", "host", "--freestanding", optimization, "--no-cache", "-o", fillObj]);
+    const fillUndef = undefinedSymbols(fillObj);
+    assert.deepEqual(fillUndef.filter((name) => !freestandingAllowed.test(name)), [], `filled ${optimization} undefined symbols`);
+    if (process.platform === "darwin" && process.arch === "arm64") {
+      assert.deepEqual(fillUndef.filter((name) => !/^_?tsuzuri_host_(alloc|free|realloc)$/.test(name)), [], `filled ${optimization} macOS arm64 host-only symbols`);
+    }
+    const zeroObj = join(work, `zero${optimization}.o`);
+    cli(["build", gc17ZeroDir, "--emit", "object", "--allocator", "host", "--freestanding", optimization, "--no-cache", "-o", zeroObj]);
+    const zeroUndef = undefinedSymbols(zeroObj);
+    assert.deepEqual(zeroUndef.filter((name) => !freestandingAllowed.test(name)), [], `zeros ${optimization} undefined symbols`);
+  }
+  const fillDarwinIr = join(work, "fill-darwin.ll");
+  const fillLinuxIr = join(work, "fill-linux.ll");
+  const fillPlainIr = join(work, "fill-plain.ll");
+  cli(["build", gc17FillDir, "--emit", "llvm", "--allocator", "host", "--freestanding", "--target", "aarch64-apple-darwin", "--no-cache", "-o", fillDarwinIr]);
+  cli(["build", gc17FillDir, "--emit", "llvm", "--allocator", "host", "--freestanding", "--target", "x86_64-unknown-linux-gnu", "--no-cache", "-o", fillLinuxIr]);
+  cli(["build", gc17FillDir, "--emit", "llvm", "--allocator", "host", "--target", "aarch64-apple-darwin", "--no-cache", "-o", fillPlainIr]);
+  assert.match(readFileSync(fillDarwinIr, "utf8"), /"no-builtin-memset_pattern16"/);
+  assert.doesNotMatch(readFileSync(fillLinuxIr, "utf8"), /"no-builtin-memset_pattern16"/);
+  assert.doesNotMatch(readFileSync(fillPlainIr, "utf8"), /"no-builtin-memset_pattern16"/);
   // The header of a freestanding build is the ordinary host-allocator header.
   cli(["build", abi, "--emit", "header", "--allocator", "host", "--freestanding", "-o", join(work, "free.h")]);
   assert.equal(readFileSync(join(work, "free.h"), "utf8"), readFileSync(header, "utf8"));

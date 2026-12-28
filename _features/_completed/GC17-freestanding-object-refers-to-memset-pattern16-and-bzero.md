@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | F13・PR13 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（シンボルの一覧を列挙して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。Apple のターゲットの `--freestanding` で `memset_pattern16` を生成しないようにし、`bzero` を仕様の一覧に足す。定数で埋めるループは遅くならない |
 | 影響 | macOS（arm64）の `--freestanding` の `--emit object` と、`--emit llvm` の出力を Clang でコンパイルした object |
@@ -70,11 +70,20 @@ Undefined symbols for architecture arm64:
 
 ## 受け入れ条件
 
-- [ ] macOS（arm64）の `-O0`・`-O1`・`-O3`・`-Oz` で、`filled` の object の未定義シンボルが `tsuzuri_host_*` だけになる。
-- [ ] `zeros` の object の未定義シンボルが、`tsuzuri_host_*` と `bzero` だけになる。
-- [ ] `--freestanding` のない object と、Linux の `--freestanding` の object が、修正の前後で変わらない。
-- [ ] `node tests/allocator.mjs target/debug/tsuzuri` が通る。
+- [x] macOS（arm64）の `-O0`・`-O1`・`-O3`・`-Oz` で、`filled` の object の未定義シンボルが `tsuzuri_host_*` だけになる。
+- [x] `zeros` の object の未定義シンボルが、`tsuzuri_host_*` と `bzero` だけになる。
+- [x] `--freestanding` のない object と、Linux の `--freestanding` の object が、修正の前後で変わらない。
+- [x] `node tests/allocator.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - x86-64 の `--freestanding` で `Math.floor` などが libm の `floor` を参照すること。同じ文に反するが、原因と直し方が違うので、GC70 で扱う。
+
+## 実装と検証（2026-12-28）
+
+- 実装: `src/llvm_traps.rs` に `without_memset_pattern16`（全 `define` に `"no-builtin-memset_pattern16"` を付与）を追加して `src/llvm.rs` から再公開。`src/driver.rs` で Mach-O ターゲットかつ `--freestanding`（`--emit header` 除く）の IR に適用。`tests/allocator.mjs` に `filled`・`zeros` の `-O0`/`-O1`/`-O3`/`-Oz` 検査、macOS 限定の `bzero`/`__bzero` 許可、および Mach-O vs Linux vs 非 freestanding の IR 比較を追加。`docs/language/06-numerics-recursion-abi.md` の `--freestanding` 段落に Apple ターゲットの `bzero`（x86-64 は `__bzero`）と Windows の `RaiseFailFastException` を追記。
+- 検証:
+  - `cargo fmt --all -- --check` / `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --lib -E 'test(function_attributes_go_before_a_personality)'`: 1 passed
+  - `node tests/allocator.mjs target/debug/tsuzuri`: `allocator: ok`
+- 文書: `tsuzuri-docs/docs/compiler/options.md` に Apple ターゲットの `bzero`（x86-64 は `__bzero`）と Windows トラップの `RaiseFailFastException` の追記が必要（別リポジトリのため完了報告で申し送り）。`docs/language.md` 再生成は train 統合時に実施。
