@@ -4449,6 +4449,70 @@ impl<'a> Run<'a, '_> {
                     template,
                 ))
             }
+            StringJoin => {
+                let [sep_val, parts_val] =
+                    <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;
+                let Some(TypedExprKind::String(StringLiteral::Utf16(sep))) =
+                    sep_val.as_expr().map(|e| &e.kind)
+                else {
+                    return Err(unsupported(span));
+                };
+                let mut part_slices: Vec<&[u16]> = Vec::new();
+                match &parts_val {
+                    EvalValue::Array { items, .. } => {
+                        part_slices.reserve(items.len());
+                        for item in items {
+                            let Some(TypedExprKind::String(StringLiteral::Utf16(units))) =
+                                item.as_expr().map(|e| &e.kind)
+                            else {
+                                return Err(unsupported(span));
+                            };
+                            part_slices.push(units.as_slice());
+                        }
+                    }
+                    _ => {
+                        let Some(TypedExprKind::Array(items)) =
+                            parts_val.as_expr().map(|e| &e.kind)
+                        else {
+                            return Err(unsupported(span));
+                        };
+                        part_slices.reserve(items.len());
+                        for item in items {
+                            let TypedExprKind::String(StringLiteral::Utf16(units)) = &item.kind
+                            else {
+                                return Err(unsupported(span));
+                            };
+                            part_slices.push(units.as_slice());
+                        }
+                    }
+                }
+                let mut total = 0usize;
+                for (index, part) in part_slices.iter().enumerate() {
+                    if index > 0 {
+                        total = total
+                            .checked_add(sep.len())
+                            .ok_or_else(|| trapped(span, "string length exceeds limit"))?;
+                    }
+                    total = total
+                        .checked_add(part.len())
+                        .ok_or_else(|| trapped(span, "string length exceeds limit"))?;
+                    if total > 9_007_199_254_740_991 {
+                        return Err(trapped(span, "string length exceeds limit"));
+                    }
+                }
+                self.charge(1 + total + part_slices.len(), span)?;
+                let mut out = Vec::with_capacity(total);
+                for (index, part) in part_slices.iter().enumerate() {
+                    if index > 0 {
+                        out.extend_from_slice(sep);
+                    }
+                    out.extend_from_slice(part);
+                }
+                Ok(EvalValue::leaf(
+                    TypedExprKind::String(StringLiteral::Utf16(out)),
+                    template,
+                ))
+            }
             StringRfind => {
                 let [needle_val, text_val] =
                     <[EvalValue; 2]>::try_from(arguments).map_err(|_| unsupported(span))?;

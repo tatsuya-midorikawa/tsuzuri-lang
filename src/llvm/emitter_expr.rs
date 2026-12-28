@@ -85,6 +85,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             ranges: crate::ranges::RangeFacts::default(),
             self_tail: None,
             borrowed_worker: false,
+            join_sink: false,
             builtins,
             intrinsics,
             globals,
@@ -125,6 +126,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             convention: None,
             entry_lines: Vec::new(),
             deferred_splits: BTreeMap::new(),
+            deferred_joins: BTreeMap::new(),
             virtual_concats: BTreeMap::new(),
             immutable_inits: BTreeMap::new(),
             addressed_locals: None,
@@ -185,6 +187,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self
     }
 
+    pub(in crate::llvm) fn join_worker(mut self, borrowed: usize) -> Self {
+        self.symbol = format!(
+            "@tz.specialized.join.{}.{borrowed}",
+            self.globals.function_name(self.function_id)
+        );
+        self.borrowed_worker = borrowed != 0;
+        self.join_sink = true;
+        for parameter in &self.function.parameters[..borrowed] {
+            self.borrowed_locals.insert(parameter.id);
+        }
+        self
+    }
+
     pub(in crate::llvm) fn auxiliary(self, signature: &str) -> String {
         self.auxiliary_with(signature, "nounwind")
     }
@@ -222,7 +237,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if self.globals.consuming_calls {
             self.last_uses.called_in_place = self.closures_called_in_place();
         }
-        self.self_tail = if matches!(self.function.body.kind, TypedExprKind::DynDispatch { .. })
+        self.self_tail = if self.join_sink
+            || matches!(self.function.body.kind, TypedExprKind::DynDispatch { .. })
             || (self.globals.cpu_dispatch && cpu_kernel(self.function).is_some())
             || compact_replacement(self.function).is_some()
         {
@@ -354,16 +370,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         );
         self.entry_lines
             .extend(std::mem::take(&mut facts.entry_lines));
-        if self.convention.is_some() {
-            // Part of the result goes to the storage of the caller.
+        if self.convention.is_some() || self.join_sink {
+            // Part of the result goes to the storage of the caller (or into `%tz.join.sink`).
             facts.result = "";
             facts.memory.clear();
         }
         self.apply_return_slot();
         // What the function returns, unless all of it comes back in the storage of its parameters.
-        let returned = match &self.convention {
-            Some(convention) => convention.rest().cloned(),
-            None => Some(self.function.signature.result.clone()),
+        let returned = if self.join_sink {
+            None
+        } else {
+            match &self.convention {
+                Some(convention) => convention.rest().cloned(),
+                None => Some(self.function.signature.result.clone()),
+            }
         };
         let sret = returned
             .as_ref()
@@ -397,6 +417,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if self.own_tail_scratch_bytes().is_some() {
             param_list.push("ptr noundef nonnull align 16 %tz.scratch".to_owned());
         }
+        if self.join_sink {
+            param_list.push("ptr noundef nonnull align 8 %tz.join.sink".to_owned());
+        }
         let parameters = param_list.join(", ");
         let debug = self
             .debug_scope
@@ -421,7 +444,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let inline = if self.function.module == "$builtin"
             && self.function.name.starts_with("Unicode.__table_")
             || self.function.module == "$lambda"
-                && self.symbol.starts_with("@tz.fn.")
+                && (self.symbol.starts_with("@tz.fn.") || self.join_sink)
                 && inline_closures(self.globals)
                 && !self.globals.debug_unoptimized()
         {
@@ -1179,7 +1202,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     pub(in crate::llvm) fn uses_sret(&self) -> bool {
-        facts::uses_sret_return(&self.function.signature.result, self.module).is_some()
+        !self.join_sink
+            && facts::uses_sret_return(&self.function.signature.result, self.module).is_some()
     }
 
     pub(in crate::llvm) fn emit_lifetime_start_unsized(&mut self, address: &str) {
@@ -1664,6 +1688,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 block_result,
             ) {
                 self.deferred_splits.insert(local.id, deferred);
+                continue;
+            }
+            if let Some(deferred) = self.try_defer_join_producer(
+                local,
+                expression,
+                &bindings[bind_index + 1..],
+                block_result,
+            ) {
+                self.deferred_joins.insert(local.id, deferred);
                 continue;
             }
             if local.provenance == crate::syntax::Provenance::Generated
@@ -3226,6 +3259,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     .unwrap();
                 self.guaranteed_call(id, std::slice::from_ref(argument.as_ref()));
             }
+            _ if self.join_sink => {
+                self.emit_join_append_expr(expression, "%tz.join.sink");
+                let moved = self.moved_slots.clone();
+                self.drop_all_except(&moved);
+                self.instruction("ret void");
+            }
             _ if self.convention.is_some() => {
                 let convention = self.convention.clone().unwrap();
                 self.tail_by_convention(&convention, expression);
@@ -3942,6 +3981,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     && self.ensures_target.is_none()
                 {
                     self.early_return_by_convention(&convention, value);
+                } else if self.join_sink && self.ensures_target.is_none() {
+                    let base = self.temporaries.len();
+                    self.with_temp_scope(|this| this.emit_join_append_expr(value, "%tz.join.sink"));
+                    self.temporaries.truncate(base);
+                    self.drop_on_jump(0, 0, Some(Exit::Jump(last_use::key(self.current_span))));
+                    self.instruction("ret void");
+                    let dead = self.label();
+                    self.begin(&dead);
                 } else if self.uses_sret() && self.ensures_target.is_none() {
                     let base = self.temporaries.len();
                     let returned = self.with_temp_scope(|this| this.expression(value));
@@ -4260,6 +4307,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if self.overflow_counted
                     && let Some(result) = self.fixed_overflow_builtin_call(expression, false)
                 {
+                    return result;
+                }
+                if let Some(result) = self.try_emit_fused_string_join_pipe(argument, callee) {
                     return result;
                 }
                 if matches!(callee.kind, TypedExprKind::Function(_)) {
@@ -6773,6 +6823,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if let Some(result) = self.try_emit_direct_output(callee, arguments) {
             return result;
         }
+        if let Some(result) = self.try_emit_fused_string_join_call(callee, arguments) {
+            return result;
+        }
         // W25 / GD26: the built-ins of `Com` lower inline at their call sites, including when
         // `Com.clone` or `Com.cast` receives a temporary `BorrowOperand`.
         if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
@@ -8327,7 +8380,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     /// `later` is what the call evaluates before it uses the captures.
-    fn materialize_borrowed_call(
+    pub(in crate::llvm) fn materialize_borrowed_call(
         &mut self,
         callee: &TypedExpr,
         target: ClosureTarget,
@@ -10466,7 +10519,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         ))
     }
 
-    fn peel_ref_operand(mut expr: &TypedExpr) -> &TypedExpr {
+    pub(in crate::llvm) fn peel_ref_operand(mut expr: &TypedExpr) -> &TypedExpr {
         while let TypedExprKind::ReferenceOperand(inner)
         | TypedExprKind::Dereference(inner)
         | TypedExprKind::Borrow(inner, false)
@@ -11103,7 +11156,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         true
     }
 
-    fn count_local_mentions(target_id: usize, exprs: &[&TypedExpr]) -> usize {
+    pub(in crate::llvm) fn count_local_mentions(target_id: usize, exprs: &[&TypedExpr]) -> usize {
         let mut count = 0usize;
         let mut stack: Vec<&TypedExpr> = exprs.to_vec();
         while let Some(e) = stack.pop() {
@@ -11313,7 +11366,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         true
     }
 
-    fn materialize_split_ref_to_scope_slot(&mut self, arg: &TypedExpr) -> String {
+    pub(in crate::llvm) fn materialize_split_ref_to_scope_slot(
+        &mut self,
+        arg: &TypedExpr,
+    ) -> String {
         let slot = self.slot(&Type::String);
         if let TypedExprKind::BorrowOperand(operand) = &arg.kind {
             if self.is_place(operand) {

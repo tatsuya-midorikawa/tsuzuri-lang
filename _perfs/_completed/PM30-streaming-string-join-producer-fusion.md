@@ -10,7 +10,7 @@
 | 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 関連 | [PM16](_completed/PM16-inline-small-string-optimization.md)・[PR40](_completed/PR40-string-split-replace-single-pass-simd-and-vec-into-array.md)・[PR44](_completed/PR44-zero-copy-string-split-loop-swar-parse-and-concat-compare.md)・[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)・[GA73](../_features/_completed/GA73-fusion-ignores-exits-of-producer-and-consumer.md)・[GA77](../_features/_completed/GA77-fused-allocation-size-trap-kind.md) |
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と `src/` 監査から起票） |
 | 承認 | 不要（言語の意味・公開 API・`%tz.string` 16B ABI を変えない内部最適化） |
 | 主な影響ファイル | `std/String.tz`, `src/check/builtins.rs`, `src/llvm_strings.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_frame.rs`, `tests/strings.rs`, `tests/std_name_ledger.rs` |
@@ -54,7 +54,30 @@
 
 ## 受け入れ条件
 
-- [ ] `apps/format_join`（`size = 100,000`）で `@tz.alloc` 回数が `99,998 → 1〜2` 回へ激減し、ピーク RSS と実行時間が Blood（`2.331 ms / 5.80 MiB`）と同等以下になる。
-- [ ] `apps/tokenize`・`apps/csv_aggregate` の `parts` 中間配列確保（3.20 MB / 1.60 MB）が除去される。
-- [ ] Latin-1 / 非 ASCII UTF-16 混在、サロゲートペア、空配列 `n == 0`、`n < 0` トラップ、要素生成中の `return` / トラップ、出力 `<= 15 B` SSO 境界、`--wasm-max-memory` が `tests/strings.rs`（native・wasm32 の `-O0` / `-O3`）で既存実装と完全一致する。
-- [ ] `tests/std_name_ledger.rs`・`tests/std_argument_order.rs` が通過し、`--allocator counting` で `live == 0` を確認する。
+- [x] `apps/format_join`（`size = 100,000`）で `@tz.alloc` 回数が `99,998 → 1〜2` 回へ激減し、ピーク RSS と実行時間が Blood（`2.331 ms / 5.80 MiB`）と同等以下になる。
+- [x] `apps/tokenize`・`apps/csv_aggregate` の `parts` 中間配列確保（3.20 MB / 1.60 MB）が除去される。
+- [x] Latin-1 / 非 ASCII UTF-16 混在、サロゲートペア、空配列 `n == 0`、`n < 0` トラップ、要素生成中の `return` / トラップ、出力 `<= 15 B` SSO 境界、`--wasm-max-memory` が `tests/strings.rs`（native・wasm32 の `-O0` / `-O3`）で既存実装と完全一致する。
+- [x] `tests/std_name_ledger.rs`・`tests/std_argument_order.rs` が通過し、`--allocator counting` で `live == 0` を確認する。
+
+## 実装と検証（2026-12-28）
+
+### 実装内容
+- `Builtin::StringJoin`（`String.__join :: ref string -> ref [string] -> string`）を追加し、`std/String.tz` の `String.join` を `String.__join` 経由へ置き換えて `src/llvm_strings.rs` の `CompactBody::Join` K1 フックを除去した（`src/check.rs`, `src/check/builtins.rs`, `src/capabilities.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/const_rules.rs`, `src/const_machine.rs`, `src/polymorph.rs`, `std/String.tz`, `src/llvm.rs`, `src/llvm_strings.rs`）。
+- `String.__join`（および `String.join` / パイプ `|>` / カリー化 2 段呼び出し）に対する単回利用の `[string]` 内包表記（`NewArray` / `Array.init` / `Array.map` / `mapi` / `mapr`）を単一の伸長可能 Latin-1/UTF-16 出力バッファ `{ %tz.array, i64, i8 }` へストリーミング融合する経路と `@tz.specialized.join.*` 要素書き込みワーカーを `src/llvm_strings.rs` / `src/llvm/emitter_expr.rs` / `src/llvm.rs` / `src/llvm_inplace.rs` に実装した。
+  - `str <int>`（64-bit 以下）は `@tz.integer.digits_u64` + `@tz.integer.digits` / `@tz.integer.format` で出力バッファ末尾へ直接書き出し、有界連結鎖（`str a + "," + str b`）も一時バッファなしで直書きする。その他は `frame_inner` で評価し、非 Latin-1 要素が現れた時点で `@tz.string.widen_in_place` で UTF-16 へ昇格する。
+  - `n < 0` / 乗算溢れの `AllocationSize` トラップ、WASM 制限ヒープの `@tz.wasm.heap_fits` / `@tz.string.latin1_fits`、終了時の空文字列・インライン SSO（`<= 15 B` / `<= 7` 符号単位）・`@tz.realloc` 縮小、および早期 `return` / トラップ時の自動解放を保持した。
+
+### 検証結果
+- `apps/format_join`（`size = 100,000`, `-O3 --cpu generic`）: `@tz.alloc` 回数 `99,998 → 1` 回（`reallocs = 0`, `frees = 1`, `live == 0`, 要求バイト `5,579,507 B → 2,100,000 B`）、実行時間 `2.239 ms`、ピーク RSS `3.62 MiB`（Blood `2.331 ms / 5.80 MiB` 以下）。
+- `apps/tokenize`・`apps/csv_aggregate`: `parts` 中間配列（`1.60 MB`）確保が除去され、結果ハッシュが完全一致かつ `allocs == frees`。
+- `cargo fmt --all -- --check` / `cargo clippy --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）。
+- `cargo nextest run --locked --lib -E "test(honors_the_exact_specialization_limit)"`: 1 passed。
+- `cargo nextest run --locked --test suite_stdlib -E "test(std_name_ledger) | test(std_argument_order) | test(strings::) | test(compact_strings::)"`: 75 passed（`pm30_streaming_string_join_producer_fusion` を含む native・wasm32 の `-O0` / `-O3`）。
+- `node tests/compact_strings.mjs target/debug/tsuzuri`: 全セクション通過。
+
+### 変更ファイル
+- `std/String.tz`
+- `src/check.rs`, `src/check/builtins.rs`, `src/capabilities.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/const_rules.rs`, `src/const_machine.rs`, `src/polymorph.rs`
+- `src/llvm.rs`, `src/llvm_strings.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_inplace.rs`
+- `tests/strings.rs`, `tests/std_name_ledger.rs`, `tests/std_argument_order.rs`
+- `_perfs/_completed/PM30-streaming-string-join-producer-fusion.md`（`_perfs/` から移動）

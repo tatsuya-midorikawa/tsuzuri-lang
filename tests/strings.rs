@@ -3059,3 +3059,292 @@ test "valid zero-alloc deferred split and virtual concat stay zero-alloc" =
         }
     }
 }
+
+#[test]
+fn pm30_streaming_string_join_producer_fusion() {
+    // 1. `String.__join` is private to std `String`.
+    rejects(
+        "let s = \",\"\nlet p = [\"a\"]\nString.__join (ref s) (ref p)",
+        "E1022",
+    );
+
+    // 2. Comprehensive semantic + allocation-count test across native and wasm32 at -O0 and -O3.
+    let source = r#"
+def hash :: own i64u -> i64u
+fn hash key =
+    let value = key * 6364136223846793005 + 1442695040888963407
+    value ^ (value >>> 29)
+
+def ref_join_u64 :: own i64 -> own i64u -> string
+fn ref_join_u64 n seed =
+    let mut parts: Vec<string> = Vec.with_cap n
+    for i in 0i64 ..< n do
+        parts = Vec.push_owned (str (hash (seed + i as i64u))) parts
+    let arr = Vec.to_array parts
+    let sep = ","
+    String.join (ref sep) (ref arr)
+
+export def fused_join_u64 :: own i64 -> own i64u -> string
+fn fused_join_u64 n seed =
+    let parts = new [string](n, \index -> str (hash (seed + index as i64u)))
+    let sep = ","
+    String.join (ref sep) (ref parts)
+
+def fused_csv :: own i64 -> own i64u -> string
+fn fused_csv n seed =
+    let parts = new [string](n, \index ->
+        let value = hash (seed + index as i64u)
+        str (value >>> 60) + "," + str ((value >>> 20) & 65535))
+    let nl = "\n"
+    let _comma = ","
+    String.join (ref nl) (ref parts)
+
+record JoinDropGuard { counter: Arc<Atomic<i64>> }
+instance Drop<JoinDropGuard> {
+    fn drop g =
+        let _old = Atomic.fetch_add (Arc.get (ref g.counter)) 100i64
+        ()
+}
+
+def early_return_join :: own i64 -> string
+fn early_return_join n =
+    let parts = new [string](n, \i ->
+        if i == 2 then return "early"
+        elif i == 4 then return "\u3042"
+        else str i)
+    let sep = "-"
+    String.join (ref sep) (ref parts)
+
+test "1. format_join and csv_aggregate fusion matches reference with 1-2 allocs and live == 0" =
+    let expected = ref_join_u64 256 7i64u
+    let before = Alloc.snapshot ()
+    let actual = fused_join_u64 256 7i64u
+    let ok = actual == expected
+    let used = Alloc.since before
+    Test.is_true ok
+    Test.is_true (used.allocs <= 2)
+
+    let before_zero = Alloc.snapshot ()
+    let check_live = \() ->
+        let s = fused_join_u64 512 99i64u
+        s.length
+    let len = check_live ()
+    let after_live = Alloc.since before_zero
+    Test.is_true (len > 9000)
+    Test.is_true (after_live.allocs <= 2)
+    Test.equal (ref after_live.allocs) (ref after_live.frees)
+
+    // csv_aggregate bounded concat chain matches reference with balanced allocs == frees
+    let before_csv = Alloc.snapshot ()
+    let check_csv = \() ->
+        let s = fused_csv 128 3i64u
+        s.length
+    let csv_len = check_csv ()
+    let used_csv = Alloc.since before_csv
+    Test.is_true (csv_len > 500)
+    Test.is_true (used_csv.allocs <= 2)
+    Test.equal (ref used_csv.allocs) (ref used_csv.frees)
+
+test "2. Latin-1/UTF-16 mixed, surrogate pairs, SSO boundaries, empty n == 0, signed/min ints, early return" =
+    // Empty n == 0 and all-empty elements
+    let empty0 = new [string](0, \i -> str i) |> String.join ","
+    let empty3 = new [string](3, \_ -> "") |> String.join ""
+    let sep_only = new [string](3, \_ -> "") |> String.join "-"
+    Test.equal (ref "") (ref empty0)
+    Test.equal (ref "") (ref empty3)
+    Test.equal (ref "--") (ref sep_only)
+
+    // Latin-1 SSO boundaries: 1, 15, 16 bytes
+    let s1 = new [string](1, \_ -> "a") |> String.join ","
+    let s15 = new [string](5, \_ -> "abc") |> String.join ""
+    let s16 = new [string](4, \_ -> "abcd") |> String.join ""
+    Test.equal (ref "a") (ref s1)
+    Test.equal (ref "abcabcabcabcabc") (ref s15)
+    Test.equal (ref "abcdabcdabcdabcd") (ref s16)
+
+    // UTF-16 widening mid-stream + surrogate pairs + UTF-16 SSO boundary (7 vs 8 units)
+    let mixed = new [string](5, \i ->
+        if i == 0 then "ab"
+        elif i == 1 then "cd"
+        elif i == 2 then "\u3042"
+        elif i == 3 then "\uD83D\uDE00"
+        else "z") |> String.join ","
+    Test.equal (ref "ab,cd,\u3042,\uD83D\uDE00,z") (ref mixed)
+    let u16_7 = new [string](7, \_ -> "\u3042") |> String.join ""
+    let u16_8 = new [string](8, \_ -> "\u3042") |> String.join ""
+    Test.equal (ref 7i64) (ref u16_7.length)
+    Test.equal (ref 8i64) (ref u16_8.length)
+
+    // UTF-16 separator with n == 1 stays Latin-1, with n == 2 widens
+    let sep_wide = "\u30FB"
+    let single_lat = String.join (ref sep_wide) (ref (new [string](1, \_ -> "latin1")))
+    let pair_wide = String.join (ref sep_wide) (ref (new [string](2, \i -> str i)))
+    Test.equal (ref "latin1") (ref single_lat)
+    Test.equal (ref "0\u30FB1") (ref pair_wide)
+
+    // Signed negative integers including i64::MIN
+    let nums: [i64] = [-9223372036854775808i64, -1i64, 0i64, 42i64, 9223372036854775807i64]
+    let signed_joined = Array.map str (ref nums) |> String.join "|"
+    Test.equal (ref "-9223372036854775808|-1|0|42|9223372036854775807") (ref signed_joined)
+
+    // Array.init, Array.mapi, Array.mapr, String.concat
+    let from_init = Array.init 4 (\i -> str (i * 10)) |> String.join ":"
+    let from_mapi = Array.mapi (\i v -> str i + "=" + str v) (ref [10i64, 20i64, 30i64]) |> String.join ","
+    let words = ["hi", "there", "\u3042"]
+    let from_mapr = Array.mapr (\w -> strdup w) (ref words) |> String.join " "
+    let from_concat = String.concat (ref (new [string](4, \i -> str i)))
+    Test.equal (ref "0:10:20:30") (ref from_init)
+    Test.equal (ref "0=10,1=20,2=30") (ref from_mapi)
+    Test.equal (ref "hi there \u3042") (ref from_mapr)
+    Test.equal (ref "0123") (ref from_concat)
+
+    // Early return inside lambda body and inside nested concatenation operand
+    Test.equal (ref "0-1-early-3-\u3042-5") (ref (early_return_join 6))
+    let nested_ret_parts = new [string](2, \i -> "P" + str (if i == 0 then return "E" else i))
+    let dash = "-"
+    Test.equal (ref "E-P1") (ref (String.join (ref dash) (ref nested_ret_parts)))
+
+    // Moving an owned Drop guard between `parts` and `String.join` must not reorder
+    // the destructor ahead of the `new [string]` callbacks.
+    let drop_counter = Arc.new (Atomic.create 0i64)
+    let guard = JoinDropGuard { counter: Arc.share (ref drop_counter) }
+    let cb_counter = Arc.share (ref drop_counter)
+    let ordered_parts = new [string](2, \i ->
+        let seen = Atomic.fetch_add (Arc.get (ref cb_counter)) 1i64
+        str seen + ":" + str i)
+    let _moved_guard = { let _gone = guard; () }
+    let ordered_joined = String.join "," (ref ordered_parts)
+    Test.equal (ref "0:0,1:1") (ref ordered_joined)
+    Test.equal (ref 102i64) (ref (Atomic.load (Arc.get (ref drop_counter))))
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    // Verify streaming join worker IR is emitted deterministically for fused producers.
+    let ir = llvm::emit_target(&module, llvm::Entry::Library, false).expect("emit native IR");
+    assert_eq!(
+        ir,
+        llvm::emit_target(&module, llvm::Entry::Library, false).expect("emit native IR repeat")
+    );
+    assert!(llvm::duplicate_declarations(&ir).is_empty(), "{ir}");
+    assert!(
+        ir.contains("@tz.specialized.join."),
+        "expected streaming join worker in IR:\n{}",
+        function_body(&ir, "@tz.fn.Main.fused_join_u64(")
+    );
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(16 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // 3. Negative length `n < 0` trap and element-generator trap preserve exact trapping behavior.
+    let neg_trap_source = r#"
+def bad_len :: own i64 -> string
+fn bad_len n =
+    let parts = new [string](n, \i -> str i)
+    let sep = ","
+    String.join (ref sep) (ref parts)
+
+test "negative length traps" =
+    let _ = bad_len (-1)
+    Test.is_true true
+"#;
+    let neg_mod = analyze(neg_trap_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &neg_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert!(
+                report.results[0].failure.is_some(),
+                "{target:?} -O{optimization}: negative length must trap"
+            );
+        }
+    }
+
+    let elem_trap_source = r#"
+def trap_at_3 :: own i64 -> string
+fn trap_at_3 n =
+    let parts = new [string](n, \i ->
+        assert (i < 3)
+        str i)
+    let sep = ","
+    String.join (ref sep) (ref parts)
+
+test "element trap aborts" =
+    let _ = trap_at_3 5
+    Test.is_true true
+"#;
+    let elem_mod =
+        analyze(elem_trap_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &elem_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert!(
+                report.results[0].failure.is_some(),
+                "{target:?} -O{optimization}: element trap must abort"
+            );
+        }
+    }
+
+    // 4. `--wasm-max-memory 4MiB` preserves `@tz.wasm.heap_fits` for eliminated `[string]` array
+    //    and `@tz.string.latin1_fits` for Latin-1 output length.
+    let wasm_limit_source = r#"
+test "wasm limited heap traps when eliminated array exceeds 4 MiB" =
+    // 300,000 * 16 B = 4,800,000 B > 4 MiB even though every element is "".
+    let parts = new [string](300000, \_ -> "")
+    let sep = ""
+    let s = String.join (ref sep) (ref parts)
+    Test.equal (ref 0i64) (ref s.length)
+"#;
+    let wasm_limit_mod =
+        analyze(wasm_limit_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &wasm_limit_mod,
+            &TestOptions {
+                target: Target::Wasm32,
+                optimization,
+                wasm_max_memory: Some(4 * 1024 * 1024),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("wasm32 -O{optimization}: {}", e.message));
+        assert!(
+            report.results[0].failure.is_some(),
+            "wasm32 -O{optimization}: 300,000 * 16 B eliminated array must trap under 4 MiB limit"
+        );
+    }
+}

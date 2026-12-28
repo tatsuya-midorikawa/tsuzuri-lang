@@ -125,15 +125,7 @@ def chars :: ref string -> [char] = \text -> new [char](text.length, \index -> C
 /// String.join ", " ["a", "b", "c"]
 /// ```
 def join :: ref string -> ref [string] -> string = \separator parts ->
-    let mut size = 0
-    for index in 0 ..= (parts.length - 1) do
-        size = add_length size parts[index].length
-        if index > 0 then size = add_length size separator.length
-    let mut output: Vec<i16u> = Vec.with_cap size
-    for index in 0 ..= (parts.length - 1) do
-        if index > 0 then output = append_range output separator 0 separator.length
-        output = append_range output (ref parts[index]) 0 parts[index].length
-    String.of_u16 (Vec.to_array output)
+    String.__join separator parts
 
 /// The elements of `parts` joined with nothing between them; an empty array gives `""`.
 ///

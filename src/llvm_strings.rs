@@ -698,10 +698,9 @@ impl FunctionEmitter<'_, '_> {
         ))
     }
 
-    /// PR40: `String.slice` and `String.join` of the standard library lower directly to single-
-    /// allocation runtime calls in both UTF-16 and compact forms, avoiding per-unit `Vec.push_owned`
-    /// loops and secondary narrowing allocations. Returns whether it wrote the body of the function
-    /// being emitted, whose parameters are `%p0`, ....
+    /// PR40/PM30: `String.slice` of the standard library lowers directly to a single-allocation
+    /// runtime call in both UTF-16 and compact forms (`String.join` routes through `Builtin::StringJoin`).
+    /// Returns whether it wrote the body of the function being emitted, whose parameters are `%p0`, ....
     pub(super) fn compact_body(&mut self) -> bool {
         match compact_replacement(self.function) {
             Some(CompactBody::Slice) => {
@@ -709,22 +708,1071 @@ impl FunctionEmitter<'_, '_> {
                 self.slice_body(&result);
                 true
             }
-            Some(CompactBody::Join) => {
-                let p0 = self.param_name(0);
-                let p1 = self.param_name(1);
-                let text = self.value(format!("load %tz.string, ptr {p0}"));
-                let word = self.value(format!("extractvalue %tz.string {text}, 1"));
-                let data = self.string_data_from_ptr(&p0, &text, &word);
-                let items = self.value(format!("extractvalue %tz.array {p1}, 0"));
-                let count = self.value(format!("extractvalue %tz.array {p1}, 1"));
-                let result = self.value(format!(
-                    "call %tz.string @tz.string.join(ptr {data}, i64 {word}, ptr {items}, i64 {count})"
-                ));
-                self.instruction(format!("ret %tz.string {result}"));
-                true
-            }
             None => false,
         }
+    }
+
+    /// PM30: body of `Builtin::StringJoin` (`String.__join :: ref string -> ref [string] -> string`).
+    pub(super) fn string_join_builtin(&mut self) -> String {
+        let text = self.value("load %tz.string, ptr %arg0");
+        let word = self.value(format!("extractvalue %tz.string {text}, 1"));
+        let data = self.string_data_from_ptr("%arg0", &text, &word);
+        let items = self.value("extractvalue %tz.array %arg1, 0");
+        let count = self.value("extractvalue %tz.array %arg1, 1");
+        self.value(format!(
+            "call %tz.string @tz.string.join(ptr {data}, i64 {word}, ptr {items}, i64 {count})"
+        ))
+    }
+
+    /// PM30: checks whether a `let parts = new [string](n, init)` binding is single-use and
+    /// unconditionally consumed by `String.__join` (or `String.join`) after pure intermediate
+    /// bindings in the same block, deferring allocation into the streaming join buffer.
+    pub(super) fn try_defer_join_producer(
+        &self,
+        local: &Local,
+        init: &TypedExpr,
+        rest_bindings: &[(Local, TypedExpr)],
+        block_result: Option<&TypedExpr>,
+    ) -> Option<DeferredJoinProducer> {
+        if !self.can_stream_string_join()
+            || local.mutable
+            || self.mutated_locals.contains(&local.id)
+            || !matches!(&local.ty, Type::Array(element) if **element == Type::String)
+        {
+            return None;
+        }
+        self.extract_join_producer(init)?;
+        let mut scope_exprs: Vec<&TypedExpr> = rest_bindings.iter().map(|(_, e)| e).collect();
+        if let Some(res) = block_result {
+            scope_exprs.push(res);
+        }
+        if Self::count_local_mentions(local.id, &scope_exprs) != 1 {
+            return None;
+        }
+        for (_, expr) in rest_bindings {
+            if Self::count_local_mentions(local.id, &[expr]) != 0 {
+                return self.unconditional_join_use_of(expr, local.id).then(|| {
+                    DeferredJoinProducer {
+                        producer_expr: init.clone(),
+                    }
+                });
+            }
+            if !self.is_pure_join_defer_expr(expr) {
+                return None;
+            }
+        }
+        let res = block_result?;
+        self.unconditional_join_use_of(res, local.id)
+            .then(|| DeferredJoinProducer {
+                producer_expr: init.clone(),
+            })
+    }
+
+    pub(super) fn try_emit_fused_string_join_call(
+        &mut self,
+        callee: &TypedExpr,
+        arguments: &[TypedExpr],
+    ) -> Option<String> {
+        let (sep, parts) = self.extract_string_join_call_args(callee, arguments)?;
+        if let TypedExprKind::Local(parts_id) = Self::peel_ref_operand(parts).kind
+            && let Some(deferred) = self.deferred_joins.remove(&parts_id)
+        {
+            return Some(self.emit_streaming_string_join(sep, &deferred.producer_expr));
+        }
+        if !self.can_stream_string_join() {
+            return None;
+        }
+        let peeled = Self::peel_ref_operand(parts);
+        self.extract_join_producer(peeled)?;
+        Some(self.emit_streaming_string_join(sep, peeled))
+    }
+
+    /// Extracts `(sep, parts)` from either a flat 2-argument call `join(sep, parts)` or a curried
+    /// 2-step call `(join(sep))(parts)`.
+    fn extract_string_join_call_args<'e>(
+        &self,
+        callee: &'e TypedExpr,
+        arguments: &'e [TypedExpr],
+    ) -> Option<(&'e TypedExpr, &'e TypedExpr)> {
+        if arguments.len() == 2 && self.is_string_join_callee(callee) {
+            return Some((&arguments[0], &arguments[1]));
+        }
+        if arguments.len() == 1
+            && let TypedExprKind::Call(inner_callee, inner_args) = &callee.kind
+            && inner_args.len() == 1
+            && self.is_string_join_callee(inner_callee)
+        {
+            return Some((&inner_args[0], &arguments[0]));
+        }
+        None
+    }
+
+    pub(super) fn try_emit_fused_string_join_pipe(
+        &mut self,
+        parts: &TypedExpr,
+        callee: &TypedExpr,
+    ) -> Option<String> {
+        let TypedExprKind::Call(inner, partial) = &callee.kind else {
+            return None;
+        };
+        if partial.len() != 1 || !self.is_string_join_callee(inner) {
+            return None;
+        }
+        let sep = &partial[0];
+        if let TypedExprKind::Local(parts_id) = Self::peel_ref_operand(parts).kind
+            && let Some(deferred) = self.deferred_joins.remove(&parts_id)
+        {
+            return Some(self.emit_streaming_string_join(sep, &deferred.producer_expr));
+        }
+        if !self.can_stream_string_join() || !self.is_pure_join_defer_expr(sep) {
+            return None;
+        }
+        let peeled = Self::peel_ref_operand(parts);
+        self.extract_join_producer(peeled)?;
+        Some(self.emit_streaming_string_join(sep, peeled))
+    }
+
+    fn can_stream_string_join(&self) -> bool {
+        self.debug_scope.is_none()
+            && !self.overflow_counted
+            && !self.counted
+            && self.globals.strings == StringForm::Compact
+    }
+
+    /// Recognizes `Builtin::StringJoin` (`String.__join`), its `$builtin` wrapper, or a thin
+    /// 2-parameter wrapper function whose body is `String.__join p0 p1` (such as `std/String.tz`'s
+    /// `String.join`).
+    fn is_string_join_callee(&self, callee: &TypedExpr) -> bool {
+        if crate::kg::sites::called_builtin(self.module, callee) == Some(Builtin::StringJoin) {
+            return true;
+        }
+        let TypedExprKind::Function(FunctionRef::User(id)) = &callee.kind else {
+            return false;
+        };
+        let func = &self.module.functions[*id];
+        if func.parameters.len() != 2 {
+            return false;
+        }
+        let p0 = func.parameters[0].id;
+        let p1 = func.parameters[1].id;
+        let mut body = &func.body;
+        while let TypedExprKind::Block { bindings, result } = &body.kind
+            && bindings.is_empty()
+        {
+            body = result.as_ref();
+        }
+        let (inner_callee, arg0, arg1) = match &body.kind {
+            TypedExprKind::Call(inner, args) if args.len() == 2 => {
+                (inner.as_ref(), &args[0], &args[1])
+            }
+            TypedExprKind::Call(outer_callee, outer_args)
+                if outer_args.len() == 1
+                    && matches!(
+                        &outer_callee.kind,
+                        TypedExprKind::Call(_, inner_args) if inner_args.len() == 1
+                    ) =>
+            {
+                let TypedExprKind::Call(inner, inner_args) = &outer_callee.kind else {
+                    unreachable!()
+                };
+                (inner.as_ref(), &inner_args[0], &outer_args[0])
+            }
+            _ => return false,
+        };
+        crate::kg::sites::called_builtin(self.module, inner_callee) == Some(Builtin::StringJoin)
+            && matches!(Self::peel_ref_operand(arg0).kind, TypedExprKind::Local(id) if id == p0)
+            && matches!(Self::peel_ref_operand(arg1).kind, TypedExprKind::Local(id) if id == p1)
+    }
+
+    /// Extracts a streaming `[string]` comprehension producer (`NewArray(n, init)` or a 2-param
+    /// wrapper whose body is `NewArray(p0, p1)`, such as `Array.init`), walking through leading
+    /// `Block` bindings.
+    fn extract_join_producer<'e>(&self, mut expr: &'e TypedExpr) -> Option<JoinProducer<'e>> {
+        let mut leading = Vec::new();
+        while let TypedExprKind::Block { bindings, result } = &expr.kind {
+            leading.extend(bindings.iter());
+            expr = result.as_ref();
+        }
+        match &expr.kind {
+            TypedExprKind::NewArray(length, initializer) => {
+                if matches!(&expr.ty, Type::Array(element) if **element == Type::String) {
+                    Some((leading, length.as_ref(), initializer.as_ref()))
+                } else {
+                    None
+                }
+            }
+            TypedExprKind::Call(callee, args) if args.len() == 2 => {
+                if !matches!(&expr.ty, Type::Array(element) if **element == Type::String) {
+                    return None;
+                }
+                let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+                    return None;
+                };
+                let func = &self.module.functions[id];
+                if func.parameters.len() != 2 {
+                    return None;
+                }
+                let TypedExprKind::NewArray(len_param, init_param) = &func.body.kind else {
+                    return None;
+                };
+                if matches!(len_param.kind, TypedExprKind::Local(id) if id == func.parameters[0].id)
+                    && matches!(init_param.kind, TypedExprKind::Local(id) if id == func.parameters[1].id)
+                {
+                    Some((leading, &args[0], &args[1]))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Pure, total, non-trapping, non-mutating expressions across which a `let parts = new [string]`
+    /// producer may be deferred to its single `String.__join` consumer without changing observable
+    /// evaluation order, traps, or side effects.
+    fn is_pure_join_defer_expr(&self, expr: &TypedExpr) -> bool {
+        let types = self.module.types();
+        match &expr.kind {
+            TypedExprKind::Int(_)
+            | TypedExprKind::Float(_)
+            | TypedExprKind::Rational(_)
+            | TypedExprKind::Bool(_)
+            | TypedExprKind::Unit
+            | TypedExprKind::String(_) => true,
+            TypedExprKind::Static(_) => !expr.ty.needs_drop(&types),
+            TypedExprKind::Local(id) => {
+                !self.mutated_locals.contains(id) && !expr.ty.needs_drop(&types)
+            }
+            TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::ReferenceOperand(inner)
+            | TypedExprKind::Length(inner)
+            | TypedExprKind::StringLength(inner) => match &inner.kind {
+                TypedExprKind::Local(id) => !self.mutated_locals.contains(id),
+                TypedExprKind::Static(_) | TypedExprKind::String(_) => true,
+                _ => self.is_pure_join_defer_expr(inner),
+            },
+            TypedExprKind::Dereference(inner) => {
+                !expr.ty.needs_drop(&types) && self.is_pure_join_defer_expr(inner)
+            }
+            TypedExprKind::Block { bindings, result } => {
+                bindings
+                    .iter()
+                    .all(|(_, init)| self.is_pure_join_defer_expr(init))
+                    && self.is_pure_join_defer_expr(result)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `expr` unconditionally evaluates `String.__join sep (ref target_id)` as the sole
+    /// use of `target_id`, with only pure non-trapping subexpressions evaluated beforehand.
+    fn unconditional_join_use_of(&self, expr: &TypedExpr, target_id: usize) -> bool {
+        match &expr.kind {
+            TypedExprKind::Call(callee, args) => {
+                if let Some((sep, parts)) = self.extract_string_join_call_args(callee, args) {
+                    return matches!(Self::peel_ref_operand(parts).kind, TypedExprKind::Local(id) if id == target_id)
+                        && Self::count_local_mentions(target_id, &[sep]) == 0
+                        && self.is_pure_join_defer_expr(sep);
+                }
+                if Self::count_local_mentions(target_id, &[callee]) != 0 {
+                    return false;
+                }
+                if !matches!(
+                    callee.kind,
+                    TypedExprKind::Function(_) | TypedExprKind::Local(_)
+                ) {
+                    return false;
+                }
+                for arg in args {
+                    if Self::count_local_mentions(target_id, &[arg]) != 0 {
+                        return self.unconditional_join_use_of(arg, target_id);
+                    }
+                    if !self.is_pure_join_defer_expr(arg) {
+                        return false;
+                    }
+                }
+                false
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, parts, callee) => {
+                if let TypedExprKind::Call(inner, partial) = &callee.kind
+                    && partial.len() == 1
+                    && self.is_string_join_callee(inner)
+                    && matches!(Self::peel_ref_operand(parts).kind, TypedExprKind::Local(id) if id == target_id)
+                    && Self::count_local_mentions(target_id, &[&partial[0]]) == 0
+                    && self.is_pure_join_defer_expr(&partial[0])
+                {
+                    return true;
+                }
+                if Self::count_local_mentions(target_id, &[parts]) != 0 {
+                    self.unconditional_join_use_of(parts, target_id)
+                } else {
+                    false
+                }
+            }
+            TypedExprKind::Block { bindings, result } => {
+                for (_, init) in bindings {
+                    if Self::count_local_mentions(target_id, &[init]) != 0 {
+                        return self.unconditional_join_use_of(init, target_id);
+                    }
+                    if !self.is_pure_join_defer_expr(init) {
+                        return false;
+                    }
+                }
+                self.unconditional_join_use_of(result, target_id)
+            }
+            TypedExprKind::Binary(op, left, right)
+                if !matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Pipe) =>
+            {
+                if Self::count_local_mentions(target_id, &[left]) != 0 {
+                    self.unconditional_join_use_of(left, target_id)
+                } else if Self::count_local_mentions(target_id, &[right]) != 0
+                    && self.is_pure_join_defer_expr(left)
+                {
+                    self.unconditional_join_use_of(right, target_id)
+                } else {
+                    false
+                }
+            }
+            TypedExprKind::Return(inner)
+            | TypedExprKind::Length(inner)
+            | TypedExprKind::StringLength(inner)
+            | TypedExprKind::Cast(inner)
+            | TypedExprKind::Borrow(inner, _)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::ReferenceOperand(inner)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::Field(inner, _)
+            | TypedExprKind::Unary(_, inner) => self.unconditional_join_use_of(inner, target_id),
+            _ => false,
+        }
+    }
+
+    fn is_bounded_string_concat_chain(expr: &TypedExpr, module: &CheckedModule) -> bool {
+        if expr.ty != Type::String || Self::expr_contains_jump(expr) {
+            return false;
+        }
+        let expr = frame::owned_string_identity(expr, module).unwrap_or(expr);
+        if matches!(expr.kind, TypedExprKind::String(_))
+            || frame::integer_to_string(expr, module).is_some()
+        {
+            return true;
+        }
+        if let TypedExprKind::Binary(BinaryOp::Add, left, right) = &expr.kind {
+            return Self::is_bounded_string_concat_chain(left, module)
+                && Self::is_bounded_string_concat_chain(right, module);
+        }
+        false
+    }
+
+    fn is_64bit_int_join_body(expr: &TypedExpr, module: &CheckedModule) -> bool {
+        let mut cur = expr;
+        while let TypedExprKind::Block { result, .. } = &cur.kind {
+            cur = result.as_ref();
+        }
+        let cur = frame::owned_string_identity(cur, module).unwrap_or(cur);
+        matches!(frame::integer_to_string(cur, module), Some((_, 64, _)))
+    }
+
+    /// Ensures the streaming join buffer (`{ %tz.array, i64, i8 }`) has room for `extra_units`
+    /// additional code units at width `is_wide`, trapping with `AllocationSize` on overflow past
+    /// `9007199254740991`. Returns `(buf_ptr, old_len, new_len)`.
+    fn emit_join_ensure_space(
+        &mut self,
+        sink: &str,
+        extra_units: &str,
+        is_wide: &str,
+    ) -> (String, String, String) {
+        let len_ptr = self.value(format!(
+            "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink}, i32 0, i32 1"
+        ));
+        let len = self.value(format!("load i64, ptr {len_ptr}"));
+        let new_len = self.value(format!("add i64 {len}, {extra_units}"));
+        let no_wrap = self.value(format!("icmp uge i64 {new_len}, {len}"));
+        let within = self.value(format!("icmp ule i64 {new_len}, 9007199254740991"));
+        let valid = self.value(format!("and i1 {no_wrap}, {within}"));
+        self.guard(&valid, TrapKind::AllocationSize);
+
+        let units_bytes = self.value(format!("shl i64 {new_len}, 1"));
+        let needed_bytes = self.value(format!(
+            "select i1 {is_wide}, i64 {units_bytes}, i64 {new_len}"
+        ));
+        let arr = self.value(format!("load %tz.array, ptr {sink}"));
+        let buf = self.value(format!("extractvalue %tz.array {arr}, 0"));
+        let cap = self.value(format!("extractvalue %tz.array {arr}, 1"));
+        let fits = self.value(format!("icmp ule i64 {needed_bytes}, {cap}"));
+        let from_fast = self.block.clone();
+        let grow = self.label();
+        let ready = self.label();
+        self.branch(&fits, &ready, &grow);
+
+        self.begin(&grow);
+        let cap_safe = self.value(format!("icmp ule i64 {cap}, 4611686018427387903"));
+        let doubled = self.value(format!("shl i64 {cap}, 1"));
+        let grown = self.value(format!(
+            "select i1 {cap_safe}, i64 {doubled}, i64 {needed_bytes}"
+        ));
+        let enough = self.value(format!("icmp uge i64 {grown}, {needed_bytes}"));
+        let target_cap = self.value(format!(
+            "select i1 {enough}, i64 {grown}, i64 {needed_bytes}"
+        ));
+        let min_ok = self.value(format!("icmp uge i64 {target_cap}, 64"));
+        let new_cap = self.value(format!("select i1 {min_ok}, i64 {target_cap}, i64 64"));
+        let new_buf = self.value(format!(
+            "call ptr @tz.realloc(ptr {buf}, i64 {cap}, i64 {new_cap})"
+        ));
+        let updated0 = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {new_buf}, 0"
+        ));
+        let updated = self.value(format!(
+            "insertvalue %tz.array {updated0}, i64 {new_cap}, 1"
+        ));
+        self.instruction(format!("store %tz.array {updated}, ptr {sink}"));
+        let from_grow = self.block.clone();
+        self.jump(&ready);
+
+        self.begin(&ready);
+        let final_buf = self.value(format!(
+            "phi ptr [ {buf}, %{from_fast} ], [ {new_buf}, %{from_grow} ]"
+        ));
+        (final_buf, len, new_len)
+    }
+
+    /// Promotes the streaming join buffer from Latin-1 (1 byte/unit) to UTF-16 (2 bytes/unit)
+    /// in place using `@tz.string.widen_in_place`.
+    fn emit_join_widen_to_utf16(&mut self, sink: &str) {
+        let len_ptr = self.value(format!(
+            "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink}, i32 0, i32 1"
+        ));
+        let len = self.value(format!("load i64, ptr {len_ptr}"));
+        let needed = self.value(format!("shl i64 {len}, 1"));
+        let arr = self.value(format!("load %tz.array, ptr {sink}"));
+        let buf = self.value(format!("extractvalue %tz.array {arr}, 0"));
+        let cap = self.value(format!("extractvalue %tz.array {arr}, 1"));
+        let fits = self.value(format!("icmp ule i64 {needed}, {cap}"));
+        let from_fast = self.block.clone();
+        let grow = self.label();
+        let widen = self.label();
+        self.branch(&fits, &widen, &grow);
+
+        self.begin(&grow);
+        let cap_safe = self.value(format!("icmp ule i64 {cap}, 4611686018427387903"));
+        let doubled = self.value(format!("shl i64 {cap}, 1"));
+        let grown = self.value(format!("select i1 {cap_safe}, i64 {doubled}, i64 {needed}"));
+        let enough = self.value(format!("icmp uge i64 {grown}, {needed}"));
+        let new_cap = self.value(format!("select i1 {enough}, i64 {grown}, i64 {needed}"));
+        let new_buf = self.value(format!(
+            "call ptr @tz.realloc(ptr {buf}, i64 {cap}, i64 {new_cap})"
+        ));
+        let updated0 = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {new_buf}, 0"
+        ));
+        let updated = self.value(format!(
+            "insertvalue %tz.array {updated0}, i64 {new_cap}, 1"
+        ));
+        self.instruction(format!("store %tz.array {updated}, ptr {sink}"));
+        let from_grow = self.block.clone();
+        self.jump(&widen);
+
+        self.begin(&widen);
+        let final_buf = self.value(format!(
+            "phi ptr [ {buf}, %{from_fast} ], [ {new_buf}, %{from_grow} ]"
+        ));
+        let has_data = self.value(format!("icmp ne i64 {len}, 0"));
+        let do_widen = self.label();
+        let done = self.label();
+        self.branch(&has_data, &do_widen, &done);
+
+        self.begin(&do_widen);
+        self.instruction(format!(
+            "call void @tz.string.widen_in_place(ptr {final_buf}, i64 {len})"
+        ));
+        self.jump(&done);
+
+        self.begin(&done);
+        let wide_ptr = self.value(format!(
+            "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink}, i32 0, i32 2"
+        ));
+        self.instruction(format!("store i8 1, ptr {wide_ptr}"));
+    }
+
+    fn emit_join_append_string_slot(&mut self, sink: &str, piece_slot: &str) {
+        let piece = self.value(format!("load %tz.string, ptr {piece_slot}"));
+        let word = self.value(format!("extractvalue %tz.string {piece}, 1"));
+        let count = self.string_count(&Type::String, &word);
+        let nonempty = self.value(format!("icmp ne i64 {count}, 0"));
+        let work = self.label();
+        let done = self.label();
+        self.branch(&nonempty, &work, &done);
+
+        self.begin(&work);
+        let marked = self.value(format!("and i64 {word}, {LATIN1}"));
+        let piece_utf16 = self.value(format!("icmp eq i64 {marked}, 0"));
+        let wide_ptr = self.value(format!(
+            "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink}, i32 0, i32 2"
+        ));
+        let wide_byte = self.value(format!("load i8, ptr {wide_ptr}"));
+        let cur_wide = self.value(format!("icmp ne i8 {wide_byte}, 0"));
+        let not_wide = self.value(format!("xor i1 {cur_wide}, 1"));
+        let need_widen = self.value(format!("and i1 {piece_utf16}, {not_wide}"));
+        let from_work = self.block.clone();
+        let do_widen = self.label();
+        let after_widen = self.label();
+        self.branch(&need_widen, &do_widen, &after_widen);
+
+        self.begin(&do_widen);
+        self.emit_join_widen_to_utf16(sink);
+        let from_widen = self.block.clone();
+        self.jump(&after_widen);
+
+        self.begin(&after_widen);
+        let dest_wide = self.value(format!(
+            "phi i1 [ {cur_wide}, %{from_work} ], [ true, %{from_widen} ]"
+        ));
+        let (buf, len, new_len) = self.emit_join_ensure_space(sink, &count, &dest_wide);
+        let data = self.string_data_from_ptr(piece_slot, &piece, &word);
+        self.instruction(format!(
+            "call void @tz.string.put(ptr {buf}, i64 {len}, ptr {data}, i64 {word}, i1 {dest_wide})"
+        ));
+        let len_ptr = self.value(format!(
+            "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink}, i32 0, i32 1"
+        ));
+        self.instruction(format!("store i64 {new_len}, ptr {len_ptr}"));
+        self.jump(&done);
+
+        self.begin(&done);
+    }
+
+    fn emit_join_append_integer(&mut self, sink: &str, raw: &str, bits: u16, signed: bool) {
+        let wide_val = if bits == 64 {
+            raw.to_owned()
+        } else {
+            let ext = if signed { "sext" } else { "zext" };
+            self.value(format!("{ext} i{bits} {raw} to i64"))
+        };
+        let digits = if signed {
+            let neg = self.value(format!("icmp slt i64 {wide_val}, 0"));
+            let negated = self.value(format!("sub i64 0, {wide_val}"));
+            let magnitude = self.value(format!("select i1 {neg}, i64 {negated}, i64 {wide_val}"));
+            let mag_digits =
+                self.value(format!("call i64 @tz.integer.digits_u64(i64 {magnitude})"));
+            let sign_len = self.value(format!("zext i1 {neg} to i64"));
+            self.value(format!("add i64 {mag_digits}, {sign_len}"))
+        } else {
+            self.value(format!("call i64 @tz.integer.digits_u64(i64 {wide_val})"))
+        };
+        let wide_ptr = self.value(format!(
+            "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink}, i32 0, i32 2"
+        ));
+        let wide_byte = self.value(format!("load i8, ptr {wide_ptr}"));
+        let cur_wide = self.value(format!("icmp ne i8 {wide_byte}, 0"));
+        let (buf, len, new_len) = self.emit_join_ensure_space(sink, &digits, &cur_wide);
+        let latin1_blk = self.label();
+        let utf16_blk = self.label();
+        let done = self.label();
+        self.branch(&cur_wide, &utf16_blk, &latin1_blk);
+
+        self.begin(&latin1_blk);
+        let end = self.value(format!(
+            "getelementptr inbounds i8, ptr {buf}, i64 {new_len}"
+        ));
+        if signed {
+            let _ = self.value(format!(
+                "call i32 @tz.integer.format(ptr {end}, i64 {wide_val}, i1 true)"
+            ));
+        } else {
+            let _ = self.value(format!(
+                "call i32 @tz.integer.digits(ptr {end}, i64 {wide_val}, i32 1)"
+            ));
+        }
+        self.jump(&done);
+
+        self.begin(&utf16_blk);
+        let tmp = self.fresh();
+        self.allocas
+            .push(format!("{tmp} = alloca [40 x i8], align 16"));
+        let tmp_end = self.value(format!("getelementptr inbounds i8, ptr {tmp}, i64 40"));
+        let written32 = if signed {
+            self.value(format!(
+                "call i32 @tz.integer.format(ptr {tmp_end}, i64 {wide_val}, i1 true)"
+            ))
+        } else {
+            self.value(format!(
+                "call i32 @tz.integer.digits(ptr {tmp_end}, i64 {wide_val}, i32 1)"
+            ))
+        };
+        let written = self.value(format!("zext i32 {written32} to i64"));
+        let off = self.value(format!("sub i64 40, {written}"));
+        let src = self.value(format!("getelementptr inbounds i8, ptr {tmp}, i64 {off}"));
+        let dst = self.value(format!("getelementptr inbounds i16, ptr {buf}, i64 {len}"));
+        let word = self.value(format!("or i64 {written}, {LATIN1}"));
+        self.instruction(format!(
+            "call void @tz.string.copy_as_utf16(ptr {dst}, ptr {src}, i64 {word})"
+        ));
+        self.jump(&done);
+
+        self.begin(&done);
+        let len_ptr = self.value(format!(
+            "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink}, i32 0, i32 1"
+        ));
+        self.instruction(format!("store i64 {new_len}, ptr {len_ptr}"));
+    }
+
+    fn emit_join_append_literal(&mut self, sink: &str, text: &StringLiteral) {
+        let StringLiteral::Utf16(units) = text else {
+            unreachable!("String join literal is UTF-16");
+        };
+        if units.is_empty() {
+            return;
+        }
+        if units.len() == 1 && units[0] <= 0xFF {
+            let byte = units[0] as u8;
+            let wide_ptr = self.value(format!(
+                "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink}, i32 0, i32 2"
+            ));
+            let wide_byte = self.value(format!("load i8, ptr {wide_ptr}"));
+            let cur_wide = self.value(format!("icmp ne i8 {wide_byte}, 0"));
+            let (buf, len, new_len) = self.emit_join_ensure_space(sink, "1", &cur_wide);
+            let l1_blk = self.label();
+            let u16_blk = self.label();
+            let done = self.label();
+            self.branch(&cur_wide, &u16_blk, &l1_blk);
+
+            self.begin(&l1_blk);
+            let dst8 = self.value(format!("getelementptr inbounds i8, ptr {buf}, i64 {len}"));
+            self.instruction(format!("store i8 {byte}, ptr {dst8}"));
+            self.jump(&done);
+
+            self.begin(&u16_blk);
+            let dst16 = self.value(format!("getelementptr inbounds i16, ptr {buf}, i64 {len}"));
+            self.instruction(format!("store i16 {byte}, ptr {dst16}"));
+            self.jump(&done);
+
+            self.begin(&done);
+            let len_ptr = self.value(format!(
+                "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink}, i32 0, i32 1"
+            ));
+            self.instruction(format!("store i64 {new_len}, ptr {len_ptr}"));
+            return;
+        }
+        let (name, word) = self.string_literal(text);
+        let slot = self.slot(&Type::String);
+        let s0 = self.value(format!(
+            "insertvalue %tz.string zeroinitializer, ptr {name}, 0"
+        ));
+        let s1 = self.value(format!("insertvalue %tz.string {s0}, i64 {word}, 1"));
+        self.instruction(format!("store %tz.string {s1}, ptr {slot}"));
+        self.emit_join_append_string_slot(sink, &slot);
+    }
+
+    /// PM30: evaluates `expression` (a `string` tail expression inside a `@tz.specialized.join.*`
+    /// worker) and appends its units directly into `sink` without heap-allocating temporary
+    /// integer strings or bounded concatenations.
+    pub(super) fn emit_join_append_expr(&mut self, expression: &TypedExpr, sink: &str) {
+        let expression =
+            frame::owned_string_identity(expression, self.module).unwrap_or(expression);
+        if let Some((arg, bits, signed)) = frame::integer_to_string(expression, self.module) {
+            let raw = self.with_temp_scope(|this| this.expression(arg));
+            self.emit_join_append_integer(sink, &raw, bits, signed);
+            return;
+        }
+        if let TypedExprKind::String(lit) = &expression.kind {
+            self.emit_join_append_literal(sink, lit);
+            return;
+        }
+        if Self::is_bounded_string_concat_chain(expression, self.module)
+            && let TypedExprKind::Binary(BinaryOp::Add, left, right) = &expression.kind
+        {
+            self.emit_join_append_expr(left, sink);
+            self.emit_join_append_expr(right, sink);
+            return;
+        }
+        self.with_temp_scope(|this| {
+            let (val, frames) = this.frame_inner(expression);
+            this.forget_temporary(&val);
+            let slot = this.slot(&Type::String);
+            this.instruction(format!("store %tz.string {val}, ptr {slot}"));
+            this.emit_join_append_string_slot(sink, &slot);
+            this.drop_framed(&Type::String, &val, &frames);
+        });
+    }
+
+    fn emit_join_worker_call(&mut self, call: &BorrowedCall, index: &str, sink_slot: &str) {
+        let ClosureTarget { function, .. } = call.target;
+        let params = &self.module.functions[function].signature.parameters;
+        let mut passed = Vec::with_capacity(params.len() + 1);
+        let mut owned_arg_cleanup = Vec::new();
+        let idx_str = index.to_owned();
+        let values = call.captures.iter().chain(std::iter::once(&idx_str));
+        for (value, ty) in values.zip(params) {
+            if facts::promoted_param(ty, self.module).is_some() {
+                let slot = self.slot_aligned(ty, layout_bound(ty, self.module, true).1);
+                self.emit_lifetime_start_unsized(&slot);
+                self.instruction(format!("store {} {value}, ptr {slot}", self.ty(ty)));
+                owned_arg_cleanup.push(slot.clone());
+                passed.push(format!("ptr {slot}"));
+            } else {
+                passed.push(format!("{} {value}", self.ty(ty)));
+            }
+        }
+        passed.push(format!("ptr {sink_slot}"));
+        self.instruction(format!(
+            "call fastcc void {}({})",
+            call.symbol,
+            passed.join(", ")
+        ));
+        for slot in owned_arg_cleanup.iter().rev() {
+            self.emit_lifetime_end_unsized(slot);
+        }
+    }
+
+    /// PM30: fuses a single-use `[string]` comprehension producer (`NewArray(n, init)` / `Array.init`
+    /// / `Array.map` / `mapi` / `mapr`) directly into a single growable Latin-1/UTF-16 output
+    /// buffer, eliminating the intermediate `[string]` array and per-element heap strings.
+    fn emit_streaming_string_join(
+        &mut self,
+        sep_arg: &TypedExpr,
+        producer_expr: &TypedExpr,
+    ) -> String {
+        let (leading, length_expr, init_expr) = self
+            .extract_join_producer(producer_expr)
+            .expect("join producer verified");
+        let leading_owned: Vec<(Local, TypedExpr)> = leading.into_iter().cloned().collect();
+        let length_expr = length_expr.clone();
+        let init_expr = init_expr.clone();
+
+        self.scopes.push(Vec::new());
+        let sep_slot = self.materialize_split_ref_to_scope_slot(sep_arg);
+
+        let created_virtual = if leading_owned.is_empty() {
+            Vec::new()
+        } else {
+            self.bind_with_next(&leading_owned, None)
+        };
+
+        let length = self.expression(&length_expr);
+
+        // Prefer a `@tz.specialized.join.*` streaming worker when the initializer is a known
+        // borrowable closure/function returning `string`.
+        let mut is_64bit_int_producer = false;
+        let direct_join =
+            call_specialization::target(&init_expr, &self.known_closures, self.module)
+                .filter(|target| {
+                    let func = &self.module.functions[target.function];
+                    target.bound + 1 == func.parameters.len()
+                        && func.signature.result == Type::String
+                        && !func.owned_captures
+                        && !func.is_once
+                        && self.specializations.can_borrow(*target, self.module)
+                })
+                .map(|target| {
+                    let func = &self.module.functions[target.function];
+                    is_64bit_int_producer = Self::is_64bit_int_join_body(&func.body, self.module);
+                    self.globals
+                        .join_workers
+                        .insert((target.function, target.bound));
+                    let symbol = format!(
+                        "@tz.specialized.join.{}.{}",
+                        self.globals.function_name(target.function),
+                        target.bound
+                    );
+                    self.materialize_borrowed_call(&init_expr, target, symbol, &[])
+                });
+        let direct_normal = if direct_join.is_none() {
+            self.prepare_known_call(&init_expr, 1)
+        } else {
+            None
+        };
+        let dynamic_callee = if direct_join.is_none() && direct_normal.is_none() {
+            Some(self.expression(&init_expr))
+        } else {
+            None
+        };
+
+        // Preserve `n < 0` / `n * 16` `AllocationSize` trap and WASM limited-heap check of the
+        // eliminated `[string]` array.
+        let arr_bytes = self.allocation_size("%tz.string", &length);
+        if self.globals.wasm_limited_heap {
+            let is_zero = self.value(format!("icmp eq i64 {length}, 0"));
+            let check_bytes = self.value(format!("select i1 {is_zero}, i64 1, i64 {arr_bytes}"));
+            self.instruction(format!("call void @tz.wasm.heap_fits(i64 {check_bytes})"));
+        }
+
+        // Streaming buffer state `{ %tz.array { ptr buf, i64 cap }, i64 len, i8 wide }`.
+        // Field 0 is `%tz.array` at offset 0 so registering it as `Array<ubyte>` in `self.scopes`
+        // automatically calls `@tz.free(ptr buf)` if an element initializer jumps out early.
+        let sink_slot = self.fresh();
+        self.allocas.push(format!(
+            "{sink_slot} = alloca {{ %tz.array, i64, i8 }}, align 8"
+        ));
+        self.instruction(format!(
+            "store {{ %tz.array, i64, i8 }} zeroinitializer, ptr {sink_slot}"
+        ));
+        let byte_arr_ty = Type::Array(Box::new(Type::Integer(8, false)));
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .push(drop_plan::Owned::temporary(&sink_slot, &byte_arr_ty));
+
+        let res_slot = self.slot(&Type::String);
+        self.instruction(format!("store %tz.string zeroinitializer, ptr {res_slot}"));
+
+        let is_empty = self.value(format!("icmp eq i64 {length}, 0"));
+        let non_empty = self.label();
+        let after_loop = self.label();
+        self.branch(&is_empty, &after_loop, &non_empty);
+
+        self.begin(&non_empty);
+        let sep_val = self.value(format!("load %tz.string, ptr {sep_slot}"));
+        let sep_word = self.value(format!("extractvalue %tz.string {sep_val}, 1"));
+        let sep_len = self.string_count(&Type::String, &sep_word);
+        let sep_data = self.string_data_from_ptr(&sep_slot, &sep_val, &sep_word);
+        let sep_marked = self.value(format!("and i64 {sep_word}, {LATIN1}"));
+        let sep_plain = self.value(format!("icmp eq i64 {sep_marked}, 0"));
+        let sep_full = self.value(format!("icmp ne i64 {sep_word}, 0"));
+        let sep_utf16 = self.value(format!("and i1 {sep_plain}, {sep_full}"));
+        let several = self.value(format!("icmp ugt i64 {length}, 1"));
+        let init_wide = self.value(format!("and i1 {sep_utf16}, {several}"));
+
+        // Compute bounded initial capacity without overflowing `i64`.
+        let init_cap_l1 = if self.globals.wasm_limited_heap {
+            let n_small = self.value(format!("icmp ule i64 {length}, 8192"));
+            let clamped_n = self.value(format!("select i1 {n_small}, i64 {length}, i64 8192"));
+            let est = self.value(format!("shl i64 {clamped_n}, 3"));
+            let at_least = self.value(format!("icmp uge i64 {est}, 64"));
+            self.value(format!("select i1 {at_least}, i64 {est}, i64 64"))
+        } else {
+            let (n_cap, cap_limit, per_base) = if is_64bit_int_producer {
+                (262_144i64, 4_194_304i64, 20i64)
+            } else {
+                (131_072i64, 1_048_576i64, 8i64)
+            };
+            let n_small = self.value(format!("icmp ule i64 {length}, {n_cap}"));
+            let clamped_n = self.value(format!("select i1 {n_small}, i64 {length}, i64 {n_cap}"));
+            let sep_small = self.value(format!("icmp ule i64 {sep_len}, 32"));
+            let clamped_sep = self.value(format!("select i1 {sep_small}, i64 {sep_len}, i64 32"));
+            let per_sum = self.value(format!("add i64 {clamped_sep}, {per_base}"));
+            let est = self.value(format!("mul i64 {clamped_n}, {per_sum}"));
+            let over = self.value(format!("icmp ugt i64 {est}, {cap_limit}"));
+            let capped = self.value(format!("select i1 {over}, i64 {cap_limit}, i64 {est}"));
+            let at_least = self.value(format!("icmp uge i64 {capped}, 64"));
+            self.value(format!("select i1 {at_least}, i64 {capped}, i64 64"))
+        };
+        let init_cap_u16 = self.value(format!("shl i64 {init_cap_l1}, 1"));
+        let init_cap = self.value(format!(
+            "select i1 {init_wide}, i64 {init_cap_u16}, i64 {init_cap_l1}"
+        ));
+        let init_buf = self.value(format!("call ptr @tz.alloc(i64 {init_cap})"));
+        let arr0 = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {init_buf}, 0"
+        ));
+        let arr1 = self.value(format!("insertvalue %tz.array {arr0}, i64 {init_cap}, 1"));
+        self.instruction(format!("store %tz.array {arr1}, ptr {sink_slot}"));
+        let init_wide_b = self.value(format!("zext i1 {init_wide} to i8"));
+        let wide_ptr0 = self.value(format!(
+            "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink_slot}, i32 0, i32 2"
+        ));
+        self.instruction(format!("store i8 {init_wide_b}, ptr {wide_ptr0}"));
+
+        let sep_nonempty = self.value(format!("icmp ne i64 {sep_len}, 0"));
+        let sep_len_one = self.value(format!("icmp eq i64 {sep_len}, 1"));
+        let sep_is_l1 = self.value(format!("icmp ne i64 {sep_marked}, 0"));
+        let sep_one_l1 = self.value(format!("and i1 {sep_len_one}, {sep_is_l1}"));
+        let sep_byte_slot = self.spill(&Type::Integer(8, false), "0");
+        let load_sep_b = self.label();
+        let start_loop = self.label();
+        self.branch(&sep_one_l1, &load_sep_b, &start_loop);
+        self.begin(&load_sep_b);
+        let sb = self.value(format!("load i8, ptr {sep_data}"));
+        self.instruction(format!("store i8 {sb}, ptr {sep_byte_slot}"));
+        self.jump(&start_loop);
+
+        self.begin(&start_loop);
+        let piece_slot = (direct_join.is_none()).then(|| self.slot(&Type::String));
+        self.array_loop(&length, |emitter, index| {
+            let not_first = emitter.value(format!("icmp ne i64 {index}, 0"));
+            let write_sep = emitter.value(format!("and i1 {not_first}, {sep_nonempty}"));
+            let sep_blk = emitter.label();
+            let elem_blk = emitter.label();
+            emitter.branch(&write_sep, &sep_blk, &elem_blk);
+
+            emitter.begin(&sep_blk);
+            let wptr = emitter.value(format!(
+                "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink_slot}, i32 0, i32 2"
+            ));
+            let wb = emitter.value(format!("load i8, ptr {wptr}"));
+            let cur_wide = emitter.value(format!("icmp ne i8 {wb}, 0"));
+            let not_wide = emitter.value(format!("xor i1 {cur_wide}, 1"));
+            let fast_sep = emitter.value(format!("and i1 {sep_one_l1}, {not_wide}"));
+            let sep_fast_blk = emitter.label();
+            let sep_gen_blk = emitter.label();
+            emitter.branch(&fast_sep, &sep_fast_blk, &sep_gen_blk);
+
+            emitter.begin(&sep_fast_blk);
+            let (sbuf, slen, snew) = emitter.emit_join_ensure_space(&sink_slot, "1", "false");
+            let sb_val = emitter.value(format!("load i8, ptr {sep_byte_slot}"));
+            let sdst = emitter.value(format!("getelementptr inbounds i8, ptr {sbuf}, i64 {slen}"));
+            emitter.instruction(format!("store i8 {sb_val}, ptr {sdst}"));
+            let slptr = emitter.value(format!(
+                "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink_slot}, i32 0, i32 1"
+            ));
+            emitter.instruction(format!("store i64 {snew}, ptr {slptr}"));
+            emitter.jump(&elem_blk);
+
+            emitter.begin(&sep_gen_blk);
+            let (gbuf, glen, gnew) =
+                emitter.emit_join_ensure_space(&sink_slot, &sep_len, &cur_wide);
+            emitter.instruction(format!(
+                "call void @tz.string.put(ptr {gbuf}, i64 {glen}, ptr {sep_data}, i64 {sep_word}, i1 {cur_wide})"
+            ));
+            let glptr = emitter.value(format!(
+                "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink_slot}, i32 0, i32 1"
+            ));
+            emitter.instruction(format!("store i64 {gnew}, ptr {glptr}"));
+            emitter.jump(&elem_blk);
+
+            emitter.begin(&elem_blk);
+            if let Some(call) = &direct_join {
+                emitter.emit_join_worker_call(call, index, &sink_slot);
+            } else {
+                let piece = if let Some(call) = &direct_normal {
+                    emitter.emit_borrowed_call(call, &[index.to_owned()])
+                } else {
+                    emitter
+                        .apply_value(
+                            dynamic_callee.as_ref().unwrap(),
+                            &init_expr.ty,
+                            Some((&Type::I64, index)),
+                            true,
+                        )
+                        .0
+                };
+                let pslot = piece_slot.as_ref().unwrap();
+                emitter.instruction(format!("store %tz.string {piece}, ptr {pslot}"));
+                emitter.emit_join_append_string_slot(&sink_slot, pslot);
+                emitter.drop_value(&Type::String, &piece);
+            }
+        });
+
+        // Finalize streaming buffer into `%tz.string` (empty / SSO / heap).
+        let final_arr = self.value(format!("load %tz.array, ptr {sink_slot}"));
+        let final_buf = self.value(format!("extractvalue %tz.array {final_arr}, 0"));
+        let final_cap = self.value(format!("extractvalue %tz.array {final_arr}, 1"));
+        let final_len_ptr = self.value(format!(
+            "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink_slot}, i32 0, i32 1"
+        ));
+        let final_len = self.value(format!("load i64, ptr {final_len_ptr}"));
+        let final_wide_ptr = self.value(format!(
+            "getelementptr inbounds {{ %tz.array, i64, i8 }}, ptr {sink_slot}, i32 0, i32 2"
+        ));
+        let final_wide_b = self.value(format!("load i8, ptr {final_wide_ptr}"));
+        let final_wide = self.value(format!("icmp ne i8 {final_wide_b}, 0"));
+        // Transfer buffer ownership out of the cleanup scope.
+        self.instruction(format!("store %tz.array zeroinitializer, ptr {sink_slot}"));
+
+        let total_zero = self.value(format!("icmp eq i64 {final_len}, 0"));
+        let free_empty = self.label();
+        let non_zero = self.label();
+        self.branch(&total_zero, &free_empty, &non_zero);
+
+        self.begin(&free_empty);
+        self.instruction(format!("call void @tz.free(ptr {final_buf})"));
+        self.jump(&after_loop);
+
+        self.begin(&non_zero);
+        let do_heap = self.label();
+        if self.uses_sso() {
+            let max_inl = self.value(format!("select i1 {final_wide}, i64 7, i64 15"));
+            let fits_inl = self.value(format!("icmp ule i64 {final_len}, {max_inl}"));
+            let do_sso = self.label();
+            self.branch(&fits_inl, &do_sso, &do_heap);
+
+            self.begin(&do_sso);
+            self.instruction(format!("store %tz.string zeroinitializer, ptr {res_slot}"));
+            let total2 = self.value(format!("shl i64 {final_len}, 1"));
+            let copy_bytes = self.value(format!(
+                "select i1 {final_wide}, i64 {total2}, i64 {final_len}"
+            ));
+            self.instruction(format!(
+                "call void @tz.string.copy_bytes(ptr {res_slot}, ptr {final_buf}, i64 {copy_bytes})"
+            ));
+            self.instruction(format!("call void @tz.free(ptr {final_buf})"));
+            let tot8 = self.value(format!("trunc i64 {final_len} to i8"));
+            let tag_base = self.value(format!("select i1 {final_wide}, i8 32, i8 96"));
+            let tag = self.value(format!("or i8 {tot8}, {tag_base}"));
+            let tag_ptr = self.value(format!("getelementptr inbounds i8, ptr {res_slot}, i64 15"));
+            self.instruction(format!("store i8 {tag}, ptr {tag_ptr}, align 1"));
+            self.jump(&after_loop);
+        } else {
+            self.jump(&do_heap);
+        }
+
+        self.begin(&do_heap);
+        if self.globals.wasm_limited_heap {
+            let check_l1 = self.label();
+            let after_l1 = self.label();
+            self.branch(&final_wide, &after_l1, &check_l1);
+            self.begin(&check_l1);
+            self.instruction(format!("call void @tz.string.latin1_fits(i64 {final_len})"));
+            self.jump(&after_l1);
+            self.begin(&after_l1);
+        }
+        let used2 = self.value(format!("shl i64 {final_len}, 1"));
+        let used_bytes = self.value(format!(
+            "select i1 {final_wide}, i64 {used2}, i64 {final_len}"
+        ));
+        let should_shrink = if self.globals.wasm_limited_heap {
+            self.value(format!("icmp ugt i64 {final_cap}, {used_bytes}"))
+        } else {
+            let slack = self.value(format!("lshr i64 {used_bytes}, 3"));
+            let limit = self.value(format!("add i64 {used_bytes}, {slack}"));
+            let too_slack = self.value(format!("icmp ugt i64 {final_cap}, {limit}"));
+            let small_cap = self.value(format!("icmp ult i64 {final_cap}, 1048576"));
+            let has_extra = self.value(format!("icmp ugt i64 {final_cap}, {used_bytes}"));
+            let small_shrink = self.value(format!("and i1 {small_cap}, {has_extra}"));
+            self.value(format!("or i1 {too_slack}, {small_shrink}"))
+        };
+        let from_heap = self.block.clone();
+        let do_shrink = self.label();
+        let pack_heap = self.label();
+        self.branch(&should_shrink, &do_shrink, &pack_heap);
+
+        self.begin(&do_shrink);
+        let shrunk = self.value(format!(
+            "call ptr @tz.realloc(ptr {final_buf}, i64 {final_cap}, i64 {used_bytes})"
+        ));
+        let from_shrink = self.block.clone();
+        self.jump(&pack_heap);
+
+        self.begin(&pack_heap);
+        let out_ptr = self.value(format!(
+            "phi ptr [ {final_buf}, %{from_heap} ], [ {shrunk}, %{from_shrink} ]"
+        ));
+        let l1_word = self.value(format!("or i64 {final_len}, {LATIN1}"));
+        let out_word = self.value(format!(
+            "select i1 {final_wide}, i64 {final_len}, i64 {l1_word}"
+        ));
+        let s0 = self.value(format!(
+            "insertvalue %tz.string zeroinitializer, ptr {out_ptr}, 0"
+        ));
+        let s1 = self.value(format!("insertvalue %tz.string {s0}, i64 {out_word}, 1"));
+        self.instruction(format!("store %tz.string {s1}, ptr {res_slot}"));
+        self.jump(&after_loop);
+
+        self.begin(&after_loop);
+        if let Some(call) = &direct_join {
+            self.finish_borrowed_call(call);
+        } else if let Some(call) = &direct_normal {
+            self.finish_borrowed_call(call);
+        } else if let Some(callee) = &dynamic_callee {
+            self.drop_value(&init_expr.ty, callee);
+        }
+        for id in created_virtual {
+            self.virtual_concats.remove(&id);
+        }
+        let scope = self.scopes.pop().unwrap();
+        self.drop_scope(&scope);
+        self.value(format!("load %tz.string, ptr {res_slot}"))
     }
 
     /// `String.slice first last text`: `None` unless 0 <= first <= last <= length. The text is the
@@ -938,11 +1986,12 @@ fn latin1_integer_parsers(integer: &str) -> Result<String, Diagnostic> {
     Ok(copies)
 }
 
+type JoinProducer<'e> = (Vec<&'e (Local, TypedExpr)>, &'e TypedExpr, &'e TypedExpr);
+
 /// The runtime call that replaces the body of a standard library function in the compact form.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum CompactBody {
     Slice,
-    Join,
 }
 
 /// The standard library function whose body the compact form replaces with a runtime call that
@@ -958,18 +2007,6 @@ pub(crate) fn compact_replacement(function: &CheckedFunction) -> Option<CompactB
             if **text == Type::String && *first == Type::I64 && *last == Type::I64 =>
         {
             Some(CompactBody::Slice)
-        }
-        (
-            [
-                Type::Reference(separator, false),
-                Type::Reference(parts, false),
-            ],
-            "join",
-        ) if **separator == Type::String
-            && matches!(parts.as_ref(), Type::Array(element) if **element == Type::String)
-            && signature.result == Type::String =>
-        {
-            Some(CompactBody::Join)
         }
         _ => None,
     }

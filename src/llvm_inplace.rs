@@ -286,6 +286,9 @@ impl FunctionEmitter<'_, '_> {
 
     /// The convention of the function whose body this emitter writes.
     pub(super) fn own_convention(&self) -> Option<Arc<Convention>> {
+        if self.join_sink {
+            return None;
+        }
         let borrowed = |parameter: &&Local| self.borrowed_locals.contains(&parameter.id);
         let lent = self.function.parameters.iter().take_while(borrowed).count();
         self.globals.convention(self.module, self.function_id, lent)
