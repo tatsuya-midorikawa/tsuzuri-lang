@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | M15・M16 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりの時期に報告し、仕様が拒むと書いているリンクを拒む） |
 | 影響 | macOS の `tsuzuri build --emit app` で、`[macos]` の `resources` か `embed` にディレクトリを書いたプロジェクト |
@@ -77,12 +77,28 @@ $ tsuzuri build proj --emit app -o out/Chain.app; echo $?
 
 ## 受け入れ条件
 
-- [ ] `-l tz_no_such_library` を付けたビルドで、`/etc/hosts` へのリンク、読めないファイル、名前付きパイプ、`É.txt` と `é.txt` の 4 つが、どれも `E2002` ではなく `E2001` になる。
-- [ ] `É.txt` と `é.txt` の誤りの文が、両方の入力のパスを含む。
-- [ ] 出力先が `assets/In.app` のビルドと、`assets/new/In.app`（`new` はまだない）のビルドが `E2003` になり、`assets` に何も残らない。
-- [ ] B の 2 つ目の `leak` が、1 つ目と同じ `E2001` になる。
-- [ ] `Versions/Current -> A` と `Foo -> Versions/Current/Foo` を持つ framework を `embed` に書いたビルドが、今と同じく成功する（`node tests/macos_bundle.mjs target/debug/tsuzuri --stage bundle`）。
+- [x] `-l tz_no_such_library` を付けたビルドで、`/etc/hosts` へのリンク、読めないファイル、名前付きパイプ、`É.txt` と `é.txt` の 4 つが、どれも `E2002` ではなく `E2001` になる。
+- [x] `É.txt` と `é.txt` の誤りの文が、両方の入力のパスを含む。
+- [x] 出力先が `assets/In.app` のビルドと、`assets/new/In.app`（`new` はまだない）のビルドが `E2003` になり、`assets` に何も残らない。
+- [x] B の 2 つ目の `leak` が、1 つ目と同じ `E2001` になる。
+- [x] `Versions/Current -> A` と `Foo -> Versions/Current/Foo` を持つ framework を `embed` に書いたビルドが、今と同じく成功する（`node tests/macos_bundle.mjs target/debug/tsuzuri --stage bundle`）。
 
 ## 対象外
 
 - `-o ..app` の `cannot place executable` という分かりにくい誤り。出力の名前の誤りで、入力の検査ではない。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - `src/app_bundle.rs` の `build_app` で `resources`・`embed` のステージング（`Contents/Resources`・`Contents/Frameworks`）を `build_bundle_executable` の前へ移動し、ディレクトリ内部の入力誤りをコンパイル・リンクより前に報告するようにした。
+  - `resolve_with_existing_ancestor` を追加して `macos_input_holds` を未作成の親ディレクトリにも対応させ、`build_app` が `create_dir_all(parent)` を呼ぶ前に出力先が `[macos]` 入力内にあることを `E2003`（`output_overwrites_input`）で拒否するようにした。
+  - `copy_entries`・`map_copy_error`・`copy_tree_contents` で `AlreadyExists` 衝突時に `file_identity` で先行入力を特定し、両方の入力パスを含む `E2001`（`macos_bundle_input_invalid`）を返すようにした。
+  - `link_stays_inside` にコピー元ルートを渡し、成分ごとに既存シンボリックリンクを展開（最大 32 ホップ、循環時はルート外へ出ないため `true`、存在しない成分以降は段数カウント）して、別リンク経由の脱出や絶対パス展開を `false` で拒否しつつ framework の `Foo -> Versions/Current/Foo` を受理するようにした。
+- 回帰テスト: `src/app_bundle.rs` の単体テスト `links_stay_inside_the_copied_tree` を実ディレクトリ・リンク連鎖テストへ更新し、`tests/macos_bundle.mjs` の E3（リンク連鎖脱出）と E10（`-l tz_no_such_library` 下での `/etc/hosts`・権限なしファイル・FIFO・`É.txt`/`é.txt` 衝突、および `assets/In.app`・`assets/new/In.app` の `E2003`）を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告なし
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --lib -E 'test(/app_bundle::tests::/)'`: 5 passed, 0 failed
+  - `node tests/macos_bundle.mjs target/debug/tsuzuri --stage bundle`: passed
+- 文書: 言語仕様の記述と一致させる修正のため変更不要。
+- 変更ファイル: `src/app_bundle.rs`, `tests/macos_bundle.mjs`, `_features/_completed/GC13-app-bundle-resource-checks-late-and-link-chain-escape.md`
