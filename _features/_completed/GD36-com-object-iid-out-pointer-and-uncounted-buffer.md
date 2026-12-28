@@ -10,7 +10,7 @@
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | W25・W26・W27 |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`QueryInterface` の表と、メソッドの引数の NULL の組み合わせを列挙して実行し、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`@count(k, none)` のバッファを持つメソッドを、`Com.object` で実装できないようにする |
 | 影響 | `Com.object` を使うネイティブのプログラム。`-O0` と `-O3` |
@@ -88,14 +88,31 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A: 再現プログラムと、2 つ目の IID を `Com.IUnknown` のものにした形が、`Com.object` の位置の `E1008`（`com_duplicate_interface`）になる。
-- [ ] A: 同じ IID の 2 つを別々のオブジェクトに実装したプログラムと、共通の基底を持つ 2 つを 1 つのオブジェクトに実装したプログラムは、今と同じに動く。
-- [ ] B: NULL のレコード、NULL のバッファ（長さ 1）、負の長さのどれでも、戻り値が `E_POINTER` で、`out` が NULL になる（`-O0` と `-O3`）。`out` に NULL を渡すと `E_POINTER` を返す。
-- [ ] C: 再現プログラムが `E1008`（`com_uncounted_buffer`）になる。`@count(1, none)` のメソッドを持つインターフェースを宣言して呼ぶだけのプログラムは、今と同じに受理される。
-- [ ] `@count(1, i32)` のバッファと、出力ポインターを持つ今の fixture（`tests/fixtures/com_objects/Main.tz`）が、同じ結果で通る。
-- [ ] `cargo nextest run --locked --test suite_ffi com_` と `node tests/com_objects.mjs target/debug/tsuzuri` が通る。
+- [x] A: 再現プログラムと、2 つ目の IID を `Com.IUnknown` のものにした形が、`Com.object` の位置の `E1008`（`com_duplicate_interface`）になる。
+- [x] A: 同じ IID の 2 つを別々のオブジェクトに実装したプログラムと、共通の基底を持つ 2 つを 1 つのオブジェクトに実装したプログラムは、今と同じに動く。
+- [x] B: NULL のレコード、NULL のバッファ（長さ 1）、負の長さのどれでも、戻り値が `E_POINTER` で、`out` が NULL になる（`-O0` と `-O3`）。`out` に NULL を渡すと `E_POINTER` を返す。
+- [x] C: 再現プログラムが `E1008`（`com_uncounted_buffer`）になる。`@count(1, none)` のメソッドを持つインターフェースを宣言して呼ぶだけのプログラムは、今と同じに受理される。
+- [x] `@count(1, i32)` のバッファと、出力ポインターを持つ今の fixture（`tests/fixtures/com_objects/Main.tz`）が、同じ結果で通る。
+- [x] `cargo nextest run --locked --test suite_ffi com_` と `node tests/com_objects.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - ホストが渡した長さと、実際のバッファの大きさの食い違い。
 - `none` のバッファの長さを、ほかの引数から求める仕組み。
+
+## 実装と検証（2026-12-28）
+
+- 実装:
+  - A (`src/check/ffi_objc_com.rs`): `Builtin::ComObject` の検査で、`Com.IUnknown` を初期登録した `seen_iids` マップに全実装インターフェースおよび継承祖先の IID を登録し、異なる名前が同じ IID を共有する場合に `E1008` `com_duplicate_interface`（両インターフェース名と IID を記載）を報告するよう修正した。同一名の共通基底や別オブジェクトでの同一 IID は従来どおり受理する。
+  - B (`src/llvm_com.rs`): `slot.com_out` がある COM thunk で、`%com_out` の NULL 検査を先頭に移動し、非 NULL の直後に `store ptr null, ptr %com_out, align 8` を出力してから他の引数検査（`null_checks`）を行うようにした。`%com_out == NULL` 時は従来どおり `E_POINTER` を返す。
+  - C (`crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `src/check/ffi_objc_com.rs`, `src/llvm_com.rs`): D1 に従い、`E1008` `com_uncounted_buffer` を追加し、`Com.object` に渡すインターフェースのスロット（継承メソッド含む）に `CountLength::None` がある場合を `i64` 宣言案内付きで拒否するようにした。`src/llvm_com.rs` の `CountLength::None` 分岐は `unreachable!` に変更した。
+- 回帰テスト:
+  - `tests/com_objects.rs` に `gd36_rejects_duplicate_iids_and_uncounted_buffers_and_allows_valid_shapes`（A1/A2 拒否、A3/A4 受理、C1 拒否、C2 受理）を追加した。
+  - `tests/com_objects.mjs` に GD36 B の C ホスト検証（NULL レコード、NULL バッファ長 1、負長、NULL `out`、正常呼び出しを `-O0` / `-O3` 両方で検証）を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告なし
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi -E 'test(/com_/)'`: 15 passed, 0 failed
+  - `node tests/com_objects.mjs target/debug/tsuzuri`: `-O0`・`-O3` + counting (`live == 0`) + GD36 B 含め全件通過
+- 文書: `docs/language/01-overview-and-declarations.md` の「COM オブジェクトの実装（W26）」に 3 規則を追記（`docs/language.md` の再生成はバッチ統合時に実施）。
+- 変更ファイル: `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `src/check/ffi_objc_com.rs`, `src/llvm_com.rs`, `docs/language/01-overview-and-declarations.md`, `tests/com_objects.rs`, `tests/com_objects.mjs`, `_features/_completed/GD36-com-object-iid-out-pointer-and-uncounted-buffer.md`

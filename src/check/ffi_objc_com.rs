@@ -3296,6 +3296,51 @@ pub(in crate::check) fn validate_com_builtins(
                                     }
                                 }
                             }
+                            let mut seen_iids: BTreeMap<[u8; 16], String> = BTreeMap::new();
+                            seen_iids.insert(
+                                crate::com::IID_IUNKNOWN,
+                                crate::syntax::COM_IUNKNOWN.to_owned(),
+                            );
+                            for iface in &ifaces {
+                                for anc in com.ancestors(iface) {
+                                    if let Some(bytes) = com.iid(&anc) {
+                                        if let Some(prev) = seen_iids.get(&bytes) {
+                                            if prev != &anc {
+                                                let iid_text = crate::com::format_uuid(&bytes);
+                                                return Err(Diagnostic::of(
+                                                    DiagnosticKind::ComDuplicateInterface,
+                                                    format!(
+                                                        "duplicate interface IID '{iid_text}' in 'Com.object': '{prev}' and '{anc}' share the same IID"
+                                                    ),
+                                                    arguments[1].span,
+                                                ));
+                                            }
+                                        } else {
+                                            seen_iids.insert(bytes, anc);
+                                        }
+                                    }
+                                }
+                            }
+                            for iface in &ifaces {
+                                if let Some(info) = com.interfaces.get(iface) {
+                                    for slot in &info.slots {
+                                        if let Some((pos, _)) =
+                                            slot.counts.iter().find(|(_, len)| {
+                                                *len == crate::syntax::CountLength::None
+                                            })
+                                        {
+                                            return Err(Diagnostic::of(
+                                                DiagnosticKind::ComUncountedBuffer,
+                                                format!(
+                                                    "method '{}' of '{}' has '@count({pos}, none)', which cannot be implemented in 'Com.object' because the host does not pass a buffer length; declare the parameter as 'i64' (raw address) instead",
+                                                    slot.name, iface
+                                                ),
+                                                arguments[1].span,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
                             iface_of(result_ty, builtin, expr.span)?;
                             let expected_iface = Type::Handle(
                                 ifaces[0].clone().into(),

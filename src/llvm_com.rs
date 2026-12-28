@@ -487,7 +487,9 @@ fn emit_com_object_classes(
                         let ptr_name = format!("%p{pidx}_ptr");
                         thunk_params.push(format!("ptr {ptr_name}"));
                         let len_i64 = match count_kind {
-                            Some(crate::syntax::CountLength::None) => "0".to_owned(),
+                            Some(crate::syntax::CountLength::None) => {
+                                unreachable!("Com.object rejects @count(_, none) in checker")
+                            }
                             Some(crate::syntax::CountLength::I32) => {
                                 let raw = format!("%p{pidx}_len");
                                 thunk_params.push(format!("i32 {raw}"));
@@ -679,13 +681,13 @@ fn emit_com_object_classes(
                     }
                 }
 
-                if slot.com_out.is_some() {
+                let has_com_out = slot.com_out.is_some();
+                if has_com_out {
                     thunk_params.push("ptr %com_out".into());
                     call_args.push("ptr %com_out".into());
-                    null_checks.push(("%com_out".into(), None));
                 }
 
-                let thunk_ret_ty = if slot.com_out.is_some() {
+                let thunk_ret_ty = if has_com_out {
                     "i32".to_owned()
                 } else if com_record_result {
                     "ptr".to_owned()
@@ -694,7 +696,7 @@ fn emit_com_object_classes(
                 } else {
                     abi_type(&slot.result_type)
                 };
-                let fn_ret_ty = if slot.com_out.is_some() {
+                let fn_ret_ty = if has_com_out {
                     "i32".to_owned()
                 } else if let Some(class) = &res_class {
                     class.result_type()
@@ -709,8 +711,24 @@ fn emit_com_object_classes(
                     "define internal {thunk_ret_ty} {thunk_sym}({}) nounwind {{\nentry:\n{prep_ir}",
                     thunk_params.join(", ")
                 );
-                if !null_checks.is_empty() && is_hresult {
-                    let _ = writeln!(classes_ir, "  br label %nc0");
+                if (has_com_out || !null_checks.is_empty()) && is_hresult {
+                    if has_com_out {
+                        let after_zero = if null_checks.is_empty() {
+                            "dispatch"
+                        } else {
+                            "nc0"
+                        };
+                        let _ = write!(
+                            classes_ir,
+                            "  %com_out_null = icmp eq ptr %com_out, null\n\
+                               br i1 %com_out_null, label %ret_ep, label %com_out_zero\n\
+                             com_out_zero:\n\
+                               store ptr null, ptr %com_out, align 8\n\
+                               br label %{after_zero}\n"
+                        );
+                    } else {
+                        let _ = writeln!(classes_ir, "  br label %nc0");
+                    }
                     for (idx, (ptr_name, maybe_len)) in null_checks.iter().enumerate() {
                         let next_lbl = if idx + 1 < null_checks.len() {
                             format!("nc{}", idx + 1)
