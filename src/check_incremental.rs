@@ -143,6 +143,7 @@ impl ResidentSnapshot {
             generic_recursive_children: std::sync::OnceLock::new(),
             refinement_entries: BTreeMap::new(),
             derived_ord_fast: BTreeMap::new(),
+            must_consume_handles: self.final_module.must_consume_handles.clone(),
         }
     }
 }
@@ -1175,6 +1176,7 @@ fn fill_capture_from_snapshot(
     let types = TypeContext {
         records: &snap.final_module.records,
         unions: &snap.final_module.unions,
+        must_consume_handles: &snap.final_module.must_consume_handles,
     };
     capture.type_uses = match snap.final_semantic.as_ref() {
         Some(sem) => semantic::type_uses_from_index(sem),
@@ -1330,6 +1332,7 @@ fn update_in_place(
     let types = TypeContext {
         records: &snap.final_module.records,
         unions: &snap.final_module.unions,
+        must_consume_handles: &snap.final_module.must_consume_handles,
     };
     let function_names = warnings::function_names(&snap.names);
     let active_empty = BTreeMap::new();
@@ -1562,6 +1565,7 @@ fn update_in_place(
         let types = TypeContext {
             records: &snap.final_module.records,
             unions: &snap.final_module.unions,
+            must_consume_handles: &snap.final_module.must_consume_handles,
         };
         let mut post_updates: Vec<(usize, CheckedFunction)> = Vec::new();
         for (spec_id, mut spec_fn) in specialized {
@@ -1693,6 +1697,7 @@ fn collect_snapshot_semantic(
     let types = TypeContext {
         records: &snap.final_module.records,
         unions: &snap.final_module.unions,
+        must_consume_handles: &snap.final_module.must_consume_handles,
     };
     let index = semantic::collect(
         modules,

@@ -1168,6 +1168,7 @@ diagnostic_kinds! {
         // E0001
         (LoneCarriageReturn, "lone_carriage_return", "E0001"),
         // E0002
+        (InvalidMustConsumeAttribute, "invalid_must_consume_attribute", "E0002"),
         (InvalidNewtypeDeclaration, "invalid_newtype_declaration", "E0002"),
         // E1003
         (RefinementPostconditionUnproven, "refinement_postcondition_unproven", "E1003"),
@@ -1175,8 +1176,15 @@ diagnostic_kinds! {
         (RefinementUnproven, "refinement_unproven", "E1003"),
         // E1005
         (DependentRefinementPartialApplication, "dependent_refinement_partial_application", "E1005"),
+        (MustConsumeClosureCapture, "must_consume_closure_capture", "E1005"),
+        (MustConsumeInGenericType, "must_consume_in_generic_type", "E1005"),
         // E1008
+        (InvalidConsumesTarget, "invalid_consumes_target", "E1008"),
         (RefinedTypeInFfi, "refined_type_in_ffi", "E1008"),
+        // E1012
+        (MustConsumeValueDropped, "must_consume_value_dropped", "E1012"),
+        // E1016
+        (MustConsumeCannotImplementDrop, "must_consume_cannot_implement_drop", "E1016"),
         // E1017
         (RefinementSolverLimit, "refinement_solver_limit", "E1017"),
         // E1025

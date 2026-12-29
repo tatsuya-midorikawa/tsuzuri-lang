@@ -1796,3 +1796,553 @@ def main :: unit -> i32 = \() ->
 "#,
     ).unwrap();
 }
+
+#[test]
+fn a63_must_consume_compile_pass_and_identifier_compat() {
+    let source = r#"
+@must_consume
+extern type Handle
+
+@cfg(os = "linux")
+@must_consume
+extern type local LocalHandle
+
+@must_consume
+@cfg(os = "linux")
+extern type main MainHandle
+
+@must_consume
+record Token { id: i64 }
+
+@must_consume
+union Tx = Active of i64 | Done
+
+record Wrapper { tok: Token, count: i64 }
+
+@consumes
+extern "c_close" def close_handle :: Handle -> unit
+
+@consumes(1, 3)
+extern "c_close_pair" def close_pair :: Handle -> i64 -> Maybe<Handle> -> unit
+
+extern "c_open" def open_handle :: unit -> Handle
+extern "c_peek" def peek_handle :: ref Handle -> i64
+
+def make_token :: i64 -> Token = \id -> Token { id }
+def consume_token :: own Token -> i64 = \t ->
+    let Token { id } = t
+    id
+
+def consume_tx :: own Tx -> i64 = \tx ->
+    match tx with
+    | Active n -> n
+    | Done -> 0
+
+def use_all :: bool -> i64 = \flag ->
+    // Direct move into @consumes extern def and ref peek beforehand.
+    let h1 = open_handle ()
+    let p = peek_handle (ref h1)
+    close_handle h1
+
+    // Multi-param @consumes(1, 3) with Maybe<Handle>.
+    let h2 = open_handle ()
+    let h3 = if flag then Maybe.Some (open_handle ()) else Maybe.None
+    close_pair h2 p h3
+
+    // Transparent Maybe<Token> and Result<Token, i64> with non-consuming arms.
+    let mt = if flag then Maybe.Some (make_token 10) else Maybe.None
+    let a = match mt with
+        | Maybe.Some t -> consume_token t
+        | Maybe.None -> 0
+    let rt: Result<Token, i64> = if flag then Result.Ok (make_token 20) else Result.Error 1
+    let b = match rt with
+        | Result.Ok t -> consume_token t
+        | Result.Error e -> e
+
+    // Non-directly-@must_consume composite Wrapper and tuple consumed via field/pattern.
+    let w = Wrapper { tok: make_token 3, count: 4 }
+    let c = consume_token w.tok + w.count
+    let tup = (make_token 5, 6)
+    let (t5, six) = tup
+    let d = consume_token t5 + six
+
+    // Wildcard covered by whole-value `as` binding is accepted when the binding is consumed.
+    let as_res = match make_token 11 with
+        | _ as tok -> consume_token tok
+
+    // Branch join: consuming the whole 1-field wrapper in one branch and its only linear field
+    // in the other branch satisfies consumption on every path.
+    let w_branch = Wrapper { tok: make_token 12, count: 1 }
+    let branch_res = if flag then
+        let Wrapper { tok, count } = w_branch
+        consume_token tok + count
+    else
+        consume_token w_branch.tok + w_branch.count
+
+    // Union @must_consume destructuring.
+    let tx = if flag then Active 7 else Done
+    let e = consume_tx tx
+
+    // Consume-then-reassign on `let mut` inside a loop.
+    let mut cur = make_token 1
+    let mut i = 0
+    let mut acc = 0
+    while i < 3 do
+        let local_tok = make_token i
+        acc = acc + consume_token local_tok
+        acc = acc + consume_token cur
+        cur = make_token (i + 2)
+        i = i + 1
+    acc = acc + consume_token cur
+
+    // Move capture into tzroutine is permitted when consumed inside the body.
+    let bg = make_token 99
+    tzroutine {
+        let _id = consume_token bg
+        ()
+    }
+
+    // Contextual attribute names stay ordinary identifiers everywhere else.
+    let must_consume = 1
+    let consumes = 2
+    a + b + c + d + e + acc + as_res + branch_res + must_consume + consumes
+
+def must_consume :: i64 -> i64 = \consumes -> consumes + 1
+
+def main :: unit -> i32 = \() ->
+    let _ = use_all true + must_consume 0
+    0i32
+"#;
+    tsuzuri::analyze_current(source).unwrap_or_else(|err| {
+        panic!(
+            "expected A63 compile-pass to succeed, got {}: {}",
+            err.code, err.message
+        )
+    });
+}
+
+#[test]
+fn a63_must_consume_compile_fail_diagnostics() {
+    use tsuzuri::diagnostic::DiagnosticKind;
+
+    let expect_kind = |label: &str, source: &str, code: &str, kind: DiagnosticKind| {
+        let err = tsuzuri::analyze_current(source).expect_err(&format!(
+            "case '{label}' should fail with {code} ({kind:?})"
+        ));
+        assert_eq!(err.code, code, "case '{label}': {}", err.message);
+        assert_eq!(err.kind, Some(kind.id()), "case '{label}': {}", err.message);
+        err
+    };
+
+    // --- Phase 1: attribute placement / target errors ---
+    expect_kind(
+        "must_consume_on_def",
+        "@must_consume\ndef f :: i64 = 1\n",
+        "E0002",
+        DiagnosticKind::InvalidMustConsumeAttribute,
+    );
+    expect_kind(
+        "must_consume_on_copy_extern_type",
+        "@must_consume\nextern type copy Handle\n",
+        "E0002",
+        DiagnosticKind::InvalidMustConsumeAttribute,
+    );
+    expect_kind(
+        "must_consume_duplicate",
+        "@must_consume\n@must_consume\nrecord Token { id: i64 }\n",
+        "E0002",
+        DiagnosticKind::InvalidMustConsumeAttribute,
+    );
+    expect_kind(
+        "must_consume_with_args",
+        "@must_consume(1)\nrecord Token { id: i64 }\n",
+        "E0002",
+        DiagnosticKind::InvalidMustConsumeAttribute,
+    );
+    expect_kind(
+        "consumes_on_def",
+        "@consumes\ndef f :: i64 -> i64 = \\x -> x\n",
+        "E0002",
+        DiagnosticKind::InvalidMustConsumeAttribute,
+    );
+    expect_kind(
+        "bare_consumes_zero_handles",
+        "@consumes\nextern \"c_f\" def f :: i64 -> unit\n",
+        "E0002",
+        DiagnosticKind::InvalidMustConsumeAttribute,
+    );
+    expect_kind(
+        "bare_consumes_two_handles",
+        "@must_consume\nextern type H\n@consumes\nextern \"c_f\" def f :: H -> H -> unit\n",
+        "E0002",
+        DiagnosticKind::InvalidMustConsumeAttribute,
+    );
+    expect_kind(
+        "consumes_ref_param",
+        "@must_consume\nextern type H\n@consumes(1)\nextern \"c_f\" def f :: ref H -> unit\n",
+        "E1008",
+        DiagnosticKind::InvalidConsumesTarget,
+    );
+    expect_kind(
+        "consumes_scalar_param",
+        "@consumes(1)\nextern \"c_f\" def f :: i64 -> unit\n",
+        "E1008",
+        DiagnosticKind::InvalidConsumesTarget,
+    );
+    expect_kind(
+        "consumes_copy_handle",
+        "extern type copy H\n@consumes(1)\nextern \"c_f\" def f :: H -> unit\n",
+        "E1008",
+        DiagnosticKind::InvalidConsumesTarget,
+    );
+    expect_kind(
+        "consumes_out_of_range",
+        "@must_consume\nextern type H\n@consumes(2)\nextern \"c_f\" def f :: H -> unit\n",
+        "E1008",
+        DiagnosticKind::InvalidConsumesTarget,
+    );
+
+    // --- Phase 2: Drop, Default, closure capture, generic containment ---
+    expect_kind(
+        "drop_impl_on_must_consume",
+        "@must_consume\nrecord Token { id: i64 }\ninstance Drop<Token> {\n    fn drop _ = ()\n}\n",
+        "E1016",
+        DiagnosticKind::MustConsumeCannotImplementDrop,
+    );
+    expect_kind(
+        "deriving_default_on_must_consume",
+        "@must_consume\nrecord Token { id: i64 } deriving (Default)\n",
+        "E1016",
+        DiagnosticKind::MustConsumeCannotImplementDrop,
+    );
+
+    let prelude = r#"
+@must_consume
+record Token { id: i64 }
+record Wrap { tok: Token, n: i64 }
+def make :: unit -> Token = \() -> Token { id: 1 }
+def make_wrap :: unit -> Wrap = \() -> Wrap { tok: Token { id: 1 }, n: 2 }
+def close :: own Token -> i64 = \t ->
+    let Token { id } = t
+    id
+def peek :: ref Token -> i64 = \t -> t.id
+"#;
+
+    expect_kind(
+        "closure_capture",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let t = make ()\n    let f = \\() -> close t\n    f ()\n"
+        ),
+        "E1005",
+        DiagnosticKind::MustConsumeClosureCapture,
+    );
+    expect_kind(
+        "owned_function_capture",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let t = make ()\n    let f = Owned.function (\\() -> close t)\n    Owned.call f ()\n"
+        ),
+        "E1005",
+        DiagnosticKind::MustConsumeClosureCapture,
+    );
+    expect_kind(
+        "array_of_must_consume",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let xs: [Token] = []\n    xs.length\n"
+        ),
+        "E1005",
+        DiagnosticKind::MustConsumeInGenericType,
+    );
+    expect_kind(
+        "vec_of_must_consume",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let v: Vec<Token> = Vec.empty ()\n    Vec.len v\n"
+        ),
+        "E1005",
+        DiagnosticKind::MustConsumeInGenericType,
+    );
+    expect_kind(
+        "list_of_must_consume",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let xs: [|Token|] = [| |]\n    xs.length\n"
+        ),
+        "E1005",
+        DiagnosticKind::MustConsumeInGenericType,
+    );
+    expect_kind(
+        "rc_of_must_consume",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let _r = Rc.new (make ())\n    0\n"
+        ),
+        "E1005",
+        DiagnosticKind::MustConsumeInGenericType,
+    );
+    expect_kind(
+        "arc_of_must_consume",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let _a = Arc.new (make ())\n    0\n"
+        ),
+        "E1005",
+        DiagnosticKind::MustConsumeInGenericType,
+    );
+    expect_kind(
+        "owned_drop_of_must_consume",
+        &format!("{prelude}\ndef bad :: unit -> unit = \\() -> Owned.drop (make ())\n"),
+        "E1005",
+        DiagnosticKind::MustConsumeInGenericType,
+    );
+    expect_kind(
+        "generic_function_with_must_consume",
+        &format!(
+            "{prelude}\ndef id :: own 'a -> 'a = \\x -> x\ndef bad :: unit -> i64 = \\() -> close (id (make ()))\n"
+        ),
+        "E1005",
+        DiagnosticKind::MustConsumeInGenericType,
+    );
+    expect_kind(
+        "user_generic_record_with_must_consume",
+        &format!(
+            "{prelude}\nrecord Box<'a> {{ item: 'a }}\ndef bad :: unit -> i64 = \\() ->\n    let b = Box {{ item: make () }}\n    close b.item\n"
+        ),
+        "E1005",
+        DiagnosticKind::MustConsumeInGenericType,
+    );
+
+    // --- Phase 3: every unconsumed / dropped path -> E1012 MustConsumeValueDropped ---
+    expect_kind(
+        "block_exit_unconsumed",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let t = make ()\n    peek (ref t)\n"
+        ),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "param_unconsumed",
+        &format!("{prelude}\ndef bad :: own Token -> i64 = \\t -> peek (ref t)\n"),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "let_wildcard",
+        &format!("{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let _ = make ()\n    0\n"),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "bare_expr_stmt",
+        &format!("{prelude}\ndef bad :: unit -> i64 = \\() ->\n    make ()\n    0\n"),
+        "E1003",
+        DiagnosticKind::TypeMismatch,
+    );
+    expect_kind(
+        "ignore_must_consume",
+        &format!("{prelude}\ndef bad :: unit -> unit = \\() -> ignore (make ())\n"),
+        "E1005",
+        DiagnosticKind::MustConsumeInGenericType,
+    );
+    expect_kind(
+        "match_wildcard_payload",
+        &format!(
+            "{prelude}\ndef bad :: bool -> i64 = \\flag ->\n    let m = if flag then Maybe.Some (make ()) else Maybe.None\n    match m with\n    | Maybe.Some _ -> 1\n    | Maybe.None -> 0\n"
+        ),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "match_wildcard_as_unconsumed",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    match make () with\n    | _ as _t -> 0\n"
+        ),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "two_linear_field_wrapper_partial_branch_join",
+        &format!(
+            "{prelude}\nrecord PairWrap {{ a: Token, b: Token }}\ndef consume_pair :: own PairWrap -> i64 = \\p ->\n    let PairWrap {{ a, b }} = p\n    close a + close b\ndef bad :: bool -> i64 = \\flag ->\n    let p = PairWrap {{ a: make (), b: make () }}\n    if flag then\n        consume_pair p\n    else\n        close p.a\n"
+        ),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "omitted_must_consume_record_field",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let w = make_wrap ()\n    match w with\n    | Wrap {{ n }} -> n\n"
+        ),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    let partial_err = expect_kind(
+        "partial_if_branch_leak",
+        &format!(
+            "{prelude}\ndef bad :: bool -> i64 = \\flag ->\n    let t = make ()\n    if flag then\n        let _ = close t\n        ()\n    else\n        ()\n    0\n"
+        ),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    assert!(
+        partial_err
+            .related
+            .iter()
+            .any(|r| r.message.contains("some paths")),
+        "expected partial-path related note, got {:?}",
+        partial_err.related
+    );
+    expect_kind(
+        "early_return_unconsumed",
+        &format!(
+            "{prelude}\ndef bad :: bool -> i64 = \\flag ->\n    let t = make ()\n    if flag then\n        return 0\n    close t\n"
+        ),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "break_unconsumed",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let mut i = 0\n    while i < 2 do\n        let t = make ()\n        if i == 0 then\n            break\n        let _ = close t\n        i = i + 1\n    0\n"
+        ),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "continue_unconsumed",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let mut i = 0\n    while i < 2 do\n        let t = make ()\n        i = i + 1\n        if i == 1 then\n            continue\n        let _ = close t\n    0\n"
+        ),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "overwrite_unconsumed_local",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let mut t = make ()\n    t = make ()\n    close t\n"
+        ),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "overwrite_through_ref_mut",
+        &format!("{prelude}\ndef bad :: ref mut Token -> unit = \\r ->\n    deref r = make ()\n"),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "temp_field_drop",
+        &format!("{prelude}\ndef bad :: unit -> i64 = \\() -> (make_wrap ()).n\n"),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "temp_borrow_drop",
+        &format!("{prelude}\ndef bad :: unit -> i64 = \\() -> peek (ref (make ()))\n"),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "outer_consumed_in_zero_trip_loop",
+        &format!(
+            "{prelude}\ndef bad :: bool -> i64 = \\flag ->\n    let t = make ()\n    while flag do\n        let _ = close t\n        break\n    0\n"
+        ),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+    expect_kind(
+        "tzroutine_body_drops_captured_must_consume",
+        &format!(
+            "{prelude}\ndef bad :: unit -> i64 = \\() ->\n    let t = make ()\n    tzroutine {{\n        let _n = peek (ref t)\n        ()\n    }}\n    0\n"
+        ),
+        "E1012",
+        DiagnosticKind::MustConsumeValueDropped,
+    );
+}
+
+#[test]
+fn a63_must_consume_native_and_wasm_o0_o3_ir_and_runtime() {
+    let source = r#"
+@must_consume
+record Lease { id: i64 }
+
+@must_consume
+union Step = Hold of Lease | Empty
+
+def acquire :: ref mut i64 -> i64 -> Lease = \live id ->
+    deref live = deref live + 1
+    Lease { id }
+
+def release :: ref mut i64 -> own Lease -> i64 = \live lease ->
+    let Lease { id } = lease
+    deref live = deref live - 1
+    id
+
+def run_step :: ref mut i64 -> own Step -> i64 = \live step ->
+    match step with
+    | Hold lease -> release live lease
+    | Empty -> 0
+
+def main :: unit -> i32 = \() ->
+    let mut live = 0
+    let mut total = 0
+    let mut i = 0
+    while i < 5 do
+        let s = if i % 2 == 0 then Hold (acquire (ref mut live) i) else Empty
+        total = total + run_step (ref mut live) s
+        i = i + 1
+    let m = Maybe.Some (acquire (ref mut live) 10)
+    total = total + match m with
+        | Maybe.Some l -> release (ref mut live) l
+        | Maybe.None -> 0
+    if live == 0 && total == 16 then 0i32 else 1i32
+"#;
+
+    let checked = tsuzuri::analyze_current(source).expect("A63 E2E program should typecheck");
+    let plain = source.replace("@must_consume\n", "");
+    let checked_plain =
+        tsuzuri::analyze_current(&plain).expect("plain equivalent should typecheck");
+    // Verify deterministic, zero-overhead IR across native and wasm32: `@must_consume` adds
+    // zero runtime tags, drop flags, or allocations compared to the unannotated equivalent.
+    for wasm in [false, true] {
+        let ir1 = tsuzuri::llvm::emit_target(&checked, tsuzuri::llvm::Entry::Library, wasm)
+            .unwrap_or_else(|e| panic!("emit_target wasm={wasm} failed: {}", e.message));
+        let ir2 =
+            tsuzuri::llvm::emit_target(&checked, tsuzuri::llvm::Entry::Library, wasm).unwrap();
+        let ir_plain =
+            tsuzuri::llvm::emit_target(&checked_plain, tsuzuri::llvm::Entry::Library, wasm)
+                .unwrap();
+        assert_eq!(ir1, ir2, "IR must be deterministic for wasm={wasm}");
+        assert_eq!(
+            ir1, ir_plain,
+            "@must_consume must emit identical zero-overhead IR for wasm={wasm}"
+        );
+    }
+
+    // Run native executable at -O0 and -O3 and verify exit code 0 (`live == 0 && total == 16`).
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri_a63_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Tsuzuri.toml"),
+        "[package]\nname = \"a63\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("Main.tz"), source).unwrap();
+    for args in [&["run", "-O0"][..], &["run", "-O3"][..]] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "A63 {args:?} failed\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

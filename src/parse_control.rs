@@ -235,6 +235,7 @@ impl Parser<'_> {
         unions.push(UnionDecl {
             doc: None,
             visibility: function.visibility,
+            must_consume: None,
             name: union_name,
             parameters,
             regions: Vec::new(),

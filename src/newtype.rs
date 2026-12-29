@@ -941,6 +941,7 @@ pub(super) fn synthesize_newtype_records(
                 fields: vec![("value".to_owned(), base_ty)],
                 span: reg.span,
                 user_drop: false,
+                must_consume: false,
                 c_layout: None,
                 packed: None,
                 has_soa: false,
@@ -982,6 +983,7 @@ pub(super) fn synthesize_newtype_records(
                         fields: vec![("value".to_owned(), Type::Error)],
                         span: reg.span,
                         user_drop: false,
+                        must_consume: false,
                         c_layout: None,
                         packed: None,
                         has_soa: false,
@@ -1010,7 +1012,11 @@ pub(super) fn synthesize_newtype_records(
     // slots are populated (skipping cyclic layouts so `Layouts::size` reports them cleanly).
     let mut const_flags: Vec<(usize, bool)> = Vec::new();
     {
-        let temp_types = TypeContext { records, unions };
+        let temp_types = TypeContext {
+            records,
+            unions,
+            must_consume_handles: &EMPTY_MUST_CONSUME_HANDLES,
+        };
         for (idx, base_ty) in &valid_indices {
             if diagnostics.is_full() {
                 break;
@@ -1574,6 +1580,7 @@ pub(super) fn erase_newtypes(module: &mut CheckedModule) {
     let snap_ctx = TypeContext {
         records: &records_snap,
         unions: &unions_snap,
+        must_consume_handles: &module.must_consume_handles,
     };
 
     let mut eraser = Eraser {

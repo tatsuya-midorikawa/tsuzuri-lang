@@ -483,6 +483,7 @@ mod tests {
         let types = TypeContext {
             records: &[],
             unions: &[],
+            must_consume_handles: &EMPTY_MUST_CONSUME_HANDLES,
         };
         let values = |counts: &[usize]| -> BTreeMap<usize, Value> {
             counts
@@ -516,6 +517,7 @@ mod tests {
         let types = TypeContext {
             records: &[],
             unions: &[],
+            must_consume_handles: &EMPTY_MUST_CONSUME_HANDLES,
         };
         let element = |ty: Type| Type::Array(Box::new(ty));
         assert!(eligible(&Type::I64, &types));
@@ -555,6 +557,7 @@ mod tests {
         let types = TypeContext {
             records: &[],
             unions: &[],
+            must_consume_handles: &EMPTY_MUST_CONSUME_HANDLES,
         };
         let span = Span::default();
         let inner = array(100_000); // 1,600,000 bytes of i128u elements

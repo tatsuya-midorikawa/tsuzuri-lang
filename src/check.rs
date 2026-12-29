@@ -833,7 +833,8 @@ impl Type {
 
     fn is_copy_with(&self, types: &TypeContext<'_>, assumed: Option<&MarkerPredicate<'_>>) -> bool {
         let check = || {
-            if types.recursive(self) || self.is_noncopy_record(types) {
+            if types.recursive(self) || self.is_noncopy_record(types) || self.is_must_consume(types)
+            {
                 return false;
             }
             match self {
@@ -1360,12 +1361,43 @@ impl Type {
         }
     }
 
+    /// A63: whether values of this type must be explicitly consumed before leaving scope.
+    /// Transitive through records, unions (including `Maybe`, `Result`, anonymous unions),
+    /// tuples, and fixed-length arrays, with cycle memoization via `TypeFact::MustConsume`.
+    pub(crate) fn is_must_consume(&self, types: &TypeContext<'_>) -> bool {
+        types.remembered(self, recursive::TypeFact::MustConsume, || {
+            if types.recursive(self) {
+                return !types.stored_all(self, |ty| {
+                    !matches!(ty, Type::Handle(name, _) if types.must_consume_handles.contains(name.as_ref()))
+                        && !matches!(ty, Type::Record(id, _) if types.records[*id].must_consume)
+                        && !matches!(ty, Type::Union(id, _) if types.unions[*id].must_consume)
+                });
+            }
+            match self {
+                Self::Handle(name, _) => types.must_consume_handles.contains(name.as_ref()),
+                Self::Record(id, args) => {
+                    types.records[*id].must_consume
+                        || !types.record_fields_all(*id, args, |ty| !ty.is_must_consume(types))
+                }
+                Self::Union(id, args) => {
+                    types.unions[*id].must_consume
+                        || !types.union_payloads_all(*id, args, |ty| !ty.is_must_consume(types))
+                }
+                Self::Tuple(elements) => elements.iter().any(|ty| ty.is_must_consume(types)),
+                Self::FixedArray(element, _) => element.is_must_consume(types),
+                _ => false,
+            }
+        })
+    }
+
     pub(crate) fn can_capture(&self, types: &TypeContext<'_>) -> bool {
         types.remembered(self, recursive::TypeFact::CanCapture, || {
             // Copying a function value copies its captures, which would drop a resource twice, and
             // would make a second, independent counter or lock out of an `Atomic` or `Mutex`.
             // M23: an `ObjC.Weak` owns a box that its drop frees; a copy would free it twice.
+            // A63: `@must_consume` values cannot be captured in reusable closures.
             if self.has_user_drop(types)
+                || self.is_must_consume(types)
                 || self.is_owned_function(types)
                 || self.is_shared_cell(types)
                 || self.objc_weak_target(types).is_some()
@@ -1806,10 +1838,14 @@ impl Type {
 /// layouts, and code generation read record and union instances through this
 /// context so that field and payload types are always substituted with the
 /// instance's arguments.
+pub(crate) static EMPTY_MUST_CONSUME_HANDLES: BTreeSet<String> = BTreeSet::new();
+
 #[derive(Clone, Copy)]
 pub struct TypeContext<'a> {
     pub records: &'a [CheckedRecord],
     pub unions: &'a [CheckedUnion],
+    /// Qualified names of `extern type` declarations annotated with `@must_consume` (A63).
+    pub must_consume_handles: &'a BTreeSet<String>,
 }
 
 impl TypeContext<'_> {
@@ -3421,6 +3457,8 @@ pub struct CheckedModule {
     /// PR96: specialized derived `Ord` methods (`lt`/`le`/`gt`/`ge`) paired with `(op_code, order_fn_id)`
     /// so pre-LLVM lowering can route pure comparisons through `Ord.__order`.
     pub(crate) derived_ord_fast: BTreeMap<usize, (u8, usize)>,
+    /// A63: qualified names of `@must_consume extern type` declarations.
+    pub must_consume_handles: BTreeSet<String>,
 }
 
 pub(crate) type CompoundSpanKey = (Option<usize>, usize, usize);
@@ -3593,6 +3631,7 @@ impl CheckedModule {
         TypeContext {
             records: &self.records,
             unions: &self.unions,
+            must_consume_handles: &self.must_consume_handles,
         }
     }
 }
@@ -3700,6 +3739,8 @@ pub struct CheckedRecord {
     pub span: Span,
     /// Every instance of the record has a user `Drop` instance (B07).
     pub user_drop: bool,
+    /// A63: declared with `@must_consume`.
+    pub must_consume: bool,
     /// Explicit C struct layout from `@c_layout` / `@c_layout(pack = N)` (W21).
     pub c_layout: Option<crate::syntax::CLayout>,
     /// Integer-backed bit-packed value layout from `@packed(U)` (A50).
@@ -3758,6 +3799,8 @@ pub struct CheckedUnion {
     pub span: Span,
     /// Every instance of the union has a user `Drop` instance (B07).
     pub user_drop: bool,
+    /// A63: declared with `@must_consume`.
+    pub must_consume: bool,
     /// Declared region count. 0 and 1 both mean one shared region (A46).
     pub(crate) region_count: usize,
     /// Only when `region_count >= 2`: per case in declaration order, the union-region mask of
@@ -3790,6 +3833,14 @@ impl CheckedUnion {
     /// name no program can write or show.
     pub fn is_anonymous(&self) -> bool {
         anonymous_union::is_anonymous_name(&self.name)
+    }
+
+    /// A63: transparent union wrappers that may hold `@must_consume` type arguments without
+    /// introducing `Discard` bounds (`Maybe<'a>`, `Result<'a, 'e>`, and anonymous unions).
+    pub(crate) fn is_transparent_must_consume(&self) -> bool {
+        (self.origin == ModuleOrigin::Std
+            && (self.name == "Maybe.Maybe" || self.name == "Result.Result"))
+            || self.is_anonymous()
     }
 }
 
@@ -3906,6 +3957,9 @@ pub struct TypedHole {
 pub struct PatternAlternative {
     pub steps: Vec<PatternStep>,
     pub bindings: Vec<(Local, TypedExpr)>,
+    /// A63: whether this owned pattern destructures an `is_must_consume` scrutinee (record,
+    /// tuple, or union case) so the scrutinee is considered consumed once the arm body is entered.
+    pub consumes_subject: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -4048,8 +4102,11 @@ impl Local {
 
     /// Whether a borrowed pattern binding may be kept as a view instead of copied/moved.
     /// Shared by `TypedMatchArm::views` (codegen) and `eval_match` (ownership) so both agree (GD78).
+    /// A63: `@must_consume` bindings are always moved out as owned values so their consumption is
+    /// tracked inside the arm instead of being skipped as a view.
     pub(crate) fn may_be_view(&self, types: &TypeContext<'_>) -> bool {
-        (!self.ty.is_copy(types) || self.hides_narrowed())
+        !self.ty.is_must_consume(types)
+            && (!self.ty.is_copy(types) || self.hides_narrowed())
             && (!TypedMatchArm::binding_carries_loans(&self.ty, types)
                 || self.is_derived_union_payload())
     }
@@ -6913,6 +6970,19 @@ fn check_modules_collect(
     let mut counts_by_id: BTreeMap<usize, Vec<CountAttribute>> = BTreeMap::new();
     // M01: the span of the `@returns_*` attribute of an extern function, by function id.
     let mut ownership_by_id: BTreeMap<usize, Span> = BTreeMap::new();
+    // A63: `@consumes` attribute of an extern function, by function id.
+    let mut consumes_by_id: BTreeMap<usize, crate::syntax::ConsumesAttribute> = BTreeMap::new();
+    let must_consume_handles: BTreeSet<String> = modules
+        .iter()
+        .flat_map(|module| {
+            module
+                .program
+                .extern_types
+                .iter()
+                .filter(|decl| decl.must_consume.is_some())
+                .map(move |decl| format!("{}.{}", module.name, decl.name.text))
+        })
+        .collect();
     let mut link_libraries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut link_frameworks: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut weak_symbols: BTreeSet<String> = BTreeSet::new();
@@ -7095,6 +7165,12 @@ fn check_modules_collect(
             if let Some(attribute) = ownership_attribute {
                 import.returns_retained = attribute.retained;
                 ownership_by_id.insert(function_declarations.len(), attribute.span);
+            }
+            if let Some(attribute) = module.program.consumes.iter().find(|attr| {
+                attr.target.text == external.name.text
+                    && attr.target.span.start == external.name.span.start
+            }) {
+                consumes_by_id.insert(function_declarations.len(), attribute.clone());
             }
             // E15: the `@trusted` mark of this declaration. An extern type may share the name, so
             // the mark is matched by the position of the declared name.
@@ -7923,6 +7999,7 @@ fn check_modules_collect(
                     fields,
                     span: record.name.span,
                     user_drop: false,
+                    must_consume: record.must_consume.is_some(),
                     region_count,
                     field_regions,
                     exclusive_regions: 0,
@@ -7982,6 +8059,7 @@ fn check_modules_collect(
     let mut layouts = Layouts::new(TypeContext {
         records: &records,
         unions: &unions,
+        must_consume_handles: &must_consume_handles,
     });
     for (id, record) in records.iter().enumerate() {
         let parameters = record
@@ -8034,6 +8112,7 @@ fn check_modules_collect(
     let types = TypeContext {
         records: &records,
         unions: &unions,
+        must_consume_handles: &must_consume_handles,
     };
     for (record, (_, declaration)) in records.iter().zip(&record_declarations) {
         for (index, (_, ty)) in record.fields.iter().enumerate() {
@@ -8138,7 +8217,20 @@ fn check_modules_collect(
     let types = TypeContext {
         records: &records,
         unions: &unions,
+        must_consume_handles: &must_consume_handles,
     };
+    for (head, span) in classes.drop_instances() {
+        if head.is_must_consume(&types) {
+            diagnostics.push(Diagnostic::of(
+                DiagnosticKind::MustConsumeCannotImplementDrop,
+                format!(
+                    "'@must_consume' type '{}' cannot implement 'Drop'; provide an explicit consuming function instead",
+                    head.display(&types)
+                ),
+                span,
+            ));
+        }
+    }
     soa::declare_soa_methods(
         &soa_registrations,
         &record_declarations,
@@ -8804,6 +8896,52 @@ fn check_modules_collect(
                             "'@returns_retained' and '@returns_not_retained' say who owns an Objective-C object result; this function returns no extern class value, so remove the attribute",
                             *span,
                         ));
+                    }
+                    if let Some(attr) = consumes_by_id.get(&id) {
+                        let consumable_handle = |ty: &Type| -> Option<bool> {
+                            let inner = crate::abi::std_maybe_payload(ty, &types).unwrap_or(ty);
+                            match inner {
+                                Type::Handle(
+                                    name,
+                                    HandleKind::Owned | HandleKind::Local | HandleKind::Main,
+                                ) => Some(types.must_consume_handles.contains(name.as_ref())),
+                                _ => None,
+                            }
+                        };
+                        if attr.positions.is_empty() {
+                            let mc_count = signature
+                                .parameters
+                                .iter()
+                                .filter(|ty| consumable_handle(ty) == Some(true))
+                                .count();
+                            if mc_count != 1 {
+                                return Err(Diagnostic::of(
+                                    DiagnosticKind::InvalidMustConsumeAttribute,
+                                    if mc_count == 0 {
+                                        "'@consumes' without parameter numbers requires exactly one by-value '@must_consume' extern type parameter (or 'Maybe<H>')"
+                                    } else {
+                                        "'@consumes' without parameter numbers is ambiguous because multiple parameters are '@must_consume' extern types; list the 1-based positions such as '@consumes(1, 2)'"
+                                    },
+                                    attr.span,
+                                ));
+                            }
+                        } else {
+                            for &(pos, pos_span) in &attr.positions {
+                                let idx = (pos as usize).saturating_sub(1);
+                                let valid = pos >= 1
+                                    && idx < signature.parameters.len()
+                                    && consumable_handle(&signature.parameters[idx]).is_some();
+                                if !valid {
+                                    return Err(Diagnostic::of(
+                                        DiagnosticKind::InvalidConsumesTarget,
+                                        format!(
+                                            "'@consumes' parameter {pos} must be a by-value owned 'extern type' (or 'Maybe<H>'), not a reference, 'extern type copy', or non-handle type"
+                                        ),
+                                        pos_span,
+                                    ));
+                                }
+                            }
+                        }
                     }
                     if crate::abi::has_invalid_extern_maybe(&signature.parameters, c_result, &types)
                     {
@@ -10522,6 +10660,7 @@ fn check_modules_collect(
         generic_recursive_children: std::sync::OnceLock::new(),
         refinement_entries,
         derived_ord_fast: BTreeMap::new(),
+        must_consume_handles,
     };
     validate_callbacks(&module)?;
     diagnostics.extend(pure_rules::validate_templates(&module));
@@ -10560,6 +10699,7 @@ fn check_modules_collect(
         let tpl_types = TypeContext {
             records: &module.records,
             unions: &module.unions,
+            must_consume_handles: &module.must_consume_handles,
         };
         let mut occ_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
         let mut tpl_functions = Vec::with_capacity(captured_per_fn.len());
@@ -12279,6 +12419,7 @@ fn check_union(
             cases,
             span: union.name.span,
             user_drop: false,
+            must_consume: union.must_consume.is_some(),
             region_count,
             case_regions,
             exclusive_regions: 0,
@@ -13777,7 +13918,11 @@ fn build_packed_records(
         .collect();
     let mut built = Vec::new();
     {
-        let types = TypeContext { records, unions };
+        let types = TypeContext {
+            records,
+            unions,
+            must_consume_handles: &EMPTY_MUST_CONSUME_HANDLES,
+        };
         for (rec_idx, record) in records.iter().enumerate() {
             if diagnostics.is_full() {
                 break;
@@ -14377,6 +14522,21 @@ impl Validation<'_> {
     fn check(&mut self, ty: &Type, span: Span) -> Result<usize, Diagnostic> {
         let size = match ty {
             Type::Record(id, args) => {
+                // A63: reject `@must_consume` types instantiating generic record type parameters.
+                if !args.is_empty() {
+                    let types = self.layouts.types;
+                    if let Some(bad) = args.iter().find(|arg| arg.is_must_consume(&types)) {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::MustConsumeInGenericType,
+                            format!(
+                                "'@must_consume' type '{}' cannot instantiate generic record '{}'; wrap it in a concrete record, tuple, 'Maybe', or 'Result'",
+                                bad.display(&types),
+                                types.record_display(*id)
+                            ),
+                            span,
+                        ));
+                    }
+                }
                 // Declared fields were validated with the record; an instance
                 // only needs its substituted fields checked, once per call.
                 if self.instances.insert(ty.clone()) {
@@ -14411,6 +14571,23 @@ impl Validation<'_> {
                 self.layouts.record(ty, 0, span)?
             }
             Type::Union(id, args) => {
+                // A63: only transparent `Maybe` / `Result` / anonymous unions may wrap `@must_consume` type arguments.
+                if !args.is_empty() {
+                    let types = self.layouts.types;
+                    if !types.unions[*id].is_transparent_must_consume()
+                        && let Some(bad) = args.iter().find(|arg| arg.is_must_consume(&types))
+                    {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::MustConsumeInGenericType,
+                            format!(
+                                "'@must_consume' type '{}' cannot instantiate generic union '{}'; only 'Maybe' and 'Result' can wrap '@must_consume' types polymorphically",
+                                bad.display(&types),
+                                types.union_display(*id)
+                            ),
+                            span,
+                        ));
+                    }
+                }
                 if self.instances.insert(ty.clone()) {
                     let types = self.layouts.types;
                     let union = &types.unions[*id];
@@ -14442,6 +14619,16 @@ impl Validation<'_> {
             | Type::FixedArray(element, _)
             | Type::List(element)
             | Type::Vec(element) => {
+                if element.is_must_consume(&self.layouts.types) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MustConsumeInGenericType,
+                        format!(
+                            "'@must_consume' type '{}' cannot be stored in a collection container; keep linear resources in concrete records, tuples, 'Maybe', or 'Result'",
+                            element.display(&self.layouts.types)
+                        ),
+                        span,
+                    ));
+                }
                 if element.contains_stored_mutable_reference(&self.layouts.types) {
                     return Err(Diagnostic::of(
                         DiagnosticKind::CollectionElementExclusiveBorrow,
@@ -14478,6 +14665,17 @@ impl Validation<'_> {
                 32
             }
             Type::Shared(value, kind) => {
+                if value.is_must_consume(&self.layouts.types) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MustConsumeInGenericType,
+                        format!(
+                            "'@must_consume' type '{}' cannot be stored in '{}'; shared pointers drop their contents implicitly",
+                            value.display(&self.layouts.types),
+                            kind.name()
+                        ),
+                        span,
+                    ));
+                }
                 if value.contains_stored_mutable_reference(&self.layouts.types) {
                     return Err(Diagnostic::of(
                         DiagnosticKind::SharedContainerExclusiveBorrow,

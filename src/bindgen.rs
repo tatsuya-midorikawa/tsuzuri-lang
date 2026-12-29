@@ -2748,6 +2748,7 @@ impl<'t, 'a> Emitter<'t, 'a> {
         }
         let attr_nonnull_return = has_attribute(node, &["ReturnsNonNullAttr"]);
         let mut converted = Vec::new();
+        let mut consumed_positions = Vec::new();
         for (index, parameter) in parameters.iter().enumerate() {
             let number = index + 1;
             if has_attribute(parameter, &["PassObjectSizeAttr"]) {
@@ -2788,19 +2789,24 @@ impl<'t, 'a> Emitter<'t, 'a> {
                         .ok_or_else(unsupported)?,
                     );
                 }
-                Annotated::Consumed => converted.push(
-                    self.consumed(
-                        spelled,
-                        plan.nonnull_parameters[index],
-                        param_attr_nonnull,
-                    )
-                    .ok_or_else(|| {
-                        format!(
-                            "--consume names parameter {number}, which is not a pointer to an opaque struct of the header"
+                Annotated::Consumed => {
+                    consumed_positions.push(converted.len() + 1);
+                    converted.push(
+                        self.consumed(
+                            spelled,
+                            plan.nonnull_parameters[index],
+                            param_attr_nonnull,
                         )
-                    })?,
-                ),
-                Annotated::Pointer(length) => converted.push(self.buffer(parameters, index, length)?),
+                        .ok_or_else(|| {
+                            format!(
+                                "--consume names parameter {number}, which is not a pointer to an opaque struct of the header"
+                            )
+                        })?,
+                    );
+                }
+                Annotated::Pointer(length) => {
+                    converted.push(self.buffer(parameters, index, length)?)
+                }
                 // Passed together with its pointer.
                 Annotated::Length => {}
             }
@@ -2835,7 +2841,13 @@ impl<'t, 'a> Emitter<'t, 'a> {
                 "name '{tsuzuri}' collides with an earlier declaration"
             ));
         }
-        Ok(render_function(symbol, &tsuzuri, &converted, &result))
+        Ok(render_function(
+            symbol,
+            &tsuzuri,
+            &converted,
+            &result,
+            &consumed_positions,
+        ))
     }
 
     /// The Tsuzuri type of a resolved C type in a position, or `None` when the ABI
@@ -3051,15 +3063,27 @@ impl<'t, 'a> Emitter<'t, 'a> {
 }
 
 /// The one place that spells an E12 link-named extern declaration.
-fn render_function(symbol: &str, name: &str, parameters: &[String], result: &str) -> String {
+fn render_function(
+    symbol: &str,
+    name: &str,
+    parameters: &[String],
+    result: &str,
+    consumed_positions: &[usize],
+) -> String {
     let mut signature: Vec<&str> = if parameters.is_empty() {
         vec!["unit"]
     } else {
         parameters.iter().map(String::as_str).collect()
     };
     signature.push(result);
+    let prefix = if consumed_positions.is_empty() {
+        String::new()
+    } else {
+        let positions: Vec<String> = consumed_positions.iter().map(usize::to_string).collect();
+        format!("@consumes({})\n", positions.join(", "))
+    };
     format!(
-        "extern \"{symbol}\" def {name} :: {}",
+        "{prefix}extern \"{symbol}\" def {name} :: {}",
         signature.join(" -> ")
     )
 }

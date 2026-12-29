@@ -951,6 +951,7 @@ def main :: unit -> i32 = \() -> 0
         let types = super::TypeContext {
             records: &module.records,
             unions: &module.unions,
+            must_consume_handles: &module.must_consume_handles,
         };
         let cache: DropCache = std::sync::RwLock::new(std::collections::BTreeMap::new());
 

@@ -1694,6 +1694,9 @@ pub(super) struct WrittenMoves {
 /// has no observable side effects (no user `Drop`, `Rc`/`Arc`, external handle, function value,
 /// `dyn` object, or borrowed reference).
 fn is_pure_heap_buffer_type(ty: &Type, types: &TypeContext<'_>) -> bool {
+    if ty.is_must_consume(types) {
+        return false;
+    }
     matches!(
         ty,
         Type::Array(_) | Type::Vec(_) | Type::String | Type::Utf8String

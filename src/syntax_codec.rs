@@ -629,6 +629,7 @@ impl Wire for Program {
             weaks,
             last_error,
             returns_retained,
+            consumes,
             cfg_attributes,
             noncanonical,
             aliases,
@@ -671,6 +672,7 @@ impl Wire for Program {
         weaks.put(out)?;
         last_error.put(out)?;
         returns_retained.put(out)?;
+        consumes.put(out)?;
         // In both modes: which declarations a target sees is part of what other modules observe.
         cfg_attributes.put(out)?;
         aliases.put(out)?;
@@ -717,6 +719,7 @@ impl Wire for Program {
             weaks: Vec::get(input)?,
             last_error: Vec::get(input)?,
             returns_retained: Vec::get(input)?,
+            consumes: Vec::get(input)?,
             cfg_attributes: Vec::get(input)?,
             aliases: Vec::get(input)?,
             declaration_starts: Vec::get(input)?,
@@ -1313,6 +1316,7 @@ impl Wire for RecordDecl {
             visibility,
             packed,
             soa,
+            must_consume,
             name,
             parameters,
             regions,
@@ -1323,6 +1327,7 @@ impl Wire for RecordDecl {
         visibility.put(out)?;
         packed.put(out)?;
         soa.put(out)?;
+        must_consume.put(out)?;
         name.put(out)?;
         parameters.put(out)?;
         regions.put(out)?;
@@ -1336,6 +1341,7 @@ impl Wire for RecordDecl {
             visibility: Visibility::get(input)?,
             packed: Option::get(input)?,
             soa: Option::get(input)?,
+            must_consume: Option::get(input)?,
             name: Ident::get(input)?,
             parameters: Vec::get(input)?,
             regions: Vec::get(input)?,
@@ -1350,6 +1356,7 @@ impl Wire for UnionDecl {
         let UnionDecl {
             doc,
             visibility,
+            must_consume,
             name,
             parameters,
             regions,
@@ -1358,6 +1365,7 @@ impl Wire for UnionDecl {
         } = self;
         put_doc(doc, out)?;
         visibility.put(out)?;
+        must_consume.put(out)?;
         name.put(out)?;
         parameters.put(out)?;
         regions.put(out)?;
@@ -1369,6 +1377,7 @@ impl Wire for UnionDecl {
         Ok(UnionDecl {
             doc: Option::get(input)?,
             visibility: Visibility::get(input)?,
+            must_consume: Option::get(input)?,
             name: Ident::get(input)?,
             parameters: Vec::get(input)?,
             regions: Vec::get(input)?,
@@ -1590,12 +1599,14 @@ impl Wire for ExternTypeDecl {
             visibility,
             kind,
             kind_span,
+            must_consume,
             name,
         } = self;
         put_doc(doc, out)?;
         visibility.put(out)?;
         kind.put(out)?;
         kind_span.put(out)?;
+        must_consume.put(out)?;
         name.put(out)
     }
 
@@ -1605,6 +1616,7 @@ impl Wire for ExternTypeDecl {
             visibility: Visibility::get(input)?,
             kind: HandleKind::get(input)?,
             kind_span: Option::get(input)?,
+            must_consume: Option::get(input)?,
             name: Ident::get(input)?,
         })
     }
@@ -1885,6 +1897,27 @@ impl Wire for OwnershipAttribute {
         Ok(OwnershipAttribute {
             target: Ident::get(input)?,
             retained: bool::get(input)?,
+            span: Span::get(input)?,
+        })
+    }
+}
+
+impl Wire for ConsumesAttribute {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let ConsumesAttribute {
+            target,
+            positions,
+            span,
+        } = self;
+        target.put(out)?;
+        positions.put(out)?;
+        span.put(out)
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        Ok(ConsumesAttribute {
+            target: Ident::get(input)?,
+            positions: Vec::get(input)?,
             span: Span::get(input)?,
         })
     }
@@ -4610,12 +4643,33 @@ def f :: Wrap -> i64 -> i64 = \\w n ->
         assert!(round_trips(source, 0).is_some());
     }
 
+    #[test]
+    fn round_trips_must_consume_and_consumes_and_interface_sees_them() {
+        let source = "\
+@must_consume
+extern type Handle
+@must_consume
+record Token { id: i64 }
+@must_consume
+union State = Open | Closed
+@consumes
+extern \"c_close\" def close_one :: Handle -> unit
+@consumes(1, 2)
+extern \"c_pair\" def close_two :: Handle -> Maybe<Handle> -> unit
+";
+        let without_record_attr = source.replacen("@must_consume\nrecord Token", "record Token", 1);
+        let without_consumes = source.replacen("@consumes\n", "", 1);
+        assert!(round_trips(source, 0).is_some());
+        assert_ne!(interface(source), interface(&without_record_attr));
+        assert_ne!(interface(source), interface(&without_consumes));
+    }
+
     const GOLDEN: &str = concat!(
-        "00000000000000000000000101084120706f696e742e000c0100000001501415010000000101781819010000",
-        "036936341b1e010000000000010001662627010000000000000000010178393a010000036936342b2e01",
+        "00000000000000000000000101084120706f696e742e000c0100000000015014150100000001017818190100",
+        "00036936341b1e010000000000010001662627010000000000000000010178393a010000036936342b2e01",
         "0000000003693634323501000e000a01783e3f01003e3f0101000100424301013e4301020000000001",
         "01664a4d010e050f0a01665051010050510101010001005253010150530102000200575801015058",
         "010345580100011c000f0a01665a5b01005a5b0101010002005c5d01015a5d01025a5d0103000000",
-        "0000000000000000000000030022450000",
+        "000000000000000000000000030022450000",
     );
 }

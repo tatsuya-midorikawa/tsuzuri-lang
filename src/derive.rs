@@ -25,6 +25,16 @@ pub(super) fn instances(
                 if class == DeriveClass::Arbitrary && types.recursive(&ty) {
                     return Err(recursive_arbitrary(span));
                 }
+                if class == DeriveClass::Default && ty.is_must_consume(types) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MustConsumeCannotImplementDrop,
+                        format!(
+                            "'@must_consume' type '{}' cannot derive 'Default'; construct linear resources explicitly",
+                            ty.display(types)
+                        ),
+                        span,
+                    ));
+                }
                 let build = Build {
                     span,
                     nodes: Cell::new(0),
@@ -116,6 +126,16 @@ pub(super) fn instances(
             for &(class, span) in &union.derives {
                 if class == DeriveClass::Arbitrary && types.recursive(&ty) {
                     return Err(recursive_arbitrary(span));
+                }
+                if class == DeriveClass::Default && ty.is_must_consume(types) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MustConsumeCannotImplementDrop,
+                        format!(
+                            "'@must_consume' type '{}' cannot derive 'Default'; construct linear resources explicitly",
+                            ty.display(types)
+                        ),
+                        span,
+                    ));
                 }
                 let build = Build {
                     span,

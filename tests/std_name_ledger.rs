@@ -224,6 +224,13 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/check.rs",
+        function: "is_transparent_must_consume",
+        kinds: "K5",
+        names: &["Maybe.Maybe", "Result.Result"],
+        class: Class::Kept(TYPE),
+    },
+    Entry {
+        file: "src/check.rs",
         function: "is_unsend_record",
         kinds: "K5",
         names: &["Anchor.Anchor"],
@@ -975,6 +982,13 @@ const LEDGER: &[Entry] = &[
         kinds: "K1",
         names: &["IO"],
         class: Class::Kept(RULE),
+    },
+    Entry {
+        file: "src/ownership/call_facts.rs",
+        function: "display_trace_callee",
+        kinds: "K3",
+        names: &[],
+        class: Class::Kept(REPORT),
     },
     Entry {
         file: "src/ownership/checker_body.rs",

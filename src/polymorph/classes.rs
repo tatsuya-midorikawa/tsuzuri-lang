@@ -5524,6 +5524,15 @@ impl Classes {
             .map(|instance| &instance.head)
     }
 
+    /// Heads and spans of the `Drop` instances (A63).
+    pub(in crate::check) fn drop_instances(&self) -> impl Iterator<Item = (&Type, Span)> {
+        let drop = self.names["Drop"];
+        self.instances
+            .iter()
+            .filter(move |instance| instance.class == drop)
+            .map(|instance| (&instance.head, instance.span))
+    }
+
     /// Whether `function_id` is the `Drop.drop` method of a `Drop` instance (B07, A42).
     pub(in crate::check) fn is_drop_function(&self, function_id: usize) -> bool {
         let drop = self.names["Drop"];
@@ -6791,6 +6800,16 @@ impl Classes {
             Ok(())
         } else {
             let class = self.declarations[constraint.class].name.as_str();
+            if class == "Capture" && constraint.ty.is_must_consume(types) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::MustConsumeClosureCapture,
+                    format!(
+                        "cannot capture '@must_consume' value of type '{}' in a reusable function or partial application; consume it directly or move it into a 'tzroutine'",
+                        constraint.ty.display(types)
+                    ),
+                    constraint.span,
+                ));
+            }
             if matches!(class, "Capture" | "Send") && constraint.ty.holds_rc(types) {
                 return Err(if class == "Capture" {
                     Diagnostic::of(

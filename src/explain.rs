@@ -178,6 +178,10 @@ pub const KIND_PAGES: &[(&str, &str)] = &[
         include_str!("explain/move_out_of_collection_element.md"),
     ),
     (
+        "must_consume_value_dropped",
+        include_str!("explain/must_consume_value_dropped.md"),
+    ),
+    (
         "mut_as_expression",
         include_str!("explain/mut_as_expression.md"),
     ),

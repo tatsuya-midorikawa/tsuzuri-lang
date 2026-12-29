@@ -1302,6 +1302,7 @@ fn maps_opaque_structs_to_handles() {
             "// skipped handle_shared: result has unsupported type 'const struct handle *'",
             "// skipped handle_open: parameter 1 has unsupported type 'struct handle **'",
             "// skipped handle_volatile: parameter 1 has unsupported type 'volatile struct handle *'",
+            "@consumes(1)",
             "extern \"handle_close\" def handle_close :: Maybe<Handle> -> i64",
             "// skipped later_use: parameter 1 has unsupported type 'struct later *'",
             "record Later { x: i32 }",
@@ -2236,9 +2237,47 @@ fn consume_combines_with_nullability() {
         body(&generated),
         [
             "extern type Ctx",
+            "@consumes(1)",
             "extern \"close_plain\" def close_plain :: Maybe<Ctx> -> unit",
+            "@consumes(1)",
             "extern \"close_qual\" def close_qual :: Ctx -> unit",
+            "@consumes(1)",
             "extern \"close_cli\" def close_cli :: Ctx -> unit",
+        ]
+    );
+    // A63: multiple `--consume` parameters emit `@consumes(1, 3)` in 1-based Tsuzuri positions,
+    // without auto-marking `extern type` as `@must_consume` (D3).
+    let mut multi_nodes = vec![
+        json!({ "kind": "RecordDecl", "name": "ctx", "tagUsed": "struct" }),
+        named_function(
+            "close_pair",
+            "void (struct ctx *, int, struct ctx *)",
+            &[
+                ("first", "struct ctx *"),
+                ("flags", "int"),
+                ("second", "struct ctx *"),
+            ],
+        ),
+    ];
+    multi_nodes[0]["loc"]["file"] = json!(PATH);
+    let multi = generate_with(
+        &unit(multi_nodes),
+        &header(),
+        &Extras {
+            consumes: &[
+                consume("close_pair", "first"),
+                consume("close_pair", "second"),
+            ],
+            ..Extras::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        body(&multi),
+        [
+            "extern type Ctx",
+            "@consumes(1, 3)",
+            "extern \"close_pair\" def close_pair :: Maybe<Ctx> -> i32 -> Maybe<Ctx> -> unit",
         ]
     );
 }

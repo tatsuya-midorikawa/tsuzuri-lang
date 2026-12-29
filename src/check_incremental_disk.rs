@@ -17,7 +17,7 @@ use crate::ownership::{DiskOwnershipSnapshot, FnFactNeutral, SavedDeclOwnership}
 use crate::syntax_codec::{self, Mode};
 
 const DISK_ROOT_MAGIC: &[u8; 8] = b"TZRCHK\0\0";
-const DISK_ROOT_FORMAT: u32 = 3;
+const DISK_ROOT_FORMAT: u32 = 4;
 const CHECKSUM_BYTES: usize = 32;
 
 /// Input state supplied to `check_modules_collect` when running a disk-persisted root incremental

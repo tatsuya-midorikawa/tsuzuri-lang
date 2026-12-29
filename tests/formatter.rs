@@ -1896,3 +1896,24 @@ def pick :: i64 -> string = \\n ->
     assert_eq!(first, expected);
     assert_eq!(formatted_in(&first, Edition::LATEST), first);
 }
+
+#[test]
+fn a63_formats_must_consume_and_consumes_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        for source in [
+            "@must_consume\nextern type Handle\n\n@must_consume\nrecord Token { id: i64 }\n\n@must_consume\nunion State = Open | Closed\n\n@consumes\nextern \"c_close\" def close_one :: Handle -> unit\n\n@consumes(1, 3)\nextern \"c_pair\" def close_pair :: Handle -> i64 -> Maybe<Handle> -> unit\n",
+            "@cfg(os = \"macos\")\n@must_consume\nextern type local Handle\n",
+            "@must_consume\n@cfg(os = \"macos\")\nextern type main UiHandle\n",
+        ] {
+            assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+        }
+        assert_eq!(
+            formatted_in(
+                "@consumes( 1 , 3 )\nextern \"c_pair\" def close_pair :: Handle -> i64 -> Maybe<Handle> -> unit\n",
+                edition,
+            ),
+            "@consumes(1, 3)\nextern \"c_pair\" def close_pair :: Handle -> i64 -> Maybe<Handle> -> unit\n",
+            "{edition:?}"
+        );
+    }
+}

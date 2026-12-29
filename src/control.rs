@@ -25,6 +25,8 @@ struct Alternative {
     /// The narrowings `:? W as x` of the alternative (A25), each with a hidden binding in
     /// `bindings`.
     narrowed: Vec<Narrowing>,
+    /// A63: whether this alternative destructures an owned `is_must_consume` scrutinee.
+    consumes_subject: bool,
 }
 
 /// `:? W as x` where `W` has fewer members than the matched anonymous union (A25). The
@@ -223,6 +225,7 @@ fn combine(
             combined.steps.extend(right.steps.iter().cloned());
             combined.bindings.extend(right.bindings.iter().cloned());
             combined.narrowed.extend(right.narrowed.iter().cloned());
+            combined.consumes_subject |= right.consumes_subject;
             result.push(combined);
         }
     }
@@ -1065,6 +1068,7 @@ impl Checker<'_> {
                 alternatives: vec![PatternAlternative {
                     steps: vec![PatternStep::Test(test)],
                     bindings: vec![(binding, projection)],
+                    consumes_subject: false,
                 }],
                 guard: None,
                 body,
@@ -1294,6 +1298,7 @@ impl Checker<'_> {
                 plans.push(PatternAlternative {
                     steps: alternative.steps,
                     bindings,
+                    consumes_subject: alternative.consumes_subject,
                 });
             }
             // The guard and the body see the narrowed names: a step of the pattern makes the
@@ -1737,10 +1742,21 @@ impl Checker<'_> {
     fn pattern_alternatives(
         &mut self,
         pattern: &Pattern,
+        matched: TypedExpr,
+        mode: BindingMode,
+    ) -> Result<(Vec<Alternative>, CoveragePat), Diagnostic> {
+        self.pattern_alternatives_inner(pattern, matched, mode, false)
+    }
+
+    fn pattern_alternatives_inner(
+        &mut self,
+        pattern: &Pattern,
         mut matched: TypedExpr,
         mut mode: BindingMode,
+        covered_by_as: bool,
     ) -> Result<(Vec<Alternative>, CoveragePat), Diagnostic> {
         matched.ty = self.inference.resolve(&matched.ty);
+        let mut dereferenced = false;
         if matches!(
             pattern.kind,
             PatternKind::Literal(_)
@@ -1753,6 +1769,7 @@ impl Checker<'_> {
         ) {
             let mut cur = matched.ty.clone();
             while let Some(inner) = self.inference.resolve(&cur).dereferenced() {
+                dereferenced = true;
                 if matches!(self.inference.resolve(&cur), Type::Reference(_, false)) {
                     mode = BindingMode::Shared;
                 }
@@ -1760,12 +1777,25 @@ impl Checker<'_> {
             }
             matched = Self::autoderef(matched);
         }
+        let owned_match = mode == BindingMode::Value && !dereferenced;
         let mut alternatives = vec![Alternative::default()];
         let coverage = match &pattern.kind {
-            PatternKind::Wildcard => CoveragePat::Wildcard,
+            PatternKind::Wildcard => {
+                if !covered_by_as && owned_match && matched.ty.is_must_consume(&self.types) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MustConsumeValueDropped,
+                        format!(
+                            "cannot discard '@must_consume' value of type '{}' with '_'; bind and consume it explicitly",
+                            matched.ty.display(&self.types)
+                        ),
+                        pattern.span,
+                    ));
+                }
+                CoveragePat::Wildcard
+            }
             PatternKind::Binding(name) => {
                 if let Some(case) = self.pattern_case(name)? {
-                    return self.case_pattern(name, case, &[], matched, mode);
+                    return self.case_pattern(name, case, &[], matched, mode, covered_by_as);
                 }
                 if self.active_recognizer(name)?.is_some() {
                     return self.active_pattern(name, &[], matched);
@@ -1791,12 +1821,12 @@ impl Checker<'_> {
             }
             PatternKind::Apply(name, arguments) => {
                 if let Some(case) = self.pattern_case(name)? {
-                    return self.case_pattern(name, case, arguments, matched, mode);
+                    return self.case_pattern(name, case, arguments, matched, mode, covered_by_as);
                 }
                 return self.active_pattern(name, arguments, matched);
             }
             PatternKind::Argument(_, Some(alternative)) => {
-                return self.pattern_alternatives(alternative, matched, mode);
+                return self.pattern_alternatives_inner(alternative, matched, mode, covered_by_as);
             }
             PatternKind::Argument(_, None) => {
                 return Err(Diagnostic::of(
@@ -1829,11 +1859,11 @@ impl Checker<'_> {
                 let ty = self.annotation(annotation)?;
                 self.same(&matched.ty, &ty, pattern.span)?;
                 matched.ty = self.inference.resolve(&ty);
-                return self.pattern_alternatives(inner, matched, mode);
+                return self.pattern_alternatives_inner(inner, matched, mode, covered_by_as);
             }
             PatternKind::As(inner, name) => {
                 let (mut alternatives, coverage) =
-                    self.pattern_alternatives(inner, matched.clone(), mode)?;
+                    self.pattern_alternatives_inner(inner, matched.clone(), mode, true)?;
                 let binding = if mode == BindingMode::Exclusive {
                     value(
                         TypedExprKind::Borrow(Box::new(matched.clone()), true),
@@ -1885,9 +1915,15 @@ impl Checker<'_> {
                         self.inference.resolve(&ty),
                         pattern.span,
                     );
-                    let (next, coverage) = self.pattern_alternatives(pattern, projection, mode)?;
+                    let (next, coverage) =
+                        self.pattern_alternatives_inner(pattern, projection, mode, covered_by_as)?;
                     alternatives = combine(alternatives, next, pattern.span)?;
                     elements.push(coverage);
+                }
+                if !covered_by_as && owned_match && matched.ty.is_must_consume(&self.types) {
+                    for alternative in &mut alternatives {
+                        alternative.consumes_subject = true;
+                    }
                 }
                 CoveragePat::Constructor(Constructor::Tuple(patterns.len()), elements)
             }
@@ -1948,8 +1984,12 @@ impl Checker<'_> {
                         ty,
                         field.pattern.span,
                     );
-                    let (next, pat) =
-                        self.pattern_alternatives(&field.pattern, projection, mode)?;
+                    let (next, pat) = self.pattern_alternatives_inner(
+                        &field.pattern,
+                        projection,
+                        mode,
+                        covered_by_as,
+                    )?;
                     if is_packed
                         && next.iter().any(|alt| {
                             alt.bindings.iter().any(|(_, expr)| {
@@ -1968,6 +2008,30 @@ impl Checker<'_> {
                     }
                     alternatives = combine(alternatives, next, pattern.span)?;
                     coverage[index] = pat;
+                }
+                if !covered_by_as && owned_match && matched.ty.is_must_consume(&self.types) {
+                    for (index, (field_name, _)) in self.types.records[id].fields.iter().enumerate()
+                    {
+                        if !seen.contains(field_name) {
+                            let fty = self
+                                .inference
+                                .resolve(&self.types.record_field(id, &arguments, index));
+                            if fty.is_must_consume(&self.types) {
+                                return Err(Diagnostic::of(
+                                    DiagnosticKind::MustConsumeValueDropped,
+                                    format!(
+                                        "cannot omit '@must_consume' field '{}' of type '{}' in record pattern; bind and consume it explicitly",
+                                        field_name,
+                                        fty.display(&self.types)
+                                    ),
+                                    pattern.span,
+                                ));
+                            }
+                        }
+                    }
+                    for alternative in &mut alternatives {
+                        alternative.consumes_subject = true;
+                    }
                 }
                 CoveragePat::Constructor(
                     Constructor::Record {
@@ -2203,6 +2267,7 @@ impl Checker<'_> {
         arguments: &[Pattern],
         matched: TypedExpr,
         mode: BindingMode,
+        covered_by_as: bool,
     ) -> Result<(Vec<Alternative>, CoveragePat), Diagnostic> {
         self.note_case(name, union_id, case_id);
         let payload = match (has_payload, arguments) {
@@ -2239,12 +2304,21 @@ impl Checker<'_> {
                 ));
             }
         };
-        self.union_case_pattern(name.span, union_id, case_id, payload, matched, mode)
+        self.union_case_pattern(
+            name.span,
+            union_id,
+            case_id,
+            payload,
+            matched,
+            mode,
+            covered_by_as,
+        )
     }
 
     /// The tag test of case `case_id` of union `union_id` on the matched value (dereferenced),
     /// and the payload projection matched against `payload`: the shared part of a case pattern
     /// and a type test `:? T` (A24). `span` locates the test.
+    #[allow(clippy::too_many_arguments)]
     fn union_case_pattern(
         &mut self,
         span: Span,
@@ -2253,6 +2327,7 @@ impl Checker<'_> {
         payload: Option<&Pattern>,
         matched: TypedExpr,
         mode: BindingMode,
+        covered_by_as: bool,
     ) -> Result<(Vec<Alternative>, CoveragePat), Diagnostic> {
         let mut saw_ref = false;
         let mut all_mut = true;
@@ -2294,8 +2369,12 @@ impl Checker<'_> {
             Type::Bool,
             span,
         );
+        let owned_union_match = !saw_ref && next_mode == BindingMode::Value;
+        let consumes_union =
+            !covered_by_as && owned_union_match && matched.ty.is_must_consume(&self.types);
         let alternatives = vec![Alternative {
             steps: vec![PatternStep::Test(test)],
+            consumes_subject: consumes_union,
             ..Alternative::default()
         }];
         let case = Constructor::Union { union_id, case_id };
@@ -2317,11 +2396,15 @@ impl Checker<'_> {
             self.inference.resolve(&ty),
             pattern.span,
         );
-        let (next, coverage) = self.pattern_alternatives(pattern, projection, next_mode)?;
-        Ok((
-            combine(alternatives, next, pattern.span)?,
-            CoveragePat::Constructor(case, vec![coverage]),
-        ))
+        let (next, coverage) =
+            self.pattern_alternatives_inner(pattern, projection, next_mode, covered_by_as)?;
+        let mut combined = combine(alternatives, next, pattern.span)?;
+        if consumes_union {
+            for alternative in &mut combined {
+                alternative.consumes_subject = true;
+            }
+        }
+        Ok((combined, CoveragePat::Constructor(case, vec![coverage])))
     }
 
     /// A type test `:? T [as x]` (A24): the case of member `T` of the matched anonymous union
@@ -2418,6 +2501,7 @@ impl Checker<'_> {
             Some(&payload),
             matched,
             BindingMode::Value,
+            false,
         )
     }
 
@@ -2883,6 +2967,7 @@ impl Checker<'_> {
                 patterns,
                 local_value(&local),
                 BindingMode::Value,
+                false,
             )?;
             (alternatives, None)
         } else if let Some(payload) = payload {

@@ -26,6 +26,7 @@ pub struct ResolvedApi {
     pub(crate) ownership_summaries: BTreeMap<Key, crate::ownership::EffectiveOwnershipSummary>,
     pub(crate) type_parameter_names: BTreeMap<Key, Vec<String>>,
     pub(crate) generic_functions: BTreeSet<Key>,
+    pub(crate) extern_consumes: BTreeMap<Key, Vec<u32>>,
 }
 
 fn expression(ty: &Type, types: &TypeContext<'_>) -> TypeExpr {
@@ -542,6 +543,36 @@ pub(in crate::check) fn collect(
                 parameters,
                 result: resolve_type(&declaration.result, name, names)?,
             };
+            if let Some(attribute) = program.consumes.iter().find(|attr| {
+                attr.target.text == declaration.name.text
+                    && attr.target.span.start == declaration.name.span.start
+            }) {
+                let mut positions: Vec<u32> = if attribute.positions.is_empty() {
+                    resolved
+                        .parameters
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, ty)| {
+                            let inner = crate::abi::std_maybe_payload(ty, types).unwrap_or(ty);
+                            match inner {
+                                Type::Handle(
+                                    handle_name,
+                                    HandleKind::Owned | HandleKind::Local | HandleKind::Main,
+                                ) if types.must_consume_handles.contains(handle_name.as_ref()) => {
+                                    Some((idx + 1) as u32)
+                                }
+                                _ => None,
+                            }
+                        })
+                        .collect()
+                } else {
+                    attribute.positions.iter().map(|(p, _)| *p).collect()
+                };
+                positions.sort_unstable();
+                result
+                    .extern_consumes
+                    .insert(key(declaration.name.span), positions);
+            }
             result
                 .signatures
                 .insert(key(declaration.name.span), signature(&resolved, types));

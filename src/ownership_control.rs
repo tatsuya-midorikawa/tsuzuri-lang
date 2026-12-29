@@ -316,6 +316,7 @@ type LocalSummary = (
 struct LoopSummary {
     moved: BTreeSet<Place>,
     moved_always: BTreeSet<usize>,
+    moved_places_always: BTreeSet<(usize, Vec<usize>)>,
     generic_moves: BTreeSet<Place>,
     locals: BTreeMap<usize, LocalSummary>,
     copy_variables: BTreeSet<String>,
@@ -411,6 +412,7 @@ fn remap_state<'a>(state: &State<'a>, remap: &BTreeMap<usize, usize>) -> State<'
         moved: state.moved.clone(),
         generic_moves: state.generic_moves.clone(),
         moved_always: state.moved_always.clone(),
+        moved_places_always: state.moved_places_always.clone(),
         kept: remap_set(&state.kept, remap),
         kept_elsewhere: remap_set(&state.kept_elsewhere, remap),
         contents_elsewhere: state
@@ -423,13 +425,57 @@ fn remap_state<'a>(state: &State<'a>, remap: &BTreeMap<usize, usize>) -> State<'
     }
 }
 
+/// Intersects two branch move sets (`moved_always` + `moved_places_always`), treating a whole-local
+/// move or a shorter field-path prefix move on one branch as covering deeper field-path moves on
+/// the other branch (`A63`).
+pub(in crate::ownership) fn join_always_moved(
+    target_whole: &mut BTreeSet<usize>,
+    target_places: &mut BTreeSet<(usize, Vec<usize>)>,
+    other_whole: &BTreeSet<usize>,
+    other_places: &BTreeSet<(usize, Vec<usize>)>,
+) {
+    let covered_by = |root: usize,
+                      fields: &[usize],
+                      whole: &BTreeSet<usize>,
+                      places: &BTreeSet<(usize, Vec<usize>)>| {
+        if whole.contains(&root) {
+            return true;
+        }
+        let mut prefix = Vec::with_capacity(fields.len());
+        for &field in fields {
+            prefix.push(field);
+            if places.contains(&(root, prefix.clone())) {
+                return true;
+            }
+        }
+        false
+    };
+    let mut joined_places = BTreeSet::new();
+    for (root, fields) in target_places.iter() {
+        if covered_by(*root, fields, other_whole, other_places) {
+            joined_places.insert((*root, fields.clone()));
+        }
+    }
+    for (root, fields) in other_places.iter() {
+        if covered_by(*root, fields, target_whole, target_places) {
+            joined_places.insert((*root, fields.clone()));
+        }
+    }
+    target_whole.retain(|id| other_whole.contains(id));
+    joined_places.retain(|(root, _)| !target_whole.contains(root));
+    *target_places = joined_places;
+}
+
 /// Joins `other` (with `remap` already applied) into `target` for match-arm alternatives (PR97):
 /// binding values use `join` (keeping region slots when compatible), temporaries present on only
 /// one alternative stay, and `aliases` unite `via` sets per `(local, place)`.
 fn merge_alt_state<'a>(target: &mut State<'a>, other: &State<'a>) {
-    target
-        .moved_always
-        .retain(|id| other.moved_always.contains(id));
+    join_always_moved(
+        &mut target.moved_always,
+        &mut target.moved_places_always,
+        &other.moved_always,
+        &other.moved_places_always,
+    );
     target.kept.extend(other.kept.iter().copied());
     target
         .kept_elsewhere
@@ -508,6 +554,8 @@ impl<'a> Checker<'a, '_> {
             .filter(|id| !flow.locals.contains(id))
             .collect();
         let state = self.state.clone();
+        // A63: unconsumed `@must_consume` locals cannot be dropped by an exception edge.
+        self.check_must_consume_dropped(&locals, span)?;
         // A31: the locals of the scopes that the exception leaves are dropped here.
         self.check_exit_drop_order(&locals, span)?;
         self.finish_control_scope(&locals, &Value::default(), span)?;
@@ -632,6 +680,8 @@ impl<'a> Checker<'a, '_> {
             .filter(|id| !flow.locals.contains(id))
             .collect();
         let state = self.state.clone();
+        // A63: unconsumed `@must_consume` locals cannot be dropped by `break` or `continue`.
+        self.check_must_consume_dropped(&locals, span)?;
         // A31: the locals of the scopes that the jump leaves are dropped here, whatever the code
         // after it puts into them.
         self.check_exit_drop_order(&locals, span)?;
@@ -687,6 +737,7 @@ impl<'a> Checker<'a, '_> {
         } else {
             locals.clone()
         };
+        self.check_must_consume_dropped(&all_dropped, span)?;
         self.check_exit_drop_order(&all_dropped, span)?;
         self.finish_return_scope(&locals, &returned, span)?;
         let edge = std::mem::replace(&mut self.state, saved);
@@ -774,6 +825,9 @@ impl<'a> Checker<'a, '_> {
             .retain(|place, _| !ids.contains(&place.root));
         self.state.moved_always.retain(|id| !ids.contains(id));
         self.state
+            .moved_places_always
+            .retain(|(root, _)| !ids.contains(root));
+        self.state
             .generic_moves
             .retain(|place, _| !ids.contains(&place.root));
         Ok(())
@@ -860,6 +914,9 @@ impl<'a> Checker<'a, '_> {
         self.state.moved.retain(|place, _| place.root != local.id);
         self.state.moved_always.remove(&local.id);
         self.state
+            .moved_places_always
+            .retain(|(root, _)| *root != local.id);
+        self.state
             .generic_moves
             .retain(|place, _| place.root != local.id);
         self.note_binding(local.id);
@@ -924,6 +981,9 @@ impl<'a> Checker<'a, '_> {
             .moved
             .retain(|place, _| !ids.contains(&place.root));
         self.state.moved_always.retain(|id| !ids.contains(id));
+        self.state
+            .moved_places_always
+            .retain(|(root, _)| !ids.contains(root));
         self.state
             .generic_moves
             .retain(|place, _| !ids.contains(&place.root));
@@ -1011,6 +1071,7 @@ impl<'a> Checker<'a, '_> {
         LoopSummary {
             moved: self.state.moved.keys().cloned().collect(),
             moved_always: self.state.moved_always.clone(),
+            moved_places_always: self.state.moved_places_always.clone(),
             generic_moves: self.state.generic_moves.keys().cloned().collect(),
             locals,
             copy_variables: self.copy_variables.clone(),
@@ -1072,6 +1133,9 @@ impl<'a> Checker<'a, '_> {
                     .moved
                     .retain(|place, _| ids.contains(&place.root));
                 self.state.moved_always.retain(|id| ids.contains(id));
+                self.state
+                    .moved_places_always
+                    .retain(|(root, _)| ids.contains(root));
                 self.state
                     .generic_moves
                     .retain(|place, _| ids.contains(&place.root));
@@ -1536,6 +1600,9 @@ impl<'a> Checker<'a, '_> {
                         };
                         self.state.moved.insert(root, span);
                         self.state.moved_always.insert(subject.id);
+                        self.state
+                            .moved_places_always
+                            .insert((subject.id, Vec::new()));
                     }
                     for (local, _) in &alternative.bindings {
                         self.pattern_locals.insert(local.id);
@@ -1545,6 +1612,9 @@ impl<'a> Checker<'a, '_> {
                         self.state.cleared.remove(&local.id);
                         self.state.moved.retain(|place, _| place.root != local.id);
                         self.state.moved_always.remove(&local.id);
+                        self.state
+                            .moved_places_always
+                            .retain(|(root, _)| *root != local.id);
                         self.state
                             .generic_moves
                             .retain(|place, _| place.root != local.id);
@@ -1609,9 +1679,39 @@ impl<'a> Checker<'a, '_> {
                         self.state.moved.retain(|place, _| place.root != local.id);
                         self.state.moved_always.remove(&local.id);
                         self.state
+                            .moved_places_always
+                            .retain(|(root, _)| *root != local.id);
+                        self.state
                             .generic_moves
                             .retain(|place, _| place.root != local.id);
                         self.note_binding(local.id);
+                    }
+                }
+                // A63: destructuring an owned `@must_consume` scrutinee consumes it; any inner
+                // `@must_consume` bindings materialized above now carry the consumption obligation.
+                if alternative.consumes_subject {
+                    self.state.moved_always.insert(subject.id);
+                    self.state
+                        .moved_places_always
+                        .insert((subject.id, Vec::new()));
+                    if !temporary && let Some(places) = self.state.aliases.get(&subject.id).cloned()
+                    {
+                        for (place, via) in places {
+                            if via.is_empty() {
+                                self.state.moved.insert(place.clone(), matched.span);
+                                self.state
+                                    .moved_places_always
+                                    .insert((place.root, place.fields.clone()));
+                                if place.fields.is_empty() {
+                                    self.state.moved_always.insert(place.root);
+                                    if let Some((_, stored)) =
+                                        self.state.locals.get_mut(&place.root)
+                                    {
+                                        stored.clear_loans();
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 // A42 / A46 / C21: once pattern bindings have been materialized, the generated
@@ -1705,6 +1805,7 @@ impl<'a> Checker<'a, '_> {
                         .copied()
                         .filter(|id| !self.views.contains(id))
                         .collect();
+                    self.check_must_consume_dropped(&dropped, arm.body.span)?;
                     self.check_exit_drop_order(&dropped, arm.body.span)?;
                 }
                 self.finish_control_scope(&ids, &value, span)?;
@@ -1739,6 +1840,9 @@ impl<'a> Checker<'a, '_> {
         self.reachable = exits.is_some();
         self.state = exits.unwrap_or(pending);
         if temporary {
+            if self.reachable {
+                self.check_must_consume_dropped(&BTreeSet::from([subject.id]), span)?;
+            }
             if !scru_temps.is_empty() && !self.module.user_drops.is_empty() && self.reachable {
                 let mut order = scru_temps.clone();
                 order.push(subject.id);

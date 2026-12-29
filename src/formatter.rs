@@ -206,6 +206,9 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
     for handle in &mut program.extern_types {
         Canonical::doc(&mut handle.doc);
         handle.kind_span = None;
+        if let Some(span) = &mut handle.must_consume {
+            *span = Span::default();
+        }
         canonical.ident(&mut handle.name);
     }
     let objc_members = |canonical: &mut Canonical, members: &mut [ObjcMember]| {
@@ -336,6 +339,9 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
         if let Some(span) = &mut record.soa {
             *span = Span::default();
         }
+        if let Some(span) = &mut record.must_consume {
+            *span = Span::default();
+        }
         for region in &mut record.regions {
             canonical.ident(region);
         }
@@ -353,6 +359,9 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
     }
     for union in &mut program.unions {
         Canonical::doc(&mut union.doc);
+        if let Some(span) = &mut union.must_consume {
+            *span = Span::default();
+        }
         for region in &mut union.regions {
             canonical.ident(region);
         }
@@ -497,6 +506,13 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
     }
     for attribute in &mut program.returns_retained {
         canonical.ident(&mut attribute.target);
+        attribute.span = Span::default();
+    }
+    for attribute in &mut program.consumes {
+        canonical.ident(&mut attribute.target);
+        for (_, span) in &mut attribute.positions {
+            *span = Span::default();
+        }
         attribute.span = Span::default();
     }
     for attribute in &mut program.c_layouts {

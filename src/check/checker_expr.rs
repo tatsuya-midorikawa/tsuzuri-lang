@@ -8995,6 +8995,7 @@ impl<'a> Checker<'a> {
                 alternatives: vec![PatternAlternative {
                     steps: Vec::new(),
                     bindings: alt_bindings,
+                    consumes_subject: false,
                 }],
                 guard: None,
                 body: arm_body,
@@ -14040,6 +14041,7 @@ impl<'a> Checker<'a> {
                         alternatives: vec![PatternAlternative {
                             steps: vec![PatternStep::Test(is_none)],
                             bindings: Vec::new(),
+                            consumes_subject: false,
                         }],
                         guard: None,
                         body: none_body,
@@ -14049,6 +14051,7 @@ impl<'a> Checker<'a> {
                         alternatives: vec![PatternAlternative {
                             steps: Vec::new(),
                             bindings: vec![(item_local, raw_payload)],
+                            consumes_subject: false,
                         }],
                         guard: None,
                         body: some_body,
@@ -14766,6 +14769,7 @@ impl<'a> Checker<'a> {
                     alternatives: vec![PatternAlternative {
                         steps: Vec::new(),
                         bindings: vec![(base_ref_local, subject_use)],
+                        consumes_subject: false,
                     }],
                     guard: None,
                     body,

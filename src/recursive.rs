@@ -10,6 +10,7 @@ pub(crate) enum TypeFact {
     CanCapture = 8,
     CanSend = 10,
     Owned = 12,
+    MustConsume = 14,
 }
 
 fn decode_fact(bits: u16, fact: TypeFact) -> Option<bool> {
@@ -739,7 +740,11 @@ mod tests {
             (records, unions)
         };
         let run = |records: &[CheckedRecord], unions: &[CheckedUnion], order: &[Type]| {
-            let types = TypeContext { records, unions };
+            let types = TypeContext {
+                records,
+                unions,
+                must_consume_handles: &EMPTY_MUST_CONSUME_HANDLES,
+            };
             let mut answers: Vec<_> = order
                 .iter()
                 .map(|ty| (ty.clone(), types.recursive_checked(ty, Span::default())))
@@ -783,6 +788,7 @@ mod tests {
             let types = TypeContext {
                 records: &records,
                 unions: &unions,
+                must_consume_handles: &EMPTY_MUST_CONSUME_HANDLES,
             };
             let answers: Vec<_> = std::thread::scope(|scope| {
                 let workers: Vec<_> = (0..4)

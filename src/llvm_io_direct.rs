@@ -52,9 +52,14 @@ pub(super) fn run_direct_io(module: Cow<'_, CheckedModule>) -> Cow<'_, CheckedMo
         records,
         unions,
         functions,
+        must_consume_handles,
         ..
     } = &mut module;
-    let types = TypeContext { records, unions };
+    let types = TypeContext {
+        records,
+        unions,
+        must_consume_handles,
+    };
     for (id, function) in functions.iter_mut().enumerate() {
         let jumps = !plan.watches
             || !plan.ends_in_run(&function.body, &types)
