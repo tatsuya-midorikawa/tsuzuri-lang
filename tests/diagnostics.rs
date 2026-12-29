@@ -788,3 +788,346 @@ def two :: Iterator<'it, 'a> => ref mut 'it -> Maybe<('a * 'a)> = \\it ->
     assert!(roles(&diagnostic, "note").is_empty(), "{diagnostic}");
     assert!(!diagnostic.to_string().contains("$lambda"), "{diagnostic}");
 }
+
+fn a61_temp_dir(label: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-{label}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn a61_json_lines(bytes: &[u8]) -> Vec<serde_json::Value> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}")))
+        .collect()
+}
+
+#[test]
+fn a61_interprocedural_borrow_related_traces_cover_hops_cap_and_skip_std() {
+    let check_json = |source: &str| -> serde_json::Value {
+        let dir = a61_temp_dir("a61-trace");
+        std::fs::write(dir.join("Main.tz"), source).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["check", "--json", dir.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let lines = a61_json_lines(&output.stderr);
+        let _ = std::fs::remove_dir_all(&dir);
+        lines[0].clone()
+    };
+    let notes_of = |diag: &serde_json::Value| -> Vec<(String, String)> {
+        diag["related"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["role"] == "note")
+            .map(|r| {
+                (
+                    r["path"].as_str().unwrap_or("").to_owned(),
+                    r["message"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect()
+    };
+
+    // 1. 2-hop retained closure trace (`E1014`).
+    let two_hop_retain = "\
+def leaf :: ref string -> (unit -> i64) = \\s -> { \\() -> String.len s }
+def mid :: ref string -> (unit -> i64) = \\x -> leaf x
+let mut text = \"hello\"
+let f = mid (ref text)
+text = \"world\"
+f ()
+";
+    let diag = check_json(two_hop_retain);
+    assert_eq!(diag["code"], "E1014");
+    assert_eq!(diag["kind"], "borrow_conflict");
+    let notes = notes_of(&diag);
+    assert_eq!(notes.len(), 2, "{diag}");
+    assert_eq!(
+        notes[0].1,
+        "borrow of parameter 'x' is retained in the result of 'mid' here"
+    );
+    assert_eq!(
+        notes[1].1,
+        "borrow of parameter 's' is retained in the result of 'leaf' here"
+    );
+    assert!(notes.iter().all(|(p, _)| !p.starts_with("std/")));
+
+    // 2. 3-hop retained closure trace (`E1013` block escape).
+    let three_hop_retain = "\
+def hop3 :: ref string -> (unit -> i64) = \\s -> { \\() -> String.len s }
+def hop2 :: ref string -> (unit -> i64) = \\b -> hop3 b
+def hop1 :: ref string -> (unit -> i64) = \\a -> hop2 a
+let f = { let local = \"temp\"; hop1 (ref local) }
+f ()
+";
+    let diag = check_json(three_hop_retain);
+    assert_eq!(diag["code"], "E1013");
+    assert_eq!(diag["kind"], "borrow_outlives_block");
+    let notes = notes_of(&diag);
+    assert_eq!(notes.len(), 3, "{diag}");
+    assert_eq!(
+        notes[0].1,
+        "borrow of parameter 'a' is retained in the result of 'hop1' here"
+    );
+    assert_eq!(
+        notes[1].1,
+        "borrow of parameter 'b' is retained in the result of 'hop2' here"
+    );
+    assert_eq!(
+        notes[2].1,
+        "borrow of parameter 's' is retained in the result of 'hop3' here"
+    );
+
+    // 3. 4-hop chain is capped at 3 hops.
+    let four_hop_retain = "\
+def h4 :: ref string -> (unit -> i64) = \\d -> { \\() -> String.len d }
+def h3 :: ref string -> (unit -> i64) = \\c -> h4 c
+def h2 :: ref string -> (unit -> i64) = \\b -> h3 b
+def h1 :: ref string -> (unit -> i64) = \\a -> h2 a
+let mut text = \"hello\"
+let f = h1 (ref text)
+text = \"world\"
+f ()
+";
+    let diag = check_json(four_hop_retain);
+    assert_eq!(diag["code"], "E1014");
+    let notes = notes_of(&diag);
+    assert_eq!(notes.len(), 3, "must cap at 3 hops: {diag}");
+    assert!(notes[0].1.contains("'h1'"));
+    assert!(notes[1].1.contains("'h2'"));
+    assert!(notes[2].1.contains("'h3'"));
+
+    // 4. 2-hop `StoreFacts` trace via `Array.write` on a mutable slice (`E1014`).
+    let two_hop_store = "\
+def inner_stash :: ref string -> ref mut [ref string..] -> unit = \\src dst ->
+    Array.write 0 src dst
+def outer_stash :: ref string -> ref mut [ref string..] -> unit = \\val buf ->
+    inner_stash val buf
+let seed = \"seed\"
+let mut text = \"live\"
+let mut slot = [ref seed]
+outer_stash (ref text) (ref mut slot[0..])
+text = \"changed\"
+String.len slot[0]
+";
+    let diag = check_json(two_hop_store);
+    assert_eq!(diag["code"], "E1014", "{diag}");
+    assert_eq!(diag["kind"], "borrow_conflict");
+    let notes = notes_of(&diag);
+    assert_eq!(notes.len(), 2, "{diag}");
+    assert_eq!(
+        notes[0].1,
+        "borrow from parameter 'val' is stored into 'buf' inside 'outer_stash' here"
+    );
+    assert_eq!(
+        notes[1].1,
+        "borrow from parameter 'src' is stored into 'dst' inside 'inner_stash' here"
+    );
+    assert!(notes.iter().all(|(p, _)| !p.starts_with("std/")));
+
+    // 5. 2-hop `StoreFacts` trace via `Mutex.with_lock` + `Array.write` on `E1013` (block escape).
+    let two_hop_store_escape = "\
+def inner_stash :: ref string -> ref Mutex<[unit -> i64]> -> unit = \\src dst ->
+    Mutex.with_lock dst (\\slot -> Array.write 0 (\\() -> String.len src) slot)
+def outer_stash :: ref string -> ref Mutex<[unit -> i64]> -> unit = \\val box_cell ->
+    inner_stash val box_cell
+let cell = Mutex.create [\\() -> 0]
+{ let local = \"short\"; outer_stash (ref local) (ref cell) }
+Mutex.with_lock (ref cell) (\\slot -> slot[0] ())
+";
+    let diag = check_json(two_hop_store_escape);
+    assert_eq!(diag["code"], "E1013", "{diag}");
+    let notes = notes_of(&diag);
+    assert_eq!(notes.len(), 2, "{diag}");
+    assert_eq!(
+        notes[0].1,
+        "borrow from parameter 'val' is stored into 'box_cell' inside 'outer_stash' here"
+    );
+    assert_eq!(
+        notes[1].1,
+        "borrow from parameter 'src' is stored into 'dst' inside 'inner_stash' here"
+    );
+    assert!(notes.iter().all(|(p, _)| !p.starts_with("std/")));
+}
+
+#[test]
+fn a61_warn_stack_escape_w1015_fix_kg_exclusion_and_explain() {
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // 1. Positive and negative cases in one project.
+    let dir = a61_temp_dir("a61-stack-escape");
+    let mut big_items = String::from("[");
+    for i in 0..8200 {
+        if i > 0 {
+            big_items.push(',');
+        }
+        big_items.push('0');
+    }
+    big_items.push(']');
+    // 5120 x i64 = 40 KiB: two of these exceed MAX_FRAME_BYTES (64 KiB), so the second goes
+    // directly to the heap and must NOT emit W1015.
+    let mut forty_kib = String::from("[");
+    for i in 0..5120 {
+        if i > 0 {
+            forty_kib.push(',');
+        }
+        forty_kib.push('0');
+    }
+    forty_kib.push(']');
+    let source = format!(
+        "\
+def take_own :: own [i64] -> i64 = \\xs -> xs.length
+def take_mut :: ref mut [i64] -> unit = \\_xs -> ()
+def generic_ret :: own 'a -> [i64] = \\_x ->
+    let gen_arr = [10, 20]
+    gen_arr
+def ret_array :: unit -> [i64] = \\() ->
+    let xs = [1, 2, 3]
+    xs
+def ret_list :: unit -> [|i64|] = \\() ->
+    let ys = [|1, 2, 3|]
+    ys
+def pass_own :: unit -> i64 = \\() ->
+    let zs = [4, 5]
+    take_own zs
+def pass_mut :: unit -> unit = \\() ->
+    let mut ms = [6, 7]
+    take_mut (ref mut ms)
+def direct_ret :: unit -> [i64] = \\() -> [1, 2, 3]
+def staying_read :: unit -> i64 = \\() ->
+    let local = [1, 2, 3]
+    Array.sum local
+def empty_ret :: unit -> [i64] = \\() ->
+    let empty: [i64] = []
+    empty
+def already_new :: unit -> [i64] = \\() ->
+    let heap = new [1, 2, 3]
+    heap
+def over_64kib :: unit -> [i64] = \\() ->
+    let huge = {big_items}
+    huge
+def frame_budget_exhausted :: unit -> [i64] = \\() ->
+    let first = {forty_kib}
+    let _s = Array.sum first
+    let second = {forty_kib}
+    second
+let _a = generic_ret 1
+let _b = generic_ret true
+let _c = ret_array ()
+let _d = ret_list ()
+let _e = pass_own ()
+let _f = pass_mut ()
+let _g = direct_ret ()
+let _h = staying_read ()
+let _i = empty_ret ()
+let _j = already_new ()
+let _k = over_64kib ()
+let _l = frame_budget_exhausted ()
+0
+"
+    );
+    std::fs::write(dir.join("Main.tz"), &source).unwrap();
+    let dir_str = dir.to_str().unwrap();
+
+    // Default `check` emits NO W1015 and KG `diag.jsonl` contains no W1015.
+    let default_out = run(&["check", "--json", "--kg", dir_str]);
+    assert_eq!(default_out.status.code(), Some(0), "{default_out:?}");
+    let default_stderr = String::from_utf8_lossy(&default_out.stderr);
+    assert!(!default_stderr.contains("W1015"), "{default_stderr}");
+    let kg_diag_path = dir.join("target/tz/kg/diag.jsonl");
+    if kg_diag_path.exists() {
+        let kg_diag = std::fs::read_to_string(&kg_diag_path).unwrap();
+        assert!(!kg_diag.contains("W1015"), "{kg_diag}");
+    }
+
+    // `--warn stack-escape` emits exactly 5 W1015 warnings (deduplicated across 2 generic
+    // specializations of `generic_ret`, skipping direct_ret / staying_read / empty / new / >64KiB).
+    let warn_out = run(&["check", "--json", "--warn", "stack-escape", "--kg", dir_str]);
+    assert_eq!(warn_out.status.code(), Some(0), "{warn_out:?}");
+    let warnings: Vec<serde_json::Value> = a61_json_lines(&warn_out.stderr)
+        .into_iter()
+        .filter(|d| d["code"] == "W1015")
+        .collect();
+    assert_eq!(warnings.len(), 5, "{warnings:#?}");
+    for w in &warnings {
+        assert_eq!(w["severity"], "warning");
+        assert_eq!(w["kind"], "implicit_stack_escape");
+        let fixes = w["fixes"].as_array().unwrap();
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0]["applicability"], "likely");
+        assert_eq!(
+            fixes[0]["title"],
+            "allocate on the heap with 'new' to avoid stack-to-heap promotion"
+        );
+        assert_eq!(fixes[0]["edits"][0]["text"], "new ");
+    }
+    // KG `diag.jsonl` MUST still exclude `W1015` even when `--warn stack-escape` was passed.
+    if kg_diag_path.exists() {
+        let kg_diag = std::fs::read_to_string(&kg_diag_path).unwrap();
+        assert!(!kg_diag.contains("W1015"), "{kg_diag}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 2. `tsuzuri fix --applicability likely` rewrites `let xs = [1, 2, 3]` -> `let xs = new [1, 2, 3]`
+    //    and parenthesized initializers `let ps = ([1, 2])` -> `let ps = (new [1, 2])`,
+    //    and re-checking with `--warn stack-escape` yields 0 warnings.
+    let fix_dir = a61_temp_dir("a61-fix");
+    let fix_src = "\
+def make :: unit -> [i64] = \\() ->
+    let xs = [1, 2, 3]
+    xs
+def make_paren :: unit -> [i64] = \\() ->
+    let ps = ([1, 2])
+    ps
+def make_paren_list :: unit -> [|i64|] = \\() ->
+    let ls = (([|3, 4|]))
+    ls
+let _ = make ()
+let _ = make_paren ()
+let _ = make_paren_list ()
+0
+";
+    let main_path = fix_dir.join("Main.tz");
+    std::fs::write(&main_path, fix_src).unwrap();
+    let fix_str = fix_dir.to_str().unwrap();
+
+    let fix_out = run(&["fix", "--applicability", "likely", fix_str]);
+    assert_eq!(fix_out.status.code(), Some(0), "{fix_out:?}");
+    let updated = std::fs::read_to_string(&main_path).unwrap();
+    assert!(updated.contains("let xs = new [1, 2, 3]"), "{updated}");
+    assert!(updated.contains("let ps = (new [1, 2])"), "{updated}");
+    assert!(updated.contains("let ls = ((new [|3, 4|]))"), "{updated}");
+
+    let after_out = run(&["check", "--json", "--warn", "stack-escape", fix_str]);
+    assert_eq!(after_out.status.code(), Some(0), "{after_out:?}");
+    let after_w1015: Vec<serde_json::Value> = a61_json_lines(&after_out.stderr)
+        .into_iter()
+        .filter(|d| d["code"] == "W1015")
+        .collect();
+    assert!(after_w1015.is_empty(), "{after_w1015:?}");
+    let _ = std::fs::remove_dir_all(&fix_dir);
+
+    // 3. `tsuzuri explain W1015` and `tsuzuri explain implicit_stack_escape` work.
+    for query in ["W1015", "implicit_stack_escape"] {
+        let exp = run(&["explain", query]);
+        assert_eq!(exp.status.code(), Some(0), "{query}: {exp:?}");
+        let stdout = String::from_utf8_lossy(&exp.stdout);
+        assert!(stdout.contains("--warn stack-escape"), "{query}: {stdout}");
+    }
+}

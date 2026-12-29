@@ -5526,3 +5526,540 @@ pub(in crate::ownership) fn known_functions<'a>(
             .expect("collecting bindings cannot fail");
     }
 }
+
+/// Lightweight provenance tag recording why a loan was propagated across a user call (`A61`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LoanOrigin {
+    /// Loan propagated into the result of `callee` via `CallFacts.retained`.
+    Retained { callee: usize, param: usize },
+    /// Loan propagated from `from` (`part`) into `to` inside `callee` via `StoreFacts.stores`.
+    Stored {
+        callee: usize,
+        from: usize,
+        part: Part,
+        to: usize,
+    },
+}
+
+/// One `related` note produced on-demand by [`explain_loan_origin`] (`A61`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LoanOriginNote {
+    pub(crate) message: String,
+    pub(crate) span: Span,
+}
+
+const MAX_EXPLAIN_HOPS: usize = 3;
+const MAX_STD_BRIDGE_STEPS: usize = 6;
+
+fn is_user_trace_function(function: &crate::check::CheckedFunction) -> bool {
+    function.origin.module == crate::check::ModuleOrigin::User
+        && !matches!(
+            function.module.as_str(),
+            "$builtin" | "$intrinsic" | "$case" | "$lambda" | "$once"
+        )
+        && !function.name.starts_with("$instance.")
+}
+
+fn display_trace_callee(function: &crate::check::CheckedFunction) -> &str {
+    function
+        .name
+        .split(".$mono.")
+        .next()
+        .unwrap_or(&function.name)
+}
+
+fn display_trace_param(function: &crate::check::CheckedFunction, index: usize) -> String {
+    match function.parameters.get(index) {
+        Some(param) if !param.name.starts_with('$') => param.name.clone(),
+        _ => format!("#{index}"),
+    }
+}
+
+fn expr_mentions_any_local(expr: &TypedExpr, targets: &BTreeSet<usize>) -> bool {
+    if targets.is_empty() {
+        return false;
+    }
+    let mut pending = vec![expr];
+    while let Some(cur) = pending.pop() {
+        match &cur.kind {
+            E::Local(id) if targets.contains(id) => return true,
+            E::Lambda(lam) => {
+                if lam.captures.iter().any(|c| targets.contains(&c.id)) {
+                    return true;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let _ = cur.try_for_each_child(&mut |child| {
+            pending.push(child);
+            Ok(())
+        });
+    }
+    false
+}
+
+fn collect_body_bindings<'a>(body: &'a TypedExpr, bindings: &mut BTreeMap<usize, &'a TypedExpr>) {
+    let mut pending = vec![body];
+    while let Some(expr) = pending.pop() {
+        match &expr.kind {
+            E::Block {
+                bindings: block_bindings,
+                ..
+            } => {
+                for (local, value) in block_bindings {
+                    bindings.insert(local.id, value);
+                }
+            }
+            E::Match(m) => {
+                bindings.insert(m.local.id, &m.value);
+                for alt in m.arms.iter().flat_map(|arm| &arm.alternatives) {
+                    for step in &alt.steps {
+                        if let crate::check::PatternStep::Bind(local, value) = step {
+                            bindings.insert(local.id, value);
+                        }
+                    }
+                    for (local, proj) in &alt.bindings {
+                        bindings.insert(local.id, proj);
+                    }
+                }
+            }
+            E::Lambda(..) => continue,
+            _ => {}
+        }
+        let _ = expr.try_for_each_child(&mut |child| {
+            pending.push(child);
+            Ok(())
+        });
+    }
+}
+
+fn propagate_taint(body: &TypedExpr, seeds: &BTreeSet<usize>) -> BTreeSet<usize> {
+    let mut bindings = BTreeMap::new();
+    collect_body_bindings(body, &mut bindings);
+    let mut tainted = seeds.clone();
+    loop {
+        let mut changed = false;
+        for (&local_id, &init) in &bindings {
+            if !tainted.contains(&local_id) && expr_mentions_any_local(init, &tainted) {
+                tainted.insert(local_id);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    tainted
+}
+
+fn call_parts<'a>(
+    module: &'a CheckedModule,
+    expr: &'a TypedExpr,
+) -> Option<(
+    Option<usize>,
+    Option<crate::check::Builtin>,
+    Vec<&'a TypedExpr>,
+)> {
+    let (callee, args): (&TypedExpr, Vec<&TypedExpr>) = match &expr.kind {
+        E::Call(callee, arguments) => (callee, arguments.iter().collect()),
+        E::Binary(BinaryOp::Pipe, left, right) => {
+            let (callee, prefix) = piped_application(right);
+            let mut all: Vec<&TypedExpr> = prefix.iter().collect();
+            all.push(left);
+            (callee, all)
+        }
+        _ => return None,
+    };
+    let mut head = callee;
+    while let E::Cast(inner) = &head.kind {
+        head = inner;
+    }
+    match &head.kind {
+        E::Function(crate::check::FunctionRef::User(id)) | E::GenericFunction(id, _) => {
+            let func = &module.functions[*id];
+            if func.module == "$builtin"
+                && let E::Call(inner_callee, _) = &func.body.kind
+                && let E::Function(crate::check::FunctionRef::Builtin(inst)) = &inner_callee.kind
+            {
+                return Some((Some(*id), Some(inst.builtin), args));
+            }
+            Some((Some(*id), None, args))
+        }
+        E::Function(crate::check::FunctionRef::Builtin(inst)) => {
+            Some((None, Some(inst.builtin), args))
+        }
+        _ => None,
+    }
+}
+
+fn collect_return_exprs<'a>(expr: &'a TypedExpr, out: &mut Vec<&'a TypedExpr>) {
+    let mut pending = vec![(expr, true)];
+    while let Some((cur, is_tail)) = pending.pop() {
+        match &cur.kind {
+            E::Lambda(..) => continue,
+            E::Return(value) => {
+                out.push(value);
+                pending.push((value, false));
+                continue;
+            }
+            E::Block { bindings, result } => {
+                for (_, value) in bindings {
+                    pending.push((value, false));
+                }
+                pending.push((result, is_tail));
+                continue;
+            }
+            E::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                pending.push((condition, false));
+                pending.push((then_branch, is_tail));
+                pending.push((else_branch, is_tail));
+                continue;
+            }
+            E::Match(m) => {
+                pending.push((&m.value, false));
+                for arm in &m.arms {
+                    if let Some(guard) = &arm.guard {
+                        pending.push((guard, false));
+                    }
+                    pending.push((&arm.body, is_tail));
+                }
+                continue;
+            }
+            E::Try(t) => {
+                pending.push((&t.body, is_tail));
+                pending.push((&t.handler, is_tail));
+                continue;
+            }
+            _ => {
+                if is_tail {
+                    out.push(cur);
+                }
+            }
+        }
+        let _ = cur.try_for_each_child(&mut |child| {
+            pending.push((child, false));
+            Ok(())
+        });
+    }
+}
+
+fn trace_retained_step(
+    module: &CheckedModule,
+    facts: &CallFacts,
+    callee_id: usize,
+    param_idx: usize,
+) -> (Option<Span>, BTreeSet<LoanOrigin>) {
+    let mut next_hops = BTreeSet::new();
+    let Some(function) = module.functions.get(callee_id) else {
+        return (None, next_hops);
+    };
+    let Some(param) = function.parameters.get(param_idx) else {
+        return (None, next_hops);
+    };
+    let mut bindings = BTreeMap::new();
+    collect_body_bindings(&function.body, &mut bindings);
+    let tainted = propagate_taint(&function.body, &BTreeSet::from([param.id]));
+    let mut returns = Vec::new();
+    collect_return_exprs(&function.body, &mut returns);
+
+    let mut best_span: Option<Span> = None;
+    let mut record_span = |span: Span| {
+        if span.end > span.start
+            && best_span.is_none_or(|cur| {
+                (span.source, span.start, span.end) < (cur.source, cur.start, cur.end)
+            })
+        {
+            best_span = Some(span);
+        }
+    };
+
+    for mut ret in returns {
+        if !expr_mentions_any_local(ret, &tainted) {
+            continue;
+        }
+        // Unwrap immutable local alias (`let f = helper x; f` or `let f = \() -> ...; f`).
+        let mut seen_locals = BTreeSet::new();
+        while let E::Local(id) = ret.kind {
+            if !seen_locals.insert(id) {
+                break;
+            }
+            if let Some(&init) = bindings.get(&id) {
+                ret = init;
+            } else {
+                break;
+            }
+        }
+        if let Some((Some(next_id), _, args)) = call_parts(module, ret)
+            && next_id != callee_id
+            && let Some(next_fn) = module.functions.get(next_id)
+            && args.len() == next_fn.parameters.len()
+        {
+            let mut matched = false;
+            for (arg_idx, arg) in args.iter().enumerate() {
+                if expr_mentions_any_local(arg, &tainted)
+                    && !facts.closed.get(next_id).copied().unwrap_or(false)
+                    && !facts.temporary(next_id, arg_idx)
+                {
+                    next_hops.insert(LoanOrigin::Retained {
+                        callee: next_id,
+                        param: arg_idx,
+                    });
+                    matched = true;
+                }
+            }
+            if matched {
+                record_span(ret.span);
+                continue;
+            }
+        }
+        record_span(ret.span);
+    }
+    if best_span.is_none() && function.body.span.end > function.body.span.start {
+        best_span = Some(function.body.span);
+    }
+    (best_span, next_hops)
+}
+
+fn update_best_span(best_span: &mut Option<Span>, span: Span) {
+    if span.end > span.start
+        && best_span.is_none_or(|cur| {
+            (span.source, span.start, span.end) < (cur.source, cur.start, cur.end)
+        })
+    {
+        *best_span = Some(span);
+    }
+}
+
+struct StoreScan<'a> {
+    module: &'a CheckedModule,
+    facts: &'a CallFacts,
+    enclosing_id: usize,
+    best_span: Option<Span>,
+    next_hops: BTreeSet<LoanOrigin>,
+}
+
+impl StoreScan<'_> {
+    fn scan(
+        &mut self,
+        body: &TypedExpr,
+        from_seeds: &BTreeSet<usize>,
+        to_seeds: &BTreeSet<usize>,
+        depth: usize,
+    ) {
+        if depth > 4 {
+            return;
+        }
+        let from_tainted = propagate_taint(body, from_seeds);
+        let to_tainted = propagate_taint(body, to_seeds);
+        let types = self.module.types();
+        let mut builtin_cache = BTreeMap::new();
+        let mut pending = vec![body];
+        while let Some(expr) = pending.pop() {
+            if let Some((callee_opt, builtin_opt, args)) = call_parts(self.module, expr) {
+                if let Some(builtin) = builtin_opt
+                    && let Some((s_from, _, s_to)) = store_seed(builtin)
+                    && args
+                        .get(s_from)
+                        .is_some_and(|a| expr_mentions_any_local(a, &from_tainted))
+                    && args
+                        .get(s_to)
+                        .is_some_and(|a| expr_mentions_any_local(a, &to_tainted))
+                {
+                    update_best_span(&mut self.best_span, expr.span);
+                }
+                // Callback builtins such as `Mutex.with_lock cell (\slot -> Array.write 0 s slot)`:
+                // inspect the inline lifted closure while attributing the span to `enclosing_id`.
+                if let Some(builtin) = builtin_opt
+                    && builtin_runs_arguments(builtin, &types, &mut builtin_cache)
+                    && args.iter().any(|a| expr_mentions_any_local(a, &to_tainted))
+                {
+                    for arg in &args {
+                        if let E::Lambda(lam) = &arg.kind {
+                            let mut c_to = to_tainted.clone();
+                            for param in &lam.parameters {
+                                c_to.insert(param.id);
+                            }
+                            if lam.captures.iter().any(|c| from_tainted.contains(&c.id)) {
+                                self.scan(&lam.body, &from_tainted, &c_to, depth + 1);
+                            }
+                        } else if let E::Closure(cid, captures) = &arg.kind
+                            && let Some(closure_fn) = self.module.functions.get(*cid)
+                        {
+                            let mut c_from = BTreeSet::new();
+                            let mut c_to = BTreeSet::new();
+                            for (cap_idx, cap) in captures.iter().enumerate() {
+                                if let Some(param) = closure_fn.parameters.get(cap_idx) {
+                                    if expr_mentions_any_local(cap, &from_tainted) {
+                                        c_from.insert(param.id);
+                                    }
+                                    if expr_mentions_any_local(cap, &to_tainted) {
+                                        c_to.insert(param.id);
+                                    }
+                                }
+                            }
+                            for param in closure_fn.parameters.iter().skip(closure_fn.capture_count)
+                            {
+                                c_to.insert(param.id);
+                            }
+                            if !c_from.is_empty() && !c_to.is_empty() {
+                                self.scan(&closure_fn.body, &c_from, &c_to, depth + 1);
+                            }
+                        }
+                    }
+                }
+                if let Some(next_id) = callee_opt
+                    && next_id != self.enclosing_id
+                    && builtin_opt.is_none()
+                    && let Some(next_stores) = self.facts.stores.get(next_id)
+                    && !next_stores.is_empty()
+                {
+                    let mut matched = false;
+                    for &(n_from, n_part, n_to) in &next_stores.stores {
+                        if args
+                            .get(n_from)
+                            .is_some_and(|a| expr_mentions_any_local(a, &from_tainted))
+                            && args
+                                .get(n_to)
+                                .is_some_and(|a| expr_mentions_any_local(a, &to_tainted))
+                        {
+                            self.next_hops.insert(LoanOrigin::Stored {
+                                callee: next_id,
+                                from: n_from,
+                                part: n_part,
+                                to: n_to,
+                            });
+                            matched = true;
+                        }
+                    }
+                    if matched {
+                        update_best_span(&mut self.best_span, expr.span);
+                    }
+                }
+            }
+            if matches!(expr.kind, E::Lambda(..)) {
+                continue;
+            }
+            let _ = expr.try_for_each_child(&mut |child| {
+                pending.push(child);
+                Ok(())
+            });
+        }
+    }
+}
+
+fn trace_stored_step(
+    module: &CheckedModule,
+    facts: &CallFacts,
+    callee_id: usize,
+    from_idx: usize,
+    to_idx: usize,
+) -> (Option<Span>, BTreeSet<LoanOrigin>) {
+    let Some(function) = module.functions.get(callee_id) else {
+        return (None, BTreeSet::new());
+    };
+    let (Some(from_param), Some(to_param)) = (
+        function.parameters.get(from_idx),
+        function.parameters.get(to_idx),
+    ) else {
+        return (None, BTreeSet::new());
+    };
+    let mut scanner = StoreScan {
+        module,
+        facts,
+        enclosing_id: callee_id,
+        best_span: None,
+        next_hops: BTreeSet::new(),
+    };
+    scanner.scan(
+        &function.body,
+        &BTreeSet::from([from_param.id]),
+        &BTreeSet::from([to_param.id]),
+        0,
+    );
+    (scanner.best_span, scanner.next_hops)
+}
+
+/// On-demand BFS tracing interprocedural borrow retention (`CallFacts.retained`) and
+/// inter-parameter borrow storage (`StoreFacts.stores`) up to 3 user hops (`A61`).
+/// Skips `ModuleOrigin::Std` frames and uses `BTreeSet` ordering for deterministic output.
+#[cold]
+#[inline(never)]
+pub(in crate::ownership) fn explain_loan_origin(
+    module: &CheckedModule,
+    facts: &CallFacts,
+    roots: &[LoanOrigin],
+) -> Vec<LoanOriginNote> {
+    let mut notes = Vec::new();
+    let mut visited: BTreeSet<LoanOrigin> = BTreeSet::new();
+    let mut emitted: BTreeSet<(Option<usize>, usize, usize, String)> = BTreeSet::new();
+    let mut queue: std::collections::VecDeque<(LoanOrigin, usize, usize)> =
+        std::collections::VecDeque::new();
+    let initial: BTreeSet<LoanOrigin> = roots.iter().copied().collect();
+    for origin in initial {
+        if visited.insert(origin) {
+            queue.push_back((origin, 0, 0));
+        }
+    }
+    while let Some((origin, user_depth, std_steps)) = queue.pop_front() {
+        if notes.len() >= MAX_EXPLAIN_HOPS || user_depth >= MAX_EXPLAIN_HOPS {
+            continue;
+        }
+        let callee_id = match origin {
+            LoanOrigin::Retained { callee, .. } | LoanOrigin::Stored { callee, .. } => callee,
+        };
+        let Some(function) = module.functions.get(callee_id) else {
+            continue;
+        };
+        let is_user = is_user_trace_function(function);
+        if !is_user && std_steps >= MAX_STD_BRIDGE_STEPS {
+            continue;
+        }
+        let (span_opt, next_hops) = match origin {
+            LoanOrigin::Retained { callee, param } => {
+                trace_retained_step(module, facts, callee, param)
+            }
+            LoanOrigin::Stored {
+                callee, from, to, ..
+            } => trace_stored_step(module, facts, callee, from, to),
+        };
+        if is_user && let Some(span) = span_opt {
+            let callee_name = display_trace_callee(function);
+            let message = match origin {
+                LoanOrigin::Retained { param, .. } => {
+                    let param_name = display_trace_param(function, param);
+                    format!(
+                        "borrow of parameter '{param_name}' is retained in the result of '{callee_name}' here"
+                    )
+                }
+                LoanOrigin::Stored { from, to, .. } => {
+                    let from_name = display_trace_param(function, from);
+                    let to_name = display_trace_param(function, to);
+                    format!(
+                        "borrow from parameter '{from_name}' is stored into '{to_name}' inside '{callee_name}' here"
+                    )
+                }
+            };
+            if emitted.insert((span.source, span.start, span.end, message.clone())) {
+                notes.push(LoanOriginNote { message, span });
+                if notes.len() >= MAX_EXPLAIN_HOPS {
+                    break;
+                }
+            }
+        }
+        let next_user_depth = user_depth + usize::from(is_user);
+        let next_std_steps = if is_user { 0 } else { std_steps + 1 };
+        if next_user_depth < MAX_EXPLAIN_HOPS {
+            for next in next_hops {
+                if visited.insert(next) {
+                    queue.push_back((next, next_user_depth, next_std_steps));
+                }
+            }
+        }
+    }
+    notes
+}

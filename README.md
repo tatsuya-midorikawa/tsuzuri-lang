@@ -1017,6 +1017,7 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | `--debug-output` | WASM の `Debug` 出力の import を有効にします（native は常に出力を書きます）。 |
 | `--version` | コンパイラのバージョン（`tsuzuri 2026.12.22+stable.1` の形式）を出力して終了します。 |
 | `--warn implicit-copy` | 配列およびリストの暗黙のディープコピーに `W1006` を報告します。 |
+| `--warn stack-escape` | `new` なしで局所束縛した配列・リストリテラルの暗黙のヒープ昇格に `W1015` を報告します。 |
 | `--warn untrusted-extern` | ルートのパッケージで宣言して使っている、`@trusted` のない `extern` の関数に `W1010` を出します。 |
 | `--warn unwrap` | ルートのパッケージの利用者コード（`test`・`bench` の本体を除く）で標準ライブラリの `Maybe.get`・`Result.get`・`Result.err` を参照している箇所に `W1011` を出します。 |
 | `--report parallel\|specialization` | `check` だけ。検査が通ったあと、`parallel` は `Parallel` に置き換えられる `Array` の呼び出しの提案と `Parallel` 呼び出しのコールバックの純粋性（`parallel_safe`）を、`specialization` はコールバック特殊化の予算（関数本体ごと 256 件、プログラム全体 16,384 件）で打ち切られた呼び出しを標準出力に出します（`--json` で JSON Lines。自動では書き換えません）。 |

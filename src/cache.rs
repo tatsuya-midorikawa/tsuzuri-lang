@@ -1559,6 +1559,7 @@ fn build_key_chunks_with_env(
 pub struct InputFrontendSettings {
     pub contract_mode: crate::check::contracts::ContractMode,
     pub warn_implicit_copy: bool,
+    pub warn_stack_escape: bool,
     pub warn_untrusted_extern: bool,
     pub warn_unwrap: bool,
     pub is_script: bool,
@@ -4474,6 +4475,7 @@ mod tests {
         let frontend = InputFrontendSettings {
             contract_mode: crate::check::contracts::ContractMode::Check,
             warn_implicit_copy: false,
+            warn_stack_escape: false,
             warn_untrusted_extern: false,
             warn_unwrap: false,
             is_script: false,
@@ -5261,6 +5263,7 @@ mod tests {
         let frontend = InputFrontendSettings {
             contract_mode: crate::check::contracts::ContractMode::Check,
             warn_implicit_copy: false,
+            warn_stack_escape: false,
             warn_untrusted_extern: false,
             warn_unwrap: false,
             is_script: false,

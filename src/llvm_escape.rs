@@ -15,6 +15,27 @@ pub(super) fn staying_locals_in(
     staying_locals_with(body, Some((module, eligible)))
 }
 
+/// Computes the per-function `(staying_locals_in, staying_array_locals)` sets for user modules
+/// (`A61`: `--warn stack-escape` / `W1015` and LSP inlay hints).
+pub(crate) fn stack_escape_staying_sets(
+    module: &CheckedModule,
+) -> BTreeMap<usize, (BTreeSet<usize>, BTreeSet<usize>)> {
+    let specializations = call_specialization::Specializations::new_with_limits(
+        module,
+        call_specialization::Limits::default(),
+    );
+    let mut sets = BTreeMap::new();
+    for (id, function) in module.functions.iter().enumerate() {
+        if function.origin.module != crate::check::ModuleOrigin::User {
+            continue;
+        }
+        let staying = staying_locals_in(&function.body, module, &specializations.eligible);
+        let staying_arrays = staying_array_locals(&function.body, module);
+        sets.insert(id, (staying, staying_arrays));
+    }
+    sets
+}
+
 /// Returns true for pure place/slice expressions whose evaluation performs no writes or calls
 /// (even when their result type is `ref mut`).
 fn is_pure_place_arg(expr: &TypedExpr) -> bool {

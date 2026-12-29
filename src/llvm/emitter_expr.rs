@@ -1844,6 +1844,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.bind_frames(local, frames);
             } else {
                 let (value, frames) = value_and_frames.unwrap();
+                if !frames.is_empty()
+                    && let Some(placed) = &mut self.globals.placed_frame_locals
+                {
+                    placed.insert(local.id);
+                }
                 if let TypedExprKind::Local(src_id) = expression.kind {
                     if let Some(paths) = self.borrowed_field_paths.get(&src_id).cloned() {
                         for path in &paths {

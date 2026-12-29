@@ -2448,18 +2448,69 @@ impl<'a, 'run> Checker<'a, 'run> {
         Ok(())
     }
 
+    /// A61: records interprocedural propagation provenance for `loan` during user-facing checks.
+    pub(in crate::ownership) fn record_loan_origin(&mut self, loan: usize, origin: LoanOrigin) {
+        if self.track_loan_origins {
+            self.loan_origins.entry(loan).or_default().insert(origin);
+        }
+    }
+
+    /// A61: appends up to 3 hops of interprocedural retention/store provenance notes to an
+    /// emitted `E1013` or `E1014` diagnostic on demand.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::ownership) fn attach_loan_origin_notes(
+        &self,
+        loan: usize,
+        primary: Span,
+        diagnostic: &mut Diagnostic,
+    ) {
+        if !self.track_loan_origins || self.loan_origins.is_empty() {
+            return;
+        }
+        let mut roots = BTreeSet::new();
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![loan];
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            if let Some(origins) = self.loan_origins.get(&id) {
+                roots.extend(origins.iter().copied());
+            }
+            if let Some(entry) = self.loans.get(id) {
+                for &parent in &entry.parents {
+                    stack.push(parent);
+                }
+            }
+        }
+        if roots.is_empty() {
+            return;
+        }
+        let ordered: Vec<LoanOrigin> = roots.into_iter().collect();
+        for note in call_facts::explain_loan_origin(self.module, self.facts, &ordered) {
+            if note.span != primary
+                && !diagnostic.related.iter().any(|r| {
+                    r.role == RelatedRole::Note && r.span == note.span && r.message == note.message
+                })
+            {
+                diagnostic.add_related(RelatedRole::Note, note.message, note.span);
+            }
+        }
+    }
+
     /// Names where the owner of `loan` is declared (`owner_message`, with `{name}` for its name)
     /// and where the loan was taken, in an `E1013` that says the borrow outlives its owner.
     #[cold]
     #[inline(never)]
     pub(in crate::ownership) fn escape(
         &self,
-        loan: usize,
+        loan_id: usize,
         primary: Span,
         owner_message: &str,
         mut diagnostic: Diagnostic,
     ) -> Diagnostic {
-        let loan = &self.loans[loan];
+        let loan = &self.loans[loan_id];
         if let Some(owner) = self.declarations.get(&loan.place.root)
             && owner.span.end > owner.span.start
             && !owner.name.starts_with('$')
@@ -2473,6 +2524,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         if loan.span.end > loan.span.start && loan.span != primary {
             diagnostic.add_related(RelatedRole::BorrowedHere, "value borrowed here", loan.span);
         }
+        self.attach_loan_origin_notes(loan_id, primary, &mut diagnostic);
         diagnostic
     }
 
@@ -2589,6 +2641,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 used,
             );
         }
+        self.attach_loan_origin_notes(loan, span, &mut diagnostic);
         if let Some(custom_help) = self.compound_guard_help.get(&loan).cloned() {
             return diagnostic.with_help(custom_help);
         }
@@ -6455,6 +6508,17 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             for (piece, reached) in &applied {
                 self.apply_store(piece, reached, span);
+                if self.track_loan_origins {
+                    let origin = LoanOrigin::Stored {
+                        callee: id,
+                        from,
+                        part,
+                        to,
+                    };
+                    for &loan_id in &piece.loans {
+                        self.record_loan_origin(loan_id, origin);
+                    }
+                }
             }
             let mut pieces = applied.into_iter().map(|(piece, _)| piece);
             let mut stored = pieces.next().unwrap_or_default();
@@ -10529,6 +10593,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 holder.span,
             );
         }
+        self.attach_loan_origin_notes(loan, span, &mut diagnostic);
         diagnostic
     }
 
@@ -11600,6 +11665,20 @@ impl<'a, 'run> Checker<'a, 'run> {
                         non_direct_added = true;
                         current.non_direct_share = true;
                         current.absorb(&value);
+                        if self.track_loan_origins
+                            && retention.is_some_and(|b| index < b)
+                            && let Some(id) = known
+                            && !self.facts.closed[id]
+                            && !self.facts.temporary(id, index)
+                        {
+                            let origin = LoanOrigin::Retained {
+                                callee: id,
+                                param: index,
+                            };
+                            for &loan_id in &value.loans {
+                                self.record_loan_origin(loan_id, origin);
+                            }
+                        }
                     }
                 }
                 self.exclusive_argument(argument, &value, argument.span)?;
@@ -13190,6 +13269,21 @@ impl<'a, 'run> Checker<'a, 'run> {
                             result = self.pop_contents_value(&result);
                             result.absorb(&callee);
                         } else {
+                            if self.track_loan_origins
+                                && retention_eligible(self.module, id)
+                                && retention_applies(
+                                    &self.module.functions[id].signature.result,
+                                    &self.module.types(),
+                                )
+                            {
+                                let origin = LoanOrigin::Retained {
+                                    callee: id,
+                                    param: piped,
+                                };
+                                for &loan_id in &result.loans {
+                                    self.record_loan_origin(loan_id, origin);
+                                }
+                            }
                             result.absorb(&callee);
                         }
                     } else if self.is_vec_pop_mut(right) {

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::check::semantic::{Reference, Role, SemanticIndex, SymbolKind};
 use crate::check::{ModuleOrigin, semantic};
-use crate::copies::{CopyKind, CopySite};
+use crate::copies::{CopyKind, CopySite, StackEscapeSite};
 use crate::diagnostic::{
     Applicability, Diagnostic, DiagnosticSet, Edit, Fix, Severity, Span, apply_edits,
 };
@@ -339,6 +339,9 @@ struct ProjectState {
     error_meta: Option<(usize, bool)>,
     /// The implicit array and list copies that inlay hints show (A15).
     copies: Vec<CopySite>,
+    /// Checked module kept for lazy on-demand `stack_escape_sites` computation (A61).
+    editor_module: Option<crate::copies::EditorModule>,
+    stack_escapes: std::cell::OnceCell<Vec<StackEscapeSite>>,
     /// The inferred effects of the functions with effect attributes, by the position of the
     /// declared name (A20).
     effects: BTreeMap<(usize, usize), String>,
@@ -757,14 +760,14 @@ impl Session {
         self.retire(output, directory, sent)?;
         // PB08 O9: the inlay hints and the effects of hovers after the diagnostics are sent, the
         // empty lists of `retire` included.
-        let (index, copies, effects) =
-            analyzed.map_or((None, Vec::new(), BTreeMap::new()), |(index, module)| {
-                (
-                    Some(index),
-                    module.costly_sites(),
-                    inferred_effects(module.module()),
-                )
-            });
+        let (index, copies, editor_module, effects) = analyzed.map_or(
+            (None, Vec::new(), None, BTreeMap::new()),
+            |(index, module)| {
+                let copies = module.costly_sites();
+                let effects = inferred_effects(module.module());
+                (Some(index), copies, Some(module), effects)
+            },
+        );
         if index.is_some() {
             self.good.remove(directory);
         }
@@ -778,6 +781,8 @@ impl Session {
                 counts,
                 error_meta,
                 copies,
+                editor_module,
+                stack_escapes: std::cell::OnceCell::new(),
                 effects,
                 modules,
             },
@@ -3970,7 +3975,7 @@ fn copy_hints(view: &View<'_>, text: &str, encoding: PositionEncoding, range: &V
             .ok_or_else(|| invalid(POSITION_ERROR))
     };
     let (start, end) = (bound("start")?, bound("end")?);
-    let hints: Vec<_> = view
+    let mut hints: Vec<(usize, Value)> = view
         .state
         .copies
         .iter()
@@ -3987,15 +3992,45 @@ fn copy_hints(view: &View<'_>, text: &str, encoding: PositionEncoding, range: &V
                 CopyKind::Temporary => "temporary",
             };
             (start..=end).contains(&span.end).then(|| {
-                Some(json!({
-                    "position": mapper.position(text, span.end)?,
-                    "label": format!("copy ({kind})"),
-                    "tooltip": crate::copies::message(&site.ty),
-                    "paddingLeft": true,
-                }))
+                Some((
+                    span.end,
+                    json!({
+                        "position": mapper.position(text, span.end)?,
+                        "label": format!("copy ({kind})"),
+                        "tooltip": crate::copies::message(&site.ty),
+                        "paddingLeft": true,
+                    }),
+                ))
             })?
         })
         .collect();
+    let stack_escapes = view.state.stack_escapes.get_or_init(|| {
+        view.state
+            .editor_module
+            .as_ref()
+            .map_or_else(Vec::new, crate::copies::EditorModule::stack_escape_sites)
+    });
+    for site in stack_escapes
+        .iter()
+        .filter(|site| site.span.source == Some(view.source))
+    {
+        if let Some(span) = view.map.span(site.span)
+            && (start..=end).contains(&span.end)
+            && let Some(position) = mapper.position(text, span.end)
+        {
+            hints.push((
+                span.end,
+                json!({
+                    "position": position,
+                    "label": "heap (stack-escape)",
+                    "tooltip": crate::copies::stack_escape_message(site.kind),
+                    "paddingLeft": true,
+                }),
+            ));
+        }
+    }
+    hints.sort_by_key(|(offset, _)| *offset);
+    let hints: Vec<Value> = hints.into_iter().map(|(_, hint)| hint).collect();
     Ok(json!(hints))
 }
 

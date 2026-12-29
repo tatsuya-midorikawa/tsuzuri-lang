@@ -117,6 +117,10 @@ pub const KIND_PAGES: &[(&str, &str)] = &[
         include_str!("explain/implicit_copy_of_large_value.md"),
     ),
     (
+        "implicit_stack_escape",
+        include_str!("explain/implicit_stack_escape.md"),
+    ),
+    (
         "index_non_indexable",
         include_str!("explain/index_non_indexable.md"),
     ),
@@ -393,6 +397,7 @@ pub const CODE_PAGES: &[(&str, &str)] = &[
     ("W1012", include_str!("explain/codes/W1012.md")),
     ("W1013", include_str!("explain/codes/W1013.md")),
     ("W1014", include_str!("explain/codes/W1014.md")),
+    ("W1015", include_str!("explain/codes/W1015.md")),
     ("W2001", include_str!("explain/codes/W2001.md")),
     ("W2002", include_str!("explain/codes/W2002.md")),
 ];

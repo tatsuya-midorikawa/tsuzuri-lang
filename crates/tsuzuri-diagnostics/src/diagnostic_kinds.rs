@@ -1183,6 +1183,8 @@ diagnostic_kinds! {
         (NewtypeDefaultViolatesRefinement, "newtype_default_violates_refinement", "E1025"),
         // E1033
         (RefinementPredicateUnsupported, "refinement_predicate_unsupported", "E1033"),
+        // W1015
+        (ImplicitStackEscape, "implicit_stack_escape", "W1015"),
     }
 }
 

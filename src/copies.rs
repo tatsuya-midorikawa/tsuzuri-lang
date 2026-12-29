@@ -3,8 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::check::{CheckedFunction, CheckedModule, ModuleOrigin, Type};
-use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
+use crate::check::{CheckedFunction, CheckedModule, ModuleOrigin, Type, TypedExpr, TypedExprKind};
+use crate::diagnostic::{Applicability, Diagnostic, DiagnosticKind, Edit, Span};
+use crate::syntax::Provenance;
 
 /// One implicit copy in a specialized function.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,6 +195,257 @@ impl EditorModule {
     pub(crate) fn costly_sites(&self) -> Vec<CopySite> {
         costly_sites_with(&self.module, self.facts.as_ref())
     }
+
+    /// `stack_escape_sites` of the module for LSP inlay hints (`A61`).
+    pub(crate) fn stack_escape_sites(&self) -> Vec<StackEscapeSite> {
+        stack_escape_sites(&self.module)
+    }
+}
+
+/// Collection kind for an escaping stack-eligible literal (`A61`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackEscapeKind {
+    Array,
+    List,
+}
+
+/// One local `[...]` or `[|...|]` literal bound without `new` that escapes its scope and is
+/// promoted from the stack to the heap (`A61`: `W1015` and LSP inlay hints).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackEscapeSite {
+    pub function: usize,
+    pub span: Span,
+    pub kind: StackEscapeKind,
+}
+
+/// Fast `O(AST)` check for whether any user-module `let` / `let mut` binding has a non-empty
+/// array or list literal initializer that could ever trigger `stack_escape_sites` (`A61`).
+fn has_stack_escape_candidate(module: &CheckedModule) -> bool {
+    fn walk(expr: &TypedExpr) -> bool {
+        if let TypedExprKind::Block { bindings, .. } = &expr.kind {
+            for (local, init) in bindings {
+                if local.provenance == Provenance::User
+                    && !local.name.starts_with('$')
+                    && init.span.end > init.span.start
+                    && matches!(
+                        (&init.kind, &init.ty),
+                        (TypedExprKind::Array(elements), Type::Array(_))
+                            | (TypedExprKind::List(elements), Type::List(_))
+                            if !elements.is_empty()
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+        if matches!(expr.kind, TypedExprKind::Lambda(..)) {
+            return false;
+        }
+        let mut found = false;
+        let _ = expr.try_for_each_child(&mut |child| {
+            if !found && walk(child) {
+                found = true;
+            }
+            Ok(())
+        });
+        found
+    }
+
+    module.functions.iter().any(|function| {
+        function.origin.module == ModuleOrigin::User && walk(&function.body)
+    })
+}
+
+/// Finds user-module `let` / `let mut` bindings of non-empty stack-eligible `[...]`
+/// or `[|...|]` literals written without `new` that reserve stack storage under `FunctionEmitter`'s
+/// full frame and buffer budget accounting (`MAX_VALUE_BYTES` / `MAX_FRAME_BYTES` /
+/// `MAX_FUNCTION_BUFFER_BYTES`) and escape their scope (`A61`).
+/// Deduplicated by source span across generic specializations and sorted in source order.
+pub fn stack_escape_sites(module: &CheckedModule) -> Vec<StackEscapeSite> {
+    if !has_stack_escape_candidate(module) {
+        return Vec::new();
+    }
+    let staying_sets = crate::llvm::stack_escape_staying_sets(module);
+    let mut candidates: Vec<(usize, usize, Span, StackEscapeKind)> = Vec::new();
+
+    fn collect_candidates(
+        expr: &TypedExpr,
+        function_idx: usize,
+        staying: &BTreeSet<usize>,
+        staying_arrays: &BTreeSet<usize>,
+        candidates: &mut Vec<(usize, usize, Span, StackEscapeKind)>,
+    ) {
+        if matches!(expr.kind, TypedExprKind::Lambda(..)) {
+            return;
+        }
+        if let TypedExprKind::Block { bindings, .. } = &expr.kind {
+            for (local, init) in bindings {
+                if local.provenance == Provenance::User
+                    && !local.name.starts_with('$')
+                    && init.span.end > init.span.start
+                {
+                    let kind = match (&init.kind, &init.ty) {
+                        (TypedExprKind::Array(elements), Type::Array(_))
+                            if !elements.is_empty() =>
+                        {
+                            Some(StackEscapeKind::Array)
+                        }
+                        (TypedExprKind::List(elements), Type::List(_)) if !elements.is_empty() => {
+                            Some(StackEscapeKind::List)
+                        }
+                        _ => None,
+                    };
+                    if let Some(kind) = kind {
+                        let stays = staying.contains(&local.id)
+                            || (kind == StackEscapeKind::Array
+                                && staying_arrays.contains(&local.id));
+                        if !stays {
+                            candidates.push((function_idx, local.id, init.span, kind));
+                        }
+                    }
+                }
+            }
+        }
+        let _ = expr.try_for_each_child(&mut |child| {
+            collect_candidates(child, function_idx, staying, staying_arrays, candidates);
+            Ok(())
+        });
+    }
+
+    for (index, function) in module.functions.iter().enumerate() {
+        if function.origin.module != ModuleOrigin::User {
+            continue;
+        }
+        let Some((staying, staying_arrays)) = staying_sets.get(&index) else {
+            continue;
+        };
+        collect_candidates(
+            &function.body,
+            index,
+            staying,
+            staying_arrays,
+            &mut candidates,
+        );
+    }
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let candidate_fns: BTreeSet<usize> = candidates.iter().map(|(f, ..)| *f).collect();
+    let placed_by_fn = crate::llvm::placed_frame_locals_for(module, &candidate_fns);
+    let mut seen = BTreeSet::new();
+    let mut sites = Vec::new();
+    for (function_idx, local_id, span, kind) in candidates {
+        if placed_by_fn
+            .get(&function_idx)
+            .is_some_and(|placed| placed.contains(&local_id))
+            && seen.insert((span.source, span.start, span.end))
+        {
+            sites.push(StackEscapeSite {
+                function: function_idx,
+                span,
+                kind,
+            });
+        }
+    }
+    sites.sort_by_key(|site| (site.span.source, site.span.start));
+    sites
+}
+
+/// Locates the actual `[` or `[|` literal opener inside `span`, skipping leading parentheses,
+/// whitespace, and comments (e.g. `([1, 2])` -> offset of `[`) so `new ` is inserted right before
+/// the literal opener rather than before `(` (`A61`).
+fn locate_literal_opener(
+    sources: &[crate::driver::SourceFile],
+    span: Span,
+    kind: StackEscapeKind,
+) -> Option<usize> {
+    let source = sources.get(span.source?)?;
+    let slice = source.text.get(span.start..span.end)?;
+    let bytes = slice.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' | b'\t' | b'\r' | b'\n' | b'(' => i += 1,
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                let mut depth = 1usize;
+                while i + 1 < bytes.len() && depth > 0 {
+                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if depth > 0 {
+                    return None;
+                }
+            }
+            b'[' => match kind {
+                StackEscapeKind::List => {
+                    return (bytes.get(i + 1) == Some(&b'|')).then_some(span.start + i);
+                }
+                StackEscapeKind::Array => {
+                    return (bytes.get(i + 1) != Some(&b'|')).then_some(span.start + i);
+                }
+            },
+            _ => return None,
+        }
+    }
+    None
+}
+
+pub(crate) fn stack_escape_message(kind: StackEscapeKind) -> &'static str {
+    match kind {
+        StackEscapeKind::Array => {
+            "local array literal escapes its scope and is promoted from the stack to the heap; write 'new [...]' to allocate it on the heap directly"
+        }
+        StackEscapeKind::List => {
+            "local list literal escapes its scope and is promoted from the stack to the heap; write 'new [|...|]' to allocate it on the heap directly"
+        }
+    }
+}
+
+/// `W1015` warnings with `Applicability::Likely` `new ` fixes at each [`stack_escape_sites`] (`A61`).
+pub fn stack_escape_warnings(
+    module: &CheckedModule,
+    sources: &[crate::driver::SourceFile],
+) -> Vec<Diagnostic> {
+    stack_escape_sites(module)
+        .into_iter()
+        .map(|site| {
+            let diagnostic = Diagnostic::of(
+                DiagnosticKind::ImplicitStackEscape,
+                stack_escape_message(site.kind),
+                site.span,
+            );
+            if let Some(opener) = locate_literal_opener(sources, site.span, site.kind) {
+                diagnostic.fix(
+                    "allocate on the heap with 'new' to avoid stack-to-heap promotion",
+                    Applicability::Likely,
+                    vec![Edit {
+                        span: Span {
+                            start: opener,
+                            end: opener,
+                            source: site.span.source,
+                        },
+                        text: "new ".to_owned(),
+                    }],
+                )
+            } else {
+                diagnostic
+            }
+        })
+        .collect()
 }
 
 /// `W1006` at each of the `costly_sites`.

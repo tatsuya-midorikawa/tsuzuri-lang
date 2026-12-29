@@ -170,11 +170,28 @@ pub struct Report {
 
 /// Analyzes the project like `check`, without the frontend cache.
 pub fn analyze_project(project: &Project) -> Analysis {
+    analyze_project_inner(project, false)
+}
+
+fn analyze_project_for_likely_fix(project: &Project) -> Analysis {
+    analyze_project_inner(project, true)
+}
+
+fn analyze_project_inner(project: &Project, include_stack_escape: bool) -> Analysis {
     match project.analyze_cached(false, AnalysisKind::Program) {
-        Ok(module) => Analysis {
-            errors: DiagnosticSet::from_diagnostics([], project.root),
-            warnings: module.warnings,
-        },
+        Ok(module) => {
+            let mut warnings = module.warnings.clone();
+            if include_stack_escape {
+                warnings.extend(crate::copies::stack_escape_warnings(
+                    &module,
+                    &project.sources,
+                ));
+            }
+            Analysis {
+                errors: DiagnosticSet::from_diagnostics([], project.root),
+                warnings,
+            }
+        }
         Err(errors) => Analysis {
             errors,
             warnings: Vec::new(),
@@ -1265,9 +1282,14 @@ pub fn execute_with(
     })
 }
 
-/// `execute_with` with `analyze_project`.
+/// `execute_with` with `analyze_project` (including opt-in `W1015` stack-escape fixes when
+/// `--applicability` admits `likely`).
 pub fn execute(project: &mut Project, arguments: &Arguments) -> Result<Execution, SourceError> {
-    execute_with(project, arguments, &mut analyze_project)
+    if arguments.threshold.admits(Applicability::Likely) {
+        execute_with(project, arguments, &mut analyze_project_for_likely_fix)
+    } else {
+        execute_with(project, arguments, &mut analyze_project)
+    }
 }
 
 #[cfg(test)]
