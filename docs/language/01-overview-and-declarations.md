@@ -1384,6 +1384,8 @@ GPU の効果検査は同じ問い合わせを共有しますが、backend 固�
 
 無修飾の通常 `def`（`main` を除く）や `pure def` からこれらを直接呼び出すと `E1029`（`io_call_requires_io_def`）となります。型クラスメソッドでは、`pure def` メソッドは `io fn` インスタンスを拒否し、`io def` メソッドは `pure fn`・`fn`・`io fn` を受理し、無修飾 `def` メソッドも `io fn` インスタンスを受理します。無修飾 `def` メソッドを使うジェネリック関数は、通常インスタンスで具体化されると通常関数のまま保たれ、`io fn` インスタンスで具体化された場合のみ非 `io` 呼び出し元から `E1029` で拒否されます（`io fn` インスタンスを非 `io` の `dyn` 型へ消去する変換も `E1029` で拒否されます）。`io def` の実行時表現と ABI は通常の `def` と同一であり、`IO<T>` のサンク確保を行わず、`ref`・`ref mut`・`Drop` 引数・`@no_alloc`・末尾呼び出しとそのまま併用できます。
 
+開発ツール（`tsuzuri doc`・`tsuzuri lsp`・`tsuzuri kg`・`tsuzuri find`・`tsuzuri api-diff`・`tsuzuri guide`・VS Code 拡張）は `io def`・`io fn`・`io (A -> B)` を `pure def` と同等に扱います（E41）。`tsuzuri api-diff` では `pure <: 通常 <: io` に従い、公開関数のエフェクト拡大（`pure def` → `def` → `io def`）・コールバック引数の厳格化（`io (A -> B)` → `(A -> B)` → `pure (A -> B)`）・戻り値関数型の拡大（`pure (A -> B)` → `(A -> B)` → `io (A -> B)`）を非互換、逆向きを互換として報告します。`tsuzuri find` は `io (...)` クエリを `pure <: 通常 <: io` の変性規則で検索します。
+
 ### 匿名関数と捕捉
 
 ```text

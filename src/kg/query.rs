@@ -373,6 +373,9 @@ pub fn show(view: &KgView, text: &str, options: &Options) -> Result<Output, Quer
             if node.pure {
                 flags.push("pure");
             }
+            if node.io {
+                flags.push("io");
+            }
             lines.push((node.id.clone(), 0));
             lines.push((
                 format!("{} | {} | {}", node.kind, flags.join(" "), site(&node.span)),

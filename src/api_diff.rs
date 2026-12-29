@@ -267,6 +267,15 @@ impl Report {
     }
 }
 
+/// Canonicalized parameter and result types of a `def` declaration, used for variance-aware
+/// function purity subtyping (`Pure <: Normal <: Io`, E41).
+#[derive(Clone, Debug)]
+struct CanonicalSignature {
+    skeleton: String,
+    parameters: Vec<TypeExpr>,
+    result: TypeExpr,
+}
+
 /// A public declaration and what its users can see of it. Its `header` and members' `text` have
 /// canonical type variables and decide what changed; `shown` is the form that `tsuzuri doc`
 /// shows, which the report quotes.
@@ -302,8 +311,12 @@ struct Item {
     constant: bool,
     /// Conservative until API comparison resolves parameter types and aliases.
     borrowing_defaults: Vec<bool>,
-    /// The arity protected by the pure contract, excluding returned callable stages.
-    pure: Option<usize>,
+    /// Declared function effect tier (`Pure <: Normal <: Io`; A19, A64, E41).
+    purity: FnPurity,
+    /// The arity protected by a `pure` or `io` contract, excluding returned callable stages.
+    stage_arity: Option<usize>,
+    /// Canonicalized signature structure for variance-aware purity comparison of `def` items.
+    canonical_signature: Option<CanonicalSignature>,
     /// The effect attributes (A20): promises that adding keeps and removing breaks, except on a
     /// function that may call the functions it is given (see `callbacks`).
     asserts: Asserts,
@@ -319,6 +332,8 @@ struct Item {
     ownership: Option<crate::ownership::EffectiveOwnershipSummary>,
     /// Written type-parameter names in declaration order for formatting ownership annotations.
     ownership_type_params: Vec<String>,
+    /// Effective-mode purity proof obligations `(specialization_obligation, obligation_mask)`.
+    purity_obligation: Option<(bool, Vec<bool>)>,
     /// Fields, cases or methods, in declaration order.
     members: Vec<Member>,
     /// Whether another public `extern interface` in the package inherits from this one (W25).
@@ -337,7 +352,8 @@ struct Member {
     slot: Option<usize>,
     /// A class method that has a default.
     default: bool,
-    pure: Option<usize>,
+    purity: FnPurity,
+    stage_arity: Option<usize>,
     contract: Option<String>,
 }
 
@@ -360,13 +376,16 @@ impl Item {
             extern_consumes: None,
             constant: false,
             borrowing_defaults: Vec::new(),
-            pure: None,
+            purity: FnPurity::Normal,
+            stage_arity: None,
+            canonical_signature: None,
             asserts: Asserts(0),
             callbacks: false,
             contracts: BTreeSet::new(),
             contract: None,
             ownership: None,
             ownership_type_params: Vec::new(),
+            purity_obligation: None,
             members: Vec::new(),
             has_public_descendant: false,
             derives: BTreeSet::new(),
@@ -429,8 +448,10 @@ impl Item {
         if self.constant {
             text.push_str("const ");
         }
-        if self.pure.is_some() {
-            text.push_str("pure ");
+        match self.purity {
+            FnPurity::Pure => text.push_str("pure "),
+            FnPurity::Io => text.push_str("io "),
+            FnPurity::Normal => {}
         }
         text.push_str(body);
         text
@@ -446,7 +467,8 @@ impl Member {
             text,
             slot: None,
             default: false,
-            pure: None,
+            purity: FnPurity::Normal,
+            stage_arity: None,
             contract: None,
         }
     }
@@ -1551,10 +1573,57 @@ fn flatten(mut parameters: Vec<TypeExpr>, mut result: TypeExpr) -> (Vec<TypeExpr
     (parameters, result)
 }
 
-/// A function's signature in one line. `renaming` holds the names that the enclosing
-/// declaration has already given, such as a class's variable. A canonical renaming also
-/// flattens the arrows; the other form is the signature as `tsuzuri doc` shows it.
-fn function_text(
+struct CanonicalRender {
+    text: String,
+    signature: Option<CanonicalSignature>,
+}
+
+impl PartialEq for CanonicalRender {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Eq for CanonicalRender {}
+
+impl PartialOrd for CanonicalRender {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CanonicalRender {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.text.cmp(&other.text)
+    }
+}
+
+fn function_skeleton(
+    prefix: &str,
+    name: &str,
+    regions: &[Ident],
+    constraints: &[ConstraintExpr],
+) -> String {
+    let mut text = format!(
+        "{prefix} {name}{} :: {}",
+        region_text(regions),
+        constraints_text(constraints)
+    );
+    for constraint in constraints {
+        if let ConstraintName::Function(name, annotation) = &constraint.name {
+            let function = match annotation {
+                Some(ty) => format!("(#{}: {})", name.text, type_text(ty)),
+                None => format!("#{}", name.text),
+            };
+            text.push_str(&format!(" @{}: {function}", type_text(&constraint.ty)));
+        }
+    }
+    text
+}
+
+/// A function's signature in one line, together with its canonicalized parameter and result types
+/// when `renaming.canonical` is set.
+fn function_with_parts(
     prefix: &str,
     name: &str,
     regions: &[Ident],
@@ -1562,8 +1631,8 @@ fn function_text(
     parameters: &[&TypeExpr],
     result: &TypeExpr,
     renaming: Renaming<'_>,
-) -> String {
-    renaming.least(|renaming| {
+) -> (String, Option<CanonicalSignature>) {
+    let rendered = renaming.least(|renaming| {
         let regions = renaming.regions(regions);
         if renaming.census.is_some() && renaming.canonical {
             // A census places the parameters of the flattened chain by their positions, so that
@@ -1581,7 +1650,10 @@ fn function_text(
             }
             renaming.placed(|| format!("r/{count}"), |this| this.ty(&result));
             renaming.constraints(constraints);
-            return String::new();
+            return CanonicalRender {
+                text: String::new(),
+                signature: None,
+            };
         }
         let parameters = parameters
             .iter()
@@ -1594,7 +1666,7 @@ fn function_text(
             (parameters, result)
         };
         let constraints = renaming.constraints(constraints);
-        signature(
+        let text = signature(
             prefix,
             name,
             &regions,
@@ -1602,8 +1674,42 @@ fn function_text(
             parameters.iter(),
             &result,
         )
-        .replace("\n    ", " ")
-    })
+        .replace("\n    ", " ");
+        let canonical = renaming.canonical.then(|| CanonicalSignature {
+            skeleton: function_skeleton(prefix, name, &regions, &constraints),
+            parameters,
+            result,
+        });
+        CanonicalRender {
+            text,
+            signature: canonical,
+        }
+    });
+    (rendered.text, rendered.signature)
+}
+
+/// A function's signature in one line. `renaming` holds the names that the enclosing
+/// declaration has already given, such as a class's variable. A canonical renaming also
+/// flattens the arrows; the other form is the signature as `tsuzuri doc` shows it.
+fn function_text(
+    prefix: &str,
+    name: &str,
+    regions: &[Ident],
+    constraints: &[ConstraintExpr],
+    parameters: &[&TypeExpr],
+    result: &TypeExpr,
+    renaming: Renaming<'_>,
+) -> String {
+    function_with_parts(
+        prefix,
+        name,
+        regions,
+        constraints,
+        parameters,
+        result,
+        renaming,
+    )
+    .0
 }
 
 fn derives(derives: &[(DeriveClass, Span)]) -> BTreeSet<&'static str> {
@@ -1788,7 +1894,7 @@ fn add_items(
             .map_or(constraints, Vec::as_slice);
         let format_def_header = |constraints: &[ConstraintExpr]| {
             if declaration.type_parameters.is_empty() {
-                function_text(
+                function_with_parts(
                     "def",
                     &name,
                     &declaration.regions,
@@ -1805,7 +1911,7 @@ fn add_items(
                     .map(|p| renaming.parameter(p))
                     .collect();
                 let header_name = format!("{name}{}", crate::docgen::parameters_text(&renamed));
-                function_text(
+                function_with_parts(
                     "def",
                     &header_name,
                     &declaration.regions,
@@ -1816,18 +1922,18 @@ fn add_items(
                 )
             }
         };
-        let header = format_def_header(constraints);
+        let (header, canonical_signature) = format_def_header(constraints);
         let mut item =
             Item::new("def", qualified(&name), header).documented(declaration.doc.as_ref());
         if display_constraints.len() != constraints.len() {
-            item.shown = format_def_header(display_constraints);
+            item.shown = format_def_header(display_constraints).0;
         }
         item.exported = declaration.exported;
         item.constant = declaration.constant;
-        item.pure = declaration
-            .purity
-            .is_pure()
-            .then_some(declaration.parameters.len());
+        item.purity = declaration.purity;
+        item.stage_arity =
+            (!declaration.purity.is_normal()).then_some(declaration.parameters.len());
+        item.canonical_signature = canonical_signature;
         item.callbacks = types.iter().any(|ty| may_carry_functions(ty))
             || types
                 .iter()
@@ -1860,6 +1966,7 @@ fn add_items(
                 .get(&decl_key)
                 .cloned()
                 .unwrap_or_default();
+            item.purity_obligation = resolved.purity_obligations.get(&decl_key).cloned();
         }
         if effective.is_none() {
             let (parameters, _) = flatten(
@@ -2033,7 +2140,8 @@ fn add_items(
                     text,
                     slot: None,
                     default: false,
-                    pure: None,
+                    purity: FnPurity::Normal,
+                    stage_arity: None,
                     contract: None,
                 }
             })
@@ -2087,7 +2195,8 @@ fn add_items(
                     text,
                     slot: None,
                     default: member.optional_span.is_some(),
-                    pure: None,
+                    purity: FnPurity::Normal,
+                    stage_arity: None,
                     contract: None,
                 }
             })
@@ -2162,7 +2271,8 @@ fn add_items(
                     text,
                     slot: None,
                     default: false,
-                    pure: None,
+                    purity: FnPurity::Normal,
+                    stage_arity: None,
                     contract: None,
                 }
             })
@@ -2434,7 +2544,8 @@ fn add_items(
             .documented(declaration.doc.as_ref());
         for (method, text) in methods.into_iter().zip(texts) {
             let mut member = Member::new("method", method.name.text.clone(), text);
-            member.pure = method.purity.is_pure().then_some(method.parameters.len());
+            member.purity = method.purity;
+            member.stage_arity = (!method.purity.is_normal()).then_some(method.parameters.len());
             member.contract = effective
                 .and_then(|resolved| resolved.contracts.get(&api_key(method.name.span)))
                 .cloned();
@@ -2896,7 +3007,8 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         let (was, now) = (&old.members[index], &new.members[other]);
         let added_default = !was.default && now.default;
         let signature_changed = was.text != now.text
-            || was.pure != now.pure
+            || was.purity != now.purity
+            || was.stage_arity != now.stage_arity
             || (was.contract != now.contract && !added_default);
         let slot_changed = was.slot != now.slot;
         let (shown_was, shown_now) = if signature_changed {
@@ -3166,6 +3278,269 @@ fn has_type_variable(ty: &TypeExpr, lengths: &Lengths<'_>) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Polarity {
+    Covariant,
+    Contravariant,
+    Invariant,
+}
+
+impl Polarity {
+    fn flip(self) -> Self {
+        match self {
+            Self::Covariant => Self::Contravariant,
+            Self::Contravariant => Self::Covariant,
+            Self::Invariant => Self::Invariant,
+        }
+    }
+}
+
+fn split_fn_type(ty: &TypeExpr) -> Option<(FnPurity, &[TypeExpr], &TypeExpr)> {
+    match &ty.kind {
+        TypeExprKind::Function(params, result) => Some((FnPurity::Normal, params, result)),
+        TypeExprKind::Pure(inner) => match &inner.kind {
+            TypeExprKind::Function(params, result) => Some((FnPurity::Pure, params, result)),
+            _ => None,
+        },
+        TypeExprKind::Io(inner) => match &inner.kind {
+            TypeExprKind::Function(params, result) => Some((FnPurity::Io, params, result)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn split_purity_wrapper(ty: &TypeExpr) -> Option<(FnPurity, &TypeExpr)> {
+    match &ty.kind {
+        TypeExprKind::Pure(inner) => Some((FnPurity::Pure, inner)),
+        TypeExprKind::Io(inner) => Some((FnPurity::Io, inner)),
+        _ => None,
+    }
+}
+
+fn purity_fits(old: FnPurity, new: FnPurity, polarity: Polarity) -> bool {
+    match polarity {
+        // Covariant (`new <: old`): narrowing effect (`Io -> Normal -> Pure`) is compatible.
+        Polarity::Covariant => new.can_widen_to(old),
+        // Contravariant (`old <: new`): widening accepted callback (`Pure -> Normal -> Io`) is compatible.
+        Polarity::Contravariant => old.can_widen_to(new),
+        Polarity::Invariant => old == new,
+    }
+}
+
+fn type_compatible(old: &TypeExpr, new: &TypeExpr, polarity: Polarity) -> bool {
+    if polarity == Polarity::Invariant {
+        return type_text(old) == type_text(new);
+    }
+    if let (Some((op, oparams, ores)), Some((np, nparams, nres))) =
+        (split_fn_type(old), split_fn_type(new))
+    {
+        return purity_fits(op, np, polarity)
+            && oparams.len() == nparams.len()
+            && oparams
+                .iter()
+                .zip(nparams)
+                .all(|(a, b)| type_compatible(a, b, polarity.flip()))
+            && type_compatible(ores, nres, polarity);
+    }
+    if let (Some((op, oinner)), Some((np, ninner))) =
+        (split_purity_wrapper(old), split_purity_wrapper(new))
+    {
+        return purity_fits(op, np, polarity) && type_text(oinner) == type_text(ninner);
+    }
+    match (&old.kind, &new.kind) {
+        (TypeExprKind::Own(a), TypeExprKind::Own(b))
+        | (TypeExprKind::Reference(a, false), TypeExprKind::Reference(b, false)) => {
+            type_compatible(a, b, polarity)
+        }
+        (TypeExprKind::Regions(a, r1), TypeExprKind::Regions(b, r2))
+            if r1.len() == r2.len() && r1.iter().zip(r2).all(|(x, y)| x.text == y.text) =>
+        {
+            type_compatible(a, b, polarity)
+        }
+        (TypeExprKind::Quantified(q1, a), TypeExprKind::Quantified(q2, b))
+            if q1.len() == q2.len() && q1.iter().zip(q2).all(|(x, y)| x.text == y.text) =>
+        {
+            type_compatible(a, b, polarity)
+        }
+        _ => type_text(old) == type_text(new),
+    }
+}
+
+fn signature_compatible(old: &CanonicalSignature, new: &CanonicalSignature) -> bool {
+    if old.skeleton != new.skeleton {
+        return false;
+    }
+    let m = old.parameters.len();
+    let n = new.parameters.len();
+    if m == n {
+        old.parameters
+            .iter()
+            .zip(&new.parameters)
+            .all(|(a, b)| type_compatible(a, b, Polarity::Contravariant))
+            && type_compatible(&old.result, &new.result, Polarity::Covariant)
+    } else if m > 0 && m < n {
+        let grouped_new = TypeExpr {
+            kind: TypeExprKind::Function(
+                new.parameters[m..].to_vec(),
+                Box::new(new.result.clone()),
+            ),
+            span: Span::default(),
+        };
+        old.parameters
+            .iter()
+            .zip(&new.parameters[..m])
+            .all(|(a, b)| type_compatible(a, b, Polarity::Contravariant))
+            && type_compatible(&old.result, &grouped_new, Polarity::Covariant)
+    } else if n > 0 && n < m {
+        let grouped_old = TypeExpr {
+            kind: TypeExprKind::Function(
+                old.parameters[n..].to_vec(),
+                Box::new(old.result.clone()),
+            ),
+            span: Span::default(),
+        };
+        old.parameters[..n]
+            .iter()
+            .zip(&new.parameters)
+            .all(|(a, b)| type_compatible(a, b, Polarity::Contravariant))
+            && type_compatible(&grouped_old, &new.result, Polarity::Covariant)
+    } else {
+        false
+    }
+}
+
+fn purity_compatible(
+    old_purity: FnPurity,
+    old_stage: Option<usize>,
+    new_purity: FnPurity,
+    new_stage: Option<usize>,
+) -> bool {
+    if !new_purity.can_widen_to(old_purity) {
+        return false;
+    }
+    match (old_purity, new_purity) {
+        (FnPurity::Pure, FnPurity::Pure) | (FnPurity::Io, FnPurity::Io) => old_stage == new_stage,
+        _ => true,
+    }
+}
+
+/// Checks whether a KG `def` or `extern` signature change is compatible under the same rules as
+/// `api-diff` (`export`/`const` monotonicity, `Pure <: Normal <: Io` declaration narrowing, and
+/// variance-aware function-type compatibility).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn kg_signature_compatible(
+    old_sig: &str,
+    old_export: bool,
+    old_pure: bool,
+    old_io: bool,
+    new_sig: &str,
+    new_export: bool,
+    new_pure: bool,
+    new_io: bool,
+) -> bool {
+    struct ParsedKgSig {
+        decl_kind: &'static str,
+        exported: bool,
+        constant: bool,
+        purity: FnPurity,
+        stage_arity: Option<usize>,
+        canonical: CanonicalSignature,
+    }
+
+    fn parse_kg_sig(sig: &str, export: bool, pure: bool, io: bool) -> Option<ParsedKgSig> {
+        let normalized = sig.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (mut head, rhs) = normalized.split_once(" :: ")?;
+        let mut exported = export;
+        if let Some(rest) = head.strip_prefix("export ") {
+            exported = true;
+            head = rest;
+        }
+        let (constant, rest) = match head.strip_prefix("const ") {
+            Some(rest) => (true, rest),
+            None => (false, head),
+        };
+        head = rest;
+        let mut purity = if pure {
+            FnPurity::Pure
+        } else if io {
+            FnPurity::Io
+        } else {
+            FnPurity::Normal
+        };
+        if let Some(rest) = head.strip_prefix("pure ") {
+            purity = FnPurity::Pure;
+            head = rest;
+        } else if let Some(rest) = head.strip_prefix("io ") {
+            purity = FnPurity::Io;
+            head = rest;
+        }
+        let (decl_kind, mut head) = if let Some(rest) = head.strip_prefix("def ") {
+            ("def", rest)
+        } else {
+            let rest = head.strip_prefix("extern def ")?;
+            ("extern", rest)
+        };
+        if decl_kind == "def"
+            && let Some(rest) = head.strip_prefix("rec ")
+        {
+            head = rest;
+        }
+        let (name, regions_suffix) = match head.find('<') {
+            Some(index) if !head.starts_with('(') => (&head[..index], &head[index..]),
+            _ => (head, ""),
+        };
+        let probe = format!("extern \"p\" def probe{regions_suffix} :: {rhs}");
+        let program = crate::parser::parse(&probe).ok()?;
+        let [external] = program.externs.as_slice() else {
+            return None;
+        };
+        let stage_arity = (!purity.is_normal()).then_some(external.parameters.len());
+        let parameters: Vec<&TypeExpr> = external.parameters.iter().collect();
+        let (_, canonical) = function_with_parts(
+            decl_kind,
+            name,
+            &external.regions,
+            &external.constraints,
+            &parameters,
+            &external.result,
+            Renaming::new(true, None),
+        );
+        Some(ParsedKgSig {
+            decl_kind,
+            exported,
+            constant,
+            purity,
+            stage_arity,
+            canonical: canonical?,
+        })
+    }
+
+    let (Some(old), Some(new)) = (
+        parse_kg_sig(old_sig, old_export, old_pure, old_io),
+        parse_kg_sig(new_sig, new_export, new_pure, new_io),
+    ) else {
+        return false;
+    };
+    old.decl_kind == new.decl_kind
+        && old.exported <= new.exported
+        && old.constant <= new.constant
+        && purity_compatible(old.purity, old.stage_arity, new.purity, new.stage_arity)
+        && signature_compatible(&old.canonical, &new.canonical)
+}
+
+fn obligation_compatible(old: Option<&(bool, Vec<bool>)>, new: Option<&(bool, Vec<bool>)>) -> bool {
+    match (old, new) {
+        (None, None) => true,
+        (Some((old_spec, old_mask)), Some((new_spec, new_mask))) => {
+            (*old_spec || !*new_spec)
+                && old_mask.len() == new_mask.len()
+                && old_mask.iter().zip(new_mask).all(|(&o, &n)| o || !n)
+        }
+        _ => false,
+    }
+}
+
 /// The changes between two versions of an item with the same name and kind.
 fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
     let ownership_changed = match (&old.ownership, &new.ownership) {
@@ -3176,6 +3551,18 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
     let ownership_breaking = match (&old.ownership, &new.ownership) {
         (Some(was), Some(now)) => !now.within(was),
         _ => false,
+    };
+    let borrowing_defaults_changed = if old.purity.is_pure() == new.purity.is_pure()
+        && old.constant == new.constant
+        && old.borrowing_defaults.len() != new.borrowing_defaults.len()
+    {
+        let prefix = old
+            .borrowing_defaults
+            .len()
+            .min(new.borrowing_defaults.len());
+        old.borrowing_defaults[..prefix] != new.borrowing_defaults[..prefix]
+    } else {
+        old.borrowing_defaults != new.borrowing_defaults
     };
     if old.header != new.header
         || old.exported != new.exported
@@ -3189,16 +3576,18 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         || old.must_consume != new.must_consume
         || old.extern_consumes != new.extern_consumes
         || old.constant != new.constant
-        || old.borrowing_defaults != new.borrowing_defaults
-        || old.pure != new.pure
+        || borrowing_defaults_changed
+        || old.purity != new.purity
+        || old.stage_arity != new.stage_arity
         || old.asserts != new.asserts
         || old.contract != new.contract
         || ownership_changed
+        || old.purity_obligation != new.purity_obligation
     {
-        // Exporting or adding a const/pure contract adds a symbol or a use
-        // and changes nothing else; revoking either breaks the code that relied on it. An effect
-        // attribute added to a function that calls the functions it is given requires its callers
-        // to pass callbacks that keep it, so it breaks them.
+        // Exporting or narrowing effect (`io def -> def -> pure def`) / adding `const` keeps all
+        // callers valid; widening effect (`pure def -> def -> io def`) or revoking `const`/`export`
+        // breaks them. Callback parameters are contravariant (`pure -> normal -> io` is compatible)
+        // and returned function types are covariant (`io -> normal -> pure` is compatible).
         let copy_added = old.kind == "extern type" && !old.copy_handle && new.copy_handle;
         let copy_removed = old.kind == "extern type" && old.copy_handle && !new.copy_handle;
         let local_added = old.kind == "extern type" && !old.local_handle && new.local_handle;
@@ -3209,7 +3598,16 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         let confined_more = old.kind == "extern type" && confinement(old) < confinement(new);
         let confined_less = old.kind == "extern type" && confinement(old) > confinement(new);
         let added_obligation = new.callbacks && new.asserts.0 & !old.asserts.0 != 0;
-        let widened = (old.header == new.header || copy_added || local_removed || confined_less)
+        let header_compatible = old.header == new.header
+            || copy_added
+            || local_removed
+            || confined_less
+            || old
+                .canonical_signature
+                .as_ref()
+                .zip(new.canonical_signature.as_ref())
+                .is_some_and(|(o, n)| signature_compatible(o, n));
+        let widened = header_compatible
             && old.exported <= new.exported
             && old.copy_handle <= new.copy_handle
             && !confined_more
@@ -3220,12 +3618,16 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             && old.must_consume >= new.must_consume
             && old.extern_consumes == new.extern_consumes
             && old.constant <= new.constant
-            && old.borrowing_defaults == new.borrowing_defaults
-            && (old.pure.is_none() || old.pure == new.pure)
+            && !borrowing_defaults_changed
+            && purity_compatible(old.purity, old.stage_arity, new.purity, new.stage_arity)
             && old.asserts.0 & !new.asserts.0 == 0
             && !added_obligation
             && old.contract == new.contract
-            && !ownership_breaking;
+            && !ownership_breaking
+            && obligation_compatible(
+                old.purity_obligation.as_ref(),
+                new.purity_obligation.as_ref(),
+            );
         let (mut old_text, mut new_text) = {
             let (was, now) = (old.text(), new.text());
             if was == now && !(ownership_changed && old.header == new.header) {
@@ -3264,7 +3666,7 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             name: new.name.clone(),
             old: Some(old_text),
             new: Some(new_text),
-            note: if old.borrowing_defaults != new.borrowing_defaults {
+            note: if borrowing_defaults_changed {
                 "default parameter conventions change; effective signatures may differ"
             } else if old.extern_counts != new.extern_counts {
                 "lowered C buffer count signature changes"
@@ -3290,7 +3692,10 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
                 "values of the type are now bound to their OS thread"
             } else if copy_removed {
                 "values of the type are moved again"
-            } else if same_text && old.contract != new.contract {
+            } else if same_text
+                && (old.contract != new.contract
+                    || old.purity_obligation != new.purity_obligation)
+            {
                 "region correspondence or purity proof obligation changed"
             } else if !ownership_note.is_empty() {
                 ownership_note

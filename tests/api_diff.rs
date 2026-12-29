@@ -2976,3 +2976,158 @@ fn e39_round2_drop_env_and_alpha_copy_order() {
         "piped helper ignoring Drop-capturing callback must not report breaking change"
     );
 }
+
+#[test]
+fn e41_io_def_effect_matrix_and_variance_in_syntactic_and_effective_modes() {
+    let pure_fn = "pure def f :: i64 -> i64 = \\x -> x\n";
+    let normal_fn = "def f :: i64 -> i64 = \\x -> x\n";
+    let io_fn = "io def f :: i64 -> i64 = \\x -> x\n";
+
+    // Declared function effect transitions (`Pure <: Normal <: Io`):
+    // widening (`pure -> normal`, `pure -> io`, `normal -> io`) is breaking;
+    // narrowing (`io -> normal`, `io -> pure`, `normal -> pure`) is non-breaking.
+    for (old, new, expected) in [
+        (pure_fn, normal_fn, "breaking changed def Main.f"),
+        (pure_fn, io_fn, "breaking changed def Main.f"),
+        (normal_fn, io_fn, "breaking changed def Main.f"),
+        (io_fn, normal_fn, "non-breaking changed def Main.f"),
+        (io_fn, pure_fn, "non-breaking changed def Main.f"),
+        (normal_fn, pure_fn, "non-breaking changed def Main.f"),
+    ] {
+        check(old, new, &[expected]);
+        assert_eq!(
+            compare_mode(old, new, &[], true),
+            [expected],
+            "effective: {old} => {new}"
+        );
+    }
+
+    // Call-stage boundaries on `io def` are breaking in both directions.
+    let io_curried = "io def f :: i64 -> i64 -> i64 = \\x y -> x + y\n";
+    let io_factory = "io def f :: i64 -> (i64 -> i64) = \\x -> { \\y -> x + y }\n";
+    check(io_curried, io_factory, &["breaking changed def Main.f"]);
+    check(io_factory, io_curried, &["breaking changed def Main.f"]);
+    assert_eq!(
+        compare_mode(io_curried, io_factory, &[], true),
+        ["breaking changed def Main.f"]
+    );
+    assert_eq!(
+        compare_mode(io_factory, io_curried, &[], true),
+        ["breaking changed def Main.f"]
+    );
+
+    // Class method `io def` changes are breaking in both directions.
+    let class_normal = "class Reader<'a> { def read :: ref 'a -> i64 }\n";
+    let class_io = "class Reader<'a> { io def read :: ref 'a -> i64 }\n";
+    let class_pure = "class Reader<'a> { pure def read :: ref 'a -> i64 }\n";
+    check(
+        class_normal,
+        class_io,
+        &["breaking changed method Main.Reader.read"],
+    );
+    check(
+        class_io,
+        class_normal,
+        &["breaking changed method Main.Reader.read"],
+    );
+    check(
+        class_io,
+        class_pure,
+        &["breaking changed method Main.Reader.read"],
+    );
+
+    // Contravariant callback parameter types:
+    // widening accepted callbacks (`pure -> normal -> io`) is non-breaking;
+    // tightening accepted callbacks (`io -> normal -> pure`) is breaking.
+    let cb_pure = "io def apply :: pure (i64 -> i64) -> i64 -> i64 = \\f x -> f x\n";
+    let cb_normal = "io def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x\n";
+    let cb_io = "io def apply :: io (i64 -> i64) -> i64 -> i64 = \\f x -> f x\n";
+    for (old, new, expected) in [
+        (cb_pure, cb_normal, "non-breaking changed def Main.apply"),
+        (cb_normal, cb_io, "non-breaking changed def Main.apply"),
+        (cb_pure, cb_io, "non-breaking changed def Main.apply"),
+        (cb_io, cb_normal, "breaking changed def Main.apply"),
+        (cb_normal, cb_pure, "breaking changed def Main.apply"),
+        (cb_io, cb_pure, "breaking changed def Main.apply"),
+    ] {
+        check(old, new, &[expected]);
+        assert_eq!(
+            compare_mode(old, new, &[], true),
+            [expected],
+            "effective callback: {old} => {new}"
+        );
+    }
+
+    // Generic callback widening (`pure ('a -> 'b) -> io ('a -> 'b)`) drops purity obligations
+    // and stays non-breaking in `--effective` mode; tightening is breaking.
+    let gen_pure = "io def apply :: pure ('a -> 'b) -> own 'a -> 'b = \\f x -> f x\n";
+    let gen_io = "io def apply :: io ('a -> 'b) -> own 'a -> 'b = \\f x -> f x\n";
+    check(gen_pure, gen_io, &["non-breaking changed def Main.apply"]);
+    check(gen_io, gen_pure, &["breaking changed def Main.apply"]);
+    assert_eq!(
+        compare_mode(gen_pure, gen_io, &[], true),
+        ["non-breaking changed def Main.apply"]
+    );
+    assert_eq!(
+        compare_mode(gen_io, gen_pure, &[], true),
+        ["breaking changed def Main.apply"]
+    );
+
+    // Covariant returned function types:
+    // narrowing returned functions (`io -> normal -> pure`) is non-breaking;
+    // widening returned functions (`pure -> normal -> io`) is breaking.
+    let ret_pure = "def make :: i64 -> pure (i64 -> i64) = \\k -> \\x -> x + k\n";
+    let ret_normal = "def make :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\n";
+    let ret_io = "def make :: i64 -> io (i64 -> i64) = \\k -> \\x -> x + k\n";
+    for (old, new, expected) in [
+        (ret_io, ret_normal, "non-breaking changed def Main.make"),
+        (ret_normal, ret_pure, "non-breaking changed def Main.make"),
+        (ret_io, ret_pure, "non-breaking changed def Main.make"),
+        (ret_pure, ret_normal, "breaking changed def Main.make"),
+        (ret_normal, ret_io, "breaking changed def Main.make"),
+        (ret_pure, ret_io, "breaking changed def Main.make"),
+    ] {
+        check(old, new, &[expected]);
+        assert_eq!(
+            compare_mode(old, new, &[], true),
+            [expected],
+            "effective return: {old} => {new}"
+        );
+    }
+
+    // CLI exit codes: breaking (`def -> io def`) exits 1; non-breaking (`io def -> def`) exits 0.
+    let dir_normal = root("e41-normal", &[("Main.tz", normal_fn)]);
+    let dir_io = root("e41-io", &[("Main.tz", io_fn)]);
+    let breaking_out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args([
+            "api-diff",
+            dir_normal.to_str().unwrap(),
+            dir_io.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(breaking_out.status.code(), Some(1));
+    let breaking_text = String::from_utf8_lossy(&breaking_out.stdout);
+    assert!(
+        breaking_text.contains("`def f :: i64 -> i64` => `io def f :: i64 -> i64`"),
+        "{breaking_text}"
+    );
+    let compat_out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args([
+            "api-diff",
+            dir_io.to_str().unwrap(),
+            dir_normal.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(compat_out.status.code(), Some(0));
+    let compat_text = String::from_utf8_lossy(&compat_out.stdout);
+    assert!(
+        compat_text.contains(
+            "non-breaking: changed def Main.f: `io def f :: i64 -> i64` => `def f :: i64 -> i64`"
+        ),
+        "{compat_text}"
+    );
+    std::fs::remove_dir_all(dir_normal).unwrap();
+    std::fs::remove_dir_all(dir_io).unwrap();
+}

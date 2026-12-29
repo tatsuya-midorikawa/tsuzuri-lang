@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 use super::json::Object;
 use super::store::{KgData, KgView, Node};
+use crate::syntax::FnPurity;
 
 pub const LIMIT_RANGE: (usize, usize) = (1, 100);
 pub const DEFAULT_LIMIT: usize = 20;
@@ -50,7 +51,7 @@ enum Ty {
     /// position; `Subst::solve` tries the other pairings. A type alias is not expanded,
     /// as nowhere else in the search.
     Union(Vec<Ty>),
-    Function(Vec<Ty>, Box<Ty>),
+    Function(FnPurity, Vec<Ty>, Box<Ty>),
 }
 
 /// The order of the members of a `Ty::Union`: the text of the member with every variable written
@@ -100,8 +101,12 @@ fn member_key(ty: &Ty) -> String {
         Ty::Fixed(inner, length) => format!("[{}; {}]", member_key(inner), member_key(length)),
         Ty::Tuple(elements) => format!("({})", all(elements, " * ")),
         Ty::Union(members) => format!("({})", all(members, " | ")),
-        Ty::Function(parameters, result) => {
-            format!("({} -> {})", all(parameters, " -> "), member_key(result))
+        Ty::Function(purity, parameters, result) => {
+            let body = format!("({} -> {})", all(parameters, " -> "), member_key(result));
+            match purity.keyword() {
+                Some(keyword) => format!("{keyword} {body}"),
+                None => body,
+            }
         }
     }
 }
@@ -251,7 +256,7 @@ impl Parser<'_> {
         Some(if parts.is_empty() {
             result
         } else {
-            Ty::Function(parts, Box::new(result))
+            Ty::Function(FnPurity::Normal, parts, Box::new(result))
         })
     }
 
@@ -342,7 +347,20 @@ impl Parser<'_> {
             return self.atom();
         }
         if self.eat("pure") {
-            return self.atom();
+            return match self.atom()? {
+                Ty::Function(_, parameters, result) => {
+                    Some(Ty::Function(FnPurity::Pure, parameters, result))
+                }
+                other => Some(other),
+            };
+        }
+        if self.eat("io") {
+            return match self.atom()? {
+                Ty::Function(_, parameters, result) => {
+                    Some(Ty::Function(FnPurity::Io, parameters, result))
+                }
+                other => Some(other),
+            };
         }
         if self.eat("dyn") {
             let mut classes = Vec::new();
@@ -365,7 +383,7 @@ impl Parser<'_> {
             // The result is a whole type, as in the compiler: `fn() -> A -> B` returns `A -> B`.
             self.eat("->");
             let result = self.function()?;
-            return Some(Ty::Function(Vec::new(), Box::new(result)));
+            return Some(Ty::Function(FnPurity::Normal, Vec::new(), Box::new(result)));
         }
         if self.eat("[|") {
             let element = self.function()?;
@@ -688,8 +706,8 @@ fn qualify(ty: Ty, resolve: &dyn Fn(&str) -> String) -> Ty {
         Ty::Fixed(inner, length) => Ty::Fixed(Box::new(qualify(*inner, resolve)), length),
         Ty::Tuple(elements) => Ty::Tuple(all(elements)),
         Ty::Union(members) => Ty::Union(all(members)),
-        Ty::Function(parameters, result) => {
-            Ty::Function(all(parameters), Box::new(qualify(*result, resolve)))
+        Ty::Function(purity, parameters, result) => {
+            Ty::Function(purity, all(parameters), Box::new(qualify(*result, resolve)))
         }
     }
 }
@@ -771,7 +789,7 @@ impl Subst {
                 self.occurs(id, &inner)
             }
             Ty::Fixed(inner, length) => self.occurs(id, &inner) || self.occurs(id, &length),
-            Ty::Function(parameters, result) => {
+            Ty::Function(_, parameters, result) => {
                 parameters
                     .iter()
                     .any(|parameter| self.occurs(id, parameter))
@@ -814,7 +832,7 @@ impl Subst {
                 self.each_variable(inner, visit);
                 self.each_variable(length, visit);
             }
-            Ty::Function(parameters, result) => {
+            Ty::Function(_, parameters, result) => {
                 for parameter in parameters {
                     self.each_variable(parameter, visit);
                 }
@@ -857,7 +875,9 @@ impl Subst {
             Ty::Fixed(inner, length) => Ty::Fixed(one(inner), one(length)),
             Ty::Tuple(elements) => Ty::Tuple(all(elements)),
             Ty::Union(members) => Ty::Union(all(members)),
-            Ty::Function(parameters, result) => Ty::Function(all(parameters), one(result)),
+            Ty::Function(purity, parameters, result) => {
+                Ty::Function(*purity, all(parameters), one(result))
+            }
         }
     }
 
@@ -920,7 +940,8 @@ impl Subst {
             let going = match goals.pop() {
                 None if holds(self) => return true,
                 None => false,
-                Some(Goal::Same(a, b)) => self.step(a, b, &mut goals),
+                Some(Goal::Same(a, b)) => self.step(a, b, false, &mut goals),
+                Some(Goal::Sub(sub, sup)) => self.step(sub, sup, true, &mut goals),
                 Some(Goal::Union(xs, ys)) => {
                     let (unseen, alone) = self.survey(&xs, &ys, &goals, watched);
                     goals.push(if commit || unseen {
@@ -1018,7 +1039,7 @@ impl Subst {
                         let mut goals = choice.goals.clone();
                         goals.push(Goal::Assign(wanted[1..].to_vec(), rest));
                         goals.push(Goal::Keep(depth - 1));
-                        goals.push(Goal::Same(parameter, wanted[0].clone()));
+                        goals.push(Goal::Sub(wanted[0].clone(), parameter));
                         (choice.next, goals)
                     }),
                 };
@@ -1098,8 +1119,10 @@ impl Subst {
     }
 
     /// One step of `solve`: whether `a` and `b` agree at the top, binding a variable, with the
-    /// pairs of their parts pushed on `goals` so that the first part is unified next.
-    fn step(&mut self, a: Ty, b: Ty, goals: &mut Vec<Goal>) -> bool {
+    /// pairs of their parts pushed on `goals` so that the first part is unified next. When
+    /// `subtype` is true, checks `a <: b` with `Pure <: Normal <: Io` (contravariant in function
+    /// parameters, covariant in function results and shared `ref`).
+    fn step(&mut self, a: Ty, b: Ty, subtype: bool, goals: &mut Vec<Goal>) -> bool {
         let pairs = |goals: &mut Vec<Goal>, xs: Vec<Ty>, ys: Vec<Ty>| {
             goals.extend(xs.into_iter().zip(ys).rev().map(|(x, y)| Goal::Same(x, y)));
         };
@@ -1164,7 +1187,11 @@ impl Subst {
             }
             (Ty::Ref(x, m), Ty::Ref(y, n)) => {
                 if m == n {
-                    goals.push(Goal::Same(*x, *y));
+                    if subtype && !m {
+                        goals.push(Goal::Sub(*x, *y));
+                    } else {
+                        goals.push(Goal::Same(*x, *y));
+                    }
                 }
                 m == n
             }
@@ -1194,12 +1221,27 @@ impl Subst {
                 }
                 agree
             }
-            (Ty::Function(xs, x), Ty::Function(ys, y)) => {
+            (Ty::Function(px, xs, x), Ty::Function(py, ys, y)) => {
                 // The parameters first, then the result.
-                let agree = xs.len() == ys.len();
+                let purity_ok = if subtype {
+                    px.can_widen_to(py)
+                } else {
+                    px == py
+                };
+                let agree = purity_ok && xs.len() == ys.len();
                 if agree {
-                    goals.push(Goal::Same(*x, *y));
-                    pairs(goals, xs, ys);
+                    if subtype {
+                        goals.push(Goal::Sub(*x, *y));
+                        goals.extend(
+                            xs.into_iter()
+                                .zip(ys)
+                                .rev()
+                                .map(|(sub_p, sup_p)| Goal::Sub(sup_p, sub_p)),
+                        );
+                    } else {
+                        goals.push(Goal::Same(*x, *y));
+                        pairs(goals, xs, ys);
+                    }
                 }
                 agree
             }
@@ -1214,8 +1256,10 @@ const MEMBER_ATTEMPTS: usize = 4096;
 /// What `Subst::solve` has left to do.
 #[derive(Clone)]
 enum Goal {
-    /// Two types to unify.
+    /// Two types to unify (invariant).
     Same(Ty, Ty),
+    /// Subtyping check `sub <: sup` under `Pure <: Normal <: Io`.
+    Sub(Ty, Ty),
     /// The members of two anonymous unions with as many members, before their pairing starts.
     Union(Vec<Ty>, Vec<Ty>),
     /// The members of an anonymous union left to pair, their partners left in the other, and
@@ -1238,7 +1282,7 @@ enum Goal {
 impl Goal {
     fn each_type(&self, visit: &mut dyn FnMut(&Ty)) {
         match self {
-            Goal::Same(a, b) => {
+            Goal::Same(a, b) | Goal::Sub(a, b) => {
                 visit(a);
                 visit(b);
             }
@@ -1289,6 +1333,7 @@ struct Entry<'a> {
     node: &'a Node,
     kind: &'static str,
     origin: &'static str,
+    purity: FnPurity,
     text: String,
     parameters: Vec<Ty>,
     result: Ty,
@@ -1444,7 +1489,7 @@ fn entries<'a>(
         };
         let mut variables = BTreeMap::new();
         let mut constraints = Vec::new();
-        let (kind, parameters, result, text) = match node.kind.as_str() {
+        let (kind, purity, parameters, result, text) = match node.kind.as_str() {
             "def" | "const" | "extern" => {
                 let parameters: Option<Vec<Ty>> = node
                     .params
@@ -1466,9 +1511,30 @@ fn entries<'a>(
                     "extern" => "extern",
                     _ => "def",
                 };
-                let text = after_colons(&node.signature);
-                constraints = constraints_of(&text, next, &mut variables);
-                (kind, parameters, result, text)
+                let purity = if node.pure {
+                    FnPurity::Pure
+                } else if node.io {
+                    FnPurity::Io
+                } else {
+                    FnPurity::Normal
+                };
+                let raw_text = after_colons(&node.signature);
+                constraints = constraints_of(&raw_text, next, &mut variables);
+                let text = if node.io {
+                    match raw_text.find("=>") {
+                        Some(at) if !raw_text[..at].contains("->") => {
+                            format!(
+                                "{} => io ({})",
+                                raw_text[..at].trim(),
+                                raw_text[at + 2..].trim()
+                            )
+                        }
+                        _ => format!("io ({raw_text})"),
+                    }
+                } else {
+                    raw_text
+                };
+                (kind, purity, parameters, result, text)
             }
             "field" => {
                 let (record, owner) = owner_type(data, node, next, &mut variables, &ctx);
@@ -1478,6 +1544,7 @@ fn entries<'a>(
                     .and_then(|result| typed(result, next, &mut variables));
                 (
                     "field",
+                    FnPurity::Normal,
                     Some(vec![Ty::Ref(Box::new(owner), false)]),
                     result,
                     format!("ref {record} -> {}", node.result.as_deref().unwrap_or("?")),
@@ -1493,7 +1560,7 @@ fn entries<'a>(
                     Some(payload) => format!("{payload} -> {union}"),
                     None => union.clone(),
                 };
-                ("case", parameters, Some(owner), text)
+                ("case", FnPurity::Normal, parameters, Some(owner), text)
             }
             _ => continue,
         };
@@ -1505,6 +1572,7 @@ fn entries<'a>(
             node,
             kind,
             origin,
+            purity,
             text,
             parameters,
             result,
@@ -1558,10 +1626,14 @@ fn kind_rank(kind: &str) -> usize {
 
 fn tier_of(
     entry: &Entry<'_>,
+    query_purity: FnPurity,
     parameters: &[Ty],
     result: &Ty,
     view: &KgView,
 ) -> Option<(&'static str, usize)> {
+    if !entry.purity.can_widen_to(query_purity) {
+        return None;
+    }
     let (n, m) = (entry.parameters.len(), parameters.len());
     // One comparison of the parameters, the result and the constraints, so that a pairing of
     // union members stays open until all of them hold (`Subst::solve`).
@@ -1570,13 +1642,13 @@ fn tier_of(
     if n == m {
         for (tier, strip) in [("exact", false), ("borrow", true)] {
             let side = |ty: &Ty| if strip { unref(ty) } else { ty.clone() };
-            let goals: Vec<Goal> = entry
+            let mut goals: Vec<Goal> = entry
                 .parameters
                 .iter()
                 .zip(parameters)
-                .chain([(&entry.result, result)])
-                .map(|(p, q)| Goal::Same(side(p), side(q)))
+                .map(|(p, q)| Goal::Sub(side(q), side(p)))
                 .collect();
+            goals.push(Goal::Sub(side(&entry.result), side(result)));
             if Subst::default().solve(&goals, &watched, &holds) {
                 return Some((tier, 0));
             }
@@ -1584,7 +1656,7 @@ fn tier_of(
     }
     if n >= m {
         let goals = vec![
-            Goal::Same(unref(&entry.result), unref(result)),
+            Goal::Sub(unref(&entry.result), unref(result)),
             Goal::Assign(
                 parameters.iter().map(unref).collect(),
                 entry.parameters.iter().map(unref).collect(),
@@ -1609,7 +1681,7 @@ fn tier_of_parts(
         let side = |ty: &Ty| if strip { unref(ty) } else { ty.clone() };
         let mut goals = Vec::new();
         if let Some(result) = result {
-            goals.push(Goal::Same(side(&entry.result), side(result)));
+            goals.push(Goal::Sub(side(&entry.result), side(result)));
         }
         goals.push(Goal::Assign(
             takes.iter().map(side).collect(),
@@ -1700,8 +1772,10 @@ pub fn search(view: &KgView, query: &Query) -> Result<(Vec<Match>, usize, usize)
     {
         searched += 1;
         let tier = match &whole {
-            Some(Ty::Function(parameters, result)) => tier_of(entry, parameters, result, view),
-            Some(value) => tier_of(entry, &[], value, view),
+            Some(Ty::Function(query_purity, parameters, result)) => {
+                tier_of(entry, *query_purity, parameters, result, view)
+            }
+            Some(value) => tier_of(entry, FnPurity::Normal, &[], value, view),
             None => tier_of_parts(entry, result.as_ref(), &takes, view),
         };
         let Some((tier, extra)) = tier else {
@@ -1830,10 +1904,33 @@ mod tests {
         assert_eq!(
             ty("ref [i64] -> i64"),
             Ty::Function(
+                FnPurity::Normal,
                 vec![Ty::Ref(
                     Box::new(Ty::Array(Box::new(Ty::Named("i64".into(), vec![])))),
                     false
                 )],
+                Box::new(Ty::Named("i64".into(), vec![]))
+            )
+        );
+        assert_eq!(
+            ty("io (string -> Result<i64, Os.Error>)"),
+            Ty::Function(
+                FnPurity::Io,
+                vec![Ty::Named("string".into(), vec![])],
+                Box::new(Ty::Named(
+                    "Result".into(),
+                    vec![
+                        Ty::Named("i64".into(), vec![]),
+                        Ty::Named("Os.Error".into(), vec![])
+                    ]
+                ))
+            )
+        );
+        assert_eq!(
+            ty("pure (i64 -> i64)"),
+            Ty::Function(
+                FnPurity::Pure,
+                vec![Ty::Named("i64".into(), vec![])],
                 Box::new(Ty::Named("i64".into(), vec![]))
             )
         );
@@ -1854,7 +1951,7 @@ mod tests {
         assert!(matches!(ty("[Geometry.Point..]"), Ty::View(_)));
         // `'a..` is `'a`: both occurrences are one variable.
         match ty("['a..] -> 'a") {
-            Ty::Function(parameters, result) => match (&parameters[0], *result) {
+            Ty::Function(_, parameters, result) => match (&parameters[0], *result) {
                 (Ty::View(element), Ty::Var(b)) => assert_eq!(**element, Ty::Var(b)),
                 other => panic!("{other:?}"),
             },
@@ -1893,7 +1990,7 @@ mod tests {
             ty("(i64 -> i64 | i64 * i64)"),
             Ty::Union(vec![
                 Ty::Tuple(vec![named("i64"), named("i64")]),
-                Ty::Function(vec![named("i64")], Box::new(named("i64"))),
+                Ty::Function(FnPurity::Normal, vec![named("i64")], Box::new(named("i64"))),
             ])
         );
         assert!(matches!(
@@ -2001,18 +2098,18 @@ mod tests {
     fn products_bind_more_tightly_than_arrows() {
         let named = |name: &str| Ty::Named(name.into(), vec![]);
         let pair = || Ty::Tuple(vec![named("i64"), named("i64")]);
-        let returns_pair = || Ty::Function(vec![named("i64")], Box::new(pair()));
+        let returns_pair = || Ty::Function(FnPurity::Normal, vec![named("i64")], Box::new(pair()));
         assert_eq!(ty("i64 -> i64 * i64"), returns_pair());
         assert_eq!(ty("(i64 -> i64 * i64)"), returns_pair());
         assert_eq!(
             ty("i64 * i64 -> i64"),
-            Ty::Function(vec![pair()], Box::new(named("i64")))
+            Ty::Function(FnPurity::Normal, vec![pair()], Box::new(named("i64")))
         );
         // Parentheses still group.
         assert_eq!(
             ty("(i64 -> i64) * i64"),
             Ty::Tuple(vec![
-                Ty::Function(vec![named("i64")], Box::new(named("i64"))),
+                Ty::Function(FnPurity::Normal, vec![named("i64")], Box::new(named("i64"))),
                 named("i64"),
             ])
         );
@@ -2020,6 +2117,7 @@ mod tests {
         assert_eq!(
             ty("(bool | i64 -> i64 * i64) -> unit"),
             Ty::Function(
+                FnPurity::Normal,
                 vec![Ty::Union(vec![returns_pair(), named("bool")])],
                 Box::new(named("unit"))
             )
@@ -2031,27 +2129,37 @@ mod tests {
         );
         assert_eq!(
             ty("fn() -> i64 * i64"),
-            Ty::Function(vec![], Box::new(pair()))
+            Ty::Function(FnPurity::Normal, vec![], Box::new(pair()))
         );
         // The result of `fn()` is a whole type (`type_expr` in the compiler).
         assert_eq!(
             ty("fn() -> i64 -> i64"),
             Ty::Function(
+                FnPurity::Normal,
                 vec![],
-                Box::new(Ty::Function(vec![named("i64")], Box::new(named("i64"))))
+                Box::new(Ty::Function(
+                    FnPurity::Normal,
+                    vec![named("i64")],
+                    Box::new(named("i64"))
+                ))
             )
         );
         assert_eq!(
             ty("(fn() -> i64) -> i64"),
             Ty::Function(
-                vec![Ty::Function(vec![], Box::new(named("i64")))],
+                FnPurity::Normal,
+                vec![Ty::Function(
+                    FnPurity::Normal,
+                    vec![],
+                    Box::new(named("i64"))
+                )],
                 Box::new(named("i64"))
             )
         );
         assert_eq!(
             ty("(fn() -> i64 | string)"),
             Ty::Union(vec![
-                Ty::Function(vec![], Box::new(named("i64"))),
+                Ty::Function(FnPurity::Normal, vec![], Box::new(named("i64"))),
                 named("string"),
             ])
         );

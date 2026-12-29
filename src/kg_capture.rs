@@ -115,6 +115,7 @@ pub(crate) struct CapturedNode {
     pub(crate) public: bool,
     pub(crate) export: bool,
     pub(crate) pure: bool,
+    pub(crate) io: bool,
     pub(crate) doc: Option<String>,
     pub(crate) deprecated: Option<String>,
     pub(crate) origin: String,
@@ -302,6 +303,7 @@ impl Builder<'_, '_> {
             public: true,
             export: false,
             pure: false,
+            io: false,
             doc: None,
             deprecated: None,
             origin: module.origin.clone(),
@@ -684,6 +686,7 @@ fn declare_module(
         public: true,
         export: false,
         pure: false,
+        io: false,
         doc: None,
         deprecated: None,
         origin: module.origin.clone(),
@@ -787,6 +790,7 @@ fn declare_module(
         // E30/GA42: dependency `export def` declarations never emit a host symbol.
         node.export = declaration.exported && !module.origin.starts_with("dependency:");
         node.pure = declaration.purity.is_pure();
+        node.io = declaration.purity.is_io();
         node.function = function;
         documented(&mut node, declaration.doc.as_ref());
         builder.push(node);
@@ -848,6 +852,7 @@ fn declare_module(
         node.public = external.visibility == Visibility::Public;
         node.export = external.exported && !module.origin.starts_with("dependency:");
         node.pure = external.purity.is_pure();
+        node.io = external.purity.is_io();
         node.function = function;
         documented(&mut node, external.doc.as_ref());
         builder.push(node);
@@ -1102,6 +1107,7 @@ fn declare_module(
             node.result = Some(docgen::type_text(&method.result));
             node.public = method.visibility == Visibility::Public;
             node.pure = method.purity.is_pure();
+            node.io = method.purity.is_io();
             node.default_function = builder
                 .input
                 .classes
@@ -1173,12 +1179,17 @@ fn declare_module(
                 continue;
             };
             let signature = checked.signature.as_type().display(&types);
+            let prefix = match definition.purity {
+                crate::syntax::FnPurity::Pure => "pure fn",
+                crate::syntax::FnPurity::Io => "io fn",
+                crate::syntax::FnPurity::Normal => "def",
+            };
             let mut node = builder.node(
                 ids::item_id(&id, method),
                 "method",
                 module,
                 method.to_owned(),
-                format!("def {method} :: {signature}"),
+                format!("{prefix} {method} :: {signature}"),
                 definition.name.span,
                 joined(definition.name.span, definition.body.span.end),
                 parent,
@@ -1194,6 +1205,8 @@ fn declare_module(
                 })
                 .collect();
             node.result = Some(checked.signature.result.display(&types));
+            node.pure = definition.purity.is_pure();
+            node.io = definition.purity.is_io();
             node.function = Some(function);
             builder.push(node);
         }

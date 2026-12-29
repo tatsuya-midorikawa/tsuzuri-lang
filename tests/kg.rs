@@ -2332,3 +2332,122 @@ def main :: unit -> i32 = \\() -> 0
         assert!(field.get("bits").is_none(), "{field}");
     }
 }
+
+#[test]
+fn e41_kg_nodes_and_show_record_io_def_io_fn_and_io_function_types() {
+    let traits = "\
+class Loader<'a> {
+    io def fetch :: ref 'a -> Result<i64, Os.Error>
+}
+";
+    let main = "\
+record Store { n: i64 }
+instance Traits.Loader<Store> {
+    io fn fetch s = Ok s.n
+}
+pure def clean :: i64 -> i64 = \\x -> x
+def plain :: i64 -> i64 = \\x -> x
+io def load :: string -> Result<i64, Os.Error> = \\_ -> Ok 1
+io def apply :: io (string -> Result<i64, Os.Error>) -> own string -> Result<i64, Os.Error> = \\f p -> f p
+def main :: unit -> i32 = \\() -> 0
+";
+    let model = sources(kg::collect_sources(&[
+        ("Traits.tt", traits),
+        ("Main.tz", main),
+    ]));
+    let nodes_jsonl = text(|o| model.write_nodes(o));
+    let nodes = rows(&nodes_jsonl);
+    let find_node = |id: &str| {
+        nodes
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id} in {nodes:?}"))
+    };
+
+    let load = find_node("Main.load");
+    assert_eq!(load["io"], true, "{load}");
+    assert_eq!(load["pure"], false, "{load}");
+    assert_eq!(
+        load["signature"],
+        "io def load :: string -> Result<i64, Os.Error>"
+    );
+
+    let apply = find_node("Main.apply");
+    assert_eq!(apply["io"], true, "{apply}");
+    assert_eq!(
+        apply["signature"],
+        "io def apply :: io (string -> Result<i64, Os.Error>) -> own string -> Result<i64, Os.Error>"
+    );
+    assert_eq!(
+        apply["params"][0]["type"],
+        "io (string -> Result<i64, Os.Error>)"
+    );
+
+    let fetch_method = find_node("Traits.Loader.fetch");
+    assert_eq!(fetch_method["io"], true, "{fetch_method}");
+    assert_eq!(
+        fetch_method["signature"],
+        "io def fetch :: ref 'a -> Result<i64, Os.Error>"
+    );
+
+    let fetch_inst = find_node("instance:Traits.Loader<Main.Store>.fetch");
+    assert_eq!(fetch_inst["io"], true, "{fetch_inst}");
+    assert!(
+        fetch_inst["signature"]
+            .as_str()
+            .unwrap()
+            .starts_with("io fn fetch :: "),
+        "{fetch_inst}"
+    );
+
+    // Non-io nodes omit `"io"` to preserve existing JSON schema output byte-for-byte.
+    assert!(find_node("Main.clean").get("io").is_none());
+    assert!(find_node("Main.plain").get("io").is_none());
+
+    // `tsuzuri kg build` and `tsuzuri kg show` report the `io` flag and signature cleanly.
+    let dir = std::env::temp_dir().join(format!("tsuzuri-kg-e41-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Traits.tt"), traits).unwrap();
+    std::fs::write(dir.join("Main.tz"), main).unwrap();
+    let run_kg = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .current_dir(&dir)
+            .args(args)
+            .env("TSUZURI_CACHE_DIR", dir.join(".cache"))
+            .env_remove("TSUZURI_KG")
+            .env_remove("TSUZURI_KG_DIR")
+            .output()
+            .unwrap()
+    };
+    let build = run_kg(&["kg", "build"]);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let show_load = run_kg(&["kg", "show", "Main.load"]);
+    assert!(
+        show_load.status.success(),
+        "{}",
+        String::from_utf8_lossy(&show_load.stderr)
+    );
+    let shown = String::from_utf8_lossy(&show_load.stdout);
+    assert!(shown.contains("def | public io |"), "{shown}");
+    assert!(
+        shown.contains("signature: io def load :: string -> Result<i64, Os.Error>"),
+        "{shown}"
+    );
+    let show_apply = run_kg(&["kg", "show", "Main.apply"]);
+    assert!(
+        show_apply.status.success(),
+        "{}",
+        String::from_utf8_lossy(&show_apply.stderr)
+    );
+    let shown_apply = String::from_utf8_lossy(&show_apply.stdout);
+    assert!(
+        shown_apply.contains("io (string -> Result<i64, Os.Error>)"),
+        "{shown_apply}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

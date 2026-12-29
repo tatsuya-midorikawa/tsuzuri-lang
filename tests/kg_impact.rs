@@ -1365,3 +1365,111 @@ test \"dyn\" =
         );
     }
 }
+
+#[test]
+fn e41_effect_only_signature_changes_match_api_diff() {
+    let root = fresh("e41-effect-compat");
+    let base = root.join("base");
+    let head = root.join("head");
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::create_dir_all(&head).unwrap();
+    std::fs::write(
+        base.join("Main.tz"),
+        "\
+namespace Demo
+
+io def narrow_normal :: i64 -> i64 = \\x -> x + 1
+io def narrow_pure :: i64 -> i64 = \\x -> x + 1
+def promote_pure :: i64 -> i64 = \\x -> x + 1
+def widen_io :: i64 -> i64 = \\x -> x + 1
+io def widen_cb_ok :: (i64 -> i64) -> i64 = \\f -> f 1
+def widen_cb :: (i64 -> i64) -> i64 = \\f -> f 1
+io def tighten_cb :: io (i64 -> i64) -> i64 = \\f -> f 1
+",
+    )
+    .unwrap();
+    std::fs::write(
+        head.join("Main.tz"),
+        "\
+namespace Demo
+
+def narrow_normal :: i64 -> i64 = \\x -> x + 1
+pure def narrow_pure :: i64 -> i64 = \\x -> x + 1
+pure def promote_pure :: i64 -> i64 = \\x -> x + 1
+io def widen_io :: i64 -> i64 = \\x -> x + 1
+io def widen_cb_ok :: io (i64 -> i64) -> i64 = \\f -> f 1
+io def widen_cb :: io (i64 -> i64) -> i64 = \\f -> f 1
+io def tighten_cb :: (i64 -> i64) -> i64 = \\f -> f 1
+",
+    )
+    .unwrap();
+    for project in ["base", "head"] {
+        let out = tsuzuri(&root, &["kg", "build", project]);
+        assert!(out.status.success(), "{project}: {}", stderr(&out));
+    }
+    let impact_out = tsuzuri(&root, &["kg", "impact", "--from", "base", "--to", "head"]);
+    assert!(impact_out.status.success(), "{}", stderr(&impact_out));
+    let impact = stdout(&impact_out);
+    let diff = stdout(&tsuzuri(&root, &["api-diff", "base", "head"]));
+    let api: Vec<&str> = diff
+        .lines()
+        .filter(|line| line.starts_with("breaking: ") || line.starts_with("non-breaking: "))
+        .collect();
+    assert!(
+        impact.contains(
+            "non-breaking: changed def Demo::Main.narrow_normal: `io def narrow_normal :: i64 -> i64` => `def narrow_normal :: i64 -> i64`"
+        ),
+        "{impact}"
+    );
+    assert!(
+        impact.contains(
+            "non-breaking: changed def Demo::Main.narrow_pure: `io def narrow_pure :: i64 -> i64` => `pure def narrow_pure :: i64 -> i64`"
+        ),
+        "{impact}"
+    );
+    assert!(
+        impact.contains(
+            "non-breaking: changed def Demo::Main.promote_pure: `def promote_pure :: i64 -> i64` => `pure def promote_pure :: i64 -> i64`"
+        ),
+        "{impact}"
+    );
+    assert!(
+        impact.contains(
+            "breaking: changed def Demo::Main.widen_io: `def widen_io :: i64 -> i64` => `io def widen_io :: i64 -> i64`"
+        ),
+        "{impact}"
+    );
+    assert!(
+        impact.contains(
+            "non-breaking: changed def Demo::Main.widen_cb_ok: `io def widen_cb_ok :: (i64 -> i64) -> i64` => `io def widen_cb_ok :: io (i64 -> i64) -> i64`"
+        ),
+        "{impact}"
+    );
+    assert!(
+        impact.contains(
+            "breaking: changed def Demo::Main.widen_cb: `def widen_cb :: (i64 -> i64) -> i64` => `io def widen_cb :: io (i64 -> i64) -> i64`"
+        ),
+        "{impact}"
+    );
+    assert!(
+        impact.contains(
+            "breaking: changed def Demo::Main.tighten_cb: `io def tighten_cb :: io (i64 -> i64) -> i64` => `io def tighten_cb :: (i64 -> i64) -> i64`"
+        ),
+        "{impact}"
+    );
+    for line in &api {
+        assert!(
+            impact.lines().any(|other| other == *line),
+            "missing api-diff line in kg impact: {line}\n{impact}"
+        );
+    }
+    for line in impact
+        .lines()
+        .filter(|line| line.starts_with("breaking: ") || line.starts_with("non-breaking: "))
+    {
+        assert!(
+            api.contains(&line) || line.contains(" effect "),
+            "unexpected kg impact line not in api-diff: {line}\n{diff}"
+        );
+    }
+}

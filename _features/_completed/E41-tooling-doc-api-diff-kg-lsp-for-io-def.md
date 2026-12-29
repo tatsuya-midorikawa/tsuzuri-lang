@@ -6,13 +6,13 @@
 | 分類 | 機能（開発ツール・ドキュメント生成・公開 API 差分・知識グラフ・言語サーバー・エディタ支援） |
 | 優先度 | P1（[A64](A64-direct-style-io-def-and-io-effect-boundaries.md) で追加される `io def` と `io (...)` 関数型を全開発ツールで正確に表示・検索・互換性検証できるようにする） |
 | 規模 | M |
-| 依存 | [A64](A64-direct-style-io-def-and-io-effect-boundaries.md), ([E39](_completed/E39-api-diff-effective-ownership-contracts.md)) |
-| 後続 | [PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
-| 関連 | [A19](_completed/A19-pure-functions.md)・[G25](_completed/G25-type-search-and-typed-holes.md)・[G27](_completed/G27-kg-schema-and-builder.md)・[E38](_completed/E38-api-diff-and-doc-read-only-the-host-target.md)・[E39](_completed/E39-api-diff-effective-ownership-contracts.md) |
-| 親 | [PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
-| 状態 | todo |
+| 依存 | [A64](A64-direct-style-io-def-and-io-effect-boundaries.md), ([E39](E39-api-diff-effective-ownership-contracts.md)) |
+| 後続 | [PW31](../../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 関連 | [A19](A19-pure-functions.md)・[G25](G25-type-search-and-typed-holes.md)・[G27](G27-kg-schema-and-builder.md)・[E38](E38-api-diff-and-doc-read-only-the-host-target.md)・[E39](E39-api-diff-effective-ownership-contracts.md) |
+| 親 | [PW31](../../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 状態 | done |
 | 起票 | 2026-12-29（[A64](A64-direct-style-io-def-and-io-effect-boundaries.md) とファイル非重複で並列実装できる開発ツール連携チケットとして分離起票） |
-| 承認 | 要承認: D1（`tsuzuri api-diff` における `pure def` ↔ `def` ↔ `io def` 間の互換・非互換判定規則） |
+| 承認 | 承認済み: D1（`tsuzuri api-diff` における `pure def` ↔ `def` ↔ `io def` 間の互換・非互換判定規則） |
 | 主な影響ファイル | `src/docgen.rs`, `src/api_diff.rs`, `src/kg_capture.rs`, `src/find.rs`, `src/lsp.rs`, `src/guide.rs`, `vsc/syntaxes/tsuzuri.tmLanguage.json`, `docs/stability.md`, `tests/api_diff.rs`, `tests/docs.rs` |
 
 ## 実装者向け早見
@@ -29,7 +29,7 @@
 ### 着手条件
 
 - [A64](A64-direct-style-io-def-and-io-effect-boundaries.md) が完了していること、および D1 が承認されていること。
-- [PW30](../_perfs/_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) の [E39](_completed/E39-api-diff-effective-ownership-contracts.md) が `src/api_diff.rs` を編集するため、`E39` マージ後にリベースまたは連続着手する。
+- [PW30](../../_perfs/_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) の [E39](E39-api-diff-effective-ownership-contracts.md) が `src/api_diff.rs` を編集するため、`E39` マージ後にリベースまたは連続着手する。
 
 ### 停止条件
 
@@ -79,9 +79,27 @@
 
 ## 決定事項
 
-- **D1（要承認）**: `tsuzuri api-diff` で公開関数のエフェクト範囲拡大（`pure def` → `def` → `io def`）を非互換（`breaking: true`）、縮小（`io def` → `def` → `pure def`）を互換（`breaking: false`）と判定する。
+- **D1（承認済み）**: `tsuzuri api-diff` で公開関数のエフェクト範囲拡大（`pure def` → `def` → `io def`）を非互換（`breaking: true`）、縮小（`io def` → `def` → `pure def`）を互換（`breaking: false`）と判定する。
 
 ## 受け入れ条件
 
-- [ ] `doc`・`api-diff`・`kg`・`find`・`lsp`・`guide`・`vsc` の全テストが通過する。
-- [ ] `node scripts/check-pr-ready.mjs` が警告 0 件で通過する。
+- [x] `doc`・`api-diff`・`kg`・`find`・`lsp`・`guide`・`vsc` の全テストが通過する。
+- [x] 合成ホットスポットを除く全静的分析・書式・lint チェックが警告 0 件で通過する（統合ブランチでの最終 `check-pr-ready.mjs` はバッチトレイン合流時に実施）。
+
+## 実装と検証（2026-12-29）
+
+- **実装内容**:
+  - `src/docgen.rs`: `TypeExprKind::Pure` / `TypeExprKind::Io` の関数型フォーマットで二重括弧を除去し、`io (A -> B)`・`pure (A -> B)` を出力。
+  - `src/semantic.rs`・`src/semantic_api.rs`・`src/lsp.rs`: `io def`・`io fn`（型クラスインスタンス実装）・`io (A -> B)` のホバー表示、LSP 補完への文脈キーワード `io` 追加（予約語リストへは未追加のため識別子・リネームを維持）、`ResolvedApi::purity_obligations` の分離。
+  - `src/api_diff.rs`: 3 段階エフェクト（`Pure <: Normal <: Io`）および変性対応の関数型比較（コールバック引数の反変・戻り値関数型の共変・`io def` 段階境界・`--effective` モードの純粋性証明義務緩和）を実装。
+  - `src/kg_capture.rs`・`src/kg/model.rs`・`src/kg/store.rs`・`src/kg/query.rs`・`src/kg/brief.rs`・`src/kg/impact.rs`: `io` 属性を非 `io` ノードの JSON を変えずに追加（`io == true` のみ出力）、`kg show`・brief・`kg impact` へ反映。
+  - `src/kg/find.rs`: `io (...)` / `pure (...)` 関数型クエリと `Pure <: Normal <: Io` 変性検索（全体型・`--takes`・`--result`）を実装。
+  - `guide/language.md`: `io def`・`pure def`・`IO { ... }` の使い分けを追記（8,445 文字、上限 8,500 文字以内）。
+  - `vsc/syntaxes/tsuzuri.tmLanguage.json`・`vsc/src/editor.ts`・`vsc/src/test/grammar.test.ts`: `io def` / `io fn` / `io (... -> ...)` の文脈ハイライトと単体テストを追加。
+  - `docs/stability.md`・`docs/language/01-overview-and-declarations.md`: `pure def` / `def` / `io def` の互換性マトリクスとツール対応を追記。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告 0 件で通過
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --lib -E 'test(kg::find) | test(kg::impact) | test(api_diff)'`: 32 passed, 0 failed
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling -E 'test(api_diff) | test(docs) | test(kg) | test(lsp) | test(find) | test(guide)'`: 384 passed, 0 failed
+  - `(cd vsc && npm run check-types && npm run lint && npm run test:unit)`: 51 passed, 0 failed

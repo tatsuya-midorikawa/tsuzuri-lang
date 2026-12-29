@@ -662,3 +662,203 @@ def main :: unit -> i32 = \\() -> 0
         "{q_any4}"
     );
 }
+
+#[test]
+fn e41_find_matches_io_function_types_with_purity_subtyping() {
+    let root = Root::new("e41-io");
+    let project = root.project(
+        "io_proj",
+        &[(
+            "Main.tz",
+            "\
+pure def pure_load :: string -> Result<i64, Os.Error> = \\_ -> Ok 1
+def normal_load :: string -> Result<i64, Os.Error> = \\_ -> Ok 2
+io def io_load :: string -> Result<i64, Os.Error> = \\_ -> Ok 3
+
+io def take_pure :: pure (string -> Result<i64, Os.Error>) -> own string -> Result<i64, Os.Error> = \\f s -> f s
+io def take_normal :: (string -> Result<i64, Os.Error>) -> own string -> Result<i64, Os.Error> = \\f s -> f s
+io def take_io :: io (string -> Result<i64, Os.Error>) -> own string -> Result<i64, Os.Error> = \\f s -> f s
+
+def ret_pure :: unit -> pure (string -> Result<i64, Os.Error>) = \\() -> \\_ -> Ok 1
+def ret_normal :: unit -> (string -> Result<i64, Os.Error>) = \\() -> \\_ -> Ok 2
+def ret_io :: unit -> io (string -> Result<i64, Os.Error>) = \\() -> \\_ -> Ok 3
+
+def main :: unit -> i32 = \\() -> 0
+",
+        )],
+    );
+    let path = project.to_str().unwrap();
+
+    // Whole-type queries follow `Pure <: Normal <: Io`.
+    let out_io = find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "io (string -> Result<i64, Os.Error>)",
+        ],
+    );
+    assert_eq!(out_io.status.code(), Some(0), "{}", stderr(&out_io));
+    let q_io = stdout(&out_io);
+    assert!(q_io.contains("Finder::Main.pure_load :: "), "{q_io}");
+    assert!(q_io.contains("Finder::Main.normal_load :: "), "{q_io}");
+    assert!(
+        q_io.contains("Finder::Main.io_load :: io (ref string -> Result<i64, Os.Error>)")
+            || q_io.contains("Finder::Main.io_load :: io (string -> Result<i64, Os.Error>)"),
+        "{q_io}"
+    );
+
+    let q_normal = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "string -> Result<i64, Os.Error>",
+        ],
+    ));
+    assert!(
+        q_normal.contains("Finder::Main.pure_load :: "),
+        "{q_normal}"
+    );
+    assert!(
+        q_normal.contains("Finder::Main.normal_load :: "),
+        "{q_normal}"
+    );
+    assert!(!q_normal.contains("Finder::Main.io_load"), "{q_normal}");
+
+    let q_pure = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "pure (string -> Result<i64, Os.Error>)",
+        ],
+    ));
+    assert!(q_pure.contains("Finder::Main.pure_load :: "), "{q_pure}");
+    assert!(!q_pure.contains("Finder::Main.normal_load"), "{q_pure}");
+    assert!(!q_pure.contains("Finder::Main.io_load"), "{q_pure}");
+
+    // `--takes` is contravariant: passing an `io (...)` callback only fits `take_io`;
+    // passing a `(...)` fits `take_normal` and `take_io`; passing `pure (...)` fits all three.
+    let takes_io = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "--takes",
+            "io (string -> Result<i64, Os.Error>)",
+        ],
+    ));
+    assert!(takes_io.contains("Finder::Main.take_io :: "), "{takes_io}");
+    assert!(!takes_io.contains("Finder::Main.take_normal"), "{takes_io}");
+    assert!(!takes_io.contains("Finder::Main.take_pure"), "{takes_io}");
+
+    let takes_normal = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "--takes",
+            "(string -> Result<i64, Os.Error>)",
+        ],
+    ));
+    assert!(
+        takes_normal.contains("Finder::Main.take_io :: "),
+        "{takes_normal}"
+    );
+    assert!(
+        takes_normal.contains("Finder::Main.take_normal :: "),
+        "{takes_normal}"
+    );
+    assert!(
+        !takes_normal.contains("Finder::Main.take_pure"),
+        "{takes_normal}"
+    );
+
+    let takes_pure = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "--takes",
+            "pure (string -> Result<i64, Os.Error>)",
+        ],
+    ));
+    assert!(
+        takes_pure.contains("Finder::Main.take_io :: "),
+        "{takes_pure}"
+    );
+    assert!(
+        takes_pure.contains("Finder::Main.take_normal :: "),
+        "{takes_pure}"
+    );
+    assert!(
+        takes_pure.contains("Finder::Main.take_pure :: "),
+        "{takes_pure}"
+    );
+
+    // `--result` is covariant: asking for `io (...)` accepts `ret_pure`, `ret_normal`, `ret_io`;
+    // asking for `(...)` excludes `ret_io`; asking for `pure (...)` only matches `ret_pure`.
+    let res_io = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "--result",
+            "io (string -> Result<i64, Os.Error>)",
+        ],
+    ));
+    assert!(res_io.contains("Finder::Main.ret_pure :: "), "{res_io}");
+    assert!(res_io.contains("Finder::Main.ret_normal :: "), "{res_io}");
+    assert!(res_io.contains("Finder::Main.ret_io :: "), "{res_io}");
+
+    let res_normal = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "--result",
+            "(string -> Result<i64, Os.Error>)",
+        ],
+    ));
+    assert!(
+        res_normal.contains("Finder::Main.ret_pure :: "),
+        "{res_normal}"
+    );
+    assert!(
+        res_normal.contains("Finder::Main.ret_normal :: "),
+        "{res_normal}"
+    );
+    assert!(!res_normal.contains("Finder::Main.ret_io"), "{res_normal}");
+
+    let res_pure = stdout(&find(
+        &root,
+        &[
+            "--project",
+            path,
+            "--module",
+            "Main",
+            "--result",
+            "pure (string -> Result<i64, Os.Error>)",
+        ],
+    ));
+    assert!(res_pure.contains("Finder::Main.ret_pure :: "), "{res_pure}");
+    assert!(!res_pure.contains("Finder::Main.ret_normal"), "{res_pure}");
+    assert!(!res_pure.contains("Finder::Main.ret_io"), "{res_pure}");
+}

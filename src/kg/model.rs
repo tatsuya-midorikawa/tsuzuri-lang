@@ -187,6 +187,7 @@ pub struct NodeRow {
     pub public: bool,
     pub export: bool,
     pub pure: bool,
+    pub io: bool,
     pub doc: Option<String>,
     pub deprecated: Option<String>,
     pub origin: String,
@@ -202,7 +203,7 @@ impl NodeRow {
                 .string("conv", param.conv)
                 .finish()
         }));
-        Object::new()
+        let object = Object::new()
             .string("id", &self.id)
             .string("kind", self.kind)
             .string("module", &self.module)
@@ -212,7 +213,13 @@ impl NodeRow {
             .optional("result", self.result.as_deref())
             .boolean("public", self.public)
             .boolean("export", self.export)
-            .boolean("pure", self.pure)
+            .boolean("pure", self.pure);
+        let object = if self.io {
+            object.boolean("io", true)
+        } else {
+            object
+        };
+        object
             .optional("doc", self.doc.as_deref())
             .optional("deprecated", self.deprecated.as_deref())
             .string("origin", &self.origin)
@@ -773,6 +780,7 @@ impl KgModel {
                     public: node.public,
                     export: node.export,
                     pure: node.pure,
+                    io: node.io,
                     doc: node.doc.clone(),
                     deprecated: node.deprecated.clone(),
                     origin: node.origin.clone(),
@@ -918,6 +926,7 @@ impl KgModel {
                     public: node.public,
                     export: node.export,
                     pure: node.pure,
+                    io: node.io,
                     doc: node.doc.clone(),
                     deprecated: node.deprecated.clone(),
                     origin: node.origin.clone(),
