@@ -1353,7 +1353,7 @@ pub(super) fn emit_exported_classes(
                 .iter()
                 .enumerate()
                 .map(|(idx, p)| {
-                    if imp_fn.origin.pure
+                    if imp_fn.origin.purity.is_pure()
                         && imp_fn.read_by_default.get(2 + idx).copied() == Some(true)
                         && let Type::Reference(inner, false) = p
                         && crate::abi::c_layout_record(inner, &types)

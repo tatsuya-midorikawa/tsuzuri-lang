@@ -2027,7 +2027,9 @@ impl<'s, 'a> Scan<'s, 'a> {
         // A `pure` function value runs no effect that `pure_values` computes, whatever it is
         // given: it cannot call an argument that is not `pure` itself.
         if self.state.options.pure_values
-            && callee.is_some_and(|callee| callee.ty.function_purity() == Some(true))
+            && callee.is_some_and(|callee| {
+                callee.ty.function_purity() == Some(crate::syntax::FnPurity::Pure)
+            })
         {
             return;
         }
@@ -5371,7 +5373,7 @@ pub(crate) fn impurities(
         for (index, parameter) in declaration.parameters.iter().enumerate() {
             if index < PARAMETER_BITS
                 && local.param_calls & (1 << index) != 0
-                && parameter.ty.function_purity() != Some(true)
+                && parameter.ty.function_purity() != Some(crate::syntax::FnPurity::Pure)
             {
                 candidates.push((parameter.span, "cannot be proven pure".into()));
             }
@@ -5384,7 +5386,9 @@ pub(crate) fn impurities(
                     Some(Arg::Param(parameter)) => declaration
                         .parameters
                         .get(*parameter)
-                        .is_none_or(|parameter| parameter.ty.function_purity() != Some(true)),
+                        .is_none_or(|parameter| {
+                            parameter.ty.function_purity() != Some(crate::syntax::FnPurity::Pure)
+                        }),
                     Some(Arg::Unknown) => !templates,
                     Some(Arg::Known(_)) | None => false,
                 });

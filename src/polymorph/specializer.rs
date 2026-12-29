@@ -1296,7 +1296,24 @@ impl Specializer<'_> {
                 .classes
                 .resolved_method(class, method, value, &self.types)
             {
-                Some((function, arguments)) => self.request(function, arguments, span)?,
+                Some((function, arguments)) => {
+                    let class_is_io = self.classes.declarations[class]
+                        .conventions
+                        .get(method)
+                        .is_some_and(|c| c.purity.is_io());
+                    if self.templates[function].origin.purity.is_io() && !class_is_io {
+                        let method_name = &self.classes.declarations[class].methods[method].name;
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::IoCallRequiresIoDef,
+                            format!(
+                                "cannot erase 'io fn' instance method '{method_name}' into non-io 'dyn {}'; declare the class method as 'io def'",
+                                type_display(&self.classes.declarations[class].name)
+                            ),
+                            span,
+                        ));
+                    }
+                    self.request(function, arguments, span)?
+                }
                 // Builtin implementations get ordinary wrappers, as method values do (Phase 2).
                 // So do the built-in `Encode` of an anonymous union, whose method has no
                 // operation (A26).
@@ -1392,7 +1409,7 @@ impl Specializer<'_> {
                 })),
             })
             .collect();
-        let pure = self.templates[target_template].origin.pure;
+        let purity = self.templates[target_template].origin.purity;
         let id = self.templates.len();
         let body = TypedExpr {
             kind: TypedExprKind::Call(
@@ -1413,7 +1430,7 @@ impl Specializer<'_> {
             callback_contracts: Vec::new(),
             region_slots: None,
             origin: FunctionOrigin {
-                pure,
+                purity,
                 arithmetic_method: false,
                 ..self.current
             },
@@ -3130,12 +3147,15 @@ fn resolve_member_target(
             target.signature.parameters.clone(),
             target.signature.result.clone(),
             Vec::new(),
-            target.origin.pure,
+            target.origin.purity,
         ),
         &substitutions,
     );
-    if actual.function_purity() == Some(true) && expected.function_purity() == Some(false) {
-        actual.set_function_purity(false);
+    if let (Some(actual_p), Some(expected_p)) =
+        (actual.function_purity(), expected.function_purity())
+        && actual_p < expected_p
+    {
+        actual.set_function_purity(expected_p);
     }
     inference.unify(&actual, expected, types_ctx, member.span)?;
     let types: Vec<_> = types.iter().map(|ty| inference.resolve(ty)).collect();
@@ -3463,7 +3483,10 @@ fn instantiate_body(
         let cpu = function.origin.cpu;
         let inline = function.origin.inline;
         let cold = function.origin.cold;
-        let pure = function.origin.pure;
+        let purity = function.origin.purity;
+        let is_drop_method = function.origin.is_drop_method;
+        let effect_polymorphic = purity.is_normal()
+            && (!function.constraints.is_empty() || function.origin.effect_polymorphic);
         // A20: an instance is checked against the attributes of its declaration.
         let asserts = function.origin.asserts;
         let index_method = function.origin.index_method;
@@ -3473,7 +3496,9 @@ fn instantiate_body(
         function.origin.cpu = cpu;
         function.origin.inline = inline;
         function.origin.cold = cold;
-        function.origin.pure = pure;
+        function.origin.purity = purity;
+        function.origin.is_drop_method = is_drop_method;
+        function.origin.effect_polymorphic = effect_polymorphic;
         function.origin.asserts = asserts;
         function.origin.index_method = index_method;
         function.origin.arithmetic_method = arithmetic_method;
@@ -4396,7 +4421,7 @@ fn narrow_reflexive_eq(
                     types: vec![ref_ty.clone(), ref_ty],
                     conventions: vec![ParameterConvention::Own, ParameterConvention::Own]
                         .into_boxed_slice(),
-                    pure: false,
+                    purity: FnPurity::Normal,
                 }),
                 Arc::new(Type::Bool),
             );

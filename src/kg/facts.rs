@@ -55,7 +55,11 @@ fn canonical_type_key(
     match ty {
         Type::Function(parameters, result) => format!(
             "{}fn[{}]({})->{}",
-            if parameters.pure { "pure " } else { "" },
+            match parameters.purity {
+                crate::syntax::FnPurity::Pure => "pure ",
+                crate::syntax::FnPurity::Io => "io ",
+                crate::syntax::FnPurity::Normal => "",
+            },
             parameters.len(),
             parameters
                 .iter()

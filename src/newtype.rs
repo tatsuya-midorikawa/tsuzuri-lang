@@ -90,6 +90,7 @@ fn collect_refined_const_params_rec(
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
         | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner)
         | TypeExprKind::FixedArray(inner, _) => {
             collect_refined_const_params_rec(inner, const_names, used);
         }
@@ -159,7 +160,8 @@ fn type_expr_has_borrow_or_region(ty: &TypeExpr) -> bool {
         | TypeExprKind::List(inner)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
-        | TypeExprKind::Pure(inner) => type_expr_has_borrow_or_region(inner),
+        | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner) => type_expr_has_borrow_or_region(inner),
         TypeExprKind::FixedArray(elem, _) => type_expr_has_borrow_or_region(elem),
         TypeExprKind::Tuple(items) => items.iter().any(type_expr_has_borrow_or_region),
         TypeExprKind::AnonymousUnion(items) => items.iter().any(type_expr_has_borrow_or_region),
@@ -290,6 +292,7 @@ pub(super) fn type_expr_contains_refinement(ty: &TypeExpr, module: &str, names: 
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
         | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner)
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Regions(inner, _)
         | TypeExprKind::Quantified(_, inner)
@@ -537,7 +540,8 @@ fn extract_expanded_shape(
         | TypeExprKind::Quantified(_, inner)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
-        | TypeExprKind::Pure(inner) => {
+        | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner) => {
             extract_expanded_shape(inner, resolved_ty, module, names, const_params)
         }
         TypeExprKind::Reference(inner, _) => {
@@ -701,7 +705,8 @@ fn expr_has_refinement(ty: &TypeExpr) -> bool {
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
-        | TypeExprKind::Pure(inner) => expr_has_refinement(inner),
+        | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner) => expr_has_refinement(inner),
         TypeExprKind::FixedArray(elem, _) => expr_has_refinement(elem),
         TypeExprKind::Tuple(items) => items.iter().any(expr_has_refinement),
         TypeExprKind::AnonymousUnion(items) => items.iter().any(expr_has_refinement),
@@ -1207,7 +1212,7 @@ pub(super) fn declare_newtype_methods(
                         visibility: reg.decl.visibility,
                         exported: false,
                         constant: is_const,
-                        pure: true,
+                        purity: crate::syntax::FnPurity::Pure,
                         parameters: params,
                         result,
                         constraints: Vec::new(),
@@ -1476,7 +1481,7 @@ pub(super) fn declare_newtype_methods(
                         visibility: alias.visibility,
                         exported: false,
                         constant: const_ok,
-                        pure: true,
+                        purity: crate::syntax::FnPurity::Pure,
                         parameters: vec![own_param],
                         result: maybe_base_expr,
                         constraints: Vec::new(),
@@ -1949,7 +1954,7 @@ impl Eraser<'_> {
                 let new_params = FunctionParameters {
                     types: params.types.iter().map(|t| self.ty(t)).collect(),
                     conventions: params.conventions.clone(),
-                    pure: params.pure,
+                    purity: params.purity,
                 };
                 Type::Function(
                     std::sync::Arc::new(new_params),

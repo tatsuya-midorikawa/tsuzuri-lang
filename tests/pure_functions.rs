@@ -30,10 +30,14 @@ fn parses_pure_def_as_a_modifier_and_keeps_pure_as_an_identifier() {
          def pure :: i64 -> i64 = \\pure -> pure + 1\n",
     )
     .unwrap();
-    assert!(program.functions[..5].iter().all(|function| function.pure));
+    assert!(
+        program.functions[..5]
+            .iter()
+            .all(|function| function.purity.is_pure())
+    );
     assert!(program.functions[1].exported);
     assert_eq!(program.functions[2].visibility, Visibility::Private);
-    assert!(!program.functions[5].pure);
+    assert!(!program.functions[5].purity.is_pure());
     accepted(
         "record P { pure: i64 }\ndef pure :: i64 -> i64 = \\pure -> { let p = P { pure: pure }; p.pure }\n",
     );
@@ -606,7 +610,7 @@ fn explicit_standard_library_pure_contracts_are_checked_without_narrowing_callba
     for function in ["advance", "pcg", "pcg_next_u32", "pcg_next_u64"] {
         assert!(
             module.functions.iter().any(|item| {
-                item.module == "Random" && item.name == function && item.origin.pure
+                item.module == "Random" && item.name == function && item.origin.purity.is_pure()
             }),
             "Random.{function}"
         );
@@ -633,7 +637,8 @@ fn explicit_standard_library_pure_contracts_are_checked_without_narrowing_callba
                 .iter()
                 .find(|function| function.name.text == name)
                 .unwrap()
-                .pure
+                .purity
+                .is_pure()
         );
     }
     accepted(
@@ -650,7 +655,7 @@ fn generic_pure_specializations_preserve_contracts_and_plain_data_obligations() 
          export def answer :: i64 = length [\"a\", \"bc\"] + (identity \"hello\").length + plus 20 15\n",
     );
     assert!(module.functions.iter().any(|function| {
-        function.origin.pure
+        function.origin.purity.is_pure()
             && function.name.starts_with("identity.$mono.")
             && function.signature.parameters == [Type::String]
     }));
@@ -881,7 +886,7 @@ fn pure_defs_reach_no_effectful_runtime_symbol() {
         let mut pending = module
             .functions
             .iter()
-            .filter(|function| function.origin.pure)
+            .filter(|function| function.origin.purity.is_pure())
             .map(|function| format!("tz.fn.{}", function.qualified_name()))
             .collect::<Vec<_>>();
         let mut visited = BTreeSet::new();

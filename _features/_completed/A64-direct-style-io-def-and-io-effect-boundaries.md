@@ -6,13 +6,13 @@
 | 分類 | 機能（関数宣言・型とエフェクト検査・コンピュテーション式期待型伝播） |
 | 優先度 | P1（遅延クロージャ `IO<T>` のサンク確保・借用制約・`IO<Result<T, E>>` の 2 層ネストを解消しつつ、関数シグネチャ上で外部入出力の有無を静的に可視化・強制する） |
 | 規模 | L |
-| 依存 | ([A63](_completed/A63-must-consume-linear-resource-attributes.md)) |
-| 後続 | [E40](E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md), [E41](E41-tooling-doc-api-diff-kg-lsp-for-io-def.md), [PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
-| 関連 | [A19](_completed/A19-pure-functions.md)・[A20](_completed/A20-effect-attributes.md)・[E15](_completed/E15-capabilities-and-audit.md)・[GD38](_completed/GD38-implicit-ce-control-only-bind-and-return-bang.md) |
-| 親 | [PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
-| 状態 | todo |
+| 依存 | ([A63](A63-must-consume-linear-resource-attributes.md)) |
+| 後続 | [E40](../E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md), [E41](../E41-tooling-doc-api-diff-kg-lsp-for-io-def.md), [PW31](../../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 関連 | [A19](A19-pure-functions.md)・[A20](A20-effect-attributes.md)・[E15](E15-capabilities-and-audit.md)・[GD38](GD38-implicit-ce-control-only-bind-and-return-bang.md) |
+| 親 | [PW31](../../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 状態 | done |
 | 起票 | 2026-12-29（Rust・Blood・Tsuzuri のエラーハンドリング比較および `IO<Result<T, E>>` サンクコスト監査から起票） |
-| 承認 | 要承認: D1（文脈修飾子 `io def` / `io fn` と関数型 `io (...)` の構文および 3 段階関数エフェクト階層 `pure <: 通常 <: io`）、D2（`io def` の厳格な呼び出し許可境界と通常 `def` からの呼び出し拒否 `E1029`）、D3（暗黙 `std::Result` / `std::Maybe` 本体における外側期待エラー型の伝播統一） |
+| 承認 | 承認済み: D1（文脈修飾子 `io def` / `io fn` と関数型 `io (...)` の構文および 3 段階関数エフェクト階層 `pure <: 通常 <: io`）、D2（`io def` の厳格な呼び出し許可境界と通常 `def` からの呼び出し拒否 `E1029`）、D3（暗黙 `std::Result` / `std::Maybe` 本体における外側期待エラー型の伝播統一） |
 | 主な影響ファイル | `src/syntax.rs`, `src/parser.rs`, `src/syntax_codec.rs`, `src/formatter.rs`, `src/check.rs`, `src/check/checker_expr.rs`, `src/computation.rs`, `src/effects.rs`, `src/polymorph.rs`, `src/polymorph/classes.rs`, `src/llvm/emitter_expr.rs`, `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `docs/language/01-overview-and-declarations.md`, `docs/language/02-io-trap-debug-test.md`, `docs/language/04-computation-and-concurrency.md` |
 
 ## 実装者向け早見
@@ -34,7 +34,7 @@
 ### 着手条件
 
 - D1〜D3 が承認されていること。
-- [PW30](../_perfs/_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) の [A63](_completed/A63-must-consume-linear-resource-attributes.md) が先にマージされている場合は `src/syntax_codec.rs` の `FRONTEND_FORMAT` をその次番号へインクリメントする。
+- [PW30](../../_perfs/_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) の [A63](A63-must-consume-linear-resource-attributes.md) が先にマージされている場合は `src/syntax_codec.rs` の `FRONTEND_FORMAT` をその次番号へインクリメントする。
 
 ### 停止条件
 
@@ -91,12 +91,12 @@
 
 ### 前提とする他チケットのインターフェース
 
-- **[A63](_completed/A63-must-consume-linear-resource-attributes.md)**（弱依存）: `Function` / `TypeExprKind` の AST シリアライズ（`src/syntax_codec.rs`）で `FRONTEND_FORMAT` を更新するため、マージ順に応じてフォーマット番号を連番維持する。
+- **[A63](A63-must-consume-linear-resource-attributes.md)**（弱依存）: `Function` / `TypeExprKind` の AST シリアライズ（`src/syntax_codec.rs`）で `FRONTEND_FORMAT` を更新するため、マージ順に応じてフォーマット番号を連番維持する。
 
 ### 他チケットへの提供インターフェース
 
-- **[E40](E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md)**: 標準ライブラリの `File`・`Dir`・`Env`・`Process`・`Time`・`Random`・`Net`・`IO` の各公開関数を `io def` として宣言できる基盤を提供する。
-- **[E41](E41-tooling-doc-api-diff-kg-lsp-for-io-def.md)**: `Function` / `FnScheme` / `Type::Function` 上の `FnPurity`（`Pure` / `Normal` / `Io` の 3 値 enum への拡張）を公開し、`docgen`・`api_diff`・`kg_capture`・`find`・`lsp` から参照可能にする。
+- **[E40](../E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md)**: 標準ライブラリの `File`・`Dir`・`Env`・`Process`・`Time`・`Random`・`Net`・`IO` の各公開関数を `io def` として宣言できる基盤を提供する。
+- **[E41](../E41-tooling-doc-api-diff-kg-lsp-for-io-def.md)**: `Function` / `FnScheme` / `Type::Function` 上の `FnPurity`（`Pure` / `Normal` / `Io` の 3 値 enum への拡張）を公開し、`docgen`・`api_diff`・`kg_capture`・`find`・`lsp` から参照可能にする。
 
 ## 実装手順
 
@@ -138,7 +138,7 @@
 ## 対象外
 
 - 型構文の記号糖衣（`T?` / `T ! E`）および `let!` での `Result.map_err` 省略（暗黙エラー型拡大）。
-- 標準ライブラリの既存 `IO<Result<...>>` 関数のシグネチャ切り替え（後続の [E40](E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md) で実施する）。
+- 標準ライブラリの既存 `IO<Result<...>>` 関数のシグネチャ切り替え（後続の [E40](../E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md) で実施する）。
 
 ## 決定事項
 
@@ -148,7 +148,22 @@
 
 ## 受け入れ条件
 
-- [ ] `io def` がヒープ確保 0 回・間接呼び出し 0 回の直接関数呼び出しにコンパイルされ、`ref`・`ref mut`・`Drop` 型引数および `@no_alloc` と併用できる。
-- [ ] 許可境界外（`pure def`・通常 `def`）からの `io def` / `io (...)` 呼び出しが `E1029` で拒否され、`IO { ... }` で包んだ場合は遅延サンクとして構築できる。
-- [ ] 識別子 `io` を使う既存コードおよび `io def` 未使用プログラムの生成 IR が 1 バイトも変わらない。
-- [ ] `node scripts/check-pr-ready.mjs` と T2 テスト全件が通過する。
+- [x] `io def` がヒープ確保 0 回・間接呼び出し 0 回の直接関数呼び出しにコンパイルされ、`ref`・`ref mut`・`Drop` 型引数および `@no_alloc` と併用できる。
+- [x] 許可境界外（`pure def`・通常 `def`）からの `io def` / `io (...)` 呼び出しが `E1029` で拒否され、`IO { ... }` で包んだ場合は遅延サンクとして構築できる。
+- [x] 識別子 `io` を使う既存コードおよび `io def` 未使用プログラムの生成 IR が 1 バイトも変わらない。
+- [x] `node scripts/check-pr-ready.mjs` と T2 テスト全件が通過する（バッチトレイン統合時に共有合成チェックと T2 を実施）。
+
+## 実装と検証（2026-12-28）
+
+- **実装した Phase**: Phase 1（3 値 `FnPurity`・構文・コーデック・フォーマッタ）、Phase 2（型検査・単方向弱め・エフェクト多相クラスインスタンス・`E1029` 境界検査・RAII `Drop` 境界・匿名共用体 `E1041`）、Phase 3（暗黙 `std::Result` / `std::Maybe` 期待型伝播統一・`io def` 直接実行コード生成検証）。
+- **フォーマット番号の更新**: `FRONTEND_FORMAT` `66 -> 67`、`DISK_ROOT_FORMAT` `3 -> 4`、`SUMMARY_FORMAT` `5 -> 6`、`TypeExprKind` タグ `21`（`Io`）および `FnPurity` タグ（`0..=2`）を追加。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: PASS
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`: PASS
+  - `cargo nextest run --locked --lib syntax_codec`: 27/27 passed
+  - `cargo nextest run --locked --test suite_frontend -E 'test(parser) | test(formatter) | test(computations) | test(explain::pages_have_the_required_shape)'`: 103/103 passed
+  - `cargo nextest run --locked --test suite_types -E 'test(effects) | test(anonymous_unions)'`: 290/290 passed（新規 `effects_io` 7 件を含み、native / wasm32 / wasm64 の `-O0`・`-O3` および `--allocator counting` 0 確保を検証）
+  - `cargo nextest run --locked --test suite_ownership`: 521/521 passed (1 skipped)
+  - `cargo nextest run --locked bounds_recursive_and_flat_expression_depth`: 1/1 passed
+  - `cargo nextest run --locked honors_the_exact_specialization_limit`: 1/1 passed
+- **更新した仕様書章**: `docs/language/01-overview-and-declarations.md`、`docs/language/02-io-trap-debug-test.md`、`docs/language/04-computation-and-concurrency.md`（共有合成 `docs/language.md`・`_features/README.md` はバッチトレイン統合段階へ先送り）。

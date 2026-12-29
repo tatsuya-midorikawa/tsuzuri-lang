@@ -1625,7 +1625,7 @@ pub fn analyze_with_limits(
         }
         let counts = declared.entry(source.package.clone()).or_default();
         counts.functions += 1;
-        counts.pure += usize::from(origin.pure);
+        counts.pure += usize::from(origin.purity.is_pure());
         for (index, kind) in crate::syntax::EffectKind::ALL.into_iter().enumerate() {
             counts.asserted[index] += usize::from(origin.asserts.contains(kind));
         }

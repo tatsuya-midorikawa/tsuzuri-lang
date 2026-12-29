@@ -386,7 +386,7 @@ fn seeded_functions_are_pure_and_need_no_capability() {
         {
             continue;
         }
-        assert_eq!(function.pure, name != "pcg64_from_os", "{name}");
+        assert_eq!(function.purity.is_pure(), name != "pcg64_from_os", "{name}");
         checked += 1;
     }
     assert_eq!(checked, 23);
@@ -938,7 +938,7 @@ fn random_tensor_generators_are_pure() {
             continue;
         }
         assert_eq!(
-            function.pure,
+            function.purity.is_pure(),
             function.name.text != "shuffle_axis",
             "{}",
             function.name.text

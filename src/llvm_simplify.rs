@@ -3740,7 +3740,7 @@ fn fn_type_after(func: &CheckedFunction, bound: usize) -> Type {
             std::sync::Arc::new(FunctionParameters {
                 types: remaining.to_vec(),
                 conventions: Box::default(),
-                pure: false,
+                purity: crate::syntax::FnPurity::Normal,
             }),
             std::sync::Arc::new(func.signature.result.clone()),
         )

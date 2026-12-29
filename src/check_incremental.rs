@@ -339,7 +339,8 @@ fn type_expr_has_refinement(ty: &crate::syntax::TypeExpr) -> bool {
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
-        | TypeExprKind::Pure(inner) => type_expr_has_refinement(inner),
+        | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner) => type_expr_has_refinement(inner),
         TypeExprKind::FixedArray(elem, _) => type_expr_has_refinement(elem),
         TypeExprKind::Tuple(items) => items.iter().any(type_expr_has_refinement),
         TypeExprKind::AnonymousUnion(items) => items.iter().any(type_expr_has_refinement),
@@ -714,8 +715,8 @@ fn param_names_only_iface_match(
         if !user_renamed {
             continue;
         }
-        if nf.pure
-            || of.pure
+        if !nf.purity.is_normal()
+            || !of.purity.is_normal()
             || nf.constant
             || of.constant
             || !nf.regions.is_empty()
@@ -1120,7 +1121,7 @@ fn note_snapshot_counts(snap: &mut ResidentSnapshot) {
     if snap
         .abstract_fns
         .iter()
-        .any(|f| f.origin.pure || f.origin.pure_values || !f.contracts.is_empty())
+        .any(|f| !f.origin.purity.is_normal() || f.origin.pure_values || !f.contracts.is_empty())
     {
         let mut full_abstract = CheckedModule {
             records: std::mem::take(&mut snap.final_module.records),
@@ -1131,7 +1132,7 @@ fn note_snapshot_counts(snap: &mut ResidentSnapshot) {
         if full_abstract
             .functions
             .iter()
-            .any(|f| f.origin.pure || f.origin.pure_values)
+            .any(|f| f.origin.purity.is_pure() || f.origin.pure_values)
         {
             let _ = pure_rules::validate_templates(&full_abstract);
         }
@@ -1150,7 +1151,7 @@ fn note_snapshot_counts(snap: &mut ResidentSnapshot) {
         .final_module
         .functions
         .iter()
-        .any(|f| f.origin.pure || f.origin.pure_values)
+        .any(|f| f.origin.purity.is_pure() || f.origin.pure_values)
     {
         let _ = pure_rules::validate(&snap.final_module);
     }
@@ -1283,7 +1284,7 @@ fn update_in_place(
                     visibility: Visibility::Private,
                     exported: false,
                     constant: false,
-                    pure: false,
+                    purity: crate::syntax::FnPurity::Normal,
                     parameters: Vec::new(),
                     result: TypeExpr {
                         kind: TypeExprKind::Named("unit".into()),
@@ -1508,7 +1509,7 @@ fn update_in_place(
             && (!full_abstract
                 .functions
                 .iter()
-                .any(|f| f.origin.pure || f.origin.pure_values)
+                .any(|f| !f.origin.purity.is_normal() || f.origin.pure_values)
                 || pure_rules::validate_templates(&full_abstract).is_empty())
             && (!full_abstract
                 .functions

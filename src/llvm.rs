@@ -8250,11 +8250,16 @@ fn canonical_type(ty: &Type, module: &CheckedModule) -> String {
         Type::List(element) => format!("list[{}]", canonical_type(element, module)),
         Type::Vec(element) => format!("vec[{}]", canonical_type(element, module)),
         Type::Tuple(elements) => format!("tuple[{}]", list(elements)),
-        // Purity is part of the type (A29): a pure function type is `pure.fn[...]`, and no other
-        // spelling starts with `pure.`. The parameter conventions are not (`codegen_identity`).
+        // Purity is part of the type (A29, A64): a pure function type is `pure.fn[...]`, an io
+        // function type is `io.fn[...]`, and no other spelling starts with `pure.` or `io.`.
+        // The parameter conventions are not (`codegen_identity`).
         Type::Function(parameters, result) => format!(
             "{}[{}->{}]",
-            if parameters.pure { "pure.fn" } else { "fn" },
+            match parameters.purity {
+                crate::syntax::FnPurity::Pure => "pure.fn",
+                crate::syntax::FnPurity::Normal => "fn",
+                crate::syntax::FnPurity::Io => "io.fn",
+            },
             list(parameters),
             canonical_type(result, module)
         ),
@@ -9112,10 +9117,17 @@ fn cmp_type_stable(left: &Type, right: &Type, module: &CheckedModule) -> std::cm
             cmp_type_stable(a, b, module).then_with(|| am.cmp(bm))
         }
         (Type::Tuple(a), Type::Tuple(b)) => cmp_slice(a, b),
-        (Type::Function(ap, ar), Type::Function(bp, br)) => cmp_slice(&ap.types, &bp.types)
-            .then_with(|| ap.conventions.cmp(&bp.conventions))
-            .then_with(|| ap.pure.cmp(&bp.pure))
-            .then_with(|| cmp_type_stable(ar, br, module)),
+        (Type::Function(ap, ar), Type::Function(bp, br)) => {
+            let rank = |p: crate::syntax::FnPurity| match p {
+                crate::syntax::FnPurity::Normal => 0u8,
+                crate::syntax::FnPurity::Pure => 1u8,
+                crate::syntax::FnPurity::Io => 2u8,
+            };
+            cmp_slice(&ap.types, &bp.types)
+                .then_with(|| ap.conventions.cmp(&bp.conventions))
+                .then_with(|| rank(ap.purity).cmp(&rank(bp.purity)))
+                .then_with(|| cmp_type_stable(ar, br, module))
+        }
         _ => left.cmp(right),
     }
 }

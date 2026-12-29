@@ -133,7 +133,9 @@ pub(super) fn validate(module: &CheckedModule) -> Vec<Diagnostic> {
             {
                 (*id, 0, false)
             }
-            TypedExprKind::Function(FunctionRef::User(id)) if module.functions[*id].origin.pure => {
+            TypedExprKind::Function(FunctionRef::User(id))
+                if module.functions[*id].origin.purity.is_pure() =>
+            {
                 (*id, 0, true)
             }
             _ => {

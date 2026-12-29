@@ -273,7 +273,7 @@ impl<'a> Checker<'a> {
                     (
                         local.name.clone(),
                         inner.display(&self.types),
-                        function.pure,
+                        function.purity.is_pure(),
                     ),
                 );
                 if self.types.reaches(inner, |part| {
@@ -891,10 +891,13 @@ impl<'a> Checker<'a> {
             {
                 value = self.callback_adapter(value, &target)?;
             }
-            if value.ty.function_purity() == Some(true) && expected.function_purity() == Some(false)
+            if let (Some(actual_p), Some(expected_p)) = (
+                value.ty.function_purity(),
+                self.inference.resolve(expected).function_purity(),
+            ) && actual_p < expected_p
             {
                 let mut ty = value.ty.clone();
-                ty.set_function_purity(false);
+                ty.set_function_purity(expected_p);
                 value = TypedExpr {
                     span,
                     kind: TypedExprKind::Cast(Box::new(value)),
@@ -1591,10 +1594,12 @@ impl<'a> Checker<'a> {
         } = tail;
         if let Some(hint) = early_hint {
             let mut actual = result.clone();
-            if actual.function_purity() == Some(true)
-                && self.inference.resolve(hint).function_purity() == Some(false)
+            if let (Some(actual_p), Some(expected_p)) = (
+                actual.function_purity(),
+                self.inference.resolve(hint).function_purity(),
+            ) && actual_p < expected_p
             {
-                actual.set_function_purity(false);
+                actual.set_function_purity(expected_p);
             }
             self.same(&actual, hint, expression.span).map_err(|error| {
                 self.partial_application(error, &callee.ty, arguments.len(), &result, hint)
@@ -6362,7 +6367,8 @@ impl<'a> Checker<'a> {
                 self.temporary_argument(expression, expected)
             }
             ExprKind::Lambda(..)
-                if self.shared_reference(expected) && expected.function_purity() == Some(true) =>
+                if self.shared_reference(expected)
+                    && expected.function_purity() == Some(FnPurity::Pure) =>
             {
                 self.temporary_argument(expression, expected)
             }
@@ -6487,7 +6493,7 @@ impl<'a> Checker<'a> {
             Type::Reference(inner, false) => inner.as_ref(),
             other => other,
         };
-        if fn_ty.function_purity() == Some(true) {
+        if fn_ty.function_purity() == Some(FnPurity::Pure) {
             return false;
         }
         match &callee.kind {
@@ -10894,20 +10900,25 @@ impl<'a> Checker<'a> {
         else {
             return Ok(value);
         };
-        if actual == expected || !expected {
+        if actual == expected || !expected.is_pure() {
             return Ok(value);
         }
-        if expected
-            && !matches!(
-                value.kind,
-                TypedExprKind::Function(_)
-                    | TypedExprKind::GenericFunction(..)
-                    | TypedExprKind::Lambda(..)
-                    | TypedExprKind::Closure(..)
-                    | TypedExprKind::Method(..)
-                    | TypedExprKind::TypeFunction(..)
-            )
-        {
+        if actual.is_io() {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ImpureCallbackForPureContract,
+                "an io function cannot satisfy a pure function contract",
+                value.span,
+            ));
+        }
+        if !matches!(
+            value.kind,
+            TypedExprKind::Function(_)
+                | TypedExprKind::GenericFunction(..)
+                | TypedExprKind::Lambda(..)
+                | TypedExprKind::Closure(..)
+                | TypedExprKind::Method(..)
+                | TypedExprKind::TypeFunction(..)
+        ) {
             return Err(Diagnostic::of(
                 DiagnosticKind::ImpureCallbackForPureContract,
                 "an unknown ordinary callback cannot satisfy a pure function contract; pass a pure callback or a closed function",

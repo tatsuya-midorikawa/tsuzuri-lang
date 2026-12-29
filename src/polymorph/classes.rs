@@ -886,7 +886,7 @@ impl Classes {
                                 .map(|ty| {
                                     if let TypeExprKind::Mut(inner) = &ty.kind {
                                         reads.push(false);
-                                        if method.pure {
+                                        if method.purity.is_pure() {
                                             return Err(Diagnostic::of(DiagnosticKind::PureMethodMutableReference, "a pure class method cannot take a mutable reference", ty.span));
                                         }
                                         if !names.borrowing_modules.contains(module) {
@@ -908,7 +908,7 @@ impl Classes {
                                         _ => ty,
                                     };
                                     let resolved = resolve_type_with_kinds(expression, module, names, &kinds)?;
-                                    if method.pure {
+                                    if method.purity.is_pure() {
                                         pure_rules::check_parameter(&Parameter {
                                             name: method.name.clone(),
                                             mutable: false,
@@ -917,7 +917,7 @@ impl Classes {
                                             bits: None,
                                         }, &resolved, owned, types)?;
                                     }
-                                    let read = method.pure && pure_rules::borrow_parameter(&resolved, owned, types);
+                                    let read = method.purity.is_pure() && pure_rules::borrow_parameter(&resolved, owned, types);
                                     reads.push(read);
                                     Ok(if read { Type::Reference(Box::new(resolved), false) } else { resolved })
                                 })
@@ -950,7 +950,7 @@ impl Classes {
                                 .map(|ty| matches!(ty.kind, TypeExprKind::Mut(_)))
                                 .collect(),
                             reads: reads.into(),
-                            pure: method.pure,
+                            purity: method.purity,
                         });
                     }
                     if methods.is_empty() {
@@ -1581,6 +1581,7 @@ impl Classes {
             | TypeExprKind::Own(ty)
             | TypeExprKind::Mut(ty)
             | TypeExprKind::Pure(ty)
+            | TypeExprKind::Io(ty)
             | TypeExprKind::Reference(ty, _)
             | TypeExprKind::Regions(ty, _)
             | TypeExprKind::Quantified(_, ty) => {
@@ -1727,7 +1728,7 @@ impl Classes {
                     depth: 2,
                 };
                 let definition = Definition {
-                    pure: false,
+                    purity: FnPurity::Normal,
                     name: ident(method.name.clone()),
                     recursion: Some(method.name.clone()),
                     parameters: params
@@ -1865,7 +1866,7 @@ impl Classes {
                         7,
                     );
                     let definition = Definition {
-                        pure: false,
+                        purity: FnPurity::Normal,
                         name: ident("__order".into()),
                         recursion: Some("__order".into()),
                         parameters: vec![
@@ -1919,7 +1920,7 @@ impl Classes {
                         3,
                     );
                     let definition = Definition {
-                        pure: false,
+                        purity: FnPurity::Normal,
                         name: ident("__display_into".into()),
                         recursion: Some("__display_into".into()),
                         parameters: vec![
@@ -2046,7 +2047,7 @@ impl Classes {
                     3,
                 );
                 let definition = Definition {
-                    pure: false,
+                    purity: FnPurity::Normal,
                     name: ident("__step".into()),
                     recursion: None,
                     parameters: vec![(ident("$self".into()), false)],
@@ -2571,7 +2572,7 @@ impl Classes {
                             .as_ref()
                             .map_or(1, |signature| signature.parameters.len());
                         Definition {
-                            pure: false,
+                            purity: FnPurity::Normal,
                             name: generated(method.name.clone()),
                             recursion: None,
                             parameters: (0..arity)

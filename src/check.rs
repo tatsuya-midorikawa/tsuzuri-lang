@@ -263,7 +263,7 @@ pub enum ParameterConvention {
 pub struct FunctionParameters {
     pub types: Vec<Type>,
     pub conventions: Box<[ParameterConvention]>,
-    pub pure: bool,
+    pub purity: FnPurity,
 }
 
 impl std::ops::Deref for FunctionParameters {
@@ -411,7 +411,7 @@ impl Type {
                     std::sync::Arc::new(FunctionParameters {
                         types: flat,
                         conventions: Box::default(),
-                        pure: false,
+                        purity: FnPurity::Normal,
                     }),
                     result,
                 )
@@ -472,21 +472,21 @@ impl Type {
     }
 
     pub fn function(parameters: Vec<Type>, result: Type) -> Self {
-        Self::function_with_conventions(parameters, result, Vec::new(), false)
+        Self::function_with_conventions(parameters, result, Vec::new(), FnPurity::Normal)
     }
 
-    pub(crate) fn function_purity(&self) -> Option<bool> {
+    pub(crate) fn function_purity(&self) -> Option<FnPurity> {
         match self {
-            Self::Function(parameters, _) => Some(parameters.pure),
+            Self::Function(parameters, _) => Some(parameters.purity),
             Self::Reference(inner, false) => inner.function_purity(),
             _ => None,
         }
     }
 
-    pub(crate) fn set_function_purity(&mut self, pure: bool) {
+    pub(crate) fn set_function_purity(&mut self, purity: FnPurity) {
         match self {
-            Self::Function(parameters, _) => std::sync::Arc::make_mut(parameters).pure = pure,
-            Self::Reference(inner, false) => inner.set_function_purity(pure),
+            Self::Function(parameters, _) => std::sync::Arc::make_mut(parameters).purity = purity,
+            Self::Reference(inner, false) => inner.set_function_purity(purity),
             _ => {}
         }
     }
@@ -495,7 +495,7 @@ impl Type {
         mut parameters: Vec<Type>,
         mut result: Type,
         mut conventions: Vec<ParameterConvention>,
-        pure: bool,
+        purity: FnPurity,
     ) -> Self {
         if conventions
             .iter()
@@ -503,8 +503,9 @@ impl Type {
         {
             conventions.clear();
         }
-        if !pure && !parameters.is_empty() {
-            while matches!(&result, Self::Function(more, _) if !more.is_empty() && !more.pure) {
+        if purity.is_normal() && !parameters.is_empty() {
+            while matches!(&result, Self::Function(more, _) if !more.is_empty() && more.purity.is_normal())
+            {
                 let Self::Function(more, tail) = result else {
                     unreachable!()
                 };
@@ -522,7 +523,7 @@ impl Type {
             std::sync::Arc::new(FunctionParameters {
                 types: parameters,
                 conventions: conventions.into_boxed_slice(),
-                pure,
+                purity,
             }),
             std::sync::Arc::new(result),
         )
@@ -542,7 +543,7 @@ impl Type {
                 parameters[count..].to_vec(),
                 (**result).clone(),
                 parameters.conventions.get(count..).unwrap_or(&[]).to_vec(),
-                parameters.pure,
+                parameters.purity,
             )
         }
     }
@@ -668,13 +669,14 @@ impl Type {
             }
             Self::Dyn(dyn_type) => dyn_type.display_classes(|key| names.class_display(key)),
             Self::Shared(value, kind) => format!("{}<{}>", kind.name(), value.display_with(names)),
-            Self::Function(parameters, _) if parameters.pure => {
+            Self::Function(parameters, _) if !parameters.purity.is_normal() => {
+                let keyword = parameters.purity.keyword().unwrap();
                 let mut ordinary = self.clone();
                 let Self::Function(parameters, _) = &mut ordinary else {
                     unreachable!()
                 };
-                std::sync::Arc::make_mut(parameters).pure = false;
-                format!("pure ({})", ordinary.display_with(names))
+                std::sync::Arc::make_mut(parameters).purity = FnPurity::Normal;
+                format!("{keyword} ({})", ordinary.display_with(names))
             }
             Self::Function(parameters, result) if parameters.is_empty() => {
                 format!("fn() -> {}", result.display_with(names))
@@ -3265,8 +3267,13 @@ pub struct FunctionOrigin {
     pub inline: Option<crate::syntax::InlineHint>,
     /// F18: `@cold` hint on the declaration.
     pub cold: bool,
-    pub pure: bool,
+    pub purity: FnPurity,
     pub pure_values: bool,
+    /// A64: whether this function is an RAII `Drop::drop` destructor implementation.
+    pub(crate) is_drop_method: bool,
+    /// A64: whether this function is a monomorphic specialization of a `Normal` class-constrained
+    /// generic function (so concrete `io fn` class instances propagate `Io` to its caller).
+    pub(crate) effect_polymorphic: bool,
     /// The effect attributes of the declaration (A20). Generated helpers have none.
     pub asserts: Asserts,
     /// The `@trusted` mark of an extern function (E15): `None` without one, else the bits of its
@@ -3324,8 +3331,10 @@ impl FunctionOrigin {
             cpu: 0,
             inline: None,
             cold: false,
-            pure: false,
+            purity: FnPurity::Normal,
             pure_values: false,
+            is_drop_method: false,
+            effect_polymorphic: false,
             asserts: Asserts(0),
             trusted: None,
             index_method: None,
@@ -3345,7 +3354,9 @@ impl FunctionOrigin {
             cpu: 0,
             inline: None,
             cold: false,
-            pure: false,
+            purity: FnPurity::Normal,
+            is_drop_method: false,
+            effect_polymorphic: false,
             asserts: Asserts(0),
             trusted: None,
             index_method: None,
@@ -6070,7 +6081,7 @@ fn bench_function(bench: &crate::syntax::BenchDecl, index: usize) -> FunctionDec
         visibility: Visibility::Private,
         exported: false,
         constant: false,
-        pure: false,
+        purity: FnPurity::Normal,
         parameters: vec![Parameter {
             name: named("$iterations"),
             ty: i64_type(),
@@ -6318,6 +6329,7 @@ fn validate_public_type(
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
         | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner)
         | TypeExprKind::Quantified(_, inner)
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Array(inner)
@@ -7151,7 +7163,7 @@ fn check_modules_collect(
                     visibility: constant.visibility,
                     exported: false,
                     constant: false,
-                    pure: false,
+                    purity: FnPurity::Normal,
                     parameters: Vec::new(),
                     result: constant.ty.clone(),
                     constraints: Vec::new(),
@@ -7401,7 +7413,7 @@ fn check_modules_collect(
                     visibility: external.visibility,
                     exported: false,
                     constant: false,
-                    pure: false,
+                    purity: FnPurity::Normal,
                     parameters: external
                         .parameters
                         .iter()
@@ -7467,7 +7479,7 @@ fn check_modules_collect(
                     visibility: Visibility::Private,
                     exported: false,
                     constant: false,
-                    pure: false,
+                    purity: FnPurity::Normal,
                     parameters: Vec::new(),
                     result: TypeExpr {
                         kind: TypeExprKind::Named("unit".into()),
@@ -7875,7 +7887,7 @@ fn check_modules_collect(
         if diagnostics.is_full() {
             break;
         }
-        if function.pure
+        if !function.purity.is_normal()
             || function.constant
             || !matches!(&function.body.kind, ExprKind::Lambda(..))
         {
@@ -7924,7 +7936,7 @@ fn check_modules_collect(
                         }
                     };
                 }
-                TypeExprKind::Pure(_) => {
+                TypeExprKind::Pure(_) | TypeExprKind::Io(_) => {
                     stopped_on_pure = true;
                     break;
                 }
@@ -8483,7 +8495,7 @@ fn check_modules_collect(
         if function.constant {
             names.const_functions.insert(id);
         }
-        if function.pure {
+        if function.purity.is_pure() {
             names.pure_functions.insert(id);
         }
         let opt_in_std =
@@ -8566,7 +8578,7 @@ fn check_modules_collect(
                 .is_some_and(|edition| edition.borrows_parameters())
                 && !external_functions.contains_key(&id)
                 && !names.const_functions.contains(&id)
-                && !function.pure
+                && !function.purity.is_pure()
                 && !function.name.text.starts_with("$instance.")
                 && !(entry_module == Some(module.as_str()) && function.name.text == "main");
             let kinds = classes.constraint_kinds(&function.constraints, module, &names)?;
@@ -8602,7 +8614,7 @@ fn check_modules_collect(
                 let ty = resolve_type_with_kinds(&expression, module, &names, &kinds)?;
                 validate_size(&ty, &types, parameter.ty.span)?;
                 let owned = matches!(parameter.ty.kind, TypeExprKind::Own(_));
-                if function.pure {
+                if function.purity.is_pure() {
                     pure_rules::check_parameter(parameter, &ty, owned, &types)?;
                 }
                 let read = (borrow_defaults
@@ -8613,7 +8625,8 @@ fn check_modules_collect(
                     )
                     && !regions::has_regions(&parameter.ty)
                     && read_by_default(&ty, &types))
-                    || (function.pure && pure_rules::borrow_parameter(&ty, owned, &types));
+                    || (function.purity.is_pure()
+                        && pure_rules::borrow_parameter(&ty, owned, &types));
                 let ty = if read || mutable {
                     Type::Reference(Box::new(ty), mutable)
                 } else {
@@ -9513,7 +9526,7 @@ fn check_modules_collect(
             };
             default_reads.insert(id, reads.clone());
             Ok(Scheme {
-                pure: function.pure,
+                purity: function.purity,
                 computation_builder: names.builders.contains_key(module)
                     && computation::is_builder_operation(&function.name.text),
                 signature,
@@ -10042,7 +10055,7 @@ fn check_modules_collect(
                         callback_contracts: Vec::new(),
                         region_slots: None,
                         origin: FunctionOrigin {
-                            pure: scheme.pure,
+                            purity: scheme.purity,
                             provenance: item.1.name.provenance,
                             ..FunctionOrigin::source(ModuleOrigin::User)
                         },
@@ -10861,6 +10874,7 @@ fn check_modules_collect(
     };
     validate_callbacks(&module)?;
     diagnostics.extend(pure_rules::validate_templates(&module));
+    diagnostics.extend(pure_rules::validate_io_templates(&module));
     diagnostics.extend(contracts::validate_templates(&module));
     names.flush_renamed(diagnostics).check()?;
     regions::validate_contract_calls(&module)?;
@@ -11063,7 +11077,7 @@ fn check_modules_collect(
     let disk_has_pure_or_contracts = (want_disk_record || disk_run.is_some())
         && module.functions.iter().any(|f| {
             f.origin.module == ModuleOrigin::User
-                && (f.origin.pure || f.origin.pure_values || !f.contracts.is_empty())
+                && (!f.origin.purity.is_normal() || f.origin.pure_values || !f.contracts.is_empty())
         });
     let disk_has_refinements = (want_disk_record || disk_run.is_some())
         && (names
@@ -11279,6 +11293,7 @@ fn check_modules_collect(
         diagnostics.push(error);
     }
     diagnostics.extend(pure_rules::validate(&module));
+    diagnostics.extend(pure_rules::validate_io(&module));
     diagnostics.extend(contracts::validate_purity(&module));
     diagnostics.extend(contracts::validate_writes(&module));
     if let Err(error) = validate_cpu_functions(&module) {
@@ -11704,8 +11719,10 @@ impl<'a> BodyCheckContext<'a> {
                     cold: self.cold_by_decl.contains(&id),
                     asserts: self.asserts_by_decl.get(&id).copied().unwrap_or_default(),
                     trusted: self.trusted_by_id.get(&id).copied(),
-                    pure: function.pure,
+                    purity: function.purity,
                     pure_values: checker.pure_values,
+                    is_drop_method: self.classes.is_drop_function(id),
+                    effect_polymorphic: false,
                     index_method: self.classes.index_method(id),
                     arithmetic_method: self.classes.arithmetic_method(id),
                     field_borrows: checker.read_conventions,
@@ -12912,7 +12929,7 @@ fn resolve_type_with_kinds(
                     parameters.iter().map(resolve).collect::<Result<_, _>>()?,
                     resolve(result)?,
                     Vec::new(),
-                    true,
+                    FnPurity::Pure,
                 )
             } else {
                 resolve(inner)?
@@ -12924,7 +12941,42 @@ fn resolve_type_with_kinds(
                     expression.span,
                 ));
             };
-            std::sync::Arc::make_mut(parameters).pure = true;
+            if parameters.purity.is_io() {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ConflictingFunctionEffectModifiers,
+                    "cannot combine 'pure' and 'io' on the same function type",
+                    expression.span,
+                ));
+            }
+            std::sync::Arc::make_mut(parameters).purity = FnPurity::Pure;
+            ty
+        }
+        TypeExprKind::Io(inner) => {
+            let mut ty = if let TypeExprKind::Function(parameters, result) = &inner.kind {
+                Type::function_with_conventions(
+                    parameters.iter().map(resolve).collect::<Result<_, _>>()?,
+                    resolve(result)?,
+                    Vec::new(),
+                    FnPurity::Io,
+                )
+            } else {
+                resolve(inner)?
+            };
+            let Type::Function(parameters, _) = &mut ty else {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::IoOnNonFunctionType,
+                    "'io' qualifies a function type; write 'io (T -> U)'",
+                    expression.span,
+                ));
+            };
+            if parameters.purity.is_pure() {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ConflictingFunctionEffectModifiers,
+                    "cannot combine 'pure' and 'io' on the same function type",
+                    expression.span,
+                ));
+            }
+            std::sync::Arc::make_mut(parameters).purity = FnPurity::Io;
             ty
         }
         TypeExprKind::ArrayView(_) => {
@@ -13479,6 +13531,9 @@ impl TypeAliasExpansion<'_> {
             TypeExprKind::Pure(inner) => {
                 TypeExprKind::Pure(Box::new(self.expand(inner, module, depth + 1)?))
             }
+            TypeExprKind::Io(inner) => {
+                TypeExprKind::Io(Box::new(self.expand(inner, module, depth + 1)?))
+            }
             TypeExprKind::Regions(inner, regions) => TypeExprKind::Regions(
                 Box::new(self.expand(inner, module, depth + 1)?),
                 regions.clone(),
@@ -13763,6 +13818,7 @@ impl TypeAliasExpansion<'_> {
             | TypeExprKind::Own(inner)
             | TypeExprKind::Mut(inner)
             | TypeExprKind::Pure(inner)
+            | TypeExprKind::Io(inner)
             | TypeExprKind::Quantified(_, inner)
             | TypeExprKind::Reference(inner, _)
             | TypeExprKind::Array(inner)
@@ -13837,6 +13893,7 @@ fn reject_expanded_field_constraints(
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
         | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner)
         | TypeExprKind::Quantified(_, inner)
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Array(inner)
@@ -14852,7 +14909,7 @@ impl Validation<'_> {
                 }
             }
             Type::Function(parameters, result) => {
-                if parameters.pure {
+                if parameters.purity.is_pure() {
                     pure_rules::check_function_type(ty, &self.layouts.types, span)?;
                 }
                 for parameter in parameters.iter() {

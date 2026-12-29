@@ -732,7 +732,8 @@ impl Program {
                 | TypeExprKind::Reference(inner, _)
                 | TypeExprKind::Own(inner)
                 | TypeExprKind::Mut(inner)
-                | TypeExprKind::Pure(inner) => in_type(inner),
+                | TypeExprKind::Pure(inner)
+                | TypeExprKind::Io(inner) => in_type(inner),
                 TypeExprKind::FixedArray(elem, len) => in_type(elem) || in_type(len),
                 TypeExprKind::Tuple(items) => items.iter().any(in_type),
                 TypeExprKind::Function(params, ret) => params.iter().any(in_type) || in_type(ret),
@@ -1674,6 +1675,44 @@ pub struct UnionCaseDecl {
     pub json: Option<JsonName>,
 }
 
+/// Function effect/purity level: `Pure < Normal < Io` (A19, A64).
+///
+/// Unidirectional weakening (`can_widen_to`) follows the order `Pure <= Normal <= Io`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FnPurity {
+    Pure,
+    #[default]
+    Normal,
+    Io,
+}
+
+impl FnPurity {
+    pub const fn is_pure(self) -> bool {
+        matches!(self, Self::Pure)
+    }
+
+    pub const fn is_normal(self) -> bool {
+        matches!(self, Self::Normal)
+    }
+
+    pub const fn is_io(self) -> bool {
+        matches!(self, Self::Io)
+    }
+
+    /// Whether a function value of this purity can be widened to `target` (`Pure <= Normal <= Io`).
+    pub const fn can_widen_to(self, target: Self) -> bool {
+        (self as u8) <= (target as u8)
+    }
+
+    pub const fn keyword(self) -> Option<&'static str> {
+        match self {
+            Self::Pure => Some("pure"),
+            Self::Normal => None,
+            Self::Io => Some("io"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FunctionDecl {
     pub doc: Option<Documentation>,
@@ -1686,7 +1725,7 @@ pub struct FunctionDecl {
     /// Declared `const def`: a const initializer may call it, and the compiler evaluates the call
     /// (D11). It is an ordinary function at run time.
     pub constant: bool,
-    pub pure: bool,
+    pub purity: FnPurity,
     pub parameters: Vec<Parameter>,
     pub result: TypeExpr,
     pub constraints: Vec<ConstraintExpr>,
@@ -1789,7 +1828,7 @@ pub struct SignatureDecl {
     pub exported: bool,
     /// Written `const def`, or an `and` signature that continues a `const def rec` group (D11).
     pub constant: bool,
-    pub pure: bool,
+    pub purity: FnPurity,
     pub parameters: Vec<TypeExpr>,
     pub result: TypeExpr,
     pub constraints: Vec<ConstraintExpr>,
@@ -2298,7 +2337,7 @@ impl ExternTypeDecl {
 #[derive(Clone, Debug)]
 pub struct Definition {
     pub name: Ident,
-    pub pure: bool,
+    pub purity: FnPurity,
     pub recursion: Option<String>,
     pub parameters: Vec<(Ident, bool)>,
     pub body: Expr,
@@ -2418,6 +2457,7 @@ pub enum TypeExprKind {
     Own(Box<TypeExpr>),
     Mut(Box<TypeExpr>),
     Pure(Box<TypeExpr>),
+    Io(Box<TypeExpr>),
     /// `dyn Shapes.Shape` or `dyn (Shape, Send)`: an owned value of some type with instances of
     /// the classes, dispatched at run time (A14). Boxed like `Apply` so `TypeExpr` does not grow.
     Dyn(Box<DynTypeExpr>),
