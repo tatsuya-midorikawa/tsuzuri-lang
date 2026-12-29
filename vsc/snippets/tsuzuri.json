@@ -54,6 +54,11 @@
     "body": ["pure def ${1:name} :: ${2:i64} -> ${3:i64} = \\\\${4:value} ->", "    $0"],
     "description": "Pure inline typed function"
   },
+  "IO function": {
+    "prefix": "iodef",
+    "body": ["io def ${1:name} :: ${2:string} -> ${3:unit} = \\\\${4:value} ->", "    $0"],
+    "description": "Direct-style I/O typed function"
+  },
   "Const function": {
     "prefix": "constdef",
     "body": ["const def ${1:name} :: ${2:i64} -> ${3:i64} = \\\\${4:value} ->", "    $0"],

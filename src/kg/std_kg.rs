@@ -5,6 +5,7 @@
 //! must not write (MCP), it is built in memory.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use super::build::current_stamp;
 use super::emit::emit;
@@ -120,6 +121,29 @@ pub fn memory() -> Option<KgData> {
     let files = files().ok()?;
     let manifest = Manifest::parse(std::str::from_utf8(files.get(MANIFEST)?).ok()?).ok()?;
     KgData::from_parts(&manifest, &files).ok()
+}
+
+/// Process-wide immutable standard library graph shared across read-only queries (`tsuzuri mcp`).
+static SHARED_STD_KG: OnceLock<Option<Arc<KgData>>> = OnceLock::new();
+
+/// The standard library's graph loaded once per process without writing to disk. Reads a fresh
+/// cached graph from `<cache>/kg-std/` only when its full compiler stamp, embedded stdlib source
+/// hash, and file digests verify via `KgData::open_fresh` + `read_all`, otherwise builds it once
+/// in memory.
+pub fn shared_readonly() -> Option<Arc<KgData>> {
+    SHARED_STD_KG
+        .get_or_init(|| {
+            let cached = cache_directory().and_then(|dir| {
+                let stamp = current_stamp().ok()?;
+                let hash = sources_hash();
+                let data = KgData::open_fresh(&dir, &hash, &stamp).ok()?;
+                data.read_all().ok()?;
+                Some(data)
+            });
+            let data = cached.or_else(memory)?;
+            Some(Arc::new(data))
+        })
+        .clone()
 }
 
 /// `<cache>/kg-std/`, or `None` without a cache.

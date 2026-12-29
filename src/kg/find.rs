@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::json::Object;
 use super::store::{KgData, KgView, Node};
@@ -544,6 +545,7 @@ fn const_param_positions(signature: &str) -> Vec<bool> {
 
 /// Knowledge-graph metadata shared while parsing queries and entries: which type parameters are
 /// `const`, and which names denote `const` declarations.
+#[derive(Clone, Debug, Default)]
 struct Schema {
     const_params: BTreeMap<String, Vec<bool>>,
     module_consts: BTreeMap<String, BTreeSet<String>>,
@@ -552,33 +554,25 @@ struct Schema {
 }
 
 impl Schema {
-    fn of(view: &KgView) -> Self {
+    fn from_data(data: &KgData, is_std: bool) -> Self {
         let mut const_params = BTreeMap::new();
         let mut module_consts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut all_const_names = BTreeSet::new();
         let mut const_ids = BTreeSet::new();
-        for (data, is_std) in [
-            view.project().map(|d| (d, false)),
-            view.std().map(|d| (d, true)),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            for node in &data.nodes {
-                if matches!(node.kind.as_str(), "record" | "union" | "alias" | "handle") {
-                    let flags = const_param_positions(&node.signature);
-                    if flags.iter().any(|is_const| *is_const) {
-                        const_params.insert(node.id.clone(), flags);
-                    }
-                } else if node.kind == "const" {
-                    module_consts
-                        .entry(node.module.clone())
-                        .or_default()
-                        .insert(node.name.clone());
-                    if !is_std || node.public {
-                        all_const_names.insert(last_segment(&node.id).to_owned());
-                        const_ids.insert(node.id.clone());
-                    }
+        for node in &data.nodes {
+            if matches!(node.kind.as_str(), "record" | "union" | "alias" | "handle") {
+                let flags = const_param_positions(&node.signature);
+                if flags.iter().any(|is_const| *is_const) {
+                    const_params.insert(node.id.clone(), flags);
+                }
+            } else if node.kind == "const" {
+                module_consts
+                    .entry(node.module.clone())
+                    .or_default()
+                    .insert(node.name.clone());
+                if !is_std || node.public {
+                    all_const_names.insert(last_segment(&node.id).to_owned());
+                    const_ids.insert(node.id.clone());
                 }
             }
         }
@@ -588,6 +582,25 @@ impl Schema {
             all_const_names,
             const_ids,
         }
+    }
+
+    fn merge(project: Option<&Self>, std: Option<&Self>) -> Self {
+        let mut out = std.cloned().unwrap_or_default();
+        if let Some(project) = project {
+            for (k, v) in &project.const_params {
+                out.const_params.insert(k.clone(), v.clone());
+            }
+            for (m, names) in &project.module_consts {
+                out.module_consts
+                    .entry(m.clone())
+                    .or_default()
+                    .extend(names.iter().cloned());
+            }
+            out.all_const_names
+                .extend(project.all_const_names.iter().cloned());
+            out.const_ids.extend(project.const_ids.iter().cloned());
+        }
+        out
     }
 
     fn is_const_param_id(&self, id: &str, index: usize) -> bool {
@@ -1328,9 +1341,11 @@ fn unref(ty: &Ty) -> Ty {
     }
 }
 
-/// One searchable form of a node: its parameters and result.
-struct Entry<'a> {
-    node: &'a Node,
+/// One searchable form of a node: its parameters and result, pre-parsed for reuse across queries.
+#[derive(Clone, Debug)]
+struct OwnedEntry {
+    id: String,
+    module: String,
     kind: &'static str,
     origin: &'static str,
     purity: FnPurity,
@@ -1339,12 +1354,92 @@ struct Entry<'a> {
     result: Ty,
     /// The constraints of the signature: the class and its type argument.
     constraints: Vec<(String, Ty)>,
+    /// Precomputed type arguments of `constraints`.
+    watched: Vec<Ty>,
+    /// Precomputed `unref` forms of `parameters` and `result`.
+    unref_parameters: Vec<Ty>,
+    unref_result: Ty,
 }
 
-impl Entry<'_> {
-    /// The type arguments of the constraints: what `satisfied` reads of a substitution.
-    fn constrained(&self) -> Vec<Ty> {
-        self.constraints.iter().map(|(_, ty)| ty.clone()).collect()
+/// Cached pre-parsed type-search index for the immutable standard library graph.
+#[derive(Debug)]
+pub(crate) struct StdFindIndex {
+    schema: Schema,
+    entries: Vec<OwnedEntry>,
+    skipped_modules: Vec<String>,
+    var_end: usize,
+}
+
+/// Cached pre-parsed type-search index for one `KgView` (project + standard library).
+#[derive(Debug)]
+pub(crate) struct ViewFindIndex {
+    schema: Schema,
+    user_entries: Vec<OwnedEntry>,
+    user_skipped: Vec<String>,
+    std_override: Option<(Vec<OwnedEntry>, Vec<String>)>,
+    var_end: usize,
+}
+
+fn std_find_index(data: &KgData) -> Arc<StdFindIndex> {
+    Arc::clone(data.std_find.get_or_init(|| {
+        let schema = Schema::from_data(data, true);
+        let mut next = 0;
+        let (entries, skipped_modules) = entries(data, "std", &schema, &mut next);
+        Arc::new(StdFindIndex {
+            schema,
+            entries,
+            skipped_modules,
+            var_end: next,
+        })
+    }))
+}
+
+fn view_find_index(view: &KgView) -> Arc<ViewFindIndex> {
+    Arc::clone(view.view_find.get_or_init(|| {
+        let project_schema = view.project().map(|d| Schema::from_data(d, false));
+        let std_idx = view.std().map(std_find_index);
+        let schema = Schema::merge(project_schema.as_ref(), std_idx.as_ref().map(|i| &i.schema));
+        let project_has_const_params = project_schema
+            .as_ref()
+            .is_some_and(|s| !s.const_params.is_empty());
+        let mut next = if project_has_const_params {
+            0
+        } else {
+            std_idx.as_ref().map_or(0, |i| i.var_end)
+        };
+        let std_override = if project_has_const_params {
+            view.std().map(|d| entries(d, "std", &schema, &mut next))
+        } else {
+            None
+        };
+        let (user_entries, user_skipped) = match view.project() {
+            Some(data) => entries(data, "user", &schema, &mut next),
+            None => (Vec::new(), Vec::new()),
+        };
+        Arc::new(ViewFindIndex {
+            schema,
+            user_entries,
+            user_skipped,
+            std_override,
+            var_end: next,
+        })
+    }))
+}
+
+/// Pre-warms the shared immutable standard library KG, its type-search index, and its symbol
+/// resolution table.
+pub fn prewarm_std() {
+    if let Some(std) = super::std_kg::shared_readonly() {
+        let _ = std_find_index(&std);
+        super::query::prewarm_std_resolve(&std);
+    }
+}
+
+/// Pre-warms the per-view type-search index and project symbol-resolution table.
+pub fn prewarm_view(view: &KgView) {
+    let _ = view_find_index(view);
+    if let Some(project) = view.project() {
+        super::query::prewarm_project_resolve(project);
     }
 }
 
@@ -1391,7 +1486,7 @@ fn constraints_of(
 
 /// Whether the constraints of `entry` can hold under `subst`: one whose type is now a primitive
 /// fails when the builtin class's rule says no and no instance node gives it.
-fn satisfied(entry: &Entry<'_>, subst: &Subst, view: &KgView) -> bool {
+fn satisfied(entry: &OwnedEntry, subst: &Subst, view: &KgView) -> bool {
     entry.constraints.iter().all(|(class, ty)| {
         let Ty::Named(name, arguments) = subst.resolve(ty) else {
             return true;
@@ -1453,12 +1548,12 @@ fn owner_type(
     }
 }
 
-fn entries<'a>(
-    data: &'a KgData,
+fn entries(
+    data: &KgData,
     origin: &'static str,
     schema: &Schema,
     next: &mut usize,
-) -> (Vec<Entry<'a>>, Vec<&'a str>) {
+) -> (Vec<OwnedEntry>, Vec<String>) {
     let types = Types::of(data);
     let mut found = Vec::new();
     let mut skipped = Vec::new();
@@ -1565,11 +1660,15 @@ fn entries<'a>(
             _ => continue,
         };
         let (Some(parameters), Some(result)) = (parameters, result) else {
-            skipped.push(node.module.as_str());
+            skipped.push(node.module.clone());
             continue;
         };
-        found.push(Entry {
-            node,
+        let watched = constraints.iter().map(|(_, ty)| ty.clone()).collect();
+        let unref_parameters = parameters.iter().map(unref).collect();
+        let unref_result = unref(&result);
+        found.push(OwnedEntry {
+            id: node.id.clone(),
+            module: node.module.clone(),
             kind,
             origin,
             purity,
@@ -1577,6 +1676,9 @@ fn entries<'a>(
             parameters,
             result,
             constraints,
+            watched,
+            unref_parameters,
+            unref_result,
         });
     }
     (found, skipped)
@@ -1624,72 +1726,137 @@ fn kind_rank(kind: &str) -> usize {
         .unwrap_or(5)
 }
 
+/// Sound O(1) top-level constructor compatibility check for `Goal::Sub(a, b)` on unreffed types.
+/// Rejects only concrete head mismatches that `Subst::step` cannot unify, avoiding `Subst` and
+/// `Vec<Goal>` allocations for ~95% of non-matching entries.
+fn can_unify_unref_head(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Var(_), _)
+        | (_, Ty::Var(_))
+        | (Ty::App(_, _), _)
+        | (_, Ty::App(_, _))
+        | (Ty::Ref(_, _), _)
+        | (_, Ty::Ref(_, _)) => true,
+        (Ty::Named(x, xs), Ty::Named(y, ys)) => xs.len() == ys.len() && same_name(x, y),
+        (Ty::Array(_), Ty::Array(_))
+        | (Ty::View(_), Ty::View(_))
+        | (Ty::List(_), Ty::List(_))
+        | (Ty::Fixed(_, _), Ty::Fixed(_, _))
+        | (Ty::Dyn(_), Ty::Dyn(_))
+        | (Ty::Const(_), Ty::Const(_)) => true,
+        (Ty::Tuple(xs), Ty::Tuple(ys)) | (Ty::Union(xs), Ty::Union(ys)) => xs.len() == ys.len(),
+        (Ty::Function(_, xs, _), Ty::Function(_, ys, _)) => xs.len() == ys.len(),
+        _ => false,
+    }
+}
+
 fn tier_of(
-    entry: &Entry<'_>,
+    entry: &OwnedEntry,
     query_purity: FnPurity,
     parameters: &[Ty],
+    unref_parameters: &[Ty],
     result: &Ty,
+    unref_result: &Ty,
     view: &KgView,
 ) -> Option<(&'static str, usize)> {
     if !entry.purity.can_widen_to(query_purity) {
         return None;
     }
     let (n, m) = (entry.parameters.len(), parameters.len());
+    if n < m || !can_unify_unref_head(&entry.unref_result, unref_result) {
+        return None;
+    }
+    if !unref_parameters.iter().all(|uq| {
+        entry
+            .unref_parameters
+            .iter()
+            .any(|up| can_unify_unref_head(uq, up))
+    }) {
+        return None;
+    }
     // One comparison of the parameters, the result and the constraints, so that a pairing of
     // union members stays open until all of them hold (`Subst::solve`).
-    let watched = entry.constrained();
+    let watched = &entry.watched;
     let holds = |subst: &Subst| satisfied(entry, subst, view);
-    if n == m {
-        for (tier, strip) in [("exact", false), ("borrow", true)] {
-            let side = |ty: &Ty| if strip { unref(ty) } else { ty.clone() };
-            let mut goals: Vec<Goal> = entry
-                .parameters
-                .iter()
-                .zip(parameters)
-                .map(|(p, q)| Goal::Sub(side(q), side(p)))
-                .collect();
-            goals.push(Goal::Sub(side(&entry.result), side(result)));
-            if Subst::default().solve(&goals, &watched, &holds) {
-                return Some((tier, 0));
-            }
+    if n == m
+        && entry
+            .unref_parameters
+            .iter()
+            .zip(unref_parameters)
+            .all(|(up, uq)| can_unify_unref_head(uq, up))
+    {
+        // Exact tier (preserving outer refs)
+        let mut goals: Vec<Goal> = Vec::with_capacity(n + 1);
+        for (p, q) in entry.parameters.iter().zip(parameters) {
+            goals.push(Goal::Sub(q.clone(), p.clone()));
+        }
+        goals.push(Goal::Sub(entry.result.clone(), result.clone()));
+        if Subst::default().solve(&goals, watched, &holds) {
+            return Some(("exact", 0));
+        }
+        // Borrow tier (outer refs stripped)
+        goals.clear();
+        for (p, q) in entry.unref_parameters.iter().zip(unref_parameters) {
+            goals.push(Goal::Sub(q.clone(), p.clone()));
+        }
+        goals.push(Goal::Sub(entry.unref_result.clone(), unref_result.clone()));
+        if Subst::default().solve(&goals, watched, &holds) {
+            return Some(("borrow", 0));
         }
     }
-    if n >= m {
-        let goals = vec![
-            Goal::Sub(unref(&entry.result), unref(result)),
-            Goal::Assign(
-                parameters.iter().map(unref).collect(),
-                entry.parameters.iter().map(unref).collect(),
-            ),
-        ];
-        return Subst::default()
-            .solve(&goals, &watched, &holds)
-            .then_some(("partial", n - m));
-    }
-    None
+    let goals = vec![
+        Goal::Sub(entry.unref_result.clone(), unref_result.clone()),
+        Goal::Assign(unref_parameters.to_vec(), entry.unref_parameters.clone()),
+    ];
+    Subst::default()
+        .solve(&goals, watched, &holds)
+        .then_some(("partial", n - m))
 }
 
 /// `--result` and `--takes`: `exact` with the outer `ref`s, `borrow` without them.
 fn tier_of_parts(
-    entry: &Entry<'_>,
-    result: Option<&Ty>,
+    entry: &OwnedEntry,
+    result: Option<(&Ty, &Ty)>,
     takes: &[Ty],
+    unref_takes: &[Ty],
     graph: &KgView,
 ) -> Option<(&'static str, usize)> {
-    let watched = entry.constrained();
-    for (tier, strip) in [("exact", false), ("borrow", true)] {
-        let side = |ty: &Ty| if strip { unref(ty) } else { ty.clone() };
-        let mut goals = Vec::new();
-        if let Some(result) = result {
-            goals.push(Goal::Sub(side(&entry.result), side(result)));
-        }
-        goals.push(Goal::Assign(
-            takes.iter().map(side).collect(),
-            entry.parameters.iter().map(side).collect(),
-        ));
-        if Subst::default().solve(&goals, &watched, &|subst| satisfied(entry, subst, graph)) {
-            return Some((tier, 0));
-        }
+    if entry.parameters.len() < takes.len() {
+        return None;
+    }
+    if let Some((_, unref_res)) = result
+        && !can_unify_unref_head(&entry.unref_result, unref_res)
+    {
+        return None;
+    }
+    if !unref_takes.iter().all(|ut| {
+        entry
+            .unref_parameters
+            .iter()
+            .any(|up| can_unify_unref_head(ut, up))
+    }) {
+        return None;
+    }
+    let watched = &entry.watched;
+    let holds = |subst: &Subst| satisfied(entry, subst, graph);
+    let mut goals = Vec::with_capacity(2);
+    if let Some((res, _)) = result {
+        goals.push(Goal::Sub(entry.result.clone(), res.clone()));
+    }
+    goals.push(Goal::Assign(takes.to_vec(), entry.parameters.clone()));
+    if Subst::default().solve(&goals, watched, &holds) {
+        return Some(("exact", 0));
+    }
+    goals.clear();
+    if let Some((_, unref_res)) = result {
+        goals.push(Goal::Sub(entry.unref_result.clone(), unref_res.clone()));
+    }
+    goals.push(Goal::Assign(
+        unref_takes.to_vec(),
+        entry.unref_parameters.clone(),
+    ));
+    if Subst::default().solve(&goals, watched, &holds) {
+        return Some(("borrow", 0));
     }
     None
 }
@@ -1718,14 +1885,15 @@ pub fn has_module(view: &KgView, module: &str) -> bool {
 /// The matches of `query` among the project's and std's function-like nodes, the number of
 /// entries searched, and the number of declarations whose types could not be parsed.
 pub fn search(view: &KgView, query: &Query) -> Result<(Vec<Match>, usize, usize), QueryTypeError> {
-    let schema = Schema::of(view);
+    let view_idx = view_find_index(view);
+    let schema = &view_idx.schema;
     let is_const_param = |name: &str, index: usize| schema.is_const_param_id(name, index);
     let const_name = |name: &str| schema.query_const(name);
     let query_ctx = ParseContext {
         is_const_param: &is_const_param,
         const_name: &const_name,
     };
-    let mut next = 0;
+    let mut next = view_idx.var_end;
     let mut variables = BTreeMap::new();
     let parse_query = |text: &str, next: &mut usize, variables: &mut BTreeMap<String, usize>| {
         parse_with(text, next, variables, &query_ctx)
@@ -1744,39 +1912,59 @@ pub fn search(view: &KgView, query: &Query) -> Result<(Vec<Match>, usize, usize)
         .iter()
         .map(|text| parse_query(text, &mut next, &mut variables))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut all = Vec::new();
-    let mut skipped_modules = Vec::new();
-    if let Some(data) = view.project() {
-        let (found_entries, found_skipped) = entries(data, "user", &schema, &mut next);
-        all.extend(found_entries);
-        skipped_modules.extend(found_skipped);
-    }
-    if let Some(data) = view.std() {
-        let (found_entries, found_skipped) = entries(data, "std", &schema, &mut next);
-        all.extend(found_entries);
-        skipped_modules.extend(found_skipped);
-    }
+    let whole_parts = match &whole {
+        Some(Ty::Function(query_purity, parameters, res)) => Some((
+            *query_purity,
+            parameters.as_slice(),
+            parameters.iter().map(unref).collect::<Vec<_>>(),
+            res.as_ref(),
+            unref(res),
+        )),
+        Some(value) => Some((FnPurity::Normal, &[][..], Vec::new(), value, unref(value))),
+        None => None,
+    };
+    let result_unref = result.as_ref().map(unref);
+    let result_pair = result.as_ref().zip(result_unref.as_ref());
+    let unref_takes: Vec<Ty> = takes.iter().map(unref).collect();
+
+    let std_idx = view.std().map(std_find_index);
+    let (std_entries, std_skipped): (&[OwnedEntry], &[String]) = match &view_idx.std_override {
+        Some((entries, skipped)) => (entries.as_slice(), skipped.as_slice()),
+        None => match &std_idx {
+            Some(idx) => (idx.entries.as_slice(), idx.skipped_modules.as_slice()),
+            None => (&[], &[]),
+        },
+    };
     let module_matches = |module: &str| match &query.module {
         None => true,
         Some(wanted) => module_named(module, wanted),
     };
-    let skipped = skipped_modules
+    let skipped = view_idx
+        .user_skipped
         .iter()
+        .chain(std_skipped.iter())
         .filter(|module| module_matches(module))
         .count();
     let mut searched = 0;
     let mut matches: BTreeMap<(usize, usize, String, usize), Match> = BTreeMap::new();
-    for entry in all
+    for entry in view_idx
+        .user_entries
         .iter()
-        .filter(|entry| module_matches(&entry.node.module))
+        .chain(std_entries.iter())
+        .filter(|entry| module_matches(&entry.module))
     {
         searched += 1;
-        let tier = match &whole {
-            Some(Ty::Function(query_purity, parameters, result)) => {
-                tier_of(entry, *query_purity, parameters, result, view)
-            }
-            Some(value) => tier_of(entry, FnPurity::Normal, &[], value, view),
-            None => tier_of_parts(entry, result.as_ref(), &takes, view),
+        let tier = match &whole_parts {
+            Some((query_purity, parameters, unref_params, res, unref_res)) => tier_of(
+                entry,
+                *query_purity,
+                parameters,
+                unref_params,
+                res,
+                unref_res,
+                view,
+            ),
+            None => tier_of_parts(entry, result_pair, &takes, &unref_takes, view),
         };
         let Some((tier, extra)) = tier else {
             continue;
@@ -1784,15 +1972,15 @@ pub fn search(view: &KgView, query: &Query) -> Result<(Vec<Match>, usize, usize)
         let key = (
             tier_rank(tier),
             extra,
-            entry.node.id.clone(),
+            entry.id.clone(),
             kind_rank(entry.kind),
         );
         matches.entry(key).or_insert_with(|| Match {
             tier,
             extra,
-            name: entry.node.id.clone(),
+            name: entry.id.clone(),
             kind: entry.kind,
-            module: entry.node.module.clone(),
+            module: entry.module.clone(),
             origin: entry.origin,
             signature: entry.text.clone(),
             parameters: entry.parameters.len(),

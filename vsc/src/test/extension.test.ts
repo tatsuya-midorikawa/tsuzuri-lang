@@ -657,6 +657,28 @@ async function runSuite(
 		console.log('VS Code: removing a workspace folder clears the run results of its projects.');
 	};
 
+	// Resident MCP pool and Language Model Tools integration (runs on all 5 supported hosts, including Windows ARM64).
+	const checkTool = await api.ai.pool.callTool(root, 'tz_check', {});
+	assert.equal(checkTool.isError, false, checkTool.text);
+	assert.match(checkTool.text, /OK:/);
+	const findTool = await api.ai.pool.callTool(root, 'tz_find', { query: 'i64 -> i64' });
+	assert.equal(findTool.isError, false, findTool.text);
+	assert.match(findTool.text, /calculate/);
+	const guideTool = await api.ai.pool.callTool(root, 'tz_guide', {});
+	assert.equal(guideTool.isError, false, guideTool.text);
+	assert.ok(guideTool.text.length > 100);
+	assert.ok(vscode.lm.tools.some(tool => tool.name === 'tsuzuri_find'), 'expected tsuzuri_find to be registered in vscode.lm.tools');
+	const lmResult = await vscode.lm.invokeTool('tsuzuri_find', {
+		input: { query: 'i64 -> i64', project: root },
+		toolInvocationToken: undefined,
+	});
+	const lmText = lmResult.content
+		.filter((part): part is vscode.LanguageModelTextPart => part instanceof vscode.LanguageModelTextPart)
+		.map(part => part.value)
+		.join('\n');
+	assert.match(lmText, /calculate/);
+	console.log('VS Code: resident MCP pool and Language Model Tools passed.');
+
 	if (!supportsDebug()) {
 		assert.equal(process.platform, 'win32');
 		assert.equal(process.arch, 'arm64');
@@ -741,6 +763,7 @@ async function runSuite(
 	await editLimited(`${limitedText}\n`);
 	await cleared('Debug Project result cleared by an edit', limitedUri);
 	console.log('VS Code: Debug Project reports E1036 of its build across delayed save notifications until an edit.');
+
 	await removeFolder();
 	console.log('All Tsuzuri VS Code integration checks passed.');
 }

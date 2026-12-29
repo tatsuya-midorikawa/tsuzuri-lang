@@ -280,6 +280,10 @@ pub struct KgData {
     source: Source,
     /// The first file of `facts` or `layouts` that did not match the manifest (`intact`).
     failure: Arc<OnceLock<manifest::Freshness>>,
+    /// Cached pre-parsed type-search index when this graph is the immutable standard library.
+    pub(crate) std_find: OnceLock<Arc<super::find::StdFindIndex>>,
+    /// Cached symbol-resolution lookup tables for this immutable graph.
+    pub(crate) resolve_index: OnceLock<Arc<super::query::ResolveIndex>>,
 }
 
 fn string(value: &Value, key: &str) -> String {
@@ -1010,6 +1014,8 @@ impl KgData {
             modules_by_name,
             source,
             failure,
+            std_find: OnceLock::new(),
+            resolve_index: OnceLock::new(),
         })
     }
 
@@ -1124,6 +1130,7 @@ impl KgData {
                 .or_insert(index);
         }
         self.meta.modules = modules;
+        self.resolve_index = OnceLock::new();
     }
 
     /// The key of the module `id` (from the manifest's modules).
@@ -1210,6 +1217,7 @@ pub struct KgView {
     project: Option<Arc<KgData>>,
     std: StdSource,
     loaded: OnceLock<Option<Arc<KgData>>>,
+    pub(crate) view_find: OnceLock<Arc<super::find::ViewFindIndex>>,
 }
 
 impl KgView {
@@ -1218,6 +1226,7 @@ impl KgView {
             project,
             std,
             loaded: OnceLock::new(),
+            view_find: OnceLock::new(),
         }
     }
 
@@ -1242,7 +1251,10 @@ impl KgView {
             return None;
         }
         self.loaded
-            .get_or_init(|| super::std_kg::load(self.std).map(Arc::new))
+            .get_or_init(|| match self.std {
+                StdSource::Memory => super::std_kg::shared_readonly(),
+                other => super::std_kg::load(other).map(Arc::new),
+            })
             .as_deref()
     }
 

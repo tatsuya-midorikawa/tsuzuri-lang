@@ -72,6 +72,19 @@ fn scrub_diagnostic(diagnostic: &Diagnostic, root: &std::path::Path, parents: bo
     copy
 }
 
+/// Loads `input` with the same check-mode selection as `tsuzuri check`, so library packages with
+/// `Tsuzuri.toml` and no `Main.tz` load cleanly without requiring an entry point.
+pub(crate) fn load_for_check(
+    input: &std::path::Path,
+) -> Result<Project, crate::driver::SourceError> {
+    Project::load_for_target(
+        input,
+        Project::analysis_kind_for_check(input, false),
+        crate::target::TargetProfile::host(),
+        crate::parallel::Parallelism::library(),
+    )
+}
+
 pub(crate) fn run(
     backend: &ProjectBackend,
     request: &ToolRequest<'_>,
@@ -88,10 +101,11 @@ pub(crate) fn run(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let input = resolve_path(root, path, Wanted::Source)?;
-    let project = match Project::load(&input) {
+    let (project, hash) = match load_for_check(&input) {
         Ok(project) => {
-            backend.note_project(&project);
-            project
+            let hash = crate::kg::input::hex(&crate::kg::input::source_hash(&project));
+            backend.note_inputs(hash.clone());
+            (project, hash)
         }
         Err(error) => {
             let shown = relative_text(root, &error.path);
@@ -119,8 +133,25 @@ pub(crate) fn run(
             });
         }
     };
+    let capture_kg = path.is_empty()
+        && !super::knowledge::has_cached(backend, &hash)
+        && crate::kg::build::current_stamp().ok().is_none_or(|stamp| {
+            !matches!(
+                crate::kg::manifest::inspect(&backend.kg_dir, &hash, &stamp),
+                crate::kg::manifest::Freshness::Fresh
+            )
+        });
     backend.count_analysis();
-    let (set, ok) = match project.analyze_all() {
+    let mut capture = capture_kg.then(crate::check::kg_capture::Capture::default);
+    let analysis = match capture.as_mut() {
+        Some(capture) => crate::analyze_inputs_captured(
+            &project.inputs(),
+            capture,
+            crate::parallel::Parallelism::library(),
+        ),
+        None => project.analyze_all(),
+    };
+    let (set, ok, pending_kg) = match analysis {
         Ok(module) => {
             // E15: an enforced `[capabilities]` policy fails `tz_check` just like `check`.
             let denied = match project.check_capabilities(&module) {
@@ -132,12 +163,13 @@ pub(crate) fn run(
                 if implicit_copy {
                     warnings.extend(crate::copies::warnings(&module));
                 }
-                (DiagnosticSet::from_diagnostics(warnings, 0), true)
+                let pending = capture.map(|capture| (module, capture));
+                (DiagnosticSet::from_diagnostics(warnings, 0), true, pending)
             } else {
-                (DiagnosticSet::from_diagnostics(denied, 0), false)
+                (DiagnosticSet::from_diagnostics(denied, 0), false, None)
             }
         }
-        Err(set) => (set, false),
+        Err(set) => (set, false, None),
     };
     let diagnostics: Vec<&Diagnostic> = set
         .diagnostics
@@ -191,6 +223,9 @@ pub(crate) fn run(
         plural(warnings, "warning", "warnings"),
         plural(source_files, "file", "files")
     ));
+    if let Some((module, capture)) = pending_kg {
+        super::knowledge::store_pending(backend, hash, project, module, capture);
+    }
     Ok(ToolOutput {
         text,
         structured: json!({
@@ -226,7 +261,7 @@ pub(crate) fn fix_plan(
         _ => Threshold::Certain,
     };
     let input = resolve_path(root, path, Wanted::Source)?;
-    let mut project = Project::load(&input).map_err(|error| load_error(root, &error))?;
+    let mut project = load_for_check(&input).map_err(|error| load_error(root, &error))?;
     backend.note_project(&project);
     let scope = if input.is_dir() {
         Scope::Project

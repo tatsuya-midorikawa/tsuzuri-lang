@@ -101,6 +101,9 @@ pub trait Backend: Send + Sync {
     fn read_resource(&self, _uri: &str, _cancel: &Cancel) -> Result<Option<String>, ToolError> {
         Ok(None)
     }
+
+    /// Optional read-only background warm-up invoked after `initialize`.
+    fn prewarm(&self) {}
 }
 
 /// The backend of `tsuzuri mcp`: the compiler's own functions on the project at `root`. It
@@ -115,6 +118,13 @@ pub struct ProjectBackend {
     /// The inputs that the running tool read (`cache::inputs` spells them), which the result
     /// cache files its answer under.
     pub(crate) analyzed: std::sync::Mutex<Option<String>>,
+    /// The project loaded by `cache::inputs` for a KG tool call, reused once by `knowledge::opened`
+    /// to avoid reading and hashing the workspace twice on a cache miss.
+    pub(crate) preloaded: std::sync::Mutex<Option<(crate::driver::Project, String)>>,
+    /// `FileStamp`-verified project input hash cache (Unix only, strictly honoring `RACY`).
+    pub(crate) tree_hash: std::sync::Mutex<Option<super::cache::TreeHashCache>>,
+    /// Verified project input hash handed from `cache::inputs` to `knowledge::view` on a fast hit.
+    pub(crate) verified_hash: std::sync::Mutex<Option<String>>,
 }
 
 impl ProjectBackend {
@@ -129,6 +139,9 @@ impl ProjectBackend {
             knowledge: std::sync::Mutex::new(None),
             analyses: AtomicUsize::new(0),
             analyzed: std::sync::Mutex::new(None),
+            preloaded: std::sync::Mutex::new(None),
+            tree_hash: std::sync::Mutex::new(None),
+            verified_hash: std::sync::Mutex::new(None),
         }
     }
 
@@ -186,5 +199,10 @@ impl Backend for ProjectBackend {
     fn read_resource(&self, uri: &str, cancel: &Cancel) -> Result<Option<String>, ToolError> {
         let _in_memory = crate::tzlib::InMemoryScope::enter(true);
         super::resources::read(self, uri, cancel)
+    }
+
+    fn prewarm(&self) {
+        let _in_memory = crate::tzlib::InMemoryScope::enter(true);
+        super::knowledge::prewarm_project(self);
     }
 }

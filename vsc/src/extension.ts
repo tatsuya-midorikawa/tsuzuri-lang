@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { LanguageClient } from 'vscode-languageclient/node';
 import { assertSupportedHost, directlyIn, directoryExists, notifiesServer, sourceSelector, supportsDebug } from './core';
+import { registerAi } from './ai';
 import { registerEditor } from './editor';
 import { registerTesting } from './testing';
 import { toolchain } from './toolchain';
@@ -17,6 +18,8 @@ const watchers = new Map<string, vscode.FileSystemWatcher[]>();
  */
 const kinds = new Map<string, { remaining: boolean; configured: boolean }>();
 
+let activeAi: ReturnType<typeof registerAi> | undefined;
+
 export async function activate(context: vscode.ExtensionContext) {
 	if (!vscode.workspace.isTrusted) {
 		return;
@@ -28,6 +31,8 @@ export async function activate(context: vscode.ExtensionContext) {
 	registerEditor(context);
 	const workflow = registerWorkflow(context, output);
 	const testing = registerTesting(context, output, workflow);
+	const ai = registerAi(context, output);
+	activeAi = ai;
 	const pending = new Map<string, Promise<void>>();
 
 	async function open(document: vscode.TextDocument) {
@@ -93,7 +98,10 @@ export async function activate(context: vscode.ExtensionContext) {
 			});
 			clients.set(root, client);
 			kinds.set(root, { remaining, configured });
-			try { await client.start(); }
+			try {
+				await client.start();
+				ai.warm(root);
+			}
 			catch (error) { clients.delete(root); kinds.delete(root); watchers.delete(root); fileEvents.forEach(watcher => watcher.dispose()); throw error; }
 		})();
 		pending.set(root, start);
@@ -106,6 +114,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		kinds.delete(root);
 		watchers.get(root)?.forEach(watcher => watcher.dispose());
 		watchers.delete(root);
+		ai.stop(root);
 		await client?.stop().catch(() => undefined);
 	}
 
@@ -145,6 +154,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		await Promise.all(stale.map(stop));
 		await Promise.all(vscode.workspace.textDocuments.map(document => open(document).catch(error => output.appendLine(String(error)))));
 		await testing.reroot();
+		ai.reroot();
 	}
 	let rerootTimer: NodeJS.Timeout | undefined;
 	// Changes come in bursts (a git checkout), so the roots are decided again once they pause, as test discovery does.
@@ -188,23 +198,34 @@ export async function activate(context: vscode.ExtensionContext) {
 			}
 		}),
 		vscode.commands.registerCommand('tsuzuri.actions', async () => {
-			const actions = ['Run', ...(supportsDebug() ? ['Debug'] : []), 'Build', 'Check', 'Test', 'Wasm', 'New Project', 'Open Documentation', 'Show Toolchain'];
+			const actions: { label: string; command: string }[] = [
+				{ label: 'Run', command: 'tsuzuri.run' },
+				...(supportsDebug() ? [{ label: 'Debug', command: 'tsuzuri.debug' }] : []),
+				{ label: 'Build', command: 'tsuzuri.build' },
+				{ label: 'Check', command: 'tsuzuri.check' },
+				{ label: 'Test', command: 'tsuzuri.test' },
+				{ label: 'Wasm', command: 'tsuzuri.wasm' },
+				{ label: 'Configure AI Agents', command: 'tsuzuri.configureAi' },
+				{ label: 'New Project', command: 'tsuzuri.newProject' },
+				{ label: 'Open Documentation', command: 'tsuzuri.openDocumentation' },
+				{ label: 'Show Toolchain', command: 'tsuzuri.showToolchain' },
+			];
 			const selected = await vscode.window.showQuickPick(actions, { title: 'Tsuzuri' });
 			if (selected) {
-				const command = selected[0].toLowerCase() + selected.slice(1).replaceAll(' ', '');
-				await vscode.commands.executeCommand(`tsuzuri.${command}`);
+				await vscode.commands.executeCommand(selected.command);
 			}
 		}),
 		vscode.commands.registerCommand('tsuzuri.restartLanguageServer', () => serial(async () => {
 			projectRoots.clear();
 			await Promise.allSettled(pending.values());
 			await deactivate();
+			ai.restart();
 			vscode.workspace.textDocuments.forEach(safelyOpen);
 		})),
 	);
 	updateStatus();
 	await Promise.all(vscode.workspace.textDocuments.map(document => open(document).catch(error => reportError(error, output))));
-	return { clients, testing, workflow };
+	return { clients, testing, workflow, ai };
 }
 
 export async function deactivate() {
@@ -215,5 +236,6 @@ export async function deactivate() {
 	clients.clear();
 	kinds.clear();
 	watchers.clear();
+	activeAi?.dispose();
 	await Promise.allSettled(stopping.map(client => client.stop()));
 }

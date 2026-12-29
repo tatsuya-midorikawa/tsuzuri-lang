@@ -52,6 +52,7 @@
       {"command": "tsuzuri.newProject", "title": "New Project", "category": "Tsuzuri"},
       {"command": "tsuzuri.openDocumentation", "title": "Open Documentation", "category": "Tsuzuri"},
       {"command": "tsuzuri.showToolchain", "title": "Show Toolchain", "category": "Tsuzuri"},
+      {"command": "tsuzuri.configureAi", "title": "Configure AI Agents", "category": "Tsuzuri"},
       {"command": "tsuzuri.actions", "title": "Project Actions", "category": "Tsuzuri"},
       {
         "command": "tsuzuri.restartLanguageServer",
@@ -95,6 +96,174 @@
       "configurationSnippets": [{"label": "Tsuzuri: Debug Project", "body": {"type": "tsuzuri", "request": "launch", "name": "Debug Tsuzuri"}}]
     }],
     "breakpoints": [{"language": "tsuzuri"}],
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "tsuzuri.mcp",
+        "label": "Tsuzuri"
+      }
+    ],
+    "languageModelTools": [
+      {
+        "name": "tsuzuri_guide",
+        "toolReferenceName": "tsuzuriGuide",
+        "displayName": "Tsuzuri Language Guide",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Read the Tsuzuri language guide and standard library reference bundled with the compiler.",
+        "modelDescription": "Return the Tsuzuri language guide matching the bundled compiler (syntax, ownership, numeric rules, pitfalls, stdlib index). Omit topic for the short card, pass topic 'list' for topics, or topic 'std' with optional module.",
+        "tags": ["tsuzuri"],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "topic": {"type": "string", "maxLength": 64, "description": "Guide topic. Omit for the short card; 'list' lists topics; 'std' returns standard library index."},
+            "module": {"type": "string", "maxLength": 128, "description": "With topic 'std': standard library module name such as Array or IO."},
+            "project": {"type": "string", "description": "Optional Tsuzuri project directory path."}
+          }
+        }
+      },
+      {
+        "name": "tsuzuri_check",
+        "toolReferenceName": "tsuzuriCheck",
+        "displayName": "Tsuzuri Type Check",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Type-check a Tsuzuri project or file and return diagnostics with fix suggestions.",
+        "modelDescription": "Type-check a Tsuzuri project (or relative file path) without building and return diagnostics with codes, spans, help lines, and fixes. Run after edits.",
+        "tags": ["tsuzuri"],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {"type": "string", "maxLength": 4096, "description": "File or directory relative to the project root."},
+            "warnings": {"type": "boolean", "description": "Include warnings (default true)."},
+            "implicit_copy": {"type": "boolean", "description": "Also report W1006 implicit array/list copies."},
+            "project": {"type": "string", "description": "Optional Tsuzuri project directory path."}
+          }
+        }
+      },
+      {
+        "name": "tsuzuri_explain",
+        "toolReferenceName": "tsuzuriExplain",
+        "displayName": "Tsuzuri Explain Diagnostic",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Explain a Tsuzuri compiler diagnostic code or kind with examples and fixes.",
+        "modelDescription": "Explain a Tsuzuri diagnostic code (e.g. E1012, W1006) or kind (e.g. use_after_move) with failing example and fix.",
+        "tags": ["tsuzuri"],
+        "inputSchema": {
+          "type": "object",
+          "required": ["query"],
+          "properties": {
+            "query": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Diagnostic code (E1012) or kind (use_after_move)."},
+            "project": {"type": "string", "description": "Optional Tsuzuri project directory path."}
+          }
+        }
+      },
+      {
+        "name": "tsuzuri_find",
+        "toolReferenceName": "tsuzuriFind",
+        "displayName": "Tsuzuri Find by Type",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Search Tsuzuri project and standard library declarations by type signature.",
+        "modelDescription": "Search declarations visible in the project and stdlib by Tsuzuri type signature (e.g. 'ref [i64] -> i64' or 'io (string -> Result<string, Os.Error>)').",
+        "tags": ["tsuzuri"],
+        "inputSchema": {
+          "type": "object",
+          "required": ["query"],
+          "properties": {
+            "query": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Tsuzuri type signature query."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 10, "description": "Maximum candidates (1-10)."},
+            "project": {"type": "string", "description": "Optional Tsuzuri project directory path."}
+          }
+        }
+      },
+      {
+        "name": "tsuzuri_symbol",
+        "toolReferenceName": "tsuzuriSymbol",
+        "displayName": "Tsuzuri Show Symbol",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Show a Tsuzuri declaration's signature, ownership conventions, effects, callees, and tests.",
+        "modelDescription": "Show one declaration from the Tsuzuri knowledge graph: signature, own/ref/ref mut parameter conventions, effects, trap/alloc/copy sites, callees, and tests.",
+        "tags": ["tsuzuri"],
+        "inputSchema": {
+          "type": "object",
+          "required": ["id"],
+          "properties": {
+            "id": {"type": "string", "minLength": 1, "maxLength": 512, "description": "Knowledge-graph declaration id such as Main.subtotal or Array.map."},
+            "project": {"type": "string", "description": "Optional Tsuzuri project directory path."}
+          }
+        }
+      },
+      {
+        "name": "tsuzuri_brief",
+        "toolReferenceName": "tsuzuriBrief",
+        "displayName": "Tsuzuri Summary Brief",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Get a compact summary card for a Tsuzuri project, module, or declaration.",
+        "modelDescription": "Return a concise summary card for the whole project (omit id), a module, or a single declaration.",
+        "tags": ["tsuzuri"],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {"type": "string", "minLength": 1, "maxLength": 512, "description": "Optional module, function, or type id. Omit for project overview."},
+            "budget": {"type": "integer", "minimum": 200, "maximum": 200000, "description": "Maximum characters."},
+            "project": {"type": "string", "description": "Optional Tsuzuri project directory path."}
+          }
+        }
+      },
+      {
+        "name": "tsuzuri_search",
+        "toolReferenceName": "tsuzuriSearch",
+        "displayName": "Tsuzuri Search Declarations",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Search Tsuzuri declarations by name, signature, or documentation.",
+        "modelDescription": "Find declarations in the Tsuzuri knowledge graph by text in names, signatures, and doc comments.",
+        "tags": ["tsuzuri"],
+        "inputSchema": {
+          "type": "object",
+          "required": ["query"],
+          "properties": {
+            "query": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Text to search for."},
+            "kind": {"type": "string", "enum": ["module", "def", "const", "record", "union", "case", "field", "class", "method", "instance", "alias", "test", "bench", "extern", "handle"], "description": "Optional declaration kind filter."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum matches (default 20)."},
+            "project": {"type": "string", "description": "Optional Tsuzuri project directory path."}
+          }
+        }
+      },
+      {
+        "name": "tsuzuri_callers",
+        "toolReferenceName": "tsuzuriCallers",
+        "displayName": "Tsuzuri Callers and Type Users",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "List callers of a Tsuzuri function or declarations using a Tsuzuri type.",
+        "modelDescription": "List call sites calling a function (relation 'calls') or declarations using a type (relation 'uses_type'), up to depth levels.",
+        "tags": ["tsuzuri"],
+        "inputSchema": {
+          "type": "object",
+          "required": ["id"],
+          "properties": {
+            "id": {"type": "string", "minLength": 1, "maxLength": 512, "description": "Declaration id of a function or type."},
+            "relation": {"type": "string", "enum": ["calls", "uses_type"], "description": "Relation to traverse (default calls)."},
+            "depth": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Traversal depth (default 1)."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum rows (default 50)."},
+            "project": {"type": "string", "description": "Optional Tsuzuri project directory path."}
+          }
+        }
+      },
+      {
+        "name": "tsuzuri_fix_plan",
+        "toolReferenceName": "tsuzuriFixPlan",
+        "displayName": "Tsuzuri Compiler Fix Plan",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Compute a dry-run diff of compiler-verified fixes for a Tsuzuri project.",
+        "modelDescription": "Compute an in-memory dry-run plan and diff of compiler-verified automatic fixes without modifying files.",
+        "tags": ["tsuzuri"],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {"type": "string", "maxLength": 4096, "description": "Relative file or directory path."},
+            "applicability": {"type": "string", "enum": ["certain", "likely", "maybe"], "description": "Fix applicability threshold (default certain)."},
+            "project": {"type": "string", "description": "Optional Tsuzuri project directory path."}
+          }
+        }
+      }
+    ],
     "configuration": {
       "title": "Tsuzuri",
       "properties": {
@@ -125,7 +294,7 @@
     "vsix": "node scripts/package.mjs",
     "vsix:verify": "node scripts/package.mjs --verify",
     "test:toolchain": "node ../scripts/toolchain/smoke.mjs toolchain",
-    "test:unit": "npm run compile-tests && node --test out/test/core.test.js out/test/grammar.test.js out/test/reroot.test.js",
+    "test:unit": "npm run compile-tests && node --test out/test/core.test.js out/test/grammar.test.js out/test/reroot.test.js out/test/ai.test.js",
     "test:installed": "npm run compile-tests && node scripts/test-extension.mjs --installed",
     "watch": "npm-run-all -p watch:*",
     "watch:esbuild": "node esbuild.js --watch",
