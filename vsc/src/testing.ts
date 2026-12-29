@@ -14,6 +14,24 @@ interface TestCase {
 	range: { start: { line: number; character: number }; end: { line: number; character: number } };
 }
 
+function isPosition(value: unknown): value is { line: number; character: number } {
+	return typeof value === 'object' && value !== null
+		&& typeof (value as { line?: unknown }).line === 'number'
+		&& typeof (value as { character?: unknown }).character === 'number';
+}
+
+function isTestCase(record: Record<string, unknown>): record is Record<string, unknown> & TestCase {
+	const range = record.range as { start?: unknown; end?: unknown } | null | undefined;
+	return record.type === 'test'
+		&& Number.isInteger(record.index)
+		&& typeof record.name === 'string'
+		&& typeof record.module === 'string'
+		&& typeof record.path === 'string'
+		&& typeof range === 'object' && range !== null
+		&& isPosition(range.start)
+		&& isPosition(range.end);
+}
+
 /** Numbers the debug runs of this extension host, which name their runners (`testRunnerPath`). */
 let debugRuns = 0;
 
@@ -87,10 +105,10 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 				const files = new Map<string, vscode.TestItem>();
 				for (const [id, data] of cases) { if (data.root === root) { cases.delete(id); } }
 				for (const record of records) {
-					if (record.type !== 'test' || !Number.isInteger(record.index) || typeof record.name !== 'string' || typeof record.path !== 'string' || !record.range) {
+					if (!isTestCase(record)) {
 						throw new Error('Invalid test discovery response.');
 					}
-					const testCase = record as unknown as TestCase;
+					const testCase: TestCase = record;
 					// The compiler names files by their canonical paths: verbatim on Windows, and with symbolic links resolved.
 					const source = rootSpelling(root, real, path.resolve(root, plainPath(testCase.path)));
 					const uri = vscode.Uri.file(source);

@@ -5,6 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { median } from "./metrics.mjs";
 
 // D11 Phase 2: CRC-32 over a generated buffer, with the 256-entry table read in place from static data,
 // bound once with `let`, or bound in the loop, built by this compiler and by an earlier one (`--baseline`).
@@ -35,10 +36,6 @@ const clang = process.env.TSUZURI_CLANG ?? "clang";
 const run = (program, arguments_) => execFileSync(program, arguments_, {
   cwd: root, encoding: "utf8", timeout: 300_000, stdio: ["ignore", "pipe", "pipe"],
 });
-const median = (values) => {
-  const sorted = [...values].sort((a, b) => a - b);
-  return (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
-};
 const table = Array.from({ length: 256 }, (_, index) => {
   let value = index;
   for (let bit = 0; bit < 8; bit++) value = value & 1 ? (value >>> 1) ^ 0xEDB88320 : value >>> 1;

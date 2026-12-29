@@ -244,11 +244,11 @@ pub(super) fn analyze(
             } else {
                 self.types.record_fields(id, arguments)
             };
-            self.nodes.insert(ty.clone(), fields);
+            self.nodes.insert(ty.clone(), fields.clone());
             self.active.push(ty.clone());
-            for field in self.nodes[ty].clone() {
-                polymorph::bounded_type(&field, self.span)?;
-                self.visit(&field)?;
+            for field in &fields {
+                polymorph::bounded_type(field, self.span)?;
+                self.visit(field)?;
             }
             self.active.pop();
             Ok(())

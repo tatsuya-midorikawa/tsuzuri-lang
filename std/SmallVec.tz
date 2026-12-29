@@ -13,16 +13,6 @@ private def spill_capacity :: own i64 -> own i64 -> i64 = \inline_cap needed ->
     let doubled = if inline_cap < 2 then 4 else inline_cap * 2
     if needed > doubled then needed else doubled
 
-private def rec slices_eq :: Eq<'a> => ref ['a] -> ref ['a] -> bool = \left right ->
-    if left.length != right.length then false
-    else
-        let mut index = 0
-        let mut same = true
-        while index < left.length && same do
-            if !(Eq.eq (ref left[index]) (ref right[index])) then same = false
-            index = index + 1
-        same
-
 private def append_spilled :: Copy<'a> => ref ['a] -> ref mut SmallVec<'a, N> -> unit = \items values ->
     let count = items.length
     if count > 0 then
@@ -32,8 +22,7 @@ private def append_spilled :: Copy<'a> => ref ['a] -> ref mut SmallVec<'a, N> ->
         let overwrite = if count < reusable then count else reusable
         if overwrite > 0 then
             let view = Vec.as_mut_slice (ref mut values.heap)
-            for i in 0 ..< overwrite do
-                Array.write (current + i) items[i] view
+            Array.blit 0 current overwrite items view
         if overwrite < count then
             Vec.extend_slice (ref items[overwrite ..< count]) (ref mut values.heap)
         values.len = current + count
@@ -234,10 +223,7 @@ def clone :: Copy<'a> => ref SmallVec<'a, N> -> SmallVec<'a, N> = \values ->
 /// ```
 def to_array :: Copy<'a> => own SmallVec<'a, N> -> ['a] = \values ->
     if values.spilled then Vec.to_array (Vec.truncate values.len values.heap)
-    else
-        let mut items: Vec<'a> = Vec.with_cap values.len
-        for i in 0 ..< values.len do Vec.__push_mut values.inline[i] (ref mut items)
-        Vec.to_array items
+    else Array.copy (ref values.inline[0 ..< values.len])
 
 // ---- Mutation ----
 
@@ -404,8 +390,8 @@ def clear :: own SmallVec<'a, N> -> SmallVec<'a, N> = \values ->
 // ---- Standard instances ----
 
 instance Eq<'a> => Eq<SmallVec<'a, N>> {
-    fn rec eq left right = slices_eq (as_slice left) (as_slice right)
-    fn rec ne left right = !(slices_eq (as_slice left) (as_slice right))
+    fn rec eq left right = Eq.eq (as_slice left) (as_slice right)
+    fn rec ne left right = !(Eq.eq (as_slice left) (as_slice right))
 }
 
 instance Ord<'a> => Ord<SmallVec<'a, N>> {

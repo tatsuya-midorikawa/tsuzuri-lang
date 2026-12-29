@@ -8740,7 +8740,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .iter()
             .map(|&idx| arguments[idx])
             .collect();
-        let call = self.materialize_borrowed_call_with_later(callee, target, symbol, &later);
+        let call = self.materialize_borrowed_call(callee, target, symbol, &later);
         for (offset, &idx) in eval_order[step_start..].iter().enumerate() {
             let step = step_start + offset;
             let arg = arguments[idx];
@@ -9136,43 +9136,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     ) -> BorrowedCall {
         let function = &self.module.functions[target.function];
         // After the last early return: a caller without this call evaluates `callee` itself.
-        let callee = self.skip_identity_calls(callee);
-        let mut cleanup = Vec::new();
-        let mut lent = None;
-        let captures = if self.is_place(callee) {
-            let value = self.expression_mode(callee, false);
-            lent = self.lend_closure(callee, later);
-            let environment = self.value(format!("extractvalue %tz.closure {value}, 1"));
-            let mut values = Vec::new();
-            for index in 0..target.bound {
-                values.push(self.closure_capture_value(
-                    function,
-                    target.bound,
-                    index,
-                    &environment,
-                ));
-            }
-            values
-        } else {
-            self.capture_values_borrowing(callee, target, later, &mut cleanup)
-        };
-        BorrowedCall {
-            target,
-            symbol,
-            captures,
-            lent,
-            cleanup,
-        }
-    }
-
-    fn materialize_borrowed_call_with_later(
-        &mut self,
-        callee: &TypedExpr,
-        target: ClosureTarget,
-        symbol: String,
-        later: &[&TypedExpr],
-    ) -> BorrowedCall {
-        let function = &self.module.functions[target.function];
         let callee = self.skip_identity_calls(callee);
         let mut cleanup = Vec::new();
         let mut lent = None;

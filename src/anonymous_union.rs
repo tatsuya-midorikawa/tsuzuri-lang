@@ -1087,8 +1087,7 @@ impl Checker<'_> {
         )
         .expected_found(expected, found);
         match &value.kind {
-            TypedExprKind::Local(id) if self.default_reads.contains_key(id) => {
-                let (name, ty, pure) = &self.default_reads[id];
+            TypedExprKind::Local(id) if let Some((name, ty, pure)) = self.default_reads.get(id) => {
                 read_only_hint(&mut error, name, ty, *pure);
             }
             _ => error = error.with_help("an anonymous union is widened from an owned value"),

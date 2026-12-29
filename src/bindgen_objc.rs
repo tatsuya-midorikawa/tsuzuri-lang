@@ -3970,22 +3970,22 @@ impl<'m> Renderer<'m> {
             Some(format!(
                 "class '{class_name}' is not generated: name collision"
             ))
-        } else if self
-            .mapper
-            .owners
-            .contains_key(&(module.clone(), type_name(category_name.clone())))
-            || !self
-                .module(&module)
-                .types_taken
-                .insert(type_name(category_name.clone()))
-        {
-            Some("name collision".to_owned())
         } else {
-            None
+            let category_type = type_name(category_name.clone());
+            if self
+                .mapper
+                .owners
+                .contains_key(&(module.clone(), category_type.clone()))
+                || !self.module(&module).types_taken.insert(category_type)
+            {
+                Some("name collision".to_owned())
+            } else {
+                None
+            }
         };
         if let Some(reason) = reason {
-            self.skip(display.clone(), reason.clone(), &category.position);
             let line = skipped_line("", &display, &reason);
+            self.skip(display, reason, &category.position);
             self.module(&module)
                 .categories
                 .push((category_name.clone(), line));
@@ -4002,17 +4002,20 @@ impl<'m> Renderer<'m> {
             type_name(category_name.clone())
         )];
         let names = self.namer.class(class_name);
-        let in_class = self.emitted.get(class_name).cloned().unwrap_or_default();
-        let selected = self.plan.category_members.get(key).cloned();
         let mut methods: Vec<&Method> = category.methods.iter().collect();
         methods.sort_by(|a, b| (a.instance, &a.selector).cmp(&(b.instance, &b.selector)));
         let container = format!("c:objc(cs){class_name}");
         for method in methods {
             let member_key = (method.instance, method.selector.clone());
-            if selected
-                .as_ref()
+            if self
+                .plan
+                .category_members
+                .get(key)
                 .is_some_and(|keys| !keys.contains(&member_key))
-                || in_class.contains_key(&member_key)
+                || self
+                    .emitted
+                    .get(class_name)
+                    .is_some_and(|in_class| in_class.contains_key(&member_key))
             {
                 continue;
             }

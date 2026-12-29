@@ -63,6 +63,7 @@ export async function bundleRuntime(destination, { clang = null, native = true }
   }
   try {
     const numeric = await runtime('numeric.ll'), math = mathObjectSource(await runtime('math.ll'));
+    const cpu = native ? await runtime('cpu.c') : '', io = native ? await runtime('io.c') : '';
     for (const optimization of [0, 1, 2, 3]) {
       const ir = ['-x', 'ir', '-Wno-override-module', `-O${optimization}`];
       for (const [unit, source] of [['numeric', numeric], ['math', math]]) {
@@ -75,7 +76,6 @@ export async function bundleRuntime(destination, { clang = null, native = true }
       }
       if (native) {
         // The nine parts of the driver's unit; the sixth was the task pool, which TZ12 removed, and stays empty.
-        const cpu = await runtime('cpu.c'), io = await runtime('io.c');
         for (const mask of [2, 4, 6]) {
           const source = ['', '', '', '', '', '', mask & 2 ? cpu : '', mask & 4 ? io : '', ''].join('\n');
           const args = ['-std=c11', '-c', ...nativeArgs, `-O${optimization}`, ...sections];

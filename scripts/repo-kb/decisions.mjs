@@ -1,7 +1,6 @@
-import { join } from 'node:path';
 import { parseMarkdown } from './markdown.mjs';
 import { expandCell } from './repo.mjs';
-import { cmp, cp } from './text.mjs';
+import { cmp } from './text.mjs';
 
 export function mentions(text, ctx, self) {
     const unique = (values, n) => [...new Set(values)].sort(cmp).slice(0, n);
@@ -32,7 +31,7 @@ export function parseDecisions(text) {
         const m = /^(D-[0-9]{2,3}) (.+)$/.exec(h.title);
         if (h.level !== 3 || !m) continue;
         const body = md.lines.slice(h.line, h.end).join('\n').trim();
-        result.push({ id: m[1], title: m[2], line: h.line, end: h.end, chars: cp(md.lines.slice(h.line - 1, h.end).join('\n')),
+        result.push({ id: m[1], title: m[2], line: h.line, end: h.end, chars: h.chars,
             text: body, tickets: [], diags: [], decisions: [], files: [] });
     }
     return result.sort((a, b) => cmp(a.id, b.id));

@@ -83,8 +83,6 @@ export function collect(root, prepared) {
         if (decisionNumbers.has(n)) warnings.push(`decision_gap ${n}`);
         decisionNumbers.add(n);
         ctx.decisionIds.add(d.id);
-        Object.assign(d, mentions(`${d.id} ${d.title}\n${d.text}`, ctx, d.id));
-        delete d.refs;
     }
     for (let n = 1; n <= Math.max(0, ...decisionNumbers); n++) if (!decisionNumbers.has(n)) warnings.push(`decision_gap ${n}`);
     // All decision IDs must be registered before resolving forward references.
@@ -143,18 +141,46 @@ export function collect(root, prepared) {
             }
         }
     }
-    const codes = new Set([...sites.map(s => s.code), ...meanings.keys(), ...kinds.map(k => k.code)]);
-    for (const t of tickets) for (const code of t.refs.diags) codes.add(code);
-    for (const d of decisions) for (const code of d.diags) codes.add(code);
-    for (const d of docs) for (const m of texts.get(d.path).matchAll(/\b[EW][0-9]{4}\b/g)) codes.add(m[0]);
+    const pushTo = (map, key, value) => {
+        let list = map.get(key);
+        if (!list) { list = []; map.set(key, list); }
+        list.push(value);
+    };
+    const codes = new Set(meanings.keys());
+    const sitesByCode = new Map();
+    for (const s of sites) { codes.add(s.code); pushTo(sitesByCode, s.code, s); }
+    const kindsByCode = new Map();
+    for (const k of kinds) {
+        codes.add(k.code);
+        let set = kindsByCode.get(k.code);
+        if (!set) { set = new Set(); kindsByCode.set(k.code, set); }
+        set.add(k.id);
+    }
+    const ticketsByCode = new Map();
+    for (const t of tickets) {
+        for (const code of new Set(t.refs.diags)) { codes.add(code); pushTo(ticketsByCode, code, t.id); }
+    }
+    const decisionsByCode = new Map();
+    for (const d of decisions) {
+        for (const code of new Set(d.diags)) { codes.add(code); pushTo(decisionsByCode, code, d.id); }
+    }
+    const pagesByCode = new Map();
+    for (const d of docs) {
+        const seenInDoc = new Set();
+        for (const m of texts.get(d.path).matchAll(/\b[EW][0-9]{4}\b/g)) {
+            codes.add(m[0]);
+            seenInDoc.add(m[0]);
+        }
+        for (const code of seenInDoc) pushTo(pagesByCode, code, d.path);
+    }
     const diagnostics = [...codes].sort(cmp).map(code => {
-        const allSites = sites.filter(s => s.code === code).sort((a, b) => cmp(a.path, b.path) || a.line - b.line || cmp(a.kind, b.kind));
+        const allSites = (sitesByCode.get(code) ?? []).sort((a, b) => cmp(a.path, b.path) || a.line - b.line || cmp(a.kind, b.kind));
         return { code, meaning: meanings.get(code) ?? '', site_count: allSites.length,
             sites: allSites.slice(0, 100).map(({ path, function: fn, line, kind }) => ({ path, function: fn, line, kind })),
-            pages: docs.filter(d => new RegExp(`\\b${code}\\b`).test(texts.get(d.path))).map(d => d.path).slice(0, 30),
-            tickets: tickets.filter(t => t.refs.diags.includes(code)).map(t => t.id),
-            decisions: decisions.filter(d => d.diags.includes(code)).map(d => d.id),
-            kinds: [...new Set(kinds.filter(k => k.code === code).map(k => k.id))].sort(cmp) };
+            pages: (pagesByCode.get(code) ?? []).slice(0, 30),
+            tickets: ticketsByCode.get(code) ?? [],
+            decisions: decisionsByCode.get(code) ?? [],
+            kinds: [...(kindsByCode.get(code) ?? [])].sort(cmp) };
     });
     const manifest = { schema: 'tz-repo-kb/1', input_sha256: inputHash(files, texts), inputs: texts.size,
         counts: { tickets: tickets.length, appendices: appendices.length, decisions: decisions.length, modules: modules.length,

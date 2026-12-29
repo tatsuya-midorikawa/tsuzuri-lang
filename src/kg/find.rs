@@ -347,21 +347,15 @@ impl Parser<'_> {
         if self.eat("own") || self.eat("mut") {
             return self.atom();
         }
-        if self.eat("pure") {
-            return match self.atom()? {
-                Ty::Function(_, parameters, result) => {
-                    Some(Ty::Function(FnPurity::Pure, parameters, result))
-                }
-                other => Some(other),
-            };
-        }
-        if self.eat("io") {
-            return match self.atom()? {
-                Ty::Function(_, parameters, result) => {
-                    Some(Ty::Function(FnPurity::Io, parameters, result))
-                }
-                other => Some(other),
-            };
+        for (word, purity) in [("pure", FnPurity::Pure), ("io", FnPurity::Io)] {
+            if self.eat(word) {
+                return match self.atom()? {
+                    Ty::Function(_, parameters, result) => {
+                        Some(Ty::Function(purity, parameters, result))
+                    }
+                    other => Some(other),
+                };
+            }
         }
         if self.eat("dyn") {
             let mut classes = Vec::new();

@@ -9,41 +9,25 @@ private def join_arguments :: ref [string] -> Result<[ubyte], Os.Error> = \args 
         let empty: [ubyte] = []
         Result.Ok empty
     else
-        let mut joined: Vec<ubyte> = Vec.with_cap 0
-        let mut problem = 0
+        let mut joined: Vec<ubyte> = Vec.empty()
         let mut index = 0
-        while index < args.length && problem == 0 do
+        while index < args.length do
             match Os.encode (ref args[index]) with
-            | Result.Error _ -> problem = 1
+            | Result.Error _ -> return Result.Error (Os.Error { kind: Os.InvalidEncoding, code: 0i32 })
             | Result.Ok text ->
-                let bytes = Utf8String.to_bytes text
-                let mut at = 0
-                while at < bytes.length do
-                    if bytes[at] == 0uy then problem = 2
-                    joined = Vec.push_owned bytes[at] joined
-                    at = at + 1
-                joined = Vec.push_owned 0uy joined
+                let bytes = Utf8String.as_bytes (ref text)
+                if Maybe.is_some (ref (Bytes.find 0uy bytes)) then
+                    return Result.Error (Os.Error { kind: Os.InvalidInput, code: 0i32 })
+                Vec.extend_slice bytes (ref mut joined)
+                Vec.push_mut 0uy (ref mut joined)
             index = index + 1
-        match problem with
-        | 1 -> Result.Error (Os.Error { kind: Os.InvalidEncoding, code: 0i32 })
-        | 2 -> Result.Error (Os.Error { kind: Os.InvalidInput, code: 0i32 })
-        | _ -> Result.Ok (Vec.to_array joined)
+        Result.Ok (Vec.to_array joined)
 
 private def output_of :: ref [ubyte] -> Output = \bytes ->
     let word = Os.decode_i64 0 bytes
     let out_length = Os.decode_i64 8 bytes
     let error_length = Os.decode_i64 16 bytes
     Output { code: word as i32, signal: (word >>> 32) as i32, stdout: Array.sub 24 out_length bytes, stderr: Array.sub (24 + out_length) error_length bytes }
-
-private io def run_with :: ref string -> ref [string] -> ref [ubyte] -> Result<Output, Os.Error> = \program args input ->
-    if !(String.is_well_formed program) then Result.Error (Os.Error { kind: Os.InvalidEncoding, code: 0i32 })
-    else
-        match join_arguments args with
-        | Result.Error error -> Result.Error error
-        | Result.Ok joined ->
-            match Os.__spawn program (ref joined) input with
-            | (0, bytes) -> Result.Ok (output_of (ref bytes))
-            | (status, _) -> Result.Error (Os.error_of_status status)
 
 /// Runs a program and waits for it, with no shell in between: `args` are its arguments after its own name,
 /// each passed as one argument whatever it contains, and `input` is written to its standard input, which is
@@ -59,4 +43,12 @@ private io def run_with :: ref string -> ref [string] -> ref [ubyte] -> Result<O
 /// | Result.Ok output -> IO.puts ("exit code " + str output.code)
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-io def run :: string -> [string] -> [ubyte] -> Result<Output, Os.Error> = \program args input -> run_with program args input
+io def run :: string -> [string] -> [ubyte] -> Result<Output, Os.Error> = \program args input ->
+    if !(String.is_well_formed program) then Result.Error (Os.Error { kind: Os.InvalidEncoding, code: 0i32 })
+    else
+        match join_arguments args with
+        | Result.Error error -> Result.Error error
+        | Result.Ok joined ->
+            match Os.__spawn program (ref joined) input with
+            | (0, bytes) -> Result.Ok (output_of (ref bytes))
+            | (status, _) -> Result.Error (Os.error_of_status status)

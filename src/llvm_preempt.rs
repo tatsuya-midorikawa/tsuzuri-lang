@@ -378,7 +378,7 @@ pub(super) fn opaque_functions(
                 .collect::<Vec<_>>(),
         );
     }
-    for component in components(&edges) {
+    for component in super::split::strongly_connected(&edges) {
         if component.len() > 1 || edges[component[0]].contains(&component[0]) {
             opaque.extend(component);
         }
@@ -392,60 +392,6 @@ pub(super) fn opaque_functions(
             .collect()
     };
     (to_names(opaque), to_names(always_entry))
-}
-
-/// Tarjan's strongly connected components of a graph, iteratively; they come out callees first.
-fn components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    let count = edges.len();
-    let mut order = vec![usize::MAX; count];
-    let mut low = vec![0usize; count];
-    let mut on_stack = vec![false; count];
-    let mut stack = Vec::new();
-    let mut next = 0;
-    let mut found = Vec::new();
-    for root in 0..count {
-        if order[root] != usize::MAX {
-            continue;
-        }
-        let mut work = vec![(root, 0usize)];
-        order[root] = next;
-        low[root] = next;
-        next += 1;
-        stack.push(root);
-        on_stack[root] = true;
-        while let Some(&mut (node, ref mut position)) = work.last_mut() {
-            if let Some(&target) = edges[node].get(*position) {
-                *position += 1;
-                if order[target] == usize::MAX {
-                    order[target] = next;
-                    low[target] = next;
-                    next += 1;
-                    stack.push(target);
-                    on_stack[target] = true;
-                    work.push((target, 0));
-                } else if on_stack[target] {
-                    low[node] = low[node].min(order[target]);
-                }
-                continue;
-            }
-            work.pop();
-            if let Some(&(parent, _)) = work.last() {
-                low[parent] = low[parent].min(low[node]);
-            }
-            if low[node] == order[node] {
-                let mut component = Vec::new();
-                while let Some(member) = stack.pop() {
-                    on_stack[member] = false;
-                    component.push(member);
-                    if member == node {
-                        break;
-                    }
-                }
-                found.push(component);
-            }
-        }
-    }
-    found
 }
 
 /// What a `call` line calls.
@@ -543,7 +489,10 @@ fn classify_with_sccs<'a>(
     let mut cycles = BTreeSet::new();
     let mut heavies = BTreeSet::new();
     let mut scc_id = BTreeMap::new();
-    for (cid, component) in components(&edges).into_iter().enumerate() {
+    for (cid, component) in super::split::strongly_connected(&edges)
+        .into_iter()
+        .enumerate()
+    {
         let cyclic = component.len() > 1 || edges[component[0]].contains(&component[0]);
         for &member in &component {
             scc_id.insert(names[member], cid);
@@ -632,7 +581,7 @@ fn indirect_cycle_functions(
         rem_edges[u] = adj.into_iter().collect();
     }
     let mut found = BTreeSet::new();
-    for component in components(&rem_edges) {
+    for component in super::split::strongly_connected(&rem_edges) {
         if component.len() > 1 || rem_edges[component[0]].contains(&component[0]) {
             for member in component {
                 found.insert(names[member].to_owned());

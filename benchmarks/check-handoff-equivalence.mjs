@@ -152,7 +152,7 @@ function sourceFiles(directory) {
 // The top-level functions of `text` whose parameters and result are types that a call can be written for.
 export function callableFunctions(text, qualifier = "") {
   const found = [];
-  for (const [, name, rest] of text.matchAll(/^(?:export )?def (?:rec )?([a-z_][A-Za-z0-9_]*) :: (.*)$/gm)) {
+  for (const [, name, rest] of text.matchAll(/^(?:export )?(?:const |pure |io )?def (?:rec )?([a-z_][A-Za-z0-9_]*) :: (.*)$/gm)) {
     const types = rest.replace(/ =( .*)?$/, "").trim().split(" -> ");
     const result = types.pop();
     if (TRAPPING.test(name) || ![...types, result].every((type) => CALLABLE_TYPE.test(type))) continue;
@@ -183,7 +183,7 @@ function entryCode(calls) {
   return `${bindings}${shown.length ? `$"${shown.join(" ")}"` : "\"ok\""}\n`;
 }
 
-const hasExports = (directory) => sourceFiles(directory).some((file) => /^export def /m.test(readFileSync(file, "utf8")));
+const hasExports = (directory) => sourceFiles(directory).some((file) => /^export (?:(?:const|pure|io) )?def /m.test(readFileSync(file, "utf8")));
 
 // The variants that a project gets: `kind` is "library" (no entry) or "executable".
 export function variantsOf(directory, kind) {
@@ -198,7 +198,7 @@ export function convertProject(source, target, variant) {
   if (variant !== "keep") {
     for (const file of sourceFiles(target)) {
       const text = readFileSync(file, "utf8");
-      if (/^export def /m.test(text)) writeFileSync(file, text.replace(/^export def /gm, "def "));
+      if (/^export (?:(?:const|pure|io) )?def /m.test(text)) writeFileSync(file, text.replace(/^export ((?:(?:const|pure|io) )?def )/gm, "$1"));
     }
   }
   if (variant === "unexport") return 0;

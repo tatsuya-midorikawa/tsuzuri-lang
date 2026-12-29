@@ -742,34 +742,18 @@ function verifyDeflateCompliance(lang, spec, cases, scratchDir) {
   }
 }
 
-function verifyRegexCompliance(lang, spec, cases, bundlePath, scratchDir) {
-  const outPath = join(scratchDir, `regex-chk-${lang}.txt`);
+function verifyLineBundleCompliance(suite, lang, spec, cases, bundlePath, scratchDir) {
+  const outPath = join(scratchDir, `${suite}-chk-${lang}.txt`);
   runChecked(spec.execCmd, [...spec.execPrefix, "check", bundlePath, outPath], {
     env: spec.execEnv,
   });
   const lines = readFileSync(outPath, "utf8").trim().split(/\r?\n/);
-  assert.equal(lines.length, cases.length, `${lang}: regex boundary line count mismatch`);
+  assert.equal(lines.length, cases.length, `${lang}: ${suite} boundary line count mismatch`);
   for (let i = 0; i < cases.length; i++) {
     assert.equal(
       lines[i],
       cases[i].expectedLine,
-      `${lang}: regex boundary mismatch on '${cases[i].name}'\n  got:      ${lines[i]}\n  expected: ${cases[i].expectedLine}`,
-    );
-  }
-}
-
-function verifyDijkstraCompliance(lang, spec, cases, bundlePath, scratchDir) {
-  const outPath = join(scratchDir, `dijkstra-chk-${lang}.txt`);
-  runChecked(spec.execCmd, [...spec.execPrefix, "check", bundlePath, outPath], {
-    env: spec.execEnv,
-  });
-  const lines = readFileSync(outPath, "utf8").trim().split(/\r?\n/);
-  assert.equal(lines.length, cases.length, `${lang}: dijkstra boundary line count mismatch`);
-  for (let i = 0; i < cases.length; i++) {
-    assert.equal(
-      lines[i],
-      cases[i].expectedLine,
-      `${lang}: dijkstra boundary mismatch on '${cases[i].name}'\n  got:      ${lines[i]}\n  expected: ${cases[i].expectedLine}`,
+      `${lang}: ${suite} boundary mismatch on '${cases[i].name}'\n  got:      ${lines[i]}\n  expected: ${cases[i].expectedLine}`,
     );
   }
 }
@@ -896,7 +880,7 @@ function runRegexSuite(options, tools, workDir, sharedCaches, context, metricRec
     console.error(`[algorithm/regex] measuring ${LABELS[lang]} (${spec.version})...`);
 
     const common = measureCommonBuildAndSize(spec, slocMap[lang], options, tools);
-    verifyRegexCompliance(lang, spec, cases, bundlePath, workDir);
+    verifyLineBundleCompliance("regex", lang, spec, cases, bundlePath, workDir);
 
     const warmups = options.quick ? 1 : (["csharp", "javascript"].includes(lang) ? 5 : lang === "python" ? 1 : 3);
     const benchOut = runChecked(spec.execCmd, [...spec.execPrefix, "bench", corpusPath, String(warmups), String(options.samples)], {
@@ -995,7 +979,7 @@ function runDijkstraSuite(options, tools, workDir, sharedCaches, context, metric
     console.error(`[algorithm/dijkstra] measuring ${LABELS[lang]} (${spec.version})...`);
 
     const common = measureCommonBuildAndSize(spec, slocMap[lang], options, tools);
-    verifyDijkstraCompliance(lang, spec, cases, bundlePath, workDir);
+    verifyLineBundleCompliance("dijkstra", lang, spec, cases, bundlePath, workDir);
 
     const warmups = options.quick ? 1 : (["csharp", "javascript"].includes(lang) ? 5 : lang === "python" ? 1 : 3);
     const benchOut = runChecked(spec.execCmd, [...spec.execPrefix, "bench", corpusPath, String(warmups), String(options.samples)], {

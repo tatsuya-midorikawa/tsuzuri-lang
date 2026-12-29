@@ -73,13 +73,12 @@ impl<'w, 'a> Lower<'w, 'a> {
                 return self.with_overflow(kind, args[0].ty, a, b);
             }
         }
-        for (base, kind, saturating_sub) in [
-            ("sadd.sat", Overflow::SAdd, false),
-            ("uadd.sat", Overflow::UAdd, false),
-            ("ssub.sat", Overflow::SSub, true),
-            ("usub.sat", Overflow::USub, true),
+        for (base, kind) in [
+            ("sadd.sat", Overflow::SAdd),
+            ("uadd.sat", Overflow::UAdd),
+            ("ssub.sat", Overflow::SSub),
+            ("usub.sat", Overflow::USub),
         ] {
-            let _ = saturating_sub;
             if is(name, base) {
                 let (a, b) = (arg(self, 0)?, arg(self, 1)?);
                 return self.map2(args[0].ty, a, b, |lower, elem, x, y| {
@@ -463,11 +462,10 @@ impl<'w, 'a> Lower<'w, 'a> {
     }
 
     fn count_zeros(&mut self, leading: bool, ty: Ty, x: Value) -> Res<Value> {
-        let bits = self.exact_int(ty)?;
+        let _ = self.exact_int(ty)?;
         Ok(if leading {
             self.b.ins().clz(x)
         } else {
-            let _ = bits;
             self.b.ins().ctz(x)
         })
     }

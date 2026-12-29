@@ -3064,9 +3064,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         live: &BTreeSet<usize>,
     ) -> Result<Vec<(Place, BTreeSet<usize>)>, Diagnostic> {
         match &expression.kind {
-            E::Local(id) if self.state.aliases.contains_key(id) => {
-                Ok(self.state.aliases[id].clone())
-            }
+            E::Local(id) if let Some(aliases) = self.state.aliases.get(id) => Ok(aliases.clone()),
             E::Local(id) => Ok(vec![(
                 Place {
                     root: *id,
@@ -6118,8 +6116,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                     || self.exact_place(place)
             }
             // The subject of a `match` of such a local is that local (`alias_source`).
-            E::Local(id) if self.state.aliases.contains_key(id) => {
-                match self.state.aliases[id].as_slice() {
+            E::Local(id) if let Some(aliases) = self.state.aliases.get(id) => {
+                match aliases.as_slice() {
                     [(place, _)] if place.fields.is_empty() => self.holds_pointing(place.root, *id),
                     _ => false,
                 }
@@ -9377,16 +9375,15 @@ impl<'a, 'run> Checker<'a, 'run> {
             E::Block { result, .. } => {
                 self.value_runs_drop_code(Some(result), &result.ty, depth + 1)
             }
-            E::Local(id) if self.known.contains_key(id) => {
-                let shown = self.known[id].clone();
-                shown
-                    .into_iter()
-                    .any(|value| self.value_runs_drop_code(Some(value), &value.ty, depth + 1))
-            }
+            E::Local(id) if let Some(shown) = self.known.get(id).cloned() => shown
+                .into_iter()
+                .any(|value| self.value_runs_drop_code(Some(value), &value.ty, depth + 1)),
             // An immutable local runs what its binding runs, unless it reaches a cell, whose
             // contents may change after it is bound.
-            E::Local(id) if self.bound.contains_key(id) && !self.reaches_cell(ty) => {
-                let value = self.bound[id];
+            E::Local(id)
+                if let Some(&value) = self.bound.get(id)
+                    && !self.reaches_cell(ty) =>
+            {
                 self.value_runs_drop_code(Some(value), &value.ty, depth + 1)
             }
             _ => true,

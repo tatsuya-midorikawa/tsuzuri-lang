@@ -2744,26 +2744,7 @@ impl Classes {
             }
         }
 
-        let mut method_def = None;
-        for definition in &instance.methods {
-            if definition.name.text != method_name {
-                return Err(Diagnostic::of(
-                    DiagnosticKind::InstanceUnknownMethod,
-                    format!("unknown method '{}' for {class_name}", definition.name.text),
-                    definition.name.span,
-                ));
-            }
-            if method_def.replace(definition).is_some() {
-                return Err(duplicate(&definition.name));
-            }
-        }
-        let Some(definition) = method_def else {
-            return Err(Diagnostic::of(
-                DiagnosticKind::InstanceMissingMethod,
-                format!("missing method '{class_name}.{method_name}'"),
-                instance.class.span,
-            ));
-        };
+        let definition = single_instance_method(instance, class_name, method_name)?;
 
         let function_id = functions.len();
         let fn_decl = index_instance_function(
@@ -2953,26 +2934,7 @@ impl Classes {
             }
         }
 
-        let mut method_def = None;
-        for definition in &instance.methods {
-            if definition.name.text != method_name {
-                return Err(Diagnostic::of(
-                    DiagnosticKind::InstanceUnknownMethod,
-                    format!("unknown method '{}' for {class_name}", definition.name.text),
-                    definition.name.span,
-                ));
-            }
-            if method_def.replace(definition).is_some() {
-                return Err(duplicate(&definition.name));
-            }
-        }
-        let Some(definition) = method_def else {
-            return Err(Diagnostic::of(
-                DiagnosticKind::InstanceMissingMethod,
-                format!("missing method '{class_name}.{method_name}'"),
-                instance.class.span,
-            ));
-        };
+        let definition = single_instance_method(instance, class_name, method_name)?;
 
         let function_id = functions.len();
         let fn_decl = index_borrow_mut_instance_function(
@@ -3523,26 +3485,7 @@ impl Classes {
             }
         }
 
-        let mut method_def = None;
-        for definition in &instance.methods {
-            if definition.name.text != method_name {
-                return Err(Diagnostic::of(
-                    DiagnosticKind::InstanceUnknownMethod,
-                    format!("unknown method '{}' for {class_name}", definition.name.text),
-                    definition.name.span,
-                ));
-            }
-            if method_def.replace(definition).is_some() {
-                return Err(duplicate(&definition.name));
-            }
-        }
-        let Some(definition) = method_def else {
-            return Err(Diagnostic::of(
-                DiagnosticKind::InstanceMissingMethod,
-                format!("missing method '{class_name}.{method_name}'"),
-                instance.class.span,
-            ));
-        };
+        let definition = single_instance_method(instance, &class_name, method_name)?;
 
         let function_id = functions.len();
         let fn_decl = assign_instance_function(
@@ -3901,26 +3844,7 @@ impl Classes {
             overlap_pairs,
         )?;
 
-        let mut method_def = None;
-        for definition in &instance.methods {
-            if definition.name.text != method_name {
-                return Err(Diagnostic::of(
-                    DiagnosticKind::InstanceUnknownMethod,
-                    format!("unknown method '{}' for {class_name}", definition.name.text),
-                    definition.name.span,
-                ));
-            }
-            if method_def.replace(definition).is_some() {
-                return Err(duplicate(&definition.name));
-            }
-        }
-        let Some(definition) = method_def else {
-            return Err(Diagnostic::of(
-                DiagnosticKind::InstanceMissingMethod,
-                format!("missing method '{class_name}.{method_name}'"),
-                instance.class.span,
-            ));
-        };
+        let definition = single_instance_method(instance, &class_name, &method_name)?;
 
         let function_id = functions.len();
         let fn_decl = operator_instance_function(
@@ -7138,4 +7062,31 @@ fn extract_reflexive_eq_components(
         }
         _ => false,
     }
+}
+
+fn single_instance_method<'a>(
+    instance: &'a InstanceDecl,
+    class_name: &str,
+    method_name: &str,
+) -> Result<&'a Definition, Diagnostic> {
+    let mut method_def = None;
+    for definition in &instance.methods {
+        if definition.name.text != method_name {
+            return Err(Diagnostic::of(
+                DiagnosticKind::InstanceUnknownMethod,
+                format!("unknown method '{}' for {class_name}", definition.name.text),
+                definition.name.span,
+            ));
+        }
+        if method_def.replace(definition).is_some() {
+            return Err(duplicate(&definition.name));
+        }
+    }
+    method_def.ok_or_else(|| {
+        Diagnostic::of(
+            DiagnosticKind::InstanceMissingMethod,
+            format!("missing method '{class_name}.{method_name}'"),
+            instance.class.span,
+        )
+    })
 }

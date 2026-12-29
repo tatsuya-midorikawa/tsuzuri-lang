@@ -130,73 +130,6 @@ pub(crate) fn collect_source_generic_layouts(
     user_count: usize,
     filter_sources: Option<&BTreeSet<usize>>,
 ) -> BTreeMap<usize, Vec<String>> {
-    fn concrete(ty: &Type) -> bool {
-        let mut pending = vec![ty];
-        while let Some(ty) = pending.pop() {
-            match ty {
-                Type::Variable(_) | Type::Infer(_) | Type::Partial(_) | Type::Error => {
-                    return false;
-                }
-                Type::Record(_, args) | Type::Union(_, args) => pending.extend(args.iter()),
-                Type::Array(inner)
-                | Type::ArrayView(inner)
-                | Type::List(inner)
-                | Type::Vec(inner)
-                | Type::Once(inner)
-                | Type::Reference(inner, _)
-                | Type::Shared(inner, _) => pending.push(inner),
-                Type::FixedPoint(_, scale) => pending.push(scale),
-                Type::FixedArray(element, length) => {
-                    pending.push(element);
-                    pending.push(length);
-                }
-                Type::Tuple(elements) => pending.extend(elements.iter()),
-                Type::Function(parameters, result) => {
-                    pending.extend(parameters.iter());
-                    pending.push(result);
-                }
-                Type::Application(..) => return false,
-                _ => {}
-            }
-        }
-        true
-    }
-
-    fn collect_types(ty: &Type, found: &mut BTreeSet<Type>) {
-        let mut pending = vec![ty];
-        while let Some(ty) = pending.pop() {
-            match ty {
-                Type::Record(_, args) | Type::Union(_, args) => {
-                    if !args.is_empty() && (!concrete(ty) || found.insert(ty.clone())) {
-                        pending.extend(args.iter());
-                    }
-                }
-                Type::Array(inner)
-                | Type::ArrayView(inner)
-                | Type::List(inner)
-                | Type::Vec(inner)
-                | Type::Once(inner)
-                | Type::Reference(inner, _)
-                | Type::Shared(inner, _) => pending.push(inner),
-                Type::FixedPoint(_, scale) => pending.push(scale),
-                Type::FixedArray(element, length) => {
-                    pending.push(element);
-                    pending.push(length);
-                }
-                Type::Tuple(elements) => pending.extend(elements.iter()),
-                Type::Function(parameters, result) => {
-                    pending.extend(parameters.iter());
-                    pending.push(result);
-                }
-                Type::Application(head, arguments) => {
-                    pending.push(head);
-                    pending.extend(arguments.iter());
-                }
-                _ => {}
-            }
-        }
-    }
-
     let mut per_source: BTreeMap<usize, BTreeSet<Type>> = BTreeMap::new();
     for function in &module.functions {
         let Some(src) = function.span.source.filter(|&s| s < user_count) else {
@@ -205,29 +138,22 @@ pub(crate) fn collect_source_generic_layouts(
         if filter_sources.is_some_and(|filter| !filter.contains(&src)) {
             continue;
         }
-        let found = per_source.entry(src).or_default();
-        for ty in function
-            .signature
-            .parameters
-            .iter()
-            .chain([&function.signature.result])
-            .chain(function.parameters.iter().map(|local| &local.ty))
-        {
-            collect_types(ty, found);
-        }
-        let mut stack: Vec<&TypedExpr> = vec![&function.body];
-        while let Some(expr) = stack.pop() {
-            collect_types(&expr.ty, found);
-            stack.extend(expr.children());
-        }
+        crate::kg::layout::collect_function_types(function, per_source.entry(src).or_default());
     }
     let ctx = module.types();
     let mut out = BTreeMap::new();
     for (src, found) in per_source {
-        if found.is_empty() {
+        let mut names: Vec<String> = found
+            .iter()
+            .filter(|ty| {
+                matches!(ty, Type::Record(_, args) | Type::Union(_, args) if !args.is_empty())
+                    && crate::kg::layout::concrete(ty)
+            })
+            .map(|ty| ty.display(&ctx))
+            .collect();
+        if names.is_empty() {
             continue;
         }
-        let mut names: Vec<String> = found.iter().map(|ty| ty.display(&ctx)).collect();
         names.sort();
         names.dedup();
         out.insert(src, names);

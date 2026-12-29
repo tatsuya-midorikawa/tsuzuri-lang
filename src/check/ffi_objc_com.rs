@@ -1,30 +1,15 @@
 use super::*;
 
-/// any type argument (also one that no field stores, as `Anchor<ObjC.Weak<i64>>`), in the fields
-/// and payloads of a generic record or union at its type arguments (`Holder<i64>` of
-/// `record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }`), and in elements, references and function
-/// types. A type variable is judged where it is substituted. Nothing to walk for a program that
-/// does not load `std/ObjC.tz`. Every type that the walk takes up is first bounded like a
-/// substituted field (`polymorph::bounded_type`: a recursive type that grows its arguments through
-/// a function field, which the layout check does not see, is `E1017` before it can grow further);
-/// a walk of more distinct types than `MAX_TYPES` is the `E1017` of a recursive expansion, never
-/// an incomplete check.
-pub(in crate::check) fn objc_weak_misuse(
-    ty: &Type,
+fn find_in_reachable_types<R>(
+    root: &Type,
     types: &TypeContext<'_>,
+    limit_subject: &str,
     span: Span,
-) -> Result<Option<Type>, Diagnostic> {
-    pub(in crate::check) const MAX_TYPES: usize = 1 << 16;
-    if !types
-        .records
-        .iter()
-        .rev()
-        .any(|record| record.origin == ModuleOrigin::Std && record.name == "ObjC.Weak")
-    {
-        return Ok(None);
-    }
+    mut inspect: impl FnMut(&Type) -> Option<R>,
+) -> Result<Option<R>, Diagnostic> {
+    const MAX_TYPES: usize = 1 << 16;
     let mut seen: BTreeSet<Type> = BTreeSet::new();
-    let mut pending = vec![ty.clone()];
+    let mut pending = vec![root.clone()];
     while let Some(ty) = pending.pop() {
         polymorph::bounded_type(&ty, span)?;
         if seen.contains(&ty) {
@@ -34,17 +19,13 @@ pub(in crate::check) fn objc_weak_misuse(
             return Err(Diagnostic::of(
                 DiagnosticKind::RecursiveTypeExpansionLimit,
                 format!(
-                    "checking the class of every ObjC.Weak in this type reaches more than {MAX_TYPES} types; simplify the type"
+                    "checking {limit_subject} reaches more than {MAX_TYPES} types; simplify the type"
                 ),
                 span,
             ));
         }
-        seen.insert(ty.clone());
-        if let Some(target) = ty.objc_weak_target(types)
-            && !target.is_objc_object()
-            && !target.contains_unknown()
-        {
-            return Ok(Some(target.clone()));
+        if let Some(found) = inspect(&ty) {
+            return Ok(Some(found));
         }
         match &ty {
             Type::Record(id, arguments) if !arguments.is_empty() => {
@@ -71,8 +52,43 @@ pub(in crate::check) fn objc_weak_misuse(
             }
             _ => {}
         }
+        seen.insert(ty);
     }
     Ok(None)
+}
+
+/// any type argument (also one that no field stores, as `Anchor<ObjC.Weak<i64>>`), in the fields
+/// and payloads of a generic record or union at its type arguments (`Holder<i64>` of
+/// `record Holder<'a> { weak: Maybe<ObjC.Weak<'a>> }`), and in elements, references and function
+/// types. A type variable is judged where it is substituted. Nothing to walk for a program that
+/// does not load `std/ObjC.tz`. Every type that the walk takes up is first bounded like a
+/// substituted field (`polymorph::bounded_type`: a recursive type that grows its arguments through
+/// a function field, which the layout check does not see, is `E1017` before it can grow further);
+/// a walk of more distinct types than `MAX_TYPES` is the `E1017` of a recursive expansion, never
+/// an incomplete check.
+pub(in crate::check) fn objc_weak_misuse(
+    ty: &Type,
+    types: &TypeContext<'_>,
+    span: Span,
+) -> Result<Option<Type>, Diagnostic> {
+    if !types
+        .records
+        .iter()
+        .rev()
+        .any(|record| record.origin == ModuleOrigin::Std && record.name == "ObjC.Weak")
+    {
+        return Ok(None);
+    }
+    find_in_reachable_types(
+        ty,
+        types,
+        "the class of every ObjC.Weak in this type",
+        span,
+        |candidate| {
+            let target = candidate.objc_weak_target(types)?;
+            (!target.is_objc_object() && !target.contains_unknown()).then(|| target.clone())
+        },
+    )
 }
 
 /// M23: `E1005` `objc_target_not_class` for `ObjC.Weak<T>` with a `T` that is not an Objective-C
@@ -130,7 +146,6 @@ pub(in crate::check) fn objc_block_misuse(
     types: &TypeContext<'_>,
     span: Span,
 ) -> Result<Option<Diagnostic>, Diagnostic> {
-    pub(in crate::check) const MAX_TYPES: usize = 1 << 16;
     if !types
         .records
         .iter()
@@ -139,62 +154,25 @@ pub(in crate::check) fn objc_block_misuse(
     {
         return Ok(None);
     }
-    let mut seen: BTreeSet<Type> = BTreeSet::new();
-    let mut pending = vec![ty.clone()];
-    while let Some(ty) = pending.pop() {
-        polymorph::bounded_type(&ty, span)?;
-        if seen.contains(&ty) {
-            continue;
-        }
-        if seen.len() >= MAX_TYPES {
-            return Err(Diagnostic::of(
-                DiagnosticKind::RecursiveTypeExpansionLimit,
-                format!(
-                    "checking every ObjC.Block in this type reaches more than {MAX_TYPES} types; simplify the type"
-                ),
-                span,
-            ));
-        }
-        seen.insert(ty.clone());
-        if let Some(sig) = ty.objc_block_signature(types)
-            && !sig.contains_unknown()
-        {
+    find_in_reachable_types(
+        ty,
+        types,
+        "every ObjC.Block in this type",
+        span,
+        |candidate| {
+            let sig = candidate.objc_block_signature(types)?;
+            if sig.contains_unknown() {
+                return None;
+            }
             match sig {
                 Type::Function(params, ret) => {
-                    if !crate::abi::objc_block_signature(params, ret, types) {
-                        return Ok(Some(objc_block_type_error(sig, types, span)));
-                    }
+                    (!crate::abi::objc_block_signature(params, ret, types))
+                        .then(|| objc_block_type_error(sig, types, span))
                 }
-                other => return Ok(Some(objc_block_not_function_error(other, types, span))),
+                other => Some(objc_block_not_function_error(other, types, span)),
             }
-        }
-        match &ty {
-            Type::Record(id, arguments) if !arguments.is_empty() => {
-                pending.extend(arguments.iter().cloned());
-                pending.extend(types.record_fields(*id, arguments));
-            }
-            Type::Union(id, arguments) if !arguments.is_empty() => {
-                pending.extend(arguments.iter().cloned());
-                pending.extend(types.union_payloads(*id, arguments).into_iter().flatten());
-            }
-            Type::Array(inner)
-            | Type::ArrayView(inner)
-            | Type::List(inner)
-            | Type::Vec(inner)
-            | Type::FixedArray(inner, _)
-            | Type::Shared(inner, _)
-            | Type::Once(inner)
-            | Type::FnPtr(inner)
-            | Type::Reference(inner, _) => pending.push((**inner).clone()),
-            Type::Tuple(elements) => pending.extend(elements.iter().cloned()),
-            Type::Function(parameters, result) => {
-                pending.extend(parameters.iter().cloned());
-                pending.push((**result).clone());
-            }
-            _ => {}
-        }
-    }
-    Ok(None)
+        },
+    )
 }
 
 /// The text of `expr` when it is a string literal or a `const` string that the compiler folded
@@ -3079,56 +3057,10 @@ pub(in crate::check) fn com_iid_misuse(
     {
         return Ok(None);
     }
-    pub(in crate::check) const MAX_TYPES: usize = 65_536;
-    let mut seen = BTreeSet::new();
-    let mut pending = vec![root.clone()];
-    while let Some(ty) = pending.pop() {
-        if seen.contains(&ty) {
-            continue;
-        }
-        if seen.len() >= MAX_TYPES {
-            return Err(Diagnostic::of(
-                DiagnosticKind::RecursiveTypeExpansionLimit,
-                format!(
-                    "checking 'Com.Iid' type arguments reaches more than {MAX_TYPES} types; simplify the type"
-                ),
-                span,
-            ));
-        }
-        seen.insert(ty.clone());
-        if let Some(target) = ty.com_iid_target(types)
-            && !target.is_com_interface()
-            && !target.contains_unknown()
-        {
-            return Ok(Some(target.clone()));
-        }
-        match &ty {
-            Type::Record(id, arguments) if !arguments.is_empty() => {
-                pending.extend(arguments.iter().cloned());
-                pending.extend(types.record_fields(*id, arguments));
-            }
-            Type::Union(id, arguments) if !arguments.is_empty() => {
-                pending.extend(arguments.iter().cloned());
-                pending.extend(types.union_payloads(*id, arguments).into_iter().flatten());
-            }
-            Type::Array(inner)
-            | Type::ArrayView(inner)
-            | Type::List(inner)
-            | Type::Vec(inner)
-            | Type::FixedArray(inner, _)
-            | Type::Shared(inner, _)
-            | Type::Once(inner)
-            | Type::FnPtr(inner)
-            | Type::Reference(inner, _) => pending.push((**inner).clone()),
-            Type::Tuple(elements) => pending.extend(elements.iter().cloned()),
-            Type::Function(parameters, result) => {
-                pending.extend(parameters.iter().cloned());
-                pending.push((**result).clone());
-            }
-            _ => {}
-        }
-    }
-    Ok(None)
+    find_in_reachable_types(root, types, "'Com.Iid' type arguments", span, |candidate| {
+        let target = candidate.com_iid_target(types)?;
+        (!target.is_com_interface() && !target.contains_unknown()).then(|| target.clone())
+    })
 }
 
 /// W25/W26: validates `Com.clone`, `Com.cast`, `Com.create`, `Com.iid`, and `Com.object` call sites

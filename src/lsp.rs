@@ -2201,8 +2201,6 @@ type DiagnosticCounts = Option<BTreeMap<(Severity, &'static str), usize>>;
 /// The most diagnostics that a hover shows.
 const MAX_HOVERED_DIAGNOSTICS: usize = 3;
 
-/// The diagnostics with a kind whose span contains `offset` of the source (an empty span: starts
-/// at it), in the order they were reported.
 /// The inferred effects of each function with effect attributes, the union of its instances, by
 /// the position of its declared name (A20). The summaries are complete: `check` computes only the
 /// effects that the attributes forbid, which would read as "none" for the others. A summary
@@ -2261,6 +2259,8 @@ fn hovered_function(detail: &str) -> Option<&str> {
     Some(&rest[..rest.find(" ::")?])
 }
 
+/// The diagnostics with a kind whose span contains `offset` of the source (an empty span: starts
+/// at it), in the order they were reported.
 fn hovered_diagnostics(state: &ProjectState, source_id: usize, offset: usize) -> Vec<&Diagnostic> {
     state
         .diagnostics

@@ -1,5 +1,182 @@
 use super::*;
 
+macro_rules! vec_builtin_pat {
+    () => {
+        Builtin::VecEmpty
+            | Builtin::VecWithCapacity
+            | Builtin::VecLength
+            | Builtin::VecCapacity
+            | Builtin::VecIsEmpty
+            | Builtin::VecPush
+            | Builtin::VecPushMut
+            | Builtin::VecPop
+            | Builtin::VecReserve
+            | Builtin::VecTruncate
+            | Builtin::VecClear
+            | Builtin::VecSet
+            | Builtin::VecSwap
+            | Builtin::VecGet
+            | Builtin::VecAt
+            | Builtin::VecClone
+            | Builtin::VecOfArray
+            | Builtin::VecToArray
+            | Builtin::VecView
+            | Builtin::VecSetCapacity
+            | Builtin::VecInsert
+            | Builtin::VecSplice
+            | Builtin::VecExtendSlice
+            | Builtin::VecInsertSlice
+            | Builtin::VecAsSlice
+            | Builtin::VecAtMut
+            | Builtin::VecExtendFromWithin
+            | Builtin::VecPopMut
+            | Builtin::VecClearMut
+            | Builtin::VecTruncateMut
+            | Builtin::VecReserveMut
+            | Builtin::VecSetCapacityMut
+            | Builtin::VecPushMutStd
+            | Builtin::VecPushWithinStd
+            | Builtin::VecTryCapacity
+            | Builtin::VecCapMissing
+            | Builtin::VecCapFailed
+            | Builtin::VecGrowOneMut
+            | Builtin::VecPushUnchecked
+            | Builtin::VecAtUnchecked
+            | Builtin::VecSetUnchecked
+            | Builtin::VecPopUnchecked
+            | Builtin::VecSliceWithLen
+            | Builtin::VecMutSliceWithLen
+            | Builtin::VecInsertAt
+            | Builtin::VecRemoveAt
+            | Builtin::VecSplitOff
+            | Builtin::VecAppend
+            | Builtin::VecIntoArray
+    };
+}
+
+macro_rules! int_builtin_pat {
+    () => {
+        Builtin::IntMin
+            | Builtin::IntMax
+            | Builtin::IntClamp
+            | Builtin::IntAbs
+            | Builtin::IntUnsignedAbs
+            | Builtin::IntAbsDiff
+            | Builtin::IntCountOnes
+            | Builtin::IntLeadingZeros
+            | Builtin::IntTrailingZeros
+            | Builtin::IntRotateLeft
+            | Builtin::IntRotateRight
+            | Builtin::IntSwapBytes
+            | Builtin::IntReverseBits
+            | Builtin::IntIsPowerOfTwo
+            | Builtin::IntCheckedAdd
+            | Builtin::IntCheckedSub
+            | Builtin::IntCheckedMul
+            | Builtin::IntCheckedDiv
+            | Builtin::IntCheckedRem
+            | Builtin::IntCheckedNeg
+            | Builtin::IntSaturatingAdd
+            | Builtin::IntSaturatingSub
+            | Builtin::IntSaturatingMul
+            | Builtin::IntWrappingPow
+            | Builtin::IntWrappingAdd
+            | Builtin::IntWrappingSub
+            | Builtin::IntWrappingMul
+            | Builtin::IntWrappingNeg
+            | Builtin::IntCheckedPow
+            | Builtin::IntWideningMul
+            | Builtin::IntGcd
+            | Builtin::IntLcm
+            | Builtin::IntCheckedGcd
+            | Builtin::IntCheckedLcm
+            | Builtin::IntDivFloor
+            | Builtin::IntRemFloor
+            | Builtin::IntSelect
+            | Builtin::IntCarryingAdd
+            | Builtin::IntBorrowingSub
+            | Builtin::IntMulWide
+    };
+}
+
+macro_rules! math_transcendental_builtin_pat {
+    () => {
+        Builtin::MathSin
+            | Builtin::MathCos
+            | Builtin::MathTan
+            | Builtin::MathAsin
+            | Builtin::MathAcos
+            | Builtin::MathAtan
+            | Builtin::MathAtan2
+            | Builtin::MathExp
+            | Builtin::MathExp2
+            | Builtin::MathLog
+            | Builtin::MathLog2
+            | Builtin::MathLog10
+            | Builtin::MathPow
+            | Builtin::MathCbrt
+            | Builtin::MathHypot
+            | Builtin::MathSinh
+            | Builtin::MathCosh
+            | Builtin::MathTanh
+            | Builtin::MathAsinh
+            | Builtin::MathAcosh
+            | Builtin::MathAtanh
+            | Builtin::MathExpm1
+            | Builtin::MathLog1p
+            | Builtin::MathLogaddexp
+            | Builtin::MathLogaddexp2
+            | Builtin::MathSinc
+            | Builtin::MathDegrees
+            | Builtin::MathRadians
+            | Builtin::MathFmod
+            | Builtin::MathFloorDiv
+            | Builtin::MathFloorMod
+            | Builtin::MathIeeeRemainder
+            | Builtin::MathModf
+            | Builtin::MathFrexp
+            | Builtin::MathLdexp
+            | Builtin::MathNextafter
+    };
+}
+
+macro_rules! wait_builtin_pat {
+    () => {
+        Builtin::WaitGroupCreate
+            | Builtin::WaitGroupAdd
+            | Builtin::WaitGroupWait
+            | Builtin::WaitGroupShare
+            | Builtin::WaitGroupGo
+            | Builtin::WaitGroupDrop
+            | Builtin::OnceCreate
+            | Builtin::OnceBegin
+            | Builtin::OnceEnd
+            | Builtin::OnceDone
+            | Builtin::OnceShare
+            | Builtin::OnceDrop
+            | Builtin::OnceValueCreate
+            | Builtin::OnceValueGet
+            | Builtin::OnceValueIntoInner
+            | Builtin::RwMutexCreate
+            | Builtin::RwMutexWithRead
+            | Builtin::RwMutexWithWrite
+            | Builtin::RwMutexIntoInner
+            | Builtin::CondCreate
+            | Builtin::CondWaitWith
+            | Builtin::CondSignal
+            | Builtin::CondBroadcast
+            | Builtin::CondShare
+            | Builtin::CondDrop
+            | Builtin::SemaphoreCreate
+            | Builtin::SemaphoreAcquire
+            | Builtin::SemaphoreTryAcquire
+            | Builtin::SemaphoreRelease
+            | Builtin::SemaphoreShare
+            | Builtin::SemaphoreDrop
+            | Builtin::SyncMapReplace
+    };
+}
+
 /// A type in a builtin's scheme. Project-specific types are named through
 /// `Std` and resolved against each program's standard library (GUIDE D-07).
 #[derive(Clone, Debug)]
@@ -2079,56 +2256,7 @@ impl Builtin {
                 let step = BuiltinType::Function(vec![step_arg], Box::new(next));
                 (vec![step, env, state], sequence, Vec::new())
             }
-            Self::VecEmpty
-            | Self::VecWithCapacity
-            | Self::VecLength
-            | Self::VecCapacity
-            | Self::VecIsEmpty
-            | Self::VecPush
-            | Self::VecPushMut
-            | Self::VecPop
-            | Self::VecReserve
-            | Self::VecTruncate
-            | Self::VecClear
-            | Self::VecSet
-            | Self::VecSwap
-            | Self::VecGet
-            | Self::VecAt
-            | Self::VecClone
-            | Self::VecOfArray
-            | Self::VecToArray
-            | Self::VecView
-            | Self::VecSetCapacity
-            | Self::VecInsert
-            | Self::VecSplice
-            | Self::VecExtendSlice
-            | Self::VecInsertSlice
-            | Self::VecAsSlice
-            | Self::VecAtMut
-            | Self::VecExtendFromWithin
-            | Self::VecPopMut
-            | Self::VecClearMut
-            | Self::VecTruncateMut
-            | Self::VecReserveMut
-            | Self::VecSetCapacityMut
-            | Self::VecPushMutStd
-            | Self::VecPushWithinStd
-            | Self::WasmHeapFits
-            | Self::VecTryCapacity
-            | Self::VecCapMissing
-            | Self::VecCapFailed
-            | Self::VecGrowOneMut
-            | Self::VecPushUnchecked
-            | Self::VecAtUnchecked
-            | Self::VecSetUnchecked
-            | Self::VecPopUnchecked
-            | Self::VecSliceWithLen
-            | Self::VecMutSliceWithLen
-            | Self::VecInsertAt
-            | Self::VecRemoveAt
-            | Self::VecSplitOff
-            | Self::VecAppend
-            | Self::VecIntoArray => {
+            vec_builtin_pat!() | Self::WasmHeapFits => {
                 let vector = || BuiltinType::Vec(Box::new(a()));
                 let borrowed = || Reference(Box::new(vector()), false);
                 let exclusive = || Reference(Box::new(vector()), true);
@@ -2824,46 +2952,7 @@ impl Builtin {
                 BuiltinType::List(Box::new(a())),
                 Vec::new(),
             ),
-            Self::IntMin
-            | Self::IntMax
-            | Self::IntClamp
-            | Self::IntAbs
-            | Self::IntUnsignedAbs
-            | Self::IntAbsDiff
-            | Self::IntCountOnes
-            | Self::IntLeadingZeros
-            | Self::IntTrailingZeros
-            | Self::IntRotateLeft
-            | Self::IntRotateRight
-            | Self::IntSwapBytes
-            | Self::IntReverseBits
-            | Self::IntIsPowerOfTwo
-            | Self::IntCheckedAdd
-            | Self::IntCheckedSub
-            | Self::IntCheckedMul
-            | Self::IntCheckedDiv
-            | Self::IntCheckedRem
-            | Self::IntCheckedNeg
-            | Self::IntSaturatingAdd
-            | Self::IntSaturatingSub
-            | Self::IntSaturatingMul
-            | Self::IntWrappingPow
-            | Self::IntWrappingAdd
-            | Self::IntWrappingSub
-            | Self::IntWrappingMul
-            | Self::IntWrappingNeg
-            | Self::IntCheckedPow
-            | Self::IntWideningMul
-            | Self::IntGcd
-            | Self::IntLcm
-            | Self::IntCheckedGcd
-            | Self::IntCheckedLcm
-            | Self::IntDivFloor
-            | Self::IntRemFloor
-            | Self::IntSelect
-            | Self::IntCarryingAdd
-            | Self::IntBorrowingSub
-            | Self::IntMulWide => {
+            int_builtin_pat!() => {
                 let parameters = match self {
                     Self::IntAbs
                     | Self::IntUnsignedAbs
@@ -3273,42 +3362,7 @@ impl Builtin {
                     }],
                 )
             }
-            Self::MathSin
-            | Self::MathCos
-            | Self::MathTan
-            | Self::MathAsin
-            | Self::MathAcos
-            | Self::MathAtan
-            | Self::MathAtan2
-            | Self::MathExp
-            | Self::MathExp2
-            | Self::MathLog
-            | Self::MathLog2
-            | Self::MathLog10
-            | Self::MathPow
-            | Self::MathCbrt
-            | Self::MathHypot
-            | Self::MathSinh
-            | Self::MathCosh
-            | Self::MathTanh
-            | Self::MathAsinh
-            | Self::MathAcosh
-            | Self::MathAtanh
-            | Self::MathExpm1
-            | Self::MathLog1p
-            | Self::MathLogaddexp
-            | Self::MathLogaddexp2
-            | Self::MathSinc
-            | Self::MathDegrees
-            | Self::MathRadians
-            | Self::MathFmod
-            | Self::MathFloorDiv
-            | Self::MathFloorMod
-            | Self::MathIeeeRemainder
-            | Self::MathModf
-            | Self::MathFrexp
-            | Self::MathLdexp
-            | Self::MathNextafter => {
+            math_transcendental_builtin_pat!() => {
                 let parameters = match self {
                     Self::MathLdexp => vec![a(), Concrete(Type::Integer(32, true))],
                     Self::MathAtan2
@@ -4015,38 +4069,7 @@ impl Builtin {
             | Self::TickerStop
             | Self::TickerReset
             | Self::TickerFree => self.timer_scheme(),
-            Self::WaitGroupCreate
-            | Self::WaitGroupAdd
-            | Self::WaitGroupWait
-            | Self::WaitGroupShare
-            | Self::WaitGroupGo
-            | Self::WaitGroupDrop
-            | Self::OnceCreate
-            | Self::OnceBegin
-            | Self::OnceEnd
-            | Self::OnceDone
-            | Self::OnceShare
-            | Self::OnceDrop
-            | Self::OnceValueCreate
-            | Self::OnceValueGet
-            | Self::OnceValueIntoInner
-            | Self::RwMutexCreate
-            | Self::RwMutexWithRead
-            | Self::RwMutexWithWrite
-            | Self::RwMutexIntoInner
-            | Self::CondCreate
-            | Self::CondWaitWith
-            | Self::CondSignal
-            | Self::CondBroadcast
-            | Self::CondShare
-            | Self::CondDrop
-            | Self::SemaphoreCreate
-            | Self::SemaphoreAcquire
-            | Self::SemaphoreTryAcquire
-            | Self::SemaphoreRelease
-            | Self::SemaphoreShare
-            | Self::SemaphoreDrop
-            | Self::SyncMapReplace => self.wait_scheme(),
+            wait_builtin_pat!() => self.wait_scheme(),
             Self::ContextBackground
             | Self::ContextWithCancel
             | Self::ContextWithTimeout
@@ -4141,12 +4164,28 @@ pub(crate) enum SharedOperation {
 impl Builtin {
     /// The strong pointer kind of an `Rc` or `Arc` builtin.
     pub(crate) fn shared_kind(self) -> Option<SharedKind> {
-        if self.name().starts_with("Rc.") {
-            Some(SharedKind::Rc)
-        } else if self.name().starts_with("Arc.") {
-            Some(SharedKind::Arc)
-        } else {
-            None
+        match self {
+            Self::RcNew
+            | Self::RcNewCyclic
+            | Self::RcShare
+            | Self::RcGet
+            | Self::RcStrongCount
+            | Self::RcWeakCount
+            | Self::RcTryUnwrap
+            | Self::RcDowngrade
+            | Self::RcUpgrade
+            | Self::RcPtrEq => Some(SharedKind::Rc),
+            Self::ArcNew
+            | Self::ArcNewCyclic
+            | Self::ArcShare
+            | Self::ArcGet
+            | Self::ArcStrongCount
+            | Self::ArcWeakCount
+            | Self::ArcTryUnwrap
+            | Self::ArcDowngrade
+            | Self::ArcUpgrade
+            | Self::ArcPtrEq => Some(SharedKind::Arc),
+            _ => None,
         }
     }
 
@@ -4335,23 +4374,68 @@ impl Builtin {
     /// Whether this builtin is an `Atomic` operation, which the LLVM lowering emits inline as
     /// one atomic instruction (F10).
     pub(crate) fn is_atomic(self) -> bool {
-        self.name().starts_with("Atomic.")
+        matches!(
+            self,
+            Self::AtomicCreate
+                | Self::AtomicLoad
+                | Self::AtomicStore
+                | Self::AtomicSwap
+                | Self::AtomicCompareExchange
+                | Self::AtomicFetchAdd
+                | Self::AtomicFetchSub
+                | Self::AtomicFetchAnd
+                | Self::AtomicFetchOr
+                | Self::AtomicFetchXor
+                | Self::AtomicIntoInner
+        )
     }
 
     /// Whether this builtin is a `DataChannel` operation (the `Channel` of F10, renamed in TZ03),
     /// lowered to calls of the channel runtime
     /// (F10 Phase 2).
     pub(crate) fn is_data_channel(self) -> bool {
-        self.name().starts_with("DataChannel.")
+        matches!(
+            self,
+            Self::DataChannelBounded
+                | Self::DataChannelSend
+                | Self::DataChannelRecv
+                | Self::DataChannelCloneSender
+                | Self::DataChannelCloseSender
+                | Self::DataChannelCloseReceiver
+        )
     }
 
     /// Whether this builtin is an operation of Go's `Channel` or of one of its direction handles
     /// `SendOnly` and `ReceiveOnly` (TZ03), lowered to calls of the tzroutine runtime.
     pub(crate) fn is_channel(self) -> bool {
-        let name = self.name();
-        name.starts_with("Channel.")
-            || name.starts_with("SendOnly.")
-            || name.starts_with("ReceiveOnly.")
+        matches!(
+            self,
+            Self::ChannelMake
+                | Self::ChannelSend
+                | Self::ChannelRecv
+                | Self::ChannelTrySend
+                | Self::ChannelTryRecv
+                | Self::ChannelClose
+                | Self::ChannelLength
+                | Self::ChannelCapacity
+                | Self::ChannelShare
+                | Self::ChannelRelease
+                | Self::ChannelSendOnly
+                | Self::ChannelReceiveOnly
+                | Self::SendOnlySend
+                | Self::SendOnlyTrySend
+                | Self::SendOnlyClose
+                | Self::SendOnlyLength
+                | Self::SendOnlyCapacity
+                | Self::SendOnlyShare
+                | Self::SendOnlyRelease
+                | Self::ReceiveOnlyRecv
+                | Self::ReceiveOnlyTryRecv
+                | Self::ReceiveOnlyLength
+                | Self::ReceiveOnlyCapacity
+                | Self::ReceiveOnlyShare
+                | Self::ReceiveOnlyRelease
+        )
     }
 
     /// Whether this is a function of the built-in module `ObjC`, which only a direct call names
@@ -4503,14 +4587,21 @@ impl Builtin {
         let send_only = || std("SendOnly", "SendOnly", vec![a()]);
         let receive_only = || std("ReceiveOnly", "ReceiveOnly", vec![a()]);
         // The handle that the operation borrows: a `SendOnly.*` builtin takes a `SendOnly`.
-        let handle = || {
-            if self.name().starts_with("SendOnly.") {
-                send_only()
-            } else if self.name().starts_with("ReceiveOnly.") {
-                receive_only()
-            } else {
-                channel()
-            }
+        let handle = || match self {
+            Self::SendOnlySend
+            | Self::SendOnlyTrySend
+            | Self::SendOnlyClose
+            | Self::SendOnlyLength
+            | Self::SendOnlyCapacity
+            | Self::SendOnlyShare
+            | Self::SendOnlyRelease => send_only(),
+            Self::ReceiveOnlyRecv
+            | Self::ReceiveOnlyTryRecv
+            | Self::ReceiveOnlyLength
+            | Self::ReceiveOnlyCapacity
+            | Self::ReceiveOnlyShare
+            | Self::ReceiveOnlyRelease => receive_only(),
+            _ => channel(),
         };
         let borrowed = || Reference(Box::new(handle()), false);
         match self {
@@ -4575,7 +4666,15 @@ impl Builtin {
 
     /// Whether this builtin is a `Routine` operation, lowered to calls of the tzroutine runtime (TZ02).
     pub(crate) fn is_routine(self) -> bool {
-        self.name().starts_with("Routine.") && self != Self::RoutineScope
+        matches!(
+            self,
+            Self::RoutineGo
+                | Self::RoutineYield
+                | Self::RoutineCount
+                | Self::RoutineMaxProcs
+                | Self::RoutineCpuCount
+                | Self::RoutineWithLockedThread
+        )
     }
 
     /// Whether this builtin is `Routine.scope` (TZ11): a parallel operation whose children share a
@@ -4644,10 +4743,7 @@ impl Builtin {
     /// `OnceValue`, `RwMutex`, `Cond`, `Semaphore`), which only a program that uses the tzroutine
     /// runtime reaches.
     pub(crate) fn is_wait(self) -> bool {
-        matches!(
-            self.name().split('.').next(),
-            Some("WaitGroup" | "Once" | "OnceValue" | "RwMutex" | "Cond" | "Semaphore" | "SyncMap")
-        )
+        matches!(self, wait_builtin_pat!())
     }
 
     /// Whether this builtin can call into the tzroutine runtime on a host thread (`tzr_current`,
@@ -4693,15 +4789,40 @@ impl Builtin {
             name,
             args,
         };
-        let module = self.name().split('.').next().expect("a qualified name");
         // The handle of the module: its record, of 'a for the cells.
-        let handle = || match module {
-            "WaitGroup" => std("WaitGroup", "WaitGroup", Vec::new()),
-            "Once" => std("Once", "Once", Vec::new()),
-            "OnceValue" => std("OnceValue", "OnceValue", vec![a()]),
-            "RwMutex" => std("RwMutex", "RwMutex", vec![a()]),
-            "Cond" => std("Cond", "Cond", Vec::new()),
-            _ => std("Semaphore", "Semaphore", Vec::new()),
+        let handle = || match self {
+            Self::WaitGroupCreate
+            | Self::WaitGroupAdd
+            | Self::WaitGroupWait
+            | Self::WaitGroupShare
+            | Self::WaitGroupGo
+            | Self::WaitGroupDrop => std("WaitGroup", "WaitGroup", Vec::new()),
+            Self::OnceCreate
+            | Self::OnceBegin
+            | Self::OnceEnd
+            | Self::OnceDone
+            | Self::OnceShare
+            | Self::OnceDrop => std("Once", "Once", Vec::new()),
+            Self::OnceValueCreate | Self::OnceValueGet | Self::OnceValueIntoInner => {
+                std("OnceValue", "OnceValue", vec![a()])
+            }
+            Self::RwMutexCreate
+            | Self::RwMutexWithRead
+            | Self::RwMutexWithWrite
+            | Self::RwMutexIntoInner => std("RwMutex", "RwMutex", vec![a()]),
+            Self::CondCreate
+            | Self::CondWaitWith
+            | Self::CondSignal
+            | Self::CondBroadcast
+            | Self::CondShare
+            | Self::CondDrop => std("Cond", "Cond", Vec::new()),
+            Self::SemaphoreCreate
+            | Self::SemaphoreAcquire
+            | Self::SemaphoreTryAcquire
+            | Self::SemaphoreRelease
+            | Self::SemaphoreShare
+            | Self::SemaphoreDrop => std("Semaphore", "Semaphore", Vec::new()),
+            _ => unreachable!("SyncMap builtins do not use handle()"),
         };
         let borrowed = || Reference(Box::new(handle()), false);
         let unit = || Concrete(Type::Unit);
@@ -4777,7 +4898,22 @@ impl Builtin {
     /// Whether this builtin is an operation of `Context` (TZ07), lowered to calls of the tzroutine
     /// runtime's contexts.
     pub(crate) fn is_context(self) -> bool {
-        self.name().starts_with("Context.")
+        matches!(
+            self,
+            Self::ContextBackground
+                | Self::ContextWithCancel
+                | Self::ContextWithTimeout
+                | Self::ContextWithDeadline
+                | Self::ContextCancel
+                | Self::ContextDone
+                | Self::ContextErr
+                | Self::ContextDeadline
+                | Self::ContextShare
+                | Self::ContextRelease
+                | Self::ContextAfterFunc
+                | Self::ContextStopAfter
+                | Self::ContextFreeAfter
+        )
     }
 
     /// The schemes of `Context` (TZ07), kept out of `scheme` so that its frame stays small.
@@ -4845,7 +4981,14 @@ impl Builtin {
         let timer = || std("Timer", "Timer", Vec::new());
         let ticker = || std("Ticker", "Ticker", Vec::new());
         let handle = || {
-            if self.name().starts_with("Ticker.") {
+            if matches!(
+                self,
+                Self::TickerCreate
+                    | Self::TickerChannel
+                    | Self::TickerStop
+                    | Self::TickerReset
+                    | Self::TickerFree
+            ) {
                 Reference(Box::new(ticker()), false)
             } else {
                 Reference(Box::new(timer()), false)
@@ -5002,5 +5145,141 @@ impl Builtin {
             }
             _ => unreachable!("not a concurrency builtin"),
         }
+    }
+
+    pub(crate) fn is_math(self) -> bool {
+        matches!(
+            self,
+            Self::MathSqrt
+                | Self::MathFloor
+                | Self::MathCeil
+                | Self::MathTrunc
+                | Self::MathRound
+                | Self::MathRoundEven
+                | Self::MathAbs
+                | Self::MathMin
+                | Self::MathMax
+                | Self::MathClamp
+                | Self::MathFma
+                | Self::MathCopysign
+                | Self::MathIsNan
+                | Self::MathIsInfinite
+                | Self::MathIsFinite
+                | Self::MathPi
+                | Self::MathE
+                | Self::MathSign
+                | Self::MathSignbit
+                | math_transcendental_builtin_pat!()
+        )
+    }
+
+    pub(crate) fn is_simd(self) -> bool {
+        matches!(
+            self,
+            Self::SimdSplat
+                | Self::SimdOfLanes2
+                | Self::SimdOfLanes4
+                | Self::SimdOfLanes8
+                | Self::SimdOfLanes16
+                | Self::SimdOfLanes32
+                | Self::SimdExtract
+                | Self::SimdReplace
+                | Self::SimdLoad
+                | Self::SimdStore
+                | Self::SimdSum
+                | Self::SimdEq
+                | Self::SimdNe
+                | Self::SimdLt
+                | Self::SimdLe
+                | Self::SimdGt
+                | Self::SimdGe
+                | Self::SimdSelect
+                | Self::SimdAll
+                | Self::SimdAny
+                | Self::SimdToBitmask
+                | Self::SimdSaturatingAdd
+                | Self::SimdSaturatingSub
+                | Self::SimdMin
+                | Self::SimdMax
+                | Self::SimdReduceMin
+                | Self::SimdReduceMax
+                | Self::SimdSwizzle
+                | Self::SimdAlignr
+                | Self::SimdSwizzleLanes16
+        )
+    }
+
+    pub(crate) fn is_int(self) -> bool {
+        #[cfg(test)]
+        if matches!(self, Self::TestAdd | Self::TestUnsigned | Self::TestWiden) {
+            return true;
+        }
+        matches!(self, int_builtin_pat!())
+    }
+
+    pub(crate) fn is_fixed(self) -> bool {
+        matches!(
+            self,
+            Self::FixedFromRaw
+                | Self::FixedToRaw
+                | Self::FixedScale
+                | Self::FixedDivExact
+                | Self::FixedMulExact
+                | Self::FixedRescaleExact
+                | Self::FixedRescaleRoundEven
+                | Self::FixedRescaleTrunc
+                | Self::FixedMulTrunc
+                | Self::FixedDivTrunc
+                | Self::FixedCheckedAdd
+                | Self::FixedCheckedSub
+                | Self::FixedCheckedMul
+                | Self::FixedCheckedDiv
+                | Self::FixedCheckedNeg
+                | Self::FixedSaturatingAdd
+                | Self::FixedSaturatingSub
+                | Self::FixedSaturatingMul
+                | Self::FixedWrappingAdd
+                | Self::FixedWrappingSub
+                | Self::FixedAbs
+                | Self::FixedMin
+                | Self::FixedMax
+                | Self::FixedClamp
+                | Self::FixedFloor
+                | Self::FixedCeil
+                | Self::FixedTrunc
+                | Self::FixedRound
+                | Self::FixedRoundEven
+                | Self::FixedScalarDiv
+        )
+    }
+
+    pub(crate) fn is_rational(self) -> bool {
+        matches!(
+            self,
+            Self::RationalMake
+                | Self::RationalCheckedMake
+                | Self::RationalNum
+                | Self::RationalDen
+                | Self::RationalToPair
+                | Self::RationalReciprocal
+                | Self::RationalCheckedReciprocal
+                | Self::RationalAbs
+                | Self::RationalPowi
+                | Self::RationalFloor
+                | Self::RationalCeil
+                | Self::RationalTrunc
+                | Self::RationalRound
+                | Self::RationalRoundEven
+                | Self::RationalCheckedAdd
+                | Self::RationalCheckedSub
+                | Self::RationalCheckedMul
+                | Self::RationalCheckedDiv
+                | Self::RationalApproximate
+                | Self::RationalScalarOp
+        )
+    }
+
+    pub(crate) fn is_vec(self) -> bool {
+        matches!(self, vec_builtin_pat!())
     }
 }

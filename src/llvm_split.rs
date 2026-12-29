@@ -47,7 +47,20 @@ impl Hasher for Fx {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
+        let mut rest = bytes;
+        while rest.len() >= 8 {
+            self.write_u64(u64::from_le_bytes(
+                rest[..8].try_into().expect("8-byte slice"),
+            ));
+            rest = &rest[8..];
+        }
+        if rest.len() >= 4 {
+            self.write_u64(u64::from(u32::from_le_bytes(
+                rest[..4].try_into().expect("4-byte slice"),
+            )));
+            rest = &rest[4..];
+        }
+        for &byte in rest {
             self.write_u64(u64::from(byte));
         }
     }
@@ -1175,15 +1188,12 @@ fn adapter_function<'a>(parsed: &Parsed<'a>, name: &'a str) -> Option<(&'a str, 
 }
 
 fn hex16(digest: &[u8; 32]) -> String {
-    digest[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::cache::hex_encode(&digest[..8])
 }
 
 /// The strongly connected components of a graph, callees first (iterative Tarjan: a program has tens of
 /// thousands of functions).
-fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(super) fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     const UNSEEN: usize = usize::MAX;
     let count = edges.len();
     let mut index = vec![UNSEEN; count];

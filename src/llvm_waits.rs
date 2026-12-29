@@ -62,7 +62,7 @@ pub(super) fn with_chunk_waits(ir: String) -> String {
         funcs.iter().map(|f| (f.name.as_str(), f)).collect();
     let waits_map = compute_func_waits(&funcs);
 
-    let mut replacements: Vec<(String, String, String)> = Vec::new(); // (old_callee, new_callee, chunk_sym)
+    let mut replacements: Vec<(String, String)> = Vec::new(); // (old_call, new_call)
     let mut needs_parallel_waiting = false;
     let mut needs_worker_waiting = false;
     let mut needs_mutex_waiting = false;
@@ -140,22 +140,20 @@ pub(super) fn with_chunk_waits(ir: String) -> String {
                         }
                     };
                     if is_worker {
+                        needs_worker_waiting = true;
                         if is_mutex {
                             needs_mutex_worker_waiting = true;
-                            needs_worker_waiting = true;
-                        } else {
-                            needs_worker_waiting = true;
                         }
-                    } else if is_mutex {
-                        needs_mutex_waiting = true;
-                        needs_parallel_waiting = true;
                     } else {
                         needs_parallel_waiting = true;
+                        if is_mutex {
+                            needs_mutex_waiting = true;
+                        }
                     }
                     let call_old = format!("{old}{rest}");
                     let args_end = rest.rfind(')').unwrap_or(rest.len());
                     let call_new = format!("{new}{}, ptr {waits_sym})", &rest[..args_end]);
-                    replacements.push((call_old, call_new, chunk_sym.to_owned()));
+                    replacements.push((call_old, call_new));
                 }
             }
         }
@@ -168,7 +166,7 @@ pub(super) fn with_chunk_waits(ir: String) -> String {
     let mut out = ir;
     // Deduplicate replacements so identical call sites are replaced cleanly.
     let mut seen_rep = BTreeSet::new();
-    for (old, new, _) in replacements {
+    for (old, new) in replacements {
         if seen_rep.insert(old.clone()) {
             out = out.replace(&old, &new);
         }
@@ -878,10 +876,23 @@ fn find_first_mul(b1_lines: &[String]) -> Option<String> {
         {
             add_def = Some((lhs.trim().to_owned(), begin.trim().to_owned()));
         } else if let Some((_, rhs)) = t.split_once(" = ")
-            && rhs.starts_with("mul i64 ")
+            && let Some(operands) = rhs.strip_prefix("mul i64 ")
+            && let Some((op0, op1)) = operands.split_once(',')
             && let Some((add_lhs, begin)) = &add_def
         {
-            return Some(rhs.replace(add_lhs, begin));
+            let lhs_op = op0.trim();
+            let rhs_op = op1.trim();
+            let new_op0 = if lhs_op == add_lhs {
+                begin.as_str()
+            } else {
+                lhs_op
+            };
+            let new_op1 = if rhs_op == add_lhs {
+                begin.as_str()
+            } else {
+                rhs_op
+            };
+            return Some(format!("mul i64 {new_op0}, {new_op1}"));
         }
     }
     None
@@ -1211,5 +1222,17 @@ done:
         check(false, false, "wj.entry:\n  ret i32 0\n");
         check(true, false, "wj.entry:\n  ret i32 1\n");
         check(false, true, "wj.entry:\n  ret i32 1\n");
+    }
+
+    #[test]
+    fn find_first_mul_replaces_exact_ssa_operand_without_corrupting_prefixes() {
+        let lines = vec![
+            "  %1 = add i64 %begin, %i".to_owned(),
+            "  %2 = mul i64 %1, %10".to_owned(),
+        ];
+        assert_eq!(
+            find_first_mul(&lines).as_deref(),
+            Some("mul i64 %begin, %10")
+        );
     }
 }

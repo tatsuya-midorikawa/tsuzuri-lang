@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writ
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { captureRun, inProcessRecords, instrumentAllocations, makeRecord, parseCompilerDiagnostics, writeRecords } from "./metrics.mjs";
+import { captureRun, inProcessRecords, instrumentAllocations, makeRecord, median, parseCompilerDiagnostics, writeRecords } from "./metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -68,10 +68,6 @@ function reference(name, count, seed) {
   }
   return wrap(state);
 }
-const median = (values) => {
-  const sorted = [...values].sort((a, b) => a - b);
-  return (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
-};
 const stats = (values) => ({ median_ms: median(values), min_ms: Math.min(...values), max_ms: Math.max(...values) });
 const flags = ["-O3", "-fPIC", "-fno-fast-math", "-ffp-contract=off", "-Wno-override-module"];
 const rustFlags = ["--edition=2021", "--crate-type=lib", "--crate-name=computation_reference",

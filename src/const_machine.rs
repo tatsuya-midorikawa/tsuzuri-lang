@@ -5311,7 +5311,7 @@ impl<'a> Run<'a, '_> {
             };
             return Ok(EvalValue::leaf(TypedExprKind::Bool(*value), template));
         }
-        if !instance.builtin.name().starts_with("Int.") {
+        if !instance.builtin.is_int() {
             return self.eval_vec_or_text_builtin(instance, arguments, template);
         }
         let Some(&Type::Integer(bits, is_signed)) = instance.types.first() else {

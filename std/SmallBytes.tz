@@ -14,31 +14,6 @@ private def spill_capacity :: own i64 -> i64 = \needed ->
     let minimum = INLINE_CAPACITY * 2
     if needed > minimum then needed else minimum
 
-private def slices_eq :: ref [ubyte] -> ref [ubyte] -> bool = \left right ->
-    if left.length != right.length then false
-    else
-        let mut index = 0
-        let mut same = true
-        while index < left.length && same do
-            if left[index] != right[index] then same = false
-            index = index + 1
-        same
-
-private def slices_lt :: ref [ubyte] -> ref [ubyte] -> bool = \left right ->
-    let limit = if left.length < right.length then left.length else right.length
-    let mut index = 0
-    let mut decided = false
-    let mut result = false
-    while index < limit && !decided do
-        if left[index] < right[index] then
-            decided = true
-            result = true
-        elif right[index] < left[index] then
-            decided = true
-            result = false
-        index = index + 1
-    if decided then result else left.length < right.length
-
 private def append_spilled :: ref [ubyte] -> ref mut SmallBytes -> unit = \items bytes ->
     let count = items.length
     if count > 0 then
@@ -48,8 +23,7 @@ private def append_spilled :: ref [ubyte] -> ref mut SmallBytes -> unit = \items
         let overwrite = if count < reusable then count else reusable
         if overwrite > 0 then
             let view = Vec.as_mut_slice (ref mut bytes.heap)
-            for i in 0 ..< overwrite do
-                Array.write (current + i) items[i] view
+            Array.blit 0 current overwrite items view
         if overwrite < count then
             Vec.extend_slice (ref items[overwrite ..< count]) (ref mut bytes.heap)
         bytes.len = current + count
@@ -396,12 +370,12 @@ def clear :: own SmallBytes -> SmallBytes = \bytes ->
 // ---- Standard instances ----
 
 instance Eq<SmallBytes> {
-    fn eq left right = slices_eq (as_slice left) (as_slice right)
+    fn eq left right = Eq.eq (as_slice left) (as_slice right)
     fn ne left right = !(Eq.eq left right)
 }
 
 instance Ord<SmallBytes> {
-    fn lt left right = slices_lt (as_slice left) (as_slice right)
+    fn lt left right = Ord.lt (as_slice left) (as_slice right)
     fn le left right = !(Ord.lt right left)
     fn gt left right = Ord.lt right left
     fn ge left right = !(Ord.lt left right)

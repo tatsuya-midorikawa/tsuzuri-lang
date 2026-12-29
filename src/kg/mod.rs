@@ -21,7 +21,7 @@ pub(crate) mod ids;
 pub mod impact;
 pub mod input;
 pub(crate) mod json;
-mod layout;
+pub(crate) mod layout;
 pub mod manifest;
 pub mod model;
 pub mod open;

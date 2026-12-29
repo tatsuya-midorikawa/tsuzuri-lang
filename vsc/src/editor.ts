@@ -34,26 +34,45 @@ export function registerEditor(context: vscode.ExtensionContext) {
 			}
 		},
 	}));
+	const staticItems = [
+		...keywords.split(' ').map(word => new vscode.CompletionItem(word, vscode.CompletionItemKind.Keyword)),
+		...types.split(' ').map(word => new vscode.CompletionItem(word, vscode.CompletionItemKind.TypeParameter)),
+	];
+	let libraryItemsPromise: Promise<Map<string, vscode.CompletionItem[]>> | undefined;
+	const loadLibraryItems = (): Promise<Map<string, vscode.CompletionItem[]>> => {
+		if (!libraryItemsPromise) {
+			const file = context.asAbsolutePath('resources/completions.json');
+			libraryItemsPromise = readFile(file, 'utf8').then(text => {
+				const library: { module: string; name: string; signature: string }[] = JSON.parse(text);
+				const grouped = new Map<string, vscode.CompletionItem[]>();
+				for (const item of library) {
+					const completion = new vscode.CompletionItem(item.name, vscode.CompletionItemKind.Function);
+					completion.detail = item.signature;
+					const bucket = grouped.get(item.module);
+					if (bucket) {
+						bucket.push(completion);
+					} else {
+						grouped.set(item.module, [completion]);
+					}
+				}
+				return grouped;
+			}).catch(() => {
+				libraryItemsPromise = undefined;
+				return new Map<string, vscode.CompletionItem[]>();
+			});
+		}
+		return libraryItemsPromise;
+	};
 	context.subscriptions.push(vscode.languages.registerCompletionItemProvider('tsuzuri', {
 		async provideCompletionItems(document, position) {
 			const prefix = document.lineAt(position).text.slice(0, position.character);
 			if (endsInPath(prefix)) { return []; }
 			const module = libraryQualifier(prefix);
 			if (module) {
-				const file = context.asAbsolutePath('resources/completions.json');
-				try {
-					const library: { module: string; name: string; signature: string }[] = JSON.parse(await readFile(file, 'utf8'));
-					return library.filter(item => item.module === module).map(item => {
-						const completion = new vscode.CompletionItem(item.name, vscode.CompletionItemKind.Function);
-						completion.detail = item.signature;
-						return completion;
-					});
-				} catch { return []; }
+				const grouped = await loadLibraryItems();
+				return grouped.get(module) ?? [];
 			}
-			return [
-				...keywords.split(' ').map(word => new vscode.CompletionItem(word, vscode.CompletionItemKind.Keyword)),
-				...types.split(' ').map(word => new vscode.CompletionItem(word, vscode.CompletionItemKind.TypeParameter)),
-			];
+			return staticItems;
 		},
 	}, '.'));
 }

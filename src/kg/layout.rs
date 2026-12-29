@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::ids::type_id_text_with;
 use super::model::{LayoutRow, LayoutShape, RecordFieldLayout};
 use crate::check::kg_capture::Capture;
-use crate::check::{CheckedModule, Type, TypedExpr};
+use crate::check::{CheckedFunction, CheckedModule, Type, TypedExpr};
 use crate::llvm::layout::{self, NicheKind, UnionLayout};
 
 /// Adds the record and union types in `ty` (its arguments and components included).
@@ -65,7 +65,7 @@ fn collect_types(ty: &Type, found: &mut BTreeSet<Type>) {
     }
 }
 
-fn concrete(ty: &Type) -> bool {
+pub(crate) fn concrete(ty: &Type) -> bool {
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
         match ty {
@@ -93,6 +93,23 @@ fn concrete(ty: &Type) -> bool {
         }
     }
     true
+}
+
+pub(crate) fn collect_function_types(function: &CheckedFunction, found: &mut BTreeSet<Type>) {
+    for ty in function
+        .signature
+        .parameters
+        .iter()
+        .chain([&function.signature.result])
+        .chain(function.parameters.iter().map(|local| &local.ty))
+    {
+        collect_types(ty, found);
+    }
+    let mut stack: Vec<&TypedExpr> = vec![&function.body];
+    while let Some(expression) = stack.pop() {
+        collect_types(&expression.ty, found);
+        stack.extend(expression.children());
+    }
 }
 
 /// The layout rows of the graph's modules, by module key and type ID.
@@ -127,20 +144,7 @@ pub(crate) fn build_subset(
         if fn_mask.is_some_and(|mask| !mask.get(index).copied().unwrap_or(false)) {
             continue;
         }
-        for ty in function
-            .signature
-            .parameters
-            .iter()
-            .chain([&function.signature.result])
-            .chain(function.parameters.iter().map(|local| &local.ty))
-        {
-            collect_types(ty, &mut found);
-        }
-        let mut stack: Vec<&TypedExpr> = vec![&function.body];
-        while let Some(expression) = stack.pop() {
-            collect_types(&expression.ty, &mut found);
-            stack.extend(expression.children());
-        }
+        collect_function_types(function, &mut found);
     }
     for (id, record) in module.records.iter().enumerate() {
         if record.parameters.is_empty() {

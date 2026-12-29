@@ -383,7 +383,14 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         module: "TensorCodec",
         names: &["TensorCodec", "TensorElement"],
         aliases: &[],
-        uses: &["Complex", "Json", "Set", "Tensor", "TensorElement"],
+        uses: &[
+            "Checksum",
+            "Complex",
+            "Json",
+            "Set",
+            "Tensor",
+            "TensorElement",
+        ],
     },
     OptIn {
         module: "TensorElement",

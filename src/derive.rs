@@ -2244,41 +2244,11 @@ impl Build<'_> {
 }
 
 fn is_scalar_type_expr(ty: &TypeExpr) -> bool {
-    match &ty.kind {
-        TypeExprKind::Named(ident) => matches!(
-            ident.as_str(),
-            "i8" | "i16"
-                | "i32"
-                | "i64"
-                | "i128"
-                | "u8"
-                | "u16"
-                | "u32"
-                | "u64"
-                | "u128"
-                | "i8u"
-                | "i16u"
-                | "i32u"
-                | "i64u"
-                | "i128u"
-                | "ubyte"
-                | "sbyte"
-                | "f16"
-                | "f32"
-                | "f64"
-                | "f128"
-                | "decimal"
-                | "r64"
-                | "r128"
-                | "bool"
-                | "char"
-                | "u8char"
-                | "string"
-                | "utf8string"
-                | "unit"
-        ),
-        _ => false,
-    }
+    matches!(
+        &ty.kind,
+        TypeExprKind::Named(ident)
+            if !matches!(crate::numeric::primitive(ident), None | Some(Type::Simd(_)))
+    )
 }
 
 /// GB92: bit-width decode range for a `@packed` record's narrow integer field (`1 <= W < ty.bits`).

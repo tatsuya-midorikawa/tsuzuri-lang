@@ -1072,8 +1072,7 @@ impl<'a> GraphBuilder<'a> {
                 }
                 self.record_direct_callable_target(caller, *target_id, is_spawn);
             }
-            TypedExprKind::Local(local_id) if local_known.contains_key(local_id) => {
-                let target_id = local_known[local_id];
+            TypedExprKind::Local(local_id) if let Some(&target_id) = local_known.get(local_id) => {
                 self.record_direct_callable_target(caller, target_id, is_spawn);
             }
             _ => {
@@ -1537,8 +1536,7 @@ impl<'a> GraphBuilder<'a> {
                     }
                 }
             }
-            TypedExprKind::Local(local_id) if local_known.contains_key(local_id) => {
-                let target_id = local_known[local_id];
+            TypedExprKind::Local(local_id) if let Some(&target_id) = local_known.get(local_id) => {
                 let target = &self.module.functions[target_id];
                 let own_params = target
                     .signature

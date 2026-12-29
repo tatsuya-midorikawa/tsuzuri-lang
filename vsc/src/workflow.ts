@@ -387,11 +387,61 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 * version on disk, revalidating against the path afterwards so concurrent saves never pair an older timestamp with
 	 * newer bytes, and synchronously reserving/charging `hashBudget` upfront so concurrent reads never exceed budget.
 	 */
-	const floorForDevice = (dev: number | undefined, primaryFloor?: number, floorsByDev?: ReadonlyMap<number, number>): number | undefined => {
-		if (dev !== undefined && floorsByDev?.has(dev)) { return floorsByDev.get(dev); }
-		if (primaryFloor === undefined) { return undefined; }
-		if (clockDev === undefined || dev === undefined || dev === clockDev) { return primaryFloor; }
+	const resolveBaselineClockForDev = (
+		dev: number | undefined,
+		primaryStarted: number | undefined,
+		primaryClockDev: number | undefined,
+		clocksByDev: ReadonlyMap<number, number> | undefined,
+	): number | undefined => {
+		if (dev !== undefined && clocksByDev?.has(dev)) { return clocksByDev.get(dev); }
+		if (primaryStarted === undefined) { return undefined; }
+		if (primaryClockDev === undefined || dev === undefined || dev === primaryClockDev) { return primaryStarted; }
 		return undefined;
+	};
+	const floorForDevice = (dev: number | undefined, primaryFloor?: number, floorsByDev?: ReadonlyMap<number, number>): number | undefined =>
+		resolveBaselineClockForDev(dev, primaryFloor, clockDev, floorsByDev);
+	const hashOpenedHandle = async (
+		handle: Awaited<ReturnType<typeof fsOpen>>,
+		openedSize: number,
+		initialReserved: number,
+		hashBudget?: HashBudget,
+	): Promise<{ version: string | undefined; skippedByBudget: boolean; actualRead: number }> => {
+		let reserved = initialReserved;
+		let actualRead = 0;
+		let skippedByBudget = openedSize > maxFingerprintBytes || Boolean(hashBudget && hashBudget.bytesUsed - reserved + openedSize > hashBudget.maxBytes);
+		try {
+			if (!skippedByBudget) {
+				if (hashBudget && openedSize !== reserved) {
+					hashBudget.bytesUsed += openedSize - reserved;
+					reserved = openedSize;
+				}
+				const hash = createHash('sha256');
+				const buf = Buffer.allocUnsafe(65536);
+				for (;;) {
+					const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+					if (bytesRead <= 0) { break; }
+					actualRead += bytesRead;
+					if (actualRead > reserved) {
+						const extra = actualRead - reserved;
+						reserved = actualRead;
+						if (hashBudget) { hashBudget.bytesUsed += extra; }
+					}
+					if (actualRead > maxFingerprintBytes || (hashBudget && hashBudget.bytesUsed > hashBudget.maxBytes)) {
+						skippedByBudget = true;
+						break;
+					}
+					hash.update(buf.subarray(0, bytesRead));
+				}
+				if (!skippedByBudget) {
+					return { version: `${actualRead}:${hash.digest('hex')}`, skippedByBudget: false, actualRead };
+				}
+			}
+			return { version: undefined, skippedByBudget, actualRead };
+		} finally {
+			if (hashBudget && reserved > actualRead) {
+				hashBudget.bytesUsed -= (reserved - actualRead);
+			}
+		}
 	};
 	const observeFileAtomically = async (
 		file: string,
@@ -446,49 +496,28 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					} else {
 						let handle;
 						let replacedWithNonFile = false;
-						let reserved = estBytes;
+						const reserved = estBytes;
 						if (hashBudget && reserved > 0) { hashBudget.bytesUsed += reserved; }
-						let actualRead = 0;
+						let releaseReserved = true;
 						try {
 							handle = await fsOpen(file, 'r');
 							const openedMeta = await handle.stat();
 							if (!openedMeta.isFile()) {
 								replacedWithNonFile = true;
-							} else if (openedMeta.size > maxFingerprintBytes || (hashBudget && hashBudget.bytesUsed - reserved + openedMeta.size > hashBudget.maxBytes)) {
-								skippedByBudget = true;
 							} else {
-								if (hashBudget && openedMeta.size !== reserved) {
-									hashBudget.bytesUsed += openedMeta.size - reserved;
-									reserved = openedMeta.size;
-								}
-								const hash = createHash('sha256');
-								const buf = Buffer.allocUnsafe(65536);
-								for (;;) {
-									const { bytesRead } = await handle.read(buf, 0, buf.length, null);
-									if (bytesRead <= 0) { break; }
-									actualRead += bytesRead;
-									if (actualRead > reserved) {
-										const extra = actualRead - reserved;
-										reserved = actualRead;
-										if (hashBudget) { hashBudget.bytesUsed += extra; }
-									}
-									if (actualRead > maxFingerprintBytes || (hashBudget && hashBudget.bytesUsed > hashBudget.maxBytes)) {
-										skippedByBudget = true;
-										break;
-									}
-									hash.update(buf.subarray(0, bytesRead));
-								}
+								releaseReserved = false;
+								const hashed = await hashOpenedHandle(handle, openedMeta.size, reserved, hashBudget);
+								skippedByBudget = hashed.skippedByBudget;
 								if (!skippedByBudget) {
-									bytesReadTotal = actualRead;
-									version = `${actualRead}:${hash.digest('hex')}`;
+									bytesReadTotal = hashed.actualRead;
+									version = hashed.version;
 								}
 							}
-						} catch {
-							version = undefined;
-							bytesReadTotal = actualRead;
+						} catch (err) {
+							return isMissingError(err) ? { kind: 'missing' } : { kind: 'error', error: err };
 						} finally {
-							if (hashBudget && reserved > actualRead) {
-								hashBudget.bytesUsed -= (reserved - actualRead);
+							if (releaseReserved && hashBudget && reserved > 0) {
+								hashBudget.bytesUsed -= reserved;
 							}
 							await handle?.close().catch(() => undefined);
 						}
@@ -560,9 +589,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				}
 				continue;
 			}
-			let reserved = pathMeta.size;
+			const reserved = pathMeta.size;
 			if (hashBudget && reserved > 0) { hashBudget.bytesUsed += reserved; }
-			let actualRead = 0;
+			let releaseReserved = true;
 			let handle;
 			try {
 				handle = await fsOpen(file, 'r');
@@ -570,34 +599,8 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				if (!openedMeta.isFile() || openedMeta.dev !== pathMeta.dev || openedMeta.ino !== pathMeta.ino) {
 					continue;
 				}
-				let version: string | undefined;
-				let skippedByBudget = openedMeta.size > maxFingerprintBytes || Boolean(hashBudget && hashBudget.bytesUsed - reserved + openedMeta.size > hashBudget.maxBytes);
-				if (!skippedByBudget) {
-					if (hashBudget && openedMeta.size !== reserved) {
-						hashBudget.bytesUsed += openedMeta.size - reserved;
-						reserved = openedMeta.size;
-					}
-					const hash = createHash('sha256');
-					const buf = Buffer.allocUnsafe(65536);
-					for (;;) {
-						const { bytesRead } = await handle.read(buf, 0, buf.length, null);
-						if (bytesRead <= 0) { break; }
-						actualRead += bytesRead;
-						if (actualRead > reserved) {
-							const extra = actualRead - reserved;
-							reserved = actualRead;
-							if (hashBudget) { hashBudget.bytesUsed += extra; }
-						}
-						if (actualRead > maxFingerprintBytes || (hashBudget && hashBudget.bytesUsed > hashBudget.maxBytes)) {
-							skippedByBudget = true;
-							break;
-						}
-						hash.update(buf.subarray(0, bytesRead));
-					}
-					if (!skippedByBudget) {
-						version = `${actualRead}:${hash.digest('hex')}`;
-					}
-				}
+				releaseReserved = false;
+				const { version, skippedByBudget, actualRead } = await hashOpenedHandle(handle, openedMeta.size, reserved, hashBudget);
 				const afterHandle = await handle.stat();
 				const afterPath = await lstat(file);
 				if (
@@ -634,8 +637,8 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				if (isMissingError(err)) { return { kind: 'missing' }; }
 				return { kind: 'error', error: err };
 			} finally {
-				if (hashBudget && reserved > actualRead) {
-					hashBudget.bytesUsed -= (reserved - actualRead);
+				if (releaseReserved && hashBudget && reserved > 0) {
+					hashBudget.bytesUsed -= reserved;
 				}
 				await handle?.close().catch(() => undefined);
 			}
@@ -659,8 +662,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		try {
 			const rootMeta = await (canCanonicalize ? stat(realPkg) : lstatFile(realPkg));
 			if (!rootMeta.isDirectory()) { return undefined; }
-		} catch (err) {
-			if (isMissingError(err)) { return undefined; }
+		} catch {
 			return undefined;
 		}
 		const parts = platform === 'win32' ? relDep.split(/[\\/]+/) : relDep.split(/\/+/);
@@ -1633,24 +1635,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					for (const child of kids) { stack.push(child); }
 				}
 			}
-			let cur = norm;
-			for (;;) {
-				const parent = paths.dirname(cur);
-				if (parent === cur) { break; }
-				const ck = memberKey(cur);
-				const pk = memberKey(parent);
-				const pset = this.childrenByDir.get(pk);
-				if (!pset) { break; }
-				if (!this.entries.has(ck) && !this.childrenByDir.has(ck)) {
-					pset.delete(ck);
-					if (pset.size === 0) {
-						this.childrenByDir.delete(pk);
-						cur = parent;
-						continue;
-					}
-				}
-				break;
-			}
+			this.pruneAncestors(norm);
 		}
 
 		removeExact(rawPath: string) {
@@ -1658,7 +1643,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			const targetKey = memberKey(norm);
 			if (!this.entries.delete(targetKey)) { return; }
 			this.rawByKey.delete(targetKey);
-			let cur = norm;
+			this.pruneAncestors(norm);
+		}
+
+		private pruneAncestors(startNorm: string) {
+			let cur = startNorm;
 			for (;;) {
 				const parent = paths.dirname(cur);
 				if (parent === cur) { break; }
@@ -2329,17 +2318,6 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			current = parent;
 		}
 	};
-	const resolveBaselineClockForDev = (
-		dev: number | undefined,
-		primaryStarted: number | undefined,
-		primaryClockDev: number | undefined,
-		clocksByDev: ReadonlyMap<number, number> | undefined,
-	): number | undefined => {
-		if (dev !== undefined && clocksByDev?.has(dev)) { return clocksByDev.get(dev); }
-		if (primaryStarted === undefined) { return undefined; }
-		if (primaryClockDev === undefined || dev === undefined || dev === primaryClockDev) { return primaryStarted; }
-		return undefined;
-	};
 	const isDeletionProvenBySnapshotDirTime = (
 		snapshot: RunSnapshot,
 		normalizedTarget: string,
@@ -2819,15 +2797,16 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			: affectsRoot(paths.dirname(rawPath), rawPath, platform);
 	};
 	function pruneDisallowedKnownMembers() {
-		for (const [key, raw] of [...knownMembers.rawByKey]) {
+		for (const [, raw] of [...knownMembers.rawByKey]) {
 			const scope = containingScope(raw);
 			if (scope && !affectsPackage(scope, raw, isAllowedPackage, platform)) {
 				knownMembers.removeUnder(raw);
-				void key;
 			}
 		}
+		const rootRawByKey = new Map<string, string>();
+		for (const r of roots.keys()) { rootRawByKey.set(memberKey(r), r); }
 		for (const [rootKey, rootIdx] of knownMembersByRoot) {
-			const rootRaw = [...roots.keys()].find(r => memberKey(r) === rootKey);
+			const rootRaw = rootRawByKey.get(rootKey);
 			if (!rootRaw) {
 				knownMembersByRoot.delete(rootKey);
 				continue;
@@ -3932,19 +3911,24 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	async function publishDiagnostics(root: string, text: string, start: RunStart) {
 		if (start.boundaryVerifyPromise) { await start.boundaryVerifyPromise; }
 		const grouped = new Map<string, vscode.Diagnostic[]>();
+		const sources = new Map<string, Uint8Array | null>();
 		// The compiler names files by their canonical paths: verbatim on Windows, and with symbolic links resolved.
 		const real = await realpath(root).catch(() => root);
 		for (const record of jsonLines(text)) {
 			if (typeof record.path !== 'string' || typeof record.message !== 'string') { continue; }
 			const file = rootSpelling(root, real, paths.resolve(root, plainPath(record.path)), platform);
 			let range = new vscode.Range(0, 0, 0, 0);
-			try {
-				const source = await readFile(file);
+			let source = sources.get(file);
+			if (source === undefined) {
+				source = await readFile(file).catch(() => null);
+				sources.set(file, source);
+			}
+			if (source !== null) {
 				const span = record.span as { start?: number; end?: number } | undefined;
 				const from = sourcePosition(source, span?.start ?? 0);
 				const to = sourcePosition(source, span?.end ?? span?.start ?? 0);
 				range = new vscode.Range(from.line, from.character, to.line, to.character);
-			} catch { /* A file that cannot be read keeps its diagnostic at the start. */ }
+			}
 			const diagnostic = new vscode.Diagnostic(range, record.message,
 				record.severity === 'warning' ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error);
 			diagnostic.source = 'Tsuzuri';

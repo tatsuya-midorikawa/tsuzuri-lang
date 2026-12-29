@@ -1415,60 +1415,6 @@ fn analyze_function<'a>(
     })
 }
 
-/// Iterative Tarjan SCC; returns components in reverse topological order (callees before callers).
-fn tarjan_scc(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    let count = edges.len();
-    let mut order = vec![usize::MAX; count];
-    let mut low = vec![0usize; count];
-    let mut on_stack = vec![false; count];
-    let mut stack = Vec::new();
-    let mut next = 0usize;
-    let mut found = Vec::new();
-    for root in 0..count {
-        if order[root] != usize::MAX {
-            continue;
-        }
-        let mut work = vec![(root, 0usize)];
-        order[root] = next;
-        low[root] = next;
-        next += 1;
-        stack.push(root);
-        on_stack[root] = true;
-        while let Some(&mut (node, ref mut pos)) = work.last_mut() {
-            if let Some(&target) = edges[node].get(*pos) {
-                *pos += 1;
-                if order[target] == usize::MAX {
-                    order[target] = next;
-                    low[target] = next;
-                    next += 1;
-                    stack.push(target);
-                    on_stack[target] = true;
-                    work.push((target, 0));
-                } else if on_stack[target] {
-                    low[node] = low[node].min(order[target]);
-                }
-                continue;
-            }
-            work.pop();
-            if let Some(&(parent, _)) = work.last() {
-                low[parent] = low[parent].min(low[node]);
-            }
-            if low[node] == order[node] {
-                let mut component = Vec::new();
-                while let Some(member) = stack.pop() {
-                    on_stack[member] = false;
-                    component.push(member);
-                    if member == node {
-                        break;
-                    }
-                }
-                found.push(component);
-            }
-        }
-    }
-    found
-}
-
 #[derive(Clone, Copy)]
 enum MemoState<T> {
     Unvisited,
@@ -1896,7 +1842,7 @@ pub(crate) fn with_sized_spawns(ir: String) -> String {
     }
 
     let mut in_cycle = vec![false; count];
-    for component in tarjan_scc(&edges) {
+    for component in super::split::strongly_connected(&edges) {
         if component.len() > 1 || edges[component[0]].contains(&component[0]) {
             for member in component {
                 in_cycle[member] = true;

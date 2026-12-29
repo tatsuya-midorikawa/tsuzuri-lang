@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { arch, cpus, loadavg, platform, release, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { median } from "./metrics.mjs";
 
 // PM05 Phase 2: --allocator system against --allocator small on the PX02 apps, Tsuzuri only. The same compiler builds
 // benchmarks/apps as an object with each allocator; benchmarks/apps/host.c, built once per object, runs every workload in
@@ -44,11 +45,6 @@ export function parseArguments(args) {
   }
   return options;
 }
-
-const median = (values) => {
-  const sorted = [...values].sort((a, b) => a - b);
-  return (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
-};
 
 function run(program, programArguments) {
   const result = spawnSync(program, programArguments, { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: 900_000 });

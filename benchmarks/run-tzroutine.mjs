@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { median } from "./metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const usage = "usage: node benchmarks/run-tzroutine.mjs [compiler] [--baseline compiler] [--samples N] [--quick] [--json file]";
@@ -48,12 +49,6 @@ function expected() {
 }
 
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-tzroutine-bench-"));
-// The middle sample, or the mean of the two middle ones for an even count.
-const median = (values) => {
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-};
 try {
   const want = expected();
   const builds = [["new", compiler], ...(options.baseline ? [["baseline", options.baseline]] : [])].map(([name, path]) => {

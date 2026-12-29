@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { parseMarkdown, sectionLines } from './markdown.mjs';
 import { filterPhase, roleHeading } from './tickets.mjs';
 import { depends, followers, relatedCommands, symbolText } from './query.mjs';
-import { cmp, cp, inputText, take } from './text.mjs';
+import { cp, inputText, take } from './text.mjs';
 
 export const STAGES = [
     { interfaces: 6000, decisionCount: 8, decisionChars: Infinity, symbols: 4000, commands: 1200, lite: Infinity },

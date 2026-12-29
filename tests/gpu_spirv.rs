@@ -2452,13 +2452,21 @@ fn integer_kernels_match_the_reference_on_a_vulkan_device() {
 fn integer_kernels(harness: &Harness) {
     let int64 = harness.probe(FEATURE_INT64);
     let mut executed = 0;
+    let mut expected_32 = 0;
+    let mut expected_64 = 0;
     let mut lanes = 0;
     for case in cases()
         .iter()
         .filter(|case| !case.relaxed && !uses_float(case.source))
     {
         let kernel = emit_ok(case.source, false);
-        if kernel.features & FEATURE_INT64 != 0 && int64.status != 0 {
+        let needs_int64 = kernel.features & FEATURE_INT64 != 0;
+        if needs_int64 {
+            expected_64 += 1;
+        } else {
+            expected_32 += 1;
+        }
+        if needs_int64 && int64.status != 0 {
             eprintln!(
                 "{}: the device has no shaderInt64; the Unavailable path is checked instead",
                 case.name
@@ -2479,10 +2487,14 @@ fn integer_kernels(harness: &Harness) {
         }
         executed += 1;
     }
-    // eight 32-bit kernels, and four that need shaderInt64
+    assert!(expected_32 >= 12 && expected_64 >= 6);
     assert_eq!(
         executed,
-        if int64.status == 0 { 12 } else { 8 },
+        if int64.status == 0 {
+            expected_32 + expected_64
+        } else {
+            expected_32
+        },
         "{}",
         harness.label
     );

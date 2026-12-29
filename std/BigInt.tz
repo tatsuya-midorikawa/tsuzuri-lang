@@ -56,25 +56,25 @@ def to_i64 :: ref BigInt -> Maybe<i64> = \value ->
 /// $"{parsed} {invalid}"
 /// ```
 def of_string :: ref string -> Maybe<BigInt> = \text ->
-    let characters = String.chars text
-    let negative = characters.length > 0 && characters[0] == '-'
+    let len = text.length
+    let negative = len > 0 && text[0] == 45i16u
     let start = if negative then 1 else 0
-    if characters.length == start then Maybe.None else
-        let mut digits = Vec.empty()
-        let mut valid = true
-        let mut finish = characters.length
-        while valid && finish > start do
+    if len == start then Maybe.None
+    else
+        let mut digits = Vec.with_cap ((len - start + 8) / 9)
+        let mut finish = len
+        while finish > start do
             let first = if finish - 9 > start then finish - 9 else start
             let mut limb = 0
             let mut index = first
             while index < finish do
-                let code = Char.to_u16 characters[index] as i64
-                if code < 48 || code > 57 then valid = false
+                let code = text[index] as i64
+                if code < 48 || code > 57 then return Maybe.None
                 limb = limb * 10 + (code - 48)
                 index = index + 1
-            digits = Vec.push_owned limb digits
+            Vec.push_mut limb (ref mut digits)
             finish = first
-        if valid then Maybe.Some (make negative (Vec.to_array digits)) else Maybe.None
+        Maybe.Some (make negative (Vec.to_array digits))
 
 /// -1, 0, or 1 as the magnitude `left` is below, equal to, or above `right`.
 private def compare_limbs :: ref [i64] -> ref [i64] -> i64 = \left right ->

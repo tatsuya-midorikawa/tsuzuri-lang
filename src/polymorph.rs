@@ -3462,7 +3462,7 @@ impl Checker<'_> {
         }
         // Every `Fixed.*` builtin constrains its type parameters (`'a`, and `'b` for `rescale_*`)
         // to concrete or scale-polymorphic `fix64<S>` / `fix128<S>` types via `FixedRaw`.
-        if builtin.name().starts_with("Fixed.") {
+        if builtin.is_fixed() {
             for &var in &scheme.variables {
                 let raw = self.inference.fresh();
                 self.families.push(Family {
@@ -3473,7 +3473,7 @@ impl Checker<'_> {
                 });
             }
         }
-        if builtin.name().starts_with("Rational.") {
+        if builtin.is_rational() {
             for &var in &scheme.variables {
                 let int_ty = self.inference.fresh();
                 self.families.push(Family {

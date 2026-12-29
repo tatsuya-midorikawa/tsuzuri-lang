@@ -845,6 +845,58 @@ impl<'a> Func<'a> {
             | Inst::Br { .. } => {}
         }
     }
+
+    pub(crate) fn successors(&self, id: u32) -> Vec<u32> {
+        let block = &self.blocks[id as usize];
+        match self.insts[block.last as usize - 1] {
+            Inst::Br { target } => vec![target],
+            Inst::CondBr {
+                then_block,
+                else_block,
+                ..
+            } => vec![then_block, else_block],
+            Inst::Switch {
+                default,
+                start,
+                len,
+                ..
+            } => {
+                let mut out = vec![default];
+                out.extend(
+                    self.cases[start as usize..(start + len) as usize]
+                        .iter()
+                        .map(|&(_, block)| block),
+                );
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The blocks reachable from the entry, each after every block that dominates it.
+    pub(crate) fn reverse_postorder(&self) -> Vec<u32> {
+        let count = self.blocks.len();
+        let mut seen = vec![false; count];
+        let mut post = Vec::with_capacity(count);
+        let mut stack: Vec<(u32, Vec<u32>, usize)> = Vec::new();
+        seen[0] = true;
+        stack.push((0, self.successors(0), 0));
+        while let Some((id, successors, next)) = stack.last_mut() {
+            if let Some(&target) = successors.get(*next) {
+                *next += 1;
+                if !seen[target as usize] {
+                    seen[target as usize] = true;
+                    let list = self.successors(target);
+                    stack.push((target, list, 0));
+                }
+            } else {
+                post.push(*id);
+                stack.pop();
+            }
+        }
+        post.reverse();
+        post
+    }
 }
 
 impl Op {

@@ -140,7 +140,7 @@ pub(crate) fn lower_function<'a>(
 impl<'w, 'a> Lower<'w, 'a> {
     fn run(&mut self) -> Res<()> {
         let func = self.func;
-        let order = self.reverse_postorder();
+        let order = self.func.reverse_postorder();
         for &id in &order {
             self.blocks[id as usize] = Some(self.b.create_block());
         }
@@ -202,58 +202,6 @@ impl<'w, 'a> Lower<'w, 'a> {
 
     pub(super) fn block(&self, id: u32) -> ir::Block {
         self.blocks[id as usize].expect("a reachable block")
-    }
-
-    fn successors(&self, id: u32) -> Vec<u32> {
-        let block = &self.func.blocks[id as usize];
-        match self.func.insts[block.last as usize - 1] {
-            Inst::Br { target } => vec![target],
-            Inst::CondBr {
-                then_block,
-                else_block,
-                ..
-            } => vec![then_block, else_block],
-            Inst::Switch {
-                default,
-                start,
-                len,
-                ..
-            } => {
-                let mut out = vec![default];
-                out.extend(
-                    self.func.cases[start as usize..(start + len) as usize]
-                        .iter()
-                        .map(|&(_, block)| block),
-                );
-                out
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    /// The blocks reachable from the entry, each after every block that dominates it.
-    fn reverse_postorder(&self) -> Vec<u32> {
-        let count = self.func.blocks.len();
-        let mut seen = vec![false; count];
-        let mut post = Vec::with_capacity(count);
-        let mut stack: Vec<(u32, Vec<u32>, usize)> = Vec::new();
-        seen[0] = true;
-        stack.push((0, self.successors(0), 0));
-        while let Some((id, successors, next)) = stack.last_mut() {
-            if let Some(&target) = successors.get(*next) {
-                *next += 1;
-                if !seen[target as usize] {
-                    seen[target as usize] = true;
-                    let list = self.successors(target);
-                    stack.push((target, list, 0));
-                }
-            } else {
-                post.push(*id);
-                stack.pop();
-            }
-        }
-        post.reverse();
-        post
     }
 
     fn declare_phi_params(&mut self, id: u32) -> Res<()> {
