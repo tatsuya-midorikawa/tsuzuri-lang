@@ -8,7 +8,7 @@
 //      B  radices 2, 3, 5 (no radix 4)
 //      C  radix 2 only and a power-of-two convolution length (the first plan of NC09, "Phase 1a")
 //      D  radices 4, 2, 3, 5 and a power-of-two convolution length
-//    Each transform is `execute_in_place` of a plan, forward and back, so the time has no allocation and no planning.
+//    Each transform is `exec_mut` of a plan, forward and back, so the time has no allocation and no planning.
 // 2. benchmarks/fft/Main.tz: `fft` against `fft_parallel` and `fft2` against `fft2_parallel`.
 // 3. With --numpy, the same transforms with numpy.fft (pocketfft, one thread), for context only.
 //
@@ -87,11 +87,11 @@ const one = ([module, label]) => `        let forward${module}: Result<${module}
         match (forward${module}, inverse${module}) with
         | (Result.Ok forward, Result.Ok inverse) ->
             let mut data = wave n
-            let mut work = new [Complex<f64>](${module}.plan_work_length forward, \\_ -> Complex.of 0.0 0.0)
+            let mut work = new [Complex<f64>](${module}.plan_work_len forward, \\_ -> Complex.of 0.0 0.0)
             let! start = now ()
             for _round in 0i64 ..< rounds do
-                let _a = ${module}.execute_in_place forward (ref mut work) (ref mut data)
-                let _b = ${module}.execute_in_place inverse (ref mut work) (ref mut data)
+                let _a = ${module}.exec_mut forward (ref mut work) (ref mut data)
+                let _b = ${module}.exec_mut inverse (ref mut work) (ref mut data)
             let! stop = now ()
             IO.puts ($"${label} n={n} {(stop - start) / (2 * rounds)} ns/transform")
         | _ -> ()
