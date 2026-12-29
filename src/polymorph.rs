@@ -5011,6 +5011,40 @@ fn captures(
     })?;
     walk(body, &mut |expression| {
         match &expression.kind {
+            TypedExprKind::GenericFunction(_, type_args)
+            | TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
+                types: type_args,
+                ..
+            })) => {
+                if let Some(ty) = type_args.iter().find(|ty| ty.is_must_consume(types)) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MustConsumeInGenericType,
+                        format!(
+                            "'@must_consume' type '{}' cannot instantiate a generic type parameter; pass it to a concrete function or wrap it in 'Maybe' or 'Result'",
+                            ty.display(types)
+                        ),
+                        expression.span,
+                    ));
+                }
+            }
+            TypedExprKind::CaseConstructor { union_id, args, .. }
+                if !types.unions[*union_id].is_transparent_must_consume() =>
+            {
+                if let Some(ty) = args.iter().find(|ty| ty.is_must_consume(types)) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MustConsumeInGenericType,
+                        format!(
+                            "'@must_consume' type '{}' cannot instantiate generic union '{}'; only 'Maybe' and 'Result' can wrap '@must_consume' types polymorphically",
+                            ty.display(types),
+                            types.union_display(*union_id)
+                        ),
+                        expression.span,
+                    ));
+                }
+            }
+            _ => {}
+        }
+        match &expression.kind {
             TypedExprKind::Function(FunctionRef::Builtin(instance))
                 if instance.builtin == Builtin::SeqState =>
             {
@@ -5042,6 +5076,21 @@ fn captures(
                     ..
                 } = lam.as_ref();
                 let task = matches!(expression.ty, Type::Once(_));
+                if *owned
+                    && let Some(capture) = captures
+                        .iter()
+                        .find(|capture| capture.ty.is_must_consume(types))
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MustConsumeClosureCapture,
+                        format!(
+                            "cannot capture '@must_consume' value '{}' of type '{}' in 'Owned.function'; consume it directly or move it into a 'tzroutine'",
+                            capture.name,
+                            capture.ty.display(types)
+                        ),
+                        expression.span,
+                    ));
+                }
                 let class = if task || *owned { "Send" } else { "Capture" };
                 // A `let rec` function is lifted to take its captures by value or by reference
                 // (B09), which a type variable cannot decide: the type is known after

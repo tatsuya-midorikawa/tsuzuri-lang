@@ -10,7 +10,7 @@
 | 後続 | [B18](B18-computation-dispose-protocol-and-multi-arg-owned-function.md), [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 関連 | [B07](_completed/B07-user-drop.md)・[E12](_completed/E12-ffi-extensions.md)・[E15](_completed/E15-trust-boundary-and-capabilities.md)・[A60](_completed/A60-zero-cost-refinement-types-and-static-contracts.md) |
 | 親 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-29（Blood・Rust・Tsuzuri のメモリ管理方式比較から起票） |
 | 承認 | 要承認: D1〜D3（宣言属性 `@must_consume`・`@consumes` の構文と意味論、無制約ジェネリック型変数への単一化禁止による `Discard` 境界非導入、`tsuzuri bindgen --consume` との連携） |
 | 主な影響ファイル | `src/syntax.rs`, `src/parser.rs`, `src/syntax_codec.rs`, `src/frontend_cache.rs`, `src/formatter.rs`, `src/check.rs`, `src/ownership.rs`, `src/ownership/checker_body.rs`, `src/ownership_control.rs`, `src/api_diff.rs`, `src/docgen.rs`, `src/bindgen.rs`, `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`, `docs/language/07-diagnostics.md` |
@@ -154,7 +154,24 @@ extern "sqlite3_finalize" def finalize :: SqliteStmt -> i32
 
 ## 受け入れ条件
 
-- [ ] `@must_consume` 型の全未消費パス（分岐漏れ・早期ジャンプ・ワイルドカード・上書き代入・式文破棄）がコンパイル時に `E1012`（`must_consume_value_dropped`）で拒否される。
-- [ ] ジェネリックコンテナへの混入やクロージャ捕捉による暗黙破棄の抜け穴が `E1005` で拒否され、`Maybe` / `Result` / タプル経由の正常消費はゼロコストで動作する。
-- [ ] `@must_consume` を使わない既存プログラムの型検査・生成 IR・ABI が 1 バイトも変わらない。
-- [ ] `node scripts/check-pr-ready.mjs` と T2 テスト全件が通過する。
+- [x] `@must_consume` 型の全未消費パス（分岐漏れ・早期ジャンプ・ワイルドカード・上書き代入・式文破棄）がコンパイル時に `E1012`（`must_consume_value_dropped`）で拒否される。
+- [x] ジェネリックコンテナへの混入やクロージャ捕捉による暗黙破棄の抜け穴が `E1005` で拒否され、`Maybe` / `Result` / タプル経由の正常消費はゼロコストで動作する。
+- [x] `@must_consume` を使わない既存プログラムの型検査・生成 IR・ABI が 1 バイトも変わらない。
+- [x] `node scripts/check-pr-ready.mjs` と T2 テスト全件が通過する。
+
+## 実装と検証（2026-12-29）
+
+- **Phase 1（構文・コーデック・フォーマッタ・docgen・`api-diff`・診断）**:
+  - 新規予約語を追加せず文脈属性 `@must_consume`（`record`・`union`・非 `copy` の `extern type`、`@cfg` と順不同併用可）と `@consumes` / `@consumes(1, 3)`（`extern def` 対象）を `src/syntax.rs`・`src/parser.rs` へ実装。
+  - `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs` へ 6 種の `DiagnosticKind`（`invalid_must_consume_attribute`・`must_consume_cannot_implement_drop`・`invalid_consumes_target`・`must_consume_closure_capture`・`must_consume_in_generic_type`・`must_consume_value_dropped`）を登録し、`src/explain/must_consume_value_dropped.md` と `src/explain/codes/E1012.md` を追加。
+  - `src/syntax_codec.rs` へシリアライズと golden 更新・往復テストを追加し、`FRONTEND_FORMAT` を `66 -> 67`、`DISK_ROOT_FORMAT` を `3 -> 4` へ更新（`SUMMARY_FORMAT` は AST・レコード詳細を保持しないため `5` のまま据え置き）。
+  - `src/formatter.rs`・`src/docgen.rs`・`src/api_diff.rs`（公開型への `@must_consume` 追加は `breaking: true`、削除は `breaking: false`、1 引数 `@consumes` と `@consumes(1)` は正規化）を更新。
+- **Phase 2（型検査・早期解放）**:
+  - `src/recursive.rs`（`TypeFact::MustConsume`）と `src/check.rs` へサイクル防止メモ付き推移 `is_must_consume` 判定、`Copy`/`Capture` 除外、`Drop` インスタンスおよび `deriving (Default)` の拒否（`E1016`）、`@consumes` 対象検証（`E0002` / `E1008`）、再利用クロージャ・`Owned.function` 捕捉拒否（`E1005` `must_consume_closure_capture`、`tzroutine` ムーブ捕捉は許可）、透過 `Maybe` / `Result` 以外のジェネリック型・関数・コンテナ拒否（`E1005` `must_consume_in_generic_type`）を実装。
+  - `src/llvm_drop_plan.rs` で `is_must_consume` 型を早期解放最適化から除外。
+- **Phase 3（所有権全経路消費検査・`bindgen --consume`）**:
+  - `src/ownership.rs`・`src/ownership/checker_body.rs`・`src/ownership_control.rs`・`src/control.rs` へ `State::moved_places_always` と `check_must_consume_dropped` / `is_place_consumed` を実装し、全出口（ブロック・関数・`return`・`break`・`continue`・例外エッジ・マッチアーム・一時値・上書き代入・ワイルドカード・0 回実行ループ・`tzroutine` 本体）で未消費破棄を `E1012`（`must_consume_value_dropped`、一部経路消費時は `related` 付き）として検出。
+  - `src/bindgen.rs` で `--consume FUNCTION:PARAMETER` 指定時に `@consumes(...)` を出力（`extern type` へは後方互換のため `@must_consume` を自動付与しない）。
+- **ドキュメント・検証**:
+  - `docs/language/01-overview-and-declarations.md`、`docs/language/03-types-and-memory.md`、`docs/language/07-diagnostics.md`、`docs/stability.md` を更新。
+  - 検証結果: `cargo fmt --all -- --check` 通過、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 警告 0 件、`syntax_codec` 27 passed、`suite_tooling (api_diff)` 66 passed、`suite_ffi (bindgen)` 93 passed、`suite_frontend (formatter | diagnostics | explain)` 84 passed、`suite_ownership` 525 passed（1 skipped、native / wasm32 ゼロコスト決定論 IR および native `-O0` / `-O3` 実行を含む）。

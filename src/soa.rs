@@ -125,6 +125,7 @@ pub(super) fn synthesize_soa_records(
             fields,
             span: base.span,
             user_drop: false,
+            must_consume: false,
             c_layout: None,
             packed: None,
             has_soa: false,
@@ -153,7 +154,11 @@ pub(super) fn validate_soa_records(
     if registrations.is_empty() {
         return;
     }
-    let types = TypeContext { records, unions };
+    let types = TypeContext {
+        records,
+        unions,
+        must_consume_handles: &EMPTY_MUST_CONSUME_HANDLES,
+    };
     for reg in registrations {
         if diagnostics.is_full() {
             break;

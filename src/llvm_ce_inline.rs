@@ -453,6 +453,7 @@ impl<'a> InlineCtx<'a> {
             alternatives: vec![PatternAlternative {
                 steps: vec![PatternStep::Test(make_tag_test(src_ok_case))],
                 bindings: vec![(ok_local, ok_payload)],
+                consumes_subject: false,
             }],
             guard: None,
             body: ok_body,
@@ -464,6 +465,7 @@ impl<'a> InlineCtx<'a> {
                 alternatives: vec![PatternAlternative {
                     steps: vec![PatternStep::Test(make_tag_test(src_err_case))],
                     bindings: Vec::new(),
+                    consumes_subject: false,
                 }],
                 guard: None,
                 body: TypedExpr {
@@ -500,6 +502,7 @@ impl<'a> InlineCtx<'a> {
                     alternatives: vec![PatternAlternative {
                         steps: vec![PatternStep::Test(make_tag_test(src_err_case))],
                         bindings: vec![(err_local, err_payload)],
+                        consumes_subject: false,
                     }],
                     guard: None,
                     body: TypedExpr {

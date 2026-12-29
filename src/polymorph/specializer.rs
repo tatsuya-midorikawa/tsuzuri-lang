@@ -121,6 +121,7 @@ pub(in crate::check) fn specialize_saving(
                     &TypeContext {
                         records: &module.records,
                         unions: &module.unions,
+                        must_consume_handles: &module.must_consume_handles,
                     },
                 )
                 .map_err(|error| classes.derived_error(id, error))?;
@@ -213,6 +214,7 @@ pub(in crate::check) fn specialize_saving(
                         &TypeContext {
                             records: &module.records,
                             unions: &module.unions,
+                            must_consume_handles: &module.must_consume_handles,
                         },
                     )
                     .map_err(|error| classes.derived_error(id, error))?;
@@ -220,6 +222,7 @@ pub(in crate::check) fn specialize_saving(
                     let types = TypeContext {
                         records: &module.records,
                         unions: &module.unions,
+                        must_consume_handles: &module.must_consume_handles,
                     };
                     if !function.constraints.iter().any(|existing| {
                         existing.class == constraint.class && existing.ty == constraint.ty
@@ -252,6 +255,7 @@ pub(in crate::check) fn specialize_saving(
                 &TypeContext {
                     records: &module.records,
                     unions: &module.unions,
+                    must_consume_handles: &module.must_consume_handles,
                 },
             )?;
         }
@@ -816,6 +820,7 @@ pub(in crate::check) fn specialize_saving(
         generic_recursive_children: std::sync::OnceLock::new(),
         refinement_entries,
         derived_ord_fast,
+        must_consume_handles: module.must_consume_handles,
     })
 }
 
@@ -834,7 +839,11 @@ pub(in crate::check) fn reinstantiate_monomorphic(
     scoped_exclusive: &BTreeSet<crate::check::CompoundSpanKey>,
     updates: &[(usize, CheckedFunction, Vec<usize>)],
 ) -> Option<Vec<(usize, CheckedFunction)>> {
-    let types = TypeContext { records, unions };
+    let types = TypeContext {
+        records,
+        unions,
+        must_consume_handles: &crate::check::EMPTY_MUST_CONSUME_HANDLES,
+    };
     for &(decl_id, ref new_tpl, _) in updates {
         if !new_tpl.type_parameters.is_empty() || decl_id >= saved.templates.len() {
             return None;

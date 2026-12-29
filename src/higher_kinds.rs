@@ -192,6 +192,7 @@ mod tests {
         let types = TypeContext {
             records: &[],
             unions: &[],
+            must_consume_handles: &EMPTY_MUST_CONSUME_HANDLES,
         };
         let mut inference = Inference::default();
         let head = inference.fresh();

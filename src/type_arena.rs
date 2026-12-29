@@ -595,6 +595,7 @@ mod tests {
         let types = TypeContext {
             records: &[],
             unions: &[],
+            must_consume_handles: &crate::check::EMPTY_MUST_CONSUME_HANDLES,
         };
         let integer = Type::Integer(64, true);
         let array = Type::Array(Box::new(integer.clone()));
@@ -638,6 +639,7 @@ mod tests {
         let types = TypeContext {
             records: &[],
             unions: &[],
+            must_consume_handles: &crate::check::EMPTY_MUST_CONSUME_HANDLES,
         };
         let mut pending = vec![root];
         while let Some(id) = pending.pop() {
@@ -692,6 +694,7 @@ mod tests {
         let types = TypeContext {
             records: &[],
             unions: &[],
+            must_consume_handles: &crate::check::EMPTY_MUST_CONSUME_HANDLES,
         };
         let mut pending = vec![root];
         while let Some(id) = pending.pop() {

@@ -902,6 +902,7 @@ pub(in crate::check) fn recovery_module(
         generic_recursive_children: std::sync::OnceLock::new(),
         refinement_entries: BTreeMap::new(),
         derived_ord_fast: BTreeMap::new(),
+        must_consume_handles: BTreeSet::new(),
     }
 }
 
@@ -3486,6 +3487,7 @@ pub(in crate::check) fn synthesize_com_methods_records(
             fields: Vec::new(),
             span: info.span,
             user_drop: false,
+            must_consume: false,
             c_layout: None,
             packed: None,
             has_soa: false,
@@ -3516,7 +3518,11 @@ pub(in crate::check) fn synthesize_com_methods_records(
         let mut fields = Vec::with_capacity(info.slots.len());
         let mut resolved_slots = info.slots.clone();
         {
-            let types = TypeContext { records, unions };
+            let types = TypeContext {
+                records,
+                unions,
+                must_consume_handles: &EMPTY_MUST_CONSUME_HANDLES,
+            };
             for slot in &mut resolved_slots {
                 let takes_nothing = slot.declaration.parameters.len() == 1
                     && matches!(

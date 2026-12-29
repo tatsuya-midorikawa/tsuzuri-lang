@@ -292,6 +292,12 @@ struct Item {
     packed: Option<PackedWidth>,
     /// `@soa` on a `record` (C20).
     soa: bool,
+    /// `@must_consume` on a `record`, `union`, or `extern type` (A63): adding it breaks callers
+    /// that drop values implicitly; removing it is compatible.
+    must_consume: bool,
+    /// `@consumes` / `@consumes(1, 3)` on an `extern def` (A63): `None` when absent, `Some(vec)`
+    /// with 1-based positions (empty vec for bare `@consumes`).
+    extern_consumes: Option<Vec<u32>>,
     /// A `const def`, which a `const` initializer of another module may call.
     constant: bool,
     /// Conservative until API comparison resolves parameter types and aliases.
@@ -350,6 +356,8 @@ impl Item {
             c_layout: None,
             packed: None,
             soa: false,
+            must_consume: false,
+            extern_consumes: None,
             constant: false,
             borrowing_defaults: Vec::new(),
             pure: None,
@@ -399,6 +407,21 @@ impl Item {
         }
         if self.soa {
             text.push_str("@soa ");
+        }
+        if self.must_consume {
+            text.push_str("@must_consume ");
+        }
+        if let Some(positions) = &self.extern_consumes {
+            if positions.is_empty() {
+                text.push_str("@consumes ");
+            } else {
+                let list = positions
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                text.push_str(&format!("@consumes({list}) "));
+            }
         }
         if self.exported {
             text.push_str("export ");
@@ -1686,6 +1709,7 @@ fn add_items(
         weaks: _,
         last_error: _,
         returns_retained,
+        consumes,
         // E32: `Program::filter_cfg` left the declarations of the target only.
         cfg_attributes: _,
         noncanonical: _,
@@ -1917,6 +1941,60 @@ fn add_items(
                     .insert(attribute.position, attribute.length);
             }
         }
+        if let Some(positions) =
+            effective.and_then(|resolved| resolved.extern_consumes.get(&api_key(declaration.name.span)))
+        {
+            item.extern_consumes = Some(positions.clone());
+        } else if let Some(attribute) = consumes
+            .iter()
+            .find(|attribute| attribute.target.text == declaration.name.text)
+        {
+            let mut positions: Vec<u32> = attribute.positions.iter().map(|(p, _)| *p).collect();
+            if canonical && positions.is_empty() {
+                if types.len() == 1 {
+                    positions.push(1);
+                } else {
+                    let local_mc: BTreeSet<&str> = extern_types
+                        .iter()
+                        .filter(|et| et.must_consume.is_some())
+                        .map(|et| et.name.text.as_str())
+                        .collect();
+                    let matches: Vec<u32> = types
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, ty)| {
+                            let inner = match &ty.kind {
+                                TypeExprKind::Own(inner) => inner.as_ref(),
+                                _ => ty,
+                            };
+                            let handle_name = match &inner.kind {
+                                TypeExprKind::Named(name) => Some(name.as_str()),
+                                TypeExprKind::Apply(name, args)
+                                    if (name.text == "Maybe" || name.text.ends_with(".Maybe"))
+                                        && args.len() == 1 =>
+                                {
+                                    match &args[0].kind {
+                                        TypeExprKind::Named(inner_name) => {
+                                            Some(inner_name.as_str())
+                                        }
+                                        _ => None,
+                                    }
+                                }
+                                _ => None,
+                            };
+                            handle_name
+                                .is_some_and(|n| local_mc.contains(n))
+                                .then_some((idx + 1) as u32)
+                        })
+                        .collect();
+                    if matches.len() == 1 {
+                        positions.push(matches[0]);
+                    }
+                }
+            }
+            positions.sort_unstable();
+            item.extern_consumes = Some(positions);
+        }
         add(item);
     }
     for declaration in extern_types {
@@ -1929,6 +2007,7 @@ fn add_items(
         item.copy_handle = declaration.kind == HandleKind::Copy;
         item.local_handle = declaration.kind == HandleKind::Local;
         item.main_handle = declaration.kind == HandleKind::Main;
+        item.must_consume = declaration.must_consume.is_some();
         add(item);
     }
     // M01, M02: the header carries the runtime name, `sync` and the base, so a change of any of
@@ -2117,6 +2196,7 @@ fn add_items(
         }
         item.packed = declaration.packed.map(|(backing, _)| backing);
         item.soa = declaration.soa.is_some();
+        item.must_consume = declaration.must_consume.is_some();
         for (field, ty) in declaration.fields.iter().zip(types) {
             let field_spec = match (declaration.packed, &field.ty.kind, field.bits) {
                 (Some((backing, _)), TypeExprKind::Length(w), _) => {
@@ -2173,6 +2253,7 @@ fn add_items(
         });
         let mut item = Item::new("union", qualified(&declaration.name.text), header)
             .documented(declaration.doc.as_ref());
+        item.must_consume = declaration.must_consume.is_some();
         for (case, payload) in declaration.cases.iter().zip(payloads) {
             let mut member = Member::new(
                 "case",
@@ -3090,6 +3171,8 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         || old.c_layout != new.c_layout
         || old.packed != new.packed
         || old.soa != new.soa
+        || old.must_consume != new.must_consume
+        || old.extern_consumes != new.extern_consumes
         || old.constant != new.constant
         || old.borrowing_defaults != new.borrowing_defaults
         || old.pure != new.pure
@@ -3119,6 +3202,8 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             && old.c_layout == new.c_layout
             && old.packed == new.packed
             && old.soa == new.soa
+            && old.must_consume >= new.must_consume
+            && old.extern_consumes == new.extern_consumes
             && old.constant <= new.constant
             && old.borrowing_defaults == new.borrowing_defaults
             && (old.pure.is_none() || old.pure == new.pure)
@@ -3176,6 +3261,12 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
                 "companion SoA container of the record was removed"
             } else if !old.soa && new.soa {
                 "record now enforces '@soa' instantiation and Drop restrictions"
+            } else if !old.must_consume && new.must_consume {
+                "type now requires callers to explicitly consume every value ('@must_consume')"
+            } else if old.must_consume && !new.must_consume {
+                "type no longer requires explicit consumption ('@must_consume' removed)"
+            } else if old.extern_consumes != new.extern_consumes {
+                "consumed handle parameter contract ('@consumes') changes"
             } else if added_obligation {
                 "callers must pass functions (or instantiate it with types) that keep the new effect attribute"
             } else if new.main_handle && confined_more {

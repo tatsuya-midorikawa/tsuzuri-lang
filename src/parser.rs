@@ -41,6 +41,8 @@ struct Attributes {
     packed: Option<PackedMark>,
     soa: Option<SoaMark>,
     newtype: Option<NewtypeMark>,
+    must_consume: Option<MustConsumeMark>,
+    consumes: Option<ConsumesMark>,
     link: Option<LinkMark>,
     weak: Option<Span>,
     last_error: Option<Span>,
@@ -62,6 +64,17 @@ struct SoaMark {
 }
 
 struct NewtypeMark {
+    span: Span,
+    at: Span,
+}
+
+struct MustConsumeMark {
+    span: Span,
+    at: Span,
+}
+
+struct ConsumesMark {
+    positions: Vec<(u32, Span)>,
     span: Span,
     at: Span,
 }
@@ -877,6 +890,7 @@ impl Parser<'_> {
             weaks: Vec::new(),
             last_error: Vec::new(),
             returns_retained: Vec::new(),
+            consumes: Vec::new(),
             cfg_attributes: Vec::new(),
             noncanonical: Vec::new(),
             aliases: Vec::new(),
@@ -970,6 +984,8 @@ impl Parser<'_> {
                     packed,
                     soa,
                     newtype,
+                    must_consume,
+                    consumes,
                     link,
                     weak,
                     last_error,
@@ -1020,6 +1036,26 @@ impl Parser<'_> {
                     return Err(Diagnostic::of(
                         DiagnosticKind::InvalidNewtypeDeclaration,
                         "'@newtype' applies to a 'type' declaration",
+                        mark.span,
+                    ));
+                }
+                if let Some(mark) = &must_consume
+                    && !(self.at(&TokenKind::Record)
+                        || self.at(&TokenKind::Union)
+                        || self.at(&TokenKind::Extern))
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidMustConsumeAttribute,
+                        "'@must_consume' applies to a 'record', 'union', or 'extern type' declaration",
+                        mark.span,
+                    ));
+                }
+                if let Some(mark) = &consumes
+                    && !self.at(&TokenKind::Extern)
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidMustConsumeAttribute,
+                        "'@consumes' applies to an 'extern def' declaration",
                         mark.span,
                     ));
                 }
@@ -1225,6 +1261,20 @@ impl Parser<'_> {
                     cfg.is_empty() && (defined_names.contains(name) || signatures.contains_key(name))
                 })? {
                     ExternDeclaration::Class(mut declaration) => {
+                        if let Some(mark) = &must_consume {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::InvalidMustConsumeAttribute,
+                                "'@must_consume' applies to a 'record', 'union', or 'extern type' declaration",
+                                mark.span,
+                            ));
+                        }
+                        if let Some(mark) = &consumes {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::InvalidMustConsumeAttribute,
+                                "'@consumes' applies to an 'extern def' declaration",
+                                mark.span,
+                            ));
+                        }
                         // M24: `@link` and `@weak` name the class object that a plain `extern
                         // class` imports; an `extern class export` defines its class.
                         let export = declaration.export.is_some();
@@ -1257,6 +1307,20 @@ impl Parser<'_> {
                         program.extern_classes.push(*declaration)
                     }
                     ExternDeclaration::Category(mut declaration) => {
+                        if let Some(mark) = &must_consume {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::InvalidMustConsumeAttribute,
+                                "'@must_consume' applies to a 'record', 'union', or 'extern type' declaration",
+                                mark.span,
+                            ));
+                        }
+                        if let Some(mark) = &consumes {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::InvalidMustConsumeAttribute,
+                                "'@consumes' applies to an 'extern def' declaration",
+                                mark.span,
+                            ));
+                        }
                         Self::objc_declaration_attributes(
                             "an 'extern category'",
                             link.as_ref().map(|mark| mark.span),
@@ -1272,6 +1336,20 @@ impl Parser<'_> {
                         program.extern_categories.push(*declaration)
                     }
                     ExternDeclaration::Protocol(mut declaration) => {
+                        if let Some(mark) = &must_consume {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::InvalidMustConsumeAttribute,
+                                "'@must_consume' applies to a 'record', 'union', or 'extern type' declaration",
+                                mark.span,
+                            ));
+                        }
+                        if let Some(mark) = &consumes {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::InvalidMustConsumeAttribute,
+                                "'@consumes' applies to an 'extern def' declaration",
+                                mark.span,
+                            ));
+                        }
                         Self::objc_declaration_attributes(
                             "an 'extern protocol'",
                             link.as_ref().map(|mark| mark.span),
@@ -1287,6 +1365,20 @@ impl Parser<'_> {
                         program.extern_protocols.push(*declaration)
                     }
                     ExternDeclaration::Interface(mut declaration) => {
+                        if let Some(mark) = &must_consume {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::InvalidMustConsumeAttribute,
+                                "'@must_consume' applies to a 'record', 'union', or 'extern type' declaration",
+                                mark.span,
+                            ));
+                        }
+                        if let Some(mark) = &consumes {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::InvalidMustConsumeAttribute,
+                                "'@consumes' applies to an 'extern def' declaration",
+                                mark.span,
+                            ));
+                        }
                         if let Some((_, span)) = returns {
                             return Err(Diagnostic::of(
                                 DiagnosticKind::MisplacedReturnsRetainedAttribute,
@@ -1341,7 +1433,24 @@ impl Parser<'_> {
                         record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                         program.extern_interfaces.push(*declaration)
                     }
-                    ExternDeclaration::Type(declaration) => {
+                    ExternDeclaration::Type(mut declaration) => {
+                        if let Some(mark) = &consumes {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::InvalidMustConsumeAttribute,
+                                "'@consumes' applies to an 'extern def' declaration",
+                                mark.span,
+                            ));
+                        }
+                        if let Some(mark) = must_consume {
+                            if declaration.kind == HandleKind::Copy {
+                                return Err(Diagnostic::of(
+                                    DiagnosticKind::InvalidMustConsumeAttribute,
+                                    "'@must_consume' cannot be applied to 'extern type copy'; copy handles can be copied and discarded",
+                                    mark.span,
+                                ));
+                            }
+                            declaration.must_consume = Some(mark.span);
+                        }
                         if let Some((_, span)) = returns {
                             return Err(Diagnostic::of(
                                 DiagnosticKind::MisplacedReturnsRetainedAttribute,
@@ -1396,6 +1505,27 @@ impl Parser<'_> {
                         program.extern_types.push(declaration)
                     }
                     ExternDeclaration::Function(signature) => {
+                        if let Some(mark) = &must_consume {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::InvalidMustConsumeAttribute,
+                                "'@must_consume' applies to a 'record', 'union', or 'extern type' declaration",
+                                mark.span,
+                            ));
+                        }
+                        if let Some(mark) = consumes {
+                            if signature.view || signature.data.is_some() {
+                                return Err(Diagnostic::of(
+                                    DiagnosticKind::InvalidMustConsumeAttribute,
+                                    "'@consumes' applies to an 'extern def' function declaration, not an extern view or data symbol",
+                                    mark.span,
+                                ));
+                            }
+                            program.consumes.push(ConsumesAttribute {
+                                target: signature.name.clone(),
+                                positions: mark.positions,
+                                span: mark.span,
+                            });
+                        }
                         if let Some((retained, span)) = returns {
                             if signature.view || signature.data.is_some() {
                                 return Err(Diagnostic::of(
@@ -1570,6 +1700,7 @@ impl Parser<'_> {
             } else if self.eat(&TokenKind::Union) {
                 let mut declaration = self.union_declaration(visibility, column)?;
                 declaration.doc = doc;
+                declaration.must_consume = must_consume.map(|mark| mark.span);
                 let index = CfgDeclaration::Union(program.unions.len());
                 record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                 program.unions.push(declaration);
@@ -1594,6 +1725,7 @@ impl Parser<'_> {
                     visibility,
                     packed: packed.map(|mark| (mark.width, mark.span)),
                     soa: soa.map(|mark| mark.span),
+                    must_consume: must_consume.map(|mark| mark.span),
                     name,
                     parameters,
                     regions,
@@ -2530,6 +2662,24 @@ impl Parser<'_> {
                     ));
                 }
                 attributes.newtype = Some(newtype);
+            } else if let Some(must_consume) = self.must_consume_attribute()? {
+                if attributes.must_consume.is_some() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidMustConsumeAttribute,
+                        "'@must_consume' is written twice; remove one",
+                        must_consume.at,
+                    ));
+                }
+                attributes.must_consume = Some(must_consume);
+            } else if let Some(consumes) = self.consumes_attribute()? {
+                if attributes.consumes.is_some() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidMustConsumeAttribute,
+                        "'@consumes' is written twice; remove one",
+                        consumes.at,
+                    ));
+                }
+                attributes.consumes = Some(consumes);
             } else if let Some(link) = self.link_attribute()? {
                 if attributes.link.is_some() {
                     return Err(Diagnostic::of(
@@ -2939,6 +3089,101 @@ impl Parser<'_> {
             ));
         }
         Ok(Some(NewtypeMark { span, at }))
+    }
+
+    /// `@must_consume` before a `record`, `union`, or non-`copy` `extern type` declaration (A63).
+    fn must_consume_attribute(&mut self) -> Result<Option<MustConsumeMark>, Diagnostic> {
+        if !self.at(&TokenKind::At)
+            || !matches!(
+                self.tokens.get(self.position + 1).map(|token| &token.kind),
+                Some(TokenKind::Ident(name)) if name == "must_consume"
+            )
+        {
+            return Ok(None);
+        }
+        let at = self.take().span;
+        let mut span = at.through(self.take().span);
+        if !self.newline_before_current() && self.at(&TokenKind::LeftParen) {
+            span = span.through(self.take().span);
+            while !self.at(&TokenKind::RightParen) && !self.at(&TokenKind::End) {
+                span = span.through(self.take().span);
+            }
+            if self.at(&TokenKind::RightParen) {
+                span = span.through(self.take().span);
+            }
+            return Err(Diagnostic::of(
+                DiagnosticKind::InvalidMustConsumeAttribute,
+                "'@must_consume' takes no arguments; write '@must_consume' before 'record', 'union', or 'extern type'",
+                span,
+            ));
+        }
+        Ok(Some(MustConsumeMark { span, at }))
+    }
+
+    /// `@consumes` or `@consumes(1, 3)` before an `extern def` declaration (A63).
+    fn consumes_attribute(&mut self) -> Result<Option<ConsumesMark>, Diagnostic> {
+        if !self.at(&TokenKind::At)
+            || !matches!(
+                self.tokens.get(self.position + 1).map(|token| &token.kind),
+                Some(TokenKind::Ident(name)) if name == "consumes"
+            )
+        {
+            return Ok(None);
+        }
+        let at = self.take().span;
+        let mut span = at.through(self.take().span);
+        let mut positions = Vec::new();
+        if !self.newline_before_current() && self.at(&TokenKind::LeftParen) {
+            span = span.through(self.take().span);
+            if self.at(&TokenKind::RightParen) {
+                span = span.through(self.take().span);
+                return Err(Diagnostic::of(
+                    DiagnosticKind::InvalidMustConsumeAttribute,
+                    "'@consumes(...)' requires at least one 1-based parameter position; write '@consumes' without parentheses for a single handle parameter",
+                    span,
+                ));
+            }
+            loop {
+                let token = self.take();
+                let pos = match &token.kind {
+                    TokenKind::Integer(text) => text.parse::<u32>().ok().filter(|&n| n >= 1),
+                    _ => None,
+                };
+                let Some(pos) = pos else {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidMustConsumeAttribute,
+                        "'@consumes' takes 1-based parameter numbers such as '@consumes(1)' or '@consumes(1, 3)'",
+                        token.span,
+                    ));
+                };
+                if positions.iter().any(|(existing, _)| *existing == pos) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidMustConsumeAttribute,
+                        format!(
+                            "'@consumes' names parameter {pos} more than once; remove the duplicate"
+                        ),
+                        token.span,
+                    ));
+                }
+                positions.push((pos, token.span));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            if !self.at(&TokenKind::RightParen) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::InvalidMustConsumeAttribute,
+                    "expected ')' after '@consumes' parameter list",
+                    self.current().span,
+                ));
+            }
+            span = span.through(self.take().span);
+        }
+        Ok(Some(ConsumesMark {
+            positions,
+            span,
+            at,
+        }))
     }
 
     /// `@link("name")` before an `extern` declaration with a link name (W17).
@@ -3488,6 +3733,7 @@ impl Parser<'_> {
         Ok(UnionDecl {
             doc: None,
             visibility,
+            must_consume: None,
             name,
             parameters,
             regions,
@@ -8305,6 +8551,7 @@ impl Parser<'_> {
                 visibility,
                 kind,
                 kind_span,
+                must_consume: None,
                 name,
             }));
         }

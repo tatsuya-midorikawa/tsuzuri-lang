@@ -534,6 +534,9 @@ impl<'a, 'run> Checker<'a, 'run> {
     }
 
     pub(in crate::ownership) fn is_copy(&self, ty: &Type) -> bool {
+        if ty.is_must_consume(&self.module.types()) {
+            return false;
+        }
         if matches!(ty, Type::Record(_, arguments) | Type::Union(_, arguments) if !arguments.iter().any(Type::contains_var_or_infer))
         {
             return ty.is_copy(&self.module.types());
@@ -664,6 +667,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if moved.fields.is_empty() {
                     self.state.moved_always.remove(&moved.root);
                 }
+                self.state
+                    .moved_places_always
+                    .remove(&(moved.root, moved.fields.clone()));
                 self.state.generic_moves.remove(&moved);
             }
         }
@@ -1514,6 +1520,26 @@ impl<'a, 'run> Checker<'a, 'run> {
             result.regions = slots.map(Vec::into_boxed_slice);
             return Ok(result);
         }
+        if let Some(base_expr) = base
+            && !self.infer
+            && let Type::Record(record_id, record_args) = &expression.ty
+        {
+            let types = self.module.types();
+            let field_types = types.record_fields(*record_id, record_args);
+            for (index, _) in fields {
+                if field_types[*index].is_must_consume(&types) {
+                    return Err(error(
+                        DiagnosticKind::MustConsumeValueDropped,
+                        format!(
+                            "cannot overwrite '@must_consume' field '{}' of type '{}' in a temporary record update; bind the record and consume the field first",
+                            self.module.records[*record_id].fields[*index].0,
+                            field_types[*index].display(&types)
+                        ),
+                        base_expr.span,
+                    ));
+                }
+            }
+        }
         let parts: Vec<(Option<usize>, &TypedExpr)> = base
             .map(|base| (None, base))
             .into_iter()
@@ -1729,10 +1755,25 @@ impl<'a, 'run> Checker<'a, 'run> {
                 }
             }
             for &field in overwritten {
+                let fty = &field_types[field];
+                if !self.infer && fty.is_must_consume(&self.module.types()) {
+                    let mut field_path = place.fields.clone();
+                    field_path.push(field);
+                    if !self.is_place_consumed(place.root, &field_path, fty) {
+                        return Err(error(
+                            DiagnosticKind::MustConsumeValueDropped,
+                            format!(
+                                "cannot overwrite unconsumed '@must_consume' field '{}' of type '{}' in record update; move and consume it first",
+                                self.module.records[record_id].fields[field].0,
+                                fty.display(&self.module.types())
+                            ),
+                            base.span,
+                        ));
+                    }
+                }
                 if !unmoved_fields.contains(&field) {
                     continue;
                 }
-                let fty = &field_types[field];
                 let dropped_field = if self.region_count(&base.ty) >= 2 {
                     self.project(&place_value, &base.ty, &[ProjectionStep::Field(field)], fty)
                 } else {
@@ -1770,6 +1811,14 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if place.fields.is_empty() {
                     self.state.moved_always.insert(place.root);
                 }
+                self.state.moved_places_always.retain(|(root, fields)| {
+                    !(*root == place.root
+                        && fields.len() > place.fields.len()
+                        && fields.starts_with(&place.fields))
+                });
+                self.state
+                    .moved_places_always
+                    .insert((place.root, place.fields.clone()));
                 if !self.handed.is_empty() {
                     let places: Vec<Place> = place_value
                         .loans
@@ -8866,6 +8915,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if place.fields.is_empty() {
                     self.state.moved_always.insert(place.root);
                 }
+                self.state
+                    .moved_places_always
+                    .insert((place.root, place.fields.clone()));
                 // A31: moving a reference passes on what it may write through.
                 if !self.handed.is_empty() {
                     let places: Vec<Place> = value
@@ -9951,6 +10003,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             self.state.moved.retain(|place, _| place.root != local.id);
             self.state.moved_always.remove(&local.id);
             self.state
+                .moved_places_always
+                .retain(|(root, _)| *root != local.id);
+            self.state
                 .generic_moves
                 .retain(|place, _| place.root != local.id);
             self.note_binding(local.id);
@@ -9971,6 +10026,22 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             if self.reachable {
                 self.finish_stmt_temps(&init_temps, bound_escape.as_ref(), local.span)?;
+                if !self.infer
+                    && local.name == "_"
+                    && local.ty.is_must_consume(&self.module.types())
+                {
+                    return Err(error(
+                        DiagnosticKind::MustConsumeValueDropped,
+                        format!(
+                            "cannot discard '@must_consume' value of type '{}'; bind and consume it explicitly",
+                            local.ty.display(&self.module.types())
+                        ),
+                        value.span,
+                    )
+                    .with_help(
+                        "bind the value with 'let' and consume it by passing it to an 'own' / '@consumes' function, returning it, or destructuring it",
+                    ));
+                }
             } else {
                 self.discard_stmt_temps(&init_temps);
             }
@@ -10066,6 +10137,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                     ));
             }
         }
+        if self.reachable {
+            self.check_must_consume_dropped(&ids, expression.span)?;
+        }
         self.check_drop_order(bindings, expression.span)?;
         if self.events.is_some() {
             let end = Span {
@@ -10129,6 +10203,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             .moved
             .retain(|place, _| !ids.contains(&place.root));
         self.state.moved_always.retain(|id| !ids.contains(id));
+        self.state
+            .moved_places_always
+            .retain(|(root, _)| !ids.contains(root));
         self.state
             .generic_moves
             .retain(|place, _| !ids.contains(&place.root));
@@ -10224,6 +10301,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     ));
             }
         }
+        self.check_must_consume_dropped(&ids, span)?;
         if !self.module.user_drops.is_empty() {
             self.check_drop_order_of(temps, span)?;
         }
@@ -10282,6 +10360,142 @@ impl<'a, 'run> Checker<'a, 'run> {
         order.sort_unstable();
         let order: Vec<usize> = order.into_iter().map(|(_, id)| id).collect();
         self.check_drop_order_of(&order, span)
+    }
+
+    /// A63: whether `(root, fields)` of type `ty` has been moved/consumed on every reachable path.
+    /// Directly `@must_consume` records require whole consumption or pattern destructuring;
+    /// tuples and non-directly-`@must_consume` records are also consumed once all of their
+    /// `is_must_consume` fields have been moved on every path.
+    pub(in crate::ownership) fn is_place_consumed(
+        &self,
+        root: usize,
+        fields: &[usize],
+        ty: &Type,
+    ) -> bool {
+        let types = self.module.types();
+        if !ty.is_must_consume(&types) {
+            return true;
+        }
+        if self.state.moved_always.contains(&root) {
+            return true;
+        }
+        if self
+            .state
+            .moved_places_always
+            .iter()
+            .any(|(r, prefix)| *r == root && fields.starts_with(prefix))
+        {
+            return true;
+        }
+        match ty {
+            Type::Tuple(elements) => elements.iter().enumerate().all(|(index, elem)| {
+                if !elem.is_must_consume(&types) {
+                    return true;
+                }
+                let mut child = fields.to_vec();
+                child.push(index);
+                self.is_place_consumed(root, &child, elem)
+            }),
+            Type::Record(id, args) if !self.module.records[*id].must_consume => types
+                .record_fields(*id, args)
+                .into_iter()
+                .enumerate()
+                .all(|(index, field_ty)| {
+                    if !field_ty.is_must_consume(&types) {
+                        return true;
+                    }
+                    let mut child = fields.to_vec();
+                    child.push(index);
+                    self.is_place_consumed(root, &child, &field_ty)
+                }),
+            _ => false,
+        }
+    }
+
+    /// A63: verifies that every `@must_consume` local in `locals` has been consumed on every
+    /// reachable path before its scope ends (block exit, function exit, `return`, `break`,
+    /// `continue`, exception edge, match arm, or statement temporary).
+    pub(in crate::ownership) fn check_must_consume_dropped(
+        &mut self,
+        locals: &BTreeSet<usize>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if self.infer || !self.reachable || locals.is_empty() {
+            return Ok(());
+        }
+        let types = self.module.types();
+        let mut ordered: Vec<(usize, usize)> = locals
+            .iter()
+            .filter(|id| {
+                !self.views.contains(id)
+                    && !self.state.aliases.contains_key(id)
+                    && !self.reported.contains(id)
+            })
+            .map(|id| (self.binding_order.get(id).copied().unwrap_or(0), *id))
+            .collect();
+        ordered.sort_unstable();
+        for (_, id) in ordered {
+            let Some((local, _)) = self.state.locals.get(&id) else {
+                continue;
+            };
+            let local: &'a Local = local;
+            if !local.ty.is_must_consume(&types) {
+                continue;
+            }
+            if self.is_place_consumed(id, &[], &local.ty) {
+                continue;
+            }
+            let partial_move = self
+                .state
+                .moved
+                .iter()
+                .find(|(place, _)| place.root == id)
+                .map(|(_, move_span)| *move_span);
+            let is_temp = local.provenance == crate::syntax::Provenance::Generated
+                && (local.name.starts_with("$") || local.name == "_");
+            let mut diagnostic = if is_temp {
+                Diagnostic::of(
+                    DiagnosticKind::MustConsumeValueDropped,
+                    format!(
+                        "temporary '@must_consume' value of type '{}' is dropped without being consumed",
+                        local.ty.display(&types)
+                    ),
+                    local.span,
+                )
+            } else {
+                Diagnostic::of(
+                    DiagnosticKind::MustConsumeValueDropped,
+                    format!(
+                        "'@must_consume' value '{}' of type '{}' is dropped without being consumed",
+                        local.name,
+                        local.ty.display(&types)
+                    ),
+                    span,
+                )
+                .related(
+                    RelatedRole::DeclaredHere,
+                    format!("'{}' is declared here", local.name),
+                    local.span,
+                )
+            };
+            if let Some(move_span) = partial_move {
+                diagnostic = diagnostic.related(
+                    RelatedRole::Note,
+                    "consumed on some paths here, but not on all reachable paths",
+                    move_span,
+                );
+            }
+            let help = if is_temp {
+                "bind the value with 'let' and consume it by passing it to an 'own' / '@consumes' function, returning it, or destructuring it".to_owned()
+            } else {
+                format!(
+                    "consume '{}' on every reachable path by passing it to an 'own' / '@consumes' function, returning it, or destructuring it",
+                    local.name
+                )
+            };
+            return Err(diagnostic.with_help(help));
+        }
+        Ok(())
     }
 
     /// A31: records that the local `id` is bound now (`binding_order`).
@@ -12729,6 +12943,19 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             E::RaisedException => {}
             E::BorrowOperand(value) => {
+                if !self.infer
+                    && !Self::is_place(value)
+                    && value.ty.is_must_consume(&self.module.types())
+                {
+                    return Err(error(
+                        DiagnosticKind::MustConsumeValueDropped,
+                        format!(
+                            "temporary '@must_consume' value of type '{}' is dropped after being borrowed; bind it with 'let' and consume it explicitly",
+                            value.ty.display(&self.module.types())
+                        ),
+                        value.span,
+                    ));
+                }
                 result = self.eval_read_with_holder_guard(value, &during, expression.span)?;
             }
             E::Slice { value, start, end } if expression.ty.is_view() => {
@@ -13033,6 +13260,53 @@ impl<'a, 'run> Checker<'a, 'run> {
                         *stored = saved;
                     }
                     written?;
+                    if !self.infer && assigned.ty.is_must_consume(&self.module.types()) {
+                        let types = self.module.types();
+                        if via.is_empty() {
+                            if !self.is_place_consumed(place.root, &place.fields, &assigned.ty) {
+                                let local = self.state.locals[&place.root].0;
+                                let mut diagnostic = Diagnostic::of(
+                                    DiagnosticKind::MustConsumeValueDropped,
+                                    format!(
+                                        "cannot overwrite unconsumed '@must_consume' value '{}' of type '{}'",
+                                        local.name,
+                                        assigned.ty.display(&types)
+                                    ),
+                                    expression.span,
+                                )
+                                .related(
+                                    RelatedRole::DeclaredHere,
+                                    format!("'{}' is declared here", local.name),
+                                    local.span,
+                                );
+                                if let Some((_, move_span)) =
+                                    self.state.moved.iter().find(|(m, _)| m.overlaps(&place))
+                                {
+                                    diagnostic = diagnostic.related(
+                                        RelatedRole::Note,
+                                        "consumed on some paths here, but not on all reachable paths",
+                                        *move_span,
+                                    );
+                                }
+                                return Err(diagnostic.with_help(format!(
+                                    "consume the previous value of '{}' before assigning a new value",
+                                    local.name
+                                )));
+                            }
+                        } else {
+                            return Err(Diagnostic::of(
+                                DiagnosticKind::MustConsumeValueDropped,
+                                format!(
+                                    "cannot overwrite '@must_consume' value of type '{}' through a mutable reference",
+                                    assigned.ty.display(&types)
+                                ),
+                                expression.span,
+                            )
+                            .with_help(
+                                "consume the '@must_consume' value by value instead of overwriting it through 'ref mut'",
+                            ));
+                        }
+                    }
                     if value.loans.iter().any(|id| {
                         let source = &self.loans[*id].place;
                         source.overlaps(&place)
@@ -13047,6 +13321,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                     }
                     self.state.moved.retain(|moved, _| !moved.overlaps(&place));
                     self.state.moved_always.remove(&place.root);
+                    self.state.moved_places_always.retain(|(root, fields)| {
+                        *root != place.root
+                            || (!fields.starts_with(&place.fields)
+                                && !place.fields.starts_with(fields))
+                    });
                     self.state
                         .generic_moves
                         .retain(|moved, _| !moved.overlaps(&place));
@@ -14090,7 +14369,56 @@ impl<'a, 'run> Checker<'a, 'run> {
                     result.regions = None;
                 }
             }
-            E::Field(value, _) | E::UnionPayload { value, .. } => {
+            E::Field(value, field_index) => {
+                // A63: projecting a field out of a temporary `@must_consume` aggregate drops
+                // the aggregate (if directly `@must_consume`) or any other `@must_consume` fields.
+                if !self.infer {
+                    let types = self.module.types();
+                    if value.ty.is_must_consume(&types) {
+                        let drops_unconsumed = match &value.ty {
+                            Type::Record(id, _) if self.module.records[*id].must_consume => {
+                                true
+                            }
+                            Type::Record(id, args) => types
+                                .record_fields(*id, args)
+                                .into_iter()
+                                .enumerate()
+                                .any(|(index, fty)| {
+                                    index != *field_index && fty.is_must_consume(&types)
+                                }),
+                            Type::Tuple(elements) => elements
+                                .iter()
+                                .enumerate()
+                                .any(|(index, ety)| {
+                                    index != *field_index && ety.is_must_consume(&types)
+                                }),
+                            _ => true,
+                        };
+                        if drops_unconsumed {
+                            return Err(error(
+                                DiagnosticKind::MustConsumeValueDropped,
+                                format!(
+                                    "field access on temporary '@must_consume' value of type '{}' drops unconsumed data; bind and destructure it instead",
+                                    value.ty.display(&types)
+                                ),
+                                expression.span,
+                            ));
+                        }
+                    }
+                }
+                // The glue drops a temporary Drop value whole, so only Copy parts leave it.
+                if value.ty.has_user_drop(&self.module.types()) {
+                    if !self.is_copy(&expression.ty) && !self.require_copy(&expression.ty) {
+                        return Err(error(DiagnosticKind::MoveOutOfDropType, MOVE_OUT_OF_DROP, expression.span));
+                    }
+                    self.note_copy(expression, expression.span, CopyKind::Temporary, false, None);
+                }
+                let value = self.eval(value, Use::Consume, &during)?;
+                if expression.ty.carries_loans(&self.module.types()) {
+                    result = self.field_value(expression, value);
+                }
+            }
+            E::UnionPayload { value, .. } => {
                 // The glue drops a temporary Drop value whole, so only Copy parts leave it.
                 if value.ty.has_user_drop(&self.module.types()) {
                     if !self.is_copy(&expression.ty) && !self.require_copy(&expression.ty) {
@@ -14156,10 +14484,14 @@ impl<'a, 'run> Checker<'a, 'run> {
     }
 
     pub(in crate::ownership) fn merge(&mut self, other: &State<'a>) {
-        // A31: a local is moved on every path only when both paths moved it.
-        self.state
-            .moved_always
-            .retain(|id| other.moved_always.contains(id));
+        // A31 / A63: intersect whole-local and field-path move sets, treating a whole-local
+        // or prefix move on one branch as covering deeper field-path moves on the other.
+        crate::ownership::control::join_always_moved(
+            &mut self.state.moved_always,
+            &mut self.state.moved_places_always,
+            &other.moved_always,
+            &other.moved_places_always,
+        );
         self.state.kept.extend(other.kept.iter().copied());
         self.state
             .kept_elsewhere

@@ -411,6 +411,7 @@ fn builtin_type(ty: &BuiltinType) -> String {
         BuiltinType::Concrete(ty) => ty.display(&TypeContext {
             records: &[],
             unions: &[],
+            must_consume_handles: &crate::check::EMPTY_MUST_CONSUME_HANDLES,
         }),
         BuiltinType::Std {
             module: _,

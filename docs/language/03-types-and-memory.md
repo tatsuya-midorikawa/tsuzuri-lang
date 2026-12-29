@@ -399,6 +399,28 @@ Owned.call (ref write) "stop"   // write のスコープ終了時に log が確�
 
 本仕様は Rust の所有権・デストラクタモデルをベースにした安全なサブセットであり、Rust のすべての言語構文、トレイトシステム、および複雑なライフタイム機能を完全に網羅するものではありません。
 
+#### 明示的な消費の強制（`@must_consume` / `@consumes`）
+
+`Drop` による暗黙解放ではなく、トランザクションのコミット／ロールバック、ファイルや C 資源ハンドルの明示的なクローズ、エラー結果を伴う解放など、**呼び出し側がすべての到達可能な経路で値を必ず消費すること**をコンパイル時に強制したい型には、`@must_consume` 属性を付与できます（オプトイン。未指定の型の規則は従来どおり変わりません）。
+
+```text
+@must_consume
+extern type Handle
+
+@consumes
+extern "c_close" def close_handle :: Handle -> unit
+
+@must_consume
+record Token { id: i64 }
+```
+
+- **配置規則**: `@must_consume` は `record`、`union`、および `copy` でない `extern type`（通常の所有ハンドル・`local`・`main`）の宣言にのみ記述できます（`@cfg` と任意の順序で併用可能）。関数・`extern type copy` への指定、引数付き、重複指定は `E0002`（`invalid_must_consume_attribute`）です。`@consumes` / `@consumes(1, 3)` は `extern def` にのみ記述でき、値渡しで所有する非 `copy` の `extern type` または `Maybe<H>` の 1 始まり引数位置を指定します。引数省略の `@consumes` はそのような `@must_consume` ハンドル引数がちょうど 1 個の `extern def` でのみ有効で（0 個または 2 個以上は `E0002`）、誤った引数位置・`ref H`・スカラー・`copy` ハンドル・範囲外の番号は `E1008`（`invalid_consumes_target`）です。
+- **推移的な伝播**: `@must_consume` 型をフィールド・ペイロード・要素として直接または間接に含む `record`、`union`（`Maybe<T>`・`Result<T, E>` を含む）、タプル、匿名共用体も消費義務を引き継ぎます（以下、これらを総称して消費必須型と呼びます）。
+- **`Copy`・`Drop`・`Default` との排他**: 消費必須型は常に非 `Copy` です。消費必須型に対する `instance Drop<T>` の宣言および `deriving (Default)` の自動実装は `E1016`（`must_consume_cannot_implement_drop`）で拒否されます。
+- **クロージャ捕捉とジェネリック型の制約**: 0 回または複数回呼ばれる再利用可能なクロージャ・部分適用・`Owned.function` への消費必須値の捕捉は `E1005`（`must_consume_closure_capture`）で拒否されます。一方、1 回だけ所有権を移す `tzroutine { ... }` へのムーブ捕捉は許可され、その本体内で全経路消費が検査されます。また、透過的な `Maybe<T>` と `Result<T, E>` を除き、`Array`・`Vec`・`List`・`Rc`・`Arc` やジェネリック型・ジェネリック関数の型引数へ消費必須型を具体化することは `E1005`（`must_consume_in_generic_type`）で拒否されます。
+- **全経路消費検査**: 消費必須型のローカル変数・仮引数・一時値は、すべての到達可能な経路で次のいずれかによって消費される必要があります。(1) `own` 引数（`@consumes` を持つ `extern def` を含む）へのムーブまたは関数からの返却、(2) 別の複合型（`record`・`union`・タプル・`Maybe`・`Result`）への組み込み（新しい複合値が義務を引き継ぐ）、(3) 所有値のパターン分解（取り出した消費必須フィールド・ペイロードが義務を引き継ぎ、`None` や消費必須ペイロードを持たない `Error e` はその場で完了する）。未消費のままブロック・関数・マッチアーム終端、`return`・`break`・`continue`・例外送出へ到達した場合、`let _ = ...` や単独式文、`| Some _ ->` などのワイルドカード破棄、消費必須フィールドを省略したレコードパターン分解、未消費変数への再代入（`x = next`）や `ref mut` 経由の上書き、一時値からのフィールド抽出・一時借用による破棄、および 0 回実行され得るループ内部だけで外側の変数を消費した場合は `E1012`（`must_consume_value_dropped`）が報告されます。
+- **実行時コスト**: `@must_consume` と `@consumes` は型検査・所有権検査のみで完結し、追加のタグ・ドロップフラグ・ヒープ確保を一切生成しません（対応する通常型と同一の LLVM IR を出力します）。
+
 #### 名前付き Region
 
 ```text

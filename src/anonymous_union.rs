@@ -53,6 +53,7 @@ pub(super) fn declarations() -> Vec<UnionDecl> {
             UnionDecl {
                 doc: None,
                 visibility: Visibility::Public,
+                must_consume: None,
                 name: generated(name),
                 parameters: (0..members)
                     .map(|parameter| generated(format!("$t{parameter}")))
@@ -2150,6 +2151,7 @@ pub(super) fn decode_body(
         let arm = |case: usize, binding: &Local, body: TypedExpr| TypedMatchArm {
             alternatives: vec![PatternAlternative {
                 steps: vec![PatternStep::Test(tagged(local_value(&decoded), case))],
+                consumes_subject: false,
                 bindings: vec![(
                     binding.clone(),
                     typed(
@@ -2375,6 +2377,7 @@ pub(super) fn decode_from_body(
         let arm = |case_id: usize, binding: &Local, body: TypedExpr| TypedMatchArm {
             alternatives: vec![PatternAlternative {
                 steps: vec![PatternStep::Test(tagged(local_value(&decoded), case_id))],
+                consumes_subject: false,
                 bindings: vec![(
                     binding.clone(),
                     typed(
@@ -2448,6 +2451,7 @@ pub(super) fn decode_from_body(
     let peek_arm = |case_id: usize, binding: &Local, body: TypedExpr| TypedMatchArm {
         alternatives: vec![PatternAlternative {
             steps: vec![PatternStep::Test(tagged(local_value(&peek_local), case_id))],
+            consumes_subject: false,
             bindings: vec![(
                 binding.clone(),
                 typed(

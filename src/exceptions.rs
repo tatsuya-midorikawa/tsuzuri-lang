@@ -182,6 +182,7 @@ impl Checker<'_> {
                 alternatives: vec![PatternAlternative {
                     steps: Vec::new(),
                     bindings: Vec::new(),
+                    consumes_subject: false,
                 }],
                 guard: None,
                 body: TypedExpr {

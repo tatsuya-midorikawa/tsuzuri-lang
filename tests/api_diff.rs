@@ -2807,6 +2807,77 @@ def common :: ref i64 -> Maybe<ref i64> = \\_x -> None
 }
 
 #[test]
+fn a63_must_consume_and_consumes_api_diff_rules() {
+    for (plain, annotated, expected_add, expected_remove) in [
+        (
+            "record Token { id: i64 }\n",
+            "@must_consume\nrecord Token { id: i64 }\n",
+            "breaking changed record Main.Token",
+            "non-breaking changed record Main.Token",
+        ),
+        (
+            "union State = Open | Closed\n",
+            "@must_consume\nunion State = Open | Closed\n",
+            "breaking changed union Main.State",
+            "non-breaking changed union Main.State",
+        ),
+        (
+            "extern type Handle\n",
+            "@must_consume\nextern type Handle\n",
+            "breaking changed extern type Main.Handle",
+            "non-breaking changed extern type Main.Handle",
+        ),
+    ] {
+        for effective in [false, true] {
+            assert_eq!(
+                compare_mode(plain, annotated, &[], effective),
+                [expected_add],
+                "add @must_consume effective={effective}"
+            );
+            assert_eq!(
+                compare_mode(annotated, plain, &[], effective),
+                [expected_remove],
+                "remove @must_consume effective={effective}"
+            );
+        }
+    }
+
+    let h = "@must_consume\nextern type Handle\n";
+    let plain_close = format!("{h}extern \"c_close\" def close_h :: Handle -> unit\n");
+    let bare_close = format!("{h}@consumes\nextern \"c_close\" def close_h :: Handle -> unit\n");
+    let explicit_close =
+        format!("{h}@consumes(1)\nextern \"c_close\" def close_h :: Handle -> unit\n");
+    for effective in [false, true] {
+        assert_eq!(
+            compare_mode(&plain_close, &bare_close, &[], effective),
+            ["breaking changed extern def Main.close_h"],
+            "effective={effective}"
+        );
+        assert_eq!(
+            compare_mode(&bare_close, &plain_close, &[], effective),
+            ["breaking changed extern def Main.close_h"],
+            "effective={effective}"
+        );
+        assert!(
+            compare_mode(&bare_close, &explicit_close, &[], effective).is_empty(),
+            "bare @consumes on a single-parameter extern def must normalize to @consumes(1) (effective={effective})"
+        );
+    }
+
+    // Multi-parameter extern def: bare `@consumes` selects the sole `@must_consume` Handle at
+    // position 2, so `@consumes` vs `@consumes(2)` is a no-op.
+    let multi_bare = format!("{h}@consumes\nextern \"c_close\" def close_m :: i64 -> Handle -> unit\n");
+    let multi_explicit =
+        format!("{h}@consumes(2)\nextern \"c_close\" def close_m :: i64 -> Handle -> unit\n");
+    for effective in [false, true] {
+        assert!(
+            compare_mode(&multi_bare, &multi_explicit, &[], effective).is_empty(),
+            "bare @consumes on multi-parameter extern def must match @consumes(2) (effective={effective})"
+        );
+    }
+}
+
+#[test]
 fn e39_round2_drop_env_and_alpha_copy_order() {
     // 1. Whole-local reassignment overwrites previous Drop-capturing closure fact.
     let drop_hdr = "record Guard { id: i64 }\ninstance Drop<Guard> { fn drop g = () }\n";

@@ -346,6 +346,17 @@ impl Checker<'_> {
                     captures.push(capture);
                     continue;
                 }
+                if kind == LambdaKind::Owned && capture.ty.is_must_consume(&self.types) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MustConsumeClosureCapture,
+                        format!(
+                            "cannot capture '@must_consume' value '{}' of type '{}' in 'Owned.function'; consume it directly or move it into a 'tzroutine'",
+                            capture.name,
+                            capture.ty.display(&self.types)
+                        ),
+                        span,
+                    ));
+                }
                 let class = if kind == LambdaKind::Function {
                     "Capture"
                 } else {
@@ -672,6 +683,7 @@ pub(super) fn lower_saving(
         let types = TypeContext {
             records: &module.records,
             unions: &module.unions,
+            must_consume_handles: &module.must_consume_handles,
         };
         generated.frame_locals = module.functions[id]
             .parameters

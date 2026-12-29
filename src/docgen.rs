@@ -589,14 +589,38 @@ fn render_declarations(program: &Program) -> String {
         if declaration.visibility == Visibility::Private {
             continue;
         }
+        let consumes_prefix = program
+            .consumes
+            .iter()
+            .find(|attribute| {
+                attribute.target.text == declaration.name.text
+                    && attribute.target.span.start == declaration.name.span.start
+            })
+            .map(|attribute| {
+                if attribute.positions.is_empty() {
+                    "@consumes\n".to_owned()
+                } else {
+                    let list = attribute
+                        .positions
+                        .iter()
+                        .map(|(pos, _)| pos.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("@consumes({list})\n")
+                }
+            })
+            .unwrap_or_default();
         let prefix = declaration.extern_header_prefix();
-        let code = signature(
-            &prefix,
-            &declaration.name.text,
-            &declaration.regions,
-            &declaration.constraints,
-            declaration.parameters.iter(),
-            &declaration.result,
+        let code = format!(
+            "{consumes_prefix}{}",
+            signature(
+                &prefix,
+                &declaration.name.text,
+                &declaration.regions,
+                &declaration.constraints,
+                declaration.parameters.iter(),
+                &declaration.result,
+            )
         );
         declarations.push((
             declaration.name.span.start,
@@ -607,7 +631,12 @@ fn render_declarations(program: &Program) -> String {
         if declaration.visibility == Visibility::Private {
             continue;
         }
-        let code = declaration.header();
+        let prefix = if declaration.must_consume.is_some() {
+            "@must_consume\n"
+        } else {
+            ""
+        };
+        let code = format!("{prefix}{}", declaration.header());
         declarations.push((
             declaration.name.span.start,
             section(&declaration.name.text, &code, declaration.doc.as_ref(), 2),
@@ -714,8 +743,13 @@ fn render_declarations(program: &Program) -> String {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let must_consume_prefix = if declaration.must_consume.is_some() {
+            "@must_consume\n"
+        } else {
+            ""
+        };
         let code = format!(
-            "{layout_prefix}record {}{}{} {{\n{fields}\n}}{}",
+            "{must_consume_prefix}{layout_prefix}record {}{}{} {{\n{fields}\n}}{}",
             declaration.name.text,
             parameters_text(&declaration.parameters),
             region_text(&declaration.regions),
@@ -747,8 +781,13 @@ fn render_declarations(program: &Program) -> String {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let must_consume_prefix = if declaration.must_consume.is_some() {
+            "@must_consume\n"
+        } else {
+            ""
+        };
         let code = format!(
-            "union {}{}{} =\n{cases}{}",
+            "{must_consume_prefix}union {}{}{} =\n{cases}{}",
             declaration.name.text,
             parameters_text(&declaration.parameters),
             region_text(&declaration.regions),

@@ -568,9 +568,11 @@ fn display_cap_counts_all_unique_errors_until_the_separate_hard_limit() {
 
 #[test]
 fn error_type_properties_and_codegen_barrier_are_explicit() {
+    let empty_handles = std::collections::BTreeSet::new();
     let types = TypeContext {
         records: &[],
         unions: &[],
+        must_consume_handles: &empty_handles,
     };
     assert_eq!(Type::Error.display(&types), "an erroneous type");
     assert!(Type::Error.is_copy(&types));

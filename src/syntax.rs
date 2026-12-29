@@ -362,6 +362,9 @@ pub struct Program {
     /// The `@returns_retained` / `@returns_not_retained` attributes of this module's extern
     /// function declarations (M01). A member of an extern class carries its own.
     pub returns_retained: Vec<OwnershipAttribute>,
+    /// The `@consumes` / `@consumes(1, 3)` attributes of this module's extern function
+    /// declarations (A63).
+    pub consumes: Vec<ConsumesAttribute>,
     /// The `@cfg(...)` attributes of this module's top-level declarations, one entry for each
     /// declaration that has any (E32). `filter_cfg` empties it.
     pub cfg_attributes: Vec<CfgAttribute>,
@@ -690,6 +693,9 @@ impl Program {
             &names,
             |a| &a.target,
         );
+        split_named(&mut self.consumes, &mut removed.consumes, &names, |a| {
+            &a.target
+        });
         // The pattern of an active pattern goes with its declaration, where its cases are: each
         // declaration of the name under another `@cfg` has a pattern of its own.
         (removed.active_patterns, self.active_patterns) = std::mem::take(&mut self.active_patterns)
@@ -1610,6 +1616,8 @@ pub struct RecordDecl {
     pub visibility: Visibility,
     pub packed: Option<(PackedWidth, Span)>,
     pub soa: Option<Span>,
+    /// `@must_consume` attribute span when declaring a linear resource record (A63).
+    pub must_consume: Option<Span>,
     pub name: Ident,
     pub parameters: Vec<Ident>,
     pub regions: Vec<Ident>,
@@ -1621,6 +1629,8 @@ pub struct RecordDecl {
 pub struct UnionDecl {
     pub doc: Option<Documentation>,
     pub visibility: Visibility,
+    /// `@must_consume` attribute span when declaring a linear resource union (A63).
+    pub must_consume: Option<Span>,
     pub name: Ident,
     pub parameters: Vec<Ident>,
     pub regions: Vec<Ident>,
@@ -2251,6 +2261,15 @@ pub struct OwnershipAttribute {
     pub span: Span,
 }
 
+/// `@consumes` or `@consumes(1, 3)` before an `extern def` (A63): marks 1-based by-value handle
+/// parameters consumed by the host function. Empty `positions` means bare `@consumes`.
+#[derive(Clone, Debug)]
+pub struct ConsumesAttribute {
+    pub target: Ident,
+    pub positions: Vec<(u32, Span)>,
+    pub span: Span,
+}
+
 /// `extern type [copy] Name`: an opaque host handle.
 #[derive(Clone, Debug)]
 pub struct ExternTypeDecl {
@@ -2258,6 +2277,8 @@ pub struct ExternTypeDecl {
     pub visibility: Visibility,
     pub kind: HandleKind,
     pub kind_span: Option<Span>,
+    /// `@must_consume` attribute span when declaring a linear resource handle (A63).
+    pub must_consume: Option<Span>,
     pub name: Ident,
 }
 

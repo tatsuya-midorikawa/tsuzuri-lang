@@ -279,6 +279,7 @@ mod tests {
         let types = TypeContext {
             records: &[],
             unions: &[],
+            must_consume_handles: &crate::check::EMPTY_MUST_CONSUME_HANDLES,
         };
         let modules = BTreeMap::new();
         let text = |ty: &Type| type_id_text(ty, &types, &modules);
