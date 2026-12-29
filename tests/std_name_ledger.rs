@@ -431,6 +431,13 @@ const LEDGER: &[Entry] = &[
         class: Class::Kept(CASES),
     },
     Entry {
+        file: "src/const_machine.rs",
+        function: "result_value",
+        kinds: "K6",
+        names: &["Error", "Ok"],
+        class: Class::Kept(CASES),
+    },
+    Entry {
         file: "src/const_rules.rs",
         function: "const_std_op",
         kinds: "K2",
@@ -593,6 +600,13 @@ const LEDGER: &[Entry] = &[
             owners: &["PR71"],
             path: "replaces std Array.sum, min_index and max_index bodies with CPU kernels (F08)",
         },
+    },
+    Entry {
+        file: "src/llvm.rs",
+        function: "emit_typed_builtin",
+        kinds: "K6",
+        names: &["Error", "Ok"],
+        class: Class::Kept(CASES),
     },
     Entry {
         file: "src/llvm.rs",

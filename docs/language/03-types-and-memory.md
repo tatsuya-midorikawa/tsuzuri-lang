@@ -852,3 +852,21 @@ $"[{p:>10}][{p:+}][{p:.2}][{p:*^6}]"    // [       1,2][+1,2][1,2/2][*1,2**]
 なお、`get` の失敗は `unreachable ()` による言語トラップ（パニック）であり、例外のように呼び出し元でキャッチして回復できるものではありません。
 共用体（union）は C 言語互換の公開 ABI の引数や戻り値として直接公開することはできません（`E1008`）。
 
+### `PlainBytes` とゼロコピーのバイト／レコードビュー（C26）
+
+`PlainBytes<'a>` は `Copy<'a>` の部分クラスとしてコンパイラが構造レイアウトから自動判定する封印（sealed）組み込み型クラスです。利用者が `instance PlainBytes<...>` を手動で宣言すると `E1016`（`sealed_builtin_class_instance`）で拒否されます。Tsuzuri の全対応ターゲット（x86-64・Arm64・wasm32・wasm64）はリトルエンディアンであり、`PlainBytes<T>` を満たす型は全対応ターゲットでサイズ・アライメントが 1 バイト単位で一致し、パディングも不正ビットパターンも含みません。
+
+| 分類 | `PlainBytes<T>` を満たす条件 |
+|---|---|
+| 基本数値スカラー | `i8`・`i16`・`i32`・`i64`・`i8u`（`byte`/`ubyte`）・`i16u`・`i32u`・`i64u`・`f16`・`f32`・`f64`（ターゲット間でアライメント差が生じる `i128`・`i128u`・`f128`、非正規表現を持つ `d32`〜`d128`、分母不変条件を持つ `r64`・`r128`、`fix64`・`fix128` は対象外） |
+| `@packed(U)` レコード | 基底型 `U` が `i8u`〜`i64u` で、合計ビット幅が `bit_width(U)` と一致して未使用ビットが 0 であるもの（`Drop`・`@newtype`・オペーク型・条件制約付きフィールドは対象外） |
+| 固定長配列 `[E; N]` | 要素型 `E` が `PlainBytes<E>` を満たし、長さ `N >= 1` であるもの |
+| `@c_layout` / `@c_layout(pack = K)` レコード | 非ジェネリック・非オペーク・`Drop` 未実装・非 `@must_consume`・非 `@newtype` でフィールドが 1 個以上あり、全フィールドが `PlainBytes` を満たし、フィールド間および末尾のパディングが 0 バイト（`layout_size == sum(field_sizes)`）であるもの（`bool`・`char`・`utf8char`・透過リファインメント型・参照・関数値・`extern type`・`union` は対象外）。なお、`@c_layout(pack = K)` で型の自然アライメントを下回るオフセットに配置されたフィールドは、値の読み書きや文字列補間 `$"..."` はそのまま行えるが、参照（`ref` / `ref mut` やスライス）を直接取得することはできず `E1013` となるため、ローカル変数へコピーしてから借用する |
+
+条件を満たさない型を `PlainBytes` 制約の関数へ渡すと、`E1005` とともにパディングのバイト数・位置または該当フィールド名を `help` に示します。
+
+- `Bytes.cast_slice { r } :: PlainBytes<'a> => ref { r } [ubyte] -> Maybe<ref { r } ['a]>`（`pure`）・`Bytes.cast_slice_mut { r } :: PlainBytes<'a> => ref mut { r } [ubyte..] -> Maybe<ref mut { r } ['a..]>`（ともに `@no_alloc @no_copy @no_trap @terminates`）：入力長が `0` の場合はポインタ整列に関わらず長さ `0` の `Some` を返します。入力長が `1` 以上の場合は、バイト長が要素サイズの倍数かつ先頭ポインタが要素アライメントに整列しているときだけ `Some` を返し、それ以外はトラップせず `None` を返します。
+- `Bytes.as_bytes { r } :: PlainBytes<'a> => ref { r } ['a] -> ref { r } [ubyte]`（`pure`）・`Bytes.as_bytes_mut { r } :: PlainBytes<'a> => ref mut { r } ['a..] -> ref mut { r } [ubyte..]`（ともに `@no_alloc @no_copy @no_trap @terminates`）：`PlainBytes` 要素スライスをそのままリトルエンディアンのバイトスライスとしてゼロコピー借用します。
+- `BumpArena.alloc_records { r } :: PlainBytes<'a> => own i64 -> ref { r } BumpArena -> ref mut { r } ['a..]`：`count < 0` または `count * size` のオーバーフローでトラップし、`align_of<'a>()` へカーソルを整列してゼロ初期化済みの排他スライスを `O(1)` で返します。同一 `ref arena` から複数回呼び出して得た排他スライス群は重複しない領域を指すため同時に書き込め、いずれかが生存している間の `BumpArena.reset` や `arena` のムーブは `E1014`、スコープ外への返却は `E1013` で拒否されます。
+
+

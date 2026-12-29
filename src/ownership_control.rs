@@ -895,6 +895,7 @@ impl<'a> Checker<'a, '_> {
                 view: Some(local.ty.clone()),
                 span: projection.span,
                 share: false,
+                arena_slice: false,
             });
         }
         let root = Place {

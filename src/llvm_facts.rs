@@ -764,6 +764,7 @@ fn frozen_isolated(ty: &Type, module: &CheckedModule) -> bool {
 fn record_root(target: &Type, exclusive: bool, module: &CheckedModule) -> bool {
     let types = module.types();
     matches!(target, Type::Record(id, _) if module.records[*id].packed.is_none())
+        && layout::packed_c_layout(target, module).is_none()
         && !target.carries_loans(&types)
         && !types.reaches(target, |ty| hidden(ty, module))
         && (exclusive || target.is_frozen(&types))
@@ -1025,6 +1026,24 @@ pub(super) fn concrete_tbaa(globals: &mut Globals, storage: &str) -> usize {
         globals.facts.tbaa.insert("byte".into(), byte);
         byte
     };
+    // C26 D3: `i8` (`ubyte`) accesses alias every typed scalar node directly via the
+    // `"omnipotent byte"` node rather than sitting on a disjoint sibling branch under `!byte`.
+    // When the module uses `PlainBytes` reinterpret views (`Bytes.as_bytes*` / `Bytes.cast_slice*`),
+    // typed scalar views (`i32u`, `f32`, etc.) can alias the same storage across successive
+    // exclusive borrows, so route all scalar TBAA tags through `"omnipotent byte"` as well.
+    if storage == "i8" || globals.has_plain_bytes_casts {
+        if let Some(&tag) = globals.facts.tbaa.get("omnipotent_access") {
+            globals.facts.tbaa.insert(storage.into(), tag);
+            return tag;
+        }
+        let MetaId::Concrete(tag) = metadata(globals, format!("!{{!{byte}, !{byte}, i64 0}}"))
+        else {
+            unreachable!("concrete_tbaa requires concrete globals");
+        };
+        globals.facts.tbaa.insert("omnipotent_access".into(), tag);
+        globals.facts.tbaa.insert(storage.into(), tag);
+        return tag;
+    }
     let MetaId::Concrete(base) = metadata(globals, format!("!{{!\"{storage}\", !{byte}, i64 0}}"))
     else {
         unreachable!("concrete_tbaa requires concrete globals");
@@ -3238,5 +3257,27 @@ mod tests {
         assert!(find("%nx = ").contains("!alias.scope"));
         assert!(!find("%nx = ").contains("!tbaa"));
         assert!(find("%sink = ").contains("!noalias"));
+    }
+
+    #[test]
+    fn c26_i8_tbaa_uses_omnipotent_byte_node_directly() {
+        let mut globals = Globals::default();
+        let i8_tag = concrete_tbaa(&mut globals, "i8");
+        let i32_tag = concrete_tbaa(&mut globals, "i32");
+        let byte_id = globals.facts.tbaa["byte"];
+        assert_ne!(i8_tag, i32_tag);
+        assert!(
+            globals
+                .definitions
+                .iter()
+                .any(|d| d == &format!("!{i8_tag} = !{{!{byte_id}, !{byte_id}, i64 0}}")),
+            "expected i8 TBAA tag to alias omnipotent byte directly: {:?}",
+            globals.definitions
+        );
+        assert!(
+            !globals.definitions.iter().any(|d| d.contains("!\"i8\"")),
+            "i8 must not create a disjoint sibling TBAA node: {:?}",
+            globals.definitions
+        );
     }
 }

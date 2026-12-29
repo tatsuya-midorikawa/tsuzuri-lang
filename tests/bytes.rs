@@ -1952,3 +1952,751 @@ test "repeat_within negative count traps" =
         }
     }
 }
+
+#[test]
+fn c26_plain_bytes_typechecking_sealed_and_padding_diagnostics() {
+    // 1. Sealed class: user `instance PlainBytes<...>` is rejected with E1016
+    // (`sealed_builtin_class_instance`).
+    let sealed_err = analyze(
+        r#"
+@c_layout
+record Point { x: i32, y: i32 }
+instance PlainBytes<Point> {}
+0
+"#,
+    )
+    .expect_err("manual instance PlainBytes must fail");
+    assert_eq!(sealed_err.code, "E1016", "{}", sealed_err.message);
+    assert_eq!(
+        sealed_err.kind,
+        Some("sealed_builtin_class_instance"),
+        "{sealed_err:?}"
+    );
+
+    // 2. Valid PlainBytes types + superclass entailment (`PlainBytes<'a> => Copy<'a>`) + pure/no_alloc/no_copy/no_trap.
+    analyze(
+        r#"
+@c_layout
+record Vertex { x: f32, y: f32, z: f32, color: i32u }
+
+@c_layout(pack = 1)
+record Raw { tag: ubyte, len: i32u }
+
+@c_layout(pack = 2)
+record Raw2 { a: i16u, b: i32u }
+
+@c_layout(pack = 2)
+record OddByte { a: ubyte, b: ubyte, c: i16u }
+
+@c_layout(pack = 2)
+record OddByte32 { a: ubyte, b: ubyte, c: i32u }
+
+record NestedPlain { tag: ubyte, raw: Raw2 }
+
+@c_layout(pack = 1)
+record PackedOuter { tag: ubyte, v: Vertex }
+
+@packed(i32u)
+record Flags {
+    active: bool,
+    kind: i8u @bits(7),
+    payload: i32u @bits(24),
+}
+
+def dup_plain :: PlainBytes<'a> => own 'a -> ('a * 'a) = \x -> (x, x)
+
+@no_alloc @no_copy @no_trap @terminates
+pure def view_roundtrip { r } :: PlainBytes<'a> => ref { r } ['a] -> Maybe<ref { r } ['a]> = \xs ->
+    Bytes.cast_slice (Bytes.as_bytes xs)
+
+@no_alloc @no_copy @no_trap @terminates
+def view_roundtrip_mut { r } :: PlainBytes<'a> => ref mut { r } ['a..] -> Maybe<ref mut { r } ['a..]> = \xs ->
+    Bytes.cast_slice_mut (Bytes.as_bytes_mut xs)
+
+def check_all :: unit -> i64 = \() ->
+    let _a = (Bytes.as_bytes (ref [1i8])).length
+    let _b = (Bytes.as_bytes (ref [1i16])).length
+    let _c = (Bytes.as_bytes (ref [1i32])).length
+    let _d = (Bytes.as_bytes (ref [1i64])).length
+    let _e = (Bytes.as_bytes (ref [1uy])).length
+    let _f = (Bytes.as_bytes (ref [1i16u])).length
+    let _g = (Bytes.as_bytes (ref [1i32u])).length
+    let _h = (Bytes.as_bytes (ref [1i64u])).length
+    let _i = (Bytes.as_bytes (ref [1.0f16])).length
+    let _j = (Bytes.as_bytes (ref [1.0f32])).length
+    let _k = (Bytes.as_bytes (ref [1.0f64])).length
+    let fixed: [[f32; 4]] = [[1.0f32, 2.0f32, 3.0f32, 4.0f32]]
+    let _l = (Bytes.as_bytes (ref fixed)).length
+    let vs = [Vertex { x: 1.0f32, y: 2.0f32, z: 3.0f32, color: 4i32u }]
+    let _m = view_roundtrip (ref vs)
+    let raws = [Raw { tag: 1uy, len: 2i32u }]
+    let _n = (Bytes.as_bytes (ref raws)).length
+    let raw2s = [Raw2 { a: 1i16u, b: 2i32u }]
+    let _o = (Bytes.as_bytes (ref raw2s)).length
+    let outers = [PackedOuter { tag: 1uy, v: vs[0] }]
+    let _p = (Bytes.as_bytes (ref outers)).length
+    let fls = [Flags { active: true, kind: 3uy, payload: 9i32u }]
+    let _q = (Bytes.as_bytes (ref fls)).length
+    let (v1, v2) = dup_plain (Vertex { x: 0.0f32, y: 0.0f32, z: 0.0f32, color: 0i32u })
+    (v1.color + v2.color) as i64
+
+check_all ()
+"#,
+    )
+    .unwrap_or_else(|e| panic!("expected valid PlainBytes types to pass: {}: {}", e.code, e.message));
+
+    // 3. Rejected types with E1005 and actionable `help` messages.
+    let cases: &[(&str, &str)] = &[
+        (
+            "let xs = [1i128]\n(Bytes.as_bytes (ref xs)).length",
+            "128-bit",
+        ),
+        (
+            "let xs = [1i128u]\n(Bytes.as_bytes (ref xs)).length",
+            "128-bit",
+        ),
+        (
+            "let xs = [1.0f128]\n(Bytes.as_bytes (ref xs)).length",
+            "128-bit",
+        ),
+        (
+            "let xs = [1.0d32]\n(Bytes.as_bytes (ref xs)).length",
+            "decimal",
+        ),
+        (
+            "let xs = [1.0d64]\n(Bytes.as_bytes (ref xs)).length",
+            "decimal",
+        ),
+        (
+            "let xs = [1.0d128]\n(Bytes.as_bytes (ref xs)).length",
+            "decimal",
+        ),
+        (
+            "let xs: [r64] = [Rational.make 1 2]\n(Bytes.as_bytes (ref xs)).length",
+            "rational",
+        ),
+        (
+            "let xs: [fix64<2>] = [Fixed.from_raw 100]\n(Bytes.as_bytes (ref xs)).length",
+            "fixed-point",
+        ),
+        (
+            "let xs = [true]\n(Bytes.as_bytes (ref xs)).length",
+            "'bool'",
+        ),
+        ("let xs = ['a']\n(Bytes.as_bytes (ref xs)).length", "'char'"),
+        (
+            "let xs = [u8'a']\n(Bytes.as_bytes (ref xs)).length",
+            "'utf8char'",
+        ),
+        ("let xs = [()]\n(Bytes.as_bytes (ref xs)).length", "'unit'"),
+        (
+            "let xs: [[i32; 0]] = [[]]\n(Bytes.as_bytes (ref xs)).length",
+            "zero-sized",
+        ),
+        (
+            "record Plain { a: i32, b: i32 }\nlet xs = [Plain { a: 1i32, b: 2i32 }]\n(Bytes.as_bytes (ref xs)).length",
+            "@c_layout",
+        ),
+        (
+            "@c_layout\nrecord Padded { a: ubyte, b: i32u }\nlet xs = [Padded { a: 1uy, b: 2i32u }]\n(Bytes.as_bytes (ref xs)).length",
+            "3 bytes of padding before field 'b' (offset 1..4)",
+        ),
+        (
+            "@c_layout\nrecord TrailPad { a: i32u, b: ubyte }\nlet xs = [TrailPad { a: 1i32u, b: 2uy }]\n(Bytes.as_bytes (ref xs)).length",
+            "3 bytes of trailing padding (offset 5..8)",
+        ),
+        (
+            "@packed(i32u)\nrecord PartialBits { low: i8u @bits(8) }\nlet xs = [PartialBits { low: 1uy }]\n(Bytes.as_bytes (ref xs)).length",
+            "24 unused padding bits",
+        ),
+        (
+            "@packed(i128u)\nrecord WideBits { lo: i64u, hi: i64u }\nlet xs = [WideBits { lo: 0i64u, hi: 0i64u }]\n(Bytes.as_bytes (ref xs)).length",
+            "128-bit",
+        ),
+        (
+            "record DropRec { x: i32 }\ninstance Drop<DropRec> {\n    fn drop _ = ()\n}\nlet xs = [DropRec { x: 1i32 }]\n(Bytes.as_bytes (ref xs)).length",
+            "Drop",
+        ),
+        (
+            "@newtype\ntype Pos = { v: i32 | v > 0 }\nlet xs: [Pos] = []\n(Bytes.as_bytes (ref xs)).length",
+            "@newtype",
+        ),
+        (
+            "@c_layout\nrecord RefField { x: { v: i32 | v > 0 } }\nlet xs: [RefField] = []\n(Bytes.as_bytes (ref xs)).length",
+            "refinement",
+        ),
+        (
+            "let xs: [BumpArena] = []\n(Bytes.as_bytes (ref xs)).length",
+            "opaque",
+        ),
+        (
+            "union Tag = | A | B\nlet xs = [Tag.A]\n(Bytes.as_bytes (ref xs)).length",
+            "'union'",
+        ),
+        (
+            "let a = 1i32\nlet xs = [ref a]\n(Bytes.as_bytes (ref xs)).length",
+            "reference",
+        ),
+        (
+            "let xs: [i64 -> i64] = [\\x -> x]\n(Bytes.as_bytes (ref xs)).length",
+            "function",
+        ),
+        (
+            "extern type copy H\nlet xs: [H] = []\n(Bytes.as_bytes (ref xs)).length",
+            "extern type",
+        ),
+    ];
+    for &(source, expected_help) in cases {
+        let error = analyze(source).expect_err(source);
+        assert_eq!(error.code, "E1005", "{source}\n{}", error.message);
+        let help = error.help.as_deref().unwrap_or("");
+        assert!(
+            help.contains(expected_help),
+            "{source}\nexpected help containing {expected_help:?}, got {help:?} (msg: {})",
+            error.message
+        );
+    }
+
+    // 3b. `@must_consume` `@c_layout` record (directly or nested) is rejected for `PlainBytes`.
+    for source in [
+        "@must_consume\n@c_layout\nrecord LinPod { x: i32 }\ndef need_pod :: PlainBytes<'a> => ref 'a -> i64 = \\_ -> 0\nlet p = LinPod { x: 1i32 }\nlet n = need_pod (ref p)\nlet LinPod { x } = p\nn + (x as i64)",
+        "@must_consume\n@c_layout\nrecord LinPod { x: i32 }\n@c_layout\nrecord WrapLin { p: LinPod }\ndef need_pod :: PlainBytes<'a> => ref 'a -> i64 = \\_ -> 0\nlet w = WrapLin { p: LinPod { x: 1i32 } }\nlet n = need_pod (ref w)\nlet WrapLin { p } = w\nlet LinPod { x } = p\nn + (x as i64)",
+    ] {
+        let error = analyze(source).expect_err(source);
+        assert_eq!(error.code, "E1005", "{source}\n{}", error.message);
+        let help = error.help.as_deref().unwrap_or("");
+        assert!(
+            error.message.contains("@must_consume") || help.contains("@must_consume"),
+            "{source}\nexpected @must_consume rejection, got msg={} help={help:?}",
+            error.message
+        );
+    }
+
+    // 4. Private builtin primitives are rejected outside std (`E1022`).
+    for source in [
+        "let xs = [1uy]\nlet _: Maybe<ref [i8u]> = Bytes.__cast_slice (ref xs)\n0",
+        "let mut xs = [1uy]\nlet _: Maybe<ref mut [i8u..]> = Bytes.__cast_slice_mut (ref mut xs)\n0",
+        "let xs = [1i32]\n(Bytes.__as_bytes (ref xs)).length",
+        "let mut xs = [1i32]\n(Bytes.__as_bytes_mut (ref mut xs)).length",
+        "let pool = BumpArena.empty()\nlet _: ref mut [i32..] = BumpArena.__alloc_records 2 (ref pool)\n0",
+    ] {
+        let error = analyze(source).expect_err(source);
+        assert_eq!(error.code, "E1022", "{source}\n{}", error.message);
+    }
+
+    // 5. Borrow & escape soundness for `Bytes.*` and `BumpArena.alloc_records`.
+    for (source, code) in [
+        (
+            "def escape :: unit -> ref [ubyte] = \\() -> { let xs = [1i32]; Bytes.as_bytes (ref xs) }\n0",
+            "E1013",
+        ),
+        (
+            "def escape :: unit -> Maybe<ref [i32]> = \\() -> { let xs = [0uy, 0, 0, 0]; Bytes.cast_slice (ref xs) }\n0",
+            "E1013",
+        ),
+        (
+            "let mut xs = [1i32, 2i32]\nlet bytes = Bytes.as_bytes (ref xs)\nArray.write 0 9i32 (ref mut xs)\nbytes.length",
+            "E1014",
+        ),
+        (
+            "let mut xs = [1i32, 2i32]\nlet bytes = Bytes.as_bytes_mut (ref mut xs)\nlet _ = xs[0]\nbytes.length",
+            "E1014",
+        ),
+        (
+            "def escape_arena :: unit -> ref mut [i32..] = \\() -> { let pool = BumpArena.empty(); BumpArena.alloc_records 2 (ref pool) }\n0",
+            "E1013",
+        ),
+        (
+            "let mut pool = BumpArena.empty()\nlet xs: ref mut [i32..] = BumpArena.alloc_records 4 (ref pool)\nBumpArena.reset (ref mut pool)\nxs[0] as i64",
+            "E1014",
+        ),
+        // Underaligned packed `@c_layout(pack = K)` field borrows (explicit, mutable, implicit,
+        // fixed-array slice, and mutable pattern borrow) must be rejected with `E1013`.
+        (
+            "@c_layout(pack = 1)\nrecord Raw { tag: ubyte, len: i32u }\nlet r = Raw { tag: 1uy, len: 2i32u }\nlet p = ref r.len\n(*p) as i64",
+            "E1013",
+        ),
+        (
+            "@c_layout(pack = 1)\nrecord Raw { tag: ubyte, len: i32u }\nlet mut r = Raw { tag: 1uy, len: 2i32u }\nlet p = ref mut r.len\n*p = 3i32u\n0",
+            "E1013",
+        ),
+        (
+            "@c_layout(pack = 1)\nrecord Raw { tag: ubyte, len: i32u }\ndef take_ref :: ref i32u -> i64 = \\p -> (*p) as i64\nlet r = Raw { tag: 1uy, len: 2i32u }\ntake_ref r.len",
+            "E1013",
+        ),
+        (
+            "@c_layout(pack = 2)\nrecord Raw2 { a: i16u, b: i32u }\nlet r = Raw2 { a: 1i16u, b: 2i32u }\nlet p = ref r.b\n(*p) as i64",
+            "E1013",
+        ),
+        (
+            "@c_layout(pack = 1)\nrecord RawArr { tag: ubyte, words: [i32u; 2] }\nlet r = RawArr { tag: 1uy, words: [1i32u, 2i32u] }\nlet s = ref r.words[0..2]\ns.length",
+            "E1013",
+        ),
+        (
+            "@c_layout(pack = 1)\nrecord Raw { tag: ubyte, len: i32u }\nunion U = Wrapped of Raw | Empty\ndef bad :: ref mut U -> i64 = \\u ->\n    match u with\n    | Wrapped (Raw { len }) -> (*len) as i64\n    | _ -> 0\n0",
+            "E1013",
+        ),
+    ] {
+        let error = analyze(source).expect_err(source);
+        assert_eq!(error.code, code, "{source}\n{}", error.message);
+    }
+
+    // 6. Aligned fields in packed `@c_layout(pack = K)` records CAN still be borrowed, and
+    //    underaligned fields work in string interpolation (`$"..."`) by value copy.
+    let aligned_ok = r#"
+@c_layout(pack = 2)
+record Raw2 { a: i16u, b: i32u }
+@c_layout(pack = 1)
+record Raw { tag: ubyte, len: i32u }
+let r2 = Raw2 { a: 7i16u, b: 9i32u }
+let pa = ref r2.a
+let r1 = Raw { tag: 3uy, len: 42i32u }
+let pt = ref r1.tag
+let s = $"{r1.len}:{r2.b}"
+((*pa) as i64) + ((*pt) as i64) + s.length
+"#;
+    analyze(aligned_ok)
+        .unwrap_or_else(|e| panic!("aligned/interp failed: {}: {}", e.code, e.message));
+
+    // 7. Exact IR alignment: a `ubyte` at offset 1 in a `pack = 2` record must never emit `align 2`,
+    //    and a `pack = 2` record with an `i32u` field uses the `{ [0 x i16], <{ ... }> }` wrapper
+    //    so enclosing tuples and records preserve 2-byte alignment.
+    let odd_byte_src = r#"
+@c_layout(pack = 2)
+record OddByte { a: ubyte, b: ubyte, c: i16u }
+@c_layout(pack = 2)
+record OddByte32 { a: ubyte, b: ubyte, c: i32u }
+def read_odd :: ref OddByte -> i64 = \r -> (r.b as i64) + (r.c as i64)
+def write_odd :: ref mut OddByte -> unit = \r -> { r.b = 9uy }
+def read_odd32 :: ref OddByte32 -> i64 = \r -> (r.b as i64) + (r.c as i64)
+def write_odd32 :: ref mut OddByte32 -> unit = \r -> { r.b = 7uy; r.c = 11i32u }
+let mut x = OddByte { a: 1uy, b: 2uy, c: 3i16u }
+let mut y = OddByte32 { a: 1uy, b: 2uy, c: 4i32u }
+write_odd (ref mut x)
+write_odd32 (ref mut y)
+read_odd (ref x) + read_odd32 (ref y)
+"#;
+    let odd_mod = tsuzuri::analyze_with_edition(odd_byte_src, tsuzuri::syntax::Edition::E2027)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let odd_ir = tsuzuri::llvm::emit(&odd_mod, tsuzuri::llvm::Entry::Library).unwrap();
+    assert!(
+        !odd_ir.contains("load i8, ")
+            || !odd_ir.contains("i8, ptr")
+            || !odd_ir
+                .lines()
+                .any(|l| (l.contains("load i8,") || l.contains("store i8 "))
+                    && l.contains("align 2")),
+        "ubyte load/store at offset 1 must never emit align 2:\n{odd_ir}"
+    );
+    assert!(
+        odd_ir.contains("{ [0 x i16], <{ i8, i8, i32 }> }"),
+        "expected align-2 wrapper for OddByte32:\n{odd_ir}"
+    );
+}
+
+#[test]
+fn c26_bytes_views_bump_arena_alloc_records_and_tbaa_e2e() {
+    let source = r#"
+@c_layout
+record Vertex { x: f32, y: f32, z: f32, color: i32u }
+
+@c_layout(pack = 1)
+record Raw { tag: ubyte, len: i32u }
+
+@c_layout(pack = 2)
+record Raw2 { a: i16u, b: i32u }
+
+@c_layout(pack = 2)
+record OddByte { a: ubyte, b: ubyte, c: i16u }
+
+@c_layout(pack = 2)
+record OddByte32 { a: ubyte, b: ubyte, c: i32u }
+
+record NestedPlain { tag: ubyte, raw: Raw2 }
+
+@packed(i32u)
+record Flags {
+    active: bool,
+    kind: i8u @bits(7),
+    payload: i32u @bits(24),
+}
+
+// TBAA stress helper: interleaves byte-view writes (`Bytes.as_bytes_mut`) with typed reads/writes
+// of the original exclusive slice in the same function, tested at -O0 and -O3.
+@inline(never)
+def tbaa_interleaved_vertex :: ref mut [Vertex..] -> i32u = \vs ->
+    vs[0].color = 0x11223344i32u
+    let before = vs[0].color
+    let raw = Bytes.as_bytes_mut vs
+    // In little-endian, `color` sits at bytes 12..16 of Vertex[0].
+    raw[12] = 0xAAuy
+    raw[13] = 0xBBuy
+    raw[14] = 0xCCuy
+    raw[15] = 0xDDuy
+    let after = vs[0].color
+    vs[0].color = 0x01020304i32u
+    let raw2 = Bytes.as_bytes vs
+    let lo = raw2[12] as i32u
+    let hi = raw2[15] as i32u
+    if before == 0x11223344i32u && lo == 4i32u && hi == 1i32u then after else 0i32u
+
+@inline(never)
+def tbaa_interleaved_scalar :: ref mut [i32u..] -> i32u = \xs ->
+    xs[0] = 0x12345678i32u
+    let raw = Bytes.as_bytes_mut xs
+    raw[0] = 0xEFuy
+    raw[3] = 0xBEuy
+    xs[0]
+
+test "Bytes.as_bytes / cast_slice / as_bytes_mut / cast_slice_mut on Vertex, pack=1, pack=2, @packed, fixed array" =
+    let s0 = Alloc.snapshot ()
+    let mut vs = [
+        Vertex { x: 1.5f32, y: -2.0f32, z: 3.25f32, color: 0x01020304i32u },
+        Vertex { x: 4.0f32, y: 5.0f32, z: 6.0f32, color: 0xAABBCCDDi32u },
+    ]
+    let vbytes = Bytes.as_bytes (ref vs)
+    Test.equal (ref 32i64) (ref vbytes.length)
+    // Little-endian check on vs[0].color at bytes 12..16
+    Test.equal (ref 4uy) (ref vbytes[12])
+    Test.equal (ref 3uy) (ref vbytes[13])
+    Test.equal (ref 2uy) (ref vbytes[14])
+    Test.equal (ref 1uy) (ref vbytes[15])
+
+    // Aligned round-trip cast_slice
+    let ok_v = match Bytes.cast_slice vbytes with
+        | Maybe.Some (view: ref [Vertex]) ->
+            view.length == 2 && view[0].x == 1.5f32 && view[1].color == 0xAABBCCDDi32u
+        | Maybe.None -> false
+    Test.is_true ok_v
+
+    // Misaligned slice (offset by 1 byte) must return None without trapping
+    let mis_v = match Bytes.cast_slice (ref vbytes[1..17]) with
+        | Maybe.Some (_: ref [Vertex]) -> true
+        | Maybe.None -> false
+    Test.is_true (!mis_v)
+
+    // Remainder byte length (15 bytes, not multiple of 16) must return None without trapping
+    let rem_v = match Bytes.cast_slice (ref vbytes[0..15]) with
+        | Maybe.Some (_: ref [Vertex]) -> true
+        | Maybe.None -> false
+    Test.is_true (!rem_v)
+
+    // Empty slice (including misaligned empty slice at offset 1) always returns Some with length 0
+    let emp_v = match Bytes.cast_slice (ref vbytes[1..1]) with
+        | Maybe.Some (view: ref [Vertex]) -> view.length == 0
+        | Maybe.None -> false
+    Test.is_true emp_v
+
+    // @c_layout(pack = 1) Raw has exact 5-byte stride and align 1
+    let mut raws = [
+        Raw { tag: 0x7Auy, len: 0x11223344i32u },
+        Raw { tag: 0x55uy, len: 0x55667788i32u },
+    ]
+    let rbytes = Bytes.as_bytes (ref raws)
+    Test.equal (ref 10i64) (ref rbytes.length)
+    Test.equal (ref 0x7Auy) (ref rbytes[0])
+    Test.equal (ref 0x44uy) (ref rbytes[1])
+    Test.equal (ref 0x33uy) (ref rbytes[2])
+    Test.equal (ref 0x22uy) (ref rbytes[3])
+    Test.equal (ref 0x11uy) (ref rbytes[4])
+    Test.equal (ref 0x55uy) (ref rbytes[5])
+
+    // Even a 1-byte-shifted slice satisfies pack=1 alignment!
+    let mut buf = [0xFFuy, 0x7Auy, 0x44uy, 0x33uy, 0x22uy, 0x11uy]
+    let ok_pack1 = match Bytes.cast_slice_mut (ref mut buf[1..6]) with
+        | Maybe.Some (ps: ref mut [Raw..]) ->
+            let seen = ps.length == 1 && ps[0].tag == 0x7Auy && ps[0].len == 0x11223344i32u
+            ps[0].len = 0xDEADBEEFi32u
+            seen
+        | Maybe.None -> false
+    Test.is_true ok_pack1
+    Test.equal (ref 0xEFuy) (ref buf[2])
+    Test.equal (ref 0xBEuy) (ref buf[3])
+    Test.equal (ref 0xADuy) (ref buf[4])
+    Test.equal (ref 0xDEuy) (ref buf[5])
+
+    // @c_layout(pack = 2) Raw2 has exact 6-byte stride and align 2
+    let mut r2 = [Raw2 { a: 0x1234i16u, b: 0x56789ABCu }]
+    let r2b = Bytes.as_bytes_mut (ref mut r2)
+    Test.equal (ref 6i64) (ref r2b.length)
+    Test.equal (ref 0x34uy) (ref r2b[0])
+    Test.equal (ref 0x12uy) (ref r2b[1])
+    Test.equal (ref 0xBCuy) (ref r2b[2])
+    r2b[2] = 0xFFuy
+    let r2_b = r2[0].b
+    Test.equal (ref 0x56789AFFi32u) (ref r2_b)
+
+    // Nested `@c_layout(pack = 2)` in tuple and unmarked record preserves 2-byte alignment & copy size
+    let nested_tup = (0xAAuy, Raw2 { a: 0x1122i16u, b: 0x33445566i32u })
+    let (nt_tag, nt_raw) = nested_tup
+    let nested_rec = NestedPlain { tag: 0xBBuy, raw: nt_raw }
+    let nested_b = nested_rec.raw.b
+    Test.equal (ref 0xAAuy) (ref nt_tag)
+    Test.equal (ref 0xBBuy) (ref nested_rec.tag)
+    Test.equal (ref 0x1122i16u) (ref nested_rec.raw.a)
+    Test.equal (ref 0x33445566i32u) (ref nested_b)
+
+    // `@c_layout(pack = 2)` with odd-offset `ubyte` fields reads/writes accurately
+    let mut ob = OddByte { a: 1uy, b: 2uy, c: 0x1234i16u }
+    ob.b = 9uy
+    Test.equal (ref 9uy) (ref ob.b)
+    Test.equal (ref 0x1234i16u) (ref ob.c)
+    let mut ob32 = OddByte32 { a: 1uy, b: 2uy, c: 0x11223344i32u }
+    ob32.b = 8uy
+    ob32.c = 0x55667788i32u
+    let ob32_c = ob32.c
+    Test.equal (ref 8uy) (ref ob32.b)
+    Test.equal (ref 0x55667788i32u) (ref ob32_c)
+
+    // @packed(i32u) Flags round-trip
+    let fls = [Flags { active: true, kind: 0x2Auy, payload: 0x00123456i32u }]
+    let fbytes = Bytes.as_bytes (ref fls)
+    Test.equal (ref 4i64) (ref fbytes.length)
+    let ok_fl = match Bytes.cast_slice fbytes with
+        | Maybe.Some (fv: ref [Flags]) ->
+            fv.length == 1 && fv[0].active && fv[0].kind == 0x2Auy && fv[0].payload == 0x00123456i32u
+        | Maybe.None -> false
+    Test.is_true ok_fl
+
+    // TBAA interleaved read/write stress tests
+    let after_v = tbaa_interleaved_vertex (ref mut vs)
+    Test.equal (ref 0xDDCCBBAAi32u) (ref after_v)
+    let mut scalars = [0i32u, 1i32u]
+    let after_s = tbaa_interleaved_scalar (ref mut scalars)
+    Test.equal (ref 0xBE3456EFi32u) (ref after_s)
+
+    let stats = Alloc.since s0
+    Test.equal (ref stats.allocs) (ref stats.frees)
+
+test "BumpArena.alloc_records allocates aligned zeroed disjoint mutable slices" =
+    let s0 = Alloc.snapshot ()
+    let ok = (\() ->
+        let pool = BumpArena.empty()
+        // Misalign the bump cursor by 1 byte first, then allocate 4-byte-aligned Vertex records!
+        let _pad = BumpArena.alloc_bytes 1 (ref pool)
+        let verts: ref mut [Vertex..] = BumpArena.alloc_records 3 (ref pool)
+        let raws: ref mut [Raw..] = BumpArena.alloc_records 2 (ref pool)
+        let empty: ref mut [Vertex..] = BumpArena.alloc_records 0 (ref pool)
+
+        // Zero-initialized
+        Test.equal (ref 3i64) (ref verts.length)
+        Test.equal (ref 2i64) (ref raws.length)
+        Test.equal (ref 0i64) (ref empty.length)
+        Test.equal (ref 0i32u) (ref verts[0].color)
+        Test.equal (ref 0i32u) (ref verts[2].color)
+        Test.equal (ref 0uy) (ref raws[1].tag)
+
+        // Mutate both disjoint slices simultaneously
+        verts[0].x = 10.0f32
+        verts[2].color = 0xCAFEBABEi32u
+        raws[0].tag = 7uy
+        raws[0].len = 123456i32u
+        raws[1].tag = 9uy
+        raws[1].len = 654321i32u
+
+        // Verify alignment of `verts` via `Bytes.cast_slice` (returns Some iff aligned!)
+        let aligned = match Bytes.cast_slice (Bytes.as_bytes verts) with
+            | Maybe.Some (check_v: ref [Vertex]) ->
+                check_v.length == 3 && check_v[0].x == 10.0f32 && check_v[2].color == 0xCAFEBABEi32u
+            | Maybe.None -> false
+        Test.is_true aligned
+        let len0 = raws[0].len
+        let len1 = raws[1].len
+        Test.equal (ref 123456i32u) (ref len0)
+        Test.equal (ref 654321i32u) (ref len1)
+        true
+    ) ()
+    let stats = Alloc.since s0
+    Test.is_true ok
+    Test.equal (ref stats.allocs) (ref stats.frees)
+"#;
+    let module = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::E2027)
+        .unwrap_or_else(|e| {
+            let line = source[..e.span.start].lines().count();
+            panic!(
+                "{}: {} at line {line} ({:?})",
+                e.code,
+                e.message,
+                &source[e.span.start..e.span.end.min(source.len())]
+            );
+        });
+    // Deterministic IR check for both native and wasm32.
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+    }
+    for (target, optimization, backend) in [
+        (Target::Native, 0, tsuzuri::driver::Backend::Llvm),
+        (Target::Native, 3, tsuzuri::driver::Backend::Llvm),
+        (Target::Native, 0, tsuzuri::driver::Backend::Fast),
+        (Target::Wasm32, 0, tsuzuri::driver::Backend::Llvm),
+        (Target::Wasm32, 3, tsuzuri::driver::Backend::Llvm),
+        (Target::Wasm64, 0, tsuzuri::driver::Backend::Llvm),
+        (Target::Wasm64, 3, tsuzuri::driver::Backend::Llvm),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                backend,
+                wasm_max_memory: (target == Target::Wasm64).then_some(32 * 1024 * 1024),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} {backend:?} -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 2);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} {backend:?} -O{optimization} {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+
+    // Trap tests for `BumpArena.alloc_records` negative count and overflow.
+    let trap_source = r#"
+@c_layout
+record Vertex { x: f32, y: f32, z: f32, color: i32u }
+
+test "BumpArena.alloc_records negative count traps" =
+    let pool = BumpArena.empty()
+    let xs: ref mut [Vertex..] = BumpArena.alloc_records (-1) (ref pool)
+    let _ = xs.length
+    ()
+
+test "BumpArena.alloc_records byte-size overflow traps" =
+    let pool = BumpArena.empty()
+    let xs: ref mut [Vertex..] = BumpArena.alloc_records (9223372036854775807i64 / 4) (ref pool)
+    let _ = xs.length
+    ()
+"#;
+    let trap_mod = analyze(trap_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization, backend) in [
+        (Target::Native, 0, tsuzuri::driver::Backend::Llvm),
+        (Target::Native, 3, tsuzuri::driver::Backend::Llvm),
+        (Target::Native, 0, tsuzuri::driver::Backend::Fast),
+        (Target::Wasm32, 3, tsuzuri::driver::Backend::Llvm),
+    ] {
+        let report = run_tests(
+            &trap_mod,
+            &TestOptions {
+                target,
+                optimization,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} {backend:?} -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 2);
+        for result in &report.results {
+            assert!(
+                result.failure.is_some(),
+                "{target:?} {backend:?} -O{optimization} {} did not trap",
+                result.case.name
+            );
+        }
+    }
+
+    // C26 Round 2 (TBAA): writing an f32 through `Bytes.as_bytes_mut` -> `Bytes.cast_slice_mut`
+    // via an inlined helper must invalidate prior i32u reads of the same backing storage under -O3.
+    let tbaa_source = r#"
+def read_u32 :: ref [i32u] -> i32u = \xs -> xs[0]
+def write_f32 :: f32 -> ref mut [f32..] -> unit = \v xs -> Array.write 0 v xs
+
+test "reinterpreted scalar views alias across inlined helpers at -O3" =
+    let mut words = [0i32u, 0i32u]
+    let before = read_u32 (ref words)
+    let raw = Bytes.as_bytes_mut (ref mut words[0..])
+    match Bytes.cast_slice_mut raw with
+    | Maybe.Some floats -> write_f32 1.0f32 floats
+    | Maybe.None -> assert false
+    let after = read_u32 (ref words)
+    assert (before == 0i32u)
+    assert (after == 1065353216i32u)
+"#;
+    let tbaa_mod = analyze(tbaa_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization) in [(Target::Native, 3), (Target::Wasm32, 3)] {
+        let report = run_tests(
+            &tbaa_mod,
+            &TestOptions {
+                target,
+                optimization,
+                backend: tsuzuri::driver::Backend::Llvm,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("TBAA {target:?} -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "TBAA {target:?} -O{optimization} failed: {:?}",
+            report.results[0].failure
+        );
+    }
+
+    // C26 Round 3: `@c_layout(pack = 1)` record containing a large `[i64; 40]` sret record must
+    // not forward an underaligned field pointer (`dest + 1`) as an 8-byte-aligned sret pointer.
+    let packed_sret = r#"
+@c_layout
+record Big { vals: [i64; 40] }
+@c_layout(pack = 1)
+record PackedOuter { tag: ubyte, payload: Big }
+def make_big :: i64 -> Big = \v -> Big { vals: FixedArray.init (\i -> v + i) }
+def make_outer :: ubyte -> i64 -> PackedOuter = \t v -> PackedOuter { tag: t, payload: make_big v }
+
+test "packed record with sret field works under drop-plan off and O3" =
+    let o = make_outer 7ubyte 10
+    assert (o.tag == 7ubyte)
+    assert (o.payload.vals[0] == 10)
+    assert (o.payload.vals[39] == 49)
+"#;
+    let packed_mod = analyze(packed_sret).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &packed_mod,
+            &TestOptions {
+                target,
+                optimization,
+                backend: tsuzuri::driver::Backend::Llvm,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("packed sret {target:?} -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "packed sret {target:?} -O{optimization} failed: {:?}",
+            report.results[0].failure
+        );
+    }
+    // Also exercise the `TSUZURI_DROP_PLAN=off` (`keeps_slots() == false`) path end-to-end.
+    let sret_dir = std::env::temp_dir().join(format!("tsuzuri-c26-sret-{}", std::process::id()));
+    std::fs::create_dir_all(&sret_dir).unwrap();
+    let sret_file = sret_dir.join("Main.tz");
+    std::fs::write(&sret_file, packed_sret).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .env("TSUZURI_DROP_PLAN", "off")
+            .args(["test", sret_file.to_str().unwrap(), opt])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "TSUZURI_DROP_PLAN=off {opt} failed:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&sret_dir);
+}

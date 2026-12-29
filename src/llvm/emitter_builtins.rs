@@ -1249,6 +1249,78 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
+    /// C26: zero-copy `PlainBytes` byte/slice reinterpret views (`Bytes.__cast_slice`,
+    /// `Bytes.__cast_slice_mut`, `Bytes.__as_bytes`, `Bytes.__as_bytes_mut`).
+    pub(super) fn bytes_plain_view(
+        &mut self,
+        builtin: Builtin,
+        element: &Type,
+        signature: &Type,
+    ) -> String {
+        let (elem_size, elem_align) = layout::storage_layout(element, self.module);
+        debug_assert!(elem_size >= 1 && elem_align >= 1 && elem_align.is_power_of_two());
+        let data = self.value("extractvalue %tz.array %arg0, 0");
+        let len = self.value("extractvalue %tz.array %arg0, 1");
+        match builtin {
+            Builtin::BytesAsBytes | Builtin::BytesAsBytesMut => {
+                let byte_len = if elem_size == 1 {
+                    len
+                } else {
+                    self.value(format!("mul i64 {len}, {elem_size}"))
+                };
+                let view = self.value(format!(
+                    "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+                ));
+                self.value(format!("insertvalue %tz.array {view}, i64 {byte_len}, 1"))
+            }
+            Builtin::BytesCastSlice | Builtin::BytesCastSliceMut => {
+                let mutable = builtin == Builtin::BytesCastSliceMut;
+                let result_type = signature.after_arguments(1);
+                let slice_ty = if mutable {
+                    Type::Reference(Box::new(Type::ArrayView(Box::new(element.clone()))), true)
+                } else {
+                    Type::Reference(Box::new(Type::Array(Box::new(element.clone()))), false)
+                };
+                let is_empty = self.value(format!("icmp eq i64 {len}, 0"));
+                let empty = self.label();
+                let non_empty = self.label();
+                self.branch(&is_empty, &empty, &non_empty);
+                self.begin(&empty);
+                let empty_some = self.integer_some(&result_type, &slice_ty, "zeroinitializer");
+                self.instruction(format!("ret {} {empty_some}", self.ty(&result_type)));
+                self.begin(&non_empty);
+                let mut invalid: Option<String> = None;
+                if elem_size > 1 {
+                    let rem = self.value(format!("urem i64 {len}, {elem_size}"));
+                    invalid = Some(self.value(format!("icmp ne i64 {rem}, 0")));
+                }
+                if elem_align > 1 {
+                    let addr = self.value(format!("ptrtoint ptr {data} to i64"));
+                    let mis = self.value(format!("and i64 {addr}, {}", elem_align - 1));
+                    let bad_align = self.value(format!("icmp ne i64 {mis}, 0"));
+                    invalid = Some(match invalid {
+                        Some(prev) => self.value(format!("or i1 {prev}, {bad_align}")),
+                        None => bad_align,
+                    });
+                }
+                if let Some(cond) = invalid {
+                    self.integer_none_on(&result_type, &cond);
+                }
+                let count = if elem_size == 1 {
+                    len
+                } else {
+                    self.value(format!("udiv i64 {len}, {elem_size}"))
+                };
+                let view = self.value(format!(
+                    "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+                ));
+                let view = self.value(format!("insertvalue %tz.array {view}, i64 {count}, 1"));
+                self.integer_some(&result_type, &slice_ty, &view)
+            }
+            _ => unreachable!("a PlainBytes Bytes view builtin"),
+        }
+    }
+
     pub(super) fn checksum_builtin(&mut self, builtin: Builtin) -> String {
         let symbol = match builtin {
             Builtin::ChecksumCrc32Update => "@tz.checksum.crc32",

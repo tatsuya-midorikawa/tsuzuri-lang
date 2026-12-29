@@ -1716,7 +1716,7 @@ mod tests {
                 .iter()
                 .filter(|&&builtin| builtin_impure(builtin))
                 .count(),
-            232
+            233
         );
         assert!(builtin_impure(Builtin::RcNewCyclic));
         assert!(builtin_impure(Builtin::ArcNewCyclic));
@@ -1725,6 +1725,12 @@ mod tests {
         assert!(builtin_impure(Builtin::ComObject));
         assert!(!builtin_impure(Builtin::ComAnchorError));
         assert!(!builtin_impure(Builtin::ArrayUpdate));
+        assert!(!builtin_impure(Builtin::ArrayReplaceIn));
+        assert!(!builtin_impure(Builtin::ArrayTryReplaceIn));
+        assert!(!builtin_impure(Builtin::BytesCastSlice));
+        assert!(!builtin_impure(Builtin::BytesCastSliceMut));
+        assert!(!builtin_impure(Builtin::BytesAsBytes));
+        assert!(!builtin_impure(Builtin::BytesAsBytesMut));
         assert!(!builtin_impure(Builtin::ZUtf8StringLiteral));
         assert!(builtin_impure(Builtin::OsVersion));
         assert!(builtin_impure(Builtin::OsReadInto));
@@ -1746,6 +1752,7 @@ mod tests {
         assert!(!builtin_impure(Builtin::BoolLikely));
         assert!(!builtin_impure(Builtin::BoolUnlikely));
         assert!(builtin_impure(Builtin::BumpArenaAllocBytes));
+        assert!(builtin_impure(Builtin::BumpArenaAllocRecords));
         assert!(builtin_impure(Builtin::BumpArenaCopySlice));
         assert!(builtin_impure(Builtin::BumpArenaInitSlice));
         assert!(builtin_impure(Builtin::BumpArenaFillSlice));

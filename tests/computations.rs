@@ -4092,7 +4092,12 @@ def run_fused :: unit -> BindRetOnly.Box<i64> = \() -> BindRetOnly {
         ("BindRetOnly.tc", bind_return_only),
         ("Main.tz", fused_drop_main),
     ])
-    .unwrap_or_else(|e| panic!("fused BindReturn+Dispose Drop resource failed: {}: {}", e.code, e.message));
+    .unwrap_or_else(|e| {
+        panic!(
+            "fused BindReturn+Dispose Drop resource failed: {}: {}",
+            e.code, e.message
+        )
+    });
 
     // End-to-end execution on native and wasm32 at -O0 and -O3 with counting allocator (live == 0).
     let dir = std::env::temp_dir().join(format!(

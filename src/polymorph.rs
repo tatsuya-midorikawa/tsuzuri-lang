@@ -1352,7 +1352,7 @@ fn borrowed_arithmetic_class(name: &str) -> bool {
 }
 
 /// Built-in class names; they share the type namespace with record types.
-pub(crate) const BUILTIN_CLASSES: [&str; 45] = [
+pub(crate) const BUILTIN_CLASSES: [&str; 46] = [
     "SimdVector",
     "SimdNumeric",
     "SimdNumeric128",
@@ -1373,6 +1373,7 @@ pub(crate) const BUILTIN_CLASSES: [&str; 45] = [
     "Float",
     "Numeric",
     "Copy",
+    "PlainBytes",
     "Capture",
     "Send",
     "Display",
@@ -3288,6 +3289,15 @@ impl Checker<'_> {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
                 "the Vec primitives are private to the standard Vec module; use its API instead (Vec.insert, Vec.remove_range, Vec.set_cap, Vec.sort, Vec.extend_slice, Vec.extend_from_within, Vec.as_slice, Vec.at_mut, ...)",
+                span,
+            ));
+        }
+        if builtin.is_bytes_plain_view()
+            && !(self.module == "Bytes" && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "the PlainBytes view primitives are private to the standard Bytes module; use Bytes.cast_slice, Bytes.cast_slice_mut, Bytes.as_bytes, or Bytes.as_bytes_mut",
                 span,
             ));
         }

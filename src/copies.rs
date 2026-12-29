@@ -251,9 +251,10 @@ fn has_stack_escape_candidate(module: &CheckedModule) -> bool {
         found
     }
 
-    module.functions.iter().any(|function| {
-        function.origin.module == ModuleOrigin::User && walk(&function.body)
-    })
+    module
+        .functions
+        .iter()
+        .any(|function| function.origin.module == ModuleOrigin::User && walk(&function.body))
 }
 
 /// Finds user-module `let` / `let mut` bindings of non-empty stack-eligible `[...]`

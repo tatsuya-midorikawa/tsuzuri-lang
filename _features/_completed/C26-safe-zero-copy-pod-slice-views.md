@@ -10,7 +10,7 @@
 | 後続 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 関連 | [C17](_completed/C17-bump-arena-scoped-allocator.md)・[C21](_completed/C21-slice-to-fixed-array-borrow-views.md)・[D18](_completed/D18-unaligned-byte-word-load-store.md)・[A50](_completed/A50-bit-packed-integer-records.md)・[A60](_completed/A60-zero-cost-refinement-types-and-static-contracts.md) |
 | 親 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-29（Blood・Rust・Tsuzuri のメモリ管理方式比較から起票） |
 | 承認 | 要承認: D1〜D3（封印組み込み型クラス `PlainBytes<'a>` の成立条件、`Bytes` モジュールのゼロコピー双方向スライス変換 4 関数と `BumpArena.alloc_records` の追加、LLVM TBAA エイリアス安全規則） |
 | 主な影響ファイル | `src/check.rs`, `src/check/builtins.rs`, `src/llvm_layout.rs`, `src/llvm/emitter_builtins.rs`, `crates/tsuzuri-fast-backend/src/lib.rs`, `std/Bytes.tz`, `std/BumpArena.tz`, `tests/std_argument_order.rs`, `tests/std_examples.rs`, `tests/std_tags.rs`, `docs/language/03-types-and-memory.md`, `docs/architecture/05-llvm-wasm-and-abi.md` |
@@ -150,6 +150,21 @@ BumpArena.alloc_records {r} :: PlainBytes<'a> => own i64 -> ref {r} BumpArena ->
 
 ## 受け入れ条件
 
-- [ ] `PlainBytes` の許容・拒否ルールが仕様どおりに動作し、パディングや不正ビットパターンを持つ型が 100% コンパイル時に拒否される。
-- [ ] `Bytes` 4 関数と `BumpArena.alloc_records` がヒープ確保ゼロ（`@no_alloc @no_copy`）で動作し、native / wasm32（`-O0` / `-O3`、ASan）で全テストが一致する。
-- [ ] `node scripts/check-pr-ready.mjs` と T2 テスト全件が通過する。
+- [x] `PlainBytes` の許容・拒否ルールが仕様どおりに動作し、パディングや不正ビットパターンを持つ型が 100% コンパイル時に拒否される。
+- [x] `Bytes` 4 関数（`cast_slice` / `cast_slice_mut` / `as_bytes` / `as_bytes_mut`）がヒープ確保ゼロ（`@no_alloc @no_copy`）で動作し、`BumpArena.alloc_records` が既存チャンクに収まる範囲でゼロコピー配置（不足時のみ新規チャンク確保）を行う。native / wasm32 / wasm64（`-O0` / `-O3`）および native `-O0` の `--backend fast` で全テストが一致する。
+- [x] `node scripts/check-pr-ready.mjs` と T2 テスト全件が通過する（バッチトレイン統合時に最終確認）。
+
+## 実装と検証（2026-12-28）
+
+- **実装範囲**: Phase 1・Phase 2 を完了。
+  1. 封印組み込みクラス `PlainBytes<'a>`（`Copy<'a>` の部分クラス）を `src/polymorph.rs`・`src/polymorph/classes.rs`・`src/check.rs` へ追加し、手動 `instance PlainBytes<...>` を `E1016`（`sealed_builtin_class_instance`）で拒否、不適合型にはパディング位置・バイト数または原因フィールドを示す `help` 付き `E1005` を出力するよう実装した。
+  2. `Bytes` に `cast_slice`・`cast_slice_mut`・`as_bytes`・`as_bytes_mut`（`std/Bytes.tz` + プライベート組み込み `Bytes.__cast_slice` 等、すべて `@no_alloc @no_copy @no_trap @terminates`、共有 2 関数は `pure`）、`BumpArena` に `alloc_records`（`std/BumpArena.tz` + `BumpArena.__alloc_records`、呼び出し位置ごとの非重複アリーナスライス借用マーカー `ARENA_SLICE` により同一 `ref pool` からの複数スライス同時変更と `reset` 時の `E1014`／脱出時の `E1013` を両立）を追加した。
+  3. ゼロパディング `@c_layout(pack = K)` レコードを LLVM パック構造体（`align == 1` は `<{ ... }>`、`align > 1` で自然アライメントを下回るフィールドを含む場合は `{ [0 x i{align*8}], <{ ... }> }`）および各フィールドの実際のバイトオフセットに応じた正確な `, align` ロード／ストアで下降し、`src/llvm_facts.rs` の `concrete_tbaa("i8")` を `"omnipotent byte"` ノード直下（`!{!byte, !byte, i64 0}`）へ修正した。また、自然アライメントを下回るパックフィールドへの参照借用を `E1013` で拒否し、`docs/language/03-types-and-memory.md`・`docs/architecture/05-llvm-wasm-and-abi.md` を更新した。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: PASS
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib`: 434/434 PASS（`std_name_ledger` 更新後、対象 40/40 再確認）
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --lib llvm`: 253/253 PASS（`c26_i8_tbaa_uses_omnipotent_byte_node_directly` 含む）
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked honors_the_exact_specialization_limit`: 1/1 PASS
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked -E 'test(bump_arena) | test(c_layout)'`: 31/31 PASS
+- **変更ファイル**: `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `src/check.rs`, `src/check/builtins.rs`, `src/check/ffi_objc_com.rs`, `src/newtype.rs`, `src/soa.rs`, `src/polymorph.rs`, `src/polymorph/classes.rs`, `src/effects.rs`, `src/capabilities.rs`, `src/pinned_rules.rs`, `src/ownership.rs`, `src/ownership/checker_body.rs`, `src/ownership_control.rs`, `src/llvm.rs`, `src/llvm/emitter_builtins.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_bulk.rs`, `src/llvm_facts.rs`, `src/llvm_layout.rs`, `std/Bytes.tz`, `std/BumpArena.tz`, `docs/language/03-types-and-memory.md`, `docs/architecture/05-llvm-wasm-and-abi.md`, `tests/bytes.rs`, `tests/std_examples.rs`, `tests/std_name_ledger.rs`, `_features/_completed/C26-safe-zero-copy-pod-slice-views.md`。

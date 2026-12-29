@@ -47,6 +47,25 @@ def with_cap :: own i64 -> BumpArena = \capacity -> BumpArena { state: BumpArena
 /// ```
 def alloc_bytes { r } :: own i64 -> ref { r } BumpArena -> ref { r } [ubyte] = \count arena -> BumpArena.__alloc_bytes count arena
 
+/// Allocates `count` aligned, zero-initialized `PlainBytes` elements in `arena` and returns an
+/// exclusive slice bound to `arena`'s region `{r}`; traps when `count < 0` or `count * size`
+/// overflows. Multiple slices allocated from the same `ref arena` point to disjoint regions and can
+/// be mutated concurrently, while `BumpArena.reset` and moves of `arena` are rejected (`E1014`)
+/// until every borrowed slice ends.
+///
+/// @complexity amortized O(1)
+/// @since 0.1.0
+/// @see BumpArena.alloc_bytes
+///
+/// ```tsuzuri run=12
+/// let pool = BumpArena.empty()
+/// let xs: ref mut [i32..] = BumpArena.alloc_records 3 (ref pool)
+/// xs[0] = 5i32
+/// xs[2] = 7i32
+/// (xs[0] + xs[1] + xs[2]) as i64
+/// ```
+def alloc_records { r } :: PlainBytes<'a> => own i64 -> ref { r } BumpArena -> ref mut { r } ['a..] = \count arena -> BumpArena.__alloc_records count arena
+
 /// Copies the elements of `source` into `arena` and returns a slice borrowing only `arena`.
 /// The element type must be a flat `Copy` value without `Drop` or borrows.
 ///

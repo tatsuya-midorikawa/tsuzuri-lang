@@ -479,6 +479,10 @@ impl Builtin {
         Self::BytesPushU64Be,
         Self::BytesCopyWithinRepeat,
         Self::BytesExtendRepeatWithin,
+        Self::BytesCastSlice,
+        Self::BytesCastSliceMut,
+        Self::BytesAsBytes,
+        Self::BytesAsBytesMut,
         Self::BytesFindByte,
         Self::BytesFindByteFrom,
         Self::BytesFindByte2,
@@ -513,6 +517,7 @@ impl Builtin {
         Self::BumpArenaAllocatedBytes,
         Self::BumpArenaCapacity,
         Self::BumpArenaAllocBytes,
+        Self::BumpArenaAllocRecords,
         Self::BumpArenaCopySlice,
         Self::BumpArenaInitSlice,
         Self::BumpArenaFillSlice,
@@ -1108,6 +1113,10 @@ impl Builtin {
             Self::BytesPushU64Be => "Bytes.push_u64_be",
             Self::BytesCopyWithinRepeat => "Bytes.copy_within_repeat",
             Self::BytesExtendRepeatWithin => "Bytes.extend_repeat_within",
+            Self::BytesCastSlice => "Bytes.__cast_slice",
+            Self::BytesCastSliceMut => "Bytes.__cast_slice_mut",
+            Self::BytesAsBytes => "Bytes.__as_bytes",
+            Self::BytesAsBytesMut => "Bytes.__as_bytes_mut",
             Self::BytesFindByte => "Bytes.find",
             Self::BytesFindByteFrom => "Bytes.find_from",
             Self::BytesFindByte2 => "Bytes.find_byte2",
@@ -1142,6 +1151,7 @@ impl Builtin {
             Self::BumpArenaAllocatedBytes => "BumpArena.__allocated_bytes",
             Self::BumpArenaCapacity => "BumpArena.__capacity",
             Self::BumpArenaAllocBytes => "BumpArena.__alloc_bytes",
+            Self::BumpArenaAllocRecords => "BumpArena.__alloc_records",
             Self::BumpArenaCopySlice => "BumpArena.__copy_slice",
             Self::BumpArenaInitSlice => "BumpArena.__init_slice",
             Self::BumpArenaFillSlice => "BumpArena.__fill_slice",
@@ -3008,6 +3018,44 @@ impl Builtin {
                 Vec::new(),
             ),
             // D25: the bytes that are searched come last, after the start, the bytes or the needle that they look for.
+            Self::BytesCastSlice
+            | Self::BytesCastSliceMut
+            | Self::BytesAsBytes
+            | Self::BytesAsBytesMut => {
+                let byte = || Concrete(Type::Integer(8, false));
+                let shared_bytes = || Reference(Box::new(Array(Box::new(byte()))), false);
+                let mut_bytes =
+                    || Reference(Box::new(BuiltinType::ArrayView(Box::new(byte()))), true);
+                let shared_a = || Reference(Box::new(Array(Box::new(a()))), false);
+                let mut_a = || Reference(Box::new(BuiltinType::ArrayView(Box::new(a()))), true);
+                let plain = vec![BuiltinConstraint {
+                    class: "PlainBytes",
+                    ty: a(),
+                }];
+                match self {
+                    Self::BytesCastSlice => (
+                        vec![shared_bytes()],
+                        BuiltinType::Std {
+                            module: "Maybe",
+                            name: "Maybe",
+                            args: vec![shared_a()],
+                        },
+                        plain,
+                    ),
+                    Self::BytesCastSliceMut => (
+                        vec![mut_bytes()],
+                        BuiltinType::Std {
+                            module: "Maybe",
+                            name: "Maybe",
+                            args: vec![mut_a()],
+                        },
+                        plain,
+                    ),
+                    Self::BytesAsBytes => (vec![shared_a()], shared_bytes(), plain),
+                    Self::BytesAsBytesMut => (vec![mut_a()], mut_bytes(), plain),
+                    _ => unreachable!(),
+                }
+            }
             Self::BytesFindByte
             | Self::BytesFindByteFrom
             | Self::BytesFindByte2
@@ -3564,6 +3612,7 @@ impl Builtin {
             | Self::BumpArenaAllocatedBytes
             | Self::BumpArenaCapacity
             | Self::BumpArenaAllocBytes
+            | Self::BumpArenaAllocRecords
             | Self::BumpArenaCopySlice
             | Self::BumpArenaInitSlice
             | Self::BumpArenaFillSlice
@@ -3592,6 +3641,14 @@ impl Builtin {
                             false,
                         ),
                         Vec::new(),
+                    ),
+                    Self::BumpArenaAllocRecords => (
+                        vec![Concrete(Type::I64), shared()],
+                        Reference(Box::new(BuiltinType::ArrayView(Box::new(a()))), true),
+                        vec![BuiltinConstraint {
+                            class: "PlainBytes",
+                            ty: a(),
+                        }],
                     ),
                     Self::BumpArenaCopySlice => (vec![slice(), shared()], slice(), copy),
                     Self::BumpArenaInitSlice => (
@@ -4118,6 +4175,7 @@ impl Builtin {
                 | Self::BumpArenaAllocatedBytes
                 | Self::BumpArenaCapacity
                 | Self::BumpArenaAllocBytes
+                | Self::BumpArenaAllocRecords
                 | Self::BumpArenaCopySlice
                 | Self::BumpArenaInitSlice
                 | Self::BumpArenaFillSlice
@@ -4210,6 +4268,16 @@ impl Builtin {
     }
 
     /// Whether this builtin is one of the byte searches of `Bytes` (D25), which `src/llvm_bytes_search.rs` lowers.
+    pub(crate) fn is_bytes_plain_view(self) -> bool {
+        matches!(
+            self,
+            Self::BytesCastSlice
+                | Self::BytesCastSliceMut
+                | Self::BytesAsBytes
+                | Self::BytesAsBytesMut
+        )
+    }
+
     pub(crate) fn is_bytes_search(self) -> bool {
         matches!(
             self,
