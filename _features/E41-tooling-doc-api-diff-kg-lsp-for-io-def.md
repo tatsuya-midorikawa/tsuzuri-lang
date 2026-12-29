@@ -6,9 +6,9 @@
 | 分類 | 機能（開発ツール・ドキュメント生成・公開 API 差分・知識グラフ・言語サーバー・エディタ支援） |
 | 優先度 | P1（[A64](A64-direct-style-io-def-and-io-effect-boundaries.md) で追加される `io def` と `io (...)` 関数型を全開発ツールで正確に表示・検索・互換性検証できるようにする） |
 | 規模 | M |
-| 依存 | [A64](A64-direct-style-io-def-and-io-effect-boundaries.md), ([E39](E39-api-diff-effective-ownership-contracts.md)) |
+| 依存 | [A64](A64-direct-style-io-def-and-io-effect-boundaries.md), ([E39](_completed/E39-api-diff-effective-ownership-contracts.md)) |
 | 後続 | [PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
-| 関連 | [A19](_completed/A19-pure-functions.md)・[G25](_completed/G25-type-search-and-typed-holes.md)・[G27](_completed/G27-kg-schema-and-builder.md)・[E38](_completed/E38-api-diff-and-doc-read-only-the-host-target.md)・[E39](E39-api-diff-effective-ownership-contracts.md) |
+| 関連 | [A19](_completed/A19-pure-functions.md)・[G25](_completed/G25-type-search-and-typed-holes.md)・[G27](_completed/G27-kg-schema-and-builder.md)・[E38](_completed/E38-api-diff-and-doc-read-only-the-host-target.md)・[E39](_completed/E39-api-diff-effective-ownership-contracts.md) |
 | 親 | [PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
 | 状態 | todo |
 | 起票 | 2026-12-29（[A64](A64-direct-style-io-def-and-io-effect-boundaries.md) とファイル非重複で並列実装できる開発ツール連携チケットとして分離起票） |
@@ -29,7 +29,7 @@
 ### 着手条件
 
 - [A64](A64-direct-style-io-def-and-io-effect-boundaries.md) が完了していること、および D1 が承認されていること。
-- [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) の [E39](E39-api-diff-effective-ownership-contracts.md) が `src/api_diff.rs` を編集するため、`E39` マージ後にリベースまたは連続着手する。
+- [PW30](../_perfs/_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) の [E39](_completed/E39-api-diff-effective-ownership-contracts.md) が `src/api_diff.rs` を編集するため、`E39` マージ後にリベースまたは連続着手する。
 
 ### 停止条件
 

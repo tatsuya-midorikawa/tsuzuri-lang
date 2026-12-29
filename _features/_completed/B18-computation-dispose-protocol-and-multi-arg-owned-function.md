@@ -6,10 +6,10 @@
 | 分類 | 機能（コンピュテーション式・リソース管理・所有クロージャ） |
 | 優先度 | P2（`instance Drop` を持たないリソースを `use!` で失敗を握り潰さずに自動クローズできるようにし、あわせて `Drop` 型を捕捉する `Owned.function` の 1 引数制限を解消する） |
 | 規模 | M |
-| 依存 | ([A63](../A63-must-consume-linear-resource-attributes.md)) |
-| 後続 | [PW30](../../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
+| 依存 | ([A63](A63-must-consume-linear-resource-attributes.md)) |
+| 後続 | [PW30](../../_perfs/_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 関連 | [B05](B05-computation-expression-extensions.md)・[B07](B07-user-drop.md)・[A52](A52-scoped-callback-exclusive-borrow-capture.md) |
-| 親 | [PW30](../../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
+| 親 | [PW30](../../_perfs/_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 状態 | done |
 | 起票 | 2026-12-29（Blood・Rust・Tsuzuri のメモリ管理方式比較から起票） |
 | 承認 | 承認済み: D1（`.tc` ビルダー操作 `Dispose` の追加と、非 `Drop` 型に対する `use!` フォールバック展開）、D2（`Owned.function` への 2〜8 引数インラインラムダ渡しと `Owned.call` のタプル脱糖） |
@@ -32,7 +32,7 @@
 ### 着手条件
 
 - D1・D2 が承認されていること。
-- Phase 1 のうち [A63](../A63-must-consume-linear-resource-attributes.md) の `@must_consume` 型を `Dispose` で消費する連携テストは、`A63` の完了後に追加する（本体実装自体は独立して進められる）。
+- Phase 1 のうち [A63](A63-must-consume-linear-resource-attributes.md) の `@must_consume` 型を `Dispose` で消費する連携テストは、`A63` の完了後に追加する（本体実装自体は独立して進められる）。
 
 ### 停止条件
 
@@ -57,7 +57,7 @@
 - ビルダー `B` 内で `use! pattern = source`（単一変数束縛 `use! x = source`）に続く後続計算 `rest` があるとき：
   - ビルダー `B` が `Dispose` を公開定義していない場合は、現行どおり `Bind`＋`use`（`Drop` 必須）へ展開する。
   - ビルダー `B` が `Dispose` を公開定義している場合、型検査で `x` の解決済み型 `T` を調べる。`T` が `Drop` を実装していれば現行どおりスコープ `Drop` を使う。`T` が `Drop` を実装していない場合、`B.Bind source (\x -> B.Dispose x (\x -> rest))`（`Bind` 省略形の単一末尾では `Return` を補う）として検査する。
-  - `B.Dispose` の標準シグネチャ形は `own R -> own (R -> M<'a>) -> M<'a>` または借用渡し `own R -> own (ref R -> M<'a>) -> M<'a>` とし、ビルダー作者が `.tc` 側で定義した型シグネチャに通常の型検査・所有権検査をそのまま適用する（[A63](../A63-must-consume-linear-resource-attributes.md) の `@must_consume` 型 `R` も、`B.Dispose` が第 1 引数を `own R` として受け取って内部でクローズするため未消費エラーにならない）。
+  - `B.Dispose` の標準シグネチャ形は `own R -> own (R -> M<'a>) -> M<'a>` または借用渡し `own R -> own (ref R -> M<'a>) -> M<'a>` とし、ビルダー作者が `.tc` 側で定義した型シグネチャに通常の型検査・所有権検査をそのまま適用する（[A63](A63-must-consume-linear-resource-attributes.md) の `@must_consume` 型 `R` も、`B.Dispose` が第 1 引数を `own R` として受け取って内部でクローズするため未消費エラーにならない）。
 
 ### 2. 多引数 `Owned.function`（Phase 2）
 
@@ -68,7 +68,7 @@
 
 ### 前提とする他チケットのインターフェース
 
-- **[A63](../A63-must-consume-linear-resource-attributes.md)**（弱依存）: `@must_consume` 型が実装されている場合は、`B.Dispose` への `own` 引き渡しで消費が完了することを結合テストで確認する。
+- **[A63](A63-must-consume-linear-resource-attributes.md)**（弱依存）: `@must_consume` 型が実装されている場合は、`B.Dispose` への `own` 引き渡しで消費が完了することを結合テストで確認する。
 
 ### 他チケットへの提供インターフェース
 

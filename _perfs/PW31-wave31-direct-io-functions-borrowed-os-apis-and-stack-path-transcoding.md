@@ -4,11 +4,11 @@
 | --- | --- |
 | ID | PW31 |
 | 分類 | Wave（実装単位の親チケット。`IO<Result<T, E>>` 2 層ネストと `own string` / `own [ubyte]` 伝染の解消、および OS パス変換の一時ヒープ確保除去） |
-| 優先度 | P1（[PW30](PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) 完了後に、① OS パス文字列変換のスタック小バッファ化と Windows 直接 UTF-16 `WCHAR` 変換、② `pure def` と対称なゼロサンク直接実行 `io def` と `io (...)` 関数型・呼び出し境界検査、③ 標準 OS/IO API の直接実行 `io def` 化と読み取り引数の共有借用統一、④ `doc`・`api-diff`・`kg`・`find`・LSP・VS Code 対応を実装する） |
+| 優先度 | P1（[PW30](_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) 完了後に、① OS パス文字列変換のスタック小バッファ化と Windows 直接 UTF-16 `WCHAR` 変換、② `pure def` と対称なゼロサンク直接実行 `io def` と `io (...)` 関数型・呼び出し境界検査、③ 標準 OS/IO API の直接実行 `io def` 化と読み取り引数の共有借用統一、④ `doc`・`api-diff`・`kg`・`find`・LSP・VS Code 対応を実装する） |
 | 規模 | L（子チケット 4 件：M 2 件・L 2 件） |
-| 依存 | [PW30](PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md), [PM35](PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md), [A64](../_features/A64-direct-style-io-def-and-io-effect-boundaries.md), [E40](../_features/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md), [E41](../_features/E41-tooling-doc-api-diff-kg-lsp-for-io-def.md) |
+| 依存 | [PW30](_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md), [PM35](PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md), [A64](../_features/A64-direct-style-io-def-and-io-effect-boundaries.md), [E40](../_features/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md), [E41](../_features/E41-tooling-doc-api-diff-kg-lsp-for-io-def.md) |
 | 後続 | – |
-| 関連 | [PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)・[PW30](PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md)・[A19](../_features/_completed/A19-pure-functions.md)・[A20](../_features/_completed/A20-effect-attributes.md)・[E08](../_features/_completed/E08-os-api.md)・[PM23](_completed/PM23-single-buffer-whole-file-read.md) |
+| 関連 | [PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)・[PW30](_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md)・[A19](../_features/_completed/A19-pure-functions.md)・[A20](../_features/_completed/A20-effect-attributes.md)・[E08](../_features/_completed/E08-os-api.md)・[PM23](_completed/PM23-single-buffer-whole-file-read.md) |
 | 子チケット | PM35・A64・E40・E41 |
 | 状態 | todo |
 | 起票 | 2026-12-29（Rust・Blood・Tsuzuri のエラーハンドリング／I/O シグネチャ設計およびメモリ効率監査に基づき起票） |
@@ -17,7 +17,7 @@
 
 ## 実装者向け早見
 
-- このチケットは **Wave 31（PW31）の親チケット**です。[PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) および [PW30](PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) が `main` にマージされた後に着手します（`PM35` は `PW29` の `PM32` 完了後に先行着手可能です）。
+- このチケットは **Wave 31（PW31）の親チケット**です。[PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) および [PW30](_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) が `main` にマージされた後に着手します（`PM35` は `PW29` の `PM32` 完了後に先行着手可能です）。
 - 型構文の記号糖衣（`T?` / `T ! E`）や暗黙エラー型推論（`Result<T, _>`）は導入せず、**① 直接実行エフェクト関数 `io def`（サンク確保 0 回・直接 `call` ABI）、② 標準 OS/IO API の `io def` 化と読み取り引数の共有借用（`string` / `[ubyte]` / `[string]`）統一、③ C ランタイムでのパス文字列変換のスタック小バッファ化** の 3 施策のみで、シグネチャの簡潔化と実行時ヒープ確保削減を同時に達成します。
 - 共有合成ホットスポット（`docs/language.md`・`docs/architecture.md`・`_features/README.md`・`_perfs/README.md`）は並列レーン内では編集せず、章ファイル（`docs/language/*.md`・`docs/architecture/*.md`）の編集と `_completed/` への移動を各コミットで行い、統合ブランチの最終コミットで `node scripts/gen-docs.mjs` と `node scripts/repo-kb.mjs build` を 1 回実行します（G70）。
 
@@ -37,7 +37,7 @@
 
 ### 着手条件
 
-- [PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) と [PW30](PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) の関連先行チケット（`PM32`・`A63`・`E39`）が `main` にマージ済みであること。
+- [PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) と [PW30](_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) の関連先行チケット（`PM32`・`A63`・`E39`）が `main` にマージ済みであること。
 - `A64`・`E40`・`E41` の個別仕様決定事項（[GUIDE D-81](../_features/GUIDE.md#d-81-wave-31直接実行-io-def標準-osio-api-の共有借用化os-パス変換スタック小バッファ化の起票pw31pm35a64e40e41)）が確認されていること（`PM35` は承認不要）。
 
 ### 停止条件

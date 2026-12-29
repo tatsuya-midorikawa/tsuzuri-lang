@@ -6,7 +6,7 @@
 | 分類 | 機能（関数宣言・型とエフェクト検査・コンピュテーション式期待型伝播） |
 | 優先度 | P1（遅延クロージャ `IO<T>` のサンク確保・借用制約・`IO<Result<T, E>>` の 2 層ネストを解消しつつ、関数シグネチャ上で外部入出力の有無を静的に可視化・強制する） |
 | 規模 | L |
-| 依存 | ([A63](A63-must-consume-linear-resource-attributes.md)) |
+| 依存 | ([A63](_completed/A63-must-consume-linear-resource-attributes.md)) |
 | 後続 | [E40](E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md), [E41](E41-tooling-doc-api-diff-kg-lsp-for-io-def.md), [PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
 | 関連 | [A19](_completed/A19-pure-functions.md)・[A20](_completed/A20-effect-attributes.md)・[E15](_completed/E15-capabilities-and-audit.md)・[GD38](_completed/GD38-implicit-ce-control-only-bind-and-return-bang.md) |
 | 親 | [PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
@@ -34,7 +34,7 @@
 ### 着手条件
 
 - D1〜D3 が承認されていること。
-- [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) の [A63](A63-must-consume-linear-resource-attributes.md) が先にマージされている場合は `src/syntax_codec.rs` の `FRONTEND_FORMAT` をその次番号へインクリメントする。
+- [PW30](../_perfs/_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) の [A63](_completed/A63-must-consume-linear-resource-attributes.md) が先にマージされている場合は `src/syntax_codec.rs` の `FRONTEND_FORMAT` をその次番号へインクリメントする。
 
 ### 停止条件
 
@@ -91,7 +91,7 @@
 
 ### 前提とする他チケットのインターフェース
 
-- **[A63](A63-must-consume-linear-resource-attributes.md)**（弱依存）: `Function` / `TypeExprKind` の AST シリアライズ（`src/syntax_codec.rs`）で `FRONTEND_FORMAT` を更新するため、マージ順に応じてフォーマット番号を連番維持する。
+- **[A63](_completed/A63-must-consume-linear-resource-attributes.md)**（弱依存）: `Function` / `TypeExprKind` の AST シリアライズ（`src/syntax_codec.rs`）で `FRONTEND_FORMAT` を更新するため、マージ順に応じてフォーマット番号を連番維持する。
 
 ### 他チケットへの提供インターフェース
 
