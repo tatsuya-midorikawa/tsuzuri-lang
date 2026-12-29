@@ -17,7 +17,7 @@ use crate::ownership::{DiskOwnershipSnapshot, FnFactNeutral, SavedDeclOwnership}
 use crate::syntax_codec::{self, Mode};
 
 const DISK_ROOT_MAGIC: &[u8; 8] = b"TZRCHK\0\0";
-const DISK_ROOT_FORMAT: u32 = 4;
+const DISK_ROOT_FORMAT: u32 = 5;
 const CHECKSUM_BYTES: usize = 32;
 
 /// Input state supplied to `check_modules_collect` when running a disk-persisted root incremental
@@ -101,7 +101,8 @@ pub(crate) fn type_expr_has_variable(ty: &crate::syntax::TypeExpr) -> bool {
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
-        | TypeExprKind::Pure(inner) => type_expr_has_variable(inner),
+        | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner) => type_expr_has_variable(inner),
         TypeExprKind::FixedArray(elem, _) => type_expr_has_variable(elem),
         TypeExprKind::Tuple(items) => items.iter().any(type_expr_has_variable),
         TypeExprKind::AnonymousUnion(items) => items.iter().any(type_expr_has_variable),
@@ -257,7 +258,7 @@ pub(crate) fn module_structurally_elidable(prog: &Program) -> bool {
 /// Whether a single top-level function in an eligible module can have its body elided in header ASTs.
 pub(crate) fn fn_syntactically_elidable(func: &FunctionDecl) -> bool {
     !func.constant
-        && !func.pure
+        && func.purity.is_normal()
         && func.contracts.is_empty()
         && func.type_parameters.is_empty()
         && func.constraints.is_empty()

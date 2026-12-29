@@ -42,7 +42,7 @@ impl Checker<'_> {
                 target = inner;
             }
             if let Type::Function(fn_params, _) = target
-                && fn_params.pure
+                && !fn_params.purity.is_normal()
                 && fn_params.types.len() > names.len()
             {
                 let mut combined = names.to_vec();
@@ -298,8 +298,19 @@ impl Checker<'_> {
         scoped: bool,
     ) -> Result<TypedExpr, Diagnostic> {
         let task = kind == LambdaKind::Once;
-        let pure = !task && expected.is_some_and(|ty| ty.function_purity() == Some(true));
-        let scoped = scoped && !pure && recursive.is_empty();
+        let expected_purity = expected
+            .map(|ty| self.inference.resolve(ty))
+            .and_then(|ty| ty.function_purity());
+        let purity = if task {
+            FnPurity::Normal
+        } else if let Some(p) = expected_purity {
+            p
+        } else if pure_rules::expr_directly_calls_io(&body, self.signatures, self.names) {
+            FnPurity::Io
+        } else {
+            FnPurity::Normal
+        };
+        let scoped = scoped && !purity.is_pure() && recursive.is_empty();
         let mut mut_borrowed: BTreeMap<usize, Type> = BTreeMap::new();
         if scoped {
             let mut candidates = BTreeMap::new();
@@ -389,7 +400,7 @@ impl Checker<'_> {
             self.require("Send", body.ty.clone(), body.span)?;
             Type::Once(Box::new(body.ty.clone()))
         } else {
-            self.pure_values |= pure;
+            self.pure_values |= purity.is_pure();
             Type::function_with_conventions(
                 parameters
                     .iter()
@@ -397,7 +408,7 @@ impl Checker<'_> {
                     .collect(),
                 body.ty.clone(),
                 Vec::new(),
-                pure,
+                purity,
             )
         };
         validate_size(&ty, &self.types, span)?;
@@ -863,6 +874,10 @@ pub(super) fn relower_function_in_place(
                 *cursor += 1;
                 let mut all_parameters = captures.clone();
                 all_parameters.extend(parameters.iter().cloned());
+                let mut lifted_origin = origin;
+                if expression.ty.function_purity() == Some(FnPurity::Io) {
+                    lifted_origin.purity = FnPurity::Io;
+                }
                 lifted.push((
                     id,
                     CheckedFunction {
@@ -876,7 +891,7 @@ pub(super) fn relower_function_in_place(
                             "$lambda"
                         }
                         .into(),
-                        origin,
+                        origin: lifted_origin,
                         name: id.to_string(),
                         visibility: Visibility::Public,
                         exported: false,
@@ -1128,6 +1143,10 @@ fn lower_expression(
             let id = functions.len();
             let mut all_parameters = captures.clone();
             all_parameters.extend(parameters.iter().cloned());
+            let mut lifted_origin = origin;
+            if expression.ty.function_purity() == Some(FnPurity::Io) {
+                lifted_origin.purity = FnPurity::Io;
+            }
             functions.push(CheckedFunction {
                 read_by_default: Vec::new(),
                 region_sources: None,
@@ -1139,7 +1158,7 @@ fn lower_expression(
                     "$lambda"
                 }
                 .into(),
-                origin,
+                origin: lifted_origin,
                 name: id.to_string(),
                 visibility: Visibility::Public,
                 exported: false,

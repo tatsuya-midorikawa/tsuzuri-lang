@@ -1408,6 +1408,27 @@ impl Wire for UnionCaseDecl {
     }
 }
 
+impl Wire for FnPurity {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let tag = match self {
+            FnPurity::Normal => 0,
+            FnPurity::Pure => 1,
+            FnPurity::Io => 2,
+        };
+        out.tag("FnPurity", tag);
+        Ok(())
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        match input.byte()? {
+            0 => Ok(FnPurity::Normal),
+            1 => Ok(FnPurity::Pure),
+            2 => Ok(FnPurity::Io),
+            _ => Err(Invalid),
+        }
+    }
+}
+
 impl Wire for FunctionDecl {
     fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
         let FunctionDecl {
@@ -1419,7 +1440,7 @@ impl Wire for FunctionDecl {
             visibility,
             exported,
             constant,
-            pure,
+            purity,
             parameters,
             result,
             constraints,
@@ -1434,7 +1455,7 @@ impl Wire for FunctionDecl {
         visibility.put(out)?;
         exported.put(out)?;
         constant.put(out)?;
-        pure.put(out)?;
+        purity.put(out)?;
         if out.full() {
             parameters.put(out)?;
         } else {
@@ -1480,7 +1501,7 @@ impl Wire for FunctionDecl {
             visibility: Visibility::get(input)?,
             exported: bool::get(input)?,
             constant: bool::get(input)?,
-            pure: bool::get(input)?,
+            purity: FnPurity::get(input)?,
             parameters: Vec::get(input)?,
             result: TypeExpr::get(input)?,
             constraints: Vec::get(input)?,
@@ -1527,7 +1548,7 @@ impl Wire for SignatureDecl {
             visibility,
             exported,
             constant,
-            pure,
+            purity,
             parameters,
             result,
             constraints,
@@ -1542,7 +1563,7 @@ impl Wire for SignatureDecl {
         visibility.put(out)?;
         exported.put(out)?;
         constant.put(out)?;
-        pure.put(out)?;
+        purity.put(out)?;
         parameters.put(out)?;
         result.put(out)?;
         constraints.put(out)?;
@@ -1560,7 +1581,7 @@ impl Wire for SignatureDecl {
             visibility: Visibility::get(input)?,
             exported: bool::get(input)?,
             constant: bool::get(input)?,
-            pure: bool::get(input)?,
+            purity: FnPurity::get(input)?,
             parameters: Vec::get(input)?,
             result: TypeExpr::get(input)?,
             constraints: Vec::get(input)?,
@@ -1927,13 +1948,13 @@ impl Wire for Definition {
     fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
         let Definition {
             name,
-            pure,
+            purity,
             recursion,
             parameters,
             body,
         } = self;
         name.put(out)?;
-        pure.put(out)?;
+        purity.put(out)?;
         recursion.put(out)?;
         parameters.put(out)?;
         body.put(out)
@@ -1942,7 +1963,7 @@ impl Wire for Definition {
     fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
         Ok(Definition {
             name: Ident::get(input)?,
-            pure: bool::get(input)?,
+            purity: FnPurity::get(input)?,
             recursion: Option::get(input)?,
             parameters: Vec::get(input)?,
             body: Expr::get(input)?,
@@ -2077,13 +2098,13 @@ impl Wire for InstanceDecl {
         for method in methods {
             let Definition {
                 name,
-                pure,
+                purity,
                 recursion,
                 parameters,
                 body: _,
             } = method;
             name.put(out)?;
-            pure.put(out)?;
+            purity.put(out)?;
             recursion.put(out)?;
             parameters.put(out)?;
         }
@@ -2248,6 +2269,10 @@ impl Wire for TypeExprKind {
                 out.tag("TypeExprKind", 20);
                 refined.put(out)
             }
+            Io(ty) => {
+                out.tag("TypeExprKind", 21);
+                ty.put(out)
+            }
         }
     }
 
@@ -2290,7 +2315,8 @@ impl Wire for TypeExprKind {
             }),
             19 => variant(input, |input| Ok(ConstExpr(Box::get(input)?))),
             20 => variant(input, |input| Ok(Refined(Box::get(input)?))),
-            21..=u8::MAX => Err(Invalid),
+            21 => variant(input, |input| Ok(Io(Box::get(input)?))),
+            22..=u8::MAX => Err(Invalid),
         }
     }
 }
@@ -3923,7 +3949,11 @@ mod tests {
         seen.extend(
             round_trips(
                 "pure def apply :: pure (i64 -> i64) -> i64 -> i64 = \\f value -> f value\n\
-                 class Measure<'a> { pure def size :: 'a -> i64 }\n",
+                 io def apply_io :: io (i64 -> i64) -> i64 -> i64 = \\f value -> f value\n\
+                 class Measure<'a> {\n\
+                     pure def size :: 'a -> i64\n\
+                     io def flush :: 'a -> unit\n\
+                 }\n",
                 0,
             )
             .unwrap(),
@@ -4157,7 +4187,8 @@ mod tests {
         for (name, count) in [
             ("ConstraintName", 2),
             ("Kind", 2),
-            ("TypeExprKind", 21),
+            ("TypeExprKind", 22),
+            ("FnPurity", 3),
             ("StringLiteral", 2),
             ("ExprKind", 64),
             ("IndexComponent", 3),
@@ -4487,6 +4518,29 @@ add_one 41
         ] {
             assert_ne!(interface(&text), base, "{text}");
         }
+    }
+
+    #[test]
+    fn preserves_io_contracts_and_interface_sees_them() {
+        let source = "\
+io def f :: string -> i64 = \\s -> s.length
+io def g :: io (i64 -> i64) -> i64 -> i64 = \\h x -> h x
+class Writer<'a> { io def write :: 'a -> unit }
+instance Writer<i64> { io fn write _ = () }
+";
+        assert!(round_trips(source, 0).is_some());
+        assert_ne!(
+            interface(source),
+            interface(&source.replace("io def f", "def f"))
+        );
+        assert_ne!(
+            interface(source),
+            interface(&source.replace("io (i64 -> i64)", "(i64 -> i64)"))
+        );
+        assert_ne!(
+            interface(source),
+            interface(&source.replace("io fn write", "fn write"))
+        );
     }
 
     #[test]

@@ -759,7 +759,7 @@ impl Build<'_> {
     }
     fn definition(&self, name: &str, parameters: &[&str], body: Expr) -> Definition {
         Definition {
-            pure: false,
+            purity: FnPurity::Normal,
             name: self.ident(name),
             recursion: Some(name.into()),
             parameters: parameters

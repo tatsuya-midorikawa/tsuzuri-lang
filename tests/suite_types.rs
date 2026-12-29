@@ -22,6 +22,8 @@ mod effects_alloc_conservative;
 mod effects_attributes;
 #[path = "effects_higher_order.rs"]
 mod effects_higher_order;
+#[path = "effects_io.rs"]
+mod effects_io;
 #[path = "effects_summary.rs"]
 mod effects_summary;
 #[path = "effects_terminates.rs"]

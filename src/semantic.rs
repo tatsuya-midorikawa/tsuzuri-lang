@@ -749,7 +749,7 @@ fn define_declarations(
                     declaration.visibility,
                     declaration.exported,
                     declaration.constant,
-                    declaration.pure,
+                    declaration.purity,
                     Some(declaration),
                 )
             })
@@ -761,11 +761,12 @@ fn define_declarations(
                     external.visibility,
                     external.exported,
                     false,
-                    false,
+                    FnPurity::Normal,
                     None,
                 )
             }));
-        for (declared, labels, kind, visibility, exported, constant, pure, declaration) in callables
+        for (declared, labels, kind, visibility, exported, constant, purity, declaration) in
+            callables
         {
             let qualified = format!("{name}.{}", declared.text);
             let Some(function) = checked.get(&qualified) else {
@@ -805,8 +806,10 @@ fn define_declarations(
                     function.origin.attribute_prefix(),
                     if constant {
                         "const "
-                    } else if pure {
+                    } else if purity.is_pure() {
                         "pure "
+                    } else if purity.is_io() {
+                        "io "
                     } else {
                         ""
                     },
@@ -853,7 +856,11 @@ fn define_declarations(
                         name,
                         format!(
                             "{}def {shown}.{}.{}",
-                            if method.pure { "pure " } else { "" },
+                            match method.purity {
+                                FnPurity::Pure => "pure ",
+                                FnPurity::Io => "io ",
+                                FnPurity::Normal => "",
+                            },
                             class.name.text,
                             method.name.text
                         ),
@@ -1219,8 +1226,10 @@ pub(super) fn collect_with_declarations(
                         function.origin.attribute_prefix(),
                         if declaration.constant {
                             "const "
-                        } else if declaration.pure {
+                        } else if declaration.purity.is_pure() {
                             "pure "
+                        } else if declaration.purity.is_io() {
+                            "io "
                         } else {
                             ""
                         },
@@ -1316,7 +1325,11 @@ pub(super) fn collect_with_declarations(
                     method.result.span,
                     format!(
                         "{}def {shown}.{}.{}",
-                        if method.pure { "pure " } else { "" },
+                        match method.purity {
+                            FnPurity::Pure => "pure ",
+                            FnPurity::Io => "io ",
+                            FnPurity::Normal => "",
+                        },
                         class.name.text,
                         method.name.text
                     ),
@@ -1727,6 +1740,7 @@ pub(super) fn collect_type_uses(
             | TypeExprKind::Own(inner)
             | TypeExprKind::Mut(inner)
             | TypeExprKind::Pure(inner)
+            | TypeExprKind::Io(inner)
             | TypeExprKind::Quantified(_, inner)
             | TypeExprKind::Reference(inner, _)
             | TypeExprKind::Array(inner)
@@ -2797,6 +2811,7 @@ fn type_entry(
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
         | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner)
         | TypeExprKind::Quantified(_, inner)
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Array(inner)

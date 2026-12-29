@@ -66,7 +66,7 @@ fn purity_obligations(module: &CheckedModule) -> Result<Vec<BTreeSet<String>>, D
     let mut pending = Vec::new();
     for (caller, function) in functions.iter().enumerate() {
         let mut seeds = BTreeSet::new();
-        if function.origin.pure {
+        if function.origin.purity.is_pure() {
             seeds.extend(function.type_parameters.iter().cloned());
         }
         let mut callback_values = Vec::new();
@@ -81,7 +81,7 @@ fn purity_obligations(module: &CheckedModule) -> Result<Vec<BTreeSet<String>>, D
                         .map(|(local, value)| (local.id, value)),
                 );
             }
-            if expression.ty.function_purity() == Some(true) {
+            if expression.ty.function_purity() == Some(crate::syntax::FnPurity::Pure) {
                 seeds.extend(polymorph::variables(&expression.ty));
                 match &expression.kind {
                     TypedExprKind::Lambda(lam) => {
@@ -118,7 +118,7 @@ fn purity_obligations(module: &CheckedModule) -> Result<Vec<BTreeSet<String>>, D
             }
             expressions.extend(expression.children());
         }
-        if !function.origin.pure {
+        if !function.origin.purity.is_pure() {
             seeds.extend(pure_rules::callback_variables(
                 module,
                 callback_values,
@@ -304,7 +304,7 @@ pub(in crate::check) fn collect(
                 key(declaration.name.span),
                 signature(&function.signature, types),
             );
-            let specialization_obligation = function.origin.pure
+            let specialization_obligation = function.origin.purity.is_pure()
                 && (!function.type_parameters.is_empty() || !function.constraints.is_empty());
             // Generic purity adds a specialization proof, even when the resolved ABI is unchanged.
             result.contracts.insert(

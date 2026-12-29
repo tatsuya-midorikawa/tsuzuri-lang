@@ -11,6 +11,7 @@ fn children(expression: &TypeExpr) -> Vec<&TypeExpr> {
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
         | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner)
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Array(inner)
         | TypeExprKind::ArrayView(inner)

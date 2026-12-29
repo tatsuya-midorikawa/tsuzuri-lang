@@ -207,7 +207,7 @@ impl MemberConstraint {
 
 pub(super) struct Scheme {
     pub signature: Signature,
-    pub pure: bool,
+    pub purity: FnPurity,
     pub computation_builder: bool,
     pub parameter_conventions: Vec<ParameterConvention>,
     pub region_sources: Option<RegionSources>,
@@ -229,7 +229,7 @@ impl Scheme {
             },
             parameter_conventions: Vec::new(),
             region_sources: None,
-            pure: false,
+            purity: FnPurity::Normal,
             computation_builder: false,
             explicit_parameters: 0,
             variables: Vec::new(),
@@ -251,7 +251,7 @@ impl Scheme {
             self.signature.parameters.clone(),
             self.signature.result.clone(),
             self.parameter_conventions.clone(),
-            self.pure,
+            self.purity,
         )
     }
 }
@@ -310,7 +310,7 @@ pub(super) fn map_type(ty: &Type, f: &mut impl FnMut(&Type) -> Type) -> Type {
             parameters.iter().map(|ty| map_type(ty, f)).collect(),
             map_type(result, f),
             parameters.conventions.to_vec(),
-            parameters.pure,
+            parameters.purity,
         ),
         Type::Record(id, args) if !args.is_empty() => {
             Type::Record(*id, args.iter().map(|ty| map_type(ty, f)).collect())
@@ -692,7 +692,7 @@ impl Inference {
                 parameters.iter().map(|ty| self.resolve(ty)).collect(),
                 self.resolve(result),
                 parameters.conventions.to_vec(),
-                parameters.pure,
+                parameters.purity,
             ),
             Type::Record(id, args) => {
                 Type::Record(*id, args.iter().map(|ty| self.resolve(ty)).collect())
@@ -908,8 +908,8 @@ impl Inference {
             }
             (Type::Function(a, x), Type::Function(b, y))
                 if a.is_empty() == b.is_empty()
-                    && a.pure == b.pure
-                    && (!a.pure || a.len() == b.len()) =>
+                    && a.purity == b.purity
+                    && (a.purity.is_normal() || a.len() == b.len()) =>
             {
                 for (a, b) in a.iter().zip(b.iter()) {
                     self.unify(a, b, types, span)?;
@@ -1187,7 +1187,7 @@ struct Class {
 struct MethodConventions {
     mutable: Box<[bool]>,
     reads: Box<[bool]>,
-    pure: bool,
+    purity: FnPurity,
 }
 
 pub(super) struct Classes {
@@ -1925,9 +1925,9 @@ fn operator_instance_function(
     types: &TypeContext<'_>,
 ) -> Result<FunctionDecl, Diagnostic> {
     let expected_arity = if right_ty.is_some() { 2 } else { 1 };
-    let pure = definition.pure;
+    let purity = definition.purity;
     let definition =
-        crate::parser::normalize_definition(definition.clone(), pure, false, expected_arity)?;
+        crate::parser::normalize_definition(definition.clone(), purity, false, expected_arity)?;
     if definition.parameters.len() != expected_arity {
         return Err(Diagnostic::of(
             DiagnosticKind::InstanceMethodParameterCount,
@@ -1968,7 +1968,7 @@ fn operator_instance_function(
         visibility: Visibility::Public,
         exported: false,
         constant: false,
-        pure,
+        purity,
         parameters,
         result: type_expression(output_ty, types, definition.name.span),
         constraints,
@@ -1987,8 +1987,8 @@ fn index_borrow_mut_instance_function(
     constraints: Vec<ConstraintExpr>,
     types: &TypeContext<'_>,
 ) -> Result<FunctionDecl, Diagnostic> {
-    let pure = definition.pure;
-    let definition = crate::parser::normalize_definition(definition.clone(), pure, false, 2)?;
+    let purity = definition.purity;
+    let definition = crate::parser::normalize_definition(definition.clone(), purity, false, 2)?;
     if definition.parameters.len() != 2 {
         return Err(Diagnostic::of(
             DiagnosticKind::InstanceMethodParameterCount,
@@ -2066,7 +2066,7 @@ fn index_borrow_mut_instance_function(
         visibility: Visibility::Public,
         exported: false,
         constant: false,
-        pure,
+        purity,
         parameters: vec![key_param, self_param],
         result: res_ty,
         constraints,
@@ -2083,8 +2083,8 @@ fn assign_instance_function(
     constraints: Vec<ConstraintExpr>,
     types: &TypeContext<'_>,
 ) -> Result<FunctionDecl, Diagnostic> {
-    let pure = definition.pure;
-    let definition = crate::parser::normalize_definition(definition.clone(), pure, false, 2)?;
+    let purity = definition.purity;
+    let definition = crate::parser::normalize_definition(definition.clone(), purity, false, 2)?;
     if definition.parameters.len() != 2 {
         return Err(Diagnostic::of(
             DiagnosticKind::InstanceMethodParameterCount,
@@ -2158,7 +2158,7 @@ fn assign_instance_function(
         visibility: Visibility::Public,
         exported: false,
         constant: false,
-        pure,
+        purity,
         parameters: vec![rhs_param, target_param],
         result: TypeExpr {
             span,
@@ -2225,8 +2225,8 @@ fn iterator_instance_function(
     names: &Names,
     types: &TypeContext<'_>,
 ) -> Result<FunctionDecl, Diagnostic> {
-    let pure = definition.pure;
-    let definition = crate::parser::normalize_definition(definition.clone(), pure, false, 1)?;
+    let purity = definition.purity;
+    let definition = crate::parser::normalize_definition(definition.clone(), purity, false, 1)?;
     if definition.parameters.len() != 1 {
         return Err(Diagnostic::of(
             DiagnosticKind::InstanceMethodParameterCount,
@@ -2331,7 +2331,7 @@ fn iterator_instance_function(
         visibility: Visibility::Public,
         exported: false,
         constant: false,
-        pure,
+        purity,
         parameters: vec![self_param],
         result,
         constraints,
@@ -2352,9 +2352,9 @@ fn index_instance_function(
     types: &TypeContext<'_>,
 ) -> Result<FunctionDecl, Diagnostic> {
     let expected_arity = if mutable { 3 } else { 2 };
-    let pure = definition.pure;
+    let purity = definition.purity;
     let definition =
-        crate::parser::normalize_definition(definition.clone(), pure, false, expected_arity)?;
+        crate::parser::normalize_definition(definition.clone(), purity, false, expected_arity)?;
     if definition.parameters.len() != expected_arity {
         return Err(Diagnostic::of(
             DiagnosticKind::InstanceMethodParameterCount,
@@ -2405,7 +2405,7 @@ fn index_instance_function(
     let (parameters, result) = if mutable {
         let (vname, vmut) = &definition.parameters[1];
         let mut val_ty = type_expression(output_ty, types, vname.span);
-        if pure
+        if purity.is_pure()
             && !matches!(
                 val_ty.kind,
                 TypeExprKind::Reference(..) | TypeExprKind::Mut(_)
@@ -2498,7 +2498,7 @@ fn index_instance_function(
         visibility: Visibility::Public,
         exported: false,
         constant: false,
-        pure,
+        purity,
         parameters,
         result,
         constraints,
@@ -2510,7 +2510,7 @@ fn index_instance_function(
 fn non_pure_function_arity(mut ty: &Type) -> Option<usize> {
     let mut count = 0;
     while let Type::Function(params, result) = ty {
-        if params.pure {
+        if !params.purity.is_normal() {
             break;
         }
         count += params.len();
@@ -2528,17 +2528,32 @@ fn instance_function(
     constraints: Vec<ConstraintExpr>,
     types: &TypeContext<'_>,
 ) -> Result<FunctionDecl, Diagnostic> {
-    let pure = definition.pure || conventions.is_some_and(|conventions| conventions.pure);
-    let pure_result = signature.result.function_purity() == Some(true);
+    let class_purity = conventions.map_or(FnPurity::Normal, |conventions| conventions.purity);
+    if class_purity.is_pure() && definition.purity.is_io() {
+        return Err(Diagnostic::of(
+            DiagnosticKind::ImpureOperationInPureDef,
+            "an 'io fn' instance method cannot implement a 'pure def' class method",
+            definition.name.span,
+        ));
+    }
+    let purity = if class_purity.is_pure() {
+        FnPurity::Pure
+    } else {
+        definition.purity
+    };
+    let staged_result = signature
+        .result
+        .function_purity()
+        .is_some_and(|p| !p.is_normal());
     let mut definition = crate::parser::normalize_definition(
         definition.clone(),
-        pure,
-        pure_result,
+        purity,
+        staged_result,
         signature.parameters.len(),
     )?;
     // GB48: wrap trailing parameters into a returned lambda when the method's expanded result is
     // a non-pure function type, keeping the method's parameter count aligned with `dyn` dispatch.
-    if !pure
+    if purity.is_normal()
         && definition.parameters.len() > signature.parameters.len()
         && !signature.parameters.is_empty()
     {
@@ -2581,7 +2596,9 @@ fn instance_function(
             {
                 ty.kind = TypeExprKind::Mut(inner);
             }
-            if pure && !matches!(ty.kind, TypeExprKind::Reference(..) | TypeExprKind::Mut(_)) {
+            if purity.is_pure()
+                && !matches!(ty.kind, TypeExprKind::Reference(..) | TypeExprKind::Mut(_))
+            {
                 ty = TypeExpr {
                     span: ty.span,
                     kind: TypeExprKind::Own(Box::new(ty)),
@@ -2609,7 +2626,7 @@ fn instance_function(
         visibility: Visibility::Public,
         exported: false,
         constant: false,
-        pure,
+        purity,
         parameters,
         result: type_expression(
             &substitute(
@@ -2683,10 +2700,10 @@ pub(super) fn type_expression(ty: &Type, types: &TypeContext<'_>, span: Span) ->
                     .collect(),
                 Box::new(type_expression(result, types, span)),
             );
-            if parameters.pure {
-                TypeExprKind::Pure(Box::new(TypeExpr { kind: inner, span }))
-            } else {
-                inner
+            match parameters.purity {
+                FnPurity::Pure => TypeExprKind::Pure(Box::new(TypeExpr { kind: inner, span })),
+                FnPurity::Io => TypeExprKind::Io(Box::new(TypeExpr { kind: inner, span })),
+                FnPurity::Normal => inner,
             }
         }
         // A24: an anonymous union is written as its members, which resolve to the same type again.
@@ -4321,7 +4338,7 @@ impl Checker<'_> {
                     })
                     .collect()
             }),
-            conventions.is_some_and(|conventions| conventions.pure),
+            conventions.map_or(FnPurity::Normal, |conventions| conventions.purity),
         );
         let mut substitutions = BTreeMap::from([(declaration.variable.clone(), ty.clone())]);
         for variable in variables(&signature) {
@@ -4472,7 +4489,7 @@ impl Checker<'_> {
                         parameters[count..].to_vec(),
                         (*result).clone(),
                         parameters.conventions.get(count..).unwrap_or(&[]).to_vec(),
-                        parameters.pure,
+                        parameters.purity,
                     )
                 };
                 Ok((parameters[..count].to_vec(), remaining))
@@ -4890,10 +4907,11 @@ pub(super) fn solve_members(
                     )?;
                     if let Some(signature) = &member.signature {
                         let (kind, mut actual) = checker.function(callee, member.span)?;
-                        if actual.function_purity() == Some(true)
-                            && signature.function_purity() == Some(false)
+                        if let (Some(actual_p), Some(sig_p)) =
+                            (actual.function_purity(), signature.function_purity())
+                            && actual_p < sig_p
                         {
-                            actual.set_function_purity(false);
+                            actual.set_function_purity(sig_p);
                         }
                         checker.same(&actual, signature, member.span)?;
                         let types = match kind {

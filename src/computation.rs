@@ -4285,19 +4285,19 @@ impl Checker<'_> {
             let (arguments, result) = self.call_signature(&parameters[0], 1, body.span)?;
             self.same(&arguments[0], &Type::Unit, body.span)?;
             required = result;
-            Some(callee)
+            Some((callee, parameters[0].clone()))
         } else {
             None
         };
         let result = self.implicit_sequence(&builder, &remaining, Some(&required))?;
         let mut result = typed_block(prefix, result, body.span);
-        if let Some(delay) = delay {
+        if let Some((delay, delay_param)) = delay {
             let parameter = self.bind(&ident("$implicit.unit", body.span), Type::Unit, false);
             let closure = self.checked_lambda(
                 vec![parameter],
                 result,
                 outer,
-                None,
+                Some(&delay_param),
                 body.span,
                 LambdaKind::Function,
             )?;
@@ -4378,7 +4378,8 @@ impl Checker<'_> {
             return self.expression(&block(prefix, result, body.span)?, expected);
         }
         if let ComputationStatementKind::Operation("ReturnFrom", source) = &first.kind {
-            let value = self.expression(source, None)?;
+            let value =
+                self.check_implicit_source_with_hint(builder, source, expected, false, true)?;
             let own_return_from = expected
                 .is_some_and(|expected| self.matches_own_return_from(builder, &value.ty, expected));
             let source_builder = if own_return_from {
@@ -4429,22 +4430,79 @@ impl Checker<'_> {
         expected: Option<&Type>,
     ) -> Result<TypedExpr, Diagnostic> {
         self.scopes.push(BTreeMap::new());
-        let checked =
-            self.lower_implicit_binding(lowering, body)
-                .and_then(|(local, value, expression)| {
-                    self.expression(&expression, expected)
-                        .map(|result| typed_block(vec![(local, value)], result, body.span))
-                });
+        let checked = self
+            .lower_implicit_binding(lowering, body, expected)
+            .and_then(|(local, value, expression)| {
+                self.expression(&expression, expected)
+                    .map(|result| typed_block(vec![(local, value)], result, body.span))
+            });
         self.scopes.pop();
         checked
+    }
+
+    /// A64 Phase 3: for `std::Result<_, E>` / `std::Maybe<_>`, tries checking an implicit
+    /// `let!` / `do!` / `match!` / `return!` RHS with the outer expected error/container type on
+    /// a watermark so anonymous-union error injection (`Result.map_err (\e -> e) ...`) works even
+    /// when a body mixes foreign builders (`do! io_action` alongside `let!`).
+    fn check_implicit_source_with_hint(
+        &mut self,
+        builder: &str,
+        source: &Expr,
+        expected: Option<&Type>,
+        is_do: bool,
+        is_return_from: bool,
+    ) -> Result<TypedExpr, Diagnostic> {
+        if self.names.origin(builder) == ModuleOrigin::Std
+            && matches!(builder, "Result" | "Maybe")
+            && let Some(expected_ty) = expected
+        {
+            let resolved = self.inference.resolve(expected_ty);
+            let hint = if is_return_from {
+                Some(resolved)
+            } else if let Type::Union(uid, args) = resolved {
+                let uname = &self.types.unions[uid].name;
+                if builder == "Result" && uname == "Result.Result" && args.len() == 2 {
+                    let ok_ty = if is_do {
+                        Type::Unit
+                    } else {
+                        self.inference.fresh()
+                    };
+                    Some(Type::Union(uid, vec![ok_ty, args[1].clone()].into()))
+                } else if builder == "Maybe" && uname == "Maybe.Maybe" && args.len() == 1 {
+                    let val_ty = if is_do {
+                        Type::Unit
+                    } else {
+                        self.inference.fresh()
+                    };
+                    Some(Type::Union(uid, vec![val_ty].into()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(hint) = hint {
+                let mark = self.begin_watermark();
+                self.recovering = false;
+                if let Ok(typed) = self.expression(source, Some(&hint)) {
+                    self.recovering = mark.recovering;
+                    self.commit_watermark(mark);
+                    return Ok(typed);
+                }
+                self.rollback_watermark(mark);
+            }
+        }
+        self.expression(source, None)
     }
 
     fn lower_implicit_binding(
         &mut self,
         lowering: &Lowering<'_>,
         body: &ComputationBlock,
+        expected: Option<&Type>,
     ) -> Result<(Local, TypedExpr, Expr), Diagnostic> {
         let first = &body.statements[0];
+        let is_do = matches!(first.kind, ComputationStatementKind::Do(_));
         let mut binding = match &first.kind {
             ComputationStatementKind::Let(binding, true) => binding.clone(),
             ComputationStatementKind::Do(value) => Binding {
@@ -4469,7 +4527,13 @@ impl Checker<'_> {
             },
             _ => unreachable!(),
         };
-        let value = self.expression(&binding.value, None)?;
+        let value = self.check_implicit_source_with_hint(
+            &lowering.builder.text,
+            &binding.value,
+            expected,
+            is_do,
+            false,
+        )?;
         let source_builder = self.implicit_source_builder(
             &value.ty,
             Some(&lowering.builder.text),
@@ -4613,12 +4677,12 @@ impl Checker<'_> {
         expected: Option<&Type>,
     ) -> Result<TypedExpr, Diagnostic> {
         self.scopes.push(BTreeMap::new());
-        let checked =
-            self.lower_implicit_group(lowering, group, body)
-                .and_then(|(staged, expression)| {
-                    self.expression(&expression, expected)
-                        .map(|result| typed_block(staged, result, body.span))
-                });
+        let checked = self
+            .lower_implicit_group(lowering, group, body, expected)
+            .and_then(|(staged, expression)| {
+                self.expression(&expression, expected)
+                    .map(|result| typed_block(staged, result, body.span))
+            });
         self.scopes.pop();
         checked
     }
@@ -4628,12 +4692,19 @@ impl Checker<'_> {
         lowering: &Lowering<'_>,
         group: &[Binding],
         body: &ComputationBlock,
+        expected: Option<&Type>,
     ) -> Result<StagedComputation, Diagnostic> {
         let mut staged = Vec::new();
         let mut sources = Vec::new();
         let mut source_builder = None;
         for (index, binding) in group.iter().enumerate() {
-            let value = self.expression(&binding.value, None)?;
+            let value = self.check_implicit_source_with_hint(
+                &lowering.builder.text,
+                &binding.value,
+                expected,
+                false,
+                false,
+            )?;
             if source_builder.is_none() {
                 source_builder = Some(self.implicit_source_builder(
                     &value.ty,

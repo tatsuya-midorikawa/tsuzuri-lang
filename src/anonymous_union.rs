@@ -224,11 +224,14 @@ pub(super) fn order(left: &Type, right: &Type, names: &dyn DeclarationNames) -> 
                 names,
             );
             match curried {
-                // A pure function is also a value of the function type that is not pure, so the
-                // two are members of one union only when they differ without their purity.
-                Order::Equal if parameters.pure != others.pure => Order::Purity,
-                // `pure (A -> (B -> C))` and `pure (A -> B -> C)` are two types that read alike.
-                Order::Equal if parameters.pure && parameters.len() != others.len() => {
+                // Pure, ordinary, and io function types differ only in effect level, so two of them
+                // cannot be distinct members of one anonymous union (A24, A64).
+                Order::Equal if parameters.purity != others.purity => Order::Purity,
+                // `pure (A -> (B -> C))` and `pure (A -> B -> C)` (and `io` equivalents) are two
+                // types that read alike.
+                Order::Equal
+                    if !parameters.purity.is_normal() && parameters.len() != others.len() =>
+                {
                     Order::Currying
                 }
                 decided => decided,
@@ -267,7 +270,7 @@ impl<'t> FunctionKey<'t> {
         let curried = !parameters.is_empty();
         if curried {
             while let Type::Function(more, tail) = result
-                && !more.pure
+                && more.purity.is_normal()
                 && !more.is_empty()
             {
                 chain.extend(more.iter());
@@ -444,7 +447,7 @@ pub(super) fn display(members: &[Type], names: &dyn DeclarationNames) -> String 
 /// One member as `display` writes it.
 fn member_display(member: &Type, names: &dyn DeclarationNames) -> String {
     let text = member.display_with(names);
-    if matches!(member, Type::Function(parameters, _) if !parameters.pure) {
+    if matches!(member, Type::Function(parameters, _) if parameters.purity.is_normal()) {
         format!("({text})")
     } else {
         text
@@ -1528,10 +1531,10 @@ impl Checker<'_> {
             (Type::Function(parameters, result), Type::Function(others, other_result)) => {
                 // The value's purity once it is adapted: a pure function is cast to the type
                 // that is not pure, and a closed function takes a pure type.
-                let pure = if fit == Fit::Same {
-                    parameters.pure
+                let purity = if fit == Fit::Same {
+                    parameters.purity
                 } else {
-                    others.pure
+                    others.purity
                 };
                 // One side borrows a parameter with `ref` that the other does not: the adapter
                 // of `finish_expression` (`callback_adapter`) is between two function types of
@@ -1562,8 +1565,8 @@ impl Checker<'_> {
                 // As `unify` reads two function types: the parameters that both have, then what
                 // is left of each. Only two pure functions have their parameter counts compared.
                 parameters.is_empty() == others.is_empty()
-                    && pure == others.pure
-                    && (!pure || parameters.len() == others.len())
+                    && purity == others.purity
+                    && (purity.is_normal() || parameters.len() == others.len())
                     && parameters
                         .iter()
                         .zip(others.iter())

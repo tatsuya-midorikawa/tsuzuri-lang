@@ -2609,7 +2609,7 @@ pub(super) fn reuse_pure_calls(
         .iter()
         .enumerate()
         .filter(|(_, function)| {
-            function.origin.pure
+            function.origin.purity.is_pure()
                 && function.capture_count == 0
                 && !function.is_once
                 && function.origin.cpu == 0
@@ -2726,7 +2726,7 @@ pub(super) fn reuse_pure_calls_sections(
         .iter()
         .enumerate()
         .filter(|(_, function)| {
-            function.origin.pure
+            function.origin.purity.is_pure()
                 && function.capture_count == 0
                 && !function.is_once
                 && function.origin.cpu == 0

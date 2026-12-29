@@ -54,6 +54,10 @@ pub const KIND_PAGES: &[(&str, &str)] = &[
         include_str!("explain/concrete_type_required.md"),
     ),
     (
+        "conflicting_function_effect_modifiers",
+        include_str!("explain/conflicting_function_effect_modifiers.md"),
+    ),
+    (
         "definition_parameter_count_mismatch",
         include_str!("explain/definition_parameter_count_mismatch.md"),
     ),
@@ -151,6 +155,14 @@ pub const KIND_PAGES: &[(&str, &str)] = &[
     (
         "invalid_string_escape",
         include_str!("explain/invalid_string_escape.md"),
+    ),
+    (
+        "io_call_requires_io_def",
+        include_str!("explain/io_call_requires_io_def.md"),
+    ),
+    (
+        "io_on_non_function_type",
+        include_str!("explain/io_on_non_function_type.md"),
     ),
     (
         "let_function_needs_lambda",

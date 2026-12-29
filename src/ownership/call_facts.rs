@@ -418,12 +418,14 @@ fn call_facts_inner(
 }
 
 fn callback_function_arity(ty: &Type) -> Option<usize> {
-    if ty.function_purity() == Some(true) {
+    if ty.function_purity() == Some(crate::syntax::FnPurity::Pure) {
         return None;
     }
     match ty {
         Type::Function(params, _) => Some(params.len()),
-        Type::Reference(inner, false) if inner.function_purity() != Some(true) => {
+        Type::Reference(inner, false)
+            if inner.function_purity() != Some(crate::syntax::FnPurity::Pure) =>
+        {
             match inner.as_ref() {
                 Type::Function(params, _) => Some(params.len()),
                 _ => None,
@@ -594,7 +596,7 @@ fn body_uses_callback_serially(
                 || lam.owned
                 || !lam.recursive.is_empty()
                 || matches!(expr.ty, Type::Once(_))
-                || expr.ty.function_purity() == Some(true)
+                || expr.ty.function_purity() == Some(crate::syntax::FnPurity::Pure)
             {
                 return false;
             }
@@ -2745,7 +2747,7 @@ impl SuffixTrie {
     /// no suffix of one, and has none.
     pub(in crate::ownership) fn node(&self, ty: &Type) -> Option<usize> {
         if let Type::Function(parameters, result) = ty
-            && (parameters.pure
+            && (parameters.purity.is_pure()
                 || !parameters.conventions.is_empty()
                 || parameters.types.is_empty()
                 || matches!(**result, Type::Function(..)))
@@ -3152,7 +3154,7 @@ pub(in crate::ownership) fn builtin_partial_applications(
                 std::sync::Arc::new(crate::check::FunctionParameters {
                     types: types.types[count..].to_vec(),
                     conventions: Box::default(),
-                    pure: false,
+                    purity: crate::syntax::FnPurity::Normal,
                 }),
                 last,
             );
@@ -3215,7 +3217,7 @@ pub(in crate::ownership) fn partial_results(module: &CheckedModule) -> BTreeSet<
                             std::sync::Arc::new(crate::check::FunctionParameters {
                                 types: parameters.types[1..].to_vec(),
                                 conventions: Box::default(),
-                                pure: false,
+                                purity: crate::syntax::FnPurity::Normal,
                             }),
                             result,
                         ));
@@ -3353,7 +3355,7 @@ pub(in crate::ownership) fn partial_types(ty: &Type, arity: Option<usize>) -> Ve
                 std::sync::Arc::new(crate::check::FunctionParameters {
                     types: parameters.types[applied..].to_vec(),
                     conventions: Box::default(),
-                    pure: false,
+                    purity: crate::syntax::FnPurity::Normal,
                 }),
                 result.clone(),
             )
@@ -3464,7 +3466,7 @@ pub(in crate::ownership) fn sink_type(ty: &Type) -> Type {
                 std::sync::Arc::new(crate::check::FunctionParameters {
                     types,
                     conventions: Box::default(),
-                    pure: false,
+                    purity: crate::syntax::FnPurity::Normal,
                 }),
                 std::sync::Arc::new(result),
             )
@@ -3505,7 +3507,7 @@ pub(in crate::ownership) fn owned_suffix(
                 std::sync::Arc::new(crate::check::FunctionParameters {
                     types: parameters.types[applied..].to_vec(),
                     conventions: Box::default(),
-                    pure: false,
+                    purity: crate::syntax::FnPurity::Normal,
                 }),
                 result.clone(),
             )

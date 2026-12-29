@@ -46,7 +46,7 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::syntax::{Program, SourceKind, TypeExpr, TypeExprKind, Visibility};
 
 /// The version of the key and of the encoding. Bump it whenever either changes.
-pub(crate) const SUMMARY_FORMAT: u32 = 5;
+pub(crate) const SUMMARY_FORMAT: u32 = 6;
 const MAGIC: &[u8; 8] = b"TZDEPS\0\0";
 /// The version of the compiler-shared embedded `std` summary (PB36).
 pub(crate) const STD_SUMMARY_FORMAT: u32 = 2;
@@ -1622,7 +1622,7 @@ fn def_header_name<'t>(tokens: &'t [crate::syntax::Token], text: &'t str) -> Opt
         if matches!(
             tok.kind,
             TokenKind::Private | TokenKind::Export | TokenKind::Const
-        ) || matches!(&tok.kind, TokenKind::Ident(w) if w == "pure")
+        ) || matches!(&tok.kind, TokenKind::Ident(w) if w == "pure" || w == "io")
         {
             iter.next();
         } else {

@@ -1293,7 +1293,8 @@ pub(crate) fn bind_scoped_const_params(ty: &mut TypeExpr, params: &[String], in_
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
-        | TypeExprKind::Pure(inner) => bind_scoped_const_params(inner, params, false),
+        | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner) => bind_scoped_const_params(inner, params, false),
         TypeExprKind::Tuple(items) => {
             for item in items.iter_mut() {
                 bind_scoped_const_params(item, params, in_const_pos);
@@ -2052,7 +2053,8 @@ fn collect_type_const_refs(
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
-        | TypeExprKind::Pure(inner) => {
+        | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner) => {
             collect_type_const_refs(inner, module, names, ConstPos::None, out);
         }
         TypeExprKind::Tuple(items) => {
@@ -2390,7 +2392,7 @@ pub(super) fn pre_evaluate_type_constants(
                 visibility: _,
                 exported: _,
                 constant: _,
-                pure: _,
+                purity: _,
                 parameters,
                 result,
                 constraints,
@@ -2563,7 +2565,8 @@ fn collect_type_decl_deps(
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
-        | TypeExprKind::Pure(inner) => {
+        | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner) => {
             collect_type_decl_deps(inner, module, modules, names, false, out);
         }
         TypeExprKind::Tuple(items) => {

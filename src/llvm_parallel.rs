@@ -498,7 +498,7 @@ impl FunctionEmitter<'_, '_> {
                     matches!(
                         &callback.ty,
                         Type::Function(parameters, result)
-                            if parameters.pure
+                            if parameters.purity.is_pure()
                                 && parameters.len() == arity
                                 && !parallel_type_holds_function(result, &types)
                     )

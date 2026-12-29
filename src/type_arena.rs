@@ -545,7 +545,7 @@ impl Hash for Fingerprint<'_> {
             }
             Type::Tuple(elements) => sequence(elements, state),
             Type::Function(parameters, result) => {
-                parameters.pure.hash(state);
+                parameters.purity.hash(state);
                 parameters.conventions.len().hash(state);
                 for convention in &parameters.conventions {
                     std::mem::discriminant(convention).hash(state);

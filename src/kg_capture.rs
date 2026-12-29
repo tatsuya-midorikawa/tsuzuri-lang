@@ -709,8 +709,10 @@ fn declare_module(
             if declaration.exported { "export " } else { "" },
             if declaration.constant {
                 "const "
-            } else if declaration.pure {
+            } else if declaration.purity.is_pure() {
                 "pure "
+            } else if declaration.purity.is_io() {
+                "io "
             } else {
                 ""
             },
@@ -784,7 +786,7 @@ fn declare_module(
         node.public = declaration.visibility == Visibility::Public;
         // E30/GA42: dependency `export def` declarations never emit a host symbol.
         node.export = declaration.exported && !module.origin.starts_with("dependency:");
-        node.pure = declaration.pure;
+        node.pure = declaration.purity.is_pure();
         node.function = function;
         documented(&mut node, declaration.doc.as_ref());
         builder.push(node);
@@ -845,7 +847,7 @@ fn declare_module(
         node.result = Some(docgen::type_text(&external.result));
         node.public = external.visibility == Visibility::Public;
         node.export = external.exported && !module.origin.starts_with("dependency:");
-        node.pure = external.pure;
+        node.pure = external.purity.is_pure();
         node.function = function;
         documented(&mut node, external.doc.as_ref());
         builder.push(node);
@@ -1070,7 +1072,11 @@ fn declare_module(
                 module,
                 method.name.text.clone(),
                 docgen::signature(
-                    if method.pure { "pure def" } else { "def" },
+                    match method.purity {
+                        crate::syntax::FnPurity::Pure => "pure def",
+                        crate::syntax::FnPurity::Io => "io def",
+                        crate::syntax::FnPurity::Normal => "def",
+                    },
                     &method.name.text,
                     &method.regions,
                     &method.constraints,
@@ -1095,7 +1101,7 @@ fn declare_module(
                 .collect();
             node.result = Some(docgen::type_text(&method.result));
             node.public = method.visibility == Visibility::Public;
-            node.pure = method.pure;
+            node.pure = method.purity.is_pure();
             node.default_function = builder
                 .input
                 .classes

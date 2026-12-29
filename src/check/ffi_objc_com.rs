@@ -1808,6 +1808,7 @@ fn qualify_objc_type_from(
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
         | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner)
         | TypeExprKind::Quantified(_, inner)
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Array(inner)
@@ -2156,7 +2157,7 @@ pub(in crate::check) fn declare_objc_sends(
                 },
                 exported: false,
                 constant: false,
-                pure: false,
+                purity: FnPurity::Normal,
                 parameters: parameters
                     .into_iter()
                     .enumerate()
@@ -2675,7 +2676,7 @@ pub(in crate::check) fn validate_objc_exports(
                 .iter()
                 .enumerate()
                 .map(|(idx, p)| {
-                    if imp_decl.pure
+                    if imp_decl.purity.is_pure()
                         && default_reads.get(&imp_id).and_then(|r| r.get(idx)).copied()
                             == Some(true)
                         && let Type::Reference(inner, false) = p
@@ -3962,7 +3963,7 @@ pub(in crate::check) fn declare_com_methods(
                 visibility: Visibility::Public,
                 exported: false,
                 constant: false,
-                pure: false,
+                purity: FnPurity::Normal,
                 parameters: parameters
                     .into_iter()
                     .enumerate()

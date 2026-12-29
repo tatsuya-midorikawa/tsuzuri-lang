@@ -692,6 +692,7 @@ impl TypeReferences<'_> {
             | TypeExprKind::Own(inner)
             | TypeExprKind::Mut(inner)
             | TypeExprKind::Pure(inner)
+            | TypeExprKind::Io(inner)
             | TypeExprKind::Reference(inner, _)
             | TypeExprKind::Regions(inner, _)
             | TypeExprKind::Quantified(_, inner) => self.ty(inner),

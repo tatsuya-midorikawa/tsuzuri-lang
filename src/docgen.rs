@@ -174,6 +174,7 @@ pub(crate) fn type_text(ty: &TypeExpr) -> String {
         TypeExprKind::Own(inner) => format!("own {}", type_text(inner)),
         TypeExprKind::Mut(inner) => format!("mut {}", type_text(inner)),
         TypeExprKind::Pure(inner) => format!("pure ({})", type_text(inner)),
+        TypeExprKind::Io(inner) => format!("io ({})", type_text(inner)),
         TypeExprKind::Refined(refined) => format!(
             "{{ {}: {} | {} }}",
             refined.binder.text,
@@ -529,8 +530,10 @@ fn render_declarations(program: &Program) -> String {
             if declaration.exported { "export " } else { "" },
             if declaration.constant {
                 "const "
-            } else if declaration.pure {
+            } else if declaration.purity.is_pure() {
                 "pure "
+            } else if declaration.purity.is_io() {
+                "io "
             } else {
                 ""
             },
@@ -839,7 +842,11 @@ fn render_declarations(program: &Program) -> String {
             .iter()
             .map(|method| {
                 signature(
-                    if method.pure { "pure def" } else { "def" },
+                    match method.purity {
+                        crate::syntax::FnPurity::Pure => "pure def",
+                        crate::syntax::FnPurity::Io => "io def",
+                        crate::syntax::FnPurity::Normal => "def",
+                    },
                     &method.name.text,
                     &method.regions,
                     &method.constraints,

@@ -1235,7 +1235,7 @@ pub fn objc_block_signature(
     result: &Type,
     types: &TypeContext<'_>,
 ) -> bool {
-    if parameters.pure {
+    if !parameters.purity.is_normal() {
         return false;
     }
     let valid_params = matches!(parameters.as_slice(), [Type::Unit])
@@ -1713,7 +1713,7 @@ pub fn callback(ty: &Type, types: &TypeContext<'_>) -> bool {
     let Type::Function(parameters, result) = ty else {
         return false;
     };
-    if parameters.pure {
+    if !parameters.purity.is_normal() {
         return false;
     }
     (matches!(parameters.as_slice(), [Type::Unit])

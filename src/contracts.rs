@@ -580,7 +580,8 @@ fn write_outside(
         };
         parameters.conventions.get(index) == Some(&ParameterConvention::Mut)
             || parameters.types.get(index).is_some_and(|ty| {
-                matches!(ty, Type::Reference(_, true)) || (!parameters.pure && exclusive(ty))
+                matches!(ty, Type::Reference(_, true))
+                    || (!parameters.purity.is_pure() && exclusive(ty))
             })
     };
     let mut pending = vec![condition];
@@ -802,7 +803,8 @@ fn mentions_variable(ty: &TypeExpr) -> bool {
             | TypeExprKind::Reference(inner, _)
             | TypeExprKind::Own(inner)
             | TypeExprKind::Mut(inner)
-            | TypeExprKind::Pure(inner) => pending.push(inner),
+            | TypeExprKind::Pure(inner)
+            | TypeExprKind::Io(inner) => pending.push(inner),
             TypeExprKind::FixedArray(element, length) => {
                 pending.push(element);
                 pending.push(length);
@@ -1089,7 +1091,7 @@ fn property_test(
         visibility: Visibility::Private,
         exported: false,
         constant: false,
-        pure: function.pure,
+        purity: function.purity,
         parameters: function
             .parameters
             .iter()

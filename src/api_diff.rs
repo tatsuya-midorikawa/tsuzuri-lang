@@ -1122,6 +1122,9 @@ impl<'a> Renaming<'a> {
             Pure(inner) => Pure(Box::new(
                 self.placed(|| "pure".to_owned(), |this| this.ty(inner)),
             )),
+            Io(inner) => Io(Box::new(
+                self.placed(|| "io".to_owned(), |this| this.ty(inner)),
+            )),
             Dyn(dyn_type) => {
                 let mut dyn_type = (**dyn_type).clone();
                 for class in &mut dyn_type.classes {
@@ -1522,7 +1525,8 @@ fn has_union(ty: &TypeExpr) -> bool {
         | Reference(inner, _)
         | Own(inner)
         | Mut(inner)
-        | Pure(inner) => has_union(inner),
+        | Pure(inner)
+        | Io(inner) => has_union(inner),
         FixedArray(element, length) => has_union(element) || has_union(length),
         Function(parameters, result) => parameters.iter().any(has_union) || has_union(result),
         Refined(refined) => has_union(&refined.base),
@@ -1820,7 +1824,10 @@ fn add_items(
         }
         item.exported = declaration.exported;
         item.constant = declaration.constant;
-        item.pure = declaration.pure.then_some(declaration.parameters.len());
+        item.pure = declaration
+            .purity
+            .is_pure()
+            .then_some(declaration.parameters.len());
         item.callbacks = types.iter().any(|ty| may_carry_functions(ty))
             || types
                 .iter()
@@ -1867,7 +1874,7 @@ fn add_items(
                 .iter()
                 .enumerate()
                 .map(|(index, parameter)| {
-                    (edition.borrows_parameters() || declaration.pure)
+                    (edition.borrows_parameters() || declaration.purity.is_pure())
                         && !declaration.constant
                         && !declaration.parameters.get(index).is_some_and(|p| p.mutable)
                         && !crate::check::has_explicit_parameter_regions(parameter)
@@ -2334,7 +2341,11 @@ fn add_items(
             );
             let result = signature.map_or(&method.result, |signature| &signature.result);
             function_text(
-                if method.pure { "pure def" } else { "def" },
+                match method.purity {
+                    crate::syntax::FnPurity::Pure => "pure def",
+                    crate::syntax::FnPurity::Io => "io def",
+                    crate::syntax::FnPurity::Normal => "def",
+                },
                 &method.name.text,
                 &method.regions,
                 &method.constraints,
@@ -2423,7 +2434,7 @@ fn add_items(
             .documented(declaration.doc.as_ref());
         for (method, text) in methods.into_iter().zip(texts) {
             let mut member = Member::new("method", method.name.text.clone(), text);
-            member.pure = method.pure.then_some(method.parameters.len());
+            member.pure = method.purity.is_pure().then_some(method.parameters.len());
             member.contract = effective
                 .and_then(|resolved| resolved.contracts.get(&api_key(method.name.span)))
                 .cloned();
@@ -3017,6 +3028,7 @@ fn may_carry_functions(ty: &TypeExpr) -> bool {
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
         | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner)
         | TypeExprKind::Regions(inner, _) => may_carry_functions(inner),
         TypeExprKind::FixedArray(inner, _) => may_carry_functions(inner),
         TypeExprKind::Tuple(elements) => elements.iter().any(may_carry_functions),
@@ -3133,7 +3145,8 @@ fn has_type_variable(ty: &TypeExpr, lengths: &Lengths<'_>) -> bool {
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
-        | TypeExprKind::Pure(inner) => has_type_variable(inner, lengths),
+        | TypeExprKind::Pure(inner)
+        | TypeExprKind::Io(inner) => has_type_variable(inner, lengths),
         TypeExprKind::FixedArray(inner, length) => {
             has_type_variable(inner, lengths) || lengths.parameter(length)
         }

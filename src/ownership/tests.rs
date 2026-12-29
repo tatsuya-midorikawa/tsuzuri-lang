@@ -1165,7 +1165,7 @@ def main :: unit -> i32 = \() ->
                 std::sync::Arc::new(crate::check::FunctionParameters {
                     types: parameters,
                     conventions: Box::default(),
-                    pure: false,
+                    purity: crate::syntax::FnPurity::Normal,
                 }),
                 std::sync::Arc::new(result),
             )

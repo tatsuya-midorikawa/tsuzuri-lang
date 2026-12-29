@@ -190,10 +190,10 @@ pub(crate) fn type_id_text_with(
                     .collect::<Vec<_>>()
                     .join(" -> ")
             };
-            if parameters.pure {
-                format!("pure ({text})")
-            } else {
-                text
+            match parameters.purity {
+                crate::syntax::FnPurity::Pure => format!("pure ({text})"),
+                crate::syntax::FnPurity::Io => format!("io ({text})"),
+                crate::syntax::FnPurity::Normal => text,
             }
         }
         Type::Error
@@ -289,7 +289,7 @@ mod tests {
                 std::sync::Arc::new(FunctionParameters {
                     types: parameters,
                     conventions: Box::new([]),
-                    pure: false,
+                    purity: crate::syntax::FnPurity::Normal,
                 }),
                 std::sync::Arc::new(result),
             )

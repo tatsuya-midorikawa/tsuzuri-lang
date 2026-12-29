@@ -10,7 +10,7 @@ fn opaque_input(ty: &Type, types: &TypeContext<'_>, shared: bool) -> bool {
     types.reaches_closed(
         ty,
         |part| {
-            matches!(part, Type::Function(parameters, _) if !parameters.pure)
+            matches!(part, Type::Function(parameters, _) if !parameters.purity.is_pure())
                 || matches!(part, Type::Dyn(_) | Type::Once(_))
                 || (!shared && matches!(part, Type::Reference(_, true)))
         },
@@ -480,8 +480,8 @@ fn closed_callable<'a>(
     active: &mut Vec<&'a TypedExpr>,
     bound_callbacks: Option<&mut Vec<&'a TypedExpr>>,
 ) -> Result<Option<Vec<CallTarget>>, LimitExceeded> {
-    let staged =
-        expression.ty.function_purity() == Some(true) || matches!(expression.ty, Type::Once(_));
+    let staged = expression.ty.function_purity() == Some(FnPurity::Pure)
+        || matches!(expression.ty, Type::Once(_));
     let mut pending = vec![(expression, 0usize, true, staged)];
     let mut local_aliases: BTreeMap<usize, &'a TypedExpr> = BTreeMap::new();
     let mut locals: BTreeSet<(usize, usize, bool, bool)> = BTreeSet::new();
@@ -498,7 +498,7 @@ fn closed_callable<'a>(
         }
         if !staged
             && matches!(ty, Type::Function(parameters, result)
-            if parameters.pure && result.function_purity() == Some(false))
+            if parameters.purity.is_pure() && result.function_purity().is_some_and(|p| !p.is_pure()))
         {
             return Ok(None);
         }
@@ -526,7 +526,7 @@ fn closed_callable<'a>(
                                 capture,
                                 0,
                                 false,
-                                capture.ty.function_purity() == Some(true),
+                                capture.ty.function_purity() == Some(FnPurity::Pure),
                             )
                         }),
                 );
@@ -540,7 +540,8 @@ fn closed_callable<'a>(
             K::Lambda(lam) if templates => {
                 active.push(&lam.body);
                 for capture in lam.captures.iter().filter(|capture| {
-                    capture.ty.function_purity() == Some(false) && !trusted.contains(&capture.id)
+                    capture.ty.function_purity().is_some_and(|p| !p.is_pure())
+                        && !trusted.contains(&capture.id)
                 }) {
                     if !locals.insert((capture.id, 0, false, false)) {
                         continue;
@@ -555,7 +556,8 @@ fn closed_callable<'a>(
                 }
             }
             K::Method(..) | K::TypeFunction(..) if templates => {}
-            K::Local(id) if trusted.contains(id) || value.ty.function_purity() == Some(true) => {}
+            K::Local(id)
+                if trusted.contains(id) || value.ty.function_purity() == Some(FnPurity::Pure) => {}
             K::Local(id) => {
                 if locals.insert((*id, bound, direct, staged)) {
                     let Some(value) = local_aliases.get(id).or_else(|| aliases.get(id)) else {
@@ -601,7 +603,7 @@ fn closed_callable<'a>(
                             argument,
                             0,
                             false,
-                            argument.ty.function_purity() == Some(true),
+                            argument.ty.function_purity() == Some(FnPurity::Pure),
                         ));
                     }
                 }
@@ -617,13 +619,13 @@ fn closed_callable<'a>(
                                 argument,
                                 0,
                                 false,
-                                argument.ty.function_purity() == Some(true),
+                                argument.ty.function_purity() == Some(FnPurity::Pure),
                             ));
                         }
                     }
                 }
             }
-            _ if value.ty.function_purity() == Some(true) => {}
+            _ if value.ty.function_purity() == Some(FnPurity::Pure) => {}
             _ => return Ok(None),
         }
     }
@@ -666,7 +668,7 @@ fn unproven_call_stage(mut ty: &Type, mut arguments: usize) -> bool {
         if arguments <= parameters.len() {
             return false;
         }
-        if parameters.is_empty() || result.function_purity() != Some(true) {
+        if parameters.is_empty() || result.function_purity() != Some(FnPurity::Pure) {
             return true;
         }
         arguments -= parameters.len();
@@ -711,12 +713,16 @@ impl<'a> Scanner<'a> {
                 };
             if arguments.is_none()
                 && !target.staged
-                && function.signature.result.function_purity() == Some(false)
+                && function
+                    .signature
+                    .result
+                    .function_purity()
+                    .is_some_and(|p| !p.is_pure())
             {
                 return false;
             }
             if supplied > function.signature.parameters.len()
-                && function.signature.result.function_purity() != Some(true)
+                && function.signature.result.function_purity() != Some(FnPurity::Pure)
             {
                 return false;
             }
@@ -725,7 +731,7 @@ impl<'a> Scanner<'a> {
                 .parameters
                 .iter()
                 .skip(supplied)
-                .any(|ty| ty.function_purity() == Some(false))
+                .any(|ty| ty.function_purity().is_some_and(|p| !p.is_pure()))
             {
                 return false;
             }
@@ -743,8 +749,8 @@ impl<'a> Scanner<'a> {
             return Err(LimitExceeded);
         }
         let function = &self.module.functions[id];
-        let mut effect = (io_function(function)
-            && function.name.split(".$mono.").next() == Some("run"))
+        let mut effect = (function.origin.purity.is_io()
+            || (io_function(function) && function.name.split(".$mono.").next() == Some("run")))
         .then_some((Effect::Io, function.span));
         for parameter in function.parameters.iter().take(function.capture_count) {
             if !self.module.types().stored_all(&parameter.ty, |part| {
@@ -1528,7 +1534,7 @@ fn validate_mode(module: &CheckedModule, limits: Limits, templates: bool) -> Vec
         .iter()
         .enumerate()
         .filter(|(_, function)| {
-            function.origin.pure
+            function.origin.purity.is_pure()
                 && (!templates
                     || !function.type_parameters.is_empty()
                     || !function.constraints.is_empty())
@@ -1560,7 +1566,7 @@ fn validate_mode(module: &CheckedModule, limits: Limits, templates: bool) -> Vec
                             .map(|(local, value)| (local.id, value)),
                     );
                 }
-                if expression.ty.function_purity() == Some(true) {
+                if expression.ty.function_purity() == Some(FnPurity::Pure) {
                     match &expression.kind {
                         TypedExprKind::Function(FunctionRef::User(id))
                         | TypedExprKind::Closure(id, _)
@@ -1705,6 +1711,728 @@ fn validate_mode(module: &CheckedModule, limits: Limits, templates: bool) -> Vec
     diagnostics
 }
 
+/// Whether calling a value of type `ty` with `remaining_args` arguments executes at least one
+/// `io` call stage (partial application before the stage saturates does not execute it).
+pub(super) fn call_executes_io_stage(mut ty: &Type, mut remaining_args: usize) -> bool {
+    loop {
+        while let Type::Reference(inner, false) = ty {
+            ty = inner;
+        }
+        let Type::Function(params, result) = ty else {
+            return false;
+        };
+        if remaining_args < params.len() {
+            return false;
+        }
+        if params.purity.is_io() {
+            return true;
+        }
+        remaining_args -= params.len();
+        if remaining_args == 0 {
+            return false;
+        }
+        ty = result;
+    }
+}
+
+fn is_std_sync_ce_op_name(module: &str, name: &str) -> bool {
+    matches!(module, "Result" | "Maybe")
+        && matches!(
+            name.split(".$mono.").next().unwrap_or(name),
+            "Run" | "Delay" | "Bind" | "BindReturn" | "Bind2" | "Combine" | "For" | "While"
+        )
+}
+
+fn is_std_io_thunk_expr(module: &CheckedModule, expr: &TypedExpr) -> bool {
+    let mut cur = expr;
+    while let TypedExprKind::Cast(inner) | TypedExprKind::Borrow(inner, false) = &cur.kind {
+        cur = inner;
+    }
+    match &cur.kind {
+        TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::GenericFunction(id, _) => {
+            let f = &module.functions[*id];
+            f.origin.module == ModuleOrigin::Std
+                && f.module == "IO"
+                && f.name.split(".$mono.").next() == Some("thunk")
+        }
+        _ => false,
+    }
+}
+
+fn is_std_sync_ce_expr(module: &CheckedModule, expr: &TypedExpr) -> bool {
+    let mut cur = expr;
+    while let TypedExprKind::Cast(inner) | TypedExprKind::Borrow(inner, false) = &cur.kind {
+        cur = inner;
+    }
+    match &cur.kind {
+        TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::GenericFunction(id, _) => {
+            let f = &module.functions[*id];
+            f.origin.module == ModuleOrigin::Std && is_std_sync_ce_op_name(&f.module, &f.name)
+        }
+        _ => false,
+    }
+}
+
+fn is_std_job_spawn_expr(module: &CheckedModule, expr: &TypedExpr) -> bool {
+    let mut cur = expr;
+    while let TypedExprKind::Cast(inner) | TypedExprKind::Borrow(inner, false) = &cur.kind {
+        cur = inner;
+    }
+    match &cur.kind {
+        TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::GenericFunction(id, _) => {
+            let f = &module.functions[*id];
+            f.origin.module == ModuleOrigin::Std
+                && f.module == "Job"
+                && f.name.split(".$mono.").next() == Some("spawn")
+        }
+        _ => false,
+    }
+}
+
+/// Checks during lambda type-checking (before `CheckedModule` exists) whether `body` directly
+/// executes an `io` call (ignoring nested lambdas and deferred `IO { ... }` thunks, while
+/// looking through synchronous `std::Result` / `std::Maybe` CE continuations).
+pub(super) fn expr_directly_calls_io(
+    body: &TypedExpr,
+    signatures: &[polymorph::Scheme],
+    names: &Names,
+) -> bool {
+    let io_thunk_id = names
+        .functions
+        .get("IO.thunk")
+        .filter(|_| names.origin("IO") == ModuleOrigin::Std)
+        .map(|info| info.id);
+    let sync_ce_ids: BTreeSet<usize> = ["Result", "Maybe"]
+        .into_iter()
+        .filter(|m| names.origin(m) == ModuleOrigin::Std)
+        .flat_map(|m| {
+            [
+                "Run",
+                "Delay",
+                "Bind",
+                "BindReturn",
+                "Bind2",
+                "Combine",
+                "For",
+                "While",
+            ]
+            .into_iter()
+            .filter_map(move |op| names.functions.get(&format!("{m}.{op}")).map(|i| i.id))
+        })
+        .collect();
+    let _ = signatures;
+
+    fn target_user_id(mut expr: &TypedExpr) -> Option<usize> {
+        while let TypedExprKind::Cast(inner) | TypedExprKind::Borrow(inner, false) = &expr.kind {
+            expr = inner;
+        }
+        match &expr.kind {
+            TypedExprKind::Function(FunctionRef::User(id))
+            | TypedExprKind::GenericFunction(id, _) => Some(*id),
+            _ => None,
+        }
+    }
+
+    let mut stack = vec![body];
+    while let Some(expr) = stack.pop() {
+        match &expr.kind {
+            TypedExprKind::Lambda(_) => continue,
+            TypedExprKind::Call(callee, args) => {
+                if let Some(uid) = target_user_id(callee) {
+                    if Some(uid) == io_thunk_id {
+                        continue;
+                    }
+                    if sync_ce_ids.contains(&uid) {
+                        for arg in args {
+                            if let TypedExprKind::Lambda(lam) = &arg.kind {
+                                stack.push(&lam.body);
+                            } else {
+                                stack.push(arg);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if call_executes_io_stage(&callee.ty, args.len()) {
+                    return true;
+                }
+                stack.push(callee);
+                stack.extend(args.iter());
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                if let TypedExprKind::Call(callee, partial) = &rhs.kind
+                    && under_applied(&callee.ty, partial.len())
+                {
+                    if call_executes_io_stage(&callee.ty, partial.len() + 1) {
+                        return true;
+                    }
+                    stack.push(callee);
+                    stack.extend(partial.iter());
+                    stack.push(lhs);
+                } else {
+                    if call_executes_io_stage(&rhs.ty, 1) {
+                        return true;
+                    }
+                    stack.push(lhs);
+                    stack.push(rhs);
+                }
+            }
+            _ => stack.extend(expr.children()),
+        }
+    }
+    false
+}
+
+fn io_callee_display_name(
+    module: &CheckedModule,
+    callee: &TypedExpr,
+    local_names: &BTreeMap<usize, &str>,
+) -> String {
+    let mut cur = callee;
+    while let TypedExprKind::Cast(inner)
+    | TypedExprKind::Borrow(inner, _)
+    | TypedExprKind::Dereference(inner) = &cur.kind
+    {
+        cur = inner;
+    }
+    match &cur.kind {
+        TypedExprKind::Function(FunctionRef::User(id))
+        | TypedExprKind::GenericFunction(id, _)
+        | TypedExprKind::Closure(id, _) => format_io_fn_name(&module.functions[*id]),
+        TypedExprKind::Local(id) => local_names
+            .get(id)
+            .copied()
+            .unwrap_or("<io function>")
+            .to_owned(),
+        TypedExprKind::Call(inner, _) => io_callee_display_name(module, inner, local_names),
+        _ => "<io function>".into(),
+    }
+}
+
+fn format_io_fn_name(function: &CheckedFunction) -> String {
+    let base = function
+        .name
+        .split(".$mono.")
+        .next()
+        .unwrap_or(&function.name);
+    if let Some(rest) = base.strip_prefix("$instance.")
+        && let Some((_, method)) = rest.split_once('.')
+    {
+        return method.to_owned();
+    }
+    base.to_owned()
+}
+
+fn io_boundary_error(name: &str, span: Span) -> Diagnostic {
+    Diagnostic::of(
+        DiagnosticKind::IoCallRequiresIoDef,
+        format!(
+            "cannot call io function '{name}' from a non-io function; declare the caller as 'io def' or defer the call inside 'IO {{ ... }}'"
+        ),
+        span,
+    )
+}
+
+fn function_is_direct_io_root(module: &CheckedModule, id: usize) -> bool {
+    let f = &module.functions[id];
+    if f.origin.purity.is_pure() {
+        return false;
+    }
+    f.origin.purity.is_io()
+        || module.entry == Some(id)
+        || f.name == "$entry"
+        || f.origin.test.is_some()
+        || f.origin.bench.is_some()
+        || f.is_once
+        || f.origin.is_drop_method
+        || (f.origin.module == ModuleOrigin::Std && f.module == "IO")
+}
+
+/// Phase A (pre-specialization): checks generic/constrained templates so unused templates that
+/// unconditionally call `io def` or `io (...)` values from a non-`io` boundary fail with `E1029`.
+pub(super) fn validate_io_templates(module: &CheckedModule) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for (id, function) in module.functions.iter().enumerate() {
+        if function.type_parameters.is_empty() && function.constraints.is_empty() {
+            continue;
+        }
+        let allowed = function_is_direct_io_root(module, id);
+        let mut local_names: BTreeMap<usize, &str> = function
+            .parameters
+            .iter()
+            .map(|p| (p.id, p.name.as_str()))
+            .collect();
+        check_template_io_expr(
+            module,
+            &function.body,
+            allowed,
+            &mut local_names,
+            &mut diagnostics,
+        );
+    }
+    diagnostics
+}
+
+fn check_template_io_expr<'a>(
+    module: &'a CheckedModule,
+    expr: &'a TypedExpr,
+    io_allowed: bool,
+    local_names: &mut BTreeMap<usize, &'a str>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let mut stack: Vec<(&'a TypedExpr, bool)> = vec![(expr, io_allowed)];
+    while let Some((node, allowed)) = stack.pop() {
+        match &node.kind {
+            TypedExprKind::Block { bindings, result } => {
+                for (local, _) in bindings {
+                    local_names.insert(local.id, local.name.as_str());
+                }
+                stack.push((result, allowed));
+                for (_, init) in bindings.iter().rev() {
+                    stack.push((init, allowed));
+                }
+            }
+            TypedExprKind::Lambda(lam) => {
+                for p in &lam.parameters {
+                    local_names.insert(p.id, p.name.as_str());
+                }
+                let inner_allowed = matches!(node.ty, Type::Once(_))
+                    || node.ty.function_purity() == Some(FnPurity::Io);
+                stack.push((&lam.body, inner_allowed));
+            }
+            TypedExprKind::Parallel(Builtin::RoutineScope, args) => {
+                for arg in args {
+                    if let TypedExprKind::Lambda(lam) = &arg.kind {
+                        for p in &lam.parameters {
+                            local_names.insert(p.id, p.name.as_str());
+                        }
+                        stack.push((&lam.body, allowed));
+                    } else {
+                        stack.push((arg, allowed));
+                    }
+                }
+            }
+            TypedExprKind::Call(callee, args) => {
+                if is_std_io_thunk_expr(module, callee) {
+                    // Explicit `IO { ... }` sealing boundary: body is deferred inside `IO<T>`.
+                    for arg in args {
+                        if let TypedExprKind::Lambda(lam) = &arg.kind {
+                            for p in &lam.parameters {
+                                local_names.insert(p.id, p.name.as_str());
+                            }
+                            stack.push((&lam.body, true));
+                        } else {
+                            stack.push((arg, true));
+                        }
+                    }
+                    continue;
+                }
+                if is_std_sync_ce_expr(module, callee) {
+                    for arg in args {
+                        if let TypedExprKind::Lambda(lam) = &arg.kind {
+                            for p in &lam.parameters {
+                                local_names.insert(p.id, p.name.as_str());
+                            }
+                            stack.push((&lam.body, allowed));
+                        } else {
+                            stack.push((arg, allowed));
+                        }
+                    }
+                    continue;
+                }
+                if is_std_job_spawn_expr(module, callee) {
+                    for arg in args {
+                        if let TypedExprKind::Call(inner_callee, inner_args) = &arg.kind
+                            && matches!(
+                                &inner_callee.kind,
+                                TypedExprKind::Function(FunctionRef::Builtin(inst))
+                                    if inst.builtin == Builtin::OwnedFunction
+                            )
+                        {
+                            for inner_arg in inner_args {
+                                if let TypedExprKind::Lambda(lam) = &inner_arg.kind {
+                                    for p in &lam.parameters {
+                                        local_names.insert(p.id, p.name.as_str());
+                                    }
+                                    stack.push((&lam.body, allowed));
+                                } else {
+                                    stack.push((inner_arg, allowed));
+                                }
+                            }
+                        } else {
+                            stack.push((arg, allowed));
+                        }
+                    }
+                    continue;
+                }
+                if !allowed && call_executes_io_stage(&callee.ty, args.len()) {
+                    let name = io_callee_display_name(module, callee, local_names);
+                    diagnostics.push(io_boundary_error(&name, node.span));
+                }
+                stack.push((callee, allowed));
+                for arg in args.iter().rev() {
+                    stack.push((arg, allowed));
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                if let TypedExprKind::Call(callee, partial) = &rhs.kind
+                    && under_applied(&callee.ty, partial.len())
+                {
+                    if !allowed && call_executes_io_stage(&callee.ty, partial.len() + 1) {
+                        let name = io_callee_display_name(module, callee, local_names);
+                        diagnostics.push(io_boundary_error(&name, node.span));
+                    }
+                    stack.push((callee, allowed));
+                    for arg in partial.iter().rev() {
+                        stack.push((arg, allowed));
+                    }
+                    stack.push((lhs, allowed));
+                } else {
+                    if !allowed && call_executes_io_stage(&rhs.ty, 1) {
+                        let name = io_callee_display_name(module, rhs, local_names);
+                        diagnostics.push(io_boundary_error(&name, node.span));
+                    }
+                    stack.push((rhs, allowed));
+                    stack.push((lhs, allowed));
+                }
+            }
+            _ => {
+                for child in node.children().into_iter().rev() {
+                    stack.push((child, allowed));
+                }
+            }
+        }
+    }
+}
+
+fn unwrap_closure_target(expr: &TypedExpr) -> Option<usize> {
+    let mut cur = expr;
+    while let TypedExprKind::Cast(inner) | TypedExprKind::Borrow(inner, false) = &cur.kind {
+        cur = inner;
+    }
+    match &cur.kind {
+        TypedExprKind::Closure(id, _) | TypedExprKind::Function(FunctionRef::User(id)) => Some(*id),
+        _ => None,
+    }
+}
+
+/// Phase B (post-specialization & post-closure-lowering): enforces `E1029` (`io_call_requires_io_def`)
+/// across all concrete functions, lifted closures, `IO { ... }` sealing boundaries, `Routine.scope` /
+/// `Job.spawn` closures, RAII `Drop` destructors, and effect-polymorphic class-constrained generics.
+pub(super) fn validate_io(module: &CheckedModule) -> Vec<Diagnostic> {
+    let n = module.functions.len();
+    let mut io_thunk_closures: BTreeSet<usize> = BTreeSet::new();
+    // Lifted closures that inherit `io_allowed` from their caller (sync `Result`/`Maybe` CE
+    // continuations, `Routine.scope` closures, and `Job.spawn` `Owned.function` closures).
+    let mut inherited_closures: Vec<(usize, usize)> = Vec::new();
+    for (caller_id, function) in module.functions.iter().enumerate() {
+        let mut stack = vec![&function.body];
+        while let Some(node) = stack.pop() {
+            match &node.kind {
+                TypedExprKind::Parallel(Builtin::RoutineScope, args) => {
+                    for arg in args {
+                        if let Some(cid) = unwrap_closure_target(arg) {
+                            inherited_closures.push((cid, caller_id));
+                        }
+                        stack.push(arg);
+                    }
+                }
+                TypedExprKind::Call(callee, args) => {
+                    if is_std_io_thunk_expr(module, callee) {
+                        for arg in args {
+                            if let Some(cid) = unwrap_closure_target(arg) {
+                                io_thunk_closures.insert(cid);
+                            }
+                        }
+                    } else if is_std_sync_ce_expr(module, callee) {
+                        for arg in args {
+                            if let Some(cid) = unwrap_closure_target(arg) {
+                                inherited_closures.push((cid, caller_id));
+                            }
+                        }
+                    } else if is_std_job_spawn_expr(module, callee) {
+                        for arg in args {
+                            if let TypedExprKind::Call(inner_callee, inner_args) = &arg.kind
+                                && matches!(
+                                    &inner_callee.kind,
+                                    TypedExprKind::Function(FunctionRef::Builtin(inst))
+                                        if inst.builtin == Builtin::OwnedFunction
+                                )
+                            {
+                                for inner_arg in inner_args {
+                                    if let Some(cid) = unwrap_closure_target(inner_arg) {
+                                        inherited_closures.push((cid, caller_id));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    stack.push(callee);
+                    stack.extend(args.iter());
+                }
+                _ => stack.extend(node.children()),
+            }
+        }
+    }
+
+    // Compute `io_permitted[id]` via fixed point over inherited closures.
+    let mut io_permitted = vec![false; n];
+    for (id, slot) in io_permitted.iter_mut().enumerate() {
+        *slot = function_is_direct_io_root(module, id) || io_thunk_closures.contains(&id);
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &(cid, caller_id) in &inherited_closures {
+            if io_permitted[caller_id]
+                && !io_permitted[cid]
+                && !module.functions[cid].origin.purity.is_pure()
+            {
+                io_permitted[cid] = true;
+                changed = true;
+            }
+        }
+    }
+
+    // Compute `requires_io[id]` (with witness callee name) via fixed point across
+    // effect-polymorphic generic specializations (`ByteRead`/`ByteWrite` + `BufIo`).
+    let mut requires_io: Vec<Option<String>> = vec![None; n];
+    for (id, function) in module.functions.iter().enumerate() {
+        if function.origin.purity.is_io() {
+            requires_io[id] = Some(format_io_fn_name(function));
+        }
+    }
+    let mut sync_ce_children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &(cid, caller_id) in &inherited_closures {
+        sync_ce_children.entry(caller_id).or_default().push(cid);
+    }
+    // Helper: resolve saturated direct call target `(target_id, total_supplied)` through local aliases.
+    fn resolve_direct_call<'a>(
+        callee: &'a TypedExpr,
+        arg_count: usize,
+        aliases: &BTreeMap<usize, &'a TypedExpr>,
+        module: &CheckedModule,
+    ) -> Option<(usize, usize)> {
+        let mut cur = callee;
+        let mut extra = arg_count;
+        let mut depth = 0;
+        loop {
+            depth += 1;
+            if depth > 32 {
+                return None;
+            }
+            match &cur.kind {
+                TypedExprKind::Cast(inner)
+                | TypedExprKind::Borrow(inner, _)
+                | TypedExprKind::Dereference(inner) => cur = inner,
+                TypedExprKind::Local(id) => {
+                    cur = aliases.get(id)?;
+                }
+                TypedExprKind::Function(FunctionRef::User(id)) => {
+                    return (extra >= module.functions[*id].signature.parameters.len())
+                        .then_some((*id, extra));
+                }
+                TypedExprKind::Closure(id, caps) => {
+                    let total = extra + caps.len();
+                    return (total >= module.functions[*id].signature.parameters.len())
+                        .then_some((*id, total));
+                }
+                TypedExprKind::Call(inner, partial) if under_applied(&inner.ty, partial.len()) => {
+                    extra += partial.len();
+                    cur = inner;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    // Collect direct calls from each effect-polymorphic function (and its sync CE closures).
+    let mut poly_edges: Vec<(usize, usize)> = Vec::new();
+    let mut is_poly_scope = vec![false; n];
+    for (id, f) in module.functions.iter().enumerate() {
+        if f.origin.effect_polymorphic {
+            is_poly_scope[id] = true;
+        }
+    }
+    changed = true;
+    while changed {
+        changed = false;
+        for &(cid, caller_id) in &inherited_closures {
+            if is_poly_scope[caller_id] && !is_poly_scope[cid] {
+                is_poly_scope[cid] = true;
+                changed = true;
+            }
+        }
+    }
+    for (id, function) in module.functions.iter().enumerate() {
+        if !is_poly_scope[id] {
+            continue;
+        }
+        let mut aliases: BTreeMap<usize, &TypedExpr> = BTreeMap::new();
+        let mut stack = vec![&function.body];
+        while let Some(node) = stack.pop() {
+            match &node.kind {
+                TypedExprKind::Block { bindings, result } => {
+                    for (local, init) in bindings {
+                        if !local.mutable {
+                            aliases.insert(local.id, init);
+                        }
+                    }
+                    stack.push(result);
+                    for (_, init) in bindings.iter().rev() {
+                        stack.push(init);
+                    }
+                }
+                TypedExprKind::Call(callee, args) => {
+                    if is_std_io_thunk_expr(module, callee) {
+                        continue;
+                    }
+                    if let Some((target_id, _)) =
+                        resolve_direct_call(callee, args.len(), &aliases, module)
+                    {
+                        poly_edges.push((id, target_id));
+                    }
+                    stack.push(callee);
+                    for arg in args.iter().rev() {
+                        stack.push(arg);
+                    }
+                }
+                TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                    if let TypedExprKind::Call(callee, partial) = &rhs.kind
+                        && under_applied(&callee.ty, partial.len())
+                    {
+                        if let Some((target_id, _)) =
+                            resolve_direct_call(callee, partial.len() + 1, &aliases, module)
+                        {
+                            poly_edges.push((id, target_id));
+                        }
+                        stack.push(callee);
+                        for arg in partial.iter().rev() {
+                            stack.push(arg);
+                        }
+                        stack.push(lhs);
+                    } else {
+                        if let Some((target_id, _)) = resolve_direct_call(rhs, 1, &aliases, module)
+                        {
+                            poly_edges.push((id, target_id));
+                        }
+                        stack.push(rhs);
+                        stack.push(lhs);
+                    }
+                }
+                _ => {
+                    for child in node.children().into_iter().rev() {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        if let Some(children) = sync_ce_children.get(&id) {
+            for &cid in children {
+                poly_edges.push((id, cid));
+            }
+        }
+    }
+
+    changed = true;
+    while changed {
+        changed = false;
+        for &(from, to) in &poly_edges {
+            if requires_io[from].is_none()
+                && let Some(witness) = requires_io[to].clone()
+            {
+                requires_io[from] = Some(witness);
+                changed = true;
+            }
+        }
+    }
+
+    // Finally, verify every non-`io_permitted`, non-`effect_polymorphic` function body!
+    let mut diagnostics = Vec::new();
+    for (id, function) in module.functions.iter().enumerate() {
+        if io_permitted[id] || is_poly_scope[id] {
+            continue;
+        }
+        let mut local_names: BTreeMap<usize, &str> = function
+            .parameters
+            .iter()
+            .map(|p| (p.id, p.name.as_str()))
+            .collect();
+        let mut aliases: BTreeMap<usize, &TypedExpr> = BTreeMap::new();
+        let mut stack = vec![&function.body];
+        while let Some(node) = stack.pop() {
+            match &node.kind {
+                TypedExprKind::Block { bindings, result } => {
+                    for (local, init) in bindings {
+                        local_names.insert(local.id, local.name.as_str());
+                        if !local.mutable {
+                            aliases.insert(local.id, init);
+                        }
+                    }
+                    stack.push(result);
+                    for (_, init) in bindings.iter().rev() {
+                        stack.push(init);
+                    }
+                }
+                TypedExprKind::Call(callee, args) => {
+                    if is_std_io_thunk_expr(module, callee) {
+                        continue;
+                    }
+                    let direct_io = resolve_direct_call(callee, args.len(), &aliases, module)
+                        .and_then(|(tid, _)| requires_io[tid].as_deref());
+                    if let Some(witness) = direct_io {
+                        diagnostics.push(io_boundary_error(witness, node.span));
+                    } else if call_executes_io_stage(&callee.ty, args.len()) {
+                        let name = io_callee_display_name(module, callee, &local_names);
+                        diagnostics.push(io_boundary_error(&name, node.span));
+                    }
+                    stack.push(callee);
+                    for arg in args.iter().rev() {
+                        stack.push(arg);
+                    }
+                }
+                TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                    if let TypedExprKind::Call(callee, partial) = &rhs.kind
+                        && under_applied(&callee.ty, partial.len())
+                    {
+                        let direct_io =
+                            resolve_direct_call(callee, partial.len() + 1, &aliases, module)
+                                .and_then(|(tid, _)| requires_io[tid].as_deref());
+                        if let Some(witness) = direct_io {
+                            diagnostics.push(io_boundary_error(witness, node.span));
+                        } else if call_executes_io_stage(&callee.ty, partial.len() + 1) {
+                            let name = io_callee_display_name(module, callee, &local_names);
+                            diagnostics.push(io_boundary_error(&name, node.span));
+                        }
+                        stack.push(callee);
+                        for arg in partial.iter().rev() {
+                            stack.push(arg);
+                        }
+                        stack.push(lhs);
+                    } else {
+                        let direct_io = resolve_direct_call(rhs, 1, &aliases, module)
+                            .and_then(|(tid, _)| requires_io[tid].as_deref());
+                        if let Some(witness) = direct_io {
+                            diagnostics.push(io_boundary_error(witness, node.span));
+                        } else if call_executes_io_stage(&rhs.ty, 1) {
+                            let name = io_callee_display_name(module, rhs, &local_names);
+                            diagnostics.push(io_boundary_error(&name, node.span));
+                        }
+                        stack.push(rhs);
+                        stack.push(lhs);
+                    }
+                }
+                _ => {
+                    for child in node.children().into_iter().rev() {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+    }
+    diagnostics
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1770,7 +2498,7 @@ mod tests {
             .find(|function| function.name == "f")
             .unwrap()
             .origin
-            .pure = true;
+            .purity = FnPurity::Pure;
         for limits in [
             Limits {
                 functions: 0,

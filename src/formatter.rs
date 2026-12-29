@@ -1221,6 +1221,12 @@ fn spacing(
     {
         return "";
     }
+    if current.kind == LeftParen
+        && hints.prefixes.contains(&previous.span.start)
+        && matches!(&previous.kind, Ident(name) if name == "pure" || name == "io")
+    {
+        return " ";
+    }
     if matches!(current.kind, LeftParen | LeftBracket | LeftList)
         && ((previous_generic && previous.kind == Greater)
             || matches!(
@@ -1350,6 +1356,7 @@ impl Canonical {
                 | TypeExprKind::Own(..)
                 | TypeExprKind::Mut(..)
                 | TypeExprKind::Pure(..)
+                | TypeExprKind::Io(..)
         ) {
             self.hints.prefixes.insert(ty.span.start);
         }
@@ -1379,6 +1386,7 @@ impl Canonical {
             | TypeExprKind::Own(inner)
             | TypeExprKind::Mut(inner)
             | TypeExprKind::Pure(inner)
+            | TypeExprKind::Io(inner)
             | TypeExprKind::Reference(inner, _) => self.ty(inner),
             TypeExprKind::Tuple(elements) => {
                 for element in elements {

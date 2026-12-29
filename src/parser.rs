@@ -181,7 +181,8 @@ fn objc_self_free(ty: &TypeExpr) -> Result<(), Diagnostic> {
             | TypeExprKind::Reference(inner, _)
             | TypeExprKind::Own(inner)
             | TypeExprKind::Mut(inner)
-            | TypeExprKind::Pure(inner) => pending.push(inner),
+            | TypeExprKind::Pure(inner)
+            | TypeExprKind::Io(inner) => pending.push(inner),
             TypeExprKind::FixedArray(element, length) => {
                 pending.push(element);
                 pending.push(length);
@@ -352,18 +353,19 @@ fn unit_lambda_body(expression: Expr) -> Expr {
 
 pub(crate) fn normalize_definition(
     mut definition: Definition,
-    pure: bool,
-    pure_result: bool,
+    purity: FnPurity,
+    staged_result: bool,
     arity: usize,
 ) -> Result<Definition, Diagnostic> {
-    while (!(pure || pure_result) || definition.parameters.len() < arity)
+    while ((purity.is_normal() && !staged_result) || definition.parameters.len() < arity)
         && let ExprKind::Lambda(parameters, body) = definition.body.kind
     {
         definition.parameters.extend(parameters);
         definition.body = *body;
     }
     // Eta expansion would move prefix computations and traps to a later application.
-    if pure && !definition.parameters.is_empty() && definition.parameters.len() < arity {
+    if purity.is_pure() && !definition.parameters.is_empty() && definition.parameters.len() < arity
+    {
         return Err(Diagnostic::of(
             DiagnosticKind::PureImplementationPartialParameters,
             "a pure implementation must bind every parameter of its declared call stage; bind the remaining parameters or declare a parenthesized factory result",
@@ -845,14 +847,11 @@ impl Parser<'_> {
                             .tokens
                             .get(self.position + 2)
                             .is_some_and(|token| token.kind == TokenKind::Def))
-                    || (self.tokens.get(self.position + 1).is_some_and(
-                        |token| matches!(&token.kind, TokenKind::Ident(name) if name == "pure"),
-                    ) && self
-                        .tokens
-                        .get(self.position + 2)
-                        .is_some_and(|token| token.kind == TokenKind::Def))
+                    || (self
+                        .effect_modifier_len_before(self.position + 1, |k| *k == TokenKind::Def)
+                        > 0)
             }
-            _ => self.pure_function_ahead(),
+            _ => self.effect_function_ahead(),
         }
     }
 
@@ -909,7 +908,7 @@ impl Parser<'_> {
         let mut definition_group = None;
         // Whether the group of the last `def rec` signature is a `const def rec` (D11).
         let mut constant_group = false;
-        let mut pure_group = false;
+        let mut purity_group = FnPurity::Normal;
         // The `@cfg` predicates of the declaration that began each group (E32): a declaration of
         // the other kind between two members of a group leaves them as they are.
         let mut signature_cfg: Vec<CfgPredicate> = Vec::new();
@@ -1142,10 +1141,15 @@ impl Parser<'_> {
                 }
                 if let Some(&(kind, span)) = codegen.first() {
                     let after_export = self.position + usize::from(self.at(&TokenKind::Export));
-                    let modifier = self.tokens.get(after_export).is_some_and(|token| {
-                        token.kind == TokenKind::Const
-                            || matches!(&token.kind, TokenKind::Ident(name) if name == "pure")
-                    });
+                    let modifier = if self
+                        .tokens
+                        .get(after_export)
+                        .is_some_and(|token| token.kind == TokenKind::Const)
+                    {
+                        1
+                    } else {
+                        self.effect_modifier_len_before(after_export, |k| *k == TokenKind::Def)
+                    };
                     if self
                         .tokens
                         .get(after_export)
@@ -1163,7 +1167,7 @@ impl Parser<'_> {
                     if self.literal_attribute_ahead()
                         || !self
                             .tokens
-                            .get(after_export + usize::from(modifier))
+                            .get(after_export + modifier)
                             .is_some_and(|token| token.kind == TokenKind::Def)
                     {
                         return Err(Self::misplaced_codegen_attribute(kind, span));
@@ -1171,10 +1175,15 @@ impl Parser<'_> {
                 }
                 if let Some(&(kind, span)) = effects.first() {
                     let after_export = self.position + usize::from(self.at(&TokenKind::Export));
-                    let modifier = self.tokens.get(after_export).is_some_and(|token| {
-                        token.kind == TokenKind::Const
-                            || matches!(&token.kind, TokenKind::Ident(name) if name == "pure")
-                    });
+                    let modifier = if self
+                        .tokens
+                        .get(after_export)
+                        .is_some_and(|token| token.kind == TokenKind::Const)
+                    {
+                        1
+                    } else {
+                        self.effect_modifier_len_before(after_export, |k| *k == TokenKind::Def)
+                    };
                     if self
                         .tokens
                         .get(after_export)
@@ -1191,7 +1200,7 @@ impl Parser<'_> {
                     }
                     if !self
                         .tokens
-                        .get(after_export + usize::from(modifier))
+                        .get(after_export + modifier)
                         .is_some_and(|token| token.kind == TokenKind::Def)
                     {
                         return Err(Diagnostic::of(
@@ -1231,12 +1240,8 @@ impl Parser<'_> {
                         .tokens
                         .get(cpu_definition)
                         .is_some_and(|token| token.kind == TokenKind::Def)
-                    && !(self.tokens.get(cpu_definition).is_some_and(
-                        |token| matches!(&token.kind, TokenKind::Ident(name) if name == "pure"),
-                    ) && self
-                        .tokens
-                        .get(cpu_definition + 1)
-                        .is_some_and(|token| token.kind == TokenKind::Def))
+                    && self.effect_modifier_len_before(cpu_definition, |k| *k == TokenKind::Def)
+                        == 0
                 {
                     return Err(self.error_of(
                         DiagnosticKind::MisplacedCpuAttribute,
@@ -1752,16 +1757,15 @@ impl Parser<'_> {
                         return Err(self.misplaced_cfg_here("a member of a class"));
                     }
                     let column = self.column(self.current().span);
-                    let pure = self.pure_function_ahead();
-                    if pure { self.position += 1; }
+                    let purity = self.parse_effect_modifiers_before(|k| *k == TokenKind::Def)?;
                     if self.eat(&TokenKind::Def) {
                         let method = self.member_ident()?;
                         self.type_colon("'::' before the method type")?;
-                        let mut signature = self.signature(method.clone(), false, column, pure)?;
+                        let mut signature = self.signature(method.clone(), false, column, purity)?;
                         signature.doc = method_doc;
                         if self.eat(&TokenKind::Equal) {
                             let body = if self.at(&TokenKind::Backslash) { self.explicit_lambda()? } else { self.body_expression()? };
-                            defaults.push(Definition { name: method, pure, recursion: None, parameters: Vec::new(), body });
+                            defaults.push(Definition { name: method, purity, recursion: None, parameters: Vec::new(), body });
                         }
                         methods.push(signature);
                     } else {
@@ -1900,9 +1904,9 @@ impl Parser<'_> {
                 let recursion = recursive.then(|| name.text.clone());
                 definition_group = recursion.clone();
                 defined_names.insert(name.text.clone());
-                definitions.push(Definition { name, pure: false, recursion, parameters: Vec::new(), body });
+                definitions.push(Definition { name, purity: FnPurity::Normal, recursion, parameters: Vec::new(), body });
                 self.eat(&TokenKind::Semicolon);
-            } else if self.at(&TokenKind::Fn) || self.at(&TokenKind::Def) || self.at(&TokenKind::Export) || self.at(&TokenKind::And) || self.constant_function_ahead() || self.pure_function_ahead() {
+            } else if self.at(&TokenKind::Fn) || self.at(&TokenKind::Def) || self.at(&TokenKind::Export) || self.at(&TokenKind::And) || self.constant_function_ahead() || self.effect_function_ahead() {
                 let export = self.current().span;
                 let exported = self.eat(&TokenKind::Export);
                 if exported && self.at(&TokenKind::Extern) { return Err(Diagnostic::of(DiagnosticKind::ExportOnExternDeclaration, "extern declarations cannot be exported", export)); }
@@ -1914,14 +1918,19 @@ impl Parser<'_> {
                 if constant && !self.at(&TokenKind::Def) {
                     return Err(Self::misplaced_const(constant_span));
                 }
-                let pure = self.pure_function_ahead();
-                if pure {
-                    self.position += 1;
-                }
+                let mut purity = self.parse_effect_modifiers_before(|k| *k == TokenKind::Def)?;
                 let declaration = self.eat(&TokenKind::Def);
                 let continuation = self.eat(&TokenKind::And);
                 if !declaration && !continuation {
                     self.expect(&TokenKind::Fn, "'def', 'fn', 'record', or 'union'")?;
+                }
+                let explicit_continuation_purity = if continuation {
+                    self.parse_and_continuation_purity()?
+                } else {
+                    None
+                };
+                if let Some(explicit) = explicit_continuation_purity {
+                    purity = explicit;
                 }
                 let recursive = !continuation && self.eat(&TokenKind::Rec);
                 let name = self.function_name()?;
@@ -1986,14 +1995,19 @@ impl Parser<'_> {
                     let type_parameters = self.function_type_parameters()?;
                     let regions = if self.at(&TokenKind::LeftBrace) { self.region_list()? } else { Vec::new() };
                     self.type_colon("'::' after the declaration name")?;
-                    let mut signature = self.signature(name.clone(), exported, column, if continuation { pure_group } else { pure })?;
+                    let sig_purity = if continuation {
+                        explicit_continuation_purity.unwrap_or(purity_group)
+                    } else {
+                        purity
+                    };
+                    let mut signature = self.signature(name.clone(), exported, column, sig_purity)?;
                     signature.doc = doc;
                     signature.regions = regions;
                     signature.recursion = recursion.clone();
                     signature.visibility = visibility;
                     signature.constant = if continuation { constant_group } else { constant };
                     constant_group = signature.constant;
-                    pure_group = signature.pure;
+                    purity_group = signature.purity;
                     if !conditional && (signatures.contains_key(&name.text) || plain_extern(&program, &name.text).is_some()) {
                         let first = signatures
                             .get(&name.text)
@@ -2029,7 +2043,7 @@ impl Parser<'_> {
                         };
                         definition_group = recursion.clone();
                         definition_cfg = predicates.clone();
-                        let definition = Definition { name: name.clone(), pure, recursion, parameters: Vec::new(), body };
+                        let definition = Definition { name: name.clone(), purity: signature.purity, recursion, parameters: Vec::new(), body };
                         if conditional {
                             conditional_definition = Some(definition);
                         } else {
@@ -2108,7 +2122,7 @@ impl Parser<'_> {
                     visibility: Visibility::Public,
                     exported,
                     constant: false,
-                    pure: false,
+                    purity: FnPurity::Normal,
                     parameters,
                     result,
                     constraints: Vec::new(),
@@ -2181,7 +2195,7 @@ impl Parser<'_> {
                 signature_group = None;
                 definition_group = None;
                 constant_group = false;
-                pure_group = false;
+                purity_group = FnPurity::Normal;
                 signature_cfg.clear();
                 definition_cfg.clear();
             } else if program.entry.is_some() {
@@ -2343,7 +2357,7 @@ impl Parser<'_> {
         let mut function = Self::define(signature, type_parameters, definition)?;
         // A non-pure, non-const definition whose body still starts with a lambda deferred its
         // extra parameter count check until type aliases are expanded (GB48).
-        let deferred = !function.pure
+        let deferred = function.purity.is_normal()
             && !function.constant
             && matches!(&function.body.kind, ExprKind::Lambda(..));
         // The lines of a lambda that the function returns (a later call stage of a `pure def`)
@@ -2459,7 +2473,7 @@ impl Parser<'_> {
         if !self.eat(&TokenKind::Private) {
             return Ok(Visibility::Public);
         }
-        if self.pure_function_ahead() {
+        if self.effect_function_ahead() {
             return Ok(Visibility::Private);
         }
         let next = self.current();
@@ -2499,12 +2513,107 @@ impl Parser<'_> {
                 .is_some_and(|token| token.kind == TokenKind::Def)
     }
 
-    fn pure_function_ahead(&self) -> bool {
-        matches!(&self.current().kind, TokenKind::Ident(name) if name == "pure")
+    fn is_effect_modifier_at(&self, index: usize) -> Option<FnPurity> {
+        match self.tokens.get(index).map(|token| &token.kind) {
+            Some(TokenKind::Ident(name)) if name == "pure" => Some(FnPurity::Pure),
+            Some(TokenKind::Ident(name)) if name == "io" => Some(FnPurity::Io),
+            _ => None,
+        }
+    }
+
+    fn effect_modifier_len_before(
+        &self,
+        index: usize,
+        is_target: impl Fn(&TokenKind) -> bool,
+    ) -> usize {
+        let Some(first) = self.is_effect_modifier_at(index) else {
+            return 0;
+        };
+        if self
+            .tokens
+            .get(index + 1)
+            .is_some_and(|token| is_target(&token.kind))
+        {
+            return 1;
+        }
+        if let Some(second) = self.is_effect_modifier_at(index + 1)
+            && first != second
             && self
                 .tokens
-                .get(self.position + 1)
-                .is_some_and(|token| token.kind == TokenKind::Def)
+                .get(index + 2)
+                .is_some_and(|token| is_target(&token.kind))
+        {
+            return 2;
+        }
+        0
+    }
+
+    fn effect_function_ahead(&self) -> bool {
+        self.effect_modifier_len_before(self.position, |kind| *kind == TokenKind::Def) > 0
+    }
+
+    fn parse_effect_modifiers_before(
+        &mut self,
+        is_target: impl Fn(&TokenKind) -> bool,
+    ) -> Result<FnPurity, Diagnostic> {
+        match self.effect_modifier_len_before(self.position, is_target) {
+            0 => Ok(FnPurity::Normal),
+            1 => {
+                let purity = self.is_effect_modifier_at(self.position).unwrap();
+                self.position += 1;
+                Ok(purity)
+            }
+            2 => {
+                let span = self.tokens[self.position]
+                    .span
+                    .through(self.tokens[self.position + 1].span);
+                Err(Diagnostic::of(
+                    DiagnosticKind::ConflictingFunctionEffectModifiers,
+                    "cannot combine 'pure' and 'io' on the same function",
+                    span,
+                ))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn continuation_name_typed_at(&self, index: usize) -> bool {
+        self.tokens
+            .get(index)
+            .is_some_and(|token| matches!(token.kind, TokenKind::Ident(_)))
+            && self.tokens.get(index + 1).is_some_and(|next| {
+                matches!(
+                    next.kind,
+                    TokenKind::DoubleColon
+                        | TokenKind::Colon
+                        | TokenKind::Less
+                        | TokenKind::LeftBrace
+                )
+            })
+    }
+
+    fn parse_and_continuation_purity(&mut self) -> Result<Option<FnPurity>, Diagnostic> {
+        let Some(first) = self.is_effect_modifier_at(self.position) else {
+            return Ok(None);
+        };
+        if let Some(second) = self.is_effect_modifier_at(self.position + 1)
+            && first != second
+            && self.continuation_name_typed_at(self.position + 2)
+        {
+            let span = self.tokens[self.position]
+                .span
+                .through(self.tokens[self.position + 1].span);
+            return Err(Diagnostic::of(
+                DiagnosticKind::ConflictingFunctionEffectModifiers,
+                "cannot combine 'pure' and 'io' on the same function",
+                span,
+            ));
+        }
+        if self.continuation_name_typed_at(self.position + 1) {
+            self.position += 1;
+            return Ok(Some(first));
+        }
+        Ok(None)
     }
 
     fn misplaced_const(span: Span) -> Diagnostic {
@@ -4241,14 +4350,8 @@ impl Parser<'_> {
     }
 
     fn instance_method(&mut self) -> Result<Definition, Diagnostic> {
-        let pure = matches!(&self.current().kind, TokenKind::Ident(name) if name == "pure")
-            && self
-                .tokens
-                .get(self.position + 1)
-                .is_some_and(|token| matches!(token.kind, TokenKind::Fn | TokenKind::Let));
-        if pure {
-            self.position += 1;
-        }
+        let purity = self
+            .parse_effect_modifiers_before(|kind| matches!(kind, TokenKind::Fn | TokenKind::Let))?;
         let anonymous = self.eat(&TokenKind::Let);
         if !anonymous {
             self.expect(&TokenKind::Fn, "a 'fn' or 'let' method definition, or '}'")?;
@@ -4256,7 +4359,7 @@ impl Parser<'_> {
         let recursive = self.eat(&TokenKind::Rec);
         let name = self.member_ident()?;
         let mut definition = self.definition(name.clone(), false)?;
-        definition.pure = pure;
+        definition.purity = purity;
         definition.recursion = recursive.then_some(name.text);
         if anonymous
             && (!definition.parameters.is_empty()
@@ -4330,7 +4433,7 @@ impl Parser<'_> {
         name: Ident,
         exported: bool,
         column: usize,
-        pure: bool,
+        purity: FnPurity,
     ) -> Result<SignatureDecl, Diagnostic> {
         let mut constraints = self.constraints()?;
         let ty = self.type_expr()?;
@@ -4338,7 +4441,7 @@ impl Parser<'_> {
             TypeExprKind::Function(parameters, result) => (parameters, *result),
             _ => (Vec::new(), ty),
         };
-        while !pure
+        while purity.is_normal()
             && !parameters.is_empty()
             && matches!(&result.kind, TypeExprKind::Function(parameters, _) if !parameters.is_empty())
         {
@@ -4459,7 +4562,7 @@ impl Parser<'_> {
             visibility: Visibility::Public,
             exported,
             constant: false,
-            pure,
+            purity,
             parameters,
             result,
             constraints,
@@ -4516,7 +4619,7 @@ impl Parser<'_> {
             body?
         };
         Ok(Definition {
-            pure: false,
+            purity: FnPurity::Normal,
             name,
             recursion: None,
             parameters,
@@ -4542,15 +4645,18 @@ impl Parser<'_> {
             definition.body = unit_lambda_body(definition.body);
             unwrapped_unit = leading_lambdas(&definition.body) < before;
         }
-        let pure_result = matches!(signature.result.kind, TypeExprKind::Pure(_));
+        let staged_result = matches!(
+            signature.result.kind,
+            TypeExprKind::Pure(_) | TypeExprKind::Io(_)
+        );
         let mut definition = normalize_definition(
             definition,
-            signature.pure,
-            pure_result,
+            signature.purity,
+            staged_result,
             signature.parameters.len(),
         )?;
         if signature.parameters.len() < definition.parameters.len() {
-            if !signature.pure
+            if signature.purity.is_normal()
                 && !signature.constant
                 && !unwrapped_unit
                 && maybe_type_alias(&signature.result)
@@ -4591,9 +4697,17 @@ impl Parser<'_> {
             signature.result
         } else {
             let span = remaining[0].span.through(signature.result.span);
-            TypeExpr {
+            let fn_ty = TypeExpr {
                 kind: TypeExprKind::Function(remaining, Box::new(signature.result)),
                 span,
+            };
+            if signature.purity.is_io() {
+                TypeExpr {
+                    kind: TypeExprKind::Io(Box::new(fn_ty)),
+                    span,
+                }
+            } else {
+                fn_ty
             }
         };
         Ok(FunctionDecl {
@@ -4605,7 +4719,7 @@ impl Parser<'_> {
             visibility: signature.visibility,
             exported: signature.exported,
             constant: signature.constant,
-            pure: signature.pure,
+            purity: signature.purity,
             parameters: definition
                 .parameters
                 .into_iter()
@@ -4863,14 +4977,29 @@ impl Parser<'_> {
             self.reference_type(start)?
         } else if self.eat(&TokenKind::Ref) {
             self.reference_type(start)?
-        } else if matches!(&self.current().kind, TokenKind::Ident(name) if name == "pure")
+        } else if matches!(&self.current().kind, TokenKind::Ident(name) if name == "pure" || name == "io")
             && self
                 .tokens
                 .get(self.position + 1)
                 .is_some_and(|token| token.kind == TokenKind::LeftParen)
         {
+            let is_io = matches!(&self.current().kind, TokenKind::Ident(name) if name == "io");
             self.position += 1;
-            TypeExprKind::Pure(Box::new(self.type_primary()?))
+            let inner = Box::new(self.type_primary()?);
+            if (is_io && matches!(inner.kind, TypeExprKind::Pure(_)))
+                || (!is_io && matches!(inner.kind, TypeExprKind::Io(_)))
+            {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ConflictingFunctionEffectModifiers,
+                    "cannot combine 'pure' and 'io' on the same function type",
+                    start.through(inner.span),
+                ));
+            }
+            if is_io {
+                TypeExprKind::Io(inner)
+            } else {
+                TypeExprKind::Pure(inner)
+            }
         } else if self.eat(&TokenKind::Mut) {
             TypeExprKind::Mut(Box::new(self.type_primary()?))
         } else if matches!(&self.current().kind, TokenKind::Ident(name) if name == "own")
@@ -8599,7 +8728,7 @@ impl Parser<'_> {
         }
         self.type_colon("'::' after the extern name")?;
         let outer = std::mem::replace(&mut self.extern_signature, true);
-        let signature = self.signature(name, false, column, false);
+        let signature = self.signature(name, false, column, FnPurity::Normal);
         self.extern_signature = outer;
         let mut signature = signature?;
         if view && let Some(link) = &link {

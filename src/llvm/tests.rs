@@ -1457,16 +1457,21 @@ export def run_all :: i64 -> i64 = \\n -> neg_new n + neg_cap n + neg_cap_flat n
                 .unwrap();
             Type::Union(id, members.into())
         };
-        let function = |types: Vec<Type>, conventions: &[ParameterConvention], pure, result| {
-            Type::Function(
-                std::sync::Arc::new(FunctionParameters {
-                    types,
-                    conventions: conventions.into(),
-                    pure,
-                }),
-                std::sync::Arc::new(result),
-            )
-        };
+        let function =
+            |types: Vec<Type>, conventions: &[ParameterConvention], pure: bool, result| {
+                Type::Function(
+                    std::sync::Arc::new(FunctionParameters {
+                        types,
+                        conventions: conventions.into(),
+                        purity: if pure {
+                            crate::syntax::FnPurity::Pure
+                        } else {
+                            crate::syntax::FnPurity::Normal
+                        },
+                    }),
+                    std::sync::Arc::new(result),
+                )
+            };
         let mut leaves = vec![
             Type::I64,
             Type::Integer(64, false),

@@ -286,7 +286,7 @@ pub(super) fn declare_soa_methods(
                         visibility,
                         exported: false,
                         constant: false,
-                        pure: false,
+                        purity: FnPurity::Normal,
                         parameters,
                         result: polymorph::type_expression(&result, &types, reg.span),
                         constraints,
