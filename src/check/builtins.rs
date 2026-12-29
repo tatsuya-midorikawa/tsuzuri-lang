@@ -197,6 +197,8 @@ impl Builtin {
         Self::ArrayUpdate,
         Self::ArraySwap,
         Self::ArrayWrite,
+        Self::ArrayReplaceIn,
+        Self::ArrayTryReplaceIn,
         Self::ArrayBlit,
         Self::ArrayFill,
         Self::ArrayCopyWithin,
@@ -820,6 +822,8 @@ impl Builtin {
             Self::ArrayUpdate => "Array.update",
             Self::ArraySwap => "Array.swap",
             Self::ArrayWrite => "Array.write",
+            Self::ArrayReplaceIn => "Array.replace_in",
+            Self::ArrayTryReplaceIn => "Array.try_replace_in",
             Self::ArrayBlit => "Array.__blit",
             Self::ArrayFill => "Array.__fill",
             Self::ArrayCopyWithin => "Array.__copy_within",
@@ -2340,6 +2344,8 @@ impl Builtin {
                 )
             }
             Self::ArrayWrite
+            | Self::ArrayReplaceIn
+            | Self::ArrayTryReplaceIn
             | Self::ArraySwapIn
             | Self::ArraySplitAtMut
             | Self::ArrayAtMut
@@ -2349,6 +2355,18 @@ impl Builtin {
                     Self::ArrayWrite => (
                         vec![Concrete(Type::I64), a(), view()],
                         Concrete(Type::Unit),
+                        Vec::new(),
+                    ),
+                    Self::ArrayReplaceIn => {
+                        (vec![Concrete(Type::I64), a(), view()], a(), Vec::new())
+                    }
+                    Self::ArrayTryReplaceIn => (
+                        vec![Concrete(Type::I64), a(), view()],
+                        BuiltinType::Std {
+                            module: "Result",
+                            name: "Result",
+                            args: vec![a(), a()],
+                        },
                         Vec::new(),
                     ),
                     Self::ArraySwapIn => (

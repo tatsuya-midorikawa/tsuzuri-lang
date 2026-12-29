@@ -1951,6 +1951,7 @@ impl Scan {
                 if simd_access(module, callee, arguments.len()).is_some()
                     || bytes_access(module, callee, arguments.len()).is_some()
                     || vec_at_access(module, callee, arguments.len()).is_some()
+                    || array_replace_in_access(module, callee, arguments.len())
                     || vec_capacity_call(module, callee, arguments.len()).is_some()
                 {
                     self.indexes = true;
@@ -1966,7 +1967,13 @@ impl Scan {
                 }
             }
             TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
-                if vec_capacity_call(module, callee, 1) == Some(Builtin::VecWithCapacity) {
+                if vec_capacity_call(module, callee, 1) == Some(Builtin::VecWithCapacity)
+                    || matches!(
+                        &callee.kind,
+                        TypedExprKind::Call(inner, args)
+                            if args.len() == 2 && array_replace_in_access(module, inner, 3)
+                    )
+                {
                     self.indexes = true;
                 }
                 if matches!(argument.kind, TypedExprKind::Local(_))
@@ -2700,6 +2707,16 @@ pub(crate) fn vec_at_access<'a>(
     (instance.builtin == Builtin::VecAt)
         .then(|| instance.types.first())
         .flatten()
+}
+
+/// Whether `callee` with `count` arguments is a full call of `Array.replace_in` (3 arguments:
+/// index, replacement value, exclusive slice), directly or through its `$builtin` wrapper (C25).
+pub(crate) fn array_replace_in_access(
+    module: &CheckedModule,
+    callee: &TypedExpr,
+    count: usize,
+) -> bool {
+    count == 3 && crate::kg::sites::called_builtin(module, callee) == Some(Builtin::ArrayReplaceIn)
 }
 
 /// Whether `callee` with `count` supplied arguments calls `Vec.with_cap`, `Vec.reserve`,

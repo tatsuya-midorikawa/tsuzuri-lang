@@ -4151,6 +4151,121 @@ def run_fused :: unit -> BindRetOnly.Box<i64> = \() -> BindRetOnly {
 }
 
 #[test]
+fn pw30_must_consume_dispose_builder_and_try_replace_in_integration() {
+    use std::process::Command;
+    use tsuzuri::driver::{BuildOptions, Emit, OptLevel, Project, Target};
+
+    // Verifies A63 (@must_consume) + B18 (.tc Dispose use!) + C25 (Array.try_replace_in) together:
+    // 1. A concrete .tc builder with Dispose consumes a @must_consume handle across ok & error paths.
+    // 2. A builder whose Dispose fails to consume the @must_consume handle is rejected with E1012.
+    // 3. Inside a computation using use! Dispose, Array.try_replace_in replaces a non-Copy element
+    //    and returns Result.Error without dropping on out-of-bounds.
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-pw30-cross-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let linear_res = "\
+@must_consume
+record LinearTx { id: i64 }
+
+def open :: own i64 -> Result<LinearTx, i64> = \\id ->
+    if id < 0 then Result.Error (-1) else Result.Ok (LinearTx { id: id })
+
+def commit :: own LinearTx -> Result<i64, i64> = \\tx ->
+    let LinearTx { id } = tx
+    Result.Ok id
+";
+    let linear_builder = "\
+def Bind :: own Result<LinearRes.LinearTx, i64> -> own (LinearRes.LinearTx -> Result<'b, i64>) -> Result<'b, i64> = \\source next ->
+    match source with
+    | Result.Ok v -> next v
+    | Result.Error e -> Result.Error e
+
+def Return :: own 'a -> Result<'a, i64> = \\v -> Result.Ok v
+
+def Dispose :: own LinearRes.LinearTx -> own (ref LinearRes.LinearTx -> Result<i64, i64>) -> Result<i64, i64> = \\tx body ->
+    let body_res = body (ref tx)
+    let close_res = LinearRes.commit tx
+    match (body_res, close_res) with
+    | (Result.Ok v, Result.Ok cid) -> Result.Ok (v + cid)
+    | (Result.Error e, _) -> Result.Error e
+    | (_, Result.Error e) -> Result.Error e
+";
+    let main_src = "\
+def run_ok :: own i64 -> i64 = \\seed ->
+    let r = LinearBuilder {
+        use! tx = LinearRes.open seed
+        let mut items = [\"alpha\", \"beta\"]
+        let old = match Array.try_replace_in 1 \"gamma\" (ref mut items) with
+            | Result.Ok prev -> prev.length
+            | Result.Error rejected -> rejected.length * 100
+        let oob = match Array.try_replace_in 9 \"delta\" (ref mut items) with
+            | Result.Ok prev -> prev.length * 100
+            | Result.Error rejected -> rejected.length
+        return tx.id * 100 + old * 10 + oob + items[1].length
+    }
+    match r with
+    | Result.Ok n -> n
+    | Result.Error e -> e
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts (str (run_ok 7))
+    0
+";
+    std::fs::write(dir.join("LinearRes.tz"), linear_res).unwrap();
+    std::fs::write(dir.join("LinearBuilder.tc"), linear_builder).unwrap();
+    std::fs::write(dir.join("Main.tz"), main_src).unwrap();
+
+    let project = Project::load(&dir.join("Main.tz")).unwrap();
+    let checked = project.analyze().unwrap();
+    let exe = dir.join("pw30-cross-exe");
+    let opts = BuildOptions {
+        target: Target::Native,
+        emit: Emit::Executable,
+        optimization: OptLevel::O0,
+        allocator: llvm::Allocator::Counting,
+        ..BuildOptions::default()
+    };
+    tsuzuri::driver::build(&checked, &project, &exe, opts).unwrap();
+    let out = Command::new(&exe).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    // tx.id(7)*100 + old("beta"=4)*10 + oob("delta"=5) = 745; + commit(7) = 752; + items[1]("gamma"=5) = 757
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "757");
+
+    // Negative check: if Dispose drops @must_consume tx without consuming it, E1012 is reported.
+    let bad_builder = "\
+def Bind :: own Result<LinearRes.LinearTx, i64> -> own (LinearRes.LinearTx -> Result<'b, i64>) -> Result<'b, i64> = \\source next ->
+    match source with
+    | Result.Ok v -> next v
+    | Result.Error e -> Result.Error e
+
+def Return :: own 'a -> Result<'a, i64> = \\v -> Result.Ok v
+
+def Dispose :: own LinearRes.LinearTx -> own (ref LinearRes.LinearTx -> Result<i64, i64>) -> Result<i64, i64> = \\tx body ->
+    body (ref tx)
+";
+    std::fs::write(dir.join("LinearBuilder.tc"), bad_builder).unwrap();
+    let bad_project = Project::load(&dir.join("Main.tz")).unwrap();
+    let diag = bad_project
+        .analyze()
+        .expect_err("unconsumed @must_consume in Dispose must fail");
+    assert_eq!(diag.code, "E1012", "unexpected diagnostic: {diag:#?}");
+    assert_eq!(
+        diag.kind,
+        Some("must_consume_value_dropped"),
+        "unexpected diagnostic kind: {diag:#?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn b18_round2_tuple_owned_call_over_apply_and_bind_return_dispose_fallback() {
     use tsuzuri::driver::Project;
     // 1. Over-application on a tuple-taking Owned.Function returning a function:

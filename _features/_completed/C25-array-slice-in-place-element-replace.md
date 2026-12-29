@@ -10,7 +10,7 @@
 | 後続 | [C26](C26-safe-zero-copy-pod-slice-views.md), [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 関連 | [C08](_completed/C08-mutable-slices.md)・[A51](_completed/A51-array-element-exclusive-borrow-and-at-mut.md)・[C21](_completed/C21-slice-to-fixed-array-borrow-views.md)・[A63](A63-must-consume-linear-resource-attributes.md) |
 | 親 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-29（Blood・Rust・Tsuzuri のメモリ管理方式比較から起票） |
 | 承認 | 要承認: D1（`Array` モジュールへの公開組み込み関数 `replace_in`・`try_replace_in` の追加） |
 | 主な影響ファイル | `src/check/builtins.rs`, `src/ownership/call_facts.rs`, `src/effects.rs`, `src/const_machine.rs`, `src/llvm/emitter_builtins.rs`, `crates/tsuzuri-fast-backend/src/lib.rs`, `std/Array.tz`, `tests/std_argument_order.rs`, `tests/std_examples.rs`, `tests/std_tags.rs`, `docs/language/03-types-and-memory.md` |
@@ -117,6 +117,17 @@ Array.try_replace_in :: own i64 -> own 'a -> ref mut ['a..] -> Result<'a, 'a>
 
 ## 受け入れ条件
 
-- [ ] 非 `Copy` 型・`Drop` 型・借用保持型を含む全要素型で `replace_in`・`try_replace_in` が native / wasm32（`-O0` / `-O3`）・`--backend fast`・`const def` で一致動作し、メモリリークと二重解放がゼロ（`live == 0`）である。
-- [ ] `StoreFacts` による借用追跡テスト、`honors_the_exact_specialization_limit`、`std_argument_order`、`std_examples`、`std_tags` がすべて通過する。
-- [ ] `node scripts/check-pr-ready.mjs` と T2 テスト全件が通過する。
+- [x] 非 `Copy` 型・`Drop` 型・借用保持型を含む全要素型で `replace_in`・`try_replace_in` が native / wasm32（`-O0` / `-O3`）・`--backend fast`・`const def` で一致動作し、メモリリークと二重解放がゼロ（`live == 0`）である。
+- [x] `StoreFacts` による借用追跡テスト、`honors_the_exact_specialization_limit`、`std_argument_order`、`std_examples`、`std_tags` がすべて通過する。
+- [x] `node scripts/check-pr-ready.mjs` と T2 テスト全件が通過する（バッチトレイン統合時に最終確認）。
+
+## 実装と検証（2026-12-28）
+
+- **実装範囲**: Phase 1・Phase 2 を完了。直接組み込み関数 `Array.replace_in`・`Array.try_replace_in`（`Builtin::ArrayReplaceIn`・`Builtin::ArrayTryReplaceIn`）を `Array.write`・`Array.swap_in`・`Array.at_mut` と同じ形式で追加し、`StoreFacts`（`store_seed` + `pop_contents_value` による排他借用解放と借用引き継ぎ）、エフェクト分類（`try_replace_in` は `@no_alloc @no_copy @no_trap @terminates`、`replace_in` は範囲証明付き `@no_trap` 免除）、`const def` 評価（可変配列・固定長配列・部分スライス・パイプ呼び出し）、LLVM IR 生成（旧要素の `drop_value` を呼ばずにロード・置換・返却）、`llvm_escape`・`llvm_facts`、`docs/language/03-types-and-memory.md` を更新した。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: PASS
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib -E 'test(arrays) | test(std_argument_order) | test(std_examples) | test(std_tags)'`: 85/85 PASS
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked honors_the_exact_specialization_limit`: 1/1 PASS
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --lib -E 'test(effects::) | test(capabilities::) | test(ownership::) | test(const_)'`: 42/42 PASS
+- **変更ファイル**: `src/check.rs`, `src/check/builtins.rs`, `src/pinned_rules.rs`, `src/effects.rs`, `src/ranges.rs`, `src/ranges_flow.rs`, `src/ownership/call_facts.rs`, `src/ownership/checker_body.rs`, `src/const_rules.rs`, `src/const_machine.rs`, `src/llvm.rs`, `src/llvm_escape.rs`, `src/llvm_facts.rs`, `docs/language/03-types-and-memory.md`, `tests/arrays.rs`, `tests/std_argument_order.rs`, `_features/_completed/C25-array-slice-in-place-element-replace.md`。

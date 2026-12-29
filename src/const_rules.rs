@@ -105,6 +105,9 @@ pub(super) enum Position {
     Place,
     /// An exclusive borrow (`ref mut <local-place>`) passed to a local mutating `Vec` builtin.
     MutPlace,
+    /// An exclusive slice (`ref mut <local-place>[..]` or implicit array borrow) passed to a local
+    /// mutating `Array` builtin (`Array.replace_in`, `Array.try_replace_in`) (C25).
+    MutSlice,
     /// The right-hand side of `left |> right`, which supplies one final argument to `right`.
     PipeCallee,
 }
@@ -268,6 +271,8 @@ pub(super) fn is_const_builtin(builtin: Builtin) -> bool {
             | Builtin::VecExtendSlice
             | Builtin::VecInsertSlice
             | Builtin::VecAsSlice
+            | Builtin::ArrayReplaceIn
+            | Builtin::ArrayTryReplaceIn
     )
 }
 
@@ -275,6 +280,7 @@ pub(super) fn builtin_arg_position(builtin: Builtin, index: usize) -> Position {
     use Builtin::*;
     match (builtin, index) {
         (VecPushMut, 1) | (VecExtendSlice, 1) | (VecInsertSlice, 2) => Position::MutPlace,
+        (ArrayReplaceIn, 2) | (ArrayTryReplaceIn, 2) => Position::MutSlice,
         (
             VecLength
             | VecCapacity
@@ -324,6 +330,56 @@ pub(super) fn is_mutating_vec_builtin(builtin: Builtin) -> bool {
         builtin,
         Builtin::VecPushMut | Builtin::VecExtendSlice | Builtin::VecInsertSlice
     )
+}
+
+pub(super) fn is_mutating_array_builtin(builtin: Builtin) -> bool {
+    matches!(
+        builtin,
+        Builtin::ArrayReplaceIn | Builtin::ArrayTryReplaceIn
+    )
+}
+
+pub(super) fn extract_mut_array_target(
+    mut expr: &TypedExpr,
+) -> Option<(&TypedExpr, Option<&TypedExpr>, Option<&TypedExpr>)> {
+    use TypedExprKind as K;
+    loop {
+        match &expr.kind {
+            K::Slice {
+                value,
+                start: None,
+                end: None,
+            } => match &value.kind {
+                K::Dereference(inner)
+                    if matches!(
+                        inner.kind,
+                        K::Slice { .. } | K::Borrow(_, true) | K::BorrowOperand(_)
+                    ) =>
+                {
+                    expr = inner;
+                }
+                K::Borrow(place, true) | K::BorrowOperand(place) => {
+                    return Some((place.as_ref(), None, None));
+                }
+                _ => return Some((value.as_ref(), None, None)),
+            },
+            K::Slice { value, start, end } => {
+                let place = match &value.kind {
+                    K::Dereference(inner) => match &inner.kind {
+                        K::Borrow(place, true) | K::BorrowOperand(place) => place.as_ref(),
+                        _ => value.as_ref(),
+                    },
+                    K::Borrow(place, true) | K::BorrowOperand(place) => place.as_ref(),
+                    _ => value.as_ref(),
+                };
+                return Some((place, start.as_deref(), end.as_deref()));
+            }
+            K::Borrow(place, true) | K::BorrowOperand(place) => {
+                return Some((place.as_ref(), None, None));
+            }
+            _ => return None,
+        }
+    }
 }
 
 pub(super) fn is_borrowed_vec_read_builtin(builtin: Builtin) -> bool {
@@ -530,6 +586,23 @@ pub(super) fn validate_expr(
         let span = expression.span;
         if position == Position::MutPlace {
             if let K::Borrow(place, true) = &expression.kind {
+                validate_local_place_chain(place, &mut pending)?;
+                continue;
+            }
+            return Err(failure(
+                DiagnosticKind::ConstAssignmentTarget,
+                span,
+                "a const def mutates only a 'let mut' variable or its fields and elements",
+            ));
+        }
+        if position == Position::MutSlice {
+            if let Some((place, start, end)) = extract_mut_array_target(expression) {
+                if let Some(end) = end {
+                    pending.push((end, Position::Value));
+                }
+                if let Some(start) = start {
+                    pending.push((start, Position::Value));
+                }
                 validate_local_place_chain(place, &mut pending)?;
                 continue;
             }

@@ -9865,3 +9865,139 @@ def make_bad :: own (ref F -> i64) -> i64 = \\g -> { let xs = [7i64, 8]; let v =
         assert_eq!(err.code, "E1013", "{name}: {}", err.message);
     }
 }
+
+#[test]
+fn pw30_round2_multi_target_result_as_pattern_and_piped_replace_in() {
+    // A62: returning `ref mut {p} Pair {r s}` skips all target-only slots `1..` in result check
+    // and call propagation while still checking outer reference slot `0`.
+    let multi_target_res = "\
+record Pair {r s} { first: ref {r} string, second: ref {s} string }
+def pass {p r s} :: ref mut {p} Pair {r s} -> ref mut {p} Pair {r s} = \\pair -> pair
+def main :: unit -> i32 = \\() ->
+    let a = String.repeat 2 (ref \"aa\")
+    let b = String.repeat 2 (ref \"bb\")
+    let mut pair = Pair { first: ref a, second: ref b }
+    let r = pass (ref mut pair)
+    let _ = String.len r.first + String.len r.second
+    0
+";
+    analyze_with_edition(multi_target_res, Edition::E2028)
+        .unwrap_or_else(|e| panic!("multi-target result failed: {}: {}", e.code, e.message));
+
+    // A63: `(Some _) as whole` treats `_` as a tag test leaving ownership with `whole`, while
+    // `Some _` without `as` is still rejected.
+    let tagged_as_ok = "\
+@must_consume
+record Token { id: i64 }
+def consume :: own Maybe<Token> -> i64 = \\m ->
+    match m with
+    | Maybe.Some t ->
+        let { id } = t
+        id
+    | Maybe.None -> 0
+def check :: own Maybe<Token> -> i64 = \\m ->
+    match m with
+    | (Maybe.Some _) as whole -> consume whole
+    | Maybe.None -> 0
+";
+    analyze_with_edition(tagged_as_ok, Edition::E2028)
+        .unwrap_or_else(|e| panic!("(Some _) as whole failed: {}: {}", e.code, e.message));
+
+    let tagged_no_as_err = "\
+@must_consume
+record Token { id: i64 }
+def check :: own Maybe<Token> -> i64 = \\m ->
+    match m with
+    | Maybe.Some _ -> 1
+    | Maybe.None -> 0
+";
+    let err = analyze_with_edition(tagged_no_as_err, Edition::E2028)
+        .expect_err("Some _ without as-binding must fail");
+    assert_eq!(err.code, "E1012", "{}", err.message);
+
+    // C25: `slice |> Array.replace_in idx value` gets the same @no_trap bounds exemption as
+    // `Array.replace_in idx value slice`.
+    let piped_replace = "\
+@no_trap
+def put_piped :: i64 -> i64 -> ref mut [i64..] -> i64 = \\idx value slice ->
+    if idx >= 0 && idx < slice.length then
+        slice |> Array.replace_in idx value
+    else
+        value
+";
+    analyze_with_edition(piped_replace, Edition::E2028).unwrap_or_else(|e| {
+        panic!(
+            "piped Array.replace_in @no_trap failed: {}: {}",
+            e.code, e.message
+        )
+    });
+
+    // Round 3 (A63): `(1, _) as whole` and `(Envelope { tag: 0 }) as whole` leave ownership with `whole`.
+    let tuple_rec_as_ok = "\
+@must_consume
+record Token { id: i64 }
+record Envelope { tag: i64, tok: Token }
+def consume_pair :: own (i64 * Token) -> i64 = \\p ->
+    let (n, t) = p
+    let { id } = t
+    n + id
+def consume_env :: own Envelope -> i64 = \\e ->
+    let { tag, tok } = e
+    let { id } = tok
+    tag + id
+def check_pair :: own (i64 * Token) -> i64 = \\p ->
+    match p with
+    | (1, _) as whole -> consume_pair whole
+    | whole -> consume_pair whole
+def check_env :: own Envelope -> i64 = \\e ->
+    match e with
+    | (Envelope { tag: 0 }) as whole -> consume_env whole
+    | whole -> consume_env whole
+";
+    analyze_with_edition(tuple_rec_as_ok, Edition::E2028)
+        .unwrap_or_else(|e| panic!("tuple/record as-pattern failed: {}: {}", e.code, e.message));
+
+    // Round 3 (C25): `Array.try_replace_in` on a recursive `Result<Chain, Chain>` allocates a node
+    // and must be rejected under `@no_alloc`.
+    let rec_try_replace = "\
+union Chain = End | Next of Result<Chain, Chain>
+@no_alloc
+def swap_chain :: ref mut [Chain..] -> Result<Chain, Chain> = \\s ->
+    Array.try_replace_in 0 Chain.End s
+";
+    let err = analyze_with_edition(rec_try_replace, Edition::E2028)
+        .expect_err("recursive Result<Chain, Chain> try_replace_in must fail @no_alloc");
+    assert_eq!(err.code, "E1031", "{}", err.message);
+
+    // Round 3 (C25 const eval): piped replacement validates left-hand slice bounds before RHS operands.
+    let piped_const_oob = "\
+const def bad :: bool -> i64 = \\stop ->
+    let mut xs = [1i64]
+    ref mut xs[2..3] |> Array.replace_in 0 (if stop then return 99 else 7)
+const X: i64 = bad true
+";
+    let err = analyze_with_edition(piped_const_oob, Edition::E2028)
+        .expect_err("piped OOB slice must trap in const eval before RHS early return");
+    assert_eq!(err.code, "E1026", "{}", err.message);
+
+    // Round 3 (A62): replacing a nested field on a multi-region local whose existing loans cannot
+    // be assigned to slots (e.g., an untouched sibling callback with no region annotation) must
+    // preserve the sibling callback's loan and still reject moving its borrowed source.
+    let sibling_loan = "\
+record Pair {r s} { first: ref {r} string, second: ref {s} string }
+record Holder {r s} { pair: Pair {r s}, cb: unit -> i64 }
+def run :: unit -> i64 = \\() ->
+    let a = String.repeat 2 (ref \"aa\")
+    let b = String.repeat 2 (ref \"bb\")
+    let c = String.repeat 2 (ref \"cc\")
+    let rc = ref c
+    let mut h = Holder { pair: Pair { first: ref a, second: ref b }, cb: \\() -> String.len rc }
+    h.pair = Pair { first: ref b, second: ref a }
+    let moved_c = c
+    (h.cb ()) + String.len (ref moved_c)
+run ()
+";
+    let err = analyze_with_edition(sibling_loan, Edition::E2028)
+        .expect_err("replacing h.pair must not erase sibling callback loan of c");
+    assert_eq!(err.code, "E1014", "{}", err.message);
+}

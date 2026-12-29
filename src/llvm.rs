@@ -10830,6 +10830,8 @@ fn emit_builtin(
         | Builtin::ArrayUpdate
         | Builtin::ArraySwap
         | Builtin::ArrayWrite
+        | Builtin::ArrayReplaceIn
+        | Builtin::ArrayTryReplaceIn
         | Builtin::ArrayBlit
         | Builtin::ArrayFill
         | Builtin::ArrayCopyWithin
@@ -11403,6 +11405,51 @@ fn emit_typed_builtin(
                     emitter.instruction(format!("store {element_type} %arg1, ptr {first}"));
                 }
                 "0".to_owned()
+            }
+            Builtin::ArrayReplaceIn => {
+                // C25: (index, replacement, slice) -> old_value (without dropping old_value).
+                let collection = Type::Array(Box::new(element.clone()));
+                let first = emitter.checked_element_pointer(&collection, "%arg2", "%arg0");
+                let previous = emitter.value(format!("load {element_type}, ptr {first}"));
+                emitter.instruction(format!("store {element_type} %arg1, ptr {first}"));
+                previous
+            }
+            Builtin::ArrayTryReplaceIn => {
+                // C25: (index, replacement, slice) -> Result<'a, 'a>:
+                // in bounds -> Result.Ok old_value (no drop);
+                // out of bounds -> Result.Error replacement (slice untouched, no drop).
+                let result_type = ty.after_arguments(3);
+                let Type::Union(union_id, _) = &result_type else {
+                    unreachable!("Array.try_replace_in returns Result")
+                };
+                let ok_case = emitter.module.unions[*union_id]
+                    .cases
+                    .iter()
+                    .position(|(name, _)| name == "Ok")
+                    .expect("Result.Ok exists");
+                let err_case = emitter.module.unions[*union_id]
+                    .cases
+                    .iter()
+                    .position(|(name, _)| name == "Error")
+                    .expect("Result.Error exists");
+                let length = emitter.value("extractvalue %tz.array %arg2, 1");
+                let valid = emitter.value(format!("icmp ult i64 %arg0, {length}"));
+                let in_bounds = emitter.label();
+                let out_of_bounds = emitter.label();
+                emitter.branch(&valid, &in_bounds, &out_of_bounds);
+                emitter.begin(&out_of_bounds);
+                let err_value = emitter.construct_value(
+                    &result_type,
+                    err_case,
+                    Some(("%arg1".to_owned(), element_type.clone())),
+                );
+                emitter.instruction(format!("ret {} {err_value}", emitter.ty(&result_type)));
+                emitter.begin(&in_bounds);
+                let data = emitter.value("extractvalue %tz.array %arg2, 0");
+                let first = emitter.element_pointer(element, &data, "%arg0");
+                let previous = emitter.value(format!("load {element_type}, ptr {first}"));
+                emitter.instruction(format!("store {element_type} %arg1, ptr {first}"));
+                emitter.construct_value(&result_type, ok_case, Some((previous, element_type)))
             }
             Builtin::ArrayBlit | Builtin::ArrayFill | Builtin::ArrayCopyWithin => {
                 emitter.array_bulk_write(instance.builtin, element)

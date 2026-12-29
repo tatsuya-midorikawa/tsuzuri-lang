@@ -46,6 +46,8 @@ enum Step<'a> {
     CheckIndex(&'a TypedExpr, &'a TypedExpr),
     /// Check a `Vec.at index vec` call after both arguments have been visited (PR24).
     CheckVecAt(&'a TypedExpr, &'a TypedExpr),
+    /// Check an `Array.replace_in index value slice` call after its arguments have been visited (C25).
+    CheckSliceIndex(&'a TypedExpr, &'a TypedExpr),
     /// Check that an argument expression is non-negative right after visiting it (GB90, GC85).
     CheckNonNegative(&'a TypedExpr),
     /// Check that a jumping self-tail call preserves active `p >= 0` candidates (PR69 Phase 2).
@@ -424,6 +426,17 @@ impl<'a> Walk<'a, '_> {
                 }
                 Step::CheckVecAt(vec_arg, index) => {
                     if let Some(target) = self.facts.vec_ref_target(vec_arg) {
+                        if self.proves_target(&target, index) {
+                            self.facts.proven.insert(address(index));
+                        } else if let Some((base, start)) = based(index)
+                            && let Some(counter) = self.window(&target, base, start.checked_add(1))
+                        {
+                            self.accesses.push((address(index), counter));
+                        }
+                    }
+                }
+                Step::CheckSliceIndex(slice_arg, index) => {
+                    if let Some(target) = self.facts.view_target(slice_arg) {
                         if self.proves_target(&target, index) {
                             self.facts.proven.insert(address(index));
                         } else if let Some((base, start)) = based(index)
@@ -1148,6 +1161,8 @@ impl<'a> Walk<'a, '_> {
                     self.accesses.push((address(&arguments[0]), counter));
                 } else if vec_at_access(self.module, callee, arguments.len()).is_some() {
                     stack.push(Step::CheckVecAt(&arguments[1], &arguments[0]));
+                } else if array_replace_in_access(self.module, callee, arguments.len()) {
+                    stack.push(Step::CheckSliceIndex(&arguments[2], &arguments[0]));
                 }
                 if self.allow_params && self.self_tail.is_some_and(|plan| plan.is_jump(expression))
                 {
@@ -1248,11 +1263,24 @@ impl<'a> Walk<'a, '_> {
                 {
                     stack.push(Step::CheckSelfTail(expression));
                 }
-                stack.push(Step::Visit(callee));
-                if vec_capacity_call(self.module, callee, 1) == Some(Builtin::VecWithCapacity) {
-                    stack.push(Step::CheckNonNegative(argument));
+                if let TypedExprKind::Call(inner, args) = &callee.kind
+                    && args.len() == 2
+                    && array_replace_in_access(self.module, inner, 3)
+                {
+                    // Left-first evaluation order: `argument` (the slice) runs before `callee`'s
+                    // arguments (`idx`, `value`), and the bounds check runs after all operands.
+                    stack.push(Step::CheckSliceIndex(argument, &args[0]));
+                    stack.push(Step::Visit(&args[1]));
+                    stack.push(Step::Visit(&args[0]));
+                    stack.push(Step::Visit(inner));
+                    stack.push(Step::Visit(argument));
+                } else {
+                    stack.push(Step::Visit(callee));
+                    if vec_capacity_call(self.module, callee, 1) == Some(Builtin::VecWithCapacity) {
+                        stack.push(Step::CheckNonNegative(argument));
+                    }
+                    stack.push(Step::Visit(argument));
                 }
-                stack.push(Step::Visit(argument));
                 if self
                     .site_recorder
                     .as_ref()

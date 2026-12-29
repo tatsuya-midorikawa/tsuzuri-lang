@@ -246,7 +246,13 @@ pub(super) fn staying_array_locals(body: &TypedExpr, module: &CheckedModule) -> 
                 pending.push((callee, true));
                 let in_place_target = matches!(
                     crate::kg::sites::called_builtin(module, callee),
-                    Some(Builtin::ArrayWrite | Builtin::ArraySwap | Builtin::ArraySwapIn)
+                    Some(
+                        Builtin::ArrayWrite
+                            | Builtin::ArrayReplaceIn
+                            | Builtin::ArrayTryReplaceIn
+                            | Builtin::ArraySwap
+                            | Builtin::ArraySwapIn,
+                    )
                 );
                 let last = arguments.len().saturating_sub(1);
                 for (index, argument) in arguments.iter().enumerate() {
@@ -267,7 +273,13 @@ pub(super) fn staying_array_locals(body: &TypedExpr, module: &CheckedModule) -> 
                 let in_place_target = match &rhs.kind {
                     TypedExprKind::Call(callee, _) => matches!(
                         crate::kg::sites::called_builtin(module, callee),
-                        Some(Builtin::ArrayWrite | Builtin::ArraySwap | Builtin::ArraySwapIn)
+                        Some(
+                            Builtin::ArrayWrite
+                                | Builtin::ArrayReplaceIn
+                                | Builtin::ArrayTryReplaceIn
+                                | Builtin::ArraySwap
+                                | Builtin::ArraySwapIn,
+                        )
                     ),
                     _ => false,
                 };
