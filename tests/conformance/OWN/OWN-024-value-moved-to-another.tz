@@ -1,7 +1,7 @@
 record Ticket { id: i64 }
 
 instance Drop<Ticket> {
-    fn drop value = do! IO.puts ("drop " + str value.id)
+    fn drop value = IO.puts ("drop " + str value.id)
 }
 
 def consume :: own Ticket -> unit = \t -> ()
@@ -9,7 +9,7 @@ def consume :: own Ticket -> unit = \t -> ()
 def main :: unit -> i32 = \() ->
     let t = Ticket { id: 7 }
     consume t
-    do! IO.puts "after"
+    IO.puts "after"
     0
 
 // rule: OWN-024

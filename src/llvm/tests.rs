@@ -2204,7 +2204,7 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
     }
 
     /// A program with lambdas and strings, for the tests of PB22.
-    const PB22_SOURCE: &str = "def run :: i64u -> i64u = \\seed ->\n    let offset = seed % 7\n    let add = \\value -> value + offset\n    add (add seed)\n\ndef main :: unit -> i32 = \\() ->\n    let text = \"n\" + str (run 5i64u)\n    do! IO.puts text\n    0\n";
+    const PB22_SOURCE: &str = "def run :: i64u -> i64u = \\seed ->\n    let offset = seed % 7\n    let add = \\value -> value + offset\n    add (add seed)\n\ndef main :: unit -> i32 = \\() ->\n    let text = \"n\" + str (run 5i64u)\n    IO.puts text\n    0\n";
 
     fn names(ir: &str) -> Option<crate::runtime_cache::RuntimeSymbols> {
         Some(crate::runtime_cache::RuntimeSymbols::collect(ir))
@@ -2504,7 +2504,7 @@ def dead_two :: string -> string = \\s ->
 ";
         let main_source = "\
 def main :: unit -> i32 = \\() ->
-    do! IO.puts (str (Lib.compute 4))
+    IO.puts (str (Lib.compute 4))
     0
 
 export def entry_val :: i64 -> i64 = \\n -> Lib.compute n

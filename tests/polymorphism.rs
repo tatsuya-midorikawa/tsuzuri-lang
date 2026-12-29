@@ -324,7 +324,7 @@ def main :: unit -> i32 = \\() ->
     let source = \"a source text that is longer than the inline buffer\"
     let line = Line { source: ref source, text: strdup (ref source) }
     let same = line == tidy line
-    do! IO.puts $\"{same}\"
+    IO.puts $\"{same}\"
     0
 ";
     let err = tsuzuri::analyze_with_edition(main_src, tsuzuri::syntax::Edition::E2028)
@@ -432,7 +432,7 @@ export def unaffected :: i64 -> i64 = \\n ->
         rounds = rounds + 1
     if same && counted && replaced then sum.name.length * 100 + entry.count * 10 + rounds else 0
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $\"{unaffected 123}\"
+    IO.puts $\"{unaffected 123}\"
     0
 ";
     let dir = std::env::temp_dir().join(format!(
@@ -473,7 +473,7 @@ def main :: unit -> i32 = \\() ->
         );
     }
     let unaffected_test = unaffected.replace(
-        "def main :: unit -> i32 = \\() ->\n    do! IO.puts $\"{unaffected 123}\"\n    0",
+        "def main :: unit -> i32 = \\() ->\n    IO.puts $\"{unaffected 123}\"\n    0",
         "test \"unaffected 123 is 623\" = assert (unaffected 123 == 623)",
     );
     std::fs::write(dir.join("Main.tz"), unaffected_test).unwrap();
@@ -1601,7 +1601,7 @@ fn a_text_read_in_pieces_is_merged_as_a_whole() {
     std::fs::write(
         directory.join("Main.tz"),
         format!(
-            "private def total :: i64u -> i64u = \\seed ->\n    let mut sum = 0i64u\n{}\n    sum\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (str (total 7i64u))\n    0\n",
+            "private def total :: i64u -> i64u = \\seed ->\n    let mut sum = 0i64u\n{}\n    sum\n\ndef main :: unit -> i32 = \\() ->\n    IO.puts (str (total 7i64u))\n    0\n",
             sum.join("\n")
         ),
     )
@@ -1655,7 +1655,7 @@ instance (Copy<'p>, Display<'p>) => Display<Ranking<'p>> {
         out
 }
 def main :: unit -> i32 = \() ->
-    do! IO.puts $"{Ranking { names: [|10, 20|] }}"
+    IO.puts $"{Ranking { names: [|10, 20|] }}"
     0
 "#,
     );
@@ -1746,7 +1746,7 @@ def rec depth<'p, const N: i64> :: Copy<'p> => own 'p -> i64 = \x ->
 and deeper<'p, const N: i64> :: Copy<'p> => own 'p -> i64 = \x ->
     depth::<Nest<'p>, (N - 1)> (Nest { inner: x, tag: true })
 def main :: unit -> i32 = \() ->
-    do! IO.puts (depth::<bool, 3> true)
+    IO.puts (depth::<bool, 3> true)
     0
 "#,
     );
@@ -1830,7 +1830,7 @@ instance Eq<Palette> {
 }
 def main :: unit -> i32 = \() ->
     let a = Palette { colours: [1, 2] }
-    do! IO.puts $"{a == a}"
+    IO.puts $"{a == a}"
     0
 "#,
     );
@@ -1846,7 +1846,7 @@ instance Eq<Tree> {
 }
 def main :: unit -> i32 = \() ->
     let a = Node [Leaf 1, Node [Leaf 2]]
-    do! IO.puts $"{a == a}"
+    IO.puts $"{a == a}"
     0
 "#,
     );
@@ -1980,7 +1980,7 @@ instance Display<Note> {
             r#"record Note { v: i64 }
 instance Display<Note> {
     fn rec display x =
-        let _ = IO.puts (deref x)
+        let _ = IO { IO.puts (deref x) }
         "n"
 }
 "#,

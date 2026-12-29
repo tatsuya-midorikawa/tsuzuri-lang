@@ -2,7 +2,7 @@
 /// so that `tests/effects_alloc_conservative.rs` compares the effect rule with their IR too. The
 /// program only has to build; `main` runs none of it.
 
-export def io_actions :: i64 -> i64 = \_n ->
+export io def io_actions :: i64 -> i64 = \_n ->
     let _a = Array.random_choice [1, 2, 3]
     let _b = Array.random_choices 2 [1, 2, 3]
     let _c = Array.random_sample 2 [1, 2, 3]
@@ -59,11 +59,11 @@ export def io_actions :: i64 -> i64 = \_n ->
     let _an = IO.try_eprint 1
     let _ao = IO.try_eputs 1
     let _ap = IO.puts 1
-    let _aq = IO.Combine (IO.puts 1) (IO.Return 2)
-    let _ar = IO.For [1, 2] (\x -> IO.puts x)
+    let _aq = IO.Combine (IO { IO.puts 1 }) (IO.Return 2)
+    let _ar = IO.For [1, 2] (\x -> IO { IO.puts x })
     let _as = IO.MergeSources (IO.Return 1) (IO.Return 2)
     let _at = IO.ReturnFrom (IO.Return 1)
-    let _au = IO.While (\() -> false) (IO.puts 1)
+    let _au = IO.While (\() -> false) (IO { IO.puts 1 })
     let _av = IO.Using (\k -> k 1) (\x -> IO.Return (x + 1))
     let _av2 = IO.Bind (IO.Zero()) (\() -> IO.Return 1)
     let _zs = ZString.of "hi"
@@ -276,14 +276,14 @@ export def json_values :: i64 -> i64 = \_n ->
             | Result.Error _ -> 0)
     | Result.Error _ -> 0
 
-export def sockets :: i64 -> i64 = \_n ->
+export io def sockets :: i64 -> i64 = \_n ->
     match Net.parse_address "127.0.0.1:0" with
     | Maybe.Some address ->
         let _c = Net.with_listener address (\listener -> Net.with_accepted listener Maybe.None (\stream ->
             let wrapped = BufIo.tcp_with_timeout (Maybe.Some 100) stream
             let _t = BufIo.tcp_timeout wrapped
             let _s = BufIo.tcp_stream wrapped
-            IO.Return 1))
+            1))
         1
     | Maybe.None -> 0
 

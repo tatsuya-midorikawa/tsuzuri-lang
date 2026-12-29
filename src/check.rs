@@ -5317,6 +5317,7 @@ mod intern;
 /// notes of diagnostics that point at the signature.
 #[derive(Clone, Default)]
 struct DeclaredFunction {
+    module: String,
     name: String,
     parameters: Vec<Span>,
     /// Whether the function is a partial active recognizer whose declared result resolves to
@@ -8474,6 +8475,7 @@ fn check_modules_collect(
             continue;
         }
         names.declared[id] = DeclaredFunction {
+            module: module.clone(),
             name: function.name.text.clone(),
             parameters: function
                 .parameters

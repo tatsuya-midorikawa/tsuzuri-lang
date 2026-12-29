@@ -5234,7 +5234,7 @@ def alpha :: own i64 -> i64 = \\n -> {
 def gamma :: own i64 -> own i64 -> i64 = \\a b -> a
 
 def main :: own unit -> i32 = \\() ->
-    do! IO.write_line (alpha 1 + gamma 2 3)
+    IO.write_line (alpha 1 + gamma 2 3)
     0
 ";
     // Compare against `tsuzuri fix` CLI on identical files.
@@ -5271,7 +5271,7 @@ def main :: own unit -> i32 = \\() ->
                 .unwrap();
             vec![
                 // 0: `only: ["quickfix"]` skips `source.fixAll.tsuzuri`
-                json!({"id": 1, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": main_uri}, "range": range(e1040_line, 8, 22), "context": {"diagnostics": [], "only": ["quickfix"]}}}),
+                json!({"id": 1, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": main_uri}, "range": range(e1040_line, 4, 18), "context": {"diagnostics": [], "only": ["quickfix"]}}}),
                 // 1: `only: ["source.fixAll"]` runs chained rounds (E1040 -> W1001)
                 json!({"id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": main_uri}, "range": range(0, 0, 0), "context": {"diagnostics": [], "only": ["source.fixAll"]}}}),
                 // Apply the fixed text and verify hover sees the updated `_b` parameter (non-stale SemanticIndex).
@@ -5333,7 +5333,7 @@ def alpha :: own i64 -> i64 = \\n -> {
 def gamma :: own i64 -> own i64 -> i64 = \\a b -> a
 
 def main :: own unit -> i32 = \\() ->
-    do! IO.puts (alpha 1 + gamma 2 3)
+    IO.puts (alpha 1 + gamma 2 3)
     0
 ";
     let responses = scripted(
@@ -5610,7 +5610,7 @@ fn gb62_rename_and_references_cover_computation_annotations_instances_type_apply
     // Case A: `let item: Item = ...` in a `do!` body.
     check_case(
         "do_let",
-        "record Item { price: i64 }\n\ndef main :: unit -> i32 = \\() ->\n    let item: Item = Item { price: 7 }\n    do! IO.puts item.price\n    0\n",
+        "record Item { price: i64 }\n\ndef main :: unit -> i32 = \\() ->\n    let item: Item = Item { price: 7 }\n    IO.puts item.price\n    0\n",
         "Item {",
         "Item",
         "Entry",
@@ -5630,7 +5630,7 @@ fn gb62_rename_and_references_cover_computation_annotations_instances_type_apply
     // Table row 2: `let` annotations inside `for`, `while`, and `if` within a `do!` body.
     check_case(
         "nested_computation_blocks",
-        "record Item { price: i64 }\n\ndef main :: unit -> i32 = \\() ->\n    let mut sum = 0\n    for i in 0 .. 2 do\n        let a: Item = Item { price: i }\n        do! IO.puts a.price\n        sum = sum + a.price\n    while sum < 0 do\n        let b: Item = Item { price: sum }\n        do! IO.puts b.price\n        sum = sum + 1\n    if sum >= 0 then\n        let c: Item = Item { price: sum }\n        do! IO.puts c.price\n    0\n",
+        "record Item { price: i64 }\n\ndef main :: unit -> i32 = \\() ->\n    let mut sum = 0\n    for i in 0 .. 2 do\n        let a: Item = Item { price: i }\n        IO.puts a.price\n        sum = sum + a.price\n    while sum < 0 do\n        let b: Item = Item { price: sum }\n        IO.puts b.price\n        sum = sum + 1\n    if sum >= 0 then\n        let c: Item = Item { price: sum }\n        IO.puts c.price\n    0\n",
         "Item {",
         "Item",
         "Entry",
@@ -5640,7 +5640,7 @@ fn gb62_rename_and_references_cover_computation_annotations_instances_type_apply
     // Table row 3: script-form `Main.tz` with `let item: Item = ...` followed by `do!`.
     check_case(
         "script_do",
-        "record Item { price: i64 }\nlet item: Item = Item { price: 7 }\ndo! IO.puts item.price\n0\n",
+        "record Item { price: i64 }\nlet item: Item = Item { price: 7 }\ndo! IO { IO.puts item.price }\n0\n",
         "Item {",
         "Item",
         "Entry",
@@ -5693,13 +5693,13 @@ fn gb61_a_rename_and_references_cover_computation_tails() {
     use serde_json::json;
 
     let report = "\
-def report :: i64 -> IO<unit> = \\cost ->
+io def report :: i64 -> unit = \\cost ->
     let cost = cost + cost / 10
-    do! IO.puts (cost * 1)
-    do! IO.puts cost
+    IO.puts (cost * 1)
+    IO.puts cost
 
 def main :: unit -> i32 = \\() ->
-    do! report 200
+    report 200
     0
 ";
     let mut uri = String::new();
@@ -5715,13 +5715,13 @@ def main :: unit -> i32 = \\() ->
     assert_eq!(
         renamed,
         "\
-def report :: i64 -> IO<unit> = \\cost ->
+io def report :: i64 -> unit = \\cost ->
     let total = cost + cost / 10
-    do! IO.puts (total * 1)
-    do! IO.puts total
+    IO.puts (total * 1)
+    IO.puts total
 
 def main :: unit -> i32 = \\() ->
-    do! report 200
+    report 200
     0
 "
     );
@@ -5740,8 +5740,8 @@ def add_base :: Maybe<i64> -> Maybe<i64> = \\user_count ->
     return x + base
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts (Maybe.or 0 (forward (Some 1)))
-    do! IO.puts (Maybe.or 0 (add_base (Some 1)))
+    IO.puts (Maybe.or 0 (forward (Some 1)))
+    IO.puts (Maybe.or 0 (add_base (Some 1)))
     0
 ";
     let mut uri = String::new();
@@ -5789,8 +5789,9 @@ def main :: unit -> i32 = \\() ->
         let src = format!(
             "\
 def f_do :: i64 -> IO<unit> = \\{name} ->
-    do! IO.puts ({name} * 1)
-    do! IO.puts {name}
+    do! IO.pure (if {name} * 1 == 0 then () else ())
+    do! IO.pure (if {name} == 0 then () else ())
+    return ()
 
 def f_let :: Maybe<i64> -> Maybe<i64> = \\{name} ->
     let! _ = {name}
@@ -5831,8 +5832,8 @@ def f_ret :: Maybe<i64> -> Maybe<i64> = \\{name} ->
 const rate: i64 = 7
 
 def report :: i64 -> IO<unit> = \\cost ->
-    do! IO.puts (cost * 1)
-    do! IO.puts rate
+    IO.puts (cost * 1)
+    IO.puts rate
 
 def main :: unit -> i32 = \\() ->
     do! report 200
@@ -5858,7 +5859,7 @@ def area :: Maybe<i64> -> Maybe<i64> -> Maybe<i64> = \\w h ->
     }
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts (Maybe.or 0 (area (Some 3) (Some 5)))
+    IO.puts (Maybe.or 0 (area (Some 3) (Some 5)))
     0
 ";
     let mut uri = String::new();
@@ -5886,7 +5887,7 @@ def from_bottom :: ref Matrix<i64> -> i64 -> i64 = \\m row ->
 
 def main :: unit -> i32 = \\() ->
     let m = Matrix.init 4 2 (\\r c -> r * 10 + c)
-    do! IO.puts (from_bottom (ref m) 1)
+    IO.puts (from_bottom (ref m) 1)
     0
 ";
     let mut uri = String::new();
@@ -5965,7 +5966,7 @@ const DIM: i64 = 2
 def norm2 :: [i64; DIM] -> i64 = \\v -> v[0] * v[0] + v[1] * v[1]
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts (norm2 [3, 4])
+    IO.puts (norm2 [3, 4])
     0
 ";
     let mut uri = String::new();
@@ -6057,7 +6058,7 @@ def main :: unit -> i32 = \\() ->
         let! net = 40
         return net + 2
     }
-    do! IO.puts price
+    IO.puts price
     0
 
 def start :: unit -> i32 = \\() -> 0
@@ -6209,7 +6210,7 @@ fn gb78_rename_and_references_across_path_dependents() {
     let tax_src = "namespace Money\n\ndef gross :: i64 -> i64 = \\net -> net + net / 10\n";
     let shop_toml = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n\n[dependencies]\nmoney = { path = \"../money\" }\n";
     let main_src =
-        "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Money::Tax.gross 200)\n    0\n";
+        "io def main :: unit -> i32 = \\() ->\n    IO.puts (Money::Tax.gross 200)\n    0\n";
 
     let make_fixture = || {
         let fixture = live::Fixture::new();
@@ -6343,7 +6344,7 @@ fn gb78_rename_and_references_across_path_dependents() {
     {
         let fixture = make_fixture();
         let broken_main =
-            "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Money::Tax.gross true)\n    0\n";
+            "io def main :: unit -> i32 = \\() ->\n    IO.puts (Money::Tax.gross true)\n    0\n";
         fixture.write("shop/Main.tz", broken_main);
         let mut server = live::Server::start(&fixture.uri("shop"), "utf-16");
         let tax_uri = fixture.uri("money/Tax.tz");
@@ -6423,9 +6424,9 @@ def main :: unit -> i32 = \\() ->
     let b = Array.map by_ref xs
     let c = Array.map Leaf xs
     let e = Array.map (add 1) xs
-    do! IO.puts (a[0] + b[0] + d[0] + e[0] + halve 6)
-    do! IO.puts (Array.len (ref c))
-    do! IO.puts (Maybe.or 0 (next (Some 1)) + Maybe.or 0 (both (Some 1) (Some 2)))
+    IO.puts (a[0] + b[0] + d[0] + e[0] + halve 6)
+    IO.puts (Array.len (ref c))
+    IO.puts (Maybe.or 0 (next (Some 1)) + Maybe.or 0 (both (Some 1) (Some 2)))
     0
 ";
     let responses = scripted(&[("Main.tz", main)], "utf-16", |path| {
@@ -6548,7 +6549,7 @@ fn gb80_rename_rejects_tzlib_packaged_dependency_and_cache_files() {
 def helper :: i64 -> i64 = \\x -> x + 1
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts (Money::Tax.gross (helper 200))
+    IO.puts (Money::Tax.gross (helper 200))
     0
 ";
 
@@ -6736,7 +6737,7 @@ fn gd12_rename_union_named_like_its_module() {
     let repro_main = "\
 def main :: unit -> i32 = \\() ->
     let s = Shape.Circle 3
-    do! IO.puts (match s with | Shape.Circle n -> n | Shape.Dot -> 0)
+    IO.puts (match s with | Shape.Circle n -> n | Shape.Dot -> 0)
     0
 ";
 
@@ -6817,7 +6818,7 @@ def main :: unit -> i32 = \\() ->
             "pattern_only",
             "Shape.tz",
             "union Shape = Circle of i64 | Dot\ndef mk :: i64 -> Shape = \\n -> Circle n\n",
-            "def main :: unit -> i32 = \\() ->\n    do! IO.puts (match Shape.mk 3 with | Shape.Circle n -> n | Shape.Dot -> 0)\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    IO.puts (match Shape.mk 3 with | Shape.Circle n -> n | Shape.Dot -> 0)\n    0\n",
             2, // Shape decl + return type in Shape.tz
             0, // Main.tz unchanged
         ),
@@ -6833,7 +6834,7 @@ def main :: unit -> i32 = \\() ->
             "type_position_only",
             "Shape.tz",
             "union Shape = Circle of i64 | Dot\ndef mk :: i64 -> Shape = \\n -> Circle n\n",
-            "def show :: Shape -> i64 = \\_ -> 3\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (show (Shape.mk 1))\n    0\n",
+            "def show :: Shape -> i64 = \\_ -> 3\ndef main :: unit -> i32 = \\() ->\n    IO.puts (show (Shape.mk 1))\n    0\n",
             2,
             1,
         ),
@@ -6841,7 +6842,7 @@ def main :: unit -> i32 = \\() ->
             "type_and_expr_together",
             "Shape.tz",
             shape_src,
-            "def show :: Shape -> i64 = \\s -> match s with | Shape.Circle n -> n | Shape.Dot -> 0\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (show (Shape.Circle 3))\n    0\n",
+            "def show :: Shape -> i64 = \\s -> match s with | Shape.Circle n -> n | Shape.Dot -> 0\ndef main :: unit -> i32 = \\() ->\n    IO.puts (show (Shape.Circle 3))\n    0\n",
             1,
             1, // only the type position `Shape` in `show :: Shape -> i64`
         ),

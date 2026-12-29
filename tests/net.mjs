@@ -381,8 +381,8 @@ try {
     mkdirSync(connecting, { recursive: true });
     writeFileSync(join(connecting, "Main.tz"), `def main :: unit -> i32 = \\() ->
     let address = Maybe.get (Net.parse_address (ref "127.0.0.1:9"))
-    let! connected = Net.connect address Maybe.None
-    do! IO.puts (Result.is_ok (ref connected))
+    let connected = Net.connect address Maybe.None
+    IO.puts (Result.is_ok (ref connected))
     0
 `);
     for (const optimization of optimizations) {
@@ -680,7 +680,7 @@ fn pr26_note side port call count result =
     | Result.Ok _ -> ()
     | Result.Error failure -> Debug.print (ref $"pr26: {side} port {port}: {call} {count}: error {failure.code} ({Net.error_kind failure})")
 
-def pr26_read_note :: ref string -> own i64 -> ref string -> own i64 -> own Net.TcpStream -> ref (Result<[ubyte], Os.Error>) -> unit
+io def pr26_read_note :: ref string -> own i64 -> ref string -> own i64 -> own Net.TcpStream -> ref (Result<[ubyte], Os.Error>) -> unit
 fn pr26_read_note side port call count stream result =
     pr26_note side port call count result
     if Result.is_err result then
@@ -690,13 +690,13 @@ fn pr26_read_note side port call count stream result =
         | Result.Error failure -> Debug.print (ref $"pr26: {side} port {port}: a read without waiting fails with error {failure.code}")
 
 def main :: unit -> i32 = \\() ->
-    let! bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
     let listener = Result.get bound
     let address = Net.local_addr listener
     let done: Channel<i64> = Channel.make 32
     tzroutine {
         for c in 0 ..< 32 do
-            let! acc = Net.accept listener (Maybe.Some 5000)
+            let acc = Net.accept listener (Maybe.Some 5000)
             pr26_note "server" 0 "accept" c (ref acc)
             let s = Result.get acc
             tzroutine {
@@ -704,7 +704,7 @@ def main :: unit -> i32 = \\() ->
                 let mut total = 0
                 let mut alive = true
                 while alive do
-                    let! chunk = Net.read s 4 (Maybe.Some 5000)
+                    let chunk = Net.read s 4 (Maybe.Some 5000)
                     pr26_read_note "server" port "read" total s (ref chunk)
                     match chunk with
                     | Result.Ok bytes ->
@@ -712,30 +712,30 @@ def main :: unit -> i32 = \\() ->
                             alive = false
                         else
                             total = total + bytes.length
-                            let! w = Net.write s bytes (Maybe.Some 5000)
+                            let w = Net.write s bytes (Maybe.Some 5000)
                             pr26_note "server" port "write" total (ref w)
                     | Result.Error _ -> alive = false
-                let! cl = Net.close s
+                let cl = Net.close s
                 pr26_note "server" port "close" total (ref cl)
                 Debug.print (ref $"pr26: server port {port}: closed after {total} bytes")
             }
-        let! _cl = Net.close_listener listener
+        let _cl = Net.close_listener listener
         ()
     }
     for i in 0 ..< 32 do
         let out = Channel.share done
         tzroutine {
-            let! conn = Net.connect address (Maybe.Some 5000)
+            let conn = Net.connect address (Maybe.Some 5000)
             pr26_note "client" 0 "connect" i (ref conn)
             let s = Result.get conn
             let port = Net.port (Net.stream_local_addr s)
             let mut echoed = 0
             // 2 pipelined 4-byte requests in one write + 10 Keep-Alive ping-pongs with timeout
             let pipe = Utf8String.to_bytes u8"12345678"
-            let! w0 = Net.write s pipe (Maybe.Some 5000)
+            let w0 = Net.write s pipe (Maybe.Some 5000)
             pr26_note "client" port "pipelined write" 0 (ref w0)
             while echoed < 8 do
-                let! r0 = Net.read s 8 (Maybe.Some 5000)
+                let r0 = Net.read s 8 (Maybe.Some 5000)
                 pr26_read_note "client" port "pipelined read" echoed s (ref r0)
                 let b0 = Result.get r0
                 // The end of the stream here would be read again for ever: the handler gave up.
@@ -744,25 +744,25 @@ def main :: unit -> i32 = \\() ->
                 echoed = echoed + b0.length
             let ping = Utf8String.to_bytes u8"PING"
             for r in 0 ..< 10 do
-                let! w = Net.write s ping (Maybe.Some 5000)
+                let w = Net.write s ping (Maybe.Some 5000)
                 pr26_note "client" port "ping write" r (ref w)
                 let mut got = 0
                 while got < 4 do
-                    let! rr = Net.read s 4 (Maybe.Some 5000)
+                    let rr = Net.read s 4 (Maybe.Some 5000)
                     pr26_read_note "client" port "ping read" r s (ref rr)
                     let b = Result.get rr
                     if b.length == 0 then Debug.print (ref $"pr26: client port {port}: ping read {r}: end of the stream")
                     assert (b.length > 0)
                     got = got + b.length
                 echoed = echoed + got
-            let! sh = Net.shutdown s Net.Write
+            let sh = Net.shutdown s Net.Write
             pr26_note "client" port "shutdown" echoed (ref sh)
-            let! eof = Net.read s 4 (Maybe.Some 5000)
+            let eof = Net.read s 4 (Maybe.Some 5000)
             pr26_read_note "client" port "end read" echoed s (ref eof)
             let last = Result.get eof
             if last.length != 0 then Debug.print (ref $"pr26: client port {port}: end read {echoed}: {last.length} bytes, not the end of the stream")
             assert (last.length == 0)
-            let! _cl = Net.close s
+            let _cl = Net.close s
             Channel.send out echoed
         }
     let mut sum = 0
@@ -770,7 +770,7 @@ def main :: unit -> i32 = \\() ->
         match Channel.recv done with
         | Maybe.Some n -> sum = sum + n
         | Maybe.None -> ()
-    do! IO.puts $"keepalive-bytes: {sum}"
+    IO.puts $"keepalive-bytes: {sum}"
     0
 `);
     // A failed run reports the build, the Ps and the netpoller, how the program ended (a trap is the signal SIGILL or
@@ -790,17 +790,17 @@ def main :: unit -> i32 = \\() ->
     mkdirSync(pr21Project, { recursive: true });
     writeFileSync(join(pr21Project, "Main.tz"), `def main :: unit -> i32 = \\() ->
     // 1. TCP refused connect on a tzroutine (AFD_POLL_CONNECT_FAIL on Windows IOCP)
-    let! dead_l = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let dead_l = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
     let dead_listener = Result.get dead_l
     let dead_addr = Net.local_addr dead_listener
-    let! _cl_dead = Net.close_listener dead_listener
+    let _cl_dead = Net.close_listener dead_listener
     let refused_ch: Channel<string> = Channel.make 1
     let refused_out = Channel.share refused_ch
     tzroutine {
-        let! res = Net.connect dead_addr (Maybe.Some 10000)
+        let res = Net.connect dead_addr (Maybe.Some 10000)
         Channel.send refused_out (match res with
             | Result.Ok s ->
-                let! _c = Net.close s
+                let _c = Net.close s
                 "connected"
             | Result.Error err -> str (Net.error_kind err))
     }
@@ -809,62 +809,62 @@ def main :: unit -> i32 = \\() ->
 
     // 2. UDP send_to / recv_from + timeout on tzroutines
     let any_udp = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
-    let! ua_res = Net.bind_udp any_udp
+    let ua_res = Net.bind_udp any_udp
     let ua = Result.get ua_res
-    let! ub_res = Net.bind_udp any_udp
+    let ub_res = Net.bind_udp any_udp
     let ub = Result.get ub_res
     let ua_addr = Net.udp_local_addr ua
     let ub_addr = Net.udp_local_addr ub
     let udp_ch: Channel<i64> = Channel.make 1
     let udp_out = Channel.share udp_ch
     tzroutine {
-        let! got = Net.recv_from ub 64 (Maybe.Some 5000)
+        let got = Net.recv_from ub 64 (Maybe.Some 5000)
         match got with
         | Result.Ok (bytes, from) ->
-            let! _sent = Net.send_to ub bytes from
+            let _sent = Net.send_to ub bytes from
             Channel.send udp_out bytes.length
         | Result.Error _ -> Channel.send udp_out (-1)
     }
     Time.sleep (5 * Time.millisecond())
-    let! _us = Net.send_to ua (Utf8String.to_bytes u8"hello-udp") ub_addr
-    let! ureply = Net.recv_from ua 64 (Maybe.Some 5000)
+    let _us = Net.send_to ua (Utf8String.to_bytes u8"hello-udp") ub_addr
+    let ureply = Net.recv_from ua 64 (Maybe.Some 5000)
     let ureply_len = match ureply with
         | Result.Ok (bytes, _) -> bytes.length
         | Result.Error _ -> -1
     assert (Maybe.get (Channel.recv udp_ch) == 9 && ureply_len == 9)
-    let! uquiet = Net.recv_from ua 64 (Maybe.Some 25)
+    let uquiet = Net.recv_from ua 64 (Maybe.Some 25)
     match uquiet with
     | Result.Error err -> assert (str (Net.error_kind err) == "TimedOut")
     | Result.Ok _ -> assert false
-    let! _cu1 = Net.close_udp ua
-    let! _cu2 = Net.close_udp ub
+    let _cu1 = Net.close_udp ua
+    let _cu2 = Net.close_udp ub
 
     // 3. Large stream write backpressure on tzroutines (1 MiB) + 64 concurrent echo clients + 16 concurrent closes
-    let! b_res = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let b_res = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
     let listener = Result.get b_res
     let addr = Net.local_addr listener
     let big_ch: Channel<i64> = Channel.make 1
     let big_out = Channel.share big_ch
     tzroutine {
-        let! acc = Net.accept listener (Maybe.Some 5000)
+        let acc = Net.accept listener (Maybe.Some 5000)
         let s = Result.get acc
         let mut got = 0
         while got < 1048576 do
-            let! r = Net.read s 16384 (Maybe.Some 5000)
+            let r = Net.read s 16384 (Maybe.Some 5000)
             let b = Result.get r
             assert (b.length > 0)
             got = got + b.length
-        let! _c = Net.close s
+        let _c = Net.close s
         Channel.send big_out got
     }
     tzroutine {
-        let! conn = Net.connect addr (Maybe.Some 5000)
+        let conn = Net.connect addr (Maybe.Some 5000)
         let s = Result.get conn
         for _k in 0 ..< 16 do
             let chunk = Array.init 65536 (\\i -> (i % 251) as ubyte)
-            let! w = Net.write s chunk (Maybe.Some 5000)
+            let w = Net.write s chunk (Maybe.Some 5000)
             assert (Result.is_ok (ref w))
-        let! _c = Net.close s
+        let _c = Net.close s
     }
     assert (Maybe.get (Channel.recv big_ch) == 1048576)
 
@@ -873,15 +873,15 @@ def main :: unit -> i32 = \\() ->
     let mut cl_peers: Vec<Net.TcpStream> = Vec.with_cap 16
     let mut cl_servers: Vec<Net.TcpStream> = Vec.with_cap 16
     for _i in 0 ..< 16 do
-        let! c_res = Net.connect addr (Maybe.Some 5000)
+        let c_res = Net.connect addr (Maybe.Some 5000)
         let c = Result.get c_res
-        let! a_res = Net.accept listener (Maybe.Some 5000)
+        let a_res = Net.accept listener (Maybe.Some 5000)
         let s = Result.get a_res
         Vec.push_mut c (ref mut cl_peers)
         Vec.push_mut s (ref mut cl_servers)
         let out = Channel.share cl_ch
         tzroutine {
-            let! r = Net.read s 16 (Maybe.Some 5000)
+            let r = Net.read s 16 (Maybe.Some 5000)
             Channel.send out (match r with
                 | Result.Error err -> match err.kind with
                     | Os.InvalidInput -> 1
@@ -890,15 +890,15 @@ def main :: unit -> i32 = \\() ->
         }
     Time.sleep (15 * Time.millisecond())
     for i in 0 ..< 16 do
-        let! _cs = Net.close cl_servers[i]
+        let _cs = Net.close cl_servers[i]
     let mut closed_ok = 0
     for _i in 0 ..< 16 do
         closed_ok = closed_ok + Maybe.get (Channel.recv cl_ch)
     for i in 0 ..< 16 do
-        let! _cc = Net.close cl_peers[i]
+        let _cc = Net.close cl_peers[i]
     assert (closed_ok == 16)
-    let! _cl = Net.close_listener listener
-    do! IO.puts "pr21-matrix-ok"
+    let _cl = Net.close_listener listener
+    IO.puts "pr21-matrix-ok"
     0
 `);
     const netpollModes = process.platform === "linux" ? [{}, { TSUZURI_NETPOLL: "epoll" }] : [{}];
@@ -917,17 +917,17 @@ def main :: unit -> i32 = \\() ->
     const g83Project = join(root, "g83-second-waiter");
     mkdirSync(g83Project, { recursive: true });
     writeFileSync(join(g83Project, "Main.tz"), `def main :: unit -> i32 = \\() ->
-    let! bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
     let listener = Result.get bound
-    let! connected = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let connected = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
     let peer = Result.get connected
-    let! accepted = Net.accept listener (Maybe.Some 5000)
+    let accepted = Net.accept listener (Maybe.Some 5000)
     let stream = Result.get accepted
     let closed: Channel<i64> = Channel.make 2
     for _i in 0 ..< 2 do
         let out = Channel.share closed
         tzroutine {
-            let! got = Net.read stream 16 Maybe.None
+            let got = Net.read stream 16 Maybe.None
             Channel.send out (match got with
                 | Result.Error err -> match err.kind with
                     | Os.InvalidInput -> 1
@@ -935,13 +935,13 @@ def main :: unit -> i32 = \\() ->
                 | Result.Ok _ -> 0)
         }
     Time.sleep (50 * Time.millisecond())
-    let! _cs = Net.close stream
+    let _cs = Net.close stream
     let mut ended = 0
     for _i in 0 ..< 2 do
         ended = ended + Maybe.get (Channel.recv closed)
-    let! _cp = Net.close peer
-    let! _cl = Net.close_listener listener
-    do! IO.puts $"reads that the close ended: {ended}"
+    let _cp = Net.close peer
+    let _cl = Net.close_listener listener
+    IO.puts $"reads that the close ended: {ended}"
     0
 `);
     for (const optimization of optimizations) {
@@ -966,16 +966,16 @@ def main :: unit -> i32 = \\() ->
     writeFileSync(join(g82Files, "data.bin"), Buffer.alloc(1048576, 7));
     writeFileSync(join(g82Project, "Main.tz"), `def main :: Array<string> -> i32 = \\args ->
     let size = 1048576
-    let! bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
     let listener = Result.get bound
-    let! opened = File.open $"{args[0]}/data.bin" File.Read
+    let opened = File.open $"{args[0]}/data.bin" File.Read
     let file = Result.get opened
     let ended: Channel<i64> = Channel.make 3
     let mut total = 0
     for _round in 0 ..< 40 do
-        let! connected = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+        let connected = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
         let peer = Result.get connected
-        let! accepted = Net.accept listener (Maybe.Some 5000)
+        let accepted = Net.accept listener (Maybe.Some 5000)
         let stream = Result.get accepted
         let sent_out = Channel.share ended
         tzroutine {
@@ -1003,13 +1003,13 @@ def main :: unit -> i32 = \\() ->
             Channel.send drained_out 1
         }
         Time.sleep (Time.millisecond())
-        let! _closed = Net.close stream
+        let _closed = Net.close stream
         for _call in 0 ..< 3 do
             total = total + Maybe.get (Channel.recv ended)
-        let! _closed_peer = Net.close peer
-    let! _closed_file = File.close file
-    let! _closed_listener = Net.close_listener listener
-    do! IO.puts $"calls that a close of their stream ended: {total}"
+        let _closed_peer = Net.close peer
+    let _closed_file = File.close file
+    let _closed_listener = Net.close_listener listener
+    IO.puts $"calls that a close of their stream ended: {total}"
     0
 `);
     for (const optimization of optimizations) {
@@ -1029,10 +1029,10 @@ def main :: unit -> i32 = \\() ->
     writeFileSync(join(gc22Project, "Main.tz"), `def main :: Array<string> -> i32 = \\args ->
     let rounds = 20000
     // 1. Two TCP readers reading 1 byte each while peer writes 2 bytes at once.
-    let! bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
     let listener = Result.get bound
-    let! connected = Net.connect (Net.local_addr listener) Maybe.None
-    let! accepted = Net.accept listener Maybe.None
+    let connected = Net.connect (Net.local_addr listener) Maybe.None
+    let accepted = Net.accept listener Maybe.None
     let peer = Result.get connected
     let stream = Result.get accepted
     let results: Channel<bool> = Channel.make 2
@@ -1043,20 +1043,20 @@ def main :: unit -> i32 = \\() ->
         for _k in 0 ..< 2 do
             let mine = Channel.share results
             tzroutine {
-                let! byte = Net.read stream 1 (Maybe.Some 3000)
+                let byte = Net.read stream 1 (Maybe.Some 3000)
                 Channel.send mine (Result.is_ok (ref byte))
             }
-        let! _sent = Net.write peer [1ubyte, 2ubyte] Maybe.None
+        let _sent = Net.write peer [1ubyte, 2ubyte] Maybe.None
         for _k in 0 ..< 2 do
             tcp_good = Maybe.or false (Channel.recv results) && tcp_good
-    let! _cs = Net.close stream
-    let! _cp = Net.close peer
-    let! _cl = Net.close_listener listener
+    let _cs = Net.close stream
+    let _cp = Net.close peer
+    let _cl = Net.close_listener listener
 
     // 2. Two UDP receivers while peer sends 2 datagrams.
     let any_udp = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
-    let! rx_res = Net.bind_udp any_udp
-    let! tx_res = Net.bind_udp any_udp
+    let rx_res = Net.bind_udp any_udp
+    let tx_res = Net.bind_udp any_udp
     let rx = Result.get rx_res
     let tx = Result.get tx_res
     let rx_addr = Net.udp_local_addr rx
@@ -1067,19 +1067,19 @@ def main :: unit -> i32 = \\() ->
         for _k in 0 ..< 2 do
             let mine = Channel.share results
             tzroutine {
-                let! dgram = Net.recv_from rx 16 (Maybe.Some 3000)
+                let dgram = Net.recv_from rx 16 (Maybe.Some 3000)
                 Channel.send mine (Result.is_ok (ref dgram))
             }
-        let! _s1 = Net.send_to tx [1ubyte] rx_addr
-        let! _s2 = Net.send_to tx [2ubyte] rx_addr
+        let _s1 = Net.send_to tx [1ubyte] rx_addr
+        let _s2 = Net.send_to tx [2ubyte] rx_addr
         for _k in 0 ..< 2 do
             udp_good = Maybe.or false (Channel.recv results) && udp_good
-    let! _crx = Net.close_udp rx
-    let! _ctx = Net.close_udp tx
+    let _crx = Net.close_udp rx
+    let _ctx = Net.close_udp tx
 
     // 3. Two accept_unix waiters while two connectors connect concurrently.
-    let! _rm0 = File.rm $"{args[0]}"
-    let! ul_res = Net.bind_unix $"{args[0]}"
+    let _rm0 = File.rm $"{args[0]}"
+    let ul_res = Net.bind_unix $"{args[0]}"
     let ul = Result.get ul_res
     let mut unix_good = true
     r = 0
@@ -1089,10 +1089,10 @@ def main :: unit -> i32 = \\() ->
         for _k in 0 ..< 2 do
             let mine = Channel.share ready_acc
             tzroutine {
-                let! acc = Net.accept_unix ul (Maybe.Some 3000)
+                let acc = Net.accept_unix ul (Maybe.Some 3000)
                 match acc with
                 | Result.Ok s ->
-                    let! _c = Net.close_unix s
+                    let _c = Net.close_unix s
                     Channel.send mine true
                 | Result.Error _ -> Channel.send mine false
             }
@@ -1103,11 +1103,11 @@ def main :: unit -> i32 = \\() ->
             let gate = Channel.share done_gate
             let p = $"{args[0]}"
             tzroutine {
-                let! conn = Net.connect_unix p (Maybe.Some 3000)
+                let conn = Net.connect_unix p (Maybe.Some 3000)
                 match conn with
                 | Result.Ok s ->
                     let _ = Channel.recv gate
-                    let! _c = Net.close_unix s
+                    let _c = Net.close_unix s
                     Channel.send mine true
                 | Result.Error _ -> Channel.send mine false
             }
@@ -1116,9 +1116,9 @@ def main :: unit -> i32 = \\() ->
         Channel.close done_gate
         for _k in 0 ..< 2 do
             unix_good = Maybe.or false (Channel.recv ready_conn) && unix_good
-    let! _cul = Net.close_unix_listener ul
-    let! _rm1 = File.rm $"{args[0]}"
-    do! IO.puts $"gc22: tcp={tcp_good} udp={udp_good} unix={unix_good}"
+    let _cul = Net.close_unix_listener ul
+    let _rm1 = File.rm $"{args[0]}"
+    IO.puts $"gc22: tcp={tcp_good} udp={udp_good} unix={unix_good}"
     if tcp_good && udp_good && unix_good then 0 else 1
 `);
     for (const optimization of optimizations) {
@@ -1309,11 +1309,11 @@ def main :: unit -> i32 = \\() ->
     let loopback = Maybe.get (Net.parse_address "127.0.0.1:0")
 
     // 1. > IOV_MAX (1200 chunks, mixed with empty slices)
-    let! bound = Net.bind loopback
+    let bound = Net.bind loopback
     let listener = Result.get bound
-    let! c_res = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let c_res = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
     let client = Result.get c_res
-    let! s_res = Net.accept listener (Maybe.Some 5000)
+    let s_res = Net.accept listener (Maybe.Some 5000)
     let server = Result.get s_res
     let unit_a = [3ubyte, 5ubyte]
     let unit_empty: [ubyte] = []
@@ -1369,7 +1369,7 @@ def main :: unit -> i32 = \\() ->
     assert (Atomic.load (Arc.get (ref big_got)) == one_sum * 8)
 
     // 3. Disconnected peer: write_vectored must NEVER trigger SIGPIPE and must return ConnectionReset!
-    let! _ = Net.close server
+    let _ = Net.close server
     let mut reset_seen = false
     let mut tries = 0
     while !reset_seen && tries < 64 do
@@ -1379,16 +1379,16 @@ def main :: unit -> i32 = \\() ->
             reset_seen = true
         | Result.Ok _ -> tries = tries + 1
     assert reset_seen
-    let! _ = Net.close client
-    let! _ = Net.close_listener listener
+    let _ = Net.close client
+    let _ = Net.close_listener listener
 
     // 4. AF_UNIX TZ08 concurrent close wakeup + stale socket ConnectionRefused
-    let! _ = File.rm $"{args[0]}"
-    let! ul_res = Net.bind_unix $"{args[0]}"
+    let _ = File.rm $"{args[0]}"
+    let ul_res = Net.bind_unix $"{args[0]}"
     let ul = Result.get ul_res
-    let! uc_res = Net.connect_unix $"{args[0]}" (Maybe.Some 5000)
+    let uc_res = Net.connect_unix $"{args[0]}" (Maybe.Some 5000)
     let uc = Result.get uc_res
-    let! us_res = Net.accept_unix ul (Maybe.Some 5000)
+    let us_res = Net.accept_unix ul (Maybe.Some 5000)
     let us = Result.get us_res
     let u_ready: Channel<unit> = Channel.make 1
     let u_ready_tx = Channel.share u_ready
@@ -1406,17 +1406,17 @@ def main :: unit -> i32 = \\() ->
     }
     let _ = Channel.recv u_ready
     Time.sleep (15 * Time.millisecond())
-    let! _ = Net.close_unix us
+    let _ = Net.close_unix us
     assert (Maybe.get (Channel.recv u_closed))
-    let! _ = Net.close_unix uc
-    let! _ = Net.close_unix_listener ul
+    let _ = Net.close_unix uc
+    let _ = Net.close_unix_listener ul
     // Stale socket file still on disk -> ConnectionRefused!
-    let! stale_conn = Net.connect_unix $"{args[0]}" (Maybe.Some 1000)
+    let stale_conn = Net.connect_unix $"{args[0]}" (Maybe.Some 1000)
     match stale_conn with
     | Result.Error e -> assert (Net.error_kind e == Net.ConnectionRefused)
     | Result.Ok _ -> assert false
-    let! _ = File.rm $"{args[0]}"
-    do! IO.puts "e23-portable-ok"
+    let _ = File.rm $"{args[0]}"
+    IO.puts "e23-portable-ok"
     0
 `);
     for (const optimization of optimizations) {
@@ -1461,7 +1461,7 @@ fn sent_is result expected =
         false
 
 // Reads exactly count bytes and compares each with the byte of the file from offset onwards.
-def expect_range :: own Net.TcpStream -> own i64 -> own i64 -> bool
+io def expect_range :: own Net.TcpStream -> own i64 -> own i64 -> bool
 fn expect_range stream offset count =
     let mut buffer = Array.init 65536 (\\_ -> 0ubyte)
     let mut got = 0
@@ -1482,15 +1482,15 @@ def main :: Array<string> -> i32 = \\args ->
     let is_windows = args[1] == "win32"
     let size = 16777216 + 123
     let loopback = Maybe.get (Net.parse_address "127.0.0.1:0")
-    let! bound = Net.bind loopback
+    let bound = Net.bind loopback
     let listener = Result.get bound
-    let! c_res = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let c_res = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
     let client = Result.get c_res
-    let! s_res = Net.accept listener (Maybe.Some 5000)
+    let s_res = Net.accept listener (Maybe.Some 5000)
     let server = Result.get s_res
-    let! opened = File.open $"{args[0]}/data.bin" File.Read
+    let opened = File.open $"{args[0]}/data.bin" File.Read
     let file = Result.get opened
-    let! opened_empty = File.open $"{args[0]}/empty.bin" File.Read
+    let opened_empty = File.open $"{args[0]}/empty.bin" File.Read
     let empty = Result.get opened_empty
 
     Debug.print (ref "e26: stage 1")
@@ -1563,8 +1563,8 @@ def main :: Array<string> -> i32 = \\args ->
     let wg = WaitGroup.create ()
     let good = Arc.new (Atomic.create 0)
     for i in 0 ..< 8 do
-        let! pc = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
-        let! ps = Net.accept listener (Maybe.Some 5000)
+        let pc = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+        let ps = Net.accept listener (Maybe.Some 5000)
         let out = Result.get pc
         let into = Result.get ps
         let offset = i * 1048576 + i * 37
@@ -1575,13 +1575,13 @@ def main :: Array<string> -> i32 = \\args ->
             if sent_is (Net.send_file out file offset count (Maybe.Some 60000)) count then
                 let _ = Atomic.fetch_add (Arc.get (ref sender_good)) 1
                 ()
-            let! _ = Net.close out
+            let _ = Net.close out
             ()))
         WaitGroup.go (ref wg) (Owned.function (\\() ->
             if expect_range into offset count then
                 let _ = Atomic.fetch_add (Arc.get (ref reader_good)) 1
                 ()
-            let! _ = Net.close into
+            let _ = Net.close into
             ()))
     WaitGroup.wait (ref wg)
     assert (Atomic.load (Arc.get (ref good)) == 16)
@@ -1591,20 +1591,20 @@ def main :: Array<string> -> i32 = \\args ->
     match Net.send_file client file (-1) 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
     match Net.send_file client file 0 (-1) (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
     match Net.send_file client file 0 10 (Maybe.Some 0) with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
-    let! w_opened = File.open $"{args[0]}/out.bin" File.Write
+    let w_opened = File.open $"{args[0]}/out.bin" File.Write
     let write_only = Result.get w_opened
     match Net.send_file client write_only 0 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e) | Result.Ok _ -> assert false
     match Net.send_file client write_only 0 0 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e) | Result.Ok _ -> assert false
-    let! _ = File.close write_only
+    let _ = File.close write_only
     match Net.send_file client write_only 0 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e) | Result.Ok _ -> assert false
-    let! _ = File.close empty
+    let _ = File.close empty
     match Net.send_file client empty 0 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e) | Result.Ok _ -> assert false
 
     Debug.print (ref "e26: stage 7")
     // 7. A peer that does not read: the timeout of the whole call passes, and the stream is still there to close.
     //    On Windows the request that the deadline cancelled has aborted the connection, and a later send says so.
-    let! tc = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
-    let! ts = Net.accept listener (Maybe.Some 5000)
+    let tc = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let ts = Net.accept listener (Maybe.Some 5000)
     let stuck = Result.get tc
     let idle = Result.get ts
     match Net.send_file stuck file 0 size (Maybe.Some 200) with
@@ -1618,13 +1618,13 @@ def main :: Array<string> -> i32 = \\args ->
             if Net.error_kind e != Net.ConnectionReset then Debug.print (ref $"e26: error {e.code} is not ConnectionReset")
             assert (Net.error_kind e == Net.ConnectionReset)
         | Result.Ok _ -> assert false
-    let! _ = Net.close stuck
-    let! _ = Net.close idle
+    let _ = Net.close stuck
+    let _ = Net.close idle
 
     Debug.print (ref "e26: stage 8")
     // 8. Another tzroutine closes the stream while the send waits for room: the send reports the closed handle.
-    let! bc = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
-    let! bs = Net.accept listener (Maybe.Some 5000)
+    let bc = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let bs = Net.accept listener (Maybe.Some 5000)
     let blocked = Result.get bc
     let unread = Result.get bs
     let ready: Channel<unit> = Channel.make 1
@@ -1639,10 +1639,10 @@ def main :: Array<string> -> i32 = \\args ->
     }
     let _ = Channel.recv ready
     Time.sleep (30 * Time.millisecond())
-    let! _ = Net.close blocked
+    let _ = Net.close blocked
     assert (Maybe.get (Channel.recv closed))
     match Net.send_file blocked file 0 10 (Maybe.Some 5000) with | Result.Error e -> assert (is_invalid e && e.code != 0i32) | Result.Ok _ -> assert false
-    let! _ = Net.close unread
+    let _ = Net.close unread
 
     Debug.print (ref "e26: stage 9")
     // 9. The handle is closed during a send, and another file is opened: the send goes on with the file that it
@@ -1650,11 +1650,11 @@ def main :: Array<string> -> i32 = \\args ->
     //    file; then the handle is closed and a file of other bytes is opened (the system gives it the number that
     //    the closed file had); every byte that arrives is still the first file's. After that the closed handle is
     //    refused, whatever was opened since.
-    let! held_c = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
-    let! held_s = Net.accept listener (Maybe.Some 5000)
+    let held_c = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let held_s = Net.accept listener (Maybe.Some 5000)
     let held_out = Result.get held_c
     let held_in = Result.get held_s
-    let! victim_opened = File.open $"{args[0]}/data.bin" File.Read
+    let victim_opened = File.open $"{args[0]}/data.bin" File.Read
     let victim = Result.get victim_opened
     let wg_held = WaitGroup.create ()
     let held_good = Arc.new (Atomic.create 0)
@@ -1662,20 +1662,20 @@ def main :: Array<string> -> i32 = \\args ->
     WaitGroup.go (ref wg_held) (Owned.function (\\() ->
         if sent_is (Net.send_file held_out victim 0 size (Maybe.Some 60000)) size then Atomic.store (Arc.get (ref held_ref)) 1))
     assert (expect_range held_in 0 4096)
-    let! _ = File.close victim
-    let! other_opened = File.open $"{args[0]}/other.bin" File.Read
+    let _ = File.close victim
+    let other_opened = File.open $"{args[0]}/other.bin" File.Read
     let other = Result.get other_opened
     assert (expect_range held_in 4096 (size - 4096))
     WaitGroup.wait (ref wg_held)
     assert (Atomic.load (Arc.get (ref held_good)) == 1)
     assert (Result.is_err (ref (Net.send_file held_out victim 0 10 (Maybe.Some 5000))))
-    let! _ = File.close other
-    let! _ = Net.close held_out
-    let! _ = Net.close held_in
+    let _ = File.close other
+    let _ = Net.close held_out
+    let _ = Net.close held_in
 
     Debug.print (ref "e26: stage 10")
     // 10. A peer that is gone: an error (never SIGPIPE), which is a reset connection.
-    let! _ = Net.close server
+    let _ = Net.close server
     let mut reset_seen = false
     let mut tries = 0
     while !reset_seen && tries < 64 do
@@ -1686,17 +1686,17 @@ def main :: Array<string> -> i32 = \\args ->
             reset_seen = true
         | Result.Ok _ -> tries = tries + 1
     assert reset_seen
-    let! _ = Net.close client
-    let! _ = Net.close_listener listener
+    let _ = Net.close client
+    let _ = Net.close_listener listener
 
     Debug.print (ref "e26: stage 11")
     // 11. A Unix stream sends the same bytes.
-    let! _ = File.rm $"{args[0]}/e26.sock"
-    let! ul_res = Net.bind_unix $"{args[0]}/e26.sock"
+    let _ = File.rm $"{args[0]}/e26.sock"
+    let ul_res = Net.bind_unix $"{args[0]}/e26.sock"
     let ul = Result.get ul_res
-    let! uc_res = Net.connect_unix $"{args[0]}/e26.sock" (Maybe.Some 5000)
+    let uc_res = Net.connect_unix $"{args[0]}/e26.sock" (Maybe.Some 5000)
     let uc = Result.get uc_res
-    let! us_res = Net.accept_unix ul (Maybe.Some 5000)
+    let us_res = Net.accept_unix ul (Maybe.Some 5000)
     let us = Result.get us_res
     assert (sent_is (Net.send_file_unix uc file 70000 3000 (Maybe.Some 5000)) 3000)
     let mut got = 0
@@ -1712,7 +1712,7 @@ def main :: Array<string> -> i32 = \\args ->
     // 12. A file that the system does not send by itself goes through the buffer with the same result: a device
     //     of zeros (POSIX), where a count of 100,000 bytes is 100,000 zeros.
     if !is_windows then
-        let! z_opened = File.open "/dev/zero" File.Read
+        let z_opened = File.open "/dev/zero" File.Read
         let zero = Result.get z_opened
         let wg_zero = WaitGroup.create ()
         let zero_good = Arc.new (Atomic.create 0)
@@ -1733,15 +1733,15 @@ def main :: Array<string> -> i32 = \\args ->
         assert (sent_is (Net.send_file_unix uc zero 12345 100000 (Maybe.Some 30000)) 100000)
         WaitGroup.wait (ref wg_zero)
         assert (Atomic.load (Arc.get (ref zero_good)) == 1)
-        let! _ = File.close zero
+        let _ = File.close zero
         // The standard input of this run is a pipe, which has no offsets to read at.
         assert (Result.is_err (ref (Net.send_file_unix uc (File.stdin ()) 0 10 (Maybe.Some 5000))))
-    let! _ = Net.close_unix uc
-    let! _ = Net.close_unix us
-    let! _ = Net.close_unix_listener ul
-    let! _ = File.rm $"{args[0]}/e26.sock"
-    let! _ = File.close file
-    do! IO.puts "e26-portable-ok"
+    let _ = Net.close_unix uc
+    let _ = Net.close_unix us
+    let _ = Net.close_unix_listener ul
+    let _ = File.rm $"{args[0]}/e26.sock"
+    let _ = File.close file
+    IO.puts "e26-portable-ok"
     0
 `);
     for (const optimization of optimizations) {
@@ -1781,7 +1781,7 @@ def main :: Array<string> -> i32 = \\args ->
     let loopback = Maybe.get (Net.parse_address "127.0.0.1:0")
 
     // 1. 512 simultaneous connect burst against backlog 2048
-    let! bound = Net.bind_with (Net.ListenOptions { backlog: 2048, reuse_port: false }) loopback
+    let bound = Net.bind_with (Net.ListenOptions { backlog: 2048, reuse_port: false }) loopback
     let listener = Result.get bound
     let addr = Net.local_addr listener
     let wg = WaitGroup.create ()
@@ -1792,10 +1792,10 @@ def main :: Array<string> -> i32 = \\args ->
             let mut answered = false
             let mut answer = [0ubyte]
             while not answered do
-                let! c = Net.connect addr (Maybe.Some 15000)
+                let c = Net.connect addr (Maybe.Some 15000)
                 match c with
                 | Result.Ok stream ->
-                    let! w = Net.write stream [42ubyte] (Maybe.Some 15000)
+                    let w = Net.write stream [42ubyte] (Maybe.Some 15000)
                     match w with
                     | Result.Ok _ ->
                         match Net.read_into stream (ref mut answer[0..]) (Maybe.Some 15000) with
@@ -1805,23 +1805,23 @@ def main :: Array<string> -> i32 = \\args ->
                         | Result.Ok _ -> ()
                         | Result.Error failure -> assert (e25_retries failure)
                     | Result.Error failure -> assert (e25_retries failure)
-                    let! _cl = Net.close stream
+                    let _cl = Net.close stream
                     ()
                 | Result.Error failure -> assert (e25_retries failure)
             let _ = Atomic.fetch_add (Arc.get (ref ok_ref)) 1
             ()))
     let mut byte_buf = [0ubyte]
     while Atomic.load (Arc.get (ref ok_count)) < 512 do
-        let! s_res = Net.accept listener (Maybe.Some 100)
+        let s_res = Net.accept listener (Maybe.Some 100)
         match s_res with
         | Result.Ok s ->
             match Net.read_into s (ref mut byte_buf[0..]) (Maybe.Some 5000) with
             | Result.Ok 1 ->
                 assert (byte_buf[0] == 42ubyte)
-                let! _w = Net.write s [7ubyte] (Maybe.Some 5000)
+                let _w = Net.write s [7ubyte] (Maybe.Some 5000)
                 ()
             | _ -> ()
-            let! _cl = Net.close s
+            let _cl = Net.close s
             ()
         | Result.Error failure ->
             let code = failure.code
@@ -1831,12 +1831,12 @@ def main :: Array<string> -> i32 = \\args ->
                 Debug.print (ref $"e25: burst: accept failed with {code}")
                 assert false
     WaitGroup.wait (ref wg)
-    let! _cl_l = Net.close_listener listener
+    let _cl_l = Net.close_listener listener
     assert (Atomic.load (Arc.get (ref ok_count)) == 512)
 
     // 2. reuse_port contract: allowed on Linux/macOS, rejected with InvalidInput (never SO_REUSEADDR) on Windows
     if is_windows then
-        let! rp = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: true }) loopback
+        let rp = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: true }) loopback
         match rp with
         | Result.Error e ->
             match e.kind with
@@ -1844,23 +1844,23 @@ def main :: Array<string> -> i32 = \\args ->
             | _ -> assert false
         | Result.Ok _ -> assert false
         // Also verify exclusive bind prevents port hijacking by a second bind on the same port
-        let! excl1 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: false }) loopback
+        let excl1 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: false }) loopback
         let l1 = Result.get excl1
-        let! excl2 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: false }) (Net.local_addr l1)
+        let excl2 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: false }) (Net.local_addr l1)
         assert (Result.is_err (ref excl2))
-        let! _ = Net.close_listener l1
+        let _ = Net.close_listener l1
         ()
     else
-        let! rp1 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: true }) loopback
+        let rp1 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: true }) loopback
         let l1 = Result.get rp1
-        let! rp2 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: true }) (Net.local_addr l1)
+        let rp2 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: true }) (Net.local_addr l1)
         let l2 = Result.get rp2
-        let! _ = Net.close_listener l2
-        let! _ = Net.close_listener l1
+        let _ = Net.close_listener l2
+        let _ = Net.close_listener l1
         ()
 
     // 3. Context.cancel wakes blocked accept_ctx & read_into_ctx promptly without destroying sockets
-    let! bound2 = Net.bind loopback
+    let bound2 = Net.bind loopback
     let l_ctx = Result.get bound2
     let root = Context.background ()
     let parent_ctx = Context.with_cancel root
@@ -1873,7 +1873,7 @@ def main :: Array<string> -> i32 = \\args ->
     tzroutine {
         Channel.send started_tx ()
         let res = Net.accept_ctx l_ctx child_ctx
-        let! after_res = Time.mono ()
+        let after_res = Time.mono ()
         let after = Result.get after_res
         match res with
         | Result.Error e ->
@@ -1884,15 +1884,15 @@ def main :: Array<string> -> i32 = \\args ->
     }
     let _ = Channel.recv started
     Time.sleep (15 * Time.millisecond())
-    let! cancel_res = Time.mono ()
+    let cancel_res = Time.mono ()
     let cancel_at = Result.get cancel_res
     Context.cancel cancel_handle
     let woke_at = Maybe.get (Channel.recv woke_ns)
     assert (woke_at >= cancel_at && woke_at - cancel_at < 2000 * Time.millisecond())
     // Listener is still intact after accept_ctx cancellation!
-    let! c_after = Net.connect (Net.local_addr l_ctx) (Maybe.Some 5000)
+    let c_after = Net.connect (Net.local_addr l_ctx) (Maybe.Some 5000)
     let client2 = Result.get c_after
-    let! s_after = Net.accept l_ctx (Maybe.Some 5000)
+    let s_after = Net.accept l_ctx (Maybe.Some 5000)
     let server2 = Result.get s_after
 
     let read_ctx_h = Context.with_cancel root
@@ -1918,7 +1918,7 @@ def main :: Array<string> -> i32 = \\args ->
     Context.cancel read_cancel
     assert (Maybe.get (Channel.recv r_done))
     // Stream is still intact after read_into_ctx cancellation!
-    let! _ = Net.write client2 [9ubyte, 8ubyte] (Maybe.Some 5000)
+    let _ = Net.write client2 [9ubyte, 8ubyte] (Maybe.Some 5000)
     let mut final_buf = [0ubyte, 0ubyte]
     let mut final_got = 0
     while final_got < 2 do
@@ -1928,10 +1928,10 @@ def main :: Array<string> -> i32 = \\args ->
             final_got = final_got + n
         | Result.Error _ -> assert false
     assert (final_buf[0] == 9ubyte && final_buf[1] == 8ubyte)
-    let! _ = Net.close client2
-    let! _ = Net.close server2
-    let! _ = Net.close_listener l_ctx
-    do! IO.puts "e25-portable-ok"
+    let _ = Net.close client2
+    let _ = Net.close server2
+    let _ = Net.close_listener l_ctx
+    IO.puts "e25-portable-ok"
     0
 `);
     for (const optimization of optimizations) {
@@ -1954,26 +1954,26 @@ def main :: Array<string> -> i32 = \\args ->
     let any_udp = Maybe.get (Net.parse_address "127.0.0.1:0")
     let mut list: Vec<Net.UdpSocket> = Vec.with_cap 270
     for _i in 0 .. 269 do
-        let! opened = Net.bind_udp any_udp
+        let opened = Net.bind_udp any_udp
         Vec.push_mut (Result.get opened) (ref mut list)
     let payload = Utf8String.to_bytes u8"ping"
-    let! sent = Net.send_to list[0] payload (Net.udp_local_addr list[269])
+    let sent = Net.send_to list[0] payload (Net.udp_local_addr list[269])
     assert (Result.is_ok (ref sent))
-    let! got = Net.recv_from list[269] 16 (Maybe.Some 5000)
+    let got = Net.recv_from list[269] 16 (Maybe.Some 5000)
     match got with
     | Result.Ok (bytes, _) -> assert (bytes.length == 4)
     | Result.Error _ -> assert false
     for k in 0 .. 269 do
-        let! closed = Net.close_udp list[k]
+        let closed = Net.close_udp list[k]
         assert (Result.is_ok (ref closed))
-    let! dead = Net.recv_from list[269] 16 (Maybe.Some 5000)
+    let dead = Net.recv_from list[269] 16 (Maybe.Some 5000)
     match dead with
     | Result.Error err ->
         match err.kind with
         | Os.InvalidInput -> ()
         | _ -> assert false
     | Result.Ok _ -> assert false
-    do! IO.puts "pr11-chunks-ok"
+    IO.puts "pr11-chunks-ok"
     0
 `);
     for (const optimization of optimizations) {
@@ -1996,12 +1996,12 @@ def main :: Array<string> -> i32 = \\args ->
     const e24NetDir = join(root, "e24-net-bufio");
     mkdirSync(e24NetDir, { recursive: true });
     writeFileSync(join(e24NetDir, "Main.tz"), `def main :: unit -> i32 = \\() ->
-    let! addr_line = IO.gets ()
+    let addr_line = IO.gets ()
     let addr_text = Maybe.get addr_line
     let addr = Maybe.get (Net.parse_address (ref addr_text))
-    let! connected = Net.connect addr (Maybe.Some 5000)
+    let connected = Net.connect addr (Maybe.Some 5000)
     let stream = Result.get connected
-    let! _nd = Net.set_nodelay stream true
+    let _nd = Net.set_nodelay stream true
 
     // Coalesce 100 6-byte commands in one 1024-byte BufWriter with zero steady-state allocations.
     let mut bw = BufIo.writer_cap 1024 stream
@@ -2054,8 +2054,8 @@ def main :: Array<string> -> i32 = \\args ->
     assert (Result.is_ok (ref ex_res))
     assert (exact4 == [1ubyte, 2ubyte, 3ubyte, 4ubyte])
     assert (Result.get (BufIo.read_line 32 (ref mut line) (ref mut br)) == false)
-    let! _ = Net.close raw_stream
-    do! IO.puts $"e24-net:{w_delta.allocs}:{w_delta.bytes}"
+    let _ = Net.close raw_stream
+    IO.puts $"e24-net:{w_delta.allocs}:{w_delta.bytes}"
     0
 `);
     for (const optimization of optimizations) {
@@ -2108,7 +2108,7 @@ def main :: Array<string> -> i32 = \\args ->
     const g93Dir = join(root, "g93-timeout");
     mkdirSync(g93Dir, { recursive: true });
     writeFileSync(join(g93Dir, "Main.tz"), `def main :: Array<string> -> i32 = \\args ->
-    do! IO.puts "g93-fail-stdout"
+    IO.puts "g93-fail-stdout"
     Debug.print (ref "g93-fail-stderr")
     1
 `);
@@ -2167,12 +2167,12 @@ def main :: Array<string> -> i32 = \\args ->
         const gd02NetExe = join(gd02NetDir, "app");
         writeFileSync(gd02NetSrc, `def main :: Array<string> -> i32 = \\args ->
     let address = Maybe.get (Net.parse_address (ref args[0]))
-    let! connected = Net.connect address (Maybe.Some 5000)
+    let connected = Net.connect address (Maybe.Some 5000)
     let stream = Result.get connected
-    let! logged = IO.try_puts "log: started"
-    let! _ = Net.write stream "HELLO"B (Maybe.Some 5000)
-    let! _ = Net.close stream
-    do! IO.eputs (match logged with
+    let logged = IO.try_puts "log: started"
+    let _ = Net.write stream "HELLO"B (Maybe.Some 5000)
+    let _ = Net.close stream
+    IO.eputs (match logged with
         | Result.Ok _ -> "logged"
         | Result.Error IO.Unavailable -> "no standard output"
         | Result.Error _ -> "failed")
@@ -2233,15 +2233,15 @@ def main :: Array<string> -> i32 = \\args ->
         const onceSrc = join(onceDir, "Main.tz");
         const onceExe = join(onceDir, "once");
         writeFileSync(onceSrc, `def main :: unit -> i32 = \\() ->
-    let! bound = Net.bind_unix "once.sock"
+    let bound = Net.bind_unix "once.sock"
     let listener = Result.get bound
-    let! sent = Net.with_unix_connection "once.sock" (Maybe.Some 1000) (\\client -> Net.write_unix client "hello"B (Maybe.Some 1000))
-    do! IO.puts $"client sent: {Result.is_ok (ref (Result.get sent))}"
-    let! got = Net.with_unix_accepted listener (Maybe.Some 500) (\\server -> Net.read_unix server 64 (Maybe.Some 500))
+    let sent = Net.with_unix_connection "once.sock" (Maybe.Some 1000) (\\client -> Net.write_unix client "hello"B (Maybe.Some 1000))
+    IO.puts $"client sent: {Result.is_ok (ref (Result.get sent))}"
+    let got = Net.with_unix_accepted listener (Maybe.Some 500) (\\server -> Net.read_unix server 64 (Maybe.Some 500))
     match got with
-    | Result.Ok (Result.Ok bytes) -> do! IO.puts $"server read: {bytes.length} bytes"
-    | Result.Ok (Result.Error e) -> do! IO.puts $"read failed: {Net.error_kind e}"
-    | Result.Error e -> do! IO.puts $"accept failed: {Net.error_kind e}"
+    | Result.Ok (Result.Ok bytes) -> IO.puts $"server read: {bytes.length} bytes"
+    | Result.Ok (Result.Error e) -> IO.puts $"read failed: {Net.error_kind e}"
+    | Result.Error e -> IO.puts $"accept failed: {Net.error_kind e}"
     0
 `);
         execute(compiler, ["build", onceSrc, "-O3", "-o", onceExe]);
@@ -2255,7 +2255,7 @@ def main :: Array<string> -> i32 = \\args ->
         const burstSrc = join(burstDir, "Main.tz");
         const burstExe = join(burstDir, "burst");
         writeFileSync(burstSrc, `def main :: unit -> i32 = \\() ->
-    let! bound = Net.bind_unix "log.sock"
+    let bound = Net.bind_unix "log.sock"
     let listener = Result.get bound
     let count: Channel<i64> = Channel.make 1
     let out = Channel.share count
@@ -2263,16 +2263,16 @@ def main :: Array<string> -> i32 = \\args ->
         let mut received = 0
         let mut running = true
         while running do
-            let! got = Net.with_unix_accepted listener (Maybe.Some 1000) (\\server -> Net.read_unix server 64 (Maybe.Some 1000))
+            let got = Net.with_unix_accepted listener (Maybe.Some 1000) (\\server -> Net.read_unix server 64 (Maybe.Some 1000))
             match got with
             | Result.Ok _ -> received = received + 1
             | Result.Error _ -> running = false
         Channel.send out received
     }
     for _ in 0 ..< 100 do
-        let! sent = Net.with_unix_connection "log.sock" (Maybe.Some 1000) (\\client -> Net.write_unix client "hello"B (Maybe.Some 1000))
+        let sent = Net.with_unix_connection "log.sock" (Maybe.Some 1000) (\\client -> Net.write_unix client "hello"B (Maybe.Some 1000))
         assert (Result.is_ok (ref (Result.get sent)))
-    do! IO.puts $"received {Maybe.get (Channel.recv count)} of 100"
+    IO.puts $"received {Maybe.get (Channel.recv count)} of 100"
     0
 `);
         execute(compiler, ["build", burstSrc, "-O3", "-o", burstExe]);

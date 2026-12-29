@@ -298,7 +298,7 @@ export function budgetSource(kernels) {
     "    | _ -> -1",
     "",
     "def main :: unit -> i32 = \\() ->",
-    "    let! args_res = Env.args ()",
+    "    let args_res = Env.args ()",
     "    match args_res with",
     "    | Result.Error _ -> 2",
     "    | Result.Ok args ->",
@@ -312,7 +312,7 @@ export function budgetSource(kernels) {
     "        let one = new [i64](1, \\i -> mix i)",
     "        let mut total = touch (ref one)",
     "        for _ in 0 ..< reps do total = total + run mode (ref xs)",
-    "        do! IO.puts total",
+    "        IO.puts total",
     "        0",
   );
   return `${lines.join("\n")}\n`;

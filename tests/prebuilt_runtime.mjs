@@ -338,7 +338,7 @@ fn main() {
     join(linkDir, 'Main.tz'),
     'extern def pb48_host_rat :: unit -> i64\n'
       + 'def main :: unit -> i32 = \\() ->\n'
-      + '    do! IO.puts $"{1.25:.2f}:{pb48_host_rat ()}"\n'
+      + '    IO.puts $"{1.25:.2f}:{pb48_host_rat ()}"\n'
       + '    0\n',
   );
   const linkCache = join(directory, 'pb48-link-cache');

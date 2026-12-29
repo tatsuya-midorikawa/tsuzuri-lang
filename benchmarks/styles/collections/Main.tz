@@ -89,7 +89,7 @@ def run :: own i64 -> ref [|i64|] -> ref [i64] -> ref [Sq] -> ref [[i64]] -> i64
     | _ -> -1
 
 def main :: unit -> i32 = \() ->
-    let! args_res = Env.args ()
+    let args_res = Env.args ()
     match args_res with
     | Result.Error _ -> 2
     | Result.Ok args ->
@@ -105,5 +105,5 @@ def main :: unit -> i32 = \() ->
         let grid = new [[i64]](1000, \i -> new [i64](count / 1000, \j -> mix (i * 1000 + j)))
         let mut total = 0
         for _ in 0 ..< reps do total = total + run mode (ref ls) (ref sorted) (ref shapes) (ref grid)
-        do! IO.puts total
+        IO.puts total
         0

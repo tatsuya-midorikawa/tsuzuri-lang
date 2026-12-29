@@ -1005,7 +1005,7 @@ fn misuse mapped =
     );
     // Carried out of the scoped form.
     rejects(
-        r##"def window_of :: own string -> IO<Result<Tensor.View<f64>, TensorIO.Error>>
+        r##"io def window_of :: string -> Result<Tensor.View<f64>, TensorIO.Error>
 fn window_of path = TensorIO.with_mmap path (\mapped -> TensorIO.view mapped)
 1
 "##,

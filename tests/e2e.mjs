@@ -909,7 +909,7 @@ try {
   // normalized (a short name or another letter case), so the file system compares the two there.
   const located = join(temporary, "located");
   mkdirSync(located);
-  writeFileSync(join(located, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    let! path = Env.exe ()\n    do! IO.puts (match path with\n        | Result.Ok text -> text\n        | Result.Error error -> Os.message (ref error))\n    0\n");
+  writeFileSync(join(located, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    let path = Env.exe ()\n    IO.puts (match path with\n        | Result.Ok text -> text\n        | Result.Error error -> Os.message (ref error))\n    0\n");
   const locatedProgram = join(located, process.platform === "win32" ? "located.exe" : "located");
   cli(["build", located, "-O0", "-o", locatedProgram]);
   const reported = execute(locatedProgram, []).stdout.replace(/\r?\n$/, "");

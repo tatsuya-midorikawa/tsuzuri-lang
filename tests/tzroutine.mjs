@@ -53,7 +53,7 @@ $"sum={Atomic.load (Arc.get (ref total))}"
 `, "sum=4950\n"],
   // main waits for its tzroutines before it prints the value of the last expression.
   [`tzroutine {
-    do! IO.puts "child"
+    IO.puts "child"
 }
 42
 `, "child\n42\n"],
@@ -61,42 +61,51 @@ $"sum={Atomic.load (Arc.get (ref total))}"
   [`def main :: unit -> i32 = \\() ->
     tzroutine {
         tzroutine {
-            do! IO.puts "grandchild"
+            IO.puts "grandchild"
         }
     }
     0
 `, "grandchild\n"],
   // Routine.go runs its owned function once.
   [`Routine.go (Owned.function (\\() -> {
-    do! IO.puts "go"
+    IO.puts "go"
 }))
 7
 `, "go\n7\n"],
   // A30: a function value that captures only owned values becomes an owned function, directly and
   // through a pipeline. The string is the function's own, so the tzroutine reads it after
   // \`spawn\` returned (a function value that borrowed it is E1013).
-  [`def spawn :: i64 -> unit
-fn spawn count =
+  [`def spawn :: i64 -> own Arc<Mutex<Vec<string>>> -> unit
+fn spawn count out =
     let text = String.repeat count (ref "abcdefgh")
     let g: unit -> unit = \\() -> {
-        Time.sleep 20000000;
-        do! IO.puts $"{String.len (ref text)} {text}"
+        let mut spin = 0i64;
+        while spin < 200000i64 do spin = spin + 1;
+        Mutex.with_lock (Arc.get (ref out)) (\\v -> Vec.push_mut $"{String.len (ref text)} {text}" v)
     }
     Routine.go (Owned.function g)
 
 def main :: unit -> i32 = \\() ->
-    spawn 4
+    let done: Arc<Mutex<Vec<string>>> = Arc.new (Mutex.create (Vec.with_cap 2))
+    spawn 4 (Arc.share (ref done))
+    while Mutex.with_lock (Arc.get (ref done)) (\\v -> Vec.len (ref v)) < 1 do Routine.yield ()
+    IO.puts (Mutex.with_lock (Arc.get (ref done)) (\\v -> $"{v[0]}"))
     0
 `, "32 abcdefghabcdefghabcdefghabcdefgh\n"],
   [`def later :: own Owned.Function<unit, unit> -> unit = \\work -> Routine.go work
 
 def main :: unit -> i32 = \\() ->
+    let done: Arc<Mutex<Vec<string>>> = Arc.new (Mutex.create (Vec.with_cap 2))
+    let out = Arc.share (ref done)
     let label = "piped"
     let h: unit -> unit = \\() -> {
-        Time.sleep 20000000;
-        do! IO.puts label
+        let mut spin = 0i64;
+        while spin < 200000i64 do spin = spin + 1;
+        Mutex.with_lock (Arc.get (ref out)) (\\v -> Vec.push_mut $"{label}" v)
     }
     later (h |> Owned.function)
+    while Mutex.with_lock (Arc.get (ref done)) (\\v -> Vec.len (ref v)) < 1 do Routine.yield ()
+    IO.puts (Mutex.with_lock (Arc.get (ref done)) (\\v -> $"{v[0]}"))
     0
 `, "piped\n"],
   // The result of \`Owned.call\` does not borrow the owned function (A30): \`f\` becomes an owned
@@ -111,15 +120,16 @@ fn remake factory =
     let f = () |> Owned.call (ref factory)
     Routine.go (Owned.function f)
 
-def hello :: unit -> unit = \\() -> {
-    do! IO.puts "hello"
-}
-
 def main :: unit -> i32 = \\() ->
-    make (Owned.function (\\() -> hello))
-    Time.sleep 50000000
-    remake (Owned.function (\\() -> hello))
-    Time.sleep 50000000
+    let done: Arc<Mutex<Vec<string>>> = Arc.new (Mutex.create (Vec.with_cap 2))
+    let out1 = Arc.share (ref done)
+    let out2 = Arc.share (ref done)
+    make (Owned.function (\\() -> { let o = Arc.share (ref out1); \\() -> Mutex.with_lock (Arc.get (ref o)) (\\v -> Vec.push_mut "hello" v) }))
+    while Mutex.with_lock (Arc.get (ref done)) (\\v -> Vec.len (ref v)) < 1 do Routine.yield ()
+    remake (Owned.function (\\() -> { let o = Arc.share (ref out2); \\() -> Mutex.with_lock (Arc.get (ref o)) (\\v -> Vec.push_mut "hello" v) }))
+    while Mutex.with_lock (Arc.get (ref done)) (\\v -> Vec.len (ref v)) < 2 do Routine.yield ()
+    IO.puts (Mutex.with_lock (Arc.get (ref done)) (\\v -> $"{v[0]}"))
+    IO.puts (Mutex.with_lock (Arc.get (ref done)) (\\v -> $"{v[1]}"))
     0
 `, "hello\nhello\n"],
   // A tzroutine spawned by a child of Routine.scope is waited for by the scope, so Routine.scope
@@ -137,10 +147,11 @@ let _seen = Routine.scope (ref counter) 4 (\\shared index -> {
 Atomic.load (Arc.get (ref counter))
 `, "4\n"],
   // The IO entry waits in tsuzuri_main.
-  [`do! IO.puts "first"
+  [`IO.puts "first"
 tzroutine {
-    do! IO.puts "second"
+    IO.puts "second"
 }
+do! IO.pure ()
 `, "first\nsecond\n"],
   // A tzroutine that waits for a Routine.scope gives its P away: with one P, the children of the
   // scope and the tzroutines that they spawn still run.
@@ -178,7 +189,7 @@ tzroutine {
     let mut spin = 0i64
     while spin < 200000i64 do
         spin = spin + 1
-    do! IO.puts "child"
+    IO.puts "child"
 }
 $"failed={failed}"
 `, "child\nfailed=1\n"],
@@ -303,7 +314,7 @@ let result =
     select
     | recv _ from never -> "value"
     | recv _ from deadline -> "timeout"
-do! IO.puts result
+IO.puts result
 `, "timeout\n"],
   // TZ07: the ticket's example: a worker stops when its context is cancelled, and main does not wait
   // for ever at its end.
@@ -539,7 +550,7 @@ def main :: unit -> i32 = \\() ->
     tzroutine {
         let depths = [5i64]
         let ys = Array.to_seq (ref depths) |> Seq.map (\\n -> deep n 7) |> Seq.to_array
-        do! IO.puts $"deep {ys.length}"
+        IO.puts $"deep {ys.length}"
     }
     0
 `);
@@ -558,14 +569,14 @@ def main :: unit -> i32 = \\() ->
   const gb04Main = project(`def start :: i64 -> i64 = \\n ->
     tzroutine {
         Time.sleep (20 * Time.millisecond())
-        do! IO.puts $"job {n} done"
+        IO.puts $"job {n} done"
     }
     n
 
 def main :: unit -> i32 = \\() ->
     let xs = [1i64, 2, 3]
     let ys = Array.to_seq (ref xs) |> Seq.map start |> Seq.to_array
-    do! IO.puts $"started {ys.length}"
+    IO.puts $"started {ys.length}"
     0
 `);
   for (const flags of [[], ["-O0"], ["-O3"], ["-O0", "--backend", "fast"]]) {
@@ -593,7 +604,7 @@ test "every item passes" =
     tzroutine {
         let xs = [1i64]
         let ys = Array.to_seq (ref xs) |> Seq.map (\\_ -> spin (Arc.get (ref mine))) |> Seq.to_array
-        do! IO.puts $"ended {ys.length}"
+        IO.puts $"ended {ys.length}"
     }
     tzroutine {
         while Atomic.load (Arc.get (ref state)) != 1 do Routine.yield ()
@@ -632,7 +643,7 @@ def main :: unit -> i32 = \\() ->
     let done: Channel<${elemTy}> = Channel.make 1
     let out = Channel.share (ref done)
     tzroutine { Channel.send (ref out) (last 2) }
-    do! IO.puts (Maybe.or ${fallback} (Channel.recv (ref done)))
+    IO.puts (Maybe.or ${fallback} (Channel.recv (ref done)))
     0
 `;
   const gb07Main = project(gb07Last("ubyte", 640, ["10uy", "11uy", "12uy", "13uy", "14uy", "15uy", "16uy"], "17uy"));
@@ -652,7 +663,7 @@ def main :: unit -> i32 = \\() ->
         | None -> ()
     }
     Channel.send (ref blocks) (FixedArray.init (\\i -> (i % 256) as ubyte))
-    do! IO.puts (Maybe.or 0uy (Channel.recv (ref done)))
+    IO.puts (Maybe.or 0uy (Channel.recv (ref done)))
     0
 `);
   assert.equal(lines(cli(["run", gb07Channel, "-O0"]).stdout), "255\n");
@@ -696,7 +707,7 @@ def main :: unit -> i32 = \\() ->
     let done: Channel<i64> = Channel.make 1
     let out = Channel.share (ref done)
     tzroutine { Channel.send (ref out) (phase1 3) }
-    do! IO.puts (Maybe.or 0i64 (Channel.recv (ref done)))
+    IO.puts (Maybe.or 0i64 (Channel.recv (ref done)))
     0
 `);
   assert.equal(lines(cli(["run", gb07Phases, "-O3"]).stdout), "13824\n");
@@ -787,7 +798,7 @@ def main :: unit -> i32 = \\() ->
     let done: Channel<i64> = Channel.make 1
     let out = Channel.share (ref done)
     tzroutine { Channel.send (ref out) (first 1 + first 2) }
-    do! IO.puts (Maybe.or 0 (Channel.recv (ref done)))
+    IO.puts (Maybe.or 0 (Channel.recv (ref done)))
     0
 `);
   for (const flags of [["-O0"], ["-O1"], ["-O2"], ["-O3"], ["-O0", "--backend", "fast"]]) {
@@ -805,7 +816,7 @@ def main :: unit -> i32 = \\() ->
     let done: Channel<i64> = Channel.make 1
     let out = Channel.share (ref done)
     tzroutine { Channel.send (ref out) (outer 1) }
-    do! IO.puts (Maybe.or 0 (Channel.recv (ref done)))
+    IO.puts (Maybe.or 0 (Channel.recv (ref done)))
     0
 `);
   for (const optimization of ["-O0", "-O3"]) {
@@ -814,12 +825,12 @@ def main :: unit -> i32 = \\() ->
   }
   const gb09IoMap = project(`${gb09Digest}
 @inline(never)
-def inner :: i64 -> i64 = \\seed ->
+io def inner :: i64 -> i64 = \\seed ->
     let! key = IO.map (\\z -> digest (seed + z)) (IO.pure 2)
     key + 1
 
 @inline(never)
-def outer :: i64 -> i64 = \\seed ->
+io def outer :: i64 -> i64 = \\seed ->
     let! key = IO.map (\\z -> digest (seed + z)) (IO.pure 1)
     inner key + 1
 
@@ -827,7 +838,7 @@ def main :: unit -> i32 = \\() ->
     let done: Channel<i64> = Channel.make 1
     let out = Channel.share (ref done)
     tzroutine { Channel.send (ref out) (outer 1) }
-    do! IO.puts (Maybe.or 0 (Channel.recv (ref done)))
+    IO.puts (Maybe.or 0 (Channel.recv (ref done)))
     0
 `);
   for (const optimization of ["-O0", "-O3"]) {
@@ -851,7 +862,7 @@ def main :: unit -> i32 = \\() ->
     let done: Channel<i64> = Channel.make 1
     let out = Channel.share (ref done)
     tzroutine { Channel.send (ref out) (first 1 + first 2) }
-    do! IO.puts (Maybe.or 0 (Channel.recv (ref done)))
+    IO.puts (Maybe.or 0 (Channel.recv (ref done)))
     0
 `);
   const gb09NoInlineLl = join(temporary, "gb09-noinline.ll");
@@ -1063,7 +1074,7 @@ fn run _ =
     tzroutine {
         let _go = Channel.recv start
         Atomic.store (Arc.get (ref sleeper_state)) 1
-        let! _slept = Time.msleep 100
+        let _slept = Time.msleep 100
         Atomic.store (Arc.get (ref sleeper_state)) 2
     }
     let watcher_state = Arc.share (ref state)
@@ -1085,14 +1096,14 @@ fn run _ =
 
 run ()
 `);
-    const valued = project(`def run :: unit -> string
+    const valued = project(`io def run :: unit -> string
 fn run _ =
-    let! before = Time.mono ()
+    let before = Time.mono ()
     let deadline = Time.after (10 * Time.millisecond())
     let sent = match Channel.recv deadline with
         | Maybe.Some time -> time
         | Maybe.None -> 0
-    let! after = Time.mono ()
+    let after = Time.mono ()
     match (before, after) with
     | (Result.Ok first, Result.Ok last) -> if first + 10 * Time.millisecond() <= sent && sent <= last then "in order" else $"{first} {sent} {last}"
     | _ -> "no clock"
@@ -1119,7 +1130,7 @@ run ()
   assert.match(timedWasm.stderr, /tzroutine on WebAssembly needs --wasm-feature jspi/);
   const timedReturn = cli(["build", timed, "--emit", "shared", "--trap-mode", "return", "-o", join(temporary, "timed.so"), "--json"], false);
   assert.match(timedReturn.stderr, /"code":"E2000"/);
-  const slept = project("export def f :: i64 -> i64\nfn f n =\n    Time.sleep Time.millisecond()\n    n\n");
+  const slept = project("export io def f :: i64 -> i64\nfn f n =\n    Time.sleep Time.millisecond()\n    n\n");
   const sleptWasm = cli(["build", slept, "--target", "wasm32", "-o", join(temporary, "slept.wasm"), "--json"], false);
   assert.match(sleptWasm.stderr, /operating-system APIs|--wasm-host/);
   runs += 3;
@@ -1236,15 +1247,15 @@ $"{sum} {trapped}"
 extern "pthread_main_np" def pthread_main_np :: unit -> i32
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $"main: pthread_main_np={pthread_main_np ()}"
+    IO.puts $"main: pthread_main_np={pthread_main_np ()}"
     let in_main_locked = Routine.with_locked_thread (\\() -> pthread_main_np ())
-    do! IO.puts $"main inside Routine.with_locked_thread: pthread_main_np={in_main_locked}"
+    IO.puts $"main inside Routine.with_locked_thread: pthread_main_np={in_main_locked}"
     let done: Channel<i32> = Channel.make 1
     let out = Channel.share done
     tzroutine {
         let plain = pthread_main_np ()
         let locked = Routine.with_locked_thread (\\() -> pthread_main_np ())
-        do! IO.puts $"tzroutine: pthread_main_np={plain} with_locked_thread={locked}"
+        IO.puts $"tzroutine: pthread_main_np={plain} with_locked_thread={locked}"
         Channel.send out locked
     }
     match Channel.recv done with

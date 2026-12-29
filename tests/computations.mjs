@@ -234,9 +234,9 @@ int main(int argc, char **argv) {
   mkdirSync(entryDir);
   const entryMain = join(entryDir, "Main.tz");
   const entryChecks = [
-    ["let mut n = 0\nwhile n < 3 do\n    n = n + 1\ndo! IO.puts $\"n={n}\"\nn\n", "n=3\n3\n"],
-    ["for k in [1, 2] do\n    do! IO.puts $\"k={k}\"\ndo! IO.puts \"done\"\n0\n", "k=1\nk=2\ndone\n0\n"],
-    ["let mut n = 0\nif n == 0 then\n    n = 4\ndo! IO.puts $\"n={n}\"\nn\n", "n=4\n4\n"],
+    ["let mut n = 0\nwhile n < 3 do\n    n = n + 1\nIO.puts $\"n={n}\"\nn\n", "n=3\n3\n"],
+    ["for k in [1, 2] do\n    IO.puts $\"k={k}\"\nIO.puts \"done\"\n0\n", "k=1\nk=2\ndone\n0\n"],
+    ["let mut n = 0\nif n == 0 then\n    n = 4\nIO.puts $\"n={n}\"\nn\n", "n=4\n4\n"],
   ];
   for (const [source, expectedStdout] of entryChecks) {
     writeFileSync(entryMain, source);
@@ -293,13 +293,13 @@ int main(int argc, char **argv) {
   // `do` statements, and a `do!` in an arm of that expression runs where it is written.
   const inMain = (body) => `def main :: unit -> i32 = \\() ->\n${body.split("\n").map((line) => `    ${line}`).join("\n")}\n`;
   for (const [body, expectedStdout] of [
-    ["let f = \\() ->\n    let n = 5\n    do Debug.print \"w43\"\n    n\ndo! IO.puts (str (f ()))\n0", "5\n"],
-    ["let f = \\(c: Maybe<i64>) ->\n    do Debug.print \"w43\"\n    match c with\n    | Some v ->\n        do Debug.print \"some\"\n        v\n    | None -> 0\ndo! IO.puts (str (f (Maybe.Some 3)))\n0", "3\n"],
-    ["let c = true\nlet v =\n    if c then\n        do Debug.print \"w43\"\n        1\n    else\n        0\ndo! IO.puts (str v)\n0", "1\n"],
-    ["let f = \\(c: bool) ->\n    do Debug.print \"w43\"\n    match c with\n    | true ->\n        do! IO.puts \"t\"\n        1\n    | false -> 0\ndo! IO.puts (str (f true))\n0", "t\n1\n"],
+    ["let f = \\() ->\n    let n = 5\n    do Debug.print \"w43\"\n    n\nIO.puts (str (f ()))\n0", "5\n"],
+    ["let f = \\(c: Maybe<i64>) ->\n    do Debug.print \"w43\"\n    match c with\n    | Some v ->\n        do Debug.print \"some\"\n        v\n    | None -> 0\nIO.puts (str (f (Maybe.Some 3)))\n0", "3\n"],
+    ["let c = true\nlet v =\n    if c then\n        do Debug.print \"w43\"\n        1\n    else\n        0\nIO.puts (str v)\n0", "1\n"],
+    ["let f = \\(c: bool) ->\n    do Debug.print \"w43\"\n    match c with\n    | true ->\n        IO.puts \"t\"\n        1\n    | false -> 0\nIO.puts (str (f true))\n0", "t\n1\n"],
     // W46: bare `do` without binds ending in `if` or `while` runs directly.
-    ["let f = \\c ->\n    do Debug.print \"w43\"\n    if c then 1 else 2\ndo! IO.puts (str (f true) + \",\" + str (f false))\n0", "1,2\n"],
-    ["let f = \\() ->\n    let mut n = 0\n    do Debug.print \"w43\"\n    while n < 3 do\n        n = n + 1\n        Debug.print (str n)\nf ()\ndo! IO.puts \"ok\"\n0", "ok\n"],
+    ["let f = \\c ->\n    do Debug.print \"w43\"\n    if c then 1 else 2\nIO.puts (str (f true) + \",\" + str (f false))\n0", "1,2\n"],
+    ["let f = \\() ->\n    let mut n = 0\n    do Debug.print \"w43\"\n    while n < 3 do\n        n = n + 1\n        Debug.print (str n)\nf ()\nIO.puts \"ok\"\n0", "ok\n"],
   ]) {
     writeFileSync(entryMain, inMain(body));
     for (const optimization of [0, 3]) {
@@ -554,7 +554,7 @@ let and_order = IO {
     return left + right
 }
 let! ordered_sum = and_order
-do! IO.puts $"{first},{second},{snap1},{snap2},{via_using},{ordered_sum}"
+IO.puts $"{first},{second},{snap1},{snap2},{via_using},{ordered_sum}"
 `);
   // Expected for seed = 2:
   // cursor 1 -> Emit 12 ("12;"), cursor 2 -> SkipOne, cursor 3 -> Emit 32 ("12;32;"),
@@ -577,12 +577,12 @@ do! IO.puts $"{first},{second},{snap1},{snap2},{via_using},{ordered_sum}"
   const b12WasmDir = join(temporary, "b12-wasm");
   mkdirSync(b12WasmDir);
   writeFileSync(join(b12WasmDir, "Main.tz"), `
-def run_io :: own IO<i64> -> i64
+io def run_io :: own IO<i64> -> i64
 fn run_io act =
     let! v = act
     v
 
-export def b12_entry :: i64 -> i64
+export io def b12_entry :: i64 -> i64
 fn b12_entry seed =
     let act = IO {
         let mut acc: Vec<i64> = Vec.empty()
@@ -687,7 +687,7 @@ let act = IO {
 }
 let! a = act
 let! b = act
-do! IO.puts (a + b)
+IO.puts (a + b)
 `);
   const b12Neg = cli(["check", b12NegDir, "--json"], false);
   assert.equal(b12Neg.status, 1);
@@ -709,11 +709,11 @@ def rec collect :: own i64 -> own Vec<i64> -> IO<i64> = \i acc -> IO {
 def rec sum_down :: i64 -> i64 -> IO<i64> = \i total -> IO {
     if i == 0 then return total else return! sum_down (i - 1) (total + i)
 }
-export def collect_io :: i64 -> i64
+export io def collect_io :: i64 -> i64
 fn collect_io n =
     let! total = collect n (Vec.empty())
     total
-export def sum_io :: i64 -> i64
+export io def sum_io :: i64 -> i64
 fn sum_io n =
     let! total = sum_down n 0
     total
@@ -725,12 +725,12 @@ fn adds n =
         let all = Vec.push_owned 5 items
         return Vec.len (ref all) * 100 + all[0] * 10 + all[1]
     }
-export def run_once :: i64 -> i64
+export io def run_once :: i64 -> i64
 fn run_once n =
     let action = adds n
     let! value = action
     value
-export def run_twice :: i64 -> i64
+export io def run_twice :: i64 -> i64
 fn run_twice n =
     let action = adds n
     let! one = action
@@ -741,7 +741,7 @@ fn run_twice n =
   mkdirSync(ioRun);
   writeFileSync(join(ioRun, "Main.tz"), `${ioRounds}
 let! ordered = pair (trace "first" 1) (trace "second" 2)
-do! IO.puts $"{ordered} {collect_io 1000000} {sum_io 1000000}"
+IO.puts $"{ordered} {collect_io 1000000} {sum_io 1000000}"
 `);
   const ioLibrary = join(temporary, "io-rounds");
   mkdirSync(ioLibrary);
@@ -891,23 +891,23 @@ int main(void) {
     const gd81Dir = join(temporary, "gd81");
     mkdirSync(gd81Dir);
     writeFileSync(join(gd81Dir, "Main.tz"), `
-def braces :: i64 -> i64 = \\p -> {
+io def braces :: i64 -> i64 = \\p -> {
     if p > 0 {
-        do! IO.puts "positive"
+        do! IO { IO.puts "positive" }
     } else {
-        do! IO.puts "not positive"
+        do! IO { IO.puts "not positive" }
     }
     5
 }
-def indented :: i64 -> i64 = \\p ->
+io def indented :: i64 -> i64 = \\p ->
     if p > 0 {
-        do! IO.puts "positive"
+        do! IO { IO.puts "positive" }
     } else {
-        do! IO.puts "not positive"
+        do! IO { IO.puts "not positive" }
     }
     5
-do! IO.puts ("braces " + str (braces 1))
-do! IO.puts ("indented " + str (indented 1))
+IO.puts ("braces " + str (braces 1))
+IO.puts ("indented " + str (indented 1))
 0
 `);
     for (const opt of ["-O0", "-O3"]) {
@@ -922,9 +922,9 @@ def make :: i64 -> [i64] = \\n -> new [i64](n, \\i -> i)
 def keep :: Maybe<i64> -> i64 = \\m -> {
     1 + 2;
     make 3;
-    IO.puts "not run";
-    IO { do! IO.puts "not run"; };
-    let _ = if true { do! IO.puts "not run"; } else { do! IO.puts "not run"; };
+    IO { IO.puts "not run" };
+    IO { IO.puts "not run"; };
+    let _ = if true { do! IO { IO.puts "not run" }; } else { do! IO { IO.puts "not run" }; };
     if true { Debug.print "maybe"; let! x = m; Debug.print x; return x } else { return 0 };
     5
 }

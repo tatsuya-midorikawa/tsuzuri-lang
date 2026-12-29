@@ -727,6 +727,19 @@ fn io_direct_run(value: &Expr) -> Result<Expr, Diagnostic> {
     )
 }
 
+fn io_direct_run_tagged(tag: &str, stmt_span: Span, value: &Expr) -> Result<Expr, Diagnostic> {
+    let callee = make(
+        ExprKind::QualifiedFunction(ident(tag, stmt_span)),
+        stmt_span,
+        1,
+    )?;
+    make(
+        ExprKind::Call(Box::new(callee), vec![value.clone()]),
+        stmt_span,
+        value.depth + 1,
+    )
+}
+
 fn continuation_lambda(
     parameters: Vec<(Ident, bool)>,
     body: Expr,
@@ -777,8 +790,13 @@ fn io_direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
                 continue;
             }
             ComputationStatementKind::Let(binding, true) => {
+                let tag = if binding.using {
+                    "IO.run$use"
+                } else {
+                    "IO.run$let"
+                };
                 bindings.push(Binding {
-                    value: io_direct_run(&binding.value)?,
+                    value: io_direct_run_tagged(tag, span, &binding.value)?,
                     ..binding.clone()
                 });
                 continue;
@@ -842,7 +860,7 @@ fn io_direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
                     using: false,
                     recursion: Recursion::None,
                     annotation: Some(annotation("unit", span)),
-                    value: io_direct_run(value)?,
+                    value: io_direct_run_tagged("IO.run$do", span, value)?,
                     else_branch: None,
                 });
                 continue;
@@ -2021,14 +2039,19 @@ fn direct_block(body: &ComputationBlock) -> Result<Expr, Diagnostic> {
                 continue;
             }
             ComputationStatementKind::Let(binding, true) => {
+                let tag = if binding.using {
+                    "IO.run$use"
+                } else {
+                    "IO.run$let"
+                };
                 bindings.push(Binding {
-                    value: run(&binding.value)?,
+                    value: io_direct_run_tagged(tag, span, &binding.value)?,
                     ..binding.clone()
                 });
                 continue;
             }
             ComputationStatementKind::Do(value) => {
-                let value = run(value)?;
+                let value = io_direct_run_tagged("IO.run$do", span, value)?;
                 if index + 1 < count {
                     bindings.push(Binding {
                         name: ident("_", span),
@@ -2193,6 +2216,33 @@ fn body_ends_in_do(body: &ComputationBlock) -> bool {
 /// `do!`, `match!`, `return`, `return!`, `yield`, `yield!`), recursively through control
 /// statements. Such a body entered implicit computation parsing only because of a bare `do`
 /// statement and can run directly as an ordinary block.
+fn body_has_return_operation(body: &ComputationBlock) -> bool {
+    body.statements
+        .iter()
+        .any(|statement| match &statement.kind {
+            ComputationStatementKind::Operation("Return" | "ReturnFrom", _) => true,
+            ComputationStatementKind::If(_, yes, no) => {
+                body_has_return_operation(yes) || no.as_ref().is_some_and(body_has_return_operation)
+            }
+            ComputationStatementKind::IfLet(if_let) => {
+                body_has_return_operation(&if_let.then_branch)
+                    || if_let
+                        .else_branch
+                        .as_ref()
+                        .is_some_and(body_has_return_operation)
+            }
+            ComputationStatementKind::For(_, _, inner)
+            | ComputationStatementKind::While(_, inner) => body_has_return_operation(inner),
+            ComputationStatementKind::WhileLet(while_let) => {
+                body_has_return_operation(&while_let.body)
+            }
+            ComputationStatementKind::Match(_, arms) => {
+                arms.iter().any(|arm| body_has_return_operation(&arm.body))
+            }
+            _ => false,
+        })
+}
+
 fn is_plain_direct_block(body: &ComputationBlock) -> bool {
     body.statements
         .iter()
@@ -3256,7 +3306,14 @@ impl Checker<'_> {
                 ComputationStatementKind::Let(binding, true) => {
                     probe = self
                         .expression(&binding.value, None)
-                        .and_then(|v| self.implicit_source_builder(&v.ty, None, binding.value.span))
+                        .and_then(|v| {
+                            if !body_has_return_operation(body) && self.is_migrated_std_io_call(&v)
+                            {
+                                Ok("IO".to_owned())
+                            } else {
+                                self.implicit_source_builder(&v.ty, None, binding.value.span)
+                            }
+                        })
                         .map_or(Probe::Unknown, Probe::Builder);
                     break;
                 }
@@ -3269,8 +3326,22 @@ impl Checker<'_> {
                         .map_or(Probe::Unknown, Probe::Builder);
                     break;
                 }
-                ComputationStatementKind::Do(value)
-                | ComputationStatementKind::Operation("ReturnFrom" | "YieldFrom", value) => {
+                ComputationStatementKind::Do(value) => {
+                    probe = self
+                        .expression(value, None)
+                        .and_then(|v| {
+                            if self.inference.resolve(&v.ty) == Type::Unit
+                                && self.is_direct_io_call_expr(&v)
+                            {
+                                Ok("IO".to_owned())
+                            } else {
+                                self.implicit_source_builder(&v.ty, None, value.span)
+                            }
+                        })
+                        .map_or(Probe::Unknown, Probe::Builder);
+                    break;
+                }
+                ComputationStatementKind::Operation("ReturnFrom" | "YieldFrom", value) => {
                     probe = self
                         .expression(value, None)
                         .and_then(|v| self.implicit_source_builder(&v.ty, None, value.span))
@@ -4094,6 +4165,12 @@ impl Checker<'_> {
                     }
                     ComputationStatementKind::Let(binding, true) => {
                         let value = self.expression(&binding.value, None)?;
+                        if entry
+                            && !body_has_return_operation(body)
+                            && self.is_migrated_std_io_call(&value)
+                        {
+                            return Ok(Some(("IO".to_owned(), true)));
+                        }
                         let chosen =
                             self.implicit_source_builder(&value.ty, None, binding.value.span)?;
                         return Ok(Some((chosen, assumed_direct)));
@@ -4104,8 +4181,17 @@ impl Checker<'_> {
                             self.implicit_source_builder(&value.ty, None, group[0].value.span)?;
                         return Ok(Some((chosen, assumed_direct)));
                     }
-                    ComputationStatementKind::Do(source)
-                    | ComputationStatementKind::Operation("ReturnFrom" | "YieldFrom", source) => {
+                    ComputationStatementKind::Do(source) => {
+                        let value = self.expression(source, None)?;
+                        if self.inference.resolve(&value.ty) == Type::Unit
+                            && self.is_direct_io_call_expr(&value)
+                        {
+                            return Ok(None);
+                        }
+                        let chosen = self.implicit_source_builder(&value.ty, None, source.span)?;
+                        return Ok(Some((chosen, assumed_direct)));
+                    }
+                    ComputationStatementKind::Operation("ReturnFrom" | "YieldFrom", source) => {
                         let value = self.expression(source, None)?;
                         let chosen = self.implicit_source_builder(&value.ty, None, source.span)?;
                         return Ok(Some((chosen, assumed_direct)));
@@ -4209,7 +4295,11 @@ impl Checker<'_> {
                 let count = self.implicit_prefix(&remaining, &mut prefix, true)?;
                 remaining.statements.drain(..count);
             }
+            let mut direct_migrated = false;
+            let has_return = entry && body_has_return_operation(&remaining);
             if let Some(statement) = remaining.statements.first_mut() {
+                let is_do = matches!(statement.kind, ComputationStatementKind::Do(_));
+                let is_let_bang = matches!(statement.kind, ComputationStatementKind::Let(_, true));
                 let source = match &mut statement.kind {
                     ComputationStatementKind::Let(binding, true) => Some(&mut binding.value),
                     ComputationStatementKind::LetAnd(group) => Some(&mut group[0].value),
@@ -4221,13 +4311,31 @@ impl Checker<'_> {
                     _ => None,
                 };
                 if let Some(source) = source {
+                    let probe_mark = self.begin_watermark();
                     let value = self.expression(source, None)?;
-                    builder = Some(self.implicit_source_builder(&value.ty, None, source.span)?);
-                    let name = ident("$implicit.source", source.span);
-                    let local = self.bind(&name, value.ty.clone(), false);
-                    *source = make(ExprKind::Name(name), source.span, 1)?;
-                    prefix.push((local, value));
+                    if (is_do
+                        && self.inference.resolve(&value.ty) == Type::Unit
+                        && self.is_direct_io_call_expr(&value))
+                        || (entry
+                            && is_let_bang
+                            && !has_return
+                            && self.is_migrated_std_io_call(&value))
+                    {
+                        self.rollback_watermark(probe_mark);
+                        direct_migrated = true;
+                    } else {
+                        self.commit_watermark(probe_mark);
+                        builder =
+                            Some(self.implicit_source_builder(&value.ty, None, source.span)?);
+                        let name = ident("$implicit.source", source.span);
+                        let local = self.bind(&name, value.ty.clone(), false);
+                        *source = make(ExprKind::Name(name), source.span, 1)?;
+                        prefix.push((local, value));
+                    }
                 }
+            }
+            if direct_migrated {
+                return self.direct_root(prefix, &remaining, expected);
             }
             if assumed_direct && builder.is_none() {
                 return self.plain_direct_root(prefix, &remaining, body.span, expected);
@@ -4527,18 +4635,89 @@ impl Checker<'_> {
             },
             _ => unreachable!(),
         };
-        let value = self.check_implicit_source_with_hint(
-            &lowering.builder.text,
-            &binding.value,
-            expected,
-            is_do,
-            false,
-        )?;
-        let source_builder = self.implicit_source_builder(
-            &value.ty,
-            Some(&lowering.builder.text),
-            binding.value.span,
-        )?;
+        let (value, source_builder) = if is_do {
+            let mark = self.begin_watermark();
+            self.recovering = false;
+            let attempt = self
+                .check_implicit_source_with_hint(
+                    &lowering.builder.text,
+                    &binding.value,
+                    expected,
+                    true,
+                    false,
+                )
+                .and_then(|value| {
+                    let sb = self.implicit_source_builder(
+                        &value.ty,
+                        Some(&lowering.builder.text),
+                        binding.value.span,
+                    )?;
+                    Ok((value, sb))
+                });
+            match attempt {
+                Ok(pair) => {
+                    self.recovering = mark.recovering;
+                    self.commit_watermark(mark);
+                    pair
+                }
+                Err(original_err) => {
+                    self.rollback_watermark(mark);
+                    let direct_mark = self.begin_watermark();
+                    self.recovering = false;
+                    if let Ok(direct) = self.expression(&binding.value, None)
+                        && self.inference.resolve(&direct.ty) == Type::Unit
+                        && self.is_direct_io_call_expr(&direct)
+                    {
+                        let diag = self.migrated_direct_io_diagnostic(
+                            "do",
+                            first.span,
+                            binding.value.span,
+                        );
+                        if direct_mark.recovering {
+                            self.recovering = true;
+                            self.commit_watermark(direct_mark);
+                            self.recovered.push(diag);
+                            let local =
+                                self.bind(&ident("_", first.span), direct.ty.clone(), false);
+                            let mut tail = body.clone();
+                            tail.statements.remove(0);
+                            let rest = if tail.statements.is_empty() {
+                                if lowering.methods.contains("Zero") {
+                                    lowering.call("Zero", Vec::new(), first.span)?
+                                } else {
+                                    lowering.call(
+                                        "Return",
+                                        vec![make(ExprKind::Unit, first.span, 1)?],
+                                        first.span,
+                                    )?
+                                }
+                            } else {
+                                lowering.implicit_tail(first, tail)?
+                            };
+                            return Ok((local, direct, rest));
+                        }
+                        self.rollback_watermark(direct_mark);
+                        return Err(diag);
+                    }
+                    self.rollback_watermark(direct_mark);
+                    return Err(original_err);
+                }
+            }
+        } else {
+            let value = self.check_implicit_source_with_hint(
+                &lowering.builder.text,
+                &binding.value,
+                expected,
+                false,
+                false,
+            )?;
+            let source_builder = self.implicit_source_builder(
+                &value.ty,
+                Some(&lowering.builder.text),
+                binding.value.span,
+            )?;
+            (value, source_builder)
+        };
         let source_name = ident("$implicit.bound", binding.value.span);
         let local = self.bind(&source_name, value.ty.clone(), false);
         binding.value = make(ExprKind::Name(source_name), binding.value.span, 1)?;

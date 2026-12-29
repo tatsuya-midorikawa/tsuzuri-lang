@@ -654,7 +654,7 @@ mod native {
         let pick = pick_dir.join("Main.tz");
         fs::write(
             &pick,
-            "def pick :: ref [i64] -> i64 -> i64 -> i64 = \\xs i j ->\n    xs[i] * 1000 + xs[i + 1] * 100 + xs[i + 2] * 10 + xs[j]\n\ndef main :: Array<string> -> i32 = \\args ->\n    let xs = [1i64, 2, 3]\n    do! IO.puts $\"{pick (ref xs) args.length 9}\"\n    0\n",
+            "def pick :: ref [i64] -> i64 -> i64 -> i64 = \\xs i j ->\n    xs[i] * 1000 + xs[i + 1] * 100 + xs[i + 2] * 10 + xs[j]\n\ndef main :: Array<string> -> i32 = \\args ->\n    let xs = [1i64, 2, 3]\n    IO.puts $\"{pick (ref xs) args.length 9}\"\n    0\n",
         )
         .unwrap();
         for opt in ["-O0", "-O3"] {

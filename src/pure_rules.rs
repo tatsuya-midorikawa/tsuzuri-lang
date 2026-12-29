@@ -1736,11 +1736,13 @@ pub(super) fn call_executes_io_stage(mut ty: &Type, mut remaining_args: usize) -
 }
 
 fn is_std_sync_ce_op_name(module: &str, name: &str) -> bool {
-    matches!(module, "Result" | "Maybe")
+    let base = name.split(".$mono.").next().unwrap_or(name);
+    (matches!(module, "Result" | "Maybe")
         && matches!(
-            name.split(".$mono.").next().unwrap_or(name),
+            base,
             "Run" | "Delay" | "Bind" | "BindReturn" | "Bind2" | "Combine" | "For" | "While"
-        )
+        ))
+        || (module == "Gen" && matches!(base, "for_all" | "for_all_where"))
 }
 
 fn is_std_io_thunk_expr(module: &CheckedModule, expr: &TypedExpr) -> bool {
@@ -1753,7 +1755,19 @@ fn is_std_io_thunk_expr(module: &CheckedModule, expr: &TypedExpr) -> bool {
             let f = &module.functions[*id];
             f.origin.module == ModuleOrigin::Std
                 && f.module == "IO"
-                && f.name.split(".$mono.").next() == Some("thunk")
+                && matches!(
+                    f.name.split(".$mono.").next(),
+                    Some(
+                        "thunk"
+                            | "Delay"
+                            | "Bind"
+                            | "For"
+                            | "While"
+                            | "Using"
+                            | "Combine"
+                            | "BindReturn"
+                    )
+                )
         }
         _ => false,
     }
@@ -1773,18 +1787,60 @@ fn is_std_sync_ce_expr(module: &CheckedModule, expr: &TypedExpr) -> bool {
     }
 }
 
-fn is_std_job_spawn_expr(module: &CheckedModule, expr: &TypedExpr) -> bool {
+fn is_owned_function_callee(module: &CheckedModule, expr: &TypedExpr) -> bool {
     let mut cur = expr;
     while let TypedExprKind::Cast(inner) | TypedExprKind::Borrow(inner, false) = &cur.kind {
         cur = inner;
     }
     match &cur.kind {
+        TypedExprKind::Function(FunctionRef::Builtin(inst)) => {
+            inst.builtin == Builtin::OwnedFunction
+        }
         TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::GenericFunction(id, _) => {
             let f = &module.functions[*id];
-            f.origin.module == ModuleOrigin::Std
-                && f.module == "Job"
-                && f.name.split(".$mono.").next() == Some("spawn")
+            crate::check::effects::wrapper_builtin(f) == Some(Builtin::OwnedFunction)
         }
+        _ => false,
+    }
+}
+
+fn is_std_spawn_owned_fn_expr(module: &CheckedModule, expr: &TypedExpr) -> bool {
+    let mut cur = expr;
+    while let TypedExprKind::Cast(inner) | TypedExprKind::Borrow(inner, false) = &cur.kind {
+        cur = inner;
+    }
+    match &cur.kind {
+        TypedExprKind::Function(FunctionRef::Builtin(inst)) => matches!(
+            inst.builtin,
+            Builtin::RoutineGo
+                | Builtin::WaitGroupGo
+                | Builtin::TimeAfterFunc
+                | Builtin::MainThreadPost
+                | Builtin::MainThreadAfter
+                | Builtin::RoutineWithLockedThread
+        ),
+        TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::GenericFunction(id, _) => {
+            let f = &module.functions[*id];
+            let base = f.name.split(".$mono.").next();
+            matches!(
+                crate::check::effects::wrapper_builtin(f),
+                Some(
+                    Builtin::RoutineGo
+                        | Builtin::WaitGroupGo
+                        | Builtin::TimeAfterFunc
+                        | Builtin::MainThreadPost
+                        | Builtin::MainThreadAfter
+                        | Builtin::RoutineWithLockedThread
+                )
+            ) || (f.origin.module == ModuleOrigin::Std
+                && matches!(
+                    (f.module.as_str(), base),
+                    ("Job", Some("spawn"))
+                        | ("ErrGroup", Some("go"))
+                        | ("Context", Some("after_func"))
+                ))
+        }
+        TypedExprKind::Call(inner, _) => is_std_spawn_owned_fn_expr(module, inner),
         _ => false,
     }
 }
@@ -1956,6 +2012,9 @@ pub(super) fn validate_io_templates(module: &CheckedModule) -> Vec<Diagnostic> {
         if function.type_parameters.is_empty() && function.constraints.is_empty() {
             continue;
         }
+        if function.origin.module == ModuleOrigin::Std && function.module == "IO" {
+            continue;
+        }
         let allowed = function_is_direct_io_root(module, id);
         let mut local_names: BTreeMap<usize, &str> = function
             .parameters
@@ -2014,7 +2073,9 @@ fn check_template_io_expr<'a>(
             }
             TypedExprKind::Call(callee, args) => {
                 if is_std_io_thunk_expr(module, callee) {
-                    // Explicit `IO { ... }` sealing boundary: body is deferred inside `IO<T>`.
+                    // Explicit `IO { ... }` or implicit `IO` builder sealing boundary:
+                    // lambda continuations are deferred inside `IO<T>`, while eager non-lambda
+                    // arguments are still checked under the enclosing `allowed` context.
                     for arg in args {
                         if let TypedExprKind::Lambda(lam) = &arg.kind {
                             for p in &lam.parameters {
@@ -2022,7 +2083,7 @@ fn check_template_io_expr<'a>(
                             }
                             stack.push((&lam.body, true));
                         } else {
-                            stack.push((arg, true));
+                            stack.push((arg, allowed));
                         }
                     }
                     continue;
@@ -2040,14 +2101,10 @@ fn check_template_io_expr<'a>(
                     }
                     continue;
                 }
-                if is_std_job_spawn_expr(module, callee) {
+                if is_std_spawn_owned_fn_expr(module, callee) {
                     for arg in args {
                         if let TypedExprKind::Call(inner_callee, inner_args) = &arg.kind
-                            && matches!(
-                                &inner_callee.kind,
-                                TypedExprKind::Function(FunctionRef::Builtin(inst))
-                                    if inst.builtin == Builtin::OwnedFunction
-                            )
+                            && is_owned_function_callee(module, inner_callee)
                         {
                             for inner_arg in inner_args {
                                 if let TypedExprKind::Lambda(lam) = &inner_arg.kind {
@@ -2059,6 +2116,11 @@ fn check_template_io_expr<'a>(
                                     stack.push((inner_arg, allowed));
                                 }
                             }
+                        } else if let TypedExprKind::Lambda(lam) = &arg.kind {
+                            for p in &lam.parameters {
+                                local_names.insert(p.id, p.name.as_str());
+                            }
+                            stack.push((&lam.body, allowed));
                         } else {
                             stack.push((arg, allowed));
                         }
@@ -2123,11 +2185,17 @@ pub(super) fn validate_io(module: &CheckedModule) -> Vec<Diagnostic> {
     let n = module.functions.len();
     let mut io_thunk_closures: BTreeSet<usize> = BTreeSet::new();
     // Lifted closures that inherit `io_allowed` from their caller (sync `Result`/`Maybe` CE
-    // continuations, `Routine.scope` closures, and `Job.spawn` `Owned.function` closures).
+    // continuations, `Routine.scope` closures, `Job.spawn` `Owned.function` closures, and
+    // internal lambdas lifted from `std::IO` builder operations such as `IO.Using`).
     let mut inherited_closures: Vec<(usize, usize)> = Vec::new();
     for (caller_id, function) in module.functions.iter().enumerate() {
+        let caller_is_std_io =
+            function.origin.module == ModuleOrigin::Std && function.module == "IO";
         let mut stack = vec![&function.body];
         while let Some(node) = stack.pop() {
+            if caller_is_std_io && let TypedExprKind::Closure(cid, _) = &node.kind {
+                io_thunk_closures.insert(*cid);
+            }
             match &node.kind {
                 TypedExprKind::Parallel(Builtin::RoutineScope, args) => {
                     for arg in args {
@@ -2150,20 +2218,18 @@ pub(super) fn validate_io(module: &CheckedModule) -> Vec<Diagnostic> {
                                 inherited_closures.push((cid, caller_id));
                             }
                         }
-                    } else if is_std_job_spawn_expr(module, callee) {
+                    } else if is_std_spawn_owned_fn_expr(module, callee) {
                         for arg in args {
                             if let TypedExprKind::Call(inner_callee, inner_args) = &arg.kind
-                                && matches!(
-                                    &inner_callee.kind,
-                                    TypedExprKind::Function(FunctionRef::Builtin(inst))
-                                        if inst.builtin == Builtin::OwnedFunction
-                                )
+                                && is_owned_function_callee(module, inner_callee)
                             {
                                 for inner_arg in inner_args {
                                     if let Some(cid) = unwrap_closure_target(inner_arg) {
                                         inherited_closures.push((cid, caller_id));
                                     }
                                 }
+                            } else if let Some(cid) = unwrap_closure_target(arg) {
+                                inherited_closures.push((cid, caller_id));
                             }
                         }
                     }
@@ -2175,7 +2241,23 @@ pub(super) fn validate_io(module: &CheckedModule) -> Vec<Diagnostic> {
         }
     }
 
-    // Compute `io_permitted[id]` via fixed point over inherited closures.
+    // Compute `io_permitted[id]` via fixed point over inherited closures and closures nested
+    // inside `std::IO` builder thunks (such as `IO.Using`'s inner continuation lambda).
+    let mut io_thunk_work: Vec<usize> = io_thunk_closures.iter().copied().collect();
+    while let Some(tid) = io_thunk_work.pop() {
+        let f = &module.functions[tid];
+        if f.origin.module == ModuleOrigin::Std {
+            let mut stack = vec![&f.body];
+            while let Some(node) = stack.pop() {
+                if let TypedExprKind::Closure(cid, _) = &node.kind
+                    && io_thunk_closures.insert(*cid)
+                {
+                    io_thunk_work.push(*cid);
+                }
+                stack.extend(node.children());
+            }
+        }
+    }
     let mut io_permitted = vec![false; n];
     for (id, slot) in io_permitted.iter_mut().enumerate() {
         *slot = function_is_direct_io_root(module, id) || io_thunk_closures.contains(&id);

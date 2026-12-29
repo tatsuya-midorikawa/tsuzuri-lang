@@ -178,7 +178,7 @@ fn break_traps_without_jump =
     let value = break_skips_trap false
     ()
 
-export def direct_break :: own i64 -> i64
+export io def direct_break :: own i64 -> i64
 fn direct_break limit =
     let! start = IO.pure 0
     let mut n = start
@@ -187,7 +187,7 @@ fn direct_break limit =
         if n >= limit then break
     n
 
-export def direct_continue_owned :: own i64 -> i64
+export io def direct_continue_owned :: own i64 -> i64
 fn direct_continue_owned count =
     let! base = IO.pure 0
     let mut total = base
@@ -198,7 +198,7 @@ fn direct_continue_owned count =
         total = total + text.length
     total
 
-export def direct_nested :: i64
+export io def direct_nested :: i64
 fn direct_nested =
     let! seed = IO.pure 1
     let mut total = 0

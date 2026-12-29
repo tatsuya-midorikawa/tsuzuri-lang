@@ -34,7 +34,7 @@ def report :: ref [Row] -> string = \rows ->
 
 def main :: unit -> i32 = \() ->
     let rows = [make_row "alpha" 3, make_row "beta" 14]
-    do! IO.print (report rows)
-    do! IO.puts (format_row (double 21) "answer")
-    do! IO.puts (checksum (scale_all [1, 2, 3] (triple 2)))
+    IO.print (report rows)
+    IO.puts (format_row (double 21) "answer")
+    IO.puts (checksum (scale_all [1, 2, 3] (triple 2)))
     0

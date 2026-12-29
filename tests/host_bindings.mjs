@@ -1372,9 +1372,9 @@ try {
     writeFileSync(bigFile, "a".repeat(20000));
     const noteEsc = noteFile.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
     const bigEsc = bigFile.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-    const sizeSrc = `export def size :: ref string -> i64
+    const sizeSrc = `export io def size :: ref string -> i64
 fn size path =
-    let! read = File.read_all (strdup path)
+    let read = File.read_all (strdup path)
     match read with
     | Result.Ok bytes -> bytes.length
     | Result.Error _ -> -1
@@ -1383,12 +1383,12 @@ fn size path =
     writeFileSync(join(gc81, "app", "Main.tz"), `extern "file_size" def file_size :: ref string -> i64
 
 def main :: unit -> i32 = \\() ->
-    let! read = File.read_all "${noteEsc}"
+    let read = File.read_all "${noteEsc}"
     let own = match read with
         | Result.Ok bytes -> bytes.length
         | Result.Error _ -> -1
     for i in 0 ..< 5 do
-        do! IO.puts $"call {i}: library {file_size "${noteEsc}"}, program {own}"
+        IO.puts $"call {i}: library {file_size "${noteEsc}"}, program {own}"
     0
 `);
     const glueC = join(gc81, "glue.c");
@@ -1427,8 +1427,8 @@ long long file_size(const unsigned short *path, long long length) { return tz_si
     }
 
     // Two libraries reading files with different allocators, in both link orders.
-    writeFileSync(join(gc81, "one", "Main.tz"), `export def one_size :: ref string -> i64\nfn one_size path =\n    let! read = File.read_all (strdup path)\n    match read with\n    | Result.Ok bytes -> bytes.length\n    | Result.Error _ -> -1\n`);
-    writeFileSync(join(gc81, "two", "Main.tz"), `export def two_size :: ref string -> i64\nfn two_size path =\n    let! read = File.read_all (strdup path)\n    match read with\n    | Result.Ok bytes -> bytes.length\n    | Result.Error _ -> -1\n`);
+    writeFileSync(join(gc81, "one", "Main.tz"), `export io def one_size :: ref string -> i64\nfn one_size path =\n    let read = File.read_all (strdup path)\n    match read with\n    | Result.Ok bytes -> bytes.length\n    | Result.Error _ -> -1\n`);
+    writeFileSync(join(gc81, "two", "Main.tz"), `export io def two_size :: ref string -> i64\nfn two_size path =\n    let read = File.read_all (strdup path)\n    match read with\n    | Result.Ok bytes -> bytes.length\n    | Result.Error _ -> -1\n`);
     const oneTwoHost = join(gc81, "one_two.c");
     writeFileSync(oneTwoHost, `#include <stdint.h>
 #include <stdio.h>
@@ -1454,8 +1454,8 @@ int main(void) {
     }
 
     // Two `--trap-mode return` libraries trapping 1,000 times each after reading a 20,000-byte file.
-    writeFileSync(join(gc81, "tone", "Main.tz"), `export def tone_size :: ref string -> i64 -> i64\nfn tone_size path divisor =\n    let! read = File.read_all (strdup path)\n    match read with\n    | Result.Ok bytes -> bytes.length / divisor\n    | Result.Error _ -> -1\n`);
-    writeFileSync(join(gc81, "ttwo", "Main.tz"), `export def ttwo_size :: ref string -> i64 -> i64\nfn ttwo_size path divisor =\n    let! read = File.read_all (strdup path)\n    match read with\n    | Result.Ok bytes -> bytes.length / divisor\n    | Result.Error _ -> -1\n`);
+    writeFileSync(join(gc81, "tone", "Main.tz"), `export io def tone_size :: ref string -> i64 -> i64\nfn tone_size path divisor =\n    let read = File.read_all (strdup path)\n    match read with\n    | Result.Ok bytes -> bytes.length / divisor\n    | Result.Error _ -> -1\n`);
+    writeFileSync(join(gc81, "ttwo", "Main.tz"), `export io def ttwo_size :: ref string -> i64 -> i64\nfn ttwo_size path divisor =\n    let read = File.read_all (strdup path)\n    match read with\n    | Result.Ok bytes -> bytes.length / divisor\n    | Result.Error _ -> -1\n`);
     const toneLib = join(gc81, `${libPrefix}tone.${extension}`);
     const ttwoLib = join(gc81, `${libPrefix}ttwo.${extension}`);
     execute(compiler, ["build", join(gc81, "tone"), "--emit", "shared", "--trap-mode", "return", "--no-cache", "-o", toneLib]);

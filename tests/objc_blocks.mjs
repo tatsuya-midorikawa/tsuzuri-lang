@@ -112,8 +112,8 @@ def main :: Array<string> -> i32 = \\_args ->
     let mut ages: Map<i64, i64> = Map.empty()
     ages = Map.insert 1 41 ages
     match Map.get 1 (ref ages) with
-    | Some age -> do! IO.puts $"{through_block age}"
-    | None -> do! IO.puts "none"
+    | Some age -> IO.puts $"{through_block age}"
+    | None -> IO.puts "none"
     0
 `;
   const progDup = `def add :: i64 -> i64 -> i64 = \\token n -> token + n
@@ -127,8 +127,8 @@ def main :: Array<string> -> i32 = \\_args ->
     let got = ObjC.call (ref copied) 1
     drop_only copied
     match Map.get 1 (ref ages) with
-    | Some age -> do! IO.puts $"{age} {got}"
-    | None -> do! IO.puts "none"
+    | Some age -> IO.puts $"{age} {got}"
+    | None -> IO.puts "none"
     0
 `;
   const progTwo = `@trusted
@@ -158,8 +158,8 @@ def main :: Array<string> -> i32 = \\_args ->
     let mut ages: Map<i64, i64> = Map.empty()
     ages = Map.insert 1 41 ages
     match Map.get 1 (ref ages) with
-    | Some age -> do! IO.puts $"{age}"
-    | None -> do! IO.puts "none"
+    | Some age -> IO.puts $"{age}"
+    | None -> IO.puts "none"
     first ()
     second ()
     0

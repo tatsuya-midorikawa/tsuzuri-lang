@@ -1,5 +1,5 @@
-def below :: i64 -> bool = \n ->
-    do! IO.puts "check"
+io def below :: i64 -> bool = \n ->
+    IO.puts "check"
     n < 2
 
 let mut i = 0

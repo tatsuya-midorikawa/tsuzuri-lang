@@ -2,7 +2,7 @@
 
 private def now_ns :: own unit -> IO<i64> = \_unit ->
     IO {
-        let! stamp = Time.mono ()
+        let stamp = Time.mono ()
         return (match stamp with
             | Result.Ok ns -> ns
             | Result.Error _ -> 0)
@@ -10,7 +10,7 @@ private def now_ns :: own unit -> IO<i64> = \_unit ->
 
 private def must_read :: ref string -> IO<[ubyte]> = \path ->
     IO {
-        let! res = File.read_all (path + "")
+        let res = File.read_all (path + "")
         return (match res with
             | Result.Ok bytes -> bytes
             | Result.Error _ ->
@@ -20,7 +20,7 @@ private def must_read :: ref string -> IO<[ubyte]> = \path ->
 
 private def must_write :: ref string -> own [ubyte] -> IO<unit> = \path bytes ->
     IO {
-        let! res = File.write_all (path + "") bytes
+        let res = File.write_all (path + "") bytes
         return (match res with
             | Result.Ok () -> ()
             | Result.Error _ -> assert false)
@@ -36,7 +36,7 @@ private def format_ms_array :: ref [f64] -> string = \vals ->
     "[" + String.join (ref sep) (ref parts) + "]"
 
 def main :: unit -> i32 = \() ->
-    let! args_res = Env.args ()
+    let args_res = Env.args ()
     let args = match args_res with
         | Result.Ok a -> a
         | Result.Error _ -> return 2
@@ -141,7 +141,7 @@ def main :: unit -> i32 = \() ->
         let s_fast = format_ms_array (ref t_fast)
         let s_def = format_ms_array (ref t_def)
         let s_dec = format_ms_array (ref t_dec)
-        do! IO.puts ($"{{\"raw_bytes\":{raw_len},\"raw_crc32\":{crc},\"fast_compressed_bytes\":{fn_len},\"default_compressed_bytes\":{dn_len},\"compress_fast_ms\":{s_fast},\"compress_default_ms\":{s_def},\"decompress_ms\":{s_dec}}}")
+        IO.puts ($"{{\"raw_bytes\":{raw_len},\"raw_crc32\":{crc},\"fast_compressed_bytes\":{fn_len},\"default_compressed_bytes\":{dn_len},\"compress_fast_ms\":{s_fast},\"compress_default_ms\":{s_def},\"decompress_ms\":{s_dec}}}")
         return 0
 
     2

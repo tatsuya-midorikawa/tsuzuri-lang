@@ -471,7 +471,7 @@ fn the_checker_rejects_edition_blocks() {
     );
 }
 
-const MAIN_TZ: &str = "namespace Acme::Try\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts \"Hello, Tsuzuri!\"\n    0\n\ntest \"adds numbers\" = assert (1 + 2 == 3)\n";
+const MAIN_TZ: &str = "namespace Acme::Try\n\ndef main :: unit -> i32 = \\() ->\n    IO.puts \"Hello, Tsuzuri!\"\n    0\n\ntest \"adds numbers\" = assert (1 + 2 == 3)\n";
 
 #[test]
 fn new_writes_the_agent_files() {
@@ -776,7 +776,7 @@ def first_multiple :: i64 -> [i64] -> i64 = \d xs ->
     0
 
 def main :: unit -> i32 = \() ->
-    do! IO.puts $"{first_multiple 4 [6, 7, 8, 12]} {first_multiple 0 [6]}"
+    IO.puts $"{first_multiple 4 [6, 7, 8, 12]} {first_multiple 0 [6]}"
     0
 "#;
     let directory = root("gb83", &[("Main.tz", source), ("Tsuzuri.toml", MANIFEST)]);

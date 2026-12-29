@@ -10,7 +10,7 @@
 | 後続 | [PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
 | 関連 | [E08](_completed/E08-os-api.md)・[E24](_completed/E24-bufio-and-bytestream.md)・[E26](_completed/E26-net-zero-copy-sendfile.md)・[E27](_completed/E27-file-slice-io.md)・[KS06](_completed/KS06-std-io-and-builtin-renames.md) |
 | 親 | [PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-29（案1：OS/IO API の共有借用引数化 ＋ 案3：直接実行 `io def` 導入方針に基づき起票） |
 | 承認 | 要承認: D1（標準 OS・ソケット・コンソール入出力 API の `io def` への移行と、既存の `read_into` / `write_slice` / `*_ctx` との統一）、D2（パス・環境変数名・プロセス引数・書き込みバイト列・`IO.puts` 出力値などの読み取り専用引数の共有借用への変更）、D3（旧 `do! IO.puts` / `let! x = File.read_all` 記述に対する `E1040` `migrated_direct_io_call` と `tsuzuri fix` 1 ラウンド自動書き換え） |
 | 主な影響ファイル | `std/IO.tc`, `std/File.tz`, `std/Dir.tz`, `std/Env.tz`, `std/Process.tz`, `std/Time.tz`, `std/Random.tz`, `std/Net.tz`, `std/BufIo.tz`, `std/TensorIO.tz`, `src/check/checker_expr.rs`, `src/computation.rs`, `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `tests/std_argument_order.rs`, `docs/language/02-io-trap-debug-test.md` |
@@ -125,5 +125,11 @@
 
 ## 受け入れ条件
 
-- [ ] `io def load :: string -> Result<Config, (Os.Error | Json.Error)>` が `strdup` なし・`IO` サンク確保なし・パス変換ヒープ確保なしでコンパイル・実行できる。
-- [ ] `tests/std_argument_order.rs`、全 Rust テスト、全 Node E2E スイート、`tsuzuri test --doc`、`node scripts/check-pr-ready.mjs` がすべて通過する。
+- [x] `io def load :: string -> Result<Config, (Os.Error | Json.Error)>` が `strdup` なし・`IO` サンク確保なし・パス変換ヒープ確保なしでコンパイル・実行できる。
+- [x] `tests/std_argument_order.rs`、全 Rust テスト、全 Node E2E スイート、`tsuzuri test --doc`、`node scripts/check-pr-ready.mjs` がすべて通過する。
+
+## 実装結果
+
+- `std/IO.tc` の `record IO<'a>` を `io (unit -> 'a)` に更新し、`IO.puts` / `print` / `eprint` / `eputs` / `gets` および `try_*` を直接実行 `io def` + 共有借用引数へ移行した。
+- `std/File.tz`・`std/Dir.tz`・`std/Env.tz`・`std/Process.tz`・`std/Time.tz`・`std/Random.tz`・`std/Net.tz`・`std/BufIo.tz`・`std/TensorIO.tz` を `io def` + 共有借用引数へ統一し、PM35 スタックバッファパス変換へ直結した。
+- 旧来の `do! IO.puts` / 非ビルダー文脈 `let!` に対する `E1040`（`migrated_direct_io_call`）および `tsuzuri fix` 1 ラウンド自動修正を追加し、全テスト・ドキュメント例を新シグネチャへ移行した。

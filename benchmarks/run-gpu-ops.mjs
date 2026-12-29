@@ -78,15 +78,15 @@ const CASES = [
   ["gpu-matmul-i32-1024", 1024 * 1024 * 1024, "vulkan-roundtrip"],
 ];
 
-const tzMain = `def now_ns :: unit -> i64
+const tzMain = `io def now_ns :: unit -> i64
 fn now_ns _ =
-    let! t = Time.mono ()
+    let t = Time.mono ()
     Result.get t
 
-def emit_sample :: i64 -> i64 -> i64 -> unit
+io def emit_sample :: i64 -> i64 -> i64 -> unit
 fn emit_sample case_id round elapsed_ns =
     if round >= 0 then
-        do! IO.puts (str case_id + "\\t" + str round + "\\t" + str elapsed_ns)
+        IO.puts (str case_id + "\\t" + str round + "\\t" + str elapsed_ns)
 
 def main :: unit -> i32
 fn main _unit =
@@ -388,7 +388,7 @@ fn main _unit =
             | 1 -> "WebGpu"
             | 2 -> "Vulkan"
             | _ -> "CpuReference"
-        do! IO.puts ("auto_backend\\t" + auto_name)
+        IO.puts ("auto_backend\\t" + auto_name)
 
     if sink == -999999999.0f32 then 1 else 0
 `;

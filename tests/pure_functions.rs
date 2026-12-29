@@ -386,8 +386,8 @@ fn borrowed_drop_data_is_readable_without_claiming_its_destructor_is_pure() {
 #[test]
 fn io_construction_is_deferred_but_execution_and_eager_captures_are_not() {
     accepted(
-        "pure def action :: unit -> IO<unit> = \\() -> IO.puts \"deferred\"\n\
-         pure def read :: unit -> IO<Maybe<string>> = \\() -> IO.gets ()\n\
+        "pure def action :: unit -> IO<unit> = \\() -> IO { IO.puts \"deferred\" }\n\
+         pure def read :: unit -> IO<Maybe<string>> = \\() -> IO { return IO.gets () }\n\
          pure def composed :: unit -> IO<unit> = \\() -> IO.map (\\value -> { Debug.print (ref value); () }) (IO.pure 1)\n",
     );
     rejected(
@@ -395,7 +395,7 @@ fn io_construction_is_deferred_but_execution_and_eager_captures_are_not() {
         "debug output",
     );
     assert!(analyze(
-        "pure def bad :: unit -> unit = \\() -> { let action = IO.puts \"not deferred\"; do! action; () }\n",
+        "pure def bad :: unit -> unit = \\() -> { let action = IO { IO.puts \"not deferred\" }; do! action; () }\n",
     ).is_err());
     rejected(
         "pure def bad :: unit -> i64 = \\() -> { let callback = \\n -> { Debug.print (ref n); n }; let action = IO.map callback (IO.pure 1); callback 2 }\n",
@@ -753,7 +753,7 @@ fn pure_def_ir_matches_the_explicit_ref_version_without_new_attributes() {
 #[test]
 fn rejects_external_io_debug_extern_and_shared_state() {
     for (body, text) in [
-        ("do! IO.puts \"hi\"\nn", "outside world"),
+        ("IO.puts \"hi\"\nn", "executing an I/O action"),
         ("Debug.print (ref n)\nn", "debug output"),
         ("host_tick n", "extern function"),
         (
@@ -794,7 +794,8 @@ fn permits_closed_deferred_bodies_and_parallelism_but_checks_every_callback() {
 
 #[test]
 fn rejects_user_drop_even_inside_owned_aggregates() {
-    let prefix = "record Ticket { id: i64 }\ninstance Drop<Ticket> { fn drop value = do! IO.puts \"drop\" }\n";
+    let prefix =
+        "record Ticket { id: i64 }\ninstance Drop<Ticket> { fn drop value = IO.puts \"drop\" }\n";
     for body in [
         "let t = Ticket { id: n }\nt.id",
         "let xs = [Ticket { id: n }]\nxs.length",
@@ -1037,7 +1038,7 @@ pure def chosen :: i64 -> i64 = \n -> n |> (match n with | 0 -> square | _ -> ha
 
 def main :: unit -> i32 = \() ->
     let xs = [|1, 2, 3|] |> List.to_array
-    do! IO.puts $"{partial 5} {mapped (ref xs)} {composed 6} {filled 3} {chosen 9}"
+    IO.puts $"{partial 5} {mapped (ref xs)} {composed 6} {filled 3} {chosen 9}"
     0
 "#;
     accepted(valid_pipelines);

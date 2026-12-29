@@ -409,7 +409,7 @@ def first :: ref mut [(i64 -> i64)..] -> i64 = \hooks ->
 def main :: Array<string> -> i32 = \args ->
     let zero = args.length
     let mut hooks: [i64 -> i64] = [\x -> x / zero]
-    do! IO.puts (first (ref mut hooks))
+    IO.puts (first (ref mut hooks))
     0
 "#,
         "hooks[0]",
@@ -484,7 +484,7 @@ def sum :: ref mut [i64..] -> i64 = \xs ->
 
 def main :: unit -> i32 = \() ->
     let mut xs = [1, 2]
-    do! IO.puts $"{known 2} {sum (ref mut xs)}"
+    IO.puts $"{known 2} {sum (ref mut xs)}"
     0
 "#,
     )

@@ -2634,7 +2634,7 @@ def main :: unit -> i32 = \() ->
     assert (pick::<I5> () == I5 && I5)
     assert (pick::<D1> () == D1 && not D1)
     assert (pick::<D2> () == D2 && not D2)
-    do! IO.puts $"BIG={BIG},pick={pick_i64::<BIG> ()},N={N},len={xs.length},ONE={ONE},{pick::<ONE> ()}"
+    IO.puts $"BIG={BIG},pick={pick_i64::<BIG> ()},N={N},len={xs.length},ONE={ONE},{pick::<ONE> ()}"
     0
 "#;
     std::fs::write(dir.join("Config.tz"), config_src).unwrap();

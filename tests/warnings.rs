@@ -656,7 +656,7 @@ def cost :: i64 -> i64 = \\n ->
 
 def main :: unit -> i32 = \\() ->
     let item: Lib::Store.Item = Lib::Store.make 7
-    do! IO.puts (item.price + cost 1)
+    IO.puts (item.price + cost 1)
     0
 ";
     let root = package_root(
@@ -698,7 +698,7 @@ def main :: unit -> i32 = \\() ->
     let shop_without_cost = "\
 def main :: unit -> i32 = \\() ->
     let item: Lib::Store.Item = Lib::Store.make 7
-    do! IO.puts item.price
+    IO.puts item.price
     0
 ";
     std::fs::write(shop.join("Main.tz"), shop_without_cost).unwrap();
@@ -1081,7 +1081,7 @@ def half :: i64 -> i64 = \\n -> n / 2
             (
                 "app/Main.tz",
                 "\
-def show :: own (i64 -> i64) -> IO<unit> = \\f -> IO.puts (f 6)
+def show :: own (i64 -> i64) -> IO<unit> = \\f -> IO { IO.puts (f 6) }
 
 def report :: unit -> IO<unit> = \\() ->
     do! show Lib::Num.half

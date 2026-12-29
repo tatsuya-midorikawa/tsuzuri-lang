@@ -446,16 +446,16 @@ fn cross_mean total people =
 `);
     writeFileSync(join(gc80Plain, "Main.tz"), `extern "take_nums" def take_nums :: i64 -> [i64]
 
-export def size :: ref string -> i64
+export io def size :: ref string -> i64
 fn size path =
-    let! read = File.read_all (strdup path)
+    let read = File.read_all (strdup path)
     match read with
     | Result.Ok bytes -> bytes.length
     | Result.Error _ -> -1
 
-export def grown_size :: ref string -> i64
+export io def grown_size :: ref string -> i64
 fn grown_size path =
-    let! read = File.read_all (strdup path)
+    let read = File.read_all (strdup path)
     match read with
     | Result.Ok bytes ->
         let mut v = Vec.of_array bytes
@@ -592,12 +592,12 @@ int main(int argc, char **argv) {
         execute(asanExe, [mode]);
       }
     }
-    // net_tzroutine keeps 5 of 6 sized tzroutine spawns (indirect call in `@tz.abi.take` resolved;
-    // the heaviest routine `$once.90.3` legitimately exceeds 128 KiB after GB07/GB09 sound accounting).
+    // net_tzroutine keeps all 6 sized tzroutine spawns (direct-style io def eliminates IO thunk
+    // frames so every routine fits within the 128 KiB sized-stack bound).
     const netLl = join(gc80Dir, "net.ll");
     build(join(repository, "tests/fixtures/net_tzroutine"), ["--emit", "llvm", "-O3"], netLl);
     const sizedCalls = (readFileSync(netLl, "utf8").match(/call .*@tsuzuri_tz_spawn_sized\(/g) ?? []).length;
-    assert.equal(sizedCalls, 5, `net_tzroutine tsuzuri_tz_spawn_sized calls: ${sizedCalls}`);
+    assert.equal(sizedCalls, 6, `net_tzroutine tsuzuri_tz_spawn_sized calls: ${sizedCalls}`);
   }
 
   console.log(`trap_return: 2 optimization levels x (object, counted object, linked IR, both mixed link orders with/without counting), ${sanitizers ? "4" : "2 (no sanitizers)"} runtime builds, ${sanitizers ? "4" : "2"} domain runtime builds, option errors, header`);

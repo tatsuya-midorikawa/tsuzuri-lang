@@ -66,5 +66,5 @@ def main :: Array<string> -> i32 = \args ->
                 | Maybe.None -> -9998
             else
                 -9997
-        do! IO.puts (str committed)
+        IO.puts (str committed)
         if committed > 0 then 0i32 else 1i32

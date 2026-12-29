@@ -1610,7 +1610,7 @@ record Gate { id: i64 }
 
 instance Drop<Gate> {
     fn drop gate =
-        do! IO.puts $"drop {gate.id}"
+        IO.puts $"drop {gate.id}"
 }
 
 def fire :: ref Maybe<Owned.Function<i64, i64>> -> i64 -> i64 = \slot x ->
@@ -1621,7 +1621,7 @@ def fire :: ref Maybe<Owned.Function<i64, i64>> -> i64 -> i64 = \slot x ->
 def main :: unit -> i32 = \() ->
     let gate = Gate { id: 2 }
     let slot = Maybe.Some (Owned.function (\n -> n * gate.id))
-    do! IO.puts $"{fire (ref slot) 21} {fire (ref slot) 1}"
+    IO.puts $"{fire (ref slot) 21} {fire (ref slot) 1}"
     0
 "#;
     let root = std::env::temp_dir().join(format!("tsuzuri-gb63-{}", std::process::id()));

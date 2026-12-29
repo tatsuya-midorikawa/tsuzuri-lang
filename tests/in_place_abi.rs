@@ -370,7 +370,7 @@ def chained :: own SmallVec<i64, 1024> -> own i64 -> i64 = \start count ->
 def main :: unit -> i32 = \() ->
     let a: SmallVec<i64, 1024> = SmallVec.of_array [1, 2, 3]
     let b: SmallVec<i64, 1024> = SmallVec.of_array [1, 2, 3]
-    do! IO.puts $"{owned a 10} {chained b 10}"
+    IO.puts $"{owned a 10} {chained b 10}"
     0
 "#;
     let checked = analyze_modules(&[("Main.tz", source)])

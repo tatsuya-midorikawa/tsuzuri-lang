@@ -1757,7 +1757,8 @@ mod tests {
     #[test]
     fn incremental_body_edit_hits_fast_path_and_matches_cold_ir_and_diagnostics() {
         let mut resident = crate::resident::ResidentState::new();
-        let main_src = "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Alpha.run 7 + Beta.run 9)\n    0\n";
+        let main_src =
+            "def main :: unit -> i32 = \\() ->\n    IO.puts (Alpha.run 7 + Beta.run 9)\n    0\n";
         let alpha_0 = synthetic_mod(63);
         let beta_0 = synthetic_mod(100);
 
@@ -1847,7 +1848,8 @@ mod tests {
             "def run :: i64u -> i64u = \\seed ->",
             "def run :: i64u -> i64u -> i64u = \\seed extra ->\n    let _ = extra",
         );
-        let main_sig = "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Alpha.run 7 1 + Beta.run 9)\n    0\n";
+        let main_sig =
+            "def main :: unit -> i32 = \\() ->\n    IO.puts (Alpha.run 7 1 + Beta.run 9)\n    0\n";
         {
             let _scope = crate::resident::Scope::enter(&mut resident);
             let res = crate::analyze_modules_with_edition(
@@ -1933,7 +1935,7 @@ def guarded :: i64 -> i64 = \\n ->
                  let v = match d with | Ok k -> k | Error _ -> 0\n    \
                  id_val (Dep.guarded (base + v + n))\n\
                  def main :: unit -> i32 = \\() ->\n    \
-                 do! IO.puts (str (step 1))\n    \
+                 IO.puts (str (step 1))\n    \
                  0\n\
                  pure def double_it :: i64 -> i64 = \\n -> n + n + {lit}\n"
             )
@@ -2017,7 +2019,7 @@ def guarded :: i64 -> i64 = \\n ->
     /// and gives what a cold check gives; replacing the source while an item lives stays `E1014`.
     #[test]
     fn ga35_method_call_body_edit_takes_the_incremental_path() {
-        let main_src = "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Walk.run 5)\n    0\n";
+        let main_src = "def main :: unit -> i32 = \\() ->\n    IO.puts (Walk.run 5)\n    0\n";
         let walk = |middle: &str| {
             format!(
                 "def run :: i64 -> i64 = \\n ->\n    {middle}\n    match (a, b) with\n    | (Maybe.Some p, Maybe.Some q) -> deref p + deref q\n    | _ -> 0\n"
@@ -2078,7 +2080,7 @@ def guarded :: i64 -> i64 = \\n ->
         // A: new generic instantiation inside a body edit matches cold IR without panicking.
         let a_base = "def first :: ref ['a] -> i64 = \\values -> values.length\n\
                       def size :: i64 -> i64 = \\n ->\n    n + 1\n\
-                      def main :: unit -> i32 = \\() ->\n    do! IO.puts (size 3)\n    0\n";
+                      def main :: unit -> i32 = \\() ->\n    IO.puts (size 3)\n    0\n";
         let a_edit = a_base.replace("n + 1", "first (ref [n, 1])");
         let mut resident = crate::resident::ResidentState::new();
         check(&mut resident, &[("Main", a_base)]).0.unwrap();
@@ -2090,7 +2092,7 @@ def guarded :: i64 -> i64 = \\n ->
 
         // B1: edited function itself gains a Drop-carrying closure capture -> E1013.
         let trace = "record Trace {r} { label: ref {r} string }\n\
-                     instance Drop<Trace> {\n    fn drop t = do! IO.eputs (\"end of \" + t.label)\n}\n\
+                     instance Drop<Trace> {\n    fn drop t = IO.eputs (\"end of \" + t.label)\n}\n\
                      def width :: ref Arc<Trace> -> i64 = \\t -> (Arc.get t).label.length\n";
         let main_b1 = |expr: &str, count: &str| {
             format!(
@@ -2100,7 +2102,7 @@ def guarded :: i64 -> i64 = \\n ->
                      let trace = Arc.new (Trace {{ label: ref name }})\n\
                      size = \\() -> {expr}\n\
                      size ()\n\
-                 def main :: unit -> i32 = \\() ->\n    do! IO.puts (handle 5)\n    0\n"
+                 def main :: unit -> i32 = \\() ->\n    IO.puts (handle 5)\n    0\n"
             )
         };
         let b1_base = main_b1("n", "n");
@@ -2148,7 +2150,7 @@ def guarded :: i64 -> i64 = \\n ->
             };
             let base = format!(
                 "{digits}{note}def start :: i64 -> i64 = \\n ->\n    let guard = Guard.make n\n    {base_tail}\n\
-                 def main :: unit -> i32 = \\() ->\n    do! IO.puts (digits 12345 + start 1)\n    0\n"
+                 def main :: unit -> i32 = \\() ->\n    IO.puts (digits 12345 + start 1)\n    0\n"
             );
             let edited = base.replace(base_tail, edit_tail);
             let mut resident = crate::resident::ResidentState::new();
@@ -2171,7 +2173,7 @@ def guarded :: i64 -> i64 = \\n ->
         let base = "test \"area\" = assert (area 3 4 == 12)\n\n\
                     bench \"area\" = Bench.of (\\() -> area 3 4)\n\n\
                     def area :: i64 -> i64 -> i64 = \\w h ->\n    w * h\n\n\
-                    def main :: unit -> i32 = \\() ->\n    do! IO.puts (area 3 4)\n    0\n";
+                    def main :: unit -> i32 = \\() ->\n    IO.puts (area 3 4)\n    0\n";
         let edited = base.replace("w * h", "w + h");
         let snapshot_of = |capture: &kg_capture::Capture| {
             let tests: Vec<String> = capture.tests.iter().map(|t| t.id.clone()).collect();
@@ -2256,7 +2258,7 @@ def guarded :: i64 -> i64 = \\n ->
                      {stmt}\n    \
                      Arena.len (ref g)\n\
                  def main :: unit -> i32 = \\() ->\n    \
-                     do! IO.puts (run ())\n    \
+                     IO.puts (run ())\n    \
                      0\n"
             )
         };

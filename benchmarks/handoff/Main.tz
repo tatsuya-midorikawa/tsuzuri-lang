@@ -133,7 +133,7 @@ def find_imp :: ref [ubyte] -> own i64 -> own i64 -> ref mut Sc -> (i64 * i64) =
     if last > start then (start, last) else (-1, -1)
 
 def main :: unit -> i32 = \() ->
-    let! args_res = Env.args ()
+    let args_res = Env.args ()
     match args_res with
     | Result.Error _ -> 2
     | Result.Ok args ->
@@ -155,7 +155,7 @@ def main :: unit -> i32 = \() ->
                         let (sum, c) = acc
                         let (count, c1) = scan_fp (ref text) mode window 0 0 c
                         (sum + count, c1)) (0, c0)
-                do! IO.puts ($"{total}")
+                IO.puts ($"{total}")
                 0
             else
                 let mut sc = Sc { fwd: make_st mode, rev: make_st mode, vis: Vec.of_array (Array.create 16 0u), gen: 1u, work: Vec.of_array (Array.create 16 0), outs: Vec.of_array (Array.create 16 0) }
@@ -168,5 +168,5 @@ def main :: unit -> i32 = \() ->
                         if s >= 0 then total += e - s
                         pos += window
                     r += 1
-                do! IO.puts ($"{total}")
+                IO.puts ($"{total}")
                 0

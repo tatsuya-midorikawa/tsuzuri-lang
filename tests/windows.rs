@@ -433,8 +433,8 @@ fn cross_links_the_net_runtime_with_microsoft_sdk_when_requested() {
     fs::create_dir(&root).unwrap();
     let source = "def main :: unit -> i32 = \\() ->
     let address = Maybe.get (Net.parse_address (ref \"127.0.0.1:9\"))
-    let! outcome = Net.connect address (Maybe.Some 100)
-    do! IO.puts (Result.is_ok (ref outcome))
+    let outcome = Net.connect address (Maybe.Some 100)
+    IO.puts (Result.is_ok (ref outcome))
     0
 ";
     let module = tsuzuri::analyze_modules(&[("Main.tz", source)]).unwrap();
@@ -634,12 +634,12 @@ fn windows_runtime_builds_without_crt_deprecation_warnings() {
             .unwrap()
             .as_nanos()
     ));
-    let bind = "    let! bound = Net.bind (Maybe.get (Net.parse_address (ref \"127.0.0.1:0\")))\n    let listener = Result.get bound\n";
+    let bind = "    let bound = Net.bind (Maybe.get (Net.parse_address (ref \"127.0.0.1:0\")))\n    let listener = Result.get bound\n";
     let net_tzroutine = format!(
-        "def main :: unit -> i32 = \\() ->\n{bind}    let results: Channel<i64> = Channel.make 0\n    let out = Channel.share results\n    tzroutine {{\n        let! _closed = Net.close_listener listener\n        let _sent = Channel.send out 42\n    }}\n    match Channel.recv results with\n    | Maybe.Some value -> if value == 42 then 0 else 1\n    | Maybe.None -> 2\n"
+        "def main :: unit -> i32 = \\() ->\n{bind}    let results: Channel<i64> = Channel.make 0\n    let out = Channel.share results\n    tzroutine {{\n        let _closed = Net.close_listener listener\n        let _sent = Channel.send out 42\n    }}\n    match Channel.recv results with\n    | Maybe.Some value -> if value == 42 then 0 else 1\n    | Maybe.None -> 2\n"
     );
     let net = format!(
-        "def main :: unit -> i32 = \\() ->\n{bind}    let! _closed = Net.close_listener listener\n    0\n"
+        "def main :: unit -> i32 = \\() ->\n{bind}    let _closed = Net.close_listener listener\n    0\n"
     );
     // Both the program and its test reach Gpu: `build` leaves the test out.
     let gpu = "def square :: f32 -> f32\nfn square value = value * value + value\n\ndef mapped :: unit -> i64 = \\() ->\n    match Gpu.request Gpu.WebGpu with\n    | Result.Ok device ->\n        let values: [f32] = [1.0f32]\n        let _mapped = Gpu.map (ref device) square (Gpu.from_array (ref device) (ref values))\n        1\n    | Result.Error _ -> 0\n\ntest \"webgpu\" =\n    let _count = mapped ()\n    ()\n\nmapped ()\n".to_owned();
@@ -704,10 +704,10 @@ fn cross_links_the_os_runtime_with_microsoft_sdk_when_requested() {
     ));
     fs::create_dir(&root).unwrap();
     let source = "def main :: unit -> i32 = \\() ->
-    let! _a = File.reads \"missing.txt\"
-    let! _b = Env.var \"PATH\"
-    let! _t = Time.mono ()
-    let! _r = Random.bytes 8
+    let _a = File.reads \"missing.txt\"
+    let _b = Env.var \"PATH\"
+    let _t = Time.mono ()
+    let _r = Random.bytes 8
     0
 ";
     let module = tsuzuri::analyze_modules(&[("Main.tz", source)]).unwrap();

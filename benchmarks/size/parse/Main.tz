@@ -4,12 +4,12 @@ fn show parsed = if Maybe.is_none (ref parsed) then "none" else str (Maybe.get p
 def main :: own unit -> i32 = \() ->
     for text in ["42", "-7", "+5", "0x2a", "0b101", "1_000", "2147483647", "2147483648", "", "_1", "abc"] do
         let parsed: Maybe<i32> = Parse.parse (ref text)
-        do! IO.puts (show parsed)
+        IO.puts (show parsed)
     let small: Maybe<i8u> = Parse.parse (ref "255")
-    do! IO.puts (str (Maybe.get small))
+    IO.puts (str (Maybe.get small))
     let big: Maybe<i128u> = Parse.parse (ref "340282366920938463463374607431768211455")
-    do! IO.puts (str (Maybe.get big))
+    IO.puts (str (Maybe.get big))
     let n = 255
     let m = -255
-    do! IO.puts $"{n:x} {n:X} {n:o} {n:b} {n:+} {m:x} {m:b} {m:+}"
+    IO.puts $"{n:x} {n:X} {n:o} {n:b} {n:+} {m:x} {m:b} {m:+}"
     0

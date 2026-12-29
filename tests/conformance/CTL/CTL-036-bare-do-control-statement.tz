@@ -8,7 +8,7 @@ def main :: unit -> i32 = \() ->
         while n < 3 do
             n = n + 1
     g ()
-    do! IO.puts (str (f true) + "," + str (f false))
+    IO.puts (str (f true) + "," + str (f false))
     0
 
 // rule: CTL-036

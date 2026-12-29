@@ -1520,7 +1520,7 @@ fn brief_cards_reuse_unchanged_dependency_cards_and_update_incident_edges() {
     .unwrap();
     std::fs::write(
         app.join("Main.tz"),
-        "def main :: unit -> i32 = \\() ->\n    do! IO.puts \"a\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    IO.puts \"a\"\n    0\n",
     )
     .unwrap();
 
@@ -1553,7 +1553,7 @@ fn brief_cards_reuse_unchanged_dependency_cards_and_update_incident_edges() {
     // Edit `Main.tz` to call `Sdk::Target.ping`, leaving `Sdk::Keep` untouched.
     std::fs::write(
         app.join("Main.tz"),
-        "def main :: unit -> i32 = \\() ->\n    do! IO.puts (str (Sdk::Target.ping 3))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    IO.puts (str (Sdk::Target.ping 3))\n    0\n",
     )
     .unwrap();
     build_into(&reused_dir);
@@ -2046,7 +2046,7 @@ fn gb62_uses_type_records_do_body_let_annotation() {
     .unwrap();
     std::fs::write(
         shop.join("Main.tz"),
-        "def main :: unit -> i32 = \\() ->\n    let item: Lib::Store.Item = Lib::Store.make 7\n    do! IO.puts item.price\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let item: Lib::Store.Item = Lib::Store.make 7\n    IO.puts item.price\n    0\n",
     )
     .unwrap();
     let project = tsuzuri::driver::Project::load(&shop).unwrap();

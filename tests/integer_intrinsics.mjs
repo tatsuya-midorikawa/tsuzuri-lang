@@ -203,7 +203,7 @@ int main(int argc, char **argv) {
       for (const [operation, name] of selection) {
         const call = operation === "leading_zeros" ? `${name} l${index}` : `${name} l${index} r${index}`;
         const text = String(reference(operation, left, right, 0n, bits, signed));
-        statements.push(`    do! IO.puts (${call})`, `    do! IO.puts ($"{(${call}):>4}")`);
+        statements.push(`    IO.puts (${call})`, `    IO.puts ($"{(${call}):>4}")`);
         expected.push(text, text.padStart(4));
       }
     }

@@ -360,7 +360,7 @@ fn lambda_parameters(
     names
 }
 
-/// Strips public function modifiers (`export`, `const`, `pure`) and `def [rec|and]` or typed `and` prefix.
+/// Strips public function modifiers (`export`, `const`, `pure`, `io`) and `def [rec|and]` or typed `and` prefix.
 fn strip_public_def(line: &str, indented: bool) -> Option<&str> {
     let mut rest = line;
     loop {
@@ -369,6 +369,8 @@ fn strip_public_def(line: &str, indented: bool) -> Option<&str> {
         } else if let Some(next) = rest.strip_prefix("const ") {
             rest = next;
         } else if let Some(next) = rest.strip_prefix("pure ") {
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("io ") {
             rest = next;
         } else {
             break;
@@ -575,6 +577,16 @@ fn pure_definitions_remain_subject_to_argument_order_checks() {
     assert_eq!(definitions[0].name, "contains");
     assert_eq!(definitions[0].types, ["i64", "[i64]"]);
     assert_eq!(definitions[0].names, ["needle", "values"]);
+}
+
+#[test]
+fn io_definitions_remain_subject_to_argument_order_checks() {
+    let source = "io def write_all :: string -> [ubyte] -> Result<unit, Os.Error> = \\path data -> Result.Ok ()\nprivate io def hidden :: string -> unit = \\path -> ()\n";
+    let definitions = functions(source);
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0].name, "write_all");
+    assert_eq!(definitions[0].types, ["string", "[ubyte]"]);
+    assert_eq!(definitions[0].names, ["path", "data"]);
 }
 
 #[test]

@@ -166,7 +166,7 @@ def run :: own i64 -> ref [i64] -> i64 = \mode xs ->
     | _ -> -1
 
 def main :: unit -> i32 = \() ->
-    let! args_res = Env.args ()
+    let args_res = Env.args ()
     match args_res with
     | Result.Error _ -> 2
     | Result.Ok args ->
@@ -179,5 +179,5 @@ def main :: unit -> i32 = \() ->
         let xs = new [i64](count, \i -> mix i)
         let mut total = 0
         for _ in 0 ..< reps do total = total + run mode (ref xs)
-        do! IO.puts total
+        IO.puts total
         0

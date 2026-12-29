@@ -1237,7 +1237,7 @@ fn validated_utf8_fast_decode_and_single_pass_std_boundaries() {
 
     let ir_probe = accepts(
         r#"
-export def convert_all :: ref utf8string -> ref [ubyte] -> i64
+export io def convert_all :: ref utf8string -> ref [ubyte] -> i64
 fn convert_all text raw =
     let a = String.from_utf8 text
     let b = Display.display text
@@ -1316,7 +1316,7 @@ fn convert_all text raw =
     // UTF helpers deterministically with zero duplicate declarations on native (including the CPU
     // dispatch runtime via `emit_native_build`) and wasm32.
     {
-        let reads_only_source = "def main :: unit -> i32 = \\() ->\n    let! r = File.reads \"a.txt\"\n    match r with\n    | Result.Ok s -> s.length as i32\n    | Result.Error _ -> 1i32\n";
+        let reads_only_source = "def main :: unit -> i32 = \\() ->\n    let r = File.reads \"a.txt\"\n    match r with\n    | Result.Ok s -> s.length as i32\n    | Result.Error _ -> 1i32\n";
         let reads_only = tsuzuri::analyze(reads_only_source).unwrap();
         for (wasm, wasm_simd128) in [(false, false), (true, false), (true, true)] {
             let opts = EmitOptions {

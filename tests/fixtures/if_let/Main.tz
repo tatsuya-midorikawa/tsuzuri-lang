@@ -56,7 +56,7 @@ fn anon_and_computations k =
         }
     let _io =
         IO {
-            if let Some x = (if k > 0 then Some k else None) then
+            if let Some _x = (if k > 0 then Some k else None) then
                 do! IO.pure ()
             return x_or_zero k
         }

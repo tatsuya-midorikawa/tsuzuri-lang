@@ -1686,7 +1686,7 @@ fn thin_lto_builds_match_full_across_levels_and_wasm() {
     .unwrap();
     fs::write(
         directory.join("Main.tz"),
-        "def rec sum_up :: i64 -> i64 -> i64\nfn rec sum_up n acc = if n <= 0 then acc else sum_up (n - 1) (acc + Helper.transform n)\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (sum_up 250 0)\n    0\n",
+        "def rec sum_up :: i64 -> i64 -> i64\nfn rec sum_up n acc = if n <= 0 then acc else sum_up (n - 1) (acc + Helper.transform n)\ndef main :: unit -> i32 = \\() ->\n    IO.puts (sum_up 250 0)\n    0\n",
     )
     .unwrap();
     let project = Project::load(&directory).unwrap();
@@ -1776,7 +1776,7 @@ fn thin_lto_builds_match_full_across_levels_and_wasm() {
         }
         fs::write(
             inc_dir.join("Main.tz"),
-            "def main :: unit -> i32 = \\() ->\n    let v = M0.f 10 + M1.f 10 + M2.f 10 + M3.f 10\n    do! IO.puts v\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let v = M0.f 10 + M1.f 10 + M2.f 10 + M3.f 10\n    IO.puts v\n    0\n",
         )
         .unwrap();
         let inc_out = directory.join(format!("inc{ext}"));
@@ -1911,7 +1911,7 @@ fn thinlto_adaptive_buckets_are_deterministic_across_thread_counts() {
         .join(" + ");
     fs::write(
         proj.join("Main.tz"),
-        format!("def main :: unit -> i32 = \\() ->\n    do! IO.puts ({calls})\n    0\n"),
+        format!("def main :: unit -> i32 = \\() ->\n    IO.puts ({calls})\n    0\n"),
     )
     .unwrap();
 
@@ -2026,7 +2026,7 @@ fn default_o3_selects_single_module_for_hello_and_auto_thinlto_for_medium_projec
     for idx in 0..20 {
         main_src.push_str(&format!("    sum = sum + Mod{idx}.run {idx}\n"));
     }
-    main_src.push_str("    do! IO.puts sum\n    0\n");
+    main_src.push_str("    IO.puts sum\n    0\n");
     fs::write(proj.join("Main.tz"), main_src).unwrap();
 
     let full_cache = directory.join("full-cache");
@@ -2174,7 +2174,7 @@ fn pb49_dominant_module_promotion_is_deterministic_and_preserves_trap_sites() {
         proj.join("Main.tz"),
         format!(
             "def main :: unit -> i32 = \\() ->\n\
-             \x20   do! IO.puts (BigA.total 5 + BigB.total 7 + {small_sum})\n\
+             \x20   IO.puts (BigA.total 5 + BigB.total 7 + {small_sum})\n\
              \x20   0\n"
         ),
     )
@@ -2508,7 +2508,7 @@ fn pb47_parallel_runtime_objects_are_byte_identical_across_cache_and_threads() {
     fs::write(
         proj.join("Main.tz"),
         format!(
-            "def main :: unit -> i32 = \\() ->\n    let total = {sum_expr}\n    do! IO.puts (str total)\n    0\n"
+            "def main :: unit -> i32 = \\() ->\n    let total = {sum_expr}\n    IO.puts (str total)\n    0\n"
         ),
     )
     .unwrap();
@@ -2805,7 +2805,7 @@ fn main() {
     }
     fs::write(
         proj.join("Main.tz"),
-        "def main :: unit -> i32 = \\() ->\n    do! IO.puts (str (Mod0.calc 1.0 + Mod1.calc 2.0 + Mod2.calc 3.0 + Mod3.calc 4.0))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    IO.puts (str (Mod0.calc 1.0 + Mod1.calc 2.0 + Mod2.calc 3.0 + Mod3.calc 4.0))\n    0\n",
     )
     .unwrap();
 
@@ -3020,7 +3020,7 @@ fn gc18_thin_lto_inlines_equal_struct_and_tuple_calls() {
         fs::write(
             directory.join("Main.tz"),
             format!(
-                "def total :: ref [i64] -> ref [i64] -> i64 = \\xs ys ->\n    let mut sum = 0\n    for i in 0 ..< xs.length do sum = sum + Geo.reach (Geo.Point {{ x: xs[i], y: ys[i] }})\n    sum\ndef main :: unit -> i32 = \\() ->\n    let xs = Array.init 64 (\\i -> i * 37 % 4001)\n    let ys = Array.init 64 (\\i -> i * 91 % 3989)\n    let sum = {call_expr} + total (ref xs) (ref ys)\n    do! IO.puts $\"{{sum}}\"\n    0\n"
+                "def total :: ref [i64] -> ref [i64] -> i64 = \\xs ys ->\n    let mut sum = 0\n    for i in 0 ..< xs.length do sum = sum + Geo.reach (Geo.Point {{ x: xs[i], y: ys[i] }})\n    sum\ndef main :: unit -> i32 = \\() ->\n    let xs = Array.init 64 (\\i -> i * 37 % 4001)\n    let ys = Array.init 64 (\\i -> i * 91 % 3989)\n    let sum = {call_expr} + total (ref xs) (ref ys)\n    IO.puts $\"{{sum}}\"\n    0\n"
             ),
         )
         .unwrap();

@@ -631,7 +631,7 @@ def first :: Point -> i64 = \\p ->
 
 def main :: unit -> i32 = \\() ->
     let unrelated = 1
-    do! IO.puts $\"{first (Point { x: 4, y: 2 })}\"
+    IO.puts $\"{first (Point { x: 4, y: 2 })}\"
     0
 ";
     let dir = root("gc39-a", &[("Main.tz", repro)]);
@@ -774,7 +774,7 @@ def main :: unit -> i32 = \\() ->
     let unrelated = 1
     let format = Printer { to_string }
     let show = format.to_string
-    do! IO.puts (show 5)
+    IO.puts (show 5)
     0
 ";
     let dir = root("gc39-b-rec", &[("Main.tz", shorthand_record)]);

@@ -605,7 +605,7 @@ def joined :: ref (string * string) -> string = \\pair ->
     $\"{left} {right}\"
 def main :: unit -> i32 = \\() ->
     let pair = (\"ab\", \"cd\")
-    do! IO.puts (joined (ref pair))
+    IO.puts (joined (ref pair))
     0
 ";
     let err = tsuzuri::analyze_with_edition(joined, tsuzuri::syntax::Edition::E2028)
@@ -621,7 +621,7 @@ def joined :: ref (string * string) -> string = \\pair ->
     (left, right) = deref pair
     $\"{left} {right}\"
 ";
-    let main = "def main :: unit -> i32 = \\() ->\n    let pair = (\"ab\", \"cd\")\n    do! IO.puts (Words.joined (ref pair))\n    0\n";
+    let main = "def main :: unit -> i32 = \\() ->\n    let pair = (\"ab\", \"cd\")\n    IO.puts (Words.joined (ref pair))\n    0\n";
     let m_err = tsuzuri::analyze_modules_with_edition(
         &[("Words.tz", words), ("Main.tz", main)],
         tsuzuri::syntax::Edition::E2028,

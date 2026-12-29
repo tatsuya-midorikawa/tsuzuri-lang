@@ -471,7 +471,7 @@ def main :: unit -> i32 = \\() ->
     let x = 9i64
     let y = 4i64
     let chosen = borrow_i64 (pick_ref true (ref x) (ref y))
-    do! IO.puts ($\"{s_len} {b1} {b2} {b3} {chosen}\")
+    IO.puts ($\"{s_len} {b1} {b2} {b3} {chosen}\")
     0
 ";
     fs::write(&main_tz, program).unwrap();
@@ -537,7 +537,7 @@ def main :: unit -> i32 = \\() ->
     let filtered = Iter.range 0 4 |> Iter.filter (\\v -> deref v > 1) |> Iter.fold (\\acc v -> acc + v) 0
     let ps = [P { x: 1 }, P { x: 2 }, P { x: 3 }, P { x: 4 }]
     let fields = ps |> Array.foldr (\\acc p -> acc + p.x) 0
-    do! IO.puts ($\"{direct} {piped} {bound} {bound_direct} {any_direct} {any_piped} {map_direct} {map_piped} {annotated} {filtered} {fields}\")
+    IO.puts ($\"{direct} {piped} {bound} {bound_direct} {any_direct} {any_piped} {map_direct} {map_piped} {annotated} {filtered} {fields}\")
     0
 ";
     fs::write(&main_tz, program).unwrap();

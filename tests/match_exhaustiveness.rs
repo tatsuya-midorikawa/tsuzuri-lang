@@ -427,7 +427,7 @@ fn let_destructuring_accepts_irrefutable_patterns_and_rejects_refutable_ones() {
             "record Point { x: i64, y: string }\nlet p = Point { x: 10, y: \"hello\" }\nlet Point { x: x, y: y } = p\nx + String.len (ref y)\n",
             "union Boxed = Wrap of i64\nlet Wrap n = Wrap 42\nn\n",
             "const def sum_pair :: (i64 * i64) -> i64\nfn sum_pair pair =\n    let (a, b) = pair\n    a + b\nconst TOTAL: i64 = sum_pair (20, 22)\nTOTAL\n",
-            "def main :: unit -> i32 = \\() ->\n    let (a, b) = (20i32, 22i32)\n    do! IO.puts (str (a + b))\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let (a, b) = (20i32, 22i32)\n    IO.puts (str (a + b))\n    0\n",
         ] {
             let module = tsuzuri::analyze_with_edition(source, edition).expect(source);
             let _ = tsuzuri::llvm::emit(&module, tsuzuri::llvm::Entry::Console).expect(source);

@@ -703,10 +703,10 @@ fn direct_io_output_lowers_call_and_pipe_identically_and_preserves_bytes_and_tra
     let ir_source = "\
 def main :: own unit -> i32 = \\() ->
     let x = 42i64
-    do! IO.puts x
-    do! (x |> IO.puts)
-    do! IO.print \"\"
-    let! _ = x |> IO.try_puts
+    IO.puts x
+    x |> IO.puts
+    IO.print \"\"
+    let _ = x |> IO.try_puts
     0
 ";
     let ir_module = tsuzuri::analyze(ir_source).unwrap();
@@ -752,10 +752,10 @@ def main :: own unit -> i32 = \\() ->
         }
     }
 
-    // Non-direct IO action value (`let action = IO.puts x; do! action`) stays on the general path.
+    // Non-direct IO action value (`let action = IO { IO.puts 42i64 }; do! action`) stays on the general path.
     let deferred_source = "\
 def main :: own unit -> i32 = \\() ->
-    let action = IO.puts 42i64
+    let action = IO { IO.puts 42i64 }
     do! action
     0
 ";
@@ -772,12 +772,12 @@ def main :: own unit -> i32 = \\() ->
         deferred_ir[deferred_main_start..].find("\n}\n").unwrap() + deferred_main_start + 3;
     let deferred_main = &deferred_ir[deferred_main_start..deferred_main_end];
     assert!(
-        deferred_main.contains("@tz.fn.IO.puts") && deferred_main.contains("@tz.fn.IO.run"),
+        deferred_main.contains("@tz.fn.IO.thunk") && deferred_main.contains("@tz.fn.IO.run"),
         "non-direct action variable must remain on general path:\n{deferred_main}"
     );
     assert!(
-        !deferred_ir.contains("@tz.io.write_integer."),
-        "non-direct action variable should not emit direct integer write helper"
+        !deferred_main.contains("@tz.io.write_integer."),
+        "non-direct action variable should not inline direct integer write into Main.main"
     );
 
     // 2. Exact bytes for integer boundaries (i128 min, u128 max, i64 min, i8 min, u8 max),
@@ -793,18 +793,18 @@ def main :: own unit -> i32 = \\() ->
     let min64 = -9223372036854775808i64
     let min8 = -128i8
     let max8 = 255i8u
-    do! IO.print \"\"
-    do! IO.print min128
-    do! IO.puts min128
-    do! IO.print max128
-    do! (max128 |> IO.puts)
-    do! IO.print min64
-    do! IO.puts min64
-    do! IO.puts min8
-    do! IO.puts max8
-    do! IO.print (pick_bool 1)
-    do! IO.puts (pick_bool 0)
-    do! IO.puts \"こんにちは😀\"
+    IO.print \"\"
+    IO.print min128
+    IO.puts min128
+    IO.print max128
+    max128 |> IO.puts
+    IO.print min64
+    IO.puts min64
+    IO.puts min8
+    IO.puts max8
+    IO.print (pick_bool 1)
+    IO.puts (pick_bool 0)
+    IO.puts \"こんにちは😀\"
     0
 ";
     fs::write(&boundaries_path, boundaries_source).unwrap();
@@ -916,12 +916,12 @@ process.stdout.write(Buffer.concat(chunks));
         let general_path = general_dir.join("Main.tz");
         fs::write(
             &direct_path,
-            "def main :: own unit -> i32 = \\() ->\n    do! IO.puts 5050\n    0\n",
+            "def main :: own unit -> i32 = \\() ->\n    IO.puts 5050\n    0\n",
         )
         .unwrap();
         fs::write(
             &general_path,
-            "def main :: own unit -> i32 = \\() ->\n    let action = IO.puts 5050\n    do! action\n    0\n",
+            "def main :: own unit -> i32 = \\() ->\n    let action = IO { IO.puts 5050 }\n    do! action\n    0\n",
         )
         .unwrap();
         let direct_project = tsuzuri::driver::Project::load(&direct_path).unwrap();
@@ -968,7 +968,7 @@ process.stdout.write(Buffer.concat(chunks));
             assert_eq!(
                 direct_err.trim(),
                 format!(
-                    "trap: non-exhaustive match at {}:2:9",
+                    "trap: non-exhaustive match at {}:2:5",
                     direct_path.display()
                 ),
                 "-O{level} direct trap report"
@@ -976,7 +976,7 @@ process.stdout.write(Buffer.concat(chunks));
             assert_eq!(
                 general_err.trim(),
                 format!(
-                    "trap: non-exhaustive match at {}:3:9",
+                    "trap: non-exhaustive match at {}:2:23",
                     general_path.display()
                 ),
                 "-O{level} general trap report"
@@ -1022,8 +1022,8 @@ fn lone_surrogate_utf8_conversion_reports_encoding_trap() {
          \x20   | Ok n -> $\"ok {n}\"\n\
          \x20   | Error f -> $\"kind {f.kind}: {f.message}\"\n\
          \n\
-         do! IO.puts (reason (Domain.run (\\() -> { let t = Utf8String.of_str \"a\\uD800\"; t.length })))\n\
-         do! IO.puts (reason (Domain.run (\\() -> { let s = \"a\\uD800\"; let t = u8$\"<{s}>\"; t.length })))\n",
+         IO.puts (reason (Domain.run (\\() -> { let t = Utf8String.of_str \"a\\uD800\"; t.length })))\n\
+         IO.puts (reason (Domain.run (\\() -> { let s = \"a\\uD800\"; let t = u8$\"<{s}>\"; t.length })))\n",
     )
     .unwrap();
 
@@ -1074,8 +1074,8 @@ fn lone_surrogate_utf8_conversion_reports_encoding_trap() {
         assert_eq!(
             lines,
             vec![
-                "kind 12: invalid Unicode encoding at ./Main.tz:5:51",
-                "kind 12: invalid Unicode encoding at ./Main.tz:6:70",
+                "kind 12: invalid Unicode encoding at ./Main.tz:5:47",
+                "kind 12: invalid Unicode encoding at ./Main.tz:6:66",
             ],
             "domain {opt}: {domain_stdout}"
         );

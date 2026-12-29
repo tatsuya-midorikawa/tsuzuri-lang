@@ -561,7 +561,7 @@ def main :: unit -> i32 = \\() ->
     let snap = Alloc.snapshot ()
     let got = write_buf (ref label) (ref mut raw[0..3]) (ref tok)
     let used = Alloc.since snap
-    do! IO.puts ($\"{got}/{used.allocs}\")
+    IO.puts ($\"{got}/{used.allocs}\")
     0i32
 ",
     )
@@ -663,4 +663,304 @@ test \"implicit result anonymous union propagation\" =
         &[Target::Native, Target::Wasm32, Target::Wasm64],
         &[0, 3],
     );
+}
+
+/// E40: `IO.puts` takes its subject by shared borrow (`Display<'a> => 'a -> unit`),
+/// allowing non-Copy `string`, `[i64]`, and user `Drop` records to be reused afterward
+/// without move or clone.
+#[test]
+fn e40_io_puts_borrows_non_copy_string_array_and_drop_record() {
+    let source = "\
+record Label { name: string, count: i64 }
+instance Display<Label> {
+    fn display self = $\"{self.name}:{self.count}\"
+}
+instance Drop<Label> {
+    fn drop self =
+        let _ = self.count
+        ()
+}
+
+def main :: unit -> i32 = \\() ->
+    let s = \"hello\" + \" world\"
+    IO.puts s
+    IO.puts s
+    let xs = [1i64, 2, 3]
+    IO.puts xs
+    IO.puts xs.length
+    let lbl = Label { name: \"tag\" + \"1\", count: 7 }
+    IO.puts lbl
+    IO.puts lbl.count
+    0
+";
+    let dir = std::env::temp_dir().join(format!("tsuzuri-e40-borrow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Main.tz"), source).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", "--no-cache", opt])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{opt}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+            "hello world\nhello world\n[1, 2, 3]\n3\ntag1:7\n7\n",
+            "{opt}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// E40 + PM35: `File.write_all` and `File.writes` take path and payload by shared borrow,
+/// allowing local buffers to be reused afterward with 0 heap allocations under `--allocator counting`.
+#[test]
+fn e40_file_write_reuses_local_buffer_with_zero_buffer_copy() {
+    let dir = std::env::temp_dir().join(format!("tsuzuri-e40-write-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin_path = dir.join("b.bin");
+    let txt_path = dir.join("t.txt");
+    let source = format!(
+        "\
+def main :: unit -> i32 = \\() ->
+    let bin_path = {:?}
+    let txt_path = {:?}
+    let payload: [ubyte] = [65ubyte, 66ubyte, 67ubyte, 68ubyte]
+    let text = \"e40-zero-copy\"
+    let snap = Alloc.snapshot ()
+    let r1 = File.write_all bin_path payload
+    let used = Alloc.since snap
+    let r2 = File.writes txt_path text
+    assert (Result.is_ok r1 && Result.is_ok r2)
+    // Reuse both local buffers after writing without move or clone.
+    assert (payload.length == 4 && payload[0] == 65ubyte && text.length == 13)
+    IO.puts $\"allocs={{used.allocs}} bytes={{used.bytes}}\"
+    0
+",
+        bin_path.to_string_lossy(),
+        txt_path.to_string_lossy()
+    );
+    std::fs::write(dir.join("Main.tz"), source).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let exe = dir.join(format!("w{opt}{}", std::env::consts::EXE_SUFFIX));
+        let build = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", "--no-cache", opt, "--allocator", "counting", "-o"])
+            .arg(&exe)
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{opt}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = std::process::Command::new(&exe).output().unwrap();
+        assert!(
+            run.status.success(),
+            "{opt}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+            "allocs=0 bytes=0\n",
+            "{opt}"
+        );
+    }
+    assert_eq!(std::fs::read(&bin_path).unwrap(), b"ABCD");
+    assert_eq!(std::fs::read_to_string(&txt_path).unwrap(), "e40-zero-copy");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// E40: `File.with_open` and `Net.with_connection` callbacks take `io (Handle -> 'a)` with no
+/// `Capture<'a>`, so callbacks can reference outer local borrows directly.
+#[test]
+fn e40_with_open_and_with_connection_callbacks_borrow_outer_local() {
+    let dir = std::env::temp_dir().join(format!("tsuzuri-e40-with-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file_path = dir.join("sample.txt");
+    let source = format!(
+        "\
+io def probe_net :: Net.Address -> string -> Result<i64, Os.Error> = \\addr prefix ->
+    let borrowed = ref prefix
+    Net.with_connection addr (Maybe.Some 10) (\\stream ->
+        let _ = Net.close stream
+        (deref borrowed).length)
+
+def main :: unit -> i32 = \\() ->
+    let p = {:?}
+    let prefix = \"prefix-\" + \"local\"
+    let borrowed = ref prefix
+    let _ = File.writes p \"ok\"
+    let res = File.with_open p File.Read (\\handle ->
+        match File.read handle 8 with
+        | Result.Ok bs -> (deref borrowed).length + bs.length
+        | Result.Error _ -> -1)
+    assert (Result.get res == 14)
+    let _addr = Maybe.get (Net.parse_ip 1 \"127.0.0.1\")
+    let _keep = probe_net
+    IO.puts $\"len={{(deref borrowed).length}}\"
+    0
+",
+        file_path.to_string_lossy()
+    );
+    std::fs::write(dir.join("Main.tz"), source).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["run", "--no-cache", "-O0"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        "len=12\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// E40: `io def load :: string -> Result<Config, (Os.Error | Json.Error)>` composes
+/// `File.reads` and `Json.parse` directly with zero `strdup`, zero `IO` thunk allocation,
+/// and zero path transcoding allocation.
+#[test]
+fn e40_direct_io_load_with_anonymous_union_error_zero_thunk_and_path_alloc() {
+    let dir = std::env::temp_dir().join(format!("tsuzuri-e40-load-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("cfg.json");
+    std::fs::write(&cfg_path, r#"{"port":8080}"#).unwrap();
+    let source = format!(
+        "\
+record Config {{ port: i64 }} deriving (Decode)
+
+io def load :: ref string -> Result<Config, (Os.Error | Json.Error)> = \\path ->
+    let! raw = Result.map_err (\\e -> e) (File.read_all path)
+    let! cfg = Result.map_err (\\e -> e) (Json.decode_bytes (ref raw))
+    return cfg
+
+def main :: unit -> i32 = \\() ->
+    let path = {:?}
+    let r = load (ref path)
+    match r with
+    | Result.Ok cfg ->
+        // `path` is still live because `load` borrowed it without `strdup`.
+        assert (cfg.port == 8080 && path.length > 0)
+        IO.puts $\"port={{cfg.port}}\"
+        0
+    | Result.Error _ -> 1
+",
+        cfg_path.to_string_lossy()
+    );
+    std::fs::write(dir.join("Main.tz"), &source).unwrap();
+    let checked = accepted(&source);
+    let ir = llvm::emit(&checked, llvm::Entry::Console).unwrap();
+    assert!(
+        !ir.contains("@tz.fn.IO.thunk")
+            && !ir.contains("@tz.fn.IO.run")
+            && !ir.contains("@tz.fn.Result.Bind"),
+        "expected zero IO thunk/run and zero Result.Bind closure in direct io def load"
+    );
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["run", "--no-cache", "-O3"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        "port=8080\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// E40: `E1040` (`migrated_direct_io_call`) + `tsuzuri fix` migrates `do! IO.puts` and
+/// non-builder `let! r = File.reads` in 1 round while preserving `let!` inside a
+/// `Result`-returning `io def`.
+#[test]
+fn e40_migrated_direct_io_call_tsuzuri_fix_one_round() {
+    let dir = std::env::temp_dir().join(format!("tsuzuri-e40-fix-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let before = "\
+io def read_len :: string -> Result<i64, Os.Error> = \\path ->
+    let! text = File.reads path
+    do! IO.puts text.length
+    return text.length
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts \"hi\"
+    let! r = File.reads \"missing.txt\"
+    let _ = (r, read_len)
+    0
+";
+    let expected_after = "\
+io def read_len :: string -> Result<i64, Os.Error> = \\path ->
+    let! text = File.reads path
+    IO.puts text.length
+    return text.length
+
+def main :: unit -> i32 = \\() ->
+    IO.puts \"hi\"
+    let r = File.reads \"missing.txt\"
+    let _ = (r, read_len)
+    0
+";
+    std::fs::write(dir.join("Main.tz"), before).unwrap();
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["fix", dir.to_str().unwrap(), "--json"])
+        .env("TSUZURI_CACHE_DIR", "")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let events: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect(line))
+        .collect();
+    let fixes: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|event| event["event"] == "fix")
+        .collect();
+    assert_eq!(fixes.len(), 3, "{stdout}");
+    for fix in fixes {
+        assert_eq!(fix["status"], "applied", "{stdout}");
+        assert_eq!(fix["round"], 1, "{stdout}");
+        assert_eq!(fix["code"], "E1040", "{stdout}");
+        assert_eq!(fix["kind"], "migrated_direct_io_call", "{stdout}");
+    }
+    let summary = events.last().expect("summary event");
+    assert_eq!(summary["rounds"], 1, "{stdout}");
+    assert_eq!(summary["stop"], "fixed_point", "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("Main.tz")).unwrap(),
+        expected_after
+    );
+    let check = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["check", dir.to_str().unwrap()])
+        .env("TSUZURI_CACHE_DIR", "")
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

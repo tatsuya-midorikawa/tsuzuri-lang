@@ -856,7 +856,7 @@ def main :: unit -> i32 = \\() ->
     let mut a = [1i64, 2i64]
     let mut b = [3i64, 4i64]
     (a, b) = (b, a)
-    do! IO.puts $\"{a[0]} {b[0]}\"
+    IO.puts $\"{a[0]} {b[0]}\"
     0
 ";
     let module = analyze_with_edition(source, Edition::E2028).unwrap();

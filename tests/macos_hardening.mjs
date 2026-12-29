@@ -133,7 +133,7 @@ function outcome(path, args, extra = {}) {
 
 const hello = join(scratch, "hello");
 mkdirSync(hello);
-writeFileSync(join(hello, "Main.tz"), 'def main :: unit -> i32 = \\() ->\n    do! IO.puts "hello"\n    0\n');
+writeFileSync(join(hello, "Main.tz"), 'def main :: unit -> i32 = \\() ->\n    IO.puts "hello"\n    0\n');
 
 const relocated = join(scratch, "relocated");
 mkdirSync(relocated);
@@ -148,7 +148,7 @@ writeFileSync(
     "    let fns: [i64 -> i64] = [add 30, mul 2]",
     "    let f = fns[idx]",
     "    let row = ref GRID[idx]",
-    "    do! IO.puts (str (f (deref row)[1]))",
+    "    IO.puts (str (f (deref row)[1]))",
     "    0",
     "",
   ].join("\n"),
@@ -258,7 +258,7 @@ try {
         "    let fns: [i64 -> i64] = [add 1, mul 2]",
         "    let f = fns[idx]",
         "    let row = ref GRID[idx]",
-        "    do! IO.puts (str (f (deref row)[0]))",
+        "    IO.puts (str (f (deref row)[0]))",
         "    ga15_probe ()",
         "",
       ].join("\n"),

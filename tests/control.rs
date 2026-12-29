@@ -66,7 +66,7 @@ fn break_continue_type_contexts() {
 #[test]
 fn break_continue_in_bodies_that_run_io_directly() {
     let identity = "def Bind :: 'a -> ('a -> 'b) -> 'b\nfn Bind value next = next value\ndef Return :: 'a -> 'a\nfn Return value = value\n";
-    let main_repro = "def main :: unit -> i32 = \\() ->\n    let mut n = 0\n    while true do\n        n = n + 1\n        if n == 5 then break\n    do! IO.puts $\"n={n}\"\n    n as i32\n";
+    let main_repro = "def main :: unit -> i32 = \\() ->\n    let mut n = 0\n    while true do\n        n = n + 1\n        if n == 5 then break\n    IO.puts $\"n={n}\"\n    n as i32\n";
     accepts(main_repro);
     let with_builder = analyze_modules(&[("Identity.tc", identity), ("Main.tz", main_repro)])
         .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
@@ -74,32 +74,32 @@ fn break_continue_in_bodies_that_run_io_directly() {
     assert!(!ir.contains("@tz.fn.Identity.Bind"), "{ir}");
 
     for source in [
-        "def main :: unit -> i32 = \\() ->\n    let mut n = 0\n    let mut sum = 0\n    while n < 10 do\n        n = n + 1\n        if n % 2 == 0 then continue\n        sum = sum + n\n    do! IO.puts $\"sum={sum}\"\n    sum as i32\n",
-        "def main :: unit -> i32 = \\() ->\n    let mut sum = 0\n    for i in 1 ..= 10 do\n        if i > 4 then break\n        sum = sum + i\n    do! IO.puts $\"sum={sum}\"\n    sum as i32\n",
-        "def main :: unit -> i32 = \\() ->\n    let mut sum = 0\n    for i in [1, 2, 3, 4, 5] do\n        if i == 2 then continue\n        if i == 5 then break\n        sum = sum + i\n    do! IO.puts $\"sum={sum}\"\n    sum as i32\n",
-        "def main :: unit -> i32 = \\() ->\n    let mut n = 0\n    while true do\n        n = n + 1\n        do! IO.puts \"tick\"\n        if n == 2 then break\n    n as i32\n",
-        "def main :: unit -> i32 = \\() ->\n    let mut n = 0\n    while n < 5 do\n        n = n + 1\n        if n == 4 then\n            do! IO.puts \"stop\"\n            break\n        else\n            continue\n    n as i32\n",
-        "def main :: unit -> i32 = \\() ->\n    let mut n = 0\n    while true do\n        n = n + 1\n        match n with\n        | 5 -> break\n        | _ -> ()\n    do! IO.puts \"done\"\n    n as i32\n",
+        "def main :: unit -> i32 = \\() ->\n    let mut n = 0\n    let mut sum = 0\n    while n < 10 do\n        n = n + 1\n        if n % 2 == 0 then continue\n        sum = sum + n\n    IO.puts $\"sum={sum}\"\n    sum as i32\n",
+        "def main :: unit -> i32 = \\() ->\n    let mut sum = 0\n    for i in 1 ..= 10 do\n        if i > 4 then break\n        sum = sum + i\n    IO.puts $\"sum={sum}\"\n    sum as i32\n",
+        "def main :: unit -> i32 = \\() ->\n    let mut sum = 0\n    for i in [1, 2, 3, 4, 5] do\n        if i == 2 then continue\n        if i == 5 then break\n        sum = sum + i\n    IO.puts $\"sum={sum}\"\n    sum as i32\n",
+        "def main :: unit -> i32 = \\() ->\n    let mut n = 0\n    while true do\n        n = n + 1\n        IO.puts \"tick\"\n        if n == 2 then break\n    n as i32\n",
+        "def main :: unit -> i32 = \\() ->\n    let mut n = 0\n    while n < 5 do\n        n = n + 1\n        if n == 4 then\n            IO.puts \"stop\"\n            break\n        else\n            continue\n    n as i32\n",
+        "def main :: unit -> i32 = \\() ->\n    let mut n = 0\n    while true do\n        n = n + 1\n        match n with\n        | 5 -> break\n        | _ -> ()\n    IO.puts \"done\"\n    n as i32\n",
         "def main :: unit -> i32 = \\() ->\n    let! limit = IO.pure 7\n    let mut n = 0\n    while true do\n        n = n + 1\n        if n == limit then break\n    n as i32\n",
-        "def run :: unit -> unit = \\() ->\n    let mut n = 0\n    while true do\n        n = n + 1\n        if n == 3 then break\n    do! IO.puts \"ok\"\nrun ()\n",
-        "def run :: unit -> i64 = \\() ->\n    let mut n = 0\n    while true do\n        n = n + 1\n        do! IO.puts \"step\"\n        if n == 3 then break\n    n\nrun ()\n",
-        "tzroutine {\n    let mut n = 0\n    while true do\n        n = n + 1\n        do! IO.puts \"bg\"\n        if n == 2 then break\n}\n0\n",
-        "do! IO.puts \"start\"\nlet mut n = 0\nwhile true do\n    n = n + 1\n    if n == 3 then break\nn\n",
-        "def main :: unit -> i32 = \\() ->\n    let mut total = 0\n    for i in 1 ..= 3 do\n        do! IO.puts \"outer\"\n        let mut j = 0\n        while true do\n            j = j + 1\n            do! IO.puts \"inner\"\n            if j == i then break\n        total = total + j\n    total as i32\n",
-        "def main :: unit -> i32 = \\() ->\n    do! IO {\n        while true do\n            do! IO.puts \"x\"\n            break\n    }\n    0\n",
+        "io def run :: unit -> unit = \\() ->\n    let mut n = 0\n    while true do\n        n = n + 1\n        if n == 3 then break\n    IO.puts \"ok\"\nrun ()\n",
+        "io def run :: unit -> i64 = \\() ->\n    let mut n = 0\n    while true do\n        n = n + 1\n        IO.puts \"step\"\n        if n == 3 then break\n    n\nrun ()\n",
+        "tzroutine {\n    let mut n = 0\n    while true do\n        n = n + 1\n        IO.puts \"bg\"\n        if n == 2 then break\n}\n0\n",
+        "IO.puts \"start\"\nlet mut n = 0\nwhile true do\n    n = n + 1\n    if n == 3 then break\nn\n",
+        "def main :: unit -> i32 = \\() ->\n    let mut total = 0\n    for i in 1 ..= 3 do\n        IO.puts \"outer\"\n        let mut j = 0\n        while true do\n            j = j + 1\n            IO.puts \"inner\"\n            if j == i then break\n        total = total + j\n    total as i32\n",
+        "def main :: unit -> i32 = \\() ->\n    do! IO {\n        while true do\n            IO.puts \"x\"\n            break\n    }\n    0\n",
     ] {
         analyze(source)
             .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
     }
 
     for source in [
-        "def run :: unit -> IO<unit> = \\() ->\n    do! IO.pure ()\n    while true do\n        do! IO.puts \"x\"\n        break\nrun ()\n",
-        "def main :: unit -> i32 = \\() ->\n    while true do\n        do! IO {\n            do! IO.puts \"x\"\n            break\n        }\n    0\n",
+        "def run :: unit -> IO<unit> = \\() ->\n    do! IO.pure ()\n    while true do\n        IO.puts \"x\"\n        break\nrun ()\n",
+        "def main :: unit -> i32 = \\() ->\n    while true do\n        do! IO {\n            IO.puts \"x\"\n            break\n        }\n    0\n",
         "def pick :: unit -> Maybe<i64> = \\() ->\n    let! _seed = Some 0\n    while true do\n        let! _x = Some 1\n        break\n    return 0\npick ()\n",
-        "def main :: unit -> i32 = \\() ->\n    while true do\n        tzroutine {\n            do! IO.puts \"x\"\n            break\n        }\n    0\n",
-        "def main :: unit -> i32 = \\() ->\n    while true do\n        let f = \\() -> break\n        f ()\n    do! IO.puts \"x\"\n    0\n",
-        "def main :: unit -> i32 = \\() ->\n    while true do\n        let _r = try { break; 0 } with | _ -> 1 finally ()\n        ()\n    do! IO.puts \"x\"\n    0\n",
-        "def main :: unit -> i32 = \\() ->\n    do! IO.puts \"x\"\n    break\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    while true do\n        tzroutine {\n            IO.puts \"x\"\n            break\n        }\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    while true do\n        let f = \\() -> break\n        f ()\n    IO.puts \"x\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    while true do\n        let _r = try { break; 0 } with | _ -> 1 finally ()\n        ()\n    IO.puts \"x\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    IO.puts \"x\"\n    break\n    0\n",
     ] {
         rejects(source, "E1023");
     }
@@ -594,7 +594,7 @@ fn active_pattern_bodies_report_every_error() {
 }
 
 /// Old names of `IO` (E17, KS06) in a multi-case active pattern's body and in the program.
-const OLD_IO_NAMES_IN_ACTIVE_BODY: &str = "def (|Small|Large|) :: i64 -> 'T = \\value ->\n    let _a = IO.write_line \"a\"\n    let _b = IO.write_error \"b\"\n    if value < 10 then Small value else Large value\n\nlet _c = IO.read_line ()\nmatch 42 with | Small _ -> 1 | Large _ -> 2 | _ -> 0\n";
+const OLD_IO_NAMES_IN_ACTIVE_BODY: &str = "def (|Small|Large|) :: i64 -> 'T = \\value ->\n    let _a = IO { IO.write_line \"a\" }\n    let _b = IO { IO.write_error \"b\" }\n    if value < 10 then Small value else Large value\n\nlet _c = IO.read_line ()\nmatch 42 with | Small _ -> 1 | Large _ -> 2 | _ -> 0\n";
 
 #[test]
 fn tsuzuri_fix_renames_the_old_names_of_an_active_pattern_body_in_one_round() {
@@ -1621,21 +1621,21 @@ scan_positive [1, 20, 3] + diverging_and_closures false (Maybe.Some "ab") + tail
     // GD39: bare `return` in `do!`/`Builder { ... }` bodies accepts all terminator positions,
     // keeps deeper-indented next-line operands, and rejects same-column next-line operands.
     let gd39_ok = r#"
-def after_let :: i32 -> unit = \n ->
+io def after_let :: i32 -> unit = \n ->
     if n < 10 then return
     let _k = n
     do! IO.pure ()
-def after_do_bang :: i32 -> unit = \n ->
+io def after_do_bang :: i32 -> unit = \n ->
     if n < 10 then return
     do! IO.pure ()
-def end_of_body :: unit -> unit = \() ->
+io def end_of_body :: unit -> unit = \() ->
     do! IO.pure ()
     return
 def end_after_plain :: unit -> unit = \() ->
     Debug.print "x"
     return
-def braced_semi :: i32 -> unit = \n -> { if n < 10 then return; do! IO.pure () }
-def braced_block :: i32 -> unit = \n -> { if n < 10 then { return }; do! IO.pure () }
+io def braced_semi :: i32 -> unit = \n -> { if n < 10 then return; do! IO.pure () }
+io def braced_block :: i32 -> unit = \n -> { if n < 10 then { return }; do! IO.pure () }
 def match_bang_arm :: Maybe<i64> -> Maybe<unit> = \m ->
     match! m with
     | 0 -> return
@@ -1648,7 +1648,7 @@ def io_builder_end :: unit -> IO<unit> = \() ->
 def maybe_builder_end :: Maybe<unit> -> Maybe<unit> = \m ->
     let! _x = m
     return
-def next :: i32 -> i32 = \n ->
+io def next :: i32 -> i32 = \n ->
     do! IO.pure ()
     return
         n + 1
@@ -1672,7 +1672,7 @@ def next :: i32 -> i32 = \n ->
     assert_eq!(same_col.code, "E0002", "{}", same_col.message);
 
     // GD39: `B` at the start of an interpolation hole works, and formatting `{ B}` produces valid `{B}`.
-    let interp_ok = "const B: i64 = 7\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts $\"offset {B} {B:>4} {B + 1}\"\n    let _u = u8$\"offset {B}\"\n    0\n";
+    let interp_ok = "const B: i64 = 7\ndef main :: unit -> i32 = \\() ->\n    IO.puts $\"offset {B} {B:>4} {B + 1}\"\n    let _u = u8$\"offset {B}\"\n    0\n";
     analyze(interp_ok).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
     let formatted = tsuzuri::formatter::format_source(
         "Main.tz",

@@ -66,7 +66,7 @@ fn terminates_rejects_self_tail_recursion_and_mutual_recursion() {
 fn terminates_rejects_blocking_builtins() {
     let (message, kind) = verdict(
         "",
-        "def f :: unit -> IO<Result<string, Os.Error>> = \\() -> File.reads \"a.txt\"",
+        "io def f :: unit -> Result<string, Os.Error> = \\() -> File.reads \"a.txt\"",
     )
     .unwrap_err();
     assert_eq!(kind, Some("effect_diverge_in_terminates"), "{message}");
@@ -291,7 +291,7 @@ def even_cont :: unit -> i64 = \() ->
     c.run (\_ -> 1)
 
 def main :: unit -> i32 = \() ->
-    do! IO.puts $"{stored 3} {table 3} {pipes 3} {nested (ref [[1], [2, 3]])} {generate 3} {linked 3}"
+    IO.puts $"{stored 3} {table 3} {pipes 3} {nested (ref [[1], [2, 3]])} {generate 3} {linked 3}"
     0
 "#,
     )

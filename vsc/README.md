@@ -47,7 +47,7 @@ Main.tz を開き、次の内容にします。
 namespace MyApp
 
 def main :: unit -> i32 = \() ->
-    do! IO.puts "Hello, World!"
+    IO.puts "Hello, World!"
     0
 
 test "adds numbers" = assert (1 + 2 == 3)
@@ -56,7 +56,7 @@ test "adds numbers" = assert (1 + 2 == 3)
 - `namespace MyApp` は、このファイル（モジュール）が属する名前空間です。ファイルの最初に書きます。作成した Main.tz には、入力した名前空間が入っています。
 - `def main :: unit -> i32` はプログラムの入口です。`\() ->` の後に字下げした行が `main` の本体で、最後の `0` がプロセスの終了コード（0 は成功）です。
   コマンドライン引数を受け取るには `def main :: Array<string> -> i32 = \args ->` と書きます（スニペット `mainargs`）。
-- `do! IO.puts "..."` は、文字列と改行を標準出力へ書き込みます。
+- `IO.puts "..."` は、文字列と改行を標準出力へ書き込みます。
 - `test "名前" = assert (条件)` はテストです。通常のビルドには含まれません。
 
 エディター右上の ▷（**Run Project**）を押します。ファイルを保存してビルドし、ターミナルに `Hello, World!` を表示します。
@@ -128,7 +128,7 @@ def subtotal :: Order -> i64 = \order ->
 
 def main :: unit -> i32 = \() ->
     let order = Order { price: 120, quantity: 3 }
-    do! IO.puts (subtotal order)
+    IO.puts (subtotal order)
     0
 
 test "subtotal multiplies price by quantity" =

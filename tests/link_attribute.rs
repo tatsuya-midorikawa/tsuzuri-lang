@@ -775,7 +775,7 @@ fn gd33_build_cache_detects_replaced_link_libraries_and_symlinks() {
     let main_src = project.join("Main.tz");
     fs::write(
         &main_src,
-        "@link(\"scale\")\nextern \"scale_by\" def scale_by :: i64 -> i64\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (scale_by 5)\n    0\n\ntest \"scale\" = assert (scale_by 5 == 15)\n",
+        "@link(\"scale\")\nextern \"scale_by\" def scale_by :: i64 -> i64\n\ndef main :: unit -> i32 = \\() ->\n    IO.puts (scale_by 5)\n    0\n\ntest \"scale\" = assert (scale_by 5 == 15)\n",
     )
     .unwrap();
 

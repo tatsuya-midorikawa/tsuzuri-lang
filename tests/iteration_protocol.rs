@@ -1433,7 +1433,7 @@ export def race :: i64 -> i64 = \count ->
     if first == second then Rc.strong_count (ref cell) else -1
 
 def main :: unit -> i32 = \() ->
-    do! IO.puts $"owners {race 400000}"
+    IO.puts $"owners {race 400000}"
     0"#;
 
     let rejected = [

@@ -88,7 +88,7 @@ fn parses_local_let_rec_bindings() {
         ),
         // A body that runs IO binds.
         (
-            "def main :: unit -> i32 = \\() ->\n    let rec go = \\n -> if n == 0 then 0 else go (n - 1)\n    do! IO.puts (str (go 3))\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    let rec go = \\n -> if n == 0 then 0 else go (n - 1)\n    IO.puts (str (go 3))\n    0\n",
             (1, 0),
         ),
         // An annotation, and a lambda in parentheses.
@@ -626,7 +626,7 @@ fn local_let_rec_in_computation_expressions() {
         // The builder is the expected result type.
         "def compute :: i64 -> Maybe<i64> = \\n ->\n    let rec fib = \\k -> if k < 2 then k else fib (k - 1) + fib (k - 2)\n    let! start = Maybe.Some n\n    return fib start\nlet shown = compute 6\nshown\n",
         // The builder is the first `let!` source, after the `let rec` that precedes it.
-        "def main :: unit -> i32 = \\() ->\n    let rec sum = \\k -> if k == 0 then 0 else k + sum (k - 1)\n    let! _line = IO.gets ()\n    do! IO.puts (str (sum 10))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let rec sum = \\k -> if k == 0 then 0 else k + sum (k - 1)\n    let _line = IO.gets ()\n    IO.puts (str (sum 10))\n    0\n",
         "let compute = \\n ->\n    let rec fib = \\k -> if k < 2 then k else fib (k - 1) + fib (k - 2)\n    let! start = Maybe.Some n\n    return fib start\ncompute 6\n",
         // A group in the body of a computation whose builder is the expected result type: the
         // members are bound together, before and after a `let!`, and in the middle of the statements.
@@ -636,8 +636,8 @@ fn local_let_rec_in_computation_expressions() {
         "let job = Maybe {\n    let rec even = \\k -> if k == 0 then true else odd (k - 1)\n    and odd = \\k -> if k == 0 then false else even (k - 1)\n    return even 6\n}\nMaybe.get job\n",
         // The other lowerings bind consecutive statements together: IO run directly, and a builder
         // with groups before and after a `let!` (a builder without `Run` is below).
-        "def main :: unit -> i32 = \\() ->\n    let rec even = \\k -> if k == 0 then true else odd (k - 1)\n    and odd = \\k -> if k == 0 then false else even (k - 1)\n    do! IO.puts (str (even 10))\n    0\n",
-        "def main :: unit -> i32 = \\() ->\n    do! IO.puts \"start\"\n    let rec even = \\k -> if k == 0 then true else odd (k - 1)\n    and odd = \\k -> if k == 0 then false else even (k - 1)\n    do! IO.puts (str (odd 7))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let rec even = \\k -> if k == 0 then true else odd (k - 1)\n    and odd = \\k -> if k == 0 then false else even (k - 1)\n    IO.puts (str (even 10))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    IO.puts \"start\"\n    let rec even = \\k -> if k == 0 then true else odd (k - 1)\n    and odd = \\k -> if k == 0 then false else even (k - 1)\n    IO.puts (str (odd 7))\n    0\n",
         "def compute :: i64 -> Maybe<bool> = \\n ->\n    let! a = Maybe.Some n\n    let rec even = \\k -> if k == 0 then true else odd (k - 1)\n    and odd = \\k -> if k == 0 then false else even (k - 1)\n    let! b = Maybe.Some (a + 1)\n    let rec up = \\k -> if k == 0 then 0 else down (k - 1) + 1\n    and down = \\k -> if k == 0 then 0 else up (k - 1) + 1\n    return even b && up a == a\nlet shown = compute 6\nshown\n",
     ] {
         let module = analyze(source)
@@ -710,7 +710,7 @@ fn unused_local_let_rec_warns() {
 /// the lifted function were a call, whether the function captures numbers or a borrowed array.
 #[test]
 fn deep_local_tail_recursion_does_not_grow_the_stack() {
-    let source = "record StepLog { id: i64 }\ninstance Drop<StepLog> {\n    fn drop self = do! IO.puts $\"drop {self.id}\"\n}\n\ndef rec sum_ref :: ref [i64] -> own i64 -> own i64 -> i64\nfn rec sum_ref values i acc = if i >= values.length then acc else sum_ref values (i + 1) (acc + values[i])\n\ndef rec trace_drop :: ref [i64] -> own i64 -> i64\nfn rec trace_drop values n =\n    let item = StepLog { id: values[n] }\n    if n == 0 then item.id else trace_drop values (n - 1)\n\ndef triangle :: i64 -> i64 = \\limit ->\n    let rec go = \\n acc -> if n > limit then acc else go (n + 1) (acc + n)\n    go 1 0\n\ndef walk :: i64 -> i64 = \\count ->\n    let values = Array.init count (\\i -> i)\n    let rec go = \\i acc -> if i == values.length then acc else go (i + 1) (acc + values[i])\n    go 0 0 + sum_ref (ref values) 0 0\n\ndef main :: unit -> i32 = \\() ->\n    let small = [10, 20, 30]\n    do! IO.puts (str (trace_drop (ref small) 2))\n    do! IO.puts (str (triangle 1000000))\n    do! IO.puts (str (walk 1000000))\n    0\n";
+    let source = "record StepLog { id: i64 }\ninstance Drop<StepLog> {\n    fn drop self = IO.puts $\"drop {self.id}\"\n}\n\ndef rec sum_ref :: ref [i64] -> own i64 -> own i64 -> i64\nfn rec sum_ref values i acc = if i >= values.length then acc else sum_ref values (i + 1) (acc + values[i])\n\ndef rec trace_drop :: ref [i64] -> own i64 -> i64\nfn rec trace_drop values n =\n    let item = StepLog { id: values[n] }\n    if n == 0 then item.id else trace_drop values (n - 1)\n\ndef triangle :: i64 -> i64 = \\limit ->\n    let rec go = \\n acc -> if n > limit then acc else go (n + 1) (acc + n)\n    go 1 0\n\ndef walk :: i64 -> i64 = \\count ->\n    let values = Array.init count (\\i -> i)\n    let rec go = \\i acc -> if i == values.length then acc else go (i + 1) (acc + values[i])\n    go 0 0 + sum_ref (ref values) 0 0\n\ndef main :: unit -> i32 = \\() ->\n    let small = [10, 20, 30]\n    IO.puts (str (trace_drop (ref small) 2))\n    IO.puts (str (triangle 1000000))\n    IO.puts (str (walk 1000000))\n    0\n";
     let ir = accepts(source);
     let functions = lifted(&ir);
     assert!(
@@ -761,7 +761,7 @@ fn local_tail_recursion_drops_each_round_before_the_next() {
     }
     let source = r#"record StepLog { id: i64 }
 instance Drop<StepLog> {
-    fn drop self = do! IO.puts $"drop {self.id}"
+    fn drop self = IO.puts $"drop {self.id}"
 }
 
 def rec plain :: own i64 -> own i64 -> i64
@@ -836,25 +836,25 @@ def swapped :: string -> string -> i64 = \x y ->
     step 3
 
 def main :: unit -> i32 = \() ->
-    do! IO.puts "plain"
-    do! IO.puts (str (plain 3 0))
-    do! IO.puts "no capture"
-    do! IO.puts (str (local_no_capture 3))
-    do! IO.puts "number"
-    do! IO.puts (str (local_capture 3 100))
-    do! IO.puts "array"
-    do! IO.puts (str (local_array 3))
-    do! IO.puts "two captures"
-    do! IO.puts (str (local_two 3 100))
-    do! IO.puts "partial"
-    do! IO.puts (str (partial "hello"))
-    do! IO.puts "change"
-    do! IO.puts (str (partial_change 7))
-    do! IO.puts "big"
-    do! IO.puts (str (partial_big 7))
-    do! IO.puts "swapped"
-    do! IO.puts (str (swapped "ab" "cde"))
-    do! IO.puts (str (deep 1000000 7))
+    IO.puts "plain"
+    IO.puts (str (plain 3 0))
+    IO.puts "no capture"
+    IO.puts (str (local_no_capture 3))
+    IO.puts "number"
+    IO.puts (str (local_capture 3 100))
+    IO.puts "array"
+    IO.puts (str (local_array 3))
+    IO.puts "two captures"
+    IO.puts (str (local_two 3 100))
+    IO.puts "partial"
+    IO.puts (str (partial "hello"))
+    IO.puts "change"
+    IO.puts (str (partial_change 7))
+    IO.puts "big"
+    IO.puts (str (partial_big 7))
+    IO.puts "swapped"
+    IO.puts (str (swapped "ab" "cde"))
+    IO.puts (str (deep 1000000 7))
     0
 "#;
     // Each of these workers loops by itself instead of calling, after its first round, the

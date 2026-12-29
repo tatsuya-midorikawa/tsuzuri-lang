@@ -93,7 +93,7 @@ const one = ([module, label]) => `        let forward${module}: Result<${module}
                 let _a = ${module}.execute_in_place forward (ref mut work) (ref mut data)
                 let _b = ${module}.execute_in_place inverse (ref mut work) (ref mut data)
             let! stop = now ()
-            do! IO.puts ($"${label} n={n} {(stop - start) / (2 * rounds)} ns/transform")
+            IO.puts ($"${label} n={n} {(stop - start) / (2 * rounds)} ns/transform")
         | _ -> ()
 `;
 const kernels = `def wave :: own i64 -> [Complex<f64>]
@@ -101,7 +101,7 @@ fn wave n = new [Complex<f64>](n, \\i -> Complex.of (Math.sin ((i * i + 1) as f6
 
 def now :: unit -> IO<i64>
 fn now _ = IO {
-    let! stamp = Time.mono ()
+    let stamp = Time.mono ()
     return (match stamp with
         | Result.Ok value -> value
         | Result.Error _ -> 0)

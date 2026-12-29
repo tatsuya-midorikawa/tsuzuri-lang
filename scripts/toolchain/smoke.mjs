@@ -93,8 +93,8 @@ try {
   const project = path.join(directory, 'project # [one]');
   await mkdir(project);
   await writeFile(path.join(project, 'Main.tz'),
-    'def main :: Array<string> -> i32 = \\args ->\n    let! _line = IO.gets ()\n    do! IO.puts "42"\n'
-    + '    let separator = "]["\n    do! IO.puts ("[" + String.join (ref separator) (ref args) + "]")\n    args.length as i32\n\n'
+    'def main :: Array<string> -> i32 = \\args ->\n    let _line = IO.gets ()\n    IO.puts "42"\n'
+    + '    let separator = "]["\n    IO.puts ("[" + String.join (ref separator) (ref args) + "]")\n    args.length as i32\n\n'
     + 'test "same" = assert false\ntest "same" = assert true\n'
     + 'test "parallel" = { let values = Parallel.init 2 (\\index -> index + 1); assert (values.length == 2) }\n');
   run(compiler, ['check', project, '--json']);
@@ -152,7 +152,7 @@ try {
     '        | Maybe.Some true -> waited = waited + 1',
     '        | _ -> ()',
     '    if spans[0] >= 10 && spans[1] >= 11 && spans[2] >= 12 && waited == 2 then',
-    '        do! IO.puts "waited"',
+    '        IO.puts "waited"',
     '        0',
     '    else',
     '        1',
@@ -214,7 +214,7 @@ try {
     // The native C runtime of a program that writes through IO is the bundle's io.c part.
     const taskProject = path.join(directory, 'prebuilt-io');
     await mkdir(taskProject);
-    await writeFile(path.join(taskProject, 'Main.tz'), 'IO {\n    do! IO.puts "2"\n}\n');
+    await writeFile(path.join(taskProject, 'Main.tz'), 'IO {\n    IO.puts "2"\n}\n');
     const taskArtifact = path.join(directory, `prebuilt-io-app${suffix}`);
     run(compiler, ['build', taskProject, '-O0', '-o', taskArtifact], { env: bundled });
     assert.equal(run(taskArtifact, []).stdout, '2\n');
@@ -305,7 +305,7 @@ try {
   console.log('Bundled native -Oz --strip: linked and executed.');
   await mkdir(path.join(created, 'Shapes'));
   await writeFile(path.join(created, 'Shapes', 'Square.tz'), 'namespace Acme::Smoke::Shapes\n\ndef side :: i64 -> i64 = \\x -> x * 2\n');
-  await writeFile(path.join(created, 'Main.tz'), 'namespace Acme::Smoke\n\nusing Acme::Smoke::Shapes\n\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (Square.side 20 + Shapes::Square.side 1)\n    0\n');
+  await writeFile(path.join(created, 'Main.tz'), 'namespace Acme::Smoke\n\nusing Acme::Smoke::Shapes\n\ndef main :: unit -> i32 = \\() ->\n    IO.puts (Square.side 20 + Shapes::Square.side 1)\n    0\n');
   const application = path.join(directory, `namespaces${suffix}`);
   run(compiler, ['build', created, '--no-cache', '-o', application]);
   assert.equal(run(application, []).stdout, '42\n');
@@ -369,7 +369,7 @@ try {
     );
     const wasiDir = path.join(ubsanDir, 'wasi-o0');
     await mkdir(wasiDir);
-    await writeFile(path.join(wasiDir, 'Main.tz'), 'def main :: unit -> i32 = \\() ->\n    do! IO.puts "hi"\n    0\n');
+    await writeFile(path.join(wasiDir, 'Main.tz'), 'def main :: unit -> i32 = \\() ->\n    IO.puts "hi"\n    0\n');
     const wasiModule = path.join(ubsanDir, 'wasi-o0.wasm');
     run(compiler, ['build', wasiDir, '--target', 'wasm32', '--wasm-host', 'wasi', '-O0', '--no-cache', '-o', wasiModule]);
     const wasiRun = run(process.execPath, [
@@ -387,7 +387,7 @@ try {
       const linuxObjDir = path.join(ubsanDir, 'linux-obj-o0');
       await mkdir(linuxObjDir);
       await writeFile(path.join(linuxObjDir, 'Main.tz'),
-        'export def greet :: i64 -> i64 = \\x ->\n    do! IO.puts "hi"\n    x + 41\n');
+        'export io def greet :: i64 -> i64 = \\x ->\n    IO.puts "hi"\n    x + 41\n');
       const linuxObj = path.join(ubsanDir, 'linux-obj-o0.o');
       const linuxHostC = path.join(ubsanDir, 'linux-obj-host.c');
       const linuxHostExe = path.join(ubsanDir, 'linux-obj-host');
@@ -415,7 +415,7 @@ try {
     await mkdir(ga15Hello, { recursive: true });
     await mkdir(ga15Reloc, { recursive: true });
     await mkdir(ga15Probe, { recursive: true });
-    await writeFile(path.join(ga15Hello, 'Main.tz'), 'def main :: unit -> i32 = \\() ->\n    do! IO.puts "hello"\n    0\n');
+    await writeFile(path.join(ga15Hello, 'Main.tz'), 'def main :: unit -> i32 = \\() ->\n    IO.puts "hello"\n    0\n');
     await writeFile(path.join(ga15Reloc, 'Main.tz'), [
       'const GRID: [[i64]] = [[10, 20], [30, 40]]',
       'def add :: i64 -> i64 -> i64 = \\a b -> a + b',
@@ -425,7 +425,7 @@ try {
       '    let fns: [i64 -> i64] = [add 30, mul 2]',
       '    let f = fns[idx]',
       '    let row = ref GRID[idx]',
-      '    do! IO.puts (str (f (deref row)[1]))',
+      '    IO.puts (str (f (deref row)[1]))',
       '    0',
       '',
     ].join('\n'));
@@ -444,7 +444,7 @@ try {
       '    let fns: [i64 -> i64] = [add 1, mul 2]',
       '    let f = fns[idx]',
       '    let row = ref GRID[idx]',
-      '    do! IO.puts (str (f (deref row)[0]))',
+      '    IO.puts (str (f (deref row)[0]))',
       '    ga15_probe ()',
       '',
     ].join('\n'));

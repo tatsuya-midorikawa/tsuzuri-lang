@@ -41,14 +41,14 @@ function execute(program, programArgs, env = process.env) {
   return result.stdout;
 }
 
-const tzMain = `def now_ns :: unit -> i64
+const tzMain = `io def now_ns :: unit -> i64
 fn now_ns _ =
-    let! t = Time.mono ()
+    let t = Time.mono ()
     Result.get t
 
-def emit_sample :: i64 -> i64 -> i64 -> unit
+io def emit_sample :: i64 -> i64 -> i64 -> unit
 fn emit_sample id round ns =
-    do! IO.puts (str id + " " + str round + " " + str ns)
+    IO.puts (str id + " " + str round + " " + str ns)
 
 def main :: unit -> i32
 fn main _ =

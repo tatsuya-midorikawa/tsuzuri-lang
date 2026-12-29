@@ -116,10 +116,10 @@ try {
   const plain = join(root, "plain");
   mkdirSync(plain, { recursive: true });
   writeFileSync(join(plain, "Main.tz"), `extern def report :: i64 -> unit
-export def probe :: i64 -> i64
+export io def probe :: i64 -> i64
 fn probe port =
     let address = Maybe.get (Net.parse_ip port (ref "127.0.0.1"))
-    let! connected = Net.connect address Maybe.None
+    let connected = Net.connect address Maybe.None
     if Result.is_ok (ref connected) then 1 else 0
 `);
   for (const [args, message] of [
@@ -615,12 +615,12 @@ console.log("leaked " + await loaded.exports.leak(0n));
     await check("e25_ctx_and_options", async () => {
       const e25Dir = join(root, "e25-wasm");
       mkdirSync(e25Dir, { recursive: true });
-      writeFileSync(join(e25Dir, "Main.tz"), `export def run_e25_wasm :: i64 -> i64
+      writeFileSync(join(e25Dir, "Main.tz"), `export io def run_e25_wasm :: i64 -> i64
 fn run_e25_wasm _unused =
     let loopback = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
-    let! bad_rp = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) loopback
+    let bad_rp = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) loopback
     assert (Result.is_err (ref bad_rp))
-    let! bound = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: false }) loopback
+    let bound = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: false }) loopback
     let listener = Result.get bound
     let addr = Net.local_addr listener
     let root = Context.background ()
@@ -648,8 +648,8 @@ fn run_e25_wasm _unused =
     let active = Context.with_timeout root (5 * Time.second())
     let client = Result.get (Net.connect_ctx addr active)
     let server = Result.get (Net.accept_ctx listener active)
-    let! ka1 = Net.set_keepalive client (Maybe.Some 5000)
-    let! ka2 = Net.set_keepalive client Maybe.None
+    let ka1 = Net.set_keepalive client (Maybe.Some 5000)
+    let ka2 = Net.set_keepalive client Maybe.None
     assert (Result.is_ok (ref ka1) && Result.is_ok (ref ka2))
     let rctx = Context.with_cancel root
     let rcancel = Context.share rctx
@@ -682,9 +682,9 @@ fn run_e25_wasm _unused =
         for i in 0 ..< chunk.length do
             Array.set (got_len + i) chunk[i] (ref mut got)
         got_len = got_len + chunk.length
-    let! _ = Net.close client
-    let! _ = Net.close server
-    let! _ = Net.close_listener listener
+    let _ = Net.close client
+    let _ = Net.close server
+    let _ = Net.close_listener listener
     (got[0] as i64) * 10 + (got[1] as i64)
 `);
       for (const optimization of ["-O0", "-O3"]) {
@@ -702,10 +702,10 @@ fn run_e25_wasm _unused =
     await check("e23_vectored_and_unix_wasm", async () => {
       const e23Dir = join(root, "e23-wasm");
       mkdirSync(e23Dir, { recursive: true });
-      writeFileSync(join(e23Dir, "Main.tz"), `export def run_e23_wasm :: i64 -> i64
+      writeFileSync(join(e23Dir, "Main.tz"), `export io def run_e23_wasm :: i64 -> i64
 fn run_e23_wasm _unused =
     let loopback = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
-    let! bound = Net.bind loopback
+    let bound = Net.bind loopback
     let listener = Result.get bound
     let root = Context.background ()
     let active = Context.with_timeout root (5 * Time.second())
@@ -725,12 +725,12 @@ fn run_e23_wasm _unused =
             assert (n > 0)
             got = got + n
         | Result.Error _ -> assert false
-    let! bad_u1 = Net.bind_unix ""
-    let! bad_u2 = Net.bind_unix "a\\u0000b"
+    let bad_u1 = Net.bind_unix ""
+    let bad_u2 = Net.bind_unix "a\\u0000b"
     assert (Result.is_err (ref bad_u1) && Result.is_err (ref bad_u2))
-    let! _ = Net.close client
-    let! _ = Net.close server
-    let! _ = Net.close_listener listener
+    let _ = Net.close client
+    let _ = Net.close server
+    let _ = Net.close_listener listener
     (buf[0] as i64) + (buf[1] as i64) + (buf[2] as i64) + (buf[3] as i64) + (buf[4] as i64) + (buf[5] as i64)
 `);
       for (const optimization of ["-O0", "-O3"]) {
@@ -761,26 +761,26 @@ def ok_len :: Result<[ubyte], Os.Error> -> i64 = \\res ->
     | Result.Ok bytes -> bytes.length
     | Result.Error e -> -(e.code as i64) - 100
 
-def spawn_close_tcp :: Net.TcpStream -> unit = \\s ->
+io def spawn_close_tcp :: Net.TcpStream -> unit = \\s ->
     tzroutine {
         Time.sleep (80 * Time.millisecond())
-        let! _ = Net.close s
+        let _ = Net.close s
         ()
     }
 
-def spawn_close_unix :: Net.UnixStream -> unit = \\s ->
+io def spawn_close_unix :: Net.UnixStream -> unit = \\s ->
     tzroutine {
         Time.sleep (80 * Time.millisecond())
-        let! _ = Net.close_unix s
+        let _ = Net.close_unix s
         ()
     }
 
-export def run_tcp_case :: i64 -> i64 = \\which ->
-    let! bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+export io def run_tcp_case :: i64 -> i64 = \\which ->
+    let bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
     let listener = Result.get bound
-    let! connected = Net.connect (Net.local_addr listener) (Maybe.Some 2000)
+    let connected = Net.connect (Net.local_addr listener) (Maybe.Some 2000)
     let client = Result.get connected
-    let! accepted = Net.accept listener (Maybe.Some 2000)
+    let accepted = Net.accept listener (Maybe.Some 2000)
     let server = Result.get accepted
     let root = Context.background ()
     let big = if (which >= 3 && which <= 5) || which >= 11 then Array.init 8000000 (\\_ -> 1ubyte) else []
@@ -789,11 +789,11 @@ export def run_tcp_case :: i64 -> i64 = \\which ->
     let mut out = 0
     if which == 0 then
         spawn_close_tcp server
-        let! got = Net.read server 64 Maybe.None
+        let got = Net.read server 64 Maybe.None
         out = error_code got
     elif which == 1 then
         spawn_close_tcp server
-        let! got = Net.read server 64 (Maybe.Some 5000)
+        let got = Net.read server 64 (Maybe.Some 5000)
         out = error_code got
     elif which == 2 then
         spawn_close_tcp server
@@ -848,13 +848,13 @@ export def run_tcp_case :: i64 -> i64 = \\which ->
         out = error_code res
     elif which == 9 then
         // Peer FIN still yields Ok(0 bytes)
-        let! _ = Net.shutdown client Net.Write
-        let! got = Net.read server 64 (Maybe.Some 2000)
+        let _ = Net.shutdown client Net.Write
+        let got = Net.read server 64 (Maybe.Some 2000)
         out = ok_len got
     elif which == 10 then
         // Local shutdown(Read) still yields Ok(0 bytes)
-        let! _ = Net.shutdown server Net.Read
-        let! got = Net.read server 64 (Maybe.Some 2000)
+        let _ = Net.shutdown server Net.Read
+        let got = Net.read server 64 (Maybe.Some 2000)
         out = ok_len got
     elif which == 11 then
         // Write timeout without close still yields ETIMEDOUT
@@ -883,18 +883,18 @@ export def run_tcp_case :: i64 -> i64 = \\which ->
                 | Os.Interrupted -> 777
                 | _ -> -(e.code as i64)
             | Result.Ok _ -> -1
-    let! _ = Net.close client
-    let! _ = Net.close server
-    let! _ = Net.close_listener listener
+    let _ = Net.close client
+    let _ = Net.close server
+    let _ = Net.close_listener listener
     out
 
-export def run_unix_case :: i64 -> i64 = \\which ->
+export io def run_unix_case :: i64 -> i64 = \\which ->
     let path = ${JSON.stringify(unixPath)} + "-" + (str which)
-    let! bound = Net.bind_unix (strdup (ref path))
+    let bound = Net.bind_unix (strdup (ref path))
     let listener = Result.get bound
-    let! connected = Net.connect_unix path (Maybe.Some 2000)
+    let connected = Net.connect_unix path (Maybe.Some 2000)
     let client = Result.get connected
-    let! accepted = Net.accept_unix listener (Maybe.Some 2000)
+    let accepted = Net.accept_unix listener (Maybe.Some 2000)
     let server = Result.get accepted
     let root = Context.background ()
     let big = if which >= 3 && which <= 5 then Array.init 8000000 (\\_ -> 1ubyte) else []
@@ -903,11 +903,11 @@ export def run_unix_case :: i64 -> i64 = \\which ->
     let mut out = 0
     if which == 0 then
         spawn_close_unix server
-        let! got = Net.read_unix server 64 Maybe.None
+        let got = Net.read_unix server 64 Maybe.None
         out = error_code got
     elif which == 1 then
         spawn_close_unix server
-        let! got = Net.read_unix server 64 (Maybe.Some 5000)
+        let got = Net.read_unix server 64 (Maybe.Some 5000)
         out = error_code got
     elif which == 2 then
         spawn_close_unix server
@@ -930,9 +930,9 @@ export def run_unix_case :: i64 -> i64 = \\which ->
     else
         spawn_close_unix server
         out = error_code (Net.write_vectored_unix_ctx server (ref chunks) root)
-    let! _ = Net.close_unix client
-    let! _ = Net.close_unix server
-    let! _ = Net.close_unix_listener listener
+    let _ = Net.close_unix client
+    let _ = Net.close_unix server
+    let _ = Net.close_unix_listener listener
     out
 `);
       const ebadf = BigInt(errno.EBADF);
@@ -986,38 +986,38 @@ export def run_unix_case :: i64 -> i64 = \\which ->
         | Os.AlreadyExists -> "AlreadyExists"
         | _ -> $"code {e.code}"
 
-export def keepalive :: i64 -> i64 = \\_ ->
-    let! bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+export io def keepalive :: i64 -> i64 = \\_ ->
+    let bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
     let listener = Result.get bound
-    let! connected = Net.connect (Net.local_addr listener) (Maybe.Some 2000)
+    let connected = Net.connect (Net.local_addr listener) (Maybe.Some 2000)
     let client = Result.get connected
-    let! accepted = Net.accept listener (Maybe.Some 2000)
+    let accepted = Net.accept listener (Maybe.Some 2000)
     let server = Result.get accepted
     let mut ok = 0
     for ms in [500, 1500, 5000, 2147483647] do
-        let! set = Net.set_keepalive client (Maybe.Some ms)
+        let set = Net.set_keepalive client (Maybe.Some ms)
         if Result.is_ok (ref set) then ok = ok + 1
-    let! off = Net.set_keepalive client Maybe.None
+    let off = Net.set_keepalive client Maybe.None
     if Result.is_ok (ref off) then ok = ok + 1
-    let! _ = Net.close client
-    let! _ = Net.close server
-    let! _ = Net.close_listener listener
+    let _ = Net.close client
+    let _ = Net.close server
+    let _ = Net.close_listener listener
     ok
 
-export def unix_missing_and_rebind :: i64 -> string = \\_ ->
-    let! missing = Net.bind_unix ${JSON.stringify(missingPath)}
-    let! bound = Net.bind_unix ${JSON.stringify(okPath)}
-    let! _ = Net.close_unix_listener (Result.get bound)
-    let! again = Net.bind_unix ${JSON.stringify(okPath)}
+export io def unix_missing_and_rebind :: i64 -> string = \\_ ->
+    let missing = Net.bind_unix ${JSON.stringify(missingPath)}
+    let bound = Net.bind_unix ${JSON.stringify(okPath)}
+    let _ = Net.close_unix_listener (Result.get bound)
+    let again = Net.bind_unix ${JSON.stringify(okPath)}
     match again with
     | Result.Ok listener ->
-        let! _ = Net.close_unix_listener listener
+        let _ = Net.close_unix_listener listener
         $"B: {kind_name missing}; C: Ok"
     | Result.Error e ->
         $"B: {kind_name missing}; C: {kind_name (Result.Error e)}"
 
-export def unix_ro :: i64 -> string = \\_ ->
-    let! denied = Net.bind_unix ${JSON.stringify(roPath)}
+export io def unix_ro :: i64 -> string = \\_ ->
+    let denied = Net.bind_unix ${JSON.stringify(roPath)}
     kind_name denied
 `);
       const maxKeepaliveMs = (process.platform === "darwin" ? 2147483 : 32767) * 1000;

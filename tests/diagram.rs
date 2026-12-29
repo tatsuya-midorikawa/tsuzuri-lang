@@ -2142,7 +2142,7 @@ pure def twice :: i64 -> i64 = \\n -> n * 2
 def main :: unit -> i32 = \\() ->
     let xs = grow 4
     let ys = dup (ref xs)
-    do! IO.puts (div ys[1] (twice 1) + safe 2)
+    IO.puts (div ys[1] (twice 1) + safe 2)
     0
 ";
     let dir = make_dir("b-calls", calls_src);
@@ -2232,7 +2232,7 @@ record Header { id: i32u, len: i32, crc: i32 }
 def main :: unit -> i32 = \\() ->
     let _ = Flags { on: false, level: 1, code: 0 } as i32u
     let h = Header { id: 1, len: 2, crc: 3 }
-    do! IO.puts (h.len + h.crc)
+    IO.puts (h.len + h.crc)
     0
 ";
     let dir = make_dir("c-layout", layout_src);

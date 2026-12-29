@@ -72,16 +72,16 @@ fn kernel_sort _ =
     let result = sorted values
     result[0] + result[result.length / 2] * 3 + result[result.length - 1] * 7
 
-def timed :: own string -> own (unit -> i64) -> string
+io def timed :: own string -> own (unit -> i64) -> string
 fn timed name work =
-    let! before = Time.mono ()
+    let before = Time.mono ()
     let value = work ()
-    let! after = Time.mono ()
+    let after = Time.mono ()
     match (before, after) with
     | (Result.Ok first, Result.Ok last) -> $"{name} {last - first} {value}"
     | _ -> $"{name} clock_error {value}"
 
-def run :: unit -> string
+io def run :: unit -> string
 fn run _ =
     let values = Array.init 1000000 (\i -> step i)
     let fib = timed "fib" (\() -> kernel_fib ())
@@ -96,6 +96,6 @@ fn run _ =
 def main :: unit -> i32
 fn main _ =
     tzroutine {
-        do! IO.puts (run ())
+        IO.puts (run ())
     }
     0

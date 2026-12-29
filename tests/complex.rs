@@ -73,7 +73,7 @@ def main :: unit -> i32 = \() ->
         approx id.re 1.0 1.0e-12 && approx id.im 0.0 1.0e-12 &&
         approx hid.re 1.0 1.0e-12 && approx hid.im 0.0 1.0e-12 &&
         f32_ok && disp_ok && Complex.is_finite a && !Complex.is_nan a
-    do! IO.puts (if ok then "PASS" else "FAIL")
+    IO.puts (if ok then "PASS" else "FAIL")
     0i32
 "#;
     for opt in ["-O0", "-O3"] {
@@ -184,7 +184,7 @@ def main :: unit -> i32 = \() ->
             let ref64 = Math.atan2 (yf as f64) (xf as f64)
             let (_, e) = Math.frexp got
             if Math.abs (got - ref64) > Math.ldexp 1.0 (e - 24i32) then bad_atan2 = bad_atan2 + 1
-    do! IO.puts (if all && ok_huge && ok_gb49_repro && ok_gb49_edges && bad_atan2 == 0 then "PASS" else "FAIL")
+    IO.puts (if all && ok_huge && ok_gb49_repro && ok_gb49_edges && bad_atan2 == 0 then "PASS" else "FAIL")
     0i32
 "#;
     for opt in ["-O0", "-O3"] {
@@ -255,7 +255,7 @@ def main :: unit -> i32 = \() ->
         Math.floor_div 1.0 (1.0 / 0.0) == 0.0 && !Math.signbit (Math.floor_div 1.0 (1.0 / 0.0)) &&
         Math.floor_div 1.0 0.0 == 1.0 / 0.0
     let counts_ok = wrong_floors () == 0 && wrong_remainders_f64 () == 0 && wrong_remainders_f32 () == 0
-    do! IO.puts (if repro_a && repro_b && table_ok && inf_ok && counts_ok then "PASS" else "FAIL")
+    IO.puts (if repro_a && repro_b && table_ok && inf_ok && counts_ok then "PASS" else "FAIL")
     0i32
 "#;
     for opt in ["-O0", "-O3"] {
@@ -302,8 +302,8 @@ def main :: unit -> i32 = \() ->
     let cf: Complex<f64> = Complex.of 1.0 2.0
     let k: f64 = 2.0
     let var_line = $"{cf + k} {k + cf} {cf - k} {k - cf} {cf * k} {k * cf} {cf / k} {k / cf}"
-    do! IO.puts lit_line
-    do! IO.puts var_line
+    IO.puts lit_line
+    IO.puts var_line
     0i32
 "#;
     for opt in ["-O0", "-O3"] {
@@ -327,8 +327,8 @@ def main :: unit -> i32 = \() ->
     let inf = 1.0 / 0.0
     let direct = $"{Complex.of 1.0 inf * 2.0} {Complex.of 1.0 (-0.0) + 2.0} {0.0 - Complex.of 1.0 0.0}"
     let promoted = $"{Complex.of 1.0 inf * Complex.from_real 2.0} {Complex.of 1.0 (-0.0) + Complex.from_real 2.0} {Complex.from_real 0.0 - Complex.of 1.0 0.0}"
-    do! IO.puts direct
-    do! IO.puts promoted
+    IO.puts direct
+    IO.puts promoted
     0i32
 "#;
     for opt in ["-O0", "-O3"] {
@@ -360,7 +360,7 @@ def main :: unit -> i32 = \() ->
                 if $"{m1}" != $"{m2}" || $"{d1}" != $"{d2}" then
                     ok = false
                 else ()
-    do! IO.puts (if ok then "PASS" else "FAIL")
+    IO.puts (if ok then "PASS" else "FAIL")
     0i32
 "#;
     for opt in ["-O0", "-O3"] {
@@ -494,7 +494,7 @@ def main :: unit -> i32 = \() ->
     let r4 = c + Complex { re: 1, im: 2 }
     let k: f64 = 2.0
     let r5 = k * (if b then 1 else 2)
-    do! IO.puts $"{r1} {r2} {r3} {r4} {r5}"
+    IO.puts $"{r1} {r2} {r3} {r4} {r5}"
     0i32
 "#;
     assert_eq!(run_native(c17_c18, "-O0").trim(), "2+4i 2+4i 1+2i 2+4i 2");
@@ -625,7 +625,7 @@ def main :: unit -> i32 = \() ->
         for kind = 0 to 8 do
             let z64 = op64 kind ri ii si
             let z32 = op32 kind ri ii si
-            do! IO.puts $"{fmt64 z64.re} {fmt64 z64.im} {fmt32 z32.re} {fmt32 z32.im}"
+            IO.puts $"{fmt64 z64.re} {fmt64 z64.im} {fmt32 z32.re} {fmt32 z32.im}"
     0i32
 "#;
 
@@ -1001,7 +1001,7 @@ export def check_gb50 :: i32 -> i32 = \_ ->
 "#;
 
     let native_src = format!(
-        "{lib_src}\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts $\"{{check_gb50 0i32}}\"\n    0i32\n"
+        "{lib_src}\ndef main :: unit -> i32 = \\() ->\n    IO.puts $\"{{check_gb50 0i32}}\"\n    0i32\n"
     );
     let bin = env!("CARGO_BIN_EXE_tsuzuri");
     let dir = std::env::temp_dir().join(format!(

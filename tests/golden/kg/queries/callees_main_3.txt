@@ -1,8 +1,7 @@
 callees of Acme::Shop::Main.main (depth 3)
 1 Acme::Shop::Report.print_total  Main.tz:5:5  args ref
-2 Acme::Shop::Cart.total  Report.tz:6:18  via Acme::Shop::Report.print_total
-2 IO.puts  Report.tz:6:9  via Acme::Shop::Report.print_total
-2 IO.run  Report.tz:6:9  via Acme::Shop::Report.print_total
+2 Acme::Shop::Cart.total  Report.tz:6:14  via Acme::Shop::Report.print_total
+2 IO.puts  Report.tz:6:5  via Acme::Shop::Report.print_total
 3 Acme::Shop::Cart.line_total  Cart.tz:14:21  via Acme::Shop::Cart.total
 note: calls inside std are not followed; ask for a std function by its ID (tsuzuri kg callees IO.puts)
-summary: 5 callees, depth 3
+summary: 4 callees, depth 3

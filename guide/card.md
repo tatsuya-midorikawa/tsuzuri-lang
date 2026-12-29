@@ -32,13 +32,13 @@ def main :: unit -> i32 = \() ->
     let mut sum = 0
     for s in [Circle 2, Rect (3, 4)] do
         sum = sum + area s
-    do! IO.puts $"{sum} {sum_to 10} {norm1 p}"
+    IO.puts $"{sum} {sum_to 10} {norm1 p}"
     0
 
 test "area" = assert (area (Circle 2) == 12)
 ```
 - `def f :: A -> B -> C = \a b -> body`; call `f x y`. The last expression is the value (no `return`). Blocks are indented. Comments are `//`.
-- `do! action` runs an effect statement; `let! line = IO.gets ()` binds its result. `main :: unit -> i32` returns the exit code.
+- `io def` (`IO.puts`, `File.*`, `Net.*`) runs directly in `io def`/`main`/`test`/`tzroutine`; `do!`/`let!` is for `IO { }`/`Maybe`/`Result`. `main` returns `i32`.
 - `if c then a else b`, several lines: `elif`. `match v with | P -> e | _ -> d`. Lambda: `\x -> x + 1`. `let mut x = 0`, then `x += 1`.
 - `for x in xs do`, `for i in a ..= b do` (includes `b`), `for i in a ..< b do` (excludes `b`), `while c do`, `break`, `continue`.
 - Strings: `a + b`, `$"n = {n}"`, `s.length`, `str 5`. Arrays: `[1, 2]`, `xs[i]`, `xs[^0]` (last), `xs.length`, slice `ref xs[1..3]` (includes 3; `..<`/`<..` open). `let mut v: Vec<i64> = Vec.empty()`, `Vec.push 1 v`.
@@ -63,7 +63,7 @@ def main :: unit -> i32 = \() ->
     let mut n = len s
     bump n
     n = n + eat s
-    do! IO.puts n
+    IO.puts n
     0
 ```
 1. A `string`, `Vec`, or record/union holding one has one owner. `let b = a`, passing `a` to an `own T` parameter, or returning it moves it; any later use of `a` is E1012. Numbers, `bool`, `char`, `ref T` and arrays of Copy values are Copy (an array copy is O(n)). Copy a string on purpose with `strdup s`.
@@ -77,7 +77,7 @@ def main :: unit -> i32 = \() ->
 - `pair.0` is E0002: `match pair with | (a, _) -> a`.
 - `x **= 2` is E0002: `x = x ** 2`.
 - `p.x = 1`, `ref mut p.x`, and `xs[i] = v` need a `let mut` owner or a `mut T` parameter (else E1014). `{ p with x = 1 }` consumes `p`.
-- `IO.puts s` as a statement is E1003 (`expected unit, found IO<unit>`): `do! IO.puts s`.
+- `do! IO.puts s` is E1040: call `IO.puts s` directly.
 - `for i in 0 ..= xs.length` compiles, then traps: `..=` includes the end. Use `0 ..< xs.length`.
 - `else if` on a new line is E0002: `elif`.
 - `n + 1.5` and `"a" + 1` are E1003: `n as f64 + 1.5`, `$"a{n}"`.
