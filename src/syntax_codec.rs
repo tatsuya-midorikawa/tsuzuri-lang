@@ -3479,7 +3479,7 @@ impl Wire for ComputationStatement {
 }
 
 /// The builder operations that a `ComputationStatementKind::Operation` can name, by position.
-const OPERATIONS: [&str; 15] = [
+const OPERATIONS: [&str; 16] = [
     "Bind",
     "Return",
     "ReturnFrom",
@@ -3495,6 +3495,7 @@ const OPERATIONS: [&str; 15] = [
     "BindReturn",
     "Bind2",
     "Using",
+    "Dispose",
 ];
 
 impl Wire for ComputationStatementKind {

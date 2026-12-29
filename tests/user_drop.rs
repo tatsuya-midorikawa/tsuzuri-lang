@@ -521,10 +521,15 @@ fn owned_function_lambdas_only_borrow_their_captures() {
     accepts(&format!(
         "{handle}    let read = Owned.function (\\x -> x + counter_value (ref counter))\n    Owned.call (ref read) 1\n"
     ));
+    accepts(&format!(
+        "{prefix}    let add = Owned.function (\\x y -> x + y + held.id)\n    Owned.call (ref add) 1 2\n"
+    ));
     rejects(
-        &format!("{prefix}    let add = Owned.function (\\x y -> x + y + held.id)\n    0\n"),
+        &format!(
+            "{prefix}    let add = Owned.function (\\a b c d e f g h i -> a + b + c + d + e + f + g + h + i + held.id)\n    0\n"
+        ),
         "E1006",
-        "Owned.function takes a lambda with one parameter; take a tuple or return another function",
+        "Owned.function takes a lambda with 1 to 8 parameters; take a tuple or return another function",
     );
     rejects(
         &format!(
@@ -798,6 +803,182 @@ def main :: Array<string> -> i32 = \args ->
             expected_err,
             "{args:?}"
         );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn b18_multi_arg_owned_function_and_call() {
+    let prefix =
+        format!("{RESOURCE}{MAKE}export def owned :: i64\nfn owned =\n    let held = make 7\n");
+
+    // 2-arg, 3-arg, 8-arg with Drop capture, pipeline form, mut/wildcard/annotated params, and borrow retention.
+    accepts(&format!(
+        "{prefix}    let f2 = Owned.function (\\x y -> x + y + held.id)\n    Owned.call (ref f2) 10 20 + Owned.call (ref f2) (3, 4)\n"
+    ));
+    accepts(&format!(
+        "{prefix}    let f3 = Owned.function (\\(a: i64) _ mut c -> {{ c = c + a; c + held.id }})\n    Owned.call (ref f3) 5 99 10\n"
+    ));
+    accepts(&format!(
+        "{prefix}    let f8 = Owned.function (\\a b c d e f g h -> a + b + c + d + e + f + g + h + held.id)\n    Owned.call (ref f8) 1 2 3 4 5 6 7 8\n"
+    ));
+    accepts(
+        "export def piped :: i64\nfn piped =\n    let f = (\\x y -> x * 10 + y) |> Owned.function\n    Owned.call (ref f) 3 4 + Owned.call (ref f) (1, 2)\n",
+    );
+    // Argument-only borrow retention: result borrows `text`, not `f`, so `f` can be dropped first.
+    accepts(
+        "export def borrow_arg_only :: i64\nfn borrow_arg_only =\n    let text = String.repeat 2 (ref \"abcd\")\n    let pick = Owned.function (\\(s: ref string) (_n: i64) -> s)\n    let view = Owned.call (ref pick) (ref text) 1\n    Owned.drop pick\n    String.len view\n",
+    );
+
+    // Rejections: 9-arg direct & piped (E1006), partial multi-arg call (E1006), too many args (E1006),
+    // borrowed capture (E1013), and moving capture out (E1012).
+    rejects(
+        "export def bad9 :: i64\nfn bad9 =\n    let _f = (\\a b c d e f g h i -> a + b + c + d + e + f + g + h + i) |> Owned.function\n    0\n",
+        "E1006",
+        "1 to 8 parameters",
+    );
+    rejects(
+        &format!(
+            "{prefix}    let f3 = Owned.function (\\x y z -> x + y + z + held.id)\n    let _p = Owned.call (ref f3) 1 2\n    0\n"
+        ),
+        "E1006",
+        "Owned.call requires all 3 arguments",
+    );
+    rejects(
+        &format!(
+            "{prefix}    let f2 = Owned.function (\\x y -> x + y + held.id)\n    Owned.call (ref f2) 1 2 3\n"
+        ),
+        "E1006",
+        "Owned.call takes 2 arguments",
+    );
+    rejects(
+        &format!(
+            "{prefix}    let borrowed = ref held\n    let f2 = Owned.function (\\x y -> x + y + borrowed.id)\n    Owned.call (ref f2) 1 2\n"
+        ),
+        "E1013",
+        "an owned function captures only owned values",
+    );
+    rejects(
+        &format!(
+            "{prefix}    let f2 = Owned.function (\\x y -> {{ Owned.drop held; x + y }})\n    Owned.call (ref f2) 1 2\n"
+        ),
+        "E1012",
+        "cannot move 'held' out of an owned function",
+    );
+
+    // End-to-end runtime verification on native & wasm32 at -O0 and -O3 with counting allocator (live == 0).
+    let src = r#"
+record Counter { id: i64, drops: Arc<Atomic<i64>> }
+instance Drop<Counter> {
+    fn drop c =
+        let _ = Atomic.fetch_add (Arc.get (ref c.drops)) c.id
+        ()
+}
+
+def eval_order_early_return :: own Arc<Atomic<i64>> -> bool -> i64 = \drops stop ->
+    let f = Owned.function (\(a: Counter) (b: Counter) -> a.id + b.id)
+    let _ = Owned.call (ref f) (Counter { id: 10, drops: Arc.share (ref drops) }) ({
+        if stop then return 99;
+        Counter { id: 20, drops: Arc.share (ref drops) }
+    })
+    0
+
+export def run_all :: i64 -> i64
+fn run_all mode =
+    let before = Alloc.snapshot ()
+    let out =
+        if mode == 0 then
+            // 2-arg with Drop capture: called 3 times (multi-arg + tuple), dropped exactly once.
+            let drops = Arc.new (Atomic.create 0)
+            let sum = {
+                let held = Counter { id: 7, drops: Arc.share (ref drops) };
+                let add = Owned.function (\x y -> x + y + held.id);
+                let a = Owned.call (ref add) 10 20;
+                let b = Owned.call (ref add) (1, 2);
+                let c = Owned.call (ref add) 5 6;
+                a + b + c
+            }
+            sum * 100 + Atomic.load (Arc.get (ref drops))
+        elif mode == 1 then
+            // 3-arg with Drop capture + pipeline 2-arg.
+            let drops = Arc.new (Atomic.create 0)
+            let sum = {
+                let held = Counter { id: 3, drops: Arc.share (ref drops) };
+                let f3 = Owned.function (\a b c -> a * 10 + b + c + held.id);
+                let p2 = (\x y -> x + y) |> Owned.function;
+                Owned.call (ref f3) 2 4 6 + Owned.call (ref p2) 10 5
+            }
+            sum * 100 + Atomic.load (Arc.get (ref drops))
+        elif mode == 2 then
+            // 8-arg with Drop capture: dropped once after 2 calls.
+            let drops = Arc.new (Atomic.create 0)
+            let sum = {
+                let held = Counter { id: 4, drops: Arc.share (ref drops) };
+                let f8 = Owned.function (\a b c d e f g h -> a + b + c + d + e + f + g + h + held.id);
+                Owned.call (ref f8) 1 2 3 4 5 6 7 8 + Owned.call (ref f8) (1, 1, 1, 1, 1, 1, 1, 1)
+            }
+            sum * 100 + Atomic.load (Arc.get (ref drops))
+        else
+            // GD13 temporary drop order: arg1 is dropped when arg2 early-returns.
+            let drops = Arc.new (Atomic.create 0)
+            let r = eval_order_early_return (Arc.share (ref drops)) true
+            r * 100 + Atomic.load (Arc.get (ref drops))
+    let delta = Alloc.since before
+    assert (delta.allocs == delta.frees)
+    out
+
+$"{run_all 0} {run_all 1} {run_all 2} {run_all 3}"
+"#;
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-b18-owned-fn-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Main.tz"), src).unwrap();
+    // mode 0: ((37)+(10)+(18))*100 + 7 = 6507
+    // mode 1: ((20+4+6+3)+(15))*100 + 3 = 4803
+    // mode 2: ((36+4)+(8+4))*100 + 4 = 5204
+    // mode 3: 99*100 + 10 = 9910
+    let expected = "6507 4803 5204 9910";
+    let project = tsuzuri::driver::Project::load(&dir.join("Main.tz")).unwrap();
+    let checked = project.analyze().unwrap();
+    for opt in [tsuzuri::driver::OptLevel::O0, tsuzuri::driver::OptLevel::O3] {
+        let exe = dir.join(format!("b18-owned-{opt:?}"));
+        let opts = tsuzuri::driver::BuildOptions {
+            target: tsuzuri::driver::Target::Native,
+            emit: tsuzuri::driver::Emit::Executable,
+            optimization: opt,
+            allocator: llvm::Allocator::Counting,
+            ..tsuzuri::driver::BuildOptions::default()
+        };
+        tsuzuri::driver::build(&checked, &project, &exe, opts).unwrap();
+        let out = std::process::Command::new(&exe).output().unwrap();
+        assert!(out.status.success(), "{opt:?}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+
+        let wasm_out = dir.join(format!("b18-owned-{opt:?}.wasm"));
+        let wasm_opts = tsuzuri::driver::BuildOptions {
+            target: tsuzuri::driver::Target::Wasm32,
+            emit: tsuzuri::driver::Emit::Wasm,
+            optimization: opt,
+            allocator: llvm::Allocator::Counting,
+            ..tsuzuri::driver::BuildOptions::default()
+        };
+        tsuzuri::driver::build(&checked, &project, &wasm_out, wasm_opts).unwrap();
+        let script = format!(
+            "const fs=require('fs'); WebAssembly.instantiate(fs.readFileSync({:?})).then(({{instance}})=>{{ const e=instance.exports; console.log([0n,1n,2n,3n].map(m=>e.tz_run_all(m).toString()).join(' ')); }});",
+            wasm_out
+        );
+        let node = std::process::Command::new("node")
+            .args(["-e", &script])
+            .output()
+            .unwrap();
+        assert!(node.status.success(), "wasm {opt:?}: {node:?}");
+        assert_eq!(String::from_utf8_lossy(&node.stdout).trim(), expected);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

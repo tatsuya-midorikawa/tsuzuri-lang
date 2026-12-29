@@ -3888,3 +3888,320 @@ test "gd35 reproducer" =
         assert_eq!(err.code, "E1003", "{source}\n{}", err.message);
     }
 }
+
+#[test]
+fn b18_dispose_protocol_non_drop_and_drop_mixed() {
+    use std::process::Command;
+    use tsuzuri::driver::{BuildOptions, Emit, OptLevel, Project, Target};
+    let tx_builder = r#"
+union TxResult<'a> = Ok of 'a | Error of i64
+record Tx { id: i64, fail_close: bool, closes: Arc<Atomic<i64>> }
+
+def open :: i64 -> bool -> own Arc<Atomic<i64>> -> TxResult<Tx> = \id fail_close closes ->
+    TxResult.Ok (Tx { id: id, fail_close: fail_close, closes: closes })
+
+def read :: ref Tx -> TxResult<i64> = \tx -> TxResult.Ok (tx.id * 10)
+def fail_step :: i64 -> TxResult<i64> = \code -> TxResult.Error code
+
+def Bind :: own TxResult<'a> -> own ('a -> TxResult<'b>) -> TxResult<'b> = \source next ->
+    match source with
+    | TxResult.Ok value -> next value
+    | TxResult.Error e -> TxResult.Error e
+
+def Return :: own 'a -> TxResult<'a> = \value -> TxResult.Ok value
+
+def BindReturn :: own TxResult<'a> -> own ('a -> 'b) -> TxResult<'b> = \source f ->
+    match source with
+    | TxResult.Ok value -> TxResult.Ok (f value)
+    | TxResult.Error e -> TxResult.Error e
+
+def Zero :: TxResult<unit> = TxResult.Ok ()
+
+def Dispose :: own Tx -> own (ref Tx -> TxResult<'a>) -> TxResult<'a> = \tx body ->
+    let outcome = body (ref tx)
+    let _ = Atomic.fetch_add (Arc.get (ref tx.closes)) tx.id
+    match outcome with
+    | TxResult.Error e -> TxResult.Error e
+    | TxResult.Ok value ->
+        if tx.fail_close then TxResult.Error (-99)
+        else TxResult.Ok value
+"#;
+
+    let val_tx_builder = r#"
+record ValTx { id: i64 }
+record ValOutcome<'a> { value: 'a, closed: i64 }
+
+def open :: i64 -> ValOutcome<ValTx> = \id -> ValOutcome { value: ValTx { id: id }, closed: 0 }
+
+def Bind :: own ValOutcome<'a> -> own ('a -> ValOutcome<'b>) -> ValOutcome<'b> = \source next ->
+    let res = next source.value
+    ValOutcome { value: res.value, closed: source.closed + res.closed }
+
+def Return :: own 'a -> ValOutcome<'a> = \value -> ValOutcome { value: value, closed: 0 }
+
+def Dispose :: own ValTx -> own (ValTx -> ValOutcome<'a>) -> ValOutcome<'a> = \tx body ->
+    let res = body tx
+    ValOutcome { value: res.value, closed: res.closed + tx.id }
+"#;
+
+    let main_src = r#"
+record Guard { tag: i64, drops: Arc<Atomic<i64>> }
+instance Drop<Guard> {
+    fn drop g =
+        let _ = Atomic.fetch_add (Arc.get (ref g.drops)) g.tag
+        ()
+}
+
+def unpack :: own TxBuilder.TxResult<i64> -> i64 = \r ->
+    match r with
+    | TxBuilder.TxResult.Ok v -> v
+    | TxBuilder.TxResult.Error e -> e
+
+def run_implicit :: own Arc<Atomic<i64>> -> TxBuilder.TxResult<i64> = \closes ->
+    use! tx: TxBuilder.Tx = TxBuilder.open 7 false (Arc.share (ref closes))
+    use! _ = TxBuilder.open 3 false closes
+    let! v = TxBuilder.read tx
+    return v + 5
+
+export def run_all :: i64 -> i64
+fn run_all mode =
+    let before = Alloc.snapshot ()
+    let out =
+        if mode == 0 then
+            // Success path: Dispose runs once, returns Ok value.
+            let closes = Arc.new (Atomic.create 0)
+            let res = TxBuilder {
+                use! tx = TxBuilder.open 4 false (Arc.share (ref closes))
+                let! v = TxBuilder.read tx
+                return v + 2
+            }
+            unpack res * 100 + Atomic.load (Arc.get (ref closes))
+        elif mode == 1 then
+            // Short-circuit error path: Dispose still runs once and preserves original Error.
+            let closes = Arc.new (Atomic.create 0)
+            let res = TxBuilder {
+                use! tx = TxBuilder.open 5 false (Arc.share (ref closes))
+                let! _ = TxBuilder.fail_step (-13)
+                let! v = TxBuilder.read tx
+                return v
+            }
+            unpack res * 100 - Atomic.load (Arc.get (ref closes))
+        elif mode == 2 then
+            // Cleanup error propagation + BindReturn present on builder: Dispose runs and propagates Error(-99).
+            let closes = Arc.new (Atomic.create 0)
+            let res = TxBuilder {
+                use! _tx = TxBuilder.open 6 true (Arc.share (ref closes))
+                return 77
+            }
+            unpack res * 100 - Atomic.load (Arc.get (ref closes))
+        elif mode == 3 then
+            // Mixed Drop + non-Drop use! in the same builder block.
+            let closes = Arc.new (Atomic.create 0)
+            let drops = Arc.new (Atomic.create 0)
+            let closes_tx = Arc.share (ref closes)
+            let drops_tx = Arc.share (ref drops)
+            let res = TxBuilder {
+                use! g = TxBuilder.Return (Guard { tag: 11, drops: Arc.share (ref drops_tx) })
+                let tag = g.tag
+                use! tx = TxBuilder.open 2 false closes_tx
+                let! v = TxBuilder.read tx
+                use! g2 = TxBuilder.Return (Guard { tag: 5, drops: drops_tx })
+                return v + tag + g2.tag
+            }
+            unpack res * 10000 + Atomic.load (Arc.get (ref drops)) * 100 + Atomic.load (Arc.get (ref closes))
+        elif mode == 4 then
+            // Implicit computation with typed and wildcard use! + Dispose.
+            let closes = Arc.new (Atomic.create 0)
+            let res = run_implicit (Arc.share (ref closes))
+            unpack res * 100 + Atomic.load (Arc.get (ref closes))
+        else
+            // Value-passing Dispose signature (`own R -> own (R -> M<'a>) -> M<'a>`).
+            let res = ValTxBuilder {
+                use! tx = ValTxBuilder.open 9
+                return tx.id * 3
+            }
+            res.value * 100 + res.closed
+    let delta = Alloc.since before
+    assert (delta.allocs == delta.frees)
+    out
+
+$"{run_all 0} {run_all 1} {run_all 2} {run_all 3} {run_all 4} {run_all 5}"
+"#;
+
+    // Static check + deterministic native & wasm32 IR.
+    let module = analyze_modules(&[
+        ("Main.tz", main_src),
+        ("TxBuilder.tc", tx_builder),
+        ("ValTxBuilder.tc", val_tx_builder),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let opts = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: llvm::Allocator::Counting,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir = llvm::emit_with_options(&module, opts).unwrap();
+        assert_eq!(ir, llvm::emit_with_options(&module, opts).unwrap());
+    }
+
+    // Builders without Dispose still reject non-Drop use! with E1005 (use_requires_drop).
+    let no_dispose = r#"
+union Box<'a> = Wrap of 'a
+def Bind :: own Box<'a> -> own ('a -> Box<'b>) -> Box<'b> = \b f -> match b with | Box.Wrap v -> f v
+def Return :: own 'a -> Box<'a> = \v -> Box.Wrap v
+"#;
+    let err = analyze_modules(&[
+        ("NoDispose.tc", no_dispose),
+        (
+            "Main.tz",
+            "def bad :: unit -> NoDispose.Box<i64> = \\() -> NoDispose {\n    use! x = NoDispose.Return 1\n    return x\n}\n",
+        ),
+    ])
+    .expect_err("builder without Dispose must reject non-Drop use!");
+    assert_eq!(err.code, "E1005", "{}", err.message);
+    assert!(
+        err.message.contains("implements Drop"),
+        "unexpected error: {}",
+        err.message
+    );
+
+    // Builder defining `BindReturn` + `Dispose` without `Bind` still compiles a fused `use!` +
+    // `return` for a `Drop` resource by inferring the resource type from `BindReturn`.
+    let bind_return_only = r#"
+union Box<'a> = Wrap of 'a
+def BindReturn :: own Box<'a> -> own ('a -> 'b) -> Box<'b> = \b f -> match b with | Box.Wrap v -> Box.Wrap (f v)
+def Return :: own 'a -> Box<'a> = \v -> Box.Wrap v
+def Dispose :: own i64 -> own (i64 -> Box<'a>) -> Box<'a> = \v body -> body v
+"#;
+    let fused_drop_main = r#"
+record Guard { id: i64 }
+instance Drop<Guard> {
+    fn drop _g = ()
+}
+def run_fused :: unit -> BindRetOnly.Box<i64> = \() -> BindRetOnly {
+    use! g = BindRetOnly.Return (Guard { id: 42 })
+    return g.id
+}
+"#;
+    analyze_modules(&[
+        ("BindRetOnly.tc", bind_return_only),
+        ("Main.tz", fused_drop_main),
+    ])
+    .unwrap_or_else(|e| panic!("fused BindReturn+Dispose Drop resource failed: {}: {}", e.code, e.message));
+
+    // End-to-end execution on native and wasm32 at -O0 and -O3 with counting allocator (live == 0).
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-b18-dispose-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("TxBuilder.tc"), tx_builder).unwrap();
+    std::fs::write(dir.join("ValTxBuilder.tc"), val_tx_builder).unwrap();
+    std::fs::write(dir.join("Main.tz"), main_src).unwrap();
+    // mode 0: (40+2)*100 + 4 = 4204
+    // mode 1: (-13)*100 - 5 = -1305
+    // mode 2: (-99)*100 - 6 = -9906
+    // mode 3: (20+11+5)*10000 + (11+5)*100 + 2 = 361602
+    // mode 4: (70+5)*100 + (7+3) = 7510
+    // mode 5: 27*100 + 9 = 2709
+    let expected = "4204 -1305 -9906 361602 7510 2709";
+    let project = Project::load(&dir.join("Main.tz")).unwrap();
+    let checked = project.analyze().unwrap();
+    for opt in [OptLevel::O0, OptLevel::O3] {
+        let exe = dir.join(format!("b18-dispose-{opt:?}"));
+        let opts = BuildOptions {
+            target: Target::Native,
+            emit: Emit::Executable,
+            optimization: opt,
+            allocator: llvm::Allocator::Counting,
+            ..BuildOptions::default()
+        };
+        tsuzuri::driver::build(&checked, &project, &exe, opts).unwrap();
+        let out = Command::new(&exe).output().unwrap();
+        assert!(out.status.success(), "{opt:?}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+
+        let wasm_out = dir.join(format!("b18-dispose-{opt:?}.wasm"));
+        let wasm_opts = BuildOptions {
+            target: Target::Wasm32,
+            emit: Emit::Wasm,
+            optimization: opt,
+            allocator: llvm::Allocator::Counting,
+            ..BuildOptions::default()
+        };
+        tsuzuri::driver::build(&checked, &project, &wasm_out, wasm_opts).unwrap();
+        let script = format!(
+            "const fs=require('fs'); WebAssembly.instantiate(fs.readFileSync({:?})).then(({{instance}})=>{{ const e=instance.exports; console.log([0n,1n,2n,3n,4n,5n].map(m=>e.tz_run_all(m).toString()).join(' ')); }});",
+            wasm_out
+        );
+        let node = Command::new("node").args(["-e", &script]).output().unwrap();
+        assert!(node.status.success(), "wasm {opt:?}: {node:?}");
+        assert_eq!(String::from_utf8_lossy(&node.stdout).trim(), expected);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn b18_round2_tuple_owned_call_over_apply_and_bind_return_dispose_fallback() {
+    use tsuzuri::driver::Project;
+    // 1. Over-application on a tuple-taking Owned.Function returning a function:
+    // `Owned.call (ref f) (1, 2) 3` passes `(1, 2)` as the tuple and applies `3` to the result.
+    let over_apply = "\
+def run :: unit -> i64 = \\() ->
+    let f: Owned.Function<(i64 * i64), i64 -> i64> = Owned.function (\\(a, b) -> \\c -> a * 100 + b * 10 + c)
+    Owned.call (ref f) (1, 2) 3
+run ()
+";
+    let checked = tsuzuri::analyze(over_apply)
+        .unwrap_or_else(|e| panic!("over-apply Owned.call failed: {}: {}", e.code, e.message));
+    assert!(checked.entry.is_some());
+
+    // 2. Builder whose `BindReturn` has a different source type from `Bind`:
+    // non-Drop resource with `use!` + `return` must roll back `BindReturn` probe and use `Bind` + `Dispose`.
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-b18-r2-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let builder_src = "\
+record BoxA<'a> { value: 'a }
+record BoxB<'a> { value: 'a }
+def Bind :: own BoxA<'a> -> own ('a -> BoxA<'b>) -> BoxA<'b> = \\src next -> next src.value
+def BindReturn :: own BoxB<'a> -> own ('a -> 'b) -> BoxA<'b> = \\src next -> BoxA { value: next src.value }
+def Return :: own 'a -> BoxA<'a> = \\v -> BoxA { value: v }
+def Dispose :: own 'a -> own (ref 'a -> BoxA<'b>) -> BoxA<'b> = \\v body -> body (ref v)
+";
+    let main_src = "\
+record Res { id: i64 }
+def use_it :: unit -> DualB.BoxA<i64> = \\() -> DualB {
+    use! r = DualB.BoxA { value: Res { id: 42 } }
+    return r.id
+}
+def main :: unit -> i32 = \\() ->
+    let out = use_it ()
+    if out.value == 42 then 0 else 1
+";
+    std::fs::write(dir.join("DualB.tc"), builder_src).unwrap();
+    std::fs::write(dir.join("Main.tz"), main_src).unwrap();
+    let project = Project::load(&dir.join("Main.tz")).unwrap();
+    let _checked = project.analyze().unwrap_or_else(|e| {
+        panic!(
+            "BindReturn fallback to Bind+Dispose failed: {}: {}",
+            e.code, e.message
+        )
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
