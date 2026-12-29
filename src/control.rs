@@ -1986,7 +1986,7 @@ impl Checker<'_> {
                     );
                     let (next, pat) = self.pattern_alternatives_inner(
                         &field.pattern,
-                        projection,
+                        projection.clone(),
                         mode,
                         covered_by_as,
                     )?;
@@ -2005,6 +2005,13 @@ impl Checker<'_> {
                             ),
                             field.pattern.span,
                         ));
+                    }
+                    if next.iter().any(|alt| {
+                        alt.bindings
+                            .iter()
+                            .any(|(_, expr)| matches!(expr.kind, TypedExprKind::Borrow(..)))
+                    }) {
+                        Self::reject_underaligned_packed_borrow(&projection, &self.types)?;
                     }
                     alternatives = combine(alternatives, next, pattern.span)?;
                     coverage[index] = pat;

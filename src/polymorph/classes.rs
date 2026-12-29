@@ -453,6 +453,13 @@ impl Classes {
                 ty: Type::Variable("a".into()),
                 span: Span::default(),
             });
+        classes.declarations[classes.names["PlainBytes"]]
+            .superclasses
+            .push(Constraint {
+                class: classes.names["Copy"],
+                ty: Type::Variable("a".into()),
+                span: Span::default(),
+            });
         for (name, operator) in [
             ("add", Add),
             ("sub", Subtract),
@@ -2198,6 +2205,13 @@ impl Classes {
                         return Err(Diagnostic::of(
                             DiagnosticKind::InstanceContextVariable,
                             "instance context mentions a type variable absent from its head",
+                            instance.class.span,
+                        ));
+                    }
+                    if class.builtin && class.name == "PlainBytes" {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::SealedBuiltinClassInstance,
+                            "'PlainBytes' is a sealed built-in class determined structurally by the compiler and cannot be implemented manually",
                             instance.class.span,
                         ));
                     }
@@ -6614,6 +6628,7 @@ impl Classes {
         }
         match self.declarations[class].name.as_str() {
             "Copy" => ty.is_copy(types),
+            "PlainBytes" => crate::check::check_plain_bytes(ty, types).is_ok(),
             "Capture" => ty.can_capture(types),
             "Send" => ty.can_send(types),
             "Sync" => ty.can_sync(types),
@@ -6720,7 +6735,7 @@ impl Classes {
         }
         if matches!(
             self.declarations[class].name.as_str(),
-            "Copy" | "Capture" | "Send" | "Sync"
+            "Copy" | "PlainBytes" | "Capture" | "Send" | "Sync"
         ) {
             let optimistic = map_type(ty, &mut |part| {
                 if is_unknown(part) {
@@ -6942,6 +6957,19 @@ impl Classes {
                     ),
                     constraint.span,
                 ));
+            }
+            if class == "PlainBytes" {
+                let diag = Diagnostic::of(
+                    DiagnosticKind::NoInstance,
+                    no_instance("PlainBytes", &constraint.ty, types),
+                    constraint.span,
+                );
+                return Err(
+                    match crate::check::check_plain_bytes(&constraint.ty, types) {
+                        Err(help) => diag.with_help(help),
+                        Ok(_) => diag,
+                    },
+                );
             }
             if class == "AtomicValue" {
                 return Err(Diagnostic::of(

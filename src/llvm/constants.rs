@@ -99,7 +99,8 @@ fn static_constant(
                     text
                 })
                 .collect();
-            (format!("{{ {} }}", items.join(", ")), has_reloc)
+            let body = items.join(", ");
+            (format!("{{ {body} }}"), has_reloc)
         }
         TypedExprKind::Record(fields) if fields.is_empty() => ("zeroinitializer".into(), false),
         TypedExprKind::Record(fields) => {
@@ -129,7 +130,15 @@ fn static_constant(
                     text
                 })
                 .collect();
-            (format!("{{ {} }}", items.join(", ")), has_reloc)
+            let body = items.join(", ");
+            let literal = match layout::packed_c_layout_kind(&value.ty, module) {
+                Some(layout::PackedCLayout::Packed1 { .. }) => format!("<{{ {body} }}>"),
+                Some(layout::PackedCLayout::Wrapped { align, .. }) => {
+                    format!("{{ [0 x i{}] zeroinitializer, <{{ {body} }}> }}", align * 8)
+                }
+                None => format!("{{ {body} }}"),
+            };
+            (literal, has_reloc)
         }
         TypedExprKind::Array(elements) if elements.is_empty() => ("zeroinitializer".into(), false),
         TypedExprKind::Array(elements) => {

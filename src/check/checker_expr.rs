@@ -3418,8 +3418,12 @@ impl<'a> Checker<'a> {
                 if *mutable {
                     Self::require_mutable_reference(&value)?;
                     Self::reject_packed_mutable_borrow(&value, &self.types)?;
+                    Self::reject_underaligned_packed_borrow(&value, &self.types)?;
                     Self::exclusive_borrow(value, expected)?
                 } else {
+                    if value.is_place() {
+                        Self::reject_underaligned_packed_borrow(&value, &self.types)?;
+                    }
                     if !value.is_place()
                         && constants::constant_id(&value)
                             .is_none_or(|id| !self.names.constants.contains(&id))
@@ -7066,6 +7070,9 @@ impl<'a> Checker<'a> {
                         Self::require_mutable_reference(&value)?;
                         Self::reject_packed_mutable_borrow(&value, &self.types)?;
                     }
+                    if value.is_place() {
+                        Self::reject_underaligned_packed_borrow(&value, &self.types)?;
+                    }
                     let ty = Type::Reference(Box::new(value.ty.clone()), *mutable);
                     value = TypedExpr {
                         span: value.span,
@@ -7166,8 +7173,12 @@ impl<'a> Checker<'a> {
         let (kind, ty) = if mutable {
             Self::require_mutable_reference(&value)?;
             Self::reject_packed_mutable_borrow(&value, &self.types)?;
+            Self::reject_underaligned_packed_borrow(&value, &self.types)?;
             Self::exclusive_borrow(value, expected)?
         } else {
+            if value.is_place() {
+                Self::reject_underaligned_packed_borrow(&value, &self.types)?;
+            }
             let ty = Type::Reference(Box::new(value.ty.clone()), false);
             (TypedExprKind::Borrow(Box::new(value), false), ty)
         };
@@ -11310,6 +11321,112 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// C26: detects when taking a reference (`ref` / `ref mut` / slice) to `value` would form a
+    /// pointer whose alignment is below the natural ABI alignment of `value.ty` because `value`
+    /// projects through a packed `@c_layout(pack = K)` `PlainBytes` record.
+    pub(in crate::check) fn underaligned_packed_field<'t>(
+        value: &TypedExpr,
+        types: &'t TypeContext<'_>,
+    ) -> Option<(&'t str, usize, usize)> {
+        fn gcd_pow2(base_align: usize, offset: usize) -> usize {
+            let base = base_align.max(1);
+            if offset == 0 {
+                base
+            } else {
+                base.min(1usize << offset.trailing_zeros())
+            }
+        }
+
+        let mut chain: Vec<&TypedExpr> = Vec::new();
+        let mut cur = value;
+        while let TypedExprKind::Field(base, _) | TypedExprKind::Index(base, _) = &cur.kind {
+            chain.push(cur);
+            cur = base;
+        }
+        if chain.is_empty() {
+            return None;
+        }
+        let mut packed_guaranteed: Option<(&str, usize)> = None;
+        for step in chain.into_iter().rev() {
+            match &step.kind {
+                TypedExprKind::Field(base, index) => {
+                    if let Type::Record(id, args) = &base.ty {
+                        let record = &types.records[*id];
+                        if record.c_layout.and_then(|c| c.pack).is_some()
+                            && let Ok((_, rec_align)) = check_plain_bytes(&base.ty, types)
+                        {
+                            let fields = types.record_fields(*id, args);
+                            let mut offset = 0usize;
+                            for fty in fields.iter().take(*index) {
+                                offset += check_plain_bytes(fty, types).map_or(0, |(sz, _)| sz);
+                            }
+                            let base_align =
+                                packed_guaranteed.map_or(rec_align, |(_, a)| a.min(rec_align));
+                            let fname = packed_guaranteed
+                                .map_or(record.fields[*index].0.as_str(), |(n, _)| n);
+                            packed_guaranteed = Some((fname, gcd_pow2(base_align, offset)));
+                        } else if let Some((fname, a)) = packed_guaranteed {
+                            let fields = types.record_fields(*id, args);
+                            let mut offset = 0usize;
+                            for fty in fields.iter().take(*index) {
+                                let (sz, fa) = check_plain_bytes(fty, types).unwrap_or((1, 1));
+                                offset = offset.next_multiple_of(fa) + sz;
+                            }
+                            if let Some(target_ty) = fields.get(*index) {
+                                let fa = check_plain_bytes(target_ty, types).map_or(1, |(_, a)| a);
+                                offset = offset.next_multiple_of(fa);
+                            }
+                            packed_guaranteed = Some((fname, gcd_pow2(a, offset)));
+                        }
+                    } else if let Type::Tuple(elems) = &base.ty
+                        && let Some((fname, a)) = packed_guaranteed
+                    {
+                        let mut offset = 0usize;
+                        for ety in elems.iter().take(*index) {
+                            let (sz, ea) = check_plain_bytes(ety, types).unwrap_or((1, 1));
+                            offset = offset.next_multiple_of(ea) + sz;
+                        }
+                        if let Some(target_ty) = elems.get(*index) {
+                            let ea = check_plain_bytes(target_ty, types).map_or(1, |(_, a)| a);
+                            offset = offset.next_multiple_of(ea);
+                        }
+                        packed_guaranteed = Some((fname, gcd_pow2(a, offset)));
+                    }
+                }
+                TypedExprKind::Index(base, _) => {
+                    if matches!(base.ty, Type::FixedArray(..))
+                        && let Some((fname, a)) = packed_guaranteed
+                    {
+                        let stride = check_plain_bytes(&step.ty, types).map_or(1, |(sz, _)| sz);
+                        packed_guaranteed = Some((fname, gcd_pow2(a, stride)));
+                    } else {
+                        packed_guaranteed = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (fname, guaranteed) = packed_guaranteed?;
+        let required = check_plain_bytes(&value.ty, types).map_or(1, |(_, a)| a);
+        (guaranteed < required).then_some((fname, guaranteed, required))
+    }
+
+    pub(in crate::check) fn reject_underaligned_packed_borrow(
+        value: &TypedExpr,
+        types: &TypeContext<'_>,
+    ) -> Result<(), Diagnostic> {
+        if let Some((fname, guaranteed, required)) = Self::underaligned_packed_field(value, types) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ReferenceWithoutOwner,
+                format!(
+                    "cannot borrow underaligned packed '@c_layout' field '{fname}' by reference (guaranteed alignment {guaranteed}, requires {required}); copy it into a local variable first"
+                ),
+                value.span,
+            ));
+        }
+        Ok(())
+    }
+
     pub(in crate::check) fn check_packed_field_assign(
         &self,
         place: &TypedExpr,
@@ -13221,6 +13338,9 @@ impl<'a> Checker<'a> {
         {
             return false;
         }
+        if Self::underaligned_packed_field(value, &self.types).is_some() {
+            return false;
+        }
         value.is_place() || self.constant_part(value)
     }
 
@@ -13633,6 +13753,7 @@ impl<'a> Checker<'a> {
             Type::Array(element) => element.clone(),
             // A16 / A41: a slice of a fixed-length array borrows its storage in place.
             Type::FixedArray(element, _) => {
+                Self::reject_underaligned_packed_borrow(&source, &self.types)?;
                 if !mutable {
                     self.fixed_slice_source(&source)?;
                 }
@@ -13798,6 +13919,7 @@ impl<'a> Checker<'a> {
         &self,
         source: &TypedExpr,
     ) -> Result<(), Diagnostic> {
+        Self::reject_underaligned_packed_borrow(source, &self.types)?;
         if source.is_place() || self.plain_constant(source) {
             Ok(())
         } else {
@@ -13940,6 +14062,7 @@ impl<'a> Checker<'a> {
                 }
                 Type::Array(_) | Type::FixedArray(..) => {
                     Self::require_mutable_reference(&value)?;
+                    Self::reject_underaligned_packed_borrow(&value, &self.types)?;
                     Self::named_slice_source(&value, span)?;
                     Self::whole_view(value)
                 }

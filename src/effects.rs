@@ -612,6 +612,11 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | IntCarryingAdd
         | IntBorrowingSub
         | IntMulWide
+        // C26: zero-copy PlainBytes slice casts and byte views are pure, no-alloc, no-trap.
+        | BytesCastSlice
+        | BytesCastSliceMut
+        | BytesAsBytes
+        | BytesAsBytesMut
         // D25: a search reads only inside the bytes and returns `None` where nothing matches.
         | BytesFindByte
         | BytesFindByteFrom
@@ -771,7 +776,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         BumpArenaCopySlice | BumpArenaAlloc => {
             facts(Some(Effect::Rc), true, false, false, false, false, None)
         }
-        BumpArenaAllocBytes | BumpArenaFillSlice => {
+        BumpArenaAllocBytes | BumpArenaAllocRecords | BumpArenaFillSlice => {
             facts(Some(Effect::Rc), true, true, false, false, false, None)
         }
         BumpArenaInitSlice => facts(Some(Effect::Rc), true, true, false, true, false, None),

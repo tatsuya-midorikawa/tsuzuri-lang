@@ -2733,6 +2733,14 @@ pub enum Builtin {
     /// (`2 <= distance < 16`), and 16B unaligned vector copy (`distance >= 16`) without wild-copy overrun.
     BytesCopyWithinRepeat,
     BytesExtendRepeatWithin,
+    /// `Bytes.__cast_slice :: PlainBytes<'a> => ref [ubyte] -> Maybe<ref ['a]>` (C26).
+    BytesCastSlice,
+    /// `Bytes.__cast_slice_mut :: PlainBytes<'a> => ref mut [ubyte..] -> Maybe<ref mut ['a..]>` (C26).
+    BytesCastSliceMut,
+    /// `Bytes.__as_bytes :: PlainBytes<'a> => ref ['a] -> ref [ubyte]` (C26).
+    BytesAsBytes,
+    /// `Bytes.__as_bytes_mut :: PlainBytes<'a> => ref mut ['a..] -> ref mut [ubyte..]` (C26).
+    BytesAsBytesMut,
     /// `Bytes.find :: ubyte -> ref [ubyte] -> Maybe<i64>` (D25) and the other searches return the first (or,
     /// `rfind` / `rfind_sub`, the last) position of the byte (`find_byte2`, `find_byte3`: of any of the bytes) or of the needle
     /// (`find_sub needle bytes`; an empty needle is at 0, or at the length for `rfind_sub`). Each scans the bytes
@@ -2817,6 +2825,8 @@ pub enum Builtin {
     BumpArenaCapacity,
     /// `BumpArena.__alloc_bytes :: i64 -> ref BumpArena -> ref [ubyte]` allocates zeroed bytes (C17).
     BumpArenaAllocBytes,
+    /// `BumpArena.__alloc_records :: PlainBytes<'a> => i64 -> ref BumpArena -> ref mut ['a..]` allocates aligned zeroed records (C26).
+    BumpArenaAllocRecords,
     /// `BumpArena.__copy_slice :: Copy<'a> => ref ['a] -> ref BumpArena -> ref ['a]` copies flat elements (C17).
     BumpArenaCopySlice,
     /// `BumpArena.__init_slice :: Copy<'a> => i64 -> (i64 -> 'a) -> ref BumpArena -> ref ['a]` initializes flat elements (C17).
@@ -3758,6 +3768,8 @@ pub struct CheckedRecord {
     pub soa_for: Option<usize>,
     /// A60: nominal zero-cost `@newtype` metadata (`None` for ordinary records).
     pub newtype: Option<NewtypeInfo>,
+    /// A60 / C26: whether any field carries a transparent refinement type constraint.
+    pub has_refined_field: bool,
     /// W26: when this record is the compiler-synthesized `I.Methods` table for an `extern interface`,
     /// holds the qualified interface name `Module.I`.
     pub com_methods_for: Option<String>,
@@ -3791,6 +3803,183 @@ impl CheckedRecord {
     /// without altering codegen optimizations guarded by `opaque()`.
     pub(crate) fn sealed(&self) -> bool {
         self.origin == ModuleOrigin::Std && crate::stdlib::sealed_record(&self.name)
+    }
+}
+
+/// C26: structurally verifies whether `ty` satisfies the sealed `PlainBytes<'a>` class.
+/// Returns `Ok((size_bytes, align_bytes))` on success (portable across all 64-bit hosts and
+/// wasm32/wasm64, with `size_bytes >= 1`, `align_bytes` in `{1, 2, 4, 8}`, and 0 padding bytes),
+/// or `Err(help)` describing the exact offending field or padding gap.
+pub(crate) fn check_plain_bytes(
+    ty: &Type,
+    types: &TypeContext<'_>,
+) -> Result<(usize, usize), String> {
+    check_plain_bytes_inner(ty, types, 0)
+}
+
+fn check_plain_bytes_inner(
+    ty: &Type,
+    types: &TypeContext<'_>,
+    depth: usize,
+) -> Result<(usize, usize), String> {
+    if depth >= crate::syntax::MAX_NESTING {
+        return Err("type nesting exceeds the PlainBytes depth limit".into());
+    }
+    match ty {
+        Type::Integer(bits @ (8 | 16 | 32 | 64), _) | Type::Binary(bits @ (16 | 32 | 64)) => {
+            let bytes = usize::from(*bits / 8);
+            Ok((bytes, bytes))
+        }
+        Type::Integer(128, _) | Type::Binary(128) => Err(
+            "128-bit numeric types ('i128', 'i128u', 'f128') are excluded from 'PlainBytes' because their C ABI alignment differs across targets (8 vs 16 bytes)"
+                .into(),
+        ),
+        Type::Decimal(_) => Err(
+            "decimal types ('d32'..'d128') are excluded from 'PlainBytes' because not all bit patterns are canonical BID encodings"
+                .into(),
+        ),
+        Type::Rational(_) => Err(
+            "rational types ('r64', 'r128') are excluded from 'PlainBytes' because a zero denominator is an invalid bit pattern"
+                .into(),
+        ),
+        Type::FixedPoint(..) => {
+            Err("fixed-point types ('fix64', 'fix128') are excluded from 'PlainBytes'".into())
+        }
+        Type::Bool => {
+            Err("'bool' is excluded from 'PlainBytes' because only bit patterns 0 and 1 are valid".into())
+        }
+        Type::Char => {
+            Err("'char' is excluded from 'PlainBytes'; use 'i16u' for raw UTF-16 code units".into())
+        }
+        Type::Utf8Char => Err(
+            "'utf8char' is excluded from 'PlainBytes' because surrogate and out-of-range bit patterns are invalid"
+                .into(),
+        ),
+        Type::Unit => Err("'unit' is zero-sized and cannot satisfy 'PlainBytes'".into()),
+        Type::FixedArray(element, length) => {
+            let Type::Length(n) = **length else {
+                return Err(
+                    "fixed-length array requires a concrete length >= 1 to satisfy 'PlainBytes'"
+                        .into(),
+                );
+            };
+            if n == 0 {
+                return Err(
+                    "zero-length fixed array '[E; 0]' is zero-sized; 'PlainBytes' requires size >= 1 byte"
+                        .into(),
+                );
+            }
+            let (elem_size, elem_align) = check_plain_bytes_inner(element, types, depth + 1)?;
+            let count = usize::try_from(n).map_err(|_| "fixed-length array size overflow")?;
+            let total = elem_size
+                .checked_mul(count)
+                .ok_or_else(|| "fixed-length array size overflow".to_owned())?;
+            Ok((total, elem_align))
+        }
+        Type::Record(id, args) => {
+            let record = &types.records[*id];
+            let short = record.name.rsplit('.').next().unwrap_or(&record.name);
+            if record.opaque() || record.sealed() {
+                return Err(format!("opaque record '{short}' cannot satisfy 'PlainBytes'"));
+            }
+            if record.newtype.is_some() {
+                return Err(format!(
+                    "'@newtype' record '{short}' protects invariants and cannot satisfy 'PlainBytes'"
+                ));
+            }
+            if !record.parameters.is_empty() || !args.is_empty() {
+                return Err(format!(
+                    "generic record '{short}' cannot satisfy 'PlainBytes'"
+                ));
+            }
+            if record.user_drop {
+                return Err(format!(
+                    "record '{short}' implements 'Drop' and cannot satisfy 'PlainBytes'"
+                ));
+            }
+            if record.must_consume {
+                return Err(format!(
+                    "'@must_consume' record '{short}' is linear and cannot satisfy 'PlainBytes'"
+                ));
+            }
+            if record.has_refined_field {
+                return Err(format!(
+                    "record '{short}' has a refinement field constraint and cannot satisfy 'PlainBytes'"
+                ));
+            }
+            if let Some(packed) = &record.packed {
+                if packed.backing.bits() > 64 {
+                    return Err(format!(
+                        "'@packed({})' record '{short}' uses a 128-bit backing integer whose alignment differs across targets",
+                        packed.backing.name()
+                    ));
+                }
+                if packed.total_bits != packed.backing.bits() {
+                    let unused = packed.backing.bits() - packed.total_bits;
+                    let s = if unused == 1 { "" } else { "s" };
+                    return Err(format!(
+                        "'@packed({})' record '{short}' leaves {unused} unused padding bit{s} ({} of {} bits filled); fill all bits to satisfy 'PlainBytes'",
+                        packed.backing.name(),
+                        packed.total_bits,
+                        packed.backing.bits()
+                    ));
+                }
+                let bytes = packed.backing.bytes();
+                return Ok((bytes, bytes));
+            }
+            let Some(c_layout) = record.c_layout else {
+                return Err(format!(
+                    "record '{short}' is not marked '@c_layout'; add '@c_layout' to guarantee a fixed layout without field reordering"
+                ));
+            };
+            if record.fields.is_empty() {
+                return Err(format!(
+                    "empty record '{short}' is zero-sized; 'PlainBytes' requires at least one field"
+                ));
+            }
+            let pack = c_layout.pack.map(usize::from);
+            let mut offset = 0usize;
+            let mut struct_align = 1usize;
+            for (fname, fty) in &record.fields {
+                let (fsize, natural_align) = check_plain_bytes_inner(fty, types, depth + 1)
+                    .map_err(|reason| format!("field '{fname}' of record '{short}': {reason}"))?;
+                let eff_align = pack.map_or(natural_align, |cap| natural_align.min(cap));
+                let aligned = offset.div_ceil(eff_align) * eff_align;
+                if aligned > offset {
+                    let pad = aligned - offset;
+                    let s = if pad == 1 { "" } else { "s" };
+                    return Err(format!(
+                        "record '{short}' has {pad} byte{s} of padding before field '{fname}' (offset {offset}..{aligned}); add an explicit padding field or use '@c_layout(pack = 1)'"
+                    ));
+                }
+                offset = aligned
+                    .checked_add(fsize)
+                    .ok_or_else(|| format!("record '{short}' size overflow"))?;
+                struct_align = struct_align.max(eff_align);
+            }
+            let total_size = offset.div_ceil(struct_align) * struct_align;
+            if total_size > offset {
+                let pad = total_size - offset;
+                let s = if pad == 1 { "" } else { "s" };
+                return Err(format!(
+                    "record '{short}' has {pad} byte{s} of trailing padding (offset {offset}..{total_size}); add an explicit trailing padding field or use '@c_layout(pack = 1)'"
+                ));
+            }
+            Ok((total_size, struct_align))
+        }
+        Type::Union(..) => Err(
+            "'union' types cannot satisfy 'PlainBytes' because discriminant tags restrict valid bit patterns"
+                .into(),
+        ),
+        Type::Reference(..) => Err("reference types cannot satisfy 'PlainBytes'".into()),
+        Type::Function(..) | Type::FnPtr(_) => {
+            Err("function types cannot satisfy 'PlainBytes'".into())
+        }
+        Type::Handle(..) => Err("'extern type' handles cannot satisfy 'PlainBytes'".into()),
+        _ => Err(format!(
+            "type '{}' does not have a guaranteed gapless plain-bytes layout",
+            ty.display(types)
+        )),
     }
 }
 
@@ -7998,6 +8187,7 @@ fn check_modules_collect(
                     has_soa: record.soa.is_some(),
                     soa_for: None,
                     newtype: None,
+                    has_refined_field: !field_refinements.is_empty(),
                     com_methods_for: None,
                     name: qualified,
                     visibility: record.visibility,

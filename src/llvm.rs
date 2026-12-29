@@ -4105,17 +4105,36 @@ fn emit_program_in_sections(
         .chain(generic_records);
     let mut record_definitions = String::new();
     for ty in record_types {
-        let _ = writeln!(
-            record_definitions,
-            "{} = type {{ {} }}",
-            llvm_type(&ty, module),
-            layout::physical_fields(&ty, module)
-                .iter()
-                .map(|(_, ty)| llvm_type(ty, module))
-                .chain(drop_flag(&ty, module).map(|_| "i8".to_owned()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        let fields = layout::physical_fields(&ty, module)
+            .iter()
+            .map(|(_, ty)| llvm_type(ty, module))
+            .chain(drop_flag(&ty, module).map(|_| "i8".to_owned()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        match layout::packed_c_layout_kind(&ty, module) {
+            Some(layout::PackedCLayout::Packed1 { .. }) => {
+                let _ = writeln!(
+                    record_definitions,
+                    "{} = type <{{ {fields} }}>",
+                    llvm_type(&ty, module),
+                );
+            }
+            Some(layout::PackedCLayout::Wrapped { align, .. }) => {
+                let _ = writeln!(
+                    record_definitions,
+                    "{} = type {{ [0 x i{}], <{{ {fields} }}> }}",
+                    llvm_type(&ty, module),
+                    align * 8,
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    record_definitions,
+                    "{} = type {{ {fields} }}",
+                    llvm_type(&ty, module),
+                );
+            }
+        }
     }
     let mut generic_unions: Vec<Type> = named
         .iter()
@@ -4250,6 +4269,7 @@ fn emit_program_in_sections(
         drop_plan,
         tag_facts,
         consuming_calls: !io_direct::watches(module),
+        has_plain_bytes_casts: module_has_plain_bytes_casts(module),
         conventions: if drop_plan == DropPlanMode::Static && instrumentation.debug.is_none() {
             inplace::conventions(module, &emitted)
         } else {
@@ -6303,6 +6323,7 @@ struct WorkerGlobalsTemplate {
     drop_plan: DropPlanMode,
     tag_facts: TagFacts,
     consuming_calls: bool,
+    has_plain_bytes_casts: bool,
     conventions: inplace::Conventions,
     strings: StringForm,
     unroll_hints: bool,
@@ -6345,6 +6366,7 @@ impl WorkerGlobalsTemplate {
             drop_plan: self.drop_plan,
             tag_facts: self.tag_facts,
             consuming_calls: self.consuming_calls,
+            has_plain_bytes_casts: self.has_plain_bytes_casts,
             conventions: std::sync::Arc::clone(&self.conventions),
             strings: self.strings,
             unroll_hints: self.unroll_hints,
@@ -6797,6 +6819,9 @@ struct Globals {
     /// Whether a call consumes the function value of a place at its last use (PR65): no value of the
     /// program shows when it is dropped or how many owners it has (`io_direct::watches`).
     consuming_calls: bool,
+    /// C26: whether the module uses `Bytes.cast_slice*` / `Bytes.as_bytes*` reinterpret views,
+    /// requiring alias-compatible omnipotent-byte TBAA across scalar loads and stores.
+    pub(super) has_plain_bytes_casts: bool,
     /// Which parameters of each function come back where its caller has them (PR64).
     conventions: inplace::Conventions,
     /// The form of the strings that the program makes (PM03).
@@ -6864,6 +6889,7 @@ impl Globals {
             drop_plan: self.drop_plan,
             tag_facts: self.tag_facts,
             consuming_calls: self.consuming_calls,
+            has_plain_bytes_casts: self.has_plain_bytes_casts,
             conventions: std::sync::Arc::clone(&self.conventions),
             strings: self.strings,
             unroll_hints: self.unroll_hints,
@@ -7021,6 +7047,7 @@ impl Default for Globals {
             drop_plan: DropPlanMode::DEFAULT,
             tag_facts: TagFacts::DEFAULT,
             consuming_calls: false,
+            has_plain_bytes_casts: false,
             conventions: inplace::Conventions::default(),
             strings: StringForm::DEFAULT,
             overflow: None,
@@ -7031,6 +7058,36 @@ impl Default for Globals {
             deferred: None,
         }
     }
+}
+
+/// C26: whether the module contains any `PlainBytes` reinterpret view builtin call
+/// (`Bytes.cast_slice`, `Bytes.cast_slice_mut`, `Bytes.as_bytes`, `Bytes.as_bytes_mut`).
+fn module_has_plain_bytes_casts(module: &CheckedModule) -> bool {
+    fn expr_has_cast(expr: &TypedExpr) -> bool {
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &expr.kind
+            && matches!(
+                instance.builtin,
+                Builtin::BytesCastSlice
+                    | Builtin::BytesCastSliceMut
+                    | Builtin::BytesAsBytes
+                    | Builtin::BytesAsBytesMut
+            )
+        {
+            return true;
+        }
+        let mut found = false;
+        let _ = expr.try_for_each_child(&mut |child| {
+            if !found && expr_has_cast(child) {
+                found = true;
+            }
+            Ok(())
+        });
+        found
+    }
+    module
+        .functions
+        .iter()
+        .any(|function| expr_has_cast(&function.body))
 }
 
 /// A61: runs `FunctionEmitter` on the specified user functions to record the exact `let` bindings
@@ -7084,7 +7141,6 @@ pub(crate) fn placed_frame_locals_for(
     }
     result
 }
-
 
 fn environment_type(function: &CheckedFunction, count: usize, module: &CheckedModule) -> String {
     format!(
@@ -10866,6 +10922,7 @@ fn emit_builtin(
             if builtin.bytes_word().is_some()
                 || builtin.bytes_push().is_some()
                 || builtin.is_bytes_repeat()
+                || builtin.is_bytes_plain_view()
                 || builtin.is_bytes_search()
                 || builtin.is_string_search()
                 || builtin == Builtin::StringJoin
@@ -11301,6 +11358,8 @@ fn emit_typed_builtin(
         emitter.bytes_push(instance.builtin)
     } else if instance.builtin.is_bytes_repeat() {
         emitter.bytes_repeat(instance.builtin)
+    } else if instance.builtin.is_bytes_plain_view() {
+        emitter.bytes_plain_view(instance.builtin, element, ty)
     } else if instance.builtin.is_bytes_search() {
         emitter.bytes_search(instance.builtin, ty)
     } else if instance.builtin.is_string_search() {

@@ -131,6 +131,7 @@ pub(super) fn synthesize_soa_records(
             has_soa: false,
             soa_for: Some(reg.base_id),
             newtype: None,
+            has_refined_field: false,
             com_methods_for: None,
             region_count: 0,
             field_regions: Vec::new(),

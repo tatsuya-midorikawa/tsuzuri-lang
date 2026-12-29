@@ -693,6 +693,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             view: None,
             span,
             share: false,
+            arena_slice: false,
         });
         id
     }
@@ -2412,9 +2413,10 @@ impl<'a, 'run> Checker<'a, 'run> {
                     .get(&place.root)
                     .is_some_and(|(local, _)| local.mutable)
             } else if path.peek().is_some() {
-                path.all(|id| self.loans[*id].mutable)
+                path.all(|id| self.loans[*id].mutable || self.loans[*id].arena_slice)
             } else {
-                via.iter().all(|id| self.loans[*id].mutable)
+                via.iter()
+                    .all(|id| self.loans[*id].mutable || self.loans[*id].arena_slice)
             };
             let has_fields = !unmarked_fields(place).is_empty();
             let pattern_or_reborrow =
@@ -5860,6 +5862,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                             view: None,
                             span: original.span,
                             share: false,
+                            arena_slice: false,
                         };
                         let exact = self.exact_loan(loan);
                         self.loans.push(copy);
@@ -6361,6 +6364,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         view: None,
                         span: orig_span,
                         share: false,
+                        arena_slice: false,
                     };
                     self.loans.push(copy);
                     let id = self.loans.len() - 1;
@@ -6435,6 +6439,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             view: None,
             span: p_span,
             share: false,
+            arena_slice: false,
         };
         self.loans.push(copy);
         let id = self.loans.len() - 1;
@@ -6636,6 +6641,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                             view: None,
                             span: original.span,
                             share: false,
+                            arena_slice: false,
                         };
                         self.loans.push(copy);
                         let id = self.loans.len() - 1;
@@ -12566,6 +12572,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             // A reference that no argument lent can only point at static data, which no call
             // result outlives (D11 Phase 2); a callee returns only borrows of its inputs.
             if !received {
+                self.wrap_bump_arena_slice(&mut result, callee, &expression.ty, expression.span);
                 self.hold_static_reference(&mut result, &expression.ty, expression.span);
             }
             result.closed_result =
@@ -12573,6 +12580,83 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
         self.held.truncate(start);
         Ok(result)
+    }
+
+    /// C26: whether `callee` is a `BumpArena` allocation builtin or its direct forwarding wrapper
+    /// in `std/BumpArena.tz`.
+    fn is_bump_arena_alloc(&self, callee: &TypedExpr) -> bool {
+        let is_alloc = |builtin: crate::check::Builtin| {
+            matches!(
+                builtin,
+                crate::check::Builtin::BumpArenaAllocBytes
+                    | crate::check::Builtin::BumpArenaAllocRecords
+                    | crate::check::Builtin::BumpArenaCopySlice
+                    | crate::check::Builtin::BumpArenaInitSlice
+                    | crate::check::Builtin::BumpArenaFillSlice
+                    | crate::check::Builtin::BumpArenaAlloc
+            )
+        };
+        if self.builtin_called(callee).is_some_and(is_alloc) {
+            return true;
+        }
+        let Some(id) = direct_callee(callee) else {
+            return false;
+        };
+        matches!(
+            &self.module.functions[id].body.kind,
+            E::Call(inner, _) if self.builtin_called(inner).is_some_and(is_alloc)
+        )
+    }
+
+    /// C26: wraps loans returned from a `BumpArena` allocation (or any region-contracted wrapper
+    /// returning `ref mut` from a shared `ref BumpArena`) with a call-site-unique disjoint field
+    /// marker so concurrent slices from the same `ref arena` do not conflict with each other while
+    /// still overlapping whole-arena operations (`BumpArena.reset`, move, scope escape).
+    fn wrap_bump_arena_slice(
+        &mut self,
+        result: &mut Value,
+        callee: &TypedExpr,
+        result_ty: &Type,
+        span: Span,
+    ) {
+        let is_mut_ref = matches!(result_ty, Type::Reference(_, true));
+        let all_shared = !result.loans.is_empty()
+            && result
+                .loans
+                .iter()
+                .all(|id| !self.loans[*id].mutable && !self.loans[*id].arena_slice);
+        if !all_shared {
+            return;
+        }
+        if !is_mut_ref && !self.is_bump_arena_alloc(callee) {
+            return;
+        }
+        let key = (span.source, span.start, span.end);
+        let next = self.arena_sites.len();
+        let site = *self.arena_sites.entry(key).or_insert(next);
+        let marker = ARENA_SLICE - site;
+        let old_loans: Vec<usize> = result.loans.iter().copied().collect();
+        let mut new_loans = BTreeSet::new();
+        for id in old_loans {
+            let orig = self.loans[id].clone();
+            let mut fields = orig.place.fields;
+            fields.push(marker);
+            let new_id = self.loans.len();
+            self.loans.push(Loan {
+                place: Place {
+                    fields,
+                    ..orig.place
+                },
+                mutable: false,
+                parents: orig.parents,
+                view: None,
+                span,
+                share: false,
+                arena_slice: is_mut_ref,
+            });
+            new_loans.insert(new_id);
+        }
+        result.loans = new_loans;
     }
 
     fn hold_static_reference(&mut self, result: &mut Value, ty: &Type, span: Span) {
@@ -14175,6 +14259,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                     } else if !owned_call {
                         result.absorb(&callee);
                     }
+                    let (pipe_head, _) = piped_application(right);
+                    self.wrap_bump_arena_slice(&mut result, pipe_head, &expression.ty, expression.span);
                     result.regions = None;
                     result.closed_result = std::array::from_fn(|index| {
                         self.callback_returns_closed(expression, index + 1)

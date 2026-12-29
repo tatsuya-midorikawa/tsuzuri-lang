@@ -645,8 +645,9 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
         let s2 = BumpArena.copy_slice (ref src_i64) (ref ba);
         let s3 = BumpArena.init_slice 2 (\i -> i) (ref ba);
         let s4 = BumpArena.fill_slice 2 9i64 (ref ba);
+        let s5: ref mut [i32..] = BumpArena.alloc_records 2 (ref ba);
         let v1 = BumpArena.alloc 42i64 (ref ba);
-        s1.length + s2.length + s3.length + s4.length + deref v1
+        s1.length + s2.length + s3.length + s4.length + s5.length + deref v1
     }
     BumpArena.reset (ref mut ba)
     let mut bw_vec: Vec<ubyte> = Vec.with_cap 64
@@ -752,6 +753,12 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
     let _d30_b = (Bytes.has_pfx (ref d30_pref) (ref d30_buf), Bytes.has_sfx (ref d30_suf) (ref d30_buf), Bytes.strip_prefix (ref d30_pref) (ref d30_buf), Bytes.strip_suffix (ref d30_suf) (ref d30_buf))
     let _d30_c = (Bytes.trim_start (ref d30_buf), Bytes.trim_end (ref d30_buf), Bytes.trim (ref d30_buf))
     let _d30_d = (Bytes.eq_fold (ref d30_lower) (ref d30_pref), Bytes.has_pfx_fold (ref d30_lower) (ref d30_buf))
+    // C26: zero-copy PlainBytes slice views
+    let mut c26_vals = [1i32, 2i32]
+    let c26_ro: ref [ubyte] = Bytes.as_bytes (ref c26_vals)
+    let _c26_cast: Maybe<ref [i32]> = Bytes.cast_slice c26_ro
+    let c26_rw: ref mut [ubyte..] = Bytes.as_bytes_mut (ref mut c26_vals)
+    let _c26_cast_mut: Maybe<ref mut [i32..]> = Bytes.cast_slice_mut c26_rw
     // D27: zero-copy byte slice and reusable-buffer Regex APIs
     match Regex.compile "GET" with
     | Result.Ok d27_re ->

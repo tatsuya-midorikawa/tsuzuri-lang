@@ -848,9 +848,9 @@ impl FunctionEmitter<'_, '_> {
                     if matches!(held, Held::There) {
                         continue;
                     }
-                    let position = self.field_slot(ty, index);
+                    let indices = self.record_gep_indices(ty, index);
                     let pointer = self.value(format!(
-                        "getelementptr inbounds {aggregate}, ptr {place}, i32 0, i32 {position}"
+                        "getelementptr inbounds {aggregate}, ptr {place}, {indices}"
                     ));
                     self.store_held(&field, held, &pointer);
                 }

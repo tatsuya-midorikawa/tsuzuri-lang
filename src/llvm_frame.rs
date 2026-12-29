@@ -1297,9 +1297,9 @@ impl FunctionEmitter<'_, '_> {
         let mut frames = BTreeMap::new();
         for (index, field) in fields {
             let (value, field_frames) = self.frame_inner(field);
-            let slot = self.field_slot(ty, *index);
+            let indices = self.record_val_indices(ty, *index);
             aggregate = self.value(format!(
-                "insertvalue {llvm} {aggregate}, {} {value}, {slot}",
+                "insertvalue {llvm} {aggregate}, {} {value}, {indices}",
                 self.ty(&field.ty)
             ));
             if !field_frames.is_empty() {
@@ -1594,11 +1594,11 @@ impl FunctionEmitter<'_, '_> {
             let llvm = self.ty(ty);
             let mut result = value.to_owned();
             for (index, candidates) in Self::field_frames(frames) {
-                let slot = self.field_slot(ty, index);
-                let field = self.value(format!("extractvalue {llvm} {value}, {slot}"));
+                let indices = self.record_val_indices(ty, index);
+                let field = self.value(format!("extractvalue {llvm} {value}, {indices}"));
                 let moved = self.relocate(&types[index], &field, &candidates);
                 result = self.value(format!(
-                    "insertvalue {llvm} {result}, {} {moved}, {slot}",
+                    "insertvalue {llvm} {result}, {} {moved}, {indices}",
                     self.ty(&types[index])
                 ));
             }

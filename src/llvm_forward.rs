@@ -594,6 +594,7 @@ impl FunctionEmitter<'_, '_> {
             && match &expression.kind {
                 TypedExprKind::Record(fields) => {
                     self.packed_layout(&expression.ty).is_none()
+                        && layout::packed_c_layout(&expression.ty, self.module).is_none()
                         && !fields
                             .iter()
                             .any(|(_, field)| Self::expr_contains_jump(field))
@@ -724,9 +725,9 @@ impl FunctionEmitter<'_, '_> {
         let ty = self.ty(&expression.ty);
         let mut frames = BTreeMap::new();
         for (index, field) in fields {
-            let position = self.field_slot(&expression.ty, index);
+            let indices = self.record_gep_indices(&expression.ty, index);
             let pointer = self.value(format!(
-                "getelementptr inbounds {ty}, ptr {slot}, i32 0, i32 {position}"
+                "getelementptr inbounds {ty}, ptr {slot}, {indices}"
             ));
             let field_frames = self.store(field, &mut Storage::Whole(Slot::new(pointer)), framed);
             if !field_frames.is_empty() {

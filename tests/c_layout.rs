@@ -368,3 +368,139 @@ fn api_diff_detects_c_layout_changes_as_breaking() {
     assert!(r2.breaking() > 0, "changing pack must be breaking");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn nested_pack2_record_matches_c_layout_and_alignment() {
+    let source = "\
+@c_layout(pack = 2)
+record Inner2 { a: i16u, b: i32u }
+@c_layout
+record Outer { tag: ubyte, inner: Inner2 }
+export def make_outer :: ubyte -> i16u -> i32u -> Outer = \\tag a b -> Outer { tag: tag, inner: Inner2 { a: a, b: b } }
+export def read_outer :: ref Outer -> i64 = \\o -> (o.tag as i64) + (o.inner.a as i64) + (o.inner.b as i64)
+";
+    let (ir, header) = emit_native(source);
+    // Internal LLVM type for Inner2 must wrap `<{ i16, i32 }>` with `[0 x i16]` so LLVM gives
+    // Inner2 alignment 2 (not 1), placing `Outer.inner` at byte offset 2 matching C.
+    assert!(
+        ir.contains("{ [0 x i16], <{ i16, i32 }> }"),
+        "expected align-2 wrapper for Inner2:\n{ir}"
+    );
+    assert!(
+        header.contains("sizeof(tz_record_4Main_6Inner2) == 6"),
+        "{header}"
+    );
+    assert!(
+        header.contains("offsetof(tz_record_4Main_6Inner2, b) == 2"),
+        "{header}"
+    );
+    assert!(
+        header.contains("sizeof(tz_record_4Main_5Outer) == 8"),
+        "{header}"
+    );
+    assert!(
+        header.contains("offsetof(tz_record_4Main_5Outer, inner) == 2"),
+        "{header}"
+    );
+
+    // End-to-end C interop verification: link Tsuzuri static/native library with a C driver
+    // that checks `#pragma pack(2)` struct offsets and round-trips `Outer` across C <-> Tsuzuri.
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri-nested-pack2-c-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Tsuzuri.toml"),
+        "[package]\nname = \"pack2c\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let tz_lib = r#"
+@c_layout(pack = 2)
+record Inner2 { a: i16u, b: i32u }
+@c_layout
+record Outer { tag: ubyte, inner: Inner2 }
+@trusted
+extern "c_inspect_outer" def c_inspect_outer :: ref Outer -> i64
+@trusted
+extern "c_fill_outer" def c_fill_outer :: ref mut Outer -> unit
+def main :: unit -> i32 = \() ->
+    let mut o = Outer { tag: 0x12uy, inner: Inner2 { a: 0x3456i16u, b: 0x789ABCDEi32u } }
+    let r1 = c_inspect_outer (ref o)
+    c_fill_outer (ref mut o)
+    let ok = r1 == 1 && o.tag == 0x5Auy && o.inner.a == 0x1122i16u && o.inner.b == 0x33445566i32u
+    if ok then 0i32 else 1i32
+"#;
+    let c_helper = r#"
+#include <stdint.h>
+#include <stddef.h>
+
+#pragma pack(push, 2)
+typedef struct {
+    uint16_t a;
+    uint32_t b;
+} Inner2;
+#pragma pack(pop)
+
+typedef struct {
+    uint8_t tag;
+    Inner2 inner;
+} Outer;
+
+_Static_assert(sizeof(Inner2) == 6, "Inner2 size");
+_Static_assert(offsetof(Inner2, b) == 2, "Inner2.b offset");
+_Static_assert(sizeof(Outer) == 8, "Outer size");
+_Static_assert(offsetof(Outer, inner) == 2, "Outer.inner offset");
+
+int64_t c_inspect_outer(const Outer *o) {
+    return (o->tag == 0x12 && o->inner.a == 0x3456 && o->inner.b == 0x789ABCDEu) ? 1 : 0;
+}
+
+void c_fill_outer(Outer *o) {
+    o->tag = 0x5A;
+    o->inner.a = 0x1122;
+    o->inner.b = 0x33445566u;
+}
+"#;
+    std::fs::write(dir.join("Main.tz"), tz_lib).unwrap();
+    let c_path = dir.join("helper.c");
+    std::fs::write(&c_path, c_helper).unwrap();
+    let obj_path = dir.join("helper.o");
+    let clang = std::env::var("TSUZURI_CLANG").unwrap_or_else(|_| "clang".to_owned());
+    let cc = std::process::Command::new(&clang)
+        .args(["-c", "-O2", "-o"])
+        .arg(&obj_path)
+        .arg(&c_path)
+        .output()
+        .expect("run clang");
+    assert!(
+        cc.status.success(),
+        "clang failed: {}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let exe_path = dir.join("pack2c_bin");
+    let build = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["build", "-o"])
+        .arg(&exe_path)
+        .arg("--link")
+        .arg(&obj_path)
+        .arg(&dir)
+        .output()
+        .expect("run tsuzuri build");
+    assert!(
+        build.status.success(),
+        "tsuzuri build failed:\n{}\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = std::process::Command::new(&exe_path)
+        .output()
+        .expect("run pack2c_bin");
+    assert_eq!(run.status.code(), Some(0), "nested pack=2 C interop failed");
+    let _ = std::fs::remove_dir_all(&dir);
+}

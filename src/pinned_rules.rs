@@ -488,6 +488,10 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::BytesPushU64Be
         | Builtin::BytesCopyWithinRepeat
         | Builtin::BytesExtendRepeatWithin
+        | Builtin::BytesCastSlice
+        | Builtin::BytesCastSliceMut
+        | Builtin::BytesAsBytes
+        | Builtin::BytesAsBytesMut
         | Builtin::BytesFindByte
         | Builtin::BytesFindByteFrom
         | Builtin::BytesFindByte2
@@ -522,6 +526,7 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::BumpArenaAllocatedBytes
         | Builtin::BumpArenaCapacity
         | Builtin::BumpArenaAllocBytes
+        | Builtin::BumpArenaAllocRecords
         | Builtin::BumpArenaCopySlice
         | Builtin::BumpArenaFillSlice
         | Builtin::BumpArenaAlloc

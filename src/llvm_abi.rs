@@ -3236,7 +3236,7 @@ impl FunctionEmitter<'_, '_> {
                     let elem_llvm = c_layout_llvm_field(field, self.module);
                     self.value(format!("load {elem_llvm}, ptr {slot}, align {leaf_align}"))
                 };
-                let internal = self.field_slot(ty, index);
+                let internal = self.record_val_indices(ty, index);
                 record = self.value(format!(
                     "insertvalue {} {record}, {} {value}, {internal}",
                     self.ty(ty),
@@ -3278,7 +3278,7 @@ impl FunctionEmitter<'_, '_> {
                 self.decode_host_scalar(field, &value)
             };
             // The C struct keeps the declared order; the record may not.
-            let internal = self.field_slot(ty, index);
+            let internal = self.record_val_indices(ty, index);
             record = self.value(format!(
                 "insertvalue {} {record}, {} {value}, {internal}",
                 self.ty(ty),
@@ -3311,7 +3311,7 @@ impl FunctionEmitter<'_, '_> {
                     "getelementptr inbounds %{rname}, ptr {pointer}, i32 0, i32 {}",
                     cfield.llvm_index
                 ));
-                let internal = self.field_slot(ty, index);
+                let internal = self.record_val_indices(ty, index);
                 let extracted =
                     self.value(format!("extractvalue {} {value}, {internal}", self.ty(ty)));
                 if matches!(field, Type::Record(..)) {
@@ -3364,7 +3364,7 @@ impl FunctionEmitter<'_, '_> {
                 "getelementptr inbounds %{}, ptr {pointer}, i32 0, i32 {index}",
                 record_name(ty, self.module)
             ));
-            let internal = self.field_slot(ty, index);
+            let internal = self.record_val_indices(ty, index);
             let extracted = self.value(format!("extractvalue {} {value}, {internal}", self.ty(ty)));
             if matches!(field, Type::Record(..)) {
                 self.write_host_record(field, &extracted, &slot);

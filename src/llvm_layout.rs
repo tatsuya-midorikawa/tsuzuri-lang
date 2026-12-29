@@ -437,6 +437,9 @@ fn compute_layout(
             let bits = module.records[*id].packed.as_ref().unwrap().backing.bits();
             compute_layout(&Type::Integer(bits, false), module, ptr32, cap_wide_align)
         }
+        Type::Record(..) if packed_c_layout(ty, module).is_some() => {
+            packed_c_layout(ty, module).unwrap()
+        }
         Type::Record(..) => aggregate(
             &mut physical_fields(ty, module)
                 .iter()
@@ -780,7 +783,7 @@ fn type_niche_inner(
         }
         Type::Record(id, _) => {
             let record = &module.records[*id];
-            if record.packed.is_some() || record.opaque() {
+            if record.packed.is_some() || record.opaque() || packed_c_layout(ty, module).is_some() {
                 return None;
             }
             visiting.push(ty.clone());
@@ -930,6 +933,7 @@ fn mark_live_bytes(
                 || record.user_drop
                 || record.origin != ModuleOrigin::User
                 || record.opaque()
+                || packed_c_layout(ty, module).is_some()
             {
                 mark_all(live);
                 return;
@@ -966,6 +970,7 @@ pub(crate) fn type_has_padding(ty: &Type, module: &CheckedModule) -> bool {
                 || record.user_drop
                 || record.origin != ModuleOrigin::User
                 || record.opaque()
+                || packed_c_layout(ty, module).is_some()
             {
                 return false;
             }
@@ -1010,6 +1015,7 @@ fn tag_in_padding_layout(
                     && record.origin == ModuleOrigin::User
                     && !record.opaque()
                     && !record.fields.is_empty()
+                    && packed_c_layout(payload, module).is_none()
             }
             _ => false,
         };
@@ -1419,13 +1425,133 @@ pub(crate) fn drop_flag(ty: &Type, module: &CheckedModule) -> Option<usize> {
 /// model of its size (`layout_bound`) strictly smaller; fields of one alignment keep their declared
 /// order, and the live flag of a Drop record stays last. A record of the standard library keeps its
 /// order: the runtime and hand-written IR index it (`Seq`, `Mutex`, `DataChannel`, `Matrix`, ...).
+/// LLVM struct representation for a zero-padding `@c_layout(pack = K)` `PlainBytes` record (C26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PackedCLayout {
+    /// Emitted as `<{ fields }>` (LLVM size = `size`, LLVM align = 1).
+    Packed1 { size: usize },
+    /// Emitted as `{ [0 x i{align*8}], <{ fields }> }` so LLVM preserves both exact gapless
+    /// field offsets AND alignment `align` (`2`, `4`, or `8`) when embedded in tuples or records.
+    Wrapped { size: usize, align: usize },
+}
+
+/// C26: if `ty` is a zero-padding `@c_layout(pack = K)` `PlainBytes` record, returns its exact
+/// packed `(size, align)`.
+pub(crate) fn packed_c_layout(ty: &Type, module: &CheckedModule) -> Option<(usize, usize)> {
+    let Type::Record(id, _) = ty else {
+        return None;
+    };
+    let record = &module.records[*id];
+    record.c_layout.and_then(|c| c.pack)?;
+    crate::check::check_plain_bytes(ty, &module.types()).ok()
+}
+
+/// C26: returns how a zero-padding `@c_layout(pack = K)` record must be represented in LLVM IR.
+/// Returns `None` when a normal `{ fields }` struct already matches every field offset, size,
+/// and alignment byte-for-byte.
+pub(crate) fn packed_c_layout_kind(ty: &Type, module: &CheckedModule) -> Option<PackedCLayout> {
+    let (size, align) = packed_c_layout(ty, module)?;
+    let ptr32 = ptr32_target();
+    let fields = physical_fields(ty, module);
+    let mut natural_offset = 0usize;
+    let mut packed_offset = 0usize;
+    let mut natural_max_align = 1usize;
+    let mut matches_natural = true;
+    for (_, field_ty) in &fields {
+        let (fsz, falign) = compute_layout(field_ty, module, ptr32, false);
+        natural_offset = natural_offset.next_multiple_of(falign);
+        if natural_offset != packed_offset {
+            matches_natural = false;
+        }
+        natural_offset += fsz;
+        packed_offset += fsz;
+        natural_max_align = natural_max_align.max(falign);
+    }
+    let natural_size = natural_offset.next_multiple_of(natural_max_align);
+    if matches_natural && natural_size == size && natural_max_align == align {
+        return None;
+    }
+    if align <= 1 {
+        Some(PackedCLayout::Packed1 { size })
+    } else {
+        Some(PackedCLayout::Wrapped { size, align })
+    }
+}
+
+pub(crate) fn is_wrapped_packed_c_record(ty: &Type, module: &CheckedModule) -> bool {
+    matches!(
+        packed_c_layout_kind(ty, module),
+        Some(PackedCLayout::Wrapped { .. })
+    )
+}
+
+/// Greatest power-of-two alignment guaranteed for `base_ptr + offset` when `base_ptr` is aligned
+/// to `base_align` (both powers of two / byte offset).
+pub(crate) fn gcd_pow2(base_align: usize, offset: usize) -> usize {
+    let base = base_align.max(1);
+    if offset == 0 {
+        base
+    } else {
+        base.min(1usize << offset.trailing_zeros())
+    }
+}
+
+/// Byte offset of logical field `field_index` inside a `Type::Record` or `Type::Tuple` on the
+/// active target.
+pub(crate) fn field_byte_offset(ty: &Type, field_index: usize, module: &CheckedModule) -> usize {
+    let ptr32 = ptr32_target();
+    match ty {
+        Type::Record(..) => {
+            if packed_c_layout(ty, module).is_some() {
+                let mut offset = 0usize;
+                for (logical, field_ty) in physical_fields(ty, module) {
+                    if logical == field_index {
+                        return offset;
+                    }
+                    offset += compute_layout(&field_ty, module, ptr32, false).0;
+                }
+                offset
+            } else {
+                let mut offset = 0usize;
+                for (logical, field_ty) in physical_fields(ty, module) {
+                    let (sz, align) = compute_layout(&field_ty, module, ptr32, false);
+                    offset = offset.next_multiple_of(align);
+                    if logical == field_index {
+                        return offset;
+                    }
+                    offset += sz;
+                }
+                offset
+            }
+        }
+        Type::Tuple(elements) => {
+            let mut offset = 0usize;
+            for (idx, elem_ty) in elements.iter().enumerate() {
+                let (sz, align) = compute_layout(elem_ty, module, ptr32, false);
+                offset = offset.next_multiple_of(align);
+                if idx == field_index {
+                    return offset;
+                }
+                offset += sz;
+            }
+            offset
+        }
+        _ => 0,
+    }
+}
+
+/// Natural LLVM ABI alignment of `ty` on the active target.
+pub(crate) fn natural_llvm_align(ty: &Type, module: &CheckedModule) -> usize {
+    compute_layout(ty, module, ptr32_target(), false).1.max(1)
+}
+
 pub(crate) fn record_slots(
     id: usize,
     arguments: &[Type],
     module: &CheckedModule,
 ) -> Option<Rc<[usize]>> {
     let record = &module.records[id];
-    if record.origin != ModuleOrigin::User || record.fields.len() < 2 {
+    if record.origin != ModuleOrigin::User || record.fields.len() < 2 || record.c_layout.is_some() {
         return None;
     }
     memoized(
@@ -1504,6 +1630,27 @@ impl FunctionEmitter<'_, '_> {
         match ty {
             Type::Record(id, arguments) => field_slot(*id, arguments, self.module, index),
             _ => index,
+        }
+    }
+
+    /// LLVM `getelementptr` index tail for field `index` of record/tuple `ty` (handles `Wrapped`
+    /// `@c_layout(pack = K)` structs `{ [0 x i{align*8}], <{ fields }> }`).
+    pub(super) fn record_gep_indices(&self, ty: &Type, index: usize) -> String {
+        let slot = self.field_slot(ty, index);
+        if is_wrapped_packed_c_record(ty, self.module) {
+            format!("i32 0, i32 1, i32 {slot}")
+        } else {
+            format!("i32 0, i32 {slot}")
+        }
+    }
+
+    /// LLVM `extractvalue` / `insertvalue` index tail for field `index` of record/tuple `ty`.
+    pub(super) fn record_val_indices(&self, ty: &Type, index: usize) -> String {
+        let slot = self.field_slot(ty, index);
+        if is_wrapped_packed_c_record(ty, self.module) {
+            format!("1, {slot}")
+        } else {
+            slot.to_string()
         }
     }
 

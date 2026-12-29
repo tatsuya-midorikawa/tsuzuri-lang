@@ -1941,9 +1941,11 @@ fn add_items(
                     .insert(attribute.position, attribute.length);
             }
         }
-        if let Some(positions) =
-            effective.and_then(|resolved| resolved.extern_consumes.get(&api_key(declaration.name.span)))
-        {
+        if let Some(positions) = effective.and_then(|resolved| {
+            resolved
+                .extern_consumes
+                .get(&api_key(declaration.name.span))
+        }) {
             item.extern_consumes = Some(positions.clone());
         } else if let Some(attribute) = consumes
             .iter()

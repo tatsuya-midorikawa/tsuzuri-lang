@@ -613,6 +613,7 @@ diagnostic_kinds! {
         (OperatorInstanceForm, "operator_instance_form", "E1016"),
         (OrphanInstance, "orphan_instance", "E1016"),
         (OverlappingInstance, "overlapping_instance", "E1016"),
+        (SealedBuiltinClassInstance, "sealed_builtin_class_instance", "E1016"),
         (UnknownTypeClass, "unknown_type_class", "E1016"),
         // E1017
         (AndGroupTooLarge, "and_group_too_large", "E1017"),

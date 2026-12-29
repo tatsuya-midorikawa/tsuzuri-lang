@@ -537,7 +537,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 120] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 125] = [
     "Net.__classify",
     // PR71 Phase 4: state-machine Seq box holds only caller-supplied closures, env, and state in memory.
     "Seq.__state",
@@ -629,13 +629,19 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 120] = [
     "Vec.__append",
     "Vec.__into_array",
     "Arena.__next_id",
-    // C17: BumpArena allocates and reuses heap chunks in memory only.
+    // C26: zero-copy PlainBytes slice casts and byte views touch only the borrowed slice.
+    "Bytes.__cast_slice",
+    "Bytes.__cast_slice_mut",
+    "Bytes.__as_bytes",
+    "Bytes.__as_bytes_mut",
+    // C17 / C26: BumpArena allocates and reuses heap chunks in memory only.
     "BumpArena.__new",
     "BumpArena.__drop",
     "BumpArena.__reset",
     "BumpArena.__allocated_bytes",
     "BumpArena.__capacity",
     "BumpArena.__alloc_bytes",
+    "BumpArena.__alloc_records",
     "BumpArena.__copy_slice",
     "BumpArena.__init_slice",
     "BumpArena.__fill_slice",

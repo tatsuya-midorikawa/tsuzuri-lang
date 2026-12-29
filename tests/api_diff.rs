@@ -2866,7 +2866,8 @@ fn a63_must_consume_and_consumes_api_diff_rules() {
 
     // Multi-parameter extern def: bare `@consumes` selects the sole `@must_consume` Handle at
     // position 2, so `@consumes` vs `@consumes(2)` is a no-op.
-    let multi_bare = format!("{h}@consumes\nextern \"c_close\" def close_m :: i64 -> Handle -> unit\n");
+    let multi_bare =
+        format!("{h}@consumes\nextern \"c_close\" def close_m :: i64 -> Handle -> unit\n");
     let multi_explicit =
         format!("{h}@consumes(2)\nextern \"c_close\" def close_m :: i64 -> Handle -> unit\n");
     for effective in [false, true] {

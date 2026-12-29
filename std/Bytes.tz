@@ -543,3 +543,70 @@ def repeat_within :: own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \dista
     let mut owned = output
     Bytes.extend_repeat_within distance count (ref mut owned)
     owned
+
+/// Reinterprets `bytes` as a shared slice of `PlainBytes` elements with zero copies and zero
+/// allocations. An empty byte slice always returns `Some` of an empty slice regardless of pointer
+/// alignment; a non-empty slice returns `Some` only when `bytes.length` is a multiple of the
+/// element size and the buffer pointer is aligned to the element alignment, and `None` otherwise.
+///
+/// @complexity O(1)
+/// @since 0.1.0
+/// @see Bytes.as_bytes
+///
+/// ```tsuzuri run=2
+/// let raw = [1uy, 0uy, 2uy, 0uy]
+/// match Bytes.cast_slice (ref raw) with
+/// | Maybe.Some (xs: ref [i16u]) -> xs.length
+/// | Maybe.None -> 0
+/// ```
+pure def cast_slice { r } :: PlainBytes<'a> => ref { r } [ubyte] -> Maybe<ref { r } ['a]> = \bytes ->
+    Bytes.__cast_slice bytes
+
+/// Reinterprets `bytes` as an exclusive slice of `PlainBytes` elements with zero copies and zero
+/// allocations. Returns `Some` of an empty slice when `bytes.length == 0`, and otherwise requires
+/// `bytes.length` to be a multiple of the element size and the buffer pointer to be aligned to the
+/// element alignment.
+///
+/// @complexity O(1)
+/// @since 0.1.0
+/// @see Bytes.as_bytes_mut
+///
+/// ```tsuzuri run=5
+/// let mut raw = [0uy, 0uy, 0uy, 0uy]
+/// match Bytes.cast_slice_mut (ref mut raw) with
+/// | Maybe.Some (xs: ref mut [i16u..]) -> xs[0] = 5i16u
+/// | Maybe.None -> ()
+/// raw[0] as i64
+/// ```
+def cast_slice_mut { r } :: PlainBytes<'a> => ref mut { r } [ubyte..] -> Maybe<ref mut { r } ['a..]> = \bytes ->
+    Bytes.__cast_slice_mut bytes
+
+/// Views `values` as a shared slice of raw little-endian bytes (`[ubyte]`) with zero copies and
+/// zero allocations.
+///
+/// @complexity O(1)
+/// @since 0.1.0
+/// @see Bytes.cast_slice
+///
+/// ```tsuzuri run=4
+/// let xs = [1i16u, 2i16u]
+/// (Bytes.as_bytes (ref xs)).length
+/// ```
+pure def as_bytes { r } :: PlainBytes<'a> => ref { r } ['a] -> ref { r } [ubyte] = \values ->
+    Bytes.__as_bytes values
+
+/// Views `values` as an exclusive slice of raw little-endian bytes (`[ubyte..]`) with zero copies
+/// and zero allocations.
+///
+/// @complexity O(1)
+/// @since 0.1.0
+/// @see Bytes.cast_slice_mut
+///
+/// ```tsuzuri run=7
+/// let mut xs = [0i16u]
+/// let raw = Bytes.as_bytes_mut (ref mut xs)
+/// raw[0] = 7uy
+/// xs[0] as i64
+/// ```
+def as_bytes_mut { r } :: PlainBytes<'a> => ref mut { r } ['a..] -> ref mut { r } [ubyte..] = \values ->
+    Bytes.__as_bytes_mut values

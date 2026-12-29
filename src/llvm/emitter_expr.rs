@@ -1410,9 +1410,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         &expression.ty,
                     ));
                 }
-                let slot = self.field_slot(&record.ty, *index);
+                let indices = self.record_val_indices(&record.ty, *index);
                 Some(self.value(format!(
-                    "extractvalue {} {aggregate}, {slot}",
+                    "extractvalue {} {aggregate}, {indices}",
                     self.ty(&record.ty)
                 )))
             }
@@ -2532,18 +2532,27 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let mut cur_ty = root_ty.clone();
         let mut cur_ptr = root_ptr.to_owned();
         let types = self.module.types();
+        let mut guaranteed = layout::natural_llvm_align(root_ty, self.module);
         for &field_idx in path {
-            let slot = self.field_slot(&cur_ty, field_idx);
+            let offset = layout::field_byte_offset(&cur_ty, field_idx, self.module);
+            guaranteed = layout::gcd_pow2(guaranteed, offset);
+            let indices = self.record_gep_indices(&cur_ty, field_idx);
             let rec_llvm = self.ty(&cur_ty);
             cur_ptr = self.value(format!(
-                "getelementptr inbounds {rec_llvm}, ptr {cur_ptr}, i32 0, i32 {slot}"
+                "getelementptr inbounds {rec_llvm}, ptr {cur_ptr}, {indices}"
             ));
             let Type::Record(rec_id, args) = &cur_ty else {
                 unreachable!("scalarized field path stays within records");
             };
             cur_ty = types.record_fields(*rec_id, args)[field_idx].clone();
         }
-        self.value(format!("load {scalar_ty}, ptr {cur_ptr}"))
+        if guaranteed < layout::natural_llvm_align(&cur_ty, self.module) {
+            self.value(format!(
+                "load {scalar_ty}, ptr {cur_ptr}, align {guaranteed}"
+            ))
+        } else {
+            self.value(format!("load {scalar_ty}, ptr {cur_ptr}"))
+        }
     }
 
     fn extract_record_field_path(
@@ -2556,9 +2565,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let mut cur_val = root_val.to_owned();
         let types = self.module.types();
         for &field_idx in path {
-            let slot = self.field_slot(&cur_ty, field_idx);
+            let indices = self.record_val_indices(&cur_ty, field_idx);
             let rec_llvm = self.ty(&cur_ty);
-            cur_val = self.value(format!("extractvalue {rec_llvm} {cur_val}, {slot}"));
+            cur_val = self.value(format!("extractvalue {rec_llvm} {cur_val}, {indices}"));
             let Type::Record(rec_id, args) = &cur_ty else {
                 unreachable!("scalarized field path stays within records");
             };
@@ -3443,18 +3452,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         match &expression.kind {
             TypedExprKind::Record(fields) => {
                 let rec_ty = self.ty(&expression.ty);
+                let rec_align = layout::natural_llvm_align(&expression.ty, self.module);
                 let last_pos = fields.len().saturating_sub(1);
                 for (pos, (index, field)) in fields.iter().enumerate() {
                     let is_last = in_tail && pos == last_pos;
-                    let slot = self.field_slot(&expression.ty, *index);
+                    let indices = self.record_gep_indices(&expression.ty, *index);
                     let ptr = self.value(format!(
-                        "getelementptr inbounds {rec_ty}, ptr {dest}, i32 0, i32 {slot}"
+                        "getelementptr inbounds {rec_ty}, ptr {dest}, {indices}"
                     ));
-                    if facts::uses_sret_return(&field.ty, self.module).is_some()
+                    let field_align = layout::gcd_pow2(
+                        rec_align,
+                        layout::field_byte_offset(&expression.ty, *index, self.module),
+                    );
+                    if let Some((_, sret_align)) = facts::uses_sret_return(&field.ty, self.module)
+                        && field_align >= sret_align
                         && self.can_direct_sret_expr(field, &field.ty)
                     {
                         self.emit_expr_into_sret_tail(field, &ptr, is_last);
-                    } else if facts::uses_sret_return(&field.ty, self.module).is_some()
+                    } else if let Some((_, sret_align)) =
+                        facts::uses_sret_return(&field.ty, self.module)
+                        && field_align >= sret_align
                         && let Some(src_slot) = self.movable_local_slot(field)
                     {
                         self.copy_slot_bytes(&field.ty, &ptr, &src_slot);
@@ -3470,7 +3487,17 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         }
                     } else {
                         let val = self.expression(field);
-                        self.instruction(format!("store {} {val}, ptr {ptr}", self.ty(&field.ty)));
+                        if field_align < layout::natural_llvm_align(&field.ty, self.module) {
+                            self.instruction(format!(
+                                "store {} {val}, ptr {ptr}, align {field_align}",
+                                self.ty(&field.ty)
+                            ));
+                        } else {
+                            self.instruction(format!(
+                                "store {} {val}, ptr {ptr}",
+                                self.ty(&field.ty)
+                            ));
+                        }
                         self.forget_temporary(&val);
                     }
                 }
@@ -3554,7 +3581,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             return value;
         }
         let slot = self.place(expression);
-        let value = self.value(format!("load {}, ptr {slot}", self.ty(&expression.ty)));
+        let value = if let Some(align) = self.place_packed_align(expression) {
+            self.value(format!(
+                "load {}, ptr {slot}, align {align}",
+                self.ty(&expression.ty)
+            ))
+        } else {
+            self.value(format!("load {}, ptr {slot}", self.ty(&expression.ty)))
+        };
         if take && expression.ty.needs_drop(&self.module.types()) {
             if self.clones_on_take(expression) {
                 // The environment that a call copies to keep its function is no implicit copy (A31).
@@ -3634,21 +3668,75 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .map(|(index, field)| (*index, field, self.expression(field)))
             .collect();
         let rec_ty = self.ty(&expression.ty);
+        let rec_align = layout::natural_llvm_align(&expression.ty, self.module);
         let types = self.module.types();
         for (index, field, value) in values {
-            let field_slot = self.field_slot(&expression.ty, index);
+            let indices = self.record_gep_indices(&expression.ty, index);
             let field_ty = self.ty(&field.ty);
             let ptr = self.value(format!(
-                "getelementptr inbounds {rec_ty}, ptr {slot}, i32 0, i32 {field_slot}"
+                "getelementptr inbounds {rec_ty}, ptr {slot}, {indices}"
             ));
             if field.ty.needs_drop(&types) {
                 self.drop_replaced_field(expression, base, index, &field.ty, |this| {
                     this.value(format!("load {field_ty}, ptr {ptr}"))
                 });
             }
-            self.instruction(format!("store {field_ty} {value}, ptr {ptr}"));
+            let field_align = layout::gcd_pow2(
+                rec_align,
+                layout::field_byte_offset(&expression.ty, index, self.module),
+            );
+            if field_align < layout::natural_llvm_align(&field.ty, self.module) {
+                self.instruction(format!(
+                    "store {field_ty} {value}, ptr {ptr}, align {field_align}"
+                ));
+            } else {
+                self.instruction(format!("store {field_ty} {value}, ptr {ptr}"));
+            }
             self.forget_temporary(&value);
         }
+    }
+
+    /// C26: exact guaranteed alignment for a place chain when it falls below the leaf type's
+    /// natural LLVM ABI alignment (e.g. a field inside a packed `@c_layout(pack = K)` record).
+    /// Returns `None` when the leaf is naturally aligned so normal loads/stores keep default ABI
+    /// alignment and never over-promise alignment on smaller fields like `ubyte` at odd offsets.
+    fn place_packed_align(&self, place: &TypedExpr) -> Option<usize> {
+        let mut chain: Vec<&TypedExpr> = Vec::new();
+        let mut cur = place;
+        while let TypedExprKind::Field(base, _)
+        | TypedExprKind::Index(base, _)
+        | TypedExprKind::Dereference(base)
+        | TypedExprKind::ReferenceOperand(base)
+        | TypedExprKind::UnionPayload { value: base, .. } = &cur.kind
+        {
+            chain.push(cur);
+            cur = base;
+        }
+        let mut guaranteed = layout::natural_llvm_align(&cur.ty, self.module);
+        for step in chain.into_iter().rev() {
+            match &step.kind {
+                TypedExprKind::Field(base, index) => {
+                    let offset = layout::field_byte_offset(&base.ty, *index, self.module);
+                    guaranteed = layout::gcd_pow2(guaranteed, offset);
+                }
+                TypedExprKind::Index(base, _) => {
+                    if let Type::FixedArray(elem, _) = &base.ty {
+                        let stride = layout::storage_layout(elem, self.module).0;
+                        guaranteed = layout::gcd_pow2(guaranteed, stride);
+                    } else {
+                        guaranteed = layout::natural_llvm_align(&step.ty, self.module);
+                    }
+                }
+                TypedExprKind::Dereference(_) | TypedExprKind::ReferenceOperand(_) => {
+                    guaranteed = layout::natural_llvm_align(&step.ty, self.module);
+                }
+                TypedExprKind::UnionPayload { .. } => {
+                    guaranteed = guaranteed.min(layout::natural_llvm_align(&step.ty, self.module));
+                }
+                _ => {}
+            }
+        }
+        (guaranteed < layout::natural_llvm_align(&place.ty, self.module)).then_some(guaranteed)
     }
 
     pub(in crate::llvm) fn record_update(
@@ -3698,15 +3786,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             return record;
         }
         for (index, field, value) in values {
-            let slot = self.field_slot(&expression.ty, index);
+            let indices = self.record_val_indices(&expression.ty, index);
             if field.ty.needs_drop(&self.module.types()) {
                 self.drop_replaced_field(expression, base, index, &field.ty, |this| {
                     let ty = this.ty(&expression.ty);
-                    this.value(format!("extractvalue {ty} {record}, {slot}"))
+                    this.value(format!("extractvalue {ty} {record}, {indices}"))
                 });
             }
             record = self.value(format!(
-                "insertvalue {} {record}, {} {value}, {slot}",
+                "insertvalue {} {record}, {} {value}, {indices}",
                 self.ty(&expression.ty),
                 self.ty(&field.ty),
             ));
@@ -4255,7 +4343,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     }
                 }
                 self.drop_replaced(place, &slot);
-                self.store_preserving_padding(&place.ty, &value, &slot);
+                if let Some(align) = self.place_packed_align(place) {
+                    self.instruction(format!(
+                        "store {} {value}, ptr {slot}, align {align}",
+                        self.ty(&place.ty)
+                    ));
+                } else {
+                    self.store_preserving_padding(&place.ty, &value, &slot);
+                }
                 self.moved_slots.remove(&slot);
                 if let Some((root_id, _)) = call_specialization::field_root(place)
                     && let Some(root_slot) = self.locals.get(&root_id)
@@ -4543,9 +4638,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let mut record = "zeroinitializer".into();
                 for (index, field) in fields {
                     let value = self.expression(field);
-                    let slot = self.field_slot(&expression.ty, *index);
+                    let indices = self.record_val_indices(&expression.ty, *index);
                     record = self.value(format!(
-                        "insertvalue {} {record}, {} {value}, {slot}",
+                        "insertvalue {} {record}, {} {value}, {indices}",
                         self.ty(&expression.ty),
                         self.ty(&field.ty)
                     ));
@@ -4653,9 +4748,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if self.packed_layout(&record.ty).is_some() {
                     return self.extract_packed_field(&record.ty, *index, &value, &expression.ty);
                 }
-                let slot = self.field_slot(&record.ty, *index);
+                let indices = self.record_val_indices(&record.ty, *index);
                 let field = self.value(format!(
-                    "extractvalue {} {value}, {slot}",
+                    "extractvalue {} {value}, {indices}",
                     self.ty(&record.ty)
                 ));
                 if record.ty.has_user_drop(&self.module.types()) {
@@ -4672,7 +4767,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
                 if record.ty.needs_drop(&self.module.types()) {
                     let remainder = self.value(format!(
-                        "insertvalue {} {value}, {} zeroinitializer, {slot}",
+                        "insertvalue {} {value}, {} zeroinitializer, {indices}",
                         self.ty(&record.ty),
                         self.ty(&expression.ty)
                     ));
@@ -5153,9 +5248,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     return slots[*index].clone();
                 }
                 let slot = self.place(value);
-                let position = self.field_slot(&value.ty, *index);
+                let indices = self.record_gep_indices(&value.ty, *index);
                 self.value(format!(
-                    "getelementptr inbounds {}, ptr {slot}, i32 0, i32 {position}",
+                    "getelementptr inbounds {}, ptr {slot}, {indices}",
                     self.ty(&value.ty)
                 ))
             }
@@ -8383,9 +8478,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         owned_temp_vals,
                     )
                 };
-                let slot = self.field_slot(&expression.ty, *field_index);
+                let indices = self.record_val_indices(&expression.ty, *field_index);
                 record = self.value(format!(
-                    "insertvalue {} {record}, {} {value}, {slot}",
+                    "insertvalue {} {record}, {} {value}, {indices}",
                     self.ty(&expression.ty),
                     self.ty(&field_expr.ty)
                 ));
@@ -9208,11 +9303,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let field_ty = self.module.types().record_fields(*id, args)[field_index].clone();
         let llvm_ty = self.ty(ty);
         let field_llvm = self.ty(&field_ty);
-        let llvm_slot = self.field_slot(ty, field_index);
-        let extracted = self.value(format!("extractvalue {llvm_ty} {value}, {llvm_slot}"));
+        let indices = self.record_val_indices(ty, field_index);
+        let extracted = self.value(format!("extractvalue {llvm_ty} {value}, {indices}"));
         let cloned = self.clone_borrowed_field_path(&field_ty, &extracted, &path[1..]);
         self.value(format!(
-            "insertvalue {llvm_ty} {value}, {field_llvm} {cloned}, {llvm_slot}"
+            "insertvalue {llvm_ty} {value}, {field_llvm} {cloned}, {indices}"
         ))
     }
 
@@ -9238,9 +9333,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     break;
                 };
                 let field_ty = self.module.types().record_fields(*id, args)[field_index].clone();
-                let llvm_slot = self.field_slot(&current_ty, field_index);
+                let indices = self.record_gep_indices(&current_ty, field_index);
                 current_ptr = self.value(format!(
-                    "getelementptr inbounds {}, ptr {current_ptr}, i32 0, i32 {llvm_slot}",
+                    "getelementptr inbounds {}, ptr {current_ptr}, {indices}",
                     self.ty(&current_ty)
                 ));
                 current_ty = field_ty;

@@ -3082,6 +3082,36 @@ impl FunctionEmitter<'_, '_> {
                 ));
                 self.value(format!("insertvalue %tz.array {view}, i64 %arg0, 1"))
             }
+            BumpArenaAllocRecords => {
+                let element = &instance.types[0];
+                let Type::Reference(arena_ty, false) = &parameters[1] else {
+                    unreachable!("BumpArena.__alloc_records takes ref BumpArena")
+                };
+                let elem_ty = self.ty(element);
+                let bytes = self.allocation_size(&elem_ty, "%arg0");
+                let zero = self.value("icmp eq i64 %arg0, 0");
+                let empty = self.label();
+                let alloc = self.label();
+                let done = self.label();
+                self.branch(&zero, &empty, &alloc);
+                self.begin(&empty);
+                self.jump(&done);
+                self.begin(&alloc);
+                let align = storage_layout(element, self.module).1.max(1);
+                let state = self.bump_arena_state(arena_ty, "%arg1");
+                let data = self.emit_bump_alloc(&state, &bytes, align);
+                self.memset_bytes(&data, "0", &bytes);
+                let alloc_end = self.block.clone();
+                self.jump(&done);
+                self.begin(&done);
+                let ptr = self.value(format!(
+                    "phi ptr [ null, %{empty} ], [ {data}, %{alloc_end} ]"
+                ));
+                let view = self.value(format!(
+                    "insertvalue %tz.array zeroinitializer, ptr {ptr}, 0"
+                ));
+                self.value(format!("insertvalue %tz.array {view}, i64 %arg0, 1"))
+            }
             BumpArenaCopySlice => {
                 let element = &instance.types[0];
                 let Type::Reference(arena_ty, false) = &parameters[1] else {
