@@ -1426,6 +1426,26 @@ impl<'a> Checker<'a> {
         let callee = self.expression(callee, None);
         self.dyn_callee = false;
         let callee = callee?;
+        if arguments.len() >= 3
+            && piped.is_none()
+            && matches!(
+                &callee.kind,
+                TypedExprKind::Function(FunctionRef::Builtin(instance))
+                    if instance.builtin == Builtin::OwnedCall
+            )
+            && let Some(checked) = self.try_multi_arg_owned_call(
+                expression,
+                &callee,
+                arguments,
+                expected,
+                argument,
+                soft,
+                synthetic_callee,
+                constraints_from,
+            )?
+        {
+            return Ok(checked);
+        }
         let soa_unit_arg = (arguments.is_empty()
             && matches!(
                 &callee.kind,
@@ -5959,7 +5979,268 @@ impl<'a> Checker<'a> {
         self.finish_expression_with_soft(kind, Type::Unit, expected, soft, span)
     }
 
-    /// The lambda written directly as the argument of `Owned.function` (B07).
+    /// B18: desugars a 2..8-parameter inline lambda passed to `Owned.function` into a single-parameter
+    /// tuple-destructuring lambda `(\$owned.args -> match $owned.args with | (p1, ..., pn) -> body)`.
+    /// Returns `Ok(None)` for 1-parameter lambdas and `E1006` for 0 or >= 9 parameters.
+    fn desugar_owned_lambda_params(
+        &self,
+        names: &[(Ident, bool)],
+        body: &Expr,
+        span: Span,
+    ) -> Result<Option<(Ident, Expr)>, Diagnostic> {
+        if names.len() == 1 {
+            return Ok(None);
+        }
+        if !(1..=8).contains(&names.len()) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::OwnedFunctionParameterCount,
+                "Owned.function takes a lambda with 1 to 8 parameters; take a tuple or return another function",
+                span,
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        let mut elem_patterns = Vec::with_capacity(names.len());
+        let mut mut_bindings = Vec::new();
+        for (index, (name, mutable)) in names.iter().enumerate() {
+            if name.text != "_" && !seen.insert(name.text.as_str()) {
+                return Err(duplicate(name));
+            }
+            if *mutable {
+                let temp = Ident {
+                    text: format!("$owned_mut_{index}"),
+                    span: name.span,
+                    provenance: Provenance::Generated,
+                };
+                elem_patterns.push(Pattern {
+                    kind: PatternKind::Binding(temp.clone()),
+                    span: name.span,
+                    depth: 1,
+                });
+                mut_bindings.push(Binding {
+                    name: name.clone(),
+                    pattern: None,
+                    mutable: true,
+                    using: false,
+                    recursion: Recursion::None,
+                    annotation: None,
+                    value: Expr {
+                        kind: ExprKind::Name(temp),
+                        span: name.span,
+                        depth: 1,
+                    },
+                    else_branch: None,
+                });
+            } else if name.text == "_" {
+                elem_patterns.push(Pattern {
+                    kind: PatternKind::Wildcard,
+                    span: name.span,
+                    depth: 1,
+                });
+            } else {
+                elem_patterns.push(Pattern {
+                    kind: PatternKind::Binding(name.clone()),
+                    span: name.span,
+                    depth: 1,
+                });
+            }
+        }
+        let tuple_param = Ident {
+            text: "$owned_args".into(),
+            span,
+            provenance: Provenance::Generated,
+        };
+        let inner_body = if mut_bindings.is_empty() {
+            body.clone()
+        } else {
+            Expr {
+                kind: ExprKind::Block {
+                    bindings: mut_bindings,
+                    result: Box::new(body.clone()),
+                },
+                span: body.span,
+                depth: body.depth + 1,
+            }
+        };
+        let pattern = Pattern {
+            kind: PatternKind::Tuple(elem_patterns),
+            span,
+            depth: 2,
+        };
+        let depth = inner_body.depth.max(pattern.depth) + 1;
+        let desugared = Expr {
+            kind: ExprKind::Match {
+                value: Box::new(Expr {
+                    kind: ExprKind::Name(tuple_param.clone()),
+                    span,
+                    depth: 1,
+                }),
+                arms: vec![MatchArm {
+                    pattern,
+                    guard: None,
+                    body: inner_body,
+                    span,
+                }],
+                origin: MatchOrigin::LambdaDestructuring,
+            },
+            span,
+            depth,
+        };
+        Ok(Some((tuple_param, desugared)))
+    }
+
+    /// B18: checks a multi-argument `Owned.call (ref f) a1 ... ak` (`k >= 2`) when `f` resolves to
+    /// `Owned.Function<(T1 * ... * Tn), R>` (`2 <= n <= 8`), packing `a1..an` into a single tuple
+    /// argument `(a1, ..., an)` and rejecting partial calls `1 < k < n` with `E1006`.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn try_multi_arg_owned_call(
+        &mut self,
+        expression: &Expr,
+        callee: &TypedExpr,
+        arguments: &[Expr],
+        expected: Option<&Type>,
+        argument: bool,
+        soft: Option<usize>,
+        synthetic_callee: bool,
+        constraints_from: (usize, usize),
+    ) -> Result<Option<TypedExpr>, Diagnostic> {
+        let Type::Function(fn_params, output_ty) = self.inference.resolve(&callee.ty) else {
+            return Ok(None);
+        };
+        if fn_params.len() != 2 {
+            return Ok(None);
+        }
+        let mark = self.begin_watermark();
+        self.recovering = false;
+        let first_arg = match self.argument(&arguments[0], &fn_params[0]) {
+            Ok(arg) => arg,
+            Err(_) => {
+                self.rollback_watermark(mark);
+                return Ok(None);
+            }
+        };
+        let input_ty = self.inference.resolve(&fn_params[1]);
+        let Type::Tuple(elements) = input_ty else {
+            self.rollback_watermark(mark);
+            return Ok(None);
+        };
+        let n = elements.len();
+        if !(2..=8).contains(&n) {
+            self.rollback_watermark(mark);
+            return Ok(None);
+        }
+        // B18: preserve normal over-application (`Owned.call (ref f) (1, 2) 3`) when `arguments[1]`
+        // already matches the full tuple input type and the owned function returns a callable.
+        if matches!(
+            self.inference.resolve(&output_ty),
+            Type::Function(..) | Type::Infer(_)
+        ) {
+            let probe = self.begin_watermark();
+            self.recovering = false;
+            let matches_tuple = self
+                .argument(&arguments[1], &Type::Tuple(elements.clone()))
+                .is_ok();
+            self.rollback_watermark(probe);
+            if matches_tuple {
+                self.rollback_watermark(mark);
+                return Ok(None);
+            }
+        }
+        self.recovering = mark.recovering;
+        self.commit_watermark(mark);
+
+        let k = arguments.len() - 1;
+        if k < n {
+            return Err(Diagnostic::of(
+                DiagnosticKind::OwnedFunctionParameterCount,
+                format!(
+                    "Owned.call requires all {n} arguments for a {n}-parameter Owned.Function (got {k}); pass all {n} arguments or a {n}-element tuple"
+                ),
+                expression.span,
+            ));
+        }
+
+        if k == n
+            && let Some(exp) = expected
+            && !argument
+            && soft.is_none()
+        {
+            let hint = self.argument_hint(&output_ty, exp);
+            self.same(&output_ty, &hint, expression.span)?;
+        }
+
+        let tuple_exprs = &arguments[1..1 + n];
+        let mut checked_elems = Vec::with_capacity(n);
+        let mut deferred = false;
+        for (index, (arg, elem_ty)) in tuple_exprs.iter().zip(&elements).enumerate() {
+            if Self::deferred_lambda(tuple_exprs, index) {
+                deferred = true;
+                checked_elems.push(TypedExpr::error(arg.span));
+            } else {
+                checked_elems.push(self.argument(arg, elem_ty)?);
+            }
+        }
+        if deferred {
+            for (index, (arg, elem_ty)) in tuple_exprs.iter().zip(&elements).enumerate() {
+                if Self::deferred_lambda(tuple_exprs, index) {
+                    checked_elems[index] = self.argument(arg, elem_ty)?;
+                }
+            }
+        }
+        let resolved_elems: Vec<Type> = elements
+            .iter()
+            .map(|ty| self.inference.resolve(ty))
+            .collect();
+        let tuple_span = tuple_exprs[0].span.through(tuple_exprs[n - 1].span);
+        let tuple_arg = TypedExpr {
+            kind: TypedExprKind::Tuple(checked_elems),
+            ty: Type::Tuple(resolved_elems),
+            span: tuple_span,
+        };
+        let result_ty = self.inference.resolve(&output_ty);
+        let call_kind = Self::call_kind(callee.clone(), vec![first_arg, tuple_arg]);
+        if k == n {
+            return self
+                .finish_expression_with_soft(call_kind, result_ty, expected, soft, expression.span)
+                .map(Some);
+        }
+
+        let remaining = &arguments[1 + n..];
+        if !matches!(result_ty, Type::Function(..) | Type::Infer(_) | Type::Error) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::TooManyArgumentsApplied,
+                format!("Owned.call takes {n} arguments for this Owned.Function, got {k}"),
+                expression.span,
+            ));
+        }
+        let call_expr = TypedExpr {
+            kind: call_kind,
+            ty: result_ty,
+            span: expression.span,
+        };
+        let signature = self
+            .call_signature(&call_expr.ty, remaining.len(), expression.span)
+            .map_err(|error| Self::operator_spacing_hint(error, remaining));
+        let (parameters, result) =
+            self.recover_signature(signature, remaining.len(), expression.span)?;
+        let tail = CallTail {
+            expression,
+            callee: call_expr,
+            parameters,
+            result,
+            arguments: remaining,
+            piped: None,
+            expected,
+            argument,
+            soft,
+            parallel: false,
+            synthetic_callee,
+            constraints_from,
+        };
+        self.check_call_tail(tail, None, None).map(Some)
+    }
+
+    /// The lambda written directly as the argument of `Owned.function` (B07, B18).
     pub(in crate::check) fn owned_lambda(
         &mut self,
         names: &[(Ident, bool)],
@@ -5980,7 +6261,18 @@ impl<'a> Checker<'a> {
             return_scope: self.return_scope.clone(),
             computation_depth: self.computation_depth,
         };
-        let result = self.lambda(names, body, Some(expected), span, LambdaKind::Owned, &[]);
+        let result = match self.desugar_owned_lambda_params(names, body, span) {
+            Ok(Some((tuple_param, desugared_body))) => self.lambda(
+                &[(tuple_param, false)],
+                &desugared_body,
+                Some(expected),
+                span,
+                LambdaKind::Owned,
+                &[],
+            ),
+            Ok(None) => self.lambda(names, body, Some(expected), span, LambdaKind::Owned, &[]),
+            Err(error) => Err(error),
+        };
         self.finish_recovery(result, mark, span)
     }
 
@@ -15571,6 +15863,29 @@ impl<'a> Checker<'a> {
         outer_soft: Option<usize>,
         span: Span,
     ) -> Result<TypedExpr, Diagnostic> {
+        if let ExprKind::Lambda(names, body) = &left.kind
+            && names.len() >= 2
+            && self.names_owned_function(right)
+        {
+            let Some((tuple_param, desugared_body)) =
+                self.desugar_owned_lambda_params(names, body, left.span)?
+            else {
+                unreachable!("names.len() >= 2")
+            };
+            let desugared_left = Expr {
+                kind: ExprKind::Lambda(vec![(tuple_param, false)], Box::new(desugared_body)),
+                span: left.span,
+                depth: left.depth + 2,
+            };
+            return self.binary_pipe_expression(
+                &desugared_left,
+                right,
+                expected,
+                allow_ref_result,
+                outer_soft,
+                span,
+            );
+        }
         let (left, right) = if Self::untyped_numeric_tree(left) {
             if Self::tree_has_float_literal(left) {
                 let mark = self.begin_watermark();
@@ -16670,6 +16985,14 @@ impl<'a> Checker<'a> {
             && self
                 .value_path(callee)
                 .is_some_and(|path| qualified_builtin(&path) == Some(Builtin::DynOf))
+    }
+
+    /// Whether `callee` names `Owned.function` (B18).
+    pub(in crate::check) fn names_owned_function(&self, callee: &Expr) -> bool {
+        matches!(callee.kind, ExprKind::Field(..))
+            && self
+                .value_path(callee)
+                .is_some_and(|path| qualified_builtin(&path) == Some(Builtin::OwnedFunction))
     }
 
     /// The class constraints of `Dyn.of value` (A14 D9): the expected type is a `dyn` type, and

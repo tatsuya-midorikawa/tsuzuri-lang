@@ -16,6 +16,7 @@ const OPERATIONS: &[&str] = &[
     "BindReturn",
     "Bind2",
     "Using",
+    "Dispose",
 ];
 
 pub(crate) fn is_builder_operation(name: &str) -> bool {
@@ -194,7 +195,7 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
     let children: Vec<&mut Expr> = match &mut expression.kind {
         ExprKind::Computation(builder, body) => {
             expand_block(body, names, module)?;
-            if builder.text.starts_with("$implicit") {
+            if builder.text.starts_with("$implicit") || builder.text.starts_with("$dispose.") {
                 expression.depth = body.depth + 1;
                 return bounded_depth(expression.depth, span);
             }
@@ -1116,17 +1117,33 @@ impl Lowering<'_> {
                     continue;
                 }
                 ComputationStatementKind::Let(binding, true) => {
+                    let fused = fusion.is_some_and(|(fused, _)| fused == index);
                     let tail = self.finish(result, bindings, body.span)?;
-                    let continuation = self.continuation(binding, tail, span)?;
-                    result = Some(self.call(
-                        if fusion.is_some_and(|(fused, _)| fused == index) {
-                            "BindReturn"
+                    if binding.using
+                        && binding.pattern.is_none()
+                        && self.methods.contains("Dispose")
+                    {
+                        let tail_span = if fused {
+                            body.statements[index + 1].span
                         } else {
-                            "Bind"
-                        },
-                        vec![binding.value.clone(), continuation],
-                        span,
-                    )?);
+                            body.span
+                        };
+                        result = Some(defer_dispose_use(
+                            &self.builder.text,
+                            binding,
+                            fused,
+                            tail,
+                            span,
+                            tail_span,
+                        )?);
+                    } else {
+                        let continuation = self.continuation(binding, tail, span)?;
+                        result = Some(self.call(
+                            if fused { "BindReturn" } else { "Bind" },
+                            vec![binding.value.clone(), continuation],
+                            span,
+                        )?);
+                    }
                     bindings = Vec::new();
                     continue;
                 }
@@ -1789,6 +1806,37 @@ fn bounded_depth(depth: usize, span: Span) -> Result<(), Diagnostic> {
         ));
     }
     Ok(())
+}
+
+fn defer_dispose_use(
+    builder: &str,
+    binding: &Binding,
+    fused: bool,
+    tail: Expr,
+    span: Span,
+    tail_span: Span,
+) -> Result<Expr, Diagnostic> {
+    let first = ComputationStatement {
+        kind: ComputationStatementKind::Let(binding.clone(), true),
+        span,
+        do_keyword: fused,
+    };
+    let second = ComputationStatement {
+        kind: ComputationStatementKind::Expression(tail),
+        span: tail_span,
+        do_keyword: false,
+    };
+    let depth = first.depth().max(second.depth()) + 1;
+    let block = ComputationBlock {
+        statements: vec![first, second],
+        span: span.through(tail_span),
+        depth,
+    };
+    make(
+        ExprKind::Computation(ident(&format!("$dispose.{builder}"), span), Box::new(block)),
+        span.through(tail_span),
+        depth + 1,
+    )
 }
 
 fn implicit_body(builder: &str, body: ComputationBlock) -> Result<Expr, Diagnostic> {
@@ -2957,7 +3005,9 @@ fn check_implicit_inner(
 ) -> Result<TypedExpr, Diagnostic> {
     bounded_depth(checker.computation_depth + body.depth + 4, body.span)?;
     checker.computation_depth += 4;
-    let checked = if let Some(builder) = builder.text.strip_prefix("$implicit.body.") {
+    let checked = if let Some(builder) = builder.text.strip_prefix("$dispose.") {
+        checker.check_dispose_use(builder, body, expected)
+    } else if let Some(builder) = builder.text.strip_prefix("$implicit.body.") {
         checker.implicit_sequence(builder, body, expected)
     } else {
         let forced = builder.text.strip_prefix("$implicit.root.");
@@ -3497,6 +3547,224 @@ impl Checker<'_> {
             },
             span,
         ))
+    }
+
+    /// B18: whether `ty` is known to satisfy `Drop` in the current checking context.
+    fn has_drop_instance(&self, ty: &Type, span: Span) -> bool {
+        let ty = self.inference.resolve(ty);
+        if ty.contains_error() {
+            return true;
+        }
+        let mut has_infer = false;
+        polymorph::map_type(&ty, &mut |part| {
+            has_infer |= matches!(part, Type::Infer(_));
+            part.clone()
+        });
+        if has_infer {
+            return false;
+        }
+        let constraint = Constraint {
+            class: self.classes.names["Drop"],
+            ty,
+            span,
+        };
+        match self.classes.normalize(&constraint, &self.types) {
+            Ok(obligations) => {
+                if obligations.is_empty() {
+                    true
+                } else if let Some(id) = self.function {
+                    let context = &self.signatures[id].constraints;
+                    obligations.iter().all(|obligation| {
+                        self.classes
+                            .entails(context, obligation, &self.types)
+                            .unwrap_or(false)
+                    })
+                } else {
+                    false
+                }
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// B18: checks a `use!` binding inside a builder `builder` that defines `Dispose`.
+    /// When the bound value type `T` implements `Drop`, keeps the existing `Bind`/`BindReturn` +
+    /// scoped `use` lowering; otherwise lowers to `B.Bind source (\$raw -> B.Dispose $raw (\x -> rest))`.
+    #[inline(never)]
+    fn check_dispose_use(
+        &mut self,
+        builder: &str,
+        body: &ComputationBlock,
+        expected: Option<&Type>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let [first, second] = body.statements.as_slice() else {
+            unreachable!("$dispose block always has two statements")
+        };
+        let ComputationStatementKind::Let(binding, true) = &first.kind else {
+            unreachable!("$dispose block starts with use! binding")
+        };
+        let ComputationStatementKind::Expression(tail) = &second.kind else {
+            unreachable!("$dispose block ends with tail expression")
+        };
+        let span = first.span;
+        let fused = first.do_keyword;
+        let tail_span = second.span;
+
+        let probe_signature = |this: &mut Self, method: &str| {
+            let (source_ty, cont_ty, res_ty) = {
+                let scheme = this
+                    .names
+                    .functions
+                    .get(&format!("{builder}.{method}"))
+                    .map(|function| &this.signatures[function.id])
+                    .filter(|scheme| {
+                        !scheme.is_poisoned() && scheme.signature.parameters.len() >= 2
+                    })?;
+                let substitutions: BTreeMap<_, _> = scheme
+                    .variables
+                    .iter()
+                    .map(|name| (name.clone(), this.inference.fresh()))
+                    .collect();
+                (
+                    polymorph::substitute(&scheme.signature.parameters[0], &substitutions),
+                    polymorph::substitute(&scheme.signature.parameters[1], &substitutions),
+                    polymorph::substitute(&scheme.signature.result, &substitutions),
+                )
+            };
+            if let Some(exp) = expected
+                && this.inference.unifies(&res_ty, exp, &this.types, |_| true)
+            {
+                let _ = this.same(&res_ty, exp, span);
+            }
+            let val_ty = match this.inference.resolve(&cont_ty) {
+                Type::Function(params, _) if params.len() == 1 => Some(params[0].clone()),
+                _ => None,
+            };
+            Some((Some(source_ty), val_ty))
+        };
+        let probe_and_check =
+            |this: &mut Self, method: &str| -> Result<(TypedExpr, bool), Diagnostic> {
+                let (source_expected, val_ty_var) =
+                    probe_signature(this, method).unwrap_or((None, None));
+                if let (Some(ann), Some(val_var)) = (&binding.annotation, &val_ty_var) {
+                    let ann_ty = this.annotation(ann)?;
+                    this.same(val_var, &ann_ty, ann.span)?;
+                }
+                let source_typed = match source_expected {
+                    Some(ref ty) => this.argument(&binding.value, ty)?,
+                    None => this.expression(&binding.value, None)?,
+                };
+                this.solve_families(false)?;
+                let uses_drop = val_ty_var.as_ref().is_some_and(|val_var| {
+                    let resolved = this.inference.resolve(val_var);
+                    this.has_drop_instance(&resolved, binding.value.span)
+                });
+                Ok((source_typed, uses_drop))
+            };
+
+        let has_bind = self
+            .names
+            .functions
+            .contains_key(&format!("{builder}.Bind"));
+        let has_bind_return = self
+            .names
+            .functions
+            .contains_key(&format!("{builder}.BindReturn"));
+        let (source_typed, uses_drop) = if fused && has_bind_return {
+            if has_bind {
+                let mark = self.begin_watermark();
+                self.recovering = false;
+                let probed = probe_and_check(self, "BindReturn");
+                match probed {
+                    Ok((source_typed, true)) => {
+                        self.recovering = mark.recovering;
+                        self.commit_watermark(mark);
+                        (source_typed, true)
+                    }
+                    _ => {
+                        self.rollback_watermark(mark);
+                        probe_and_check(self, "Bind")?
+                    }
+                }
+            } else {
+                probe_and_check(self, "BindReturn")?
+            }
+        } else {
+            probe_and_check(self, "Bind")?
+        };
+
+        self.scopes.push(BTreeMap::new());
+        let checked = (|| -> Result<TypedExpr, Diagnostic> {
+            let source_name = ident("$dispose.source", binding.value.span);
+            let source_local = self.bind(&source_name, source_typed.ty.clone(), false);
+            let source_ref = make(ExprKind::Name(source_name), binding.value.span, 1)?;
+            let builder_ident = ident(builder, span);
+            let lowering = Lowering {
+                builder: &builder_ident,
+                methods: &self.names.builders[builder],
+                implicit: false,
+            };
+            let expr = if uses_drop {
+                let bound = Binding {
+                    value: source_ref.clone(),
+                    ..binding.clone()
+                };
+                let continuation = lowering.continuation(&bound, tail.clone(), span)?;
+                lowering.call(
+                    if fused { "BindReturn" } else { "Bind" },
+                    vec![source_ref, continuation],
+                    span,
+                )?
+            } else {
+                let rest = if fused {
+                    lowering.call("Return", vec![tail.clone()], tail_span)?
+                } else {
+                    tail.clone()
+                };
+                let inner_depth = rest.depth + 1;
+                let inner_cont = continuation_lambda(
+                    vec![(binding.name.clone(), false)],
+                    rest,
+                    span,
+                    inner_depth,
+                )?;
+                let raw_name = ident("$computation.disposed", binding.name.span);
+                let raw_ref = make(ExprKind::Name(raw_name.clone()), binding.name.span, 1)?;
+                let dispose_call = lowering.call("Dispose", vec![raw_ref, inner_cont], span)?;
+                let outer_cont = if binding.annotation.is_some() {
+                    let param_name = ident("$computation.value", binding.name.span);
+                    let param_ref = make(ExprKind::Name(param_name.clone()), binding.name.span, 1)?;
+                    let dispose_body = block(
+                        vec![Binding {
+                            name: raw_name,
+                            pattern: None,
+                            mutable: false,
+                            using: false,
+                            recursion: Recursion::None,
+                            annotation: binding.annotation.clone(),
+                            value: param_ref,
+                            else_branch: None,
+                        }],
+                        dispose_call,
+                        span,
+                    )?;
+                    let depth = dispose_body.depth + 1;
+                    continuation_lambda(vec![(param_name, false)], dispose_body, span, depth)?
+                } else {
+                    let depth = dispose_call.depth + 1;
+                    continuation_lambda(vec![(raw_name, false)], dispose_call, span, depth)?
+                };
+                lowering.call("Bind", vec![source_ref, outer_cont], span)?
+            };
+            let result = self.expression(&expr, expected)?;
+            Ok(typed_block(
+                vec![(source_local, source_typed)],
+                result,
+                span,
+            ))
+        })();
+        self.scopes.pop();
+        checked
     }
 
     fn implicit_function(
@@ -4234,6 +4502,11 @@ impl Checker<'_> {
                             ..
                         }]
                     );
+                let tail_span = if fused {
+                    tail.statements[0].span
+                } else {
+                    body.span
+                };
                 let rest = if fused {
                     let ComputationStatementKind::Operation(_, value) = &tail.statements[0].kind
                     else {
@@ -4243,12 +4516,26 @@ impl Checker<'_> {
                 } else {
                     lowering.implicit_tail(first, tail)?
                 };
-                let continuation = lowering.continuation(&binding, rest, first.span)?;
-                lowering.call(
-                    if fused { "BindReturn" } else { "Bind" },
-                    vec![binding.value.clone(), continuation],
-                    first.span,
-                )?
+                if binding.using
+                    && binding.pattern.is_none()
+                    && lowering.methods.contains("Dispose")
+                {
+                    defer_dispose_use(
+                        &lowering.builder.text,
+                        &binding,
+                        fused,
+                        rest,
+                        first.span,
+                        tail_span,
+                    )?
+                } else {
+                    let continuation = lowering.continuation(&binding, rest, first.span)?;
+                    lowering.call(
+                        if fused { "BindReturn" } else { "Bind" },
+                        vec![binding.value.clone(), continuation],
+                        first.span,
+                    )?
+                }
             }
         } else if lowering.methods.contains("Using") {
             let callback = ident("$implicit.next", first.span);

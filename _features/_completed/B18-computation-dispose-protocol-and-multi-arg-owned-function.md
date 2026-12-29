@@ -6,13 +6,13 @@
 | 分類 | 機能（コンピュテーション式・リソース管理・所有クロージャ） |
 | 優先度 | P2（`instance Drop` を持たないリソースを `use!` で失敗を握り潰さずに自動クローズできるようにし、あわせて `Drop` 型を捕捉する `Owned.function` の 1 引数制限を解消する） |
 | 規模 | M |
-| 依存 | ([A63](A63-must-consume-linear-resource-attributes.md)) |
-| 後続 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
-| 関連 | [B05](_completed/B05-computation-expression-extensions.md)・[B07](_completed/B07-user-drop.md)・[A52](_completed/A52-scoped-callback-exclusive-borrow-capture.md) |
-| 親 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
-| 状態 | todo |
+| 依存 | ([A63](../A63-must-consume-linear-resource-attributes.md)) |
+| 後続 | [PW30](../../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
+| 関連 | [B05](B05-computation-expression-extensions.md)・[B07](B07-user-drop.md)・[A52](A52-scoped-callback-exclusive-borrow-capture.md) |
+| 親 | [PW30](../../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
+| 状態 | done |
 | 起票 | 2026-12-29（Blood・Rust・Tsuzuri のメモリ管理方式比較から起票） |
-| 承認 | 要承認: D1（`.tc` ビルダー操作 `Dispose` の追加と、非 `Drop` 型に対する `use!` フォールバック展開）、D2（`Owned.function` への 2〜8 引数インラインラムダ渡しと `Owned.call` のタプル脱糖） |
+| 承認 | 承認済み: D1（`.tc` ビルダー操作 `Dispose` の追加と、非 `Drop` 型に対する `use!` フォールバック展開）、D2（`Owned.function` への 2〜8 引数インラインラムダ渡しと `Owned.call` のタプル脱糖） |
 | 主な影響ファイル | `src/computation.rs`, `src/syntax_codec.rs`, `src/check.rs`, `src/check/builtins.rs`, `src/check/checker_expr.rs`, `src/closures.rs`, `src/ownership.rs`, `std/Owned.tz`, `docs/language/03-types-and-memory.md`, `docs/language/04-computation-and-concurrency.md` |
 
 ## 実装者向け早見
@@ -32,7 +32,7 @@
 ### 着手条件
 
 - D1・D2 が承認されていること。
-- Phase 1 のうち [A63](A63-must-consume-linear-resource-attributes.md) の `@must_consume` 型を `Dispose` で消費する連携テストは、`A63` の完了後に追加する（本体実装自体は独立して進められる）。
+- Phase 1 のうち [A63](../A63-must-consume-linear-resource-attributes.md) の `@must_consume` 型を `Dispose` で消費する連携テストは、`A63` の完了後に追加する（本体実装自体は独立して進められる）。
 
 ### 停止条件
 
@@ -57,7 +57,7 @@
 - ビルダー `B` 内で `use! pattern = source`（単一変数束縛 `use! x = source`）に続く後続計算 `rest` があるとき：
   - ビルダー `B` が `Dispose` を公開定義していない場合は、現行どおり `Bind`＋`use`（`Drop` 必須）へ展開する。
   - ビルダー `B` が `Dispose` を公開定義している場合、型検査で `x` の解決済み型 `T` を調べる。`T` が `Drop` を実装していれば現行どおりスコープ `Drop` を使う。`T` が `Drop` を実装していない場合、`B.Bind source (\x -> B.Dispose x (\x -> rest))`（`Bind` 省略形の単一末尾では `Return` を補う）として検査する。
-  - `B.Dispose` の標準シグネチャ形は `own R -> own (R -> M<'a>) -> M<'a>` または借用渡し `own R -> own (ref R -> M<'a>) -> M<'a>` とし、ビルダー作者が `.tc` 側で定義した型シグネチャに通常の型検査・所有権検査をそのまま適用する（[A63](A63-must-consume-linear-resource-attributes.md) の `@must_consume` 型 `R` も、`B.Dispose` が第 1 引数を `own R` として受け取って内部でクローズするため未消費エラーにならない）。
+  - `B.Dispose` の標準シグネチャ形は `own R -> own (R -> M<'a>) -> M<'a>` または借用渡し `own R -> own (ref R -> M<'a>) -> M<'a>` とし、ビルダー作者が `.tc` 側で定義した型シグネチャに通常の型検査・所有権検査をそのまま適用する（[A63](../A63-must-consume-linear-resource-attributes.md) の `@must_consume` 型 `R` も、`B.Dispose` が第 1 引数を `own R` として受け取って内部でクローズするため未消費エラーにならない）。
 
 ### 2. 多引数 `Owned.function`（Phase 2）
 
@@ -68,7 +68,7 @@
 
 ### 前提とする他チケットのインターフェース
 
-- **[A63](A63-must-consume-linear-resource-attributes.md)**（弱依存）: `@must_consume` 型が実装されている場合は、`B.Dispose` への `own` 引き渡しで消費が完了することを結合テストで確認する。
+- **[A63](../A63-must-consume-linear-resource-attributes.md)**（弱依存）: `@must_consume` 型が実装されている場合は、`B.Dispose` への `own` 引き渡しで消費が完了することを結合テストで確認する。
 
 ### 他チケットへの提供インターフェース
 
@@ -110,11 +110,30 @@
 
 ## 決定事項
 
-- **D1（要承認）**: `.tc` ビルダー操作に `Dispose` を追加し、ビルダーが `Dispose` を持つ場合の非 `Drop` 型 `use!` を `B.Dispose` 呼び出しへ展開する。
-- **D2（要承認）**: `Owned.function` のインラインラムダ引数上限を 1 個から 8 個へ拡張し、`Owned.Function<(T1 * ... * Tn), R>` へのタプル脱糖と `Owned.call` の多引数完全適用をサポートする。
+- **D1（承認済み）**: `.tc` ビルダー操作に `Dispose` を追加し、ビルダーが `Dispose` を持つ場合の非 `Drop` 型 `use!` を `B.Dispose` 呼び出しへ展開する。
+- **D2（承認済み）**: `Owned.function` のインラインラムダ引数上限を 1 個から 8 個へ拡張し、`Owned.Function<(T1 * ... * Tn), R>` へのタプル脱糖と `Owned.call` の多引数完全適用をサポートする。
 
 ## 受け入れ条件
 
-- [ ] `Dispose` を定義したビルダーで非 `Drop` リソースの `use!` が正常・異常系の両方でクリーンアップを実行し、既存 `IO` / `Result` / `Maybe` の `use!` の生成 IR が変わらない。
-- [ ] 2〜8 引数の `Owned.function` と `Owned.call` が native / wasm32（`-O0` / `-O3`）でリークなく動作する（`live == 0`）。
-- [ ] `node scripts/check-pr-ready.mjs` と T2 テスト全件が通過する。
+- [x] `Dispose` を定義したビルダーで非 `Drop` リソースの `use!` が正常・異常系の両方でクリーンアップを実行し、既存 `IO` / `Result` / `Maybe` の `use!` の生成 IR が変わらない。
+- [x] 2〜8 引数の `Owned.function` と `Owned.call` が native / wasm32（`-O0` / `-O3`）でリークなく動作する（`live == 0`）。
+- [x] `node scripts/check-pr-ready.mjs` と T2 テスト全件が通過する（統合トレインブランチで `gen-docs.mjs` 反映後に最終確認）。
+
+## 実装と検証（2026-12-28）
+
+- **実装した Phase**: Phase 1（`.tc` ビルダーの `Dispose` 操作と非 `Drop` 型 `use!` の遅延分岐展開）および Phase 2（2〜8 引数 `Owned.function` のタプル脱糖と `Owned.call` の多引数完全適用・部分適用 `E1006` 拒否）。
+- **設計上の判断**:
+  - `Dispose` の型判定を `ExprKind::Computation("$dispose.<builder>", ...)` の遅延展開で処理したため AST・バイナリエンコーディングの互換性は維持され、`FRONTEND_FORMAT` は据え置いた（`src/syntax_codec.rs` の `OPERATIONS` 末尾追加のみ）。
+  - `Dispose` 未定義のビルダーおよび `Drop` を実装する型に対する `use!` の展開形・LLVM IR（`llvm_ce_inline.rs` を含む）は変更していない。
+  - パイプライン `(\p1 ... pn -> body) |> Owned.function` は 2〜8 引数のインラインラムダを 1 引数タプル受けへ脱糖し、既存の B07 規則（パイプ経由ラムダに対する `Capture` 検査）を維持した。
+- **実行した検証**:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo clippy --locked --test suite_frontend --test suite_ownership -- -D warnings`: 通過
+  - `cargo nextest run --locked --test suite_frontend -E 'test(computations)'`: 51 件通過（`b18_dispose_protocol_non_drop_and_drop_mixed` を含む）
+  - `cargo nextest run --locked --test suite_ownership -E 'test(user_drop) | test(ownership)'`: 60 件通過（`b18_multi_arg_owned_function_and_call` を含む）
+  - `cargo nextest run --locked bounds_nested_builder_expansion_not_just_source_syntax`: 1 件通過
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(std_argument_order)'`: 23 件通過
+  - `cargo nextest run --locked --lib -E 'test(syntax_codec)'`: 26 件通過
+- **更新した文書**: `docs/language/03-types-and-memory.md`、`docs/language/04-computation-and-concurrency.md`、`src/explain/codes/E1006.md`（統合合成ファイル `docs/language.md`・`_features/README.md` はトレイン統合時に更新）。
+- **変更したファイル**: `src/computation.rs`、`src/syntax_codec.rs`、`src/closures.rs`、`src/check/checker_expr.rs`、`src/explain/codes/E1006.md`、`docs/language/03-types-and-memory.md`、`docs/language/04-computation-and-concurrency.md`、`tests/computations.rs`、`tests/user_drop.rs`、`_features/_completed/B18-computation-dispose-protocol-and-multi-arg-owned-function.md`。

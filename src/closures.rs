@@ -72,7 +72,7 @@ impl Checker<'_> {
         if kind == LambdaKind::Owned && names.len() != 1 {
             return Err(Diagnostic::of(
                 DiagnosticKind::OwnedFunctionParameterCount,
-                "Owned.function takes a lambda with one parameter; take a tuple or return another function",
+                "Owned.function takes a lambda with 1 to 8 parameters; take a tuple or return another function",
                 span,
             ));
         }
