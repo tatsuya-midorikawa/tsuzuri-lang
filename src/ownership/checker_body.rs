@@ -706,13 +706,21 @@ impl<'a, 'run> Checker<'a, 'run> {
         let root = usize::MAX - parameter.id;
         self.external.insert(root);
         let target = slots.is_some_and(|slots| slots.targets.get(index) == Some(&true));
+        let target_count = if target {
+            match &parameter.ty {
+                Type::Reference(inner, _) => self.region_count(inner),
+                _ => 1,
+            }
+        } else {
+            0
+        };
         let count = if target {
-            2
+            1 + target_count
         } else {
             self.region_count(&parameter.ty)
         };
         let (exclusive, targets) = match &parameter.ty {
-            Type::Reference(_, mutable) => (RegionMask::from(*mutable), vec![2]),
+            Type::Reference(_, mutable) => (RegionMask::from(*mutable), Vec::new()),
             Type::Record(id, _) => {
                 let record = &self.module.records[*id];
                 (record.exclusive_regions, record.region_targets.clone())
@@ -746,7 +754,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 non_record_step: false,
                 element_step: false,
             };
-            let mutable = exclusive & (1 << slot) != 0;
+            let mutable = slot < MAX_RECORD_REGIONS && (exclusive & (1 << slot) != 0);
             loans.push(self.loan(place, mutable, BTreeSet::new(), parameter.span));
         }
         if target {
@@ -763,7 +771,20 @@ impl<'a, 'run> Checker<'a, 'run> {
         for (slot, region) in regions.into_iter().flatten().enumerate() {
             self.slots.entry((root, slot)).or_default().region = *region;
         }
-        if count < 2 || (!target && targets.len() != count) {
+        if count < 2 {
+            return;
+        }
+        if target {
+            let entry = self.slots.entry((root, 0)).or_default();
+            for target_slot in 1..count {
+                entry.target.insert(loans[target_slot]);
+                entry
+                    .target_regions
+                    .extend(regions.and_then(|regions| regions[target_slot]));
+            }
+            return;
+        }
+        if targets.len() != count {
             return;
         }
         for (slot, mask) in targets.iter().enumerate() {
@@ -862,7 +883,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 .position(|parameter| usize::MAX - parameter.id == place.root);
             let slot = place_slot(place);
             for (index, allowed) in sources.iter().enumerate() {
-                if result_target && index == 1 {
+                if result_target && index >= 1 {
                     continue;
                 }
                 let held = slots
@@ -1039,7 +1060,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         direct: bool,
     ) -> Vec<ProjectionStep> {
         let field_step = |field: usize| {
-            if field < REGION_SLOT + 1 - MAX_RECORD_REGIONS {
+            if field < REGION_SLOT + 1 - MAX_EXTERNAL_REGION_SLOTS {
                 ProjectionStep::Field(field)
             } else {
                 ProjectionStep::Other
@@ -1089,7 +1110,7 @@ impl<'a, 'run> Checker<'a, 'run> {
     }
 
     /// The value that reading `place` yields from its owner's stored value: only the reached
-    /// region slots of an immutable local with several regions (A12 D6, A46).
+    /// region slots of a multi-region local (A12 D6, A46, A62).
     #[inline(never)]
     pub(in crate::ownership) fn stored_value(
         &self,
@@ -1100,19 +1121,287 @@ impl<'a, 'run> Checker<'a, 'run> {
         single: bool,
     ) -> Option<Value> {
         let (local, stored) = self.state.locals.get(&place.root)?;
-        Some(
-            if single && !local.mutable && self.region_count(&local.ty) >= 2 {
-                let steps = self.projection_steps(expression, place, direct);
-                self.project(stored, &local.ty, &steps, ty)
-            } else {
-                Value {
-                    loans: stored.loans.clone(),
-                    through: stored.through.clone(),
-                    stored: stored.stored.clone(),
-                    ..Value::default()
+        Some(if single && self.region_count(&local.ty) >= 2 {
+            let steps = self.projection_steps(expression, place, direct);
+            self.project(stored, &local.ty, &steps, ty)
+        } else {
+            Value {
+                loans: stored.loans.clone(),
+                through: stored.through.clone(),
+                stored: stored.stored.clone(),
+                ..Value::default()
+            }
+        })
+    }
+
+    /// A62: projects the target slots of an external `ref mut Pair {r s}` parameter along
+    /// `place`'s unmarked fields, or returns all target loans for a single-slot target.
+    #[inline(never)]
+    pub(in crate::ownership) fn external_target_value(
+        &self,
+        expression: &TypedExpr,
+        place: &Place,
+        ty: &Type,
+    ) -> Option<Value> {
+        let slot = self
+            .slots
+            .get(&(place.root, place_slot(place)))
+            .filter(|slot| !slot.target.is_empty())?;
+        if slot.target.len() >= 2
+            && let Some(Type::Reference(inner_ty, _)) = self
+                .declarations
+                .get(&(usize::MAX - place.root))
+                .map(|l| &l.ty)
+        {
+            let count = self.region_count(inner_ty);
+            if count >= 2 {
+                let mut regions = vec![BTreeSet::new(); count];
+                let mut all_valid = true;
+                for &loan in &slot.target {
+                    let s = place_slot(&self.loans[loan].place);
+                    if s >= 1 && s - 1 < count {
+                        regions[s - 1].insert(loan);
+                    } else {
+                        all_valid = false;
+                        break;
+                    }
                 }
-            },
-        )
+                if all_valid {
+                    let target_value = Value {
+                        loans: slot.target.clone(),
+                        regions: Some(regions.into_boxed_slice()),
+                        ..Value::default()
+                    };
+                    let unmarked = unmarked_fields(place);
+                    let mut tail = Vec::new();
+                    let allow_case = self.exact_place(expression);
+                    let mut cur = expression;
+                    loop {
+                        match &cur.kind {
+                            E::Field(inner, field) => {
+                                tail.push(ProjectionStep::Field(*field));
+                                cur = inner;
+                            }
+                            E::UnionPayload {
+                                value: inner,
+                                case_id,
+                            } => {
+                                tail.push(if allow_case {
+                                    ProjectionStep::Case(*case_id)
+                                } else {
+                                    ProjectionStep::Other
+                                });
+                                cur = inner;
+                            }
+                            E::Index(inner, _) | E::ListTail(inner, _) => {
+                                tail.push(ProjectionStep::Other);
+                                cur = inner;
+                            }
+                            _ => break,
+                        }
+                    }
+                    let prefix_len = unmarked.len().saturating_sub(tail.len());
+                    let mut steps: Vec<_> = unmarked[..prefix_len]
+                        .iter()
+                        .copied()
+                        .map(|field| {
+                            if field < REGION_SLOT + 1 - MAX_EXTERNAL_REGION_SLOTS {
+                                ProjectionStep::Field(field)
+                            } else {
+                                ProjectionStep::Other
+                            }
+                        })
+                        .collect();
+                    tail.reverse();
+                    steps.extend(tail);
+                    return Some(self.project(&target_value, inner_ty, &steps, ty));
+                }
+            }
+        }
+        let mut v = Value::default();
+        v.hold(slot.target.iter().copied());
+        Some(v)
+    }
+
+    /// A62: maps a field path `fields` inside a multi-region aggregate `root_ty` to
+    /// `(slot_maps, exclusive_root_mask, leaf_ty)`. Each entry of `slot_maps` gives the bitmask of
+    /// `root_ty` region slots that the corresponding slot of `leaf_ty` writes into. A bit in
+    /// `exclusive_root_mask` is 1 iff no sibling field along `fields` can carry loans in that root
+    /// slot, so assigning the whole leaf may replace that root slot rather than unioning into it.
+    #[inline(never)]
+    pub(in crate::ownership) fn field_slot_mapping(
+        &self,
+        root_ty: &Type,
+        fields: &[usize],
+    ) -> Option<(Vec<RegionMask>, RegionMask, Type)> {
+        let count = self.region_count(root_ty);
+        if count < 2 {
+            return None;
+        }
+        let records = &self.module.records;
+        let types = self.module.types();
+        let mut maps: Vec<RegionMask> = (0..count).map(|slot| 1 << slot).collect();
+        let mut exclusive_root_mask = ((1u32 << count) - 1) as RegionMask;
+        let mut current = root_ty.clone();
+        for &field in fields {
+            match &current {
+                Type::Record(id, args)
+                    if records[*id].region_count >= 2 && field < records[*id].fields.len() =>
+                {
+                    let field_types = types.record_fields(*id, args);
+                    let via = |mask: RegionMask| {
+                        mask_slots(mask)
+                            .fold(0, |all, slot| all | maps.get(slot).copied().unwrap_or(0))
+                    };
+                    let mut sibling_mask: RegionMask = 0;
+                    for (other, fty) in field_types.iter().enumerate() {
+                        if other == field || !Self::drop_part_holds_loans(fty, &types) {
+                            continue;
+                        }
+                        for &mask in &records[*id].field_regions[other] {
+                            sibling_mask |= via(mask);
+                        }
+                    }
+                    exclusive_root_mask &= !sibling_mask;
+                    let next = field_types[field].clone();
+                    let masks = &records[*id].field_regions[field];
+                    maps = if masks.len() >= 2 && masks.len() == self.region_count(&next) {
+                        masks.iter().map(|&mask| via(mask)).collect()
+                    } else {
+                        vec![masks.iter().fold(0, |all, &mask| all | via(mask))]
+                    };
+                    current = next;
+                }
+                Type::Record(id, args) if field < records[*id].fields.len() => {
+                    let field_types = types.record_fields(*id, args);
+                    if field_types.iter().enumerate().any(|(other, fty)| {
+                        other != field && Self::drop_part_holds_loans(fty, &types)
+                    }) {
+                        exclusive_root_mask = 0;
+                    }
+                    maps = vec![maps.iter().fold(0, |all, &mask| all | mask)];
+                    current = field_types[field].clone();
+                }
+                Type::Tuple(elements) if field < elements.len() => {
+                    if elements.iter().enumerate().any(|(other, fty)| {
+                        other != field && Self::drop_part_holds_loans(fty, &types)
+                    }) {
+                        exclusive_root_mask = 0;
+                    }
+                    maps = vec![maps.iter().fold(0, |all, &mask| all | mask)];
+                    current = elements[field].clone();
+                }
+                _ => {
+                    exclusive_root_mask = 0;
+                    maps = vec![maps.iter().fold(0, |all, &mask| all | mask)];
+                    break;
+                }
+            }
+        }
+        Some((maps, exclusive_root_mask, current))
+    }
+
+    /// A62: updates a mutable multi-region local's `Value` for a field assignment `v.f = value`,
+    /// touching only the slots covered by `field_regions[f]` (replacing slots that no sibling
+    /// field shares, unioning slots shared with sibling fields) and leaving unrelated slots intact.
+    #[inline(never)]
+    pub(in crate::ownership) fn assign_multi_region_field(
+        &self,
+        local_ty: &Type,
+        stored: &mut Value,
+        place: &Place,
+        value: &Value,
+        value_ty: &Type,
+    ) -> bool {
+        let count = self.region_count(local_ty);
+        if count < 2 {
+            return false;
+        }
+        let Some((maps, exclusive_root_mask, leaf_ty)) =
+            self.field_slot_mapping(local_ty, &place.fields)
+        else {
+            return false;
+        };
+        let types = self.module.types();
+        if value.loans.is_empty() && !Self::drop_part_holds_loans(&leaf_ty, &types) {
+            stored.closed_result = [false; 3];
+            return true;
+        }
+        let Some(mut slots) = self
+            .slots(stored, local_ty)
+            .map(<[BTreeSet<usize>]>::to_vec)
+        else {
+            // A62: old loans could not be assigned to per-region slots (e.g., an untouched sibling
+            // callback without a region annotation); union in the new loans without clearing the
+            // old ones and keep `stored.regions = None` so later writes cannot erase them either.
+            let remaining_old = stored.loans.clone();
+            let old_through = std::mem::take(&mut stored.through);
+            let old_stored = std::mem::take(&mut stored.stored);
+            stored.loans.extend(&value.loans);
+            for &loan in &stored.loans {
+                let in_old = remaining_old.contains(&loan);
+                let in_new = value.loans.contains(&loan);
+                if (!in_old || old_through.contains(&loan))
+                    && (!in_new || value.through.contains(&loan))
+                {
+                    stored.through.insert(loan);
+                }
+                if (!in_old || old_stored.contains(&loan))
+                    && (!in_new || value.stored.contains(&loan))
+                {
+                    stored.stored.insert(loan);
+                }
+            }
+            stored.regions = None;
+            stored.non_direct_share = true;
+            stored.closed_result = [false; 3];
+            return true;
+        };
+        let written_mask = maps.iter().fold(0, |all, &mask| all | mask);
+        let clear_mask = written_mask & exclusive_root_mask;
+        for slot in mask_slots(clear_mask) {
+            if slot < count {
+                slots[slot].clear();
+            }
+        }
+        let remaining_old: BTreeSet<usize> = slots.iter().flatten().copied().collect();
+        if maps.len() >= 2 && maps.len() == self.region_count(value_ty) {
+            for (inner, &mask) in maps.iter().enumerate() {
+                let loans = self.slot_loans(value, value_ty, 1 << inner);
+                for slot in mask_slots(mask) {
+                    if slot < count {
+                        slots[slot].extend(&loans);
+                    }
+                }
+            }
+        } else {
+            for slot in mask_slots(written_mask) {
+                if slot < count {
+                    slots[slot].extend(&value.loans);
+                }
+            }
+        }
+        let old_through = std::mem::take(&mut stored.through);
+        let old_stored = std::mem::take(&mut stored.stored);
+        let new_loans: BTreeSet<usize> = slots.iter().flatten().copied().collect();
+        for &loan in &new_loans {
+            let in_old = remaining_old.contains(&loan);
+            let in_new = value.loans.contains(&loan);
+            if (!in_old || old_through.contains(&loan))
+                && (!in_new || value.through.contains(&loan))
+            {
+                stored.through.insert(loan);
+            }
+            if (!in_old || old_stored.contains(&loan)) && (!in_new || value.stored.contains(&loan))
+            {
+                stored.stored.insert(loan);
+            }
+        }
+        stored.loans = new_loans;
+        stored.regions = Some(slots.into_boxed_slice());
+        stored.non_direct_share = true;
+        stored.closed_result = [false; 3];
+        true
     }
 
     /// The value of a field or case payload read from the temporary aggregate `record`.
@@ -1386,16 +1675,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                 {
                     stored
                 } else if self.external.contains(&place.root) {
-                    match self
-                        .slots
-                        .get(&(place.root, place_slot(&place)))
-                        .filter(|slot| !slot.target.is_empty())
-                    {
-                        Some(slot) => {
-                            let mut v = Value::default();
-                            v.hold(slot.target.iter().copied());
-                            v
-                        }
+                    match self.external_target_value(base, &place, &base.ty) {
+                        Some(v) => v,
                         None => self.external_contents_value(place.root, via.clone()),
                     }
                 } else {
@@ -1544,7 +1825,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         let from_contents = self.checking_contents
             && known.is_some_and(|id| self.facts.returns_contents(id, index));
         for (result_slot, allowed) in sources.iter().enumerate() {
-            if result_target && result_slot == 1 {
+            if result_target && result_slot >= 1 {
                 continue;
             }
             for &(input, slot) in allowed {
@@ -1559,7 +1840,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                             Type::Reference(_, true)
                         )
                     }))
-                .then(|| self.pop_contents_value(value));
+                .then(|| {
+                    let target_slot = slots
+                        .filter(|slots| slots.parameters[index].len() > 2)
+                        .map(|_| slot - 1);
+                    self.pop_contents_slot(value, target_slot)
+                });
                 let (loans, through, stored) = match &contents {
                     Some(contents) => (contents.loans.clone(), &contents.through, &contents.stored),
                     None => (
@@ -2294,8 +2580,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         {
             return BTreeSet::new();
         }
-        if !local.mutable
-            && self.region_count(&local.ty) >= 2
+        if self.region_count(&local.ty) >= 2
             && !place.fields.is_empty()
             && let Some(ref ty) = place_ty
         {
@@ -2303,7 +2588,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 .fields
                 .iter()
                 .map(|&field| {
-                    if field < REGION_SLOT + 1 - MAX_RECORD_REGIONS {
+                    if field < REGION_SLOT + 1 - MAX_EXTERNAL_REGION_SLOTS {
                         ProjectionStep::Field(field)
                     } else {
                         ProjectionStep::Other
@@ -3054,14 +3339,18 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
     }
 
-    /// A13 Phase 2: stores a value with `value`'s loans in `place` through a reference. A local
-    /// owner keeps the new loans with its old ones; a parameter's target accepts only borrows of
-    /// the inputs with the region that its type names for the target, which callers keep.
+    /// A13 Phase 2 / A62: stores a value with `value`'s loans in `place` through a reference. A
+    /// local owner keeps the new loans with its old ones (updating only the affected region slots
+    /// when `target_slot` or `place.fields` selects specific slots of a multi-region aggregate); a
+    /// parameter's target accepts only borrows of the inputs with the region that its type names
+    /// for the target (or the specific target slot(s) for `ref mut Pair {r s}`), which callers keep.
     #[inline(never)]
-    pub(in crate::ownership) fn store_through(
+    pub(in crate::ownership) fn store_through_slot(
         &mut self,
         place: &Place,
         value: &Value,
+        value_ty: Option<&Type>,
+        target_slot: Option<usize>,
         span: Span,
     ) -> Result<(), Diagnostic> {
         const UNNAMED: &str =
@@ -3080,6 +3369,77 @@ impl<'a, 'run> Checker<'a, 'run> {
                     span,
                 ));
             };
+            // A62: if the external parameter is `ref mut Pair {r s}` (multi-region target),
+            // validate each stored loan against the specific region(s) of the written target slot(s).
+            if target.target.len() >= 2
+                && place_slot(place) == 0
+                && let Some(Type::Reference(inner_ty, _)) = self
+                    .declarations
+                    .get(&(usize::MAX - place.root))
+                    .map(|l| &l.ty)
+                && self.region_count(inner_ty) >= 2
+            {
+                let inner_ty = inner_ty.clone();
+                let unmarked = unmarked_fields(place);
+                let check_loan_in_mask = |loan_id: usize,
+                                          mask: RegionMask|
+                 -> Result<(), Diagnostic> {
+                    let src_place = &self.loans[loan_id].place;
+                    if is_static_root(src_place.root) {
+                        return Ok(());
+                    }
+                    if !self.external.contains(&src_place.root) {
+                        return Err(error(
+                            DiagnosticKind::StoreLocalBorrowThroughReference,
+                            "cannot store a borrow of a local value through a reference parameter; the caller's data would outlive it",
+                            span,
+                        ));
+                    }
+                    let region = self
+                        .slots
+                        .get(&(src_place.root, place_slot(src_place)))
+                        .and_then(|slot| slot.region);
+                    let mut slots_iter = mask_slots(mask).peekable();
+                    if slots_iter.peek().is_none() {
+                        return Err(error(
+                            DiagnosticKind::StoreRegionMismatch,
+                            "the stored borrow does not have the region of the reference's target; store a borrow of an input with that region",
+                            span,
+                        ));
+                    }
+                    let ok = slots_iter.all(|slot| {
+                        let expected = self
+                            .slots
+                            .get(&(place.root, 1 + slot))
+                            .and_then(|entry| entry.region);
+                        region.is_some() && region == expected
+                    });
+                    if !ok {
+                        return Err(error(
+                            DiagnosticKind::StoreRegionMismatch,
+                            "the stored borrow does not have the region of the reference's target; store a borrow of an input with that region",
+                            span,
+                        ));
+                    }
+                    Ok(())
+                };
+                if let Some((maps, _, leaf_ty)) = self.field_slot_mapping(&inner_ty, unmarked) {
+                    let check_ty = value_ty.unwrap_or(&leaf_ty);
+                    if maps.len() >= 2 && maps.len() == self.region_count(check_ty) {
+                        for (inner_slot, &mask) in maps.iter().enumerate() {
+                            for loan_id in self.slot_loans(value, check_ty, 1 << inner_slot) {
+                                check_loan_in_mask(loan_id, mask)?;
+                            }
+                        }
+                    } else {
+                        let mask = maps.iter().fold(0, |all, &m| all | m);
+                        for &loan_id in &value.loans {
+                            check_loan_in_mask(loan_id, mask)?;
+                        }
+                    }
+                    return Ok(());
+                }
+            }
             for id in &value.loans {
                 let place = &self.loans[*id].place;
                 // Static data outlives the caller's data, so storing a borrow of it is fine.
@@ -3107,12 +3467,71 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             return Ok(());
         }
-        let Some((local, owner)) = self.state.locals.get_mut(&place.root) else {
+        let Some((local, _)) = self.state.locals.get(&place.root) else {
             return Err(error(DiagnosticKind::StoreRegionUnnamed, UNNAMED, span));
         };
         let ty = local.ty.clone();
+        let count = self.region_count(&ty);
+        // A62: compute which root slots are affected before taking `&mut owner`.
+        let slot_update: Option<Vec<RegionMask>> = if count >= 2 {
+            if let Some(tslot) = target_slot {
+                if place.fields.is_empty() && tslot < count {
+                    Some(vec![1 << tslot])
+                } else {
+                    self.field_slot_mapping(&ty, &place.fields)
+                        .and_then(|(maps, _, _)| maps.get(tslot).copied().map(|m| vec![m]))
+                }
+            } else if !place.fields.is_empty() {
+                self.field_slot_mapping(&ty, &place.fields)
+                    .map(|(maps, _, _)| maps)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let existing_slots = if slot_update.is_some() {
+            let owner = &self.state.locals[&place.root].1;
+            Some(self.slots(owner, &ty).map_or_else(
+                || vec![owner.loans.clone(); count],
+                <[BTreeSet<usize>]>::to_vec,
+            ))
+        } else {
+            None
+        };
+        let value_slot_loans: Option<Vec<BTreeSet<usize>>> = match (&slot_update, value_ty) {
+            (Some(maps), Some(vty)) if maps.len() >= 2 && maps.len() == self.region_count(vty) => {
+                Some(
+                    (0..maps.len())
+                        .map(|inner| self.slot_loans(value, vty, 1 << inner))
+                        .collect(),
+                )
+            }
+            _ => None,
+        };
+        let (_, owner) = self.state.locals.get_mut(&place.root).unwrap();
         owner.absorb(value);
-        owner.regions = None;
+        if let (Some(maps), Some(mut slots)) = (slot_update, existing_slots) {
+            if let Some(per_slot) = value_slot_loans {
+                for (loans, mask) in per_slot.into_iter().zip(maps) {
+                    for slot in mask_slots(mask) {
+                        if slot < count {
+                            slots[slot].extend(&loans);
+                        }
+                    }
+                }
+            } else {
+                let mask = maps.iter().fold(0, |all, &m| all | m);
+                for slot in mask_slots(mask) {
+                    if slot < count {
+                        slots[slot].extend(&value.loans);
+                    }
+                }
+            }
+            owner.regions = Some(slots.into_boxed_slice());
+        } else {
+            owner.regions = None;
+        }
         for (owned, stored) in owner.closed_result.iter_mut().zip(value.closed_result) {
             *owned &= stored;
         }
@@ -3130,23 +3549,50 @@ impl<'a, 'run> Checker<'a, 'run> {
         Ok(())
     }
 
-    /// A13 Phase 2: the loans of the borrows inside the targets of the references `references`:
-    /// a local owner's stored loans, or a parameter's target loans.
+    /// A13 Phase 2 / A62: the loans of the borrows inside the targets of the references
+    /// `references`: a local owner's stored loans (or one slot when `target_slot` is `Some`), or
+    /// a parameter's target loans.
     pub(in crate::ownership) fn target_loans(
         &self,
         references: &BTreeSet<usize>,
     ) -> BTreeSet<usize> {
+        self.target_loans_slot(references, None)
+    }
+
+    pub(in crate::ownership) fn target_loans_slot(
+        &self,
+        references: &BTreeSet<usize>,
+        target_slot: Option<usize>,
+    ) -> BTreeSet<usize> {
         let mut loans = BTreeSet::new();
         for id in references {
             let place = &self.loans[*id].place;
-            if let Some((_, value)) = self.state.locals.get(&place.root) {
-                loans.extend(&value.loans);
+            if let Some((local, value)) = self.state.locals.get(&place.root) {
+                if let Some(tslot) = target_slot
+                    && self.region_count(&local.ty) >= 2
+                    && place.fields.is_empty()
+                {
+                    loans.extend(self.slot_loans(value, &local.ty, 1 << tslot));
+                } else {
+                    loans.extend(&value.loans);
+                }
             } else if let Some(slot) = self
                 .slots
                 .get(&(place.root, place_slot(place)))
                 .filter(|slot| !slot.target.is_empty())
             {
-                loans.extend(&slot.target);
+                if let Some(tslot) = target_slot
+                    && slot.target.len() >= 2
+                {
+                    loans.extend(
+                        slot.target
+                            .iter()
+                            .copied()
+                            .filter(|&l| place_slot(&self.loans[l].place) == 1 + tslot),
+                    );
+                } else {
+                    loans.extend(&slot.target);
+                }
             } else {
                 loans.insert(*id);
             }
@@ -3156,7 +3602,7 @@ impl<'a, 'run> Checker<'a, 'run> {
 
     /// The loans that slot `slot` of the input `index` passes to a call of a function with named
     /// regions: the slot's own loans, and the borrows inside the targets of the references whose
-    /// targets have the slot's region (A13 Phase 2).
+    /// targets have the slot's region (A13 Phase 2, A62).
     pub(in crate::ownership) fn input_slot_loans(
         &self,
         slots: Option<&RegionSlots>,
@@ -3165,11 +3611,14 @@ impl<'a, 'run> Checker<'a, 'run> {
         argument: &TypedExpr,
         value: &Value,
     ) -> BTreeSet<usize> {
-        if slots.is_some_and(|slots| slots.targets.get(index) == Some(&true)) {
+        if let Some(region_slots) = slots
+            && region_slots.targets.get(index) == Some(&true)
+        {
             return if slot == 0 || matches!(argument.kind, E::BorrowOperand(_)) {
                 value.loans.clone()
             } else {
-                self.target_loans(&value.loans)
+                let target_slot = (region_slots.parameters[index].len() > 2).then(|| slot - 1);
+                self.target_loans_slot(&value.loans, target_slot)
             };
         }
         let mut loans = self.slot_loans(value, &argument.ty, 1 << slot);
@@ -3187,9 +3636,9 @@ impl<'a, 'run> Checker<'a, 'run> {
         loans
     }
 
-    /// A13 Phase 2: a direct call of `function` may store the inputs with a target's region in the
-    /// targets of its exclusive references, so their owners keep those loans. The callee value
-    /// and the arguments are on `held` from `start`.
+    /// A13 Phase 2 / A62: a direct call of `function` may store the inputs with a target's region
+    /// in the targets of its exclusive references, so their owners keep those loans (per target
+    /// slot for `ref mut Pair {r s}`). The callee value and the arguments are on `held` from `start`.
     #[inline(never)]
     pub(in crate::ownership) fn store_arguments(
         &mut self,
@@ -3204,6 +3653,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             return Ok(());
         };
         for (index, parameter) in function.parameters.iter().enumerate() {
+            let multi_target = slots.targets[index] && slots.parameters[index].len() > 2;
             for (slot, regions) in slots.written_targets(index, &parameter.ty, module.types()) {
                 let value = &self.held[start + 1 + index];
                 let references = if slots.targets[index] {
@@ -3214,6 +3664,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                 let mut stored = Value::default();
                 for (input, input_slots) in slots.parameters.iter().enumerate() {
                     for (input_slot, region) in input_slots.iter().enumerate() {
+                        if multi_target && input == index && input_slot == slot {
+                            continue;
+                        }
                         if region.is_some_and(|region| regions.contains(&region)) {
                             if matches!(
                                 &arguments[input].kind,
@@ -3235,6 +3688,10 @@ impl<'a, 'run> Checker<'a, 'run> {
                         }
                     }
                 }
+                if stored.loans.is_empty() {
+                    continue;
+                }
+                let target_slot = multi_target.then(|| slot - 1);
                 for reference in references {
                     let loan = &self.loans[reference];
                     if !loan.mutable {
@@ -3253,7 +3710,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                             span,
                         ));
                     }
-                    self.store_through(&place, &stored, span)?;
+                    self.store_through_slot(&place, &stored, None, target_slot, span)?;
                 }
             }
         }
@@ -4929,24 +5386,58 @@ impl<'a, 'run> Checker<'a, 'run> {
     /// reference parameter this walks to the parameter's root loan marked `through`, so later
     /// field borrows through that parameter do not conflict with the moved-out element.
     pub(in crate::ownership) fn pop_contents_value(&self, references: &Value) -> Value {
+        self.pop_contents_slot(references, None)
+    }
+
+    pub(in crate::ownership) fn pop_contents_slot(
+        &self,
+        references: &Value,
+        target_slot: Option<usize>,
+    ) -> Value {
         let mut value = Value::default();
         for &id in &references.loans {
             let place = &self.loans[id].place;
             if is_static_root(place.root) {
                 value.hold([id]);
-            } else if let Some((_, owner)) = self.state.locals.get(&place.root) {
-                value.absorb(&Value {
-                    loans: owner.loans.clone(),
-                    through: owner.through.clone(),
-                    stored: owner.stored.clone(),
-                    ..Value::default()
-                });
+            } else if let Some((local, owner)) = self.state.locals.get(&place.root) {
+                if let Some(tslot) = target_slot
+                    && self.region_count(&local.ty) >= 2
+                    && place.fields.is_empty()
+                {
+                    let loans = self.slot_loans(owner, &local.ty, 1 << tslot);
+                    let through = owner.through.intersection(&loans).copied().collect();
+                    let stored = owner.stored.intersection(&loans).copied().collect();
+                    value.absorb(&Value {
+                        loans,
+                        through,
+                        stored,
+                        ..Value::default()
+                    });
+                } else {
+                    value.absorb(&Value {
+                        loans: owner.loans.clone(),
+                        through: owner.through.clone(),
+                        stored: owner.stored.clone(),
+                        ..Value::default()
+                    });
+                }
             } else if let Some(slot) = self
                 .slots
                 .get(&(place.root, place_slot(place)))
                 .filter(|slot| !slot.target.is_empty())
             {
-                value.hold(slot.target.iter().copied());
+                if let Some(tslot) = target_slot
+                    && slot.target.len() >= 2
+                {
+                    value.hold(
+                        slot.target
+                            .iter()
+                            .copied()
+                            .filter(|&l| place_slot(&self.loans[l].place) == 1 + tslot),
+                    );
+                } else {
+                    value.hold(slot.target.iter().copied());
+                }
             } else {
                 let root = place.root;
                 let mut root_loans = BTreeSet::new();
@@ -8340,12 +8831,13 @@ impl<'a, 'run> Checker<'a, 'run> {
                     value.regions = stored.regions;
                 } else if self.external.contains(&place.root) {
                     // Borrowed data behind a reference with a named target region has that region.
-                    match self
-                        .slots
-                        .get(&(place.root, place_slot(&place)))
-                        .filter(|slot| !slot.target.is_empty())
-                    {
-                        Some(slot) => value.hold(slot.target.iter().copied()),
+                    match self.external_target_value(expression, &place, &expression.ty) {
+                        Some(target_val) => {
+                            value.absorb(&target_val);
+                            if single {
+                                value.regions = target_val.regions;
+                            }
+                        }
                         // A31 / GD63 (C): the reference's loans stand for what its target holds,
                         // plus any loans that this body wrote into the parameter root (`kept`).
                         None => {
@@ -12559,19 +13051,43 @@ impl<'a, 'run> Checker<'a, 'run> {
                         .generic_moves
                         .retain(|moved, _| !moved.overlaps(&place));
                     if via.is_empty() {
-                        let (local, stored) = self.state.locals.get_mut(&place.root).unwrap();
-                        let ty = local.ty.clone();
+                        let ty = self.state.locals[&place.root].0.ty.clone();
                         let whole = place.fields.is_empty();
+                        let mut multi_region_old: Option<Value> = None;
                         let old = if whole {
                             self.state.cleared.remove(&place.root);
+                            let (_, stored) = self.state.locals.get_mut(&place.root).unwrap();
                             Some(std::mem::replace(stored, value.clone()))
+                        } else if self.region_count(&ty) >= 2 {
+                            let need_old = part.is_some()
+                                || (self.facts.drops_write && self.tracks_stores());
+                            let saved_old = need_old
+                                .then(|| self.state.locals[&place.root].1.clone());
+                            let mut next = self.state.locals[&place.root].1.clone();
+                            let handled = self.assign_multi_region_field(
+                                &ty,
+                                &mut next,
+                                &place,
+                                &value,
+                                &assigned.ty,
+                            );
+                            debug_assert!(handled);
+                            self.state.locals.get_mut(&place.root).unwrap().1 = next;
+                            if part.is_some() {
+                                saved_old
+                            } else {
+                                multi_region_old = saved_old;
+                                None
+                            }
                         } else if part.is_some() {
                             // The replaced part holds all that the local holds.
                             let mut new = value.clone();
                             new.regions = None;
                             new.closed_result = [false; 3];
+                            let (_, stored) = self.state.locals.get_mut(&place.root).unwrap();
                             Some(std::mem::replace(stored, new))
                         } else {
+                            let (_, stored) = self.state.locals.get_mut(&place.root).unwrap();
                             join(stored, value.clone());
                             stored.regions = None;
                             stored.closed_result = [false; 3];
@@ -12587,7 +13103,10 @@ impl<'a, 'run> Checker<'a, 'run> {
                                 self.replaced_root = replaced;
                             }
                             None => {
-                                let owner = self.state.locals[&place.root].1.clone();
+                                let mut owner = self.state.locals[&place.root].1.clone();
+                                if let Some(prev) = multi_region_old {
+                                    owner.absorb(&prev);
+                                }
                                 self.drop_stores(&owner, &ty, expression.span, None, None);
                             }
                         }
@@ -12602,7 +13121,13 @@ impl<'a, 'run> Checker<'a, 'run> {
                                 .extend(&value.loans);
                         }
                     } else if !value.loans.is_empty() {
-                        self.store_through(&place, &value, expression.span)?;
+                        self.store_through_slot(
+                            &place,
+                            &value,
+                            Some(&assigned.ty),
+                            None,
+                            expression.span,
+                        )?;
                     }
                 }
                 self.held.pop();

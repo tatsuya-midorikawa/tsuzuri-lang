@@ -214,9 +214,46 @@ fn target_form(expression: &TypeExpr) -> Option<(&Ident, &TypeExpr)> {
     }
 }
 
+/// A62: `ref mut Pair {r s}` or `ref mut {p} Pair {r s}` where `Pair` is a record or union
+/// with `>= 2` declared regions. Returns `(optional_outer_region, target_expr, target_regions)`.
+fn multi_target_form<'a>(
+    expression: &'a TypeExpr,
+    module: &str,
+    names: &Names,
+    types: TypeContext<'_>,
+    allow_implicit_outer: bool,
+) -> Option<(Option<&'a Ident>, &'a TypeExpr, &'a [Ident])> {
+    let (outer, reference) = match &expression.kind {
+        TypeExprKind::Regions(reference, regions) => {
+            let [region] = &**regions else {
+                return None;
+            };
+            (Some(region), reference.as_ref())
+        }
+        TypeExprKind::Reference(..) if allow_implicit_outer => (None, expression),
+        _ => return None,
+    };
+    let TypeExprKind::Reference(target, true) = &reference.kind else {
+        return None;
+    };
+    let TypeExprKind::Regions(inner, regions) = &target.kind else {
+        return None;
+    };
+    if regions.len() >= 2
+        && aggregate_regions(inner, module, names, types)
+            .is_some_and(|(_, count)| regions.len() == count)
+    {
+        Some((outer, target.as_ref(), regions))
+    } else {
+        None
+    }
+}
+
 /// The region names of each region slot of a value of the type: one slot per region of a
 /// record or union with several regions applied directly, otherwise one slot. With `targets`, a
-/// reference with a named target region has a second slot for the target's borrows (A13).
+/// reference with a named target region has a second slot for the target's borrows (A13), or one
+/// slot per target region for `ref mut Pair {r s}` / `ref mut {p} Pair {r s}` (A62).
+#[allow(clippy::too_many_arguments)]
 fn slot_labels(
     expression: &TypeExpr,
     declared: &BTreeSet<String>,
@@ -225,6 +262,7 @@ fn slot_labels(
     types: TypeContext<'_>,
     site: RegionSite,
     targets: bool,
+    allow_implicit_outer: bool,
 ) -> Result<Vec<BTreeSet<String>>, Diagnostic> {
     if let TypeExprKind::Regions(inner, regions) = &expression.kind
         && regions.len() >= 2
@@ -248,9 +286,62 @@ fn slot_labels(
     if targets && let Some((region, target)) = target_form(expression) {
         return target_labels(region, target, declared, module, names, types, site);
     }
+    if targets
+        && let Some((outer, target, regions)) =
+            multi_target_form(expression, module, names, types, allow_implicit_outer)
+    {
+        return multi_target_labels(outer, target, regions, declared, module, names, types, site);
+    }
     Ok(vec![labels(
         expression, declared, module, names, types, site,
     )?])
+}
+
+/// A62: the slots of `ref mut Pair {r s}` or `ref mut {p} Pair {r s}`: slot 0 is the outer
+/// reference's region (empty when omitted), followed by one slot per declared region of `Pair`.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn multi_target_labels(
+    outer: Option<&Ident>,
+    target: &TypeExpr,
+    regions: &[Ident],
+    declared: &BTreeSet<String>,
+    module: &str,
+    names: &Names,
+    types: TypeContext<'_>,
+    site: RegionSite,
+) -> Result<Vec<BTreeSet<String>>, Diagnostic> {
+    let TypeExprKind::Regions(inner, _) = &target.kind else {
+        unreachable!("multi_target_form guarantees Regions");
+    };
+    if has_regions(inner) {
+        return Err(mixing(target.span, site));
+    }
+    let outer_set = match outer {
+        Some(region) => {
+            if !declared.contains(&region.text) {
+                return Err(undeclared(region));
+            }
+            BTreeSet::from([region.text.clone()])
+        }
+        None => BTreeSet::new(),
+    };
+    let mut result = Vec::with_capacity(1 + regions.len());
+    result.push(outer_set);
+    for region in regions {
+        if !declared.contains(&region.text) {
+            return Err(undeclared(region));
+        }
+        result.push(BTreeSet::from([region.text.clone()]));
+    }
+    if resolve_type(target, module, names)?.reaches_exclusive(&types) {
+        return Err(failure(
+            DiagnosticKind::ExclusiveBorrowBehindRegion,
+            target.span,
+            "the data behind a reference with its own target region cannot hold exclusive borrows; use one region, as in 'ref mut {r} T'",
+        ));
+    }
+    Ok(result)
 }
 
 /// The slots of `ref {region} T {s}`: the reference's region, then the region of the target's borrows.
@@ -641,6 +732,7 @@ pub(super) fn validate_modules(
                     types,
                     RegionSite::Field,
                     true,
+                    false,
                 )?
                 .into_iter()
                 .flatten()
@@ -697,6 +789,7 @@ pub(super) fn validate_modules(
                     types,
                     RegionSite::Case,
                     true,
+                    false,
                 )?
                 .into_iter()
                 .flatten()
@@ -793,6 +886,7 @@ pub(super) fn contract_parts(
             types,
             RegionSite::Signature,
             true,
+            true,
         )?;
         used.extend(input.iter().flatten().cloned());
         inputs.push(input);
@@ -808,6 +902,7 @@ pub(super) fn contract_parts(
         types,
         RegionSite::Signature,
         true,
+        false,
     )?;
     used.extend(result.iter().flatten().cloned());
     check_used(regions, &used)?;
@@ -854,12 +949,16 @@ fn region_slots(
         .collect();
     let targets: Vec<bool> = function_parameters
         .iter()
-        .map(|parameter| target_form(&parameter.ty).is_some())
+        .map(|parameter| {
+            target_form(&parameter.ty).is_some()
+                || multi_target_form(&parameter.ty, module, names, types, true).is_some()
+        })
         .collect();
     let mut slots = RegionSlots {
         parameters,
         targets,
-        result_target: target_form(result_expr).is_some(),
+        result_target: target_form(result_expr).is_some()
+            || multi_target_form(result_expr, module, names, types, false).is_some(),
         writes: false,
     };
     // A call may store any input with a written target's region in that target.
@@ -868,11 +967,13 @@ fn region_slots(
             continue;
         }
         let ty = resolve_type(&parameter.ty, module, names)?;
-        for (_, contents) in slots.written_targets(index, &ty, types) {
+        let multi_target = slots.targets[index] && slots.parameters[index].len() > 2;
+        for (target_slot, contents) in slots.written_targets(index, &ty, types) {
+            let self_slot = if multi_target { target_slot } else { 1 };
             slots.writes |= slots.parameters.iter().enumerate().any(|(input, regions)| {
                 regions.iter().enumerate().any(|(slot, region)| {
                     region.is_some_and(|region| contents.contains(&region))
-                        && !(input == index && slots.targets[index] && slot == 1)
+                        && !(input == index && slots.targets[index] && slot == self_slot)
                 })
             });
         }
@@ -1062,6 +1163,7 @@ fn callback_contract(
             types,
             RegionSite::Signature,
             false,
+            false,
         )?;
         used.extend(labels.iter().flatten().cloned());
         inputs.push(labels);
@@ -1073,6 +1175,7 @@ fn callback_contract(
         names,
         types,
         RegionSite::Signature,
+        false,
         false,
     )?;
     used.extend(output.iter().flatten().cloned());

@@ -273,6 +273,10 @@ fn multiple_record_regions_split_local_loans() {
             "let t = (Pair { left: ref long, right: ref long }, 1)\nlong.length",
         ),
         program(
+            PAIR,
+            "let kept = { let short = \"xy\"; let mut pair = Pair { left: ref long, right: ref short }; pair.left }\nkept.length",
+        ),
+        program(
             named,
             "let short = \"xy\"\nlet named = Named { left: ref long, right: ref short, name: \"n\" }\nlet name = named.name\nnamed.left.length + name.length",
         ),
@@ -291,13 +295,6 @@ fn multiple_record_regions_split_local_loans() {
             program(
                 &swapped,
                 "let kept = { let short = \"xy\"; let swapped = Swapped { pair: Pair { left: ref long, right: ref short } }; swapped.pair.right }\nkept.length",
-            ),
-            "E1013",
-        ),
-        (
-            program(
-                PAIR,
-                "let kept = { let short = \"xy\"; let mut pair = Pair { left: ref long, right: ref short }; pair.left }\nkept.length",
             ),
             "E1013",
         ),
@@ -4723,4 +4720,376 @@ def bad :: (ref Counter * string) -> unit = \(c, _label) -> deref c.value = 1
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a62_mutable_local_per_region_slot_tracking() {
+    let swapped = format!("{PAIR}record Swapped {{a b}} {{ pair: Pair {{b a}} }}\n");
+    let triple =
+        "record Triple {r s} { a: ref {r} string, b: ref {r} string, c: ref {s} string }\n";
+    let swap_right = format!(
+        "{PAIR}def swap_right {{r s}} :: ref mut Pair {{r s}} -> ref {{s}} string -> unit\n\
+         fn swap_right pair text = pair.right = text\n\
+         def replace_right {{p r s}} :: ref mut {{p}} Pair {{r s}} -> ref {{s}} string -> ref {{r}} string\n\
+         fn replace_right pair text = {{ pair.right = text; pair.left }}\n"
+    );
+    let drop_pair = "record DropPair {r s} { left: ref {r} string, right: ref {s} string }\n\
+         instance Drop<DropPair> { fn drop p = { let _ = p.right.length; () } }\n";
+    let with_mutex = "record WithCell {r s} { left: ref {r} string, right: ref {s} string, cell: Mutex<[ref {r} string]> }\n";
+
+    // Acceptance cases: per-slot tracking on `let mut` multi-region records and unions.
+    for source in [
+        // 1a. Field assignment replaces only the written slot (`p.right`), keeping `p.left` long-lived.
+        program(
+            PAIR,
+            "let long2 = \"long2\"\n\
+             let kept = {\n\
+                 let short1 = \"s1\";\n\
+                 let short2 = \"s2\";\n\
+                 let mut p = Pair { left: ref long, right: ref short1 };\n\
+                 p.right = ref short2;\n\
+                 p.left\n\
+             }\n\
+             kept.length + long2.length",
+        ),
+        // 1b. Restoring `p.right = ref long2` before scope exit frees `short2` so whole `p` escapes.
+        program(
+            PAIR,
+            "let long2 = \"long2\"\n\
+             let kept = {\n\
+                 let short1 = \"s1\";\n\
+                 let short2 = \"s2\";\n\
+                 let mut p = Pair { left: ref long, right: ref short1 };\n\
+                 p.right = ref short2;\n\
+                 p.right = ref long2;\n\
+                 p\n\
+             }\n\
+             kept.left.length + kept.right.length",
+        ),
+        // 1c. Whole reassignment `p = Pair { left: p.left, right: ref long2 }` releases `short1`.
+        program(
+            PAIR,
+            "let long2 = \"long2\"\n\
+             let kept = {\n\
+                 let short1 = \"s1\";\n\
+                 let mut p = Pair { left: ref long, right: ref short1 };\n\
+                 p = Pair { left: p.left, right: ref long2 };\n\
+                 p\n\
+             }\n\
+             kept.left.length + kept.right.length",
+        ),
+        // 2. `Mixed {r s}` simultaneous shared field read and exclusive field reborrow in one call.
+        format!(
+            "{EXCLUSIVE}\
+             def use_both :: ref string -> ref mut i64 -> i64 = \\name target -> {{ deref target = deref target + name.length; deref target }}\n\
+             let mut count = 10\n\
+             let label = \"abc\"\n\
+             let mut mixed = Mixed {{ value: ref mut count, name: ref label }}\n\
+             let a = use_both mixed.name (ref mut mixed.value)\n\
+             add_to (ref mut mixed.value) mixed.name.length\n\
+             a + count"
+        ),
+        // 3. Branch join (`if` / `match`) preserves per-slot independence on `let mut`.
+        program(
+            PAIR,
+            "let long2 = \"long2\"\n\
+             let kept = {\n\
+                 let short1 = \"s1\";\n\
+                 let short2 = \"s2\";\n\
+                 let mut p = Pair { left: ref long, right: ref short1 };\n\
+                 if long.length > 3 then p.right = ref short2 else p.left = ref long2;\n\
+                 p.left\n\
+             }\n\
+             kept.length",
+        ),
+        // 4. Loop updates only one slot (`view.right`) while preserving long-lived `view.left`.
+        program(
+            PAIR,
+            "let long2 = \"long2\"\n\
+             let kept = {\n\
+                 let short0 = \"s0\";\n\
+                 let mut view = Pair { left: ref long, right: ref short0 };\n\
+                 let mut i = 0;\n\
+                 while i < 3 do {\n\
+                     let cur = \"step\";\n\
+                     view.right = ref cur;\n\
+                     let _ = view.right.length;\n\
+                     view.right = ref long2;\n\
+                     i = i + 1;\n\
+                 };\n\
+                 view.left\n\
+             }\n\
+             kept.length",
+        ),
+        // 5. Loop with `let mut` updating `p.right` from outer short without contaminating `p.left`.
+        program(
+            PAIR,
+            "let kept = {\n\
+                 let short1 = \"s1\";\n\
+                 let short2 = \"s2\";\n\
+                 let mut p = Pair { left: ref long, right: ref short1 };\n\
+                 let mut i = 0;\n\
+                 while i < 3 do {\n\
+                     p.right = if i == 0 then ref short1 else ref short2;\n\
+                     i = i + 1;\n\
+                 };\n\
+                 p.left\n\
+             }\n\
+             kept.length",
+        ),
+        // 6. Multi-region union `EitherBorrow {r s}` in `let mut` across branches and loops.
+        program(
+            EITHER_BORROW,
+            "let kept = {\n\
+                 let short = \"xy\";\n\
+                 let mut eb = EitherBorrow.Left (ref long);\n\
+                 let mut i = 0;\n\
+                 while i < 2 do {\n\
+                     if i == 1 then eb = EitherBorrow.Right (ref short);\n\
+                     i = i + 1;\n\
+                 };\n\
+                 match eb with\n\
+                 | EitherBorrow.Left s -> s\n\
+                 | _ -> ref long\n\
+             }\n\
+             kept.length",
+        ),
+        // 7. Saturated `ref mut v` calls with region-annotated callees update only the target slot.
+        program(
+            &swap_right,
+            "let kept = {\n\
+                 let short = \"xy\";\n\
+                 let mut p = Pair { left: ref long, right: ref long };\n\
+                 swap_right (ref mut p) (ref short);\n\
+                 p.left\n\
+             }\n\
+             kept.length",
+        ),
+        program(
+            &swap_right,
+            "let kept = {\n\
+                 let short = \"xy\";\n\
+                 let mut p = Pair { left: ref long, right: ref long };\n\
+                 replace_right (ref mut p) (ref short)\n\
+             }\n\
+             kept.length",
+        ),
+        // 8. Nested multi-region field assignment (`Swapped { pair: Pair {b a} }`).
+        program(
+            &swapped,
+            "let long2 = \"long2\"\n\
+             let kept = {\n\
+                 let short = \"xy\";\n\
+                 let mut s = Swapped { pair: Pair { left: ref short, right: ref long } };\n\
+                 s.pair.left = ref long2;\n\
+                 s\n\
+             }\n\
+             kept.pair.left.length + kept.pair.right.length",
+        ),
+        // 9. Shared-region sibling (`Triple`): overwriting `t.c` (sole owner of `s`) frees `short`.
+        program(
+            triple,
+            "let long2 = \"long2\"\n\
+             let kept = {\n\
+                 let short = \"xy\";\n\
+                 let mut t = Triple { a: ref long, b: ref long, c: ref short };\n\
+                 t.c = ref long2;\n\
+                 t\n\
+             }\n\
+             kept.a.length + kept.c.length",
+        ),
+        // 10. `DropPair` restored before block exit is accepted.
+        program(
+            drop_pair,
+            "let long2 = \"long2\"\n\
+             let mut p = DropPair { left: ref long, right: ref long }\n\
+             let short = \"xy\"\n\
+             p.right = ref short\n\
+             p.right = ref long2\n\
+             p.left.length",
+        ),
+    ] {
+        let module =
+            tsuzuri::analyze_current(&source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+            );
+        }
+    }
+
+    // Soundness rejection cases.
+    for (source, code) in [
+        // Returning short-lived `p.right` or whole `p` after `p.right = ref short` -> E1013.
+        (
+            program(
+                PAIR,
+                "let bad = {\n\
+                     let short = \"xy\";\n\
+                     let mut p = Pair { left: ref long, right: ref long };\n\
+                     p.right = ref short;\n\
+                     p.right\n\
+                 }\n\
+                 bad.length",
+            ),
+            "E1013",
+        ),
+        (
+            program(
+                PAIR,
+                "let bad = {\n\
+                     let short = \"xy\";\n\
+                     let mut p = Pair { left: ref long, right: ref long };\n\
+                     p.right = ref short;\n\
+                     p\n\
+                 }\n\
+                 bad.left.length",
+            ),
+            "E1013",
+        ),
+        // Shared-region sibling soundness: overwriting `t.a` MUST NOT drop `t.b`'s `ref short`.
+        (
+            program(
+                triple,
+                "let long2 = \"long2\"\n\
+                 let bad = {\n\
+                     let short = \"xy\";\n\
+                     let mut t = Triple { a: ref short, b: ref short, c: ref long };\n\
+                     t.a = ref long2;\n\
+                     t.a\n\
+                 }\n\
+                 bad.length",
+            ),
+            "E1013",
+        ),
+        // Loop cross-iteration escape: slot swap moves short borrow into `p.left` -> E1013.
+        (
+            program(
+                PAIR,
+                "let bad = {\n\
+                     let short = \"xy\";\n\
+                     let mut p = Pair { left: ref long, right: ref short };\n\
+                     let mut i = 0;\n\
+                     while i < 2 do {\n\
+                         p = Pair { left: p.right, right: p.left };\n\
+                         i = i + 1;\n\
+                     };\n\
+                     p.left\n\
+                 }\n\
+                 bad.length",
+            ),
+            "E1013",
+        ),
+        // Loop body local stored in `p.right` escapes loop iteration -> E1013.
+        (
+            program(
+                PAIR,
+                "let mut p = Pair { left: ref long, right: ref long }\n\
+                 let mut i = 0\n\
+                 while i < 2 do {\n\
+                     let inner = \"loop\";\n\
+                     p.right = ref inner;\n\
+                     i = i + 1;\n\
+                 }\n\
+                 p.left.length",
+            ),
+            "E1013",
+        ),
+        // CRITICAL SOUNDNESS: `Drop` checks union of ALL slots of `p` (`check_drop_order` -> E1013).
+        (
+            program(
+                drop_pair,
+                "let mut p = DropPair { left: ref long, right: ref long }\n\
+                 let short = \"xy\"\n\
+                 p.right = ref short\n\
+                 p.left.length",
+            ),
+            "E1013",
+        ),
+        // CRITICAL SOUNDNESS: `check_exit_drop_order` on `break` checks union of ALL slots -> E1013.
+        (
+            program(
+                drop_pair,
+                "let mut i = 0\n\
+                 while i < 1 do {\n\
+                     let mut p = DropPair { left: ref long, right: ref long };\n\
+                     let short = \"xy\";\n\
+                     p.right = ref short;\n\
+                     if i == 0 then break;\n\
+                     i = i + 1;\n\
+                 }\n\
+                 0",
+            ),
+            "E1013",
+        ),
+        // Callee region violation: writing `ref {r}` into `pair.right` (`{s}`) -> E1013.
+        (
+            format!(
+                "{PAIR}def bad_swap {{r s}} :: ref mut Pair {{r s}} -> ref {{r}} string -> unit\n\
+                 fn bad_swap pair text = pair.right = text\n\
+                 0"
+            ),
+            "E1013",
+        ),
+        // Caller reading short-tainted slot after `swap_right` -> E1013.
+        (
+            program(
+                &swap_right,
+                "let bad = {\n\
+                     let short = \"xy\";\n\
+                     let mut p = Pair { left: ref long, right: ref long };\n\
+                     swap_right (ref mut p) (ref short);\n\
+                     p.right\n\
+                 }\n\
+                 bad.length",
+            ),
+            "E1013",
+        ),
+        // `cellslots` Mutex soundness preserved: storing into `Mutex` on `let mut` collapses slots -> E1013.
+        (
+            program(
+                with_mutex,
+                "let bad = {\n\
+                     let short = \"xy\";\n\
+                     let mut w = WithCell { left: ref long, right: ref long, cell: Mutex.create [ref long] };\n\
+                     Mutex.with_lock (ref w.cell) (\\arr -> Array.write 0 (ref short) arr);\n\
+                     w.right\n\
+                 }\n\
+                 bad.length",
+            ),
+            "E1013",
+        ),
+        // Overlapping live borrow during field assignment -> E1014.
+        (
+            program(
+                PAIR,
+                "let long2 = \"long2\"\n\
+                 let mut p = Pair { left: ref long, right: ref long }\n\
+                 let r = ref p\n\
+                 p.right = ref long2\n\
+                 r.right.length",
+            ),
+            "E1014",
+        ),
+        (
+            format!(
+                "{EXCLUSIVE}\
+                 let mut a = 1\n\
+                 let mut b = 2\n\
+                 let label = \"abc\"\n\
+                 let mut mixed = Mixed {{ value: ref mut a, name: ref label }}\n\
+                 let held = ref mut mixed.value\n\
+                 mixed.value = ref mut b\n\
+                 deref held"
+            ),
+            "E1014",
+        ),
+    ] {
+        match tsuzuri::analyze_current(&source) {
+            Ok(_) => panic!("accepted: {source}"),
+            Err(error) => assert_eq!(error.code, code, "{source}\n{error:?}"),
+        }
+    }
 }
