@@ -7,9 +7,9 @@
 | 優先度 | P1（`File`・`Dir`・`Env.var`・`Process.run` のパス／名前受け渡しで毎回 2〜3 回発生している一時ヒープ確保を通常長パスで 0 回にし、Windows での UTF-16 → UTF-8 → UTF-16 往復変換を解消する） |
 | 規模 | M |
 | 依存 | ([PM32](PM32-utf8string-inline-sso-and-untagged-borrow.md)) |
-| 後続 | [E40](../../_features/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md), [PW31](../PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 後続 | [E40](../../_features/_completed/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md), [PW31](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
 | 関連 | [PM03](PM03-compact-strings.md)・[PM13](PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)・[PM16](PM16-inline-small-string-optimization.md)・[PM23](PM23-single-buffer-whole-file-read.md)・[E08](../../_features/_completed/E08-os-api.md) |
-| 親 | [PW31](../PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 親 | [PW31](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
 | 状態 | done |
 | 起票 | 2026-12-29（`std/File.tz`・`std/Os.tz`・`src/runtime/os.c`・`src/runtime/os-windows.h` のアロケーション監査から起票） |
 | 承認 | 不要（公開仕様・エラー種別・`errno` マッピング・孤立サロゲート／NUL 文字検証・外部 C ABI を一切変えない内部ランタイム最適化） |

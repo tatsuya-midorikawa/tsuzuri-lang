@@ -7,9 +7,9 @@
 | 優先度 | P1（遅延クロージャ `IO<T>` のサンク確保・借用制約・`IO<Result<T, E>>` の 2 層ネストを解消しつつ、関数シグネチャ上で外部入出力の有無を静的に可視化・強制する） |
 | 規模 | L |
 | 依存 | ([A63](A63-must-consume-linear-resource-attributes.md)) |
-| 後続 | [E40](../E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md), [E41](../E41-tooling-doc-api-diff-kg-lsp-for-io-def.md), [PW31](../../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 後続 | [E40](E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md), [E41](E41-tooling-doc-api-diff-kg-lsp-for-io-def.md), [PW31](../../_perfs/_completed/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
 | 関連 | [A19](A19-pure-functions.md)・[A20](A20-effect-attributes.md)・[E15](E15-capabilities-and-audit.md)・[GD38](GD38-implicit-ce-control-only-bind-and-return-bang.md) |
-| 親 | [PW31](../../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 親 | [PW31](../../_perfs/_completed/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
 | 状態 | done |
 | 起票 | 2026-12-29（Rust・Blood・Tsuzuri のエラーハンドリング比較および `IO<Result<T, E>>` サンクコスト監査から起票） |
 | 承認 | 承認済み: D1（文脈修飾子 `io def` / `io fn` と関数型 `io (...)` の構文および 3 段階関数エフェクト階層 `pure <: 通常 <: io`）、D2（`io def` の厳格な呼び出し許可境界と通常 `def` からの呼び出し拒否 `E1029`）、D3（暗黙 `std::Result` / `std::Maybe` 本体における外側期待エラー型の伝播統一） |
@@ -95,8 +95,8 @@
 
 ### 他チケットへの提供インターフェース
 
-- **[E40](../E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md)**: 標準ライブラリの `File`・`Dir`・`Env`・`Process`・`Time`・`Random`・`Net`・`IO` の各公開関数を `io def` として宣言できる基盤を提供する。
-- **[E41](../E41-tooling-doc-api-diff-kg-lsp-for-io-def.md)**: `Function` / `FnScheme` / `Type::Function` 上の `FnPurity`（`Pure` / `Normal` / `Io` の 3 値 enum への拡張）を公開し、`docgen`・`api_diff`・`kg_capture`・`find`・`lsp` から参照可能にする。
+- **[E40](E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md)**: 標準ライブラリの `File`・`Dir`・`Env`・`Process`・`Time`・`Random`・`Net`・`IO` の各公開関数を `io def` として宣言できる基盤を提供する。
+- **[E41](E41-tooling-doc-api-diff-kg-lsp-for-io-def.md)**: `Function` / `FnScheme` / `Type::Function` 上の `FnPurity`（`Pure` / `Normal` / `Io` の 3 値 enum への拡張）を公開し、`docgen`・`api_diff`・`kg_capture`・`find`・`lsp` から参照可能にする。
 
 ## 実装手順
 
@@ -138,7 +138,7 @@
 ## 対象外
 
 - 型構文の記号糖衣（`T?` / `T ! E`）および `let!` での `Result.map_err` 省略（暗黙エラー型拡大）。
-- 標準ライブラリの既存 `IO<Result<...>>` 関数のシグネチャ切り替え（後続の [E40](../E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md) で実施する）。
+- 標準ライブラリの既存 `IO<Result<...>>` 関数のシグネチャ切り替え（後続の [E40](E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md) で実施する）。
 
 ## 決定事項
 

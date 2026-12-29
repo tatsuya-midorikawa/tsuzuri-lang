@@ -87,7 +87,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PW28 | [Wave 28: 言語仕様・設計文書・`explain`・組み込みガイド・リファレンス検査を実装と一致させる（P3 の 15 件の一括実装）](_completed/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) | P3 | XL | GB73, GB83, GB74, GA88, GC06, GC07, GB76, GB81, GC72, GC91, GD13, GB71, GC12, GE11, PR90 | done |
 | PW29 | [Wave 29: Blood `v0.0.22` 横断ベンチマーク比較から導出した性能・省メモリ・単発増分検査の改善（11 件）](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) | P1 | XL | PB55, PB56, PM30, PM31, PM32, PM33, PM34, PR98, PR99, D33, D34 | done（2026-12-28） |
 | PW30 | [Wave 30: Blood・Rust 比較に基づく所有権コントラクト透明化・opt-in 線形リソース・検査付きゼロコピービュー（7 件）](_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) | P1 | XL | PW29, E39, A61, A62, A63, B18, C25, C26 | done（2026-12-29） |
-| PW31 | [Wave 31: 直接実行 `io def`・標準 OS/IO API の共有借用化・OS パス変換スタック小バッファ化（4 件）](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) | P1 | L | PW30, PM35, A64, E40, E41 | todo |
+| PW31 | [Wave 31: 直接実行 `io def`・標準 OS/IO API の共有借用化・OS パス変換スタック小バッファ化（4 件）](_completed/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) | P1 | L | PW30, PM35, A64, E40, E41 | done（2026-12-29） |
 
 ### PX. 計測基盤
 
@@ -243,7 +243,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PM32 | [所有 `utf8string`（`%tz.utf8string`）の 15 バイトインライン SSO と無タグ `ref utf8string` 借用解決](_completed/PM32-utf8string-inline-sso-and-untagged-borrow.md) | P2 | M | – | done |
 | PM33 | [`Array.sort_with` / `sort_by` の最終使用バッファ引き継ぎと単一スクラッチ `sort_*_mut`](_completed/PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md) | P2 | S | (PR77), (GB53) | done |
 | PM34 | [純粋ヒープバッファの最終使用直後早期解放と添字複写 `new [T](n, \i -> src[i])` の `memcpy` 化](_completed/PM34-pure-heap-early-free-and-slice-copy-new-array.md) | P2 | M | – | done |
-| PM35 | [OS パス変換の 512 B スタック小バッファ化と Windows 直接 UTF-16 `WCHAR` 変換による一時ヒープ確保の除去](PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md) | P1 | M | (PM32) | todo |
+| PM35 | [OS パス変換の 512 B スタック小バッファ化と Windows 直接 UTF-16 `WCHAR` 変換による一時ヒープ確保の除去](_completed/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md) | P1 | M | (PM32) | done（2026-12-29、Wave 31） |
 
 ### PB. ビルド速度
 
@@ -338,11 +338,11 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 
 ### 第18フェーズ（Wave 31：直接実行 `io def`・標準 OS/IO API の共有借用化・OS パス変換スタック小バッファ化）の実装方針（2026-12-29）
 
-`IO<Result<T, E>>` の 2 層ネスト・遅延サンク環境確保・`own string` / `own [ubyte]` 伝染・OS 境界でのパス文字列一時ヒープ確保（2〜3 回／呼び出し）を同時に解消する **4 件**（`_perfs/` の `PM35` と、`_features/` の `A64`・`E40`・`E41`）を、Wave 31（[PW31](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md)、[GUIDE D-81](../_features/GUIDE.md#d-81-wave-31直接実行-io-def標準-osio-api-の共有借用化os-パス変換スタック小バッファ化の起票pw31pm35a64e40e41)）として束ねました。
+`IO<Result<T, E>>` の 2 層ネスト・遅延サンク環境確保・`own string` / `own [ubyte]` 伝染・OS 境界でのパス文字列一時ヒープ確保（2〜3 回／呼び出し）を同時に解消する **4 件**（`_perfs/` の `PM35` と、`_features/` の `A64`・`E40`・`E41`）を、Wave 31（[PW31](_completed/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md)、[GUIDE D-81](../_features/GUIDE.md#d-81-wave-31直接実行-io-def標準-osio-api-の共有借用化os-パス変換スタック小バッファ化の起票pw31pm35a64e40e41)）として束ねました。
 
 | Wave | 親 | 子チケット | 承認 |
 | --- | --- | --- | --- |
-| 31. 直接実行 `io def`・標準 OS/IO API の共有借用化・OS パス変換スタック小バッファ化（4 件） | [PW31](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) | [PM35](PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md)・[A64](../_features/A64-direct-style-io-def-and-io-effect-boundaries.md)・[E40](../_features/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md)・[E41](../_features/E41-tooling-doc-api-diff-kg-lsp-for-io-def.md) | `PM35` は承認不要。`A64`・`E40`・`E41` は方針採用済み・個別詳細要確認（D-81） |
+| 31. 直接実行 `io def`・標準 OS/IO API の共有借用化・OS パス変換スタック小バッファ化（4 件） | [PW31](_completed/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) | [PM35](_completed/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md)・[A64](../_features/_completed/A64-direct-style-io-def-and-io-effect-boundaries.md)・[E40](../_features/_completed/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md)・[E41](../_features/_completed/E41-tooling-doc-api-diff-kg-lsp-for-io-def.md) | 承認済み（2026-12-29、D-81） |
 
 - 第 1 段でファイル非重複の `PM35`（C ランタイム）と `A64`（コア言語）を並列実装し、第 2 段で `E40`（標準ライブラリ移行）と `E41`（開発ツール・LSP・VS Code）を並列実装できます。
 
