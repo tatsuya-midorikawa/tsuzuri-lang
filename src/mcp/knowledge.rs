@@ -13,10 +13,21 @@ use crate::kg::manifest::Freshness;
 use crate::kg::query::{self, BriefTarget, Options, QueryError};
 use crate::kg::store::{KgData, KgView, StdSource};
 
-/// The graph of the last call, for its inputs' hash.
+/// The graph (or lazy captured analysis) of the last call, for its inputs' hash.
 pub struct Cached {
     hash: String,
-    view: Arc<KgView>,
+    state: CachedState,
+}
+
+enum CachedState {
+    Ready(Arc<KgView>),
+    Pending(Box<PendingCapture>),
+}
+
+struct PendingCapture {
+    project: crate::driver::Project,
+    module: crate::check::CheckedModule,
+    capture: crate::check::kg_capture::Capture,
 }
 
 const INCOMPLETE: &str = "the project does not type-check, so there are no facts yet; call tz_check and fix the errors first";
@@ -42,27 +53,155 @@ fn view_of(data: KgData) -> Arc<KgView> {
     Arc::new(KgView::new(Some(Arc::new(data)), StdSource::Memory))
 }
 
+/// Whether `backend` already holds a cached or pending in-memory KG for `hash`.
+pub(crate) fn has_cached(backend: &ProjectBackend, hash: &str) -> bool {
+    backend
+        .knowledge
+        .lock()
+        .ok()
+        .is_some_and(|cached| cached.as_ref().is_some_and(|entry| entry.hash == hash))
+}
+
+/// Stores a captured `tz_check` analysis lazily so `tz_check` returns immediately without paying
+/// KG materialization cost, while the first subsequent KG query materializes the graph in memory
+/// without re-analyzing the project.
+pub(crate) fn store_pending(
+    backend: &ProjectBackend,
+    hash: String,
+    project: crate::driver::Project,
+    module: crate::check::CheckedModule,
+    capture: crate::check::kg_capture::Capture,
+) {
+    if let Ok(mut cached) = backend.knowledge.lock() {
+        *cached = Some(Cached {
+            hash,
+            state: CachedState::Pending(Box::new(PendingCapture {
+                project,
+                module,
+                capture,
+            })),
+        });
+    }
+}
+
+/// Returns the cached `KgView` for `hash`, materializing any pending `tz_check` capture on first use.
+fn get_or_materialize_cached(backend: &ProjectBackend, hash: &str) -> Option<Arc<KgView>> {
+    let pending = {
+        let mut guard = backend.knowledge.lock().ok()?;
+        let entry = guard.as_ref()?;
+        if entry.hash != hash {
+            return None;
+        }
+        if let CachedState::Ready(view) = &entry.state {
+            return Some(Arc::clone(view));
+        }
+        match guard.take()?.state {
+            CachedState::Pending(pending) => pending,
+            CachedState::Ready(view) => {
+                *guard = Some(Cached {
+                    hash: hash.to_owned(),
+                    state: CachedState::Ready(Arc::clone(&view)),
+                });
+                return Some(view);
+            }
+        }
+    };
+    let data = crate::kg::build::memory_from_checked(
+        &pending.project,
+        hash,
+        &pending.module,
+        pending.capture,
+    )
+    .ok()?;
+    let view = view_of(data);
+    let warm = Arc::clone(&view);
+    if let Ok(mut guard) = backend.knowledge.lock() {
+        *guard = Some(Cached {
+            hash: hash.to_owned(),
+            state: CachedState::Ready(Arc::clone(&view)),
+        });
+    }
+    let _ = std::thread::Builder::new()
+        .name("tsuzuri-mcp-prewarm-view".into())
+        .stack_size(crate::parallel::WORKER_STACK_BYTES)
+        .spawn(move || crate::kg::find::prewarm_view(&warm));
+    Some(view)
+}
+
+/// Read-only startup warm-up: loads the project's knowledge graph from disk when it is already
+/// fresh and pre-builds its lookup indices (`ViewFindIndex` and `ResolveIndex`), without running
+/// type-checking or touching `analyses`.
+pub(crate) fn prewarm_project(backend: &ProjectBackend) {
+    let started_at = std::time::SystemTime::now();
+    let Ok(project) = crate::driver::Project::load_for_tests(&backend.root) else {
+        return;
+    };
+    let hash = crate::kg::input::hex(&crate::kg::input::source_hash(&project));
+    super::cache::record_tree_hash(backend, &project, &hash, started_at);
+    if has_cached(backend, &hash) {
+        return;
+    }
+    let Ok(stamp) = crate::kg::build::current_stamp() else {
+        return;
+    };
+    if !matches!(
+        crate::kg::manifest::inspect(&backend.kg_dir, &hash, &stamp),
+        Freshness::Fresh
+    ) {
+        return;
+    }
+    let Ok(data) = KgData::open_fresh(&backend.kg_dir, &hash, &stamp) else {
+        return;
+    };
+    if data.read_all().is_err() {
+        return;
+    }
+    let view = view_of(data);
+    crate::kg::find::prewarm_view(&view);
+    if let Ok(mut cached) = backend.knowledge.lock()
+        && cached.is_none()
+    {
+        *cached = Some(Cached {
+            hash,
+            state: CachedState::Ready(view),
+        });
+    }
+}
+
 /// The project's graph: the one on disk when it is fresh, else one built in memory. A graph on
 /// disk is read whole and checked against its manifest at once (`KgData::read_all`: plain paths
 /// below the graph's directory, every file with its SHA-256), and the manifest of what was read
 /// must be fresh (`KgData::open_fresh`), so that what the server keeps does not depend on the
 /// directory later; one that does not pass is built in memory instead.
 pub(crate) fn view(backend: &ProjectBackend) -> Result<Arc<KgView>, ToolError> {
+    if let Some(hash) = backend
+        .verified_hash
+        .lock()
+        .ok()
+        .and_then(|mut verified| verified.take())
+        && let Some(view) = get_or_materialize_cached(backend, &hash)
+    {
+        backend.note_inputs(hash);
+        return Ok(view);
+    }
     opened(backend).map(|(view, _)| view)
 }
 
 /// The project's graph (as `view`) and the project as it was loaded for it.
 fn opened(backend: &ProjectBackend) -> Result<(Arc<KgView>, crate::driver::Project), ToolError> {
     let root = &backend.root;
-    let project =
-        crate::driver::Project::load_for_tests(root).map_err(|error| load_error(root, &error))?;
-    let hash = crate::kg::input::hex(&crate::kg::input::source_hash(&project));
+    let (project, hash) = match backend.preloaded.lock().ok().and_then(|mut p| p.take()) {
+        Some(preloaded) => preloaded,
+        None => {
+            let project = crate::driver::Project::load_for_tests(root)
+                .map_err(|error| load_error(root, &error))?;
+            let hash = crate::kg::input::hex(&crate::kg::input::source_hash(&project));
+            (project, hash)
+        }
+    };
     backend.note_inputs(hash.clone());
-    if let Ok(cached) = backend.knowledge.lock()
-        && let Some(cached) = cached.as_ref()
-        && cached.hash == hash
-    {
-        return Ok((Arc::clone(&cached.view), project));
+    if let Some(view) = get_or_materialize_cached(backend, &hash) {
+        return Ok((view, project));
     }
     let stamp =
         crate::kg::build::current_stamp().map_err(|error| ToolError(error.message.clone()))?;
@@ -78,7 +217,7 @@ fn opened(backend: &ProjectBackend) -> Result<(Arc<KgView>, crate::driver::Proje
     if let Ok(mut cached) = backend.knowledge.lock() {
         *cached = Some(Cached {
             hash,
-            view: Arc::clone(&view),
+            state: CachedState::Ready(Arc::clone(&view)),
         });
     }
     Ok((view, project))
@@ -226,16 +365,22 @@ pub(crate) fn symbol(
     let view = view(backend)?;
     let id = text_argument(request, "id").unwrap_or_default();
     let output = query::show(&view, id, &Options::default()).map_err(id_error)?;
-    let full = query::show(
-        &view,
-        id,
-        &Options {
-            budget: Some(usize::MAX),
-            ..Options::default()
-        },
-    )
-    .map_err(id_error)?;
-    let text_cut = output.text != full.text;
+    let text_cut = if output.text.chars().count() + 128 >= query::SHOW_BUDGET
+        || output.text.contains('\u{2026}')
+    {
+        let full = query::show(
+            &view,
+            id,
+            &Options {
+                budget: Some(usize::MAX),
+                ..Options::default()
+            },
+        )
+        .map_err(id_error)?;
+        output.text != full.text
+    } else {
+        false
+    };
     let row = first_row(&output);
     let ids = |key: &str, limit: usize| -> (Vec<Value>, bool) {
         let mut seen = BTreeSet::new();
@@ -252,13 +397,15 @@ pub(crate) fn symbol(
     };
     let (callees, callees_cut) = ids("callees", 50);
     let (tests, tests_cut) = ids("tests", 20);
-    let resolved = query::resolve_one(&view, id, false).map_err(id_error)?;
     let symbol = match &row["symbol"] {
-        Value::Null => json!({
-            "id": resolved,
-            "kind": "external",
-            "name": resolved.rsplit('.').next().unwrap_or(&resolved),
-        }),
+        Value::Null => {
+            let resolved = query::resolve_one(&view, id, false).map_err(id_error)?;
+            json!({
+                "id": resolved,
+                "kind": "external",
+                "name": resolved.rsplit('.').next().unwrap_or(&resolved),
+            })
+        }
         symbol => symbol.clone(),
     };
     let callers = row["callers"].as_array().map_or(0, Vec::len);
@@ -291,17 +438,30 @@ pub(crate) fn brief(
         depth: 1,
     };
     let output = query::brief(&view, &target, &options).map_err(id_error)?;
-    let full = query::brief(
-        &view,
-        &target,
-        &Options {
-            budget: Some(usize::MAX),
-            depth: 1,
-        },
-    )
-    .map_err(id_error)?;
-    let truncated = output.text != full.text;
     let row = first_row(&output);
+    let effective_budget = options
+        .budget
+        .unwrap_or_else(|| match row["level"].as_str() {
+            Some("L0") => crate::kg::brief::L0_LIMIT,
+            Some("L1") => crate::kg::brief::L1_LIMIT,
+            _ => crate::kg::brief::L2_LIMIT,
+        });
+    let truncated = if output.text.chars().count() + 128 >= effective_budget
+        || output.text.contains('\u{2026}')
+    {
+        let full = query::brief(
+            &view,
+            &target,
+            &Options {
+                budget: Some(usize::MAX),
+                depth: 1,
+            },
+        )
+        .map_err(id_error)?;
+        output.text != full.text
+    } else {
+        false
+    };
     Ok(ToolOutput {
         text: output.text,
         structured: json!({

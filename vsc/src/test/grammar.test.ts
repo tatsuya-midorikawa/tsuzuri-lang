@@ -208,8 +208,8 @@ test('TextMate grammar covers all compiler attributes, SIMD types, extern forms,
 			return token.scopes;
 		};
 		for (const attr of [
-			'@alias', '@bits', '@c_layout', '@cfg', '@checked', '@cold', '@count', '@cpu',
-			'@ensures', '@inline', '@json', '@last_error', '@link', '@literal',
+			'@alias', '@bits', '@c_layout', '@cfg', '@checked', '@cold', '@consumes', '@count', '@cpu',
+			'@ensures', '@inline', '@json', '@last_error', '@link', '@literal', '@must_consume', '@newtype',
 			'@no_alloc', '@no_copy', '@no_trap', '@old', '@packed', '@requires',
 			'@returns_not_retained', '@returns_retained', '@soa', '@terminates', '@trusted', '@weak',
 		]) {

@@ -497,10 +497,10 @@ async function listExpectedStdlibCompletionKeys(stdDir) {
     const lines = source.split(/\r?\n/);
     for (const line of lines) {
       if (name.endsWith('.tt')) {
-        const match = /^[ \t]+(?:(?:pure|const)\s+)?def\s+([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::/.exec(line);
+        const match = /^[ \t]+(?:(?:pure|const|io)\s+)*def\s+([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::/.exec(line);
         if (match && !match[1].startsWith('__')) keys.add(`${module}.${match[1]}`);
       } else {
-        const match = /^(?:(?:export|pure|const)\s+)*def\s+(?:rec\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::/.exec(line);
+        const match = /^(?:(?:export|pure|const|io)\s+)*def\s+(?:rec\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::/.exec(line);
         if (match && !match[1].startsWith('__')) keys.add(`${module}.${match[1]}`);
       }
     }

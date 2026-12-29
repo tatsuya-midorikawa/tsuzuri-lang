@@ -312,6 +312,21 @@ impl<W: Write> Session<W> {
         };
         self.version = Version::parse(requested).unwrap_or(Version::V2025_06_18);
         self.phase = Phase::Negotiated;
+        let caps = self.backend.capabilities();
+        let _ = std::thread::Builder::new()
+            .name("tsuzuri-mcp-prewarm-guide".into())
+            .stack_size(crate::parallel::WORKER_STACK_BYTES)
+            .spawn(crate::guide_std::prewarm);
+        if caps.kg || caps.find {
+            let backend = Arc::clone(&self.backend);
+            let _ = std::thread::Builder::new()
+                .name("tsuzuri-mcp-prewarm-std".into())
+                .stack_size(crate::parallel::WORKER_STACK_BYTES)
+                .spawn(move || {
+                    crate::kg::find::prewarm_std();
+                    backend.prewarm();
+                });
+        }
         let mut server = json!({"name": "tsuzuri", "version": env!("CARGO_PKG_VERSION")});
         if self.version.titles() {
             server["title"] = json!("Tsuzuri compiler");

@@ -40,8 +40,8 @@ export async function workspaceCompilerVersion(repo = repository) {
 
 export async function extractStdlibCompletions(stdDir = path.join(repository, 'std')) {
   const completions = new Map();
-  const topLevel = /^(?:(?:export|pure|const)\s+)*def\s+(?:rec\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::\s*([^\r\n]+)/gm;
-  const classMethod = /^[ \t]+(?:(?:pure|const)\s+)?def\s+([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::\s*([^\r\n]+)/gm;
+  const topLevel = /^(?:(?:export|pure|const|io)\s+)*def\s+(?:rec\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::\s*([^\r\n]+)/gm;
+  const classMethod = /^[ \t]+(?:(?:pure|const|io)\s+)*def\s+([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::\s*([^\r\n]+)/gm;
   for (const name of (await readdir(stdDir)).sort()) {
     if (!/\.(tz|tc|tt)$/.test(name)) { continue; }
     const source = await readFile(path.join(stdDir, name), 'utf8');

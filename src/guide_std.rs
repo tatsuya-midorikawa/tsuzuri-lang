@@ -46,6 +46,11 @@ fn index() -> &'static [ModuleIndex] {
     INDEX.get_or_init(|| with_edition(&collect(), Edition::LATEST))
 }
 
+/// Pre-warms the standard library guide index so MCP `tz_guide` queries do not pay initial parse cost.
+pub(crate) fn prewarm() {
+    let _ = index();
+}
+
 /// `base` with the entry points of `check::BORROWING_APIS`: the owning name
 /// (`Vec.push_owned`) keeps the legacy signature of the plain one, and the plain name
 /// (`Vec.push`) takes the signature of the borrowing one (`Vec.push_mut`).

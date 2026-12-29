@@ -938,6 +938,43 @@ pub enum Unbuilt {
     Failure(Diagnostic),
 }
 
+/// The graph of an already-checked `project` built in memory and written nowhere.
+pub(crate) fn memory_from_checked(
+    project: &Project,
+    hash: &str,
+    module: &CheckedModule,
+    capture: Capture,
+) -> Result<KgData, Diagnostic> {
+    let warnings = DiagnosticSet::from_diagnostics(module.warnings.iter().cloned(), 0);
+    let (files, _) = files_of(
+        hash,
+        project,
+        Analysis::Checked {
+            module,
+            view: View::Capture(Box::new(capture)),
+            warnings: &warnings,
+        },
+    )?;
+    let manifest = files
+        .get(MANIFEST)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(|text| Manifest::parse(text).ok())
+        .ok_or_else(|| {
+            Diagnostic::of(
+                DiagnosticKind::IoFailure,
+                "cannot read the KG that was built in memory",
+                Span::default(),
+            )
+        })?;
+    KgData::from_parts(&manifest, &files).map_err(|reason| {
+        Diagnostic::of(
+            DiagnosticKind::IoFailure,
+            format!("cannot read the KG that was built in memory: {reason}"),
+            Span::default(),
+        )
+    })
+}
+
 /// The graph of `project` built in memory and written nowhere, without the frontend cache: for the
 /// readers that must not write (`tsuzuri mcp`, G29 D6).
 pub fn memory(project: &Project) -> Result<KgData, Unbuilt> {
@@ -951,35 +988,7 @@ pub fn memory(project: &Project) -> Result<KgData, Unbuilt> {
             crate::check::contracts::ContractMode::Check,
         )
         .map_err(Unbuilt::Errors)?;
-    let warnings = DiagnosticSet::from_diagnostics(module.warnings.iter().cloned(), 0);
-    let (files, _) = files_of(
-        &hash,
-        project,
-        Analysis::Checked {
-            module: &module,
-            view: View::Capture(Box::new(capture)),
-            warnings: &warnings,
-        },
-    )
-    .map_err(Unbuilt::Failure)?;
-    let manifest = files
-        .get(MANIFEST)
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .and_then(|text| Manifest::parse(text).ok())
-        .ok_or_else(|| {
-            Unbuilt::Failure(Diagnostic::of(
-                DiagnosticKind::IoFailure,
-                "cannot read the KG that was built in memory",
-                Span::default(),
-            ))
-        })?;
-    KgData::from_parts(&manifest, &files).map_err(|reason| {
-        Unbuilt::Failure(Diagnostic::of(
-            DiagnosticKind::IoFailure,
-            format!("cannot read the KG that was built in memory: {reason}"),
-            Span::default(),
-        ))
-    })
+    memory_from_checked(project, &hash, &module, capture).map_err(Unbuilt::Failure)
 }
 
 /// Builds the files of the graph of `analysis` and publishes them at `target`.

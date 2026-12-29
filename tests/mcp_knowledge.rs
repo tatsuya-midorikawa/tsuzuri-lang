@@ -1178,3 +1178,58 @@ fn gc53_mcp_text_follows_declared_limits_and_reports_truncation() {
         "{desc}"
     );
 }
+
+#[test]
+fn tz_check_shares_in_memory_kg_and_reuses_std_across_edits_without_writing() {
+    let root = root_with("tests/fixtures/kg_shop");
+    let before = snapshot(&root);
+    let backend = backend(&root);
+
+    let check1 = call(&backend, "tz_check", json!({})).unwrap();
+    assert_eq!(check1.structured["ok"], true);
+    assert_eq!(backend.analysis_count(), 1);
+
+    let sym1 = call(&backend, "tz_symbol", json!({"id": "total"})).unwrap();
+    assert!(sym1.text.contains("total"), "{}", sym1.text);
+    let find1 = call(&backend, "tz_find", json!({"query": "ref [i64] -> i64"})).unwrap();
+    assert!(find1.text.contains("Array."), "{}", find1.text);
+    // Neither tz_symbol nor tz_find triggered a second project analysis.
+    assert_eq!(backend.analysis_count(), 1);
+    assert_eq!(snapshot(&root), before);
+
+    // Edit one source file and verify tz_check + tz_find re-analyzes the project once and
+    // still writes nothing while reusing the shared read-only std KG.
+    let main = root.join("Main.tz");
+    let text = std::fs::read_to_string(&main).unwrap();
+    std::fs::write(&main, format!("{text}\n// post-edit check\n")).unwrap();
+    let after_edit = snapshot(&root);
+
+    let check2 = call(&backend, "tz_check", json!({})).unwrap();
+    assert_eq!(check2.structured["ok"], true);
+    assert_eq!(backend.analysis_count(), 2);
+
+    let find2 = call(&backend, "tz_find", json!({"query": "ref [i64] -> i64"})).unwrap();
+    assert_eq!(find2.text, find1.text);
+    assert_eq!(backend.analysis_count(), 2);
+    assert_eq!(snapshot(&root), after_edit);
+}
+
+#[test]
+fn tz_check_handles_library_package_without_main_tz() {
+    let dir = tsuzuri::driver::TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+    let root = tsuzuri::mcp::project_root(&dir.path).unwrap();
+    std::fs::write(
+        root.join("Tsuzuri.toml"),
+        "[package]\nname = \"mylib\"\nversion = \"0.1.0\"\nnamespace = \"MyLib\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Calc.tz"),
+        "namespace MyLib\n\nexport def add :: i64 -> i64 -> i64 = \\a b -> a + b\n",
+    )
+    .unwrap();
+    let backend = backend(&root);
+    let checked = call(&backend, "tz_check", json!({})).unwrap();
+    assert_eq!(checked.structured["ok"], true, "{}", checked.text);
+    assert_eq!(checked.structured["errors"], 0);
+}

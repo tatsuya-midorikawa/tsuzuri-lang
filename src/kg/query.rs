@@ -4,6 +4,7 @@
 //! line, items dropped from the end under `--budget`); JSON is one object per line.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
 use super::algo;
 use super::brief::{self, Card, ELLIPSIS, clip, doc_line, first_line, norm, plural};
@@ -159,66 +160,179 @@ fn is_internal_builtin(id: &str) -> bool {
     leaf.starts_with("__")
 }
 
+/// One exact-lookup map paired with pre-lowercased `(key, key_lower, id)` entries.
+#[derive(Debug)]
+struct ResolveTable {
+    exact: BTreeMap<String, String>,
+    entries: Vec<(String, String, String)>,
+}
+
+impl ResolveTable {
+    fn from_map(exact: BTreeMap<String, String>) -> Self {
+        let entries = entries_of(&exact);
+        Self { exact, entries }
+    }
+}
+
+/// Cached symbol-resolution tables for one immutable `KgData`.
+#[derive(Debug)]
+pub(crate) struct ResolveIndex {
+    all: ResolveTable,
+    modules: ResolveTable,
+    std_public: OnceLock<ResolveTable>,
+}
+
+impl ResolveIndex {
+    fn of(data: &KgData) -> Self {
+        Self {
+            all: ResolveTable::from_map(universe(data, false)),
+            modules: ResolveTable::from_map(universe(data, true)),
+            std_public: OnceLock::new(),
+        }
+    }
+
+    fn std_public(&self, std: &KgData) -> &ResolveTable {
+        self.std_public.get_or_init(|| {
+            let mut map = BTreeMap::new();
+            for node in &std.nodes {
+                map.insert(node.id.clone(), node.id.clone());
+            }
+            for edge in std.edges() {
+                if edge.rel == "calls" && !is_internal_builtin(&edge.to) {
+                    map.entry(edge.to.clone())
+                        .or_insert_with(|| edge.to.clone());
+                }
+            }
+            ResolveTable::from_map(map)
+        })
+    }
+}
+
+fn entries_of(map: &BTreeMap<String, String>) -> Vec<(String, String, String)> {
+    map.iter()
+        .map(|(key, id)| (key.clone(), key.to_lowercase(), id.clone()))
+        .collect()
+}
+
+fn resolve_index(data: &KgData) -> Arc<ResolveIndex> {
+    Arc::clone(
+        data.resolve_index
+            .get_or_init(|| Arc::new(ResolveIndex::of(data))),
+    )
+}
+
+/// Pre-warms the cached symbol-resolution index for the immutable standard library graph.
+pub(crate) fn prewarm_std_resolve(std: &KgData) {
+    let idx = resolve_index(std);
+    let _ = idx.std_public(std);
+}
+
+/// Pre-warms the cached symbol-resolution index for one project graph.
+pub(crate) fn prewarm_project_resolve(project: &KgData) {
+    let _ = resolve_index(project);
+}
+
+/// Resolves `text` against pre-indexed `(key, key_lower, id)` candidates without per-candidate
+/// string allocations. Returns `None` when none of the 6 stages matched.
+fn resolve_stages(
+    exact: &BTreeMap<String, String>,
+    entries: &[(String, String, String)],
+    text: &str,
+) -> Option<Resolution> {
+    if let Some(id) = exact.get(text) {
+        return Some(Resolution::One(id.clone()));
+    }
+    let colon = format!("::{text}");
+    let dot = format!(".{text}");
+    let low = text.to_lowercase();
+    let low_colon = format!("::{low}");
+    let low_dot = format!(".{low}");
+    for stage in 0..5 {
+        let mut found: BTreeSet<&str> = BTreeSet::new();
+        for (key, key_low, id) in entries {
+            let matched = match stage {
+                0 => key.ends_with(&colon) || key.ends_with(&dot),
+                1 => key_low == &low,
+                2 => key_low.ends_with(&low_colon) || key_low.ends_with(&low_dot),
+                3 => key.starts_with(text),
+                _ => key_low.starts_with(&low),
+            };
+            if matched {
+                found.insert(id.as_str());
+            }
+        }
+        match found.len() {
+            0 => continue,
+            1 => {
+                return Some(Resolution::One(
+                    found.into_iter().next().unwrap().to_owned(),
+                ));
+            }
+            _ => {
+                return Some(Resolution::Many(
+                    found.into_iter().map(str::to_owned).collect(),
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// Resolves `text` to one ID (G28 §2): an exact ID, then a unique suffix after `::` or `.`, then
 /// the same ignoring case, then a unique prefix. Several matches at the first stage that has any
 /// are ambiguous; none at all is unknown, with suggestions.
 pub fn resolve(view: &KgView, text: &str, modules: bool) -> Resolution {
-    let mut candidates = view
-        .project()
-        .map(|data| universe(data, modules))
-        .unwrap_or_default();
-    let found = resolve_in(&candidates, text);
-    if !matches!(found, Resolution::Unknown(_)) || modules {
-        return found;
+    if let Some(project) = view.project() {
+        if !modules && project.index.number(text).is_some() {
+            return Resolution::One(text.to_owned());
+        }
+        if modules && project.node(text).is_some_and(|n| n.kind == "module") {
+            return Resolution::One(text.to_owned());
+        }
+    }
+    let project_idx = view.project().map(resolve_index);
+    if let Some(idx) = &project_idx {
+        let table = if modules { &idx.modules } else { &idx.all };
+        if let Some(found) = resolve_stages(&table.exact, &table.entries, text) {
+            return found;
+        }
+    }
+    if modules {
+        let ids: Vec<&str> = project_idx
+            .as_ref()
+            .map(|idx| idx.modules.exact.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        return Resolution::Unknown(super::suggest::suggestions(&ids, text));
     }
     // An ID of the standard library, when the view has its graph: declared std nodes and public
     // builtin call targets referenced by std (excluding internal `__*` compiler primitives).
+    // Because the project matched 0 items in all 6 stages above, any match in `std_public` is
+    // identical to matching in `project ∪ std_public`.
     if let Some(std) = view.std() {
-        let before = candidates.len();
-        for node in &std.nodes {
-            candidates.insert(node.id.clone(), node.id.clone());
+        let std_idx = resolve_index(std);
+        let std_table = std_idx.std_public(std);
+        if let Some(found) = resolve_stages(&std_table.exact, &std_table.entries, text) {
+            return found;
         }
-        for edge in std.edges() {
-            if edge.rel == "calls" && !is_internal_builtin(&edge.to) {
-                candidates
-                    .entry(edge.to.clone())
-                    .or_insert_with(|| edge.to.clone());
-            }
+        let mut merged: BTreeSet<&str> = BTreeSet::new();
+        if let Some(idx) = &project_idx {
+            merged.extend(idx.all.exact.keys().map(String::as_str));
         }
-        if candidates.len() > before {
-            return resolve_in(&candidates, text);
-        }
+        merged.extend(std_table.exact.keys().map(String::as_str));
+        let ids: Vec<&str> = merged.into_iter().collect();
+        return Resolution::Unknown(super::suggest::suggestions(&ids, text));
     }
-    found
+    let ids: Vec<&str> = project_idx
+        .as_ref()
+        .map(|idx| idx.all.exact.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    Resolution::Unknown(super::suggest::suggestions(&ids, text))
 }
 
 pub(crate) fn resolve_in(candidates: &BTreeMap<String, String>, text: &str) -> Resolution {
-    if let Some(id) = candidates.get(text) {
-        return Resolution::One(id.clone());
-    }
-    let low = text.to_lowercase();
-    let suffix = |id: &str, part: &str| {
-        id.ends_with(&format!("::{part}")) || id.ends_with(&format!(".{part}"))
-    };
-    type Stage<'a> = Box<dyn Fn(&str) -> bool + 'a>;
-    let stages: [Stage<'_>; 5] = [
-        Box::new(|id| suffix(id, text)),
-        Box::new(|id| id.to_lowercase() == low),
-        Box::new(|id| suffix(&id.to_lowercase(), &low)),
-        Box::new(|id| id.starts_with(text)),
-        Box::new(|id| id.to_lowercase().starts_with(&low)),
-    ];
-    for stage in stages {
-        let found: BTreeSet<&String> = candidates
-            .iter()
-            .filter(|(key, _)| stage(key))
-            .map(|(_, id)| id)
-            .collect();
-        match found.len() {
-            0 => continue,
-            1 => return Resolution::One(found.into_iter().next().unwrap().clone()),
-            _ => return Resolution::Many(found.into_iter().cloned().collect()),
-        }
+    let entries = entries_of(candidates);
+    if let Some(found) = resolve_stages(candidates, &entries, text) {
+        return found;
     }
     let ids: Vec<&str> = candidates.keys().map(String::as_str).collect();
     Resolution::Unknown(super::suggest::suggestions(&ids, text))

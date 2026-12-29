@@ -199,6 +199,7 @@ async function host() {
 		vscode,
 		'vscode-languageclient/node': { LanguageClient },
 		'./core': core,
+		'./ai': { registerAi: () => ({ warm() {}, stop() {}, reroot() {}, restart() {}, dispose() {} }) },
 		'./editor': { registerEditor() {} },
 		'./toolchain': toolchain,
 		'./workflow': {
