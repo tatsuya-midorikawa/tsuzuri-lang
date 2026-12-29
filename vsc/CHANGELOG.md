@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026.1230.1 - 2026-12-30
+
+- Bundled compiler: `2026.12.30+stable.1`.
+
+- Add native VS Code AI agent integration and accelerate resident AI/MCP workflows by >100× (194.6× measured across 20 mixed queries on a 30-module release workspace: 1105.96 ms via CLI vs. 5.68 ms via resident `tsuzuri mcp`):
+  - Automatically register the bundled `tsuzuri mcp` server via VS Code's `mcpServerDefinitionProviders` API (`Tsuzuri MCP`), expose 9 built-in read-only Language Model Tools (`tsuzuri_check`, `tsuzuri_guide`, `tsuzuri_explain`, `tsuzuri_symbol`, `tsuzuri_brief`, `tsuzuri_search`, `tsuzuri_callers`, `tsuzuri_find`, `tsuzuri_fix_plan`) over a pooled resident `tsuzuri mcp` session per workspace root, and add **Tsuzuri: Configure AI Agents** to configure `.vscode/mcp.json` and refresh `AGENTS.md` / `llms.txt`.
+  - Prewarm knowledge-graph views, share verified read-only `std` KG handles, cache workspace tree hashes with stat stamps, and optimize `tsuzuri mcp` (`tz_check`, `tz_find`, `tz_symbol`, `tz_guide`) alongside warm/incremental `tsuzuri check`.
+- Modernize the Marketplace documentation (`vsc/README.md`), `vsc/Development.md`, and all 7 2× Retina screenshots for current Tsuzuri syntax (`def main :: unit -> i32`, `IO.puts`, `io def`), AI/MCP tooling, and CodeLLDB `--debug-map` debugging.
+- Refresh the bundled compiler, standard library, completions, and offline handbook with changes since `2026.1222.1` (PW12–PW31):
+  - Direct-style `io def` and `io (A -> B)` function types with shared-borrow OS/IO APIs and implicit `Result`/`Maybe` propagation (`A64`, `E40`, `E41`), restoring 111 `io def` standard-library completions (1,976 total) and adding the `iodef` snippet.
+  - Opt-in linear resource checking (`@must_consume`, `@consumes`), `@newtype` highlighting, computation `Dispose` protocol, multi-arg `Owned.function`, `Array.replace_in` / `try_replace_in`, sealed `PlainBytes` and `BumpArena.alloc_records`, interprocedural borrow traces (`--warn stack-escape`), per-region local tracking, and `api-diff --effective` ownership contract diffs (`A61`–`A63`, `B18`, `C25`–`C26`, `E39`).
+  - Performance and reliability improvements across `std/Regex` SIMD Teddy/DFA (`D34`), `utf8string` 15-byte SSO (`PM32`), stack path transcoding (`PM35`), `tzroutine` batch spawn (`PR99`), comprehension/sort/slice fusion (`PM30`–`PM34`, `PR98`, `D33`), incremental check/KG persistence (`PB55`–`PB56`), and frontend/backend/LSP/MCP/stdlib fixes (PW12–PW29).
+
 ## 2026.1222.1 - 2026-12-22
 
 - Bundled compiler: `2026.12.22+stable.1`.
