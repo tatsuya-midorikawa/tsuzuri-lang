@@ -2254,7 +2254,7 @@ fn inferred_effects(module: &crate::check::CheckedModule) -> BTreeMap<(usize, us
         .collect()
 }
 
-/// The declared name in a function's hover detail, `[@attribute ]... [const |pure ]def Name.f :: ...`.
+/// The declared name in a function's hover detail, `[@attribute ]... [const |pure |io ]def Name.f :: ...`.
 fn hovered_function(detail: &str) -> Option<&str> {
     let start = detail.find("def ")? + 4;
     let rest = &detail[start..];
@@ -3566,7 +3566,11 @@ fn completion(view: Option<&View<'_>>, text: &str, offset: usize) -> Value {
         for (root, full) in modules.children(view.source, "") {
             items.add(2, &root, 9, &module_detail(modules, &full), None);
         }
-        for keyword in KEYWORDS.iter().chain(&CONTEXTUAL_KEYWORDS) {
+        for keyword in KEYWORDS
+            .iter()
+            .chain(&CONTEXTUAL_KEYWORDS)
+            .chain(["io"].iter())
+        {
             items.add(3, keyword, 14, "keyword", None);
         }
     }

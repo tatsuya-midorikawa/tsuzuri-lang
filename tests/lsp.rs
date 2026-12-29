@@ -6904,3 +6904,90 @@ def main :: unit -> i32 = \\() ->
         }
     }
 }
+
+#[test]
+fn e41_lsp_hover_completion_rename_and_semantic_tokens_support_io_def() {
+    use serde_json::json;
+    let traits = "\
+class Loader<'a> {
+    io def fetch :: ref 'a -> Result<i64, Os.Error>
+}
+";
+    let main_src = "\
+record Store { n: i64 }
+instance Traits.Loader<Store> {
+    io fn fetch s = Ok s.n
+}
+io def load :: string -> Result<i64, Os.Error> = \\_ -> Ok 1
+io def apply :: io (string -> Result<i64, Os.Error>) -> own string -> Result<i64, Os.Error> = \\cb path -> cb path
+def main :: unit -> i32 = \\() ->
+    let value = 1
+    value as i32
+";
+    let responses = scripted(
+        &[("Traits.tt", traits), ("Main.tz", main_src)],
+        "utf-16",
+        |uri| {
+            let traits_uri = uri("Traits.tt");
+            let main = uri("Main.tz");
+            vec![
+                json!({"id": 1, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(main_src, "load ::", "utf-16")}}),
+                json!({"id": 2, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(main_src, "apply ::", "utf-16")}}),
+                json!({"id": 3, "method": "textDocument/hover", "params": {"textDocument": {"uri": traits_uri}, "position": position(traits, "fetch ::", "utf-16")}}),
+                json!({"id": 4, "method": "textDocument/hover", "params": {"textDocument": {"uri": main}, "position": position(main_src, "fetch s =", "utf-16")}}),
+                json!({"id": 5, "method": "textDocument/completion", "params": {"textDocument": {"uri": main}, "position": position(main_src, "value as", "utf-16")}}),
+                json!({"id": 6, "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": main}}}),
+                rename_request(7, &main, main_src, "value =", "io"),
+            ]
+        },
+    );
+    let hover = |idx: usize| -> String {
+        responses[idx]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing hover at {idx}: {:?}", responses[idx]))
+            .to_owned()
+    };
+    let h_load = hover(0);
+    assert!(
+        h_load.contains("io def Main.load :: string -> Result<i64, Os.Error>"),
+        "{h_load}"
+    );
+    let h_apply = hover(1);
+    assert!(
+        h_apply.contains(
+            "io def Main.apply :: io (string -> Result<i64, Os.Error>) -> own string -> Result<i64, Os.Error>"
+        ),
+        "{h_apply}"
+    );
+    let h_class_method = hover(2);
+    assert!(
+        h_class_method.contains("io def Traits.Loader.fetch"),
+        "{h_class_method}"
+    );
+    let h_inst_method = hover(3);
+    assert!(h_inst_method.contains("io fn fetch :: "), "{h_inst_method}");
+
+    // Completion offers `io` as a keyword, while renaming a variable to `io` remains allowed.
+    let completion_labels: Vec<&str> = responses[4]["result"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert!(
+        completion_labels.contains(&"io"),
+        "expected 'io' completion: {completion_labels:?}"
+    );
+    assert!(
+        !responses[5]["result"]["data"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "expected semantic tokens for io def file"
+    );
+    assert!(
+        responses[6]["result"]["changes"].is_object(),
+        "expected rename to contextual identifier 'io' to succeed: {:?}",
+        responses[6]
+    );
+}

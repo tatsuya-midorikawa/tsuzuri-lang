@@ -173,8 +173,28 @@ pub(crate) fn type_text(ty: &TypeExpr) -> String {
         ),
         TypeExprKind::Own(inner) => format!("own {}", type_text(inner)),
         TypeExprKind::Mut(inner) => format!("mut {}", type_text(inner)),
-        TypeExprKind::Pure(inner) => format!("pure ({})", type_text(inner)),
-        TypeExprKind::Io(inner) => format!("io ({})", type_text(inner)),
+        TypeExprKind::Pure(inner) => {
+            let text = type_text(inner);
+            let inner = match &inner.kind {
+                TypeExprKind::Function(..) | TypeExprKind::Quantified(..) => text
+                    .strip_prefix('(')
+                    .and_then(|s| s.strip_suffix(')'))
+                    .unwrap_or(&text),
+                _ => &text,
+            };
+            format!("pure ({inner})")
+        }
+        TypeExprKind::Io(inner) => {
+            let text = type_text(inner);
+            let inner = match &inner.kind {
+                TypeExprKind::Function(..) | TypeExprKind::Quantified(..) => text
+                    .strip_prefix('(')
+                    .and_then(|s| s.strip_suffix(')'))
+                    .unwrap_or(&text),
+                _ => &text,
+            };
+            format!("io ({inner})")
+        }
         TypeExprKind::Refined(refined) => format!(
             "{{ {}: {} | {} }}",
             refined.binder.text,

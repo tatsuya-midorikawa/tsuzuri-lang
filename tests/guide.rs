@@ -787,3 +787,15 @@ def main :: unit -> i32 = \() ->
     assert_eq!(status, 0, "{stderr}");
     assert!(stderr.is_empty(), "{stderr}");
 }
+
+#[test]
+fn e41_guide_explains_io_def_pure_def_and_io_block() {
+    let (status, language, stderr) = tsuzuri(&["guide", "--topic", "language"]);
+    assert_eq!((status, stderr.as_str()), (0, ""));
+    for needle in ["io def", "pure def", "IO { ... }", "io (A -> B)", "E1029"] {
+        assert!(
+            language.contains(needle),
+            "missing `{needle}` in guide/language.md"
+        );
+    }
+}

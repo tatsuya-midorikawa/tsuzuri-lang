@@ -38,7 +38,7 @@ def main :: unit -> i32 = \() ->
 - `if c then a elif d then b else e` is an expression. Conditions are `bool` only.
 - `match v with | p when c -> e | _ -> d` must be exhaustive (E1021). Patterns: literals, `_`, tuples, records `{ x = a }`, cases, lists `[|a|]` and `h :: t`, arrays `[a, b]`, `p | q`, `p as all`.
 - Guard clauses right after `->` match the arguments; `where` holds shared values.
-- `for x in xs do` walks arrays, lists, `Vec`, strings, ranges and `Seq`; `a .. b` / `a ..= b` include `b`, `a ..< b` excludes `b`, `a <.. b` / `a <..< b` exclude `a`. `while c do`, `break`, `continue`.
+- `for x in xs do` walks arrays, lists, `Vec`, strings, ranges, `Seq`; `a..b` / `a..=b` include `b`, `a..<b` excludes `b`, `<..` / `<..<` exclude `a`. `while c do`, `break`, `continue`.
 - `def rec f` recurses (mutual: `and`). Self tail calls loop (including forwarded `ref`/`ref mut`/fn values or resliced `ref q[a..b]`); `mut` ref params do not.
 ```tsuzuri run=Point%20%7B%20x%3A%201%2C%20y%3A%205%20%7D%20true%20big
 record Point { x: i64, y: i64 } deriving (Eq, Ord, Display)
@@ -90,17 +90,17 @@ def main :: unit -> i32 = \() ->
 ```
 
 ## Computation expressions and effects
-- Failures are values; traps (`assert`, bounds, `/ 0`) abort. `@checked` raises `OverflowException`, caught in the same fn by `try @checked x + 1 with | e -> e` (no cross-fn unwinding).
-- `IO<T>` is an action that runs only when bound. In `main`, `do! a` runs `a` and `let! x = a` binds its result. `IO { ... }` builds an action to return.
-- In a body returning `Maybe` or `Result` (or in `Maybe { }`, `Result { }`), `let! x = m` unwraps, the first `None` or `Error` skips the rest, and `return v` wraps.
-- `return e` leaves the fn or lambda early; in a builder block it ends the block. `and!` runs left to right. `match! m with` unwraps, then matches.
-- A `.tc` file is one builder (`Bind`, `Return`...): `Name.tc` gives `Name { ... }`.
+- Failures are values; traps (`assert`, bounds, `/ 0`) abort. `@checked` raises `OverflowException`, caught locally by `try @checked x + 1 with | e -> e`.
+- Effect tiers (`pure <: normal <: io`): `pure def` forbids side effects; `io def` runs I/O directly (no `IO<T>` thunk; callable from `io def`, `main`, `tzroutine`, `IO { ... }`, `test`/`bench`, `Drop`, else E1029); `io (A -> B)` weakens one way.
+- `IO<T>` defers I/O as a value (`IO { ... }` builds one; `do! a` / `let! x = a` runs it in `main` or `IO { ... }`).
+- In a `Maybe`/`Result` body or block, `let! x = m` unwraps (short-circuiting on `None`/`Error`) and `return v` wraps.
+- `return e` leaves the fn or lambda early; in a builder block it ends the block. `and!` runs left-to-right; `match! m with` unwraps then matches. `.tc` files define custom builders.
 
 ## Concurrency and parallelism
 - `tzroutine { ... }` spawns a goroutine and returns `()`; `main`, exports, tests and benches wait for theirs.
 - It captures owned or Copy `Send` values (a reference or `Rc` is E1013); share with `Arc.share`, mutate through `Atomic` or `Mutex`.
 - Use `WaitGroup`, `Channel` and `select`, `Job` (`spawn`, `wait`), `ErrGroup` (first error); `Routine.scope (ref s) n f` returns `n` results.
-- `Parallel.init n f`, `Parallel.map f xs`, `Parallel.reduce z f xs`, `Parallel.sum xs` split arrays into fixed chunks; call them with every argument.
+- `Parallel.init`/`map`/`reduce`/`sum` split arrays into fixed chunks; pass all arguments.
 - `task { }`, `Task`, `Async` and `Net.*_async` were removed (E1040).
 ```tsuzuri run=7%20is%20odd
 def half :: i64 -> Result<i64, string> = \n ->
@@ -127,7 +127,7 @@ def main :: unit -> i32 = \() ->
 
 ## Style
 - 4 spaces, <=3 indent levels (flatten with `let!`/helpers), align `match`/`|`, 1 stmt/line, 80 cols (100 for types), never split display/error strings.
-- Prefer `def f :: T = \x ->` + indented blocks, `UPPER_SNAKE_CASE` `const`, short `snake_case` names (C-style, never repeat module name in `Module.fn`), ~48-line fns, top `///` what/why comments, no wrapper `type` aliases or unjustified `@inline`.
+- Use `def f :: T = \x ->` + indented blocks, `UPPER_SNAKE_CASE` `const`, short `snake_case` names (don't repeat module name), ~48-line fns, `///` what/why comments, no redundant aliases/`@inline`.
 
 ## Std map
 Call std functions qualified, subject last: `Map.insert k v m`. Signatures: `tsuzuri guide std Array`.

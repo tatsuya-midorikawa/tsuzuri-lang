@@ -261,9 +261,19 @@ test('TextMate grammar covers all compiler attributes, SIMD types, extern forms,
 		assert.ok(scopesAt('extern "sym" view def get_val :: unit -> i64', 'get_val').includes('entity.name.function.tsuzuri'));
 
 		assert.ok(scopesAt('pure def add :: i64 -> i64 = \\x -> x', 'pure').includes('keyword.declaration.tsuzuri'));
+		assert.ok(scopesAt('pure fn size s = s.length', 'pure').includes('keyword.declaration.tsuzuri'));
 		assert.ok(scopesAt("def apply :: pure ('a -> 'b) -> 'a -> 'b", 'pure').includes('keyword.declaration.tsuzuri'));
 		assert.ok(!scopesAt('let pure = 1', 'pure').includes('keyword.declaration.tsuzuri'));
 		assert.ok(!scopesAt('let y = pure (x)', 'pure').includes('keyword.declaration.tsuzuri'));
+
+		assert.ok(scopesAt('io def load :: string -> i64 = \\p -> 0', 'io').includes('keyword.declaration.tsuzuri'));
+		assert.ok(scopesAt('io def load :: string -> i64 = \\p -> 0', 'load').includes('entity.name.function.tsuzuri'));
+		assert.ok(scopesAt('io fn read s = s.length', 'io').includes('keyword.declaration.tsuzuri'));
+		assert.ok(scopesAt("def apply :: io ('a -> 'b) -> 'a -> 'b", 'io').includes('keyword.declaration.tsuzuri'));
+		assert.ok(scopesAt('def run :: io (fn() -> unit) -> unit', 'io').includes('keyword.declaration.tsuzuri'));
+		assert.ok(!scopesAt('let io = 1', 'io').includes('keyword.declaration.tsuzuri'));
+		assert.ok(!scopesAt('let y = io (x)', 'io').includes('keyword.declaration.tsuzuri'));
+		assert.ok(!scopesAt('match io (x) with | 1 -> 2', 'io').includes('keyword.declaration.tsuzuri'));
 
 		assert.ok(scopesAt('def f :: own i64 -> unit', 'own').includes('keyword.declaration.tsuzuri'));
 		assert.ok(scopesAt("def g :: own 'a -> unit", 'own').includes('keyword.declaration.tsuzuri'));

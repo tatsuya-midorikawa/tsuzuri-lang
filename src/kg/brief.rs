@@ -678,6 +678,9 @@ fn l2_of(kg: &Kg<'_>, id: &str, limit: usize) -> Option<String> {
     if node.pure {
         flags.push("pure");
     }
+    if node.io {
+        flags.push("io");
+    }
     let mut lines = vec![
         (node.id.clone(), 0),
         (

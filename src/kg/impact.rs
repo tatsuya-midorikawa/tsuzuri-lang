@@ -289,12 +289,32 @@ fn symbol_changes(base: &KgData, head: &KgData) -> Vec<Change> {
             continue;
         };
         let api = if before.public { Breaking } else { NonBreaking };
-        if canon(&before.signature) != canon(&after.signature) {
+        let sig_changed = canon(&before.signature) != canon(&after.signature);
+        let conv_changed = convs(before) != convs(after);
+        if sig_changed {
+            let compatible = !before.public
+                || (!conv_changed
+                    && matches!(after.kind.as_str(), "def" | "extern")
+                    && crate::api_diff::kg_signature_compatible(
+                        &before.signature,
+                        before.export,
+                        before.pure,
+                        before.io,
+                        &after.signature,
+                        after.export,
+                        after.pure,
+                        after.io,
+                    ));
             out.push(
-                Change::new(api, "changed", &after.kind, id)
-                    .values(Some(shown(before)), Some(shown(after))),
+                Change::new(
+                    if compatible { NonBreaking } else { Breaking },
+                    "changed",
+                    &after.kind,
+                    id,
+                )
+                .values(Some(shown(before)), Some(shown(after))),
             );
-        } else if convs(before) != convs(after) {
+        } else if conv_changed {
             out.push(
                 Change::new(api, "changed", "conv", id)
                     .values(Some(convs(before).join(",")), Some(convs(after).join(",")))
@@ -317,15 +337,24 @@ fn symbol_changes(base: &KgData, head: &KgData) -> Vec<Change> {
                 ),
             );
         }
-        for (key, was, now) in [
-            ("export", before.export, after.export),
-            ("pure", before.pure, after.pure),
-        ] {
-            if was != now {
-                out.push(
-                    Change::new(if now { NonBreaking } else { Breaking }, "changed", key, id)
+        if !sig_changed {
+            for (key, was, now, adding_is_compatible) in [
+                ("export", before.export, after.export, true),
+                ("pure", before.pure, after.pure, true),
+                ("io", before.io, after.io, false),
+            ] {
+                if was != now {
+                    let compatible = !before.public || (now == adding_is_compatible);
+                    out.push(
+                        Change::new(
+                            if compatible { NonBreaking } else { Breaking },
+                            "changed",
+                            key,
+                            id,
+                        )
                         .values(Some(flag(was)), Some(flag(now))),
-                );
+                    );
+                }
             }
         }
         match (&before.deprecated, &after.deprecated) {
@@ -1202,6 +1231,10 @@ mod tests {
                  vec!["non-breaking: changed export P.f: `false` => `true`"]),
                 ("11", f(empty.clone()).set("P.f", "pure", json!(true)), f(empty.clone()),
                  vec!["breaking: changed pure P.f: `true` => `false`"]),
+                ("11b", f(empty.clone()), f(empty.clone()).set("P.f", "io", json!(true)),
+                 vec!["breaking: changed io P.f: `false` => `true`"]),
+                ("11c", f(empty.clone()).set("P.f", "io", json!(true)), f(empty.clone()),
+                 vec!["non-breaking: changed io P.f: `true` => `false`"]),
                 ("12a", f(empty.clone()), f(empty.clone()).set("P.f", "deprecated", json!("use g")),
                  vec!["non-breaking: deprecated def P.f: use g"]),
                 ("12b", f(empty.clone()), f(empty.clone()).set("P.f", "deprecated", json!("")),

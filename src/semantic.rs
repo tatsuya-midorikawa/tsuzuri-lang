@@ -375,17 +375,21 @@ fn declaration_signature(
     function: &CheckedFunction,
     types: &TypeContext<'_>,
 ) -> String {
-    if !declaration
-        .parameters
-        .iter()
-        .enumerate()
-        .any(|(position, parameter)| {
-            matches!(
-                parameter.ty.kind,
-                TypeExprKind::Own(_) | TypeExprKind::Mut(_)
-            ) || function.read_by_default.get(position) == Some(&true)
-        })
-    {
+    let has_custom_param =
+        declaration
+            .parameters
+            .iter()
+            .enumerate()
+            .any(|(position, parameter)| {
+                matches!(
+                    parameter.ty.kind,
+                    TypeExprKind::Own(_) | TypeExprKind::Mut(_)
+                ) || function.read_by_default.get(position) == Some(&true)
+                    || function.signature.parameters.get(position).is_some_and(
+                        |ty| matches!(ty, Type::Function(p, _) if !p.purity.is_normal()),
+                    )
+            });
+    if !has_custom_param {
         return function.signature.as_type().display(types);
     }
     function
@@ -396,7 +400,7 @@ fn declaration_signature(
         .map(|(position, ty)| {
             source_parameter_text(declaration, function, position).unwrap_or_else(|| {
                 let text = ty.display(types);
-                if matches!(ty, Type::Function(..)) {
+                if matches!(ty, Type::Function(p, _) if p.purity.is_normal()) {
                     format!("({text})")
                 } else {
                     text
@@ -1374,6 +1378,36 @@ pub(super) fn collect_with_declarations(
                     .map_or(instance.ty.span, |method| method.body.span),
                 format!("instance {}", instance.class.text),
             );
+            for method in &instance.methods {
+                let prefix = match method.purity {
+                    FnPurity::Pure => "pure ",
+                    FnPurity::Io => "io ",
+                    FnPurity::Normal => "",
+                };
+                let detail = functions
+                    .iter()
+                    .find(|function| {
+                        function.module == module.name
+                            && function.name.starts_with("$instance.")
+                            && function.span == method.name.span
+                    })
+                    .map_or_else(
+                        || format!("{prefix}fn {}", method.name.text),
+                        |function| {
+                            format!(
+                                "{prefix}fn {} :: {}",
+                                method.name.text,
+                                function.signature.as_type().display(&types)
+                            )
+                        },
+                    );
+                index.entries.push(SemanticEntry {
+                    span: method.name.span,
+                    detail,
+                    target: Some(method.name.span),
+                    priority: 2,
+                });
+            }
         }
         for test in &program.tests {
             index.symbol(

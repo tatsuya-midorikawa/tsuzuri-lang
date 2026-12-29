@@ -22,6 +22,7 @@ pub struct ResolvedApi {
     pub(crate) public_names: BTreeMap<String, String>,
     pub(crate) classes: BTreeMap<Key, String>,
     pub(crate) contracts: BTreeMap<Key, String>,
+    pub(crate) purity_obligations: BTreeMap<Key, (bool, Vec<bool>)>,
     pub(crate) interface_bases: BTreeMap<String, Option<String>>,
     pub(crate) ownership_summaries: BTreeMap<Key, crate::ownership::EffectiveOwnershipSummary>,
     pub(crate) type_parameter_names: BTreeMap<Key, Vec<String>>,
@@ -310,10 +311,13 @@ pub(in crate::check) fn collect(
             result.contracts.insert(
                 key(declaration.name.span),
                 format!(
-                    "{:?}:{:?}:{:?}:{:?}:{:?}",
-                    function.region_sources,
-                    function.region_slots,
-                    function.callback_contracts,
+                    "{:?}:{:?}:{:?}",
+                    function.region_sources, function.region_slots, function.callback_contracts,
+                ),
+            );
+            result.purity_obligations.insert(
+                key(declaration.name.span),
+                (
                     specialization_obligation,
                     obligation_mask(
                         function
@@ -321,7 +325,7 @@ pub(in crate::check) fn collect(
                             .parameters
                             .iter()
                             .chain([&function.signature.result]),
-                        &obligations[*id]
+                        &obligations[*id],
                     ),
                 ),
             );

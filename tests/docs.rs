@@ -203,3 +203,32 @@ fn docgen_renders_data_symbol_link_names_and_keeps_ordinary_externs() {
         parser::parse(expected).unwrap();
     }
 }
+
+#[test]
+fn e41_docgen_renders_io_def_class_methods_and_io_function_types() {
+    let source = "\
+/// Loads a record count.
+io def load :: string -> Result<i64, Os.Error> = \\_ -> Ok 0
+/// Runs an I/O callback.
+export io def run :: io (string -> Result<i64, Os.Error>) -> string -> Result<i64, Os.Error> = \\cb path -> cb path
+/// Recursive I/O helper.
+io def rec retry :: i64 -> unit = \\n -> if n <= 0 then () else retry (n - 1)
+/// Source class.
+class Source<'a> {
+/// Reads from a source.
+io def read :: ref 'a -> Result<i64, Os.Error>
+}
+";
+    let program = parser::parse(source).unwrap();
+    let page = docgen::render_module("Main", &program);
+    for expected in [
+        "io def load :: string -> Result<i64, Os.Error>",
+        "export io def run :: io (string -> Result<i64, Os.Error>) -> string -> Result<i64, Os.Error>",
+        "io def rec retry :: i64 -> unit",
+        "  io def read :: ref 'a -> Result<i64, Os.Error>",
+        "### `Source.read`\n\n```tsuzuri\nio def read :: ref 'a -> Result<i64, Os.Error>\n```",
+    ] {
+        assert!(page.contains(expected), "missing `{expected}` in:\n{page}");
+    }
+    assert!(!page.contains("io (("), "double parens in:\n{page}");
+}
