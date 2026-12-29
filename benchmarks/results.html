@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Tsuzuri ベンチマーク比較ダッシュボード (2026-12-14 / tsuzuri 2026.12.10)</title>
+<title>Tsuzuri ベンチマーク比較ダッシュボード (2026-12-29 / tsuzuri 2026.12.22+stable.1)</title>
 <style>
   :root {
     --bg: #0b1020;
@@ -707,7 +707,7 @@
       <span class="brand-badge">TSUZURI</span>
       <div>
         <h1 class="brand-title">多言語比較ベンチマーク・ダッシュボード</h1>
-        <div class="brand-sub">最新スナップショット <code>2026-12-20</code> (Wave 6 再計測節: <code>tsuzuri 2026.12.14+stable.1</code> · <code>PW06-after</code> / Wave 4 <code>PW04-after</code> / Wave 3 <code>PW03-after</code> / Wave 1 <code>regex</code> 3試行 / Wave 0 ビルド: <code>7530e6af</code> / 未再計測節: <code>59c13af5</code>) ・ Apple M1 Max (macOS arm64, <code>-O3 generic</code>)</div>
+        <div class="brand-sub">最新スナップショット <code>2026-12-29</code> (<code>tsuzuri 2026.12.22+stable.1</code> · <code>origin/main</code> <code>21fc5ed07a61</code> · 全スイート同一環境一括再計測) ・ Apple M1 Max (macOS 27.3 arm64, <code>-O3 generic</code>)</div>
       </div>
     </div>
     <nav class="nav-links">
@@ -727,8 +727,8 @@
 
   <!-- Environment & Global Palette -->
   <div class="env-strip">
-    <div><strong>計測対象:</strong> Wave 6 再計測節（アルゴリズム 3 種の <code>Tsuzuri</code>・純粋関数型 <code>Tsuzuri (FP)</code> の 2 行と、<code>apps</code> 11 種目の <code>Tsuzuri</code> 列）<code>tsuzuri 2026.12.14+stable.1</code> (<code>PW06-after</code>, SHA-256 <code>44aa41c3…</code>, 開発構成 Apple <code>ld</code>) / Wave 4 <code>PW04-after</code>（アルゴリズム 3 種の他 8 言語） / Wave 3 <code>PW03-after</code>（<code>apps</code> 11 種目の C・C++・Rust・Go 列・<code>PB50</code> `-O3` 編集・<code>hello</code> WASM 194 B・<code>dyn</code>・GPU） / Wave 2 <code>r64</code> (<code>PW02-after</code>) / Wave 1 <code>regex</code> 3試行 (<code>PW01-after</code>) / Wave 0 ビルド節 <code>7530e6af</code> / 未再計測節 <code>59c13af5</code></div>
-    <div><strong>比較言語:</strong> Clang 21 (C11 / C++20) ・ <code>rustc 1.98.1</code> ・ Go <code>1.27.5</code> ・ Zig <code>0.16.0</code> ・ .NET <code>10.0.2</code> ・ Node.js <code>v24.21.0</code>（アルゴリズム JS: <code>v20.19.6</code>） ・ Python <code>3.14.7</code></div>
+    <div><strong>計測対象:</strong> <code>tsuzuri 2026.12.22+stable.1</code> (<code>origin/main</code> <code>21fc5ed07a61</code>, SHA-256 <code>a4593597…</code>, <code>dirty: false</code>, 開発構成 Apple <code>ld</code>) — 全スイート（マイクロ 38 種目 3 試行・実アプリ 11 種目・アルゴリズム 3 種 3 試行・ビルド・サイズ・並列・数値・GPU・AI コスト）を <code>2026-12-29</code> に同一環境で一括再計測</div>
+    <div><strong>比較言語:</strong> Clang 21 (C11 / C++20) ・ <code>rustc 1.100.1</code> ・ Go <code>1.27.5</code> ・ Zig <code>0.16.0</code> ・ .NET <code>11.0.1</code> ・ Node.js <code>v26.15.1</code> ・ Python <code>3.14.11</code></div>
     <div><strong>演算条件:</strong> 厳密 IEEE 754 (<code>-fno-fast-math -ffp-contract=off</code>)・全境界検査有効・チェックサム完全一致</div>
     <div class="lang-legend" id="globalLegend"></div>
   </div>
@@ -800,16 +800,16 @@
 
     <div class="note-grid">
       <div class="note-box">
-        <strong><code>control/list_sum</code>（Tsuzuri 約 42× 高速）</strong>
-        Tsuzuri の連結リスト <code>[|T|]</code> はチャンク連続配列構造を採用しており、1 要素ごとに個別ノードをヒープ確保する Go（23.9×）および C / C++ / Rust（約 42×）より局所性・確保回数ともに優位です。
+        <strong><code>control/list_sum</code>（Tsuzuri 約 57× 高速）</strong>
+        Tsuzuri の連結リスト <code>[|T|]</code> はチャンク連続配列構造を採用しており、1 要素ごとに個別ノードをヒープ確保する Go（29.5×）および C / C++ / Rust（約 57×）より局所性・確保回数ともに優位です。
       </div>
       <div class="note-box">
         <strong><code>format_parse</code>・<code>std_option_owned</code>・<code>utf8_roundtrip</code>（全言語最速）</strong>
-        16B インライン SSO・8 桁 SWAR 整数パース・リテラル連結畳み込み・SIMD UTF 変換により、<code>format_parse</code>（0.172 ms）・<code>std_option_owned</code>（0.00156 ms）・<code>utf8_roundtrip</code>（0.0652 ms）のすべてで全 7 言語最速を達成しています。
+        16B インライン SSO・8 桁 SWAR 整数パース・リテラル連結畳み込み・SIMD UTF 変換により、<code>format_parse</code>（0.129 ms）・<code>std_option_owned</code>（0.00151 ms）・<code>utf8_roundtrip</code>（0.0832 ms）のすべてで全 7 言語最速です。
       </div>
       <div class="note-box">
-        <strong><code>cpp/utf16_compare</code> &amp; <code>cpp/task_parallel</code>（全38種目で相対性能 ≥ 0.966）</strong>
-        <code>utf16_compare</code> は 2 セグメント仮想連結比較（PR44）により <strong>0.00365 ms</strong> で V8 の遅延ロープ <code>ConsString</code>（0.00866 ms）を 2.37× 上回り全 7 言語最速。<code>task_parallel</code> も適応的スピン（PR46）で <strong>0.233 ms</strong> と C# ThreadPool（0.260 ms）を上回り全 7 言語最速です。
+        <strong><code>array_sum</code> &amp; <code>cpp/task_parallel</code>（対 Go 35/38 種目で高速）</strong>
+        単一ループ融合により <code>control/array_sum</code>（0.135 ms）・<code>cpp/array_sum</code>（0.270 ms）は C / C++ / Rust の約 2.6〜2.7× 高速。<code>task_parallel</code> も適応的スピン（PR46）で <strong>0.229 ms</strong> と全 7 言語最速です。一方 <code>control/for_mix</code>（1.997 ms）と <code>utf16_compare</code>（対 V8 ConsString）では改善余地が残ります。
       </div>
     </div>
   </section>
@@ -849,7 +849,7 @@
     <div class="section-head">
       <div>
         <h2 class="section-title">4. 実アプリケーション 6言語比較：実行速度 × ピークメモリ (RSS)</h2>
-        <p class="section-desc">同一アルゴリズム・同一チェックサムによる 11 種目のシステム言語比較（Tsuzuri［Wave 6 <code>PW06-after</code>］ / C11 / C++20 / Rust / Go 1.27［Wave 3 <code>PW03-after</code>］ / Zig 0.16 <code>ReleaseSafe</code>［従来 10 種目参考値］）。<code>filter_pipeline</code> は参照実装が段ごと中間配列を実体化し、Tsuzuri はコンパイラ 3 段融合（PR52）で除去します。</p>
+        <p class="section-desc">同一アルゴリズム・同一チェックサムによる 11 種目のシステム言語比較（全 6 言語同一実行 <code>v2026-12-29-apps</code>: Tsuzuri / C11 / C++20 / Rust 1.100.1 / Go 1.27.5 / Zig 0.16.0 <code>ReleaseSafe</code>）。<code>filter_pipeline</code> は参照実装が段ごと中間配列を実体化し、Tsuzuri はコンパイラ 3 段融合（PR52・PR71、0 allocs）で除去します。</p>
       </div>
       <div class="pill-group" id="appsMetricTabs">
         <button class="pill active" data-metric="wall" type="button">実行ウォールタイム (ms)</button>
@@ -859,8 +859,8 @@
 
     <div class="two-col">
       <div class="chart-panel">
-        <h3 class="panel-title">実アプリ 10種目 共通比較パレート図（速度 × 省メモリ・対数軸）</h3>
-        <p class="panel-sub">全 6 言語に揃う共通 10 種目の幾何平均で厳密比較（左下ほど高速・省メモリ）。<code>filter_pipeline</code> 込み 5 言語 11 種目幾何平均は Tsuzuri 4.28 ms / 5.25 MiB（C++ 6.65 / 6.06・Rust 7.47 / 7.12・Go 7.86 / 12.00・C 7.88 / 6.16）。Tsuzuri は Wave 6、ほかの 4 言語は Wave 3 の値で、同じ計測機の別の実行です。</p>
+        <h3 class="panel-title">実アプリ 11種目 共通比較パレート図（速度 × 省メモリ・対数軸）</h3>
+        <p class="panel-sub">全 6 言語に揃う共通 11 種目の幾何平均で厳密比較（左下ほど高速・省メモリ）。11 種目幾何平均は Tsuzuri <strong>3.56 ms / 2.94 MiB</strong>（C++ 7.45 / 5.46・Go 7.60 / 11.42・Rust 8.34 / 6.47・C 9.15 / 5.59・Zig 14.22 / 6.42）、<code>filter_pipeline</code> 除く 10 種目は Tsuzuri <strong>4.49 ms / 3.18 MiB</strong> です。</p>
         <div class="svg-wrap" id="appsParetoSvg"></div>
       </div>
       <div class="chart-panel">
@@ -876,7 +876,7 @@
     <div class="section-head">
       <div>
         <h2 class="section-title">5. アルゴリズム 9言語・10実装 × 5観点比較（<code>benchmarks/algorithm</code>）</h2>
-        <p class="section-desc">外部ライブラリ（圧縮・正規表現エンジン・グラフ探索等）不使用の自己完結実装を <strong>処理速度・メモリ (RSS)・SLOC・ビルド速度・バイナリサイズ</strong> の 5 観点で横断評価します。Tsuzuri は命令型最適化版 <code>Tsuzuri</code> に加え、<code>let mut</code>・<code>while</code>・<code>for</code> ゼロの純粋関数型版 <code>Tsuzuri (FP)</code> を併記しています（この 2 行は Wave 6 <code>PW06-after</code> の実測、他の 8 言語は Wave 4 <code>PW04-after</code>・<code>regex</code> の処理速度は Wave 1 の独立 3 試行）。</p>
+        <p class="section-desc">外部ライブラリ（圧縮・正規表現エンジン・グラフ探索等）不使用の自己完結実装を <strong>処理速度・メモリ (RSS)・SLOC・ビルド速度・バイナリサイズ</strong> の 5 観点で横断評価します。Tsuzuri は命令型最適化版 <code>Tsuzuri</code> に加え、<code>let mut</code>・<code>while</code>・<code>for</code> ゼロの純粋関数型版 <code>Tsuzuri (FP)</code> を併記し、全 3 スイート・全 10 実装を <code>2026-12-29</code> に言語順序を変えた独立 3 試行（× 9 サンプル）で計測しています。</p>
       </div>
       <div class="pill-group" id="algoSuiteTabs"></div>
     </div>
@@ -939,7 +939,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
             <h3 class="panel-title">合成 20 モジュール 多言語ビルド比較（Go 含む・対数スケール）</h3>
-            <p class="panel-sub" style="margin:0;">Tsuzuri（<code>std・ランタイム warm</code>）は <code>-O0</code> 254.3 ms・<code>-O3</code> 708.3 ms・無変更ウォーム 20.2 ms・本体編集 276.1 ms（<code>完全コールド</code>: <code>-O0</code> 698.9 ms / <code>-O3</code> 1,449.6 ms、<code>--no-cache</code>: §6.1 参照）</p>
+            <p class="panel-sub" style="margin:0;">Tsuzuri（<code>std・ランタイム warm</code>）は <code>-O0</code> 157.4 ms・<code>-O3</code> 356.7 ms・無変更ウォーム 12.0 ms・本体編集 167.7 ms（<code>完全コールド</code>: <code>-O0</code> 483.5 ms / <code>-O3</code> 894.0 ms、<code>--no-cache</code>: §6.1 参照）</p>
           </div>
           <select class="select-input" id="buildScenarioSelect">
             <option value="cold_o0">-O0 ビルド (デバッグビルド ms)</option>
@@ -954,8 +954,8 @@
         <div class="metric-bar-group" id="buildChartArea"></div>
 
         <div class="note-box" style="margin-top:14px;">
-          <strong>計測条件の区別（PX05 再基準化） &amp; 大規模ビルド構成</strong>
-          合成 20 モジュールの比較表は 2026-12-15 の PX05 再計測値（ハーネス条件是正による基準訂正であり、コンパイラの高速化ではありません）。Tsuzuri は <code>std・ランタイム warm</code>（<code>build-std-warm</code>）と <code>完全コールド</code>（<code>build-runtime-cold</code>）の 2 行で記載し、既定でない <code>--no-cache</code>（<code>TSUZURI_CACHE_DIR=</code>）経路の値（合成 20 モジュール: <code>-O0</code> 393.5 ms / <code>-O3</code> 1,005.9 ms）は <a href="results.md" style="color:var(--accent);">results.md §6.1</a> に掲載しています。合成 200 モジュール（27,810 行）の Native <code>-O3</code> ビルド（<code>--no-cache</code>）は <strong>1,862.6 ms</strong>、<code>-O0</code> は <strong>689.4 ms</strong>、合成 1,000 モジュール <code>check</code> は <strong>1,344.8 ms（103,365 行/秒）</strong>、500 モジュール SDK 縮小解析は <code>check --no-kg</code> <strong>181.5 ms</strong>・<code>build -O3</code> <strong>447.4 ms</strong> です。
+          <strong>計測条件の区別 &amp; 大規模ビルド構成（<code>2026-12-29</code> 実測）</strong>
+          合成 20 モジュールの比較表は <code>2026-12-29</code> の同一 <code>run-build.mjs</code> 実行（9 サンプル中央値）による実測値です。Tsuzuri は <code>std・ランタイム warm</code>（<code>build-std-warm</code>）と <code>完全コールド</code>（<code>build-runtime-cold</code>）の 2 行で記載し、既定でない <code>--no-cache</code> 経路の値（合成 20 モジュール: <code>-O0</code> 235.2 ms / <code>-O3</code> 634.7 ms）は <a href="results.md" style="color:var(--accent);">results.md §6.1</a> に掲載しています。合成 200 モジュール（27,810 行）の Native <code>-O3</code> ビルド（<code>--no-cache</code>）は <strong>1,620.8 ms</strong>、<code>-O0</code> は <strong>649.3 ms</strong>、本体編集 <code>-O3</code> は <strong>892.8 ms</strong>、合成 1,000 モジュール <code>check</code> は <strong>1,594.2 ms（87,199 行/秒）</strong>、500 モジュール SDK 縮小解析は <code>build -O3</code> <strong>307.7 ms（62.3 MiB）</strong> です。
         </div>
       </div>
 
@@ -982,7 +982,7 @@
 </main>
 
 <footer class="footer">
-  Tsuzuri Benchmark Interactive Report (<code>2026-12-20</code> · Wave 6 再計測節 <code>tsuzuri 2026.12.14+stable.1</code> · <code>PW06-after</code> / Wave 4 <code>PW04-after</code> / Wave 3 <code>PW03-after</code> / Wave 2 <code>PW02-after</code> / Wave 1 <code>PW01-after</code> / Wave 0 <code>7530e6af</code> / 未再計測節 <code>59c13af5</code>) ・ Markdown 版: <a href="results.md" style="color:var(--accent);">results.md</a> ・ 詳細仕様: <a href="../docs/benchmarks.md" style="color:var(--accent);">docs/benchmarks.md</a>
+  Tsuzuri Benchmark Interactive Report (<code>2026-12-29</code> · <code>tsuzuri 2026.12.22+stable.1</code> · <code>21fc5ed07a61</code> · 全スイート同一環境一括再計測) ・ Markdown 版: <a href="results.md" style="color:var(--accent);">results.md</a> ・ 詳細仕様: <a href="../docs/benchmarks.md" style="color:var(--accent);">docs/benchmarks.md</a>
 </footer>
 
 <div id="tooltip"></div>
@@ -1003,78 +1003,78 @@
   ];
   const LANG_MAP = Object.fromEntries(LANGS.map(l => [l.id, l]));
 
-  // All 57 cross-language runtime workloads (38 managed + 10 apps + 9 algorithm), latest 2026-12-14 medians (ms)
+  // All 58 cross-language runtime workloads (38 managed + 11 apps + 9 algorithm), 2026-12-29 medians (ms)
   const WORKLOADS = [
-    // control (16)
-    { suite: "control", name: "while_mix", size: "800,000", times: { tsuzuri: 1.271906, c: 1.269714, cpp: 1.279800, rust: 1.272875, go: 1.550274, csharp: 1.530364, javascript: 38.074105 } },
-    { suite: "control", name: "for_mix", size: "800,000", times: { tsuzuri: 1.266219, c: 1.270500, cpp: 1.276353, rust: 2.031500, go: 1.541748, csharp: 1.526354, javascript: 37.862229 }, note: "Rust は RangeInclusive::rev() の終端フラグ判定がループ内に残存" },
-    { suite: "control", name: "tail_mix", size: "800,000", times: { tsuzuri: 1.275500, c: 1.281500, cpp: 1.270469, rust: 1.275937, go: 1.542545, csharp: 1.527504, javascript: 37.895646 } },
-    { suite: "control", name: "tail_if_mix", size: "800,000", times: { tsuzuri: 1.273406, c: 1.277438, cpp: 1.274594, rust: 1.277844, go: 1.544016, csharp: 1.529596, javascript: 37.709249 } },
-    { suite: "control", name: "tail_builtin_mix", size: "800,000", times: { tsuzuri: 1.278235, c: 1.276971, cpp: 1.276647, rust: 1.276882, go: 1.548568, csharp: 1.527139, javascript: 37.691937 } },
-    { suite: "control", name: "match_dispatch", size: "800,000", times: { tsuzuri: 0.255963, c: 0.417920, cpp: 0.419200, rust: 0.258713, go: 1.268654, csharp: 1.509268, javascript: 46.731271 }, note: "16分岐パターンマッチのジャンプテーブル最適化（Go 比 4.96× 高速）" },
-    { suite: "control", name: "array_sum", size: "400,000", times: { tsuzuri: 0.168980, c: 0.167800, cpp: 0.169376, rust: 0.169213, go: 0.643369, csharp: 0.591859, javascript: 14.221781 }, note: "SIMD 自動ベクトル化 + 未初期化確保（Go はゼロ初期化 + スカラー加算）" },
-    { suite: "control", name: "array_index_sum", size: "400,000", times: { tsuzuri: 0.168310, c: 0.168957, cpp: 0.169236, rust: 0.169016, go: 0.637257, csharp: 0.590324, javascript: 14.243802 }, note: "誘導変数証明により境界検査を完全除去し C ポインタ走査と同速" },
-    { suite: "control", name: "array_copy", size: "200,000", times: { tsuzuri: 0.131646, c: 0.134168, cpp: 0.133209, rust: 0.133432, go: 0.530728, csharp: 0.406062, javascript: 11.425313 } },
-    { suite: "control", name: "list_sum", size: "10,000", times: { tsuzuri: 0.004343, c: 0.183551, cpp: 0.183402, rust: 0.183771, go: 0.103634, csharp: 0.240885, javascript: 0.552254 }, note: "Tsuzuri [|T|] はチャンク連続配列構造（Go 比 23.9×・C/C++/Rust 比 42× 高速）" },
-    { suite: "control", name: "closure_capture", size: "100,000", times: { tsuzuri: 0.192033, c: 0.191923, cpp: 0.193121, rust: 0.192348, go: 0.231025, csharp: 0.195697, javascript: 5.119339 } },
-    { suite: "control", name: "closure_churn", size: "100,000", times: { tsuzuri: 0.639516, c: 0.635906, cpp: 0.635241, rust: 0.908522, go: 0.819265, csharp: 2.332889, javascript: 12.000469 } },
-    { suite: "control", name: "record_pipeline", size: "800,000", times: { tsuzuri: 1.276059, c: 1.271000, cpp: 1.268088, rust: 1.279441, go: 1.543351, csharp: 1.530186, javascript: 37.341125 } },
-    { suite: "control", name: "integer128_mix", size: "200,000", times: { tsuzuri: 0.504927, c: 0.503692, cpp: 0.505232, rust: 0.527538, go: 0.638103, csharp: 0.708152, javascript: 12.350688 } },
-    { suite: "control", name: "float32_mix", size: "400,000", times: { tsuzuri: 0.894023, c: 0.890348, cpp: 0.896864, rust: 0.896273, go: 0.900365, csharp: 0.894870, javascript: 2.439500 } },
-    { suite: "control", name: "float64_mix", size: "400,000", times: { tsuzuri: 0.893042, c: 0.894174, cpp: 0.896174, rust: 0.893022, go: 0.905032, csharp: 0.887202, javascript: 3.884142 } },
+    // control (16) - 3-trial medians (v2026-12-29-managed-1..3)
+    { suite: "control", name: "while_mix", size: "800,000", times: { tsuzuri: 1.251382, c: 1.251643, cpp: 1.249719, rust: 1.252067, go: 1.504215, csharp: 1.500996, javascript: 40.127709 } },
+    { suite: "control", name: "for_mix", size: "800,000", times: { tsuzuri: 1.997136, c: 1.248912, cpp: 1.248176, rust: 1.249118, go: 1.502891, csharp: 1.502079, javascript: 40.013708 } },
+    { suite: "control", name: "tail_mix", size: "800,000", times: { tsuzuri: 1.250853, c: 1.249735, cpp: 1.251618, rust: 1.248941, go: 1.504045, csharp: 1.505629, javascript: 39.144083 } },
+    { suite: "control", name: "tail_if_mix", size: "800,000", times: { tsuzuri: 1.249941, c: 1.250265, cpp: 1.250618, rust: 1.247937, go: 1.503405, csharp: 1.498431, javascript: 39.074187 } },
+    { suite: "control", name: "tail_builtin_mix", size: "800,000", times: { tsuzuri: 1.246000, c: 1.249437, cpp: 1.251706, rust: 1.247794, go: 1.506522, csharp: 1.497886, javascript: 39.005479 } },
+    { suite: "control", name: "match_dispatch", size: "800,000", times: { tsuzuri: 0.250019, c: 0.406663, cpp: 0.407790, rust: 0.251642, go: 1.239275, csharp: 1.466268, javascript: 46.452249 }, note: "16分岐パターンマッチのジャンプテーブル最適化（Go 比 4.96× 高速）" },
+    { suite: "control", name: "array_sum", size: "400,000", times: { tsuzuri: 0.135456, c: 0.352465, cpp: 0.351610, rust: 0.352475, go: 0.625629, csharp: 0.748824, javascript: 14.688334 }, note: "単一ループ融合 + SIMD 自動ベクトル化（C / C++ / Rust 比 約 2.6× 高速）" },
+    { suite: "control", name: "array_index_sum", size: "400,000", times: { tsuzuri: 0.348474, c: 0.347627, cpp: 0.351278, rust: 0.341276, go: 0.625455, csharp: 0.745291, javascript: 14.639937 }, note: "誘導変数証明により境界検査を完全除去し C / C++ ポインタ走査と同速" },
+    { suite: "control", name: "array_copy", size: "200,000", times: { tsuzuri: 0.306882, c: 0.303454, cpp: 0.308085, rust: 0.308529, go: 0.484368, csharp: 0.570947, javascript: 11.935563 } },
+    { suite: "control", name: "list_sum", size: "10,000", times: { tsuzuri: 0.003379, c: 0.193461, cpp: 0.193633, rust: 0.193923, go: 0.099702, csharp: 0.234323, javascript: 0.586519 }, note: "Tsuzuri [|T|] はチャンク連続配列構造（Go 比 29.5×・C/C++/Rust 比 約 57× 高速）" },
+    { suite: "control", name: "closure_capture", size: "100,000", times: { tsuzuri: 0.187611, c: 0.187407, cpp: 0.187187, rust: 0.187215, go: 0.223651, csharp: 0.190754, javascript: 5.001745 } },
+    { suite: "control", name: "closure_churn", size: "100,000", times: { tsuzuri: 0.627281, c: 0.623203, cpp: 0.623197, rust: 0.892295, go: 0.798450, csharp: 2.248411, javascript: 11.726062 } },
+    { suite: "control", name: "record_pipeline", size: "800,000", times: { tsuzuri: 1.250938, c: 1.249382, cpp: 1.250441, rust: 1.249794, go: 1.501555, csharp: 1.501657, javascript: 38.550417 } },
+    { suite: "control", name: "integer128_mix", size: "200,000", times: { tsuzuri: 0.570444, c: 0.509939, cpp: 0.511171, rust: 0.510890, go: 0.619304, csharp: 0.694533, javascript: 12.156417 } },
+    { suite: "control", name: "float32_mix", size: "400,000", times: { tsuzuri: 0.875938, c: 0.875152, cpp: 0.875458, rust: 0.874065, go: 0.877539, csharp: 0.874852, javascript: 6.645052 } },
+    { suite: "control", name: "float64_mix", size: "400,000", times: { tsuzuri: 0.873977, c: 0.874354, cpp: 0.875208, rust: 0.873812, go: 0.875902, csharp: 0.873407, javascript: 3.605722 } },
 
     // cpp (12)
-    { suite: "cpp", name: "integer_mix", size: "2,000,000", times: { tsuzuri: 3.184033, cpp: 3.176871, rust: 3.156574, go: 3.868163, csharp: 3.167793, javascript: 66.510895 } },
-    { suite: "cpp", name: "mandelbrot", size: "243 × 243", times: { tsuzuri: 13.204656, cpp: 13.235156, rust: 13.202521, go: 13.411979, csharp: 15.567625, javascript: 14.335021 } },
-    { suite: "cpp", name: "array_sum", size: "800,000", times: { tsuzuri: 0.339418, cpp: 0.341621, rust: 0.340029, go: 1.236148, csharp: 1.181535, javascript: 28.162917 } },
-    { suite: "cpp", name: "utf16_scan", size: "26,215", times: { tsuzuri: 0.005840, cpp: 0.007237, rust: 0.007800, go: 0.031292, csharp: 0.029508, javascript: 0.067232 }, note: "コンパクト文字列 SIMD 走査により C++ 比 1.24×・Go 比 5.36× 高速" },
-    { suite: "cpp", name: "utf16_compare", size: "26,215", times: { tsuzuri: 0.003649, cpp: 0.040864, rust: 0.020229, go: 0.060192, csharp: 0.018926, javascript: 0.008656 }, note: "2セグメント仮想連結比較 (PR44) により V8 ConsString 比 2.37×・C++ 比 11.2× で全7言語最速" },
-    { suite: "cpp", name: "utf16_validate", size: "26,215", times: { tsuzuri: 0.034492, cpp: 0.053972, rust: 0.110824, go: 0.092604, csharp: 0.077113, javascript: 0.363307 }, note: "SIMD サロゲート検証ファストパス（C++ 比 1.56×・Rust 比 3.21× 高速）" },
-    { suite: "cpp", name: "utf8_roundtrip", size: "26,215", times: { tsuzuri: 0.065247, cpp: 0.090541, rust: 0.104954, go: 0.283527, csharp: 0.111646, javascript: 0.406592 }, note: "SIMD UTF-16 ↔ UTF-8 往復変換で全言語最速（Go 比 4.35×・Rust 比 1.61×）" },
-    { suite: "cpp", name: "format_parse", size: "5,000", times: { tsuzuri: 0.172417, cpp: 0.330749, rust: 1.183925, go: 0.268250, csharp: 0.277880, javascript: 0.721765 }, note: "16B インライン SSO + 8桁 SWAR 整数パース (PR44) で Go 比 1.56×・Rust 比 6.87× の全言語最速" },
-    { suite: "cpp", name: "math_intrinsics", size: "50,000", times: { tsuzuri: 0.510982, cpp: 0.508726, rust: 0.510841, go: 0.528127, csharp: 0.512807, javascript: 0.517064 } },
-    { suite: "cpp", name: "task_sequence", size: "50,000", times: { tsuzuri: 0.079929, cpp: 0.079811, rust: 0.079449, go: 0.118882, csharp: 0.643482, javascript: 1.857005 } },
-    { suite: "cpp", name: "task_sequential", size: "50,000", times: { tsuzuri: 1.275912, cpp: 1.277401, rust: 1.285573, go: 1.539259, csharp: 1.279991, javascript: 26.810312 } },
-    { suite: "cpp", name: "task_parallel", size: "50,000", times: { tsuzuri: 0.232996, cpp: 0.267138, rust: 0.279203, go: 0.259791, csharp: 0.259631, javascript: 40.481395 }, note: "適応的プリパーク・スピン (PR46) により C# ThreadPool・Go・C++・Rust を上回り全7言語最速" },
+    { suite: "cpp", name: "integer_mix", size: "2,000,000", times: { tsuzuri: 3.122277, cpp: 3.123473, rust: 3.121220, go: 3.749035, csharp: 3.124379, javascript: 68.945000 } },
+    { suite: "cpp", name: "mandelbrot", size: "243 × 243", times: { tsuzuri: 12.930177, cpp: 12.943250, rust: 12.912916, go: 13.095625, csharp: 14.788750, javascript: 13.980177 } },
+    { suite: "cpp", name: "array_sum", size: "800,000", times: { tsuzuri: 0.269720, cpp: 0.722857, rust: 0.726379, go: 1.206146, csharp: 1.526988, javascript: 28.745208 }, note: "単一ループ融合により C++ / Rust 比 約 2.7×・Go 比 4.47× 高速" },
+    { suite: "cpp", name: "utf16_scan", size: "26,215", times: { tsuzuri: 0.017944, cpp: 0.031769, rust: 0.024203, go: 0.031317, csharp: 0.028034, javascript: 0.066460 }, note: "コンパクト文字列 SIMD 走査により C++ 比 1.77×・Go 比 1.75× で全言語最速" },
+    { suite: "cpp", name: "utf16_compare", size: "26,215", times: { tsuzuri: 0.016450, cpp: 0.079749, rust: 0.047921, go: 0.062311, csharp: 0.018103, javascript: 0.008132 }, note: "ネイティブ言語最速（C++ 比 4.85×・Go 比 3.79×）。V8 は遅延ロープ ConsString によりコピーを省略" },
+    { suite: "cpp", name: "utf16_validate", size: "26,215", times: { tsuzuri: 0.057883, cpp: 0.081919, rust: 0.116767, go: 0.090842, csharp: 0.074495, javascript: 0.316528 }, note: "SIMD サロゲート検証ファストパス（C++ 比 1.42×・Rust 比 2.02× 高速）" },
+    { suite: "cpp", name: "utf8_roundtrip", size: "26,215", times: { tsuzuri: 0.083245, cpp: 0.126693, rust: 0.131437, go: 0.279040, csharp: 0.095865, javascript: 0.366846 }, note: "SIMD UTF-16 ↔ UTF-8 往復変換で全言語最速（Go 比 3.35×・C++ 比 1.52×）" },
+    { suite: "cpp", name: "format_parse", size: "5,000", times: { tsuzuri: 0.129344, cpp: 0.321450, rust: 1.092861, go: 0.260578, csharp: 0.267564, javascript: 0.701948 }, note: "16B インライン SSO + 8桁 SWAR 整数パース (PR44) で Go 比 2.01×・C++ 比 2.49× の全言語最速" },
+    { suite: "cpp", name: "math_intrinsics", size: "50,000", times: { tsuzuri: 0.500747, cpp: 0.501408, rust: 0.500793, go: 0.516433, csharp: 0.500343, javascript: 0.501049 } },
+    { suite: "cpp", name: "task_sequence", size: "50,000", times: { tsuzuri: 0.077969, cpp: 0.078058, rust: 0.078048, go: 0.133730, csharp: 0.752727, javascript: 1.788729 } },
+    { suite: "cpp", name: "task_sequential", size: "50,000", times: { tsuzuri: 1.249379, cpp: 1.249843, rust: 1.251241, go: 1.506100, csharp: 1.248541, javascript: 27.707292 } },
+    { suite: "cpp", name: "task_parallel", size: "50,000", times: { tsuzuri: 0.228853, cpp: 0.263642, rust: 0.275477, go: 0.327921, csharp: 0.269722, javascript: 23.282771 }, note: "適応的プリパーク・スピン (PR46) により C++・C#・Rust・Go を上回り全7言語最速" },
 
     // computations (10)
-    { suite: "computations", name: "bind", size: "200,000", times: { tsuzuri: 0.318184, cpp: 0.319660, rust: 0.383772, go: 0.386834, csharp: 0.322178, javascript: 9.626667 } },
-    { suite: "computations", name: "checked", size: "200,000", times: { tsuzuri: 0.520358, cpp: 0.508006, rust: 0.525595, go: 0.847962, csharp: 0.830606, javascript: 14.661761 } },
-    { suite: "computations", name: "delayed", size: "50,000", times: { tsuzuri: 0.129368, cpp: 0.128622, rust: 0.147664, go: 0.180417, csharp: 0.185725, javascript: 7.634340 } },
-    { suite: "computations", name: "array_for", size: "820", times: { tsuzuri: 0.000608, cpp: 0.000605, rust: 0.000604, go: 0.001498, csharp: 0.001226, javascript: 0.077642 } },
-    { suite: "computations", name: "array_bind", size: "820", times: { tsuzuri: 0.000618, cpp: 0.000605, rust: 0.000597, go: 0.001505, csharp: 0.001230, javascript: 0.077183 } },
-    { suite: "computations", name: "owned_capture", size: "820", times: { tsuzuri: 0.002660, cpp: 0.002633, rust: 0.002705, go: 0.003025, csharp: 0.003127, javascript: 0.064348 } },
-    { suite: "computations", name: "std_option", size: "200,000", times: { tsuzuri: 0.444651, cpp: 0.444692, rust: 0.447656, go: 0.564115, csharp: 0.554255, javascript: 14.072219 }, note: "Maybe コンピュテーション式がゼロコスト特殊化で全言語最速" },
-    { suite: "computations", name: "std_result", size: "200,000", times: { tsuzuri: 0.518620, cpp: 0.509449, rust: 0.523867, go: 0.830106, csharp: 0.769846, javascript: 15.963573 } },
-    { suite: "computations", name: "std_option_owned", size: "820", times: { tsuzuri: 0.001564, cpp: 0.033300, rust: 0.001841, go: 0.028456, csharp: 0.018124, javascript: 0.061135 }, note: "リテラル連結畳み込み・確保除去 (PR39) と 16B SSO (PM16) でヒープ確保 0 回・全言語最速" },
-    { suite: "computations", name: "std_option_length", size: "200,000", times: { tsuzuri: 0.391202, cpp: 0.383388, rust: 0.456717, go: 0.607183, csharp: 0.583267, javascript: 14.300135 } },
+    { suite: "computations", name: "bind", size: "200,000", times: { tsuzuri: 0.312696, cpp: 0.312987, rust: 0.312854, go: 0.376254, csharp: 0.312251, javascript: 9.756937 } },
+    { suite: "computations", name: "checked", size: "200,000", times: { tsuzuri: 0.509176, cpp: 0.500904, rust: 0.499685, go: 0.819384, csharp: 0.803379, javascript: 13.814552 } },
+    { suite: "computations", name: "delayed", size: "50,000", times: { tsuzuri: 0.126760, cpp: 0.125838, rust: 0.127172, go: 0.175831, csharp: 0.180206, javascript: 7.576535 } },
+    { suite: "computations", name: "array_for", size: "820", times: { tsuzuri: 0.001991, cpp: 0.001993, rust: 0.001990, go: 0.001521, csharp: 0.002533, javascript: 0.079291 } },
+    { suite: "computations", name: "array_bind", size: "820", times: { tsuzuri: 0.001954, cpp: 0.001976, rust: 0.001984, go: 0.001517, csharp: 0.002526, javascript: 0.078954 } },
+    { suite: "computations", name: "owned_capture", size: "820", times: { tsuzuri: 0.002603, cpp: 0.002579, rust: 0.002658, go: 0.002943, csharp: 0.003049, javascript: 0.064124 } },
+    { suite: "computations", name: "std_option", size: "200,000", times: { tsuzuri: 0.438512, cpp: 0.437522, rust: 0.437994, go: 0.547984, csharp: 0.521333, javascript: 12.951281 }, note: "Maybe コンピュテーション式がゼロコスト特殊化で C++ / Rust と同速" },
+    { suite: "computations", name: "std_result", size: "200,000", times: { tsuzuri: 0.508551, cpp: 0.500113, rust: 0.500186, go: 0.804351, csharp: 0.742206, javascript: 14.679500 } },
+    { suite: "computations", name: "std_option_owned", size: "820", times: { tsuzuri: 0.001508, cpp: 0.032451, rust: 0.001531, go: 0.027568, csharp: 0.021846, javascript: 0.057647 }, note: "リテラル連結畳み込み・確保除去 (PR39) と 16B SSO (PM16) でヒープ確保 0 回・全言語最速" },
+    { suite: "computations", name: "std_option_length", size: "200,000", times: { tsuzuri: 0.375004, cpp: 0.374962, rust: 0.438075, go: 0.590616, csharp: 0.567269, javascript: 13.561604 } },
 
-    // apps (11) - Tsuzuri: Wave 6 PW06-after (15-sample medians); C / C++ / Rust / Go: Wave 3 PW03-after (+ Zig 0.16 reference on original 10)
-    { suite: "apps", name: "tokenize", size: "200,000", times: { tsuzuri: 2.8327, c: 12.0715, cpp: 4.8000, rust: 13.7750, go: 8.9090, zig: 15.2145 }, rss: { tsuzuri: 11.58, c: 12.06, cpp: 11.98, rust: 19.89, go: 13.81, zig: 15.22 }, note: "コンパクト文字列 + 16B SSO + 単一パス SIMD 分割で全言語最速" },
-    { suite: "apps", name: "format_join", size: "100,000", times: { tsuzuri: 5.0873, c: 16.0070, cpp: 6.3895, rust: 10.6220, go: 9.0910, zig: 22.1790 }, rss: { tsuzuri: 8.25, c: 11.38, cpp: 8.28, rust: 16.19, go: 12.78, zig: 28.41 }, note: "ゼロコピー String.split + 8桁 SWAR 整数パース (PR44) で全言語最速・最小 RSS" },
-    { suite: "apps", name: "csv_aggregate", size: "100,000", times: { tsuzuri: 8.6230, c: 33.9290, cpp: 10.8640, rust: 21.7280, go: 15.4710, zig: 33.4615 }, rss: { tsuzuri: 6.44, c: 7.17, cpp: 7.14, rust: 12.02, go: 13.58, zig: 8.86 }, note: "全言語最速かつ最小 RSS" },
-    { suite: "apps", name: "map_count", size: "200,000", times: { tsuzuri: 3.0871, c: 5.0222, cpp: 4.8572, rust: 3.5828, go: 11.2830, zig: 7.7525 }, rss: { tsuzuri: 1.73, c: 1.73, cpp: 1.72, rust: 1.83, go: 4.16, zig: 1.80 }, note: "PR54 単層表現 (<=1024 要素、16 allocs) で Rust を抜き全言語最速" },
-    { suite: "apps", name: "record_sort", size: "200,000", times: { tsuzuri: 3.1656, c: 3.9605, cpp: 4.0550, rust: 5.5610, go: 5.9517, zig: 8.5298 }, rss: { tsuzuri: 10.91, c: 10.91, cpp: 10.92, rust: 10.97, go: 14.05, zig: 10.97 }, note: "小ラン挿入ソート + マージ最適化 (PR37) により全言語最速" },
-    { suite: "apps", name: "tree_transform", size: "256", times: { tsuzuri: 10.4780, c: 18.5935, cpp: 25.8810, rust: 19.7830, go: 10.9100, zig: 18.8933 }, rss: { tsuzuri: 1.83, c: 1.81, cpp: 1.88, rust: 1.91, go: 10.25, zig: 1.88 }, note: "再帰共用体 FBIP セル再利用 (PM21) により Go をも逆転して全言語最速・RSS 1/5.6" },
-    { suite: "apps", name: "binary_trees", size: "2,000", times: { tsuzuri: 22.7890, c: 39.8740, cpp: 56.2370, rust: 43.0540, go: 20.9490, zig: 40.1720 }, rss: { tsuzuri: 1.78, c: 1.77, cpp: 1.80, rust: 1.84, go: 10.69, zig: 1.81 }, note: "C/Rust/Zig/C++ 比 1.75〜2.47× 高速、かつ Go 比 1/6.0 の省メモリ RSS" },
-    { suite: "apps", name: "closure_pipeline", size: "1,000,000", times: { tsuzuri: 1.6220, c: 2.4069, cpp: 3.1386, rust: 2.4059, go: 2.7312, zig: 8.0502 }, rss: { tsuzuri: 9.34, c: 16.98, cpp: 17.00, rust: 17.06, go: 20.45, zig: 17.03 }, note: "エフェクト証明 map->fold ストリーム融合 (PR43) で中間配列 8 MB を完全除去し全言語最速・最小 RSS" },
-    { suite: "apps", name: "filter_pipeline", size: "1,000,000", times: { tsuzuri: 0.5702, c: 0.9922, cpp: 1.1633, rust: 0.9420, go: 3.1099 }, rss: { tsuzuri: 9.34, c: 19.00, cpp: 20.94, rust: 19.11, go: 30.52 }, note: "PR52 3段融合 (map|>filter|>fold、1 alloc)。注: 参照実装は正格な段ごと中間配列を実体化（慣用イテレータ連鎖は各言語にも存在）" },
-    { suite: "apps", name: "graph_bfs", size: "100,000", times: { tsuzuri: 3.5270, c: 3.5147, cpp: 3.5617, rust: 3.6330, go: 4.6152, zig: 8.0057 }, rss: { tsuzuri: 14.70, c: 14.70, cpp: 14.70, rust: 14.75, go: 18.14, zig: 14.77 }, note: "CSR グラフ構築 + BFS で C / C++ / Rust と同等、Go より高速" },
-    { suite: "apps", name: "spectral_norm", size: "500", times: { tsuzuri: 9.3457, c: 9.0170, cpp: 9.0363, rust: 9.1363, go: 9.4167, zig: 9.8225 }, rss: { tsuzuri: 1.73, c: 1.70, cpp: 1.73, rust: 1.81, go: 4.28, zig: 1.73 }, note: "厳密 IEEE 754 昇順 f64 行列反復（RSS は Go の約 1/2.5）" },
+    // apps (11) - all 6 languages measured in one matched run (v2026-12-29-apps, 15-sample medians)
+    { suite: "apps", name: "tokenize", size: "200,000", times: { tsuzuri: 3.181, c: 12.181, cpp: 4.363, rust: 11.837, go: 8.728, zig: 15.628 }, rss: { tsuzuri: 4.56, c: 11.66, cpp: 11.61, rust: 19.44, go: 13.44, zig: 14.78 }, note: "コンパクト文字列 + 16B SSO + PM30/PM31（3 allocs）で全言語最速・最小 RSS" },
+    { suite: "apps", name: "format_join", size: "100,000", times: { tsuzuri: 1.966, c: 17.143, cpp: 6.367, rust: 9.702, go: 8.911, zig: 24.075 }, rss: { tsuzuri: 3.25, c: 10.95, cpp: 7.89, rust: 15.77, go: 12.98, zig: 28.02 }, note: "1 alloc / 2.10 MB（PM30/PM31/PR98）で全言語最速・最小 RSS" },
+    { suite: "apps", name: "csv_aggregate", size: "100,000", times: { tsuzuri: 2.210, c: 30.451, cpp: 9.623, rust: 19.364, go: 15.179, zig: 32.803 }, rss: { tsuzuri: 2.14, c: 6.77, cpp: 6.75, rust: 11.56, go: 13.33, zig: 8.41 }, note: "4 allocs / 1.72 MB（PM30/PM31/PM34/PR98）で全言語最速・最小 RSS" },
+    { suite: "apps", name: "map_count", size: "200,000", times: { tsuzuri: 2.898, c: 4.877, cpp: 4.734, rust: 3.474, go: 10.879, zig: 7.630 }, rss: { tsuzuri: 1.42, c: 1.39, cpp: 1.39, rust: 1.47, go: 3.91, zig: 1.50 }, note: "PR54 単層表現 (<=1024 要素、16 allocs) で全言語最速" },
+    { suite: "apps", name: "record_sort", size: "200,000", times: { tsuzuri: 3.441, c: 4.705, cpp: 4.757, rust: 6.157, go: 5.735, zig: 9.127 }, rss: { tsuzuri: 7.45, c: 10.52, cpp: 10.53, rust: 10.59, go: 13.69, zig: 10.58 }, note: "2 allocs（PM33・PR37）で全言語最速・最小 RSS" },
+    { suite: "apps", name: "tree_transform", size: "256", times: { tsuzuri: 11.731, c: 20.791, cpp: 26.657, rust: 20.782, go: 10.501, zig: 20.895 }, rss: { tsuzuri: 1.47, c: 1.50, cpp: 1.45, rust: 1.53, go: 10.06, zig: 1.50 }, note: "再帰共用体 FBIP セル再利用 (PM21) で C/C++/Rust/Zig 比 1.77〜2.27× 高速・Go 比 RSS 1/6.8" },
+    { suite: "apps", name: "binary_trees", size: "2,000", times: { tsuzuri: 22.834, c: 40.654, cpp: 56.900, rust: 44.111, go: 19.666, zig: 40.982 }, rss: { tsuzuri: 1.41, c: 1.42, cpp: 1.42, rust: 1.48, go: 10.33, zig: 1.45 }, note: "C/Rust/Zig/C++ 比 1.78〜2.49× 高速、Go 比 1/7.3 の省メモリ RSS" },
+    { suite: "apps", name: "closure_pipeline", size: "1,000,000", times: { tsuzuri: 2.149, c: 3.464, cpp: 4.111, rust: 3.457, go: 2.826, zig: 9.137 }, rss: { tsuzuri: 8.95, c: 16.59, cpp: 16.61, rust: 16.69, go: 19.81, zig: 16.64 }, note: "エフェクト証明 map->fold ストリーム融合 (PR43) で全言語最速・最小 RSS" },
+    { suite: "apps", name: "filter_pipeline", size: "1,000,000", times: { tsuzuri: 0.352, c: 2.253, cpp: 2.605, rust: 2.236, go: 2.905, zig: 8.353 }, rss: { tsuzuri: 1.36, c: 18.63, cpp: 20.55, rust: 18.73, go: 23.86, zig: 18.70 }, note: "PR52・PR71 3段融合 (map|>filter|>fold、0 allocs)。注: 参照実装は正格な段ごと中間配列を実体化" },
+    { suite: "apps", name: "graph_bfs", size: "100,000", times: { tsuzuri: 4.571, c: 4.473, cpp: 4.582, rust: 4.567, go: 4.314, zig: 8.854 }, rss: { tsuzuri: 12.05, c: 14.31, cpp: 14.33, rust: 14.39, go: 17.83, zig: 14.39 }, note: "CSR グラフ構築 + BFS で C / C++ / Rust と同等、PM34 早期解放で最小 RSS" },
+    { suite: "apps", name: "spectral_norm", size: "500", times: { tsuzuri: 9.094, c: 8.727, cpp: 8.744, rust: 8.816, go: 9.124, zig: 9.629 }, rss: { tsuzuri: 1.41, c: 1.41, cpp: 1.41, rust: 1.48, go: 3.95, zig: 1.41 }, note: "厳密 IEEE 754 昇順 f64 行列反復（RSS は Go の約 1/2.8）" },
 
-    // algorithm (9) - benchmarks/algorithm/{deflate,regex,dijkstra} (1 MiB mixed corpora; Tsuzuri and Tsuzuri (FP) Wave 6 PW06-after single run, other 8 languages Wave 4 PW04-after; their regex speeds Wave 1 3-trial)
-    { suite: "algorithm", name: "deflate_fast", size: "1,048,576 B", times: { tsuzuri: 2.064, tsuzuri_fp: 2.438, c: 2.233, cpp: 2.022, rust: 1.903, zig: 2.388, go: 3.230, csharp: 2.941, javascript: 4.690, python: 207.619 }, rss: { tsuzuri: 3.28, tsuzuri_fp: 3.81, c: 3.06, cpp: 4.11, rust: 3.23, zig: 4.23, go: 5.78, csharp: 42.55, javascript: 43.14, python: 24.27 }, note: "RFC 1951 高速圧縮 L1 相当（484.5 MiB/s、純粋関数型 FP 410.2 MiB/s で Go・C# 超え、Wave 6 PW06-after）" },
-    { suite: "algorithm", name: "deflate_default", size: "1,048,576 B", times: { tsuzuri: 9.168, tsuzuri_fp: 11.142, c: 9.042, cpp: 8.888, rust: 9.002, zig: 9.326, go: 11.027, csharp: 11.009, javascript: 14.618, python: 844.152 }, rss: { tsuzuri: 3.28, tsuzuri_fp: 3.81, c: 3.06, cpp: 4.11, rust: 3.23, zig: 4.23, go: 5.78, csharp: 42.55, javascript: 43.14, python: 24.27 }, note: "RFC 1951 標準圧縮 L6 相当（ハッシュ鎖 + Lazy 探索、109.1 MiB/s、FP 89.8 MiB/s、Wave 6 PW06-after）" },
-    { suite: "algorithm", name: "inflate", size: "1,048,576 B", times: { tsuzuri: 0.883, tsuzuri_fp: 1.193, c: 0.843, cpp: 0.846, rust: 0.941, zig: 0.854, go: 0.951, csharp: 0.975, javascript: 2.023, python: 58.485 }, rss: { tsuzuri: 3.08, tsuzuri_fp: 4.38, c: 2.88, cpp: 2.92, rust: 3.05, zig: 3.05, go: 5.52, csharp: 42.03, javascript: 39.70, python: 20.61 }, note: "RFC 1951 高速展開（1,132.5 MiB/s、FP 838.2 MiB/s［Bytes.repeat_within 適用］、Wave 6 PW06-after）" },
-    { suite: "algorithm", name: "regex_prefilter", size: "1,048,576 B", times: { tsuzuri: 0.462, tsuzuri_fp: 0.600, c: 0.500, cpp: 0.496, rust: 0.799, zig: 0.913, go: 0.764, csharp: 1.332, javascript: 2.291, python: 17.717 }, ranges: { c: [0.499, 0.677], cpp: [0.436, 0.597], rust: [0.795, 0.877], zig: [0.752, 1.035], go: [0.755, 0.780], csharp: [1.331, 1.384], javascript: [2.275, 2.307], python: [17.695, 17.719] }, rss: { tsuzuri: 3.56, tsuzuri_fp: 4.25, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.80, go: 6.08, csharp: 43.45, javascript: 38.92, python: 22.20 }, note: "正規表現 複合リテラル走査（Tsuzuri は Wave 6 単一実行 0.462 ms［他言語は独立3試行中央値。0.5 ms 未満の種目は同じ実行ファイルでも実行ごとに 10〜35% 動き、C++ の幅 0.436〜0.597 ms と重なるため 1 位は主張しない］、FP Wave 6 単一実行 0.600 ms）" },
-    { suite: "algorithm", name: "regex_dfa", size: "1,048,576 B", times: { tsuzuri: 2.997, tsuzuri_fp: 4.636, c: 2.473, cpp: 2.489, rust: 2.982, zig: 2.824, go: 3.539, csharp: 3.864, javascript: 4.726, python: 98.057 }, ranges: { c: [2.399, 2.730], cpp: [2.460, 2.655], rust: [2.958, 3.052], zig: [2.762, 2.947], go: [3.488, 3.549], csharp: [3.859, 3.872], javascript: [4.711, 4.787], python: [97.444, 98.079] }, rss: { tsuzuri: 3.56, tsuzuri_fp: 4.25, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.80, go: 6.08, csharp: 43.45, javascript: 38.92, python: 22.20 }, note: "正規表現 遅延DFA状態遷移（Tsuzuri Wave 6 単一実行 2.997 ms［他言語は独立3試行中央値］、FP Wave 6 単一実行 4.636 ms［9.765 → 4.636、−52.5%］。注: C・C++ は無マスク・無境界検査のため同じ仕事ではない）" },
-    { suite: "algorithm", name: "regex_captures", size: "1,048,576 B", times: { tsuzuri: 0.494, tsuzuri_fp: 0.602, c: 0.516, cpp: 0.501, rust: 0.755, zig: 0.518, go: 0.545, csharp: 0.555, javascript: 0.956, python: 20.189 }, ranges: { c: [0.491, 0.518], cpp: [0.498, 0.514], rust: [0.754, 0.793], zig: [0.503, 0.520], go: [0.543, 0.545], csharp: [0.548, 0.573], javascript: [0.950, 0.961], python: [20.171, 20.267] }, rss: { tsuzuri: 3.75, tsuzuri_fp: 3.42, c: 2.98, cpp: 3.41, rust: 3.63, zig: 3.95, go: 6.13, csharp: 43.17, javascript: 38.59, python: 22.28 }, note: "正規表現 6グループ捕捉抽出（Tsuzuri Wave 6 単一実行 0.494 ms［他言語は独立3試行中央値］、FP Wave 6 単一実行 0.602 ms［1.006 → 0.602、−40.2%］・RSS 3.42 MiB）" },
-    { suite: "algorithm", name: "dijkstra_build", size: "1,048,576 B", times: { tsuzuri: 1.231, tsuzuri_fp: 2.337, c: 0.735, cpp: 0.778, rust: 0.966, zig: 1.082, go: 1.139, csharp: 1.097, javascript: 2.219, python: 21.934 }, rss: { tsuzuri: 5.19, tsuzuri_fp: 4.84, c: 4.69, cpp: 5.25, rust: 4.88, zig: 5.78, go: 8.00, csharp: 43.23, javascript: 38.59, python: 27.53 }, note: "道路網 CSV パース + 双方向 CSR 構築（812.3 MiB/s、FP 427.9 MiB/s［2.887 → 2.337 ms、−19.1%］、Wave 6 PW06-after。1 ms 前後の種目で、同じ実行ファイルでも実行ごとに 10〜35% 動く）" },
-    { suite: "algorithm", name: "dijkstra_sssp", size: "9,131V / 16Q", times: { tsuzuri: 4.326, tsuzuri_fp: 5.565, c: 3.908, cpp: 3.726, rust: 4.122, zig: 4.145, go: 8.926, csharp: 8.145, javascript: 11.105, python: 96.118 }, rss: { tsuzuri: 5.19, tsuzuri_fp: 4.84, c: 4.69, cpp: 5.25, rust: 4.88, zig: 5.78, go: 8.00, csharp: 43.23, javascript: 38.59, python: 27.53 }, note: "4分木トーナメントヒープ 単一始点全頂点最短経路 16クエリ（FP 5.565 ms は Go/C#/JS 超・RSS 4.84 MiB、Wave 6 PW06-after）" },
-    { suite: "algorithm", name: "dijkstra_bidir", size: "9,131V / 64Q", times: { tsuzuri: 5.477, tsuzuri_fp: 7.600, c: 5.147, cpp: 5.130, rust: 5.398, zig: 5.525, go: 10.261, csharp: 9.432, javascript: 14.097, python: 153.386 }, rss: { tsuzuri: 5.77, tsuzuri_fp: 5.08, c: 4.94, cpp: 5.25, rust: 5.11, zig: 5.78, go: 8.13, csharp: 43.72, javascript: 41.44, python: 27.61 }, note: "64-bit エポックパック双方向 Dijkstra 64クエリ（11,685 Q/s、FP 8,421 Q/s［Go/C#/JS超］・RSS 5.08 MiB・384 SLOC、Wave 6 PW06-after）" },
+    // algorithm (9) - benchmarks/algorithm/{deflate,regex,dijkstra} (1 MiB corpora; all 10 impls measured in 3 independent trials, v2026-12-29-algorithm)
+    { suite: "algorithm", name: "deflate_fast", size: "1,048,576 B", times: { tsuzuri: 1.959, tsuzuri_fp: 2.389, c: 1.998, cpp: 1.945, rust: 1.840, zig: 2.277, go: 3.224, csharp: 2.833, javascript: 4.723, python: 213.458 }, ranges: { tsuzuri: [1.938, 1.979], tsuzuri_fp: [2.341, 2.413], c: [1.981, 2.018], cpp: [1.937, 1.978], rust: [1.831, 1.867], zig: [2.241, 2.350], go: [3.209, 3.240], csharp: [2.798, 2.920], javascript: [4.688, 4.731], python: [199.961, 215.807] }, rss: { tsuzuri: 2.89, tsuzuri_fp: 3.39, c: 2.70, cpp: 3.78, rust: 2.91, zig: 3.91, go: 5.48, csharp: 40.23, javascript: 51.84, python: 25.53 }, note: "RFC 1951 高速圧縮 L1 相当（510.5 MiB/s、純粋関数型 FP 418.6 MiB/s で Go・C# 超え、独立3試行）" },
+    { suite: "algorithm", name: "deflate_default", size: "1,048,576 B", times: { tsuzuri: 8.863, tsuzuri_fp: 11.093, c: 8.591, cpp: 8.372, rust: 8.945, zig: 9.146, go: 10.882, csharp: 10.546, javascript: 15.540, python: 856.528 }, ranges: { tsuzuri: [8.863, 8.892], tsuzuri_fp: [10.980, 11.159], c: [8.507, 8.621], cpp: [8.367, 8.435], rust: [8.830, 9.046], zig: [8.978, 9.597], go: [10.857, 10.987], csharp: [10.518, 10.947], javascript: [15.482, 15.586], python: [792.848, 871.634] }, rss: { tsuzuri: 2.89, tsuzuri_fp: 3.39, c: 2.70, cpp: 3.78, rust: 2.91, zig: 3.91, go: 5.48, csharp: 40.23, javascript: 51.84, python: 25.53 }, note: "RFC 1951 標準圧縮 L6 相当（ハッシュ鎖 + Lazy 探索、112.8 MiB/s、独立3試行）" },
+    { suite: "algorithm", name: "inflate", size: "1,048,576 B", times: { tsuzuri: 0.852, tsuzuri_fp: 1.304, c: 0.813, cpp: 0.800, rust: 0.923, zig: 0.856, go: 0.922, csharp: 0.905, javascript: 1.940, python: 57.501 }, ranges: { tsuzuri: [0.850, 0.852], tsuzuri_fp: [1.292, 1.336], c: [0.807, 0.814], cpp: [0.797, 0.802], rust: [0.916, 0.942], zig: [0.852, 0.988], go: [0.916, 0.924], csharp: [0.904, 0.946], javascript: [1.936, 2.071], python: [57.092, 58.280] }, rss: { tsuzuri: 2.69, tsuzuri_fp: 2.94, c: 2.52, cpp: 2.59, rust: 2.73, zig: 2.73, go: 5.17, csharp: 39.63, javascript: 49.44, python: 21.83 }, note: "RFC 1951 高速展開（1,173.7 MiB/s、Rust / Go / C# を上回る、独立3試行）" },
+    { suite: "algorithm", name: "regex_prefilter", size: "1,048,576 B", times: { tsuzuri: 0.636, tsuzuri_fp: 0.675, c: 0.810, cpp: 0.783, rust: 0.958, zig: 1.221, go: 1.150, csharp: 1.080, javascript: 1.889, python: 16.792 }, ranges: { tsuzuri: [0.412, 0.727], tsuzuri_fp: [0.490, 0.681], c: [0.551, 0.886], cpp: [0.491, 0.825], rust: [0.871, 1.113], zig: [1.086, 1.258], go: [1.140, 1.168], csharp: [1.071, 1.084], javascript: [1.884, 1.915], python: [16.751, 17.043] }, rss: { tsuzuri: 3.22, tsuzuri_fp: 3.89, c: 2.58, cpp: 2.91, rust: 3.13, zig: 3.45, go: 5.69, csharp: 40.52, javascript: 47.16, python: 22.47 }, note: "正規表現 複合リテラル走査（独立3試行。C/C++ と幅が重なり同等、Rust/Zig/Go/C#/JS/Python より高速）" },
+    { suite: "algorithm", name: "regex_dfa", size: "1,048,576 B", times: { tsuzuri: 3.379, tsuzuri_fp: 4.573, c: 2.984, cpp: 3.024, rust: 3.421, zig: 3.167, go: 3.745, csharp: 3.741, javascript: 4.622, python: 94.028 }, ranges: { tsuzuri: [2.930, 3.573], tsuzuri_fp: [4.259, 4.674], c: [2.523, 3.019], cpp: [2.477, 3.024], rust: [3.039, 3.627], zig: [3.153, 3.176], go: [3.698, 3.760], csharp: [3.667, 3.765], javascript: [4.564, 4.694], python: [93.751, 94.491] }, rss: { tsuzuri: 3.22, tsuzuri_fp: 3.89, c: 2.58, cpp: 2.91, rust: 3.13, zig: 3.45, go: 5.69, csharp: 40.52, javascript: 47.16, python: 22.47 }, note: "正規表現 遅延DFA状態遷移（独立3試行。注: C・C++ は無マスク・無境界検査のため同じ仕事ではない）" },
+    { suite: "algorithm", name: "regex_captures", size: "1,048,576 B", times: { tsuzuri: 0.520, tsuzuri_fp: 0.595, c: 0.546, cpp: 0.540, rust: 0.796, zig: 0.530, go: 0.527, csharp: 0.718, javascript: 0.964, python: 19.329 }, ranges: { tsuzuri: [0.486, 0.538], tsuzuri_fp: [0.594, 0.601], c: [0.500, 0.549], cpp: [0.491, 0.541], rust: [0.751, 0.816], zig: [0.526, 0.533], go: [0.524, 0.530], csharp: [0.714, 0.726], javascript: [0.890, 0.968], python: [19.191, 19.424] }, rss: { tsuzuri: 3.38, tsuzuri_fp: 3.09, c: 2.58, cpp: 3.03, rust: 3.23, zig: 3.63, go: 5.88, csharp: 40.42, javascript: 46.00, python: 22.59 }, note: "正規表現 6グループ捕捉抽出（独立3試行。Tsuzuri 0.520 ms・1,923 MiB/s、FP 0.595 ms・RSS 3.09 MiB）" },
+    { suite: "algorithm", name: "dijkstra_build", size: "1,048,576 B", times: { tsuzuri: 1.618, tsuzuri_fp: 2.640, c: 1.431, cpp: 1.644, rust: 1.683, zig: 1.893, go: 1.611, csharp: 0.929, javascript: 1.842, python: 19.757 }, ranges: { tsuzuri: [1.075, 1.661], tsuzuri_fp: [2.017, 2.657], c: [0.983, 1.604], cpp: [0.994, 1.667], rust: [1.124, 1.707], zig: [1.850, 1.948], go: [1.551, 1.793], csharp: [0.900, 1.026], javascript: [1.835, 2.035], python: [19.583, 21.293] }, rss: { tsuzuri: 4.42, tsuzuri_fp: 4.36, c: 4.33, cpp: 4.89, rust: 4.53, zig: 5.45, go: 7.66, csharp: 40.64, javascript: 49.86, python: 30.34 }, note: "道路網 CSV パース + 双方向 CSR 構築（独立3試行、618.0 MiB/s）" },
+    { suite: "algorithm", name: "dijkstra_sssp", size: "9,131V / 16Q", times: { tsuzuri: 4.456, tsuzuri_fp: 5.423, c: 4.202, cpp: 4.039, rust: 4.328, zig: 4.262, go: 8.448, csharp: 7.927, javascript: 10.667, python: 80.138 }, ranges: { tsuzuri: [4.149, 4.566], tsuzuri_fp: [5.414, 5.574], c: [3.752, 4.415], cpp: [3.662, 4.420], rust: [4.001, 4.435], zig: [4.221, 4.520], go: [8.398, 8.653], csharp: [7.899, 8.070], javascript: [10.643, 10.810], python: [77.350, 91.047] }, rss: { tsuzuri: 4.42, tsuzuri_fp: 4.36, c: 4.33, cpp: 4.89, rust: 4.53, zig: 5.45, go: 7.66, csharp: 40.64, javascript: 49.86, python: 30.34 }, note: "4分木トーナメントヒープ 単一始点全頂点最短経路 16クエリ（独立3試行。FP 5.423 ms は C#/Go/JS 超）" },
+    { suite: "algorithm", name: "dijkstra_bidir", size: "9,131V / 64Q", times: { tsuzuri: 5.534, tsuzuri_fp: 7.038, c: 4.918, cpp: 5.047, rust: 5.240, zig: 5.295, go: 9.617, csharp: 8.789, javascript: 12.930, python: 125.613 }, ranges: { tsuzuri: [5.448, 5.636], tsuzuri_fp: [6.982, 7.188], c: [4.874, 4.980], cpp: [4.991, 5.054], rust: [5.152, 5.286], zig: [5.278, 5.473], go: [9.617, 9.858], csharp: [8.784, 8.956], javascript: [12.915, 13.278], python: [123.848, 148.291] }, rss: { tsuzuri: 4.47, tsuzuri_fp: 4.61, c: 4.58, cpp: 4.89, rust: 4.77, zig: 5.44, go: 7.80, csharp: 41.30, javascript: 50.70, python: 30.19 }, note: "64-bit エポックパック双方向 Dijkstra 64クエリ（独立3試行。Tsuzuri RSS 4.47 MiB で全10実装最小）" },
   ];
 
-  // Multi-language 5-dimension algorithm benchmark suites (benchmarks/algorithm/*; Tsuzuri and Tsuzuri (FP) rows Wave 6 PW06-after, other 8 languages Wave 4 PW04-after)
+  // Multi-language 5-dimension algorithm benchmark suites (benchmarks/algorithm/*; all 10 impls measured in 3 independent trials on 2026-12-29)
   const ALGO_SUITES = [
     {
       id: "deflate",
@@ -1093,9 +1093,9 @@
       rssAxisLabel: "圧縮時ピーク RSS (MiB・下ほど省メモリ)",
       rssTipA: "圧縮",
       rssTipB: "展開",
-      gmSub: "deflate_fast・deflate_default・inflate の幾何平均（Python は 217.2 ms）",
+      gmSub: "deflate_fast・deflate_default・inflate の独立 3 試行幾何平均（Python は 219.1 ms）",
       w1Title: "9言語比較：高速圧縮 deflate_fast スループット (MiB/s・大きいほど高速)",
-      w1Sub: "1 MiB 混合コーパス L1 相当（全言語 230,360 B に圧縮、Tsuzuri・Tsuzuri (FP) は Wave 6 PW06-after、他 8 言語は Wave 4 PW04-after の単一実行）",
+      w1Sub: "1 MiB 混合コーパス L1 相当（全言語 230,360 B に圧縮、全 10 実装 2026-12-29 独立 3 試行）",
       w2Title: "9言語比較：標準圧縮 deflate_default スループット (MiB/s・大きいほど高速)",
       w2Sub: "1 MiB 混合コーパス L6 相当・Lazy マッチング（全言語 204,610 B に圧縮）",
       w3Title: "9言語比較：展開 inflate スループット (MiB/s・大きいほど高速)",
@@ -1104,10 +1104,10 @@
       scatter: {
         slocMin: 720, slocMax: 1140, slocTicks: [750, 850, 950, 1050],
         speedMin: 1.8, speedMax: 310, speedTicks: [2.5, 5, 15, 50, 200],
-        speedMainMin: 2.25, speedMainMax: 6.2, speedMainTicks: [2.5, 3, 4, 5.5],
+        speedMainMin: 2.15, speedMainMax: 6.2, speedMainTicks: [2.4, 3, 4, 5.5],
         speedOutMin: 150, speedOutMax: 310, speedOutTicks: [220],
-        rssMin: 2.3, rssMax: 68, rssTicks: [3, 6, 15, 30, 60],
-        buildMin: 250, buildMax: 9800, buildTicks: [350, 1000, 3000, 7500],
+        rssMin: 2.2, rssMax: 68, rssTicks: [3, 6, 15, 30, 60],
+        buildMin: 120, buildMax: 9800, buildTicks: [160, 450, 1500, 7500],
         binMin: 38, binMax: 3200, binTicks: [50, 150, 500, 2000],
         posSloc: { rust: [11, 4, "start"], go: [11, 4, "start"], zig: [11, 4, "start"], csharp: [19, 5, "start"], c: [-10, -4, "end"], tsuzuri: [13, 4, "start"], tsuzuri_fp: [-11, -6, "end"], cpp: [11, 3, "start"], javascript: [-20, -4, "end"], python: [-16, 4, "end"] },
         posSlocFull: { rust: [11, 4, "start"], go: [11, 4, "start"], zig: [11, 4, "start"], csharp: [19, 5, "start"], c: [-10, -4, "end"], tsuzuri: [12, 4, "start"], tsuzuri_fp: [-10, -10, "end"], cpp: [11, 1, "start"], javascript: [21, 5, "start"], python: [-16, 4, "end"] },
@@ -1117,29 +1117,29 @@
       },
       notes: [
         {
-          title: "処理速度 &amp; 安全性（<code>unsafe</code> ゼロ・Wave 6 再計測）",
-          body: "命令型 <code>Tsuzuri</code> は 3 種目幾何平均 <strong>2.557 ms</strong>（<code>deflate_fast</code> 484.5 MiB/s・<code>inflate</code> 1,132.5 MiB/s）。Wave 6（<code>PR61</code>〜<code>PR66</code>）の前後で、純粋関数型 <code>Tsuzuri (FP)</code> は <strong>3.433 → 3.188 ms（−7.1%）</strong>、<code>deflate_fast</code> <strong>2.884 → 2.438 ms（−15.5%）</strong>、1 サンプルあたりの実行命令数 <strong>164.32 M → 149.87 M（−8.8%）</strong> へ減りました。命令型は実行命令数が変わらず（113.49 M）、時間の差（2.540 → 2.557 ms）は計測のゆらぎです（2026-12-20 <code>PW06-before</code> → <code>PW06-after</code>、静かな時間・9 サンプル中央値）。",
+          title: "処理速度 &amp; 安全性（<code>unsafe</code> ゼロ・独立 3 試行）",
+          body: "命令型 <code>Tsuzuri</code> は 3 試行幾何平均 <strong>2.453 ms</strong>（2.449〜2.463 ms、`deflate_fast` 510.5 MiB/s・`inflate` 1,173.7 MiB/s）で Rust（2.470 ms、2.462〜2.515 ms）と同等、Zig・C#・Go・JavaScript・Python を上回ります。純粋関数型 <code>Tsuzuri (FP)</code> は幾何平均 <strong>3.268 ms</strong>（`deflate_fast` 2.389 ms は Go・C# 超え）です。",
         },
         {
-          title: "記述簡潔性（SLOC）と省メモリ性（PM23 + PM25）",
-          body: "命令型は圧縮ピーク RSS <strong>3.28 MiB</strong>（展開 <strong>3.08 MiB</strong>）・コア SLOC <strong>829 行</strong>。純粋関数型 <code>Tsuzuri (FP)</code> は <code>Bytes.append_u*_le</code>・<code>Bytes.repeat_within</code>・線形所有スクラッチ再利用を適用し、コア <strong>860 行</strong>・圧縮 RSS <strong>3.81 MiB</strong> です。",
+          title: "記述簡潔性（SLOC）と省メモリ性",
+          body: "命令型は圧縮ピーク RSS <strong>2.89 MiB</strong>（展開 <strong>2.69 MiB</strong>）・コア SLOC <strong>829 行</strong>。純粋関数型 <code>Tsuzuri (FP)</code> はコア <strong>860 行</strong>・圧縮 RSS <strong>3.39 MiB</strong>（展開 <strong>2.94 MiB</strong>）です。",
         },
         {
           title: "<code>-O3</code> ビルドとバイナリサイズ（Apple ld 開発構成）",
-          body: "命令型は <code>-O3</code> ビルド <strong>817.5 ms</strong>・<code>--strip</code> <strong>115.6 KB</strong>（<code>__text</code> <strong>68.6 KB</strong>）。純粋関数型 <code>Tsuzuri (FP)</code> は <code>-O3</code> ビルド <strong>1,110.5 ms</strong>・<code>--strip</code> <strong>132.2 KB</strong>（<code>__text</code> <strong>82.8 KB</strong>）です。FP の <code>--strip</code> は Wave 4 の記録値 116.1 KB から、Wave 6 の前の <code>main</code> までに増えました（Wave 6 の前後では変わりません。原因は調べていません）。ビルド時間は、同じ処理をする命令型でも before と after で 18〜25% 違うので（ビルドの実行命令数は同じ）、判定に使いません。",
+          body: "命令型は <code>-O3</code> ビルド <strong>628.6 ms</strong>（<code>-O0</code> <strong>168.2 ms</strong>）・<code>--strip</code> <strong>116.2 KB</strong>（<code>__text</code> <strong>73.2 KB</strong>）。純粋関数型 <code>Tsuzuri (FP)</code> は <code>-O3</code> ビルド <strong>934.5 ms</strong>・<code>--strip</code> <strong>132.8 KB</strong>（<code>__text</code> <strong>88.1 KB</strong>）です。",
         },
       ],
       rows: [
-        { id: "tsuzuri", w1Ms: 2.064, w1MibS: 484.5, w2Ms: 9.168, w2MibS: 109.1, w3Ms: 0.883, w3MibS: 1132.5, gmMs: 2.557, rssA: 3.28, rssB: 3.08, coreSloc: 829, totalSloc: 955, buildO3: 817.5,  buildO0: 251.1,  buildNote: "std・ランタイム warm / PB49 / ウォーム ~21 ms", binKB: 121.3, stripKB: 115.6, textKB: 68.6, kind: "executable" },
-        { id: "tsuzuri_fp", w1Ms: 2.438, w1MibS: 410.2, w2Ms: 11.142, w2MibS: 89.8, w3Ms: 1.193, w3MibS: 838.2, gmMs: 3.188, rssA: 3.81, rssB: 4.38, coreSloc: 860, totalSloc: 1010, buildO3: 1110.5, buildO0: 435.3, buildNote: "std・ランタイム warm / 純粋関数型 (PW06)", binKB: 139.6, stripKB: 132.2, textKB: 82.8, kind: "executable" },
-        { id: "c",       w1Ms: 2.233, w1MibS: 447.8, w2Ms: 9.042, w2MibS: 110.6, w3Ms: 0.843, w3MibS: 1186.2, gmMs: 2.572, rssA: 3.06, rssB: 2.88, coreSloc: 836, totalSloc: 971, buildO3: 830.5,  buildO0: 144.6,  buildNote: "clang -O3", binKB: 50.8,  stripKB: 50.1,  textKB: 18.4,  kind: "executable" },
-        { id: "cpp",     w1Ms: 2.022, w1MibS: 494.5, w2Ms: 8.888, w2MibS: 112.5, w3Ms: 0.846, w3MibS: 1182.1, gmMs: 2.477, rssA: 4.11, rssB: 2.92, coreSloc: 795, totalSloc: 924, buildO3: 1383.8, buildO0: 1125.0, buildNote: "clang++ -std=c++20", binKB: 72.0,  stripKB: 69.3,  textKB: 22.6,  kind: "executable" },
-        { id: "rust",    w1Ms: 1.903, w1MibS: 525.5, w2Ms: 9.002, w2MibS: 111.1, w3Ms: 0.941, w3MibS: 1062.8, gmMs: 2.526, rssA: 3.23, rssB: 3.05, coreSloc: 1085, totalSloc: 1241, buildO3: 2842.3, buildO0: 335.5, buildNote: "forbid(unsafe_code)", binKB: 488.8, stripKB: 396.9, textKB: 259.7, kind: "executable" },
-        { id: "zig",     w1Ms: 2.388, w1MibS: 418.7, w2Ms: 9.326, w2MibS: 107.2, w3Ms: 0.854, w3MibS: 1171.2, gmMs: 2.669, rssA: 4.23, rssB: 3.05, coreSloc: 926, totalSloc: 1082, buildO3: 7250.7, buildO0: 1677.3, buildNote: "ReleaseSafe", binKB: 498.5, stripKB: 266.0, textKB: 299.0, kind: "executable" },
-        { id: "go",      w1Ms: 3.230, w1MibS: 309.6, w2Ms: 11.027, w2MibS: 90.7, w3Ms: 0.951, w3MibS: 1052.0, gmMs: 3.235, rssA: 5.78, rssB: 5.52, coreSloc: 1018, totalSloc: 1177, buildO3: 431.5, buildO0: 372.1,  buildNote: "go build", binKB: 2490.5, stripKB: 1631.9, textKB: 661.4, kind: "executable" },
-        { id: "csharp",  w1Ms: 2.941, w1MibS: 340.0, w2Ms: 11.009, w2MibS: 90.8, w3Ms: 0.975, w3MibS: 1025.6, gmMs: 3.160, rssA: 42.55, rssB: 42.03, coreSloc: 891, totalSloc: 1006, buildO3: 1013.7, buildO0: 1024.1, buildNote: "dotnet build -c Release", binKB: 21.0, stripKB: null, textKB: null, kind: "managed-dll" },
-        { id: "javascript", w1Ms: 4.690, w1MibS: 213.2, w2Ms: 14.618, w2MibS: 68.4, w3Ms: 2.023, w3MibS: 494.4, gmMs: 5.176, rssA: 43.14, rssB: 39.70, coreSloc: 764, totalSloc: 866, buildO3: 47.0, buildO0: 0, buildNote: "node --check", binKB: 29.9, stripKB: null, textKB: null, kind: "script" },
-        { id: "python",  w1Ms: 207.619, w1MibS: 4.8, w2Ms: 844.152, w2MibS: 1.2, w3Ms: 58.485, w3MibS: 17.1, gmMs: 217.225, rssA: 24.27, rssB: 20.61, coreSloc: 832, totalSloc: 955, buildO3: 644.5, buildO0: 0, buildNote: "py_compile", binKB: 33.4, stripKB: null, textKB: null, kind: "script" },
+        { id: "tsuzuri", w1Ms: 1.959, w1Range: [1.938, 1.979], w1MibS: 510.5, w2Ms: 8.863, w2Range: [8.863, 8.892], w2MibS: 112.8, w3Ms: 0.852, w3Range: [0.850, 0.852], w3MibS: 1173.7, gmMs: 2.453, gmRange: [2.449, 2.463], rssA: 2.89, rssB: 2.69, coreSloc: 829, totalSloc: 955, buildO3: 628.6,  buildO0: 168.2,  buildNote: "std・ランタイム warm", binKB: 119.9, stripKB: 116.2, textKB: 73.2, kind: "executable" },
+        { id: "tsuzuri_fp", w1Ms: 2.389, w1Range: [2.341, 2.413], w1MibS: 418.6, w2Ms: 11.093, w2Range: [10.980, 11.159], w2MibS: 90.1, w3Ms: 1.304, w3Range: [1.292, 1.336], w3MibS: 766.9, gmMs: 3.268, gmRange: [3.214, 3.290], rssA: 3.39, rssB: 2.94, coreSloc: 860, totalSloc: 1010, buildO3: 934.5, buildO0: 282.5, buildNote: "std・ランタイム warm / 純粋関数型", binKB: 137.9, stripKB: 132.8, textKB: 88.1, kind: "executable" },
+        { id: "c",       w1Ms: 1.998, w1Range: [1.981, 2.018], w1MibS: 500.5, w2Ms: 8.591, w2Range: [8.507, 8.621], w2MibS: 116.4, w3Ms: 0.813, w3Range: [0.807, 0.814], w3MibS: 1230.0, gmMs: 2.402, gmRange: [2.400, 2.412], rssA: 2.70, rssB: 2.52, coreSloc: 836, totalSloc: 971, buildO3: 285.3,  buildO0: 92.0,  buildNote: "clang -O3", binKB: 50.8,  stripKB: 50.1,  textKB: 18.4,  kind: "executable" },
+        { id: "cpp",     w1Ms: 1.945, w1Range: [1.937, 1.978], w1MibS: 514.1, w2Ms: 8.372, w2Range: [8.367, 8.435], w2MibS: 119.4, w3Ms: 0.800, w3Range: [0.797, 0.802], w3MibS: 1250.0, gmMs: 2.350, gmRange: [2.349, 2.374], rssA: 3.78, rssB: 2.59, coreSloc: 795, totalSloc: 924, buildO3: 1263.9, buildO0: 1015.8, buildNote: "clang++ -std=c++20", binKB: 72.0,  stripKB: 69.3,  textKB: 22.6,  kind: "executable" },
+        { id: "rust",    w1Ms: 1.840, w1Range: [1.831, 1.867], w1MibS: 543.5, w2Ms: 8.945, w2Range: [8.830, 9.046], w2MibS: 111.8, w3Ms: 0.923, w3Range: [0.916, 0.942], w3MibS: 1083.4, gmMs: 2.470, gmRange: [2.462, 2.515], rssA: 2.91, rssB: 2.73, coreSloc: 1085, totalSloc: 1241, buildO3: 1513.9, buildO0: 212.7, buildNote: "forbid(unsafe_code)", binKB: 491.3, stripKB: 397.5, textKB: 259.4, kind: "executable" },
+        { id: "zig",     w1Ms: 2.277, w1Range: [2.241, 2.350], w1MibS: 439.2, w2Ms: 9.146, w2Range: [8.978, 9.597], w2MibS: 109.3, w3Ms: 0.856, w3Range: [0.852, 0.988], w3MibS: 1168.2, gmMs: 2.613, gmRange: [2.578, 2.814], rssA: 3.91, rssB: 2.73, coreSloc: 926, totalSloc: 1082, buildO3: 7308.7, buildO0: 1574.1, buildNote: "ReleaseSafe", binKB: 498.5, stripKB: 266.0, textKB: 299.0, kind: "executable" },
+        { id: "go",      w1Ms: 3.224, w1Range: [3.209, 3.240], w1MibS: 310.2, w2Ms: 10.882, w2Range: [10.857, 10.987], w2MibS: 91.9, w3Ms: 0.922, w3Range: [0.916, 0.924], w3MibS: 1084.6, gmMs: 3.180, gmRange: [3.179, 3.205], rssA: 5.48, rssB: 5.17, coreSloc: 1018, totalSloc: 1177, buildO3: 157.6, buildO0: 149.0,  buildNote: "go build", binKB: 2490.5, stripKB: 1631.9, textKB: 661.4, kind: "executable" },
+        { id: "csharp",  w1Ms: 2.833, w1Range: [2.798, 2.920], w1MibS: 353.0, w2Ms: 10.546, w2Range: [10.518, 10.947], w2MibS: 94.8, w3Ms: 0.905, w3Range: [0.904, 0.946], w3MibS: 1105.0, gmMs: 3.001, gmRange: [2.986, 3.115], rssA: 40.23, rssB: 39.63, coreSloc: 891, totalSloc: 1006, buildO3: 306.5, buildO0: 411.1, buildNote: "dotnet build -c Release", binKB: 21.0, stripKB: null, textKB: null, kind: "managed-dll" },
+        { id: "javascript", w1Ms: 4.723, w1Range: [4.688, 4.731], w1MibS: 211.7, w2Ms: 15.540, w2Range: [15.482, 15.586], w2MibS: 64.4, w3Ms: 1.940, w3Range: [1.936, 2.071], w3MibS: 515.5, gmMs: 5.223, gmRange: [5.209, 5.333], rssA: 51.84, rssB: 49.44, coreSloc: 764, totalSloc: 866, buildO3: 53.6, buildO0: 0, buildNote: "node --check", binKB: 29.9, stripKB: null, textKB: null, kind: "script" },
+        { id: "python",  w1Ms: 213.458, w1Range: [199.961, 215.807], w1MibS: 4.7, w2Ms: 856.528, w2Range: [792.848, 871.634], w2MibS: 1.2, w3Ms: 57.501, w3Range: [57.092, 58.280], w3MibS: 17.4, gmMs: 219.067, gmRange: [208.403, 222.147], rssA: 25.53, rssB: 21.83, coreSloc: 832, totalSloc: 955, buildO3: 199.7, buildO0: 0, buildNote: "py_compile", binKB: 33.4, stripKB: null, textKB: null, kind: "script" },
       ],
     },
     {
@@ -1159,21 +1159,21 @@
       rssAxisLabel: "DFA 実行時ピーク RSS (MiB・下ほど省メモリ)",
       rssTipA: "DFA",
       rssTipB: "Captures",
-      gmSub: "regex_prefilter・regex_dfa・regex_captures の幾何平均（他 8 言語は独立 3 試行の中央値、Tsuzuri・Tsuzuri (FP) は Wave 6 単一実行。Python は 32.7 ms。C・C++ は regex_dfa 無マスク・無境界検査）",
+      gmSub: "regex_prefilter・regex_dfa・regex_captures の独立 3 試行幾何平均（Python は 31.3 ms。C・C++ は regex_dfa 無マスク・無境界検査）",
       w1Title: "9言語ランキング：複合リテラル regex_prefilter スループット (MiB/s・大きいほど高速)",
-      w1Sub: "1 MiB 複合テキスト走査（他 8 言語は独立 3 試行中央値、Tsuzuri は Wave 6 単一実行。一致 2,151 件。Tsuzuri 0.462 ms は C++ の幅 0.436〜0.597 ms に入り、1 位は主張しない）",
+      w1Sub: "1 MiB 複合テキスト走査（全 10 実装 2026-12-29 独立 3 試行中央値、一致 2,151 件）",
       w2Title: "9言語比較：高密度トークン regex_dfa スループット (MiB/s・大きいほど高速)",
-      w2Sub: "1 MiB 複合テキスト走査（他 8 言語は独立 3 試行中央値、Tsuzuri は Wave 6 単一実行。一致 24,407 件。注: C・C++ はマスクも境界検査もなしで表を引き、他 7 実装は & DFA_MASK でマスクするため同じ仕事ではない）",
+      w2Sub: "1 MiB 複合テキスト走査（全 10 実装 2026-12-29 独立 3 試行中央値、一致 24,407 件。注: C・C++ は無マスク・無境界検査のため同じ仕事ではない）",
       w3Title: "9言語比較：6グループ構造化ログ regex_captures スループット (MiB/s・大きいほど高速)",
-      w3Sub: "1 MiB 複合テキスト走査（他 8 言語は独立 3 試行中央値、Tsuzuri は Wave 6 単一実行。一致 2,616 件・アンカー探索 + OnePass キャプチャ DFA / PikeVM）",
+      w3Sub: "1 MiB 複合テキスト走査（全 10 実装 2026-12-29 独立 3 試行中央値、一致 2,616 件・アンカー探索 + OnePass / PikeVM）",
       rssSub: "単一ワークロード実行プロセスの最大常駐セットサイズ（DFA 時 / Captures 時）",
       scatter: {
         slocMin: 1000, slocMax: 1960, slocTicks: [1100, 1300, 1500, 1700, 1900],
-        speedMin: 0.55, speedMax: 55, speedTicks: [0.8, 1.5, 4, 12, 35],
-        speedMainMin: 0.72, speedMainMax: 2.65, speedMainTicks: [0.8, 1.0, 1.3, 1.7, 2.2],
-        speedOutMin: 24, speedOutMax: 48, speedOutTicks: [33],
-        rssMin: 2.3, rssMax: 58, rssTicks: [3, 5, 10, 20, 45],
-        buildMin: 320, buildMax: 11500, buildTicks: [450, 1200, 3500, 8500],
+        speedMin: 0.65, speedMax: 55, speedTicks: [0.9, 1.5, 4, 12, 35],
+        speedMainMin: 0.85, speedMainMax: 2.65, speedMainTicks: [0.9, 1.2, 1.6, 2.2],
+        speedOutMin: 24, speedOutMax: 45, speedOutTicks: [31],
+        rssMin: 2.2, rssMax: 58, rssTicks: [3, 5, 10, 20, 45],
+        buildMin: 120, buildMax: 11500, buildTicks: [170, 500, 1600, 8000],
         binMin: 42, binMax: 3400, binTicks: [60, 200, 600, 2000],
         posSloc: { c: [-10, 5, "end"], go: [11, 4, "start"], tsuzuri: [0, -14, "middle"], tsuzuri_fp: [-11, -6, "end"], rust: [11, -4, "start"], zig: [-10, 4, "end"], cpp: [11, 4, "start"], csharp: [19, 5, "start"], javascript: [-19, 4, "end"], python: [-16, 4, "end"] },
         posSlocFull: { c: [-10, 5, "end"], go: [11, 3, "start"], tsuzuri: [-10, -14, "end"], tsuzuri_fp: [10, -8, "start"], rust: [11, -4, "start"], zig: [0, 12, "middle"], cpp: [0, 18, "middle"], csharp: [19, 6, "start"], javascript: [19, 4, "start"], python: [-16, 4, "end"] },
@@ -1183,29 +1183,29 @@
       },
       notes: [
         {
-          title: "処理速度（Tsuzuri は Wave 6 単一実行・幾何平均で C・C++ 同等 / Zig・Go・Rust 超）",
-          body: "他 8 言語は独立 3 試行（言語順ローテーション、<code>PW01-after</code>・<code>PW01-regex-t2</code>・<code>t3</code>）の値です。Tsuzuri は Wave 6（<code>PW06-after</code>）の単一実行で、3 種目幾何平均 <strong>0.881 ms</strong>（<code>regex_prefilter</code> 0.462 ms・2,164.5 MiB/s）です。Wave 1 の 3 試行値（幾何平均 0.817 ms、<code>regex_prefilter</code> 0.365 ms）との差は、0.5 ms 未満の <code>regex_prefilter</code> が同じ実行ファイルでも実行ごとに 10〜35% 動くためで、命令型の実行命令数は Wave 6 の前後で変わりません（31.49 M → 31.50 M）。<code>regex_prefilter</code> の 0.462 ms は C++ の 3 試行の幅（0.436〜0.597 ms）に入るので、全 9 言語 1 位は主張しません。<strong>DFA 表の差異:</strong> C・C++ はマスクも境界検査もなしで表を引き、ほかの 7 実装は <code>&amp; DFA_MASK</code> でマスクする。<code>regex_dfa</code> は同じ仕事ではない。",
+          title: "処理速度（全 10 実装 独立 3 試行・C / C++ と同等、Zig / Go / Rust / C# 超）",
+          body: "全 10 実装を <code>2026-12-29</code> に言語順を変えて独立 3 試行計測しました。命令型 <code>Tsuzuri</code>（幾何平均 <strong>1.038 ms</strong>、0.837〜1.118 ms）は C++（1.085 ms、0.842〜1.105 ms）・C（1.099 ms、0.886〜1.135 ms）と幅が重なり同等、Zig・Go・Rust・C#・JS・Python を全試行幅で上回ります。<strong>DFA 表の差異:</strong> C・C++ は無マスク・無境界検査で表を引き、他 7 実装は <code>&amp; DFA_MASK</code> でマスクします。",
         },
         {
-          title: "記述簡潔性（SLOC）と省メモリ性（PM23）",
-          body: "PM23 により DFA ピーク RSS は <strong>3.56 MiB</strong>（Captures <strong>3.75 MiB</strong>）へ削減され、Zig（3.80 / 3.95 MiB）・Go（6.08 / 6.13 MiB）を下回ります。コア SLOC は <strong>1,512 行</strong>です。",
+          title: "記述簡潔性（SLOC）と省メモリ性",
+          body: "DFA ピーク RSS は <strong>3.22 MiB</strong>（Captures <strong>3.38 MiB</strong>）で Zig（3.45 / 3.63 MiB）・Go（5.69 / 5.88 MiB）を下回ります。純粋関数型 <code>Tsuzuri (FP)</code> は Captures RSS <strong>3.09 MiB</strong> です。",
         },
         {
-          title: "Wave 6（PW06）による純粋関数型 <code>Tsuzuri (FP)</code> の高速化とバイナリ縮小（Apple ld 開発構成）",
-          body: "命令型は <code>-O3</code> ビルド <strong>1,034.1 ms</strong>（<code>-O0</code> <strong>321.8 ms</strong>）・<code>--strip</code> <strong>132.2 KB</strong>（<code>__text</code> <strong>95.8 KB</strong>）。純粋関数型 <code>Tsuzuri (FP)</code> は 3 種目幾何平均 <strong>1.654 → 1.187 ms（−28.2%）</strong>、<code>regex_dfa</code> <strong>9.765 → 4.636 ms（−52.5%）</strong>、<code>regex_captures</code> <strong>1.006 → 0.602 ms（−40.2%）</strong>、1 サンプルあたりの実行命令数 <strong>95.84 M → 42.52 M（−55.6%）</strong>、<code>--strip</code> <strong>201,448 → 168,424 B（−16.4%）</strong>・Captures RSS <strong>3.42 MiB</strong> へ改善しました（2026-12-20 <code>PW06-before</code> → <code>PW06-after</code>）。FP と命令型の時間の比は <strong>2.00 → 1.35</strong>、実行命令数の比は <strong>3.04 → 1.35</strong> です。",
+          title: "ビルド時間とバイナリサイズ（Apple ld 開発構成）",
+          body: "命令型は <code>-O3</code> ビルド <strong>827.8 ms</strong>（<code>-O0</code> <strong>220.9 ms</strong>）・<code>--strip</code> <strong>132.8 KB</strong>（<code>__text</code> <strong>96.2 KB</strong>）。純粋関数型 <code>Tsuzuri (FP)</code> は幾何平均 <strong>1.228 ms</strong>（Rust・C#・Go・JS・Python より高速）・<code>--strip</code> <strong>165.1 KB</strong> です。",
         },
       ],
       rows: [
-        { id: "tsuzuri", w1Ms: 0.462, w1MibS: 2164.5, w2Ms: 2.997, w2MibS: 333.7, w3Ms: 0.494, w3MibS: 2024.3, gmMs: 0.881, rssA: 3.56, rssB: 3.75, coreSloc: 1512, totalSloc: 1684, buildO3: 1034.1, buildO0: 321.8,  buildNote: "std・ランタイム warm / ウォーム ~21 ms", binKB: 138.9, stripKB: 132.2, textKB: 95.8, kind: "executable" },
-        { id: "tsuzuri_fp", w1Ms: 0.600, w1MibS: 1666.7, w2Ms: 4.636, w2MibS: 215.7, w3Ms: 0.602, w3MibS: 1661.1, gmMs: 1.187, rssA: 4.25, rssB: 3.42, coreSloc: 1614, totalSloc: 1785, buildO3: 1758.3, buildO0: 461.7, buildNote: "std・ランタイム warm / 純粋関数型 (PW06)", binKB: 172.8, stripKB: 164.5, textKB: 127.0, kind: "executable" },
-        { id: "c",       w1Ms: 0.500, w1Range: [0.499, 0.677], w1MibS: 2000.0, w2Ms: 2.473, w2Range: [2.399, 2.730], w2MibS: 404.4, w3Ms: 0.516, w3Range: [0.491, 0.518], w3MibS: 1938.0, gmMs: 0.853, gmRange: [0.847, 0.984], rssA: 2.92, rssB: 2.98, coreSloc: 1832, totalSloc: 2010, buildO3: 494.7,  buildO0: 218.7,  buildNote: "clang -O3", binKB: 67.4,  stripKB: 66.7,  textKB: 31.2,  kind: "executable" },
-        { id: "cpp",     w1Ms: 0.496, w1Range: [0.436, 0.597], w1MibS: 2015.6, w2Ms: 2.489, w2Range: [2.460, 2.655], w2MibS: 401.8, w3Ms: 0.501, w3Range: [0.498, 0.514], w3MibS: 1996.3, gmMs: 0.850, gmRange: [0.813, 0.934], rssA: 3.27, rssB: 3.41, coreSloc: 1428, totalSloc: 1591, buildO3: 1728.3, buildO0: 1249.6, buildNote: "clang++ -std=c++20", binKB: 73.8,  stripKB: 68.1,  textKB: 42.5,  kind: "executable" },
-        { id: "rust",    w1Ms: 0.799, w1Range: [0.795, 0.877], w1MibS: 1250.8, w2Ms: 2.982, w2Range: [2.958, 3.052], w2MibS: 335.4, w3Ms: 0.755, w3Range: [0.754, 0.793], w3MibS: 1325.0, gmMs: 1.236, gmRange: [1.210, 1.264], rssA: 3.47, rssB: 3.63, coreSloc: 1539, totalSloc: 1682, buildO3: 2796.7, buildO0: 350.6,  buildNote: "forbid(unsafe_code)", binKB: 490.9, stripKB: 397.1, textKB: 269.5, kind: "executable" },
-        { id: "zig",     w1Ms: 0.913, w1Range: [0.752, 1.035], w1MibS: 1095.8, w2Ms: 2.824, w2Range: [2.762, 2.947], w2MibS: 354.1, w3Ms: 0.518, w3Range: [0.503, 0.520], w3MibS: 1930.3, gmMs: 1.103, gmRange: [1.025, 1.153], rssA: 3.80, rssB: 3.95, coreSloc: 1513, totalSloc: 1711, buildO3: 7491.0, buildO0: 1785.3, buildNote: "ReleaseSafe", binKB: 790.3, stripKB: 538.5, textKB: 322.0, kind: "executable" },
-        { id: "go",      w1Ms: 0.764, w1Range: [0.755, 0.780], w1MibS: 1308.6, w2Ms: 3.539, w2Range: [3.488, 3.549], w2MibS: 282.6, w3Ms: 0.545, w3Range: [0.543, 0.545], w3MibS: 1835.6, gmMs: 1.138, gmRange: [1.134, 1.140], rssA: 6.08, rssB: 6.13, coreSloc: 1859, totalSloc: 2055, buildO3: 412.1,  buildO0: 382.3,  buildNote: "go build", binKB: 2539.0, stripKB: 1664.6, textKB: 678.9, kind: "executable" },
-        { id: "csharp",  w1Ms: 1.332, w1Range: [1.331, 1.384], w1MibS: 750.8,  w2Ms: 3.864, w2Range: [3.859, 3.872], w2MibS: 258.8, w3Ms: 0.555, w3Range: [0.548, 0.573], w3MibS: 1802.6, gmMs: 1.433, gmRange: [1.414, 1.437], rssA: 43.45, rssB: 43.17, coreSloc: 1412, totalSloc: 1559, buildO3: 1037.6, buildO0: 1038.2, buildNote: "dotnet build -c Release", binKB: 33.5, stripKB: null, textKB: null, kind: "managed-dll" },
-        { id: "javascript", w1Ms: 2.291, w1Range: [2.275, 2.307], w1MibS: 436.6, w2Ms: 4.726, w2Range: [4.711, 4.787], w2MibS: 211.6, w3Ms: 0.956, w3Range: [0.950, 0.961], w3MibS: 1045.7, gmMs: 2.176, gmRange: [2.175, 2.194], rssA: 38.92, rssB: 38.59, coreSloc: 1070, totalSloc: 1186, buildO3: 50.1, buildO0: 0, buildNote: "node --check", binKB: 45.1, stripKB: null, textKB: null, kind: "script" },
-        { id: "python",  w1Ms: 17.717, w1Range: [17.695, 17.719], w1MibS: 56.4,  w2Ms: 98.057, w2Range: [97.444, 98.079], w2MibS: 10.2, w3Ms: 20.189, w3Range: [20.171, 20.267], w3MibS: 49.5, gmMs: 32.720, gmRange: [32.657, 32.778], rssA: 22.20, rssB: 22.28, coreSloc: 1109, totalSloc: 1235, buildO3: 512.7, buildO0: 0, buildNote: "py_compile", binKB: 45.4, stripKB: null, textKB: null, kind: "script" },
+        { id: "tsuzuri", w1Ms: 0.636, w1Range: [0.412, 0.727], w1MibS: 1572.3, w2Ms: 3.379, w2Range: [2.930, 3.573], w2MibS: 295.9, w3Ms: 0.520, w3Range: [0.486, 0.538], w3MibS: 1923.1, gmMs: 1.038, gmRange: [0.837, 1.118], rssA: 3.22, rssB: 3.38, coreSloc: 1512, totalSloc: 1684, buildO3: 827.8, buildO0: 220.9,  buildNote: "std・ランタイム warm", binKB: 137.4, stripKB: 132.8, textKB: 96.2, kind: "executable" },
+        { id: "tsuzuri_fp", w1Ms: 0.675, w1Range: [0.490, 0.681], w1MibS: 1481.5, w2Ms: 4.573, w2Range: [4.259, 4.674], w2MibS: 218.7, w3Ms: 0.595, w3Range: [0.594, 0.601], w3MibS: 1680.7, gmMs: 1.228, gmRange: [1.078, 1.234], rssA: 3.89, rssB: 3.09, coreSloc: 1614, totalSloc: 1785, buildO3: 1351.3, buildO0: 325.9, buildNote: "std・ランタイム warm / 純粋関数型", binKB: 171.2, stripKB: 165.1, textKB: 130.1, kind: "executable" },
+        { id: "c",       w1Ms: 0.810, w1Range: [0.551, 0.886], w1MibS: 1234.6, w2Ms: 2.984, w2Range: [2.523, 3.019], w2MibS: 335.1, w3Ms: 0.546, w3Range: [0.500, 0.549], w3MibS: 1831.5, gmMs: 1.099, gmRange: [0.886, 1.135], rssA: 2.58, rssB: 2.58, coreSloc: 1832, totalSloc: 2010, buildO3: 445.3,  buildO0: 161.4,  buildNote: "clang -O3", binKB: 67.4,  stripKB: 66.7,  textKB: 31.2,  kind: "executable" },
+        { id: "cpp",     w1Ms: 0.783, w1Range: [0.491, 0.825], w1MibS: 1277.1, w2Ms: 3.024, w2Range: [2.477, 3.024], w2MibS: 330.7, w3Ms: 0.540, w3Range: [0.491, 0.541], w3MibS: 1851.9, gmMs: 1.085, gmRange: [0.842, 1.105], rssA: 2.91, rssB: 3.03, coreSloc: 1428, totalSloc: 1591, buildO3: 1668.8, buildO0: 1194.2, buildNote: "clang++ -std=c++20", binKB: 73.8,  stripKB: 68.1,  textKB: 42.5,  kind: "executable" },
+        { id: "rust",    w1Ms: 0.958, w1Range: [0.871, 1.113], w1MibS: 1043.8, w2Ms: 3.421, w2Range: [3.039, 3.627], w2MibS: 292.3, w3Ms: 0.796, w3Range: [0.751, 0.816], w3MibS: 1256.3, gmMs: 1.415, gmRange: [1.257, 1.447], rssA: 3.13, rssB: 3.23, coreSloc: 1539, totalSloc: 1682, buildO3: 1586.4, buildO0: 229.8,  buildNote: "forbid(unsafe_code)", binKB: 493.4, stripKB: 397.6, textKB: 269.1, kind: "executable" },
+        { id: "zig",     w1Ms: 1.221, w1Range: [1.086, 1.258], w1MibS: 819.0, w2Ms: 3.167, w2Range: [3.153, 3.176], w2MibS: 315.8, w3Ms: 0.530, w3Range: [0.526, 0.533], w3MibS: 1886.8, gmMs: 1.271, gmRange: [1.224, 1.278], rssA: 3.45, rssB: 3.63, coreSloc: 1513, totalSloc: 1711, buildO3: 7748.2, buildO0: 1652.2, buildNote: "ReleaseSafe", binKB: 790.3, stripKB: 538.5, textKB: 322.0, kind: "executable" },
+        { id: "go",      w1Ms: 1.150, w1Range: [1.140, 1.168], w1MibS: 869.6, w2Ms: 3.745, w2Range: [3.698, 3.760], w2MibS: 267.0, w3Ms: 0.527, w3Range: [0.524, 0.530], w3MibS: 1897.5, gmMs: 1.311, gmRange: [1.308, 1.323], rssA: 5.69, rssB: 5.88, coreSloc: 1859, totalSloc: 2055, buildO3: 170.2,  buildO0: 161.4,  buildNote: "go build", binKB: 2539.0, stripKB: 1664.6, textKB: 678.9, kind: "executable" },
+        { id: "csharp",  w1Ms: 1.080, w1Range: [1.071, 1.084], w1MibS: 925.9,  w2Ms: 3.741, w2Range: [3.667, 3.765], w2MibS: 267.3, w3Ms: 0.718, w3Range: [0.714, 0.726], w3MibS: 1392.8, gmMs: 1.424, gmRange: [1.423, 1.425], rssA: 40.52, rssB: 40.42, coreSloc: 1412, totalSloc: 1559, buildO3: 262.9, buildO0: 266.1, buildNote: "dotnet build -c Release", binKB: 33.5, stripKB: null, textKB: null, kind: "managed-dll" },
+        { id: "javascript", w1Ms: 1.889, w1Range: [1.884, 1.915], w1MibS: 529.4, w2Ms: 4.622, w2Range: [4.564, 4.694], w2MibS: 216.4, w3Ms: 0.964, w3Range: [0.890, 0.968], w3MibS: 1037.3, gmMs: 2.034, gmRange: [1.970, 2.057], rssA: 47.16, rssB: 46.00, coreSloc: 1070, totalSloc: 1186, buildO3: 52.9, buildO0: 0, buildNote: "node --check", binKB: 45.1, stripKB: null, textKB: null, kind: "script" },
+        { id: "python",  w1Ms: 16.792, w1Range: [16.751, 17.043], w1MibS: 59.6,  w2Ms: 94.028, w2Range: [93.751, 94.491], w2MibS: 10.6, w3Ms: 19.329, w3Range: [19.191, 19.424], w3MibS: 51.7, gmMs: 31.250, gmRange: [31.120, 31.508], rssA: 22.47, rssB: 22.59, coreSloc: 1109, totalSloc: 1235, buildO3: 206.2, buildO0: 0, buildNote: "py_compile", binKB: 45.4, stripKB: null, textKB: null, kind: "script" },
       ],
     },
     {
@@ -1228,21 +1228,21 @@
       rssAxisLabel: "SSSP 実行時ピーク RSS (MiB・下ほど省メモリ)",
       rssTipA: "SSSP",
       rssTipB: "双方向",
-      gmSub: "dijkstra_build・dijkstra_sssp・dijkstra_bidir の幾何平均（Python は 68.6 ms）",
+      gmSub: "dijkstra_build・dijkstra_sssp・dijkstra_bidir の独立 3 試行幾何平均（Python は 58.1 ms）",
       w1Title: "9言語比較：道路網 CSV パース + CSR 構築 dijkstra_build スループット (MiB/s・大きいほど高速)",
-      w1Sub: "1 MiB 道路網 CSV（V=9,131 頂点・E=22,629 有向辺）インターニング + 順方向・逆方向 CSR 構築",
+      w1Sub: "1 MiB 道路網 CSV（V=9,131 頂点・E=22,629 有向辺）インターニング + 順方向・逆方向 CSR 構築（独立 3 試行）",
       w2Title: "9言語比較：単一始点全頂点最短経路 dijkstra_sssp スループット (Q/s・大きいほど高速)",
-      w2Sub: "16 クエリ全頂点確定（合計 130,338 頂点確定）+ 最短経路ノード列復元",
+      w2Sub: "16 クエリ全頂点確定（合計 130,338 頂点確定）+ 最短経路ノード列復元（独立 3 試行）",
       w3Title: "9言語比較：双方向 Dijkstra dijkstra_bidir スループット (Q/s・大きいほど高速)",
-      w3Sub: "64 点対点クエリ・エポックパック双方向探索 + 合流経路ステッチ復元（59/64 到達）",
+      w3Sub: "64 点対点クエリ・エポックパック双方向探索 + 合流経路ステッチ復元（59/64 到達、独立 3 試行）",
       rssSub: "単一ワークロード実行プロセスの最大常駐セットサイズ（SSSP 時 / 双方向探索時）",
       scatter: {
         slocMin: 260, slocMax: 690, slocTicks: [300, 400, 500, 600],
-        speedMin: 2.0, speedMax: 95, speedTicks: [2.5, 5, 12, 30, 70],
-        speedMainMin: 2.25, speedMainMax: 7.8, speedMainTicks: [2.5, 3.2, 4.5, 6.5],
-        speedOutMin: 52, speedOutMax: 88, speedOutTicks: [70],
-        rssMin: 3.8, rssMax: 56, rssTicks: [4.5, 8, 16, 30, 45],
-        buildMin: 200, buildMax: 9800, buildTicks: [300, 1000, 3000, 7700],
+        speedMin: 2.2, speedMax: 85, speedTicks: [3, 6, 14, 32, 60],
+        speedMainMin: 2.6, speedMainMax: 7.5, speedMainTicks: [3.0, 3.8, 5.0, 6.5],
+        speedOutMin: 48, speedOutMax: 78, speedOutTicks: [58],
+        rssMin: 3.6, rssMax: 58, rssTicks: [4.5, 8, 16, 30, 50],
+        buildMin: 120, buildMax: 9800, buildTicks: [160, 450, 1500, 7700],
         binMin: 26, binMax: 3200, binTicks: [35, 140, 500, 2400],
         posSloc: { c: [-10, -4, "end"], zig: [11, -4, "start"], go: [11, 4, "start"], tsuzuri: [10, -4, "start"], tsuzuri_fp: [11, -6, "start"], rust: [11, 17, "start"], csharp: [19, 4, "start"], cpp: [-10, 8, "end"], javascript: [-19, 4, "end"], python: [-16, 4, "end"] },
         posSlocFull: { c: [-10, -4, "end"], zig: [11, -4, "start"], go: [11, 4, "start"], tsuzuri: [-10, -14, "end"], tsuzuri_fp: [11, -6, "start"], rust: [-10, 8, "end"], csharp: [19, 4, "start"], cpp: [-10, 8, "end"], javascript: [19, 4, "start"], python: [-16, 4, "end"] },
@@ -1252,43 +1252,43 @@
       },
       notes: [
         {
-          title: "処理速度（Wave 6 再計測・単一実行。純粋関数型 FP は Go と同等）",
-          body: "命令型 <code>Tsuzuri</code> は 3 種目幾何平均 <strong>3.078 ms</strong>（CSR 構築 1.231 ms・双方向探索 11,685 Q/s）。CSR 構築（1 ms 前後）は <code>PW06-before</code> の 0.908 ms・Wave 4 の 0.922 ms より高く出ましたが、実行命令数は Wave 6 の前後で変わらず（79.62 M → 79.49 M）、計測のゆらぎとして扱います。Wave 6（<code>PR61</code>〜<code>PR66</code>）の前後で、純粋関数型 <code>Tsuzuri (FP)</code> は <strong>4.944 → 4.624 ms（−6.5%）</strong>、CSR 構築 −19.1% へ減り、Go 4.708 ms と同等（差 1.8%）、C# 4.384 ms より大きく、JavaScript 7.029 ms より小さい値です（2026-12-20 <code>PW06-after</code>、9 サンプル中央値）。",
+          title: "処理速度（全 10 実装 独立 3 試行・C / C++ / Rust と同等）",
+          body: "命令型 <code>Tsuzuri</code> は 3 試行幾何平均 <strong>3.429 ms</strong>（2.912〜3.466 ms）で C・C++・Rust と幅が重なり同等、Zig・C#・Go・JS・Python を上回ります。純粋関数型 <code>Tsuzuri (FP)</code>（<strong>4.651 ms</strong>）も Go（5.095 ms）・JS・Python より高速です。",
         },
         {
-          title: "メモリ効率と記述簡潔性（SLOC）",
-          body: "64-bit エポックパック状態配列の線形所有スレッディングにより、<code>Tsuzuri (FP)</code> のピーク RSS は <strong>4.84 / 5.08 MiB</strong>（命令型 5.19 / 5.77 MiB・Rust 4.88 / 5.11 MiB・Zig 5.78 MiB を下回る）で、コア SLOC も <strong>384 行</strong>（命令型 589 行比 −34.8%）です。",
+          title: "メモリ効率（PM34 早期解放で双方向 RSS 最小）と記述簡潔性",
+          body: "命令型の双方向探索ピーク RSS は <strong>4.47 MiB</strong> で全 10 実装中で最小（C 4.58・Rust 4.77・C++ 4.89・Go 7.80 MiB）です。<code>Tsuzuri (FP)</code> はコア <strong>384 SLOC</strong>（命令型比 −34.8%）・ピーク RSS <strong>4.36 / 4.61 MiB</strong> です。",
         },
         {
-          title: "100 KB 未満の単体バイナリとビルド時間（Apple ld 開発構成）",
-          body: "命令型は <code>--strip</code> <strong>99.4 KB</strong>（<code>__text</code> <strong>64.0 KB</strong>、<code>writable_data_bytes = 0</code>）・<code>-O3</code> ビルド <strong>627.4 ms</strong>。<code>Tsuzuri (FP)</code> は <code>--strip</code> <strong>115.6 KB</strong>・<code>-O3</code> ビルド <strong>840.4 ms</strong> です。ビルド時間は、同じ処理をする命令型でも before と after で 10〜15% 違うので（ビルドの実行命令数は同じ）、判定に使いません。",
+          title: "約 100 KB の単体バイナリとビルド時間（Apple ld 開発構成）",
+          body: "命令型は <code>--strip</code> <strong>100.1 KB</strong>（<code>__text</code> <strong>69.3 KB</strong>）・<code>-O3</code> ビルド <strong>479.9 ms</strong>（<code>-O0</code> <strong>155.5 ms</strong>）。<code>Tsuzuri (FP)</code> は <code>--strip</code> <strong>116.2 KB</strong>・<code>-O3</code> ビルド <strong>633.8 ms</strong> です。",
         },
       ],
       rows: [
-        { id: "tsuzuri", w1Ms: 1.231, w1MibS: 812.3, w2Ms: 4.326, w2MibS: 3698.6, w3Ms: 5.477, w3MibS: 11685.2, gmMs: 3.078, rssA: 5.19, rssB: 5.77, coreSloc: 589, totalSloc: 733, buildO3: 627.4,  buildO0: 245.2,  buildNote: "std・ランタイム warm / ウォーム ~32 ms", binKB: 105.3, stripKB: 99.4, textKB: 64.0, kind: "executable" },
-        { id: "tsuzuri_fp", w1Ms: 2.337, w1MibS: 427.9, w2Ms: 5.565, w2MibS: 2875.1, w3Ms: 7.600, w3MibS: 8421.1, gmMs: 4.624, rssA: 4.84, rssB: 5.08, coreSloc: 384, totalSloc: 542, buildO3: 840.4, buildO0: 323.2, buildNote: "std・ランタイム warm / 純粋関数型 (PW06)", binKB: 123.6, stripKB: 115.6, textKB: 76.8, kind: "executable" },
-        { id: "c",       w1Ms: 0.735, w1MibS: 1360.5, w2Ms: 3.908, w2MibS: 4094.2, w3Ms: 5.147, w3MibS: 12434.4, gmMs: 2.454, rssA: 4.69, rssB: 4.94, coreSloc: 648, totalSloc: 807, buildO3: 259.4,  buildO0: 134.1,  buildNote: "clang -O3", binKB: 34.4,  stripKB: 34.2,  textKB: 9.8,  kind: "executable" },
-        { id: "cpp",     w1Ms: 0.778, w1MibS: 1284.6, w2Ms: 3.726, w2MibS: 4294.1, w3Ms: 5.130, w3MibS: 12475.6, gmMs: 2.460, rssA: 5.25, rssB: 5.25, coreSloc: 541, totalSloc: 676, buildO3: 1210.2, buildO0: 1045.4, buildNote: "clang++ -std=c++20", binKB: 53.5,  stripKB: 51.7,  textKB: 13.6, kind: "executable" },
-        { id: "rust",    w1Ms: 0.966, w1MibS: 1035.2, w2Ms: 4.122, w2MibS: 3881.6, w3Ms: 5.398, w3MibS: 11856.2, gmMs: 2.780, rssA: 4.88, rssB: 5.11, coreSloc: 585, totalSloc: 709, buildO3: 2666.4, buildO0: 257.2,  buildNote: "forbid(unsafe_code)", binKB: 472.7, stripKB: 380.9, textKB: 245.7, kind: "executable" },
-        { id: "zig",     w1Ms: 1.082, w1MibS: 924.1,  w2Ms: 4.145, w2MibS: 3860.1, w3Ms: 5.525, w3MibS: 11583.7, gmMs: 2.915, rssA: 5.78, rssB: 5.78, coreSloc: 610, totalSloc: 780, buildO3: 7435.3, buildO0: 1745.5, buildNote: "ReleaseSafe", binKB: 499.1, stripKB: 250.0, textKB: 297.2, kind: "executable" },
-        { id: "go",      w1Ms: 1.139, w1MibS: 877.7,  w2Ms: 8.926, w2MibS: 1792.5, w3Ms: 10.261, w3MibS: 6237.2, gmMs: 4.708, rssA: 8.00, rssB: 8.13, coreSloc: 602, totalSloc: 773, buildO3: 278.8,  buildO0: 272.8,  buildNote: "go build", binKB: 2456.1, stripKB: 1599.2, textKB: 649.7, kind: "executable" },
-        { id: "csharp",  w1Ms: 1.097, w1MibS: 911.9,  w2Ms: 8.145, w2MibS: 1964.4, w3Ms: 9.432, w3MibS: 6785.4,  gmMs: 4.384, rssA: 43.23, rssB: 43.72, coreSloc: 571, totalSloc: 708, buildO3: 968.3, buildO0: 946.9, buildNote: "dotnet build -c Release", binKB: 15.0, stripKB: null, textKB: null, kind: "managed-dll" },
-        { id: "javascript", w1Ms: 2.219, w1MibS: 450.7, w2Ms: 11.105, w2MibS: 1440.8, w3Ms: 14.097, w3MibS: 4540.0, gmMs: 7.029, rssA: 38.59, rssB: 41.44, coreSloc: 522, totalSloc: 637, buildO3: 49.1, buildO0: 0, buildNote: "node --check", binKB: 17.8, stripKB: null, textKB: null, kind: "script" },
-        { id: "python",  w1Ms: 21.934, w1MibS: 45.6,  w2Ms: 96.118, w2MibS: 166.5,  w3Ms: 153.386, w3MibS: 417.2, gmMs: 68.639, rssA: 27.53, rssB: 27.61, coreSloc: 300, totalSloc: 406, buildO3: 376.0, buildO0: 0, buildNote: "py_compile", binKB: 12.8, stripKB: null, textKB: null, kind: "script" },
+        { id: "tsuzuri", w1Ms: 1.618, w1Range: [1.075, 1.661], w1MibS: 618.0, w2Ms: 4.456, w2Range: [4.149, 4.566], w2MibS: 3590.7, w3Ms: 5.534, w3Range: [5.448, 5.636], w3MibS: 11564.9, gmMs: 3.429, gmRange: [2.912, 3.466], rssA: 4.42, rssB: 4.47, coreSloc: 589, totalSloc: 733, buildO3: 479.9,  buildO0: 155.5,  buildNote: "std・ランタイム warm", binKB: 103.8, stripKB: 100.1, textKB: 69.3, kind: "executable" },
+        { id: "tsuzuri_fp", w1Ms: 2.640, w1Range: [2.017, 2.657], w1MibS: 378.8, w2Ms: 5.423, w2Range: [5.414, 5.574], w2MibS: 2950.4, w3Ms: 7.038, w3Range: [6.982, 7.188], w3MibS: 9093.5, gmMs: 4.651, gmRange: [4.252, 4.729], rssA: 4.36, rssB: 4.61, coreSloc: 384, totalSloc: 542, buildO3: 633.8, buildO0: 214.7, buildNote: "std・ランタイム warm / 純粋関数型", binKB: 120.9, stripKB: 116.2, textKB: 81.8, kind: "executable" },
+        { id: "c",       w1Ms: 1.431, w1Range: [0.983, 1.604], w1MibS: 698.8, w2Ms: 4.202, w2Range: [3.752, 4.415], w2MibS: 3807.7, w3Ms: 4.918, w3Range: [4.874, 4.980], w3MibS: 13013.4, gmMs: 3.105, gmRange: [2.620, 3.266], rssA: 4.33, rssB: 4.58, coreSloc: 648, totalSloc: 807, buildO3: 209.3,  buildO0: 90.1,  buildNote: "clang -O3", binKB: 34.4,  stripKB: 34.2,  textKB: 9.8,  kind: "executable" },
+        { id: "cpp",     w1Ms: 1.644, w1Range: [0.994, 1.667], w1MibS: 608.3, w2Ms: 4.039, w2Range: [3.662, 4.420], w2MibS: 3961.4, w3Ms: 5.047, w3Range: [4.991, 5.054], w3MibS: 12680.8, gmMs: 3.239, gmRange: [2.629, 3.324], rssA: 4.89, rssB: 4.89, coreSloc: 541, totalSloc: 676, buildO3: 1137.1, buildO0: 956.5, buildNote: "clang++ -std=c++20", binKB: 53.5,  stripKB: 51.7,  textKB: 13.6, kind: "executable" },
+        { id: "rust",    w1Ms: 1.683, w1Range: [1.124, 1.707], w1MibS: 594.2, w2Ms: 4.328, w2Range: [4.001, 4.435], w2MibS: 3696.9, w3Ms: 5.240, w3Range: [5.152, 5.286], w3MibS: 12213.7, gmMs: 3.383, gmRange: [2.851, 3.404], rssA: 4.53, rssB: 4.77, coreSloc: 585, totalSloc: 709, buildO3: 1448.4, buildO0: 168.0,  buildNote: "forbid(unsafe_code)", binKB: 475.2, stripKB: 381.5, textKB: 245.6, kind: "executable" },
+        { id: "zig",     w1Ms: 1.893, w1Range: [1.850, 1.948], w1MibS: 528.3,  w2Ms: 4.262, w2Range: [4.221, 4.520], w2MibS: 3754.1, w3Ms: 5.295, w3Range: [5.278, 5.473], w3MibS: 12086.9, gmMs: 3.518, gmRange: [3.492, 3.577], rssA: 5.45, rssB: 5.44, coreSloc: 610, totalSloc: 780, buildO3: 7518.6, buildO0: 1609.2, buildNote: "ReleaseSafe", binKB: 499.1, stripKB: 250.0, textKB: 297.2, kind: "executable" },
+        { id: "go",      w1Ms: 1.611, w1Range: [1.551, 1.793], w1MibS: 620.7,  w2Ms: 8.448, w2Range: [8.398, 8.653], w2MibS: 1893.9, w3Ms: 9.617, w3Range: [9.617, 9.858], w3MibS: 6654.9, gmMs: 5.095, gmRange: [5.067, 5.261], rssA: 7.66, rssB: 7.80, coreSloc: 602, totalSloc: 773, buildO3: 152.5,  buildO0: 144.7,  buildNote: "go build", binKB: 2456.1, stripKB: 1599.2, textKB: 649.7, kind: "executable" },
+        { id: "csharp",  w1Ms: 0.929, w1Range: [0.900, 1.026], w1MibS: 1076.4,  w2Ms: 7.927, w2Range: [7.899, 8.070], w2MibS: 2018.4, w3Ms: 8.789, w3Range: [8.784, 8.956], w3MibS: 7281.8,  gmMs: 4.010, gmRange: [3.973, 4.201], rssA: 40.64, rssB: 41.30, coreSloc: 571, totalSloc: 708, buildO3: 229.4, buildO0: 228.1, buildNote: "dotnet build -c Release", binKB: 15.0, stripKB: null, textKB: null, kind: "managed-dll" },
+        { id: "javascript", w1Ms: 1.842, w1Range: [1.835, 2.035], w1MibS: 542.9, w2Ms: 10.667, w2Range: [10.643, 10.810], w2MibS: 1500.0, w3Ms: 12.930, w3Range: [12.915, 13.278], w3MibS: 4949.7, gmMs: 6.334, gmRange: [6.318, 6.634], rssA: 49.86, rssB: 50.70, coreSloc: 522, totalSloc: 637, buildO3: 53.3, buildO0: 0, buildNote: "node --check", binKB: 17.8, stripKB: null, textKB: null, kind: "script" },
+        { id: "python",  w1Ms: 19.757, w1Range: [19.583, 21.293], w1MibS: 50.6,  w2Ms: 80.138, w2Range: [77.350, 91.047], w2MibS: 199.7,  w3Ms: 125.613, w3Range: [123.848, 148.291], w3MibS: 509.5, gmMs: 58.096, gmRange: [57.516, 65.999], rssA: 30.34, rssB: 30.19, coreSloc: 300, totalSloc: 406, buildO3: 199.3, buildO0: 0, buildNote: "py_compile", binKB: 12.8, stripKB: null, textKB: null, kind: "script" },
       ],
     },
   ];
 
-  // Multi-language build dataset (20 modules identical logic, PX05 2026-12-15 + PB50 -O3 edit 2026-12-16)
+  // Multi-language build dataset (20 modules identical logic, 2026-12-29 v2026-12-29-build)
   const BUILD_DATA = [
-    { id: "tsuzuri_std_warm", label: "Tsuzuri (std・ランタイム warm)", cond: "build-std-warm / プロジェクトキャッシュなし", color: "var(--c-tsuzuri)", cold_o0: 254.3, cold_o3: 708.3, warm: 20.2, edit_body: 276.1, edit_body_o3: 422.1, edit_api: 272.2, rss: 45.0 },
-    { id: "tsuzuri_cold", label: "Tsuzuri (完全コールド)", cond: "build-runtime-cold / 既定経路・空キャッシュ", color: "#6366f1", cold_o0: 698.9, cold_o3: 1449.6, warm: null, edit_body: null, edit_body_o3: null, edit_api: null, rss: 57.4 },
-    { id: "c", label: "C (make -j10 + Clang)", cond: "クリーンビルド (.o/.d/app 削除)", color: "var(--c-c)", cold_o0: 532.4, cold_o3: 445.3, warm: 45.2, edit_body: 233.9, edit_body_o3: 231.6, edit_api: 230.3, rss: 37.4 },
-    { id: "go_std", label: "Go 1.27 (標準 std キャッシュ済)", cond: "build-std-warm / std のみ GOCACHE", color: "var(--c-go)", cold_o0: 692.9, cold_o3: 772.2, warm: 270.2, edit_body: 516.1, edit_body_o3: 537.1, edit_api: 553.6, rss: 64.1 },
-    { id: "rust_single", label: "Rust (単一 crate)", cond: "クリーンビルド (target/ 削除)", color: "var(--c-rust)", cold_o0: 1080.2, cold_o3: 901.5, warm: 40.5, edit_body: 575.5, edit_body_o3: 809.7, edit_api: 556.9, rss: 156.2 },
-    { id: "cpp", label: "C++20 (make -j10 + Clang)", cond: "クリーンビルド (.o/.d/app 削除)", color: "var(--c-cpp)", cold_o0: 1937.1, cold_o3: 2108.6, warm: 51.6, edit_body: 649.0, edit_body_o3: 659.6, edit_api: 640.8, rss: 92.7 },
-    { id: "rust_ws", label: "Rust (モジュール別 workspace)", cond: "クリーンビルド (target/ 削除)", color: "#fb923c", cold_o0: 2115.1, cold_o3: 1373.5, warm: 59.8, edit_body: 677.1, edit_body_o3: 574.4, edit_api: 607.4, rss: 121.0 },
-    { id: "go_cold", label: "Go 1.27 (GOCACHE 完全コールド)", cond: "build / GOCACHE・app 削除", color: "#0e7490", cold_o0: 4133.6, cold_o3: 5671.5, warm: null, edit_body: null, edit_body_o3: null, edit_api: null, rss: 214.6 },
+    { id: "tsuzuri_std_warm", label: "Tsuzuri (std・ランタイム warm)", cond: "build-std-warm / プロジェクトキャッシュなし", color: "var(--c-tsuzuri)", cold_o0: 157.4, cold_o3: 356.7, warm: 12.0, edit_body: 167.7, edit_body_o3: 232.9, edit_api: 165.4, rss: 48.1 },
+    { id: "tsuzuri_cold", label: "Tsuzuri (完全コールド)", cond: "build-runtime-cold / 既定経路・空キャッシュ", color: "#6366f1", cold_o0: 483.5, cold_o3: 894.0, warm: null, edit_body: null, edit_body_o3: null, edit_api: null, rss: 59.7 },
+    { id: "c", label: "C (make -j10 + Clang)", cond: "クリーンビルド (.o/.d/app 削除)", color: "var(--c-c)", cold_o0: 216.7, cold_o3: 243.5, warm: 16.3, edit_body: 112.6, edit_body_o3: 128.1, edit_api: 115.5, rss: 39.5 },
+    { id: "go_std", label: "Go 1.27 (標準 std キャッシュ済)", cond: "build-std-warm / std のみ GOCACHE", color: "var(--c-go)", cold_o0: 252.9, cold_o3: 263.4, warm: 108.5, edit_body: 212.1, edit_body_o3: 216.0, edit_api: 209.5, rss: 63.9 },
+    { id: "rust_single", label: "Rust (単一 crate)", cond: "クリーンビルド (target/ 削除)", color: "var(--c-rust)", cold_o0: 497.1, cold_o3: 553.0, warm: 29.8, edit_body: 269.2, edit_body_o3: 476.1, edit_api: 271.8, rss: 153.1 },
+    { id: "cpp", label: "C++20 (make -j10 + Clang)", cond: "クリーンビルド (.o/.d/app 削除)", color: "var(--c-cpp)", cold_o0: 1155.4, cold_o3: 1235.2, warm: 16.6, edit_body: 462.1, edit_body_o3: 504.5, edit_api: 472.4, rss: 98.3 },
+    { id: "rust_ws", label: "Rust (モジュール別 workspace)", cond: "クリーンビルド (target/ 削除)", color: "#fb923c", cold_o0: 794.4, cold_o3: 570.6, warm: 34.9, edit_body: 269.9, edit_body_o3: 292.1, edit_api: 262.7, rss: 117.7 },
+    { id: "go_cold", label: "Go 1.27 (GOCACHE 完全コールド)", cond: "build / GOCACHE・app 削除", color: "#0e7490", cold_o0: 1628.9, cold_o3: 2039.9, warm: null, edit_body: null, edit_body_o3: null, edit_api: null, rss: 211.3 },
   ];
 
   const tooltip = document.getElementById("tooltip");
@@ -1510,30 +1510,30 @@
   function renderTradeoffScatter() {
     const isO3 = scatterBuildMode === "o3";
     const points = isO3 ? [
-      { id: "c",            label: "C (Clang)",                      color: "var(--c-c)",       buildMs: 445.3,  speedIdx: 97.8, binKB: 33.4,   pos: "bottom",       note: "-O3 ビルド 445.3 ms / バイナリ 33.4 KB" },
-      { id: "tsuzuri",      label: "Tsuzuri (std・ランタイム warm)", color: "var(--c-tsuzuri)", buildMs: 708.3,  speedIdx: 99.6, binKB: 33.8,   pos: "top",          note: "std・ランタイム warm -O3 ビルド 708.3 ms / バイナリ 33.8 KB (開発構成 / Apple ld, PM24)" },
-      { id: "go",           label: "Go (std済)",                     color: "var(--c-go)",      buildMs: 772.2,  speedIdx: 85.0, binKB: 2429.7, pos: "right",        note: "std キャッシュ済 -O3 772.2 ms (GOCACHE 完全コールド 5,671.5 ms) / バイナリ 2,430 KB" },
-      { id: "rust_s",       label: "Rust (単一crate)",               color: "var(--c-rust)",    buildMs: 901.5,  speedIdx: 96.4, binKB: 434.2,  pos: "bottom-left",  note: "-O3 ビルド 901.5 ms / バイナリ 434.2 KB" },
-      { id: "rust_w",       label: "Rust (workspace)",               color: "#fb923c",          buildMs: 1373.5, speedIdx: 96.4, binKB: 434.2,  pos: "bottom-right", note: "-O3 ビルド 1,373.5 ms / バイナリ 434.2 KB" },
-      { id: "tsuzuri_cold", label: "Tsuzuri (完全コールド)",         color: "#6366f1",          buildMs: 1449.6, speedIdx: 99.6, binKB: 33.8,   pos: "top",          note: "完全コールド -O3 ビルド 1,449.6 ms / バイナリ 33.8 KB (開発構成 / Apple ld, PM24)" },
-      { id: "cpp",          label: "C++20 (Clang)",                  color: "var(--c-cpp)",     buildMs: 2108.6, speedIdx: 99.0, binKB: 68.0,   pos: "left",         note: "-O3 ビルド 2,108.6 ms / バイナリ 68.0 KB" },
+      { id: "c",            label: "C (Clang)",                      color: "var(--c-c)",       buildMs: 243.5,  speedIdx: 97.8, binKB: 33.4,   pos: "bottom",       note: "-O3 ビルド 243.5 ms / バイナリ 33.4 KB" },
+      { id: "go",           label: "Go (std済)",                     color: "var(--c-go)",      buildMs: 263.4,  speedIdx: 85.0, binKB: 2429.7, pos: "right",        note: "std キャッシュ済 -O3 263.4 ms (GOCACHE 完全コールド 2,039.9 ms) / バイナリ 2,430 KB" },
+      { id: "tsuzuri",      label: "Tsuzuri (std・ランタイム warm)", color: "var(--c-tsuzuri)", buildMs: 356.7,  speedIdx: 99.6, binKB: 33.9,   pos: "top",          note: "std・ランタイム warm -O3 ビルド 356.7 ms / バイナリ 33.9 KB (開発構成 / Apple ld)" },
+      { id: "rust_s",       label: "Rust (単一crate)",               color: "var(--c-rust)",    buildMs: 553.0,  speedIdx: 96.4, binKB: 436.3,  pos: "bottom-left",  note: "-O3 ビルド 553.0 ms / バイナリ 436.3 KB" },
+      { id: "rust_w",       label: "Rust (workspace)",               color: "#fb923c",          buildMs: 570.6,  speedIdx: 96.4, binKB: 436.3,  pos: "bottom-right", note: "-O3 ビルド 570.6 ms / バイナリ 436.3 KB" },
+      { id: "tsuzuri_cold", label: "Tsuzuri (完全コールド)",         color: "#6366f1",          buildMs: 894.0,  speedIdx: 99.6, binKB: 33.9,   pos: "top",          note: "完全コールド -O3 ビルド 894.0 ms / バイナリ 33.9 KB (開発構成 / Apple ld)" },
+      { id: "cpp",          label: "C++20 (Clang)",                  color: "var(--c-cpp)",     buildMs: 1235.2, speedIdx: 99.0, binKB: 68.0,   pos: "left",         note: "-O3 ビルド 1,235.2 ms / バイナリ 68.0 KB" },
     ] : [
-      { id: "tsuzuri",      label: "Tsuzuri (std・ランタイム warm)", color: "var(--c-tsuzuri)", buildMs: 254.3,  speedIdx: 99.6, binKB: 33.8,   pos: "right",        note: "std・ランタイム warm -O0 ビルド 254.3 ms / バイナリ 33.8 KB (開発構成 / Apple ld, PM24)" },
-      { id: "c",            label: "C (Clang)",                      color: "var(--c-c)",       buildMs: 532.4,  speedIdx: 97.8, binKB: 33.4,   pos: "bottom",       note: "-O0 ビルド 532.4 ms / バイナリ 33.4 KB" },
-      { id: "go",           label: "Go (std済)",                     color: "var(--c-go)",      buildMs: 692.9,  speedIdx: 85.0, binKB: 2429.7, pos: "right",        note: "std キャッシュ済 -O0 (-N -l) 692.9 ms (GOCACHE 完全コールド 4,133.6 ms) / バイナリ 2,430 KB" },
-      { id: "tsuzuri_cold", label: "Tsuzuri (完全コールド)",         color: "#6366f1",          buildMs: 698.9,  speedIdx: 99.6, binKB: 33.8,   pos: "top",          note: "完全コールド -O0 ビルド 698.9 ms / バイナリ 33.8 KB (開発構成 / Apple ld, PM24)" },
-      { id: "rust_s",       label: "Rust (単一crate)",               color: "var(--c-rust)",    buildMs: 1080.2, speedIdx: 96.4, binKB: 434.2,  pos: "bottom",       note: "-O0 ビルド 1,080.2 ms / バイナリ 434.2 KB" },
-      { id: "cpp",          label: "C++20 (Clang)",                  color: "var(--c-cpp)",     buildMs: 1937.1, speedIdx: 99.0, binKB: 68.0,   pos: "left",         note: "-O0 ビルド 1,937.1 ms (ヘッダ解析コスト含む)" },
-      { id: "rust_w",       label: "Rust (workspace)",               color: "#fb923c",          buildMs: 2115.1, speedIdx: 96.4, binKB: 434.2,  pos: "bottom-left",  note: "-O0 ビルド 2,115.1 ms / バイナリ 434.2 KB" },
+      { id: "tsuzuri",      label: "Tsuzuri (std・ランタイム warm)", color: "var(--c-tsuzuri)", buildMs: 157.4,  speedIdx: 99.6, binKB: 33.9,   pos: "right",        note: "std・ランタイム warm -O0 ビルド 157.4 ms / バイナリ 33.9 KB (開発構成 / Apple ld)" },
+      { id: "c",            label: "C (Clang)",                      color: "var(--c-c)",       buildMs: 216.7,  speedIdx: 97.8, binKB: 33.4,   pos: "bottom",       note: "-O0 ビルド 216.7 ms / バイナリ 33.4 KB" },
+      { id: "go",           label: "Go (std済)",                     color: "var(--c-go)",      buildMs: 252.9,  speedIdx: 85.0, binKB: 2429.7, pos: "right",        note: "std キャッシュ済 -O0 (-N -l) 252.9 ms (GOCACHE 完全コールド 1,628.9 ms) / バイナリ 2,430 KB" },
+      { id: "tsuzuri_cold", label: "Tsuzuri (完全コールド)",         color: "#6366f1",          buildMs: 483.5,  speedIdx: 99.6, binKB: 33.9,   pos: "top",          note: "完全コールド -O0 ビルド 483.5 ms / バイナリ 33.9 KB (開発構成 / Apple ld)" },
+      { id: "rust_s",       label: "Rust (単一crate)",               color: "var(--c-rust)",    buildMs: 497.1,  speedIdx: 96.4, binKB: 436.3,  pos: "bottom",       note: "-O0 ビルド 497.1 ms / バイナリ 436.3 KB" },
+      { id: "rust_w",       label: "Rust (workspace)",               color: "#fb923c",          buildMs: 794.4,  speedIdx: 96.4, binKB: 436.3,  pos: "bottom-left",  note: "-O0 ビルド 794.4 ms / バイナリ 436.3 KB" },
+      { id: "cpp",          label: "C++20 (Clang)",                  color: "var(--c-cpp)",     buildMs: 1155.4, speedIdx: 99.0, binKB: 68.0,   pos: "left",         note: "-O0 ビルド 1,155.4 ms (ヘッダ解析コスト含む)" },
     ];
     const W = 510, H = 315, padL = 66, padR = 30, padT = 24, padB = 48;
-    const minX = Math.log10(210), maxX = Math.log10(2600);
+    const minX = Math.log10(130), maxX = Math.log10(1600);
     const minY = 81, maxY = 101.5;
     const xOf = ms => padL + ((Math.log10(ms) - minX) / (maxX - minX)) * (W - padL - padR);
     const yOf = s => padT + ((maxY - s) / (maxY - minY)) * (H - padT - padB);
 
     let grid = "";
-    for (const tick of [250, 400, 700, 1200, 2200]) {
+    for (const tick of [150, 250, 450, 800, 1400]) {
       const x = xOf(tick);
       grid += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)" stroke-width="1"/>`;
       grid += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${tick} ms</text>`;
@@ -1551,7 +1551,7 @@
     grid += `<text x="16" y="${(padT + H - padB) / 2}" transform="rotate(-90 16 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">計算カーネル速度指数 (上ほど高速)</text>`;
 
     // Sweet-spot highlight zone
-    grid += `<rect x="${padL + 2}" y="${padT + 2}" width="${xOf(isO3 ? 1700 : 800) - padL}" height="${yOf(95.0) - padT}" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="4,4" stroke-width="1"/>`;
+    grid += `<rect x="${padL + 2}" y="${padT + 2}" width="${xOf(isO3 ? 950 : 520) - padL}" height="${yOf(95.0) - padT}" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="4,4" stroke-width="1"/>`;
     grid += `<text x="${padL + 10}" y="${padT + 15}" fill="var(--accent)" font-size="10" font-weight="700">高速ビルド × 高速実行領域</text>`;
 
     let nodes = "";
@@ -1814,18 +1814,18 @@
       gmRss: geomean(matchedApps.map(a => a.rss[l.id])),
     }));
     const W = 485, H = 320, padL = 78, padR = 32, padT = 26, padB = 46;
-    const minLogX = Math.log10(4.7), maxLogX = Math.log10(16.5);
-    const minLogY = Math.log10(4.5), maxLogY = Math.log10(12.2);
+    const minLogX = Math.log10(3.0), maxLogX = Math.log10(17.0);
+    const minLogY = Math.log10(2.5), maxLogY = Math.log10(13.0);
     const xOf = v => padL + ((Math.log10(v) - minLogX) / (maxLogX - minLogX)) * (W - padL - padR);
     const yBottomBetter = v => H - padB - ((Math.log10(v) - minLogY) / (maxLogY - minLogY)) * (H - padT - padB);
 
     let svg = "";
-    for (const xt of [5, 6.5, 8.5, 11, 15]) {
+    for (const xt of [3.5, 5, 7, 10, 15]) {
       const x = xOf(xt);
       svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)"/>`;
       svg += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${xt} ms</text>`;
     }
-    for (const yt of [4.8, 6.0, 7.5, 9.5, 11.5]) {
+    for (const yt of [3.0, 4.5, 6.5, 9.0, 12.0]) {
       const y = yBottomBetter(yt);
       svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)"/>`;
       svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yt.toFixed(1)} MiB</text>`;
@@ -2357,19 +2357,19 @@
   function renderSizeAndLto() {
     const sizeRows = [
       { label: "Tsuzuri WASM (-O3 / -Oz)", val: 0.19, display: "194 B", code: "CODE 82 B (PM24 + PM26 書き出し専用エクスポート除外)", color: "var(--c-tsuzuri)" },
-      { label: "Tsuzuri Object (-O3)", val: 3.33, code: "単体 .o (-Oz: 3.13 KB、PM24)", color: "var(--c-tsuzuri)" },
+      { label: "Tsuzuri Object (-O3)", val: 3.42, code: "単体 .o (-Oz: 3.41 KB)", color: "var(--c-tsuzuri)" },
       { label: "C Native (clang -O3)", val: 33.43, code: "__text 0.05 KB", color: "var(--c-c)" },
-      { label: "Tsuzuri Native (-O3, 開発構成/Apple ld)", val: 33.77, code: "__text 0.40 KB (PM24、開発構成 / Apple ld, Rust比 1/12.9, Go比 1/72)", color: "var(--c-tsuzuri)" },
-      { label: "Rust Native (opt-level=3)", val: 434.17, code: ".text 215.42 KB", color: "var(--c-rust)" },
+      { label: "Tsuzuri Native (-O3, 開発構成/Apple ld)", val: 33.91, code: "__text 0.48 KB (開発構成 / Apple ld, Rust比 1/12.9, Go比 1/72)", color: "var(--c-tsuzuri)" },
+      { label: "Rust Native (opt-level=3)", val: 436.31, code: ".text 218.54 KB", color: "var(--c-rust)" },
       { label: "Go Native (-s -w strip)", val: 1587.71, code: "シンボル除去済", color: "var(--c-go)" },
       { label: "Go Native (go build 既定)", val: 2429.70, code: "__text 632.45 KB", color: "var(--c-go)" },
     ];
     const maxSqrt = Math.sqrt(2429.70);
 
     const ltoRows = [
-      { label: "Tsuzuri ThinLTO (--emit bitcode)", val: 535.4, color: "var(--c-tsuzuri)" },
-      { label: "C 単体実装 (clang -O3)", val: 536.8, color: "var(--c-c)" },
-      { label: "Tsuzuri 通常オブジェクト (--emit object)", val: 997.6, color: "var(--tie)" },
+      { label: "Tsuzuri ThinLTO (--emit bitcode)", val: 502.2, color: "var(--c-tsuzuri)" },
+      { label: "C 単体実装 (clang -O3)", val: 502.3, color: "var(--c-c)" },
+      { label: "Tsuzuri 通常オブジェクト (--emit object)", val: 944.6, color: "var(--tie)" },
     ];
 
     document.getElementById("sizeAndLtoArea").innerHTML = `
@@ -2385,7 +2385,7 @@
           `).join("")}
         </div>
         <div style="font-size:11.5px;color:var(--text-muted);margin-top:8px;">
-          Tsuzuri Native 実行ファイル（Apple の <code>ld</code> でリンクする開発構成: <strong>33.8 KB</strong>、<code>__text</code> <strong>404 B</strong>、<code>--strip</code> 時 <strong>33.7 KB</strong>、PM24）は C（33.4 KB）と同等水準で、Rust の <strong>1/12.9</strong>、Go（<strong>2,429.7 KB</strong>）の約 <strong>1/72</strong>（strip 済 Go 比 <strong>1/47</strong>）。WebAssembly も PM26 により <code>-O3</code> / <code>-Oz</code> <strong>194 B</strong>（<code>CODE</code> <strong>82 B</strong>、旧 4.55 KB から −95.7%）へ到達。実行時ピーク RSS は <strong>1.64 MiB</strong>。
+          Tsuzuri Native 実行ファイル（Apple の <code>ld</code> でリンクする開発構成: <strong>33.9 KB</strong>、<code>__text</code> <strong>484 B</strong>、<code>--strip</code> 時 <strong>33.9 KB</strong>）は C（33.4 KB）と同等水準で、Rust の <strong>1/12.9</strong>、Go（<strong>2,429.7 KB</strong>）の約 <strong>1/72</strong>（strip 済 Go 比 <strong>1/47</strong>）。WebAssembly も <code>-O3</code> / <code>-Oz</code> <strong>194 B</strong>（<code>CODE</code> <strong>82 B</strong>）を維持。実行時ピーク RSS は <strong>1.28 MiB</strong>。
         </div>
       </div>
 
@@ -2395,7 +2395,7 @@
           ${ltoRows.map(r => `
             <div class="lang-bar-row" style="grid-template-columns: 225px 1fr 85px;">
               <div class="lang-bar-label"><span class="swatch" style="background:${r.color}"></span>${r.label}</div>
-              <div class="lang-bar-track"><div class="lang-bar-fill" style="width:${(r.val / 997.6) * 100}%;background:${r.color};"></div></div>
+              <div class="lang-bar-track"><div class="lang-bar-fill" style="width:${(r.val / 944.6) * 100}%;background:${r.color};"></div></div>
               <div class="lang-bar-val"><strong>${r.val.toFixed(1)} ms</strong></div>
             </div>
           `).join("")}
@@ -2441,36 +2441,36 @@
         "データ並列 Parallel.* 対 逐次 Array.* (262,144 要素)",
         "tzroutine ワークスティーリング M:N スケジューラ上のウォーム中央値 (小さいほど高速)",
         [
-          { label: "Parallel.init (並列)", val: 0.893, display: "0.89 ms (5.77×)", color: "var(--c-tsuzuri)" },
-          { label: "Array.init (逐次)", val: 5.153, display: "5.15 ms", color: "var(--tie)" },
-          { label: "Parallel.map (並列)", val: 0.895, display: "0.90 ms (5.78×)", color: "var(--c-tsuzuri)" },
-          { label: "Array.map (逐次)", val: 5.175, display: "5.17 ms", color: "var(--tie)" },
+          { label: "Parallel.init (並列)", val: 0.870, display: "0.87 ms (5.84×)", color: "var(--c-tsuzuri)" },
+          { label: "Array.init (逐次)", val: 5.085, display: "5.08 ms", color: "var(--tie)" },
+          { label: "Parallel.map (並列)", val: 1.117, display: "1.12 ms (4.55×)", color: "var(--c-tsuzuri)" },
+          { label: "Array.map (逐次)", val: 5.079, display: "5.08 ms", color: "var(--tie)" },
         ],
         5.3, "ms"
       ),
       barBlock(
         "線形代数・FFT・GPU アクセラレーション（PR51 64×64 タイル）",
-        "1024×1024 GEMM (Vulkan Auto / Accelerate / SIMD 並列)・512×512 GEMM・並列 FFT・Vulkan 縮約 (小さいほど高速)",
+        "1024×1024 GEMM (Vulkan Auto / Accelerate / SIMD 並列)・512×512 GEMM・並列 FFT (小さいほど高速)",
         [
-          { label: "Gpu.matmul_relaxed 1024 f32 (Auto/Vulkan)", val: 3.03, display: "3.03 ms (roundtrip 4.13)", color: "var(--c-tsuzuri)" },
-          { label: "Blas GEMM 1024 f64 (Accelerate)", val: 5.69, display: "5.69 ms (377 GFLOP/s)", color: "var(--win)" },
-          { label: "Linalg GEMM 1024 f32 (CPU並列)", val: 10.00, display: "10.00 ms (4×8 SIMD)", color: "var(--c-cpp)" },
-          { label: "Gpu.matmul_relaxed 512 f32 (Vulkan)", val: 0.86, display: "0.86 ms (CPU並列 1.57)", color: "var(--c-tsuzuri)" },
-          { label: "FFT [200, 10007] 並列バッチ", val: 14.70, display: "14.70 ms (逐次比 6.05×)", color: "var(--c-go)" },
-          { label: "Gpu.reduce_relaxed 1M (Vulkan)", val: 1.43, display: "1.43 ms (CPU参照 1.84)", color: "var(--c-go)" },
+          { label: "Gpu.matmul_relaxed 1024 f32 (Auto/Vulkan)", val: 2.90, display: "2.90 ms (warm 2.56 / rt 4.33)", color: "var(--c-tsuzuri)" },
+          { label: "Blas GEMM 1024 f64 (Accelerate)", val: 7.09, display: "7.09 ms (303 GFLOP/s)", color: "var(--win)" },
+          { label: "Linalg GEMM 1024 f32 (CPU並列)", val: 8.79, display: "8.79 ms (4×8 SIMD)", color: "var(--c-cpp)" },
+          { label: "Gpu.matmul_relaxed 512 f32 (Vulkan)", val: 0.96, display: "0.96 ms (CPU並列 1.39)", color: "var(--c-tsuzuri)" },
+          { label: "FFT [200, 10007] 並列バッチ", val: 16.67, display: "16.67 ms (逐次比 5.47×)", color: "var(--c-go)" },
+          { label: "Gpu.matmul_relaxed 2048 f32 (Vulkan)", val: 12.07, display: "12.07 ms (rt 17.43)", color: "var(--c-go)" },
         ],
-        15.5, "ms"
+        17.5, "ms"
       ),
       barBlock(
         "高精度数値プリミティブ &amp; 閉世界 dyn 脱仮想化 (PR53)",
         "固定小数点 fix64<4>・遅延約分有理数 r64 (PR50)・dyn Shape 脱仮想化 (PR53) vs generic/union",
         [
-          { label: "fix64<4> SIMD 総和", val: 0.083, display: "0.083 ms (f64比 11.6×)", color: "var(--win)" },
-          { label: "r64 遅延約分 6演算連鎖", val: 0.560, display: "0.560 ms (f64 0.939)", color: "var(--c-tsuzuri)" },
-          { label: "dyn Shape 脱仮想化 (PR53)", val: 4.60, display: "4.60 ms (旧 15.35 → 3.34×)", color: "var(--c-tsuzuri)" },
-          { label: "r64 遅延約分 混合累積 (PR50)", val: 7.794, display: "7.79 ms (旧 30.41 → 3.90×)", color: "var(--c-tsuzuri)" },
-          { label: "d64 BID 同一量子加算", val: 8.932, display: "8.93 ms (IEEE十進)", color: "var(--c-csharp)" },
-          { label: "dyn_many 間接呼び出し (6実装)", val: 15.639, display: "15.64 ms (generic 2.27)", color: "var(--tie)" },
+          { label: "fix64<4> SIMD 総和", val: 0.102, display: "0.102 ms (f64比 11.0×)", color: "var(--win)" },
+          { label: "r64 遅延約分 6演算連鎖", val: 0.561, display: "0.561 ms (f64 0.884)", color: "var(--c-tsuzuri)" },
+          { label: "dyn Shape 脱仮想化 (PR53)", val: 4.515, display: "4.52 ms (union 3.89)", color: "var(--c-tsuzuri)" },
+          { label: "r64 遅延約分 混合累積 (PR50)", val: 7.657, display: "7.66 ms (r128 14.62)", color: "var(--c-tsuzuri)" },
+          { label: "d64 BID 同一量子加算", val: 9.257, display: "9.26 ms (IEEE十進)", color: "var(--c-csharp)" },
+          { label: "dyn_many 間接呼び出し (6実装)", val: 15.332, display: "15.33 ms (generic 2.22)", color: "var(--tie)" },
         ],
         16.0, "ms"
       ),
@@ -2479,11 +2479,11 @@
         "grep ベースラインと tsuzuri kg / 関連スパン診断の概算トークン中央値 (小さいほど高効率)",
         [
           { label: "影響特定: tsuzuri kg tests-for", val: 84, display: "84 tok / 1回 (1/11.5)", color: "var(--win)" },
-          { label: "影響特定: grep ±40行ウィンドウ", val: 965, display: "965 tok / 6回", color: "var(--tie)" },
-          { label: "呼出元探索: tsuzuri kg callers", val: 98, display: "98 tok / 1回 (1/32.2)", color: "var(--win)" },
+          { label: "影響特定: grep ±40行ウィンドウ", val: 964, display: "964 tok / 6回", color: "var(--tie)" },
+          { label: "呼出元探索: tsuzuri kg callers", val: 107, display: "107 tok / 1回 (1/29.4)", color: "var(--win)" },
           { label: "呼出元探索: grep ±40行ウィンドウ", val: 3151, display: "3,151 tok / 4回", color: "var(--tie)" },
           { label: "診断修復: diag-v2 (関連スパン)", val: 324, display: "324 tok (-32%)", color: "var(--c-tsuzuri)" },
-          { label: "診断修復: diag-v1 (従来スパン)", val: 476, display: "476 tok", color: "var(--tie)" },
+          { label: "診断修復: diag-v1 (従来スパン)", val: 475, display: "475 tok", color: "var(--tie)" },
         ],
         3200, "tok"
       ),
