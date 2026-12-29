@@ -150,7 +150,15 @@ impl RegionSlots {
                 .collect()
         };
         match ty {
-            Type::Reference(_, true) if self.targets[index] => vec![(0, declared(2))],
+            Type::Reference(_, true) if self.targets[index] => {
+                if regions.len() > 2 {
+                    (1..regions.len())
+                        .filter_map(|slot| regions[slot].map(|r| (slot, BTreeSet::from([r]))))
+                        .collect()
+                } else {
+                    vec![(0, declared(2))]
+                }
+            }
             Type::Record(id, _) if types.records[*id].region_count == regions.len() => {
                 let record = &types.records[*id];
                 (0..regions.len())

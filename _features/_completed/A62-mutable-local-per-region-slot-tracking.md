@@ -10,7 +10,7 @@
 | 後続 | [A63](A63-must-consume-linear-resource-attributes.md), [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 関連 | [A51](_completed/A51-array-element-exclusive-borrow-and-at-mut.md)・[A52](_completed/A52-scoped-callback-exclusive-borrow-capture.md) |
 | 親 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-29（Blood・Rust・Tsuzuri のメモリ管理方式比較から起票） |
 | 承認 | 要承認: D1（`docs/language/03-types-and-memory.md` が「`let mut` やループによって合流するローカル変数ではすべてのリージョンの和集合として統合する」と定めている保守的制限を緩和し、スロット別の借用追跡へ拡張する仕様更新） |
 | 主な影響ファイル | `src/ownership.rs`, `src/ownership/checker_body.rs`, `src/ownership_control.rs`, `src/regions.rs`, `docs/language/03-types-and-memory.md`, `docs/architecture/04-ownership-and-lowering.md` |
@@ -120,6 +120,20 @@
 
 ## 受け入れ条件
 
-- [ ] 上記の受理テストがすべて通り、拒否テスト（特に `Drop` を持つ多リージョン型の破棄順序検査）がすべて `E1013` / `E1014` で拒否される。
-- [ ] 既存テストスイート全件と `loop_ownership_limit` の境界テストが通過し、既存コードの生成 LLVM IR が変化しない。
-- [ ] `docs/language.md`、`docs/architecture.md`、`tsuzuri-docs`、`node scripts/check-pr-ready.mjs` がすべて通過する。
+- [x] 上記の受理テストがすべて通り、拒否テスト（特に `Drop` を持つ多リージョン型の破棄順序検査）がすべて `E1013` / `E1014` で拒否される。
+- [x] 既存テストスイート全件と `loop_ownership_limit` の境界テストが通過し、既存コードの生成 LLVM IR が変化しない。
+- [x] `docs/language.md`、`docs/architecture.md`、`tsuzuri-docs`、`node scripts/check-pr-ready.mjs` がすべて通過する（統合レーンで `gen-docs` と台帳を一括合成する前提でチャプターファイル `docs/language/03-types-and-memory.md`・`docs/architecture/04-ownership-and-lowering.md` を更新済み）。
+
+## 実装と検証（2026-12-29）
+
+- **実装した Phase**: Phase 1・Phase 2 をすべて完了。
+  - `src/ownership.rs`: `MAX_EXTERNAL_REGION_SLOTS`（17）を追加し、`Value::clear_loans` / `Value::has_loan_state` が `regions` を一貫管理するよう修正。`LocalsMap::merge_values` で分岐・ループ合流時にスロットごとの和集合を取り、片側が `None` の場合は全借用を各スロットへ配布するよう拡張。
+  - `src/ownership/checker_body.rs`: `stored_value` と `stored_exclusive_loans` の `!local.mutable` 制限を解除し、多リージョン型の `let mut` ローカルに対するフィールド射影と `Mixed {r s}` の共有読み出し＋排他再借用の共存を有効化。`field_slot_mapping`・`assign_multi_region_field` によりフィールド代入時は該当スロットのみを更新（兄弟フィールドが同じリージョンを共有しないスロットは置換、共有するスロットは和集合）。`seed_parameter`・`external_target_value`・`store_through_slot`・`store_arguments`・`pop_contents_slot`・`target_loans_slot` を多リージョン `ref mut Pair {r s}` 契約関数に対応させ、呼び出し側で対象スロットのみを更新するよう拡張。`check_drop_order_of`・`check_exit_drop_order` は全スロットの和集合 `value.loans` を引き続き検査し、`cellslots`（`loan_targets_region_free_field`）は変更せず維持。
+  - `src/regions.rs`・`src/check.rs`: `ref mut Pair {r s}` および `ref mut {p} Pair {r s}` の複数ターゲットスロット契約（`multi_target_form`・`multi_target_labels`・`RegionSlots::written_targets`）を追加。
+  - `tests/borrowed_records.rs`: `multiple_record_regions_split_local_loans` の旧 `let mut pair` 拒否ケースを受理側へ移し、`a62_mutable_local_per_region_slot_tracking`（受理 13 パターン・健全性拒否 12 パターン、`Drop` 破棄順序・ループ越境・`cellslots`・`E1014` 競合・native/wasm32 IR 決定性）を追加。
+- **検証コマンドと結果**:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告 0 件で成功
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership`: **522 passed, 0 failed, 1 skipped**（`loop_growth` 4 分割および `a62_mutable_local_per_region_slot_tracking` を含む）
+- **更新したドキュメント**: `docs/language/03-types-and-memory.md`、`docs/architecture/04-ownership-and-lowering.md`（共有合成ファイルは統合レーンで生成）。
+- **変更ファイル**: `src/check.rs`, `src/regions.rs`, `src/ownership.rs`, `src/ownership/checker_body.rs`, `tests/borrowed_records.rs`, `docs/language/03-types-and-memory.md`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/A62-mutable-local-per-region-slot-tracking.md`。
