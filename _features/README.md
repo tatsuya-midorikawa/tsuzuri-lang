@@ -182,9 +182,9 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A58 | [パイプライン（`\|>` の `$` 段および `\|?>`）が、左辺の不変の場所をムーブせずにその場所として扱う](_completed/A58-pipe-topic-borrows-immutable-place.md) | P2 | S | A57 | done（2026-12-10。`\|>` の場所の段を `Rc`・`Arc`・不変 `ref mut` まで拡張し、`\|?>` の `borrowed` ビュー借用と所有不変 `Maybe<T>` ペイロード場所展開、および `ElidedExpr` による LSP ホバー・補完保全（GA02）を実装） |
 | A59 | [パイプトピック `$` を使う段が、左辺の不変の場所をムーブせずに、その場所として扱う](_completed/A59-pipe-topic-borrows-immutable-place.md) | P2 | S | A57 | done（2026-12-10。A58 として起票した時点（PR #281）の仕様の実装。A58 の番号は別端末のチケットが使うので、実装の記録を A59 とした。右辺が `$` を含み、左辺が不変の場所で非 `Copy` の `|>` の段は、束縛せずに、`$` をその場所として検査する（`s |> f $ y` は `f s y` と同じ）。意味の変更は、破棄の時点と、フィールドの場所をラムダ式が捕捉する場合の根の変数の捕捉の 2 点。`|?>` と、より広い場所は A58） |
 | A60 | [ゼロコスト・リファインメント型（篩型 `{ v: T \| P }`・`@newtype`）と静的篩契約（`@refines`／`@returns`）](_completed/A60-zero-cost-refinement-types-and-static-contracts.md) | P1 | XL | A20, A21, A45, A49 | done（2026-12-26。Phase 1〜4 完了: 透過リファインメント型 `{ v: T \| P }`・名目的 `@newtype` と随伴 4 関数・静的契約 `@refines`／`@returns`・内蔵決定論的ソルバー・単一単相化と 0 命令消去・`@no_trap` 免除・除算/`@checked` 分岐除去・`Maybe<@newtype>` 4B 整数ニッチ・`TSUZURI_RANGE_FLAGS=audit` 監査） |
-| A61 | [関数間借用診断の伝播トレース表示とスタック脱出ヒープ昇格の可視化（`--warn stack-escape`）](A61-ownership-propagation-traces-and-stack-escape-warnings.md) | P1 | M | PM34 | todo |
-| A62 | [可変ローカル変数（`let mut`）での多リージョン型のスロット別借用追跡](A62-mutable-local-per-region-slot-tracking.md) | P2 | M | PB56, A61 | todo |
-| A63 | [型属性 `@must_consume` と `@consumes` による opt-in 線形リソース消費検査](A63-must-consume-linear-resource-attributes.md) | P1 | L | PB56, PM34, A62 | todo |
+| A61 | [関数間借用診断の伝播トレース表示とスタック脱出ヒープ昇格の可視化（`--warn stack-escape`）](_completed/A61-ownership-propagation-traces-and-stack-escape-warnings.md) | P1 | M | PM34 | done（2026-12-29、Wave 30） |
+| A62 | [可変ローカル変数（`let mut`）での多リージョン型のスロット別借用追跡](_completed/A62-mutable-local-per-region-slot-tracking.md) | P2 | M | PB56, A61 | done（2026-12-29、Wave 30） |
+| A63 | [型属性 `@must_consume` と `@consumes` による opt-in 線形リソース消費検査](_completed/A63-must-consume-linear-resource-attributes.md) | P1 | L | PB56, PM34, A62 | done（2026-12-29、Wave 30） |
 
 ### B. エラー処理・制御
 
@@ -207,7 +207,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | B15 | [発散 `else` を伴うガード束縛構文 `let <pattern> = <expr> else <diverging_expr>`](_completed/B15-let-else-diverging-guard-binding.md) | P1 | M | B11, NS04, NS06 | done（2026-12-09。ブロック内 `let <pattern> = <expr> else <diverging_expr>`・2 アーム `Match` 下降・発散性検証 `E1003`・反駁不可能パターン警告 `W1003`） |
 | B16 | [引数を直接パターン照合する無名ケース関数糖衣（`\match \| ...`）](_completed/B16-shorthand-match-lambda.md) | P3 | S | A02, A03, (A32) | done |
 | B17 | [条件付きパターン束縛ループ `while let <pattern> = <expr> [when <guard>] do <body>`](_completed/B17-while-let-conditional-loop.md) | P2 | M | NS06, B03, (G03) | done（2026-12-09。式・コンピュテーション式双方の `while let ... [when ...] do ...` と反駁不可能パターン・未更新条件 `W1003` 警告） |
-| B18 | [コンピュテーション式 `use!` の失敗可能クリーンアップ（`Dispose`）と多引数 `Owned.function` の脱糖](B18-computation-dispose-protocol-and-multi-arg-owned-function.md) | P2 | M | (A63) | todo |
+| B18 | [コンピュテーション式 `use!` の失敗可能クリーンアップ（`Dispose`）と多引数 `Owned.function` の脱糖](_completed/B18-computation-dispose-protocol-and-multi-arg-owned-function.md) | P2 | M | (A63) | done（2026-12-29、Wave 30） |
 
 ### C. コレクション・データ
 
@@ -237,8 +237,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C22 | [4 分ヒープ（hole sifting）に基づく標準優先度付きキュー（`PriorityQueue`）](_completed/C22-priority-queue-four-ary-heap.md) | P2 | M | C02, C08, A11, B01, (C14) | done（2026-12-07。4 分 min-heap・hole sifting の `PriorityQueue<'element, 'priority>`、所有版/`ref mut` 版・Floyd O(n) 構築・単一 sift `dequeue_enqueue`/`enqueue_dequeue`） |
 | C23 | [`Vec` の `ref mut` 変更操作の完結（`pop_mut`・`clear_mut`・`truncate_mut`・`reserve_mut`）と `HashMap`／`HashSet` の `ref mut` 更新・単一プローブ `get_or_insert` API](_completed/C23-vec-and-hashmap-in-place-mutation-apis.md) | P1 | M | C02, C09, C14, A13, A31 | done |
 | C24 | [`Arena` のインプレース更新・スロット先行予約循環構築・プレース添字と多成分排他借用添字](_completed/C24-arena-inplace-cyclic-and-place-indexing.md) | P1 | L | C10, NC18, NC20 | done（2026-12-10。正準 `Arena.insert`・`remove`・`update` の `ref mut` インプレース化と `*_owned` 併設、`at_mut`・`get_mut`・`reserve`・`put`、単一ハンドルプレース添字 `g[h]` および 1〜4 要素ハンドル組の `Index`・`IndexBorrowMut` を実装） |
-| C25 | [排他スライス上の非 `Copy` 要素置換（`Array.replace_in`・`Array.try_replace_in`）の追加](C25-array-slice-in-place-element-replace.md) | P1 | S | PM33, PM34 | todo |
-| C26 | [平坦 `@c_layout` レコードに対するバイトスライスおよび `BumpArena` からのゼロコピー型付きビュー投影](C26-safe-zero-copy-pod-slice-views.md) | P2 | L | C25 | todo |
+| C25 | [排他スライス上の非 `Copy` 要素置換（`Array.replace_in`・`Array.try_replace_in`）の追加](_completed/C25-array-slice-in-place-element-replace.md) | P1 | S | PM33, PM34 | done（2026-12-29、Wave 30） |
+| C26 | [平坦 `@c_layout` レコードに対するバイトスライスおよび `BumpArena` からのゼロコピー型付きビュー投影](_completed/C26-safe-zero-copy-pod-slice-views.md) | P2 | L | C25 | done（2026-12-29、Wave 30） |
 
 ### D. 文字列・数値・組み込み関数
 
@@ -321,7 +321,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E36 | [パッケージの範囲（E30）の外の名前について、診断の候補と案内、言語サーバーの解決を型検査にそろえる（候補と修正案に範囲の外の名前が出る、`[dependencies]` に足す案内がない、言語サーバーが範囲の外のモジュールを解決する）](_completed/E36-diagnostics-and-editor-for-names-out-of-package-scope.md) | P3 | M | PW05, (E35) | done（2026-12-21。Wave 9（PW09）。`find.rs` の候補・typed hole 索引、`checker_expr.rs` の `[dependencies]` 案内、`lsp.rs` の解決・補完を `in_sight` に統一） |
 | E37 | [`@cfg`（E32）の残り: 同じターゲットに残った同名の宣言の `E1001` に最初の宣言の位置がなく、ほかのターゲットの `@cfg` の下にある名前の `E1002` にヒントがない。除いた宣言の匿名共用体の印、`@cfg` の `def` の IR の順序](_completed/E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md) | P3 | M | PW05, (E36) | done（2026-12-21。Wave 9（PW09）。重複関連位置と `@cfg` 注記、除外宣言ヒント、匿名共用体フラグ再走査、ソース順配置と `FRONTEND_FORMAT` 62、`audit` の `using` 解決 D4） |
 | E38 | [`tsuzuri api-diff` と `tsuzuri doc` が、コンパイラを動かしているマシンのターゲットの宣言だけを読み、`--target` も受け付けない（ほかのターゲットだけの宣言（`@cfg(os = "windows")`、`[sources]` の `windows` のディレクトリ）の破壊的な変更を「変更なし」・終了コード 0 と報告する）](_completed/E38-api-diff-and-doc-read-only-the-host-target.md) | P2 | M | PW05, (GA37) | done（2026-12-21。Wave 9（PW09）。`doc`・`api-diff` に `--target` を追加し、`api-diff` 既定時は全 7 `TargetProfile::ALL` を比較） |
-| E39 | [`tsuzuri api-diff --effective` での実効所有権コントラクト差分の検出](E39-api-diff-effective-ownership-contracts.md) | P1 | M | PB56 | todo |
+| E39 | [`tsuzuri api-diff --effective` での実効所有権コントラクト差分の検出](_completed/E39-api-diff-effective-ownership-contracts.md) | P1 | M | PB56 | done（2026-12-29、Wave 30） |
 
 ### F. 並列・性能バックエンド
 
@@ -2691,17 +2691,17 @@ GE13 の後に残った最長の経路（win32-x64 の Rust テストと VS Code
 
 ## 追加チケット（2026-12-29。Blood・Rust 比較に基づく所有権コントラクト透明化・opt-in 線形リソース・検査付きゼロコピービュー：Wave 30 / E39・A61〜A63・B18・C25〜C26）
 
-`anomalyco/blood`・Rust・Tsuzuri のメモリ管理方式比較から特定された 3 領域の課題を、[PW29](../_perfs/_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) 完了後に 4 並列レーンで実装できるよう Wave 30（[PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md)、[GUIDE D-80](GUIDE.md#d-80-wave-30所有権コントラクト透明化opt-in-線形リソース検査付きゼロコピービューの起票pw30e39a61a63b18c25c26)）として起票しました。
+`anomalyco/blood`・Rust・Tsuzuri のメモリ管理方式比較から特定された 3 領域の課題を、[PW29](../_perfs/_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) 完了後に 4 並列レーンで実装できるよう Wave 30（[PW30](../_perfs/_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md)、[GUIDE D-80](GUIDE.md#d-80-wave-30所有権コントラクト透明化opt-in-線形リソース検査付きゼロコピービューの起票pw30e39a61a63b18c25c26)）として起票しました。
 
 | チケット | 分類 | 要旨 | 承認 |
 | --- | --- | --- | --- |
-| [E39](E39-api-diff-effective-ownership-contracts.md) | 機能（公開 API 差分検証） | `tsuzuri api-diff --effective` で公開関数の実効所有権コントラクト 4 項目の破壊的変更を検出する | 要承認（D1） |
-| [A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md) | 機能（所有権診断・コスト可視化） | 関数間借用エラーへの `related` 伝播トレース追加と、`--warn stack-escape`（`W1015`）および `new` 挿入修正案の追加 | Phase 1 不要 / Phase 2 要承認（D1） |
-| [A62](A62-mutable-local-per-region-slot-tracking.md) | 機能（多リージョン借用検査） | `let mut` 可変ローカル変数での多リージョン型のスロット別借用追跡により過剰拒否を解消する | 要承認（D1） |
-| [A63](A63-must-consume-linear-resource-attributes.md) | 機能（線形リソース消費検査） | `@must_consume` と `@consumes` 属性により外部ハンドルや失敗可能リソースの閉じ忘れを `E1012` で防止する | 要承認（D1〜D3） |
-| [B18](B18-computation-dispose-protocol-and-multi-arg-owned-function.md) | 機能（コンピュテーション式・所有クロージャ） | `.tc` ビルダーの `Dispose` 操作による非 `Drop` 型 `use!` 展開と、2〜8 引数 `Owned.function` のタプル脱糖を追加する | 要承認（D1〜D2） |
-| [C25](C25-array-slice-in-place-element-replace.md) | 機能（組み込み関数・スライス更新） | 排他スライス上の非 `Copy` 要素をゼロ確保で置換して旧所有値を返す `Array.replace_in`・`Array.try_replace_in` を追加する | 要承認（D1） |
-| [C26](C26-safe-zero-copy-pod-slice-views.md) | 機能（ゼロコピーメモリビュー） | 平坦 `@c_layout` レコード等を検証する封印クラス `PlainBytes<'a>` と `Bytes` / `BumpArena` のゼロコピー投影 API を追加する | 要承認（D1〜D3） |
+| [E39](_completed/E39-api-diff-effective-ownership-contracts.md) | 機能（公開 API 差分検証） | `tsuzuri api-diff --effective` で公開関数の実効所有権コントラクト 4 項目の破壊的変更を検出する | 承認済み（2026-12-29） |
+| [A61](_completed/A61-ownership-propagation-traces-and-stack-escape-warnings.md) | 機能（所有権診断・コスト可視化） | 関数間借用エラーへの `related` 伝播トレース追加と、`--warn stack-escape`（`W1015`）および `new` 挿入修正案の追加 | 承認済み（2026-12-29） |
+| [A62](_completed/A62-mutable-local-per-region-slot-tracking.md) | 機能（多リージョン借用検査） | `let mut` 可変ローカル変数での多リージョン型のスロット別借用追跡により過剰拒否を解消する | 承認済み（2026-12-29） |
+| [A63](_completed/A63-must-consume-linear-resource-attributes.md) | 機能（線形リソース消費検査） | `@must_consume` と `@consumes` 属性により外部ハンドルや失敗可能リソースの閉じ忘れを `E1012` で防止する | 承認済み（2026-12-29） |
+| [B18](_completed/B18-computation-dispose-protocol-and-multi-arg-owned-function.md) | 機能（コンピュテーション式・所有クロージャ） | `.tc` ビルダーの `Dispose` 操作による非 `Drop` 型 `use!` 展開と、2〜8 引数 `Owned.function` のタプル脱糖を追加する | 承認済み（2026-12-29） |
+| [C25](_completed/C25-array-slice-in-place-element-replace.md) | 機能（組み込み関数・スライス更新） | 排他スライス上の非 `Copy` 要素をゼロ確保で置換して旧所有値を返す `Array.replace_in`・`Array.try_replace_in` を追加する | 承認済み（2026-12-29） |
+| [C26](_completed/C26-safe-zero-copy-pod-slice-views.md) | 機能（ゼロコピーメモリビュー） | 平坦 `@c_layout` レコード等を検証する封印クラス `PlainBytes<'a>` と `Bytes` / `BumpArena` のゼロコピー投影 API を追加する | 承認済み（2026-12-29） |
 
 ## 追加チケット（2026-12-29。直接実行 `io def` と標準 OS/IO API の共有借用化：Wave 31 / A64・E40・E41）
 

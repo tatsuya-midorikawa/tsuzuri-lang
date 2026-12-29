@@ -86,7 +86,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PW27 | [Wave 27: CLI・キャッシュ・証明表示・整形と自動修正・LSP・MCP・知識グラフ・図出力・REPL の軽微な不具合を直す（P3 の 23 件の一括実装）](_completed/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) | P3 | XL | GB29, GD33, GD16, GD09, GD10, GE06, GE07, GE09, GC51, PR81, GB78, GB79, GB80, GD12, GC52, GC53, GC54, GC92, GC93, GC94, GB77, GC95, GC96 | done |
 | PW28 | [Wave 28: 言語仕様・設計文書・`explain`・組み込みガイド・リファレンス検査を実装と一致させる（P3 の 15 件の一括実装）](_completed/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) | P3 | XL | GB73, GB83, GB74, GA88, GC06, GC07, GB76, GB81, GC72, GC91, GD13, GB71, GC12, GE11, PR90 | done |
 | PW29 | [Wave 29: Blood `v0.0.22` 横断ベンチマーク比較から導出した性能・省メモリ・単発増分検査の改善（11 件）](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) | P1 | XL | PB55, PB56, PM30, PM31, PM32, PM33, PM34, PR98, PR99, D33, D34 | done（2026-12-28） |
-| PW30 | [Wave 30: Blood・Rust 比較に基づく所有権コントラクト透明化・opt-in 線形リソース・検査付きゼロコピービュー（7 件）](PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) | P1 | XL | PW29, E39, A61, A62, A63, B18, C25, C26 | todo |
+| PW30 | [Wave 30: Blood・Rust 比較に基づく所有権コントラクト透明化・opt-in 線形リソース・検査付きゼロコピービュー（7 件）](_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) | P1 | XL | PW29, E39, A61, A62, A63, B18, C25, C26 | done（2026-12-29） |
 | PW31 | [Wave 31: 直接実行 `io def`・標準 OS/IO API の共有借用化・OS パス変換スタック小バッファ化（4 件）](PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) | P1 | L | PW30, PM35, A64, E40, E41 | todo |
 
 ### PX. 計測基盤
@@ -348,11 +348,11 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 
 ### 第17フェーズ（Wave 30：Blood・Rust 比較に基づく所有権コントラクト透明化・opt-in 線形リソース・検査付きゼロコピービュー）の実装方針（2026-12-29）
 
-`anomalyco/blood`・Rust・Tsuzuri のメモリ管理方式比較から特定した構造的弱点 3 領域を解消する機能チケット **7 件**（`_features/` の `E39`・`A61`〜`A63`・`B18`・`C25`〜`C26`）を、[PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) 完了後に着手する Wave 30（[PW30](PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md)、[GUIDE D-80](../_features/GUIDE.md#d-80-wave-30所有権コントラクト透明化opt-in-線形リソース検査付きゼロコピービューの起票pw30e39a61a63b18c25c26)）として束ねました。
+`anomalyco/blood`・Rust・Tsuzuri のメモリ管理方式比較から特定した構造的弱点 3 領域を解消する機能チケット **7 件**（`_features/` の `E39`・`A61`〜`A63`・`B18`・`C25`〜`C26`）を、[PW29](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) 完了後に着手する Wave 30（[PW30](_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md)、[GUIDE D-80](../_features/GUIDE.md#d-80-wave-30所有権コントラクト透明化opt-in-線形リソース検査付きゼロコピービューの起票pw30e39a61a63b18c25c26)）として束ねました。
 
 | Wave | 親 | 子チケット | 承認 |
 | --- | --- | --- | --- |
-| 30. Blood・Rust 比較に基づく所有権コントラクト透明化・opt-in 線形リソース・検査付きゼロコピービュー（7 件） | [PW30](PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) | [E39](../_features/E39-api-diff-effective-ownership-contracts.md)・[A61](../_features/A61-ownership-propagation-traces-and-stack-escape-warnings.md)・[A62](../_features/A62-mutable-local-per-region-slot-tracking.md)・[A63](../_features/A63-must-consume-linear-resource-attributes.md)・[B18](../_features/B18-computation-dispose-protocol-and-multi-arg-owned-function.md)・[C25](../_features/C25-array-slice-in-place-element-replace.md)・[C26](../_features/C26-safe-zero-copy-pod-slice-views.md) | 要承認（D-80。`A61` Phase 1 のみ承認不要） |
+| 30. Blood・Rust 比較に基づく所有権コントラクト透明化・opt-in 線形リソース・検査付きゼロコピービュー（7 件） | [PW30](_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) | [E39](../_features/_completed/E39-api-diff-effective-ownership-contracts.md)・[A61](../_features/_completed/A61-ownership-propagation-traces-and-stack-escape-warnings.md)・[A62](../_features/_completed/A62-mutable-local-per-region-slot-tracking.md)・[A63](../_features/_completed/A63-must-consume-linear-resource-attributes.md)・[B18](../_features/_completed/B18-computation-dispose-protocol-and-multi-arg-owned-function.md)・[C25](../_features/_completed/C25-array-slice-in-place-element-replace.md)・[C26](../_features/_completed/C26-safe-zero-copy-pod-slice-views.md) | 承認済み（2026-12-29、D-80） |
 
 - `PW29` 完了後、4 本のファイル非重複レーン（① `E39`、② `A61 → A62 → A63`、③ `B18`、④ `C25 → C26`）で並列実装できます。
 
