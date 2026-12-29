@@ -117,6 +117,7 @@ pub struct Options {
 pub struct Warnings {
     pub deny: bool,
     pub implicit_copy: bool,
+    pub stack_escape: bool,
     pub untrusted_extern: bool,
     pub unwrap: bool,
 }
@@ -736,6 +737,9 @@ fn example_warnings(
     let mut warnings = module.warnings.clone();
     if settings.implicit_copy {
         warnings.extend(crate::copies::warnings(module));
+    }
+    if settings.stack_escape {
+        warnings.extend(crate::copies::stack_escape_warnings(module, &built.sources));
     }
     if settings.untrusted_extern {
         warnings.extend(built.untrusted_extern_warnings(module)?);

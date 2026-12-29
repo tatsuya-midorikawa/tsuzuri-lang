@@ -1217,3 +1217,64 @@ Debug.print (Tensor.count rows)
     assert_eq!(status, 0, "{stderr}");
     assert_eq!(stderr.trim(), "8");
 }
+
+#[test]
+fn a61_round2_maybe_dry_run_and_buffer_budget() {
+    // `--applicability maybe --dry-run` admits `likely` W1015 `new` preview edits.
+    let src =
+        "def make :: unit -> [i64] = \\() ->\n    let xs = [1, 2, 3]\n    xs\n\nlet _ = make ()\n";
+    let dir = root("a61-maybe-dry-run", &[("Main.tz", src)]);
+    let (status, stdout, stderr) = tsuzuri(
+        &["fix", "--applicability", "maybe", "--dry-run", "."],
+        Some(&dir),
+    );
+    assert_eq!(status, 0, "{stderr}");
+    assert!(
+        stdout.contains("new [1, 2, 3]"),
+        "expected W1015 preview under --applicability maybe --dry-run:\n{stdout}\n{stderr}"
+    );
+
+    // When a prior `Array.create` stack buffer consumes part of `MAX_FRAME_BYTES` (64 KiB)
+    // alongside an earlier literal (7 * 8 KiB = 56 KiB), the trailing 8 KiB escaping literal
+    // no longer fits in the frame (56 KiB + 976 B + 8 KiB > 64 KiB) and is heap-allocated
+    // directly by the emitter, so no false W1015 is emitted. Without the buffer it fits (64 KiB)
+    // and emits W1015.
+    let without_buf = "\
+record Big { data: [i64; 1024] }
+def make :: own Big -> [Big] = \\z ->
+    let a = [z, z, z, z, z, z, z]
+    let _s = a.length
+    let tail = [z]
+    tail
+let _ = make (Big { data: FixedArray.init (\\_ -> 0i64) })
+";
+    let dir_without = root("a61-without-buffer", &[("Main.tz", without_buf)]);
+    let (status, _, stderr) = tsuzuri(
+        &["check", "--warn", "stack-escape", "."],
+        Some(&dir_without),
+    );
+    assert_eq!(status, 0, "{stderr}");
+    assert!(
+        stderr.contains("W1015"),
+        "expected W1015 when 56 KiB + 8 KiB fits within 64 KiB frame:\n{stderr}"
+    );
+
+    let with_buf = "\
+record Big { data: [i64; 1024] }
+def make :: own Big -> [Big] = \\z ->
+    let buf = Array.create 120 0i64
+    let _b = buf[0]
+    let a = [z, z, z, z, z, z, z]
+    let _s = a.length
+    let tail = [z]
+    tail
+let _ = make (Big { data: FixedArray.init (\\_ -> 0i64) })
+";
+    let dir_budget = root("a61-buffer-budget", &[("Main.tz", with_buf)]);
+    let (status, _, stderr) = tsuzuri(&["check", "--warn", "stack-escape", "."], Some(&dir_budget));
+    assert_eq!(status, 0, "{stderr}");
+    assert!(
+        !stderr.contains("W1015"),
+        "expected no W1015 when Array.create stack buffer leaves < 8 KiB for trailing literal:\n{stderr}"
+    );
+}

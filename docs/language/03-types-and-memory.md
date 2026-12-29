@@ -223,6 +223,7 @@ Tsuzuri において、すべての所有値（owned value）に対する所有�
 所有する一時値、または最後の局所 scrutinee の match 束縛も、重ならない Field／UnionPayload の射影ならガード成功後に move します。
 union payload 内の field へさらに射影する束縛は、部分 union move の生成が未対応のためコピーを残します。参照・要素・tail・利用者 Drop を経由する射影と、重なる束縛でもコピーを残します。
 コード内で意図しない暗黙のコレクションコピーが発生している箇所は、コンパイラ警告フラグ `--warn implicit-copy`（`W1006`）やエディタのインレイヒント（`copy (field)` 等）によって視覚的に確認できます。
+同様に、`new` を付けずに `let` または `let mut` で束縛した 64 KiB 以下の非空配列リテラル `[...]` や連結リストリテラル `[|...|]` が、返却・`own` 渡し・クロージャ捕捉・全体の `ref mut` 借用などでスコープ外へ脱出しスタックからヒープへ昇格する箇所は、`--warn stack-escape`（`W1015`）およびエディタのインレイヒント（`heap (stack-escape)`）で確認でき、`tsuzuri fix --applicability likely` によって `new [...]` へ一括修正できます。
 コピー処理をコード上で明示的に行いたい場合は、`Array.copy (ref values)` や `List.copy (ref values)` を呼び出します（これらは警告の対象外となります）。
 なお、Rust のように手動で `derive(Copy)` を宣言する必要はなく、型定義に基づいて完全に自動判定されます。
 排他借用参照 `ref mut T` は Copy ではありません。

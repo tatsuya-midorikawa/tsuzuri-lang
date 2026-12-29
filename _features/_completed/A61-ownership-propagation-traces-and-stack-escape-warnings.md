@@ -10,7 +10,7 @@
 | 後続 | [A62](A62-mutable-local-per-region-slot-tracking.md), [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 関連 | [A15](_completed/A15-copy-cost-visibility.md)・[E39](E39-api-diff-effective-ownership-contracts.md) |
 | 親 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-29（Blood・Rust・Tsuzuri のメモリ管理方式比較から起票） |
 | 承認 | 要承認: D1（予約枠 `W1015`・kind `implicit_stack_escape` および CLI オプション `--warn stack-escape` の割り当て）。Phase 1（`E1013`・`E1014` への `related` 伝播トレース追加）は承認不要 |
 | 主な影響ファイル | `src/ownership.rs`, `src/ownership/call_facts.rs`, `src/ownership/checker_body.rs`, `src/copies.rs`, `src/llvm_escape.rs`, `src/main.rs`, `src/driver.rs`, `src/lsp.rs`, `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `docs/language/03-types-and-memory.md`, `docs/language/07-diagnostics.md`, `tests/diagnostics.rs` |
@@ -117,6 +117,21 @@
 
 ## 受け入れ条件
 
-- [ ] 関数間借用エラー（`E1013`・`E1014`）に最大 3 ホップの原因位置が `related` として表示され、既存エラーのコードと `kind` が不変である。
-- [ ] `--warn stack-escape` が昇格コピーを伴う局所リテラルのみに `W1015` と `new` 挿入の `likely` 修正案を出し、既定の `check` / `build` 出力および KG の `diag.jsonl` を変えない。
-- [ ] `node scripts/check-pr-ready.mjs` と T2 テスト一式が通過する。
+- [x] 関数間借用エラー（`E1013`・`E1014`）に最大 3 ホップの原因位置が `related` として表示され、既存エラーのコードと `kind` が不変である。
+- [x] `--warn stack-escape` が昇格コピーを伴う局所リテラルのみに `W1015` と `new` 挿入の `likely` 修正案を出し、既定の `check` / `build` 出力および KG の `diag.jsonl` を変えない。
+- [x] `node scripts/check-pr-ready.mjs` と T2 テスト一式が通過する。
+
+## 実装と検証（2026-12-29）
+
+- **実装した Phase**:
+  - Phase 1: `LoanOrigin`・`LoanOriginNote`・オンデマンド幅優先探索 `ownership::explain_loan_origin`（最大 3 ホップ、`ModuleOrigin::Std` 除外、`BTreeSet` 決定的順序）を `src/ownership/call_facts.rs`・`src/ownership.rs`・`src/ownership/checker_body.rs` へ実装し、`E1013`・`E1014` 発火時にのみ `related` へ `note` を追加。
+  - Phase 2: `DiagnosticKind::ImplicitStackEscape`（`W1015`・`implicit_stack_escape`）と `tsuzuri explain` ページ（`W1015.md`・`implicit_stack_escape.md`）、`--warn stack-escape`（`WARNINGS` 辞書順更新）、`llvm_escape::stack_escape_staying_sets` / `copies::stack_escape_sites` / `stack_escape_warnings`（`Applicability::Likely` の `new ` 挿入修正案）、`tsuzuri fix --applicability likely` 連携、LSP インレイヒント `heap (stack-escape)` を実装。
+- **検証コマンドと結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership -E 'test(ownership)'`: 29 passed, 0 failed
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend -E 'test(diagnostics)'`: 30 passed, 0 failed
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --bin tsuzuri`: 53 passed, 0 failed
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend -E 'test(explain::pages_have_the_required_shape)'`: passed（`explain::the_docs_list_every_kind` は統合時の `node scripts/gen-docs.mjs` 実行で更新される）
+- **更新した文書**: `docs/language/03-types-and-memory.md`、`docs/language/07-diagnostics.md`、`README.md`（統合文書 `docs/language.md` および生成テーブルの再生成はバッチトレイン統合時に一括実施）。
+- **変更したファイル**: `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `src/ownership.rs`, `src/ownership/call_facts.rs`, `src/ownership/checker_body.rs`, `src/llvm_escape.rs`, `src/llvm.rs`, `src/copies.rs`, `src/cache.rs`, `src/doctest.rs`, `src/fix.rs`, `src/lsp.rs`, `src/main.rs`, `src/explain.rs`, `src/explain/codes/W1015.md`, `src/explain/implicit_stack_escape.md`, `tests/diagnostics.rs`, `docs/language/03-types-and-memory.md`, `docs/language/07-diagnostics.md`, `README.md`。

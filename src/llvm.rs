@@ -52,7 +52,7 @@ mod frame;
 #[path = "llvm_inplace.rs"]
 mod inplace;
 // A20: the effect summary decides `alloc` with the emitter's own rules for literals in the frame.
-pub(crate) use escape::staying_locals;
+pub(crate) use escape::{stack_escape_staying_sets, staying_locals};
 pub(crate) use frame::frame_bytes;
 #[path = "llvm_layout.rs"]
 pub(crate) mod layout;
@@ -6803,6 +6803,8 @@ struct Globals {
     strings: StringForm,
     /// The sites of the integer overflow report, while an `overflow::Scope` is alive (A23).
     overflow: Option<overflow_emit::Report>,
+    /// A61: when `Some`, records `let` binding local IDs whose initializers reserved frame storage.
+    placed_frame_locals: Option<BTreeSet<usize>>,
     /// Whether a loop may get `llvm.loop.unroll.enable` (F16): not under `NoUnrollHints`.
     unroll_hints: bool,
     /// PB28: deterministic emission names for reached functions (normalizing generated serials
@@ -7022,6 +7024,7 @@ impl Default for Globals {
             conventions: inplace::Conventions::default(),
             strings: StringForm::DEFAULT,
             overflow: None,
+            placed_frame_locals: None,
             unroll_hints: true,
             function_names: std::sync::Arc::new([]),
             static_serials: std::sync::Arc::default(),
@@ -7029,6 +7032,59 @@ impl Default for Globals {
         }
     }
 }
+
+/// A61: runs `FunctionEmitter` on the specified user functions to record the exact `let` bindings
+/// whose literal initializers reserve stack frame storage, sharing `FunctionEmitter`'s full frame
+/// and buffer budget accounting (`Array.create` / `Vec` / string / closure buffers).
+pub(crate) fn placed_frame_locals_for(
+    module: &CheckedModule,
+    function_ids: &BTreeSet<usize>,
+) -> BTreeMap<usize, BTreeSet<usize>> {
+    if function_ids.is_empty() {
+        return BTreeMap::new();
+    }
+    let emitted = vec![true; module.functions.len()];
+    let emitted_names = build_passthrough_names(module, &emitted);
+    let recursive_functions: std::sync::Arc<[bool]> = escape::recursive_functions(module).into();
+    let entry_facts: std::sync::Arc<crate::ranges::EntryTable> =
+        std::sync::Arc::new(crate::ranges::entry_table(module));
+    let emitted_vtables = std::sync::Arc::new(collect_emitted_vtables(module, &emitted, None));
+    let mut specializations = Specializations::new_with_limits(module, Limits::default());
+    let mut builtins = Builtins::new();
+    let mut intrinsics = BTreeSet::new();
+    let mut globals = Globals {
+        recursive_functions,
+        entry_facts,
+        user_drops: std::sync::Arc::new(identity_drops(module, &emitted)),
+        emitted_vtables,
+        main_thread: std::sync::Arc::new(crate::check::main_thread_functions(module)),
+        function_names: std::sync::Arc::clone(&emitted_names.function_names),
+        static_serials: std::sync::Arc::clone(&emitted_names.static_serials),
+        placed_frame_locals: Some(BTreeSet::new()),
+        ..Globals::default()
+    };
+    let mut result = BTreeMap::new();
+    for &id in function_ids {
+        if let Some(placed) = &mut globals.placed_frame_locals {
+            placed.clear();
+        }
+        let emitter = FunctionEmitter::new(
+            module,
+            &module.functions[id],
+            id,
+            &mut builtins,
+            &mut intrinsics,
+            &mut globals,
+            &mut specializations,
+        );
+        let _ = emitter.emit();
+        if let Some(placed) = &mut globals.placed_frame_locals {
+            result.insert(id, std::mem::take(placed));
+        }
+    }
+    result
+}
+
 
 fn environment_type(function: &CheckedFunction, count: usize, module: &CheckedModule) -> String {
     format!(
