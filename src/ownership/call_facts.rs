@@ -352,11 +352,35 @@ pub(in crate::ownership) fn call_facts_with_growth(
     infer: bool,
     growth: Option<&std::cell::RefCell<SettledLoopGrowth>>,
 ) -> CallFacts {
+    call_facts_inner(module, infer, false, growth)
+}
+
+pub(in crate::ownership) fn call_facts_for_public_summaries(
+    module: &CheckedModule,
+    infer: bool,
+) -> CallFacts {
+    call_facts_inner(module, infer, true, None)
+}
+
+fn call_facts_inner(
+    module: &CheckedModule,
+    infer: bool,
+    include_public_retention: bool,
+    growth: Option<&std::cell::RefCell<SettledLoopGrowth>>,
+) -> CallFacts {
     #[cfg(test)]
     CALL_FACTS.with(|count| count.set(count.get() + 1));
     let closed = closed_returns(module);
     let lending = lending_bodies(module, infer);
-    let joint = joint_facts(module, &closed, &lending, infer, None, growth);
+    let joint = joint_facts_inner(
+        module,
+        &closed,
+        &lending,
+        infer,
+        include_public_retention,
+        None,
+        growth,
+    );
     CallFacts {
         revoked: closed
             .iter()
@@ -1404,11 +1428,24 @@ pub(in crate::ownership) fn store_candidates(
 /// when the flags were not yet the highest). The abstract bodies of the inference (`infer`) have
 /// no store facts and no revocation: their type variables carry no loans, and each instance of a
 /// generic body is a function of the specialized module, which has them.
+#[cfg(test)]
 pub(in crate::ownership) fn joint_facts(
     module: &CheckedModule,
     closed: &[bool],
     lending: &Lending,
     infer: bool,
+    budget: Option<usize>,
+    growth: Option<&std::cell::RefCell<SettledLoopGrowth>>,
+) -> JointFacts {
+    joint_facts_inner(module, closed, lending, infer, false, budget, growth)
+}
+
+fn joint_facts_inner(
+    module: &CheckedModule,
+    closed: &[bool],
+    lending: &Lending,
+    infer: bool,
+    include_public_retention: bool,
     budget: Option<usize>,
     growth: Option<&std::cell::RefCell<SettledLoopGrowth>>,
 ) -> JointFacts {
@@ -1564,8 +1601,24 @@ pub(in crate::ownership) fn joint_facts(
     };
     let revocable =
         |id: usize| candidates.may_store[id] && !owned(&module.functions[id].body.ty, module);
-    let mut retention: BTreeSet<usize> =
-        callers.keys().copied().filter(|id| !closed[*id]).collect();
+    let public_retention: BTreeSet<usize> = if include_public_retention {
+        (0..count)
+            .filter(|&id| {
+                let function = &module.functions[id];
+                is_public_ownership_target(function)
+                    && retention_eligible(module, id)
+                    && retention_applies(&function.signature.result, &types)
+            })
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    let mut retention: BTreeSet<usize> = callers
+        .keys()
+        .copied()
+        .chain(public_retention.iter().copied())
+        .filter(|id| !closed[*id])
+        .collect();
     for &id in &retention {
         facts.retained[id] = Some(initial(id));
     }
@@ -1584,6 +1637,7 @@ pub(in crate::ownership) fn joint_facts(
     let checked: BTreeSet<usize> = callers
         .keys()
         .copied()
+        .chain(public_retention.iter().copied())
         .chain(contents_targets.iter().copied())
         .chain((0..count).filter(|id| storing[*id] || (closed[*id] && revocable(*id))))
         .collect();
@@ -1795,7 +1849,9 @@ pub(in crate::ownership) fn joint_facts(
                 facts.revoked[id] = true;
                 changed = true;
                 // The callers now need the retention facts that the closed result made needless.
-                if callers.contains_key(&id) && retention.insert(id) {
+                if (callers.contains_key(&id) || public_retention.contains(&id))
+                    && retention.insert(id)
+                {
                     facts.retained[id] = Some(initial(id));
                     if queued.insert(id) {
                         work.push_back(id);

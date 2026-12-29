@@ -309,6 +309,10 @@ struct Item {
     /// The contract lines (A21) as written: `@requires ...` and `@ensures \r -> ...`.
     contracts: BTreeSet<String>,
     contract: Option<String>,
+    /// Effective ownership contract inferred from the function body (`--effective`, E39).
+    ownership: Option<crate::ownership::EffectiveOwnershipSummary>,
+    /// Written type-parameter names in declaration order for formatting ownership annotations.
+    ownership_type_params: Vec<String>,
     /// Fields, cases or methods, in declaration order.
     members: Vec<Member>,
     /// Whether another public `extern interface` in the package inherits from this one (W25).
@@ -353,6 +357,8 @@ impl Item {
             callbacks: false,
             contracts: BTreeSet::new(),
             contract: None,
+            ownership: None,
+            ownership_type_params: Vec::new(),
             members: Vec::new(),
             has_public_descendant: false,
             derives: BTreeSet::new(),
@@ -1745,36 +1751,49 @@ fn add_items(
         let constraints = effective
             .and_then(|resolved| resolved.requirements.get(&api_key(declaration.name.span)))
             .map_or(declaration.constraints.as_slice(), Vec::as_slice);
-        let header = if declaration.type_parameters.is_empty() {
-            function_text(
-                "def",
-                &name,
-                &declaration.regions,
-                constraints,
-                &types,
-                compared_result,
-                fresh(),
-            )
-        } else {
-            let mut renaming = fresh();
-            let renamed: Vec<Ident> = declaration
-                .type_parameters
-                .iter()
-                .map(|p| renaming.parameter(p))
-                .collect();
-            let header_name = format!("{name}{}", crate::docgen::parameters_text(&renamed));
-            function_text(
-                "def",
-                &header_name,
-                &declaration.regions,
-                constraints,
-                &types,
-                compared_result,
-                renaming,
-            )
+        let display_constraints = effective
+            .and_then(|resolved| {
+                resolved
+                    .display_requirements
+                    .get(&api_key(declaration.name.span))
+            })
+            .map_or(constraints, Vec::as_slice);
+        let format_def_header = |constraints: &[ConstraintExpr]| {
+            if declaration.type_parameters.is_empty() {
+                function_text(
+                    "def",
+                    &name,
+                    &declaration.regions,
+                    constraints,
+                    &types,
+                    compared_result,
+                    fresh(),
+                )
+            } else {
+                let mut renaming = fresh();
+                let renamed: Vec<Ident> = declaration
+                    .type_parameters
+                    .iter()
+                    .map(|p| renaming.parameter(p))
+                    .collect();
+                let header_name = format!("{name}{}", crate::docgen::parameters_text(&renamed));
+                function_text(
+                    "def",
+                    &header_name,
+                    &declaration.regions,
+                    constraints,
+                    &types,
+                    compared_result,
+                    renaming,
+                )
+            }
         };
+        let header = format_def_header(constraints);
         let mut item =
             Item::new("def", qualified(&name), header).documented(declaration.doc.as_ref());
+        if display_constraints.len() != constraints.len() {
+            item.shown = format_def_header(display_constraints);
+        }
         item.exported = declaration.exported;
         item.constant = declaration.constant;
         item.pure = declaration.pure.then_some(declaration.parameters.len());
@@ -1796,6 +1815,21 @@ fn add_items(
         item.contract = effective
             .and_then(|resolved| resolved.contracts.get(&api_key(declaration.name.span)))
             .cloned();
+        if let Some(resolved) = effective {
+            let decl_key = api_key(declaration.name.span);
+            item.ownership = Some(
+                resolved
+                    .ownership_summaries
+                    .get(&decl_key)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            item.ownership_type_params = resolved
+                .type_parameter_names
+                .get(&decl_key)
+                .cloned()
+                .unwrap_or_default();
+        }
         if effective.is_none() {
             let (parameters, _) = flatten(
                 declaration
@@ -2389,17 +2423,32 @@ pub fn api(project: &Project) -> Result<Api, Diagnostic> {
     api_with_resolution(project, None)
 }
 
-/// Fully analyzes the project and compares resolved types, parameter modes and region contracts.
+/// Fully analyzes the project and compares resolved types, parameter modes, region contracts
+/// and effective ownership contracts.
 /// Load it with `Project::load_for_docs` so its locked dependencies are available.
 pub fn effective_api(project: &Project) -> Result<Api, Diagnostic> {
     let mut index = SemanticIndex {
         resolved_api: Some(Ok(ResolvedApi::default())),
         ..SemanticIndex::default()
     };
-    crate::analyze_inputs_semantic(&project.inputs(), &mut index).map_err(crate::first_error)?;
-    let resolved = index
+    let checked = crate::analyze_inputs_semantic(&project.inputs(), &mut index)
+        .map_err(crate::first_error)?;
+    let mut resolved = index
         .resolved_api
         .expect("resolved API collection requested")?;
+    let mono_summaries = crate::ownership::public_ownership_summaries(&checked);
+    for (id, summary) in mono_summaries {
+        let func = &checked.functions[id];
+        let decl_key = api_key(func.span);
+        if resolved.generic_functions.contains(&decl_key) {
+            continue;
+        }
+        resolved
+            .ownership_summaries
+            .entry(decl_key)
+            .and_modify(|existing| existing.merge_monomorphic(&summary))
+            .or_insert(summary);
+    }
     api_with_resolution(project, Some(&resolved))
 }
 
@@ -3023,6 +3072,15 @@ fn has_type_variable(ty: &TypeExpr, lengths: &Lengths<'_>) -> bool {
 
 /// The changes between two versions of an item with the same name and kind.
 fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
+    let ownership_changed = match (&old.ownership, &new.ownership) {
+        (Some(was), Some(now)) => !was.same_contract(now),
+        (None, None) => false,
+        _ => true,
+    };
+    let ownership_breaking = match (&old.ownership, &new.ownership) {
+        (Some(was), Some(now)) => !now.within(was),
+        _ => false,
+    };
     if old.header != new.header
         || old.exported != new.exported
         || old.copy_handle != new.copy_handle
@@ -3037,6 +3095,7 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         || old.pure != new.pure
         || old.asserts != new.asserts
         || old.contract != new.contract
+        || ownership_changed
     {
         // Exporting or adding a const/pure contract adds a symbol or a use
         // and changes nothing else; revoking either breaks the code that relied on it. An effect
@@ -3065,16 +3124,39 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             && (old.pure.is_none() || old.pure == new.pure)
             && old.asserts.0 & !new.asserts.0 == 0
             && !added_obligation
-            && old.contract == new.contract;
-        let (old_text, new_text) = {
+            && old.contract == new.contract
+            && !ownership_breaking;
+        let (mut old_text, mut new_text) = {
             let (was, now) = (old.text(), new.text());
-            if was == now {
+            if was == now && !(ownership_changed && old.header == new.header) {
                 (old.text_with(&old.header), new.text_with(&new.header))
             } else {
                 (was, now)
             }
         };
+        if ownership_changed {
+            if let Some(summary) = &old.ownership {
+                let note = summary.format_annotations(&old.ownership_type_params);
+                if !note.is_empty() {
+                    old_text.push(' ');
+                    old_text.push_str(&note);
+                }
+            }
+            if let Some(summary) = &new.ownership {
+                let note = summary.format_annotations(&new.ownership_type_params);
+                if !note.is_empty() {
+                    new_text.push(' ');
+                    new_text.push_str(&note);
+                }
+            }
+        }
         let same_text = old_text == new_text;
+        let ownership_note = match (&old.ownership, &new.ownership) {
+            (Some(was), Some(now)) if ownership_changed => {
+                crate::ownership::EffectiveOwnershipSummary::diff_note(was, now)
+            }
+            _ => "",
+        };
         changes.push(Change {
             breaking: !widened,
             action: Action::Changed,
@@ -3104,6 +3186,8 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
                 "values of the type are moved again"
             } else if same_text && old.contract != new.contract {
                 "region correspondence or purity proof obligation changed"
+            } else if !ownership_note.is_empty() {
+                ownership_note
             } else {
                 ""
             },

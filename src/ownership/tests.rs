@@ -1447,4 +1447,64 @@ def main :: unit -> i32 = \\() ->
             assert_eq!(facts.direct_share_returns[route], None, "{src}");
         }
     }
+
+    #[test]
+    fn e39_public_ownership_summaries_extract_closed_retained_stores_and_lattice() {
+        let src = "\
+def always_none :: ref i64 -> Maybe<ref i64> = \\_x -> None
+def maybe_borrow :: ref i64 -> Maybe<ref i64> = \\x -> Some x
+def keep_first :: ref string -> ref string -> (unit -> i64) = \\a _b -> { \\() -> String.len a }
+def keep_both :: ref string -> ref string -> (unit -> i64) = \\a b -> { \\() -> String.len a + String.len b }
+def write_cell :: ref string -> ref mut [ref string..] -> unit = \\s arr -> Array.write 0 s arr
+private def hidden_none :: ref i64 -> Maybe<ref i64> = \\_x -> None
+";
+        let module = crate::analyze(src).unwrap();
+        let summaries = public_ownership_summaries(&module);
+        let by_name = |name: &str| {
+            let id = module
+                .functions
+                .iter()
+                .position(|f| f.name == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            summaries.get(&id).cloned()
+        };
+        assert!(by_name("hidden_none").is_none());
+
+        let s_none = by_name("always_none").unwrap();
+        assert!(s_none.closed_return);
+        assert!(s_none.retained_params.is_empty());
+
+        let s_borrow = by_name("maybe_borrow").unwrap();
+        assert!(!s_borrow.closed_return);
+        assert!(!s_borrow.within(&s_none));
+        assert!(s_none.within(&s_borrow));
+
+        let s_first = by_name("keep_first").unwrap();
+        assert!(!s_first.closed_return);
+        assert_eq!(s_first.retained_params, BTreeSet::from([0]));
+
+        let s_both = by_name("keep_both").unwrap();
+        assert_eq!(s_both.retained_params, BTreeSet::from([0, 1]));
+        assert!(!s_both.within(&s_first));
+        assert!(s_first.within(&s_both));
+
+        let s_write = by_name("write_cell").unwrap();
+        assert!(!s_write.store_facts.top);
+        assert_eq!(
+            s_write.store_facts.stores,
+            BTreeSet::from([(0, Part::Value, 1)])
+        );
+        let top_summary = EffectiveOwnershipSummary {
+            store_facts: EffectiveStoreSummary {
+                stores: BTreeSet::new(),
+                top: true,
+                drop_environments: false,
+            },
+            ..EffectiveOwnershipSummary::default()
+        };
+        assert!(!top_summary.within(&s_write));
+        assert!(s_write.within(&top_summary));
+        assert_eq!(top_summary.format_annotations(&[]), "[stores *]");
+        assert_eq!(s_write.format_annotations(&[]), "[stores #0 -> #1]");
+    }
 }

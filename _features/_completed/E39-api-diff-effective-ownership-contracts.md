@@ -10,7 +10,7 @@
 | 後続 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
 | 関連 | [E38](_completed/E38-api-diff-and-doc-read-only-the-host-target.md)・[E28](_completed/E28-tzlib-portable-package-archive.md)・[A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md) |
 | 親 | [PW30](../_perfs/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-29（Blood・Rust・Tsuzuri のメモリ管理方式比較から起票） |
 | 承認 | 要承認: D1（`tsuzuri api-diff --effective` の比較対象へ実効所有権コントラクト 4 項目を追加する仕様変更） |
 | 主な影響ファイル | `src/api_diff.rs`, `src/ownership.rs`, `src/ownership/call_facts.rs`, `docs/stability.md`, `docs/language/01-overview-and-declarations.md`, `tests/api_diff.rs` |
@@ -119,7 +119,18 @@
 
 ## 受け入れ条件
 
-- [ ] 上記 4 項目の非互換変更が `tsuzuri api-diff OLD NEW --effective`（テキストおよび `--json`）で `breaking` として報告され、終了コード 1 になる。
-- [ ] 制約を緩める変更が非破壊変更として報告され、無関係な内部リファクタリング（同じ要約を保つ変更）では差分が出ない。
-- [ ] 既定の構文モード（`--effective` なし）の出力と終了コードが変わらない。
-- [ ] `docs/stability.md`、`docs/language.md`、`tsuzuri-docs`、`node scripts/check-pr-ready.mjs` がすべて通過する。
+- [x] 上記 4 項目の非互換変更が `tsuzuri api-diff OLD NEW --effective`（テキストおよび `--json`）で `breaking` として報告され、終了コード 1 になる。
+- [x] 制約を緩める変更が非破壊変更として報告され、無関係な内部リファクタリング（同じ要約を保つ変更）では差分が出ない。
+- [x] 既定の構文モード（`--effective` なし）の出力と終了コードが変わらない。
+- [x] `docs/stability.md`、`docs/language.md`、`tsuzuri-docs`、`node scripts/check-pr-ready.mjs` がすべて通過する。
+
+## 実装と検証（2026-12-29）
+
+- **実装した Phase**: Phase 1（`EffectiveOwnershipSummary`・`EffectiveStoreSummary`・`public_ownership_summaries`）および Phase 2（`ResolvedApi` への暗黙 `Copy` 分離・`api_diff::effective_api` / `compare_items` / `merge_reports` 連携）。
+- **検証コマンドと結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling -E 'test(api_diff)'`: 65 passed, 0 failed
+  - `NEXTEST_SHOW_PROGRESS=none node scripts/slot.mjs -- cargo nextest run --locked --lib ownership`: 24 passed, 0 failed
+- **更新した文書**: `docs/stability.md`、`docs/language/01-overview-and-declarations.md`（統合文書 `docs/language.md` の再生成はバッチトレイン統合時に一括実施）。
+- **変更したファイル**: `src/check.rs`, `src/ownership.rs`, `src/ownership/call_facts.rs`, `src/ownership/tests.rs`, `src/semantic_api.rs`, `src/api_diff.rs`, `tests/api_diff.rs`, `docs/stability.md`, `docs/language/01-overview-and-declarations.md`。

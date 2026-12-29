@@ -17,11 +17,15 @@ pub(crate) struct ApiSignature {
 pub struct ResolvedApi {
     pub(crate) signatures: BTreeMap<Key, ApiSignature>,
     pub(crate) requirements: BTreeMap<Key, Vec<ConstraintExpr>>,
+    pub(crate) display_requirements: BTreeMap<Key, Vec<ConstraintExpr>>,
     pub(crate) annotations: BTreeMap<Key, TypeExpr>,
     pub(crate) public_names: BTreeMap<String, String>,
     pub(crate) classes: BTreeMap<Key, String>,
     pub(crate) contracts: BTreeMap<Key, String>,
     pub(crate) interface_bases: BTreeMap<String, Option<String>>,
+    pub(crate) ownership_summaries: BTreeMap<Key, crate::ownership::EffectiveOwnershipSummary>,
+    pub(crate) type_parameter_names: BTreeMap<Key, Vec<String>>,
+    pub(crate) generic_functions: BTreeSet<Key>,
 }
 
 fn expression(ty: &Type, types: &TypeContext<'_>) -> TypeExpr {
@@ -321,7 +325,168 @@ pub(in crate::check) fn collect(
                 ),
             );
             result.constraints(&declaration.constraints, name, names, classes, types)?;
-            let mut constraints = classes.constraint_expressions(&function.constraints, types)?;
+            let decl_key = key(declaration.name.span);
+            let copy_class = classes.names.get("Copy").copied();
+            let mut required_copy_params = BTreeSet::new();
+            let mut required_copy_vars: BTreeSet<String> = BTreeSet::new();
+            let mut inferred_copy_params = BTreeSet::new();
+            let mut inferred_copy_vars: BTreeSet<String> = BTreeSet::new();
+            if !function.type_parameters.is_empty() {
+                // E39: order type parameters by left-to-right appearance in the signature so
+                // alpha-renaming `'a` -> `'z` keeps identical parameter ordinals in `api-diff`.
+                fn collect_type_vars_in_order(
+                    ty: &Type,
+                    allowed: &BTreeSet<&str>,
+                    seen: &mut BTreeSet<String>,
+                    ordered: &mut Vec<String>,
+                ) {
+                    match ty {
+                        Type::Variable(name) => {
+                            if allowed.contains(name.as_str()) && seen.insert(name.clone()) {
+                                ordered.push(name.clone());
+                            }
+                        }
+                        Type::Array(inner)
+                        | Type::ArrayView(inner)
+                        | Type::List(inner)
+                        | Type::Vec(inner)
+                        | Type::Once(inner)
+                        | Type::Shared(inner, _)
+                        | Type::Reference(inner, _)
+                        | Type::FnPtr(inner)
+                        | Type::FixedPoint(_, inner) => {
+                            collect_type_vars_in_order(inner, allowed, seen, ordered);
+                        }
+                        Type::FixedArray(inner, len) => {
+                            collect_type_vars_in_order(inner, allowed, seen, ordered);
+                            collect_type_vars_in_order(len, allowed, seen, ordered);
+                        }
+                        Type::Application(head, args) => {
+                            collect_type_vars_in_order(head, allowed, seen, ordered);
+                            for arg in args.iter() {
+                                collect_type_vars_in_order(arg, allowed, seen, ordered);
+                            }
+                        }
+                        Type::Tuple(elements) => {
+                            for elem in elements {
+                                collect_type_vars_in_order(elem, allowed, seen, ordered);
+                            }
+                        }
+                        Type::Record(_, args) | Type::Union(_, args) => {
+                            for arg in args.iter() {
+                                collect_type_vars_in_order(arg, allowed, seen, ordered);
+                            }
+                        }
+                        Type::Function(params, result) => {
+                            for param in &params.types {
+                                collect_type_vars_in_order(param, allowed, seen, ordered);
+                            }
+                            collect_type_vars_in_order(result, allowed, seen, ordered);
+                        }
+                        _ => {}
+                    }
+                }
+                let allowed: BTreeSet<&str> = function
+                    .type_parameters
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                let mut seen = BTreeSet::new();
+                let mut ordered_type_params = Vec::with_capacity(function.type_parameters.len());
+                for ty in function
+                    .signature
+                    .parameters
+                    .iter()
+                    .chain([&function.signature.result])
+                {
+                    collect_type_vars_in_order(ty, &allowed, &mut seen, &mut ordered_type_params);
+                }
+                for var_name in &function.type_parameters {
+                    if seen.insert(var_name.clone()) {
+                        ordered_type_params.push(var_name.clone());
+                    }
+                }
+                result.generic_functions.insert(decl_key);
+                result
+                    .type_parameter_names
+                    .insert(decl_key, ordered_type_params.clone());
+                if let Some(copy_class) = copy_class {
+                    let mut declared_normalized = Vec::new();
+                    for constraint in &function.declared_captures {
+                        if let Ok(normalized) = classes.normalize(constraint, types) {
+                            declared_normalized.extend(normalized);
+                        }
+                    }
+                    for (ord, var_name) in ordered_type_params.iter().enumerate() {
+                        let copy_constraint = Constraint {
+                            class: copy_class,
+                            ty: Type::Variable(var_name.clone()),
+                            span: Span::default(),
+                        };
+                        let required = function
+                            .constraints
+                            .iter()
+                            .any(|c| c.class == copy_class && c.ty == copy_constraint.ty);
+                        if required {
+                            required_copy_params.insert(ord);
+                            required_copy_vars.insert(var_name.clone());
+                            if !classes
+                                .entails(&declared_normalized, &copy_constraint, types)
+                                .unwrap_or(false)
+                            {
+                                inferred_copy_params.insert(ord);
+                                inferred_copy_vars.insert(var_name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            if !required_copy_params.is_empty()
+                || !inferred_copy_params.is_empty()
+                || !function.type_parameters.is_empty()
+            {
+                result.ownership_summaries.insert(
+                    decl_key,
+                    crate::ownership::EffectiveOwnershipSummary {
+                        required_copy_params,
+                        inferred_copy_params,
+                        ..crate::ownership::EffectiveOwnershipSummary::default()
+                    },
+                );
+            }
+            // Compare headers without bare type-parameter `Copy` constraints so promoting an
+            // already-inferred `Copy<'a>` to explicit `where Copy<'a>` is a no-op; `required_copy_params`
+            // compares the combined explicit + inferred `Copy` obligations directionally, while
+            // `display_requirements` keeps explicit `Copy<'a>` for human-readable diffs.
+            let compare_constraints: Vec<Constraint> = if required_copy_vars.is_empty() {
+                function.constraints.clone()
+            } else {
+                function
+                    .constraints
+                    .iter()
+                    .filter(|c| {
+                        !(Some(c.class) == copy_class
+                            && matches!(&c.ty, Type::Variable(v) if required_copy_vars.contains(v.as_str())))
+                    })
+                    .cloned()
+                    .collect()
+            };
+            let display_filtered: Vec<Constraint> = if inferred_copy_vars.is_empty() {
+                function.constraints.clone()
+            } else {
+                function
+                    .constraints
+                    .iter()
+                    .filter(|c| {
+                        !(Some(c.class) == copy_class
+                            && matches!(&c.ty, Type::Variable(v) if inferred_copy_vars.contains(v.as_str())))
+                    })
+                    .cloned()
+                    .collect()
+            };
+            let mut constraints = classes.constraint_expressions(&compare_constraints, types)?;
+            let mut display_constraints =
+                classes.constraint_expressions(&display_filtered, types)?;
             // Typed uses refine bare declarations; concrete receivers have already been solved.
             let typed_members: BTreeSet<_> = function
                 .members
@@ -336,7 +501,7 @@ pub(in crate::check) fn collect(
                 {
                     continue;
                 }
-                constraints.push(ConstraintExpr {
+                let member_constraint = ConstraintExpr {
                     name: ConstraintName::Function(
                         Ident {
                             text: member.name.clone(),
@@ -350,11 +515,16 @@ pub(in crate::check) fn collect(
                     ),
                     ty: expression(&member.receiver, types),
                     extra_args: Vec::new(),
-                });
+                };
+                constraints.push(member_constraint.clone());
+                display_constraints.push(member_constraint);
             }
             result
                 .requirements
                 .insert(key(declaration.name.span), constraints);
+            result
+                .display_requirements
+                .insert(key(declaration.name.span), display_constraints);
         }
         for declaration in &program.externs {
             let parameters = declaration
