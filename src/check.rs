@@ -2230,6 +2230,13 @@ pub enum Builtin {
     ArraySwap,
     /// `Array.write :: i64 -> 'a -> ref mut ['a..] -> unit` replaces one element in place (C08).
     ArrayWrite,
+    /// `Array.replace_in :: own i64 -> own 'a -> ref mut ['a..] -> 'a` replaces one element in
+    /// place and returns the previous owned element without dropping it (C25).
+    ArrayReplaceIn,
+    /// `Array.try_replace_in :: own i64 -> own 'a -> ref mut ['a..] -> Result<'a, 'a>` replaces one
+    /// element in place when in bounds (`Result.Ok old_value`), or returns `Result.Error value`
+    /// without modifying the slice or dropping `value` when out of bounds (C25).
+    ArrayTryReplaceIn,
     /// `Array.__blit :: Copy<'a> => i64 -> i64 -> i64 -> ref ['a] -> ref mut ['a..] -> bool` (C13), the bulk path of
     /// the std `Array.blit`: it traps (`BoundsCheck`) unless both ranges lie inside their arrays; then, for an element
     /// type that owns nothing and holds no loan, it copies them with `llvm.memcpy` and returns true. For any other

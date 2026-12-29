@@ -557,6 +557,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | ArraySubFixed
         | ArraySubFixedMut
         | ArrayTryAtMut
+        | ArrayTryReplaceIn
         // C17: BumpArena reset/drop require exclusive or owned access; shared-reference getters are stateful below.
         | BumpArenaDrop
         | BumpArenaReset
@@ -690,6 +691,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | ArraySet
         | ArraySwap
         | ArrayWrite
+        | ArrayReplaceIn
         | ArrayBlit
         | ArrayFill
         | ArrayCopyWithin
@@ -2746,6 +2748,29 @@ impl<'s, 'a> Scan<'s, 'a> {
                         stack.push(Item::Node(left, read(false)));
                         return true;
                     }
+                    if let K::Call(callee, arguments) = &right.kind
+                        && arguments.len() == 2
+                        && crate::kg::sites::called_builtin(self.state.module, callee)
+                            == Some(Builtin::ArrayTryReplaceIn)
+                        && types.recursive(&expression.ty)
+                    {
+                        self.source(Effect::Alloc, span, "recursive-node");
+                    }
+                    if let K::Call(callee, arguments) = &right.kind
+                        && arguments.len() == 2
+                        && crate::ranges::array_replace_in_access(self.state.module, callee, 3)
+                        && self
+                            .facts
+                            .as_ref()
+                            .is_some_and(|facts| facts.access_in_bounds(&arguments[0]))
+                    {
+                        self.exempt(Effect::Trap, span, "proven-array-replace-in");
+                        // Preserve left-first evaluation order (`left`, then `idx`, `val`).
+                        stack.push(Item::Node(&arguments[1], read(false)));
+                        stack.push(Item::Node(&arguments[0], read(false)));
+                        stack.push(Item::Node(left, read(false)));
+                        return true;
+                    }
                     match &right.kind {
                         K::Function(FunctionRef::User(id)) | K::Closure(id, _) => {
                             let captures: &'a [TypedExpr] = match &right.kind {
@@ -2940,12 +2965,21 @@ impl<'s, 'a> Scan<'s, 'a> {
                         return true;
                     }
                 }
+                if arguments.len() == 3
+                    && crate::kg::sites::called_builtin(module, callee)
+                        == Some(Builtin::ArrayTryReplaceIn)
+                    && types.recursive(&expression.ty)
+                {
+                    self.source(Effect::Alloc, span, "recursive-node");
+                }
                 let proven = if crate::ranges::simd_access(module, callee, arguments.len())
                     .is_some()
                 {
                     Some((&arguments[1], "proven-simd-access"))
                 } else if crate::ranges::bytes_access(module, callee, arguments.len()).is_some() {
                     Some((&arguments[0], "proven-bytes-access"))
+                } else if crate::ranges::array_replace_in_access(module, callee, arguments.len()) {
+                    Some((&arguments[0], "proven-array-replace-in"))
                 } else {
                     None
                 };

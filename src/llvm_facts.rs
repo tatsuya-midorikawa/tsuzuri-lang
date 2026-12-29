@@ -2050,13 +2050,18 @@ fn scalar_slice_call(
     let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind else {
         return None;
     };
-    if !matches!(instance.builtin, Builtin::ArrayWrite | Builtin::ArraySwapIn)
-        || !function
-            .signature
-            .parameters
-            .last()?
-            .slice_element()
-            .is_some_and(|element| scalar(element, module))
+    if !matches!(
+        instance.builtin,
+        Builtin::ArrayWrite
+            | Builtin::ArrayReplaceIn
+            | Builtin::ArrayTryReplaceIn
+            | Builtin::ArraySwapIn
+    ) || !function
+        .signature
+        .parameters
+        .last()?
+        .slice_element()
+        .is_some_and(|element| scalar(element, module))
     {
         return None;
     }

@@ -12330,6 +12330,28 @@ impl<'a, 'run> Checker<'a, 'run> {
                         current.non_direct_share = true;
                         current.absorb(&popped);
                     }
+                    // C25: `Array.replace_in` stores arg 1 into arg 2 (`store_seed`) and returns
+                    // only the previous element moved out of arg 2's contents (releasing the
+                    // exclusive slice borrow); `Array.try_replace_in` also returns arg 1 on the
+                    // `Result.Error` path so arg 1 falls through to `current.absorb(&value)`.
+                    None if index == 1
+                        && arguments.len() >= 3
+                        && self.builtin_called(callee)
+                            == Some(crate::check::Builtin::ArrayReplaceIn) => {}
+                    None if index == 2
+                        && matches!(
+                            self.builtin_called(callee),
+                            Some(
+                                crate::check::Builtin::ArrayReplaceIn
+                                    | crate::check::Builtin::ArrayTryReplaceIn
+                            )
+                        ) =>
+                    {
+                        let popped = self.pop_contents_value(&value);
+                        non_direct_added = true;
+                        current.non_direct_share = true;
+                        current.absorb(&popped);
+                    }
                     // GB52: `Array.__sort_with_value` copies `Copy` elements into a new array and
                     // uses the comparer only to order them, so its result carries only the loans
                     // stored in the input array's elements and neither borrows the slice nor keeps
@@ -14093,6 +14115,19 @@ impl<'a, 'run> Checker<'a, 'run> {
                     } else if self.is_vec_pop_mut(right) {
                         result = self.pop_contents_value(&result);
                         result.absorb(&callee);
+                    } else if let E::Call(inner, pre_args) = &right.kind
+                        && pre_args.len() == 2
+                        && let Some(builtin) = self.builtin_called(inner)
+                        && matches!(
+                            builtin,
+                            crate::check::Builtin::ArrayReplaceIn
+                                | crate::check::Builtin::ArrayTryReplaceIn
+                        )
+                    {
+                        result = self.pop_contents_value(&result);
+                        if builtin == crate::check::Builtin::ArrayTryReplaceIn {
+                            result.absorb(&callee);
+                        }
                     } else if let Some((id, sources)) = {
                         let (head, args) = piped_application(right);
                         args.is_empty()

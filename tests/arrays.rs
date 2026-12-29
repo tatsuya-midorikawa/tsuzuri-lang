@@ -2398,3 +2398,370 @@ test "slice-copy NewArray traps with exact TrapKind on negative length, overflow
         }
     }
 }
+
+#[test]
+fn c25_array_replace_in_and_try_replace_in_ownership_and_effects() {
+    // Borrow soundness: storing a short-lived borrow via `Array.replace_in` or
+    // `Array.try_replace_in` into an outer array is rejected with E1013.
+    for source in [
+        r#"
+def leak_replace :: own i64 -> i64 = \n ->
+    let outer = "outer"
+    let mut slots: [ref string] = [ref outer]
+    if n > 0 then
+        let local = "inner"
+        let _old = Array.replace_in 0 (ref local) (ref mut slots)
+        ()
+    (slots[0]).length
+leak_replace 1
+"#,
+        r#"
+def leak_try_replace :: own i64 -> i64 = \n ->
+    let outer = "outer"
+    let mut slots: [ref string] = [ref outer]
+    if n > 0 then
+        let local = "inner"
+        let _res = Array.try_replace_in 0 (ref local) (ref mut slots)
+        ()
+    (slots[0]).length
+leak_try_replace 1
+"#,
+        r#"
+def leak_via_helper :: own (ref string) -> ref mut [ref string..] -> ref string = \v slice ->
+    Array.replace_in 0 v slice
+def caller :: own i64 -> i64 = \n ->
+    let outer = "outer"
+    let mut slots: [ref string] = [ref outer]
+    if n > 0 then
+        let local = "inner"
+        let _old = leak_via_helper (ref local) (ref mut slots)
+        ()
+    (slots[0]).length
+caller 1
+"#,
+        // `old` returned from `Array.replace_in` retains the original element's borrow:
+        // returning `old` after its referent goes out of scope is E1013.
+        r#"
+def escape_old :: unit -> ref string = \() ->
+    let local = "short_lived"
+    let mut slots: [ref string] = [ref local]
+    let other = "also_short"
+    Array.replace_in 0 (ref other) (ref mut slots)
+"#,
+        // `Array.try_replace_in` retains borrows from BOTH slice contents and replacement value
+        // (because `Result.Error` returns the replacement value).
+        r#"
+def escape_try_err :: ref string -> Result<ref string, ref string> = \outer ->
+    let mut slots: [ref string] = [outer]
+    let local = "short_lived"
+    Array.try_replace_in 99 (ref local) (ref mut slots)
+"#,
+        // Moving the original referent while `old` returned from `Array.replace_in` is still live is E1014.
+        r#"
+def move_referent :: unit -> i64 = \() ->
+    let a = "hello_world"
+    let b = "replacement"
+    let mut slots: [ref string] = [ref a]
+    let old = Array.replace_in 0 (ref b) (ref mut slots)
+    let _moved = a
+    old.length
+move_referent ()
+"#,
+    ] {
+        let error = analyze(source).expect_err(source);
+        assert!(
+            matches!(error.code, "E1013" | "E1014"),
+            "expected E1013/E1014 for:\n{source}\ngot {}: {}",
+            error.code,
+            error.message
+        );
+    }
+
+    // Valid borrow patterns:
+    // 1. `old` releases the exclusive borrow of `slots`, so `slots` can be mutated/read while `old` is live.
+    // 2. For `Array.replace_in`, `old` holds only `slots`'s previous contents (`ref a`), not `ref b`.
+    // 3. Piped form `ref mut slots |> Array.replace_in 0 ...` also releases the exclusive borrow.
+    // 4. Effects: `@no_alloc @no_copy @no_trap @terminates` accepts `Array.try_replace_in` and
+    //    bounds-proven `Array.replace_in`.
+    accepts(
+        r#"
+@no_alloc @no_copy @no_trap @terminates
+def swap_try :: own i64 -> own i64 -> ref mut [i64..] -> Result<i64, i64> = \idx val slice ->
+    Array.try_replace_in idx val slice
+
+@no_alloc @no_copy @no_trap @terminates
+def swap_proven :: own i64 -> own i64 -> ref mut [i64..] -> i64 = \idx val slice ->
+    if idx >= 0 && idx < slice.length then
+        Array.replace_in idx val slice
+    else
+        val
+
+@no_alloc @no_copy @terminates
+def swap_checked :: own i64 -> own i64 -> ref mut [i64..] -> i64 = \idx val slice ->
+    Array.replace_in idx val slice
+
+def use_borrows :: unit -> i64 = \() ->
+    let a = "alpha_referent"
+    let b = "beta_referent"
+    let c = "gamma_referent"
+    let mut slots: [ref string] = [ref a, ref b]
+    let old0 = Array.replace_in 0 (ref c) (ref mut slots)
+    // `slots` is immediately usable again while `old0` is live.
+    let old1 = ref mut slots |> Array.replace_in 1 (ref a)
+    old0.length + old1.length + (slots[0]).length + (slots[1]).length
+
+use_borrows ()
+"#,
+    );
+
+    // Unproven `Array.replace_in` inside `@no_trap` must be rejected.
+    let error = analyze(
+        r#"
+@no_trap
+def bad_no_trap :: own i64 -> own i64 -> ref mut [i64..] -> i64 = \idx val slice ->
+    Array.replace_in idx val slice
+0
+"#,
+    )
+    .expect_err("unproven Array.replace_in in @no_trap must fail");
+    assert_eq!(error.code, "E1031", "{}", error.message);
+}
+
+#[test]
+fn c25_array_replace_in_and_try_replace_in_runtime_and_const_eval() {
+    let source = r#"
+union Tree =
+    | Leaf of i64
+    | Node of (Tree * Tree)
+
+def rec tree_sum :: ref Tree -> i64 = \tree ->
+    match tree with
+    | Leaf n -> n
+    | Node (l, r) -> tree_sum l + tree_sum r
+
+record Tracked { id: i64, payload: string, counter: Arc<Atomic<i64>> }
+
+instance Drop<Tracked> {
+    fn drop item =
+        let _ = Atomic.fetch_add (Arc.get (ref item.counter)) 1
+        ()
+}
+
+def make_tracked :: own i64 -> ref Arc<Atomic<i64>> -> Tracked = \id counter ->
+    Tracked {
+        id: id,
+        payload: $"tracked_non_sso_payload_for_item_{id}_0123456789",
+        counter: Arc.share counter,
+    }
+
+const def const_replace_ops :: i64 -> i64 = \k ->
+    let mut xs = [10i64, 20, 30, 40]
+    let old0 = Array.replace_in 1 (k + 100) (ref mut xs)
+    let old1 = ref mut xs |> Array.replace_in 2 300
+    let ok_val = match Array.try_replace_in 3 400 (ref mut xs) with
+        | Result.Ok v -> v
+        | Result.Error v -> -v
+    let err_neg = match Array.try_replace_in (-1) 777 (ref mut xs) with
+        | Result.Ok v -> -v
+        | Result.Error v -> v
+    let err_oob = match Array.try_replace_in 4 888 (ref mut xs) with
+        | Result.Ok v -> -v
+        | Result.Error v -> v
+    let mut fixed: [i64; 3] = [1, 2, 3]
+    let old_fixed = Array.replace_in 0 9 (ref mut fixed)
+    let sub_old = Array.replace_in 0 500 (ref mut xs[1..3])
+    old0 + old1 + ok_val + err_neg + err_oob + old_fixed + sub_old + xs[0] + xs[1] + xs[2] + xs[3] + fixed[0]
+
+const CONST_RESULT: i64 = const_replace_ops 5
+
+test "const def Array.replace_in and Array.try_replace_in" =
+    // old0=20, old1=30, ok_val=40, err_neg=777, err_oob=888, old_fixed=1, sub_old=105
+    // xs=[10, 500, 300, 400], fixed[0]=9 -> total = 20+30+40+777+888+1+105+10+500+300+400+9 = 3080
+    Test.equal (ref 3080i64) (ref CONST_RESULT)
+
+def run_non_copy_suite :: unit -> i64 = \() ->
+    // 1. Heap strings (non-SSO)
+    let mut strs = [
+        "alpha_non_sso_string_0123456789abcdef",
+        "beta__non_sso_string_0123456789abcdef",
+        "gamma_non_sso_string_0123456789abcdef",
+    ]
+    let old_s = Array.replace_in 1 "delta_non_sso_string_0123456789abcdef" (ref mut strs)
+    Test.equal (ref "beta__non_sso_string_0123456789abcdef") (ref old_s)
+    Test.equal (ref "delta_non_sso_string_0123456789abcdef") (ref strs[1])
+
+    let ok_s = match Array.try_replace_in 2 "omega_non_sso_string_0123456789abcdef" (ref mut strs) with
+        | Result.Ok v -> v
+        | Result.Error v -> v
+    Test.equal (ref "gamma_non_sso_string_0123456789abcdef") (ref ok_s)
+    Test.equal (ref "omega_non_sso_string_0123456789abcdef") (ref strs[2])
+
+    let err_s = match Array.try_replace_in (-1) "returned_err_string_0123456789abcdef" (ref mut strs) with
+        | Result.Ok v -> v
+        | Result.Error v -> v
+    Test.equal (ref "returned_err_string_0123456789abcdef") (ref err_s)
+
+    // 2. Vec<i64>
+    let mut vecs = [Vec.of_array [1i64, 2], Vec.of_array [3i64, 4, 5]]
+    let old_v = Array.replace_in 0 (Vec.of_array [10i64, 20, 30, 40]) (ref mut vecs)
+    Test.equal (ref 2i64) (ref (Vec.len (ref old_v)))
+    Test.equal (ref 4i64) (ref (Vec.len (ref vecs[0])))
+
+    // 3. Recursive union
+    let mut trees = [
+        Tree.Node (Tree.Leaf 1, Tree.Leaf 2),
+        Tree.Node (Tree.Leaf 10, Tree.Node (Tree.Leaf 20, Tree.Leaf 30)),
+    ]
+    let old_t = ref mut trees |> Array.replace_in 1 (Tree.Leaf 99)
+    Test.equal (ref 60i64) (ref (tree_sum (ref old_t)))
+    Test.equal (ref 99i64) (ref (tree_sum (ref trees[1])))
+
+    // 4. Out-of-bounds try_replace_in edge cases: -1, length, i64.MIN, empty slice
+    let mut empty_trees: [Tree] = []
+    let min_i64 = (-9223372036854775807i64) - 1i64
+    let r_neg = Array.try_replace_in (-1) (Tree.Leaf 11) (ref mut trees)
+    let r_len = Array.try_replace_in 2 (Tree.Leaf 22) (ref mut trees)
+    let r_min = Array.try_replace_in min_i64 (Tree.Leaf 33) (ref mut trees)
+    let r_emp = Array.try_replace_in 0 (Tree.Leaf 44) (ref mut empty_trees)
+    let s_neg = match r_neg with | Result.Ok _ -> 0i64 | Result.Error t -> tree_sum (ref t)
+    let s_len = match r_len with | Result.Ok _ -> 0i64 | Result.Error t -> tree_sum (ref t)
+    let s_min = match r_min with | Result.Ok _ -> 0i64 | Result.Error t -> tree_sum (ref t)
+    let s_emp = match r_emp with | Result.Ok _ -> 0i64 | Result.Error t -> tree_sum (ref t)
+    let sum_oob = s_neg + s_len + s_min + s_emp
+    Test.equal (ref 110i64) (ref sum_oob)
+    // Slice untouched after OOB try_replace_in
+    Test.equal (ref 3i64) (ref (tree_sum (ref trees[0])))
+    Test.equal (ref 99i64) (ref (tree_sum (ref trees[1])))
+    1
+
+test "non-Copy string, Vec, recursive union replace_in / try_replace_in have zero leaks" =
+    let s0 = Alloc.snapshot ()
+    let ok = run_non_copy_suite ()
+    let stats = Alloc.since s0
+    Test.equal (ref 1i64) (ref ok)
+    Test.is_true (stats.allocs > 0)
+    Test.equal (ref stats.allocs) (ref stats.frees)
+
+def run_drop_count_suite :: ref Arc<Atomic<i64>> -> i64 = \drops ->
+    let mut items = [make_tracked 1 drops, make_tracked 2 drops, make_tracked 3 drops]
+    // 3 created, 0 dropped so far
+    Test.equal (ref 0i64) (ref (Atomic.load (Arc.get drops)))
+
+    // Replace index 1: old item 2 is moved out, NOT dropped yet!
+    let old1 = Array.replace_in 1 (make_tracked 10 drops) (ref mut items)
+    Test.equal (ref 2i64) (ref old1.id)
+    Test.equal (ref 10i64) (ref items[1].id)
+    Test.equal (ref 0i64) (ref (Atomic.load (Arc.get drops)))
+
+    // try_replace_in in-bounds: old item 0 is moved out, NOT dropped yet!
+    let old0 = match Array.try_replace_in 0 (make_tracked 20 drops) (ref mut items) with
+        | Result.Ok v -> v
+        | Result.Error v -> v
+    Test.equal (ref 1i64) (ref old0.id)
+    Test.equal (ref 20i64) (ref items[0].id)
+    Test.equal (ref 0i64) (ref (Atomic.load (Arc.get drops)))
+
+    // try_replace_in out-of-bounds: replacement item 30 is returned, NOT dropped yet!
+    let returned = match Array.try_replace_in 99 (make_tracked 30 drops) (ref mut items) with
+        | Result.Ok v -> v
+        | Result.Error v -> v
+    Test.equal (ref 30i64) (ref returned.id)
+    Test.equal (ref 0i64) (ref (Atomic.load (Arc.get drops)))
+    // Total created = 6 (items: 10, 20, 3; locals: old1=2, old0=1, returned=30).
+    old1.id + old0.id + returned.id
+
+test "user Drop type drops exact creation count with zero double-drop and zero leak" =
+    let drops = Arc.new (Atomic.create 0i64)
+    let s0 = Alloc.snapshot ()
+    let sum = run_drop_count_suite (ref drops)
+    let stats = Alloc.since s0
+    Test.equal (ref 33i64) (ref sum)
+    Test.equal (ref 6i64) (ref (Atomic.load (Arc.get (ref drops))))
+    Test.equal (ref stats.allocs) (ref stats.frees)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    // Deterministic IR check for both native and wasm32.
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+    }
+    for (target, optimization, backend) in [
+        (Target::Native, 0, tsuzuri::driver::Backend::Llvm),
+        (Target::Native, 3, tsuzuri::driver::Backend::Llvm),
+        (Target::Native, 0, tsuzuri::driver::Backend::Fast),
+        (Target::Wasm32, 0, tsuzuri::driver::Backend::Llvm),
+        (Target::Wasm32, 3, tsuzuri::driver::Backend::Llvm),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} {backend:?} -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 3);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} {backend:?} -O{optimization} {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+
+    // Out-of-bounds traps for `Array.replace_in`: -1, length, i64.MIN, empty slice.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let trap_source = r#"
+test "Array.replace_in traps with BoundsCheck on -1, length, i64.MIN, and empty slice" =
+    let min_i64 = (-9223372036854775807i64) - 1i64
+    match Domain.run (\() -> { let mut xs = ["a_long_non_sso_0123456789", "b_long_non_sso_0123456789"]; Array.replace_in (-1) "c_long_non_sso_0123456789" (ref mut xs) }) with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err -> Test.is_true (String.contains "bounds" (ref err.message))
+
+    match Domain.run (\() -> { let mut xs = ["a_long_non_sso_0123456789", "b_long_non_sso_0123456789"]; Array.replace_in 2 "c_long_non_sso_0123456789" (ref mut xs) }) with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err -> Test.is_true (String.contains "bounds" (ref err.message))
+
+    match Domain.run (\() -> { let mut xs = ["a_long_non_sso_0123456789"]; Array.replace_in min_i64 "c_long_non_sso_0123456789" (ref mut xs) }) with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err -> Test.is_true (String.contains "bounds" (ref err.message))
+
+    match Domain.run (\() -> { let mut empty: [string] = []; Array.replace_in 0 "c_long_non_sso_0123456789" (ref mut empty) }) with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err -> Test.is_true (String.contains "bounds" (ref err.message))
+"#;
+        let trap_mod = analyze(trap_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        for (optimization, backend) in [
+            (0, tsuzuri::driver::Backend::Llvm),
+            (3, tsuzuri::driver::Backend::Llvm),
+            (0, tsuzuri::driver::Backend::Fast),
+        ] {
+            let report = run_tests(
+                &trap_mod,
+                &TestOptions {
+                    target: Target::Native,
+                    optimization,
+                    backend,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("Native {backend:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "Native {backend:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}

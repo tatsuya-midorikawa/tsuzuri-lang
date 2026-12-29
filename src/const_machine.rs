@@ -362,6 +362,11 @@ enum Task<'a> {
     AssignPlace(&'a TypedExpr),
     /// Mutates a local `Vec` place in place (`Vec.push_mut`, `Vec.__extend_slice`, `Vec.__insert_slice`).
     MutVecCall(&'a TypedExpr),
+    /// Mutates a local array/fixed-array slice place in place (`Array.replace_in`, `Array.try_replace_in`) (C25).
+    MutArrayCall(&'a TypedExpr),
+    /// Validates a piped mutable array slice's place and bounds before evaluating the right-hand
+    /// operands (`idx`, `replacement`) so out-of-bounds slices trap in left-first order (C25).
+    CheckMutArrayPipeSlice(&'a TypedExpr),
     /// Reads a local `Vec` place in place (`Vec.len`, `Vec.cap`, `Vec.is_empty`, `Vec.get`, `Vec.clone`, `Vec.__as_slice`).
     ReadVecPlace(&'a TypedExpr),
     /// Finishes `left |> right` once `left` and any pre-applied arguments of `right` are on the stack.
@@ -576,6 +581,8 @@ impl<'a> Run<'a, '_> {
             }
             Task::AssignPlace(expression) => self.assign_place(expression),
             Task::MutVecCall(expression) => self.mut_vec_call(expression),
+            Task::MutArrayCall(expression) => self.mut_array_call(expression),
+            Task::CheckMutArrayPipeSlice(expression) => self.check_mut_array_pipe_slice(expression),
             Task::ReadVecPlace(expression) => self.read_vec_place(expression),
             Task::FinishPipe(expression) => self.finish_pipe(expression),
             Task::SlicePlace(expression) => self.slice_place(expression),
@@ -784,6 +791,30 @@ impl<'a> Run<'a, '_> {
                     }
                     return Ok(());
                 }
+                if let K::Call(callee, pre_args) = &right.kind
+                    && let K::Function(FunctionRef::Builtin(instance)) = &callee.kind
+                    && rules::is_mutating_array_builtin(instance.builtin)
+                    && let Some((target_place, start, end)) = rules::extract_mut_array_target(left)
+                    && let Some((_, steps)) = Self::assign_steps(target_place)
+                {
+                    self.tasks.push(Task::MutArrayCall(expression));
+                    for argument in pre_args.iter().rev() {
+                        self.tasks.push(Task::Eval(argument));
+                    }
+                    self.tasks.push(Task::CheckMutArrayPipeSlice(expression));
+                    if let Some(end) = end {
+                        self.tasks.push(Task::Eval(bound_inner(end)));
+                    }
+                    if let Some(start) = start {
+                        self.tasks.push(Task::Eval(bound_inner(start)));
+                    }
+                    for step in steps.iter().rev() {
+                        if let Step::Index(index) = step {
+                            self.tasks.push(Task::Eval(bound_inner(index)));
+                        }
+                    }
+                    return Ok(());
+                }
                 let piped_vec_read = match &right.kind {
                     K::Function(FunctionRef::Builtin(instance))
                         if rules::is_borrowed_vec_read_builtin(instance.builtin) =>
@@ -938,6 +969,34 @@ impl<'a> Run<'a, '_> {
                         return Err(unsupported(span));
                     };
                     self.tasks.push(Task::MutVecCall(expression));
+                    for step in steps.iter().rev() {
+                        if let Step::Index(index) = step {
+                            self.tasks.push(Task::Eval(bound_inner(index)));
+                        }
+                    }
+                    for argument in arguments[..arguments.len() - 1].iter().rev() {
+                        self.tasks.push(Task::Eval(argument));
+                    }
+                }
+                K::Function(FunctionRef::Builtin(instance))
+                    if rules::is_mutating_array_builtin(instance.builtin)
+                        && arguments.len() == instance.builtin.scheme().parameters.len() =>
+                {
+                    let Some((target_place, start, end)) =
+                        arguments.last().and_then(rules::extract_mut_array_target)
+                    else {
+                        return Err(unsupported(span));
+                    };
+                    let Some((_, steps)) = Self::assign_steps(target_place) else {
+                        return Err(unsupported(span));
+                    };
+                    self.tasks.push(Task::MutArrayCall(expression));
+                    if let Some(end) = end {
+                        self.tasks.push(Task::Eval(bound_inner(end)));
+                    }
+                    if let Some(start) = start {
+                        self.tasks.push(Task::Eval(bound_inner(start)));
+                    }
                     for step in steps.iter().rev() {
                         if let Step::Index(index) = step {
                             self.tasks.push(Task::Eval(bound_inner(index)));
@@ -3139,6 +3198,364 @@ impl<'a> Run<'a, '_> {
         match current {
             EvalValue::Vec(cv) => Ok(cv),
             _ => Err(unsupported(span)),
+        }
+    }
+
+    fn check_mut_array_pipe_slice(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
+        use TypedExprKind as K;
+        let span = expression.span;
+        let K::Binary(BinaryOp::Pipe, left, _) = &expression.kind else {
+            return Err(unsupported(span));
+        };
+        let Some((target_place, start, end)) = rules::extract_mut_array_target(left) else {
+            return Err(unsupported(span));
+        };
+        let Some((root, steps)) = Self::assign_steps(target_place) else {
+            return Err(unsupported(span));
+        };
+        let index_count = steps
+            .iter()
+            .filter(|step| matches!(step, Step::Index(_)))
+            .count();
+        let extra = usize::from(start.is_some()) + usize::from(end.is_some());
+        let total = index_count + extra;
+        if self.stack.len() < total {
+            return Err(unsupported(span));
+        }
+        let base = self.stack.len() - total;
+        let indices: Vec<EvalValue> = self.stack[base..base + index_count].to_vec();
+        let mut cursor = base + index_count;
+        let raw_start = match start {
+            Some(_) => {
+                let val = self.stack[cursor]
+                    .as_expr()
+                    .and_then(integer)
+                    .ok_or_else(|| unsupported(span))?;
+                cursor += 1;
+                Some(val)
+            }
+            None => None,
+        };
+        let raw_end = match end {
+            Some(_) => Some(
+                self.stack[cursor]
+                    .as_expr()
+                    .and_then(integer)
+                    .ok_or_else(|| unsupported(span))?,
+            ),
+            None => None,
+        };
+        let moved = matches!(
+            self.frames
+                .last()
+                .expect("the root frame stays")
+                .locals
+                .get(&root),
+            Some(EvalValue::Moved)
+        );
+        if moved {
+            return Err(self.moved_error(target_place.span));
+        }
+        let Some(local) = self
+            .frames
+            .last_mut()
+            .expect("the root frame stays")
+            .locals
+            .get_mut(&root)
+        else {
+            return Err(unsupported(span));
+        };
+        let (items, _) =
+            Self::resolve_place_mut_array(local, &steps, &mut indices.into_iter(), None, span)?;
+        let _ = slice_bounds(start, raw_start, end, raw_end, items.len(), span)?;
+        Ok(())
+    }
+
+    fn mut_array_call(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
+        use TypedExprKind as K;
+        let span = expression.span;
+        let (instance, target_expr, piped) = match &expression.kind {
+            K::Call(callee, arguments) => {
+                let K::Function(FunctionRef::Builtin(instance)) = &callee.kind else {
+                    return Err(unsupported(span));
+                };
+                let Some(last) = arguments.last() else {
+                    return Err(unsupported(span));
+                };
+                (instance, last, false)
+            }
+            K::Binary(BinaryOp::Pipe, left, right) => {
+                let K::Call(callee, _) = &right.kind else {
+                    return Err(unsupported(span));
+                };
+                let K::Function(FunctionRef::Builtin(instance)) = &callee.kind else {
+                    return Err(unsupported(span));
+                };
+                (instance, left.as_ref(), true)
+            }
+            _ => return Err(unsupported(span)),
+        };
+        let Some((target_place, start, end)) = rules::extract_mut_array_target(target_expr) else {
+            return Err(unsupported(span));
+        };
+        let Some((root, steps)) = Self::assign_steps(target_place) else {
+            return Err(unsupported(span));
+        };
+        let index_count = steps
+            .iter()
+            .filter(|step| matches!(step, Step::Index(_)))
+            .count();
+        let (args, indices, raw_start, raw_end) = if piped {
+            let args = self.take(2);
+            let raw_end = match end {
+                Some(_) => Some(
+                    self.pop(span)?
+                        .as_expr()
+                        .and_then(integer)
+                        .ok_or_else(|| unsupported(span))?,
+                ),
+                None => None,
+            };
+            let raw_start = match start {
+                Some(_) => Some(
+                    self.pop(span)?
+                        .as_expr()
+                        .and_then(integer)
+                        .ok_or_else(|| unsupported(span))?,
+                ),
+                None => None,
+            };
+            let indices = self.take(index_count);
+            (args, indices, raw_start, raw_end)
+        } else {
+            let raw_end = match end {
+                Some(_) => Some(
+                    self.pop(span)?
+                        .as_expr()
+                        .and_then(integer)
+                        .ok_or_else(|| unsupported(span))?,
+                ),
+                None => None,
+            };
+            let raw_start = match start {
+                Some(_) => Some(
+                    self.pop(span)?
+                        .as_expr()
+                        .and_then(integer)
+                        .ok_or_else(|| unsupported(span))?,
+                ),
+                None => None,
+            };
+            let indices = self.take(index_count);
+            let args = self.take(2);
+            (args, indices, raw_start, raw_end)
+        };
+        let [idx_val, replacement] =
+            <[EvalValue; 2]>::try_from(args).map_err(|_| unsupported(span))?;
+        let Some(idx_raw) = idx_val.as_expr().and_then(integer) else {
+            return Err(unsupported(span));
+        };
+        let moved = matches!(
+            self.frames
+                .last()
+                .expect("the root frame stays")
+                .locals
+                .get(&root),
+            Some(EvalValue::Moved)
+        );
+        if moved {
+            return Err(self.moved_error(target_place.span));
+        }
+        let replacement_depth = replacement.depth();
+        let outcome = {
+            let Some(local) = self
+                .frames
+                .last_mut()
+                .expect("the root frame stays")
+                .locals
+                .get_mut(&root)
+            else {
+                return Err(unsupported(span));
+            };
+            let (items, container_depth) = Self::resolve_place_mut_array(
+                local,
+                &steps,
+                &mut indices.into_iter(),
+                Some(1 + replacement_depth),
+                span,
+            )?;
+            let (lo, hi) = slice_bounds(start, raw_start, end, raw_end, items.len(), span)?;
+            let slice_len = hi - lo;
+            match usize::try_from(idx_raw).ok().filter(|&i| i < slice_len) {
+                Some(pos) => {
+                    if steps.len() + 1 + replacement_depth > MAX_NESTING {
+                        return Err(limit(span));
+                    }
+                    *container_depth = (*container_depth).max(1 + replacement_depth);
+                    let old = std::mem::replace(&mut items[lo + pos], replacement);
+                    Ok(old)
+                }
+                None => Err(replacement),
+            }
+        };
+        match (instance.builtin, outcome) {
+            (Builtin::ArrayReplaceIn, Ok(old)) => {
+                self.stack.push(old.relabel(expression));
+                Ok(())
+            }
+            (Builtin::ArrayReplaceIn, Err(_)) => Err(out_of_bounds(span)),
+            (Builtin::ArrayTryReplaceIn, Ok(old)) => {
+                let res = self.result_value(expression, Ok(old))?;
+                self.stack.push(res);
+                Ok(())
+            }
+            (Builtin::ArrayTryReplaceIn, Err(returned)) => {
+                let res = self.result_value(expression, Err(returned))?;
+                self.stack.push(res);
+                Ok(())
+            }
+            _ => Err(unsupported(span)),
+        }
+    }
+
+    fn unpack_eval_container(current: &mut EvalValue) {
+        if let EvalValue::Expr(value) = current
+            && matches!(
+                value.expr.kind,
+                TypedExprKind::Record(_) | TypedExprKind::Tuple(_) | TypedExprKind::Array(_)
+            )
+        {
+            let EvalValue::Expr(owned) = std::mem::replace(current, EvalValue::Moved) else {
+                unreachable!()
+            };
+            let depth = owned.depth;
+            *current = match owned.expr.kind {
+                TypedExprKind::Record(fields) => EvalValue::Record {
+                    fields: fields
+                        .into_iter()
+                        .map(|(index, value)| (index, EvalValue::expr(Value::measured(value))))
+                        .collect(),
+                    depth,
+                },
+                TypedExprKind::Tuple(items) => EvalValue::Tuple {
+                    items: items
+                        .into_iter()
+                        .map(|value| EvalValue::expr(Value::measured(value)))
+                        .collect(),
+                    depth,
+                },
+                TypedExprKind::Array(items) => EvalValue::Array {
+                    items: items
+                        .into_iter()
+                        .map(|value| EvalValue::expr(Value::measured(value)))
+                        .collect(),
+                    depth,
+                },
+                _ => unreachable!(),
+            };
+        }
+    }
+
+    fn resolve_place_mut_array<'v>(
+        mut current: &'v mut EvalValue,
+        steps: &[Step<'a>],
+        indices: &mut std::vec::IntoIter<EvalValue>,
+        raise_depth: Option<usize>,
+        span: Span,
+    ) -> Result<(&'v mut Vec<EvalValue>, &'v mut usize), Diagnostic> {
+        let step_count = steps.len();
+        for (i, step) in steps.iter().enumerate() {
+            Self::unpack_eval_container(current);
+            let raised = raise_depth.map(|d| (step_count - i).saturating_add(d));
+            match (step, current) {
+                (Step::Field(index), EvalValue::Record { fields, depth }) => {
+                    if let Some(min_depth) = raised {
+                        *depth = (*depth).max(min_depth);
+                    }
+                    let Some((_, field)) = fields.iter_mut().find(|(field, _)| field == index)
+                    else {
+                        return Err(unsupported(span));
+                    };
+                    current = field;
+                }
+                (Step::Field(index), EvalValue::Tuple { items, depth }) => {
+                    if let Some(min_depth) = raised {
+                        *depth = (*depth).max(min_depth);
+                    }
+                    let Some(item) = items.get_mut(*index) else {
+                        return Err(unsupported(span));
+                    };
+                    current = item;
+                }
+                (
+                    Step::Index(index_expr),
+                    EvalValue::Array { items, depth } | EvalValue::Tuple { items, depth },
+                ) => {
+                    if let Some(min_depth) = raised {
+                        *depth = (*depth).max(min_depth);
+                    }
+                    let Some(index) = indices.next().and_then(|v| v.as_expr().and_then(integer))
+                    else {
+                        return Err(unsupported(span));
+                    };
+                    let pos = resolve_bound(index_expr, index, items.len());
+                    let Some(item) = usize::try_from(pos).ok().and_then(|i| items.get_mut(i))
+                    else {
+                        return Err(out_of_bounds(span));
+                    };
+                    current = item;
+                }
+                (Step::Index(index_expr), EvalValue::Vec(cv)) => {
+                    if let Some(min_depth) = raised {
+                        cv.max_elem_depth = cv.max_elem_depth.max(min_depth.saturating_sub(1));
+                    }
+                    let Some(index) = indices.next().and_then(|v| v.as_expr().and_then(integer))
+                    else {
+                        return Err(unsupported(span));
+                    };
+                    let pos = resolve_bound(index_expr, index, cv.items.len());
+                    let Some(idx) = usize::try_from(pos).ok().filter(|&i| i < cv.items.len())
+                    else {
+                        return Err(out_of_bounds(span));
+                    };
+                    let vec = Rc::make_mut(&mut cv.items);
+                    current = &mut vec[idx];
+                }
+                _ => return Err(unsupported(span)),
+            }
+        }
+        Self::unpack_eval_container(current);
+        match current {
+            EvalValue::Array { items, depth } | EvalValue::Tuple { items, depth } => {
+                Ok((items, depth))
+            }
+            _ => Err(unsupported(span)),
+        }
+    }
+
+    fn result_value(
+        &mut self,
+        template: &TypedExpr,
+        outcome: Result<EvalValue, EvalValue>,
+    ) -> Result<EvalValue, Diagnostic> {
+        let Type::Union(union_id, _) = &template.ty else {
+            return Err(unsupported(template.span));
+        };
+        let union_id = *union_id;
+        let cases = &self.machine.types.unions[union_id].cases;
+        match outcome {
+            Ok(value) => {
+                let Some(case_id) = cases.iter().position(|(name, _)| name == "Ok") else {
+                    return Err(unsupported(template.span));
+                };
+                self.aggregate_construct(template, union_id, case_id, Some(value))
+            }
+            Err(value) => {
+                let Some(case_id) = cases.iter().position(|(name, _)| name == "Error") else {
+                    return Err(unsupported(template.span));
+                };
+                self.aggregate_construct(template, union_id, case_id, Some(value))
+            }
         }
     }
 
