@@ -80,6 +80,11 @@ const ELEMENT: usize = usize::MAX;
 const PAYLOAD: usize = usize::MAX - 1;
 /// A12: the first field of a parameter's external loan for one region slot, `REGION_SLOT - slot`.
 const REGION_SLOT: usize = usize::MAX - 2;
+/// C26: synthetic disjoint field marker for `BumpArena` allocated slices (`ARENA_SLICE - site`).
+/// Each call site gets a unique field marker so distinct arena allocations do not conflict with
+/// each other while every allocation still overlaps whole-arena operations (`BumpArena.reset`, move).
+const ARENA_SLICE: usize = REGION_SLOT - MAX_RECORD_REGIONS - 1;
+const ARENA_SLICE_SLOTS: usize = 1 << 20;
 /// D11 Phase 2: the static data `id` is the place `STATIC_ROOT + 1 + id`, far from the local ids
 /// and from the parameters' roots, `usize::MAX - id`. Nobody writes, moves, or drops it. The root
 /// `STATIC_ROOT` itself stands for any static data, as the loan of a call's result that holds
@@ -103,16 +108,33 @@ fn place_slot(place: &Place) -> usize {
     }
 }
 
+/// A62: external parameters of `ref mut Pair {r0 .. r15}` need slot 0 for the reference plus up
+/// to `MAX_RECORD_REGIONS` slots for the target aggregate.
+const MAX_EXTERNAL_REGION_SLOTS: usize = MAX_RECORD_REGIONS + 1;
+
 fn is_region_field(field: usize) -> bool {
-    (REGION_SLOT + 1 - MAX_RECORD_REGIONS..=REGION_SLOT).contains(&field)
+    (REGION_SLOT + 1 - MAX_EXTERNAL_REGION_SLOTS..=REGION_SLOT).contains(&field)
 }
 
-/// The fields of `place` after the slot marker of an external loan's place (A13).
+fn is_arena_slice_field(field: usize) -> bool {
+    field <= ARENA_SLICE && ARENA_SLICE - field < ARENA_SLICE_SLOTS
+}
+
+/// The fields of `place` after the slot marker of an external loan's place (A13) and any
+/// synthetic `BumpArena` slice marker (C26).
 fn unmarked_fields(place: &Place) -> &[usize] {
-    match place.fields.split_first() {
-        Some((field, rest)) if is_region_field(*field) => rest,
-        _ => &place.fields,
+    let mut fields = place.fields.as_slice();
+    if let Some((field, rest)) = fields.split_first()
+        && is_region_field(*field)
+    {
+        fields = rest;
     }
+    if let Some((field, rest)) = fields.split_first()
+        && is_arena_slice_field(*field)
+    {
+        fields = rest;
+    }
+    fields
 }
 
 fn mask_slots(mask: RegionMask) -> impl Iterator<Item = usize> {
@@ -243,6 +265,7 @@ impl Value {
     /// Whether this value holds any loan state that `clear_loans` would change.
     fn has_loan_state(&self) -> bool {
         !self.loans.is_empty()
+            || self.regions.is_some()
             || !self.through.is_empty()
             || !self.stored.is_empty()
             || !self.non_direct_share
@@ -251,6 +274,7 @@ impl Value {
     /// Drops every loan.
     fn clear_loans(&mut self) {
         self.loans.clear();
+        self.regions = None;
         self.through.clear();
         self.stored.clear();
         self.non_direct_share = true;
@@ -353,10 +377,36 @@ impl<'a> LocalsMap<'a> {
                 {
                     *slot &= other_slot;
                 }
-                value.absorb(other_value);
-                if value.regions != other_value.regions {
-                    value.regions = None;
+                // A62: join per-region slots on branch and loop merges instead of collapsing
+                // whenever the two branches hold different loans. If one side has no slot
+                // separation (`None`), broadcast its loans into every slot of the other side.
+                match (&mut value.regions, &other_value.regions) {
+                    (Some(slots), Some(other_slots)) if slots.len() == other_slots.len() => {
+                        for (slot, other_slot) in slots.iter_mut().zip(other_slots.iter()) {
+                            slot.extend(other_slot.iter().copied());
+                        }
+                    }
+                    (Some(slots), None) => {
+                        if !other_value.loans.is_empty() {
+                            for slot in slots.iter_mut() {
+                                slot.extend(other_value.loans.iter().copied());
+                            }
+                        }
+                    }
+                    (None, Some(other_slots)) => {
+                        let mut merged = other_slots.clone();
+                        if !value.loans.is_empty() {
+                            for slot in merged.iter_mut() {
+                                slot.extend(value.loans.iter().copied());
+                            }
+                        }
+                        value.regions = Some(merged);
+                    }
+                    _ => {
+                        value.regions = None;
+                    }
                 }
+                value.absorb(other_value);
                 if value.has_loan_state() {
                     self.loaned.insert(*id);
                 } else {
@@ -413,6 +463,10 @@ struct Loan {
     /// owns: the result of `Rc.share (ref owner)` and its kin holds it in place of what the block
     /// holds when the check does not read through (A28). It is no pointer to the owner's storage.
     share: bool,
+    /// C26: the loan stands for an exclusive slice carved from a `ref BumpArena` (`alloc_records`):
+    /// it keeps `mutable: false` on the arena so concurrent allocations from `ref arena` coexist,
+    /// while permitting writes and exclusive reborrows through its own disjoint slice field marker.
+    arena_slice: bool,
 }
 
 #[derive(Clone, Default)]
@@ -427,6 +481,9 @@ struct State<'a> {
     /// locals that both paths moved), a subset of the whole places of `moved`. Only these are
     /// not dropped where their scopes end: a local that one path moves is dropped on the other.
     moved_always: BTreeSet<usize>,
+    /// A63: places `(root, fields)` moved on every path reaching this point (a join intersects),
+    /// used to verify all-paths consumption of `@must_consume` locals and transitive composites.
+    moved_places_always: BTreeSet<(usize, Vec<usize>)>,
     /// A31: loans that stay live until the body ends, held by no local: borrows of the target of
     /// a parameter through which the body may write, which the body stored where the caller's
     /// data or a hidden environment reaches (`store_external`, `store_hidden_except`). A later
@@ -986,6 +1043,1178 @@ fn has_loan_seed_or_retention_call(
         .expect("infallible child scan");
     }
     false
+}
+
+/// Normalized store-effect summary for a public function (`E39`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EffectiveStoreSummary {
+    /// Normalized `(from_param_idx, part, to_param_idx)` borrow store edges.
+    pub(crate) stores: BTreeSet<(usize, Part, usize)>,
+    /// True when the function may store arbitrarily (`StoreFacts::top`).
+    pub(crate) top: bool,
+    /// True when the function's result may hold a closure/dyn/owned-function environment
+    /// carrying a user `Drop` value (`DropEnvironments`).
+    pub(crate) drop_environments: bool,
+}
+
+impl EffectiveStoreSummary {
+    pub(crate) fn stores_within(&self, old: &Self) -> bool {
+        old.top || (!self.top && self.stores.is_subset(&old.stores))
+    }
+
+    pub(crate) fn within(&self, old: &Self) -> bool {
+        self.stores_within(old) && (!self.drop_environments || old.drop_environments)
+    }
+}
+
+/// Normalized effective ownership contract inferred from a public function's body (`E39`).
+/// All indices are 0-based declaration ordinals so renaming parameters or type variables
+/// never introduces spurious diffs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EffectiveOwnershipSummary {
+    /// True when a loan-carrying return type is proven closed (borrows no input parameters).
+    pub(crate) closed_return: bool,
+    /// 0-based parameter indices whose borrows are retained in a returned closure/function.
+    pub(crate) retained_params: BTreeSet<usize>,
+    /// Normalized inter-parameter borrow store facts, `top`, and `drop_environments`.
+    pub(crate) store_facts: EffectiveStoreSummary,
+    /// 0-based type-parameter declaration ordinals requiring `Copy` (both explicit and
+    /// body-inferred) for compatibility comparison (`E39`).
+    pub(crate) required_copy_params: BTreeSet<usize>,
+    /// 0-based type-parameter declaration ordinals requiring body-inferred `Copy` beyond
+    /// the function's declared constraints (display annotation only).
+    pub(crate) inferred_copy_params: BTreeSet<usize>,
+}
+
+impl EffectiveOwnershipSummary {
+    /// True when `self` and `other` impose the exact same effective ownership contract
+    /// (ignoring whether a required `Copy` obligation is written explicitly or inferred).
+    pub(crate) fn same_contract(&self, other: &Self) -> bool {
+        self.closed_return == other.closed_return
+            && self.retained_params == other.retained_params
+            && self.store_facts == other.store_facts
+            && self.required_copy_params == other.required_copy_params
+    }
+
+    /// True when `self` (NEW) is at most as restrictive on callers as `old` (OLD).
+    pub(crate) fn within(&self, old: &Self) -> bool {
+        (!old.closed_return || self.closed_return)
+            && self.retained_params.is_subset(&old.retained_params)
+            && self.store_facts.within(&old.store_facts)
+            && self
+                .required_copy_params
+                .is_subset(&old.required_copy_params)
+    }
+
+    pub(crate) fn merge_monomorphic(&mut self, other: &Self) {
+        self.closed_return = other.closed_return;
+        self.retained_params = other.retained_params.clone();
+        self.store_facts = other.store_facts.clone();
+    }
+
+    pub(crate) fn format_annotations(&self, type_params: &[String]) -> String {
+        let mut parts = Vec::new();
+        if self.closed_return {
+            parts.push("[closed return]".to_owned());
+        }
+        if !self.retained_params.is_empty() {
+            let list: Vec<String> = self
+                .retained_params
+                .iter()
+                .map(|idx| format!("#{idx}"))
+                .collect();
+            parts.push(format!("[retains {}]", list.join(", ")));
+        }
+        if self.store_facts.top {
+            parts.push("[stores *]".to_owned());
+        } else if !self.store_facts.stores.is_empty() {
+            let list: Vec<String> = self
+                .store_facts
+                .stores
+                .iter()
+                .map(|(from, part, to)| match part {
+                    Part::Value => format!("#{from} -> #{to}"),
+                    Part::Contents => format!("#{from}.contents -> #{to}"),
+                })
+                .collect();
+            parts.push(format!("[stores {}]", list.join(", ")));
+        }
+        if self.store_facts.drop_environments {
+            parts.push("[drop environment]".to_owned());
+        }
+        if !self.inferred_copy_params.is_empty() {
+            let list: Vec<String> = self
+                .inferred_copy_params
+                .iter()
+                .map(|&ord| match type_params.get(ord) {
+                    Some(name) => format!("Copy<'{name}>"),
+                    None => format!("Copy<'t{ord}>"),
+                })
+                .collect();
+            parts.push(format!("[inferred {}]", list.join(", ")));
+        }
+        parts.join(" ")
+    }
+
+    pub(crate) fn diff_note(old: &Self, new: &Self) -> &'static str {
+        let closed_broke = old.closed_return && !new.closed_return;
+        let retained_broke = !new.retained_params.is_subset(&old.retained_params);
+        let stores_broke = !new.store_facts.stores_within(&old.store_facts);
+        let drop_env_broke =
+            !old.store_facts.drop_environments && new.store_facts.drop_environments;
+        let copy_broke = !new
+            .required_copy_params
+            .is_subset(&old.required_copy_params);
+        let breaking_count = usize::from(closed_broke)
+            + usize::from(retained_broke)
+            + usize::from(stores_broke)
+            + usize::from(drop_env_broke)
+            + usize::from(copy_broke);
+        if breaking_count > 1 {
+            if retained_broke && closed_broke && !stores_broke && !drop_env_broke && !copy_broke {
+                return "return value now retains borrows from additional parameters";
+            }
+            return "effective ownership contract became more restrictive";
+        }
+        if retained_broke {
+            return "return value now retains borrows from additional parameters";
+        }
+        if closed_broke {
+            return "return value may now borrow from input parameters";
+        }
+        if stores_broke {
+            return "function may now store borrows into additional targets";
+        }
+        if drop_env_broke {
+            return "returned closure environment may now run Drop on captured values";
+        }
+        if copy_broke {
+            if !new
+                .inferred_copy_params
+                .is_subset(&old.required_copy_params)
+            {
+                return "body now requires additional implicit Copy constraints on type parameters";
+            }
+            return "function now requires additional Copy constraints on type parameters";
+        }
+        let closed_relaxed = !old.closed_return && new.closed_return;
+        let retained_relaxed = new.retained_params != old.retained_params;
+        let stores_relaxed = old.store_facts.top != new.store_facts.top
+            || old.store_facts.stores != new.store_facts.stores;
+        let drop_env_relaxed =
+            old.store_facts.drop_environments && !new.store_facts.drop_environments;
+        let copy_relaxed = old.required_copy_params != new.required_copy_params;
+        let relaxed_count = usize::from(closed_relaxed)
+            + usize::from(retained_relaxed)
+            + usize::from(stores_relaxed)
+            + usize::from(drop_env_relaxed)
+            + usize::from(copy_relaxed);
+        if relaxed_count > 1 {
+            if retained_relaxed
+                && closed_relaxed
+                && !stores_relaxed
+                && !drop_env_relaxed
+                && !copy_relaxed
+            {
+                return "return value now retains borrows from fewer parameters";
+            }
+            return "effective ownership contract became less restrictive";
+        }
+        if retained_relaxed {
+            return "return value now retains borrows from fewer parameters";
+        }
+        if closed_relaxed {
+            return "return value no longer borrows from input parameters";
+        }
+        if stores_relaxed {
+            return "function now stores borrows into fewer targets";
+        }
+        if drop_env_relaxed {
+            return "returned closure environment no longer holds Drop values";
+        }
+        if copy_relaxed {
+            if !old
+                .inferred_copy_params
+                .is_subset(&new.required_copy_params)
+            {
+                return "body requires fewer implicit Copy constraints on type parameters";
+            }
+            return "function requires fewer Copy constraints on type parameters";
+        }
+        ""
+    }
+}
+
+pub(in crate::ownership) fn is_public_ownership_target(
+    function: &crate::check::CheckedFunction,
+) -> bool {
+    function.visibility != crate::syntax::Visibility::Private
+        && function.capture_count == 0
+        && !function.module.starts_with('$')
+        && !function.name.contains(".$mono.")
+        && !function.name.contains("$lambda")
+        && function.name != "$entry"
+        && function.origin.test.is_none()
+        && function.origin.bench.is_none()
+}
+
+fn type_may_hide_environment(ty: &Type, types: &crate::check::TypeContext<'_>) -> bool {
+    ty.drops_some(types, |part| {
+        matches!(part, Type::Function(..) | Type::Dyn(_) | Type::Once(_))
+            || part.is_owned_function(types)
+    })
+}
+
+fn place_root_local(mut expr: &TypedExpr) -> Option<usize> {
+    use crate::check::TypedExprKind as E;
+    loop {
+        match &expr.kind {
+            E::Local(id) => return Some(*id),
+            E::Field(base, _)
+            | E::Index(base, _)
+            | E::Dereference(base)
+            | E::Borrow(base, _)
+            | E::BorrowOperand(base)
+            | E::ReferenceOperand(base)
+            | E::Cast(base) => expr = base,
+            _ => return None,
+        }
+    }
+}
+
+/// Per-function reachability of returned values whose closure/dyn/owned-function environment may
+/// hold a user `Drop` value (`E39`). Computed from each function's own return paths and callees
+/// so an unrelated helper capturing a `Drop` value never taints a clean sibling factory.
+fn function_returns_drop_environment(module: &CheckedModule) -> Vec<bool> {
+    let mut returns_drop = vec![false; module.functions.len()];
+    if module.user_drops.is_empty() {
+        return returns_drop;
+    }
+    let types = module.types();
+    let is_named_fn = |expr: &TypedExpr| {
+        matches!(
+            expr.peel_callable_cast().kind,
+            crate::check::TypedExprKind::Function(_)
+                | crate::check::TypedExprKind::GenericFunction(..)
+        )
+    };
+    let has_direct_drop = |ty: &Type| ty.drops_some(&types, |part| part.has_user_drop(&types));
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_expr(
+        expr: &TypedExpr,
+        local_drop: &mut BTreeSet<usize>,
+        early_return: &mut bool,
+        returns_drop: &[bool],
+        param_reaches: &[Vec<bool>],
+        module: &CheckedModule,
+        types: &crate::check::TypeContext<'_>,
+        is_named_fn: &dyn Fn(&TypedExpr) -> bool,
+        has_direct_drop: &dyn Fn(&Type) -> bool,
+    ) -> (bool, bool) {
+        use crate::check::TypedExprKind as E;
+        match &expr.kind {
+            E::Local(id) => (local_drop.contains(id), true),
+            E::Return(value) => {
+                let (val_has, val_ft) = eval_expr(
+                    value,
+                    local_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                if val_ft && val_has {
+                    *early_return = true;
+                }
+                (false, false)
+            }
+            E::Reraise => (false, false),
+            E::Block { bindings, result } => {
+                for (local, init) in bindings {
+                    let (init_has, ft) = eval_expr(
+                        init,
+                        local_drop,
+                        early_return,
+                        returns_drop,
+                        param_reaches,
+                        module,
+                        types,
+                        is_named_fn,
+                        has_direct_drop,
+                    );
+                    if !ft {
+                        return (false, false);
+                    }
+                    if init_has {
+                        local_drop.insert(local.id);
+                    } else {
+                        local_drop.remove(&local.id);
+                    }
+                }
+                eval_expr(
+                    result,
+                    local_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                )
+            }
+            E::Assign(target, value) => {
+                let (value_has, val_ft) = eval_expr(
+                    value,
+                    local_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                if !val_ft {
+                    return (false, false);
+                }
+                if let E::Local(id) = target.kind {
+                    if value_has {
+                        local_drop.insert(id);
+                    } else {
+                        local_drop.remove(&id);
+                    }
+                } else if value_has && let Some(root) = place_root_local(target) {
+                    local_drop.insert(root);
+                }
+                let (_, tgt_ft) = eval_expr(
+                    target,
+                    local_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                (false, tgt_ft)
+            }
+            E::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                let (_, cond_ft) = eval_expr(
+                    condition,
+                    local_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                if !cond_ft {
+                    return (false, false);
+                }
+                let mut then_drop = local_drop.clone();
+                let (then_has, then_ft) = eval_expr(
+                    then_branch,
+                    &mut then_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                let mut else_drop = local_drop.clone();
+                let (else_has, else_ft) = eval_expr(
+                    else_branch,
+                    &mut else_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                local_drop.clear();
+                if then_ft {
+                    local_drop.extend(then_drop);
+                }
+                if else_ft {
+                    local_drop.extend(else_drop);
+                }
+                (
+                    (then_ft && then_has) || (else_ft && else_has),
+                    then_ft || else_ft,
+                )
+            }
+            E::Match(matched) => {
+                let (val_has, val_ft) = eval_expr(
+                    &matched.value,
+                    local_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                if !val_ft {
+                    return (false, false);
+                }
+                if val_has {
+                    local_drop.insert(matched.local.id);
+                } else {
+                    local_drop.remove(&matched.local.id);
+                }
+                let base_drop = local_drop.clone();
+                let mut joined_drop = BTreeSet::new();
+                let mut any = false;
+                let mut any_ft = false;
+                for arm in &matched.arms {
+                    let mut arm_drop = base_drop.clone();
+                    let mut alt_joined = BTreeSet::new();
+                    let mut any_alt_ft = arm.alternatives.is_empty();
+                    for alternative in &arm.alternatives {
+                        let mut alt_drop = arm_drop.clone();
+                        let mut alt_ft = true;
+                        for step in &alternative.steps {
+                            match step {
+                                crate::check::PatternStep::Test(test) => {
+                                    let (_, ft) = eval_expr(
+                                        test,
+                                        &mut alt_drop,
+                                        early_return,
+                                        returns_drop,
+                                        param_reaches,
+                                        module,
+                                        types,
+                                        is_named_fn,
+                                        has_direct_drop,
+                                    );
+                                    if !ft {
+                                        alt_ft = false;
+                                        break;
+                                    }
+                                }
+                                crate::check::PatternStep::Bind(local, value) => {
+                                    let (has, ft) = eval_expr(
+                                        value,
+                                        &mut alt_drop,
+                                        early_return,
+                                        returns_drop,
+                                        param_reaches,
+                                        module,
+                                        types,
+                                        is_named_fn,
+                                        has_direct_drop,
+                                    );
+                                    if !ft {
+                                        alt_ft = false;
+                                        break;
+                                    }
+                                    if has {
+                                        alt_drop.insert(local.id);
+                                    } else {
+                                        alt_drop.remove(&local.id);
+                                    }
+                                }
+                            }
+                        }
+                        if alt_ft {
+                            for (local, value) in &alternative.bindings {
+                                let (has, ft) = eval_expr(
+                                    value,
+                                    &mut alt_drop,
+                                    early_return,
+                                    returns_drop,
+                                    param_reaches,
+                                    module,
+                                    types,
+                                    is_named_fn,
+                                    has_direct_drop,
+                                );
+                                if !ft {
+                                    alt_ft = false;
+                                    break;
+                                }
+                                if has {
+                                    alt_drop.insert(local.id);
+                                } else {
+                                    alt_drop.remove(&local.id);
+                                }
+                            }
+                        }
+                        if alt_ft {
+                            any_alt_ft = true;
+                            alt_joined.extend(alt_drop);
+                        }
+                    }
+                    if !any_alt_ft {
+                        continue;
+                    }
+                    if !arm.alternatives.is_empty() {
+                        arm_drop = alt_joined;
+                    }
+                    if let Some(guard) = &arm.guard {
+                        let (_, gft) = eval_expr(
+                            guard,
+                            &mut arm_drop,
+                            early_return,
+                            returns_drop,
+                            param_reaches,
+                            module,
+                            types,
+                            is_named_fn,
+                            has_direct_drop,
+                        );
+                        if !gft {
+                            continue;
+                        }
+                    }
+                    let (arm_has, arm_ft) = eval_expr(
+                        &arm.body,
+                        &mut arm_drop,
+                        early_return,
+                        returns_drop,
+                        param_reaches,
+                        module,
+                        types,
+                        is_named_fn,
+                        has_direct_drop,
+                    );
+                    if arm_ft {
+                        any |= arm_has;
+                        any_ft = true;
+                        joined_drop.extend(arm_drop);
+                    }
+                }
+                if !matched.arms.is_empty() {
+                    *local_drop = joined_drop;
+                }
+                (any, matched.arms.is_empty() || any_ft)
+            }
+            E::While { condition, body } => {
+                loop {
+                    let before = local_drop.clone();
+                    let (_, cond_ft) = eval_expr(
+                        condition,
+                        local_drop,
+                        early_return,
+                        returns_drop,
+                        param_reaches,
+                        module,
+                        types,
+                        is_named_fn,
+                        has_direct_drop,
+                    );
+                    if !cond_ft {
+                        return (false, false);
+                    }
+                    let mut body_drop = local_drop.clone();
+                    let (_, body_ft) = eval_expr(
+                        body,
+                        &mut body_drop,
+                        early_return,
+                        returns_drop,
+                        param_reaches,
+                        module,
+                        types,
+                        is_named_fn,
+                        has_direct_drop,
+                    );
+                    if body_ft {
+                        local_drop.extend(body_drop);
+                    }
+                    if *local_drop == before {
+                        break;
+                    }
+                }
+                (false, true)
+            }
+            E::ForRange(range) => {
+                for sub in [&range.start, &range.step, &range.finish] {
+                    let (_, ft) = eval_expr(
+                        sub,
+                        local_drop,
+                        early_return,
+                        returns_drop,
+                        param_reaches,
+                        module,
+                        types,
+                        is_named_fn,
+                        has_direct_drop,
+                    );
+                    if !ft {
+                        return (false, false);
+                    }
+                }
+                loop {
+                    let before = local_drop.clone();
+                    let mut body_drop = local_drop.clone();
+                    let (_, body_ft) = eval_expr(
+                        &range.body,
+                        &mut body_drop,
+                        early_return,
+                        returns_drop,
+                        param_reaches,
+                        module,
+                        types,
+                        is_named_fn,
+                        has_direct_drop,
+                    );
+                    if body_ft {
+                        local_drop.extend(body_drop);
+                    }
+                    if *local_drop == before {
+                        break;
+                    }
+                }
+                (false, true)
+            }
+            E::ForEach(each) => {
+                let (src_has, src_ft) = eval_expr(
+                    &each.source,
+                    local_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                if !src_ft {
+                    return (false, false);
+                }
+                if src_has {
+                    local_drop.insert(each.owner.id);
+                    local_drop.insert(each.local.id);
+                }
+                loop {
+                    let before = local_drop.clone();
+                    let mut body_drop = local_drop.clone();
+                    let (_, body_ft) = eval_expr(
+                        &each.body,
+                        &mut body_drop,
+                        early_return,
+                        returns_drop,
+                        param_reaches,
+                        module,
+                        types,
+                        is_named_fn,
+                        has_direct_drop,
+                    );
+                    if body_ft {
+                        local_drop.extend(body_drop);
+                    }
+                    if *local_drop == before {
+                        break;
+                    }
+                }
+                (false, true)
+            }
+            E::Binary(crate::syntax::BinaryOp::And | crate::syntax::BinaryOp::Or, left, right) => {
+                let (_, left_ft) = eval_expr(
+                    left,
+                    local_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                if !left_ft {
+                    return (false, false);
+                }
+                let mut rhs_drop = local_drop.clone();
+                let (_, rhs_ft) = eval_expr(
+                    right,
+                    &mut rhs_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                if rhs_ft {
+                    local_drop.extend(rhs_drop);
+                }
+                (false, true)
+            }
+            E::Closure(_, captures) => {
+                let mut any = false;
+                for capture in captures {
+                    let (cap_has, ft) = eval_expr(
+                        capture,
+                        local_drop,
+                        early_return,
+                        returns_drop,
+                        param_reaches,
+                        module,
+                        types,
+                        is_named_fn,
+                        has_direct_drop,
+                    );
+                    if !ft {
+                        return (false, false);
+                    }
+                    if !is_named_fn(capture) && (cap_has || has_direct_drop(&capture.ty)) {
+                        any = true;
+                    }
+                }
+                (any, true)
+            }
+            E::Call(callee, arguments) => {
+                let (callee_has, callee_ft) = eval_expr(
+                    callee,
+                    local_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                if !callee_ft {
+                    return (false, false);
+                }
+                let mut arg_has = Vec::with_capacity(arguments.len());
+                for arg in arguments {
+                    let (h, ft) = eval_expr(
+                        arg,
+                        local_drop,
+                        early_return,
+                        returns_drop,
+                        param_reaches,
+                        module,
+                        types,
+                        is_named_fn,
+                        has_direct_drop,
+                    );
+                    if !ft {
+                        return (false, false);
+                    }
+                    arg_has.push(h);
+                }
+                let res = if let Some(callee_id) = known_callee(module, callee) {
+                    let count = module.functions[callee_id].parameters.len();
+                    if arguments.len() < count {
+                        arguments
+                            .iter()
+                            .zip(&arg_has)
+                            .any(|(a, &h)| !is_named_fn(a) && (h || has_direct_drop(&a.ty)))
+                    } else if arguments.len() > count {
+                        let propagated = arg_has[..count].iter().enumerate().any(|(i, &h)| {
+                            h && param_reaches[callee_id].get(i).copied().unwrap_or(false)
+                        });
+                        let extra_has = arg_has[count..].iter().any(|&h| h);
+                        returns_drop[callee_id]
+                            || propagated
+                            || extra_has
+                            || (matches!(expr.ty, Type::Function(..))
+                                && arguments[count..]
+                                    .iter()
+                                    .any(|a| !is_named_fn(a) && has_direct_drop(&a.ty)))
+                    } else {
+                        let propagated = arg_has.iter().enumerate().any(|(i, &h)| {
+                            h && param_reaches[callee_id].get(i).copied().unwrap_or(false)
+                        });
+                        returns_drop[callee_id]
+                            || (type_may_hide_environment(&expr.ty, types) && propagated)
+                    }
+                } else if let E::Function(crate::check::FunctionRef::Builtin(instance)) =
+                    &callee.kind
+                {
+                    use crate::check::Builtin::{DynOf, OwnedFunction};
+                    if matches!(instance.builtin, DynOf | OwnedFunction)
+                        || arguments.len() < instance.builtin.scheme().parameters.len()
+                    {
+                        arguments
+                            .iter()
+                            .zip(&arg_has)
+                            .any(|(a, &h)| !is_named_fn(a) && (h || has_direct_drop(&a.ty)))
+                    } else {
+                        let all: Vec<&TypedExpr> = arguments.iter().collect();
+                        let partial_drops =
+                            builtin_partial_applications(module, instance.builtin, &all, &expr.ty)
+                                .into_iter()
+                                .any(|(_, bound)| bound.iter().any(has_direct_drop));
+                        partial_drops
+                            || (type_may_hide_environment(&expr.ty, types)
+                                && arg_has.iter().any(|&h| h))
+                    }
+                } else if matches!(callee.kind, E::CaseConstructor { .. }) {
+                    type_may_hide_environment(&expr.ty, types) && arg_has.iter().any(|&h| h)
+                } else {
+                    let partial_drops = matches!(expr.ty, Type::Function(..))
+                        && arguments
+                            .iter()
+                            .zip(&arg_has)
+                            .any(|(a, &h)| !is_named_fn(a) && (h || has_direct_drop(&a.ty)));
+                    partial_drops
+                        || (type_may_hide_environment(&expr.ty, types)
+                            && (callee_has || arg_has.iter().any(|&h| h)))
+                };
+                (res, true)
+            }
+            E::Binary(crate::syntax::BinaryOp::Pipe, left, right) => {
+                let (left_has, left_ft) = eval_expr(
+                    left,
+                    local_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                if !left_ft {
+                    return (false, false);
+                }
+                let (callee, arguments) = piped_application(right);
+                let (callee_has, callee_ft) = eval_expr(
+                    callee,
+                    local_drop,
+                    early_return,
+                    returns_drop,
+                    param_reaches,
+                    module,
+                    types,
+                    is_named_fn,
+                    has_direct_drop,
+                );
+                if !callee_ft {
+                    return (false, false);
+                }
+                let mut arg_has = Vec::with_capacity(arguments.len());
+                for arg in arguments {
+                    let (h, ft) = eval_expr(
+                        arg,
+                        local_drop,
+                        early_return,
+                        returns_drop,
+                        param_reaches,
+                        module,
+                        types,
+                        is_named_fn,
+                        has_direct_drop,
+                    );
+                    if !ft {
+                        return (false, false);
+                    }
+                    arg_has.push(h);
+                }
+                let all_has: Vec<bool> = arg_has.iter().copied().chain([left_has]).collect();
+                let any_arg_has = all_has.iter().any(|&h| h);
+                let res = if let Some(callee_id) = known_callee(module, callee) {
+                    let count = module.functions[callee_id].parameters.len();
+                    let supplied = arguments.len() + 1;
+                    if supplied < count {
+                        arguments
+                            .iter()
+                            .zip(&arg_has)
+                            .chain(std::iter::once((&**left, &left_has)))
+                            .any(|(a, &h)| !is_named_fn(a) && (h || has_direct_drop(&a.ty)))
+                    } else if supplied > count {
+                        let propagated = all_has[..count].iter().enumerate().any(|(i, &h)| {
+                            h && param_reaches[callee_id].get(i).copied().unwrap_or(false)
+                        });
+                        let extra_has = all_has[count..].iter().any(|&h| h);
+                        let extra_direct = matches!(expr.ty, Type::Function(..))
+                            && arguments
+                                .iter()
+                                .chain(std::iter::once(&**left))
+                                .skip(count)
+                                .any(|a| !is_named_fn(a) && has_direct_drop(&a.ty));
+                        returns_drop[callee_id] || propagated || extra_has || extra_direct
+                    } else {
+                        let propagated = all_has.iter().enumerate().any(|(i, &h)| {
+                            h && param_reaches[callee_id].get(i).copied().unwrap_or(false)
+                        });
+                        returns_drop[callee_id]
+                            || (type_may_hide_environment(&expr.ty, types) && propagated)
+                    }
+                } else if let E::Function(crate::check::FunctionRef::Builtin(instance)) =
+                    &callee.kind
+                {
+                    use crate::check::Builtin::{DynOf, OwnedFunction};
+                    let all: Vec<&TypedExpr> = arguments.iter().chain([&**left]).collect();
+                    if matches!(instance.builtin, DynOf | OwnedFunction)
+                        || all.len() < instance.builtin.scheme().parameters.len()
+                    {
+                        arguments
+                            .iter()
+                            .zip(&arg_has)
+                            .chain(std::iter::once((&**left, &left_has)))
+                            .any(|(a, &h)| !is_named_fn(a) && (h || has_direct_drop(&a.ty)))
+                    } else {
+                        let partial_drops =
+                            builtin_partial_applications(module, instance.builtin, &all, &expr.ty)
+                                .into_iter()
+                                .any(|(_, bound)| bound.iter().any(has_direct_drop));
+                        partial_drops || (type_may_hide_environment(&expr.ty, types) && any_arg_has)
+                    }
+                } else if matches!(callee.kind, E::CaseConstructor { .. }) {
+                    type_may_hide_environment(&expr.ty, types) && any_arg_has
+                } else {
+                    let partial_drops = matches!(expr.ty, Type::Function(..))
+                        && arguments
+                            .iter()
+                            .zip(&arg_has)
+                            .chain(std::iter::once((&**left, &left_has)))
+                            .any(|(a, &h)| !is_named_fn(a) && (h || has_direct_drop(&a.ty)));
+                    partial_drops
+                        || (type_may_hide_environment(&expr.ty, types)
+                            && (callee_has || any_arg_has))
+                };
+                (res, true)
+            }
+            E::Parallel(builtin, arguments) => {
+                let mut arg_has = Vec::with_capacity(arguments.len());
+                for arg in arguments {
+                    let (h, ft) = eval_expr(
+                        arg,
+                        local_drop,
+                        early_return,
+                        returns_drop,
+                        param_reaches,
+                        module,
+                        types,
+                        is_named_fn,
+                        has_direct_drop,
+                    );
+                    if !ft {
+                        return (false, false);
+                    }
+                    arg_has.push(h);
+                }
+                let all: Vec<&TypedExpr> = arguments.iter().collect();
+                let partial_drops = builtin_partial_applications(module, *builtin, &all, &expr.ty)
+                    .into_iter()
+                    .any(|(_, bound)| bound.iter().any(has_direct_drop));
+                (
+                    partial_drops
+                        || (type_may_hide_environment(&expr.ty, types)
+                            && arg_has.iter().any(|&h| h)),
+                    true,
+                )
+            }
+            E::Lambda(_) => (false, true),
+            _ => {
+                let mut any_child = false;
+                let mut ft_all = true;
+                let _ = expr.try_for_each_child(&mut |child| {
+                    if ft_all {
+                        let (h, ft) = eval_expr(
+                            child,
+                            local_drop,
+                            early_return,
+                            returns_drop,
+                            param_reaches,
+                            module,
+                            types,
+                            is_named_fn,
+                            has_direct_drop,
+                        );
+                        any_child |= h;
+                        ft_all = ft;
+                    }
+                    Ok(())
+                });
+                (
+                    ft_all && type_may_hide_environment(&expr.ty, types) && any_child,
+                    ft_all,
+                )
+            }
+        }
+    }
+
+    let mut param_reaches: Vec<Vec<bool>> = module
+        .functions
+        .iter()
+        .map(|f| vec![false; f.parameters.len()])
+        .collect();
+    loop {
+        let mut changed = false;
+        for (id, function) in module.functions.iter().enumerate() {
+            if !type_may_hide_environment(&function.signature.result, &types) {
+                continue;
+            }
+            if !returns_drop[id] {
+                let mut local_drop = BTreeSet::new();
+                let mut early_return = false;
+                let (tail_has, tail_ft) = eval_expr(
+                    &function.body,
+                    &mut local_drop,
+                    &mut early_return,
+                    &returns_drop,
+                    &param_reaches,
+                    module,
+                    &types,
+                    &is_named_fn,
+                    &has_direct_drop,
+                );
+                if (tail_ft && tail_has) || early_return {
+                    returns_drop[id] = true;
+                    changed = true;
+                }
+            }
+            for (p_idx, param) in function.parameters.iter().enumerate() {
+                if param_reaches[id][p_idx] || !type_may_hide_environment(&param.ty, &types) {
+                    continue;
+                }
+                let mut local_drop = BTreeSet::from([param.id]);
+                let mut early_return = false;
+                let (tail_has, tail_ft) = eval_expr(
+                    &function.body,
+                    &mut local_drop,
+                    &mut early_return,
+                    &returns_drop,
+                    &param_reaches,
+                    module,
+                    &types,
+                    &is_named_fn,
+                    &has_direct_drop,
+                );
+                if (tail_ft && tail_has) || early_return {
+                    param_reaches[id][p_idx] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    returns_drop
+}
+
+/// Extracts normalized effective ownership summaries for all public functions in `module` (`E39`).
+/// Monomorphic functions receive `closed_return`, `retained_params`, and `store_facts`;
+/// generic functions (when called on an abstract module) receive `inferred_copy_params`.
+pub(crate) fn public_ownership_summaries(
+    module: &CheckedModule,
+) -> BTreeMap<usize, EffectiveOwnershipSummary> {
+    let mut summaries = BTreeMap::new();
+    let has_generics = module
+        .functions
+        .iter()
+        .any(|function| !function.type_parameters.is_empty());
+    let types = module.types();
+    let mono_targets: Vec<usize> = module
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(id, function)| {
+            (is_public_ownership_target(function) && function.type_parameters.is_empty())
+                .then_some(id)
+        })
+        .collect();
+    if !mono_targets.is_empty() {
+        let facts = call_facts_for_public_summaries(module, has_generics);
+        let fn_drop_envs = function_returns_drop_environment(module);
+        for id in mono_targets {
+            let function = &module.functions[id];
+            let result_carries = !owned(&function.signature.result, module);
+            let has_loan_param = function.parameters.iter().any(|param| {
+                param.ty.carries_loans(&types)
+                    || param.ty.contains_unknown()
+                    || !owned(&param.ty, module)
+            });
+            let closed_return = has_loan_param && result_carries && facts.closed[id];
+            let mut retained_params = BTreeSet::new();
+            if retention_eligible(module, id)
+                && retention_applies(&function.signature.result, &types)
+                && !facts.closed[id]
+            {
+                match facts.retained[id].as_deref() {
+                    Some(flags) => {
+                        for (idx, (&retained, param)) in
+                            flags.iter().zip(&function.parameters).enumerate()
+                        {
+                            if retained
+                                && (param.ty.carries_loans(&types) || param.ty.contains_unknown())
+                            {
+                                retained_params.insert(idx);
+                            }
+                        }
+                    }
+                    None => {
+                        for (idx, param) in function.parameters.iter().enumerate() {
+                            if param.ty.carries_loans(&types) || param.ty.contains_unknown() {
+                                retained_params.insert(idx);
+                            }
+                        }
+                    }
+                }
+            }
+            let top = facts.stores[id].top;
+            let stores = if top {
+                BTreeSet::new()
+            } else {
+                facts.stores[id].stores.clone()
+            };
+            let drop_environments = fn_drop_envs[id];
+            summaries.insert(
+                id,
+                EffectiveOwnershipSummary {
+                    closed_return,
+                    retained_params,
+                    store_facts: EffectiveStoreSummary {
+                        stores,
+                        top,
+                        drop_environments,
+                    },
+                    required_copy_params: BTreeSet::new(),
+                    inferred_copy_params: BTreeSet::new(),
+                },
+            );
+        }
+    }
+    if has_generics
+        && let Ok(copy_vars) = infer_copy_all_with_precomputed(module, &[], Parallelism::library())
+    {
+        for (id, function) in module.functions.iter().enumerate() {
+            if !is_public_ownership_target(function) || function.type_parameters.is_empty() {
+                continue;
+            }
+            let required = &copy_vars[id];
+            let inferred_copy_params: BTreeSet<usize> = function
+                .type_parameters
+                .iter()
+                .enumerate()
+                .filter_map(|(ord, name)| required.contains(name).then_some(ord))
+                .collect();
+            summaries.insert(
+                id,
+                EffectiveOwnershipSummary {
+                    required_copy_params: inferred_copy_params.clone(),
+                    inferred_copy_params,
+                    ..EffectiveOwnershipSummary::default()
+                },
+            );
+        }
+    }
+    summaries
 }
 
 pub(crate) fn infer_facts_for_snapshot(module: &CheckedModule) -> CopyFacts {
@@ -1990,12 +3219,16 @@ fn check_body_with_list_moves<'a>(
         checker.forced_consuming_list = forced_consuming.clone();
         checker.drops_stop_reads = drops_stop;
         checker.growth_stats = growth_stats;
+        checker.track_loan_origins = checker.copies.is_none() && checker.events.is_none();
         let run = (|| -> Result<BTreeSet<String>, Diagnostic> {
             let (result, early_returns) = checker.eval_function_body(body)?;
             if let Some(deferred) = checker.deferred.first() {
                 return Err(deferred.clone());
             }
             if checker.reachable {
+                let param_ids: BTreeSet<usize> =
+                    params.iter().map(|parameter| parameter.id).collect();
+                checker.check_must_consume_dropped(&param_ids, body.span)?;
                 checker.check_parameter_drop_order(params.iter().copied(), body.span)?;
             }
             if checker.events.is_some() {
@@ -2067,6 +3300,7 @@ fn start_checker<'a, 'run>(
         declarations,
         state: State::default(),
         loans: Vec::new(),
+        arena_sites: BTreeMap::new(),
         held: Vec::new(),
         loop_flows: Vec::new(),
         try_flows: Vec::new(),
@@ -2136,6 +3370,8 @@ fn start_checker<'a, 'run>(
         bound_next: false,
         tail_bound: false,
         dropping: BTreeSet::new(),
+        track_loan_origins: false,
+        loan_origins: BTreeMap::new(),
         read_by_default: contract.read_by_default,
         local_param_parts: BTreeMap::new(),
         fresh_locals: BTreeSet::new(),
@@ -2565,7 +3801,7 @@ fn closed_returns(module: &CheckedModule) -> Vec<bool> {
 /// A31: which loans of an argument a store fact stores: those of the argument's value itself, or
 /// those of the borrows inside the target of the reference that it is (`Value::through`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Part {
+pub(crate) enum Part {
     Value,
     Contents,
 }
@@ -2777,6 +4013,18 @@ mod call_facts;
 #[cfg(test)]
 pub(crate) use call_facts::CALL_FACTS;
 use call_facts::*;
+#[allow(unused_imports)]
+pub(crate) use call_facts::{LoanOrigin, LoanOriginNote};
+
+/// On-demand interprocedural borrow origin explanation for callers outside `ownership` (`A61`).
+#[allow(dead_code)]
+pub(crate) fn explain_loan_origin(
+    module: &CheckedModule,
+    facts: &CopyFacts,
+    roots: &[LoanOrigin],
+) -> Vec<LoanOriginNote> {
+    call_facts::explain_loan_origin(module, &facts.0, roots)
+}
 
 fn error(kind: DiagnosticKind, message: impl Into<String>, span: Span) -> Diagnostic {
     Diagnostic::of(kind, message, span)
@@ -2986,6 +4234,8 @@ struct Checker<'a, 'run> {
     declarations: BTreeMap<usize, &'a Local>,
     state: State<'a>,
     loans: Vec<Loan>,
+    /// C26: deterministic call-site index for disjoint `BumpArena` slice markers.
+    arena_sites: BTreeMap<(Option<usize>, usize, usize), usize>,
     held: Vec<Value>,
     loop_flows: Vec<control::LoopFlow<'a>>,
     try_flows: Vec<control::TryFlow<'a>>,
@@ -3069,6 +4319,9 @@ struct Checker<'a, 'run> {
     /// whether it may hold a function value of one of the types that own the cell that they
     /// write, or reach a cell (`argument_hides`), by type.
     argument_types: BTreeMap<Type, (bool, bool)>,
+    /// A61: lightweight interprocedural propagation provenance for user-facing diagnostic passes.
+    track_loan_origins: bool,
+    loan_origins: BTreeMap<usize, BTreeSet<LoanOrigin>>,
     /// A31: the immutable locals of the body that are bound to a function value whose code the
     /// body shows (a lambda, a named function, a partial application of one, an `Owned.function`
     /// of one, or a choice between such), with those expressions (`known_functions`): a call of

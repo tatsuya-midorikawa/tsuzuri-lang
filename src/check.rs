@@ -3823,7 +3823,7 @@ pub struct CheckedFunction {
     pub signature: Signature,
     pub body: TypedExpr,
     pub span: Span,
-    type_parameters: Vec<String>,
+    pub(crate) type_parameters: Vec<String>,
     constraints: Vec<Constraint>,
     /// Un-normalized declared constraints preserved for `Capture` revalidation at specialization.
     declared_captures: Vec<Constraint>,

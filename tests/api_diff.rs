@@ -2449,3 +2449,458 @@ fn effective_diff_shows_resolved_text_when_written_forms_match() {
         report.changes[0]
     );
 }
+
+#[test]
+fn effective_ownership_contract_diffs_cover_all_four_items_and_syntax_mode_is_unchanged() {
+    let report_for = |old_src: &str, new_src: &str, effective: bool| {
+        let (old_dir, new_dir) = (
+            root("e39-old", &[("Main.tz", old_src)]),
+            root("e39-new", &[("Main.tz", new_src)]),
+        );
+        let report = report_mode(&old_dir, &new_dir, effective);
+        std::fs::remove_dir_all(old_dir).unwrap();
+        std::fs::remove_dir_all(new_dir).unwrap();
+        report
+    };
+
+    // 1. `closed_return`: true -> false is breaking; false -> true is non-breaking;
+    //    refactored closed body produces 0 diffs.
+    let closed_old = "def pick :: ref i64 -> Maybe<ref i64> = \\_x -> None\n";
+    let closed_refactored =
+        "def pick :: ref i64 -> Maybe<ref i64> = \\_ignored -> if true then None else None\n";
+    let closed_new = "def pick :: ref i64 -> Maybe<ref i64> = \\x -> Some x\n";
+
+    assert!(
+        report_for(closed_old, closed_refactored, true)
+            .changes
+            .is_empty()
+    );
+    assert!(report_for(closed_old, closed_new, false).changes.is_empty());
+
+    let broke = report_for(closed_old, closed_new, true);
+    assert_eq!(summary(&broke), ["breaking changed def Main.pick"]);
+    assert!(
+        broke.changes[0]
+            .old
+            .as_deref()
+            .unwrap()
+            .ends_with("[closed return]"),
+        "{:?}",
+        broke.changes[0]
+    );
+    assert!(
+        !broke.changes[0]
+            .new
+            .as_deref()
+            .unwrap()
+            .contains("[closed return]"),
+        "{:?}",
+        broke.changes[0]
+    );
+    assert!(!broke.changes[0].note.is_empty());
+
+    let relaxed = report_for(closed_new, closed_old, true);
+    assert_eq!(summary(&relaxed), ["non-breaking changed def Main.pick"]);
+
+    // 2. `retained_params`: expanding or shifting retained parameter set is breaking;
+    //    shrinking is non-breaking; renaming parameters keeps 0 diffs.
+    let retain_none =
+        "def make :: ref string -> ref string -> (unit -> i64) = \\_a _b -> { \\() -> 0 }\n";
+    let retain_first = "def make :: ref string -> ref string -> (unit -> i64) = \\a _b -> { \\() -> String.len a }\n";
+    let retain_first_renamed = "def make :: ref string -> ref string -> (unit -> i64) = \\first _second -> { \\() -> String.len first }\n";
+    let retain_second = "def make :: ref string -> ref string -> (unit -> i64) = \\_a b -> { \\() -> String.len b }\n";
+    let retain_both = "def make :: ref string -> ref string -> (unit -> i64) = \\a b -> { \\() -> String.len a + String.len b }\n";
+
+    assert!(
+        report_for(retain_first, retain_first_renamed, true)
+            .changes
+            .is_empty()
+    );
+    assert!(
+        report_for(retain_first, retain_both, false)
+            .changes
+            .is_empty()
+    );
+
+    let grow = report_for(retain_first, retain_both, true);
+    assert_eq!(summary(&grow), ["breaking changed def Main.make"]);
+    assert!(
+        grow.changes[0]
+            .old
+            .as_deref()
+            .unwrap()
+            .contains("[retains #0]")
+    );
+    assert!(
+        grow.changes[0]
+            .new
+            .as_deref()
+            .unwrap()
+            .contains("[retains #0, #1]")
+    );
+    assert_eq!(
+        grow.changes[0].note,
+        "return value now retains borrows from additional parameters"
+    );
+
+    let shift = report_for(retain_first, retain_second, true);
+    assert_eq!(summary(&shift), ["breaking changed def Main.make"]);
+
+    let shrink = report_for(retain_both, retain_first, true);
+    assert_eq!(summary(&shrink), ["non-breaking changed def Main.make"]);
+
+    let to_closed = report_for(retain_first, retain_none, true);
+    assert_eq!(summary(&to_closed), ["non-breaking changed def Main.make"]);
+
+    let from_closed = report_for(retain_none, retain_first, true);
+    assert_eq!(summary(&from_closed), ["breaking changed def Main.make"]);
+
+    // 3. `store_facts`: Array.write / Vec.push_mut store expansion is breaking; shrinkage is non-breaking.
+    let store_none = "def put :: ref string -> ref mut [ref string..] -> unit = \\_s _arr -> ()\n";
+    let store_write = "def put :: ref string -> ref mut [ref string..] -> unit = \\s arr -> Array.write 0 s arr\n";
+    assert!(
+        report_for(store_none, store_write, false)
+            .changes
+            .is_empty()
+    );
+    let store_broke = report_for(store_none, store_write, true);
+    assert_eq!(summary(&store_broke), ["breaking changed def Main.put"]);
+    assert!(
+        store_broke.changes[0]
+            .new
+            .as_deref()
+            .unwrap()
+            .contains("[stores #0 -> #1]"),
+        "{:?}",
+        store_broke.changes[0]
+    );
+    let store_relaxed = report_for(store_write, store_none, true);
+    assert_eq!(
+        summary(&store_relaxed),
+        ["non-breaking changed def Main.put"]
+    );
+
+    let cell_none =
+        "def stash_cell :: ref string -> ref Mutex<[ref string]> -> unit = \\_s _cell -> ()\n";
+    let cell_write = "def stash_cell :: ref string -> ref Mutex<[ref string]> -> unit = \\s cell -> Mutex.with_lock cell (\\slot -> Array.write 0 s slot)\n";
+    assert!(report_for(cell_none, cell_write, false).changes.is_empty());
+    let cell_broke = report_for(cell_none, cell_write, true);
+    assert_eq!(
+        summary(&cell_broke),
+        ["breaking changed def Main.stash_cell"]
+    );
+    assert!(
+        cell_broke.changes[0]
+            .new
+            .as_deref()
+            .unwrap()
+            .contains("[stores #0 -> #1]"),
+        "{:?}",
+        cell_broke.changes[0]
+    );
+    let cell_relaxed = report_for(cell_write, cell_none, true);
+    assert_eq!(
+        summary(&cell_relaxed),
+        ["non-breaking changed def Main.stash_cell"]
+    );
+
+    // 3b. `drop_environments`: capturing a Drop value in a returned closure is breaking; removing is non-breaking.
+    let drop_prefix = "record Guard { id: i64 }\ninstance Drop<Guard> { fn drop _g = () }\n";
+    let drop_env_none =
+        format!("{drop_prefix}def make :: unit -> (unit -> i64) = \\() -> {{ \\() -> 0 }}\n");
+    let drop_env_some = format!(
+        "{drop_prefix}def make :: unit -> (unit -> i64) = \\() -> {{ let g = Arc.new (Guard {{ id: 1 }}); \\() -> (Arc.get (ref g)).id }}\n"
+    );
+    assert!(
+        report_for(&drop_env_none, &drop_env_some, false)
+            .changes
+            .is_empty()
+    );
+    let drop_broke = report_for(&drop_env_none, &drop_env_some, true);
+    assert_eq!(summary(&drop_broke), ["breaking changed def Main.make"]);
+    assert!(
+        drop_broke.changes[0]
+            .new
+            .as_deref()
+            .unwrap()
+            .contains("[drop environment]"),
+        "{:?}",
+        drop_broke.changes[0]
+    );
+    let drop_relaxed = report_for(&drop_env_some, &drop_env_none, true);
+    assert_eq!(
+        summary(&drop_relaxed),
+        ["non-breaking changed def Main.make"]
+    );
+
+    // 3c. `drop_environments` is per-function: an unrelated helper or sibling factory capturing
+    //     a Drop value in the same callback type must not taint an unchanged clean factory.
+    let drop_sibling_old = format!(
+        "{drop_prefix}\
+         def make_clean :: unit -> (unit -> i64) = \\() -> {{ \\() -> 0 }}\n\
+         def make_other :: unit -> (unit -> i64) = \\() -> {{ \\() -> 1 }}\n\
+         private def helper :: unit -> (unit -> i64) = \\() -> {{ \\() -> 2 }}\n"
+    );
+    let drop_sibling_new = format!(
+        "{drop_prefix}\
+         def make_clean :: unit -> (unit -> i64) = \\() -> {{ \\() -> 0 }}\n\
+         def make_other :: unit -> (unit -> i64) = \\() -> {{ let g = Arc.new (Guard {{ id: 1 }}); \\() -> (Arc.get (ref g)).id }}\n\
+         private def helper :: unit -> (unit -> i64) = \\() -> {{ let g = Arc.new (Guard {{ id: 2 }}); \\() -> (Arc.get (ref g)).id }}\n"
+    );
+    let sibling_report = report_for(&drop_sibling_old, &drop_sibling_new, true);
+    assert_eq!(
+        summary(&sibling_report),
+        ["breaking changed def Main.make_other"]
+    );
+
+    // 4. `inferred_copy_params`: adding implicit Copy is breaking; removing is non-breaking;
+    //    renaming `'a` -> `'item` produces 0 diffs; making an already-inferred `Copy<'a>`
+    //    explicit is also a no-op.
+    let copy_none = "def dup :: own 'a -> 'a = \\x -> x\n";
+    let copy_inferred = "def dup :: own 'a -> 'a = \\x -> { let c = x; x }\n";
+    let copy_explicit = "def dup :: Copy<'a> => own 'a -> 'a = \\x -> { let c = x; x }\n";
+    let copy_renamed = "def dup :: own 'item -> 'item = \\value -> { let c = value; value }\n";
+    assert!(
+        report_for(copy_none, copy_inferred, false)
+            .changes
+            .is_empty()
+    );
+    assert!(
+        report_for(copy_inferred, copy_renamed, true)
+            .changes
+            .is_empty()
+    );
+    assert!(
+        report_for(copy_inferred, copy_explicit, true)
+            .changes
+            .is_empty()
+    );
+    assert!(
+        report_for(copy_explicit, copy_inferred, true)
+            .changes
+            .is_empty()
+    );
+
+    let copy_broke = report_for(copy_none, copy_inferred, true);
+    assert_eq!(summary(&copy_broke), ["breaking changed def Main.dup"]);
+    assert!(
+        copy_broke.changes[0]
+            .new
+            .as_deref()
+            .unwrap()
+            .contains("[inferred Copy<'a>]"),
+        "{:?}",
+        copy_broke.changes[0]
+    );
+
+    let copy_relaxed = report_for(copy_inferred, copy_none, true);
+    assert_eq!(
+        summary(&copy_relaxed),
+        ["non-breaking changed def Main.dup"]
+    );
+    assert!(
+        copy_relaxed.changes[0]
+            .old
+            .as_deref()
+            .unwrap()
+            .contains("[inferred Copy<'a>]"),
+        "{:?}",
+        copy_relaxed.changes[0]
+    );
+
+    // 5. Combined signature + ownership change merges into a single `Changed` entry.
+    let sig_and_own_old = "def pick :: ref i64 -> Maybe<ref i64> = \\_x -> None\n";
+    let sig_and_own_new = "def pick :: ref i64 -> ref i64 -> Maybe<ref i64> = \\x _y -> Some x\n";
+    let combined = report_for(sig_and_own_old, sig_and_own_new, true);
+    assert_eq!(summary(&combined), ["breaking changed def Main.pick"]);
+    assert!(
+        combined.changes[0]
+            .old
+            .as_deref()
+            .unwrap()
+            .contains("[closed return]"),
+        "{:?}",
+        combined.changes[0]
+    );
+}
+
+#[test]
+fn effective_ownership_cli_exit_codes_json_schema_and_cfg_target_merging() {
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let manifest = "[package]\nname = \"ownapi\"\nversion = \"1.0.0\"\n";
+    let old_src = "\
+@cfg(os = \"windows\")
+def win_pick :: ref i64 -> Maybe<ref i64> = \\_x -> None
+def common :: ref i64 -> Maybe<ref i64> = \\_x -> None
+";
+    let new_src = "\
+@cfg(os = \"windows\")
+def win_pick :: ref i64 -> Maybe<ref i64> = \\x -> Some x
+def common :: ref i64 -> Maybe<ref i64> = \\_x -> None
+";
+    let old_dir = root(
+        "e39-cli-old",
+        &[("Tsuzuri.toml", manifest), ("Api.tz", old_src)],
+    );
+    let new_dir = root(
+        "e39-cli-new",
+        &[("Tsuzuri.toml", manifest), ("Api.tz", new_src)],
+    );
+    let (s_old, s_new) = (old_dir.to_str().unwrap(), new_dir.to_str().unwrap());
+
+    // Syntax mode (`--effective` omitted) reports 0 diffs and exits 0.
+    let syntax_out = run(&["api-diff", s_old, s_new]);
+    assert_eq!(syntax_out.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&syntax_out.stdout).contains("summary: 0 breaking, 0 non-breaking")
+    );
+
+    // Effective mode detects Windows-only breaking ownership change and exits 1.
+    let eff_out = run(&["api-diff", s_old, s_new, "--effective"]);
+    assert_eq!(eff_out.status.code(), Some(1), "{eff_out:?}");
+    let text = String::from_utf8_lossy(&eff_out.stdout);
+    assert!(
+        text.contains("breaking: changed def Ownapi::Api.win_pick [windows]:"),
+        "{text}"
+    );
+    assert!(text.contains("[closed return]"), "{text}");
+
+    // `--json` preserves exact existing schema keys including `"targets"`.
+    let json_out = run(&["api-diff", s_old, s_new, "--effective", "--json"]);
+    assert_eq!(json_out.status.code(), Some(1));
+    let json = String::from_utf8_lossy(&json_out.stdout);
+    let first_line = json.lines().next().unwrap();
+    for key in [
+        "\"type\":\"change\"",
+        "\"severity\":\"breaking\"",
+        "\"action\":\"changed\"",
+        "\"kind\":\"def\"",
+        "\"name\":\"Ownapi::Api.win_pick\"",
+        "\"old\":",
+        "\"new\":",
+        "\"note\":",
+        "\"targets\":[\"windows-aarch64\",\"windows-x86_64\"]",
+    ] {
+        assert!(first_line.contains(key), "missing {key} in {first_line}");
+    }
+
+    // Reversed direction (`new` -> `old`) is non-breaking and exits 0.
+    let rev_out = run(&["api-diff", s_new, s_old, "--effective"]);
+    assert_eq!(rev_out.status.code(), Some(0), "{rev_out:?}");
+    let rev_text = String::from_utf8_lossy(&rev_out.stdout);
+    assert!(
+        rev_text.contains("non-breaking: changed def Ownapi::Api.win_pick [windows]:"),
+        "{rev_text}"
+    );
+    assert!(
+        rev_text.contains("summary: 0 breaking, 1 non-breaking"),
+        "{rev_text}"
+    );
+
+    std::fs::remove_dir_all(old_dir).unwrap();
+    std::fs::remove_dir_all(new_dir).unwrap();
+}
+
+#[test]
+fn e39_round2_drop_env_and_alpha_copy_order() {
+    // 1. Whole-local reassignment overwrites previous Drop-capturing closure fact.
+    let drop_hdr = "record Guard { id: i64 }\ninstance Drop<Guard> { fn drop g = () }\n";
+    let reassigned = format!(
+        "{drop_hdr}def make :: i64 -> (unit -> i64) = \\n ->\n    let g = Arc.new (Guard {{ id: n }})\n    let mut f: unit -> i64 = \\() -> (Arc.get (ref g)).id\n    f = \\() -> 0\n    f\n"
+    );
+    let direct = format!("{drop_hdr}def make :: i64 -> (unit -> i64) = \\_n -> \\() -> 0\n");
+    assert!(
+        compare_mode(&direct, &reassigned, &[], true).is_empty(),
+        "overwriting mutable local f with capture-free closure should not report breaking change"
+    );
+
+    // 2. Match pattern binding unwrapping a Drop-capturing closure preserves the fact.
+    let match_plain = format!(
+        "{drop_hdr}def make :: i64 -> (unit -> i64) = \\_n ->\n    let wrapped: Maybe<unit -> i64> = Maybe.Some (\\() -> 0)\n    match wrapped with\n    | Maybe.Some f -> f\n    | Maybe.None -> \\() -> 0\n"
+    );
+    let match_drop = format!(
+        "{drop_hdr}def make :: i64 -> (unit -> i64) = \\n ->\n    let g = Arc.new (Guard {{ id: n }})\n    let wrapped: Maybe<unit -> i64> = Maybe.Some (\\() -> (Arc.get (ref g)).id)\n    match wrapped with\n    | Maybe.Some f -> f\n    | Maybe.None -> \\() -> 0\n"
+    );
+    assert_eq!(
+        compare_mode(&match_plain, &match_drop, &[], true),
+        ["breaking changed def Main.make"],
+        "unwrapping a Drop-capturing closure through match must report breaking change"
+    );
+
+    // 3. Fully applied pipe `g |> make_constant` uses callee's return summary.
+    let pipe_base = format!(
+        "{drop_hdr}private def make_constant :: own Arc<Guard> -> (unit -> i64) = \\_g -> \\() -> 0\ndef make :: i64 -> (unit -> i64) = \\n -> make_constant (Arc.new (Guard {{ id: n }}))\n"
+    );
+    let pipe_new = format!(
+        "{drop_hdr}private def make_constant :: own Arc<Guard> -> (unit -> i64) = \\_g -> \\() -> 0\ndef make :: i64 -> (unit -> i64) = \\n -> Arc.new (Guard {{ id: n }}) |> make_constant\n"
+    );
+    assert!(
+        compare_mode(&pipe_base, &pipe_new, &[], true).is_empty(),
+        "g |> make_constant should match direct call make_constant g"
+    );
+
+    // 4. Alpha-renaming type parameter `'a` -> `'z` (changing alphabetical order) keeps Copy ordinal stable.
+    let copy_a = "def first :: own 'a -> own 'b -> 'a = \\x _y -> { let _c = x; x }\n";
+    let copy_z = "def first :: own 'z -> own 'b -> 'z = \\x _y -> { let _c = x; x }\n";
+    assert!(
+        compare_mode(copy_a, copy_z, &[], true).is_empty(),
+        "renaming 'a to 'z should not flip inferred Copy parameter ordinal"
+    );
+
+    // 5. Round 3: 3-iteration loop chain `f = g; g = h; h = capturing` detected via loop back-edge fixed point.
+    let loop_chain = format!(
+        "{drop_hdr}def make :: i64 -> (unit -> i64) = \\n ->\n    let g_arc = Arc.new (Guard {{ id: n }})\n    let mut f: unit -> i64 = \\() -> 0\n    let mut g: unit -> i64 = \\() -> 0\n    let mut h: unit -> i64 = \\() -> 0\n    for _i in 0 .. 3 do\n        let g_copy = Arc.share (ref g_arc)\n        f = g\n        g = h\n        h = \\() -> (Arc.get (ref g_copy)).id\n    f\n"
+    );
+    assert_eq!(
+        compare_mode(&direct, &loop_chain, &[], true),
+        ["breaking changed def Main.make"],
+        "3-step loop propagation must be detected"
+    );
+
+    // 6. Round 3: short-circuit `flag && { f = \\() -> 0; true }` preserves skipped Drop capture path.
+    let short_circuit = format!(
+        "{drop_hdr}def make :: bool -> (unit -> i64) = \\flag ->\n    let g = Arc.new (Guard {{ id: 1 }})\n    let mut f: unit -> i64 = \\() -> (Arc.get (ref g)).id\n    let _ = flag && {{ f = \\() -> 0; true }}\n    f\n"
+    );
+    let direct_bool =
+        format!("{drop_hdr}def make :: bool -> (unit -> i64) = \\_flag -> \\() -> 0\n");
+    assert_eq!(
+        compare_mode(&direct_bool, &short_circuit, &[], true),
+        ["breaking changed def Main.make"],
+        "short-circuit skipped path must preserve Drop capture"
+    );
+
+    // 7. Round 3: returning branch excluded from fallthrough join.
+    let returning_branch = format!(
+        "{drop_hdr}def make :: bool -> (unit -> i64) = \\flag ->\n    let g = Arc.new (Guard {{ id: 1 }})\n    let mut f: unit -> i64 = \\() -> 0\n    if flag then\n        f = \\() -> (Arc.get (ref g)).id\n        return \\() -> 0\n    else ()\n    f\n"
+    );
+    assert!(
+        compare_mode(&direct_bool, &returning_branch, &[], true).is_empty(),
+        "returning branch assignment must not pollute fallthrough state"
+    );
+
+    // 8. Round 3: 1-parameter helper ignoring its callback parameter does not taint the returned closure.
+    let ignored_cb_plain = format!(
+        "{drop_hdr}private def ignore_cb :: own (unit -> i64) -> (unit -> i64) = \\_cb -> {{\n    let f: unit -> i64 = \\() -> 0;\n    f\n}}\ndef make :: i64 -> (unit -> i64) = \\_n ->\n    ignore_cb (\\() -> 0)\n"
+    );
+    let ignored_cb = format!(
+        "{drop_hdr}private def ignore_cb :: own (unit -> i64) -> (unit -> i64) = \\_cb -> {{\n    let f: unit -> i64 = \\() -> 0;\n    f\n}}\ndef make :: i64 -> (unit -> i64) = \\n ->\n    let g = Arc.new (Guard {{ id: n }})\n    ignore_cb (\\() -> (Arc.get (ref g)).id)\n"
+    );
+    let ignored_cb_piped = format!(
+        "{drop_hdr}private def ignore_cb :: own (unit -> i64) -> (unit -> i64) = \\_cb -> {{\n    let f: unit -> i64 = \\() -> 0;\n    f\n}}\ndef make :: i64 -> (unit -> i64) = \\n ->\n    let g = Arc.new (Guard {{ id: n }})\n    (\\() -> (Arc.get (ref g)).id) |> ignore_cb\n"
+    );
+    assert_eq!(
+        compare_mode(&ignored_cb_plain, &ignored_cb, &[], true),
+        Vec::<String>::new(),
+        "helper ignoring Drop-capturing callback must not report breaking change"
+    );
+    assert_eq!(
+        compare_mode(&ignored_cb_plain, &ignored_cb_piped, &[], true),
+        Vec::<String>::new(),
+        "piped helper ignoring Drop-capturing callback must not report breaking change"
+    );
+}
