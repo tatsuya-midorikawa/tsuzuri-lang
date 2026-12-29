@@ -6,10 +6,10 @@
 | 分類 | 機能（標準ライブラリ `IO`・`File`・`Dir`・`Env`・`Process`・`Time`・`Random`・`Net`・自動修正 `fix`） |
 | 優先度 | P1（標準 I/O・OS API の `IO<Result<T, Os.Error>>` を直接実行 `io def` の `Result<T, Os.Error>` へ統一し、パスや書き込みデータの `own` 要求を共有借用へ改めて不要な複製とサンク確保を排除する） |
 | 規模 | L |
-| 依存 | [A64](A64-direct-style-io-def-and-io-effect-boundaries.md), [PM35](../_perfs/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md) |
-| 後続 | [PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 依存 | [A64](A64-direct-style-io-def-and-io-effect-boundaries.md), [PM35](../../_perfs/_completed/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md) |
+| 後続 | [PW31](../../_perfs/_completed/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
 | 関連 | [E08](_completed/E08-os-api.md)・[E24](_completed/E24-bufio-and-bytestream.md)・[E26](_completed/E26-net-zero-copy-sendfile.md)・[E27](_completed/E27-file-slice-io.md)・[KS06](_completed/KS06-std-io-and-builtin-renames.md) |
-| 親 | [PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 親 | [PW31](../../_perfs/_completed/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
 | 状態 | done |
 | 起票 | 2026-12-29（案1：OS/IO API の共有借用引数化 ＋ 案3：直接実行 `io def` 導入方針に基づき起票） |
 | 承認 | 要承認: D1（標準 OS・ソケット・コンソール入出力 API の `io def` への移行と、既存の `read_into` / `write_slice` / `*_ctx` との統一）、D2（パス・環境変数名・プロセス引数・書き込みバイト列・`IO.puts` 出力値などの読み取り専用引数の共有借用への変更）、D3（旧 `do! IO.puts` / `let! x = File.read_all` 記述に対する `E1040` `migrated_direct_io_call` と `tsuzuri fix` 1 ラウンド自動書き換え） |
@@ -19,7 +19,7 @@
 
 - **範囲**:
   1. **標準 OS API の直接実行 `io def` 化と共有借用引数化**: `File`・`Dir`・`Env`・`Process`・`Time`・`Random`（OS 乱数 3 関数）・`Net`・`TensorIO` の `IO<Result<T, E>>` 返却関数を `io def ... -> Result<T, E>` へ移行し、既に `Result<T, E>` を直接返していた `File.read_into`・`File.write_slice`・`Net.read_into`・`Net.write_slice`・`Net.write_vectored`・`Net.send_file`・`Net.*_ctx`・`BufIo` の下位ストリーム操作も `io def` として一貫したエフェクト境界下に統合する。
-  2. **読み取り専用引数の `own` 撤廃（D-59 引数順維持）**: `File.read_all`・`reads`・`write_all`・`writes`・`append`・`rm`・`open`・`write`・`stat`・`lstat`、`Dir.ls`・`make`・`rm`・`walk`、`Env.var`、`Process.run`（`program`・`args`・`input`）、`Net.resolve`・`write`・`send_to`・`connect_unix`・`bind_unix` 等で、これまでサンク捕捉のためだけに `own string` / `own [ubyte]` / `own [string]` になっていた引数をすべて共有借用（シグネチャ表記 `string` / `[ubyte]` / `[string]`）へ改め、[PM35](../_perfs/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md) のスタックバッファ経路へ直結する。
+  2. **読み取り専用引数の `own` 撤廃（D-59 引数順維持）**: `File.read_all`・`reads`・`write_all`・`writes`・`append`・`rm`・`open`・`write`・`stat`・`lstat`、`Dir.ls`・`make`・`rm`・`walk`、`Env.var`、`Process.run`（`program`・`args`・`input`）、`Net.resolve`・`write`・`send_to`・`connect_unix`・`bind_unix` 等で、これまでサンク捕捉のためだけに `own string` / `own [ubyte]` / `own [string]` になっていた引数をすべて共有借用（シグネチャ表記 `string` / `[ubyte]` / `[string]`）へ改め、[PM35](../../_perfs/_completed/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md) のスタックバッファ経路へ直結する。
   3. **標準入出力 `IO.*` の `io def` 化と `IO<'a>` 遅延ビルダーの維持**: `IO.gets`・`print`・`puts`・`eprint`・`eputs` および `try_*` 5 関数を `io def`（出力関数は `Display<'a> => 'a -> unit` / `Result<unit, IO.Error>` で共有借用受け、`Capture<'a>` 不要）へ移行する。一方、`record IO<'a> { work: io (unit -> 'a) }` と `IO { ... }` ビルダー操作（`pure`・`map`・`bind`・`Return`・`Bind` 等）はファーストクラスの遅延アクション用にそのまま維持する。
   4. **`tsuzuri fix` による既存コードの機械的移行**: 移行後の `io def` 呼び出しに対して旧来の `do! IO.puts x` や非ビルダー文脈の `let! r = File.read_all p` が書かれた場合、`E1040`（`migrated_direct_io_call`）と `Applicability::Certain` の修正案を出し、`tsuzuri fix` 1 回で移行できるようにする。
 - **最初に読む**: `std/IO.tc`、`std/File.tz`、`std/Dir.tz`、`std/Net.tz`、`tests/std_argument_order.rs`（`MODULES` 表の引数順序と免除分類）。
@@ -34,7 +34,7 @@
 
 ### 着手条件
 
-- [A64](A64-direct-style-io-def-and-io-effect-boundaries.md)（`io def` と `io (...)` の言語基盤）および [PM35](../_perfs/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md)（スタック小バッファパス変換）が完了していること。
+- [A64](A64-direct-style-io-def-and-io-effect-boundaries.md)（`io def` と `io (...)` の言語基盤）および [PM35](../../_perfs/_completed/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md)（スタック小バッファパス変換）が完了していること。
 - D1〜D3 が承認されていること。
 
 ### 停止条件

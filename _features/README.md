@@ -185,6 +185,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A61 | [関数間借用診断の伝播トレース表示とスタック脱出ヒープ昇格の可視化（`--warn stack-escape`）](_completed/A61-ownership-propagation-traces-and-stack-escape-warnings.md) | P1 | M | PM34 | done（2026-12-29、Wave 30） |
 | A62 | [可変ローカル変数（`let mut`）での多リージョン型のスロット別借用追跡](_completed/A62-mutable-local-per-region-slot-tracking.md) | P2 | M | PB56, A61 | done（2026-12-29、Wave 30） |
 | A63 | [型属性 `@must_consume` と `@consumes` による opt-in 線形リソース消費検査](_completed/A63-must-consume-linear-resource-attributes.md) | P1 | L | PB56, PM34, A62 | done（2026-12-29、Wave 30） |
+| A64 | [`pure def` と対称な直接実行 `io def` 宣言・`io (...)` 関数型・呼び出し境界検査の導入](_completed/A64-direct-style-io-def-and-io-effect-boundaries.md) | P1 | L | (A63) | done（2026-12-29、Wave 31） |
 
 ### B. エラー処理・制御
 
@@ -322,6 +323,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E37 | [`@cfg`（E32）の残り: 同じターゲットに残った同名の宣言の `E1001` に最初の宣言の位置がなく、ほかのターゲットの `@cfg` の下にある名前の `E1002` にヒントがない。除いた宣言の匿名共用体の印、`@cfg` の `def` の IR の順序](_completed/E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md) | P3 | M | PW05, (E36) | done（2026-12-21。Wave 9（PW09）。重複関連位置と `@cfg` 注記、除外宣言ヒント、匿名共用体フラグ再走査、ソース順配置と `FRONTEND_FORMAT` 62、`audit` の `using` 解決 D4） |
 | E38 | [`tsuzuri api-diff` と `tsuzuri doc` が、コンパイラを動かしているマシンのターゲットの宣言だけを読み、`--target` も受け付けない（ほかのターゲットだけの宣言（`@cfg(os = "windows")`、`[sources]` の `windows` のディレクトリ）の破壊的な変更を「変更なし」・終了コード 0 と報告する）](_completed/E38-api-diff-and-doc-read-only-the-host-target.md) | P2 | M | PW05, (GA37) | done（2026-12-21。Wave 9（PW09）。`doc`・`api-diff` に `--target` を追加し、`api-diff` 既定時は全 7 `TargetProfile::ALL` を比較） |
 | E39 | [`tsuzuri api-diff --effective` での実効所有権コントラクト差分の検出](_completed/E39-api-diff-effective-ownership-contracts.md) | P1 | M | PB56 | done（2026-12-29、Wave 30） |
+| E40 | [標準 OS / 入出力 API の直接実行 `io def` 統一・読み取り引数の共有借用化・自動移行修正](_completed/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md) | P1 | L | A64, PM35 | done（2026-12-29、Wave 31） |
+| E41 | [`doc`・`api-diff`・`kg`・`find`・LSP・VS Code 拡張における `io def` / `io (...)` 対応](_completed/E41-tooling-doc-api-diff-kg-lsp-for-io-def.md) | P1 | M | A64, (E39) | done（2026-12-29、Wave 31） |
 
 ### F. 並列・性能バックエンド
 
@@ -2229,9 +2232,6 @@ Wave 5（親 [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-tar
 | [GA41](_completed/GA41-tzlib-download-limit-depends-on-curl-and-fetch-has-no-time-limit.md) | 不具合（取得） | `.tzlib` の取得の 64 MiB の上限が、curl 8.4.0 より前では `Content-Length` のない応答に効かない。取得に時間の上限がない | 不要 |
 | [GA42](_completed/GA42-tool-outputs-show-instance-segments-of-coexisting-series.md) | 不具合（ツールの出力） | 系列のセグメントが知識グラフ・`tsuzuri doc`・`-g`・MCP に出て、知識グラフの brief が 2 つの系列をまとめる。依存パッケージの `export def` が `"export": true` | 不要 |
 | [GA43](_completed/GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md) | 不具合（知識グラフ） | ホストと違うターゲットの `build`・`test` が、知識グラフをそのターゲットのソースで書き換える。そのグラフの `E2009` の理由が「sources changed」になり、`test --affected` の BASE にするとターゲットの違いを変更として数える | 不要 |
-| [E33](_completed/E33-isolate-packages-whose-source-namespaces-collide.md) | 機能の追補 | ソースの `namespace` 宣言が同じモジュールを作る 2 つのパッケージを、セグメントで分離する（E30 の仕様 2 の残り） | 不要（D-73） |
-| [E34](_completed/E34-registry-index-entry-with-several-series-of-one-package.md) | 機能の追補 | registry の index の項目に、1 つのパッケージの複数の系列への依存を書ける形を足す | 要承認（index の形式） |
-| [E35](_completed/E35-dependency-orphan-rule-when-packaging.md) | 機能の追補 | `--emit tzlib`・`publish`・`.tzlib` の入力で、依存パッケージのインスタンスの規則（`E1016`）を使う | 不要 |
 | [E36](_completed/E36-diagnostics-and-editor-for-names-out-of-package-scope.md) | 機能の追補 | パッケージの範囲の外の名前の候補と修正案をなくし、`[dependencies]` の案内を足し、言語サーバーの解決を型検査にそろえる | 不要 |
 | [E37](_completed/E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md) | 機能の追補 | 同じターゲットに残った同名の `@cfg` の宣言の `E1001` に最初の宣言の位置を付け、ほかのターゲットの `@cfg` の下にある名前の `E1002`・`E1004` にヒントを足す。除いた宣言の匿名共用体の印を下ろし、`@cfg` の `def` をソースの順に並べる。`audit` が、除いた `extern category` のクラスを、カテゴリーが残るターゲットの `using` で解決する | 不要 |
 | [E38](_completed/E38-api-diff-and-doc-read-only-the-host-target.md) | 機能の追補 | `api-diff`・`doc` がこのマシンのターゲットの宣言だけを読み、ほかのターゲットだけの公開 API の破壊的な変更を「変更なし」（終了コード 0）と報告する。`--target` と、`api-diff` のすべてのターゲットの比較を足す | 不要 |
@@ -2705,10 +2705,10 @@ GE13 の後に残った最長の経路（win32-x64 の Rust テストと VS Code
 
 ## 追加チケット（2026-12-29。直接実行 `io def` と標準 OS/IO API の共有借用化：Wave 31 / A64・E40・E41）
 
-`IO<Result<T, E>>` の 2 層ネスト・遅延サンク確保・`own string` / `own [ubyte]` 伝染を解消するため、C ランタイムのパス変換スタック小バッファ化（[PM35](../_perfs/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md)）と合わせた 4 件を Wave 31（[PW31](../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md)、[GUIDE D-81](GUIDE.md#d-81-wave-31直接実行-io-def標準-osio-api-の共有借用化os-パス変換スタック小バッファ化の起票pw31pm35a64e40e41)）として起票しました。
+`IO<Result<T, E>>` の 2 層ネスト・遅延サンク確保・`own string` / `own [ubyte]` 伝染を解消するため、C ランタイムのパス変換スタック小バッファ化（[PM35](../_perfs/_completed/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md)）と合わせた 4 件を Wave 31（[PW31](../_perfs/_completed/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md)、[GUIDE D-81](GUIDE.md#d-81-wave-31直接実行-io-def標準-osio-api-の共有借用化os-パス変換スタック小バッファ化の起票pw31pm35a64e40e41)）として起票しました。
 
 | チケット | 分類 | 要旨 | 承認 |
 | --- | --- | --- | --- |
-| [A64](A64-direct-style-io-def-and-io-effect-boundaries.md) | 機能（関数宣言・エフェクト境界） | `pure def` と対称なサンク確保 0 回の直接実行 `io def` と `io (...)` 関数型・呼び出し境界検査・暗黙 `Result`/`Maybe` 期待型伝播を導入する | 要承認（D1〜D3） |
-| [E40](E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md) | 機能（標準ライブラリ・自動移行） | 標準 OS・ソケット・入出力 API を直接実行 `io def` と共有借用引数へ統一し、旧記述への `E1040` + `tsuzuri fix` 自動書き換えを追加する | 要承認（D1〜D3） |
-| [E41](E41-tooling-doc-api-diff-kg-lsp-for-io-def.md) | 機能（開発ツール連携） | `doc`・`api-diff`・`kg`・`find`・LSP・`guide`・VS Code 拡張を `io def` / `io (...)` に対応させる | 要承認（D1） |
+| [A64](_completed/A64-direct-style-io-def-and-io-effect-boundaries.md) | 機能（関数宣言・エフェクト境界） | `pure def` と対称なサンク確保 0 回の直接実行 `io def` と `io (...)` 関数型・呼び出し境界検査・暗黙 `Result`/`Maybe` 期待型伝播を導入する | 承認済み（2026-12-29） |
+| [E40](_completed/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md) | 機能（標準ライブラリ・自動移行） | 標準 OS・ソケット・入出力 API を直接実行 `io def` と共有借用引数へ統一し、旧記述への `E1040` + `tsuzuri fix` 自動書き換えを追加する | 承認済み（2026-12-29） |
+| [E41](_completed/E41-tooling-doc-api-diff-kg-lsp-for-io-def.md) | 機能（開発ツール連携） | `doc`・`api-diff`・`kg`・`find`・LSP・`guide`・VS Code 拡張を `io def` / `io (...)` に対応させる | 承認済み（2026-12-29） |

@@ -662,7 +662,7 @@ def platform_tag :: unit -> string = \() -> "unix-arm64"
 - 未知のキー（`target_os = "windows"` など）と書き方の誤り（`not()`、`os = macos` など）は `E0002`（`cfg_attribute_syntax`）、未知の値（`os = "win32"`・`os = "darwin"`、`{...}` を含む補間文字列など）は `E0002`（`unknown_cfg_target_value`）です。条件が成り立たない宣言でも、構文解析のときに報告されます。書き間違いで宣言が気づかれないまま消えることはありません。
 - `cfg`・`os`・`arch`・`family`・`all`・`any`・`not` は予約語ではなく、`@cfg(...)` の外では普通の識別子です（`let cfg = 1`）。
 
-**付けられる宣言**: `using`、`const`、`const def`、`def`（`pure def`・`export def`・`@cpu` の関数、`@literal def` を含む）、`type`、`record`、`union`、`class`、`instance`、`.tc` のビルダーの演算、すべての `extern` の宣言（`extern def`・`extern view def`・`extern "..." address def`・`extern type`・`extern class`・`extern category`・`extern protocol`・`extern interface`）、`test`、`bench` です。
+**付けられる宣言**: `using`、`const`、`const def`、`def`（`pure def`・`io def`・`export def`・`@cpu` の関数、`@literal def` を含む）、`type`、`record`、`union`、`class`、`instance`、`.tc` のビルダーの演算、すべての `extern` の宣言（`extern def`・`extern view def`・`extern "..." address def`・`extern type`・`extern class`・`extern category`・`extern protocol`・`extern interface`）、`test`、`bench` です。
 
 - `@cfg` は、ほかの属性（`@trusted`、`@link`、`@c_layout`、`@cpu`、`@no_alloc` など）と好きな順序で並べられます。ドキュメントコメントは、ほかの属性と同じく、`@cfg` を含む属性より前に書きます。`using` の前に書ける属性は `@cfg` だけです。
 - `@cfg` を付けた `def` は、本体を `=` に続けて書きます（`def f :: T = \x -> ...`）。本体を `fn f x = ...` や `let f = ...` で別に書くシグネチャには付けられません。
@@ -757,7 +757,7 @@ let d = Point.distance p
 
 #### 可視性（`private`）
 
-すべての宣言はデフォルトで公開（public）扱いとなります。非公開にしたい場合は `private def`（`private pure def`・`private const def`・`private @literal def` を含む）、`private record`、`private union`、`private type`、`private const`、`private extern def`、`private extern view def`、`private extern type`（`copy`・`local` も）と記述し、宣言したモジュールの内部からのみ参照可能とします。
+すべての宣言はデフォルトで公開（public）扱いとなります。非公開にしたい場合は `private def`（`private pure def`・`private io def`・`private const def`・`private @literal def` を含む）、`private record`、`private union`、`private type`、`private const`、`private extern def`、`private extern view def`、`private extern type`（`copy`・`local` も）と記述し、宣言したモジュールの内部からのみ参照可能とします。
 `private union` を宣言した場合、その配下のすべての case コンストラクタも自動的に private となります。
 なお、`fn`、`and`、`let` による関数の実装側は、対応する `def` シグネチャの可視性を自動的に継承するため、実装側に `private` を重ねて記述する必要はありません。
 
@@ -1079,7 +1079,7 @@ def main :: unit -> i32 = \() ->
     match TzThrower.boom (ref thrower) with
     | Ok () -> 1
     | Error e ->
-        do! IO.puts $"{ObjC.exc_name (ref e)}: {ObjC.exc_reason (ref e)}"
+        IO.puts $"{ObjC.exc_name (ref e)}: {ObjC.exc_reason (ref e)}"
         0
 ```
 
@@ -1366,6 +1366,25 @@ class の純粋なメソッドは既定実装と全 instance を検査し、inst
 標準 Char の ASCII 6 関数と Random の明示 seed の PCG 3 関数、`Random.Pcg64` の 22 関数（シード列 `seed_sequence`・`seed_sequence_spawn`、生成器、分布。OS からシードを取る `pcg64_from_os` を除く）、`RandomTensor` の生成関数（ビューへ書き込む `shuffle_axis` を除く）にも明示の純粋契約があります。
 GPU の効果検査は同じ問い合わせを共有しますが、backend 固有の制限と利用可能性の検査は省略しません。
 具体例と制限は[純粋関数](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/expressions/functions.md)にあります。
+
+### 直接実行 I/O 関数（`io def`）
+
+`io def` は、`pure def` と対称な文脈修飾子として外部入出力を直接実行する関数を宣言します（A64）。`io` は予約語ではないため、変数名・フィールド名・関数名としての `io` はそのまま使用できます。`[private] [export] io def [rec] name :: ...`、相互再帰の `and io name :: ...`（省略時は先頭宣言の修飾を継承）、型クラスの `io def method :: ...`、インスタンスの `io fn method ...`、および `@cpu`・`@no_alloc` などの属性付き宣言を受理します。`pure` と `io` を同じ関数宣言・メソッド・関数型へ同時に指定すると構文エラー `E0002`（`conflicting_function_effect_modifiers`）となります。
+
+関数型には `io (T -> U)` を記述できます。非関数型への `io (i64)` などは `E1029`（`io_on_non_function_type`）で拒否されます。関数のエフェクト水準は `pure <: 通常（無修飾） <: io` の 3 段階であり、関数値・関数参照・高階関数引数では `pure (A -> B) -> (A -> B) -> io (A -> B)` の単方向へ弱められます。逆向き（`io (A -> B)` を無修飾 `A -> B` や `pure (A -> B)` へ渡す操作、`Parallel.*` への受け渡しを含む）は型エラーまたは `E1029` で拒否されます。多段階カリー化では `pure def` と同じ段階境界を持ち、`io def f :: A -> B -> C` の部分適用 `f a` は未実行のまま `io (B -> C)` 型の値になります。
+
+`io def`・`io (...)` 関数値・`io fn` インスタンスの直接呼び出しは次の境界でのみ許可されます。
+
+- `io def`／`io fn` の本体、および期待型または推論型が `io (...)` のラムダ本体
+- エントリポイント（`pure` でない `def main` とトップレベル式）
+- `tzroutine { ... }` 本体、および I/O 許可境界から起動する `Routine.scope`／`Job.spawn` クロージャ
+- 明示的な遅延アクション構築ブロック `IO { ... }` の本体（遅延サンク内に閉じ込める境界であり、外側の通常 `def` や `pure def` からも未実行の `IO<T>` 値を構築して返せます）
+- `test`・`bench` の本体
+- RAII デストラクタ（`instance Drop<T> { fn drop ... }`）の本体（`pure def` での `Drop` 禁止は維持されます）
+
+無修飾の通常 `def`（`main` を除く）や `pure def` からこれらを直接呼び出すと `E1029`（`io_call_requires_io_def`）となります。型クラスメソッドでは、`pure def` メソッドは `io fn` インスタンスを拒否し、`io def` メソッドは `pure fn`・`fn`・`io fn` を受理し、無修飾 `def` メソッドも `io fn` インスタンスを受理します。無修飾 `def` メソッドを使うジェネリック関数は、通常インスタンスで具体化されると通常関数のまま保たれ、`io fn` インスタンスで具体化された場合のみ非 `io` 呼び出し元から `E1029` で拒否されます（`io fn` インスタンスを非 `io` の `dyn` 型へ消去する変換も `E1029` で拒否されます）。`io def` の実行時表現と ABI は通常の `def` と同一であり、`IO<T>` のサンク確保を行わず、`ref`・`ref mut`・`Drop` 引数・`@no_alloc`・末尾呼び出しとそのまま併用できます。
+
+開発ツール（`tsuzuri doc`・`tsuzuri lsp`・`tsuzuri kg`・`tsuzuri find`・`tsuzuri api-diff`・`tsuzuri guide`・VS Code 拡張）は `io def`・`io fn`・`io (A -> B)` を `pure def` と同等に扱います（E41）。`tsuzuri api-diff` では `pure <: 通常 <: io` に従い、公開関数のエフェクト拡大（`pure def` → `def` → `io def`）・コールバック引数の厳格化（`io (A -> B)` → `(A -> B)` → `pure (A -> B)`）・戻り値関数型の拡大（`pure (A -> B)` → `(A -> B)` → `io (A -> B)`）を非互換、逆向きを互換として報告します。`tsuzuri find` は `io (...)` クエリを `pure <: 通常 <: io` の変性規則で検索します。
 
 ### 匿名関数と捕捉
 
@@ -1985,7 +2004,7 @@ describe first                      // "int 42"
 ```
 
 匿名共用体 `(T1 | ... | Tn)` は、宣言を持たず、要素の型そのものがケースを表す直和型です（A24、D-62。F# の提案 FS-1092 に当たります）。型の構文は `type-primary = ... | "(" type { "|" type }+ ")"` で、括弧は省略できず、要素は 2 個以上です。各要素は型全体（`type_expr`）なので、`->` と `*` は `|` より強く結び付きます（`(i64 -> i64 | string)` は `((i64 -> i64) | string)`）。要素の間の `||` は `E0002`（`anonymous_union_double_bar`）、構文の入れ子の上限を超える要素の数は `E0002`（`too_many_anonymous_union_members`）です。
-型の解決では、各要素を解決し（型別名は展開済み）、要素が匿名共用体ならその要素で置き換えてフラット化します。平坦化の後の要素が 32 個を超えれば `E1017`（`anonymous_union_member_limit`）、`Type::Error` を含めば結果も `Type::Error`、要素の型に書いた借用（`ref T`・`dyn C {r}`。タプル・配列・リストと共用体の型引数の中、型別名の引数を含む。関数型の引数と結果は含まない）は `E1013`（`anonymous_union_borrowed_member`。名前付きの union のペイロードと同じ `contains_reference` で、レコードは中を見ないので借用を持つレコード（`View`、`Box<ref string>`）は要素にでき、型引数の具体化で入る共有借用も要素に入り、借用検査がその借用を追う。排他借用は具体化した型の検査で `union_payload_exclusive_borrow`）、型変数そのものか頭が型変数の要素は `E1041`（`anonymous_union_type_variable`）です。続けて要素を正準順序に並べ、順序を決められない組（型引数によっては同じ型になる `Maybe<'a>` と `Maybe<i64>`、`(i64 -> 'r)` と `(i64 -> i64 -> i64)`。関数型が純粋かどうかだけが違う `(i64 -> i64)` と `pure (i64 -> i64)`）は `E1041`（`anonymous_union_indistinct_members`）、等しい組（型別名を経た `(Meters | f64)` を含む）は `E1041`（`anonymous_union_duplicate_member`）です。
+型の解決では、各要素を解決し（型別名は展開済み）、要素が匿名共用体ならその要素で置き換えてフラット化します。平坦化の後の要素が 32 個を超えれば `E1017`（`anonymous_union_member_limit`）、`Type::Error` を含めば結果も `Type::Error`、要素の型に書いた借用（`ref T`・`dyn C {r}`。タプル・配列・リストと共用体の型引数の中、型別名の引数を含む。関数型の引数と結果は含まない）は `E1013`（`anonymous_union_borrowed_member`。名前付きの union のペイロードと同じ `contains_reference` で、レコードは中を見ないので借用を持つレコード（`View`、`Box<ref string>`）は要素にでき、型引数の具体化で入る共有借用も要素に入り、借用検査がその借用を追う。排他借用は具体化した型の検査で `union_payload_exclusive_borrow`）、型変数そのものか頭が型変数の要素は `E1041`（`anonymous_union_type_variable`）です。続けて要素を正準順序に並べ、順序を決められない組（型引数によっては同じ型になる `Maybe<'a>` と `Maybe<i64>`、`(i64 -> 'r)` と `(i64 -> i64 -> i64)`。関数型のエフェクト水準（`pure`・無修飾・`io`）だけが違う `(i64 -> i64)` と `pure (i64 -> i64)` や `io (i64 -> i64)`）は `E1041`（`anonymous_union_indistinct_members`）、等しい組（型別名を経た `(Meters | f64)` を含む）は `E1041`（`anonymous_union_duplicate_member`）です。
 正準順序は、まず型の種類の順位（整数 < 2 進浮動小数点 < 10 進浮動小数点 < SIMD < `bool` < `unit` < `char` < `utf8char` < `string` < `utf8string` < レコード < 共用体 < 配列 < スライス < 固定長配列 < 長さ < リスト < `Vec` < タプル < `Once` < ハンドル < 関数 < 参照 < `dyn` < `Rc`／`Arc` < C の関数ポインタ（`FnPtr`） < 固定小数点数（`fix64<S>`・`fix128<S>`） < 有理数（`r64`・`r128`））で比べ、同じ種類どうしは中身で比べます。整数は `(ビット幅, 符号の有無)` の順（`i8u` < `i8` < `i16u` < ...）、レコードと共用体は宣言の修飾名の文字列順、次に型引数、配列・リスト・`Vec` は要素、タプルは要素数と要素、関数型は、純粋かどうかを除き、カリー化をフラット化した引数（純粋な関数型も、純粋でない関数型を返すなら、その引数を続けて読む。結果が純粋な関数型なら列はそこで終わる）を先頭から順に、次に引数の少ないほうを先に、最後に結果で比べ、引数の規約は比べません。純粋かどうかは順序のキーにしません: 純粋かどうかが違い、ほかの位置でも違う 2 つの型は、どちらの違いが先にあっても、ほかの位置の違いで並べます（`((pure (i64 -> i64) * i64) | ((i64 -> i64) * string))` は 2 番目の要素で決まる。純粋かどうかを先頭のキーにすると、3 つの要素の順序が循環しうる）。引数の数を先に比べないのは、関数型の結果が型変数のとき、型引数が関数型になると引数が増えるためです: `((i64 -> 'r) | (string -> i64))` は先頭の引数で決まり、`'r` が何でも順序は変わりません。そこまでの引数が同じで、結果が型変数（または推論変数・型構築子の適用）の短いほうは、長いほうと「決められない組」です。純粋な関数の値は純粋でない関数型の値としても使えるので、純粋かどうかだけが違う組（要素の中の関数型だけが違う組を含む）も「決められない組」です。純粋な関数型どうしで、カリー化の形だけが違う組（`pure (i64 -> (i64 -> i64))` と `pure (i64 -> i64 -> i64)`。別の型だが表示が同じ）も同じです。決まった順序と要素の区別は、型引数をどう置き換えても変わりません。型の内部の番号ではなく修飾名で比べるので、モジュールを足しても順序は変わりません。そのため `(A | B)` と `(B | A)`、`(A | (B | C))` と `((A | B) | C)` はどこで書いても同じ型で、表示（`Type::display`）もタグの番号もこの順です。
 
 期待される型が匿名共用体 `U` の位置で、式の型が `U` の要素のどれか 1 つ `M` に決まるとき、式の値を `M` のケースとしてラップします（注入。型付き IR は `Some x` と同じ構築）。暗黙の変換をしない規則の、D-62 で定めた唯一の例外で、値は変えずにタグだけを付けます。期待される型を下へ渡す式（`if`・`match`・ブロック・`select`・`@checked`）は、アームごとに注入します。型付きホール `?` はラップせずに `U` を期待される型として報告します。接尾辞のない整数のリテラルは整数の要素、なければ `bigint` の要素、なければ浮動小数点の要素の組から、接尾辞のない浮動小数点のリテラルは浮動小数点の要素から選び、組に 2 つ以上あれば既定の型を選ばず `E1041`（`anonymous_union_ambiguous_literal`）です。ラムダは関数型の要素、`Dyn.of x` は `dyn` 型の要素、配列・リストのリテラルは配列・リストの要素、タプルのリテラルは同じ長さのタプルの要素がちょうど 1 つならそれを期待される型にして検査します。配列のリテラルは、配列か固定長配列の要素が 2 つ以上あれば、動的配列の要素と、長さがリテラルの要素数と同じ固定長配列の要素のうち、要素の型が合いうるものを数えます: 形（長さ）で 1 つに決まればそれを期待される型にし、そうでなければ期待される型なしで検査してから数え、固定長配列の要素 1 つだけならその固定長配列の値にし、固定長配列の要素とほかの要素の両方が合えば既定の型を選ばず `E1041`（`anonymous_union_ambiguous_member`、`this array literal could be [i64] or [i64; 3] in ([i64] | [i64; 3])`）です。値の中の配列のリテラルも既定の型を選びません: 期待される型なしで検査した値が配列のリテラルを含み、リテラルを固定長配列として読めば別の要素にも合うとき（リテラルの中のリテラルとタプルの要素は長さと要素を比べ、それ以外の形の値は、値の型の動的配列を要素の固定長配列と合いうるものとして数える）は同じ `E1041` です（`this value, which holds an array literal, could be Maybe<[i64]> or Maybe<[i64; 2]> in ...`）。それ以外の式は期待される型なしで検査し、得た型が匿名共用体ならラップせず、要素の数が `U` より少なければ拡大し（下の「拡大」）、多ければ `E1003`（`anonymous_union_not_subset`）、同じなら `U` と単一化し、数のリテラルでない未定の推論変数なら `U` と単一化し、参照 `ref T` なら `T` で、それ以外はその型で、合いうる要素を数えます（推論変数はどの型とも合いうるが、値の型に 2 回以上現れる推論変数は、1 つの要素と比べる間どこでも同じ型で、`(Maybe<?a> * Maybe<?a>)` は `(Maybe<i64> * Maybe<i64>)` に合い `(Maybe<i64> * Maybe<string>)` に合わない。ただし比較の中で推論変数の表す型が `E1017` の上限を超えて大きく・深くなるか、それを辿る手数が上限を超えれば、その先の推論変数は再びどの型とも合いうる。数のリテラルの推論変数は、そのリテラルが求めるクラス `Integer`・`SignedInteger`・`Float` のインスタンスを持つ型とだけ合うので、整数のリテラルは浮動小数点や `BigInt` の要素に、浮動小数点のリテラルは整数の要素に合わない。関数型は、単一化と同じく純粋かどうかと共通の引数を比べてから残りを比べるので、結果が推論変数の `string -> ?r` は `string -> i64 -> i64` とも合いうる。値そのものの関数型だけは、関数型を注釈した位置と同じく純粋かどうかを調整して比べる。数え方は、その要素を注釈した位置が受け入れる要素を落とさない）。1 つならラップし、2 個以上なら `E1041`（`anonymous_union_ambiguous_member`。数のリテラルの型が決まっていなければ `this value could be (i32 * i32) or (i64 * i64) in ...` と、型を示さない）です。0 個のとき、関数の値は、借用する引数（`ref T`）と値で受け取る引数（`T`）の違いを埋めるアダプター（関数型を注釈した位置と同じもの）を通して数え直し、1 つならその要素にします（`def len :: string -> i64` を `((string -> i64) | i64)` へ渡せる）。それでも 0 個なら `E1003`（`anonymous_union_not_member`、`expected (i64 | string), found bool; bool is not a member of the anonymous union`。値が型の決まっていない数のリテラルを含めば、help が接尾辞か注釈を案内する）です。引数の位置では、期待される型が `U` でも `ref U`（読み取りの引数）でも同じ判定で `U` の値を作り、一時値として借用します。パイプの左辺も同じです。並んだ式（配列・リストの要素、`if` のブランチ、`match` のアーム）は前の式の型を次の式の期待される型にするので、期待される型のない位置では `[a, 2]`（`a` が匿名共用体）の `2` はラップされ、`[3, a]` は `E1003` です。共用体の構築子は匿名共用体を期待される型として受け取らず（「それ以外の式」）、その引数は期待される型なしで検査します（`let v: (Maybe<[|i64|]> | string) = Some [||]` は `E1004`）。
@@ -2044,7 +2063,7 @@ describe first                      // "int 42"
 
 ```text
 def main :: Array<string> -> i32 = \args ->
-    do! IO.puts ("arguments: " + str args.length)
+    IO.puts ("arguments: " + str args.length)
     0
 ```
 
@@ -2084,22 +2103,22 @@ def main :: Array<string> -> i32 = \args ->
 
 ## IO と標準入出力
 
-`IO<T>` は、外部世界に対する副作用を伴う入出力処理を表現するためのオペークな遅延アクション型です。`IO.pure`、`IO.bind`、`IO.map` をはじめとする標準的な操作を提供し、通常の `.tc` コンピュテーション式ビルダーを通じて直感的に合成できます。アクションを合成、生成、または破棄するだけの段階では、実際の I/O 処理は一切実行されません。
-内部的には所有権を持つ通常の `unit -> T` クロージャ関数値として表現されています。内部表現や低水準の組み込み関数は標準ライブラリの IO モジュールからのみ参照可能であり、ユーザーコードに対して生のアクションを実行する `IO.run` のような関数が公開されることはありません。
-既存の `Debug` 出力や `extern` 関数の副作用は言語互換性のために維持されています。`IO` 型は標準入出力および標準 OS API（[OS API](#os-api) 参照）を安全に取り扱うための言語境界であり、プログラム全体の数学的純粋性を保証する完全なエフェクトシステム（effect system）ではありません。
-個別の関数に副作用がないことを表明・検査する場合は[純粋関数](#純粋関数pure-def)を使います。
+`IO<T>` は、外部世界に対する副作用を伴う入出力処理をファーストクラスの値として表現するためのオペークな遅延アクション型です。`IO.pure`、`IO.bind`、`IO.map` をはじめとする標準的な操作を提供し、通常の `.tc` コンピュテーション式ビルダーを通じて合成できます。アクションを合成、生成、または破棄するだけの段階では、実際の I/O 処理は実行されません。
+内部的には `io (unit -> T)` のクロージャ関数値として表現されています。内部表現や低水準の組み込み関数は標準ライブラリの IO モジュールからのみ参照可能であり、ユーザーコードに対して生のアクションを実行する `IO.run` のような関数は公開されません。
+一方、標準入出力（`IO.gets`・`IO.print`・`IO.puts`・`IO.eprint`・`IO.eputs` および `try_*` 版）と標準 OS・ネットワーク API は直接実行の `io def` 関数として提供され、`io def`、`def main`、`tzroutine`、`IO { ... }` ブロック、`test`、`bench` のような I/O 境界の内側でサンク確保なしに直接呼び出せます（非 `io` 関数からの直接呼び出しは `E1029` `io_call_requires_io_def` です）。
+既存の `Debug` 出力や `extern` 関数の副作用は言語互換性のために維持されています。個別の関数に副作用がないことを表明・検査する場合は[純粋関数](#純粋関数pure-def)を使います。
 
 ```text
 IO {
-    do! IO.print "Name: "
-    let! line = IO.gets ()
-    do! IO.puts (Maybe.or "world" line)
+    IO.print "Name: "
+    let line = IO.gets ()
+    IO.puts (Maybe.or "world" line)
 }
 ```
 
-`IO.gets : unit -> IO<Maybe<string>>` は標準入力（stdin）からの 1 行読み込みを担当し、`IO.print` および `IO.puts` は標準出力（stdout、改行なし／末尾 LF 付き）、`IO.eprint` および `IO.eputs` は標準エラー出力（stderr、改行なし／末尾 LF 付き）への出力を担当します。これら 5 つの操作にはそれぞれ失敗を値で返す `try_` 版（`IO.try_gets`、`IO.try_print`、`IO.try_puts`、`IO.try_eprint`、`IO.try_eputs`）があります。
-以前の名前（E17 の `readln`・`write`・`writeln`・`write_err`・`write_errln` と `try_` 版、および E17 以前の `read_line`・`write_line`・`write_error`・`write_error_line` と `try_` 版の計 18 個）は `E1040`（kind `renamed_io_function`）となり、`tsuzuri fix` が関数名だけを今の名前へ 1 ラウンドで確実に書き換えます（E17・KS06。[診断](#診断)の `E1040`）。
-出力関数のシグネチャは `(Display<'a>, Capture<'a>) => 'a -> IO<unit>` であり、実際の文字列表現の生成処理もアクションの実行時に初めて評価されます。`try_` プレフィックスを持つ各 API は、実行結果を `Result<..., IO.Error>` 型で安全に返却します。
+`IO.gets :: own unit -> Maybe<string>`（`io def`）は標準入力（stdin）からの 1 行読み込みを担当し、`IO.print` および `IO.puts` は標準出力（stdout、改行なし／末尾 LF 付き）、`IO.eprint` および `IO.eputs` は標準エラー出力（stderr、改行なし／末尾 LF 付き）への出力を担当します。これら 5 つの操作にはそれぞれ失敗を値で返す `try_` 版（`IO.try_gets`、`IO.try_print`、`IO.try_puts`、`IO.try_eprint`、`IO.try_eputs`）があります。
+以前の名前（E17 の `readln`・`write`・`writeln`・`write_err`・`write_errln` と `try_` 版、および E17 以前の `read_line`・`write_line`・`write_error`・`write_error_line` と `try_` 版の計 18 個）は `E1040`（kind `renamed_io_function`）となり、`tsuzuri fix` が関数名だけを今の名前へ 1 ラウンドで確実に書き換えます（E17・KS06。[診断](#診断)の `E1040`）。また、直接実行の `io def` 呼び出しに対する旧来の `do! IO.puts x` や非ビルダー文脈での `let! r = File.reads p` も `E1040`（kind `migrated_direct_io_call`）となり、`tsuzuri fix` で 1 ラウンドで書き換えられます（E40）。
+出力関数のシグネチャは `io def ... :: Display<'a> => 'a -> unit`（共有借用受け、`Capture<'a>` 不要）であり、非 `Copy` の文字列・配列・`Drop` 実装型でも所有権をムーブ消費せずにそのまま出力できます。`try_` プレフィックスを持つ各 API は、実行結果を `Result<..., IO.Error>` 型で安全に返却します。
 エラー型 `IO.Error` のバリアントには `ReadFailed`、`WriteFailed`、`InvalidEncoding`、`Unavailable` が用意されています（通常版の API はこれらのエラー発生時に安全にトラップします）。標準ハンドルを持たずに起動されたプロセス（Windows の GUI サブシステムの実行ファイルを Explorer や `Start-Process` から起動したとき、または POSIX で標準ファイルディスクリプタ 0〜2 が閉じているとき）では、`try_` 版の API は `IO.Unavailable` を返し、`try_` の付かない API はトラップします（Windows では終了コード `0xC000001D`。Windows で標準エラーのハンドルが無いときは、`--trap-info` の報告と `Debug.print`・`Debug.trace` は `OutputDebugStringW` へ送られます）。標準入力の終端（EOF）に達した場合は `None` を返し、空行を読み込んだ場合は `Some ""` を返し、末尾に改行のない最終行を読み込んだ場合も `Some` として安全に返します。
 入力データからは LF および CRLF 改行が自動的に除去され、UTF-8 から内部の `string`（UTF-16）へと厳密にデコードされます。出力は常に UTF-8 バイト列として書き出され、行出力版の API（`puts`、`eputs` とそれらの `try_` 版）のみ末尾に LF 改行を付加します。孤立サロゲートを含む文字列の出力はエラーとなり、途中に NUL 文字を含む文字列データも欠落することなく完全に保持されます。
 ネイティブ環境では標準 C ライブラリ（stdio）のバッファリングと逐次処理を活用し、出力操作ごとに出力バッファを確実にフラッシュ（flush）します。書き込みの途中で I/O エラーが発生した場合であっても、すでに出力されたデータが取り消されることはありません。なお、システムメモリ枯渇、ABI 違反、OS レベルの致命的シグナルは回復可能な `Result` の対象外であり、直ちにトラップまたはプロセス停止となります。したがって、`IO.*` の書き込み（`IO.try_puts` などの `try_` 系を含む）は、POSIX で `SIGPIPE` が既定の設定のままのとき、読み手が閉じたパイプへ書き込むと `IO.WriteFailed` を返さずに `SIGPIPE` でプロセスを終了します。壊れたパイプから `Result.Error`（`EPIPE`）として回復したい場合は、`File.write_slice (File.stdout ())` など `File` の書き込み API を使用してください。
@@ -2108,13 +2127,14 @@ IO {
 `IO` 型の値も通常の `Capture`、`Copy`、および借用追跡の規則に完全に従い、継続の境界を越えて外側の可変状態や排他借用を持ち出したりすることはできません。
 ドライバーの `run` サブコマンドは標準入力・標準出力を透過的に継承し、通常モードにおける標準エラー出力もリアルタイムで転送します（JSON 診断モードの場合にのみ標準エラー出力をプロセス終了まで内部保持します）。
 
-戻り値の型が判明しており、かつその型にコンピュテーション式ビルダーが関連付けられていない関数本体（例えば `def main :: unit -> i32` の本体の `i32` など）では、IO の `let!` や `do!` 構文をその場で直ちに順次実行する直接形式（direct style）が適用されます。また、`Maybe` や `Result` など `IO` 以外のビルダーの型を返す関数でも、値位置ではない制御文（ループ本体など）の中に書いた `do! IO...` はその場で直接実行されます（GD38 D2 / D-75）。
+戻り値の型が判明しており、かつその型にコンピュテーション式ビルダーが関連付けられていない関数本体（例えば `def main :: unit -> i32` の本体の `i32` や、`io def greet :: string -> unit` の本体の `unit` など）では、IO の `let!` や `do!` 構文をその場で直ちに順次実行する直接形式（direct style）が適用されます。また、`Maybe` や `Result` など `IO` 以外のビルダーの型を返す関数（`io def` を含む）でも、値位置ではない制御文（ループ本体など）の中に書いた `do! IO...` はその場で直接実行されます（GD38 D2 / D-75）。
+外部入出力を遅延させず直接実行しつつ、呼び出し元に I/O 境界を静的に強制したい場合は[直接実行 I/O 関数（`io def`）](#直接実行-io-関数io-def)を使用します。`io def` 呼び出しを未実行の値として返したり合成したりしたい箇所だけを `IO { ... }` で囲むことで、遅延サンクの確保を必要な箇所だけに限定できます。
 `try` ブロックの本体、例外ハンドラ、`finally` 節の内部、および IO 束縛の直後に通常の結果式を配置したトップレベルコードにおいても同様の直接実行が行われます（直接実行が許可されているのは IO 関連の束縛のみです）。
-なお、`do! a |> f` という記述は、まず `a` を束縛・実行した後にその結果値を関数 `f` へとパイプ渡しする構文として解釈されます（例: `do! IO.puts "x" |> ignore`）。
+なお、`do! a |> f` という記述は、まず `a` を束縛・実行した後にその結果値を関数 `f` へとパイプ渡しする構文として解釈されます（例: `do! IO.pure 1 |> ignore`）。
 
 ```text
 def main :: unit -> i32 = \() ->
-    do! IO.puts "hello"
+    IO.puts "hello"
     0
 ```
 
@@ -2133,9 +2153,9 @@ API と詳しい利用例は [IO リファレンス](https://github.com/tatsuya-
 <!-- rule: TSK-023 --> <!-- rule: TSK-025 -->
 
 標準の OS API は std の `File`・`Dir`・`Path`・`Env`・`Time`・`Random`・`Os`・`Process` です。インポートや設定は不要で、他の std と同じく `File.reads` のように修飾して呼びます。
-OS のリソースにアクセスする操作は、すべて遅延評価される `IO<Result<T, Os.Error>>` アクションとして表現されます。アクションを生成・合成・破棄するだけの段階では OS のシステムコールは発行されず、実際にアクションが実行された回数だけ OS API が呼び出されます。
-`Path` モジュールのパス文字列操作関数および `Random.Pcg`・`Random.Pcg64`（シードを明示する生成器と分布）は純粋計算であり、`IO` を返しません。またシステム時刻や OS 提供の暗号論的乱数も `IO` アクションの内部でのみ読み取ることが可能なため、グローバルな乱数シードや暗黙の隠蔽された乱数源は存在しません。
-OS の呼び出しは、`IO` アクションを実行したとき（エントリーポイントの IO と、tzroutine の本体の `let!`・`do!`）にだけ行われます（任意の場所でアクションを実行する `IO.run` は提供されません）。OS API を使用しないプログラムにおいては、生成される LLVM IR、ランタイムコード、およびリンク構成に何ら不要なオーバーヘッドは生じません。
+OS のリソースにアクセスする操作はすべて直接実行の `io def ... -> Result<T, Os.Error>` として統一されており、パス・環境変数名・プロセス引数・書き込みデータなどの読み取り専用引数は共有借用（`string`・`[ubyte]`・`[string]`）で受け取ります。未実行の遅延アクションとして扱いたい場合のみ `IO { return File.read_all path }` のように `IO { ... }` ブロックで包みます。
+`Path` モジュールのパス文字列操作関数および `Random.Pcg`・`Random.Pcg64`（シードを明示する生成器と分布）は純粋計算（`pure def`）であり、`io` 境界を要求しません。またシステム時刻や OS 提供の暗号論的乱数は `io def` であり、非 `io` 関数からは直接呼べないため、グローバルな乱数シードや暗黙の隠蔽された乱数源は存在しません。
+OS API を使用しないプログラムにおいては、生成される LLVM IR、ランタイムコード、およびリンク構成に不要なオーバーヘッドは生じません。
 
 | モジュール | 主な提供機能 |
 |---|---|
@@ -2150,11 +2170,11 @@ OS の呼び出しは、`IO` アクションを実行したとき（エントリ
 
 ```text
 def main :: unit -> i32 = \() ->
-    let! written = File.writes "note.txt" "hello\n"
-    let! text = File.reads "note.txt"
-    let! missing = File.reads "missing.txt"
-    do! IO.print (Result.get text)
-    do! IO.puts (match missing with
+    let written = File.writes "note.txt" "hello\n"
+    let text = File.reads "note.txt"
+    let missing = File.reads "missing.txt"
+    IO.print (Result.get text)
+    IO.puts (match missing with
         | Result.Ok _ -> "found"
         | Result.Error error -> Os.message (ref error))
     match written with
@@ -2233,15 +2253,15 @@ Tsuzuri はパス文字列の正規化やシンボリックリンクの完全解
 
 ```text
 def main :: unit -> i32 = \() ->
-    let! outcome = File.with_open "data.txt" File.Write (\handle -> File.write handle [104, 105])
-    let! text = File.reads "data.txt"
-    do! IO.puts (match (outcome, text) with
+    let outcome = File.with_open "data.txt" File.Write (\handle -> File.write handle [104, 105])
+    let text = File.reads "data.txt"
+    IO.puts (match (outcome, text) with
         | (Result.Ok (Result.Ok _), Result.Ok content) -> content
         | _ -> "failed")
     0
 ```
 
-`File.with_open path mode body` は、ファイルを安全に開いて `body handle` コールバックを実行し、`body` 内部でエラーが発生した場合や早期リターンした場合であっても、確実にファイルをクローズしてから `Result<'a, Os.Error>` を返却します。戻り値は `body` の実行結果であり、クローズ処理自体の失敗のみが外側の `Error` となります（上記サンプルの `outcome` は `Result<Result<unit, Os.Error>, Os.Error>` 型となります）。
+`File.with_open path mode body`（`io def with_open :: string -> own Mode -> io (Handle -> 'a) -> Result<'a, Os.Error>`）は、ファイルを安全に開いて `body handle` コールバックを同期実行し、`body` 内部でエラーが発生した場合や早期リターンした場合であっても、確実にファイルをクローズしてから `Result<'a, Os.Error>` を返却します。コールバックはスコープ内で同期実行されるため `Capture<'a>` を要求せず、外側のローカル借用もそのまま参照できます。戻り値は `body` の実行結果であり、クローズ処理自体の失敗のみが外側の `Error` となります（上記サンプルの `outcome` は `Result<Result<unit, Os.Error>, Os.Error>` 型となります）。
 `File.close` は、操作の成否にかかわらず指定されたハンドルを確実に無効化します。クローズ済みのハンドルに対する再アクセスや二重クローズは `InvalidInput` エラーとして安全に検知され、未定義動作や別のファイルディスクリプタへの誤アクセスを引き起こすことはありません。クローズし忘れたハンドルは、プロセス終了時に OS によって安全に解放されます。
 別の tzroutine が読み書きを実行中のハンドルに対して `File.close` を呼び出した場合（使用途中のクローズ、G79・G82・G97）、`File.close` はハンドルを即座に無効化し、実行中の読み書きは開始時点のファイルに対して完了します。無効化の後に開始した操作は `InvalidInput` を返します。OS のファイルディスクリプタ（Windows ではファイルハンドル）は実行中の最後の操作が終了するまで閉じられず、それまで番号が再利用されないため、並行してオープンされた別のファイルへ読み書きが到達することはありません。通常ファイル（POSIX はオープン時の `fstat` が `S_ISREG`、Windows は `GetFileType` が `FILE_TYPE_DISK` と判定したもの）の `File.close` は、実行中の読み書きの終了を待ってからディスクリプタを閉じ、OS のクローズの結果を返します。`File.close` が戻った時点でディスクリプタは閉じているので、直後に同じファイルを排他的に開く操作などが、閉じ残りのディスクリプタで失敗することはありません。ただし、OS が通常ファイルに分類する特殊ファイル（Linux の `/proc/kmsg` や tracefs の `trace_pipe` など）や応答しないネットワーク共有・FUSE 上のファイルで実行中の読み書きが終了しない場合、別スレッドまたは別 tzroutine からの `File.close` もその読み書きが終了するまで待機し続け、戻りません（G97）。また、そのファイルを送信中の `Net.send_file` は、呼び出しの間、ファイルへの独自の参照（Windows は `ReOpenFile` で開いた別のハンドル、POSIX は複製したディスクリプタ）を保持し、`File.close` はその送信の終了を待ちません。送信が終わるまで、Windows の排他オープンは共有違反で失敗します。待機中の tzroutine は P を手放すので、P が 1 個でも実行中の読み書きは進行します。通常ファイル以外（パイプ、FIFO、端末、デバイス）は、読み取りが終了しない場合があるため、`File.close` は待たずに `Result.Ok` を返し、ディスクリプタは実行中の最後の操作が終了した時点で閉じられます。この場合に限り、OS のクローズのエラーは報告先が存在しないため破棄されます。`File.close` は実行中の読み取り（パイプなどのブロックする読み取りを含む）を中断しません。
 `File.Handle` は内部に `i64` の整数値を保持するオペークな Copy 値であり（ユーザーコードによる手動構築や内部フィールドへの直接アクセスは `E1022`）、ランタイム内部の世代管理テーブルのエントリを安全に参照します。同一ファイルを複数回オープンすることも可能であり、各ハンドルは完全に独立して管理されます。
@@ -2260,7 +2280,7 @@ def main :: unit -> i32 = \() ->
   `Random.pcg64_next_u64` は `(i64u * Pcg64)`、`Random.pcg64_next_f64` は 1 回の出力の上位 53 bit に $2^{-53}$ を掛けた `[0.0, 1.0)` の `f64`、`Random.pcg64_next_i64_range low high` は半開区間 `[low, high)` の整数を返します（積と棄却による Lemire の方法で、剰余の偏りがありません。`low >= high` はトラップ。幅は $2^{64} - 1$ まで取れます）。
   `Random.seed_sequence [a, b, ...]` は任意個の `i64u` からシードの材料 `Random.SeedSequence` を作り、`Random.pcg64_from_seed (ref sequence)` がそこから生成器を作ります。`pcg64 seed` は `pcg64_from_seed (seed_sequence [seed])` と同じです。`Random.seed_sequence_spawn count sequence` は `count` 個の子と、次に分岐するための親の組 `([SeedSequence] * SeedSequence)` を返します。子どうし、子と親、孫は互いに別のストリームになるので、並列に走るタスクへ 1 つずつ渡せます（負の `count` はトラップ）。
   シードの混合方式は NumPy の `SeedSequence`、生成器の初期化は NumPy の `PCG64` と同じ算法です。そのため `pcg64_next_u64` と `pcg64_next_f64` の列は、同じシードの `numpy.random.PCG64(seed).random_raw()` と `Generator.random()` に一致します。分布の標本は NumPy の `Generator` と一致しません（算法が違います）。
-  `Random.pcg64_from_os ()` は OS の乱数 32 バイト（`Random.bytes`）をシードにする `IO<Result<Pcg64, Os.Error>>` で、`Pcg64` の関数のうち `random` の権限と OS API を要るのはこれだけです。
+  `Random.pcg64_from_os ()` は OS の乱数 32 バイト（`Random.bytes`）をシードにする `io def pcg64_from_os :: own unit -> Result<Pcg64, Os.Error>` で、`Pcg64` の関数のうち `random` の権限と OS API を要するのはこれだけです。
 - `Random.Pcg64` の分布は次の 15 個です。連続分布は `(f64 * Pcg64)`、`pcg64_bernoulli` は `(bool * Pcg64)`、ほかの離散分布は `(i64 * Pcg64)` を返します。
 
   | 関数 | 分布と算法 |
@@ -2314,17 +2334,17 @@ Windows のネイティブビルド（x64・Arm64、MSVC と MinGW、`--target n
 
 ### ネットワーク（Net）
 
-標準モジュール `Net` は、TCP と UDP のソケット、IP アドレスの解析と表示、名前解決を提供します。opt-in の標準モジュールで、ソースが `Net` という名前を書いたときだけ読み込まれます（書かないプログラムの型検査・生成 IR・import は変わりません）。利用者の `Net.tz` は `E1011` です。ソケット操作は原則として遅延評価される `IO<Result<T, Os.Error>>` ですが、呼び出し元のスライスを借用するバッファ再利用送受信（`read_into`・`write_slice`）は、排他借用が未実行の `IO` サンクへ脱出することを防ぎヒープ確保をゼロにするため、直接 `Result<T, Os.Error>` を返します（ファイルを送信する `send_file` も、ヒープ確保をゼロにするため同じ形です）。TLS と HTTP は std に含めません（言語から独立した外部パッケージの対象です）。通信は暗号化されず、受信したデータも送信元のアドレスも認証されません。
+標準モジュール `Net` は、TCP と UDP のソケット、IP アドレスの解析と表示、名前解決を提供します。opt-in の標準モジュールで、ソースが `Net` という名前を書いたときだけ読み込まれます（書かないプログラムの型検査・生成 IR・import は変わりません）。利用者の `Net.tz` は `E1011` です。ソケット操作はすべて直接実行の `io def ... -> Result<T, Os.Error>` として統一されており、ホスト名・Unix ソケットパス・送信バイト列などの読み取り専用引数は共有借用で受け取ります。TLS と HTTP は std に含めません（言語から独立した外部パッケージの対象です）。通信は暗号化されず、受信したデータも送信元のアドレスも認証されません。
 
 | 区分 | API |
 |---|---|
 | アドレス（純粋） | `parse_address :: ref string -> Maybe<Address>`、`parse_ip :: i64 -> ref string -> Maybe<Address>`、`address_text`／`ip_text :: Address -> string`、`port :: Address -> i64`、`is_ipv6 :: Address -> bool` |
-| 名前解決 | `resolve :: string -> i64 -> IO<Result<[Address], Os.Error>>` |
-| TCP クライアント | `connect :: Address -> Maybe<i64> -> IO<Result<TcpStream, Os.Error>>`、`connect_ctx :: Address -> ref Context -> Result<TcpStream, Os.Error>`、`read :: TcpStream -> i64 -> Maybe<i64> -> IO<Result<[ubyte], Os.Error>>`、`read_ctx :: TcpStream -> i64 -> ref Context -> Result<[ubyte], Os.Error>`、`read_into :: TcpStream -> ref mut [ubyte..] -> Maybe<i64> -> Result<i64, Os.Error>`、`read_into_ctx :: TcpStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error>`、`write :: TcpStream -> [ubyte] -> Maybe<i64> -> IO<Result<unit, Os.Error>>`、`write_ctx :: TcpStream -> [ubyte] -> ref Context -> Result<unit, Os.Error>`、`write_slice :: TcpStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error>`、`write_slice_ctx :: TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error>`、`write_vectored :: TcpStream -> ref [ref [ubyte]] -> Maybe<i64> -> Result<unit, Os.Error>`、`write_vectored_ctx :: TcpStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error>`、`send_file :: TcpStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error>`、`set_nodelay :: TcpStream -> bool -> IO<Result<unit, Os.Error>>`、`nodelay :: TcpStream -> IO<Result<bool, Os.Error>>`、`set_keepalive :: TcpStream -> Maybe<i64> -> IO<Result<unit, Os.Error>>`、`shutdown`、`close`、`stream_local_addr`、`peer_addr` |
-| TCP サーバー | `ListenOptions { backlog: i64, reuse_port: bool }`、`default_listen_options :: ListenOptions`、`bind :: Address -> IO<Result<TcpListener, Os.Error>>`、`bind_with :: ListenOptions -> Address -> IO<Result<TcpListener, Os.Error>>`、`accept :: TcpListener -> Maybe<i64> -> IO<Result<TcpStream, Os.Error>>`、`accept_ctx :: TcpListener -> ref Context -> Result<TcpStream, Os.Error>`、`local_addr`、`close_listener` |
-| Unix ドメイン | `UnixStream`、`UnixListener`、`connect_unix :: string -> Maybe<i64> -> IO<Result<UnixStream, Os.Error>>`、`connect_unix_ctx :: ref string -> ref Context -> Result<UnixStream, Os.Error>`、`bind_unix :: string -> IO<Result<UnixListener, Os.Error>>`、`bind_unix_with :: i64 -> string -> IO<Result<UnixListener, Os.Error>>`、`accept_unix`／`accept_unix_ctx`、`read_unix`／`read_unix_ctx`、`read_into_unix`／`read_into_unix_ctx`、`write_unix`／`write_unix_ctx`、`write_slice_unix`／`write_slice_unix_ctx`、`write_vectored_unix`／`write_vectored_unix_ctx`、`send_file_unix :: UnixStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error>`、`shutdown_unix`、`close_unix`、`close_unix_listener` |
-| UDP | `bind_udp`、`send_to :: UdpSocket -> [ubyte] -> Address -> IO<Result<unit, Os.Error>>`、`recv_from :: UdpSocket -> i64 -> Maybe<i64> -> IO<Result<([ubyte] * Address), Os.Error>>`、`recv_from_ctx :: UdpSocket -> i64 -> ref Context -> Result<([ubyte] * Address), Os.Error>`、`udp_local_addr`、`close_udp` |
-| 括弧 | `with_connection`・`with_accepted`・`with_listener`・`with_listener_with`・`with_udp`・`with_unix_connection`・`with_unix_accepted`・`with_unix_listener`（`Capture<'a> => ... (handle -> IO<'a>) -> IO<Result<'a, Os.Error>>`。本体の成否にかかわらず戻る前に閉じる） |
+| 名前解決（`io def`） | `resolve :: string -> i64 -> Result<[Address], Os.Error>` |
+| TCP クライアント（`io def`） | `connect :: Address -> Maybe<i64> -> Result<TcpStream, Os.Error>`、`connect_ctx :: Address -> ref Context -> Result<TcpStream, Os.Error>`、`read :: TcpStream -> i64 -> Maybe<i64> -> Result<[ubyte], Os.Error>`、`read_ctx :: TcpStream -> i64 -> ref Context -> Result<[ubyte], Os.Error>`、`read_into :: TcpStream -> ref mut [ubyte..] -> Maybe<i64> -> Result<i64, Os.Error>`、`read_into_ctx :: TcpStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error>`、`write :: TcpStream -> [ubyte] -> Maybe<i64> -> Result<unit, Os.Error>`、`write_ctx :: TcpStream -> [ubyte] -> ref Context -> Result<unit, Os.Error>`、`write_slice :: TcpStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error>`、`write_slice_ctx :: TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error>`、`write_vectored :: TcpStream -> ref [ref [ubyte]] -> Maybe<i64> -> Result<unit, Os.Error>`、`write_vectored_ctx :: TcpStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error>`、`send_file :: TcpStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error>`、`set_nodelay :: TcpStream -> bool -> Result<unit, Os.Error>`、`nodelay :: TcpStream -> Result<bool, Os.Error>`、`set_keepalive :: TcpStream -> Maybe<i64> -> Result<unit, Os.Error>`、`shutdown`、`close`、`stream_local_addr`、`peer_addr` |
+| TCP サーバー（`io def`） | `ListenOptions { backlog: i64, reuse_port: bool }`、`default_listen_options :: ListenOptions`、`bind :: Address -> Result<TcpListener, Os.Error>`、`bind_with :: ListenOptions -> Address -> Result<TcpListener, Os.Error>`、`accept :: TcpListener -> Maybe<i64> -> Result<TcpStream, Os.Error>`、`accept_ctx :: TcpListener -> ref Context -> Result<TcpStream, Os.Error>`、`local_addr`、`close_listener` |
+| Unix ドメイン（`io def`） | `UnixStream`、`UnixListener`、`connect_unix :: string -> Maybe<i64> -> Result<UnixStream, Os.Error>`、`connect_unix_ctx :: ref string -> ref Context -> Result<UnixStream, Os.Error>`、`bind_unix :: string -> Result<UnixListener, Os.Error>`、`bind_unix_with :: i64 -> string -> Result<UnixListener, Os.Error>`、`accept_unix`／`accept_unix_ctx`、`read_unix`／`read_unix_ctx`、`read_into_unix`／`read_into_unix_ctx`、`write_unix`／`write_unix_ctx`、`write_slice_unix`／`write_slice_unix_ctx`、`write_vectored_unix`／`write_vectored_unix_ctx`、`send_file_unix :: UnixStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error>`、`shutdown_unix`、`close_unix`、`close_unix_listener` |
+| UDP（`io def`） | `bind_udp`、`send_to :: UdpSocket -> [ubyte] -> Address -> Result<unit, Os.Error>`、`recv_from :: UdpSocket -> i64 -> Maybe<i64> -> Result<([ubyte] * Address), Os.Error>`、`recv_from_ctx :: UdpSocket -> i64 -> ref Context -> Result<([ubyte] * Address), Os.Error>`、`udp_local_addr`、`close_udp` |
+| 括弧（`io def`） | `with_connection`・`with_accepted`・`with_listener`・`with_listener_with`・`with_udp`・`with_unix_connection`・`with_unix_accepted`・`with_unix_listener`（`... -> io (handle -> 'a) -> Result<'a, Os.Error>`。`Capture<'a>` 不要で本体の成否にかかわらず戻る前に閉じる） |
 | エラー | `error_kind :: Os.Error -> ErrorKind`（`TimedOut`・`ConnectionRefused`・`ConnectionReset`・`AddressInUse`・`AddressNotAvailable`・`Unreachable`・`Unclassified`） |
 
 `Address { v6, high, low, port }` は `Copy` のオペークな record で、`==`・`Hash`・`Display`（`address_text` と同じ文字列）を持ちます。`parse_address` は `a.b.c.d:port` か `[ipv6]:port` だけを受け、IPv4 は 1〜3 桁の 10 進 4 部分（先頭の 0 は `0` だけ、255 以下）、IPv6 は 1〜4 桁の 16 進（大文字可）で `::` は高々 1 回、最後の部分だけが IPv4 形式（2 group）でもよく、ゾーン（`%`）は受けません。port は 1〜5 桁で先頭の 0 は `0` だけ、65535 以下で、空白は受けません。`127.1`・`0x7f.0.0.1`・`010.0.0.1` のように `inet_aton` が受ける形を拒否するので、許可リストの検査と実際の接続先が食い違いません。`resolve` も、アドレスに読める host を同じパーサだけで決めるので（上）、`parse_ip` が `None` の host を「名前」として `resolve` に渡しても、システムはそれをアドレスとして読みません。`address_text` は RFC 5952 の形（小文字、先頭の 0 を省略、長さ 2 以上の最長の 0 の並びを `::` に、同長は先頭、IPv4 埋め込みは 16 進）です。
@@ -2349,7 +2369,7 @@ Windows のネイティブビルド（x64・Arm64、MSVC と MinGW、`--target n
 
 オプトイン標準モジュール `BufIo`（および型クラス宣言モジュール `ByteStream`）は、固定長の再利用 `[ubyte]` バッファ上で先読み・デリミタ走査・定長読み取りを行う `BufIo.BufReader<'r>` と、小サイズ書き込みの集約（コアレッシング）および大チャンクの直接送信を行う `BufIo.BufWriter<'w>` を提供します（E24）。単相化される型クラス `ByteStream.ByteRead<'r>`（`read_into :: ref mut [ubyte..] -> ref mut 'r -> Result<i64, Os.Error>`）および `ByteStream.ByteWrite<'w>`（`write_some :: ref [ubyte] -> ref mut 'w -> Result<i64, Os.Error>`、`flush_stream :: ref mut 'w -> Result<unit, Os.Error>`）によって抽象化されており、仮想呼び出しオーバーヘッドはゼロです。
 
-標準インスタンスは `File.Handle`、`Net.TcpStream`、呼び出しごとのミリ秒タイムアウトを保持する `BufIo.TcpTimeout`（`tcp_with_timeout :: Maybe<i64> -> Net.TcpStream -> TcpTimeout`）、インメモリ読み取り用の `BufIo.Cursor`（`cursor :: [ubyte] -> Cursor`、および分割受信を再現する単体テスト用の `chunked_cursor :: i64 -> [ubyte] -> Cursor`）、ならびにインメモリ書き込み用の `Vec<ubyte>` に対して提供されます。利用者定義の型にも `ByteStream.ByteRead`／`ByteStream.ByteWrite` インスタンスを実装できます。インメモリ型または `File.Handle` のみを使用するプログラムでは `@tsuzuri_net_*` に到達しないため、既定の `wasm32` や `--wasm-host wasi` でも余分なインポートやネットワーク権限は発生しません。
+標準インスタンスは `File.Handle`、`Net.TcpStream`、呼び出しごとのミリ秒タイムアウトを保持する `BufIo.TcpTimeout`（`tcp_with_timeout :: Maybe<i64> -> Net.TcpStream -> TcpTimeout`）、インメモリ読み取り用の `BufIo.Cursor`（`cursor :: [ubyte] -> Cursor`、および分割受信を再現する単体テスト用の `chunked_cursor :: i64 -> [ubyte] -> Cursor`）、ならびにインメモリ書き込み用の `Vec<ubyte>` に対して提供されます。`File.Handle`・`Net.TcpStream`・`BufIo.TcpTimeout` の実装は `io fn`、インメモリの `BufIo.Cursor`・`Vec<ubyte>` の実装は通常の `fn` です。そのため、`BufIo` のジェネリック関数は `Cursor` や `Vec<ubyte>` に対して通常の `def` から呼び出せる一方、`File.Handle` や `Net.TcpStream` に対しては具体的な呼び出し地点で `io` 境界が静的に強制されます。利用者定義の型にも `ByteStream.ByteRead`／`ByteStream.ByteWrite` インスタンスを実装できます。インメモリ型または `File.Handle` のみを使用するプログラムでは `@tsuzuri_net_*` に到達しないため、既定の `wasm32` や `--wasm-host wasi` でも余分なインポートやネットワーク権限は発生しません。
 
 すべての公開関数は D-59 の対象末尾規約に従い、`BufReader`・`BufWriter`・`Cursor`・`TcpTimeout`・`Error` を最後の引数に取ります。エラー型 `BufIo.Error` は `IoError of Os.Error`・`UnexpectedEof`・`LimitExceeded`・`WriteZero` の 4 バリアントを持ち、`Display` と `Err` を実装します（`BufIo.os_error` で `IoError` から `Maybe<Os.Error>` を抽出可能）。
 
@@ -3492,9 +3512,9 @@ let lower = identity { let! value = 42; return value }
 また、感嘆符を伴わない無修飾の `do expression` は単なる `unit` 型の通常式であり、モナド計算を実行する `do! expression` とは明確に区別されます。
 
 ```text
-let! line = IO.gets ()
+let! line = IO { return IO.gets () }
 let! value = line
-do! IO.puts value
+do! IO { IO.puts value }
 ```
 
 上記のトップレベルコードのエントリーポイント型は、推論によって `IO<Maybe<unit>>` となります。まず `IO` アクションが実行されて 1 行を読み取り、その結果が `Some` であった場合にのみ後続の標準出力書き込みを実行します。
@@ -3507,6 +3527,7 @@ do! IO.puts value
 使用するビルダーの選定は、ソースコード上の構文名ではなく、コンパイル時に解決された式の静的型と公開操作シグネチャに基づいて決定論的に行われます。
 本体式が要求する期待結果型（戻り値型）から一意に確定する場合はそのビルダーが採用され、未確定の場合はブロック内の最初の `bind` 式の右辺型から推論されます（式で終わるトップレベルのコードでは、最初の `let!`・`do!` より前に `while`・`for`・`if` 文があっても、その束縛が `IO` であればそれらも記述順にその場で直接実行されます。一方、`do!` や `return` で終わるトップレベルや戻り値型の無いラムダなどビルダーで組み立てる計算では、最初の束縛より前に制御文を置くと `E1018` となります）。
 各 `bind` の位置においても右辺式の型が検査され、現在のビルダーの型シグネチャに自然に適合するものが優先されます。先頭の通常 `let` にはパターン分解 `let`（`let (a, b) = ...` 等）も含まれます（GD91）。サフィックスのない整数リテラルの右辺は `Bind` の第 1 引数が整数型または型変数のビルダーと、小数点のあるリテラルの右辺は浮動小数点型または型変数のビルダーとだけ適合します（適合するものがなく数値型を受け取るビルダーだけがある場合はそのビルダーを選び型検査で診断します）。構造が明確に定まった入力型は型変数のみの汎用入力よりも優先度が高く評価され、同一優先度で複数の候補ビルダーが競合した場合や、適合する候補が 1 つも存在しない場合は静的解決エラー `E1018` となります（宣言順序などの不安定な基準で勝手に選定されることはなく、型注釈の付与または明示的なビルダー名の指定が要求されます）。`Bind` を定義しないビルダーは、結果型の照合では `Zero` の後ろに `BindReturn`・`Bind2` も候補とし、束縛右辺の照合では `Bind` の候補が 1 つもないときだけ `BindReturn`・`Bind2`・`MergeSources` の最初の引数を照合します。`return!` は、期待する結果型が閉じていて現在のビルダーの `ReturnFrom`（最初の引数が型変数のみでないもの）が値型・結果型と同時に単一化できるなら `B.ReturnFrom` を使い、そうでなければ上記の束縛右辺照合を行い、候補がなければ `B.ReturnFrom` として診断します（GD38）。
+戻り値型が標準の `Result<T, E>` または `Maybe<T>` に確定しているビルダー名省略本体（`def`・`pure def`・`io def` 共通）では、外側の期待型（匿名共用体エラー型 `(E1 | E2)` を含む）が各 `let!`・`do!`・`match!`・`and!`・`return!` の右辺へトップダウンに伝播し、明示 `Result { ... }`／`Maybe { ... }` と同じく `Result.map_err (\e -> e) step` による匿名共用体注入とゼロクロージャ展開（PM29）が適用されます（A64）。
 ブロックの先頭に記述された通常の `let` 束縛や副作用を持つ `unit` 式も、選定されたビルダーの `Delay` の内側へと正しく配置されるため、`IO` などの遅延アクションが実際に実行されるまで不要に先行評価される心配はありません。
 なお、ビルダーによるモナド合成を必要とせず、単に `do` 文と末尾の `return` 式のみで構成されたブロックは、通常の `unit` 式列と最終結果式として自然に最適化されます。
 
@@ -4893,10 +4914,10 @@ let (order, rng) = RandomTensor.permutation 100 rng                // Tensor<i64
 
 **エラーと不正な入力。** `union TensorCodec.Error = InvalidMagic | UnsupportedVersion of (i64 * i64) | InvalidHeader of string | DtypeMismatch of (string * string) | UnsupportedDtype of string | TruncatedData | ShapeOverflow | EntryNotFound of string | UnsupportedCompression of i64 | CsvParseError of (i64 * string) | InvalidArchive of string | CorruptData of string | UnsupportedRank of i64`（`Eq`・`Display`）。復号する関数は、壊れた・切り詰められた・悪意のある入力（形の積の溢れ、入力より長いヘッダー長、範囲外や重なった位置、過大な展開後の大きさ）に対して必ず `Result.Error` を返し、入力によってトラップせず、入力が正当化する以上の領域を確保しません（軸は 64 本まで、要素数とバイト数は 2^62 未満）。
 
-**`TensorIO` のファイル。** `save :: (TensorElement<'a>, Copy<'a>) => own string -> ref Tensor.View<'a> -> IO<Result<unit, Error>>`、`load :: TensorElement<'a> => own string -> IO<Result<Tensor<'a>, Error>>`、`save_raw`・`load_raw`、`save_archive :: own TensorCodec.ArchiveFormat -> own string -> ref [(string * TensorCodec.Raw)] -> IO<Result<unit, Error>>`・`load_archive`、`save_text`・`load_text` は、`File.read_all`・`File.write_all` と `TensorCodec` を合わせたものです。`union TensorIO.Error = Io of Os.Error | Codec of TensorCodec.Error | Unmappable of string`（`Display`）。書く関数は、アクションを作る時点でビューをバイト列に変換します（その後に元の配列を書き換えてもファイルには届きません）。IO の連鎖（`let!`）の中では一時値を借用できないので、ビューや配列は先に `let` で束縛して `(ref window)` と渡します。`load_text` は UTF-8 でないファイルを `Codec (CsvParseError (0, ...))` にします。
+**`TensorIO` のファイル。** `io def save :: (TensorElement<'a>, Copy<'a>) => string -> ref Tensor.View<'a> -> Result<unit, Error>`、`io def load :: TensorElement<'a> => string -> Result<Tensor<'a>, Error>`、`save_raw`・`load_raw`、`io def save_archive :: own TensorCodec.ArchiveFormat -> string -> ref [(string * TensorCodec.Raw)] -> Result<unit, Error>`・`load_archive`、`save_text`・`load_text` は、`File.read_all`・`File.write_all` と `TensorCodec` を合わせた直接実行 `io def` 関数です。`union TensorIO.Error = Io of Os.Error | Codec of TensorCodec.Error | Unmappable of string`（`Display`）。パス引数は共有借用で受け取ります。`load_text` は UTF-8 でないファイルを `Codec (CsvParseError (0, ...))` にします。
 
-**読み取り専用のメモリーマップ。** `mmap :: own string -> IO<Result<MappedTensor, Error>>` は `.npy` のファイル全体を読み取り専用でマップし（POSIX は `mmap`、Windows は `CreateFileMappingW`・`MapViewOfFile`）、要素を読まずにヘッダーを `inspect` と同じに検査します。`mmap_as :: own TensorCodec.Dtype -> own string -> ...` は dtype も確かめ（違えば `Codec (DtypeMismatch ...)`）、`mmap_entry :: own string -> own string -> ...`（テンソルの名前、パス）は Safetensors のファイルの 1 つのテンソルを選びます。マップできるのは、要素が little-endian で、ファイルの中で要素の境界に整列しているものです（`np.save` が書くファイルは 64 バイトに整列します）。big-endian・整列していない要素は `Unmappable` で、`bool` のファイルは 0・1 以外のバイトがないことを開くときに全体を 1 回読んで確かめます（あれば `Unmappable`）。列優先のファイルは並べ替えずにそのまま使います。マップできるのは通常のファイルだけで、ディレクトリー・FIFO・デバイスのパスは `Io` のエラーです（ライタがいない FIFO でも、開く段階で待ちません）。
-`MappedTensor` はオペークな非 Copy 値で、破棄されるときに 1 回だけマップを解除します（利用者定義の解放）。`mapped_dtype`・`mapped_shape` がメタデータを、`view { r } :: TensorElement<'a> => ref { r } MappedTensor -> Tensor.View<'a> { r }` が要素をコピーしないビューを返します。ビューは `MappedTensor` の借用なので、オーナーより長く生存する・オーナーを移動した後に使う使い方は `E1013`・`E1014` で拒否されます。`view` に求めた要素型がファイルの dtype と違うとトラップします（要素を読む前。`mapped_dtype` で確かめるか `mmap_as` で開きます）。`Drop` の値は `let!` の後ろの継続へ捕捉できないので、IO の連鎖の途中では `with_mmap :: Capture<'a> => own string -> own (ref MappedTensor -> 'a) -> IO<Result<'a, Error>>`（マップし、関数を呼び、戻る前に解除する）を使います。
+**読み取り専用のメモリーマップ。** `io def mmap :: string -> Result<MappedTensor, Error>` は `.npy` のファイル全体を読み取り専用でマップし（POSIX は `mmap`、Windows は `CreateFileMappingW`・`MapViewOfFile`）、要素を読まずにヘッダーを `inspect` と同じに検査します。`io def mmap_as :: own TensorCodec.Dtype -> string -> Result<MappedTensor, Error>` は dtype も確かめ（違えば `Codec (DtypeMismatch ...)`）、`io def mmap_entry :: string -> string -> Result<MappedTensor, Error>`（テンソルの名前、パス）は Safetensors のファイルの 1 つのテンソルを選びます。マップできるのは、要素が little-endian で、ファイルの中で要素の境界に整列しているものです（`np.save` が書くファイルは 64 バイトに整列します）。big-endian・整列していない要素は `Unmappable` で、`bool` のファイルは 0・1 以外のバイトがないことを開くときに全体を 1 回読んで確かめます（あれば `Unmappable`）。列優先のファイルは並べ替えずにそのまま使います。マップできるのは通常のファイルだけで、ディレクトリー・FIFO・デバイスのパスは `Io` のエラーです（ライタがいない FIFO でも、開く段階で待ちません）。
+`MappedTensor` はオペークな非 Copy 値で、破棄されるときに 1 回だけマップを解除します（利用者定義の解放）。`mapped_dtype`・`mapped_shape` がメタデータを、`view { r } :: TensorElement<'a> => ref { r } MappedTensor -> Tensor.View<'a> { r }` が要素をコピーしないビューを返します。ビューは `MappedTensor` の借用なので、オーナーより長く生存する・オーナーを移動した後に使う使い方は `E1013`・`E1014` で拒否されます。`view` に求めた要素型がファイルの dtype と違うとトラップします（要素を読む前。`mapped_dtype` で確かめるか `mmap_as` で開きます）。スコープ付きでマップと解放を行う場合は `io def with_mmap :: string -> io (ref MappedTensor -> 'a) -> Result<'a, Error>`（マップし、コールバックを同期呼び出しし、戻る前に解除する。`Capture<'a>` 不要）を使います。
 マップは読み取り専用で、書き込めるマップはありません。マップしている間にほかのプログラムがファイルを切り詰めると、欠けたページを読んだ時点でシステムがプログラムを止めます（POSIX の `mmap` の性質。Windows はマップ中の切り詰めを拒否します）。WebAssembly はファイルをマップできず、`--wasm-host wasi` では `mmap`・`mmap_as`・`mmap_entry`・`with_mmap` が `Io`（`Other`、ENOSYS）を返します。import のない既定の WebAssembly では、`TensorIO` は `File` と同じく `E2000` です（`TensorCodec` は使えます）。
 
 **内部の組み込み。** `TensorCodec.__to_bytes`・`TensorCodec.__of_bytes`（数値配列のメモリ領域とバイト列の間の 1 回のコピー。対応する target はすべて little-endian）、`TensorIO.__mmap_slice`（マップの中の借用スライス。所有する配列は作らないので、解放で `tz.free` が呼ばれることはない）、`Os.__map`・`Os.__unmap` は、それぞれの std モジュールだけが呼べます（利用者のコードでは `E1022`）。`TensorIO` の 12 個の関数（`save`・`load`・`save_raw`・`load_raw`・`save_archive`・`load_archive`・`save_text`・`load_text`・`mmap`・`mmap_as`・`mmap_entry`・`with_mmap`）の権限は `fs` で、`view`・`mapped_dtype`・`mapped_shape` と `TensorCodec` の全関数は権限を要しません。
@@ -5070,7 +5091,7 @@ str (HashSet.to_array (ref set))    // ['a', 'd', 'c']
 def main :: unit -> i32 = \() ->
     let! made = HashMap.randomized ()
     let filled: HashMap<string, i64> = HashMap.insert "a" 1 made
-    do! IO.puts (str (HashMap.len (ref filled)))
+    IO.puts (str (HashMap.len (ref filled)))
     0
 ```
 
@@ -7086,7 +7107,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | コード | kind |
 | --- | --- |
 | `E0001` | `bigint_suffix_with_fraction`, `byte_literal_not_ascii`, `byte_suffix_on_interpolated_string`, `byte_suffix_on_unsupported_literal`, `char_literal_not_one_unit`, `comment_in_interpolation_hole`, `expected_digit`, `float_suffix_on_hex_or_binary_literal`, `format_field_out_of_range`, `format_precision_on_integer`, `format_type_needs_precision`, `interpolation_hole_spans_lines`, `invalid_format_spec`, `invalid_numeric_literal`, `invalid_string_escape`, `invalid_type_variable_start`, `invalid_unicode_scalar_escape`, `lone_carriage_return`, `numeric_separator_misplaced`, `raw_newline_in_string`, `single_closing_brace_in_interpolation`, `unexpected_character`, `unterminated_block_comment`, `unterminated_interpolation_hole`, `unterminated_string_literal`, `utf8char_not_one_scalar` |
-| `E0002` | `alias_name_on_same_line`, `angle_bracket_spacing`, `anonymous_union_double_bar`, `builder_alias_is_contextual_keyword`, `builder_alias_name_case`, `c_layout_argument`, `c_layout_repeated`, `cfg_attribute_syntax`, `checked_let_rec`, `class_needs_one_type_parameter`, `computation_match_without_arms`, `computation_nesting_too_deep`, `const_export_order`, `constraint_line_indentation`, `count_attribute_syntax`, `cpu_attribute_on_const_def`, `data_symbol_module_name`, `data_symbol_needs_link_name`, `definition_without_signature`, `do_bang_outside_task`, `duplicate_builder_alias`, `duplicate_capability`, `duplicate_cpu_target`, `duplicate_json_attribute`, `duplicate_manifest_key`, `duplicate_sources_entry`, `dyn_with_type_arguments`, `empty_interpolation_hole`, `empty_region_list`, `expected_binding_end`, `expected_body_expression`, `expected_builder_alias`, `expected_computation_body`, `expected_cpu_target`, `expected_dyn_class`, `expected_expression`, `expected_expression_after_attribute`, `expected_identifier`, `expected_interpolation_close`, `expected_kind`, `expected_line_break`, `expected_link_name_string`, `expected_pattern`, `expected_single_type_argument`, `expected_token`, `expected_type_close`, `expected_union_case_name`, `expected_where_bindings`, `export_on_implementation`, `expression_nesting_too_deep`, `extern_category_syntax`, `extern_class_member_syntax`, `extern_class_syntax`, `extern_interface_syntax`, `extern_interface_with_link_name`, `extern_protocol_syntax`, `extern_type_modifier_conflict`, `extern_type_with_body`, `extern_type_with_link_name`, `extern_view_link_name`, `for_loop_needs_identifier`, `from_end_in_expression`, `from_end_outside_index`, `from_end_step`, `header_path_on_same_line`, `header_path_spacing`, `integer_literal_too_large`, `invalid_capabilities`, `invalid_dependency_form`, `invalid_dependency_native_flag`, `invalid_dependency_path`, `invalid_dependency_trusted_flag`, `invalid_fixed_array_length`, `invalid_git_dependency`, `invalid_interface_iid`, `invalid_json_attribute`, `invalid_link_name_text`, `invalid_macos_setting`, `invalid_must_consume_attribute`, `invalid_native_framework_name`, `invalid_native_library_name`, `invalid_native_path`, `invalid_native_rpath`, `invalid_native_section`, `invalid_newtype_declaration`, `invalid_package_field`, `invalid_registry_dependency`, `invalid_registry_setting`, `invalid_sources_entry`, `invalid_tzlib_dependency`, `invalid_wasm_size`, `invalid_windows_setting`, `lambda_without_parameters`, `last_error_arguments`, `length_parameter_type`, `let_function_needs_lambda`, `let_rec_needs_lambda`, `link_attribute_syntax`, `list_type_with_length`, `malformed_constraint_line`, `malformed_multi_case_active_pattern`, `malformed_new_collection`, `manifest_section_order`, `manifest_syntax_error`, `match_without_arms`, `misplaced_c_layout_attribute`, `misplaced_cfg_attribute`, `misplaced_checked_attribute`, `misplaced_const_modifier`, `misplaced_count_attribute`, `misplaced_cpu_attribute`, `misplaced_doc_comment`, `misplaced_json_attribute`, `misplaced_last_error_attribute`, `misplaced_link_attribute`, `misplaced_namespace_declaration`, `misplaced_optional`, `misplaced_override`, `misplaced_region_list`, `misplaced_returns_retained_attribute`, `misplaced_using_declaration`, `misplaced_weak_attribute`, `missing_capabilities_allow`, `missing_package_field`, `missing_registry_index`, `module_declaration_unsupported`, `mut_as_expression`, `mutable_let_rec`, `mutable_use_binding`, `negative_pattern_needs_number`, `nested_sources_directory`, `objc_export_member_without_impl`, `objc_self_position`, `pattern_nesting_too_deep`, `prefix_keyword_operand`, `range_form_needs_edition_2028`, `range_takes_one_step`, `recursive_let_bang`, `recursive_where_binding`, `return_not_last_in_computation`, `return_outside_task_end`, `returns_retained_conflict`, `select_arm_expected`, `select_default_repeated`, `signature_uses_def`, `signature_uses_double_colon`, `signature_without_definition`, `slice_must_be_borrowed`, `slice_range_needs_end`, `slice_step_down_excludes_end`, `slice_without_bounds`, `start_open_range_needs_start`, `start_open_range_with_step`, `stray_and_member`, `syntax_nesting_too_deep`, `too_many_active_pattern_cases`, `too_many_anonymous_union_members`, `too_many_dyn_classes`, `too_many_extern_link_names`, `too_many_function_parameters`, `too_many_interpolation_holes`, `too_many_lambda_parameters`, `too_many_tuple_elements`, `too_many_type_arguments`, `type_parameters_need_angle_brackets`, `typed_and_needs_body`, `unknown_capability`, `unknown_cfg_target_value`, `unknown_cpu_target`, `unknown_manifest_key`, `unsupported_edition`, `use_bang_in_and_group`, `use_bang_outside_computation`, `weak_attribute_syntax`, `where_binding_indentation` |
+| `E0002` | `alias_name_on_same_line`, `angle_bracket_spacing`, `anonymous_union_double_bar`, `builder_alias_is_contextual_keyword`, `builder_alias_name_case`, `c_layout_argument`, `c_layout_repeated`, `cfg_attribute_syntax`, `checked_let_rec`, `class_needs_one_type_parameter`, `computation_match_without_arms`, `computation_nesting_too_deep`, `conflicting_function_effect_modifiers`, `const_export_order`, `constraint_line_indentation`, `count_attribute_syntax`, `cpu_attribute_on_const_def`, `data_symbol_module_name`, `data_symbol_needs_link_name`, `definition_without_signature`, `do_bang_outside_task`, `duplicate_builder_alias`, `duplicate_capability`, `duplicate_cpu_target`, `duplicate_json_attribute`, `duplicate_manifest_key`, `duplicate_sources_entry`, `dyn_with_type_arguments`, `empty_interpolation_hole`, `empty_region_list`, `expected_binding_end`, `expected_body_expression`, `expected_builder_alias`, `expected_computation_body`, `expected_cpu_target`, `expected_dyn_class`, `expected_expression`, `expected_expression_after_attribute`, `expected_identifier`, `expected_interpolation_close`, `expected_kind`, `expected_line_break`, `expected_link_name_string`, `expected_pattern`, `expected_single_type_argument`, `expected_token`, `expected_type_close`, `expected_union_case_name`, `expected_where_bindings`, `export_on_implementation`, `expression_nesting_too_deep`, `extern_category_syntax`, `extern_class_member_syntax`, `extern_class_syntax`, `extern_interface_syntax`, `extern_interface_with_link_name`, `extern_protocol_syntax`, `extern_type_modifier_conflict`, `extern_type_with_body`, `extern_type_with_link_name`, `extern_view_link_name`, `for_loop_needs_identifier`, `from_end_in_expression`, `from_end_outside_index`, `from_end_step`, `header_path_on_same_line`, `header_path_spacing`, `integer_literal_too_large`, `invalid_capabilities`, `invalid_dependency_form`, `invalid_dependency_native_flag`, `invalid_dependency_path`, `invalid_dependency_trusted_flag`, `invalid_fixed_array_length`, `invalid_git_dependency`, `invalid_interface_iid`, `invalid_json_attribute`, `invalid_link_name_text`, `invalid_macos_setting`, `invalid_must_consume_attribute`, `invalid_native_framework_name`, `invalid_native_library_name`, `invalid_native_path`, `invalid_native_rpath`, `invalid_native_section`, `invalid_newtype_declaration`, `invalid_package_field`, `invalid_registry_dependency`, `invalid_registry_setting`, `invalid_sources_entry`, `invalid_tzlib_dependency`, `invalid_wasm_size`, `invalid_windows_setting`, `lambda_without_parameters`, `last_error_arguments`, `length_parameter_type`, `let_function_needs_lambda`, `let_rec_needs_lambda`, `link_attribute_syntax`, `list_type_with_length`, `malformed_constraint_line`, `malformed_multi_case_active_pattern`, `malformed_new_collection`, `manifest_section_order`, `manifest_syntax_error`, `match_without_arms`, `misplaced_c_layout_attribute`, `misplaced_cfg_attribute`, `misplaced_checked_attribute`, `misplaced_const_modifier`, `misplaced_count_attribute`, `misplaced_cpu_attribute`, `misplaced_doc_comment`, `misplaced_json_attribute`, `misplaced_last_error_attribute`, `misplaced_link_attribute`, `misplaced_namespace_declaration`, `misplaced_optional`, `misplaced_override`, `misplaced_region_list`, `misplaced_returns_retained_attribute`, `misplaced_using_declaration`, `misplaced_weak_attribute`, `missing_capabilities_allow`, `missing_package_field`, `missing_registry_index`, `module_declaration_unsupported`, `mut_as_expression`, `mutable_let_rec`, `mutable_use_binding`, `negative_pattern_needs_number`, `nested_sources_directory`, `objc_export_member_without_impl`, `objc_self_position`, `pattern_nesting_too_deep`, `prefix_keyword_operand`, `range_form_needs_edition_2028`, `range_takes_one_step`, `recursive_let_bang`, `recursive_where_binding`, `return_not_last_in_computation`, `return_outside_task_end`, `returns_retained_conflict`, `select_arm_expected`, `select_default_repeated`, `signature_uses_def`, `signature_uses_double_colon`, `signature_without_definition`, `slice_must_be_borrowed`, `slice_range_needs_end`, `slice_step_down_excludes_end`, `slice_without_bounds`, `start_open_range_needs_start`, `start_open_range_with_step`, `stray_and_member`, `syntax_nesting_too_deep`, `too_many_active_pattern_cases`, `too_many_anonymous_union_members`, `too_many_dyn_classes`, `too_many_extern_link_names`, `too_many_function_parameters`, `too_many_interpolation_holes`, `too_many_lambda_parameters`, `too_many_tuple_elements`, `too_many_type_arguments`, `type_parameters_need_angle_brackets`, `typed_and_needs_body`, `unknown_capability`, `unknown_cfg_target_value`, `unknown_cpu_target`, `unknown_manifest_key`, `unsupported_edition`, `use_bang_in_and_group`, `use_bang_outside_computation`, `weak_attribute_syntax`, `where_binding_indentation` |
 | `E0003` | `source_too_large` |
 | `E0004` | `bare_range_in_for_rejected`, `legacy_lambda_rejected`, `short_literal_suffix_rejected`, `symbolic_borrow_rejected`, `symbolic_deref_rejected`, `symbolic_reference_type_rejected` |
 | `E1001` | `duplicate_and_binding`, `duplicate_derived_class`, `duplicate_export_name`, `duplicate_extern_declaration`, `duplicate_function_definition`, `duplicate_function_signature`, `duplicate_interface_method`, `duplicate_name`, `duplicate_objc_member`, `duplicate_objc_runtime_name`, `duplicate_objc_selector`, `interface_member_reserved`, `objc_member_reserved` |
@@ -7117,7 +7138,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E1026` | `const_aggregate_operator`, `const_assignment_target`, `const_borrow_not_allowed`, `const_call_depth_limit`, `const_callee_not_const`, `const_checked_operation`, `const_condition_not_bool`, `const_cycle`, `const_evaluation_trapped`, `const_expression_not_allowed`, `const_fnptr`, `const_for_loop_form`, `const_function_value`, `const_limit_exceeded`, `const_new_collection_form`, `const_operation_not_allowed`, `const_partial_application`, `const_pipe_not_allowed`, `const_signature_invalid`, `const_static_data_too_large`, `const_unbuildable_type`, `const_unsupported_operation`, `constant_type_not_concrete` |
 | `E1027` | `class_context_not_a_class`, `instance_check_failed`, `instance_context_variable`, `instance_missing_superclass`, `superclass_cycle`, `superclass_type_variable`, `undeclared_default_constraint`, `undeclared_instance_constraint`, `unknown_class_in_context` |
 | `E1028` | `dyn_incompatible_class` |
-| `E1029` | `impure_builtin_for_pure_contract`, `impure_callback_for_pure_contract`, `impure_operation_in_pure_def`, `impure_pure_function_value`, `pure_function_type_parameter_not_allowed`, `pure_implementation_partial_parameters`, `pure_method_mutable_reference`, `pure_on_non_function_type`, `pure_parameter_not_allowed`, `pure_returned_function_contract`, `pure_specialization_own_parameter`, `pure_value_captures_unknown_callback`, `pure_value_unprovable` |
+| `E1029` | `impure_builtin_for_pure_contract`, `impure_callback_for_pure_contract`, `impure_operation_in_pure_def`, `impure_pure_function_value`, `io_call_requires_io_def`, `io_on_non_function_type`, `pure_function_type_parameter_not_allowed`, `pure_implementation_partial_parameters`, `pure_method_mutable_reference`, `pure_on_non_function_type`, `pure_parameter_not_allowed`, `pure_returned_function_contract`, `pure_specialization_own_parameter`, `pure_value_captures_unknown_callback`, `pure_value_unprovable` |
 | `E1030` | `typed_hole` |
 | `E1031` | `effect_alloc_in_no_alloc`, `effect_copy_in_no_copy`, `effect_diverge_in_terminates`, `effect_extern_in_attribute`, `effect_trap_in_no_trap`, `effect_unknown_callee` |
 | `E1032` | `effect_attribute_duplicate`, `effect_attribute_misplaced`, `effect_attribute_on_extern`, `effect_attribute_unavailable` |
@@ -7127,7 +7148,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E1037` | `trusted_duplicate_property`, `trusted_interface_property`, `trusted_no_trap_weak`, `trusted_pure_last_error`, `trusted_repeated`, `trusted_type_property`, `trusted_unknown_property`, `trusted_view_property`, `trusted_wrong_target` |
 | `E1038` | `domain_argument_not_closure`, `domain_body_not_pure`, `domain_capture_not_plain`, `domain_not_called_directly`, `domain_result_not_plain`, `domain_target_unsupported` |
 | `E1039` | `monoid_float_instance` |
-| `E1040` | `removed_async`, `removed_net_async`, `removed_task_api`, `removed_task_expression`, `removed_task_type`, `renamed_builtin`, `renamed_io_function`, `renamed_std_function`, `renamed_to_data_channel` |
+| `E1040` | `migrated_direct_io_call`, `removed_async`, `removed_net_async`, `removed_task_api`, `removed_task_expression`, `removed_task_type`, `renamed_builtin`, `renamed_io_function`, `renamed_std_function`, `renamed_to_data_channel` |
 | `E1041` | `anonymous_union_ambiguous_literal`, `anonymous_union_ambiguous_member`, `anonymous_union_duplicate_member`, `anonymous_union_indistinct_members`, `anonymous_union_instance`, `anonymous_union_type_variable`, `type_test_narrow_borrowed`, `type_test_not_anonymous_union`, `type_test_not_member`, `type_test_union`, `type_test_unknown_scrutinee` |
 | `E1042` | `index_view_not_writable`, `index_view_requires_ref` |
 | `E1043` | `ambiguous_instance_candidates` |

@@ -7,9 +7,9 @@
 | 優先度 | P1（[A64](A64-direct-style-io-def-and-io-effect-boundaries.md) で追加される `io def` と `io (...)` 関数型を全開発ツールで正確に表示・検索・互換性検証できるようにする） |
 | 規模 | M |
 | 依存 | [A64](A64-direct-style-io-def-and-io-effect-boundaries.md), ([E39](E39-api-diff-effective-ownership-contracts.md)) |
-| 後続 | [PW31](../../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 後続 | [PW31](../../_perfs/_completed/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
 | 関連 | [A19](A19-pure-functions.md)・[G25](G25-type-search-and-typed-holes.md)・[G27](G27-kg-schema-and-builder.md)・[E38](E38-api-diff-and-doc-read-only-the-host-target.md)・[E39](E39-api-diff-effective-ownership-contracts.md) |
-| 親 | [PW31](../../_perfs/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
+| 親 | [PW31](../../_perfs/_completed/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) |
 | 状態 | done |
 | 起票 | 2026-12-29（[A64](A64-direct-style-io-def-and-io-effect-boundaries.md) とファイル非重複で並列実装できる開発ツール連携チケットとして分離起票） |
 | 承認 | 承認済み: D1（`tsuzuri api-diff` における `pure def` ↔ `def` ↔ `io def` 間の互換・非互換判定規則） |
