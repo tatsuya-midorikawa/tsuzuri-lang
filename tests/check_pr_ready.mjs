@@ -70,6 +70,12 @@ try {
         assert.deepEqual(names({ files: ['scripts/build-pgo.mjs'] }), [...ALWAYS, 'tests/build_pgo.mjs']);
         assert.ok(names({ files: ['.claude/skills/dev-velocity-audit/SKILL.md'] })
             .includes('.claude/skills/dev-velocity-audit/scripts/audit-velocity.test.mjs'));
+        assert.ok(names({ files: ['.claude/skills/code-slop-audit/SKILL.md'] })
+            .includes('.claude/skills/code-slop-audit/scripts/audit-slop.test.mjs'));
+        assert.ok(names({ files: ['.agents/skills/code-slop-audit/SKILL.md'] })
+            .includes('.claude/skills/code-slop-audit/scripts/audit-slop.test.mjs'));
+        assert.ok(names({ files: ['.github/skills/code-slop-audit/SKILL.md'] })
+            .includes('.claude/skills/code-slop-audit/scripts/audit-slop.test.mjs'));
         assert.ok(names({ files: ['.claude/skills/vscode-publish/SKILL.md'] })
             .includes('.claude/skills/vscode-publish/scripts/verify-release.test.mjs'));
         assert.ok(names({ files: ['.agents/skills/vscode-publish/SKILL.md'] })

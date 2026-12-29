@@ -830,10 +830,10 @@ fn collect_sig_type_refs(
             collect_sig_type_refs(index, element, out)?;
         }
         SigType::ValueType(tdr) | SigType::Class(tdr) => {
-            if let Some((ns, name)) = index.resolve_tdr(*tdr)?
-                && index.type_rows.contains_key(&(ns.clone(), name.clone()))
+            if let Some(pair) = index.resolve_tdr(*tdr)?
+                && index.type_rows.contains_key(&pair)
             {
-                out.push((ns, name));
+                out.push(pair);
             }
         }
         _ => {}
@@ -994,10 +994,10 @@ fn collect_closure(
                 }
                 Some(TypeKind::ComInterface { row, .. }) => {
                     for &iface in index.md.interfaces_for_type(*row) {
-                        if let Some((ins, iname)) = index.resolve_tdr(iface)?
-                            && index.type_rows.contains_key(&(ins.clone(), iname.clone()))
+                        if let Some(pair) = index.resolve_tdr(iface)?
+                            && index.type_rows.contains_key(&pair)
                         {
-                            refs.push((ins, iname));
+                            refs.push(pair);
                         }
                     }
                     for mrow in index.md.type_def_method_range(*row)? {
@@ -1378,9 +1378,11 @@ pub fn generate_winmd(
     // Determine which structs, delegates, handles, and COM interfaces can be emitted (fixed point
     // so a struct referencing a skipped struct is also skipped rather than emitting dangling names).
     // Step A: handles are always emittable unless their type name collided.
-    for ((ns, name), plan) in &mut type_plans {
-        if matches!(index.type_kind(ns, name), Some(TypeKind::Handle { .. }))
-            && !type_collisions.contains_key(&(ns.clone(), name.clone()))
+    for (key, plan) in &mut type_plans {
+        if matches!(
+            index.type_kind(&key.0, &key.1),
+            Some(TypeKind::Handle { .. })
+        ) && !type_collisions.contains_key(key)
         {
             plan.emitted = true;
         }
@@ -1393,10 +1395,10 @@ pub fn generate_winmd(
         .filter(|(ns, name)| matches!(index.type_kind(ns, name), Some(TypeKind::Delegate { .. })))
         .cloned()
         .collect();
-    for (ns, name) in &delegate_keys {
-        let key = (ns.clone(), name.clone());
-        if let Some(reason) = type_collisions.get(&key) {
-            delegate_sigs.insert(key, Err(reason.clone()));
+    for key in &delegate_keys {
+        let (ns, name) = (&key.0, &key.1);
+        if let Some(reason) = type_collisions.get(key) {
+            delegate_sigs.insert(key.clone(), Err(reason.clone()));
             continue;
         }
         let Some(TypeKind::Delegate { invoke_row, .. }) = index.type_kind(ns, name) else {
@@ -1405,13 +1407,13 @@ pub fn generate_winmd(
         let caller_segs = &ns_segments[ns];
         match map_callback_sig(&index, *invoke_row, caller_segs, &type_plans, &all_modules)? {
             Ok(sig_text) => {
-                if let Some(plan) = type_plans.get_mut(&key) {
+                if let Some(plan) = type_plans.get_mut(key) {
                     plan.emitted = true;
                 }
-                delegate_sigs.insert(key, Ok(sig_text));
+                delegate_sigs.insert(key.clone(), Ok(sig_text));
             }
             Err(reason) => {
-                delegate_sigs.insert(key, Err(reason));
+                delegate_sigs.insert(key.clone(), Err(reason));
             }
         }
     }
@@ -1423,19 +1425,18 @@ pub fn generate_winmd(
         .cloned()
         .collect();
     let mut struct_bodies: BTreeMap<(String, String), Result<StructBody, String>> = BTreeMap::new();
-    for (ns, name) in &struct_keys {
-        let key = (ns.clone(), name.clone());
-        if let Some(reason) = type_collisions.get(&key) {
-            struct_bodies.insert(key, Err(reason.clone()));
+    for key in &struct_keys {
+        if let Some(reason) = type_collisions.get(key) {
+            struct_bodies.insert(key.clone(), Err(reason.clone()));
         }
     }
     loop {
         let mut progress = false;
-        for (ns, name) in &struct_keys {
-            let key = (ns.clone(), name.clone());
-            if type_plans[&key].emitted || type_collisions.contains_key(&key) {
+        for key in &struct_keys {
+            if type_plans[key].emitted || type_collisions.contains_key(key) {
                 continue;
             }
+            let (ns, name) = (&key.0, &key.1);
             let Some(TypeKind::Struct { row, pack }) = index.type_kind(ns, name) else {
                 continue;
             };
@@ -1450,14 +1451,14 @@ pub fn generate_winmd(
                 &all_modules,
             )? {
                 Ok(body) => {
-                    let plan = type_plans.get_mut(&key).unwrap();
+                    let plan = type_plans.get_mut(key).unwrap();
                     plan.emitted = true;
                     plan.input_only = body.input_only;
-                    struct_bodies.insert(key, Ok(body));
+                    struct_bodies.insert(key.clone(), Ok(body));
                     progress = true;
                 }
                 Err(reason) => {
-                    struct_bodies.insert(key, Err(reason));
+                    struct_bodies.insert(key.clone(), Err(reason));
                 }
             }
         }
@@ -1497,9 +1498,8 @@ pub fn generate_winmd(
         raw_bases.insert((ns.clone(), name.clone()), list);
     }
     let mut iface_bases: BTreeMap<(String, String), Option<(String, String)>> = BTreeMap::new();
-    for (ns, name) in &iface_keys {
-        let key = (ns.clone(), name.clone());
-        let Some(list) = raw_bases.get(&key) else {
+    for key in &iface_keys {
+        let Some(list) = raw_bases.get(key) else {
             continue;
         };
         let direct: Vec<&(String, String)> = list
@@ -1514,13 +1514,16 @@ pub fn generate_winmd(
             })
             .collect();
         if direct.len() == 1 {
-            let (bns, bname) = direct[0];
-            if matches!(index.type_kind(bns, bname), Some(TypeKind::IUnknown)) {
+            let base_key = direct[0];
+            if matches!(
+                index.type_kind(&base_key.0, &base_key.1),
+                Some(TypeKind::IUnknown)
+            ) {
                 iface_bases.insert(key.clone(), None);
-                type_plans.get_mut(&key).unwrap().emitted = true;
-            } else if type_plans.contains_key(&(bns.clone(), bname.clone())) {
-                iface_bases.insert(key.clone(), Some((bns.clone(), bname.clone())));
-                type_plans.get_mut(&key).unwrap().emitted = true;
+                type_plans.get_mut(key).unwrap().emitted = true;
+            } else if type_plans.contains_key(base_key) {
+                iface_bases.insert(key.clone(), Some(base_key.clone()));
+                type_plans.get_mut(key).unwrap().emitted = true;
             }
         }
     }

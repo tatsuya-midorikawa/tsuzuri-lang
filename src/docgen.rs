@@ -173,7 +173,12 @@ pub(crate) fn type_text(ty: &TypeExpr) -> String {
         ),
         TypeExprKind::Own(inner) => format!("own {}", type_text(inner)),
         TypeExprKind::Mut(inner) => format!("mut {}", type_text(inner)),
-        TypeExprKind::Pure(inner) => {
+        TypeExprKind::Pure(inner) | TypeExprKind::Io(inner) => {
+            let keyword = if matches!(ty.kind, TypeExprKind::Pure(_)) {
+                "pure"
+            } else {
+                "io"
+            };
             let text = type_text(inner);
             let inner = match &inner.kind {
                 TypeExprKind::Function(..) | TypeExprKind::Quantified(..) => text
@@ -182,18 +187,7 @@ pub(crate) fn type_text(ty: &TypeExpr) -> String {
                     .unwrap_or(&text),
                 _ => &text,
             };
-            format!("pure ({inner})")
-        }
-        TypeExprKind::Io(inner) => {
-            let text = type_text(inner);
-            let inner = match &inner.kind {
-                TypeExprKind::Function(..) | TypeExprKind::Quantified(..) => text
-                    .strip_prefix('(')
-                    .and_then(|s| s.strip_suffix(')'))
-                    .unwrap_or(&text),
-                _ => &text,
-            };
-            format!("io ({inner})")
+            format!("{keyword} ({inner})")
         }
         TypeExprKind::Refined(refined) => format!(
             "{{ {}: {} | {} }}",
@@ -221,14 +215,16 @@ pub(crate) fn region_text(regions: &[Ident]) -> String {
 
 /// `dyn Shape` or `dyn (Shape, Send)` as written (A14).
 pub(crate) fn dyn_text(dyn_type: &DynTypeExpr) -> String {
-    let names: Vec<&str> = dyn_type
-        .classes
-        .iter()
-        .map(|name| name.text.as_str())
-        .collect();
-    match names.as_slice() {
-        [name] => format!("dyn {name}"),
-        _ => format!("dyn ({})", names.join(", ")),
+    match dyn_type.classes.as_slice() {
+        [ident] => format!("dyn {}", ident.text),
+        classes => format!(
+            "dyn ({})",
+            classes
+                .iter()
+                .map(|name| name.text.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 

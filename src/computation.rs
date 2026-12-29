@@ -2875,44 +2875,48 @@ pub(super) fn try_implicit_control_expr(
             .builders
             .get(&builder)
             .is_some_and(|methods| methods.contains("Delay"));
-    if is_std_io {
-        if let Some(ok) = try_io_direct(checker, &comp, Some(expected), &resolved) {
-            return Some(ok);
-        }
+    let try_whole = |checker: &mut Checker<'_>| -> Option<Result<TypedExpr, Diagnostic>> {
         let whole_key = implicit_trial_key(
             checker,
             expression.span,
             &resolved,
             ImplicitTrialKind::WholeComputation,
         );
-        if !checker.failed_implicit_trials.contains(&whole_key) {
-            let mark = checker.begin_watermark();
-            checker.recovering = false;
-            let trial = check_implicit_inner(
-                checker,
-                &ident("$implicit", expression.span),
-                &comp,
-                Some(expected),
-                false,
-                false,
-            );
-            match trial {
-                Ok(typed) => {
-                    checker.recovering = mark.recovering;
-                    checker.commit_watermark(mark);
-                    return Some(Ok(typed));
-                }
-                Err(error) => {
-                    checker.rollback_watermark(mark);
-                    checker.failed_implicit_trials.insert(whole_key);
-                    if expr_has_non_value_control_bind(expression, true) {
-                        return Some(Err(error));
-                    }
-                    return None;
-                }
+        if checker.failed_implicit_trials.contains(&whole_key) {
+            return None;
+        }
+        let mark = checker.begin_watermark();
+        checker.recovering = false;
+        let trial = check_implicit_inner(
+            checker,
+            &ident("$implicit", expression.span),
+            &comp,
+            Some(expected),
+            false,
+            false,
+        );
+        match trial {
+            Ok(typed) => {
+                checker.recovering = mark.recovering;
+                checker.commit_watermark(mark);
+                Some(Ok(typed))
+            }
+            Err(error) => {
+                checker.rollback_watermark(mark);
+                checker.failed_implicit_trials.insert(whole_key);
+                Some(Err(error))
             }
         }
-        None
+    };
+    if is_std_io {
+        if let Some(ok) = try_io_direct(checker, &comp, Some(expected), &resolved) {
+            return Some(ok);
+        }
+        match try_whole(checker)? {
+            Ok(typed) => Some(Ok(typed)),
+            Err(error) if expr_has_non_value_control_bind(expression, true) => Some(Err(error)),
+            Err(_) => None,
+        }
     } else if is_std_or_eager {
         let plain_key = implicit_trial_key(
             checker,
@@ -2936,69 +2940,17 @@ pub(super) fn try_implicit_control_expr(
             Err(plain_error) => {
                 checker.rollback_watermark(mark);
                 checker.failed_implicit_trials.insert(plain_key);
-                let whole_key = implicit_trial_key(
-                    checker,
-                    expression.span,
-                    &resolved,
-                    ImplicitTrialKind::WholeComputation,
-                );
-                if !checker.failed_implicit_trials.contains(&whole_key) {
-                    let mark = checker.begin_watermark();
-                    checker.recovering = false;
-                    let trial = check_implicit_inner(
-                        checker,
-                        &ident("$implicit", expression.span),
-                        &comp,
-                        Some(expected),
-                        false,
-                        false,
-                    );
-                    match trial {
-                        Ok(typed) => {
-                            checker.recovering = mark.recovering;
-                            checker.commit_watermark(mark);
-                            return Some(Ok(typed));
-                        }
-                        Err(_) => {
-                            checker.rollback_watermark(mark);
-                            checker.failed_implicit_trials.insert(whole_key);
-                        }
-                    }
+                if let Some(Ok(typed)) = try_whole(checker) {
+                    return Some(Ok(typed));
                 }
                 Some(Err(plain_error))
             }
         }
     } else {
-        let whole_key = implicit_trial_key(
-            checker,
-            expression.span,
-            &resolved,
-            ImplicitTrialKind::WholeComputation,
-        );
-        if !checker.failed_implicit_trials.contains(&whole_key) {
-            let mark = checker.begin_watermark();
-            checker.recovering = false;
-            let trial = check_implicit_inner(
-                checker,
-                &ident("$implicit", expression.span),
-                &comp,
-                Some(expected),
-                false,
-                false,
-            );
-            match trial {
-                Ok(typed) => {
-                    checker.recovering = mark.recovering;
-                    checker.commit_watermark(mark);
-                    return Some(Ok(typed));
-                }
-                Err(_) => {
-                    checker.rollback_watermark(mark);
-                    checker.failed_implicit_trials.insert(whole_key);
-                }
-            }
+        match try_whole(checker) {
+            Some(Ok(typed)) => Some(Ok(typed)),
+            _ => None,
         }
-        None
     }
 }
 

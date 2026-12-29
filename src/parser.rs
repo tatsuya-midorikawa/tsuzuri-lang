@@ -410,6 +410,100 @@ pub fn parse(source: &str) -> Result<Program, Diagnostic> {
     parse_source(source, None, Edition::LATEST)
 }
 
+pub(crate) struct StandaloneSignature {
+    pub(crate) decl_kind: &'static str,
+    pub(crate) display_name: String,
+    pub(crate) type_parameters: Vec<Ident>,
+    pub(crate) signature: SignatureDecl,
+}
+
+/// Parses a standalone `def` or `extern def` signature header (such as a KG `Node.signature`)
+/// directly through the lexer and signature grammar without synthesizing dummy declarations.
+pub(crate) fn parse_standalone_signature(
+    source: &str,
+    default_purity: FnPurity,
+) -> Option<StandaloneSignature> {
+    let tokens = lex(source, Edition::LATEST).ok()?;
+    let mut parser = Parser::new(source, &tokens, Edition::LATEST);
+    let _ = parser.take_doc();
+    let _ = parser.attributes().ok()?;
+    let column = parser.column(parser.current().span);
+    let _ = parser.visibility().ok()?;
+    let exported = parser.eat(&TokenKind::Export);
+    let (decl_kind, display_name, type_parameters, signature) = if parser.eat(&TokenKind::Extern) {
+        while matches!(parser.current().kind, TokenKind::String(_)) {
+            parser.take();
+        }
+        if matches!(&parser.current().kind, TokenKind::Ident(w) if w == "view" || w == "address") {
+            parser.take();
+        }
+        parser
+            .expect(&TokenKind::Def, "'def' after 'extern'")
+            .ok()?;
+        let name = parser.member_ident().ok()?;
+        let regions = if parser.at(&TokenKind::LeftBrace) {
+            parser.region_list().ok()?
+        } else {
+            Vec::new()
+        };
+        parser.type_colon("'::' after extern name").ok()?;
+        parser.extern_signature = true;
+        let mut sig = parser
+            .signature(name.clone(), exported, column, FnPurity::Normal)
+            .ok()?;
+        sig.regions = regions;
+        ("extern", name.text, Vec::new(), sig)
+    } else {
+        let constant = parser.eat(&TokenKind::Const);
+        let written_purity = parser
+            .parse_effect_modifiers_before(|k| *k == TokenKind::Def)
+            .ok()?;
+        let purity = if written_purity.is_normal() {
+            default_purity
+        } else {
+            written_purity
+        };
+        parser.expect(&TokenKind::Def, "'def'").ok()?;
+        let _ = parser.eat(&TokenKind::Rec);
+        let name = parser.function_name().ok()?;
+        let display_name = match parser.last_active_pattern.take() {
+            Some(pattern) => {
+                let mut cases: Vec<&str> = pattern
+                    .cases
+                    .iter()
+                    .map(|case| case.text.as_str())
+                    .collect();
+                if pattern.partial {
+                    cases.push("_");
+                }
+                format!("(|{}|)", cases.join("|"))
+            }
+            None => name.text.clone(),
+        };
+        let type_parameters = parser.function_type_parameters().ok()?;
+        let regions = if parser.at(&TokenKind::LeftBrace) {
+            parser.region_list().ok()?
+        } else {
+            Vec::new()
+        };
+        parser.type_colon("'::' after declaration name").ok()?;
+        let mut sig = parser.signature(name, exported, column, purity).ok()?;
+        sig.constant = constant;
+        sig.regions = regions;
+        ("def", display_name, type_parameters, sig)
+    };
+    parser.eat(&TokenKind::Semicolon);
+    if !parser.at(&TokenKind::End) {
+        return None;
+    }
+    Some(StandaloneSignature {
+        decl_kind,
+        display_name,
+        type_parameters,
+        signature,
+    })
+}
+
 pub fn parse_with_source(
     source: &str,
     source_id: usize,

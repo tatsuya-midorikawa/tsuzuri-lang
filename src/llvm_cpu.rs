@@ -702,7 +702,7 @@ impl Relays {
 }
 
 /// Parses an LLVM IR type at the beginning of `text`, returning `(type, rest)`.
-fn parse_llvm_type(text: &str) -> Option<(&str, &str)> {
+pub(super) fn parse_llvm_type(text: &str) -> Option<(&str, &str)> {
     let bytes = text.as_bytes();
     let &first = bytes.first()?;
     let end = match first {
@@ -788,7 +788,7 @@ fn parse_llvm_type(text: &str) -> Option<(&str, &str)> {
     Some((&text[..end], text[end..].trim_start()))
 }
 
-fn split_top_level_args(text: &str) -> Option<Vec<&str>> {
+pub(super) fn split_top_level_args(text: &str) -> Option<Vec<&str>> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Some(Vec::new());
@@ -861,7 +861,7 @@ fn is_param_attr_word(word: &str) -> bool {
     )
 }
 
-fn split_param_attrs_and_value(rest: &str) -> Option<(&str, &str)> {
+pub(super) fn split_param_attrs_and_tail(rest: &str) -> Option<(&str, &str)> {
     let mut cursor = 0usize;
     let bytes = rest.as_bytes();
     while cursor < bytes.len() {
@@ -929,12 +929,11 @@ fn split_param_attrs_and_value(rest: &str) -> Option<(&str, &str)> {
             break;
         }
     }
-    let attrs = rest[..cursor].trim();
-    let value = rest[cursor..].trim();
-    if value.is_empty() {
-        return None;
-    }
-    Some((attrs, value))
+    Some((rest[..cursor].trim(), rest[cursor..].trim()))
+}
+
+fn split_param_attrs_and_value(rest: &str) -> Option<(&str, &str)> {
+    split_param_attrs_and_tail(rest).filter(|(_, value)| !value.is_empty())
 }
 
 fn parse_indirect_call<'a>(line: &'a str, call: &traps::Callable<'a>) -> Option<IndirectCall<'a>> {

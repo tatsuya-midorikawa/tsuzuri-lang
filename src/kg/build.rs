@@ -583,18 +583,21 @@ fn checked_files_from_emitted(
     mut known_digests: BTreeMap<String, String>,
 ) -> Result<CheckedGraphFiles, Diagnostic> {
     let (errors, warning_count) = severities(warnings);
-    let nodes = files.get("nodes.jsonl");
-    let public_nodes = nodes.map_or(0, |bytes| {
-        String::from_utf8_lossy(bytes)
-            .lines()
-            .filter(|line| {
-                line.contains("\"public\":true") && !line.contains("\"kind\":\"module\"")
-            })
-            .count() as u64
-    });
+    let prev_manifest = target
+        .filter(|target| !target.force)
+        .filter(|target| marker_stamp(&target.dir).as_deref() == Some(target.stamp.as_str()))
+        .and_then(|target| super::manifest::read(&target.dir).ok())
+        .filter(|manifest| manifest.complete && manifest.schema == SCHEMA);
+    let brief_time = crate::timings::Phase::start("kg-brief");
+    let data = interim_data(project, model_modules, &files, warning_count)?;
+    let public_nodes = data
+        .nodes
+        .iter()
+        .filter(|node| node.public && node.kind != "module")
+        .count() as u64;
     let mut counts = vec![
         ("modules".to_owned(), model_modules.len() as u64),
-        ("nodes".to_owned(), count_lines(nodes)),
+        ("nodes".to_owned(), data.nodes.len() as u64),
         ("public_nodes".to_owned(), public_nodes),
         ("edges".to_owned(), count_lines(files.get("edges.jsonl"))),
         (
@@ -608,13 +611,6 @@ fn checked_files_from_emitted(
         ("errors".to_owned(), errors),
         ("warnings".to_owned(), warning_count),
     ];
-    let prev_manifest = target
-        .filter(|target| !target.force)
-        .filter(|target| marker_stamp(&target.dir).as_deref() == Some(target.stamp.as_str()))
-        .and_then(|target| super::manifest::read(&target.dir).ok())
-        .filter(|manifest| manifest.complete && manifest.schema == SCHEMA);
-    let brief_time = crate::timings::Phase::start("kg-brief");
-    let data = interim_data(project, model_modules, &files, warning_count)?;
     let reusable = match (target, &prev_manifest) {
         (Some(target), Some(prev)) => compute_reusable_briefs(
             project,
@@ -736,25 +732,23 @@ fn manifest_for_modules(
 ) -> Manifest {
     let (name, version, edition) = project_identity(project);
     let inputs = project.inputs();
+    let build_entry = |module: &super::ModuleInfo| ModuleEntry {
+        name: module.id.clone(),
+        key: module.key.clone(),
+        origin: module.origin.clone(),
+        path: inputs.get(module.source).map_or_else(String::new, |input| {
+            crate::package::without_instance_path(&input.path.replace('\\', "/")).to_owned()
+        }),
+        source: inputs
+            .get(module.source)
+            .map_or_else(String::new, |input| digest(input.text.as_bytes())),
+        declarations: Some(module.declarations.clone()),
+    };
     let mut modules: Vec<ModuleEntry> = match model_modules {
         Some(list) => {
             let workers = crate::parallel::Parallelism::command_line().workers(list.len(), 32);
             if workers < 2 {
-                list.iter()
-                    .map(|module| ModuleEntry {
-                        name: module.id.clone(),
-                        key: module.key.clone(),
-                        origin: module.origin.clone(),
-                        path: inputs.get(module.source).map_or_else(String::new, |input| {
-                            crate::package::without_instance_path(&input.path.replace('\\', "/"))
-                                .to_owned()
-                        }),
-                        source: inputs
-                            .get(module.source)
-                            .map_or_else(String::new, |input| digest(input.text.as_bytes())),
-                        declarations: Some(module.declarations.clone()),
-                    })
-                    .collect()
+                list.iter().map(build_entry).collect()
             } else {
                 let mut built = Vec::with_capacity(list.len());
                 crate::parallel::ordered_for_each(
@@ -762,24 +756,7 @@ fn manifest_for_modules(
                     workers,
                     16,
                     None,
-                    |index| {
-                        let module = &list[index];
-                        ModuleEntry {
-                            name: module.id.clone(),
-                            key: module.key.clone(),
-                            origin: module.origin.clone(),
-                            path: inputs.get(module.source).map_or_else(String::new, |input| {
-                                crate::package::without_instance_path(
-                                    &input.path.replace('\\', "/"),
-                                )
-                                .to_owned()
-                            }),
-                            source: inputs
-                                .get(module.source)
-                                .map_or_else(String::new, |input| digest(input.text.as_bytes())),
-                            declarations: Some(module.declarations.clone()),
-                        }
-                    },
+                    |index| build_entry(&list[index]),
                     |_, item| {
                         built.push(item.get());
                         std::ops::ControlFlow::Continue(())
@@ -1312,12 +1289,11 @@ fn try_splice_root_kg(
         let id = fast_json_str(line, "\"id\":\"")?;
         let module_id = fast_json_str(line, "\"module\":\"")?;
         if changed_module_ids.contains(module_id.as_ref()) {
-            changed_node_ids.insert(id.clone().into_owned());
-            if let std::borrow::Cow::Borrowed(id_slice) = id {
-                kept_nodes.push((id_slice, line));
-            } else {
+            let std::borrow::Cow::Borrowed(id_slice) = id else {
                 return None;
-            }
+            };
+            changed_node_ids.insert(id_slice.to_owned());
+            kept_nodes.push((id_slice, line));
         }
     }
     kept_nodes.sort_unstable_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
@@ -1357,8 +1333,8 @@ fn try_splice_root_kg(
     }
     fresh_edge_rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
     fresh_edge_rows.dedup();
-    // Two-way merge of already-sorted `kept_prev_edges` and `fresh_edge_rows` (only parses edge
-    // sort keys lazily for `kept_prev_edges` when merging, zero heap vec of keys!).
+    // Two-way merge of already-sorted `kept_prev_edges` and `fresh_edge_rows`, parsing edge sort
+    // keys lazily for `kept_prev_edges` without allocating an upfront key vector.
     let mut spliced_edges = Vec::with_capacity(prev_edges.len());
     let mut prev_idx = 0usize;
     let mut fresh_idx = 0usize;

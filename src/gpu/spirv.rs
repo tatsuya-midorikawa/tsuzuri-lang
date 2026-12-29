@@ -619,84 +619,14 @@ impl<'a, 'k> Emitter<'a, 'k> {
 
     /// The global variables of the interface: the invocation id, both buffers, and the push constants.
     fn interface(&mut self, input_kind: Kind, output_kind: Kind) -> Interface {
-        let u32_type = self.module.kind_type(Kind::U32);
-        let vector = self.module.ty(TypeKey::Vector3(u32_type));
-        let input_pointer = self.module.ty(TypeKey::Pointer(STORAGE_INPUT, vector));
-        let gid = self.module.variable(input_pointer, STORAGE_INPUT);
-        self.module.annotations.push(instruction(
-            op::DECORATE,
-            &[gid, DECORATION_BUILT_IN, BUILT_IN_GLOBAL_INVOCATION_ID],
-        ));
-        self.module.name(gid, "invocation");
-        let mut buffers = Vec::new();
-        for (binding, kind, writable) in [(0, input_kind, false), (1, output_kind, true)] {
-            let element = self.module.kind_type(kind);
-            let array = self.module.ty(TypeKey::RuntimeArray(element));
-            let block = self.module.id();
-            self.module
-                .globals
-                .push(instruction(op::TYPE_STRUCT, &[block, array]));
-            let pointer = self.module.ty(TypeKey::Pointer(STORAGE_BUFFER, block));
-            let variable = self.module.variable(pointer, STORAGE_BUFFER);
-            if self.module.decorated_arrays.insert(array) {
-                let stride = if kind.width() == 64 { 8 } else { 4 };
-                self.module.annotations.push(instruction(
-                    op::DECORATE,
-                    &[array, DECORATION_ARRAY_STRIDE, stride],
-                ));
-            }
-            let annotations = &mut self.module.annotations;
-            annotations.push(instruction(
-                op::MEMBER_DECORATE,
-                &[block, 0, DECORATION_OFFSET, 0],
-            ));
-            if !writable {
-                annotations.push(instruction(
-                    op::MEMBER_DECORATE,
-                    &[block, 0, DECORATION_NON_WRITABLE],
-                ));
-            }
-            annotations.push(instruction(op::DECORATE, &[block, DECORATION_BLOCK]));
-            annotations.push(instruction(
-                op::DECORATE,
-                &[variable, DECORATION_DESCRIPTOR_SET, 0],
-            ));
-            annotations.push(instruction(
-                op::DECORATE,
-                &[variable, DECORATION_BINDING, binding],
-            ));
-            let name = if writable {
-                "output_values"
-            } else {
-                "input_values"
-            };
-            self.module.name(variable, name);
-            buffers.push(variable);
-        }
-        let push_block = self.module.id();
-        self.module.globals.push(instruction(
-            op::TYPE_STRUCT,
-            &[push_block, u32_type, u32_type],
-        ));
-        let annotations = &mut self.module.annotations;
-        annotations.push(instruction(
-            op::MEMBER_DECORATE,
-            &[push_block, 0, DECORATION_OFFSET, 0],
-        ));
-        annotations.push(instruction(
-            op::MEMBER_DECORATE,
-            &[push_block, 1, DECORATION_OFFSET, 4],
-        ));
-        annotations.push(instruction(op::DECORATE, &[push_block, DECORATION_BLOCK]));
-        let push_pointer = self
-            .module
-            .ty(TypeKey::Pointer(STORAGE_PUSH_CONSTANT, push_block));
-        let push = self.module.variable(push_pointer, STORAGE_PUSH_CONSTANT);
-        self.module.name(push, "params");
+        let gid = self.builtin_vec3(BUILT_IN_GLOBAL_INVOCATION_ID, "invocation");
+        let input = self.storage_buffer(0, input_kind, false, "input_values");
+        let output = self.storage_buffer(1, output_kind, true, "output_values");
+        let push = self.push_constants(2);
         Interface {
             gid,
-            input: buffers[0],
-            output: buffers[1],
+            input,
+            output,
             push,
             input_kind,
             output_kind,
@@ -1596,36 +1526,30 @@ impl<'a, 'k> Emitter<'a, 'k> {
         var
     }
 
-    fn workgroup_array(&mut self, kind: Kind, len: u64, name: &str) -> u32 {
-        let elem = self.module.kind_type(kind);
+    fn workgroup_typed_array(&mut self, elem_ty: u32, len: u64, name: &str) -> u32 {
         let len_const = self.integer_constant(Kind::U32, len);
-        let arr = self.module.ty(TypeKey::Array(elem, len_const));
+        let arr = self.module.ty(TypeKey::Array(elem_ty, len_const));
         let ptr_ty = self.module.ty(TypeKey::Pointer(STORAGE_WORKGROUP, arr));
         let var = self.module.variable(ptr_ty, STORAGE_WORKGROUP);
         self.module.name(var, name);
         var
+    }
+
+    fn workgroup_array(&mut self, kind: Kind, len: u64, name: &str) -> u32 {
+        let elem = self.module.kind_type(kind);
+        self.workgroup_typed_array(elem, len, name)
     }
 
     fn workgroup_vec2_array(&mut self, kind: Kind, len: u64, name: &str) -> u32 {
         let elem = self.module.kind_type(kind);
         let vec2 = self.module.ty(TypeKey::Vector2(elem));
-        let len_const = self.integer_constant(Kind::U32, len);
-        let arr = self.module.ty(TypeKey::Array(vec2, len_const));
-        let ptr_ty = self.module.ty(TypeKey::Pointer(STORAGE_WORKGROUP, arr));
-        let var = self.module.variable(ptr_ty, STORAGE_WORKGROUP);
-        self.module.name(var, name);
-        var
+        self.workgroup_typed_array(vec2, len, name)
     }
 
     fn workgroup_vec4_array(&mut self, kind: Kind, len: u64, name: &str) -> u32 {
         let elem = self.module.kind_type(kind);
         let vec4 = self.module.ty(TypeKey::Vector4(elem));
-        let len_const = self.integer_constant(Kind::U32, len);
-        let arr = self.module.ty(TypeKey::Array(vec4, len_const));
-        let ptr_ty = self.module.ty(TypeKey::Pointer(STORAGE_WORKGROUP, arr));
-        let var = self.module.variable(ptr_ty, STORAGE_WORKGROUP);
-        self.module.name(var, name);
-        var
+        self.workgroup_typed_array(vec4, len, name)
     }
 
     fn new_var_of(&mut self, ty: u32) -> u32 {

@@ -537,14 +537,17 @@ def inspect :: ref [ubyte] -> Result<Header, Error> = \bytes ->
                     else Result.Ok (Header { dtype: dtype, shape: shape, fortran_order: order, big_endian: big, data_offset: start + length })
 
 // The position in column-major storage of the element at the row-major position `element`.
-private def fortran_position :: own i64 -> ref [i64] -> i64 = \element shape ->
-    let mut rest = element
-    let mut position = 0
+private def fortran_strides :: ref [i64] -> [i64] = \shape ->
     let mut stride = 1
     let mut strides = new [i64](shape.length, \_ -> 1)
     for axis in 0i64 ..< shape.length do
         Array.write axis stride (ref mut strides)
         stride = stride * shape[axis]
+    strides
+
+private def fortran_position :: own i64 -> ref [i64] -> ref [i64] -> i64 = \element shape strides ->
+    let mut rest = element
+    let mut position = 0
     for back in 0i64 ..< shape.length do
         let axis = shape.length - 1 - back
         position = position + (rest % shape[axis]) * strides[axis]
@@ -561,9 +564,10 @@ private def npy_data :: ref Header -> ref [ubyte] -> [ubyte] = \header bytes ->
     if !reorder && !header.big_endian then Array.copy (ref bytes[start ..< start + count * size])
     elif !reorder then new [ubyte](count * size, \index -> bytes[start + (index / unit) * unit + (unit - 1 - index % unit)])
     else
+        let strides = fortran_strides (ref header.shape)
         let mut output = new [ubyte](count * size, \_ -> 0uy)
         for element in 0i64 ..< count do
-            let source = start + fortran_position element (ref header.shape) * size
+            let source = start + fortran_position element (ref header.shape) (ref strides) * size
             for part in 0i64 ..< size do
                 let from = if header.big_endian then (part / unit) * unit + (unit - 1 - part % unit) else part
                 Array.write (element * size + part) bytes[source + from] (ref mut output)
@@ -666,27 +670,16 @@ def encode :: (TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> Result<[ub
 
 // ---- CRC-32, Inflate and Deflate (the compression of .npz) ----
 
-private def crc_table :: unit -> [i64] = \_unit ->
-    new [i64](256, \index ->
-        let mut value = index
-        for _bit in 0i64 ..< 8 do
-            value = if (value &&& 1) == 1 then 3988292384 ^ (value >>> 1) else value >>> 1
-        value)
-
 // The CRC-32 of the bytes `[start, start + count)`.
 private def crc_range :: own i64 -> own i64 -> ref [ubyte] -> i64 = \start count bytes ->
-    let table = crc_table ()
-    let mut value = 4294967295
-    for index in start ..< start + count do
-        value = table[(value ^ (bytes[index] as i64)) &&& 255] ^ (value >>> 8)
-    value ^ 4294967295
+    Checksum.crc32 (ref bytes[start ..< start + count]) as i64
 
 /// The CRC-32 of the bytes (the polynomial of ZIP, PNG and zlib's `crc32`).
 ///
 /// ```tsuzuri run=3421780262
 /// TensorCodec.crc32 (Utf8String.to_bytes u8"123456789")
 /// ```
-def crc32 :: ref [ubyte] -> i32u = \bytes -> crc_range 0 bytes.length bytes as i32u
+def crc32 :: ref [ubyte] -> i32u = \bytes -> Checksum.crc32 bytes
 
 // Up to 16 bits that start at the bit `position`, the first bit lowest; bits past the end read as zero.
 private def peek_bits :: own i64 -> own i64 -> ref [ubyte] -> i64 = \position count bytes ->
@@ -1497,10 +1490,10 @@ private def safetensors_index :: ref [ubyte] -> Result<([Entry] * [(string * str
         let room = bytes.length - base
         let mut trimmed = base
         while trimmed > 8 && bytes[trimmed - 1] == 32uy do trimmed = trimmed - 1
-        match Utf8String.from_bytes (Array.copy (ref bytes[8 ..< trimmed])) with
+        match Utf8String.try_borrow (ref bytes[8 ..< trimmed]) with
         | Maybe.None -> Result.Error (InvalidHeader "the header is not UTF-8")
         | Maybe.Some text ->
-            match Json.parse_within 100000000 (ref text) with
+            match Json.parse_within 100000000 text with
             | Result.Ok (Json.Object members) ->
                 let mut entries: Vec<Entry> = Vec.empty()
                 let mut places: Vec<(i64 * i64)> = Vec.empty()

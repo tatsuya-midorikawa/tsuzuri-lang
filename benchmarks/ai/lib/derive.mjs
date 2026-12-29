@@ -1,7 +1,7 @@
 import { basename, extname } from "node:path";
 
-const KEYWORD = /^(?:def|fn|and|private|export|const|pure(?=\s+def\b)|record|union|class|instance|type|test|bench|extern|namespace|using)\b/;
-const DECLARATION = /^(?:(?:private|export|const|pure)\s+)*(def|fn|and)\s+(?:rec\s+)?([A-Za-z_][A-Za-z0-9_]*)/;
+const KEYWORD = /^(?:def|fn|and|private|export|const|(?:pure|io)(?=\s+(?:def|fn)\b)|record|union|class|instance|type|test|bench|extern|namespace|using)\b/;
+const DECLARATION = /^(?:(?:private|export|const|pure|io)\s+)*(def|fn|and)\s+(?:rec\s+)?([A-Za-z_][A-Za-z0-9_]*)/;
 const TEST_HEAD = /^test\s+"((?:[^"\\]|\\.)*)"/;
 
 export function stripComment(line) {
@@ -33,10 +33,12 @@ export function parseItems(roots, tree) {
   }
   return items;
 }
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export function referenceLines(item, symbol) {
   const [module, name] = symbol.split(".");
-  const qualified = new RegExp(`(?<![A-Za-z0-9_.])${module}\\.${name}(?![A-Za-z0-9_])`);
-  const bare = new RegExp(`(?<![A-Za-z0-9_.])${name}(?![A-Za-z0-9_])`);
+  const modEsc = escapeRegExp(module), nameEsc = escapeRegExp(name);
+  const qualified = new RegExp(`(?<![A-Za-z0-9_.])${modEsc}\\.${nameEsc}(?![A-Za-z0-9_])`);
+  const bare = new RegExp(`(?<![A-Za-z0-9_.])${nameEsc}(?![A-Za-z0-9_])`);
   const hits = [];
   item.lines.forEach((line, i) => {
     line = line.replace(DECLARATION, "");

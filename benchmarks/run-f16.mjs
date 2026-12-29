@@ -36,7 +36,6 @@ try {
   const builds = [{ name: "soft", compiler: baseline }, { name: "hardware", compiler: current }];
   if (process.platform === "darwin" && process.arch === "arm64") builds.push({ name: "promoted", compiler: current, flags: ["-mcpu=generic"] });
   const records = [];
-  const names = new Set();
   for (const build of builds) {
     const object = join(root, `${build.name}.o`);
     if (build.flags) {
@@ -56,7 +55,6 @@ try {
     const lines = execute(executable, [quick ? "4097" : "1000000", String(samples)]).trim().split("\n").map((line) => JSON.parse(line));
     for (const line of lines) {
       records.push({ build: build.name, ...line });
-      names.add(`${line.workload}/${line.implementation}`);
     }
   }
   // The same bits from every implementation of a workload: soft, hardware, promoted, and C.

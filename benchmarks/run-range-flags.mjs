@@ -11,7 +11,7 @@
 // The runs are deterministic and need no quiet machine; timings of kernels whose assembly differs
 // are measured separately (docs/benchmarks.md).
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assemblyLines, difference } from "./assembly.mjs";
@@ -69,10 +69,11 @@ try {
       ir[mode] = file;
     }
     // The flags of `off` are the ones that hand-written runtime IR carries; the proofs add the rest.
-    const count = (mode, pattern) => (readFileSync(ir[mode], "utf8").match(pattern) ?? []).length;
-    const flaggedOff = count("off", / = (?:add|sub|mul) (?:nuw |nsw )+i\d+/g);
-    const flagged = count("proven", / = (?:add|sub|mul) (?:nuw |nsw )+i\d+/g);
-    const arithmetic = count("proven", / = (?:add|sub|mul) (?:nuw |nsw )*i\d+/g);
+    const offIr = readFileSync(ir.off, "utf8");
+    const provenIr = readFileSync(ir.proven, "utf8");
+    const flaggedOff = (offIr.match(/ = (?:add|sub|mul) (?:nuw |nsw )+i\d+/g) ?? []).length;
+    const flagged = (provenIr.match(/ = (?:add|sub|mul) (?:nuw |nsw )+i\d+/g) ?? []).length;
+    const arithmetic = (provenIr.match(/ = (?:add|sub|mul) (?:nuw |nsw )*i\d+/g) ?? []).length;
     const row = { corpus: name, flaggedOff, flagged, arithmetic, results: {} };
     for (const target of targets.filter((t) => t !== "wasm32")) {
       for (const level of levels) {

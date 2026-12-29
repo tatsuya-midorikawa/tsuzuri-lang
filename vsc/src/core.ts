@@ -332,7 +332,7 @@ export function rootSpelling(root: string, real: string, file: string, platform:
  * start with `.` and the knowledge graph `target/tz/kg/` of the root or of a package under it, which module discovery
  * does not read (it skips a directory with the graph's marker) and the compiler replaces on each check, build, run, and
  * test, also on each test discovery. Module discovery reads every other directory under `target/tz/`, whose deletion is
- * kept (Copilot review of PR #119).
+ * kept.
  */
 export function affectsRoot(root: string, file: string, platform: string = process.platform): boolean {
 	if (!inRoot(root, file, platform)) { return false; }
@@ -714,7 +714,6 @@ export function parseManifestDependencies(manifestText: string, platform: string
 			} else {
 				return empty;
 			}
-			if (seenDeps.size > 1024) { return empty; }
 		} else {
 			const keysInSection = sectionKeys.get(currentSection)!;
 			if (keysInSection.has(key)) { return empty; }

@@ -1,8 +1,3 @@
-private io def list_with :: ref string -> Result<[string], Os.Error> = \path ->
-    match Os.__read 1i path with
-    | (0, bytes) -> Os.split_names (ref bytes)
-    | (status, _) -> Result.Error (Os.error_of_status status)
-
 private io def change :: own i32 -> ref string -> Result<unit, Os.Error> = \operation path ->
     let nothing: [ubyte] = []
     let status = Os.__write operation path (ref nothing)
@@ -16,7 +11,10 @@ private io def change :: own i32 -> ref string -> Result<unit, Os.Error> = \oper
 /// | Result.Ok names -> IO.puts (String.join ", " names)
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-io def ls :: string -> Result<[string], Os.Error> = \path -> list_with path
+io def ls :: string -> Result<[string], Os.Error> = \path ->
+    match Os.__read 1i path with
+    | (0, bytes) -> Os.split_names (ref bytes)
+    | (status, _) -> Result.Error (Os.error_of_status status)
 
 /// Creates one directory; its parent must exist.
 ///
@@ -36,10 +34,8 @@ io def make :: string -> Result<unit, Os.Error> = \path -> change 2i path
 /// ```
 io def rm :: string -> Result<unit, Os.Error> = \path -> change 3i path
 
-private io def read_os :: own i32 -> ref string -> (i64 * [ubyte]) = \operation name -> Os.__read operation name
-
 private io def is_directory :: ref string -> Result<bool, Os.Error> = \path ->
-    match read_os 5i path with
+    match Os.__read 5i path with
     | (0, bytes) -> Result.Ok (bytes[0] == 1uy)
     | (status, _) -> Result.Error (Os.error_of_status status)
 
@@ -51,7 +47,7 @@ private io def is_windows_drive_relative :: ref string -> bool = \root ->
         if !is_letter || root[1] != 58us then false
         else
             let empty = ""
-            match read_os 2i (ref empty) with
+            match Os.__read 2i (ref empty) with
             | (0, bytes) ->
                 if bytes.length < 2 then false
                 else
@@ -62,33 +58,30 @@ private io def is_windows_drive_relative :: ref string -> bool = \root ->
             | _ -> false
 
 private def join_root :: own bool -> ref string -> ref string -> string = \drive_relative root relative ->
-    if relative.length == 0 then Maybe.get (String.slice 0 root.length root)
-    elif drive_relative then Maybe.get (String.slice 0 root.length root) + Maybe.get (String.slice 0 relative.length relative)
+    if relative.length == 0 then $"{root}"
+    elif drive_relative then $"{root}{relative}"
     else Path.join root relative
 
 /// Appends the entries below `root/relative` to `found`: each entry, then everything below it.
-private io def rec visit :: own bool -> ref string -> ref string -> own Vec<string> -> Result<Vec<string>, Os.Error> = \drive_relative root relative found ->
+private io def rec visit :: own bool -> ref string -> ref string -> ref mut Vec<string> -> Result<unit, Os.Error> = \drive_relative root relative found ->
     let directory = join_root drive_relative root relative
-    match list_with (ref directory) with
+    match ls (ref directory) with
     | Result.Error error -> Result.Error error
     | Result.Ok names ->
-        let mut state: Result<Vec<string>, Os.Error> = Result.Ok found
         let mut index = 0
         while index < names.length do
-            state =
-                match state with
-                | Result.Error error -> Result.Error error
-                | Result.Ok pushed ->
-                    let entry = Path.join relative (ref names[index])
-                    let copy = Maybe.get (String.slice 0 entry.length (ref entry))
-                    let listed = Vec.push_owned copy pushed
-                    let below = join_root drive_relative root (ref entry)
-                    match is_directory (ref below) with
-                    | Result.Error error -> Result.Error error
-                    | Result.Ok false -> Result.Ok listed
-                    | Result.Ok true -> visit drive_relative root (ref entry) listed
+            let entry = Path.join relative (ref names[index])
+            let below = join_root drive_relative root (ref entry)
+            match is_directory (ref below) with
+            | Result.Error error -> return Result.Error error
+            | Result.Ok false -> Vec.push_mut entry found
+            | Result.Ok true ->
+                Vec.push_mut $"{entry}" found
+                match visit drive_relative root (ref entry) found with
+                | Result.Error error -> return Result.Error error
+                | Result.Ok () -> ()
             index = index + 1
-        state
+        Result.Ok ()
 
 /// Lists everything below a directory, as paths relative to it joined with "/": each entry is followed by
 /// what is inside it, and the entries of one directory come in the order of `ls`. A symbolic link is
@@ -101,8 +94,8 @@ private io def rec visit :: own bool -> ref string -> ref string -> own Vec<stri
 /// ```
 io def walk :: string -> Result<[string], Os.Error> = \path ->
     let empty = ""
-    let start: Vec<string> = Vec.with_cap 0
+    let mut found: Vec<string> = Vec.empty()
     let drive_relative = is_windows_drive_relative path
-    match visit drive_relative path (ref empty) start with
-    | Result.Ok found -> Result.Ok (Vec.to_array found)
+    match visit drive_relative path (ref empty) (ref mut found) with
+    | Result.Ok () -> Result.Ok (Vec.to_array found)
     | Result.Error error -> Result.Error error

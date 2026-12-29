@@ -928,8 +928,8 @@ impl<'a> Renaming<'a> {
     /// renamed, and anything else (a number, a constant, a type) is as written.
     fn length_argument(&mut self, argument: &TypeExpr) -> TypeExpr {
         match &argument.kind {
-            TypeExprKind::Named(name) if self.lengths.contains_key(name) => TypeExpr {
-                kind: TypeExprKind::Named(self.lengths[name].clone()),
+            TypeExprKind::Named(name) if let Some(renamed) = self.lengths.get(name) => TypeExpr {
+                kind: TypeExprKind::Named(renamed.clone()),
                 span: argument.span,
             },
             TypeExprKind::ConstExpr(expr) => {
@@ -1621,6 +1621,47 @@ fn function_skeleton(
     text
 }
 
+/// A function's signature in one line, registering explicit `<T>` type parameters before
+/// canonicalizing parameter and result types.
+#[allow(clippy::too_many_arguments)]
+fn function_with_type_params(
+    prefix: &str,
+    name: &str,
+    type_parameters: &[Ident],
+    regions: &[Ident],
+    constraints: &[ConstraintExpr],
+    parameters: &[&TypeExpr],
+    result: &TypeExpr,
+    mut renaming: Renaming<'_>,
+) -> (String, Option<CanonicalSignature>) {
+    if type_parameters.is_empty() {
+        function_with_parts(
+            prefix,
+            name,
+            regions,
+            constraints,
+            parameters,
+            result,
+            renaming,
+        )
+    } else {
+        let renamed: Vec<Ident> = type_parameters
+            .iter()
+            .map(|p| renaming.parameter(p))
+            .collect();
+        let header_name = format!("{name}{}", crate::docgen::parameters_text(&renamed));
+        function_with_parts(
+            prefix,
+            &header_name,
+            regions,
+            constraints,
+            parameters,
+            result,
+            renaming,
+        )
+    }
+}
+
 /// A function's signature in one line, together with its canonicalized parameter and result types
 /// when `renaming.canonical` is set.
 fn function_with_parts(
@@ -1893,34 +1934,16 @@ fn add_items(
             })
             .map_or(constraints, Vec::as_slice);
         let format_def_header = |constraints: &[ConstraintExpr]| {
-            if declaration.type_parameters.is_empty() {
-                function_with_parts(
-                    "def",
-                    &name,
-                    &declaration.regions,
-                    constraints,
-                    &types,
-                    compared_result,
-                    fresh(),
-                )
-            } else {
-                let mut renaming = fresh();
-                let renamed: Vec<Ident> = declaration
-                    .type_parameters
-                    .iter()
-                    .map(|p| renaming.parameter(p))
-                    .collect();
-                let header_name = format!("{name}{}", crate::docgen::parameters_text(&renamed));
-                function_with_parts(
-                    "def",
-                    &header_name,
-                    &declaration.regions,
-                    constraints,
-                    &types,
-                    compared_result,
-                    renaming,
-                )
-            }
+            function_with_type_params(
+                "def",
+                &name,
+                &declaration.type_parameters,
+                &declaration.regions,
+                constraints,
+                &types,
+                compared_result,
+                fresh(),
+            )
         };
         let (header, canonical_signature) = format_def_header(constraints);
         let mut item =
@@ -2005,6 +2028,11 @@ fn add_items(
         }
         add(item);
     }
+    let local_must_consume: BTreeSet<&str> = extern_types
+        .iter()
+        .filter(|et| et.must_consume.is_some())
+        .map(|et| et.name.text.as_str())
+        .collect();
     for declaration in externs {
         if declaration.visibility == Visibility::Private {
             continue;
@@ -2061,20 +2089,15 @@ fn add_items(
                 .get(&api_key(declaration.name.span))
         }) {
             item.extern_consumes = Some(positions.clone());
-        } else if let Some(attribute) = consumes
-            .iter()
-            .find(|attribute| attribute.target.text == declaration.name.text)
-        {
+        } else if let Some(attribute) = consumes.iter().find(|attribute| {
+            attribute.target.text == declaration.name.text
+                && attribute.target.span.start == declaration.name.span.start
+        }) {
             let mut positions: Vec<u32> = attribute.positions.iter().map(|(p, _)| *p).collect();
             if canonical && positions.is_empty() {
                 if types.len() == 1 {
                     positions.push(1);
                 } else {
-                    let local_mc: BTreeSet<&str> = extern_types
-                        .iter()
-                        .filter(|et| et.must_consume.is_some())
-                        .map(|et| et.name.text.as_str())
-                        .collect();
                     let matches: Vec<u32> = types
                         .iter()
                         .enumerate()
@@ -2099,7 +2122,7 @@ fn add_items(
                                 _ => None,
                             };
                             handle_name
-                                .is_some_and(|n| local_mc.contains(n))
+                                .is_some_and(|n| local_must_consume.contains(n))
                                 .then_some((idx + 1) as u32)
                         })
                         .collect();
@@ -3086,46 +3109,16 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
 /// array; review of #63). Scalars, strings and the standard collections of closed types are
 /// closed.
 fn may_carry_functions(ty: &TypeExpr) -> bool {
-    const CLOSED: [&str; 31] = [
-        "i8",
-        "i16",
-        "i32",
-        "i64",
-        "i128",
-        "i8u",
-        "i16u",
-        "i32u",
-        "i64u",
-        "i128u",
-        "byte",
-        "ubyte",
-        "sbyte",
-        "f16",
-        "f32",
-        "f64",
-        "f128",
-        "d32",
-        "d64",
-        "d128",
-        "bool",
-        "char",
-        "utf8char",
-        "string",
-        "utf8string",
-        "unit",
-        "bigint",
-        "BigInt",
-        "Json",
-        "Instant",
-        "Duration",
-    ];
+    const CLOSED_STD: [&str; 5] = ["bigint", "BigInt", "Json", "Instant", "Duration"];
     const COLLECTIONS: [&str; 9] = [
         "Array", "List", "Vec", "Maybe", "Result", "Map", "Set", "HashMap", "HashSet",
     ];
     match &ty.kind {
         TypeExprKind::Variable(_) => true,
         TypeExprKind::Length(_) | TypeExprKind::ConstExpr(_) => false,
-        TypeExprKind::Named(name) => !CLOSED.contains(&name.as_str()),
+        TypeExprKind::Named(name) => {
+            crate::numeric::primitive(name).is_none() && !CLOSED_STD.contains(&name.as_str())
+        }
         TypeExprKind::Apply(head, _) if crate::numeric::fixed_point_bits(&head.text).is_some() => {
             false
         }
@@ -3449,67 +3442,33 @@ pub(crate) fn kg_signature_compatible(
     }
 
     fn parse_kg_sig(sig: &str, export: bool, pure: bool, io: bool) -> Option<ParsedKgSig> {
-        let normalized = sig.split_whitespace().collect::<Vec<_>>().join(" ");
-        let (mut head, rhs) = normalized.split_once(" :: ")?;
-        let mut exported = export;
-        if let Some(rest) = head.strip_prefix("export ") {
-            exported = true;
-            head = rest;
-        }
-        let (constant, rest) = match head.strip_prefix("const ") {
-            Some(rest) => (true, rest),
-            None => (false, head),
-        };
-        head = rest;
-        let mut purity = if pure {
+        let default_purity = if pure {
             FnPurity::Pure
         } else if io {
             FnPurity::Io
         } else {
             FnPurity::Normal
         };
-        if let Some(rest) = head.strip_prefix("pure ") {
-            purity = FnPurity::Pure;
-            head = rest;
-        } else if let Some(rest) = head.strip_prefix("io ") {
-            purity = FnPurity::Io;
-            head = rest;
-        }
-        let (decl_kind, mut head) = if let Some(rest) = head.strip_prefix("def ") {
-            ("def", rest)
-        } else {
-            let rest = head.strip_prefix("extern def ")?;
-            ("extern", rest)
-        };
-        if decl_kind == "def"
-            && let Some(rest) = head.strip_prefix("rec ")
-        {
-            head = rest;
-        }
-        let (name, regions_suffix) = match head.find('<') {
-            Some(index) if !head.starts_with('(') => (&head[..index], &head[index..]),
-            _ => (head, ""),
-        };
-        let probe = format!("extern \"p\" def probe{regions_suffix} :: {rhs}");
-        let program = crate::parser::parse(&probe).ok()?;
-        let [external] = program.externs.as_slice() else {
-            return None;
-        };
-        let stage_arity = (!purity.is_normal()).then_some(external.parameters.len());
-        let parameters: Vec<&TypeExpr> = external.parameters.iter().collect();
-        let (_, canonical) = function_with_parts(
-            decl_kind,
-            name,
-            &external.regions,
-            &external.constraints,
+        let parsed = crate::parser::parse_standalone_signature(sig, default_purity)?;
+        let decl = parsed.signature;
+        let exported = export || decl.exported;
+        let purity = decl.purity;
+        let stage_arity = (!purity.is_normal()).then_some(decl.parameters.len());
+        let parameters: Vec<&TypeExpr> = decl.parameters.iter().collect();
+        let (_, canonical) = function_with_type_params(
+            parsed.decl_kind,
+            &parsed.display_name,
+            &parsed.type_parameters,
+            &decl.regions,
+            &decl.constraints,
             &parameters,
-            &external.result,
+            &decl.result,
             Renaming::new(true, None),
         );
         Some(ParsedKgSig {
-            decl_kind,
+            decl_kind: parsed.decl_kind,
             exported,
-            constant,
+            constant: decl.constant,
             purity,
             stage_arity,
             canonical: canonical?,
@@ -4578,5 +4537,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn kg_signature_compatible_handles_regions_type_params_and_staged_purity() {
+        assert!(kg_signature_compatible(
+            "def first {r} :: ref {r} [i64] -> ref {r} i64",
+            false,
+            false,
+            false,
+            "def first {s} :: ref {s} [i64] -> ref {s} i64",
+            false,
+            false,
+            false,
+        ));
+        assert!(kg_signature_compatible(
+            "def id<'a> :: 'a -> 'a",
+            false,
+            false,
+            false,
+            "def id<'b> :: 'b -> 'b",
+            false,
+            false,
+            false,
+        ));
+        assert!(kg_signature_compatible(
+            "def take<const N: i64> :: [i64; N] -> i64",
+            false,
+            false,
+            false,
+            "def take<const M: i64> :: [i64; M] -> i64",
+            false,
+            false,
+            false,
+        ));
+        // `pure def` with a parenthesized returned function keeps stage_arity = 1, whereas a
+        // 2-parameter `pure def` has stage_arity = 2 (stronger guarantee, incompatible the other way).
+        assert!(!kg_signature_compatible(
+            "pure def make :: i64 -> i64 -> i64",
+            false,
+            true,
+            false,
+            "pure def make :: i64 -> (i64 -> i64)",
+            false,
+            true,
+            false,
+        ));
     }
 }

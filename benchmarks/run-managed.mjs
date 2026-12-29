@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { publishSummary } from "./report.mjs";
-import { captureRun, makeRecord, writeRecords } from "./metrics.mjs";
+import { captureRun, makeRecord, median, writeRecords } from "./metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 if (Number(process.versions.node.split(".")[0]) < 24) {
@@ -49,10 +49,6 @@ const run = (program, arguments_, environment = {}) => execFileSync(program, arg
   cwd: root, encoding: "utf8", timeout: 300000, maxBuffer: 16 * 1024 * 1024,
   stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...environment },
 });
-const median = (values) => {
-  const sorted = [...values].sort((left, right) => left - right);
-  return (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
-};
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-managed-benchmark-"));
 try {
   const context = metrics ? captureRun(metrics, { compiler, mode: quick ? "quick" : "benchmark" }) : null;

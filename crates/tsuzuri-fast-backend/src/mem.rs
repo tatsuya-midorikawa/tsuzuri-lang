@@ -522,7 +522,7 @@ impl<'w, 'a> Lower<'w, 'a> {
         index: Val,
         index_op: Op,
     ) -> Res<Val> {
-        let (len, element) = self
+        let (_, element) = self
             .vector_shape(ty)
             .ok_or_else(|| Failure::new("an extractelement of a non-vector"))?;
         let lanes = self.leaves(vector)?;
@@ -534,7 +534,7 @@ impl<'w, 'a> Lower<'w, 'a> {
         }
         // A lane picked at run time: through memory.
         let slot = self.spill_lanes(&lanes, element)?;
-        let address = self.lane_address(slot, element, len, index, idx_ty)?;
+        let address = self.lane_address(slot, element, index, idx_ty)?;
         Ok(Val::S(self.load_leaf(
             Place::Base(address, 0),
             0,
@@ -551,7 +551,7 @@ impl<'w, 'a> Lower<'w, 'a> {
         index: Val,
         index_op: Op,
     ) -> Res<Val> {
-        let (len, element) = self
+        let (_, element) = self
             .vector_shape(ty)
             .ok_or_else(|| Failure::new("an insertelement of a non-vector"))?;
         let mut lanes = self.leaves(vector)?;
@@ -563,7 +563,7 @@ impl<'w, 'a> Lower<'w, 'a> {
             return Ok(self.multi(&lanes));
         }
         let slot = self.spill_lanes(&lanes, element)?;
-        let address = self.lane_address(slot, element, len, index, idx_ty)?;
+        let address = self.lane_address(slot, element, index, idx_ty)?;
         self.store_leaf(Place::Base(address, 0), 0, element, new)?;
         let mut out = Vec::with_capacity(lanes.len());
         let stride = self.types.size_of(element)? as i64;
@@ -626,21 +626,19 @@ impl<'w, 'a> Lower<'w, 'a> {
         Ok(self.multi(&out))
     }
 
-    /// The address of lane `index` of a vector spilled to `slot`; the index wraps like LLVM's does
-    /// when it is in range, and an index out of range is poison.
+    /// The address of lane `index` of a vector spilled to `slot`; an index out of range is poison
+    /// in LLVM IR, so no wrapping mask is emitted here.
     fn lane_address(
         &mut self,
         slot: ir::StackSlot,
         element: Ty,
-        len: u32,
         index: Val,
         idx_ty: Ty,
     ) -> Res<Value> {
         let stride = self.types.size_of(element)? as i64;
-        let Ty::Int(bits) = idx_ty else {
+        if !matches!(idx_ty, Ty::Int(_)) {
             bail!("a lane index of type {}", self.types.describe(idx_ty));
-        };
-        let _ = (len, bits);
+        }
         let value = self.scalar(index)?;
         let wide = match self.b.func.dfg.value_type(value) {
             kind if kind == types::I64 => value,

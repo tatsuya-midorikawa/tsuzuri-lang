@@ -4700,6 +4700,7 @@ entry:\n\
             wasm,
             debug_output,
             &mut globals,
+            &specializations,
         ));
     }
     if globals.vec_grow_one {
@@ -10656,6 +10657,7 @@ fn mangled_type(ty: &Type, module: &CheckedModule) -> String {
 }
 
 /// Defines one builtin instance, whose callee type `ty` is concrete.
+#[allow(clippy::too_many_arguments)]
 fn emit_builtin(
     instance: &BuiltinInstance,
     ty: &Type,
@@ -10664,6 +10666,7 @@ fn emit_builtin(
     wasm: bool,
     debug_output: bool,
     globals: &mut Globals,
+    specializations: &Specializations,
 ) -> String {
     let builtin = instance.builtin;
     let name = builtin.name();
@@ -10681,15 +10684,6 @@ fn emit_builtin(
         return definition;
     }
     match builtin {
-        builtin if builtin.name().starts_with("Simd.") => {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
-        builtin if builtin.name().starts_with("Math.") => {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
-        builtin if builtin.is_bump_arena() => {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
         Builtin::GpuOpen
         | Builtin::GpuFeatures
         | Builtin::GpuRun
@@ -10705,66 +10699,6 @@ fn emit_builtin(
         | Builtin::GpuSurfaceRelease => {
             gpu_host::emit(instance, module, intrinsics, globals, &symbol)
         }
-        Builtin::DomainRun | Builtin::DomainMessage => {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
-        Builtin::Hash
-        | Builtin::HashMix
-        | Builtin::DisplayQuoted
-        | Builtin::DisplayQuotedInto
-        | Builtin::DisplayFinish
-        | Builtin::SeqNext
-        | Builtin::SeqState
-        | Builtin::OwnedDrop
-        | Builtin::Ignore
-        | Builtin::BenchConsume
-        | Builtin::Not
-        | Builtin::BoolLikely
-        | Builtin::BoolUnlikely
-        | Builtin::OwnedFunction
-        | Builtin::OwnedCall
-        | Builtin::IOReadLine
-        | Builtin::IOWrite
-        | Builtin::OsRead
-        | Builtin::OsArgs
-        | Builtin::OsVersion
-        | Builtin::OsExecutablePath
-        | Builtin::OsWrite
-        | Builtin::OsRandom
-        | Builtin::OsClock
-        | Builtin::OsSleep
-        | Builtin::OsOpen
-        | Builtin::OsHandle
-        | Builtin::OsReadInto
-        | Builtin::OsWriteSlice
-        | Builtin::OsClose
-        | Builtin::OsSpawn
-        | Builtin::OsMap
-        | Builtin::OsUnmap
-        | Builtin::TensorCodecToBytes
-        | Builtin::TensorCodecOfBytes
-        | Builtin::TensorIOMmapSlice
-        | Builtin::NetResolve
-        | Builtin::NetOpen
-        | Builtin::NetAccept
-        | Builtin::NetRead
-        | Builtin::NetReadInto
-        | Builtin::NetWrite
-        | Builtin::NetOpenCtx
-        | Builtin::NetAcceptCtx
-        | Builtin::NetReadCtx
-        | Builtin::NetReadIntoCtx
-        | Builtin::NetWriteCtx
-        | Builtin::NetWriteVectored
-        | Builtin::NetWriteVectoredCtx
-        | Builtin::NetOpenUnix
-        | Builtin::NetOpenUnixCtx
-        | Builtin::NetAcceptUnix
-        | Builtin::NetAcceptUnixCtx
-        | Builtin::NetSendFile
-        | Builtin::NetClose
-        | Builtin::NetOption
-        | Builtin::NetClassify => emit_typed_builtin(instance, ty, module, intrinsics, globals),
         Builtin::Default => {
             let init = match ty.after_arguments(count) {
                 Type::Rational(bits) => format!("{{ i{bits} 0, i{bits} 1 }}"),
@@ -10812,6 +10746,7 @@ fn emit_builtin(
         ),
         Builtin::DebugPrintString => {
             let sso = globals.strings == StringForm::Compact && (!wasm || globals.memory64);
+            let inline_bit = strings::INLINE;
             let mut write = String::new();
             let import = if wasm && debug_output {
                 "declare void @tsuzuri_debug_write(ptr, i64) \"wasm-import-module\"=\"tsuzuri_debug\" \"wasm-import-name\"=\"write\"\n"
@@ -10819,13 +10754,13 @@ fn emit_builtin(
                 ""
             };
             if sso {
-                let mut body = String::from(
+                let mut body = format!(
                     "  %slot = alloca %tz.string, align 8\n\
                        %utf8_slot = alloca %tz.utf8string, align 8\n\
                        store %tz.string %text, ptr %slot, align 8\n\
                        %data = extractvalue %tz.string %text, 0\n\
                        %units = extractvalue %tz.string %text, 1\n\
-                       %inl_bit = and i64 %units, 2305843009213693952\n\
+                       %inl_bit = and i64 %units, {inline_bit}\n\
                        %is_inl = icmp ne i64 %inl_bit, 0\n",
                 );
                 if !wasm || debug_output {
@@ -10834,11 +10769,12 @@ fn emit_builtin(
                            %utf8 = call %tz.utf8string @tz.utf8string.from_string(ptr %src, i64 %units)\n",
                     );
                     if wasm {
-                        body.push_str(
+                        let _ = write!(
+                            body,
                             "  store %tz.utf8string %utf8, ptr %utf8_slot, align 8\n\
                                %u_raw = extractvalue %tz.utf8string %utf8, 0\n\
                                %u_word = extractvalue %tz.utf8string %utf8, 1\n\
-                               %u_inl_bit = and i64 %u_word, 2305843009213693952\n\
+                               %u_inl_bit = and i64 %u_word, {inline_bit}\n\
                                %u_inl = icmp ne i64 %u_inl_bit, 0\n\
                                %bytes = select i1 %u_inl, ptr %utf8_slot, ptr %u_raw\n\
                                %u_top = lshr i64 %u_word, 56\n\
@@ -10874,120 +10810,11 @@ fn emit_builtin(
                 )
             }
         }
-        Builtin::StringToCodeUnits
-        | Builtin::StringFromCodeUnits
-        | Builtin::Utf8StringToBytes
-        | Builtin::Utf8StringFromBytes
-        | Builtin::Utf8StringAsBytes
-        | Builtin::Utf8StringIsValid
-        | Builtin::Utf8StringFromSlice
-        | Builtin::Utf8StringFromSliceLossy
-        | Builtin::StringFromUtf8Lossy
-        | Builtin::Utf8StringValidateDetail
-        | Builtin::Utf8StringBorrowValidBytes
-        | Builtin::Utf8StringFromValidSlice
-        | Builtin::Utf8StringFromValidBytes
-        | Builtin::StringTryFromUtf8Slice
-        | Builtin::StringTryFromUtf8Owned
-        | Builtin::Utf8StringDecodeAt
-        | Builtin::StringCompare
-        | Builtin::Utf8StringCompare => {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
         Builtin::CharToU16
         | Builtin::CharOfU16
         | Builtin::Utf8CharToU32
         | Builtin::Utf8CharOfU32
         | Builtin::Utf8CharOfU32Unchecked => emit_character_conversion(instance, ty, module),
-        Builtin::ArraySet
-        | Builtin::ArrayUpdate
-        | Builtin::ArraySwap
-        | Builtin::ArrayWrite
-        | Builtin::ArrayReplaceIn
-        | Builtin::ArrayTryReplaceIn
-        | Builtin::ArrayBlit
-        | Builtin::ArrayFill
-        | Builtin::ArrayCopyWithin
-        | Builtin::ArraySwapIn
-        | Builtin::ArraySplitAtMut
-        | Builtin::ArrayTryAsFixed
-        | Builtin::ArrayTryAsFixedMut
-        | Builtin::ArraySubFixed
-        | Builtin::ArraySubFixedMut
-        | Builtin::ArrayAtMut
-        | Builtin::ArrayTryAtMut
-        | Builtin::ArrayPrefetchRead
-        | Builtin::ArrayPrefetchWrite
-        | Builtin::FixedArrayInit
-        | Builtin::ListCons
-        | Builtin::ListTail => emit_typed_builtin(instance, ty, module, intrinsics, globals),
-        Builtin::ArrayConcat
-        | Builtin::ArrayAppend
-        | Builtin::ArrayToList
-        | Builtin::ArraySortBy
-        | Builtin::ArraySortWith
-        | Builtin::ArraySortWithMut
-        | Builtin::ListMap
-        | Builtin::ListMapRef
-        | Builtin::ListReverse
-        | Builtin::ListToArray
-        | Builtin::ListFoldRef => emit_typed_builtin(instance, ty, module, intrinsics, globals),
-        builtin if builtin.name().starts_with("Int.") => {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
-        builtin
-            if builtin.bytes_word().is_some()
-                || builtin.bytes_push().is_some()
-                || builtin.is_bytes_repeat()
-                || builtin.is_bytes_plain_view()
-                || builtin.is_bytes_search()
-                || builtin.is_string_search()
-                || builtin == Builtin::StringJoin
-                || builtin.is_bytes_write_ascii()
-                || builtin.is_byte_writer()
-                || builtin.is_checksum() =>
-        {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
-        builtin if builtin.name().starts_with("Fixed.") => {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
-        builtin if builtin.name().starts_with("Rational.") => {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
-        builtin if builtin.name().starts_with("Vec.") => {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
-        builtin if builtin.shared_kind().is_some() => {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
-        builtin
-            if builtin.is_routine()
-                || builtin.is_main_thread()
-                || builtin.is_channel()
-                || builtin.is_timer()
-                || builtin.is_wait()
-                || builtin.is_context()
-                || builtin.is_anchor()
-                || matches!(
-                    builtin,
-                    Builtin::ObjcWithAutoreleasePool
-                        | Builtin::ObjcExceptionName
-                        | Builtin::ObjcExceptionReason
-                ) =>
-        {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
-        builtin
-            if builtin.is_atomic()
-                || builtin.is_data_channel()
-                || matches!(
-                    builtin,
-                    Builtin::MutexCreate | Builtin::MutexWith | Builtin::MutexIntoInner
-                ) =>
-        {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
         Builtin::Display | Builtin::ToString => emit_display(
             instance,
             module,
@@ -11078,10 +10905,7 @@ fn emit_builtin(
                 )
             }
         }
-        Builtin::Sqrt | Builtin::Floor | Builtin::Ceil | Builtin::Abs | Builtin::WasmHeapFits => {
-            emit_typed_builtin(instance, ty, module, intrinsics, globals)
-        }
-        _ => unreachable!("all builtins have a lowering"),
+        _ => emit_typed_builtin(instance, ty, module, intrinsics, globals, specializations),
     }
 }
 
@@ -11091,6 +10915,7 @@ fn emit_typed_builtin(
     module: &CheckedModule,
     intrinsics: &mut BTreeSet<String>,
     shared_globals: &mut Globals,
+    template_specializations: &Specializations,
 ) -> String {
     // The instance key is a codegen identity, and the wrapper of any convention variant serves (A29).
     let serves = |found: &BuiltinInstance| {
@@ -11123,66 +10948,48 @@ fn emit_typed_builtin(
             }
         });
     let mut builtins = Builtins::new();
-    let separate = shared_globals.traps.is_none();
-    let mut local_globals = Globals {
-        definitions: if separate {
-            std::mem::take(&mut shared_globals.definitions)
-        } else {
-            Vec::new()
-        },
-        next_metadata: if separate {
-            shared_globals.next_metadata
-        } else {
-            0
-        },
-        facts: if separate {
-            std::mem::take(&mut shared_globals.facts)
-        } else {
-            facts::Metadata::default()
-        },
-        wasm: shared_globals.wasm,
-        wasm_limited_heap: shared_globals.wasm_limited_heap,
-        counting_allocator: shared_globals.counting_allocator,
-        wasm_simd128: shared_globals.wasm_simd128,
-        memory64: shared_globals.memory64,
-        f16: shared_globals.f16,
-        range_flags: shared_globals.range_flags,
-        drop_plan: shared_globals.drop_plan,
-        tag_facts: shared_globals.tag_facts,
-        consuming_calls: shared_globals.consuming_calls,
-        conventions: std::sync::Arc::clone(&shared_globals.conventions),
-        strings: shared_globals.strings,
-        unroll_hints: shared_globals.unroll_hints,
-        spawns: shared_globals.spawns,
-        scheduler: shared_globals.scheduler,
-        waits: shared_globals.waits,
-        tzroutine: shared_globals.tzroutine,
-        blocking_externs: shared_globals.blocking_externs,
-        context_done: shared_globals.context_done,
-        user_drops: std::sync::Arc::clone(&shared_globals.user_drops),
-        emitted_vtables: std::sync::Arc::clone(&shared_globals.emitted_vtables),
-        function_names: std::sync::Arc::clone(&shared_globals.function_names),
-        static_serials: std::sync::Arc::clone(&shared_globals.static_serials),
-        // M10: a builtin body that calls the Objective-C runtime (the pool, the release of a
-        // dropped object) records it in the program's one table, which comes back below.
-        objc: if separate {
-            std::mem::take(&mut shared_globals.objc)
-        } else {
-            objc::ObjcGlobals::default()
-        },
-        com: if separate {
-            std::mem::take(&mut shared_globals.com)
-        } else {
-            com::ComGlobals::default()
-        },
-        ..Globals::default()
-    };
-    let globals = if separate {
-        &mut local_globals
+    let mut local_globals: Option<Globals> = if shared_globals.traps.is_none() {
+        Some(Globals {
+            definitions: std::mem::take(&mut shared_globals.definitions),
+            next_metadata: shared_globals.next_metadata,
+            facts: std::mem::take(&mut shared_globals.facts),
+            wasm: shared_globals.wasm,
+            wasm_limited_heap: shared_globals.wasm_limited_heap,
+            counting_allocator: shared_globals.counting_allocator,
+            wasm_simd128: shared_globals.wasm_simd128,
+            memory64: shared_globals.memory64,
+            f16: shared_globals.f16,
+            range_flags: shared_globals.range_flags,
+            drop_plan: shared_globals.drop_plan,
+            tag_facts: shared_globals.tag_facts,
+            consuming_calls: shared_globals.consuming_calls,
+            conventions: std::sync::Arc::clone(&shared_globals.conventions),
+            strings: shared_globals.strings,
+            unroll_hints: shared_globals.unroll_hints,
+            spawns: shared_globals.spawns,
+            scheduler: shared_globals.scheduler,
+            waits: shared_globals.waits,
+            tzroutine: shared_globals.tzroutine,
+            blocking_externs: shared_globals.blocking_externs,
+            context_done: shared_globals.context_done,
+            user_drops: std::sync::Arc::clone(&shared_globals.user_drops),
+            emitted_vtables: std::sync::Arc::clone(&shared_globals.emitted_vtables),
+            function_names: std::sync::Arc::clone(&shared_globals.function_names),
+            static_serials: std::sync::Arc::clone(&shared_globals.static_serials),
+            // M10: a builtin body that calls the Objective-C runtime (the pool, the release of a
+            // dropped object) records it in the program's one table, which comes back below.
+            objc: std::mem::take(&mut shared_globals.objc),
+            com: std::mem::take(&mut shared_globals.com),
+            ..Globals::default()
+        })
     } else {
-        &mut *shared_globals
+        None
     };
-    let mut specializations = Specializations::new_with_limits(module, Limits::default());
+    let globals = match &mut local_globals {
+        Some(local) => local,
+        None => &mut *shared_globals,
+    };
+    let mut specializations = template_specializations.worker_clone();
     let mut emitter = FunctionEmitter::new(
         module,
         function,
@@ -11210,7 +11017,7 @@ fn emit_typed_builtin(
             builtin,
             types: vec![Type::F64],
         })
-    } else if instance.builtin.name().starts_with("Simd.") {
+    } else if instance.builtin.is_simd() {
         emitter.simd_builtin(instance)
     } else if instance.builtin == Builtin::SeqNext {
         emitter.sequence_next(ty)
@@ -11333,7 +11140,7 @@ fn emit_typed_builtin(
             | Builtin::NetClassify
     ) {
         emitter.net_builtin(instance.builtin, ty)
-    } else if instance.builtin.name().starts_with("Math.") {
+    } else if instance.builtin.is_math() {
         emitter.math_builtin(instance)
     } else if instance.builtin == Builtin::DisplayQuoted {
         emitter.display_quoted(element)
@@ -11367,7 +11174,7 @@ fn emit_typed_builtin(
             | Builtin::Utf8StringCompare
     ) {
         emitter.string_buffer_builtin(instance, ty)
-    } else if instance.builtin.name().starts_with("Int.") {
+    } else if instance.builtin.is_int() {
         emitter.integer_builtin(instance, ty)
     } else if instance.builtin.bytes_word().is_some() {
         emitter.bytes_word_access(instance.builtin)
@@ -11389,13 +11196,11 @@ fn emit_typed_builtin(
         emitter.byte_writer_builtin(instance.builtin)
     } else if instance.builtin.is_checksum() {
         emitter.checksum_builtin(instance.builtin)
-    } else if instance.builtin.name().starts_with("Fixed.") {
+    } else if instance.builtin.is_fixed() {
         emitter.fixed_builtin(instance, ty)
-    } else if instance.builtin.name().starts_with("Rational.") {
+    } else if instance.builtin.is_rational() {
         emitter.rational_builtin(instance, ty)
-    } else if instance.builtin.name().starts_with("Vec.")
-        || instance.builtin == Builtin::WasmHeapFits
-    {
+    } else if instance.builtin.is_vec() || instance.builtin == Builtin::WasmHeapFits {
         emitter.vector_builtin(instance, ty)
     } else if instance.builtin.is_bump_arena() {
         emitter.bump_arena_builtin(instance, ty)
@@ -11622,7 +11427,7 @@ fn emit_typed_builtin(
         builtin_symbol(instance, module)
     ));
     // A builtin body that drops recursive values or deferred shared blocks needs their helpers.
-    if separate {
+    if let Some(mut local_globals) = local_globals {
         shared_globals.definitions = std::mem::take(&mut local_globals.definitions);
         shared_globals.next_metadata = local_globals.next_metadata;
         shared_globals.facts = std::mem::take(&mut local_globals.facts);

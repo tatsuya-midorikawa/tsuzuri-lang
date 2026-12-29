@@ -314,11 +314,10 @@ def mul_fma :: Float<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a> = \le
     if count > 0 then fma_rows (ref left.data) (ref right.data) left.cols right.cols 0 (ref mut out)
     Matrix { rows: left.rows, cols: right.cols, data: out }
 
-/// `mul` computed by several threads. The rows are split into chunks that depend only on the shape,
-/// and every element is computed exactly as in `mul`, so the result has the same bits for any number
-/// of threads. A product of more than one chunk copies both operands once so that the threads can
 /// `mul` computed by several threads: disjoint row chunks of the output are written in parallel,
-/// sharing `left` and `right` directly without copying; a single chunk runs on the calling thread.
+/// sharing `left` and `right` directly without copying. The rows are split into chunks that depend
+/// only on the shape, and every element is computed exactly as in `mul`, so the result has the same
+/// bits for any number of threads; a single chunk runs on the calling thread.
 ///
 /// ```tsuzuri run=[19,%2022,%2043,%2050]
 /// let a = Matrix.of_array 2 2 [1, 2, 3, 4]

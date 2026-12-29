@@ -803,7 +803,6 @@ pub(super) fn try_reuse_or_update(
         }
     }
     let wants_capture = capture.is_some();
-    // Zero-edit exact match!
     if changed_sources.is_empty() {
         if wants_semantic && snap.final_semantic.is_none() {
             snap.final_semantic = Some(collect_snapshot_semantic(&mut snap, modules));

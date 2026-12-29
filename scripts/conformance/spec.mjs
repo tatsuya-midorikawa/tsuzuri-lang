@@ -134,14 +134,6 @@ export function stripMarkers(text) {
     return out.join('\n');
 }
 
-function walk(dir, prefix, found) {
-    for (const name of readdirSync(dir).sort(compare)) {
-        const path = join(dir, name);
-        if (statSync(path).isDirectory()) walk(path, `${prefix}${name}/`, found);
-        else if (name.endsWith('.md')) found.push(`${prefix}${name}`);
-    }
-}
-
 /** The documents that markers may be in, relative to `root`: `docs/*.md`, `README.md`. */
 export function docFiles(root) {
     const found = [];
@@ -165,16 +157,20 @@ export function linkFor(root, page, heading) {
     if (!existsSync(path)) return { error: `no page ${page}` };
     const target = posix.join('..', '..', page.split(sep).join('/'));
     if (heading === undefined) return { link: `[${basename(page)}](${target})` };
-    const lines = readFileSync(path, 'utf8')
-        .replace(/^```[^\n]*\n[\s\S]*?^```\s*$/gm, '')
-        .split('\n')
-        .filter(line => {
-            const match = /^#{1,6} (.+)$/.exec(line);
-            return match && match[1] === heading;
-        });
-    if (lines.length !== 1) return { error: `${lines.length ? 'more than one' : 'no'} heading '${heading}' in ${page}` };
-    const slug = heading.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '').replace(/ /g, '-');
-    return { link: `[${basename(page)} § ${heading}](${target}#${slug})` };
+    const source = readFileSync(path, 'utf8');
+    const duplicates = new Map();
+    const matches = [];
+    for (const line of source.replace(/^```[^\n]*\n[\s\S]*?^```\s*$/gm, '').split('\n')) {
+        const match = /^#{1,6} (.+)$/.exec(line);
+        if (!match) continue;
+        const base = match[1].toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '').replace(/ /g, '-');
+        const count = duplicates.get(base) ?? 0;
+        const slug = count ? `${base}-${count}` : base;
+        duplicates.set(base, count + 1);
+        if (match[1] === heading) matches.push(slug);
+    }
+    if (matches.length !== 1) return { error: `${matches.length ? 'more than one' : 'no'} heading '${heading}' in ${page}` };
+    return { link: `[${basename(page)} § ${heading}](${target}#${matches[0]})` };
 }
 
 /** The root-relative path and the fragment of a Doc cell, or `null` when it is no single link. */

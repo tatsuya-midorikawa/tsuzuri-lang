@@ -566,37 +566,86 @@ impl FunctionEmitter<'_, '_> {
 ///
 /// Returns `None` when `ir` does not reference any of the six rounding intrinsics.
 pub(crate) fn lower_freestanding_x86_rounding(ir: &str) -> Option<String> {
-    const SPECS: &[(&str, &str, &str, &str, &str)] = &[
-        ("floor", "f64", "double", "i64", "0x4330000000000000"),
-        ("floor", "f32", "float", "i32", "0x4160000000000000"),
-        ("ceil", "f64", "double", "i64", "0x4330000000000000"),
-        ("ceil", "f32", "float", "i32", "0x4160000000000000"),
-        ("trunc", "f64", "double", "i64", "0x4330000000000000"),
-        ("trunc", "f32", "float", "i32", "0x4160000000000000"),
+    struct Spec {
+        op: &'static str,
+        suffix: &'static str,
+        ty: &'static str,
+        int_ty: &'static str,
+        threshold: &'static str,
+        needle: &'static str,
+        replacement: &'static str,
+    }
+    const SPECS: &[Spec] = &[
+        Spec {
+            op: "floor",
+            suffix: "f64",
+            ty: "double",
+            int_ty: "i64",
+            threshold: "0x4330000000000000",
+            needle: "@llvm.floor.f64(",
+            replacement: "@tz.freestanding.floor.f64(",
+        },
+        Spec {
+            op: "floor",
+            suffix: "f32",
+            ty: "float",
+            int_ty: "i32",
+            threshold: "0x4160000000000000",
+            needle: "@llvm.floor.f32(",
+            replacement: "@tz.freestanding.floor.f32(",
+        },
+        Spec {
+            op: "ceil",
+            suffix: "f64",
+            ty: "double",
+            int_ty: "i64",
+            threshold: "0x4330000000000000",
+            needle: "@llvm.ceil.f64(",
+            replacement: "@tz.freestanding.ceil.f64(",
+        },
+        Spec {
+            op: "ceil",
+            suffix: "f32",
+            ty: "float",
+            int_ty: "i32",
+            threshold: "0x4160000000000000",
+            needle: "@llvm.ceil.f32(",
+            replacement: "@tz.freestanding.ceil.f32(",
+        },
+        Spec {
+            op: "trunc",
+            suffix: "f64",
+            ty: "double",
+            int_ty: "i64",
+            threshold: "0x4330000000000000",
+            needle: "@llvm.trunc.f64(",
+            replacement: "@tz.freestanding.trunc.f64(",
+        },
+        Spec {
+            op: "trunc",
+            suffix: "f32",
+            ty: "float",
+            int_ty: "i32",
+            threshold: "0x4160000000000000",
+            needle: "@llvm.trunc.f32(",
+            replacement: "@tz.freestanding.trunc.f32(",
+        },
     ];
-    let used: Vec<&(&str, &str, &str, &str, &str)> = SPECS
-        .iter()
-        .filter(|(op, suffix, ..)| ir.contains(&format!("@llvm.{op}.{suffix}(")))
-        .collect();
+    let used: Vec<&Spec> = SPECS.iter().filter(|s| ir.contains(s.needle)).collect();
     if used.is_empty() {
         return None;
     }
 
     let mut out = String::with_capacity(ir.len() + used.len() * 384);
     for line in ir.lines() {
-        if line.starts_with("declare ")
-            && used
-                .iter()
-                .any(|(op, suffix, ..)| line.contains(&format!("@llvm.{op}.{suffix}(")))
-        {
+        if line.starts_with("declare ") && used.iter().any(|s| line.contains(s.needle)) {
             continue;
         }
         let mut rewritten = std::borrow::Cow::Borrowed(line);
-        for (op, suffix, ..) in &used {
-            let needle = format!("@llvm.{op}.{suffix}(");
-            if rewritten.contains(&needle) {
-                let replacement = format!("@tz.freestanding.{op}.{suffix}(");
-                rewritten = std::borrow::Cow::Owned(rewritten.replace(&needle, &replacement));
+        for spec in &used {
+            if rewritten.contains(spec.needle) {
+                rewritten =
+                    std::borrow::Cow::Owned(rewritten.replace(spec.needle, spec.replacement));
             }
         }
         out.push_str(&rewritten);
@@ -604,7 +653,7 @@ pub(crate) fn lower_freestanding_x86_rounding(ir: &str) -> Option<String> {
     }
 
     for (suffix, ty) in [("f64", "double"), ("f32", "float")] {
-        if !used.iter().any(|(_, s, ..)| *s == suffix) {
+        if !used.iter().any(|s| s.suffix == suffix) {
             continue;
         }
         let fabs_marker = format!("declare {ty} @llvm.fabs.{suffix}(");
@@ -617,12 +666,15 @@ pub(crate) fn lower_freestanding_x86_rounding(ir: &str) -> Option<String> {
         }
     }
 
-    for (op, suffix, ty, ity, limit) in &used {
-        let adjust = match *op {
+    for spec in &used {
+        let (op, suffix, ty, ity, limit) =
+            (spec.op, spec.suffix, spec.ty, spec.int_ty, spec.threshold);
+        let adjust = match op {
             "floor" => format!(
                 "  %adj = fcmp ogt {ty} %t, %x\n  \
                  %sub = fsub {ty} %t, 1.0\n  \
-                 %r = select i1 %adj, {ty} %sub, {ty} %t\n"
+                 %r = select i1 {ty_i1}%adj, {ty} %sub, {ty} %t\n",
+                ty_i1 = ""
             ),
             "ceil" => format!(
                 "  %adj = fcmp olt {ty} %t, %x\n  \
@@ -632,7 +684,7 @@ pub(crate) fn lower_freestanding_x86_rounding(ir: &str) -> Option<String> {
             "trunc" => String::new(),
             _ => unreachable!(),
         };
-        let result_val = if *op == "trunc" { "%t" } else { "%r" };
+        let result_val = if op == "trunc" { "%t" } else { "%r" };
         let _ = write!(
             out,
             "\ndefine internal {ty} @tz.freestanding.{op}.{suffix}({ty} %x) nounwind {{\n\

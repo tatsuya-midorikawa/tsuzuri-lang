@@ -3218,74 +3218,71 @@ private def build_onepass_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64]
 /// $"{accepted} {kind}"
 /// ```
 def compile :: ref string -> Result<Regex, Error> = \pattern ->
-    if pattern.length > 65536 then Result.Error (failure TooLarge 0 "pattern is longer than 65536 code units") else
+    if pattern.length > 65536 then return Result.Error (failure TooLarge 0 "pattern is longer than 65536 code units")
+    let tree =
         match parse pattern with
-        | Result.Error error -> Result.Error error
-        | Result.Ok tree ->
-            let count = tree.nodes[tree.root + 5] + 3
-            if count > MAX_INSTRUCTIONS then Result.Error (failure TooLarge 0 "compiled program exceeds 10000 instructions; simplify the pattern or reduce counted repetitions")
-            elif count * 2 * (tree.groups + 1) > MAX_SLOTS then Result.Error (failure TooLarge 0 "too many capture groups for the pattern size; use (?:...) for groups that are not read")
-            else
-                let mut code = new [i64](3 * count, \_index -> 0)
-                let body = put (ref mut code) 0 OP_SAVE 0 0
-                let finish = emit (ref tree.nodes) (ref mut code) tree.root body
-                let last = put (ref mut code) finish OP_SAVE 1 0
-                let _end = put (ref mut code) last OP_MATCH 0 0
-                let lead = if tree.nodes[tree.root] == NODE_CONCAT then tree.nodes[tree.root + 6] else tree.root
-                let anchored = tree.nodes[lead] == NODE_ASSERT && tree.nodes[lead + 1] == 0
-                let fplan = build_fast_plan (ref tree.nodes) tree.root (ref tree.classes) (ref tree.ranges)
-                let dplan = build_dfa_plan (ref tree.nodes) tree.root (ref tree.classes) (ref tree.ranges) fplan.fast_kind fplan.pre_kind
-                let opplan = build_onepass_plan (ref tree.nodes) tree.root (ref tree.classes) (ref tree.ranges) tree.groups
-                match tree with
-                | Tree { classes = classes, ranges = ranges, groups = groups } ->
-                    match fplan with
-                    | FastPlan {
-                        fast_kind = fast_kind, fast_min = fast_min, fast_word_class = fast_word_class,
-                        lit_utf8 = lit_utf8, lit_utf16 = lit_utf16,
-                        a1_off = a1_off, a1_byte = a1_byte, a2_off = a2_off, a2_byte = a2_byte,
-                        mlit = mlit, cls = cls, pre_kind = pre_kind
-                    } ->
-                        match mlit with
-                        | MultiLitInfo {
-                            bytes = mlit_bytes, off = mlit_off, len = mlit_len, u16 = mlit_u16,
-                            anchor_off = mlit_anchor_off, min_len = mlit_min_len, two_byte = mlit_two_byte, anchors = mlit_anchors,
-                            lo0 = mlit_lo0, hi0 = mlit_hi0, lo1 = mlit_lo1, hi1 = mlit_hi1,
-                            bucket_off = mlit_bucket_off, bucket_len = mlit_bucket_len, bucket_ids = mlit_bucket_ids,
-                            word_left = mlit_word_left, word_right = mlit_word_right, line_start = mlit_line_start, start_anchored = mlit_start_anchored,
-                            first_w = mlit_first_w, last_w = mlit_last_w,
-                            u16_min_len = mlit_u16_min_len, u16_anchors = mlit_u16_anchors,
-                            u16_lo0 = mlit_u16_lo0, u16_hi0 = mlit_u16_hi0, u16_lo1 = mlit_u16_lo1, u16_hi1 = mlit_u16_hi1
-                        } ->
-                            match cls with
-                            | AsciiClassInfo {
-                                table = cls_table, simd_kind = cls_simd_kind, simd_count = cls_simd_count, simd_p = cls_simd_p
-                            } ->
-                                match dplan with
-                                | DfaPlan {
-                                    mode = dfa_mode, quit_non_ascii = dfa_quit_non_ascii, anchored = dfa_anchored,
-                                    stride = dfa_stride, byte_class = dfa_byte_class, class_rep = dfa_class_rep,
-                                    fwd_bnfa = fwd_bnfa, fwd_bclasses = fwd_bclasses, rev_bnfa = rev_bnfa, rev_bclasses = rev_bclasses,
-                                    fwd_eager = dfa_eager, fwd_trans = fwd_trans, fwd_start_unanchored = fwd_start_unanchored,
-                                    fwd_start_anchored = fwd_start_anchored, fwd_start_match = fwd_start_match, fwd_eoi_match = fwd_eoi_match,
-                                    flat_fwd_trans = flat_fwd_trans, flat_fwd_start_u = flat_fwd_start_u, flat_fwd_start_a = flat_fwd_start_a,
-                                    rev_eager = rev_eager, rev_trans = rev_trans, rev_start = rev_start,
-                                    rev_start_match = rev_start_match, rev_eoi_match = rev_eoi_match,
-                                    flat_rev_trans = flat_rev_trans, flat_rev_start = flat_rev_start,
-                                    sr = sr
-                                } ->
-                                    match sr with
-                                    | StartRanges {
-                                        count = sr_count,
-                                        lo0 = sr_lo0, hi0 = sr_hi0, span0 = sr_span0,
-                                        lo1 = sr_lo1, hi1 = sr_hi1, span1 = sr_span1,
-                                        lo2 = sr_lo2, hi2 = sr_hi2, span2 = sr_span2
-                                    } ->
-                                        match opplan with
-                                        | OnePassPlan {
-                                            ok = op_ok, table = op_table, has_match = op_has_match,
-                                            match_wins = op_match_wins, match_saves = op_match_saves
-                                        } ->
-                                            Result.Ok (Regex {
+        | Result.Error error -> return Result.Error error
+        | Result.Ok parsed -> parsed
+    let count = tree.nodes[tree.root + 5] + 3
+    if count > MAX_INSTRUCTIONS then
+        return Result.Error (failure TooLarge 0 "compiled program exceeds 10000 instructions; simplify the pattern or reduce counted repetitions")
+    if count * 2 * (tree.groups + 1) > MAX_SLOTS then
+        return Result.Error (failure TooLarge 0 "too many capture groups for the pattern size; use (?:...) for groups that are not read")
+    let mut code = new [i64](3 * count, \_index -> 0)
+    let body = put (ref mut code) 0 OP_SAVE 0 0
+    let finish = emit (ref tree.nodes) (ref mut code) tree.root body
+    let last = put (ref mut code) finish OP_SAVE 1 0
+    let _end = put (ref mut code) last OP_MATCH 0 0
+    let lead = if tree.nodes[tree.root] == NODE_CONCAT then tree.nodes[tree.root + 6] else tree.root
+    let anchored = tree.nodes[lead] == NODE_ASSERT && tree.nodes[lead + 1] == 0
+    let fplan = build_fast_plan (ref tree.nodes) tree.root (ref tree.classes) (ref tree.ranges)
+    let dplan = build_dfa_plan (ref tree.nodes) tree.root (ref tree.classes) (ref tree.ranges) fplan.fast_kind fplan.pre_kind
+    let opplan = build_onepass_plan (ref tree.nodes) tree.root (ref tree.classes) (ref tree.ranges) tree.groups
+    match (tree, fplan, dplan, opplan) with
+    | (
+        Tree { classes = classes, ranges = ranges, groups = groups },
+        FastPlan {
+            fast_kind = fast_kind, fast_min = fast_min, fast_word_class = fast_word_class,
+            lit_utf8 = lit_utf8, lit_utf16 = lit_utf16,
+            a1_off = a1_off, a1_byte = a1_byte, a2_off = a2_off, a2_byte = a2_byte,
+            mlit = MultiLitInfo {
+                bytes = mlit_bytes, off = mlit_off, len = mlit_len, u16 = mlit_u16,
+                anchor_off = mlit_anchor_off, min_len = mlit_min_len, two_byte = mlit_two_byte, anchors = mlit_anchors,
+                lo0 = mlit_lo0, hi0 = mlit_hi0, lo1 = mlit_lo1, hi1 = mlit_hi1,
+                bucket_off = mlit_bucket_off, bucket_len = mlit_bucket_len, bucket_ids = mlit_bucket_ids,
+                word_left = mlit_word_left, word_right = mlit_word_right, line_start = mlit_line_start, start_anchored = mlit_start_anchored,
+                first_w = mlit_first_w, last_w = mlit_last_w,
+                u16_min_len = mlit_u16_min_len, u16_anchors = mlit_u16_anchors,
+                u16_lo0 = mlit_u16_lo0, u16_hi0 = mlit_u16_hi0, u16_lo1 = mlit_u16_lo1, u16_hi1 = mlit_u16_hi1
+            },
+            cls = AsciiClassInfo {
+                table = cls_table, simd_kind = cls_simd_kind, simd_count = cls_simd_count, simd_p = cls_simd_p
+            },
+            pre_kind = pre_kind
+        },
+        DfaPlan {
+            mode = dfa_mode, quit_non_ascii = dfa_quit_non_ascii, anchored = dfa_anchored,
+            stride = dfa_stride, byte_class = dfa_byte_class, class_rep = dfa_class_rep,
+            fwd_bnfa = fwd_bnfa, fwd_bclasses = fwd_bclasses, rev_bnfa = rev_bnfa, rev_bclasses = rev_bclasses,
+            fwd_eager = dfa_eager, fwd_trans = fwd_trans, fwd_start_unanchored = fwd_start_unanchored,
+            fwd_start_anchored = fwd_start_anchored, fwd_start_match = fwd_start_match, fwd_eoi_match = fwd_eoi_match,
+            flat_fwd_trans = flat_fwd_trans, flat_fwd_start_u = flat_fwd_start_u, flat_fwd_start_a = flat_fwd_start_a,
+            rev_eager = rev_eager, rev_trans = rev_trans, rev_start = rev_start,
+            rev_start_match = rev_start_match, rev_eoi_match = rev_eoi_match,
+            flat_rev_trans = flat_rev_trans, flat_rev_start = flat_rev_start,
+            sr = StartRanges {
+                count = sr_count,
+                lo0 = sr_lo0, hi0 = sr_hi0, span0 = sr_span0,
+                lo1 = sr_lo1, hi1 = sr_hi1, span1 = sr_span1,
+                lo2 = sr_lo2, hi2 = sr_hi2, span2 = sr_span2
+            }
+        },
+        OnePassPlan {
+            ok = op_ok, table = op_table, has_match = op_has_match,
+            match_wins = op_match_wins, match_saves = op_match_saves
+        }
+    ) ->
+        Result.Ok (Regex {
                                                 code: code, classes: classes, ranges: ranges, groups: groups, anchored: anchored,
                                                 fast_kind: fast_kind, fast_min: fast_min, fast_word_class: fast_word_class,
                                                 fast_lit_utf8: lit_utf8, fast_lit_utf16: lit_utf16,

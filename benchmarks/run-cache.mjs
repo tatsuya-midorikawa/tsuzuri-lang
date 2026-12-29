@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { median } from "./metrics.mjs";
 
 const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
 const quick = process.argv.includes("--quick");
@@ -18,7 +19,6 @@ function execute(args) {
   assert.equal(result.status, 0, `${result.error ?? ""}\n${result.stderr}`);
   return performance.now() - start;
 }
-const median = values => values.sort((left, right) => left - right)[Math.floor(values.length / 2)];
 try {
   mkdirSync(project);
   const main = ["let mut total = 0"];

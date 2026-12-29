@@ -529,7 +529,13 @@ fn write_memo_atomic(dir: &Path, name: &str, bytes: &[u8]) {
 }
 
 pub(crate) fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn hex_decode(text: &str) -> Option<Vec<u8>> {
@@ -3563,10 +3569,7 @@ impl Sha256 {
     }
 
     pub fn hex(self) -> String {
-        self.finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        hex_encode(&self.finalize())
     }
 }
 

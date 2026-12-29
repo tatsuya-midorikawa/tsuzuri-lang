@@ -630,58 +630,6 @@ impl<'w, 'a> Lower<'w, 'a> {
 
     // ---- the function ----
 
-    fn successors(&self, id: u32) -> Vec<u32> {
-        let block = &self.func.blocks[id as usize];
-        match self.func.insts[block.last as usize - 1] {
-            Inst::Br { target } => vec![target],
-            Inst::CondBr {
-                then_block,
-                else_block,
-                ..
-            } => vec![then_block, else_block],
-            Inst::Switch {
-                default,
-                start,
-                len,
-                ..
-            } => {
-                let mut out = vec![default];
-                out.extend(
-                    self.func.cases[start as usize..(start + len) as usize]
-                        .iter()
-                        .map(|&(_, block)| block),
-                );
-                out
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    /// The blocks reachable from the entry, each after every block that dominates it.
-    fn reverse_postorder(&self) -> Vec<u32> {
-        let count = self.func.blocks.len();
-        let mut seen = vec![false; count];
-        let mut post = Vec::with_capacity(count);
-        let mut stack: Vec<(u32, Vec<u32>, usize)> = Vec::new();
-        seen[0] = true;
-        stack.push((0, self.successors(0), 0));
-        while let Some((id, successors, next)) = stack.last_mut() {
-            if let Some(&target) = successors.get(*next) {
-                *next += 1;
-                if !seen[target as usize] {
-                    seen[target as usize] = true;
-                    let list = self.successors(target);
-                    stack.push((target, list, 0));
-                }
-            } else {
-                post.push(*id);
-                stack.pop();
-            }
-        }
-        post.reverse();
-        post
-    }
-
     /// The phis at the start of a block.
     fn phis(&self, id: u32) -> Vec<Inst<'a>> {
         let block = &self.func.blocks[id as usize];
@@ -728,7 +676,7 @@ impl<'w, 'a> Lower<'w, 'a> {
         }
         let mut predecessors = vec![Vec::new(); count];
         for (at, &block) in order.iter().enumerate() {
-            for successor in self.successors(block) {
+            for successor in self.func.successors(block) {
                 let target = index[successor as usize];
                 if target != usize::MAX {
                     predecessors[target].push(at);
@@ -768,7 +716,7 @@ impl<'w, 'a> Lower<'w, 'a> {
             }
         }
         for (at, &block) in order.iter().enumerate() {
-            for successor in self.successors(block) {
+            for successor in self.func.successors(block) {
                 let target = index[successor as usize];
                 if target != usize::MAX && target <= at {
                     let mut walk = at;
@@ -839,7 +787,7 @@ impl<'w, 'a> Lower<'w, 'a> {
         while changed {
             changed = false;
             for &block in order {
-                for target in self.successors(block) {
+                for target in self.func.successors(block) {
                     if self.position[target as usize] > self.position[block as usize] {
                         continue;
                     }
@@ -865,7 +813,7 @@ impl<'w, 'a> Lower<'w, 'a> {
 
     fn run(mut self) -> Res<Body> {
         let func = self.func;
-        let order = self.reverse_postorder();
+        let order = self.func.reverse_postorder();
         if order.len() > MAX_BLOCKS {
             bail!(
                 "a function with {} basic blocks, more than the {MAX_BLOCKS} that the dispatch table of an engine accepts",

@@ -4,7 +4,6 @@ import { runtimeObjectCount } from './runtime.mjs';
 import { GA15_WRITE_PROBE_C, machoHeader, machoViolations } from '../../tests/macos_hardening.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cp, mkdtemp, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 

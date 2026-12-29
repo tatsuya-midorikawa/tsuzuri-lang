@@ -101,8 +101,16 @@ private def address_of_groups :: ref [i64] -> own i64 -> Address = \groups port 
     let word = \from -> ((groups[from] as i64u) <<< 48) ||| ((groups[from + 1] as i64u) <<< 32) ||| ((groups[from + 2] as i64u) <<< 16) ||| (groups[from + 3] as i64u)
     Address { v6: true, high: word 0, low: word 4, port: port }
 
-private def ascii_bytes :: ref string -> Maybe<[ubyte]> = \text ->
-    if String.is_well_formed text then Maybe.Some (Utf8String.to_bytes (Utf8String.of_str text)) else Maybe.None
+private def parse_ip_bytes :: own i64 -> ref [ubyte] -> Maybe<Address> = \port bytes ->
+    if port < 0 || port > 65535 then Maybe.None
+    elif Maybe.is_some (ref (Bytes.find 58uy bytes)) then
+        match parse_v6 bytes 0 bytes.length with
+        | Maybe.Some groups -> Maybe.Some (address_of_groups (ref groups) port)
+        | Maybe.None -> Maybe.None
+    else
+        let host = parse_v4 bytes 0 bytes.length
+        if host < 0 then Maybe.None
+        else Maybe.Some (Address { v6: false, high: 0i64u, low: host as i64u, port: port })
 
 /// The address and port of a socket address: "127.0.0.1:80" or "[::1]:80". Only plain dotted-decimal IPv4
 /// ("127.1" and "0x7f.0.0.1" are not accepted) and IPv6 text are read, a port is required, and there is
@@ -115,19 +123,18 @@ private def ascii_bytes :: ref string -> Maybe<[ubyte]> = \text ->
 /// | Maybe.None -> "not an address"
 /// ```
 def parse_address :: ref string -> Maybe<Address> = \text ->
-    match ascii_bytes text with
-    | Maybe.None -> Maybe.None
-    | Maybe.Some bytes ->
+    if !(String.is_well_formed text) then Maybe.None
+    else
+        let utf8 = Utf8String.of_str text
+        let bytes = Utf8String.as_bytes (ref utf8)
         let length = bytes.length
         if length >= 3 && bytes[0] == 91uy then
             let mut close = 1
-            let mut searching = true
-            while searching do
-                if close >= length || bytes[close] == 93uy then searching = false else close = close + 1
-            let port = if close + 2 < length && bytes[close + 1] == 58uy then parse_port (ref bytes) (close + 2) length else -1
+            while close < length && bytes[close] != 93uy do close = close + 1
+            let port = if close + 2 < length && bytes[close + 1] == 58uy then parse_port bytes (close + 2) length else -1
             if port < 0 then Maybe.None
             else
-                match parse_v6 (ref bytes) 1 close with
+                match parse_v6 bytes 1 close with
                 | Maybe.Some groups -> Maybe.Some (address_of_groups (ref groups) port)
                 | Maybe.None -> Maybe.None
         else
@@ -139,8 +146,8 @@ def parse_address :: ref string -> Maybe<Address> = \text ->
                     colons = colons + 1
                     colon = index
                 index = index + 1
-            let port = if colons == 1 then parse_port (ref bytes) (colon + 1) length else -1
-            let host = if port >= 0 then parse_v4 (ref bytes) 0 colon else -1
+            let port = if colons == 1 then parse_port bytes (colon + 1) length else -1
+            let host = if port >= 0 then parse_v4 bytes 0 colon else -1
             if host < 0 then Maybe.None
             else Maybe.Some (Address { v6: false, high: 0i64u, low: host as i64u, port: port })
 
@@ -152,24 +159,10 @@ def parse_address :: ref string -> Maybe<Address> = \text ->
 /// | Maybe.None -> "not an address"
 /// ```
 def parse_ip :: own i64 -> ref string -> Maybe<Address> = \port text ->
-    match ascii_bytes text with
-    | Maybe.None -> Maybe.None
-    | Maybe.Some bytes ->
-        if port < 0 || port > 65535 then Maybe.None
-        else
-            let mut colons = 0
-            let mut index = 0
-            while index < bytes.length do
-                if bytes[index] == 58uy then colons = colons + 1
-                index = index + 1
-            if colons > 0 then
-                match parse_v6 (ref bytes) 0 bytes.length with
-                | Maybe.Some groups -> Maybe.Some (address_of_groups (ref groups) port)
-                | Maybe.None -> Maybe.None
-            else
-                let host = parse_v4 (ref bytes) 0 bytes.length
-                if host < 0 then Maybe.None
-                else Maybe.Some (Address { v6: false, high: 0i64u, low: host as i64u, port: port })
+    if !(String.is_well_formed text) then Maybe.None
+    else
+        let utf8 = Utf8String.of_str text
+        parse_ip_bytes port (Utf8String.as_bytes (ref utf8))
 
 private def hex_char :: own i64 -> string = \value ->
     match value with
@@ -485,28 +478,6 @@ private def numeric_looking :: ref [ubyte] -> bool = \bytes ->
         if digits || hexadecimal then looks = true
     looks
 
-private io def resolve_with :: ref string -> own i64 -> Result<[Address], Os.Error> = \host port ->
-    if port < 0 || port > 65535 then Result.Error (invalid ())
-    else
-        match Os.encode host with
-        | Result.Error error -> Result.Error error
-        | Result.Ok name ->
-            let bytes = Utf8String.to_bytes (Utf8String.of_str host)
-            let mut has_nul = false
-            let mut index = 0
-            while index < bytes.length do
-                if bytes[index] == 0uy then has_nul = true
-                index = index + 1
-            if bytes.length == 0 || bytes.length > 253 || has_nul then Result.Error (invalid ())
-            elif numeric_looking (ref bytes) then
-                match parse_ip port host with
-                | Maybe.Some address -> Result.Ok (Array.init 1 (\_ -> address))
-                | Maybe.None -> Result.Error (invalid ())
-            else
-                match Net.__resolve (ref name) port with
-                | (0, found) -> Result.Ok (Array.init (found.length / 20) (\position -> address_at (ref found) (position * 20)))
-                | (status, _) -> failed status
-
 /// Resolves a host name or an IP address to the addresses the system gives it for `port` (0 to 65535), in the
 /// system's order and without repeats, at most 64. A host that can be read as an address (a ':' or '%', a space or
 /// control byte, a byte outside ASCII, or a last label of digits or starting "0x"; see `numeric_looking`) is decided by
@@ -521,7 +492,23 @@ private io def resolve_with :: ref string -> own i64 -> Result<[Address], Os.Err
 /// | Result.Ok addresses -> IO.puts (str addresses.length + " addresses")
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-io def resolve :: string -> own i64 -> Result<[Address], Os.Error> = \host port -> resolve_with host port
+io def resolve :: string -> own i64 -> Result<[Address], Os.Error> = \host port ->
+    if port < 0 || port > 65535 then Result.Error (invalid ())
+    else
+        match Os.encode host with
+        | Result.Error error -> Result.Error error
+        | Result.Ok name ->
+            let bytes = Utf8String.as_bytes (ref name)
+            if bytes.length == 0 || bytes.length > 253 || Maybe.is_some (ref (Bytes.find 0uy bytes)) then
+                Result.Error (invalid ())
+            elif numeric_looking bytes then
+                match parse_ip_bytes port bytes with
+                | Maybe.Some address -> Result.Ok [address]
+                | Maybe.None -> Result.Error (invalid ())
+            else
+                match Net.__resolve (ref name) port with
+                | (0, found) -> Result.Ok (Array.init (found.length / 20) (\position -> address_at (ref found) (position * 20)))
+                | (status, _) -> failed status
 
 /// Connects to an address. A timeout is milliseconds (1 to 2147483647) for the whole call and `None` waits for the
 /// system; anything else is `InvalidInput`. A refused connection is `Error` with `error_kind` `ConnectionRefused`.

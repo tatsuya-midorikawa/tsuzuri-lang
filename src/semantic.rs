@@ -950,6 +950,17 @@ pub(super) fn collect_with_declarations(
     let mut index = SemanticIndex::default();
     let links = define_declarations(&mut index, modules, functions, names, &types);
     let links = &links;
+    let span_key = |span: Span| (span.source, span.start, span.end);
+    let instance_functions: BTreeMap<_, _> = functions
+        .iter()
+        .filter(|function| function.name.starts_with("$instance."))
+        .map(|function| {
+            (
+                (function.module.as_str(), span_key(function.span)),
+                function,
+            )
+        })
+        .collect();
     for module in modules {
         let program = module.program;
         let shown = names.module_display(module.name);
@@ -1323,19 +1334,17 @@ pub(super) fn collect_with_declarations(
                         true,
                     );
                 }
+                let prefix = match method.purity.keyword() {
+                    Some(kw) => format!("{kw} "),
+                    None => String::new(),
+                };
                 index.symbol(
                     &method.name,
                     6,
                     method.result.span,
                     format!(
-                        "{}def {shown}.{}.{}",
-                        match method.purity {
-                            FnPurity::Pure => "pure ",
-                            FnPurity::Io => "io ",
-                            FnPurity::Normal => "",
-                        },
-                        class.name.text,
-                        method.name.text
+                        "{prefix}def {shown}.{}.{}",
+                        class.name.text, method.name.text
                     ),
                 );
             }
@@ -1379,18 +1388,12 @@ pub(super) fn collect_with_declarations(
                 format!("instance {}", instance.class.text),
             );
             for method in &instance.methods {
-                let prefix = match method.purity {
-                    FnPurity::Pure => "pure ",
-                    FnPurity::Io => "io ",
-                    FnPurity::Normal => "",
+                let prefix = match method.purity.keyword() {
+                    Some(kw) => format!("{kw} "),
+                    None => String::new(),
                 };
-                let detail = functions
-                    .iter()
-                    .find(|function| {
-                        function.module == module.name
-                            && function.name.starts_with("$instance.")
-                            && function.span == method.name.span
-                    })
+                let detail = instance_functions
+                    .get(&(module.name, span_key(method.name.span)))
                     .map_or_else(
                         || format!("{prefix}fn {}", method.name.text),
                         |function| {

@@ -11,7 +11,6 @@ export const SECTION_KEYWORDS = {
     '8': 'ドキュメント更新規約', '11.1': '落とし穴', '12': '構文の早見表', '13.1': '止めて報告する条件',
 };
 export const PLANNED = [];
-const escaped = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function checkGuideLite(ctx, kb, file = '_features/GUIDE-LITE.md', planned = PLANNED) {
     const files = ctx.files ?? listFiles(ctx.root);
     const set = new Set(files);
@@ -24,6 +23,16 @@ export function checkGuideLite(ctx, kb, file = '_features/GUIDE-LITE.md', planne
     const seenSlugs = new Map();
     const anchors = new Set(guide.headings.map(h => slug(h.title, seenSlugs)));
     const rust = files.filter(p => /^(?:src\/.*|crates\/[^/]+\/src\/.*|tests\/[^/]+)\.rs$/.test(p)).map(read).filter(text => text !== null).map(text => scanRust(text).code).join('\n');
+    const rustWords = new Set(rust.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []);
+    const rustTypes = new Set();
+    for (const m of rust.matchAll(/\b(?:struct|enum|trait|type|union)\s+([A-Z][A-Za-z0-9_]*)\b/g)) rustTypes.add(m[1]);
+    for (const m of rust.matchAll(/\bimpl\b([^{};]*)/g)) {
+        for (const id of m[1].matchAll(/\b([A-Z][A-Za-z0-9_]*)\b/g)) rustTypes.add(id[1]);
+    }
+    const rustConsts = new Set();
+    for (const m of rust.matchAll(/\b(?:const|static)\s+([A-Z][A-Z0-9_]*)\b/g)) rustConsts.add(m[1]);
+    const rustFns = new Set();
+    for (const m of rust.matchAll(/\bfn\s+([a-z][a-z0-9_]*)\b/g)) rustFns.add(m[1]);
     const js = files.filter(p => /^tests\/[^/]+\.mjs$/.test(p)).map(read).filter(text => text !== null).join('\n');
     const failures = [];
     const checked = new Set();
@@ -65,13 +74,13 @@ export function checkGuideLite(ctx, kb, file = '_features/GUIDE-LITE.md', planne
             }
             const symbol = /^([A-Z][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)$/.exec(token);
             if (symbol) {
-                const type = new RegExp(`\\b(?:struct|enum|trait|type|union)\\s+${escaped(symbol[1])}\\b|\\bimpl\\b[^{};]*\\b${escaped(symbol[1])}\\b`).test(rust);
-                const item = new RegExp(`\\b${escaped(symbol[2])}\\b`).test(rust);
+                const type = rustTypes.has(symbol[1]);
+                const item = rustWords.has(symbol[2]);
                 check('symbol', token, line, !type ? `type ${symbol[1]} not found` : !item ? `item ${symbol[2]} not found` : null);
             } else if (/^[A-Z][A-Z0-9_]{3,}$/.test(token)) {
-                check('symbol', token, line, new RegExp(`\\b(?:const|static)\\s+${escaped(token)}\\b`).test(rust) ? null : 'no const/static with this name');
+                check('symbol', token, line, rustConsts.has(token) ? null : 'no const/static with this name');
             } else if (/^[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}$/.test(token)) {
-                const known = new RegExp(`\\bfn\\s+${escaped(token)}\\b`).test(rust) || js.includes(token) || kb.diagnostics.some(d => d.kinds.includes(token));
+                const known = rustFns.has(token) || js.includes(token) || kb.diagnostics.some(d => d.kinds.includes(token));
                 check('symbol', token, line, known ? null : 'no fn, mjs mention or diagnostic kind');
             }
         }

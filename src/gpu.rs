@@ -444,40 +444,7 @@ impl GpuKernel<'_> {
             body,
             "struct Params {{ length: u32 }}\n@group(0) @binding(0) var<storage, read> input_values: array<{input}>;\n@group(0) @binding(1) var<storage, read_write> output_values: array<{output}>;\n@group(0) @binding(2) var<uniform> params: Params;\n"
         );
-        for id in &self.functions {
-            let function = &self.module.functions[*id];
-            let mut emitter = Wgsl {
-                text: String::new(),
-                next: 0,
-                relaxed,
-                depth: 1,
-                var_bytes: 0,
-            };
-            let mut parameters = Vec::new();
-            for local in &function.parameters {
-                let ty = wgsl_type(&local.ty, relaxed, local.span)?;
-                if local.mutable {
-                    // A WGSL parameter cannot be assigned: the body gets a variable of the local's name.
-                    parameters.push(format!("param_{}: {ty}", local.id));
-                    emitter.emit_var(
-                        local.span,
-                        &format!("local_{}", local.id),
-                        ty,
-                        Some(&format!("param_{}", local.id)),
-                    )?;
-                } else {
-                    parameters.push(format!("local_{}: {ty}", local.id));
-                }
-            }
-            let parameters = parameters.join(", ");
-            let result = wgsl_type(&function.signature.result, relaxed, function.span)?;
-            let value = emitter.expression(&function.body)?;
-            let _ = writeln!(
-                body,
-                "fn kernel_{id}({parameters}) -> {result} {{\n{}return {value};\n}}",
-                emitter.text
-            );
-        }
+        body.push_str(&self.emit_wgsl_functions(relaxed)?);
         let id = self.function;
         let _ = writeln!(
             body,

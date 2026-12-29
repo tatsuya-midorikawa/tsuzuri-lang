@@ -5,7 +5,7 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { allocatorVariants, captureRun, inProcessRecords, instrumentAllocations, makeRecord, writeRecords } from "./metrics.mjs";
+import { allocatorVariants, captureRun, inProcessRecords, instrumentAllocations, makeRecord, median, writeRecords } from "./metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -51,10 +51,6 @@ const run = (program, arguments_, env = process.env) => execFileSync(program, ar
   cwd: root, encoding: "utf8", timeout: 180_000, stdio: ["ignore", "pipe", "pipe"],
   env: metrics ? { ...env, TSUZURI_CACHE_DIR: join(temporary, "cache") } : env,
 });
-const median = (values) => {
-  const sorted = [...values].sort((a, b) => a - b);
-  return (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
-};
 // The llvm-profdata of the Clang that is measured: three directories above its resource directory, as the compiler finds it when
 // nothing is beside Clang.
 const findProfdata = () => process.env.TSUZURI_LLVM_PROFDATA
