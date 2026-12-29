@@ -141,10 +141,10 @@ fn addresses_and_handles_are_opaque_copies() {
     module(
         "def twice :: Net.TcpStream -> IO<unit> =
     \\stream -> IO {
-        let! first = Net.close stream
-        let! second = Net.close stream
-        do! IO.puts (Result.is_ok (&first))
-        do! IO.puts (Result.is_ok (&second))
+        let first = Net.close stream
+        let second = Net.close stream
+        IO.puts (Result.is_ok (&first))
+        IO.puts (Result.is_ok (&second))
     }
 def both :: Net.Address -> i64
 fn both address = Net.port address + Net.port address
@@ -239,10 +239,10 @@ fn net_glue_adds_the_sockets_and_leaves_other_glue_alone() {
 }
 
 /// An export that opens a socket.
-const SOCKET_EXPORT: &str = "export def probe :: i64 -> i64
+const SOCKET_EXPORT: &str = "export io def probe :: i64 -> i64
 fn probe port =
     let address = Maybe.get (Net.parse_ip port (ref \"127.0.0.1\"))
-    let! connected = Net.connect address Maybe.None
+    let connected = Net.connect address Maybe.None
     if Result.is_ok (ref connected) then 1 else 0
 ";
 
@@ -266,8 +266,8 @@ fn probe port = match Net.parse_ip port (ref \"127.0.0.1\") with
         (
             "export def answer :: i64
 fn answer = 42
-def helper :: Net.Address -> IO<bool>
-fn helper address = IO.map (\\opened -> Result.is_ok (ref opened)) (Net.connect address Maybe.None)
+io def helper :: Net.Address -> bool
+fn helper address = Result.is_ok (ref (Net.connect address Maybe.None))
 ",
             true,
         ),
@@ -275,8 +275,8 @@ fn helper address = IO.map (\\opened -> Result.is_ok (ref opened)) (Net.connect 
         (
             "export def answer :: i64
 fn answer = 42
-private def helper :: Net.Address -> IO<bool>
-fn helper address = IO.map (\\opened -> Result.is_ok (ref opened)) (Net.connect address Maybe.None)
+private io def helper :: Net.Address -> bool
+fn helper address = Result.is_ok (ref (Net.connect address Maybe.None))
 ",
             false,
         ),
@@ -290,9 +290,9 @@ fn kind code = match Net.error_kind (Os.Error { kind: Os.Other, code: code as i3
             true,
         ),
         (
-            "export def lookup :: i64 -> i64
+            "export io def lookup :: i64 -> i64
 fn lookup port =
-    let! found = Net.resolve \"localhost\" port
+    let found = Net.resolve \"localhost\" port
     match found with
     | Result.Ok addresses -> addresses.length
     | Result.Error _ -> 0
@@ -361,13 +361,13 @@ fn wasm_tries_once_through_plain_imports_and_native_does_not() {
     let program = module(
         "def main :: unit -> i32 = \\() ->
     let address = Maybe.get (Net.parse_address (ref \"127.0.0.1:9\"))
-    let! bound = Net.bind address
+    let bound = Net.bind address
     match bound with
     | Result.Error _ -> 1
     | Result.Ok listener ->
-        let! waiting = Net.accept listener Maybe.None
-        let! blocking = Net.accept listener (Maybe.Some 5)
-        do! IO.puts (Result.is_ok (ref waiting) && Result.is_ok (ref blocking))
+        let waiting = Net.accept listener Maybe.None
+        let blocking = Net.accept listener (Maybe.Some 5)
+        IO.puts (Result.is_ok (ref waiting) && Result.is_ok (ref blocking))
         0
 ",
     );
@@ -393,8 +393,8 @@ fn net_declarations_are_not_imports_by_default() {
     let program = module(
         "def main :: unit -> i32 = \\() ->
     let address = Maybe.get (Net.parse_address (ref \"127.0.0.1:9\"))
-    let! opened = Net.connect address Maybe.None
-    do! IO.puts (Result.is_ok (ref opened))
+    let opened = Net.connect address Maybe.None
+    IO.puts (Result.is_ok (ref opened))
     0
 ",
     );
@@ -414,79 +414,82 @@ fn types_the_phase_one_api() {
     let port: Net.Address -> i64 = Net.port
     let v6: Net.Address -> bool = Net.is_ipv6
     let kind: Os.Error -> Net.ErrorKind = Net.error_kind
-    let resolve: string -> i64 -> IO<Result<[Net.Address], Os.Error>> = Net.resolve
-    let connect: Net.Address -> Maybe<i64> -> IO<Result<Net.TcpStream, Os.Error>> = Net.connect
-    let read: Net.TcpStream -> i64 -> Maybe<i64> -> IO<Result<[ubyte], Os.Error>> = Net.read
-    let read_into: Net.TcpStream -> ref mut [ubyte..] -> Maybe<i64> -> Result<i64, Os.Error> = Net.read_into
-    let write: Net.TcpStream -> [ubyte] -> Maybe<i64> -> IO<Result<unit, Os.Error>> = Net.write
-    let write_slice: Net.TcpStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error> = Net.write_slice
-    let set_nodelay: Net.TcpStream -> bool -> IO<Result<unit, Os.Error>> = Net.set_nodelay
-    let nodelay: Net.TcpStream -> IO<Result<bool, Os.Error>> = Net.nodelay
-    let set_keepalive: Net.TcpStream -> Maybe<i64> -> IO<Result<unit, Os.Error>> = Net.set_keepalive
+    let resolve: io (ref string -> i64 -> Result<[Net.Address], Os.Error>) = Net.resolve
+    let connect: io (Net.Address -> Maybe<i64> -> Result<Net.TcpStream, Os.Error>) = Net.connect
+    let read: io (Net.TcpStream -> i64 -> Maybe<i64> -> Result<[ubyte], Os.Error>) = Net.read
+    let read_into: io (Net.TcpStream -> ref mut [ubyte..] -> Maybe<i64> -> Result<i64, Os.Error>) = Net.read_into
+    let write: io (Net.TcpStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error>) = Net.write
+    let write_slice: io (Net.TcpStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error>) = Net.write_slice
+    let set_nodelay: io (Net.TcpStream -> bool -> Result<unit, Os.Error>) = Net.set_nodelay
+    let nodelay: io (Net.TcpStream -> Result<bool, Os.Error>) = Net.nodelay
+    let set_keepalive: io (Net.TcpStream -> Maybe<i64> -> Result<unit, Os.Error>) = Net.set_keepalive
     let def_listen: Net.ListenOptions = Net.default_listen_options()
-    let bind_with: Net.ListenOptions -> Net.Address -> IO<Result<Net.TcpListener, Os.Error>> = Net.bind_with
-    let connect_ctx: Net.Address -> ref Context -> Result<Net.TcpStream, Os.Error> = Net.connect_ctx
-    let accept_ctx: Net.TcpListener -> ref Context -> Result<Net.TcpStream, Os.Error> = Net.accept_ctx
-    let read_ctx: Net.TcpStream -> i64 -> ref Context -> Result<[ubyte], Os.Error> = Net.read_ctx
-    let read_into_ctx: Net.TcpStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error> = Net.read_into_ctx
-    let write_ctx: Net.TcpStream -> [ubyte] -> ref Context -> Result<unit, Os.Error> = Net.write_ctx
-    let write_slice_ctx: Net.TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error> = Net.write_slice_ctx
-    let write_vectored: Net.TcpStream -> ref [ref [ubyte]] -> Maybe<i64> -> Result<unit, Os.Error> = Net.write_vectored
-    let write_vectored_ctx: Net.TcpStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error> = Net.write_vectored_ctx
-    let send_file: Net.TcpStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error> = Net.send_file
-    let send_file_unix: Net.UnixStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error> = Net.send_file_unix
+    let bind_with: io (Net.ListenOptions -> Net.Address -> Result<Net.TcpListener, Os.Error>) = Net.bind_with
+    let connect_ctx: io (Net.Address -> ref Context -> Result<Net.TcpStream, Os.Error>) = Net.connect_ctx
+    let accept_ctx: io (Net.TcpListener -> ref Context -> Result<Net.TcpStream, Os.Error>) = Net.accept_ctx
+    let read_ctx: io (Net.TcpStream -> i64 -> ref Context -> Result<[ubyte], Os.Error>) = Net.read_ctx
+    let read_into_ctx: io (Net.TcpStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error>) = Net.read_into_ctx
+    let write_ctx: io (Net.TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error>) = Net.write_ctx
+    let write_slice_ctx: io (Net.TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error>) = Net.write_slice_ctx
+    let write_vectored: io (Net.TcpStream -> ref [ref [ubyte]] -> Maybe<i64> -> Result<unit, Os.Error>) = Net.write_vectored
+    let write_vectored_ctx: io (Net.TcpStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error>) = Net.write_vectored_ctx
+    let send_file: io (Net.TcpStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error>) = Net.send_file
+    let send_file_unix: io (Net.UnixStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error>) = Net.send_file_unix
     let _ = (send_file, send_file_unix)
-    let connect_unix: string -> Maybe<i64> -> IO<Result<Net.UnixStream, Os.Error>> = Net.connect_unix
-    let connect_unix_ctx: ref string -> ref Context -> Result<Net.UnixStream, Os.Error> = Net.connect_unix_ctx
-    let bind_unix: string -> IO<Result<Net.UnixListener, Os.Error>> = Net.bind_unix
-    let bind_unix_with: i64 -> string -> IO<Result<Net.UnixListener, Os.Error>> = Net.bind_unix_with
-    let accept_unix: Net.UnixListener -> Maybe<i64> -> IO<Result<Net.UnixStream, Os.Error>> = Net.accept_unix
-    let accept_unix_ctx: Net.UnixListener -> ref Context -> Result<Net.UnixStream, Os.Error> = Net.accept_unix_ctx
-    let read_unix: Net.UnixStream -> i64 -> Maybe<i64> -> IO<Result<[ubyte], Os.Error>> = Net.read_unix
-    let read_into_unix: Net.UnixStream -> ref mut [ubyte..] -> Maybe<i64> -> Result<i64, Os.Error> = Net.read_into_unix
-    let write_unix: Net.UnixStream -> [ubyte] -> Maybe<i64> -> IO<Result<unit, Os.Error>> = Net.write_unix
-    let write_slice_unix: Net.UnixStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error> = Net.write_slice_unix
-    let write_vectored_unix: Net.UnixStream -> ref [ref [ubyte]] -> Maybe<i64> -> Result<unit, Os.Error> = Net.write_vectored_unix
-    let shutdown_unix: Net.UnixStream -> Net.Shutdown -> IO<Result<unit, Os.Error>> = Net.shutdown_unix
-    let close_unix: Net.UnixStream -> IO<Result<unit, Os.Error>> = Net.close_unix
-    let close_unix_listener: Net.UnixListener -> IO<Result<unit, Os.Error>> = Net.close_unix_listener
+    let connect_unix: io (ref string -> Maybe<i64> -> Result<Net.UnixStream, Os.Error>) = Net.connect_unix
+    let connect_unix_ctx: io (ref string -> ref Context -> Result<Net.UnixStream, Os.Error>) = Net.connect_unix_ctx
+    let bind_unix: io (ref string -> Result<Net.UnixListener, Os.Error>) = Net.bind_unix
+    let bind_unix_with: io (i64 -> ref string -> Result<Net.UnixListener, Os.Error>) = Net.bind_unix_with
+    let accept_unix: io (Net.UnixListener -> Maybe<i64> -> Result<Net.UnixStream, Os.Error>) = Net.accept_unix
+    let accept_unix_ctx: io (Net.UnixListener -> ref Context -> Result<Net.UnixStream, Os.Error>) = Net.accept_unix_ctx
+    let read_unix: io (Net.UnixStream -> i64 -> Maybe<i64> -> Result<[ubyte], Os.Error>) = Net.read_unix
+    let read_into_unix: io (Net.UnixStream -> ref mut [ubyte..] -> Maybe<i64> -> Result<i64, Os.Error>) = Net.read_into_unix
+    let write_unix: io (Net.UnixStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error>) = Net.write_unix
+    let write_slice_unix: io (Net.UnixStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error>) = Net.write_slice_unix
+    let write_vectored_unix: io (Net.UnixStream -> ref [ref [ubyte]] -> Maybe<i64> -> Result<unit, Os.Error>) = Net.write_vectored_unix
+    let shutdown_unix: io (Net.UnixStream -> Net.Shutdown -> Result<unit, Os.Error>) = Net.shutdown_unix
+    let close_unix: io (Net.UnixStream -> Result<unit, Os.Error>) = Net.close_unix
+    let close_unix_listener: io (Net.UnixListener -> Result<unit, Os.Error>) = Net.close_unix_listener
     let _ = (write_vectored, write_vectored_ctx, connect_unix, connect_unix_ctx, bind_unix, bind_unix_with, accept_unix, accept_unix_ctx, read_unix, read_into_unix, write_unix, write_slice_unix, write_vectored_unix, shutdown_unix, close_unix, close_unix_listener)
-    let recv_from_ctx: Net.UdpSocket -> i64 -> ref Context -> Result<([ubyte] * Net.Address), Os.Error> = Net.recv_from_ctx
+    let recv_from_ctx: io (Net.UdpSocket -> i64 -> ref Context -> Result<([ubyte] * Net.Address), Os.Error>) = Net.recv_from_ctx
     let _ = (def_listen, set_keepalive, bind_with, connect_ctx, accept_ctx, read_ctx, read_into_ctx, write_ctx, write_slice_ctx, recv_from_ctx)
-    let shutdown: Net.TcpStream -> Net.Shutdown -> IO<Result<unit, Os.Error>> = Net.shutdown
-    let close: Net.TcpStream -> IO<Result<unit, Os.Error>> = Net.close
+    let shutdown: io (Net.TcpStream -> Net.Shutdown -> Result<unit, Os.Error>) = Net.shutdown
+    let close: io (Net.TcpStream -> Result<unit, Os.Error>) = Net.close
     let local: Net.TcpStream -> Net.Address = Net.stream_local_addr
     let peer: Net.TcpStream -> Net.Address = Net.peer_addr
-    let bind: Net.Address -> IO<Result<Net.TcpListener, Os.Error>> = Net.bind
-    let accept: Net.TcpListener -> Maybe<i64> -> IO<Result<Net.TcpStream, Os.Error>> = Net.accept
+    let bind: io (Net.Address -> Result<Net.TcpListener, Os.Error>) = Net.bind
+    let accept: io (Net.TcpListener -> Maybe<i64> -> Result<Net.TcpStream, Os.Error>) = Net.accept
     let bound: Net.TcpListener -> Net.Address = Net.local_addr
-    let close_listener: Net.TcpListener -> IO<Result<unit, Os.Error>> = Net.close_listener
-    let bind_udp: Net.Address -> IO<Result<Net.UdpSocket, Os.Error>> = Net.bind_udp
-    let send_to: Net.UdpSocket -> [ubyte] -> Net.Address -> IO<Result<unit, Os.Error>> = Net.send_to
-    let recv_from: Net.UdpSocket -> i64 -> Maybe<i64> -> IO<Result<([ubyte] * Net.Address), Os.Error>> = Net.recv_from
+    let close_listener: io (Net.TcpListener -> Result<unit, Os.Error>) = Net.close_listener
+    let bind_udp: io (Net.Address -> Result<Net.UdpSocket, Os.Error>) = Net.bind_udp
+    let send_to: io (Net.UdpSocket -> ref [ubyte] -> Net.Address -> Result<unit, Os.Error>) = Net.send_to
+    let recv_from: io (Net.UdpSocket -> i64 -> Maybe<i64> -> Result<([ubyte] * Net.Address), Os.Error>) = Net.recv_from
     let udp_bound: Net.UdpSocket -> Net.Address = Net.udp_local_addr
-    let close_udp: Net.UdpSocket -> IO<Result<unit, Os.Error>> = Net.close_udp
+    let close_udp: io (Net.UdpSocket -> Result<unit, Os.Error>) = Net.close_udp
     let sides = [Net.Read, Net.Write, Net.Both]
-    do! IO.puts \"typed\"
+    IO.puts \"typed\"
     0
 ",
     );
     // The bracket helpers take the action as a function of the handle.
     module(
-        "def serve :: Net.TcpStream -> IO<i64>
-fn serve stream = IO.pure (Net.port (Net.peer_addr stream))
+        "io def serve :: Net.TcpStream -> i64
+fn serve stream = Net.port (Net.peer_addr stream)
 def main :: unit -> i32 = \\() ->
-    let with_connection: Net.Address -> Maybe<i64> -> (Net.TcpStream -> IO<i64>) -> IO<Result<i64, Os.Error>> = Net.with_connection
-    let with_accepted: Net.TcpListener -> Maybe<i64> -> (Net.TcpStream -> IO<i64>) -> IO<Result<i64, Os.Error>> = Net.with_accepted
-    let with_listener: Net.Address -> (Net.TcpListener -> IO<i64>) -> IO<Result<i64, Os.Error>> = Net.with_listener
-    let with_udp: Net.Address -> (Net.UdpSocket -> IO<i64>) -> IO<Result<i64, Os.Error>> = Net.with_udp
+    let with_connection: io (Net.Address -> Maybe<i64> -> ref (io (Net.TcpStream -> i64)) -> Result<i64, Os.Error>) = Net.with_connection
+    let with_accepted: io (Net.TcpListener -> Maybe<i64> -> ref (io (Net.TcpStream -> i64)) -> Result<i64, Os.Error>) = Net.with_accepted
+    let with_listener: io (Net.Address -> ref (io (Net.TcpListener -> i64)) -> Result<i64, Os.Error>) = Net.with_listener
+    let with_udp: io (Net.Address -> ref (io (Net.UdpSocket -> i64)) -> Result<i64, Os.Error>) = Net.with_udp
     let address = Maybe.get (Net.parse_address (ref \"127.0.0.1:1\"))
-    let! connected = with_connection address (Maybe.Some 5) serve
-    let! listened = with_listener address (\\listener -> IO.pure (Net.port (Net.local_addr listener)))
-    let! udp = with_udp address (\\socket -> IO.pure (Net.port (Net.udp_local_addr socket)))
-    do! IO.puts (Result.is_ok (&connected))
-    do! IO.puts (Result.is_ok (&listened))
-    do! IO.puts (Result.is_ok (&udp))
+    let on_serve: io (Net.TcpStream -> i64) = serve
+    let connected = with_connection address (Maybe.Some 5) (ref on_serve)
+    let on_listen: io (Net.TcpListener -> i64) = \\listener -> Net.port (Net.local_addr listener)
+    let on_udp: io (Net.UdpSocket -> i64) = \\socket -> Net.port (Net.udp_local_addr socket)
+    let listened = with_listener address (ref on_listen)
+    let udp = with_udp address (ref on_udp)
+    IO.puts (Result.is_ok (ref connected))
+    IO.puts (Result.is_ok (ref listened))
+    IO.puts (Result.is_ok (ref udp))
     let _accepting = with_accepted
     0
 ",
@@ -534,7 +537,7 @@ fn declares_only_reached_net_builtins() {
         assert!(!ir.contains("tsuzuri_os_"), "{ir}");
     }
     let connecting = module(
-        "def main :: unit -> i32 = \\() ->\n    let address = Maybe.get (Net.parse_address (&\"127.0.0.1:9\"))\n    let! opened = Net.connect address Maybe.None\n    do! IO.puts (Result.is_ok (&opened))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let address = Maybe.get (Net.parse_address (ref \"127.0.0.1:9\"))\n    let opened = Net.connect address Maybe.None\n    IO.puts (Result.is_ok (&opened))\n    0\n",
     );
     for wasm in [false, true] {
         let ir = ir(&connecting, llvm::Entry::Library, wasm);
@@ -551,27 +554,27 @@ fn declares_only_reached_net_builtins() {
 fn net_declarations_are_effectful() {
     let program = module(
         "def main :: unit -> i32 = \\() ->
-    let address = Maybe.get (Net.parse_address (&\"127.0.0.1:9\"))
-    let! opened = Net.connect address Maybe.None
+    let address = Maybe.get (Net.parse_address (ref \"127.0.0.1:9\"))
+    let opened = Net.connect address Maybe.None
     match opened with
-    | Result.Error error -> do! IO.puts (Net.error_kind error)
+    | Result.Error error -> IO.puts (Net.error_kind error)
     | Result.Ok stream ->
-        let! written = Net.write stream [1ubyte] Maybe.None
-        let! received = Net.read stream 10 Maybe.None
-        let! shut = Net.shutdown stream Net.Both
-        let! closed = Net.close stream
-        do! IO.puts (Result.is_ok (&written))
-        do! IO.puts (Result.is_ok (&received))
-        do! IO.puts (Result.is_ok (&shut))
-        do! IO.puts (Result.is_ok (&closed))
-    let! listener = Net.bind address
+        let written = Net.write stream [1ubyte] Maybe.None
+        let received = Net.read stream 10 Maybe.None
+        let shut = Net.shutdown stream Net.Both
+        let closed = Net.close stream
+        IO.puts (Result.is_ok (&written))
+        IO.puts (Result.is_ok (&received))
+        IO.puts (Result.is_ok (&shut))
+        IO.puts (Result.is_ok (&closed))
+    let listener = Net.bind address
     match listener with
     | Result.Ok bound ->
-        let! accepted = Net.accept bound Maybe.None
-        do! IO.puts (Result.is_ok (&accepted))
-    | Result.Error _ -> do! IO.puts \"x\"
-    let! resolved = Net.resolve \"localhost\" 1
-    do! IO.puts (Result.is_ok (&resolved))
+        let accepted = Net.accept bound Maybe.None
+        IO.puts (Result.is_ok (&accepted))
+    | Result.Error _ -> IO.puts \"x\"
+    let resolved = Net.resolve \"localhost\" 1
+    IO.puts (Result.is_ok (&resolved))
     0
 ",
     );
@@ -594,12 +597,12 @@ fn net_declarations_are_effectful() {
 #[test]
 fn brackets_close_the_handle_they_open() {
     let program = module(
-        "def serve :: Net.TcpStream -> IO<i64>
-fn serve stream = IO.pure 1
+        "io def serve :: Net.TcpStream -> i64
+fn serve stream = 1
 def main :: unit -> i32 = \\() ->
-    let address = Maybe.get (Net.parse_address (&\"127.0.0.1:9\"))
-    let! used = Net.with_connection address (Maybe.Some 5) serve
-    do! IO.puts (Result.is_ok (&used))
+    let address = Maybe.get (Net.parse_address (ref \"127.0.0.1:9\"))
+    let used = Net.with_connection address (Maybe.Some 5) serve
+    IO.puts (Result.is_ok (&used))
     0
 ",
     );
@@ -614,7 +617,7 @@ def main :: unit -> i32 = \\() ->
 #[test]
 fn net_is_opt_in_and_costs_other_programs_nothing() {
     // A program that does not name Net neither loads it nor emits anything of it.
-    let plain = module("def main :: unit -> i32 = \\() ->\n    do! IO.puts 42\n    0\n");
+    let plain = module("def main :: unit -> i32 = \\() ->\n    IO.puts 42\n    0\n");
     for wasm in [false, true] {
         let ir = ir(&plain, llvm::Entry::Library, wasm);
         assert!(!ir.contains("Net"), "{ir}");
@@ -641,42 +644,41 @@ fn sync_io_fast_path_multi_chunk_and_concurrent_close() {
     | Os.InvalidInput -> true
     | _ -> false
 
-def open_pair :: unit -> IO<(Net.TcpStream * Net.TcpStream)> = \() -> IO {
-    let bind_addr = Maybe.get (Net.parse_address "127.0.0.1:0")
-    let! bound = Net.bind bind_addr
+io def open_pair :: unit -> (Net.TcpStream * Net.TcpStream) = \() ->
+    let bind_addr = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
+    let bound = Net.bind bind_addr
     let listener = Result.get bound
     let target = Net.local_addr listener
-    let! c_res = Net.connect target (Maybe.Some 5000)
+    let c_res = Net.connect target (Maybe.Some 5000)
     let client = Result.get c_res
-    let! s_res = Net.accept listener (Maybe.Some 5000)
+    let s_res = Net.accept listener (Maybe.Some 5000)
     let server = Result.get s_res
-    let! _ = Net.close_listener listener
-    return (client, server)
-}
+    let _ = Net.close_listener listener
+    (client, server)
 
 def main :: [string] -> i32 = \args ->
     // 1. Multi-chunk socket table growth (> 256 concurrent sockets across chunk 0 and chunk 1)
-    let any_udp = Maybe.get (Net.parse_address "127.0.0.1:0")
+    let any_udp = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
     let msg = Utf8String.to_bytes u8"chunk1"
     if args.length == 0 then
         let mut sockets: Vec<Net.UdpSocket> = Vec.with_cap 280
         for _i in 0 .. 279 do
-            let! opened = Net.bind_udp any_udp
+            let opened = Net.bind_udp any_udp
             Vec.push_mut (Result.get opened) (ref mut sockets)
         let first_sock = sockets[0]
         let last_sock = sockets[279]
-        let! sent_udp = Net.send_to first_sock msg (Net.udp_local_addr last_sock)
+        let sent_udp = Net.send_to first_sock msg (Net.udp_local_addr last_sock)
         assert (Result.is_ok (ref sent_udp))
-        let! got_udp = Net.recv_from last_sock 64 (Maybe.Some 5000)
+        let got_udp = Net.recv_from last_sock 64 (Maybe.Some 5000)
         match got_udp with
         | Result.Ok (bytes, _from) -> assert (bytes.length == 6)
         | Result.Error _ -> assert false
         for k in 0 .. 279 do
-            let! closed = Net.close_udp sockets[k]
+            let closed = Net.close_udp sockets[k]
             assert (Result.is_ok (ref closed))
         // Stale handles in both chunk 0 and chunk 1 fail with InvalidInput (EBADF)
-        let! stale0 = Net.recv_from first_sock 16 (Maybe.Some 5000)
-        let! stale1 = Net.recv_from last_sock 16 (Maybe.Some 5000)
+        let stale0 = Net.recv_from first_sock 16 (Maybe.Some 5000)
+        let stale1 = Net.recv_from last_sock 16 (Maybe.Some 5000)
         match (stale0, stale1) with
         | (Result.Error e0, Result.Error e1) ->
             assert (is_invalid e0)
@@ -684,11 +686,11 @@ def main :: [string] -> i32 = \args ->
         | _ -> assert false
 
     // 2. Zero / negative / short timeout semantics + immediate completion recovery
-    let! (c0, s0) = open_pair ()
-    let! zero_r = Net.read s0 4 (Maybe.Some 0)
-    let! neg_r = Net.read s0 4 (Maybe.Some (-1))
-    let! zero_w = Net.write c0 msg (Maybe.Some 0)
-    let! neg_w = Net.write c0 msg (Maybe.Some (-5))
+    let (c0, s0) = open_pair ()
+    let zero_r = Net.read s0 4 (Maybe.Some 0)
+    let neg_r = Net.read s0 4 (Maybe.Some (-1))
+    let zero_w = Net.write c0 msg (Maybe.Some 0)
+    let neg_w = Net.write c0 msg (Maybe.Some (-5))
     match (zero_r, neg_r, zero_w, neg_w) with
     | (Result.Error a, Result.Error b, Result.Error c, Result.Error d) ->
         assert (is_invalid a)
@@ -696,21 +698,21 @@ def main :: [string] -> i32 = \args ->
         assert (is_invalid c)
         assert (is_invalid d)
     | _ -> assert false
-    let! timed = Net.read s0 4 (Maybe.Some 25)
+    let timed = Net.read s0 4 (Maybe.Some 25)
     match timed with
     | Result.Error err -> assert (Net.error_kind err == Net.TimedOut)
     | Result.Ok _ -> assert false
-    let! ok_w = Net.write c0 msg (Maybe.Some 5000)
+    let ok_w = Net.write c0 msg (Maybe.Some 5000)
     assert (Result.is_ok (ref ok_w))
-    let! ok_r = Net.read s0 6 (Maybe.Some 5000)
+    let ok_r = Net.read s0 6 (Maybe.Some 5000)
     assert (Result.get ok_r == msg)
-    let! _ = Net.close c0
-    let! _ = Net.close s0
+    let _ = Net.close c0
+    let _ = Net.close s0
 
     // 3. Concurrent tzroutine read/write across independent sockets + concurrent close wakeup
-    let! (ca, sa) = open_pair ()
-    let! (cb, sb) = open_pair ()
-    let! (cc, sc) = open_pair ()
+    let (ca, sa) = open_pair ()
+    let (cb, sb) = open_pair ()
+    let (cc, sc) = open_pair ()
     let (close_ready_tx, close_ready_rx) = DataChannel.bounded 1
     let wg = WaitGroup.create ()
     for pair in [(ca, sa), (cb, sb)] do
@@ -718,27 +720,27 @@ def main :: [string] -> i32 = \args ->
         let frame = msg
         WaitGroup.go (ref wg) (Owned.function (\() ->
             for _round in 0 .. 99 do
-                let! w = Net.write cw frame (Maybe.Some 5000)
+                let w = Net.write cw frame (Maybe.Some 5000)
                 assert (Result.is_ok (ref w))
-                let! r = Net.read sw 6 (Maybe.Some 5000)
+                let r = Net.read sw 6 (Maybe.Some 5000)
                 assert ((Result.get r).length == 6)))
     WaitGroup.go (ref wg) (Owned.function (\() ->
         let _ = DataChannel.send (ref close_ready_tx) 1i64
-        let! woken = Net.read sc 16 (Maybe.Some 5000)
+        let woken = Net.read sc 16 (Maybe.Some 5000)
         match woken with
         | Result.Error err -> assert (is_invalid err)
         | Result.Ok _ -> assert false))
     let _ = DataChannel.recv (ref close_ready_rx)
-    let! _ = Time.msleep 15
-    let! closed_sc = Net.close sc
+    let _ = Time.msleep 15
+    let closed_sc = Net.close sc
     assert (Result.is_ok (ref closed_sc))
     WaitGroup.wait (ref wg)
-    let! _ = Net.close ca
-    let! _ = Net.close sa
-    let! _ = Net.close cb
-    let! _ = Net.close sb
-    let! _ = Net.close cc
-    do! IO.puts "pr11-ok"
+    let _ = Net.close ca
+    let _ = Net.close sa
+    let _ = Net.close cb
+    let _ = Net.close sb
+    let _ = Net.close cc
+    IO.puts "pr11-ok"
     0
 "#;
     let project = root.join("app");
@@ -792,7 +794,7 @@ fn e22_buffer_io_and_nodelay_ir_and_borrow_safety() {
     // and emits effectful declarations without `readnone`/`readonly`/`memory(`.
     let probe = module(
         "@no_alloc
-def transfer :: Net.TcpStream -> ref mut [ubyte..] -> ref [ubyte] -> i64
+io def transfer :: Net.TcpStream -> ref mut [ubyte..] -> ref [ubyte] -> i64
 fn transfer stream dst src =
     let _w = Net.write_slice stream src (Maybe.Some 5000)
     match Net.read_into stream dst (Maybe.Some 5000) with
@@ -800,13 +802,13 @@ fn transfer stream dst src =
     | Result.Error _ -> -1
 
 def main :: unit -> i32 = \\() ->
-    let address = Maybe.get (Net.parse_address (&\"127.0.0.1:9\"))
-    let! opened = Net.connect address Maybe.None
+    let address = Maybe.get (Net.parse_address (ref \"127.0.0.1:9\"))
+    let opened = Net.connect address Maybe.None
     match opened with
     | Result.Error _ -> 0
     | Result.Ok stream ->
-        let! _ = Net.set_nodelay stream true
-        let! _ = Net.nodelay stream
+        let _ = Net.set_nodelay stream true
+        let _ = Net.nodelay stream
         let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
         let payload = [1ubyte, 2ubyte]
         let _n = transfer stream (ref mut buf[0..]) (ref payload)
@@ -842,10 +844,10 @@ def main :: unit -> i32 = \\() ->
 
     // Only `Net.nodelay` / `Net.set_nodelay` / `Net.read_into` / `Net.write_slice` each trigger `reaches_net`.
     for snippet in [
-        "export def answer :: i64\nfn answer = 42\ndef f :: Net.TcpStream -> IO<Result<bool, Os.Error>>\nfn f s = Net.nodelay s\n",
-        "export def answer :: i64\nfn answer = 42\ndef f :: Net.TcpStream -> IO<Result<unit, Os.Error>>\nfn f s = Net.set_nodelay s true\n",
-        "export def answer :: i64\nfn answer = 42\ndef f :: Net.TcpStream -> ref mut [ubyte..] -> Result<i64, Os.Error>\nfn f s b = Net.read_into s b Maybe.None\n",
-        "export def answer :: i64\nfn answer = 42\ndef f :: Net.TcpStream -> ref [ubyte] -> Result<unit, Os.Error>\nfn f s b = Net.write_slice s b Maybe.None\n",
+        "export def answer :: i64\nfn answer = 42\nio def f :: Net.TcpStream -> Result<bool, Os.Error>\nfn f s = Net.nodelay s\n",
+        "export def answer :: i64\nfn answer = 42\nio def f :: Net.TcpStream -> Result<unit, Os.Error>\nfn f s = Net.set_nodelay s true\n",
+        "export def answer :: i64\nfn answer = 42\nio def f :: Net.TcpStream -> ref mut [ubyte..] -> Result<i64, Os.Error>\nfn f s b = Net.read_into s b Maybe.None\n",
+        "export def answer :: i64\nfn answer = 42\nio def f :: Net.TcpStream -> ref [ubyte] -> Result<unit, Os.Error>\nfn f s b = Net.write_slice s b Maybe.None\n",
     ] {
         let checked = module(snippet);
         let text = ir(&checked, llvm::Entry::Library, true);
@@ -879,7 +881,7 @@ fn escape stream =
         // Partially applying `Net.read_into` with a local exclusive slice -> E1005 Capture
         (
             "E1005",
-            "def escape :: Net.TcpStream -> Maybe<i64> -> Result<i64, Os.Error>
+            "def escape :: Net.TcpStream -> io (Maybe<i64> -> Result<i64, Os.Error>)
 fn escape stream =
     let mut buf = [0ubyte, 0ubyte]
     Net.read_into stream (ref mut buf[0..])
@@ -898,7 +900,7 @@ fn escape stream =
         // Partially applying `Net.write_slice` with a local shared slice -> E1013
         (
             "E1013",
-            "def escape :: Net.TcpStream -> Maybe<i64> -> Result<unit, Os.Error>
+            "def escape :: Net.TcpStream -> io (Maybe<i64> -> Result<unit, Os.Error>)
 fn escape stream =
     let buf = [1ubyte, 2ubyte, 3ubyte]
     Net.write_slice stream (ref buf[0..])
@@ -921,38 +923,37 @@ fn e22_zero_alloc_read_into_write_slice_and_nodelay() {
     | Os.InvalidInput -> true
     | _ -> false
 
-def open_pair :: unit -> IO<(Net.TcpStream * Net.TcpStream)> = \() -> IO {
-    let bind_addr = Maybe.get (Net.parse_address "127.0.0.1:0")
-    let! bound = Net.bind bind_addr
+io def open_pair :: unit -> (Net.TcpStream * Net.TcpStream) = \() ->
+    let bind_addr = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
+    let bound = Net.bind bind_addr
     let listener = Result.get bound
     let target = Net.local_addr listener
-    let! c_res = Net.connect target (Maybe.Some 5000)
+    let c_res = Net.connect target (Maybe.Some 5000)
     let client = Result.get c_res
-    let! s_res = Net.accept listener (Maybe.Some 5000)
+    let s_res = Net.accept listener (Maybe.Some 5000)
     let server = Result.get s_res
-    let! _ = Net.close_listener listener
-    return (client, server)
-}
+    let _ = Net.close_listener listener
+    (client, server)
 
 def main :: unit -> i32 = \() ->
-    let! (client, server) = open_pair ()
+    let (client, server) = open_pair ()
 
     // 1. TCP_NODELAY get / set round-trip
-    let! nd_on = Net.set_nodelay client true
+    let nd_on = Net.set_nodelay client true
     assert (Result.is_ok (ref nd_on))
-    let! nd_v1 = Net.nodelay client
+    let nd_v1 = Net.nodelay client
     assert (Result.get nd_v1 == true)
-    let! nd_off = Net.set_nodelay client false
+    let nd_off = Net.set_nodelay client false
     assert (Result.is_ok (ref nd_off))
-    let! nd_v2 = Net.nodelay client
+    let nd_v2 = Net.nodelay client
     assert (Result.get nd_v2 == false)
-    let! nd_on2 = Net.set_nodelay client true
+    let nd_on2 = Net.set_nodelay client true
     assert (Result.is_ok (ref nd_on2))
-    let! nd_v3 = Net.nodelay client
+    let nd_v3 = Net.nodelay client
     assert (Result.get nd_v3 == true)
-    let! nd_srv = Net.set_nodelay server true
+    let nd_srv = Net.set_nodelay server true
     assert (Result.is_ok (ref nd_srv))
-    let! nd_srv_v = Net.nodelay server
+    let nd_srv_v = Net.nodelay server
     assert (Result.get nd_srv_v == true)
 
     // 2. 1,000 ping-pong rounds reusing one fixed send buffer and one fixed receive buffer: 0 allocations
@@ -1032,14 +1033,14 @@ def main :: unit -> i32 = \() ->
     assert (recv_buf[0] == send_buf[0] && recv_buf[3] == send_buf[3])
 
     // 7. EOF via half-close returns Ok 0
-    let! _sh = Net.shutdown client Net.Write
+    let _sh = Net.shutdown client Net.Write
     match Net.read_into server (ref mut recv_buf[0..]) (Maybe.Some 5000) with
     | Result.Ok n -> assert (n == 0)
     | Result.Error _ -> assert false
 
     // 8. Closed handle returns InvalidInput (EBADF) for all new APIs (including empty slice)
-    let! _cl_c = Net.close client
-    let! _cl_s = Net.close server
+    let _cl_c = Net.close client
+    let _cl_s = Net.close server
     match Net.read_into server (ref mut recv_buf[0..]) (Maybe.Some 100) with
     | Result.Error e -> assert (is_invalid e && e.code != 0i32)
     | Result.Ok _ -> assert false
@@ -1049,17 +1050,17 @@ def main :: unit -> i32 = \() ->
     match Net.write_slice client (ref send_buf) (Maybe.Some 100) with
     | Result.Error e -> assert (is_invalid e && e.code != 0i32)
     | Result.Ok _ -> assert false
-    let! nd_dead_set = Net.set_nodelay client true
+    let nd_dead_set = Net.set_nodelay client true
     match nd_dead_set with
     | Result.Error e -> assert (is_invalid e && e.code != 0i32)
     | Result.Ok _ -> assert false
-    let! nd_dead_get = Net.nodelay client
+    let nd_dead_get = Net.nodelay client
     match nd_dead_get with
     | Result.Error e -> assert (is_invalid e && e.code != 0i32)
     | Result.Ok _ -> assert false
 
     // 9. Concurrent close wakes a tzroutine blocked in Net.read_into (TZ08)
-    let! (c2, s2) = open_pair ()
+    let (c2, s2) = open_pair ()
     let (ready_tx, ready_rx) = DataChannel.bounded 1
     let wg = WaitGroup.create ()
     WaitGroup.go (ref wg) (Owned.function (\() ->
@@ -1069,12 +1070,12 @@ def main :: unit -> i32 = \() ->
         | Result.Error e -> assert (is_invalid e && e.code != 0i32)
         | Result.Ok _ -> assert false))
     let _ = DataChannel.recv (ref ready_rx)
-    let! _ = Time.msleep 15
-    let! _cl_s2 = Net.close s2
+    let _ = Time.msleep 15
+    let _cl_s2 = Net.close s2
     WaitGroup.wait (ref wg)
-    let! _cl_c2 = Net.close c2
+    let _cl_c2 = Net.close c2
 
-    do! IO.puts $"e22-ok allocs={used.allocs} bytes={used.bytes}"
+    IO.puts $"e22-ok allocs={used.allocs} bytes={used.bytes}"
     0
 "#;
     let project = root.join("app");
@@ -1144,45 +1145,45 @@ def main :: Array<string> -> i32 = \args ->
     assert (Net.default_listen_options() == Net.ListenOptions { backlog: 1024, reuse_port: false })
 
     // 1. ListenOptions validation and Windows port-hijacking protection
-    let! bad0 = Net.bind_with (Net.ListenOptions { backlog: 0, reuse_port: false }) loopback
+    let bad0 = Net.bind_with (Net.ListenOptions { backlog: 0, reuse_port: false }) loopback
     match bad0 with
     | Result.Error e -> assert (is_invalid e && e.code == 0i32)
     | Result.Ok _ -> assert false
 
     if is_windows then
-        let! rp = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) loopback
+        let rp = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) loopback
         match rp with
         | Result.Error e -> assert (is_invalid e && e.code != 0i32)
         | Result.Ok _ -> assert false
     else
-        let! rp1 = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) loopback
+        let rp1 = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) loopback
         let l1 = Result.get rp1
-        let! rp2 = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) (Net.local_addr l1)
+        let rp2 = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) (Net.local_addr l1)
         let l2 = Result.get rp2
-        let! _ = Net.close_listener l2
-        let! _ = Net.close_listener l1
+        let _ = Net.close_listener l2
+        let _ = Net.close_listener l1
         ()
 
     // 2. Keep-Alive + zero-alloc read_into_ctx / write_slice_ctx + pre-cancelled Context leaves unread bytes intact
-    let! bound = Net.bind_with (Net.ListenOptions { backlog: 512, reuse_port: false }) loopback
+    let bound = Net.bind_with (Net.ListenOptions { backlog: 512, reuse_port: false }) loopback
     let listener = Result.get bound
     let root = Context.background ()
     let active = Context.with_timeout root (10 * Time.second())
     let client = Result.get (Net.connect_ctx (Net.local_addr listener) active)
     let server = Result.get (Net.accept_ctx listener active)
 
-    let! ka_ok = Net.set_keepalive client (Maybe.Some 5000)
-    let! ka_sub = Net.set_keepalive client (Maybe.Some 100)
-    let! ka_off = Net.set_keepalive client Maybe.None
-    let! ka_bad0 = Net.set_keepalive client (Maybe.Some 0)
-    let! ka_badn = Net.set_keepalive client (Maybe.Some (-1))
+    let ka_ok = Net.set_keepalive client (Maybe.Some 5000)
+    let ka_sub = Net.set_keepalive client (Maybe.Some 100)
+    let ka_off = Net.set_keepalive client Maybe.None
+    let ka_bad0 = Net.set_keepalive client (Maybe.Some 0)
+    let ka_badn = Net.set_keepalive client (Maybe.Some (-1))
     assert (Result.is_ok (ref ka_ok) && Result.is_ok (ref ka_sub) && Result.is_ok (ref ka_off))
     match ka_bad0 with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
     match ka_badn with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
 
     // Seed 2 bytes into server's kernel recv buffer; pre-cancelled Context must NOT consume them!
     assert (Result.is_ok (ref (Net.write_ctx client [55ubyte, 66ubyte] active)))
-    let! _ = Time.msleep 10
+    let _ = Time.msleep 10
     let canceled = Context.with_cancel root
     Context.cancel canceled
     let mut rbuf = Array.init 16 (\_ -> 0ubyte)
@@ -1236,8 +1237,8 @@ def main :: Array<string> -> i32 = \args ->
     // Listener still accepts after cancellation!
     let c3 = Result.get (Net.connect_ctx (Net.local_addr listener) active)
     let s3 = Result.get (Net.accept_ctx listener active)
-    let! _ = Net.close c3
-    let! _ = Net.close s3
+    let _ = Net.close c3
+    let _ = Net.close s3
 
     // Expired deadline Context yields TimedOut
     let expired = Context.with_deadline root 0
@@ -1245,10 +1246,10 @@ def main :: Array<string> -> i32 = \args ->
     | Result.Error e -> assert (Net.error_kind e == Net.TimedOut)
     | Result.Ok _ -> assert false
 
-    let! _ = Net.close client
-    let! _ = Net.close server
-    let! _ = Net.close_listener listener
-    do! IO.puts $"e25-ok allocs={used.allocs}"
+    let _ = Net.close client
+    let _ = Net.close server
+    let _ = Net.close_listener listener
+    IO.puts $"e25-ok allocs={used.allocs}"
     0
 "#;
     let project = root.join("app");
@@ -1305,13 +1306,13 @@ fn e23_vectored_write_and_unix_sockets() {
     // Verify @no_alloc compatibility of write_vectored + read_into_unix + write_vectored_unix
     let no_alloc_probe = module(
         "@no_alloc
-def send_frame :: Net.TcpStream -> ref [ubyte] -> ref [ubyte] -> Result<unit, Os.Error>
+io def send_frame :: Net.TcpStream -> ref [ubyte] -> ref [ubyte] -> Result<unit, Os.Error>
 fn send_frame s hdr body =
     let parts = [hdr, body]
     Net.write_vectored s (ref parts) (Maybe.Some 5000)
 
 @no_alloc
-def send_unix_frame :: Net.UnixStream -> ref [ubyte] -> ref [ubyte] -> Result<unit, Os.Error>
+io def send_unix_frame :: Net.UnixStream -> ref [ubyte] -> ref [ubyte] -> Result<unit, Os.Error>
 fn send_unix_frame s hdr body =
     let parts = [hdr, body]
     Net.write_vectored_unix s (ref parts) (Maybe.Some 5000)
@@ -1332,27 +1333,27 @@ fn is_not_found err =
     | _ -> false
 
 def main :: Array<string> -> i32 = \args ->
-    let! _ = File.rm $"{args[0]}"
+    let _ = File.rm $"{args[0]}"
 
     // 1. Path validation: empty, NUL, abstract-namespace leading NUL, sun_path overflow, missing path NotFound
-    let! b_empty = Net.bind_unix ""
-    let! b_nul = Net.bind_unix "x\u0000y"
-    let! c_abs = Net.connect_unix "\u0000abs" (Maybe.Some 100)
-    let! b_long = Net.bind_unix (String.repeat 108 (ref "a"))
+    let b_empty = Net.bind_unix ""
+    let b_nul = Net.bind_unix "x\u0000y"
+    let c_abs = Net.connect_unix "\u0000abs" (Maybe.Some 100)
+    let b_long = Net.bind_unix (String.repeat 108 (ref "a"))
     match b_empty with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
     match b_nul with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
     match c_abs with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
     match b_long with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
 
-    let! c_missing = Net.connect_unix $"{args[0]}" (Maybe.Some 500)
+    let c_missing = Net.connect_unix $"{args[0]}" (Maybe.Some 500)
     match c_missing with | Result.Error e -> assert (is_not_found e) | Result.Ok _ -> assert false
 
     // 2. Unix domain stream socket + zero-alloc write_vectored_unix / read_into_unix (200 round-trips)
-    let! ul_res = Net.bind_unix $"{args[0]}"
+    let ul_res = Net.bind_unix $"{args[0]}"
     let ul = Result.get ul_res
-    let! uc_res = Net.connect_unix $"{args[0]}" (Maybe.Some 5000)
+    let uc_res = Net.connect_unix $"{args[0]}" (Maybe.Some 5000)
     let uc = Result.get uc_res
-    let! us_res = Net.accept_unix ul (Maybe.Some 5000)
+    let us_res = Net.accept_unix ul (Maybe.Some 5000)
     let us = Result.get us_res
 
     let hdr = [65ubyte, 66ubyte, 67ubyte]
@@ -1375,15 +1376,15 @@ def main :: Array<string> -> i32 = \args ->
     assert (used.allocs == 0 && used.bytes == 0)
 
     // Shutdown + EOF + close + cleanup
-    let! _ = Net.shutdown_unix uc Net.Write
+    let _ = Net.shutdown_unix uc Net.Write
     match Net.read_into_unix us (ref mut recv[0..]) (Maybe.Some 5000) with
     | Result.Ok n -> assert (n == 0)
     | Result.Error _ -> assert false
-    let! _ = Net.close_unix uc
-    let! _ = Net.close_unix us
-    let! _ = Net.close_unix_listener ul
-    let! _ = File.rm $"{args[0]}"
-    do! IO.puts $"e23-ok allocs={used.allocs}"
+    let _ = Net.close_unix uc
+    let _ = Net.close_unix us
+    let _ = Net.close_unix_listener ul
+    let _ = File.rm $"{args[0]}"
+    IO.puts $"e23-ok allocs={used.allocs}"
     0
 "#;
     let project = root.join("app");
@@ -1445,11 +1446,11 @@ fn e26_send_file_sends_ranges_without_allocating() {
 
     let no_alloc_probe = module(
         "@no_alloc
-def send_range :: Net.TcpStream -> File.Handle -> Result<i64, Os.Error>
+io def send_range :: Net.TcpStream -> File.Handle -> Result<i64, Os.Error>
 fn send_range stream file = Net.send_file stream file 100 400 (Maybe.Some 5000)
 
 @no_alloc
-def send_unix_range :: Net.UnixStream -> File.Handle -> Result<i64, Os.Error>
+io def send_unix_range :: Net.UnixStream -> File.Handle -> Result<i64, Os.Error>
 fn send_unix_range stream file = Net.send_file_unix stream file 100 400 (Maybe.Some 5000)
 ",
     );
@@ -1496,7 +1497,7 @@ fn send_unix_range stream file = Net.send_file_unix stream file 100 400 (Maybe.S
     let wasm_source = root.join("Wasm.tz");
     std::fs::write(
         &wasm_source,
-        "export def send :: Net.TcpStream -> File.Handle -> bool\nfn send stream file = Result.is_ok (ref (Net.send_file stream file 0 10 (Maybe.Some 100)))\n",
+        "export io def send :: Net.TcpStream -> File.Handle -> bool\nfn send stream file = Result.is_ok (ref (Net.send_file stream file 0 10 (Maybe.Some 100)))\n",
     )
     .unwrap();
     for features in [
@@ -1538,7 +1539,7 @@ fn sent_is result expected =
     | Result.Ok sent -> sent == expected
     | Result.Error _ -> false
 
-def expect_range :: own Net.TcpStream -> own i64 -> own i64 -> bool
+io def expect_range :: own Net.TcpStream -> own i64 -> own i64 -> bool
 fn expect_range stream offset count =
     let mut buffer = Array.init 65536 (\_ -> 0ubyte)
     let mut got = 0
@@ -1557,14 +1558,14 @@ fn expect_range stream offset count =
 
 def main :: Array<string> -> i32 = \args ->
     let size = 16777216 + 123
-    let loopback = Maybe.get (Net.parse_address "127.0.0.1:0")
-    let! bound = Net.bind loopback
+    let loopback = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
+    let bound = Net.bind loopback
     let listener = Result.get bound
-    let! c_res = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let c_res = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
     let client = Result.get c_res
-    let! s_res = Net.accept listener (Maybe.Some 5000)
+    let s_res = Net.accept listener (Maybe.Some 5000)
     let server = Result.get s_res
-    let! opened = File.open $"{args[0]}" File.Read
+    let opened = File.open $"{args[0]}" File.Read
     let file = Result.get opened
 
     let mut check = Array.init 1000 (\_ -> 0ubyte)
@@ -1608,11 +1609,11 @@ def main :: Array<string> -> i32 = \args ->
     // file; then the handle is closed and a file of other bytes is opened (the system gives it the number that
     // the closed file had); every byte that arrives is still the first file's. After that the closed handle is
     // refused, whatever was opened since.
-    let! held_c = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
-    let! held_s = Net.accept listener (Maybe.Some 5000)
+    let held_c = Net.connect (Net.local_addr listener) (Maybe.Some 5000)
+    let held_s = Net.accept listener (Maybe.Some 5000)
     let held_out = Result.get held_c
     let held_in = Result.get held_s
-    let! victim_opened = File.open $"{args[0]}" File.Read
+    let victim_opened = File.open $"{args[0]}" File.Read
     let victim = Result.get victim_opened
     let wg_held = WaitGroup.create ()
     let held_good = Arc.new (Atomic.create 0)
@@ -1620,23 +1621,23 @@ def main :: Array<string> -> i32 = \args ->
     WaitGroup.go (ref wg_held) (Owned.function (\() ->
         if sent_is (Net.send_file held_out victim 0 size (Maybe.Some 60000)) size then Atomic.store (Arc.get (ref held_ref)) 1))
     assert (expect_range held_in 0 4096)
-    let! _ = File.close victim
-    let! other_opened = File.open $"{args[1]}" File.Read
+    let _ = File.close victim
+    let other_opened = File.open $"{args[1]}" File.Read
     let other = Result.get other_opened
     assert (expect_range held_in 4096 (size - 4096))
     WaitGroup.wait (ref wg_held)
     assert (Atomic.load (Arc.get (ref held_good)) == 1)
     assert (Result.is_err (ref (Net.send_file held_out victim 0 10 (Maybe.Some 5000))))
-    let! _ = File.close other
-    let! _ = Net.close held_out
-    let! _ = Net.close held_in
+    let _ = File.close other
+    let _ = Net.close held_out
+    let _ = Net.close held_in
 
-    let! _ = Net.close client
+    let _ = Net.close client
     assert (Result.is_err (ref (Net.send_file client file 0 10 (Maybe.Some 5000))))
-    let! _ = Net.close server
-    let! _ = Net.close_listener listener
-    let! _ = File.close file
-    do! IO.puts "e26-ok"
+    let _ = Net.close server
+    let _ = Net.close_listener listener
+    let _ = File.close file
+    IO.puts "e26-ok"
     0
 "#,
     )

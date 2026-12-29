@@ -1739,7 +1739,7 @@ def main :: Array<string> -> i32 = \args ->
         let name = String.repeat 10 (ref "name")
         Keepers.Keeper.keep (ref keepers[0]) (ref name) (ref mut table[0..]) 1
     let noise = String.repeat 10 (ref "WXYZ")
-    do! IO.puts $"[{table[0]}] [{noise}]"
+    IO.puts $"[{table[0]}] [{noise}]"
     0
 "#;
     let err = tsuzuri::analyze_modules(&[("Keepers.tt", keepers_tt), ("Main.tz", repro_main)])
@@ -1772,7 +1772,7 @@ def main :: Array<string> -> i32 = \args ->
         let name = String.repeat 10 (ref "name")
         Keepers.Keeper.keep (ref keeper) (ref name) (ref mut table[0..]) 1
     let noise = String.repeat 10 (ref "WXYZ")
-    do! IO.puts $"[{table[0]}] [{noise}]"
+    IO.puts $"[{table[0]}] [{noise}]"
     0
 "#;
     let err = tsuzuri::analyze_modules(&[
@@ -1807,7 +1807,7 @@ def main :: Array<string> -> i32 = \args ->
     if args.length == 0 then
         let name = String.repeat 10 (ref "name")
         Readers.Reader.read (ref reader) (ref name) (ref mut table[0..])
-    do! IO.puts $"[{table[0]}]"
+    IO.puts $"[{table[0]}]"
     0
 "#;
     let reverse_mod = tsuzuri::analyze_modules(&[
@@ -1836,7 +1836,7 @@ def main :: Array<string> -> i32 = \args ->
     if args.length == 0 then
         Keepers.Keeper.keep (ref keepers[0]) (ref name) (ref mut table[0..]) 1
     let noise = String.repeat 10 (ref "WXYZ")
-    do! IO.puts $"[{table[0]}] [{noise}]"
+    IO.puts $"[{table[0]}] [{noise}]"
     0
 "#;
     let named_mod =
@@ -1862,8 +1862,8 @@ instance Rules.Rule<Discount> {
 def main :: Array<string> -> i32 = \args ->
     let discount = Discount { percent: 20 + args.length }
     let rule: dyn Rules.Rule = Dyn.of (Discount { percent: 20 + args.length })
-    do! IO.puts (Rules.Rule.price (ref discount) 500)
-    do! IO.puts (Rules.Rule.price (ref rule) 500)
+    IO.puts (Rules.Rule.price (ref discount) 500)
+    IO.puts (Rules.Rule.price (ref rule) 500)
     0
 "#;
     let module = tsuzuri::analyze_modules(&[("Rules.tt", rules_tt), ("Main.tz", main_tz)])

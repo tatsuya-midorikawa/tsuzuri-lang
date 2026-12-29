@@ -90,25 +90,25 @@ ${counts.map((count, index) => `    let values${index} = make ${count}
     let device${index} = checksum (Gpu.map (ref vulkan) kernel (Gpu.from_array (ref vulkan) (&values${index})))
     let chosen${index} = checksum (Gpu.map (ref auto) kernel (Gpu.from_array (ref auto) (&values${index})))
     let served${index} = code (Gpu.last_backend ())
-    do! IO.puts ("${count} " + str served${index} + " " + str (expected${index} == device${index} && expected${index} == chosen${index}))`).join("\n")}
+    IO.puts ("${count} " + str served${index} + " " + str (expected${index} == device${index} && expected${index} == chosen${index}))`).join("\n")}
     0
 `;
 // Cold costs: the first request of the device and the first call of the kernel (shader module and pipeline), 1024 lanes.
 const coldSource = steps => `${prelude(steps)}
 def main :: unit -> i32 = \\() ->
-    let! open_start = Time.mono ()
+    let open_start = Time.mono ()
     let vulkan = Result.get (Gpu.request Gpu.Vulkan)
-    let! open_end = Time.mono ()
+    let open_end = Time.mono ()
     let values = make 1024
     let input = Gpu.from_array (ref vulkan) (ref values)
-    let! first_start = Time.mono ()
+    let first_start = Time.mono ()
     let output = Gpu.map (ref vulkan) kernel input
-    let! first_end = Time.mono ()
+    let first_end = Time.mono ()
     let input2 = Gpu.from_array (ref vulkan) (ref values)
-    let! second_start = Time.mono ()
+    let second_start = Time.mono ()
     let output2 = Gpu.map (ref vulkan) kernel input2
-    let! second_end = Time.mono ()
-    do! IO.puts (str (Result.get open_end - Result.get open_start) + " " + str (Result.get first_end - Result.get first_start) + " " + str (Result.get second_end - Result.get second_start) + " " + str (checksum output + checksum output2))
+    let second_end = Time.mono ()
+    IO.puts (str (Result.get open_end - Result.get open_start) + " " + str (Result.get first_end - Result.get first_start) + " " + str (Result.get second_end - Result.get second_start) + " " + str (checksum output + checksum output2))
     0
 `;
 

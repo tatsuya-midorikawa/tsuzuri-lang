@@ -1,12 +1,12 @@
-def say :: i64 -> i64 = \n ->
-    do! IO.puts (str n)
+io def say :: i64 -> i64 = \n ->
+    IO.puts (str n)
     n
 
-def pick :: ref mut i64 -> i64 -> ref mut i64 = \r n ->
-    do! IO.puts ("place " + str n)
+io def pick :: ref mut i64 -> i64 -> ref mut i64 = \r n ->
+    IO.puts ("place " + str n)
     r
 
-def f :: unit -> i64 = \() ->
+io def f :: unit -> i64 = \() ->
     let mut x = 1
     deref (pick (ref mut x) 1) += say 2
     x

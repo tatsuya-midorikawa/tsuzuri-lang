@@ -867,9 +867,9 @@ def rule :: i64 -> Rule = \n -> Rule { name: $"rule {n}", accepts: \x -> x > n }
 
 def main :: unit -> i32 = \() ->
     let a = rule 3
-    do! IO.puts $"{a == rule 3} {[rule 3] == [rule 4]}"
+    IO.puts $"{a == rule 3} {[rule 3] == [rule 4]}"
     let b = Some (rule 3)
-    do! IO.puts $"{b == Some (rule 3)} {b != None}"
+    IO.puts $"{b == Some (rule 3)} {b != None}"
     0
 "#;
     accepts(repro);
@@ -918,25 +918,25 @@ def main :: unit -> i32 = \() ->
     let a = Some (rule 1)
     let b = Some (rule 2)
     let same = Hash.hash (ref a) == Hash.hash (ref b)
-    do! IO.puts $"{a == b} {a != b} {a < b} {same} {a}"
+    IO.puts $"{a == b} {a != b} {a < b} {same} {a}"
     let ok: Result<Rule, i64> = Ok (rule 1)
-    do! IO.puts $"{ok == Ok (rule 1)} {ok == Error 1} {ok}"
+    IO.puts $"{ok == Ok (rule 1)} {ok == Error 1} {ok}"
     let slot = Full (rule 1)
     let json = Result.get (Json.encode_utf8 (ref slot))
-    do! IO.puts $"{slot == Full (rule 1)} {slot >= Empty} {slot} {json}"
+    IO.puts $"{slot == Full (rule 1)} {slot >= Empty} {slot} {json}"
     let tree = Node (rule 1, Node (rule 2, Leaf))
-    do! IO.puts $"{tree == Node (rule 1, Leaf)} {tree}"
+    IO.puts $"{tree == Node (rule 1, Leaf)} {tree}"
     let ids = [1i64, 2]
     let view = Some (View { name: "v", ids: ref ids })
-    do! IO.puts $"{view == Some (View { name: "v", ids: ref ids })}"
+    IO.puts $"{view == Some (View { name: "v", ids: ref ids })}"
     let deep = [Some (Some (rule 1)), None]
-    do! IO.puts $"{deep == [Some (Some (rule 1)), None]} {deep}"
+    IO.puts $"{deep == [Some (Some (rule 1)), None]} {deep}"
     0
 "#;
     accepts(full);
 
     for body in [
-        "do! IO.puts (match ref b with | Some x -> x == a | None -> false)",
+        "IO.puts (match ref b with | Some x -> x == a | None -> false)",
         "match ref b with | Some x -> Owned.drop x | None -> ()",
     ] {
         let src = format!(

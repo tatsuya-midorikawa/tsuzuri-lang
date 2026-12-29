@@ -14,7 +14,7 @@ def bare :: string -> Maybe<i64> = \text ->
 def show :: i64 -> IO<unit> = \n ->
     let! a = IO.pure n
     let! b = IO.pure (a + 1)
-    do! IO.eputs $"{b}"
+    IO.eputs $"{b}"
 
 test "boxed" = assert (boxed "7" == Some 7)
 test "bare" = assert (bare "7" == None)

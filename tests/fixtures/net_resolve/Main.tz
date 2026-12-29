@@ -28,14 +28,14 @@ fn addresses_text result =
 
 /// One line for each host of the corpus, which is all of address text (or text that a system's resolver reads as
 /// an address): the port is 80, and no host is a name, so nothing here asks a resolver.
-def rec resolve_each :: own [string] -> own i64 -> IO<unit>
+io def rec resolve_each :: own [string] -> own i64 -> unit
 fn rec resolve_each hosts index =
-	if index >= hosts.length then IO.pure ()
+	if index >= hosts.length then ()
 	else
-		let resolving = Net.resolve (String.repeat 1 (ref hosts[index])) 80
-		IO.bind (\found ->
-			IO.bind (\_done -> resolve_each hosts (index + 1)) (IO.puts (addresses_text found))) resolving
+		let found = Net.resolve (ref hosts[index]) 80
+		IO.puts (addresses_text found)
+		resolve_each hosts (index + 1)
 
 def main :: own unit -> i32 = \() ->
-	do! resolve_each (Corpus.hosts ()) 0
+	resolve_each (Corpus.hosts ()) 0
 	0

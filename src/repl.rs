@@ -1254,10 +1254,11 @@ fn refine_binding_items(items: &[Item], active_patterns: &ActivePatterns) -> Vec
 /// session) and its body, which is evaluated once.
 fn statements(text: &str, tokens: &[Token], entry: &Expr) -> (Vec<Item>, Body) {
     let ExprKind::Block { bindings, result } = &entry.kind else {
-        return match entry.kind {
-            ExprKind::Computation(..) | ExprKind::ComputationBoundary(_) => {
+        return match &entry.kind {
+            ExprKind::Computation(builder, _) if builder.text == "$implicit" => {
                 (Vec::new(), action(text, entry.span.start))
             }
+            ExprKind::ComputationBoundary(_) => (Vec::new(), action(text, entry.span.start)),
             _ => (
                 Vec::new(),
                 Body::Expression(
@@ -1339,9 +1340,10 @@ fn statements(text: &str, tokens: &[Token], entry: &Expr) -> (Vec<Item>, Body) {
         boundary = end;
     }
     let start = skip_separators(text, tokens, boundary, text.len());
-    let body = match result.kind {
+    let body = match &result.kind {
         ExprKind::Unit if result.span.start == result.span.end => Body::None,
-        ExprKind::Computation(..) | ExprKind::ComputationBoundary(_) => action(text, start),
+        ExprKind::Computation(builder, _) if builder.text == "$implicit" => action(text, start),
+        ExprKind::ComputationBoundary(_) => action(text, start),
         _ => Body::Expression(text[start..].trim_end().to_owned(), start),
     };
     (items, body)
@@ -1970,18 +1972,24 @@ impl Repl {
         let failed = match shown {
             Ok((module, index)) => {
                 let ty = it_type(index.as_ref().expect("checked with an index"), &show);
-                let Some(stdout) =
-                    self.evaluate(&(project, module.clone(), None), &show, input, None, errors)?
-                else {
-                    return Ok(false);
-                };
-                collect_non_binders(&module, merged_decls, non_binders, std_non_binders);
                 if ty != "unit" {
+                    let Some(stdout) = self.evaluate(
+                        &(project, module.clone(), None),
+                        &show,
+                        input,
+                        None,
+                        errors,
+                    )?
+                    else {
+                        return Ok(false);
+                    };
+                    collect_non_binders(&module, merged_decls, non_binders, std_non_binders);
                     let value = String::from_utf8_lossy(&stdout);
                     let value = value.strip_suffix('\n').unwrap_or(&value);
                     writeln!(output, "it: {ty} = {value}")?;
+                    return Ok(true);
                 }
-                return Ok(true);
+                DiagnosticSet::from_diagnostics(Vec::new(), 0)
             }
             Err(set) => set,
         };
@@ -2001,14 +2009,18 @@ impl Repl {
             self.report(errors, &failed, &show, &project, input)?;
             return Ok(false);
         }
-        if self
-            .evaluate(&checked, &check, input, None, errors)?
-            .is_none()
-        {
+        let partial = if ty == "unit" {
+            Some(output as &mut dyn Write)
+        } else {
+            None
+        };
+        let Some(stdout) = self.evaluate(&checked, &check, input, partial, errors)? else {
             return Ok(false);
-        }
+        };
         collect_non_binders(&checked.1, merged_decls, non_binders, std_non_binders);
-        if ty != "unit" {
+        if ty == "unit" {
+            output.write_all(&stdout)?;
+        } else {
             writeln!(output, "it: {ty}")?;
         }
         Ok(true)
@@ -3123,7 +3135,7 @@ mod tests {
         );
         // After the session's statements, the moved action still begins the computation.
         let current = Session::default().merged(&classify_text("let base = 6"));
-        let input = classify_text("   do! IO.puts (str base)");
+        let input = classify_text("   do! IO { IO.puts (str base) }");
         let Body::Action(action, pieces) = &input.body else {
             panic!("{:?}", input.body)
         };
@@ -3134,7 +3146,7 @@ mod tests {
             generated.text
         );
         // Positions in the moved lines map back to the input.
-        let wrong = classify_text("   do! IO.puts missing_name");
+        let wrong = classify_text("   do! IO { IO.puts (str missing_name) }");
         let Body::Action(action, pieces) = &wrong.body else {
             panic!("{:?}", wrong.body)
         };
@@ -3262,7 +3274,8 @@ mod tests {
             ("square base", "i64"),
             ("square", "i64 -> i64"),
             ("\"hi\"", "string"),
-            ("IO.puts \"y\"", "IO<unit>"),
+            ("IO.puts \"y\"", "unit"),
+            ("IO.pure \"y\"", "IO<string>"),
             ("1 + 1", "i32"),
             (
                 "(\n    match base with\n    | 6 -> \"six\"\n    | _ -> \"other\"\n)",

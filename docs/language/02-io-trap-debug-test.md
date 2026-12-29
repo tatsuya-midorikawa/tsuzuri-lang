@@ -1,21 +1,21 @@
 ## IO と標準入出力
 
-`IO<T>` は、外部世界に対する副作用を伴う入出力処理を表現するためのオペークな遅延アクション型です。`IO.pure`、`IO.bind`、`IO.map` をはじめとする標準的な操作を提供し、通常の `.tc` コンピュテーション式ビルダーを通じて直感的に合成できます。アクションを合成、生成、または破棄するだけの段階では、実際の I/O 処理は一切実行されません。
-内部的には所有権を持つ通常の `unit -> T` クロージャ関数値として表現されています。内部表現や低水準の組み込み関数は標準ライブラリの IO モジュールからのみ参照可能であり、ユーザーコードに対して生のアクションを実行する `IO.run` のような関数が公開されることはありません。
-既存の `Debug` 出力や `extern` 関数の副作用は言語互換性のために維持されています。`IO` 型は標準入出力および標準 OS API（[OS API](#os-api) 参照）を安全に取り扱うための言語境界であり、プログラム全体の数学的純粋性を保証する完全なエフェクトシステム（effect system）ではありません。
-個別の関数に副作用がないことを表明・検査する場合は[純粋関数](#純粋関数pure-def)を使います。
+`IO<T>` は、外部世界に対する副作用を伴う入出力処理をファーストクラスの値として表現するためのオペークな遅延アクション型です。`IO.pure`、`IO.bind`、`IO.map` をはじめとする標準的な操作を提供し、通常の `.tc` コンピュテーション式ビルダーを通じて合成できます。アクションを合成、生成、または破棄するだけの段階では、実際の I/O 処理は実行されません。
+内部的には `io (unit -> T)` のクロージャ関数値として表現されています。内部表現や低水準の組み込み関数は標準ライブラリの IO モジュールからのみ参照可能であり、ユーザーコードに対して生のアクションを実行する `IO.run` のような関数は公開されません。
+一方、標準入出力（`IO.gets`・`IO.print`・`IO.puts`・`IO.eprint`・`IO.eputs` および `try_*` 版）と標準 OS・ネットワーク API は直接実行の `io def` 関数として提供され、`io def`、`def main`、`tzroutine`、`IO { ... }` ブロック、`test`、`bench` のような I/O 境界の内側でサンク確保なしに直接呼び出せます（非 `io` 関数からの直接呼び出しは `E1029` `io_call_requires_io_def` です）。
+既存の `Debug` 出力や `extern` 関数の副作用は言語互換性のために維持されています。個別の関数に副作用がないことを表明・検査する場合は[純粋関数](#純粋関数pure-def)を使います。
 
 ```text
 IO {
-    do! IO.print "Name: "
-    let! line = IO.gets ()
-    do! IO.puts (Maybe.or "world" line)
+    IO.print "Name: "
+    let line = IO.gets ()
+    IO.puts (Maybe.or "world" line)
 }
 ```
 
-`IO.gets : unit -> IO<Maybe<string>>` は標準入力（stdin）からの 1 行読み込みを担当し、`IO.print` および `IO.puts` は標準出力（stdout、改行なし／末尾 LF 付き）、`IO.eprint` および `IO.eputs` は標準エラー出力（stderr、改行なし／末尾 LF 付き）への出力を担当します。これら 5 つの操作にはそれぞれ失敗を値で返す `try_` 版（`IO.try_gets`、`IO.try_print`、`IO.try_puts`、`IO.try_eprint`、`IO.try_eputs`）があります。
-以前の名前（E17 の `readln`・`write`・`writeln`・`write_err`・`write_errln` と `try_` 版、および E17 以前の `read_line`・`write_line`・`write_error`・`write_error_line` と `try_` 版の計 18 個）は `E1040`（kind `renamed_io_function`）となり、`tsuzuri fix` が関数名だけを今の名前へ 1 ラウンドで確実に書き換えます（E17・KS06。[診断](#診断)の `E1040`）。
-出力関数のシグネチャは `(Display<'a>, Capture<'a>) => 'a -> IO<unit>` であり、実際の文字列表現の生成処理もアクションの実行時に初めて評価されます。`try_` プレフィックスを持つ各 API は、実行結果を `Result<..., IO.Error>` 型で安全に返却します。
+`IO.gets :: own unit -> Maybe<string>`（`io def`）は標準入力（stdin）からの 1 行読み込みを担当し、`IO.print` および `IO.puts` は標準出力（stdout、改行なし／末尾 LF 付き）、`IO.eprint` および `IO.eputs` は標準エラー出力（stderr、改行なし／末尾 LF 付き）への出力を担当します。これら 5 つの操作にはそれぞれ失敗を値で返す `try_` 版（`IO.try_gets`、`IO.try_print`、`IO.try_puts`、`IO.try_eprint`、`IO.try_eputs`）があります。
+以前の名前（E17 の `readln`・`write`・`writeln`・`write_err`・`write_errln` と `try_` 版、および E17 以前の `read_line`・`write_line`・`write_error`・`write_error_line` と `try_` 版の計 18 個）は `E1040`（kind `renamed_io_function`）となり、`tsuzuri fix` が関数名だけを今の名前へ 1 ラウンドで確実に書き換えます（E17・KS06。[診断](#診断)の `E1040`）。また、直接実行の `io def` 呼び出しに対する旧来の `do! IO.puts x` や非ビルダー文脈での `let! r = File.reads p` も `E1040`（kind `migrated_direct_io_call`）となり、`tsuzuri fix` で 1 ラウンドで書き換えられます（E40）。
+出力関数のシグネチャは `io def ... :: Display<'a> => 'a -> unit`（共有借用受け、`Capture<'a>` 不要）であり、非 `Copy` の文字列・配列・`Drop` 実装型でも所有権をムーブ消費せずにそのまま出力できます。`try_` プレフィックスを持つ各 API は、実行結果を `Result<..., IO.Error>` 型で安全に返却します。
 エラー型 `IO.Error` のバリアントには `ReadFailed`、`WriteFailed`、`InvalidEncoding`、`Unavailable` が用意されています（通常版の API はこれらのエラー発生時に安全にトラップします）。標準ハンドルを持たずに起動されたプロセス（Windows の GUI サブシステムの実行ファイルを Explorer や `Start-Process` から起動したとき、または POSIX で標準ファイルディスクリプタ 0〜2 が閉じているとき）では、`try_` 版の API は `IO.Unavailable` を返し、`try_` の付かない API はトラップします（Windows では終了コード `0xC000001D`。Windows で標準エラーのハンドルが無いときは、`--trap-info` の報告と `Debug.print`・`Debug.trace` は `OutputDebugStringW` へ送られます）。標準入力の終端（EOF）に達した場合は `None` を返し、空行を読み込んだ場合は `Some ""` を返し、末尾に改行のない最終行を読み込んだ場合も `Some` として安全に返します。
 入力データからは LF および CRLF 改行が自動的に除去され、UTF-8 から内部の `string`（UTF-16）へと厳密にデコードされます。出力は常に UTF-8 バイト列として書き出され、行出力版の API（`puts`、`eputs` とそれらの `try_` 版）のみ末尾に LF 改行を付加します。孤立サロゲートを含む文字列の出力はエラーとなり、途中に NUL 文字を含む文字列データも欠落することなく完全に保持されます。
 ネイティブ環境では標準 C ライブラリ（stdio）のバッファリングと逐次処理を活用し、出力操作ごとに出力バッファを確実にフラッシュ（flush）します。書き込みの途中で I/O エラーが発生した場合であっても、すでに出力されたデータが取り消されることはありません。なお、システムメモリ枯渇、ABI 違反、OS レベルの致命的シグナルは回復可能な `Result` の対象外であり、直ちにトラップまたはプロセス停止となります。したがって、`IO.*` の書き込み（`IO.try_puts` などの `try_` 系を含む）は、POSIX で `SIGPIPE` が既定の設定のままのとき、読み手が閉じたパイプへ書き込むと `IO.WriteFailed` を返さずに `SIGPIPE` でプロセスを終了します。壊れたパイプから `Result.Error`（`EPIPE`）として回復したい場合は、`File.write_slice (File.stdout ())` など `File` の書き込み API を使用してください。
@@ -27,11 +27,11 @@ IO {
 戻り値の型が判明しており、かつその型にコンピュテーション式ビルダーが関連付けられていない関数本体（例えば `def main :: unit -> i32` の本体の `i32` や、`io def greet :: string -> unit` の本体の `unit` など）では、IO の `let!` や `do!` 構文をその場で直ちに順次実行する直接形式（direct style）が適用されます。また、`Maybe` や `Result` など `IO` 以外のビルダーの型を返す関数（`io def` を含む）でも、値位置ではない制御文（ループ本体など）の中に書いた `do! IO...` はその場で直接実行されます（GD38 D2 / D-75）。
 外部入出力を遅延させず直接実行しつつ、呼び出し元に I/O 境界を静的に強制したい場合は[直接実行 I/O 関数（`io def`）](#直接実行-io-関数io-def)を使用します。`io def` 呼び出しを未実行の値として返したり合成したりしたい箇所だけを `IO { ... }` で囲むことで、遅延サンクの確保を必要な箇所だけに限定できます。
 `try` ブロックの本体、例外ハンドラ、`finally` 節の内部、および IO 束縛の直後に通常の結果式を配置したトップレベルコードにおいても同様の直接実行が行われます（直接実行が許可されているのは IO 関連の束縛のみです）。
-なお、`do! a |> f` という記述は、まず `a` を束縛・実行した後にその結果値を関数 `f` へとパイプ渡しする構文として解釈されます（例: `do! IO.puts "x" |> ignore`）。
+なお、`do! a |> f` という記述は、まず `a` を束縛・実行した後にその結果値を関数 `f` へとパイプ渡しする構文として解釈されます（例: `do! IO.pure 1 |> ignore`）。
 
 ```text
 def main :: unit -> i32 = \() ->
-    do! IO.puts "hello"
+    IO.puts "hello"
     0
 ```
 
@@ -50,9 +50,9 @@ API と詳しい利用例は [IO リファレンス](https://github.com/tatsuya-
 <!-- rule: TSK-023 --> <!-- rule: TSK-025 -->
 
 標準の OS API は std の `File`・`Dir`・`Path`・`Env`・`Time`・`Random`・`Os`・`Process` です。インポートや設定は不要で、他の std と同じく `File.reads` のように修飾して呼びます。
-OS のリソースにアクセスする操作は、すべて遅延評価される `IO<Result<T, Os.Error>>` アクションとして表現されます。アクションを生成・合成・破棄するだけの段階では OS のシステムコールは発行されず、実際にアクションが実行された回数だけ OS API が呼び出されます。
-`Path` モジュールのパス文字列操作関数および `Random.Pcg`・`Random.Pcg64`（シードを明示する生成器と分布）は純粋計算であり、`IO` を返しません。またシステム時刻や OS 提供の暗号論的乱数も `IO` アクションの内部でのみ読み取ることが可能なため、グローバルな乱数シードや暗黙の隠蔽された乱数源は存在しません。
-OS の呼び出しは、`IO` アクションを実行したとき（エントリーポイントの IO と、tzroutine の本体の `let!`・`do!`）にだけ行われます（任意の場所でアクションを実行する `IO.run` は提供されません）。OS API を使用しないプログラムにおいては、生成される LLVM IR、ランタイムコード、およびリンク構成に何ら不要なオーバーヘッドは生じません。
+OS のリソースにアクセスする操作はすべて直接実行の `io def ... -> Result<T, Os.Error>` として統一されており、パス・環境変数名・プロセス引数・書き込みデータなどの読み取り専用引数は共有借用（`string`・`[ubyte]`・`[string]`）で受け取ります。未実行の遅延アクションとして扱いたい場合のみ `IO { return File.read_all path }` のように `IO { ... }` ブロックで包みます。
+`Path` モジュールのパス文字列操作関数および `Random.Pcg`・`Random.Pcg64`（シードを明示する生成器と分布）は純粋計算（`pure def`）であり、`io` 境界を要求しません。またシステム時刻や OS 提供の暗号論的乱数は `io def` であり、非 `io` 関数からは直接呼べないため、グローバルな乱数シードや暗黙の隠蔽された乱数源は存在しません。
+OS API を使用しないプログラムにおいては、生成される LLVM IR、ランタイムコード、およびリンク構成に不要なオーバーヘッドは生じません。
 
 | モジュール | 主な提供機能 |
 |---|---|
@@ -67,11 +67,11 @@ OS の呼び出しは、`IO` アクションを実行したとき（エントリ
 
 ```text
 def main :: unit -> i32 = \() ->
-    let! written = File.writes "note.txt" "hello\n"
-    let! text = File.reads "note.txt"
-    let! missing = File.reads "missing.txt"
-    do! IO.print (Result.get text)
-    do! IO.puts (match missing with
+    let written = File.writes "note.txt" "hello\n"
+    let text = File.reads "note.txt"
+    let missing = File.reads "missing.txt"
+    IO.print (Result.get text)
+    IO.puts (match missing with
         | Result.Ok _ -> "found"
         | Result.Error error -> Os.message (ref error))
     match written with
@@ -150,15 +150,15 @@ Tsuzuri はパス文字列の正規化やシンボリックリンクの完全解
 
 ```text
 def main :: unit -> i32 = \() ->
-    let! outcome = File.with_open "data.txt" File.Write (\handle -> File.write handle [104, 105])
-    let! text = File.reads "data.txt"
-    do! IO.puts (match (outcome, text) with
+    let outcome = File.with_open "data.txt" File.Write (\handle -> File.write handle [104, 105])
+    let text = File.reads "data.txt"
+    IO.puts (match (outcome, text) with
         | (Result.Ok (Result.Ok _), Result.Ok content) -> content
         | _ -> "failed")
     0
 ```
 
-`File.with_open path mode body` は、ファイルを安全に開いて `body handle` コールバックを実行し、`body` 内部でエラーが発生した場合や早期リターンした場合であっても、確実にファイルをクローズしてから `Result<'a, Os.Error>` を返却します。戻り値は `body` の実行結果であり、クローズ処理自体の失敗のみが外側の `Error` となります（上記サンプルの `outcome` は `Result<Result<unit, Os.Error>, Os.Error>` 型となります）。
+`File.with_open path mode body`（`io def with_open :: string -> own Mode -> io (Handle -> 'a) -> Result<'a, Os.Error>`）は、ファイルを安全に開いて `body handle` コールバックを同期実行し、`body` 内部でエラーが発生した場合や早期リターンした場合であっても、確実にファイルをクローズしてから `Result<'a, Os.Error>` を返却します。コールバックはスコープ内で同期実行されるため `Capture<'a>` を要求せず、外側のローカル借用もそのまま参照できます。戻り値は `body` の実行結果であり、クローズ処理自体の失敗のみが外側の `Error` となります（上記サンプルの `outcome` は `Result<Result<unit, Os.Error>, Os.Error>` 型となります）。
 `File.close` は、操作の成否にかかわらず指定されたハンドルを確実に無効化します。クローズ済みのハンドルに対する再アクセスや二重クローズは `InvalidInput` エラーとして安全に検知され、未定義動作や別のファイルディスクリプタへの誤アクセスを引き起こすことはありません。クローズし忘れたハンドルは、プロセス終了時に OS によって安全に解放されます。
 別の tzroutine が読み書きを実行中のハンドルに対して `File.close` を呼び出した場合（使用途中のクローズ、G79・G82・G97）、`File.close` はハンドルを即座に無効化し、実行中の読み書きは開始時点のファイルに対して完了します。無効化の後に開始した操作は `InvalidInput` を返します。OS のファイルディスクリプタ（Windows ではファイルハンドル）は実行中の最後の操作が終了するまで閉じられず、それまで番号が再利用されないため、並行してオープンされた別のファイルへ読み書きが到達することはありません。通常ファイル（POSIX はオープン時の `fstat` が `S_ISREG`、Windows は `GetFileType` が `FILE_TYPE_DISK` と判定したもの）の `File.close` は、実行中の読み書きの終了を待ってからディスクリプタを閉じ、OS のクローズの結果を返します。`File.close` が戻った時点でディスクリプタは閉じているので、直後に同じファイルを排他的に開く操作などが、閉じ残りのディスクリプタで失敗することはありません。ただし、OS が通常ファイルに分類する特殊ファイル（Linux の `/proc/kmsg` や tracefs の `trace_pipe` など）や応答しないネットワーク共有・FUSE 上のファイルで実行中の読み書きが終了しない場合、別スレッドまたは別 tzroutine からの `File.close` もその読み書きが終了するまで待機し続け、戻りません（G97）。また、そのファイルを送信中の `Net.send_file` は、呼び出しの間、ファイルへの独自の参照（Windows は `ReOpenFile` で開いた別のハンドル、POSIX は複製したディスクリプタ）を保持し、`File.close` はその送信の終了を待ちません。送信が終わるまで、Windows の排他オープンは共有違反で失敗します。待機中の tzroutine は P を手放すので、P が 1 個でも実行中の読み書きは進行します。通常ファイル以外（パイプ、FIFO、端末、デバイス）は、読み取りが終了しない場合があるため、`File.close` は待たずに `Result.Ok` を返し、ディスクリプタは実行中の最後の操作が終了した時点で閉じられます。この場合に限り、OS のクローズのエラーは報告先が存在しないため破棄されます。`File.close` は実行中の読み取り（パイプなどのブロックする読み取りを含む）を中断しません。
 `File.Handle` は内部に `i64` の整数値を保持するオペークな Copy 値であり（ユーザーコードによる手動構築や内部フィールドへの直接アクセスは `E1022`）、ランタイム内部の世代管理テーブルのエントリを安全に参照します。同一ファイルを複数回オープンすることも可能であり、各ハンドルは完全に独立して管理されます。
@@ -177,7 +177,7 @@ def main :: unit -> i32 = \() ->
   `Random.pcg64_next_u64` は `(i64u * Pcg64)`、`Random.pcg64_next_f64` は 1 回の出力の上位 53 bit に $2^{-53}$ を掛けた `[0.0, 1.0)` の `f64`、`Random.pcg64_next_i64_range low high` は半開区間 `[low, high)` の整数を返します（積と棄却による Lemire の方法で、剰余の偏りがありません。`low >= high` はトラップ。幅は $2^{64} - 1$ まで取れます）。
   `Random.seed_sequence [a, b, ...]` は任意個の `i64u` からシードの材料 `Random.SeedSequence` を作り、`Random.pcg64_from_seed (ref sequence)` がそこから生成器を作ります。`pcg64 seed` は `pcg64_from_seed (seed_sequence [seed])` と同じです。`Random.seed_sequence_spawn count sequence` は `count` 個の子と、次に分岐するための親の組 `([SeedSequence] * SeedSequence)` を返します。子どうし、子と親、孫は互いに別のストリームになるので、並列に走るタスクへ 1 つずつ渡せます（負の `count` はトラップ）。
   シードの混合方式は NumPy の `SeedSequence`、生成器の初期化は NumPy の `PCG64` と同じ算法です。そのため `pcg64_next_u64` と `pcg64_next_f64` の列は、同じシードの `numpy.random.PCG64(seed).random_raw()` と `Generator.random()` に一致します。分布の標本は NumPy の `Generator` と一致しません（算法が違います）。
-  `Random.pcg64_from_os ()` は OS の乱数 32 バイト（`Random.bytes`）をシードにする `IO<Result<Pcg64, Os.Error>>` で、`Pcg64` の関数のうち `random` の権限と OS API を要るのはこれだけです。
+  `Random.pcg64_from_os ()` は OS の乱数 32 バイト（`Random.bytes`）をシードにする `io def pcg64_from_os :: own unit -> Result<Pcg64, Os.Error>` で、`Pcg64` の関数のうち `random` の権限と OS API を要するのはこれだけです。
 - `Random.Pcg64` の分布は次の 15 個です。連続分布は `(f64 * Pcg64)`、`pcg64_bernoulli` は `(bool * Pcg64)`、ほかの離散分布は `(i64 * Pcg64)` を返します。
 
   | 関数 | 分布と算法 |
@@ -231,17 +231,17 @@ Windows のネイティブビルド（x64・Arm64、MSVC と MinGW、`--target n
 
 ### ネットワーク（Net）
 
-標準モジュール `Net` は、TCP と UDP のソケット、IP アドレスの解析と表示、名前解決を提供します。opt-in の標準モジュールで、ソースが `Net` という名前を書いたときだけ読み込まれます（書かないプログラムの型検査・生成 IR・import は変わりません）。利用者の `Net.tz` は `E1011` です。ソケット操作は原則として遅延評価される `IO<Result<T, Os.Error>>` ですが、呼び出し元のスライスを借用するバッファ再利用送受信（`read_into`・`write_slice`）は、排他借用が未実行の `IO` サンクへ脱出することを防ぎヒープ確保をゼロにするため、直接 `Result<T, Os.Error>` を返します（ファイルを送信する `send_file` も、ヒープ確保をゼロにするため同じ形です）。TLS と HTTP は std に含めません（言語から独立した外部パッケージの対象です）。通信は暗号化されず、受信したデータも送信元のアドレスも認証されません。
+標準モジュール `Net` は、TCP と UDP のソケット、IP アドレスの解析と表示、名前解決を提供します。opt-in の標準モジュールで、ソースが `Net` という名前を書いたときだけ読み込まれます（書かないプログラムの型検査・生成 IR・import は変わりません）。利用者の `Net.tz` は `E1011` です。ソケット操作はすべて直接実行の `io def ... -> Result<T, Os.Error>` として統一されており、ホスト名・Unix ソケットパス・送信バイト列などの読み取り専用引数は共有借用で受け取ります。TLS と HTTP は std に含めません（言語から独立した外部パッケージの対象です）。通信は暗号化されず、受信したデータも送信元のアドレスも認証されません。
 
 | 区分 | API |
 |---|---|
 | アドレス（純粋） | `parse_address :: ref string -> Maybe<Address>`、`parse_ip :: i64 -> ref string -> Maybe<Address>`、`address_text`／`ip_text :: Address -> string`、`port :: Address -> i64`、`is_ipv6 :: Address -> bool` |
-| 名前解決 | `resolve :: string -> i64 -> IO<Result<[Address], Os.Error>>` |
-| TCP クライアント | `connect :: Address -> Maybe<i64> -> IO<Result<TcpStream, Os.Error>>`、`connect_ctx :: Address -> ref Context -> Result<TcpStream, Os.Error>`、`read :: TcpStream -> i64 -> Maybe<i64> -> IO<Result<[ubyte], Os.Error>>`、`read_ctx :: TcpStream -> i64 -> ref Context -> Result<[ubyte], Os.Error>`、`read_into :: TcpStream -> ref mut [ubyte..] -> Maybe<i64> -> Result<i64, Os.Error>`、`read_into_ctx :: TcpStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error>`、`write :: TcpStream -> [ubyte] -> Maybe<i64> -> IO<Result<unit, Os.Error>>`、`write_ctx :: TcpStream -> [ubyte] -> ref Context -> Result<unit, Os.Error>`、`write_slice :: TcpStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error>`、`write_slice_ctx :: TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error>`、`write_vectored :: TcpStream -> ref [ref [ubyte]] -> Maybe<i64> -> Result<unit, Os.Error>`、`write_vectored_ctx :: TcpStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error>`、`send_file :: TcpStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error>`、`set_nodelay :: TcpStream -> bool -> IO<Result<unit, Os.Error>>`、`nodelay :: TcpStream -> IO<Result<bool, Os.Error>>`、`set_keepalive :: TcpStream -> Maybe<i64> -> IO<Result<unit, Os.Error>>`、`shutdown`、`close`、`stream_local_addr`、`peer_addr` |
-| TCP サーバー | `ListenOptions { backlog: i64, reuse_port: bool }`、`default_listen_options :: ListenOptions`、`bind :: Address -> IO<Result<TcpListener, Os.Error>>`、`bind_with :: ListenOptions -> Address -> IO<Result<TcpListener, Os.Error>>`、`accept :: TcpListener -> Maybe<i64> -> IO<Result<TcpStream, Os.Error>>`、`accept_ctx :: TcpListener -> ref Context -> Result<TcpStream, Os.Error>`、`local_addr`、`close_listener` |
-| Unix ドメイン | `UnixStream`、`UnixListener`、`connect_unix :: string -> Maybe<i64> -> IO<Result<UnixStream, Os.Error>>`、`connect_unix_ctx :: ref string -> ref Context -> Result<UnixStream, Os.Error>`、`bind_unix :: string -> IO<Result<UnixListener, Os.Error>>`、`bind_unix_with :: i64 -> string -> IO<Result<UnixListener, Os.Error>>`、`accept_unix`／`accept_unix_ctx`、`read_unix`／`read_unix_ctx`、`read_into_unix`／`read_into_unix_ctx`、`write_unix`／`write_unix_ctx`、`write_slice_unix`／`write_slice_unix_ctx`、`write_vectored_unix`／`write_vectored_unix_ctx`、`send_file_unix :: UnixStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error>`、`shutdown_unix`、`close_unix`、`close_unix_listener` |
-| UDP | `bind_udp`、`send_to :: UdpSocket -> [ubyte] -> Address -> IO<Result<unit, Os.Error>>`、`recv_from :: UdpSocket -> i64 -> Maybe<i64> -> IO<Result<([ubyte] * Address), Os.Error>>`、`recv_from_ctx :: UdpSocket -> i64 -> ref Context -> Result<([ubyte] * Address), Os.Error>`、`udp_local_addr`、`close_udp` |
-| 括弧 | `with_connection`・`with_accepted`・`with_listener`・`with_listener_with`・`with_udp`・`with_unix_connection`・`with_unix_accepted`・`with_unix_listener`（`Capture<'a> => ... (handle -> IO<'a>) -> IO<Result<'a, Os.Error>>`。本体の成否にかかわらず戻る前に閉じる） |
+| 名前解決（`io def`） | `resolve :: string -> i64 -> Result<[Address], Os.Error>` |
+| TCP クライアント（`io def`） | `connect :: Address -> Maybe<i64> -> Result<TcpStream, Os.Error>`、`connect_ctx :: Address -> ref Context -> Result<TcpStream, Os.Error>`、`read :: TcpStream -> i64 -> Maybe<i64> -> Result<[ubyte], Os.Error>`、`read_ctx :: TcpStream -> i64 -> ref Context -> Result<[ubyte], Os.Error>`、`read_into :: TcpStream -> ref mut [ubyte..] -> Maybe<i64> -> Result<i64, Os.Error>`、`read_into_ctx :: TcpStream -> ref mut [ubyte..] -> ref Context -> Result<i64, Os.Error>`、`write :: TcpStream -> [ubyte] -> Maybe<i64> -> Result<unit, Os.Error>`、`write_ctx :: TcpStream -> [ubyte] -> ref Context -> Result<unit, Os.Error>`、`write_slice :: TcpStream -> ref [ubyte] -> Maybe<i64> -> Result<unit, Os.Error>`、`write_slice_ctx :: TcpStream -> ref [ubyte] -> ref Context -> Result<unit, Os.Error>`、`write_vectored :: TcpStream -> ref [ref [ubyte]] -> Maybe<i64> -> Result<unit, Os.Error>`、`write_vectored_ctx :: TcpStream -> ref [ref [ubyte]] -> ref Context -> Result<unit, Os.Error>`、`send_file :: TcpStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error>`、`set_nodelay :: TcpStream -> bool -> Result<unit, Os.Error>`、`nodelay :: TcpStream -> Result<bool, Os.Error>`、`set_keepalive :: TcpStream -> Maybe<i64> -> Result<unit, Os.Error>`、`shutdown`、`close`、`stream_local_addr`、`peer_addr` |
+| TCP サーバー（`io def`） | `ListenOptions { backlog: i64, reuse_port: bool }`、`default_listen_options :: ListenOptions`、`bind :: Address -> Result<TcpListener, Os.Error>`、`bind_with :: ListenOptions -> Address -> Result<TcpListener, Os.Error>`、`accept :: TcpListener -> Maybe<i64> -> Result<TcpStream, Os.Error>`、`accept_ctx :: TcpListener -> ref Context -> Result<TcpStream, Os.Error>`、`local_addr`、`close_listener` |
+| Unix ドメイン（`io def`） | `UnixStream`、`UnixListener`、`connect_unix :: string -> Maybe<i64> -> Result<UnixStream, Os.Error>`、`connect_unix_ctx :: ref string -> ref Context -> Result<UnixStream, Os.Error>`、`bind_unix :: string -> Result<UnixListener, Os.Error>`、`bind_unix_with :: i64 -> string -> Result<UnixListener, Os.Error>`、`accept_unix`／`accept_unix_ctx`、`read_unix`／`read_unix_ctx`、`read_into_unix`／`read_into_unix_ctx`、`write_unix`／`write_unix_ctx`、`write_slice_unix`／`write_slice_unix_ctx`、`write_vectored_unix`／`write_vectored_unix_ctx`、`send_file_unix :: UnixStream -> File.Handle -> i64 -> i64 -> Maybe<i64> -> Result<i64, Os.Error>`、`shutdown_unix`、`close_unix`、`close_unix_listener` |
+| UDP（`io def`） | `bind_udp`、`send_to :: UdpSocket -> [ubyte] -> Address -> Result<unit, Os.Error>`、`recv_from :: UdpSocket -> i64 -> Maybe<i64> -> Result<([ubyte] * Address), Os.Error>`、`recv_from_ctx :: UdpSocket -> i64 -> ref Context -> Result<([ubyte] * Address), Os.Error>`、`udp_local_addr`、`close_udp` |
+| 括弧（`io def`） | `with_connection`・`with_accepted`・`with_listener`・`with_listener_with`・`with_udp`・`with_unix_connection`・`with_unix_accepted`・`with_unix_listener`（`... -> io (handle -> 'a) -> Result<'a, Os.Error>`。`Capture<'a>` 不要で本体の成否にかかわらず戻る前に閉じる） |
 | エラー | `error_kind :: Os.Error -> ErrorKind`（`TimedOut`・`ConnectionRefused`・`ConnectionReset`・`AddressInUse`・`AddressNotAvailable`・`Unreachable`・`Unclassified`） |
 
 `Address { v6, high, low, port }` は `Copy` のオペークな record で、`==`・`Hash`・`Display`（`address_text` と同じ文字列）を持ちます。`parse_address` は `a.b.c.d:port` か `[ipv6]:port` だけを受け、IPv4 は 1〜3 桁の 10 進 4 部分（先頭の 0 は `0` だけ、255 以下）、IPv6 は 1〜4 桁の 16 進（大文字可）で `::` は高々 1 回、最後の部分だけが IPv4 形式（2 group）でもよく、ゾーン（`%`）は受けません。port は 1〜5 桁で先頭の 0 は `0` だけ、65535 以下で、空白は受けません。`127.1`・`0x7f.0.0.1`・`010.0.0.1` のように `inet_aton` が受ける形を拒否するので、許可リストの検査と実際の接続先が食い違いません。`resolve` も、アドレスに読める host を同じパーサだけで決めるので（上）、`parse_ip` が `None` の host を「名前」として `resolve` に渡しても、システムはそれをアドレスとして読みません。`address_text` は RFC 5952 の形（小文字、先頭の 0 を省略、長さ 2 以上の最長の 0 の並びを `::` に、同長は先頭、IPv4 埋め込みは 16 進）です。
@@ -266,7 +266,7 @@ Windows のネイティブビルド（x64・Arm64、MSVC と MinGW、`--target n
 
 オプトイン標準モジュール `BufIo`（および型クラス宣言モジュール `ByteStream`）は、固定長の再利用 `[ubyte]` バッファ上で先読み・デリミタ走査・定長読み取りを行う `BufIo.BufReader<'r>` と、小サイズ書き込みの集約（コアレッシング）および大チャンクの直接送信を行う `BufIo.BufWriter<'w>` を提供します（E24）。単相化される型クラス `ByteStream.ByteRead<'r>`（`read_into :: ref mut [ubyte..] -> ref mut 'r -> Result<i64, Os.Error>`）および `ByteStream.ByteWrite<'w>`（`write_some :: ref [ubyte] -> ref mut 'w -> Result<i64, Os.Error>`、`flush_stream :: ref mut 'w -> Result<unit, Os.Error>`）によって抽象化されており、仮想呼び出しオーバーヘッドはゼロです。
 
-標準インスタンスは `File.Handle`、`Net.TcpStream`、呼び出しごとのミリ秒タイムアウトを保持する `BufIo.TcpTimeout`（`tcp_with_timeout :: Maybe<i64> -> Net.TcpStream -> TcpTimeout`）、インメモリ読み取り用の `BufIo.Cursor`（`cursor :: [ubyte] -> Cursor`、および分割受信を再現する単体テスト用の `chunked_cursor :: i64 -> [ubyte] -> Cursor`）、ならびにインメモリ書き込み用の `Vec<ubyte>` に対して提供されます。利用者定義の型にも `ByteStream.ByteRead`／`ByteStream.ByteWrite` インスタンスを実装できます。インメモリ型または `File.Handle` のみを使用するプログラムでは `@tsuzuri_net_*` に到達しないため、既定の `wasm32` や `--wasm-host wasi` でも余分なインポートやネットワーク権限は発生しません。
+標準インスタンスは `File.Handle`、`Net.TcpStream`、呼び出しごとのミリ秒タイムアウトを保持する `BufIo.TcpTimeout`（`tcp_with_timeout :: Maybe<i64> -> Net.TcpStream -> TcpTimeout`）、インメモリ読み取り用の `BufIo.Cursor`（`cursor :: [ubyte] -> Cursor`、および分割受信を再現する単体テスト用の `chunked_cursor :: i64 -> [ubyte] -> Cursor`）、ならびにインメモリ書き込み用の `Vec<ubyte>` に対して提供されます。`File.Handle`・`Net.TcpStream`・`BufIo.TcpTimeout` の実装は `io fn`、インメモリの `BufIo.Cursor`・`Vec<ubyte>` の実装は通常の `fn` です。そのため、`BufIo` のジェネリック関数は `Cursor` や `Vec<ubyte>` に対して通常の `def` から呼び出せる一方、`File.Handle` や `Net.TcpStream` に対しては具体的な呼び出し地点で `io` 境界が静的に強制されます。利用者定義の型にも `ByteStream.ByteRead`／`ByteStream.ByteWrite` インスタンスを実装できます。インメモリ型または `File.Handle` のみを使用するプログラムでは `@tsuzuri_net_*` に到達しないため、既定の `wasm32` や `--wasm-host wasi` でも余分なインポートやネットワーク権限は発生しません。
 
 すべての公開関数は D-59 の対象末尾規約に従い、`BufReader`・`BufWriter`・`Cursor`・`TcpTimeout`・`Error` を最後の引数に取ります。エラー型 `BufIo.Error` は `IoError of Os.Error`・`UnexpectedEof`・`LimitExceeded`・`WriteZero` の 4 バリアントを持ち、`Display` と `Err` を実装します（`BufIo.os_error` で `IoError` から `Maybe<Os.Error>` を抽出可能）。
 

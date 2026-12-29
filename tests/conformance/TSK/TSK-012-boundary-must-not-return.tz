@@ -1,6 +1,6 @@
 tzroutine {
     tzroutine {
-        do! IO.puts "grandchild"
+        IO.puts "grandchild"
     }
 }
 42

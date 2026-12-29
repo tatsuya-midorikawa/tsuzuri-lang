@@ -714,7 +714,7 @@ fn the_io_fix_keeps_the_module_as_written() {
 /// A `main` that uses every renamed function of `IO` under the names that `name` gives.
 fn io_program(name: impl Fn(&str) -> String) -> String {
     format!(
-        "def main :: unit -> i32 = \\() ->\n    let! line = {} ()\n    let! tried = {} ()\n    do! {} (Maybe.or \"\" line)\n    do! {} (Result.is_ok tried)\n    do! {} \"a\"\n    do! {} \"b\"\n    let! one = {} \"c\"\n    let! two = {} \"d\"\n    let! three = {} \"e\"\n    do! IO.puts (Result.is_ok one && Result.is_ok two && Result.is_ok three)\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let line = {} ()\n    let tried = {} ()\n    {} (Maybe.or \"\" line)\n    {} (Result.is_ok tried)\n    {} \"a\"\n    {} \"b\"\n    let one = {} \"c\"\n    let two = {} \"d\"\n    let three = {} \"e\"\n    IO.puts (Result.is_ok one && Result.is_ok two && Result.is_ok three)\n    0\n",
         name("read_line"),
         name("try_read_line"),
         name("write_line"),
@@ -806,7 +806,7 @@ fn tsuzuri_fix_writes_the_new_io_names() {
     std::fs::write(directory.join("Main.tz"), &old).unwrap();
     std::fs::write(
         directory.join("Other.tz"),
-        "def greet :: unit -> IO<unit>\nfn greet _unit = \"hi\" |> IO.write_line\n",
+        "io def greet :: unit -> unit\nfn greet _unit = \"hi\" |> IO.write_line\n",
     )
     .unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
@@ -849,7 +849,7 @@ fn tsuzuri_fix_writes_the_new_io_names() {
     );
     assert_eq!(
         std::fs::read_to_string(directory.join("Other.tz")).unwrap(),
-        "def greet :: unit -> IO<unit>\nfn greet _unit = \"hi\" |> IO.puts\n"
+        "io def greet :: unit -> unit\nfn greet _unit = \"hi\" |> IO.puts\n"
     );
     let check = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
         .arg("check")
@@ -1775,11 +1775,11 @@ fn ks03_user_defined_same_name_modules_keep_e1002_and_time_sleep_stays_distinct(
     assert_eq!(error.kind, Some("renamed_std_function"));
     assert_eq!(error.fixes[0].edits[0].text, "make");
 
-    // S2: builtin `Time.sleep :: i64 -> unit` stays distinct from `Time.msleep :: i64 -> IO<Result<unit, Os.Error>>`.
+    // S2: builtin `Time.sleep :: i64 -> unit` stays distinct from `Time.msleep :: io (i64 -> Result<unit, Os.Error>)`.
     let distinct = "\
 def main :: unit -> i32 = \\() ->
     let _u: unit = Time.sleep 1000
-    let _io: IO<Result<unit, Os.Error>> = Time.msleep 1
+    let _io: Result<unit, Os.Error> = Time.msleep 1
     0
 ";
     analyze(distinct).unwrap_or_else(|e| panic!("{distinct}\n{}: {}", e.code, e.message));
@@ -2796,7 +2796,7 @@ const RENAMED_KS05: [(&str, &str, &str, &str); 156] = [
         "TensorIO",
         "load_npy",
         "load",
-        "\"f.npy\" => IO<Result<Tensor<f64>, TensorIO.Error>>",
+        "\"f.npy\" => Result<Tensor<f64>, TensorIO.Error>",
     ),
     (
         "TensorIO",
@@ -2823,7 +2823,7 @@ const RENAMED_KS05: [(&str, &str, &str, &str); 156] = [
         "TensorIO",
         "load_csv",
         "load_text",
-        "_csv_opts \"f.csv\" => IO<Result<Tensor<f64>, TensorIO.Error>>",
+        "_csv_opts \"f.csv\" => Result<Tensor<f64>, TensorIO.Error>",
     ),
     ("TensorIO", "open_mmap_npy", "mmap", "\"f.npy\""),
     ("TensorIO", "mmap_npy", "mmap", "\"f.npy\""),
@@ -2872,7 +2872,7 @@ fn ks05_case_fn(idx: usize, module: &str, func: &str, args: &str) -> String {
             "def case_{idx} :: ref ObjC.Exception -> ref ObjC.Block<(i64 -> i64)> -> ref ObjC.Weak<NSObject> -> i64 = \\_exc _blk _wk ->\n    let _v = {module}.{func} {args}\n    0\n\n"
         );
     }
-    let mut out = format!("def case_{idx} :: unit -> i64 = \\() ->\n");
+    let mut out = format!("io def case_{idx} :: unit -> i64 = \\() ->\n");
     for line in KS05_SETUP.lines() {
         out.push_str(&format!("    {line}\n"));
     }

@@ -74,36 +74,56 @@ impl FunctionEmitter<'_, '_> {
         ));
     }
 
-    /// PM24: lowers a direct-execution `IO.run (IO.<writer> value)` or `IO.run (value |> IO.<writer>)`
-    /// call for a well-formed string literal, integer, or `bool` straight to one `tsuzuri_io_write`,
-    /// avoiding string/UTF-8 allocation and closure environments.
+    /// PM24 / E40: lowers a direct `IO.<writer> value` (or `value |> IO.<writer>`) call, as well
+    /// as legacy `IO.run (IO.<writer> value)` / `IO.run (value |> IO.<writer>)`, for a well-formed
+    /// string literal, integer, or `bool` straight to one `tsuzuri_io_write`, avoiding string/UTF-8
+    /// allocation and closure environments.
     pub(in crate::llvm) fn try_emit_direct_output(
         &mut self,
         callee: &TypedExpr,
         arguments: &[TypedExpr],
     ) -> Option<String> {
-        let TypedExprKind::Function(FunctionRef::User(run_id)) = callee.kind else {
+        let TypedExprKind::Function(FunctionRef::User(callee_id)) = callee.kind else {
             return None;
         };
         if arguments.len() != 1 {
             return None;
         }
-        let run_fn = self.module.functions.get(run_id)?;
-        if run_fn.parameters.len() != 1 || std_io_name(run_fn) != Some("run") {
+        let callee_fn = self.module.functions.get(callee_id)?;
+        if callee_fn.parameters.len() != 1 {
             return None;
         }
-        let (inner_callee, value) = match &arguments[0].kind {
-            TypedExprKind::Call(callee, args) if args.len() == 1 => (callee.as_ref(), &args[0]),
-            TypedExprKind::Binary(BinaryOp::Pipe, arg, callee) => (callee.as_ref(), arg.as_ref()),
-            _ => return None,
+        let (run_id, output_id, output_fn, raw_value, call_result_ty) = if std_io_name(callee_fn)
+            == Some("run")
+        {
+            let (inner_callee, value) = match &arguments[0].kind {
+                TypedExprKind::Call(inner, args) if args.len() == 1 => (inner.as_ref(), &args[0]),
+                TypedExprKind::Binary(BinaryOp::Pipe, arg, inner) => (inner.as_ref(), arg.as_ref()),
+                _ => return None,
+            };
+            let TypedExprKind::Function(FunctionRef::User(output_id)) = inner_callee.kind else {
+                return None;
+            };
+            let output_fn = self.module.functions.get(output_id)?;
+            if output_fn.parameters.len() != 1 {
+                return None;
+            }
+            (
+                Some(callee_id),
+                output_id,
+                output_fn,
+                value,
+                &callee_fn.signature.result,
+            )
+        } else {
+            (
+                None,
+                callee_id,
+                callee_fn,
+                &arguments[0],
+                &callee_fn.signature.result,
+            )
         };
-        let TypedExprKind::Function(FunctionRef::User(output_id)) = inner_callee.kind else {
-            return None;
-        };
-        let output_fn = self.module.functions.get(output_id)?;
-        if output_fn.parameters.len() != 1 {
-            return None;
-        }
         let (destination, newline, tries) = match std_io_name(output_fn)? {
             "print" => (1, false, false),
             "puts" => (1, true, false),
@@ -121,6 +141,12 @@ impl FunctionEmitter<'_, '_> {
             newline,
             tries,
         };
+        let mut value = raw_value;
+        while let TypedExprKind::BorrowOperand(inner) | TypedExprKind::Borrow(inner, false) =
+            &value.kind
+        {
+            value = inner.as_ref();
+        }
         let arg = match &value.kind {
             TypedExprKind::String(literal)
                 if matches!(value.ty, Type::String | Type::Utf8String) =>
@@ -141,11 +167,11 @@ impl FunctionEmitter<'_, '_> {
             },
         };
         let try_layout = if output.tries {
-            let result_ty = run_fn.signature.result.clone();
+            let result_ty = call_result_ty.clone();
             let layout = self.io_output_result_layout(&result_ty)?;
             Some((result_ty, layout))
         } else {
-            if run_fn.signature.result != Type::Unit {
+            if *call_result_ty != Type::Unit {
                 return None;
             }
             None
@@ -219,7 +245,9 @@ impl FunctionEmitter<'_, '_> {
         };
         self.temporaries.truncate(temporary_base);
         self.cover_call(output.output_id);
-        self.cover_call(run_id);
+        if let Some(run_id) = run_id {
+            self.cover_call(run_id);
+        }
         Some(emitted)
     }
 

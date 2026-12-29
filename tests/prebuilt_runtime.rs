@@ -98,7 +98,7 @@ fn pb48_embedded_partition_keeps_full_numeric_for_object_emit_and_partitions_sta
     fs::create_dir_all(&proj).unwrap();
     fs::write(
         proj.join("Main.tz"),
-        "def main :: unit -> i32 = \\() ->\n    do! IO.puts $\"{3.25:.6f}\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    IO.puts $\"{3.25:.6f}\"\n    0\n",
     )
     .unwrap();
     // `--emit llvm` is not a standalone executable/WASM (D5): embeds full numeric.ll.

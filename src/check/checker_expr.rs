@@ -1408,6 +1408,13 @@ impl<'a> Checker<'a> {
         if let Some(old) = self.old_value(expression, expected) {
             return old;
         }
+        if arguments.len() == 1
+            && let ExprKind::QualifiedFunction(name) = &callee.kind
+            && name.provenance == Provenance::Generated
+            && let Some(tag) = name.text.strip_prefix("IO.run$")
+        {
+            return self.check_direct_io_run(tag, name.span, &arguments[0], expected);
+        }
         if let ExprKind::Call(inner, first) = &callee.kind {
             if !first.is_empty() && !arguments.is_empty() {
                 let mut combined = first.clone();
@@ -1674,7 +1681,17 @@ impl<'a> Checker<'a> {
                             parameters: &parameters,
                             constraints_from,
                         });
-                        let arg_res = self.argument_with_pending(argument, parameter, pending_arg);
+                        let read_param = matches!(
+                            &callee.ty,
+                            Type::Function(params, _)
+                                if params.convention(index) == ParameterConvention::Read
+                        );
+                        let arg_res = self.argument_with_pending(
+                            argument,
+                            parameter,
+                            pending_arg,
+                            read_param,
+                        );
                         self.scoped_callback_lambda = false;
                         let checked = match arg_res {
                             Ok(checked) => checked,
@@ -6290,7 +6307,7 @@ impl<'a> Checker<'a> {
         expression: &Expr,
         expected: &Type,
     ) -> Result<TypedExpr, Diagnostic> {
-        self.argument_with_pending(expression, expected, None)
+        self.argument_with_pending(expression, expected, None, false)
     }
 
     pub(in crate::check) fn argument_with_pending(
@@ -6298,6 +6315,7 @@ impl<'a> Checker<'a> {
         expression: &Expr,
         expected: &Type,
         pending: Option<PendingArgument<'_>>,
+        read_param: bool,
     ) -> Result<TypedExpr, Diagnostic> {
         let mark = RecoveryMark {
             scopes: self.scopes.len(),
@@ -6350,7 +6368,7 @@ impl<'a> Checker<'a> {
                 if self.shared_reference(expected) || self.exclusive_reference(expected) =>
             {
                 let outer = std::mem::replace(&mut self.checked_arithmetic, true);
-                let checked = self.argument_with_pending(inner, expected, pending);
+                let checked = self.argument_with_pending(inner, expected, pending, read_param);
                 self.checked_arithmetic = outer;
                 checked
             }
@@ -6424,7 +6442,7 @@ impl<'a> Checker<'a> {
             | ExprKind::NewArray(..)
             | ExprKind::NewList(..)
             | ExprKind::NewLiteral(_)
-                if self.read_conventions && self.shared_reference(expected) =>
+                if (self.read_conventions || read_param) && self.shared_reference(expected) =>
             {
                 self.temporary_argument(expression, expected)
             }
@@ -6556,7 +6574,11 @@ impl<'a> Checker<'a> {
         parameter: &Type,
     ) -> Result<TypedExpr, Diagnostic> {
         let from = self.recovered.len();
-        let checked = match self.argument(argument, parameter) {
+        let read_param = matches!(
+            &callee.ty,
+            Type::Function(params, _) if params.convention(index) == ParameterConvention::Read
+        );
+        let checked = match self.argument_with_pending(argument, parameter, None, read_param) {
             Ok(checked) => checked,
             Err(mut error) => {
                 self.argument_because(callee, index, argument, parameter, from, Some(&mut error));
@@ -6915,6 +6937,13 @@ impl<'a> Checker<'a> {
             }
             return Self::explicit_shared_borrows(argument) > references
                 && self.result_allows_reference(root, target, constraints_from);
+        }
+        if matches!(
+            self.inference.resolve(target),
+            Type::Reference(inner, false)
+                if matches!(self.inference.resolve(&inner), Type::Infer(_))
+        ) {
+            return false;
         }
         (matches!(passed, Type::Function(..)) && self.inference.mentions(passed, root))
             || (!Self::outer_type_argument(argument) && self.inference.mentions(&parameter, root))
@@ -16186,10 +16215,16 @@ impl<'a> Checker<'a> {
             }
         }
         let spellings = self.data_channel_spellings(&right);
-        let left = self.argument(left, &parameters[0]).map_err(|mut error| {
-            Self::name_builtin(&right, spellings, &mut error);
-            error
-        })?;
+        let read_param = matches!(
+            &right.ty,
+            Type::Function(params, _) if params.convention(0) == ParameterConvention::Read
+        );
+        let left = self
+            .argument_with_pending(left, &parameters[0], None, read_param)
+            .map_err(|mut error| {
+                Self::name_builtin(&right, spellings, &mut error);
+                error
+            })?;
         Ok((left, right))
     }
 
@@ -16643,6 +16678,242 @@ impl<'a> Checker<'a> {
                     .split_once('.')
                     .is_some_and(|(prefix, _)| prefix == name)
             })
+    }
+
+    /// E40: checks whether `expr` is a saturated call (direct or piped) to an `io def` or
+    /// `io (...)` function value.
+    pub(in crate::check) fn is_direct_io_call_expr(&self, expr: &TypedExpr) -> bool {
+        let mut cur = expr;
+        loop {
+            match &cur.kind {
+                TypedExprKind::Cast(inner)
+                | TypedExprKind::Borrow(inner, _)
+                | TypedExprKind::BorrowOperand(inner) => cur = inner,
+                TypedExprKind::Block { bindings, result } if bindings.is_empty() => cur = result,
+                _ => break,
+            }
+        }
+        let is_io_callee = |callee: &TypedExpr| -> bool {
+            let resolved = self.inference.resolve(&callee.ty);
+            if resolved.function_purity() == Some(FnPurity::Io) {
+                return true;
+            }
+            match &callee.kind {
+                TypedExprKind::Function(FunctionRef::User(id))
+                | TypedExprKind::GenericFunction(id, _) => {
+                    self.signatures.get(*id).is_some_and(|s| s.purity.is_io())
+                }
+                _ => false,
+            }
+        };
+        match &cur.kind {
+            TypedExprKind::Call(callee, _) => is_io_callee(callee),
+            TypedExprKind::Binary(BinaryOp::Pipe, _, rhs) => match &rhs.kind {
+                TypedExprKind::Call(callee, _) => is_io_callee(callee),
+                _ => is_io_callee(rhs),
+            },
+            _ => false,
+        }
+    }
+
+    /// E40: checks whether `expr` is a call (direct or piped) to a migrated standard-library
+    /// `io def` function that formerly returned `IO<...>`.
+    pub(in crate::check) fn is_migrated_std_io_call(&self, expr: &TypedExpr) -> bool {
+        let mut cur = expr;
+        loop {
+            match &cur.kind {
+                TypedExprKind::Cast(inner)
+                | TypedExprKind::Borrow(inner, _)
+                | TypedExprKind::BorrowOperand(inner) => cur = inner,
+                TypedExprKind::Block { bindings, result } if bindings.is_empty() => cur = result,
+                _ => break,
+            }
+        }
+        let is_migrated_callee = |callee: &TypedExpr| -> bool {
+            let id = match &callee.kind {
+                TypedExprKind::Function(FunctionRef::User(id))
+                | TypedExprKind::GenericFunction(id, _) => *id,
+                _ => return false,
+            };
+            let Some(scheme) = self.signatures.get(id) else {
+                return false;
+            };
+            if !scheme.purity.is_io() {
+                return false;
+            }
+            let Some(declared) = self.names.declared.get(id) else {
+                return false;
+            };
+            if self.names.origin(&declared.module) != ModuleOrigin::Std {
+                return false;
+            }
+            if declared.module == "IO" && declared.name == "run" {
+                return false;
+            }
+            matches!(
+                declared.module.as_str(),
+                "IO" | "File" | "Dir" | "Env" | "Process" | "Time" | "Random" | "Net" | "TensorIO"
+            )
+        };
+        match &cur.kind {
+            TypedExprKind::Call(callee, _) => is_migrated_callee(callee),
+            TypedExprKind::Binary(BinaryOp::Pipe, _, rhs) => match &rhs.kind {
+                TypedExprKind::Call(callee, _) => is_migrated_callee(callee),
+                _ => is_migrated_callee(rhs),
+            },
+            _ => false,
+        }
+    }
+
+    /// E40: builds an `E1040` (`migrated_direct_io_call`) diagnostic with an
+    /// `Applicability::Certain` fix for obsolete `do!`, `let!`, or `use!` on direct `io def` calls.
+    pub(in crate::check) fn migrated_direct_io_diagnostic(
+        &self,
+        tag: &str,
+        stmt_span: Span,
+        expr_span: Span,
+    ) -> Diagnostic {
+        match tag {
+            "do" => {
+                let bang_end = stmt_span.start + 3;
+                let gap = expr_span.start.saturating_sub(bang_end);
+                let (title, edit_span) = if gap <= 1 && expr_span.start >= stmt_span.start {
+                    (
+                        "remove 'do!'",
+                        Span {
+                            start: stmt_span.start,
+                            end: expr_span.start,
+                            source: stmt_span.source,
+                        },
+                    )
+                } else {
+                    (
+                        "replace 'do!' with 'do'",
+                        Span {
+                            start: stmt_span.start + 2,
+                            end: stmt_span.start + 3,
+                            source: stmt_span.source,
+                        },
+                    )
+                };
+                Diagnostic::of(
+                    DiagnosticKind::MigratedDirectIoCall,
+                    "'do!' is no longer needed for direct 'io def' calls; call the function directly",
+                    stmt_span,
+                )
+                .with_help(
+                    "remove 'do!' and call the 'io def' function directly, or run 'tsuzuri fix'",
+                )
+                .fix(
+                    title,
+                    crate::diagnostic::Applicability::Certain,
+                    vec![crate::diagnostic::Edit {
+                        span: edit_span,
+                        text: String::new(),
+                    }],
+                )
+            }
+            "use" => Diagnostic::of(
+                DiagnosticKind::MigratedDirectIoCall,
+                "'use!' is no longer needed for direct 'io def' calls in non-builder contexts; use 'use' directly",
+                stmt_span,
+            )
+            .with_help("replace 'use!' with 'use', or run 'tsuzuri fix'")
+            .fix(
+                "replace 'use!' with 'use'",
+                crate::diagnostic::Applicability::Certain,
+                vec![crate::diagnostic::Edit {
+                    span: Span {
+                        start: stmt_span.start + 3,
+                        end: stmt_span.start + 4,
+                        source: stmt_span.source,
+                    },
+                    text: String::new(),
+                }],
+            ),
+            _ => Diagnostic::of(
+                DiagnosticKind::MigratedDirectIoCall,
+                "'let!' is no longer needed for direct 'io def' calls in non-builder contexts; use 'let' directly",
+                stmt_span,
+            )
+            .with_help("replace 'let!' with 'let', or run 'tsuzuri fix'")
+            .fix(
+                "replace 'let!' with 'let'",
+                crate::diagnostic::Applicability::Certain,
+                vec![crate::diagnostic::Edit {
+                    span: Span {
+                        start: stmt_span.start + 3,
+                        end: stmt_span.start + 4,
+                        source: stmt_span.source,
+                    },
+                    text: String::new(),
+                }],
+            ),
+        }
+    }
+
+    fn check_direct_io_run(
+        &mut self,
+        tag: &str,
+        stmt_span: Span,
+        arg: &Expr,
+        expected: Option<&Type>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let run_callee = Expr {
+            kind: ExprKind::QualifiedFunction(Ident {
+                text: "IO.run".into(),
+                span: arg.span,
+                provenance: Provenance::Generated,
+            }),
+            span: arg.span,
+            depth: 1,
+        };
+        let run_call = Expr {
+            kind: ExprKind::Call(Box::new(run_callee), vec![arg.clone()]),
+            span: arg.span,
+            depth: arg.depth + 1,
+        };
+        let mark = self.begin_watermark();
+        let saved_recovering = mark.recovering;
+        self.recovering = false;
+        match self.expression(&run_call, expected) {
+            Ok(typed) => {
+                self.recovering = saved_recovering;
+                self.commit_watermark(mark);
+                Ok(typed)
+            }
+            Err(original_err) => {
+                self.rollback_watermark(mark);
+                let direct_mark = self.begin_watermark();
+                self.recovering = false;
+                if let Ok(typed) = self.expression(arg, None) {
+                    let is_migrated = if tag == "do" {
+                        self.inference.resolve(&typed.ty) == Type::Unit
+                            && self.is_direct_io_call_expr(&typed)
+                    } else {
+                        self.is_migrated_std_io_call(&typed)
+                    };
+                    if is_migrated {
+                        let diag = self.migrated_direct_io_diagnostic(tag, stmt_span, arg.span);
+                        if saved_recovering {
+                            self.recovering = true;
+                            self.commit_watermark(direct_mark);
+                            self.recovered.push(diag);
+                            if let Some(expected) = expected {
+                                let _ = self.same(&typed.ty, expected, arg.span);
+                            }
+                            return Ok(typed);
+                        }
+                        self.rollback_watermark(direct_mark);
+                        self.recovering = saved_recovering;
+                        return Err(diag);
+                    }
+                }
+                self.rollback_watermark(direct_mark);
+                self.recovering = saved_recovering;
+                Err(original_err)
+            }
+        }
     }
 
     pub(in crate::check) fn qualified_function(

@@ -5,14 +5,14 @@ An `io def`, an `io (...)` function value, or a concrete `io fn` class instance 
 
 ## Bad
 ```tsuzuri
-io def write_log :: string -> unit = \msg -> do! IO.puts msg
+io def write_log :: string -> unit = \msg -> IO.puts msg
 
 def helper :: string -> unit = \msg -> write_log msg
 ```
 
 ## Good
 ```tsuzuri
-io def write_log :: string -> unit = \msg -> do! IO.puts msg
+io def write_log :: string -> unit = \msg -> IO.puts msg
 
 io def helper :: string -> unit = \msg -> write_log msg
 ```

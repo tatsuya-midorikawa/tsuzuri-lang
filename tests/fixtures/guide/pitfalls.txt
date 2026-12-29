@@ -23,9 +23,9 @@ def main :: unit -> i32 = \() ->
     let xs = [1, 2]
     xs[0] = 5
     0
-## P05 IO.puts s => E1003
+## P05 do! IO.puts s => E1040
 def main :: unit -> i32 = \() ->
-    IO.puts "x"
+    do! IO.puts "x"
     0
 ## P06 else if => E0002
 def sign :: i64 -> i64 = \n ->

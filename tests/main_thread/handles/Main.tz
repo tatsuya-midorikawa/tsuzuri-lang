@@ -22,8 +22,19 @@ extern "m09_call_here" def call_here :: (i64 -> unit) -> i64 -> unit
 @trusted
 extern "m09_call_on_thread" def call_on_thread :: (i64 -> unit) -> i64 -> unit
 
+@trusted
+@count(1, none)
+extern "puts" def c_puts :: ref [ubyte] -> i32
+
+@trusted
+extern "fflush" def c_fflush :: i64 -> i32
+
 def say :: string -> unit = \text ->
-    do! IO.puts $"{text}"
+    let mut bytes = Vec.of_array (Utf8String.to_bytes (Utf8String.of_str (ref text)))
+    Vec.push_mut 0ubyte (ref mut bytes)
+    let buf = Vec.to_array bytes
+    let _ = c_puts (ref buf)
+    let _ = c_fflush 0
     ()
 
 // Uses a window: `main_thread`.

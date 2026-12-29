@@ -173,6 +173,10 @@ pub const KIND_PAGES: &[(&str, &str)] = &[
         include_str!("explain/match_without_arms.md"),
     ),
     (
+        "migrated_direct_io_call",
+        include_str!("explain/migrated_direct_io_call.md"),
+    ),
+    (
         "misplaced_doc_comment",
         include_str!("explain/misplaced_doc_comment.md"),
     ),

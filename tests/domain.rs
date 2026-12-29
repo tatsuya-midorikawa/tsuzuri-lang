@@ -478,7 +478,7 @@ fn domain_rejects_impure_pipe_and_comprehension_calls() {
 def audit_row :: i64 -> i64 = \row ->
     let cells = Array.init 512 (\i -> i * row)
     tzroutine {
-        do! IO.puts (str cells.length)
+        IO.puts (str cells.length)
     }
     cells[row + 512]
 "#;

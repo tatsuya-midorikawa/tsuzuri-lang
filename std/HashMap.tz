@@ -298,10 +298,11 @@ def with_cap_seed :: own i64 -> own i64u -> HashMap<'key, 'value> = \count seed 
 ///     | Result.Ok map -> if HashMap.has "a" (HashMap.insert "a" 1 map) then 0 else 1
 ///     | Result.Error _ -> 2
 /// ```
-def try_randomized :: own unit -> IO<Result<HashMap<'key, 'value>, Os.Error>> = \_unit -> IO.map (\seed ->
-    match seed with
+def try_randomized :: own unit -> IO<Result<HashMap<'key, 'value>, Os.Error>> = \_unit -> IO {
+    return (match Random.next_u64 () with
     | Result.Ok word -> Result.Ok (with_seed word)
-    | Result.Error error -> Result.Error error) (Random.next_u64 ())
+    | Result.Error error -> Result.Error error)
+}
 
 /// `try_randomized` that traps when the operating system gives no seed.
 ///

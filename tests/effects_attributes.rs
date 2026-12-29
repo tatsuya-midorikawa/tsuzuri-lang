@@ -667,7 +667,7 @@ fn file_writes_and_opens_allocate_and_may_wait() {
         "File.open \"out.txt\" File.Write",
     ] {
         let source = format!(
-            "@terminates\ndef save :: unit -> i64 = \\() ->\n    let action = {call}\n    0\n{MAIN}"
+            "@terminates\nio def save :: unit -> i64 = \\() ->\n    let action = {call}\n    0\n{MAIN}"
         );
         let error = rejects(&source, "E1031", "effect_diverge_in_terminates");
         assert!(error.message.contains("'Main.save'"), "{}", error.message);

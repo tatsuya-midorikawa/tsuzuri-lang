@@ -22,7 +22,7 @@ using Geometry
 
 def main :: unit -> i32 = \() ->
     let r = Shape.Rect (3, 4)
-    do! IO.puts (Shape.area r + Geometry::Shape.area (Shape.Circle 1))
+    IO.puts (Shape.area r + Geometry::Shape.area (Shape.Circle 1))
     0
 ```
 
@@ -53,7 +53,7 @@ def classify :: i64 -> string = \n ->
 def main :: unit -> i32 = \() ->
     let p = Point { x: 1, y: 2 }
     let q = { p with y = 5 }
-    do! IO.puts $"{q} {p < q} {classify 70}"
+    IO.puts $"{q} {p < q} {classify 70}"
     0
 ```
 
@@ -85,14 +85,14 @@ def total :: Shapes.Shape<'a> => ref ['a] -> i64 = \xs ->
 def main :: unit -> i32 = \() ->
     let squares = [Sq { side: 1 }, Sq { side: 3 }]
     let mixed: [dyn Shapes.Shape] = [Dyn.of (Sq { side: 2 }), Dyn.of (Rect { w: 2, h: 5 })]
-    do! IO.puts $"{total squares} {total mixed}"
+    IO.puts $"{total squares} {total mixed}"
     0
 ```
 
 ## Computation expressions and effects
 - Failures are values; traps (`assert`, bounds, `/ 0`) abort. `@checked` raises `OverflowException`, caught locally by `try @checked x + 1 with | e -> e`.
-- Effect tiers (`pure <: normal <: io`): `pure def` forbids side effects; `io def` runs I/O directly (no `IO<T>` thunk; callable from `io def`, `main`, `tzroutine`, `IO { ... }`, `test`/`bench`, `Drop`, else E1029); `io (A -> B)` weakens one way.
-- `IO<T>` defers I/O as a value (`IO { ... }` builds one; `do! a` / `let! x = a` runs it in `main` or `IO { ... }`).
+- Effect tiers (`pure <: normal <: io`): `pure def` forbids side effects; `io def` (`IO.puts`, `File`/`Dir`/`Env`/`Process`/`Time`/`Net.*`) runs I/O directly without `IO<T>` thunks (callable from `io def`, `main`, `tzroutine`, `IO { }`, `test`/`bench`, `Drop`, else E1029); `io (A -> B)` weakens one way.
+- `IO<T>` defers I/O as a value (`IO { ... }` builds one; `do! a` / `let! x = a` runs it in `main`, `io def`, or `IO { ... }`).
 - In a `Maybe`/`Result` body or block, `let! x = m` unwraps (short-circuiting on `None`/`Error`) and `return v` wraps.
 - `return e` leaves the fn or lambda early; in a builder block it ends the block. `and!` runs left-to-right; `match! m with` unwraps then matches. `.tc` files define custom builders.
 
@@ -114,8 +114,8 @@ def quarter :: i64 -> Result<i64, string> = \n ->
 def main :: unit -> i32 = \() ->
     let squares = Parallel.init 4 (\i -> i * i)
     match quarter (Array.sum squares) with
-    | Ok q -> do! IO.puts q
-    | Error e -> do! IO.puts e
+    | Ok q -> IO.puts q
+    | Error e -> IO.puts e
     0
 ```
 

@@ -44,7 +44,7 @@ const largeRec = `${largeTable}def rec solve :: i64 -> i64 = \\level ->
         a[at] + b[at] + c[at] + d[at] + e[at] + f[at] + g[at] + level
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts (solve 100)
+    IO.puts (solve 100)
     0
 `;
 const chainNames = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"];
@@ -55,7 +55,7 @@ const largeChainFns = Array.from({ length: 12 }, (_, idx) => {
   const sum = `${chainNames.map((v) => `${v}[at]`).join(" + ")} + seed`;
   return `def level${n} :: i64 -> i64 = \\seed ->\n${lets}\n    let at = ${at}\n    ${sum}\n`;
 }).join("\n");
-const largeChain = `${largeTable}${largeChainFns}\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (level1 1)\n    0\n`;
+const largeChain = `${largeTable}${largeChainFns}\ndef main :: unit -> i32 = \\() ->\n    IO.puts (level1 1)\n    0\n`;
 const projects = {
   deep: project("deep", `${depth}let result = depth 100000000\nresult\n`),
   // Four tzroutines, each on a stack of its own with a guard page (TZ02).

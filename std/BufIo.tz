@@ -45,19 +45,17 @@ record TcpTimeout { stream: Net.TcpStream, timeout: Maybe<i64> }
 /// Wraps `stream` with `timeout` (`None` or `Some milliseconds`) for use with `BufReader` / `BufWriter`.
 ///
 /// ```tsuzuri
-/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
-/// # let stream = Result.get connected
+/// # let stream = Result.get (Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000))
 /// let timed = BufIo.tcp_with_timeout (Maybe.Some 2000) stream
 /// let _ms = BufIo.tcp_timeout timed
-/// IO.pure ()
+/// ()
 /// ```
 def tcp_with_timeout :: own Maybe<i64> -> own Net.TcpStream -> TcpTimeout = \timeout stream -> TcpTimeout { stream: stream, timeout: timeout }
 
 /// The underlying `Net.TcpStream` of `wrapped`.
 ///
 /// ```tsuzuri
-/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
-/// # let stream = Result.get connected
+/// # let stream = Result.get (Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000))
 /// let timed = BufIo.tcp_with_timeout (Maybe.Some 1000) stream
 /// IO.puts (Net.address_text (Net.peer_addr (BufIo.tcp_stream timed)))
 /// ```
@@ -66,8 +64,7 @@ def tcp_stream :: own TcpTimeout -> Net.TcpStream = \wrapped -> wrapped.stream
 /// The per-call timeout configured on `wrapped`.
 ///
 /// ```tsuzuri
-/// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
-/// # let stream = Result.get connected
+/// # let stream = Result.get (Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000))
 /// let timed = BufIo.tcp_with_timeout (Maybe.Some 1500) stream
 /// IO.puts (str (Maybe.or 0 (BufIo.tcp_timeout timed)))
 /// ```
@@ -121,7 +118,7 @@ def pos :: ref Cursor -> i64 = \source -> source.pos
 def rem :: ref Cursor -> ref [ubyte] = \source -> ref source.data[source.pos ..< source.data.length]
 
 instance ByteRead<File.Handle> {
-    fn read_into buffer handle =
+    io fn read_into buffer handle =
         if buffer.length == 0 then Result.Ok 0
         else
             let limit = if buffer.length > 1073741824 then 1073741824 else buffer.length
@@ -129,29 +126,29 @@ instance ByteRead<File.Handle> {
 }
 
 instance ByteWrite<File.Handle> {
-    fn write_some data handle =
+    io fn write_some data handle =
         match File.write_slice (deref handle) data with
         | Result.Ok _ -> Result.Ok data.length
         | Result.Error error -> Result.Error error
 }
 
 instance ByteRead<Net.TcpStream> {
-    fn read_into buffer stream = Net.read_into (deref stream) buffer Maybe.None
+    io fn read_into buffer stream = Net.read_into (deref stream) buffer Maybe.None
 }
 
 instance ByteWrite<Net.TcpStream> {
-    fn write_some data stream =
+    io fn write_some data stream =
         match Net.write_slice (deref stream) data Maybe.None with
         | Result.Ok _ -> Result.Ok data.length
         | Result.Error error -> Result.Error error
 }
 
 instance ByteRead<TcpTimeout> {
-    fn read_into buffer wrapped = Net.read_into wrapped.stream buffer wrapped.timeout
+    io fn read_into buffer wrapped = Net.read_into wrapped.stream buffer wrapped.timeout
 }
 
 instance ByteWrite<TcpTimeout> {
-    fn write_some data wrapped =
+    io fn write_some data wrapped =
         match Net.write_slice wrapped.stream data wrapped.timeout with
         | Result.Ok _ -> Result.Ok data.length
         | Result.Error error -> Result.Error error

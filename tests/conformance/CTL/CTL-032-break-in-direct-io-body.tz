@@ -3,7 +3,8 @@ def main :: unit -> i32 = \() ->
     while true do
         n = n + 1
         if n == 5 then break
-    do! IO.puts $"n={n}"
+    do! IO.pure ()
+    IO.puts $"n={n}"
     0
 
 // rule: CTL-032

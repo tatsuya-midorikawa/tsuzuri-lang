@@ -553,7 +553,7 @@ def main :: Array<string> -> i32 = \\args ->
     let long = String.repeat 3 (ref \"ab\")
     let short = String.repeat 2 (ref \"ab\")
     let longest = view (ref long) + view (ref short)
-    do! IO.puts $\"{chain 100} {total 100} {kept 100} {folded 100} {named 100} {length_of (ref longest)}\"
+    IO.puts $\"{chain 100} {total 100} {kept 100} {folded 100} {named 100} {length_of (ref longest)}\"
     0
 ";
     run_4_modes("accepted", accepted, "211 106 111 111 111 6");
@@ -573,7 +573,7 @@ def main :: Array<string> -> i32 = \\args ->
     let a = View { text: ref s }
     let b = View { text: ref t }
     let c = a + b
-    do! IO.puts (str c.text.length)
+    IO.puts (str c.text.length)
     0
 ";
     run_4_modes("view_add", view_b, "6");
@@ -608,7 +608,7 @@ def main :: Array<string> -> i32 = \\args ->
     let p3 = (combine_parsers 2 10).run
     let ps = [times 2, times 10]
     let p4 = (Array.fold Add.add (times 0) ps).run
-    do! IO.puts $\"{p1 (ref s)} {p2 (ref s)} {p3 (ref s)} {p4 (ref s)}\"
+    IO.puts $\"{p1 (ref s)} {p2 (ref s)} {p3 (ref s)} {p4 (ref s)}\"
     0
 ";
     run_4_modes("parser_d1", parser_d1, "72 36 72 72");

@@ -1,9 +1,9 @@
-def say :: i64 -> i64 = \n ->
-    do! IO.puts (str n)
+io def say :: i64 -> i64 = \n ->
+    IO.puts (str n)
     n
 
-def f :: i64 -> i64 = \n -> say (n + 10)
-def g :: i64 -> i64 = \n -> say (n * 2)
+io def f :: i64 -> i64 = \n -> say (n + 10)
+io def g :: i64 -> i64 = \n -> say (n * 2)
 say 1 |> f |> g
 
 // rule: EVL-015

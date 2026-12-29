@@ -1284,7 +1284,7 @@ def first :: (ref mut [ref i64..] -> (ref i64 -> ref mut [ref i64..] -> unit) ->
     deref seen[0] + 0 * other[0]
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $\"{first open_page}\"
+    IO.puts $\"{first open_page}\"
     0
 ";
     let main_lambda = "\
@@ -1300,7 +1300,7 @@ def first :: (ref mut [ref i64..] -> (ref i64 -> ref mut [ref i64..] -> unit) ->
     deref seen[0] + 0 * other[0]
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $\"{first (\\out use -> { let page = numbers 10; use (ref page[0]) out })}\"
+    IO.puts $\"{first (\\out use -> { let page = numbers 10; use (ref page[0]) out })}\"
     0
 ";
     let collect_each_page = "\
@@ -1321,7 +1321,7 @@ def collect :: ((ref i64 -> unit) -> i64 -> unit) -> i64 = \\each ->
     Mutex.with_lock rseen (\\slot -> slot[0] ()) + 0 * other[0]
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $\"{collect each_page}\"
+    IO.puts $\"{collect each_page}\"
     0
 ";
     let collect_same = "\
@@ -1344,7 +1344,7 @@ def collect :: ((ref i64 -> unit) -> i64 -> unit) -> i64 = \\each ->
     Mutex.with_lock rseen (\\slot -> slot[0] ()) + 0 * other[0]
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $\"{collect each_page}\"
+    IO.puts $\"{collect each_page}\"
     0
 ";
     let collect_locked = "\
@@ -1367,7 +1367,7 @@ def collect :: (ref Mutex<[i64]> -> (ref mut [i64] -> unit) -> unit) -> i64 = \\
     Mutex.with_lock rseen (\\slot -> slot[0] ()) + 0 * other[0]
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $\"{collect locked}\"
+    IO.puts $\"{collect locked}\"
     0
 ";
     let collect_lend_first = "\
@@ -1389,34 +1389,34 @@ def collect :: (ref mut [i64] -> (ref i64 -> unit) -> unit) -> i64 = \\lend ->
     Mutex.with_lock rseen (\\slot -> slot[0] ()) + 0 * other[0]
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $\"{collect lend_first}\"
+    IO.puts $\"{collect lend_first}\"
     0
 ";
     for (source, at, expected_kind) in [
-        (main_tz, (17, 20), "store_local_borrow_through_reference"),
+        (main_tz, (17, 16), "store_local_borrow_through_reference"),
         (
             main_lambda,
-            (13, 20),
+            (13, 16),
             "store_local_borrow_through_reference",
         ),
         (
             collect_each_page,
-            (18, 20),
+            (18, 16),
             "store_local_borrow_through_reference",
         ),
         (
             collect_same,
-            (20, 20),
+            (20, 16),
             "store_local_borrow_through_reference",
         ),
         (
             collect_locked,
-            (20, 20),
+            (20, 16),
             "store_local_borrow_through_reference",
         ),
         (
             collect_lend_first,
-            (19, 20),
+            (19, 16),
             "store_local_borrow_through_reference",
         ),
     ] {
@@ -1448,7 +1448,7 @@ def first :: (ref i64 -> ref mut [ref i64..] -> (ref i64 -> ref mut [ref i64..] 
     let other = numbers 900
     deref seen[0] + 0 * other[0]
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $\"{first lend}\"
+    IO.puts $\"{first lend}\"
     0
 ";
     let ok_same_body = "\
@@ -1462,7 +1462,7 @@ def fill :: (ref i64 -> ref mut [ref i64..] -> unit) -> i64 = \\use ->
     deref mine[0]
 def go :: ((ref i64 -> ref mut [ref i64..] -> unit) -> i64) -> i64 = \\f -> f put
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $\"{go fill}\"
+    IO.puts $\"{go fill}\"
     0
 ";
     let ok_total = "\
@@ -1474,7 +1474,7 @@ def total :: ((ref i64 -> unit) -> i64 -> unit) -> i64 = \\each ->
     each (\\price -> Mutex.with_lock rsum (\\slot -> Array.write 0 (slot[0] + deref price) slot)) 10
     Mutex.with_lock rsum (\\slot -> slot[0])
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $\"{total each_page}\"
+    IO.puts $\"{total each_page}\"
     0
 ";
     let ok_total_same = "\
@@ -1487,7 +1487,7 @@ def total :: ((ref i64 -> unit) -> i64 -> unit) -> i64 = \\each ->
     each (same (\\price -> Mutex.with_lock rsum (\\slot -> Array.write 0 (slot[0] + deref price) slot))) 10
     Mutex.with_lock rsum (\\slot -> slot[0])
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $\"{total each_page}\"
+    IO.puts $\"{total each_page}\"
     0
 ";
     for source in [ok_caller, ok_same_body, ok_total, ok_total_same] {
@@ -1529,7 +1529,7 @@ def main :: unit -> i32 = \\() ->
     log.with_writer (\\write -> write first)
     prices = []
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let with_unused = format!(
@@ -1555,7 +1555,7 @@ def main :: unit -> i32 = \\() ->
     log.with_writer (\\write -> write first)
     prices = []
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let indirect_writer = "\
@@ -1580,7 +1580,7 @@ def main :: unit -> i32 = \\() ->
     log.with_writer (\\write -> write first)
     prices = []
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     for (source, at) in [
@@ -1619,7 +1619,7 @@ def main :: unit -> i32 = \\() ->
     let log = log_of (ref seen)
     log.with_writer (\\write -> write first)
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let ok_sum = "\
@@ -1636,7 +1636,7 @@ def main :: unit -> i32 = \\() ->
     log.with_writer (\\write -> write first)
     prices = []
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref sum) (\\slot -> slot[0])} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref sum) (\\slot -> slot[0])} {other.length}\"
     0
 ";
     let ok_view = "\
@@ -1657,7 +1657,7 @@ def main :: unit -> i32 = \\() ->
     v.each (\\name -> { let _sum = deref name + deref first; () })
     prices = []
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref slots.hooks) (\\hooks -> hooks[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref slots.hooks) (\\hooks -> hooks[0] ())} {other.length}\"
     0
 ";
     for source in [ok_immutable, ok_sum, ok_view] {
@@ -1696,7 +1696,7 @@ def main :: unit -> i32 = \\() ->
     with_sink (ref mut seen[0..]) (\\sink -> Array.write 0 first sink.slots)
     prices = []
     let other = numbers 900
-    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    IO.puts $\"{deref seen[0]} {other.length}\"
     0
 ";
     let partial_fill = "\
@@ -1718,7 +1718,7 @@ def main :: unit -> i32 = \\() ->
     with_sink (ref mut seen[0..]) (fill first)
     prices = []
     let other = numbers 900
-    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    IO.puts $\"{deref seen[0]} {other.length}\"
     0
 ";
     let by_value_sink = "\
@@ -1738,7 +1738,7 @@ def main :: unit -> i32 = \\() ->
     with_sink (Sink { slots: ref mut seen[0..], used: 0 }) (\\sink -> Array.write 0 first sink.slots)
     prices = []
     let other = numbers 900
-    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    IO.puts $\"{deref seen[0]} {other.length}\"
     0
 ";
     let relay = "\
@@ -1759,7 +1759,7 @@ def main :: unit -> i32 = \\() ->
     relay (\\price -> keep rseen price) (\\k -> (deref k) first)
     prices = []
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let with_cell = "\
@@ -1779,7 +1779,7 @@ def main :: unit -> i32 = \\() ->
     with_cell (Arc.share (ref seen)) (\\cell -> keep (Arc.get cell) first)
     prices = []
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (Arc.get (ref seen)) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (Arc.get (ref seen)) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let source_each = "\
@@ -1804,7 +1804,7 @@ def main :: unit -> i32 = \\() ->
     source.each store 1
     prices = []
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     for (source, at) in [
@@ -1844,7 +1844,7 @@ def main :: unit -> i32 = \\() ->
     let mut seen = [ref zero]
     with_sink (ref mut seen[0..]) (\\sink -> Array.write 0 first sink.slots)
     let other = numbers 900
-    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    IO.puts $\"{deref seen[0]} {other.length}\"
     0
 ";
     let ok_source_each = "\
@@ -1863,7 +1863,7 @@ def main :: unit -> i32 = \\() ->
     let source = Source { each: feed first }
     source.each store 1
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     for source in [ok_sink, ok_source_each] {
@@ -1903,7 +1903,7 @@ def main :: unit -> i32 = \\() ->
     let h = host 10
     h.with_page (\\price -> keep rseen price)
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let a_record_cb = "\
@@ -1925,7 +1925,7 @@ def main :: unit -> i32 = \\() ->
     let h = host 10
     h.with_page (Callback { run: \\price -> keep rseen price })
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let a_lock = "\
@@ -1948,7 +1948,7 @@ def main :: unit -> i32 = \\() ->
     s.edit (\\all -> keep rseen (ref all[0]))
     s.edit (\\all -> deref all = [])
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let b_main = "\
@@ -1968,7 +1968,7 @@ def main :: unit -> i32 = \\() ->
     let d = desk (ref seen)
     d.open_day (\\later -> { let page = numbers 10; later (ref page[0]) })
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let b_lock = "\
@@ -1991,7 +1991,7 @@ def main :: unit -> i32 = \\() ->
     d.open_day (\\later -> Mutex.with_lock rprices (\\all -> later (ref all[0])))
     Mutex.with_lock rprices (\\all -> deref all = [])
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let b_partial = "\
@@ -2009,7 +2009,7 @@ def main :: unit -> i32 = \\() ->
     let seen = Mutex.create [zero]
     open_day (ref seen) (work_day 10)
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let c_main = "\
@@ -2030,7 +2030,7 @@ def main :: unit -> i32 = \\() ->
     let job = later (\\price -> keep rseen price)
     job.go ()
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let c_feed = "\
@@ -2048,7 +2048,7 @@ def main :: unit -> i32 = \\() ->
     let rseen = ref seen
     feed (hold rseen) 10
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock rseen (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock rseen (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let c_last = "\
@@ -2072,7 +2072,7 @@ def later :: own ((ref i64 -> unit) -> unit) -> Job = \\each -> Job { go: \\() -
 
 def main :: unit -> i32 = \\() ->
     let job = later (\\use -> { let page = numbers 10; use (ref page[0]) })
-    do! IO.puts $\"{job.go ()}\"
+    IO.puts $\"{job.go ()}\"
     0
 ";
     let mut_open_it = "\
@@ -2090,7 +2090,7 @@ def main :: unit -> i32 = \\() ->
     let mut open_it = open_page
     open_it (ref mut seen[0..]) store
     let other = numbers 900
-    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    IO.puts $\"{deref seen[0]} {other.length}\"
     0
 ";
     let runner_src = "\
@@ -2108,7 +2108,7 @@ def main :: unit -> i32 = \\() ->
     let r = runner ()
     r.run put (ref mut seen[0..]) (\\use out -> { let page = numbers 10; use (ref page[0]) out })
     let other = numbers 900
-    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    IO.puts $\"{deref seen[0]} {other.length}\"
     0
 ";
     for (source, expected_kind, at, editions) in [
@@ -2204,7 +2204,7 @@ def main :: unit -> i32 = \\() ->
     let rsum = ref sum
     let h = host 10
     h.with_page (\\price -> Mutex.with_lock rsum (\\slot -> Array.write 0 (slot[0] + deref price) slot))
-    do! IO.puts $\"{Mutex.with_lock rsum (\\slot -> slot[0])}\"
+    IO.puts $\"{Mutex.with_lock rsum (\\slot -> slot[0])}\"
     0
 ";
     let ok_rows = "\
@@ -2221,7 +2221,7 @@ def main :: unit -> i32 = \\() ->
     let rows = rows_of (ref prices)
     rows.each (\\price -> keep rseen price)
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let ok_job = "\
@@ -2234,7 +2234,7 @@ def main :: unit -> i32 = \\() ->
     let job = later (\\price -> Mutex.with_lock rsum (\\slot -> Array.write 0 (slot[0] + deref price) slot))
     job.go ()
     job.go ()
-    do! IO.puts $\"{Mutex.with_lock rsum (\\slot -> slot[0])}\"
+    IO.puts $\"{Mutex.with_lock rsum (\\slot -> slot[0])}\"
     0
 ";
     let ok_work_day = "\
@@ -2253,7 +2253,7 @@ def main :: unit -> i32 = \\() ->
     let prices = numbers 5
     let seen = Mutex.create [zero]
     note (ref seen) (ref prices)
-    do! IO.puts $\"{total (work_day 10)} {Mutex.with_lock (ref seen) (\\slot -> slot[0] ())}\"
+    IO.puts $\"{total (work_day 10)} {Mutex.with_lock (ref seen) (\\slot -> slot[0] ())}\"
     0
 ";
     for source in [ok_sum, ok_rows, ok_job, ok_work_day] {
@@ -2284,7 +2284,7 @@ def main :: unit -> i32 = \\() ->
     let h = host 10
     h.run (Args { put: Array.write 0, out: ref mut seen[0..] })
     let other = numbers 900
-    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    IO.puts $\"{deref seen[0]} {other.length}\"
     0
 ";
     let err = analyze_with_edition(sibling_dest, Edition::E2028).expect_err(sibling_dest);
@@ -2305,7 +2305,7 @@ def main :: unit -> i32 = \\() ->
     let h2 = make_h 20
     h1.f (\\p1 -> h2.f (\\p2 -> keep rseen p1))
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let err = analyze_with_edition(deep_unseen_2, Edition::E2028).expect_err(deep_unseen_2);
@@ -2326,7 +2326,7 @@ def main :: unit -> i32 = \\() ->
     let h3 = make_h 30
     h1.f (\\p1 -> h2.f (\\p2 -> h3.f (\\p3 -> keep rseen p3)))
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let err = analyze_with_edition(deep_unseen_3, Edition::E2028).expect_err(deep_unseen_3);
@@ -2351,7 +2351,7 @@ def main :: unit -> i32 = \\() ->
     let h = make_host 10
     h.run (W6 { w: W5 { w: W4 { w: W3 { w: W2 { w: W1 { w: \\price -> keep rseen price } } } } } })
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let err = analyze_with_edition(deep_wrap_6, Edition::E2028).expect_err(deep_wrap_6);
@@ -2377,7 +2377,7 @@ def main :: unit -> i32 = \\() ->
     let h = make_host 10
     h.run (W7 { w: W6 { w: W5 { w: W4 { w: W3 { w: W2 { w: W1 { w: \\price -> keep rseen price } } } } } } })
     let other = numbers 900
-    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
     0
 ";
     let err = analyze_with_edition(deep_wrap_7, Edition::E2028).expect_err(deep_wrap_7);

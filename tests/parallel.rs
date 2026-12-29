@@ -219,7 +219,7 @@ def main :: unit -> i32 = \() ->
 
     // u0.allocs == 1 (only the 100-element [i64] output array = 800 bytes, 0 input copies).
     // u1.allocs == 101 (1 outer [[ubyte]] array + 100 per-chunk [ubyte] outputs, 0 input copies).
-    do! IO.puts ($"{u0.allocs}:{u0.bytes}:{u1.allocs}")
+    IO.puts ($"{u0.allocs}:{u0.bytes}:{u1.allocs}")
     0
 "#;
     let dir = scratch_dir("init-with");
@@ -493,7 +493,7 @@ def main :: unit -> i32 = \() ->
     let leaked = u_live.allocs - u_live.frees
     assert (leaked == 0)
 
-    do! IO.puts ($"{k1 == dr1}:{k1 <= max_p}:{nested[0] > 0}:{leaked}")
+    IO.puts ($"{k1 == dr1}:{k1 <= max_p}:{nested[0] > 0}:{leaked}")
     0
 "#;
     let dir = scratch_dir("init-with-worker");
@@ -1114,7 +1114,7 @@ def main :: unit -> i32 = \() ->
     let sizes = [0i64, 1, 64, 511, 512, 513, 8193]
     for idx in 0 ..< sizes.length do
         check_size sizes[idx] (idx + 3)
-    do! IO.puts "boundaries-ok"
+    IO.puts "boundaries-ok"
     0
 "#;
     let boundary_tz = native_dir.join("Main.tz");
@@ -1179,7 +1179,7 @@ def main :: unit -> i32 = \() ->
     assert (run_impure 1 == 100)
     assert (run_impure 16 == 16 * 100 + (15 * 16) / 2)
     assert (run_impure 64 == 64 * 100 + (63 * 64) / 2)
-    do! IO.puts "impure-sync-ok"
+    IO.puts "impure-sync-ok"
     0
 "#;
     let sync_tz = sync_dir.join("Main.tz");
@@ -1360,7 +1360,7 @@ def total :: i64 -> i64 = \n ->
     Array.sum (ref results)
 
 def main :: unit -> i32 = \() ->
-    do! IO.puts (total 20)
+    IO.puts (total 20)
     0
 "#,
         ),
@@ -1375,7 +1375,7 @@ def total :: i64 -> i64 = \n ->
     Array.sum (ref results)
 
 def main :: unit -> i32 = \() ->
-    do! IO.puts (total 20)
+    IO.puts (total 20)
     0
 "#,
         ),
@@ -1391,7 +1391,7 @@ def total :: i64 -> i64 = \n ->
     Array.sum (ref results)
 
 def main :: unit -> i32 = \() ->
-    do! IO.puts (total 20)
+    IO.puts (total 20)
     0
 "#,
         ),
@@ -1429,7 +1429,7 @@ def main :: unit -> i32 = \() ->
 
 def main :: unit -> i32 = \() ->
     let slot = Arc.new (Mutex.create [\() -> 0i64])
-    do! IO.puts (total (ref slot))
+    IO.puts (total (ref slot))
     0
 "#;
     let err = tsuzuri::analyze_current(rejected).expect_err("must reject escaped element borrow");
@@ -1476,7 +1476,7 @@ def main :: unit -> i32 = \() ->
     check_size 32
     check_size 33
     check_size 1024
-    do! IO.puts "pr99-parallel-ok"
+    IO.puts "pr99-parallel-ok"
     0
 "#,
     )

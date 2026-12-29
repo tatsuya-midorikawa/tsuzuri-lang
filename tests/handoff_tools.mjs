@@ -252,7 +252,7 @@ try {
       const regexMain = join(regexDir, "Main.tz");
       writeFileSync(
         regexMain,
-        'def main :: unit -> i32 = \\() ->\n    match Regex.compile "^[a-z]+[0-9]$" with\n    | Ok re -> do! IO.puts $"{Regex.is_match (ref re) "tea5"}"\n    | Error e -> do! IO.puts e.message\n    0\n',
+        'def main :: unit -> i32 = \\() ->\n    match Regex.compile "^[a-z]+[0-9]$" with\n    | Ok re -> IO.puts $"{Regex.is_match (ref re) "tea5"}"\n    | Error e -> IO.puts e.message\n    0\n',
       );
       const regexRun = run(compiler, ["run", regexMain], { env: lldEnv });
       assert.equal(regexRun.stdout.trim(), "true");

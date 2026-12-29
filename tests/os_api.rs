@@ -70,45 +70,45 @@ fn os_primitives_are_private_to_std() {
 fn os_api_signatures_type_check() {
     module(
         "def main :: unit -> i32 = \\() ->
-    let read_bytes: string -> IO<Result<[ubyte], Os.Error>> = File.read_all
-    let read_text: string -> IO<Result<string, Os.Error>> = File.reads
-    let write_bytes: string -> [ubyte] -> IO<Result<unit, Os.Error>> = File.write_all
-    let write_text: string -> string -> IO<Result<unit, Os.Error>> = File.writes
-    let append_text: string -> string -> IO<Result<unit, Os.Error>> = File.append
-    let remove_file: string -> IO<Result<unit, Os.Error>> = File.rm
-    let list: string -> IO<Result<[string], Os.Error>> = Dir.ls
-    let create: string -> IO<Result<unit, Os.Error>> = Dir.make
-    let remove_dir: string -> IO<Result<unit, Os.Error>> = Dir.rm
+    let read_bytes: io (ref string -> Result<[ubyte], Os.Error>) = File.read_all
+    let read_text: io (ref string -> Result<string, Os.Error>) = File.reads
+    let write_bytes: io (ref string -> ref [ubyte] -> Result<unit, Os.Error>) = File.write_all
+    let write_text: io (ref string -> ref string -> Result<unit, Os.Error>) = File.writes
+    let append_text: io (ref string -> ref string -> Result<unit, Os.Error>) = File.append
+    let remove_file: io (ref string -> Result<unit, Os.Error>) = File.rm
+    let list: io (ref string -> Result<[string], Os.Error>) = Dir.ls
+    let create: io (ref string -> Result<unit, Os.Error>) = Dir.make
+    let remove_dir: io (ref string -> Result<unit, Os.Error>) = Dir.rm
     let join: ref string -> ref string -> string = Path.join
     let parent: ref string -> Maybe<string> = Path.up
     let file_name: ref string -> Maybe<string> = Path.base
     let extension: ref string -> Maybe<string> = Path.ext
-    let args: unit -> IO<Result<[string], Os.Error>> = Env.args
-    let variable: string -> IO<Result<Maybe<string>, Os.Error>> = Env.var
-    let current: unit -> IO<Result<string, Os.Error>> = Env.cwd
-    let monotonic: unit -> IO<Result<i64, Os.Error>> = Time.mono
-    let unix: unit -> IO<Result<i64, Os.Error>> = Time.unix
-    let sleep: i64 -> IO<Result<unit, Os.Error>> = Time.msleep
-    let bytes: i64 -> IO<Result<[ubyte], Os.Error>> = Random.bytes
-    let next: unit -> IO<Result<i64u, Os.Error>> = Random.next_u64
+    let args: io (unit -> Result<[string], Os.Error>) = Env.args
+    let variable: io (ref string -> Result<Maybe<string>, Os.Error>) = Env.var
+    let current: io (unit -> Result<string, Os.Error>) = Env.cwd
+    let monotonic: io (unit -> Result<i64, Os.Error>) = Time.mono
+    let unix: io (unit -> Result<i64, Os.Error>) = Time.unix
+    let sleep: io (i64 -> Result<unit, Os.Error>) = Time.msleep
+    let bytes: io (i64 -> Result<[ubyte], Os.Error>) = Random.bytes
+    let next: io (unit -> Result<i64u, Os.Error>) = Random.next_u64
     let pcg: i64u -> i64u -> Random.Pcg = Random.pcg
     let next_u32: Random.Pcg -> (i32u * Random.Pcg) = Random.pcg_next_u32
     let next_pcg_u64: Random.Pcg -> (i64u * Random.Pcg) = Random.pcg_next_u64
-    let open: string -> File.Mode -> IO<Result<File.Handle, Os.Error>> = File.open
-    let read: File.Handle -> i64 -> IO<Result<[ubyte], Os.Error>> = File.read
-    let write: File.Handle -> [ubyte] -> IO<Result<unit, Os.Error>> = File.write
-    let read_into: File.Handle -> ref mut [ubyte..] -> Result<i64, Os.Error> = File.read_into
-    let write_slice: File.Handle -> ref [ubyte] -> Result<unit, Os.Error> = File.write_slice
+    let open: io (ref string -> File.Mode -> Result<File.Handle, Os.Error>) = File.open
+    let read: io (File.Handle -> i64 -> Result<[ubyte], Os.Error>) = File.read
+    let write: io (File.Handle -> ref [ubyte] -> Result<unit, Os.Error>) = File.write
+    let read_into: io (File.Handle -> ref mut [ubyte..] -> Result<i64, Os.Error>) = File.read_into
+    let write_slice: io (File.Handle -> ref [ubyte] -> Result<unit, Os.Error>) = File.write_slice
     let stdin_fn: unit -> File.Handle = File.stdin
     let stdout_fn: unit -> File.Handle = File.stdout
     let stderr_fn: unit -> File.Handle = File.stderr
-    let flush: File.Handle -> IO<Result<unit, Os.Error>> = File.flush
-    let close: File.Handle -> IO<Result<unit, Os.Error>> = File.close
+    let flush: io (File.Handle -> Result<unit, Os.Error>) = File.flush
+    let close: io (File.Handle -> Result<unit, Os.Error>) = File.close
     let modes = [File.Read, File.Write, File.Append, File.CreateNew]
-    let describe: string -> IO<Result<File.Metadata, Os.Error>> = File.stat
-    let describe_link: string -> IO<Result<File.Metadata, Os.Error>> = File.lstat
-    let walk: string -> IO<Result<[string], Os.Error>> = Dir.walk
-    let run: string -> [string] -> [ubyte] -> IO<Result<Process.Output, Os.Error>> = Process.run
+    let describe: io (ref string -> Result<File.Metadata, Os.Error>) = File.stat
+    let describe_link: io (ref string -> Result<File.Metadata, Os.Error>) = File.lstat
+    let walk: io (ref string -> Result<[string], Os.Error>) = Dir.walk
+    let run: io (ref string -> ref [string] -> ref [ubyte] -> Result<Process.Output, Os.Error>) = Process.run
     let kinds = [File.Regular, File.Directory, File.Symlink, File.Other]
     let decode: [ubyte] -> Result<string, Os.Error> = Os.decode
     let names: ref [ubyte] -> Result<[string], Os.Error> = Os.split_names
@@ -120,7 +120,7 @@ fn os_api_signatures_type_check() {
     let try_seeded: unit -> IO<Result<HashMap<i64, string>, Os.Error>> = HashMap.try_randomized
     let seeded_set: unit -> IO<HashSet<string>> = HashSet.randomized
     let try_seeded_set: unit -> IO<Result<HashSet<string>, Os.Error>> = HashSet.try_randomized
-    do! IO.puts \"typed\"
+    IO.puts \"typed\"
     0
 ",
     );
@@ -129,7 +129,7 @@ fn os_api_signatures_type_check() {
 #[test]
 fn os_builtins_declare_runtime_only_when_reached() {
     let program = module(
-        "def main :: unit -> i32 = \\() ->\n    let! bytes = File.read_all \"a\"\n    do! IO.puts (Result.is_ok (&bytes))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let bytes = File.read_all \"a\"\n    IO.puts (Result.is_ok (&bytes))\n    0\n",
     );
     for wasm in [false, true] {
         let ir = ir(&program, llvm::Entry::Library, wasm);
@@ -167,7 +167,7 @@ fn seeded_hash_containers_need_no_runtime_but_randomized_ones_do() {
         assert!(!ir.contains("wasm-import-module"), "{ir}");
     }
     let randomized = module(
-        "def main :: unit -> i32 = \\() ->\n    let! map = HashMap.randomized ()\n    let map: HashMap<i64, i64> = map\n    do! IO.puts (HashMap.len (&map))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let! map = HashMap.randomized ()\n    let map: HashMap<i64, i64> = map\n    IO.puts (HashMap.len (&map))\n    0\n",
     );
     for wasm in [false, true] {
         let ir = ir(&randomized, llvm::Entry::Library, wasm);
@@ -178,8 +178,8 @@ fn seeded_hash_containers_need_no_runtime_but_randomized_ones_do() {
 #[test]
 fn io_only_programs_keep_their_main() {
     for source in [
-        "def main :: unit -> i32 = \\() ->\n    do! IO.puts \"hi\"\n    0\n",
-        "do! IO.puts \"hi\"\n",
+        "def main :: unit -> i32 = \\() ->\n    IO.puts \"hi\"\n    0\n",
+        "IO.puts \"hi\"\n",
     ] {
         let program = module(source);
         let console = ir(&program, llvm::Entry::Console, false);
@@ -193,7 +193,7 @@ fn io_only_programs_keep_their_main() {
 #[test]
 fn args_entry_receives_argv() {
     let program = module(
-        "def main :: unit -> i32 = \\() ->\n    let! args = Env.args ()\n    do! IO.puts (Result.is_ok (&args))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let args = Env.args ()\n    IO.puts (Result.is_ok (&args))\n    0\n",
     );
     let console = ir(&program, llvm::Entry::Console, false);
     assert!(
@@ -214,7 +214,7 @@ fn args_entry_receives_argv() {
     assert!(!library.contains("define i32 @main("), "{library}");
     // `main` can take its arguments and still read `Env.args`.
     let both = module(
-        "def main :: Array<string> -> i32 = \\args ->\n    let! all = Env.args ()\n    do! IO.puts (Result.is_ok (&all))\n    args.length as i32\n",
+        "def main :: Array<string> -> i32 = \\args ->\n    let all = Env.args ()\n    IO.puts (Result.is_ok (&all))\n    args.length as i32\n",
     );
     let console = ir(&both, llvm::Entry::Console, false);
     let entry = function(&console, "define i32 @main(i32 %argc, ptr %argv) {");
@@ -257,19 +257,19 @@ fn file_handles_are_opaque_numbers_that_actions_can_hold() {
     module(
         "def twice :: File.Handle -> IO<unit> =
     \\handle -> IO {
-        let! first = File.close handle
-        let! second = File.close handle
-        do! IO.puts (Result.is_ok (&first))
-        do! IO.puts (Result.is_ok (&second))
+        let first = File.close handle
+        let second = File.close handle
+        IO.puts (Result.is_ok (&first))
+        IO.puts (Result.is_ok (&second))
     }
 def main :: unit -> i32 = \\() ->
-    let! opened = File.open \"a\" File.Read
-    do! IO.puts (Result.is_ok (&opened))
+    let opened = File.open \"a\" File.Read
+    IO.puts (Result.is_ok (&opened))
     0
 ",
     );
     let program = module(
-        "def main :: unit -> i32 = \\() ->\n    let! opened = File.open \"a\" File.Read\n    do! IO.puts (Result.is_ok (&opened))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let opened = File.open \"a\" File.Read\n    IO.puts (Result.is_ok (&opened))\n    0\n",
     );
     for wasm in [false, true] {
         let ir = ir(&program, llvm::Entry::Library, wasm);
@@ -284,7 +284,7 @@ def main :: unit -> i32 = \\() ->
 #[test]
 fn exit_code_entry_returns_the_value() {
     // `main`'s value is the exit code.
-    let main = module("def main :: unit -> i32 = \\() ->\n    do! IO.puts \"x\"\n    3i32\n");
+    let main = module("def main :: unit -> i32 = \\() ->\n    IO.puts \"x\"\n    3i32\n");
     assert!(llvm::exit_code_entry(&main));
     let text = ir(&main, llvm::Entry::Console, false);
     let entry = function(&text, "define i32 @main() {");
@@ -293,16 +293,16 @@ fn exit_code_entry_returns_the_value() {
     let entry = function(&library, "define i32 @tsuzuri_main()");
     assert!(entry.contains("ret i32 %code"), "{entry}");
     // So is the `i32` of top-level `IO<i32>` code.
-    let coded = module("do! IO.puts \"x\"\nreturn 3i32\n");
+    let coded = module("IO.puts \"x\"\ndo! IO.pure ()\nreturn 3i32\n");
     assert!(llvm::exit_code_entry(&coded));
     let text = ir(&coded, llvm::Entry::Console, false);
     let entry = function(&text, "define i32 @tsuzuri_main()");
     assert!(!entry.contains("ret i32 0"), "{entry}");
     assert!(entry.contains("ret i32 %"), "{entry}");
     for source in [
-        "do! IO.puts \"x\"\nreturn 3i64\n",
-        "do! IO.puts \"x\"\n",
-        "do! IO.puts \"x\"\nreturn 3i32u\n",
+        "IO.puts \"x\"\ndo! IO.pure ()\nreturn 3i64\n",
+        "IO.puts \"x\"\ndo! IO.pure ()\n",
+        "IO.puts \"x\"\ndo! IO.pure ()\nreturn 3i32u\n",
     ] {
         let plain = module(source);
         assert!(!llvm::exit_code_entry(&plain), "{source}");
@@ -317,7 +317,7 @@ fn exit_code_entry_returns_the_value() {
 #[test]
 fn file_buffer_io_declares_direct_runtime_primitives_and_preserves_borrow_safety() {
     let program = module(
-        "@no_alloc\ndef copy_once :: File.Handle -> File.Handle -> ref mut [ubyte..] -> Result<i64, Os.Error>\n\
+        "@no_alloc\nio def copy_once :: File.Handle -> File.Handle -> ref mut [ubyte..] -> Result<i64, Os.Error>\n\
          fn copy_once input output buf =\n\
          \x20   match File.read_into input buf with\n\
          \x20   | Result.Error error -> Result.Error error\n\
@@ -485,14 +485,12 @@ def main :: unit -> i32 = \() ->
     let jp_missing = "日本語のパス確認テスト用の存在しないファイル名です"
     let payload: [ubyte] = [65uy, 66uy, 67uy, 68uy]
 
-    let act_stat = File.stat long_file
     let s1 = Alloc.snapshot ()
-    let! st_long = act_stat
+    let st_long = File.stat long_file
     let u_st = Alloc.since s1
 
-    let act_open = File.open long_out File.Write
     let s2 = Alloc.snapshot ()
-    let! o_long = act_open
+    let o_long = File.open long_out File.Write
     let u_open = Alloc.since s2
 
     let s3 = Alloc.snapshot ()
@@ -501,36 +499,30 @@ def main :: unit -> i32 = \() ->
         | Result.Error e -> Result.Error e
     let u_wslice = Alloc.since s3
 
-    let act_close = match o_long with
-        | Result.Ok h -> File.close h
-        | Result.Error e -> IO.pure (Result.Error e)
     let s4 = Alloc.snapshot ()
-    let! c_long = act_close
+    let c_long = match o_long with
+        | Result.Ok h -> File.close h
+        | Result.Error e -> Result.Error e
     let u_close = Alloc.since s4
 
-    let act_read = File.read_all long_read
     let s5 = Alloc.snapshot ()
-    let! r_long = act_read
+    let r_long = File.read_all long_read
     let u_read = Alloc.since s5
 
-    let act_dir = Dir.ls long_dir
     let s6 = Alloc.snapshot ()
-    let! d_long = act_dir
+    let d_long = Dir.ls long_dir
     let u_dir = Alloc.since s6
 
-    let act_env = Env.var long_env
     let s7 = Alloc.snapshot ()
-    let! e_long = act_env
+    let e_long = Env.var long_env
     let u_env = Alloc.since s7
 
-    let act_rm = File.rm long_rm
     let s8 = Alloc.snapshot ()
-    let! rm_long = act_rm
+    let rm_long = File.rm long_rm
     let u_rm = Alloc.since s8
 
-    let act_jp = File.open jp_missing File.Read
     let s9 = Alloc.snapshot ()
-    let! jp_res = act_jp
+    let jp_res = File.open jp_missing File.Read
     let u_jp = Alloc.since s9
 
     let ok =
@@ -542,16 +534,16 @@ def main :: unit -> i32 = \() ->
         && Result.is_ok (ref e_long)
         && Result.is_ok (ref rm_long)
         && Result.is_err (ref jp_res)
-    do! IO.puts (if ok then "ok" else "fail")
-    do! IO.puts (fmt_stat "stat" u_st)
-    do! IO.puts (fmt_stat "open" u_open)
-    do! IO.puts (fmt_stat "wslice" u_wslice)
-    do! IO.puts (fmt_stat "close" u_close)
-    do! IO.puts (fmt_stat "read" u_read)
-    do! IO.puts (fmt_stat "dir" u_dir)
-    do! IO.puts (fmt_stat "env" u_env)
-    do! IO.puts (fmt_stat "rm" u_rm)
-    do! IO.puts (fmt_stat "jp_open" u_jp)
+    IO.puts (if ok then "ok" else "fail")
+    IO.puts (fmt_stat "stat" u_st)
+    IO.puts (fmt_stat "open" u_open)
+    IO.puts (fmt_stat "wslice" u_wslice)
+    IO.puts (fmt_stat "close" u_close)
+    IO.puts (fmt_stat "read" u_read)
+    IO.puts (fmt_stat "dir" u_dir)
+    IO.puts (fmt_stat "env" u_env)
+    IO.puts (fmt_stat "rm" u_rm)
+    IO.puts (fmt_stat "jp_open" u_jp)
     0
 "#;
     std::fs::write(project.join("Main.tz"), source).unwrap();
@@ -664,47 +656,42 @@ def is_invalid_encoding :: ref Os.Error -> bool = \e ->
 def is_invalid_input :: ref Os.Error -> bool = \e ->
     e.code == 0i32 && (match e.kind with | Os.InvalidInput -> true | _ -> false)
 
-def expect_enc_stat :: own string -> IO<bool> = \p -> IO {
-    let! r = File.stat p
-    return match r with | Result.Error e -> is_invalid_encoding (ref e) | _ -> false
-}
+io def expect_enc_stat :: string -> bool = \p ->
+    let r = File.stat p
+    match r with | Result.Error e -> is_invalid_encoding (ref e) | _ -> false
 
-def expect_inp_stat :: own string -> IO<bool> = \p -> IO {
-    let! r = File.stat p
-    return match r with | Result.Error e -> is_invalid_input (ref e) | _ -> false
-}
+io def expect_inp_stat :: string -> bool = \p ->
+    let r = File.stat p
+    match r with | Result.Error e -> is_invalid_input (ref e) | _ -> false
 
-def expect_env :: own string -> own string -> IO<bool> = \name expected -> IO {
-    let! r = Env.var name
-    return match r with
-        | Result.Ok (Maybe.Some v) -> v == expected
-        | _ -> false
-}
+io def expect_env :: string -> string -> bool = \name expected ->
+    let r = Env.var name
+    match r with
+    | Result.Ok (Maybe.Some v) -> v == expected
+    | _ -> false
 
-def make_nested_ascii :: own string -> own i64 -> IO<string> = \prefix target_len -> IO {
+io def make_nested_ascii :: own string -> own i64 -> string = \prefix target_len ->
     let mut cur = prefix
-    let! _ = Dir.make (strdup (ref cur))
+    let _ = Dir.make cur
     while cur.length + 1 + 60 < target_len do
         let seg = repeat_unit 97us 60
         cur = cur + "/" + seg
-        let! _ = Dir.make (strdup (ref cur))
+        let _ = Dir.make cur
     let rem = target_len - cur.length - 1
     let leaf = repeat_unit 120us rem
-    return cur + "/" + leaf
-}
+    cur + "/" + leaf
 
-def check_fs_roundtrip :: own string -> own string -> IO<bool> = \path payload -> IO {
-    let! w = File.writes (strdup (ref path)) (strdup (ref payload))
-    let! st = File.stat (strdup (ref path))
-    let! rd = File.reads (strdup (ref path))
-    let! op = File.open (strdup (ref path)) File.Read
-    let! cl = match op with
+io def check_fs_roundtrip :: string -> string -> bool = \path payload ->
+    let w = File.writes path payload
+    let st = File.stat path
+    let rd = File.reads path
+    let op = File.open path File.Read
+    let cl = match op with
         | Result.Ok h -> File.close h
-        | Result.Error e -> IO.pure (Result.Error e)
-    let! rm = File.rm path
+        | Result.Error e -> Result.Error e
+    let rm = File.rm path
     let rd_ok = match rd with | Result.Ok s -> s == payload | _ -> false
-    return Result.is_ok (ref w) && Result.is_ok (ref st) && rd_ok && Result.is_ok (ref cl) && Result.is_ok (ref rm)
-}
+    Result.is_ok (ref w) && Result.is_ok (ref st) && rd_ok && Result.is_ok (ref cl) && Result.is_ok (ref rm)
 
 def main :: unit -> i32 = \() ->
     let mut ok = true
@@ -713,19 +700,19 @@ def main :: unit -> i32 = \() ->
     let lone_hi = String.of_u16 [0xD800us]
     let lone_lo = String.of_u16 [0xDC00us]
     let bad_hi = String.of_u16 [0xD800us, 65us]
-    let! e1 = expect_enc_stat (strdup (ref lone_hi))
-    let! e2 = expect_enc_stat (strdup (ref lone_lo))
-    let! e3 = expect_enc_stat bad_hi
-    let! e4 = File.open (strdup (ref lone_hi)) File.Read
-    let! e5 = Dir.ls (strdup (ref lone_lo))
-    let! e6 = Env.var (strdup (ref lone_hi))
-    let! e7 = Process.run lone_hi [] []
+    let e1 = expect_enc_stat lone_hi
+    let e2 = expect_enc_stat lone_lo
+    let e3 = expect_enc_stat bad_hi
+    let e4 = File.open lone_hi File.Read
+    let e5 = Dir.ls lone_lo
+    let e6 = Env.var lone_hi
+    let e7 = Process.run lone_hi [] []
     if !(e1 && e2 && e3
         && (match e4 with | Result.Error e -> is_invalid_encoding (ref e) | _ -> false)
         && (match e5 with | Result.Error e -> is_invalid_encoding (ref e) | _ -> false)
         && (match e6 with | Result.Error e -> is_invalid_encoding (ref e) | _ -> false)
         && (match e7 with | Result.Error e -> is_invalid_encoding (ref e) | _ -> false)) then
-        do! IO.puts "fail:surrogates"
+        IO.puts "fail:surrogates"
         ok = false
 
     // 2. Leading, middle, trailing NUL (both Latin-1 and UTF-16) -> InvalidInput (code 0).
@@ -735,18 +722,18 @@ def main :: unit -> i32 = \() ->
     let nul_lead_u16 = String.of_u16 [0us, 0x65E5us, 97us]
     let nul_mid_u16 = String.of_u16 [0x65E5us, 0us, 97us]
     let nul_trail_u16 = String.of_u16 [0x65E5us, 97us, 0us]
-    let! n1 = expect_inp_stat nul_lead_l1
-    let! n2 = expect_inp_stat nul_mid_l1
-    let! n3 = expect_inp_stat nul_trail_l1
-    let! n4 = expect_inp_stat nul_lead_u16
-    let! n5 = expect_inp_stat nul_mid_u16
-    let! n6 = expect_inp_stat nul_trail_u16
-    let! n7 = Env.var "A\u0000B"
-    let! n8 = Env.var ""
+    let n1 = expect_inp_stat nul_lead_l1
+    let n2 = expect_inp_stat nul_mid_l1
+    let n3 = expect_inp_stat nul_trail_l1
+    let n4 = expect_inp_stat nul_lead_u16
+    let n5 = expect_inp_stat nul_mid_u16
+    let n6 = expect_inp_stat nul_trail_u16
+    let n7 = Env.var "A\u0000B"
+    let n8 = Env.var ""
     if !(n1 && n2 && n3 && n4 && n5 && n6
         && (match n7 with | Result.Error e -> is_invalid_input (ref e) | _ -> false)
         && (match n8 with | Result.Error e -> is_invalid_input (ref e) | _ -> false)) then
-        do! IO.puts "fail:nul"
+        IO.puts "fail:nul"
         ok = false
 
     // 3. Surrogate-before-NUL priority (short and > 512 B, both orders).
@@ -755,87 +742,86 @@ def main :: unit -> i32 = \() ->
     let long_nul_before_surr = String.of_u16 (new [i16u](600, \i -> if i == 10 then 0us elif i == 580 then 0xD800us else 97us))
     let long_nul_550_surr_580 = String.of_u16 (new [i16u](600, \i -> if i == 550 then 0us elif i == 580 then 0xDC00us else 97us))
     let long_only_nul_550 = String.of_u16 (new [i16u](600, \i -> if i == 550 then 0us else 97us))
-    let! p1 = expect_enc_stat both_nul_first
-    let! p2 = expect_enc_stat both_surr_first
-    let! p3 = expect_enc_stat long_nul_before_surr
-    let! p4 = expect_enc_stat long_nul_550_surr_580
-    let! p5 = expect_inp_stat long_only_nul_550
-    let! p6 = Env.var (String.of_u16 [65us, 61us, 0xD800us])
+    let p1 = expect_enc_stat both_nul_first
+    let p2 = expect_enc_stat both_surr_first
+    let p3 = expect_enc_stat long_nul_before_surr
+    let p4 = expect_enc_stat long_nul_550_surr_580
+    let p5 = expect_inp_stat long_only_nul_550
+    let p6 = Env.var (String.of_u16 [65us, 61us, 0xD800us])
     if !(p1 && p2 && p3 && p4 && p5
         && (match p6 with | Result.Error e -> is_invalid_encoding (ref e) | _ -> false)) then
-        do! IO.puts "fail:priority"
+        IO.puts "fail:priority"
         ok = false
 
     // 4. Env.var boundaries: ASCII 15, 247, 248, 260, 320, 510, 511, 512, 513, 4096;
     //    Latin-1 non-ASCII (0xE9 -> 2 B) 510..513; BMP Japanese (3 B) 510..513; Emoji (4 B) 508..513.
-    let! v15 = expect_env (repeat_unit 65us 15) "v15"
-    let! v247 = expect_env (repeat_unit 66us 247) "v247"
-    let! v248 = expect_env (repeat_unit 67us 248) "v248"
-    let! v260 = expect_env (repeat_unit 68us 260) "v260"
-    let! v320 = expect_env (repeat_unit 69us 320) "v320"
-    let! v510 = expect_env (repeat_unit 70us 510) "v510"
-    let! v511 = expect_env (repeat_unit 71us 511) "v511"
-    let! v512 = expect_env (repeat_unit 72us 512) "v512"
-    let! v513 = expect_env (repeat_unit 73us 513) "v513"
-    let! v4096 = expect_env (repeat_unit 74us 4096) "v4096"
-    let! vl510 = expect_env (repeat_unit 0x00E9us 255) "vl510"
-    let! vl511 = expect_env (repeat_unit 0x00E9us 255 + "a") "vl511"
-    let! vl512 = expect_env (repeat_unit 0x00E9us 256) "vl512"
-    let! vl513 = expect_env (repeat_unit 0x00E9us 256 + "a") "vl513"
-    let! vj510 = expect_env (repeat_unit 0x65E5us 170) "vj510"
-    let! vj511 = expect_env (repeat_unit 0x65E5us 170 + "a") "vj511"
-    let! vj512 = expect_env (repeat_unit 0x65E5us 170 + "ab") "vj512"
-    let! vj513 = expect_env (repeat_unit 0x65E5us 171) "vj513"
-    let! ve508 = expect_env (repeat_pair 0xD83Dus 0xDE00us 127) "ve508"
-    let! ve511 = expect_env (repeat_pair 0xD83Dus 0xDE00us 127 + "abc") "ve511"
-    let! ve512 = expect_env (repeat_pair 0xD83Dus 0xDE00us 128) "ve512"
-    let! ve513 = expect_env (repeat_pair 0xD83Dus 0xDE00us 128 + "a") "ve513"
+    let v15 = expect_env (repeat_unit 65us 15) "v15"
+    let v247 = expect_env (repeat_unit 66us 247) "v247"
+    let v248 = expect_env (repeat_unit 67us 248) "v248"
+    let v260 = expect_env (repeat_unit 68us 260) "v260"
+    let v320 = expect_env (repeat_unit 69us 320) "v320"
+    let v510 = expect_env (repeat_unit 70us 510) "v510"
+    let v511 = expect_env (repeat_unit 71us 511) "v511"
+    let v512 = expect_env (repeat_unit 72us 512) "v512"
+    let v513 = expect_env (repeat_unit 73us 513) "v513"
+    let v4096 = expect_env (repeat_unit 74us 4096) "v4096"
+    let vl510 = expect_env (repeat_unit 0x00E9us 255) "vl510"
+    let vl511 = expect_env (repeat_unit 0x00E9us 255 + "a") "vl511"
+    let vl512 = expect_env (repeat_unit 0x00E9us 256) "vl512"
+    let vl513 = expect_env (repeat_unit 0x00E9us 256 + "a") "vl513"
+    let vj510 = expect_env (repeat_unit 0x65E5us 170) "vj510"
+    let vj511 = expect_env (repeat_unit 0x65E5us 170 + "a") "vj511"
+    let vj512 = expect_env (repeat_unit 0x65E5us 170 + "ab") "vj512"
+    let vj513 = expect_env (repeat_unit 0x65E5us 171) "vj513"
+    let ve508 = expect_env (repeat_pair 0xD83Dus 0xDE00us 127) "ve508"
+    let ve511 = expect_env (repeat_pair 0xD83Dus 0xDE00us 127 + "abc") "ve511"
+    let ve512 = expect_env (repeat_pair 0xD83Dus 0xDE00us 128) "ve512"
+    let ve513 = expect_env (repeat_pair 0xD83Dus 0xDE00us 128 + "a") "ve513"
     if !(v15 && v247 && v248 && v260 && v320 && v510 && v511 && v512 && v513 && v4096
         && vl510 && vl511 && vl512 && vl513
         && vj510 && vj511 && vj512 && vj513
         && ve508 && ve511 && ve512 && ve513) then
-        do! IO.puts "fail:env"
+        IO.puts "fail:env"
         ok = false
 
     // 5. Filesystem paths: 0 (error), 15, 247, 248, 260, 320, 510, 511, 512, 513, Unicode, and 4096 (error).
-    let! f0 = File.stat ""
-    let! f15 = check_fs_roundtrip "abcdefghijklmno" "len15"
-    let! host_env = Env.var "TZ_WASI_WIN_HOST"
-    let host_max_path = match host_env with
+    let f0 = File.stat ""
+    let f15 = check_fs_roundtrip "abcdefghijklmno" "len15"
+    let host_max_path = match Env.var "TZ_WASI_WIN_HOST" with
         | Result.Ok (Maybe.Some _) -> true
         | _ -> false
-    let! f247 = IO { if host_max_path then return true else let! p = make_nested_ascii "n247" 247; return! check_fs_roundtrip p "len247" }
-    let! f248 = IO { if host_max_path then return true else let! p = make_nested_ascii "n248" 248; return! check_fs_roundtrip p "len248" }
-    let! f260 = IO { if host_max_path then return true else let! p = make_nested_ascii "n260" 260; return! check_fs_roundtrip p "len260" }
-    let! f320 = IO { if host_max_path then return true else let! p = make_nested_ascii "n320" 320; return! check_fs_roundtrip p "len320" }
-    let! f510 = IO { if host_max_path then return true else let! p = make_nested_ascii "n510" 510; return! check_fs_roundtrip p "len510" }
-    let! f511 = IO { if host_max_path then return true else let! p = make_nested_ascii "n511" 511; return! check_fs_roundtrip p "len511" }
-    let! f512 = IO { if host_max_path then return true else let! p = make_nested_ascii "n512" 512; return! check_fs_roundtrip p "len512" }
-    let! f513 = IO { if host_max_path then return true else let! p = make_nested_ascii "n513" 513; return! check_fs_roundtrip p "len513" }
-    let! f_lat = check_fs_roundtrip "café_éé.txt" "lat1"
-    let! f_jp = check_fs_roundtrip "日本語ファイル.txt" "jp"
-    let! f_em = check_fs_roundtrip "emoji_😀_test.txt" "emoji"
-    let! f4096 = File.stat (repeat_unit 97us 4096)
-    if !Result.is_err (ref f0) then do! IO.puts "fail:f0"
-    if !f15 then do! IO.puts "fail:f15"
-    if !f247 then do! IO.puts "fail:f247"
-    if !f248 then do! IO.puts "fail:f248"
-    if !f260 then do! IO.puts "fail:f260"
-    if !f320 then do! IO.puts "fail:f320"
-    if !f510 then do! IO.puts "fail:f510"
-    if !f511 then do! IO.puts "fail:f511"
-    if !f512 then do! IO.puts "fail:f512"
-    if !f513 then do! IO.puts "fail:f513"
-    if !f_lat then do! IO.puts "fail:f_lat"
-    if !f_jp then do! IO.puts "fail:f_jp"
-    if !f_em then do! IO.puts "fail:f_em"
-    if !Result.is_err (ref f4096) then do! IO.puts "fail:f4096"
+    let f247 = if host_max_path then true else check_fs_roundtrip (make_nested_ascii "n247" 247) "len247"
+    let f248 = if host_max_path then true else check_fs_roundtrip (make_nested_ascii "n248" 248) "len248"
+    let f260 = if host_max_path then true else check_fs_roundtrip (make_nested_ascii "n260" 260) "len260"
+    let f320 = if host_max_path then true else check_fs_roundtrip (make_nested_ascii "n320" 320) "len320"
+    let f510 = if host_max_path then true else check_fs_roundtrip (make_nested_ascii "n510" 510) "len510"
+    let f511 = if host_max_path then true else check_fs_roundtrip (make_nested_ascii "n511" 511) "len511"
+    let f512 = if host_max_path then true else check_fs_roundtrip (make_nested_ascii "n512" 512) "len512"
+    let f513 = if host_max_path then true else check_fs_roundtrip (make_nested_ascii "n513" 513) "len513"
+    let f_lat = check_fs_roundtrip "café_éé.txt" "lat1"
+    let f_jp = check_fs_roundtrip "日本語ファイル.txt" "jp"
+    let f_em = check_fs_roundtrip "emoji_😀_test.txt" "emoji"
+    let f4096 = File.stat (repeat_unit 97us 4096)
+    if !Result.is_err (ref f0) then IO.puts "fail:f0"
+    if !f15 then IO.puts "fail:f15"
+    if !f247 then IO.puts "fail:f247"
+    if !f248 then IO.puts "fail:f248"
+    if !f260 then IO.puts "fail:f260"
+    if !f320 then IO.puts "fail:f320"
+    if !f510 then IO.puts "fail:f510"
+    if !f511 then IO.puts "fail:f511"
+    if !f512 then IO.puts "fail:f512"
+    if !f513 then IO.puts "fail:f513"
+    if !f_lat then IO.puts "fail:f_lat"
+    if !f_jp then IO.puts "fail:f_jp"
+    if !f_em then IO.puts "fail:f_em"
+    if !Result.is_err (ref f4096) then IO.puts "fail:f4096"
     if !(Result.is_err (ref f0) && f15 && f247 && f248 && f260 && f320
         && f510 && f511 && f512 && f513 && f_lat && f_jp && f_em && Result.is_err (ref f4096)) then
-        do! IO.puts "fail:fs"
+        IO.puts "fail:fs"
         ok = false
 
-    do! IO.puts (if ok then "all_passed" else "failed")
+    IO.puts (if ok then "all_passed" else "failed")
     if ok then 0i32 else 1i32
 "#;
     std::fs::write(project.join("Main.tz"), source).unwrap();

@@ -1,9 +1,9 @@
-private def list_with :: ref string -> Result<[string], Os.Error> = \path ->
+private io def list_with :: ref string -> Result<[string], Os.Error> = \path ->
     match Os.__read 1i path with
     | (0, bytes) -> Os.split_names (ref bytes)
     | (status, _) -> Result.Error (Os.error_of_status status)
 
-private def change :: own i32 -> ref string -> Result<unit, Os.Error> = \operation path ->
+private io def change :: own i32 -> ref string -> Result<unit, Os.Error> = \operation path ->
     let nothing: [ubyte] = []
     let status = Os.__write operation path (ref nothing)
     if status == 0 then Result.Ok () else Result.Error (Os.error_of_status status)
@@ -12,41 +12,38 @@ private def change :: own i32 -> ref string -> Result<unit, Os.Error> = \operati
 /// A name that is not UTF-8 makes the whole call `InvalidEncoding`.
 ///
 /// ```tsuzuri
-/// let! listed = Dir.ls "."
-/// match listed with
+/// match Dir.ls "." with
 /// | Result.Ok names -> IO.puts (String.join ", " names)
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def ls :: own string -> IO<Result<[string], Os.Error>> = \path -> IO.map (\() -> list_with (ref path)) (IO.pure ())
+io def ls :: string -> Result<[string], Os.Error> = \path -> list_with path
 
 /// Creates one directory; its parent must exist.
 ///
 /// ```tsuzuri
-/// let! created = Dir.make "build"
-/// match created with
+/// match Dir.make "build" with
 /// | Result.Ok _ -> IO.puts "created"
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def make :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() -> change 2i (ref path)) (IO.pure ())
+io def make :: string -> Result<unit, Os.Error> = \path -> change 2i path
 
 /// Removes an empty directory.
 ///
 /// ```tsuzuri
-/// let! removed = Dir.rm "build"
-/// match removed with
+/// match Dir.rm "build" with
 /// | Result.Ok _ -> IO.puts "removed"
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def rm :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() -> change 3i (ref path)) (IO.pure ())
+io def rm :: string -> Result<unit, Os.Error> = \path -> change 3i path
 
-private def read_os :: own i32 -> ref string -> (i64 * [ubyte]) = \operation name -> Os.__read operation name
+private io def read_os :: own i32 -> ref string -> (i64 * [ubyte]) = \operation name -> Os.__read operation name
 
-private def is_directory :: ref string -> Result<bool, Os.Error> = \path ->
+private io def is_directory :: ref string -> Result<bool, Os.Error> = \path ->
     match read_os 5i path with
     | (0, bytes) -> Result.Ok (bytes[0] == 1uy)
     | (status, _) -> Result.Error (Os.error_of_status status)
 
-private def is_windows_drive_relative :: ref string -> bool = \root ->
+private io def is_windows_drive_relative :: ref string -> bool = \root ->
     if root.length != 2 then false
     else
         let first = root[0]
@@ -70,7 +67,7 @@ private def join_root :: own bool -> ref string -> ref string -> string = \drive
     else Path.join root relative
 
 /// Appends the entries below `root/relative` to `found`: each entry, then everything below it.
-private def rec visit :: own bool -> ref string -> ref string -> own Vec<string> -> Result<Vec<string>, Os.Error> = \drive_relative root relative found ->
+private io def rec visit :: own bool -> ref string -> ref string -> own Vec<string> -> Result<Vec<string>, Os.Error> = \drive_relative root relative found ->
     let directory = join_root drive_relative root relative
     match list_with (ref directory) with
     | Result.Error error -> Result.Error error
@@ -98,15 +95,14 @@ private def rec visit :: own bool -> ref string -> ref string -> own Vec<string>
 /// listed but never followed, so a loop cannot make the walk endless. A failure anywhere gives that error.
 ///
 /// ```tsuzuri
-/// let! found = Dir.walk "src"
-/// match found with
+/// match Dir.walk "src" with
 /// | Result.Ok paths -> IO.puts (str paths.length + " entries")
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def walk :: own string -> IO<Result<[string], Os.Error>> = \path -> IO.map (\() ->
+io def walk :: string -> Result<[string], Os.Error> = \path ->
     let empty = ""
     let start: Vec<string> = Vec.with_cap 0
-    let drive_relative = is_windows_drive_relative (ref path)
-    match visit drive_relative (ref path) (ref empty) start with
+    let drive_relative = is_windows_drive_relative path
+    match visit drive_relative path (ref empty) start with
     | Result.Ok found -> Result.Ok (Vec.to_array found)
-    | Result.Error error -> Result.Error error) (IO.pure ())
+    | Result.Error error -> Result.Error error

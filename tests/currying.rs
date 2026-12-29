@@ -627,7 +627,7 @@ def main :: unit -> i32 = \\() ->
     let opt = Maybe.Some words |?> String.join \", \"
     let tagged = [1i64, 2i64] |> Tag.Tag.tag \"hi\"
     let _ordered = { Debug.print \"left\"; [1, 2] } |> step ({ Debug.print \"arg\"; \"mid\" })
-    do! IO.puts $\"{joined} {doubled} {named} {Maybe.or (-1) found} {split.length} {has} {rep} {dyn_sep} {Maybe.or \"\" opt} {tagged}\"
+    IO.puts $\"{joined} {doubled} {named} {Maybe.or (-1) found} {split.length} {has} {rep} {dyn_sep} {Maybe.or \"\" opt} {tagged}\"
     0
 ";
     let module = analyze_modules(&[

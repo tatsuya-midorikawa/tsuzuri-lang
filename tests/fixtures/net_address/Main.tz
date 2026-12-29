@@ -40,6 +40,6 @@ fn facts _unit =
 	described v4 + "\n" + described v6 + "\n" + described bad_port + "\n" + described negative + "\n" + described bracketed + "\n" + described with_port + "\n" + described top + "\n" + str same + " " + str differs + "\n"
 
 def main :: own unit -> i32 = \() ->
-	do! IO.print (render ())
-	do! IO.print (facts ())
+	IO.print (render ())
+	IO.print (facts ())
 	0

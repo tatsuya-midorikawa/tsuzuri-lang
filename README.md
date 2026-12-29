@@ -49,7 +49,7 @@ def rec sum :: i64 -> i64 -> i64 = \n total ->
 export def answer :: i64 = sum 100 0
 
 def main :: unit -> i32 = \() ->
-    do! IO.puts (answer ())
+    IO.puts (answer ())
     0
 ```
 
@@ -392,32 +392,32 @@ match ErrGroup.wait group with
 
 ### 入出力・OS 連携・定数
 
-#### 入出力 (`IO<T>`)
+#### 入出力 (`io def` と `IO<T>`)
 
-副作用を伴う入出力処理は、遅延アクションを表す `IO<T>` 型によって純粋なコードから分離されます。
+標準入出力関数は直接実行の `io def` として提供され、呼び出し元に `io` エフェクト境界（`io def`、`def main`、`tzroutine`、`IO { ... }` ブロック等）を静的に要求します。未実行のアクションを値として扱いたい場合は `IO { ... }` ブロックで遅延アクション `IO<T>` を構築できます。
 
 ```text
 def main :: unit -> i32 = \() ->
-    do! IO.puts "お名前を入力してください:"
-    let! name = IO.gets ()
+    IO.puts "お名前を入力してください:"
+    let name = IO.gets ()
     match name with
-    | Some n -> do! IO.puts ($"こんにちは、{n} さん！")
-    | None -> do! IO.puts "入力が終了しました。"
+    | Some n -> IO.puts ($"こんにちは、{n} さん！")
+    | None -> IO.puts "入力が終了しました。"
     0
 ```
 
-- 標準出力へ書く `IO.print`・`IO.puts`、標準エラーへ書く `IO.eprint`・`IO.eputs`、標準入力から 1 行読む `IO.gets` などの基本関数を提供します（`ln` は行、`err` は標準エラー）。
+- 標準出力へ書く `IO.print`・`IO.puts`、標準エラーへ書く `IO.eprint`・`IO.eputs`（いずれも `Display<'a> => 'a -> unit` の共有借用受け）、標準入力から 1 行読む `IO.gets` などの基本関数を提供します。
 - 失敗の可能性がある操作には `IO.try_*` 系統の関数を使用し、結果を `Result` 型として安全に処理できます。詳細は [IO](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/sys/io.md) を参照してください。
 
 #### OS API
 
 ファイルシステム、プロセス、環境変数、時刻などの OS 機能は、標準モジュール `File`、`Dir`、`Path`、`Env`、`Time`、`Random`、`Process`、`Os` で提供されます（macOS・Linux・Windows 対応）。
-すべての OS 操作は `IO<Result<T, Os.Error>>` などの一貫した遅延アクションとして抽象化されています（`Path` およびシードを明示する擬似乱数 `Random.Pcg`・`Random.Pcg64` とその確率分布は純粋関数です）。WASM 環境では `--wasm-host wasi` を指定することで WASI preview1 に接続可能です。
+OS リソースにアクセスする操作はすべて直接実行の `io def ... -> Result<T, Os.Error>` として統一されており、パス・名前・書き込みバッファ等の読み取り専用引数は共有借用で受け取ります（`Path` およびシードを明示する擬似乱数 `Random.Pcg`・`Random.Pcg64` とその確率分布は純粋関数です）。WASM 環境では `--wasm-host wasi` を指定することで WASI preview1 に接続可能です。
 
 #### ネットワーク API
 
 TCP と UDP のソケット、IP アドレスの解析と表示、名前解決は、opt-in の標準モジュール `Net` で提供されます（ソケットは macOS・Linux・Windows の native と、`--wasm-feature jspi --wasm-feature net` を付けた Node.js 向けの wasm32。アドレスの解析と表示はどの target でも import なしで動きます）。
-操作は `IO<Result<T, Os.Error>>` です。tzroutine の中の待つ操作（`Net.accept`・`Net.read` など）は、その tzroutine だけを待たせ、ほかの tzroutine は走り続けます（[tzroutine の中の Net](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/sys/net.md)）。ハンドルは `Copy` のオペークな値です（`close` か `with_connection` などで閉じます）。通信は暗号化されません。API と例は [Net](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/sys/net.md) を参照してください。
+ソケット操作はすべて直接実行の `io def ... -> Result<T, Os.Error>` です。tzroutine の中の待つ操作（`Net.accept`・`Net.read` など）は、その tzroutine だけを待たせ、ほかの tzroutine は走り続けます（[tzroutine の中の Net](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/sys/net.md)）。ハンドルは `Copy` のオペークな値です（`close` か `with_connection` などで閉じます）。通信は暗号化されません。API と例は [Net](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/sys/net.md) を参照してください。
 
 #### エントリーポイント (`Main.tz`)
 
@@ -476,7 +476,7 @@ using Geometry
 def main :: unit -> i32 = \() ->
     let p = Point { x: 10.0, y: 20.5 }
     let d = Point.distance p
-    do! IO.puts d
+    IO.puts d
     0
 ```
 
@@ -724,7 +724,7 @@ it: i64 = 36
 ```text
 #!/usr/bin/env -S tsuzuri script
 def main :: Array<string> -> i32 = \args ->
-    do! IO.puts ("hi " + String.join (ref " ") (ref args))
+    IO.puts ("hi " + String.join (ref " ") (ref args))
     0
 ```
 

@@ -2,13 +2,13 @@
 
 private def now_ns :: own unit -> IO<i64> = \_unit ->
     IO {
-        let! stamp = Time.mono ()
+        let stamp = Time.mono ()
         return (Result.or 0 stamp)
     }
 
 private def must_read :: ref string -> IO<[ubyte]> = \path ->
     IO {
-        let! res = File.read_all (path + "")
+        let res = File.read_all (path + "")
         return (match res with
             | Result.Ok bytes -> bytes
             | Result.Error _ ->
@@ -18,7 +18,7 @@ private def must_read :: ref string -> IO<[ubyte]> = \path ->
 
 private def must_write :: ref string -> own [ubyte] -> IO<unit> = \path bytes ->
     IO {
-        let! res = File.write_all (path + "") bytes
+        let res = File.write_all (path + "") bytes
         return (match res with
             | Result.Ok () -> ()
             | Result.Error _ -> assert false)
@@ -116,7 +116,7 @@ private def time_samples_state :: own i64 -> own i64 -> ref 'ctx -> own 'st -> o
     time_samples_state_loop (0 - warmups) samples ctx state action (Vec.with_cap samples) 0
 
 def main :: unit -> i32 = \() ->
-    let! args_res = Env.args ()
+    let args_res = Env.args ()
     match args_res with
     | Result.Error _ -> 2
     | Result.Ok args ->
@@ -174,6 +174,6 @@ def main :: unit -> i32 = \() ->
                         let s_build = format_ms_array (ref t_build)
                         let s_sssp = format_ms_array (ref t_sssp)
                         let s_bidir = format_ms_array (ref t_bidir)
-                        do! IO.puts ($"{{\"raw_bytes\":{csv.length},\"num_nodes\":{g.num_nodes},\"num_edges\":{g.num_edges},\"build_checksum\":{build_csum},\"sssp_visited\":{sssp_vis},\"sssp_checksum\":{sssp_csum},\"bidir_reachable\":{bidir_reach},\"bidir_checksum\":{bidir_csum},\"build_ms\":{s_build},\"sssp_ms\":{s_sssp},\"bidir_ms\":{s_bidir}}}")
+                        IO.puts ($"{{\"raw_bytes\":{csv.length},\"num_nodes\":{g.num_nodes},\"num_edges\":{g.num_edges},\"build_checksum\":{build_csum},\"sssp_visited\":{sssp_vis},\"sssp_checksum\":{sssp_csum},\"bidir_reachable\":{bidir_reach},\"bidir_checksum\":{bidir_csum},\"build_ms\":{s_build},\"sssp_ms\":{s_sssp},\"bidir_ms\":{s_bidir}}}")
                         0
             else 2

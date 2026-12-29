@@ -9850,7 +9850,12 @@ pub fn io_entry(module: &CheckedModule) -> bool {
         && module.records[*id].name == "IO.IO"
         && arguments.len() == 1
         && module.types().record_fields(*id, arguments)
-            == [Type::function(vec![Type::Unit], arguments[0].clone())]
+            == [Type::function_with_conventions(
+                vec![Type::Unit],
+                arguments[0].clone(),
+                Vec::new(),
+                crate::syntax::FnPurity::Io,
+            )]
 }
 
 /// Whether IR calls the socket runtime of the standard Net module, `src/runtime/net.c` (E09).

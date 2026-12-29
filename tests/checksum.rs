@@ -292,7 +292,7 @@ fn main _u =
             acc = acc ^^^ Checksum.crc32c_update seed sl
             acc = acc ^^^ Checksum.adler32 sl
             acc = acc ^^^ Checksum.adler32_update seed sl
-    do! IO.puts $"{acc}"
+    IO.puts $"{acc}"
     0i32
 "#;
     std::fs::write(native_dir.join("Main.tz"), native_src).unwrap();

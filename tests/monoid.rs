@@ -217,7 +217,7 @@ def main :: [string] -> i32 = \args ->
     let b = Rational.make 1 847288609443
     let xs = if args[0] == "1" then sums a b (-b) else sums a (-a) b
     let total = if args[1] == "seq" then Array.fold_monoid (ref xs) else Parallel.fold (ref xs)
-    do! IO.puts $"{total.value}"
+    IO.puts $"{total.value}"
     0
 "#;
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))

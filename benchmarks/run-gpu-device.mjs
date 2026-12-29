@@ -59,23 +59,23 @@ const nativeSource = (count, kernel, [cpuRounds, gpuRounds]) => `${prelude(count
 def main :: unit -> i32 = \\() ->
     let reference = Result.get (Gpu.request Gpu.CpuReference)
     let values = Gpu.to_array (Gpu.init_relaxed (ref reference) ${count} sample)
-    let! cpu_start = Time.mono ()
+    let cpu_start = Time.mono ()
     let cpu_total = rounds (ref reference) (ref values) ${cpuRounds}
-    let! cpu_end = Time.mono ()
-    let! open_start = Time.mono ()
+    let cpu_end = Time.mono ()
+    let open_start = Time.mono ()
     let device = Result.get (Gpu.request Gpu.WebGpu)
-    let! open_end = Time.mono ()
+    let open_end = Time.mono ()
     let first_total = rounds (ref device) (ref values) 1
-    let! first_end = Time.mono ()
+    let first_end = Time.mono ()
     let gpu_total = rounds (ref device) (ref values) ${gpuRounds}
-    let! gpu_end = Time.mono ()
+    let gpu_end = Time.mono ()
     let cpu_check = rounds (ref reference) (ref values) 3
     let gpu_check = rounds (ref device) (ref values) 3
-    do! IO.puts (Result.get cpu_end - Result.get cpu_start)
-    do! IO.puts (Result.get open_end - Result.get open_start)
-    do! IO.puts (Result.get first_end - Result.get open_end)
-    do! IO.puts (Result.get gpu_end - Result.get first_end)
-    do! IO.puts (if Math.abs (cpu_check - gpu_check) <= 0.0001 * Math.abs cpu_check && cpu_total > 0.0 && gpu_total > 0.0 && first_total > 0.0 then 1 else 0)
+    IO.puts (Result.get cpu_end - Result.get cpu_start)
+    IO.puts (Result.get open_end - Result.get open_start)
+    IO.puts (Result.get first_end - Result.get open_end)
+    IO.puts (Result.get gpu_end - Result.get first_end)
+    IO.puts (if Math.abs (cpu_check - gpu_check) <= 0.0001 * Math.abs cpu_check && cpu_total > 0.0 && gpu_total > 0.0 && first_total > 0.0 then 1 else 0)
     0
 `;
 const wasmSource = (count, kernel) => `${prelude(count, kernel)}

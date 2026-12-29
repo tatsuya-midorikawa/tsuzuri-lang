@@ -488,17 +488,17 @@ fn empty_loops =
 export def trap_step :: unit
 fn trap_step = for _ in 1 .. 0 ..= 2 do ()
 
-def report :: i64 -> ref Atomic<i64> -> unit = \n seen ->
+io def report :: i64 -> ref Atomic<i64> -> unit = \n seen ->
     if n < 10 then return
     Atomic.store seen n
     do! IO.pure ()
 
-export def report_seen :: i64 -> i64 = \n ->
+export io def report_seen :: i64 -> i64 = \n ->
     let seen = Atomic.create 0i64
     report n (ref seen)
     Atomic.load (ref seen)
 
-def count :: i64 -> ref Atomic<i64> -> unit = \limit steps ->
+io def count :: i64 -> ref Atomic<i64> -> unit = \limit steps ->
     let mut n = 0i64
     let mut fuel = 0i64
     while fuel < 100 do
@@ -508,12 +508,12 @@ def count :: i64 -> ref Atomic<i64> -> unit = \limit steps ->
         let _ = Atomic.fetch_add steps 1
         do! IO.pure ()
 
-export def count_steps :: i64 -> i64 = \limit ->
+export io def count_steps :: i64 -> i64 = \limit ->
     let steps = Atomic.create 0i64
     count limit (ref steps)
     Atomic.load (ref steps)
 
-export def gc40_counted_total :: i64 =
+export io def gc40_counted_total :: i64 =
     let mut total = 0i64
     for _i = 5 to 1 do
         total = total + 100

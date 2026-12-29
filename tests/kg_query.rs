@@ -845,7 +845,7 @@ fn std_ids_resolve_when_the_std_kg_exists() {
     // A call into std from the project is an edge of the project's graph.
     let output = run(&["kg", "callers", "IO.puts"]);
     assert!(
-        stdout(&output).contains("1 Acme::Shop::Report.print_total  Report.tz:6:9"),
+        stdout(&output).contains("1 Acme::Shop::Report.print_total  Report.tz:6:5"),
         "{}",
         stdout(&output)
     );

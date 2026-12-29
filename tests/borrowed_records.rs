@@ -673,7 +673,7 @@ def main :: unit -> i32 = \() ->
     let text = "abc"
     let g = plain (ref text) (\() -> 5i64)
     let moved = text
-    do! IO.puts $"{moved.length} {g ()}"
+    IO.puts $"{moved.length} {g ()}"
     0
 "#;
     analyze(plain_src).unwrap();
@@ -685,7 +685,7 @@ def main :: unit -> i32 = \() ->
     let a = "a"
     let b = "b"
     let kept = keep_first second (ref a) (ref b)
-    do! IO.puts $"{kept.length}"
+    IO.puts $"{kept.length}"
     0
 "#,
     )
@@ -4030,7 +4030,12 @@ fn ga69_accepts_non_temporary_region_contract_controls() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        let stdout = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+        if !stdout.is_empty() {
+            stdout
+        } else {
+            String::from_utf8(output.stderr).unwrap().trim().to_owned()
+        }
     };
     let controls = [
         (
@@ -4038,10 +4043,10 @@ fn ga69_accepts_non_temporary_region_contract_controls() {
             "\
 record T { id: i64 }
 instance Drop<T> {
-    fn drop value = do! IO.puts (\"drop \" + str value.id)
+    fn drop value = Debug.print (\"drop \" + str value.id)
 }
 def mk :: i64 -> T = \\id -> {
-    do! IO.puts (\"new \" + str id);
+    Debug.print (\"new \" + str id);
     T { id: id }
 }
 record Direct {s} { slot: ref {s} T }
@@ -4051,7 +4056,7 @@ def main :: unit -> i32 = \\() ->
     let one = mk 1
     let mut cell = Direct { slot: ref base }
     set_direct one (ref mut cell)
-    do! IO.puts (\"use \" + str cell.slot.id)
+    Debug.print (\"use \" + str cell.slot.id)
     0
 ",
             "new 100\nnew 1\nuse 1\ndrop 1\ndrop 100",
@@ -4067,7 +4072,7 @@ def main :: unit -> i32 = \\() ->
     let base = mkarr 100
     let mut cell = Direct { slot: ref base }
     set_direct XS (ref mut cell)
-    do! IO.puts (str (cell.slot[0] + cell.slot[1] + cell.slot[2]))
+    IO.puts (str (cell.slot[0] + cell.slot[1] + cell.slot[2]))
     0
 ",
             "24",
@@ -4084,7 +4089,7 @@ def main :: unit -> i32 = \\() ->
     let xs = mkarr 1
     let mut cell = Direct { slot: ref base }
     set_pair (Pair { left: ref xs }) (ref mut cell)
-    do! IO.puts (str cell.slot[0])
+    IO.puts (str cell.slot[0])
     0
 ",
             "1",
@@ -4094,10 +4099,10 @@ def main :: unit -> i32 = \\() ->
             "\
 record T { id: i64 }
 instance Drop<T> {
-    fn drop value = do! IO.puts (\"drop \" + str value.id)
+    fn drop value = Debug.print (\"drop \" + str value.id)
 }
 def mk :: i64 -> T = \\id -> {
-    do! IO.puts (\"new \" + str id);
+    Debug.print (\"new \" + str id);
     T { id: id }
 }
 record View {s} { item: ref {s} T }
@@ -4108,7 +4113,7 @@ def main :: unit -> i32 = \\() ->
     let one = mk 1
     let mut view = View { item: ref base }
     copy_item (mk_view (ref one)) (ref mut view)
-    do! IO.puts (\"use \" + str view.item.id)
+    Debug.print (\"use \" + str view.item.id)
     0
 ",
             "new 100\nnew 1\nuse 1\ndrop 1\ndrop 100",
@@ -4152,7 +4157,7 @@ def main :: unit -> i32 = \\() ->
     let mut pos = 0i64
     let row = next_row (ref mut pos) (ref rows)
     row[0] = 9
-    do! IO.puts $\"{rows[0][0]} {pos}\"
+    IO.puts $\"{rows[0][0]} {pos}\"
     0
 ";
     rejects_at_2027("next_row", next_row, (10, 5));
@@ -4168,7 +4173,7 @@ def main :: unit -> i32 = \\() ->
     let text = [104i64, 105]
     let mut c = Cursor { text: ref text, pos: 0 }
     blank (ref mut c)
-    do! IO.puts $\"{text[0]} {c.pos}\"
+    IO.puts $\"{text[0]} {c.pos}\"
     0
 ";
     rejects_at_2027("cursor", cursor, (4, 5));
@@ -4196,7 +4201,7 @@ def main :: unit -> i32 = \\() ->
     let (total, view) = (ref mut count, ref TABLE)
     view[0] = 9
     deref total = TABLE[0]
-    do! IO.puts $\"{TABLE[0]} {count}\"
+    IO.puts $\"{TABLE[0]} {count}\"
     0
 ";
     rejects_at_2027("table", table, (6, 5));
@@ -4265,7 +4270,7 @@ def main :: unit -> i32 = \\() ->
     let grid = Grid { cells: [1i64, 2] }
     let mut view = ref grid
     view[0] = 9
-    do! IO.puts $\"{grid.cells[0]}\"
+    IO.puts $\"{grid.cells[0]}\"
     0
 ";
     rejects_at_2027("grid", grid, (9, 5));
@@ -4317,7 +4322,7 @@ def main :: unit -> i32 = \\() ->
     let mut editor = Editor { cells: ref mut cells, names: ref names, pos: 0 }
     put (ref mut editor) 6
     editor.cells[1] = 8
-    do! IO.puts $\"{cells[0]} {cells[1]} {cells[2]}\"
+    IO.puts $\"{cells[0]} {cells[1]} {cells[2]}\"
     0
 ";
     let ok_grid = grid
@@ -4380,7 +4385,7 @@ def twice :: ref string -> i64 = \\text ->
 
 def main :: unit -> i32 = \\() ->
     let title = \"ab\"
-    do! IO.puts (twice (ref title))
+    IO.puts (twice (ref title))
     0
 ";
     let four_shapes = "\
@@ -4415,7 +4420,7 @@ def shared_view :: ref string -> i64 = \\text ->
 
 def main :: unit -> i32 = \\() ->
     let title = \"ab\"
-    do! IO.puts $\"{tuple (ref title)} {cursor (ref title)} {repeated (ref title)} {shared_view (ref title)}\"
+    IO.puts $\"{tuple (ref title)} {cursor (ref title)} {repeated (ref title)} {shared_view (ref title)}\"
     0
 ";
     let mixed_tuple_assign = "\
@@ -4431,7 +4436,7 @@ def count :: ref string -> ref string -> i64 = \\first second ->
     early * 100 + late * 10 + head.length
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $\"{count \"abc\" \"defgh\"}\"
+    IO.puts $\"{count \"abc\" \"defgh\"}\"
     0
 ";
     for (name, source, expected) in [
@@ -4491,7 +4496,7 @@ def take :: own (Slot * string) -> i64 = \\pair ->
 
 def main :: unit -> i32 = \\() ->
     let mut n = 1
-    do! IO.puts (take (Slot { value: ref mut n }, \"x\"))
+    IO.puts (take (Slot { value: ref mut n }, \"x\"))
     0
 ",
         tsuzuri::syntax::Edition::E2028,
@@ -4516,7 +4521,7 @@ def take :: own (ref mut i64) -> i64 = \\r ->
 
 def main :: unit -> i32 = \\() ->
     let mut n = 1
-    do! IO.puts (take (ref mut n))
+    IO.puts (take (ref mut n))
     0
 ",
         tsuzuri::syntax::Edition::E2028,
@@ -4550,7 +4555,7 @@ def set_pair {r} :: own (Counter {r} * i64) -> unit = \(c, amount) ->
 def main :: unit -> i32 = \() ->
     let mut n = 1
     set_pair (Counter { value: ref mut n, step: 1 }, 7)
-    do! IO.puts n
+    IO.puts n
     0
 "#,
             "7",
@@ -4603,7 +4608,7 @@ def main :: unit -> i32 = \() ->
     via_unqualified_no_drop (Counter { value: ref mut h, step: 1 }, 13)
     let mut j = 10
     via_own_with_drop (Counter { value: ref mut j, step: 1 }, "abcd")
-    do! IO.puts $"{a} {b} {c} {d} {e} {g} {h} {j}"
+    IO.puts $"{a} {b} {c} {d} {e} {g} {h} {j}"
     0
 "#,
             "15 16 20 7 9 12 13 4",
@@ -4620,7 +4625,7 @@ def main :: unit -> i32 = \() ->
     let mut n = 1
     let title = "abc"
     let total = both (Counter { value: ref mut n, step: 1 }, ref title)
-    do! IO.puts $"{n} {total}"
+    IO.puts $"{n} {total}"
     0
 "#,
             "3 6",
@@ -4663,7 +4668,7 @@ def two {r} :: own (Counter {r} * i64) -> i64 = \(c, n) ->
 def main :: unit -> i32 = \() ->
     let mut n = 1
     let total = two (Counter { value: ref mut n, step: 1 }, 7)
-    do! IO.puts $"{n} {total}"
+    IO.puts $"{n} {total}"
     0
 "#,
     )

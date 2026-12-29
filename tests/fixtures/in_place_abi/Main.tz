@@ -244,6 +244,14 @@ def check :: own i64 -> own i64 -> own (ref Arc<Atomic<i64>> -> i64) -> unit = \
     assert (value == result && drops == order && used.allocs == used.frees)
 
 // Only the value: the scenario that has no log of its own.
+io def balanced_io :: own i64 -> own io (unit -> i64) -> unit = \result scenario ->
+    let start = Alloc.snapshot ()
+    let value = scenario ()
+    let used = Alloc.since start
+    if value != result || used.allocs != used.frees then
+        Debug.print $"value {value}/{result} allocs {used.allocs} frees {used.frees}"
+    assert (value == result && used.allocs == used.frees)
+
 def balanced :: own i64 -> own (unit -> i64) -> unit = \result scenario ->
     let start = Alloc.snapshot ()
     let value = scenario ()
@@ -389,24 +397,24 @@ def rec slab_renew :: own Slab -> own i64 -> IO<Slab> = \s n -> IO {
         return! slab_renew s1 (n - 1)
 }
 
-def io_loop :: own i64 -> i64
+io def io_loop :: own i64 -> i64
 fn io_loop n =
     let! s = slab_loop (slab 1) n
     slab_sink s
 
-def io_chain :: own i64 -> i64
+io def io_chain :: own i64 -> i64
 fn io_chain n =
     let! s = slab_bump (slab 2) n
     let! s2 = slab_swap s
     let! (mark, s3) = slab_stamp s2
     mark * 100000 + slab_sink s3
 
-def io_spin :: own i64 -> i64
+io def io_spin :: own i64 -> i64
 fn io_spin n =
     let! (p, q) = slab_spin (slab 1) (slab 3) n
     slab_sink p * 7 + slab_sink q
 
-def io_renew :: own i64 -> i64
+io def io_renew :: own i64 -> i64
 fn io_renew n =
     let! s = slab_renew (slab 1) n
     slab_look (ref s) + slab_sink s
@@ -456,16 +464,16 @@ def bulk_run :: own i64 -> own (ref [i64] -> i64) -> i64 = \n f ->
     f (ref xs)
 
 test "io blocks that give back the value they capture" =
-    balanced 1235 (\() -> io_loop 0)
-    balanced 1250 (\() -> io_loop 5)
-    balanced 1301 (\() -> io_loop 11)
-    balanced 5000051235 (\() -> io_loop 100000)
-    balanced 303248 (\() -> io_chain 0)
-    balanced 303259 (\() -> io_chain 11)
-    balanced 25449 (\() -> io_spin 1)
-    balanced 25694 (\() -> io_spin 11)
-    balanced 2143 (\() -> io_renew 1)
-    balanced 3481 (\() -> io_renew 5)
+    balanced_io 1235 (\() -> io_loop 0)
+    balanced_io 1250 (\() -> io_loop 5)
+    balanced_io 1301 (\() -> io_loop 11)
+    balanced_io 5000051235 (\() -> io_loop 100000)
+    balanced_io 303248 (\() -> io_chain 0)
+    balanced_io 303259 (\() -> io_chain 11)
+    balanced_io 25449 (\() -> io_spin 1)
+    balanced_io 25694 (\() -> io_spin 11)
+    balanced_io 2143 (\() -> io_renew 1)
+    balanced_io 3481 (\() -> io_renew 5)
 
 test "function values that give back what they capture or get" =
     balanced 4941 (\() -> fv_adder 0)

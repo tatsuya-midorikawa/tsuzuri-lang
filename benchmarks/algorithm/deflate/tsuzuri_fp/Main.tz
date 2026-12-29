@@ -2,13 +2,13 @@
 
 private def now_ns :: own unit -> IO<i64> = \_unit ->
     IO {
-        let! stamp = Time.mono ()
+        let stamp = Time.mono ()
         return (Result.or 0 stamp)
     }
 
 private def must_read :: ref string -> IO<[ubyte]> = \path ->
     IO {
-        let! res = File.read_all (path + "")
+        let res = File.read_all (path + "")
         return (match res with
             | Result.Ok bytes -> bytes
             | Result.Error _ ->
@@ -18,7 +18,7 @@ private def must_read :: ref string -> IO<[ubyte]> = \path ->
 
 private def must_write :: ref string -> own [ubyte] -> IO<unit> = \path bytes ->
     IO {
-        let! res = File.write_all (path + "") bytes
+        let res = File.write_all (path + "") bytes
         return (match res with
             | Result.Ok () -> ()
             | Result.Error _ -> assert false)
@@ -70,7 +70,7 @@ private def time_samples_state :: own i64 -> own i64 -> ref 'ctx -> own 'st -> o
     time_samples_state_loop (0 - warmups) samples ctx state action (Vec.with_cap samples) 0
 
 def main :: unit -> i32 = \() ->
-    let! args_res = Env.args ()
+    let args_res = Env.args ()
     match args_res with
     | Result.Error _ -> 2
     | Result.Ok args ->
@@ -160,6 +160,6 @@ def main :: unit -> i32 = \() ->
                             let s_fast = format_ms_array (ref t_fast)
                             let s_def = format_ms_array (ref t_def)
                             let s_dec = format_ms_array (ref t_dec)
-                            do! IO.puts ($"{{\"raw_bytes\":{raw_len},\"raw_crc32\":{crc},\"fast_compressed_bytes\":{fn_len},\"default_compressed_bytes\":{dn_len},\"compress_fast_ms\":{s_fast},\"compress_default_ms\":{s_def},\"decompress_ms\":{s_dec}}}")
+                            IO.puts ($"{{\"raw_bytes\":{raw_len},\"raw_crc32\":{crc},\"fast_compressed_bytes\":{fn_len},\"default_compressed_bytes\":{dn_len},\"compress_fast_ms\":{s_fast},\"compress_default_ms\":{s_def},\"decompress_ms\":{s_dec}}}")
                             0
             else 2

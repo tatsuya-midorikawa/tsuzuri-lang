@@ -112,7 +112,7 @@ fn impact_between_two_projects_matches_the_reference() {
     assert_eq!(tests["reason"], "a constant or a type changed");
     assert_eq!(
         rows.last().unwrap(),
-        &serde_json::json!({"type":"summary","breaking":4,"non_breaking":1,"info":1,"omitted":0})
+        &serde_json::json!({"type":"summary","breaking":6,"non_breaking":1,"info":1,"omitted":0})
     );
     // Witness `paths` still populate for a body-only edit (no constant or type change).
     let body_only = root.join("body-only");
@@ -161,7 +161,7 @@ fn public_changes_equal_api_diff() {
         .lines()
         .filter(|line| line.starts_with("breaking: ") || line.starts_with("non-breaking: "))
         .collect();
-    assert_eq!(api.len(), 3, "{diff}");
+    assert_eq!(api.len(), 5, "{diff}");
     for line in &api {
         assert!(
             impact.lines().any(|other| other == *line),
@@ -286,7 +286,7 @@ fn many_changes_are_cut_at_the_listing_limit() {
     let output = tsuzuri(&root, &["kg", "impact", "--from", "base", "--path", "head"]);
     let text = stdout(&output);
     assert!(
-        text.contains("\nnote: 9 more changes not shown\n"),
+        text.contains("\nnote: 11 more changes not shown\n"),
         "{}",
         &text[text.len().saturating_sub(600)..]
     );
@@ -296,7 +296,7 @@ fn many_changes_are_cut_at_the_listing_limit() {
     );
     let last: serde_json::Value =
         serde_json::from_str(stdout(&output).lines().last().unwrap()).unwrap();
-    assert_eq!(last["omitted"], 9);
+    assert_eq!(last["omitted"], 11);
 }
 
 fn git(cwd: &Path, arguments: &[&str]) {

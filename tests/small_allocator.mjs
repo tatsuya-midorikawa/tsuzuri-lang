@@ -176,7 +176,7 @@ define void @probe_escape(i64 %x) {
       "    let mut v: Vec<i64> = Vec.empty()",
       "    for i in 0i64 ..< 64i64 do",
       "        v = Vec.push_owned i v",
-      "    do! IO.puts (str (Vec.len (ref v)))",
+      "    IO.puts (str (Vec.len (ref v)))",
       "    0",
       "",
     ].join("\n"),

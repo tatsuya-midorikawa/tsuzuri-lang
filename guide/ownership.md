@@ -30,7 +30,7 @@ def main :: unit -> i32 = \() ->
     bump n
     Array.sort_mut (ref mut xs[0..])
     Array.write 0 (xs[1] * 10) xs
-    do! IO.puts $"{n} {xs[0]} {total xs}"
+    IO.puts $"{n} {xs[0]} {total xs}"
     0
 ```
 - Through a `let mut` owner, a `ref mut T`, or a `mut T` parameter (it borrows to write), `p.x = v` and `xs[i] = v` assign in place. `Vec.push x v` mutates `v` and returns unit. `Array`/`List` `map`, `iter`, `fold` pass read views.
@@ -42,7 +42,7 @@ def bump :: i64 -> mut Counter -> unit = \step c -> c.value = c.value + step
 def main :: unit -> i32 = \() ->
     let mut c = Counter { value: 40 }
     bump 2 c
-    do! IO.puts c.value
+    IO.puts c.value
     0
 ```
 

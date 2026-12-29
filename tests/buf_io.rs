@@ -46,7 +46,7 @@ fn pump_cursor r dst =
     n0
 
 @no_alloc
-def pump_file :: ref mut BufIo.BufReader<File.Handle> -> ref mut BufIo.BufWriter<File.Handle> -> ref [ubyte] -> ref mut [ubyte..] -> i64
+io def pump_file :: ref mut BufIo.BufReader<File.Handle> -> ref mut BufIo.BufWriter<File.Handle> -> ref [ubyte] -> ref mut [ubyte..] -> i64
 fn pump_file r w src dst =
     let _ = BufIo.write_byte 65ubyte w
     let _ = BufIo.write_some src w
@@ -57,7 +57,7 @@ fn pump_file r w src dst =
     pending
 
 @no_alloc
-def pump_tcp :: ref mut BufIo.BufReader<BufIo.TcpTimeout> -> ref mut BufIo.BufWriter<Net.TcpStream> -> ref [ubyte] -> ref mut [ubyte..] -> i64
+io def pump_tcp :: ref mut BufIo.BufReader<BufIo.TcpTimeout> -> ref mut BufIo.BufWriter<Net.TcpStream> -> ref [ubyte] -> ref mut [ubyte..] -> i64
 fn pump_tcp r w src dst =
     let _ = BufIo.write_bytes src w
     let _ = BufIo.flush w
@@ -104,7 +104,7 @@ fn parse_pair =
 
     let file_only = analyze(
         r#"
-def copy_line :: File.Handle -> File.Handle -> i64
+io def copy_line :: File.Handle -> File.Handle -> i64
 fn copy_line inp outp =
     let mut r = BufIo.reader_cap 64 inp
     let mut w = BufIo.writer_cap 64 outp
@@ -113,7 +113,7 @@ fn copy_line inp outp =
     let _ = BufIo.write_bytes (Vec.as_slice (ref line)) (ref mut w)
     let _ = BufIo.flush (ref mut w)
     Vec.len (ref line)
-export def entry_val :: i64
+export io def entry_val :: i64
 fn entry_val =
     copy_line (File.stdin ()) (File.stdout ())
 "#,

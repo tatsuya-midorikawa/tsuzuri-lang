@@ -1,7 +1,7 @@
 /// A PCG-XSH-RR 64/32 generator. Make one with `pcg`; the stream is odd by construction.
 record Pcg { state: i64u, increment: i64u }
 
-private def gather :: own i64 -> Result<[ubyte], Os.Error> = \count ->
+private io def gather :: own i64 -> Result<[ubyte], Os.Error> = \count ->
     match Os.__random count with
     | (0, bytes) -> Result.Ok bytes
     | (status, _) -> Result.Error (Os.error_of_status status)
@@ -22,20 +22,20 @@ private def word :: own Result<[ubyte], Os.Error> -> Result<i64u, Os.Error> = \b
 /// Random bytes from the operating system. A negative count or one above 2^30 is `InvalidInput`.
 ///
 /// ```tsuzuri
-/// let! sample = Random.bytes 16
-/// do! IO.puts (match sample with
+/// let sample = Random.bytes 16
+/// IO.puts (match sample with
 ///     | Result.Ok bytes -> $"{bytes.length} bytes"
 ///     | Result.Error error -> Os.message error)
 /// ```
-def bytes :: own i64 -> IO<Result<[ubyte], Os.Error>> = \count -> IO.map (\() -> gather count) (IO.pure ())
+io def bytes :: own i64 -> Result<[ubyte], Os.Error> = \count -> gather count
 
 /// Eight operating-system random bytes as a little-endian number.
 ///
 /// ```tsuzuri
-/// let! word = Random.next_u64 ()
-/// do! IO.puts (Result.or 0i64u word)
+/// let word = Random.next_u64 ()
+/// IO.puts (Result.or 0i64u word)
 /// ```
-def next_u64 :: own unit -> IO<Result<i64u, Os.Error>> = \_unit -> IO.map (\() -> word (gather 8)) (IO.pure ())
+io def next_u64 :: own unit -> Result<i64u, Os.Error> = \_unit -> word (gather 8)
 
 private pure def advance :: own i64u -> own i64u -> i64u = \state increment -> state * 6364136223846793005ul + increment
 
@@ -224,14 +224,14 @@ private def pcg64_of_entropy :: own Result<[ubyte], Os.Error> -> Result<Pcg64, O
 /// A generator seeded with 256 bits from the operating system (`Random.bytes`).
 ///
 /// ```tsuzuri
-/// let! seeded = Random.pcg64_from_os ()
-/// do! IO.puts (match seeded with
+/// let seeded = Random.pcg64_from_os ()
+/// IO.puts (match seeded with
 ///     | Result.Ok generator ->
 ///         let (value, _) = Random.pcg64_next_f64 generator
 ///         $"{value < 1.0}"
 ///     | Result.Error error -> Os.message error)
 /// ```
-def pcg64_from_os :: own unit -> IO<Result<Pcg64, Os.Error>> = \_unit -> IO.map (\gathered -> pcg64_of_entropy gathered) (bytes 32)
+io def pcg64_from_os :: own unit -> Result<Pcg64, Os.Error> = \_unit -> pcg64_of_entropy (bytes 32)
 
 /// The next 64 bits and the following generator (pcg_setseq_128_xsl_rr_64_random_r).
 ///

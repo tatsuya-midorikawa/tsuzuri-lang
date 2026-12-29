@@ -1,17 +1,17 @@
 extern "abs" def c_abs :: i32 -> i32
 
-def probe_file :: unit -> IO<Result<string, Os.Error>> = \() -> File.reads "a.txt"
-def probe_dir :: unit -> IO<Result<[string], Os.Error>> = \() -> Dir.walk "."
-def probe_env :: unit -> IO<Result<Maybe<string>, Os.Error>> = \() -> Env.var "HOME"
-def probe_time :: unit -> IO<Result<i64, Os.Error>> = \() -> Time.mono ()
-def probe_random :: unit -> IO<Result<i64u, Os.Error>> = \() -> Random.next_u64 ()
-def probe_stdio :: unit -> IO<unit> = \() -> IO.puts "x"
+io def probe_file :: unit -> Result<string, Os.Error> = \() -> File.reads "a.txt"
+io def probe_dir :: unit -> Result<[string], Os.Error> = \() -> Dir.walk "."
+io def probe_env :: unit -> Result<Maybe<string>, Os.Error> = \() -> Env.var "HOME"
+io def probe_time :: unit -> Result<i64, Os.Error> = \() -> Time.mono ()
+io def probe_random :: unit -> Result<i64u, Os.Error> = \() -> Random.next_u64 ()
+io def probe_stdio :: unit -> unit = \() -> IO.puts "x"
 def probe_debug :: unit -> unit = \() -> Debug.print (ref "x")
-def probe_net :: Net.Address -> IO<Result<Net.TcpStream, Os.Error>> = \address -> Net.connect address Maybe.None
-def probe_net_read :: Net.TcpStream -> IO<Result<[ubyte], Os.Error>> = \stream -> Net.read stream 16 Maybe.None
+io def probe_net :: Net.Address -> Result<Net.TcpStream, Os.Error> = \address -> Net.connect address Maybe.None
+io def probe_net_read :: Net.TcpStream -> Result<[ubyte], Os.Error> = \stream -> Net.read stream 16 Maybe.None
 def probe_hash :: unit -> IO<HashMap<string, i64>> = \() -> HashMap.randomized ()
 def probe_gpu :: unit -> Result<Gpu.Device, Gpu.Error> = \() -> Gpu.request Gpu.CpuReference
-def probe_process :: unit -> IO<Result<Process.Output, Os.Error>> = \() -> Process.run "true" [] []
+io def probe_process :: unit -> Result<Process.Output, Os.Error> = \() -> Process.run "true" [] []
 def probe_pure_net :: string -> Maybe<Net.Address> = \text -> Net.parse_address (ref text)
 def probe_pure_path :: string -> string = \text -> Path.join (ref text) (ref text)
 def probe_ffi :: i32 -> i32 = \value -> c_abs value

@@ -400,7 +400,7 @@ try {
   const gd18Dir = join(root, "gd18");
   mkdirSync(gd18Dir, { recursive: true });
   const gd18Main = join(gd18Dir, "Main.tz");
-  const gd18Base = "def first :: ref ['a] -> i64 = \\values -> values.length\ndef size :: i64 -> i64 = \\n ->\n    n + 1\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (size 3)\n    0\n";
+  const gd18Base = "def first :: ref ['a] -> i64 = \\values -> values.length\ndef size :: i64 -> i64 = \\n ->\n    n + 1\ndef main :: unit -> i32 = \\() ->\n    IO.puts (size 3)\n    0\n";
   save(gd18Main, gd18Base);
   const gd18Watch = watch(["check", "gd18", "--no-kg"]);
   assert.equal((await gd18Watch.run(1)).exit, 0);

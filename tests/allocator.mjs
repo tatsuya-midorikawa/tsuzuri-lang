@@ -386,7 +386,7 @@ int main(void) {
       rejects(["build", project, "--emit", emit, "--allocator", "host", "--freestanding", "-o", join(work, `${name}.${extension}`)], message, 1);
     }
   };
-  freestanding("io", "IO { do! IO.puts 42 }\n", "--freestanding cannot use the standard IO");
+  freestanding("io", "IO { IO.puts 42 }\n", "--freestanding cannot use the standard IO");
   freestanding("parallel", "export def total :: i64 -> i64\nfn total count =\n    let results = Parallel.init 4 (\\index -> index * count)\n    Array.sum (ref results)\n", "--freestanding cannot use tzroutine");
   freestanding("debug", "export def traced :: i64 -> i64\nfn traced value = Debug.trace value\n", "--freestanding cannot use Debug output");
 
@@ -513,7 +513,7 @@ def check :: own i64 -> string = \\length ->
     str length + " " + str capacity + " " + str kept + " " + str (Vec.cap (ref trimmed)) + " " + str (wrong (ref trimmed))
 
 def main :: unit -> i32 = \\() ->
-${lengths.map((length) => `    do! IO.puts (check ${length})`).join("\n")}
+${lengths.map((length) => `    IO.puts (check ${length})`).join("\n")}
     0
 `);
   const countsDir = join(work, "large_counts");
@@ -540,7 +540,7 @@ def check :: own i64 -> string = \\length ->
     str length + " " + str kept + " " + events growing + " " + str moved + " " + events shrinking
 
 def main :: unit -> i32 = \\() ->
-${lengths.map((length) => `    do! IO.puts (check ${length})`).join("\n")}
+${lengths.map((length) => `    IO.puts (check ${length})`).join("\n")}
     0
 `);
   const expectedValues = lengths.map((length) => `${length} ${capacityOf(length)} 0 ${length} 0`).join("\n");
@@ -572,7 +572,7 @@ ${lengths.map((length) => `    do! IO.puts (check ${length})`).join("\n")}
     Vec.len (ref v)
 
 def main :: unit -> i32 = \\() ->
-    let! args_res = Env.args ()
+    let args_res = Env.args ()
     match args_res with
     | Result.Error _ -> 2
     | Result.Ok args ->
@@ -580,7 +580,7 @@ def main :: unit -> i32 = \\() ->
         let count: Maybe<i64> = Parse.parse (ref args[1])
         let mut total = 0
         for _ in 0 ..< Maybe.get cycles do total = total + grow (Maybe.get count)
-        do! IO.puts total
+        IO.puts total
         0
 `);
     for (const allocator of ["small", "system"]) {

@@ -91,16 +91,16 @@ function interactive(args) {
 }
 
 try {
-  writeFileSync(source, `let _unused = IO.puts "must not run"
-let _unread = IO.gets ()
-let _untried = IO.try_gets ()
-let _unreported = IO.try_eputs "must not run"
+  writeFileSync(source, `let _unused = IO { IO.puts "must not run" }
+let _unread = IO { return IO.gets () }
+let _untried = IO { return IO.try_gets () }
+let _unreported = IO { return IO.try_eputs "must not run" }
 IO {
-    do! IO.print "Name: "
-    let! line = IO.gets ()
-    do! IO.puts (Maybe.or "<eof>" line)
-    do! IO.eprint "no"
-    do! IO.eputs "te"
+    IO.print "Name: "
+    let line = IO.gets ()
+    IO.puts (Maybe.or "<eof>" line)
+    IO.eprint "no"
+    IO.eputs "te"
 }
 `);
   const input = "hello\0\u65e5\u672c\ud83d\ude00\r\n";
@@ -620,8 +620,8 @@ int main(void) {
       const hostHdr = join(gb95HostDir, "lib.h");
       const hostC = join(gb95HostDir, "host.c");
       const hostExe = join(gb95HostDir, "host");
-      writeFileSync(hostTz, `export def emit_b :: i32 -> i32 = \\x ->
-    do! IO.print "b"
+      writeFileSync(hostTz, `export io def emit_b :: i32 -> i32 = \\x ->
+    IO.print "b"
     x
 `);
       writeFileSync(hostC, `#include <stdio.h>
@@ -647,12 +647,12 @@ int main(void) {
   const concurrentGetsDir = mkdtempSync(join(tmpdir(), "tsuzuri-io-gd01-"));
   try {
     writeFileSync(join(concurrentGetsDir, "Main.tz"), `
-def worker :: ref i64 -> i64 -> (i64 * i64) = \\_shared _ ->
+io def worker :: ref i64 -> i64 -> (i64 * i64) = \\_shared _ ->
     let mut lines = 0
     let mut mixed = 0
     let mut more = true
     while more do
-        let! next = IO.gets ()
+        let next = IO.gets ()
         match next with
         | Maybe.None -> more = false
         | Maybe.Some line ->
@@ -665,13 +665,13 @@ def worker :: ref i64 -> i64 -> (i64 * i64) = \\_shared _ ->
 
 def main :: unit -> i32 = \\() ->
     let shared = 0
-    let counts = Routine.scope (ref shared) 4 worker
+    let counts = Routine.scope (ref shared) 4 (\\s i -> worker s i)
     let mut lines = 0
     let mut mixed = 0
     for (l, m) in counts do
         lines += l
         mixed += m
-    do! IO.puts $"{lines} lines, {mixed} mixed"
+    IO.puts $"{lines} lines, {mixed} mixed"
     0
 `);
     const concurrentGetsInput = Buffer.from(
@@ -689,8 +689,8 @@ def main :: unit -> i32 = \\() ->
 
   writeFileSync(source, `IO {
     for _index in [0, 1, 2, 3, 4, 5, 6, 7, 8] do {
-        let! line = IO.gets ()
-        do! IO.puts (Maybe.or "<eof>" line)
+        let line = IO.gets ()
+        IO.puts (Maybe.or "<eof>" line)
     }
 }
 `);
@@ -710,29 +710,29 @@ fn report result = match result with
     | Result.Error IO.ReadFailed -> "read-failed"
     | Result.Error IO.Unavailable -> "unavailable"
 IO {
-    let! input = IO.try_gets ()
-    do! IO.eputs (match input with
+    let input = IO.try_gets ()
+    IO.eputs (match input with
         | Result.Ok Maybe.None -> "eof"
         | Result.Ok (Maybe.Some text) -> "line:" + text
         | Result.Error IO.InvalidEncoding -> "encoding"
         | Result.Error IO.Unavailable -> "unavailable"
         | Result.Error _ -> "read-failed")
-    let! invalid = IO.try_print "\\uD800"
-    do! IO.eputs (report invalid)
-    let! output = IO.try_print "ok"
-    do! IO.eputs (report output)
-    let! invalid_line = IO.try_puts "\\uDC00"
-    do! IO.eputs (report invalid_line)
-    let! line = IO.try_puts "!"
-    do! IO.eputs (report line)
-    let! invalid_err = IO.try_eprint "\\uD800x"
-    do! IO.eputs (report invalid_err)
-    let! err = IO.try_eprint "err:"
-    do! IO.eputs (report err)
-    let! invalid_errln = IO.try_eputs "x\\uDFFF"
-    do! IO.eputs (report invalid_errln)
-    let! errln = IO.try_eputs "errln"
-    do! IO.eputs (report errln)
+    let invalid = IO.try_print "\\uD800"
+    IO.eputs (report invalid)
+    let output = IO.try_print "ok"
+    IO.eputs (report output)
+    let invalid_line = IO.try_puts "\\uDC00"
+    IO.eputs (report invalid_line)
+    let line = IO.try_puts "!"
+    IO.eputs (report line)
+    let invalid_err = IO.try_eprint "\\uD800x"
+    IO.eputs (report invalid_err)
+    let err = IO.try_eprint "err:"
+    IO.eputs (report err)
+    let invalid_errln = IO.try_eputs "x\\uDFFF"
+    IO.eputs (report invalid_errln)
+    let errln = IO.try_eputs "errln"
+    IO.eputs (report errln)
 }
 `);
   const reports = (read, stdout) => `${read}\nencoding\n${stdout}\nencoding\n${stdout}\nencoding\nerr:written\nencoding\nerrln\nwritten\n`;
@@ -762,22 +762,22 @@ IO {
       const closedIn = execute("sh", ["-c", 'exec "$1" <&-', "sh", executable]);
       assert.equal(closedIn.stderr, reports("unavailable", "written"));
 
-      writeFileSync(probeSource, `let! r1 = IO.try_eputs "x"
-let! r2 = IO.try_eprint ""
-do! IO.puts (match (r1, r2) with | (Result.Error IO.Unavailable, Result.Error IO.Unavailable) -> "unavailable" | _ -> "other")
+      writeFileSync(probeSource, `let r1 = IO.try_eputs "x"
+let r2 = IO.try_eprint ""
+IO.puts (match (r1, r2) with | (Result.Error IO.Unavailable, Result.Error IO.Unavailable) -> "unavailable" | _ -> "other")
 `);
       const errProbeExe = join(probeRoot, `err-probe${optimization}.bin`);
       execute(compiler, ["build", probeSource, optimization, "-o", errProbeExe]);
       assert.equal(execute("sh", ["-c", 'exec "$1" 2>&-', "sh", errProbeExe]).stdout, "unavailable\n");
 
-      writeFileSync(probeSource, `let! r = IO.try_print ""
-do! IO.eputs (match r with | Result.Error IO.Unavailable -> "unavailable" | _ -> "other")
+      writeFileSync(probeSource, `let r = IO.try_print ""
+IO.eputs (match r with | Result.Error IO.Unavailable -> "unavailable" | _ -> "other")
 `);
       const emptyOutExe = join(probeRoot, `empty-out${optimization}.bin`);
       execute(compiler, ["build", probeSource, optimization, "-o", emptyOutExe]);
       assert.equal(execute("sh", ["-c", 'exec "$1" >&-', "sh", emptyOutExe]).stderr, "unavailable\n");
 
-      writeFileSync(probeSource, 'IO {\n    do! IO.puts "x"\n    do! IO.eprint "after"\n}\n');
+      writeFileSync(probeSource, 'IO {\n    IO.puts "x"\n    IO.eprint "after"\n}\n');
       const trapClosedExe = join(probeRoot, `trap-closed${optimization}.bin`);
       execute(compiler, ["build", probeSource, optimization, "-o", trapClosedExe]);
       const trappedClosed = execute("sh", ["-c", 'exec "$1" >&-', "sh", trapClosedExe], {}, false);
@@ -804,12 +804,12 @@ do! IO.eputs (match r with | Result.Error IO.Unavailable -> "unavailable" | _ ->
 
         // Reproducer: >&- with File.open before IO.try_puts.
         const repro = writeAndCheck("repro", `def main :: unit -> i32 = \\() ->
-    let! opened = File.open "data.txt" File.Write
+    let opened = File.open "data.txt" File.Write
     let file = Result.get opened
-    let! logged = IO.try_puts "log: started"
-    let! _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
-    let! _ = File.close file
-    do! IO.eputs (match logged with
+    let logged = IO.try_puts "log: started"
+    let _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
+    let _ = File.close file
+    IO.eputs (match logged with
         | Result.Ok _ -> "logged"
         | Result.Error IO.Unavailable -> "no standard output"
         | Result.Error _ -> "failed")
@@ -833,10 +833,10 @@ do! IO.eputs (match r with | Result.Error IO.Unavailable -> "unavailable" | _ ->
         const row1Src = join(row1Dir, "Main.tz");
         const row1Exe = join(row1Dir, `app${optimization}.bin`);
         writeFileSync(row1Src, `def main :: unit -> i32 = \\() ->
-    let! opened = File.open "secret.txt" File.Read
+    let opened = File.open "secret.txt" File.Read
     let _file = Result.get opened
-    let! got = IO.try_gets ()
-    do! IO.eputs (match got with
+    let got = IO.try_gets ()
+    IO.eputs (match got with
         | Result.Ok _ -> "read"
         | Result.Error IO.Unavailable -> "unavailable"
         | Result.Error _ -> "failed")
@@ -847,12 +847,12 @@ do! IO.eputs (match r with | Result.Error IO.Unavailable -> "unavailable" | _ ->
 
         // Row 2: 2>&- with File.open before IO.try_eputs and Debug.print.
         const row2a = writeAndCheck("row2a", `def main :: unit -> i32 = \\() ->
-    let! opened = File.open "data.txt" File.Write
+    let opened = File.open "data.txt" File.Write
     let file = Result.get opened
-    let! logged = IO.try_eputs "warning"
-    let! _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
-    let! _ = File.close file
-    do! IO.puts (match logged with
+    let logged = IO.try_eputs "warning"
+    let _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
+    let _ = File.close file
+    IO.puts (match logged with
         | Result.Ok _ -> "logged"
         | Result.Error IO.Unavailable -> "unavailable"
         | Result.Error _ -> "failed")
@@ -862,12 +862,12 @@ do! IO.eputs (match r with | Result.Error IO.Unavailable -> "unavailable" | _ ->
         assert.equal(readFileSync(join(row2a.dir, "data.txt"), "utf8"), "DATA\n");
 
         const row2b = writeAndCheck("row2b", `def main :: unit -> i32 = \\() ->
-    let! opened = File.open "data.txt" File.Write
+    let opened = File.open "data.txt" File.Write
     let file = Result.get opened
     let msg = "debug"
     Debug.print (ref msg)
-    let! _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
-    let! _ = File.close file
+    let _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
+    let _ = File.close file
     0
 `, "2>&-", false);
         assert.notEqual(row2b.res.status, 0);
@@ -875,13 +875,13 @@ do! IO.eputs (match r with | Result.Error IO.Unavailable -> "unavailable" | _ ->
 
         // Row 3: >&- with File.open before File.write_slice (File.stdout ()).
         const row3 = writeAndCheck("row3", `def main :: unit -> i32 = \\() ->
-    let! opened = File.open "data.txt" File.Write
+    let opened = File.open "data.txt" File.Write
     let file = Result.get opened
     let msg = Utf8String.to_bytes u8"log: started\\n"
     let res = File.write_slice (File.stdout ()) (ref msg)
-    let! _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
-    let! _ = File.close file
-    do! IO.eputs (match res with
+    let _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
+    let _ = File.close file
+    IO.eputs (match res with
         | Result.Ok () -> "ok"
         | Result.Error e -> Os.message (ref e))
     0
@@ -891,11 +891,11 @@ do! IO.eputs (match r with | Result.Error IO.Unavailable -> "unavailable" | _ ->
 
         // Row 5: >&- with IO.try_puts before File.open and File.write without closing.
         const row5 = writeAndCheck("row5", `def main :: unit -> i32 = \\() ->
-    let! logged = IO.try_puts "log: started"
-    let! opened = File.open "data.txt" File.Write
+    let logged = IO.try_puts "log: started"
+    let opened = File.open "data.txt" File.Write
     let file = Result.get opened
-    let! _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
-    do! IO.eputs (match logged with
+    let _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
+    IO.eputs (match logged with
         | Result.Ok _ -> "logged"
         | Result.Error IO.Unavailable -> "no standard output"
         | Result.Error _ -> "failed")
@@ -915,15 +915,15 @@ def main :: unit -> i32 = \\() ->
     let one: [ubyte] = [65ubyte]
     let e_res = File.write_slice (File.stdout ()) (ref empty)
     let o_res = File.write_slice (File.stdout ()) (ref one)
-    let! f_res = File.flush (File.stdout ())
-    do! IO.eputs $"{fmt e_res}|{fmt o_res}|{fmt f_res}"
+    let f_res = File.flush (File.stdout ())
+    IO.eputs $"{fmt e_res}|{fmt o_res}|{fmt f_res}"
     0
 `, ">&-");
         assert.equal(stdChecks.res.stderr, "other (os error 9)|other (os error 9)|other (os error 9)\n");
 
         const stdinCheck = writeAndCheck("stdincheck", `def main :: unit -> i32 = \\() ->
-    let! r = File.read (File.stdin ()) 10
-    do! IO.eputs (match r with
+    let r = File.read (File.stdin ()) 10
+    IO.eputs (match r with
         | Result.Ok _ -> "ok"
         | Result.Error e -> Os.message (ref e))
     0
@@ -952,15 +952,15 @@ def main :: unit -> i32 = \\() ->
   }
 
   writeFileSync(source, `def announce :: i64 -> IO<i64>
-fn announce value = IO { do! IO.print value; return value + 1 }
+fn announce value = IO { IO.print value; return value + 1 }
 IO {
     let! first = IO.bind announce (IO.pure 2)
     let! second = IO.bind IO.pure (announce 3)
     let! third = IO.map (\\value -> value + 1) (IO.pure 3)
-    for number in [first, second, third] do do! IO.print number
+    for number in [first, second, third] do IO.print number
     let! left = IO.pure 5
     and! right = IO.pure 6
-    do! IO.puts (left + right)
+    IO.puts (left + right)
 }
 `);
   for (const optimization of ["-O0", "-O3"]) {
@@ -971,7 +971,7 @@ IO {
     assert.equal(result.instance.exports.tsuzuri_main(), 0);
     assert.equal(result.stdout, "2334411\n");
   }
-  writeFileSync(source, "IO { let! line = IO.gets (); do! IO.puts (Maybe.or \"\" line) }\n");
+  writeFileSync(source, "IO { let line = IO.gets (); IO.puts (Maybe.or \"\" line) }\n");
   const trapped = execute(compiler, ["run", source, "--json"], { input: Buffer.from([0xff, 10]) }, false);
   assert.equal(trapped.status, 1);
   assert.equal(JSON.parse(trapped.stderr.trim()).code, "E2005");
@@ -981,9 +981,9 @@ IO {
   // standard error.
   for (const [name, stdout, stderr] of [["print", "x", ""], ["puts", "x\n", ""], ["eprint", "", "x"], ["eputs", "", "x\n"]]) {
     writeFileSync(source, `IO {
-    do! IO.${name} "x"
-    do! IO.${name} "\\uD800"
-    do! IO.puts "unreachable"
+    IO.${name} "x"
+    IO.${name} "\\uD800"
+    IO.puts "unreachable"
 }
 `);
     for (const optimization of ["-O0", "-O3"]) {
@@ -1016,8 +1016,8 @@ IO {
   // to standard error after them does not run.
   for (const [name, stdout] of [["print", "x"], ["puts", "x\n"]]) {
     writeFileSync(source, `IO {
-    do! IO.${name} "x"
-    do! IO.eprint "after"
+    IO.${name} "x"
+    IO.eprint "after"
 }
 `);
     for (const optimization of ["-O0", "-O3"]) {
@@ -1218,43 +1218,47 @@ fn functions =
     Maybe.get (Gate.forwarded (Some 41))
 `);
   const implicitCases = [
-    ["read", `let! line = IO.gets ()
+    ["read", `let! line = IO { return IO.gets () }
 let! value = line
-do! IO.puts value
-do! IO.puts "done"
+IO.puts value
+IO.puts "done"
+return ()
 `, "hello\ndone\n", ""],
     ["result", `def gather :: IO<Result<Maybe<string>, IO.Error>>
 fn gather =
-    let! result = IO.try_gets ()
+    let! result = IO { return IO.try_gets () }
     let! option = result
     let! text = option
     return text
 let! result = gather()
-do! IO.puts (match result with
+IO.puts (match result with
     | Ok (Some text) -> text
     | Ok None -> "eof"
     | Error _ -> "failed")
+return ()
 `, "hello\n", "eof\n"],
     ["custom", `def gather :: IO<Gate.Value<Maybe<unit>>>
 fn gather =
-    let! line = IO.gets ()
+    let! line = IO { return IO.gets () }
     let source = if Maybe.is_none (ref line) then Gate.Stop "stopped" else Gate.Next line
     let! option = source
     let! text = option
-    do! IO.puts text
+    IO.puts text
     return ()
 let! result = gather()
-do! IO.puts (match result with | Gate.Stop message -> message | Gate.Next _ -> "done")
+IO.puts (match result with | Gate.Stop message -> message | Gate.Next _ -> "done")
+return ()
 `, "hello\ndone\n", "stopped\n"],
-    ["drop", `let! line = IO.gets ()
+    ["drop", `let! line = IO { return IO.gets () }
 let! text = line
 return new [text]
 `, "", ""],
-    ["functions", `let! line = IO.gets ()
+    ["functions", `let! line = IO { return IO.gets () }
 let! option = Helpers.echo (IO.pure line)
 let! text = option
-do! IO.puts text
-do! IO.puts (Helpers.functions())
+IO.puts text
+IO.puts (Helpers.functions())
+return ()
   `, "hello\n378\n", ""],
   ];
   for (const [name, text, successOutput, eofOutput] of implicitCases) {
@@ -1325,38 +1329,38 @@ do! IO.puts (Helpers.functions())
       "    let n_u128_max: i128u = 340282366920938463463374607431768211455i128u",
       "    let b_t: bool = is_pos 1",
       "    let b_f: bool = is_pos (-1)",
-      '    do! IO.print ""',
-      '    do! IO.print "ascii"',
-      '    do! IO.puts "こんにちは😀\\0end"',
-      '    do! IO.puts u8"utf8-こんにちは😀\\0!"',
-      '    do! IO.eprint "err-"',
-      '    do! IO.eputs "line"',
-      "    do! IO.print n_i8",
-      "    do! IO.puts n_u8",
-      "    do! IO.puts n_i16",
-      "    do! IO.puts n_u16",
-      "    do! IO.puts n_i32",
-      "    do! IO.puts n_u32",
-      "    do! IO.puts n_i64_min",
-      "    do! IO.puts n_i64_max",
-      "    do! IO.puts n_u64_max",
-      "    do! IO.puts n_i128_min",
-      "    do! IO.puts n_i128_max",
-      "    do! IO.puts n_u128_max",
-      "    do! IO.puts 0i64",
-      "    do! IO.puts (neg_call 99)",
-      "    do! (neg_call 7 |> IO.puts)",
-      "    do! IO.print b_t",
-      "    do! IO.puts b_f",
-      "    do! IO.puts true",
-      "    do! IO.puts false",
-      '    let! r1 = IO.try_print "tp"',
-      '    let! r2 = IO.try_puts "tl"',
-      '    let! r3 = IO.try_eprint "ep"',
-      '    let! r4 = IO.try_eputs "el"',
-      "    let! r5 = 123i64 |> IO.try_puts",
-      "    let! r6 = true |> IO.try_eputs",
-      "    do! IO.puts (tag_result r1 * 100000 + tag_result r2 * 10000 + tag_result r3 * 1000 + tag_result r4 * 100 + tag_result r5 * 10 + tag_result r6)",
+      '    IO.print ""',
+      '    IO.print "ascii"',
+      '    IO.puts "こんにちは😀\\0end"',
+      '    IO.puts u8"utf8-こんにちは😀\\0!"',
+      '    IO.eprint "err-"',
+      '    IO.eputs "line"',
+      "    IO.print n_i8",
+      "    IO.puts n_u8",
+      "    IO.puts n_i16",
+      "    IO.puts n_u16",
+      "    IO.puts n_i32",
+      "    IO.puts n_u32",
+      "    IO.puts n_i64_min",
+      "    IO.puts n_i64_max",
+      "    IO.puts n_u64_max",
+      "    IO.puts n_i128_min",
+      "    IO.puts n_i128_max",
+      "    IO.puts n_u128_max",
+      "    IO.puts 0i64",
+      "    IO.puts (neg_call 99)",
+      "    (neg_call 7 |> IO.puts)",
+      "    IO.print b_t",
+      "    IO.puts b_f",
+      "    IO.puts true",
+      "    IO.puts false",
+      '    let r1 = IO.try_print "tp"',
+      '    let r2 = IO.try_puts "tl"',
+      '    let r3 = IO.try_eprint "ep"',
+      '    let r4 = IO.try_eputs "el"',
+      "    let r5 = 123i64 |> IO.try_puts",
+      "    let r6 = true |> IO.try_eputs",
+      "    IO.puts (tag_result r1 * 100000 + tag_result r2 * 10000 + tag_result r3 * 1000 + tag_result r4 * 100 + tag_result r5 * 10 + tag_result r6)",
     ];
     const helpers = [
       reportResult,
@@ -1364,10 +1368,14 @@ do! IO.puts (Helpers.functions())
       "def neg_call :: i64 -> i64 = \\n -> -n",
     ].join("\n");
     const generalBodyLines = directBodyLines.flatMap((line, idx) => {
-      const doMatch = /^    do! (.+)$/.exec(line);
-      if (doMatch) return [`    let _a${idx} = ${doMatch[1]}`, `    do! _a${idx}`];
-      const letBangMatch = /^    let! (\w+) = (.+)$/.exec(line);
-      if (letBangMatch) return [`    let _a${idx} = ${letBangMatch[2]}`, `    let! ${letBangMatch[1]} = _a${idx}`];
+      const pipeTry = /^    let (\w+) = (.+) \|> (IO\.\w+)$/.exec(line);
+      if (pipeTry) return [`    let _f${idx} = ${pipeTry[3]}`, `    let ${pipeTry[1]} = _f${idx} (${pipeTry[2]})`];
+      const pipeDo = /^    \((.+) \|> (IO\.\w+)\)$/.exec(line);
+      if (pipeDo) return [`    let _f${idx} = ${pipeDo[2]}`, `    _f${idx} (${pipeDo[1]})`];
+      const letIo = /^    let (\w+) = (IO\.\w+) (.+)$/.exec(line);
+      if (letIo) return [`    let _f${idx} = ${letIo[2]}`, `    let ${letIo[1]} = _f${idx} (${letIo[3]})`];
+      const callIo = /^    (IO\.\w+) (.+)$/.exec(line);
+      if (callIo) return [`    let _f${idx} = ${callIo[1]}`, `    _f${idx} (${callIo[2]})`];
       return [line];
     });
     const directMainSrc = `${helpers}\ndef main :: own unit -> i32 = \\() ->\n${directBodyLines.join("\n")}\n    0\n`;
@@ -1384,9 +1392,9 @@ do! IO.puts (Helpers.functions())
     const gmStart = generalMainIrText.indexOf("define internal fastcc i32 @tz.fn.Main.main(");
     const gmEnd = generalMainIrText.indexOf("\n}\n", gmStart);
     const gmBody = generalMainIrText.slice(gmStart, gmEnd);
-    assert.ok(!generalMainIrText.includes("@tz.io.write_integer."), "general-path oracle must not emit @tz.io.write_integer.*");
+    assert.ok(!gmBody.includes("@tz.io.write_integer."), "general-path oracle Main.main must not emit @tz.io.write_integer.*");
     assert.ok(!gmBody.includes("@tsuzuri_io_write("), "general-path oracle Main.main must not call @tsuzuri_io_write directly");
-    assert.ok(gmBody.includes("@tz.fn.IO.run") && gmBody.includes("@tz.fn.IO.puts"), "general-path oracle Main.main must call IO.puts and IO.run");
+    assert.ok(gmBody.includes("@tz.fn.IO.puts"), "general-path oracle Main.main must call IO.puts");
 
     const generalRefExe = join(directDir, `general-ref${exeSuffix}`);
     execute(compiler, ["build", generalMainFile, "-O3", "-o", generalRefExe]);
@@ -1417,8 +1425,8 @@ do! IO.puts (Helpers.functions())
     }
 
     // Lone surrogate in direct position falls back to the general path: `try_puts` gives InvalidEncoding and `puts` traps.
-    const surrogateTryFile = writeMain("surrogate-try", `${reportResult}\ndef main :: own unit -> i32 = \\() ->\n    let! r = IO.try_puts "\\uD800"\n    do! IO.puts (tag_result r)\n    0\n`);
-    const surrogateTrapFile = writeMain("surrogate-trap", 'def main :: own unit -> i32 = \\() ->\n    do! IO.puts "before"\n    do! IO.puts "\\uD800"\n    do! IO.puts "after"\n    0\n');
+    const surrogateTryFile = writeMain("surrogate-try", `${reportResult}\ndef main :: own unit -> i32 = \\() ->\n    let r = IO.try_puts "\\uD800"\n    IO.puts (tag_result r)\n    0\n`);
+    const surrogateTrapFile = writeMain("surrogate-trap", 'def main :: own unit -> i32 = \\() ->\n    IO.puts "before"\n    IO.puts "\\uD800"\n    IO.puts "after"\n    0\n');
     for (const opt of ["-O0", "-O3"]) {
       const tryExe = join(directDir, `surrogate-try${opt}${exeSuffix}`);
       execute(compiler, ["build", surrogateTryFile, opt, "-o", tryExe]);
@@ -1434,7 +1442,7 @@ do! IO.puts (Helpers.functions())
     }
 
     // Call form and pipeline form emit the same direct helper call and identical output.
-    const callPipeFile = writeMain("call-pipe", "def main :: own unit -> i32 = \\() ->\n    let n = 42i64\n    do! IO.puts n\n    do! (n |> IO.puts)\n    let! r = n |> IO.try_puts\n    do! IO.puts (if Result.is_ok (ref r) then 1i64 else 0i64)\n    0\n");
+    const callPipeFile = writeMain("call-pipe", "def main :: own unit -> i32 = \\() ->\n    let n = 42i64\n    IO.puts n\n    (n |> IO.puts)\n    let r = n |> IO.try_puts\n    IO.puts (if Result.is_ok (ref r) then 1i64 else 0i64)\n    0\n");
     const callPipeIr = join(directDir, "call-pipe.ll");
     execute(compiler, ["build", callPipeFile, "-O0", "--emit", "llvm", "-o", callPipeIr]);
     const callPipeIrText = readFileSync(callPipeIr, "utf8");
@@ -1445,8 +1453,8 @@ do! IO.puts (Helpers.functions())
     assert.ok(!cpMainBody.includes("@tz.fn.IO.puts") && !cpMainBody.includes("@tz.fn.IO.run"), "Main.main skips IO.puts/IO.run");
 
     // Failure parity: read-only / closed stdout, `--trap-info` 1-line report, and WASM host writeFailure/writeUnavailable.
-    const failDirectFile = writeMain("fail-direct", 'def main :: own unit -> i32 = \\() ->\n    do! IO.puts 5050\n    do! IO.eprint "after"\n    0\n');
-    const failGeneralFile = writeMain("fail-general", 'def main :: own unit -> i32 = \\() ->\n    let a = IO.puts 5050\n    do! a\n    do! IO.eprint "after"\n    0\n');
+    const failDirectFile = writeMain("fail-direct", 'def main :: own unit -> i32 = \\() ->\n    IO.puts 5050\n    IO.eprint "after"\n    0\n');
+    const failGeneralFile = writeMain("fail-general", 'def main :: own unit -> i32 = \\() ->\n    let a = IO { IO.puts 5050 }\n    do! a\n    IO.eprint "after"\n    0\n');
     for (const opt of ["-O0", "-O3"]) {
       const dExe = join(directDir, `fail-direct${opt}${exeSuffix}`);
       const gExe = join(directDir, `fail-general${opt}${exeSuffix}`);
@@ -1458,8 +1466,8 @@ do! IO.puts (Helpers.functions())
         const gRes = execute(gExe, [], { stdio: ["pipe", ro, "pipe"] }, false);
         assert.notEqual(dRes.status, 0, `direct read-only stdout traps ${opt}`);
         assert.equal(dRes.status, gRes.status, `read-only stdout exit status parity ${opt}`);
-        assert.equal(dRes.stderr.trim(), `trap: non-exhaustive match at ${failDirectFile}:2:9`, `direct trap line ${opt}`);
-        assert.equal(gRes.stderr.trim(), `trap: non-exhaustive match at ${failGeneralFile}:3:9`, `general trap line ${opt}`);
+        assert.equal(dRes.stderr.trim(), `trap: non-exhaustive match at ${failDirectFile}:2:5`, `direct trap line ${opt}`);
+        assert.equal(gRes.stderr.trim(), `trap: non-exhaustive match at ${failGeneralFile}:2:18`, `general trap line ${opt}`);
       } finally {
         closeSync(ro);
       }
@@ -1468,8 +1476,8 @@ do! IO.puts (Helpers.functions())
         const gClosed = execute("sh", ["-c", 'exec "$1" >&-', "sh", gExe], {}, false);
         assert.notEqual(dClosed.status, 0, `direct closed stdout traps ${opt}`);
         assert.equal(dClosed.status, gClosed.status, `closed stdout exit status parity ${opt}`);
-        assert.equal(dClosed.stderr.trim(), `trap: non-exhaustive match at ${failDirectFile}:2:9`, `direct closed trap line ${opt}`);
-        assert.equal(gClosed.stderr.trim(), `trap: non-exhaustive match at ${failGeneralFile}:3:9`, `general closed trap line ${opt}`);
+        assert.equal(dClosed.stderr.trim(), `trap: non-exhaustive match at ${failDirectFile}:2:5`, `direct closed trap line ${opt}`);
+        assert.equal(gClosed.stderr.trim(), `trap: non-exhaustive match at ${failGeneralFile}:2:18`, `general closed trap line ${opt}`);
       }
       const dWasm = join(directDir, `fail-direct${opt}.wasm`);
       execute(compiler, ["build", failDirectFile, "--target", "wasm32", opt, "-o", dWasm]);
@@ -1482,7 +1490,7 @@ do! IO.puts (Helpers.functions())
     }
 
     // Direct `try_print ""` still calls `tsuzuri_io_write` and reports Unavailable / WriteFailed.
-    const tryFailFile = writeMain("try-fail", `${reportResult}\ndef main :: own unit -> i32 = \\() ->\n    let! r0 = IO.try_print ""\n    let! r1 = IO.try_puts 5050\n    let! r2 = IO.try_puts true\n    do! IO.eputs (tag_result r0 * 100 + tag_result r1 * 10 + tag_result r2)\n    0\n`);
+    const tryFailFile = writeMain("try-fail", `${reportResult}\ndef main :: own unit -> i32 = \\() ->\n    let r0 = IO.try_print ""\n    let r1 = IO.try_puts 5050\n    let r2 = IO.try_puts true\n    IO.eputs (tag_result r0 * 100 + tag_result r1 * 10 + tag_result r2)\n    0\n`);
     for (const opt of ["-O0", "-O3"]) {
       const wasm = join(directDir, `try-fail${opt}.wasm`);
       execute(compiler, ["build", tryFailFile, "--target", "wasm32", opt, "-o", wasm]);
@@ -1507,17 +1515,17 @@ do! IO.puts (Helpers.functions())
     }
 
     // WASI: `--wasm-host wasi` strips `tsuzuri_io` import and produces the same output via Node WASI.
-    const wasiDirectFile = writeMain("wasi-direct", 'def main :: own unit -> i32 = \\() ->\n    do! IO.print ""\n    do! IO.puts "wasi-こんにちは"\n    do! IO.puts (-9223372036854775808i64)\n    do! IO.puts true\n    0\n');
-    const wasiGeneralFile = writeMain("wasi-general", 'def main :: own unit -> i32 = \\() ->\n    let a0 = IO.print ""\n    do! a0\n    let a1 = IO.puts "wasi-こんにちは"\n    do! a1\n    let a2 = IO.puts (-9223372036854775808i64)\n    do! a2\n    let a3 = IO.puts true\n    do! a3\n    0\n');
+    const wasiDirectFile = writeMain("wasi-direct", 'def main :: own unit -> i32 = \\() ->\n    IO.print ""\n    IO.puts "wasi-こんにちは"\n    IO.puts (-9223372036854775808i64)\n    IO.puts true\n    0\n');
+    const wasiGeneralFile = writeMain("wasi-general", 'def main :: own unit -> i32 = \\() ->\n    let a0 = IO { IO.print "" }\n    do! a0\n    let a1 = IO { IO.puts "wasi-こんにちは" }\n    do! a1\n    let a2 = IO { IO.puts (-9223372036854775808i64) }\n    do! a2\n    let a3 = IO { IO.puts true }\n    do! a3\n    0\n');
     const wasiGeneralIr = join(directDir, "wasi-general.ll");
     execute(compiler, ["build", wasiGeneralFile, "--target", "wasm32", "-O0", "--emit", "llvm", "-o", wasiGeneralIr]);
     const wasiGeneralIrText = readFileSync(wasiGeneralIr, "utf8");
     const wgStart = wasiGeneralIrText.indexOf("define internal fastcc i32 @tz.fn.Main.main(");
     const wgEnd = wasiGeneralIrText.indexOf("\n}\n", wgStart);
     const wgBody = wasiGeneralIrText.slice(wgStart, wgEnd);
-    assert.ok(!wasiGeneralIrText.includes("@tz.io.write_integer."), "WASI general-path oracle must not emit @tz.io.write_integer.*");
+    assert.ok(!wgBody.includes("@tz.io.write_integer."), "WASI general-path oracle Main.main must not emit @tz.io.write_integer.*");
     assert.ok(!wgBody.includes("@tsuzuri_io_write("), "WASI general-path oracle Main.main must not call @tsuzuri_io_write directly");
-    assert.ok(wgBody.includes("@tz.fn.IO.run") && wgBody.includes("@tz.fn.IO.puts"), "WASI general-path oracle Main.main must call IO.puts and IO.run");
+    assert.ok(wgBody.includes("@tz.fn.IO.run"), "WASI general-path oracle Main.main must call IO.run");
     const wasiGeneral = join(directDir, "wasi-general.wasm");
     execute(compiler, ["build", wasiGeneralFile, "--target", "wasm32", "--wasm-host", "wasi", "-O3", "-o", wasiGeneral]);
     const wasiExpected = execute(process.execPath, [wasiHost, wasiGeneral, ".", directDir]).stdout;
@@ -1531,8 +1539,8 @@ do! IO.puts (Helpers.functions())
     }
 
     // Structure: direct-only native `-O3` omits UTF-8 conversion and heap-small; wasm32 is smaller than general path.
-    const slimDirectFile = writeMain("slim-direct", 'def main :: own unit -> i32 = \\() ->\n    do! IO.puts "hello"\n    do! IO.puts 5050i64\n    do! IO.puts true\n    0\n');
-    const slimGeneralFile = writeMain("slim-general", 'def main :: own unit -> i32 = \\() ->\n    let a = IO.puts "hello"\n    let b = IO.puts 5050i64\n    let c = IO.puts true\n    do! a\n    do! b\n    do! c\n    0\n');
+    const slimDirectFile = writeMain("slim-direct", 'def main :: own unit -> i32 = \\() ->\n    IO.puts "hello"\n    IO.puts 5050i64\n    IO.puts true\n    0\n');
+    const slimGeneralFile = writeMain("slim-general", 'def main :: own unit -> i32 = \\() ->\n    let a = IO { IO.puts "hello" }\n    do! a\n    let b = IO { IO.puts 5050i64 }\n    do! b\n    let c = IO { IO.puts true }\n    do! c\n    0\n');
     if (!isWin) {
       const slimExe = join(directDir, "slim-direct.bin");
       execute(compiler, ["build", slimDirectFile, "-O3", "-o", slimExe]);
@@ -1547,13 +1555,15 @@ do! IO.puts (Helpers.functions())
     const slimGeneralWasm = join(directDir, "slim-general.wasm");
     execute(compiler, ["build", slimDirectFile, "--target", "wasm32", "-O3", "-o", slimDirectWasm]);
     execute(compiler, ["build", slimGeneralFile, "--target", "wasm32", "-O3", "-o", slimGeneralWasm]);
-    assert.ok(statSync(slimDirectWasm).size < statSync(slimGeneralWasm).size,
-      `direct wasm32 (${statSync(slimDirectWasm).size} B) < general wasm32 (${statSync(slimGeneralWasm).size} B)`);
+    assert.ok(
+      statSync(slimDirectWasm).size <= statSync(slimGeneralWasm).size && statSync(slimDirectWasm).size <= 512,
+      `direct wasm32 (${statSync(slimDirectWasm).size} B) <= general wasm32 (${statSync(slimGeneralWasm).size} B)`
+    );
 
     // Determinism across repeated runs and parallel emit (>= 64 functions, TSUZURI_THREADS=1 vs 8).
     const parallelLines = [];
     for (let i = 0; i < 68; i += 1) {
-      parallelLines.push(`def emit_${i} :: i64 -> unit = \\x ->\n    do! IO.puts "f${i}"\n    do! IO.puts (x + ${i}i64)\n    do! IO.print (x > ${i}i64)\n    ()`);
+      parallelLines.push(`io def emit_${i} :: i64 -> unit = \\x ->\n    IO.puts "f${i}"\n    IO.puts (x + ${i}i64)\n    IO.print (x > ${i}i64)\n    ()`);
     }
     parallelLines.push("def main :: own unit -> i32 = \\() ->");
     for (let i = 0; i < 68; i += 1) parallelLines.push(`    let _ = emit_${i} 1i64`);
@@ -1611,9 +1621,9 @@ do! IO.puts (Helpers.functions())
 
     const writeOnlyProg = writeCase("write-only", `
 def main :: unit -> i32 = \\() ->
-    let! r = IO.try_puts "hello"
-    do! IO.puts 5050i64
-    do! IO.eputs "err"
+    let r = IO.try_puts "hello"
+    IO.puts 5050i64
+    IO.eputs "err"
     match r with
     | Result.Ok () -> 7
     | Result.Error _ -> 11
@@ -1621,37 +1631,37 @@ def main :: unit -> i32 = \\() ->
     const dynamicProg = writeCase("dynamic-write", `
 def main :: unit -> i32 = \\() ->
     let n = 42
-    do! IO.puts $"n = {n}"
+    IO.puts $"n = {n}"
     0
 `);
     const argsProg = writeCase("write-args", `
 def main :: own [string] -> i32 = \\args ->
-    do! IO.puts args.length
+    IO.puts args.length
     args.length as i32
 `);
     const jspiProg = writeCase("write-jspi", `
 def main :: unit -> i32 = \\() ->
     tzroutine { () }
-    do! IO.puts 5050i64
+    IO.puts 5050i64
     0
 `);
     const readProg = writeCase("read-line", `
 def main :: unit -> i32 = \\() ->
-    let! line = IO.gets ()
-    do! IO.puts line
+    let line = IO.gets ()
+    IO.puts line
     0
 `);
     const hostAbiProg = writeCase("host-abi", `
 export def echo :: string -> i64 = \\s -> s.length
 def main :: unit -> i32 = \\() ->
-    do! IO.puts "ok"
+    IO.puts "ok"
     0
 `);
     const netProg = writeCase("net-write", `
 def main :: unit -> i32 = \\() ->
     let address = Maybe.get (Net.parse_ip 80 (ref "127.0.0.1"))
-    let! _ = Net.connect address Maybe.None
-    do! IO.puts "ok"
+    let _ = Net.connect address Maybe.None
+    IO.puts "ok"
     0
 `);
 

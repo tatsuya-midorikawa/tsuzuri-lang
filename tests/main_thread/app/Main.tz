@@ -20,10 +20,21 @@ extern "dispatch_get_global_queue" def global_queue :: i64 -> i64u -> i64
 @trusted
 extern "dispatch_async_f" def dispatch_async_f :: i64 -> i64 -> (i64 -> unit) -> unit
 
+@trusted
+@count(1, none)
+extern "puts" def c_puts :: ref [ubyte] -> i32
+
+@trusted
+extern "fflush" def c_fflush :: i64 -> i32
+
 record Guard { name: string }
 
 def say :: string -> unit = \text ->
-    do! IO.puts $"{text}"
+    let mut bytes = Vec.of_array (Utf8String.to_bytes (Utf8String.of_str (ref text)))
+    Vec.push_mut 0ubyte (ref mut bytes)
+    let buf = Vec.to_array bytes
+    let _ = c_puts (ref buf)
+    let _ = c_fflush 0
     ()
 
 instance Drop<Guard> {
@@ -33,8 +44,7 @@ instance Drop<Guard> {
 def stop :: unit -> unit = \() -> cf_run_loop_stop (cf_run_loop_get_main ())
 
 def report :: string -> unit = \label ->
-    do! IO.puts $"{label}: {MainThread.is_current ()}"
-    ()
+    say $"{label}: {MainThread.is_current ()}"
 
 // The example of the reference: a tzroutine hands work back to the main thread.
 def runloop :: unit -> i32 = \() ->

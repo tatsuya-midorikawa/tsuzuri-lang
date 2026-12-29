@@ -2,7 +2,7 @@
 
 private def now_ns :: own unit -> IO<i64> = \_unit ->
     IO {
-        let! stamp = Time.mono ()
+        let stamp = Time.mono ()
         return (match stamp with
             | Result.Ok ns -> ns
             | Result.Error _ -> 0)
@@ -10,7 +10,7 @@ private def now_ns :: own unit -> IO<i64> = \_unit ->
 
 private def must_read :: ref string -> IO<[ubyte]> = \path ->
     IO {
-        let! res = File.read_all (path + "")
+        let res = File.read_all (path + "")
         return (match res with
             | Result.Ok bytes -> bytes
             | Result.Error _ ->
@@ -20,7 +20,7 @@ private def must_read :: ref string -> IO<[ubyte]> = \path ->
 
 private def must_write :: ref string -> own [ubyte] -> IO<unit> = \path bytes ->
     IO {
-        let! res = File.write_all (path + "") bytes
+        let res = File.write_all (path + "") bytes
         return (match res with
             | Result.Ok () -> ()
             | Result.Error _ -> assert false)
@@ -80,7 +80,7 @@ private def run_check_bundle :: ref [ubyte] -> [ubyte] = \buf ->
     Utf8String.to_bytes (Utf8String.of_str (ref full))
 
 def main :: unit -> i32 = \() ->
-    let! args_res = Env.args ()
+    let args_res = Env.args ()
     let args = match args_res with
         | Result.Ok a -> a
         | Result.Error _ -> return 2
@@ -162,7 +162,7 @@ def main :: unit -> i32 = \() ->
         let s_build = format_ms_array (ref t_build)
         let s_sssp = format_ms_array (ref t_sssp)
         let s_bidir = format_ms_array (ref t_bidir)
-        do! IO.puts ($"{{\"raw_bytes\":{csv.length},\"num_nodes\":{g.num_nodes},\"num_edges\":{g.num_edges},\"build_checksum\":{build_csum},\"sssp_visited\":{sssp_vis},\"sssp_checksum\":{sssp_csum},\"bidir_reachable\":{bidir_reach},\"bidir_checksum\":{bidir_csum},\"build_ms\":{s_build},\"sssp_ms\":{s_sssp},\"bidir_ms\":{s_bidir}}}")
+        IO.puts ($"{{\"raw_bytes\":{csv.length},\"num_nodes\":{g.num_nodes},\"num_edges\":{g.num_edges},\"build_checksum\":{build_csum},\"sssp_visited\":{sssp_vis},\"sssp_checksum\":{sssp_csum},\"bidir_reachable\":{bidir_reach},\"bidir_checksum\":{bidir_csum},\"build_ms\":{s_build},\"sssp_ms\":{s_sssp},\"bidir_ms\":{s_bidir}}}")
         return 0
 
     2

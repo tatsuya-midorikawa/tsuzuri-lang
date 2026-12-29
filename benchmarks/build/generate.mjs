@@ -250,10 +250,10 @@ ${range(modules).map((index) => `    sum = sum + Module${index}.run seed`).join(
     sum
 
 def main :: unit -> i32 = \\() ->
-    let! line = IO.gets ()
+    let line = IO.gets ()
     let text = Maybe.or "" line
     let seed = String.len text as i64u
-    do! IO.puts (str (total seed))
+    IO.puts (str (total seed))
     0
 `;
   if (language === "c" || language === "cpp") return `#include <inttypes.h>

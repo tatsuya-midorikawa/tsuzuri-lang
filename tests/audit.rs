@@ -46,7 +46,7 @@ fn d4(root: &Path) -> PathBuf {
     write(
         root,
         "app/Main.tz",
-        "def main :: unit -> i32 = \\() ->\n    let! _text = Fscache::Cache.load \"notes.txt\"\n    do! IO.puts \"loaded\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let _text = Fscache::Cache.load \"notes.txt\"\n    IO.puts \"loaded\"\n    0\n",
     );
     write(
         root,
@@ -56,7 +56,7 @@ fn d4(root: &Path) -> PathBuf {
     write(
         root,
         "fscache/Cache.tz",
-        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.reads path\n\ndef stamp :: unit -> IO<Result<i64, Os.Error>> = \\() -> Time.mono ()\n",
+        "io def load :: string -> Result<string, Os.Error> = \\path -> File.reads path\n\nio def stamp :: unit -> Result<i64, Os.Error> = \\() -> Time.mono ()\n",
     );
     root.join("app")
 }
@@ -81,12 +81,12 @@ fn audit_text_matches_the_examples() {
     let io = audit(&["examples/io"], repository);
     assert_eq!(
         stdout(&io),
-        "audit: io\npolicy: none\npackages: 1\n\npackage io (root)\n  allowed: all\n  used: stdio\n    stdio: 3 sites\n      Main.tz:2:9  IO.print\n      Main.tz:3:17  IO.gets\n      Main.tz:5:9  IO.puts\n  denied: none\n  externs: none\n\nsummary: used=stdio denied=0 untrusted_externs=0\n"
+        "audit: io\npolicy: none\npackages: 1\n\npackage io (root)\n  allowed: all\n  used: stdio\n    stdio: 3 sites\n      Main.tz:2:5  IO.print\n      Main.tz:3:16  IO.gets\n      Main.tz:5:5  IO.puts\n  denied: none\n  externs: none\n\nsummary: used=stdio denied=0 untrusted_externs=0\n"
     );
     let hello = audit(&["examples/hello"], repository);
     assert_eq!(
         stdout(&hello),
-        "audit: hello\npolicy: none\npackages: 1\n\npackage hello (root)\n  allowed: all\n  used: stdio\n    stdio: 1 site\n      Main.tz:11:9  IO.puts\n  denied: none\n  externs: none\n\nsummary: used=stdio denied=0 untrusted_externs=0\n"
+        "audit: hello\npolicy: none\npackages: 1\n\npackage hello (root)\n  allowed: all\n  used: stdio\n    stdio: 1 site\n      Main.tz:11:5  IO.puts\n  denied: none\n  externs: none\n\nsummary: used=stdio denied=0 untrusted_externs=0\n"
     );
     let tasks = audit(&["examples/tzroutines"], repository);
     assert_eq!(
@@ -101,13 +101,13 @@ fn audit_text_matches_the_examples() {
     assert_eq!(
         stdout(&app),
         "audit: app 0.1.0\npolicy: enforced\npackages: 2\n\n\
-         package app 0.1.0 (root)\n  allowed: fs stdio\n  used: stdio\n    stdio: 1 site\n      Main.tz:3:9  IO.puts\n  denied: none\n  unused: fs\n  externs: none\n\n\
-         package fscache 0.2.0 (dependency)\n  allowed: fs\n  granted: app: fs\n  used: fs time\n    fs: 1 site\n      Cache.tz:1:67  File.reads\n    time: 1 site\n      Cache.tz:3:57  Time.mono\n  denied: time\n  unused: none\n  externs: none\n\n\
+         package app 0.1.0 (root)\n  allowed: fs stdio\n  used: stdio\n    stdio: 1 site\n      Main.tz:3:5  IO.puts\n  denied: none\n  unused: fs\n  externs: none\n\n\
+         package fscache 0.2.0 (dependency)\n  allowed: fs\n  granted: app: fs\n  used: fs time\n    fs: 1 site\n      Cache.tz:1:62  File.reads\n    time: 1 site\n      Cache.tz:3:56  Time.mono\n  denied: time\n  unused: none\n  externs: none\n\n\
          summary: used=fs,stdio,time denied=1 untrusted_externs=0\n"
     );
     let stderr = String::from_utf8_lossy(&app.stderr);
     assert!(
-        stderr.contains(&format!("{}:3:57: error[E1036]: package 'fscache' may not use capability 'time' ('Time.mono'); the root [capabilities] allow does not list \"time\"", native("fscache/Cache.tz"))),
+        stderr.contains(&format!("{}:3:56: error[E1036]: package 'fscache' may not use capability 'time' ('Time.mono'); the root [capabilities] allow does not list \"time\"", native("fscache/Cache.tz"))),
         "{stderr}"
     );
     d5(&root, "");
@@ -148,7 +148,7 @@ fn audit_json_matches_the_examples() {
         stdout(&io),
         format!(
             "{{\"type\":\"audit\",\"schema\":\"tz-audit/1\",\"root\":\"io\",\"policy\":\"none\",\"packages\":1}}\n\
-             {{\"type\":\"package\",\"name\":\"io\",\"version\":null,\"root\":true,\"allowed\":[\"env\",\"ffi\",\"fs\",\"gpu\",\"net\",\"process\",\"random\",\"stdio\",\"time\"],\"granted\":[],\"used\":[{{\"capability\":\"stdio\",\"count\":3,\"sites\":[{{\"path\":\"Main.tz\",\"line\":2,\"column\":9,\"callee\":\"IO.print\",\"function\":\"Main.main\",\"scope\":\"program\"}},{{\"path\":\"Main.tz\",\"line\":3,\"column\":17,\"callee\":\"IO.gets\",\"function\":\"Main.main\",\"scope\":\"program\"}},{{\"path\":\"Main.tz\",\"line\":5,\"column\":9,\"callee\":\"IO.puts\",\"function\":\"Main.main\",\"scope\":\"program\"}}]}}],\"denied\":[],\"unused\":[],{NO_EFFECTS}}}\n\
+             {{\"type\":\"package\",\"name\":\"io\",\"version\":null,\"root\":true,\"allowed\":[\"env\",\"ffi\",\"fs\",\"gpu\",\"net\",\"process\",\"random\",\"stdio\",\"time\"],\"granted\":[],\"used\":[{{\"capability\":\"stdio\",\"count\":3,\"sites\":[{{\"path\":\"Main.tz\",\"line\":2,\"column\":5,\"callee\":\"IO.print\",\"function\":\"Main.main\",\"scope\":\"program\"}},{{\"path\":\"Main.tz\",\"line\":3,\"column\":16,\"callee\":\"IO.gets\",\"function\":\"Main.main\",\"scope\":\"program\"}},{{\"path\":\"Main.tz\",\"line\":5,\"column\":5,\"callee\":\"IO.puts\",\"function\":\"Main.main\",\"scope\":\"program\"}}]}}],\"denied\":[],\"unused\":[],{NO_EFFECTS}}}\n\
              {{\"type\":\"summary\",\"packages\":1,\"used\":[\"stdio\"],\"denied\":0,\"untrusted_externs\":0,\"exit\":0}}\n"
         )
     );
@@ -175,12 +175,12 @@ fn audit_json_matches_the_examples() {
     assert_eq!(
         lines[1],
         format!(
-            "{{\"type\":\"package\",\"name\":\"app\",\"version\":\"0.1.0\",\"root\":true,\"allowed\":[\"fs\",\"stdio\"],\"granted\":[],\"used\":[{{\"capability\":\"stdio\",\"count\":1,\"sites\":[{{\"path\":\"Main.tz\",\"line\":3,\"column\":9,\"callee\":\"IO.puts\",\"function\":\"Main.main\",\"scope\":\"program\"}}]}}],\"denied\":[],\"unused\":[\"fs\"],{NO_EFFECTS}}}"
+            "{{\"type\":\"package\",\"name\":\"app\",\"version\":\"0.1.0\",\"root\":true,\"allowed\":[\"fs\",\"stdio\"],\"granted\":[],\"used\":[{{\"capability\":\"stdio\",\"count\":1,\"sites\":[{{\"path\":\"Main.tz\",\"line\":3,\"column\":5,\"callee\":\"IO.puts\",\"function\":\"Main.main\",\"scope\":\"program\"}}]}}],\"denied\":[],\"unused\":[\"fs\"],{NO_EFFECTS}}}"
         )
     );
     assert_eq!(
         lines[2],
-        "{\"type\":\"package\",\"name\":\"fscache\",\"version\":\"0.2.0\",\"root\":false,\"allowed\":[\"fs\"],\"granted\":[{\"by\":\"app\",\"capabilities\":[\"fs\"]}],\"used\":[{\"capability\":\"fs\",\"count\":1,\"sites\":[{\"path\":\"Cache.tz\",\"line\":1,\"column\":67,\"callee\":\"File.reads\",\"function\":\"Fscache.Cache.load\",\"scope\":\"program\"}]},{\"capability\":\"time\",\"count\":1,\"sites\":[{\"path\":\"Cache.tz\",\"line\":3,\"column\":57,\"callee\":\"Time.mono\",\"function\":\"Fscache.Cache.stamp\",\"scope\":\"program\"}]}],\"denied\":[\"time\"],\"unused\":[],\"effects\":{\"declared\":2,\"asserted\":{\"pure\":0,\"no_alloc\":0,\"no_copy\":0,\"no_trap\":0,\"terminates\":0}}}"
+        "{\"type\":\"package\",\"name\":\"fscache\",\"version\":\"0.2.0\",\"root\":false,\"allowed\":[\"fs\"],\"granted\":[{\"by\":\"app\",\"capabilities\":[\"fs\"]}],\"used\":[{\"capability\":\"fs\",\"count\":1,\"sites\":[{\"path\":\"Cache.tz\",\"line\":1,\"column\":62,\"callee\":\"File.reads\",\"function\":\"Fscache.Cache.load\",\"scope\":\"program\"}]},{\"capability\":\"time\",\"count\":1,\"sites\":[{\"path\":\"Cache.tz\",\"line\":3,\"column\":56,\"callee\":\"Time.mono\",\"function\":\"Fscache.Cache.stamp\",\"scope\":\"program\"}]}],\"denied\":[\"time\"],\"unused\":[],\"effects\":{\"declared\":2,\"asserted\":{\"pure\":0,\"no_alloc\":0,\"no_copy\":0,\"no_trap\":0,\"terminates\":0}}}"
     );
     assert_eq!(
         lines[3],
@@ -514,13 +514,13 @@ fn audit_classifies_file_standard_streams_as_stdio_and_allows_stdio_only_filter(
         &root,
         "fs-buf/Main.tz",
         "def main :: unit -> i32 = \\() ->\n\
-         \x20   let! opened = File.open \"data.bin\" File.Read\n\
+         \x20   let opened = File.open \"data.bin\" File.Read\n\
          \x20   match opened with\n\
          \x20   | Result.Ok h ->\n\
          \x20       let mut buf = [0ubyte, 0ubyte]\n\
          \x20       let _n = File.read_into h (ref mut buf)\n\
          \x20       let _w = File.write_slice h (ref buf)\n\
-         \x20       let! _c = File.close h\n\
+         \x20       let _c = File.close h\n\
          \x20       0\n\
          \x20   | Result.Error _ -> 1\n",
     );
@@ -550,8 +550,8 @@ fn e23_vectored_write_and_unix_sockets_require_net_capability() {
         &root,
         "denied-unix/Main.tz",
         "def main :: unit -> i32 = \\() ->\n\
-         \x20   let! _ = Net.bind_unix \"app.sock\"\n\
-         \x20   let! _ = Net.connect_unix \"app.sock\" (Maybe.Some 100)\n\
+         \x20   let _ = Net.bind_unix \"app.sock\"\n\
+         \x20   let _ = Net.connect_unix \"app.sock\" (Maybe.Some 100)\n\
          \x20   0\n",
     );
     let denied = audit(&["denied-unix"], &root);
@@ -571,13 +571,13 @@ fn e23_vectored_write_and_unix_sockets_require_net_capability() {
     write(
         &root,
         "allowed-unix/Main.tz",
-        "def send_vec :: Net.TcpStream -> Result<unit, Os.Error>\n\
+        "io def send_vec :: Net.TcpStream -> Result<unit, Os.Error>\n\
          fn send_vec s =\n\
          \x20   let a = [1ubyte]\n\
          \x20   let parts = [ref a]\n\
          \x20   Net.write_vectored s (ref parts) (Maybe.Some 100)\n\
          def main :: unit -> i32 = \\() ->\n\
-         \x20   let! _ = Net.with_unix_listener \"app.sock\" (\\l ->\n\
+         \x20   let _ = Net.with_unix_listener \"app.sock\" (\\l ->\n\
          \x20       Net.with_unix_accepted l (Maybe.Some 10) (\\s -> Net.close_unix s))\n\
          \x20   0\n",
     );
@@ -598,7 +598,7 @@ fn e23_vectored_write_and_unix_sockets_require_net_capability() {
 #[test]
 fn e26_send_file_requires_net_and_the_open_requires_fs() {
     let root = scratch("e26-net-audit");
-    let send = "def send :: Net.TcpStream -> File.Handle -> Result<i64, Os.Error>\n\
+    let send = "io def send :: Net.TcpStream -> File.Handle -> Result<i64, Os.Error>\n\
                 fn send stream file = Net.send_file stream file 0 4096 (Maybe.Some 100)\n";
     let manifest = |name: &str, allow: &str| {
         format!(
@@ -651,7 +651,7 @@ fn e26_send_file_requires_net_and_the_open_requires_fs() {
         "net-open/Main.tz",
         &format!(
             "{send}def main :: unit -> i32 = \\() ->\n\
-             \x20   let! opened = File.open \"index.html\" File.Read\n\
+             \x20   let opened = File.open \"index.html\" File.Read\n\
              \x20   0\n"
         ),
     );

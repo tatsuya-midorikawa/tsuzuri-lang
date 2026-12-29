@@ -803,20 +803,20 @@ def match_rec_str :: i64 -> i64 = \\n ->
     std::fs::create_dir_all(&dir).unwrap();
     let run_src = r#"
 record Lock { id: i64 }
-instance Drop<Lock> { fn drop lock = do! IO.puts $"drop {lock.id}" }
+instance Drop<Lock> { fn drop lock = IO.puts $"drop {lock.id}" }
 def lock :: i64 -> Lock = \id -> Lock { id }
 union Tree = Leaf | Node of Tree * Lock * Tree
 def one :: i64 -> Tree = \id -> Node (Leaf, lock id, Leaf)
 def tree :: unit -> Tree = \() -> Node (one 1, lock 2, one 3)
 def held :: unit -> i64 = \() -> { let _t = tree (); 7 }
 def main :: unit -> i32 = \() ->
-    do! IO.puts "held"
+    IO.puts "held"
     let _a = held ()
-    do! IO.puts "only tested"
+    IO.puts "only tested"
     let _b = match tree () with | Leaf -> 0 | Node _ -> 7
-    do! IO.puts "wildcard"
+    IO.puts "wildcard"
     let _c = match tree () with | _ -> 7
-    do! IO.puts "let else"
+    IO.puts "let else"
     let Node _ = tree () else { return 1 }
     0
 "#;

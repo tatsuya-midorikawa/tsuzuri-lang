@@ -21,9 +21,9 @@ def area :: d64 -> d64 -> d64 = \w h -> w * h
 
 def main :: unit -> i32 = \() ->
     let text = $"heap-{bid64_mul 3 4}-{bid64_add 2 5}-{small_alloc 1}-{small_free 1}-{math_exp_data 1}"
-    do! IO.puts (area 2.5d64 4.0d64)
-    do! IO.puts (math_sinh_f64 1.0)
-    do! IO.puts (Math.exp 1.0)
-    do! IO.puts text
-    do! IO.puts (cents 4)
+    IO.puts (area 2.5d64 4.0d64)
+    IO.puts (math_sinh_f64 1.0)
+    IO.puts (Math.exp 1.0)
+    IO.puts text
+    IO.puts (cents 4)
     0

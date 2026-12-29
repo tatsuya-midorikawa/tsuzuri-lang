@@ -409,7 +409,7 @@ fn run_json_turns_report_lines_into_warning_objects() {
 fn run_json_finds_a_report_after_unterminated_output() {
     let program = "def mix :: i32u -> i32u -> i32u = \\a b -> a + b\n\
                    def main :: unit -> i32 = \\_ ->\n\
-                   \x20   do! IO.eprint \"prefix\"\n\
+                   \x20   IO.eprint \"prefix\"\n\
                    \x20   Debug.print (str (mix 3000000000i32u 3000000000i32u))\n\
                    \x20   0\n";
     let root = scratch("run-json-prefix");
@@ -952,12 +952,12 @@ fn gd73_fixed_rounding_and_trunc_overflow_report_and_test() {
     let repro = "\
 def main :: unit -> i32 = \\() ->
     let x: fix64<18> = 9.1
-    do! IO.puts $\"{x + 0.9fx18}\"
-    do! IO.puts $\"{Fixed.ceil x}\"
-    do! IO.puts $\"{Fixed.mul_trunc 2.0fx18 5.0fx18}\"
+    IO.puts $\"{x + 0.9fx18}\"
+    IO.puts $\"{Fixed.ceil x}\"
+    IO.puts $\"{Fixed.mul_trunc 2.0fx18 5.0fx18}\"
     let sum = try @checked (x + 0.9fx18) with | e is Exception.OverflowException -> e
     let up = try @checked (Fixed.ceil x) with | e is Exception.OverflowException -> e
-    do! IO.puts $\"{Result.is_err (ref sum)} {Result.is_err (ref up)}\"
+    IO.puts $\"{Result.is_err (ref sum)} {Result.is_err (ref up)}\"
     0
 ";
     std::fs::write(root.join("Main.tz"), repro).unwrap();
@@ -976,9 +976,9 @@ true true
     );
     let stderr = String::from_utf8(report_out.stderr).unwrap();
     for expected in [
-        format!("warning: integer overflow wrapped at {path}:3:22 (fix64<18> add)"),
-        format!("warning: integer overflow wrapped at {path}:4:20 (fix64<18> ceil)"),
-        format!("warning: integer overflow wrapped at {path}:5:20 (fix64<18> mul)"),
+        format!("warning: integer overflow wrapped at {path}:3:18 (fix64<18> add)"),
+        format!("warning: integer overflow wrapped at {path}:4:16 (fix64<18> ceil)"),
+        format!("warning: integer overflow wrapped at {path}:5:16 (fix64<18> mul)"),
     ] {
         assert!(
             stderr.contains(&expected),

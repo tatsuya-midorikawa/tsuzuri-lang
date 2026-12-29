@@ -25,9 +25,9 @@ def move_sibling :: unit -> i64 = \() ->
     s.sum
 
 def main :: unit -> i32 = \() ->
-    do! IO.puts (str (borrow_sibling ()))
-    do! IO.puts (str (assign_sibling ()))
-    do! IO.puts (str (move_sibling ()))
+    IO.puts (str (borrow_sibling ()))
+    IO.puts (str (assign_sibling ()))
+    IO.puts (str (move_sibling ()))
     0
 
 // rule: OWN-033

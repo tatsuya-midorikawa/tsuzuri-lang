@@ -324,7 +324,7 @@ try {
   // the platform gate (only --emit object with embedded OS runtime is rejected on Windows).
   const os = join(work, "os");
   mkdirSync(os);
-  writeFileSync(join(os, "Main.tz"), 'def main :: unit -> i32 = \\() ->\n    let! home = Env.var "HOME"\n    0\n');
+  writeFileSync(join(os, "Main.tz"), 'def main :: unit -> i32 = \\() ->\n    let home = Env.var "HOME"\n    0\n');
   error = failure(["build", os, "--target", "x86_64-pc-windows-gnu", "--emit", "object", "--no-cache", "-o", join(work, "os-windows.obj")]);
   assert.equal(error.code, "E2002");
   assert.match(error.message, /operating-system runtime/);

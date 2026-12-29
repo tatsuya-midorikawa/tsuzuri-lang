@@ -338,14 +338,14 @@ def main :: Array<string> -> i32 = \arguments ->
     if given && arguments[0] == "main_pool" then
         report_at_exit ()
         autorelease 5
-        do! IO.puts $"{live ()}"
+        IO.puts $"{live ()}"
         0
     elif given && arguments[0] == "main_wait" then
         report_at_exit ()
         autorelease 1
         tzroutine {
             Time.sleep (20 * Time.millisecond())
-            do! IO.puts $"{live ()}"
+            IO.puts $"{live ()}"
         }
         0
     elif given && arguments[0] == "dealloc_probe" then
@@ -380,5 +380,5 @@ def main :: Array<string> -> i32 = \arguments ->
             elif given && arguments[0] == "pingpong" then pingpong ()
             elif given && arguments[0] == "dealloc_nsdata" then dealloc_nsdata ()
             else "unknown case"
-        do! IO.puts text
+        IO.puts text
         0

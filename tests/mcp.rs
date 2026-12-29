@@ -1152,7 +1152,7 @@ fn tz_check_never_shows_the_root_path() {
 fn tz_check_enforces_capabilities() {
     let manifest =
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"stdio\"]\n";
-    let main = "def main :: unit -> i32 = \\() ->\n    let! _t = File.reads \"notes.txt\"\n    0\n";
+    let main = "def main :: unit -> i32 = \\() ->\n    let _t = File.reads \"notes.txt\"\n    0\n";
     let root = temporary_root(&[("Tsuzuri.toml", manifest), ("Main.tz", main)]);
     let output = tsuzuri(&root, &["check", ".", "--json"]);
     assert!(!output.status.success());
@@ -1174,7 +1174,7 @@ fn tz_check_enforces_capabilities() {
         assert_eq!(diagnostic["kind"], "capability_denied", "{diagnostic}");
         assert_eq!(diagnostic["path"], "Main.tz", "{diagnostic}");
         assert_eq!(diagnostic["span"]["line"], 2, "{diagnostic}");
-        assert_eq!(diagnostic["span"]["column"], 15, "{diagnostic}");
+        assert_eq!(diagnostic["span"]["column"], 14, "{diagnostic}");
         assert_eq!(
             diagnostic["message"], expected[0]["message"],
             "{diagnostic}"
@@ -1216,7 +1216,7 @@ fn tz_check_enforces_capabilities() {
     .unwrap();
     std::fs::write(
         lib.join("Shapes.tz"),
-        "def load :: unit -> IO<Result<string, Os.Error>> = \\() -> File.reads \"notes.txt\"\n",
+        "io def load :: unit -> Result<string, Os.Error> = \\() -> File.reads \"notes.txt\"\n",
     )
     .unwrap();
     std::fs::write(
@@ -1226,7 +1226,7 @@ fn tz_check_enforces_capabilities() {
     .unwrap();
     std::fs::write(
         app.join("Main.tz"),
-        "using Geometry\ndef main :: unit -> i32 = \\() ->\n    let! _r = Geometry::Shapes.load ()\n    0\n",
+        "using Geometry\ndef main :: unit -> i32 = \\() ->\n    let _r = Geometry::Shapes.load ()\n    0\n",
     )
     .unwrap();
     let output = tsuzuri(&app, &["check", ".", "--json"]);

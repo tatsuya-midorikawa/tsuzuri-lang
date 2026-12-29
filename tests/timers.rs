@@ -115,7 +115,7 @@ fn a_timer_is_not_captured_by_a_reusable_function() {
 #[test]
 fn the_function_of_a_timer_holds_no_borrow() {
     // A30: the timer calls the function after `spawn` freed the string that `g` borrows.
-    let head = "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let borrowed = ref text\n    let g: unit -> unit = \\() -> {\n        do! IO.puts $\"{borrowed}\"\n    }\n";
+    let head = "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let borrowed = ref text\n    let g: unit -> unit = \\() -> {\n        Debug.print borrowed\n    }\n";
     let message = rejects(
         &format!(
             "{head}    let _timer = Time.after_func (5 * Time.millisecond()) (Owned.function g)\n    ()\n\nspawn 4\n0\n"
@@ -128,7 +128,7 @@ fn the_function_of_a_timer_holds_no_borrow() {
     );
     // A function value that captures the owned string is the timer's own.
     accepts(
-        "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let g: unit -> unit = \\() -> {\n        do! IO.puts $\"{text}\"\n    }\n    let _timer = Time.after_func (5 * Time.millisecond()) (Owned.function g)\n    ()\n\nspawn 4\n0\n",
+        "io def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let g: unit -> unit = \\() -> {\n        Debug.print (ref text)\n    }\n    let _timer = Time.after_func (5 * Time.millisecond()) (Owned.function g)\n    ()\n\nspawn 4\n0\n",
     );
 }
 
@@ -239,7 +239,7 @@ fn a_sleep_alone_does_not_spawn() {
 fn programs_without_timers_keep_their_ir() {
     // Time.msleep is os.c's sleep, whose hook only the tzroutine runtime sets.
     let module = accepts(
-        "let! slept = Time.msleep 1\nmatch slept with\n| Result.Ok _ -> 0\n| Result.Error _ -> 1\n",
+        "let slept = Time.msleep 1\nmatch slept with\n| Result.Ok _ -> 0\n| Result.Error _ -> 1\n",
     );
     let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
     assert!(!ir.contains("tsuzuri_tz_"), "{ir}");
@@ -252,7 +252,7 @@ fn a_sleep_ms_in_a_waiting_program_may_hold_a_lock() {
     // Mutex.with_lock is the runtime's lock of the G, which a tzroutine may hold while it waits,
     // so no thread mark is checked (as for Time.sleep).
     let module = accepts(
-        "tzroutine { () }\nlet! slept = Time.msleep 1\nmatch slept with\n| Result.Ok _ -> 0\n| Result.Error _ -> 1\n",
+        "tzroutine { () }\nlet slept = Time.msleep 1\nmatch slept with\n| Result.Ok _ -> 0\n| Result.Error _ -> 1\n",
     );
     let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
     assert!(ir.contains("call i64 @tsuzuri_os_sleep(i64 %arg0)"), "{ir}");

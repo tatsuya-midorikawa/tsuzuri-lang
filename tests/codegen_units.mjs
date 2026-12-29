@@ -376,11 +376,11 @@ test("C6 auto threshold", () => {
   const small = workspace(3);
   small.build(["--no-cache"], { env: { TSUZURI_CODEGEN_UNITS: "auto" } });
   assert.equal(small.compiled().units.length, 0);
-  // 620 modules are 17.0 MB of IR (about 26.8 KB a module since PB33; 480 modules are 13.2 MB now).
-  const large = workspace(620);
+  // 660 modules are ~17.1–17.5 MB of IR across POSIX and Windows targets (above the 16 MB auto threshold).
+  const large = workspace(660);
   const { out } = large.build(["--no-cache"], { env: { TSUZURI_CODEGEN_UNITS: "auto" } });
-  assert.ok(large.compiled().units.length > 620, "a large program is cut under auto");
-  assert.equal(run(out, "12345").stdout, expectedOutput(620, "12345"));
+  assert.ok(large.compiled().units.length > 660, "a large program is cut under auto");
+  assert.equal(run(out, "12345").stdout, expectedOutput(660, "12345"));
   const slightly = workspace(300);
   slightly.build(["--no-cache"], { env: { TSUZURI_CODEGEN_UNITS: "auto" } });
   assert.equal(slightly.compiled().units.length, 0, "a program below the threshold is one module under auto");
@@ -494,12 +494,12 @@ test("C8 concurrent builds", async () => {
 // `B.divide` by N - 1 and `C.divide` by N - 2.
 const TRAP_FILES = {
   "Main.tz": `def main :: unit -> i32 = \\() ->
-    let! line = IO.gets ()
+    let line = IO.gets ()
     let text = Maybe.or "" line
     let n = String.len text as i64
-    do! IO.puts (str (A.divide 100 n))
-    do! IO.puts (str (B.divide 100 (n - 1)))
-    do! IO.puts (str (C.divide 100 (n - 2)))
+    IO.puts (str (A.divide 100 n))
+    IO.puts (str (B.divide 100 (n - 1)))
+    IO.puts (str (C.divide 100 (n - 2)))
     0
 `,
   "A.tz": "def divide :: i64 -> i64 -> i64 = \\a b -> a / b\n",
@@ -1007,8 +1007,8 @@ def half_sum :: i64 -> i64 -> f16
 fn half_sum left right = (left as f16) + (right as f16)
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts (host_value 4)
-    do! IO.puts (half_sum 3 0 as i64 + 1)
+    IO.puts (host_value 4)
+    IO.puts (half_sum 3 0 as i64 + 1)
     0
 `,
 };
@@ -1208,7 +1208,7 @@ fn tail_cargo n = P.ping n (Own.make 0)
 const TAIL_NAMES = ["tail_ring", "tail_cycle", "tail_generic", "tail_local", "tail_ticks", "tail_frames", "tail_cargo"];
 const TAIL_MAIN = String.raw`
 def main :: unit -> i32 = \() ->
-${TAIL_NAMES.map((name) => `    do! IO.puts (${name} 10000000)`).join("\n")}
+${TAIL_NAMES.map((name) => `    IO.puts (${name} 10000000)`).join("\n")}
     0
 `;
 // What the seven functions return for a depth of ten million: the parity, the depth, 107 + 14 (the generic groups end in `tock` at an
@@ -1474,14 +1474,14 @@ fn run n =
   "Main.tz": String.raw`def main :: unit -> i32 = \() ->
     let (a, b, c, d) = One.run 3
     let (e, f, g, h) = Two.run 5
-    do! IO.puts a
-    do! IO.puts b
-    do! IO.puts c
-    do! IO.puts d
-    do! IO.puts e
-    do! IO.puts f
-    do! IO.puts g
-    do! IO.puts h
+    IO.puts a
+    IO.puts b
+    IO.puts c
+    IO.puts d
+    IO.puts e
+    IO.puts f
+    IO.puts g
+    IO.puts h
     0
 `,
 };
@@ -1515,9 +1515,9 @@ private def total :: i64u -> i64u = \\seed ->
     sum
 
 def main :: unit -> i32 = \\() ->
-    let! line = IO.gets ()
+    let line = IO.gets ()
     let text = Maybe.or "" line
-    do! IO.puts (str (total (String.len text as i64u)))
+    IO.puts (str (total (String.len text as i64u)))
     0
 `;
   const space = workspace(0, { "Tsuzuri.toml": manifest("../sdk"), "Main.tz": main(0) });
@@ -1633,7 +1633,7 @@ test("PB13 --lto thin", () => {
     domFiles[`Small${i}.tz`] = `def compute :: i64 -> i64 = \\x -> x * ${i + 3} + ${i + 1}\n`;
   }
   const smallSum = Array.from({ length: 8 }, (_, i) => `Small${i}.compute 19`).join(" + ");
-  domFiles["Main.tz"] = `def main :: unit -> i32 = \\() ->\n    do! IO.puts (BigA.total 5 + BigB.total 7 + ${smallSum})\n    0\n`;
+  domFiles["Main.tz"] = `def main :: unit -> i32 = \\() ->\n    IO.puts (BigA.total 5 + BigB.total 7 + ${smallSum})\n    0\n`;
   const domSpace = workspace(0, domFiles);
   const domOut = join(domSpace.directory, `dom${exeExt}`);
   execute(compiler, ["build", domSpace.project, "-O3", "--lto", "thin", "-o", domOut], { env: domSpace.env });
@@ -1746,7 +1746,7 @@ fn pick xs i = xs[i]
     let xs = [10, 20, 30]
     let k = ${idxExpr}
     let v = if k >= 0 && k < xs.length then Helper.pick (ref xs) k else 0
-    do! IO.puts (str v)
+    IO.puts (str v)
     0
 `;
   const space = workspace(0, { "Helper.tz": helper, "Main.tz": main("1") });
@@ -1764,10 +1764,10 @@ fn pick xs i = xs[i]
   // Edit Main to add an unchecked call site: Helper.pick's entry fact disappears, so Helper's unit recompiles.
   const widenedMain = `def main :: unit -> i32 = \\() ->
     let xs = [10, 20, 30]
-    let! line = IO.gets ()
+    let line = IO.gets ()
     let k = String.len (Maybe.or "1" line)
     let v = (if k >= 0 && k < xs.length then Helper.pick (ref xs) k else 0) + Helper.pick (ref xs) (k - 1)
-    do! IO.puts (str v)
+    IO.puts (str v)
     0
 `;
   writeFileSync(join(space.project, "Main.tz"), widenedMain);

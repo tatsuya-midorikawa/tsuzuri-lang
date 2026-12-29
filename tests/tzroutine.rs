@@ -51,7 +51,7 @@ fn parses_tzroutine_as_a_contextual_keyword() {
 
 #[test]
 fn formats_tzroutine() {
-    let source = "tzroutine {\n    do! IO.puts \"x\"\n}\n42\n";
+    let source = "tzroutine {\n    IO.puts \"x\"\n}\n42\n";
     let formatted = format_source("Main.tz", source, SourceKind::Code).unwrap();
     assert!(
         formatted.formatted.contains("tzroutine {\n"),
@@ -66,7 +66,7 @@ fn formats_tzroutine() {
 #[test]
 fn checks_the_body_and_the_captures() {
     accepts("tzroutine { () }\n0\n");
-    accepts("tzroutine {\n    do! IO.puts \"x\"\n}\n0\n");
+    accepts("tzroutine {\n    IO.puts \"x\"\n}\n0\n");
     accepts("let s = \"a\"\ntzroutine {\n    let _n = String.len (ref s)\n}\n0\n");
     accepts(
         "let shared = Arc.new (Atomic.create 0i64)\nlet mine = Arc.share (ref shared)\ntzroutine {\n    let _old = Atomic.fetch_add (Arc.get (ref mine)) 1i64\n}\nAtomic.load (Arc.get (ref shared))\n",
@@ -169,7 +169,7 @@ fn tzroutine_module_functions() {
         "let n = Routine.count ()\nlet p = Routine.max_procs ()\nlet c = Routine.cpu_count ()\nn + p + c\n",
     );
     accepts("Routine.go (Owned.function (\\() -> ()))\n0\n");
-    accepts("Routine.go (Owned.function (\\() -> {\n    do! IO.puts \"go\"\n}))\n0\n");
+    accepts("Routine.go (Owned.function (\\() -> {\n    IO.puts \"go\"\n}))\n0\n");
     accepts("let f: unit -> unit = Routine.yield\nf ()\n0\n");
     accepts(
         "let spawn: Owned.Function<unit, unit> -> unit = Routine.go\nspawn (Owned.function (\\() -> ()))\n0\n",
@@ -216,7 +216,7 @@ fn rejects_a_borrowing_owned_function(source: &str) {
 
 /// The head of a function that borrows a string it owns and makes `g`, a function value that
 /// captures the borrow (A30).
-const BORROWING_G: &str = "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let borrowed = ref text\n    let g: unit -> unit = \\() -> {\n        do! IO.puts $\"{String.len borrowed} {borrowed}\"\n    }\n";
+const BORROWING_G: &str = "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let borrowed = ref text\n    let g: unit -> unit = \\() -> {\n        let _ = String.len borrowed;\n        ()\n    }\n";
 
 #[test]
 fn an_owned_function_from_a_function_value_holds_no_borrow() {
@@ -243,7 +243,7 @@ fn an_owned_function_from_a_function_value_holds_no_borrow() {
     );
     // A partial application that keeps a reference.
     rejects_a_borrowing_owned_function(
-        "def show :: ref string -> unit -> unit = \\text _u -> {\n    do! IO.puts $\"{text}\"\n}\n\ndef spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    Routine.go (Owned.function (show (ref text)))\n\nspawn 4\n0\n",
+        "def show :: ref string -> unit -> unit = \\text _u -> {\n    Debug.print text\n}\n\ndef spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    Routine.go (Owned.function (show (ref text)))\n\nspawn 4\n0\n",
     );
     // Through a pipeline.
     rejects_a_borrowing_owned_function(&format!(
@@ -252,7 +252,8 @@ fn an_owned_function_from_a_function_value_holds_no_borrow() {
     // Through the generated local of `do!` (Copilot's review of #94): only the parameters of the
     // generated function that applies the builtin pass on their callers' values unchecked.
     rejects_a_borrowing_owned_function(&format!(
-        "{BORROWING_G}    do! IO.pure g |> Owned.function |> Routine.go\n\nspawn 4\n0\n"
+        "{}    do! IO.pure g |> Owned.function |> Routine.go\n\nspawn 4\n0\n",
+        BORROWING_G.replacen("def spawn", "io def spawn", 1)
     ));
     // A lambda written as the argument that captures `g`: its environment holds `g`'s borrow.
     let error = analyze(&format!(
@@ -275,21 +276,21 @@ fn an_owned_function_from_a_function_value_holds_no_borrow() {
 
     // A named function, and function values that capture only owned values, stay owned.
     accepts(
-        "def hello :: unit -> unit = \\() -> {\n    do! IO.puts \"hello\"\n}\nRoutine.go (Owned.function hello)\n0\n",
+        "def hello :: unit -> unit = \\() -> {\n    Debug.print \"hello\"\n}\nRoutine.go (Owned.function hello)\n0\n",
     );
     accepts(
-        "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let g: unit -> unit = \\() -> {\n        do! IO.puts $\"{String.len (ref text)} {text}\"\n    }\n    Routine.go (Owned.function g)\n\nspawn 4\n0\n",
+        "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let g: unit -> unit = \\() -> {\n        Debug.print (ref text)\n    }\n    Routine.go (Owned.function g)\n\nspawn 4\n0\n",
     );
     accepts(
-        "record Job { name: string, size: i64 }\ndef spawn :: i64 -> unit\nfn spawn size =\n    let job = Job { name: \"job\", size: size }\n    let g: unit -> unit = \\() -> {\n        do! IO.puts $\"{job.name} {job.size}\"\n    }\n    Routine.go (g |> Owned.function)\n\nspawn 4\n0\n",
+        "record Job { name: string, size: i64 }\ndef spawn :: i64 -> unit\nfn spawn size =\n    let job = Job { name: \"job\", size: size }\n    let g: unit -> unit = \\() -> {\n        Debug.print (ref job.name)\n    }\n    Routine.go (g |> Owned.function)\n\nspawn 4\n0\n",
     );
     // A function that makes a function from owned values.
     accepts(
-        "def printer :: string -> unit -> unit = \\text _u -> {\n    do! IO.puts $\"{text}\"\n}\nRoutine.go (Owned.function (printer \"owned\"))\n0\n",
+        "def printer :: string -> unit -> unit = \\text _u -> {\n    Debug.print (ref text)\n}\nRoutine.go (Owned.function (printer \"owned\"))\n0\n",
     );
     // An owned function parameter is passed on as it is (the example of routine.md).
     accepts(
-        "def spawn :: own Owned.Function<unit, unit> -> unit = \\work -> Routine.go work\n\nspawn (Owned.function (\\() -> {\n    do! IO.puts \"hello from Routine.go\"\n}))\n0\n",
+        "def spawn :: own Owned.Function<unit, unit> -> unit = \\work -> Routine.go work\n\nspawn (Owned.function (\\() -> {\n    Debug.print \"hello from Routine.go\"\n}))\n0\n",
     );
     // An owned function holds no borrow, so an owned lambda (as in `ErrGroup.start`) or a
     // tzroutine body may capture an owned function parameter.
@@ -363,7 +364,7 @@ fn an_owned_lambda_in_a_generic_instance_reports_its_capture() {
 fn the_result_of_owned_call_borrows_only_its_input() {
     // A30: an owned function holds no borrow and its body cannot return one of its environment, so
     // the result of `Owned.call (ref factory) ()` does not borrow `factory`.
-    let factory = "def make :: own Owned.Function<unit, unit -> unit> -> unit\nfn make factory =\n    let f = Owned.call (ref factory) ()\n    Routine.go (Owned.function f)\n\ndef hello :: unit -> unit = \\() -> {\n    do! IO.puts \"hello\"\n}\n\nmake (Owned.function (\\() -> hello))\n0\n";
+    let factory = "def make :: own Owned.Function<unit, unit -> unit> -> unit\nfn make factory =\n    let f = Owned.call (ref factory) ()\n    Routine.go (Owned.function f)\n\ndef hello :: unit -> unit = \\() -> {\n    Debug.print \"hello\"\n}\n\nmake (Owned.function (\\() -> hello))\n0\n";
     accepts(factory);
     accepts(&factory.replace(
         "Owned.call (ref factory) ()",
@@ -613,11 +614,11 @@ fn ga25_console_programs() -> [(&'static str, &'static str); 17] {
         ),
         (
             "def_main_args_and_env",
-            "def main :: Array<string> -> i32 = \\args ->\n    let! all = Env.args ()\n    do! IO.puts (Result.is_ok (&all))\n    args.length as i32\n",
+            "def main :: Array<string> -> i32 = \\args ->\n    let all = Env.args ()\n    IO.puts (Result.is_ok (&all))\n    args.length as i32\n",
         ),
         (
             "def_main_args_env_spawn",
-            "def main :: Array<string> -> i32 = \\args ->\n    tzroutine { () }\n    let! all = Env.args ()\n    do! IO.puts (Result.is_ok (&all))\n    args.length as i32\n",
+            "def main :: Array<string> -> i32 = \\args ->\n    tzroutine { () }\n    let all = Env.args ()\n    IO.puts (Result.is_ok (&all))\n    args.length as i32\n",
         ),
         (
             "p5_no_concurrency",
@@ -843,7 +844,7 @@ fn runtime_pieces_start_on_lines_of_their_own() {
     }
     // A spawning program that shows a Char: `@tz.string.copy` is defined on a line of its own.
     let shown = accepts(
-        "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\ndo! IO.puts (str 'x')\ngo 41\n",
+        "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\nIO.puts (str 'x')\ngo 41\n",
     );
     for entry in [llvm::Entry::Library, llvm::Entry::Console] {
         let ir = emit_native_entry(&shown, entry);
@@ -1228,8 +1229,9 @@ fn wasm_stack_checks_reach_the_function_after_each_runtime_piece() {
     // (`@tz.string.copy` after `character.ll` in the UTF-16 form) sat on the line of the closing
     // brace (`}define ...`) and got no check. Both stack bounds that the pass writes: the switched
     // stacks of a wasm32 module that spawns (TZ09) and the module's stack above 2 GiB of memory.
-    const SPAWNS: &str = "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\ndo! IO.puts (str 'x')\ngo 41\n";
-    const SHOWS: &str = "do! IO.puts (str 'x')\n";
+    const SPAWNS: &str =
+        "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\nIO.puts (str 'x')\ngo 41\n";
+    const SHOWS: &str = "IO.puts (str 'x')\n";
     for (name, source, args, probes) in [
         ("checked-spawn", SPAWNS, &JSPI[..], true),
         (
@@ -1273,7 +1275,7 @@ fn wasm_stack_checks_reach_the_function_after_each_runtime_piece() {
 fn jspi_net_imports_keep_the_stack_pointer_of_the_g() {
     // TZ09: under --wasm-feature net a socket call is an import that suspends the G alone: its
     // wrapper keeps the G's stack pointer and bounds across the call.
-    let source = "export def f :: i64 -> i64\nfn f port =\n    tzroutine { () }\n    let address = Maybe.get (Net.parse_ip port (ref \"127.0.0.1\"))\n    let! connected = Net.connect address Maybe.None\n    if Result.is_ok (ref connected) then 1 else 0\n";
+    let source = "export io def f :: i64 -> i64\nfn f port =\n    tzroutine { () }\n    let address = Maybe.get (Net.parse_ip port (ref \"127.0.0.1\"))\n    let connected = Net.connect address Maybe.None\n    if Result.is_ok (ref connected) then 1 else 0\n";
     let ir = emitted_ir(
         "net",
         source,
@@ -1412,16 +1414,16 @@ fn f s1 s2 =
     tzroutine {
         let mut buf: [ubyte] = Array.replicate 64 0ubyte
         let _n = Net.read_into s1 (ref mut buf) Maybe.None
-        let! _c = Net.close s1
+        let _c = Net.close s1
         ()
     }
     tzroutine {
-        let! _chunk = Net.read s2 1024 Maybe.None
-        let! _c = Net.close s2
+        let _chunk = Net.read s2 1024 Maybe.None
+        let _c = Net.close s2
         ()
     }
     tzroutine {
-        let! _addrs = Net.resolve \"localhost\" 80
+        let _addrs = Net.resolve \"localhost\" 80
         ()
     }
 0
@@ -1464,8 +1466,8 @@ fn f s1 s2 =
         "Net.resolve handler must fall back to @tsuzuri_tz_go:\n{net_ir}"
     );
 
-    // `do! IO.puts` inside `tzroutine` also resolves through `IO.map` + `IO.run` into Class 0.
-    let io_module = accepts("tzroutine {\n    do! IO.puts \"hello\"\n}\n0\n");
+    // `IO.puts` inside `tzroutine` also resolves through `IO.map` + `IO.run` into Class 0.
+    let io_module = accepts("tzroutine {\n    IO.puts \"hello\"\n}\n0\n");
     let io_ir = llvm::emit(&io_module, llvm::Entry::Console).unwrap();
     let io_bytes: u64 = io_ir
         .lines()
@@ -1610,7 +1612,7 @@ def main :: unit -> i32 = \() ->
     assert (run_size 33 == 1089)
     assert (run_nested 1 == 46)
     assert (run_nested 8 == 480)
-    do! IO.puts "pr99-scope-ok"
+    IO.puts "pr99-scope-ok"
     0
 "#,
     )

@@ -72,7 +72,7 @@ def main :: unit -> i32 = \() ->
     let second = match Channel.recv order with
         | Maybe.Some text -> text
         | Maybe.None -> "none"
-    do! IO.puts $"{first} {second}"
+    IO.puts $"{first} {second}"
     // callback_from_extern: eight tzroutines call the host, which calls `doubled` back.
     let sums: Channel<i64> = Channel.make 8
     for i in 1 ..= 8 do
@@ -85,7 +85,7 @@ def main :: unit -> i32 = \() ->
         total = total + match Channel.recv sums with
             | Maybe.Some value -> value
             | Maybe.None -> 0
-    do! IO.puts $"callbacks={total}"
+    IO.puts $"callbacks={total}"
     // export_from_extern: eight tzroutines call the host, which calls the export `doubled_export`.
     let exported: Channel<i64> = Channel.make 8
     for i in 1 ..= 8 do
@@ -98,14 +98,14 @@ def main :: unit -> i32 = \() ->
         through = through + match Channel.recv exported with
             | Maybe.Some value -> value
             | Maybe.None -> 0
-    do! IO.puts $"exports={through}"
+    IO.puts $"exports={through}"
     // file_read_in_routines: eight tzroutines read a file each.
     let lengths: Channel<i64> = Channel.make 8
     for i in 0 ..< 8 do
         let out = Channel.share lengths
         let path = $"file{i}.txt"
         tzroutine {
-            let! read = File.read_all path
+            let read = File.read_all path
             Channel.send out (match read with
                 | Result.Ok bytes -> bytes.length
                 | Result.Error _ -> -1)
@@ -115,7 +115,7 @@ def main :: unit -> i32 = \() ->
         bytes = bytes + match Channel.recv lengths with
             | Maybe.Some value -> value
             | Maybe.None -> 0
-    do! IO.puts $"files={bytes}"
+    IO.puts $"files={bytes}"
     // GC19: child spawned into B's ring while all Ps are busy must run once A enters a blocking call.
     let ready = Arc.new (Atomic.create 0i64)
     let ping = Arc.new (Atomic.create 0i64)
@@ -146,5 +146,5 @@ def main :: unit -> i32 = \() ->
     }
     WaitGroup.wait (ref done_wg)
     host_release_ring ()
-    do! IO.puts "ring=ok"
+    IO.puts "ring=ok"
     0

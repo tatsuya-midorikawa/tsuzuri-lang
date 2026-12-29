@@ -655,11 +655,11 @@ fn gb91_c_d_e_abandoned_literals_discard_and_narrowing_drop_order() {
     std::fs::create_dir_all(&dir).unwrap();
     let src = r#"
 record Lock { id: i64 }
-instance Drop<Lock> { fn drop lock = do! IO.puts $"drop {lock.id}" }
+instance Drop<Lock> { fn drop lock = IO.puts $"drop {lock.id}" }
 record Door { id: i64 }
-instance Drop<Door> { fn drop door = do! IO.puts $"drop {door.id}" }
+instance Drop<Door> { fn drop door = IO.puts $"drop {door.id}" }
 record Big { id: i64, pad: [i64; 3072] }
-instance Drop<Big> { fn drop b = do! IO.puts $"drop {b.id}" }
+instance Drop<Big> { fn drop b = IO.puts $"drop {b.id}" }
 
 def lock :: i64 -> Lock = \id -> Lock { id }
 def big :: i64 -> Big = \id -> Big { id: id, pad: FixedArray.init (\_ -> 0i64) }
@@ -717,18 +717,18 @@ def e_narrowed :: i64 -> i64 = \n -> match e_make n with | (:? (Lock | Door) as 
 def main :: Array<string> -> i32 = \args ->
     let stop = args.length >= 0
     let before = Alloc.snapshot ()
-    do! IO.puts "c_bound"; let _ = c_bound stop
-    do! IO.puts "c_arg"; let _ = c_arg stop
-    do! IO.puts "c_rc"; let _ = c_rc stop
-    do! IO.puts "c_list_some"; let _ = c_list_some stop
-    do! IO.puts "c_return_lit"; let _ = c_return_lit stop
-    do! IO.puts "c_assign"; let _ = c_assign stop
-    do! IO.puts "c_break"; let _ = c_break stop
-    do! IO.puts "c_try"; let _ = c_try 9223372036854775807i64
-    do! IO.puts "c_big"; let _ = c_big stop
-    do! IO.puts "d_discard"; let _ = d_discard ()
-    do! IO.puts "e_plain"; let _ = e_plain 1
-    do! IO.puts "e_narrowed"; let _ = e_narrowed 11
+    IO.puts "c_bound"; let _ = c_bound stop
+    IO.puts "c_arg"; let _ = c_arg stop
+    IO.puts "c_rc"; let _ = c_rc stop
+    IO.puts "c_list_some"; let _ = c_list_some stop
+    IO.puts "c_return_lit"; let _ = c_return_lit stop
+    IO.puts "c_assign"; let _ = c_assign stop
+    IO.puts "c_break"; let _ = c_break stop
+    IO.puts "c_try"; let _ = c_try 9223372036854775807i64
+    IO.puts "c_big"; let _ = c_big stop
+    IO.puts "d_discard"; let _ = d_discard ()
+    IO.puts "e_plain"; let _ = e_plain 1
+    IO.puts "e_narrowed"; let _ = e_narrowed 11
     let delta = Alloc.since before
     assert (delta.allocs == delta.frees)
     0

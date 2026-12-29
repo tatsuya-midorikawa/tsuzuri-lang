@@ -101,9 +101,24 @@ section("-O3, -Os, and -Oz emit the same LLVM IR but for the inline attribute of
 });
 
 section("the level changes only the inline attribute of the closure functions of a native build (PM02)", () => {
+  const pm02 = join(directory, "pm02-closure");
+  mkdirSync(pm02, { recursive: true });
+  writeFileSync(
+    join(pm02, "Main.tz"),
+    [
+      "export def run :: i64 -> i64 = \\seed ->",
+      "    let fns = [\\x -> x + 1, \\x -> x + 2]",
+      "    fns[seed & 1] seed",
+      "",
+      "def main :: own unit -> i32 = \\() ->",
+      "    IO.puts (run 5)",
+      "    0",
+      "",
+    ].join("\n"),
+  );
   const emit = (level, extra = []) => {
     const output = join(directory, `ir${counter++}.ll`);
-    tsuzuri(["build", example("hello"), level, ...extra, "--emit", "llvm", "-o", output]);
+    tsuzuri(["build", pm02, level, ...extra, "--emit", "llvm", "-o", output]);
     return readFileSync(output, "utf8");
   };
   const closureDefine = /^define internal [^\n]*@tz\.(?:apply\.|fn\.\$lambda\.)[^\n]*$/gm;
@@ -152,7 +167,7 @@ section("-O1 and above keep one definition of equal generated functions, and eve
   // The library is the WebAssembly module, which imports nothing; the program prints `run 5`.
   const project = join(directory, "merged");
   const program = join(directory, "merged-main");
-  for (const [root, source] of [[project, library], [program, `${library}\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (str (run 5))\n    0\n`]]) {
+  for (const [root, source] of [[project, library], [program, `${library}\ndef main :: unit -> i32 = \\() ->\n    IO.puts (str (run 5))\n    0\n`]]) {
     mkdirSync(root);
     writeFileSync(join(root, "Main.tz"), source);
   }
@@ -320,7 +335,7 @@ section("non-concurrent native executables elide blocking-call hooks and writabl
         '@link("c")',
         'extern "abs" def c_abs :: i32 -> i32',
         "export def echo :: string -> i64 = \\s -> s.length",
-        'do! IO.puts (str (c_abs (-42i32)))',
+        'IO.puts (str (c_abs (-42i32)))',
         "",
       ].join("\n"),
     );
@@ -358,18 +373,18 @@ section("single-threaded executables eliminate remaining __DATA,__data across OS
       "    if n <= 1 then n else fib (n - 1) + fib (n - 2)",
       "",
       "def main :: unit -> i32 = \\() ->",
-      '    let! wrote = File.writes "pm22.txt" "hello"',
-      '    let! opened = File.open "pm22.txt" File.Read',
-      "    let! closed = match opened with",
+      '    let wrote = File.writes "pm22.txt" "hello"',
+      '    let opened = File.open "pm22.txt" File.Read',
+      "    let closed = match opened with",
       "        | Result.Ok handle -> File.close handle",
-      "        | Result.Error error -> IO.pure (Result.Error error)",
-      '    let! loaded = File.read_all "pm22.txt"',
+      "        | Result.Error error -> Result.Error error",
+      '    let loaded = File.read_all "pm22.txt"',
       "    let sum = match loaded with",
       "        | Result.Ok bytes -> Checksum.crc32 (ref bytes)",
       "        | Result.Error _ -> 0i32u",
-      '    let! _ = File.rm "pm22.txt"',
+      '    let _ = File.rm "pm22.txt"',
       "    let ok = match (wrote, closed) with | (Result.Ok _, Result.Ok _) -> 1 | _ -> 0",
-      '    do! IO.puts $"{ok}:{fib 10}:{sum}"',
+      '    IO.puts $"{ok}:{fib 10}:{sum}"',
       "    0",
       "",
     ].join("\n"),
@@ -408,9 +423,9 @@ section("single-threaded executables eliminate remaining __DATA,__data across OS
         "def main :: unit -> i32 = \\() ->",
         "    let seed = 3",
         "    let results = Routine.scope (ref seed) 2 (\\s idx -> deref s + idx)",
-        '    let! r = File.read_all "missing-pm22-file"',
+        '    let r = File.read_all "missing-pm22-file"',
         "    let tag = match r with | Result.Ok _ -> 1 | Result.Error _ -> 0",
-        '    do! IO.puts $"{results[0] + results[1]}:{tag}"',
+        '    IO.puts $"{results[0] + results[1]}:{tag}"',
         "    0",
         "",
       ].join("\n"),
@@ -432,9 +447,9 @@ section("single-threaded executables eliminate remaining __DATA,__data across OS
         '@link("c")',
         'extern "abs" def c_abs :: i32 -> i32',
         "def main :: unit -> i32 = \\() ->",
-        '    let! r = File.read_all "missing-pm22-attr"',
+        '    let r = File.read_all "missing-pm22-attr"',
         "    let tag = match r with | Result.Ok _ -> 1 | Result.Error _ -> 0",
-        '    do! IO.puts $"{c_abs (-9i32)}:{tag}"',
+        '    IO.puts $"{c_abs (-9i32)}:{tag}"',
         "    0",
         "",
       ].join("\n"),
@@ -520,7 +535,7 @@ section("integers print the same text in str and interpolation at every level", 
   for (const [index, type] of INTEGER_TYPES.entries()) {
     const values = integerValues(type);
     lines.push(`    let values${index} = [${values.map((value) => literal(value, type)).join(", ")}]`,
-      `    for value in values${index} do`, "        do! IO.puts (str value)", '        do! IO.puts $"{value}"');
+      `    for value in values${index} do`, "        IO.puts (str value)", '        IO.puts $"{value}"');
     for (const value of values) expected.push(value.toString(), value.toString());
   }
   const project = join(directory, "integer-project");
@@ -612,11 +627,11 @@ section("integer Parse and format specs print the same at every level and match 
     }
     lines.push(`    for text in [${texts.map((text) => JSON.stringify(text)).join(", ")}] do`,
       `        let parsed${index}: Maybe<${type.name}> = Parse.parse (ref text)`,
-      `        do! IO.puts (if Maybe.is_none (ref parsed${index}) then "none" else str (Maybe.get parsed${index}))`);
+      `        IO.puts (if Maybe.is_none (ref parsed${index}) then "none" else str (Maybe.get parsed${index}))`);
     for (const text of texts) expected.push(String(parseReference(text, type) ?? "none"));
     lines.push(`    let values${index} = [${values.map((value) => literal(value, type)).join(", ")}]`,
       `    for value in values${index} do`,
-      '        do! IO.puts $"{value:+}|{value:x}|{value:X}|{value:o}|{value:b}|{value:5}|{value:+6}"');
+      '        IO.puts $"{value:+}|{value:x}|{value:X}|{value:o}|{value:b}|{value:5}|{value:+6}"');
     for (const value of values) {
       expected.push([specReference(value, 10, true), specReference(value, 16), specReference(value, 16, false, true),
         specReference(value, 8), specReference(value, 2), value.toString().padStart(5),
@@ -651,9 +666,9 @@ section("a float still uses the numeric runtime to parse, with the ASCII copy", 
   writeFileSync(join(project, "Main.tz"), [
     "def main :: unit -> i32 = \\() ->",
     '    let parsed: Maybe<f64> = Parse.parse (ref "2.5")',
-    "    do! IO.puts (str (Maybe.get parsed))",
+    "    IO.puts (str (Maybe.get parsed))",
     '    let spec = $"{Maybe.get parsed:.3}"',
-    "    do! IO.puts spec",
+    "    IO.puts spec",
     "    0",
     "",
   ].join("\n"));
@@ -682,7 +697,7 @@ section("a fixed-point-only float program does not link Schubfach tables or shor
   writeFileSync(join(project, "Main.tz"), [
     "def main :: unit -> i32 = \\() ->",
     "    let x = 1.23456789",
-    '    do! IO.puts $"{x:.6f}"',
+    '    IO.puts $"{x:.6f}"',
     "    0",
     "",
   ].join("\n"));
@@ -942,8 +957,8 @@ section("direct literal, integer, and bool IO.puts/IO.print elide UTF-8 conversi
   const general = join(directory, "pm24-general");
   mkdirSync(direct, { recursive: true });
   mkdirSync(general, { recursive: true });
-  writeFileSync(join(direct, "Main.tz"), 'def main :: own unit -> i32 = \\() ->\n    do! IO.puts "hello"\n    do! IO.puts 5050i64\n    do! IO.puts true\n    0\n');
-  writeFileSync(join(general, "Main.tz"), 'def main :: own unit -> i32 = \\() ->\n    let a = IO.puts "hello"\n    let b = IO.puts 5050i64\n    let c = IO.puts true\n    do! a\n    do! b\n    do! c\n    0\n');
+  writeFileSync(join(direct, "Main.tz"), 'def main :: own unit -> i32 = \\() ->\n    IO.puts "hello"\n    IO.puts 5050i64\n    IO.puts true\n    0\n');
+  writeFileSync(join(general, "Main.tz"), 'def main :: own unit -> i32 = \\() ->\n    let a = IO { IO.puts "hello" }\n    let b = IO { IO.puts 5050i64 }\n    let c = IO { IO.puts true }\n    do! a\n    do! b\n    do! c\n    0\n');
   const runWasmIo = (file) => {
     const chunks = [];
     let instance;
@@ -966,8 +981,8 @@ section("direct literal, integer, and bool IO.puts/IO.print elide UTF-8 conversi
     assert.equal(runWasmIo(directWasm), "hello\n5050\ntrue\n", `direct wasm32 ${level}`);
     assert.equal(runWasmIo(generalWasm), "hello\n5050\ntrue\n", `general wasm32 ${level}`);
     assert.ok(
-      statSync(directWasm).size < statSync(generalWasm).size,
-      `wasm32 ${level}: direct (${statSync(directWasm).size} B) < general (${statSync(generalWasm).size} B)`,
+      statSync(directWasm).size <= statSync(generalWasm).size && statSync(directWasm).size <= 512,
+      `wasm32 ${level}: direct (${statSync(directWasm).size} B) <= general (${statSync(generalWasm).size} B) and <= 512 B`,
     );
   }
 });
@@ -1031,7 +1046,7 @@ function runBundleMode() {
       "def main :: unit -> i32 = \\() ->",
       "    let x = 3.14159",
       '    let text = $"{x:.2}"',
-      "    do! IO.puts text",
+      "    IO.puts text",
       "    0",
       "",
     ].join("\n"),

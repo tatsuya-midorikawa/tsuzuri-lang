@@ -1,12 +1,12 @@
 record Guard { id: i64 }
 instance Drop<Guard> {
-    fn drop value = do! IO.puts $"drop {value.id}"
+    fn drop value = IO.puts $"drop {value.id}"
 }
 def both :: ref Guard -> ref Guard -> i64 = \a b -> a.id + b.id
-def say :: i64 -> i64 = \n -> { do! IO.puts $"say {n}"; n }
+io def say :: i64 -> i64 = \n -> { IO.puts $"say {n}"; n }
 
 let total = both (ref (Guard { id: 1 })) (ref (Guard { id: 2 })) + say 3
-do! IO.puts $"{total}"
+IO.puts $"{total}"
 
 // rule: OWN-034
 // expect: stdout "drop 1\ndrop 2\nsay 3\n6\n"

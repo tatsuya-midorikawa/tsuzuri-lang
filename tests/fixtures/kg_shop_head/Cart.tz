@@ -4,12 +4,12 @@ namespace Acme::Shop
 record Line { sku: string, quantity: i64, unit_price: i64, tax: i64 }
 
 /// The price of one line in cents.
-def line_total :: ref Line -> i64 = \line ->
-    do! IO.puts line.quantity
+io def line_total :: ref Line -> i64 = \line ->
+    IO.puts line.quantity
     line.quantity * line.unit_price + line.tax
 
 /// The price of all lines in cents.
-def total :: ref [Line] -> i64 = \lines ->
+io def total :: ref [Line] -> i64 = \lines ->
     let mut sum = 0
     let mut i = 0
     while i < lines.length do
@@ -18,7 +18,7 @@ def total :: ref [Line] -> i64 = \lines ->
     sum
 
 /// The price of all lines after a percentage discount.
-def discount :: ref [Line] -> i64 -> i64 = \lines percent ->
+io def discount :: ref [Line] -> i64 -> i64 = \lines percent ->
     let rate = 5
     total lines * (100 - percent) / 100
 

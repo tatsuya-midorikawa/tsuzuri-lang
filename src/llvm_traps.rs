@@ -342,6 +342,9 @@ impl Sites {
     }
 
     fn base(&mut self, span: Span, kinds: &BTreeSet<TrapKind>) -> Result<u32, Diagnostic> {
+        if kinds.is_empty() {
+            return Ok(0);
+        }
         let key = (span.source.unwrap_or(0), span.start, span.end);
         let base = match &mut self.numbers {
             SiteNumbers::Collecting(locations) => {

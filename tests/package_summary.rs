@@ -392,8 +392,8 @@ const MAIN: &str = "\
 def main :: unit -> i32 = \\() ->
     let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair { left: 1, right: 2 })
     let handle = Sdk::Held.open (Sdk::Extra.old 1)
-    do! IO.puts (str (Sdk::Shapes.twice pair.left + handle.id))
-    do! IO.puts (Display.display pair)
+    IO.puts (str (Sdk::Shapes.twice pair.left + handle.id))
+    IO.puts (Display.display pair)
     0
 ";
 
@@ -662,7 +662,7 @@ fn an_error_that_comes_to_the_summaries_of_every_function_is_the_full_analysis()
     let scratch = Scratch::new("effect-summaries");
     let main = |work: &str, line: &str| {
         format!(
-            "def main :: unit -> i32 = \\() ->\n    let handle = Sdk::Held.open 1\n    let done = Domain.run (\\() -> {work})\n{line}    do! IO.puts (str handle.id)\n    0\n"
+            "def main :: unit -> i32 = \\() ->\n    let handle = Sdk::Held.open 1\n    let done = Domain.run (\\() -> {work})\n{line}    IO.puts (str handle.id)\n    0\n"
         )
     };
     scratch.files(&[
@@ -739,7 +739,7 @@ fn other_commands_and_policies_analyze_the_whole_program() {
     };
     scratch.write(
         "sdk/Files.tz",
-        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.reads path\n",
+        "io def load :: string -> Result<string, Os.Error> = \\path -> File.reads path\n",
     );
     scratch.write("app/Tsuzuri.toml", &policy("\"fs\""));
     assert_eq!(scratch.checks(), (Ran::Full, Ran::Full));
@@ -774,8 +774,8 @@ const PLAIN: &str = "\
 def main :: unit -> i32 = \\() ->
     let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair { left: 1, right: 2 })
     let handle = Sdk::Held.open (Sdk::Extra.old 1)
-    do! IO.puts (str (pair.left + handle.id))
-    do! IO.puts (Display.display pair)
+    IO.puts (str (pair.left + handle.id))
+    IO.puts (Display.display pair)
     0
 ";
 
@@ -804,7 +804,7 @@ fn the_graph_of_a_reduced_check_is_the_graph_of_the_full_analysis() {
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
     scratch.write(
         "app/Main.tz",
-        &plain_with("do! IO.puts (str (Sdk::Extra.inside (Sdk::Held.held 2)))"),
+        &plain_with("IO.puts (str (Sdk::Extra.inside (Sdk::Held.held 2)))"),
     );
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
     // A test of the root comes before the test of the dependency, whose index it moves.
@@ -849,7 +849,7 @@ fn the_graph_of_a_reduced_check_is_the_graph_of_the_full_analysis() {
 #[test]
 fn a_graph_that_follows_the_bodies_of_the_root_uses_reduced_analysis() {
     let scratch = project("graph-generics");
-    let instance = main_with("do! IO.puts (str (Sdk::Shapes.twice 1.5))");
+    let instance = main_with("IO.puts (str (Sdk::Shapes.twice 1.5))");
     scratch.write("app/Main.tz", &instance);
     assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
     assert_eq!(scratch.recorded_graphs(), 1);
@@ -875,7 +875,7 @@ fn a_graph_that_follows_the_bodies_of_the_root_uses_reduced_analysis() {
         "app/Main.tz",
         &PLAIN.replace(
             "    0\n",
-            "    let boxed = Sdk::Boxed.Crate { value: \"text\" }\n    do! IO.puts (str (String.len boxed.value))\n    0\n",
+            "    let boxed = Sdk::Boxed.Crate { value: \"text\" }\n    IO.puts (str (String.len boxed.value))\n    0\n",
         ),
     );
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
@@ -887,7 +887,7 @@ fn a_graph_that_follows_the_bodies_of_the_root_uses_reduced_analysis() {
         "app/Main.tz",
         &PLAIN.replace(
             "    0\n",
-            "    let boxed = Sdk::Boxed.Crate { value: true }\n    do! IO.puts (if boxed.value then \"y\" else \"n\")\n    0\n",
+            "    let boxed = Sdk::Boxed.Crate { value: true }\n    IO.puts (if boxed.value then \"y\" else \"n\")\n    0\n",
         ),
     );
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
@@ -906,7 +906,7 @@ fn a_dependency_with_a_generic_builder_or_recognizer_uses_reduced_analysis() {
         PLAIN.replace(
             "    0\n",
             &format!(
-                "    let built = Sdk::Identity {{ return {value} }}\n    do! IO.puts (str built)\n    0\n"
+                "    let built = Sdk::Identity {{ return {value} }}\n    IO.puts (str built)\n    0\n"
             ),
         )
     };
@@ -927,7 +927,7 @@ fn a_dependency_with_a_generic_builder_or_recognizer_uses_reduced_analysis() {
         PLAIN.replace(
             "    0\n",
             &format!(
-                "    let shown = match 1 with\n        | Sdk::Present.Present value -> value\n        | _ -> 0\n{extra}    do! IO.puts (str shown)\n    0\n"
+                "    let shown = match 1 with\n        | Sdk::Present.Present value -> value\n        | _ -> 0\n{extra}    IO.puts (str shown)\n    0\n"
             ),
         )
     };
@@ -966,7 +966,7 @@ fn a_graph_with_a_dependency_that_reaches_the_root_uses_reduced_analysis() {
         "app/Main.tz",
         &PLAIN.replace(
             "    0\n",
-            "    do! IO.puts (str (Sdk::Near.near (ref (Tools.Tool { id: 1 }))))\n    0\n",
+            "    IO.puts (str (Sdk::Near.near (ref (Tools.Tool { id: 1 }))))\n    0\n",
         ),
     );
     assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
@@ -1179,7 +1179,7 @@ def root_fn :: i64 -> i64 = \\x -> x\n",
         ("app/Tsuzuri.toml", APP),
         (
             "app/Main.tz",
-            "def main :: unit -> i32 = \\() ->\n    do! IO.puts (str (Sdk::Use.run 41))\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    IO.puts (str (Sdk::Use.run 41))\n    0\n",
         ),
         (
             "app/Custom.tc",
@@ -1224,7 +1224,7 @@ def root_fn :: i64 -> i64 = \\x -> x\n",
         ("app/Tsuzuri.toml", APP),
         (
             "app/Main.tz",
-            "record RootItem { v: i64 }\ndef score :: RootItem -> i64 = \\r -> r.v + 40\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (str (Sdk::Use.call_score (RootItem { v: 2 })))\n    0\n",
+            "record RootItem { v: i64 }\ndef score :: RootItem -> i64 = \\r -> r.v + 40\ndef main :: unit -> i32 = \\() ->\n    IO.puts (str (Sdk::Use.call_score (RootItem { v: 2 })))\n    0\n",
         ),
         ("sdk/Tsuzuri.toml", SDK),
         (
@@ -1273,7 +1273,7 @@ def unused_generic :: i64 -> i64 = \\x ->
 def main :: unit -> i32 = \\() ->
     let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair {{ left: {seed}, right: 2 }})
     let handle = Sdk::Held.open (Sdk::Extra.used pair.right)
-    do! IO.puts (str (pair.left + handle.id))
+    IO.puts (str (pair.left + handle.id))
     0
 
 test \"uses sdk\" =
@@ -1538,7 +1538,7 @@ def unused :: i64 -> i64 = \\x -> x * 2
         format!(
             "\
 def main :: unit -> i32 = \\() ->
-    do! IO.puts (str (Sdk::Checked.guarded {seed}))
+    IO.puts (str (Sdk::Checked.guarded {seed}))
     0
 "
         )
@@ -1642,8 +1642,8 @@ fn alternating_check_run_and_build_reuse_per_mode_dependency_graphs() {
 def main :: unit -> i32 = \\() ->
     let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair {{ left: {seed}, right: 2 }})
     let handle = Sdk::Held.open (Sdk::Extra.old 1)
-    do! IO.puts (str (Sdk::Shapes.twice pair.left + handle.id))
-    do! IO.puts (Display.display pair)
+    IO.puts (str (Sdk::Shapes.twice pair.left + handle.id))
+    IO.puts (Display.display pair)
     0
 "
         )
@@ -1804,7 +1804,7 @@ def main :: unit -> i32 = \\() ->
     let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair {{ left: {lit}, right: 2 }})
     let boxed = (Sdk::Poly.Boxed {{ v: pair.left as f64 }}) + 1.5
     let combined = pair.left + (boxed.v as i64)
-    do! IO.puts (call_alpha combined + call_beta combined)
+    IO.puts (call_alpha combined + call_beta combined)
     0
 "
         )
@@ -1963,8 +1963,8 @@ def main :: unit -> i32 = \\() ->
     let pair = Sdk::Shapes.swap (Sdk::Shapes.Pair { left: 9, right: 2 })
     let handle = Sdk::Held.open (Sdk::Extra.old 3)
     let _ = Sdk::Extra.next 4
-    do! IO.puts (str (Sdk::Shapes.twice pair.left + handle.id))
-    do! IO.puts (Display.display pair)
+    IO.puts (str (Sdk::Shapes.twice pair.left + handle.id))
+    IO.puts (Display.display pair)
     0
 ";
     fs::write(&main_path, edited_main).unwrap();
@@ -2379,7 +2379,7 @@ fn std_summary_corrupted_or_hint_error_falls_back_silently() {
     let scratch = Scratch::new("pb36-corrupt");
     scratch.write(
         "app/Main.tz",
-        "def main :: own unit -> i32 = \\() ->\n    do! IO.puts \"ok\"\n    0\n",
+        "def main :: own unit -> i32 = \\() ->\n    IO.puts \"ok\"\n    0\n",
     );
     let (cold, cold_phases) = scratch.run(&["check", ".", "--no-server"], true);
     assert_eq!(cold.status, Some(0), "{}", cold.stderr);
@@ -2510,7 +2510,7 @@ fn pb36_std_summary_preserves_list_postfix_optional_index() {
             "\n",
             "def main :: unit -> i32\n",
             "fn main _unit =\n",
-            "    do! IO.puts (str (opt_index 0))\n",
+            "    IO.puts (str (opt_index 0))\n",
             "    0\n",
         ),
     );

@@ -28,5 +28,5 @@ fn run_gpu_forms z =
 
 def main :: unit -> i32
 fn main _unit =
-    do! IO.puts (str (run_gpu_forms 0))
+    IO.puts (str (run_gpu_forms 0))
     0

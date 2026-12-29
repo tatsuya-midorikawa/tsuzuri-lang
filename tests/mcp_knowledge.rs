@@ -885,7 +885,7 @@ fn gc52_mcp_does_not_extract_tzlib_to_package_store() {
     )
     .unwrap();
     let ok_main =
-        "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Geometry::Shapes.area 2 3)\n    0\n";
+        "def main :: unit -> i32 = \\() ->\n    IO.puts (Geometry::Shapes.area 2 3)\n    0\n";
     std::fs::write(app.join("Main.tz"), ok_main).unwrap();
 
     let build_out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
@@ -974,7 +974,7 @@ fn gc52_mcp_does_not_extract_tzlib_to_package_store() {
     // Changing `3` to `"x"` produces E1003 at Main.tz:2:42 with related path `geometry.tzlib/Shapes.tz` and still writes nothing.
     std::fs::write(
         app.join("Main.tz"),
-        "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Geometry::Shapes.area 2 \"x\")\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    IO.puts (Geometry::Shapes.area 2 \"x\")\n    0\n",
     )
     .unwrap();
     let err_responses = run_mcp(&[
@@ -987,7 +987,7 @@ fn gc52_mcp_does_not_extract_tzlib_to_package_store() {
     assert_eq!(diag["code"], "E1003", "{diag}");
     assert_eq!(diag["path"], "Main.tz", "{diag}");
     assert_eq!(diag["span"]["line"], 2, "{diag}");
-    assert_eq!(diag["span"]["column"], 42, "{diag}");
+    assert_eq!(diag["span"]["column"], 38, "{diag}");
     assert_eq!(
         diag["related"][0]["path"], "geometry.tzlib/Shapes.tz",
         "{diag}"

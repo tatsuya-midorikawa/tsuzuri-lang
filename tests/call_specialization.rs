@@ -1717,8 +1717,8 @@ def main :: Array<string> -> i32 = \args ->
     let b = args.length + 4
     let view: dyn Views.View = Dyn.of (Slider { at: 5 })
     let tags = Array.map (Views.View.tag (ref view) $"number {a} of the sliders: ") [1, 2]
-    do! IO.puts $"{tags[0]} / {tags[1]}"
-    do! IO.puts (Views.View.scale (ref view) (\x -> x * a + b))
+    IO.puts $"{tags[0]} / {tags[1]}"
+    IO.puts (Views.View.scale (ref view) (\x -> x * a + b))
     0
 "#;
     let repro_mod = tsuzuri::analyze_modules(&[("Views.tt", views_tt), ("Main.tz", repro_main)])

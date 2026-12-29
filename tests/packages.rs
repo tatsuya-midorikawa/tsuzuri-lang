@@ -3100,7 +3100,7 @@ const TZLIB_LIBRARY: &[(&str, &str)] = &[
     ),
     (
         "Shapes/Area.tz",
-        "/// A point on the plane.\nrecord Point { x: i64, y: i64 }\n\n/// A shape.\nunion Shape =\n    | Square of i64\n    | Empty\n\ninstance Traits.Sized<Point> {\n    fn size point = point.x + point.y\n}\n\ndef twice :: own 'a -> 'a\nfn twice value = value + value\n\ndef area :: ref Shape -> i64\nfn area shape =\n    match shape with\n    | Square side -> side * side\n    | Empty -> 0\n\nconst def scale :: i64 -> i64\nfn scale value = value * 3\n\nconst Scaled: i64 = scale(7)\n\n/// The old area.\n/// @deprecated use area\ndef old_area :: i64 -> i64\nfn old_area side = side * side\n\ndef half :: own i64 -> Choice.Result\nfn half value = Choice {\n    let! checked = Choice.Result { valid: value % 2 == 0, value: value }\n    return checked / 2\n}\n\ndef say :: own string -> IO<unit> = \\text -> IO.puts text\n",
+        "/// A point on the plane.\nrecord Point { x: i64, y: i64 }\n\n/// A shape.\nunion Shape =\n    | Square of i64\n    | Empty\n\ninstance Traits.Sized<Point> {\n    fn size point = point.x + point.y\n}\n\ndef twice :: own 'a -> 'a\nfn twice value = value + value\n\ndef area :: ref Shape -> i64\nfn area shape =\n    match shape with\n    | Square side -> side * side\n    | Empty -> 0\n\nconst def scale :: i64 -> i64\nfn scale value = value * 3\n\nconst Scaled: i64 = scale(7)\n\n/// The old area.\n/// @deprecated use area\ndef old_area :: i64 -> i64\nfn old_area side = side * side\n\ndef half :: own i64 -> Choice.Result\nfn half value = Choice {\n    let! checked = Choice.Result { valid: value % 2 == 0, value: value }\n    return checked / 2\n}\n\ndef say :: own string -> IO<unit> = \\text -> IO { IO.puts text }\n",
     ),
 ];
 
@@ -3976,7 +3976,7 @@ fn check_doc_audit_and_api_diff_take_a_tzlib() {
         assert!(
             text.starts_with("audit: geometry-core 0.2.0\n")
                 && text.contains("package geometry-core 0.2.0 (root)")
-                && text.contains("\n      Shapes/Area.tz:38:46  IO.puts\n"),
+                && text.contains("\n      Shapes/Area.tz:38:51  IO.puts\n"),
             "{text}"
         );
         reports.push(text);
@@ -7122,7 +7122,7 @@ fn packages_name_their_direct_dependencies_and_own_their_instances() {
     );
     scratch.write(
         "app/Main.tz",
-        "def main :: own unit -> i32 = \\() ->\n    let items = Middle::Shown.items ()\n    do! IO.puts (Middle::Shown.first (ref items))\n    0\n",
+        "def main :: own unit -> i32 = \\() ->\n    let items = Middle::Shown.items ()\n    IO.puts (Middle::Shown.first (ref items))\n    0\n",
     );
     let output = scratch.here(&["run", "app"]);
     assert_success(&output);
@@ -7220,7 +7220,7 @@ fn diagnostics_of_two_versions_show_the_names_that_sources_write() {
             "missing method 'Common.Shape.Shape.area' (package common 1.2.0)",
         ),
         (
-            "def main :: own unit -> i32 = \\() ->\n    let n: i32 = 1\n    do! IO.puts $\"{C1::Value.total (ref n)}\"\n    0\n".to_owned(),
+            "def main :: own unit -> i32 = \\() ->\n    let n: i32 = 1\n    IO.puts $\"{C1::Value.total (ref n)}\"\n    0\n".to_owned(),
             "E1005",
             "no instance for Common.Shape.Shape<i32> (package common 1.2.0); define an instance or use a supported type",
         ),

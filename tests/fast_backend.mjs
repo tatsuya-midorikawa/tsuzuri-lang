@@ -334,8 +334,8 @@ function checks(compilerArgument) {
 
 def main :: unit -> i32 = \\() ->
     let xs = [1, 2, 3]
-    do! IO.puts (pick xs 1)
-    do! IO.puts (pick xs 7)
+    IO.puts (pick xs 1)
+    IO.puts (pick xs 7)
     0
 `);
       const programs = {};
@@ -374,7 +374,7 @@ def main :: unit -> i32 = \\() ->
         "def main :: unit -> i32 = \\() ->",
         "    let caught = match Domain.run (\\() -> middle [1, 2] 9) with | Result.Ok _ -> 0 | Result.Error _ -> 1",
         "    let ok = match Domain.run (\\() -> middle [1, 2] 1) with | Result.Ok v -> v | Result.Error _ -> 0",
-        "    do! IO.puts $\"{caught}:{ok}\"",
+        "    IO.puts $\"{caught}:{ok}\"",
         "    0",
         "",
       ].join("\n"));
@@ -479,7 +479,7 @@ def main :: unit -> i32 = \\() ->
         "def main :: unit -> i32 = \\() ->",
         "    let x = 1.23456789",
         "    let neg0 = -0.0",
-        '    do! IO.puts $"{x:.6f}|{x:.23f}|{x:.3e}|{x:+}|{neg0:.6f}"',
+        '    IO.puts $"{x:.6f}|{x:.23f}|{x:.3e}|{x:+}|{neg0:.6f}"',
         "    0",
         "",
       ].join("\n"));
@@ -504,7 +504,7 @@ def main :: unit -> i32 = \\() ->
     }
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts (sum 99 0)
+    IO.puts (sum 99 0)
     0
 `);
       const build = (backend, label) => {
@@ -563,7 +563,7 @@ def main :: unit -> i32 = \\() ->
         writeFileSync(join(splitProject, "Gamma.tz"), "def offset :: unit -> i64\nfn offset _unit = 41\n");
         writeFileSync(join(splitProject, "Main.tz"), [
           "def main :: unit -> i32 = \\() ->",
-          "    do! IO.puts (Alpha.even_n 2000000 + Gamma.offset ())",
+          "    IO.puts (Alpha.even_n 2000000 + Gamma.offset ())",
           "    0",
           "",
         ].join("\n"));
@@ -622,7 +622,7 @@ def main :: unit -> i32 = \\() ->
         writeFileSync(join(wSplit, "Suffix.tz"), "def tail :: unit -> string\nfn tail _u = \"!\"\n");
         writeFileSync(join(wSplit, "Main.tz"), [
           "def main :: unit -> i32 = \\() ->",
-          "    do! IO.puts (Words.greet \"tz\" + Suffix.tail ())",
+          "    IO.puts (Words.greet \"tz\" + Suffix.tail ())",
           "    0",
           "",
         ].join("\n"));
@@ -873,7 +873,7 @@ def main :: unit -> i32 = \\() ->
             `        let rows: [Maybe<[i64; 500]>] = [${Array(20).fill("None").join(", ")}]`,
             "        Channel.send (ref out) rows.length",
             "    }",
-            "    do! IO.puts (match Channel.recv (ref done) with | Some v -> v | None -> -1)",
+            "    IO.puts (match Channel.recv (ref done) with | Some v -> v | None -> -1)",
             "    0",
             "",
           ].join("\n"),
@@ -895,7 +895,7 @@ def main :: unit -> i32 = \\() ->
             "        let row: Maybe<[i64; 60]> = Some (FixedArray.init (\\i -> i + 7))",
             "        Channel.send (ref out) (step 5 None row None None)",
             "    }",
-            "    do! IO.puts (match Channel.recv (ref done) with | Some v -> v | None -> -1)",
+            "    IO.puts (match Channel.recv (ref done) with | Some v -> v | None -> -1)",
             "    0",
             "",
           ].join("\n"),
@@ -918,7 +918,7 @@ def main :: unit -> i32 = \\() ->
             "    tzroutine {",
             "        Channel.send (ref out) (simd_work 1)",
             "    }",
-            "    do! IO.puts (match Channel.recv (ref done) with | Some v -> v | None -> -1)",
+            "    IO.puts (match Channel.recv (ref done) with | Some v -> v | None -> -1)",
             "    0",
             "",
           ].join("\n"),
@@ -965,7 +965,7 @@ def main :: unit -> i32 = \\() ->
           "        Time.sleep (20 * Time.millisecond())",
           "        Atomic.store (Arc.get (ref f2)) 1",
           "    }",
-          '    do! IO.puts "done"',
+          '    IO.puts "done"',
           "    0",
           "",
         ].join("\n"),
@@ -988,11 +988,11 @@ def main :: unit -> i32 = \\() ->
         [
           "gd46-clock",
           [
-            "def now :: unit -> i64 = \\() ->",
-            "    let! reading = Time.mono ()",
+            "io def now :: unit -> i64 = \\() ->",
+            "    let reading = Time.mono ()",
             "    Result.get reading / 1000000",
             "",
-            "def wait :: ref Atomic<bool> -> unit = \\stop ->",
+            "io def wait :: ref Atomic<bool> -> unit = \\stop ->",
             "    while not (Atomic.load stop) do",
             "        let _t = now ()",
             "        ()",
@@ -1006,7 +1006,7 @@ def main :: unit -> i32 = \\() ->
             "        Time.sleep (20 * Time.millisecond())",
             "        Atomic.store (Arc.get (ref s2)) true",
             "    }",
-            '    do! IO.puts "done"',
+            '    IO.puts "done"',
             "    0",
             "",
           ].join("\n"),
@@ -1028,7 +1028,7 @@ def main :: unit -> i32 = \\() ->
             "        Time.sleep (20 * Time.millisecond())",
             "        Atomic.store (Arc.get (ref s2)) true",
             "    }",
-            '    do! IO.puts "done"',
+            '    IO.puts "done"',
             "    0",
             "",
           ].join("\n"),
@@ -1066,8 +1066,8 @@ def main :: unit -> i32 = \\() ->
           "",
           "def main :: unit -> i32 = \\() ->",
           `    let xs: [${ty}] = [4, 6, ${maxLit}]`,
-          "    do! IO.puts (show (Int.checked_lcm xs[0] xs[1]))",
-          "    do! IO.puts (show (Int.checked_lcm xs[2] xs[1]))",
+          "    IO.puts (show (Int.checked_lcm xs[0] xs[1]))",
+          "    IO.puts (show (Int.checked_lcm xs[2] xs[1]))",
           "    0",
           "",
         ].join("\n"));

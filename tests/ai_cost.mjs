@@ -57,12 +57,12 @@ const GOLD = {
   "A-05": [[1053, 2, 264], [107, 1, 27]],
   "B-05": [[2567, 3, 642], [2567, 3, 642]],
   "B-06": [[1242, 2, 311], [478, 1, 120]],
-  "F-01": [[3584, 8, 896], [2369, 6, 593]],
-  "F-02": [[8866, 16, 2217], [7651, 14, 1913]],
-  "F-03": [[6352, 12, 1588], [5901, 11, 1476]],
-  "F-04": [[4308, 7, 1077], [3857, 6, 965]],
+  "F-01": [[3564, 8, 891], [2361, 6, 591]],
+  "F-02": [[8846, 16, 2212], [7643, 14, 1911]],
+  "F-03": [[6332, 12, 1583], [5893, 11, 1474]],
+  "F-04": [[4292, 7, 1073], [3853, 6, 964]],
   "F-05": [[2708, 3, 677], [358, 1, 90]],
-  "F-06": [[4757, 9, 1190], [4306, 8, 1077]],
+  "F-06": [[4737, 9, 1185], [4298, 8, 1075]],
 };
 test("estimate_tokens_matches_the_formula", () => {
   for (const [a, o, expected] of [[0,0,0],[1,0,1],[4,0,1],[5,0,2],[0,1,2],[1,1,2],[0,10,13],[3999,0,1000],[4001,0,1001]]) {
@@ -301,7 +301,7 @@ test("verify_passes_on_the_repository_tasks", () => {
 });
 test("current_std_signature_answers_match_migrated_conventions", () => {
   const ctx = context("std-signatures");
-  for (const t of tasks.filter((t) => t.corpus?.includes("std") && t.answer?.some((answer) => answer.startsWith("def ")))) {
+  for (const t of tasks.filter((t) => t.corpus?.includes("std") && t.answer?.some((answer) => /^(?:io )?def /.test(answer)))) {
     verifyTask(t, ctx);
   }
 });

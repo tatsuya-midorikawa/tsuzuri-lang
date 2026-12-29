@@ -1,13 +1,13 @@
-private def read_with :: ref string -> Result<[ubyte], Os.Error> = \path ->
+private io def read_with :: ref string -> Result<[ubyte], Os.Error> = \path ->
     match Os.__read 0i32 path with
     | (0, bytes) -> Result.Ok bytes
     | (status, _) -> Result.Error (Os.error_of_status status)
 
-private def write_with :: own i32 -> ref string -> ref [ubyte] -> Result<unit, Os.Error> = \mode path data ->
+private io def write_with :: own i32 -> ref string -> ref [ubyte] -> Result<unit, Os.Error> = \mode path data ->
     let status = Os.__write mode path data
     if status == 0 then Result.Ok () else Result.Error (Os.error_of_status status)
 
-private def write_text_with :: own i32 -> ref string -> ref string -> Result<unit, Os.Error> = \mode path text ->
+private io def write_text_with :: own i32 -> ref string -> ref string -> Result<unit, Os.Error> = \mode path text ->
     match Os.encode text with
     | Result.Error error -> Result.Error error
     | Result.Ok contents ->
@@ -17,12 +17,11 @@ private def write_text_with :: own i32 -> ref string -> ref string -> Result<uni
 /// Reads a whole file. The path is the system's, so a relative one starts at the working directory.
 ///
 /// ```tsuzuri
-/// let! loaded = File.read_all "photo.png"
-/// match loaded with
+/// match File.read_all "photo.png" with
 /// | Result.Ok bytes -> IO.puts (str bytes.length + " bytes")
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def read_all :: own string -> IO<Result<[ubyte], Os.Error>> = \path -> IO.map (\() -> read_with (ref path)) (IO.pure ())
+io def read_all :: string -> Result<[ubyte], Os.Error> = \path -> read_with path
 
 private def text_of :: own [ubyte] -> Result<string, Os.Error> = \bytes ->
     match String.__try_from_utf8_owned bytes with
@@ -32,57 +31,52 @@ private def text_of :: own [ubyte] -> Result<string, Os.Error> = \bytes ->
 /// Reads a whole file as UTF-8. A byte order mark is kept; invalid UTF-8 is `InvalidEncoding`.
 ///
 /// ```tsuzuri
-/// let! loaded = File.reads "notes.txt"
-/// match loaded with
+/// match File.reads "notes.txt" with
 /// | Result.Ok text -> IO.print text
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def reads :: own string -> IO<Result<string, Os.Error>> = \path -> IO.map (\() ->
-    match read_with (ref path) with
+io def reads :: string -> Result<string, Os.Error> = \path ->
+    match read_with path with
     | Result.Error error -> Result.Error error
-    | Result.Ok bytes -> text_of bytes) (IO.pure ())
+    | Result.Ok bytes -> text_of bytes
 
 /// Creates or truncates a file and writes the bytes. A failure part way leaves a partial file.
 ///
 /// ```tsuzuri
-/// let! written = File.write_all "data.bin" [1uy, 2uy, 3uy]
-/// match written with
+/// match File.write_all "data.bin" [1uy, 2uy, 3uy] with
 /// | Result.Ok _ -> IO.puts "saved"
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def write_all :: own string -> own [ubyte] -> IO<Result<unit, Os.Error>> = \path data -> IO.map (\() -> write_with 0i32 (ref path) (ref data)) (IO.pure ())
+io def write_all :: string -> [ubyte] -> Result<unit, Os.Error> = \path data -> write_with 0i32 path data
 
 /// Creates or truncates a file and writes the text as UTF-8.
 ///
 /// ```tsuzuri
-/// let! written = File.writes "notes.txt" "first line\n"
-/// match written with
+/// match File.writes "notes.txt" "first line\n" with
 /// | Result.Ok _ -> IO.puts "saved"
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def writes :: own string -> own string -> IO<Result<unit, Os.Error>> = \path text -> IO.map (\() -> write_text_with 0i32 (ref path) (ref text)) (IO.pure ())
+io def writes :: string -> string -> Result<unit, Os.Error> = \path text -> write_text_with 0i32 path text
 
 /// Appends the text as UTF-8, creating the file when it is missing.
 ///
 /// ```tsuzuri
-/// let! appended = File.append "app.log" "started\n"
-/// match appended with
+/// match File.append "app.log" "started\n" with
 /// | Result.Ok _ -> IO.puts "logged"
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def append :: own string -> own string -> IO<Result<unit, Os.Error>> = \path text -> IO.map (\() -> write_text_with 1i32 (ref path) (ref text)) (IO.pure ())
+io def append :: string -> string -> Result<unit, Os.Error> = \path text -> write_text_with 1i32 path text
 
 /// Removes a file or a symbolic link, not what a link points to.
 ///
 /// ```tsuzuri
-/// let! removed = File.rm "old.log"
-/// match removed with
+/// match File.rm "old.log" with
 /// | Result.Ok _ -> IO.puts "removed"
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def rm :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() ->
+io def rm :: string -> Result<unit, Os.Error> = \path ->
     let nothing: [ubyte] = []
-    write_with 4i32 (ref path) (ref nothing)) (IO.pure ())
+    write_with 4i32 path (ref nothing)
 
 /// How `open` treats the file: `Read` reads an existing one, `Write` creates or truncates, `Append` creates
 /// or adds to the end, and `CreateNew` creates a file that must not exist yet.
@@ -100,11 +94,11 @@ private def mode_number :: own Mode -> i32 = \mode ->
     | Append -> 2i32
     | CreateNew -> 3i32
 
-private def open_with :: ref string -> own Mode -> Result<Handle, Os.Error> = \path mode ->
+private io def open_with :: ref string -> own Mode -> Result<Handle, Os.Error> = \path mode ->
     let opened = Os.__open (mode_number mode) path
     if opened >= 0 then Result.Ok (Handle { id: opened }) else Result.Error (Os.error_of_status (0 - opened))
 
-private def handle_with :: own i32 -> own Handle -> own i64 -> ref [ubyte] -> Result<[ubyte], Os.Error> = \operation handle count data ->
+private io def handle_with :: own i32 -> own Handle -> own i64 -> ref [ubyte] -> Result<[ubyte], Os.Error> = \operation handle count data ->
     match Os.__handle operation handle.id count data with
     | (0, bytes) -> Result.Ok bytes
     | (status, _) -> Result.Error (Os.error_of_status status)
@@ -117,52 +111,49 @@ private def no_value :: own Result<[ubyte], Os.Error> -> Result<unit, Os.Error> 
 /// Opens a file. A file that is already open can be opened again; each handle is separate.
 ///
 /// ```tsuzuri
-/// let! opened = File.open "data.bin" File.Read
-/// match opened with
-/// | Result.Ok handle -> File.close handle
-/// | Result.Error error -> IO.pure (Result.Error error)
+/// match File.open "data.bin" File.Read with
+/// | Result.Ok handle ->
+///     let _ = File.close handle
+///     ()
+/// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def open :: own string -> own Mode -> IO<Result<Handle, Os.Error>> = \path mode -> IO.map (\() -> open_with (ref path) mode) (IO.pure ())
+io def open :: string -> own Mode -> Result<Handle, Os.Error> = \path mode -> open_with path mode
 
 /// Reads up to `count` bytes. An empty result means the end of the file; fewer bytes than `count`
 /// does not. A negative count or one above 2^30 is `InvalidInput`, and so is reading a handle that was
 /// not opened with `Read`.
 ///
 /// ```tsuzuri
-/// # let! opened = File.open "data.bin" File.Read
-/// # let handle = Result.get opened
-/// let! chunk = File.read handle 4096
-/// match chunk with
+/// # let handle = Result.get (File.open "data.bin" File.Read)
+/// match File.read handle 4096 with
 /// | Result.Ok bytes -> IO.puts (if bytes.length == 0 then "end of file" else str bytes.length + " bytes")
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def read :: own Handle -> own i64 -> IO<Result<[ubyte], Os.Error>> = \handle count -> IO.map (\() ->
+io def read :: own Handle -> own i64 -> Result<[ubyte], Os.Error> = \handle count ->
     let nothing: [ubyte] = []
-    handle_with 0i32 handle count (ref nothing)) (IO.pure ())
+    handle_with 0i32 handle count (ref nothing)
 
 /// Writes all the bytes. A handle opened with `Read` is `InvalidInput`.
 ///
 /// ```tsuzuri
-/// # let! opened = File.open "app.log" File.Append
-/// # let handle = Result.get opened
-/// let! written = File.write handle (Utf8String.to_bytes u8"started\n")
+/// # let handle = Result.get (File.open "app.log" File.Append)
+/// let _written = File.write handle (Utf8String.to_bytes u8"started\n")
 /// ```
-def write :: own Handle -> own [ubyte] -> IO<Result<unit, Os.Error>> = \handle data -> IO.map (\() -> no_value (handle_with 1i32 handle 0 (ref data))) (IO.pure ())
+io def write :: own Handle -> [ubyte] -> Result<unit, Os.Error> = \handle data -> no_value (handle_with 1i32 handle 0 data)
 
 /// Reads directly into `buffer` without allocating or copying, returning the byte count read
 /// (`0` at end of file). An empty buffer or one larger than 2^30 bytes is `InvalidInput`, as is a
 /// handle that is not readable.
 ///
 /// ```tsuzuri
-/// # let! opened = File.open "data.bin" File.Read
-/// # let handle = Result.get opened
+/// # let handle = Result.get (File.open "data.bin" File.Read)
 /// let mut buffer = Array.create 4096 0uy
 /// match File.read_into handle (ref mut buffer) with
 /// | Result.Ok 0 -> IO.puts "end of file"
 /// | Result.Ok count -> IO.puts (str count + " bytes")
 /// | Result.Error error -> IO.puts (Os.message (ref error))
 /// ```
-def read_into :: own Handle -> ref mut [ubyte..] -> Result<i64, Os.Error> = \handle buffer ->
+io def read_into :: own Handle -> ref mut [ubyte..] -> Result<i64, Os.Error> = \handle buffer ->
     let received = Os.__read_into handle.id buffer
     if received >= 0 then Result.Ok received else Result.Error (Os.error_of_status (0 - received))
 
@@ -170,14 +161,13 @@ def read_into :: own Handle -> ref mut [ubyte..] -> Result<i64, Os.Error> = \han
 /// writable is `InvalidInput`.
 ///
 /// ```tsuzuri
-/// # let! opened = File.open "app.log" File.Append
-/// # let handle = Result.get opened
+/// # let handle = Result.get (File.open "app.log" File.Append)
 /// let data = [104uy, 105uy, 10uy]
 /// match File.write_slice handle (ref data) with
 /// | Result.Ok _ -> IO.puts "written"
 /// | Result.Error error -> IO.puts (Os.message (ref error))
 /// ```
-def write_slice :: own Handle -> ref [ubyte] -> Result<unit, Os.Error> = \handle slice ->
+io def write_slice :: own Handle -> ref [ubyte] -> Result<unit, Os.Error> = \handle slice ->
     let status = Os.__write_slice handle.id slice
     if status == 0 then Result.Ok () else Result.Error (Os.error_of_status status)
 
@@ -200,7 +190,7 @@ def stdin :: own unit -> Handle = \_unit -> Handle { id: -1 }
 /// ```tsuzuri
 /// let data = [104uy, 105uy, 10uy]
 /// match File.write_slice (File.stdout ()) (ref data) with
-/// | Result.Ok _ -> IO.pure ()
+/// | Result.Ok _ -> ()
 /// | Result.Error error -> IO.puts (Os.message (ref error))
 /// ```
 def stdout :: own unit -> Handle = \_unit -> Handle { id: -2 }
@@ -212,7 +202,7 @@ def stdout :: own unit -> Handle = \_unit -> Handle { id: -2 }
 /// ```tsuzuri
 /// let data = [101uy, 114uy, 114uy, 10uy]
 /// match File.write_slice (File.stderr ()) (ref data) with
-/// | Result.Ok _ -> IO.pure ()
+/// | Result.Ok _ -> ()
 /// | Result.Error error -> IO.puts (Os.message (ref error))
 /// ```
 def stderr :: own unit -> Handle = \_unit -> Handle { id: -3 }
@@ -220,50 +210,45 @@ def stderr :: own unit -> Handle = \_unit -> Handle { id: -3 }
 /// Checks the handle. Tsuzuri buffers nothing, so every `write` has already reached the system.
 ///
 /// ```tsuzuri
-/// # let! opened = File.open "app.log" File.Append
-/// # let handle = Result.get opened
-/// let! _written = File.write handle (Utf8String.to_bytes u8"done\n")
-/// let! flushed = File.flush handle
+/// # let handle = Result.get (File.open "app.log" File.Append)
+/// let _written = File.write handle (Utf8String.to_bytes u8"done\n")
+/// let _flushed = File.flush handle
 /// ```
-def flush :: own Handle -> IO<Result<unit, Os.Error>> = \handle -> IO.map (\() ->
+io def flush :: own Handle -> Result<unit, Os.Error> = \handle ->
     let nothing: [ubyte] = []
-    no_value (handle_with 2i32 handle 0 (ref nothing))) (IO.pure ())
+    no_value (handle_with 2i32 handle 0 (ref nothing))
 
 /// Closes a file. The handle is dead afterwards even when the system reports a failure, so closing twice
 /// is `InvalidInput`.
 ///
 /// ```tsuzuri
-/// # let! opened = File.open "data.bin" File.Read
-/// # let handle = Result.get opened
-/// let! closed = File.close handle
-/// match closed with
+/// # let handle = Result.get (File.open "data.bin" File.Read)
+/// match File.close handle with
 /// | Result.Ok _ -> IO.puts "closed"
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def close :: own Handle -> IO<Result<unit, Os.Error>> = \handle -> IO.map (\() ->
+io def close :: own Handle -> Result<unit, Os.Error> = \handle ->
     let status = Os.__close handle.id
-    if status == 0 then Result.Ok () else Result.Error (Os.error_of_status status)) (IO.pure ())
+    if status == 0 then Result.Ok () else Result.Error (Os.error_of_status status)
 
-/// Opens a file, runs the action with its handle, and closes it before returning, whether or not the
-/// action's own result is an error. The action's value is returned unless closing fails.
+/// Opens a file, runs the callback with its handle, and closes it before returning, whether or not the
+/// callback's own result is an error. The callback's value is returned unless closing fails.
 ///
 /// ```tsuzuri
-/// let! header = File.with_open "data.bin" File.Read (\handle -> File.read handle 16)
+/// let header = File.with_open "data.bin" File.Read (\handle -> File.read handle 16)
 /// match header with
 /// | Result.Ok (Result.Ok bytes) -> IO.puts (str bytes.length + " bytes")
 /// | Result.Ok (Result.Error error) -> IO.puts (Os.message error)
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def with_open :: Capture<'a> => own string -> own Mode -> own (Handle -> IO<'a>) -> IO<Result<'a, Os.Error>> = \path mode body ->
-    open path mode |> IO.bind (\opened ->
-        match opened with
-        | Result.Error error -> IO.pure (Result.Error error)
-        | Result.Ok handle ->
-            body handle |> IO.bind (\value ->
-                close handle |> IO.map (\closed ->
-                    match closed with
-                    | Result.Ok _ -> Result.Ok value
-                    | Result.Error error -> Result.Error error)))
+io def with_open :: string -> own Mode -> io (Handle -> 'a) -> Result<'a, Os.Error> = \path mode body ->
+    match open path mode with
+    | Result.Error error -> Result.Error error
+    | Result.Ok handle ->
+        let value = body handle
+        match close handle with
+        | Result.Ok _ -> Result.Ok value
+        | Result.Error error -> Result.Error error
 
 /// What a path is. `Symlink` only comes from `lstat`; `Other` is a device, a socket, a pipe, and the like.
 union EntryKind = Regular | Directory | Symlink | Other
@@ -272,7 +257,7 @@ union EntryKind = Regular | Directory | Symlink | Other
 /// nanoseconds since 1970-01-01 UTC (a time an `i64` cannot hold is clamped to its limit).
 record Metadata { kind: EntryKind, size: i64, modified_ns: i64 }
 
-private def metadata_with :: own i32 -> ref string -> Result<Metadata, Os.Error> = \operation path ->
+private io def metadata_with :: own i32 -> ref string -> Result<Metadata, Os.Error> = \operation path ->
     match Os.__read operation path with
     | (0, bytes) ->
         let kind =
@@ -287,19 +272,18 @@ private def metadata_with :: own i32 -> ref string -> Result<Metadata, Os.Error>
 /// Describes a path, following a symbolic link to what it points at.
 ///
 /// ```tsuzuri
-/// let! described = File.stat "notes.txt"
-/// match described with
+/// match File.stat "notes.txt" with
 /// | Result.Ok info -> IO.puts (str info.size + " bytes")
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-def stat :: own string -> IO<Result<Metadata, Os.Error>> = \path -> IO.map (\() -> metadata_with 4i32 (ref path)) (IO.pure ())
+io def stat :: string -> Result<Metadata, Os.Error> = \path -> metadata_with 4i32 path
 
 /// Describes a path itself: a symbolic link is described, not followed.
 ///
 /// ```tsuzuri
-/// let! described = File.lstat "current"
+/// let described = File.lstat "current"
 /// IO.puts (match described with
 ///     | Result.Ok info -> (match info.kind with | File.Symlink -> "a symbolic link" | _ -> "not a link")
 ///     | Result.Error error -> Os.message error)
 /// ```
-def lstat :: own string -> IO<Result<Metadata, Os.Error>> = \path -> IO.map (\() -> metadata_with 5i32 (ref path)) (IO.pure ())
+io def lstat :: string -> Result<Metadata, Os.Error> = \path -> metadata_with 5i32 path

@@ -261,8 +261,8 @@ try {
   const pm26Read = join(directory, "pm26-read");
   mkdirSync(pm26Write, { recursive: true });
   mkdirSync(pm26Read, { recursive: true });
-  writeFileSync(join(pm26Write, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    do! IO.puts 5050i64\n    0\n");
-  writeFileSync(join(pm26Read, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    let! line = IO.gets ()\n    do! IO.puts line\n    0\n");
+  writeFileSync(join(pm26Write, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    IO.puts 5050i64\n    0\n");
+  writeFileSync(join(pm26Read, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    let line = IO.gets ()\n    IO.puts line\n    0\n");
   for (const optimization of [0, 3]) {
     const wOut = join(directory, `pm26-write-${optimization}.wasm`);
     cli(["build", pm26Write, "--target", "wasm64", `-O${optimization}`, "--no-cache", "-o", wOut]);

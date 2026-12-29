@@ -76,7 +76,7 @@ fn length_text result =
     | Result.Error error -> Os.message (ref error)
 
 def say :: own string -> IO<unit>
-fn say text = IO.puts text
+fn say text = IO { IO.puts text }
 `;
 
 const builds = new Map();
@@ -118,7 +118,7 @@ const wholeReadCountingSource = `
 def measure :: own string -> IO<string>
 fn measure name = IO {
     let start = Alloc.snapshot ()
-    let! loaded = File.read_all name
+    let loaded = File.read_all name
     let used = Alloc.since start
     let len = match loaded with
         | Result.Ok bytes -> bytes.length
@@ -150,8 +150,8 @@ function checkWholeReadCounting(outLines) {
 const pm27BoundarySource = `
 def check_same :: own string -> IO<bool>
 fn check_same path = IO {
-    let! r_reads = File.reads (strdup (ref path))
-    let! r_raw = File.read_all path
+    let r_reads = File.reads (strdup (ref path))
+    let r_raw = File.read_all path
     let r_copy = match r_raw with
         | Result.Error err -> Result.Error err
         | Result.Ok bytes -> Os.decode bytes
@@ -180,11 +180,11 @@ def main :: unit -> i32 = \\() ->
     for i in 0i64 ..= names.length - 1 do
         let! ok = check_same (strdup (ref names[i]))
         if !ok then
-            do! IO.puts ("mismatch:" + strdup (ref names[i]))
+            IO.puts ("mismatch:" + strdup (ref names[i]))
             all_ok = false
-    let! sample = File.reads "a16"
+    let sample = File.reads "a16"
     match sample with
-    | Result.Ok t -> do! IO.puts t
+    | Result.Ok t -> IO.puts t
     | Result.Error _ -> all_ok = false
     if all_ok then 0i32 else 1i32
 `;
@@ -216,7 +216,7 @@ const pm27CountingSource = `
 def count_reads :: ref string -> IO<(i64 * i64 * i64 * i64)>
 fn count_reads path = IO {
     let s0 = Alloc.snapshot ()
-    let! res = File.reads (strdup path)
+    let res = File.reads (strdup path)
     let len = match res with | Result.Ok t -> t.length | Result.Error _ -> -1
     let u = Alloc.since s0
     return (len, u.allocs, u.frees, u.bytes)
@@ -225,7 +225,7 @@ fn count_reads path = IO {
 def count_read_decode :: ref string -> IO<(i64 * i64 * i64 * i64)>
 fn count_read_decode path = IO {
     let s0 = Alloc.snapshot ()
-    let! raw = File.read_all (strdup path)
+    let raw = File.read_all (strdup path)
     let res = match raw with | Result.Ok b -> Os.decode b | Result.Error e -> Result.Error e
     let len = match res with | Result.Ok t -> t.length | Result.Error _ -> -1
     let u = Alloc.since s0
@@ -243,12 +243,12 @@ def main :: unit -> i32 = \\() ->
     let! (lcc, acc, fcc, bcc) = count_read_decode (ref "cafe19")
     let! (lb, ab, fb, bb) = count_reads (ref "bad21")
     let! (lbc, abc, fbc, bbc) = count_read_decode (ref "bad21")
-    let! opened = File.open "f100" File.Read
+    let opened = File.open "f100" File.Read
     let (d6_allocs, d6_frees, d6_bytes, d6_len) = match opened with
         | Result.Error _ -> (-1, -1, -1, -1)
         | Result.Ok handle ->
-            let! raw_res = File.read handle 4096
-            let! _cl = File.close handle
+            let raw_res = File.read handle 4096
+            let _cl = File.close handle
             match raw_res with
             | Result.Error _ -> (-2, -2, -2, -2)
             | Result.Ok bytes ->
@@ -257,12 +257,12 @@ def main :: unit -> i32 = \\() ->
                 let u_dec = Alloc.since s_dec
                 let dec_len = match dec with | Result.Ok t -> t.length | Result.Error _ -> -3
                 (u_dec.allocs, u_dec.frees, u_dec.bytes, dec_len)
-    do! IO.puts $"a1:{l1 == l1c}:{a1c - a1}:{f1c - f1}:{b1c - b1}:{a1 == f1}"
-    do! IO.puts $"a15:{l15 == l15c}:{a15c - a15}:{f15c - f15}:{b15c - b15}:{a15 == f15}"
-    do! IO.puts $"a16:{l16 == l16c}:{a16c - a16}:{f16c - f16}:{b16c - b16}:{a16 == f16}"
-    do! IO.puts $"cafe:{lc == lcc}:{acc - ac}:{fcc - fc}:{bcc - bc}:{ac == fc}"
-    do! IO.puts $"bad:{lb == lbc}:{abc - ab}:{fbc - fb}:{bbc - bb}:{ab == fb}"
-    do! IO.puts $"d6:{d6_len}:{d6_allocs}:{d6_frees}:{d6_bytes}"
+    IO.puts $"a1:{l1 == l1c}:{a1c - a1}:{f1c - f1}:{b1c - b1}:{a1 == f1}"
+    IO.puts $"a15:{l15 == l15c}:{a15c - a15}:{f15c - f15}:{b15c - b15}:{a15 == f15}"
+    IO.puts $"a16:{l16 == l16c}:{a16c - a16}:{f16c - f16}:{b16c - b16}:{a16 == f16}"
+    IO.puts $"cafe:{lc == lcc}:{acc - ac}:{fcc - fc}:{bcc - bc}:{ac == fc}"
+    IO.puts $"bad:{lb == lbc}:{abc - ab}:{fbc - fb}:{bbc - bb}:{ab == fb}"
+    IO.puts $"d6:{d6_len}:{d6_allocs}:{d6_frees}:{d6_bytes}"
     0i32
 `;
 
@@ -311,22 +311,22 @@ async function runWindowsSuite() {
   // 1. File round trips, append, raw bytes, remove, IO+OS linking
   const files = winProgram("files", `
 def main :: unit -> i32 = \\() ->
-    let _lazy = File.writes "lazy.txt" "never"
-    let! first = File.writes "keep.txt" "h\\u00e9llo\\n"
+    let _lazy = IO { return File.writes "lazy.txt" "never" }
+    let first = File.writes "keep.txt" "h\\u00e9llo\\n"
     do! say (unit_text first)
-    let! bytes = File.read_all "keep.txt"
+    let bytes = File.read_all "keep.txt"
     do! say (bytes_text bytes)
-    let! appended = File.append "keep.txt" "w\\u00f6rld"
+    let appended = File.append "keep.txt" "w\\u00f6rld"
     do! say (unit_text appended)
-    let! text = File.reads "keep.txt"
+    let text = File.reads "keep.txt"
     do! say (text_text text)
-    let! raw = File.write_all "raw.bin" [0ubyte, 1ubyte, 255ubyte, 10ubyte]
+    let raw = File.write_all "raw.bin" [0ubyte, 1ubyte, 255ubyte, 10ubyte]
     do! say (unit_text raw)
-    let! raw_back = File.read_all "raw.bin"
+    let raw_back = File.read_all "raw.bin"
     do! say (bytes_text raw_back)
-    let! removed = File.rm "raw.bin"
+    let removed = File.rm "raw.bin"
     do! say (unit_text removed)
-    let! gone = File.read_all "raw.bin"
+    let gone = File.read_all "raw.bin"
     do! say (bytes_text gone)
     0
 `);
@@ -334,19 +334,19 @@ def main :: unit -> i32 = \\() ->
   // 2-6. Failure kinds and Win32 error codes (NotFound 2, PermissionDenied 5 & 32, InvalidInput 0, InvalidEncoding 0)
   const failures = winProgram("failures", `
 def main :: unit -> i32 = \\() ->
-    let! missing = File.reads "missing.txt"
+    let missing = File.reads "missing.txt"
     do! say (text_text missing)
-    let! locked = File.read_all "locked.txt"
+    let locked = File.read_all "locked.txt"
     do! say (bytes_text locked)
-    let! ro_write = File.writes "readonly.txt" "x"
+    let ro_write = File.writes "readonly.txt" "x"
     do! say (unit_text ro_write)
-    let! ro_remove = File.rm "readonly.txt"
+    let ro_remove = File.rm "readonly.txt"
     do! say (unit_text ro_remove)
-    let! bad_utf8 = File.reads "bad.bin"
+    let bad_utf8 = File.reads "bad.bin"
     do! say (text_text bad_utf8)
-    let! read_dir = File.read_all "sub"
+    let read_dir = File.read_all "sub"
     do! say (bytes_text read_dir)
-    let! nul_path = File.reads "a\\0b"
+    let nul_path = File.reads "a\\0b"
     do! say (text_text nul_path)
     0
 `);
@@ -358,41 +358,41 @@ fn clone_str s = Maybe.get (String.slice 0 s.length s)
 
 def main :: Array<string> -> i32 = \\args ->
     let long_path = clone_str (ref args[0])
-    let! created = Dir.make "made"
+    let created = Dir.make "made"
     do! say (unit_text created)
-    let! dup = Dir.make "made"
+    let dup = Dir.make "made"
     do! say (unit_text dup)
-    let! listed = Dir.ls "tree"
+    let listed = Dir.ls "tree"
     do! say (names_text listed)
-    let! empty_path = Dir.ls ""
+    let empty_path = Dir.ls ""
     do! say (names_text empty_path)
-    let! long_w = File.writes (clone_str (ref long_path)) "deep-ok"
+    let long_w = File.writes (clone_str (ref long_path)) "deep-ok"
     do! say (unit_text long_w)
-    let! long_r = File.reads long_path
+    let long_r = File.reads long_path
     do! say (text_text long_r)
-    let! jmeta = File.lstat "junc"
+    let jmeta = File.lstat "junc"
     do! say (match jmeta with
         | Result.Ok m -> match m.kind with | File.Symlink -> "junc:link" | _ -> "junc:other"
         | Result.Error e -> Os.message (ref e))
-    let! walked = Dir.walk "walkroot"
+    let walked = Dir.walk "walkroot"
     do! say (names_text walked)
-    let! rm_junc_dir = Dir.rm "junc"
+    let rm_junc_dir = Dir.rm "junc"
     do! say (unit_text rm_junc_dir)
-    let! rm_junc_file = File.rm "junc"
+    let rm_junc_file = File.rm "junc"
     do! say (unit_text rm_junc_file)
-    let! rm_made = Dir.rm "made"
+    let rm_made = Dir.rm "made"
     do! say (unit_text rm_made)
-    let! cwd_res = Env.cwd ()
+    let cwd_res = Env.cwd ()
     let cwd_str = Result.get cwd_res
     let drive = Maybe.get (String.slice 0 2 (ref cwd_str))
-    let! ls_drive = Dir.ls (clone_str (ref drive))
-    let! ls_dot = Dir.ls "."
+    let ls_drive = Dir.ls (clone_str (ref drive))
+    let ls_dot = Dir.ls "."
     let ls_dot_text = names_text ls_dot
     do! say ("drive_ls:" + str (names_text ls_drive == ls_dot_text))
-    let! walk_drive = Dir.walk (clone_str (ref drive))
-    let! walk_dot = Dir.walk "."
+    let walk_drive = Dir.walk (clone_str (ref drive))
+    let walk_dot = Dir.walk "."
     do! say ("drive_walk:" + str (names_text walk_drive == names_text walk_dot))
-    let! ls_root = Dir.ls (clone_str (ref drive) + "\\\\")
+    let ls_root = Dir.ls (clone_str (ref drive) + "\\\\")
     do! say ("drive_root:" + (match ls_root with
         | Result.Ok xs -> str (xs.length > 0 && names_text (Result.Ok xs) != ls_dot_text)
         | Result.Error e -> Os.message (ref e)))
@@ -402,26 +402,26 @@ def main :: Array<string> -> i32 = \\args ->
   // 9. Env.args (same split as main), Env.var, Env.cwd
   const envProg = winProgram("env", `
 def main :: Array<string> -> i32 = \\main_args ->
-    let! env_args = Env.args ()
+    let env_args = Env.args ()
     let sep = "|"
     let main_joined = String.join (ref sep) (ref main_args)
     let env_joined = match env_args with
         | Result.Ok xs -> String.join (ref sep) (ref xs)
         | Result.Error e -> "ERR:" + Os.message (ref e)
     do! say ("same:" + str (main_joined == env_joined) + ":" + env_joined)
-    let! present = Env.var "TZ_W11_VAR"
+    let present = Env.var "TZ_W11_VAR"
     do! say (option_text present)
-    let! empty_v = Env.var "TZ_W11_EMPTY"
+    let empty_v = Env.var "TZ_W11_EMPTY"
     do! say (option_text empty_v)
-    let! missing = Env.var "TZ_W11_MISSING_999"
+    let missing = Env.var "TZ_W11_MISSING_999"
     do! say (option_text missing)
-    let! bad_eq = Env.var "A=B"
+    let bad_eq = Env.var "A=B"
     do! say (option_text bad_eq)
-    let! cwd = Env.cwd ()
+    let cwd = Env.cwd ()
     do! say (text_text cwd)
-    let! osv = Env.os ()
+    let osv = Env.os ()
     do! say (text_text osv)
-    let! exe = Env.exe ()
+    let exe = Env.exe ()
     do! say (text_text exe)
     0
 `);
@@ -429,13 +429,13 @@ def main :: Array<string> -> i32 = \\main_args ->
   // 10-11. Clocks, sleep_ms, Random
   const clockRand = winProgram("clockrand", `
 def main :: unit -> i32 = \\() ->
-    let! t0 = Time.mono ()
-    let! slept = Time.msleep 50
-    let! t1 = Time.mono ()
-    let! u = Time.unix ()
-    let! rnd = Random.bytes 32
-    let! bad_rnd = Random.bytes (-1)
-    let! bad_sleep = Time.msleep (-1)
+    let t0 = Time.mono ()
+    let slept = Time.msleep 50
+    let t1 = Time.mono ()
+    let u = Time.unix ()
+    let rnd = Random.bytes 32
+    let bad_rnd = Random.bytes (-1)
+    let bad_sleep = Time.msleep (-1)
     do! say (unit_text slept)
     do! say (str (Result.get t1 - Result.get t0))
     do! say (str (Result.get u))
@@ -448,29 +448,29 @@ def main :: unit -> i32 = \\() ->
   // 17 & 19. File.Handle & metadata
   const handlesMeta = winProgram("handles", `
 def main :: unit -> i32 = \\() ->
-    let! wh = File.open "h.bin" File.Write
+    let wh = File.open "h.bin" File.Write
     do! match wh with
     | Result.Ok h -> IO {
-        let! w1 = File.write h [97ubyte, 98ubyte, 99ubyte]
-        let! fl = File.flush h
-        let! c1 = File.close h
-        let! c2 = File.close h
+        let w1 = File.write h [97ubyte, 98ubyte, 99ubyte]
+        let fl = File.flush h
+        let c1 = File.close h
+        let c2 = File.close h
         do! say (unit_text w1 + "," + unit_text fl + "," + unit_text c1 + "," + unit_text c2)
       }
     | Result.Error e -> say (Os.message (ref e))
-    let! dup = File.open "h.bin" File.CreateNew
+    let dup = File.open "h.bin" File.CreateNew
     do! say (match dup with | Result.Ok _ -> "unexpected-ok" | Result.Error e -> Os.message (ref e))
-    let! rh = File.open "h.bin" File.Read
+    let rh = File.open "h.bin" File.Read
     do! match rh with
     | Result.Ok h -> IO {
-        let! b1 = File.read h 2
-        let! b2 = File.read h 4
-        let! b3 = File.read h 4
-        let! c2 = File.close h
+        let b1 = File.read h 2
+        let b2 = File.read h 4
+        let b3 = File.read h 4
+        let c2 = File.close h
         do! say (bytes_text b1 + "|" + bytes_text b2 + "|" + bytes_text b3 + "|" + unit_text c2)
       }
     | Result.Error e -> say (Os.message (ref e))
-    let! meta = File.stat "h.bin"
+    let meta = File.stat "h.bin"
     do! say (match meta with
         | Result.Ok m ->
             let k = match m.kind with | File.Regular -> "file" | File.Directory -> "dir" | File.Symlink -> "link" | File.Other -> "other"
@@ -499,21 +499,21 @@ fn clone_str s = Maybe.get (String.slice 0 s.length s)
 
 def main :: Array<string> -> i32 = \\args ->
     let node_bin = clone_str (ref args[0])
-    let! echoed = Process.run (clone_str (ref node_bin)) ["-e", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", "--", "a b", "", "c\\"d", "e\\\\", "f\\\\\\\\\\"g", "tab\\t", "\\u00fc"] []
+    let echoed = Process.run (clone_str (ref node_bin)) ["-e", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", "--", "a b", "", "c\\"d", "e\\\\", "f\\\\\\\\\\"g", "tab\\t", "\\u00fc"] []
     do! say (run_summary echoed)
-    let! piped = Process.run (clone_str (ref node_bin)) ["-e", "const chunks=[];process.stdin.on('data',c=>chunks.push(c));process.stdin.on('end',()=>{process.stdout.write(Buffer.concat(chunks).toString('utf8').toUpperCase());process.stderr.write('err!');process.exit(3);});"] [104ubyte, 105ubyte]
+    let piped = Process.run (clone_str (ref node_bin)) ["-e", "const chunks=[];process.stdin.on('data',c=>chunks.push(c));process.stdin.on('end',()=>{process.stdout.write(Buffer.concat(chunks).toString('utf8').toUpperCase());process.stderr.write('err!');process.exit(3);});"] [104ubyte, 105ubyte]
     do! say (run_summary piped)
-    let! bat1 = Process.run "x.bat" [] []
+    let bat1 = Process.run "x.bat" [] []
     do! say (run_summary bat1)
-    let! bat2 = Process.run "X.CMD" [] []
+    let bat2 = Process.run "X.CMD" [] []
     do! say (run_summary bat2)
-    let! bat3 = Process.run "x.bat." [] []
+    let bat3 = Process.run "x.bat." [] []
     do! say (run_summary bat3)
-    let! bat4 = Process.run "x.bat " [] []
+    let bat4 = Process.run "x.bat " [] []
     do! say (run_summary bat4)
-    let! cwd_only = Process.run "evil_cwd_only" [] []
+    let cwd_only = Process.run "evil_cwd_only" [] []
     do! say (run_summary cwd_only)
-    let! bat_path_only = Process.run "onlybat" [] []
+    let bat_path_only = Process.run "onlybat" [] []
     do! say (run_summary bat_path_only)
     // Concurrent tzroutines: a 1500ms child and an instant child must not block each other on inherited pipe handles.
     let order: Channel<string> = Channel.make 2
@@ -522,11 +522,11 @@ def main :: Array<string> -> i32 = \\args ->
     let node1 = clone_str (ref node_bin)
     let node2 = clone_str (ref node_bin)
     tzroutine {
-        let! _ = Process.run node1 ["-e", "setTimeout(()=>process.stdout.write('slow'),1500)"] []
+        let _ = Process.run node1 ["-e", "setTimeout(()=>process.stdout.write('slow'),1500)"] []
         Channel.send slow_ch "slow"
     }
     tzroutine {
-        let! _ = Process.run node2 ["-e", "process.stdout.write('fast')"] []
+        let _ = Process.run node2 ["-e", "process.stdout.write('fast')"] []
         Channel.send fast_ch "fast"
     }
     let first = Maybe.get (Channel.recv order)
@@ -541,7 +541,7 @@ def main :: Array<string> -> i32 = \\args ->
   writeFileSync(join(winBufDir, "Main.tz"), `
 def main :: unit -> i32 = \\() ->
     let mut wbuf = new [ubyte](4096, \\i -> ((i * 31 + 7) % 256) as ubyte)
-    let! wh = File.open "chunks.bin" File.Write
+    let wh = File.open "chunks.bin" File.Write
     let w_handle = Result.get wh
     let w_start = Alloc.snapshot ()
     let mut w_ok = true
@@ -556,9 +556,9 @@ def main :: unit -> i32 = \\() ->
     let w_bad_read = match File.read_into w_handle (ref mut wbuf) with
         | Result.Ok _ -> "unexpected"
         | Result.Error e -> Os.message (ref e)
-    let! _wc = File.close w_handle
+    let _wc = File.close w_handle
     let mut rbuf = Array.create 4096 0ubyte
-    let! rh = File.open "chunks.bin" File.Read
+    let rh = File.open "chunks.bin" File.Read
     let r_handle = Result.get rh
     let r_start = Alloc.snapshot ()
     let mut total = 0
@@ -581,7 +581,7 @@ def main :: unit -> i32 = \\() ->
         | Result.Ok _ -> "unexpected"
         | Result.Error e -> Os.message (ref e)
     let r_bad_write = unit_text (File.write_slice r_handle (ref rbuf))
-    let! _rc = File.close r_handle
+    let _rc = File.close r_handle
     do! say ("w:" + str w_ok + ":" + str w_used.allocs + ":" + str w_used.bytes)
     do! say ("r:" + str r_ok + ":" + str total + ":" + str r_used.allocs + ":" + str r_used.bytes)
     do! say (w_empty + "|" + w_bad_read + "|" + r_zero_buf + "|" + r_bad_write)
@@ -624,9 +624,9 @@ def main :: unit -> i32 = \\() ->
 `);
   const winStdClose = winProgram("stdclose", `
 def main :: unit -> i32 = \\() ->
-    let! c0 = File.close (File.stdin ())
-    let! c1 = File.close (File.stdout ())
-    let! c2 = File.close (File.stderr ())
+    let c0 = File.close (File.stdin ())
+    let c1 = File.close (File.stdout ())
+    let c2 = File.close (File.stderr ())
     let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
     let bad_w = unit_text (File.write_slice (File.stdin ()) (ref [1ubyte]))
     let bad_r1 = match File.read_into (File.stdout ()) (ref mut buf) with | Result.Ok _ -> "ok" | Result.Error e -> Os.message (ref e)
@@ -852,7 +852,7 @@ def main :: unit -> i32 = \\() ->
   mkdirSync(winE24Dir, { recursive: true });
   writeFileSync(join(winE24Dir, "Main.tz"), `
 def main :: unit -> i32 = \\() ->
-    let! opened_w = File.open "e24.bin" File.Write
+    let opened_w = File.open "e24.bin" File.Write
     let mut bw = BufIo.writer_cap 64 (Result.get opened_w)
     let hdr = Utf8String.to_bytes u8"alpha\\r\\nbeta\\n\\r\\n"
     let trailer = [13ubyte, 10ubyte, 90ubyte, 88ubyte]
@@ -863,9 +863,9 @@ def main :: unit -> i32 = \\() ->
     let _ = BufIo.write_bytes (ref trailer) (ref mut bw)
     let w_delta = Alloc.since w_snap
     let wh = Result.get (BufIo.into_winner bw)
-    let! _ = File.close wh
+    let _ = File.close wh
 
-    let! opened_r = File.open "e24.bin" File.Read
+    let opened_r = File.open "e24.bin" File.Read
     let mut br = BufIo.reader_cap 32 (Result.get opened_r)
     let mut line: Vec<ubyte> = Vec.with_cap 256
     let r_snap = Alloc.snapshot ()
@@ -885,8 +885,8 @@ def main :: unit -> i32 = \\() ->
     let ex_ok = Result.is_ok (ref ex_res)
     let r_delta = Alloc.since r_snap
     let rh = BufIo.into_rinner br
-    let! _ = File.close rh
-    do! IO.puts $"e24:{ok1 && ok2 && ok3 && ok4 && ex_ok}:{l1},{l2},{l3},{l4}:{tail[0]},{tail[1]}:{w_delta.allocs}:{r_delta.allocs}"
+    let _ = File.close rh
+    IO.puts $"e24:{ok1 && ok2 && ok3 && ok4 && ex_ok}:{l1},{l2},{l3},{l4}:{tail[0]},{tail[1]}:{w_delta.allocs}:{r_delta.allocs}"
     0
 `);
   for (const optimization of optimizations) {
@@ -938,30 +938,30 @@ try {
   // 1. Whole-file round trips; an action that is built but never run leaves no file; the IO and OS runtimes link together.
   const files = program("files", `
 def main :: unit -> i32 = \\() ->
-    let _lazy = File.writes "lazy.txt" "never"
-    let! first = File.writes "keep.txt" "h\\u00e9llo\\n"
+    let _lazy = IO { return File.writes "lazy.txt" "never" }
+    let first = File.writes "keep.txt" "h\\u00e9llo\\n"
     do! say (unit_text first)
-    let! bytes = File.read_all "keep.txt"
+    let bytes = File.read_all "keep.txt"
     do! say (bytes_text bytes)
-    let! appended = File.append "keep.txt" "w\\u00f6rld"
+    let appended = File.append "keep.txt" "w\\u00f6rld"
     do! say (unit_text appended)
-    let! text = File.reads "keep.txt"
+    let text = File.reads "keep.txt"
     do! say (text_text text)
-    let! raw = File.write_all "raw.bin" [0ubyte, 1ubyte, 255ubyte, 10ubyte]
+    let raw = File.write_all "raw.bin" [0ubyte, 1ubyte, 255ubyte, 10ubyte]
     do! say (unit_text raw)
-    let! gone = File.writes "gone.txt" "x"
+    let gone = File.writes "gone.txt" "x"
     do! say (unit_text gone)
-    let! removed = File.rm "gone.txt"
+    let removed = File.rm "gone.txt"
     do! say (unit_text removed)
-    let! again = File.read_all "gone.txt"
+    let again = File.read_all "gone.txt"
     do! say (bytes_text again)
-    let! twice = File.rm "gone.txt"
+    let twice = File.rm "gone.txt"
     do! say (unit_text twice)
-    let! empty = File.writes "empty.txt" ""
+    let empty = File.writes "empty.txt" ""
     do! say (unit_text empty)
-    let! none = File.read_all "empty.txt"
+    let none = File.read_all "empty.txt"
     do! say (bytes_text none)
-    let! created = File.append "appended.txt" "one"
+    let created = File.append "appended.txt" "one"
     do! say (unit_text created)
     0
 `);
@@ -981,29 +981,29 @@ def main :: unit -> i32 = \\() ->
   // 2-6. Failure kinds and their errno codes.
   const failures = program("failures", `
 def main :: unit -> i32 = \\() ->
-    let! missing = File.reads "missing.txt"
+    let missing = File.reads "missing.txt"
     do! say (text_text missing)
-    let! locked = File.read_all "locked.txt"
+    let locked = File.read_all "locked.txt"
     do! say (bytes_text locked)
-    let! binary = File.reads "binary.bin"
+    let binary = File.reads "binary.bin"
     do! say (text_text binary)
-    let! raw = File.read_all "binary.bin"
+    let raw = File.read_all "binary.bin"
     do! say (bytes_text raw)
-    let! directory = File.read_all "folder"
+    let directory = File.read_all "folder"
     do! say (bytes_text directory)
-    let! nul = File.read_all "a\\0b"
+    let nul = File.read_all "a\\0b"
     do! say (bytes_text nul)
-    let! surrogate = File.writes "\\uD800" "x"
+    let surrogate = File.writes "\\uD800" "x"
     do! say (unit_text surrogate)
-    let! bad_text = File.writes "bad-text.txt" "\\uD800"
+    let bad_text = File.writes "bad-text.txt" "\\uD800"
     do! say (unit_text bad_text)
-    let! nul_write = File.writes "a\\0b" "x"
+    let nul_write = File.writes "a\\0b" "x"
     do! say (unit_text nul_write)
-    let! missing_parent = File.writes "nowhere/x.txt" "x"
+    let missing_parent = File.writes "nowhere/x.txt" "x"
     do! say (unit_text missing_parent)
-    let! over_folder = File.writes "folder" "x"
+    let over_folder = File.writes "folder" "x"
     do! say (unit_text over_folder)
-    let! unlink_folder = File.rm "folder"
+    let unlink_folder = File.rm "folder"
     do! say (unit_text unlink_folder)
     0
 `);
@@ -1036,35 +1036,35 @@ def main :: unit -> i32 = \\() ->
   // 7-8. Directories, byte-order listing, and symbolic links.
   const directories = program("directories", `
 def main :: unit -> i32 = \\() ->
-    let! first = Dir.make "made"
+    let first = Dir.make "made"
     do! say (unit_text first)
-    let! second = Dir.make "made"
+    let second = Dir.make "made"
     do! say (unit_text second)
-    let! nested = Dir.make "none/inner"
+    let nested = Dir.make "none/inner"
     do! say (unit_text nested)
-    let! listed = Dir.ls "listing"
+    let listed = Dir.ls "listing"
     do! say (names_text listed)
-    let! empty = Dir.ls "made"
+    let empty = Dir.ls "made"
     do! say (names_text empty)
-    let! missing = Dir.ls "absent"
+    let missing = Dir.ls "absent"
     do! say (names_text missing)
-    let! file_list = Dir.ls "listing/a"
+    let file_list = Dir.ls "listing/a"
     do! say (names_text file_list)
-    let! full = Dir.rm "listing"
+    let full = Dir.rm "listing"
     do! say (unit_text full)
-    let! removed = Dir.rm "made"
+    let removed = Dir.rm "made"
     do! say (unit_text removed)
-    let! absent = Dir.rm "made"
+    let absent = Dir.rm "made"
     do! say (unit_text absent)
-    let! link_text = File.reads "target/link"
+    let link_text = File.reads "target/link"
     do! say (text_text link_text)
-    let! link_names = Dir.ls "target"
+    let link_names = Dir.ls "target"
     do! say (names_text link_names)
-    let! unlinked = File.rm "target/link"
+    let unlinked = File.rm "target/link"
     do! say (unit_text unlinked)
-    let! survivors = Dir.ls "target"
+    let survivors = Dir.ls "target"
     do! say (names_text survivors)
-    let! through_link = Dir.rm "dirlink"
+    let through_link = Dir.rm "dirlink"
     do! say (unit_text through_link)
     0
 `);
@@ -1102,7 +1102,7 @@ def main :: unit -> i32 = \\() ->
     // A name that is not UTF-8 makes the whole listing InvalidEncoding (macOS cannot create such a name).
     const invalidNames = program("invalid-names", `
 def main :: unit -> i32 = \\() ->
-    let! listed = Dir.ls "invalid-names"
+    let listed = Dir.ls "invalid-names"
     do! say (names_text listed)
     0
 `);
@@ -1118,19 +1118,19 @@ def main :: unit -> i32 = \\() ->
   // 9. Arguments, environment, and the working directory.
   const environment = program("environment", `
 def main :: unit -> i32 = \\() ->
-    let! args = Env.args ()
+    let args = Env.args ()
     do! say (names_text args)
-    let! set = Env.var "TZ_E08"
+    let set = Env.var "TZ_E08"
     do! say (option_text set)
-    let! unset = Env.var "TZ_E08_UNSET"
+    let unset = Env.var "TZ_E08_UNSET"
     do! say (option_text unset)
-    let! equals = Env.var "A=B"
+    let equals = Env.var "A=B"
     do! say (option_text equals)
-    let! empty = Env.var ""
+    let empty = Env.var ""
     do! say (option_text empty)
-    let! nul = Env.var "A\\0B"
+    let nul = Env.var "A\\0B"
     do! say (option_text nul)
-    let! directory = Env.cwd ()
+    let directory = Env.cwd ()
     do! say (text_text directory)
     0
 `);
@@ -1156,12 +1156,12 @@ fn unix_text result =
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
-    let! before = Time.mono ()
-    let! slept = Time.msleep 50
-    let! after = Time.mono ()
-    let! unix = Time.unix ()
-    let! negative = Time.msleep (-1)
-    let! zero = Time.msleep 0
+    let before = Time.mono ()
+    let slept = Time.msleep 50
+    let after = Time.mono ()
+    let unix = Time.unix ()
+    let negative = Time.msleep (-1)
+    let zero = Time.msleep 0
     do! say (clocks_text before after)
     do! say (unit_text slept)
     do! say (unix_text unix)
@@ -1184,18 +1184,18 @@ fn word_text result =
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
-    let! none = Random.bytes 0
+    let none = Random.bytes 0
     do! say (bytes_text none)
-    let! first = Random.bytes 1000
-    let! second = Random.bytes 1000
+    let first = Random.bytes 1000
+    let second = Random.bytes 1000
     do! say (pair_text first second)
-    let! negative = Random.bytes (-1)
+    let negative = Random.bytes (-1)
     do! say (bytes_text negative)
-    let! huge = Random.bytes 1073741825
+    let huge = Random.bytes 1073741825
     do! say (bytes_text huge)
-    let! word = Random.next_u64 ()
+    let word = Random.next_u64 ()
     do! say (word_text word)
-    let! large = Random.bytes 1048576
+    let large = Random.bytes 1048576
     do! say (length_text large)
     0
 `);
@@ -1522,7 +1522,7 @@ def main :: unit -> i32 = \\() ->
   const argumentsProgram = program("arguments", `def main :: Array<string> -> i32 = \\args ->
     let separator = "]["
     do! say ("[" + String.join (ref separator) (ref args) + "]")
-    let! all = Env.args ()
+    let all = Env.args ()
     do! say (names_text all)
     args.length as i32
 `);
@@ -1612,7 +1612,7 @@ fn digest text =
     "ext a.tar.gz -> Some gz", "ext .bashrc -> None", "ext a. -> Some ", "ext a/b.d/c -> None",
     "permission denied (os error 13)", "other",
   ].join("\n") + "\n";
-  const paths = program("paths", `${pathText}\ndef main :: unit -> i32 = \\() ->\n    do! IO.print (report ())\n    0\n`);
+  const paths = program("paths", `${pathText}\ndef main :: unit -> i32 = \\() ->\n    IO.print (report ())\n    0\n`);
   const exported = join(root, "project-paths-wasm");
   mkdirSync(exported, { recursive: true });
   writeFileSync(join(exported, "Main.tz"), `${pathText}\nexport def path_digest :: i64 -> i64\nfn path_digest n = digest (report ()) + n\n`);
@@ -1643,91 +1643,99 @@ fn with_handle opened next =
 
 def writer :: own File.Handle -> IO<string>
 fn writer handle = IO {
-    let! first = File.write handle [104ubyte, 195ubyte]
-    let! second = File.write handle [169ubyte, 108ubyte, 108ubyte, 111ubyte]
-    let! flushed = File.flush handle
-    let! closed = File.close handle
-    let! stale = File.write handle [1ubyte]
-    let! again = File.close handle
+    let first = File.write handle [104ubyte, 195ubyte]
+    let second = File.write handle [169ubyte, 108ubyte, 108ubyte, 111ubyte]
+    let flushed = File.flush handle
+    let closed = File.close handle
+    let stale = File.write handle [1ubyte]
+    let again = File.close handle
     return unit_text first + "," + unit_text second + "," + unit_text flushed + "," + unit_text closed + "," + unit_text stale + "," + unit_text again
 }
 
 def appender :: own File.Handle -> IO<string>
 fn appender handle = IO {
-    let! added = File.write handle [33ubyte]
-    let! closed = File.close handle
+    let added = File.write handle [33ubyte]
+    let closed = File.close handle
     return unit_text added + "," + unit_text closed
 }
 
 def rec drain :: own File.Handle -> i64 -> IO<string>
 fn rec drain handle total = IO {
-    let! chunk = File.read handle 4
+    let chunk = File.read handle 4
     return! match chunk with
         | Result.Ok bytes -> if bytes.length == 0 then IO.pure ("total:" + str total) else drain handle (total + bytes.length)
         | Result.Error error -> IO.pure (Os.message (ref error))
 }
 
 def drain_all :: own File.Handle -> IO<string>
-fn drain_all handle = IO.bind (\\text -> IO.map (\\closed -> text + "," + unit_text closed) (File.close handle)) (drain handle 0)
+fn drain_all handle = IO {
+    let! text = drain handle 0
+    let closed = File.close handle
+    return text + "," + unit_text closed
+}
 
 def read_checks :: own File.Handle -> IO<string>
 fn read_checks handle = IO {
-    let! negative = File.read handle (-1)
-    let! huge = File.read handle 1073741825
-    let! zero = File.read handle 0
-    let! wrong = File.write handle [1ubyte]
-    let! part = File.read handle 2
-    let! closed = File.close handle
+    let negative = File.read handle (-1)
+    let huge = File.read handle 1073741825
+    let zero = File.read handle 0
+    let wrong = File.write handle [1ubyte]
+    let part = File.read handle 2
+    let closed = File.close handle
     return bytes_text negative + "," + bytes_text huge + "," + bytes_text zero + "," + unit_text wrong + "," + bytes_text part + "," + unit_text closed
 }
 
 def write_checks :: own File.Handle -> IO<string>
 fn write_checks handle = IO {
-    let! wrong = File.read handle 1
-    let! closed = File.close handle
+    let wrong = File.read handle 1
+    let closed = File.close handle
     return bytes_text wrong + "," + unit_text closed
 }
 
 def reread :: own File.Handle -> IO<string>
-fn reread handle = IO.bind (\\bytes -> IO.map (\\closed -> bytes_text bytes + "," + unit_text closed) (File.close handle)) (File.read handle 2)
+fn reread handle = IO {
+    let bytes = File.read handle 2
+    let closed = File.close handle
+    return bytes_text bytes + "," + unit_text closed
+}
 
 def after_close :: own File.Handle -> IO<string>
 fn after_close first = IO {
-    let! closed = File.close first
-    let! second = File.open "data.txt" File.Read
-    let! stale = File.read first 4
+    let closed = File.close first
+    let second = File.open "data.txt" File.Read
+    let stale = File.read first 4
     let! live = with_handle second reread
     return unit_text closed + "," + bytes_text stale + "," + live
 }
 
 def main :: unit -> i32 = \\() ->
-    let! created = File.open "stream.txt" File.Write
+    let created = File.open "stream.txt" File.Write
     let! a = with_handle created writer
     do! say a
-    let! appending = File.open "stream.txt" File.Append
+    let appending = File.open "stream.txt" File.Append
     let! b = with_handle appending appender
     do! say b
-    let! reading = File.open "stream.txt" File.Read
+    let reading = File.open "stream.txt" File.Read
     let! c = with_handle reading drain_all
     do! say c
-    let! existing = File.open "stream.txt" File.CreateNew
+    let existing = File.open "stream.txt" File.CreateNew
     do! say (opened_text existing)
-    let! fresh = File.open "fresh.txt" File.CreateNew
-    let! d = with_handle fresh (\\handle -> IO.map unit_text (File.close handle))
+    let fresh = File.open "fresh.txt" File.CreateNew
+    let! d = with_handle fresh (\\handle -> IO { return unit_text (File.close handle) })
     do! say d
-    let! missing = File.open "missing.txt" File.Read
+    let missing = File.open "missing.txt" File.Read
     do! say (opened_text missing)
-    let! folder = File.open "folder" File.Read
+    let folder = File.open "folder" File.Read
     do! say (opened_text folder)
-    let! locked = File.open "folder/x/y" File.Write
+    let locked = File.open "folder/x/y" File.Write
     do! say (opened_text locked)
-    let! data = File.open "data.txt" File.Read
+    let data = File.open "data.txt" File.Read
     let! e = with_handle data read_checks
     do! say e
-    let! output = File.open "output.txt" File.Write
+    let output = File.open "output.txt" File.Write
     let! f = with_handle output write_checks
     do! say f
-    let! earlier = File.open "data.txt" File.Read
+    let earlier = File.open "data.txt" File.Read
     let! g = with_handle earlier after_close
     do! say g
     0
@@ -1757,10 +1765,10 @@ def main :: unit -> i32 = \\() ->
   const descriptors = program("descriptors", `
 def count :: unit -> IO<i64>
 fn count _unit = IO {
-    let! where = Env.var "TZ_FD_DIR"
-    return! match where with
-        | Result.Ok (Maybe.Some path) -> IO.map length_of (Dir.ls path)
-        | _ -> IO.pure (-1)
+    let where = Env.var "TZ_FD_DIR"
+    return (match where with
+        | Result.Ok (Maybe.Some path) -> length_of (Dir.ls path)
+        | _ -> -1)
 }
 
 def length_of :: own Result<[string], Os.Error> -> i64
@@ -1775,20 +1783,25 @@ fn failed result =
     | Result.Ok _ -> 0
     | Result.Error _ -> 1
 
-def rec churn :: i64 -> i64 -> IO<i64>
-fn rec churn remaining failures =
-    if remaining <= 0 then IO.pure failures
-    else IO.bind (\\opened ->
-        match opened with
-        | Result.Ok handle -> IO.bind (\\closed -> churn (remaining - 1) (failures + failed closed)) (File.close handle)
-        | Result.Error _ -> churn (remaining - 1) (failures + 1)) (File.open "data.txt" File.Read)
+io def rec churn_io :: i64 -> i64 -> i64
+fn rec churn_io remaining failures =
+    if remaining <= 0 then failures
+    else
+        match File.open "data.txt" File.Read with
+        | Result.Ok handle ->
+            let closed = File.close handle
+            churn_io (remaining - 1) (failures + failed closed)
+        | Result.Error _ -> churn_io (remaining - 1) (failures + 1)
+
+def churn :: i64 -> i64 -> IO<i64>
+fn churn remaining failures = IO { return churn_io remaining failures }
 
 def both :: own File.Handle -> own File.Handle -> own File.Handle -> IO<i64>
 fn both a b c = IO {
     let! during = count ()
-    let! x = File.close a
-    let! y = File.close b
-    let! z = File.close c
+    let x = File.close a
+    let y = File.close b
+    let z = File.close c
     return during + failed x + failed y + failed z
 }
 
@@ -1817,19 +1830,19 @@ def main :: unit -> i32 = \\() ->
     let! failures = churn 1500 0
     let! after = count ()
     do! say ("churn:" + str failures + " same:" + str (before == after))
-    let! a = File.open "data.txt" File.Read
-    let! b = File.open "data.txt" File.Read
-    let! c = File.open "data.txt" File.Read
+    let a = File.open "data.txt" File.Read
+    let b = File.open "data.txt" File.Read
+    let c = File.open "data.txt" File.Read
     let! during = hold a b c
     let! settled = count ()
     do! say ("hold:" + str (during - before) + " same:" + str (before == settled))
-    let! scoped = File.with_open "scoped.txt" File.Write (\\handle -> File.write handle [97ubyte])
+    let scoped = File.with_open "scoped.txt" File.Write (\\handle -> File.write handle [97ubyte])
     do! say (scoped_text scoped)
-    let! inner = File.with_open "scoped.txt" File.Write (\\handle -> File.read handle 1)
+    let inner = File.with_open "scoped.txt" File.Write (\\handle -> File.read handle 1)
     do! say (scoped_bytes inner)
-    let! outer = File.with_open "nope.txt" File.Read (\\handle -> File.read handle 1)
+    let outer = File.with_open "nope.txt" File.Read (\\handle -> File.read handle 1)
     do! say (scoped_bytes outer)
-    let! reread = File.with_open "scoped.txt" File.Read (\\handle -> File.read handle 8)
+    let reread = File.with_open "scoped.txt" File.Read (\\handle -> File.read handle 8)
     do! say (scoped_bytes reread)
     let! last = count ()
     do! say ("scoped same:" + str (before == last))
@@ -1866,31 +1879,31 @@ fn meta_text result =
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
-    let! file = File.stat "data.txt"
+    let file = File.stat "data.txt"
     do! say (meta_text file)
-    let! folder = File.stat "folder"
+    let folder = File.stat "folder"
     do! say (meta_text folder)
-    let! link = File.stat "link"
+    let link = File.stat "link"
     do! say (meta_text link)
-    let! raw = File.lstat "link"
+    let raw = File.lstat "link"
     do! say (meta_text raw)
-    let! broken = File.stat "broken"
+    let broken = File.stat "broken"
     do! say (meta_text broken)
-    let! raw_broken = File.lstat "broken"
+    let raw_broken = File.lstat "broken"
     do! say (meta_text raw_broken)
-    let! missing = File.stat "missing"
+    let missing = File.stat "missing"
     do! say (meta_text missing)
-    let! nul = File.stat "a\\0b"
+    let nul = File.stat "a\\0b"
     do! say (meta_text nul)
-    let! surrogate = File.stat "\\uD800"
+    let surrogate = File.stat "\\uD800"
     do! say (meta_text surrogate)
-    let! pipe = File.stat "pipe"
+    let pipe = File.stat "pipe"
     do! say (meta_text pipe)
-    let! stamped = File.stat "stamped.txt"
+    let stamped = File.stat "stamped.txt"
     do! say (meta_text stamped)
-    let! pre_epoch = File.stat "pre1970.txt"
+    let pre_epoch = File.stat "pre1970.txt"
     do! say (meta_text pre_epoch)
-    let! ancient = File.stat "ancient.txt"
+    let ancient = File.stat "ancient.txt"
     do! say (meta_text ancient)
     0
 `);
@@ -1928,17 +1941,17 @@ def main :: unit -> i32 = \\() ->
   // 20. Dir.walk against a reference walk: pre-order, UTF-8 byte order, symbolic links listed but never followed.
   const walks = program("walks", `
 def main :: unit -> i32 = \\() ->
-    let! everything = Dir.walk "root"
+    let everything = Dir.walk "root"
     do! say (names_text everything)
-    let! empty = Dir.walk "root/empty"
+    let empty = Dir.walk "root/empty"
     do! say (names_text empty)
-    let! missing = Dir.walk "absent"
+    let missing = Dir.walk "absent"
     do! say (names_text missing)
-    let! file = Dir.walk "root/a.txt"
+    let file = Dir.walk "root/a.txt"
     do! say (names_text file)
-    let! locked = Dir.walk "locked"
+    let locked = Dir.walk "locked"
     do! say (names_text locked)
-    let! partial = Dir.walk "partial"
+    let partial = Dir.walk "partial"
     do! say (names_text partial)
     0
 `);
@@ -1988,9 +2001,9 @@ def main :: unit -> i32 = \\() ->
   // GC16: on POSIX, a directory literally named "C:" is still traversed with "/".
   const driveColon = program("drive-colon", `
 def main :: unit -> i32 = \\() ->
-    let! listed = Dir.ls "C:"
+    let listed = Dir.ls "C:"
     do! say (names_text listed)
-    let! walked = Dir.walk "C:"
+    let walked = Dir.walk "C:"
     do! say (names_text walked)
     0
 `);
@@ -2035,14 +2048,17 @@ def big_input :: unit -> [ubyte]
 fn big_input _unit = new [ubyte](1048576, \\index -> ((index * 7 + index / 256) % 256) as ubyte)
 
 def run_say :: own string -> own [string] -> own [ubyte] -> IO<unit>
-fn run_say program args input = IO.bind (\\result -> say (output_text result)) (Process.run program args input)
+fn run_say program args input = IO {
+    let result = Process.run program args input
+    do! say (output_text result)
+}
 
 def count :: unit -> IO<i64>
 fn count _unit = IO {
-    let! where = Env.var "TZ_FD_DIR"
-    return! match where with
-        | Result.Ok (Maybe.Some path) -> IO.map length_of (Dir.ls path)
-        | _ -> IO.pure (-1)
+    let where = Env.var "TZ_FD_DIR"
+    return (match where with
+        | Result.Ok (Maybe.Some path) -> length_of (Dir.ls path)
+        | _ -> -1)
 }
 
 def length_of :: own Result<[string], Os.Error> -> i64
@@ -2051,13 +2067,16 @@ fn length_of result =
     | Result.Ok names -> names.length
     | Result.Error _ -> -1
 
-def rec spawn_many :: i64 -> i64 -> IO<i64>
-fn rec spawn_many remaining failures =
-    if remaining <= 0 then IO.pure failures
-    else IO.bind (\\result ->
-        match result with
-        | Result.Ok _ -> spawn_many (remaining - 1) failures
-        | Result.Error _ -> spawn_many (remaining - 1) (failures + 1)) (Process.run "true" [] [])
+io def rec spawn_many_io :: i64 -> i64 -> i64
+fn rec spawn_many_io remaining failures =
+    if remaining <= 0 then failures
+    else
+        match Process.run "true" [] [] with
+        | Result.Ok _ -> spawn_many_io (remaining - 1) failures
+        | Result.Error _ -> spawn_many_io (remaining - 1) (failures + 1)
+
+def spawn_many :: i64 -> i64 -> IO<i64>
+fn spawn_many remaining failures = IO { return spawn_many_io remaining failures }
 
 def main :: unit -> i32 = \\() ->
     let nothing: [ubyte] = []
@@ -2077,13 +2096,13 @@ def main :: unit -> i32 = \\() ->
     do! run_say "" [] nothing
     do! run_say "/bin/sh" ["-c", "printf %s \\"$TZ_E08\\""] nothing
     do! run_say "/bin/sh" ["-c", "printf %s \\"$(pwd -P)\\""] nothing
-    let! echoed = Process.run "cat" [] (big_input ())
+    let echoed = Process.run "cat" [] (big_input ())
     do! say (same_text echoed (big_input ()))
-    let! ignored = Process.run "/bin/sh" ["-c", "exit 0"] (big_input ())
+    let ignored = Process.run "/bin/sh" ["-c", "exit 0"] (big_input ())
     do! say (sizes_text ignored)
-    let! large = Process.run "/bin/sh" ["-c", "head -c 5000000 /dev/zero"] nothing
+    let large = Process.run "/bin/sh" ["-c", "head -c 5000000 /dev/zero"] nothing
     do! say (sizes_text large)
-    let! both = Process.run "/bin/sh" ["-c", "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2"] nothing
+    let both = Process.run "/bin/sh" ["-c", "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2"] nothing
     do! say (sizes_text both)
     do! run_say "/bin/sh" ["-c", "head -c 1073741825 /dev/zero"] nothing
     do! run_say "/bin/sh" ["-c", "yes"] nothing
@@ -2131,37 +2150,37 @@ def main :: unit -> i32 = \\() ->
 
   // GC98: overlapping Process.run calls must neither kill the process with SIGPIPE nor leak SIG_IGN to children.
   const processOverlap = program("process_overlap", `
-def run_script :: own string -> i64 -> i32 = \\script size ->
-    let! ran = Process.run "sh" ["-c", script] (Array.create size 10uy)
+io def run_script :: own string -> i64 -> i32 = \\script size ->
+    let ran = Process.run "sh" ["-c", script] (Array.create size 10uy)
     match ran with
     | Result.Ok output -> output.code
     | Result.Error _ -> -1
 
 def main :: unit -> i32 = \\() ->
     let first = Job.spawn (Owned.function (\\() -> run_script "sleep 0.2" 0))
-    let! _ = Time.msleep 100
+    let _ = Time.msleep 100
     let second = run_script "sleep 0.4; exec 0<&-; sleep 0.2" 300000
-    do! IO.puts $"first {Job.wait first}, second {second}"
+    IO.puts $"first {Job.wait first}, second {second}"
     0
 `);
   const processSigpipeInherit = program("process_sigpipe_inherit", `
-def probe :: unit -> string = \\() ->
-    let! ran = Process.run "bash" ["-c", "yes | head -n 1 >/dev/null; printf %s \${PIPESTATUS[0]}"] []
+io def probe :: unit -> string = \\() ->
+    let ran = Process.run "bash" ["-c", "yes | head -n 1 >/dev/null; printf %s \${PIPESTATUS[0]}"] []
     Result.get (Os.decode (Result.get ran).stdout)
 
-def sleep_for :: own string -> bool = \\seconds ->
-    let! ran = Process.run "sleep" [seconds] []
+io def sleep_for :: own string -> bool = \\seconds ->
+    let ran = Process.run "sleep" [seconds] []
     Result.is_ok ran
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts $"alone: {probe ()}"
+    IO.puts $"alone: {probe ()}"
     let first = Job.spawn (Owned.function (\\() -> sleep_for "0.4"))
-    let! _ = Time.msleep 100
-    do! IO.puts $"during another call: {probe ()}"
+    let _ = Time.msleep 100
+    IO.puts $"during another call: {probe ()}"
     let second = Job.spawn (Owned.function (\\() -> sleep_for "0.6"))
     let _ = Job.wait first
     let _ = Job.wait second
-    do! IO.puts $"after both calls: {probe ()}"
+    IO.puts $"after both calls: {probe ()}"
     0
 `);
   for (const optimization of optimizations) {
@@ -2277,9 +2296,9 @@ def clocks_text :: own Result<i64, Os.Error> -> own Result<i64, Os.Error> -> str
 def main :: unit -> i32 = \\() ->
     let mut step = 0
     while step < 20 do
-        let! before = Time.mono ()
-        let! slept = Time.msleep 5
-        let! after = Time.mono ()
+        let before = Time.mono ()
+        let slept = Time.msleep 5
+        let after = Time.mono ()
         do! say (unit_text slept + ":" + clocks_text before after)
         step = step + 1
     0
@@ -2359,7 +2378,7 @@ console.log("timeouts:" + timeouts.join(","));`,
   // A process cannot be started from WASI.
   program("spawn-wasi", `
 def main :: unit -> i32 = \\() ->
-    let! result = Process.run "true" [] []
+    let result = Process.run "true" [] []
     do! say (match result with
         | Result.Ok _ -> "started"
         | Result.Error error -> Os.message (ref error))
@@ -2372,7 +2391,7 @@ def main :: unit -> i32 = \\() ->
   // M17: Env.os returns sw_vers / uname -r natively and ENOSYS (52) on WASI.
   const osVersionProg = program("os-version", `
 def main :: unit -> i32 = \\() ->
-    let! v = Env.os ()
+    let v = Env.os ()
     do! say (text_text v)
     0
 `);
@@ -2392,7 +2411,7 @@ def main :: unit -> i32 = \\() ->
   writeFileSync(join(bufIoDir, "Main.tz"), `
 def main :: unit -> i32 = \\() ->
     let mut wbuf = new [ubyte](4096, \\i -> ((i * 31 + 7) % 256) as ubyte)
-    let! wh = File.open "chunks.bin" File.Write
+    let wh = File.open "chunks.bin" File.Write
     let w_handle = Result.get wh
     let w_start = Alloc.snapshot ()
     let mut w_ok = true
@@ -2407,9 +2426,9 @@ def main :: unit -> i32 = \\() ->
     let w_bad_read = match File.read_into w_handle (ref mut wbuf) with
         | Result.Ok _ -> "unexpected"
         | Result.Error e -> Os.message (ref e)
-    let! _wc = File.close w_handle
+    let _wc = File.close w_handle
     let mut rbuf = Array.create 4096 0ubyte
-    let! rh = File.open "chunks.bin" File.Read
+    let rh = File.open "chunks.bin" File.Read
     let r_handle = Result.get rh
     let r_start = Alloc.snapshot ()
     let mut total = 0
@@ -2432,22 +2451,22 @@ def main :: unit -> i32 = \\() ->
         | Result.Ok _ -> "unexpected"
         | Result.Error e -> Os.message (ref e)
     let r_bad_write = unit_text (File.write_slice r_handle (ref rbuf))
-    let! _rc = File.close r_handle
+    let _rc = File.close r_handle
     let r_closed = match File.read_into r_handle (ref mut rbuf) with
         | Result.Ok _ -> "unexpected"
         | Result.Error e -> Os.message (ref e)
     let w_closed = unit_text (File.write_slice r_handle (ref rbuf))
     // Sub-slice read_into must only overwrite [2 ..< 6] and leave surrounding guard bytes untouched.
-    let! sub_w = File.open "sub.bin" File.Write
+    let sub_w = File.open "sub.bin" File.Write
     let sh_w = Result.get sub_w
     let sub_src = [10ubyte, 20ubyte, 30ubyte, 40ubyte, 50ubyte, 60ubyte]
     let _sw = File.write_slice sh_w (ref sub_src)
-    let! _scw = File.close sh_w
-    let! sub_r = File.open "sub.bin" File.Read
+    let _scw = File.close sh_w
+    let sub_r = File.open "sub.bin" File.Read
     let sh_r = Result.get sub_r
     let mut guard = [99ubyte, 99ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 88ubyte, 88ubyte]
     let sub_n = Result.get (File.read_into sh_r (ref mut guard[2 ..< 6]))
-    let! _scr = File.close sh_r
+    let _scr = File.close sh_r
     do! say ("w:" + str w_ok + ":" + str w_used.allocs + ":" + str w_used.bytes)
     do! say ("r:" + str r_ok + ":" + str total + ":" + str r_used.allocs + ":" + str r_used.bytes)
     do! say (w_empty + "|" + w_bad_read + "|" + r_zero_buf + "|" + r_bad_write + "|" + r_closed + "|" + w_closed)
@@ -2503,7 +2522,7 @@ def main :: unit -> i32 = \\() ->
 def main :: Array<string> -> i32 = \\args ->
     let child = Maybe.get (String.slice 0 args[0].length (ref args[0]))
     let payload = [0ubyte, 26ubyte, 13ubyte, 10ubyte, 10ubyte, 13ubyte, 128ubyte, 254ubyte, 255ubyte, 65ubyte, 0ubyte, 26ubyte]
-    let! res = Process.run child [] payload
+    let res = Process.run child [] payload
     match res with
     | Result.Ok out ->
         do! say ("code:" + str out.code + ":" + digits (ref out.stdout) + "|" + digits (ref out.stderr))
@@ -2514,9 +2533,9 @@ def main :: Array<string> -> i32 = \\args ->
 `);
   const stdCloseGuard = program("stdclose", `
 def main :: unit -> i32 = \\() ->
-    let! c0 = File.close (File.stdin ())
-    let! c1 = File.close (File.stdout ())
-    let! c2 = File.close (File.stderr ())
+    let c0 = File.close (File.stdin ())
+    let c1 = File.close (File.stdout ())
+    let c2 = File.close (File.stderr ())
     let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
     let bad_w = unit_text (File.write_slice (File.stdin ()) (ref [1ubyte]))
     let bad_r1 = match File.read_into (File.stdout ()) (ref mut buf) with | Result.Ok _ -> "ok" | Result.Error e -> Os.message (ref e)
@@ -2530,17 +2549,17 @@ def main :: unit -> i32 = \\() ->
 `);
   const gb98Mix = program("gb98-mix", `
 def main :: unit -> i32 = \\() ->
-    let! header = IO.gets ()
+    let header = IO.gets ()
     let n = Parse.parse (ref (Maybe.get header)) |> Maybe.get
-    let! body = File.read (File.stdin ()) n
-    do! IO.puts $"body: {Result.get body}"
-    let! rest = IO.gets ()
-    do! IO.puts $"rest: {rest}"
+    let body = File.read (File.stdin ()) n
+    IO.puts $"body: {Result.get body}"
+    let rest = IO.gets ()
+    IO.puts $"rest: {rest}"
     0
 `);
   const gb98ReadInto = program("gb98-read-into", `
 def main :: unit -> i32 = \\() ->
-    let! header = IO.gets ()
+    let header = IO.gets ()
     let n = Parse.parse (ref (Maybe.get header)) |> Maybe.get
     let mut buf = Array.create n 0ubyte
     let mut got = 0
@@ -2549,19 +2568,19 @@ def main :: unit -> i32 = \\() ->
         | Result.Ok 0 -> got = n
         | Result.Ok k -> got = got + k
         | Result.Error _ -> got = n
-    do! IO.puts $"body: {buf}"
-    let! rest = IO.gets ()
-    do! IO.puts $"rest: {rest}"
+    IO.puts $"body: {buf}"
+    let rest = IO.gets ()
+    IO.puts $"rest: {rest}"
     0
 `);
   const gb98Extern = program("gb98-extern", `
 extern "getchar" def getchar :: unit -> i32
 
 def main :: unit -> i32 = \\() ->
-    let! _ = File.flush (File.stdout ())
-    let! line = IO.gets ()
+    let _ = File.flush (File.stdout ())
+    let line = IO.gets ()
     let ch = getchar ()
-    do! IO.puts $"{line}|{ch}"
+    IO.puts $"{line}|{ch}"
     0
 `);
 
@@ -2705,9 +2724,9 @@ def main :: unit -> i32 = \\() ->
       const hdrFile = join(gb98ObjDir, "lib.h");
       const hostC = join(gb98ObjDir, "host.c");
       const hostExe = join(gb98ObjDir, "host");
-      writeFileSync(tzSrc, `export def read_one :: i32 -> i32 = \\_ ->
-    let! _ = File.flush (File.stdout ())
-    let! line = IO.gets ()
+      writeFileSync(tzSrc, `export io def read_one :: i32 -> i32 = \\_ ->
+    let _ = File.flush (File.stdout ())
+    let line = IO.gets ()
     match line with
     | Maybe.Some s -> s.length as i32
     | Maybe.None -> -1
@@ -2735,7 +2754,7 @@ int main(void) {
     mkdirSync(e24FileDir, { recursive: true });
     writeFileSync(join(e24FileDir, "Main.tz"), `
 def main :: unit -> i32 = \\() ->
-    let! opened_w = File.open "e24.bin" File.Write
+    let opened_w = File.open "e24.bin" File.Write
     let mut bw = BufIo.writer_cap 64 (Result.get opened_w)
     let hdr = Utf8String.to_bytes u8"alpha\\r\\nbeta\\n\\r\\n"
     let trailer = [13ubyte, 10ubyte, 90ubyte, 88ubyte]
@@ -2746,9 +2765,9 @@ def main :: unit -> i32 = \\() ->
     let _ = BufIo.write_bytes (ref trailer) (ref mut bw)
     let w_delta = Alloc.since w_snap
     let wh = Result.get (BufIo.into_winner bw)
-    let! _ = File.close wh
+    let _ = File.close wh
 
-    let! opened_r = File.open "e24.bin" File.Read
+    let opened_r = File.open "e24.bin" File.Read
     let mut br = BufIo.reader_cap 32 (Result.get opened_r)
     let mut line: Vec<ubyte> = Vec.with_cap 256
     let r_snap = Alloc.snapshot ()
@@ -2769,8 +2788,8 @@ def main :: unit -> i32 = \\() ->
     let eof_ok = !(Result.get (BufIo.read_line 64 (ref mut line) (ref mut br)))
     let r_delta = Alloc.since r_snap
     let rh = BufIo.into_rinner br
-    let! _ = File.close rh
-    do! IO.puts $"e24:{ok1 && ok2 && ok3 && ok4 && ex_ok && eof_ok}:{l1},{l2},{l3},{l4}:{tail[0]},{tail[1]}:{w_delta.allocs}:{r_delta.allocs}"
+    let _ = File.close rh
+    IO.puts $"e24:{ok1 && ok2 && ok3 && ok4 && ex_ok && eof_ok}:{l1},{l2},{l3},{l4}:{tail[0]},{tail[1]}:{w_delta.allocs}:{r_delta.allocs}"
     0
 `);
     const e24NativeExe = join(e24FileDir, `e24-native${optimization}`);
@@ -2819,15 +2838,15 @@ def main :: unit -> i32 = \\() ->
       const brokenPipeMtProg = program("broken-stdout-pipe-mt", `
 def main :: unit -> i32 = \\() ->
     tzroutine {
-        let! _ = Time.msleep 1000
+        let _ = Time.msleep 1000
         ()
     }
     let data = Array.create 1000000 10ubyte
     match File.write_slice (File.stdout ()) (ref data) with
-    | Result.Ok _ -> do! IO.eputs "written"
-    | Result.Error error -> do! IO.eputs (Os.message (ref error))
-    let! _ = Time.msleep 100
-    do! IO.eputs "the program goes on"
+    | Result.Ok _ -> IO.eputs "written"
+    | Result.Error error -> IO.eputs (Os.message (ref error))
+    let _ = Time.msleep 100
+    IO.eputs "the program goes on"
     0
 `);
       const brokenPipeMtBin = brokenPipeMtProg(optimization);
@@ -2853,14 +2872,14 @@ def main :: unit -> i32 = \\() ->
       const emptyWriteMtBin = program("broken-stdout-empty-write-mt", `
 def main :: unit -> i32 = \\() ->
     tzroutine {
-        let! _ = Time.msleep 1000
+        let _ = Time.msleep 1000
         ()
     }
     let empty: [ubyte] = []
-    let! wrote = File.write (File.stdout ()) empty
+    let wrote = File.write (File.stdout ()) empty
     match wrote with
-    | Result.Ok _ -> do! IO.eputs "empty ok"
-    | Result.Error error -> do! IO.eputs (Os.message (ref error))
+    | Result.Ok _ -> IO.eputs "empty ok"
+    | Result.Error error -> IO.eputs (Os.message (ref error))
     0
 `)(optimization);
       const emptySockClosed = await new Promise((resolvePromise, rejectPromise) => {
@@ -2902,10 +2921,10 @@ def main :: unit -> i32 = \\() ->
     let _ = Parallel.sum (Array.init 1000000 (\\i -> i % 7))
     let data = Array.create 1000000 10ubyte
     match File.write_slice (File.stdout ()) (ref data) with
-    | Result.Ok _ -> do! IO.eputs "written"
-    | Result.Error error -> do! IO.eputs (Os.message (ref error))
-    let! _ = Time.msleep 100
-    do! IO.eputs "the program goes on"
+    | Result.Ok _ -> IO.eputs "written"
+    | Result.Error error -> IO.eputs (Os.message (ref error))
+    let _ = Time.msleep 100
+    IO.eputs "the program goes on"
     0
 `)(optimization);
       const parPipeRes = execute("bash", ["-c", `"$1" 2>"$2" | head -n 1 >/dev/null; printf %s "\${PIPESTATUS[0]}"`, "_", brokenPipeParBin, join(nativeDir, "gc99-par.err")]);
@@ -2921,16 +2940,16 @@ def main :: unit -> i32 = \\() ->
       const ioAfterBin = program("broken-stdout-io-after", `
 def main :: unit -> i32 = \\() ->
     tzroutine {
-        let! _ = Time.msleep 1000
+        let _ = Time.msleep 1000
         ()
     }
     let data = Array.create 1000000 10ubyte
     match File.write_slice (File.stdout ()) (ref data) with
-    | Result.Ok _ -> do! IO.eputs "written"
-    | Result.Error error -> do! IO.eputs (Os.message (ref error))
-    let! _ = Time.msleep 100
-    do! IO.eputs "the program goes on"
-    do! IO.puts "x"
+    | Result.Ok _ -> IO.eputs "written"
+    | Result.Error error -> IO.eputs (Os.message (ref error))
+    let _ = Time.msleep 100
+    IO.eputs "the program goes on"
+    IO.puts "x"
     0
 `)(optimization);
       const ioAfterRes = execute("bash", ["-c", `"$1" 2>"$2" | head -n 1 >/dev/null; printf %s "\${PIPESTATUS[0]}"`, "_", ioAfterBin, join(nativeDir, "gc99-ioafter.err")]);
@@ -2941,26 +2960,26 @@ def main :: unit -> i32 = \\() ->
       const fifoPath = join(nativeDir, `gc99-${optimization}.fifo`);
       const fifoWriteAllBin = program("broken-fifo-write-all", `
 def main :: Array<string> -> i32 = \\args ->
-    let! wrote = File.write_all (strdup args[0]) (Array.create 1000000 10ubyte)
+    let wrote = File.write_all (strdup args[0]) (Array.create 1000000 10ubyte)
     match wrote with
-    | Result.Ok _ -> do! IO.puts "written"
-    | Result.Error error -> do! IO.puts (Os.message (ref error))
+    | Result.Ok _ -> IO.puts "written"
+    | Result.Error error -> IO.puts (Os.message (ref error))
     0
 `)(optimization);
       const fifoWritesBin = program("broken-fifo-writes", `
 def main :: Array<string> -> i32 = \\args ->
-    let! wrote = File.writes (strdup args[0]) (String.repeat 1000000 (ref "a"))
+    let wrote = File.writes (strdup args[0]) (String.repeat 1000000 (ref "a"))
     match wrote with
-    | Result.Ok _ -> do! IO.puts "written"
-    | Result.Error error -> do! IO.puts (Os.message (ref error))
+    | Result.Ok _ -> IO.puts "written"
+    | Result.Error error -> IO.puts (Os.message (ref error))
     0
 `)(optimization);
       const fifoAppendBin = program("broken-fifo-append", `
 def main :: Array<string> -> i32 = \\args ->
-    let! wrote = File.append (strdup args[0]) (String.repeat 1000000 (ref "a"))
+    let wrote = File.append (strdup args[0]) (String.repeat 1000000 (ref "a"))
     match wrote with
-    | Result.Ok _ -> do! IO.puts "written"
-    | Result.Error error -> do! IO.puts (Os.message (ref error))
+    | Result.Ok _ -> IO.puts "written"
+    | Result.Error error -> IO.puts (Os.message (ref error))
     0
 `)(optimization);
       for (const [label, targetBin] of [["write_all", fifoWriteAllBin], ["writes", fifoWritesBin], ["append", fifoAppendBin]]) {
@@ -2987,8 +3006,8 @@ def main :: Array<string> -> i32 = \\args ->
 def main :: unit -> i32 = \\() ->
     let empty: [ubyte] = []
     let r_slice = unit_text (File.write_slice (File.stdout ()) (ref empty))
-    let! r_write = File.write (File.stdout ()) []
-    let! r_flush = File.flush (File.stdout ())
+    let r_write = File.write (File.stdout ()) []
+    let r_flush = File.flush (File.stdout ())
     let msg = Utf8String.of_str (r_slice + "|" + unit_text r_write + "|" + unit_text r_flush + "\\n")
     let _ = File.write_slice (File.stderr ()) (Utf8String.as_bytes (ref msg))
     0
@@ -3008,7 +3027,7 @@ def main :: unit -> i32 = \\() ->
   // through a symbolic link or with a relative path, and ENOSYS (52) on WASI.
   const executablePathProg = program("executable-path", `
 def main :: unit -> i32 = \\() ->
-    let! path = Env.exe ()
+    let path = Env.exe ()
     do! say (text_text path)
     0
 `);
@@ -3037,7 +3056,7 @@ def absolute :: unit -> bool = \\() ->
     let results: Channel<bool> = Channel.make 1
     let out = Channel.share results
     tzroutine {
-        let! path = Env.exe ()
+        let path = Env.exe ()
         Channel.send out (match path with
             | Result.Ok text -> String.has_pfx "/" (ref text)
             | Result.Error _ -> false)
@@ -3106,10 +3125,10 @@ process.exitCode = result.status ?? 1;
   // Standard input and output use the same host, with the contract of the native runtime.
   const wasiIo = program("wasi-io", `
 def main :: unit -> i32 = \\() ->
-    let! _prompt = IO.print "Name: "
-    let! line = IO.gets ()
-    do! IO.puts (Maybe.or "<eof>" line)
-    do! IO.eputs "note"
+    IO.print "Name: "
+    let line = IO.gets ()
+    IO.puts (Maybe.or "<eof>" line)
+    IO.eputs "note"
     0
 `);
   for (const optimization of optimizations) {
@@ -3178,7 +3197,7 @@ fn sum_text result =
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
-    let! bytes = File.read_all "pipe"
+    let bytes = File.read_all "pipe"
     do! say (sum_text bytes)
     0
 `);
@@ -3271,14 +3290,14 @@ def main :: unit -> i32 = \\() ->
     mkdirSync(pm27LimitDir, { recursive: true });
     writeFileSync(join(pm27LimitDir, "Main.tz"), `
 def main :: unit -> i32 = \\() ->
-    let! args_res = Env.args ()
+    let args_res = Env.args ()
     match args_res with
     | Result.Error _ -> 3i32
     | Result.Ok args ->
-        let! res = File.reads (strdup (ref args[0]))
+        let res = File.reads (strdup (ref args[0]))
         match res with
         | Result.Ok t ->
-            do! IO.puts (str t.length)
+            IO.puts (str t.length)
             0i32
         | Result.Error _ -> 2i32
 `);
@@ -3339,7 +3358,7 @@ int main(int argc, char **argv) {
     } else {
       const oomReader = program("oom-read", `
 def main :: unit -> i32 = \\() ->
-    let! loaded = File.read_all "huge.bin"
+    let loaded = File.read_all "huge.bin"
     do! say (length_text loaded)
     0
 `);
@@ -3386,44 +3405,44 @@ fn probe_read result =
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
-    let! r1 = File.read_all "intmax.bin"
+    let r1 = File.read_all "intmax.bin"
     do! say (probe_read r1)
-    let! r2 = File.read_all "over.bin"
+    let r2 = File.read_all "over.bin"
     do! say (probe_read r2)
     let mut big: [ubyte] = Array.zero_create 2147483649
     Array.write 0 7uy (ref mut big)
     Array.write 2147483648 9uy (ref mut big)
-    let! opened = File.open "/dev/null" File.Write
+    let opened = File.open "/dev/null" File.Write
     let handle = Result.get opened
     let s1 = File.write_slice handle (ref big)
     do! say (unit_text s1)
-    let! s2 = File.write_all "out.bin" big
+    let s2 = File.write_all "out.bin" big
     do! say (unit_text s2)
     let big2: [ubyte] = Array.zero_create 2147483648
-    let! s3 = File.write handle big2
+    let s3 = File.write handle big2
     do! say (unit_text s3)
-    let! _ = File.close handle
+    let _ = File.close handle
 
     // GB97: BufIo reads on File.Handle above 1 GiB chunk to 2^30 bytes; direct File.read_into still rejects > 2^30.
-    let! sm1 = File.open "small.txt" File.Read
+    let sm1 = File.open "small.txt" File.Read
     let sm1_h = Result.get sm1
     let mut r1g = BufIo.reader_cap 1073741824 sm1_h
     let b1g = match BufIo.read_byte (ref mut r1g) with
         | Result.Ok b -> str (Maybe.get b as i64)
         | Result.Error e -> str e
-    let! _ = File.close sm1_h
+    let _ = File.close sm1_h
     do! say ("gb97-cap1g:" + b1g)
 
-    let! sm2 = File.open "small.txt" File.Read
+    let sm2 = File.open "small.txt" File.Read
     let sm2_h = Result.get sm2
     let mut r1gp = BufIo.reader_cap 1073741825 sm2_h
     let b1gp = match BufIo.read_byte (ref mut r1gp) with
         | Result.Ok b -> str (Maybe.get b as i64)
         | Result.Error e -> str e
-    let! _ = File.close sm2_h
+    let _ = File.close sm2_h
     do! say ("gb97-cap1gp:" + b1gp)
 
-    let! sp = File.open "sparse1100.bin" File.Read
+    let sp = File.open "sparse1100.bin" File.Read
     let sp_h = Result.get sp
     let mut sp_buf: [ubyte] = Array.zero_create 1073741825
     let direct_status = match File.read_into sp_h (ref mut sp_buf[0 ..< 1073741825]) with
@@ -3439,7 +3458,7 @@ def main :: unit -> i32 = \\() ->
         | Result.Ok () ->
             "ok:" + str (sp_buf[0] as i64) + "," + str (sp_buf[1073741823] as i64) + "," + str (sp_buf[1073741824] as i64)
         | Result.Error e -> str e
-    let! _ = File.close sp_h
+    let _ = File.close sp_h
     do! say ("gb97-exact:" + exact_status)
     0
 `);
@@ -3541,51 +3560,51 @@ fn handle_text opened =
     match opened with
     | Result.Error error -> IO.pure (Os.message (ref error))
     | Result.Ok handle -> IO {
-        let! wrote = File.write handle [1ubyte, 2ubyte, 3ubyte]
+        let wrote = File.write handle [1ubyte, 2ubyte, 3ubyte]
         let extra = [4ubyte, 5ubyte]
         let _wrote_slice = File.write_slice handle (ref extra)
-        let! closed = File.close handle
-        let! again = File.open "s.bin" File.Read
+        let closed = File.close handle
+        let again = File.open "s.bin" File.Read
         return! match again with
             | Result.Error error -> IO.pure (Os.message (ref error))
             | Result.Ok reader -> IO {
                 let mut scratch_buf = [0ubyte, 0ubyte]
                 let _direct = File.read_into reader (ref mut scratch_buf)
-                let! bytes = File.read reader 100
-                let! finished = File.close reader
+                let bytes = File.read reader 100
+                let finished = File.close reader
                 return unit_text wrote + "," + unit_text closed + "," + length_text bytes + "," + unit_text finished
             }
     }
 
 def first_part :: unit -> IO<unit>
 fn first_part _unit = IO {
-    let! written = File.writes "t.txt" "tracked \\u65e5\\u672c"
-    let! read = File.reads "t.txt"
-    let! bytes = File.read_all "t.txt"
+    let written = File.writes "t.txt" "tracked \\u65e5\\u672c"
+    let read = File.reads "t.txt"
+    let bytes = File.read_all "t.txt"
     // PM27 ASan/UBSan + leak check on adopted ASCII (16B, 4KiB), SSO ASCII (<=15B), empty, and invalid UTF-8.
-    let! _w0 = File.writes "pm27_empty.txt" ""
-    let! _w15 = File.writes "pm27_15.txt" "abcdefghijklmno"
-    let! _w16 = File.writes "pm27_16.txt" "abcdefghijklmnop"
-    let! _w4k = File.writes "pm27_4k.txt" (String.repeat 256 (ref "0123456789abcdef"))
-    let! _wb = File.write_all "pm27_bad.bin" [0x61ubyte, 0x62ubyte, 0x80ubyte]
-    let! r0 = File.reads "pm27_empty.txt"
-    let! r15 = File.reads "pm27_15.txt"
-    let! r16 = File.reads "pm27_16.txt"
-    let! r4k = File.reads "pm27_4k.txt"
-    let! rb = File.reads "pm27_bad.bin"
+    let _w0 = File.writes "pm27_empty.txt" ""
+    let _w15 = File.writes "pm27_15.txt" "abcdefghijklmno"
+    let _w16 = File.writes "pm27_16.txt" "abcdefghijklmnop"
+    let _w4k = File.writes "pm27_4k.txt" (String.repeat 256 (ref "0123456789abcdef"))
+    let _wb = File.write_all "pm27_bad.bin" [0x61ubyte, 0x62ubyte, 0x80ubyte]
+    let r0 = File.reads "pm27_empty.txt"
+    let r15 = File.reads "pm27_15.txt"
+    let r16 = File.reads "pm27_16.txt"
+    let r4k = File.reads "pm27_4k.txt"
+    let rb = File.reads "pm27_bad.bin"
     assert (match r0 with | Result.Ok s -> s == "" | _ -> false)
     assert (match r15 with | Result.Ok s -> s == "abcdefghijklmno" | _ -> false)
     assert (match r16 with | Result.Ok s -> s == "abcdefghijklmnop" | _ -> false)
     assert (match r4k with | Result.Ok s -> s.length == 4096 | _ -> false)
     assert (match rb with | Result.Error e -> e.code == 0i32 | _ -> false)
-    let! _rm0 = File.rm "pm27_empty.txt"
-    let! _rm15 = File.rm "pm27_15.txt"
-    let! _rm16 = File.rm "pm27_16.txt"
-    let! _rm4k = File.rm "pm27_4k.txt"
-    let! _rmb = File.rm "pm27_bad.bin"
-    let! created = Dir.make "tracked-dir"
-    let! listed = Dir.ls "."
-    let! args = Env.args ()
+    let _rm0 = File.rm "pm27_empty.txt"
+    let _rm15 = File.rm "pm27_15.txt"
+    let _rm16 = File.rm "pm27_16.txt"
+    let _rm4k = File.rm "pm27_4k.txt"
+    let _rmb = File.rm "pm27_bad.bin"
+    let created = Dir.make "tracked-dir"
+    let listed = Dir.ls "."
+    let args = Env.args ()
     do! say (unit_text written)
     do! say (text_text read)
     do! say (bytes_text bytes)
@@ -3596,12 +3615,12 @@ fn first_part _unit = IO {
 
 def second_part :: unit -> IO<unit>
 fn second_part _unit = IO {
-    let! home = Env.var "TZ_E08"
-    let! cwd = Env.cwd ()
-    let! random = Random.bytes 300
-    let! missing = File.reads "nope"
-    let! removed = File.rm "t.txt"
-    let! dir_removed = Dir.rm "tracked-dir"
+    let home = Env.var "TZ_E08"
+    let cwd = Env.cwd ()
+    let random = Random.bytes 300
+    let missing = File.reads "nope"
+    let removed = File.rm "t.txt"
+    let dir_removed = Dir.rm "tracked-dir"
     do! say (option_text home)
     do! say (text_text cwd)
     do! say (length_text random)
@@ -3612,11 +3631,11 @@ fn second_part _unit = IO {
 
 def third_part :: unit -> IO<unit>
 fn third_part _unit = IO {
-    let! streamed = File.open "s.bin" File.Write
+    let streamed = File.open "s.bin" File.Write
     let! streams = handle_text streamed
-    let! described = File.stat "."
-    let! walked = Dir.walk "."
-    let! ran = Process.run "cat" ["-"] [104ubyte, 105ubyte]
+    let described = File.stat "."
+    let walked = Dir.walk "."
+    let ran = Process.run "cat" ["-"] [104ubyte, 105ubyte]
     do! say streams
     do! say (size_text described)
     do! say (count_text walked)
@@ -3739,19 +3758,19 @@ __attribute__((used, section("__DATA,__interpose"))) static struct { const void 
     execute(clang, ["-dynamiclib", "-o", eintrDylib, eintrC]);
     const eintrProg = program("gc15-eintr", `
 def main :: unit -> i32 = \\() ->
-    let! names = Dir.ls "eintr_dir"
+    let names = Dir.ls "eintr_dir"
     do! say (names_text names)
-    let! made = Dir.make "tmpdir"
+    let made = Dir.make "tmpdir"
     do! say (unit_text made)
-    let! gone = Dir.rm "tmpdir"
+    let gone = Dir.rm "tmpdir"
     do! say (unit_text gone)
-    let! cwd = Env.cwd ()
+    let cwd = Env.cwd ()
     do! say (text_text cwd)
-    let! st = File.stat "target.txt"
+    let st = File.stat "target.txt"
     do! say (match st with | Result.Ok m -> "stat:" + str m.size | Result.Error e -> Os.message (ref e))
-    let! lst = File.lstat "target.txt"
+    let lst = File.lstat "target.txt"
     do! say (match lst with | Result.Ok m -> "lstat:" + str m.size | Result.Error e -> Os.message (ref e))
-    let! rm = File.rm "target.txt"
+    let rm = File.rm "target.txt"
     do! say (unit_text rm)
     0
 `);

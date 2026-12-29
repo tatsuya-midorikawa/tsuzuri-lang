@@ -354,13 +354,15 @@ try {
   // Env.exe): a program that only reads and writes files does not name it.
   const plain = join(root, "plain");
   mkdirSync(plain);
-  writeFileSync(join(plain, "Main.tz"), `let t = Tensor.of_array [2] [1.0, 2.0]
-let window = Tensor.view (ref t)
-let! saved = TensorIO.save "x.npy" (ref window)
-let! loaded = TensorIO.load_raw "x.npy"
-match (saved, loaded) with
-| (Result.Ok _, Result.Ok raw) -> IO.puts raw.data.length
-| _ -> IO.puts "failed"
+  writeFileSync(join(plain, "Main.tz"), `def main :: unit -> i32 = \\() ->
+    let t = Tensor.of_array [2] [1.0, 2.0]
+    let window = Tensor.view (ref t)
+    let saved = TensorIO.save "x.npy" (ref window)
+    let loaded = TensorIO.load_raw "x.npy"
+    match (saved, loaded) with
+    | (Result.Ok _, Result.Ok raw) -> IO.puts raw.data.length
+    | _ -> IO.puts "failed"
+    0
 `);
   const ir = join(root, "plain.ll");
   execute(compiler, ["build", plain, "--emit", "llvm", "-o", ir]);

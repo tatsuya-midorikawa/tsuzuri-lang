@@ -1,16 +1,16 @@
 record Guard { id: i64 }
 instance Drop<Guard> {
-    fn drop value = do! IO.puts $"drop {value.id}"
+    fn drop value = IO.puts $"drop {value.id}"
 }
 def id_ref :: ref Guard -> ref Guard = \g -> g
 def read :: ref Guard -> i64 = \g -> g.id
-def run :: i64 -> i64 = \n -> {
+io def run :: i64 -> i64 = \n -> {
     let (x, k) = (read (id_ref (ref (Guard { id: n }))), 2);
-    do! IO.puts "next";
+    IO.puts "next";
     x + k
 }
 
-do! IO.puts $"{run 1}"
+IO.puts $"{run 1}"
 
 // rule: OWN-034
 // expect: stdout "drop 1\nnext\n3\n"

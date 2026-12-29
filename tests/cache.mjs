@@ -252,7 +252,7 @@ try {
     writeFileSync(gd07Main, `extern "answer" def answer :: unit -> i32
 
 def main :: unit -> i32 = \\() ->
-    do! IO.puts (answer ())
+    IO.puts (answer ())
     0
 
 test "answer" = assert (answer () == 1)
@@ -460,7 +460,7 @@ int main(int argc, char **argv) {
           .map(name => Buffer.from(JSON.parse(readFileSync(join(ga17Cache, "tools", name), "utf8")).version_stdout, "hex").toString("utf8"));
 
         // (a) First build under devA queries `--version` once; second build with edited source hits memo (0 calls).
-        const ga17Program = n => `export def answer :: i64 = ${n}\ndef main :: own unit -> i32 = \\() ->\n    do! IO.puts (answer())\n    0\n`;
+        const ga17Program = n => `export def answer :: i64 = ${n}\ndef main :: own unit -> i32 = \\() ->\n    IO.puts (answer())\n    0\n`;
         writeFileSync(ga17Main, ga17Program(10));
         cli(["build", ga17Main, "--backend", "llvm", "-O1", "-o", ga17Exe], true, { TSUZURI_CACHE_DIR: ga17Cache, TSUZURI_CLANG: "/usr/bin/clang", DEVELOPER_DIR: devA });
         assert.deepEqual(logLines(), ["version:ga17-v1"]);
@@ -504,7 +504,7 @@ int main(int argc, char **argv) {
     mkdirSync(ga18Proj);
     const ga18Main = join(ga18Proj, "Main.tz");
     const ga18Out = join(directory, process.platform === "win32" ? "ga18-app.exe" : "ga18-app");
-    writeFileSync(ga18Main, "export def answer :: i64 = 18\ndef main :: own unit -> i32 = \\() ->\n    do! IO.puts (answer())\n    0\n");
+    writeFileSync(ga18Main, "export def answer :: i64 = 18\ndef main :: own unit -> i32 = \\() ->\n    IO.puts (answer())\n    0\n");
     const ga18Entries = () => readdirSync(ga18Cache).filter(name => /^[0-9a-f]{64}$/.test(name));
 
     cli(["build", ga18Main, "-O1", "-o", ga18Out], true, { TSUZURI_CACHE_DIR: ga18Cache });
@@ -712,7 +712,7 @@ int main(int argc, char **argv) {
     );
     writeFileSync(
       join(pb55CapProj, "Main.tz"),
-      'def main :: own unit -> i32 = \\() ->\n    do! IO.puts "ok"\n    0\n',
+      'def main :: own unit -> i32 = \\() ->\n    IO.puts "ok"\n    0\n',
     );
     cli(["check", pb55CapProj, "--no-kg"], true, pb55Env);
     const capWarm = cli(["check", pb55CapProj, "--no-kg"], true, { ...pb55Env, TSUZURI_TIME_PASSES: "1" });

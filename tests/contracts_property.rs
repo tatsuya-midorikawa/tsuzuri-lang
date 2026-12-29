@@ -402,7 +402,7 @@ def requires_only :: i32 -> i32 = \\n ->
     let d = n % 10
     return d
 
-def with_do :: i32 -> i32 = \\n ->
+io def with_do :: i32 -> i32 = \\n ->
     @requires n >= 0
     @ensures \\r -> r >= 0
     do! IO.pure ()

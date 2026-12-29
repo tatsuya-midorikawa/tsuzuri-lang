@@ -70,7 +70,7 @@ fn d4(root: &Path, allow: &str, grant: &str) -> PathBuf {
     write(
         root,
         "app/Main.tz",
-        "def main :: unit -> i32 = \\() ->\n    let! _text = Fscache::Cache.load \"notes.txt\"\n    do! IO.puts \"loaded\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let _text = Fscache::Cache.load \"notes.txt\"\n    IO.puts \"loaded\"\n    0\n",
     );
     write(
         root,
@@ -80,7 +80,7 @@ fn d4(root: &Path, allow: &str, grant: &str) -> PathBuf {
     write(
         root,
         "fscache/Cache.tz",
-        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.reads path\n\ndef stamp :: unit -> IO<Result<i64, Os.Error>> = \\() -> Time.mono ()\n",
+        "io def load :: string -> Result<string, Os.Error> = \\path -> File.reads path\n\nio def stamp :: unit -> Result<i64, Os.Error> = \\() -> Time.mono ()\n",
     );
     root.join("app")
 }
@@ -115,18 +115,18 @@ fn std_probe_matches_the_expected_sites() {
     let mut sites = root_sites(&project, &analysis);
     sites.sort_by_key(|(line, column, _, _)| (*line, *column));
     let expected = [
-        (3, 65, "File.reads", Fs),
-        (4, 66, "Dir.walk", Fs),
-        (5, 71, "Env.var", Env),
-        (6, 62, "Time.mono", Time),
-        (7, 65, "Random.next_u64", Random),
-        (8, 46, "IO.puts", Stdio),
+        (3, 64, "File.reads", Fs),
+        (4, 65, "Dir.walk", Fs),
+        (5, 70, "Env.var", Env),
+        (6, 61, "Time.mono", Time),
+        (7, 64, "Random.next_u64", Random),
+        (8, 45, "IO.puts", Stdio),
         (9, 42, "Debug.print", Stdio),
-        (10, 83, "Net.connect", Net),
-        (11, 83, "Net.read", Net),
+        (10, 82, "Net.connect", Net),
+        (11, 82, "Net.read", Net),
         (12, 61, "HashMap.randomized", Random),
         (13, 65, "Gpu.request", Gpu),
-        (14, 76, "Process.run", Process),
+        (14, 75, "Process.run", Process),
         (17, 41, "c_abs", Ffi),
     ];
     let expected: Vec<_> = expected
@@ -360,7 +360,7 @@ fn policy_off_costs_nothing_and_changes_nothing() {
     write(
         &root,
         "app/Main.tz",
-        "def main :: unit -> i32 = \\() ->\n    let! _text = Fscache::Cache.load \"notes.txt\"\n    do! IO.puts \"loaded\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let _text = Fscache::Cache.load \"notes.txt\"\n    IO.puts \"loaded\"\n    0\n",
     );
     write(
         &root,
@@ -370,7 +370,7 @@ fn policy_off_costs_nothing_and_changes_nothing() {
     write(
         &root,
         "fscache/Cache.tz",
-        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.reads path\n",
+        "io def load :: string -> Result<string, Os.Error> = \\path -> File.reads path\n",
     );
     let project = Project::load(&root.join("app")).unwrap();
     let policy = project.capabilities.as_ref().unwrap();
@@ -406,7 +406,7 @@ fn root_allow_denies_the_root_itself() {
     write(
         &root,
         "app/Main.tz",
-        "def main :: unit -> i32 = \\() ->\n    let! _t = File.reads \"notes.txt\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let _t = File.reads \"notes.txt\"\n    0\n",
     );
     let errors = check_errors(&root.join("app"));
     let [error] = errors.as_slice() else {
@@ -422,7 +422,7 @@ fn root_allow_denies_the_root_itself() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains(&format!("{}:2:15: error[E1036]", native("app/Main.tz"))),
+        stderr.contains(&format!("{}:2:14: error[E1036]", native("app/Main.tz"))),
         "{stderr}"
     );
     // `build` stops before code generation, and `run` too.
@@ -444,7 +444,7 @@ fn dependency_without_a_grant_gets_the_empty_set() {
     write(
         &root,
         "app/Main.tz",
-        "def main :: unit -> i32 = \\() ->\n    do! Logger::Log.say \"hi\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    Logger::Log.say \"hi\"\n    0\n",
     );
     write(
         &root,
@@ -454,7 +454,7 @@ fn dependency_without_a_grant_gets_the_empty_set() {
     write(
         &root,
         "logger/Log.tz",
-        "def say :: own string -> IO<unit> = \\text -> IO.puts text\n",
+        "io def say :: string -> unit = \\text -> IO.puts text\n",
     );
     let errors = check_errors(&root.join("app"));
     let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();

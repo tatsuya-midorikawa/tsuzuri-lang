@@ -8,7 +8,7 @@ fn wave n = new [Complex<f64>](n, \i -> Complex.of (Math.sin ((i * i + 1) as f64
 
 def now :: unit -> IO<i64>
 fn now _ = IO {
-    let! stamp = Time.mono ()
+    let stamp = Time.mono ()
     return (match stamp with
         | Result.Ok value -> value
         | Result.Error _ -> 0)
@@ -31,7 +31,7 @@ def main :: unit -> i32 = \() ->
             let p = Fft.fwd_parallel (ref v)
             let! c = now ()
             if round > 0 then
-                do! IO.puts ($"fft {shape}: serial {b - a} ns, parallel {c - b} ns, same {same s p}")
+                IO.puts ($"fft {shape}: serial {b - a} ns, parallel {c - b} ns, same {same s p}")
     for shape in [[1024, 1024], [2048, 2048], [300, 500], [16, 256, 256], [1009, 1013]] do
         let mut total = 1
         for extent in shape do
@@ -45,6 +45,6 @@ def main :: unit -> i32 = \() ->
             let p = Fft.fwd2_parallel (ref v)
             let! c = now ()
             if round > 0 then
-                do! IO.puts ($"fft2 {shape}: serial {b - a} ns, parallel {c - b} ns, same {same s p}")
-    do! IO.puts ($"processors {Routine.max_procs ()} of {Routine.cpu_count ()}")
+                IO.puts ($"fft2 {shape}: serial {b - a} ns, parallel {c - b} ns, same {same s p}")
+    IO.puts ($"processors {Routine.max_procs ()} of {Routine.cpu_count ()}")
     0

@@ -472,7 +472,7 @@ fn declared_capture_is_checked_at_call_sites() {
     let keep_class = "class Keep<'a> {\n    def keep :: own 'a -> i64\n}\n";
     let keep_inst = "record Box<'a> { value: 'a }\ninstance Capture<'a> => Keep.Keep<Box<'a>> {\n    fn keep _self = 1\n}\ndef through :: own 'a -> i64 = \\x -> Keep.Keep.keep (Box { value: x })\n";
     let keep_main = format!(
-        "{keep_inst}def main :: unit -> i32 = \\() ->\n    do! IO.puts $\"{{through (Rc.new 1i64)}}\"\n    0\n"
+        "{keep_inst}def main :: unit -> i32 = \\() ->\n    IO.puts $\"{{through (Rc.new 1i64)}}\"\n    0\n"
     );
     let err = analyze_modules(&[("Keep.tt", keep_class), ("Main.tz", &keep_main)])
         .expect_err("Keep instance Capture must fail for Rc");
@@ -484,7 +484,7 @@ fn declared_capture_is_checked_at_call_sites() {
         (
             "Main.tz",
             &format!(
-                "{keep_inst}def main :: unit -> i32 = \\() ->\n    do! IO.puts $\"{{through 5i64}}\"\n    0\n"
+                "{keep_inst}def main :: unit -> i32 = \\() ->\n    IO.puts $\"{{through 5i64}}\"\n    0\n"
             ),
         ),
     ])
@@ -561,7 +561,7 @@ fn declared_capture_is_checked_at_call_sites() {
 
     // Show instance without Capture constraint remains accepted (regression guard against can_capture returning false on type vars).
     let show_class = "class Show<'a> {\n    def show :: ref 'a -> IO<unit>\n}\n";
-    let show_main = "record Box<'a> { value: 'a }\ninstance (Display<'a>, Copy<'a>) => Show.Show<Box<'a>> {\n    fn show self = IO.puts self.value\n}\ndef main :: unit -> i32 = \\() ->\n    do! Show.Show.show (ref (Box { value: 5i64 }))\n    0\n";
+    let show_main = "record Box<'a> { value: 'a }\ninstance (Display<'a>, Copy<'a>) => Show.Show<Box<'a>> {\n    fn show self = IO { IO.puts self.value }\n}\ndef main :: unit -> i32 = \\() ->\n    do! Show.Show.show (ref (Box { value: 5i64 }))\n    0\n";
     analyze_modules(&[("Show.tt", show_class), ("Main.tz", show_main)])
         .expect("Show instance must stay accepted");
 }
@@ -1405,7 +1405,7 @@ def main :: unit -> i32 = \() ->
     let prices = [40, 50, 60]
     let job = Job { counts: ref counts, prices: ref prices }
     let r = Routine.scope (ref job) 3 (\j i -> j.counts[i] * j.prices[i])
-    do! IO.puts $"{r[0]} {r[1]} {r[2]}"
+    IO.puts $"{r[0]} {r[1]} {r[2]}"
     0
 "#;
     let tz = dir.join("Main.tz");
@@ -1491,7 +1491,7 @@ def main :: unit -> i32 = \() ->
     let ys = ref xs
     let f = \(i: i64) -> ys[i]
     let r = Routine.scope (ref f) 3 (\g i -> (deref g) i)
-    do! IO.puts (Array.sum (ref r))
+    IO.puts (Array.sum (ref r))
     0
 "#;
     let err = tsuzuri::analyze_current(borrowed_closure)

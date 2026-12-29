@@ -1079,7 +1079,7 @@ def main :: unit -> i32 = \() ->
     match TzThrower.boom (ref thrower) with
     | Ok () -> 1
     | Error e ->
-        do! IO.puts $"{ObjC.exc_name (ref e)}: {ObjC.exc_reason (ref e)}"
+        IO.puts $"{ObjC.exc_name (ref e)}: {ObjC.exc_reason (ref e)}"
         0
 ```
 
@@ -2063,7 +2063,7 @@ describe first                      // "int 42"
 
 ```text
 def main :: Array<string> -> i32 = \args ->
-    do! IO.puts ("arguments: " + str args.length)
+    IO.puts ("arguments: " + str args.length)
     0
 ```
 

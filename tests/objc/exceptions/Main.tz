@@ -60,6 +60,21 @@ extern "tzhost_try" def host_try :: (unit -> unit) -> i32
 @trusted
 extern "tzhost_throw_plain" def throw_plain :: unit -> unit
 
+@trusted
+@count(1, none)
+extern "puts" def c_puts :: ref [ubyte] -> i32
+
+@trusted
+extern "fflush" def c_fflush :: i64 -> i32
+
+def say :: string -> unit = \text ->
+    let mut bytes = Vec.of_array (Utf8String.to_bytes (Utf8String.of_str (ref text)))
+    Vec.push_mut 0ubyte (ref mut bytes)
+    let buf = Vec.to_array bytes
+    let _ = c_puts (ref buf)
+    let _ = c_fflush 0
+    ()
+
 record Kept { error: ObjC.Exception, tag: i64 }
 
 def text :: ref ObjC.Exception -> string = \e ->
@@ -148,19 +163,19 @@ def cxx_passes :: unit -> string = \() ->
 def no_boundary_aborts :: unit -> string = \() ->
     let thrower = TzThrower.make ()
     TzThrower.boom_plain (ref thrower)
-    do! IO.puts "not reached"
+    say "not reached"
     "not reached"
 
 def on_call :: unit -> unit = \() ->
     throw_plain ()
-    do! IO.puts "not reached"
+    say "not reached"
 
 // A callback that catches at a boundary and then calls the host without one: the host's @try
 // around the callback does not see the second exception.
 def on_call_after_boundary :: unit -> unit = \() ->
-    do! IO.puts (nsexception ())
+    say (nsexception ())
     throw_plain ()
-    do! IO.puts "not reached"
+    say "not reached"
 
 def callback_aborts :: unit -> string = \() ->
     let caught = host_try on_call
@@ -277,18 +292,18 @@ def run :: string -> string = \name ->
     elif name == "out_params" then out_params ()
     else $"unknown case {name}"
 
-def report_case :: string -> unit = \name ->
+io def report_case :: string -> unit = \name ->
     let line = run name
-    do! IO.puts line
+    IO.puts line
 
 // Every case leaves the program's heap as it found it (`--allocator counting`).
 def main :: Array<string> -> i32 = \arguments ->
     if arguments.length == 0 then
-        do! IO.puts "usage: exceptions <case>"
+        IO.puts "usage: exceptions <case>"
         2
     else
         let start = Alloc.snapshot ()
         report_case arguments[0]
         let used = Alloc.since start
-        do! IO.puts $"live {used.allocs - used.frees}"
+        IO.puts $"live {used.allocs - used.frees}"
         0

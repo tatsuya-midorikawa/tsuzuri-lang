@@ -228,7 +228,7 @@ fn pb56_gd18_new_specialization_and_drop_environments_e1013() {
         let cache = dir.path().join("cache");
         let base = "def first :: ref ['a] -> i64 = \\values -> values.length\n\
                     def size :: i64 -> i64 = \\n ->\n    n + 1\n\
-                    def main :: own unit -> i32 = \\() ->\n    do! IO.puts (str (size 3))\n    0\n";
+                    def main :: own unit -> i32 = \\() ->\n    IO.puts (str (size 3))\n    0\n";
         let edited = base.replace("n + 1", "first (ref [n, 1])");
         write_files(&proj, &[("Main.tz", base)]);
         assert_eq!(run_check(&proj, Some(&cache), &[], false).0, 0);
@@ -246,7 +246,7 @@ fn pb56_gd18_new_specialization_and_drop_environments_e1013() {
         let proj = dir.path().join("proj");
         let cache = dir.path().join("cache");
         let trace = "record Trace {r} { label: ref {r} string }\n\
-                     instance Drop<Trace> {\n    fn drop t = do! IO.eputs (\"end of \" + t.label)\n}\n\
+                     instance Drop<Trace> {\n    fn drop t = IO.eputs (\"end of \" + t.label)\n}\n\
                      def width :: ref Arc<Trace> -> i64 = \\t -> (Arc.get t).label.length\n";
         let make_main = |expr: &str, count: &str| {
             format!(
@@ -256,7 +256,7 @@ fn pb56_gd18_new_specialization_and_drop_environments_e1013() {
                      let trace = Arc.new (Trace {{ label: ref name }})\n\
                      size = \\() -> {expr}\n\
                      size ()\n\
-                 def main :: own unit -> i32 = \\() ->\n    do! IO.puts (str (handle 5))\n    0\n"
+                 def main :: own unit -> i32 = \\() ->\n    IO.puts (str (handle 5))\n    0\n"
             )
         };
         write_files(
@@ -293,10 +293,10 @@ fn pb56_gd18_new_specialization_and_drop_environments_e1013() {
         let proj = dir.path().join("proj");
         let cache = dir.path().join("cache");
         let trace = "record Trace {r} { label: ref {r} string }\n\
-                     instance Drop<Trace> {\n    fn drop t = do! IO.eputs (\"end of \" + t.label)\n}\n\
+                     instance Drop<Trace> {\n    fn drop t = IO.eputs (\"end of \" + t.label)\n}\n\
                      def width :: ref Arc<Trace> -> i64 = \\t -> (Arc.get t).label.length\n";
         let main_base = "def handle :: i64 -> i64 = \\n -> n + 1\n\
-                         def main :: own unit -> i32 = \\() ->\n    do! IO.puts (str (handle 5))\n    0\n";
+                         def main :: own unit -> i32 = \\() ->\n    IO.puts (str (handle 5))\n    0\n";
         write_files(&proj, &[("Trace.tz", trace), ("Main.tz", main_base)]);
         assert_eq!(run_check(&proj, Some(&cache), &["--no-kg"], false).0, 0);
 
@@ -319,7 +319,7 @@ fn pb56_gd18_new_specialization_and_drop_environments_e1013() {
                                 let trace = Arc.new (Trace { label: ref name })\n\
                                 size = \\() -> Trace.width (ref trace)\n\
                                 size ()\n\
-                            def main :: own unit -> i32 = \\() ->\n    do! IO.puts (str (handle 5))\n    0\n";
+                            def main :: own unit -> i32 = \\() ->\n    IO.puts (str (handle 5))\n    0\n";
         write_files(&proj, &[("Main.tz", main_capture)]);
         let (inc_code, _, inc_err) = run_check(&proj, Some(&cache), &["--no-kg"], false);
         let (cold_code, _, cold_err) = run_check(&proj, None, &["--no-kg"], false);
@@ -361,7 +361,7 @@ fn pb56_gd18_new_specialization_and_drop_environments_e1013() {
         };
         let base = format!(
             "{digits}{note}def start :: i64 -> i64 = \\n ->\n    let guard = Guard.make n\n    {base_tail}\n\
-             def main :: own unit -> i32 = \\() ->\n    do! IO.puts (str (digits 12345 + start 1))\n    0\n"
+             def main :: own unit -> i32 = \\() ->\n    IO.puts (str (digits 12345 + start 1))\n    0\n"
         );
         let edited = base.replace(base_tail, edit_tail);
         write_files(&proj, &[("Guard.tz", guard), ("Main.tz", &base)]);
@@ -385,7 +385,7 @@ fn pb56_gd19_tests_jsonl_preserved_across_body_edits() {
     let base = "test \"area\" = assert (area 3 4 == 12)\n\n\
                 bench \"area\" = Bench.of (\\() -> area 3 4)\n\n\
                 def area :: i64 -> i64 -> i64 = \\w h ->\n    w * h\n\n\
-                def main :: own unit -> i32 = \\() ->\n    do! IO.puts (str (area 3 4))\n    0\n";
+                def main :: own unit -> i32 = \\() ->\n    IO.puts (str (area 3 4))\n    0\n";
     let edited = base.replace("w * h", "w + h");
     write_files(&proj, &[("Main.tz", base)]);
     let (code, _, stderr) = run_check(&proj, Some(&cache), &[], false);

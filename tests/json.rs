@@ -383,7 +383,7 @@ fn overlap_budget_counts_only_unifiable_heads() {
         .unwrap();
     }
     iter_std.push_str(
-        "def main :: unit -> i32 = \\() ->\n    let m: Map<i64, i64> = Map.empty()\n    let s: Set<i64> = Set.empty()\n    do! IO.puts (Map.len (ref m) + Set.len (ref s) + (Iter.range 0 4 |> Iter.fold (\\a x -> a + x) 0))\n    for _x in (C0 { n: 3 }) do ()\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let m: Map<i64, i64> = Map.empty()\n    let s: Set<i64> = Set.empty()\n    IO.puts (Map.len (ref m) + Set.len (ref s) + (Iter.range 0 4 |> Iter.fold (\\a x -> a + x) 0))\n    for _x in (C0 { n: 3 }) do ()\n    0\n",
     );
     accepts(&iter_std);
 
@@ -409,7 +409,7 @@ fn overlap_budget_counts_only_unifiable_heads() {
         .unwrap();
     }
     dyns.push_str(
-        "def main :: unit -> i32 = \\() ->\n    let p: dyn Display = Dyn.of (P0 { v: 22 })\n    do! IO.puts (show0 (ref p))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let p: dyn Display = Dyn.of (P0 { v: 22 })\n    IO.puts (show0 (ref p))\n    0\n",
     );
     accepts(&dyns);
 
@@ -432,7 +432,7 @@ fn overlap_budget_counts_only_unifiable_heads() {
             .unwrap();
         }
         src.push_str(
-            "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Tags.Tag.tag (ref (R1 { v: 1 })))\n    0\n",
+            "def main :: unit -> i32 = \\() ->\n    IO.puts (Tags.Tag.tag (ref (R1 { v: 1 })))\n    0\n",
         );
         analyze_modules(&[("Main.tz", &src), ("Tags.tt", tags)]).unwrap();
     }
@@ -447,7 +447,7 @@ fn overlap_budget_counts_only_unifiable_heads() {
         .unwrap();
     }
     kinds.push_str(
-        "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Tags.Kind.tag (ref (H1 { v: 1i64 })))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    IO.puts (Tags.Kind.tag (ref (H1 { v: 1i64 })))\n    0\n",
     );
     analyze_modules(&[("Main.tz", &kinds), ("Tags.tt", kind_sig)]).unwrap();
 
