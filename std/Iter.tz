@@ -894,8 +894,14 @@ def collect_into :: Iterator<'it, 'a> => own 'it -> ref mut Vec<'a> -> unit = \i
 /// Vec.len (ref v)
 /// ```
 def to_vec :: Iterator<'it, 'a> => own 'it -> Vec<'a> = \iter ->
+    // Push directly into local `out` instead of `collect_into` (`ref mut Vec<'a>`) so lending iterators report E1014, not E1013 (GA27, GE16).
+    let mut it = iter
     let mut out: Vec<'a> = Vec.empty()
-    collect_into iter (ref mut out)
+    while true do
+        match Iterator.__step (ref mut it) with
+        | Step.Yield item -> Vec.push_mut item (ref mut out)
+        | Step.Skipped -> ()
+        | Step.Done -> break
     out
 
 /// Collects every element of `iter` into an owned array `['a]`.

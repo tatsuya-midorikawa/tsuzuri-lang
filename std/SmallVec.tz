@@ -223,7 +223,11 @@ def clone :: Copy<'a> => ref SmallVec<'a, N> -> SmallVec<'a, N> = \values ->
 /// ```
 def to_array :: Copy<'a> => own SmallVec<'a, N> -> ['a] = \values ->
     if values.spilled then Vec.to_array (Vec.truncate values.len values.heap)
-    else Array.copy (ref values.inline[0 ..< values.len])
+    else
+        // Copy element-by-element via `Vec.__push_mut` so loan-carrying `Copy` elements (`ref`, `fn`) do not borrow local `values` (GB52, GE16).
+        let mut items: Vec<'a> = Vec.with_cap values.len
+        for i in 0 ..< values.len do Vec.__push_mut values.inline[i] (ref mut items)
+        Vec.to_array items
 
 // ---- Mutation ----
 

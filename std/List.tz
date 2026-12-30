@@ -54,7 +54,10 @@ private def of_vec :: own Vec<'a> -> [|'a|] = \items ->
     result
 
 /// Converts an owned array to a list without borrowing a local binding.
-private def list_of :: Copy<'a> => own ['a] -> [|'a|] = \items -> Array.to_list (ref items)
+// Move `items` through `Vec` so `Array.to_list` receives an owned rvalue without borrowing local `items` (GB52, GE16).
+private def list_of :: Copy<'a> => own ['a] -> [|'a|] = \items ->
+    let vec = Vec.of_array items
+    Array.to_list (Vec.to_array vec)
 
 /// Converts an owned list to an array without borrowing a local binding.
 private def array_of :: Copy<'a> => own [|'a|] -> ['a] = \values ->
