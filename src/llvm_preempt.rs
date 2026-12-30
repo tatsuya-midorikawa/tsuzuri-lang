@@ -15,7 +15,8 @@
 //!   inside blocks terminated by `unreachable` such as trap-reporting paths (GD46);
 //! - before the back edge of a loop whose blocks make a *heavy* call: one that stays a call that can
 //!   take long whatever LLVM inlines (the C runtime, an extern function, the C library, inline
-//!   assembly, a recursive function, or a defined function that makes such a call);
+//!   assembly, a recursive function, or a defined function that makes such a call), unless the
+//!   block of that back edge already has a check;
 //! - before the first call in a block to `@llvm.memcpy.*`, `@llvm.memmove.*`, or `@llvm.memset.*`
 //!   whose length operand is non-constant, or to a runtime IR function (`@tz.*`, excluding source
 //!   functions and the allocators `@tz.alloc`, `@tz.calloc`, `@tz.realloc`, `@tz.free*`) that
@@ -1215,13 +1216,16 @@ fn check_sites(
         }
     }
     let loops = cfg.natural_loops();
-    // Existing heavy-call back-edge rule.
+    // Existing heavy-call back-edge rule. A check anywhere in the latch block runs in every round
+    // that takes the back edge, so that loop needs no second one (PS02: a self call that became a
+    // jump shares its block with the recursive call of the other operand).
     for natural in &loops {
-        if sites.contains(&cfg.blocks[natural.latch].terminator) {
+        let latch = &cfg.blocks[natural.latch];
+        if sites.range(latch.start..=latch.terminator).next().is_some() {
             continue;
         }
         if natural.body.iter().any(|&node| heavy_block[node]) {
-            sites.insert(cfg.blocks[natural.latch].terminator);
+            sites.insert(latch.terminator);
         }
     }
     // GC21 rule 3: innermost natural loops that store to a GEP-derived pointer (directly or via a

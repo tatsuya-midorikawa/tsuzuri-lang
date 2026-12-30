@@ -643,6 +643,74 @@ impl FunctionEmitter<'_, '_> {
         self.value(format!("insertvalue %tz.list {list}, i64 {length}, 1"))
     }
 
+    /// The list `list` of type `ty` with the `count` elements at `data` in front of it, in their
+    /// order (PS02): what `List.cons` makes of them from the last one to the first, which takes
+    /// the storage of `list`. The elements move as bytes. The last of them fill the free slots of
+    /// the first chunk, and one new chunk of exactly their number holds the others, so I2 to I4
+    /// hold as after the `List.cons` calls. Traps like `List.cons` if the length would pass the
+    /// largest one.
+    pub(super) fn list_prepend_block(
+        &mut self,
+        ty: &Type,
+        list: &str,
+        data: &str,
+        count: &str,
+    ) -> String {
+        let Type::List(element) = ty else {
+            unreachable!("`List.cons` makes a list")
+        };
+        let head = self.value(format!("extractvalue %tz.list {list}, 0"));
+        let length = self.value(format!("extractvalue %tz.list {list}, 1"));
+        let available = self.value(format!("sub i64 9223372036854775807, {length}"));
+        let valid = self.value(format!("icmp ule i64 {count}, {available}"));
+        self.guard(&valid, TrapKind::AllocationSize);
+        let entry = self.block.clone();
+        let first = self.label();
+        let fill = self.label();
+        let filled = self.label();
+        let grow = self.label();
+        let done = self.label();
+        let empty = self.value(format!("icmp eq i64 {length}, 0"));
+        self.branch(&empty, &filled, &first);
+        self.begin(&first);
+        let free = self.list_first_slot(element, &head, &length);
+        let fits = self.value(format!("icmp ult i64 {count}, {free}"));
+        let taken = self.value(format!("select i1 {fits}, i64 {count}, i64 {free}"));
+        let any = self.value(format!("icmp ne i64 {taken}, 0"));
+        self.branch(&any, &fill, &filled);
+        self.begin(&fill);
+        let slot = self.value(format!("sub i64 {free}, {taken}"));
+        let target = self.list_slot(element, &head, &slot);
+        let from = self.value(format!("sub i64 {count}, {taken}"));
+        let source = self.element_pointer(element, data, &from);
+        self.list_copy_slots(element, &target, &source, &taken);
+        self.jump(&filled);
+        self.begin(&filled);
+        let taken = self.value(format!(
+            "phi i64 [ 0, %{entry} ], [ 0, %{first} ], [ {taken}, %{fill} ]"
+        ));
+        let left = self.value(format!("sub i64 {count}, {taken}"));
+        let more = self.value(format!("icmp ne i64 {left}, 0"));
+        self.branch(&more, &grow, &done);
+        self.begin(&grow);
+        self.list_guard_length(element, &left);
+        let rest = self.value(format!("add i64 {length}, {taken}"));
+        let chunk = self.list_alloc_chunk(element, &left, &head, &rest);
+        let target = self.list_slot(element, &chunk, "0");
+        self.list_copy_slots(element, &target, data, &left);
+        let grown = self.block.clone();
+        self.jump(&done);
+        self.begin(&done);
+        let head = self.value(format!(
+            "phi ptr [ {head}, %{filled} ], [ {chunk}, %{grown} ]"
+        ));
+        let length = self.value(format!("add i64 {length}, {count}"));
+        let list = self.value(format!(
+            "insertvalue %tz.list zeroinitializer, ptr {head}, 0"
+        ));
+        self.value(format!("insertvalue %tz.list {list}, i64 {length}, 1"))
+    }
+
     /// `List.tail`: the list without its first element, which is dropped; `length` is above zero.
     /// The first chunk is freed with its last element.
     pub(super) fn list_pop_front(&mut self, element: &Type, head: &str, length: &str) -> String {

@@ -256,7 +256,8 @@ mod native {
         let fields = report_fields(&report);
         assert_eq!(fields[3], "1", "{fields:?}");
         assert_eq!(fields.len() - 4, 32, "{fields:?}");
-        // The same return address repeats: every frame but the first is `depth (n - 1) + 1`.
+        // The same return address repeats: every frame but the first is `depth (n - 1) - 1`
+        // (under `+` the self call would jump to the loop of `depth` and leave one frame, PS02).
         assert!(
             fields[5..]
                 .windows(2)

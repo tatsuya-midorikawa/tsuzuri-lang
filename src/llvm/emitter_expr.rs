@@ -3,6 +3,19 @@ use super::drop_plan::{Exit, Owned};
 use super::inplace::{Convention, PreparedCall};
 use super::*;
 
+/// Where a function whose wrapped self calls jump (PS02) keeps what its rounds set aside. No
+/// `return` leaves such a function and a trap runs no drop, so nothing else owns the values here.
+#[derive(Clone)]
+pub(in crate::llvm) enum WrapSlots {
+    /// The slot of the operands that the rounds have folded with `opcode`.
+    Accumulate { opcode: &'static str, slot: String },
+    /// The slot of the `Vec` of the heads that wait, in the order of the rounds.
+    Cons(String),
+    /// The slot of the first node, and the slot of the address that the next node or the value of
+    /// the last round goes to: the first slot, then the open field of the newest node.
+    Construct { root: String, open: String },
+}
+
 #[derive(Default)]
 pub(in crate::llvm) struct OwnedCallArgs {
     staged_slots: Vec<String>,
@@ -84,6 +97,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             vec_max_pushes: None,
             ranges: crate::ranges::RangeFacts::default(),
             self_tail: None,
+            wrap: None,
             borrowed_worker: false,
             join_sink: false,
             builtins,
@@ -238,15 +252,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if self.globals.consuming_calls {
             self.last_uses.called_in_place = self.closures_called_in_place();
         }
-        self.self_tail = if self.join_sink
+        let no_loop = self.join_sink
             || matches!(self.function.body.kind, TypedExprKind::DynDispatch { .. })
             || (self.globals.cpu_dispatch && cpu_kernel(self.function).is_some())
-            || compact_replacement(self.function).is_some()
-        {
+            || compact_replacement(self.function).is_some();
+        self.self_tail = if no_loop {
             None
         } else {
             crate::self_tail::plan(self.function_id, self.function, &self.module.types())
         };
+        if !no_loop && let Some(plan) = self.wrap_plan() {
+            self.self_tail = Some(plan);
+        }
         self.staying_arrays = escape::staying_array_locals(&self.function.body, self.module);
         self.staying_vecs = escape::staying_vec_locals(&self.function.body, self.module);
         self.plan_drops();
@@ -276,6 +293,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             static_entry,
         );
         self.has_loop_prologue = self.debug_scope.is_some() || self.may_self_tail_call();
+        self.open_wrap();
         self.convention = self.own_convention();
         self.block = if self.has_loop_prologue {
             "loop".into()
@@ -313,6 +331,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         self.bind_owned_promoted_parameter(parameter, index);
                     }
                     None if passed_on.contains(&index) && self.bind_home(parameter, index) => {}
+                    None if self.bind_list_view(parameter, index) => {}
                     None => {
                         let pname = self.param_name(index);
                         let is_aggregate = match &parameter.ty {
@@ -560,6 +579,35 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         output.push_str(&latch);
         output.push_str("}\n\n");
         output
+    }
+
+    /// Binds parameter `index`, a `ref [|T|]` that a self tail call passes a suffix of its list
+    /// (PS02), to one slot of this frame that holds the descriptor of every round: the entry copies
+    /// the caller's descriptor there and each such jump writes the suffix. The reads of a round then
+    /// go through an `alloca` that no `phi` carries, which LLVM promotes to registers.
+    fn bind_list_view(&mut self, parameter: &Local, index: usize) -> bool {
+        if !self.has_loop_prologue
+            || !self
+                .self_tail
+                .as_ref()
+                .is_some_and(|plan| plan.passes_list_view(index))
+        {
+            return false;
+        }
+        let list = parameter
+            .ty
+            .dereferenced()
+            .expect("a list view is passed by reference");
+        let ty = self.ty(&list);
+        let slot = self.slot_aligned(&list, 16);
+        let descriptor = self.fresh();
+        self.entry_lines
+            .push(format!("{descriptor} = load {ty}, ptr %arg{index}"));
+        self.entry_lines
+            .push(format!("store {ty} {descriptor}, ptr {slot}"));
+        self.self_tail_slots.insert(index, slot.clone());
+        self.bind_local(parameter, &slot);
+        true
     }
 
     pub(in crate::llvm) fn param_name(&self, index: usize) -> String {
@@ -2949,10 +2997,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    /// Jumps to the next round of the loop for the self tail call `expression`. `before_drops`
+    /// runs when the arguments have their values and this round still owns its locals.
     pub(in crate::llvm) fn emit_self_tail_jump(
         &mut self,
         expression: &TypedExpr,
         arguments: &[TypedExpr],
+        before_drops: impl FnOnce(&mut Self),
     ) {
         enum Argument {
             Value(String),
@@ -3015,6 +3066,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 } else {
                     pending.push(Argument::Value(self.param_name(index)));
                 }
+                continue;
+            }
+            if call_plan.pass(index) == crate::self_tail::ParamPass::ListView {
+                // PS02: the suffix is read here, while the list of this round is still in the
+                // slot that the parameter may point to, and written to that slot after the drops.
+                let list = argument
+                    .ty
+                    .dereferenced()
+                    .expect("a list view is passed by reference");
+                let pointer = self.expression(argument);
+                let view = self.value(format!("load {}, ptr {pointer}", self.ty(&list)));
+                pending.push(Argument::PromotedValue(index, list, 16, view));
                 continue;
             }
             // No jump may leave the value behind in a slot that no local has any more.
@@ -3146,6 +3209,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 *argument = Argument::Value(self.value(std::mem::take(instruction)));
             }
         }
+        before_drops(self);
         if forwarded_slots.is_empty() {
             self.drop_all();
         } else {
@@ -3268,12 +3332,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if self.is_self_expr(expression)
                     && arguments.len() == self.function.parameters.len() =>
             {
-                self.emit_self_tail_jump(expression, arguments);
+                self.emit_self_tail_jump(expression, arguments, |_| {});
             }
             TypedExprKind::Binary(BinaryOp::Pipe, argument, _)
                 if self.is_self_expr(expression) && self.function.parameters.len() == 1 =>
             {
-                self.emit_self_tail_jump(expression, std::slice::from_ref(argument.as_ref()));
+                self.emit_self_tail_jump(
+                    expression,
+                    std::slice::from_ref(argument.as_ref()),
+                    |_| {},
+                );
+            }
+            _ if self.wrapped_jump(expression).is_some() => {
+                let wrapped = self.wrapped_jump(expression).unwrap();
+                self.emit_wrapped_jump(expression, &wrapped);
             }
             TypedExprKind::Call(callee, arguments)
                 if self.guaranteed_tail(callee, arguments).is_some() =>
@@ -3324,8 +3396,223 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             _ => {
                 let value = self.expression(expression);
                 self.drop_all();
+                let value = self.finish_wrap(value);
                 self.instruction(format!("ret {} {value}", self.ty(&expression.ty)));
                 self.note_union_return(expression);
+            }
+        }
+    }
+
+    /// The plan in which the wrapped self calls of this function jump too (PS02), if its body lets
+    /// every exit of the loop apply their operation:
+    /// - a `return` would leave past what the rounds have set aside;
+    /// - a guaranteed tail call hands its result on unchanged (PM09);
+    /// - under the overflow report every `+` and `*` reports its own operands (A23).
+    ///
+    /// A wrapped self call is no tail call: the function drops what it owns after the call has
+    /// returned, and a jump drops it before the next round runs. Where the program can see that
+    /// (`io_direct::drops_unseen`), a `Drop` instance would run and a reference count would fall
+    /// at another time, so the call stays a call.
+    fn wrap_plan(&self) -> Option<crate::self_tail::Plan> {
+        if self.has_early_return || self.has_guaranteed_tail_in(&self.function.body) {
+            return None;
+        }
+        let plan = crate::self_tail::plan_wrapped(
+            self.function_id,
+            self.function,
+            self.module,
+            &self.mutated_locals,
+        )?;
+        let reported = matches!(
+            plan.wrap(),
+            Some(crate::self_tail::Wrap::Accumulate(
+                BinaryOp::Add | BinaryOp::Multiply
+            ))
+        ) && self.overflow_counted;
+        let unseen = self.globals.consuming_calls
+            || super::io_direct::drops_unseen(self.function, &self.module.types(), &|_| None);
+        (!reported && unseen).then_some(plan)
+    }
+
+    /// Makes the slots of the wrapped self calls and gives them the state before the first round.
+    fn open_wrap(&mut self) {
+        let Some(wrap) = self.self_tail.as_ref().and_then(|plan| plan.wrap()) else {
+            return;
+        };
+        if !self.may_self_tail_call() {
+            return;
+        }
+        let result = self.function.signature.result.clone();
+        let ty = self.ty(&result);
+        self.wrap = Some(match wrap {
+            crate::self_tail::Wrap::Accumulate(operator) => {
+                // The value that the operator leaves every other operand as it is.
+                let (opcode, neutral) = match operator {
+                    BinaryOp::Add => ("add", "0"),
+                    BinaryOp::Multiply => ("mul", "1"),
+                    BinaryOp::BitAnd => ("and", "-1"),
+                    BinaryOp::BitOr => ("or", "0"),
+                    BinaryOp::BitXor => ("xor", "0"),
+                    _ => unreachable!("an accumulating operator"),
+                };
+                let slot = self.slot(&result);
+                self.entry_lines
+                    .push(format!("store {ty} {neutral}, ptr {slot}"));
+                WrapSlots::Accumulate { opcode, slot }
+            }
+            crate::self_tail::Wrap::Cons => {
+                let Type::List(element) = result else {
+                    unreachable!("`List.cons` makes a list")
+                };
+                let slot = self.slot(&Type::Vec(element));
+                self.entry_lines
+                    .push(format!("store %tz.vec zeroinitializer, ptr {slot}"));
+                WrapSlots::Cons(slot)
+            }
+            crate::self_tail::Wrap::Construct => {
+                let root = self.slot(&result);
+                let open = self.slot(&Type::Reference(Box::new(result), true));
+                self.entry_lines
+                    .push(format!("store ptr {root}, ptr {open}"));
+                WrapSlots::Construct { root, open }
+            }
+        });
+    }
+
+    /// The parts of `expression`, a tail position, if it applies the operation of the plan to a
+    /// self call that this worker emits as a jump (PS02).
+    fn wrapped_jump<'e>(&self, expression: &'e TypedExpr) -> Option<crate::self_tail::Wrapped<'e>> {
+        let wrapped = self.self_tail.as_ref()?.wrapped(expression)?;
+        self.is_self_expr(wrapped.call).then_some(wrapped)
+    }
+
+    /// A round of the loop that ends in the wrapped self call of `expression`: the operands and
+    /// the arguments get their values in the order of the expression, the round sets the operands
+    /// aside (`wrap_round`), and the call jumps.
+    fn emit_wrapped_jump(
+        &mut self,
+        expression: &TypedExpr,
+        wrapped: &crate::self_tail::Wrapped<'_>,
+    ) {
+        let TypedExprKind::Call(_, arguments) = &wrapped.call.kind else {
+            unreachable!("a wrapped self call is a full call")
+        };
+        let mut operands: Vec<String> = wrapped
+            .before
+            .iter()
+            .map(|operand| self.expression(operand))
+            .collect();
+        self.emit_self_tail_jump(wrapped.call, arguments, |emitter| {
+            operands.extend(
+                wrapped
+                    .after
+                    .iter()
+                    .map(|operand| emitter.expression(operand)),
+            );
+            emitter.wrap_round(expression, wrapped, &operands);
+        });
+    }
+
+    /// Sets `operands`, the values of the operands of `expression` other than its wrapped self
+    /// call, aside for the exit of the loop.
+    fn wrap_round(
+        &mut self,
+        expression: &TypedExpr,
+        wrapped: &crate::self_tail::Wrapped<'_>,
+        operands: &[String],
+    ) {
+        let ty = self.ty(&expression.ty);
+        match self.wrap.clone().expect("a wrapped jump has its slots") {
+            WrapSlots::Accumulate { opcode, slot } => {
+                let folded = self.value(format!("load {ty}, ptr {slot}"));
+                let folded = self.value(format!("{opcode} {ty} {folded}, {}", operands[0]));
+                self.instruction(format!("store {ty} {folded}, ptr {slot}"));
+            }
+            WrapSlots::Cons(slot) => {
+                let Type::List(element) = &expression.ty else {
+                    unreachable!("`List.cons` makes a list")
+                };
+                let pending = self.value(format!("load %tz.vec, ptr {slot}"));
+                let length = self.value(format!("extractvalue %tz.vec {pending}, 1"));
+                let longer = self.value(format!("add i64 {length}, 1"));
+                let pending = self.grow_vector(element, &pending, &longer);
+                let data = self.value(format!("extractvalue %tz.vec {pending}, 0"));
+                let pointer = self.element_pointer(element, &data, &length);
+                self.instruction(format!(
+                    "store {} {}, ptr {pointer}",
+                    self.ty(element),
+                    operands[0]
+                ));
+                let pending = self.value(format!("insertvalue %tz.vec {pending}, i64 {longer}, 1"));
+                self.instruction(format!("store %tz.vec {pending}, ptr {slot}"));
+            }
+            WrapSlots::Construct { open, .. } => {
+                let TypedExprKind::Construct {
+                    case_id,
+                    payload: Some(payload),
+                    ..
+                } = &expression.kind
+                else {
+                    unreachable!("a wrapping constructor has a payload")
+                };
+                let payload_ty = self.ty(&payload.ty);
+                // The field of the call is null until the next round or the exit writes it.
+                let (value, field) = match &payload.kind {
+                    TypedExprKind::Tuple(fields) if !std::ptr::eq(&**payload, wrapped.call) => {
+                        let hole = wrapped.before.len();
+                        let mut tuple = "zeroinitializer".to_owned();
+                        let filled = (0..fields.len()).filter(|index| *index != hole);
+                        for (index, operand) in filled.zip(operands) {
+                            tuple = self.value(format!(
+                                "insertvalue {payload_ty} {tuple}, {} {operand}, {index}",
+                                self.ty(&fields[index].ty)
+                            ));
+                        }
+                        (tuple, Some(hole))
+                    }
+                    _ => ("null".to_owned(), None),
+                };
+                let node = self.construct_value(
+                    &expression.ty,
+                    *case_id,
+                    Some((value, payload_ty.clone())),
+                );
+                let target = self.value(format!("load ptr, ptr {open}"));
+                self.instruction(format!("store ptr {node}, ptr {target}"));
+                let mut next = self.recursive_payload(&expression.ty, &node);
+                if let Some(field) = field {
+                    next = self.value(format!(
+                        "getelementptr inbounds {payload_ty}, ptr {next}, i32 0, i32 {field}"
+                    ));
+                }
+                self.instruction(format!("store ptr {next}, ptr {open}"));
+            }
+        }
+    }
+
+    /// What the function returns for `value`, the value of a tail position that does not jump:
+    /// the operation of the wrapped self calls (PS02) applied for every round that jumped.
+    pub(in crate::llvm) fn finish_wrap(&mut self, value: String) -> String {
+        let result = self.function.signature.result.clone();
+        let ty = self.ty(&result);
+        match self.wrap.clone() {
+            None => value,
+            Some(WrapSlots::Accumulate { opcode, slot }) => {
+                let folded = self.value(format!("load {ty}, ptr {slot}"));
+                self.value(format!("{opcode} {ty} {folded}, {value}"))
+            }
+            Some(WrapSlots::Cons(slot)) => {
+                let pending = self.value(format!("load %tz.vec, ptr {slot}"));
+                let data = self.value(format!("extractvalue %tz.vec {pending}, 0"));
+                let count = self.value(format!("extractvalue %tz.vec {pending}, 1"));
+                let list = self.list_prepend_block(&result, &value, &data, &count);
+                self.instruction(format!("call void @tz.free(ptr {data})"));
+                list
+            }
+            Some(WrapSlots::Construct { root, open }) => {
+                let target = self.value(format!("load ptr, ptr {open}"));
+                self.instruction(format!("store ptr {value}, ptr {target}"));
+                self.value(format!("load ptr, ptr {root}"))
             }
         }
     }

@@ -1507,6 +1507,102 @@ test "gb64 owned function list consuming arms" =
     );
 }
 
+/// PS02: the rounds of a wrapped self call move their non-Copy operands into what they set aside
+/// (the heads of `List.cons`, the fields of a constructor before and after the call), and the exit
+/// hands all of it to the result. The expected values are closed forms: 10,000 decimal numbers
+/// with one `!` each hold 9 + 180 + 2700 + 36000 + 5 + 10000 bytes, and `weigh` folds
+/// `acc * 3 + 7 * digits(k) + digits(2k)` from `k = n` down to 1 (104 for 3 knots).
+#[test]
+fn ps02_wrapped_self_calls_move_non_copy_operands_once() {
+    let source = r#"
+union Rope =
+    | Tip
+    | Knot of string * Rope * string
+
+def rec names :: own i64 -> own [|string|] -> [|string|] = \n acc ->
+    if n == 0 then acc else names (n - 1) (List.cons (str n) acc)
+
+def rec shout :: own [|string|] -> [|string|] = \xs ->
+    match xs with
+    | [||] -> [||]
+    | s :: rest -> List.cons (s + "!") (shout rest)
+
+def rec join :: own [|string|] -> own string -> string = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | s :: rest -> join rest (acc + s)
+
+def rec lengths :: own [|string|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | s :: rest -> lengths rest (acc + s.length)
+
+def rec rope :: own i64 -> Rope = \n ->
+    if n == 0 then Rope.Tip
+    else
+        let open = str n
+        let shut = str (n * 2)
+        Rope.Knot (open, rope (n - 1), shut)
+
+def rec weigh :: own Rope -> own i64 -> i64 = \r acc ->
+    match r with
+    | Rope.Tip -> acc
+    | Rope.Knot (open, rest, shut) -> weigh rest (acc * 3 + open.length * 7 + shut.length)
+
+test "wrapped self calls move their operands" =
+    let before = Alloc.snapshot ()
+    let ok = {
+        join (shout [|"a", "bb", "ccc"|]) "" == "a!bb!ccc!"
+            && lengths (shout (names 10000 [||])) 0 == 48894
+            && (shout [||]).length == 0
+            && weigh (rope 3) 0 == 104
+            && weigh (rope 12) 0 == 4182593
+            && weigh (rope 100000) 0 == 5154491174070756917
+    }
+    let delta = Alloc.since before
+    assert ok
+    assert (delta.allocs == delta.frees)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+    let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    for name in ["shout", "rope"] {
+        let body = ir
+            .split_once(&format!("@tz.fn.Main.{name}("))
+            .unwrap()
+            .1
+            .split("\n}")
+            .next()
+            .unwrap();
+        assert!(body.contains("br label %loop"), "{name}\n{body}");
+        assert!(
+            !body.contains(&format!("@tz.fn.Main.{name}(")),
+            "{name}\n{body}"
+        );
+    }
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
 #[test]
 fn gb63_pattern_view_of_owned_function_is_accepted_and_stays_readonly() {
     let accepted = r#"

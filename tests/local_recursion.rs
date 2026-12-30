@@ -361,9 +361,10 @@ fn local_let_rec_calls_itself_directly_and_loops_in_tail_position() {
         "{body}"
     );
     assert!(!loops(body), "{body}");
-    // Non-tail recursion is a direct call too.
+    // Non-tail recursion is a direct call too. `-` keeps both calls: under `+` the second one is a
+    // jump (PS02).
     let ir = accepts(
-        "def fib :: i64 -> i64 = \\n ->\n    let rec go = \\k -> if k < 2 then k else go (k - 1) + go (k - 2)\n    go n\n",
+        "def fib :: i64 -> i64 = \\n ->\n    let rec go = \\k -> if k < 2 then k else go (k - 1) - go (k - 2)\n    go n\n",
     );
     let functions = lifted(&ir);
     let (symbol, body) = &functions[0];

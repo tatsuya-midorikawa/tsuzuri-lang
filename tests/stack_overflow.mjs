@@ -63,6 +63,21 @@ const projects = {
   large_rec: project("large_rec", largeRec),
   large_chain: project("large_chain", largeChain),
   shallow: project("shallow", `${depth}let result = depth 20\nresult\n`),
+  // PS02: a self call under `+` or `List.cons` jumps to the loop of its function.
+  wrapped: project("wrapped", `def rec range :: own i64 -> own i64 -> [|i64|]
+fn rec range a b = if a >= b then [||] else List.cons a (range (a + 1) b)
+
+def rec sum :: ref [|i64|] -> i64
+fn rec sum xs =
+    match xs with
+    | [||] -> 0
+    | v :: rest -> v + sum (ref rest)
+
+def main :: unit -> i32 = \\() ->
+    let xs = range 0 1000000
+    IO.puts (sum (ref xs))
+    0
+`),
   hello: project("hello", "let value = 6 * 7\nvalue\n"),
   foreign: project("foreign", `${depth}extern "e14_crash" def crash :: i64 -> i64\n\ncrash (depth 4)\n`),
   signals: project("signals", `${depth}extern "e14_signal" def signal :: i64 -> i64\n\nsignal (depth 4)\n`),
@@ -117,6 +132,11 @@ try {
     const shallow = join(root, `shallow${optimization}${exeExt}`);
     execute(compiler, ["build", projects.shallow, optimization, "-o", shallow]);
     assert.equal(execute(shallow, []).status, 0);
+    cases++;
+    // PS02: 1,000,000 rounds of the wrapped self calls run in one frame (the sum of 0..999999).
+    const wrapped = join(root, `wrapped${optimization}${exeExt}`);
+    execute(compiler, ["build", projects.wrapped, optimization, "-o", wrapped]);
+    assert.equal(execute(wrapped, []).stdout.trim(), "499999500000");
     cases++;
     const run = execute(compiler, ["run", projects.deep, optimization], false);
     assert.equal(run.status, 1);

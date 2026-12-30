@@ -1451,7 +1451,9 @@ impl FunctionEmitter<'_, '_> {
             );
             if tail {
                 self.drop_all();
+                let result = self.finish_wrap(result);
                 self.instruction(format!("ret {} {result}", self.ty(result_type)));
+                return result;
             }
             return result;
         }

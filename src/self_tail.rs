@@ -8,9 +8,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check::{
-    CheckedFunction, FunctionRef, Local, Type, TypeContext, TypedExpr, TypedExprKind,
+    Builtin, CheckedFunction, CheckedModule, FunctionRef, Local, Type, TypeContext, TypedExpr,
+    TypedExprKind, TypedMatch,
 };
 use crate::diagnostic::Span;
+use crate::llvm::call_specialization::builtin_wrapper;
 use crate::syntax::BinaryOp;
 
 /// Address key identifying an expression node in the body of its function (same scheme as
@@ -33,6 +35,10 @@ pub(crate) enum ParamPass {
     /// Rule 5 (PR69 Phase 5, D8): immutable `ref mut T` parameter (where `T` carries no loans)
     /// forwarded unchanged (argument evaluation skipped).
     ExclusiveBorrow,
+    /// Rule 7 (PS02): a suffix of the list behind an immutable `ref [|T|]` parameter (`ref rest`
+    /// of a `_ :: rest` pattern). The jump copies the suffix descriptor into one slot of the frame
+    /// and the next round reads the parameter through that slot.
+    ListView,
 }
 
 /// Whether a parameter stays unchanged across all jumping self-tail calls of its function.
@@ -40,6 +46,103 @@ pub(crate) enum ParamPass {
 pub(crate) enum ParamRole {
     Invariant,
     Carried,
+}
+
+/// The operation that a function applies to the result of a self call which is the last thing it
+/// evaluates (PS02). The emitter makes a jump of such a call too: every round sets its operands
+/// aside, and the exits of the loop apply what the rounds have gathered to the value they return.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wrap {
+    /// `x + f ..` or `f .. + x` of integers with `+`, `*`, `&`, `|` or `^`. The operators wrap, so
+    /// they are associative and commutative and the rounds fold their operands in the order they run.
+    Accumulate(BinaryOp),
+    /// `List.cons x (f ..)`: the rounds collect the heads.
+    Cons,
+    /// `Case (.., f .., ..)` of a recursive union: every round makes its node and leaves the field
+    /// of the call open for the next one (tail recursion modulo constructor).
+    Construct,
+}
+
+/// A wrapped self call (PS02) and the other operands of the expression that takes its result.
+pub(crate) struct Wrapped<'a> {
+    pub(crate) wrap: Wrap,
+    /// The operands that the expression evaluates before the arguments of the call.
+    pub(crate) before: &'a [TypedExpr],
+    pub(crate) call: &'a TypedExpr,
+    /// The operands that the expression evaluates after the call returns.
+    pub(crate) after: &'a [TypedExpr],
+}
+
+impl<'a> Wrapped<'a> {
+    /// Splits `expression` by its shape alone; `is_call` tells the wrapped call. The call of two
+    /// in a constructor or an operator is the one that the expression evaluates last.
+    fn split(expression: &'a TypedExpr, is_call: impl Fn(&TypedExpr) -> bool) -> Option<Self> {
+        match &expression.kind {
+            TypedExprKind::Binary(
+                operator @ (BinaryOp::Add
+                | BinaryOp::Multiply
+                | BinaryOp::BitAnd
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor),
+                left,
+                right,
+            ) => {
+                let (left, right) = (
+                    std::slice::from_ref(&**left),
+                    std::slice::from_ref(&**right),
+                );
+                let wrap = Wrap::Accumulate(*operator);
+                if is_call(&right[0]) {
+                    Some(Self {
+                        wrap,
+                        before: left,
+                        call: &right[0],
+                        after: &[],
+                    })
+                } else {
+                    is_call(&left[0]).then_some(Self {
+                        wrap,
+                        before: &[],
+                        call: &left[0],
+                        after: right,
+                    })
+                }
+            }
+            TypedExprKind::Call(_, arguments) => match arguments.as_slice() {
+                [_, call] if is_call(call) => Some(Self {
+                    wrap: Wrap::Cons,
+                    before: &arguments[..1],
+                    call,
+                    after: &[],
+                }),
+                _ => None,
+            },
+            TypedExprKind::Construct {
+                payload: Some(payload),
+                ..
+            } => {
+                if is_call(payload) {
+                    return Some(Self {
+                        wrap: Wrap::Construct,
+                        before: &[],
+                        call: payload,
+                        after: &[],
+                    });
+                }
+                let TypedExprKind::Tuple(fields) = &payload.kind else {
+                    return None;
+                };
+                let hole = fields.iter().rposition(is_call)?;
+                Some(Self {
+                    wrap: Wrap::Construct,
+                    before: &fields[..hole],
+                    call: &fields[hole],
+                    after: &fields[hole + 1..],
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Per-call summary for a tail-position saturated self-call.
@@ -92,6 +195,7 @@ pub(crate) struct Plan {
     skipped: BTreeSet<usize>,
     jump_count: usize,
     has_non_jump_self: bool,
+    wrap: Option<Wrap>,
 }
 
 impl Plan {
@@ -113,6 +217,24 @@ impl Plan {
 
     pub(crate) fn param_role(&self, index: usize) -> ParamRole {
         self.params[index]
+    }
+
+    /// The operation of the wrapped self calls that jump in this plan (`plan_wrapped`).
+    pub(crate) fn wrap(&self) -> Option<Wrap> {
+        self.wrap
+    }
+
+    /// The parts of `expression` if it applies the operation of this plan to a self call that jumps.
+    pub(crate) fn wrapped<'a>(&self, expression: &'a TypedExpr) -> Option<Wrapped<'a>> {
+        let wrap = self.wrap?;
+        Wrapped::split(expression, |call| self.is_jump(call)).filter(|found| found.wrap == wrap)
+    }
+
+    /// Whether a jumping self-tail call passes parameter `index` a list suffix (rule 7).
+    pub(crate) fn passes_list_view(&self, index: usize) -> bool {
+        self.calls
+            .values()
+            .any(|call| call.is_jump && call.passes[index] == ParamPass::ListView)
     }
 
     pub(crate) fn has_jump_for(
@@ -223,8 +345,30 @@ pub(crate) fn plan(
     function: &CheckedFunction,
     types: &TypeContext<'_>,
 ) -> Option<Plan> {
-    let plan = build_plan(function_id, function, types, false, None);
+    let plan = build_plan(function_id, function, types, false, None, None);
     plan.has_jumps().then_some(plan)
+}
+
+/// The plan of `plan` in which the self calls whose result one operation takes (`Wrap`) jump as
+/// well (PS02), or `None` if no such call can jump. `mutated` holds the locals of `function` whose
+/// value changes (`call_specialization::mutated_locals`). Only the emitter asks for this plan: to
+/// every other analysis those calls are the ordinary calls of `plan`.
+pub(crate) fn plan_wrapped(
+    function_id: usize,
+    function: &CheckedFunction,
+    module: &CheckedModule,
+    mutated: &BTreeSet<usize>,
+) -> Option<Plan> {
+    let wraps = Wraps { module, mutated };
+    let plan = build_plan(
+        function_id,
+        function,
+        &module.types(),
+        false,
+        None,
+        Some(&wraps),
+    );
+    plan.wrap.is_some().then_some(plan)
 }
 
 /// Builds the self-tail-call plan for the knowledge graph, matching unspecialized
@@ -235,7 +379,86 @@ pub(crate) fn plan_for_kg(
     types: &TypeContext<'_>,
     node_budget: usize,
 ) -> Plan {
-    build_plan(function_id, function, types, true, Some(node_budget))
+    build_plan(function_id, function, types, true, Some(node_budget), None)
+}
+
+/// What tells the wrapped self calls of a function (PS02).
+struct Wraps<'a> {
+    module: &'a CheckedModule,
+    mutated: &'a BTreeSet<usize>,
+}
+
+impl Wraps<'_> {
+    /// The parts of `expression`, a tail position of `function`, if a loop can apply its operation
+    /// to the result of the self call in it:
+    /// - the integer operators wrap (`@checked` arithmetic is another node), and floating-point
+    ///   arithmetic, whose rounding depends on the order, is not taken;
+    /// - `List.cons` and the constructor of a recursive union only store their operands;
+    /// - an operand that the expression evaluates after the call is a literal or a local that
+    ///   nothing changes, so the jump can read it before the next round runs.
+    fn site<'e>(
+        &self,
+        expression: &'e TypedExpr,
+        function_id: usize,
+        function: &CheckedFunction,
+    ) -> Option<Wrapped<'e>> {
+        let wrapped = Wrapped::split(expression, |call| {
+            matches!(
+                &call.kind,
+                TypedExprKind::Call(callee, arguments)
+                    if is_self_callee(callee, function_id, false)
+                        && arguments.len() == function.parameters.len()
+            )
+        })?;
+        let operation = match wrapped.wrap {
+            Wrap::Accumulate(_) => expression.ty.is_integer(),
+            Wrap::Cons => matches!(
+                &expression.kind,
+                TypedExprKind::Call(callee, _)
+                    if matches!(
+                        callee.kind,
+                        TypedExprKind::Function(FunctionRef::User(id))
+                            if builtin_wrapper(&self.module.functions[id])
+                                .is_some_and(|instance| instance.builtin == Builtin::ListCons)
+                    )
+            ),
+            Wrap::Construct => self.module.types().recursive(&expression.ty),
+        };
+        let fixed = |operand: &TypedExpr| match operand.kind {
+            TypedExprKind::Int(_) | TypedExprKind::Bool(_) | TypedExprKind::Unit => true,
+            TypedExprKind::Local(id) => !self.mutated.contains(&id),
+            _ => false,
+        };
+        (operation && wrapped.after.iter().all(fixed)).then_some(wrapped)
+    }
+}
+
+/// What the match subjects and the immutable pattern bindings on the way to a call name, by local.
+/// A local that several alternatives bind names nothing here.
+#[derive(Default)]
+struct Aliases<'a>(BTreeMap<usize, Option<&'a TypedExpr>>);
+
+impl<'a> Aliases<'a> {
+    fn bind(&mut self, local: &Local, value: &'a TypedExpr) {
+        let named = (!local.mutable).then_some(value);
+        self.0
+            .entry(local.id)
+            .and_modify(|seen| *seen = None)
+            .or_insert(named);
+    }
+
+    fn bind_match(&mut self, matched: &'a TypedMatch) {
+        self.bind(&matched.local, &matched.value);
+        for alternative in matched.arms.iter().flat_map(|arm| &arm.alternatives) {
+            for (local, value) in &alternative.bindings {
+                self.bind(local, value);
+            }
+        }
+    }
+
+    fn get(&self, id: usize) -> Option<&'a TypedExpr> {
+        self.0.get(&id).copied().flatten()
+    }
 }
 
 fn is_self_callee(callee: &TypedExpr, function_id: usize, allow_generic: bool) -> bool {
@@ -252,6 +475,7 @@ fn build_plan(
     types: &TypeContext<'_>,
     allow_generic: bool,
     node_budget: Option<usize>,
+    wraps: Option<&Wraps<'_>>,
 ) -> Plan {
     let mut calls = BTreeMap::new();
     let mut params = vec![ParamRole::Invariant; function.parameters.len()];
@@ -259,12 +483,29 @@ fn build_plan(
     let mut jump_count = 0usize;
     let mut has_non_jump_self = false;
     let mut visited = 0usize;
+    let mut aliases = Aliases::default();
+    let mut wrap = None;
+    let mut wrapped_calls = Vec::new();
     let mut stack = vec![(&function.body, true)];
     while let Some((expression, tail)) = stack.pop() {
         visited += 1;
         if node_budget.is_some_and(|limit| visited > limit) {
             has_non_jump_self = true;
             break;
+        }
+        if tail
+            && let Some(wrapped) =
+                wraps.and_then(|wraps| wraps.site(expression, function_id, function))
+            && wrap.is_none_or(|first| first == wrapped.wrap)
+        {
+            // PS02: the call is classified like one in tail position. One loop applies one
+            // operation, so a site of another one than the first stays an ordinary expression.
+            wrap = Some(wrapped.wrap);
+            wrapped_calls.push(address(wrapped.call));
+            let operands = wrapped.before.iter().chain(wrapped.after);
+            stack.extend(operands.map(|operand| (operand, false)));
+            stack.push((wrapped.call, true));
+            continue;
         }
         match &expression.kind {
             TypedExprKind::Call(callee, arguments)
@@ -273,7 +514,7 @@ fn build_plan(
                 let mut recorded = false;
                 if tail && arguments.len() == function.parameters.len() {
                     if let Some((passes, forwarded)) =
-                        classify_arguments(function, arguments, types)
+                        classify_arguments(function, arguments, &aliases, types)
                     {
                         for (role, &fwd) in params.iter_mut().zip(&forwarded) {
                             if !fwd {
@@ -313,7 +554,7 @@ fn build_plan(
                 let mut recorded = false;
                 if tail && function.parameters.len() == 1 {
                     if let Some((passes, forwarded)) =
-                        classify_arguments(function, arguments, types)
+                        classify_arguments(function, arguments, &aliases, types)
                     {
                         for (role, &fwd) in params.iter_mut().zip(&forwarded) {
                             if !fwd {
@@ -367,6 +608,7 @@ fn build_plan(
                 continue;
             }
             TypedExprKind::Match(m) => {
+                aliases.bind_match(m);
                 stack.push((&m.value, false));
                 for arm in &m.arms {
                     for alternative in &arm.alternatives {
@@ -397,12 +639,14 @@ fn build_plan(
                 .map(|child| (child, false)),
         );
     }
+    let wrap = wrap.filter(|_| wrapped_calls.iter().any(|call| calls.contains_key(call)));
     Plan {
         calls,
         params,
         skipped,
         jump_count,
         has_non_jump_self,
+        wrap,
     }
 }
 
@@ -414,9 +658,10 @@ fn build_plan(
 /// - rule 3: immutable shared-reference parameters (`!parameter.mutable` and `ref T` where `T`
 ///   either holds no loans/unknowns or is `is_frozen`) forwarded unchanged (directly or through
 ///   `&*` shared reborrows of the same type) keep the caller's borrow unchanged (PR35).
-pub(crate) fn classify_arguments(
+fn classify_arguments(
     function: &CheckedFunction,
     arguments: &[TypedExpr],
+    aliases: &Aliases<'_>,
     types: &TypeContext<'_>,
 ) -> Option<(Vec<ParamPass>, Vec<bool>)> {
     if arguments.len() != function.parameters.len() {
@@ -466,6 +711,13 @@ pub(crate) fn classify_arguments(
             // Rule 6 (PR69 Phase 5, D8): evaluate the slice expression (keeping its bounds check)
             // and treat the parameter as carried so phi/TBAA never assume entry provenance.
             passes.push(ParamPass::Evaluated);
+            forwarded.push(false);
+            continue;
+        }
+        if !parameter.mutable && is_list_suffix_view(ty, argument, function, aliases, types) {
+            // Rule 7 (PS02): the suffix lies in the chunks that the caller lent, so the reused
+            // frame holds only its descriptor; the parameter is carried like a resliced view.
+            passes.push(ParamPass::ListView);
             forwarded.push(false);
             continue;
         }
@@ -554,6 +806,52 @@ fn is_resliced_shared_view(
                 return function.parameters.iter().any(|param| {
                     param.id == *id && !param.mutable && is_rule3_type(&param.ty, types)
                 });
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Whether `argument` is a shared borrow of a suffix (`ref rest` of a `_ :: rest` pattern, to any
+/// depth) of the list behind an immutable rule-3 `ref [|T|]` parameter of `function` (PS02, rule 7).
+/// `aliases` resolves the pattern bindings and match subjects between the borrow and the parameter.
+fn is_list_suffix_view(
+    ty: &Type,
+    argument: &TypedExpr,
+    function: &CheckedFunction,
+    aliases: &Aliases<'_>,
+    types: &TypeContext<'_>,
+) -> bool {
+    if argument.ty != *ty
+        || !is_rule3_type(ty, types)
+        || !matches!(ty, Type::Reference(target, false) if matches!(**target, Type::List(_)))
+    {
+        return false;
+    }
+    let mut saw_tail = false;
+    let mut current = argument;
+    loop {
+        match &current.kind {
+            TypedExprKind::Borrow(inner, false) => current = inner,
+            TypedExprKind::ListTail(value, _) => {
+                saw_tail = true;
+                current = value;
+            }
+            TypedExprKind::Dereference(base) | TypedExprKind::ReferenceOperand(base) => {
+                if !is_rule3_type(&base.ty, types) {
+                    return false;
+                }
+                current = base;
+            }
+            TypedExprKind::Local(id) => {
+                if let Some(named) = aliases.get(*id) {
+                    current = named;
+                    continue;
+                }
+                return saw_tail
+                    && function.parameters.iter().any(|param| {
+                        param.id == *id && !param.mutable && is_rule3_type(&param.ty, types)
+                    });
             }
             _ => return false,
         }

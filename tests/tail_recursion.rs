@@ -139,10 +139,12 @@ fn preserves_floating_arithmetic_order_and_ordinary_call_fallbacks() {
     // PR69 Phase 5 (D8): unchanged `ref mut T` (where `T` carries no loans) now loops.
     assert!(exclusive_borrow.contains("br label %loop"));
     assert!(!exclusive_borrow.contains("call fastcc i64 @tz.fn.Main.f("));
+    // PS02: `f .. + 1` jumps to the loop; under `-`, which is not associative, the self call
+    // stays an ordinary call.
     let ordinary = function_ir(
         "def step :: i64 -> i64\nfn step n = n ^ 13
          def rec f :: i64 -> i64 -> i64
-         fn rec f n state = if n == 0 then state else f (n - 1) (step state) + 1",
+         fn rec f n state = if n == 0 then state else f (n - 1) (step state) - 1",
         "f",
     );
     assert!(ordinary.contains("call fastcc i64 @tz.fn.Main.f("));
@@ -1611,6 +1613,656 @@ fn rec mut_reslice mut xs source n =
         !body.contains("br label %loop"),
         "mutable destination reslice must not jump to %loop:\n{body}"
     );
+}
+
+// PS02: a `ref [|T|]` parameter that takes a suffix of a lent list is carried by the loop (rule 7),
+// and a self call whose result one operation takes (`x + f ..`, `List.cons x (f ..)`,
+// `Case (x, f ..)`) jumps to the loop as well.
+
+const PS02_UNIONS: &str = "\
+union Chain =
+    | End
+    | Link of i64 * Chain
+
+union Peano =
+    | Zero
+    | Succ of Peano
+
+union Tree =
+    | Leaf
+    | Node of Tree * i64 * Tree
+";
+
+#[test]
+fn ps02_list_suffix_views_loop_and_other_lists_stay_calls() {
+    for (label, source) in [
+        (
+            "rest of the parameter",
+            "def rec f :: ref [|i64|] -> own i64 -> i64\nfn rec f xs acc = match xs with | [||] -> acc | v :: rest -> f (ref rest) (acc + v)",
+        ),
+        (
+            "rest of the rest",
+            "def rec f :: ref [|i64|] -> own i64 -> i64\nfn rec f xs acc = match xs with | a :: b :: rest -> f (ref rest) (acc + a * b) | a :: _ -> acc + a | [||] -> acc",
+        ),
+    ] {
+        let body = function_ir(source, "f");
+        assert!(body.contains("br label %loop"), "{label}\n{body}");
+        assert!(!body.contains("@tz.fn.Main.f("), "{label}\n{body}");
+        // The frame holds the descriptor of the suffix: the entry block copies the list that the
+        // caller lent into one slot, and the jump writes the suffix there.
+        let entry = body.split("loop:").next().unwrap();
+        assert!(
+            entry.contains("load %tz.list, ptr %arg0"),
+            "{label}\n{body}"
+        );
+        let slot = entry
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("store %tz.list "))
+            .and_then(|stored| stored.split_once(", ptr "))
+            .unwrap_or_else(|| panic!("{label}\n{body}"))
+            .1;
+        let stores = body
+            .lines()
+            .filter(|line| {
+                line.trim().starts_with("store %tz.list ")
+                    && line.ends_with(&format!(", ptr {slot}"))
+            })
+            .count();
+        assert_eq!(stores, 2, "{label}\n{body}");
+    }
+
+    // A parameter that the body rebinds and a list that the frame owns keep the ordinary call.
+    for (label, source) in [
+        (
+            "mutable parameter",
+            "def rec f :: ref [|i64|] -> own i64 -> i64\nfn rec f mut xs acc = match xs with | [||] -> acc | v :: rest -> f (ref rest) (acc + v)",
+        ),
+        (
+            "list of the frame",
+            "def rec f :: ref [|i64|] -> own i64 -> i64\nfn rec f xs acc = match xs with | [||] -> acc | v :: _ -> { let local = List.cons (v - 1) [||]; f (ref local) (acc + v) }",
+        ),
+    ] {
+        let body = function_ir(source, "f");
+        assert!(
+            body.contains("call fastcc i64 @tz.fn.Main.f("),
+            "{label}\n{body}"
+        );
+        assert!(!body.contains("br label %loop"), "{label}\n{body}");
+    }
+}
+
+#[test]
+fn ps02_wrapped_self_calls_jump_and_order_sensitive_operations_stay_calls() {
+    // (label, source, what the entry block stores for the rounds)
+    let loops = [
+        (
+            "add",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 0 else n + f (n - 1)".to_owned(),
+            "store i64 0, ptr",
+        ),
+        (
+            "multiply",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 1 else n * f (n - 1)".to_owned(),
+            "store i64 1, ptr",
+        ),
+        (
+            "and",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 255 else n & f (n - 1)".to_owned(),
+            "store i64 -1, ptr",
+        ),
+        (
+            "or",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 0 else n | f (n - 1)".to_owned(),
+            "store i64 0, ptr",
+        ),
+        (
+            "xor",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 0 else n ^ f (n - 1)".to_owned(),
+            "store i64 0, ptr",
+        ),
+        (
+            "call on the left of a literal",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 7 else f (n - 1) + 2".to_owned(),
+            "store i64 0, ptr",
+        ),
+        (
+            "call on the left of an unchanged local",
+            "def rec f :: own i64 -> own i64 -> i64\nfn rec f n k = if n == 0 then 7 else f (n - 1) k + k".to_owned(),
+            "store i64 0, ptr",
+        ),
+        (
+            "narrow integer",
+            "def rec f :: own i32 -> i32\nfn rec f n = if n == 0 then 0 else n + f (n - 1)".to_owned(),
+            "store i32 0, ptr",
+        ),
+        (
+            "owned list",
+            "def rec f :: own [|i64|] -> i64\nfn rec f xs = match xs with | [||] -> 0 | v :: rest -> v + f rest".to_owned(),
+            "store i64 0, ptr",
+        ),
+        (
+            "lent list",
+            "def rec f :: ref [|i64|] -> i64\nfn rec f xs = match xs with | [||] -> 0 | v :: rest -> v + f (ref rest)".to_owned(),
+            "store i64 0, ptr",
+        ),
+        (
+            "List.cons",
+            "def rec f :: own i64 -> own i64 -> [|i64|]\nfn rec f a b = if a >= b then [||] else List.cons a (f (a + 1) b)".to_owned(),
+            "store %tz.vec zeroinitializer, ptr",
+        ),
+        (
+            "constructor field",
+            format!(
+                "{PS02_UNIONS}def rec f :: own i64 -> Chain\nfn rec f n = if n == 0 then Chain.End else Chain.Link (n, f (n - 1))"
+            ),
+            "store ptr %",
+        ),
+        (
+            "constructor payload",
+            format!(
+                "{PS02_UNIONS}def rec f :: own i64 -> Peano\nfn rec f n = if n == 0 then Peano.Zero else Peano.Succ (f (n - 1))"
+            ),
+            "store ptr %",
+        ),
+        (
+            "constructor fields after the call",
+            format!(
+                "{PS02_UNIONS}def rec f :: own i64 -> own Tree -> Tree\nfn rec f k t = match t with | Tree.Leaf -> Tree.Node (Tree.Leaf, k, Tree.Leaf) | Tree.Node (l, v, r) -> if k < v then Tree.Node (f k l, v, r) else Tree.Node (l, v, f k r)"
+            ),
+            "store ptr %",
+        ),
+    ];
+    for (label, source, opened) in &loops {
+        let body = function_ir(source, "f");
+        assert!(body.contains("br label %loop"), "{label}\n{body}");
+        assert!(!body.contains("@tz.fn.Main.f("), "{label}\n{body}");
+        let entry = body.split("loop:").next().unwrap();
+        assert!(entry.contains(opened), "{label}\n{body}");
+    }
+
+    // The operations whose result depends on the order or that can raise keep the ordinary call.
+    let calls = [
+        (
+            "floating-point addition",
+            "def rec f :: own i64 -> f64\nfn rec f n = if n == 0 then 0.0 else 0.5 + f (n - 1)".to_owned(),
+        ),
+        (
+            "checked addition",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 0 else @checked (n + f (n - 1))".to_owned(),
+        ),
+        (
+            "subtraction",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 0 else n - f (n - 1)".to_owned(),
+        ),
+        (
+            "division",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 1 else n / f (n - 1)".to_owned(),
+        ),
+        (
+            "operand evaluated after the call",
+            "def g :: i64 -> i64\nfn g x = x ^ (Bits.ushr x 13)\ndef rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 7 else f (n - 1) + g n".to_owned(),
+        ),
+        (
+            "mutable operand after the call",
+            "def rec f :: own i64 -> i64\nfn rec f n = { let mut k = n; k = k + 1; if n == 0 then 7 else f (n - 1) + k }".to_owned(),
+        ),
+        (
+            "early return",
+            "def rec f :: own i64 -> i64\nfn rec f n =\n    if n < 0 then return 0\n    if n == 0 then 0 else n + f (n - 1)".to_owned(),
+        ),
+        (
+            "field evaluated after the call",
+            format!(
+                "{PS02_UNIONS}def g :: i64 -> i64\nfn g x = x ^ (Bits.ushr x 13)\ndef rec f :: own i64 -> own Tree -> Tree\nfn rec f k t = match t with | Tree.Leaf -> Tree.Node (Tree.Leaf, k, Tree.Leaf) | Tree.Node (l, v, r) -> Tree.Node (f k l, g v, r)"
+            ),
+        ),
+    ];
+    for (label, source) in &calls {
+        let body = function_ir(source, "f");
+        assert!(body.contains("@tz.fn.Main.f("), "{label}\n{body}");
+        assert!(!body.contains("br label %loop"), "{label}\n{body}");
+    }
+
+    // One loop applies one operation: of two self calls, and of two operations, one jumps and the
+    // other stays a call.
+    for (label, source) in [
+        (
+            "two self calls",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n < 2 then n else f (n - 1) + f (n - 2)",
+        ),
+        (
+            "two operations",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 1 elif n % 2 == 0 then n + f (n - 1) else n * f (n - 1)",
+        ),
+    ] {
+        let body = function_ir(source, "f");
+        assert_eq!(
+            body.matches("call fastcc i64 @tz.fn.Main.f(").count(),
+            1,
+            "{label}\n{body}"
+        );
+        assert_eq!(body.matches("br label %loop").count(), 2, "{label}\n{body}");
+    }
+
+    // A function that makes a guaranteed tail call keeps its prototype and its `musttail` call:
+    // its wrapped self call stays a call.
+    let ir = native(
+        "def rec f :: i64 -> i64
+         def and g :: i64 -> i64
+         fn rec f n = if n == 0 then 0 else if n % 2 == 0 then g (n - 1) else 1 + f (n - 1)
+         and g n = if n == 0 then 1 else f (n - 1)",
+    );
+    let body = definition(&ir, "f");
+    assert_eq!(musttail_lines(&body).len(), 1, "{body}");
+    assert!(body.contains("call fastcc i64 @tz.fn.Main.f("), "{body}");
+    assert!(!body.contains("br label %loop"), "{body}");
+}
+
+/// PS02: a wrapped self call is no tail call, so a function drops what it owns after the call has
+/// returned. In a program that can see a drop (an `Arc`, a `Drop` instance), a function that owns a
+/// value of such a type, or a function value, keeps the call: the tokens of `plus 3` drop from the
+/// innermost call outwards (1, 2, 3) and every round of `owners 3` holds its `Arc`, with and
+/// without the overflow report. The expected logs and counts are those of the compiler before the
+/// loops. A function of the same program that owns no such value still loops, and a self tail
+/// call over a list suffix (rule 7) is a loop that drops the token of a round before the next one.
+#[test]
+fn ps02_wrapped_self_calls_keep_the_drops_that_the_program_sees() {
+    use tsuzuri::driver::{OverflowTests, Target, TestOptions, run_tests};
+
+    let source = [
+        PS02_UNIONS,
+        r#"
+record Token { digit: i64, log: Arc<Atomic<i64>> }
+instance Drop<Token> {
+    fn drop token =
+        let log = Arc.get (ref token.log)
+        Atomic.store log (Atomic.load log * 10 + token.digit)
+}
+
+def token :: ref Arc<Atomic<i64>> -> own i64 -> Token = \log digit -> Token { digit, log: Arc.share log }
+
+def seen :: ref Arc<Atomic<i64>> -> i64 = \log -> Atomic.load (Arc.get log)
+
+def rec plus :: own i64 -> ref Arc<Atomic<i64>> -> i64
+fn rec plus n log =
+    if n == 0 then 0
+    else
+        let held = token log n
+        held.digit + plus (n - 1) log
+
+def rec minus :: own i64 -> ref Arc<Atomic<i64>> -> i64
+fn rec minus n log =
+    if n == 0 then 0
+    else
+        let held = token log n
+        held.digit - minus (n - 1) log
+
+def rec heads :: own i64 -> ref Arc<Atomic<i64>> -> [|i64|]
+fn rec heads n log =
+    if n == 0 then [||]
+    else
+        let held = token log n
+        List.cons held.digit (heads (n - 1) log)
+
+def rec links :: own i64 -> ref Arc<Atomic<i64>> -> Chain
+fn rec links n log =
+    if n == 0 then Chain.End
+    else
+        let held = token log n
+        Chain.Link (held.digit, links (n - 1) log)
+
+def rec passed :: own i64 -> own Token -> ref Arc<Atomic<i64>> -> i64
+fn rec passed n held log =
+    if n == 0 then 0 else held.digit + passed (n - 1) (token log (n + 4)) log
+
+def rec owners :: own i64 -> ref Arc<i64> -> i64
+fn rec owners n cell =
+    if n == 0 then Arc.strong_count cell
+    else
+        let held = Arc.share cell
+        Arc.strong_count (ref held) * 0 + owners (n - 1) cell
+
+def rec applied :: own i64 -> own (i64 -> i64) -> i64
+fn rec applied n step = if n == 0 then 0 else step n + applied (n - 1) step
+
+def rec walk :: ref [|i64|] -> own i64 -> ref Arc<Atomic<i64>> -> i64
+fn rec walk xs acc log =
+    match xs with
+    | [||] -> acc
+    | v :: rest ->
+        let held = token log v
+        walk (ref rest) (acc + held.digit) log
+
+def rec xors :: own i64 -> i64
+fn rec xors n = if n == 0 then 0 else n ^ xors (n - 1)
+
+def rec range :: own i64 -> own i64 -> [|i64|]
+fn rec range a b = if a >= b then [||] else List.cons a (range (a + 1) b)
+
+def rec digits :: own Chain -> own i64 -> i64
+fn rec digits c acc =
+    match c with
+    | Chain.End -> acc
+    | Chain.Link (v, rest) -> digits rest (acc * 10 + v)
+
+test "the values of a wrapped self call drop after it has returned" =
+    let a = Arc.new (Atomic.create 0)
+    let b = Arc.new (Atomic.create 0)
+    let c = Arc.new (Atomic.create 0)
+    let d = Arc.new (Atomic.create 0)
+    let e = Arc.new (Atomic.create 0)
+    assert (plus 3 (ref a) == 6 && seen (ref a) == 123)
+    assert (minus 3 (ref b) == 2 && seen (ref b) == 123)
+    let listed = heads 3 (ref c)
+    assert (List.len (ref listed) == 3 && seen (ref c) == 123)
+    assert (digits (links 3 (ref d)) 0 == 321 && seen (ref d) == 123)
+    assert (passed 3 (token (ref e) 9) (ref e) == 22 && seen (ref e) == 5679)
+
+test "every round of a wrapped self call owns its Arc" =
+    let cell = Arc.new 5
+    assert (owners 3 (ref cell) == 4 && Arc.strong_count (ref cell) == 1)
+    assert (applied 3 (\v -> v * 2) == 12)
+
+test "a self tail call over a list suffix drops before the next round" =
+    let log = Arc.new (Atomic.create 0)
+    let xs = [|1, 2, 3|]
+    assert (walk (ref xs) 0 (ref log) == 6 && seen (ref log) == 123)
+
+test "functions that own no such value loop" =
+    let long = range 0 1000000
+    assert (xors 1000000 == 1000000 && List.len (ref long) == 1000000)
+"#,
+    ]
+    .concat();
+    let ir = native(&source);
+    // (function, whether its self call is a jump)
+    for (name, jumps) in [
+        ("plus", false),
+        ("minus", false),
+        ("heads", false),
+        ("links", false),
+        ("passed", false),
+        ("owners", false),
+        ("applied", false),
+        ("walk", true),
+        ("xors", true),
+        ("range", true),
+    ] {
+        let body = definition(&ir, name);
+        assert_eq!(body.contains("br label %loop"), jumps, "{name}\n{body}");
+        assert_eq!(
+            body.contains(&format!("@tz.fn.Main.{name}(")),
+            !jumps,
+            "{name}\n{body}"
+        );
+    }
+
+    let module = analyze(&source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            for reported in [false, true] {
+                let overflow = reported.then(|| OverflowTests {
+                    fail: true,
+                    sources: vec![tsuzuri::overflow::Source {
+                        path: "./Main.tz".into(),
+                        text: source.clone(),
+                        reported: true,
+                    }],
+                });
+                let report = run_tests(
+                    &module,
+                    &TestOptions {
+                        target,
+                        optimization,
+                        wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                        overflow,
+                        ..Default::default()
+                    },
+                )
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "{target:?} -O{optimization} report {reported}: {}",
+                        e.message
+                    )
+                });
+                assert_eq!(report.results.len(), 4);
+                for result in &report.results {
+                    assert!(
+                        result.failure.is_none(),
+                        "{target:?} -O{optimization} report {reported} {}: {:?}\n{}",
+                        result.case.name,
+                        result.failure,
+                        result.output
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ps02_suffix_views_and_wrapped_self_calls_run_1m_rounds_in_constant_stack() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // The expected values are closed forms: sum of 0..n-1 = n(n-1)/2, 25! mod 2^64, the XOR of
+    // 1..n for n % 4 == 0 is n, fib 25 = 75025, and the 1,000 labels `n1`..`n1000` hold
+    // 1000 + 9 + 180 + 2700 + 4 bytes. `mixed` adds terms of both signs that wrap on the way:
+    // 6364136223846793005 * n(n+1)/2 mod 2^64. `harmonic 1000` is the sum that adds 1/1 first
+    // (0x1.df11f45f4e618p+2); adding 1/1000 first gives 7.485470860550341. `checked_sum` of
+    // `[i64::MAX, 1, -1]` adds `1 + -1` first and stays in range; adding `i64::MAX + 1` first
+    // would raise.
+    let runtime = format!(
+        r#"{PS02_UNIONS}
+def rec sum_view :: ref [|i64|] -> own i64 -> i64
+fn rec sum_view xs acc =
+    match xs with
+    | [||] -> acc
+    | v :: rest -> sum_view (ref rest) (acc + v)
+
+def rec sum_pairs :: ref [|i64|] -> own i64 -> i64
+fn rec sum_pairs xs acc =
+    match xs with
+    | a :: b :: rest -> sum_pairs (ref rest) (acc + a + b)
+    | a :: _ -> acc + a
+    | [||] -> acc
+
+def rec sum_ref :: ref [|i64|] -> i64
+fn rec sum_ref xs =
+    match xs with
+    | [||] -> 0
+    | v :: rest -> v + sum_ref (ref rest)
+
+def rec sum_own :: own [|i64|] -> i64
+fn rec sum_own xs =
+    match xs with
+    | [||] -> 0
+    | v :: rest -> (v * 3 + 1) + sum_own rest
+
+def rec count :: own i64 -> i64
+fn rec count n = if n == 0 then 0 else 1 + count (n - 1)
+
+def rec left :: own i64 -> own i64 -> i64
+fn rec left n k = if n == 0 then 7 else left (n - 1) k + k
+
+def rec prod :: own i64 -> i64
+fn rec prod n = if n == 0 then 1 else n * prod (n - 1)
+
+def rec xors :: own i64 -> i64
+fn rec xors n = if n == 0 then 0 else n ^ xors (n - 1)
+
+def rec ors :: own i64 -> i64
+fn rec ors n = if n == 0 then 0 else n | ors (n - 1)
+
+def rec ands :: own i64 -> i64
+fn rec ands n = if n == 0 then 0 - 1 else (n | 1024) & ands (n - 1)
+
+def rec fib :: own i64 -> i64
+fn rec fib n = if n < 2 then n else fib (n - 1) + fib (n - 2)
+
+def rec mixed :: own i64 -> i64
+fn rec mixed n = if n == 0 then 0 else n * 6364136223846793005 + mixed (n - 1)
+
+def rec harmonic :: own i64 -> f64
+fn rec harmonic n = if n == 0 then 0.0 else 1.0 / (n as f64) + harmonic (n - 1)
+
+def rec checked_sum :: ref [|i64|] -> i64
+fn rec checked_sum xs =
+    match xs with
+    | [||] -> 0
+    | v :: rest -> @checked (v + checked_sum (ref rest))
+
+def rec range :: own i64 -> own i64 -> [|i64|]
+fn rec range a b = if a >= b then [||] else List.cons a (range (a + 1) b)
+
+def rec map_rec :: own (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_rec f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons (f v) (map_rec f rest)
+
+def rec append :: own [|i64|] -> own [|i64|] -> [|i64|]
+fn rec append xs ys =
+    match xs with
+    | [||] -> ys
+    | v :: rest -> List.cons v (append rest ys)
+
+def rec labels :: own i64 -> [|string|]
+fn rec labels n = if n == 0 then [||] else List.cons $"n{{n}}" (labels (n - 1))
+
+def rec lengths :: own [|string|] -> own i64 -> i64
+fn rec lengths xs acc =
+    match xs with
+    | [||] -> acc
+    | s :: rest -> lengths rest (acc + s.length)
+
+def rec units :: own i64 -> [|unit|]
+fn rec units n = if n == 0 then [||] else List.cons () (units (n - 1))
+
+def rec chain :: own i64 -> Chain
+fn rec chain n = if n == 0 then Chain.End else Chain.Link (n, chain (n - 1))
+
+def rec bump :: own Chain -> Chain
+fn rec bump c =
+    match c with
+    | Chain.End -> Chain.End
+    | Chain.Link (v, rest) -> Chain.Link (v + 1, bump rest)
+
+def rec total :: own Chain -> own i64 -> i64
+fn rec total c acc =
+    match c with
+    | Chain.End -> acc
+    | Chain.Link (v, rest) -> total rest (acc + v)
+
+def rec peano :: own i64 -> Peano
+fn rec peano n = if n == 0 then Peano.Zero else Peano.Succ (peano (n - 1))
+
+def rec depth :: own Peano -> own i64 -> i64
+fn rec depth p acc =
+    match p with
+    | Peano.Zero -> acc
+    | Peano.Succ inner -> depth inner (acc + 1)
+
+def rec insert :: own i64 -> own Tree -> Tree
+fn rec insert k t =
+    match t with
+    | Tree.Leaf -> Tree.Node (Tree.Leaf, k, Tree.Leaf)
+    | Tree.Node (l, v, r) -> if k < v then Tree.Node (insert k l, v, r) else Tree.Node (l, v, insert k r)
+
+def rec grow :: own i64 -> own i64 -> own Tree -> Tree
+fn rec grow i n t = if i > n then t else grow (i + 1) n (insert i t)
+
+def rec shrink :: own i64 -> own Tree -> Tree
+fn rec shrink i t = if i == 0 then t else shrink (i - 1) (insert i t)
+
+def rec in_order :: ref Tree -> own i64 -> i64
+fn rec in_order t acc =
+    match t with
+    | Tree.Leaf -> acc
+    | Tree.Node (l, v, r) -> in_order r ((in_order l acc) * 31 + v)
+
+def sum :: ref [|i64|] -> i64
+fn sum xs = List.fold (\acc v -> acc + v) 0 xs
+
+def lists :: own i64 -> bool
+fn lists n =
+    let xs = range 0 n
+    let viewed = sum_view (ref xs) 0 == 499999500000 && sum_pairs (ref xs) 0 == 499999500000
+    let folded = sum_ref (ref xs) == 499999500000
+    let owned = sum_own xs == 1499999500000
+    let doubled = map_rec (\v -> v * 2) (range 0 n)
+    let mapped = List.len (ref doubled) == n && sum (ref doubled) == 999999000000
+    let joined = append (range 0 n) (range 0 3)
+    let long = List.len (ref joined) == n + 3 && sum (ref joined) == 499999500003
+    let prefixed = append (range 0 3) (range 0 n)
+    let short = List.len (ref prefixed) == n + 3 && sum (ref prefixed) == 499999500003
+    let none = range 0 0
+    let one = range 5 6
+    let edges = List.len (ref none) == 0 && List.len (ref one) == 1 && sum (ref one) == 5
+    let blanks = units n
+    let names = labels 1000
+    let moved = List.len (ref blanks) == n && lengths names 0 == 3893
+    viewed && folded && owned && mapped && long && short && edges && moved
+
+def numbers :: own i64 -> bool
+fn numbers n =
+    let adds = count n == n && left n 2 == 2000007 && fib 25 == 75025
+    let bits = xors n == n && ors 1000 == 1023 && ands 1000 == 1024
+    adds && bits && prod 25 == 7034535277573963776
+
+def nodes :: own i64 -> bool
+fn nodes n =
+    let right = grow 1 2000 Tree.Leaf
+    let left = shrink 2000 Tree.Leaf
+    let small = grow 1 3 Tree.Leaf
+    let chains = total (bump (chain n)) 0 == 500001500000 && depth (peano n) 0 == n
+    let trees = in_order (ref right) 0 == in_order (ref left) 0 && in_order (ref small) 0 == (1 * 31 + 2) * 31 + 3
+    chains && trees
+
+test "list suffix views and List.cons builders" =
+    let start = Alloc.snapshot ()
+    let passed = lists 1000000
+    let used = Alloc.since start
+    Test.is_true (passed && used.allocs == used.frees)
+
+test "integer accumulators" =
+    Test.is_true (numbers 1000000 && mixed 1000000 == 8627272395660466848)
+
+test "checked and floating-point additions keep their order" =
+    let late = List.cons 9223372036854775807 (List.cons 1 (List.cons (0 - 1) [||]))
+    Test.is_true (checked_sum (ref late) == 9223372036854775807 && harmonic 1000 == 7.485470860550343)
+
+test "constructor fields" =
+    let start = Alloc.snapshot ()
+    let passed = nodes 1000000
+    let used = Alloc.since start
+    Test.is_true (passed && used.allocs == used.frees)
+"#
+    );
+    let module = analyze(&runtime).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(256 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 4);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
 }
 
 // GA59: PR20-promoted `Copy` aggregates (> 32 B) keep mutual `musttail` guarantees when both
