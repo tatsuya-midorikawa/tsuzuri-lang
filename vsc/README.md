@@ -12,7 +12,7 @@
 - **ボタンひとつで実行**: エディタ右上のボタンからビルド、実行、デバッグを開始できます。`tasks.json` や `launch.json` は不要です。
 - **テスト統合**: `test` 宣言が Test Explorer に一覧表示され、全件実行・個別実行・1 件デバッグを切り替えられます。
 - **ソースデバッグ**: ブレークポイント、ステップ実行、Tsuzuri 関数名の呼び出し履歴、専用フォーマッタによる値の表示を利用できます。
-- **AI エージェント連携（MCP・Language Model Tools）**: 同梱コンパイラの読み取り専用 MCP サーバ（`tsuzuri mcp`）と 9 種の VS Code Language Model Tools が自動登録され、常駐ナレッジグラフから型検索・診断・呼び出し元解析・言語ガイドを直接利用できます。
+- **AI エージェント連携（MCP・Language Model Tools・CLI 連携）**: 同梱コンパイラの読み取り専用 MCP サーバ（`tsuzuri mcp`）、9 種の VS Code Language Model Tools、および統合ターミナルへの `tsuzuri` CLI パスが自動登録され、常駐ナレッジグラフから型検索・診断・呼び出し元解析・言語ガイドを直接利用できます。外部ターミナルや CLI AI ツールへの一括設定も備えています。
 - **オフライン言語仕様**: 日本語の言語仕様ハンドブックが同梱されています。
 
 ## はじめに
@@ -202,10 +202,13 @@ test "empty order costs nothing" =
 | `#tsuzuriCallers` | 関数の呼び出し元（`calls`）や型の利用箇所（`uses_type`）を探索 |
 | `#tsuzuriFixPlan` | ファイルを書き換えずにコンパイラ検証済み自動修正の差分プランを計算 |
 
-- **外部 AI クライアント設定と `AGENTS.md` 更新**: コマンドパレットで **Tsuzuri: Configure AI Agents** を実行すると、次の 3 つを選べます。
-  1. **Copy MCP Server JSON**: Claude Code、Cursor、Windsurf などの外部 AI クライアントへそのまま貼り付けられる `mcpServers` JSON をクリップボードへコピーします。
-  2. **Write `.vscode/mcp.json`**: ワークスペースの `.vscode/mcp.json` へ同梱 `tsuzuri mcp` の設定を追加・更新します。
-  3. **Update `AGENTS.md` and `llms.txt`**: 既存プロジェクトの `AGENTS.md` と `llms.txt` を同梱コンパイラの最新仕様に合わせて再生成します。
+- **VS Code 統合ターミナルへの `PATH` 自動登録**: 拡張機能が起動すると、`tsuzuri` 専用のシムディレクトリ（`<globalStorage>/bin`）と `TSUZURI_CACHE_DIR` が VS Code の統合ターミナルへ自動で登録されます。VS Code 内のターミナルで起動した AI ツールからは、追加設定なしで `tsuzuri guide`・`tsuzuri check`・`tsuzuri test`・`tsuzuri run`・`tsuzuri kg`・`tsuzuri find` などの全コマンドを実行できます。
+- **ターミナル・外部 AI クライアント設定と `AGENTS.md` 更新**: コマンドパレットで **Tsuzuri: Configure AI Agents** を実行すると、次の 5 つを選べます。
+  1. **Setup Terminal & CLI AI Tools**: 外部シェル（macOS / Linux の `~/.zshrc`・`~/.bashrc`・`fish`、Windows のユーザ環境変数 `Path`）へ `tsuzuri` の `PATH` を追加し、Claude Code（`~/.claude.json`）・GitHub Copilot CLI（`~/.copilot/mcp-config.json`）・Gemini CLI（`~/.gemini/settings.json`）・Codex CLI（`~/.codex/config.toml`）へ `tsuzuri mcp` を一括登録します。一度実行すると、以後は拡張機能のバージョンが更新された際も起動時にバックグラウンドでパス設定が自動更新されます。
+  2. **Remove Terminal & CLI AI Tools Setup**: 外部シェルの `PATH`、4 つの CLI AI ツールの MCP 設定、および統合ターミナルの環境変数から Tsuzuri の設定を削除します。
+  3. **Copy MCP Server JSON**: Claude Code、Cursor、Windsurf などの外部 AI クライアントへそのまま貼り付けられる `mcpServers` JSON をクリップボードへコピーします。
+  4. **Write `.vscode/mcp.json`**: ワークスペースの `.vscode/mcp.json` へ同梱 `tsuzuri mcp` の設定を追加・更新します。
+  5. **Update `AGENTS.md` and `llms.txt`**: 既存プロジェクトの `AGENTS.md` と `llms.txt` を同梱コンパイラの最新仕様に合わせて再生成します。
 
 ### ドキュメントを読む
 
@@ -223,7 +226,7 @@ test "empty order costs nothing" =
 | Tsuzuri: Check Project | ビルドせずにエラーを検査する |
 | Tsuzuri: Test Project | プロジェクトのすべてのテストを実行する |
 | Tsuzuri: Build WebAssembly | WebAssembly を `.tsuzuri/bin/` に生成する |
-| Tsuzuri: Configure AI Agents | MCP 設定のコピー、`.vscode/mcp.json` 出力、`AGENTS.md` / `llms.txt` の最新化を行う |
+| Tsuzuri: Configure AI Agents | ターミナル・CLI AI ツールの `PATH` / MCP 一括設定と解除、MCP 設定コピー、`.vscode/mcp.json` 出力、`AGENTS.md` / `llms.txt` の最新化を行う |
 | Tsuzuri: Open Documentation | 同梱の言語仕様ハンドブックを開く |
 | Tsuzuri: Project Actions | 主な操作を一覧から選ぶ。ステータスバーの **Tsuzuri** と同じ |
 | Tsuzuri: Show Toolchain | 使用中のコンパイラとツールチェーンを出力パネルに表示する |

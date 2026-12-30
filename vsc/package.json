@@ -16,7 +16,7 @@
     "Formatters",
     "Testing"
   ],
-  "activationEvents": ["onDebugResolve:tsuzuri", "onDebugInitialConfigurations:tsuzuri", "workspaceContains:Main.tz", "workspaceContains:Tsuzuri.toml"],
+  "activationEvents": ["onStartupFinished", "onDebugResolve:tsuzuri", "onDebugInitialConfigurations:tsuzuri", "workspaceContains:Main.tz", "workspaceContains:Tsuzuri.toml"],
   "extensionKind": ["workspace"],
   "capabilities": {
     "untrustedWorkspaces": {"supported": false},
