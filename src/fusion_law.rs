@@ -9,6 +9,11 @@
 //! - `C1`: `for x in t do K` (`TypedExprKind::ForEach`).
 //! - `C2`: `for i in 0 ..< t.length do K` (`ForRange`) where `t` is used only as `t[i]`.
 //! - `C3`: `new [U](t.length, \i -> e)` where `t` is used only as `t[i]`.
+//! - View (PS04): code that reads a `P2` result only by position (`t.length`, `t[k]`, the copy
+//!   of `t[a ..< b]`), where each read computes its elements and `t` has no storage.
+//!
+//! A `P2` that only traps also fuses with a `C1` / `C2` that leaves early: every exit first runs
+//! the elements it skips (the residual loop), so each trap of `P` stays where it was (PS04).
 //!
 //! Side conditions E1-E7 (single use, non-drop element type, `FUSION_FORBIDDEN_FOLD` /
 //! `FUSION_FORBIDDEN_MAP`, early-exit safety, write/read disjointness, and WASM limited-heap
@@ -20,7 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::check::effects::{
-    Effect, EffectSet, FUSION_FORBIDDEN_FOLD, FUSION_FORBIDDEN_MAP, FusionEffects,
+    Effect, EffectSet, FUSION_FORBIDDEN_FOLD, FUSION_FORBIDDEN_MAP, FUSION_FORBIDDEN_RESIDUAL,
+    FusionEffects,
 };
 use crate::check::{
     Builtin, BuiltinInstance, CheckedFunction, CheckedModule, FunctionRef, Local, ModuleOrigin,
@@ -763,11 +769,49 @@ impl<'a> FusionCtx<'a> {
                     None
                 }
             }
+            TypedExprKind::Index(base, index) => {
+                self.try_fuse_indexed_producer(base, index, &expr.ty, expr.span, aliases)
+            }
             TypedExprKind::ForEach(_)
             | TypedExprKind::ForRange(_)
             | TypedExprKind::NewArray(..) => None,
             _ => None,
         }
+    }
+
+    /// Form 3 (PS04): `P[index]` reads one element of a comprehension that no local holds.
+    fn try_fuse_indexed_producer(
+        &mut self,
+        base: &TypedExpr,
+        index: &TypedExpr,
+        result_ty: &Type,
+        span: Span,
+        aliases: &AliasEnv<'_>,
+    ) -> Option<TypedExpr> {
+        let base = peel_shared_ref(base);
+        if matches!(base.kind, TypedExprKind::Local(_)) || !matches!(base.ty, Type::Array(_)) {
+            return None;
+        }
+        let elem_ty = collection_elem_type(&base.ty)?;
+        if elem_ty.needs_drop(&self.types()) {
+            return None;
+        }
+        let producer = self.match_producer(base, &elem_ty, aliases)?;
+        let t_local = self.fresh_local("$fuse_t", base.ty.clone(), false, base.span);
+        let read = TypedExpr {
+            kind: TypedExprKind::Index(
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::Local(t_local.id),
+                    ty: base.ty.clone(),
+                    span: base.span,
+                }),
+                Box::new(index.clone()),
+            ),
+            ty: result_ty.clone(),
+            span,
+        };
+        let plan = self.find_view_consumer(&t_local, &producer, &[], &read)?;
+        self.try_execute_fusion(&[], &t_local, producer, plan, result_ty, span, aliases)
     }
 
     /// Form 1: in a `Block`, fuse all eligible `let t = P` + consumer `C` pairs in one pass
@@ -940,6 +984,9 @@ impl<'a> FusionCtx<'a> {
                             })
                         })
                         .flatten()
+                })
+                .or_else(|| {
+                    self.find_view_consumer(t_local, &producer, after_bindings, &after_res)
                 })
             else {
                 continue;
@@ -1143,13 +1190,10 @@ impl<'a> FusionCtx<'a> {
                 let prod_local = &setup_bindings[t_setup_idx].0;
                 let mut after = setup_bindings[t_setup_idx + 1..].to_vec();
                 after.extend(c_bindings);
-                let Some(plan) = self.find_single_consumer(
-                    prod_local_id,
-                    &producer,
-                    &after,
-                    &c_res,
-                    &local_aliases,
-                ) else {
+                let Some(plan) = self
+                    .find_single_consumer(prod_local_id, &producer, &after, &c_res, &local_aliases)
+                    .or_else(|| self.find_view_consumer(prod_local, &producer, &after, &c_res))
+                else {
                     continue;
                 };
                 if let Some(fused) = self.try_execute_fusion(
@@ -1168,13 +1212,16 @@ impl<'a> FusionCtx<'a> {
                 let prod_local = &setup_bindings[t_setup_idx].0;
                 let mut after = setup_bindings[t_setup_idx + 1..].to_vec();
                 after.extend(c_bindings);
-                let Some(plan) = self.find_single_consumer(
-                    prod_local_id,
-                    &producer,
-                    &after,
-                    &c_result,
-                    &local_aliases,
-                ) else {
+                let Some(plan) = self
+                    .find_single_consumer(
+                        prod_local_id,
+                        &producer,
+                        &after,
+                        &c_result,
+                        &local_aliases,
+                    )
+                    .or_else(|| self.find_view_consumer(prod_local, &producer, &after, &c_result))
+                else {
                     continue;
                 };
                 if let Some(fused) = self.try_execute_fusion(
@@ -1363,27 +1410,45 @@ impl<'a> FusionCtx<'a> {
         }
         let mut prod = self
             .match_p2(&body, elem_ty, &local_aliases)
-            .or_else(|| self.match_p1(&body, elem_ty, &local_aliases))?;
-        match &mut prod {
-            Producer::Builder {
-                prefix_bindings,
-                delayed_drop,
-                ..
-            } => {
-                arg_bindings.extend(std::mem::take(prefix_bindings));
-                *prefix_bindings = arg_bindings;
-                *delayed_drop = (*delayed_drop).max(arg_drop);
-            }
-            Producer::Comprehension {
-                prefix_bindings,
-                delayed_drop,
-                ..
-            } => {
-                arg_bindings.extend(std::mem::take(prefix_bindings));
-                *prefix_bindings = arg_bindings;
-                *delayed_drop = (*delayed_drop).max(arg_drop);
+            .or_else(|| self.match_p1(&body, elem_ty, &local_aliases))
+            .or_else(|| self.match_forwarded_producer(&body, elem_ty, &local_aliases))?;
+        prod.prepend_prefix(arg_bindings, arg_drop);
+        Some(prod)
+    }
+
+    /// A body that binds values and then returns the call of another producer (PS04: `List.take`
+    /// asserts its range and calls the walk that builds the list). The bindings become the
+    /// prefix of the producer of that call. `can_expand_fn` rejects recursive functions, so the
+    /// chain of calls ends.
+    fn match_forwarded_producer(
+        &mut self,
+        body: &TypedExpr,
+        elem_ty: &Type,
+        aliases: &AliasEnv<'_>,
+    ) -> Option<Producer> {
+        let mut leading_bindings = Vec::new();
+        let mut inner = body;
+        while let TypedExprKind::Block { bindings, result } = &inner.kind {
+            leading_bindings.extend(bindings.iter().cloned());
+            inner = result.as_ref();
+        }
+        if !matches!(
+            inner.kind,
+            TypedExprKind::Call(..) | TypedExprKind::Binary(BinaryOp::Pipe, ..)
+        ) {
+            return None;
+        }
+        let types = self.module.types();
+        let leading_drop = bindings_drop_timing(&leading_bindings, aliases, &types);
+        let mut call_aliases = aliases.child();
+        for (local, init) in &leading_bindings {
+            if !local.mutable {
+                call_aliases.insert_borrowed(local.id, init);
             }
         }
+        let mut prod = self.match_producer(inner, elem_ty, &call_aliases)?;
+        drop(call_aliases);
+        prod.prepend_prefix(leading_bindings, leading_drop);
         Some(prod)
     }
 
@@ -1901,7 +1966,9 @@ impl<'a> FusionCtx<'a> {
             Consumer::NewArray { cap_bindings, .. } => {
                 bindings_drop_timing(cap_bindings, &cap_aliases, &types)
             }
-            Consumer::ForEach { .. } | Consumer::ForRange { .. } => DropTiming::Unaffected,
+            Consumer::ForEach { .. } | Consumer::ForRange { .. } | Consumer::View { .. } => {
+                DropTiming::Unaffected
+            }
         };
         let tail_bindings = after_bindings[after_start..].to_vec();
         let outer_result = if in_result { None } else { Some(result) };
@@ -1949,7 +2016,7 @@ impl<'a> FusionCtx<'a> {
             }
             if consumer_idx.is_none()
                 && !in_result
-                && Self::extract_consumer_call(init, t_id).is_some()
+                && Self::extract_consumer_call(init, t_id, false).is_some()
             {
                 consumer_idx = Some(i);
             } else if allow_len && mentions_only_length(init, t_id) {
@@ -1959,7 +2026,8 @@ impl<'a> FusionCtx<'a> {
             }
         }
         if count_mentions(result, t_id) > 0 {
-            if consumer_idx.is_none() && Self::extract_consumer_call(result, t_id).is_some() {
+            if consumer_idx.is_none() && Self::extract_consumer_call(result, t_id, false).is_some()
+            {
                 in_result = true;
             } else if allow_len && mentions_only_length(result, t_id) {
                 // Allowed: replaced with `n`.
@@ -1972,30 +2040,13 @@ impl<'a> FusionCtx<'a> {
             None if in_result => result,
             None => return None,
         };
-        let (fn_id, args, param_idx, is_pipe) = Self::extract_consumer_call(target_expr, t_id)?;
-        let types = self.types();
-        if args
-            .iter()
-            .enumerate()
-            .any(|(i, arg)| i != param_idx && arg_lends_inner_temporary(self.module, arg, &types))
-        {
-            return None;
-        }
-        let orig_moved: Vec<bool> = self
-            .module
-            .functions
-            .get(fn_id)?
-            .parameters
-            .iter()
-            .map(|p| !matches!(p.ty, Type::Reference(..)))
-            .collect();
-        let (c_body, c_params) = self.expand_fn_for_fusion(fn_id, 0)?;
-        if c_params.len() != args.len() || orig_moved.len() != args.len() {
-            return None;
-        }
-        let mut param_map = BTreeMap::new();
-        let mut mutated = BTreeSet::new();
-        let mut arg_bindings: Vec<(Local, TypedExpr)> = Vec::new();
+        let (fn_id, args, param_idx, is_pipe) =
+            Self::extract_consumer_call(target_expr, t_id, false)?;
+        let ExpandedCall {
+            arg_bindings,
+            body: remapped,
+            param_aliases,
+        } = self.expand_consumer_call(fn_id, &args, param_idx, is_pipe, t_id, t_ty)?;
         let mut outer_aliases = aliases.child();
         let between_end = consumer_idx.unwrap_or(after_bindings.len());
         for (l, e) in &after_bindings[..between_end] {
@@ -2004,67 +2055,10 @@ impl<'a> FusionCtx<'a> {
             }
         }
         let mut local_aliases = outer_aliases.child();
-        let mut t_replacement: Option<TypedExpr> = None;
-        let mut last_start = 0usize;
-        for (i, (param, arg)) in c_params.iter().zip(args.iter()).enumerate() {
-            if i + 1 == args.len() {
-                last_start = arg_bindings.len();
-            }
-            if i == param_idx {
-                let rep = match (&param.ty, t_ty) {
-                    (Type::Reference(_, false), ty) if !matches!(ty, Type::Reference(..)) => {
-                        TypedExpr {
-                            kind: TypedExprKind::Borrow(
-                                Box::new(TypedExpr {
-                                    kind: TypedExprKind::Local(t_id),
-                                    ty: ty.clone(),
-                                    span: param.span,
-                                }),
-                                false,
-                            ),
-                            ty: param.ty.clone(),
-                            span: param.span,
-                        }
-                    }
-                    _ => TypedExpr {
-                        kind: TypedExprKind::Local(t_id),
-                        ty: t_ty.clone(),
-                        span: param.span,
-                    },
-                };
-                t_replacement = Some((param.id, rep).1);
-                param_map.insert(param.id, t_id);
-            } else {
-                let fresh =
-                    self.fresh_local(&param.name, param.ty.clone(), param.mutable, param.span);
-                param_map.insert(param.id, fresh.id);
-                if param.mutable {
-                    mutated.insert(fresh.id);
-                } else {
-                    local_aliases.insert_borrowed(fresh.id, arg);
-                }
-                let is_mut = fresh.mutable;
-                let fresh_id = fresh.id;
-                let alias = self.push_param_binding(
-                    &mut arg_bindings,
-                    fresh,
-                    unborrow_operand(arg.clone()),
-                    orig_moved[i],
-                );
-                if !is_mut && let Some(alias) = alias {
-                    local_aliases.insert_owned(fresh_id, alias);
-                }
-            }
-        }
-        if is_pipe && last_start > 0 && last_start < arg_bindings.len() {
-            arg_bindings.rotate_left(last_start);
-        }
-        let mut remapped = c_body;
-        ce_inline::remap_expr(&mut remapped, &mut param_map, self.next_local, &mut mutated);
-        if let Some(rep) = t_replacement {
-            // Ensure borrow wrapper is applied whenever the parameter expects `ref`.
-            if matches!(rep.kind, TypedExprKind::Borrow(..)) {
-                substitute_local(&mut remapped, t_id, &rep);
+        for (param_id, arg_idx, alias) in param_aliases {
+            match alias {
+                Some(alias) => local_aliases.insert_owned(param_id, alias),
+                None => local_aliases.insert_borrowed(param_id, &args[arg_idx]),
             }
         }
         let (c_bindings, c_result) = match remapped.kind {
@@ -2117,9 +2111,13 @@ impl<'a> FusionCtx<'a> {
         Some(inner_plan)
     }
 
+    /// The call in `expr` that receives `t_id` as exactly one argument: its function, arguments,
+    /// the position of `t_id` and whether it is a pipe. With `allow_len` the other arguments may
+    /// read `t_id.length`.
     fn extract_consumer_call(
         expr: &TypedExpr,
         t_id: usize,
+        allow_len: bool,
     ) -> Option<(usize, Vec<TypedExpr>, usize, bool)> {
         let (callee, args, is_pipe) = match &expr.kind {
             TypedExprKind::Call(callee, args) => (callee.as_ref(), args.clone(), false),
@@ -2142,11 +2140,107 @@ impl<'a> FusionCtx<'a> {
             }
             if found.is_none() && mentions == 1 && is_local_ref(arg, t_id) {
                 found = Some(i);
-            } else {
+            } else if !(allow_len && mentions_only_length(arg, t_id)) {
                 return None;
             }
         }
         Some((fn_id, args, found?, is_pipe))
+    }
+
+    /// Instantiates the body of consumer `fn_id` for a call that passes `t_id` as argument
+    /// `param_idx`: the other arguments become bindings in evaluation order and `t_id` is read
+    /// in place.
+    fn expand_consumer_call(
+        &mut self,
+        fn_id: usize,
+        args: &[TypedExpr],
+        param_idx: usize,
+        is_pipe: bool,
+        t_id: usize,
+        t_ty: &Type,
+    ) -> Option<ExpandedCall> {
+        let types = self.types();
+        if args
+            .iter()
+            .enumerate()
+            .any(|(i, arg)| i != param_idx && arg_lends_inner_temporary(self.module, arg, &types))
+        {
+            return None;
+        }
+        let orig_moved: Vec<bool> = self
+            .module
+            .functions
+            .get(fn_id)?
+            .parameters
+            .iter()
+            .map(|p| !matches!(p.ty, Type::Reference(..)))
+            .collect();
+        let (c_body, c_params) = self.expand_fn_for_fusion(fn_id, 0)?;
+        if c_params.len() != args.len() || orig_moved.len() != args.len() {
+            return None;
+        }
+        let mut param_map = BTreeMap::new();
+        let mut mutated = BTreeSet::new();
+        let mut arg_bindings: Vec<(Local, TypedExpr)> = Vec::new();
+        let mut param_aliases = Vec::new();
+        let mut t_borrow: Option<TypedExpr> = None;
+        let mut last_start = 0usize;
+        for (i, (param, arg)) in c_params.iter().zip(args.iter()).enumerate() {
+            if i + 1 == args.len() {
+                last_start = arg_bindings.len();
+            }
+            if i == param_idx {
+                // A `ref` parameter reads an owned `t_id` through a shared borrow.
+                if matches!(param.ty, Type::Reference(_, false))
+                    && !matches!(t_ty, Type::Reference(..))
+                {
+                    t_borrow = Some(TypedExpr {
+                        kind: TypedExprKind::Borrow(
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Local(t_id),
+                                ty: t_ty.clone(),
+                                span: param.span,
+                            }),
+                            false,
+                        ),
+                        ty: param.ty.clone(),
+                        span: param.span,
+                    });
+                }
+                param_map.insert(param.id, t_id);
+            } else {
+                let fresh =
+                    self.fresh_local(&param.name, param.ty.clone(), param.mutable, param.span);
+                param_map.insert(param.id, fresh.id);
+                let is_mut = fresh.mutable;
+                let fresh_id = fresh.id;
+                if is_mut {
+                    mutated.insert(fresh_id);
+                }
+                let alias = self.push_param_binding(
+                    &mut arg_bindings,
+                    fresh,
+                    unborrow_operand(arg.clone()),
+                    orig_moved[i],
+                );
+                if !is_mut {
+                    param_aliases.push((fresh_id, i, alias));
+                }
+            }
+        }
+        if is_pipe && last_start > 0 && last_start < arg_bindings.len() {
+            arg_bindings.rotate_left(last_start);
+        }
+        let mut body = c_body;
+        ce_inline::remap_expr(&mut body, &mut param_map, self.next_local, &mut mutated);
+        if let Some(borrow) = t_borrow {
+            substitute_local(&mut body, t_id, &borrow);
+        }
+        Some(ExpandedCall {
+            arg_bindings,
+            body,
+            param_aliases,
+        })
     }
 
     fn match_consumer(
@@ -2521,12 +2615,16 @@ impl<'a> FusionCtx<'a> {
             producer.delayed_drop(),
             &plan.tail_bindings,
             plan.result.as_ref(),
-            matches!(plan.consumer, Consumer::NewArray { .. }),
+            matches!(
+                plan.consumer,
+                Consumer::NewArray { .. } | Consumer::View { .. }
+            ),
             &alias_refs,
             block_span,
         ) {
             return None;
         }
+        let is_view = matches!(plan.consumer, Consumer::View { .. });
         let has_early_exit = plan.consumer.has_outer_break_or_return();
         let has_continue = plan.consumer.has_outer_continue();
 
@@ -2664,6 +2762,10 @@ impl<'a> FusionCtx<'a> {
         {
             return None;
         }
+        // A view reads P's inputs where it reads an element, so it must not consume them either.
+        if is_view && consumes_p_owner(plan.consumer.body_expr()) {
+            return None;
+        }
         // E6 (reverse): P's body must not write through `ref mut` (outside its own builder) or
         // assign any local read by `between_bindings`, `cap_bindings`, or `K`.
         let mut c_reads = BTreeSet::new();
@@ -2699,13 +2801,23 @@ impl<'a> FusionCtx<'a> {
                 ..
             } => {
                 let mut checked_elem = elem_body.clone();
-                if let TypedExprKind::Length(base) = &peel_shared_ref(count).kind
+                // `base[i]` with `i` in `0 ..< base.length` is in bounds, for an array and for the
+                // UTF-16 code units of a string (PS04).
+                let bounded_base = match &peel_shared_ref(count).kind {
+                    TypedExprKind::Length(base) => Some((
+                        base,
+                        collection_elem_type(&peel_shared_ref(base).ty)
+                            .unwrap_or_else(|| elem_body.ty.clone()),
+                    )),
+                    TypedExprKind::StringLength(base) => Some((base, Type::Integer(16, false))),
+                    _ => None,
+                };
+                if let Some((base, read_ty)) = bounded_base
                     && let TypedExprKind::Local(base_id) = peel_shared_ref(base).kind
                 {
                     let dummy = TypedExpr {
                         kind: TypedExprKind::Local(usize::MAX - 1),
-                        ty: collection_elem_type(&peel_shared_ref(base).ty)
-                            .unwrap_or_else(|| elem_body.ty.clone()),
+                        ty: read_ty,
                         span: block_span,
                     };
                     let mut base_ids = vec![base_id];
@@ -2819,15 +2931,81 @@ impl<'a> FusionCtx<'a> {
             &alias_refs,
         );
         if !p_is_silent
-            && (has_early_exit
-                || !fe.expr_disjoint_from(
-                    self.module,
-                    &p_check_block,
-                    FUSION_FORBIDDEN_MAP,
-                    &alias_refs,
-                ))
+            && !fe.expr_disjoint_from(
+                self.module,
+                &p_check_block,
+                FUSION_FORBIDDEN_MAP,
+                &alias_refs,
+            )
         {
             return None;
+        }
+        // The binding of a capture that has a destructor takes the captured value from the local
+        // that lent it to the element function, so a value in a stack buffer moves to the heap. A
+        // P with such a capture fuses only in the forms that fused before PS04: no view, no
+        // residual loop, and no trap in the `K` of a silent P.
+        let owns_capture = match &producer {
+            Producer::Comprehension {
+                capture_bindings, ..
+            } => capture_bindings
+                .iter()
+                .any(|(local, _)| local.ty.needs_drop(&types)),
+            Producer::Builder { .. } => false,
+        };
+        // PS04: a producer that only traps may be evaluated again. An early exit of `K` then runs
+        // the elements it skips in a residual loop, and a view checks every element before its
+        // first read, so each trap of P stays where it was.
+        let p_trap_only = !p_is_silent
+            && matches!(producer, Producer::Comprehension { .. })
+            && fe.expr_disjoint_from(
+                self.module,
+                &p_check_block,
+                FUSION_FORBIDDEN_RESIDUAL,
+                &alias_refs,
+            );
+        if let (
+            Consumer::View {
+                sites,
+                ranges,
+                in_loop,
+                ..
+            },
+            Producer::Comprehension { elem_body, .. },
+        ) = (&plan.consumer, &producer)
+        {
+            // Each range of reads and the full check of a trapping P is one pass over the
+            // elements. A second pass computes elements again, which only a cheap element allows,
+            // and a read in a loop would run the full check of a trapping P next to that loop.
+            let passes = *ranges + usize::from(!p_is_silent);
+            if owns_capture
+                || (!p_is_silent && (!p_trap_only || *in_loop))
+                || (*sites > 1 && *sites * count_nodes(elem_body) > DUPLICATE_BODY_NODES)
+                || (passes > 1 && !is_cheap_element(elem_body))
+            {
+                return None;
+            }
+        }
+        let residual_exits = if has_early_exit && !p_is_silent {
+            outer_exits(plan.consumer.body_expr(), false)
+        } else {
+            0
+        };
+        if residual_exits > 0 {
+            let Producer::Comprehension { elem_body, .. } = &producer else {
+                return None;
+            };
+            // A `WasmHeapFits` check or a drop deferred past the loop would be skipped by `return`.
+            if !p_trap_only
+                || owns_capture
+                || (residual_exits > 1
+                    && residual_exits * count_nodes(elem_body) > DUPLICATE_BODY_NODES)
+                || plan
+                    .between_bindings
+                    .iter()
+                    .any(|(_, e)| contains_heap_fits(e, self.module))
+            {
+                return None;
+            }
         }
 
         // E3: wrap `between_bindings` + `K` (and `cap_bindings`) into a single `Block` so
@@ -2864,7 +3042,7 @@ impl<'a> FusionCtx<'a> {
                 };
                 replace_indexed_access(&mut c_check_body, t_id, idx_local.id, &dummy);
             }
-            Consumer::ForEach { .. } => {}
+            Consumer::ForEach { .. } | Consumer::View { .. } => {}
         }
         if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer {
             c_check_bindings.extend(cap_bindings.clone());
@@ -2880,20 +3058,35 @@ impl<'a> FusionCtx<'a> {
         if p_is_silent {
             strip_heap_checks(&mut c_check_block, self.module);
         }
-        if !fe.expr_disjoint_from(
-            self.module,
-            &c_check_block,
-            FUSION_FORBIDDEN_FOLD,
-            &alias_refs,
-        ) {
+        // A silent P has no trap that a trap of `between_bindings` or `K` could overtake, and a
+        // view runs after every trap of P (PS04).
+        let c_forbidden = if is_view {
+            FUSION_FORBIDDEN_MAP
+        } else if p_is_silent && !owns_capture {
+            FUSION_FORBIDDEN_RESIDUAL
+        } else {
+            FUSION_FORBIDDEN_FOLD
+        };
+        if !fe.expr_disjoint_from(self.module, &c_check_block, c_forbidden, &alias_refs) {
             return None;
         }
+        // A view allocates nothing, so it keeps the size check of P only where the check can trap
+        // (the length of an array that already holds elements of that size cannot).
+        let view_size_is_safe = match &producer {
+            Producer::Comprehension { count, elem_ty, .. } if is_view => fe.expr_disjoint_from(
+                self.module,
+                &make_wasm_heap_fits_call(elem_ty.clone(), count.clone(), block_span),
+                EffectSet::of(&[Effect::Trap]),
+                &alias_refs,
+            ),
+            Producer::Comprehension { .. } | Producer::Builder { .. } => false,
+        };
 
         // GC35 D2: when P may trap and the program has user `Drop` implementations, ensure
         // intervening statements cannot run a `Drop` before P's trap by rescuing movable drops
         // to just after the fused loop (or aborting fusion when unmovable).
         let mut deferred_drops: Vec<(Local, TypedExpr)> = Vec::new();
-        if !p_is_silent && !self.module.user_drops.is_empty() {
+        if !p_is_silent && !is_view && !self.module.user_drops.is_empty() {
             let has_heap_fits = plan
                 .between_bindings
                 .iter()
@@ -2909,6 +3102,9 @@ impl<'a> FusionCtx<'a> {
                 allow_move,
             )?;
             plan.between_bindings = between_for_rescue;
+            if residual_exits > 0 && !deferred_drops.is_empty() {
+                return None;
+            }
         }
 
         // All checks passed! Construct the fused expression.
@@ -2970,13 +3166,30 @@ impl<'a> FusionCtx<'a> {
 
                 // E7 & native AllocationSize: validate length/byte-size before `between_bindings`
                 // and the fused loop so P's allocation check precedes intervening statements (GB89).
-                let check = make_wasm_heap_fits_call(elem_ty.clone(), n_ref.clone(), p_span);
-                let u = self.fresh_local("$fuse_wf", Type::Unit, false, p_span);
-                out_bindings.push((u, check));
+                if !view_size_is_safe {
+                    let check = make_wasm_heap_fits_call(elem_ty.clone(), n_ref.clone(), p_span);
+                    let u = self.fresh_local("$fuse_wf", Type::Unit, false, p_span);
+                    out_bindings.push((u, check));
+                }
+
+                // PS04: a view over a P that may trap evaluates every element here, where P ran,
+                // so the elements it computes again at its reads cannot trap.
+                if is_view && !p_is_silent {
+                    let pre_check = self.producer_check_loop(
+                        &idx_local,
+                        &elem_body,
+                        int_lit(0, p_span),
+                        n_ref.clone(),
+                        p_span,
+                    );
+                    let u = self.fresh_local("$fuse_pre", Type::Unit, false, p_span);
+                    out_bindings.push((u, pre_check));
+                }
 
                 // Move `between_bindings` before the fused loop, deferring direct `WasmHeapFits`
-                // checks past the loop when P is not silent (GD14).
-                if p_is_silent {
+                // checks past the loop when P is not silent (GD14). A view keeps them in place:
+                // its P has already run.
+                if p_is_silent || is_view {
                     out_bindings.extend(plan.between_bindings);
                 } else {
                     self.emit_between_deferring_heap_fits(
@@ -3013,16 +3226,6 @@ impl<'a> FusionCtx<'a> {
                             span: p_span,
                         };
                         replace_indexed_access(&mut c_body, t_id, c_idx.id, &p_ref);
-                        // Package as a single-arg closure-free `NewArray`? Wait: `NewArray` takes a
-                        // function expression (`Closure`/`Function`). Emit a bounded builder loop
-                        // with `Vec.with_cap n` / `Vec.__push_within` / `Vec.__into_array` so we
-                        // never need to synthesize a new `CheckedFunction`.
-                        let b_local = self.fresh_local(
-                            "$fuse_out",
-                            Type::Vec(Box::new(out_elem_ty.clone())),
-                            true,
-                            c_span,
-                        );
                         let out_cap = if out_elem_ty == elem_ty {
                             make_vec_with_cap(out_elem_ty.clone(), n_ref.clone(), p_span)
                         } else if p_is_silent {
@@ -3035,47 +3238,31 @@ impl<'a> FusionCtx<'a> {
                                 c_span,
                             )
                         };
-                        out_bindings.push((b_local.clone(), out_cap));
-                        let elem_tmp =
-                            self.fresh_local("$fuse_v", out_elem_ty.clone(), false, c_span);
-                        let push_call = make_vec_push_within(
-                            out_elem_ty.clone(),
-                            TypedExpr {
-                                kind: TypedExprKind::Local(elem_tmp.id),
-                                ty: out_elem_ty.clone(),
-                                span: c_span,
-                            },
-                            &b_local,
+                        let (builder, array) = self.bounded_builder_loop(
+                            out_elem_ty,
+                            out_cap,
+                            c_idx,
+                            int_lit(0, c_span),
+                            n_ref,
+                            vec![(p_val, elem_p)],
+                            c_body,
                             c_span,
                         );
-                        let loop_body = TypedExpr {
-                            kind: TypedExprKind::Block {
-                                bindings: vec![(p_val, elem_p), (elem_tmp, c_body)],
-                                result: Box::new(push_call),
-                            },
-                            ty: Type::Unit,
-                            span: c_span,
-                        };
-                        let fr = TypedExpr {
-                            kind: TypedExprKind::ForRange(Box::new(TypedForRange {
-                                local: c_idx,
-                                start: Box::new(int_lit(0, c_span)),
-                                step: Box::new(int_lit(1, c_span)),
-                                finish: Box::new(n_ref),
-                                body: Box::new(loop_body),
-                                descending: false,
-                                exclusive: true,
-                                start_open: false,
-                            })),
-                            ty: Type::Unit,
-                            span: c_span,
-                        };
-                        let u = self.fresh_local("$fuse_loop", Type::Unit, false, c_span);
-                        out_bindings.push((u, fr));
-                        make_vec_into_array(out_elem_ty, &b_local, c_span)
+                        out_bindings.extend(builder);
+                        array
                     }
                     Consumer::ForEach { elem_local, body } => {
                         let mut k_body = body;
+                        if residual_exits > 0 {
+                            let residual = Residual {
+                                idx_local: &idx_local,
+                                elem_body: &elem_body,
+                                counter: idx_local.id,
+                                finish: &n_ref,
+                                span: p_span,
+                            };
+                            self.insert_residual_loops(&mut k_body, false, &residual);
+                        }
                         let mut pre_bind = Vec::new();
                         let val_local =
                             self.fresh_local(&elem_local.name, elem_ty.clone(), false, p_span);
@@ -3114,6 +3301,16 @@ impl<'a> FusionCtx<'a> {
                         mut body,
                         uses_index: _,
                     } => {
+                        if residual_exits > 0 {
+                            let residual = Residual {
+                                idx_local: &idx_local,
+                                elem_body: &elem_body,
+                                counter: c_idx.id,
+                                finish: &n_ref,
+                                span: p_span,
+                            };
+                            self.insert_residual_loops(&mut body, false, &residual);
+                        }
                         let elem_tmp = self.fresh_local("$fuse_v", elem_ty.clone(), false, p_span);
                         let mut p_elem = elem_body;
                         let c_idx_expr = TypedExpr {
@@ -3154,6 +3351,17 @@ impl<'a> FusionCtx<'a> {
                             ty: Type::Unit,
                             span: p_span,
                         }
+                    }
+                    Consumer::View { mut region, .. } => {
+                        let source = ViewSource {
+                            t_id,
+                            n: &n_ref,
+                            idx_local: &idx_local,
+                            elem_body: &elem_body,
+                            elem_ty: &elem_ty,
+                        };
+                        self.rewrite_view_reads(&mut region, &source, None);
+                        region
                     }
                 }
             }
@@ -3572,6 +3780,7 @@ impl<'a> FusionCtx<'a> {
                     make_vec_push_mut(out_elem_ty.clone(), k, ob, span)
                 }
             }
+            Consumer::View { .. } => unreachable!("a view consumer reads a comprehension"),
         };
 
         TypedExpr {
@@ -3582,6 +3791,918 @@ impl<'a> FusionCtx<'a> {
             ty: Type::Unit,
             span,
         }
+    }
+
+    /// A copy of the producer element expression `elem_body` with fresh locals, at `index`.
+    fn producer_elem_at(
+        &mut self,
+        idx_local: &Local,
+        elem_body: &TypedExpr,
+        index: &TypedExpr,
+    ) -> TypedExpr {
+        let mut elem = elem_body.clone();
+        let mut map = BTreeMap::new();
+        let mut mutated = BTreeSet::new();
+        ce_inline::remap_expr(&mut elem, &mut map, self.next_local, &mut mutated);
+        substitute_local(&mut elem, idx_local.id, index);
+        elem
+    }
+
+    /// `for i in start ..< finish do { let _ = elem_body(i) }`: evaluates producer elements for
+    /// their traps only (PS04).
+    fn producer_check_loop(
+        &mut self,
+        idx_local: &Local,
+        elem_body: &TypedExpr,
+        start: TypedExpr,
+        finish: TypedExpr,
+        span: Span,
+    ) -> TypedExpr {
+        let counter = self.fresh_local(&idx_local.name, Type::I64, false, span);
+        let elem = self.producer_elem_at(idx_local, elem_body, &local_at(&counter, span));
+        let unused = self.fresh_local("$fuse_rv", elem.ty.clone(), false, span);
+        let body = TypedExpr {
+            kind: TypedExprKind::Block {
+                bindings: vec![(unused, elem)],
+                result: Box::new(unit_at(span)),
+            },
+            ty: Type::Unit,
+            span,
+        };
+        TypedExpr {
+            kind: TypedExprKind::ForRange(Box::new(TypedForRange {
+                local: counter,
+                start: Box::new(start),
+                step: Box::new(int_lit(1, span)),
+                finish: Box::new(finish),
+                body: Box::new(body),
+                descending: false,
+                exclusive: true,
+                start_open: false,
+            })),
+            ty: Type::Unit,
+            span,
+        }
+    }
+
+    /// PS04: before every `return` and every `break` of the fused loop in its body `expr`, runs the
+    /// producer elements after the current one, in index order. The exits are the ones
+    /// `outer_exits` counts; `K` has no other edge out of the loop, because it neither traps nor
+    /// raises (`FUSION_FORBIDDEN_FOLD`).
+    fn insert_residual_loops(
+        &mut self,
+        expr: &mut TypedExpr,
+        in_nested_loop: bool,
+        residual: &Residual<'_>,
+    ) {
+        match &mut expr.kind {
+            TypedExprKind::Return(value) => {
+                self.insert_residual_loops(value, in_nested_loop, residual);
+                let span = expr.span;
+                let held = self.fresh_local("$fuse_ret", value.ty.clone(), false, span);
+                let returned = std::mem::replace(value.as_mut(), local_at(&held, span));
+                let rest = self.residual_loop(residual);
+                let step = self.fresh_local("$fuse_rest", Type::Unit, false, span);
+                let exit = std::mem::replace(expr, unit_at(span));
+                *expr = TypedExpr {
+                    ty: exit.ty.clone(),
+                    kind: TypedExprKind::Block {
+                        bindings: vec![(held, returned), (step, rest)],
+                        result: Box::new(exit),
+                    },
+                    span,
+                };
+            }
+            TypedExprKind::Break if !in_nested_loop => {
+                let span = expr.span;
+                let rest = self.residual_loop(residual);
+                let step = self.fresh_local("$fuse_rest", Type::Unit, false, span);
+                let exit = std::mem::replace(expr, unit_at(span));
+                *expr = TypedExpr {
+                    ty: exit.ty.clone(),
+                    kind: TypedExprKind::Block {
+                        bindings: vec![(step, rest)],
+                        result: Box::new(exit),
+                    },
+                    span,
+                };
+            }
+            TypedExprKind::ForEach(fe) => {
+                self.insert_residual_loops(&mut fe.source, in_nested_loop, residual);
+                self.insert_residual_loops(&mut fe.body, true, residual);
+            }
+            TypedExprKind::ForRange(fr) => {
+                self.insert_residual_loops(&mut fr.start, in_nested_loop, residual);
+                self.insert_residual_loops(&mut fr.finish, in_nested_loop, residual);
+                self.insert_residual_loops(&mut fr.step, in_nested_loop, residual);
+                self.insert_residual_loops(&mut fr.body, true, residual);
+            }
+            TypedExprKind::While { condition, body } => {
+                self.insert_residual_loops(condition, in_nested_loop, residual);
+                self.insert_residual_loops(body, true, residual);
+            }
+            TypedExprKind::Lambda(_) => {}
+            _ => {
+                let _ = expr.try_for_each_child_mut(&mut |child| {
+                    self.insert_residual_loops(child, in_nested_loop, residual);
+                    Ok(())
+                });
+            }
+        }
+    }
+
+    fn residual_loop(&mut self, residual: &Residual<'_>) -> TypedExpr {
+        let span = residual.span;
+        let next = TypedExpr {
+            kind: TypedExprKind::Binary(
+                BinaryOp::Add,
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::Local(residual.counter),
+                    ty: Type::I64,
+                    span,
+                }),
+                Box::new(int_lit(1, span)),
+            ),
+            ty: Type::I64,
+            span,
+        };
+        self.producer_check_loop(
+            residual.idx_local,
+            residual.elem_body,
+            next,
+            residual.finish.clone(),
+            span,
+        )
+    }
+
+    /// `let mut out = builder; for counter in start ..< finish do { loop_bindings; let v = elem;
+    /// push v }` and the `Vec.__into_array out` that finishes it. This bounded builder stands for a
+    /// comprehension, because fusion cannot synthesize the function of a new `NewArray`.
+    #[allow(clippy::too_many_arguments)]
+    fn bounded_builder_loop(
+        &mut self,
+        out_elem_ty: Type,
+        builder: TypedExpr,
+        counter: Local,
+        start: TypedExpr,
+        finish: TypedExpr,
+        mut loop_bindings: Vec<Binding>,
+        elem: TypedExpr,
+        span: Span,
+    ) -> (Vec<Binding>, TypedExpr) {
+        let out = self.fresh_local(
+            "$fuse_out",
+            Type::Vec(Box::new(out_elem_ty.clone())),
+            true,
+            span,
+        );
+        let value = self.fresh_local("$fuse_v", out_elem_ty.clone(), false, span);
+        let push = make_vec_push_within(out_elem_ty.clone(), local_at(&value, span), &out, span);
+        loop_bindings.push((value, elem));
+        let body = TypedExpr {
+            kind: TypedExprKind::Block {
+                bindings: loop_bindings,
+                result: Box::new(push),
+            },
+            ty: Type::Unit,
+            span,
+        };
+        let fill = TypedExpr {
+            kind: TypedExprKind::ForRange(Box::new(TypedForRange {
+                local: counter,
+                start: Box::new(start),
+                step: Box::new(int_lit(1, span)),
+                finish: Box::new(finish),
+                body: Box::new(body),
+                descending: false,
+                exclusive: true,
+                start_open: false,
+            })),
+            ty: Type::Unit,
+            span,
+        };
+        let step = self.fresh_local("$fuse_loop", Type::Unit, false, span);
+        let array = make_vec_into_array(out_elem_ty, &out, span);
+        (vec![(out, builder), (step, fill)], array)
+    }
+
+    /// PS04: a consumer that reads the comprehension array `t` only by position. It is tried after
+    /// the loop consumers C1-C3 and covers the statements from the first to the last read of `t`.
+    fn find_view_consumer(
+        &mut self,
+        t: &Local,
+        producer: &Producer,
+        after: &[Binding],
+        result: &TypedExpr,
+    ) -> Option<ConsumerPlan> {
+        let Producer::Comprehension {
+            idx_local, elem_ty, ..
+        } = producer
+        else {
+            return None;
+        };
+        if idx_local.ty != Type::I64
+            || !matches!(t.ty, Type::Array(_))
+            || after.iter().any(|(l, _)| l.id == t.id)
+        {
+            return None;
+        }
+        let reads = |e: &TypedExpr| !mentions_only_length(e, t.id);
+        if !reads(result) && !after.iter().any(|(_, e)| reads(e)) {
+            return None;
+        }
+        let mut after = after.to_vec();
+        let mut result = result.clone();
+        forward_slice_alias(&mut after, &mut result, t.id);
+        let first = after.iter().position(|(_, e)| reads(e));
+        let last = after.iter().rposition(|(_, e)| reads(e));
+        let (mut region, consumer_binding_local, tail_bindings, plan_result) =
+            match (first, last, reads(&result)) {
+                (None, _, false) => return None,
+                (None, _, true) => (result, None, Vec::new(), None),
+                (Some(i), Some(j), false) if i == j => {
+                    let tail = after.split_off(i + 1);
+                    let (local, init) = after.pop()?;
+                    (init, Some(local), tail, Some(result))
+                }
+                (Some(i), ..) => {
+                    let (ty, span) = (result.ty.clone(), result.span);
+                    let region = TypedExpr {
+                        kind: TypedExprKind::Block {
+                            bindings: after.split_off(i),
+                            result: Box::new(result),
+                        },
+                        ty,
+                        span,
+                    };
+                    (region, None, Vec::new(), None)
+                }
+            };
+        // `let len = t.length` before the reads: the reads see `t.length` itself.
+        for (l, init) in &after {
+            if !l.mutable && !self.fn_mutated.contains(&l.id) && is_length_of(init, t.id) {
+                substitute_local(&mut region, l.id, init);
+            }
+        }
+        let mut builders = Vec::new();
+        self.normalize_view_consumer(&mut region, t, 0, &mut builders);
+        let mut scan = ViewScan {
+            t_id: t.id,
+            elem_ty,
+            sites: 0,
+            ranges: 0,
+            in_loop: false,
+            varying: BTreeSet::new(),
+        };
+        if !scan.accepts(&region, ViewPos::Once) || scan.sites == 0 {
+            return None;
+        }
+        let mut checked = region.clone();
+        for builder_id in builders {
+            strip_builder_pushes_for(&mut checked, builder_id, self.module, self.next_local);
+        }
+        Some(ConsumerPlan {
+            between_bindings: after,
+            consumer: Consumer::View {
+                region,
+                checked,
+                sites: scan.sites,
+                ranges: scan.ranges,
+                in_loop: scan.in_loop,
+            },
+            consumer_binding_local,
+            tail_bindings,
+            result: plan_result,
+            delayed_drop: DropTiming::Unaffected,
+        })
+    }
+
+    /// Prepares a consumer of `t` for `ViewScan` (PS04): expands in place each call that receives
+    /// `t`, replaces a comprehension over a closure that captures `t` with its builder loop
+    /// (recording the builder in `builders`), drops the aliases of `t`, and forwards
+    /// `let s = ref t[a ..< b]` into a directly following `deref s`.
+    fn normalize_view_consumer(
+        &mut self,
+        expr: &mut TypedExpr,
+        t: &Local,
+        depth: usize,
+        builders: &mut Vec<usize>,
+    ) {
+        if depth <= MAX_FORWARD_DEPTH {
+            if let Some((fn_id, args, param_idx, is_pipe)) =
+                Self::extract_consumer_call(expr, t.id, true)
+                && let Some(call) =
+                    self.expand_consumer_call(fn_id, &args, param_idx, is_pipe, t.id, &t.ty)
+            {
+                *expr = TypedExpr {
+                    kind: TypedExprKind::Block {
+                        bindings: call.arg_bindings,
+                        result: Box::new(call.body),
+                    },
+                    ty: expr.ty.clone(),
+                    span: expr.span,
+                };
+                self.normalize_view_consumer(expr, t, depth + 1, builders);
+                return;
+            }
+            if let Some((looped, builder_id)) = self.view_comprehension_loop(expr, t.id) {
+                *expr = looped;
+                builders.push(builder_id);
+            }
+        }
+        if let TypedExprKind::Block { bindings, result } = &mut expr.kind {
+            let (inlined, inlined_result) =
+                inline_aliases_of(t.id, bindings, result, &self.fn_mutated);
+            *bindings = inlined;
+            **result = inlined_result;
+        }
+        let _ = expr.try_for_each_child_mut(&mut |child| {
+            self.normalize_view_consumer(child, t, depth, builders);
+            Ok(())
+        });
+        if let TypedExprKind::Block { bindings, result } = &mut expr.kind {
+            forward_slice_alias(bindings, result, t.id);
+        }
+    }
+
+    /// `new [U](count, \i -> body)` whose closure captures `t`, as the bounded builder loop that
+    /// `ViewScan` reads, with the id of its builder.
+    fn view_comprehension_loop(
+        &mut self,
+        expr: &TypedExpr,
+        t_id: usize,
+    ) -> Option<(TypedExpr, usize)> {
+        let TypedExprKind::NewArray(count, init_fn) = &expr.kind else {
+            return None;
+        };
+        let TypedExprKind::Closure(_, captures) = &init_fn.peel_callable_cast().kind else {
+            return None;
+        };
+        let Type::Array(out_elem_ty) = &expr.ty else {
+            return None;
+        };
+        if !captures.iter().any(|c| expr_mentions_local(c, t_id))
+            || out_elem_ty.carries_loans(&self.types())
+        {
+            return None;
+        }
+        let (idx_local, mut body, cap_bindings) = self.instantiate_index_fn(init_fn)?;
+        let span = expr.span;
+        let mut bindings = Vec::new();
+        // `count` is evaluated once, before the captures, as the comprehension evaluates it.
+        let count = if is_simple_atom(count, &self.fn_mutated) || is_length_of(count, t_id) {
+            count.as_ref().clone()
+        } else {
+            let held = self.fresh_local("$fuse_m", Type::I64, false, count.span);
+            let held_ref = local_at(&held, count.span);
+            bindings.push((held, count.as_ref().clone()));
+            held_ref
+        };
+        for (cap_local, cap_init) in cap_bindings {
+            if is_local_ref(&cap_init, t_id) {
+                substitute_local(&mut body, cap_local.id, &cap_init);
+            } else {
+                bindings.push((cap_local, cap_init));
+            }
+        }
+        if borrow_may_escape_iteration(&body, None, self.module) {
+            return None;
+        }
+        let builder = make_vec_with_cap(out_elem_ty.as_ref().clone(), count.clone(), span);
+        let (fill, array) = self.bounded_builder_loop(
+            out_elem_ty.as_ref().clone(),
+            builder,
+            idx_local,
+            int_lit(0, span),
+            count,
+            Vec::new(),
+            body,
+            span,
+        );
+        let builder_id = fill[0].0.id;
+        bindings.extend(fill);
+        Some((
+            TypedExpr {
+                kind: TypedExprKind::Block {
+                    bindings,
+                    result: Box::new(array),
+                },
+                ty: expr.ty.clone(),
+                span,
+            },
+            builder_id,
+        ))
+    }
+
+    /// Replaces the reads of a view consumer with the producer's elements (PS04). `full_counter`
+    /// is the counter of the enclosing `for c in 0 ..< t.length`.
+    fn rewrite_view_reads(
+        &mut self,
+        expr: &mut TypedExpr,
+        source: &ViewSource<'_>,
+        full_counter: Option<usize>,
+    ) {
+        let replacement = match view_read(expr, source.t_id) {
+            Some(ViewRead::Length) => Some(source.n.clone()),
+            Some(ViewRead::Pick(index)) => {
+                let proven =
+                    full_counter.is_some_and(|c| index_in_full_range(index, c, source.t_id));
+                let mut index = index.clone();
+                replace_length_of(&mut index, source.t_id, source.n);
+                Some(self.view_pick(source, index, proven, expr.span))
+            }
+            Some(ViewRead::Copy(slice)) => {
+                let TypedExprKind::Slice { start, end, .. } = &slice.kind else {
+                    unreachable!("`view_read` returns a slice")
+                };
+                let mut bounds = [start, end].map(|bound| bound.as_deref().cloned());
+                for bound in bounds.iter_mut().flatten() {
+                    replace_length_of(bound, source.t_id, source.n);
+                }
+                let [start, end] = bounds;
+                Some(self.view_copy(source, start, end, slice.span, expr.span))
+            }
+            None => None,
+        };
+        if let Some(replacement) = replacement {
+            *expr = replacement;
+            return;
+        }
+        if let TypedExprKind::ForRange(fr) = &mut expr.kind {
+            let full = (!fr.descending
+                && fr.exclusive
+                && !fr.start_open
+                && is_int_lit(&fr.start, 0)
+                && is_int_lit(&fr.step, 1)
+                && is_length_of(&fr.finish, source.t_id))
+            .then_some(fr.local.id);
+            self.rewrite_view_reads(&mut fr.start, source, full_counter);
+            self.rewrite_view_reads(&mut fr.step, source, full_counter);
+            self.rewrite_view_reads(&mut fr.finish, source, full_counter);
+            self.rewrite_view_reads(&mut fr.body, source, full);
+            return;
+        }
+        let _ = expr.try_for_each_child_mut(&mut |child| {
+            self.rewrite_view_reads(child, source, full_counter);
+            Ok(())
+        });
+    }
+
+    /// `t[index]` on a view: the producer element at `index`, after the bounds check of the read
+    /// unless the index is `proven` in `0 ..< n`.
+    fn view_pick(
+        &mut self,
+        source: &ViewSource<'_>,
+        index: TypedExpr,
+        proven: bool,
+        span: Span,
+    ) -> TypedExpr {
+        let at = self.fresh_local("$fuse_at", Type::I64, false, index.span);
+        let at_ref = local_at(&at, index.span);
+        let elem = self.producer_elem_at(source.idx_local, source.elem_body, &at_ref);
+        let value = if proven {
+            elem
+        } else {
+            let in_bounds = and_expr(
+                compare_expr(BinaryOp::LessEqual, int_lit(0, span), at_ref.clone()),
+                compare_expr(BinaryOp::Less, at_ref.clone(), source.n.clone()),
+            );
+            TypedExpr {
+                kind: TypedExprKind::If {
+                    condition: Box::new(in_bounds),
+                    then_branch: Box::new(elem),
+                    else_branch: Box::new(out_of_bounds_read(source.elem_ty, at_ref, span)),
+                },
+                ty: source.elem_ty.clone(),
+                span,
+            }
+        };
+        TypedExpr {
+            kind: TypedExprKind::Block {
+                bindings: vec![(at, index)],
+                result: Box::new(value),
+            },
+            ty: source.elem_ty.clone(),
+            span,
+        }
+    }
+
+    /// `deref (ref t[start ..< end])` on a view: a bounded builder over the producer elements of
+    /// the range, after the bounds check `start <= end <= n` of the slice.
+    fn view_copy(
+        &mut self,
+        source: &ViewSource<'_>,
+        start: Option<TypedExpr>,
+        end: Option<TypedExpr>,
+        slice_span: Span,
+        span: Span,
+    ) -> TypedExpr {
+        let checked = start.is_some() || end.is_some();
+        let from = self.fresh_local("$fuse_from", Type::I64, false, slice_span);
+        let to = self.fresh_local("$fuse_to", Type::I64, false, slice_span);
+        let from_ref = local_at(&from, slice_span);
+        let to_ref = local_at(&to, slice_span);
+        let mut bindings = vec![
+            (from, start.unwrap_or_else(|| int_lit(0, slice_span))),
+            (to, end.unwrap_or_else(|| source.n.clone())),
+        ];
+        if checked {
+            let in_bounds = and_expr(
+                compare_expr(
+                    BinaryOp::LessEqual,
+                    int_lit(0, slice_span),
+                    from_ref.clone(),
+                ),
+                and_expr(
+                    compare_expr(BinaryOp::LessEqual, from_ref.clone(), to_ref.clone()),
+                    compare_expr(BinaryOp::LessEqual, to_ref.clone(), source.n.clone()),
+                ),
+            );
+            let unused = self.fresh_local("$fuse_oob", source.elem_ty.clone(), false, slice_span);
+            let failed = TypedExpr {
+                kind: TypedExprKind::Block {
+                    bindings: vec![(
+                        unused,
+                        out_of_bounds_read(source.elem_ty, int_lit(0, slice_span), slice_span),
+                    )],
+                    result: Box::new(unit_at(slice_span)),
+                },
+                ty: Type::Unit,
+                span: slice_span,
+            };
+            let check = TypedExpr {
+                kind: TypedExprKind::If {
+                    condition: Box::new(in_bounds),
+                    then_branch: Box::new(unit_at(slice_span)),
+                    else_branch: Box::new(failed),
+                },
+                ty: Type::Unit,
+                span: slice_span,
+            };
+            let step = self.fresh_local("$fuse_chk", Type::Unit, false, slice_span);
+            bindings.push((step, check));
+        }
+        let count = TypedExpr {
+            kind: TypedExprKind::Binary(
+                BinaryOp::Subtract,
+                Box::new(to_ref.clone()),
+                Box::new(from_ref.clone()),
+            ),
+            ty: Type::I64,
+            span,
+        };
+        let counter = self.fresh_local(&source.idx_local.name, Type::I64, false, span);
+        let elem = self.producer_elem_at(
+            source.idx_local,
+            source.elem_body,
+            &local_at(&counter, span),
+        );
+        let (fill, array) = self.bounded_builder_loop(
+            source.elem_ty.clone(),
+            make_vec_with_cap(source.elem_ty.clone(), count, span),
+            counter,
+            from_ref,
+            to_ref,
+            Vec::new(),
+            elem,
+            span,
+        );
+        bindings.extend(fill);
+        TypedExpr {
+            kind: TypedExprKind::Block {
+                bindings,
+                result: Box::new(array),
+            },
+            ty: Type::Array(Box::new(source.elem_ty.clone())),
+            span,
+        }
+    }
+}
+
+/// The instantiated body of a consumer call (`FusionCtx::expand_consumer_call`).
+struct ExpandedCall {
+    arg_bindings: Vec<Binding>,
+    body: TypedExpr,
+    /// The fresh id of each immutable parameter, the index of its argument, and the borrow that
+    /// `push_param_binding` made of it.
+    param_aliases: Vec<(usize, usize, Option<TypedExpr>)>,
+}
+
+/// The producer elements that a residual loop evaluates: `elem_body` at each index after
+/// `counter` and before `finish`.
+struct Residual<'a> {
+    idx_local: &'a Local,
+    elem_body: &'a TypedExpr,
+    counter: usize,
+    finish: &'a TypedExpr,
+    span: Span,
+}
+
+/// The producer of a view: element `idx_local` of `0 ..< n` is `elem_body`.
+struct ViewSource<'a> {
+    t_id: usize,
+    n: &'a TypedExpr,
+    idx_local: &'a Local,
+    elem_body: &'a TypedExpr,
+    elem_ty: &'a Type,
+}
+
+/// How a view consumer reads the producer local `t` (PS04).
+enum ViewRead<'e> {
+    /// `t.length`.
+    Length,
+    /// `t[index]`, with the index.
+    Pick(&'e TypedExpr),
+    /// `deref (ref t[start ..< end])`: a copy of a range, with the slice.
+    Copy(&'e TypedExpr),
+}
+
+fn view_read(expr: &TypedExpr, t_id: usize) -> Option<ViewRead<'_>> {
+    match &expr.kind {
+        TypedExprKind::Length(base) if is_local_ref(base, t_id) => Some(ViewRead::Length),
+        TypedExprKind::Index(base, index) if is_local_ref(base, t_id) => {
+            Some(ViewRead::Pick(index))
+        }
+        TypedExprKind::Dereference(slice) => match &slice.kind {
+            TypedExprKind::Slice { value, .. } if is_local_ref(value, t_id) => {
+                Some(ViewRead::Copy(slice))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Where an expression of a view consumer runs relative to its loops.
+#[derive(Clone, Copy)]
+enum ViewPos {
+    Once,
+    /// In the body of one `for` over a range, with the id of its counter.
+    Counted(usize),
+    Repeated,
+}
+
+/// Decides whether a consumer reads `t` only by position, and each element at most once per read
+/// site: a read in a loop must index by the counter of the single enclosing range loop, at a
+/// distance that the loop does not change, so a view never computes an element more often than the comprehension did.
+struct ViewScan<'a> {
+    t_id: usize,
+    elem_ty: &'a Type,
+    /// The reads of elements.
+    sites: usize,
+    /// The reads among `sites` that cover a range of elements: a read in a loop, a copy.
+    ranges: usize,
+    in_loop: bool,
+    /// The locals that an iteration of the enclosing range loop declares or changes.
+    varying: BTreeSet<usize>,
+}
+
+impl ViewScan<'_> {
+    fn accepts(&mut self, expr: &TypedExpr, pos: ViewPos) -> bool {
+        let t_id = self.t_id;
+        // A bound or index that counts from the end needs the length of a real array.
+        let plain = |bound: &TypedExpr| {
+            bound.ty == Type::I64
+                && !matches!(bound.kind, TypedExprKind::FromEnd { .. })
+                && mentions_only_length(bound, t_id)
+        };
+        match view_read(expr, t_id) {
+            Some(ViewRead::Length) => return true,
+            Some(ViewRead::Pick(index)) => {
+                if expr.ty != *self.elem_ty || !plain(index) {
+                    return false;
+                }
+                match pos {
+                    ViewPos::Once => {}
+                    ViewPos::Counted(counter)
+                        if moves_with_counter(index, counter, &self.varying) =>
+                    {
+                        self.in_loop = true;
+                        self.ranges += 1;
+                    }
+                    ViewPos::Counted(_) | ViewPos::Repeated => return false,
+                }
+                self.sites += 1;
+                return true;
+            }
+            Some(ViewRead::Copy(slice)) => {
+                let TypedExprKind::Slice { start, end, .. } = &slice.kind else {
+                    unreachable!("`view_read` returns a slice")
+                };
+                let copies_elements =
+                    matches!(&expr.ty, Type::Array(elem) if elem.as_ref() == self.elem_ty);
+                if !copies_elements
+                    || !matches!(pos, ViewPos::Once)
+                    || !start.iter().chain(end).all(|bound| plain(bound))
+                {
+                    return false;
+                }
+                self.sites += 1;
+                self.ranges += 1;
+                return true;
+            }
+            None => {}
+        }
+        match &expr.kind {
+            TypedExprKind::Local(id) => *id != t_id,
+            // A reference to an element would outlive the value that a view computes for it.
+            TypedExprKind::Borrow(inner, _)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::ReferenceOperand(inner)
+                if lends_place_of(inner, t_id) =>
+            {
+                false
+            }
+            TypedExprKind::Assign(place, value) => {
+                !expr_mentions_local(place, t_id) && self.accepts(value, pos)
+            }
+            TypedExprKind::Closure(_, captures) => {
+                !captures.iter().any(|c| expr_mentions_local(c, t_id))
+            }
+            TypedExprKind::Lambda(lambda) => {
+                !lambda.captures.iter().any(|c| c.id == t_id)
+                    && !expr_mentions_local(&lambda.body, t_id)
+            }
+            TypedExprKind::ForRange(fr) => {
+                let body_pos = match pos {
+                    ViewPos::Once => {
+                        self.varying = collect_mutated(&fr.body);
+                        collect_inner_decls(expr, &mut self.varying);
+                        ViewPos::Counted(fr.local.id)
+                    }
+                    ViewPos::Counted(_) | ViewPos::Repeated => ViewPos::Repeated,
+                };
+                self.accepts(&fr.start, pos)
+                    && self.accepts(&fr.step, pos)
+                    && self.accepts(&fr.finish, pos)
+                    && self.accepts(&fr.body, body_pos)
+            }
+            TypedExprKind::ForEach(fe) => {
+                self.accepts(&fe.source, pos) && self.accepts(&fe.body, ViewPos::Repeated)
+            }
+            TypedExprKind::While { condition, body } => {
+                self.accepts(condition, ViewPos::Repeated) && self.accepts(body, ViewPos::Repeated)
+            }
+            _ => expr
+                .children()
+                .into_iter()
+                .all(|child| self.accepts(child, pos)),
+        }
+    }
+}
+
+/// Whether the place `place` is `t` or lies in `t`, through any shared reference to it.
+fn lends_place_of(mut place: &TypedExpr, t_id: usize) -> bool {
+    loop {
+        match &place.kind {
+            TypedExprKind::Local(id) => return *id == t_id,
+            TypedExprKind::Field(inner, _)
+            | TypedExprKind::Index(inner, _)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::ReferenceOperand(inner) => place = inner,
+            _ => return false,
+        }
+    }
+}
+
+/// Whether `index` is `counter` plus or minus terms that every iteration computes the same value
+/// for, so that each iteration reads another element.
+fn moves_with_counter(index: &TypedExpr, counter: usize, varying: &BTreeSet<usize>) -> bool {
+    match &index.kind {
+        TypedExprKind::Local(id) => *id == counter,
+        TypedExprKind::Binary(BinaryOp::Add | BinaryOp::Subtract, left, right) => {
+            (moves_with_counter(left, counter, varying) && is_loop_invariant(right, varying))
+                || (is_loop_invariant(left, varying) && moves_with_counter(right, counter, varying))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `expr` has the same value in every iteration of a loop that declares or changes the
+/// locals `varying`: arithmetic on literals, lengths and other locals. A call may return another
+/// value each time, and a mutable reference may lead to a value that a callee changes.
+fn is_loop_invariant(expr: &TypedExpr, varying: &BTreeSet<usize>) -> bool {
+    match &expr.kind {
+        TypedExprKind::Int(_) => true,
+        TypedExprKind::Local(id) => {
+            !varying.contains(id) && !matches!(expr.ty, Type::Reference(_, true))
+        }
+        TypedExprKind::Length(inner)
+        | TypedExprKind::Field(inner, _)
+        | TypedExprKind::Dereference(inner)
+        | TypedExprKind::Borrow(inner, false)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::ReferenceOperand(inner)
+        | TypedExprKind::Unary(_, inner) => is_loop_invariant(inner, varying),
+        TypedExprKind::Binary(_, left, right) => {
+            is_loop_invariant(left, varying) && is_loop_invariant(right, varying)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `index` is `counter` or `t.length - 1 - counter`: in `0 ..< t.length` for a `counter`
+/// in that range.
+fn index_in_full_range(index: &TypedExpr, counter: usize, t_id: usize) -> bool {
+    let is_counter = |e: &TypedExpr| matches!(e.kind, TypedExprKind::Local(id) if id == counter);
+    if is_counter(index) {
+        return true;
+    }
+    matches!(
+        &index.kind,
+        TypedExprKind::Binary(BinaryOp::Subtract, last, right)
+            if is_counter(right)
+                && matches!(
+                    &last.kind,
+                    TypedExprKind::Binary(BinaryOp::Subtract, length, one)
+                        if is_length_of(length, t_id) && is_int_lit(one, 1)
+                )
+    )
+}
+
+/// Replaces `let s = ref t[a ..< b]` and a directly following statement `deref s`, the only use
+/// of `s`, with `deref (ref t[a ..< b])`.
+fn forward_slice_alias(bindings: &mut Vec<Binding>, result: &mut TypedExpr, t_id: usize) {
+    let mut at = 0;
+    while at < bindings.len() {
+        let (alias, init) = &bindings[at];
+        let alias_id = alias.id;
+        let next = match bindings.get(at + 1) {
+            Some((_, next)) => next,
+            None => &*result,
+        };
+        // The count of the uses reads every later statement, so it is the last condition.
+        let forwards = !alias.mutable
+            && matches!(&init.kind, TypedExprKind::Slice { value, .. } if is_local_ref(value, t_id))
+            && matches!(
+                &next.kind,
+                TypedExprKind::Dereference(inner)
+                    if matches!(inner.kind, TypedExprKind::Local(id) if id == alias_id)
+            )
+            && bindings[at + 1..]
+                .iter()
+                .map(|(_, e)| count_mentions(e, alias_id))
+                .sum::<usize>()
+                + count_mentions(result, alias_id)
+                == 1;
+        if !forwards {
+            at += 1;
+            continue;
+        }
+        let (_, slice) = bindings.remove(at);
+        let next = match bindings.get_mut(at) {
+            Some((_, next)) => next,
+            None => &mut *result,
+        };
+        if let TypedExprKind::Dereference(inner) = &mut next.kind {
+            **inner = slice;
+        }
+    }
+}
+
+fn local_at(local: &Local, span: Span) -> TypedExpr {
+    TypedExpr {
+        kind: TypedExprKind::Local(local.id),
+        ty: local.ty.clone(),
+        span,
+    }
+}
+
+fn unit_at(span: Span) -> TypedExpr {
+    TypedExpr {
+        kind: TypedExprKind::Unit,
+        ty: Type::Unit,
+        span,
+    }
+}
+
+fn compare_expr(op: BinaryOp, left: TypedExpr, right: TypedExpr) -> TypedExpr {
+    let span = left.span;
+    TypedExpr {
+        kind: TypedExprKind::Binary(op, Box::new(left), Box::new(right)),
+        ty: Type::Bool,
+        span,
+    }
+}
+
+fn and_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
+    compare_expr(BinaryOp::And, left, right)
+}
+
+/// A read that fails the bounds check of an array at `span`: element `index` of an empty array,
+/// which owns no storage. It reports the trap of the read or slice that a view replaced.
+fn out_of_bounds_read(elem_ty: &Type, index: TypedExpr, span: Span) -> TypedExpr {
+    let empty = TypedExpr {
+        kind: TypedExprKind::Array(Vec::new()),
+        ty: Type::Array(Box::new(elem_ty.clone())),
+        span,
+    };
+    TypedExpr {
+        kind: TypedExprKind::Index(Box::new(empty), Box::new(index)),
+        ty: elem_ty.clone(),
+        span,
     }
 }
 
@@ -3710,6 +4831,23 @@ enum Producer {
 }
 
 impl Producer {
+    /// Puts `bindings`, which run before the producer, in front of its prefix.
+    fn prepend_prefix(&mut self, mut bindings: Vec<(Local, TypedExpr)>, drop: DropTiming) {
+        let (Producer::Builder {
+            prefix_bindings,
+            delayed_drop,
+            ..
+        }
+        | Producer::Comprehension {
+            prefix_bindings,
+            delayed_drop,
+            ..
+        }) = self;
+        bindings.append(prefix_bindings);
+        *prefix_bindings = bindings;
+        *delayed_drop = (*delayed_drop).max(drop);
+    }
+
     fn delayed_drop(&self) -> DropTiming {
         match self {
             Producer::Builder { delayed_drop, .. }
@@ -3901,6 +5039,17 @@ enum Consumer {
         uses_index: bool,
         span: Span,
     },
+    /// PS04: statements that read the comprehension `t` only by position (`t.length`, `t[i]`,
+    /// `deref (ref t[a ..< b])`). They stay in place and evaluate the elements they read.
+    View {
+        region: TypedExpr,
+        /// `region` without the pushes of the builders that normalization synthesized, for E3-E6.
+        checked: TypedExpr,
+        /// The counts of `ViewScan`.
+        sites: usize,
+        ranges: usize,
+        in_loop: bool,
+    },
 }
 
 impl Consumer {
@@ -3908,6 +5057,7 @@ impl Consumer {
         match self {
             Consumer::ForEach { body, .. } | Consumer::ForRange { body, .. } => body,
             Consumer::NewArray { elem_body, .. } => elem_body,
+            Consumer::View { checked, .. } => checked,
         }
     }
 
@@ -5103,28 +6253,33 @@ fn assigns_any(expr: &TypedExpr, reads: &BTreeSet<usize>) -> bool {
 }
 
 fn expr_has_outer_break_or_return(expr: &TypedExpr, in_nested_loop: bool) -> bool {
+    outer_exits(expr, in_nested_loop) > 0
+}
+
+/// The number of `return` expressions and of `break` expressions of the enclosing loop in `expr`:
+/// the edges on which a loop body `expr` leaves its loop early.
+fn outer_exits(expr: &TypedExpr, in_nested_loop: bool) -> usize {
     match &expr.kind {
-        TypedExprKind::Return(_) => true,
-        TypedExprKind::Break => !in_nested_loop,
+        TypedExprKind::Return(value) => 1 + outer_exits(value, in_nested_loop),
+        TypedExprKind::Break => usize::from(!in_nested_loop),
         TypedExprKind::ForEach(fe) => {
-            expr_has_outer_break_or_return(&fe.source, in_nested_loop)
-                || expr_has_outer_break_or_return(&fe.body, true)
+            outer_exits(&fe.source, in_nested_loop) + outer_exits(&fe.body, true)
         }
         TypedExprKind::ForRange(fr) => {
-            expr_has_outer_break_or_return(&fr.start, in_nested_loop)
-                || expr_has_outer_break_or_return(&fr.finish, in_nested_loop)
-                || expr_has_outer_break_or_return(&fr.step, in_nested_loop)
-                || expr_has_outer_break_or_return(&fr.body, true)
+            outer_exits(&fr.start, in_nested_loop)
+                + outer_exits(&fr.finish, in_nested_loop)
+                + outer_exits(&fr.step, in_nested_loop)
+                + outer_exits(&fr.body, true)
         }
         TypedExprKind::While { condition, body } => {
-            expr_has_outer_break_or_return(condition, in_nested_loop)
-                || expr_has_outer_break_or_return(body, true)
+            outer_exits(condition, in_nested_loop) + outer_exits(body, true)
         }
-        TypedExprKind::Lambda(_) => false,
+        TypedExprKind::Lambda(_) => 0,
         _ => expr
             .children()
             .into_iter()
-            .any(|c| expr_has_outer_break_or_return(c, in_nested_loop)),
+            .map(|c| outer_exits(c, in_nested_loop))
+            .sum(),
     }
 }
 
@@ -5176,6 +6331,22 @@ fn body_blocks_expansion(expr: &TypedExpr) -> bool {
 
 fn count_nodes(expr: &TypedExpr) -> usize {
     1 + expr.children().into_iter().map(count_nodes).sum::<usize>()
+}
+
+/// Whether a producer element is cheap enough to compute twice (PS04): at most
+/// `DUPLICATE_BODY_NODES` nodes of straight-line code, without a loop or a call, whose cost the
+/// node count does not bound.
+fn is_cheap_element(elem_body: &TypedExpr) -> bool {
+    fn straight_line(expr: &TypedExpr) -> bool {
+        !matches!(
+            expr.kind,
+            TypedExprKind::Call(..)
+                | TypedExprKind::ForEach(_)
+                | TypedExprKind::ForRange(_)
+                | TypedExprKind::While { .. }
+        ) && expr.children().into_iter().all(straight_line)
+    }
+    count_nodes(elem_body) <= DUPLICATE_BODY_NODES && straight_line(elem_body)
 }
 
 fn int_lit(val: u128, span: Span) -> TypedExpr {

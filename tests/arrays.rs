@@ -1033,15 +1033,24 @@ test "3. standalone Array.map* scalar and owned string" =
     Test.equal (ref str_stats.allocs) (ref str_stats.frees)
     Test.equal (ref 76i64) (ref str_len)
 
-test "trapping folder g is NOT fused and still allocates intermediate array" =
+test "a trapping folder fuses over a silent map and keeps the array of a trapping map" =
     let xs_ok = new [i64](10, \i -> i + 1)
+    // A silent map has no trap that the folder could overtake (PS04).
     let s0 = Alloc.snapshot ()
     let mapped_ok = Array.map_owned (\x -> x * 2) (ref xs_ok)
     let div_sum = Array.fold_owned (\acc x -> acc + 1000 / x) 0i64 (ref mapped_ok)
     let used_ok = Alloc.since s0
-    Test.equal (ref 1i64) (ref used_ok.allocs)
-    Test.equal (ref 80i64) (ref used_ok.bytes)
+    Test.equal (ref 0i64) (ref used_ok.allocs)
+    Test.equal (ref 0i64) (ref used_ok.bytes)
     Test.equal (ref 1462i64) (ref div_sum)
+    // 2000 / x = [2000, 1000, 666, 500, 400, 333, 285, 250, 222, 200], and 1000 / v sums to 25.
+    let s1 = Alloc.snapshot ()
+    let mapped_trap = Array.map_owned (\x -> 2000 / x) (ref xs_ok)
+    let trap_sum = Array.fold_owned (\acc x -> acc + 1000 / x) 0i64 (ref mapped_trap)
+    let used_trap = Alloc.since s1
+    Test.equal (ref 1i64) (ref used_trap.allocs)
+    Test.equal (ref 80i64) (ref used_trap.bytes)
+    Test.equal (ref 25i64) (ref trap_sum)
 "#;
     let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
     for wasm in [false, true] {
@@ -1562,13 +1571,17 @@ test "2. map->map->fold has zero intermediate allocations on both native and was
 
 test "3. non-fused chains preserve results and allocate expected intermediates" =
     let xs = new [i64](10, \i -> i + 1)
-    // Trapping predicate: filter cannot fuse with preceding map (D4 keeps map unfused)
+    // Trapping predicate: filter cannot fuse with a preceding map that traps (D4 keeps map unfused)
     let s1 = Alloc.snapshot ()
-    let r_trap_pred = (ref xs) |> Array.map (\x -> x * 2) |> Array.filter (\x -> 100 / x > 5) |> Array.fold (\a x -> a + x) 0i64
+    let r_trap_pred = (ref xs) |> Array.map (\x -> 100 / x) |> Array.filter (\x -> 100 / x > 5) |> Array.fold (\a x -> a + x) 0i64
     let u1 = Alloc.since s1
     Test.is_true (u1.allocs >= 1)
+    // mapped = [100,50,33,25,20,16,14,12,11,10], 100/x > 5 keeps x <= 16 -> [16,14,12,11,10], sum = 63
+    Test.equal (ref 63i64) (ref r_trap_pred)
+    // A silent map has no trap that the predicate could overtake, so the map fuses (PS04)
+    let r_silent_map = (ref xs) |> Array.map (\x -> x * 2) |> Array.filter (\x -> 100 / x > 5) |> Array.fold (\a x -> a + x) 0i64
     // mapped = [2,4,6,8,10,12,14,16,18,20], 100/x > 5 keeps x <= 16 -> [2,4,6,8,10,12,14,16], sum = 72
-    Test.equal (ref 72i64) (ref r_trap_pred)
+    Test.equal (ref 72i64) (ref r_silent_map)
 
     // Dropping intermediate element (string) does not fuse with following map
     let s2 = Alloc.snapshot ()
@@ -1785,6 +1798,14 @@ test "native filter chains allocate zero times and D4 partial fusion allocates o
     Test.equal (ref 1i64) (ref u1.allocs)
     Test.equal (ref 1024i64) (ref u1.bytes)
     Test.equal (ref 8320i64) (ref r_partial)
+
+    // A trapping predicate fuses with a silent map, which has no trap to overtake (PS04).
+    // mapped = 2, 4 .. 256, and 1000 / x > 5 keeps x <= 166: 2 + 4 + .. + 166 = 6972.
+    let s2 = Alloc.snapshot ()
+    let r_trap_pred = (ref xs) |> Array.map (\x -> x * 2) |> Array.filter (\x -> 1000 / x > 5) |> Array.fold (\a x -> a + x) 0i64
+    let u2 = Alloc.since s2
+    Test.equal (ref 0i64) (ref u2.allocs)
+    Test.equal (ref 6972i64) (ref r_trap_pred)
     let _keep = xs.length
 "#;
     let native_alloc_mod = tsuzuri::analyze_current(native_alloc_source)

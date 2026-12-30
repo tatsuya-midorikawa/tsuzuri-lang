@@ -5498,6 +5498,12 @@ pub(crate) const FUSION_FORBIDDEN_FOLD: EffectSet =
         Effect::Diverge,
     ]));
 
+/// `FUSION_FORBIDDEN_FOLD` without `Trap` (PS04). It bounds a producer whose element expression a
+/// residual loop evaluates again in index order, which repeats its traps and nothing else, and the
+/// consumer of a silent producer, which has no producer trap to overtake.
+pub(crate) const FUSION_FORBIDDEN_RESIDUAL: EffectSet =
+    EffectSet::PURE_FORBIDDEN.union(EffectSet::of(&[Effect::Alloc, Effect::Diverge]));
+
 #[derive(Clone, Debug)]
 pub(crate) struct FusionEffects {
     summaries: Vec<Summary>,

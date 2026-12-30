@@ -196,13 +196,13 @@ def try_exactly_one :: Copy<'a> => ref [|'a|] -> Maybe<'a> = \values -> if value
 // ---- Slicing and filtering ----
 
 /// The first `count` elements; `count` is in `0 .. values.length`. The walk stops after `count` elements, however long
-/// `values` is.
+/// `values` is. The bounded builder ends with `Vec.to_array`; the effect analysis takes `Vec.__into_array` to trap.
 private def prefix :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \count values ->
     let mut taken = Vec.with_cap (if count > 0 then count else 0)
     let mut index = 0
     for value in values do
         if index == count then break
-        Vec.push_mut value taken
+        Vec.__push_within value taken
         index = index + 1
     Array.to_list (Vec.to_array taken)
 

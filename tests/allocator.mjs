@@ -392,6 +392,8 @@ int main(void) {
 
   // PR13: zero-initialized (`Array.zero_create` / `new [T](n, \_ -> 0)`) and uniform-byte arrays
   // across counting (native & WASM), small, and host allocators, including `-0.0` and `n <= 0`.
+  // An array that is only read by position is not allocated at -O3 (PS04), so each array is
+  // written once: the value that the element already holds, at an element that is not read.
   const zeroDir = join(work, "zero_init");
   mkdirSync(zeroDir);
   writeFileSync(join(zeroDir, "Zero.tz"), `
@@ -399,18 +401,25 @@ record Pair { a: i32u, b: i32u } deriving (Default)
 
 export def check_zero :: i64 -> i64
 fn check_zero n =
-    let b: [ubyte] = Array.zero_create n
-    let p: [Pair] = Array.zero_create n
-    let ff = new [ubyte](n, \\_ -> 0xFFubyte)
-    let tr = new [bool](n, \\_ -> true)
-    let nz = new [f64](4, \\_ -> -0.0)
+    let mut b: [ubyte] = Array.zero_create n
+    let mut p: [Pair] = Array.zero_create n
+    let mut ff = new [ubyte](n, \\_ -> 0xFFubyte)
+    let mut tr = new [bool](n, \\_ -> true)
+    let mut nz = new [f64](4, \\_ -> -0.0)
+    nz[3] = -0.0
     let neg_inf = if (1.0 / nz[0]) < 0.0 then 1 else 0
     if n == 0 then b.length + p.length + ff.length + tr.length + neg_inf
-    else (b[0] as i64) + (b[n - 1] as i64) + (p[n - 1].a as i64) + (ff[0] as i64) + (ff[n - 1] as i64) + (if tr[n - 1] then 1 else 0) + neg_inf
+    else
+        b[n / 2] = 0 as ubyte
+        p[n / 2] = Pair { a: 0, b: 0 }
+        ff[n / 2] = 0xFFubyte
+        tr[n / 2] = true
+        (b[0] as i64) + (b[n - 1] as i64) + (p[n - 1].a as i64) + (ff[0] as i64) + (ff[n - 1] as i64) + (if tr[n - 1] then 1 else 0) + neg_inf
 
 export def neg_len :: i64 -> i64
 fn neg_len n =
-    let xs: [ubyte] = Array.zero_create n
+    let mut xs: [ubyte] = Array.zero_create n
+    if n > 0 then xs[0] = 0 as ubyte
     xs.length
 `);
   const zeroSrc = join(zeroDir, "Zero.tz");
