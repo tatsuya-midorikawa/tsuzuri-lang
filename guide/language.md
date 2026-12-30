@@ -1,9 +1,9 @@
 # Tsuzuri guide: language
 
 ## Modules, namespaces, packages
-- One file = one uppercase module (`point.tz` is E1011): `.tz` code, `.tt` classes, `.tc` one builder. All files under root load; root `Main.tz` is entry.
+- One file = one uppercase module (`point.tz` is E1011): `.tz` code, `.tt` classes, `.tc` 1 builder. All files under root load; root `Main.tz` is entry.
 - Namespace: first-line `namespace A::B`, else package namespace + dirs. `::` joins namespaces/modules, `.` members (`Geometry::Shape.area`); `using Geometry` gives `Shape.area`. `union Shape` in `Shape.tz` gives `Shape.Rect`.
-- Decls are public; `private` is module-local; `export` is for C/WASM hosts. Std names (`Array`, `IO`...) cannot name a root file.
+- Decls are public (`private` module-local, `export` C/WASM). Std names (`Array`, `IO`...) cannot name root files.
 - `Tsuzuri.toml`: `[package]` (`name`, `version`, `namespace`); `[dependencies]` (`path`, `git`+`rev`, or `version`); `tsuzuri fetch .` writes `Tsuzuri.lock`. Call deps by namespace.
 ```tsuzuri project=geo file=Geometry/Shape.tz
 union Shape =
@@ -28,18 +28,18 @@ def main :: unit -> i32 = \() ->
 
 ## Declarations
 - `record Point { x: i64, y: i64 }`: build `Point { x: 1, y: 2 }`, read `p.x`, update `{ p with y = 5 }`. Generic: `record Pair<'a, 'b> { first: 'a, second: 'b }`.
-- `union Color = | Red | Rgb of i64 * i64 * i64`: one payload per case (a tuple for several); unions may be recursive.
-- `type Id = i64` is a transparent alias. `const LIMIT: i64 = 100` (`UPPER_SNAKE_CASE`) is compile-time.
-- `deriving (Eq, Ord, Display, Hash, Default)` follows a record or union; `Ord` needs `Eq`.
-- `Maybe<'a>` (`Some x`/`None`), `Result<'a, 'e>` (`Ok x`/`Error e`), subject last: `Maybe.map f m`, `Maybe.bind f m`, `Maybe.or d m`, `Result.map_err f r`. `Maybe.get` traps on `None`.
+- `union Color = | Red | Rgb of i64 * i64 * i64`: 1 payload/case (tuple for several); recursive ok.
+- `type Id = i64` is an alias. `const LIMIT: i64 = 100` (`UPPER_SNAKE_CASE`) is compile-time.
+- `deriving (Eq, Ord, Display, Hash, Default)` on record/union; `Ord` needs `Eq`.
+- `Maybe<'a>` (`Some x`/`None`), `Result<'a, 'e>` (`Ok x`/`Error e`), subject last (`Maybe.map f m`, `Maybe.bind f m`, `Maybe.or d m`, `Result.map_err f r`; `Maybe.get` traps on `None`).
 - `let (a, b) = (1, 2)` takes a tuple apart; `let { first = a, second = b } = pair` takes a record apart.
 
 ## Control flow and patterns
 - `if c then a elif d then b else e` is an expression. Conditions are `bool` only.
-- `match v with | p when c -> e | _ -> d` must be exhaustive (E1021). Patterns: literals, `_`, tuples, records `{ x = a }`, cases, lists `[|a|]` and `h :: t`, arrays `[a, b]`, `p | q`, `p as all`.
-- Guard clauses right after `->` match the arguments; `where` holds shared values.
-- `for x in xs do` walks arrays, lists, `Vec`, strings, ranges, `Seq`; `a..b` / `a..=b` include `b`, `a..<b` excludes `b`, `<..` / `<..<` exclude `a`. `while c do`, `break`, `continue`.
-- `def rec f` recurses (mutual: `and`). Self tail calls loop (including forwarded `ref`/`ref mut`/fn values or resliced `ref q[a..b]`); `mut` ref params do not.
+- `match v with | p when c -> e | _ -> d` is exhaustive (E1021): literals, `_`, tuples, `{ x = a }`, cases, `[|a|]`/`h :: t`, `[a, b]`, `p | q`, `p as all`.
+- Guards after `->` match args; `where` binds shared values.
+- `for x in xs do` walks arrays/lists/`Vec`/strings/ranges/`Seq`; `a..b`/`a..=b` incl `b`, `a..<b` excl `b`, `<..`/`<..<` excl `a`. `while c do`, `break`, `continue`.
+- `def rec f` recurses (mutual: `and`). Self tail calls loop (incl. forwarded `ref`/`ref mut`/fn or `ref q[a..b]`); `mut` params do not.
 ```tsuzuri run=Point%20%7B%20x%3A%201%2C%20y%3A%205%20%7D%20true%20big
 record Point { x: i64, y: i64 } deriving (Eq, Ord, Display)
 
@@ -58,11 +58,11 @@ def main :: unit -> i32 = \() ->
 ```
 
 ## Generics and type classes
-- `'a` is a type variable. A local `let` function is not generic: use a `def`.
-- Constraints: `def add :: Add<'a> => own 'a -> own 'a -> 'a = \x y -> x + y`; several: `(Add<'a>, Copy<'a>) =>`. A call without the instance is E1005.
+- `'a` is a type var; local `let` fns are not generic (use `def`).
+- Constraints: `def add :: Add<'a> => own 'a -> own 'a -> 'a = \x y -> x + y` (`(Add<'a>, Copy<'a>) =>` for several; missing instance: E1005).
 - A bare `'a` parameter borrows; write `own 'a` to consume or return it.
-- Built-in classes: `Add Sub Mul Div Rem Neg Pow`, `Eq Ord`, `Display` (`str x`), `Hash`, `Default`, `Parse` (`let n: Maybe<i64> = Parse.parse (ref "42")`), `Drop`; markers `Copy Send Sync`.
-- A class goes in a `.tt` file, instances in `.tz`; call a method via its module: `Shapes.Shape.area x`. `instance Add<P> { fn add a b = ... }` gives `+`; `instance Eq<'a> => Eq<Box<'a>>` is conditional. One instance per class and type.
+- Built-in classes: `Add Sub Mul Div Rem Neg Pow`, `Eq Ord`, `Display` (`str x`), `Hash`, `Default`, `Parse` (`let n: Maybe<i64> = Parse.parse "42"`), `Drop`; markers `Copy Send Sync`.
+- Classes live in `.tt`, instances in `.tz` (`Shapes.Shape.area x`). `instance Add<P> { fn add a b = ... }` gives `+`; `instance Eq<'a> => Eq<Box<'a>>` is conditional; 1 instance per class+type.
 - `dyn C` holds any value with a `C` instance (`Dyn.of v`).
 ```tsuzuri project=classes file=Shapes.tt
 class Shape<'a> {
@@ -90,16 +90,16 @@ def main :: unit -> i32 = \() ->
 ```
 
 ## Computation expressions and effects
-- Failures are values; traps (`assert`, bounds, `/ 0`) abort. `@checked` raises `OverflowException`, caught locally by `try @checked x + 1 with | e -> e`.
+- Failures are values; traps (`assert`, bounds, `/ 0`) abort. `@checked` raises `OverflowException`, caught by `try @checked x + 1 with | e -> e`.
 - Effect tiers (`pure <: normal <: io`): `pure def` forbids side effects; `io def` (`IO.puts`, `File`/`Dir`/`Env`/`Process`/`Time`/`Net.*`) runs I/O directly without `IO<T>` thunks (callable from `io def`, `main`, `tzroutine`, `IO { }`, `test`/`bench`, `Drop`, else E1029); `io (A -> B)` weakens one way.
 - `IO<T>` defers I/O as a value (`IO { ... }` builds one; `do! a` / `let! x = a` runs it in `main`, `io def`, or `IO { ... }`).
 - In a `Maybe`/`Result` body or block, `let! x = m` unwraps (short-circuiting on `None`/`Error`) and `return v` wraps.
 - `return e` leaves the fn or lambda early; in a builder block it ends the block. `and!` runs left-to-right; `match! m with` unwraps then matches. `.tc` files define custom builders.
 
 ## Concurrency and parallelism
-- `tzroutine { ... }` spawns a goroutine and returns `()`; `main`, exports, tests and benches wait for theirs.
-- It captures owned or Copy `Send` values (a reference or `Rc` is E1013); share with `Arc.share`, mutate through `Atomic` or `Mutex`.
-- Use `WaitGroup`, `Channel` and `select`, `Job` (`spawn`, `wait`), `ErrGroup` (first error); `Routine.scope (ref s) n f` returns `n` results.
+- `tzroutine { ... }` spawns a routine and returns `()`; `main`/exports/tests/benches wait for theirs.
+- Captures owned/Copy `Send` values (`ref`/`Rc` is E1013); share via `Arc.share`, mutate via `Atomic`/`Mutex`.
+- Use `WaitGroup`, `Channel` and `select`, `Job` (`spawn`, `wait`), `ErrGroup` (first error); `Routine.scope s n f` returns `n` results.
 - `Parallel.init`/`map`/`reduce`/`sum` split arrays into fixed chunks; pass all arguments.
 - `task { }`, `Task`, `Async` and `Net.*_async` were removed (E1040).
 ```tsuzuri run=7%20is%20odd
@@ -120,17 +120,18 @@ def main :: unit -> i32 = \() ->
 ```
 
 ## Strings, characters, numbers
-- `string` is UTF-16: `s.length` and `s[i]` (`i16u`) count units. `u8"..."` is `utf8string` (bytes). `char` (`'a'`) is a UTF-16 unit, `utf8char` a scalar. Copy with `strdup s`.
-- `$"x = {x}, {f:.2}, {n:>4}"` interpolates (`{{` is a brace). `str v` uses `Display`.
-- Omit suffixes when context fixes type (`const XS: [i16u] = [3, 4]`, else `i32`/`f64`); else short suffixes: `10y` (`i8`/`sbyte`), `10uy` (`i8u`/`byte`/`ubyte`), `3us`, `5il`, `1.5f`, `1200m`, `5n` (`bigint`), `0.1r`/`0.1qr`, `12.50fx`/`qfx` (`0..=18`/`38`); `tsuzuri fmt` normalizes.
-- `as` converts numbers: narrowing wraps, float to int truncates/saturates (NaN -> 0). For `char` use `Char.to_u16`.
+- `string` is UTF-16 (`s.length`, `s[i]: i16u`); `u8"..."` is `utf8string` (bytes); `char` (`'a'`) UTF-16 unit, `utf8char` scalar. Copy: `strdup s`.
+- `$"x = {x}, {f:.2}, {n:>4}"` interpolates (`{{` is `{`). `str v` uses `Display`.
+- Omit suffixes when context fixes type (`const XS: [i16u] = [3, 4]`, else `i32`/`f64`); else canonical lowercase short suffixes (`y uy s us i u il ul q uq`, `n` `bigint`, `hf f lf qf`, `hm m qm`, `r qr`, `fx`/`qfx` e.g. `10uy`, `12.50fx`, `1200fx2`). Never use full type-name/alias suffixes (`10i8u`, `10ubyte`, `5i64`, `1200d64`), to be removed.
+- `as` casts numbers: narrowing wraps, float->int truncates/saturates (NaN->0). `char`: `Char.to_u16`.
 
 ## Style
-- 4 spaces, <=3 indent levels (flatten with `let!`/helpers), align `match`/`|`, 1 stmt/line, 80 cols (100 for types), never split display/error strings.
-- Use `def f :: T = \x ->` + indented blocks, `UPPER_SNAKE_CASE` `const`, short `snake_case` names (don't repeat module name), ~48-line fns, `///` what/why comments, no redundant aliases/`@inline`.
+- 4 spaces, <=3 indent levels (flatten with `let!`/`return`/helpers), align `match`/`|`, 1 stmt/line, 80 cols (100 for types), never split display/error strings.
+- `def f :: T = \x ->` + blocks, `UPPER_SNAKE_CASE` `const`, C-style short `snake_case` names (no `Module.fn` repeat), ~48-line fns, `///` what/why comments, no trivial aliases/>3-line `@inline`.
+- Functional idioms: `pure def` + immutable `let` first, ADTs + exhaustive `match`, `Maybe`/`Result` + `let!`, `|>`/`>>` (subject last), linear `fold`/`Seq`/`Vec` (no `O(n^2)` loop `Array.append`), omit call-site `ref`/`ref mut` unless required (slices/views).
 
 ## Std map
-Call std functions qualified, subject last: `Map.insert k v m`. Signatures: `tsuzuri guide std Array`.
+Qualified, subject last (`Map.insert k v m`). Signatures: `tsuzuri guide std Array`.
 - `Array` (`[T]`), `List` (`[|T|]`): `init`, `map`, `filter`, `fold`, `sum`, `sort`, `rev`. `Vec`: `push_owned`, `add`, `pop`, `to_array`.
 - `String`, `Utf8String`: `split`, `join`, `find`, `replace`, `sub`, `trim`. `Char`, `Unicode`.
 - `Maybe`, `Result`, `Seq` (lazy). `Map`, `Set` (ordered), `HashMap`, `HashSet`: `insert`, `get`, `has` or `contains`, `remove`, `iter`.

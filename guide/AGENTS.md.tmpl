@@ -1,42 +1,43 @@
 # AGENTS.md
 
 This is the Tsuzuri project `{{name}}` (namespace `{{namespace}}`, compiler {{version}}).
-Tsuzuri is not in your training data. Do not guess its syntax or its standard library: read the guide, check your code, and trust the diagnostics.
+Tsuzuri is not in your training data. Never guess syntax or std APIs: read the guide, check code, trust diagnostics.
 
 ## Start here
-1. Run `tsuzuri guide` and read all of it (about 6 KB). It matches the installed compiler, and every example in it was checked.
-2. For more: `tsuzuri guide --level 1`, or one chapter with `tsuzuri guide --topic NAME` (`tsuzuri guide --list` shows the names).
+1. Run `tsuzuri guide` and read it (~6 KB, verified against this compiler).
+2. More: `tsuzuri guide --level 1` or `--topic NAME` (`tsuzuri guide --list`).
 3. Read `Main.tz` and the module you are about to change.
 
 ## Commands (run in the project root)
-- `tsuzuri check . --json` type-checks (JSON diagnostics on stderr). Run after every edit.
+- `tsuzuri check . --json` type-checks (JSON on stderr). Run after every edit.
 - `tsuzuri test .` runs every `test "name" = ...`; `tsuzuri test --affected` runs impacted tests.
 - `tsuzuri run .` builds and runs `main`; `tsuzuri fmt .` formats (`--check` verifies).
 - `tsuzuri explain CODE` explains a code/kind; `tsuzuri fix .` applies safe fixes (`--dry-run` previews).
 - `tsuzuri kg brief|show|search|calls`, `tsuzuri find "TYPE"`, or `tsuzuri mcp` (auto-registered in VS Code) query the knowledge graph.
 
 ## Rules
-- Make the smallest change that does the task. Match the names and style around it.
-- Style: 4-space indent, <=3 nesting levels (flatten with `?` or helper functions), align `match`/`|`, 1 statement per line, 80-col lines (100 for type signatures), never split display/error string literals.
-- Use standard `def name :: Type = \args ->` + indented blocks, `if`/`elif`/`else`, 1 blank line between functions, short functions (~48 lines, 5-10 locals), top `///` what/why comments, no wrapper `type` aliases or unjustified `@inline`.
-- Naming: `UPPER_SNAKE_CASE` for `const`, concise `snake_case` locals and C-style non-descriptive function names, and never repeat the module name in `Module.fn`.
-- Numeric literals: omit suffixes when the expected type is already fixed (`const XS: [i16u] = [3, 4]`, `let p: d64 = 1200`); otherwise use lowercase short suffixes (`10y` for `i8`/`sbyte`, `10uy` for `i8u`/`byte`/`ubyte`, `3us`, `5il`, `1.5f`, `1200m`, `5n`, `0.1r`, `12.50fx`).
-- Fix the first diagnostic first, then check again; the later ones are often consequences.
+- Make the smallest change for the task, matching surrounding names and style.
+- Style: 4-space indent, <=3 nesting levels (flatten with `let!`/`return`/helpers), align `match`/`|`, 1 stmt/line, 80 cols (100 for types), never split display/error string literals.
+- Use `def name :: Type = \args ->` + indented blocks, `if`/`elif`/`else`, 1 blank line between defs, ~48-line fns (5-10 locals), top `///` what/why comments, no wrapper `type` aliases or >3-line `@inline`.
+- Naming: `UPPER_SNAKE_CASE` `const`, concise C-style `snake_case` fn names, never repeat the module name in `Module.fn`.
+- Functional idioms: prefer `pure def`, immutable `let`, ADTs + exhaustive `match`, `Maybe`/`Result` with `let!`, `|>`/`>>` (subject last), and `fold`/`Seq`/`Vec` (avoid `O(n^2)` loop `Array.append`).
+- Numeric literals: omit suffixes when context fixes the type (`const XS: [i16u] = [3, 4]`, `let p: d64 = 1200`); else use canonical lowercase short suffixes (`y uy s us i u il ul q uq n hf f lf qf hm m qm r qr fx qfx`, e.g. `10uy`, `5il`, `1.5f`, `1200m`, `12.50fx`). Never use full type-name/alias suffixes (`10i8u`, `10ubyte`, `5i64`, `1200d64`), which will be removed.
+- Fix the first diagnostic first, then re-check; later ones often cascade.
 - Add a `test` next to every function you add or change.
-- Never hide a diagnostic by deleting tests, loosening types, or copying values (array copy is O(n)). Borrow with `ref` or `ref mut`.
-- Never invent std functions or modules. An unknown name (E1002) means look it up, not guess.
-- Do not edit `Tsuzuri.lock` or `.tsuzuri/` by hand, and do not add a dependency unless asked.
-- Run `tsuzuri fmt .` last, and keep unrelated formatting changes out of the diff.
+- Never hide diagnostics by deleting tests, loosening types, or `O(n)` array copies; declare borrow params (`ref T`/`ref mut T`/`mut T`) and omit call-site `ref`/`ref mut` (`f x`, `bump x`) except where required (`ref xs[a..b]`, `ref t[[...]]`, `let r = ref x`).
+- Never invent std functions or modules; on E1002 look it up.
+- Never hand-edit `Tsuzuri.lock` or `.tsuzuri/`, or add dependencies unasked.
+- Run `tsuzuri fmt .` last; avoid unrelated formatting diffs.
 
 ## Layout
 - `Tsuzuri.toml`: `name`, `version`, `namespace`.
-- `Main.tz`: the entry point, `main :: unit -> i32`. Another file `Name.tz` is module `Name`; call it as `Name.f`.
-- `.tsuzuri/`: build output, ignored by git.
+- `Main.tz`: entry point (`main :: unit -> i32`); `Name.tz` is module `Name` (`Name.f`).
+- `.tsuzuri/`: build output (git-ignored).
 
 ## Frequent mistakes
-- `x += 1` works (`+= -= *= /= %=`), while `**=` is E0002 (`x = x ** 2`). There is no `pair.0`, `else if` on a new line, or early `return`: use `match`, `elif`, `if ... else`.
-- Direct I/O functions (`IO.puts`, `File.*`, `Net.*`) need no `do!`: `IO.puts "hi"` (mark helpers `io def`). `for i in a .. b` includes `b`.
-- A plain parameter borrows to read; `own T` takes ownership and `mut T` borrows to write. A moved value cannot be used again (E1012).
+- `x += 1` works (`+= -= *= /= %=`), while `**=` is E0002 (`x = x ** 2`). No `pair.0` or new-line `else if`: use `match`, `elif`.
+- Direct I/O (`IO.puts`, `File.*`, `Net.*`) needs no `do!`: `IO.puts "hi"` (mark helpers `io def`). `for i in a .. b` includes `b`.
+- Plain params borrow to read; `own T` takes ownership, `mut T` borrows to write. Moved values cannot be reused (E1012).
 
 ## Project notes
 Add project rules below: architecture, naming, what not to touch.

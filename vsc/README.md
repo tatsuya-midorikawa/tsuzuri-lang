@@ -12,7 +12,7 @@
 - **ボタンひとつで実行**: エディタ右上のボタンからビルド、実行、デバッグを開始できます。`tasks.json` や `launch.json` は不要です。
 - **テスト統合**: `test` 宣言が Test Explorer に一覧表示され、全件実行・個別実行・1 件デバッグを切り替えられます。
 - **ソースデバッグ**: ブレークポイント、ステップ実行、Tsuzuri 関数名の呼び出し履歴、専用フォーマッタによる値の表示を利用できます。
-- **AI エージェント連携（MCP・Language Model Tools・CLI 連携）**: 同梱コンパイラの読み取り専用 MCP サーバ（`tsuzuri mcp`）、9 種の VS Code Language Model Tools、および統合ターミナルへの `tsuzuri` CLI パスが自動登録され、常駐ナレッジグラフから型検索・診断・呼び出し元解析・言語ガイドを直接利用できます。外部ターミナルや CLI AI ツールへの一括設定も備えています。
+- **AI エージェント連携（Custom Instructions・MCP・Language Model Tools・CLI 連携）**: Tsuzuri のコーディング規約（Linux kernel coding style ベース）・関数型イディオム・全小文字短縮サフィックス規則をまとめた Custom Instructions、同梱コンパイラの読み取り専用 MCP サーバ（`tsuzuri mcp`）、9 種の VS Code Language Model Tools、および統合ターミナルへの `tsuzuri` CLI パスが自動登録され、常駐ナレッジグラフから型検索・診断・呼び出し元解析・言語ガイドを直接利用できます。外部ターミナルや CLI AI ツールへの一括設定も備えています。
 - **オフライン言語仕様**: 日本語の言語仕様ハンドブックが同梱されています。
 
 ## はじめに
@@ -183,10 +183,11 @@ test "empty order costs nothing" =
 
 `project` でプロジェクトフォルダ、`stopOnEntry` で開始直後の停止も指定できます。
 
-### AI エージェント連携（MCP・Language Model Tools）
+### AI エージェント連携（Custom Instructions・MCP・Language Model Tools）
 
-この拡張機能は、同梱コンパイラの読み取り専用 MCP サーバ（`tsuzuri mcp`）と常駐ナレッジグラフセッションを VS Code へ直接統合します。
+この拡張機能は、Tsuzuri 用の Custom Instructions、同梱コンパイラの読み取り専用 MCP サーバ（`tsuzuri mcp`）、および常駐ナレッジグラフセッションを VS Code へ直接統合します。
 
+- **Custom Instructions の自動登録**: 拡張機能をインストールすると、VS Code Chat / GitHub Copilot 向けの Custom Instructions（`instructions/tsuzuri.instructions.md`、`applyTo: "**/*.tz,**/*.tt,**/*.tc"`）が自動で登録されます。`.tz`・`.tt`・`.tc` ファイルを扱うチャットでは、ワークスペースに設定ファイルを作成しなくても、Linux kernel coding style ベースの記述規約、関数型プログラミングと所有権のイディオム（関数呼び出し時の不要な `ref` / `ref mut` 省略を含む）、および正準の全小文字短縮サフィックス規則（削除予定の完全型名サフィックスの禁止）が自動で適用されます（設定 `tsuzuri.chatInstructions` で無効化できます）。
 - **MCP サーバの自動登録**: Tsuzuri プロジェクトを開くと、VS Code の MCP プロバイダ（`Tsuzuri`）が自動で登録されます。VS Code Chat や GitHub Copilot Agent Mode から追加設定なしで `tsuzuri mcp` の全ツール（`tz_guide`、`tz_check`、`tz_find`、`tz_symbol`、`tz_brief`、`tz_search`、`tz_callers`、`tz_path`、`tz_impact`、`tz_fix_plan`、`tz_diagram`、`tz_explain`）を利用できます。
 - **組み込み Language Model Tools（9 種）**: チャット入力欄で `#` を付けて呼び出せる 9 つの読み取り専用ツールが提供されます。プロジェクトごとに常駐する `tsuzuri mcp` セッションとメモリ共有された標準ライブラリナレッジグラフ・事前索引済み型検索テーブルを再利用するため、ナレッジグラフを事前構築した 30 モジュール構成（Apple Silicon）での 20 種混合クエリ比較では、都度 CLI プロセスを起動する場合（1106 ms）と比べて常駐 MCP セッション（5.7 ms）が 190 倍以上高速に応答します（VS Code の UI・モデル呼び出しのオーバーヘッドは別途かかります）。
 
@@ -238,6 +239,7 @@ test "empty order costs nothing" =
 | --- | --- | --- |
 | `tsuzuri.optimization` | `3` | ビルドと実行の最適化レベル（0〜3）。デバッグは常に 0 |
 | `tsuzuri.denyWarnings` | `false` | 警告があれば検査、ビルド、実行を失敗させる |
+| `tsuzuri.chatInstructions` | `true` | VS Code Chat へ同梱の Tsuzuri 用 Custom Instructions（コーディング規約・関数型イディオム・短縮サフィックス規則）を自動適用する |
 | `tsuzuri.projectPath` | 空 | プロジェクトフォルダ。空なら開いたファイルから最も近い `Main.tz` または `Tsuzuri.toml` を探索し、見つからなければワークスペースフォルダまでで他のプロジェクトを含まない最上位フォルダを使用 |
 | `tsuzuri.compilerPath` | 空 | 開発用。同梱以外のコンパイラを使う場合の絶対パス |
 | `tsuzuri.toolchainPath` | 空 | 開発用。同梱以外のツールチェーンを使う場合の絶対パス |

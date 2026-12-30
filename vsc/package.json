@@ -96,6 +96,14 @@
       "configurationSnippets": [{"label": "Tsuzuri: Debug Project", "body": {"type": "tsuzuri", "request": "launch", "name": "Debug Tsuzuri"}}]
     }],
     "breakpoints": [{"language": "tsuzuri"}],
+    "chatInstructions": [
+      {
+        "name": "TsuzuriCodingGuidelines",
+        "description": "Use these instructions when writing, reviewing, or refactoring Tsuzuri code (.tz, .tt, .tc): Linux kernel coding style, functional programming idioms, and canonical lowercase short literal suffixes.",
+        "path": "./instructions/tsuzuri.instructions.md",
+        "when": "config.tsuzuri.chatInstructions"
+      }
+    ],
     "mcpServerDefinitionProviders": [
       {
         "id": "tsuzuri.mcp",
@@ -270,6 +278,12 @@
         "tsuzuri.projectPath": {"type": "string", "default": "", "scope": "resource", "description": "Project directory relative to the workspace folder. Empty detects the project from Main.tz or Tsuzuri.toml."},
         "tsuzuri.optimization": {"type": "integer", "enum": [0, 1, 2, 3], "default": 3, "scope": "resource", "description": "Optimization for builds and runs. Debug builds always use O0."},
         "tsuzuri.denyWarnings": {"type": "boolean", "default": false, "scope": "resource", "description": "Fail builds and checks on compiler warnings."},
+        "tsuzuri.chatInstructions": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Enable bundled Tsuzuri coding-style, functional-programming, and literal-suffix custom instructions in VS Code Chat."
+        },
         "tsuzuri.toolchainPath": {
           "type": "string",
           "default": "",
