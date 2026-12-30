@@ -4859,6 +4859,33 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     self.finish_borrowed_call(&call);
                     return result;
                 }
+                // PS05: `x |> g a` passes `a` and `x` to a function value `g` that is not known as
+                // `g a x` does. A named function or a call in the place of `g`, which `call` may
+                // resolve, and a partial argument that borrows a temporary keep the old path.
+                if let TypedExprKind::Call(inner, partial) = &callee.kind
+                    && !matches!(
+                        inner.kind,
+                        TypedExprKind::Function(_) | TypedExprKind::Call(..)
+                    )
+                    && !partial
+                        .iter()
+                        .any(|next| matches!(next.kind, TypedExprKind::BorrowOperand(_)))
+                    && self.applies_all(&inner.ty, partial.len() + 1, partial.iter().skip(1))
+                {
+                    let borrowed = self.borrows_callee(inner, partial, 1);
+                    if self.lends_through(inner, partial, borrowed) {
+                        let function = self.expression_mode(inner, !borrowed);
+                        let count = partial.len() + 1;
+                        return self
+                            .apply_all(&function, &inner.ty, borrowed, count, |emitter, index| {
+                                match partial.get(index) {
+                                    Some(next) => (next.ty.clone(), emitter.expression(next)),
+                                    None => (argument.ty.clone(), value.clone()),
+                                }
+                            })
+                            .0;
+                    }
+                }
                 let borrowed = self.borrows_callee(callee, &[], 0);
                 let function = self.expression_mode(callee, !borrowed);
                 self.apply_value(
@@ -7642,6 +7669,113 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         (value, result)
     }
 
+    /// PS05: applies the function value `callee` of type `ty` to `count` arguments, which
+    /// `argument` evaluates one after the other. `ty` takes all of them before its result
+    /// (`takes_all`). A closure that takes exactly these arguments is called once, through the
+    /// entry of its descriptor that takes all of them (`whole_entry`), and builds no closure on
+    /// the way. Any other closure takes each argument as soon as it is evaluated, as `apply_value`
+    /// does: a function that returns a function after an effect runs the effect before the next
+    /// argument is evaluated.
+    fn apply_all(
+        &mut self,
+        callee: &str,
+        ty: &Type,
+        borrowed: bool,
+        count: usize,
+        mut argument: impl FnMut(&mut Self, usize) -> (Type, String),
+    ) -> (String, Type) {
+        let descriptor = self.value(format!("extractvalue %tz.closure {callee}, 0"));
+        let slot = self.value(format!(
+            "getelementptr inbounds %tz.closure.desc, ptr {descriptor}, i32 0, i32 4"
+        ));
+        let taken = self.value(format!("load i32, ptr {slot}"));
+        let whole = self.value(format!("icmp eq i32 {taken}, {count}"));
+        let mut partial = callee.to_owned();
+        let mut partial_ty = ty.clone();
+        let mut passed = String::new();
+        for index in 0..count - 1 {
+            let (argument_ty, value) = argument(self, index);
+            passed.push_str(&format!("{} {value}, ", self.ty(&argument_ty)));
+            let before = self.block.clone();
+            let step = self.label();
+            let next = self.label();
+            self.branch(&whole, &next, &step);
+            self.begin(&step);
+            let (applied, applied_ty) = self.apply_value(
+                &partial,
+                &partial_ty,
+                Some((&argument_ty, &value)),
+                borrowed && index == 0,
+            );
+            let after = self.block.clone();
+            self.jump(&next);
+            self.begin(&next);
+            partial = self.value(format!(
+                "phi %tz.closure [ {partial}, %{before} ], [ {applied}, %{after} ]"
+            ));
+            partial_ty = applied_ty;
+        }
+        let (last_ty, last) = argument(self, count - 1);
+        let result_ty = ty.after_arguments(count);
+        let result = self.ty(&result_ty);
+        let direct = self.label();
+        let step = self.label();
+        let done = self.label();
+        self.branch(&whole, &direct, &step);
+        self.begin(&direct);
+        let entry = self.value(format!(
+            "getelementptr inbounds %tz.closure.desc, ptr {descriptor}, i32 0, i32 3"
+        ));
+        let code = self.value(format!("load ptr, ptr {entry}"));
+        let environment = self.value(format!("extractvalue %tz.closure {callee}, 1"));
+        let at_once = self.value(format!(
+            "call {result} {code}({passed}{} {last}, ptr {environment}, i1 {borrowed})",
+            self.ty(&last_ty)
+        ));
+        let direct_end = self.block.clone();
+        self.jump(&done);
+        self.begin(&step);
+        let (stepwise, _) = self.apply_value(&partial, &partial_ty, Some((&last_ty, &last)), false);
+        let step_end = self.block.clone();
+        self.jump(&done);
+        self.begin(&done);
+        let value = self.value(format!(
+            "phi {result} [ {at_once}, %{direct_end} ], [ {stepwise}, %{step_end} ]"
+        ));
+        (value, result_ty)
+    }
+
+    /// PS05: whether a function value of type `ty` can take `count` arguments in one call: there
+    /// are 2 to 4 of them, and the parameters that `ty` names before its result take them all. A
+    /// type whose result is a function of another purity (`i64 -> pure (i64 -> i64)`) names one
+    /// parameter, and its values return a function after it, so they take one argument at a time.
+    fn takes_all(ty: &Type, count: usize) -> bool {
+        (2..=4).contains(&count)
+            && matches!(ty, Type::Function(parameters, _) if count <= parameters.len())
+    }
+
+    /// PS05: whether a call of a function value of type `ty` that is not known passes its `count`
+    /// arguments through `apply_all`. No jump leaves the arguments `later`, the ones that are
+    /// evaluated after the first, so nothing is to be dropped between two of them.
+    fn applies_all<'e>(
+        &self,
+        ty: &Type,
+        count: usize,
+        mut later: impl Iterator<Item = &'e TypedExpr>,
+    ) -> bool {
+        Self::takes_all(ty, count)
+            && self.try_targets.is_empty()
+            && !later.any(Self::expr_contains_jump)
+    }
+
+    /// PS05: whether the function value in the place `callee` lasts until `apply_all` has evaluated
+    /// every one of `arguments`. A call that passes them at once reads a `borrowed` environment
+    /// after the last of them, where a call that applies them one at a time is done with it after
+    /// the first, so none of them may free the lent value. A value that the call owns always lasts.
+    fn lends_through(&self, callee: &TypedExpr, arguments: &[TypedExpr], borrowed: bool) -> bool {
+        !borrowed || !self.frees_lent(callee, &arguments.iter().collect::<Vec<_>>())
+    }
+
     pub(in crate::llvm) fn comparison_call(
         &mut self,
         callee: &TypedExpr,
@@ -7710,6 +7844,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
         let result = if direct.is_some() {
             self.comparison_values(callee, &values)
+        } else if Self::takes_all(&callee.ty, arguments.len()) {
+            let function = function.as_ref().unwrap().clone();
+            self.apply_all(
+                &function,
+                &callee.ty,
+                borrowed,
+                arguments.len(),
+                |_, index| (arguments[index].ty.clone(), values[index].clone()),
+            )
+            .0
         } else {
             let mut ty = callee.ty.clone();
             for (index, (argument, value)) in arguments.iter().zip(&values).enumerate() {
@@ -8192,6 +8336,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             _ => None,
         };
         let mut borrowed = false;
+        let mut whole = true;
         let (mut value, mut ty, consumed) = if let Some((symbol, signature, function)) = known {
             let temporary_base = self.temporaries.len();
             let count = signature.parameters.len();
@@ -8251,13 +8396,28 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             (value, signature.result, count)
         } else {
             borrowed = self.borrows_callee(callee, arguments, arguments.len().min(1));
+            whole = self.lends_through(callee, arguments, borrowed);
             let value = self.expression_mode(callee, !borrowed);
             if arguments.is_empty() {
                 return self.apply_value(&value, &callee.ty, None, borrowed).0;
             }
             (value, callee.ty.clone(), 0)
         };
-        for argument in &arguments[consumed..] {
+        let rest = &arguments[consumed..];
+        if whole && self.applies_all(&ty, rest.len(), rest.iter().skip(1)) {
+            let (result, result_ty) =
+                self.apply_all(&value, &ty, borrowed, rest.len(), |emitter, index| {
+                    let next = emitter.expression(&rest[index]);
+                    emitter.forget_temporary(&next);
+                    (rest[index].ty.clone(), next)
+                });
+            if !borrowed {
+                self.forget_temporary(&value);
+            }
+            self.remember_temporary(&result_ty, &result, &[]);
+            return result;
+        }
+        for argument in rest {
             let next = self.expression(argument);
             let callee = value.clone();
             (value, ty) = self.apply_value(&value, &ty, Some((&argument.ty, &next)), borrowed);
@@ -8282,24 +8442,35 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             };
             let argument = sat.arguments[slot.param];
             if slot.path.is_empty() {
-                if matches!(argument.kind, TypedExprKind::BorrowOperand(_)) {
-                    continue;
-                }
+                // PS05: a read callback parameter borrows its operand. A temporary closure is then
+                // dropped with the callbacks (`finish_direct_call`), before the other borrowed
+                // operands, so its captures must not run code when they are dropped.
+                let (callback, lent) = match &argument.kind {
+                    TypedExprKind::BorrowOperand(operand)
+                    | TypedExprKind::Borrow(operand, false) => (operand.as_ref(), true),
+                    _ => (argument, false),
+                };
                 let later: Vec<&TypedExpr> = sat.eval_order[step + 1..]
                     .iter()
                     .map(|&later| sat.arguments[later])
                     .collect();
-                if !self.closure_unmutated_by(argument, &later)
-                    || self.frees_closure(argument, &later)
+                if !self.closure_unmutated_by(callback, &later)
+                    || self.frees_closure(callback, &later)
                 {
                     continue;
                 }
                 if let Some(target) = call_specialization::target_with_fields(
-                    argument,
+                    callback,
                     &self.known_closures,
                     &self.known_field_closures,
                     self.module,
                 ) && self.specializations.can_borrow(target, self.module)
+                    && (!lent
+                        || self.is_place(callback)
+                        || !self.module.functions[target.function].signature.parameters
+                            [..target.bound]
+                            .iter()
+                            .any(|ty| ty.drop_runs_code(&self.module.types())))
                 {
                     callbacks.push((slot, target));
                 }
@@ -8440,15 +8611,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let mut rule1_slots = BTreeSet::new();
         let mut any_rule2 = false;
         for (slot, _) in &callbacks {
-            let is_rule1 = self.specializations.keeps_last[id].contains(slot)
-                && !signature.parameters[..slot.param]
-                    .iter()
-                    .any(|ty| ty.drop_runs_code(&types))
-                && !call_specialization::sibling_drop_runs_code(
-                    &signature.parameters[slot.param],
-                    &slot.path,
-                    &types,
-                );
+            // PS05: the caller of a read callback parameter keeps the function value that it lends.
+            let lent = slot.path.is_empty()
+                && matches!(signature.parameters[slot.param], Type::Reference(..));
+            let is_rule1 = lent
+                || (self.specializations.keeps_last[id].contains(slot)
+                    && !signature.parameters[..slot.param]
+                        .iter()
+                        .any(|ty| ty.drop_runs_code(&types))
+                    && !call_specialization::sibling_drop_runs_code(
+                        &signature.parameters[slot.param],
+                        &slot.path,
+                        &types,
+                    ));
             if is_rule1 {
                 rule1_slots.insert(slot.clone());
             } else {
@@ -8668,6 +8843,29 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         owned_temp_vals: &mut Vec<String>,
     ) -> String {
         if let Some((_, target)) = active_paths.iter().find(|(path, _)| path.is_empty()) {
+            // PS05: a read callback parameter takes the address of the function value. A place is
+            // lent where it is; a temporary closure is built in this frame from captures that
+            // stay with the caller (rule 1), and `callback_cleanup` drops them after the call.
+            if let TypedExprKind::BorrowOperand(lent) | TypedExprKind::Borrow(lent, false) =
+                &expression.kind
+            {
+                let closure = self.skip_identity_calls(lent);
+                if self.is_place(closure) {
+                    return match &expression.kind {
+                        TypedExprKind::BorrowOperand(operand) => {
+                            self.operand_borrow(expression, operand, operand_cleanup)
+                        }
+                        _ => self.expression(expression),
+                    };
+                }
+                let mut group = Vec::new();
+                let captures = self.capture_values_borrowing(closure, *target, later, &mut group);
+                if !group.is_empty() {
+                    callback_cleanup.push(group);
+                }
+                let value = self.stack_closure(*target, &captures);
+                return self.spill(&closure.ty, &value);
+            }
             let argument = self.skip_identity_calls(expression);
             let is_rule1 = rule1_paths.contains(full_path);
             if self.is_place(argument) {
@@ -9247,8 +9445,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     /// Whether `expression` (as a callee or callback argument) is the same closure after evaluating
     /// `later`: either nothing in `later` mutates, `expression` is an immutable local function value
-    /// not mentioned in `later`, or `expression` is a non-place temporary whose captures are
-    /// snapshotted into stack storage before `later` runs.
+    /// (or the value behind an immutable local shared reference) not mentioned in `later`, or
+    /// `expression` is a non-place temporary whose captures are snapshotted into stack storage
+    /// before `later` runs.
     fn closure_unmutated_by(&self, expression: &TypedExpr, later: &[&TypedExpr]) -> bool {
         if !later
             .iter()
@@ -9257,12 +9456,25 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             return true;
         }
         let expression = call_specialization::transparent(expression, self.module);
+        let kept_local = |id: &usize| {
+            !self.mutated_locals.contains(id)
+                && !later
+                    .iter()
+                    .any(|argument| call_specialization::mentions_local(argument, *id))
+        };
         match &expression.kind {
             TypedExprKind::Local(id) if matches!(expression.ty, Type::Function(..)) => {
-                !self.mutated_locals.contains(id)
-                    && !later
-                        .iter()
-                        .any(|argument| call_specialization::mentions_local(argument, *id))
+                kept_local(id)
+            }
+            // PS05: the function value of a read callback parameter. Nothing writes through the
+            // shared reference, so it changes only where the local is bound to another reference.
+            // A call whose arguments may write copied the function value before PS05, and it still
+            // does where the program can see the copy (`sees_copy`).
+            TypedExprKind::Dereference(reference)
+                if matches!(reference.ty, Type::Reference(_, false)) =>
+            {
+                matches!(&reference.kind, TypedExprKind::Local(id) if kept_local(id))
+                    && !self.sees_copy(expression)
             }
             TypedExprKind::Closure(..)
             | TypedExprKind::Function(FunctionRef::User(_))
@@ -9273,6 +9485,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             _ => false,
         }
+    }
+
+    /// PS05: whether the program can see that a call works on a copy of the function value
+    /// `expression`: it holds values whose owners and drops it reads (`io_direct::watches`), and the
+    /// environment may hold one. A known closure is asked for its captures, as its entry for all
+    /// arguments is (`environment_seen`); the environment of any other function value may hold
+    /// anything.
+    fn sees_copy(&self, expression: &TypedExpr) -> bool {
+        let watches = !self.globals.consuming_calls;
+        watches
+            && call_specialization::target_with_fields(
+                expression,
+                &self.known_closures,
+                &self.known_field_closures,
+                self.module,
+            )
+            .is_none_or(|target| {
+                let function = &self.module.functions[target.function];
+                environment_seen(self.module, function, target.bound, watches)
+            })
     }
 
     pub(in crate::llvm) fn capture_values(

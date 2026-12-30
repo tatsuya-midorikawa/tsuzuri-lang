@@ -1755,9 +1755,11 @@ test "single-call captured seq alongside Arc and Channel succeeds" =
             !desc_lines.is_empty(),
             "missing seq_state descriptor (wasm={wasm})"
         );
+        // The state takes one argument, so the entry that takes several arguments in one call (PS05)
+        // is the only null slot.
         for line in desc_lines {
             assert!(
-                line.contains("ptr @tz.seq.clone.") && !line.contains("ptr null"),
+                line.contains("ptr @tz.seq.clone.") && line.matches("ptr null").count() == 1,
                 "seq_state descriptor must have non-null clone slot (wasm={wasm}):\n{line}"
             );
         }

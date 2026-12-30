@@ -1476,6 +1476,666 @@ fn run_unknown f xs = my_fold_rec f 0 0 xs
     }
 }
 
+/// PS05: a callback parameter without `own` is a read parameter, a reference to the function value
+/// (in the editions whose parameters borrow, which `analyze_current` selects). A call that passes a
+/// lambda or a known function to it is a direct call of a worker for that callback, as it is for an
+/// `own` parameter: neither the call nor the worker allocates, copies an environment or calls
+/// through a function value. A function value that is not known keeps the function itself.
+#[test]
+fn ps05_read_callback_parameters_use_direct_workers() {
+    let source = r#"
+def rec fold_read :: (i64 -> i64 -> i64) -> own i64 -> own i64 -> ref [i64] -> i64
+fn rec fold_read f acc i xs =
+    if i >= xs.length then acc
+    else fold_read f (f acc xs[i]) (i + 1) xs
+
+def plus :: i64 -> i64 -> i64
+fn plus a b = a + b
+
+export def run_capture :: ref [i64] -> ref [i64] -> i64
+fn run_capture table xs = fold_read (\acc v -> acc + table[v & 63]) 0 0 xs
+
+export def run_named :: ref [i64] -> i64
+fn run_named xs = fold_read plus 0 0 xs
+
+@inline(never)
+def run_unknown :: (i64 -> i64 -> i64) -> ref [i64] -> i64
+fn run_unknown f xs = fold_read f 0 0 xs
+
+export def run_chosen :: ref [i64] -> i64
+fn run_chosen xs =
+    let f = if xs.length > 2 then \acc v -> acc + v else \acc v -> acc - v
+    run_unknown f xs
+"#;
+    let module =
+        tsuzuri::analyze_current(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        let direct = |name: &str| {
+            let function = body(&ir, name);
+            for line in function.lines().filter(|line| line.contains("call ")) {
+                let (_, target) = callee(line)
+                    .split_once('@')
+                    .unwrap_or_else(|| panic!("{name}: indirect call: {line}"));
+                for general in ["tz.alloc", "tz.closure.", "tz.env.", "tz.apply."] {
+                    assert!(!target.starts_with(general), "{name} wasm={wasm}: {line}");
+                }
+            }
+            function
+        };
+        for name in ["run_capture", "run_named"] {
+            let caller = direct(&format!("tz.fn.Main.{name}"));
+            let start = caller
+                .find("@tz.specialized.")
+                .unwrap_or_else(|| panic!("{name} wasm={wasm}: no worker\n{caller}"));
+            let worker = caller[start + 1..].split('(').next().unwrap();
+            let worker = direct(worker);
+            assert!(worker.contains("br label %loop"), "wasm={wasm}\n{worker}");
+            assert!(
+                !caller.contains("@tz.fn.Main.fold_read("),
+                "{name} wasm={wasm}\n{caller}"
+            );
+        }
+        let unknown = body(&ir, "tz.fn.Main.run_unknown");
+        assert!(
+            unknown.contains("@tz.fn.Main.fold_read(") && !unknown.contains("@tz.specialized."),
+            "wasm={wasm}\n{unknown}"
+        );
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+    }
+}
+
+/// PS05: a call that passes 2 to 4 arguments to a function value that is not known reads from the
+/// descriptor how many arguments the value takes in one call (field 4) and, when that is the number
+/// it passes, calls the entry for all of them (field 3). The parameter lends the function value, so
+/// the call tells the entry to keep the environment. A call with 1 or 5 arguments, a call inside
+/// `try` and a call whose later argument may leave the function apply one argument at a time. So
+/// does a call that passes more arguments than the type of the function value names before its
+/// result, which is a function of another purity (`i64 -> pure (i64 -> i64)`): a value of that
+/// type returns a function after its first argument, and the descriptor is not read.
+#[test]
+fn ps05_unknown_function_values_are_asked_for_their_whole_entry() {
+    let source = r#"
+@inline(never)
+def call1 :: (i64 -> i64) -> i64 -> i64
+fn call1 f a = f a
+
+@inline(never)
+def call2 :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64
+fn call2 f a b = f a b
+
+@inline(never)
+def pipe2 :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64
+fn pipe2 f a b = b |> f a
+
+@inline(never)
+def call3 :: (i64 -> i64 -> i64 -> i64) -> i64 -> i64 -> i64 -> i64
+fn call3 f a b c = f a b c
+
+@inline(never)
+def call4 :: (i64 -> i64 -> i64 -> i64 -> i64) -> i64 -> i64
+fn call4 f a = f a 2 3 4
+
+@inline(never)
+def call5 :: (i64 -> i64 -> i64 -> i64 -> i64 -> i64) -> i64 -> i64
+fn call5 f a = f a 2 3 4 5
+
+@inline(never)
+def leaves :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64
+fn leaves f a b = f a (if b > 0 then return 0 else b)
+
+@inline(never)
+def guarded :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64
+fn guarded f a b =
+    let outcome = try f a (@checked (b + 1)) with | e is OverflowException -> e
+    match outcome with
+    | Result.Ok value -> value
+    | Result.Error _ -> 0
+
+@inline(never)
+def staged2 :: (i64 -> pure (i64 -> i64)) -> i64 -> i64 -> i64
+fn staged2 f a b = f a b
+
+@inline(never)
+def staged_pipe :: (i64 -> pure (i64 -> i64)) -> i64 -> i64 -> i64
+fn staged_pipe f a b = b |> f a
+
+@inline(never)
+def staged_lent :: (ref string -> pure (i64 -> i64)) -> ref [string] -> i64 -> i64
+fn staged_lent f names b = f names[0] b
+
+export def run :: i64 -> i64
+fn run n =
+    let f1 = if n > 0 then \x -> x + n else \x -> x
+    let f2 = if n > 0 then \x y -> x + y + n else \x y -> x + y
+    let f3 = if n > 0 then \x y z -> x + y + z + n else \x y z -> x + y + z
+    let f4 = if n > 0 then \x y z w -> x + y + z + w + n else \x y z w -> x + y + z + w
+    let f5 = if n > 0 then \x y z w v -> x + y + z + w + v + n else \x y z w v -> x + y + z + w + v
+    let s2: i64 -> pure (i64 -> i64) = if n > 0 then \x -> \y -> x + y + n else \x -> \y -> x + y
+    let lent: ref string -> pure (i64 -> i64) =
+        if n > 0 then
+            \name ->
+                let length = name.length
+                \y -> length + y + n
+        else
+            \name ->
+                let length = name.length
+                \y -> length + y
+    let names = ["ab"]
+    let staged = staged2 s2 n 1 + staged_pipe s2 n 1 + staged_lent lent (ref names) 1
+    call1 f1 n + call2 f2 n 1 + pipe2 f2 n 1 + call3 f3 n 1 2 + call4 f4 n + call5 f5 n + leaves f2 n 1 + guarded f2 n 1 + staged
+"#;
+    let module =
+        tsuzuri::analyze_current(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        for (name, count) in [
+            ("call1", None),
+            ("call2", Some(2)),
+            ("pipe2", Some(2)),
+            ("call3", Some(3)),
+            ("call4", Some(4)),
+            ("call5", None),
+            ("leaves", None),
+            ("guarded", None),
+            ("staged2", None),
+            ("staged_pipe", None),
+            ("staged_lent", None),
+        ] {
+            let function = body(&ir, &format!("tz.fn.Main.{name}"));
+            let field = |index: usize| {
+                function
+                    .lines()
+                    .filter(|line| {
+                        line.contains(" = getelementptr inbounds %tz.closure.desc, ptr ")
+                            && line.ends_with(&format!(", i32 0, i32 {index}"))
+                    })
+                    .count()
+            };
+            let asked = usize::from(count.is_some());
+            assert_eq!(
+                (field(3), field(4)),
+                (asked, asked),
+                "{name} wasm={wasm}\n{function}"
+            );
+            if let Some(count) = count {
+                assert!(
+                    function.lines().any(|line| line.contains(" = icmp eq i32 ")
+                        && line.ends_with(&format!(", {count}"))),
+                    "{name} wasm={wasm}\n{function}"
+                );
+                // The entry takes every argument, then the environment and whether the caller keeps
+                // it: the call names `i64` once for its result and once for each argument.
+                assert!(
+                    function.lines().any(|line| {
+                        line.contains(" = call i64 %")
+                            && line.matches("i64 ").count() == count + 1
+                            && line.ends_with(", i1 true)")
+                    }),
+                    "{name} wasm={wasm}\n{function}"
+                );
+            }
+        }
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+    }
+}
+
+/// PS05: what the direct workers of read callback parameters and the calls through the whole entry
+/// of a function value compute, allocate and drop, at run time on both targets: the callbacks and
+/// the calls with 2 to 4 arguments allocate nothing, a function that returns a function still runs
+/// its first stage before the next argument is evaluated (also where the type names the stage: a
+/// result that is a function of another purity), arguments are evaluated in order, a
+/// partial application that escapes keeps its captures, and captured owners are dropped once, in
+/// the order of the other operands. The program holds `Arc` values, so a function value whose
+/// environment holds one still takes its arguments one at a time: its body counts the owner that
+/// the function of the first argument copies. For the same reason a call whose argument writes a
+/// variable still works on a copy of such a function value, which its body counts too.
+#[test]
+fn ps05_read_callbacks_and_whole_calls_keep_values_allocations_and_drop_order() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Lock { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Lock> {
+    fn drop lock =
+        let log = Arc.get (ref lock.log)
+        Atomic.store log (Atomic.load log * 10 + lock.id)
+}
+
+def lock :: ref Arc<Atomic<i64>> -> i64 -> Lock = \log id ->
+    Lock { id: id, log: Arc.share log }
+def read_log :: ref Arc<Atomic<i64>> -> i64 = \log -> Atomic.load (Arc.get log)
+def note :: ref Arc<Atomic<i64>> -> i64 -> i64 = \log digit ->
+    let cell = Arc.get log
+    Atomic.store cell (Atomic.load cell * 10 + digit)
+    digit
+
+@inline(never)
+def call2 :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64 = \f a b -> f a b
+@inline(never)
+def call2_own :: own (i64 -> i64 -> i64) -> i64 -> i64 -> i64 = \f a b -> f a b
+@inline(never)
+def call3 :: (i64 -> i64 -> i64 -> i64) -> i64 -> i64 -> i64 -> i64 = \f a b c -> f a b c
+@inline(never)
+def call4 :: (i64 -> i64 -> i64 -> i64 -> i64) -> i64 -> i64 -> i64 -> i64 -> i64 = \f a b c d -> f a b c d
+@inline(never)
+def call5 :: (i64 -> i64 -> i64 -> i64 -> i64 -> i64) -> i64 -> i64 = \f a -> f a 2 3 4 5
+@inline(never)
+def pipe2 :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64 = \f a b -> b |> f a
+@inline(never)
+def keep2 :: (i64 -> i64 -> i64) -> i64 -> (i64 -> i64) = \f a -> f a
+
+@inline(never)
+def staged2 :: (i64 -> pure (i64 -> i64)) -> i64 -> i64 -> i64 = \g a b -> g a b
+@inline(never)
+def staged2_grouped :: (i64 -> pure (i64 -> i64)) -> i64 -> i64 -> i64 = \g a b -> (g a) b
+@inline(never)
+def staged2_pipe :: (i64 -> pure (i64 -> i64)) -> i64 -> i64 -> i64 = \g a b -> b |> g a
+@inline(never)
+def staged2_own :: own (i64 -> pure (i64 -> i64)) -> i64 -> i64 -> i64 = \g a b -> g a b
+@inline(never)
+def staged3 :: (i64 -> pure (i64 -> i64 -> i64)) -> i64 -> i64 -> i64 -> i64 = \g a b c -> g a b c
+@inline(never)
+def staged3_pipe :: (i64 -> pure (i64 -> i64 -> i64)) -> i64 -> i64 -> i64 -> i64 = \g a b c -> c |> g a b
+@inline(never)
+def staged_outer :: (pure (i64 -> (i64 -> i64))) -> i64 -> i64 -> i64 = \g a b -> g a b
+@inline(never)
+def staged_lent :: (ref string -> pure (i64 -> i64)) -> ref [string] -> i64 -> i64 = \g names b -> g names[1] b
+def staged_known :: i64 -> pure (i64 -> pure (i64 -> i64)) = \a -> \b -> \c -> a * 100 + b * 10 + c
+
+def add2 :: i64 -> i64 -> i64 = \a b -> a * 10 + b
+def add3 :: i64 -> i64 -> i64 -> i64 = \a b c -> a * 100 + b * 10 + c
+def add4 :: i64 -> i64 -> i64 -> i64 -> i64 = \a b c d -> a * 1000 + b * 100 + c * 10 + d
+def add5 :: i64 -> i64 -> i64 -> i64 -> i64 -> i64 = \a b c d e -> a * 10000 + b * 1000 + c * 100 + d * 10 + e
+
+def rec loop2 :: (i64 -> i64 -> i64) -> own i64 -> own i64 -> i64 = \f acc i ->
+    if i >= 64 then acc else loop2 f (f acc i) (i + 1)
+
+def rec fold_read :: (i64 -> i64 -> i64) -> own i64 -> own i64 -> ref [i64] -> i64 = \f acc i xs ->
+    if i >= xs.length then acc else fold_read f (f acc xs[i]) (i + 1) xs
+
+@inline(never)
+def apply_read :: (i64 -> i64) -> i64 -> i64 = \f x -> f x
+
+@inline(never)
+def apply_mut :: (i64 -> i64) -> i64 -> i64 = \f x ->
+    let mut seen = x
+    f ({ seen = seen + 1; seen })
+
+@inline(never)
+def twice_own :: own (i64 -> i64) -> i64 -> i64 = \g x -> apply_read g (apply_read g x)
+
+@inline(never)
+def pipe_read :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64 = \f a b -> b |> f a
+
+@inline(never)
+def curried_read :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64 = \f a b -> (f a) b
+
+@inline(never)
+def visit :: (i64 -> i64) -> ref Lock -> i64 = \f other -> f other.id
+
+@inline(never)
+def visit2 :: ref Lock -> (i64 -> i64) -> i64 = \other f -> f other.id
+
+def inc :: i64 -> i64 = \x -> x + 1
+def plus :: i64 -> i64 -> i64 = \a b -> a + b
+
+record Wide { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64 }
+
+@inline(never)
+def mixed :: (f64 -> bool -> i64 -> f64) -> f64 -> bool -> i64 -> f64 = \f a b c -> f a b c
+@inline(never)
+def text2 :: (string -> string -> i64) -> own string -> own string -> i64 = \f a b -> f a b
+@inline(never)
+def text_out :: (i64 -> i64 -> string) -> i64 -> i64 -> string = \f a b -> f a b
+@inline(never)
+def wide2 :: (Wide -> i64 -> i64) -> own Wide -> i64 -> i64 = \f w k -> f w k
+@inline(never)
+def unit2 :: (unit -> i64 -> i64) -> i64 -> i64 = \f a -> f () a
+@inline(never)
+def arr2 :: (ref [i64] -> i64 -> i64) -> ref [i64] -> i64 -> i64 = \f xs k -> f xs k
+
+def rec gcd :: i64 -> i64 -> i64 = \a b -> if b == 0 then a else gcd b (a % b)
+
+
+test "read callbacks are specialized without allocation" =
+    let table = new [i64](64, \i -> i * 3)
+    let xs = [1, 2, 3, 4]
+    let k = xs.length
+    let start = Alloc.snapshot ()
+    let a = fold_read (\acc v -> acc + table[v & 63]) 0 0 (ref xs)
+    let b = fold_read (\acc v -> acc + v * k) 0 0 (ref xs)
+    let c = fold_read (\acc v -> acc + v) 0 0 (ref xs)
+    let d = fold_read plus 0 0 (ref xs)
+    let e = apply_read (plus 1) 2
+    let f = apply_read inc 2
+    let g = twice_own (\x -> x + table[1]) 5
+    let h = pipe_read (\x y -> x * 10 + y + table[1]) 1 2
+    let i = curried_read (\x y -> x * 10 + y + table[1]) 1 2
+    let used = Alloc.since start
+    assert (a == 30)
+    assert (b == 40)
+    assert (c == 10)
+    assert (d == 10)
+    assert (e == 3)
+    assert (f == 3)
+    assert (g == 11)
+    assert (h == 15)
+    assert (i == 15)
+    assert (used.allocs == 0)
+
+test "a local function value is lent where it is" =
+    let table = new [i64](64, \i -> i * 3)
+    let xs = [1, 2, 3, 4]
+    let add = \acc v -> acc + v + table[1]
+    let start = Alloc.snapshot ()
+    let a = fold_read add 0 0 (ref xs)
+    let b = fold_read add 100 0 (ref xs)
+    let used = Alloc.since start
+    assert (a == 22)
+    assert (b == 122)
+    assert (used.allocs == 0)
+
+test "drop order of a lent closure and the other operands" =
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 1)
+    let r = visit (\x -> x + (Arc.get (ref owner)).id) (lock (ref log) 2)
+    assert (r == 3)
+    assert (read_log (ref log) == 12)
+
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 1)
+    let r = visit2 (lock (ref log) 2) (\x -> x + (Arc.get (ref owner)).id)
+    assert (r == 3)
+    assert (read_log (ref log) == 21)
+
+test "a function value takes two to four arguments in one call" =
+    let table = new [i64](64, \i -> i * 3)
+    let k = table.length
+    let pick = k > 0
+    let f2 = if pick then \x y -> x * 10 + y + table[1] else \x y -> x + y
+    let g2 = if pick then \x y -> x * 10 + y + k else \x y -> x + y
+    let n2 = if pick then add2 else \x y -> x + y
+    let f3 = if pick then \x y z -> x * 100 + y * 10 + z + table[1] else \x y z -> x + y + z
+    let p3 = if pick then add3 1 else add3 2
+    let f4 = if pick then \x y z w -> x * 1000 + y * 100 + z * 10 + w + table[1] else \x y z w -> x + y + z + w
+    let p4 = if pick then add4 1 2 else add4 3 4
+    let q4 = if pick then add5 1 2 else add5 3 4
+    let s2 = if pick then \x y -> x + y + table[1] else \x y -> x + y
+    let start = Alloc.snapshot ()
+    let a = call2 f2 1 2
+    let b = call2 g2 1 2
+    let c = call2 n2 1 2
+    let d = call3 f3 1 2 3
+    let e = call2 p3 2 3
+    let f = call4 f4 1 2 3 4
+    let g = call2 p4 3 4
+    let h = call3 q4 3 4 5
+    let i = pipe2 f2 1 2
+    let j = loop2 s2 0 0
+    let used = Alloc.since start
+    assert (a == 15)
+    assert (b == 76)
+    assert (c == 12)
+    assert (d == 126)
+    assert (e == 123)
+    assert (f == 1237)
+    assert (g == 1234)
+    assert (h == 12345)
+    assert (i == 15)
+    assert (j == 2208)
+    assert (used.allocs == 0)
+    assert (call5 add5 1 == 12345)
+
+test "a function that returns a function runs its first stage before the next argument" =
+    let log = Arc.new (Atomic.create 0)
+    let shared = Arc.share (ref log)
+    let staged = \x ->
+        let seen = note (ref shared) x
+        \y -> seen * 10 + y
+    let pick = read_log (ref log) == 0
+    let f = if pick then staged else \x -> \y -> x + y
+    let r = call2 f 1 2
+    assert (r == 12)
+    assert (read_log (ref log) == 1)
+    let s = f 3 (note (ref log) 4)
+    assert (s == 34)
+    assert (read_log (ref log) == 134)
+    let g = keep2 f 5
+    assert (read_log (ref log) == 1345)
+    assert (g 6 + g 7 == 113)
+    assert (read_log (ref log) == 1345)
+
+test "a type whose result is a function of another purity takes one argument at a time" =
+    let log = Arc.new (Atomic.create 0)
+    let shared = Arc.share (ref log)
+    let noted: i64 -> pure (i64 -> i64) = \x ->
+        let seen = note (ref shared) x
+        \y -> seen * 10 + y
+    let pick = read_log (ref log) == 0
+    let g: i64 -> pure (i64 -> i64) = if pick then noted else \x -> \y -> x + y
+    assert (staged2 g 1 2 == 12)
+    assert (staged2_grouped g 3 4 == 34)
+    assert (staged2_pipe g 5 6 == 56)
+    assert (read_log (ref log) == 135)
+    let r = g 7 (note (ref log) 8)
+    assert (r == 78)
+    assert (read_log (ref log) == 13578)
+    let s = note (ref log) 2 |> g 9
+    assert (s == 92)
+    assert (read_log (ref log) == 1357829)
+    assert (staged2_own g 4 1 == 41)
+    assert (read_log (ref log) == 13578294)
+    let three: i64 -> pure (i64 -> i64 -> i64) = if pick then \a -> \b c -> a * 100 + b * 10 + c else \a -> \b c -> a + b + c
+    assert (staged3 three 1 2 3 == 123)
+    assert (staged3_pipe three 4 5 6 == 456)
+    assert (three 7 8 9 == 789)
+    let outer: pure (i64 -> (i64 -> i64)) = if pick then \a -> \b -> a * 10 + b else \a -> \b -> a + b
+    assert (staged_outer outer 7 8 == 78)
+    let names = ["a", "abc"]
+    let lent: ref string -> pure (i64 -> i64) = \name ->
+        let length = name.length
+        \b -> length * 10 + b
+    assert (staged_lent lent (ref names) 2 == 32)
+    assert (staged_known 1 2 3 == 123)
+    let direct: i64 -> pure (i64 -> i64) = \a -> \b -> a * 10 + b
+    assert (staged2 direct 6 7 == 67)
+    assert (direct 8 9 == 89)
+
+test "the arguments of a whole call are evaluated in order" =
+    let log = Arc.new (Atomic.create 0)
+    let pick = read_log (ref log) == 0
+    let f = if pick then \x y z -> x * 100 + y * 10 + z else \x y z -> x + y + z
+    let r = f (note (ref log) 1) (note (ref log) 2) (note (ref log) 3)
+    assert (r == 123)
+    assert (read_log (ref log) == 123)
+
+test "a partial application that escapes keeps its captures" =
+    let table = new [i64](8, \i -> i + 1)
+    let pick = table.length > 0
+    let f = if pick then \x y z -> x * 100 + y * 10 + z + table[0] else \x y z -> x + y + z
+    let g = f 1
+    let h = g 2
+    assert (h 3 == 124)
+    assert (g 4 5 == 146)
+    assert (f 7 8 9 == 790)
+    assert (call2 g 6 7 == 168)
+
+test "a captured owner is dropped once after calls with two arguments" =
+    let log = Arc.new (Atomic.create 0)
+    let r =
+        let held = lock (ref log) 7
+        let owner = Arc.new held
+        let pick = read_log (ref log) == 0
+        let f = if pick then \x y -> x + y + (Arc.get (ref owner)).id else \x y -> x + y
+        let first = call2 f 1 2
+        let second = call2_own f 3 4
+        first * 100 + second
+    assert (r == 1014)
+    assert (read_log (ref log) == 7)
+
+test "an argument that moves the function value does not free it early" =
+    let table = new [i64](8, \i -> i + 1)
+    let pick = table.length > 0
+    let f = if pick then \x y -> x * 10 + y + table[0] else \x y -> x + y
+    let r = f 1 (call2_own f 2 3)
+    assert (r == 35)
+
+test "arguments of other types pass through the whole entry" =
+    let table = new [i64](4, \i -> i + 1)
+    let pick = table.length > 0
+    let m: f64 -> bool -> i64 -> f64 = if pick then \x flag k -> if flag && k + table[0] > 2 then x * 2.0 else x else \x _ _ -> x
+    let t: string -> string -> i64 = if pick then \a b -> a.length * 10 + b.length + table[1] else \_ _ -> 0
+    let o: i64 -> i64 -> string = if pick then \a b -> $"{a}-{b}-{table[2]}" else \_ _ -> ""
+    let w: Wide -> i64 -> i64 = if pick then \v k -> v.a + v.j + k + table[3] else \_ k -> k
+    let u: unit -> i64 -> i64 = if pick then \() k -> k + table[0] else \() k -> k
+    let r: ref [i64] -> i64 -> i64 = if pick then \xs k -> xs[0] + k + table[0] else \_ k -> k
+    let g = if pick then gcd else \a b -> a + b
+    assert (mixed m 1.5 true 2 == 3.0)
+    assert (text2 t "abc" "de" == 34)
+    assert (text_out o 7 8 == "7-8-3")
+    assert (wide2 w (Wide { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10 }) 100 == 115)
+    assert (unit2 u 5 == 6)
+    assert (arr2 r (ref table) 10 == 12)
+    assert (call2 g 12 18 == 6)
+
+test "a body that moves its capture gets a copy for each whole call" =
+    let label = $"a label that is too long for the inline form {1 + 1}"
+    let pick = label.length > 0
+    let f: i64 -> i64 -> string = if pick then \a b -> if a + b > 0 then label else "" else \_ _ -> ""
+    let start = Alloc.snapshot ()
+    let first = text_out f 1 2
+    let second = text_out f 3 4
+    let used = Alloc.since start
+    assert (first == "a label that is too long for the inline form 2")
+    assert (second == "a label that is too long for the inline form 2")
+    assert (used.allocs == 4)
+    assert (used.frees == 2)
+
+test "a function value that holds an Arc copies it for the function of its first argument" =
+    let cell = Arc.new 7
+    let first = Arc.share (ref cell)
+    let second = Arc.share (ref cell)
+    let pick = Arc.strong_count (ref cell) == 3
+    let f1 = if pick then \x -> x * 0 + Arc.strong_count (ref first) else \x -> x
+    let f2 = if pick then \x y -> (x + y) * 0 + Arc.strong_count (ref second) else \x y -> x + y
+    assert (apply_read f1 1 == 3)
+    assert (call2 f2 1 2 == 4)
+    assert (Arc.strong_count (ref cell) == 3)
+
+test "an argument that writes a variable copies a function value that holds an Arc" =
+    let cell = Arc.new 7
+    let first = Arc.share (ref cell)
+    let pick = Arc.strong_count (ref cell) == 2
+    let f = if pick then \x -> x * 0 + Arc.strong_count (ref first) else \x -> x
+    assert (apply_read f 1 == 2)
+    assert (apply_mut f 1 == 3)
+    let second = Arc.share (ref cell)
+    assert (apply_mut (\x -> x * 0 + Arc.strong_count (ref second)) 1 == 4)
+    let table = new [i64](8, \i -> i + 1)
+    let start = Alloc.snapshot ()
+    let plain = apply_mut (\x -> x * 10 + table[1]) 4
+    let used = Alloc.since start
+    assert (plain == 52)
+    assert (used.allocs == 0)
+"#;
+    let module =
+        tsuzuri::analyze_current(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 14, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+/// PS05: a call whose argument writes a variable worked on a copy of the function value before
+/// read callback parameters were references, and a body that counts an `Arc` of its environment
+/// counts that copy. The call leaves the copy out only where the program cannot see it: in a
+/// program without a value whose drop is seen, and, in a program with one, in the worker of a
+/// lambda whose captures are not such values. A function value that is not known and a lambda
+/// that holds an `Arc` keep the copy, and the call that follows consumes it.
+#[test]
+fn ps05_an_argument_that_writes_keeps_the_copy_that_the_program_can_see() {
+    let quiet = r#"
+@inline(never)
+def apply_mut :: (i64 -> i64) -> i64 -> i64
+fn apply_mut f x =
+    let mut seen = x
+    f ({ seen = seen + 1; seen })
+
+export def run :: i64 -> i64
+fn run n =
+    let f = if n > 0 then \x -> x + n else \x -> x
+    apply_mut f n + apply_mut (\x -> x * n) n
+"#;
+    let watching = format!(
+        "{quiet}
+export def held :: i64 -> i64
+fn held n =
+    let cell = Arc.new n
+    let second = Arc.share (ref cell)
+    apply_mut (\\x -> x * 0 + Arc.strong_count (ref second)) n
+"
+    );
+    for (source, watches) in [(quiet, false), (watching.as_str(), true)] {
+        let module = tsuzuri::analyze_current(source)
+            .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            let copies = |function: &str| function.contains("@tz.closure.clone(");
+            let worker = |name: &str| {
+                let caller = body(&ir, &format!("tz.fn.Main.{name}"));
+                let start = caller
+                    .find("@tz.specialized.")
+                    .unwrap_or_else(|| panic!("{name} wasm={wasm}: no worker\n{caller}"));
+                body(&ir, caller[start + 1..].split('(').next().unwrap())
+            };
+            let unknown = body(&ir, "tz.fn.Main.apply_mut");
+            assert_eq!(copies(unknown), watches, "wasm={wasm}\n{unknown}");
+            let kept = if watches { ", i1 false)" } else { ", i1 true)" };
+            assert!(
+                unknown
+                    .lines()
+                    .any(|line| line.contains(" = call i64 %") && line.ends_with(kept)),
+                "watches={watches} wasm={wasm}\n{unknown}"
+            );
+            let plain = worker("run");
+            assert!(
+                !plain.contains("@tz.closure.") && !plain.contains("@tz.alloc"),
+                "watches={watches} wasm={wasm}\n{plain}"
+            );
+            if watches {
+                let counted = worker("held");
+                assert!(copies(counted), "wasm={wasm}\n{counted}");
+            }
+        }
+    }
+}
+
 #[test]
 fn gb01_jump_after_specialized_record_argument_balances_drops_and_allocations() {
     use tsuzuri::driver::{Target, TestOptions, run_tests};

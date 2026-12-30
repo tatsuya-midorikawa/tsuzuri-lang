@@ -81,7 +81,7 @@ try {
     "shape Main.Shaped False ['descriptor', 'environment']",
     "shape Main.Entries False ['code', 'clone', 'drop']",
     "summary <fn 0x0>",
-    "descriptor closure.descriptor ['code', 'clone', 'drop'] 24",
+    "descriptor closure.descriptor ['code', 'clone', 'drop', 'whole', 'taken'] 40",
     "code True",
     'utf8_inline u8"hi"',
     'utf8_empty u8""',

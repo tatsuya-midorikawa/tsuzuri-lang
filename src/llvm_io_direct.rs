@@ -434,7 +434,7 @@ fn watched(ty: &Type, types: &TypeContext<'_>) -> bool {
 
 /// `watched` for a value of type `ty` and what it owns, in a program that has such a value
 /// somewhere: the environment of a function value may hold one.
-fn seen_to_drop(ty: &Type, types: &TypeContext<'_>) -> bool {
+pub(super) fn seen_to_drop(ty: &Type, types: &TypeContext<'_>) -> bool {
     ty.stores_some(types, |part| {
         watched(part, types) || part.runs_on_drop(types)
     })

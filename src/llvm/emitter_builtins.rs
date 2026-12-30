@@ -330,7 +330,7 @@ impl FunctionEmitter<'_, '_> {
             attributes,
         ));
         extra_definitions.push_str(&format!(
-            "{desc_sym} = internal unnamed_addr constant %tz.closure.desc {{ ptr {apply_sym}, ptr {clone_sym}, ptr {drop_sym} }}{section}\n\n"
+            "{desc_sym} = internal unnamed_addr constant %tz.closure.desc {{ ptr {apply_sym}, ptr {clone_sym}, ptr {drop_sym}, ptr null, i32 0 }}{section}\n\n"
         ));
 
         // Allocate state box once and wrap it in `Seq { head: None, step: Some { desc, env } }`.
