@@ -799,3 +799,52 @@ fn e41_guide_explains_io_def_pure_def_and_io_block() {
         );
     }
 }
+
+#[test]
+fn guide_and_agents_cover_fp_call_site_borrow_omission_and_short_suffix_rules() {
+    let values = guide::Values {
+        name: "demo",
+        namespace: "Demo",
+        version: env!("CARGO_PKG_VERSION"),
+    };
+    let agents = guide::agents_md(&values);
+    for needle in [
+        "Functional idioms:",
+        "canonical lowercase short suffixes",
+        "Never use full type-name/alias suffixes",
+        "omit call-site `ref`/`ref mut`",
+    ] {
+        assert!(agents.contains(needle), "AGENTS.md missing `{needle}`");
+    }
+
+    let (status, card, stderr) = tsuzuri(&["guide"]);
+    assert_eq!((status, stderr.as_str()), (0, ""));
+    for needle in [
+        "canonical lowercase short suffixes",
+        "never full type-name suffixes",
+        "Omit call-site `ref`/`ref mut`",
+    ] {
+        assert!(card.contains(needle), "guide/card.md missing `{needle}`");
+    }
+
+    let (status, language, stderr) = tsuzuri(&["guide", "--topic", "language"]);
+    assert_eq!((status, stderr.as_str()), (0, ""));
+    for needle in [
+        "Functional idioms:",
+        "canonical lowercase short suffixes",
+        "Never use full type-name/alias suffixes",
+        "omit call-site `ref`/`ref mut`",
+    ] {
+        assert!(
+            language.contains(needle),
+            "guide/language.md missing `{needle}`"
+        );
+    }
+
+    let (status, ownership, stderr) = tsuzuri(&["guide", "--topic", "ownership"]);
+    assert_eq!((status, stderr.as_str()), (0, ""));
+    assert!(
+        ownership.contains("omit call-site `ref`/`ref mut`"),
+        "guide/ownership.md missing call-site borrow omission rule"
+    );
+}

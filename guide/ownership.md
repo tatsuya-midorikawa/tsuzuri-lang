@@ -12,11 +12,11 @@ No GC: an owned value has one owner, a binding, and is freed when it leaves scop
 - A plain parameter of a heap type (`string`, array, `Vec`, record that needs freeing), a bare `'a` or a function borrows like `ref T`; numbers pass by value.
 - A move in one `if`/`match` branch, or in a loop body of an outer value, makes the next use E1012.
 - `let t = r.title` moves one field; the Copy fields of `r` stay readable. A non-Copy element cannot move out of `xs[i]`: use `ref xs[i]`. `{ r with f = v }` consumes a non-Copy `r`. A lambda that names a non-Copy local moves it in (a later use is E1012); a `ref mut` borrow, an `Atomic` or a `Mutex` cannot be captured (E1005).
-- Fix E1012: borrow (`ref T`), copy (`strdup s`, `Array.copy (ref xs)`), or move last.
+- Fix E1012: borrow (`ref T`), copy (`strdup s`, `Array.copy xs`), or move last.
 
 ## Borrows
 - `ref x` reads; many may coexist. `ref mut x` writes, needs `let mut x` (else E1014), and excludes every other use of `x` until its last use (E1014). `deref r` reads, `deref r = v` writes.
-- Calls borrow for you: `f x` for a `ref T` parameter, or with `let mut x` for `ref mut T`.
+- Calls borrow automatically: omit call-site `ref`/`ref mut` (`f x`, `bump n`, `Array.sort_mut xs`); write `ref`/`ref mut` only where required (subrange slices `ref xs[a..b]`/`ref mut xs[a..b]`, views `ref t[[...]]`, non-Copy `ref xs[i]`, `let r = ref x`).
 - Slices: `ref xs[a..b]` includes `b` (`..<`/`<..`/`<..<` open ends; `xs[^0]` is last) and is `ref [T]`. `ref mut xs[a..b]` (needs `let mut xs`) is `ref mut [T..]`, edited by `Array.write i v`, `Array.swap_in i j`, `Array.sort_mut`, `Array.split_at_mut k`.
 - The subject is lent last: `Array.write 0 (xs[1] * 10) xs` works, `xs |> Array.write 0 (xs[1] * 10)` is E1014. So are moving or reassigning a borrowed owner and writing through `ref T`. A lambda cannot capture `ref mut` (E1005).
 - Non-Copy elements: `Array.mapr (\s -> s.length) names` and `Array.foldr` pass references.
@@ -28,7 +28,7 @@ def main :: unit -> i32 = \() ->
     let mut xs = [5, 3, 9, 1]
     let mut n = total (ref xs[0..<2])
     bump n
-    Array.sort_mut (ref mut xs[0..])
+    Array.sort_mut xs
     Array.write 0 (xs[1] * 10) xs
     IO.puts $"{n} {xs[0]} {total xs}"
     0
@@ -54,9 +54,9 @@ def main :: unit -> i32 = \() ->
 ## Sharing and freeing
 - Drops run at scope end in reverse binding order, and on reassignment; not after a trap (no unwinding).
 - `instance Drop<T> { fn drop v = ... }` adds cleanup to your record or union; `Owned.drop x` drops now.
-- `Rc.share (ref rc)` adds an owner to an `Rc.new v`; `Rc.get (ref rc)` reads the value, which stays immutable unless it is an `Atomic` or `Mutex`. Across tzroutines use `Arc` (`Arc<Mutex<T>>`); `Rc` there is E1013.
+- `Rc.share rc` adds an owner to an `Rc.new v`; `Rc.get rc` reads the value, which stays immutable unless it is an `Atomic` or `Mutex`. Across tzroutines use `Arc` (`Arc<Mutex<T>>`); `Rc` there is E1013.
 - Graphs and cycles: an `Arena<T>` owns the values; Copy `Arena.Handle<T>` values point at them.
 
 ## Performance
-- `tsuzuri check . --warn implicit-copy` flags implicit array and list copies (W1006): borrow, or copy with `Array.copy (ref xs)`.
+- `tsuzuri check . --warn implicit-copy` flags implicit array and list copies (W1006): borrow, or copy with `Array.copy xs`.
 - Rebinding reuses the buffer when the old value is not read again: `xs = Array.update_at i v xs`, `v = Vec.push_owned x v`. `Vec.with_cap n` preallocates.

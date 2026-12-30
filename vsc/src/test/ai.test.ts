@@ -201,6 +201,38 @@ test('VS Code languageModelTools schemas match MCP tools.json constraints', () =
 	}
 });
 
+test('bundled chatInstructions manifest, .vscodeignore, and tsuzuri.instructions.md cover style, FP, borrow, and suffix rules', () => {
+	const extRoot = path.join(__dirname, '..', '..');
+	const pkg = JSON.parse(readFileSync(path.join(extRoot, 'package.json'), 'utf8'));
+	const chatInstructions = pkg.contributes.chatInstructions;
+	assert.ok(Array.isArray(chatInstructions) && chatInstructions.length === 1);
+	const [entry] = chatInstructions;
+	assert.equal(entry.name, 'TsuzuriCodingGuidelines');
+	assert.equal(entry.path, './instructions/tsuzuri.instructions.md');
+	assert.equal(entry.when, 'config.tsuzuri.chatInstructions');
+	const cfgProp = pkg.contributes.configuration.properties['tsuzuri.chatInstructions'];
+	assert.equal(cfgProp?.type, 'boolean');
+	assert.equal(cfgProp?.default, true);
+	const vscodeignore = readFileSync(path.join(extRoot, '.vscodeignore'), 'utf8');
+	assert.match(vscodeignore, /^!instructions\/\*\*$/m);
+	const packageScript = readFileSync(path.join(extRoot, 'scripts', 'package.mjs'), 'utf8');
+	assert.ok(packageScript.includes("'extension/instructions/tsuzuri.instructions.md'"));
+	const instructions = readFileSync(path.join(extRoot, entry.path), 'utf8');
+	assert.ok(!instructions.includes('\r'), 'tsuzuri.instructions.md must use LF line endings');
+	assert.match(instructions, /^---\n[\s\S]*?^applyTo:\s*"\*\*\/\*\.tz,\*\*\/\*\.tt,\*\*\/\*\.tc"$/m);
+	for (const required of [
+		'#tsuzuriGuide',
+		'#tsuzuriCheck',
+		'Linux Kernel Coding Style',
+		'Functional Programming and Ownership Idioms',
+		'Omit call-site `ref` and `ref mut` unless strictly required',
+		'Canonical All-Lowercase Short Suffixes Only',
+		'Never use full type-name or alias suffixes',
+	]) {
+		assert.ok(instructions.includes(required), `tsuzuri.instructions.md missing: ${required}`);
+	}
+});
+
 test('Claude Code, GitHub Copilot CLI, Gemini CLI, and Codex CLI MCP configs merge and remove cleanly', () => {
 	const ai = loadAi({}, {}, {});
 	const cfg = ai.buildGlobalMcpServerConfig('/storage/bin/tsuzuri', '/storage/cache/abc');

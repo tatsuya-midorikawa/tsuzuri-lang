@@ -1,6 +1,6 @@
 # Tsuzuri guide, level 0
 
-Statically typed, ownership-based (no GC), compiled via LLVM to native/WASM. One file = one module: `Main.tz` is entry, `Shapes.tz` is `Shapes` (`Shapes.area`). Keep `tsuzuri new`'s first-line `namespace Name`. All examples and error codes below are checked. More: `tsuzuri guide --list`.
+Statically typed, ownership-based (no GC), functional-first, LLVM to native/WASM. 1 file = 1 module: `Main.tz` entry, `Shapes.tz` -> `Shapes.area`. Keep `tsuzuri new`'s `namespace Name`. All examples/codes checked. More: `tsuzuri guide --list`.
 
 ## Commands
 - `tsuzuri check .` type-checks (`--json`: JSON lines on stderr with `severity`, `code`, `message`, `path`, `span`, `kind`, `help`; exit 1 on error).
@@ -43,12 +43,12 @@ test "area" = assert (area (Circle 2) == 12)
 - `for x in xs do`, `for i in a ..= b do` (includes `b`), `for i in a ..< b do` (excludes `b`), `while c do`, `break`, `continue`.
 - Strings: `a + b`, `$"n = {n}"`, `s.length`, `str 5`. Arrays: `[1, 2]`, `xs[i]`, `xs[^0]` (last), `xs.length`, slice `ref xs[1..3]` (includes 3; `..<`/`<..` open). `let mut v: Vec<i64> = Vec.empty()`, `Vec.push 1 v`.
 - Errors are values: `Maybe<T>` (`Some x`, `None`), `Result<T, E>` (`Ok x`, `Error e`). No `?` and no unwinding: `try ... with` only turns the `OverflowException` of `@checked` arithmetic in the same function into a `Result`.
-- Std names are qualified (`Array.sum xs`, `Int.abs n`, `Math.sqrt x`). A def without parameters is called `f()`.
-- Style: 4 spaces, <=3 indent levels, 80 cols, `def f :: T = \x ->` + indented blocks, `UPPER_SNAKE_CASE` `const`, short names (do not repeat module name).
+- Std names are qualified, subject last (`xs |> Array.map f`, `Int.abs n`). 0-arg defs: `f()`.
+- Style: 4 spaces, <=3 levels, 80 cols, `def f :: T = \x ->` + blocks, `pure def`/immutable `let` first, `UPPER_SNAKE_CASE` `const`, short names (no module repeat).
 
 ## Types and numbers
 - `i8 i16 i32 i64 i128` (`sbyte`=`i8`), unsigned `i8u i16u i32u i64u i128u` (`byte`/`ubyte`=`i8u`, no `u8`), `f32 f64`, `bool char string unit`, `[T]`, `(A * B)`, `Maybe<T>`.
-- Omit suffixes when context fixes type (`const XS: [i16u] = [3, 4]`, else `i32`/`f64`); else short suffixes (`10y` `i8`/`sbyte`, `10uy` `i8u`/`byte`/`ubyte`, `3us`, `5il`, `1.5f`, `1200m`, `5n`, `0.1r`, `12.50fx`; `tsuzuri fmt` normalizes). Cast: `n as f64`. Out-of-range/inexact: E1009.
+- Omit suffixes when context fixes type (`const XS: [i16u] = [3, 4]`, else `i32`/`f64`); else canonical lowercase short suffixes (`10y` `i8`/`sbyte`, `10uy` `i8u`/`byte`/`ubyte`, `3us`, `5il`, `1.5f`, `1200m`, `5n`, `0.1r`, `12.50fx`; never full type-name suffixes like `10i8u`/`5i64`, to be removed). Cast: `n as f64`. Range/inexact: E1009.
 - Integer `+ - *` wrap around. `/` truncates toward zero. `/` or `%` by zero and `MIN / -1` trap. Floats are IEEE 754.
 - `==` on a record or union needs `deriving (Eq)`.
 
@@ -66,9 +66,9 @@ def main :: unit -> i32 = \() ->
     IO.puts n
     0
 ```
-1. A `string`, `Vec`, or record/union holding one has one owner. `let b = a`, passing `a` to an `own T` parameter, or returning it moves it; any later use of `a` is E1012. Numbers, `bool`, `char`, `ref T` and arrays of Copy values are Copy (an array copy is O(n)). Copy a string on purpose with `strdup s`.
+1. A `string`, `Vec`, or record/union holding one has 1 owner. `let b = a`, passing `a` to `own T`, or returning it moves it; later use is E1012. Numbers, `bool`, `char`, `ref T` and Copy arrays are Copy (array copy is O(n)). Copy strings via `strdup s`.
    A plain parameter `T` of a non-Copy type borrows it to read (like `ref T`); `mut T` borrows it to write.
-2. To keep using a value, borrow it: parameter `ref T` reads, `ref mut T` writes. `f x` borrows automatically; `ref x` and `ref mut x` also work. `deref r` reads, `deref r = v` assigns.
+2. To keep using a value, borrow it: param `ref T` reads, `ref mut T`/`mut T` writes. Omit call-site `ref`/`ref mut` (`f x`, `bump n`; write `ref` only where required like `ref xs[a..b]` or `let r = ref x`). `deref r` reads, `deref r = v` assigns.
 3. Assignment and `ref mut` need `let mut` (else E1014). While a `ref mut` lives, any other use of the value is E1014. Many `ref` may coexist.
 4. A reference cannot outlive its owner: returning `ref local` is E1013. Return the owned value.
 5. Values are freed once at scope end. There is no free or delete; sharing is explicit (`Rc`, `Arc`).

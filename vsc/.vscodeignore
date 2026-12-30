@@ -7,6 +7,7 @@
 !media/**
 !syntaxes/**
 !snippets/**
+!instructions/**
 !dist/extension.js
 !resources/**
 !toolchain/**
