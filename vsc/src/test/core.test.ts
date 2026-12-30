@@ -652,6 +652,14 @@ test('stampedFileTime ignores NTFS ChangeTime on Windows while keeping POSIX sta
 		['../.deps/lib', '.deps/nested'],
 	);
 	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\nedition = "2028"\n[dependencies]\nlib = { path = ".scratch/lib" }\n'), []);
+	// PM36: `[stack]` holds `main` (1 MiB to 512 MiB) and `tzroutine` (1 MiB to 1 GiB), each a multiple of 64 KiB.
+	const withStack = (body: string) => manifestPathDependencies(`[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = "../.deps/lib" }\n[stack]\n${body}\n`);
+	for (const body of ['', 'main = "1MiB"', 'main = "512MiB"\ntzroutine = "1GiB"', 'tzroutine = "1048576" # bytes']) {
+		assert.deepEqual(withStack(body), ['../.deps/lib'], body);
+	}
+	for (const body of ['main = "576MiB"', 'main = "1000000"', 'main = "64MB"', 'main = 8388608', 'tzroutine = "960KiB"', 'tzroutine = "2GiB"', 'heap = "8MiB"', 'main = "8MiB"\nmain = "8MiB"', '[stack]']) {
+		assert.deepEqual(withStack(body), [], body);
+	}
 	// Invalid dependency declarations (`typo = true`, invalid `rev`, missing `version`, invalid `subsystem`, rooted paths, unknown sections) are rejected.
 	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = ".scratch/lib", typo = true }\n'), []);
 	assert.deepEqual(manifestPathDependencies('[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = ".scratch/lib" }\ngitdep = { git = "https://example.com/r.git", rev = "abc" }\n'), []);

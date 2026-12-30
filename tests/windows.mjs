@@ -267,6 +267,7 @@ function runGuiStage(compiler, clang, directory) {
     }
 
     // W28 + W07: a locked fiber (`Routine.with_locked_thread`) that overflows its stack reports `trap: stack overflow` via VEH (`0xC00000FD`).
+    // PM36: the fiber of a recursive tzroutine reserves 8 MiB, which 2,000,000 calls exceed with any frame of a non-leaf function.
     const lockedOverflowDir = join(directory, `w28-locked-overflow${optimization}`);
     mkdirSync(lockedOverflowDir, { recursive: true });
     writeFileSync(join(lockedOverflowDir, "Main.tz"), [
@@ -286,7 +287,7 @@ function runGuiStage(compiler, clang, directory) {
       "    let ch: Channel<i64> = Channel.make 1",
       "    let out = Channel.share ch",
       "    tzroutine {",
-      "        let v = Routine.with_locked_thread (\\() -> burn 200000)",
+      "        let v = Routine.with_locked_thread (\\() -> burn 2000000)",
       "        Channel.send out v",
       "    }",
       "    match Channel.recv ch with",

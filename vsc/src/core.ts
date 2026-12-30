@@ -342,7 +342,7 @@ export function affectsRoot(root: string, file: string, platform: string = proce
 }
 
 const validManifestCapabilities = new Set(['env', 'ffi', 'fs', 'gpu', 'net', 'process', 'random', 'stdio', 'time']);
-const validManifestSections = new Set(['package', 'dependencies', 'sources', 'wasm', 'native', 'registry', 'capabilities', 'windows', 'macos']);
+const validManifestSections = new Set(['package', 'dependencies', 'sources', 'wasm', 'stack', 'native', 'registry', 'capabilities', 'windows', 'macos']);
 const validSourcesKeys = new Set(['common', 'excludes', 'macos', 'windows', 'linux', 'unix', 'wasm']);
 const validSourcesTargetKeys = new Set(['macos', 'windows', 'linux', 'unix', 'wasm']);
 
@@ -505,16 +505,20 @@ function parseTrailingDepOptions(cursor: { rest: string }, allowNative: boolean)
 	return true;
 }
 
-function parseWasmSize(text: string): boolean {
+/** The bytes of a manifest size (`"64MiB"`, `"65536"`), or `undefined` when it is no size of 64 bits. */
+function parseManifestSize(text: string): bigint | undefined {
 	const match = /^([0-9]+)(KiB|MiB|GiB)?$/.exec(text);
-	if (!match) { return false; }
-	try {
-		const mult = match[2] === 'KiB' ? 1024n : match[2] === 'MiB' ? 1048576n : match[2] === 'GiB' ? 1073741824n : 1n;
-		const bytes = BigInt(match[1]) * mult;
-		return bytes >= 0n && bytes <= 18446744073709551615n;
-	} catch {
-		return false;
-	}
+	if (!match) { return undefined; }
+	const mult = match[2] === 'KiB' ? 1024n : match[2] === 'MiB' ? 1048576n : match[2] === 'GiB' ? 1073741824n : 1n;
+	const bytes = BigInt(match[1]) * mult;
+	return bytes <= 18446744073709551615n ? bytes : undefined;
+}
+
+/** PM36: a `[stack]` size is a multiple of 64 KiB from 1 MiB to the largest size of its key (`src/driver.rs` `stack_size_error`). */
+function validStackSize(key: string, text: string): boolean {
+	const bytes = parseManifestSize(text);
+	const largest = key === 'main' ? 536870912n : 1073741824n;
+	return bytes !== undefined && bytes % 65536n === 0n && bytes >= 1048576n && bytes <= largest;
 }
 
 function validWindowsVersion(text: string): boolean {
@@ -745,7 +749,11 @@ export function parseManifestDependencies(manifestText: string, platform: string
 			} else if (currentSection === 'wasm') {
 				if (key !== 'max-memory' && key !== 'stack-size') { return empty; }
 				const val = parseManifestString(cursor);
-				if (!val || !parseWasmSize(val) || !finishManifestLine(cursor)) { return empty; }
+				if (!val || parseManifestSize(val) === undefined || !finishManifestLine(cursor)) { return empty; }
+			} else if (currentSection === 'stack') {
+				if (key !== 'main' && key !== 'tzroutine') { return empty; }
+				const val = parseManifestString(cursor);
+				if (!val || !validStackSize(key, val) || !finishManifestLine(cursor)) { return empty; }
 			} else if (currentSection === 'registry') {
 				const val = parseManifestString(cursor);
 				if (!val || !finishManifestLine(cursor)) { return empty; }

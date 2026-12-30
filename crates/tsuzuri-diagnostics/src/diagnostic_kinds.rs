@@ -135,6 +135,7 @@ diagnostic_kinds! {
         (InvalidPackageField, "invalid_package_field", "E0002"),
         (InvalidRegistryDependency, "invalid_registry_dependency", "E0002"),
         (InvalidRegistrySetting, "invalid_registry_setting", "E0002"),
+        (InvalidStackSize, "invalid_stack_size", "E0002"),
         (InvalidWasmSize, "invalid_wasm_size", "E0002"),
         (InvalidWindowsSetting, "invalid_windows_setting", "E0002"),
         (LambdaWithoutParameters, "lambda_without_parameters", "E0002"),

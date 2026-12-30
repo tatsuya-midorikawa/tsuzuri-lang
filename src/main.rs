@@ -67,6 +67,7 @@ Usage:
   tsuzuri [build] source.tz|source.tt|source.tc|directory [options]
   tsuzuri run Main.tz|directory [-O0|-O1|-O2|-O3|-Os|-Oz] [--target native|TRIPLE] [--cpu generic|native]
                     [--profile-generate DIR|--profile-use PATH] [--emit-relocs] [--bolt-use PATH] [--json]
+                    [--stack-size SIZE] [--tzroutine-stack-size SIZE]
   tsuzuri repl [-O0|-O1|-O2|-O3] [--cpu generic|native] [--no-cache] [--timeout SECONDS]
   tsuzuri script [-O0|-O1|-O2|-O3] [--cpu generic|native] [--no-cache] [--json] FILE [arguments...]
   tsuzuri new directory [--namespace NAME] [--no-agent-files]
@@ -265,6 +266,16 @@ Build options:
                             at most 4GiB-64KiB on wasm32 and 16GiB on wasm64)
     --wasm-stack-size SIZE  WASM main stack size (WASM output/test; default 1MiB)
                             Tsuzuri.toml [wasm] max-memory/stack-size set project defaults
+    --stack-size SIZE      Native executable (build or run): the address space reserved for the stack
+                         of the main thread (default 256MiB; a multiple of 64KiB from 1MiB to
+                         512MiB). Memory is used only where the stack is touched. Linux raises the
+                         soft stack limit to SIZE when the program starts, in a program that reports
+                         its stack overflows (one that recurses, holds large locals or spawns)
+    --tzroutine-stack-size SIZE
+                           Native executable (build or run): the stack of a tzroutine that has no
+                         static bound, such as one that recurses (default 8MiB; a multiple of 64KiB
+                         from 1MiB to 1024MiB). Bounded tzroutines keep their 48KiB and 128KiB
+                         stacks. Tsuzuri.toml [stack] main/tzroutine set project defaults
     --emit KIND            exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv,
                          spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py,
                          bindings-cpp, bindings-swift, app, or tzlib
@@ -712,6 +723,8 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     let mut wasm_host = None;
     let mut wasm_max_memory = None;
     let mut wasm_stack_size = None;
+    let mut stack_size = None;
+    let mut tzroutine_stack_size = None;
     let mut no_cache = false;
     let mut no_server = false;
     let mut kg = tsuzuri::kg::settings::KgFlags::default();
@@ -1410,6 +1423,24 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                     )?);
                     continue;
                 }
+                Some(option @ ("--stack-size" | "--tzroutine-stack-size")) => {
+                    let slot = if option == "--stack-size" {
+                        &mut stack_size
+                    } else {
+                        &mut tzroutine_stack_size
+                    };
+                    if slot.is_some() {
+                        return Err(command_line_error(
+                            DiagnosticKind::DuplicateOption,
+                            format!("{option} specified more than once"),
+                        ));
+                    }
+                    *slot = Some(parse_size(
+                        next_value(arguments, &mut position, option)?,
+                        option,
+                    )?);
+                    continue;
+                }
                 Some("--emit") => {
                     if emit.is_some() {
                         return Err(command_line_error(
@@ -1856,6 +1887,14 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             "--emit-relocs is only valid with build or run",
         ));
     }
+    if (stack_size.is_some() || tzroutine_stack_size.is_some())
+        && !matches!(action, Action::Build | Action::Run)
+    {
+        return Err(command_line_error(
+            DiagnosticKind::OptionInvalidForCommand,
+            "--stack-size and --tzroutine-stack-size are only valid with build or run",
+        ));
+    }
     if bolt_use.is_some() && !matches!(action, Action::Build | Action::Run) {
         return Err(command_line_error(
             DiagnosticKind::OptionInvalidForCommand,
@@ -2149,6 +2188,8 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         lto: lto.unwrap_or_default(),
         debug_map,
         emit_relocs,
+        stack_size,
+        tzroutine_stack_size,
     };
     // These checks report `E2000` diagnostics without a position, as the command line does.
     options.validate()?;
@@ -5010,6 +5051,7 @@ fn cli(
     arguments.options = arguments
         .options
         .with_manifest_wasm(project.wasm)
+        .with_manifest_stack(project.stack)
         .with_manifest_macos(&project.macos);
     if windows_apply(arguments.action) {
         arguments.options = arguments.options.with_manifest_windows(&project.windows);
@@ -6388,6 +6430,8 @@ mod tests {
         // These have their own message, which names `--emit exe` or the output they need.
         for extra in [
             &["--emit-relocs"][..],
+            &["--stack-size", "8MiB"],
+            &["--tzroutine-stack-size", "8MiB"],
             &["--debug-map"],
             &["--profile-generate", "profiles"],
             &["--profile-use", "app.profdata"],
@@ -9534,6 +9578,103 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(near_4_gib.options.wasm_max_memory, Some(4294901760));
+    }
+
+    /// PM36: the stack sizes of a native executable.
+    #[test]
+    fn parses_native_stack_sizes() {
+        let sizes = |values: &[&str]| {
+            let options = parse(values).unwrap().options;
+            (options.stack_size, options.tzroutine_stack_size)
+        };
+        assert_eq!(sizes(&["build", "app"]), (None, None));
+        assert_eq!(
+            sizes(&[
+                "build",
+                "app",
+                "--stack-size",
+                "64MiB",
+                "--tzroutine-stack-size",
+                "2097152"
+            ]),
+            (Some(64 << 20), Some(2 << 20))
+        );
+        assert_eq!(
+            sizes(&["run", "app", "--tzroutine-stack-size", "1GiB"]),
+            (None, Some(1 << 30))
+        );
+        assert_eq!(
+            sizes(&["build", "app", "--emit", "exe", "--stack-size", "512MiB"]),
+            (Some(512 << 20), None)
+        );
+        // The other hosts refuse `--emit app` whatever the stack options say.
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                sizes(&["build", "app", "--emit", "app", "--stack-size", "512MiB"]),
+                (Some(512 << 20), None)
+            );
+        }
+        let unused = "--stack-size and --tzroutine-stack-size are only valid with build or run";
+        let output = |option: &str| {
+            format!(
+                "{option} requires a native executable (--emit exe or app); a WASM module takes --wasm-stack-size"
+            )
+        };
+        let main_range = "--stack-size must be a multiple of 64 KiB from 1 MiB to 512 MiB";
+        let tzroutine_range =
+            "--tzroutine-stack-size must be a multiple of 64 KiB from 1 MiB to 1024 MiB";
+        for (values, message) in [
+            (
+                vec!["check", "app", "--stack-size", "8MiB"],
+                unused.to_string(),
+            ),
+            (
+                vec!["test", "app", "--tzroutine-stack-size", "8MiB"],
+                unused.to_string(),
+            ),
+            (
+                vec!["build", "app", "--stack-size"],
+                "--stack-size needs a value".to_string(),
+            ),
+            (
+                vec!["build", "app", "--stack-size", "8MB"],
+                "--stack-size must be a byte count or a number followed by KiB, MiB, or GiB, such as 67108864 or 64MiB".to_string(),
+            ),
+            (
+                vec!["build", "app", "--stack-size", "8MiB", "--stack-size", "8MiB"],
+                "--stack-size specified more than once".to_string(),
+            ),
+            (
+                vec!["run", "app", "--tzroutine-stack-size", "2MiB", "--tzroutine-stack-size", "4MiB"],
+                "--tzroutine-stack-size specified more than once".to_string(),
+            ),
+            (
+                vec!["build", "app", "--stack-size", "1000000"],
+                main_range.to_string(),
+            ),
+            (
+                vec!["build", "app", "--stack-size", "1GiB"],
+                main_range.to_string(),
+            ),
+            (
+                vec!["build", "app", "--tzroutine-stack-size", "512KiB"],
+                tzroutine_range.to_string(),
+            ),
+            (
+                vec!["build", "app", "--tzroutine-stack-size", "2GiB"],
+                tzroutine_range.to_string(),
+            ),
+            (
+                vec!["build", "app", "--target", "wasm32", "--stack-size", "8MiB"],
+                output("--stack-size"),
+            ),
+            (
+                vec!["build", "app", "--emit", "object", "--tzroutine-stack-size", "8MiB"],
+                output("--tzroutine-stack-size"),
+            ),
+        ] {
+            assert_eq!(parse(&values).unwrap_err(), message, "{values:?}");
+        }
     }
 
     #[test]

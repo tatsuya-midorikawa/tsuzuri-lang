@@ -1027,6 +1027,8 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | `-g`, `--debug-info` | デバッグ情報（Unix / WASM は DWARF、Windows MSVC リンカーは CodeView / PDB。Windows の `--backend fast` および wasm32 の `--backend fast` では `E2000`）を付与します。`test` では `--index N -g -o PATH` で 1 件のテストをデバッグ用のランナーとしてビルドします（実行しません）。 |
 | `--wasm-max-memory SIZE` | WASM の最大線形メモリサイズ（既定: 16MiB、例: `256MiB`）。 |
 | `--wasm-stack-size SIZE` | WASM のスタックサイズ（既定: 1MiB、例: `4MiB`）。 |
+| `--stack-size SIZE` | ネイティブ実行ファイル（`build` と `run`）のメインスレッドが予約するスタックのアドレス空間（既定: 256MiB、1MiB〜512MiB の 64KiB の倍数、例: `512MiB`）。物理メモリは使ったページにだけ割り当てられます。Linux では、スタック枯渇を報告するプログラムが起動時にスタックのソフトリミットをこの値まで引き上げます。`Tsuzuri.toml` の `[stack]` の `main` でも設定できます。 |
+| `--tzroutine-stack-size SIZE` | ネイティブ実行ファイル（`build` と `run`）で、静的な上限が求まらない tzroutine（再帰するものなど）のスタックサイズ（既定: 8MiB、1MiB〜1GiB の 64KiB の倍数、例: `16MiB`）。上限が求まる tzroutine の 48KiB・128KiB のスタックは変わりません。`Tsuzuri.toml` の `[stack]` の `tzroutine` でも設定できます。 |
 | `--coverage PATH` | `tsuzuri test` で、成功したテストの行と関数のカバレッジを lcov 形式で `PATH` に書きます（ネイティブだけ）。 |
 | `--samples N` | `tsuzuri bench` の標本数（1〜1000、既定 11）。 |
 | `--allocs` | `tsuzuri bench` の時間測定後、別の counting ランナーで `alloc_calls`・`alloc_bytes` を報告します。指定しない出力は変わりません。 |

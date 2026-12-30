@@ -1506,6 +1506,9 @@ pub struct MachoLinkPlan {
     pub c_compile_flags: Vec<OsString>,
     pub sources: Vec<MachoSourceCompile>,
     pub add_libsystem: bool,
+    /// PM36: the bytes of `-stack_size`. LLD's Mach-O port takes the option and writes no size, so
+    /// the option stays out of `lld_args` and `set_macho_stack_size` writes the linked file.
+    pub stack_size: Option<u64>,
 }
 
 /// GA16: translates a final ARM64 macOS link command into a direct invocation of the bundled
@@ -1642,13 +1645,30 @@ pub fn plan_macho_lld_link(
     let mut saw_libsystem_alias = false;
     let mut has_input = false;
     let mut sources: Vec<MachoSourceCompile> = Vec::new();
+    let mut stack_size = None;
+    let mut stack_size_follows = false;
+    // An argument of `-Wl,` or `-Xlinker`. The operand of `-stack_size` is a hexadecimal number with
+    // an optional `0x`, as Apple's linker reads it.
+    let mut linker_argument = |lld_args: &mut Vec<OsString>, part: OsString| -> Option<()> {
+        if stack_size_follows {
+            let text = part.to_str()?;
+            stack_size =
+                Some(u64::from_str_radix(text.strip_prefix("0x").unwrap_or(text), 16).ok()?);
+            stack_size_follows = false;
+        } else if part == "-stack_size" {
+            stack_size_follows = true;
+        } else {
+            lld_args.push(part);
+        }
+        Some(())
+    };
     let mut i = 0;
     while i < expanded.len() {
         let arg = &expanded[i];
         if let Some(parts) = split_wl_arg(arg) {
             for part in parts {
                 if !part.is_empty() {
-                    lld_args.push(part);
+                    linker_argument(&mut lld_args, part)?;
                 }
             }
             i += 1;
@@ -1692,7 +1712,7 @@ pub fn plan_macho_lld_link(
                 continue;
             }
             if text == "-Xlinker" {
-                lld_args.push(expanded.get(i + 1)?.clone());
+                linker_argument(&mut lld_args, expanded.get(i + 1)?.clone())?;
                 i += 2;
                 continue;
             }
@@ -1810,7 +1830,7 @@ pub fn plan_macho_lld_link(
         i += 1;
     }
 
-    if !has_input {
+    if !has_input || stack_size_follows {
         return None;
     }
     if add_libsystem || saw_libsystem_alias {
@@ -1821,7 +1841,75 @@ pub fn plan_macho_lld_link(
         c_compile_flags,
         sources,
         add_libsystem: add_libsystem || saw_libsystem_alias,
+        stack_size,
     })
+}
+
+/// PM36: what `-stack_size` asks of a linker, for the arm64 Mach-O executable `image` that LLD
+/// linked: `size` in the `stacksize` of `LC_MAIN`, and in the ad-hoc signature the hash of each page
+/// that holds the field. `None` if `image` is no such file. The offsets are those of
+/// `<mach-o/loader.h>` and of `CS_SuperBlob` and `CS_CodeDirectory` in XNU's `cs_blobs.h`.
+pub fn set_macho_stack_size(image: &mut [u8], size: u64) -> Option<()> {
+    const MH_MAGIC_64: u32 = 0xfeed_facf;
+    const LC_MAIN: u32 = 0x8000_0028;
+    const LC_CODE_SIGNATURE: u32 = 0x1d;
+    const CSMAGIC_EMBEDDED_SIGNATURE: u32 = 0xfade_0cc0;
+    const CSMAGIC_CODEDIRECTORY: u32 = 0xfade_0c02;
+    const CS_HASHTYPE_SHA256: u8 = 2;
+    let word =
+        |image: &[u8], at: usize| -> Option<[u8; 4]> { image.get(at..)?.get(..4)?.try_into().ok() };
+    let little = |image: &[u8], at: usize| Some(u32::from_le_bytes(word(image, at)?) as usize);
+    let big = |image: &[u8], at: usize| Some(u32::from_be_bytes(word(image, at)?) as usize);
+    if little(image, 0)? != MH_MAGIC_64 as usize {
+        return None;
+    }
+    let (mut field, mut signature) = (None, None);
+    let mut command = 32;
+    for _ in 0..little(image, 16)? {
+        match little(image, command)? as u32 {
+            LC_MAIN => field = Some(command + 16),
+            LC_CODE_SIGNATURE => signature = Some(little(image, command + 8)?),
+            _ => {}
+        }
+        command += little(image, command + 4)?;
+    }
+    let field = field?;
+    image
+        .get_mut(field..)?
+        .get_mut(..8)?
+        .copy_from_slice(&size.to_le_bytes());
+    let Some(signature) = signature else {
+        return Some(());
+    };
+    if big(image, signature)? != CSMAGIC_EMBEDDED_SIGNATURE as usize {
+        return None;
+    }
+    for index in 0..big(image, signature + 8)? {
+        let directory = signature + big(image, signature + 16 + 8 * index)?;
+        if big(image, directory)? != CSMAGIC_CODEDIRECTORY as usize {
+            continue;
+        }
+        let hashes = directory + big(image, directory + 16)?;
+        let slots = big(image, directory + 28)?;
+        let limit = big(image, directory + 32)?;
+        let [hash_size, hash_type, _platform, page_shift] = word(image, directory + 36)?;
+        if hash_size != 32 || hash_type != CS_HASHTYPE_SHA256 {
+            return None;
+        }
+        let page_bytes = 1usize.checked_shl(page_shift.into())?;
+        for page in field / page_bytes..=(field + 7) / page_bytes {
+            if page >= slots {
+                return None;
+            }
+            let start = page * page_bytes;
+            let hash = sha256_bytes(&[image.get(start..(start + page_bytes).min(limit))?]);
+            image
+                .get_mut(hashes + 32 * page..)?
+                .get_mut(..32)?
+                .copy_from_slice(&hash);
+        }
+    }
+    Some(())
 }
 
 fn execute_macho_lld_link(
@@ -1914,7 +2002,31 @@ fn execute_macho_lld_link(
     if let Some(dir) = staging {
         let _ = fs::remove_dir_all(dir);
     }
-    result
+    let Some(size) = plan.stack_size.filter(|_| result == ExitCode::SUCCESS) else {
+        return result;
+    };
+    let output = plan
+        .lld_args
+        .iter()
+        .rposition(|argument| argument == "-o")
+        .and_then(|position| plan.lld_args.get(position + 1))
+        .map_or_else(|| PathBuf::from("a.out"), PathBuf::from);
+    let written = fs::read(&output).and_then(|mut image| {
+        set_macho_stack_size(&mut image, size).ok_or_else(|| {
+            std::io::Error::other("no LC_MAIN, or a code signature that is not LLD's")
+        })?;
+        fs::write(&output, image)
+    });
+    match written {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!(
+                "cannot write -stack_size into '{}': {error}",
+                output.display()
+            );
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn execute(command: &mut Command) -> ExitCode {

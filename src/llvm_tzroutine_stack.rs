@@ -13,7 +13,8 @@
 //!
 //! Any function in a recursive SCC (direct, mutual, or via closure environment drop/clone), any
 //! function with a dynamic or non-entry `alloca`, and any function reaching an unbounded callee
-//! falls back to the runtime's default 1 MiB stack (`@tsuzuri_tz_go`). Bounded `tzroutine` entries
+//! falls back to the runtime's default-class stack (`@tsuzuri_tz_go`: 8 MiB, or the size of
+//! `--tzroutine-stack-size`, PM36). Bounded `tzroutine` entries
 //! receive `call void @tsuzuri_tz_spawn_sized(ptr <start>, ptr <env>, i64 <bound + margin>)`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +27,7 @@ use super::traps::callable;
 pub(crate) const SAFETY_MARGIN_BYTES: u64 = 32 * 1024;
 
 /// Largest `min_stack_bytes` that selects a small/medium tiered stack class (`Class 1 = 128 KiB`).
-/// Routines whose bound + margin exceeds 128 KiB keep `@tsuzuri_tz_go` (default 1 MiB `Class 2`).
+/// Routines whose bound + margin exceeds 128 KiB keep `@tsuzuri_tz_go` (the default `Class 2`).
 pub(crate) const MAX_SIZED_STACK_BYTES: u64 = 128 * 1024;
 
 const FRAME_PROLOGUE_BYTES: u64 = 256;
@@ -374,7 +375,7 @@ fn balanced_end(bytes: &[u8], open: u8, close: u8) -> Option<usize> {
 
 /// Conservative G-stack frame upper bound (in bytes) for audited C / assembly runtime helpers.
 /// Any external symbol NOT listed here returns `None`, causing the calling `tzroutine` to keep the
-/// default 1 MiB stack (`@tsuzuri_tz_go`). Only helpers whose C frame is strictly below 16 KiB may
+/// default-class stack (`@tsuzuri_tz_go`). Only helpers whose C frame is strictly below 16 KiB may
 /// stay on Class 0 (48 KiB), because Class 0's POSIX guard is 16 KiB and C runtime code is not
 /// stack-probed; larger helpers (such as `Net.read` / `Net.recv_from`) run on Class 1 (128 KiB
 /// guard) or Class 2 (GB08).
@@ -449,7 +450,7 @@ fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Opt
         // `tzroutine` scheduler, channels, sync primitives, timers, and contexts (`tzroutine.c`).
         // Note: `tsuzuri_tz_lock_thread`, `tsuzuri_tz_parallel*`, `tsuzuri_tz_scope_run`, and
         // `tsuzuri_tz_anchor_*` are intentionally excluded so thread-pinned or callback-invoking
-        // routines keep the default 1 MiB stack.
+        // routines keep the default-class stack.
         "@tsuzuri_tz_go" | "@tsuzuri_tz_spawn" | "@tsuzuri_tz_spawn_sized" => Some(4096),
         "@tsuzuri_tz_yield" | "@tsuzuri_tz_preempt_check" => Some(1024),
         "@tsuzuri_tz_count"
@@ -517,7 +518,7 @@ fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Opt
         // - `open_unix*` (`sockaddr_un` + Win32 path attribute check): <= 4 KiB.
         // - `tsuzuri_net_read*` / `try_read` allocate a 64 KiB buffer (`TZ_NET_STACK_READ`) on the stack,
         //   so they are charged 70 KiB (routing them to Class 1 = 128 KiB, never Class 0).
-        // - `tsuzuri_net_resolve*` (`getaddrinfo`) is intentionally excluded -> Class 2 (1 MiB).
+        // - `tsuzuri_net_resolve*` (`getaddrinfo`) is intentionally excluded -> Class 2.
         "@tsuzuri_net_open"
         | "@tsuzuri_net_open_ctx"
         | "@tsuzuri_net_accept"
@@ -540,7 +541,7 @@ fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Opt
         "@tsuzuri_net_read" | "@tsuzuri_net_read_ctx" | "@tsuzuri_net_try_read" => Some(70 * 1024),
 
         // Standard IO, clock, sleep, random, and bounded file/env operations (`io.c`, `os.c`).
-        // `tsuzuri_os_spawn` (`Process.*`) is intentionally excluded -> Class 2 (1 MiB).
+        // `tsuzuri_os_spawn` (`Process.*`) is intentionally excluded -> Class 2.
         "@tsuzuri_io_write"
         | "@tsuzuri_io_read_line"
         | "@tsuzuri_debug_write"

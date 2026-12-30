@@ -1320,7 +1320,32 @@ fn bundled_launcher_plans_macho_lld_final_links_and_keeps_other_paths_on_zig() {
     assert_eq!(fallback.lld_args[6], OsString::from("14.2"));
     assert_eq!(fallback.lld_args[7], OsString::from("14.2"));
 
+    // PM36: LLD's Mach-O port writes no `-stack_size`, so the plan keeps the bytes and the LLD command is the one
+    // of a link without the option. The operand is hexadecimal with an optional `0x`, as Apple's linker reads it.
+    let unsized_link = shim::plan_macho_lld_link(
+        &args(&["a.o", "-o", "a"]),
+        "aarch64-macos.12.0",
+        &darwin_dir,
+    )
+    .unwrap();
+    assert_eq!(unsized_link.stack_size, None);
+    for spelling in [
+        &["-Wl,-stack_size,0x10000000"][..],
+        &["-Wl,-stack_size", "-Wl,10000000"],
+        &["-Xlinker", "-stack_size", "-Xlinker", "0x10000000"],
+    ] {
+        let sized = shim::plan_macho_lld_link(
+            &args(&[&["a.o", "-o", "a"], spelling].concat()),
+            "aarch64-macos.12.0",
+            &darwin_dir,
+        )
+        .expect("a link with -stack_size must use bundled LLD");
+        assert_eq!(sized.stack_size, Some(0x1000_0000), "{spelling:?}");
+        assert_eq!(sized.lld_args, unsized_link.lld_args, "{spelling:?}");
+    }
+
     // Non-final links, relocatable `-r`, sanitizers, queries, and non-Mach-O targets stay on zig cc.
+    // PM36: so does a `-stack_size` without an operand or with one that is not hexadecimal, which zig cc reports.
     for (target, case) in [
         ("aarch64-linux-musl", &["a.o", "-o", "a"][..]),
         ("x86_64-windows-gnu", &["a.o", "-o", "a.exe"]),
@@ -1350,6 +1375,15 @@ fn bundled_launcher_plans_macho_lld_final_links_and_keeps_other_paths_on_zig() {
             &["-fsanitize=address", "a.o", "-o", "a"],
         ),
         ("aarch64-macos.12.0", &["-O3"]),
+        ("aarch64-macos.12.0", &["a.o", "-o", "a", "-Wl,-stack_size"]),
+        (
+            "aarch64-macos.12.0",
+            &["-Wl,-stack_size,8MiB", "a.o", "-o", "a"],
+        ),
+        (
+            "aarch64-macos.12.0",
+            &["-Xlinker", "-stack_size", "a.o", "-o", "a"],
+        ),
     ] {
         assert!(
             shim::plan_macho_lld_link(&args(case), target, &darwin_dir).is_none(),
@@ -1358,6 +1392,132 @@ fn bundled_launcher_plans_macho_lld_final_links_and_keeps_other_paths_on_zig() {
     }
 
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// PM36: the SHA-256 that a code directory with pages of `page` bytes holds for page `slot`: the bytes of the page
+/// below the code limit. It comes from the compiler's SHA-256 and not from the launcher's.
+fn macho_page_hash(image: &[u8], slot: usize, page: usize, limit: usize) -> [u8; 32] {
+    let mut hash = tsuzuri::cache::Sha256::new();
+    hash.update(&image[slot * page..((slot + 1) * page).min(limit)]);
+    hash.finalize()
+}
+
+/// PM36: an arm64 Mach-O image with the parts that `set_macho_stack_size` reads, signed as LLD signs its output:
+/// a load command of `lead` bytes, `LC_CODE_SIGNATURE`, `LC_MAIN` with a `stacksize` of 0, and then a
+/// `CS_SuperBlob` whose one `CS_CodeDirectory` (version 0x20400, 88 bytes) holds a SHA-256 for each
+/// `1 << page_shift` bytes below the code limit, which is the end of the load commands.
+fn signed_macho(lead: usize, page_shift: u8) -> Vec<u8> {
+    let limit = 32 + lead + 16 + 24;
+    let page = 1usize << page_shift;
+    let slots = limit.div_ceil(page);
+    let signature = 20 + 88 + 32 * slots;
+    let mut image = Vec::new();
+    // `mach_header_64` (`MH_EXECUTE`, 3 commands) and the first command, an `LC_UUID`.
+    for word in [
+        0xfeed_facf,
+        0x0100_000c,
+        0,
+        2,
+        3,
+        lead + 40,
+        0,
+        0,
+        0x1b,
+        lead,
+    ] {
+        image.extend_from_slice(&(word as u32).to_le_bytes());
+    }
+    image.extend((8..lead).map(|byte| byte as u8 | 0x80));
+    // `linkedit_data_command` and `entry_point_command` (`entryoff` 0x4000, `stacksize` 0).
+    for word in [0x1d, 16, limit, signature, 0x8000_0028, 24, 0x4000, 0, 0, 0] {
+        image.extend_from_slice(&(word as u32).to_le_bytes());
+    }
+    assert_eq!(image.len(), limit);
+    // `CS_SuperBlob` (one index entry, the directory at 20) and the directory up to `pageSize`: magic, length,
+    // version, flags (adhoc, linker-signed), hashOffset, identOffset, nSpecialSlots, nCodeSlots, codeLimit, and
+    // the bytes hashSize, hashType, platform, pageSize. The rest of its 88 bytes is 0.
+    let sizes = u32::from_be_bytes([32, 2, 0, page_shift]) as usize;
+    let directory = [
+        0xfade_0c02,
+        88 + 32 * slots,
+        0x20400,
+        0x20002,
+        88,
+        0,
+        0,
+        slots,
+        limit,
+        sizes,
+    ];
+    for word in [0xfade_0cc0, signature, 1, 0, 20]
+        .into_iter()
+        .chain(directory)
+    {
+        image.extend_from_slice(&(word as u32).to_be_bytes());
+    }
+    image.resize(limit + 20 + 88, 0);
+    for slot in 0..slots {
+        let hash = macho_page_hash(&image, slot, page, limit);
+        image.extend_from_slice(&hash);
+    }
+    image
+}
+
+// PM36: `-stack_size` of the bundled Mach-O link. LLD leaves the `stacksize` of `LC_MAIN` 0, so the launcher writes
+// the field and the hash of its pages, and it refuses a file whose layout it does not know.
+#[test]
+fn bundled_launcher_writes_stack_size_into_a_signed_macho_image() {
+    const SIZE: u64 = 0x1000_0000;
+    // LLD's 4 KiB pages hold the field in the first one. With 16-byte pages the field crosses from the fifth page
+    // into the sixth, which is the last one and ends at the code limit.
+    for (lead, page_shift) in [(24, 12), (12, 4)] {
+        let original = signed_macho(lead, page_shift);
+        let mut image = original.clone();
+        shim::set_macho_stack_size(&mut image, SIZE).expect("an image that LLD signed");
+        let field = 32 + lead + 16 + 16;
+        let (page, limit) = (1usize << page_shift, field + 8);
+        let slots = limit.div_ceil(page);
+        let hashes = image.len() - 32 * slots;
+        assert_eq!(image[field..limit], SIZE.to_le_bytes());
+        assert_eq!(image[..field], original[..field]);
+        assert_eq!(image[limit..hashes], original[limit..hashes]);
+        for slot in 0..slots {
+            assert_eq!(
+                image[hashes + 32 * slot..][..32],
+                macho_page_hash(&image, slot, page, limit),
+                "page {slot} of {page} bytes"
+            );
+        }
+    }
+
+    let (signature_command, entry_command) = (32 + 24, 32 + 24 + 16);
+    let (field, limit) = (entry_command + 16, entry_command + 24);
+    let other_command =
+        |image: &mut [u8], at: usize| image[at..at + 4].copy_from_slice(&0x1b_u32.to_le_bytes());
+
+    // Without a signature (another command in the place of `LC_CODE_SIGNATURE`) only the field changes.
+    let mut unsigned = signed_macho(24, 12);
+    other_command(&mut unsigned, signature_command);
+    let before = unsigned.clone();
+    shim::set_macho_stack_size(&mut unsigned, SIZE).expect("an image without a signature");
+    assert_eq!(unsigned[field..limit], SIZE.to_le_bytes());
+    assert_eq!(unsigned[..field], before[..field]);
+    assert_eq!(unsigned[limit..], before[limit..]);
+
+    let mut no_entry = signed_macho(24, 12);
+    other_command(&mut no_entry, entry_command);
+    let mut sha1 = signed_macho(24, 12);
+    sha1[limit + 20 + 37] = 1;
+    let mut cut = signed_macho(24, 12);
+    cut.truncate(limit);
+    for (mut image, what) in [
+        (no_entry, "no LC_MAIN"),
+        (sha1, "hashes that are not SHA-256"),
+        (cut, "a file that ends before its signature"),
+        (vec![0; 96], "not Mach-O"),
+    ] {
+        assert_eq!(shim::set_macho_stack_size(&mut image, SIZE), None, "{what}");
+    }
 }
 
 #[test]

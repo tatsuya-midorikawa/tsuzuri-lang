@@ -122,6 +122,23 @@ try {
     ].join("\n"),
   );
 
+  // 4. PM36: a recursion of 1,000,000 frames, which the default reservation of 256 MiB holds.
+  const walkProj = join(scratch, "walk");
+  mkdirSync(walkProj, { recursive: true });
+  writeFileSync(
+    join(walkProj, "Main.tz"),
+    [
+      "def rec walk :: i64 -> i64",
+      "fn rec walk n = if n == 0 then 0 else (walk (n - 1) * 3 + n) % 1000003",
+      "",
+      "IO.puts (walk 1000000)",
+      "0",
+      "",
+    ].join("\n"),
+  );
+  let walked = 0;
+  for (let n = 1; n <= 1_000_000; n += 1) walked = (walked * 3 + n) % 1000003;
+
   // Without `--framework AppKit`, `-l objc` alone returns 1 (AppKit not loaded).
   const noFwBin = join(scratch, "nofw");
   must(compiler, ["build", fwProj, "-l", "objc", "-o", noFwBin], {
@@ -201,6 +218,16 @@ try {
       const attrBin = join(scratch, `attr-${label}${opt}`);
       must(compiler, ["build", attrProj, opt, "-o", attrBin], { env });
       must(attrBin, []);
+
+      // PM36: each linker records the reservation in `LC_MAIN` and warns of nothing. LLD's Mach-O port takes
+      // `-stack_size` and writes no size, so the bundled launcher writes the field and the page hash of the
+      // signature, which `codesign` and the kernel that starts the program check. (`--no-cache`: a build that
+      // finds no cache directory says so on the standard error.)
+      const walkBin = join(scratch, `walk-${label}${opt}`);
+      assert.equal(must(compiler, ["build", walkProj, opt, "--no-cache", "-o", walkBin], { env }).stderr, "");
+      assert.match(must("otool", ["-l", walkBin]).stdout, /^ *stacksize 268435456$/m);
+      must("codesign", ["-v", walkBin]);
+      assert.equal(must(walkBin, []).stdout, `${walked}\n0\n`);
     }
   }
 

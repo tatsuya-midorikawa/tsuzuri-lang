@@ -1337,6 +1337,202 @@ mod tests {
     }
 
     #[test]
+    fn manifest_stack_fills_only_unset_sizes_of_native_executables() {
+        let manifest = crate::package::StackSettings {
+            main: Some(64 << 20),
+            tzroutine: Some(2 << 20),
+        };
+        let options = |target, emit, main| BuildOptions {
+            target,
+            emit,
+            stack_size: main,
+            ..BuildOptions::default()
+        };
+        for (target, emit, cli, main, tzroutine) in [
+            (
+                Target::Native,
+                Emit::Executable,
+                None,
+                Some(64 << 20),
+                Some(2 << 20),
+            ),
+            (
+                Target::Native,
+                Emit::Executable,
+                Some(8 << 20),
+                Some(8 << 20),
+                Some(2 << 20),
+            ),
+            (
+                Target::Native,
+                Emit::App,
+                None,
+                Some(64 << 20),
+                Some(2 << 20),
+            ),
+            (Target::Native, Emit::Object, None, None, None),
+            (Target::Native, Emit::Tzlib, None, None, None),
+            (Target::Wasm32, Emit::Wasm, None, None, None),
+            (Target::Wasm64, Emit::Wasm, None, None, None),
+        ] {
+            let merged = options(target, emit, cli).with_manifest_stack(manifest);
+            assert_eq!(
+                (merged.stack_size, merged.tzroutine_stack_size),
+                (main, tzroutine),
+                "{target:?} {emit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_checks_stack_sizes_and_their_output() {
+        for (stack_size, tzroutine_stack_size) in [
+            (Some(1 << 20), None),
+            (Some(MAX_STACK_SIZE), None),
+            (None, Some(1 << 20)),
+            (Some(DEFAULT_STACK_SIZE), Some(MAX_TZROUTINE_STACK_SIZE)),
+        ] {
+            let options = BuildOptions {
+                stack_size,
+                tzroutine_stack_size,
+                ..BuildOptions::default()
+            };
+            options.validate().unwrap();
+            // The build cache keys an executable by this text.
+            let text = format!("{options:?}");
+            assert_eq!(
+                (
+                    text.contains(" stack_size: Some"),
+                    text.contains(" tzroutine_stack_size: Some")
+                ),
+                (stack_size.is_some(), tzroutine_stack_size.is_some()),
+                "{text}"
+            );
+        }
+        let unset = format!("{:?}", BuildOptions::default());
+        assert!(
+            !unset.contains(" stack_size") && !unset.contains("tzroutine_stack_size"),
+            "{unset}"
+        );
+        let main = "--stack-size must be a multiple of 64 KiB from 1 MiB to 512 MiB";
+        let tzroutine =
+            "--tzroutine-stack-size must be a multiple of 64 KiB from 1 MiB to 1024 MiB";
+        for (stack_size, tzroutine_stack_size, message) in [
+            (Some(0), None, main),
+            (Some((1 << 20) - 65536), None, main),
+            (Some((1 << 20) + 4096), None, main),
+            (Some(MAX_STACK_SIZE + 65536), None, main),
+            (None, Some(65536), tzroutine),
+            (None, Some(MAX_TZROUTINE_STACK_SIZE + 65536), tzroutine),
+        ] {
+            let error = BuildOptions {
+                stack_size,
+                tzroutine_stack_size,
+                ..BuildOptions::default()
+            }
+            .validate()
+            .unwrap_err();
+            assert_eq!(
+                (error.code, error.kind, error.message.as_str()),
+                ("E2000", Some("option_invalid_value"), message)
+            );
+        }
+        for (target, emit) in [
+            (Target::Native, Emit::Object),
+            (Target::Native, Emit::Llvm),
+            (Target::Native, Emit::Shared),
+            (Target::Wasm32, Emit::Wasm),
+            (Target::Wasm64, Emit::Wasm),
+        ] {
+            for (stack_size, tzroutine_stack_size, option) in [
+                (Some(8 << 20), None, "--stack-size"),
+                (None, Some(8 << 20), "--tzroutine-stack-size"),
+            ] {
+                let error = BuildOptions {
+                    target,
+                    emit,
+                    stack_size,
+                    tzroutine_stack_size,
+                    ..BuildOptions::default()
+                }
+                .validate()
+                .unwrap_err();
+                let message = format!(
+                    "{option} requires a native executable (--emit exe or app); a WASM module takes --wasm-stack-size"
+                );
+                assert_eq!(
+                    (error.code, error.kind, error.message.as_str()),
+                    ("E2000", Some("option_requires_build"), message.as_str()),
+                    "{target:?} {emit:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stack_link_args_follow_the_object_format() {
+        let bytes = DEFAULT_STACK_SIZE;
+        let link = |triple, clang: &str| {
+            stack_link_args(Platform::new(Some(triple)), bytes, OsStr::new(clang))
+        };
+        let arguments =
+            |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
+        // The test runs on every host, so each row is also the cross link from the other hosts: an MSVC
+        // target links with `lld-link` or `link.exe` wherever a Clang builds it, and as MinGW with the launcher.
+        for clang in ["clang", "/usr/bin/clang-21", "C:\\llvm\\bin\\clang.exe"] {
+            for triple in [Triple::X86_64WindowsMsvc, Triple::Aarch64WindowsMsvc] {
+                assert_eq!(
+                    link(triple, clang),
+                    arguments(&["-Xlinker", "/STACK:268435456"]),
+                    "{triple:?} {clang}"
+                );
+            }
+        }
+        for launcher in ["/opt/tsuzuri/bin/tsuzuri-clang", "tsuzuri-clang.exe"] {
+            for triple in [Triple::X86_64WindowsMsvc, Triple::Aarch64WindowsMsvc] {
+                assert_eq!(
+                    link(triple, launcher),
+                    arguments(&["-Wl,--stack,268435456"]),
+                    "{triple:?} {launcher}"
+                );
+            }
+        }
+        for clang in ["clang", "tsuzuri-clang"] {
+            for triple in [Triple::X86_64WindowsGnu, Triple::Aarch64WindowsGnu] {
+                assert_eq!(
+                    link(triple, clang),
+                    arguments(&["-Wl,--stack,268435456"]),
+                    "{triple:?} {clang}"
+                );
+            }
+            assert_eq!(
+                link(Triple::Aarch64AppleDarwin, clang),
+                arguments(&["-Wl,-stack_size,0x10000000"]),
+                "{clang}"
+            );
+            for triple in [
+                Triple::Aarch64LinuxGnu,
+                Triple::X86_64LinuxGnu,
+                Triple::Aarch64LinuxMusl,
+                Triple::X86_64LinuxMusl,
+            ] {
+                assert_eq!(link(triple, clang), arguments(&[]), "{triple:?} {clang}");
+            }
+        }
+        assert_eq!(
+            stack_reserve_define(BuildOptions::default()),
+            OsString::from("-DTZ_STACK_RESERVE=268435456")
+        );
+        assert_eq!(
+            stack_reserve_define(BuildOptions {
+                stack_size: Some(8 << 20),
+                ..BuildOptions::default()
+            }),
+            OsString::from("-DTZ_STACK_RESERVE=8388608")
+        );
+    }
+
+    #[test]
     fn subsystem_link_args_follow_the_linker() {
         assert!(subsystem_link_args(None, true).is_empty());
         assert!(subsystem_link_args(None, false).is_empty());
@@ -1633,6 +1829,7 @@ mod tests {
                 root: root.clone(),
             }),
             wasm: Default::default(),
+            stack: Default::default(),
             native: Default::default(),
             capabilities: None,
             windows: crate::package::WindowsSettings {
@@ -2765,20 +2962,20 @@ mod tests {
     fn codeview_follows_the_target_not_the_machine() {
         let msvc = Platform::new(Some(Triple::X86_64WindowsMsvc));
         for clang in ["clang", "/usr/bin/clang-21", "C:\\llvm\\bin\\clang.exe"] {
-            assert!(codeview_for(msvc, OsStr::new(clang)), "{clang}");
+            assert!(msvc_driver_for(msvc, OsStr::new(clang)), "{clang}");
         }
         for launcher in ["/opt/tsuzuri/bin/tsuzuri-clang", "tsuzuri-clang.exe"] {
-            assert!(!codeview_for(msvc, OsStr::new(launcher)), "{launcher}");
+            assert!(!msvc_driver_for(msvc, OsStr::new(launcher)), "{launcher}");
         }
         for triple in [Triple::X86_64WindowsGnu, Triple::X86_64LinuxGnu] {
-            assert!(!codeview_for(
+            assert!(!msvc_driver_for(
                 Platform::new(Some(triple)),
                 OsStr::new("clang")
             ));
         }
         // Without a named target the machine decides, as the MSVC linker check did.
         assert_eq!(
-            codeview_for(Platform::HOST, OsStr::new("clang")),
+            msvc_driver_for(Platform::HOST, OsStr::new("clang")),
             cfg!(windows)
         );
     }

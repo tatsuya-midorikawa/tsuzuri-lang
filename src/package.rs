@@ -155,6 +155,8 @@ pub struct Manifest {
     pub namespace: String,
     pub dependencies: BTreeMap<String, Dependency>,
     pub wasm: WasmSettings,
+    /// The `[stack]` section (PM36). Only the root package's section counts.
+    pub stack: StackSettings,
     /// The `[native]` link inputs, with paths still relative to the package root, and the span of its header.
     pub native: Option<(crate::driver::LinkInputs, Span)>,
     /// The `[registry]` index. `tsuzuri fetch` reads only the root package's section.
@@ -251,6 +253,16 @@ impl std::fmt::Display for Version {
 pub struct WasmSettings {
     pub max_memory: Option<u64>,
     pub stack_size: Option<u64>,
+}
+
+/// `[stack]` sizes in bytes of a native executable (PM36). Builds read only the root package's
+/// section, and command-line options take precedence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StackSettings {
+    /// `main`: the stack of the main thread, as `--stack-size`.
+    pub main: Option<u64>,
+    /// `tzroutine`: the stack of a tzroutine without a static bound, as `--tzroutine-stack-size`.
+    pub tzroutine: Option<u64>,
 }
 
 /// The keys of `[sources]` that name a target (E31): `TargetProfile::matches_source_key` tells
@@ -1539,6 +1551,7 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
     let mut fields = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
     let mut wasm = WasmSettings::default();
+    let mut stack = StackSettings::default();
     let mut windows = WindowsSettings::default();
     let mut windows_keys = BTreeSet::new();
     let mut macos = MacosSettings::default();
@@ -1576,6 +1589,8 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                 Some("sources")
             } else if cursor.take("[wasm]") {
                 Some("wasm")
+            } else if cursor.take("[stack]") {
+                Some("stack")
             } else if cursor.take("[registry]") {
                 Some("registry")
             } else if cursor.take("[capabilities]") {
@@ -1592,7 +1607,7 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                 _ => {
                     return Err(Diagnostic::of(
                         DiagnosticKind::ManifestSectionOrder,
-                        "expected [package] followed by optional [dependencies], [sources], [wasm], [native], [registry], [capabilities], [windows] and [macos], each once",
+                        "expected [package] followed by optional [dependencies], [sources], [wasm], [stack], [native], [registry], [capabilities], [windows] and [macos], each once",
                         header,
                     ));
                 }
@@ -1844,6 +1859,40 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                     return Err(at_key(
                         DiagnosticKind::DuplicateManifestKey,
                         "wasm keys must occur at most once",
+                    ));
+                }
+            }
+            "stack" => {
+                let (slot, largest) = match key.as_str() {
+                    "main" => (&mut stack.main, crate::driver::MAX_STACK_SIZE),
+                    "tzroutine" => (
+                        &mut stack.tzroutine,
+                        crate::driver::MAX_TZROUTINE_STACK_SIZE,
+                    ),
+                    _ => {
+                        return Err(at_key(
+                            DiagnosticKind::UnknownManifestKey,
+                            "unknown stack key; expected main or tzroutine",
+                        ));
+                    }
+                };
+                let (text, value_span) = cursor.string()?;
+                let size = parse_size(&text).ok_or_else(|| {
+                    Diagnostic::of(DiagnosticKind::InvalidStackSize, "stack sizes must be a quoted byte count or a number followed by KiB, MiB, or GiB, such as \"64MiB\"", value_span)
+                })?;
+                if let Some(message) =
+                    crate::driver::stack_size_error(&format!("[stack] {key}"), size, largest)
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidStackSize,
+                        message,
+                        value_span,
+                    ));
+                }
+                if slot.replace(size).is_some() {
+                    return Err(at_key(
+                        DiagnosticKind::DuplicateManifestKey,
+                        "stack keys must occur at most once",
                     ));
                 }
             }
@@ -2343,6 +2392,7 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
         version,
         dependencies,
         wasm,
+        stack,
         native,
         registry,
         capabilities,
@@ -2897,12 +2947,19 @@ mod tests {
             // Unknown sections and the order of sections.
             ("\n  «[other]» # x\n", "manifest_section_order", 5, 3),
             ("[wasm]\n«[wasm]»\n", "manifest_section_order", 5, 1),
+            ("[stack]\n«[stack]»\n", "manifest_section_order", 5, 1),
             ("[native]\n«[package]»\n", "manifest_section_order", 5, 1),
             ("«[dependencies»\n", "manifest_section_order", 4, 1),
             // Unknown keys.
             ("  «foo» = 1\n", "unknown_manifest_key", 4, 3),
             (
                 "[wasm]\n«memory» = \"64MiB\"\n",
+                "unknown_manifest_key",
+                5,
+                1,
+            ),
+            (
+                "[stack]\n«heap» = \"64MiB\"\n",
                 "unknown_manifest_key",
                 5,
                 1,
@@ -2971,6 +3028,15 @@ mod tests {
                 5,
                 14,
             ),
+            // PM36: a size that is no size, and one outside the range of its key.
+            ("[stack]\nmain = «\"64MB\"»\n", "invalid_stack_size", 5, 8),
+            ("[stack]\nmain = «\"1GiB\"»\n", "invalid_stack_size", 5, 8),
+            (
+                "[stack]\ntzroutine = «\"512KiB\"»\n",
+                "invalid_stack_size",
+                5,
+                13,
+            ),
             ("«edition» = \"2028\"\n", "unknown_manifest_key", 4, 1),
             (
                 "namespace = «\"acme-tools\"»\n",
@@ -3012,6 +3078,12 @@ mod tests {
             ("«version» = \"2\"\n", "invalid_package_field", 4, 1),
             (
                 "[wasm]\nstack-size = \"1MiB\"\n«stack-size» = \"2MiB\"\n",
+                "duplicate_manifest_key",
+                6,
+                1,
+            ),
+            (
+                "[stack]\nmain = \"8MiB\"\n«main» = \"16MiB\"\n",
                 "duplicate_manifest_key",
                 6,
                 1,
@@ -3230,6 +3302,57 @@ mod tests {
         assert_eq!(manifest.dependencies["geometry-core"].span.source, Some(3));
     }
 
+    /// PM36: `[stack]` holds the stack sizes of a native executable, each in the range of its option.
+    #[test]
+    fn parses_stack_sizes_and_their_ranges() {
+        for source in [
+            format!(
+                "{PACKAGE}[stack]\nmain = \"64MiB\"\ntzroutine = \"2097152\" # bytes\n[wasm]\n"
+            ),
+            format!("{PACKAGE}[wasm]\n[stack]\ntzroutine = \"2MiB\"\nmain = \"65536KiB\"\n"),
+        ] {
+            assert_eq!(
+                parse_manifest(&source, 0).unwrap().stack,
+                StackSettings {
+                    main: Some(64 << 20),
+                    tzroutine: Some(2 << 20),
+                }
+            );
+        }
+        assert_eq!(
+            parse_manifest(PACKAGE, 0).unwrap().stack,
+            StackSettings::default()
+        );
+        assert_eq!(
+            parse_manifest(&format!("{PACKAGE}[stack]\ntzroutine = \"1GiB\"\n"), 0)
+                .unwrap()
+                .stack,
+            StackSettings {
+                main: None,
+                tzroutine: Some(1 << 30),
+            }
+        );
+        let format = "stack sizes must be a quoted byte count or a number followed by KiB, MiB, or GiB, such as \"64MiB\"";
+        let main = "[stack] main must be a multiple of 64 KiB from 1 MiB to 512 MiB";
+        let tzroutine = "[stack] tzroutine must be a multiple of 64 KiB from 1 MiB to 1024 MiB";
+        for (body, message) in [
+            ("main = \"64MB\"", format),
+            ("tzroutine = \"\"", format),
+            ("main = \"0\"", main),
+            ("main = \"1000000\"", main),
+            ("main = \"576MiB\"", main),
+            ("tzroutine = \"960KiB\"", tzroutine),
+            ("tzroutine = \"2GiB\"", tzroutine),
+        ] {
+            let error = parse_manifest(&format!("{PACKAGE}[stack]\n{body}\n"), 0).unwrap_err();
+            assert_eq!(
+                (error.code, error.kind, error.message.as_str()),
+                ("E0002", Some("invalid_stack_size"), message),
+                "{body}"
+            );
+        }
+    }
+
     #[test]
     fn parses_wasm_sizes_in_any_section_order() {
         for source in [
@@ -3394,7 +3517,7 @@ mod tests {
             ),
             (
                 "[native]\n[native]",
-                "expected [package] followed by optional [dependencies], [sources], [wasm], [native], [registry], [capabilities], [windows] and [macos], each once",
+                "expected [package] followed by optional [dependencies], [sources], [wasm], [stack], [native], [registry], [capabilities], [windows] and [macos], each once",
             ),
         ] {
             let error = parse_manifest(&format!("{PACKAGE}{suffix}"), 5).unwrap_err();
@@ -3483,7 +3606,7 @@ mod tests {
             (
                 "[capabilities]\nallow = []\n[capabilities]\nallow = []\n",
                 "manifest_section_order",
-                "expected [package] followed by optional [dependencies], [sources], [wasm], [native], [registry], [capabilities], [windows] and [macos], each once",
+                "expected [package] followed by optional [dependencies], [sources], [wasm], [stack], [native], [registry], [capabilities], [windows] and [macos], each once",
             ),
             (
                 "[windows]\nfoo = \"bar\"\n",

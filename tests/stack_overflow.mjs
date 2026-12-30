@@ -29,6 +29,13 @@ function project(name, source) {
 
 // The multiplication keeps the recursion non-tail, so LLVM cannot turn it into a loop.
 const depth = "def rec depth :: i64 -> i64\nfn rec depth n = if n == 0 then 0 else depth (n - 1) * 3 + n\n\n";
+// PM36: the remainder keeps every value small, so the result does not depend on how an overflow of i64 behaves.
+const walk = "def rec walk :: i64 -> i64\nfn rec walk n = if n == 0 then 0 else (walk (n - 1) * 3 + n) % 1000003\n\n";
+const walkReference = (calls) => {
+  let value = 0;
+  for (let n = 1; n <= calls; n++) value = (value * 3 + n) % 1000003;
+  return String(value);
+};
 const largeTable = "def table :: i64 -> [i64; 8000] = \\seed -> FixedArray.init (\\k -> k * seed % 1000)\n\n";
 const largeRec = `${largeTable}def rec solve :: i64 -> i64 = \\level ->
     if level == 0 then 1
@@ -62,6 +69,11 @@ const projects = {
   routine: project("routine", `${depth}for i in 0 ..< 4 do\n    tzroutine {\n        let _r = depth (100000000 + (i as i64))\n    }\n0\n`),
   large_rec: project("large_rec", largeRec),
   large_chain: project("large_chain", largeChain),
+  // PM36: a million calls need more than the 8 MiB of a thread, and less than the 256 MiB of the main thread.
+  million: project("million", `${walk}IO.puts (walk 1000000)\n0\n`),
+  million_manifest: project("million_manifest", `${walk}IO.puts (walk 1000000)\n0\n`),
+  // PM36: 80,000 calls need more than 1 MiB (16 bytes a call at least), and less than the 8 MiB of a tzroutine that recurses.
+  routine_walk: project("routine_walk", `${walk}tzroutine {\n    IO.puts (walk 80000)\n}\n0\n`),
   shallow: project("shallow", `${depth}let result = depth 20\nresult\n`),
   // PS02: a self call under `+` or `List.cons` jumps to the loop of its function.
   wrapped: project("wrapped", `def rec range :: own i64 -> own i64 -> [|i64|]
@@ -83,6 +95,7 @@ def main :: unit -> i32 = \\() ->
   signals: project("signals", `${depth}extern "e14_signal" def signal :: i64 -> i64\n\nsignal (depth 4)\n`),
   library: project("library", `${depth}export def deep :: i64 -> i64\nfn deep n = depth n\n`),
 };
+writeFileSync(join(projects.million_manifest, "Tsuzuri.toml"), '[package]\nname = "million-manifest"\nversion = "0.1.0"\n\n[stack]\nmain = "8MiB"\n');
 const host = join(root, "host.c");
 writeFileSync(host, `#include <signal.h>
 #include <stdint.h>
@@ -106,10 +119,11 @@ if (!isWindows) {
 const aborted = (result) => isWindows ? (result.status >>> 0) === 0xc00000fd : result.signal === "SIGABRT";
 const invalidAccess = (result) => ["SIGSEGV", "SIGBUS"].includes(result.signal);
 const symbols = (file) => execute("nm", ["-u", file]).stdout;
+// Only the soft limit: Linux raises it to the size of --stack-size, as far as the hard limit allows (PM36).
 const executeWith8MiBStack = (command, args) =>
   isWindows
     ? execute(command, args, false)
-    : execute("/bin/sh", ["-c", 'ulimit -s 8192 && exec "$0" "$@"', command, ...args], false);
+    : execute("/bin/sh", ["-c", 'ulimit -S -s 8192 && exec "$0" "$@"', command, ...args], false);
 let cases = 0;
 
 try {
@@ -117,10 +131,10 @@ try {
     // A deep recursion on the main thread, large local frames (GB28), and tzroutines: the report, then abort/fail-fast.
     for (const name of ["deep", "routine", "large_rec", "large_chain"]) {
       const program = join(root, `${name}${optimization}${exeExt}`);
-      execute(compiler, ["build", projects[name], optimization, "-o", program]);
-      const result = (name === "large_rec" || name === "large_chain")
-        ? executeWith8MiBStack(program, [])
-        : execute(program, [], false);
+      // PM36: the large frames overflow 8 MiB and fit in the default 256 MiB, so their builds ask for 8 MiB.
+      const large = name === "large_rec" || name === "large_chain";
+      execute(compiler, ["build", projects[name], optimization, ...(large ? ["--stack-size", "8MiB"] : []), "-o", program]);
+      const result = large ? executeWith8MiBStack(program, []) : execute(program, [], false);
       assert.ok(aborted(result), `${name} ${optimization}: ${result.signal} ${result.status}`);
       assert.match(result.stderr, new RegExp(`^${report}\\r?\\n`), `${name} ${optimization}`);
       // Every tzroutine that overflows may write it before the first fault ends the process.
@@ -128,22 +142,55 @@ try {
       cases++;
     }
 
+    // PM36: the main thread reserves 256 MiB by default, also where the limit of the shell is 8 MiB. The 8 MiB
+    // of the manifest's [stack] bring the overflow back, and --stack-size takes precedence over the manifest.
+    const million = join(root, `million${optimization}${exeExt}`);
+    execute(compiler, ["build", projects.million, optimization, "-o", million]);
+    const completed = executeWith8MiBStack(million, []);
+    assert.equal(completed.status, 0, `million ${optimization}: ${completed.signal} ${completed.status}\n${completed.stderr}`);
+    assert.equal(completed.stdout.split(/\r?\n/)[0], walkReference(1_000_000), `million ${optimization}`);
+    cases++;
+    const manifest = join(root, `million_manifest${optimization}${exeExt}`);
+    execute(compiler, ["build", projects.million_manifest, optimization, "-o", manifest]);
+    const limited = executeWith8MiBStack(manifest, []);
+    assert.ok(aborted(limited), `million_manifest ${optimization}: ${limited.signal} ${limited.status}`);
+    assert.match(limited.stderr, new RegExp(`^${report}\\r?\\n`), `million_manifest ${optimization}`);
+    cases++;
+    execute(compiler, ["build", projects.million_manifest, optimization, "--stack-size", "256MiB", "-o", manifest]);
+    const raised = executeWith8MiBStack(manifest, []);
+    assert.equal(raised.status, 0, `million_manifest --stack-size ${optimization}: ${raised.signal} ${raised.status}\n${raised.stderr}`);
+    assert.equal(raised.stdout.split(/\r?\n/)[0], walkReference(1_000_000), `million_manifest --stack-size ${optimization}`);
+    cases++;
+    // PM36: a tzroutine that recurses has 8 MiB by default, and the 1 MiB of --tzroutine-stack-size overflow.
+    const routineWalk = join(root, `routine_walk${optimization}${exeExt}`);
+    execute(compiler, ["build", projects.routine_walk, optimization, "-o", routineWalk]);
+    assert.equal(execute(routineWalk, []).stdout.split(/\r?\n/)[0], walkReference(80_000), `routine_walk ${optimization}`);
+    cases++;
+    execute(compiler, ["build", projects.routine_walk, optimization, "--tzroutine-stack-size", "1MiB", "-o", routineWalk]);
+    const routineLimited = execute(routineWalk, [], false);
+    assert.ok(aborted(routineLimited), `routine_walk 1MiB ${optimization}: ${routineLimited.signal} ${routineLimited.status}`);
+    assert.match(routineLimited.stderr, new RegExp(`^${report}\\r?\\n`), `routine_walk 1MiB ${optimization}`);
+    cases++;
+
     // The same program stays correct when it does not overflow, and `run` names the cause.
     const shallow = join(root, `shallow${optimization}${exeExt}`);
     execute(compiler, ["build", projects.shallow, optimization, "-o", shallow]);
     assert.equal(execute(shallow, []).status, 0);
     cases++;
-    // PS02: 1,000,000 rounds of the wrapped self calls run in one frame (the sum of 0..999999).
+    // PS02: 1,000,000 rounds of the wrapped self calls run in one frame (the sum of 0..999999). PM36: in 8 MiB,
+    // which does not hold a frame for each round as the default 256 MiB would.
     const wrapped = join(root, `wrapped${optimization}${exeExt}`);
-    execute(compiler, ["build", projects.wrapped, optimization, "-o", wrapped]);
-    assert.equal(execute(wrapped, []).stdout.trim(), "499999500000");
+    execute(compiler, ["build", projects.wrapped, optimization, "--stack-size", "8MiB", "-o", wrapped]);
+    const summed = executeWith8MiBStack(wrapped, []);
+    assert.equal(summed.status, 0, `wrapped ${optimization}: ${summed.signal} ${summed.status}\n${summed.stderr}`);
+    assert.equal(summed.stdout.trim(), "499999500000");
     cases++;
     const run = execute(compiler, ["run", projects.deep, optimization], false);
     assert.equal(run.status, 1);
     assert.match(run.stderr, /E2005.*stack overflow: the stack was exhausted by deep recursion or large local values; reduce the recursion depth, use a loop, or keep large arrays on the heap/s);
     assert.doesNotMatch(run.stderr, /probably/);
     cases++;
-    const runChain = executeWith8MiBStack(compiler, ["run", projects.large_chain, optimization]);
+    const runChain = executeWith8MiBStack(compiler, ["run", projects.large_chain, optimization, "--stack-size", "8MiB"]);
     assert.equal(runChain.status, 1);
     assert.match(runChain.stderr, /E2005.*stack overflow: the stack was exhausted by deep recursion or large local values/s);
     assert.doesNotMatch(runChain.stderr, /probably/);

@@ -267,7 +267,12 @@ static void tzr_fatal(const char *message);
 enum { TZR_CLASS_SMALL = 0, TZR_CLASS_MEDIUM = 1, TZR_CLASS_DEFAULT = 2, TZR_STACK_CLASSES = 3 };
 #define TZR_GUARD (128u * 1024u)
 #define TZR_SMALL_GUARD (16u * 1024u)
-#define TZR_DEFAULT_STACK (1024u * 1024u)
+/* PM36: the stack of a routine without a static bound (a recursion, an indirect call). The driver
+ * defines it for `--tzroutine-stack-size`; the bytes are address space, which a routine pays for
+ * only where it touches them. */
+#ifndef TZR_DEFAULT_STACK
+#define TZR_DEFAULT_STACK (8u * 1024u * 1024u)
+#endif
 #if defined(TZR_ASAN) || defined(TZR_TSAN)
 /* Sanitizer redzones and shadow spills expand stack frames after static IR analysis. */
 #define TZR_IS_SANITIZED 1
@@ -300,11 +305,12 @@ enum { TZR_CLASS_SMALL = 0, TZR_CLASS_MEDIUM = 1, TZR_CLASS_DEFAULT = 2, TZR_STA
  * and not never, as on a thread without a pool. The two functions are the ABI of clang's
  * `@autoreleasepool`, which no SDK header declares.
  *
- * The pop runs the `dealloc` of those objects on g0, so g0 gets the stack of a G for them. */
+ * The pop runs the `dealloc` of those objects on g0, so g0 gets 1 MiB for them: the stack that a G
+ * without a static bound had before PM36, which `--tzroutine-stack-size` does not change. */
 #if defined(TZR_OBJC_POOLS)
 void *objc_autoreleasePoolPush(void);
 void objc_autoreleasePoolPop(void *pool);
-#define TZR_G0_STACK TZR_DEFAULT_STACK
+#define TZR_G0_STACK (1024u * 1024u)
 #else
 #define TZR_G0_STACK (256u * 1024u) /* g0 runs only the scheduler */
 #endif
@@ -1161,6 +1167,12 @@ static char *tzr_stack_map(int cls, size_t guard, size_t size) {
         munmap(map, total);
         return NULL;
     }
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
+    /* PM36: where transparent huge pages are `always`, the first touch of a mapping of 2 MiB or more
+     * can take a whole huge page, so a routine that uses a few KiB would cost 2 MiB. A kernel without
+     * huge pages answers EINVAL, which changes nothing. */
+    madvise(map, total, MADV_NOHUGEPAGE);
+#endif
 #if defined(TZR_TEST_INTROSPECTION)
     atomic_fetch_add_explicit(&tzr_sched.stack_maps[cls], 1, memory_order_relaxed);
 #else
