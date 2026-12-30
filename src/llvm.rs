@@ -10346,6 +10346,9 @@ struct FunctionEmitter<'a, 'b> {
     self_tail: Option<crate::self_tail::Plan>,
     /// PS02: where the rounds of the wrapped self calls of `self_tail` keep what they set aside.
     wrap: Option<emitter_expr::WrapSlots>,
+    /// PS03: by parameter index, the slot that owns the whole array of a parameter whose rounds
+    /// read parts of it (`ParamPass::ArrayView`).
+    array_bases: BTreeMap<usize, String>,
     borrowed_worker: bool,
     /// PM30: when true, this emitter generates a `void` streaming join worker that appends its
     /// returned `string` directly into `%tz.join.sink` (`{ %tz.array, i64, i8 }`).

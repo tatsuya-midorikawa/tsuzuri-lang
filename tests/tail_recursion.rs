@@ -2265,6 +2265,390 @@ test "constructor fields" =
     }
 }
 
+// PS03: an owned `[T]` parameter that its function only reads in place takes a part of its own
+// array (the `rest` of an array pattern, or a slice) without a copy (rule 8), and the `rest` of an
+// array pattern on a `ref [T]` parameter is a resliced view (rule 6).
+
+#[test]
+fn ps03_parts_of_an_owned_array_pass_on_without_a_copy_and_other_uses_copy() {
+    let copies = |body: &str| body.contains("@tz.alloc(");
+    for (label, source) in [
+        (
+            "rest after the head",
+            "def rec walk :: own [i64] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [] -> acc\n    | [v, ..rest] -> walk rest (acc + v)\n0\n",
+        ),
+        (
+            "written deref of the rest",
+            "def rec walk :: own [i64] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [] -> acc\n    | [v, ..rest] -> walk (deref rest) (acc + v)\n0\n",
+        ),
+        (
+            "rest before the last element",
+            "def rec walk :: own [i64] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [] -> acc\n    | [..init, v] -> walk init (acc * 31 + v)\n0\n",
+        ),
+        (
+            "rest between both ends",
+            "def rec walk :: own [i64] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [a, ..mid, b] -> walk mid (acc + a * b)\n    | [a] -> acc + a\n    | [] -> acc\n0\n",
+        ),
+        (
+            "rest of the rest",
+            "def rec walk :: own [i64] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [a, ..rest] ->\n        match rest with\n        | [b, ..more] -> walk more (acc + a * b)\n        | [] -> acc + a\n    | [] -> acc\n0\n",
+        ),
+        (
+            "slice of the parameter",
+            "def rec walk :: own [i64] -> own i64 -> i64\nfn rec walk xs acc = if xs.length == 0 then acc else walk (ref xs[1..]) (acc + xs[0])\n0\n",
+        ),
+        (
+            "under a wrapping addition",
+            "def rec walk :: own [i64] -> i64\nfn rec walk xs =\n    match xs with\n    | [] -> 0\n    | [v, ..rest] -> v + walk rest\n0\n",
+        ),
+    ] {
+        let body = function_ir(source, "walk");
+        assert!(
+            body.contains("br label %loop") && !body.contains("@tz.fn.Main.walk("),
+            "{label}:\n{body}"
+        );
+        assert!(!copies(&body), "{label} copies:\n{body}");
+        // The entry keeps the whole array in a slot of its own, and every exit frees it there.
+        assert!(
+            body.split("\nloop:\n")
+                .next()
+                .unwrap()
+                .contains("store %tz.array %arg0, ptr "),
+            "{label}:\n{body}"
+        );
+        assert!(body.contains("call void @tz.free("), "{label}:\n{body}");
+    }
+    // A jump that passes another array drops the whole array and keeps the new one instead.
+    let body = function_ir(
+        "def rec walk :: own [i64] -> own i64 -> own i64 -> i64\nfn rec walk xs rounds acc =\n    match xs with\n    | [] -> if rounds == 0 then acc else walk (Array.init rounds (\\i -> i)) (rounds - 1) acc\n    | [v, ..rest] -> walk rest rounds (acc + v)\n0\n",
+        "walk",
+    );
+    let whole = body
+        .split_once("store %tz.array %arg0, ptr ")
+        .and_then(|(_, rest)| rest.lines().next())
+        .unwrap_or_else(|| panic!("{body}"));
+    let stores = body
+        .lines()
+        .filter(|line| {
+            line.trim_start().starts_with("store %tz.array ")
+                && line.ends_with(&format!(", ptr {whole}"))
+        })
+        .count();
+    assert_eq!(
+        stores, 2,
+        "the entry and the jump with a new array store the whole array:\n{body}"
+    );
+    assert!(
+        !body.contains("@tz.fn.Main.walk("),
+        "both self calls jump:\n{body}"
+    );
+    // Any other use of the parameter keeps the copy: a mutable parameter, a move, a loan of the
+    // whole array, a part of another parameter, and a call of another function.
+    for (label, source) in [
+        (
+            "mutable parameter",
+            "def rec walk :: own [i64] -> own i64 -> i64\nfn rec walk mut xs acc =\n    match xs with\n    | [] -> acc\n    | [v, ..rest] -> walk rest (acc + v)\n0\n",
+        ),
+        (
+            "moved in another arm",
+            "def keep :: own [i64] -> i64\nfn keep xs = xs.length\ndef rec walk :: own [i64] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [] -> acc + keep xs\n    | [v, ..rest] -> walk rest (acc + v)\n0\n",
+        ),
+        (
+            "lent as a whole",
+            "def rec walk :: own [i64] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [] -> acc\n    | [v, ..rest] -> walk rest (acc + v + Array.sum (ref xs))\n0\n",
+        ),
+        (
+            "part of another parameter",
+            "def rec walk :: own [i64] -> own [i64] -> own i64 -> i64\nfn rec walk xs ys acc =\n    match xs with\n    | [] -> acc + ys.length\n    | [v, ..rest] -> walk ys rest (acc + v)\n0\n",
+        ),
+        (
+            "argument of another function",
+            "def other :: own [i64] -> own i64 -> i64\nfn other xs acc = acc + xs.length\ndef rec walk :: own [i64] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [] -> acc\n    | [v, ..rest] -> if v < 0 then other rest acc else walk rest (acc + v)\n0\n",
+        ),
+    ] {
+        let body = function_ir(source, "walk");
+        assert!(copies(&body), "{label} must copy:\n{body}");
+    }
+    // An array of elements that are not Copy has no such copy to leave out: the call is an error.
+    let error = analyze(
+        "def rec walk :: own [string] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [] -> acc\n    | [s, ..rest] -> walk rest (acc + s.length)\n0\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "E1012", "{}", error.message);
+    // The rest of an array pattern on a lent array is a view of the caller's array: a jump.
+    let body = function_ir(
+        "def rec walk :: ref [i64] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [] -> acc\n    | [v, ..rest] -> walk rest (acc + v)\n0\n",
+        "walk",
+    );
+    assert!(
+        body.contains("br label %loop") && !body.contains("@tz.fn.Main.walk(") && !copies(&body),
+        "{body}"
+    );
+    // A mutable `ref [T]` parameter may come to name a local array, so it stays a call.
+    let body = function_ir(
+        "def rec walk :: ref [i64] -> own i64 -> i64\nfn rec walk mut xs acc =\n    match xs with\n    | [] -> acc\n    | [v, ..rest] -> walk rest (acc + v)\n0\n",
+        "walk",
+    );
+    assert!(
+        body.contains("call fastcc i64 @tz.fn.Main.walk(") && !body.contains("br label %loop"),
+        "{body}"
+    );
+}
+
+#[test]
+fn ps03_parts_of_an_owned_array_run_in_place_and_free_the_array_once() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // The expected values come from the definitions, for `numbers n` = 0..n-1: the sum is
+    // n(n-1)/2; `sum_last` folds `acc * 31 + v` from the last element (wrapping); `ends` adds
+    // k * (n-1-k) for k < n/2; `pairs` adds 2j * (2j+1) for j < n/2; `restart` adds the sums of
+    // 0..r-1 for r = 100..1, C(101, 3) = 166650; `find` returns 777 * 2 from the middle;
+    // `swapped` takes the heads of both arrays in turn, 1999000 + 3998000.
+    let source = r#"
+def numbers :: own i64 -> [i64]
+fn numbers n = Array.init n (\i -> i)
+
+def rec sum_head :: own [i64] -> own i64 -> i64
+fn rec sum_head xs acc =
+    match xs with
+    | [] -> acc
+    | [v, ..rest] -> sum_head rest (acc + v)
+
+def rec sum_last :: own [i64] -> own i64 -> i64
+fn rec sum_last xs acc =
+    match xs with
+    | [] -> acc
+    | [..init, v] -> sum_last init (acc * 31 + v)
+
+def rec ends :: own [i64] -> own i64 -> i64
+fn rec ends xs acc =
+    match xs with
+    | [a, ..mid, b] -> ends mid (acc + a * b)
+    | [a] -> acc + a
+    | [] -> acc
+
+def rec pairs :: own [i64] -> own i64 -> i64
+fn rec pairs xs acc =
+    match xs with
+    | [a, ..rest] ->
+        match rest with
+        | [b, ..more] -> pairs more (acc + a * b)
+        | [] -> acc + a
+    | [] -> acc
+
+def rec sliced :: own [i64] -> own i64 -> i64
+fn rec sliced xs acc = if xs.length == 0 then acc else sliced (ref xs[1..]) (acc + xs[0])
+
+def rec folded :: own [i64] -> i64
+fn rec folded xs =
+    match xs with
+    | [] -> 0
+    | [v, ..rest] -> v + folded rest
+
+def rec find :: own [i64] -> own i64 -> i64
+fn rec find xs key =
+    match xs with
+    | [] -> 0 - 1
+    | [v, ..rest] -> if v == key then v * 2 else find rest key
+
+def rec until :: own [i64] -> own i64 -> own i64 -> i64
+fn rec until xs limit seen =
+    match xs with
+    | [] -> seen
+    | [v, ..rest] ->
+        if v == limit then return 0 - seen
+        until rest limit (seen + 1)
+
+def rec restart :: own [i64] -> own i64 -> own i64 -> i64
+fn rec restart xs rounds acc =
+    match xs with
+    | [] -> if rounds == 0 then acc else restart (numbers rounds) (rounds - 1) acc
+    | [v, ..rest] -> restart rest rounds (acc + v)
+
+def rec sum_ref :: ref [i64] -> own i64 -> i64
+fn rec sum_ref xs acc =
+    match xs with
+    | [] -> acc
+    | [v, ..rest] -> sum_ref rest (acc + v)
+
+def keep :: own [i64] -> i64
+fn keep xs = xs.length
+
+def rec moved :: own [i64] -> own i64 -> i64
+fn rec moved xs acc =
+    match xs with
+    | [] -> acc + keep xs
+    | [v, ..rest] -> moved rest (acc + v)
+
+def rec swapped :: own [i64] -> own [i64] -> own i64 -> i64
+fn rec swapped xs ys acc =
+    match xs with
+    | [] -> acc + ys.length
+    | [v, ..rest] -> swapped ys rest (acc + v)
+
+test "parts of an owned array pass on without an allocation" =
+    let a = numbers 50000
+    let b = numbers 50000
+    let c = numbers 50000
+    let d = numbers 50000
+    let e = numbers 50000
+    let f = numbers 50000
+    let start = Alloc.snapshot ()
+    let heads = sum_head a 0 == 1249975000 && sliced e 0 == 1249975000 && folded f == 1249975000
+    let tails = sum_last b 0 == 721785319764011352
+    let both = ends c 0 == 10416041675000 && pairs d 0 == 20832708325000
+    let used = Alloc.since start
+    Test.is_true (heads && tails && both && used.allocs == 0 && used.frees == 6)
+
+test "short and odd arrays" =
+    let empty = sum_head [] 5 == 5 && sum_last [] 5 == 5 && ends [] 5 == 5 && pairs [] 5 == 5 && folded [] == 0
+    let one = sum_head [7] 0 == 7 && sum_last [7] 1 == 38 && ends [7] 0 == 7 && pairs [7] 0 == 7
+    let odd = ends [1, 2, 3, 4, 5, 6, 7] 0 == 38 && pairs [1, 2, 3, 4, 5, 6, 7] 0 == 51
+    Test.is_true (empty && one && odd && sum_last [1, 2, 3, 4, 5, 6, 7] 0 == 6389040388)
+
+test "every exit frees the whole array once" =
+    let a = numbers 50000
+    let b = numbers 50000
+    let c = numbers 50000
+    let d = numbers 50000
+    let start = Alloc.snapshot ()
+    let found = find a 777 == 1554 && find b 50000 == 0 - 1
+    let returned = until c 1234 0 == 0 - 1234 && until d 50000 0 == 50000
+    let used = Alloc.since start
+    Test.is_true (found && returned && used.allocs == 0 && used.frees == 4)
+
+test "a jump with a new array replaces the whole array" =
+    let a = numbers 50000
+    let start = Alloc.snapshot ()
+    let total = restart a 100 0
+    let used = Alloc.since start
+    Test.is_true (total == 1250141650 && used.allocs == 100 && used.frees == 101)
+
+test "1,000,000 rounds in constant stack" =
+    let big = numbers 1000000
+    let lent = sum_ref (ref big) 0 == 499999500000
+    Test.is_true (lent && sum_head big 0 == 499999500000)
+
+test "other uses of the parameter copy and stay balanced" =
+    let start = Alloc.snapshot ()
+    let passed = moved (numbers 2000) 0 == 1999000 && swapped (numbers 2000) (Array.init 2000 (\i -> i * 2)) 0 == 5997000
+    let used = Alloc.since start
+    Test.is_true (passed && used.allocs == used.frees)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(256 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 6);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+/// PS03 D9: a self tail call that passes the rest of an array pattern on a `ref [T]` parameter is
+/// a loop (rule 6), so the token that a round owns drops before the next round runs: 1, 2, 3 over
+/// the heads of `[1, 2, 3]` and 3, 2, 1 over its last elements. Without the rule the call is an
+/// ordinary call and the tokens drop after it has returned (3, 2, 1 and 1, 2, 3). A walk over an
+/// owned array was a loop before rule 8 and keeps its order.
+#[test]
+fn ps03_rests_of_a_lent_array_drop_the_values_of_a_round_before_the_next_round() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Token { digit: i64, log: Arc<Atomic<i64>> }
+instance Drop<Token> {
+    fn drop token =
+        let log = Arc.get (ref token.log)
+        Atomic.store log (Atomic.load log * 10 + token.digit)
+}
+
+def token :: ref Arc<Atomic<i64>> -> own i64 -> Token = \log digit -> Token { digit, log: Arc.share log }
+
+def seen :: ref Arc<Atomic<i64>> -> i64 = \log -> Atomic.load (Arc.get log)
+
+def rec heads :: ref [i64] -> own i64 -> ref Arc<Atomic<i64>> -> i64
+fn rec heads xs acc log =
+    match xs with
+    | [] -> acc
+    | [v, ..rest] ->
+        let held = token log v
+        heads rest (acc + held.digit) log
+
+def rec lasts :: ref [i64] -> own i64 -> ref Arc<Atomic<i64>> -> i64
+fn rec lasts xs acc log =
+    match xs with
+    | [] -> acc
+    | [..init, v] ->
+        let held = token log v
+        lasts init (acc + held.digit) log
+
+def rec owned :: own [i64] -> own i64 -> ref Arc<Atomic<i64>> -> i64
+fn rec owned xs acc log =
+    match xs with
+    | [] -> acc
+    | [v, ..rest] ->
+        let held = token log v
+        owned rest (acc + held.digit) log
+
+test "the token of a round drops before the next round" =
+    let a = Arc.new (Atomic.create 0)
+    let b = Arc.new (Atomic.create 0)
+    let c = Arc.new (Atomic.create 0)
+    let xs = [1, 2, 3]
+    assert (heads (ref xs) 0 (ref a) == 6 && seen (ref a) == 123)
+    assert (lasts (ref xs) 0 (ref b) == 6 && seen (ref b) == 321)
+    assert (owned [1, 2, 3] 0 (ref c) == 6 && seen (ref c) == 123)
+"#;
+    let ir = native(source);
+    for name in ["heads", "lasts", "owned"] {
+        let body = definition(&ir, name);
+        assert!(body.contains("br label %loop"), "{name}\n{body}");
+        assert!(
+            !body.contains(&format!("@tz.fn.Main.{name}(")),
+            "{name}\n{body}"
+        );
+    }
+
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
 // GA59: PR20-promoted `Copy` aggregates (> 32 B) keep mutual `musttail` guarantees when both
 // callees share the same SCC, LLVM signature, and exact parameter type at the reused slot.
 

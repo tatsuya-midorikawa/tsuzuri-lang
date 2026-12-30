@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check::{
-    Builtin, CheckedFunction, CheckedModule, FunctionRef, Local, Type, TypeContext, TypedExpr,
-    TypedExprKind, TypedMatch,
+    Builtin, CheckedFunction, CheckedModule, FunctionRef, Local, PatternStep, Type, TypeContext,
+    TypedExpr, TypedExprKind, TypedMatch,
 };
 use crate::diagnostic::Span;
 use crate::llvm::call_specialization::builtin_wrapper;
@@ -39,6 +39,11 @@ pub(crate) enum ParamPass {
     /// of a `_ :: rest` pattern). The jump copies the suffix descriptor into one slot of the frame
     /// and the next round reads the parameter through that slot.
     ListView,
+    /// Rule 8 (PS03): a part of the array of an immutable owned `[T]` parameter that the function
+    /// only reads in place (the `rest` of an array pattern, or a slice), copied into that same
+    /// parameter. The next round reads the part where it lies; the frame keeps the whole array in
+    /// a slot of its own and frees it at its exits.
+    ArrayView,
 }
 
 /// Whether a parameter stays unchanged across all jumping self-tail calls of its function.
@@ -230,11 +235,11 @@ impl Plan {
         Wrapped::split(expression, |call| self.is_jump(call)).filter(|found| found.wrap == wrap)
     }
 
-    /// Whether a jumping self-tail call passes parameter `index` a list suffix (rule 7).
-    pub(crate) fn passes_list_view(&self, index: usize) -> bool {
+    /// Whether a jumping self-tail call passes parameter `index` as `pass`.
+    pub(crate) fn passes(&self, index: usize, pass: ParamPass) -> bool {
         self.calls
             .values()
-            .any(|call| call.is_jump && call.passes[index] == ParamPass::ListView)
+            .any(|call| call.is_jump && call.passes[index] == pass)
     }
 
     pub(crate) fn has_jump_for(
@@ -484,6 +489,7 @@ fn build_plan(
     let mut has_non_jump_self = false;
     let mut visited = 0usize;
     let mut aliases = Aliases::default();
+    let views = arrays_read_in_place(function, types);
     let mut wrap = None;
     let mut wrapped_calls = Vec::new();
     let mut stack = vec![(&function.body, true)];
@@ -514,7 +520,7 @@ fn build_plan(
                 let mut recorded = false;
                 if tail && arguments.len() == function.parameters.len() {
                     if let Some((passes, forwarded)) =
-                        classify_arguments(function, arguments, &aliases, types)
+                        classify_arguments(function, arguments, &aliases, &views, types)
                     {
                         for (role, &fwd) in params.iter_mut().zip(&forwarded) {
                             if !fwd {
@@ -554,7 +560,7 @@ fn build_plan(
                 let mut recorded = false;
                 if tail && function.parameters.len() == 1 {
                     if let Some((passes, forwarded)) =
-                        classify_arguments(function, arguments, &aliases, types)
+                        classify_arguments(function, arguments, &aliases, &views, types)
                     {
                         for (role, &fwd) in params.iter_mut().zip(&forwarded) {
                             if !fwd {
@@ -662,6 +668,7 @@ fn classify_arguments(
     function: &CheckedFunction,
     arguments: &[TypedExpr],
     aliases: &Aliases<'_>,
+    views: &BTreeSet<usize>,
     types: &TypeContext<'_>,
 ) -> Option<(Vec<ParamPass>, Vec<bool>)> {
     if arguments.len() != function.parameters.len() {
@@ -680,7 +687,13 @@ fn classify_arguments(
         let same_local = !parameter.mutable
             && matches!(argument.kind, TypedExprKind::Local(id) if id == parameter.id);
         if !ty.carries_loans(types) {
-            passes.push(ParamPass::Evaluated);
+            // Rule 8 (PS03): a copy of a part of the array that this parameter only lends to reads.
+            let view = views.contains(&index) && is_array_part(argument, parameter, aliases);
+            passes.push(if view {
+                ParamPass::ArrayView
+            } else {
+                ParamPass::Evaluated
+            });
             forwarded.push(same_local);
             continue;
         }
@@ -707,7 +720,7 @@ fn classify_arguments(
             forwarded.push(true);
             continue;
         }
-        if !parameter.mutable && is_resliced_shared_view(ty, argument, function, types) {
+        if !parameter.mutable && is_resliced_shared_view(ty, argument, function, aliases, types) {
             // Rule 6 (PR69 Phase 5, D8): evaluate the slice expression (keeping its bounds check)
             // and treat the parameter as carried so phi/TBAA never assume entry provenance.
             passes.push(ParamPass::Evaluated);
@@ -770,11 +783,13 @@ fn forwards_exclusive_borrow(
 }
 
 /// Whether `argument` is a resliced shared view (`ref q[a..b]`, including `..<`, `<..`, `..`)
-/// rooted in an immutable rule-3 parameter `q` of `function` (PR69 Phase 5, rule 6, D8).
+/// rooted in an immutable rule-3 parameter `q` of `function` (PR69 Phase 5, rule 6, D8). The
+/// `rest` of an array pattern on `q` is such a view (PS03): `aliases` resolves it to its slice.
 fn is_resliced_shared_view(
     ty: &Type,
     argument: &TypedExpr,
     function: &CheckedFunction,
+    aliases: &Aliases<'_>,
     types: &TypeContext<'_>,
 ) -> bool {
     if argument.ty != *ty || !is_rule3_type(ty, types) {
@@ -802,11 +817,116 @@ fn is_resliced_shared_view(
                 }
                 current = base;
             }
-            TypedExprKind::Local(id) if saw_slice => {
-                return function.parameters.iter().any(|param| {
-                    param.id == *id && !param.mutable && is_rule3_type(&param.ty, types)
-                });
+            TypedExprKind::Local(id) => {
+                if let Some(named) = aliases.get(*id) {
+                    current = named;
+                    continue;
+                }
+                return saw_slice
+                    && function.parameters.iter().any(|param| {
+                        param.id == *id && !param.mutable && is_rule3_type(&param.ty, types)
+                    });
             }
+            _ => return false,
+        }
+    }
+}
+
+/// The indices of the immutable owned `[T]` parameters of `function`, `T` without a drop, that the
+/// body only reads in place (PS03).
+fn arrays_read_in_place(function: &CheckedFunction, types: &TypeContext<'_>) -> BTreeSet<usize> {
+    function
+        .parameters
+        .iter()
+        .enumerate()
+        .skip(function.capture_count)
+        .filter(|(_, parameter)| {
+            !parameter.mutable
+                && matches!(&parameter.ty, Type::Array(element) if !element.needs_drop(types))
+                && reads_in_place(&function.body, parameter.id)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Whether `body` only reads the array of the local `parameter` in place: every mention of the
+/// local, or of the subject local of a `match` on it, is the array of an index, of a length or of
+/// a slice, or the subject of a `match`. Nothing then moves, lends or captures the array, so a
+/// part of it stays readable until the function drops the parameter.
+fn reads_in_place(body: &TypedExpr, parameter: usize) -> bool {
+    fn is_named(expression: &TypedExpr, locals: &BTreeSet<usize>) -> bool {
+        matches!(expression.kind, TypedExprKind::Local(id) if locals.contains(&id))
+    }
+    let mut locals = BTreeSet::from([parameter]);
+    // With each expression, whether a lambda holds it: a lambda captures what it reads.
+    let mut stack = vec![(body, false)];
+    while let Some((expression, captured)) = stack.pop() {
+        match &expression.kind {
+            TypedExprKind::Local(id) if locals.contains(id) => return false,
+            TypedExprKind::Index(array, index) if !captured && is_named(array, &locals) => {
+                stack.push((index, captured));
+            }
+            TypedExprKind::Length(array) if !captured && is_named(array, &locals) => {}
+            TypedExprKind::Slice { value, start, end } if !captured && is_named(value, &locals) => {
+                let bounds = start.iter().chain(end);
+                stack.extend(bounds.map(|bound| (bound.as_ref(), captured)));
+            }
+            TypedExprKind::Match(m) => {
+                if !captured && is_named(&m.value, &locals) {
+                    locals.insert(m.local.id);
+                } else {
+                    stack.push((&m.value, captured));
+                }
+                for arm in &m.arms {
+                    for alternative in &arm.alternatives {
+                        let steps = alternative.steps.iter().map(PatternStep::expression);
+                        let bindings = alternative.bindings.iter().map(|(_, value)| value);
+                        stack.extend(steps.chain(bindings).map(|value| (value, captured)));
+                    }
+                    stack.extend(arm.guard.iter().map(|guard| (guard, captured)));
+                    stack.push((&arm.body, captured));
+                }
+            }
+            TypedExprKind::Lambda(_) => {
+                stack.extend(expression.children().into_iter().map(|child| (child, true)));
+            }
+            _ => stack.extend(
+                expression
+                    .children()
+                    .into_iter()
+                    .map(|child| (child, captured)),
+            ),
+        }
+    }
+    true
+}
+
+/// Whether `argument` copies a part of the array of `parameter` (PS03, rule 8): a `deref`, written
+/// or implicit, of the `rest` of an array pattern or of a slice, which `aliases` resolves to that
+/// parameter.
+fn is_array_part(argument: &TypedExpr, parameter: &Local, aliases: &Aliases<'_>) -> bool {
+    let (TypedExprKind::Dereference(view) | TypedExprKind::ReferenceOperand(view)) = &argument.kind
+    else {
+        return false;
+    };
+    if !view.ty.is_descriptor_ref() {
+        return false;
+    }
+    let mut sliced = false;
+    let mut current = view.as_ref();
+    loop {
+        match &current.kind {
+            TypedExprKind::Slice { value, .. } => {
+                sliced = true;
+                current = value;
+            }
+            TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::ReferenceOperand(inner) => current = inner,
+            TypedExprKind::Local(id) => match aliases.get(*id) {
+                Some(named) => current = named,
+                None => return sliced && *id == parameter.id,
+            },
             _ => return false,
         }
     }

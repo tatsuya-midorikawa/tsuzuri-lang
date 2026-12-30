@@ -1603,6 +1603,100 @@ test "wrapped self calls move their operands" =
     }
 }
 
+// PS03: a parameter that takes parts of its own array owns the whole array in one slot. The
+// values that a round makes are dropped in that round, a jump that passes a part leaves the array
+// alone, and a jump that passes a new array frees the old one.
+#[test]
+fn ps03_array_parts_keep_one_owner_beside_round_locals_and_replaced_arrays() {
+    // `labels` joins the decimal texts of 0..1999 (6,890 bytes). `dot` adds i * (2i + 1) for
+    // i < 3000. `refill` multiplies the heads of both arrays and, when the second one is used
+    // up, replaces it with `[x, x + 1]`: 1,000 times for 0..2999 and `[5]`. The arrays `a`, `b`,
+    // `c` and `d` exist before the first snapshot, so each of them is one free without an
+    // allocation; every other allocation of the test is freed in it.
+    let source = r#"
+def rec labels :: own [i64] -> own string -> string
+fn rec labels xs text =
+    match xs with
+    | [] -> text
+    | [v, ..rest] ->
+        let label = str v
+        labels rest (text + label)
+
+def rec dot :: own [i64] -> own [i64] -> own i64 -> i64
+fn rec dot xs ys acc =
+    match xs with
+    | [] -> acc
+    | [x, ..xrest] ->
+        match ys with
+        | [] -> acc
+        | [y, ..yrest] -> dot xrest yrest (acc + x * y)
+
+def rec refill :: own [i64] -> own [i64] -> own i64 -> i64
+fn rec refill xs ys acc =
+    match xs with
+    | [] -> acc + ys.length
+    | [x, ..rest] ->
+        match ys with
+        | [] -> refill rest [x, x + 1] acc
+        | [y, ..more] -> refill rest more (acc + x * y)
+
+test "one owner for the whole array" =
+    let a = Array.init 2000 (\i -> i)
+    let b = Array.init 3000 (\i -> i)
+    let c = Array.init 3000 (\i -> i * 2 + 1)
+    let d = Array.init 2000 (\i -> i)
+    let before = Alloc.snapshot ()
+    let joined = (labels a "").length == 6890
+    let rounds = Alloc.since before
+    let products = dot b c 0 == 17995499500 && dot d [1, 2, 3] 0 == 8
+    let pairs = Alloc.since before
+    let refilled = refill (Array.init 3000 (\i -> i)) [5] 0 == 5994002001
+    let short = refill [] [5] 0 == 1 && refill [9] [] 0 == 2 && refill [3, 4] [] 0 == 13
+    let after = Alloc.since before
+    assert (joined && products && refilled && short)
+    assert (rounds.frees - rounds.allocs == 1)
+    assert (pairs.frees - pairs.allocs == 4)
+    assert (after.frees - after.allocs == 4)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+    let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    for name in ["labels", "dot", "refill"] {
+        let body = ir
+            .split_once(&format!("@tz.fn.Main.{name}("))
+            .unwrap()
+            .1
+            .split("\n}")
+            .next()
+            .unwrap();
+        assert!(body.contains("br label %loop"), "{name}\n{body}");
+        assert!(
+            !body.contains(&format!("@tz.fn.Main.{name}(")),
+            "{name}\n{body}"
+        );
+    }
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
 #[test]
 fn gb63_pattern_view_of_owned_function_is_accepted_and_stays_readonly() {
     let accepted = r#"

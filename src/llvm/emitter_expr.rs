@@ -98,6 +98,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             ranges: crate::ranges::RangeFacts::default(),
             self_tail: None,
             wrap: None,
+            array_bases: BTreeMap::new(),
             borrowed_worker: false,
             join_sink: false,
             builtins,
@@ -332,6 +333,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     }
                     None if passed_on.contains(&index) && self.bind_home(parameter, index) => {}
                     None if self.bind_list_view(parameter, index) => {}
+                    None if self.bind_array_view(parameter, index) => {}
                     None => {
                         let pname = self.param_name(index);
                         let is_aggregate = match &parameter.ty {
@@ -590,7 +592,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             || !self
                 .self_tail
                 .as_ref()
-                .is_some_and(|plan| plan.passes_list_view(index))
+                .is_some_and(|plan| plan.passes(index, crate::self_tail::ParamPass::ListView))
         {
             return false;
         }
@@ -607,6 +609,34 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .push(format!("store {ty} {descriptor}, ptr {slot}"));
         self.self_tail_slots.insert(index, slot.clone());
         self.bind_local(parameter, &slot);
+        true
+    }
+
+    /// Binds parameter `index`, an owned array of which self tail calls pass parts on (PS03), to
+    /// two slots. One holds the part that the round reads and owns nothing. The other keeps the
+    /// whole array for the exits of the function to free: a jump that passes a part leaves it
+    /// alone, and any other jump drops it and stores the array of the next round.
+    fn bind_array_view(&mut self, parameter: &Local, index: usize) -> bool {
+        if !self.has_loop_prologue
+            || self.borrows_parameter(parameter)
+            || !self
+                .self_tail
+                .as_ref()
+                .is_some_and(|plan| plan.passes(index, crate::self_tail::ParamPass::ArrayView))
+        {
+            return false;
+        }
+        let whole = self.slot(&parameter.ty);
+        self.entry_lines.push(format!(
+            "store {} %arg{index}, ptr {whole}",
+            self.ty(&parameter.ty)
+        ));
+        self.own_slot(parameter.id, whole.clone(), &parameter.ty);
+        let pname = self.param_name(index);
+        self.bind_slot(parameter, &pname);
+        let part = self.locals[&parameter.id].clone();
+        self.unowned_slots.insert(part);
+        self.array_bases.insert(index, whole);
         true
     }
 
@@ -3080,6 +3110,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 pending.push(Argument::PromotedValue(index, list, 16, view));
                 continue;
             }
+            if call_plan.pass(index) == crate::self_tail::ParamPass::ArrayView
+                && let Some(whole) = self.array_bases.get(&index)
+            {
+                // PS03: the part stays where it lies, in the array that `whole` keeps.
+                forwarded_slots.insert(whole.clone());
+                pending.push(Argument::Value(self.expression_mode(argument, false)));
+                continue;
+            }
             // No jump may leave the value behind in a slot that no local has any more.
             let left = self.parameter_holding(argument) == Some(index)
                 && !arguments[index + 1..].iter().any(Self::expr_contains_jump);
@@ -3241,6 +3279,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
             })
             .collect();
+        for (index, whole) in self.array_bases.clone() {
+            if call_plan.pass(index) != crate::self_tail::ParamPass::ArrayView {
+                // PS03: the drops freed the array of this round; the frame owns the next one.
+                let ty = self.ty(&self.function.parameters[index].ty);
+                self.instruction(format!("store {ty} {}, ptr {whole}", values[index]));
+            }
+        }
         self.back_edges.push((self.block.clone(), values));
         self.jump("loop");
     }
