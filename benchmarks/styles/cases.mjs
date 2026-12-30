@@ -1,6 +1,20 @@
-// Paired style benchmark definitions (PX08).
+// Paired style benchmark definitions (PX08, PX09).
 // Each group pairs an imperative reference formulation with functional formulations of the same computation.
 // `measures` lists the Wave 7 tickets expected to improve a formulation; an empty list is a control or unassigned.
+
+// A group of the function-style survey (PX09; _reports/fp-perf-100x-improvement-plan.md, appendix B.2). `size` holds
+// `n` (elements at -O3) and `reps` (repetitions of the kernel), and where they apply `visitsPerN` (elements visited per
+// input element; default 1), `visitsPerRep` (elements visited per repetition, when that does not depend on `n`),
+// `setup` (the mode that only builds the input; default 0) and `scaling` (the group also runs at twice `n`).
+function survey(program, group, [referenceVariant, referenceMode], variants, size) {
+  return {
+    program,
+    group,
+    reference: { variant: referenceVariant, mode: referenceMode },
+    formulations: variants.map(([variant, mode]) => ({ variant, mode, measures: [] })),
+    ...size,
+  };
+}
 
 export const GROUPS = Object.freeze([
   {
@@ -230,11 +244,100 @@ export const GROUPS = Object.freeze([
     reference: { variant: "imp", mode: 3 },
     formulations: [{ variant: "last", mode: 4, measures: ["PR73"] }],
   },
+  survey("hof", "hof", ["imp", 1],
+    [["partial2", 2], ["compose5", 3], ["flip", 4], ["twice", 5], ["levels", 6], ["record-passed", 8], ["user-combinators", 9]],
+    { n: 1_000_000, reps: 10 }),
+  survey("hof", "hof-cps", ["imp", 1], [["cps", 10]], { n: 100_000, reps: 10 }),
+  // Both sides copy the list on every repetition, because the recursive formulations consume an owned list.
+  survey("lists", "lists-owned", ["imp-copy", 13], [["map-rec", 2], ["map-acc-rev", 3], ["sum-rec", 4]],
+    { n: 1_000_000, reps: 5 }),
+  survey("lists", "lists", ["imp", 1],
+    [["fold-back", 5], ["map-filter-sum", 6], ["choose-sum", 7], ["zip", 8], ["rev-fold", 9], ["indexed", 10], ["to-array", 11], ["item", 12]],
+    { n: 1_000_000, reps: 5 }),
+  // The survey calls this group `count`; that name is the group of `arrays` above.
+  survey("maps", "key-count", ["imp-hash", 1], [["map-change", 2], ["map-get-insert", 3], ["hash-fold", 4], ["count-by", 5]],
+    { n: 1_000_000, reps: 2 }),
+  survey("maps", "histogram", ["imp-write", 10], [["update-at", 11]], { n: 100_000, reps: 2 }),
+  survey("maps", "distinct", ["imp-hashset", 20], [["set-fold", 21], ["distinct", 22], ["sort-runs", 23]],
+    { n: 1_000_000, reps: 2 }),
+  survey("strings", "split", ["imp-scan", 1], [["split", 2], ["split-ranges", 3]], { n: 200_000, reps: 5 }),
+  survey("strings", "upper", ["imp-scan", 10], [["chars-count", 11], ["chars-filter", 12], ["iter-chars", 13]],
+    { n: 200_000, reps: 5 }),
+  // At 200,000 elements the output of `format` passes 1 MiB, where macOS copies the whole string at every growth (GA28).
+  survey("strings", "concat", ["imp-append", 20], [["fold-concat", 21], ["concat", 22]], { n: 100_000, reps: 5 }),
+  survey("strings", "format", ["imp-append", 30], [["format-join", 31]], { n: 100_000, reps: 5 }),
+  survey("strings", "format-fold", ["imp-append", 30], [["format-fold", 32]], { n: 20_000, reps: 2, scaling: true }),
+  survey("tree", "bst-sum", ["imp-arena", 1], [["insert-sum", 2]], { n: 200_000, reps: 2 }),
+  survey("tree", "bst-map", ["imp-arena", 11], [["insert-map-sum", 3]], { n: 200_000, reps: 2 }),
+  survey("tree", "bst-height", ["imp-arena", 12], [["insert-height", 4]], { n: 200_000, reps: 2 }),
+  survey("lazy", "range", ["imp", 1], [["iter-range", 2], ["iter-unfold", 3], ["seq-unfold", 4], ["iter-step", 5]],
+    { n: 1_000_000, reps: 10 }),
+  survey("lazy", "take", ["imp", 10], [["iter-enum-take", 11], ["iter-zip", 12], ["array-take", 13]],
+    { n: 1_000_000, reps: 10, visitsPerN: 0.5 }),
+  survey("lazy", "find", ["imp", 20], [["map-find", 21], ["iter-any", 22], ["map-exists", 23]],
+    { n: 1_000_000, reps: 10, visitsPerN: 0.5 }),
+  survey("records", "move", ["imp", 1], [["with", 2], ["two-maps", 3], ["owned", 4]], { n: 1_000_000, reps: 5 }),
+  survey("records", "weighted", ["imp", 10], [["filter-map-sum", 11], ["tuples", 12], ["sum-by", 13]],
+    { n: 1_000_000, reps: 5 }),
+  survey("records", "partition", ["imp", 20], [["partition", 21]], { n: 1_000_000, reps: 5 }),
+  survey("records", "pairwise", ["imp", 30], [["pairwise", 31], ["windowed", 32]], { n: 1_000_000, reps: 5 }),
+  survey("records", "flat", ["imp", 40], [["collect", 41]], { n: 1_000_000, reps: 5 }),
+  survey("records", "sort", ["imp-sort-mut", 50], [["sort-by", 51], ["sort-with", 52]], { n: 200_000, reps: 2 }),
+  survey("records", "rev-append", ["imp", 60], [["rev-append", 61]], { n: 1_000_000, reps: 5, visitsPerN: 2 }),
+  survey("multi", "stats3", ["imp-one-pass", 1], [["three-passes", 2], ["three-folds", 3]], { n: 1_000_000, reps: 10 }),
+  survey("multi", "fsum", ["imp", 10], [["map-sum", 11], ["fold", 12]], { n: 1_000_000, reps: 10 }),
+  survey("multi", "fdot", ["imp", 15], [["map2-sum", 16]], { n: 1_000_000, reps: 10 }),
+  survey("multi", "result", ["imp", 20], [["bind", 21], ["ce", 22], ["array", 23]], { n: 1_000_000, reps: 10 }),
+  survey("multi", "push", ["imp-vec-push", 30], [["push-owned", 31], ["cons-rev", 33]], { n: 1_000_000, reps: 5 }),
+  survey("multi", "push-append", ["imp-vec-push", 30], [["append-fold", 32]], { n: 20_000, reps: 2, scaling: true }),
+  survey("multi", "qsort", ["imp-in-place", 40], [["filter-append", 41]], { n: 200_000, reps: 2 }),
+  survey("fn2", "callback", ["imp", 1],
+    [["own-callback", 2], ["read-callback", 3], ["read-nocapture", 4], ["param-direct", 5], ["param-wrapped", 6], ["chosen", 7], ["strategy", 8]],
+    { n: 1_000_000, reps: 10 }),
+  survey("fn2", "table", ["imp", 10], [["fold-capture", 11], ["own-capture", 12], ["read-capture", 13], ["let-capture", 14]],
+    { n: 100_000, reps: 10, setup: 9 }),
+  survey("fn2", "state", ["imp-ref-mut", 20], [["fold", 21], ["loop", 22], ["rec", 23]], { n: 1_000_000, reps: 5 }),
+  // Neither side calls a function that is not inlined: the lambda and the loop update the field themselves.
+  survey("fn2", "state-inline", ["imp-inline", 25], [["fold-with", 24]], { n: 1_000_000, reps: 5 }),
+  survey("fn2", "state-result", ["imp-ref-mut", 30], [["result-rec", 31], ["result-fold", 32], ["maybe-rec", 33]],
+    { n: 1_000_000, reps: 5 }),
+  // The reference is the recursive insert whose every arm rebuilds the node, so that the cell is reused.
+  survey("fn2", "reuse", ["direct", 40], [["guard", 41], ["helper", 42]], { n: 200_000, reps: 2 }),
+  survey("fn2", "pipe", ["imp", 50], [["direct-tail", 51], ["pipe-tail", 52]], { n: 1_000_000, reps: 10 }),
+  survey("fuse", "fuse-table", ["imp", 1], [["map-fold-table", 2]], { n: 1_000_000, reps: 10 }),
+  survey("fuse", "fuse-for", ["imp", 10], [["for-call", 11], ["acc-first", 12], ["let-first", 13]],
+    { n: 1_000_000, reps: 10 }),
+  survey("fuse", "fuse-len", ["imp", 20], [["filter-len", 21], ["count", 22], ["iter-count", 23]],
+    { n: 1_000_000, reps: 10 }),
+  survey("fuse", "fuse-array", ["imp-vec-push", 30], [["map-filter", 31], ["filter-map", 32]], { n: 1_000_000, reps: 5 }),
+  survey("fuse", "fuse-three", ["imp", 35], [["three-maps", 36]], { n: 1_000_000, reps: 5 }),
+  survey("fuse", "fuse-init", ["imp", 40], [["init-sum", 41], ["new-sum", 42]], { n: 1_000_000, reps: 10 }),
+  // A repetition reads the first 5 to 8 elements (6.5 on average), or one element, whatever the length.
+  survey("fuse", "fuse-prefix", ["imp", 50], [["map-take", 51], ["take-map", 52], ["iter-take", 53]],
+    { n: 10_000, reps: 100_000, visitsPerRep: 6.5, scaling: true }),
+  survey("fuse", "fuse-pick", ["imp", 55], [["map-index", 56]], { n: 10_000, reps: 100_000, visitsPerRep: 1, scaling: true }),
+  survey("fuse", "fuse-build", ["imp", 60], [["iter-to-array", 61], ["map", 62]], { n: 1_000_000, reps: 5 }),
 ]);
 
+// list-scaling (how the cost grows with the length) and budget-* (the specialisation budget) each answer one question
+// with the -O3 and -O0 instruction counts. The build profiles and the time mode leave them out, like the survey: its
+// 174 formulations are the functional formulations of the other 70 groups.
+export function inConditionMatrix(spec) {
+  return spec.program !== "list-scaling" && spec.program !== "budget";
+}
+
 // Run sizes for one group at `opt` ("O3" or "O0") and `quick` (boolean). Returns an array of `{ n, reps, visits }`,
-// or an empty array when the group is skipped in quick mode.
-export function groupSizes(group, opt, quick) {
+// or an empty array when the group is skipped in quick mode. A survey group runs a quarter of its elements at -O0,
+// where the kernels are several times slower, and a `scaling` group runs at `n` and at twice `n`.
+export function groupSizes(spec, opt, quick) {
+  const { group } = spec;
+  if (spec.n !== undefined) {
+    const n = quick ? 1_000 : opt === "O0" ? spec.n / 4 : spec.n;
+    const reps = quick ? 2 : spec.reps;
+    return (spec.scaling ? [n, n * 2] : [n]).map((length) => (
+      { n: length, reps, visits: Math.round(reps * (spec.visitsPerRep ?? length * (spec.visitsPerN ?? 1))) }
+    ));
+  }
   if (group === "list-scaling") {
     const lengths = quick ? [100, 200, 400] : [8_000, 16_000, 32_000, 1_000_000];
     return lengths.map((n) => ({ n, reps: null, visits: n }));

@@ -1,0 +1,196 @@
+// Paired styles (PX09): several passes, floats, Result chains, accumulation by append, functional quicksort.
+// Usage: multi MODE N REPS (MODE 0 only builds the inputs).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+// ---- A: min, max and sum of one array ----
+// 1 (reference): one pass
+def imp_stats :: ref [i64] -> i64 = \xs ->
+    let mut lo = xs[0]
+    let mut hi = xs[0]
+    let mut sum = 0
+    for v in xs do
+        if v < lo then lo = v
+        if v > hi then hi = v
+        sum = sum + v
+    lo ^ hi ^ sum
+
+// 2: three independent std reductions (three passes)
+def fp_three_passes :: ref [i64] -> i64 = \xs -> (Array.min xs) ^ (Array.max xs) ^ (Array.sum xs)
+
+// 3: three folds
+def fp_three_folds :: ref [i64] -> i64 = \xs ->
+    let lo = Array.fold (\m v -> if v < m then v else m) xs[0] xs
+    let hi = Array.fold (\m v -> if v > m then v else m) xs[0] xs
+    let sum = Array.fold (\s v -> s + v) 0 xs
+    lo ^ hi ^ sum
+
+// ---- B: floats: sum of x * 2.5 + 1.0, and a dot product ----
+// 10 (reference)
+def imp_fsum :: ref [f64] -> i64 = \fs ->
+    let mut total = 0.0
+    for x in fs do total = total + (x * 2.5 + 1.0)
+    int total
+
+// 11: map |> sum
+def fp_fmap_sum :: ref [f64] -> i64 = \fs -> int (fs |> Array.map (\x -> x * 2.5 + 1.0) |> Array.sum)
+
+// 12: fold
+def fp_ffold :: ref [f64] -> i64 = \fs -> int (Array.fold (\acc x -> acc + (x * 2.5 + 1.0)) 0.0 fs)
+
+// 15 (reference): dot product of fs with itself shifted by the checksum
+def imp_fdot :: ref [f64] -> i64 = \fs ->
+    let mut total = 0.0
+    for i in 0 ..< fs.length do total = total + fs[i] * fs[i]
+    int total
+
+// 16: map2 |> sum
+def fp_fdot_map2 :: ref [f64] -> i64 = \fs -> int (Array.map2 (\a b -> a * b) fs fs |> Array.sum)
+
+// ---- C: Result chains: parse-like validation with three steps ----
+def check1 :: own i64 -> Result<i64, i64> = \v -> if (v & 1) == 0 then Result.Ok (v + 2) else Result.Error 1
+def check2 :: own i64 -> Result<i64, i64> = \w -> if (w & 6) != 0 then Result.Ok (w * 3 + 1) else Result.Error 2
+def check3 :: own i64 -> Result<i64, i64> = \q -> if (q & 8) == 0 then Result.Ok (q ^ 5) else Result.Error 3
+
+// 20 (reference)
+def imp_result :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do
+        if (v & 1) != 0 then total = total - 1
+        else
+            let w = v + 2
+            if (w & 6) == 0 then total = total - 2
+            else
+                let q = w * 3 + 1
+                if (q & 8) != 0 then total = total - 3 else total = total + (q ^ 5)
+    total
+
+// 21: Result.bind chain, errors folded in with match
+def fp_result_bind :: ref [i64] -> i64 = \xs ->
+    Array.fold (\acc v ->
+        match check1 v |> Result.bind check2 |> Result.bind check3 with
+        | Result.Ok r -> acc + r
+        | Result.Error e -> acc - e) 0 xs
+
+// 22: Result computation expression
+def validate :: own i64 -> Result<i64, i64> = \v ->
+    let! w = check1 v
+    let! q = check2 w
+    let! r = check3 q
+    return r
+def fp_result_ce :: ref [i64] -> i64 = \xs ->
+    Array.fold (\acc v ->
+        match validate v with
+        | Result.Ok r -> acc + r
+        | Result.Error e -> acc - e) 0 xs
+
+// 23: map to an array of Result, then fold (materialized)
+def fp_result_array :: ref [i64] -> i64 = \xs ->
+    Array.map validate xs |> Array.fold (\acc r ->
+        match r with
+        | Result.Ok v -> acc + v
+        | Result.Error e -> acc - e) 0
+
+// ---- D: build an output by pushing: ys = [v * 3 + 1 | v even] ----
+def checksum :: ref [i64] -> i64 = \ys -> if ys.length == 0 then 0 else ys[ys.length / 2] + ys.length
+
+// 30 (reference): Vec.push in a loop
+def imp_push :: ref [i64] -> i64 = \xs ->
+    let mut out: Vec<i64> = Vec.empty()
+    for v in xs do
+        if (v & 1) == 0 then Vec.push (v * 3 + 1) out
+    let arr = Vec.to_array out
+    checksum (ref arr)
+
+// 31: fold with Vec.push_owned (the vector is threaded by value)
+def fp_push_owned :: ref [i64] -> i64 = \xs ->
+    let out = Array.fold (\acc v -> if (v & 1) == 0 then Vec.push_owned (v * 3 + 1) acc else acc) (Vec.empty()) xs
+    let arr = Vec.to_array out
+    checksum (ref arr)
+
+// 32: fold with Array.append of a singleton (quadratic unless the buffer is reused)
+def fp_append_fold :: ref [i64] -> i64 = \xs ->
+    let seed: [i64] = []
+    let arr = Array.fold (\acc v -> if (v & 1) == 0 then Array.append (ref acc) (ref [v * 3 + 1]) else acc) seed xs
+    checksum (ref arr)
+
+// 33: fold with List.cons, then List.rev, then to_array
+def fp_cons_rev :: ref [i64] -> i64 = \xs ->
+    let seed: [|i64|] = [||]
+    let ls = Array.fold (\acc v -> if (v & 1) == 0 then List.cons (v * 3 + 1) acc else acc) seed xs
+    let arr = List.to_array (List.rev ls)
+    checksum (ref arr)
+
+// ---- E: quicksort ----
+// 40 (reference): in-place Lomuto quicksort of an owned copy
+def rec qs_mut :: own i64 -> own i64 -> ref mut [i64..] -> unit = \lo hi a ->
+    if lo < hi then
+        let p = a[hi]
+        let mut i = lo
+        for j in lo ..< hi do
+            if a[j] < p then
+                Array.swap_in i j a
+                i = i + 1
+        Array.swap_in i hi a
+        qs_mut lo (i - 1) a
+        qs_mut (i + 1) hi a
+def imp_qsort :: ref [i64] -> i64 = \xs ->
+    let mut a = Array.copy xs
+    qs_mut 0 (a.length - 1) (ref mut a[0 ..])
+    checksum (ref a)
+
+// 41: functional quicksort with filter and append
+def rec qs_fp :: own [i64] -> [i64] = \xs ->
+    if xs.length <= 1 then xs
+    else
+        let p = xs[xs.length - 1]
+        let lows = Array.filter (\v -> v < p) (ref xs)
+        let same = Array.filter (\v -> v == p) (ref xs)
+        let highs = Array.filter (\v -> v > p) (ref xs)
+        let left = qs_fp lows
+        let right = qs_fp highs
+        Array.append (ref (Array.append (ref left) (ref same))) (ref right)
+def fp_qsort :: ref [i64] -> i64 = \xs ->
+    let a = qs_fp (Array.copy xs)
+    checksum (ref a)
+
+def run :: own i64 -> ref [i64] -> ref [f64] -> i64 = \mode xs fs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_stats xs
+    | 2 -> fp_three_passes xs
+    | 3 -> fp_three_folds xs
+    | 10 -> imp_fsum fs
+    | 11 -> fp_fmap_sum fs
+    | 12 -> fp_ffold fs
+    | 15 -> imp_fdot fs
+    | 16 -> fp_fdot_map2 fs
+    | 20 -> imp_result xs
+    | 21 -> fp_result_bind xs
+    | 22 -> fp_result_ce xs
+    | 23 -> fp_result_array xs
+    | 30 -> imp_push xs
+    | 31 -> fp_push_owned xs
+    | 32 -> fp_append_fold xs
+    | 33 -> fp_cons_rev xs
+    | 40 -> imp_qsort xs
+    | 41 -> fp_qsort xs
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [i64](count, \i -> mix i)
+        let fs = new [f64](count, \i -> flt ((mix i) & 1023) * 0.5)
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref xs) (ref fs)
+        IO.puts total
+        0

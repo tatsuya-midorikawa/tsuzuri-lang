@@ -1,0 +1,122 @@
+// Paired styles (PX09): lazy Iter and Seq pipelines.
+// Usage: lazy MODE N REPS (MODE 0 only builds the input).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+// ---- A: sum of i * 3 + 1 for even i in 0 ..< n ----
+def imp_range :: own i64 -> i64 = \n ->
+    let mut total = 0
+    for i in 0 ..< n do
+        if (i & 1) == 0 then total = total + i * 3 + 1
+    total
+
+// 2: Iter.range |> filter |> map |> fold
+def fp_iter_range :: own i64 -> i64 = \n ->
+    Iter.range 0 n |> Iter.filter (\i -> ((deref i) & 1) == 0) |> Iter.map (\i -> i * 3 + 1) |> Iter.fold (\acc v -> acc + v) 0
+
+// 3: Iter.unfold producing the range
+def step_range :: own i64 -> ref mut i64 -> Maybe<i64> = \n s ->
+    if (deref s) >= n then Maybe.None
+    else
+        let cur = deref s
+        deref s = cur + 1
+        Maybe.Some cur
+
+def fp_iter_unfold :: own i64 -> i64 = \n ->
+    Iter.unfold (step_range n) 0
+        |> Iter.filter (\i -> ((deref i) & 1) == 0) |> Iter.map (\i -> i * 3 + 1) |> Iter.fold (\acc v -> acc + v) 0
+
+// 4: Seq.unfold |> Seq.filter |> Seq.map, consumed by for
+def fp_seq_unfold :: own i64 -> i64 = \n ->
+    let mut total = 0
+    for v in Seq.map (\i -> i * 3 + 1) (Seq.filter (\i -> ((deref i) & 1) == 0) (Seq.unfold (\s -> if s >= n then Maybe.None else Maybe.Some (s, s + 1)) 0)) do total = total + v
+    total
+
+// 5: Iter.range |> step_by 2 |> map |> fold
+def fp_iter_step :: own i64 -> i64 = \n ->
+    Iter.range 0 n |> Iter.step_by 2 |> Iter.map (\i -> i * 3 + 1) |> Iter.fold (\acc v -> acc + v) 0
+
+// ---- B: over an array: sum of xs[i] * i for the first n / 2 elements whose value is even ----
+def imp_take :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    let limit = xs.length / 2
+    for i in 0 ..< limit do
+        if (xs[i] & 1) == 0 then total = total + xs[i] * i
+    total
+
+// 11: Iter.slice |> enumerate |> take |> filter |> map |> fold
+def fp_iter_enum_take :: ref [i64] -> i64 = \xs ->
+    Iter.slice xs |> Iter.enumerate |> Iter.take (xs.length / 2)
+        |> Iter.filter (\(p: ref (i64 * ref i64)) -> match deref p with | (_, v) -> ((deref v) & 1) == 0)
+        |> Iter.map (\(i, v) -> (deref v) * i) |> Iter.fold (\acc v -> acc + v) 0
+
+// 12: Iter.zip of a range and the slice
+def fp_iter_zip :: ref [i64] -> i64 = \xs ->
+    Iter.zip (Iter.range 0 (xs.length / 2)) (Iter.slice xs)
+        |> Iter.fold (\acc (i, v) -> if ((deref v) & 1) == 0 then acc + (deref v) * i else acc) 0
+
+// 13: Array.take |> Array.mapi |> Array.sum (materializing prefix)
+def fp_array_take :: ref [i64] -> i64 = \xs ->
+    Array.take (xs.length / 2) xs |> Array.mapi (\i v -> if (v & 1) == 0 then v * i else 0) |> Array.sum
+
+// ---- C: early exit: index of the first element equal to the middle element's value ----
+def imp_find :: ref [i64] -> i64 = \xs ->
+    let target = xs[xs.length / 2]
+    let mut found = 0 - 1
+    let mut i = 0
+    while i < xs.length && found < 0 do
+        if xs[i] * 3 + 1 == target * 3 + 1 then found = i
+        i = i + 1
+    found
+
+// 21: Array.map |> Array.find_index (the map must not be materialized to stay equal)
+def fp_map_find :: ref [i64] -> i64 = \xs ->
+    let target = xs[xs.length / 2]
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.find_index (\w -> w == target * 3 + 1)
+
+// 22: Iter.slice |> map |> any (exists) as a count of 0/1
+def fp_iter_any :: ref [i64] -> i64 = \xs ->
+    let target = xs[xs.length / 2]
+    let hit = Iter.slice xs |> Iter.map (\(v: ref i64) -> (deref v) * 3 + 1) |> Iter.any (\w -> (deref w) == target * 3 + 1)
+    if hit then xs.length / 2 else 0 - 1
+
+// 23: Array.exists over a mapped array
+def fp_map_exists :: ref [i64] -> i64 = \xs ->
+    let target = xs[xs.length / 2]
+    let hit = xs |> Array.map (\v -> v * 3 + 1) |> Array.exists (\w -> w == target * 3 + 1)
+    if hit then xs.length / 2 else 0 - 1
+
+def run :: own i64 -> ref [i64] -> i64 = \mode xs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_range xs.length
+    | 2 -> fp_iter_range xs.length
+    | 3 -> fp_iter_unfold xs.length
+    | 4 -> fp_seq_unfold xs.length
+    | 5 -> fp_iter_step xs.length
+    | 10 -> imp_take xs
+    | 11 -> fp_iter_enum_take xs
+    | 12 -> fp_iter_zip xs
+    | 13 -> fp_array_take xs
+    | 20 -> imp_find xs
+    | 21 -> fp_map_find xs
+    | 22 -> fp_iter_any xs
+    | 23 -> fp_map_exists xs
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [i64](count, \i -> mix i)
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref xs)
+        IO.puts total
+        0

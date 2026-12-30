@@ -1,0 +1,192 @@
+// Paired styles (PX09): pipelines that the fusion law does not fuse.
+// Usage: fuse MODE N REPS (MODE 0 only builds the input).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+def sum_of :: own [i64] -> i64 = \ys -> Array.sum (ref ys)
+
+// ---- group fuse-table: total of table[(v * 3 + 1) & 4095]
+def imp_table :: ref [i64] -> ref [i64] -> i64 = \table xs ->
+    let mut total = 0
+    for v in xs do total = total + table[(v * 3 + 1) & 4095]
+    total
+
+// 2: the consumer callback indexes a table
+def fp_table :: ref [i64] -> ref [i64] -> i64 = \table xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.fold (\acc v -> acc + table[v & 4095]) 0
+
+// ---- group fuse-for: total of v * 3 + 1
+def imp_total :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do total = total + (v * 3 + 1)
+    total
+
+// 11: the for loop iterates over a call
+def fp_for_call :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for y in Array.map (\v -> v * 3 + 1) xs do total = total + y
+    total
+
+// 12: the accumulator is declared before the mapped array
+def fp_acc_first :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    let ys = Array.map (\v -> v * 3 + 1) xs
+    for y in ys do total = total + y
+    total
+
+// 13: the mapped array is declared before the accumulator
+def fp_let_first :: ref [i64] -> i64 = \xs ->
+    let ys = Array.map (\v -> v * 3 + 1) xs
+    let mut total = 0
+    for y in ys do total = total + y
+    total
+
+// ---- group fuse-len: number of even elements
+def imp_count :: ref [i64] -> i64 = \xs ->
+    let mut count = 0
+    for v in xs do
+        if (v & 1) == 0 then count = count + 1
+    count
+
+// 21: filter, then the length
+def fp_filter_len :: ref [i64] -> i64 = \xs -> xs |> Array.filter (\v -> (v & 1) == 0) |> Array.len
+
+// 22: Array.count
+def fp_count :: ref [i64] -> i64 = \xs -> Array.count (\v -> (v & 1) == 0) xs
+
+// 23: Iter.count
+def fp_iter_count :: ref [i64] -> i64 = \xs ->
+    Iter.slice xs |> Iter.map (\(v: ref i64) -> deref v) |> Iter.filter (\v -> ((deref v) & 1) == 0) |> Iter.count
+
+// ---- group fuse-array: the array of the y = v * 3 + 1 with (y & 2) == 0; the caller adds it up
+@inline(never)
+def imp_map_filter :: ref [i64] -> [i64] = \xs ->
+    let mut out: Vec<i64> = Vec.empty()
+    for v in xs do
+        let y = v * 3 + 1
+        if (y & 2) == 0 then Vec.push y out
+    Vec.to_array out
+
+// 31: map, then filter
+@inline(never)
+def fp_map_filter :: ref [i64] -> [i64] = \xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.filter (\y -> (y & 2) == 0)
+
+// 32: filter, then map
+@inline(never)
+def fp_filter_map :: ref [i64] -> [i64] = \xs ->
+    xs |> Array.filter (\v -> ((v * 3 + 1) & 2) == 0) |> Array.map (\v -> v * 3 + 1)
+
+// ---- group fuse-three: the array of ((v * 3 + 1) ^ 5) + 7
+@inline(never)
+def imp_three :: ref [i64] -> [i64] = \xs ->
+    let mut out: [i64] = Array.zero_create xs.length
+    for i in 0 ..< xs.length do out[i] = ((xs[i] * 3 + 1) ^ 5) + 7
+    out
+
+// 36: three maps
+@inline(never)
+def fp_three :: ref [i64] -> [i64] = \xs ->
+    xs |> Array.map (\v -> v * 3) |> Array.map (\v -> (v + 1) ^ 5) |> Array.map (\v -> v + 7)
+
+// ---- group fuse-init: total of (i * 3 + 1) ^ (i >> 3) for i < n
+def imp_init :: own i64 -> i64 = \n ->
+    let mut total = 0
+    for i in 0 ..< n do total = total + ((i * 3 + 1) ^ (Bits.ushr i 3))
+    total
+
+// 41: Array.init, then sum
+def fp_init :: own i64 -> i64 = \n -> Array.init n (\i -> (i * 3 + 1) ^ (Bits.ushr i 3)) |> Array.sum
+
+// 42: array comprehension, then sum
+def fp_new :: own i64 -> i64 = \n -> Array.sum (new [i64](n, \i -> (i * 3 + 1) ^ (Bits.ushr i 3)))
+
+// ---- group fuse-prefix: total of v * 3 + 1 over the first `count` elements
+def imp_prefix :: own i64 -> ref [i64] -> i64 = \count xs ->
+    let mut total = 0
+    for i in 0 ..< count do total = total + (xs[i] * 3 + 1)
+    total
+
+// 51: map, take, sum
+def fp_map_take :: own i64 -> ref [i64] -> i64 = \count xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.take count |> Array.sum
+
+// 52: take, map, sum
+def fp_take_map :: own i64 -> ref [i64] -> i64 = \count xs ->
+    xs |> Array.take count |> Array.map (\v -> v * 3 + 1) |> Array.sum
+
+// 53: Iter.take
+def fp_iter_take :: own i64 -> ref [i64] -> i64 = \count xs ->
+    Iter.slice xs |> Iter.take count |> Iter.fold (\acc (v: ref i64) -> acc + ((deref v) * 3 + 1)) 0
+
+// ---- group fuse-pick: v * 3 + 1 of one element near the end
+def imp_pick :: own i64 -> ref [i64] -> i64 = \k xs -> xs[xs.length - 1 - k] * 3 + 1
+
+// 56: map, then index
+def fp_pick :: own i64 -> ref [i64] -> i64 = \k xs -> (Array.map (\v -> v * 3 + 1) xs)[xs.length - 1 - k]
+
+// ---- group fuse-build: the array of v * 3 + 1
+@inline(never)
+def imp_build :: ref [i64] -> [i64] = \xs ->
+    let mut out: [i64] = Array.zero_create xs.length
+    for i in 0 ..< xs.length do out[i] = xs[i] * 3 + 1
+    out
+
+// 61: Iter.to_array
+@inline(never)
+def fp_iter_to_array :: ref [i64] -> [i64] = \xs ->
+    Iter.slice xs |> Iter.map (\(v: ref i64) -> (deref v) * 3 + 1) |> Iter.to_array
+
+// 62: Array.map
+@inline(never)
+def fp_map_build :: ref [i64] -> [i64] = \xs -> Array.map (\v -> v * 3 + 1) xs
+
+def run :: own i64 -> own i64 -> ref [i64] -> ref [i64] -> i64 = \mode k table xs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_table table xs
+    | 2 -> fp_table table xs
+    | 10 -> imp_total xs
+    | 11 -> fp_for_call xs
+    | 12 -> fp_acc_first xs
+    | 13 -> fp_let_first xs
+    | 20 -> imp_count xs
+    | 21 -> fp_filter_len xs
+    | 22 -> fp_count xs
+    | 23 -> fp_iter_count xs
+    | 30 -> sum_of (imp_map_filter xs)
+    | 31 -> sum_of (fp_map_filter xs)
+    | 32 -> sum_of (fp_filter_map xs)
+    | 35 -> sum_of (imp_three xs)
+    | 36 -> sum_of (fp_three xs)
+    | 40 -> imp_init xs.length
+    | 41 -> fp_init xs.length
+    | 42 -> fp_new xs.length
+    | 50 -> imp_prefix (5 + k) xs
+    | 51 -> fp_map_take (5 + k) xs
+    | 52 -> fp_take_map (5 + k) xs
+    | 53 -> fp_iter_take (5 + k) xs
+    | 55 -> imp_pick k xs
+    | 56 -> fp_pick k xs
+    | 60 -> sum_of (imp_build xs)
+    | 61 -> sum_of (fp_iter_to_array xs)
+    | 62 -> sum_of (fp_map_build xs)
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [i64](count, \i -> mix i)
+        let table = new [i64](4096, \i -> mix (i + 17))
+        let mut total = 0
+        for rep in 0 ..< reps do total = total + run mode (rep & 3) (ref table) (ref xs)
+        IO.puts total
+        0

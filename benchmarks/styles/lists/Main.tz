@@ -1,0 +1,106 @@
+// Paired styles (PX09): persistent list idioms over a borrowed list and over an owned copy.
+// Usage: lists MODE N REPS (MODE 0 only builds the input).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+// reference: total of v * 3 + 1 over the list
+def imp :: ref [|i64|] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do total = total + (v * 3 + 1)
+    total
+
+// 2: user recursion that rebuilds the list (not a tail call), then a fold
+def rec map_rec :: own (i64 -> i64) -> own [|i64|] -> [|i64|] = \f xs ->
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons (f v) (map_rec f rest)
+def fp_map_rec :: ref [|i64|] -> i64 = \xs ->
+    map_rec (\v -> v * 3 + 1) (List.copy xs) |> List.fold (\acc v -> acc + v) 0
+
+// 3: accumulate in reverse with cons, then List.rev, then fold
+def rec map_acc :: own (i64 -> i64) -> own [|i64|] -> own [|i64|] -> [|i64|] = \f xs acc ->
+    match xs with
+    | [||] -> acc
+    | v :: rest -> map_acc f rest (List.cons (f v) acc)
+def fp_map_acc_rev :: ref [|i64|] -> i64 = \xs ->
+    map_acc (\v -> v * 3 + 1) (List.copy xs) [||] |> List.rev |> List.fold (\acc v -> acc + v) 0
+
+// 4: non-tail recursive sum over an owned list
+def rec sum_rec :: own [|i64|] -> i64 = \xs ->
+    match xs with
+    | [||] -> 0
+    | v :: rest -> (v * 3 + 1) + sum_rec rest
+def fp_sum_rec :: ref [|i64|] -> i64 = \xs -> sum_rec (List.copy xs)
+
+// 5: List.fold_back (right fold)
+def fp_fold_back :: ref [|i64|] -> i64 = \xs -> List.fold_back (\v acc -> acc + (v * 3 + 1)) 0 xs
+
+// 6: List.map |> List.filter |> List.sum
+def fp_map_filter_sum :: ref [|i64|] -> i64 = \xs ->
+    xs |> List.map (\v -> v * 3 + 1) |> List.filter (\v -> v != 0 - 1) |> List.sum
+
+// 7: List.choose |> List.sum
+def fp_choose_sum :: ref [|i64|] -> i64 = \xs ->
+    xs |> List.choose (\v -> Maybe.Some (v * 3 + 1)) |> List.sum
+
+// 8: List.zip with itself, then fold over pairs
+def fp_zip :: ref [|i64|] -> i64 = \xs ->
+    List.zip xs xs |> List.fold (\acc (a, b) -> acc + (a * 2 + b + 1)) 0
+
+// 9: List.rev |> List.fold
+def fp_rev_fold :: ref [|i64|] -> i64 = \xs -> xs |> List.rev |> List.fold (\acc v -> acc + (v * 3 + 1)) 0
+
+// 10: List.indexed |> List.fold
+def fp_indexed :: ref [|i64|] -> i64 = \xs ->
+    xs |> List.indexed |> List.fold (\acc (i, v) -> acc + (v * 3 + 1) + (i - i)) 0
+
+// 11: List.to_array then Array.fold (conversion to leave the list)
+def fp_to_array :: ref [|i64|] -> i64 = \xs ->
+    List.to_array xs |> Array.fold (\acc v -> acc + (v * 3 + 1)) 0
+
+// 12: indexed access in a recursion (List.item)
+def rec by_item :: ref [|i64|] -> own i64 -> own i64 -> i64 = \xs i acc ->
+    if i >= xs.length then acc else by_item xs (i + 1) (acc + (List.item i xs) * 3 + 1)
+def fp_item :: ref [|i64|] -> i64 = \xs -> by_item xs 0 0
+
+// 13 (fair reference for modes 2..4): the same List.copy, then the imperative loop
+def imp_copy :: ref [|i64|] -> i64 = \xs ->
+    let ys = List.copy xs
+    let mut total = 0
+    for v in ys do total = total + (v * 3 + 1)
+    total
+
+def run :: own i64 -> ref [|i64|] -> i64 = \mode xs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp xs
+    | 2 -> fp_map_rec xs
+    | 3 -> fp_map_acc_rev xs
+    | 4 -> fp_sum_rec xs
+    | 5 -> fp_fold_back xs
+    | 6 -> fp_map_filter_sum xs
+    | 7 -> fp_choose_sum xs
+    | 8 -> fp_zip xs
+    | 9 -> fp_rev_fold xs
+    | 10 -> fp_indexed xs
+    | 11 -> fp_to_array xs
+    | 12 -> fp_item xs
+    | 13 -> imp_copy xs
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [|i64|](count, \i -> mix i)
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref xs)
+        IO.puts total
+        0

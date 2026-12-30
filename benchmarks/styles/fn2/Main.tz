@@ -1,0 +1,310 @@
+// Paired styles (PX09): callbacks the compiler does not resolve, states above 64 bytes, cell reuse, a tail call
+// through the pipeline operator.
+// Usage: fn2 MODE N REPS (MODE 0 only builds the input; the setup of the group `table` is MODE 9).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+// ---- group callback: total of ((v * k + 1) ^ 5) + 7, with k known only at run time
+def imp :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let mut total = 0
+    for v in xs do total = total + (((v * k + 1) ^ 5) + 7)
+    total
+
+def rec fold_own :: own (i64 -> i64 -> i64) -> own i64 -> own i64 -> ref [i64] -> i64 = \f acc i xs ->
+    if i >= xs.length then acc else fold_own f (f acc xs[i]) (i + 1) xs
+
+// the callback parameter has no `own`: the default read parameter
+def rec fold_read :: (i64 -> i64 -> i64) -> own i64 -> own i64 -> ref [i64] -> i64 = \f acc i xs ->
+    if i >= xs.length then acc else fold_read f (f acc xs[i]) (i + 1) xs
+
+// 2: recursive user fold, `own` callback
+def fp_own_callback :: own i64 -> ref [i64] -> i64 = \k xs ->
+    fold_own (\acc v -> acc + (((v * k + 1) ^ 5) + 7)) 0 0 xs
+
+// 3: recursive user fold, default read callback, capturing lambda
+def fp_read_callback :: own i64 -> ref [i64] -> i64 = \k xs ->
+    fold_read (\acc v -> acc + (((v * k + 1) ^ 5) + 7)) 0 0 xs
+
+// 4: recursive user fold, default read callback, lambda without captures
+def fp_read_nocapture :: ref [i64] -> i64 = \xs ->
+    fold_read (\acc v -> acc + (((v * 3 + 1) ^ 5) + 7)) 0 0 xs
+
+@inline(never)
+def param_direct :: own (i64 -> i64 -> i64) -> ref [i64] -> i64 = \f xs -> Array.fold f 0 xs
+
+@inline(never)
+def param_wrapped :: own (i64 -> i64 -> i64) -> ref [i64] -> i64 = \f xs -> Array.fold (\acc v -> f acc v) 0 xs
+
+// 5: a function value reaches Array.fold through a parameter of a function that is not inlined
+def fp_param_direct :: own i64 -> ref [i64] -> i64 = \k xs ->
+    param_direct (\acc v -> acc + (((v * k + 1) ^ 5) + 7)) xs
+
+// 6: the same, called inside a lambda literal
+def fp_param_wrapped :: own i64 -> ref [i64] -> i64 = \k xs ->
+    param_wrapped (\acc v -> acc + (((v * k + 1) ^ 5) + 7)) xs
+
+// 7: a closure chosen by a run-time condition
+def fp_chosen :: own bool -> own i64 -> ref [i64] -> i64 = \c k xs ->
+    let f: i64 -> i64 = if c then (\v -> ((v * k + 1) ^ 5) + 7) else (\v -> v * k)
+    Array.fold (\acc v -> acc + f v) 0 xs
+
+record Strategy { scale: i64 -> i64, shift: i64 -> i64 }
+
+@inline(never)
+def strategy :: ref Strategy -> ref [i64] -> i64 = \s xs ->
+    Array.fold (\acc v -> acc + s.shift (s.scale v)) 0 xs
+
+// 8: a record of closures passed to a function that is not inlined
+def fp_strategy :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let s = Strategy { scale: \v -> v * k + 1, shift: \v -> (v ^ 5) + 7 }
+    strategy (ref s) xs
+
+def run :: own i64 -> own i64 -> ref [i64] -> i64 = \mode k xs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp k xs
+    | 2 -> fp_own_callback k xs
+    | 3 -> fp_read_callback k xs
+    | 4 -> fp_read_nocapture xs
+    | 5 -> fp_param_direct k xs
+    | 6 -> fp_param_wrapped k xs
+    | 7 -> fp_chosen (k == 3) k xs
+    | 8 -> fp_strategy k xs
+    | _ -> -1
+
+// ---- group table: total of table[v & 4095]; the lambdas capture an owned local that is used again.
+// MODE 9 builds the table and runs no kernel: it is the setup of this group.
+def imp_table :: ref [i64] -> ref [i64] -> i64 = \table xs ->
+    let mut total = 0
+    for v in xs do total = total + table[v & 4095]
+    total
+
+def run_table :: own i64 -> own i64 -> ref [i64] -> i64 = \mode reps xs ->
+    let table = new [i64](4096, \i -> mix (i + 17))
+    let mut total = 0
+    for _ in 0 ..< reps do
+        let r = match mode with
+            | 10 -> imp_table (ref table) xs
+            | 11 -> Array.fold (\acc v -> acc + table[v & 4095]) 0 xs
+            | 12 -> fold_own (\acc v -> acc + table[v & 4095]) 0 0 xs
+            | 13 -> fold_read (\acc v -> acc + table[v & 4095]) 0 0 xs
+            | 14 ->
+                let f = \v -> table[v & 4095]
+                Array.fold (\acc v -> acc + f v) 0 xs
+            | _ -> 0
+        total = total + r
+    total + table.length
+
+// ---- group state: a state of 104 bytes handed to a function that is not inlined
+record Big { a: Vec<i64>, b: Vec<i64>, c: Vec<i64>, d: Vec<i64>, n: i64 }
+
+def new_big :: unit -> Big = \() -> Big { a: Vec.empty(), b: Vec.empty(), c: Vec.empty(), d: Vec.empty(), n: 0 }
+
+@inline(never)
+def bump :: own i64 -> own Big -> Big = \v s -> { s with n = s.n + v }
+
+@inline(never)
+def bump_mut :: own i64 -> ref mut Big -> bool = \v s ->
+    s.n = s.n + v
+    true
+
+// 20 (reference): ref mut
+def imp_big :: ref [i64] -> i64 = \xs ->
+    let mut s = new_big ()
+    let mut ok = true
+    for v in xs do ok = bump_mut v (ref mut s)
+    if ok then s.n else -1
+
+// 21: fold with an owned state
+def fp_big_fold :: ref [i64] -> i64 = \xs ->
+    let s = Array.fold (\s v -> bump v s) (new_big ()) xs
+    s.n
+
+// 22: for loop that reassigns the owned state
+def fp_big_loop :: ref [i64] -> i64 = \xs ->
+    let mut s = new_big ()
+    for v in xs do s = bump v s
+    s.n
+
+def rec big_rec :: ref [i64] -> own i64 -> own Big -> Big = \xs i s ->
+    if i >= xs.length then s else big_rec xs (i + 1) (bump xs[i] s)
+
+// 23: self tail recursion with an owned state
+def fp_big_rec :: ref [i64] -> i64 = \xs ->
+    let s = big_rec xs 0 (new_big ())
+    s.n
+
+// 24: fold whose lambda updates the record itself
+def fp_big_fold_with :: ref [i64] -> i64 = \xs ->
+    let s = Array.fold (\s v -> { s with n = s.n + v }) (new_big ()) xs
+    s.n
+
+// 25 (fair reference for mode 24): the loop updates the field itself, without a call
+def imp_big_inline :: ref [i64] -> i64 = \xs ->
+    let mut s = new_big ()
+    for v in xs do s.n = s.n + v
+    s.n
+
+@inline(never)
+def step_mut :: own i64 -> ref mut Big -> bool = \v s ->
+    if v == 1 then false
+    else
+        s.n = s.n + v
+        true
+
+@inline(never)
+def step_res :: own i64 -> own Big -> Result<Big, string> = \v s ->
+    if v == 1 then Result.Error "stop" else Result.Ok ({ s with n = s.n + v })
+
+@inline(never)
+def step_opt :: own i64 -> own Big -> Maybe<Big> = \v s ->
+    if v == 1 then Maybe.None else Maybe.Some ({ s with n = s.n + v })
+
+// 30 (reference): ref mut and a bool
+def imp_res :: ref [i64] -> i64 = \xs ->
+    let mut s = new_big ()
+    let mut ok = true
+    let mut i = 0
+    while ok && i < xs.length do
+        ok = step_mut xs[i] (ref mut s)
+        i = i + 1
+    if ok then s.n else -1
+
+def rec res_rec :: ref [i64] -> own i64 -> own Big -> Result<Big, string> = \xs i s ->
+    if i >= xs.length then Result.Ok s
+    else
+        match step_res xs[i] s with
+        | Result.Error e -> Result.Error e
+        | Result.Ok s2 -> res_rec xs (i + 1) s2
+
+// 31: the state threaded through Result by recursion
+def fp_res_rec :: ref [i64] -> i64 = \xs ->
+    match res_rec xs 0 (new_big ()) with
+    | Result.Error _ -> -1
+    | Result.Ok s -> s.n
+
+// 32: the state threaded through Result.bind in a fold
+def fp_res_fold :: ref [i64] -> i64 = \xs ->
+    match Array.fold (\acc v -> Result.bind (step_res v) acc) (Result.Ok (new_big ())) xs with
+    | Result.Error _ -> -1
+    | Result.Ok s -> s.n
+
+def rec opt_rec :: ref [i64] -> own i64 -> own Big -> Maybe<Big> = \xs i s ->
+    if i >= xs.length then Maybe.Some s
+    else
+        match step_opt xs[i] s with
+        | Maybe.None -> Maybe.None
+        | Maybe.Some s2 -> opt_rec xs (i + 1) s2
+
+// 33: the state threaded through Maybe by recursion
+def fp_opt_rec :: ref [i64] -> i64 = \xs ->
+    match opt_rec xs 0 (new_big ()) with
+    | Maybe.None -> -1
+    | Maybe.Some s -> s.n
+
+def run_state :: own i64 -> ref [i64] -> i64 = \mode xs ->
+    match mode with
+    | 20 -> imp_big xs
+    | 21 -> fp_big_fold xs
+    | 22 -> fp_big_loop xs
+    | 23 -> fp_big_rec xs
+    | 24 -> fp_big_fold_with xs
+    | 25 -> imp_big_inline xs
+    | 30 -> imp_res xs
+    | 31 -> fp_res_rec xs
+    | 32 -> fp_res_fold xs
+    | 33 -> fp_opt_rec xs
+    | _ -> -1
+
+// ---- group reuse: binary search tree insert; keys are masked so that duplicates occur
+union Tree = Leaf | Node of Tree * i64 * Tree
+
+// 40 (reference among the recursive forms): every arm rebuilds the node, so the cell is reused
+def rec ins_direct :: own i64 -> own Tree -> Tree = \k t ->
+    match t with
+    | Leaf -> Node (Leaf, k, Leaf)
+    | Node (l, v, r) ->
+        if k < v then Node (ins_direct k l, v, r)
+        elif k > v then Node (l, v, ins_direct k r)
+        else Node (l, v, r)
+
+// 41: a guard arm returns the scrutinee whole
+def rec ins_guard :: own i64 -> own Tree -> Tree = \k t ->
+    match t with
+    | Leaf -> Node (Leaf, k, Leaf)
+    | Node (_, v, _) when v == k -> t
+    | Node (l, v, r) -> if k < v then Node (ins_guard k l, v, r) else Node (l, v, ins_guard k r)
+
+def mk :: own Tree -> own i64 -> own Tree -> Tree = \l v r -> Node (l, v, r)
+
+// 42: the node is built by a helper
+def rec ins_helper :: own i64 -> own Tree -> Tree = \k t ->
+    match t with
+    | Leaf -> mk Leaf k Leaf
+    | Node (l, v, r) ->
+        if k < v then mk (ins_helper k l) v r
+        elif k > v then mk l v (ins_helper k r)
+        else mk l v r
+
+def rec tree_sum :: ref Tree -> i64 = \t ->
+    match t with
+    | Leaf -> 0
+    | Node (l, v, r) -> tree_sum (ref l) + v + tree_sum (ref r)
+
+def run_tree :: own i64 -> ref [i64] -> i64 = \mode xs ->
+    match mode with
+    | 40 ->
+        let t = Array.fold (\t v -> ins_direct (v & 1048575) t) Leaf xs
+        tree_sum (ref t)
+    | 41 ->
+        let t = Array.fold (\t v -> ins_guard (v & 1048575) t) Leaf xs
+        tree_sum (ref t)
+    | 42 ->
+        let t = Array.fold (\t v -> ins_helper (v & 1048575) t) Leaf xs
+        tree_sum (ref t)
+    | _ -> -1
+
+// ---- group pipe: a self tail call written with the pipeline operator
+def imp_sum :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do total = total + v
+    total
+
+def rec sum_direct :: ref [i64] -> own i64 -> own i64 -> i64 = \xs i acc ->
+    if i >= xs.length then acc else sum_direct xs (i + 1) (acc + xs[i])
+
+def rec sum_pipe :: ref [i64] -> own i64 -> own i64 -> i64 = \xs i acc ->
+    if i >= xs.length then acc else (acc + xs[i]) |> sum_pipe xs (i + 1)
+
+def run_pipe :: own i64 -> ref [i64] -> i64 = \mode xs ->
+    match mode with
+    | 50 -> imp_sum xs
+    | 51 -> sum_direct xs 0 0
+    | 52 -> sum_pipe xs 0 0
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let k = args.length
+        let xs = new [i64](count, \i -> mix i)
+        let mut total = 0
+        if mode >= 9 && mode < 20 then total = run_table mode reps (ref xs)
+        elif mode >= 20 && mode < 40 then
+            for _ in 0 ..< reps do total = total + run_state mode (ref xs)
+        elif mode >= 40 && mode < 50 then
+            for _ in 0 ..< reps do total = total + run_tree mode (ref xs)
+        elif mode >= 50 then
+            for _ in 0 ..< reps do total = total + run_pipe mode (ref xs)
+        else
+            for _ in 0 ..< reps do total = total + run mode k (ref xs)
+        IO.puts total
+        0

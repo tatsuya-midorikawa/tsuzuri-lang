@@ -136,6 +136,18 @@ export function summarize(samples) {
   return { samples: [...samples], median: middle, min, max };
 }
 
+// docs/benchmarks.md, rule 4: a ranking or a ratio is stated only when the ranges of the independent trials (the
+// minimum and maximum of the per-trial medians) do not overlap.
+export function rangesOverlap(left, right) {
+  return left.min <= right.max && right.min <= left.max;
+}
+
+export function geometricMean(values) {
+  assert.ok(Array.isArray(values) && values.length > 0 && values.every((value) => Number.isFinite(value) && value > 0),
+    "values must be nonempty, finite and positive");
+  return Math.exp(values.reduce((total, value) => total + Math.log(value), 0) / values.length);
+}
+
 function version(command, args) {
   const child = spawnSync(command, args, { cwd: root, encoding: "utf8", timeout: 30_000 });
   if (child.error?.code === "ENOENT") {
@@ -488,6 +500,14 @@ export function measureRun(command, args, { env = process.env, timeoutMs = 120_0
   }
   const result = runMeasured(command, args, { env, timeoutMs, detached: false });
   return { ...result, instructions: null, peak_rss_bytes: null };
+}
+
+// One run of a program timed by the clock of this process, on every host. A run that fails is a result, not an error.
+export function timeRun(command, args, { env = process.env, timeoutMs = 120_000 } = {}) {
+  assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0);
+  const start = process.hrtime.bigint();
+  const result = runMeasured(command, args, { env, timeoutMs, detached: false });
+  return { ...result, wall_ms: Number(process.hrtime.bigint() - start) / 1e6 };
 }
 
 // The shared library of benchmarks/handoff/free_probe.c, or null on a host that cannot load it into a program.

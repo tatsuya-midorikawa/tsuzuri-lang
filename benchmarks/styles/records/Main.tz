@@ -1,0 +1,166 @@
+// Paired styles (PX09): arrays of records and tuples, immutable updates, structural combinators.
+// Usage: records MODE N REPS (MODE 0 only builds the input).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+record P { x: i64, y: i64, w: i64 }
+
+def checksum :: ref [P] -> i64 = \ps -> if ps.length == 0 then 0 else ps[ps.length / 2].x + ps[ps.length - 1].y + ps.length
+
+// ---- A: move every point: x += 1, y = y * 3 (array of 24-byte records) ----
+// 1 (reference): owned copy updated in place
+def imp_move :: ref [P] -> i64 = \ps ->
+    let mut out = Array.copy ps
+    for i in 0 ..< out.length do
+        out[i].x = out[i].x + 1
+        out[i].y = out[i].y * 3
+    checksum (ref out)
+
+// 2: Array.map with a record update expression
+def fp_move_with :: ref [P] -> i64 = \ps ->
+    let out = Array.map (\p -> { p with x = p.x + 1, y = p.y * 3 }) ps
+    checksum (ref out)
+
+// 3: two maps, one field each
+def fp_move_two_maps :: ref [P] -> i64 = \ps ->
+    let out = ps |> Array.map (\p -> { p with x = p.x + 1 }) |> Array.map (\p -> { p with y = p.y * 3 })
+    checksum (ref out)
+
+// 4: Array.map over an owned copy that is not read again (buffer reuse opportunity)
+def fp_move_owned :: ref [P] -> i64 = \ps ->
+    let own_copy = Array.copy ps
+    let out = Array.map (\p -> { p with x = p.x + 1, y = p.y * 3 }) (ref own_copy)
+    checksum (ref out)
+
+// ---- B: total of x * w over points with even y ----
+// 10 (reference)
+def imp_weighted :: ref [P] -> i64 = \ps ->
+    let mut total = 0
+    for i in 0 ..< ps.length do
+        if (ps[i].y & 1) == 0 then total = total + ps[i].x * ps[i].w
+    total
+
+// 11: filter |> map |> sum over records
+def fp_weighted :: ref [P] -> i64 = \ps ->
+    ps |> Array.filter (\p -> (p.y & 1) == 0) |> Array.map (\p -> p.x * p.w) |> Array.sum
+
+// 12: project to tuples first, then fold
+def fp_weighted_tuples :: ref [P] -> i64 = \ps ->
+    ps |> Array.map (\p -> (p.x, p.y, p.w)) |> Array.fold (\acc (x, y, w) -> if (y & 1) == 0 then acc + x * w else acc) 0
+
+// 13: sum_by with a conditional
+def fp_weighted_sum_by :: ref [P] -> i64 = \ps ->
+    Array.sum_by (\p -> if (p.y & 1) == 0 then p.x * p.w else 0) ps
+
+// ---- C: partition by parity of y, total of x in the first part minus the second ----
+// 20 (reference): one pass, two accumulators
+def imp_partition :: ref [P] -> i64 = \ps ->
+    let mut even = 0
+    let mut odd = 0
+    for i in 0 ..< ps.length do
+        if (ps[i].y & 1) == 0 then even = even + ps[i].x else odd = odd + ps[i].x
+    even - odd
+
+// 21: Array.partition, then two sums
+def fp_partition :: ref [P] -> i64 = \ps ->
+    let (evens, odds) = Array.partition (\p -> (p.y & 1) == 0) ps
+    Array.sum_by (\p -> p.x) (ref evens) - Array.sum_by (\p -> p.x) (ref odds)
+
+// ---- D: adjacent differences: total of |x[i+1] - x[i]| ----
+// 30 (reference)
+def imp_pairwise :: ref [P] -> i64 = \ps ->
+    let mut total = 0
+    for i in 1 ..< ps.length do total = total + Int.abs (ps[i].x - ps[i - 1].x)
+    total
+
+// 31: Array.pairwise |> fold
+def fp_pairwise :: ref [P] -> i64 = \ps ->
+    Array.pairwise ps |> Array.fold (\acc (a, b) -> acc + Int.abs (b.x - a.x)) 0
+
+// 32: Array.windowed 2 |> fold
+def fp_windowed :: ref [P] -> i64 = \ps ->
+    Array.windowed 2 ps |> Array.fold (\acc win -> acc + Int.abs (win[1].x - win[0].x)) 0
+
+// ---- E: flat map: each point yields x and y, total ----
+// 40 (reference)
+def imp_flat :: ref [P] -> i64 = \ps ->
+    let mut total = 0
+    for i in 0 ..< ps.length do total = total + ps[i].x + ps[i].y
+    total
+
+// 41: Array.collect |> Array.sum
+def fp_collect :: ref [P] -> i64 = \ps ->
+    Array.collect (\p -> [p.x, p.y]) ps |> Array.sum
+
+// ---- F: sort by key, checksum the middle ----
+// 50 (reference): in-place sort of an owned copy by key
+def imp_sort :: ref [P] -> i64 = \ps ->
+    let mut out = Array.copy ps
+    Array.sort_by_mut (\p -> p.x) (ref mut out[0 ..])
+    checksum (ref out)
+
+// 51: Array.sort_by (returns a new array)
+def fp_sort_by :: ref [P] -> i64 = \ps ->
+    let out = Array.sort_by (\p -> p.x) ps
+    checksum (ref out)
+
+// 52: Array.sort_with and a comparison lambda
+def fp_sort_with :: ref [P] -> i64 = \ps ->
+    let out = Array.sort_with (\a b -> if a.x < b.x then 0 - 1 elif a.x > b.x then 1 else 0) ps
+    checksum (ref out)
+
+// ---- G: reverse and append ----
+// 60 (reference): total of x in reverse order then forward order with alternating sign
+def imp_rev_append :: ref [P] -> i64 = \ps ->
+    let mut total = 0
+    let n = ps.length
+    for i in 0 ..< n do total = total + ps[n - 1 - i].x * (i & 3)
+    for i in 0 ..< n do total = total + ps[i].x * ((n + i) & 3)
+    total
+
+// 61: Array.rev, Array.append, Array.mapi, Array.sum
+def fp_rev_append :: ref [P] -> i64 = \ps ->
+    let r = Array.rev ps
+    Array.append (ref r) ps |> Array.mapi (\i p -> p.x * (i & 3)) |> Array.sum
+
+def run :: own i64 -> ref [P] -> i64 = \mode ps ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_move ps
+    | 2 -> fp_move_with ps
+    | 3 -> fp_move_two_maps ps
+    | 4 -> fp_move_owned ps
+    | 10 -> imp_weighted ps
+    | 11 -> fp_weighted ps
+    | 12 -> fp_weighted_tuples ps
+    | 13 -> fp_weighted_sum_by ps
+    | 20 -> imp_partition ps
+    | 21 -> fp_partition ps
+    | 30 -> imp_pairwise ps
+    | 31 -> fp_pairwise ps
+    | 32 -> fp_windowed ps
+    | 40 -> imp_flat ps
+    | 41 -> fp_collect ps
+    | 50 -> imp_sort ps
+    | 51 -> fp_sort_by ps
+    | 52 -> fp_sort_with ps
+    | 60 -> imp_rev_append ps
+    | 61 -> fp_rev_append ps
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let ps = new [P](count, \i -> P { x: mix i, y: mix (i + 7), w: i & 15 })
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref ps)
+        IO.puts total
+        0

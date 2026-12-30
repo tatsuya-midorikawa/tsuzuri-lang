@@ -1,5 +1,5 @@
-// PX08: paired style benchmarks validate their tables, CLI parsing, failure classification, and a quick run.
-// No speed, instruction-count, or ratio threshold is asserted.
+// PX08, PX09: paired style benchmarks validate their tables, CLI parsing, failure classification, the merge of
+// independent trials, and quick runs. No speed, instruction-count, or ratio threshold is asserted.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readRecords } from "../benchmarks/metrics.mjs";
-import { budgetSource, GROUPS } from "../benchmarks/styles/cases.mjs";
-import { classifyRun, parseArguments, runStyles } from "../benchmarks/run-styles.mjs";
+import { budgetSource, GROUPS, groupSizes, inConditionMatrix } from "../benchmarks/styles/cases.mjs";
+import { classifyRun, mergeSummaries, parseArguments, PROFILES, runStyles } from "../benchmarks/run-styles.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 assert.ok(process.argv[2], "usage: node tests/benchmark_styles.mjs <compiler>");
@@ -20,7 +20,8 @@ const groupNames = new Set();
 for (const entry of GROUPS) {
   assert.ok(!groupNames.has(entry.group), `duplicate group: ${entry.group}`);
   groupNames.add(entry.group);
-  assert.ok(entry.reference.variant.startsWith("imp"), `${entry.group}: reference must start with imp`);
+  // The reference of `reuse` is the recursive insert that reuses the cell: the group compares recursive forms.
+  assert.ok(entry.reference.variant.startsWith("imp") || entry.group === "reuse", `${entry.group}: reference must start with imp`);
   const variants = new Set([entry.reference.variant]);
   const modes = new Set([entry.reference.mode]);
   assert.match(entry.reference.variant, /^[a-z0-9-]+$/, `${entry.group}: reference variant format`);
@@ -37,7 +38,41 @@ for (const entry of GROUPS) {
   if (entry.program !== "budget") {
     assert.ok(existsSync(join(root, "benchmarks/styles", entry.program, "Main.tz")), `${entry.program}/Main.tz missing`);
   }
+  for (const opt of ["O3", "O0"]) {
+    for (const quick of [false, true]) {
+      for (const size of groupSizes(entry, opt, quick)) {
+        assert.ok(Number.isSafeInteger(size.n) && size.n > 0, `${entry.group}: n`);
+        assert.ok(Number.isSafeInteger(size.visits) && size.visits > 0, `${entry.group}: visits`);
+      }
+    }
+  }
 }
+
+// PX09: 26 groups of PX08 and 48 of the survey. The build profiles and the time mode cover 70 groups, whose 174
+// functional formulations are the population of the survey.
+assert.equal(GROUPS.length, 74);
+assert.equal(GROUPS.reduce((count, entry) => count + entry.formulations.length, 0), 181);
+const matrixGroups = GROUPS.filter(inConditionMatrix);
+assert.equal(matrixGroups.length, 70);
+assert.equal(matrixGroups.reduce((count, entry) => count + entry.formulations.length, 0), 174);
+assert.deepEqual(GROUPS.filter((entry) => !inConditionMatrix(entry)).map((entry) => entry.group),
+  ["list-scaling", "budget-first", "budget-last", "budget-deep"]);
+const groupNamed = (name) => GROUPS.find((entry) => entry.group === name);
+assert.deepEqual(groupSizes(groupNamed("reduce"), "O3", false), [{ n: 1_000_000, reps: 20, visits: 20_000_000 }]);
+assert.deepEqual(groupSizes(groupNamed("hof-cps"), "O3", false), [{ n: 100_000, reps: 10, visits: 1_000_000 }]);
+assert.deepEqual(groupSizes(groupNamed("hof-cps"), "O0", false), [{ n: 25_000, reps: 10, visits: 250_000 }]);
+assert.deepEqual(groupSizes(groupNamed("take"), "O3", false), [{ n: 1_000_000, reps: 10, visits: 5_000_000 }]);
+assert.deepEqual(groupSizes(groupNamed("rev-append"), "O3", false), [{ n: 1_000_000, reps: 5, visits: 10_000_000 }]);
+// The groups whose cost per element (per repetition for the two `fuse` groups) must not grow with the length.
+assert.deepEqual(GROUPS.filter((entry) => entry.scaling).map((entry) => entry.group),
+  ["format-fold", "push-append", "fuse-prefix", "fuse-pick"]);
+assert.deepEqual(groupSizes(groupNamed("push-append"), "O3", false),
+  [{ n: 20_000, reps: 2, visits: 40_000 }, { n: 40_000, reps: 2, visits: 80_000 }]);
+assert.deepEqual(groupSizes(groupNamed("fuse-prefix"), "O3", false),
+  [{ n: 10_000, reps: 100_000, visits: 650_000 }, { n: 20_000, reps: 100_000, visits: 650_000 }]);
+assert.deepEqual(groupSizes(groupNamed("fuse-pick"), "O0", false),
+  [{ n: 2_500, reps: 100_000, visits: 100_000 }, { n: 5_000, reps: 100_000, visits: 100_000 }]);
+assert.equal(groupNamed("table").setup, 9);
 
 const generated3 = budgetSource(3);
 assert.ok(generated3.includes("def k2 ::"), "budgetSource(3) defines k2");
@@ -54,6 +89,14 @@ assert.deepEqual(parseArguments(["--opt", "O0"]).opt, ["O0"]);
 assert.deepEqual(parseArguments(["--opt", "both"]).opt, ["O3", "O0"]);
 assert.deepEqual(parseArguments(["--only", "reduce,scan"]).only, ["reduce", "scan"]);
 assert.equal(parseArguments(["--no-frees"]).noFrees, true);
+assert.deepEqual(Object.keys(PROFILES), ["trapinfo", "debug", "ltofull", "ltothin"]);
+assert.deepEqual(parseArguments([]).profiles, []);
+assert.equal(parseArguments([]).time, false);
+assert.equal(parseArguments(["--time"]).time, true);
+assert.deepEqual(parseArguments(["--profiles", "ltothin,trapinfo,ltothin"]).profiles, ["ltothin", "trapinfo"]);
+assert.deepEqual(parseArguments(["--opt", "O3", "--profiles", "debug"]).profiles, ["debug"]);
+assert.deepEqual(parseArguments(["--merge", "a.json", "b.json", "c.json", "--json", "out.json"]).merge,
+  ["a.json", "b.json", "c.json"].map((name) => resolve(name)));
 for (const bad of [
   ["--unknown"],
   ["--samples", "0"],
@@ -62,9 +105,14 @@ for (const bad of [
   ["--only", "missing"],
   ["--only", ","],
   ["--metrics", "/some/dir", "--samples", "3"],
+  ["--profiles"],
+  ["--profiles", ","],
+  ["--profiles", "O0"],
+  ["--opt", "O0", "--profiles", "trapinfo"],
+  ["--merge", "a.json", "b.json"],
   ["a", "b"],
 ]) {
-  assert.throws(() => parseArguments(bad), /Usage:|unknown|invalid|missing|unexpected|empty|--metrics/, bad.join(" "));
+  assert.throws(() => parseArguments(bad), /Usage:/, bad.join(" "));
 }
 
 assert.deepEqual(classifyRun({ status: 0 }), { completed: true });
@@ -74,21 +122,109 @@ assert.deepEqual(classifyRun({ status: 134, stderr: "trap: stack overflow\n" }),
 });
 assert.deepEqual(classifyRun({ timedOut: true }), { completed: false, reason: "timeout" });
 
+// --merge applies rule 4 of docs/benchmarks.md: a ratio is stated only when the range of the three trials does not
+// overlap the range of the reference. Each row below is [variant, instructions per visit, ns per visit] of one trial.
+const syntheticTrial = (rows) => ({
+  schema: 1, mode: "benchmark", samples: 9, compiler_sha256: "0".repeat(64), compiler_version: "tsuzuri test", toolchain: [],
+  load_start: [1, 1, 1], load_end: [1, 1, 1], instructions: "measured", frees: "unavailable", time: "measured", profiles: [],
+  groups: [{
+    program: "reduce", group: "reduce", opt: "O3", n: 1_000_000, reps: 20, visits: 20_000_000, reference: "imp-for",
+    formulations: rows.map(([variant, instructions, ns]) => (instructions === null
+      ? { variant, measures: [], status: "trap: stack overflow" }
+      : {
+        variant, measures: [], status: "ok", checksum: "1", instructions_per_visit: instructions, ratio: instructions / rows[0][1],
+        time: { reps: 100, ns_per_visit: ns, ratio: ns / rows[0][2] },
+      })),
+  }, {
+    // A profile has instructions only. `rec` does not complete there.
+    program: "reduce", group: "reduce", opt: "O3", profile: "trapinfo", n: 1_000_000, reps: 20, visits: 20_000_000, reference: "imp-for",
+    formulations: [
+      { variant: "imp-for", measures: [], status: "ok", checksum: "1", instructions_per_visit: 9, ratio: 1 },
+      { variant: "rec", measures: [], status: "trap: stack overflow" },
+    ],
+  }],
+});
+const syntheticTrials = [
+  syntheticTrial([["imp-for", 7.00, 0.70], ["fold", 7.01, 0.70], ["rec", 14.0, 0.35], ["let-rec", 7.0, 0.7]]),
+  syntheticTrial([["imp-for", 7.01, 0.71], ["fold", 7.00, 0.70], ["rec", 14.1, 0.36], ["let-rec", null, null]]),
+  syntheticTrial([["imp-for", 7.02, 0.69], ["fold", 7.03, 0.72], ["rec", 14.2, 0.34], ["let-rec", 7.0, 0.7]]),
+];
+const mergedSynthetic = mergeSummaries(syntheticTrials);
+assert.equal(mergedSynthetic.trials, 3);
+assert.deepEqual(mergedSynthetic.conditions, ["O3", "trapinfo"]);
+const mergedRow = (variant) => mergedSynthetic.rows.find((row) => row.variant === variant);
+const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
+assert.deepEqual(mergedRow("imp-for").instructions, { value: { min: 7.00, max: 7.02 }, verdict: "基準" });
+assert.equal(mergedRow("imp-for").is_reference, true);
+assert.equal(mergedRow("fold").instructions.verdict, "同等");
+assert.equal(mergedRow("fold").time.verdict, "同等");
+assert.equal(mergedRow("rec").instructions.verdict, "差あり");
+close(mergedRow("rec").instructions.ratio.min, 14.0 / 7.00);
+close(mergedRow("rec").instructions.ratio.max, 14.2 / 7.02);
+assert.equal(mergedRow("rec").time.verdict, "差あり");
+close(mergedRow("rec").time.ratio.min, 0.34 / 0.69);
+close(mergedRow("rec").time.ratio.max, 0.36 / 0.71);
+assert.deepEqual(mergedRow("let-rec").instructions, { verdict: "完走しない", status: ["trap: stack overflow"] });
+assert.deepEqual(mergedRow("let-rec").time, { verdict: "完走しない", status: ["trap: stack overflow"] });
+// `fold` counts as 1, `rec` as the geometric mean of its smallest and largest ratio, `let-rec` as incomplete.
+const instructionCounts = mergedSynthetic.distribution.find((entry) => entry.metric === "instructions");
+assert.deepEqual({ ...instructionCounts, geomean: null }, {
+  condition: "O3", metric: "instructions", formulations: 3, faster: 0, same: 1, under_2: 0, under_10: 1, under_100: 0, from_100: 0,
+  incomplete: 1, below_noise: 0, geomean: null,
+});
+close(instructionCounts.geomean, Math.sqrt(Math.sqrt((14.0 / 7.00) * (14.2 / 7.02))));
+const timeCounts = mergedSynthetic.distribution.find((entry) => entry.metric === "time");
+assert.equal(timeCounts.faster, 1);
+assert.equal(timeCounts.same, 1);
+close(timeCounts.geomean, Math.sqrt(Math.sqrt((0.34 / 0.69) * (0.36 / 0.71))));
+// A condition that was not timed has no time, also for the formulation that does not complete.
+const untimed = mergedSynthetic.rows.find((row) => row.condition === "trapinfo" && row.variant === "rec");
+assert.deepEqual([untimed.instructions.verdict, untimed.time], ["完走しない", undefined]);
+assert.deepEqual(mergedSynthetic.distribution.map(({ condition, metric }) => [condition, metric]), [["O3", "instructions"], ["O3", "time"], ["trapinfo", "instructions"]]);
+assert.throws(() => mergeSummaries(syntheticTrials.slice(0, 2)), /three independent trials/);
+assert.throws(() => mergeSummaries([...syntheticTrials.slice(0, 2), { ...syntheticTrials[2], compiler_sha256: "1".repeat(64) }]),
+  /different compilers/);
+assert.throws(() => mergeSummaries([...syntheticTrials.slice(0, 2), { ...syntheticTrials[2], groups: [] }]), /missing in a later trial/);
+
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-styles-test-"));
 try {
   const metrics = join(temporary, "records");
-  const summary = runStyles(parseArguments([compiler, "--quick", "--metrics", metrics]));
+  const summary = runStyles(parseArguments([compiler, "--quick", "--time", "--metrics", metrics]));
   assert.equal(summary.schema, 1);
   assert.equal(summary.mode, "quick");
   assert.equal(summary.samples, 1);
+  assert.equal(summary.time, "measured");
+  assert.deepEqual(summary.profiles, []);
   assert.ok(summary.groups.length > 0);
-  for (const group of summary.groups) {
+  const checkGroup = (group) => {
+    const label = `${group.group}/${group.profile ?? group.opt}`;
     const ref = group.formulations.find((item) => item.variant === group.reference);
-    assert.ok(ref, `${group.group}/${group.opt}: reference missing`);
-    assert.equal(ref.status, "ok", `${group.group}/${group.opt}: reference status`);
+    assert.ok(ref, `${label}: reference missing`);
+    assert.equal(ref.status, "ok", `${label}: reference status`);
     for (const item of group.formulations) {
-      assert.equal(item.status, "ok", `${group.group}/${group.opt}/${item.variant}: status`);
-      assert.equal(item.checksum, ref.checksum, `${group.group}/${group.opt}/${item.variant}: checksum`);
+      assert.equal(item.status, "ok", `${label}/${item.variant}: status`);
+      assert.equal(item.checksum, ref.checksum, `${label}/${item.variant}: checksum`);
+    }
+  };
+  summary.groups.forEach(checkGroup);
+  // Every group but budget-deep, which a quick run leaves out, at both optimization levels.
+  assert.deepEqual([...new Set(summary.groups.map((group) => group.group))],
+    GROUPS.map((entry) => entry.group).filter((name) => name !== "budget-deep"));
+  for (const group of summary.groups) {
+    const timed = inConditionMatrix(group);
+    assert.equal(group.time_setup_ms !== undefined, timed, `${group.group}/${group.opt}: time_setup_ms`);
+    for (const item of group.formulations) {
+      assert.equal(item.time !== undefined, timed, `${group.group}/${group.opt}/${item.variant}: time`);
+      if (!timed) continue;
+      assert.ok(Number.isSafeInteger(item.time.reps) && item.time.reps > 0);
+      assert.ok(Number.isFinite(item.time.ns_per_visit) && item.time.ns_per_visit >= 0);
+      assert.ok(item.time.below_noise === true || Number.isFinite(item.time.ratio), `${group.group}/${group.opt}/${item.variant}: time ratio`);
+    }
+  }
+  for (const entry of GROUPS.filter((spec) => spec.scaling)) {
+    for (const opt of ["O3", "O0"]) {
+      const sizes = summary.groups.filter((group) => group.group === entry.group && group.opt === opt);
+      assert.deepEqual(sizes.map((group) => [group.n, group.scale]), [[1_000, 1], [2_000, 2]], `${entry.group}/${opt}: lengths`);
     }
   }
   const summaryFile = join(metrics, "styles-summary.json");
@@ -106,7 +242,8 @@ try {
     const records = readRecords(metrics);
     assert.ok(records.length > 0);
     assert.ok(records.every((record) => record.suite === "styles" && record.mode === "quick"));
-    assert.ok(records.every((record) => record.metric === "instructions" || record.metric === "peak_rss"));
+    assert.ok(records.every((record) => ["instructions", "peak_rss", "wall_time"].includes(record.metric)));
+    assert.ok(records.some((record) => record.metric === "wall_time" && record.workload === "fuse-pick-x2"), "time records of a second length");
     if (summary.instructions === "unavailable") {
       assert.ok(records.every((record) => record.metric !== "instructions"), "no instruction records when unavailable");
     } else {
@@ -119,7 +256,48 @@ try {
     });
     assert.ok(again.status !== 0 && /EEXIST/.test(again.stderr), "refuses to overwrite existing styles.jsonl");
   }
+
+  // The four build profiles on three programs: each is an -O3 build with more flags, without list-scaling. --time
+  // measures the plain build only.
+  const profiled = join(temporary, "profiles");
+  const profileSummary = runStyles(parseArguments([compiler, "--quick", "--no-frees", "--time", "--opt", "O3",
+    "--only", "reduce,table,fuse-pick,list-scaling", "--profiles", "trapinfo,debug,ltofull,ltothin", "--metrics", profiled]));
+  assert.deepEqual(profileSummary.profiles, ["trapinfo", "debug", "ltofull", "ltothin"]);
+  assert.equal(profileSummary.time, "measured");
+  profileSummary.groups.forEach(checkGroup);
+  for (const group of profileSummary.groups) {
+    const timed = group.profile === undefined && inConditionMatrix(group);
+    assert.ok(group.formulations.every((item) => (item.time !== undefined) === timed), `${group.group}/${group.profile ?? group.opt}: time`);
+  }
+  assert.deepEqual(profileSummary.groups.filter((group) => group.profile === undefined).map((group) => group.group),
+    ["reduce", "list-scaling", "list-scaling", "list-scaling", "table", "fuse-pick", "fuse-pick"]);
+  for (const profile of Object.keys(PROFILES)) {
+    const groups = profileSummary.groups.filter((group) => group.profile === profile);
+    assert.deepEqual(groups.map((group) => [group.group, group.opt]), [["reduce", "O3"], ["table", "O3"], ["fuse-pick", "O3"], ["fuse-pick", "O3"]]);
+    if (profileSummary.instructions === "measured") {
+      const profileRecords = readFileSync(join(profiled, `styles-${profile}.jsonl`), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      assert.ok(profileRecords.every((record) => record.suite === `styles-${profile}` && record.opt === "O3"));
+    }
+  }
+  if (profileSummary.instructions === "measured") readRecords(profiled);
+
+  // The summaries of real runs merge: the same quick summary three times gives ranges of one value.
+  const merged = mergeSummaries([summary, summary, summary]);
+  assert.equal(merged.rows.length, summary.groups.reduce((count, group) => count + group.formulations.length, 0));
+  assert.deepEqual(merged.conditions, ["O3", "O0"]);
+  for (const row of merged.rows) {
+    assert.equal(row.time !== undefined, inConditionMatrix(row), `${row.group}/${row.variant}: merged time`);
+    assert.ok(["基準", "同等", "差あり", "ノイズ以下"].includes(row.time?.verdict ?? "基準"), `${row.group}/${row.variant}: verdict`);
+  }
+  for (const entry of merged.distribution) assert.equal(entry.formulations, 174, `${entry.condition}/${entry.metric}: population`);
+  const mergedFile = join(temporary, "merged.json");
+  const mergeCli = spawnSync(process.execPath, [join(root, "benchmarks/run-styles.mjs"), "--merge", summaryFile, summaryFile, summaryFile, "--json", mergedFile], {
+    cwd: root, encoding: "utf8", timeout: 60_000,
+  });
+  assert.equal(mergeCli.status, 0, mergeCli.stderr);
+  assert.match(mergeCli.stdout, /\| ビルド条件と指標 \|/);
+  assert.deepEqual(JSON.parse(readFileSync(mergedFile, "utf8")), JSON.parse(JSON.stringify(merged)));
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }
-console.log("Paired style benchmarks: tables, arguments, classification and quick run verified");
+console.log("Paired style benchmarks: tables, arguments, classification, merge and quick runs verified");

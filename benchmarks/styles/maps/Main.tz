@@ -1,0 +1,115 @@
+// Paired styles (PX09): associative collections and immutable updates.
+// Usage: maps MODE N REPS (MODE 0 only builds the input).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+// ---- count occurrences of (v & 1023): 1,024 distinct keys ----
+// 1 (reference): mutable hash map updated in place
+def imp_hash_count :: ref [i64] -> i64 = \xs ->
+    let mut m: HashMap<i64, i64> = HashMap.with_cap 2048
+    for v in xs do
+        let k = v & 1023
+        let slot = HashMap.get_or_insert_mut k 0 (ref mut m)
+        let _old = HashMap.insert_mut k (slot + 1) (ref mut m)
+    HashMap.fold (\acc k c -> acc + (deref k) * (deref c)) 0 (ref m)
+
+// 2: persistent ordered map threaded through a fold with Map.change
+def fp_map_change :: ref [i64] -> i64 = \xs ->
+    let m = Array.fold (\m v -> Map.change (v & 1023) (\old -> Maybe.Some ((Maybe.or 0 old) + 1)) m) (Map.empty()) xs
+    Map.fold (\acc k c -> acc + (deref k) * (deref c)) 0 (ref m)
+
+// 3: persistent ordered map with get + insert
+def fp_map_get_insert :: ref [i64] -> i64 = \xs ->
+    let m = Array.fold (\m v ->
+        let k = v & 1023
+        let c = Maybe.or 0 (Map.get k (ref m))
+        Map.insert k (c + 1) m) (Map.empty()) xs
+    Map.fold (\acc k c -> acc + (deref k) * (deref c)) 0 (ref m)
+
+// 4: hash map threaded through a fold by value (consuming insert)
+def fp_hash_fold :: ref [i64] -> i64 = \xs ->
+    let m = Array.fold (\m v ->
+        let k = v & 1023
+        let c = Maybe.or 0 (HashMap.get k (ref m))
+        HashMap.insert k (c + 1) m) (HashMap.with_cap 2048) xs
+    HashMap.fold (\acc k c -> acc + (deref k) * (deref c)) 0 (ref m)
+
+// 5: Array.count_by (std group counting)
+def fp_count_by :: ref [i64] -> i64 = \xs ->
+    Array.count_by (\v -> v & 1023) xs |> Array.fold (\acc (k, c) -> acc + k * c) 0
+
+// ---- histogram into a dense array of 1,024 buckets ----
+// 10 (reference): in-place writes
+def imp_histogram :: ref [i64] -> i64 = \xs ->
+    let mut h: [i64] = Array.zero_create 1024
+    for v in xs do
+        let k = v & 1023
+        Array.write k (h[k] + 1) (ref mut h)
+    let mut total = 0
+    for i in 0 ..< 1024 do total = total + i * h[i]
+    total
+
+// 11: immutable array threaded through a fold with Array.update_at
+def fp_histogram_update :: ref [i64] -> i64 = \xs ->
+    let h = Array.fold (\h v ->
+        let k = v & 1023
+        let c = h[k]
+        Array.update_at k (c + 1) h) (Array.zero_create 1024) xs
+    Array.mapi (\i c -> i * c) h |> Array.sum
+
+// ---- distinct values of (v & 65535) ----
+// 20 (reference): mutable hash set
+def imp_distinct :: ref [i64] -> i64 = \xs ->
+    let mut s: HashSet<i64> = HashSet.with_cap 131072
+    for v in xs do
+        let _added = HashSet.insert_mut (v & 65535) (ref mut s)
+    HashSet.len (ref s)
+
+// 21: persistent ordered set threaded through a fold
+def fp_set_fold :: ref [i64] -> i64 = \xs ->
+    let s = Array.fold (\s v -> Set.insert (v & 65535) s) (Set.empty()) xs
+    Set.len (ref s)
+
+// 22: Array.map |> Array.distinct |> length
+def fp_distinct :: ref [i64] -> i64 = \xs ->
+    let d = xs |> Array.map (\v -> v & 65535) |> Array.distinct
+    d.length
+
+// 23: sort then count runs (a common functional formulation of distinct)
+def fp_sort_runs :: ref [i64] -> i64 = \xs ->
+    let sorted = xs |> Array.map (\v -> v & 65535) |> Array.sort
+    let (count, _last) = Array.fold (\(count, last) v -> if v == last then (count, last) else (count + 1, v)) (0, 0 - 1) (ref sorted)
+    count
+
+def run :: own i64 -> ref [i64] -> i64 = \mode xs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_hash_count xs
+    | 2 -> fp_map_change xs
+    | 3 -> fp_map_get_insert xs
+    | 4 -> fp_hash_fold xs
+    | 5 -> fp_count_by xs
+    | 10 -> imp_histogram xs
+    | 11 -> fp_histogram_update xs
+    | 20 -> imp_distinct xs
+    | 21 -> fp_set_fold xs
+    | 22 -> fp_distinct xs
+    | 23 -> fp_sort_runs xs
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [i64](count, \i -> mix i)
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref xs)
+        IO.puts total
+        0
