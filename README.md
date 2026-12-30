@@ -1017,6 +1017,7 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | `--debug-output` | WASM の `Debug` 出力の import を有効にします（native は常に出力を書きます）。 |
 | `--version` | コンパイラのバージョン（`tsuzuri 2026.12.30+stable.2` の形式）を出力して終了します。 |
 | `--warn implicit-copy` | 配列およびリストの暗黙のディープコピーに `W1006` を報告します。 |
+| `--warn perf` | 実行時間が要素数の 2 乗に比例する追記・配列のコピー・リストの添字アクセスに `W1016` を報告します。 |
 | `--warn stack-escape` | `new` なしで局所束縛した配列・リストリテラルの暗黙のヒープ昇格に `W1015` を報告します。 |
 | `--warn untrusted-extern` | ルートのパッケージで宣言して使っている、`@trusted` のない `extern` の関数に `W1010` を出します。 |
 | `--warn unwrap` | ルートのパッケージの利用者コード（`test`・`bench` の本体を除く）で標準ライブラリの `Maybe.get`・`Result.get`・`Result.err` を参照している箇所に `W1011` を出します。 |

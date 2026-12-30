@@ -358,6 +358,8 @@ Build options:
                          not cut into units) writes OUTPUT.dwarf as it does without the option
     --deny-warnings        Fail check/build/run before code generation on warnings
     --warn implicit-copy   Report W1006 at implicit copies of arrays and lists
+    --warn perf            Report W1016 at appends, array copies, and list indexes that make a loop
+                         or a recursion quadratic
     --warn stack-escape    Report W1015 at local array and list literals promoted from stack to heap
     --warn untrusted-extern
                          Report W1010 at extern functions that are used but not marked '@trusted'
@@ -552,6 +554,8 @@ struct Arguments {
     json: bool,
     deny_warnings: bool,
     warn_implicit_copy: bool,
+    /// GE20: report W1016 at appends, array copies, and list indexes that stay quadratic.
+    warn_perf: bool,
     /// A61: report W1015 at local array/list literals promoted from stack to heap.
     warn_stack_escape: bool,
     /// E15: report W1010 at the root package's used extern functions without `@trusted`.
@@ -615,6 +619,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             json: false,
             deny_warnings: false,
             warn_implicit_copy: false,
+            warn_perf: false,
             warn_stack_escape: false,
             warn_untrusted_extern: false,
             warn_unwrap: false,
@@ -680,6 +685,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     let mut json = false;
     let mut deny_warnings = false;
     let mut warn_implicit_copy = false;
+    let mut warn_perf = false;
     let mut warn_stack_escape = false;
     let mut warn_untrusted_extern = false;
     let mut warn_unwrap = false;
@@ -836,6 +842,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                     position += 1;
                     let flag = match name.to_str() {
                         Some("implicit-copy") => &mut warn_implicit_copy,
+                        Some("perf") => &mut warn_perf,
                         Some("stack-escape") => &mut warn_stack_escape,
                         Some("untrusted-extern") => &mut warn_untrusted_extern,
                         Some("unwrap") => &mut warn_unwrap,
@@ -1930,6 +1937,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             || cpu.is_some()
             || deny_warnings
             || warn_implicit_copy
+            || warn_perf
             || warn_stack_escape
             || warn_untrusted_extern
             || warn_unwrap)
@@ -2245,6 +2253,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         json,
         deny_warnings,
         warn_implicit_copy,
+        warn_perf,
         warn_stack_escape,
         warn_untrusted_extern,
         warn_unwrap,
@@ -2296,6 +2305,7 @@ impl Arguments {
             json: _,
             deny_warnings: _,
             warn_implicit_copy,
+            warn_perf,
             warn_stack_escape,
             warn_untrusted_extern,
             warn_unwrap,
@@ -2319,6 +2329,7 @@ impl Arguments {
         tsuzuri::cache::InputFrontendSettings {
             contract_mode: self.contract_mode(),
             warn_implicit_copy: *warn_implicit_copy,
+            warn_perf: *warn_perf,
             warn_stack_escape: *warn_stack_escape,
             warn_untrusted_extern: *warn_untrusted_extern,
             warn_unwrap: *warn_unwrap,
@@ -2939,6 +2950,7 @@ fn run_doctest_action(arguments: &Arguments, project: &Project) -> u8 {
         warnings: doctest::Warnings {
             deny: arguments.deny_warnings,
             implicit_copy: arguments.warn_implicit_copy,
+            perf: arguments.warn_perf,
             stack_escape: arguments.warn_stack_escape,
             untrusted_extern: arguments.warn_untrusted_extern,
             unwrap: arguments.warn_unwrap,
@@ -3864,10 +3876,11 @@ struct AuditArguments {
     target: Option<(Target, Option<Triple>)>,
 }
 
-/// The names that `--warn` takes, in the fixed order of D-55: `implicit-copy`,
+/// The names that `--warn` takes, in the fixed order of D-55: `implicit-copy`, `perf` (GE20),
 /// `stack-escape` (A61), `untrusted-extern` (E15), `unwrap` (NS05).
-const WARNINGS: [&str; 4] = [
+const WARNINGS: [&str; 5] = [
     "implicit-copy",
+    "perf",
     "stack-escape",
     "untrusted-extern",
     "unwrap",
@@ -5349,6 +5362,7 @@ fn cli(
         arguments.contract_mode(),
         ContractMode::Check | ContractMode::Off
     ) && !arguments.warn_implicit_copy
+        && !arguments.warn_perf
         && !arguments.warn_stack_escape
         && !arguments.warn_untrusted_extern
         && !arguments.warn_unwrap
@@ -5449,6 +5463,11 @@ fn cli(
     } else {
         Vec::new()
     };
+    let quadratic = if arguments.warn_perf {
+        tsuzuri::copies::quadratic_warnings(&module)
+    } else {
+        Vec::new()
+    };
     let stack_escapes = if arguments.warn_stack_escape {
         tsuzuri::copies::stack_escape_warnings(&module, &project.sources)
     } else {
@@ -5477,6 +5496,7 @@ fn cli(
         all_warnings
             .into_iter()
             .chain(copies)
+            .chain(quadratic)
             .chain(stack_escapes)
             .chain(untrusted)
             .chain(unwraps),
@@ -8269,7 +8289,7 @@ mod tests {
             ),
             (
                 vec!["check", "Main.tz", "--warn", "canonical"],
-                "unknown warning 'canonical' for --warn; supported: implicit-copy, stack-escape, untrusted-extern, unwrap",
+                "unknown warning 'canonical' for --warn; supported: implicit-copy, perf, stack-escape, untrusted-extern, unwrap",
             ),
         ] {
             assert_eq!(parse(&values).unwrap_err(), message, "{values:?}");
@@ -8570,6 +8590,10 @@ mod tests {
             let arguments = parse(&[action, "Main.tz", "--warn", "unwrap"]).unwrap();
             assert!(arguments.warn_unwrap, "{action}");
             assert!(!parse(&[action, "Main.tz"]).unwrap().warn_unwrap);
+            let arguments = parse(&[action, "Main.tz", "--warn", "perf"]).unwrap();
+            assert!(arguments.warn_perf, "{action}");
+            assert!(!arguments.warn_implicit_copy, "{action}");
+            assert!(!parse(&[action, "Main.tz"]).unwrap().warn_perf);
         }
         let both = parse(&[
             "check",
@@ -8582,10 +8606,13 @@ mod tests {
             "stack-escape",
             "--warn",
             "unwrap",
+            "--warn",
+            "perf",
         ])
         .unwrap();
         assert!(
             both.warn_implicit_copy
+                && both.warn_perf
                 && both.warn_stack_escape
                 && both.warn_untrusted_extern
                 && both.warn_unwrap
@@ -8593,11 +8620,11 @@ mod tests {
         for (values, message) in [
             (
                 vec!["check", "Main.tz", "--warn"],
-                "--warn requires a warning name; supported: implicit-copy, stack-escape, untrusted-extern, unwrap",
+                "--warn requires a warning name; supported: implicit-copy, perf, stack-escape, untrusted-extern, unwrap",
             ),
             (
                 vec!["check", "Main.tz", "--warn", "shadowing"],
-                "unknown warning 'shadowing' for --warn; supported: implicit-copy, stack-escape, untrusted-extern, unwrap",
+                "unknown warning 'shadowing' for --warn; supported: implicit-copy, perf, stack-escape, untrusted-extern, unwrap",
             ),
             (
                 vec![

@@ -239,6 +239,18 @@ pub const KIND_PAGES: &[(&str, &str)] = &[
         include_str!("explain/private_type_in_public_api.md"),
     ),
     (
+        "quadratic_append",
+        include_str!("explain/quadratic_append.md"),
+    ),
+    (
+        "quadratic_array_part_copy",
+        include_str!("explain/quadratic_array_part_copy.md"),
+    ),
+    (
+        "quadratic_list_index",
+        include_str!("explain/quadratic_list_index.md"),
+    ),
+    (
         "record_has_no_field",
         include_str!("explain/record_has_no_field.md"),
     ),
@@ -418,6 +430,7 @@ pub const CODE_PAGES: &[(&str, &str)] = &[
     ("W1013", include_str!("explain/codes/W1013.md")),
     ("W1014", include_str!("explain/codes/W1014.md")),
     ("W1015", include_str!("explain/codes/W1015.md")),
+    ("W1016", include_str!("explain/codes/W1016.md")),
     ("W2001", include_str!("explain/codes/W2001.md")),
     ("W2002", include_str!("explain/codes/W2002.md")),
 ];

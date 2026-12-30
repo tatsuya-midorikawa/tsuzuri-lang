@@ -1377,6 +1377,9 @@ def rev :: Copy<'a> => ref ['a] -> ['a] = \values -> new ['a](values.length, \in
 
 /// The elements of `left` followed by those of `right`.
 ///
+/// Every call copies both arrays. To collect elements one at a time, push them to a `Vec` and
+/// take the array once with `Vec.to_array`.
+///
 /// @complexity O(n + m)
 ///
 /// ```tsuzuri run=[1,%202,%203]

@@ -1200,6 +1200,12 @@ diagnostic_kinds! {
         // W1015
         (ImplicitStackEscape, "implicit_stack_escape", "W1015"),
     }
+    since "2026.12.30+stable.2" {
+        // W1016
+        (QuadraticAppend, "quadratic_append", "W1016"),
+        (QuadraticArrayPartCopy, "quadratic_array_part_copy", "W1016"),
+        (QuadraticListIndex, "quadratic_list_index", "W1016"),
+    }
 }
 
 impl DiagnosticKind {

@@ -946,6 +946,28 @@ node benchmarks/run-styles.mjs target/release/tsuzuri --quick --no-frees --opt O
 
 時間の比較が「同等」であることは、不採用の理由にしません。命令数が減っても時間が 3 回の試行の幅で増えた変更は、採用しません。前後の値は、同じ計測機（規約 8）と同じ Clang（規約 9）で測ります。
 
+### 実行ファイルと同じ条件の LLVM IR を調べる手順（GE20）
+
+`tsuzuri build --emit llvm` の IR は、オプションを足さないと、実行ファイルのビルドとアロケータと LTO の単位が異なります（条件の表は [`docs/architecture.md`](architecture.md#--emit-llvm-と実行ファイルで異なるアロケータと-lto-の条件ge20)）。確保と解放の経路や、関数をまたぐインライン展開を IR で調べるときは、次の手順で条件をそろえます。
+
+1. `--allocator small` を付けて IR を出力する。付けない IR はシステムのアロケータを使い、実行ファイルが確保に使う `@tz.alloc.fast` の定義と呼び出しを含まない。
+
+   ```sh
+   tsuzuri build <project> -O3 --cpu generic --no-kg --emit llvm --allocator small -o target/perf/<run_id>/app.ll
+   grep -c 'call .*@tz.alloc.fast' target/perf/<run_id>/app.ll
+   ```
+
+2. 実行ファイルが 1 つのモジュールでビルドされるかを、`TSUZURI_TIME_PASSES=1` の出力で確かめる。stderr の最後の JSON の `phases` に `split` と `units` があれば、自動 ThinLTO（`-O2`・`-O3` で、未使用の関数を除いた IR が 192 KiB 以上）で複数のモジュールに分けてビルドされている。
+
+   ```sh
+   TSUZURI_TIME_PASSES=1 tsuzuri build <project> -O3 --cpu generic --no-kg -o target/perf/<run_id>/app
+   ```
+
+3. 自動 ThinLTO でビルドされるプログラムでは、手順 1 の IR（分割する前の 1 つのモジュール）に対応するのは `--lto full` の実行ファイルである。既定のビルドの機械語を調べるときは、実行ファイルを逆アセンブルする。
+4. 最適化後のコードは、手順 1 の IR を `clang -O3 -S` でアセンブリにして調べる（「融合したループのベクトル命令の検査」の手順 2）。
+
+開発構成（`distribution: none`、Apple clang 21.0.0）では、`benchmarks/styles/lists` の出力に `split` と `units` があり、`examples/hello` の出力にはありません。`benchmarks/styles/lists` の IR は、`--allocator small` を付けたときだけ `@tz.alloc.fast` の呼び出しを含みます。
+
 ### Wave 7（`PW07`）再計測の記録（`PW07-before` → `PW07-after`）
 
 - **計測日**: `2026-12-20`〜`2026-12-21`（9 サンプル中央値、Apple M3 / 8 cores / macOS 27.2.1、`cpu_mode: generic`）

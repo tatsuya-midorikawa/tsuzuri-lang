@@ -449,6 +449,50 @@ pub fn stack_escape_warnings(
         .collect()
 }
 
+/// `W1016` at each of the quadratic sites of the user modules (`--warn perf`, GE20): an append,
+/// an array copy or a list index whose cost grows with every round of its loop or recursion.
+pub fn quadratic_warnings(module: &CheckedModule) -> Vec<Diagnostic> {
+    use crate::llvm::quadratic::Quadratic;
+    crate::llvm::quadratic::sites(module)
+        .into_iter()
+        .map(|site| {
+            let (kind, message, help) = match site.kind {
+                Quadratic::ArrayAppend => (
+                    DiagnosticKind::QuadraticAppend,
+                    "this append builds the whole array again on every iteration, which is quadratic; push to a 'Vec' and take the array after the loop",
+                    "collect the elements with 'Vec.push_mut' and convert once with 'Vec.to_array'",
+                ),
+                Quadratic::StringAppend => (
+                    DiagnosticKind::QuadraticAppend,
+                    "this append builds the whole string again on every iteration, which is quadratic; collect the pieces and join them after the loop",
+                    "push the pieces to a 'Vec<string>' and join them once with 'String.concat' or 'String.join'",
+                ),
+                Quadratic::ArrayAppendInSelfCall => (
+                    DiagnosticKind::QuadraticAppend,
+                    "this self call passes the array on with elements appended, which copies the whole array on every call (quadratic); carry a 'Vec' instead",
+                    "take a 'Vec' parameter, extend it with 'Vec.add', and convert once with 'Vec.to_array' where the recursion ends",
+                ),
+                Quadratic::StringAppendInSelfCall => (
+                    DiagnosticKind::QuadraticAppend,
+                    "this self call passes the string on with text appended, which builds the whole string again on every call (quadratic); carry the pieces instead",
+                    "carry a 'Vec<string>' of the pieces and join them once with 'String.concat' or 'String.join' where the recursion ends",
+                ),
+                Quadratic::ArrayPartCopy => (
+                    DiagnosticKind::QuadraticArrayPartCopy,
+                    "this self call copies the rest of the array on every call, which is quadratic; take the array as 'ref [T]' instead",
+                    "a 'ref [T]' parameter takes the rest of a pattern or a slice without a copy; an owned parameter does so only where the call is the last thing that the function does",
+                ),
+                Quadratic::ListIndex => (
+                    DiagnosticKind::QuadraticListIndex,
+                    "this index walks the chunks of the list from its head on every round, which is quadratic for a list of many chunks; iterate the list or index an array",
+                    "iterate with 'for x in list' or 'List.fold', or convert once with 'List.to_array' and index the array",
+                ),
+            };
+            Diagnostic::of(kind, message, site.span).with_help(help)
+        })
+        .collect()
+}
+
 /// `W1006` at each of the `costly_sites`.
 pub fn warnings(module: &CheckedModule) -> Vec<Diagnostic> {
     costly_sites(module)

@@ -58,6 +58,8 @@ pub(crate) use escape::{stack_escape_staying_sets, staying_locals};
 pub(crate) use frame::frame_bytes;
 #[path = "llvm_layout.rs"]
 pub(crate) mod layout;
+#[path = "llvm_quadratic.rs"]
+pub(crate) mod quadratic;
 #[path = "llvm_return_slot.rs"]
 mod return_slot;
 #[path = "llvm_split.rs"]
