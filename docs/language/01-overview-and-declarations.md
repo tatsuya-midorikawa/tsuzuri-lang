@@ -44,6 +44,7 @@ aggregate の noundef、trap・分岐・反復・未知呼出しの memory effec
 その関数だけが使う OS API・定義のない `extern` のシンボル・C ランタイムはプラットフォームの検査にもリンクにも現れないので、
 以前は `E2002` やリンクの失敗だったビルドが通ります。入口か `export def` から到達するなら今までどおり失敗します。
 `--emit object`・`llvm`・`header`・`wasm`・`shared`・`bitcode` は公開関数をすべて出力します。
+`--emit llvm` の IR は、先頭にビルド対象の `target datalayout` を持ち、`target triple` を持ちません（GE17）。この IR を Clang に渡すときは、ビルドと同じターゲットを `--target` で指定します。
 `--emit tzlib` はコードを生成せず、パッケージのマニフェストとソースを 1 つのファイルに書き出します（[単一ファイルのパッケージ（`.tzlib`）](#単一ファイルのパッケージtzlib)）。
 詳細は [出力とターゲット](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/options.md) にあります。
 

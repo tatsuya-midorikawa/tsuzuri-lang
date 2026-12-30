@@ -994,7 +994,8 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         assert!(ir.contains("%value = trunc i64 %wide to i8\n"));
         assert!(ir.contains("%value = trunc i64 %wide to i32\n"));
         assert!(ir.contains("%value = extractvalue { i64, i1 } %res, 0\n"));
-        assert!(ir.contains("%value = load i128, ptr %slot\n"));
+        // GE17: the load of an `i128` states the alignment of the lower-bound layout.
+        assert!(ir.contains("%value = load i128, ptr %slot, align 8\n"));
         // The format specs take the value extended to 64 bits, or the i128, and the flags of a hole.
         assert!(ir.contains("call i32 @tz.integer.spec(ptr "), "{ir}");
         assert!(ir.contains("call i32 @tz.integer.spec128(ptr "), "{ir}");

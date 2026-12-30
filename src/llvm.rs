@@ -71,6 +71,49 @@ pub(crate) fn wasm_memcmp_runtime(memory64: bool) -> String {
     include_str!("runtime/wasm-memcmp.ll").replace("iSIZE", if memory64 { "i64" } else { "i32" })
 }
 
+/// GE17: the `target datalayout` that the module header states for a WebAssembly target (`wasm`,
+/// with `memory64` for `wasm64`) or for the native `platform`, as the Clang of the bundled
+/// toolchain (LLVM 21) prints it for the target (`tests/targets.rs` compares the two); `None` on
+/// a host architecture this table does not know. Clang fixes the alignment of every `load`,
+/// `store` and `alloca` that omits it while it parses the text, before `--target` applies, so a
+/// module without this line gets LLVM's default layout: `align 8` on a `wasm32` pointer at
+/// offset 4 and `align 4` on a 64-bit `i64`. `target triple` stays out: its spelling differs from
+/// `--target` (the macOS version) and Clang reports the difference.
+pub fn target_datalayout(
+    wasm: bool,
+    memory64: bool,
+    platform: crate::target::Platform,
+) -> Option<&'static str> {
+    if wasm {
+        return Some(if memory64 {
+            "e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
+        } else {
+            "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
+        });
+    }
+    match (platform.arch_name(), platform.windows(), platform.mach_o()) {
+        ("aarch64", true, _) => Some(
+            "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32",
+        ),
+        ("aarch64", false, true) => {
+            Some("e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32")
+        }
+        ("aarch64", false, false) => Some(
+            "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32",
+        ),
+        ("x86_64", true, _) => {
+            Some("e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
+        }
+        ("x86_64", false, true) => {
+            Some("e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
+        }
+        ("x86_64", false, false) => {
+            Some("e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
+        }
+        _ => None,
+    }
+}
+
 pub(crate) use math::lower_freestanding_x86_rounding;
 pub use split::deduplicate_generated_functions;
 // The value layout lives in `llvm_layout.rs`; the old names stay reachable from here.
@@ -3508,15 +3551,26 @@ fn emit_program_tracked_with_reachability_stats(
     // The probes of a program that spawns and the waits of blocking externs call the runtime; the other passes here
     // change attributes, alignments and repeated declarations, not names.
     let symbols = symbols.filter(|_| !spawning && !blocking && !has_host_entries);
+    let output = simd::with_vector_alignment(unique_declarations(output));
     Ok((
         (
-            simd::with_vector_alignment(unique_declarations(output)),
+            with_layout_alignment(output, wasm, instrumentation.memory64),
             marks,
             symbols,
             split_reachability,
         ),
         stats,
     ))
+}
+
+/// GE17: `ir` with the alignment that an access of an `i128` has under every layout the module is built with
+/// (`simd::with_wide_integer_alignment`), when the module states a layout (`target_datalayout`). A module without
+/// the line keeps LLVM's default layout, which aligns `i128` to less.
+fn with_layout_alignment(ir: String, wasm: bool, memory64: bool) -> String {
+    if target_datalayout(wasm, memory64, crate::target::current_platform()).is_none() {
+        return ir;
+    }
+    simd::with_wide_integer_alignment(ir)
 }
 
 /// Where a pass that adds a function attribute or a `section` to the header line `header` of a
@@ -4003,8 +4057,19 @@ fn emit_program_in_sections(
     }
     let mut output = String::new();
     instrumentation.notes.write(&mut output);
+    output.push_str("; Tsuzuri - deterministic LLVM IR\nsource_filename = \"tsuzuri\"\n");
+    // GE17: the splitter copies every `target` line of the header into each codegen unit.
+    if let Some(layout) = target_datalayout(
+        wasm,
+        instrumentation.memory64,
+        crate::target::current_platform(),
+    ) {
+        output.push_str("target datalayout = \"");
+        output.push_str(layout);
+        output.push_str("\"\n");
+    }
     output.push_str(
-        "; Tsuzuri - deterministic LLVM IR\nsource_filename = \"tsuzuri\"\n%tz.string = type { ptr, i64 }\n%tz.utf8string = type { ptr, i64 }\n%tz.array = type { ptr, i64 }\n%tz.list = type { ptr, i64 }\n%tz.vec = type { ptr, i64, i64 }\n%tz.closure = type { ptr, ptr }\n%tz.closure.desc = type { ptr, ptr, ptr }\n%tz.abi.buffer = type { ptr, i64 }\n",
+        "%tz.string = type { ptr, i64 }\n%tz.utf8string = type { ptr, i64 }\n%tz.array = type { ptr, i64 }\n%tz.list = type { ptr, i64 }\n%tz.vec = type { ptr, i64, i64 }\n%tz.closure = type { ptr, ptr }\n%tz.closure.desc = type { ptr, ptr, ptr }\n%tz.abi.buffer = type { ptr, i64 }\n",
     );
     debug_assert!(
         !instrumentation.executable_roots
@@ -6164,7 +6229,7 @@ fn header_full(module: &CheckedModule, trap_return: bool, allocator: Allocator) 
 
 /// Direct structured section emission for `emit_units` (PB10 Phase 2): returns `[preamble, fn_0, ..., postamble]`
 /// without concatenating into a single string when `Drain::InRequestOrder` succeeds and no duplicate declarations
-/// or wide SIMD vector fixups apply.
+/// or wide SIMD vector fixups apply and no named type holds an `i128` (GE17).
 #[allow(clippy::too_many_arguments)]
 fn emit_program_sections_direct(
     module: &CheckedModule,
@@ -6205,7 +6270,8 @@ fn emit_program_sections_direct(
     }
     let mut declared = BTreeSet::new();
     for section in &sections {
-        if simd::has_wide_vectors(section) {
+        // A named type that holds an `i128` is defined in one section and read in the others (GE17).
+        if simd::has_wide_vectors(section) || !simd::wide_integer_types(section).is_empty() {
             return Ok(None);
         }
         for sym in section.lines().filter_map(declared_symbol) {
@@ -6213,6 +6279,9 @@ fn emit_program_sections_direct(
                 return Ok(None);
             }
         }
+    }
+    for section in &mut sections {
+        *section = with_layout_alignment(std::mem::take(section), wasm, instrumentation.memory64);
     }
     LAST_SPECIALIZATION_REFUSALS.set(stats.refusals.len());
     Ok(Some((sections, runtime_symbols)))

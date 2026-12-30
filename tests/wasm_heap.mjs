@@ -66,6 +66,21 @@ function execute(program, args) {
   assert.equal(result.status, 0, `${program} ${args.join(" ")}\n${result.stdout}\n${result.stderr}`);
 }
 
+// GE17: the compiler states the data layout of the target in the module that holds the heap runtime, so Clang reads every load
+// and store without `align` with the alignment of that target. The harness states the layout that Clang gives an empty C
+// function for the target.
+const layouts = new Map();
+function datalayoutLine(target) {
+  if (!layouts.has(target)) {
+    const result = spawnSync(clang, [`--target=${target}`, "-x", "c", "-S", "-emit-llvm", "-o", "-", "-"], { input: "void tsuzuri_probe(void) {}\n", encoding: "utf8", timeout: 180_000 });
+    if (result.error) throw result.error;
+    const line = /^target datalayout = "[^"]+"/m.exec(result.stdout);
+    assert.ok(line, `${clang} --target=${target} printed no data layout\n${result.stderr}`);
+    layouts.set(target, `${line[0]}\n`);
+  }
+  return layouts.get(target);
+}
+
 // The live-bytes function of the threads heap (heap-wasm-threads.ll), which tests/wasm_threads.mjs asserts on real workers,
 // compiled with the heap and a lock that does nothing: the walk is checked against the blocks that the walker finds.
 function threadsLiveBytes() {
@@ -83,7 +98,7 @@ export function buildHeap({ target = "wasm32", optimization = 3, directory, extr
   const stem = join(directory, `heap-${target}-${optimization}`);
   const threads = target === "wasm32" ? threadsLiveBytes() : "";
   if (threads) exports = [...exports, "tsuzuri_thread_heap_live_bytes"];
-  writeFileSync(`${stem}.ll`, `declare void @llvm.trap()\n${heap}\n${WRAPPERS}\n${probes(target)}\n${threads}\n${extra}`);
+  writeFileSync(`${stem}.ll`, `${datalayoutLine(target)}declare void @llvm.trap()\n${heap}\n${WRAPPERS}\n${probes(target)}\n${threads}\n${extra}`);
   execute(clang, [`--target=${target}`, `-O${optimization}`, ...(bulkMemory ? ["-mbulk-memory"] : []), "-Wno-override-module", "-c", `${stem}.ll`, "-o", `${stem}.o`]);
   execute(wasmLd, [
     ...(target === "wasm64" ? ["-mwasm64"] : []), `${stem}.o`, "--no-entry", "--export=allocate", "--export=resize", "--export=release",
@@ -1387,7 +1402,7 @@ define void @pr78_reset() { store i64 0, ptr @pr78.steps ret void }
   const stem = join(directory, `heap-counted-${target}-${optimization}`);
   const threads = target === "wasm32" ? threadsLiveBytes() : "";
   const extraExports = ["pr78_steps", "pr78_reset", ...(threads ? ["tsuzuri_thread_heap_live_bytes"] : [])];
-  writeFileSync(`${stem}.ll`, `declare void @llvm.trap()\n${counted}\n${WRAPPERS}\n${probes(target)}\n${threads}\n${extra}`);
+  writeFileSync(`${stem}.ll`, `${datalayoutLine(target)}declare void @llvm.trap()\n${counted}\n${WRAPPERS}\n${probes(target)}\n${threads}\n${extra}`);
   execute(clang, [`--target=${target}`, `-O${optimization}`, "-mbulk-memory", "-Wno-override-module", "-c", `${stem}.ll`, "-o", `${stem}.o`]);
   execute(wasmLd, [
     ...(target === "wasm64" ? ["-mwasm64"] : []), `${stem}.o`, "--no-entry", "--export=allocate", "--export=resize", "--export=release",
