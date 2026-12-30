@@ -5905,10 +5905,12 @@ const suites = {
       ["first_empty", [3n], 2n],
       ["seek", [1000000n, 5n], 1n],
       ["widen_len", [0n], 0n],
+      ["struct_eq_before_exit", [1n], 1n],
     ],
     traps: [
       ["first_empty", [4n], "allocation size overflow"],
       ["div_before_row", [3n], "integer division by zero"],
+      ["struct_eq_before_exit", [3n], "integer division by zero"],
     ],
     wasmTraps: [
       ["seek", [2500000n, 5n], "allocation failed"],

@@ -84,3 +84,16 @@ export def widen_len :: i64 -> i64 = \n ->
     let small = new [i32] (n, \i -> (10 / (5 - i)) as i32)
     let wide = new [i64] (small.length, \i -> small[i] as i64 + 1)
     wide.length
+
+record Boom { x: i64 }
+
+instance Eq<Boom> {
+    fn eq a b = (10 / (1 - a.x)) == b.x
+    fn ne a b = (10 / (1 - a.x)) != b.x
+}
+
+export def struct_eq_before_exit :: i64 -> i64 = \n ->
+    let flags = new [bool] (n, \i -> (Boom { x: i }, 0) == (Boom { x: 0 }, 0))
+    for f in flags do
+        if !f then return 1
+    0
