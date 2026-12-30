@@ -510,30 +510,90 @@ export function timeRun(command, args, { env = process.env, timeoutMs = 120_000 
   return { ...result, wall_ms: Number(process.hrtime.bigint() - start) / 1e6 };
 }
 
-// The shared library of benchmarks/handoff/free_probe.c, or null on a host that cannot load it into a program.
-export function buildFreeProbe(directory, { clang = process.env.TSUZURI_CLANG ?? "clang", system = platform() } = {}) {
-  const flags = { darwin: ["-dynamiclib"], linux: ["-shared", "-fPIC", "-ldl"] }[system];
-  if (!flags) return null;
-  const library = join(directory, "free_probe.so");
-  const args = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", join(root, "benchmarks/handoff/free_probe.c"), ...flags, "-o", library];
+// Compiles one C file of benchmarks/handoff with every warning an error.
+function compileProbe(clang, name, flags, output) {
+  const args = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", join(root, `benchmarks/handoff/${name}.c`), ...flags, "-o", output];
   const child = spawnSync(clang, args, { cwd: root, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
   if (child.error) throw new Error(`${clang} ${args.join(" ")}: ${child.error.message}`);
   if (child.status !== 0) throw new Error(`${clang} ${args.join(" ")} exited with ${child.status ?? child.signal}:\n${child.stdout}${child.stderr}`);
-  return library;
+  return output;
 }
 
-// One run with the probe loaded: how often it called the C library's free, with null and with another pointer.
-export function countFrees(library, command, args, { env = process.env, timeoutMs = 120_000 } = {}) {
+// The shared library of a probe of benchmarks/handoff, or null on a host that cannot load one into a program.
+function buildProbe(name, directory, { clang = process.env.TSUZURI_CLANG ?? "clang", system = platform() } = {}) {
+  const flags = { darwin: ["-dynamiclib"], linux: ["-shared", "-fPIC", "-ldl"] }[system];
+  return flags ? compileProbe(clang, name, flags, join(directory, `${name}.so`)) : null;
+}
+
+// free_probe.c counts the calls of free; alloc_probe.c counts the calls of malloc, calloc and realloc by their caller.
+export function buildFreeProbe(directory, options) {
+  return buildProbe("free_probe", directory, options);
+}
+
+export function buildAllocProbe(directory, options) {
+  return buildProbe("alloc_probe", directory, options);
+}
+
+// One run of a program that succeeds. `library` is a probe that the dynamic linker loads into it, or null.
+function runProbed(library, command, args, { env = process.env, timeoutMs = 120_000 } = {}) {
   const variable = platform() === "darwin" ? "DYLD_INSERT_LIBRARIES" : "LD_PRELOAD";
   const child = spawnSync(command, args, {
-    cwd: root, env: { ...env, [variable]: library }, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL",
+    cwd: root, env: library ? { ...env, [variable]: library } : env, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL",
     maxBuffer: 64 * 1024 * 1024,
   });
   if (child.error) throw new Error(`${command} ${args.join(" ")}: ${child.error.message}`);
   if (child.status !== 0) throw new Error(`${command} ${args.join(" ")} exited with ${child.status ?? child.signal}:\n${child.stdout}${child.stderr}`);
+  return child;
+}
+
+// One run with the probe loaded: how often it called the C library's free, with null and with another pointer.
+export function countFrees(library, command, args, options) {
+  const child = runProbed(library, command, args, options);
   const counts = child.stderr.match(/^free_probe: null=(\d+) nonnull=(\d+)$/m);
   assert.ok(counts, `${command}: no free_probe line in\n${child.stderr}`);
   return { status: child.status, stdout: child.stdout, null: Number(counts[1]), nonnull: Number(counts[2]) };
+}
+
+// One run with alloc_probe.c loaded: the calls and bytes of each caller, by its address in the file of the program.
+// Address 0 holds the calls from outside the program's code.
+export function countAllocations(library, command, args, options) {
+  const child = runProbed(library, command, args, options);
+  const sites = new Map();
+  for (const [, site, calls, bytes] of child.stderr.matchAll(/^alloc_probe: site=([0-9a-f]+) calls=(\d+) bytes=(\d+)$/gm)) {
+    sites.set(Number.parseInt(site, 16), { calls: Number(calls), bytes: Number(bytes) });
+  }
+  assert.ok(sites.has(0), `${command}: no alloc_probe line in\n${child.stderr}`);
+  return { stdout: child.stdout, sites };
+}
+
+// How this host counts the heap blocks that a program frees: `flags` build the program, and `count` runs it.
+// `measured` loads free_probe.c into a program of the system allocator and counts the calls of free with a pointer
+// that is not null. A host that cannot load a probe (Windows) links benchmarks/handoff/alloc_stats.c into a program
+// of the counting allocator, which reports its own count: `counting`. The two are not compared with each other: on
+// macOS the counting allocator reports more frees than the probe for 8 of the 244 kernels of a quick run.
+export function freeCounter(directory, { clang = process.env.TSUZURI_CLANG ?? "clang", system = platform() } = {}) {
+  const probe = buildFreeProbe(directory, { clang, system });
+  if (probe) {
+    return {
+      kind: "measured",
+      flags: ["--allocator", "system"],
+      count: (command, args, options) => {
+        const { stdout, nonnull } = countFrees(probe, command, args, options);
+        return { stdout, frees: nonnull };
+      },
+    };
+  }
+  const object = compileProbe(clang, "alloc_stats", ["-c"], join(directory, "alloc_stats.o"));
+  return {
+    kind: "counting",
+    flags: ["--allocator", "counting", "--link", object],
+    count: (command, args, options) => {
+      const run = runProbed(null, command, args, options);
+      const counts = run.stderr.match(/^alloc_stats: allocations=\d+ frees=(\d+)$/m);
+      assert.ok(counts, `${command}: no alloc_stats line in\n${run.stderr}`);
+      return { stdout: run.stdout, frees: Number(counts[1]) };
+    },
+  };
 }
 
 export function instrumentAllocations(ir) {

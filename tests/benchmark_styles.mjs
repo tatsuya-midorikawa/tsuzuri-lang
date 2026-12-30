@@ -1,5 +1,6 @@
-// PX08, PX09: paired style benchmarks validate their tables, CLI parsing, failure classification, the merge of
-// independent trials, and quick runs. No speed, instruction-count, or ratio threshold is asserted.
+// PX08, PX09, PX10: paired style benchmarks validate their tables, CLI parsing, failure classification, the merge of
+// independent trials, quick runs, the search for vector loops and a run on a host that cannot count instructions.
+// No speed, instruction-count, or ratio threshold is asserted.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -8,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readRecords } from "../benchmarks/metrics.mjs";
 import { budgetSource, GROUPS, groupSizes, inConditionMatrix } from "../benchmarks/styles/cases.mjs";
-import { classifyRun, mergeSummaries, parseArguments, PROFILES, runStyles } from "../benchmarks/run-styles.mjs";
+import { classifyRun, mergeSummaries, parseArguments, PROFILES, runStyles, SIMD_TARGETS } from "../benchmarks/run-styles.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 assert.ok(process.argv[2], "usage: node tests/benchmark_styles.mjs <compiler>");
@@ -37,6 +38,17 @@ for (const entry of GROUPS) {
   }
   if (entry.program !== "budget") {
     assert.ok(existsSync(join(root, "benchmarks/styles", entry.program, "Main.tz")), `${entry.program}/Main.tz missing`);
+  }
+  // PX10: a kernel is the function that `run` calls for the mode, and a group names all of them or none.
+  const kernels = [entry.reference, ...entry.formulations].filter((item) => item.kernel !== undefined);
+  if (kernels.length > 0) {
+    assert.ok(entry.reference.kernel !== undefined, `${entry.group}: a checked group names the kernel of its reference`);
+    const source = readFileSync(join(root, "benchmarks/styles", entry.program, "Main.tz"), "utf8");
+    for (const { variant, mode, kernel } of kernels) {
+      assert.match(kernel, /^[a-z0-9_]+$/, `${entry.group}/${variant}: kernel format`);
+      assert.ok(source.includes(`\ndef ${kernel} ::`), `${entry.group}/${variant}: ${kernel} is a function of Main.tz`);
+      assert.ok(new RegExp(`^ +\\| ${mode} -> (?:sum_of \\()?${kernel} `, "m").test(source), `${entry.group}/${variant}: mode ${mode} calls ${kernel}`);
+    }
   }
   for (const opt of ["O3", "O0"]) {
     for (const quick of [false, true]) {
@@ -73,6 +85,11 @@ assert.deepEqual(groupSizes(groupNamed("fuse-prefix"), "O3", false),
 assert.deepEqual(groupSizes(groupNamed("fuse-pick"), "O0", false),
   [{ n: 2_500, reps: 100_000, visits: 100_000 }, { n: 5_000, reps: 100_000, visits: 100_000 }]);
 assert.equal(groupNamed("table").setup, 9);
+// PX10: the groups that --check-simd reads, and how many functional formulations of each have a kernel.
+assert.deepEqual(GROUPS.filter((entry) => entry.reference.kernel !== undefined)
+  .map((entry) => [entry.group, entry.formulations.filter((item) => item.kernel !== undefined).length]),
+[["reduce", 6], ["dot", 3], ["build", 3], ["count", 1], ["max", 2], ["fuse-for", 3], ["fuse-len", 3], ["fuse-three", 1], ["fuse-init", 2], ["fuse-build", 2]]);
+assert.deepEqual(Object.keys(SIMD_TARGETS), ["neon", "sse2", "avx2", "simd128"]);
 
 const generated3 = budgetSource(3);
 assert.ok(generated3.includes("def k2 ::"), "budgetSource(3) defines k2");
@@ -93,6 +110,8 @@ assert.deepEqual(Object.keys(PROFILES), ["trapinfo", "debug", "ltofull", "ltothi
 assert.deepEqual(parseArguments([]).profiles, []);
 assert.equal(parseArguments([]).time, false);
 assert.equal(parseArguments(["--time"]).time, true);
+assert.equal(parseArguments([]).checkSimd, false);
+assert.equal(parseArguments(["--check-simd", "--opt", "O3"]).checkSimd, true);
 assert.deepEqual(parseArguments(["--profiles", "ltothin,trapinfo,ltothin"]).profiles, ["ltothin", "trapinfo"]);
 assert.deepEqual(parseArguments(["--opt", "O3", "--profiles", "debug"]).profiles, ["debug"]);
 assert.deepEqual(parseArguments(["--merge", "a.json", "b.json", "c.json", "--json", "out.json"]).merge,
@@ -109,6 +128,7 @@ for (const bad of [
   ["--profiles", ","],
   ["--profiles", "O0"],
   ["--opt", "O0", "--profiles", "trapinfo"],
+  ["--opt", "O0", "--check-simd"],
   ["--merge", "a.json", "b.json"],
   ["a", "b"],
 ]) {
@@ -181,6 +201,21 @@ close(timeCounts.geomean, Math.sqrt(Math.sqrt((0.34 / 0.69) * (0.36 / 0.71))));
 const untimed = mergedSynthetic.rows.find((row) => row.condition === "trapinfo" && row.variant === "rec");
 assert.deepEqual([untimed.instructions.verdict, untimed.time], ["完走しない", undefined]);
 assert.deepEqual(mergedSynthetic.distribution.map(({ condition, metric }) => [condition, metric]), [["O3", "instructions"], ["O3", "time"], ["trapinfo", "instructions"]]);
+// PX10: a host without counters has times only, also for the formulation that completes in no trial.
+const uncountedTrial = (rows) => {
+  const trial = syntheticTrial(rows);
+  const formulations = trial.groups[0].formulations
+    .map((item) => (item.status === "ok" ? { ...item, instructions_per_visit: null, ratio: null } : item));
+  return { ...trial, instructions: "unavailable", groups: [{ ...trial.groups[0], formulations }] };
+};
+const mergedUncounted = mergeSummaries([
+  uncountedTrial([["imp-for", 7.00, 0.70], ["fold", 7.01, 0.70], ["let-rec", null, null]]),
+  uncountedTrial([["imp-for", 7.01, 0.71], ["fold", 7.00, 0.70], ["let-rec", null, null]]),
+  uncountedTrial([["imp-for", 7.02, 0.69], ["fold", 7.03, 0.72], ["let-rec", null, null]]),
+]);
+assert.ok(mergedUncounted.rows.every((row) => row.instructions === undefined), "no instructions without counters");
+assert.deepEqual(mergedUncounted.rows.find((row) => row.variant === "let-rec").time, { verdict: "完走しない", status: ["trap: stack overflow"] });
+assert.deepEqual(mergedUncounted.distribution.map(({ condition, metric }) => [condition, metric]), [["O3", "time"]]);
 assert.throws(() => mergeSummaries(syntheticTrials.slice(0, 2)), /three independent trials/);
 assert.throws(() => mergeSummaries([...syntheticTrials.slice(0, 2), { ...syntheticTrials[2], compiler_sha256: "1".repeat(64) }]),
   /different compilers/);
@@ -281,6 +316,68 @@ try {
   }
   if (profileSummary.instructions === "measured") readRecords(profiled);
 
+  // PX10: --check-simd finds every kernel in the listing of each instruction set that Clang can write, and names the
+  // sets in which a formulation has no vector loop although its reference has one.
+  const sets = Object.keys(SIMD_TARGETS);
+  const checkSimd = (checked) => {
+    assert.equal(checked.simd, "checked");
+    for (const group of checked.groups) {
+      const spec = groupNamed(group.group);
+      const reference = group.formulations.find((item) => item.variant === group.reference);
+      for (const item of group.formulations) {
+        const label = `${group.group}/${item.variant}`;
+        const kernel = [spec.reference, ...spec.formulations].find((entry) => entry.variant === item.variant).kernel;
+        assert.equal(item.simd !== undefined, kernel !== undefined, `${label}: simd`);
+        if (item.simd === undefined) continue;
+        assert.deepEqual(Object.keys(item.simd), sets, `${label}: sets`);
+        for (const set of sets) {
+          const found = item.simd[set];
+          if (found.status !== undefined) {
+            assert.notEqual(found.status, "no such function in the listing", `${label}/${set}: ${kernel} is not in the listing`);
+            continue;
+          }
+          assert.ok(Number.isSafeInteger(found.loops) && Number.isSafeInteger(found.vector_loops), `${label}/${set}: counts`);
+          assert.ok(found.vector_loops >= 0 && found.vector_loops <= found.loops, `${label}/${set}: vector loops are loops`);
+        }
+        assert.equal(item.simd_fallback === undefined, item === reference, `${label}: simd_fallback`);
+        if (item !== reference) {
+          assert.deepEqual(item.simd_fallback, sets.filter((set) => reference.simd[set].vector_loops > 0 && item.simd[set].vector_loops === 0), `${label}: fallback`);
+        }
+      }
+    }
+  };
+  const simdSummary = runStyles(parseArguments([compiler, "--quick", "--no-frees", "--opt", "O3", "--only", "max,fuse-len,table", "--check-simd"]));
+  checkSimd(simdSummary);
+  // The loop that counts the even values needs no 64-bit multiplication, so LLVM vectorizes it for every set: each
+  // syntax of benchmarks/assembly.mjs finds a vector loop in a listing that Clang wrote.
+  const counter = simdSummary.groups.find((group) => group.group === "fuse-len").formulations.find((item) => item.variant === "imp");
+  for (const set of sets.filter((name) => counter.simd[name].status === undefined)) {
+    assert.ok(counter.simd[set].vector_loops >= 1, `fuse-len/imp has a vector loop for ${set}`);
+  }
+
+  // PX10: a host that cannot count instructions (here every host says it is Windows) records null for them, and still
+  // measures the time, counts the frees with the counting allocator and checks the loops.
+  const hostFile = join(temporary, "host.json");
+  const hostSummary = runStyles(parseArguments([compiler, "--quick", "--time", "--check-simd", "--opt", "O3", "--only", "max,fuse-build", "--json", hostFile]),
+    { system: "win32" });
+  assert.deepEqual([hostSummary.instructions, hostSummary.frees, hostSummary.time], ["unavailable", "counting", "measured"]);
+  hostSummary.groups.forEach(checkGroup);
+  checkSimd(hostSummary);
+  for (const group of hostSummary.groups) {
+    assert.equal(group.setup_spread, undefined);
+    for (const item of group.formulations) {
+      const label = `${group.group}/${item.variant}`;
+      assert.deepEqual([item.instructions_per_visit, item.ratio, item.peak_rss_bytes], [null, null, null], `${label}: no counters`);
+      assert.ok(Number.isFinite(item.time.ns_per_visit) && item.time.ns_per_visit >= 0, `${label}: time`);
+      assert.ok(Number.isSafeInteger(item.frees_per_rep * group.reps) && item.frees_per_rep >= 0, `${label}: frees`);
+    }
+  }
+  // The loop of `imp-max` reads the input and allocates nothing.
+  assert.equal(hostSummary.groups.find((group) => group.group === "max").formulations.find((item) => item.variant === "imp-max").frees_per_rep, 0);
+  assert.deepEqual(JSON.parse(readFileSync(hostFile, "utf8")), JSON.parse(JSON.stringify(hostSummary)));
+  const hostMerged = mergeSummaries([hostSummary, hostSummary, hostSummary]);
+  assert.ok(hostMerged.rows.every((row) => row.instructions === undefined && row.time !== undefined), "a host without counters merges its times");
+
   // The summaries of real runs merge: the same quick summary three times gives ranges of one value.
   const merged = mergeSummaries([summary, summary, summary]);
   assert.equal(merged.rows.length, summary.groups.reduce((count, group) => count + group.formulations.length, 0));
@@ -300,4 +397,4 @@ try {
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }
-console.log("Paired style benchmarks: tables, arguments, classification, merge and quick runs verified");
+console.log("Paired style benchmarks: tables, arguments, classification, merge, quick runs, vector loops and a host without counters verified");

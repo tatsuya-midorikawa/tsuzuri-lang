@@ -1,12 +1,15 @@
 // PX07: benchmarks/handoff gives the same answer in both styles, the probe counts exactly, and the runner writes records. No speed check.
+// PX10: `--profile` names the functions that allocate and the functions on top of the stack, and says so where the host has no means.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { platform, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readRecords } from "../benchmarks/metrics.mjs";
-import { buildFreeProbe, countFrees, countIr, parseArguments, parseInstructions, runHandoff } from "../benchmarks/run-handoff.mjs";
+import { buildAllocProbe, countAllocations, readRecords } from "../benchmarks/metrics.mjs";
+import {
+  buildFreeProbe, countFrees, countIr, parseArguments, parseInstructions, parsePerfReport, parseSample, parseSymbols, runHandoff, symbolAt,
+} from "../benchmarks/run-handoff.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 assert.ok(process.argv[2], "usage: node tests/benchmark_handoff.mjs <compiler>");
@@ -26,11 +29,12 @@ function runChecked(command, args, options) {
 }
 
 const defaults = parseArguments([]);
-assert.deepEqual([defaults.samples, defaults.metrics, defaults.lto, defaults.suites], [9, null, ["default", "full"], ["handoff", "algorithm"]]);
+assert.deepEqual([defaults.samples, defaults.metrics, defaults.lto, defaults.suites, defaults.profile], [9, null, ["default", "full"], ["handoff", "algorithm"], false]);
 const chosen = parseArguments(["/some/compiler", "--samples", "3", "--lto", "full", "--suite", "algorithm", "--metrics", "/some/run"]);
-assert.deepEqual(chosen, { compiler: resolve("/some/compiler"), samples: 3, metrics: resolve("/some/run"), lto: ["full"], suites: ["algorithm"] });
+assert.deepEqual(chosen, { compiler: resolve("/some/compiler"), samples: 3, metrics: resolve("/some/run"), lto: ["full"], suites: ["algorithm"], profile: false });
 assert.deepEqual(parseArguments(["--lto", "both", "--suite", "all"]), defaults);
-for (const bad of [["--samples", "0"], ["--samples"], ["--lto", "thin"], ["--suite", "regex"], ["--quick"], ["a", "b"]]) {
+assert.deepEqual(parseArguments(["--profile", "--lto", "full"]), { ...defaults, lto: ["full"], profile: true });
+for (const bad of [["--samples", "0"], ["--samples"], ["--lto", "thin"], ["--suite", "regex"], ["--quick"], ["a", "b"], ["--profile", "--metrics", "/some/run"]]) {
   assert.throws(() => parseArguments(bad), /Usage:/, bad.join(" "));
 }
 
@@ -41,6 +45,36 @@ assert.equal(parseInstructions("                   0  instructions retired\n", "
 assert.equal(parseInstructions("# started on Fri Dec 18 10:00:00 2026\n\n272340853,,instructions:u,25000000,100.00,,\n", "linux"), 272340853);
 assert.equal(parseInstructions("1000,,cpu_atom/instructions/u,10,40.00,,\n234,,cpu_core/instructions/u,15,60.00,,\n", "linux"), 1234);
 for (const absent of ["<not supported>", "<not counted>"]) assert.equal(parseInstructions(`${absent},,instructions:u,0,100.00,,\n`, "linux"), null);
+
+// PX10: the symbol table as `nm -n` prints it. Mach-O puts `_` before every name; code is in the symbols of the text
+// section (`T`, `t`) and in the weak functions of ELF (`W`), not in data (`D`) or in an undefined symbol (`U`, `w`).
+const machSymbols = parseSymbols("                 U _malloc\n0000000100000460 T _main\n0000000100000500 t _tz.fn.Deflate.pop_min_tree\n"
+  + "0000000100000a00 t _tz.fn.Deflate.build_huffman_codes\n0000000100008000 D _table\n", "darwin");
+assert.deepEqual(machSymbols, [{ address: 0x100000460, name: "main" }, { address: 0x100000500, name: "tz.fn.Deflate.pop_min_tree" },
+  { address: 0x100000a00, name: "tz.fn.Deflate.build_huffman_codes" }]);
+assert.deepEqual([0x10, 0x100000460, 0x1000004ff, 0x100000500, 0x100000a10].map((address) => symbolAt(machSymbols, address)),
+  [null, "main", "main", "tz.fn.Deflate.pop_min_tree", "tz.fn.Deflate.build_huffman_codes"]);
+assert.deepEqual(parseSymbols("0000000000001040 T _start\n0000000000001130 t tz.fn.Main.run\n0000000000001200 W tsuzuri_alloc\n"
+  + "                 w __gmon_start__\n0000000000004000 D table\n", "linux"),
+  [{ address: 0x1040, name: "_start" }, { address: 0x1130, name: "tz.fn.Main.run" }, { address: 0x1200, name: "tsuzuri_alloc" }]);
+assert.equal(symbolAt([], 0x1040), null);
+
+// PX10: a report of `sample` with two threads. The share of a function is its samples over the samples of every thread.
+const sampleReport = "Analysis of sampling program (pid 1) every 1 millisecond\n\nCall graph:\n    1500 Thread_1   DispatchQueue_1: com.apple.main-thread  (serial)\n"
+  + "    + 1500 start  (in dyld) + 6000  [0x1]\n    500 Thread_2\n    + 500 thread_start  (in libsystem_pthread.dylib) + 8  [0x2]\n\n"
+  + "Total number in stack (recursive counted multiple, when >=5):\n        5       start  (in dyld) + 6000  [0x1]\n\n"
+  + "Sort by top of stack, same collapsed (when >= 5):\n        tz.fn.Deflate.find_chain_match  (in program)        900\n"
+  + "        <deduplicated_symbol>  (in libsystem_malloc.dylib)        500\n        DYLD-STUB$$free  (in program)        5\n\nBinary Images:\n"
+  + "       0x100000000 -        0x100003fff +program (0) <UUID> /path/program\n";
+assert.deepEqual(parseSample(sampleReport), [{ name: "tz.fn.Deflate.find_chain_match", image: "program", share: 0.45 },
+  { name: "<deduplicated_symbol>", image: "libsystem_malloc.dylib", share: 0.25 }, { name: "DYLD-STUB$$free", image: "program", share: 0.0025 }]);
+assert.deepEqual(parseSample("Call graph:\n    3 Thread_1\n\nSort by top of stack, same collapsed (when >= 5):\n\nBinary Images:\n"), []);
+
+// PX10: a report of `perf report --stdio --no-children --sort symbol`. `[.]` is user code, `[k]` the kernel.
+assert.deepEqual(parsePerfReport("# To display the perf.data header info, please use --header/--header-only options.\n#\n# Samples: 12K of event 'instructions:u'\n"
+  + "# Event count (approx.): 9876543210\n#\n# Overhead  Symbol\n# ........  ..............................\n#\n"
+  + "    62.50%  [.] tz.fn.Deflate.find_chain_match\n    37.25%  [.] tz.fn.Deflate.compress_fast_with\n     0.25%  [k] 0xffffffff81000000\n\n"),
+  [{ name: "tz.fn.Deflate.find_chain_match", share: 0.625 }, { name: "tz.fn.Deflate.compress_fast_with", share: 0.3725 }, { name: "0xffffffff81000000", share: 0.0025 }]);
 
 assert.deepEqual(countIr("define void @f(ptr %a) {\n  call void @tz.free(ptr %a)\n  tail call void @tz.free(ptr %a)\n  store { ptr, i64 } zeroinitializer, ptr %b\n  call void @tz.free.other(ptr %a)\n}\n"),
   { lines: 6, frees: 2, zeros: 1 });
@@ -78,6 +112,32 @@ try {
     console.log("Handoff benchmark: the free probe counts exactly");
   }
 
+  // PX10: three functions that allocate `argv[1]`, `argv[2]` and `argv[3]` times: 24 bytes, 3 * 8 zeroed bytes, and a block
+  // that grows to 64 bytes. The counts of two runs differ by exactly that, each under the function that holds the call.
+  const allocProbe = buildAllocProbe(temporary);
+  if (allocProbe) {
+    const source = join(temporary, "allocations.c"), program = join(temporary, "allocations");
+    writeFileSync(source, "#include <stdlib.h>\nstatic void *volatile kept;\n"
+      + "__attribute__((noinline)) static void grow(int count) { for (int i = count; i > 0; --i) kept = malloc(24); }\n"
+      + "__attribute__((noinline)) static void zeroed(int count) { for (int i = count; i > 0; --i) kept = calloc(3, 8); }\n"
+      + "__attribute__((noinline)) static void resized(int count) { void *volatile block = malloc(16); for (int i = count; i > 0; --i) block = realloc(block, 64); }\n"
+      + "int main(int argc, char **argv) {\n    (void)argc;\n    grow(atoi(argv[1]));\n    zeroed(atoi(argv[2]));\n    resized(atoi(argv[3]));\n}\n");
+    runChecked(process.env.TSUZURI_CLANG ?? "clang", ["-std=c11", source, "-o", program]);
+    const symbols = parseSymbols(runChecked("nm", ["-n", program]), platform());
+    const byFunction = (args) => {
+      const totals = { grow: [0, 0], zeroed: [0, 0], resized: [0, 0] };
+      for (const [site, { calls, bytes }] of countAllocations(allocProbe, program, args).sites) {
+        const total = totals[symbolAt(symbols, site)];
+        if (total) [total[0], total[1]] = [total[0] + calls, total[1] + bytes];
+      }
+      return totals;
+    };
+    // `resized` allocates its first block in both runs.
+    assert.deepEqual(byFunction(["0", "0", "0"]), { grow: [0, 0], zeroed: [0, 0], resized: [1, 16] });
+    assert.deepEqual(byFunction(["1000", "30", "7"]), { grow: [1000, 24000], zeroed: [30, 720], resized: [8, 16 + 7 * 64] });
+    console.log("Handoff benchmark: the allocation probe counts each calling function exactly");
+  }
+
   const metrics = join(temporary, "records"), runner = join(root, "benchmarks/run-handoff.mjs");
   const args = [runner, compiler, "--suite", "handoff", "--samples", "1", "--metrics", metrics];
   const output = runChecked(process.execPath, args);
@@ -103,9 +163,42 @@ try {
   } finally {
     console.log = log;
   }
-  assert.deepEqual(unmeasured, { handoff: [], algorithm: [], ir: [] });
+  assert.deepEqual(unmeasured, { handoff: [], algorithm: [], ir: [], profile: [] });
   assert.match(lines.join("\n"), /`fp` \| 測れない \| 測れない \|[^]*実行命令数: 測れない/);
   assert.ok(!existsSync(join(temporary, "unmeasured")));
+
+  // PX10: a host without a probe and without a profiler builds nothing and says so for each suite.
+  const profileOn = (host) => {
+    lines.length = 0;
+    console.log = (line) => lines.push(line);
+    try {
+      return runHandoff(parseArguments([compiler, "--profile"]), host);
+    } finally {
+      console.log = log;
+    }
+  };
+  const unprofiled = profileOn({ system: "win32" });
+  assert.deepEqual(unprofiled.profile, ["deflate", "regex", "dijkstra"].map((suite) =>
+    ({ suite, implementation: "tsuzuri_fp", lto: "default", allocations: null, unit: null, reason: "no profiler on win32", functions: [] })));
+  assert.match(lines.join("\n"), /`deflate` `tsuzuri_fp` \| 測れない \| 測れない \| 測れない \| 測れない \|[^]*`dijkstra` の関数別の内訳: 測れない（no profiler on win32）/);
+
+  // PX10: this host. With a probe, every suite names the functions of the program that allocate in every sample, most
+  // calls first. The profiler gives the share of each function, or the reason it failed.
+  const profiled = profileOn({});
+  assert.deepEqual(profiled.profile.map((row) => [row.suite, row.implementation, row.lto]), ["deflate", "regex", "dijkstra"].map((suite) => [suite, "tsuzuri_fp", "default"]));
+  for (const row of profiled.profile) {
+    if (allocProbe) {
+      // The symbol table names it: a call from outside the program's code would have no function.
+      assert.equal(typeof row.allocations[0].function, "string", `${row.suite}: the function with the most allocations`);
+      assert.ok(row.allocations.every((site, index, all) => site.sites >= 1 && site.calls >= 1 && site.bytes >= 0 && (index === 0 || all[index - 1].calls >= site.calls)), `${row.suite}: allocations`);
+      assert.match(lines[0], new RegExp(`\\| \`${row.suite}\` \`tsuzuri_fp\` \\| 合計（${row.allocations.length} 関数） \\|`));
+    } else assert.equal(row.allocations, null);
+    if (row.reason === null) {
+      const shares = row.functions.map((entry) => entry.share);
+      assert.ok(shares.length > 0 && shares.every((share) => share > 0 && share <= 1), `${row.suite}: shares ${shares.join(" ")}`);
+    } else assert.deepEqual([row.functions, lines.some((line) => line.includes(`\`${row.suite}\` の関数別の内訳: 測れない（${row.reason}）`))], [[], true]);
+  }
+  console.log("Handoff benchmark: the profile names the allocating functions of the three suites");
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

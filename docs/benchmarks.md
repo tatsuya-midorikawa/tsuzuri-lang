@@ -716,6 +716,89 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 
 「起票時の値」は、同じコンパイラを 2026-12-17 に作業用のスクリプトで 1 回測った値です（負荷平均 30〜60）。`free(NULL)` の回数と IR の個数は、起票時の値と一致しました。Wave 6 の後（after）の値と、前後の比較は、「ビルド時間の計測条件」の節にある Wave 6 の記録に載せています。
 
+### 関数型実装の確保箇所と関数別の内訳（PX10）
+
+`benchmarks/run-handoff.mjs --profile` は、`benchmarks/algorithm` の 3 スイート（`deflate`・`regex`・`dijkstra`）の関数型実装 `tsuzuri_fp` について、ヒープを確保する関数と、実行時間を使う関数を集計します。`--profile` を指定すると、`handoff` と `algorithm` の計測は実行されず、記録（`--metrics`）も書かれません。ビルドには `--lto` の最初の構成（既定は自動 ThinLTO）を使います。
+
+- **確保箇所**: `--allocator system` でビルドした実行ファイルに `benchmarks/handoff/alloc_probe.c` を読み込ませて、C ライブラリの `malloc`・`calloc`・`realloc` の呼び出しを、戻り先のアドレスごとに数えます。`bench` の 10 サンプルの実行と 30 サンプルの実行の差を 20 で割り、`nm -n` のシンボル表でアドレスを関数にまとめます。1 サンプルあたり 1 回未満の呼び出し箇所は数えません（`bench` は計測した時間を整形して出力し、その確保の回数は時間の桁数によって実行ごとに変わるためです）。`realloc` は、新しいサイズの確保 1 回として数えます。プログラムのコードの外（C ライブラリ、動的リンカ）からの呼び出しは、1 行にまとめます。
+- **関数別の内訳**: 既定のアロケータでビルドした実行ファイルの `bench` を、ホストのプロファイラで調べます。macOS は `sample` で、起動の 0.5 秒後から 2 秒間、1 ms ごとにスタックを読み、スタックの先頭にあった関数の割合を求めます（`sample` は、標本が 5 個以上の関数だけを報告します）。Linux は `perf record -e instructions:u` で 30 サンプルの実行を記録し、`perf report` のユーザーモードの命令数の割合を使います。
+
+| ホスト | 確保箇所 | 関数別の内訳 |
+| --- | --- | --- |
+| macOS | `DYLD_INSERT_LIBRARIES` でプローブを読み込む | `sample`（スタックの標本の割合） |
+| Linux（glibc） | `LD_PRELOAD` でプローブを読み込む | `perf record`・`perf report`（命令数の割合）。`perf` を使えないときは「測れない」と表示する |
+| Windows | 測れない | 測れない |
+
+測れない項目があっても、ランナーは理由を表示して、終了コード 0 で終わります。
+
+```sh
+node benchmarks/run-handoff.mjs target/release/tsuzuri --profile              # 既定のビルド（自動 ThinLTO）
+node benchmarks/run-handoff.mjs target/release/tsuzuri --profile --lto full   # --lto full のビルド
+```
+
+`--allocator system` のビルドは、プログラムが要求した確保をすべて C ライブラリへ渡します。既定のアロケータは、小さいブロックをランタイムのプールから渡すので、C ライブラリに届く確保はこれより少なくなります（`deflate` の `tsuzuri_fp` では、1 サンプルあたり約 177 回・4.66 MB）。確保箇所の表は、プログラムが要求した確保の内訳として読みます。
+
+次の表は、`PW33-after` の記録と同じコンパイラの結果です。
+
+- **計測日**: `2026-12-31`（Apple M3 / 8 cores / macOS 27.2.1、`cpu_mode: generic`）
+- **コンパイラ**: `tsuzuri 2026.12.30+stable.2`（`main` の `bc6d547fc664` からビルドした release ビルド、SHA-256 `fb3289410c80d9d37b14b814a3cb9fe3a7cbbde028af2bcafd0706ad629e0971`）
+- **ビルド**: `-O3 --cpu generic --no-kg`（自動 ThinLTO）。`tsuzuri toolchain info` は `distribution: none`、`TSUZURI_CLANG: /usr/bin/clang (Apple clang version 21.0.0 (clang-2100.5.3.3))`
+- **ハーネス**: PX10 のランナー（`--profile`）
+- **計測前後の負荷（`uptime`）**: 開始前 `64.85 47.29 45.22` → 終了後 `54.74 46.56 45.03`（同じ計測機で、ほかの作業ツリーのビルドとテストが動いていました）
+- **試行**: 確保回数と確保バイト数は、4 回の実行で同じ値でした。スタックの割合は実行ごとに数ポイント変わり、下の表は 4 回目の値です
+- **生データ保存先**: `target/perf/PW33-after/profile.log`
+
+| スイート・実装 | 確保する関数 | 確保の呼び出し箇所 | 1 サンプルあたりの確保回数 | 1 サンプルあたりの確保バイト数 |
+| --- | --- | ---: | ---: | ---: |
+| `deflate` `tsuzuri_fp` | `tz.fn.Deflate.pop_min_tree` | 4 | 30,884 | 1,565,640 |
+| `deflate` `tsuzuri_fp` | `tz.fn.Deflate.build_huffman_codes` | 8 | 21,154 | 1,447,448 |
+| `deflate` `tsuzuri_fp` | `tz.fn.Deflate.build_decode_table` | 4 | 104 | 1,147,520 |
+| `deflate` `tsuzuri_fp` | `tz.fn.Deflate.emit_block` | 3 | 96 | 174,081 |
+| `deflate` `tsuzuri_fp` | `tz.fn.Deflate.decompress_blocks` | 2 | 18 | 2,999 |
+| `deflate` `tsuzuri_fp` | `tz.fn.Deflate.compress_default_with` | 1 | 1 | 1,048,992 |
+| `deflate` `tsuzuri_fp` | `tz.fn.Deflate.compress_fast_with` | 1 | 1 | 1,048,992 |
+| `deflate` `tsuzuri_fp` | `tz.fn.Main.main` | 1 | 1 | 1,048,576 |
+| `deflate` `tsuzuri_fp` | 合計（8 関数） | 24 | 52,259 | 7,484,248 |
+| `regex` `tsuzuri_fp` | `tz.fn.RegexEngine.dfa_compile_step_on` | 4 | 454 | 165,276 |
+| `regex` `tsuzuri_fp` | `tz.clone.val.RegexEngine.CompiledRegex` | 17 | 42 | 216,845 |
+| `regex` `tsuzuri_fp` | `tz.fn.RegexEngine.seed_rev_dfa` | 3 | 3 | 776 |
+| `regex` `tsuzuri_fp` | `tz.fn.RegexEngine.seed_fwd_dfa` | 3 | 3 | 772 |
+| `regex` `tsuzuri_fp` | `tz.apply.$lambda.h6ac6fa0e4c2af07d.1` | 1 | 2 | 640 |
+| `regex` `tsuzuri_fp` | `tz.apply.$lambda.h4c91d8e652cef9f0.1` | 1 | 1 | 320 |
+| `regex` `tsuzuri_fp` | 合計（6 関数） | 29 | 505 | 384,629 |
+| `dijkstra` `tsuzuri_fp` | `tz.fn.Dijkstra.run_bidir_indices_with` | 8 | 821 | 66,956 |
+| `dijkstra` `tsuzuri_fp` | `tz.fn.Dijkstra.run_sssp_indices_with` | 2 | 86 | 6,584 |
+| `dijkstra` `tsuzuri_fp` | `tz.fn.Dijkstra.build_graph` | 11 | 11 | 1,820,096 |
+| `dijkstra` `tsuzuri_fp` | `tz.fn.HashMap.empty_slots` | 1 | 1 | 524,288 |
+| `dijkstra` `tsuzuri_fp` | 合計（4 関数） | 22 | 919 | 2,417,924 |
+
+| スイート・実装 | スタックの先頭の関数 | 割合 |
+| --- | --- | ---: |
+| `deflate` `tsuzuri_fp` | `tz.fn.Deflate.compress_fast_with` | 53.9% |
+| `deflate` `tsuzuri_fp` | `tz.fn.Deflate.emit_block` | 31.2% |
+| `deflate` `tsuzuri_fp` | `tz.fn.Deflate.build_huffman_codes` | 5.8% |
+| `deflate` `tsuzuri_fp` | `tz.fn.Deflate.pop_min_tree` | 5.2% |
+| `deflate` `tsuzuri_fp` | `tz.drop.rec.Deflate.HuffTree` | 1.1% |
+| `deflate` `tsuzuri_fp` | `tz.rt.tsuzuri_small_free` | 1.0% |
+| `deflate` `tsuzuri_fp` | `tz.drop.rec.Deflate.HuffList` | 0.6% |
+| `deflate` `tsuzuri_fp` | `tz.fn.Deflate.collect_bl_counts` | 0.6% |
+| `regex` `tsuzuri_fp` | `tz.specialized.h3edc62e92b4f9443` | 40.2% |
+| `regex` `tsuzuri_fp` | `tz.specialized.hbdaad1b1c8d46c7b` | 38.8% |
+| `regex` `tsuzuri_fp` | `_platform_memcmp` | 8.5% |
+| `regex` `tsuzuri_fp` | `tz.fn.RegexEngine.check_cand_bits` | 8.0% |
+| `regex` `tsuzuri_fp` | `tz.fn.RegexEngine.find_at` | 2.3% |
+| `regex` `tsuzuri_fp` | `DYLD-STUB$memcmp` | 1.3% |
+| `regex` `tsuzuri_fp` | `tz.fn.RegexEngine.scan_stats_with` | 0.4% |
+| `dijkstra` `tsuzuri_fp` | `tz.fn.Dijkstra.build_graph` | 49.5% |
+| `dijkstra` `tsuzuri_fp` | `tz.fn.HashMap.probe_parts.$mono.h69fcf015163ff62b` | 16.7% |
+| `dijkstra` `tsuzuri_fp` | `tz.fn.Dijkstra.intern_node` | 14.6% |
+| `dijkstra` `tsuzuri_fp` | `tz.fn.Dijkstra.parse_dist100` | 10.0% |
+| `dijkstra` `tsuzuri_fp` | `tz.fn.$builtin.Bytes.find_from` | 4.2% |
+| `dijkstra` `tsuzuri_fp` | `tz.builtin.Bytes.find` | 2.5% |
+| `dijkstra` `tsuzuri_fp` | `tz.rt.tsuzuri_small_free` | 2.1% |
+
+`deflate` の確保回数の 99.6% は、`pop_min_tree` と `build_huffman_codes` にあります。この 2 つの関数がスタックの先頭にある割合は、合わせて 11.0% です。`regex` の確保する関数は、スタックの先頭の表に現れません。`dijkstra` は、確保バイト数の 75% を占める `build_graph` が、スタックの先頭の 49.5% も占めます。
+
 ### 書き方の対のベンチマーク（PX08・PX09）
 
 `benchmarks/run-styles.mjs` は、同じ計算を命令型と関数型で書いたときの差を測るランナーです。Tsuzuri だけを測ります。`benchmarks/styles` の 19 プログラムに 74 グループがあり、各グループは命令型の基準 1 つと関数型の書き方（ランナーの表では「変種」。合計 181）で構成されます。プログラムは引数 `MODE N REPS` を取り、`MODE` が選んだ書き方で `N` 要素の計算を `REPS` 回繰り返して、チェックサムを出力します。関数型の書き方のチェックサムが基準と一致しないとき、ランナーはエラーで終了します。スタックオーバーフローなどで完走しない書き方は、エラーにならず、結果として記録されます。
@@ -725,8 +808,9 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | 命令/要素 | 実行命令数（PX07 の節の表の方法）から、入力を作るだけのモードの命令数を引き、走査した要素数で割った値。`--samples` 回（既定は 9）の中央値 |
 | 比 | 同じビルド条件の基準に対する命令数の比。基準の命令数が、入力を作るモードの命令数の幅以下のときは「ノイズ以下」と表示する |
 | 最大 RSS | `/usr/bin/time` が報告する最大 RSS の中央値 |
-| 解放/反復 | `-O3 --allocator system` の実行ファイルが C ライブラリの `free` を null 以外のポインタで呼んだ回数（`benchmarks/handoff/free_probe.c`）から、入力を作るモードの回数を引き、反復の回数で割った値 |
+| 解放/反復 | `-O3 --allocator system` の実行ファイルが C ライブラリの `free` を null 以外のポインタで呼んだ回数（`benchmarks/handoff/free_probe.c`）から、入力を作るモードの回数を引き、反復の回数で割った値。Windows は数え方が違う（「ホストごとに測れる指標」） |
 | 時間（`--time`） | 下の「実行時間の測り方」で求めた ns/要素と、基準に対する比 |
+| ベクトルのループ（`--check-simd`） | 下の「融合したループのベクトル命令の検査」で数えた、関数のループの数と、ベクトル命令で計算するループの数 |
 
 ビルド条件は 6 つあります。どの条件も、`build --cpu generic --no-kg` に下の表のオプションを足してビルドします。
 
@@ -766,6 +850,91 @@ node benchmarks/run-styles.mjs target/release/tsuzuri --only max,fuse-pick --opt
 ```
 
 `--metrics` は、`O3` と `O0` の記録を `styles.jsonl` に、`--profiles` の条件の記録を `styles-<条件>.jsonl` に、要約を `styles-summary.json` に書きます。記録の `workload` はグループ名、`variant` は書き方の名前です。2N の記録は、`workload` が `<グループ>-x2` になります。`instructions` と `peak_rss` の `size` は走査した要素数、`wall_time` の `size` は要素数 N で、`wall_time` の標本は反復 1 回あたりの ms です。`--samples` が 9 未満の実行は、`--quick` を除いて、記録を書けません（要約は `--json` で書けます）。
+
+#### ホストごとに測れる指標（PX10）
+
+要約（`--json`）と記録（`--metrics`）の形式は、どのホストでも同じです。ホストが測れない指標は、要約では `null`、表では「測れない」または `-` になります。測れない指標があっても、ランナーは残りの指標を出力して、終了コード 0 で終わります。
+
+| ホスト | 命令/要素・比 | 最大 RSS | 解放/反復（要約の `frees`） | 時間（`--time`） | `--check-simd` |
+| --- | --- | --- | --- | --- | --- |
+| macOS | `/usr/bin/time -l` | `/usr/bin/time -l` | `free_probe.c` を読み込む（`measured`） | 測る | 検査する |
+| Linux | `perf stat`。使えないときは `null` | GNU `time -v`。ないときは `null` | `free_probe.c` を読み込む（`measured`） | 測る | 検査する |
+| Windows | `null` | `null` | 計数アロケータの解放回数（`counting`） | 測る | 検査する |
+
+Windows では、共有ライブラリを実行ファイルへ読み込ませて `free` を数える方法が使えません。代わりに、`--allocator counting` でビルドした実行ファイルへ `benchmarks/handoff/alloc_stats.c` をリンクし、計数アロケータが数えた解放回数（`tsuzuri_alloc_stats`）を終了時に出力させます。`measured` はシステムのアロケータのビルドの値、`counting` は計数アロケータのビルドの値なので、2 つの値は直接比べません。macOS で両方を測ると、`--quick` の実行で、70 グループの基準と書き方 244 個のうち 8 個の値が違い、どれも `counting` のほうが大きい値でした（例: `callback/read-callback` は `measured` が 0、`counting` が 1 反復あたり 1,000）。システムのアロケータのビルドでは LLVM が `malloc` と `free` の組を取り除けることが原因と考えられますが、IR では確認していません。
+
+#### 融合したループのベクトル命令の検査（`--check-simd`、PX10）
+
+`--check-simd` は、融合したパイプラインのループがベクトル命令になるかを、命令セットごとに検査します。対象は、整数の配列を 1 回走査する 10 グループ（`reduce`・`dot`・`build`・`count`・`max`・`fuse-for`・`fuse-len`・`fuse-three`・`fuse-init`・`fuse-build`）の基準と、関数型の書き方 26 個です。`benchmarks/styles/cases.mjs` の `kernel` に、書き方ごとのループを持つ関数の名前があります。`--opt` には `O3` が必要です。
+
+1. プログラムを `build -O3 --cpu generic --no-kg --allocator small --emit llvm` で LLVM IR にする。
+2. その IR を、下の表のオプションごとに `clang -O3 -S` でアセンブリにする。`-mllvm -force-attribute=tz.fn.Main.<関数>:noinline` を付けて、検査する関数が呼び出し元へインライン展開されないようにする。
+3. `benchmarks/assembly.mjs` の `functionLines` で関数の本体を取り出し、`vectorLoops` でループを数える。ループは、ラベルから、そのラベルへ戻る最後の分岐までの範囲とする（WebAssembly は `loop` から `end_loop` まで）。ベクトルレジスタの複数のレーンで演算する命令が 1 つ以上あるループを「ベクトルのループ」と数える。ベクトルレジスタの移動・ロード・ストア・定数の設定と、スカラの値のために使われるベクトル命令（AArch64 の `cnt.8b`・`uaddlv.8b` によるビット数の計算、x86 の同じレジスタ同士の `pxor` と `xorps`・`andps` など）は数えない。
+4. 基準に「ベクトルのループ」があり、関数型の書き方に 1 つもない命令セットを、その書き方の「スカラ落ち」として記録する。
+
+| 命令セット | `clang` のオプション |
+| --- | --- |
+| `neon` | `--target=arm64-apple-macos14` |
+| `sse2` | `--target=x86_64-unknown-linux-gnu` |
+| `avx2` | `--target=x86_64-unknown-linux-gnu -mavx2` |
+| `simd128` | `--target=wasm64 -msimd128` |
+
+要約の各書き方の `simd` は、命令セットごとの `loops`（ループの数）と `vector_loops`（ベクトルのループの数）です。`simd_fallback` は「スカラ落ち」の命令セットの配列です。`TSUZURI_CLANG` の Clang がターゲットのバックエンドを持たないときは、その命令セットの値が `status`（Clang のエラーの 1 行目）になり、ランナーは終了コード 0 で終わります。
+
+検査には次の制約があります。
+
+- 検査するのは実行ファイルの逆アセンブルではなく、同じ IR から作ったアセンブリです。実行ファイルでは、検査する関数が呼び出し元へインライン展開されて、呼び出し元のループと区別できないためです。`simd128` は、64 ビットのホスト用の IR を `wasm64` 向けにコンパイルします（`benchmarks/styles` のプログラムは `Env.args` を使うので、`--target wasm32 --emit llvm` ではビルドできません）。
+- 「スカラ落ち」は、基準が「ベクトルのループ」を持つ命令セットだけで判定します。基準がベクトル化されない組み合わせ（下の表の `reduce` の全命令セット、`max` の `neon`・`sse2` など）では、変更の前後の要約の `vector_loops` を比べます。
+- 検査するのはベクトル命令の有無で、速度ではありません。速度は、命令/要素と `--time` で比べます。
+
+```sh
+node benchmarks/run-styles.mjs target/release/tsuzuri --quick --no-frees --opt O3 --check-simd --only reduce,dot,build,count,max,fuse-for,fuse-len,fuse-three,fuse-init,fuse-build --json target/perf/<run_id>/simd.json
+```
+
+次の表は、`main` の `bc6d547fc664` のコンパイラ（下の `PW33-after` の記録と同じコンパイラ、同じ Apple clang 21.0.0）の結果で、「ベクトルのループの数/ループの数」を示します。結果は入力の要素数に依存しません。Clang が違うと、ループの数とベクトル化の結果が変わります。Homebrew の clang 21.1.8 で同じ検査をすると、「スカラ落ち」の列は全行で同じになり、4 行（`build/map-mapi`・`fuse-three/three-maps`・`fuse-init/imp`・`fuse-init/new-sum`）の数が変わりました。生データは `target/perf/PW33-after/simd.json` にあります。
+
+| グループ | 書き方 | `neon` | `sse2` | `avx2` | `simd128` | スカラ落ち |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| reduce | `imp-for` | 0/1 | 0/1 | 0/1 | 0/1 | 基準 |
+| reduce | `pipeline-fold` | 0/2 | 0/1 | 2/3 | 1/2 | なし |
+| reduce | `pipeline-sum` | 0/2 | 0/1 | 2/3 | 1/2 | なし |
+| reduce | `let-callbacks` | 0/2 | 0/1 | 2/3 | 1/2 | なし |
+| reduce | `compose` | 0/2 | 0/1 | 2/3 | 1/2 | なし |
+| reduce | `iter-chain` | 0/3 | 0/2 | 3/4 | 1/2 | なし |
+| reduce | `iter-slice-chain` | 0/2 | 0/1 | 2/3 | 1/2 | なし |
+| dot | `imp-dot` | 0/3 | 1/2 | 1/2 | 1/2 | 基準 |
+| dot | `fold2` | 0/2 | 1/3 | 2/4 | 1/2 | なし |
+| dot | `map2-sum` | 0/2 | 1/3 | 2/4 | 1/2 | なし |
+| dot | `zip-fold` | 0/2 | 1/3 | 2/4 | 1/2 | なし |
+| build | `imp-build` | 0/2 | 1/2 | 2/3 | 1/2 | 基準 |
+| build | `mapi` | 0/2 | 2/4 | 2/5 | 1/3 | なし |
+| build | `init` | 0/2 | 2/4 | 2/5 | 1/3 | なし |
+| build | `map-mapi` | 0/6 | 2/6 | 2/5 | 1/2 | なし |
+| count | `imp-count` | 1/2 | 0/1 | 2/4 | 1/2 | 基準 |
+| count | `map-count` | 1/2 | 0/1 | 2/4 | 1/2 | なし |
+| max | `imp-max` | 0/2 | 0/4 | 2/3 | 1/2 | 基準 |
+| max | `map-max` | 0/1 | 0/2 | 0/2 | 0/1 | `avx2`・`simd128` |
+| max | `map-fold-max` | 0/2 | 0/4 | 2/3 | 1/2 | なし |
+| fuse-for | `imp` | 0/2 | 1/3 | 2/4 | 1/2 | 基準 |
+| fuse-for | `for-call` | 2/4 | 3/6 | 4/8 | 2/5 | なし |
+| fuse-for | `acc-first` | 2/4 | 3/6 | 4/8 | 2/5 | なし |
+| fuse-for | `let-first` | 0/2 | 1/3 | 2/4 | 1/2 | なし |
+| fuse-len | `imp` | 1/2 | 1/3 | 2/4 | 1/2 | 基準 |
+| fuse-len | `filter-len` | 0/2 | 0/2 | 0/2 | 0/1 | `neon`・`sse2`・`avx2`・`simd128` |
+| fuse-len | `count` | 1/2 | 1/3 | 2/4 | 1/2 | なし |
+| fuse-len | `iter-count` | 0/1 | 0/1 | 0/1 | 0/1 | `neon`・`sse2`・`avx2`・`simd128` |
+| fuse-three | `imp` | 0/2 | 1/2 | 2/3 | 1/2 | 基準 |
+| fuse-three | `three-maps` | 3/9 | 4/11 | 5/11 | 2/5 | なし |
+| fuse-init | `imp` | 1/2 | 1/2 | 2/3 | 1/2 | 基準 |
+| fuse-init | `init-sum` | 2/5 | 3/5 | 4/7 | 2/4 | なし |
+| fuse-init | `new-sum` | 1/2 | 1/2 | 2/3 | 1/2 | なし |
+| fuse-build | `imp` | 0/2 | 1/2 | 2/3 | 1/2 | 基準 |
+| fuse-build | `iter-to-array` | 0/3 | 0/1 | 0/1 | 0/1 | `sse2`・`avx2`・`simd128` |
+| fuse-build | `map` | 0/3 | 2/4 | 2/5 | 1/3 | なし |
+
+- `max/map-max`（`Array.map |> Array.max`）は、融合して 1 つのループになりますが、`avx2` と `simd128` でベクトル化されません。同じ計算を `Array.fold` で書いた `max/map-fold-max` と、命令型の基準は、ベクトル化されます。
+- `fuse-len/filter-len`（`Array.filter |> Array.len`）、`fuse-len/iter-count`、`fuse-build/iter-to-array`（`Iter.map |> Iter.to_array`）は、基準がベクトル化される命令セットのすべてで、スカラのループになります。
+- `neon` では、`x * 3 + 1` の総和や写像を行う基準（`fuse-for`・`fuse-build`・`reduce` など）が「ベクトルのループ」になりません。`fuse-for` の基準のアセンブリは、ベクトルレジスタを使わず、4 要素分のスカラ命令を並べたループです。この組み合わせは「スカラ落ち」の判定の対象になりません。
 
 #### 1% 未満の改善の採否基準（PX09）
 
