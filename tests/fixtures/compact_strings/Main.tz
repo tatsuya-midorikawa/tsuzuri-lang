@@ -199,6 +199,20 @@ fn probe_units a b =
     let chars = String.chars (ref text)
     sum + equal * 3 + well * 5 + digest (ref repaired) * 7 + encoded * 11 + count * 13 + chars.length * 17
 
+// PS04: the characters of a string read by position (one element, a prefix, the reverse) and by a loop that leaves
+// early. At -O3 no array of characters is made, and the values are those of -O0 in both string forms.
+export def probe_chars :: own i64 -> own i64 -> i64
+fn probe_chars a b =
+    let text = variant a 0 + variant b 1
+    let count = text.length
+    let folded = String.chars (ref text) |> Array.fold (\acc c -> (acc * 31 + ((Char.to_u16 c) as i64)) % 1000000007) 7
+    let found = if String.chars (ref text) |> Array.exists (\c -> c == 'a') then 1 else 0
+    let last = if count == 0 then 0 else (Char.to_u16 (Array.last (String.chars (ref text)))) as i64
+    let middle = if count == 0 then 0 else (Char.to_u16 (String.chars (ref text))[count / 2]) as i64
+    let head = String.chars (ref text) |> Array.truncate 3 |> Array.fold (\acc c -> acc * 131 + ((Char.to_u16 c) as i64)) 0
+    let reversed = String.chars (ref text) |> Array.rev |> Array.fold (\acc c -> (acc * 31 + ((Char.to_u16 c) as i64)) % 1000000007) 7
+    folded + found * 3 + last * 5 + middle * 7 + head * 11 + reversed * 13
+
 def unit_value :: ref i16u -> i64
 fn unit_value unit = (deref unit) as i64
 

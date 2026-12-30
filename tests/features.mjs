@@ -5906,11 +5906,55 @@ const suites = {
       ["seek", [1000000n, 5n], 1n],
       ["widen_len", [0n], 0n],
       ["struct_eq_before_exit", [1n], 1n],
+      // PS04: the elements are 2, 2, 3, 5, 10, and the sixth one divides by zero.
+      ["pick_checked", [5n, 3n], 5n],
+      ["find_checked", [5n, 3n], 1n],
+      ["find_checked", [5n, 7n], 0n],
+      ["count_checked", [5n, 5n], 3n],
+      ["count_checked", [5n, 7n], 5n],
+      ["slice_checked", [5n, 3n], 2n],
+      ["slice_checked", [5n, 1n], 0n],
+      // PS04: the same elements through `Array.map`, read by std functions.
+      ["std_take", [5n, 3n], 7n],
+      ["std_take", [5n, 0n], 0n],
+      ["std_take", [5n, 5n], 22n],
+      ["std_exists", [5n, 3n], 1n],
+      ["std_exists", [5n, 7n], 0n],
+      ["std_find", [5n, 3n], 3n],
+      ["std_get", [5n, 3n], 5n],
+      ["std_get", [5n, 4n], 10n],
+      ["std_last", [3n], 10n],
     ],
     traps: [
       ["first_empty", [4n], "allocation size overflow"],
       ["div_before_row", [3n], "integer division by zero"],
       ["struct_eq_before_exit", [3n], "integer division by zero"],
+      // PS04: a read by position computes one element, and a loop that leaves early skips the rest.
+      // The trap of an element that is not read stays, at the element, before the trap of the read.
+      ["pick_checked", [5n, 5n], "index out of bounds", "103:5"],
+      ["pick_checked", [5n, -1n], "index out of bounds", "103:5"],
+      ["pick_checked", [6n, 0n], "integer division by zero", "102:33"],
+      ["pick_checked", [6n, 9n], "integer division by zero", "102:33"],
+      ["find_checked", [6n, 2n], "integer division by zero", "106:33"],
+      ["count_checked", [6n, 3n], "integer division by zero", "112:33"],
+      ["slice_checked", [5n, 6n], "index out of bounds", "121:22"],
+      ["slice_checked", [5n, 0n], "index out of bounds", "121:22"],
+      ["slice_checked", [6n, 3n], "integer division by zero", "120:33"],
+      // PS04: a pipeline of std functions over the same elements. Where the first element decides the result,
+      // the division of the sixth one still traps, and it traps before a count or an index out of range does.
+      ["std_take", [6n, 1n], "integer division by zero"],
+      ["std_take", [6n, 9n], "integer division by zero"],
+      ["std_take", [5n, 6n], "assertion failed"],
+      ["std_take", [5n, -1n], "assertion failed"],
+      ["std_exists", [6n, 2n], "integer division by zero"],
+      ["std_exists", [6n, 7n], "integer division by zero"],
+      ["std_find", [6n, 2n], "integer division by zero"],
+      ["std_find", [5n, 7n], "assertion failed"],
+      ["std_get", [6n, 0n], "integer division by zero"],
+      ["std_get", [6n, 9n], "integer division by zero"],
+      ["std_get", [5n, 5n], "index out of bounds"],
+      ["std_get", [5n, -1n], "index out of bounds"],
+      ["std_last", [0n], "assertion failed"],
     ],
     wasmTraps: [
       ["seek", [2500000n, 5n], "allocation failed"],
@@ -5920,6 +5964,17 @@ const suites = {
       ["chained", [2500000n], "integer division by zero", "48:37"],
       ["widen_ref", [2500000n], "integer division by zero", "63:50"],
     ],
+    // PS04: std functions are expanded, and a pipeline of them fuses, in a build without `--trap-info`: the native
+    // program and the WebAssembly module at `-O3` that run the cases and the traps above. `ir` is the IR of each of
+    // them, so the inputs that trap run the fused loops. The build with `--trap-info` that reports the kinds may
+    // keep the calls of the std functions.
+    inspect(ir) {
+      for (const name of ["mapped_take", "mapped_exists", "mapped_find", "mapped_get", "mapped_last"]) {
+        const start = ir.indexOf(`@tz.fn.Main.${name}(`);
+        assert.ok(start >= 0, `fusion_traps: ${name} is missing`);
+        assert.doesNotMatch(ir.slice(start).split("\n}\n")[0], /@tz\.(alloc|free|specialized|fn\.Array)\b/, `fusion_traps: ${name} must fuse`);
+      }
+    },
   },
   fusion_order: {
     cases: [
@@ -6573,6 +6628,12 @@ int main(int argc, char **argv) {
             assert.equal(`${result.trap.line}:${result.trap.column}`, location, `${name} O${optimization}: ${trap}(${args}) trapped at the wrong location`);
           }
         }
+      }
+      if (name === "fusion_traps" && optimization === "3") {
+        // The IR that the options of the module above emit: its pipelines of std functions are fused too.
+        const fused = join(temporary, "fusion_traps-O3.ll");
+        cli(["build", fixture, "--target", wasmTarget, ...wasmOptions, "-O3", "--emit", "llvm", "-o", fused]);
+        suite.inspect(readFileSync(fused, "utf8"));
       }
       if (name === "fusion_traps" && wasmTarget === "wasm32") {
         // Under a smaller --wasm-max-memory, WasmHeapFits<ubyte>(10000000) must stay trapping so

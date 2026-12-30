@@ -39,10 +39,10 @@ export def widen :: i64 -> i64 = \n ->
     wide[n - 1]
 
 export def live :: i64 -> i64 = \n ->
-    let keep = new [ubyte] (8000000, \i -> i as ubyte)
+    let mut keep = new [ubyte] (8000000, \i -> i as ubyte)
     let small = new [i32] (n, \i -> (10 / (5 - i)) as i32)
     let wide = new [i64] (small.length, \i -> small[i] as i64 + 1)
-    wide[n - 1] + (keep[n % 100] as i64)
+    { keep[0] = 0 as ubyte; wide[n - 1] + (keep[n % 100] as i64) }
 
 export def chained :: i64 -> i64 = \n ->
     let small = new [i32] (n, \i -> (10 / (5 - i)) as i32)
@@ -97,3 +97,64 @@ export def struct_eq_before_exit :: i64 -> i64 = \n ->
     for f in flags do
         if !f then return 1
     0
+
+export def pick_checked :: i64 -> i64 -> i64 = \n k ->
+    let t = new [i64] (n, \i -> 10 / (5 - i))
+    t[k]
+
+export def find_checked :: i64 -> i64 -> i64 = \n want ->
+    let t = new [i64] (n, \i -> 10 / (5 - i))
+    for v in t do
+        if v == want then return 1
+    0
+
+export def count_checked :: i64 -> i64 -> i64 = \n stop ->
+    let t = new [i64] (n, \i -> 10 / (5 - i))
+    let mut seen = 0
+    for v in t do
+        if v == stop then break
+        seen = seen + 1
+    seen
+
+export def slice_checked :: i64 -> i64 -> i64 = \n k ->
+    let t = new [i64] (n, \i -> 10 / (5 - i))
+    let part = deref (ref t[1 ..< k])
+    part.length
+
+@inline(never)
+def divisors :: i64 -> [i64] = \n -> new [i64] (n, \i -> 5 - i)
+
+@inline(never)
+def mapped_take :: i64 -> ref [i64] -> i64 = \k xs -> Array.map (\x -> 10 / x) xs |> Array.take k |> Array.sum
+
+@inline(never)
+def mapped_exists :: i64 -> ref [i64] -> bool = \want xs -> Array.map (\x -> 10 / x) xs |> Array.exists (\y -> y == want)
+
+@inline(never)
+def mapped_find :: i64 -> ref [i64] -> i64 = \want xs -> Array.map (\x -> 10 / x) xs |> Array.find (\y -> y == want)
+
+@inline(never)
+def mapped_get :: i64 -> ref [i64] -> i64 = \k xs -> Array.map (\x -> 10 / x) xs |> Array.get k
+
+@inline(never)
+def mapped_last :: ref [i64] -> i64 = \xs -> Array.map (\x -> x * 3 + 1) xs |> Array.last
+
+export def std_take :: i64 -> i64 -> i64 = \n k ->
+    let xs = divisors n
+    mapped_take k (ref xs)
+
+export def std_exists :: i64 -> i64 -> i64 = \n want ->
+    let xs = divisors n
+    if mapped_exists want (ref xs) then 1 else 0
+
+export def std_find :: i64 -> i64 -> i64 = \n want ->
+    let xs = divisors n
+    mapped_find want (ref xs)
+
+export def std_get :: i64 -> i64 -> i64 = \n k ->
+    let xs = divisors n
+    mapped_get k (ref xs)
+
+export def std_last :: i64 -> i64 = \n ->
+    let xs = divisors n
+    mapped_last (ref xs)

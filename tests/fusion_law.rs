@@ -371,10 +371,13 @@ test "early exit, drop, traps, and min/max edge cases" =
     | Result.Error failure -> assert (String.contains "division by zero" failure.message)
 "#;
     let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    // PS04: a producer that only traps fuses with an early-exit consumer; the residual loop
+    // keeps the trap of the elements after the exit (checked by the test above and by
+    // `ps04_views_and_residual_loops_keep_values_and_traps`).
     let trap_body = fn_body(&ir, "trap_map_exists");
     assert!(
-        trap_body.contains("@tz.fn.Array.map") || trap_body.contains("@tz.alloc("),
-        "early-exit consumer must NOT fuse over trapping producer:\n{trap_body}"
+        !trap_body.contains("@tz.fn.Array.map") && !trap_body.contains("@tz.alloc("),
+        "early-exit consumer must fuse over a trap-only producer:\n{trap_body}"
     );
     let drop_body = fn_body(&ir, "drop_intermediate");
     assert!(
@@ -398,6 +401,425 @@ test "early exit, drop, traps, and min/max edge cases" =
     );
 
     run_native_modes(source);
+}
+
+/// PS04: positional reads of a comprehension (`[k]`, `get`, `last`, `try_last`, `take`, `skip`,
+/// `sub`, `tail`, `truncate`, `rev`, the inputs of `map2` / `zip`) and early-exit consumers of a
+/// trap-only producer fuse without the intermediate array, with the values, the trap kinds and
+/// the trap order of the unfused program. The expected values are computed by hand from
+/// `v * 3 + 1` over `[1, 2, 3, 4, 5]`, which is `[4, 7, 10, 13, 16]`.
+#[test]
+fn ps04_views_and_residual_loops_keep_values_and_traps() {
+    let functions = r#"
+@inline(never)
+def pick_get :: own i64 -> ref [i64] -> i64 = \k xs -> Array.map (\v -> v * 3 + 1) xs |> Array.get k
+
+@inline(never)
+def pick_index :: own i64 -> ref [i64] -> i64 = \k xs -> (Array.map (\v -> v * 3 + 1) xs)[k]
+
+@inline(never)
+def pick_last :: ref [i64] -> i64 = \xs -> Array.map (\v -> v * 3 + 1) xs |> Array.last
+
+@inline(never)
+def pick_try_last :: ref [i64] -> i64 = \xs -> Maybe.or (0 - 1) (Array.try_last (Array.map (\v -> v * 3 + 1) xs))
+
+@inline(never)
+def pick_two :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let t = new [i64](xs.length, \i -> xs[i] * 3 + 1)
+    t[k] * 1000 + t[t.length - 1]
+
+@inline(never)
+def take_sum :: own i64 -> ref [i64] -> i64 = \k xs -> xs |> Array.map (\v -> v * 3 + 1) |> Array.take k |> Array.sum
+
+@inline(never)
+def skip_sum :: own i64 -> ref [i64] -> i64 = \k xs -> xs |> Array.map (\v -> v * 3 + 1) |> Array.skip k |> Array.sum
+
+@inline(never)
+def sub_sum :: own i64 -> own i64 -> ref [i64] -> i64 = \start count xs ->
+    Array.map (\v -> v * 3 + 1) xs |> Array.sub start count |> Array.sum
+
+@inline(never)
+def tail_sum :: ref [i64] -> i64 = \xs -> Array.map (\v -> v * 3 + 1) xs |> Array.tail |> Array.sum
+
+@inline(never)
+def truncate_sum :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let kept = Array.truncate k (Array.map (\v -> v * 3 + 1) xs)
+    kept.length * 1000 + Array.sum (ref kept)
+
+@inline(never)
+def slice_copy :: own i64 -> own i64 -> ref [i64] -> i64 = \lo hi xs ->
+    let t = new [i64](xs.length, \i -> xs[i] * 3 + 1)
+    let part = deref (ref t[lo ..< hi])
+    part.length * 1000 + Array.sum (ref part)
+
+@inline(never)
+def rev_fold :: ref [i64] -> i64 = \xs ->
+    Array.map (\v -> v * 3 + 1) xs |> Array.rev |> Array.fold (\acc v -> acc * 31 + v) 0
+
+@inline(never)
+def map2_right :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
+    Array.map2 (\a b -> a * b) xs (Array.map (\v -> v + 1) ys) |> Array.sum
+
+@inline(never)
+def map2_left :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
+    Array.map2 (\a b -> a * b) (Array.map (\v -> v + 1) xs) ys |> Array.sum
+
+@inline(never)
+def map2_both :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
+    Array.map2 (\a b -> a * b) (Array.map (\v -> v + 1) xs) (Array.map (\v -> v * 2) ys) |> Array.sum
+
+@inline(never)
+def zip_right :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
+    Array.zip xs (Array.map (\v -> v + 1) ys) |> Array.fold (\acc p -> { let (a, b) = p; acc + a * b }) 0
+
+@inline(never)
+def chars_exists :: ref string -> bool = \text -> String.chars text |> Array.exists (\c -> c == 'a')
+
+@inline(never)
+def counted_prefix :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let t = new [i64](xs.length, \i -> xs[i] * 3 + 1)
+    let mut total = 0
+    for i in 0 ..< k do total = total + t[i]
+    total
+
+@inline(never)
+def repeated_read :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let t = new [i64](xs.length, \i -> xs[i] * 3 + 1)
+    let mut total = 0
+    for i in 0 ..< k do total = total + t[0]
+    total
+
+@inline(never)
+def shifted_read :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let t = new [i64](xs.length, \i -> xs[i] * 3 + 1)
+    let mut total = 0
+    for i in 0 ..< t.length - k do total = total + t[i + k]
+    total
+
+@inline(never)
+def paired_read :: ref [i64] -> i64 = \xs ->
+    let t = new [i64](xs.length, \i -> xs[i] * 3 + 1)
+    let mut total = 0
+    for i in 0 ..< t.length do
+        let offset = i &&& 1
+        total = total + t[i - offset]
+    total
+
+@inline(never)
+def held_read :: ref [i64] -> i64 = \xs ->
+    let t = new [i64](xs.length, \i -> xs[i] * 3 + 1)
+    let mut total = 0
+    let mut offset = 0
+    for i in 0 ..< t.length do
+        total = total + t[i - offset]
+        offset = offset + 1
+    total
+
+@inline(never)
+def list_take_sum :: own i64 -> ref [|i64|] -> i64 = \k xs -> List.take k xs |> List.sum
+
+@inline(never)
+def trap_exists :: ref [i64] -> bool = \xs -> Array.map (\x -> 100 / x) xs |> Array.exists (\y -> y == 100)
+
+@inline(never)
+def trap_forall :: ref [i64] -> bool = \xs -> Array.map (\x -> 100 / x) xs |> Array.forall (\y -> y != 100)
+
+@inline(never)
+def trap_find :: ref [i64] -> i64 = \xs -> Array.map (\x -> 100 / x) xs |> Array.find (\y -> y == 100)
+
+@inline(never)
+def trap_return :: ref [i64] -> i64 = \xs ->
+    let t = new [i64](xs.length, \i -> 100 / xs[i])
+    for v in t do
+        if v == 100 then return 1
+    0
+
+@inline(never)
+def trap_take :: own i64 -> ref [i64] -> i64 = \k xs -> Array.map (\x -> 100 / x) xs |> Array.take k |> Array.sum
+
+@inline(never)
+def trap_pick :: own i64 -> ref [i64] -> i64 = \k xs -> (Array.map (\x -> 100 / x) xs)[k]
+
+@inline(never)
+def trap_in_loop :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let t = new [i64](xs.length, \i -> 100 / xs[i])
+    let mut total = 0
+    for i in 0 ..< k do total = total + t[i]
+    total
+"#;
+    let values = r#"
+test "single elements of a comprehension" =
+    let xs = [1, 2, 3, 4, 5]
+    let empty: [i64] = []
+    Test.equal (ref 10i64) (ref (pick_get 2 (ref xs)))
+    Test.equal (ref 13i64) (ref (pick_index 3 (ref xs)))
+    Test.equal (ref 16i64) (ref (pick_last (ref xs)))
+    Test.equal (ref 16i64) (ref (pick_try_last (ref xs)))
+    Test.equal (ref (0i64 - 1)) (ref (pick_try_last (ref empty)))
+    Test.equal (ref 7016i64) (ref (pick_two 1 (ref xs)))
+
+test "ranges of a comprehension" =
+    let xs = [1, 2, 3, 4, 5]
+    Test.equal (ref 11i64) (ref (take_sum 2 (ref xs)))
+    Test.equal (ref 0i64) (ref (take_sum 0 (ref xs)))
+    Test.equal (ref 50i64) (ref (take_sum 5 (ref xs)))
+    Test.equal (ref 39i64) (ref (skip_sum 2 (ref xs)))
+    Test.equal (ref 0i64) (ref (skip_sum 5 (ref xs)))
+    Test.equal (ref 50i64) (ref (skip_sum (0 - 3) (ref xs)))
+    Test.equal (ref 30i64) (ref (sub_sum 1 3 (ref xs)))
+    Test.equal (ref 0i64) (ref (sub_sum 5 0 (ref xs)))
+    Test.equal (ref 46i64) (ref (tail_sum (ref xs)))
+    Test.equal (ref 2011i64) (ref (truncate_sum 2 (ref xs)))
+    Test.equal (ref 5050i64) (ref (truncate_sum 9 (ref xs)))
+    Test.equal (ref 0i64) (ref (truncate_sum 0 (ref xs)))
+    Test.equal (ref 3030i64) (ref (slice_copy 1 4 (ref xs)))
+    Test.equal (ref 0i64) (ref (slice_copy 2 2 (ref xs)))
+    Test.equal (ref 5050i64) (ref (slice_copy 0 5 (ref xs)))
+
+test "reversed and paired comprehensions" =
+    let xs = [1, 2, 3, 4, 5]
+    let ys = [10, 20, 30, 40, 50]
+    let empty: [i64] = []
+    Test.equal (ref 15173450i64) (ref (rev_fold (ref xs)))
+    Test.equal (ref 0i64) (ref (rev_fold (ref empty)))
+    Test.equal (ref 565i64) (ref (map2_right (ref xs) (ref ys)))
+    Test.equal (ref 700i64) (ref (map2_left (ref xs) (ref ys)))
+    Test.equal (ref 1400i64) (ref (map2_both (ref xs) (ref ys)))
+    Test.equal (ref 565i64) (ref (zip_right (ref xs) (ref ys)))
+    Test.equal (ref true) (ref (chars_exists (ref "hello a")))
+    Test.equal (ref false) (ref (chars_exists (ref "hello")))
+    Test.equal (ref false) (ref (chars_exists (ref "")))
+    Test.equal (ref 21i64) (ref (counted_prefix 3 (ref xs)))
+    Test.equal (ref 12i64) (ref (repeated_read 3 (ref xs)))
+    Test.equal (ref 39i64) (ref (shifted_read 2 (ref xs)))
+    Test.equal (ref 44i64) (ref (paired_read (ref xs)))
+    Test.equal (ref 20i64) (ref (held_read (ref xs)))
+
+test "a producer that can trap, where no element traps" =
+    let no_zero = [1, 2, 4]
+    let no_hit = [3, 4, 5]
+    Test.equal (ref true) (ref (trap_exists (ref no_zero)))
+    Test.equal (ref false) (ref (trap_exists (ref no_hit)))
+    Test.equal (ref false) (ref (trap_forall (ref no_zero)))
+    Test.equal (ref true) (ref (trap_forall (ref no_hit)))
+    Test.equal (ref 100i64) (ref (trap_find (ref no_zero)))
+    Test.equal (ref 1i64) (ref (trap_return (ref no_zero)))
+    Test.equal (ref 0i64) (ref (trap_return (ref no_hit)))
+    Test.equal (ref 100i64) (ref (trap_take 1 (ref no_zero)))
+    Test.equal (ref 175i64) (ref (trap_take 3 (ref no_zero)))
+    Test.equal (ref 50i64) (ref (trap_pick 1 (ref no_zero)))
+    Test.equal (ref 150i64) (ref (trap_in_loop 2 (ref no_zero)))
+
+test "the first elements of a list" =
+    let ls = [|4, 7, 10, 13, 16|]
+    Test.equal (ref 21i64) (ref (list_take_sum 3 (ref ls)))
+    Test.equal (ref 0i64) (ref (list_take_sum 0 (ref ls)))
+    Test.equal (ref 50i64) (ref (list_take_sum 5 (ref ls)))
+    Test.equal (ref [|4, 7|]) (ref (List.take 2 (ref ls)))
+    Test.equal (ref 0i64) (ref (List.take 0 (ref ls)).length)
+    Test.equal (ref [|4, 7, 10, 13, 16|]) (ref (List.truncate 9 (ref ls)))
+    let (front, back) = List.split_at 1 (ref ls)
+    Test.equal (ref [|4|]) (ref front)
+    Test.equal (ref [|7, 10, 13, 16|]) (ref back)
+    Test.equal (ref [|4, 7|]) (ref (List.take_while (\v -> v < 10) (ref ls)))
+"#;
+    // `Domain.run` needs a native build, and a module that uses it reports its traps: such a
+    // build may keep the calls of the std functions, so these tests name the kind of each trap in
+    // whichever form it builds. `tests/features.mjs` (`fusion_traps`) runs inputs that trap in
+    // the fused loops, natively and on WebAssembly.
+    let traps = r#"
+def kind :: own Result<i64, Domain.Failure> -> string = \outcome ->
+    match outcome with
+    | Result.Ok value -> $"{value}"
+    | Result.Error failure ->
+        if String.contains "division by zero" failure.message then "div" else if String.contains "index out of bounds" failure.message then "bounds" else if String.contains "assertion failed" failure.message then "assert" else "other"
+
+test "a read outside a comprehension traps as the array does" =
+    let xs = [1, 2, 3, 4, 5]
+    let ys = [10, 20, 30, 40, 50]
+    let empty: [i64] = []
+    Test.equal (ref "bounds") (ref (kind (Domain.run (\() -> pick_get 5 (ref xs)))))
+    Test.equal (ref "bounds") (ref (kind (Domain.run (\() -> pick_get (0 - 1) (ref xs)))))
+    Test.equal (ref "bounds") (ref (kind (Domain.run (\() -> pick_index 5 (ref xs)))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> pick_last (ref empty)))))
+    Test.equal (ref "bounds") (ref (kind (Domain.run (\() -> pick_two 0 (ref empty)))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> take_sum 6 (ref xs)))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> take_sum (0 - 1) (ref xs)))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> skip_sum 6 (ref xs)))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> sub_sum 3 3 (ref xs)))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> tail_sum (ref empty)))))
+    Test.equal (ref "bounds") (ref (kind (Domain.run (\() -> slice_copy 3 2 (ref xs)))))
+    Test.equal (ref "bounds") (ref (kind (Domain.run (\() -> slice_copy 0 6 (ref xs)))))
+    Test.equal (ref "bounds") (ref (kind (Domain.run (\() -> slice_copy (0 - 1) 2 (ref xs)))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> map2_right (ref xs) (ref [1, 2])))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> map2_left (ref [1, 2]) (ref ys)))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> map2_both (ref xs) (ref [1, 2])))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> zip_right (ref xs) (ref empty)))))
+    Test.equal (ref "bounds") (ref (kind (Domain.run (\() -> counted_prefix 6 (ref xs)))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> list_take_sum 6 (ref [|4, 7, 10, 13, 16|])))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> list_take_sum (0 - 1) (ref [|4, 7|])))))
+
+test "a trap of a skipped producer element stays" =
+    let zero_last = [1, 2, 0]
+    Test.equal (ref "div") (ref (kind (Domain.run (\() -> if trap_exists (ref zero_last) then 1 else 0))))
+    Test.equal (ref "div") (ref (kind (Domain.run (\() -> if trap_forall (ref zero_last) then 1 else 0))))
+    Test.equal (ref "div") (ref (kind (Domain.run (\() -> trap_find (ref zero_last)))))
+    Test.equal (ref "div") (ref (kind (Domain.run (\() -> trap_return (ref zero_last)))))
+    Test.equal (ref "div") (ref (kind (Domain.run (\() -> trap_take 1 (ref zero_last)))))
+    Test.equal (ref "div") (ref (kind (Domain.run (\() -> trap_pick 0 (ref zero_last)))))
+    Test.equal (ref "div") (ref (kind (Domain.run (\() -> trap_in_loop 1 (ref zero_last)))))
+
+test "a trap of the producer comes before a trap of the read" =
+    let zero_last = [1, 2, 0]
+    let no_zero = [1, 2, 4]
+    Test.equal (ref "div") (ref (kind (Domain.run (\() -> trap_pick 9 (ref zero_last)))))
+    Test.equal (ref "bounds") (ref (kind (Domain.run (\() -> trap_pick 9 (ref no_zero)))))
+    Test.equal (ref "div") (ref (kind (Domain.run (\() -> trap_take 9 (ref zero_last)))))
+    Test.equal (ref "assert") (ref (kind (Domain.run (\() -> trap_take 9 (ref no_zero)))))
+"#;
+    // The IR of the module that `run_all_modes` runs: it reports no trap, so the std functions
+    // are expanded.
+    let all = format!("{functions}{values}");
+    let ir = emit_test_ir(&all, false, llvm::Allocator::Counting, false);
+    // The functions that sum a range fuse twice: the range is a builder that the sum consumes.
+    for name in [
+        "pick_get",
+        "pick_index",
+        "pick_last",
+        "pick_try_last",
+        "pick_two",
+        "take_sum",
+        "skip_sum",
+        "sub_sum",
+        "tail_sum",
+        "rev_fold",
+        "map2_right",
+        "map2_left",
+        "map2_both",
+        "zip_right",
+        "chars_exists",
+        "counted_prefix",
+        "shifted_read",
+        "list_take_sum",
+        "trap_exists",
+        "trap_forall",
+        "trap_find",
+        "trap_return",
+        "trap_take",
+        "trap_pick",
+    ] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("@tz.alloc(")
+                && !body.contains("@tz.fn.Array.map")
+                && !body.contains("@tz.fn.String.chars")
+                && !body.contains("@tz.fn.List.take")
+                && !body.contains("@tz.builtin.Vec.with_cap"),
+            "{name} must not allocate:\n{body}"
+        );
+    }
+    // The copy of a range allocates its result and nothing else.
+    for name in ["truncate_sum", "slice_copy"] {
+        let body = fn_body(&ir, name);
+        assert_eq!(
+            body.matches("@tz.alloc(").count() + body.matches("@tz.builtin.Vec.with_cap").count(),
+            1,
+            "{name} must allocate only the copy:\n{body}"
+        );
+    }
+    // A view computes an element where it is read, so a read that a loop repeats, also at an
+    // offset that changes with the iteration (`paired_read`, `held_read`), and a read in
+    // a loop over a producer that must be checked in full first, keep the array.
+    for name in ["repeated_read", "paired_read", "held_read", "trap_in_loop"] {
+        let body = fn_body(&ir, name);
+        assert!(
+            body.contains("@tz.alloc("),
+            "{name} must keep the intermediate array:\n{body}"
+        );
+    }
+
+    run_all_modes(&all);
+    run_native_modes(&format!("{functions}{traps}"));
+}
+
+/// PS04: a comprehension whose element function captures a value with a destructor keeps its
+/// array in the forms PS04 adds (a view, a residual loop, a trap in the consumer of a silent
+/// producer). The binding of such a capture moves the value out of the local that lent it, so
+/// an array literal leaves the stack for the heap and the fused code allocates where the array
+/// did not (`lent_capture` of `tests/fixtures/storage/Storage.tz`). The expected values are
+/// computed by hand: `labels[0].length` is 4 and `labels.length` is 1, so the three arrays are
+/// `[4, 5, 6]`, `[25, 33, 50]` and `[1, 2, 3]`.
+#[test]
+fn ps04_keeps_the_array_of_a_comprehension_that_owns_a_capture() {
+    let functions = r#"
+@inline(never)
+def owned_index :: own i64 -> i64 = \k ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels[0].length)
+    t[k] * 100
+
+@inline(never)
+def owned_length :: own i64 -> i64 = \k ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels[0].length)
+    t.length * 10 + t[k]
+
+@inline(never)
+def owned_slice :: own i64 -> own i64 -> i64 = \lo hi ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels[0].length)
+    let part = deref (ref t[lo ..< hi])
+    part.length * 100 + part[0]
+
+@inline(never)
+def owned_exit :: own i64 -> i64 = \want ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> 100 / (labels[0].length - i))
+    for v in t do
+        if v == want then return 1
+    0
+
+@inline(never)
+def owned_trap_fold :: own i64 -> i64 = \d ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels.length)
+    let mut total = 0
+    for v in t do total = total + 100 / (v + d)
+    total
+"#;
+    let values = r#"
+test "a comprehension that owns a capture" =
+    Test.equal (ref 600i64) (ref (owned_index 2))
+    Test.equal (ref 400i64) (ref (owned_index 0))
+    Test.equal (ref 34i64) (ref (owned_length 0))
+    Test.equal (ref 205i64) (ref (owned_slice 1 3))
+    Test.equal (ref 1i64) (ref (owned_exit 50))
+    Test.equal (ref 0i64) (ref (owned_exit 7))
+    Test.equal (ref 108i64) (ref (owned_trap_fold 1))
+"#;
+    let all = format!("{functions}{values}");
+    let ir = emit_test_ir(&all, false, llvm::Allocator::Counting, false);
+    for name in [
+        "owned_index",
+        "owned_length",
+        "owned_exit",
+        "owned_trap_fold",
+    ] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("@tz.alloc("),
+            "{name} must keep `labels` and the array on the stack:\n{body}"
+        );
+    }
+    // The copy of the range is the only allocation.
+    let body = fn_body(&ir, "owned_slice");
+    assert_eq!(
+        body.matches("@tz.alloc(").count() + body.matches("@tz.builtin.Vec.with_cap").count(),
+        1,
+        "owned_slice must allocate only the copy:\n{body}"
+    );
+
+    run_all_modes(&all);
 }
 
 /// GC35 D2: hidden drops in intervening statements never overtake a producer trap, while
@@ -2273,9 +2695,11 @@ def outer :: i64 -> i64 = \n ->
     let other = new [i64](n, \i -> i + 1000)
     r + names[2] + other[1] * 10000
 
-// Kept fusion functions
+// Kept fusion functions. The write to an element that is not read keeps `work` an array: a
+// comprehension that is only read by position is a view without storage (PS04).
 def doubled_small :: i64 -> [i64] = \n ->
-    let work = new [i64](n + 1, \i -> i + n)
+    let mut work = new [i64](n + 1, \i -> i + n)
+    work[n] = 0
     new [i64](n, \i -> work[i] * 2)
 
 @inline(never)
@@ -2290,7 +2714,8 @@ def last_added :: ref [i64] -> i64 = \values ->
     let mut s = 0
     for v in values do
         s = s + v
-    let work = new [i64](values.length, \i -> i + s)
+    let mut work = new [i64](values.length, \i -> i + s)
+    work[0] = 0
     s + work[1]
 
 @inline(never)
@@ -2326,23 +2751,29 @@ test "GB86 observable drops and kept fusions" =
     Test.equal (ref 22i64) (ref (read 5))
     Test.equal (ref 60i64) (ref (lambda 5))
 "#;
+    // `filled` is not expanded, so each large array stays an allocation whose drop the limited
+    // heap observes (a comprehension that is only read by position is a view without storage,
+    // PS04).
     let memory_source = r#"
+@inline(never)
+def filled :: i64 -> i64 -> [i64] = \count base -> new [i64](count, \i -> i + base)
+
 def total_work :: ref [i64] -> i64 = \values ->
     let mut s = 0
     for v in values do
         s = s + v
-    let work = new [i64](1200000, \i -> i + s)
+    let work = filled 1200000 s
     s + work[5]
 
 @inline(never)
 def reads :: i64 -> i64 = \n ->
     let t = new [i64](n, \i -> i)
     let r = total_work (ref t)
-    let other = new [i64](1200000, \i -> i + r)
+    let other = filled 1200000 r
     r + other[7]
 
 def doubled_work :: i64 -> [i64] = \n ->
-    let work = new [i64](1200000, \i -> i + n)
+    let work = filled 1200000 n
     new [i64](n, \i -> work[i] * 2)
 
 @inline(never)
@@ -2351,7 +2782,7 @@ def makes :: i64 -> i64 = \n ->
     let mut s = 0
     for v in t do
         s = s + v
-    let other = new [i64](1200000, \i -> i + s)
+    let other = filled 1200000 s
     s + other[7]
 
 def lows :: i64 -> [i8] = \n ->
@@ -3558,7 +3989,10 @@ def scanned :: i64 -> i64 = \n ->
 
 @inline(never)
 def live :: i64 -> i64 = \n ->
-    let keep = new [ubyte] (8000000, \i -> i as ubyte)
+    // The write keeps `keep` an array: a comprehension that is only read by position is a view
+    // without storage (PS04).
+    let mut keep = new [ubyte] (8000000, \i -> i as ubyte)
+    keep[0] = 0 as ubyte
     let small = new [i32] (n, \i -> (10 / (5 - i)) as i32)
     let wide = new [i64] (small.length, \i -> small[i] as i64 + 1)
     wide[n - 1] + (keep[n % 100] as i64)
@@ -3741,7 +4175,9 @@ fn pr91_fuses_more_than_96_independent_pipelines_in_one_function() {
 
 #[test]
 fn ge12_fusion_checks_structural_and_interpolation_element_instances() {
-    // (a) Trap order preservation: element Eq/Ord/Hash traps must prevent fusion across early exit.
+    // (a) Trap order preservation: element Eq/Ord/Hash traps are seen by the effect check, so an
+    // early exit runs the residual loop over the skipped elements (PS04). A missed trap would
+    // make the producer silent and the runs below would return 99 instead of trapping.
     let trap_source = r#"
 record Boom { x: i64 }
 
@@ -3800,8 +4236,8 @@ test "GE12 trapping element instances preserve trap before early exit" =
         for name in ["boom_eq", "boom_ord", "boom_hash"] {
             let body = fn_body(&ir, name);
             assert!(
-                body.contains("@tz.alloc("),
-                "wasm={wasm} {name} must NOT fuse over trapping element instance:\n{body}"
+                !body.contains("@tz.alloc("),
+                "wasm={wasm} {name} must fuse with a residual loop over the trapping element instance:\n{body}"
             );
         }
     }
