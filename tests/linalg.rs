@@ -112,7 +112,7 @@ test "phase1_contractions_and_einsum" =
         assert (Tensor.allclose 1e-12 1e-12 false (ref v1a) (ref v2a))
     | _ -> assert false
 
-    // 3-operand chain where (A*B)*C vs A*(B*C) differs in intermediate size: [2, 10] x [10, 10] x [10, 1] -> picks (1, 2) first!
+    // 3-operand chain where (A*B)*C vs A*(B*C) differs in intermediate size: [2, 10] x [10, 10] x [10, 1] -> picks (1, 2) first.
     match Linalg.einsum_path "ij,jk,kl->il" [[2, 10], [10, 10], [10, 1]] with
     | Result.Ok path -> assert (path == [(1, 2), (0, 1)])
     | Result.Error _ -> assert false

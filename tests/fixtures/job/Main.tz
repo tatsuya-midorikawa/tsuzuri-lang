@@ -75,7 +75,7 @@ fn dropped_without_wait =
         }));
         ()
     }
-    // Caller reached here without blocking on `_ignored`!
+    // Caller reached here without blocking on `_ignored`.
     let caller_unblocked = if Atomic.load (Arc.get (ref finished)) == 0i64 then 1i64 else 0i64
     Channel.send open ()
     while Atomic.load (Arc.get (ref drops)) < 1i64 do

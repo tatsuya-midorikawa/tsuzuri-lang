@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { createGpuImports } from "../src/runtime/webgpu.mjs";
+import { signedMedian } from "./metrics.mjs";
 
 // F09 Phase 2: the same Tsuzuri program on the CPU reference and on a WebGPU device, transfers included.
 //   node benchmarks/run-gpu-device.mjs target/release/tsuzuri [--runs 9] [--json]
@@ -24,7 +25,6 @@ const sizes = [
   { count: 262144, light: [100, 10], heavy: [20, 10] },
   { count: 4194304, light: [10, 3], heavy: [3, 3] },
 ];
-const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const run = (program, args, env = {}) => {
   const result = spawnSync(program, args, { encoding: "utf8", timeout: 900000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ...env } });
   if (result.error || result.status !== 0) throw new Error(`${program} ${args.join(" ")}\n${result.stdout}\n${result.stderr}`);
@@ -100,8 +100,8 @@ fn wasm_gpu iterations = {
 const rows = [];
 const summarize = (target, kernel, count, [cpuRounds, gpuRounds], samples) => ({
   target, kernel, lanes: count, cpu_calls: cpuRounds, gpu_calls: gpuRounds, runs,
-  cpu_us_per_call: median(samples.map(s => s.cpu)), gpu_us_per_call: median(samples.map(s => s.gpu)),
-  first_call_ms: median(samples.map(s => s.first)), open_ms: median(samples.map(s => s.open)),
+  cpu_us_per_call: signedMedian(samples.map(s => s.cpu)), gpu_us_per_call: signedMedian(samples.map(s => s.gpu)),
+  first_call_ms: signedMedian(samples.map(s => s.first)), open_ms: signedMedian(samples.map(s => s.open)),
   gpu_us_per_call_range: [Math.min(...samples.map(s => s.gpu)), Math.max(...samples.map(s => s.gpu))],
 });
 let adapter = "";

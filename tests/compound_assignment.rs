@@ -494,7 +494,7 @@ def main :: unit -> i32 = \\() ->
         assert_eq!(d.message, expected_msg);
     }
 
-    // 3. overlapping_instance against std's `AddAssign<Tensor<'a>, 'a>`, reported at the user instance!
+    // 3. overlapping_instance against std's `AddAssign<Tensor<'a>, 'a>`, reported at the user instance.
     let overlap_src = "record Money { cents: i64 }\ninstance AddAssign<Tensor<Money>, Money> {\n    fn add_assign _r _t = ()\n}\n0";
     let ov = rejects_in(overlap_src, Edition::E2027, "E1016").into_data();
     assert_eq!(ov.kind, Some("overlapping_instance"));
@@ -594,7 +594,7 @@ def main :: unit -> i32 = \\() ->
     assert_eq!(arr_compound_2026.kind, Some("assign_to_immutable_place"));
 
     // 8. Self-overlap (`x += x` and `model.w += model.w`) -> E1014 with snapshot help,
-    // while disjoint fields (`model.w += model.g`) succeed!
+    // while disjoint fields (`model.w += model.g`) succeed.
     let self_overlap = rejects_in(
         "let mut x: Tensor<f64> = Tensor.zeros [3]\nx += x\n0",
         Edition::E2027,

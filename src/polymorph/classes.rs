@@ -2608,6 +2608,122 @@ impl Classes {
         instances
     }
 
+    /// The head checks that `Index`, `IndexMut` and `IndexBorrowMut` instances share: `Self` is
+    /// neither a built-in indexable type nor an anonymous union, and `Output` and the instance
+    /// context mention only the type variables of `Self` and `Key`. Returns those variables and
+    /// the resolved context.
+    fn index_instance_head(
+        &self,
+        class_name: &str,
+        module: &str,
+        instance: &InstanceDecl,
+        [self_ty, key_ty, output_ty]: [&Type; 3],
+        names: &Names,
+    ) -> Result<(Vec<String>, Vec<Constraint>), Diagnostic> {
+        if matches!(
+            self_ty,
+            Type::Variable(_)
+                | Type::Array(_)
+                | Type::List(_)
+                | Type::Vec(_)
+                | Type::FixedArray(..)
+                | Type::String
+                | Type::Utf8String
+        ) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::BuiltinInstanceOverride,
+                "built-in instances and marker classes cannot be overridden",
+                instance.class.span,
+            ));
+        }
+        if let Type::Union(union, _) = self_ty
+            && names.is_anonymous_union(*union)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::AnonymousUnionInstance,
+                format!(
+                    "instances cannot be declared for the anonymous union {}; wrap it in a record, or declare a union with named cases",
+                    self_ty.display_with(names)
+                ),
+                instance.class.span,
+            ));
+        }
+
+        let mut head_vars = variables(self_ty);
+        for v in variables(key_ty) {
+            if !head_vars.contains(&v) {
+                head_vars.push(v);
+            }
+        }
+        if variables(output_ty).iter().any(|v| !head_vars.contains(v)) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::InstanceContextVariable,
+                format!(
+                    "{class_name} output type may only mention type variables from its container and key types"
+                ),
+                instance.extra_args[1].span,
+            ));
+        }
+        let context = self.resolve_constraints(&instance.constraints, module, names)?;
+        if context.iter().any(|constraint| {
+            variables(&constraint.ty)
+                .iter()
+                .any(|variable| !head_vars.contains(variable))
+        }) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::InstanceContextVariable,
+                "instance context mentions a type variable absent from its head",
+                instance.class.span,
+            ));
+        }
+        Ok((head_vars, context))
+    }
+
+    /// Rejects an instance of an index class whose `(Self, Key)` head unifies with the head of an
+    /// instance already registered for that class.
+    fn reject_overlapping_index_instance(
+        existing: &[IndexInstanceTemplate],
+        class_name: &str,
+        (self_ty, key_ty): (&Type, &Type),
+        head_vars: &[String],
+        current_origin: ModuleOrigin,
+        span: Span,
+        types: &TypeContext<'_>,
+    ) -> Result<(), Diagnostic> {
+        for previous in existing {
+            let mut inference = Inference::quiet();
+            let instantiate_pair = |inf: &mut Inference, s: &Type, k: &Type, vars: &[String]| {
+                let subs: BTreeMap<String, Type> = vars
+                    .iter()
+                    .map(|name| (name.clone(), inf.fresh()))
+                    .collect();
+                (substitute(s, &subs), substitute(k, &subs))
+            };
+            let (s1, k1) = instantiate_pair(
+                &mut inference,
+                &previous.self_ty,
+                &previous.key_ty,
+                &previous.variables,
+            );
+            let (s2, k2) = instantiate_pair(&mut inference, self_ty, key_ty, head_vars);
+            if inference.unify(&s1, &s2, types, span).is_ok()
+                && inference.unify(&k1, &k2, types, span).is_ok()
+            {
+                return Err(overlapping_instance_diagnostic(
+                    class_name,
+                    &[previous.self_ty.clone(), previous.key_ty.clone()],
+                    previous.origin,
+                    previous.span,
+                    &[self_ty.clone(), key_ty.clone()],
+                    current_origin,
+                    span,
+                    types,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Registers a 3-argument built-in `Index<Self, Key, Output>` or `IndexMut<Self, Key, Value>`
     /// instance (NC04). `(Self, Key)` uniquely determines `Output`/`Value`; overlapping `(Self, Key)`
     /// heads and overrides of the 6 built-in indexable types are rejected with `E1016`.
@@ -2636,62 +2752,13 @@ impl Classes {
         let output_ty = resolve_type(&instance.extra_args[1], module, names)?;
         bounded_type(&output_ty, instance.extra_args[1].span)?;
 
-        if matches!(
-            self_ty,
-            Type::Variable(_)
-                | Type::Array(_)
-                | Type::List(_)
-                | Type::Vec(_)
-                | Type::FixedArray(..)
-                | Type::String
-                | Type::Utf8String
-        ) {
-            return Err(Diagnostic::of(
-                DiagnosticKind::BuiltinInstanceOverride,
-                "built-in instances and marker classes cannot be overridden",
-                instance.class.span,
-            ));
-        }
-        if let Type::Union(union, _) = &self_ty
-            && names.is_anonymous_union(*union)
-        {
-            return Err(Diagnostic::of(
-                DiagnosticKind::AnonymousUnionInstance,
-                format!(
-                    "instances cannot be declared for the anonymous union {}; wrap it in a record, or declare a union with named cases",
-                    self_ty.display_with(names)
-                ),
-                instance.class.span,
-            ));
-        }
-
-        let mut head_vars = variables(&self_ty);
-        for v in variables(&key_ty) {
-            if !head_vars.contains(&v) {
-                head_vars.push(v);
-            }
-        }
-        if variables(&output_ty).iter().any(|v| !head_vars.contains(v)) {
-            return Err(Diagnostic::of(
-                DiagnosticKind::InstanceContextVariable,
-                format!(
-                    "{class_name} output type may only mention type variables from its container and key types"
-                ),
-                instance.extra_args[1].span,
-            ));
-        }
-        let context = self.resolve_constraints(&instance.constraints, module, names)?;
-        if context.iter().any(|constraint| {
-            variables(&constraint.ty)
-                .iter()
-                .any(|variable| !head_vars.contains(variable))
-        }) {
-            return Err(Diagnostic::of(
-                DiagnosticKind::InstanceContextVariable,
-                "instance context mentions a type variable absent from its head",
-                instance.class.span,
-            ));
-        }
+        let (head_vars, context) = self.index_instance_head(
+            class_name,
+            module,
+            instance,
+            [&self_ty, &key_ty, &output_ty],
+            names,
+        )?;
 
         let current_origin = names.origin(module);
         validate_orphan_instance(
@@ -2708,41 +2775,15 @@ impl Classes {
         } else {
             &self.index_instances
         };
-        for previous in existing {
-            let mut inference = Inference::quiet();
-            let instantiate_pair = |inf: &mut Inference, s: &Type, k: &Type, vars: &[String]| {
-                let subs: BTreeMap<String, Type> = vars
-                    .iter()
-                    .map(|name| (name.clone(), inf.fresh()))
-                    .collect();
-                (substitute(s, &subs), substitute(k, &subs))
-            };
-            let (s1, k1) = instantiate_pair(
-                &mut inference,
-                &previous.self_ty,
-                &previous.key_ty,
-                &previous.variables,
-            );
-            let (s2, k2) = instantiate_pair(&mut inference, &self_ty, &key_ty, &head_vars);
-            if inference
-                .unify(&s1, &s2, types, instance.class.span)
-                .is_ok()
-                && inference
-                    .unify(&k1, &k2, types, instance.class.span)
-                    .is_ok()
-            {
-                return Err(overlapping_instance_diagnostic(
-                    class_name,
-                    &[previous.self_ty.clone(), previous.key_ty.clone()],
-                    previous.origin,
-                    previous.span,
-                    &[self_ty, key_ty],
-                    current_origin,
-                    instance.class.span,
-                    types,
-                ));
-            }
-        }
+        Self::reject_overlapping_index_instance(
+            existing,
+            class_name,
+            (&self_ty, &key_ty),
+            &head_vars,
+            current_origin,
+            instance.class.span,
+            types,
+        )?;
 
         let definition = single_instance_method(instance, class_name, method_name)?;
 
@@ -2843,96 +2884,23 @@ impl Classes {
         let output_ty = resolve_type(&instance.extra_args[1], module, names)?;
         bounded_type(&output_ty, instance.extra_args[1].span)?;
 
-        if matches!(
-            self_ty,
-            Type::Variable(_)
-                | Type::Array(_)
-                | Type::List(_)
-                | Type::Vec(_)
-                | Type::FixedArray(..)
-                | Type::String
-                | Type::Utf8String
-        ) {
-            return Err(Diagnostic::of(
-                DiagnosticKind::BuiltinInstanceOverride,
-                "built-in instances and marker classes cannot be overridden",
-                instance.class.span,
-            ));
-        }
-        if let Type::Union(union, _) = &self_ty
-            && names.is_anonymous_union(*union)
-        {
-            return Err(Diagnostic::of(
-                DiagnosticKind::AnonymousUnionInstance,
-                format!(
-                    "instances cannot be declared for the anonymous union {}; wrap it in a record, or declare a union with named cases",
-                    self_ty.display_with(names)
-                ),
-                instance.class.span,
-            ));
-        }
+        let (head_vars, context) = self.index_instance_head(
+            class_name,
+            module,
+            instance,
+            [&self_ty, &key_ty, &output_ty],
+            names,
+        )?;
 
-        let mut head_vars = variables(&self_ty);
-        for v in variables(&key_ty) {
-            if !head_vars.contains(&v) {
-                head_vars.push(v);
-            }
-        }
-        if variables(&output_ty).iter().any(|v| !head_vars.contains(v)) {
-            return Err(Diagnostic::of(
-                DiagnosticKind::InstanceContextVariable,
-                "IndexBorrowMut output type may only mention type variables from its container and key types",
-                instance.extra_args[1].span,
-            ));
-        }
-        let context = self.resolve_constraints(&instance.constraints, module, names)?;
-        if context.iter().any(|constraint| {
-            variables(&constraint.ty)
-                .iter()
-                .any(|variable| !head_vars.contains(variable))
-        }) {
-            return Err(Diagnostic::of(
-                DiagnosticKind::InstanceContextVariable,
-                "instance context mentions a type variable absent from its head",
-                instance.class.span,
-            ));
-        }
-
-        for previous in &self.index_borrow_mut_instances {
-            let mut inference = Inference::quiet();
-            let instantiate_pair = |inf: &mut Inference, s: &Type, k: &Type, vars: &[String]| {
-                let subs: BTreeMap<String, Type> = vars
-                    .iter()
-                    .map(|name| (name.clone(), inf.fresh()))
-                    .collect();
-                (substitute(s, &subs), substitute(k, &subs))
-            };
-            let (s1, k1) = instantiate_pair(
-                &mut inference,
-                &previous.self_ty,
-                &previous.key_ty,
-                &previous.variables,
-            );
-            let (s2, k2) = instantiate_pair(&mut inference, &self_ty, &key_ty, &head_vars);
-            if inference
-                .unify(&s1, &s2, types, instance.class.span)
-                .is_ok()
-                && inference
-                    .unify(&k1, &k2, types, instance.class.span)
-                    .is_ok()
-            {
-                return Err(overlapping_instance_diagnostic(
-                    class_name,
-                    &[previous.self_ty.clone(), previous.key_ty.clone()],
-                    previous.origin,
-                    previous.span,
-                    &[self_ty, key_ty],
-                    current_origin,
-                    instance.class.span,
-                    types,
-                ));
-            }
-        }
+        Self::reject_overlapping_index_instance(
+            &self.index_borrow_mut_instances,
+            class_name,
+            (&self_ty, &key_ty),
+            &head_vars,
+            current_origin,
+            instance.class.span,
+            types,
+        )?;
 
         let definition = single_instance_method(instance, class_name, method_name)?;
 
@@ -4006,6 +3974,69 @@ impl Classes {
         }
     }
 
+    /// Whether an untyped numeric literal may take the type `cand_lit` in the trial unification
+    /// `trial`. `lit_is_float` says the literal has a fraction or an exponent; otherwise `lit_int`
+    /// is its magnitude and whether it is negative. An inference variable accepts unless a pending
+    /// class constraint on it excludes the literal, a type variable accepts, and a concrete type
+    /// must be a float, std `BigInt` or an integer type whose range holds the value.
+    fn literal_accepts(
+        &self,
+        cand_lit: &Type,
+        trial: &Inference,
+        before_constraints: &[(usize, Type, Span)],
+        lit_is_float: bool,
+        lit_int: Option<(u128, bool)>,
+        types: &TypeContext<'_>,
+    ) -> bool {
+        if let Type::Infer(_) = cand_lit {
+            return before_constraints.iter().all(|(class, before, _)| {
+                if trial.resolve(before) != *cand_lit {
+                    return true;
+                }
+                let cname = self.declarations[*class].name.as_str();
+                if lit_is_float {
+                    !matches!(cname, "Integer" | "SignedInteger" | "UnsignedInteger")
+                } else if matches!(lit_int, Some((_, true))) {
+                    cname != "UnsignedInteger"
+                } else {
+                    true
+                }
+            });
+        }
+        if matches!(cand_lit, Type::Variable(_)) {
+            return true;
+        }
+        if lit_is_float {
+            return cand_lit.is_float();
+        }
+        let is_std_bigint = matches!(
+            cand_lit,
+            Type::Record(id, _)
+                if types.records[*id].origin == ModuleOrigin::Std
+                    && types.records[*id].name == "BigInt.BigInt"
+        );
+        if cand_lit.is_float() || is_std_bigint {
+            return true;
+        }
+        let Type::Integer(bits, signed) = cand_lit else {
+            return false;
+        };
+        let Some((val, neg)) = lit_int else {
+            return true;
+        };
+        if neg && !signed {
+            return false;
+        }
+        let max = if *signed {
+            (1u128 << (bits - 1)) - u128::from(!neg)
+        } else if *bits == 128 {
+            u128::MAX
+        } else {
+            (1u128 << bits) - 1
+        };
+        val <= max
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::check) fn operator_literal_hint(
         &self,
@@ -4052,58 +4083,6 @@ impl Classes {
             .map(|c| (c.class, inference.resolve(&c.ty), c.span))
             .collect();
 
-        let is_std_bigint = |ty: &Type| -> bool {
-            matches!(
-                ty,
-                Type::Record(id, _)
-                    if types.records[*id].origin == ModuleOrigin::Std
-                        && types.records[*id].name == "BigInt.BigInt"
-            )
-        };
-        let literal_accepts = |cand_lit: &Type, trial: &Inference| -> bool {
-            if let Type::Infer(_) = cand_lit {
-                return before_constraints.iter().all(|(class, before, _)| {
-                    if trial.resolve(before) != *cand_lit {
-                        return true;
-                    }
-                    let cname = self.declarations[*class].name.as_str();
-                    if lit_is_float {
-                        !matches!(cname, "Integer" | "SignedInteger" | "UnsignedInteger")
-                    } else if matches!(lit_int, Some((_, true))) {
-                        cname != "UnsignedInteger"
-                    } else {
-                        true
-                    }
-                });
-            }
-            if matches!(cand_lit, Type::Variable(_)) {
-                return true;
-            }
-            if lit_is_float {
-                return cand_lit.is_float();
-            }
-            if cand_lit.is_float() || is_std_bigint(cand_lit) {
-                return true;
-            }
-            if let Type::Integer(bits, signed) = cand_lit {
-                if let Some((val, neg)) = lit_int {
-                    if neg && !signed {
-                        return false;
-                    }
-                    let max = if *signed {
-                        (1u128 << (bits - 1)) - u128::from(!neg)
-                    } else if *bits == 128 {
-                        u128::MAX
-                    } else {
-                        (1u128 << bits) - 1
-                    };
-                    return val <= max;
-                }
-                return true;
-            }
-            false
-        };
-
         let was_quiet = inference.quiet;
         inference.quiet = true;
         let mut matched: Vec<(usize, Type)> = Vec::new();
@@ -4125,7 +4104,14 @@ impl Classes {
             // in `other_resolved` rather than vice-versa before `unifies` rolls back.
             let ok = inference.unifies(&cand_other, &other_resolved, types, |trial| {
                 let lit_ty = trial.resolve(&cand_lit_side);
-                if !literal_accepts(&lit_ty, trial) {
+                if !self.literal_accepts(
+                    &lit_ty,
+                    trial,
+                    &before_constraints,
+                    lit_is_float,
+                    lit_int,
+                    types,
+                ) {
                     return false;
                 }
                 let constraints_ok = before_constraints.iter().all(|(class, before, c_span)| {
@@ -5123,58 +5109,6 @@ impl Classes {
             return Ok(None);
         }
 
-        let is_std_bigint = |ty: &Type| -> bool {
-            matches!(
-                ty,
-                Type::Record(id, _)
-                    if types.records[*id].origin == ModuleOrigin::Std
-                        && types.records[*id].name == "BigInt.BigInt"
-            )
-        };
-        let literal_accepts = |cand_lit: &Type, trial: &Inference| -> bool {
-            if let Type::Infer(_) = cand_lit {
-                return before_constraints.iter().all(|(class, before, _)| {
-                    if trial.resolve(before) != *cand_lit {
-                        return true;
-                    }
-                    let cname = self.declarations[*class].name.as_str();
-                    if lit_is_float {
-                        !matches!(cname, "Integer" | "SignedInteger" | "UnsignedInteger")
-                    } else if matches!(lit_int, Some((_, true))) {
-                        cname != "UnsignedInteger"
-                    } else {
-                        true
-                    }
-                });
-            }
-            if matches!(cand_lit, Type::Variable(_)) {
-                return true;
-            }
-            if lit_is_float {
-                return cand_lit.is_float();
-            }
-            if cand_lit.is_float() || is_std_bigint(cand_lit) {
-                return true;
-            }
-            if let Type::Integer(bits, signed) = cand_lit {
-                if let Some((val, neg)) = lit_int {
-                    if neg && !signed {
-                        return false;
-                    }
-                    let max = if *signed {
-                        (1u128 << (bits - 1)) - u128::from(!neg)
-                    } else if *bits == 128 {
-                        u128::MAX
-                    } else {
-                        (1u128 << bits) - 1
-                    };
-                    return val <= max;
-                }
-                return true;
-            }
-            false
-        };
-
         let mut lit_matches: Vec<(usize, Type)> = Vec::new();
         for (idx, _) in target_matches {
             let cand = &self.assign_instances[idx];
@@ -5188,7 +5122,14 @@ impl Classes {
             let mut resolved_rhs = None;
             let ok = inference.unifies(&ct, &target_resolved, types, |trial| {
                 let rhs = trial.resolve(&cr);
-                if !literal_accepts(&rhs, trial) {
+                if !self.literal_accepts(
+                    &rhs,
+                    trial,
+                    &before_constraints,
+                    lit_is_float,
+                    lit_int,
+                    types,
+                ) {
                     return false;
                 }
                 resolved_rhs = Some(rhs);

@@ -563,7 +563,7 @@ export def use_alpha :: i32 -> i64 = \\_ ->
     );
 
     // Topological registration order: `TzBase` (root) MUST register before `TzAlpha` (derived),
-    // even though `"TzAlpha" < "TzBase"` alphabetically!
+    // even though `"TzAlpha" < "TzBase"` alphabetically.
     let ctor = body(&ir, "@tz.objc.register_classes");
     let reg_base = at(&ctor, "@tz.objc.name.TzBase");
     let reg_alpha = at(&ctor, "@tz.objc.name.TzAlpha");

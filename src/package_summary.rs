@@ -972,7 +972,6 @@ impl Summary {
             }
         }
         let reaching = self.reaching(&spelled, &globals)?;
-        let _ = reaching.is_empty();
         for (source, function) in reaching {
             keep(self, source, function, &mut kept, &mut pending);
         }

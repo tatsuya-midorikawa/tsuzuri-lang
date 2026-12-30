@@ -2437,7 +2437,6 @@ impl FunctionEmitter<'_, '_> {
 
         // Partition `self.lines` into basic blocks, stopping each block after its first terminator.
         let mut blocks: Vec<IrBlock<'_>> = vec![IrBlock {
-            name: "loop",
             insts: Vec::new(),
             term: IrTerm::Open,
             has_backedge_phi: false,
@@ -2454,7 +2453,6 @@ impl FunctionEmitter<'_, '_> {
                 let idx = blocks.len();
                 block_index.insert(label, idx);
                 blocks.push(IrBlock {
-                    name: label,
                     insts: Vec::new(),
                     term: IrTerm::Open,
                     has_backedge_phi: false,
@@ -2838,8 +2836,6 @@ struct CfgAnalysisResult {
 }
 
 struct IrBlock<'a> {
-    #[allow(dead_code)]
-    name: &'a str,
     insts: Vec<&'a str>,
     term: IrTerm<'a>,
     has_backedge_phi: bool,

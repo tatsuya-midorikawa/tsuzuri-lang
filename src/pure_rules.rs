@@ -364,8 +364,6 @@ fn closed_task_operation(builtin: Builtin) -> bool {
 pub(crate) enum Effect {
     Host(String),
     Builtin(Builtin, Category),
-    #[allow(dead_code)]
-    Concurrency,
     Dyn,
     UserDrop(String),
     Io,
@@ -400,7 +398,6 @@ impl Effect {
                     Category::Domain => "runs a failure domain ('Domain.run')".into(),
                 }
             }
-            Self::Concurrency => "starts or waits for a tzroutine or a parallel operation".into(),
             Self::Dyn => "uses dyn dispatch".into(),
             Self::UserDrop(ty) => format!("holds a value whose type has a user Drop ('{ty}')"),
             Self::Io => "may read or write the outside world by executing an I/O action".into(),
@@ -1848,11 +1845,7 @@ fn is_std_spawn_owned_fn_expr(module: &CheckedModule, expr: &TypedExpr) -> bool 
 /// Checks during lambda type-checking (before `CheckedModule` exists) whether `body` directly
 /// executes an `io` call (ignoring nested lambdas and deferred `IO { ... }` thunks, while
 /// looking through synchronous `std::Result` / `std::Maybe` CE continuations).
-pub(super) fn expr_directly_calls_io(
-    body: &TypedExpr,
-    signatures: &[polymorph::Scheme],
-    names: &Names,
-) -> bool {
+pub(super) fn expr_directly_calls_io(body: &TypedExpr, names: &Names) -> bool {
     let io_thunk_id = names
         .functions
         .get("IO.thunk")
@@ -1876,7 +1869,6 @@ pub(super) fn expr_directly_calls_io(
             .filter_map(move |op| names.functions.get(&format!("{m}.{op}")).map(|i| i.id))
         })
         .collect();
-    let _ = signatures;
 
     fn target_user_id(mut expr: &TypedExpr) -> Option<usize> {
         while let TypedExprKind::Cast(inner) | TypedExprKind::Borrow(inner, false) = &expr.kind {
@@ -2429,7 +2421,7 @@ pub(super) fn validate_io(module: &CheckedModule) -> Vec<Diagnostic> {
         }
     }
 
-    // Finally, verify every non-`io_permitted`, non-`effect_polymorphic` function body!
+    // Finally, verify every non-`io_permitted`, non-`effect_polymorphic` function body.
     let mut diagnostics = Vec::new();
     for (id, function) in module.functions.iter().enumerate() {
         if io_permitted[id] || is_poly_scope[id] {

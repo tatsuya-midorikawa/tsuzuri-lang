@@ -2564,7 +2564,8 @@ impl<'s, 'a> Scan<'s, 'a> {
                 true
             }
             K::Local(local) => {
-                if self.aliases.contains_key(local) {
+                let alias = self.aliases.get(local).map(|value| &value.kind);
+                if alias.is_some() {
                     self.local
                         .alias_uses
                         .entry(*local)
@@ -2573,14 +2574,8 @@ impl<'s, 'a> Scan<'s, 'a> {
                 }
                 // Copying a function value without captures copies no environment.
                 if !self.environment_copies.is_empty()
-                    && matches!(
-                        self.aliases.get(local).map(|value| &value.kind),
-                        Some(K::Closure(_, captures)) if captures.is_empty()
-                    )
-                    || matches!(
-                        self.aliases.get(local).map(|value| &value.kind),
-                        Some(K::Function(FunctionRef::User(_)))
-                    )
+                    && matches!(alias, Some(K::Closure(_, captures)) if captures.is_empty())
+                    || matches!(alias, Some(K::Function(FunctionRef::User(_))))
                 {
                     self.environment_copies.remove(&position(span));
                 }

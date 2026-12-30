@@ -1819,7 +1819,7 @@ def main :: unit -> i32 = \\() ->
 
     // Reordering `call_beta` before `call_alpha` changes root interfaces (so re-records once),
     // then reduced body edit produces the exact same `Sdk.Poly.jsonl` facts row regardless of
-    // declaration / specialization numbering!
+    // declaration / specialization numbering.
     scratch.write("app/Main.tz", &main_order(true, 1));
     assert_eq!(scratch.graphs(), (Some(0), Ran::FullAfterSummary));
     scratch.write("app/Main.tz", &main_order(true, 9));
@@ -1948,7 +1948,7 @@ fn language_server_reuses_dependency_summary_with_identical_responses() {
     let extra_uri = tsuzuri::lsp::file_uri(&extra_path).unwrap();
 
     // Warm server opens `Main.tz` (v1: full analysis populates `dep_cache`), then `didChange` v2
-    // edits `Main.tz` so `refresh` runs reduced analysis + `DependencySemantic` merge!
+    // edits `Main.tz` so `refresh` runs reduced analysis + `DependencySemantic` merge.
     let mut warm = LspPeer::spawn(&app_dir);
     warm.notify(
         "textDocument/didOpen",

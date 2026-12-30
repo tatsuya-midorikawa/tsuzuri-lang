@@ -43,7 +43,11 @@ function ensureSharedWorkDir() {
   if (!sharedWorkDir) {
     sharedWorkDir = mkdtempSync(join(tmpdir(), "tsuzuri-win-gui-"));
     process.on("exit", () => {
-      try { rmSync(sharedWorkDir, { recursive: true, force: true }); } catch {}
+      try {
+        rmSync(sharedWorkDir, { recursive: true, force: true });
+      } catch {
+        // A file that a GUI process still holds open stays behind; the exit status of the suite must not change.
+      }
     });
   }
   return sharedWorkDir;

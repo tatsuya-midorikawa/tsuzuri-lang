@@ -83,10 +83,10 @@ fn next_owned events cursor =
     if step == 0 then
         Some (DropLog { events: Rc.share events, tag: 1 }, "al" + "pha")
     elif step == 1 then
-        // Fails the `when` guard below, yet its DropLog + string must still drop once!
+        // Fails the `when` guard below, yet its DropLog + string must still drop once.
         Some (DropLog { events: Rc.share events, tag: 10 }, "x")
     elif step == 2 then
-        // Stops the loop at `when`; its DropLog + string must also drop once before exit!
+        // Stops the loop at `when`; its DropLog + string must also drop once before exit.
         Some (DropLog { events: Rc.share events, tag: 100 }, "")
     else
         None

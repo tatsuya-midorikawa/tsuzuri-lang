@@ -786,7 +786,7 @@ test "SoA mixed alignments owned strings and exact user Drop across 10000 items"
             eq (Simd.extract lanes_col[probe] 15) ((probe % 251) as i8u)
             Test.equal (ref labels[probe]) (ref $"node-{probe}-{probe * 7}")
 
-        // Overwrite 50 slots via `set_mut`: must drop replaced `TrackedDrop` and `string` immediately!
+        // Overwrite 50 slots via `set_mut`: must drop replaced `TrackedDrop` and `string` immediately.
         let drops_before_set = Atomic.load (Arc.get (ref drops))
         for k in 0 ..< 50 do
             let pos = k * 199
@@ -802,7 +802,7 @@ test "SoA mixed alignments owned strings and exact user Drop across 10000 items"
             match MixedSoa.pop_mut (ref mut soa) with
             | Maybe.None -> assert false
             | Maybe.Some item ->
-                // Moved out alive: drop count has NOT incremented yet!
+                // Moved out alive: drop count has NOT incremented yet.
                 eq (Atomic.load (Arc.get (ref drops))) before_pop
                 if expected_idx % 199 == 0 && expected_idx / 199 < 50 then
                     let k = expected_idx / 199
@@ -820,7 +820,7 @@ test "SoA mixed alignments owned strings and exact user Drop across 10000 items"
         eq (Atomic.load (Arc.get (ref drops))) created
         assert (is_none_maybe (ref (MixedSoa.pop_mut (ref mut soa))))
 
-        // Refill 7 items and let scope exit drop `soa` with spare capacity!
+        // Refill 7 items and let scope exit drop `soa` with spare capacity.
         for i in 0 ..< 7 do
             let _ = MixedSoa.push_mut (make_mixed (90000 + i) (ref drops)) (ref mut soa)
             created = created + 1
@@ -847,7 +847,7 @@ test "SoA Copy get reserve_mut generics and direct Simd.load / Simd.store on col
     eq (CopyItemSoa.get 0 (ref items)) (CopyItem { tag: 1i8u, a: 0i32, b: 0i64, w: 0.0 })
     eq (CopyItemSoa.get 31 (ref items)) (CopyItem { tag: 32i8u, a: 310i32, b: 3100i64, w: 46.5 })
 
-    // Direct `Simd.load` and `Simd.store` on column slices!
+    // Direct `Simd.load` and `Simd.store` on column slices.
     let v_tags0: i8ux16 = Simd.load (CopyItemSoa.tag (ref items)) 0
     let v_tags1: i8ux16 = Simd.load (CopyItemSoa.tag (ref items)) 16
     let sum_vec = v_tags0 + v_tags1
@@ -1081,7 +1081,7 @@ read_guarded i0 (ref arena)
         body
     };
 
-    // 1. `push_one` across all 11 columns has ONLY 1 conditional branch (`br i1`) on the hot path!
+    // 1. `push_one` across all 11 columns has ONLY 1 conditional branch (`br i1`) on the hot path.
     let push_body = extract_fn(&opt_ir, "push_one");
     let cond_branches = push_body
         .lines()
@@ -1097,7 +1097,7 @@ read_guarded i0 (ref arena)
     );
 
     // 2. `read_guarded` reading all 11 column slices under one `idx >= 0 && idx < Node11Soa.length` guard
-    // eliminates 100% of `@llvm.trap()` bounds checks at `-O3`!
+    // eliminates 100% of `@llvm.trap()` bounds checks at `-O3`.
     let read_body = extract_fn(&opt_ir, "read_guarded");
     let traps = read_body
         .lines()

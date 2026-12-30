@@ -1368,7 +1368,7 @@ def main :: unit -> i32 = \\() ->
     WaitGroup.wait (ref wg_big)
     assert (Atomic.load (Arc.get (ref big_got)) == one_sum * 8)
 
-    // 3. Disconnected peer: write_vectored must NEVER trigger SIGPIPE and must return ConnectionReset!
+    // 3. Disconnected peer: write_vectored must NEVER trigger SIGPIPE and must return ConnectionReset.
     let _ = Net.close server
     let mut reset_seen = false
     let mut tries = 0
@@ -1410,7 +1410,7 @@ def main :: unit -> i32 = \\() ->
     assert (Maybe.get (Channel.recv u_closed))
     let _ = Net.close_unix uc
     let _ = Net.close_unix_listener ul
-    // Stale socket file still on disk -> ConnectionRefused!
+    // Stale socket file still on disk -> ConnectionRefused.
     let stale_conn = Net.connect_unix $"{args[0]}" (Maybe.Some 1000)
     match stale_conn with
     | Result.Error e -> assert (Net.error_kind e == Net.ConnectionRefused)
@@ -1889,7 +1889,7 @@ def main :: Array<string> -> i32 = \\args ->
     Context.cancel cancel_handle
     let woke_at = Maybe.get (Channel.recv woke_ns)
     assert (woke_at >= cancel_at && woke_at - cancel_at < 2000 * Time.millisecond())
-    // Listener is still intact after accept_ctx cancellation!
+    // Listener is still intact after accept_ctx cancellation.
     let c_after = Net.connect (Net.local_addr l_ctx) (Maybe.Some 5000)
     let client2 = Result.get c_after
     let s_after = Net.accept l_ctx (Maybe.Some 5000)
@@ -1917,7 +1917,7 @@ def main :: Array<string> -> i32 = \\args ->
     Time.sleep (15 * Time.millisecond())
     Context.cancel read_cancel
     assert (Maybe.get (Channel.recv r_done))
-    // Stream is still intact after read_into_ctx cancellation!
+    // Stream is still intact after read_into_ctx cancellation.
     let _ = Net.write client2 [9ubyte, 8ubyte] (Maybe.Some 5000)
     let mut final_buf = [0ubyte, 0ubyte]
     let mut final_got = 0
@@ -3292,7 +3292,7 @@ int main(int argc, char **argv) {
     assert(tsuzuri_net_read(&bytes, 0, server, 1, 5000) == 0 && bytes.length == 1);
     tsuzuri_free(bytes.data);
 
-    // Immediate write + read with positive timeout: 0 clock calls and 0 lock calls!
+    // Immediate write + read with positive timeout: 0 clock calls and 0 lock calls.
     const unsigned char ping[4] = {'P', 'I', 'N', 'G'};
     atomic_store(&tz_pr11_clock_calls, 0);
     atomic_store(&tz_pr11_lock_calls, 0);
@@ -3310,7 +3310,7 @@ int main(int argc, char **argv) {
         tsuzuri_free(bytes.data);
     }
 
-    // timeout == 0 (try once) on empty socket: 0 clock calls and 0 lock calls!
+    // timeout == 0 (try once) on empty socket: 0 clock calls and 0 lock calls.
     atomic_store(&tz_pr11_clock_calls, 0);
     atomic_store(&tz_pr11_lock_calls, 0);
     assert(tsuzuri_net_read(&bytes, 0, server, 4, 0) == PENDING);

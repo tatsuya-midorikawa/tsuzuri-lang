@@ -763,7 +763,7 @@ fn a44_byte_string_and_array_rest_exhaustiveness_and_syntax() {
         "def f :: ref [ubyte] -> i64 = \\bs ->\n    match bs with\n    | \"\"B -> 0\n    | [h, ..t] -> h as i64 + t.length\nf \"OK\"B\n",
         "def f :: [i64] -> i64 = \\xs ->\n    match xs with\n    | [..rest] -> rest.length\nf [1, 2]\n",
         "def f :: [bool] -> i64 = \\xs ->\n    match xs with\n    | [] -> 0\n    | [true] -> 1\n    | [false] -> 2\n    | [a, ..mid, z] -> (if a then 10 else 0) + mid.length + (if z then 1 else 0)\nf [true, false]\n",
-        // `[true, ..]` and `[.., false]` together cover length 1 (`[true]` and `[false]`), leaving length >= 2 `[false, .., true]` for arm 4!
+        // `[true, ..]` and `[.., false]` together cover length 1 (`[true]` and `[false]`), leaving length >= 2 `[false, .., true]` for arm 4.
         "def f :: [bool] -> i64 = \\xs ->\n    match xs with\n    | [] -> 0\n    | [true, ..] -> 1\n    | [.., false] -> 2\n    | [false, .., true] -> 3\nf [false, true]\n",
         "union Reply = SimpleString of [ubyte] | Bulk of [ubyte]\ndef f :: ref Reply -> i64 = \\r ->\n    match r with\n    | SimpleString \"OK\"B -> 1\n    | SimpleString \"PONG\"B -> 2\n    | SimpleString _ -> 3\n    | Bulk \"\\r\\n\\x00\\xff\"B -> 4\n    | Bulk [..] -> 5\nf (ref (SimpleString \"OK\"B))\n",
     ] {

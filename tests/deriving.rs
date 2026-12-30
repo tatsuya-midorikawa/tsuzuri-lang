@@ -676,7 +676,7 @@ test "handwritten Eq + derived Ord and derived Eq + handwritten Ord preserve sem
     let t1 = Tagged { tag: 1i64, key: 5i64 }
     let t2 = Tagged { tag: 9i64, key: 5i64 }
     Test.equal (ref (t1 == t2)) (ref true)
-    // Because Eq says t1 == t2, inside TagChain we advance to the tail!
+    // Because Eq says t1 == t2, inside TagChain we advance to the tail.
     let tc1 = TLink (t1, TLink (Tagged { tag: 0i64, key: 1i64 }, TEnd))
     let tc2 = TLink (t2, TLink (Tagged { tag: 0i64, key: 2i64 }, TEnd))
     Test.equal (ref (tc1 < tc2)) (ref true)

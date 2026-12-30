@@ -1364,7 +1364,7 @@ impl<'w, 'a> Lower<'w, 'a> {
                 b,
             } => {
                 let (cond, a, b) = (self.val(cond, cond_ty)?, self.val(a, ty)?, self.val(b, ty)?);
-                let value = self.select(cond_ty, cond, ty, a, b)?;
+                let value = self.select(cond_ty, cond, a, b)?;
                 self.set(dst, value);
             }
             Inst::Phi { .. } => {}

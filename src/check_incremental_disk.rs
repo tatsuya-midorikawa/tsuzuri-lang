@@ -117,11 +117,6 @@ pub(crate) fn type_expr_has_variable(ty: &crate::syntax::TypeExpr) -> bool {
     }
 }
 
-/// Whether `program` has a structure eligible for monomorphic body elision in header ASTs.
-pub(crate) fn program_has_refinements_pub(prog: &Program) -> bool {
-    program_has_refinements(prog)
-}
-
 /// Collects concrete parameterized `record`/`union` type instantiations referenced inside user
 /// function bodies per source index, so root incremental KG splicing falls back whenever a body
 /// edit adds or removes a generic layout instantiation (mirroring `src/kg/layout.rs`).

@@ -10,6 +10,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createThreadPool } from "../src/runtime/wasm-threads.mjs";
+import { median } from "./metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const usage = "Usage: node benchmarks/run-tasks-wasm.mjs <compiler> [--quick] [--workers n] [--samples n] [--gap-us microseconds]";
@@ -47,7 +48,6 @@ function reference(count, rounds) {
   }
   return total;
 }
-const median = (values) => [...values].sort((left, right) => left - right)[Math.floor(values.length / 2)];
 const now = () => Number(process.hrtime.bigint()) / 1e6;
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
 

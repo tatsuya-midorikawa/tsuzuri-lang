@@ -5983,7 +5983,7 @@ def main :: unit -> i32 = \\() ->
 ";
     rejects_at(c, "E1014", "borrow_conflict", (7, 5));
 
-    for (name, src, at) in [
+    for (_, src, at) in [
         (
             "c_array_copy",
             c.replace(
@@ -6079,7 +6079,6 @@ def turn :: ref mut Page -> i64 = \\page ->
         ),
     ] {
         rejects_at(&src, "E1014", "borrow_conflict", at);
-        let _ = name;
     }
 
     // Accepted controls for A, B, C at -O0 and -O3.

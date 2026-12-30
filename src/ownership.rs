@@ -4013,19 +4013,6 @@ mod call_facts;
 #[cfg(test)]
 pub(crate) use call_facts::CALL_FACTS;
 use call_facts::*;
-#[allow(unused_imports)]
-pub(crate) use call_facts::{LoanOrigin, LoanOriginNote};
-
-/// On-demand interprocedural borrow origin explanation for callers outside `ownership` (`A61`).
-#[allow(dead_code)]
-pub(crate) fn explain_loan_origin(
-    module: &CheckedModule,
-    facts: &CopyFacts,
-    roots: &[LoanOrigin],
-) -> Vec<LoanOriginNote> {
-    call_facts::explain_loan_origin(module, &facts.0, roots)
-}
-
 fn error(kind: DiagnosticKind, message: impl Into<String>, span: Span) -> Diagnostic {
     Diagnostic::of(kind, message, span)
 }
@@ -5661,12 +5648,15 @@ fn find_later_use(
                 continue;
             }
             let counting = flow.around_both(after, span, budget)?;
-            if !searches.contains_key(&counting) {
-                let reached = flow.holds(&seeds, &locals, created, &counting, budget)?;
-                searches.insert(counting.clone(), reached);
-            }
+            let reached = match searches.entry(counting) {
+                std::collections::btree_map::Entry::Occupied(found) => found.into_mut(),
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    let reached = flow.holds(&seeds, &locals, created, slot.key(), budget)?;
+                    slot.insert(reached)
+                }
+            };
             // Only across a back edge of a loop around both is the use in its next iteration.
-            let [direct, repeated] = searches[&counting][node * width + index + 1];
+            let [direct, repeated] = reached[node * width + index + 1];
             if !direct && !repeated {
                 continue;
             }

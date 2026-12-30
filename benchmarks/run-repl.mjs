@@ -14,6 +14,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, loadavg, release, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { median } from "./metrics.mjs";
 
 const option = name => {
   const index = process.argv.indexOf(name);
@@ -89,7 +90,6 @@ assert.equal(spawnSync(clang, ["-O2", `${wrapper}.c`, "-o", wrapper]).status, 0,
 // The REPL and its one-input processes use Clang directly; the stage builds go through the wrapper.
 const plain = { ...process.env, TSUZURI_CACHE_DIR: cache };
 const env = { ...plain, TSUZURI_CLANG: wrapper, TZ_BENCH_CLANG: clang, TZ_BENCH_LOG: log };
-const median = values => [...values].sort((left, right) => left - right)[Math.floor(values.length / 2)];
 
 function record(name, optimization, values, extra = {}) {
   const entry = { name, optimization, samples: values.length, median_ms: +median(values).toFixed(1), min_ms: +Math.min(...values).toFixed(1), max_ms: +Math.max(...values).toFixed(1), ...extra };

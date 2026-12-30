@@ -434,20 +434,20 @@ impl<'a> Cx<'a> {
             }
             b'{' => {
                 lex.bump();
-                self.parse_elements(lex, ty, b'}')
+                self.parse_elements(lex, b'}')
             }
             b'[' => {
                 lex.bump();
-                self.parse_elements(lex, ty, b']')
+                self.parse_elements(lex, b']')
             }
             b'<' => {
                 lex.bump();
                 if lex.eat(b'{') {
-                    let value = self.parse_elements(lex, ty, b'}')?;
+                    let value = self.parse_elements(lex, b'}')?;
                     lex.expect(b'>')?;
                     Ok(value)
                 } else {
-                    self.parse_elements(lex, ty, b'>')
+                    self.parse_elements(lex, b'>')
                 }
             }
             b'c' if lex.peek_at(1) == b'"' => {
@@ -491,7 +491,7 @@ impl<'a> Cx<'a> {
     }
 
     /// The elements of a struct, array or vector constant, up to `close`.
-    fn parse_elements(&mut self, lex: &mut Lexer<'a>, ty: Ty, close: u8) -> Res<Const> {
+    fn parse_elements(&mut self, lex: &mut Lexer<'a>, close: u8) -> Res<Const> {
         let mut items = Vec::new();
         if !lex.eat_nl(close) {
             loop {
@@ -505,7 +505,6 @@ impl<'a> Cx<'a> {
                 break;
             }
         }
-        let _ = ty;
         Ok(Const::Agg(items))
     }
 

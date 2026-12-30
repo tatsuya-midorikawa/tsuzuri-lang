@@ -11521,6 +11521,55 @@ impl<'a> Checker<'a> {
         value
     }
 
+    /// The call `Rc.get &value` or `Arc.get &value` (`builtin`), of type `&elem_ty`, that an
+    /// automatic dereference inserts for a `value` of type `Rc<elem_ty>` or `Arc<elem_ty>`. A
+    /// `value` that is not a place is borrowed over `outer_span`, and that span is recorded in
+    /// `explicit_rvalue_borrows` unless `value` is a named constant.
+    fn shared_get_call(
+        &mut self,
+        builtin: Builtin,
+        elem_ty: Type,
+        value: TypedExpr,
+        outer_span: Span,
+    ) -> TypedExpr {
+        let shared_ty = value.ty.clone();
+        let val_span = value.span;
+        let borrow_span = if !value.is_place() {
+            if constants::constant_id(&value).is_none_or(|id| !self.names.constants.contains(&id)) {
+                self.explicit_rvalue_borrows.push((
+                    outer_span.source,
+                    outer_span.start,
+                    outer_span.end,
+                ));
+            }
+            outer_span
+        } else {
+            val_span
+        };
+        let ref_shared_ty = Type::Reference(Box::new(shared_ty), false);
+        let ref_elem_ty = Type::Reference(Box::new(elem_ty.clone()), false);
+        let callee_ty = Type::function(vec![ref_shared_ty.clone()], ref_elem_ty.clone());
+        TypedExpr {
+            kind: TypedExprKind::Call(
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
+                        builtin,
+                        types: vec![elem_ty],
+                    })),
+                    ty: callee_ty,
+                    span: val_span,
+                }),
+                vec![TypedExpr {
+                    kind: TypedExprKind::Borrow(Box::new(value), false),
+                    ty: ref_shared_ty,
+                    span: borrow_span,
+                }],
+            ),
+            ty: ref_elem_ty,
+            span: val_span,
+        }
+    }
+
     pub(in crate::check) fn autoderef_read(
         &mut self,
         mut value: TypedExpr,
@@ -11538,59 +11587,19 @@ impl<'a> Checker<'a> {
                 };
                 continue;
             }
-            if let Type::Shared(inner, kind @ (SharedKind::Rc | SharedKind::Arc)) = &value.ty {
-                let elem_ty = self.inference.resolve(inner);
-                let shared_ty = value.ty.clone();
-                let val_span = value.span;
-                let builtin = match kind {
-                    SharedKind::Rc => Builtin::RcGet,
-                    SharedKind::Arc => Builtin::ArcGet,
-                    SharedKind::RcWeak | SharedKind::ArcWeak => unreachable!(),
-                };
-                let borrow_span = if !value.is_place() {
-                    if constants::constant_id(&value)
-                        .is_none_or(|id| !self.names.constants.contains(&id))
-                    {
-                        self.explicit_rvalue_borrows.push((
-                            outer_span.source,
-                            outer_span.start,
-                            outer_span.end,
-                        ));
-                    }
-                    outer_span
-                } else {
-                    val_span
-                };
-                let ref_shared_ty = Type::Reference(Box::new(shared_ty), false);
-                let ref_elem_ty = Type::Reference(Box::new(elem_ty.clone()), false);
-                let callee_ty = Type::function(vec![ref_shared_ty.clone()], ref_elem_ty.clone());
-                let call = TypedExpr {
-                    kind: TypedExprKind::Call(
-                        Box::new(TypedExpr {
-                            kind: TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
-                                builtin,
-                                types: vec![elem_ty.clone()],
-                            })),
-                            ty: callee_ty,
-                            span: val_span,
-                        }),
-                        vec![TypedExpr {
-                            kind: TypedExprKind::Borrow(Box::new(value), false),
-                            ty: ref_shared_ty,
-                            span: borrow_span,
-                        }],
-                    ),
-                    ty: ref_elem_ty,
-                    span: val_span,
-                };
-                value = TypedExpr {
-                    kind: TypedExprKind::Dereference(Box::new(call)),
-                    ty: elem_ty,
-                    span: val_span,
-                };
-                continue;
-            }
-            break;
+            let (inner, builtin) = match &value.ty {
+                Type::Shared(inner, SharedKind::Rc) => (inner, Builtin::RcGet),
+                Type::Shared(inner, SharedKind::Arc) => (inner, Builtin::ArcGet),
+                _ => break,
+            };
+            let elem_ty = self.inference.resolve(inner);
+            let val_span = value.span;
+            let call = self.shared_get_call(builtin, elem_ty.clone(), value, outer_span);
+            value = TypedExpr {
+                kind: TypedExprKind::Dereference(Box::new(call)),
+                ty: elem_ty,
+                span: val_span,
+            };
         }
         value
     }
@@ -11650,66 +11659,26 @@ impl<'a> Checker<'a> {
                 };
                 continue;
             }
-            if let Type::Shared(inner, kind @ (SharedKind::Rc | SharedKind::Arc)) = &value.ty {
-                let elem_ty = self.inference.resolve(inner);
-                let shared_ty = value.ty.clone();
-                let val_span = value.span;
-                let builtin = match kind {
-                    SharedKind::Rc => Builtin::RcGet,
-                    SharedKind::Arc => Builtin::ArcGet,
-                    SharedKind::RcWeak | SharedKind::ArcWeak => unreachable!(),
-                };
-                let borrow_span = if !value.is_place() {
-                    if constants::constant_id(&value)
-                        .is_none_or(|id| !self.names.constants.contains(&id))
-                    {
-                        self.explicit_rvalue_borrows.push((
-                            outer_span.source,
-                            outer_span.start,
-                            outer_span.end,
-                        ));
-                    }
-                    outer_span
-                } else {
-                    val_span
-                };
-                let ref_shared_ty = Type::Reference(Box::new(shared_ty), false);
-                let ref_elem_ty = Type::Reference(Box::new(elem_ty.clone()), false);
-                let callee_ty = Type::function(vec![ref_shared_ty.clone()], ref_elem_ty.clone());
-                let call = TypedExpr {
-                    kind: TypedExprKind::Call(
-                        Box::new(TypedExpr {
-                            kind: TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
-                                builtin,
-                                types: vec![elem_ty.clone()],
-                            })),
-                            ty: callee_ty,
-                            span: val_span,
-                        }),
-                        vec![TypedExpr {
-                            kind: TypedExprKind::Borrow(Box::new(value), false),
-                            ty: ref_shared_ty,
-                            span: borrow_span,
-                        }],
-                    ),
-                    ty: ref_elem_ty,
-                    span: val_span,
-                };
-                if !peel_for_maybe
-                    && let Some(ref want) = resolved_target
-                    && &call.ty == want
-                {
-                    value = call;
-                    break;
-                }
-                value = TypedExpr {
-                    kind: TypedExprKind::Dereference(Box::new(call)),
-                    ty: elem_ty,
-                    span: val_span,
-                };
-                continue;
+            let (inner, builtin) = match &value.ty {
+                Type::Shared(inner, SharedKind::Rc) => (inner, Builtin::RcGet),
+                Type::Shared(inner, SharedKind::Arc) => (inner, Builtin::ArcGet),
+                _ => break,
+            };
+            let elem_ty = self.inference.resolve(inner);
+            let val_span = value.span;
+            let call = self.shared_get_call(builtin, elem_ty.clone(), value, outer_span);
+            if !peel_for_maybe
+                && let Some(ref want) = resolved_target
+                && &call.ty == want
+            {
+                value = call;
+                break;
             }
-            break;
+            value = TypedExpr {
+                kind: TypedExprKind::Dereference(Box::new(call)),
+                ty: elem_ty,
+                span: val_span,
+            };
         }
         value
     }

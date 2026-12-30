@@ -121,7 +121,7 @@ try {
       // Swap in `old.dylib` without `m17_new_api` / `m17_new_data` (unlink first so Apple Silicon
       // XNU creates a fresh vnode rather than reusing the previous dylib's cached code signature):
       // uncalled weak symbol lets process start and return 3; weak data symbol returns `None` (10);
-      // calling missing weak function prints the runtime diagnostic and traps!
+      // calling missing weak function prints the runtime diagnostic and traps.
       rmSync(dylibPath, { force: true });
       copyFileSync(oldDylib, dylibPath);
       const baseOld = run(bin, []);

@@ -189,7 +189,7 @@ fn anchor_rejects_opaque_construction_private_release_capture_send_sync_and_borr
                 "case #{index}:\n{source}\n{err:?}"
             );
         }
-        // Diagnostics must point to the user module (source 0), never inside std/Anchor.tz!
+        // Diagnostics must point to the user module (source 0), never inside std/Anchor.tz.
         assert_eq!(
             err.span.source,
             Some(0),
@@ -272,7 +272,7 @@ export def run :: i64 -> i64 = \x ->
 
 #[test]
 fn anchor_propagates_inner_drop_effects_to_effect_attributes() {
-    // Dropping `Anchor<TrappingGuard>` runs `TrappingGuard::drop`, so `@no_trap` must reject it!
+    // Dropping `Anchor<TrappingGuard>` runs `TrappingGuard::drop`, so `@no_trap` must reject it.
     let src = r#"
 record TrappingGuard { x: i64 }
 instance Drop<TrappingGuard> {

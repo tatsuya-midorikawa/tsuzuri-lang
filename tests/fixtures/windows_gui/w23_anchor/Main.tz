@@ -44,8 +44,8 @@ record AppState {
 }
 
 // WM_APP (32768): normal update (+wparam).
-// WM_APP + 1 (32769): inside Anchor.update, sends WM_APP (32768) reentrantly to self -> reentrant update gets Busy!
-// WM_DESTROY (2): triggered inside Drop<AppState> -> Drop<RaiiWindow> -> DestroyWindow -> Anchor.update gets Stale!
+// WM_APP + 1 (32769): inside Anchor.update, sends WM_APP (32768) reentrantly to self -> reentrant update gets Busy.
+// WM_DESTROY (2): triggered inside Drop<AppState> -> Drop<RaiiWindow> -> DestroyWindow -> Anchor.update gets Stale.
 def wndproc :: i64 -> i32u -> i64u -> i64 -> i64 = \hwnd msg wparam lparam ->
     let tok = get_userdata hwnd
     if msg == 32768i32u then
@@ -98,7 +98,7 @@ def main :: unit -> i32 = \() ->
     let summary = match Anchor.read (\(s: ref AppState) -> s.messages * 10 + s.busy_hits) tok with
         | Result.Ok v -> v
         | Result.Error _ -> -1
-    // Dropping `state` runs RaiiWindow.drop -> DestroyWindow -> WM_DESTROY, where `tok` is already Stale (mark == 55)!
+    // Dropping `state` runs RaiiWindow.drop -> DestroyWindow -> WM_DESTROY, where `tok` is already Stale (mark == 55).
     Owned.drop state
     let destroy_mark = get_mark ()
     if summary == 151 && destroy_mark == 55 then 42 else 1

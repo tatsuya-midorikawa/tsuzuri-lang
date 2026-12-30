@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { captureRun, makeRecord, writeRecords } from "./metrics.mjs";
+import { captureRun, makeRecord, median, writeRecords } from "./metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const usage = "Usage: node benchmarks/run-tasks.mjs [compiler] [--quick] [--data-parallel | --sweep] [--gap-us microseconds] [--runtime file] [--baseline-runtime file] [--artifacts directory] [--metrics directory]";
@@ -34,7 +34,6 @@ const windows = platform() === "win32";
 const compiler = resolve(positional[0] ?? join(root, "target/release", windows ? "tsuzuri.exe" : "tsuzuri"));
 const clang = process.env.TSUZURI_CLANG ?? "clang";
 const run = (program, arguments_) => execFileSync(program, arguments_, { cwd: root, encoding: "utf8", timeout: 300_000, stdio: ["ignore", "pipe", "pipe"] });
-const median = (values) => { const sorted = [...values].sort((left, right) => left - right); return sorted[Math.floor(sorted.length / 2)]; };
 const hash = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const context = options["--metrics"] ? captureRun(options["--metrics"], { compiler, clang, mode: quick ? "quick" : "benchmark" }) : null;
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-task-benchmark-"));

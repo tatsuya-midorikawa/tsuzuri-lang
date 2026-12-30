@@ -41,6 +41,16 @@ function headings(source) {
     return found;
 }
 
+const headingsByPage = new Map();
+function headingsIn(page) {
+    let found = headingsByPage.get(page);
+    if (!found) {
+        found = headings(readFileSync(page, 'utf8'));
+        headingsByPage.set(page, found);
+    }
+    return found;
+}
+
 try {
     if (referenceDir) collect(join(referenceDir, 'docs'));
     else for (const page of requested) if (existsSync(page)) pages.push(page);
@@ -59,7 +69,7 @@ try {
             const destination = path ? resolve(dirname(page), decodeURIComponent(path)) : page;
             assert.ok(existsSync(destination), `${label}: missing link ${target}`);
             if (fragment && extname(destination) === '.md') {
-                assert.ok(headings(readFileSync(destination, 'utf8')).has(decodeURIComponent(fragment)), `${label}: missing heading ${target}`);
+                assert.ok(headingsIn(destination).has(decodeURIComponent(fragment)), `${label}: missing heading ${target}`);
             }
             links++;
         }

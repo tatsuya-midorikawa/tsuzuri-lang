@@ -565,7 +565,7 @@ IO.puts $"{first},{second},{snap1},{snap2},{via_using},{ordered_sum}"
     const ran = cli(["run", b12Project, `-O${optimization}`]);
     assert.equal(ran.stdout.replace(/\r\n/g, "\n"), "6158,6158,35,35,21,13\n");
     const drops = ran.stderr.trim().split(/\r?\n/);
-    // `reusable` runs twice; then `and_order` runs both IO actions ("first", "second") before active pattern ("match")!
+    // `reusable` runs twice; then `and_order` runs both IO actions ("first", "second") before active pattern ("match").
     const expectedOneRun = [
       "drop:w1", "drop:w2", "drop:w3", "drop:w4", "drop:w5", "drop:w6",
       "drop:f3", "drop:f4", "drop:f5", "drop:opened", "drop:outer",
@@ -603,8 +603,8 @@ fn b12_entry seed =
     }
     run_io act * 1000 + run_io act
 `);
-  // Wait: `run_io` with `let! v = act; v` has return type `i64` (no builder produces `i64`!), so `run_io` IS a direct-context function!
-  // For seed = 3: i=1 (13), i=2 (skip), i=3 (33), i=4 (43), i=5 (break), extra=1,2 -> sum = 13+33+43+1+2 = 92 -> 92092!
+  // `run_io` with `let! v = act; v` returns `i64`, which no builder produces, so `run_io` is a direct-context function.
+  // For seed = 3: i=1 (13), i=2 (skip), i=3 (33), i=4 (43), i=5 (break), extra=1,2 -> sum = 13+33+43+1+2 = 92 -> 92092.
   const b12Ir = join(temporary, "b12-wasm-native.ll");
   const b12Header = join(temporary, "b12-wasm-native.h");
   cli(["build", b12WasmDir, "--emit", "header", "-o", b12Header]);

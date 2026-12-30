@@ -482,13 +482,11 @@ impl<'w, 'a> Lower<'w, 'a> {
         &mut self,
         ty: Ty,
         aggregate: Val,
-        value_ty: Ty,
         value: Val,
         start: u32,
         len: u32,
     ) -> Res<Val> {
         let (first, byte, element) = self.aggregate_path(ty, start, len)?;
-        let _ = value_ty;
         match aggregate {
             Val::Multi { .. } => {
                 let mut leaves = self.leaves(aggregate)?;
@@ -650,8 +648,7 @@ impl<'w, 'a> Lower<'w, 'a> {
         Ok(self.b.ins().iadd(base, scaled))
     }
 
-    pub(super) fn shuffle(&mut self, ty: Ty, a: Val, b: Val, start: u32, len: u32) -> Res<Val> {
-        let _ = ty;
+    pub(super) fn shuffle(&mut self, a: Val, b: Val, start: u32, len: u32) -> Res<Val> {
         let (la, lb) = (self.leaves(a)?, self.leaves(b)?);
         let func = self.func;
         let mut out = Vec::with_capacity(len as usize);

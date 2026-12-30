@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { arch, cpus, loadavg, platform, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { median } from "./metrics.mjs";
 
 // Matched comparison of Matrix.mul and its siblings with plain C (C11, -O3, -ffp-contract=off). Every
 // implementation builds the same n x n inputs, performs the same per-element order of operations (the
@@ -206,7 +207,6 @@ int main(void) {
     view.setFloat64(0, value);
     return view.getBigUint64(0).toString(16).padStart(16, "0");
   };
-  const median = (values) => [...values].sort((a, b) => a - b)[values.length >> 1];
   const wasmModes = [["Tsuzuri Matrix.mul", 0n, "f64"], ["Tsuzuri i-j-k loop (Phase 1 order)", 4n, "f64"], ["Tsuzuri Matrix.mul_parallel", 1n, "f64"],
     ["Tsuzuri Matrix.mul_fma", 2n, "fused"], ["Tsuzuri Matrix.mul_fma_parallel", 3n, "fused"]];
   console.log(`note: wasm32 always uses the software fma, so Tsuzuri mul_fma and mul_fma_parallel are timed there with one product per sample, ${quick ? "9" : "3"} samples${quick ? " at n=16" : fusedAll ? " at n=64, 128 and 256" : " at n=64 only (--fused-all adds 128 and 256)"}.`);

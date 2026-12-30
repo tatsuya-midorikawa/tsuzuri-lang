@@ -217,7 +217,7 @@ pub(crate) fn analyze(
 
 /// Like `analyze`, plus `entry` facts proven across all call/construction sites of `function`
 /// (PR72, replacing PR69's `analyze_with_initial`).
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn analyze_with_entry(
     module: &CheckedModule,
     function: &CheckedFunction,
@@ -2498,96 +2498,6 @@ fn lower_term(operator: BinaryOp, left: &TypedExpr, right: &TypedExpr) -> Option
     } else {
         None
     }
-}
-
-/// `i < len(v)`, `len(v) > i` or `i <= len(v) - 1`, returning the local and the array.
-#[allow(dead_code)]
-fn upper_term(
-    module: &CheckedModule,
-    operator: BinaryOp,
-    left: &TypedExpr,
-    right: &TypedExpr,
-) -> Option<(usize, Target)> {
-    match operator {
-        BinaryOp::Less => Some((index_local(left)?, length_root(module, right)?)),
-        BinaryOp::Greater => Some((index_local(right)?, length_root(module, left)?)),
-        BinaryOp::LessEqual => Some((index_local(left)?, last_index_root(module, right)?)),
-        _ => None,
-    }
-}
-
-/// `len(v) >= n`, `len(v) == n`, `len(v) > n`, `len(v) != 0` and their mirrors (PR10, PR45): the
-/// array, whether the bound is strict, and `n`.
-#[allow(dead_code)]
-fn length_term<'a>(
-    module: &CheckedModule,
-    operator: BinaryOp,
-    left: &'a TypedExpr,
-    right: &'a TypedExpr,
-) -> Option<(Target, bool, &'a TypedExpr)> {
-    let (length, strict, other) = match operator {
-        BinaryOp::GreaterEqual | BinaryOp::Greater => (left, operator == BinaryOp::Greater, right),
-        BinaryOp::LessEqual | BinaryOp::Less => (right, operator == BinaryOp::Less, left),
-        BinaryOp::Equal => match length_root(module, left) {
-            Some(array) => return Some((array, false, right)),
-            None => (right, false, left),
-        },
-        BinaryOp::NotEqual => {
-            if matches!(right.kind, TypedExprKind::Int(0)) {
-                (left, true, right)
-            } else if matches!(left.kind, TypedExprKind::Int(0)) {
-                (right, true, left)
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
-    };
-    Some((length_root(module, length)?, strict, other))
-}
-
-/// `b <= len(v)`, `b <= len(v) - k`, `k <= len(v) - b` and `b + k <= len(v)`, with `<` for a slack
-/// of `k + 1` (or 1), and their mirrors (F19): the local `b` and its expression, the array, the slack, and whether the
-/// bound is the sum `b + k`, which may wrap. For `b >= 0`, `len(v) - k` and `len(v) - b` cannot
-/// wrap, as `len(v) >= 0` and `k` is a literal `>= 0`.
-#[allow(dead_code)]
-fn window_term<'a>(
-    module: &CheckedModule,
-    operator: BinaryOp,
-    left: &'a TypedExpr,
-    right: &'a TypedExpr,
-) -> Option<(usize, &'a TypedExpr, Target, u64, bool)> {
-    let (small, large, strict) = match operator {
-        BinaryOp::LessEqual => (left, right, false),
-        BinaryOp::Less => (left, right, true),
-        BinaryOp::GreaterEqual => (right, left, false),
-        BinaryOp::Greater => (right, left, true),
-        _ => return None,
-    };
-    let slack = |k: u64| k.checked_add(u64::from(strict));
-    // `b < len(v)` bounds the step `b = b + 1` of a scalar tail loop.
-    if let (Some(base), Some(array)) = (index_local(small), length_root(module, large)) {
-        return Some((base, small, array, u64::from(strict), false));
-    }
-    if let TypedExprKind::Binary(BinaryOp::Subtract, length, subtrahend) = &large.kind {
-        let array = length_root(module, length)?;
-        if let (Some(base), Some(k)) = (index_local(small), offset_literal(subtrahend)) {
-            return Some((base, small, array, slack(k)?, false));
-        }
-        let (Some(base), Some(k)) = (index_local(subtrahend), offset_literal(small)) else {
-            return None;
-        };
-        return Some((base, subtrahend, array, slack(k)?, false));
-    }
-    let TypedExprKind::Binary(BinaryOp::Add, first, second) = &small.kind else {
-        return None;
-    };
-    let array = length_root(module, large)?;
-    let (base, k) = match offset_literal(second) {
-        Some(k) => (first.as_ref(), k),
-        None => (second.as_ref(), offset_literal(first)?),
-    };
-    Some((index_local(base)?, base, array, slack(k)?, true))
 }
 
 /// An `i64` literal `>= 0`.

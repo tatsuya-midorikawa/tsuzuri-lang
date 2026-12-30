@@ -1109,7 +1109,6 @@ export function runProcess(command: string, args: string[], options: ProcessOpti
 			options.signal?.removeEventListener('abort', cancel);
 			if (failure) { reject(failure); } else { resolve({ code: code ?? 1, signal, stdout, stderr }); }
 		});
-		if (options.signal?.aborted) { cancel(); }
 	});
 }
 

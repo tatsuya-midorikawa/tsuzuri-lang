@@ -494,7 +494,6 @@ fn emit_op_value(
         ));
         offset += full_lanes;
     }
-    let vec_full = format!("<{full_lanes} x i{bits}>");
     let mut combined = chunks[0].clone();
     let mut cur_lanes = full_lanes;
     for chunk in chunks.into_iter().skip(1) {
@@ -517,7 +516,6 @@ fn emit_op_value(
     if cur_lanes == lanes {
         combined
     } else {
-        let _ = vec_full;
         extract_lanes(&combined, bits, cur_lanes, lanes, 0, fresh, out)
     }
 }

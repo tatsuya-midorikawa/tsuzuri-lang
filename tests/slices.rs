@@ -177,7 +177,7 @@ test_views ()
     assert!(module.warnings.is_empty(), "{:?}", module.warnings);
     for (wasm, width) in [(false, "i64"), (true, "i32")] {
         let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
-        // Static `[6 x i8]` constant emitted, and `owned_ping` uses one `@llvm.memcpy` instead of 6 `store i8`s!
+        // Static `[6 x i8]` constant emitted, and `owned_ping` uses one `@llvm.memcpy` instead of 6 `store i8`s.
         assert!(
             ir.contains("private unnamed_addr constant [6 x i8] c\"\\50\\49\\4E\\47\\0D\\0A\""),
             "{ir}"

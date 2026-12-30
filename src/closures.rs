@@ -305,7 +305,7 @@ impl Checker<'_> {
             FnPurity::Normal
         } else if let Some(p) = expected_purity {
             p
-        } else if pure_rules::expr_directly_calls_io(&body, self.signatures, self.names) {
+        } else if pure_rules::expr_directly_calls_io(&body, self.names) {
             FnPurity::Io
         } else {
             FnPurity::Normal

@@ -58,11 +58,10 @@ class DiscoveryError extends Error {
 }
 
 export function registerTesting(context: vscode.ExtensionContext, output: vscode.OutputChannel, workflow: {
-	markStart?: (initialRoots?: readonly string[], signal?: AbortSignal) => RunStart;
-	prepare?: (roots: readonly string[], mark: RunStart, signal?: AbortSignal) => Promise<RunStart> | RunStart;
-	begin: (roots: readonly string[], signal?: AbortSignal) => Promise<RunStart> | RunStart;
-	endRun?: (start?: RunStart) => void;
-	pruneRoots?: (staleRoots: readonly string[], activeTestingRoots?: ReadonlySet<string>) => Promise<void> | void;
+	markStart: (initialRoots?: readonly string[], signal?: AbortSignal) => RunStart;
+	prepare: (roots: readonly string[], mark: RunStart, signal?: AbortSignal) => Promise<RunStart> | RunStart;
+	endRun: (start?: RunStart) => void;
+	pruneRoots: (staleRoots: readonly string[], activeTestingRoots?: ReadonlySet<string>) => Promise<void> | void;
 	track: (root: string) => void;
 	publishDiagnostics: (root: string, text: string, start: RunStart) => Promise<void>;
 	ensureDebugger: () => Promise<void>;
@@ -221,7 +220,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		}
 		stale.forEach(removeProject);
 		for (const root of used) { addProject(root); }
-		await workflow.pruneRoots?.(stale, new Set(roots.keys()));
+		await workflow.pruneRoots(stale, new Set(roots.keys()));
 	}
 
 	const changed = async (uri: vscode.Uri) => {
@@ -313,14 +312,12 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		let activeRun: RunStart | undefined;
 		try {
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
-			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)], abort.signal) : undefined;
+			const mark = workflow.markStart([...requestedRoots(request)], abort.signal);
 			activeRun = mark;
 			if (!request.include?.length) { await refreshRoots(); }
 			if (token.isCancellationRequested) { return summary; }
 			const selectedRoots = [...requestedRoots(request)];
-			const start = mark && workflow.prepare
-				? await workflow.prepare(selectedRoots, mark, abort.signal)
-				: await workflow.begin(selectedRoots, abort.signal);
+			const start = await workflow.prepare(selectedRoots, mark, abort.signal);
 			activeRun = start;
 			for (const root of selectedRoots) {
 				if (token.isCancellationRequested) { break; }
@@ -363,7 +360,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 				else { execution.errored(item, new vscode.TestMessage(String(error))); summary.errored++; }
 			}
 		} finally {
-			workflow.endRun?.(activeRun);
+			workflow.endRun(activeRun);
 			subscription.dispose();
 			execution.end();
 		}
@@ -384,14 +381,12 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 		let activeRun: RunStart | undefined;
 		try {
 			if (!await vscode.workspace.saveAll(false)) { return summary; }
-			const mark = workflow.markStart ? workflow.markStart([...requestedRoots(request)], abort.signal) : undefined;
+			const mark = workflow.markStart([...requestedRoots(request)], abort.signal);
 			activeRun = mark;
 			if (!request.include?.length) { await refreshRoots(); }
 			if (token.isCancellationRequested) { return summary; }
 			const targetRoots = [...requestedRoots(request)];
-			const start = mark && workflow.prepare
-				? await workflow.prepare(targetRoots, mark, abort.signal)
-				: await workflow.begin(targetRoots, abort.signal);
+			const start = await workflow.prepare(targetRoots, mark, abort.signal);
 			activeRun = start;
 			if (token.isCancellationRequested) { return summary; }
 			const selected: vscode.TestItem[] = [];
@@ -415,7 +410,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 			const result = await runCompiler(context, root, testDebugArguments(root, index, run, debugMap), { signal: abort.signal });
 			execution.appendOutput((result.stdout + result.stderr).replace(/\r?\n/g, '\r\n'));
 			await publishDiagnostics(root, result.stderr, start);
-			workflow.endRun?.(activeRun);
+			workflow.endRun(activeRun);
 			activeRun = undefined;
 			const built = jsonLines(result.stdout).find(record => record.type === 'debug');
 			if (result.code !== 0 || !built || typeof built.program !== 'string' || !Array.isArray(built.arguments)) {
@@ -444,7 +439,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 				summary.errored++;
 			}
 		} finally {
-			workflow.endRun?.(activeRun);
+			workflow.endRun(activeRun);
 			subscription.dispose();
 			execution.end();
 			// The session has ended, so nothing holds the runner; a file that cannot be removed only stays behind.

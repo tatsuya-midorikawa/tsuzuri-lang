@@ -135,9 +135,10 @@ try {
     trackedObjects.push(trackedObject);
     const wasm = join(temporary, `${label}.wasm`);
     run(binary, ["build", input, "--target", "wasm32", "-O3", "-o", wasm]);
-    const module = await WebAssembly.compile(readFileSync(wasm));
+    const bytes = readFileSync(wasm);
+    const module = await WebAssembly.compile(bytes);
     assert.deepEqual(WebAssembly.Module.imports(module), []);
-    wasmModules.push([label, module, readFileSync(wasm).byteLength]);
+    wasmModules.push([label, module, bytes.byteLength]);
   }
   const host = join(root, "benchmarks/computations/native.cpp");
   const hostFlags = ["--driver-mode=g++", ...flags, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", temporary,

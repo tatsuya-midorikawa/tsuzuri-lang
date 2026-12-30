@@ -440,7 +440,9 @@ function transcriptText(file) {
   let value = null;
   try {
     value = JSON.parse(text);
-  } catch {}
+  } catch {
+    // Text that is not JSON leaves `value` null, which the assertion below reports with the file name.
+  }
   assert.ok(value !== null && Array.isArray(value.log) && value.log.length > 0 && Array.isArray(value.publishes),
     `${file} is not a transcript (log with at least one request, publishes)`);
   return text;

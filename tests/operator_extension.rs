@@ -117,7 +117,7 @@ fn declaration_headers_head_rule_coverage_rule_and_overlaps() {
         "{d_left:?}"
     );
 
-    // Covered generic `Vec3<'a>` and `extern type copy Buf` -> accepted!
+    // Covered generic `Vec3<'a>` and `extern type copy Buf` -> accepted.
     emits(
         "record Vec3<'a> { x: 'a, y: 'a, z: 'a }\n\
          instance (Mul<'a>, Copy<'a>) => Mul<Vec3<'a>, 'a, Vec3<'a>> {\n\
@@ -191,7 +191,7 @@ fn orphan_rules_and_std_overlap_locations() {
         check_err(src, "E1016", "orphan_instance");
     }
 
-    // Program-wide orphan rule: Money in same module OR another user module of the program is accepted!
+    // Program-wide orphan rule: Money in same module OR another user module of the program is accepted.
     emits(
         "record Money { cents: f64 }\n\
          instance Mul<f64, Money, Money> { fn mul k m = Money { cents: deref k * m.cents } }\n\
@@ -228,7 +228,7 @@ fn orphan_rules_and_std_overlap_locations() {
     assert!(!d.related.is_empty(), "must reference std instance: {d:?}");
 
     // Overlap with std's open scalar OEI (`Mul<'a, Tensor<'a>, Tensor<'a>>` and `Mul<Tensor<'a>, 'a, Tensor<'a>>`)
-    // reports E1016 `overlapping_instance` at the user's class name with std in `related`!
+    // reports E1016 `overlapping_instance` at the user's class name with std in `related`.
     for head in [
         "Mul<Money, Tensor<Money>, Tensor<Money>>",
         "Mul<Tensor<Money>, Money, Tensor<Money>>",

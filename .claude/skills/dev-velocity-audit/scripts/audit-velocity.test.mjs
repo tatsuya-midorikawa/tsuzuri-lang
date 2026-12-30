@@ -101,7 +101,7 @@ test('threshold triggers and preventive violations are deterministically detecte
     // Block-commented `mod orphan;` inside suite_core.rs must NOT count as registering `tests/orphan.rs`.
     writeFileSync(path.join(root, 'tests', 'suite_core.rs'), 'mod sample;\n/*\nmod orphan;\n*/\n');
     writeFileSync(path.join(root, 'tests', 'orphan.rs'), '#[test]\nfn pin() { assert_eq!(SOURCES.len(), 84); }\n');
-    // Keep `builtin_facts` in doc comments and string literals, but remove the actual call!
+    // Keep `builtin_facts` in doc comments and string literals, but remove the actual call.
     writeFileSync(
       path.join(root, 'src', 'pure_rules.rs'),
       '/// Still mentions effects::builtin_facts in comments.\npub fn impure() -> &\'static str { "builtin_facts(x)" }\n',

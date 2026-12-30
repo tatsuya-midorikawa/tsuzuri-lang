@@ -570,7 +570,7 @@ async function runSuite(
 			await rm(transient, { recursive: true });
 			await cleared(`dependency result cleared by deleting g42-round-${round}`, calc);
 			// Separate case: delete an already-existing sibling directory BEFORE starting the next run while holding its
-			// watcher delete notification across the run boundary, then release it after the `E1003` run and verify `E1003` stays!
+			// watcher delete notification across the run boundary, then release it after the `E1003` run and verify `E1003` stays.
 			// G58: wait for the watcher's creation event on the new folder before writing `Main.tz` inside it (Linux inotify).
 			const delayedTransient = path.join(packages, `g42-delayed-${round}`);
 			await createWatched(delayedTransient);

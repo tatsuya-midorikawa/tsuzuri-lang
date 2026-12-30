@@ -360,7 +360,7 @@ def bad :: unit -> i32 = \\() ->
 
 #[test]
 fn bitwidth_wrap_and_ieee754_nan_and_vec_mutation_soundness() {
-    // 32-bit wrap: `PosI32 + PosI32` can wrap to negative -> MUST reject!
+    // 32-bit wrap: `PosI32 + PosI32` can wrap to negative -> MUST reject.
     rejects(
         &format!(
             "\
@@ -372,7 +372,7 @@ def bad_add :: Pos -> Pos -> Pos = \\a b -> a + b
         "refinement_unproven",
     );
 
-    // Bounded non-wrapping addition -> MUST accept!
+    // Bounded non-wrapping addition -> MUST accept.
     accepts(&format!(
         "\
 type Small = {{ v: i32 | v >= 1 && v <= 1000 }}
@@ -381,7 +381,7 @@ def ok_add :: Small -> Small -> Pos = \\a b -> a + b
 {MAIN}"
     ));
 
-    // IEEE 754: `x != 0.0` does NOT exclude `NaN` -> MUST reject!
+    // IEEE 754: `x != 0.0` does NOT exclude `NaN` -> MUST reject.
     rejects(
         &format!(
             "\
@@ -392,14 +392,14 @@ def bad_nan :: {{ x: f64 | x != 0.0 }} -> {{ x: f64 | !Math.is_nan x }} = \\x ->
         "refinement_unproven",
     );
 
-    // IEEE 754: finite closed interval implies finite and non-NaN -> MUST accept!
+    // IEEE 754: finite closed interval implies finite and non-NaN -> MUST accept.
     accepts(&format!(
         "\
 def ok_unit :: {{ x: f64 | x >= 0.0 && x <= 1.0 }} -> {{ x: f64 | Math.is_finite x && !Math.is_nan x }} = \\x -> x
 {MAIN}"
     ));
 
-    // Vec mutation invalidates length-dependent facts!
+    // Vec mutation invalidates length-dependent facts.
     rejects(
         &format!(
             "\
@@ -497,7 +497,7 @@ def main :: unit -> i32 = \\() ->
         !ir.contains("@tz.builtin.$ensures"),
         "unexpected runtime ensures in IR"
     );
-    // Bounds check is completely eliminated inside `Main.at`!
+    // Bounds check is completely eliminated inside `Main.at`.
     let at_body = ir_fn_body(&ir, "@tz.fn.Main.at(");
     assert!(
         !at_body.contains("tsuzuri_trap")
@@ -562,7 +562,7 @@ def bad_escape :: unit -> (i64 -> ref [i32] -> i32) = \\() -> at
         "dependent_refinement_partial_application",
     );
 
-    // Single-parameter `@refines` allows partial application after the refined arg is checked!
+    // Single-parameter `@refines` allows partial application after the refined arg is checked.
     accepts(&format!(
         "\
 def add_pos :: i32 -> i32 -> i32 = \\a b ->
@@ -621,7 +621,7 @@ def main :: unit -> i32 = \\() ->
     let ir_proven = emit_ir(source, RangeFlags::Proven);
     let ir_audit = emit_ir(source, RangeFlags::Audit);
 
-    // 1. Division trap elided in `fast_div` under `Proven`, kept in `Audit`!
+    // 1. Division trap elided in `fast_div` under `Proven`, kept in `Audit`.
     let div_proven = ir_fn_body(&ir_proven, "@tz.fn.Main.fast_div(");
     assert!(
         !div_proven.contains("tsuzuri_trap")
@@ -637,7 +637,7 @@ def main :: unit -> i32 = \\() ->
         "expected audit trap in Main.fast_div (Audit):\n{div_audit}"
     );
 
-    // 2. `@checked` overflow check elided in `fast_checked_add` under `Proven`!
+    // 2. `@checked` overflow check elided in `fast_checked_add` under `Proven`.
     let chk_proven = ir_fn_body(&ir_proven, "@tz.fn.Main.fast_checked_add(");
     assert!(
         !chk_proven.contains("with.overflow"),
@@ -648,7 +648,7 @@ def main :: unit -> i32 = \\() ->
         "expected plain `add nsw i32` in Main.fast_checked_add (Proven):\n{chk_proven}"
     );
 
-    // 3. `Maybe<Port>` compressed to bare 4-byte `i32` with sentinel `65536`!
+    // 3. `Maybe<Port>` compressed to bare 4-byte `i32` with sentinel `65536`.
     assert!(
         ir_proven.contains("i32 @tz.fn.Main.wrap_port(i32"),
         "expected Maybe<Port> to lower to bare i32 return type:\n{ir_proven}"

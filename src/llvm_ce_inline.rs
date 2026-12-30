@@ -393,11 +393,10 @@ impl<'a> InlineCtx<'a> {
         call_span: Span,
         make_ok_body: impl FnOnce(&mut Self, Local) -> TypedExpr,
     ) -> Option<TypedExpr> {
-        let (src_union_id, src_ok_case, src_err_case, src_ok_ty, src_err_ty) =
+        let (_, src_ok_case, src_err_case, src_ok_ty, src_err_ty) =
             self.union_cases(&src.ty, builder)?;
         let (res_union_id, _, res_err_case, _, res_err_ty) =
             self.union_cases(&result_ty, builder)?;
-        let _ = src_union_id;
         let scrutinee_id = self.fresh_local_id();
         let scrutinee_local = Local {
             id: scrutinee_id,

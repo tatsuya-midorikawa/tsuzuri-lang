@@ -668,7 +668,7 @@ impl FloatFact {
                 self.tighten_hi(value, true);
             }
             CmpOp::Ne => {
-                // IEEE 754: `NaN != c` is true, so `!=` does NOT imply `non_nan`!
+                // IEEE 754: `NaN != c` is true, so `!=` does NOT imply `non_nan`.
                 if value == 0.0 {
                     self.non_zero = true;
                 }
@@ -1037,9 +1037,8 @@ impl FactEnv {
             }
         }
         // Propagate bounds between `u` and `v`: `u <= v + c` and `v >= u - c`.
-        if let Some(&(v_lo, v_hi)) = self.intervals.get(&v) {
+        if let Some(&(_, v_hi)) = self.intervals.get(&v) {
             self.tighten_interval(u, i128::MIN, v_hi.saturating_add(c));
-            let _ = v_lo;
         }
         if let Some(&(u_lo, _)) = self.intervals.get(&u) {
             self.tighten_interval(v, u_lo.saturating_sub(c), i128::MAX);
@@ -1653,7 +1652,7 @@ impl FactEnv {
             _ => return,
         };
         // Record `k * u <= v + k * upper_offset + (k - 1)`.
-        // And whenever `v >= 0`, `v / k <= v`, so `u <= v + upper_offset`!
+        // And whenever `v >= 0`, `v / k <= v`, so `u <= v + upper_offset`.
         self.scaled_upper.insert((*u, v), (k, upper_offset));
         if self.intervals.get(&v).is_some_and(|&(vlo, _)| vlo >= 0) {
             self.add_diff(*u, v, upper_offset);

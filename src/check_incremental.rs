@@ -575,7 +575,7 @@ fn computation_block_has_refinement(block: &crate::syntax::ComputationBlock) -> 
     })
 }
 
-fn program_has_refinements(prog: &Program) -> bool {
+pub(super) fn program_has_refinements(prog: &Program) -> bool {
     prog.type_aliases
         .iter()
         .any(|a| a.newtype.is_some() || type_expr_has_refinement(&a.target))
@@ -1315,7 +1315,7 @@ fn update_in_place(
                     continue;
                 }
                 // If an ordinary monomorphic function is completely identical in `Mode::Full`
-                // (e.g. functions above the edited one in the same file!), skip re-checking it too!
+                // (e.g. functions above the edited one in the same file!), skip re-checking it too.
                 if encoded_eq(new_fn, old_fn, src, Mode::Full) {
                     continue;
                 }
@@ -1328,7 +1328,7 @@ fn update_in_place(
         }
     }
 
-    // Re-check and `finish` ONLY `changed_decls`!
+    // Re-check and `finish` ONLY `changed_decls`.
     let types = TypeContext {
         records: &snap.final_module.records,
         unions: &snap.final_module.unions,
@@ -1581,7 +1581,7 @@ fn update_in_place(
             post_updates.push((spec_id, spec_fn));
             post_updates.extend(lifted);
         }
-        // Verify fact-neutrality BEFORE committing, then install and run concrete ownership check!
+        // Verify fact-neutrality BEFORE committing, then install and run concrete ownership check.
         for &(fid, ref new_fn) in &post_updates {
             let old_fn = &snap.final_module.functions[fid];
             if !crate::ownership::is_fact_neutral_pair(
@@ -1655,7 +1655,7 @@ fn update_in_place(
         snap.final_semantic = None;
     }
 
-    // Reassemble sorted warnings!
+    // Reassemble sorted warnings.
     let mut warnings: Vec<Diagnostic> = snap
         .fn_warnings
         .iter()
@@ -1788,7 +1788,7 @@ mod tests {
         assert_eq!(hit_warm, "warm-zero-edit");
         assert_eq!(emit(&m_warm.unwrap()), ir0_cold);
 
-        // Step 1: Monomorphic body edit in Alpha.f0!
+        // Step 1: Monomorphic body edit in Alpha.f0.
         let alpha_1 = synthetic_mod(64);
         let (m1, hit1) = check_resident(&mut resident, &alpha_1, &beta_0);
         assert_eq!(
@@ -1802,13 +1802,13 @@ mod tests {
             "incremental IR must match cold IR byte-for-byte"
         );
 
-        // Step 2: Error injection -> fallback -> exact cold error match -> recovery!
+        // Step 2: Error injection -> fallback -> exact cold error match -> recovery.
         let alpha_err = alpha_1.replace("total = total *", "total = \"bad\" *");
         let (err_res, _) = check_resident(&mut resident, &alpha_err, &beta_0);
         let err_cold = check_cold(&alpha_err, &beta_0);
         assert_eq!(err_res.unwrap_err(), err_cold.unwrap_err());
 
-        // Recovery + subsequent edit hits incremental path again!
+        // Recovery + subsequent edit hits incremental path again.
         let alpha_2 = synthetic_mod(999);
         let _ = check_resident(&mut resident, &alpha_1, &beta_0);
         let (m2, hit2) = check_resident(&mut resident, &alpha_2, &beta_0);
@@ -1818,7 +1818,7 @@ mod tests {
             emit(&check_cold(&alpha_2, &beta_0).unwrap())
         );
 
-        // Step 2b: Unused private function warning toggled by monomorphic body edit!
+        // Step 2b: Unused private function warning toggled by monomorphic body edit.
         let alpha_unused = alpha_2.replace("    let s0 = f0 seed\n    f1 s0\n", "    f1 seed\n");
         let (m_unused, hit_unused) = check_resident(&mut resident, &alpha_unused, &beta_0);
         assert_eq!(hit_unused, "incremental-body-edit");
@@ -1833,7 +1833,7 @@ mod tests {
             "expected unused private warning on f0"
         );
 
-        // Step 3: Generic function body edit (`twice`) triggers clean fallback and matches cold IR!
+        // Step 3: Generic function body edit (`twice`) triggers clean fallback and matches cold IR.
         let alpha_gen = alpha_2.replace("value + value", "value + value + value");
         let (m_gen, hit_gen) = check_resident(&mut resident, &alpha_gen, &beta_0);
         assert_ne!(hit_gen, "incremental-body-edit");
@@ -1842,7 +1842,7 @@ mod tests {
             emit(&check_cold(&alpha_gen, &beta_0).unwrap())
         );
 
-        // Step 4: Public signature edit triggers clean fallback and matches cold diagnostics/IR!
+        // Step 4: Public signature edit triggers clean fallback and matches cold diagnostics/IR.
         let alpha_sig = alpha_2.replace(
             "def run :: i64u -> i64u = \\seed ->",
             "def run :: i64u -> i64u -> i64u = \\seed extra ->\n    let _ = extra",
@@ -1864,7 +1864,7 @@ mod tests {
             assert_eq!(emit(&res), emit(&cold));
         }
 
-        // Step 5: File addition & removal + 30 consecutive body edits keep memory flat (no leak)!
+        // Step 5: File addition & removal + 30 consecutive body edits keep memory flat (no leak).
         let _ = check_resident(&mut resident, &alpha_0, &beta_0);
         let baseline_bytes = resident.bytes();
         for step in 1..=30 {

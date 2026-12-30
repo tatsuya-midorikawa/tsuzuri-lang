@@ -1771,7 +1771,7 @@ impl Type {
     /// Whether a shared borrow of a value of this type reaches memory that other threads change:
     /// an `Atomic` or a `Mutex`, however deep (F10). A reference to a type without it never sees
     /// a change under it, which is what `noalias readonly` on such a parameter asks (PR01).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn has_interior_mutability(&self, types: &TypeContext<'_>) -> bool {
         types.reaches(self, |ty| ty.is_shared_cell(types))
     }
@@ -11089,7 +11089,7 @@ fn check_modules_collect(
             || !module.compound_assigns.local_refinements.is_empty()
             || modules[..disk_user_count]
                 .iter()
-                .any(|m| disk::program_has_refinements_pub(m.program)));
+                .any(|m| incremental::program_has_refinements(m.program)));
     let disk_user_bound = (want_disk_record || disk_run.is_some())
         && modules[..disk_user_count].iter().any(|input| {
             input

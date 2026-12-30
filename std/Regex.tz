@@ -5317,7 +5317,7 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
                 break
         if need_pike then pike_find_bytes re bytes lit_scan else (res_s, res_e)
     elif re.dfa_mode == 0 then
-        // No Byte DFA: still apply PRE_INNER_LITERAL / PRE_LITERAL_PREFIX / PRE_MULTI_LITERAL_PREFIX quick rejection!
+        // No Byte DFA: still apply PRE_INNER_LITERAL / PRE_LITERAL_PREFIX / PRE_MULTI_LITERAL_PREFIX quick rejection.
         if re.pre_kind == PRE_LITERAL_PREFIX && re.op_ok then
             let mut slots: [i64; 32] = FixedArray.init (\_ -> -1)
             let mut scan = start

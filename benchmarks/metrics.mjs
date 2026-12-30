@@ -107,11 +107,23 @@ export function artifactFingerprint(file) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+// An even count averages the two middle samples.
+const middle = (values) => {
+  const sorted = [...values].sort((left, right) => left - right);
+  return (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
+};
+
 export function median(values) {
   assert.ok(Array.isArray(values) && values.length > 0 && values.every((value) => Number.isFinite(value) && value >= 0),
     "samples must be nonempty, finite and nonnegative");
-  const sorted = [...values].sort((left, right) => left - right);
-  return (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
+  return middle(values);
+}
+
+// The median of samples that may be negative: differences, and times with a baseline subtracted.
+export function signedMedian(values) {
+  assert.ok(Array.isArray(values) && values.length > 0 && values.every((value) => Number.isFinite(value)),
+    "samples must be nonempty and finite");
+  return middle(values);
 }
 
 export function summarize(samples) {

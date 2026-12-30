@@ -554,7 +554,7 @@ fn update_graph g calls =
     let inserted = HashMap.get_or_insert_mut 100 777 (ref mut g.id2idx)
     ok = ok && existing == 5 && inserted == 777 && HashMap.len (ref g.id2idx) == 31
 
-    // `clear_mut` keeps capacity so re-inserting 30 keys allocates/reallocates 0 times!
+    // `clear_mut` keeps capacity so re-inserting 30 keys allocates/reallocates 0 times.
     HashMap.clear_mut (ref mut g.id2idx)
     ok = ok && HashMap.is_empty (ref g.id2idx)
     let start = Alloc.snapshot ()

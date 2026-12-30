@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus, loadavg, platform, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { signedMedian } from "./metrics.mjs";
 
 // F09 Phase 3: the measurements behind the cost rule of `Gpu.Auto` (src/runtime/gpu-vulkan.c, TZ_VK_AUTO_*).
 //   node benchmarks/run-gpu-vulkan.mjs target/release/tsuzuri [--runs 3] [--json]
@@ -31,7 +32,6 @@ const json = process.argv.includes("--json");
 const rounds = [1, 4, 16, 64, 256];
 const counts = [1000, 10000, 100000, 1000000, 4000000];
 const directory = mkdtempSync(join(tmpdir(), "tsuzuri-gpu-vulkan-bench-"));
-const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const execute = (program, args, env = {}) => {
   const result = spawnSync(program, args, { encoding: "utf8", timeout: 3600000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } });
   if (result.error || result.status !== 0) throw new Error(`${program} ${args.join(" ")}\n${result.stdout}\n${result.stderr}`);
@@ -149,7 +149,7 @@ for (const steps of rounds) {
   const coldProgram = join(cold, "program");
   execute(compiler, ["build", cold, "-O3", "-o", coldProgram]);
   const samples = Array.from({ length: runs }, () => execute(coldProgram, [], rule).stdout.trim().split(" ").map(Number));
-  report.cold.push({ rounds: steps, weight, open_ms: median(samples.map(sample => sample[0])) / 1e6, first_call_ms: median(samples.map(sample => sample[1])) / 1e6, second_call_ms: median(samples.map(sample => sample[2])) / 1e6 });
+  report.cold.push({ rounds: steps, weight, open_ms: signedMedian(samples.map(sample => sample[0])) / 1e6, first_call_ms: signedMedian(samples.map(sample => sample[1])) / 1e6, second_call_ms: signedMedian(samples.map(sample => sample[2])) / 1e6 });
   for (const count of counts) {
     if (!decided[count].equal) throw new Error(`rounds ${steps}, ${count} lanes: the device results differ from the CPU reference`);
     const cell = { rounds: steps, weight, lanes: count };
@@ -172,15 +172,15 @@ const perByte = (own(cell(1, 4000000), "vulkan") - own(cell(1, 1000000), "vulkan
 const heavy = cell(256, 4000000);
 const perDeviceOp = Math.max(0, (own(heavy, "vulkan") - own(cell(1, 4000000), "vulkan")) / (4000000 * (heavy.weight - cell(1, 4000000).weight)));
 const perOp = name => report.cells.filter(entry => entry.lanes >= 100000).map(entry => own(entry, name) / (entry.lanes * entry.weight));
-const stats = values => ({ min: Number(Math.min(...values).toFixed(3)), median: Number(median(values).toFixed(3)), max: Number(Math.max(...values).toFixed(3)) });
+const stats = values => ({ min: Number(Math.min(...values).toFixed(3)), median: Number(signedMedian(values).toFixed(3)), max: Number(Math.max(...values).toFixed(3)) });
 report.estimates = {
   call_ns: Math.round(own(cell(1, 1000), "vulkan")),
   byte_ns: Number(perByte.toFixed(3)),
   device_ns_per_op: Number(perDeviceOp.toFixed(4)),
   fallback_ns_per_op: stats(perOp("fallback")),
   reference_ns_per_op: stats(perOp("reference")),
-  open_ms: Number(median(report.cold.map(entry => entry.open_ms)).toFixed(1)),
-  compile_ms: Number(median(report.cold.map(entry => entry.first_call_ms - entry.second_call_ms)).toFixed(1)),
+  open_ms: Number(signedMedian(report.cold.map(entry => entry.open_ms)).toFixed(1)),
+  compile_ms: Number(signedMedian(report.cold.map(entry => entry.first_call_ms - entry.second_call_ms)).toFixed(1)),
 };
 const source = readFileSync(resolve(import.meta.dirname, "../src/runtime/gpu-vulkan.c"), "utf8");
 report.constants_in_runtime = Object.fromEntries([...source.matchAll(/#define (TZ_VK_AUTO_\w+) ([0-9.]+)/g)].map(match => [match[1], Number(match[2])]));
