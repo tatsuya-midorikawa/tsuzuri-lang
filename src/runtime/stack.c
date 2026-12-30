@@ -46,6 +46,12 @@ static struct {
     _Atomic uintptr_t low;
     _Atomic uintptr_t start;
     _Atomic uintptr_t end;
+    /* PM36: the top of a stack that the kernel grows on demand (the main thread's on Linux), 0 for
+       every other stack. The kernel refuses a growth that would come within its guard gap of another
+       mapping, which can be above the limit that this runtime raised after the program started: the
+       fault is then an unmapped address of the frame at the stack pointer, and both are between the
+       limit and this top. A thread whose stack pointer is elsewhere did not overflow this stack. */
+    _Atomic uintptr_t grows_from;
 } tz_stack_windows[TZ_STACK_THREADS];
 static atomic_uint tz_stack_count;
 
@@ -63,6 +69,18 @@ void tsuzuri_report_whole(int32_t category, const char *text, int64_t length);
 
 /* The report is written before anything can end the process, by every thread that overflows, so
    it is never lost to a second thread that overflows at the same time. */
+static _Noreturn void tz_stack_overflow(void) {
+    static const char message[] = "trap: stack overflow\n";
+#if defined(__APPLE__) && defined(TZ_REPORT_OSLOG)
+    if (tsuzuri_report_to_log()) {
+        tsuzuri_report_whole(0, message, (int64_t)(sizeof message - 1));
+        abort();
+    }
+#endif
+    (void)!write(2, message, sizeof message - 1);
+    abort();
+}
+
 static void tz_stack_fault(int signal, siginfo_t *info, void *context) {
     uintptr_t sp = 0;
 #ifdef TZ_UC_SP
@@ -74,40 +92,24 @@ static void tz_stack_fault(int signal, siginfo_t *info, void *context) {
     (void)context;
 #endif
     uintptr_t address = (uintptr_t)info->si_addr;
+    /* The lowest address that the frame at the stack pointer touches first. */
+    uintptr_t frame = sp > (uintptr_t)TZ_STACK_SP_BELOW_SLOP ? sp - (uintptr_t)TZ_STACK_SP_BELOW_SLOP : 0;
     int32_t (*guard)(uintptr_t) = atomic_load_explicit(&tsuzuri_stack_guard_hook, memory_order_acquire);
-    if (guard != 0 && guard(address)) {
-        static const char message[] = "trap: stack overflow\n";
-#if defined(__APPLE__) && defined(TZ_REPORT_OSLOG)
-        if (tsuzuri_report_to_log()) {
-            tsuzuri_report_whole(0, message, (int64_t)(sizeof message - 1));
-            abort();
-        }
-#endif
-        (void)!write(2, message, sizeof message - 1);
-        abort();
-    }
+    if (guard != 0 && guard(address)) tz_stack_overflow();
     unsigned count = atomic_load_explicit(&tz_stack_count, memory_order_acquire);
     if (count > TZ_STACK_THREADS) count = TZ_STACK_THREADS;
     for (unsigned slot = 0; slot < count; ++slot) {
         uintptr_t end = atomic_load_explicit(&tz_stack_windows[slot].end, memory_order_acquire);
         uintptr_t start = atomic_load_explicit(&tz_stack_windows[slot].start, memory_order_relaxed);
         uintptr_t low = atomic_load_explicit(&tz_stack_windows[slot].low, memory_order_relaxed);
+        uintptr_t grows_from = atomic_load_explicit(&tz_stack_windows[slot].grows_from, memory_order_relaxed);
         int in_window = end != 0 && address >= start && address < end;
+        int refused_growth = end != 0 && signal == SIGSEGV && info->si_code == SEGV_MAPERR
+            && sp >= low && sp < grows_from && address >= frame && address >= low && address < grows_from;
         int in_large_frame = end != 0 && sp != 0 && sp < low
             && low - sp <= (uintptr_t)TZ_STACK_LARGE_FRAME_LIMIT
-            && address >= (sp > (uintptr_t)TZ_STACK_SP_BELOW_SLOP ? sp - (uintptr_t)TZ_STACK_SP_BELOW_SLOP : 0)
-            && address < end;
-        if (in_window || in_large_frame) {
-            static const char message[] = "trap: stack overflow\n";
-#if defined(__APPLE__) && defined(TZ_REPORT_OSLOG)
-            if (tsuzuri_report_to_log()) {
-                tsuzuri_report_whole(0, message, (int64_t)(sizeof message - 1));
-                abort();
-            }
-#endif
-            (void)!write(2, message, sizeof message - 1);
-            abort();
-        }
+            && address >= frame && address < end;
+        if (in_window || refused_growth || in_large_frame) tz_stack_overflow();
     }
     /* Not an overflow: deliver the default action on the thread that received the signal. */
     struct sigaction action;
@@ -117,10 +119,11 @@ static void tz_stack_fault(int signal, siginfo_t *info, void *context) {
     if (sigaction(signal, &action, NULL) != 0 || raise(signal) != 0) _exit(128 + signal);
 }
 
-static void tz_stack_register(uintptr_t low) {
+static void tz_stack_register(uintptr_t low, uintptr_t grows_from) {
     unsigned slot = atomic_fetch_add_explicit(&tz_stack_count, 1, memory_order_acq_rel);
     if (slot >= TZ_STACK_THREADS) return;
     atomic_store_explicit(&tz_stack_windows[slot].low, low, memory_order_relaxed);
+    atomic_store_explicit(&tz_stack_windows[slot].grows_from, grows_from, memory_order_relaxed);
     atomic_store_explicit(&tz_stack_windows[slot].start, low > TZ_STACK_REACH ? low - TZ_STACK_REACH : 0, memory_order_relaxed);
     atomic_store_explicit(&tz_stack_windows[slot].end, low + TZ_STACK_REACH / 2, memory_order_release);
 }
@@ -128,28 +131,47 @@ static void tz_stack_register(uintptr_t low) {
 #if defined(__linux__)
 /* The main thread's stack grows on demand, down to RLIMIT_STACK below the end of its mapping, which
    is the end of the executable's file name. pthread_getattr_np cannot be used for it: musl reports
-   only what is mapped right now, glibc reads /proc. A fault beyond the limit hits just below it. */
-static uintptr_t tz_stack_main_low(void) {
+   only what is mapped right now, glibc reads /proc. A fault beyond the limit hits just below it.
+   `*top` is the end of the mapping.
+
+   PM36: the driver builds this file with TZ_STACK_RESERVE, the bytes that `--stack-size` reserves
+   for the main thread. Linux has no such size in the executable, so a soft limit below it is raised
+   here, as far as the hard limit allows; a larger limit of the environment stays. The kernel reads
+   the limit at each growth, so the raise holds for the rest of the run, and the processes that this
+   one starts inherit it. */
+static uintptr_t tz_stack_main_low(uintptr_t *top) {
     struct rlimit limit;
-    if (getrlimit(RLIMIT_STACK, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY || limit.rlim_cur == 0) return 0;
+    if (getrlimit(RLIMIT_STACK, &limit) != 0) return 0;
+#if defined(TZ_STACK_RESERVE)
+    if (limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur < (rlim_t)TZ_STACK_RESERVE) {
+        struct rlimit raised = limit;
+        raised.rlim_cur = limit.rlim_max == RLIM_INFINITY || limit.rlim_max > (rlim_t)TZ_STACK_RESERVE
+            ? (rlim_t)TZ_STACK_RESERVE
+            : limit.rlim_max;
+        if (setrlimit(RLIMIT_STACK, &raised) == 0) limit = raised;
+    }
+#endif
+    if (limit.rlim_cur == RLIM_INFINITY || limit.rlim_cur == 0) return 0;
     const char *name = (const char *)getauxval(AT_EXECFN);
     uintptr_t end = name ? (uintptr_t)name + strlen(name) + 1 : (uintptr_t)__builtin_frame_address(0);
     uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
-    uintptr_t top = (end + page - 1) & ~(page - 1);
-    return top > (uintptr_t)limit.rlim_cur ? top - (uintptr_t)limit.rlim_cur : 0;
+    *top = (end + page - 1) & ~(page - 1);
+    return *top > (uintptr_t)limit.rlim_cur ? *top - (uintptr_t)limit.rlim_cur : 0;
 }
 #endif
 
-/* The lowest usable address of the calling thread's stack, or 0 if it is unknown. */
-static uintptr_t tz_stack_low(int main_thread) {
+/* The lowest usable address of the calling thread's stack, or 0 if it is unknown. `*grows_from` is
+   the top of a stack that the kernel grows on demand, and stays 0 for every other stack. */
+static uintptr_t tz_stack_low(int main_thread, uintptr_t *grows_from) {
     pthread_t self = pthread_self();
 #if defined(__APPLE__)
     (void)main_thread;
+    (void)grows_from;
     uintptr_t high = (uintptr_t)pthread_get_stackaddr_np(self);
     size_t size = pthread_get_stacksize_np(self);
     return size != 0 && size <= high ? high - size : 0;
 #elif defined(__linux__)
-    if (main_thread) return tz_stack_main_low();
+    if (main_thread) return tz_stack_main_low(grows_from);
     pthread_attr_t attributes;
     void *address = NULL;
     size_t size = 0;
@@ -160,6 +182,7 @@ static uintptr_t tz_stack_low(int main_thread) {
 #else
     (void)self;
     (void)main_thread;
+    (void)grows_from;
     return 0;
 #endif
 }
@@ -169,9 +192,10 @@ static uintptr_t tz_stack_low(int main_thread) {
 static int tz_stack_alternate(void);
 
 static int tz_stack_prepare(int main_thread) {
-    uintptr_t low = tz_stack_low(main_thread);
+    uintptr_t grows_from = 0;
+    uintptr_t low = tz_stack_low(main_thread, &grows_from);
     if (low == 0 || !tz_stack_alternate()) return 0;
-    tz_stack_register(low);
+    tz_stack_register(low, grows_from);
     return 1;
 }
 

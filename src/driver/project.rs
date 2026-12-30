@@ -9,6 +9,8 @@ pub struct Project {
     pub root_package: Option<crate::package::PackageId>,
     /// The root package's `[wasm]` section.
     pub wasm: crate::package::WasmSettings,
+    /// The root package's `[stack]` section (PM36).
+    pub stack: crate::package::StackSettings,
     /// The `[native]` link inputs of the root package and of the dependencies it marks `native = true`,
     /// each resolved against its package root.
     pub native: LinkInputs,
@@ -2199,10 +2201,12 @@ impl Project {
                 edition: Edition::LATEST,
             }
         }));
-        let wasm = packages
+        let (wasm, stack) = packages
             .iter()
             .find(|package| package.id.root == directory)
-            .map_or_else(Default::default, |package| package.manifest.wasm);
+            .map_or_else(Default::default, |package| {
+                (package.manifest.wasm, package.manifest.stack)
+            });
         // A dependency links host code only where the root package names it with `native = true`.
         let trusted: BTreeSet<PathBuf> = packages
             .iter()
@@ -2365,6 +2369,7 @@ impl Project {
             root,
             root_package: root_id,
             wasm,
+            stack,
             native,
             capabilities,
             windows,
@@ -2663,6 +2668,7 @@ impl Project {
             root: 0,
             root_package: None,
             wasm: Default::default(),
+            stack: Default::default(),
             native: LinkInputs::default(),
             capabilities: None,
             windows: Default::default(),

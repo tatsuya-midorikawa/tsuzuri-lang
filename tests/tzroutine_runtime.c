@@ -541,7 +541,7 @@ static int64_t depth_for(int64_t bytes) {
 static void deep_routine(void *env) { CHECK(deep((int64_t)(intptr_t)env) == (int64_t)(intptr_t)env); }
 static void test_deep(void) {
     void *scope = tsuzuri_tz_scope_enter();
-    int64_t depth = depth_for(900 * 1024); /* 900 KiB of the default 1 MiB stack */
+    int64_t depth = depth_for(900 * 1024); /* 900 KiB of the default 8 MiB stack */
     tsuzuri_tz_go(deep_routine, (void *)(intptr_t)depth);
     join(scope);
     printf("deep recursion: %lld frames: ok\n", (long long)depth);
@@ -733,11 +733,13 @@ static void test_stack_size(void) {
     CHECK_OVERFLOWED(s);
     s = run_child_with("child-deep-3500", "4096"); /* 3.5 MiB on a 4 MiB stack */
     CHECK_EXITED(s, 0);
-    s = run_child_with("child-deep-3500", NULL); /* the default 1 MiB is too small for it */
+    s = run_child_with("child-deep-3500", NULL); /* PM36: the default 8 MiB holds it */
+    CHECK_EXITED(s, 0);
+    s = run_child_with("child-deep-9000", NULL); /* and is too small for 9 MiB */
     CHECK_OVERFLOWED(s);
     const char *invalid[] = {"0", "abc", "2000000", "64k", ""};
     for (int i = 0; i < 5; i++) {
-        s = run_child_with("child-deep-900", invalid[i]); /* each is ignored: the default 1 MiB */
+        s = run_child_with("child-deep-900", invalid[i]); /* each is ignored: the default 8 MiB */
         CHECK_EXITED(s, 0);
     }
 #if defined(_WIN32)
@@ -834,7 +836,7 @@ static void test_tiered_stacks(void) {
     CHECK(atomic_load(&tzr_sched.spawns_by_class[TZR_CLASS_MEDIUM]) == c1_before + 1);
     CHECK(atomic_load(&tzr_sched.spawns_by_class[TZR_CLASS_DEFAULT]) >= c2_before + 2);
 
-    /* A routine with a 256 KiB C stack frame runs safely on `tsuzuri_tz_spawn` (1 MiB fallback). */
+    /* A routine with a 256 KiB C stack frame runs safely on `tsuzuri_tz_spawn` (the default-class fallback). */
     _Atomic int64_t big_sum = 0;
     scope = tsuzuri_tz_scope_enter();
     for (int i = 0; i < 8; i++) tsuzuri_tz_spawn(tiered_big_frame_256k, &big_sum);
@@ -6350,6 +6352,7 @@ int main(int argc, char **argv) {
     if (only && strcmp(only, "child-deep-100") == 0) { stack_body(100); return 0; }
     if (only && strcmp(only, "child-deep-900") == 0) { stack_body(900); return 0; }
     if (only && strcmp(only, "child-deep-3500") == 0) { stack_body(3500); return 0; }
+    if (only && strcmp(only, "child-deep-9000") == 0) { stack_body(9000); return 0; }
     if (only && strcmp(only, "child-small-override-3500") == 0) { small_override_body(3500); return 0; }
 #if defined(_WIN32)
     if (only && strcmp(only, "child-guarantee-fits") == 0) { guarantee_body(24); return 0; }

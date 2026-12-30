@@ -1776,7 +1776,7 @@ fn manifest_accepts_registry_dependencies_and_index() {
         ),
         (
             "[registry]\nindex = \"https://e.org/a.git\"\n[registry]",
-            "expected [package] followed by optional [dependencies], [sources], [wasm], [native], [registry], [capabilities], [windows] and [macos], each once",
+            "expected [package] followed by optional [dependencies], [sources], [wasm], [stack], [native], [registry], [capabilities], [windows] and [macos], each once",
         ),
         (
             "[windows]\nunknown = \"x\"",

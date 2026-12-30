@@ -1365,7 +1365,7 @@ fn jspi_bindings_of_a_module_that_spawns_run_its_tzroutines() {
 fn sizes_bounded_tzroutines_and_falls_back_for_recursion_indirect_and_extern() {
     // PM13: bounded non-recursive call graphs emit `@tsuzuri_tz_spawn_sized` in Class 0 (<= 48 KiB)
     // or Class 1 (<= 128 KiB), whereas recursive SCCs, unresolved indirect calls and `extern` C
-    // calls keep `@tsuzuri_tz_go` (1 MiB Class 2).
+    // calls keep `@tsuzuri_tz_go` (Class 2, 8 MiB since PM36).
     let small_source = "\
 let ch: Channel<i64> = Channel.make 1
 let c = Channel.share (ref ch)
@@ -1406,7 +1406,7 @@ match Channel.recv ch with
     );
 
     // `Net.read_into` selects Class 0 (<= 48 KiB), `Net.read` (64 KiB runtime stack buffer) selects
-    // Class 1 (48..=128 KiB), and `Net.resolve` (`getaddrinfo`) falls back to 1 MiB `@tsuzuri_tz_go`.
+    // Class 1 (48..=128 KiB), and `Net.resolve` (`getaddrinfo`) falls back to `@tsuzuri_tz_go` (Class 2).
     let net_module = accepts(
         "\
 export def f :: own Net.TcpStream -> own Net.TcpStream -> unit
@@ -1551,7 +1551,7 @@ match Channel.recv ch with
         assert!(
             ir.contains("call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.")
                 && !ir.contains("@tsuzuri_tz_spawn_sized"),
-            "{label} must fall back to 1 MiB @tsuzuri_tz_go:\n{ir}"
+            "{label} must fall back to the default-class @tsuzuri_tz_go:\n{ir}"
         );
     }
 }

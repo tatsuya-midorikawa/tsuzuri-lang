@@ -186,7 +186,7 @@ try {
       ran += 1;
     }
 
-    // Foundation's formatting ran on a tzroutine of the default stack size (1 MiB). The depth
+    // Foundation's formatting ran on a tzroutine of the default stack size (8 MiB; 1 MiB before PM36). The depth
     // below the tzroutine's body where Foundation called back is printed, and is no threshold.
     const stack = must(executable, ["stack"], { env });
     const [worked, depth, left] = stack.stdout.trim().split(" ");

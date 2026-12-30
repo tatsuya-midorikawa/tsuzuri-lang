@@ -1150,6 +1150,26 @@ impl Emit {
 
 pub const DEFAULT_WASM_MAX_MEMORY: u64 = 16 * 1024 * 1024;
 pub const DEFAULT_WASM_STACK_SIZE: u64 = 1024 * 1024;
+/// PM36: the address space that a native executable reserves for the stack of its main thread. The
+/// pages become memory only where the program touches them, so a program that recurses little pays
+/// nothing for it; 1,000,000 frames of 128 bytes fit with as much again to spare.
+pub const DEFAULT_STACK_SIZE: u64 = 256 << 20;
+/// PM36: the largest `--stack-size`, which is what Apple's linker takes for an arm64 executable.
+pub const MAX_STACK_SIZE: u64 = 512 << 20;
+/// PM36: the largest `--tzroutine-stack-size`, which is the largest `TSUZURI_TZROUTINE_STACK_KIB`.
+pub const MAX_TZROUTINE_STACK_SIZE: u64 = 1 << 30;
+
+/// PM36: what is wrong with `bytes` as the stack size that `name` sets (`--stack-size`, or `main` of the
+/// manifest's `[stack]`), if anything. A size is a multiple of 64 KiB, which is a whole number of pages
+/// on every host, from 1 MiB, which the start-up of a C runtime fits in, to `largest`.
+pub fn stack_size_error(name: &str, bytes: u64, largest: u64) -> Option<String> {
+    (bytes % (64 << 10) != 0 || !(1 << 20..=largest).contains(&bytes)).then(|| {
+        format!(
+            "{name} must be a multiple of 64 KiB from 1 MiB to {} MiB",
+            largest >> 20
+        )
+    })
+}
 /// The wasm32 heap's `%ceil = add i32 %end, 65535` must not wrap.
 pub const MAX_WASM32_MEMORY: u64 = (1 << 32) - 65536;
 /// wasm-ld's limit for 64-bit memories.
@@ -1333,6 +1353,12 @@ pub struct BuildOptions {
     /// executable so post-link optimizers (`llvm-bolt` / `perf2bolt`) can rewrite it. Omitted from
     /// `Debug` when unset so existing cache keys stay unchanged.
     pub emit_relocs: bool,
+    /// `--stack-size` (PM36): the bytes that a native executable reserves for the stack of its main thread.
+    /// `None` selects [`DEFAULT_STACK_SIZE`]. Omitted from `Debug` when unset, like `emit_relocs`.
+    pub stack_size: Option<u64>,
+    /// `--tzroutine-stack-size` (PM36): the bytes of the stack of a tzroutine without a static bound. `None`
+    /// keeps the 8 MiB of `src/runtime/tzroutine.c`. Omitted from `Debug` when unset, like `emit_relocs`.
+    pub tzroutine_stack_size: Option<u64>,
 }
 
 impl std::fmt::Debug for BuildOptions {
@@ -1388,6 +1414,12 @@ impl std::fmt::Debug for BuildOptions {
         if self.emit_relocs {
             s.field("emit_relocs", &self.emit_relocs);
         }
+        if self.stack_size.is_some() {
+            s.field("stack_size", &self.stack_size);
+        }
+        if self.tzroutine_stack_size.is_some() {
+            s.field("tzroutine_stack_size", &self.tzroutine_stack_size);
+        }
         s.finish()
     }
 }
@@ -1430,6 +1462,8 @@ impl Default for BuildOptions {
             lto_explicit: true,
             debug_map: false,
             emit_relocs: false,
+            stack_size: None,
+            tzroutine_stack_size: None,
         }
     }
 }
@@ -1494,6 +1528,27 @@ impl BuildOptions {
                     DiagnosticKind::OptionUnsupportedPlatform,
                     "--emit-relocs is only supported for Linux ELF targets (*-unknown-linux-gnu, *-unknown-linux-musl); build for Linux or remove it",
                 ));
+            }
+        }
+        for (option, size, largest) in [
+            ("--stack-size", self.stack_size, MAX_STACK_SIZE),
+            (
+                "--tzroutine-stack-size",
+                self.tzroutine_stack_size,
+                MAX_TZROUTINE_STACK_SIZE,
+            ),
+        ] {
+            let Some(bytes) = size else { continue };
+            if !self.native_executable() {
+                return Err(driver_error_of(
+                    DiagnosticKind::OptionRequiresBuild,
+                    format!(
+                        "{option} requires a native executable (--emit exe or app); a WASM module takes --wasm-stack-size"
+                    ),
+                ));
+            }
+            if let Some(message) = stack_size_error(option, bytes, largest) {
+                return Err(driver_error_of(DiagnosticKind::OptionInvalidValue, message));
             }
         }
         if self.emit == Emit::App {
@@ -1883,6 +1938,8 @@ impl BuildOptions {
             lto_explicit: _,
             debug_map: _,
             emit_relocs,
+            stack_size: _,
+            tzroutine_stack_size: _,
         } = self;
         if emit_relocs {
             return Err(driver_error_of(
@@ -2287,6 +2344,26 @@ impl BuildOptions {
         }
         if self.target.is_wasm() && self.emit == Emit::Wasm {
             self.wasm_stack_size = self.wasm_stack_size.or(wasm.stack_size);
+        }
+        self
+    }
+
+    /// Whether the output is an executable of a native target, which is what the stack sizes of PM36 apply to.
+    fn native_executable(self) -> bool {
+        self.target == Target::Native && matches!(self.emit, Emit::Executable | Emit::App)
+    }
+
+    /// The bytes that the executable reserves for the stack of its main thread (PM36).
+    fn stack_reserve(self) -> u64 {
+        self.stack_size.unwrap_or(DEFAULT_STACK_SIZE)
+    }
+
+    /// Fills the stack sizes that the command line left unset from the root manifest's `[stack]`, for
+    /// native executables (PM36).
+    pub fn with_manifest_stack(mut self, stack: crate::package::StackSettings) -> Self {
+        if self.native_executable() {
+            self.stack_size = self.stack_size.or(stack.main);
+            self.tzroutine_stack_size = self.tzroutine_stack_size.or(stack.tzroutine);
         }
         self
     }
@@ -5566,7 +5643,7 @@ fn build_complete_keyed_inner(
         runtime_symbols = None;
         text = llvm::windows_abi(text, module, options.emit == Emit::Executable);
         let clang_tool = tool("TSUZURI_CLANG", "clang");
-        if options.debug_info && codeview_for(platform, &clang_tool) {
+        if options.debug_info && msvc_driver_for(platform, &clang_tool) {
             text = llvm::with_codeview(text);
         }
         let cf = effective_cf_guard_for(
@@ -7114,6 +7191,11 @@ fn build_complete_keyed_inner(
                     .args(sdk_args(platform)?)
                     .args(final_link_args(platform)?)
                     .args(&thinlto_args)
+                    .args(stack_link_args(
+                        platform,
+                        options.stack_reserve(),
+                        &clang_prog,
+                    ))
                     .args(subsystem_link_args(
                         options.subsystem,
                         msvc_linker_for(platform),
@@ -7241,7 +7323,10 @@ fn build_complete_keyed_inner(
                 clang.args(["-x", "none"]).arg(&stack_object);
             } else {
                 // The same Clang run compiles the guard, which costs far less than a process of its own.
-                clang.args(["-x", "c", "-std=c11"]).arg(&stack_source);
+                clang
+                    .args(["-x", "c", "-std=c11"])
+                    .arg(&stack_source)
+                    .arg(stack_reserve_define(options));
                 // M19: the overflow report of an Apple executable asks oslog-darwin.c where it goes.
                 if report_runtime {
                     clang.arg("-DTZ_REPORT_OSLOG");
@@ -7440,6 +7525,11 @@ fn build_complete_keyed_inner(
                 .args(sdk_args(platform)?)
                 .args(final_link_args(platform)?)
                 .args(&thinlto_args)
+                .args(stack_link_args(
+                    platform,
+                    options.stack_reserve(),
+                    &clang_prog,
+                ))
                 .arg(&module_input)
                 .args(["-g", "-lm"]);
             // The link of an instrumented program reads Clang's profile runtime, and ThinLTO
@@ -8602,15 +8692,39 @@ fn bundled_launcher(clang: &OsStr) -> bool {
         .is_some_and(|stem| stem.eq_ignore_ascii_case("tsuzuri-clang"))
 }
 
-/// Whether the `-g` output for `platform` also carries CodeView: for an MSVC target on whichever
-/// machine builds it, unless the Clang is the launcher, whose targets keep DWARF only.
-fn codeview_for(platform: Platform, clang: &OsStr) -> bool {
+/// Whether Clang builds `platform` with its MSVC driver: for an MSVC target on whichever machine
+/// builds it, unless the Clang is the launcher, which builds that target as MinGW. The `-g` output of
+/// the MSVC driver also carries CodeView (the launcher's targets keep DWARF only), and its linker is
+/// `link.exe` or `lld-link`.
+fn msvc_driver_for(platform: Platform, clang: &OsStr) -> bool {
     platform.msvc() && !bundled_launcher(clang)
 }
 
 /// [`msvc_linker`] for a build for `platform`: a MinGW target never links with the MSVC linker.
 pub(crate) fn msvc_linker_for(platform: Platform) -> bool {
     platform.msvc() && msvc_linker()
+}
+
+/// PM36: the linker arguments that reserve `bytes` of address space for the stack of the main thread of an
+/// executable. Mach-O and PE carry the size in the executable. An ELF executable has no such size: there
+/// `src/runtime/stack.c` raises the limit of the stack when the program starts (`stack_reserve_define`).
+/// The linker of the target reads the PE argument, so `clang` decides its spelling and not the machine
+/// that builds: a cross link of an MSVC target runs `lld-link`, which has no `--stack`.
+fn stack_link_args(platform: Platform, bytes: u64, clang: &OsStr) -> Vec<OsString> {
+    if platform.mach_o() {
+        vec![format!("-Wl,-stack_size,{bytes:#x}").into()]
+    } else if !platform.windows() {
+        Vec::new()
+    } else if msvc_driver_for(platform, clang) {
+        vec!["-Xlinker".into(), format!("/STACK:{bytes}").into()]
+    } else {
+        vec![format!("-Wl,--stack,{bytes}").into()]
+    }
+}
+
+/// PM36: the macro that tells `src/runtime/stack.c` the bytes of `--stack-size`.
+fn stack_reserve_define(options: BuildOptions) -> OsString {
+    format!("-DTZ_STACK_RESERVE={}", options.stack_reserve()).into()
 }
 
 /// W09: Clang linker flags selecting the Windows PE subsystem while keeping C `main` as entry.
@@ -10654,6 +10768,13 @@ fn native_c_args(cfg: &NativeCConfig<'_>) -> Result<Vec<OsString>, Diagnostic> {
     if cfg.objc_pools {
         args.push(OsString::from(OBJC_POOLS_DEFINE));
     }
+    // PM36: only a build with the option passes the size, so every other build compiles the runtime with
+    // the arguments of the object that the build cache and the prebuilt runtime hold.
+    if cfg.tzroutine_runtime
+        && let Some(bytes) = cfg.options.tzroutine_stack_size
+    {
+        args.push(format!("-DTZR_DEFAULT_STACK={bytes}u").into());
+    }
     if cfg.os_version_runtime {
         args.push(OsString::from("-DTZ_OS_VERSION"));
     }
@@ -10858,6 +10979,7 @@ fn build_runtime_job_specs(
         let mut args: Vec<OsString> = ["-std=c11", "-c", "-O1"].map(OsString::from).to_vec();
         args.extend(compile_args(plan.platform, plan.macos_choice));
         args.extend(sdk_args(plan.platform)?);
+        args.push(stack_reserve_define(plan.options));
         if plan.report_runtime {
             args.push(OsString::from("-DTZ_REPORT_OSLOG"));
         }

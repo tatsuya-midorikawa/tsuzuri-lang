@@ -535,6 +535,7 @@ tzroutine {
     }
 
     // GB04 (C): a deep frame reachable only through Seq.map inside a tzroutine keeps its stack probe.
+    // PM36: every call holds the four arrays (256 KiB), so 201 calls exceed the 8 MiB of a tzroutine that recurses.
     const seqFrames = project(`def rec deep :: i64 -> i64 -> i64 = \\depth seed ->
     if depth > 0 then 1 - deep (depth - 1) (seed + 1)
     else
@@ -548,7 +549,7 @@ tzroutine {
 
 def main :: unit -> i32 = \\() ->
     tzroutine {
-        let depths = [5i64]
+        let depths = [200i64]
         let ys = Array.to_seq (ref depths) |> Seq.map (\\n -> deep n 7) |> Seq.to_array
         IO.puts $"deep {ys.length}"
     }
@@ -1285,7 +1286,8 @@ def main :: unit -> i32 = \\() ->
   runs++;
 
   // PM13: 10,000 concurrent bounded tzroutines run on Class 0 small stacks, while recursive,
-  // indirect-call, and 256 KiB-frame `extern "c"` tzroutines automatically fall back to 1 MiB.
+  // indirect-call, and 256 KiB-frame `extern "c"` tzroutines automatically fall back to the
+  // default class (8 MiB since PM36).
   {
     const tenThousand = project(`let gate: Channel<unit> = Channel.make 0
 let ready = Arc.new (Atomic.create 0i64)

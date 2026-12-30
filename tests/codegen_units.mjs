@@ -1425,11 +1425,14 @@ function tailCallReport(units) {
 test("C17 guaranteed tail calls across units", () => {
   const space = workspace(0, { ...TAIL_FILES, "Main.tz": `${TAIL_EXPORTS}${TAIL_MAIN}` });
   const expected = TAIL_RESULTS.map((value) => `${value}\n`).join("");
-  const single = space.build(["--no-cache"], { output: "single", env: { TSUZURI_CODEGEN_UNITS: "single" } });
+  // PM36: 8 MiB, the stack of these executables before the default of 256 MiB, which holds ten million frames of 16 bytes
+  // (the smallest frame of arm64), so a call that stopped being a tail call could complete there.
+  const stack = ["--stack-size", "8MiB"];
+  const single = space.build(["--no-cache", ...stack], { output: "single", env: { TSUZURI_CODEGEN_UNITS: "single" } });
   assert.equal(execute(single.out, []).stdout.replaceAll("\r\n", "\n"), expected, "one module");
-  assert.equal(execute(space.build([], { output: "cached" }).out, []).stdout.replaceAll("\r\n", "\n"), expected, "default build");
+  assert.equal(execute(space.build(stack, { output: "cached" }).out, []).stdout.replaceAll("\r\n", "\n"), expected, "default build");
   for (const [label, args] of [["--no-cache", ["--no-cache"]], ["--trap-info", ["--trap-info", "--no-cache"]], ["-g", ["-g", "--no-cache"]]]) {
-    const { result, units } = space.captured((capture) => space.build(args, { output: "split", env: { TSUZURI_TEST_CAPTURE: capture } }));
+    const { result, units } = space.captured((capture) => space.build([...args, ...stack], { output: "split", env: { TSUZURI_TEST_CAPTURE: capture } }));
     assert.ok(units.length > 10, `${label} is cut into ${units.length} units`);
     assert.equal(execute(result.out, []).stdout.replaceAll("\r\n", "\n"), expected, label);
     const report = tailCallReport(units);

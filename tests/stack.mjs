@@ -18,6 +18,9 @@ const localStringDepth = 1_000_000n;
 const localStringDigits = 5_888_896n;
 // 2 for even and odd, 3 for the cycle of ca, cb and cc, 2 for stack_local_string, 1 for gb34_first -> gb34_second (GB34).
 const guaranteedCalls = 8;
+// PM36: a native executable reserves 256 MiB for the stack of its main thread by default, which holds the frames of
+// the shorter recursions here. 8 MiB is the stack that these programs had before, and holds no million frames.
+const nativeStack = ["--stack-size", "8MiB"];
 const root = mkdtempSync(join(tmpdir(), "tsuzuri-stack-"));
 const exe = process.platform === "win32" ? ".exe" : "";
 
@@ -80,7 +83,7 @@ try {
   // Native: both levels, and the instrumented builds that add an argument to the calls (--trap-info) or a line to each one (-g).
   for (const optimization of ["-O0", "-O3"]) {
     for (const extra of [[], ["--trap-info"], ["-g"]]) {
-      const program = build(`native${optimization}${extra.join("")}${exe}`, [optimization, ...extra]);
+      const program = build(`native${optimization}${extra.join("")}${exe}`, [optimization, ...nativeStack, ...extra]);
       assert.equal(run(program, []).stdout.replaceAll("\r\n", "\n"), `1\n${depth}\n${localStringDigits}\n192\n`, `native ${optimization} ${extra}`);
     }
     console.log(`stack: native ${optimization} ran a depth of ${depth} in the default, --trap-info and -g builds`);
@@ -95,7 +98,7 @@ try {
   const fast = attempt(compiler, ["build", fixture, "--backend", "fast", "-O0", "-o", join(root, `fast${exe}`)]);
   if (fast.status === 0) {
     for (const extra of [[], ["--trap-info"], ["-g"]]) {
-      const program = build(`fast${extra.join("")}${exe}`, ["--backend", "fast", "-O0", ...extra]);
+      const program = build(`fast${extra.join("")}${exe}`, ["--backend", "fast", "-O0", ...nativeStack, ...extra]);
       assert.equal(run(program, []).stdout.replaceAll("\r\n", "\n"), `1\n${depth}\n${localStringDigits}\n192\n`, `fast ${extra}`);
     }
     console.log("stack: native --backend fast -O0 ran the same depth in the default, --trap-info and -g builds");
