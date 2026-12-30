@@ -4069,7 +4069,7 @@ fn emit_program_in_sections(
         output.push_str("\"\n");
     }
     output.push_str(
-        "%tz.string = type { ptr, i64 }\n%tz.utf8string = type { ptr, i64 }\n%tz.array = type { ptr, i64 }\n%tz.list = type { ptr, i64 }\n%tz.vec = type { ptr, i64, i64 }\n%tz.closure = type { ptr, ptr }\n%tz.closure.desc = type { ptr, ptr, ptr }\n%tz.abi.buffer = type { ptr, i64 }\n",
+        "%tz.string = type { ptr, i64 }\n%tz.utf8string = type { ptr, i64 }\n%tz.array = type { ptr, i64 }\n%tz.list = type { ptr, i64 }\n%tz.vec = type { ptr, i64, i64 }\n%tz.closure = type { ptr, ptr }\n%tz.closure.desc = type { ptr, ptr, ptr, ptr, i32 }\n%tz.abi.buffer = type { ptr, i64 }\n",
     );
     debug_assert!(
         !instrumentation.executable_roots
@@ -7429,21 +7429,230 @@ pub(crate) fn macho_relocated_const_section(wasm: bool) -> &'static str {
     }
 }
 
-/// The static descriptor of the closure of `function` with `count` captures: its code and how to
-/// clone and drop its environment. It stands alone in its block, so that a reader that splits the
-/// IR at blank lines finds every function at the start of its own block.
+/// PS05: how many arguments the closure of `function` with `count` captures takes in one call of its
+/// entry for all of them, `@tz.apply.<name>.<parameters + count>`: the 2 to 4 parameters that remain.
+/// `None` for any other closure, which takes its arguments one at a time. The index of the entry
+/// starts where the indexes of the adapters end, so that every pass that reads
+/// `tz.apply.<name>.<index>` finds the function of the entry as it finds the function of an adapter.
+///
+/// A closure whose environment holds a value that the program can see to be held or dropped
+/// (`environment_seen`) has no such entry either: the adapter of the first argument copies the
+/// environment of a function value that the call borrows, which a call of the entry would not.
+fn whole_entry(
+    module: &CheckedModule,
+    function: &CheckedFunction,
+    count: usize,
+    watches: bool,
+) -> Option<usize> {
+    let remaining = function.parameters.len().checked_sub(count)?;
+    if function.is_once || function.owned_captures || !(2..=4).contains(&remaining) {
+        return None;
+    }
+    (!environment_seen(module, function, count, watches)).then_some(remaining)
+}
+
+/// PS05: whether the program can see the environment of the closure of `function` with `count`
+/// captures be held or dropped: it `watches`, and a capture is `io_direct::seen_to_drop`. A call
+/// that works on such an environment where a call before PS05 worked on a copy of it would change
+/// `Arc.strong_count` and the time when a `Drop` instance runs.
+fn environment_seen(
+    module: &CheckedModule,
+    function: &CheckedFunction,
+    count: usize,
+    watches: bool,
+) -> bool {
+    let types = module.types();
+    watches
+        && function.signature.parameters[..count]
+            .iter()
+            .any(|ty| io_direct::seen_to_drop(ty, &types))
+}
+
+/// The static descriptor of the closure of `function` with `count` captures: its code, how to
+/// clone and drop its environment, and the entry that takes every remaining argument with their
+/// number (`whole`, the result of `whole_entry`: `null` and 0 without one). It stands alone in its
+/// block, so that a reader that splits the IR at blank lines finds every function at the start of
+/// its own block.
 fn closure_descriptor_definition(
     module: &CheckedModule,
     function: &CheckedFunction,
     name: &str,
     count: usize,
     immediate: bool,
+    whole: Option<usize>,
     wasm: bool,
 ) -> String {
     let (clone, drop) = closure_slots(module, function, name, count, immediate);
+    let (whole, taken) = match whole {
+        Some(taken) => (
+            format!("@tz.apply.{name}.{}", function.parameters.len() + count),
+            taken,
+        ),
+        None => ("null".to_owned(), 0),
+    };
     let section = macho_relocated_const_section(wasm);
     format!(
-        "@tz.desc.{name}.{count} = internal unnamed_addr constant %tz.closure.desc {{ ptr @tz.apply.{name}.{count}, ptr {clone}, ptr {drop} }}{section}\n\n"
+        "@tz.desc.{name}.{count} = internal unnamed_addr constant %tz.closure.desc {{ ptr @tz.apply.{name}.{count}, ptr {clone}, ptr {drop}, ptr {whole}, i32 {taken} }}{section}\n\n"
+    )
+}
+
+/// An entry of the closure of `function` with `count` captures, which takes `arguments` (their names
+/// in the IR) after the captures: the adapter `@tz.apply.<name>.<count>` takes one argument, or none
+/// for a thunk, and the entry of `whole_entry` takes every remaining one (PS05). `%borrow` tells
+/// whether the caller keeps the environment.
+#[allow(clippy::too_many_arguments)]
+fn closure_entry(
+    module: &CheckedModule,
+    function: &CheckedFunction,
+    id: usize,
+    count: usize,
+    symbol: &str,
+    arguments: &[String],
+    builtins: &mut Builtins,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    specializations: &mut Specializations,
+) -> String {
+    let name = globals.function_name(id).to_owned();
+    let arity = function.parameters.len();
+    let attributes = apply_attributes(globals);
+    let environment = environment_type(function, count, module);
+    let immediate = immediate_capture(function, count, globals);
+    let mut apply = FunctionEmitter::new(
+        module,
+        function,
+        id,
+        builtins,
+        intrinsics,
+        globals,
+        specializations,
+    );
+    let mut env = "%env".to_owned();
+    if !immediate
+        && !function.is_once
+        && count != 0
+        && function.signature.parameters[..count]
+            .iter()
+            .all(|ty| ty.can_capture_in_env(&module.types()))
+    {
+        let target = ClosureTarget {
+            function: id,
+            bound: count,
+        };
+        let worker = if count + arguments.len() >= arity
+            && apply.specializations.can_borrow(target, module)
+        {
+            if function.signature.parameters[..count]
+                .iter()
+                .all(|ty| !ty.needs_drop(&module.types()))
+            {
+                Some(format!("@tz.fn.{name}"))
+            } else {
+                apply.specializations.request_symbol(
+                    apply.globals,
+                    Specialization {
+                        function: id,
+                        callbacks: Vec::new(),
+                        borrowed: count,
+                        owned_captures: Vec::new(),
+                    },
+                )
+            }
+        } else {
+            None
+        };
+        let entry = apply.block.clone();
+        let borrowed = apply.label();
+        let owned = apply.label();
+        apply.branch("%borrow", &borrowed, &owned);
+        apply.begin(&borrowed);
+        if let Some(worker) = worker {
+            let mut values = Vec::new();
+            let specialized = worker.starts_with("@tz.specialized.");
+            for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
+                let pointer = apply.value(format!(
+                    "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {index}"
+                ));
+                let reusable = !specialized && apply.globals.is_tail_reusable_byval(id, index);
+                if (!reusable && facts::promoted_byval_param(ty, module).is_some())
+                    || (facts::promoted_owned_param(ty, module).is_some()
+                        && ty.needs_drop(&module.types()))
+                {
+                    values.push(format!("ptr {pointer}"));
+                } else if reusable || facts::promoted_owned_param(ty, module).is_some() {
+                    let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
+                    let slot = apply.spill(ty, &value);
+                    values.push(format!("ptr {slot}"));
+                } else {
+                    let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
+                    values.push(format!("{} {value}", apply.ty(ty)));
+                }
+            }
+            for (offset, argument) in arguments.iter().enumerate() {
+                values.push(apply.pass_value(id, count, count + offset, argument));
+            }
+            let result = apply.ty(&function.signature.result);
+            let value = apply.emit_fastcc_call(id, count, &worker, &values, None);
+            apply.instruction(format!("ret {result} {value}"));
+            apply.begin(&owned);
+        } else if count + arguments.len() < arity {
+            // PR34: a borrowed partial application builds the next environment directly from
+            // `%env` instead of cloning `%env` into a temporary heap block and freeing it.
+            let mut borrowed_values = Vec::with_capacity(count + 1);
+            for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
+                let pointer = apply.value(format!(
+                    "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {index}"
+                ));
+                let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
+                borrowed_values.push(apply.clone_value(ty, &value));
+            }
+            borrowed_values.extend_from_slice(arguments);
+            let partial = apply.make_closure(id, &borrowed_values);
+            apply.instruction(format!("ret %tz.closure {partial}"));
+            apply.begin(&owned);
+        } else {
+            let cloned = apply.value(format!("call ptr @tz.env.clone.{name}.{count}(ptr %env)"));
+            let end = apply.block.clone();
+            apply.jump(&owned);
+            apply.begin(&owned);
+            env = apply.value(format!("phi ptr [ %env, %{entry} ], [ {cloned}, %{end} ]"));
+        }
+    }
+    let mut values = Vec::new();
+    for index in 0..count {
+        values.push(apply.closure_capture_value(function, count, index, &env));
+    }
+    values.extend_from_slice(arguments);
+    if count != 0 && !immediate {
+        apply.instruction(format!("call void @tz.free(ptr {env})"));
+    }
+    let (value, result) = if values.len() == arity {
+        let passed = apply.pass_values(id, 0, &values);
+        let value = apply.emit_fastcc_call(id, 0, &format!("@tz.fn.{name}"), &passed, None);
+        (value, function.signature.result.clone())
+    } else {
+        let value = apply.make_closure(id, &values);
+        let result = Type::function(
+            function.signature.parameters[values.len()..].to_vec(),
+            function.signature.result.clone(),
+        );
+        (value, result)
+    };
+    apply.instruction(format!("ret {} {value}", apply.ty(&result)));
+    let mut parameters = String::new();
+    for (offset, argument) in arguments.iter().enumerate() {
+        parameters.push_str(&format!(
+            "{} {argument}, ",
+            apply.ty(&function.signature.parameters[count + offset])
+        ));
+    }
+    let borrow = if function.is_once { "" } else { ", i1 %borrow" };
+    apply.auxiliary_with(
+        &format!(
+            "{} {symbol}({parameters}ptr %env{borrow})",
+            llvm_type(&result, module)
+        ),
+        attributes,
     )
 }
 
@@ -7560,154 +7769,53 @@ fn closure_wrappers(
                 &name,
                 count,
                 immediate,
+                None,
                 globals.wasm,
             ));
             continue;
         }
-        let mut apply = FunctionEmitter::new(
+        let whole = whole_entry(module, function, count, !globals.consuming_calls);
+        let single = if count < arity {
+            vec!["%argument".to_owned()]
+        } else {
+            Vec::new()
+        };
+        output.push_str(&closure_entry(
             module,
             function,
             id,
+            count,
+            &format!("@tz.apply.{name}.{count}"),
+            &single,
             builtins,
             intrinsics,
             globals,
             specializations,
-        );
-        let mut env = "%env".to_owned();
-        if !immediate
-            && !function.is_once
-            && count != 0
-            && function.signature.parameters[..count]
-                .iter()
-                .all(|ty| ty.can_capture_in_env(&module.types()))
-        {
-            let target = ClosureTarget {
-                function: id,
-                bound: count,
-            };
-            let worker = if count + 1 >= arity && apply.specializations.can_borrow(target, module) {
-                if function.signature.parameters[..count]
-                    .iter()
-                    .all(|ty| !ty.needs_drop(&module.types()))
-                {
-                    Some(format!("@tz.fn.{name}"))
-                } else {
-                    apply.specializations.request_symbol(
-                        apply.globals,
-                        Specialization {
-                            function: id,
-                            callbacks: Vec::new(),
-                            borrowed: count,
-                            owned_captures: Vec::new(),
-                        },
-                    )
-                }
-            } else {
-                None
-            };
-            let entry = apply.block.clone();
-            let borrowed = apply.label();
-            let owned = apply.label();
-            apply.branch("%borrow", &borrowed, &owned);
-            apply.begin(&borrowed);
-            if let Some(worker) = worker {
-                let mut values = Vec::new();
-                let specialized = worker.starts_with("@tz.specialized.");
-                for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
-                    let pointer = apply.value(format!(
-                        "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {index}"
-                    ));
-                    let reusable = !specialized && apply.globals.is_tail_reusable_byval(id, index);
-                    if (!reusable && facts::promoted_byval_param(ty, module).is_some())
-                        || (facts::promoted_owned_param(ty, module).is_some()
-                            && ty.needs_drop(&module.types()))
-                    {
-                        values.push(format!("ptr {pointer}"));
-                    } else if reusable || facts::promoted_owned_param(ty, module).is_some() {
-                        let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
-                        let slot = apply.spill(ty, &value);
-                        values.push(format!("ptr {slot}"));
-                    } else {
-                        let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
-                        values.push(format!("{} {value}", apply.ty(ty)));
-                    }
-                }
-                if count < arity {
-                    values.push(apply.pass_value(id, count, count, "%argument"));
-                }
-                let result = apply.ty(&function.signature.result);
-                let value = apply.emit_fastcc_call(id, count, &worker, &values, None);
-                apply.instruction(format!("ret {result} {value}"));
-                apply.begin(&owned);
-            } else if count + 1 < arity {
-                // PR34: a borrowed partial application builds the next environment directly from
-                // `%env` instead of cloning `%env` into a temporary heap block and freeing it.
-                let mut borrowed_values = Vec::with_capacity(count + 1);
-                for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
-                    let pointer = apply.value(format!(
-                        "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {index}"
-                    ));
-                    let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
-                    borrowed_values.push(apply.clone_value(ty, &value));
-                }
-                borrowed_values.push("%argument".into());
-                let partial = apply.make_closure(id, &borrowed_values);
-                apply.instruction(format!("ret %tz.closure {partial}"));
-                apply.begin(&owned);
-            } else {
-                let cloned =
-                    apply.value(format!("call ptr @tz.env.clone.{name}.{count}(ptr %env)"));
-                let end = apply.block.clone();
-                apply.jump(&owned);
-                apply.begin(&owned);
-                env = apply.value(format!("phi ptr [ %env, %{entry} ], [ {cloned}, %{end} ]"));
-            }
-        }
-        let mut values = Vec::new();
-        for index in 0..count {
-            values.push(apply.closure_capture_value(function, count, index, &env));
-        }
-        if count < arity {
-            values.push("%argument".into());
-        }
-        if count != 0 && !immediate {
-            apply.instruction(format!("call void @tz.free(ptr {env})"));
-        }
-        let (value, result) = if values.len() == arity {
-            let passed = apply.pass_values(id, 0, &values);
-            let value = apply.emit_fastcc_call(id, 0, &format!("@tz.fn.{name}"), &passed, None);
-            (value, function.signature.result.clone())
-        } else {
-            let value = apply.make_closure(id, &values);
-            let result = Type::function(
-                function.signature.parameters[values.len()..].to_vec(),
-                function.signature.result.clone(),
-            );
-            (value, result)
-        };
-        apply.instruction(format!("ret {} {value}", apply.ty(&result)));
-        let argument = if count < arity {
-            format!(
-                "{} %argument, ",
-                apply.ty(&function.signature.parameters[count])
-            )
-        } else {
-            String::new()
-        };
-        let borrow = if function.is_once { "" } else { ", i1 %borrow" };
-        output.push_str(&apply.auxiliary_with(
-            &format!(
-                "{} @tz.apply.{name}.{count}({argument}ptr %env{borrow})",
-                llvm_type(&result, module)
-            ),
-            attributes,
         ));
+        if let Some(taken) = whole {
+            let all: Vec<String> = (0..taken)
+                .map(|index| format!("%argument{index}"))
+                .collect();
+            output.push_str(&closure_entry(
+                module,
+                function,
+                id,
+                count,
+                &format!("@tz.apply.{name}.{}", arity + count),
+                &all,
+                builtins,
+                intrinsics,
+                globals,
+                specializations,
+            ));
+        }
         output.push_str(&closure_descriptor_definition(
             module,
             function,
             &name,
             count,
             immediate,
+            whole,
             globals.wasm,
         ));
     }

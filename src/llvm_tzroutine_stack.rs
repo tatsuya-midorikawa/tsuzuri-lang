@@ -617,7 +617,7 @@ fn parse_closure_descs<'a>(lines: &[&'a str]) -> BTreeMap<&'a str, ClosureDesc<'
             continue;
         };
         let fields = split_top_level(inner, b',');
-        if fields.len() != 3 {
+        if fields.len() != 5 {
             continue;
         }
         let parse_ptr = |field: &'a str| -> Option<&'a str> {
@@ -1925,8 +1925,8 @@ mod tests {
     #[test]
     fn parse_closure_descs_accepts_macho_data_const_section() {
         let lines = [
-            "@tz.desc.Main.plain.0 = internal unnamed_addr constant %tz.closure.desc { ptr @tz.apply.Main.plain.0, ptr null, ptr null }, section \"__DATA_CONST,__const\"",
-            "@tz.desc.Main.heap.1 = internal unnamed_addr constant %tz.closure.desc { ptr @tz.apply.Main.heap.1, ptr @tz.env.clone.Main.heap.1, ptr @tz.env.drop.Main.heap.1 }, section \"__DATA_CONST,__const\"",
+            "@tz.desc.Main.plain.0 = internal unnamed_addr constant %tz.closure.desc { ptr @tz.apply.Main.plain.0, ptr null, ptr null, ptr null, i32 0 }, section \"__DATA_CONST,__const\"",
+            "@tz.desc.Main.heap.1 = internal unnamed_addr constant %tz.closure.desc { ptr @tz.apply.Main.heap.1, ptr @tz.env.clone.Main.heap.1, ptr @tz.env.drop.Main.heap.1, ptr null, i32 0 }, section \"__DATA_CONST,__const\"",
         ];
         let descs = parse_closure_descs(&lines);
         assert_eq!(descs.len(), 2);
@@ -2201,8 +2201,8 @@ declare void @tsuzuri_tz_go(ptr, ptr)
     fn recursive_seq_drop_is_not_bounded() {
         let ir = "\
 %tz.closure = type { ptr, ptr }
-%tz.closure.desc = type { ptr, ptr, ptr }
-@tz.desc.seq_state.rec = internal unnamed_addr constant %tz.closure.desc { ptr @tz.seq.apply.rec, ptr @tz.seq.clone.rec, ptr @tz.seq.drop.rec }
+%tz.closure.desc = type { ptr, ptr, ptr, ptr, i32 }
+@tz.desc.seq_state.rec = internal unnamed_addr constant %tz.closure.desc { ptr @tz.seq.apply.rec, ptr @tz.seq.clone.rec, ptr @tz.seq.drop.rec, ptr null, i32 0 }
 define internal void @tz.closure.drop(%tz.closure %c) {
 entry:
   %desc = extractvalue %tz.closure %c, 0

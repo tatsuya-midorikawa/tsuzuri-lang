@@ -477,6 +477,12 @@ pub(super) fn target(
     let expression = transparent(expression, module);
     match &expression.kind {
         TypedExprKind::Local(id) => known.get(id).copied(),
+        // PS05: a read callback parameter is a reference to the function value, and a call of it
+        // reads the value through the reference.
+        TypedExprKind::Dereference(reference) => match reference.kind {
+            TypedExprKind::Local(id) => known.get(&id).copied(),
+            _ => None,
+        },
         TypedExprKind::Function(FunctionRef::User(function)) => Some(ClosureTarget {
             function: *function,
             bound: 0,
@@ -1578,7 +1584,15 @@ fn non_escaping_slot(
     if let Some(sat) = as_saturated_direct_call(expression, module) {
         for (index, &argument) in sat.arguments.iter().enumerate() {
             if path.is_empty() {
-                if matches!(argument.kind, Local(id) if id == local) {
+                // PS05: the callback goes on as it is, or is lent to a read callback parameter.
+                let forwarded = match &argument.kind {
+                    Local(id) => *id == local,
+                    Borrow(place, false) | BorrowOperand(place) => {
+                        place_path(place) == Some((local, Vec::new()))
+                    }
+                    _ => false,
+                };
+                if forwarded {
                     if !eligible[sat.function].contains(&CallbackSlot::direct(index)) {
                         return false;
                     }

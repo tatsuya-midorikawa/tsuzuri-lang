@@ -49,6 +49,20 @@ fn descriptor<'a>(ir: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+/// The five fields of the static descriptor `@tz.desc.<name>`: the adapter, the entries that clone
+/// and drop the environment, the entry that takes every remaining argument in one call and the
+/// number of those arguments (PS05).
+fn descriptor_fields<'a>(ir: &'a str, name: &str) -> [&'a str; 5] {
+    let line = descriptor(ir, name).unwrap_or_else(|| panic!("{name}\n{ir}"));
+    let fields: Vec<&str> = line
+        .split_once(" constant %tz.closure.desc { ")
+        .and_then(|(_, fields)| fields.strip_suffix(" }"))
+        .unwrap_or_else(|| panic!("{line}"))
+        .split(", ")
+        .collect();
+    fields.try_into().unwrap_or_else(|_| panic!("{line}"))
+}
+
 /// The suffixes of the names after `prefix` of the lines that `lines` selects.
 fn names<'a>(
     ir: &'a str,
@@ -95,7 +109,9 @@ fn nested_fixed_arrays_of_function_values_count_the_same_estimate() {
 }
 
 /// Every adapter `@tz.apply.*` has one static descriptor, in its own block, and the descriptor
-/// starts with it: the closure of each `(function, captures)` pair is built from it.
+/// starts with it: the closure of each `(function, captures)` pair is built from it. The only other
+/// `@tz.apply.*` is the entry that takes every remaining argument in one call (PS05): the descriptor
+/// of a closure with 2 to 4 parameters left names it, with the number of those parameters.
 #[test]
 fn closure_descriptors_pair_with_apply_functions() {
     for wasm in [false, true] {
@@ -113,13 +129,50 @@ fn closure_descriptors_pair_with_apply_functions() {
             " = ",
         );
         assert!(!applies.is_empty());
-        assert_eq!(applies, descriptors, "wasm: {wasm}");
+        let mut entries = descriptors.clone();
         for name in &descriptors {
-            let head = format!(
-                "@tz.desc.{name} = internal unnamed_addr constant %tz.closure.desc {{ ptr @tz.apply.{name}, "
-            );
-            assert!(ir.contains(&head), "{name}");
+            let [code, _, _, whole, taken] = descriptor_fields(&ir, name);
+            assert_eq!(code, format!("ptr @tz.apply.{name}"));
+            match whole.strip_prefix("ptr @tz.apply.") {
+                Some(entry) => {
+                    assert!(["i32 2", "i32 3", "i32 4"].contains(&taken), "{name}");
+                    assert!(entries.insert(entry), "{name}");
+                }
+                None => assert_eq!((whole, taken), ("ptr null", "i32 0"), "{name}"),
+            }
         }
+        assert_eq!(applies, entries, "wasm: {wasm}");
+        // `add3` has 3 parameters: with no capture the entry takes all 3, with 1 capture the other
+        // 2, and with 2 captures only the adapter is left. The index of an entry is the number of
+        // parameters plus the number of captures, past the index of every adapter.
+        for (count, entry) in [
+            (0, ["ptr @tz.apply.Mix.add3.3", "i32 3"]),
+            (1, ["ptr @tz.apply.Mix.add3.4", "i32 2"]),
+            (2, ["ptr null", "i32 0"]),
+        ] {
+            let fields = descriptor_fields(&ir, &format!("Mix.add3.{count}"));
+            assert_eq!(fields[3..], entry, "{count}");
+        }
+        let signature = |name: &str| {
+            let head = format!("@tz.apply.{name}(");
+            let line = ir
+                .lines()
+                .find(|line| line.starts_with("define internal ") && line.contains(&head))
+                .unwrap_or_else(|| panic!("{name}"));
+            line[line.find(&head).unwrap() + head.len()..line.find(')').unwrap()].to_owned()
+        };
+        assert_eq!(
+            signature("Mix.add3.3"),
+            "i64 %argument0, i64 %argument1, i64 %argument2, ptr %env, i1 %borrow"
+        );
+        assert_eq!(
+            signature("Mix.add3.4"),
+            "i64 %argument0, i64 %argument1, ptr %env, i1 %borrow"
+        );
+        assert_eq!(
+            signature("Mix.add3.2"),
+            "i64 %argument, ptr %env, i1 %borrow"
+        );
         // A descriptor is a block of its own: the readers that split at blank lines find each
         // function at the start of a block.
         for block in ir.split("\n\n").filter(|block| block.contains("@tz.desc.")) {
@@ -132,7 +185,7 @@ fn closure_descriptors_pair_with_apply_functions() {
                 "{block}"
             );
         }
-        assert!(ir.contains("%tz.closure.desc = type { ptr, ptr, ptr }\n"));
+        assert!(ir.contains("%tz.closure.desc = type { ptr, ptr, ptr, ptr, i32 }\n"));
     }
 }
 
@@ -221,10 +274,11 @@ fn closure_descriptors_name_what_each_kind_of_closure_needs() {
     let native = mix_ir(false);
     let wasm = mix_ir(true);
     let expect = |ir: &str, name: &str, clone: &str, drop: &str| {
-        let line = descriptor(ir, name).unwrap_or_else(|| panic!("{name}\n{ir}"));
-        assert!(
-            line.ends_with(&format!("ptr {clone}, ptr {drop} }}")),
-            "{name}: {line}"
+        let fields = descriptor_fields(ir, name);
+        assert_eq!(
+            fields[1..3],
+            [format!("ptr {clone}"), format!("ptr {drop}")],
+            "{name}"
         );
     };
     // A function used as a value owns nothing.
@@ -250,6 +304,59 @@ fn closure_descriptors_name_what_each_kind_of_closure_needs() {
     }
 }
 
+/// PS05: a call of the entry that takes every remaining argument leaves out the copy of the
+/// environment that the adapter of the first argument makes for a borrowed function value. A
+/// program that holds an `Arc` can count that copy, so in such a program a closure has no such
+/// entry when its environment holds the `Arc`, or a function value, which may hold one. A closure
+/// that holds an integer keeps the entry, and so does every closure of a program without such a
+/// value.
+#[test]
+fn a_closure_that_holds_a_watched_value_has_no_whole_entry() {
+    let plain = "def add :: i64 -> i64 -> i64 -> i64 = \\k x y -> k + x + y
+def inc :: i64 -> i64 = \\x -> x + 1
+def twice :: (i64 -> i64) -> i64 -> i64 -> i64 = \\g x y -> g x + g y
+export def run :: i64 -> i64 = \\n ->
+    let f = if n > 0 then add n else twice inc
+    f 1 2
+";
+    let shared = "def count :: Arc<i64> -> i64 -> i64 -> i64 = \\cell x y ->
+    x + y + Arc.strong_count (ref cell)
+export def owners :: i64 -> i64 = \\n ->
+    let f = if n > 0 then count (Arc.new n) else add n
+    f 1 2
+";
+    let whole = |name: &str| [format!("ptr @tz.apply.Main.{name}.4"), "i32 2".to_owned()];
+    let none = ["ptr null".to_owned(), "i32 0".to_owned()];
+    for (source, entries) in [
+        (
+            plain.to_owned(),
+            vec![("add", whole("add")), ("twice", whole("twice"))],
+        ),
+        (
+            format!("{plain}{shared}"),
+            vec![
+                ("add", whole("add")),
+                ("twice", none.clone()),
+                ("count", none.clone()),
+            ],
+        ),
+    ] {
+        let module = analyze(&source).unwrap();
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            for (name, entry) in &entries {
+                let fields = descriptor_fields(&ir, &format!("Main.{name}.1"));
+                assert_eq!(fields[3..], entry[..], "{name} wasm={wasm}");
+                assert_eq!(
+                    ir.contains(&format!("@tz.apply.Main.{name}.4(")),
+                    *entry != none,
+                    "{name} wasm={wasm}"
+                );
+            }
+        }
+    }
+}
+
 /// The number of closures built with a capture stored in the environment slot itself, and with an
 /// environment on the heap, in `ir`. A closure whose descriptor has no drop entry is left alone by
 /// `@tz.closure.clone` and `@tz.closure.drop` (PM02 P2-b), so it must own nothing: the only ones
@@ -266,7 +373,7 @@ fn closures_built(ir: &str) -> (usize, usize) {
         };
         let name = target.split(',').next().unwrap();
         let count: usize = name.rsplit('.').next().unwrap().parse().unwrap();
-        let without_drop = descriptor(ir, name).unwrap().ends_with(", ptr null }");
+        let without_drop = descriptor_fields(ir, name)[2] == "ptr null";
         let environment = lines[position + 1]
             .split(", ptr ")
             .nth(1)
@@ -861,6 +968,9 @@ fn calls(ir: &str, name: &str) -> (String, Vec<bool>) {
 /// A call consumes the function value that it reads for the last time (PR65): the adapter moves the
 /// captures into the body, nothing copies the environment, and the caller has nothing left to drop.
 /// Any earlier call, and a call in a loop of a value from outside of it, borrows the value.
+/// The call of `curried` passes two arguments, so it has three calls (PS05): the adapter of the first
+/// argument and of the second one, for a function that takes them one at a time, and between them
+/// in the IR the entry that takes both.
 #[test]
 fn a_call_consumes_a_function_value_at_its_last_use() {
     let module = analyze(CALLS).unwrap();
@@ -890,7 +1000,7 @@ fn a_call_consumes_a_function_value_at_its_last_use() {
         for (name, borrows) in [
             ("once", &[false][..]),
             ("piped", &[false]),
-            ("curried", &[false, false]),
+            ("curried", &[false, false, false]),
             ("twice", &[true, false]),
             ("after_loop", &[true, false]),
             ("field", &[false]),
@@ -928,7 +1038,7 @@ fn a_call_consumes_a_function_value_at_its_last_use() {
         for (name, borrows) in [
             ("once", &[true][..]),
             ("piped", &[true]),
-            ("curried", &[true, false]),
+            ("curried", &[true, true, false]),
             ("twice", &[true, true]),
             ("after_loop", &[true, true]),
             ("field", &[true]),
@@ -1016,9 +1126,11 @@ def both :: own (i64 -> i64) -> own (i64 -> i64) -> i64 = \\f g -> f 1 + g 2
             "own Stage -> i64 = \\s -> s.step 1 (size s)",
             &[true, false],
         ),
+        // No argument frees the holder, so the entry that takes both arguments borrows the function
+        // too (PS05): the first adapter, that entry, and the adapter of the last argument.
         (
             "own [i64 -> i64 -> i64] -> i64 = \\fs -> fs[0] 1 (Array.len (ref fs))",
-            &[true, false],
+            &[true, true, false],
         ),
         // Every call uses the closure where it is.
         (

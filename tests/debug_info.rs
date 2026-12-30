@@ -227,10 +227,19 @@ fn debug_function_values_show_their_descriptor_and_environment() {
         assert_eq!(member_offset(&ir, owner, "descriptor"), 0);
         assert_eq!(member_offset(&ir, owner, "environment"), pointer);
         let entries = "closure.descriptor";
-        assert_eq!(member_names(&ir, entries), ["code", "clone", "drop"]);
-        for (index, member) in ["code", "clone", "drop"].into_iter().enumerate() {
+        // PS05: `whole` is the entry that takes the `taken` remaining arguments in one call.
+        let members = ["code", "clone", "drop", "whole", "taken"];
+        assert_eq!(member_names(&ir, entries), members);
+        for (index, member) in members.into_iter().enumerate() {
             assert_eq!(member_offset(&ir, entries, member), index * pointer);
         }
+        assert!(
+            ir.contains(&format!(
+                "DW_TAG_structure_type, name: \"{entries}\", size: {}, align: {pointer},",
+                if wasm { 160 } else { 320 }
+            )),
+            "{ir}"
+        );
         // The `descriptor` member points to that structure, and `code` to a function type.
         let marker = format!("!DICompositeType(tag: DW_TAG_structure_type, name: \"{entries}\",");
         let id = ir

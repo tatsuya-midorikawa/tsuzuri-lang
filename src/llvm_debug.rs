@@ -507,7 +507,7 @@ impl DebugContext {
                     ]
                 }
                 Type::Function(..) | Type::Once(_) => {
-                    let descriptor = self.descriptor_pointer(next, definitions);
+                    let descriptor = self.descriptor_pointer(module, next, definitions);
                     let opaque = self.opaque_pointer(next, definitions);
                     vec![
                         Member::new("descriptor", descriptor, pointer, pointer),
@@ -623,26 +623,36 @@ impl DebugContext {
     }
 
     /// The pointer to the static descriptor that a function value starts with: the `code` that it
-    /// calls, and how to `clone` and `drop` its environment (null where there is nothing to do).
-    fn descriptor_pointer(&mut self, next: &mut usize, definitions: &mut Vec<String>) -> usize {
+    /// calls, how to `clone` and `drop` its environment (null where there is nothing to do), and
+    /// the entry `whole` that takes the `taken` remaining arguments in one call (null and 0 where
+    /// the value takes them one at a time, PS05).
+    fn descriptor_pointer(
+        &mut self,
+        module: &CheckedModule,
+        next: &mut usize,
+        definitions: &mut Vec<String>,
+    ) -> usize {
         if let Some(id) = self.descriptor {
             return id;
         }
         let pointer = self.pointer();
         let code = self.code_pointer(next, definitions);
         let opaque = self.opaque_pointer(next, definitions);
+        let count = self.ty(&Type::I32, module, next, definitions);
         let descriptor = *next;
         *next += 1;
         let members = vec![
             (Member::new("code", code, pointer, pointer), 0),
             (Member::new("clone", opaque, pointer, pointer), pointer),
             (Member::new("drop", opaque, pointer, pointer), 2 * pointer),
+            (Member::new("whole", code, pointer, pointer), 3 * pointer),
+            (Member::new("taken", count, 4, 4), 4 * pointer),
         ];
         let definition = composite(
             "DW_TAG_structure_type",
             descriptor,
             &quote("closure.descriptor"),
-            (3 * pointer, pointer),
+            ((4 * pointer + 4).next_multiple_of(pointer), pointer),
             members,
             next,
             definitions,

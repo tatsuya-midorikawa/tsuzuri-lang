@@ -31,6 +31,10 @@ def apply_twice :: (i64 -> i64) -> i64 -> i64 = \f x -> f (f x)
 
 def add_three :: i64 -> i64 = \x -> x + 3
 
+// The callback is known only at run time, so no copy of apply_twice is specialized for it.
+@inline(never)
+def step :: i64 -> i64 -> i64 = \n -> if n > 0 then add_three else (\x -> x)
+
 def only_for_export :: i64 -> i64 = \x -> x * 7
 
 export def exported_seven :: i64 -> i64 = \x -> only_for_export x
@@ -46,4 +50,4 @@ fn unused_total x =
 
 def unused_closure :: i64 -> i64 = \x -> apply_twice (\y -> y * y) x
 
-str (total 6) + "," + str (apply_twice add_three 10) + "," + str (Extra.used_helper 5)
+str (total 6) + "," + str (apply_twice (step (total 6)) 10) + "," + str (Extra.used_helper 5)
