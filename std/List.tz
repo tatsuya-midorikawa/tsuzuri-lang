@@ -135,6 +135,9 @@ def try_head :: Copy<'a> => ref [|'a|] -> Maybe<'a> = \values -> if values.lengt
 
 /// The element at `index` in `values`; an index outside the list traps.
 ///
+/// The call walks the chunks of the list from its head. To visit every element, iterate with
+/// `for` or `List.fold` instead of indexing in a loop.
+///
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=20
@@ -143,6 +146,8 @@ def try_head :: Copy<'a> => ref [|'a|] -> Maybe<'a> = \values -> if values.lengt
 def item :: Copy<'a> => own i64 -> ref [|'a|] -> 'a = \index values -> values[index]
 
 /// The element at `index` in `values`, or `None` when `index` is outside the list.
+///
+/// The call walks the chunks of the list from its head, as `List.item` does.
 ///
 /// @complexity O(n)
 ///

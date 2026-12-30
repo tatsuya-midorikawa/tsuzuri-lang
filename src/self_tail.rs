@@ -201,6 +201,9 @@ pub(crate) struct Plan {
     jump_count: usize,
     has_non_jump_self: bool,
     wrap: Option<Wrap>,
+    /// The arguments of the self calls that copy all but a fixed number of the elements of the
+    /// owned array parameter that they pass on, where no rule passes the part as a view (GE20).
+    copied_parts: Vec<Span>,
 }
 
 impl Plan {
@@ -376,6 +379,31 @@ pub(crate) fn plan_wrapped(
     plan.wrap.is_some().then_some(plan)
 }
 
+/// The arguments of the self calls of `function` that copy what a fixed number of elements leaves
+/// of the owned array parameter that they pass on (the `rest` of an array pattern, `xs[1..]`),
+/// where neither `plan` nor `plan_wrapped` passes the part as a view (rule 8): a recursion over
+/// the array then copies it once for every element, which is quadratic (GE20). `mutated` is the
+/// set that `plan_wrapped` takes, and `wraps` tells whether the emitter follows the plan of
+/// `plan_wrapped` for `function` (`io_direct::may_jump_wrapped`).
+pub(crate) fn copied_array_parts(
+    function_id: usize,
+    function: &CheckedFunction,
+    module: &CheckedModule,
+    mutated: &BTreeSet<usize>,
+    wraps: bool,
+) -> Vec<Span> {
+    let wraps = wraps.then_some(Wraps { module, mutated });
+    build_plan(
+        function_id,
+        function,
+        &module.types(),
+        false,
+        None,
+        wraps.as_ref(),
+    )
+    .copied_parts
+}
+
 /// Builds the self-tail-call plan for the knowledge graph, matching unspecialized
 /// `GenericFunction` self-references and honoring `node_budget`.
 pub(crate) fn plan_for_kg(
@@ -492,6 +520,7 @@ fn build_plan(
     let views = arrays_read_in_place(function, types);
     let mut wrap = None;
     let mut wrapped_calls = Vec::new();
+    let mut copied_parts = Vec::new();
     let mut stack = vec![(&function.body, true)];
     while let Some((expression, tail)) = stack.pop() {
         visited += 1;
@@ -550,6 +579,12 @@ fn build_plan(
                 if !recorded {
                     has_non_jump_self = true;
                 }
+                copied_parts.extend(copies_of_parts(
+                    function,
+                    arguments,
+                    calls.get(&address(expression)),
+                    &aliases,
+                ));
                 stack.extend(arguments.iter().map(|argument| (argument, false)));
                 continue;
             }
@@ -590,6 +625,12 @@ fn build_plan(
                 if !recorded {
                     has_non_jump_self = true;
                 }
+                copied_parts.extend(copies_of_parts(
+                    function,
+                    arguments,
+                    calls.get(&address(expression)),
+                    &aliases,
+                ));
                 stack.push((argument, false));
                 continue;
             }
@@ -653,7 +694,30 @@ fn build_plan(
         jump_count,
         has_non_jump_self,
         wrap,
+        copied_parts,
     }
+}
+
+/// The arguments of a self call of `function` that copy a part of the array of the parameter that
+/// they pass on, which a fixed number of elements leaves ([`Part::FixedCount`]) and which `call`,
+/// the plan of the call if it jumps, does not pass as a view.
+fn copies_of_parts<'a>(
+    function: &'a CheckedFunction,
+    arguments: &'a [TypedExpr],
+    call: Option<&'a CallPlan>,
+    aliases: &'a Aliases<'_>,
+) -> impl Iterator<Item = Span> + 'a {
+    let saturated = arguments.len() == function.parameters.len();
+    arguments
+        .iter()
+        .zip(&function.parameters)
+        .enumerate()
+        .filter(move |(index, (argument, parameter))| {
+            saturated
+                && call.is_none_or(|call| call.passes[*index] != ParamPass::ArrayView)
+                && array_part(argument, parameter, aliases) == Some(Part::FixedCount)
+        })
+        .map(|(_, (argument, _))| argument.span)
 }
 
 /// Classifies a full tail call of `function` with `arguments`, returning `Some((passes, forwarded))`
@@ -688,7 +752,7 @@ fn classify_arguments(
             && matches!(argument.kind, TypedExprKind::Local(id) if id == parameter.id);
         if !ty.carries_loans(types) {
             // Rule 8 (PS03): a copy of a part of the array that this parameter only lends to reads.
-            let view = views.contains(&index) && is_array_part(argument, parameter, aliases);
+            let view = views.contains(&index) && array_part(argument, parameter, aliases).is_some();
             passes.push(if view {
                 ParamPass::ArrayView
             } else {
@@ -901,23 +965,41 @@ fn reads_in_place(body: &TypedExpr, parameter: usize) -> bool {
     true
 }
 
-/// Whether `argument` copies a part of the array of `parameter` (PS03, rule 8): a `deref`, written
-/// or implicit, of the `rest` of an array pattern or of a slice, which `aliases` resolves to that
-/// parameter.
-fn is_array_part(argument: &TypedExpr, parameter: &Local, aliases: &Aliases<'_>) -> bool {
+/// What a part of an array leaves out of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// A number of elements that the source fixes at each end: the `rest` of an array pattern,
+    /// `xs[1..]`, `xs[..<xs.length - 1]`.
+    FixedCount,
+    /// What a computed bound says: `xs[..<middle]`.
+    Computed,
+}
+
+/// The part of the array of `parameter` that `argument` copies (PS03, rule 8), if it does: a
+/// `deref`, written or implicit, of the `rest` of an array pattern or of a slice, which `aliases`
+/// resolves to that parameter.
+fn array_part(argument: &TypedExpr, parameter: &Local, aliases: &Aliases<'_>) -> Option<Part> {
     let (TypedExprKind::Dereference(view) | TypedExprKind::ReferenceOperand(view)) = &argument.kind
     else {
-        return false;
+        return None;
     };
     if !view.ty.is_descriptor_ref() {
-        return false;
+        return None;
     }
-    let mut sliced = false;
+    let mut part = None;
     let mut current = view.as_ref();
     loop {
         match &current.kind {
-            TypedExprKind::Slice { value, .. } => {
-                sliced = true;
+            TypedExprKind::Slice { value, start, end } => {
+                let fixed = start
+                    .as_ref()
+                    .is_none_or(|start| matches!(start.kind, TypedExprKind::Int(_)))
+                    && end.as_ref().is_none_or(|end| counts_from_end(end, value));
+                part = Some(if fixed && part != Some(Part::Computed) {
+                    Part::FixedCount
+                } else {
+                    Part::Computed
+                });
                 current = value;
             }
             TypedExprKind::Borrow(inner, false)
@@ -925,11 +1007,27 @@ fn is_array_part(argument: &TypedExpr, parameter: &Local, aliases: &Aliases<'_>)
             | TypedExprKind::ReferenceOperand(inner) => current = inner,
             TypedExprKind::Local(id) => match aliases.get(*id) {
                 Some(named) => current = named,
-                None => return sliced && *id == parameter.id,
+                None => return part.filter(|_| *id == parameter.id),
             },
-            _ => return false,
+            _ => return None,
         }
     }
+}
+
+/// Whether the slice bound `end` is the length of the sliced local `array` less a literal.
+fn counts_from_end(end: &TypedExpr, array: &TypedExpr) -> bool {
+    let TypedExprKind::Binary(BinaryOp::Subtract, length, count) = &end.kind else {
+        return false;
+    };
+    matches!(
+        (&length.kind, &count.kind),
+        (TypedExprKind::Length(of), TypedExprKind::Int(_))
+            if matches!(
+                (&of.kind, &array.kind),
+                (TypedExprKind::Local(length_of), TypedExprKind::Local(sliced))
+                    if length_of == sliced
+            )
+    )
 }
 
 /// Whether `argument` is a shared borrow of a suffix (`ref rest` of a `_ :: rest` pattern, to any

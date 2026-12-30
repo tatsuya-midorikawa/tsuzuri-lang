@@ -28,8 +28,8 @@
 //! [`candidates`] and [`judge`] are the whole decision, apart from what the build decides:
 //! `lower_std_builders` runs the pass only where it runs `simplify`, and [`run`] leaves a
 //! WebAssembly heap with a limit alone, where a doubled buffer could fail where the exact one
-//! fits. A diagnostic that reports the accumulations that stay quadratic (GE20) asks them and
-//! reads the [`Refusal`].
+//! fits. The diagnostic that reports the appends that stay quadratic (GE20) reads the lowered
+//! module through [`kept_appends`], which asks the same [`Judge`].
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -115,21 +115,66 @@ pub(crate) fn judge(
     module: &CheckedModule,
     inside_try: bool,
 ) -> Result<(), Refusal> {
-    let mut reader = Judge {
-        module,
-        names: vec![local],
-        views: BTreeSet::new(),
-        appends: false,
-        reversed: false,
-    };
+    let mut reader = Judge::of(module, local);
     reader.scan(expr)?;
-    if !reader.appends {
+    if reader.appended.is_none() {
         return Err(Refusal::NoAppend);
     }
     if inside_try {
         return Err(Refusal::InsideTry);
     }
     Ok(())
+}
+
+/// The first append to `local` that the loop `expr` runs at the exact size of the accumulator on
+/// every iteration, for a diagnostic (GE20): [`judge`] refuses the loop, and no update gives the
+/// accumulator a value that does not read it, so that it grows for as long as the loop runs.
+/// `None` for a loop that the promotion handles or has already rewritten, that does not append,
+/// or that only appends elements without a size.
+fn kept_append(
+    expr: &TypedExpr,
+    local: usize,
+    module: &CheckedModule,
+    inside_try: bool,
+) -> Option<Span> {
+    let mut reader = Judge {
+        surveys: true,
+        ..Judge::of(module, local)
+    };
+    reader.scan(expr).ok()?;
+    let grows = (reader.refused || inside_try) && !reader.replaced;
+    reader.appended.filter(|_| grows)
+}
+
+/// The appends that the loops of `module` keep at the exact size of their accumulator
+/// ([`kept_append`]), with the type of the accumulator, in the order of the functions and of their
+/// bodies. `module` is lowered as [`run`] sees it or leaves it.
+pub(super) fn kept_appends(module: &CheckedModule) -> Vec<(Span, Type)> {
+    fn visit(
+        expr: &TypedExpr,
+        module: &CheckedModule,
+        inside_try: bool,
+        found: &mut Vec<(Span, Type)>,
+    ) {
+        if is_loop(expr) {
+            for (local, ty) in candidates(expr) {
+                if let Some(span) = kept_append(expr, local, module, inside_try) {
+                    found.push((span, ty));
+                }
+            }
+        }
+        let inside_try = inside_try || matches!(expr.kind, TypedExprKind::Try(_));
+        for child in expr.children() {
+            visit(child, module, inside_try, found);
+        }
+    }
+    let mut found = Vec::new();
+    for function in &module.functions {
+        if has_candidate(&function.body, module) {
+            visit(&function.body, module, false, &mut found);
+        }
+    }
+    found
 }
 
 /// One operand that an update appends to the accumulator.
@@ -211,6 +256,13 @@ fn pieces<'a>(
         }
         _ => false,
     }
+}
+
+/// Whether `value` is `local` with something appended to it, in a form that an update of an
+/// accumulator takes. The diagnostic of the quadratic appends asks for the arguments of a self
+/// call (GE20).
+pub(super) fn appends_to(value: &TypedExpr, local: usize, module: &CheckedModule) -> bool {
+    pieces(value, &[local], module, &mut Vec::new())
 }
 
 /// Whether a call of `callee` is `Array.__append left right`, directly or as `Array.append`.
@@ -385,13 +437,42 @@ struct Judge<'a> {
     /// A borrow that is taken before the loop is live for the whole loop, so that the borrow
     /// checker rejects the update (`E1014`) and the scan of the loop finds every such local.
     views: BTreeSet<usize>,
-    appends: bool,
+    /// The first update that appends to the accumulator.
+    appended: Option<Span>,
     /// The accumulator is a list that a `Vec` replaces (`Promoter::reverse_block`): the code may
     /// only prepend to it, since a `Vec` answers nothing else as the list does.
     reversed: bool,
+    /// [`kept_append`] asks: a refusal sets `refused` and the scan goes on, to the appends and
+    /// the other updates behind it.
+    surveys: bool,
+    refused: bool,
+    /// An update gives the accumulator a value that does not read it.
+    replaced: bool,
 }
 
-impl Judge<'_> {
+impl<'a> Judge<'a> {
+    fn of(module: &'a CheckedModule, local: usize) -> Self {
+        Self {
+            module,
+            names: vec![local],
+            views: BTreeSet::new(),
+            appended: None,
+            reversed: false,
+            surveys: false,
+            refused: false,
+            replaced: false,
+        }
+    }
+
+    /// Ends the scan with `refusal`, or notes it when [`kept_append`] asks.
+    fn refuse(&mut self, refusal: Refusal) -> Result<(), Refusal> {
+        if !self.surveys {
+            return Err(refusal);
+        }
+        self.refused = true;
+        Ok(())
+    }
+
     fn mentions(&self, expr: &TypedExpr) -> bool {
         self.names
             .iter()
@@ -461,11 +542,11 @@ impl Judge<'_> {
         match &expr.kind {
             Assign(place, value) if is_local(place, &self.names) => return self.update(value),
             Assign(place, _) | Borrow(place, true) if self.mentions(place) => {
-                return Err(Refusal::Escapes);
+                self.refuse(Refusal::Escapes)?;
             }
-            Assign(_, value) if self.lends(value) => return Err(Refusal::Escapes),
-            Local(id) if self.names.contains(id) => return Err(Refusal::Escapes),
-            Lambda(_) if self.mentions(expr) => return Err(Refusal::Escapes),
+            Assign(_, value) if self.lends(value) => self.refuse(Refusal::Escapes)?,
+            Local(id) if self.names.contains(id) => return self.refuse(Refusal::Escapes),
+            Lambda(_) if self.mentions(expr) => self.refuse(Refusal::Escapes)?,
             Length(value) | StringLength(value) | Borrow(value, false)
                 if !self.reversed && is_local(value, &self.names) =>
             {
@@ -474,7 +555,7 @@ impl Judge<'_> {
             Index(value, index) if !self.reversed && is_local(value, &self.names) => {
                 return self.scan(index);
             }
-            Try(_) if self.mentions(expr) => return Err(Refusal::InsideTry),
+            Try(_) if self.mentions(expr) => self.refuse(Refusal::InsideTry)?,
             Block { bindings, .. } => {
                 for (local, init) in bindings {
                     self.bind(local, init, false);
@@ -491,7 +572,7 @@ impl Judge<'_> {
         if children.iter().any(|child| self.lends(child))
             && children.iter().any(|child| self.keeps(child))
         {
-            return Err(Refusal::Escapes);
+            self.refuse(Refusal::Escapes)?;
         }
         children.into_iter().try_for_each(|child| self.scan(child))
     }
@@ -508,7 +589,7 @@ impl Judge<'_> {
                 if self.mentions(element) {
                     return Err(Refusal::SelfReference);
                 }
-                self.appends = true;
+                self.appended.get_or_insert(value.span);
                 return Ok(());
             }
         } else if pieces(value, &self.names, self.module, &mut appended) {
@@ -523,7 +604,7 @@ impl Judge<'_> {
                 if alias.is_some()
                     && (rest.iter().any(|(_, init)| self.mentions(init)) || self.mentions(result))
                 {
-                    return Err(Refusal::Escapes);
+                    self.refuse(Refusal::Escapes)?;
                 }
                 self.names.extend(alias);
                 let outcome = rest
@@ -566,8 +647,14 @@ impl Judge<'_> {
                 }
                 Ok(())
             }
-            _ if self.reversed && !jumps(value) => Err(Refusal::Escapes),
-            _ => self.scan(value),
+            _ if jumps(value) => self.scan(value),
+            _ if self.reversed => Err(Refusal::Escapes),
+            _ => {
+                if self.surveys && !self.reads(value) {
+                    self.replaced = true;
+                }
+                self.scan(value)
+            }
         }
     }
 
@@ -577,7 +664,7 @@ impl Judge<'_> {
             .flat_map(Piece::operands)
             .any(|operand| self.reads(operand));
         if reads_accumulator {
-            return Err(Refusal::SelfReference);
+            self.refuse(Refusal::SelfReference)?;
         }
         // The operands of the first piece run before any append, as they do in the update.
         let interrupted = appended
@@ -586,14 +673,14 @@ impl Judge<'_> {
             .flat_map(Piece::operands)
             .any(leaves_iteration);
         if interrupted {
-            return Err(Refusal::Interrupted);
+            self.refuse(Refusal::Interrupted)?;
         }
         if let Type::Array(element) = &value.ty
             && layout::storage_layout(element, self.module).0 == 0
         {
-            return Err(Refusal::ZeroSizedElement);
+            return self.refuse(Refusal::ZeroSizedElement);
         }
-        self.appends = true;
+        self.appended.get_or_insert(value.span);
         Ok(())
     }
 }
@@ -939,18 +1026,13 @@ impl Promoter<'_> {
             return None;
         }
         let mut reader = Judge {
-            module: self.module,
-            names: vec![local.id],
-            views: BTreeSet::new(),
-            appends: false,
             reversed: true,
+            ..Judge::of(self.module, local.id)
         };
         for statement in updates {
             reader.scan(statement).ok()?;
         }
-        if !reader.appends {
-            return None;
-        }
+        reader.appended?;
         let element = Type::clone(element);
         let vector = self.fresh(
             "$accum_list",

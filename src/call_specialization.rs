@@ -822,7 +822,9 @@ pub(super) fn may_change(callee: &TypedExpr, argument: &TypedExpr, module: &Chec
     may_mutate(argument, module)
 }
 
-fn place_root(mut expression: &TypedExpr) -> Option<usize> {
+/// The local that the place `expression` is, or that it is a field, an element, a payload or the
+/// referent of.
+pub(super) fn place_root(mut expression: &TypedExpr) -> Option<usize> {
     loop {
         match &expression.kind {
             TypedExprKind::Local(id) => return Some(*id),

@@ -963,6 +963,506 @@ Mutex.with_lock (ref cell) (\\slot -> slot[0] ())
     assert!(notes.iter().all(|(p, _)| !p.starts_with("std/")));
 }
 
+/// The 1-based line and column of the only occurrence of `needle` in `source`.
+fn ge20_position(source: &str, needle: &str) -> (u64, u64) {
+    let mut found = source.match_indices(needle);
+    let (offset, _) = found
+        .next()
+        .unwrap_or_else(|| panic!("'{needle}' is not in the source"));
+    assert!(found.next().is_none(), "'{needle}' is in the source twice");
+    let before = &source[..offset];
+    let line = before.matches('\n').count() as u64 + 1;
+    let column = before.rsplit('\n').next().unwrap().chars().count() as u64 + 1;
+    (line, column)
+}
+
+// GE20: `--warn perf` reports `W1016` where a loop or a recursion stays quadratic in an optimized
+// build, with the linear form in the help, and nothing at the forms that are linear. The expected
+// positions are where the source below writes the append, the copied argument and the index.
+#[test]
+fn ge20_warn_perf_w1016_reports_quadratic_sites_and_no_linear_form() {
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let source = r#"def self_interp :: own i64 -> string = \n ->
+    let mut joined = ""
+    for _ in 0 ..< n do joined = $"{joined},{joined.length}"
+    joined
+
+def returns_early :: own i64 -> string = \n ->
+    let mut kept = "kept"
+    for i in 0 ..< n do
+        kept = kept + str i
+        if i == 2 then return kept
+    kept
+
+def written :: own i64 -> [i64] = \n ->
+    let mut cells = [7]
+    for i in 0 ..< n do
+        cells = Array.append (ref cells) (ref [i])
+        cells[0] = i
+    cells
+
+def in_try :: own i64 -> string = \n ->
+    let done: Result<string, Exception> =
+        try
+            let mut tried = ""
+            for i in 0 ..< n do tried = tried + str (@checked i * 2)
+            tried
+        with
+        | e -> e
+    match done with
+    | Ok text -> text
+    | Error _ -> ""
+
+def fold_self :: ref [i64] -> string = \xs ->
+    Array.fold (\text v -> $"{text}{text.length}:{v};") "" xs
+
+def repeat_all :: own 'a -> own i64 -> ['a] = \value n ->
+    let mut copies: ['a] = []
+    for _ in 0 ..< n do
+        copies = Array.append (ref copies) (ref [value])
+        if copies.length > 100 then return copies
+    copies
+
+def rec numbers :: own [i64] -> own i64 -> [i64] = \carried n ->
+    if n == 0 then carried else numbers (Array.append (ref carried) (ref [n])) (n - 1)
+
+def rec dashes :: own string -> own i64 -> string = \line n ->
+    if n == 0 then line else dashes (line + "-") (n - 1)
+
+def rec largest :: own [i64] -> i64 = \xs ->
+    match xs with
+    | [] -> 0
+    | [v, ..others] -> Int.max v (largest others)
+
+def rec longest :: own [i64] -> i64 = \xs ->
+    if xs.length == 0 then 0 else Int.max xs[0] (longest (ref xs[1..]))
+
+def rec sum_until :: own [i64] -> i64 = \xs ->
+    if xs.length == 3 then return 0
+    match xs with
+    | [] -> 0
+    | [v, ..after] -> v + (sum_until after)
+
+def total :: ref [|i64|] -> i64 = \xs ->
+    let mut sum = 0
+    for i in 0 ..< xs.length do sum = sum + List.item i xs
+    sum
+
+def total_while :: ref [|i64|] -> i64 = \ys ->
+    let mut sum = 0
+    let mut at = 0
+    while at < ys.length do
+        sum = sum + ys[at]
+        at = at + 1
+    sum
+
+def pairs :: ref [|i64|] -> i64 = \ws ->
+    let mut sum = 0
+    for i in 0 ..< ws.length / 2 do sum = sum + ws[2 * i + 1] * ws[^i]
+    sum
+
+def rec total_rec :: ref [|i64|] -> own i64 -> own i64 -> i64 = \zs i acc ->
+    if i >= zs.length then acc else total_rec zs (i + 1) (acc + Maybe.or 0 (List.try_item i zs))
+
+def grid_total :: ref [|[|i64|]|] -> i64 = \grid ->
+    let mut sum = 0
+    for i in 0 ..< List.len grid do
+        for j in 0 ..< List.len (ref grid[i]) do sum = sum + grid[i][j]
+    sum
+
+def fold_append :: ref [i64] -> [i64] = \xs ->
+    let seed: [i64] = []
+    Array.fold (\acc v -> if (v & 1) == 0 then Array.append (ref acc) (ref [v * 3 + 1]) else acc) seed xs
+
+def loop_append :: own i64 -> [i64] = \n ->
+    let mut out = [7]
+    for i in 0 ..< n do
+        out = Array.append (ref out) (ref [i])
+    out
+
+def loop_concat :: own i64 -> string = \n ->
+    let mut out = ""
+    for i in 0 ..< n do out = out + str i + ","
+    out
+
+def fold_interp :: ref [i64] -> string = \xs ->
+    Array.fold (\acc v -> $"{acc}{v};") "" xs
+
+def flushed :: own i64 -> [string] = \n ->
+    let mut lines: Vec<string> = Vec.empty()
+    let mut line = ""
+    for i in 0 ..< n do
+        line = line + str i
+        if i % 2 == 1 then
+            Vec.push_mut line (ref mut lines)
+            line = ""
+    Vec.to_array lines
+
+def pushed :: own i64 -> [i64] = \n ->
+    let mut items: Vec<i64> = Vec.empty()
+    for i in 0 ..< n do Vec.push_mut i (ref mut items)
+    Vec.to_array items
+
+def joined_once :: own i64 -> string = \n ->
+    let mut parts: Vec<string> = Vec.empty()
+    for i in 0 ..< n do Vec.push_mut (str i) (ref mut parts)
+    String.join "," (Vec.to_array parts)
+
+def reversed :: own i64 -> [|i64|] = \n ->
+    let mut items: [|i64|] = [||]
+    for i in 0 ..< n do items = List.cons i items
+    List.rev items
+
+def rec walk :: own [i64] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [] -> acc
+    | [v, ..rest] -> walk rest (acc + v)
+
+def rec sum_rec :: own [i64] -> i64 = \xs ->
+    match xs with
+    | [] -> 0
+    | [v, ..rest] -> v + sum_rec rest
+
+def rec by_ref :: ref [i64] -> i64 = \xs ->
+    match xs with
+    | [] -> 0
+    | [v, ..rest] -> Int.max v (by_ref rest)
+
+def rec halves :: own [i64] -> i64 = \xs ->
+    if xs.length <= 1 then xs.length else
+        let middle = xs.length / 2
+        halves (ref xs[..<middle]) + halves (ref xs[middle..])
+
+def rec paths :: own string -> own i64 -> i64 = \prefix depth ->
+    if depth == 0 then prefix.length else
+        let left = paths $"{prefix}/l" (depth - 1)
+        left + paths (prefix + "/r") (depth - 1)
+
+def rec words :: own string -> own i64 -> own i64 -> own i64 -> i64 = \word i n count ->
+    if i >= n then count + word.length else
+        if i % 3 == 2 then words "" (i + 1) n (count + word.length) else words (word + "x") (i + 1) n count
+
+def folded :: ref [|i64|] -> i64 = \xs -> List.fold (\sum x -> sum + x) 0 xs
+
+def iterated :: ref [|i64|] -> i64 = \xs ->
+    let mut sum = 0
+    for x in xs do sum = sum + x
+    sum
+
+def search :: ref [|i64|] -> own i64 -> i64 = \xs key ->
+    let mut low = 0
+    let mut high = xs.length
+    while low < high do
+        if xs[(low + high) / 2] < key then low = (low + high) / 2 + 1 else high = (low + high) / 2
+    low
+
+def lookup :: ref [|i64|] -> ref [i64] -> i64 = \table keys ->
+    let mut sum = 0
+    for key in keys do sum = sum + table[key]
+    sum
+
+def first_of_each :: ref [[|i64|]] -> i64 = \rows ->
+    let mut sum = 0
+    for row in rows do sum = sum + List.item 0 row
+    sum
+
+def fixed_index :: ref [|i64|] -> own i64 -> i64 = \xs n ->
+    let mut sum = 0
+    for _ in 0 ..< n do sum = sum + xs[0]
+    sum
+
+def bounded_index :: ref [|i64|] -> i64 = \xs ->
+    let mut sum = 0
+    for i in 0 ..< xs.length do
+        sum = sum + List.item (i % 2) xs + xs[i - i] + List.item ((i as i8u) as i64) xs
+    sum
+
+def narrow_counter :: ref [|i64|] -> i64 = \vs ->
+    let mut sum = 0
+    for i in 0i ..< 3i do sum = sum + vs[i as i64]
+    sum
+
+def made_inside :: own i64 -> i64 = \n ->
+    let mut sum = 0
+    for i in 0 ..< n do
+        let fresh = [|i, i + 1, i + 2|]
+        sum = sum + fresh[i % 3]
+    sum
+
+def main :: unit -> i32 = \() ->
+    let xs = [4, 7, 10, 3, 8]
+    let list = [|1, 2, 3|]
+    IO.puts (self_interp 3)
+    IO.puts (returns_early 5)
+    IO.puts (written 4).length
+    IO.puts (in_try 4)
+    IO.puts (fold_self (ref xs))
+    IO.puts (repeat_all 1 3).length
+    IO.puts (repeat_all true 3).length
+    IO.puts (numbers [] 4).length
+    IO.puts (dashes "" 4)
+    IO.puts (largest [3, 9, 2])
+    IO.puts (longest [3, 9, 2])
+    IO.puts (sum_until [3, 9, 2, 5, 4])
+    IO.puts (total (ref list))
+    IO.puts (pairs (ref list))
+    IO.puts (total_while (ref list))
+    IO.puts (total_rec (ref list) 0 0)
+    IO.puts (grid_total (ref [|[|1|], [|2|]|]))
+    IO.puts (fold_append (ref xs)).length
+    IO.puts (loop_append 4).length
+    IO.puts (loop_concat 4)
+    IO.puts (fold_interp (ref xs))
+    IO.puts (flushed 5).length
+    IO.puts (pushed 4).length
+    IO.puts (joined_once 4)
+    IO.puts (List.len (reversed 4))
+    IO.puts (walk [3, 9, 2] 0)
+    IO.puts (sum_rec [3, 9, 2])
+    IO.puts (by_ref (ref xs))
+    IO.puts (halves [3, 9, 2, 5])
+    IO.puts (paths "" 3)
+    IO.puts (words "" 0 6 0)
+    IO.puts (folded (ref list))
+    IO.puts (iterated (ref list))
+    IO.puts (search (ref list) 2)
+    IO.puts (lookup (ref list) (ref [0, 2]))
+    IO.puts (first_of_each (ref [[|1|], [|2|]]))
+    IO.puts (fixed_index (ref list) 3)
+    IO.puts (bounded_index (ref list))
+    IO.puts (narrow_counter (ref list))
+    IO.puts (made_inside 3)
+    0
+"#;
+    // (where the warning points, kind, a word of the message, a word of the help)
+    let expected = [
+        // Loops that the accumulator promotion refuses: the appended operand reads the
+        // accumulator, the loop returns it, writes an element of it, or runs inside `try`.
+        (
+            "$\"{joined},{joined.length}\"",
+            "quadratic_append",
+            "whole string",
+            "String.join",
+        ),
+        (
+            "kept + str i",
+            "quadratic_append",
+            "whole string",
+            "String.join",
+        ),
+        (
+            "Array.append (ref cells) (ref [i])",
+            "quadratic_append",
+            "whole array",
+            "Vec.push_mut",
+        ),
+        (
+            "tried + str (@checked i * 2)",
+            "quadratic_append",
+            "whole string",
+            "String.join",
+        ),
+        // A fold whose folder reads the accumulator beside the append.
+        (
+            "$\"{text}{text.length}:{v};\"",
+            "quadratic_append",
+            "whole string",
+            "String.join",
+        ),
+        // One site for the two specializations of `repeat_all`.
+        (
+            "Array.append (ref copies) (ref [value])",
+            "quadratic_append",
+            "whole array",
+            "Vec.push_mut",
+        ),
+        // Accumulators that a self-tail recursion carries. A parenthesized argument starts at its
+        // parenthesis.
+        (
+            "(Array.append (ref carried) (ref [n]))",
+            "quadratic_append",
+            "self call passes the array",
+            "Vec.add",
+        ),
+        (
+            "(line + \"-\")",
+            "quadratic_append",
+            "self call passes the string",
+            "String.join",
+        ),
+        // The rest of an owned array, copied where the self call is not the last thing.
+        (
+            "others)",
+            "quadratic_array_part_copy",
+            "copies the rest of the array",
+            "ref [T]",
+        ),
+        (
+            "(ref xs[1..])",
+            "quadratic_array_part_copy",
+            "copies the rest of the array",
+            "ref [T]",
+        ),
+        // The `return` keeps the recursion from becoming a loop, so the operand of `+` copies too.
+        (
+            "after)",
+            "quadratic_array_part_copy",
+            "copies the rest of the array",
+            "ref [T]",
+        ),
+        // One list indexed by the counter of a `for`, of a `while` and of a self-tail recursion.
+        (
+            "List.item i xs",
+            "quadratic_list_index",
+            "walks the chunks of the list",
+            "List.fold",
+        ),
+        (
+            "ys[at]",
+            "quadratic_list_index",
+            "walks the chunks of the list",
+            "List.fold",
+        ),
+        (
+            "ws[2 * i + 1]",
+            "quadratic_list_index",
+            "walks the chunks of the list",
+            "List.fold",
+        ),
+        (
+            "vs[i as i64]",
+            "quadratic_list_index",
+            "walks the chunks of the list",
+            "List.fold",
+        ),
+        (
+            "ws[^i]",
+            "quadratic_list_index",
+            "walks the chunks of the list",
+            "List.fold",
+        ),
+        (
+            "(List.try_item i zs)",
+            "quadratic_list_index",
+            "walks the chunks of the list",
+            "List.fold",
+        ),
+        // A list of lists: the row that the bound of the inner loop reads, and the element, where
+        // `grid[i]` and `grid[i][j]` start at one position and get one warning.
+        (
+            "grid[i])",
+            "quadratic_list_index",
+            "walks the chunks of the list",
+            "List.fold",
+        ),
+        (
+            "grid[i][j]",
+            "quadratic_list_index",
+            "walks the chunks of the list",
+            "List.fold",
+        ),
+    ];
+    let dir = a61_temp_dir("ge20-warn-perf");
+    std::fs::write(dir.join("Main.tz"), source).unwrap();
+    let dir_str = dir.to_str().unwrap();
+
+    // The warning is opt-in: a plain `check` reports no `W1016`.
+    let default_out = run(&["check", "--json", dir_str]);
+    assert_eq!(default_out.status.code(), Some(0), "{default_out:?}");
+    let unasked = a61_json_lines(&default_out.stderr);
+    assert!(
+        unasked
+            .iter()
+            .all(|diagnostic| diagnostic["code"] != "W1016"),
+        "{unasked:#?}"
+    );
+
+    let warn_out = run(&["check", "--json", "--warn", "perf", "--kg", dir_str]);
+    assert_eq!(warn_out.status.code(), Some(0), "{warn_out:?}");
+    let warnings: Vec<serde_json::Value> = a61_json_lines(&warn_out.stderr)
+        .into_iter()
+        .filter(|diagnostic| diagnostic["code"] == "W1016")
+        .collect();
+    let mut reported: Vec<(u64, u64, String)> = warnings
+        .iter()
+        .map(|warning| {
+            (
+                warning["span"]["line"].as_u64().unwrap(),
+                warning["span"]["column"].as_u64().unwrap(),
+                warning["kind"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    reported.sort();
+    let mut wanted: Vec<(u64, u64, String)> = expected
+        .iter()
+        .map(|(needle, kind, _, _)| {
+            let (line, column) = ge20_position(source, needle);
+            (line, column, kind.to_string())
+        })
+        .collect();
+    wanted.sort();
+    assert_eq!(reported, wanted, "{warnings:#?}");
+    for (needle, _, message, help) in expected {
+        let (line, column) = ge20_position(source, needle);
+        let warning = warnings
+            .iter()
+            .find(|warning| warning["span"]["line"] == line && warning["span"]["column"] == column)
+            .unwrap();
+        assert_eq!(warning["severity"], "warning", "{warning}");
+        assert!(
+            warning["message"].as_str().unwrap().contains(message),
+            "{needle}: {warning}"
+        );
+        assert!(
+            warning["help"].as_str().unwrap().contains(help),
+            "{needle}: {warning}"
+        );
+    }
+    // The one warning at `grid[i][j]` spans the whole access, not the row `grid[i]` in it.
+    let nested = "grid[i][j]";
+    let (line, column) = ge20_position(source, nested);
+    let whole = warnings
+        .iter()
+        .find(|warning| warning["span"]["line"] == line && warning["span"]["column"] == column)
+        .unwrap();
+    assert_eq!(
+        whole["span"]["end"].as_u64().unwrap() - whole["span"]["start"].as_u64().unwrap(),
+        nested.len() as u64,
+        "{whole}"
+    );
+    // Like `W1006`, the warning is not a record of the knowledge graph.
+    let recorded = std::fs::read(dir.join("target/tz/kg/diag.jsonl")).unwrap();
+    let recorded = a61_json_lines(&recorded);
+    assert!(
+        recorded
+            .iter()
+            .all(|diagnostic| diagnostic["code"] != "W1016"),
+        "{recorded:#?}"
+    );
+    // `--deny-warnings` makes the reported sites fail the check.
+    let denied = run(&["check", "--warn", "perf", "--deny-warnings", dir_str]);
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    for query in [
+        "W1016",
+        "quadratic_append",
+        "quadratic_array_part_copy",
+        "quadratic_list_index",
+    ] {
+        let explained = run(&["explain", query]);
+        assert_eq!(explained.status.code(), Some(0), "{query}: {explained:?}");
+        let stdout = String::from_utf8_lossy(&explained.stdout);
+        assert!(stdout.contains("--warn perf"), "{query}: {stdout}");
+    }
+}
+
 #[test]
 fn a61_warn_stack_escape_w1015_fix_kg_exclusion_and_explain() {
     let run = |args: &[&str]| {

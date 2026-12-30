@@ -3450,17 +3450,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     /// The plan in which the wrapped self calls of this function jump too (PS02), if its body lets
-    /// every exit of the loop apply their operation:
-    /// - a `return` would leave past what the rounds have set aside;
+    /// every exit of the loop apply their operation (`io_direct::may_jump_wrapped`):
     /// - a guaranteed tail call hands its result on unchanged (PM09);
     /// - under the overflow report every `+` and `*` reports its own operands (A23).
-    ///
-    /// A wrapped self call is no tail call: the function drops what it owns after the call has
-    /// returned, and a jump drops it before the next round runs. Where the program can see that
-    /// (`io_direct::drops_unseen`), a `Drop` instance would run and a reference count would fall
-    /// at another time, so the call stays a call.
     fn wrap_plan(&self) -> Option<crate::self_tail::Plan> {
-        if self.has_early_return || self.has_guaranteed_tail_in(&self.function.body) {
+        if self.has_guaranteed_tail_in(&self.function.body) {
             return None;
         }
         let plan = crate::self_tail::plan_wrapped(
@@ -3475,9 +3469,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 BinaryOp::Add | BinaryOp::Multiply
             ))
         ) && self.overflow_counted;
-        let unseen = self.globals.consuming_calls
-            || super::io_direct::drops_unseen(self.function, &self.module.types(), &|_| None);
-        (!reported && unseen).then_some(plan)
+        let jumps = super::io_direct::may_jump_wrapped(
+            self.function,
+            &self.module.types(),
+            self.globals.consuming_calls,
+        );
+        (!reported && jumps).then_some(plan)
     }
 
     /// Makes the slots of the wrapped self calls and gives them the state before the first round.

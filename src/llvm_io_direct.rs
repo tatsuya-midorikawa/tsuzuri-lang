@@ -275,6 +275,22 @@ pub(super) fn drops_unseen<'a>(
         && unseen(&function.body, types, unmade)
 }
 
+/// PS02: whether the body of `function` lets the self calls whose result one operation takes
+/// (`self_tail::plan_wrapped`) become jumps:
+/// - a `return` would leave past what the rounds have set aside;
+/// - a wrapped self call is no tail call: the function drops what it owns after the call has
+///   returned, and a jump drops it before the next round runs. Where the program can see that
+///   ([`drops_unseen`]; it cannot with `consuming_calls`, which is `!watches`), a `Drop` instance
+///   would run and a reference count would fall at another time.
+pub(super) fn may_jump_wrapped(
+    function: &CheckedFunction,
+    types: &TypeContext<'_>,
+    consuming_calls: bool,
+) -> bool {
+    !crate::ranges::body_has_early_return(&function.body)
+        && (consuming_calls || drops_unseen(function, types, &|_| None))
+}
+
 fn unseen<'a>(
     expression: &'a TypedExpr,
     types: &TypeContext<'_>,
