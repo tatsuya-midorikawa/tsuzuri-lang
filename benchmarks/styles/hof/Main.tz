@@ -1,0 +1,100 @@
+// Paired styles (PX09): function values (partial application, composition, flip, twice, closures in a record,
+// user combinators, continuation passing).
+// Usage: hof MODE N REPS (MODE 0 only builds the input).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+// reference kernel: total of ((v * 3 + 1) ^ 5) + 7
+def imp :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do total = total + (((v * 3 + 1) ^ 5) + 7)
+    total
+
+def add3 :: own i64 -> own i64 -> own i64 -> i64 = \a b v -> ((v * a + 1) ^ b) + 7
+
+// 2: two-step partial application of a top-level function
+def fp_partial2 :: ref [i64] -> i64 = \xs ->
+    let f = add3 3
+    let g = f 5
+    Array.fold (\acc v -> acc + g v) 0 xs
+
+// 3: five composed lambdas
+def fp_compose5 :: ref [i64] -> i64 = \xs ->
+    let f = (\v -> v * 3) >> (\v -> v + 1) >> (\v -> v ^ 5) >> (\v -> v + 3) >> (\v -> v + 4)
+    Array.fold (\acc v -> acc + f v) 0 xs
+
+def flip :: own ('a -> 'b -> 'c) -> own 'b -> own 'a -> 'c = \f b a -> f a b
+def step :: own i64 -> own i64 -> i64 = \v acc -> acc + (((v * 3 + 1) ^ 5) + 7)
+
+// 4: point-free fold through a user flip
+def fp_flip :: ref [i64] -> i64 = \xs -> Array.fold (flip step) 0 xs
+
+def twice :: own (i64 -> i64) -> (i64 -> i64) = \f -> f >> f
+def half_step :: own i64 -> i64 = \v -> v + 1
+
+// 5: twice (twice f): the kernel is ((v * 3 + 1) ^ 5) + 3 + 4 as four +1 steps and one +3
+def fp_twice :: ref [i64] -> i64 = \xs ->
+    let four = twice (twice half_step)
+    Array.fold (\acc v -> acc + (four (((v * 3 + 1) ^ 5) + 3))) 0 xs
+
+// 6: a callback passed down three user functions
+def lvl3 :: own (i64 -> i64) -> ref [i64] -> i64 = \f xs -> Array.fold (\acc v -> acc + f v) 0 xs
+def lvl2 :: own (i64 -> i64) -> ref [i64] -> i64 = \f xs -> lvl3 f xs
+def lvl1 :: own (i64 -> i64) -> ref [i64] -> i64 = \f xs -> lvl2 f xs
+def fp_levels :: ref [i64] -> i64 = \xs -> lvl1 (\v -> ((v * 3 + 1) ^ 5) + 7) xs
+
+// 8: closures in a record passed to another function
+record Strategy { scale: i64 -> i64, shift: i64 -> i64 }
+def run_strategy :: ref Strategy -> ref [i64] -> i64 = \s xs ->
+    Array.fold (\acc v -> acc + s.shift (s.scale v)) 0 xs
+def fp_record_passed :: ref [i64] -> i64 = \xs ->
+    let s = Strategy { scale: \v -> v * 3 + 1, shift: \v -> (v ^ 5) + 7 }
+    run_strategy (ref s) xs
+
+// 9: user-defined generic combinators (materializing map, then fold)
+def my_map :: own ('a -> 'b) -> ref ['a] -> ['b] = \f xs -> new ['b](xs.length, \i -> f xs[i])
+def rec my_fold :: own ('s -> 'a -> 's) -> own 's -> own i64 -> ref ['a] -> 's = \f acc i xs ->
+    if i >= xs.length then acc else my_fold f (f acc xs[i]) (i + 1) xs
+def fp_user_combinators :: ref [i64] -> i64 = \xs ->
+    let ys = my_map (\v -> v * 3 + 1) xs
+    let zs = my_map (\v -> (v ^ 5) + 7) (ref ys)
+    my_fold (\acc v -> acc + v) 0 0 (ref zs)
+
+// 10: continuation-passing style
+def rec sum_cps :: ref [i64] -> own i64 -> own (i64 -> i64) -> i64 = \xs i k ->
+    if i >= xs.length then k 0
+    else
+        let v = xs[i]
+        sum_cps xs (i + 1) (\r -> k (r + (((v * 3 + 1) ^ 5) + 7)))
+def fp_cps :: ref [i64] -> i64 = \xs -> sum_cps xs 0 (\r -> r)
+
+def run :: own i64 -> ref [i64] -> i64 = \mode xs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp xs
+    | 2 -> fp_partial2 xs
+    | 3 -> fp_compose5 xs
+    | 4 -> fp_flip xs
+    | 5 -> fp_twice xs
+    | 6 -> fp_levels xs
+    | 8 -> fp_record_passed xs
+    | 9 -> fp_user_combinators xs
+    | 10 -> fp_cps xs
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [i64](count, \i -> mix i)
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref xs)
+        IO.puts total
+        0

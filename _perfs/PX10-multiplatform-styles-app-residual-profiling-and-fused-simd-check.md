@@ -6,7 +6,7 @@
 | 分類 | 計測基盤（Linux／Windows スタイル計測・アプリ残差プロファイリング・融合ループ SIMD 機械検査） |
 | 優先度 | P1（macOS `arm64` 以外のターゲット固有差、アプリ規模ベンチマークの 1.2〜1.4 倍差の内訳、および融合ループの自動ベクトル化デグレを検出可能にする） |
 | 規模 | M |
-| 依存 | ([PX09](PX09-expand-style-benchmarks-build-profiles-and-median-timing.md)) |
+| 依存 | ([PX09](_completed/PX09-expand-style-benchmarks-build-profiles-and-median-timing.md)) |
 | 後続 | [PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-N06、FP-N11、FP-N13）・[PX07](_completed/PX07-owned-handoff-and-drop-measurement.md)・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) |
 | 親 | [PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |

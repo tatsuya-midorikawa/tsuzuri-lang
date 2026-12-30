@@ -1,0 +1,134 @@
+// Paired styles (PX09): string idioms (split, character scans, concatenation, formatting).
+// Usage: strings MODE N REPS (MODE 0 only builds the inputs).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+def word :: own i64 -> string = \index ->
+    match index & 7 with
+    | 0 -> "Alpha"
+    | 1 -> "beta"
+    | 2 -> "Gamma42"
+    | 3 -> "delta"
+    | 4 -> "Epsilon7"
+    | 5 -> "zeta"
+    | 6 -> "eta"
+    | _ -> "Theta"
+
+// ---- A: total length of the words longer than 4 units in a space separated text ----
+// 1 (reference): one scan, no allocation
+def imp_scan :: ref string -> i64 = \text ->
+    let mut total = 0
+    let mut run = 0
+    for c in text do
+        if c == 32 then
+            if run > 4 then total = total + run
+            run = 0
+        else run = run + 1
+    if run > 4 then total = total + run
+    total
+
+// 2: String.split |> mapr length |> filter |> sum
+def fp_split :: ref string -> i64 = \text ->
+    let sep = " "
+    String.split (ref sep) text |> Array.mapr (\w -> w.length) |> Array.filter (\l -> l > 4) |> Array.sum
+
+// 3: Iter.split_ranges (no copies) |> map |> filter |> fold
+def fp_split_ranges :: ref string -> i64 = \text ->
+    let sep = " "
+    Iter.split_ranges (ref sep) text |> Iter.map (\(a, b) -> b - a) |> Iter.filter (\l -> (deref l) > 4) |> Iter.fold (\acc l -> acc + l) 0
+
+// ---- B: count the upper case letters ----
+// 10 (reference)
+def imp_upper :: ref string -> i64 = \text ->
+    let mut total = 0
+    for c in text do
+        if c >= 65 && c <= 90 then total = total + 1
+    total
+
+// 11: String.chars |> Array.count
+def fp_chars_count :: ref string -> i64 = \text -> String.chars text |> Array.count (\c -> Char.is_upper c)
+
+// 12: String.chars |> filter |> length
+def fp_chars_filter :: ref string -> i64 = \text ->
+    let kept = String.chars text |> Array.filter (\c -> Char.is_upper c)
+    kept.length
+
+// 13: Iter.chars |> filter |> count
+def fp_iter_chars :: ref string -> i64 = \text ->
+    Iter.chars text |> Iter.filter (\c -> Char.is_upper (deref c)) |> Iter.count
+
+// ---- C: concatenate all words, result length ----
+// 20 (reference): append in a loop to a mutable string
+def imp_append :: ref [string] -> i64 = \words ->
+    let mut out = ""
+    for i in 0 ..< words.length do out = out + (ref words[i])
+    out.length
+
+// 21: fold with +
+def fp_fold_concat :: ref [string] -> i64 = \words ->
+    let out = Array.foldr (\acc w -> acc + w) "" words
+    out.length
+
+// 22: String.concat
+def fp_concat :: ref [string] -> i64 = \words ->
+    let out = String.concat words
+    out.length
+
+// ---- D: format numbers and join with commas, result length ----
+// 30 (reference): append in a loop
+def imp_format :: ref [i64] -> i64 = \xs ->
+    let mut out = ""
+    for i in 0 ..< xs.length do
+        if i > 0 then out = out + ","
+        out = out + str (xs[i] & 65535)
+    out.length
+
+// 31: map str |> String.join
+def fp_format_join :: ref [i64] -> i64 = \xs ->
+    let sep = ","
+    let parts = Array.map (\v -> str (v & 65535)) xs
+    let out = String.join (ref sep) (ref parts)
+    out.length
+
+// 32: interpolation in a fold
+def fp_format_fold :: ref [i64] -> i64 = \xs ->
+    let out = Array.fold (\acc v -> if acc.length == 0 then str (v & 65535) else $"{acc},{v & 65535}") "" xs
+    out.length
+
+def run :: own i64 -> ref string -> ref [string] -> ref [i64] -> i64 = \mode text words xs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_scan text
+    | 2 -> fp_split text
+    | 3 -> fp_split_ranges text
+    | 10 -> imp_upper text
+    | 11 -> fp_chars_count text
+    | 12 -> fp_chars_filter text
+    | 13 -> fp_iter_chars text
+    | 20 -> imp_append words
+    | 21 -> fp_fold_concat words
+    | 22 -> fp_concat words
+    | 30 -> imp_format xs
+    | 31 -> fp_format_join xs
+    | 32 -> fp_format_fold xs
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let words = new [string](count, \i -> word (Bits.ushr (mix i) 20))
+        let xs = new [i64](count, \i -> mix i)
+        let sep = " "
+        let text = String.join (ref sep) (ref words)
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref text) (ref words) (ref xs)
+        IO.puts total
+        0

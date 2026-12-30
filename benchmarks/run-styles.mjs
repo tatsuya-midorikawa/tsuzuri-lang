@@ -1,8 +1,11 @@
-// PX08: paired imperative and functional formulations of the same computation.
-// For each group in benchmarks/styles/cases.mjs, measures MODE 0 (setup only), the imperative reference, and every
-// functional formulation, recording retired instructions minus MODE 0, peak RSS, and (at -O3 with free_probe.c)
-// non-null free calls per repetition. Non-completing formulations (such as stack overflow traps) are recorded as
-// results rather than runner failures; a failing reference or a mismatched checksum fails the run. No speed threshold.
+// PX08, PX09: paired imperative and functional formulations of the same computation.
+// For each group in benchmarks/styles/cases.mjs, measures the setup mode, the imperative reference, and every
+// functional formulation, recording retired instructions minus the setup, peak RSS, and (at -O3 with free_probe.c)
+// non-null free calls per repetition. --profiles repeats the instruction counts under more build conditions, --time
+// adds the wall time of each kernel of the -O3 and -O0 builds, and --merge combines the summaries of independent
+// trials into ranges (docs/benchmarks.md, rule 4). Non-completing formulations (such as stack overflow traps) are
+// recorded as results rather than runner failures; a failing reference or a mismatched checksum fails the run. No
+// speed threshold.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -10,16 +13,30 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { loadavg, platform, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { budgetKernels, budgetSource, GROUPS, groupSizes } from "./styles/cases.mjs";
+import { budgetKernels, budgetSource, GROUPS, groupSizes, inConditionMatrix } from "./styles/cases.mjs";
 import {
-  buildFreeProbe, captureRun, countFrees, counterProblem, makeRecord, measureRun, median, writeRecords,
+  buildFreeProbe, captureRun, countFrees, counterProblem, geometricMean, makeRecord, measureRun, median, rangesOverlap,
+  summarize, timeRun, writeRecords,
 } from "./metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const exeSuffix = platform() === "win32" ? ".exe" : "";
-const usage = "Usage: node benchmarks/run-styles.mjs [compiler] [--quick] [--samples N] [--only GROUP,...] [--opt O3|O0|both] [--no-frees] [--metrics DIR] [--json FILE]";
+const usage = "Usage: node benchmarks/run-styles.mjs [compiler] [--quick] [--samples N] [--only GROUP,...] [--opt O3|O0|both] [--profiles trapinfo,debug,ltofull,ltothin] [--time] [--no-frees] [--metrics DIR] [--json FILE]\n       node benchmarks/run-styles.mjs --merge SUMMARY.json SUMMARY.json SUMMARY.json... [--json FILE]";
 const GROUP_NAMES = GROUPS.map((entry) => entry.group);
 const RUN_TIMEOUT_MS = 120_000;
+// The build profiles: each adds its flags to the plain -O3 build.
+export const PROFILES = Object.freeze({
+  trapinfo: Object.freeze(["--trap-info"]),
+  debug: Object.freeze(["-g"]),
+  ltofull: Object.freeze(["--lto", "full"]),
+  ltothin: Object.freeze(["--lto", "thin"]),
+});
+// --time: a kernel is repeated until it runs for about TIME_TARGET_MS. The count is found by quadrupling it until the
+// kernel takes TIME_FLOOR_MS, which is well above the difference between two runs of the setup.
+const TIME_TARGET_MS = 300;
+const TIME_FLOOR_MS = 40;
+const TIME_SEARCH_MAX_REPS = 1 << 22;
+const TIME_MAX_REPS = 1 << 24;
 
 export function parseArguments(args) {
   const options = {
@@ -28,9 +45,12 @@ export function parseArguments(args) {
     samples: 9,
     only: [],
     opt: ["O3", "O0"],
+    profiles: [],
+    time: false,
     noFrees: false,
     metrics: null,
     json: null,
+    merge: [],
   };
   let positional = false;
   let samplesGiven = false;
@@ -48,6 +68,8 @@ export function parseArguments(args) {
       positional = true;
     } else if (flag === "--quick") {
       options.quick = true;
+    } else if (flag === "--time") {
+      options.time = true;
     } else if (flag === "--no-frees") {
       options.noFrees = true;
     } else if (flag === "--metrics") {
@@ -70,6 +92,15 @@ export function parseArguments(args) {
       if (chosen === "both") options.opt = ["O3", "O0"];
       else if (chosen === "O3" || chosen === "O0") options.opt = [chosen];
       else throw new Error(`invalid --opt: ${chosen}\n${usage}`);
+    } else if (flag === "--profiles") {
+      options.profiles = [...new Set(value(index++, flag).split(",").filter(Boolean))];
+      if (options.profiles.length === 0) throw new Error(`empty --profiles\n${usage}`);
+      for (const name of options.profiles) {
+        if (!Object.hasOwn(PROFILES, name)) throw new Error(`unknown profile: ${name}\n${usage}`);
+      }
+    } else if (flag === "--merge") {
+      while (index + 1 < args.length && !args[index + 1].startsWith("--")) options.merge.push(resolve(args[++index]));
+      if (options.merge.length < 3) throw new Error(`--merge needs the summaries of at least three independent trials\n${usage}`);
     } else {
       throw new Error(`unknown flag: ${flag}\n${usage}`);
     }
@@ -77,6 +108,9 @@ export function parseArguments(args) {
   if (options.quick && !samplesGiven) options.samples = 1;
   if (!options.quick && options.samples < 9 && options.metrics) {
     throw new Error(`--metrics records need at least 9 samples unless --quick\n${usage}`);
+  }
+  if (options.profiles.length > 0 && !options.opt.includes("O3")) {
+    throw new Error(`--profiles compares with the plain -O3 build: use --opt O3 or --opt both\n${usage}`);
   }
   return options;
 }
@@ -154,25 +188,120 @@ function runVariant(executable, program, mode, size, samples, { system, setupMed
   return { completed: true, checksum, instSamples, rssSamples };
 }
 
+// The wall times of `samples` runs and their common output, or why a run did not complete.
+function timeSamples(executable, args, samples, label) {
+  const times = [];
+  let output = null;
+  for (let sample = 0; sample < samples; ++sample) {
+    const measured = timeRun(executable, args, { timeoutMs: RUN_TIMEOUT_MS });
+    const verdict = classifyRun(measured);
+    if (!verdict.completed) return { completed: false, reason: verdict.reason };
+    const text = measured.stdout.trim();
+    if (output === null) output = text;
+    else if (text !== output) {
+      throw new Error(`${label} output changed between samples (args=${args.join(" ")}): got ${JSON.stringify(text)}, expected ${JSON.stringify(output)}`);
+    }
+    times.push(measured.wall_ms);
+  }
+  return { completed: true, times, output };
+}
+
+// The output of a run of one repetition, and the repetition count of the timed runs: `fixedReps` in quick mode,
+// otherwise the count that makes the kernel run for about TIME_TARGET_MS.
+function chooseReps(runOnce, setupMs, fixedReps) {
+  let reps = 1;
+  let run = runOnce(reps);
+  if (!run.completed) return run;
+  const checksum = run.output;
+  if (fixedReps !== null) return { completed: true, checksum, reps: fixedReps };
+  for (;;) {
+    const kernelMs = run.times[0] - setupMs;
+    if (kernelMs >= TIME_FLOOR_MS || reps >= TIME_SEARCH_MAX_REPS) {
+      const target = Math.round(reps * TIME_TARGET_MS / Math.max(kernelMs, 0.01));
+      return { completed: true, checksum, reps: Math.max(1, Math.min(TIME_MAX_REPS, target)) };
+    }
+    reps *= 4;
+    run = runOnce(reps);
+    if (!run.completed) return run;
+  }
+}
+
+// --time: the wall time of the kernels of one group at one size. `items` are the formulations that completed the
+// instruction runs, the reference first. A time is the median of `samples` runs minus the median setup run, per
+// repetition. The repetition counts differ between formulations, so the checksum that is compared with the
+// reference's is the output of a run of one repetition.
+function timeKernels(executable, spec, size, items, { samples, quick, label }) {
+  const args = (mode, reps) => kernelArgs(spec.program, mode, { n: size.n, reps });
+  const setup = timeSamples(executable, args(spec.setup ?? 0, 1), samples, `${label}/setup`);
+  if (!setup.completed) throw new Error(`setup failed for ${label}: ${setup.reason}`);
+  const setupMs = median(setup.times);
+  const noise = spread(setup.times);
+  const visitsPerRep = size.visits / size.reps;
+  const results = new Map();
+  let reference = null;
+  for (const item of items) {
+    const itemLabel = `${label}/${item.variant}`;
+    const chosen = chooseReps((reps) => timeSamples(executable, args(item.mode, reps), 1, itemLabel), setupMs, quick ? size.reps : null);
+    const timed = chosen.completed ? timeSamples(executable, args(item.mode, chosen.reps), samples, itemLabel) : chosen;
+    if (!timed.completed) {
+      if (reference === null) throw new Error(`reference ${itemLabel} failed: ${timed.reason}`);
+      results.set(item.variant, { completed: false, reason: timed.reason });
+      continue;
+    }
+    if (reference !== null && chosen.checksum !== reference.checksum) {
+      throw new Error(`${itemLabel} mismatch at one repetition (program=${spec.program}, mode=${item.mode}): got ${JSON.stringify(chosen.checksum)}, expected ${JSON.stringify(reference.checksum)}`);
+    }
+    const kernelMs = Math.max(0, median(timed.times) - setupMs);
+    const nsPerVisit = kernelMs / chosen.reps * 1e6 / visitsPerRep;
+    if (reference === null) reference = { checksum: chosen.checksum, nsPerVisit, belowNoise: kernelMs <= noise };
+    results.set(item.variant, {
+      completed: true,
+      reps: chosen.reps,
+      nsPerVisit,
+      aboveNoise: kernelMs > noise,
+      msPerRepSamples: timed.times.map((time) => Math.max(0, time - setupMs) / chosen.reps),
+    });
+  }
+  return { setupMs, reference, results };
+}
+
+// The build conditions of a run: the optimization levels of --opt, then the profiles.
+function buildConditions(optLevels, profiles) {
+  return [
+    ...optLevels.map((opt) => ({ name: opt, opt, flags: [], profile: null })),
+    ...profiles.map((profile) => ({ name: profile, opt: "O3", flags: PROFILES[profile], profile })),
+  ];
+}
+
+const conditionOf = (group) => group.profile ?? group.opt;
+const conditionLabel = (name) => (Object.hasOwn(PROFILES, name) ? PROFILES[name].join(" ") : `-${name}`);
+
+// A group that runs at several lengths has one record for each: `list-scaling (N=8000)`, `fuse-pick (N×2)`.
+function groupLabel(group) {
+  if (group.program === "list-scaling") return `${group.group} (N=${group.n})`;
+  return group.scale === undefined || group.scale === 1 ? group.group : `${group.group} (N×${group.scale})`;
+}
+
 function printSummaryTable(summary, system) {
   const byKey = new Map();
   const order = [];
+  const conditions = [];
   for (const group of summary.groups) {
-    const groupLabel = group.program === "list-scaling" ? `${group.group} (N=${group.n})` : group.group;
+    const condition = conditionOf(group);
+    if (!conditions.includes(condition)) conditions.push(condition);
     for (const entry of group.formulations) {
-      const key = `${groupLabel}\0${entry.variant}`;
+      const key = `${groupLabel(group)}\0${entry.variant}`;
       if (!byKey.has(key)) {
         byKey.set(key, {
-          groupLabel,
+          groupLabel: groupLabel(group),
           variant: entry.variant,
           isRef: entry.variant === group.reference,
           measures: entry.measures,
-          o3: null,
-          o0: null,
+          entries: new Map(),
         });
         order.push(key);
       }
-      byKey.get(key)[group.opt === "O3" ? "o3" : "o0"] = entry;
+      byKey.get(key).entries.set(condition, entry);
     }
   }
   const formatRatio = (entry) => {
@@ -182,20 +311,37 @@ function printSummaryTable(summary, system) {
     if (entry.ratio === undefined) return "-";
     return entry.ratio.toFixed(2);
   };
-  const headings = ["グループ", "変種", "測る対象", "-O3 命令/要素", "-O3 比", "最大 RSS (MiB)", "解放/反復", "-O0 比"];
-  const align = ["---", "---", "---", "---:", "---:", "---:", "---:", "---:"];
+  const formatTimeRatio = (entry) => {
+    if (!entry?.time) return "-";
+    if (entry.time.status !== undefined) return `完走しない（${entry.time.status}）`;
+    if (entry.time.below_noise) return "ノイズ以下";
+    return entry.time.ratio.toFixed(2);
+  };
+  const others = conditions.filter((condition) => condition !== "O3");
+  // --time measures the plain builds only.
+  const plain = conditions.filter((condition) => !Object.hasOwn(PROFILES, condition));
+  const timed = summary.time === "measured";
+  const headings = [
+    "グループ", "変種", "測る対象", "-O3 命令/要素", "-O3 比", "最大 RSS (MiB)", "解放/反復",
+    ...others.map((condition) => `${conditionLabel(condition)} 比`),
+    ...(timed ? ["-O3 時間 (ns/要素)", ...plain.map((condition) => `${conditionLabel(condition)} 時間比`)] : []),
+  ];
+  const align = headings.map((_, index) => (index < 3 ? "---" : "---:"));
   const rows = order.map((key) => {
     const row = byKey.get(key);
     const target = row.isRef ? "基準" : row.measures.length ? row.measures.join("・") : "対照";
-    const o3 = row.o3;
+    const o3 = row.entries.get("O3");
     const perVisit = o3?.instructions_per_visit !== undefined ? o3.instructions_per_visit.toFixed(2) : "-";
-    const rss = o3?.peak_rss_bytes !== undefined
-      ? (o3.peak_rss_bytes / 1048576).toFixed(2)
-      : row.o0?.peak_rss_bytes !== undefined
-        ? (row.o0.peak_rss_bytes / 1048576).toFixed(2)
-        : "-";
+    const withRss = o3?.peak_rss_bytes !== undefined ? o3 : [...row.entries.values()].find((entry) => entry.peak_rss_bytes !== undefined);
+    const rss = withRss ? (withRss.peak_rss_bytes / 1048576).toFixed(2) : "-";
     const frees = o3?.frees_per_rep !== undefined ? String(Number(o3.frees_per_rep.toFixed(2))) : "-";
-    return [row.groupLabel, `\`${row.variant}\``, target, perVisit, formatRatio(o3), rss, frees, formatRatio(row.o0)];
+    return [
+      row.groupLabel, `\`${row.variant}\``, target, perVisit, formatRatio(o3), rss, frees,
+      ...others.map((condition) => formatRatio(row.entries.get(condition))),
+      ...(timed
+        ? [o3?.time?.ns_per_visit !== undefined ? o3.time.ns_per_visit.toFixed(3) : "-", ...plain.map((condition) => formatTimeRatio(row.entries.get(condition)))]
+        : []),
+    ];
   });
   console.log([headings, align, ...rows].map((cells) => `| ${cells.join(" | ")} |`).join("\n"));
   if (system === "darwin") {
@@ -204,14 +350,19 @@ function printSummaryTable(summary, system) {
 }
 
 export function runStyles(options, { system = platform() } = {}) {
-  const { compiler, quick, samples, only, opt: optLevels, noFrees, metrics } = options;
+  const { compiler, quick, samples, only, opt: optLevels, profiles, time, noFrees, metrics } = options;
   const jsonPath = options.json ?? (metrics ? join(metrics, "styles-summary.json") : null);
-  if (metrics && existsSync(join(metrics, "styles.jsonl"))) {
-    throw new Error(`EEXIST: ${join(metrics, "styles.jsonl")}`);
+  const conditions = buildConditions(optLevels, profiles);
+  // The records of a profile are the suite `styles-<profile>`: their keys then never meet those of the plain builds.
+  const suiteOf = (condition) => (condition.profile === null ? "styles" : `styles-${condition.profile}`);
+  if (metrics) {
+    for (const suite of new Set(conditions.map(suiteOf))) {
+      if (existsSync(join(metrics, `${suite}.jsonl`))) throw new Error(`EEXIST: ${join(metrics, `${suite}.jsonl`)}`);
+    }
   }
   const selected = only.length ? GROUPS.filter((entry) => only.includes(entry.group)) : GROUPS;
   const context = metrics ? captureRun(metrics, { compiler, mode: quick ? "quick" : "benchmark" }) : null;
-  const records = [];
+  const records = new Map();
   const startLoad = loadavg();
   const problem = counterProblem(system);
   const counted = problem === null;
@@ -219,7 +370,8 @@ export function runStyles(options, { system = platform() } = {}) {
   let freesStatus = "unavailable";
 
   try {
-    const neededPrograms = [...new Set(selected.filter((entry) => optLevels.some((opt) => groupSizes(entry.group, opt, quick).length > 0)).map((entry) => entry.program))];
+    const groupsOf = (condition) => selected.filter((entry) => (condition.profile === null || inConditionMatrix(entry))
+      && groupSizes(entry, condition.opt, quick).length > 0);
     const programDir = (program) => {
       if (program !== "budget") return join(root, "benchmarks/styles", program);
       const dir = join(directory, "budget-src");
@@ -236,39 +388,45 @@ export function runStyles(options, { system = platform() } = {}) {
         { env: { ...process.env, TSUZURI_CACHE_DIR: join(directory, `cache-${tag}`) } });
       return output;
     };
+    const programsOf = (condition) => [...new Set(groupsOf(condition).map((entry) => entry.program))];
 
     const probe = !noFrees && optLevels.includes("O3") ? buildFreeProbe(directory, { system }) : null;
     if (probe) freesStatus = "measured";
 
     const binaries = new Map();
-    for (const opt of optLevels) {
-      for (const program of neededPrograms) {
-        binaries.set(`${program}:${opt}`, build(program, opt, [], opt));
+    for (const condition of conditions) {
+      for (const program of programsOf(condition)) {
+        binaries.set(`${program}:${condition.name}`, build(program, condition.opt, condition.flags, condition.name));
       }
     }
     if (probe) {
-      for (const program of neededPrograms) {
+      for (const program of programsOf(conditions.find((condition) => condition.name === "O3"))) {
         binaries.set(`${program}:O3-system`, build(program, "O3", ["--allocator", "system"], "O3-system"));
       }
     }
 
     const summaryGroups = [];
-    for (const opt of optLevels) {
-      const prevScaling = new Map();
-      for (const spec of selected) {
-        const sizes = groupSizes(spec.group, opt, quick);
-        const executable = binaries.get(`${spec.program}:${opt}`);
-        const sysExecutable = probe && opt === "O3" ? binaries.get(`${spec.program}:O3-system`) : null;
+    // The kernel instructions of every reference of the plain -O3 build, which a profile is also compared with.
+    const plainReference = new Map();
+    for (const condition of conditions) {
+      const { opt } = condition;
+      for (const spec of groupsOf(condition)) {
+        const sizes = groupSizes(spec, opt, quick);
+        const executable = binaries.get(`${spec.program}:${condition.name}`);
+        const sysExecutable = probe && condition.name === "O3" ? binaries.get(`${spec.program}:O3-system`) : null;
+        const setupMode = spec.setup ?? 0;
+        const previous = new Map();
         for (const size of sizes) {
-          const setupRun = runVariant(executable, spec.program, 0, size, samples, {
+          const label = `${spec.group}/${condition.name}`;
+          const setupRun = runVariant(executable, spec.program, setupMode, size, samples, {
             system,
             setupMedian: 0,
             counted,
             expectedStdout: null,
-            label: `${spec.group}/${opt}/mode0`,
+            label: `${label}/mode${setupMode}`,
           });
           if (!setupRun.completed) {
-            throw new Error(`MODE 0 failed for ${spec.group} (${opt}, n=${size.n}): ${setupRun.reason}`);
+            throw new Error(`MODE ${setupMode} failed for ${spec.group} (${condition.name}, n=${size.n}): ${setupRun.reason}`);
           }
           const setupMedian = counted ? median(setupRun.instSamples) : 0;
           const setupSpread = counted ? spread(setupRun.instSamples) : null;
@@ -278,18 +436,20 @@ export function runStyles(options, { system = platform() } = {}) {
             setupMedian,
             counted,
             expectedStdout: null,
-            label: `${spec.group}/${opt}/${spec.reference.variant}`,
+            label: `${label}/${spec.reference.variant}`,
           });
           if (!refRun.completed) {
-            throw new Error(`reference ${spec.reference.variant} failed for ${spec.group} (${opt}, n=${size.n}): ${refRun.reason}`);
+            throw new Error(`reference ${spec.reference.variant} failed for ${spec.group} (${condition.name}, n=${size.n}): ${refRun.reason}`);
           }
 
           let baseFrees = null;
-          const args0 = kernelArgs(spec.program, 0, size);
-          if (sysExecutable) baseFrees = countFrees(probe, sysExecutable, args0, { timeoutMs: RUN_TIMEOUT_MS }).nonnull;
+          const setupArgs = kernelArgs(spec.program, setupMode, size);
+          if (sysExecutable) baseFrees = countFrees(probe, sysExecutable, setupArgs, { timeoutMs: RUN_TIMEOUT_MS }).nonnull;
 
           const refMedian = counted ? median(refRun.instSamples) : null;
           const belowNoise = counted && refMedian <= setupSpread;
+          const plainKey = `${spec.group}\0${size.n}`;
+          if (condition.name === "O3" && counted && !belowNoise) plainReference.set(plainKey, refMedian);
           const candidates = [
             { variant: spec.reference.variant, mode: spec.reference.mode, measures: [], run: refRun },
           ];
@@ -300,13 +460,18 @@ export function runStyles(options, { system = platform() } = {}) {
               setupMedian,
               counted,
               expectedStdout: refRun.checksum,
-              label: `${spec.group}/${opt}/${formulation.variant}`,
+              label: `${label}/${formulation.variant}`,
             });
             candidates.push({ ...formulation, run });
           }
+          const completed = candidates.filter((item) => item.run.completed);
+          const timing = time && condition.profile === null && inConditionMatrix(spec)
+            ? timeKernels(executable, spec, size, completed, { samples, quick, label: `${label}/time` })
+            : null;
 
           const entries = [];
           const repsDivisor = size.reps ?? 1;
+          const suiteRecords = [];
           for (const item of candidates) {
             if (!item.run.completed) {
               const failed = { variant: item.variant, measures: item.measures, status: item.run.reason };
@@ -321,6 +486,8 @@ export function runStyles(options, { system = platform() } = {}) {
               status: "ok",
               checksum: item.run.checksum,
             };
+            const before = previous.get(item.variant);
+            const scaling = { visits: size.visits };
             if (counted) {
               const med = median(item.run.instSamples);
               entry.instructions_per_visit = Number((med / size.visits).toFixed(4));
@@ -328,14 +495,16 @@ export function runStyles(options, { system = platform() } = {}) {
                 entry.below_noise = true;
               } else {
                 entry.ratio = med / refMedian;
-              }
-              if (spec.program === "list-scaling") {
-                const previous = prevScaling.get(item.variant);
-                if (previous && previous.median > previous.noise && med > setupSpread) {
-                  entry.growth = med / previous.median;
+                if (condition.profile !== null && plainReference.has(plainKey)) {
+                  entry.ratio_to_plain_reference = med / plainReference.get(plainKey);
                 }
-                prevScaling.set(item.variant, { median: med, noise: setupSpread });
               }
+              if (before?.median > before?.noise && med > setupSpread) {
+                if (spec.program === "list-scaling") entry.growth = med / before.median;
+                entry.per_visit_growth = (med / size.visits) / (before.median / before.visits);
+              }
+              scaling.median = med;
+              scaling.noise = setupSpread;
             }
             if (item.run.rssSamples.length > 0) entry.peak_rss_bytes = Math.round(median(item.run.rssSamples));
             if (sysExecutable) {
@@ -343,22 +512,40 @@ export function runStyles(options, { system = platform() } = {}) {
               assert.equal(frees.stdout.trim(), refRun.checksum, `${spec.group}/${item.variant}: free_probe checksum`);
               entry.frees_per_rep = (frees.nonnull - baseFrees) / repsDivisor;
             }
+            const timed = timing?.results.get(item.variant);
+            if (timed && !timed.completed) entry.time = { status: timed.reason };
+            if (timed?.completed) {
+              entry.time = { reps: timed.reps, ns_per_visit: Number(timed.nsPerVisit.toFixed(4)) };
+              if (timing.reference.belowNoise) entry.time.below_noise = true;
+              else entry.time.ratio = timed.nsPerVisit / timing.reference.nsPerVisit;
+              if (timed.aboveNoise && before?.nsPerVisit !== undefined) {
+                entry.time.per_visit_growth = timed.nsPerVisit / before.nsPerVisit;
+              }
+              if (timed.aboveNoise) scaling.nsPerVisit = timed.nsPerVisit;
+            }
+            if (sizes.length > 1) previous.set(item.variant, scaling);
             entries.push(entry);
 
             if (context) {
               const fields = {
-                suite: "styles",
-                workload: spec.group,
-                size: size.visits,
+                suite: suiteOf(condition),
+                // A second length may visit as many elements as the first, so it is a workload of its own.
+                workload: spec.scaling && size.n !== sizes[0].n ? `${spec.group}-x${size.n / sizes[0].n}` : spec.group,
                 language: "tsuzuri",
                 variant: item.variant,
                 target: "native",
                 opt,
                 cpu_mode: "generic",
               };
-              if (counted) records.push(makeRecord(context, { ...fields, metric: "instructions", samples: item.run.instSamples }));
-              if (item.run.rssSamples.length > 0) records.push(makeRecord(context, { ...fields, metric: "peak_rss", samples: item.run.rssSamples }));
+              if (counted) suiteRecords.push(makeRecord(context, { ...fields, size: size.visits, metric: "instructions", samples: item.run.instSamples }));
+              if (item.run.rssSamples.length > 0) suiteRecords.push(makeRecord(context, { ...fields, size: size.visits, metric: "peak_rss", samples: item.run.rssSamples }));
+              // The time of one repetition over `n` elements: the chosen repetition count is not part of the key.
+              if (timed?.completed) suiteRecords.push(makeRecord(context, { ...fields, size: size.n, metric: "wall_time", samples: timed.msPerRepSamples }));
             }
+          }
+          if (suiteRecords.length > 0) {
+            if (!records.has(suiteOf(condition))) records.set(suiteOf(condition), []);
+            records.get(suiteOf(condition)).push(...suiteRecords);
           }
 
           const groupRecord = {
@@ -371,23 +558,36 @@ export function runStyles(options, { system = platform() } = {}) {
             reference: spec.reference.variant,
             formulations: entries,
           };
+          if (condition.profile !== null) groupRecord.profile = condition.profile;
+          if (sizes.length > 1) groupRecord.scale = size.n / sizes[0].n;
           if (counted) groupRecord.setup_spread = Math.round(setupSpread);
+          if (timing) groupRecord.time_setup_ms = Number(timing.setupMs.toFixed(3));
           summaryGroups.push(groupRecord);
         }
       }
     }
 
+    const firstLine = execute(compiler, ["--version"]).stdout.split("\n")[0];
+    const toolchain = execute(compiler, ["toolchain", "info"]).stdout.split("\n").filter((line) => /^(distribution|TSUZURI_CLANG):/.test(line));
     const summary = {
       schema: 1,
       mode: quick ? "quick" : "benchmark",
       samples,
       compiler_sha256: sha256(compiler),
+      compiler_version: firstLine,
+      toolchain,
+      load_start: startLoad,
+      load_end: loadavg(),
       instructions: counted ? "measured" : "unavailable",
       frees: freesStatus,
+      time: time ? "measured" : "not requested",
+      profiles,
       groups: summaryGroups,
     };
 
-    if (metrics && records.length > 0) writeRecords(metrics, "styles", records);
+    if (metrics) {
+      for (const [suite, suiteRecords] of records) writeRecords(metrics, suite, suiteRecords);
+    }
     if (jsonPath) {
       mkdirSync(dirname(jsonPath), { recursive: true });
       writeFileSync(jsonPath, `${JSON.stringify(summary, null, 2)}\n`);
@@ -396,17 +596,185 @@ export function runStyles(options, { system = platform() } = {}) {
     printSummaryTable(summary, system);
     if (!counted) console.log(`実行命令数: 測れない（${problem}）`);
     const load = (values) => values.map((value) => value.toFixed(2)).join(" ");
-    const firstLine = execute(compiler, ["--version"]).stdout.split("\n")[0];
     console.log(`コンパイラ: ${basename(dirname(compiler))}/${basename(compiler)}（${firstLine}、SHA-256 ${summary.compiler_sha256}）`);
-    const toolchain = execute(compiler, ["toolchain", "info"]).stdout.split("\n").filter((line) => /^(distribution|TSUZURI_CLANG):/.test(line));
     console.log(`ツールチェーン: ${toolchain.join("、")}`);
-    console.log(`標本数: ${samples}、負荷平均: ${load(startLoad)} → ${load(loadavg())}`);
+    console.log(`標本数: ${samples}、負荷平均: ${load(summary.load_start)} → ${load(summary.load_end)}`);
     return summary;
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 }
 
+// One measurement of a formulation over the trials: its range, and how it compares with the reference by rule 4 of
+// docs/benchmarks.md (the ratio is stated only when the two ranges do not overlap).
+function mergeMeasurement(trials, referenceTrials, isReference) {
+  const failed = [...new Set(trials.filter((trial) => trial.status !== undefined).map((trial) => trial.status))];
+  if (failed.length > 0) return { verdict: "完走しない", status: failed };
+  const { min, max } = summarize(trials.map((trial) => trial.value));
+  const merged = { value: { min, max } };
+  if (isReference) return { ...merged, verdict: "基準" };
+  if (trials.some((trial) => trial.ratio === undefined)) return { ...merged, verdict: "ノイズ以下" };
+  const ratio = summarize(trials.map((trial) => trial.ratio));
+  const reference = summarize(referenceTrials.map((trial) => trial.value));
+  return {
+    ...merged,
+    ratio: { min: ratio.min, max: ratio.max },
+    verdict: rangesOverlap({ min, max }, reference) ? "同等" : "差あり",
+  };
+}
+
+// The distribution of the functional formulations of one build condition by their ratio to the reference. A
+// formulation that is 同等 counts as 1, another as the geometric mean of its smallest and largest ratio. A ratio of 0
+// (a kernel that costs no more than the setup) has no place in the geometric mean of the condition.
+function distributionOf(rows, metric) {
+  const counts = {
+    formulations: 0, faster: 0, same: 0, under_2: 0, under_10: 0, under_100: 0, from_100: 0, incomplete: 0, below_noise: 0,
+  };
+  const ratios = [];
+  for (const row of rows) {
+    const measured = row[metric];
+    if (measured === undefined || measured.verdict === "基準") continue;
+    counts.formulations += 1;
+    if (measured.verdict === "完走しない") counts.incomplete += 1;
+    else if (measured.verdict === "ノイズ以下") counts.below_noise += 1;
+    else {
+      const ratio = measured.verdict === "同等" ? 1 : Math.sqrt(measured.ratio.min * measured.ratio.max);
+      if (ratio > 0) ratios.push(ratio);
+      const bucket = ratio < 1 ? "faster" : ratio <= 1.05 ? "same" : ratio < 2 ? "under_2" : ratio < 10 ? "under_10" : ratio < 100 ? "under_100" : "from_100";
+      counts[bucket] += 1;
+    }
+  }
+  return counts.formulations === 0 ? null : { ...counts, geomean: ratios.length > 0 ? geometricMean(ratios) : null };
+}
+
+// --merge: the summaries of independent trials (each written by --json or --metrics) as one table of ranges.
+export function mergeSummaries(summaries) {
+  assert.ok(summaries.length >= 3, "rule 4 needs at least three independent trials");
+  const [first] = summaries;
+  const rows = new Map();
+  const conditions = [];
+  for (const [trial, summary] of summaries.entries()) {
+    assert.equal(summary.schema, 1, "unknown summary schema");
+    assert.equal(summary.compiler_sha256, first.compiler_sha256, "the trials measured different compilers");
+    assert.equal(summary.mode, first.mode, "the trials mix quick and benchmark runs");
+    for (const group of summary.groups) {
+      const condition = conditionOf(group);
+      if (!conditions.includes(condition)) conditions.push(condition);
+      // The reference always completes, so it has a time where the group was timed.
+      const timed = group.formulations.some((item) => item.time !== undefined);
+      for (const entry of group.formulations) {
+        const key = JSON.stringify([condition, group.group, group.n, entry.variant]);
+        if (!rows.has(key)) {
+          rows.set(key, {
+            program: group.program, group: group.group, variant: entry.variant, condition, n: group.n, scale: group.scale ?? 1,
+            reference: group.reference, instructions: [], time: [],
+          });
+        }
+        const row = rows.get(key);
+        assert.equal(row.instructions.length, trial, `${group.group}/${entry.variant} (${condition}): missing in an earlier trial`);
+        const failed = entry.status === "ok" ? {} : { status: entry.status };
+        row.instructions.push(entry.status !== "ok" || entry.instructions_per_visit !== undefined
+          ? { ...failed, value: entry.instructions_per_visit, ratio: entry.ratio } : null);
+        row.time.push(!timed ? null
+          : entry.status !== "ok" ? failed
+            : entry.time.status !== undefined ? { status: entry.time.status }
+              : { value: entry.time.ns_per_visit, ratio: entry.time.ratio });
+      }
+    }
+  }
+  const merged = [];
+  for (const row of rows.values()) {
+    assert.equal(row.instructions.length, summaries.length, `${row.group}/${row.variant} (${row.condition}): missing in a later trial`);
+    const reference = rows.get(JSON.stringify([row.condition, row.group, row.n, row.reference]));
+    const isReference = row.variant === row.reference;
+    const result = {
+      program: row.program, group: row.group, variant: row.variant, condition: row.condition, n: row.n, scale: row.scale,
+      is_reference: isReference,
+    };
+    for (const metric of ["instructions", "time"]) {
+      if (row[metric].every((trial) => trial !== null)) result[metric] = mergeMeasurement(row[metric], reference[metric], isReference);
+    }
+    merged.push(result);
+  }
+  const distribution = [];
+  for (const condition of conditions) {
+    const counted = merged.filter((row) => row.condition === condition && row.scale === 1 && inConditionMatrix(row));
+    for (const metric of ["instructions", "time"]) {
+      const counts = distributionOf(counted, metric);
+      if (counts) distribution.push({ condition, metric, ...counts });
+    }
+  }
+  return {
+    schema: 1,
+    mode: first.mode,
+    trials: summaries.length,
+    samples: summaries.map((summary) => summary.samples),
+    compiler_sha256: first.compiler_sha256,
+    compiler_version: first.compiler_version,
+    toolchain: first.toolchain,
+    load: summaries.map((summary) => ({ start: summary.load_start, end: summary.load_end })),
+    conditions,
+    rows: merged,
+    distribution,
+  };
+}
+
+function printMergedTables(merged) {
+  const range = ({ min, max }, digits) => (min.toFixed(digits) === max.toFixed(digits) ? min.toFixed(digits) : `${min.toFixed(digits)}〜${max.toFixed(digits)}`);
+  const value = (measured, digits) => (measured?.value ? range(measured.value, digits) : "-");
+  const verdict = (measured) => {
+    if (!measured) return "-";
+    if (measured.verdict === "完走しない") return `完走しない（${measured.status.join(" / ")}）`;
+    return measured.verdict === "差あり" ? range(measured.ratio, 2) : measured.verdict;
+  };
+  const byKey = new Map();
+  for (const row of merged.rows) {
+    const key = JSON.stringify([row.group, row.scale, row.variant]);
+    if (!byKey.has(key)) byKey.set(key, { label: groupLabel(row), variant: row.variant, conditions: new Map() });
+    byKey.get(key).conditions.set(row.condition, row);
+  }
+  const others = merged.conditions.filter((condition) => condition !== "O3");
+  const timedConditions = new Set(merged.rows.filter((row) => row.time !== undefined).map((row) => row.condition));
+  const timed = timedConditions.has("O3");
+  const headings = [
+    "グループ", "変種", "N", "-O3 命令/要素", "-O3 命令数比",
+    ...(timed ? ["-O3 時間 (ns/要素)", "-O3 時間比"] : []),
+    ...others.flatMap((condition) => [`${conditionLabel(condition)} 命令数比`, ...(timedConditions.has(condition) ? [`${conditionLabel(condition)} 時間比`] : [])]),
+  ];
+  const lines = [headings, headings.map((_, index) => (index < 2 ? "---" : "---:"))];
+  for (const row of byKey.values()) {
+    const plain = row.conditions.get("O3");
+    lines.push([
+      row.label, `\`${row.variant}\``, plain ? plain.n.toLocaleString("en-US") : "-", value(plain?.instructions, 2), verdict(plain?.instructions),
+      ...(timed ? [value(plain?.time, 3), verdict(plain?.time)] : []),
+      ...others.flatMap((condition) => [verdict(row.conditions.get(condition)?.instructions), ...(timedConditions.has(condition) ? [verdict(row.conditions.get(condition)?.time)] : [])]),
+    ]);
+  }
+  console.log(lines.map((cells) => `| ${cells.join(" | ")} |`).join("\n"));
+  console.log("");
+  const summaryLines = [
+    ["ビルド条件と指標", "変種の数", "基準より速い", "同等（1.05 倍以下）", "1.05〜2 倍", "2〜10 倍", "10〜100 倍", "100 倍以上", "完走しない", "ノイズ以下", "幾何平均"],
+    ["---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:"],
+    ...merged.distribution.map((entry) => [
+      `\`${conditionLabel(entry.condition)}\`、${entry.metric === "time" ? "実行時間" : "命令数"}`, entry.formulations, entry.faster, entry.same,
+      entry.under_2, entry.under_10, entry.under_100, entry.from_100, entry.incomplete, entry.below_noise,
+      entry.geomean === null ? "-" : entry.geomean.toFixed(2),
+    ]),
+  ];
+  console.log(summaryLines.map((cells) => `| ${cells.join(" | ")} |`).join("\n"));
+  console.log(`試行数: ${merged.trials}、コンパイラ: ${merged.compiler_version}（SHA-256 ${merged.compiler_sha256}）`);
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  runStyles(parseArguments(process.argv.slice(2)));
+  const options = parseArguments(process.argv.slice(2));
+  if (options.merge.length > 0) {
+    const merged = mergeSummaries(options.merge.map((file) => JSON.parse(readFileSync(file, "utf8"))));
+    if (options.json) {
+      mkdirSync(dirname(options.json), { recursive: true });
+      writeFileSync(options.json, `${JSON.stringify(merged, null, 2)}\n`);
+    }
+    printMergedTables(merged);
+  } else {
+    runStyles(options);
+  }
 }

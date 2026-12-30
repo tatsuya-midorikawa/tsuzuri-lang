@@ -1,0 +1,138 @@
+// Paired styles (PX09): a binary search tree as a recursive union against index arrays.
+// Usage: tree MODE N REPS (MODE 0 only builds the input).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+union Tree = Leaf | Node of Tree * i64 * Tree
+
+def rec insert :: own i64 -> own Tree -> Tree = \key tree ->
+    match tree with
+    | Leaf -> Node (Leaf, key, Leaf)
+    | Node (l, k, r) ->
+        if key < k then Node (insert key l, k, r)
+        elif key > k then Node (l, k, insert key r)
+        else Node (l, k, r)
+
+def rec tree_sum :: ref Tree -> i64 = \tree ->
+    match tree with
+    | Leaf -> 0
+    | Node (l, k, r) -> tree_sum (ref l) + k + tree_sum (ref r)
+
+def rec tree_map :: own (i64 -> i64) -> own Tree -> Tree = \f tree ->
+    match tree with
+    | Leaf -> Leaf
+    | Node (l, k, r) -> Node (tree_map f l, f k, tree_map f r)
+
+def rec tree_height :: ref Tree -> i64 = \tree ->
+    match tree with
+    | Leaf -> 0
+    | Node (l, _, r) -> 1 + Int.max (tree_height (ref l)) (tree_height (ref r))
+
+def build :: ref [i64] -> Tree = \xs -> Array.fold (\t v -> insert (v & 1048575) t) Leaf xs
+
+// 2: build by folding insert, then sum by recursion
+def fp_insert_sum :: ref [i64] -> i64 = \xs ->
+    let t = build xs
+    tree_sum (ref t)
+
+// 3: build, map every key (rebuilding the tree), then sum
+def fp_insert_map_sum :: ref [i64] -> i64 = \xs ->
+    let t = tree_map (\k -> k + 1) (build xs)
+    tree_sum (ref t)
+
+// 4: build, then height
+def fp_insert_height :: ref [i64] -> i64 = \xs ->
+    let t = build xs
+    tree_height (ref t)
+
+record Arena { keys: Vec<i64>, left: Vec<i64>, right: Vec<i64> }
+
+def imp_build :: ref [i64] -> Arena = \xs ->
+    let mut keys: Vec<i64> = Vec.with_cap xs.length
+    let mut left: Vec<i64> = Vec.with_cap xs.length
+    let mut right: Vec<i64> = Vec.with_cap xs.length
+    for v in xs do
+        let key = v & 1048575
+        let fresh = Vec.len (ref keys)
+        let mut cur = 0
+        let mut searching = fresh > 0
+        let mut add = fresh == 0
+        while searching do
+            let k = keys[cur]
+            if key < k then
+                if left[cur] < 0 then
+                    left[cur] = fresh
+                    add = true
+                    searching = false
+                else cur = left[cur]
+            elif key > k then
+                if right[cur] < 0 then
+                    right[cur] = fresh
+                    add = true
+                    searching = false
+                else cur = right[cur]
+            else searching = false
+        if add then
+            Vec.push key keys
+            Vec.push (0 - 1) left
+            Vec.push (0 - 1) right
+    Arena { keys: keys, left: left, right: right }
+
+// 1 (reference): index arrays, iterative insert, sum over the key array
+def imp_insert_sum :: ref [i64] -> i64 = \xs ->
+    let a = imp_build xs
+    let mut total = 0
+    for k in a.keys do total = total + k
+    total
+
+// 11 (reference for 3): build, add 1 to every key in place, sum
+def imp_insert_map_sum :: ref [i64] -> i64 = \xs ->
+    let mut a = imp_build xs
+    for i in 0 ..< Vec.len (ref a.keys) do a.keys[i] = a.keys[i] + 1
+    let mut total = 0
+    for k in a.keys do total = total + k
+    total
+
+// 12 (reference for 4): build, height by an explicit stack
+def imp_insert_height :: ref [i64] -> i64 = \xs ->
+    let a = imp_build xs
+    let n = Vec.len (ref a.keys)
+    if n == 0 then 0
+    else
+        let mut depth: [i64] = Array.zero_create n
+        let mut best = 0
+        Array.write 0 1 (ref mut depth)
+        for i in 0 ..< n do
+            let d = depth[i]
+            if d > best then best = d
+            if a.left[i] >= 0 then Array.write a.left[i] (d + 1) (ref mut depth)
+            if a.right[i] >= 0 then Array.write a.right[i] (d + 1) (ref mut depth)
+        best
+
+def run :: own i64 -> ref [i64] -> i64 = \mode xs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_insert_sum xs
+    | 2 -> fp_insert_sum xs
+    | 3 -> fp_insert_map_sum xs
+    | 4 -> fp_insert_height xs
+    | 11 -> imp_insert_map_sum xs
+    | 12 -> imp_insert_height xs
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [i64](count, \i -> mix i)
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref xs)
+        IO.puts total
+        0
