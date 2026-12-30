@@ -1,17 +1,21 @@
 // Paired style benchmark definitions (PX08, PX09).
 // Each group pairs an imperative reference formulation with functional formulations of the same computation.
 // `measures` lists the Wave 7 tickets expected to improve a formulation; an empty list is a control or unassigned.
+// `kernel` names the function of Main.tz that a mode calls, in the groups whose loops --check-simd searches for packed
+// instructions (PX10): the array pipelines that the fusion law turns into one loop, next to the loop of the reference.
 
 // A group of the function-style survey (PX09; _reports/fp-perf-100x-improvement-plan.md, appendix B.2). `size` holds
 // `n` (elements at -O3) and `reps` (repetitions of the kernel), and where they apply `visitsPerN` (elements visited per
 // input element; default 1), `visitsPerRep` (elements visited per repetition, when that does not depend on `n`),
-// `setup` (the mode that only builds the input; default 0) and `scaling` (the group also runs at twice `n`).
-function survey(program, group, [referenceVariant, referenceMode], variants, size) {
+// `setup` (the mode that only builds the input; default 0) and `scaling` (the group also runs at twice `n`). A third
+// element of a formulation is its `kernel`.
+function survey(program, group, reference, variants, size) {
+  const formulation = ([variant, mode, kernel]) => (kernel === undefined ? { variant, mode } : { variant, mode, kernel });
   return {
     program,
     group,
-    reference: { variant: referenceVariant, mode: referenceMode },
-    formulations: variants.map(([variant, mode]) => ({ variant, mode, measures: [] })),
+    reference: formulation(reference),
+    formulations: variants.map((entry) => ({ ...formulation(entry), measures: [] })),
     ...size,
   };
 }
@@ -20,7 +24,7 @@ export const GROUPS = Object.freeze([
   {
     program: "reduce",
     group: "reduce",
-    reference: { variant: "imp-for", mode: 1 },
+    reference: { variant: "imp-for", mode: 1, kernel: "imp_for" },
     formulations: [
       { variant: "imp-foreach", mode: 2, measures: [] },
       { variant: "fold", mode: 3, measures: [] },
@@ -28,35 +32,35 @@ export const GROUPS = Object.freeze([
       { variant: "let-rec", mode: 5, measures: ["PR69"] },
       { variant: "user-fold-rec", mode: 6, measures: ["PR69"] },
       { variant: "user-fold-loop", mode: 7, measures: [] },
-      { variant: "pipeline-fold", mode: 8, measures: [] },
-      { variant: "pipeline-sum", mode: 9, measures: ["PR71"] },
-      { variant: "let-callbacks", mode: 10, measures: ["PR70"] },
-      { variant: "compose", mode: 11, measures: ["PR70"] },
+      { variant: "pipeline-fold", mode: 8, measures: [], kernel: "fp_pipeline" },
+      { variant: "pipeline-sum", mode: 9, measures: ["PR71"], kernel: "fp_pipeline_sum" },
+      { variant: "let-callbacks", mode: 10, measures: ["PR70"], kernel: "fp_let_cb" },
+      { variant: "compose", mode: 11, measures: ["PR70"], kernel: "fp_compose" },
       { variant: "iter-slice-fold", mode: 12, measures: [] },
       { variant: "range-fold", mode: 13, measures: [] },
-      { variant: "iter-chain", mode: 14, measures: ["PR71"] },
-      { variant: "iter-slice-chain", mode: 15, measures: ["PR71"] },
+      { variant: "iter-chain", mode: 14, measures: ["PR71"], kernel: "fp_iter_chain" },
+      { variant: "iter-slice-chain", mode: 15, measures: ["PR71"], kernel: "fp_iter_slice_chain" },
     ],
   },
   {
     program: "arrays",
     group: "dot",
-    reference: { variant: "imp-dot", mode: 1 },
+    reference: { variant: "imp-dot", mode: 1, kernel: "imp_dot" },
     formulations: [
-      { variant: "fold2", mode: 2, measures: [] },
-      { variant: "map2-sum", mode: 3, measures: ["PR71"] },
-      { variant: "zip-fold", mode: 4, measures: ["PR71"] },
+      { variant: "fold2", mode: 2, measures: [], kernel: "fp_dot_fold2" },
+      { variant: "map2-sum", mode: 3, measures: ["PR71"], kernel: "fp_dot_map2_sum" },
+      { variant: "zip-fold", mode: 4, measures: ["PR71"], kernel: "fp_dot_zip" },
       { variant: "let-rec", mode: 5, measures: [] },
     ],
   },
   {
     program: "arrays",
     group: "build",
-    reference: { variant: "imp-build", mode: 10 },
+    reference: { variant: "imp-build", mode: 10, kernel: "imp_build" },
     formulations: [
-      { variant: "mapi", mode: 11, measures: [] },
-      { variant: "init", mode: 12, measures: [] },
-      { variant: "map-mapi", mode: 13, measures: ["PR71"] },
+      { variant: "mapi", mode: 11, measures: [], kernel: "fp_build_mapi" },
+      { variant: "init", mode: 12, measures: [], kernel: "fp_build_init" },
+      { variant: "map-mapi", mode: 13, measures: ["PR71"], kernel: "fp_build_map_map" },
     ],
   },
   {
@@ -77,16 +81,16 @@ export const GROUPS = Object.freeze([
   {
     program: "arrays",
     group: "count",
-    reference: { variant: "imp-count", mode: 40 },
-    formulations: [{ variant: "map-count", mode: 41, measures: ["PR71"] }],
+    reference: { variant: "imp-count", mode: 40, kernel: "imp_count" },
+    formulations: [{ variant: "map-count", mode: 41, measures: ["PR71"], kernel: "fp_count" }],
   },
   {
     program: "arrays",
     group: "max",
-    reference: { variant: "imp-max", mode: 50 },
+    reference: { variant: "imp-max", mode: 50, kernel: "imp_max" },
     formulations: [
-      { variant: "map-max", mode: 51, measures: ["PR71"] },
-      { variant: "map-fold-max", mode: 52, measures: [] },
+      { variant: "map-max", mode: 51, measures: ["PR71"], kernel: "fp_max" },
+      { variant: "map-fold-max", mode: 52, measures: [], kernel: "fp_max_fold" },
     ],
   },
   {
@@ -305,18 +309,22 @@ export const GROUPS = Object.freeze([
   survey("fn2", "reuse", ["direct", 40], [["guard", 41], ["helper", 42]], { n: 200_000, reps: 2 }),
   survey("fn2", "pipe", ["imp", 50], [["direct-tail", 51], ["pipe-tail", 52]], { n: 1_000_000, reps: 10 }),
   survey("fuse", "fuse-table", ["imp", 1], [["map-fold-table", 2]], { n: 1_000_000, reps: 10 }),
-  survey("fuse", "fuse-for", ["imp", 10], [["for-call", 11], ["acc-first", 12], ["let-first", 13]],
+  survey("fuse", "fuse-for", ["imp", 10, "imp_total"],
+    [["for-call", 11, "fp_for_call"], ["acc-first", 12, "fp_acc_first"], ["let-first", 13, "fp_let_first"]],
     { n: 1_000_000, reps: 10 }),
-  survey("fuse", "fuse-len", ["imp", 20], [["filter-len", 21], ["count", 22], ["iter-count", 23]],
+  survey("fuse", "fuse-len", ["imp", 20, "imp_count"],
+    [["filter-len", 21, "fp_filter_len"], ["count", 22, "fp_count"], ["iter-count", 23, "fp_iter_count"]],
     { n: 1_000_000, reps: 10 }),
   survey("fuse", "fuse-array", ["imp-vec-push", 30], [["map-filter", 31], ["filter-map", 32]], { n: 1_000_000, reps: 5 }),
-  survey("fuse", "fuse-three", ["imp", 35], [["three-maps", 36]], { n: 1_000_000, reps: 5 }),
-  survey("fuse", "fuse-init", ["imp", 40], [["init-sum", 41], ["new-sum", 42]], { n: 1_000_000, reps: 10 }),
+  survey("fuse", "fuse-three", ["imp", 35, "imp_three"], [["three-maps", 36, "fp_three"]], { n: 1_000_000, reps: 5 }),
+  survey("fuse", "fuse-init", ["imp", 40, "imp_init"], [["init-sum", 41, "fp_init"], ["new-sum", 42, "fp_new"]],
+    { n: 1_000_000, reps: 10 }),
   // A repetition reads the first 5 to 8 elements (6.5 on average), or one element, whatever the length.
   survey("fuse", "fuse-prefix", ["imp", 50], [["map-take", 51], ["take-map", 52], ["iter-take", 53]],
     { n: 10_000, reps: 100_000, visitsPerRep: 6.5, scaling: true }),
   survey("fuse", "fuse-pick", ["imp", 55], [["map-index", 56]], { n: 10_000, reps: 100_000, visitsPerRep: 1, scaling: true }),
-  survey("fuse", "fuse-build", ["imp", 60], [["iter-to-array", 61], ["map", 62]], { n: 1_000_000, reps: 5 }),
+  survey("fuse", "fuse-build", ["imp", 60, "imp_build"], [["iter-to-array", 61, "fp_iter_to_array"], ["map", 62, "fp_map_build"]],
+    { n: 1_000_000, reps: 5 }),
 ]);
 
 // list-scaling (how the cost grows with the length) and budget-* (the specialisation budget) each answer one question

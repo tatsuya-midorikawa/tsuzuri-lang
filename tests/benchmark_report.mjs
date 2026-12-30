@@ -15,7 +15,7 @@ import { BUILD_LANGUAGES, FUNCTIONS_PER_MODULE, expectedOutput, generateProject,
 import { ALGORITHM_EDIT_PROJECTS, breakdown, REAL_PROJECTS, skipLargeWasm, tsuzuriCommand, tsuzuriVariantEnv, VARIANTS } from "../benchmarks/run-build.mjs";
 import { checkStdCacheBuild, copyStdCache, mergeStdCache } from "../benchmarks/tsuzuri-cache.mjs";
 import { parseSections, sectionSizes, SIZE_PROJECTS, sizeWorkloadNames } from "../benchmarks/size.mjs";
-import { assemblyLines, difference } from "../benchmarks/assembly.mjs";
+import { assemblyLines, difference, functionLines, vectorLoops } from "../benchmarks/assembly.mjs";
 
 const result = {
   mode: "benchmark", cpu: "generic", scale: 0.1, measured_at: "2026-09-26T00:00:00.000Z",
@@ -235,6 +235,126 @@ test("assembly comparison keeps immediates, operands and order", () => {
     const b = Array.from({ length: random(14) }, () => String(random(alphabet)));
     assert.equal(difference(a, b), a.length + b.length - 2 * lcs(a, b), JSON.stringify([a, b]));
   }
+});
+test("vector loops of a function in the listings of three syntaxes (PX10)", () => {
+  // AArch64 (Mach-O). `copy` moves 32 bytes a turn through vector registers, clears one, sets one lane and counts
+  // bits: none of that computes on lanes. `sum` has a vector loop and the scalar loop of the remainder; its reduction is after the loop.
+  const arm64 = assemblyLines([
+    "_tz.fn.Main.copy:                       ; @tz.fn.Main.copy",
+    "\tcbz\tx1, LBB0_3",
+    "LBB0_2:                                 ; =>This Inner Loop Header: Depth=1",
+    "\tldp\tq0, q1, [x0], #32",
+    "\tstp\tq0, q1, [x2], #32",
+    "\tmovi.2d\tv2, #0000000000000000",
+    "\tmov.d\tv2[1], x9",
+    "\tcnt.8b\tv3, v3",
+    "\tuaddlv.8b\th3, v3",
+    "\tsubs\tx1, x1, #4",
+    "\tb.ne\tLBB0_2",
+    "LBB0_3:",
+    "\tret",
+    "_tz.fn.Main.sum:                        ; @tz.fn.Main.sum",
+    "LBB1_1:                                 ; %vector.body",
+    "\tldp\tq2, q3, [x0], #32",
+    "\tadd.2d\tv0, v2, v0",
+    "\tadd.2d\tv1, v3, v1",
+    "\tsubs\tx9, x9, #4",
+    "\tb.ne\tLBB1_1",
+    "; %bb.2:                                ; %middle.block",
+    "\tadd.2d\tv0, v1, v0",
+    "\taddp.2d\td0, v0",
+    "\tcbz\tx8, LBB1_4",
+    "LBB1_3:                                 ; %scalar",
+    "\tldr\tx10, [x0], #8",
+    "\tsubs\tx8, x8, #1",
+    "\tb.ne\tLBB1_3",
+    "LBB1_4:",
+    "\tret",
+    "_tz.fn.Main.straight:",
+    "\tadd.2d\tv0, v1, v0",
+    "\tret",
+  ].join("\n"), "arm64");
+  assert.deepEqual(vectorLoops(functionLines(arm64, "tz.fn.Main.copy", "arm64"), "arm64"), { loops: 1, vector_loops: 0 });
+  assert.deepEqual(vectorLoops(functionLines(arm64, "tz.fn.Main.sum", "arm64"), "arm64"), { loops: 2, vector_loops: 1 });
+  // A packed instruction outside a loop is not a vector loop.
+  assert.deepEqual(vectorLoops(functionLines(arm64, "tz.fn.Main.straight", "arm64"), "arm64"), { loops: 0, vector_loops: 0 });
+  assert.equal(functionLines(arm64, "tz.fn.Main.su", "arm64"), null);
+  assert.equal(functionLines(arm64, "tz.fn.Main.copy", "arm64").length, 12);
+
+  // x86-64 (ELF, AT&T). The scalar loop copies through %xmm0, clears %xmm1 and negates a scalar float; the two others
+  // add lanes with SSE2 and with AVX2. `.Lfunc_end0` belongs to the function before it.
+  const x86 = assemblyLines([
+    "tz.fn.Main.scalar:                      # @tz.fn.Main.scalar",
+    ".LBB0_1:                                # =>This Inner Loop Header: Depth=1",
+    "\tmovups\t(%rdi,%rax,8), %xmm0",
+    "\tmovups\t%xmm0, (%rsi,%rax,8)",
+    "\tpxor\t%xmm1, %xmm1",
+    "\tcvtsi2sd\t%rcx, %xmm1",
+    "\taddsd\t%xmm1, %xmm2",
+    "\txorps\t.LCPI0_0(%rip), %xmm2",
+    "\taddq\t$2, %rax",
+    "\tcmpq\t%rax, %rdx",
+    "\tjne\t.LBB0_1",
+    "\tretq",
+    ".Lfunc_end0:",
+    "\t.size\ttz.fn.Main.scalar, .Lfunc_end0-tz.fn.Main.scalar",
+    "tz.fn.Main.sse2:",
+    ".LBB1_1:",
+    "\tmovdqu\t(%rdi,%rax,8), %xmm2",
+    "\tpaddq\t%xmm2, %xmm0",
+    "\taddq\t$2, %rax",
+    "\tjne\t.LBB1_1",
+    "\tretq",
+    "tz.fn.Main.avx2:",
+    ".LBB2_1:",
+    "\tvpaddq\t(%rdi,%rax,8), %ymm0, %ymm0",
+    "\taddq\t$4, %rax",
+    "\tjne\t.LBB2_1",
+    "\tvzeroupper",
+    "\tretq",
+  ].join("\n"), "x86_64");
+  assert.deepEqual(vectorLoops(functionLines(x86, "tz.fn.Main.scalar", "x86_64"), "x86_64"), { loops: 1, vector_loops: 0 });
+  assert.deepEqual(vectorLoops(functionLines(x86, "tz.fn.Main.sse2", "x86_64"), "x86_64"), { loops: 1, vector_loops: 1 });
+  assert.deepEqual(vectorLoops(functionLines(x86, "tz.fn.Main.avx2", "x86_64"), "x86_64"), { loops: 1, vector_loops: 1 });
+  assert.equal(functionLines(x86, "tz.fn.Main.scalar", "x86_64").length, 13);
+
+  // WebAssembly text. A loop is a block; `nested` holds a vector loop inside a loop, and both count. Loading,
+  // storing and reading one lane of a v128 is not a packed computation.
+  const wasm = assemblyLines([
+    "tz.fn.Main.sum:                         # @tz.fn.Main.sum",
+    "\t.functype\ttz.fn.Main.sum (i64, i64) -> (i64)",
+    "\tloop    \t                                # label1:",
+    "\tv128.load\t0:p2align=2",
+    "\ti64x2.add",
+    "\tbr_if   \t0                               # 0: up to label1",
+    "\tend_loop",
+    "\tloop    \t                                # label2:",
+    "\ti64.load\t0:p2align=2",
+    "\ti64.add ",
+    "\tbr_if   \t0",
+    "\tend_loop",
+    "\tend_function",
+    "tz.fn.Main.copy:",
+    "\tloop    \t",
+    "\tv128.load\t0",
+    "\tv128.store\t0",
+    "\ti64x2.extract_lane\t0",
+    "\tbr_if   \t0",
+    "\tend_loop",
+    "\tend_function",
+    "tz.fn.Main.nested:",
+    "\tloop    \t",
+    "\tloop    \t",
+    "\tv128.bitselect",
+    "\tbr_if   \t0",
+    "\tend_loop",
+    "\tbr_if   \t0",
+    "\tend_loop",
+    "\tend_function",
+  ].join("\n"), "wasm");
+  assert.deepEqual(vectorLoops(functionLines(wasm, "tz.fn.Main.sum", "wasm"), "wasm"), { loops: 2, vector_loops: 1 });
+  assert.deepEqual(vectorLoops(functionLines(wasm, "tz.fn.Main.copy", "wasm"), "wasm"), { loops: 1, vector_loops: 0 });
+  assert.deepEqual(vectorLoops(functionLines(wasm, "tz.fn.Main.nested", "wasm"), "wasm"), { loops: 2, vector_loops: 2 });
 });
 test("size metrics and the size optimization levels", () => {
   for (const metric of ["executable_bytes", "object_bytes", "wasm_bytes", "text_bytes", "rodata_bytes", "writable_data_bytes", "wasm_code_bytes", "wasm_data_bytes"]) {

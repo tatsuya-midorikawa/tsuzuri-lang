@@ -3,9 +3,10 @@
 // functional formulation, recording retired instructions minus the setup, peak RSS, and (at -O3 with free_probe.c)
 // non-null free calls per repetition. --profiles repeats the instruction counts under more build conditions, --time
 // adds the wall time of each kernel of the -O3 and -O0 builds, and --merge combines the summaries of independent
-// trials into ranges (docs/benchmarks.md, rule 4). Non-completing formulations (such as stack overflow traps) are
-// recorded as results rather than runner failures; a failing reference or a mismatched checksum fails the run. No
-// speed threshold.
+// trials into ranges (docs/benchmarks.md, rule 4). --check-simd (PX10) searches the loops of the fused kernels for
+// packed instructions. Non-completing formulations (such as stack overflow traps) are recorded as results rather than
+// runner failures; a failing reference or a mismatched checksum fails the run. A host that cannot count instructions
+// (Windows, Linux without perf) records null for them and measures the rest. No speed threshold.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -13,15 +14,16 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { loadavg, platform, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assemblyLines, functionLines, vectorLoops } from "./assembly.mjs";
 import { budgetKernels, budgetSource, GROUPS, groupSizes, inConditionMatrix } from "./styles/cases.mjs";
 import {
-  buildFreeProbe, captureRun, countFrees, counterProblem, geometricMean, makeRecord, measureRun, median, rangesOverlap,
-  summarize, timeRun, writeRecords,
+  captureRun, counterProblem, freeCounter, geometricMean, makeRecord, measureRun, median, rangesOverlap, summarize,
+  timeRun, writeRecords,
 } from "./metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const exeSuffix = platform() === "win32" ? ".exe" : "";
-const usage = "Usage: node benchmarks/run-styles.mjs [compiler] [--quick] [--samples N] [--only GROUP,...] [--opt O3|O0|both] [--profiles trapinfo,debug,ltofull,ltothin] [--time] [--no-frees] [--metrics DIR] [--json FILE]\n       node benchmarks/run-styles.mjs --merge SUMMARY.json SUMMARY.json SUMMARY.json... [--json FILE]";
+const usage = "Usage: node benchmarks/run-styles.mjs [compiler] [--quick] [--samples N] [--only GROUP,...] [--opt O3|O0|both] [--profiles trapinfo,debug,ltofull,ltothin] [--time] [--check-simd] [--no-frees] [--metrics DIR] [--json FILE]\n       node benchmarks/run-styles.mjs --merge SUMMARY.json SUMMARY.json SUMMARY.json... [--json FILE]";
 const GROUP_NAMES = GROUPS.map((entry) => entry.group);
 const RUN_TIMEOUT_MS = 120_000;
 // The build profiles: each adds its flags to the plain -O3 build.
@@ -30,6 +32,14 @@ export const PROFILES = Object.freeze({
   debug: Object.freeze(["-g"]),
   ltofull: Object.freeze(["--lto", "full"]),
   ltothin: Object.freeze(["--lto", "thin"]),
+});
+// --check-simd: the instruction sets, each as a target of Clang and the syntax of its listing in assembly.mjs. The IR
+// of a 64-bit host compiles for each of them; simd128 is the 64-bit WebAssembly target for that reason.
+export const SIMD_TARGETS = Object.freeze({
+  neon: Object.freeze({ syntax: "arm64", flags: Object.freeze(["--target=arm64-apple-macos14"]) }),
+  sse2: Object.freeze({ syntax: "x86_64", flags: Object.freeze(["--target=x86_64-unknown-linux-gnu"]) }),
+  avx2: Object.freeze({ syntax: "x86_64", flags: Object.freeze(["--target=x86_64-unknown-linux-gnu", "-mavx2"]) }),
+  simd128: Object.freeze({ syntax: "wasm", flags: Object.freeze(["--target=wasm64", "-msimd128"]) }),
 });
 // --time: a kernel is repeated until it runs for about TIME_TARGET_MS. The count is found by quadrupling it until the
 // kernel takes TIME_FLOOR_MS, which is well above the difference between two runs of the setup.
@@ -47,6 +57,7 @@ export function parseArguments(args) {
     opt: ["O3", "O0"],
     profiles: [],
     time: false,
+    checkSimd: false,
     noFrees: false,
     metrics: null,
     json: null,
@@ -70,6 +81,8 @@ export function parseArguments(args) {
       options.quick = true;
     } else if (flag === "--time") {
       options.time = true;
+    } else if (flag === "--check-simd") {
+      options.checkSimd = true;
     } else if (flag === "--no-frees") {
       options.noFrees = true;
     } else if (flag === "--metrics") {
@@ -111,6 +124,9 @@ export function parseArguments(args) {
   }
   if (options.profiles.length > 0 && !options.opt.includes("O3")) {
     throw new Error(`--profiles compares with the plain -O3 build: use --opt O3 or --opt both\n${usage}`);
+  }
+  if (options.checkSimd && !options.opt.includes("O3")) {
+    throw new Error(`--check-simd reads the code of the -O3 build: use --opt O3 or --opt both\n${usage}`);
   }
   return options;
 }
@@ -265,6 +281,36 @@ function timeKernels(executable, spec, size, items, { samples, quick, label }) {
   return { setupMs, reference, results };
 }
 
+// --check-simd: the loops of the kernels of one program, for every instruction set of SIMD_TARGETS. Clang compiles the
+// IR of the -O3 build (with the allocator of an executable) to the listing of each target, and -force-attribute keeps
+// every kernel a function of its own, so that its loops are the ones of its formulation. The result maps a kernel to
+// { loops, vector_loops } for each set, or to { status } where the set could not be checked.
+function checkKernels(compiler, directory, program, kernels) {
+  const clang = process.env.TSUZURI_CLANG ?? "clang";
+  const ir = join(directory, `${program}-simd.ll`);
+  console.error(`[styles] check ${program} (${Object.keys(SIMD_TARGETS).join(", ")})`);
+  execute(compiler, ["build", join(root, "benchmarks/styles", program), "-O3", "--cpu", "generic", "--no-kg", "--allocator", "small", "--emit", "llvm", "-o", ir],
+    { env: { ...process.env, TSUZURI_CACHE_DIR: join(directory, "cache-simd") } });
+  const symbol = (kernel) => `tz.fn.Main.${kernel}`;
+  const found = new Map(kernels.map((kernel) => [kernel, {}]));
+  for (const [set, { syntax, flags }] of Object.entries(SIMD_TARGETS)) {
+    const listing = join(directory, `${program}-${set}.s`);
+    const child = spawnSync(clang, [
+      "-O3", "-S", ...flags, "-fPIC", "-fno-fast-math", "-ffp-contract=off", "-Wno-override-module",
+      ...kernels.flatMap((kernel) => ["-mllvm", `-force-attribute=${symbol(kernel)}:noinline`]), ir, "-o", listing,
+    ], { cwd: root, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
+    if (child.error) throw new Error(`${clang}: ${child.error.message}`);
+    // A Clang without the backend of a target says so and writes no listing.
+    const lines = child.status === 0 ? assemblyLines(readFileSync(listing, "utf8"), syntax) : null;
+    const reason = lines === null ? child.stderr.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? `exit ${child.status}` : null;
+    for (const kernel of kernels) {
+      const body = lines === null ? null : functionLines(lines, symbol(kernel), syntax);
+      found.get(kernel)[set] = body === null ? { status: reason ?? "no such function in the listing" } : vectorLoops(body, syntax);
+    }
+  }
+  return found;
+}
+
 // The build conditions of a run: the optimization levels of --opt, then the profiles.
 function buildConditions(optLevels, profiles) {
   return [
@@ -308,8 +354,15 @@ function printSummaryTable(summary, system) {
     if (!entry) return "-";
     if (entry.status !== "ok") return `完走しない（${entry.status}）`;
     if (entry.below_noise) return "ノイズ以下";
-    if (entry.ratio === undefined) return "-";
-    return entry.ratio.toFixed(2);
+    return typeof entry.ratio === "number" ? entry.ratio.toFixed(2) : "-";
+  };
+  const formatLoops = (entry) => (entry?.simd
+    ? Object.entries(entry.simd).map(([set, found]) => `${set} ${found.status === undefined ? `${found.vector_loops}/${found.loops}` : "-"}`).join("、")
+    : "-");
+  const formatFallback = (row, entry) => {
+    if (!entry?.simd) return "-";
+    if (row.isRef) return "基準";
+    return entry.simd_fallback.length > 0 ? entry.simd_fallback.join("・") : "なし";
   };
   const formatTimeRatio = (entry) => {
     if (!entry?.time) return "-";
@@ -321,18 +374,20 @@ function printSummaryTable(summary, system) {
   // --time measures the plain builds only.
   const plain = conditions.filter((condition) => !Object.hasOwn(PROFILES, condition));
   const timed = summary.time === "measured";
+  const checked = summary.simd === "checked";
   const headings = [
     "グループ", "変種", "測る対象", "-O3 命令/要素", "-O3 比", "最大 RSS (MiB)", "解放/反復",
     ...others.map((condition) => `${conditionLabel(condition)} 比`),
     ...(timed ? ["-O3 時間 (ns/要素)", ...plain.map((condition) => `${conditionLabel(condition)} 時間比`)] : []),
+    ...(checked ? ["ベクトルのループ/ループ", "スカラ落ち"] : []),
   ];
   const align = headings.map((_, index) => (index < 3 ? "---" : "---:"));
   const rows = order.map((key) => {
     const row = byKey.get(key);
     const target = row.isRef ? "基準" : row.measures.length ? row.measures.join("・") : "対照";
     const o3 = row.entries.get("O3");
-    const perVisit = o3?.instructions_per_visit !== undefined ? o3.instructions_per_visit.toFixed(2) : "-";
-    const withRss = o3?.peak_rss_bytes !== undefined ? o3 : [...row.entries.values()].find((entry) => entry.peak_rss_bytes !== undefined);
+    const perVisit = typeof o3?.instructions_per_visit === "number" ? o3.instructions_per_visit.toFixed(2) : "-";
+    const withRss = [o3, ...row.entries.values()].find((entry) => typeof entry?.peak_rss_bytes === "number");
     const rss = withRss ? (withRss.peak_rss_bytes / 1048576).toFixed(2) : "-";
     const frees = o3?.frees_per_rep !== undefined ? String(Number(o3.frees_per_rep.toFixed(2))) : "-";
     return [
@@ -341,6 +396,7 @@ function printSummaryTable(summary, system) {
       ...(timed
         ? [o3?.time?.ns_per_visit !== undefined ? o3.time.ns_per_visit.toFixed(3) : "-", ...plain.map((condition) => formatTimeRatio(row.entries.get(condition)))]
         : []),
+      ...(checked ? [formatLoops(o3), formatFallback(row, o3)] : []),
     ];
   });
   console.log([headings, align, ...rows].map((cells) => `| ${cells.join(" | ")} |`).join("\n"));
@@ -350,7 +406,7 @@ function printSummaryTable(summary, system) {
 }
 
 export function runStyles(options, { system = platform() } = {}) {
-  const { compiler, quick, samples, only, opt: optLevels, profiles, time, noFrees, metrics } = options;
+  const { compiler, quick, samples, only, opt: optLevels, profiles, time, checkSimd, noFrees, metrics } = options;
   const jsonPath = options.json ?? (metrics ? join(metrics, "styles-summary.json") : null);
   const conditions = buildConditions(optLevels, profiles);
   // The records of a profile are the suite `styles-<profile>`: their keys then never meet those of the plain builds.
@@ -390,8 +446,8 @@ export function runStyles(options, { system = platform() } = {}) {
     };
     const programsOf = (condition) => [...new Set(groupsOf(condition).map((entry) => entry.program))];
 
-    const probe = !noFrees && optLevels.includes("O3") ? buildFreeProbe(directory, { system }) : null;
-    if (probe) freesStatus = "measured";
+    const frees = !noFrees && optLevels.includes("O3") ? freeCounter(directory, { system }) : null;
+    if (frees) freesStatus = frees.kind;
 
     const binaries = new Map();
     for (const condition of conditions) {
@@ -399,9 +455,19 @@ export function runStyles(options, { system = platform() } = {}) {
         binaries.set(`${program}:${condition.name}`, build(program, condition.opt, condition.flags, condition.name));
       }
     }
-    if (probe) {
-      for (const program of programsOf(conditions.find((condition) => condition.name === "O3"))) {
-        binaries.set(`${program}:O3-system`, build(program, "O3", ["--allocator", "system"], "O3-system"));
+    const plain = conditions.find((condition) => condition.name === "O3");
+    if (frees) {
+      for (const program of programsOf(plain)) {
+        binaries.set(`${program}:O3-frees`, build(program, "O3", frees.flags, "O3-frees"));
+      }
+    }
+    // --check-simd: program -> kernel -> the loops of each instruction set.
+    const simd = new Map();
+    if (checkSimd) {
+      for (const program of programsOf(plain)) {
+        const kernels = groupsOf(plain).filter((entry) => entry.program === program)
+          .flatMap((entry) => [entry.reference, ...entry.formulations]).flatMap((item) => (item.kernel === undefined ? [] : [item.kernel]));
+        if (kernels.length > 0) simd.set(program, checkKernels(compiler, directory, program, [...new Set(kernels)]));
       }
     }
 
@@ -413,7 +479,7 @@ export function runStyles(options, { system = platform() } = {}) {
       for (const spec of groupsOf(condition)) {
         const sizes = groupSizes(spec, opt, quick);
         const executable = binaries.get(`${spec.program}:${condition.name}`);
-        const sysExecutable = probe && condition.name === "O3" ? binaries.get(`${spec.program}:O3-system`) : null;
+        const freesExecutable = frees && condition.name === "O3" ? binaries.get(`${spec.program}:O3-frees`) : null;
         const setupMode = spec.setup ?? 0;
         const previous = new Map();
         for (const size of sizes) {
@@ -444,15 +510,14 @@ export function runStyles(options, { system = platform() } = {}) {
 
           let baseFrees = null;
           const setupArgs = kernelArgs(spec.program, setupMode, size);
-          if (sysExecutable) baseFrees = countFrees(probe, sysExecutable, setupArgs, { timeoutMs: RUN_TIMEOUT_MS }).nonnull;
+          if (freesExecutable) baseFrees = frees.count(freesExecutable, setupArgs, { timeoutMs: RUN_TIMEOUT_MS }).frees;
 
           const refMedian = counted ? median(refRun.instSamples) : null;
           const belowNoise = counted && refMedian <= setupSpread;
           const plainKey = `${spec.group}\0${size.n}`;
           if (condition.name === "O3" && counted && !belowNoise) plainReference.set(plainKey, refMedian);
-          const candidates = [
-            { variant: spec.reference.variant, mode: spec.reference.mode, measures: [], run: refRun },
-          ];
+          const candidates = [{ ...spec.reference, measures: [], run: refRun }];
+          const loops = condition.name === "O3" ? simd.get(spec.program) : undefined;
           for (const formulation of spec.formulations) {
             if (formulation.maxN !== undefined && size.n > formulation.maxN) continue;
             const run = runVariant(executable, spec.program, formulation.mode, size, samples, {
@@ -505,12 +570,23 @@ export function runStyles(options, { system = platform() } = {}) {
               }
               scaling.median = med;
               scaling.noise = setupSpread;
+            } else {
+              entry.instructions_per_visit = null;
+              entry.ratio = null;
             }
-            if (item.run.rssSamples.length > 0) entry.peak_rss_bytes = Math.round(median(item.run.rssSamples));
-            if (sysExecutable) {
-              const frees = countFrees(probe, sysExecutable, kernelArgs(spec.program, item.mode, size), { timeoutMs: RUN_TIMEOUT_MS });
-              assert.equal(frees.stdout.trim(), refRun.checksum, `${spec.group}/${item.variant}: free_probe checksum`);
-              entry.frees_per_rep = (frees.nonnull - baseFrees) / repsDivisor;
+            entry.peak_rss_bytes = item.run.rssSamples.length > 0 ? Math.round(median(item.run.rssSamples)) : null;
+            if (freesExecutable) {
+              const freed = frees.count(freesExecutable, kernelArgs(spec.program, item.mode, size), { timeoutMs: RUN_TIMEOUT_MS });
+              assert.equal(freed.stdout.trim(), refRun.checksum, `${spec.group}/${item.variant}: checksum of the run that counts frees`);
+              entry.frees_per_rep = (freed.frees - baseFrees) / repsDivisor;
+            }
+            if (loops && item.kernel !== undefined) {
+              entry.simd = loops.get(item.kernel);
+              // The sets in which the reference has a vector loop and this formulation has none.
+              if (item.variant !== spec.reference.variant) {
+                const reference = loops.get(spec.reference.kernel);
+                entry.simd_fallback = Object.keys(SIMD_TARGETS).filter((set) => reference[set].vector_loops > 0 && entry.simd[set].vector_loops === 0);
+              }
             }
             const timed = timing?.results.get(item.variant);
             if (timed && !timed.completed) entry.time = { status: timed.reason };
@@ -581,6 +657,7 @@ export function runStyles(options, { system = platform() } = {}) {
       instructions: counted ? "measured" : "unavailable",
       frees: freesStatus,
       time: time ? "measured" : "not requested",
+      simd: checkSimd ? "checked" : "not requested",
       profiles,
       groups: summaryGroups,
     };
@@ -595,6 +672,9 @@ export function runStyles(options, { system = platform() } = {}) {
 
     printSummaryTable(summary, system);
     if (!counted) console.log(`実行命令数: 測れない（${problem}）`);
+    const unchecked = new Set(summaryGroups.flatMap((group) => group.formulations).flatMap((entry) => Object.entries(entry.simd ?? {}))
+      .filter(([, found]) => found.status !== undefined).map(([set, found]) => `${set}: ${found.status}`));
+    for (const reason of unchecked) console.log(`SIMD の検査: 調べられない（${reason}）`);
     const load = (values) => values.map((value) => value.toFixed(2)).join(" ");
     console.log(`コンパイラ: ${basename(dirname(compiler))}/${basename(compiler)}（${firstLine}、SHA-256 ${summary.compiler_sha256}）`);
     console.log(`ツールチェーン: ${toolchain.join("、")}`);
@@ -657,6 +737,8 @@ export function mergeSummaries(summaries) {
     assert.equal(summary.schema, 1, "unknown summary schema");
     assert.equal(summary.compiler_sha256, first.compiler_sha256, "the trials measured different compilers");
     assert.equal(summary.mode, first.mode, "the trials mix quick and benchmark runs");
+    // A host without counters has no instructions, also for a formulation that does not complete.
+    const counted = summary.instructions === "measured";
     for (const group of summary.groups) {
       const condition = conditionOf(group);
       if (!conditions.includes(condition)) conditions.push(condition);
@@ -673,8 +755,7 @@ export function mergeSummaries(summaries) {
         const row = rows.get(key);
         assert.equal(row.instructions.length, trial, `${group.group}/${entry.variant} (${condition}): missing in an earlier trial`);
         const failed = entry.status === "ok" ? {} : { status: entry.status };
-        row.instructions.push(entry.status !== "ok" || entry.instructions_per_visit !== undefined
-          ? { ...failed, value: entry.instructions_per_visit, ratio: entry.ratio } : null);
+        row.instructions.push(counted ? { ...failed, value: entry.instructions_per_visit, ratio: entry.ratio } : null);
         row.time.push(!timed ? null
           : entry.status !== "ok" ? failed
             : entry.time.status !== undefined ? { status: entry.time.status }

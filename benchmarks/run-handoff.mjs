@@ -3,13 +3,18 @@
 //              and result tuples, `imp` updates it through `ref mut`. Gives the instructions of one call and of one byte.
 //   algorithm  the two Tsuzuri implementations of each benchmarks/algorithm suite. Gives, for one sample of its `bench` mode, the
 //              instructions, the calls of free(NULL) and the growth of the peak RSS, and counts the drops in the IR that `--emit llvm` writes.
+//   --profile  (PX10) instead of the two suites: where the functional implementation of each benchmarks/algorithm suite spends its
+//              work. Gives the functions that call malloc, calloc and realloc with their calls and bytes for one sample of `bench`
+//              (benchmarks/handoff/alloc_probe.c in a build of the system allocator), and the functions on top of the stack in the
+//              samples of a profiler (`sample` on macOS: 1 ms of run time each; `perf record` on Linux: user-mode instructions).
+//              It builds with the first mode of --lto, prints tables and writes no records.
 // Each program is built twice: with the LTO mode that -O3 chooses by itself (ThinLTO for a large program) and with `--lto full`.
 // A count is the difference between two runs that only repeat the work a different number of times, so what a process does once (startup,
 // the corpus, compiling the patterns) cancels out. Retired instructions hardly depend on the load of the machine: the table gives the median
 // of --samples measurements, and `--metrics` keeps them all (fewer than 9 make `quick` records). The frees are counted once, because they
 // are the same in every run. There is no threshold: the runner records what it measured, and says so where the host cannot count instructions.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg, platform, tmpdir } from "node:os";
@@ -19,15 +24,15 @@ import { generateCanonicalDeflate, generateCorpus } from "./algorithm/corpus.mjs
 import { generateDijkstraCorpus } from "./algorithm/dijkstra_corpus.mjs";
 import { generateRegexCorpus } from "./algorithm/regex_corpus.mjs";
 import {
-  buildFreeProbe, captureRun, countFrees, countInstructions, counterProblem, makeRecord, measureProcess, median,
-  parseInstructions, writeRecords,
+  buildAllocProbe, buildFreeProbe, captureRun, countAllocations, countFrees, countInstructions, counterProblem, makeRecord,
+  measureProcess, median, parseInstructions, writeRecords,
 } from "./metrics.mjs";
 
 export { buildFreeProbe, countFrees, parseInstructions };
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const exeSuffix = platform() === "win32" ? ".exe" : "";
-const usage = "Usage: node benchmarks/run-handoff.mjs [compiler] [--samples N] [--metrics DIR] [--lto default|full|both] [--suite handoff|algorithm|all]";
+const usage = "Usage: node benchmarks/run-handoff.mjs [compiler] [--samples N] [--metrics DIR] [--lto default|full|both] [--suite handoff|algorithm|all] [--profile]";
 const UNMEASURED = "測れない";
 const LTO_FLAGS = { default: [], full: ["--lto", "full"] };
 const LTO_LABELS = { default: "既定", full: "`--lto full`" };
@@ -42,9 +47,16 @@ const CALLS = { short: TEXT_BYTES / 32, long: TEXT_BYTES / 4096 };
 const BENCH_SAMPLES = [10, 30];
 const RSS_SAMPLES = [20, 40];
 const REPEATED = REPETITIONS[1] - REPETITIONS[0];
+const benchArguments = (corpora, count) => ["bench", ...corpora, "0", String(count)];
+// --profile: the profiler watches a run of `bench` that would take minutes for PROFILE_SECONDS, after the
+// PROFILE_WARMUP_MS in which the program starts and reads its corpus, and the tables list the PROFILE_TOP first functions.
+const PROFILE_WARMUP_MS = 500;
+const PROFILE_SECONDS = 2;
+const PROFILE_BENCH = 100_000;
+const PROFILE_TOP = 10;
 
 export function parseArguments(args) {
-  const options = { compiler: join(root, `target/release/tsuzuri${exeSuffix}`), samples: 9, metrics: null, lto: ["default", "full"], suites: ["handoff", "algorithm"] };
+  const options = { compiler: join(root, `target/release/tsuzuri${exeSuffix}`), samples: 9, metrics: null, lto: ["default", "full"], suites: ["handoff", "algorithm"], profile: false };
   const choice = (flag, value, all, every) => {
     if (value === every) return all;
     if (!all.includes(value)) throw new Error(`invalid ${flag}: ${value}\n${usage}`);
@@ -59,6 +71,10 @@ export function parseArguments(args) {
       positional = true;
       continue;
     }
+    if (flag === "--profile") {
+      options.profile = true;
+      continue;
+    }
     if (!["--samples", "--metrics", "--lto", "--suite"].includes(flag)) throw new Error(`unknown flag: ${flag}\n${usage}`);
     const value = args[++index];
     if (value === undefined || value.startsWith("--")) throw new Error(`missing value for ${flag}\n${usage}`);
@@ -70,6 +86,7 @@ export function parseArguments(args) {
       options.samples = Number(value);
     }
   }
+  if (options.profile && options.metrics) throw new Error(`--profile writes no records: omit --metrics\n${usage}`);
   return options;
 }
 
@@ -99,7 +116,7 @@ function measureHandoff(executable, style, samples) {
 }
 
 function measureAlgorithm(executable, corpora, samples, { counted, probe }) {
-  const bench = (count) => ["bench", ...corpora, "0", String(count)];
+  const bench = (count) => benchArguments(corpora, count);
   const measured = { samples: BENCH_SAMPLES[1] - BENCH_SAMPLES[0], instructions: [], rss: [[], []], nullFrees: null };
   // The hosts that can load the probe are the ones whose peak RSS measureProcess can read.
   for (let sample = 0; sample < samples; ++sample) {
@@ -116,6 +133,95 @@ function measureAlgorithm(executable, corpora, samples, { counted, probe }) {
   }
   return measured;
 }
+
+// The functions of a program in the order of their addresses, from the output of `nm -n`: the symbols of the text
+// section (`T`, `t`) and the weak functions of ELF (`W`). Mach-O puts `_` before every name.
+export function parseSymbols(listing, system) {
+  const prefix = system === "darwin" ? "_" : "";
+  return [...listing.matchAll(/^([0-9a-f]+) [tTW] (\S+)$/gm)].map(([, address, name]) => ({ address: Number.parseInt(address, 16), name: name.slice(prefix.length) }));
+}
+
+// The function that holds an address: the last one that starts at or before it, or null before the first function.
+export function symbolAt(symbols, address) {
+  let low = 0, high = symbols.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (symbols[middle].address <= address) low = middle + 1;
+    else high = middle;
+  }
+  return low === 0 ? null : symbols[low - 1].name;
+}
+
+// The functions on top of the stack in a report of `sample` (macOS), with their share of all samples. The report lists
+// the functions that have five samples or more.
+export function parseSample(report) {
+  const total = [...report.matchAll(/^\s+(\d+) Thread_/gm)].reduce((sum, [, count]) => sum + Number(count), 0);
+  const section = report.split(/^Sort by top of stack[^\n]*\n/m)[1] ?? "";
+  const functions = [];
+  for (const line of section.split("\n")) {
+    const row = line.match(/^\s+(.+?)\s+\(in ([^)]+)\)\s+(\d+)$/);
+    if (!row) break;
+    functions.push({ name: row[1], image: row[2], share: Number(row[3]) / total });
+  }
+  return functions;
+}
+
+// The functions of a report of `perf report --stdio --no-children --sort symbol` (Linux), with their share of the event.
+export function parsePerfReport(report) {
+  return [...report.matchAll(/^\s+(\d+(?:\.\d+)?)%\s+\[[.k]\]\s+(\S.*?)\s*$/gm)].map(([, percent, name]) => ({ name, share: Number(percent) / 100 }));
+}
+
+// --profile: the functions that allocate in one sample of `bench`, most calls first (then most bytes, then by name,
+// so that two runs print the same table). Several calls in one function are `sites` of one row; `function` is null
+// for the calls from outside the program's code. A site counts when every sample calls it at least once on average:
+// `bench` also formats the times it measured, and how often that allocates changes with their digits from run to run.
+function profileAllocations(probe, executable, bench, system) {
+  const [low, high] = BENCH_SAMPLES.map((count) => countAllocations(probe, executable, bench(count), { timeoutMs: 600_000 }).sites);
+  const symbols = parseSymbols(execute("nm", ["-n", executable]).stdout, system);
+  const samples = BENCH_SAMPLES[1] - BENCH_SAMPLES[0];
+  const rows = new Map();
+  for (const [site, { calls, bytes }] of high) {
+    const before = low.get(site) ?? { calls: 0, bytes: 0 };
+    if (calls - before.calls < samples) continue;
+    const name = site === 0 ? null : symbolAt(symbols, site);
+    const row = rows.get(name) ?? { function: name, sites: 0, calls: 0, bytes: 0 };
+    row.sites += 1;
+    row.calls += (calls - before.calls) / samples;
+    row.bytes += (bytes - before.bytes) / samples;
+    rows.set(name, row);
+  }
+  return [...rows.values()].sort((left, right) => right.calls - left.calls || right.bytes - left.bytes
+    || ((left.function ?? "") < (right.function ?? "") ? -1 : 1));
+}
+
+// One run of a tool of the host's profiler: what it wrote, or `reason`, the first line of why it failed.
+function profilerRun(command, args) {
+  const child = spawnSync(command, args, { cwd: root, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
+  if (!child.error && child.status === 0) return { stdout: child.stdout, reason: null };
+  const line = child.error?.message ?? child.stderr.split(/\r?\n/).map((text) => text.trim()).find(Boolean);
+  return { stdout: null, reason: `${command}: ${line ?? `exited with ${child.status ?? child.signal}`}` };
+}
+
+// --profile: where a run of `bench` spends its time, by the profiler of each host. `functions` is empty with a `reason`
+// when the profiler fails (no permission for the counter, no `perf` in a container).
+const PROFILERS = {
+  // `sample` reads the stack of the running program every millisecond for PROFILE_SECONDS.
+  darwin(executable, bench, directory) {
+    const report = join(directory, "sample.txt");
+    const program = spawn(executable, bench(PROFILE_BENCH), { cwd: root, stdio: "ignore" });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, PROFILE_WARMUP_MS);
+    const { reason } = profilerRun("sample", [String(program.pid), String(PROFILE_SECONDS), "1", "-file", report]);
+    program.kill("SIGKILL");
+    return { unit: "samples", reason, functions: reason ? [] : parseSample(readFileSync(report, "utf8")) };
+  },
+  // `perf record` samples the user-mode instructions of a whole run.
+  linux(executable, bench, directory) {
+    const data = join(directory, "perf.data");
+    const recorded = profilerRun("perf", ["record", "-q", "-e", "instructions:u", "-o", data, "--", executable, ...bench(BENCH_SAMPLES[1])]);
+    const { stdout, reason } = recorded.reason ? recorded : profilerRun("perf", ["report", "--stdio", "--no-children", "--sort", "symbol", "-i", data]);
+    return { unit: "instructions", reason, functions: reason ? [] : parsePerfReport(stdout) };
+  },
+};
 
 // What `--emit llvm` writes before LLVM optimizes it: how much work the compiler leaves to LLVM. It does not depend on the LTO mode.
 export function countIr(text) {
@@ -143,7 +249,8 @@ const millions = (value) => `${(value / 1e6).toFixed(2)} M`;
 const mebibytes = (bytes) => `${(bytes / 1048576).toFixed(2).replace("-0.00", "0.00")} MiB`;
 
 export function runHandoff(options, { system = platform() } = {}) {
-  const { compiler, samples, metrics, lto, suites } = options;
+  const { compiler, samples, metrics, lto, profile } = options;
+  const suites = profile ? [] : options.suites;
   if (metrics && existsSync(join(metrics, "handoff.jsonl"))) throw new Error(`EEXIST: ${join(metrics, "handoff.jsonl")}`);
   const context = metrics ? captureRun(metrics, { compiler, mode: samples < 9 ? "quick" : "benchmark" }) : null;
   const records = [];
@@ -160,8 +267,24 @@ export function runHandoff(options, { system = platform() } = {}) {
   const startLoad = loadavg();
   const problem = counterProblem(system);
   const counted = problem === null;
-  const result = { handoff: [], algorithm: [], ir: [] };
+  const result = { handoff: [], algorithm: [], ir: [], profile: [] };
   try {
+    if (profile) {
+      const corpora = writeCorpora(directory);
+      const probe = buildAllocProbe(directory, { system });
+      const profiler = PROFILERS[system];
+      const implementation = IMPLEMENTATIONS[1], mode = lto[0];
+      for (const suite of Object.keys(corpora)) {
+        const project = `benchmarks/algorithm/${suite}/${implementation}`;
+        const bench = (count) => benchArguments(corpora[suite], count);
+        // The probe sees a call of the C library, so the program it counts uses the system allocator.
+        const allocations = probe
+          ? profileAllocations(probe, build(project, mode, join(directory, `${suite}-system${exeSuffix}`), ["--allocator", "system"]), bench, system) : null;
+        const hot = profiler
+          ? profiler(build(project, mode, join(directory, `${suite}-profile${exeSuffix}`)), bench, directory) : { unit: null, reason: `no profiler on ${system}`, functions: [] };
+        result.profile.push({ suite, implementation, lto: mode, allocations, ...hot });
+      }
+    }
     if (suites.includes("handoff") && counted) {
       for (const mode of lto) {
         const executable = build("benchmarks/handoff", mode, join(directory, `handoff-${mode}${exeSuffix}`));
@@ -211,14 +334,32 @@ export function runHandoff(options, { system = platform() } = {}) {
     printTable(1, ["スイート・実装", "`--emit llvm` の行数", "`call void @tz.free(`", "`zeroinitializer, ptr`"],
       result.ir.map((row) => [`\`${row.suite}\` \`${row.implementation}\``, ...[row.lines, row.frees, row.zeros].map((value) => value.toLocaleString("en-US"))]));
   }
-  if (!counted) console.log(`実行命令数: ${UNMEASURED}（${problem}）`);
+  if (profile) {
+    const name = (row) => `\`${row.suite}\` \`${row.implementation}\``;
+    const count = (value) => value.toLocaleString("en-US", { maximumFractionDigits: 1 });
+    const percent = (share) => `${(share * 100).toFixed(1)}%`;
+    printTable(2, ["スイート・実装", "確保する関数", "確保の呼び出し箇所", "1 サンプルあたりの確保回数", "1 サンプルあたりの確保バイト数"], result.profile.flatMap((row) => {
+      if (!row.allocations) return [[name(row), UNMEASURED, UNMEASURED, UNMEASURED, UNMEASURED]];
+      const total = row.allocations.reduce((sum, { sites, calls, bytes }) => ({ sites: sum.sites + sites, calls: sum.calls + calls, bytes: sum.bytes + bytes }), { sites: 0, calls: 0, bytes: 0 });
+      return [...row.allocations.slice(0, PROFILE_TOP).map((site) => [name(row), site.function === null ? "（プログラムの外）" : `\`${site.function}\``, site.sites, count(site.calls), count(site.bytes)]),
+        [name(row), `合計（${row.allocations.length} 関数）`, total.sites, count(total.calls), count(total.bytes)]];
+    }));
+    printTable(2, ["スイート・実装", "スタックの先頭の関数", "割合"], result.profile.flatMap((row) => (row.functions.length
+      ? row.functions.slice(0, PROFILE_TOP).map((entry) => [name(row), `\`${entry.name}\``, percent(entry.share)])
+      : [[name(row), UNMEASURED, UNMEASURED]])));
+    for (const row of result.profile) if (row.reason) console.log(`\`${row.suite}\` の関数別の内訳: ${UNMEASURED}（${row.reason}）`);
+    const units = { samples: `\`sample\` が 1 ms ごとに読んだスタック（${PROFILE_SECONDS} 秒間）`, instructions: "`perf record -e instructions:u` の標本" };
+    const unit = result.profile.find((row) => row.functions.length)?.unit;
+    if (unit) console.log(`関数別の内訳の単位: ${units[unit]}`);
+  }
+  if (!counted && !profile) console.log(`実行命令数: ${UNMEASURED}（${problem}）`);
   const load = (values) => values.map((value) => value.toFixed(2)).join(" ");
   const firstLine = (command) => execute(command, ["--version"]).stdout.split("\n")[0];
   console.log(`コンパイラ: ${basename(dirname(compiler))}/${basename(compiler)}（${firstLine(compiler)}、SHA-256 ${createHash("sha256").update(readFileSync(compiler)).digest("hex")}）`);
   // The compiler resolves Clang itself (a distribution bundles it), so it names the one it used.
   const toolchain = execute(compiler, ["toolchain", "info"]).stdout.split("\n").filter((line) => /^(distribution|TSUZURI_CLANG):/.test(line));
   console.log(`ツールチェーン: ${toolchain.join("、")}`);
-  console.log(`標本数: ${samples}、負荷平均: ${load(startLoad)} → ${load(loadavg())}`);
+  console.log(`${profile ? "" : `標本数: ${samples}、`}負荷平均: ${load(startLoad)} → ${load(loadavg())}`);
   return result;
 }
 
