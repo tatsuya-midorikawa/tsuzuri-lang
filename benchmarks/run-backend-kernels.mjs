@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { median } from "./metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const control = join(root, "benchmarks/control");
@@ -45,7 +46,6 @@ const driver = readFileSync(join(control, "kernels.c"), "utf8");
 const sizes = new Map([...driver.matchAll(/\{"(\w+)", tz_\w+, (\d+)\}/g)].map((match) => [match[1], Number(match[2])]));
 if (sizes.size !== 16) throw new Error(`benchmarks/control/kernels.c lists ${sizes.size} kernels, not 16`);
 
-const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const build = (variant) => {
   const artifact = join(directory, `control-${variant.name}.${target === "wasm32" ? "wasm" : "o"}`);
   // The arrays of the kernels need more than the 16 MiB wasm32 default.

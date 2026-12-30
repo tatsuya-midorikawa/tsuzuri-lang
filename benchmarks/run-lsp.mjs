@@ -31,7 +31,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { loadavg, platform } from "node:os";
 import { join, resolve } from "node:path";
 import { moduleSource } from "./build/generate.mjs";
-import { connect, endPosition, isDiagnostics, uriOf } from "./lsp/client.mjs";
+import { connect, endPosition, isDiagnostics, stats, uriOf } from "./lsp/client.mjs";
 import { readWorkloads } from "./lsp/workloads.mjs";
 import { captureRun, makeRecord, measureProcess, processRecords, writeRecords } from "./metrics.mjs";
 
@@ -117,8 +117,8 @@ function record(workload, variant, values, extra = {}) {
     suite: "lsp", workload, language: "tsuzuri", variant, opt: "none", metric: "wall_time", samples: values,
   }));
   raw.measurements.push({ workload, variant, samples: values, ...extra });
-  const sorted = [...values].sort((left, right) => left - right);
-  console.log(JSON.stringify({ workload, variant, median: +sorted[(sorted.length - 1) >> 1].toFixed(1), min: +sorted[0].toFixed(1), max: +sorted.at(-1).toFixed(1), ...extra }));
+  const { median, min, max } = stats(values);
+  console.log(JSON.stringify({ workload, variant, median: +median.toFixed(1), min: +min.toFixed(1), max: +max.toFixed(1), ...extra }));
 }
 
 // A server on `project` with Main.tz open and its first diagnostics published.
@@ -237,8 +237,7 @@ function cli(name) {
       records.push(...made);
       const load = [before, loadavg()[0]].map((value) => +value.toFixed(2));
       raw.measurements.push({ workload, variant: fields.variant, samples: measured.wall_ms, phases, load });
-      const sorted = [...measured.wall_ms].sort((left, right) => left - right);
-      console.log(JSON.stringify({ workload, variant: fields.variant, median: +sorted[(sorted.length - 1) >> 1].toFixed(1), load }));
+      console.log(JSON.stringify({ workload, variant: fields.variant, median: +stats(measured.wall_ms).median.toFixed(1), load }));
     }
   }
 }

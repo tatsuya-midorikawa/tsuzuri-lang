@@ -858,9 +858,9 @@ impl<'a> FusionCtx<'a> {
 
             // Match either a self-contained P1/P2 expression or a flat P1 builder ending at `p_idx`.
             let pulled_outer: Vec<(Local, TypedExpr)>;
-            let (outer_prefix, producer, flat_b_id) =
+            let (outer_prefix, producer) =
                 if let Some(p) = self.match_producer(p_init, &elem_ty, &local_aliases) {
-                    (&bindings[..p_idx], p, None)
+                    (&bindings[..p_idx], p)
                 } else if let Some((b_idx, pulled, b_id, p)) =
                     self.match_flat_p1(&bindings[..p_idx], p_init, &elem_ty)
                 {
@@ -872,17 +872,16 @@ impl<'a> FusionCtx<'a> {
                         continue;
                     }
                     if pulled.is_empty() {
-                        (&bindings[..b_idx], p, Some(b_id))
+                        (&bindings[..b_idx], p)
                     } else {
                         let mut prefix = bindings[..b_idx].to_vec();
                         prefix.extend(pulled);
                         pulled_outer = prefix;
-                        (pulled_outer.as_slice(), p, Some(b_id))
+                        (pulled_outer.as_slice(), p)
                     }
                 } else {
                     continue;
                 };
-            let _ = flat_b_id;
 
             // Find the consumer statement or result that consumes `t_local.id` (directly, inside a
             // nested `Block` result left by `simplify::run`, or via a consumer function call).
@@ -946,7 +945,7 @@ impl<'a> FusionCtx<'a> {
                 continue;
             };
 
-            // Apply E1-E7 and build the fused block!
+            // Apply E1-E7 and build the fused block.
             if let Some(fused) = self.try_execute_fusion(
                 outer_prefix,
                 t_local,
@@ -1013,7 +1012,6 @@ impl<'a> FusionCtx<'a> {
             if c_params.len() != args.len() {
                 continue;
             }
-            // Wait: if `c_body` contains `t` only inside a single consumer site, proceed!
             let t_param = &c_params[param_idx];
             let mut setup_bindings: Vec<(Local, TypedExpr)> = Vec::new();
             let mut local_aliases = aliases.child();
@@ -1122,7 +1120,7 @@ impl<'a> FusionCtx<'a> {
             };
             if let Some(ref_id) = extra_ref_alias {
                 // Substitute `ref_id` uses with `Borrow(Local(prod_local_id), false)` so E1 sees
-                // a single `t` directly!
+                // a single `t` directly.
                 let borrow_prod = TypedExpr {
                     kind: TypedExprKind::Borrow(
                         Box::new(TypedExpr {
@@ -1263,7 +1261,7 @@ impl<'a> FusionCtx<'a> {
         if let TypedExprKind::Call(callee, args) = &expr.kind
             && let TypedExprKind::Function(FunctionRef::User(fn_id)) = callee.kind
         {
-            return self.match_producer_call(fn_id, args, elem_ty, expr.span, aliases, false);
+            return self.match_producer_call(fn_id, args, elem_ty, aliases, false);
         }
         if let TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) = &expr.kind
             && let Some((callee, partial)) = pipe_call_parts(rhs)
@@ -1271,7 +1269,7 @@ impl<'a> FusionCtx<'a> {
         {
             let mut args = partial.to_vec();
             args.push((**lhs).clone());
-            return self.match_producer_call(fn_id, &args, elem_ty, expr.span, aliases, true);
+            return self.match_producer_call(fn_id, &args, elem_ty, aliases, true);
         }
         None
     }
@@ -1281,7 +1279,6 @@ impl<'a> FusionCtx<'a> {
         fn_id: usize,
         args: &[TypedExpr],
         elem_ty: &Type,
-        span: Span,
         aliases: &AliasEnv<'_>,
         is_pipe: bool,
     ) -> Option<Producer> {
@@ -1387,7 +1384,6 @@ impl<'a> FusionCtx<'a> {
                 *delayed_drop = (*delayed_drop).max(arg_drop);
             }
         }
-        let _ = span;
         Some(prod)
     }
 
@@ -1403,10 +1399,10 @@ impl<'a> FusionCtx<'a> {
             leading_bindings.extend(bindings.iter().cloned());
             inner = result.as_ref();
         }
-        let (count, init_fn, is_list) = match &inner.kind {
-            TypedExprKind::NewArray(n, f) => (n.as_ref(), f.as_ref(), false),
-            TypedExprKind::NewList(n, f) => (n.as_ref(), f.as_ref(), true),
-            _ => return None,
+        let (TypedExprKind::NewArray(count, init_fn) | TypedExprKind::NewList(count, init_fn)) =
+            &inner.kind
+        else {
+            return None;
         };
         let (idx_local, elem_body, cap_bindings) = self.instantiate_index_fn(init_fn)?;
         let types = self.module.types();
@@ -1422,11 +1418,10 @@ impl<'a> FusionCtx<'a> {
         Some(Producer::Comprehension {
             prefix_bindings: leading_bindings,
             capture_bindings: cap_bindings,
-            count: count.clone(),
+            count: count.as_ref().clone(),
             idx_local,
             elem_body,
             elem_ty: elem_ty.clone(),
-            is_list,
             delayed_drop,
             span: inner.span,
         })
@@ -1483,20 +1478,19 @@ impl<'a> FusionCtx<'a> {
         let bounded = cap.is_some();
 
         // Check `result` is a valid finish over `b_id` (allow a single-use trailing alias).
-        let (body_end, finish_is_list) =
-            if let Some(is_list) = match_builder_finish(result, b_id, self.module) {
-                (bindings.len(), is_list)
-            } else if let TypedExprKind::Local(res_id) = result.kind
-                && let Some((last_local, last_init)) = bindings.last()
-                && last_local.id == res_id
-                && !last_local.mutable
-                && let Some(is_list) = match_builder_finish(last_init, b_id, self.module)
-                && bindings.len() - 1 > b_idx
-            {
-                (bindings.len() - 1, is_list)
-            } else {
-                return None;
-            };
+        let body_end = if match_builder_finish(result, b_id, self.module) {
+            bindings.len()
+        } else if let TypedExprKind::Local(res_id) = result.kind
+            && let Some((last_local, last_init)) = bindings.last()
+            && last_local.id == res_id
+            && !last_local.mutable
+            && match_builder_finish(last_init, b_id, self.module)
+            && bindings.len() - 1 > b_idx
+        {
+            bindings.len() - 1
+        } else {
+            return None;
+        };
 
         let mut prefix_bindings = outer_prefix;
         prefix_bindings.extend(bindings[..b_idx].iter().cloned());
@@ -1576,7 +1570,6 @@ impl<'a> FusionCtx<'a> {
             cap_span,
             body_bindings,
             elem_ty: elem_ty.clone(),
-            is_list: finish_is_list,
             push_count,
             has_prior_heap_check,
             delayed_drop,
@@ -1608,12 +1601,12 @@ impl<'a> FusionCtx<'a> {
                 (Builtin::VecEmpty, []) => (None, None),
                 _ => continue,
             };
-            if let Some(is_list) = match_builder_finish(finish_expr, local.id, self.module) {
-                found = Some((idx, local.id, cap, prior_try_elem, is_list));
+            if match_builder_finish(finish_expr, local.id, self.module) {
+                found = Some((idx, local.id, cap, prior_try_elem));
                 break;
             }
         }
-        let (b_idx, b_id, cap, prior_try_elem, finish_is_list) = found?;
+        let (b_idx, b_id, cap, prior_try_elem) = found?;
         let bounded = cap.is_some();
         if cap
             .as_ref()
@@ -1692,7 +1685,6 @@ impl<'a> FusionCtx<'a> {
                 cap_span,
                 body_bindings,
                 elem_ty: elem_ty.clone(),
-                is_list: finish_is_list,
                 push_count,
                 has_prior_heap_check,
                 delayed_drop: DropTiming::Unaffected,
@@ -1796,10 +1788,7 @@ impl<'a> FusionCtx<'a> {
                 continue;
             }
             if consumer_idx.is_none() && !in_result {
-                if self
-                    .match_consumer(init, t_id, allow_len, &len_aliases)
-                    .is_some()
-                {
+                if self.match_consumer(init, t_id, &len_aliases).is_some() {
                     consumer_idx = Some(i);
                     continue;
                 }
@@ -1835,11 +1824,7 @@ impl<'a> FusionCtx<'a> {
         }
         let res_mentions = count_mentions(result, t_id);
         if res_mentions > 0 {
-            if consumer_idx.is_none()
-                && self
-                    .match_consumer(result, t_id, allow_len, &len_aliases)
-                    .is_some()
-            {
+            if consumer_idx.is_none() && self.match_consumer(result, t_id, &len_aliases).is_some() {
                 in_result = true;
             } else if allow_len && mentions_only_length(result, t_id) {
                 // Allowed: `t.length` replaced with `n`.
@@ -1903,7 +1888,7 @@ impl<'a> FusionCtx<'a> {
             Some(i) => &after_bindings[i].1,
             None => result,
         };
-        let consumer = self.match_consumer(target_expr, t_id, allow_len, &len_aliases)?;
+        let consumer = self.match_consumer(target_expr, t_id, &len_aliases)?;
         let between_end = consumer_idx.unwrap_or(after_bindings.len());
         let after_start = consumer_idx.map_or(after_bindings.len(), |i| i + 1);
         let mut cap_aliases = aliases.child();
@@ -2168,7 +2153,6 @@ impl<'a> FusionCtx<'a> {
         &mut self,
         expr: &TypedExpr,
         t_id: usize,
-        allow_len: bool,
         len_aliases: &BTreeSet<usize>,
     ) -> Option<Consumer> {
         match &expr.kind {
@@ -2204,7 +2188,6 @@ impl<'a> FusionCtx<'a> {
                 if !only_indexed || borrow_may_escape_iteration(&fr.body, None, self.module) {
                     return None;
                 }
-                let _ = allow_len;
                 Some(Consumer::ForRange {
                     idx_local: fr.local.clone(),
                     body: (*fr.body).clone(),
@@ -2954,7 +2937,6 @@ impl<'a> FusionCtx<'a> {
                 idx_local,
                 elem_body,
                 elem_ty,
-                is_list: _,
                 delayed_drop: _,
                 span: p_span,
             } => {
@@ -3014,7 +2996,7 @@ impl<'a> FusionCtx<'a> {
                         span: c_span,
                     } => {
                         out_bindings.extend(cap_bindings);
-                        // Compose P2 + C3 directly into `NewArray(n, \i -> c_body[t[i] := p_elem])`!
+                        // Compose P2 + C3 directly into `NewArray(n, \i -> c_body[t[i] := p_elem])`.
                         let mut elem_p = elem_body;
                         let c_idx_expr = TypedExpr {
                             kind: TypedExprKind::Local(c_idx.id),
@@ -3034,7 +3016,7 @@ impl<'a> FusionCtx<'a> {
                         // Package as a single-arg closure-free `NewArray`? Wait: `NewArray` takes a
                         // function expression (`Closure`/`Function`). Emit a bounded builder loop
                         // with `Vec.with_cap n` / `Vec.__push_within` / `Vec.__into_array` so we
-                        // never need to synthesize a new `CheckedFunction`!
+                        // never need to synthesize a new `CheckedFunction`.
                         let b_local = self.fresh_local(
                             "$fuse_out",
                             Type::Vec(Box::new(out_elem_ty.clone())),
@@ -3183,7 +3165,6 @@ impl<'a> FusionCtx<'a> {
                 cap_span,
                 mut body_bindings,
                 elem_ty,
-                is_list: _,
                 push_count: _,
                 has_prior_heap_check,
                 delayed_drop: _,
@@ -3711,8 +3692,6 @@ enum Producer {
         cap_span: Option<Span>,
         body_bindings: Vec<(Local, TypedExpr)>,
         elem_ty: Type,
-        #[allow(dead_code)]
-        is_list: bool,
         push_count: usize,
         has_prior_heap_check: bool,
         delayed_drop: DropTiming,
@@ -3725,8 +3704,6 @@ enum Producer {
         idx_local: Local,
         elem_body: TypedExpr,
         elem_ty: Type,
-        #[allow(dead_code)]
-        is_list: bool,
         delayed_drop: DropTiming,
         span: Span,
     },
@@ -4042,32 +4019,21 @@ fn is_wasm_heap_fits_call(expr: &TypedExpr, module: &CheckedModule) -> bool {
     )
 }
 
-fn match_builder_finish(
-    expr: &TypedExpr,
-    builder_id: usize,
-    module: &CheckedModule,
-) -> Option<bool> {
-    let expr = peel_shared_ref(expr);
-    if matches!(expr.kind, TypedExprKind::Local(id) if id == builder_id) {
-        return Some(false);
+fn match_builder_finish(expr: &TypedExpr, builder_id: usize, module: &CheckedModule) -> bool {
+    let is_builder = |expr: &TypedExpr| matches!(peel_shared_ref(expr).kind, TypedExprKind::Local(id) if id == builder_id);
+    let to_array_of_builder = |expr: &TypedExpr| {
+        matches!(
+            match_builtin_call(peel_shared_ref(expr), module),
+            Some((Builtin::VecToArray | Builtin::VecIntoArray, _, [arg])) if is_builder(arg)
+        )
+    };
+    if is_builder(expr) || to_array_of_builder(expr) {
+        return true;
     }
-    let (builtin, _, args) = match_builtin_call(expr, module)?;
-    match (builtin, args) {
-        (Builtin::VecToArray | Builtin::VecIntoArray, [arg]) if matches!(peel_shared_ref(arg).kind, TypedExprKind::Local(id) if id == builder_id) => {
-            Some(false)
-        }
-        (Builtin::ArrayToList, [inner]) => {
-            let (inner_b, _, inner_args) = match_builtin_call(peel_shared_ref(inner), module)?;
-            if matches!(inner_b, Builtin::VecToArray | Builtin::VecIntoArray)
-                && matches!(inner_args, [arg] if matches!(peel_shared_ref(arg).kind, TypedExprKind::Local(id) if id == builder_id))
-            {
-                Some(true)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
+    matches!(
+        match_builtin_call(peel_shared_ref(expr), module),
+        Some((Builtin::ArrayToList, _, [inner])) if to_array_of_builder(inner)
+    )
 }
 
 fn validate_builder_uses(

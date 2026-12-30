@@ -343,7 +343,7 @@ fn negative_literal_warnings_follow_d15() {
             .all(|w| w.kind == Some("negative_literal_index"))
     );
 
-    // Element mode keys (`t[-1, 0]`, `m[-1, 0]`, `h[-1, 0]`), `0 - 1`, variables, `-0`, `-0x0` do NOT warn!
+    // Element mode keys (`t[-1, 0]`, `m[-1, 0]`, `h[-1, 0]`), `0 - 1`, variables, `-0`, `-0x0` do NOT warn.
     let clean = tsuzuri::analyze_with_edition(
         "let t: Tensor<f64> = Tensor.zeros [4, 4]\n\
          let m = Matrix.init 4 4 (\\_ _ -> 0.0)\n\

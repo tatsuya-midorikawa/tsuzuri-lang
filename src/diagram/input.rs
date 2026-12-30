@@ -444,102 +444,11 @@ impl Input {
     /// The rows of a knowledge graph for `views/*.mmd` (`concurrency`, `module`, `types`), which
     /// do not consult `facts/` or `layout/` (PB35).
     pub(crate) fn from_kg_views(data: &KgData) -> Result<Input, DiagramError> {
-        let symbols = data
-            .nodes
-            .iter()
-            .map(|node| Symbol {
-                id: node.id.clone(),
-                kind: node.kind.clone(),
-                module: node.module.clone(),
-                name: node.name.clone(),
-                origin: node.origin.clone(),
-                params: node
-                    .params
-                    .iter()
-                    .map(|param| Param {
-                        name: param.name.clone(),
-                        ty: param.ty.clone(),
-                        conv: param.conv.clone(),
-                    })
-                    .collect(),
-                result: node.result.clone(),
-                pure: node.pure,
-                line: node.span.line,
-                column: node.span.column,
-            })
-            .collect();
-        let edges = data
-            .edges()
-            .iter()
-            .map(|edge| Relation {
-                rel: edge.rel.clone(),
-                from: edge.from.clone(),
-                to: edge.to.clone(),
-                args: edge.args.clone().unwrap_or_default(),
-                line: edge.span.line,
-                column: edge.span.column,
-            })
-            .collect();
-        let modules = data
-            .meta
-            .modules
-            .iter()
-            .map(|module| ModuleRow {
-                name: module.name.clone(),
-                key: module.key.clone(),
-                origin: module.origin.clone(),
-                path: module.path.clone(),
-                source: module.source.clone(),
-            })
-            .collect();
-        Ok(Self::new(
-            symbols,
-            edges,
-            BTreeMap::new(),
-            Vec::new(),
-            modules,
-            data.meta.edition.clone(),
-        ))
+        Ok(Self::from_kg_rows(data, BTreeMap::new(), Vec::new()))
     }
 
     /// The rows of a knowledge graph. Its `facts/` and `layout/` files are all read.
     pub fn from_kg(data: &KgData) -> Result<Input, DiagramError> {
-        let symbols = data
-            .nodes
-            .iter()
-            .map(|node| Symbol {
-                id: node.id.clone(),
-                kind: node.kind.clone(),
-                module: node.module.clone(),
-                name: node.name.clone(),
-                origin: node.origin.clone(),
-                params: node
-                    .params
-                    .iter()
-                    .map(|param| Param {
-                        name: param.name.clone(),
-                        ty: param.ty.clone(),
-                        conv: param.conv.clone(),
-                    })
-                    .collect(),
-                result: node.result.clone(),
-                pure: node.pure,
-                line: node.span.line,
-                column: node.span.column,
-            })
-            .collect();
-        let edges = data
-            .edges()
-            .iter()
-            .map(|edge| Relation {
-                rel: edge.rel.clone(),
-                from: edge.from.clone(),
-                to: edge.to.clone(),
-                args: edge.args.clone().unwrap_or_default(),
-                line: edge.span.line,
-                column: edge.span.column,
-            })
-            .collect();
         let facts = data
             .facts
             .iter()
@@ -570,6 +479,51 @@ impl Input {
                 })?);
             }
         }
+        Ok(Self::from_kg_rows(data, facts, layouts))
+    }
+
+    /// The symbols, edges and modules of a knowledge graph, with the `facts` and `layouts` the caller read.
+    fn from_kg_rows(
+        data: &KgData,
+        facts: BTreeMap<String, FactRow>,
+        layouts: Vec<LayoutRow>,
+    ) -> Input {
+        let symbols = data
+            .nodes
+            .iter()
+            .map(|node| Symbol {
+                id: node.id.clone(),
+                kind: node.kind.clone(),
+                module: node.module.clone(),
+                name: node.name.clone(),
+                origin: node.origin.clone(),
+                params: node
+                    .params
+                    .iter()
+                    .map(|param| Param {
+                        name: param.name.clone(),
+                        ty: param.ty.clone(),
+                        conv: param.conv.clone(),
+                    })
+                    .collect(),
+                result: node.result.clone(),
+                pure: node.pure,
+                line: node.span.line,
+                column: node.span.column,
+            })
+            .collect();
+        let edges = data
+            .edges()
+            .iter()
+            .map(|edge| Relation {
+                rel: edge.rel.clone(),
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+                args: edge.args.clone().unwrap_or_default(),
+                line: edge.span.line,
+                column: edge.span.column,
+            })
+            .collect();
         let modules = data
             .meta
             .modules
@@ -582,14 +536,14 @@ impl Input {
                 source: module.source.clone(),
             })
             .collect();
-        Ok(Self::new(
+        Self::new(
             symbols,
             edges,
             facts,
             layouts,
             modules,
             data.meta.edition.clone(),
-        ))
+        )
     }
 
     /// The same rows from JSON Lines texts: `symbols` (`nodes.jsonl`), `graph` (`edges.jsonl`),

@@ -1494,7 +1494,7 @@ fn run_sweep_inner actual expect =
                 Bytes.copy_within_repeat target dist cnt (ref mut actual[0 ..< total])
             else
                 // Exact-end subslice: `[0 ..< exact_end]` has 0 slack bytes after `target + cnt`,
-                // while `[exact_end ..< total]` in `actual` still catches any wild-copy overrun!
+                // while `[exact_end ..< total]` in `actual` still catches any wild-copy overrun.
                 Bytes.copy_within_repeat target dist cnt (ref mut actual[0 ..< exact_end])
             if ref actual[0 ..< total] != ref expect[0 ..< total] then
                 ok = false
@@ -1729,7 +1729,7 @@ test "Vec negative count extend_repeat_within traps" =
     }
 
     // Also run the full sweep AND post-trap linear-memory immutability check on WASM `simd128`
-    // (`@llvm.wasm.swizzle`) at both `-O0` and `-O3`!
+    // (`@llvm.wasm.swizzle`) at both `-O0` and `-O3`.
     let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch/d24_bytes_repeat");
     let _ = fs::remove_dir_all(&scratch);
     fs::create_dir_all(&scratch).unwrap();
@@ -2401,7 +2401,7 @@ test "Bytes.as_bytes / cast_slice / as_bytes_mut / cast_slice_mut on Vertex, pac
     Test.equal (ref 0x11uy) (ref rbytes[4])
     Test.equal (ref 0x55uy) (ref rbytes[5])
 
-    // Even a 1-byte-shifted slice satisfies pack=1 alignment!
+    // Even a 1-byte-shifted slice satisfies pack=1 alignment.
     let mut buf = [0xFFuy, 0x7Auy, 0x44uy, 0x33uy, 0x22uy, 0x11uy]
     let ok_pack1 = match Bytes.cast_slice_mut (ref mut buf[1..6]) with
         | Maybe.Some (ps: ref mut [Raw..]) ->
@@ -2472,7 +2472,7 @@ test "BumpArena.alloc_records allocates aligned zeroed disjoint mutable slices" 
     let s0 = Alloc.snapshot ()
     let ok = (\() ->
         let pool = BumpArena.empty()
-        // Misalign the bump cursor by 1 byte first, then allocate 4-byte-aligned Vertex records!
+        // Misalign the bump cursor by 1 byte first, then allocate 4-byte-aligned Vertex records.
         let _pad = BumpArena.alloc_bytes 1 (ref pool)
         let verts: ref mut [Vertex..] = BumpArena.alloc_records 3 (ref pool)
         let raws: ref mut [Raw..] = BumpArena.alloc_records 2 (ref pool)

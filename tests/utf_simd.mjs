@@ -317,7 +317,7 @@ define i64 @test_bytes() {
         for (const bytes of [[0xef,0xbb,0xbf], [0xf4,0x8f,0xbf,0xbf], [0xed,0xa0,0x80], [0xe0,0x80,0x80], [0xf4,0x90,0x80,0x80]]) {
           new Uint8Array(api.memory.buffer, p, bytes.length).set(bytes);
           let expected = -1n;
-          try { expected = BigInt(decoder.decode(new Uint8Array(bytes)).length); } catch {}
+          try { expected = BigInt(decoder.decode(new Uint8Array(bytes)).length); } catch { /* Invalid UTF-8: expected stays -1n. */ }
           assert.equal(api.v_length8(p, BigInt(bytes.length)), expected);
         }
         if (!process.argv.includes("--quick")) {
@@ -326,7 +326,7 @@ define i64 @test_bytes() {
           const check = (bytes) => {
             new Uint8Array(api.memory.buffer, p, bytes.length).set(bytes);
             let expected = -1n;
-            try { expected = BigInt(decoder.decode(bytes).length); } catch {}
+            try { expected = BigInt(decoder.decode(bytes).length); } catch { /* Invalid UTF-8: expected stays -1n. */ }
             assert.equal(api.v_length8(p, BigInt(bytes.length)), expected);
           };
           for (let n = 1; n <= 4; ++n) for (let lead = 0; lead < 256; ++lead)

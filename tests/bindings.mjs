@@ -336,7 +336,7 @@ const cases = [
     assert.equal(api.exports.greeting("\uFEFFworld"), "hello \uFEFFworld");
   }],
   ["36 getter discards Borrowed before call", (api) => {
-    const attempt = (body) => { try { body(); } catch {} };
+    const attempt = (body) => { try { body(); } catch { /* The getter runs a call that may trap; only the outer call is asserted. */ } };
     const safeWindow = { values: [1, 2, 3], get scale() { attempt(() => api.exports.divide(1n, 1n)); return 1; }, mark: 4 };
     assert.equal(api.withBorrowed("i64", 3, (lent) => {
       lent.view().set([100n, 200n, 300n]);

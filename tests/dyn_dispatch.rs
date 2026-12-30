@@ -661,7 +661,7 @@ fn pm19_inline_sbo_respects_target_pointer_width_and_zero_allocs() {
     use tsuzuri::driver::{Target, TestOptions, run_tests};
 
     // S1: on 64-bit native, 0B/1B/4B/8B Copy types are inline (`drop == null`), while 16B is heap.
-    // On wasm32 (4-byte pointers), 0B/1B/4B are inline, while 8B (`i64`, `Square`) MUST stay heap!
+    // On wasm32 (4-byte pointers), 0B/1B/4B are inline, while 8B (`i64`, `Square`) MUST stay heap.
     let ir_source = r#"class Shape<'a> {
     def area :: ref 'a -> i64
 }

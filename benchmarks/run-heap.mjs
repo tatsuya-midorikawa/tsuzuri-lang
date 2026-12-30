@@ -8,6 +8,7 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { hex, reference, workloads as appDefinitions } from "./apps/reference.mjs";
 import * as kernels from "./heap/reference.mjs";
+import { median } from "./metrics.mjs";
 
 // PM05: the WASM heap, measured from outside. Each workload is built for wasm32 at -O3 with the compiler (and with
 // --baseline, an older compiler, interleaved sample by sample) and run in Node.js; the footprint is the size of the
@@ -88,8 +89,6 @@ function execute(module, workload, args = workload.args) {
   return { ms: performance.now() - start, memory: instance.exports.memory.buffer.byteLength, result, trapped };
 }
 
-const sorted = (values) => [...values].sort((a, b) => a - b);
-const median = (values) => sorted(values)[Math.floor(values.length / 2)];
 const fixed = (value) => (value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2));
 const mebibytes = (bytes) => `${(bytes / 1048576).toFixed(2)} MiB`;
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");

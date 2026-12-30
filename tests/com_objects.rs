@@ -275,7 +275,7 @@ def main :: unit -> i32 = \() ->
     assert_eq!(pinned_err.code, "E1013");
 
     // `Com.anchor_error` is pure and usable as a function value.
-    let pure_ok = analyze_ok(
+    analyze_ok(
         r#"
 pure def map_err :: Anchor.Error -> i32 = \e -> Com.anchor_error e
 def main :: unit -> i32 = \() ->
@@ -287,7 +287,6 @@ def main :: unit -> i32 = \() ->
     );
     assert_eq!(Builtin::ComObject.name(), "Com.object");
     assert_eq!(Builtin::ComAnchorError.name(), "Com.anchor_error");
-    let _ = pure_ok;
 }
 
 #[test]

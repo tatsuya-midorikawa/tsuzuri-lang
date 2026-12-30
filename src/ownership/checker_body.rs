@@ -5429,6 +5429,22 @@ impl<'a, 'run> Checker<'a, 'run> {
             )
     }
 
+    /// Whether the right side of a pipe is a known function that takes the piped value as its last
+    /// parameter, a `ref mut`, which reaches the result only as contents
+    /// (`CallFacts::returns_contents`).
+    fn pipe_returns_contents(&self, right: &TypedExpr) -> bool {
+        let (head, args) = piped_application(right);
+        known_callee(self.module, head).is_some_and(|id| {
+            let piped = args.len();
+            piped + 1 == self.module.functions[id].parameters.len()
+                && self.facts.returns_contents(id, piped)
+                && matches!(
+                    self.module.functions[id].parameters[piped].ty,
+                    Type::Reference(_, true)
+                )
+        })
+    }
+
     /// C23: the loans of an owned value moved out of the target of `references` (e.g.
     /// `Vec.__pop_mut`, `HashMap.insert_mut`, `HashMap.remove_mut`). For a local owner this is its
     /// stored loans (releasing the exclusive borrow of the container itself); for an external
@@ -7794,10 +7810,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         };
         match &expression.kind {
             E::Closure(id, captures) => stores_into(*id, captures.len()),
-            E::Function(crate::check::FunctionRef::User(id)) | E::GenericFunction(id, _) => {
-                let _ = id;
-                false
-            }
+            E::Function(crate::check::FunctionRef::User(_)) | E::GenericFunction(..) => false,
             E::Call(function, partial)
                 if direct_callee(function).is_some_and(|id| {
                     partial.len() < self.module.functions[id].parameters.len()
@@ -14238,19 +14251,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         );
                         current.absorb(&callee);
                         result = current;
-                    } else if let Some(id) = {
-                        let (head, args) = piped_application(right);
-                        known_callee(self.module, head).filter(|&id| {
-                            let piped = args.len();
-                            piped + 1 == self.module.functions[id].parameters.len()
-                                && self.facts.returns_contents(id, piped)
-                                && matches!(
-                                    self.module.functions[id].parameters[piped].ty,
-                                    Type::Reference(_, true)
-                                )
-                        })
-                    } {
-                        let _ = id;
+                    } else if self.pipe_returns_contents(right) {
                         result = self.pop_contents_value(&result);
                         result.absorb(&callee);
                     } else if !owned_call {

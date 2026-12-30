@@ -211,7 +211,10 @@ async function host() {
 		},
 	};
 	const context = { subscriptions: [] as unknown[] };
-	const workflow = { begin: () => ({ epoch: 0, started: 0 }), track() {}, async publishDiagnostics() {}, async ensureDebugger() {} };
+	const workflow = {
+		markStart: () => ({ epoch: 0, started: 0 }), prepare: (_roots: readonly string[], mark: unknown) => mark, endRun() {}, async pruneRoots() {},
+		track() {}, async publishDiagnostics() {}, async ensureDebugger() {},
+	};
 	return {
 		top, app, file, files, documents, document, projectRoots, controller, commands, compiled, timers, languageClients, output, vscode, token,
 		/** Registers the Test Explorer support and waits for its first roots. */
@@ -914,7 +917,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 
 			// 1b-move-up. File with older timestamp (`900 < boundary 1015`) edited up to `1015`, AND in-place restore resetting
 			//             timestamp to an OLDER value (`900 -> 400`), AND `%TEMP%` clock lagging workspace timestamps (`now = 10`
-			//             while file mtime is `9000`): all evaluated accurately against the per-file snapshot!
+			//             while file mtime is `9000`): all evaluated accurately against the per-file snapshot.
 			stats.set(appMain, { mtimeMs: 900, ctimeMs: 900 });
 			const startOldStamp = await workflow.begin([app]);
 			await workflow.publishDiagnostics(app, rootDiag, startOldStamp);
@@ -937,7 +940,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			assert.equal(diagnostics.get(appMain)?.length, 1);
 			// Per-volume baseline clocks (`clocksByDev`) on an uncovered path (`scanComplete = false`):
 			// primary clock is `1300` (`dev: 1`), while `dev: 2` has clock `2500`; an uncovered change on `dev: 2` with
-			// `mtime = 2400 <= 2500` preserves diagnostics (even though `2400 > 1300`), whereas `mtime = 2501 > 2500` drops!
+			// `mtime = 2400 <= 2500` preserves diagnostics (even though `2400 > 1300`), whereas `mtime = 2501 > 2500` drops.
 			now = 1300;
 			customClocksByDev = new Map<number, number>([[1, 1300], [2, 2500]]);
 			scanComplete = false;
@@ -1148,7 +1151,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 
 			// 1b-per-root-excl. If `peerApp` depends on `../app/.deps/peeronly` while `app` does NOT, writes under
 			//                   `app/.deps/peeronly` do NOT clear or drop `app`'s local diagnostics, yet DO clear `peerApp`'s
-			//                   external diagnostics. Also verify a root opened at a path containing `.tsuzuri` above the root!
+			//                   external diagnostics. Also verify a root opened at a path containing `.tsuzuri` above the root.
 			const peerOnlyDep = `${app}${sep}.deps${sep}peeronly`;
 			const peerOnlyCalc = `${peerOnlyDep}${sep}Calc.tz`;
 			manifests.set(peerToml.toLowerCase(), '[package]\nname = "peer"\nversion = "0.1.0"\n\n[dependencies]\nlib = { path = "../lib" }\npeeronly = { path = "../app/.deps/peeronly" }\n');
@@ -1173,7 +1176,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			await settle();
 			assert.equal(diagnostics.get(appMain)?.length, 1);
 			// Verify `onDidChange` (not only `onDidCreate`) on a file absent from the snapshot clears diagnostics, and
-			// duplicate deletion notifications across watchers do NOT drop a new run started between the two callbacks!
+			// duplicate deletion notifications across watchers do NOT drop a new run started between the two callbacks.
 			const appChangedAbsent = `${app}${sep}AbsentReportedAsChange.tz`;
 			stats.set(appChangedAbsent, { mtimeMs: 500, ctimeMs: 1250 });
 			await emitSourceChange(appChangedAbsent);
@@ -1227,7 +1230,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			//     disk BEFORE `begin([app])` (`mtimeMs <= started`) survive delayed `onDidCreate` during AND after publish;
 			//     a root without external dependencies (`lib`) skips scanning `workspace`; sibling `Tsuzuri.toml` / `Tsuzuri.lock`
 			//     baselines survive delayed pre-run saves; AND a post-start sibling write advancing mtime from an older value
-			//     up to `boundaryTime` (`900 -> 1400`) clears/drops external diagnostics while a pre-run save already at `1400` survives!
+			//     up to `boundaryTime` (`900 -> 1400`) clears/drops external diagnostics while a pre-run save already at `1400` survives.
 			listedBases.length = 0;
 			await workflow.begin([`${workspace}${sep}lib`]);
 			assert.ok(!listedBases.some(b => b.toLowerCase() === workspace.toLowerCase()), 'root without external deps must not scan workspace');
@@ -1424,7 +1427,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 			//     disk write preceded `markRunB` in tick `4635` while `baseVer.time < 4635`, preserving Run B's valid diagnostics);
 			// (2) when `saveBoundary` already holds a version in the same tick (`baseVer.time === started === 4640`) and no editor
 			//     edit occurred, a same-tick disk rewrite (`'v-pre4640' -> 'v-post4640'`) observed during paused `prepare` drops
-			//     stale diagnostics, whereas a delayed pre-run save with matching digest preserves them!
+			//     stale diagnostics, whereas a delayed pre-run save with matching digest preserves them.
 			now = 4630;
 			const markRunA = workflow.markStart([app]);
 			now = 4635;
@@ -1444,7 +1447,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 
 			// Paused-prepare same-tick test:
 			// (a) delayed pre-run save at `4640 === started` (already saved before `markStart`) preserves diagnostics;
-			// (b) same-tick disk rewrite after `markStart` during paused `prepare` (`4640 === started`, version changed from `saveBoundary`) drops!
+			// (b) same-tick disk rewrite after `markStart` during paused `prepare` (`4640 === started`, version changed from `saveBoundary`) drops.
 			now = 4640;
 			stats.set(appMain, { mtimeMs: 4640, ctimeMs: 4640 });
 			versions.set(appMain.toLowerCase(), 'v-pre4640');
@@ -1729,7 +1732,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 
 		// Verify: (a) activation performs zero scans (`fileVersion` count == 0 until first run), (b) repeat unchanged run
 		// reuses `fileDigestCache` (`fileVersion` count == 0 on second run), (c) symlinked `.symdeps/linked` dependency is
-		// NOT allowlisted, and (d) an existing symlinked `Tsuzuri.toml` in a sibling directory does NOT look newly created!
+		// NOT allowlisted, and (d) an existing symlinked `Tsuzuri.toml` in a sibling directory does NOT look newly created.
 		let versionReads = 0;
 		const cacheCheckWorkflow = loaded.registerWorkflow(
 			{ subscriptions, extensionUri: { fsPath: tempDir, scheme: 'file' }, asAbsolutePath: (p: string) => p },
@@ -1828,7 +1831,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 
 		// Verify: (a) late delete notification targeting a path already absent from snapshot preserves valid diagnostics,
 		// (b) idle watcher events (no active run, no displayed diagnostics) do not read/hash file contents, and
-		// (c) a root-local write arriving while `publishDiagnostics` awaits an outside-root read drops stale diagnostics!
+		// (c) a root-local write arriving while `publishDiagnostics` awaits an outside-root read drops stale diagnostics.
 		const realRemovals = realWatchers.find(w => w.pattern === '**')!;
 		realRemovals.deleted.forEach(fn => fn({ fsPath: path.join(subAppDir, 'NeverExisted.tz'), scheme: 'file' }));
 		await workflow.ready();
@@ -1895,7 +1898,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 
 		// Start run on `subAppDir` (has git dep -> external baseline), inject overlapping outside event on `probeTarget`,
 		// and while `publishDiagnostics` awaits `reconcileEventAgainstSnapshot` on `probeTarget`, emit a real root-local
-		// write on `subAppMain` — `publishDiagnostics` must see that root-local write in its live pass and drop!
+		// write on `subAppMain` — `publishDiagnostics` must see that root-local write in its live pass and drop.
 		const livePassRun = await pausedWorkflow.begin([subAppDir]);
 		const probeKey = process.platform === 'win32' ? probeTarget.toLowerCase() : probeTarget;
 		const snapStartSeq = livePassRun.fullSnapshot!.capturedAtSeq.get(probeKey)!;
@@ -2151,7 +2154,7 @@ test('workflow run results survive Windows NTFS ChangeTime, missing-file late ev
 		assert.ok((wideStart.rootSnapshot?.childDirs.get(wideDirKey)?.size ?? 0) <= 8192);
 
 		// Delayed `onDidDelete` for a file that was ALREADY replaced before the run began (both in-flight and after publish)
-		// must preserve valid diagnostics, whereas a subsequent real post-start deletion must clear/suppress them!
+		// must preserve valid diagnostics, whereas a subsequent real post-start deletion must clear/suppress them.
 		const replacedFile = path.join(subAppDir, 'ReplacedBeforeRun.tz');
 		await fsWrite(replacedFile, 'def rep :: i64 = 1\n');
 		const seedRep = await pausedWorkflow.begin([subAppDir]);

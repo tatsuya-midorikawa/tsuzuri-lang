@@ -347,11 +347,6 @@ fn sites(value: &Value, key: &str) -> Vec<Site> {
         .unwrap_or_default()
 }
 
-/// The bytes of the file at `path` of the graph at `dir`, verified against `sha` (PB29).
-pub(crate) fn read_verified_file(dir: &Path, path: &str, sha: &str) -> Result<Vec<u8>, String> {
-    read_file(dir, path, sha)
-}
-
 /// Parses the JSON rows of a JSON Lines file and converts each row immediately so intermediate
 /// `serde_json::Value` trees are not held concurrently across the entire file when `convert` drops
 /// them (PB35).
@@ -411,8 +406,8 @@ const READ_ATTEMPTS: usize = 3;
 
 /// The bytes of the file at `path` of the graph at `dir`, which must have the SHA-256 `sha`: an
 /// error when it cannot be read, a directory on its way is not a plain directory, or the bytes
-/// differ. `Manifest::parse` keeps only plain relative paths, so the file is below `dir`.
-fn read_file(dir: &Path, path: &str, sha: &str) -> Result<Vec<u8>, String> {
+/// differ. `Manifest::parse` keeps only plain relative paths, so the file is below `dir` (PB29).
+pub(crate) fn read_verified_file(dir: &Path, path: &str, sha: &str) -> Result<Vec<u8>, String> {
     let names: Vec<&str> = path.split('/').collect();
     let mut parent = dir.to_path_buf();
     for name in &names[..names.len() - 1] {
@@ -433,7 +428,7 @@ fn read_file(dir: &Path, path: &str, sha: &str) -> Result<Vec<u8>, String> {
 /// optional table), else as `read_file` reads it.
 fn read_listed(dir: &Path, manifest: &Manifest, path: &str) -> Result<Option<Vec<u8>>, String> {
     match manifest.files.get(path) {
-        Some(sha) => read_file(dir, path, sha).map(Some),
+        Some(sha) => read_verified_file(dir, path, sha).map(Some),
         None => Ok(None),
     }
 }
@@ -548,7 +543,7 @@ impl Source {
     /// directory that does not match was replaced when the manifest there lists it otherwise now.
     fn read(&self, path: &str, sha: &str) -> Result<Vec<u8>, manifest::Freshness> {
         match self {
-            Self::Directory(dir) => read_file(dir, path, sha).map_err(|reason| {
+            Self::Directory(dir) => read_verified_file(dir, path, sha).map_err(|reason| {
                 if super::write::read_marker(dir)
                     .as_deref()
                     .is_some_and(super::write::is_updating_marker)

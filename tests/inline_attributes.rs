@@ -336,7 +336,7 @@ export def exported_hot :: i64 -> i64 = \\n ->
                 "{ir}"
             );
         }
-        // Internal body of `exported_hot` gets `alwaysinline`, while public ABI wrapper `@tz_exported_hot` does not!
+        // Internal body of `exported_hot` gets `alwaysinline`, while public ABI wrapper `@tz_exported_hot` does not.
         assert!(
             function_header(&ir, "@tz.fn.Main.exported_hot(").contains(" alwaysinline"),
             "{ir}"
@@ -436,7 +436,7 @@ export def vec_cold :: i64 -> i64 = \\x -> x - 1
     );
 
     // 5. Verify Clang `-O3` actually inlines `@inline(always)` and keeps `@inline(never)` as a call,
-    // and verify `--backend fast` produces identical execution results to `-O0` and `-O3`!
+    // and verify `--backend fast` produces identical execution results to `-O0` and `-O3`.
     let dir = std::env::temp_dir().join(format!("tsuzuri-f18-e2e-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let app_dir = dir.join("app");

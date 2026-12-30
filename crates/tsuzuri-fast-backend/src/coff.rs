@@ -1413,8 +1413,8 @@ mod tests {
     #[test]
     fn emits_standard_coff_at_exact_65279_section_limit() {
         let mut coff = builder();
-        // 65,277 regular functions (1 section each) + 1 weak function (1 .text + .xdata + .pdata)
-        // Wait: 65,276 + 3 = 65,279 sections total.
+        // 65,276 regular functions (1 section each) + 1 weak function (.text + .xdata + .pdata)
+        // = 65,279 sections in total.
         define_dummy_functions(&mut coff, 65_277, true);
         let bytes = coff.finish().unwrap();
 

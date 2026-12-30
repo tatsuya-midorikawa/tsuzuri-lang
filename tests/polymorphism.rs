@@ -1852,7 +1852,7 @@ def main :: unit -> i32 = \() ->
     );
 
     // Every std function in the GC37 table called from a `fn rec` instance.
-    for (label, body) in [
+    for (_, body) in [
         (
             "Array.contains",
             "Array.contains left.v (ref [left.v, right.v])",
@@ -1898,7 +1898,6 @@ def main :: unit -> i32 = \() ->
              def main :: unit -> i32 = \\() -> 0\n"
         );
         accepts(&src);
-        let _ = label;
     }
 
     for (label, src) in [

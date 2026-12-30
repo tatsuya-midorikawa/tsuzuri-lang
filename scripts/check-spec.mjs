@@ -103,6 +103,15 @@ export function checkAll(root, options = {}) {
     errors.push(...ruleErrors);
     const byId = new Map();
     const lastInFile = new Map();
+    const headingsByPage = new Map();
+    const headingsIn = (page) => {
+        let found = headingsByPage.get(page);
+        if (!found) {
+            found = headingsOf(readFileSync(page, 'utf8'));
+            headingsByPage.set(page, found);
+        }
+        return found;
+    };
     for (const rule of rules) {
         rule.testStems = [];
         if (!RULE_ID.test(rule.id)) {
@@ -149,7 +158,7 @@ export function checkAll(root, options = {}) {
             continue;
         }
         rule.docPath = target.path;
-        if (target.fragment !== undefined && !headingsOf(readFileSync(page, 'utf8')).has(decodeURIComponent(target.fragment))) {
+        if (target.fragment !== undefined && !headingsIn(page).has(decodeURIComponent(target.fragment))) {
             error(rule.file, rule.line, 'doc_link', `${rule.id}: no heading '#${target.fragment}' in '${target.path}'`);
         }
     }

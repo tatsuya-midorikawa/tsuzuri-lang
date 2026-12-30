@@ -382,11 +382,6 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		| { kind: 'missing' }
 		| { kind: 'unstable' }
 		| { kind: 'error'; error: unknown };
-	/**
-	 * Captures `(mtimeMs, ctimeMs, size)` and (when `shouldHash` allows) full SHA-256 content version from the SAME file
-	 * version on disk, revalidating against the path afterwards so concurrent saves never pair an older timestamp with
-	 * newer bytes, and synchronously reserving/charging `hashBudget` upfront so concurrent reads never exceed budget.
-	 */
 	const resolveBaselineClockForDev = (
 		dev: number | undefined,
 		primaryStarted: number | undefined,
@@ -443,6 +438,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			}
 		}
 	};
+	/**
+	 * Captures `(mtimeMs, ctimeMs, size)` and (when `shouldHash` allows) full SHA-256 content version from the SAME file
+	 * version on disk, revalidating against the path afterwards so concurrent saves never pair an older timestamp with
+	 * newer bytes, and synchronously reserving/charging `hashBudget` upfront so concurrent reads never exceed budget.
+	 */
 	const observeFileAtomically = async (
 		file: string,
 		safeClockFloor?: number,
@@ -809,11 +809,6 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	};
 	let refreshQueue: Promise<void> = Promise.resolve();
 	let coalescedBackgroundRefresh: Promise<void> | undefined;
-	/**
-	 * Resolves `seedRoots` and their transitive validated `[dependencies]` `path = "..."` targets (`Tsuzuri.toml`),
-	 * including declared dependency directories whose marker does not exist yet (`E1032`). When `onlySeedClosure` is true
-	 * (`prepare`), only `seedRoots` and their transitive dependencies are traversed while reusing cachedmanifest data.
-	 */
 	const waitForValueWithSignal = async <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | undefined> => {
 		if (!signal) { return promise; }
 		if (signal.aborted) {
@@ -844,6 +839,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			);
 		});
 	};
+	/**
+	 * Resolves `seedRoots` and their transitive validated `[dependencies]` `path = "..."` targets (`Tsuzuri.toml`),
+	 * including declared dependency directories whose marker does not exist yet (`E1032`). When `onlySeedClosure` is true
+	 * (`prepare`), only `seedRoots` and their transitive dependencies are traversed while reusing cached manifest data.
+	 */
 	const refreshAllowedPackages = (
 		seedRoots: readonly string[] = [],
 		onlySeedClosure = false,
@@ -1242,14 +1242,14 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				const key = memberKey(file);
 				snap.files.add(key);
 				snap.rawFiles.set(key, file);
-				if (!deletions || !deletions.overlaps(file)) { addKnownMember(key, file, false); }
+				if (!deletions || !deletions.overlaps(file)) { addKnownMember(file, false); }
 			}
 			for (const file of normalized.nonRegularFiles ?? []) {
 				if (!projectFile(file)) { continue; }
 				const key = memberKey(file);
 				snap.files.add(key);
 				snap.nonRegularFiles.set(key, file);
-				if (!deletions || !deletions.overlaps(file)) { addKnownMember(key, file, false); }
+				if (!deletions || !deletions.overlaps(file)) { addKnownMember(file, false); }
 			}
 			return;
 		}
@@ -1390,7 +1390,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 							} else {
 								snap.nonRegularFiles.set(childKey, child);
 							}
-							if (!deletions || !deletions.overlaps(child)) { addKnownMember(childKey, child, false); }
+							if (!deletions || !deletions.overlaps(child)) { addKnownMember(child, false); }
 						} else if (affectsPackage(base, child, isAllowedPackage, platform)) {
 							if (snap.presentOtherEntries.size >= maxFiles) {
 								hitFileCap = true;
@@ -1439,12 +1439,6 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	let clockPath: string | undefined;
 	let clockDev: number | undefined;
 	let clockSampleSeq = 0;
-	/**
-	 * Reads the file system's own modification-time clock so `begin` compares on the same clock as `stamped`: on Windows
-	 * Server VMs, NTFS `LastWriteTime` can differ from V8's `Date.now()` by up to one 15.6 ms system-timer tick (G42).
-	 * On Windows, NTFS is only guaranteed to commit `LastWriteTime` when the writing handle closes, so each Windows sample
-	 * writes and closes an exclusively-created file inside a private `mkdtempSync` directory before reading `statSync`.
-	 */
 	interface VolumeProbe {
 		dir: string;
 		fd?: number;
@@ -1477,6 +1471,12 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		const st = fstatSync(holder.fd);
 		return { time: stampedFileTime(st, platform), dev: st.dev };
 	};
+	/**
+	 * Reads the file system's own modification-time clock so `begin` compares on the same clock as `stamped`: on Windows
+	 * Server VMs, NTFS `LastWriteTime` can differ from V8's `Date.now()` by up to one 15.6 ms system-timer tick (G42).
+	 * On Windows, NTFS is only guaranteed to commit `LastWriteTime` when the writing handle closes, so each Windows sample
+	 * writes and closes an exclusively-created file inside a private `mkdtempSync` directory before reading `statSync`.
+	 */
 	const clockNow = (): number => {
 		if (env.now) { return env.now(); }
 		try {
@@ -1563,11 +1563,6 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	context.subscriptions.push(diagnostics, vscode.workspace.onDidChangeWorkspaceFolders(() => projectRoots.clear()));
 	/** The result of each project root, until the project changes. */
 	const roots = new Map<string, RootResult>();
-	/**
-	 * Currently existing project files known across workspace folders and tracked roots, used only to recognize deletions
-	 * of explicit dependency directories (such as `.deps/lib`) after their marker file has already been unlinked. Deletion
-	 * tombstones are retained only while an asynchronous scan is actively running and discarded immediately when it ends.
-	 */
 	/**
 	 * Ancestor-indexed path set supporting O(1) exact/subtree existence checks (`hasUnder`) and O(affected + depth)
 	 * subtree removals (`removeUnder`) without scanning unrelated members on delete storms.
@@ -1685,6 +1680,11 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 		}
 	}
 
+	/**
+	 * Currently existing project files known across workspace folders and tracked roots, used only to recognize deletions
+	 * of explicit dependency directories (such as `.deps/lib`) after their marker file has already been unlinked. Deletion
+	 * tombstones are retained only while an asynchronous scan is actively running and discarded immediately when it ends.
+	 */
 	const knownMembers = new PathTreeIndex();
 	const knownMembersByRoot = new Map<string, PathTreeIndex>();
 	const activeDeletedPaths = new PathTreeIndex();
@@ -1991,10 +1991,9 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			}
 		}));
 	};
-	const clearActiveDeletedForExisting = clearActiveDeletedExactAndAncestors;
-	const addKnownMember = (_key: string, rawPath: string, confirmAlive = true) => {
+	const addKnownMember = (rawPath: string, confirmAlive = true) => {
 		knownMembers.add(rawPath);
-		if (confirmAlive) { clearActiveDeletedForExisting(rawPath); }
+		if (confirmAlive) { clearActiveDeletedExactAndAncestors(rawPath); }
 		for (const root of roots.keys()) {
 			if (inRoot(root, rawPath, platform) && affectsPackage(root, rawPath, isAllowedForRoot(root), platform)) {
 				let idx = knownMembersByRoot.get(memberKey(root));
@@ -2086,7 +2085,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				if (outcome.kind !== 'ok' && outcome.kind !== 'nonRegular') { return; }
 				const fileTime = stampedFileTime(outcome.info, platform);
 				if (deletionSeq === delAt) {
-					clearActiveDeletedForExisting(rawPath);
+					clearActiveDeletedExactAndAncestors(rawPath);
 					recordObservedAlive(key, outcome.seq);
 					if (isWatchedPath(rawPath)) {
 						addLiveEntryBounded(rawPath);
@@ -2421,13 +2420,6 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	};
 	const isProvenAbsentFromSnapshot = (snapshot: RunSnapshot | undefined, targetPath: string): boolean =>
 		isDeletionBeforeBoundary(snapshot?.saveBoundary, snapshot, targetPath, snapshot?.started, snapshot?.clockDev, snapshot?.clocksByDev);
-	/**
-	 * Determines whether a delete notification for `targetPath` invalidates `snapshot`:
-	 * - returns `false` when `targetPath` was already absent before the run (`isDeletionBeforeBoundary`);
-	 * - when `snapshot` captured `targetPath` (e.g. a file replaced before the run began whose old `onDidDelete` arrived
-	 *   late), checks the current entry on disk and returns `false` if and only if the entry still exists unchanged from
-	 *   `snapshot` (restoring live membership/tombstone state so a later real deletion is still detected).
-	 */
 	const restoreLiveExistingDirOrLink = (rawPath: string) => {
 		const norm = paths.normalize(rawPath);
 		const ck = memberKey(norm);
@@ -2446,6 +2438,13 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			}
 		})());
 	};
+	/**
+	 * Determines whether a delete notification for `targetPath` invalidates `snapshot`:
+	 * - returns `false` when `targetPath` was already absent before the run (`isDeletionBeforeBoundary`);
+	 * - when `snapshot` captured `targetPath` (e.g. a file replaced before the run began whose old `onDidDelete` arrived
+	 *   late), checks the current entry on disk and returns `false` if and only if the entry still exists unchanged from
+	 *   `snapshot` (restoring live membership/tombstone state so a later real deletion is still detected).
+	 */
 	const reconcileDeleteAgainstSnapshot = async (
 		boundary: SaveBoundary | undefined,
 		snapshot: RunSnapshot | undefined,
@@ -2468,7 +2467,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			if (current.kind === 'unstable') {
 				if (latestDeleteSeqFor(normalized) <= checkSeq) {
 					clearActiveDeletedExactAndAncestors(normalized);
-					if (projectFile(normalized)) { addKnownMember(targetKey, normalized); }
+					if (projectFile(normalized)) { addKnownMember(normalized); }
 					if (isWatchedPath(normalized)) { addLiveEntryBounded(normalized); }
 				}
 				return true;
@@ -2490,7 +2489,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				if (current.kind === 'nonRegular') {
 					restoreLiveExistingDirOrLink(normalized);
 				} else {
-					addKnownMember(targetKey, normalized);
+					addKnownMember(normalized);
 					if (isWatchedPath(normalized)) {
 						addLiveEntryBounded(normalized);
 						putLiveVersion(targetKey, {
@@ -2565,7 +2564,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 					if (obs.kind === 'nonRegular') {
 						restoreLiveExistingDirOrLink(fileRaw);
 					} else {
-						addKnownMember(fileKey, fileRaw);
+						addKnownMember(fileRaw);
 						if (isWatchedPath(fileRaw)) {
 							addLiveEntryBounded(fileRaw);
 							putLiveVersion(fileKey, {
@@ -2825,15 +2824,15 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	let changes = 0;
 	/** The number of the last removal of each root's workspace folder, so a run that started before it shows nothing. */
 	const removed = new Map<string, number>();
+	let heldDeletesPredicate: ((fsPath: string) => boolean) | undefined;
+	const heldDeleteUris: vscode.Uri[] = [];
+	let heldWritesPredicate: ((fsPath: string) => boolean) | undefined;
+	const heldWriteCallbacks: (() => void)[] = [];
 	/**
 	 * Classifies and invalidates every root affected by deleting `file` BEFORE mutating `knownMembers`, deduplicating
 	 * duplicate notifications across per-root and workspace watchers until the path is recreated, and preserving shown or
 	 * in-flight results when their snapshot proves `file` was already absent when the run started.
 	 */
-	let heldDeletesPredicate: ((fsPath: string) => boolean) | undefined;
-	const heldDeleteUris: vscode.Uri[] = [];
-	let heldWritesPredicate: ((fsPath: string) => boolean) | undefined;
-	const heldWriteCallbacks: (() => void)[] = [];
 	function deleted(uri: vscode.Uri) {
 		if (heldDeletesPredicate?.(uri.fsPath)) {
 			heldDeleteUris.push(uri);
@@ -2975,7 +2974,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 				if (obs.kind === 'missing' || obs.kind === 'error') { return; }
 				if (latestDeleteSeqFor(normFile) > verifySeq) { return; }
 				clearActiveDeletedExactAndAncestors(normFile);
-				if (projectFile(normFile)) { addKnownMember(deletedKey, normFile); }
+				if (projectFile(normFile)) { addKnownMember(normFile); }
 				if (isWatchedPath(normFile)) {
 					addLiveEntryBounded(normFile);
 					if (obs.kind !== 'unstable') {
@@ -3068,7 +3067,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 	 * the results of the other roots that point outside their root.
 	 */
 	function edited(file: string, source: boolean) {
-		clearActiveDeletedForExisting(file);
+		clearActiveDeletedExactAndAncestors(file);
 		if (liveEditedKeys.size >= 8192) {
 			const oldest = liveEditedKeys.values().next().value;
 			if (oldest !== undefined) { liveEditedKeys.delete(oldest); }
@@ -3138,7 +3137,7 @@ export function registerWorkflow(context: vscode.ExtensionContext, output: vscod
 			dirListingCache.delete(memberKey(paths.dirname(file)));
 			if (lastDel <= seq) { recordCreatedSeq(file, seq); }
 		}
-		addKnownMember(key, file);
+		addKnownMember(file);
 		if (isWatchedPath(file)) {
 			addLiveEntryBounded(file);
 			liveEditedKeys.delete(key);

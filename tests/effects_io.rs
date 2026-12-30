@@ -313,7 +313,7 @@ def bad :: unit -> [i64] = \\() -> Routine.scope (ref 0i64) 1 (\\_s _i -> ping 1
     );
 
     // Permitted boundaries: `io def`, `def main`, `tzroutine`, `Routine.scope` inside `io def`,
-    // `test`, `bench`, and `IO { ... }` deferred sealing from both `def` and `pure def`!
+    // `test`, `bench`, and `IO { ... }` deferred sealing from both `def` and `pure def`.
     run_single_test(
         "\
 io def bump :: ref Atomic<i64> -> i64 = \\counter ->
@@ -342,7 +342,7 @@ io def greet_direct :: ref Atomic<i64> -> unit = \\counter ->
 test \"io boundaries and deferred sealing\" =
     let counter = Atomic.create 0i64
     let action = defer_from_def (ref counter)
-    // Construction inside `def` did NOT execute `bump`!
+    // Construction inside `def` did NOT execute `bump`.
     assert (Atomic.load (ref counter) == 0)
     let! first = action
     assert (first == 1)
@@ -450,7 +450,7 @@ test \"effect polymorphic class instances\" =
     .unwrap();
     assert!(report.results[0].failure.is_none());
 
-    // 3. Calling generic `read_all` instantiated on `io fn` (`FileHandle`) from normal `def` -> E1029!
+    // 3. Calling generic `read_all` instantiated on `io fn` (`FileHandle`) from normal `def` -> E1029.
     let bad_poly_call = "\
 record FileHandle { fd: i64 }
 io def raw_read :: i64 -> i64 = \\fd -> fd + 10
@@ -467,7 +467,7 @@ def bad :: unit -> i64 = \\() ->
     assert_eq!(err.code, "E1029");
     assert_eq!(err.kind, Some("io_call_requires_io_def"));
 
-    // 4. Calling `io def` class method from normal `def` -> E1029!
+    // 4. Calling `io def` class method from normal `def` -> E1029.
     let bad_io_class_call = "\
 record S1 { v: i64 }
 instance IoSink<S1> { pure fn flush s = s.v }
@@ -531,7 +531,7 @@ fn io_def_matches_normal_def_abi_supports_no_alloc_borrows_drop_and_zero_allocs(
         "io def IR must match normal def ABI byte-for-byte"
     );
 
-    // 2. `@no_alloc` + `ref string` + `ref mut [ubyte..]` + `Drop` arg + `--allocator counting` 0 allocs!
+    // 2. `@no_alloc` + `ref string` + `ref mut [ubyte..]` + `Drop` arg + `--allocator counting` 0 allocs.
     let dir = std::env::temp_dir().join(format!(
         "tsuzuri_a64_counting_{}_{}",
         std::process::id(),
@@ -657,7 +657,7 @@ test \"implicit result anonymous union propagation\" =
         "expected PM29 zero-closure lowering on implicit Result CE"
     );
 
-    // Run on Native, Wasm32, and Wasm64 at -O0 and -O3!
+    // Run on Native, Wasm32, and Wasm64 at -O0 and -O3.
     run_single_test(
         source,
         &[Target::Native, Target::Wasm32, Target::Wasm64],

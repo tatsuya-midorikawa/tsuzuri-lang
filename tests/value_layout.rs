@@ -579,7 +579,7 @@ fn use_all n =
             "{ [2 x i64] }",
             "RecPad should pack i8 tag into shared padding (16 B)"
         );
-        // UTF-16 char covers full 0..=65535 -> NO char niche!
+        // UTF-16 char covers full 0..=65535 -> NO char niche.
         assert_eq!(
             type_body(&ir, "tz.union.Maybe.Maybe[char]"),
             "{ i8, i16 }",

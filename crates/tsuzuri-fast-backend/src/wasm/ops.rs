@@ -873,7 +873,7 @@ impl<'w, 'a> Lower<'w, 'a> {
 
     // ---- select ----
 
-    pub(super) fn select(&mut self, cond_ty: Ty, cond: Val, ty: Ty, a: Val, b: Val) -> Res<Val> {
+    pub(super) fn select(&mut self, cond_ty: Ty, cond: Val, a: Val, b: Val) -> Res<Val> {
         if let (Val::Ref(x), Val::Ref(y)) = (&a, &b) {
             let condition = self.single(&cond)?;
             self.push(x)?;
@@ -892,7 +892,6 @@ impl<'w, 'a> Lower<'w, 'a> {
             Some(lanes) if lanes > 0 => a.len() / lanes,
             _ => 0,
         };
-        let _ = ty;
         let mut out = Vec::with_capacity(a.len());
         for (index, (x, y)) in a.iter().zip(&b).enumerate() {
             let condition = if lanes.is_some() {

@@ -135,7 +135,7 @@ pub fn graph(input: &Input, focus: Option<&str>, max_nodes: usize) -> (Graph, bo
             continue;
         }
         let pair = (a.clone(), b.clone());
-        let solid_pair = counts.contains_key(&pair);
+        let direct = counts.get(&pair).copied();
         let entry = merged
             .entry((ka.to_owned(), kb.to_owned()))
             .or_insert(Merged {
@@ -143,10 +143,13 @@ pub fn graph(input: &Input, focus: Option<&str>, max_nodes: usize) -> (Graph, bo
                 solid: false,
                 red: false,
             });
-        entry.count += counts.get(&pair).copied().unwrap_or(0);
-        entry.solid = solid_pair || entry.solid;
-        entry.red =
-            ka == a && kb == b && solid_pair && cycle_of(a).is_some() && cycle_of(a) == cycle_of(b);
+        entry.count += direct.unwrap_or(0);
+        entry.solid = direct.is_some() || entry.solid;
+        entry.red = ka == a
+            && kb == b
+            && direct.is_some()
+            && cycle_of(a).is_some()
+            && cycle_of(a) == cycle_of(b);
     }
     for ((a, b), entry) in merged {
         let label = if entry.count >= 2 {

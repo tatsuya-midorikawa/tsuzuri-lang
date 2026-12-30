@@ -502,10 +502,10 @@ impl FunctionEmitter<'_, '_> {
             .is_some_and(|spec| spec.plus || spec.precision.is_some() || spec.kind.is_some());
         let mut piece = if !formatted && *inner == text {
             let ty = self.ty(&text);
-            let (value, data, length) = if hole.operand.ty.is_descriptor_ref() {
+            let (data, length) = if hole.operand.ty.is_descriptor_ref() {
                 let length = self.value(format!("extractvalue {ty} {operand}, 1"));
                 let data = self.string_data(&text, &operand, &length);
-                (operand, data, length)
+                (data, length)
             } else {
                 let value = self.value(format!("load {ty}, ptr {operand}"));
                 let length = self.value(format!("extractvalue {ty} {value}, 1"));
@@ -514,9 +514,8 @@ impl FunctionEmitter<'_, '_> {
                 } else {
                     self.value(format!("extractvalue {ty} {value}, 0"))
                 };
-                (value, data, length)
+                (data, length)
             };
-            let _ = value;
             Piece {
                 data,
                 length,

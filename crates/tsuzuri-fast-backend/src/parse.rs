@@ -703,14 +703,13 @@ impl<'a> Parser<'a, '_> {
             } else if self.lex.peek_word() == "addrspace" {
                 bail!("an alloca in an address space");
             } else {
-                let (count_ty, op) = self.typed_operand()?;
+                let (_, op) = self.typed_operand()?;
                 let Op::Const(id) = op else {
                     bail!("an alloca with a variable count");
                 };
                 let super::func::Const::Int(value) = self.func.consts[id as usize] else {
                     bail!("an alloca with a count that is not an integer");
                 };
-                let _ = count_ty;
                 count =
                     u64::try_from(value).map_err(|_| Failure::new("a negative alloca count"))?;
             }

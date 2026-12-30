@@ -188,7 +188,7 @@ fn enforces_non_copy_send_sync_and_capture_rules() {
         DiagnosticKind::CaptureExclusiveInReusableFunction,
     );
 
-    // `Send` and `Sync`: moving into `tzroutine` and `Owned.function`, and sharing via `Arc`, all succeed!
+    // `Send` and `Sync`: moving into `tzroutine` and `Owned.function`, and sharing via `Arc`, all succeed.
     let src = "\
 def tick :: i64 -> i64 -> i64 = \\tok x -> tok + x
 
@@ -350,7 +350,7 @@ export def exercise_phase2 :: i64 -> i64 = \\tok ->
     assert!(full_ir.contains("c\"v32@?0@8Q16^B24\\00\""), "{full_ir}");
     assert!(full_ir.contains("c\"q16@?0@?8\\00\""), "{full_ir}");
     assert!(full_ir.contains("c\"v24@0:8@?16\\00\""), "{full_ir}");
-    // Only `host_get_plus0_block` calls `@objc_retainBlock`, NOT `@returns_retained` `host_new_plus1_block`!
+    // Only `host_get_plus0_block` calls `@objc_retainBlock`, NOT `@returns_retained` `host_new_plus1_block`.
     assert_eq!(
         full_ir.matches("call ptr @objc_retainBlock(").count(),
         1,
@@ -379,7 +379,7 @@ def main :: unit -> i32 = \\() ->
 ";
     let module = accepts(src);
     let ir = apple(&module, llvm::Entry::Console);
-    // Console entry with `ObjC.block` alone still emits `@tz.main.done` W12 guard!
+    // Console entry with `ObjC.block` alone still emits `@tz.main.done` W12 guard.
     assert!(ir.contains("@tz.main.done = internal global i32 0"), "{ir}");
 
     let wasm_err = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap_err();

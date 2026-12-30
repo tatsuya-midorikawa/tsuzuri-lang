@@ -605,7 +605,7 @@ fn runner_caches_runtime_whole_binary_and_split_units_while_rerunning_tests() {
         "expected split unit compiles on cold run: {cold_calls:?}"
     );
 
-    // Warm run with modified runtime data file: 0 compile/link calls, yet test body executes freshly!
+    // Warm run with modified runtime data file: 0 compile/link calls, yet test body executes freshly.
     fs::remove_file(&marker).unwrap();
     let second = run_cli(&[]);
     assert!(

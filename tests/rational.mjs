@@ -318,7 +318,7 @@ try {
   ];
 
   const unreduced128Chains = [
-    // d1 = 6*(2^61 - 1) (64 bits, even), d2 = 2^63 - 2 (63 bits, even) -> bl = 64+63 = 127 -> unreduced d > 2^126!
+    // d1 = 6*(2^61 - 1) (64 bits, even), d2 = 2^63 - 2 (63 bits, even) -> bl = 64+63 = 127 -> unreduced d > 2^126.
     [[1n, 6n * ((1n << 61n) - 1n)], [1n, (1n << 63n) - 2n], [1n, 3n], 0],
     [[1n, 6n * ((1n << 61n) - 1n)], [1n, (1n << 63n) - 2n], [2n, 1n], 0],
     [[(1n << 62n) - 1n, 1n << 63n], [2n, 3n], [3n, 2n], 2],

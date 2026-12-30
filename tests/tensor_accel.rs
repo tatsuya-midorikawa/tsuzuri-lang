@@ -95,7 +95,7 @@ fn main _ =
 
     // 2. Transposed A^T and B^T strided views above both Matrix (1M / (k*n)) and Linalg (4M / (k*n))
     // parallel chunk thresholds (`m = 260, k = 192, n = 192` -> Matrix chunk = 28 rows [10 chunks],
-    // Linalg chunk = 113 rows [3 chunks]), exercising multi-worker parallel GEMM execution!
+    // Linalg chunk = 113 rows [3 chunks]), exercising multi-worker parallel GEMM execution.
     let m_par = 260
     let k_par = 192
     let n_par = 192

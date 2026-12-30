@@ -572,7 +572,6 @@ impl<'w, 'a> Lower<'w, 'a> {
                 match self.select(
                     super::super::types::I1,
                     condition,
-                    ty,
                     Val::Atoms(old_atoms.clone()),
                     Val::Atoms(operand),
                 )? {

@@ -205,7 +205,7 @@ impl<'w, 'a> Lower<'w, 'a> {
                 let atoms = self.lanes(args[0].ty, &[x, y], |lower, ty, parts| {
                     let (x, y) = (Val::Atoms(parts[0].clone()), Val::Atoms(parts[1].clone()));
                     let better = lower.icmp(pred, ty, x.clone(), y.clone())?;
-                    let picked = lower.select(super::super::types::I1, better, ty, x, y)?;
+                    let picked = lower.select(super::super::types::I1, better, x, y)?;
                     lower.atoms(&picked)
                 })?;
                 return Ok(Val::Atoms(atoms));
@@ -253,7 +253,6 @@ impl<'w, 'a> Lower<'w, 'a> {
                             let picked = self.select(
                                 super::super::types::I1,
                                 better,
-                                elem,
                                 Val::Atoms(folded),
                                 Val::Atoms(next),
                             )?;
@@ -1247,7 +1246,6 @@ impl<'w, 'a> Lower<'w, 'a> {
         a: &[Atom],
         b: &[Atom],
     ) -> Res<(Vec<Atom>, Atom)> {
-        let wide_ty = Ty::Int(if bits > 32 { 64 } else { 32 });
         let extend = |lower: &mut Self, atoms: &[Atom]| -> Res<Vec<Atom>> {
             let mut value = atoms.to_vec();
             if bits <= 32 {
@@ -1275,7 +1273,6 @@ impl<'w, 'a> Lower<'w, 'a> {
             };
             Ok(vec![low, high])
         };
-        let _ = wide_ty;
         let (x, y) = (extend(self, a)?, extend(self, b)?);
         let product = self.call_library(
             "__multi3",

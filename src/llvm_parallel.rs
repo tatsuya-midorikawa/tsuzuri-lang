@@ -508,6 +508,53 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
+    /// The chunked part of a parallel reduction: allocates one partial result per chunk, launches
+    /// `kernel` over the chunks, folds the partial results with the callback starting from
+    /// `identity`, drops the array of partial results, and returns the folded value.
+    fn parallel_reduce_partials(
+        &mut self,
+        kernel: Kernel<'_>,
+        length: &str,
+        chunks: &str,
+        input: &str,
+        identity: &str,
+        callback: &str,
+    ) -> String {
+        let element = kernel.element;
+        let callback_type = kernel.callback;
+        let direct = kernel.direct;
+        let elem_ty = self.ty(element);
+        let (partials, output) = self.allocate_array(element, chunks);
+        self.parallel_launch(
+            kernel,
+            Data {
+                length,
+                chunks,
+                input,
+                output: &output,
+                identity,
+                callback,
+            },
+        );
+        let folded = self.parallel_fold_loop(chunks, &elem_ty, identity, |emitter, chunk, acc| {
+            let pointer = emitter.value(format!(
+                "getelementptr inbounds {elem_ty}, ptr {output}, i64 {chunk}"
+            ));
+            let partial = emitter.value(format!("load {elem_ty}, ptr {pointer}"));
+            emitter.parallel_apply(
+                callback,
+                callback_type,
+                direct,
+                &[
+                    (element.clone(), acc.to_owned()),
+                    (element.clone(), partial),
+                ],
+            )
+        });
+        self.drop_value(&Type::Array(Box::new(element.clone())), &partials);
+        folded
+    }
+
     fn parallel_fold_loop(
         &mut self,
         length: &str,
@@ -813,8 +860,7 @@ impl FunctionEmitter<'_, '_> {
                     self.jump(&done);
                     self.begin(&work);
                     let chunks = self.parallel_count(&length);
-                    let (partials, output) = self.allocate_array(&element, &chunks);
-                    self.parallel_launch(
+                    let work_res = self.parallel_reduce_partials(
                         Kernel {
                             operation,
                             input: &input_type,
@@ -822,36 +868,12 @@ impl FunctionEmitter<'_, '_> {
                             callback: callback_type,
                             direct: direct.as_ref(),
                         },
-                        Data {
-                            length: &length,
-                            chunks: &chunks,
-                            input: &input,
-                            output: &output,
-                            identity: &values[0],
-                            callback,
-                        },
-                    );
-                    let work_res = self.parallel_fold_loop(
+                        &length,
                         &chunks,
-                        &elem_ty,
+                        &input,
                         &values[0],
-                        |emitter, chunk, acc| {
-                            let pointer = emitter.value(format!(
-                                "getelementptr inbounds {elem_ty}, ptr {output}, i64 {chunk}"
-                            ));
-                            let partial = emitter.value(format!("load {elem_ty}, ptr {pointer}"));
-                            emitter.parallel_apply(
-                                callback,
-                                callback_type,
-                                direct.as_ref(),
-                                &[
-                                    (element.clone(), acc.to_owned()),
-                                    (element.clone(), partial),
-                                ],
-                            )
-                        },
+                        callback,
                     );
-                    self.drop_value(&Type::Array(Box::new(element.clone())), &partials);
                     let work_end = self.block.clone();
                     self.jump(&done);
                     self.begin(&done);
@@ -867,8 +889,7 @@ impl FunctionEmitter<'_, '_> {
                     let done = self.label();
                     self.branch(&empty, &done, &work);
                     self.begin(&work);
-                    let (partials, output) = self.allocate_array(&element, &chunks);
-                    self.parallel_launch(
+                    let work_res = self.parallel_reduce_partials(
                         Kernel {
                             operation,
                             input: &input_type,
@@ -876,36 +897,12 @@ impl FunctionEmitter<'_, '_> {
                             callback: callback_type,
                             direct: direct.as_ref(),
                         },
-                        Data {
-                            length: &length,
-                            chunks: &chunks,
-                            input: &input,
-                            output: &output,
-                            identity: &values[0],
-                            callback,
-                        },
-                    );
-                    let work_res = self.parallel_fold_loop(
+                        &length,
                         &chunks,
-                        &elem_ty,
+                        &input,
                         &values[0],
-                        |emitter, chunk, acc| {
-                            let pointer = emitter.value(format!(
-                                "getelementptr inbounds {elem_ty}, ptr {output}, i64 {chunk}"
-                            ));
-                            let partial = emitter.value(format!("load {elem_ty}, ptr {pointer}"));
-                            emitter.parallel_apply(
-                                callback,
-                                callback_type,
-                                direct.as_ref(),
-                                &[
-                                    (element.clone(), acc.to_owned()),
-                                    (element.clone(), partial),
-                                ],
-                            )
-                        },
+                        callback,
                     );
-                    self.drop_value(&Type::Array(Box::new(element.clone())), &partials);
                     let work_end = self.block.clone();
                     self.jump(&done);
                     self.begin(&done);

@@ -271,12 +271,13 @@ export function createContext({ root: base, compiler }) {
     let explain;
     let catalog;
     let std;
+    const explainCatalog = () => (explain ??= run(['explain', '--catalog', '--json']));
     return {
         root: base,
-        hasExplain() { return (explain ??= run(['explain', '--catalog', '--json']).status === 0); },
+        hasExplain() { return explainCatalog().status === 0; },
         catalog() {
             if (!catalog) {
-                const result = run(['explain', '--catalog', '--json']);
+                const result = explainCatalog();
                 if (result.status !== 0) throw new Error(`explain --catalog --json failed: ${result.stderr}`);
                 catalog = result.stdout.split('\n').filter(Boolean);
             }

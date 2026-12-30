@@ -55,11 +55,12 @@ function verify(compiler, app, modules, edited, label) {
 
 // The same check for a wasm32 module: the host of tests/io.mjs, reading one line and then the end of the input.
 function verifyWasm(file, modules, edited, label) {
+  const module = new WebAssembly.Module(readFileSync(file));
   for (const line of ["", "12345", "綴り😀"]) {
     let instance;
     let reads = 0;
     let output = "";
-    instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(file)), { tsuzuri_io: {
+    instance = new WebAssembly.Instance(module, { tsuzuri_io: {
       read_line(out) {
         const bytes = reads++ === 0 ? Buffer.from(line) : null;
         const length = bytes?.length ?? 0;
@@ -132,17 +133,17 @@ function run({ compiler, out, sizes, samples, scenarios, target }) {
         if (target === "wasm32") verifyWasm(apps[backend], modules, edited, label);
         else verify(compiler, apps[backend], modules, edited, label);
       }
-      const median = (backend, pick) => summarize(rows[backend].map(pick)).median;
+      const medianOf = (backend, pick) => summarize(rows[backend].map(pick)).median;
       const summary = { modules, scenario };
       for (const backend of BACKENDS) {
         summary[backend] = {
           wall_ms: summarize(rows[backend].map((row) => row.wall_ms)),
           cpu_ms: summarize(rows[backend].map((row) => row.cpu_ms)),
-          total_ms: median(backend, (row) => row.phases.total),
-          tools_ms: median(backend, (row) => row.phases.tools),
-          translator_ms: median(backend, (row) => row.phases.translator),
-          frontend_ms: median(backend, (row) => row.phases.frontend),
-          peak_rss_mb: median(backend, (row) => row.peak_rss_bytes) / 1048576,
+          total_ms: medianOf(backend, (row) => row.phases.total),
+          tools_ms: medianOf(backend, (row) => row.phases.tools),
+          translator_ms: medianOf(backend, (row) => row.phases.translator),
+          frontend_ms: medianOf(backend, (row) => row.phases.frontend),
+          peak_rss_mb: medianOf(backend, (row) => row.peak_rss_bytes) / 1048576,
           app_kb: rows[backend][0].app_bytes / 1024,
         };
       }

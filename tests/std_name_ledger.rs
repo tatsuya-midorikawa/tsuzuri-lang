@@ -1103,13 +1103,6 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/polymorph/classes.rs",
-        function: "assign_op_rhs_hint",
-        kinds: "K5",
-        names: &["BigInt.BigInt"],
-        class: Class::Kept(DIAGNOSTIC),
-    },
-    Entry {
-        file: "src/polymorph/classes.rs",
         function: "collect",
         kinds: "K6",
         names: &["None", "Some"],
@@ -1124,7 +1117,7 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/polymorph/classes.rs",
-        function: "operator_literal_hint",
+        function: "literal_accepts",
         kinds: "K5",
         names: &["BigInt.BigInt"],
         class: Class::Kept(DIAGNOSTIC),

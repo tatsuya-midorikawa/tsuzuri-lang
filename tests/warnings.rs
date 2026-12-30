@@ -818,7 +818,7 @@ a + b + c + d + e + f + g
 
     // Note: in `app`, `Maybe.tz` defines a local `Maybe` module, so unqualified `Maybe.get` resolves
     // to `Maybe.tz`'s `get :: i64 -> i64`! Let's test unqualified std `Maybe.get` in a separate module
-    // `UseStd.tz` without local shadowing, while `Main.tz` verifies user `Maybe.get 9` is NOT flagged!
+    // `UseStd.tz` without local shadowing, while `Main.tz` verifies user `Maybe.get 9` is NOT flagged.
     let use_std = "\
 record Item { id: i64 } deriving (Encode, Decode)
 

@@ -1181,7 +1181,7 @@ def main :: Array<string> -> i32 = \args ->
     match ka_bad0 with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
     match ka_badn with | Result.Error e -> assert (is_invalid e && e.code == 0i32) | Result.Ok _ -> assert false
 
-    // Seed 2 bytes into server's kernel recv buffer; pre-cancelled Context must NOT consume them!
+    // Seed 2 bytes into server's kernel recv buffer; pre-cancelled Context must NOT consume them.
     assert (Result.is_ok (ref (Net.write_ctx client [55ubyte, 66ubyte] active)))
     let _ = Time.msleep 10
     let canceled = Context.with_cancel root
@@ -1190,7 +1190,7 @@ def main :: Array<string> -> i32 = \args ->
     match Net.read_into_ctx server (ref mut rbuf[0..]) canceled with
     | Result.Error e -> assert (is_interrupted e && e.code == 0i32)
     | Result.Ok _ -> assert false
-    // Now active read_ctx reads both seeded bytes intact!
+    // Now active read_ctx reads both seeded bytes intact.
     let mut seeded = [0ubyte, 0ubyte]
     let mut seeded_got = 0
     while seeded_got < 2 do
@@ -1234,7 +1234,7 @@ def main :: Array<string> -> i32 = \args ->
     Context.cancel c_cancel
     assert (Maybe.get (Channel.recv done))
 
-    // Listener still accepts after cancellation!
+    // Listener still accepts after cancellation.
     let c3 = Result.get (Net.connect_ctx (Net.local_addr listener) active)
     let s3 = Result.get (Net.accept_ctx listener active)
     let _ = Net.close c3

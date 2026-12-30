@@ -5,7 +5,7 @@ import { arch, platform, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { captureRun, inProcessRecords, makeRecord, writeRecords } from "./metrics.mjs";
+import { captureRun, inProcessRecords, makeRecord, median, writeRecords } from "./metrics.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -32,7 +32,6 @@ const run = (program, args) => execFileSync(program, args, {
   cwd: root, encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"],
 });
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-benchmark-"));
-const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const hex = (value) => BigInt.asUintN(64, value).toString(16).padStart(16, "0");
 
 try {

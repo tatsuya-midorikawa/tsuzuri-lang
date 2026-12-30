@@ -1474,7 +1474,7 @@ test "Os.decode and Os.split_names eliminate intermediate allocations and preser
     Test.is_true (match split_err with | Result.Error e -> (match e.kind with | Os.InvalidEncoding -> true | _ -> false) | _ -> false)
 
 test "Cbor.decode text strings allocate once on valid UTF-8 and zero on invalid UTF-8 with exact start offset" =
-    // Top-level invalid 4-byte text (0x64 "a" + surrogate) at offset 0 allocates 0!
+    // Top-level invalid 4-byte text (0x64 "a" + surrogate) at offset 0 allocates 0.
     let top_bad: [ubyte] = [0x64, 0x61, 0xED, 0xA0, 0x80]
     let s_top = Alloc.snapshot ()
     let top_res = Cbor.decode (ref top_bad)
@@ -1483,7 +1483,7 @@ test "Cbor.decode text strings allocate once on valid UTF-8 and zero on invalid 
     Test.is_true (match top_res with | Result.Error e -> e.offset == 0 && (match e.kind with | Json.InvalidUtf8 -> true | _ -> false) | _ -> false)
 
     // Array of 2 elements: empty text (0x60) at offset 1, invalid 3-byte surrogate (0x63 ED A0 80) at offset 2.
-    // Allocates only the outer array Vec + boxed Json.Text "" (2), and 0 for the invalid text string!
+    // Allocates only the outer array Vec + boxed Json.Text "" (2), and 0 for the invalid text string.
     let bad_cbor: [ubyte] = [0x82, 0x60, 0x63, 0xED, 0xA0, 0x80]
     let s0 = Alloc.snapshot ()
     let bad_res = Cbor.decode (ref bad_cbor)
@@ -1604,7 +1604,7 @@ fn utf8_error_offset_zero_copy_borrow_lossy_and_streaming() {
         rejects(bad, code);
     }
 
-    // Zero-alloc / no-copy / no-trap / terminates / pure contracts hold on all non-allocating APIs!
+    // Zero-alloc / no-copy / no-trap / terminates / pure contracts hold on all non-allocating APIs.
     accepts(
         r#"
 @no_alloc @no_copy @no_trap @terminates
@@ -1634,7 +1634,7 @@ fn const_fn_lossy bytes =
 
 const CONST_FN_RES: (i64 * utf8string * string) = const_fn_lossy [0xE0ubyte, 0x80ubyte, 0x7Aubyte]
 
-// Helper returning zero-copy Result<ref utf8string, Error> of a subslice across stack frames!
+// Helper returning zero-copy Result<ref utf8string, Error> of a subslice across stack frames.
 def validate_subslice :: own i64 -> own i64 -> ref [ubyte] -> Result<ref utf8string, Utf8String.Error>
 fn validate_subslice first last packet =
     Utf8String.validate (ref packet[first ..< last])
@@ -2620,7 +2620,7 @@ fn utf16_compare_kernel text seed =
     (code * 1000000 + len_sum, used.allocs, used.bytes)
 
 test "1. zero-copy String.split for-loop matches stdlib across empty, SIMD, break/continue, and UTF-16 fallback" =
-    // Exact format_join pattern with >15B 20-digit integers: 0 allocations during split + SWAR parse!
+    // Exact format_join pattern with >15B 20-digit integers: 0 allocations during split + SWAR parse.
     let parts = new [string](64, \i -> str (10000000000000000000i64u + (i as i64u) * 1234567890123i64u))
     let sep = ","
     let csv = String.join (ref sep) (ref parts)
@@ -3419,7 +3419,7 @@ test "1. deferred split loop with .length before, inside, after, break, and non-
     let text = make_delim 200 (ref " ")
     let sep = " "
 
-    // Pattern A (apps/tokenize): .length read BEFORE ForEach -> 0 allocations!
+    // Pattern A (apps/tokenize): .length read BEFORE ForEach -> 0 allocations.
     let s0 = Alloc.snapshot ()
     let tokens = String.split (ref sep) (ref text)
     let mut sum_a = tokens.length * 10000
@@ -3429,7 +3429,7 @@ test "1. deferred split loop with .length before, inside, after, break, and non-
     Test.equal (ref 0i64) (ref used_a.allocs)
     Test.equal (ref 0i64) (ref used_a.frees)
 
-    // Pattern B (apps/csv_aggregate): Vec.of_array between split and ForEach + .length AFTER -> 0 split allocs!
+    // Pattern B (apps/csv_aggregate): Vec.of_array between split and ForEach + .length AFTER -> 0 split allocs.
     let csv = make_csv 64
     let nl = "\n"
     let comma = ","
@@ -3448,10 +3448,10 @@ test "1. deferred split loop with .length before, inside, after, break, and non-
     let used_b = Alloc.since s1
     Test.equal (ref 64i64) (ref line_count)
     Test.equal (ref 14304i64u) (ref total_amt)
-    // Only `buckets` allocation (at most 1 alloc, 0 from `lines` or inner `fields`)!
+    // Only `buckets` allocation (at most 1 alloc, 0 from `lines` or inner `fields`).
     Test.is_true (used_b.allocs <= 1)
 
-    // Pattern C: .length after a ForEach that breaks early must still return full length!
+    // Pattern C: .length after a ForEach that breaks early must still return full length.
     let s2 = Alloc.snapshot ()
     let brk_parts = String.split (ref sep) (ref text)
     let mut seen = 0i64
@@ -3496,7 +3496,7 @@ test "1. deferred split loop with .length before, inside, after, break, and non-
 
 test "2. stack split views across 1/15/16/17/64/65 boundaries and UTF-16 fallback" =
     let comma = ","
-    // 1, 2, 15, 16 parts: 0 heap allocations!
+    // 1, 2, 15, 16 parts: 0 heap allocations.
     for n in [1i64, 2i64, 15i64, 16i64] do
         let text = make_delim n (ref comma)
         let before = Alloc.snapshot ()
@@ -3510,7 +3510,7 @@ test "2. stack split views across 1/15/16/17/64/65 boundaries and UTF-16 fallbac
         Test.is_true (len_ok && first_ok && last_ok && loop_sum > 0)
         Test.equal (ref 0i64) (ref used.allocs)
 
-    // 17, 64, 65 parts: spills view array once (1 alloc, 0 reallocs, live == 0 after scope)!
+    // 17, 64, 65 parts: spills view array once (1 alloc, 0 reallocs, live == 0 after scope).
     for n in [17i64, 64i64, 65i64] do
         let text = make_delim n (ref comma)
         let expected_last = "t" + str (n - 1)

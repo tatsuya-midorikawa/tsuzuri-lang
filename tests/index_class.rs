@@ -810,7 +810,7 @@ def main :: unit -> i32 = \\() ->
         "x.n, 0",
     );
 
-    // Key tuple moving `x` while RHS reads `x.n` is now accepted because RHS runs first!
+    // Key tuple moving `x` while RHS reads `x.n` is now accepted because RHS runs first.
     emits(
         "record Pair { n: i64, tag: string }\n\
          record IBox { v: i64 }\n\
@@ -1593,7 +1593,7 @@ def main :: unit -> i32 = \\() ->
     assert_eq!(f64_rem_elem.kind, Some("no_instance"));
     assert!(f64_rem_elem.message.contains("Rem<f64>"));
 
-    // 8. Overlapping window (`a[1..] += ref a[..^1]` on both `Tensor` and `Tensor.Mut`), plus `$k` and `$e` guards!
+    // 8. Overlapping window (`a[1..] += ref a[..^1]` on both `Tensor` and `Tensor.Mut`), plus `$k` and `$e` guards.
     for overlap_src in [
         "def main :: unit -> i32 = \\() ->\n    let mut a = Tensor.init [5] (\\i -> i * 10)\n    a[1..] += ref a[..^1]\n    0i32\n",
         "def main :: unit -> i32 = \\() ->\n    let mut raw = [0, 10, 20, 30, 40]\n    let mut m = Tensor.borrow_mut [5] (ref mut raw)\n    m[1..] += ref m[..^1]\n    0i32\n",

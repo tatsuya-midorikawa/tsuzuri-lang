@@ -193,9 +193,8 @@ export function generateDijkstraCorpus(size = DEFAULT_DIJKSTRA_CORPUS_BYTES, see
   if (padLen >= 0) {
     out.write(baseLine + "5".repeat(padLen) + "\n", pos, "ascii");
   } else {
-    // Fallback if remaining room is shorter than baseLine: pad previous newline with spaces?
-    // Wait: `pos + 96 <= size` stopped when `96 > size - pos >= 96 - maxLineLen (~48) = 48`,
-    // and `baseLine` is at most 43 chars, so `padLen >= 4` ALWAYS holds!
+    // Unreachable: the loop above stops with `96 > size - pos >= 96 - maxLineLen (~48) = 48`,
+    // and `baseLine` is at most 43 chars, so `padLen >= 4`.
     throw new Error(`unexpected padLen=${padLen}`);
   }
   return out;
@@ -408,7 +407,7 @@ export function computeExpectedDijkstraMetrics(csvBuf) {
     for (let q = 0; q < BIDIR_QUERIES; q++) {
       const sIdx = (q * 613 + 7) % V;
       const tIdx = (q * 1493 + 311) % V;
-      // Oracle cross-checks exact P2P distance via ground-truth SSSP!
+      // Oracle cross-checks exact P2P distance via ground-truth SSSP.
       const res = oracleSssp(g, g.idx2id[sIdx], g.idx2id[tIdx]);
       if (res.dist >= 0) bidirReachable++;
       bidirH = fnv1aStep(bidirH, res.dist >= 0 ? (res.dist >>> 0) : 0xffffffff);

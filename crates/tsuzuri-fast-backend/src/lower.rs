@@ -553,9 +553,8 @@ impl<'w, 'a> Lower<'w, 'a> {
         };
         let shape = self.types.shape(ty).cloned().expect("a compound type");
         match (constant, shape) {
-            (Const::Zero, shape) => {
+            (Const::Zero, _) => {
                 let leaf_types = abi::leaf_types(self.types, self.target, ty)?;
-                let _ = shape;
                 for kind in leaf_types {
                     out.push(self.zero(kind));
                 }
@@ -1101,7 +1100,7 @@ impl<'w, 'a> Lower<'w, 'a> {
             } => {
                 let aggregate = self.val(agg, ty)?;
                 let element = self.val(val, val_ty)?;
-                let value = self.insert_value(ty, aggregate, val_ty, element, start, len)?;
+                let value = self.insert_value(ty, aggregate, element, start, len)?;
                 self.vals[dst as usize] = Some(value);
             }
             Inst::ExtractElement {
@@ -1140,7 +1139,7 @@ impl<'w, 'a> Lower<'w, 'a> {
                 len,
             } => {
                 let (x, y) = (self.val(a, ty)?, self.val(b, ty)?);
-                let value = self.shuffle(ty, x, y, start, len)?;
+                let value = self.shuffle(x, y, start, len)?;
                 self.vals[dst as usize] = Some(value);
             }
             Inst::AtomicRmw {

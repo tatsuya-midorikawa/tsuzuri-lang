@@ -195,9 +195,8 @@ impl<'a> TypeTable<'a> {
             return Some((total, max_align));
         }
         if let Some(inner) = ty.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
-            if let Some(rest) = inner.trim().strip_prefix("vscale x ") {
+            if inner.trim().starts_with("vscale x ") {
                 // Scalable vectors have target-dependent runtime width -> conservative fallback.
-                let _ = rest;
                 return None;
             }
             let (count_str, elem_ty) = inner.split_once(" x ")?;
@@ -813,15 +812,7 @@ fn ssa_result_spill_bytes<'a>(rhs: &'a str, types: &mut TypeTable<'a>) -> Option
     let opcode = &rhs[..opcode_end];
     let mut rest = rhs[opcode_end..].trim_start();
     match opcode {
-        "getelementptr" => {
-            if let Some(inb) = rest.strip_prefix("inbounds")
-                && inb.starts_with(char::is_whitespace)
-            {
-                rest = inb.trim_start();
-            }
-            let _ = rest;
-            Some(8)
-        }
+        "getelementptr" => Some(8),
         "icmp" | "fcmp" => Some(16),
         "load" => {
             if let Some(after) = rest.strip_prefix("atomic ") {

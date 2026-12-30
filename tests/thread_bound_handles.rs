@@ -417,7 +417,7 @@ pure def touch :: unit -> unit = \() -> rel_dc (get_dc ())
         );
     }
 
-    // 5. Specialized `std` higher-order spawn (`Parallel.fold` over a `Monoid` whose `combine` touches `Hdc`)!
+    // 5. Specialized `std` higher-order spawn (`Parallel.fold` over a `Monoid` whose `combine` touches `Hdc`).
     let parallel_fold_err = check_err(
         r#"
 extern type local Hdc
@@ -443,7 +443,7 @@ let _res = Parallel.fold (ref jobs)
         "{parallel_fold_err:?}"
     );
 
-    // 6. Dropping `Anchor<Guard>` (where `Guard` holds `Hdc`) outside a pinned block in a `tzroutine`!
+    // 6. Dropping `Anchor<Guard>` (where `Guard` holds `Hdc`) outside a pinned block in a `tzroutine`.
     let anchor_drop_err = check_err(
         r#"
 extern type local Hdc
@@ -559,7 +559,7 @@ def cb_entry :: unit -> i64 = \() -> touch ()
 
 // Mutual recursion across a pinning boundary: `outer` pins the OS thread before calling `inner`,
 // and `inner` touches `Hdc` and recurses back to `outer`. `outer` itself is NOT `pinned`, so
-// `tzroutine { let _ = outer 2; () }` is sound!
+// `tzroutine { let _ = outer 2; () }` is sound.
 def rec outer :: i64 -> i64 = \n ->
     if n <= 0 then 0
     else Routine.with_locked_thread (\() -> inner (n - 1))
@@ -602,7 +602,7 @@ def main :: unit -> i32 = \() ->
     let ir = llvm::emit_target(&module, llvm::Entry::Console, false).expect("IR should emit");
     assert!(ir.contains("@tz.callback.Main.cb_entry"), "{ir}");
 
-    // Conversely, `tzroutine { let _ = inner 1; () }` in the same mutual recursion MUST be rejected!
+    // Conversely, `tzroutine { let _ = inner 1; () }` in the same mutual recursion MUST be rejected.
     let bad_inner = format!("{source}\n");
     let bad_source = bad_inner.replace("let _ = outer 2", "let _ = inner 2");
     let err = check_err(&bad_source);

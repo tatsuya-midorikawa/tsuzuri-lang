@@ -484,7 +484,7 @@ fn run_ternary_overflow log =
     // - otherwise:      TTri (left, mid, next, level) -> d = 2 deferred children
     // - level == 40 (spilled! d = 2 on spill cell): mid is itself a nested TTri
     //   (40000 -> left 40001, mid 40002, right 40003) that pushes ON TOP of dead_40
-    //   while dead_40 still holds left (10040)!
+    //   while dead_40 still holds left (10040).
     let mut tree = TLeaf (h (), 99999)
     for k in 0i64 ..< 50 do
         let level = 50 - k

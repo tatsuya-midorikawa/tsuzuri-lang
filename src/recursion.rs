@@ -150,20 +150,6 @@ pub(super) fn check_specialized_graph(
     check_graph(functions, graph, |id| requires_rec[id])
 }
 
-#[allow(dead_code)]
-pub(super) fn check_specialized(
-    functions: &[CheckedFunction],
-    requires_rec: &[bool],
-) -> Result<Vec<Vec<usize>>, Diagnostic> {
-    let count = functions.len();
-    let graph: Vec<_> = functions
-        .iter()
-        .map(|function| specialized_edges(function, count))
-        .collect();
-    check_specialized_graph(functions, &graph, requires_rec)?;
-    Ok(graph)
-}
-
 fn check_graph(
     functions: &[CheckedFunction],
     graph: &[Vec<usize>],

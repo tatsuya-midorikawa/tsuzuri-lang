@@ -260,7 +260,7 @@ fn main args =
             | Gpu.Vulkan -> 2
             | _ -> 0
         // Large 1024x1024x1024 matmul_relaxed (~2.15e9 ops -> 64.4 ms CPU estimate > 37 ms cold start)
-        // selects Vulkan automatically on unified-memory integrated GPUs!
+        // selects Vulkan automatically on unified-memory integrated GPUs.
         let n = 1024i64
         let l_a = Gpu.from_array (ref dev) (ref (Array.init (n * n) (\\i -> ((i % 7) as f32) * 0.25f32)))
         let l_b = Gpu.from_array (ref dev) (ref (Array.init (n * n) (\\i -> ((i % 5) as f32) * 0.5f32)))
@@ -359,7 +359,7 @@ def check_strict_f32_matmul :: ref Gpu.Device -> unit
 fn check_strict_f32_matmul dev =
     let cpu = Result.get (Gpu.request Gpu.CpuReference)
     // 1. NoContraction discriminator: -(1 + 2^-11) * 1 + (1 + 2^-12)^2
-    //    Exact FMA gives +2^-24 (~5.96e-8); strict round-then-add gives +0.0f32!
+    //    Exact FMA gives +2^-24 (~5.96e-8); strict round-then-add gives +0.0f32.
     let a0 = -2049.0f32 / 2048.0f32
     let a1 = 4097.0f32 / 4096.0f32
     let lhs = Gpu.from_array dev (ref [a0, a1])

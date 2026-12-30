@@ -111,7 +111,7 @@ pub(super) fn validate_functions(
                 proven_locals: &mut fn_entry_facts,
                 diagnostics,
             };
-            validator.validate_function(fn_id, function, inlined_const_bodies.get(&fn_id), meta);
+            validator.validate_function(function, inlined_const_bodies.get(&fn_id), meta);
         }
 
         if !fn_entry_facts.is_empty() {
@@ -140,8 +140,6 @@ enum CheckMode {
 struct TryMakeOrigin {
     arg_local: Option<usize>,
     spec: RefinedSpec,
-    #[allow(dead_code)]
-    is_newtype: bool,
 }
 
 /// Branchable and joinable flow-sensitive refinement state (facts + inferred shapes + origins).
@@ -260,7 +258,6 @@ impl<'a> FnValidator<'a> {
 
     fn validate_function(
         &mut self,
-        fn_id: usize,
         function: &CheckedFunction,
         pre_fold_const_body: Option<&TypedExpr>,
         meta: Option<&FunctionRefinements>,
@@ -340,7 +337,6 @@ impl<'a> FnValidator<'a> {
 
         // For `const` declarations, validate the pre-overwrite inlined body (so `Port.make 0` is
         // still an explicit call) AND fall back to the folded body when checking return refinement.
-        let _ = fn_id;
         let ret_shape = self.current_return_shape.clone();
         let has_returns = !self.current_returns.is_empty();
         if let Some(pre_body) = pre_fold_const_body {
@@ -486,7 +482,6 @@ impl<'a> FnValidator<'a> {
                             None
                         },
                         spec: oa.spec.clone(),
-                        is_newtype: oa.is_newtype && ob.is_newtype,
                     },
                 );
             }
@@ -1839,7 +1834,7 @@ impl<'a> FnValidator<'a> {
             return;
         }
 
-        // 3. Indirect / higher-order call: retain and enforce callee `Func` parameter shapes!
+        // 3. Indirect / higher-order call: retain and enforce callee `Func` parameter shapes.
         if eval_last_arg_first {
             // Pipeline `lhs |> callee`: `lhs` evaluates before `callee`, but we need `callee`'s
             // shape to check `lhs` against it. Read callee shape before/after checking `lhs`.
@@ -2299,24 +2294,18 @@ impl<'a> FnValidator<'a> {
             if let Some((callee_id, type_args)) = callee_target {
                 let callee_consts = self.callee_const_param_values(callee_id, type_args);
                 // Record `try_make` origin for subsequent `match` `Some` narrowing.
-                if let Some(spec) = self.names.alias_try_make_specs.get(&callee_id) {
+                if let Some(spec) = self
+                    .names
+                    .alias_try_make_specs
+                    .get(&callee_id)
+                    .or_else(|| self.names.newtype_try_make_specs.get(&callee_id))
+                {
                     let arg_local = args.first().and_then(extract_place_local);
                     state.try_make_bindings.insert(
                         local_id,
                         TryMakeOrigin {
                             arg_local,
                             spec: substitute_spec_const_params(spec, &callee_consts),
-                            is_newtype: false,
-                        },
-                    );
-                } else if let Some(spec) = self.names.newtype_try_make_specs.get(&callee_id) {
-                    let arg_local = args.first().and_then(extract_place_local);
-                    state.try_make_bindings.insert(
-                        local_id,
-                        TryMakeOrigin {
-                            arg_local,
-                            spec: substitute_spec_const_params(spec, &callee_consts),
-                            is_newtype: true,
                         },
                     );
                 }
@@ -2737,18 +2726,15 @@ impl<'a> FnValidator<'a> {
                 _ => return None,
             };
             let const_vals = self.callee_const_param_values(cid, ta);
-            if let Some(spec) = self.names.alias_try_make_specs.get(&cid) {
+            if let Some(spec) = self
+                .names
+                .alias_try_make_specs
+                .get(&cid)
+                .or_else(|| self.names.newtype_try_make_specs.get(&cid))
+            {
                 return Some(TryMakeOrigin {
                     arg_local: args.first().and_then(extract_place_local),
                     spec: substitute_spec_const_params(spec, &const_vals),
-                    is_newtype: false,
-                });
-            }
-            if let Some(spec) = self.names.newtype_try_make_specs.get(&cid) {
-                return Some(TryMakeOrigin {
-                    arg_local: args.first().and_then(extract_place_local),
-                    spec: substitute_spec_const_params(spec, &const_vals),
-                    is_newtype: true,
                 });
             }
         }
@@ -2917,7 +2903,7 @@ impl<'a> FnValidator<'a> {
                     (None, Some(b)) => Some(b),
                     (None, None) => None,
                 };
-                // Negation of `A && B` is `!A || !B`: sound only when BOTH `!A` and `!B` are known!
+                // Negation of `A && B` is `!A || !B`: sound only when BOTH `!A` and `!B` are known.
                 let when_false = match (lf, rf) {
                     (Some(a), Some(b)) => Some(RefPred::or_all(vec![a, b])),
                     _ => None,
@@ -2927,12 +2913,12 @@ impl<'a> FnValidator<'a> {
             TypedExprKind::Binary(BinaryOp::Or, l, r) => {
                 let (lt, lf) = self.typed_cond_to_preds(l, env);
                 let (rt, rf) = self.typed_cond_to_preds(r, env);
-                // `A || B` is sound on the true branch only when BOTH `A` and `B` are known!
+                // `A || B` is sound on the true branch only when BOTH `A` and `B` are known.
                 let when_true = match (lt, rt) {
                     (Some(a), Some(b)) => Some(RefPred::or_all(vec![a, b])),
                     _ => None,
                 };
-                // Negation of `A || B` is `!A && !B`: dropping an unknown conjunct is sound!
+                // Negation of `A || B` is `!A && !B`: dropping an unknown conjunct is sound.
                 let when_false = match (lf, rf) {
                     (Some(a), Some(b)) => Some(RefPred::and_all(vec![a, b])),
                     (Some(a), None) => Some(a),

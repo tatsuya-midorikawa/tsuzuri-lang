@@ -932,7 +932,7 @@ impl<'a> Checker<'a> {
             let target = &self.module.functions[id];
             let needed = target.parameters.len().saturating_sub(captures.len());
             if arguments.len() < needed {
-                // Partial application produces a function value!
+                // Partial application produces a function value.
                 for arg in arguments {
                     self.visit(arg);
                 }

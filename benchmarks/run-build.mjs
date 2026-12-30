@@ -253,7 +253,7 @@ function startServer(compiler, project, env) {
   closeSync(descriptor);
   const ask = (operation) => spawnSync(compiler, ["serve", operation, project], { cwd: project, env: serverEnv, encoding: "utf8" });
   for (const started = Date.now(); ask("--status").status !== 0; sleep(20)) {
-    assert.ok(Date.now() - started < 60_000, `the build server did not start:\n${readFileSync(log, "utf8")}`);
+    if (Date.now() - started >= 60_000) assert.fail(`the build server did not start:\n${readFileSync(log, "utf8")}`);
   }
   return {
     env: serverEnv, pid: child.pid, status: () => JSON.parse(ask("--status").stdout),

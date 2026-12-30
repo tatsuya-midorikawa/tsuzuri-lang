@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseTimeOutput, parseTimePasses } from "./metrics.mjs";
+import { median, parseTimeOutput, parseTimePasses } from "./metrics.mjs";
 
 // PB04: the thread count against the compiler before PB04, one round of every configuration after another, so that a load that
 // drifts during the run (a shared machine) touches them all alike. Prints the median (min-max) of the wall time of the process,
@@ -32,7 +32,6 @@ assert.ok(["darwin", "linux"].includes(platform()), "RSS measurement requires ma
 assert.ok(configurations.every((name) => name === "unset" || (name === "before" && options.before) || /^(?:[1-9]|[12]\d|3[0-2])$/.test(name)),
   "a configuration is 1..32, unset or before (with --before)");
 mkdirSync(options.out, { recursive: true });
-const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const range = (values, digits = 1) => `${median(values).toFixed(digits)} (${Math.min(...values).toFixed(digits)}-${Math.max(...values).toFixed(digits)})`;
 const samples = Object.fromEntries(configurations.map((name) => [name, { wall_ms: [], user_ms: [], sys_ms: [], cpu_ms: [], peak_rss_bytes: [], total_ms: [], phases: {} }]));
 for (let round = 0; round <= Number(runs); round++) {

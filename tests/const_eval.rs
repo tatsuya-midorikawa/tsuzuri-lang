@@ -320,7 +320,7 @@ fn read_class idx = (AsciiClasses[idx] as i64) + ResultVal
 read_class 65
 "#;
     let expected = 8 + 6 * 10 + 5 * 100 + 2 * 1000 + 8 * 10000;
-    // Also verify compile-time Unicode evaluation leaves zero runtime unicode tables linked!
+    // Also verify compile-time Unicode evaluation leaves zero runtime unicode tables linked.
     let (ir, statics) = static_lines(source, Edition::E2028);
     assert!(
         !ir.contains("@tz.unicode.table."),
@@ -467,7 +467,7 @@ fn maybe_table_owned =
         "Maybe.None negative-length niche static missing:\n{}",
         statics.join("\n")
     );
-    // Inspect the emitted `dfa_accepts` and `matrix_probe` functions: ZERO `@tz.alloc` / `@tz.free`!
+    // Inspect the emitted `dfa_accepts` and `matrix_probe` functions: ZERO `@tz.alloc` / `@tz.free`.
     for fn_marker in ["@tz.fn.Main.dfa_accepts(", "@tz.fn.Main.matrix_probe("] {
         let start = ir
             .find(fn_marker)

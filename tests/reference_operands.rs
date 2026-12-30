@@ -61,7 +61,7 @@ fn rejects(source: &str, code: &str) -> String {
     error.into_data().message
 }
 
-fn run_exit_code(source: &str, compact_strings: bool) -> i32 {
+fn run_exit_code(source: &str) -> i32 {
     let root = scratch_dir("run");
     std::fs::create_dir_all(&root).unwrap();
     let wrapped = format!(
@@ -77,7 +77,6 @@ fn run_exit_code(source: &str, compact_strings: bool) -> i32 {
     .unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
     cmd.arg("test").arg(&root);
-    let _ = compact_strings;
     let out = cmd.output().unwrap();
     let _ = std::fs::remove_dir_all(&root);
     if !out.status.success() {
@@ -90,7 +89,7 @@ fn run_exit_code(source: &str, compact_strings: bool) -> i32 {
     0
 }
 
-fn build_llvm(source: &str, opt: &str, wasm: bool, compact_strings: bool) -> String {
+fn build_llvm(source: &str, opt: &str, wasm: bool) -> String {
     let root = scratch_dir("llvm");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("Main.tz"), source).unwrap();
@@ -111,7 +110,6 @@ fn build_llvm(source: &str, opt: &str, wasm: bool, compact_strings: bool) -> Str
     if wasm {
         cmd.arg("--target").arg("wasm32-unknown-unknown");
     }
-    let _ = compact_strings;
     let out = cmd.output().unwrap();
     assert!(
         out.status.success(),
@@ -160,7 +158,7 @@ def main :: unit -> i32 = \\() ->
     if ok1 && ok2 && ok3 && ok4 && ok5 then 0i32 else 1i32
 ";
     emits(src);
-    assert_eq!(run_exit_code(src, false), 0);
+    assert_eq!(run_exit_code(src), 0);
 }
 
 #[test]
@@ -188,7 +186,7 @@ def main :: unit -> i32 = \\() ->
     let after_base = base + \"d\"
     if s1 == \"abcd\" && n == 30 && joined == \"abc\" && after_base == \"abd\" && mix == \"pqab\" then 0i32 else 1i32
 ";
-    let ir = build_llvm(greet_src, "-O0", true, true);
+    let ir = build_llvm(greet_src, "-O0", true);
     let greet_fn = extract_fn_body(&ir, "tz.fn.Main.greet");
     assert!(
         !greet_fn.contains("append("),
@@ -218,7 +216,7 @@ def main :: unit -> i32 = \\() ->
         0,
         "owned_left_ref_right must not free borrowed right or moved-out own param:\n{mix_fn}"
     );
-    assert_eq!(run_exit_code(greet_src, true), 0);
+    assert_eq!(run_exit_code(greet_src), 0);
 
     // P9: owned `s` is still consumed by `s + "c"`.
     rejects(
@@ -244,18 +242,16 @@ def main :: unit -> i32 = \\() ->
     if r == 36I && x == 10I && y == 25I then 0i32 else 1i32
 ";
     emits(src);
-    assert_eq!(run_exit_code(src, false), 0);
+    assert_eq!(run_exit_code(src), 0);
 
     let ir_ref = build_llvm(
         "def add_big :: BigInt -> BigInt -> BigInt\nfn add_big a b = a + b\ndef main :: unit -> i32 = \\() -> if add_big 1I 2I == 3I then 0i32 else 1i32\n",
         "-O0",
         false,
-        false,
     );
     let ir_deref = build_llvm(
         "def add_big :: BigInt -> BigInt -> BigInt\nfn add_big a b = deref a + deref b\ndef main :: unit -> i32 = \\() -> if add_big 1I 2I == 3I then 0i32 else 1i32\n",
         "-O0",
-        false,
         false,
     );
     assert_eq!(ir_ref, ir_deref);
@@ -281,7 +277,7 @@ def main :: unit -> i32 = \\() ->
     if total == 17 && x.n == 3 && y.n == 4 then 0i32 else 1i32
 ";
     emits(src);
-    assert_eq!(run_exit_code(src, false), 0);
+    assert_eq!(run_exit_code(src), 0);
 }
 
 #[test]
@@ -307,7 +303,7 @@ def main :: unit -> i32 = \\() ->
     if ok1 && ok2 && ok3 then 0i32 else 1i32
 ";
     emits(src);
-    assert_eq!(run_exit_code(src, false), 0);
+    assert_eq!(run_exit_code(src), 0);
 }
 
 #[test]
@@ -369,7 +365,7 @@ def main :: unit -> i32 = \\() ->
     if reborrow_add == 4 && v1 == 26 && ok_tree2 && ok_str && ok_big && ok_bool then 0i32 else 1i32
 ";
     emits(src);
-    assert_eq!(run_exit_code(src, false), 0);
+    assert_eq!(run_exit_code(src), 0);
 }
 
 #[test]
@@ -380,13 +376,11 @@ fn scalar_reference_operands_match_deref() {
                 "def f :: ref i64 -> i64\nfn f a = a + 1\nexport def entry :: i64 -> i64\nfn entry x = f (ref x)\ndef main :: unit -> i32 = \\() -> 0i32\n",
                 opt,
                 wasm,
-                false,
             );
             let ir_deref = build_llvm(
                 "def f :: ref i64 -> i64\nfn f a = deref a + 1\nexport def entry :: i64 -> i64\nfn entry x = f (ref x)\ndef main :: unit -> i32 = \\() -> 0i32\n",
                 opt,
                 wasm,
-                false,
             );
             assert_eq!(ir_ref, ir_deref, "mismatch for wasm={wasm}, opt={opt}");
         }
@@ -443,7 +437,7 @@ def main :: unit -> i32 = \\() ->
     if b == 4 && ok && hits == 0 then 0i32 else 1i32
 ";
     emits(src);
-    assert_eq!(run_exit_code(src, false), 0);
+    assert_eq!(run_exit_code(src), 0);
 }
 
 #[test]
@@ -468,7 +462,7 @@ def main :: unit -> i32 = \\() ->
     if same_tensor t1 t2 && !(same_tensor t1 t3) && fsum == expected && f1 == Tensor.of_array [2] [1.5, 2.5] then 0i32 else 1i32
 ";
     emits(src);
-    assert_eq!(run_exit_code(src, false), 0);
+    assert_eq!(run_exit_code(src), 0);
 }
 
 #[test]
@@ -480,7 +474,7 @@ def main :: unit -> i32 = \\() ->
     if (ref a + ref b) == (a + b) then 0i32 else 1i32
 ";
     emits(src);
-    assert_eq!(run_exit_code(src, false), 0);
+    assert_eq!(run_exit_code(src), 0);
 }
 
 #[test]
@@ -505,7 +499,7 @@ def main :: unit -> i32 = \\() ->
     if eq_refs (ref x) (ref y) then 0i32 else 1i32
 ";
     emits(src);
-    assert_eq!(run_exit_code(src, false), 0);
+    assert_eq!(run_exit_code(src), 0);
 }
 
 #[test]
@@ -531,7 +525,7 @@ def main :: unit -> i32 = \\() ->
     if gen (ref x) (ref y) && earlier (ref s1) (ref s2) then 0i32 else 1i32
 ";
     emits(ok_src);
-    assert_eq!(run_exit_code(ok_src, false), 0);
+    assert_eq!(run_exit_code(ok_src), 0);
 
     let bad_src = "\
 def gen :: Eq<ref 'a> => ref 'a -> ref 'a -> bool
@@ -620,7 +614,7 @@ def main :: unit -> i32 = \\() ->
     if m.bits == 2 then 0i32 else 1i32
 ";
     emits(copy_mask);
-    assert_eq!(run_exit_code(copy_mask, false), 0);
+    assert_eq!(run_exit_code(copy_mask), 0);
 }
 
 #[test]
@@ -757,7 +751,7 @@ fn f a b c =
          \x20   if f (ref x) (ref y) z == 4 then 0i32 else 1i32\n"
     );
     emits(&g_with_bits);
-    assert_eq!(run_exit_code(&g_with_bits, false), 0);
+    assert_eq!(run_exit_code(&g_with_bits), 0);
 
     // Nested rollback cases where non-Copy `Foo` has `Add` (`Add<Foo>`) but neither `Eq` nor `Mul`.
     let foo_add = "\
@@ -854,7 +848,7 @@ def main :: unit -> i32 = \\() ->
 ";
     check("2027", oei_ref).unwrap();
     check("2028", oei_ref).unwrap();
-    assert_eq!(run_exit_code(oei_ref, false), 0);
+    assert_eq!(run_exit_code(oei_ref), 0);
 
     let errs = check_all(
         "2027",

@@ -12,6 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { median } from "./metrics.mjs";
 
 if (!process.execArgv.includes("--no-liftoff")) {
   const again = spawnSync(process.execPath, ["--no-liftoff", ...process.argv.slice(1)], { stdio: "inherit" });
@@ -70,7 +71,6 @@ try {
   build(profiled, ["--profile-use", join(work, "profile")]);
 
   const variants = await Promise.all([["plain", plain], ["pgo", profiled]].map(async ([label, file]) => ({ label, bytes: statSync(file).size, exports: (await WebAssembly.instantiate(readFileSync(file), {})).instance.exports })));
-  const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
   console.log(`${suiteName}: wasm32 -O3, node ${process.version}, ${rounds} rounds, scale ${scale}; module bytes plain ${variants[0].bytes}, pgo ${variants[1].bytes}, instrumented ${statSync(instrumented).size}`);
   console.log("workload".padEnd(18), "plain ms".padStart(10), "pgo ms".padStart(10), "pgo/plain".padStart(10));
   for (const [name, base] of Object.entries(suite.sizes)) {

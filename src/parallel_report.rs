@@ -634,9 +634,6 @@ fn reason(effect: &Effect) -> String {
             format!("the callback calls the extern function '{name}' (effect: extern)")
         }
         Effect::Builtin(builtin, _) => builtin_reason(*builtin, builtin_facts(*builtin).dynamic),
-        Effect::Concurrency => {
-            "the callback starts a tzroutine or a parallel operation (effect: task)".into()
-        }
         Effect::Dyn => "the callback uses dyn dispatch (effect: dyn)".into(),
         Effect::UserDrop(ty) => format!(
             "the callback holds a value whose type '{ty}' has a user Drop (effect: user_drop)"

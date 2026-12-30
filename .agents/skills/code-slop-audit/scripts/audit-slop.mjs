@@ -1,7 +1,8 @@
 // Read-only AI Slop detector for the code-slop-audit skill.
 // Scans Rust (`src/`, `crates/`), Tsuzuri (`std/`), TypeScript (`vsc/src/`), JavaScript (`scripts/`, `benchmarks/`),
-// and agent customization mirrors (`.agents/`, `.github/`, `.claude/`) for deterministic AI Slop violations
-// and structural refactoring watches.
+// tests (`tests/`: comments, discarded bindings, empty catch blocks, stacked doc comments and line endings only),
+// and agent customization mirrors (`.agents/`, `.github/`, `.claude/`) for deterministic AI Slop violations and
+// structural refactoring watches.
 //
 // Usage:
 //   node .claude/skills/code-slop-audit/scripts/audit-slop.mjs [--root DIR] [--diff [BASE]] [--json] [--strict]
@@ -15,6 +16,10 @@ const defaultRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 
 export const THRESHOLDS = Object.freeze({
   cloneWindowLines: 28,
+  // A `#[cfg(...)]` this many lines above `let _ = name;` marks a binding that only some configurations read.
+  cfgLookbackLines: 3,
+  // How far below `contains_key(k)` a second lookup of the same key is still reported as a watch.
+  distantLookupLines: 12,
 });
 
 const SOURCE_SCAN_DIRS = [
@@ -24,6 +29,7 @@ const SOURCE_SCAN_DIRS = [
   { dir: 'scripts', exts: ['.mjs'] },
   { dir: 'benchmarks', exts: ['.mjs'] },
   { dir: 'vsc/src', exts: ['.ts'] },
+  { dir: 'tests', exts: ['.rs', '.mjs'] },
   { dir: '.agents', exts: ['.md', '.mjs'] },
   { dir: '.github/instructions', exts: ['.md'] },
   { dir: '.github/skills', exts: ['.md', '.mjs'] },
@@ -32,6 +38,34 @@ const SOURCE_SCAN_DIRS = [
 
 const CHEERLEADER_COMMENT_RE =
   /^\s*\/\/(?![!/])\s*(?:Zero-edit exact match!|Here(?:'s| is) the (?:updated|fixed|new)\b|Let's now\b|Fixed the bug!|Voila!)/i;
+
+const SELF_TALK_COMMENT_RE = /^\s*\/\/[/!]?\s*(?:Wait[:,]|Hmm\b|Oops\b|Actually,|YES\b)/;
+
+// A line comment whose text ends with `!` after a letter, a closing bracket, a quote or a code span.
+// A digit before the `!` is left alone: `7!` may be a factorial.
+const EXCLAMATION_COMMENT_RE = /^\s*\/\/[/!]?\s.*[A-Za-z`)\]"']!\s*$/;
+
+// Keywords and macros that are spelled with a trailing `!`.
+const BANG_SPELLING_RE =
+  /\b(?:assert|assert_eq|assert_ne|debug_assert|println|eprintln|print|vec|format|matches|todo|unreachable|panic|write|writeln|bail|include_str|concat|cfg|env|let|use|do|yield|return|match|and|macro_rules)!\s*$/;
+
+const IDENT = '[A-Za-z_][A-Za-z0-9_]*';
+// `let _ = name;` and `let _ = (a, b);` evaluate nothing: they only silence an unused-variable warning.
+const DISCARDED_BINDING_RE = new RegExp(
+  `^\\s*let\\s+_\\s*=\\s*(?:${IDENT}|\\(\\s*${IDENT}(?:\\s*,\\s*${IDENT})*\\s*,?\\s*\\))\\s*;\\s*$`,
+);
+const VOID_STATEMENT_RE = /^\s*void\s+[A-Za-z_$][\w$]*\s*;\s*$/;
+const DEAD_CODE_ALLOW_RE = /#!?\[allow\([^\]]*\b(?:dead_code|unused(?:_[a-z_]+)?)\b/;
+const PUB_SUFFIX_FN_RE = /\bfn\s+([a-z0-9_]+_pub)\s*[(<]/;
+const FN_START_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s/;
+const EMPTY_CATCH_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/;
+const OPEN_CATCH_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*$/;
+// A string literal that ends on its own line: its text is data (a PowerShell or shell snippet), not code of the file.
+const SINGLE_LINE_STRING_RE = /'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\\n]|\\.)*`/g;
+const MEDIAN_DEFINITION_RE = /\bfunction\s+median\s*\(|\b(?:const|let|var)\s+median\s*=/;
+// `benchmarks/metrics.mjs` imports `benchmarks/report.mjs`, so the report module keeps its own copy of the formula
+// instead of importing back.
+const MEDIAN_DEFINITION_FILES = new Set(['benchmarks/metrics.mjs', 'benchmarks/report.mjs']);
 
 const NOOP_TZ_ROUNDTRIP_PATTERNS = [
   { label: 'Vec.to_array (Vec.of_array ...)', re: /\bVec\.to_array\s*\(\s*Vec\.of_array\b/ },
@@ -43,6 +77,21 @@ const NOOP_TZ_ROUNDTRIP_PATTERNS = [
 
 const ZERO_ARG_SPACE_UNIT_RE =
   /\b(?:Vec|SmallVec|SmallBytes|Map|Set|HashMap|HashSet)\.empty\s+\(\)|\bDefault\.default\s+\(\)/;
+
+function commentSlop(line) {
+  if (CHEERLEADER_COMMENT_RE.test(line) || SELF_TALK_COMMENT_RE.test(line)) {
+    return 'conversational/cheerleader comment';
+  }
+  // An odd number of backquotes means that the `!` belongs to a code span that continues on the next line.
+  if (
+    EXCLAMATION_COMMENT_RE.test(line) &&
+    !BANG_SPELLING_RE.test(line) &&
+    (line.split('`').length - 1) % 2 === 0
+  ) {
+    return 'comment ending with an exclamation mark';
+  }
+  return null;
+}
 
 function rel(root, absPath) {
   return path.relative(root, absPath).replace(/\\/g, '/');
@@ -268,11 +317,41 @@ function detectIntraFileClones(relPath, lines, limit, windowSize, watches) {
   }
 }
 
-function scanRustFile(relPath, lines, limit, violations) {
+function scanRustFile(relPath, lines, limit, violations, watches) {
   const isBindingsTarget = relPath.startsWith('src/bindings_') || relPath === 'src/c_header.rs';
+  const isTestPath = relPath.startsWith('tests/') || relPath.includes('/tests/');
   for (let i = 0; i < limit; i++) {
     const raw = lines[i];
     const code = raw.replace(/\/\/.*$/, '');
+    if (
+      DISCARDED_BINDING_RE.test(code) &&
+      !lines.slice(Math.max(0, i - THRESHOLDS.cfgLookbackLines), i).some(line => line.includes('#[cfg('))
+    ) {
+      violations.push({
+        id: 'discarded_binding',
+        file: relPath,
+        line: i + 1,
+        detail: `'${raw.trim()}' only silences an unused warning: remove the parameter, field or tuple element, or bind it with '_'`,
+      });
+    }
+    if (isTestPath) continue;
+    if (DEAD_CODE_ALLOW_RE.test(code)) {
+      violations.push({
+        id: 'dead_code_allow',
+        file: relPath,
+        line: i + 1,
+        detail: `'${raw.trim()}' hides unused code: delete it, or mark test-only code with #[cfg(test)]`,
+      });
+    }
+    const pubSuffix = PUB_SUFFIX_FN_RE.exec(code);
+    if (pubSuffix) {
+      violations.push({
+        id: 'pub_suffix_wrapper',
+        file: relPath,
+        line: i + 1,
+        detail: `'${pubSuffix[1]}' renames a function to widen its visibility: widen the visibility of the original instead`,
+      });
+    }
     if (/\.name\(\)\.(?:starts_with|ends_with|split)\(/.test(code) && /\bbuiltin\b/i.test(code)) {
       violations.push({
         id: 'stringly_builtin_dispatch',
@@ -303,6 +382,22 @@ function scanRustFile(relPath, lines, limit, violations) {
           line: i + 1,
           detail: `contains_key(${keyExpr}) followed by second lookup on '${mapExpr}': use a single get() or entry()`,
         });
+        continue;
+      }
+      // The first 3 lines hold no second lookup (checked above), but a mutation or a new function there ends the search.
+      for (let j = i + 1; j < Math.min(limit, i + 1 + THRESHOLDS.distantLookupLines); j++) {
+        const next = lines[j].replace(/\/\/.*$/, '');
+        const mutates = ['insert', 'remove', 'entry', 'clear'].some(method => next.includes(`${mapExpr}.${method}(`));
+        if (mutates || FN_START_RE.test(next)) break;
+        if (next.includes(`${mapExpr}[${keyExpr}]`) || next.includes(`${mapExpr}.get(${keyExpr})`)) {
+          watches.push({
+            id: 'distant_double_map_lookup',
+            file: relPath,
+            line: i + 1,
+            detail: `contains_key(${keyExpr}) and a second lookup on '${mapExpr}' at line ${j + 1}: check whether one get() serves both`,
+          });
+          break;
+        }
       }
     }
   }
@@ -347,16 +442,56 @@ function scanTsuzuriFile(relPath, lines, violations, watches) {
 
 function scanJsTsFile(relPath, lines, violations, watches) {
   const isTsNonTest = relPath.startsWith('vsc/src/') && relPath.endsWith('.ts') && !relPath.endsWith('.test.ts');
-  const isBenchmarkNonMetrics =
-    relPath.startsWith('benchmarks/') && relPath.endsWith('.mjs') && relPath !== 'benchmarks/metrics.mjs';
+  const isBenchmark = relPath.startsWith('benchmarks/') && relPath.endsWith('.mjs');
   const isAuditScript = relPath.includes('/skills/code-slop-audit/');
+  const inTestsDir = relPath.startsWith('tests/');
 
   let recentLoopLine = -100;
+  let docBlockOpen = false;
+  let docBlockClosedAt = -100;
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     const trimmed = raw.trimStart();
     if (trimmed.startsWith('//')) continue;
     const code = raw.replace(/\/\/.*$/, '');
+    if (!isAuditScript) {
+      const unquoted = raw.replace(SINGLE_LINE_STRING_RE, "''");
+      if (
+        EMPTY_CATCH_RE.test(unquoted) ||
+        (OPEN_CATCH_RE.test(unquoted) && (lines[i + 1] ?? '').trimStart().startsWith('}'))
+      ) {
+        violations.push({
+          id: 'empty_catch',
+          file: relPath,
+          line: i + 1,
+          detail: `empty catch block in '${raw.trim()}': handle the error, rethrow what is unexpected, or state in the block why it is ignored`,
+        });
+      }
+      if (trimmed.startsWith('/**')) {
+        if (docBlockClosedAt === i - 1) {
+          violations.push({
+            id: 'stacked_doc_comment',
+            file: relPath,
+            line: i,
+            detail: 'a doc comment directly above another doc comment documents nothing: move it to its declaration or delete it',
+          });
+        }
+        docBlockOpen = true;
+      }
+      if (docBlockOpen && raw.includes('*/')) {
+        docBlockOpen = false;
+        docBlockClosedAt = i;
+      }
+    }
+    if (inTestsDir) continue;
+    if (!isAuditScript && VOID_STATEMENT_RE.test(code)) {
+      violations.push({
+        id: 'discarded_binding',
+        file: relPath,
+        line: i + 1,
+        detail: `'${raw.trim()}' only silences an unused warning: remove the binding or the parameter`,
+      });
+    }
     if (isTsNonTest && /\bas\s+unknown\s+as\b/.test(code)) {
       violations.push({
         id: 'ts_unsafe_double_cast',
@@ -365,12 +500,12 @@ function scanJsTsFile(relPath, lines, violations, watches) {
         detail: `unsafe 'as unknown as' cast in '${raw.trim()}': validate fields with an explicit type guard`,
       });
     }
-    if (isBenchmarkNonMetrics && /\bfunction\s+median\s*\(/.test(code)) {
+    if (isBenchmark && !MEDIAN_DEFINITION_FILES.has(relPath) && MEDIAN_DEFINITION_RE.test(code)) {
       violations.push({
         id: 'duplicate_benchmark_median',
         file: relPath,
         line: i + 1,
-        detail: `duplicate local 'function median': import median from benchmarks/metrics.mjs`,
+        detail: `local definition of 'median': import median (or signedMedian for samples that may be negative) from benchmarks/metrics.mjs`,
       });
     }
     if (/\b(?:for|while)\s*\(/.test(code)) {
@@ -419,12 +554,13 @@ export function auditSlop(root = defaultRoot, options = {}) {
       const isAuditSelf = relPath.includes('/skills/code-slop-audit/');
       if (!isAuditSelf) {
         for (let i = 0; i < lines.length; i++) {
-          if (CHEERLEADER_COMMENT_RE.test(lines[i])) {
+          const slop = commentSlop(lines[i]);
+          if (slop) {
             violations.push({
               id: 'cheerleader_comment',
               file: relPath,
               line: i + 1,
-              detail: `conversational/cheerleader comment '${lines[i].trim()}'`,
+              detail: `${slop} '${lines[i].trim()}'`,
             });
           }
         }
@@ -433,11 +569,11 @@ export function auditSlop(root = defaultRoot, options = {}) {
       const isRust = relPath.endsWith('.rs');
       const isTz = relPath.endsWith('.tz') || relPath.endsWith('.part');
       const isJsTs = relPath.endsWith('.mjs') || relPath.endsWith('.ts');
-      const isTestFile = relPath.endsWith('.test.ts') || relPath.endsWith('.test.mjs');
+      const isTestFile = relPath.startsWith('tests/') || relPath.endsWith('.test.ts') || relPath.endsWith('.test.mjs');
       const nonTestLimit = findNonTestLimit(lines, isRust);
 
       if (isRust) {
-        scanRustFile(relPath, lines, nonTestLimit, violations);
+        scanRustFile(relPath, lines, nonTestLimit, violations, watches);
       } else if (isTz) {
         scanTsuzuriFile(relPath, lines, violations, watches);
       } else if (isJsTs) {

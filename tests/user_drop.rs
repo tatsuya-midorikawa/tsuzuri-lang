@@ -621,7 +621,7 @@ fn b11_early_return_ownership_borrows_and_drop_order() {
         "{consume}export def ok :: own bool -> i64\nfn ok c =\n    let s = String.repeat 2 (ref \"abcd\")\n    if c then {{ consume s; return 99 }}\n    s.length\n"
     ));
 
-    // Returning a reference to a local or violating region / call_facts loan retention via early `return` is rejected!
+    // Returning a reference to a local or violating region / call_facts loan retention via early `return` is rejected.
     rejects(
         "export def bad :: i64\nfn bad =\n    let f = \\() -> { let local = 42; return ref local }\n    deref (f ())\n",
         "E1013",

@@ -10,6 +10,8 @@ export const TYPES = {
   E: { name: "spec", file: "e-spec.json" },
   F: { name: "impact", file: "f-impact.json" },
 };
+const ID_PATTERNS = Object.fromEntries(
+  Object.entries(TYPES).map(([letter, { name }]) => [name, new RegExp(`^${letter}-[0-9]{2}$`)]));
 const required = {
   definition: ["corpus", "grep", "needs", "answer"],
   callers: ["corpus", "symbol", "expect"],
@@ -34,8 +36,7 @@ function validateTask(task, type, ids) {
   const keys = ["id", "type", "prompt", ...required[type], ...optional[type]];
   for (const key of Object.keys(task)) if (!keys.includes(key)) fail(`unknown key '${key}'`);
   for (const key of ["id", "type", "prompt", ...required[type]]) if (!(key in task)) fail(`missing key '${key}'`);
-  const letter = Object.keys(TYPES).find((key) => TYPES[key].name === type);
-  if (typeof task.id !== "string" || !new RegExp(`^${letter}-[0-9]{2}$`).test(task.id) ||
+  if (typeof task.id !== "string" || !ID_PATTERNS[type].test(task.id) ||
       task.type !== type) fail("id and type must match the task file");
   if (ids.has(task.id)) fail("duplicate id");
   ids.add(task.id);

@@ -2647,13 +2647,13 @@ def run_drop_count_suite :: ref Arc<Atomic<i64>> -> i64 = \drops ->
     // 3 created, 0 dropped so far
     Test.equal (ref 0i64) (ref (Atomic.load (Arc.get drops)))
 
-    // Replace index 1: old item 2 is moved out, NOT dropped yet!
+    // Replace index 1: old item 2 is moved out, NOT dropped yet.
     let old1 = Array.replace_in 1 (make_tracked 10 drops) (ref mut items)
     Test.equal (ref 2i64) (ref old1.id)
     Test.equal (ref 10i64) (ref items[1].id)
     Test.equal (ref 0i64) (ref (Atomic.load (Arc.get drops)))
 
-    // try_replace_in in-bounds: old item 0 is moved out, NOT dropped yet!
+    // try_replace_in in-bounds: old item 0 is moved out, NOT dropped yet.
     let old0 = match Array.try_replace_in 0 (make_tracked 20 drops) (ref mut items) with
         | Result.Ok v -> v
         | Result.Error v -> v
@@ -2661,7 +2661,7 @@ def run_drop_count_suite :: ref Arc<Atomic<i64>> -> i64 = \drops ->
     Test.equal (ref 20i64) (ref items[0].id)
     Test.equal (ref 0i64) (ref (Atomic.load (Arc.get drops)))
 
-    // try_replace_in out-of-bounds: replacement item 30 is returned, NOT dropped yet!
+    // try_replace_in out-of-bounds: replacement item 30 is returned, NOT dropped yet.
     let returned = match Array.try_replace_in 99 (make_tracked 30 drops) (ref mut items) with
         | Result.Ok v -> v
         | Result.Error v -> v

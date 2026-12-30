@@ -308,7 +308,7 @@ int main(int argc, char **argv) {
     assert.equal(spawnSync(realClang, [mockC1, "-o", mockBin1]).status, 0);
     assert.equal(spawnSync(realClang, [mockC2, "-o", mockBin2]).status, 0);
     symlinkSync(mockBin1, mockLink);
-    // Wait 2.1s so cMain is outside RACY_NS too? Not needed for tool memo; also ensure TSUZURI_BIN itself is >2s old!
+    // Wait 2.1 s so that the mock compilers and TSUZURI_BIN are older than the racy-timestamp window (`RACY_NS`).
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2100);
     writeFileSync(mockLog, "");
     cli(["build", cMain, "--emit", "object", "-o", cObj], true, { TSUZURI_CLANG: mockLink });

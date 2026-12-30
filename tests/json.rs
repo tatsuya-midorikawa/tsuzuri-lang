@@ -1421,7 +1421,7 @@ test "error classification, priority, duplicate keys, trailing tokens, and inval
     let wi = 0i64
     let wm: Map<string, i64> = Map.empty()
     let wset: Set<i64> = Set.empty()
-    // Declaration-order MissingField beats later field's type error; syntax error beats type error!
+    // Declaration-order MissingField beats later field's type error; syntax error beats type error.
     let p_ok = decode_error_parity (ref u8"{\"y\":\"bad\"}") (ref wp)
         && decode_error_parity (ref u8"{\"y\":\"bad\",\"x\":\"bad\"}") (ref wp)
         && decode_error_parity (ref u8"{\"y\":\"bad\",\"x\":[1,]}") (ref wp)
@@ -1434,7 +1434,7 @@ test "error classification, priority, duplicate keys, trailing tokens, and inval
         && decode_error_parity (ref u8"{\"y\":\"bad\"} trailing") (ref wp)
         && decode_error_parity (ref u8"[1,]") (ref wp)
         && decode_error_parity (ref u8"123") (ref wp)
-    // Union error priority: multi-member object beats unknown case / wrong tag / bad payload, dup beats multi-member!
+    // Union error priority: multi-member object beats unknown case / wrong tag / bad payload, dup beats multi-member.
     let u_ok = decode_error_parity (ref u8"{}") (ref ws)
         && decode_error_parity (ref u8"\"Unknown\"") (ref ws)
         && decode_error_parity (ref u8"{\"Unknown\":1}") (ref ws)
@@ -1445,12 +1445,12 @@ test "error classification, priority, duplicate keys, trailing tokens, and inval
         && decode_error_parity (ref u8"{\"c\\\"1\":\"bad\",\"b\":2}") (ref ws)
         && decode_error_parity (ref u8"{\"c\\\"1\":1,\"c\\\"1\":2}") (ref ws)
         && decode_error_parity (ref u8"123") (ref ws)
-    // Tuple length-before-element priority!
+    // Tuple length-before-element priority.
     let t_ok = decode_error_parity (ref u8"[\"bad\"]") (ref wt)
         && decode_error_parity (ref u8"[1,\"bad\",3]") (ref wt)
         && decode_error_parity (ref u8"[\"bad\",2]") (ref wt)
         && decode_error_parity (ref u8"[1,2,]") (ref wt)
-    // Lone surrogate in utf8string -> LoneSurrogate at -1; integer range/fraction errors; Map & Set duplicates!
+    // Lone surrogate in utf8string -> LoneSurrogate at -1; integer range/fraction errors; Map & Set duplicates.
     let s_ok = decode_error_parity (ref u8"\"\\ud800\"") (ref wu)
         && decode_error_parity (ref u8"9223372036854775808") (ref wi)
         && decode_error_parity (ref u8"-9223372036854775809") (ref wi)
@@ -1459,7 +1459,7 @@ test "error classification, priority, duplicate keys, trailing tokens, and inval
         && decode_error_parity (ref u8"{\"a\":1,\"a\":2}") (ref wm)
         && decode_error_parity (ref u8"[[\"a\",1],[\"a\",2]]") (ref wm)
         && decode_error_parity (ref u8"[1,2,1]") (ref wset)
-    // Raw invalid UTF-8 bytes to decode_bytes -> InvalidUtf8 at exact byte offset!
+    // Raw invalid UTF-8 bytes to decode_bytes -> InvalidUtf8 at exact byte offset.
     let bad_utf8: [ubyte] = [34, 0xFF, 34]
     let bad_r: Result<utf8string, Json.Error> = Json.decode_bytes (ref bad_utf8)
     let bad_rec: [ubyte] = [123, 34, 120, 34, 58, 49, 44, 34, 121, 34, 58, 34, 0xC0, 0x80, 34, 125]

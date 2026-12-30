@@ -352,14 +352,14 @@ const ConstCheck: i64 = const_fib_and_swap 7
 
 def run_drop_and_order :: ref Rc<Atomic<i64>> -> i64 -> i64
 fn run_drop_and_order log seed =
-    // 1. Swap two user-Drop values without temporary variables: zero drops during swap!
+    // 1. Swap two user-Drop values without temporary variables: zero drops during swap.
     let mut r1 = make_res 11 "a" log
     let mut r2 = make_res 22 "b" log
     (r1, r2) = (r2, r1)
     let after_swap_log = Atomic.load (Rc.get log)
 
     // 2. `(r1, _, r2) = triple`: old r1 (now 22) drops first, old r2 (now 11) drops second,
-    //    and discarded middle wildcard (44) drops at statement end!
+    //    and discarded middle wildcard (44) drops at statement end.
     (r1, _, r2) = (make_res 33 "c" log, make_res 44 "mid" log, make_res 55 "d" log)
     let after_triple_log = Atomic.load (Rc.get log)
 

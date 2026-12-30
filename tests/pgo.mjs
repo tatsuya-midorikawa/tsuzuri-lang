@@ -1045,7 +1045,7 @@ section("--lto thin works with --profile-generate and --profile-use, keeps match
   assert.ok(existsSync(thinLtoDir), "<cache>/thinlto/ exists");
   assert.ok(readdirSync(thinLtoDir).some((name) => name.startsWith("pgo-gen-")), `<cache>/thinlto/ has pgo-gen-* subdir: ${readdirSync(thinLtoDir)}`);
 
-  // Apply merged profile with --lto thin: zero W2001 hash mismatches!
+  // Apply merged profile with --lto thin: zero W2001 hash mismatches.
   const merged = join(root, "thin-merged.profdata");
   execute(profdata, ["merge", "-o", merged, ...files(profDir)]);
   const expectedSubdir = `pgo-use-${sha256Hex(merged).slice(0, 32)}`;

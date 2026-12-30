@@ -1826,7 +1826,7 @@ private def simplify_contiguous :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) ->
     let out_total = prod_shape (ref out_shape)
     if out_total == 0 then (Tensor.of_array out_shape [], kept_arr)
     else
-        // If no duplicate labels AND no summed labels, simple `permute` (or clone if already ordered)!
+        // If no duplicate labels AND no summed labels, simple `permute` (or clone if already ordered).
         if uniq_arr.length == cur_labels.length && kept_arr.length == cur_labels.length then
             if labels_equal cur_labels (ref kept_arr) then
                 (Tensor.clone tensor, kept_arr)
@@ -3141,7 +3141,7 @@ private def svd_tall_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64
                         filled = filled + 1
                 // If rank deficiency skipped columns inside `0 ..< n`, realign active singular vectors with their indices:
                 // wait — above `filled` advances in lockstep when all `sj > rank_tol`, while if an earlier `sj <= rank_tol`
-                // occurred all subsequent `sj` are ALSO `<= rank_tol` because `raw_s[order[j]]` is sorted descending!
+                // occurred all subsequent `sj` are ALSO `<= rank_tol` because `raw_s[order[j]]` is sorted descending.
                 let vt_mat = new ['a](n * n, \idx ->
                     let r = idx / n
                     let c = idx % n
@@ -3682,7 +3682,7 @@ private def eigh_2d_dense :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['
                 if norm_v > zero then
                     for i in 0il ..< v_len do Array.write i (v[i] / norm_v) (ref mut v)
                     // Symmetrized similarity update: `p = 2 * A_sub * v`, `K = v^T p`, `q_vec = p - K v`,
-                    // `A_sub <- A_sub - v q_vec^T - q_vec v^T`, plus column/row `k` update!
+                    // `A_sub <- A_sub - v q_vec^T - q_vec v^T`, plus column/row `k` update.
                     let p_vec = new ['a](v_len, \i ->
                         let mut acc = zero
                         for j in 0il ..< v_len do
@@ -3944,7 +3944,7 @@ private def eigh_complex_2d_dense :: (Elementary<'a>, Neg<'a>) => own i64 -> ref
                     for i in 0il ..< v_len do
                         Array.write i (Complex.of (v[i].re / norm_v) (v[i].im / norm_v)) (ref mut v)
                     // `P = I - 2 v v^*`: `p = 2 H_sub v`, `v^* p` (real for Hermitian `H_sub`!), `w_vec = p - (v^* p) v`,
-                    // `H_sub <- H_sub - v w_vec^* - w_vec v^*`!
+                    // `H_sub <- H_sub - v w_vec^* - w_vec v^*`.
                     let p_vec = new [Complex<'a>](v_len, \i ->
                         let mut acc = z0
                         for j in 0il ..< v_len do
@@ -3988,10 +3988,10 @@ private def eigh_complex_2d_dense :: (Elementary<'a>, Neg<'a>) => own i64 -> ref
                             let vi_c = Complex.conj (ref v[i])
                             let delta = Complex.mul (ref sc) (ref vi_c)
                             Array.write (row * n + col) (Complex.sub (ref q[row * n + col]) (ref delta)) (ref mut q)
-        // Diagonal unitary phase `D`: `D[0] = 1`, `D[i+1] = D[i] * conj(sub[i]) / |sub[i]|` so `(D^* H D)_{i+1, i} = |sub[i]|`!
-        // Check: `(D^* H D)_{i+1, i} = conj(D[i+1]) * H[i+1, i] * D[i] = (conj(D[i]) * sub[i] / |sub[i]|)^* ...`
-        // Wait: `conj(D[i+1]) * sub[i] * D[i] = |sub[i]|` <=> `D[i+1] = D[i] * sub[i] / |sub[i]|`!
-        // Verify: `conj(D[i] * sub[i] / |sub[i]|) * sub[i] * D[i] = |D[i]|^2 * |sub[i]|^2 / |sub[i]| = |sub[i]|`! YES!
+        // Diagonal unitary phase `D` with `D[0] = 1` and `D[i+1] = D[i] * sub[i] / |sub[i]|`, which makes the
+        // subdiagonal real and non-negative:
+        // `(D^* H D)_{i+1, i} = conj(D[i+1]) * sub[i] * D[i]`
+        // `= conj(D[i] * sub[i] / |sub[i]|) * sub[i] * D[i] = |D[i]|^2 * |sub[i]|^2 / |sub[i]| = |sub[i]|`.
         let mut phases = new [Complex<'a>](n, \_ -> z1)
         let mut e_real = new ['a](n, \_ -> zero)
         for i in 0il ..< (n - 1) do
@@ -4341,7 +4341,7 @@ private def real_schur_2d_core :: Elementary<'a> => own bool -> own i64 -> ref m
             let p_half = half * (a11 - a22)
             let disc = p_half * p_half + a12 * a21
             if disc >= zero then
-                // Real eigenvalues: triangularize 2x2 block with real Givens rotation!
+                // Real eigenvalues: triangularize 2x2 block with real Givens rotation.
                 let z_raw = if p_half >= zero then p_half + Math.sqrt disc else p_half - Math.sqrt disc
                 let up = lift eps (Math.hypot z_raw a21)
                 let z_rt = z_raw * up

@@ -542,8 +542,14 @@ function signalGroup(force) {
     spawnSync("taskkill", ["/PID", String(pgid), "/T", "/F"], { stdio: "ignore" });
   } else {
     const sig = force ? "SIGKILL" : "SIGTERM";
-    try { process.kill(-pgid, sig); } catch {}
-    try { process.kill(pgid, sig); } catch {}
+    // A group or a leader that has already exited makes the kill throw; there is nothing left to signal then.
+    for (const target of [-pgid, pgid]) {
+      try {
+        process.kill(target, sig);
+      } catch (error) {
+        if (error.code !== "ESRCH" && error.code !== "EPERM") throw error;
+      }
+    }
   }
 }
 

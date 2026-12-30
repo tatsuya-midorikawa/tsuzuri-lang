@@ -886,7 +886,7 @@ def step_rebind :: ref Arc<Atomic<i64>> -> own BigOwned -> BigOwned
 fn step_rebind log s =
     if s.tag < 0 then
         return { s with tag = 999 }
-    // Overwrite `tok` (old token must drop once) while reading `s.tag` and `s.tok.weight` first!
+    // Overwrite `tok` (old token must drop once) while reading `s.tag` and `s.tok.weight` first.
     let next_tag = s.tag + s.tok.weight
     {
         s with
@@ -1085,7 +1085,7 @@ test "bug6: OwnedMove arguments and sret fields drop cleanly on early return, br
     // First field (70) must already have dropped during early return!
     assert (Atomic.load (Arc.get (ref log)) == 220)
     assert (test_2f_break (ref log) == 0)
-    // First field (90) must have dropped when `break` exited the loop!
+    // First field (90) must have dropped when `break` exited the loop.
     assert (Atomic.load (Arc.get (ref log)) == 310)
 "#;
     let module = analyze(source).unwrap();

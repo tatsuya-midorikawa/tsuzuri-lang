@@ -2,6 +2,15 @@ import { join, posix } from 'node:path';
 import { scanRust } from './rust.mjs';
 import { cmp, readText } from './text.mjs';
 
+const suiteFields = indent => ({
+    input: new RegExp(`^${indent}input: "([^"]+)"`, 'm'),
+    traps: new RegExp(`^${indent}traps:`, 'm'),
+    inspect: new RegExp(`^${indent}inspect\\(`, 'm'),
+    cases: new RegExp(`^${indent}(?:cases:|get cases\\s*\\()`, 'm'),
+});
+const PLAIN_FIELDS = suiteFields('    ');
+const WRAPPED_FIELDS = suiteFields('      ');
+
 export function parseSuites(text) {
     const body = /(?:^|\n)const suites = \{([\s\S]*?)^};$/m.exec(text)?.[1] ?? '';
     const matches = [...body.matchAll(/^  ([A-Za-z_][A-Za-z0-9_]*): (?:\{|\(\(\) => \{)/gm)];
@@ -9,11 +18,11 @@ export function parseSuites(text) {
         const source = body.slice(m.index, matches[i + 1]?.index ?? body.length);
         const wrapped = m[0].includes('(() =>');
         const data = wrapped ? /^    return \{([\s\S]*?)^    \};/m.exec(source)?.[1] ?? '' : source;
-        const indent = wrapped ? '      ' : '    ';
-        return { name: m[1], input: new RegExp(`^${indent}input: "([^"]+)"`, 'm').exec(data)?.[1] ?? '',
-            traps: new RegExp(`^${indent}traps:`, 'm').test(data),
-            inspect: new RegExp(`^${indent}inspect\\(`, 'm').test(data),
-            cases: new RegExp(`^${indent}(?:cases:|get cases\\s*\\()`, 'm').test(data) };
+        const fields = wrapped ? WRAPPED_FIELDS : PLAIN_FIELDS;
+        return { name: m[1], input: fields.input.exec(data)?.[1] ?? '',
+            traps: fields.traps.test(data),
+            inspect: fields.inspect.test(data),
+            cases: fields.cases.test(data) };
     });
 }
 export function indexTests(ctx) {

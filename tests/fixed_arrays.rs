@@ -588,7 +588,7 @@ fn write_magic8 pos out =
         native_ir,
         llvm::emit_target(&ir_mod, llvm::Entry::Library, false).unwrap()
     );
-    // Native PM01 NullPointer niche: `@tz.builtin.Array.sub_fixed*` returns bare `ptr`!
+    // Native PM01 NullPointer niche: `@tz.builtin.Array.sub_fixed*` returns bare `ptr`.
     assert!(
         native_ir.contains("define internal ptr @tz.builtin.Array.sub_fixed."),
         "{native_ir}"
@@ -597,7 +597,7 @@ fn write_magic8 pos out =
         native_ir.contains("define internal ptr @tz.builtin.Array.sub_fixed_mut."),
         "{native_ir}"
     );
-    // Neither reader nor writer contains any subscript bounds check (`icmp ult`), even at -O0!
+    // Neither reader nor writer contains any subscript bounds check (`icmp ult`), even at -O0.
     assert!(
         !function(&native_ir, "parse_h2_header").contains("icmp ult"),
         "{}",
@@ -807,7 +807,7 @@ test "slice to fixed-array views execute with zero allocations and exact boundar
     let bad_mut: Maybe<ref mut [ubyte; 4]> = Array.try_as_fixed_mut (ref mut buf[3..<8])
     Test.is_true (Maybe.is_none (ref bad_mut))
 
-    // N = 0 boundary on both empty (`{ null, 0 }`) and non-empty slices!
+    // N = 0 boundary on both empty (`{ null, 0 }`) and non-empty slices.
     let z_empty: Maybe<ref [ubyte; 0]> = Array.try_as_fixed (ref empty)
     let z_nonempty: Maybe<ref [ubyte; 0]> = Array.try_as_fixed (ref buf)
     let z_sub0: Maybe<ref [ubyte; 0]> = Array.sub_fixed 0 (ref empty)
@@ -1841,7 +1841,7 @@ fn touch_window idx =
         .lines()
         .filter(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.sink_len.$mono."))
         .count();
-    // 3 distinct M values: 12 (shared by p12 and d12!) — only 1 specialization of sink_len!
+    // 3 distinct M values: 12 (shared by p12 and d12!) — only 1 specialization of sink_len.
     assert_eq!(sink_12_defs, 1, "{ir}");
     // 32 KiB window manipulation emits compact loop/static IR, never 32,768 `insertvalue` lines.
     let win_fn = function(&ir, "touch_window");
@@ -1991,14 +1991,14 @@ test "A45 const-expr fixed arrays, 32 KiB inline window, and C21 views execute w
     Test.is_true (dec.dist.length == 320)
     Test.is_true (dec.litlen[2341] == 2341i32u)
 
-    // Mutate 32 KiB window via A41 exclusive slice and C21 `Array.sub_fixed_mut` with `(HEADER_LEN + 8)`!
+    // Mutate 32 KiB window via A41 exclusive slice and C21 `Array.sub_fixed_mut` with `(HEADER_LEN + 8)`.
     match Array.sub_fixed_mut 30000 (ref mut dec.window) with
     | Some (chunk: ref mut [ubyte; (HEADER_LEN + 8)]) ->
         chunk[0] = 0xAAi8u
         chunk[23] = 0x55i8u
     | None -> Test.is_true false
 
-    // Read 2048-byte fixed view via C21 `Array.sub_fixed`!
+    // Read 2048-byte fixed view via C21 `Array.sub_fixed`.
     let win_ref: ref [ubyte; WINDOW_SIZE] = ref dec.window
     match Array.sub_fixed 30000 dec.window with
     | Some (view2k: ref [ubyte; 2048]) ->
@@ -2088,7 +2088,7 @@ fn find_kernel hay bs start =
             if KIND == 1 then c == bs.b0
             elif KIND == 2 then c >= bs.lo0 && c <= bs.hi0
             else
-                // Allocating dead branch when KIND is 1 or 2!
+                // Allocating dead branch when KIND is 1 or 2.
                 let tmp = Array.init hay.length (\_ -> 0ubyte)
                 c == tmp[0]
         let m_all = if STOPS then m || c >= 128ubyte else m
@@ -2112,7 +2112,7 @@ fn run_modes hay bs =
     };
     let mono_0 = extract_def("find_kernel.$mono.1");
     let mono_1 = extract_def("find_kernel.$mono.2");
-    // In KIND=1, STOPS=false: `lo0`/`hi0` range checks, `>= 128`, and array allocation are completely gone!
+    // In KIND=1, STOPS=false: `lo0`/`hi0` range checks, `>= 128`, and array allocation are completely gone.
     assert!(
         !mono_0.contains("128"),
         "STOPS=false branch leaked:\n{mono_0}"
@@ -2121,7 +2121,7 @@ fn run_modes hay bs =
         !mono_0.contains("@tsuzuri_alloc"),
         "dead alloc leaked:\n{mono_0}"
     );
-    // In KIND=2, STOPS=true: `128` check is present, and dead `else` allocation is gone!
+    // In KIND=2, STOPS=true: `128` check is present, and dead `else` allocation is gone.
     assert!(
         mono_1.contains("-128") || mono_1.contains("128"),
         "{mono_1}"
@@ -2131,7 +2131,7 @@ fn run_modes hay bs =
         "dead alloc leaked:\n{mono_1}"
     );
 
-    // Instantiating KIND=0 (which reaches the allocating `else` branch) is caught by `@no_alloc` (`E1021`)!
+    // Instantiating KIND=0 (which reaches the allocating `else` branch) is caught by `@no_alloc` (`E1021`).
     let alloc_violation = format!(
         "{kernel_src}\ndef trigger :: ref [ubyte] -> ref ByteSet -> i64\nfn trigger hay bs = find_kernel::<0, false> hay bs 0\n"
     );
@@ -2373,7 +2373,7 @@ fn run_modes hay bs =
     // check how fast `runaway` hits `MAX_SPECIALIZATIONS` — wait: 65,536 clones might take several
     // seconds, so let's make `runaway` branch binary `runaway::<(N * 2 + 1)> x + runaway::<(N * 2 + 2)> x`
     //? No, `requests.len()` still counts 65,536 requests! Let's check how fast 65,536 trivial
-    // requests run: if `runaway` is 1 line, 65,536 requests is ~0.3s, let's verify!
+    // requests run: if `runaway` is 1 line, 65,536 requests is ~0.3s, let's verify.
     let inf_err = tsuzuri::analyze_with_edition(inf_src, Edition::E2028).unwrap_err();
     assert_eq!(inf_err.code, "E1017", "{inf_err:?}");
 

@@ -65,7 +65,7 @@ out1[3] + out2[3] + out3[3]"#,
     assert!(wasm_ir.contains("@tsuzuri_task_parallel"));
     assert!(!wasm_ir.contains("@tsuzuri_tz_scope_run"));
 
-    // 2. Runtime execution at -O0 and -O3 with `--allocator counting` proving 0 input-copy allocations!
+    // 2. Runtime execution at -O0 and -O3 with `--allocator counting` proving 0 input-copy allocations.
     let prog = r#"def main :: unit -> i32 = \() ->
     let a = new [f64](16, \i -> (i as f64) + 1.0)
     let b = new [f64](16, \i -> (i as f64) * 10.0)
@@ -88,7 +88,7 @@ out1[3] + out2[3] + out3[3]"#,
     let u1 = Alloc.since s1
     let seq = Matrix.mul (ref m_left) (ref m_right)
     assert (prod[(599, 63)] == seq[(599, 63)])
-    // u1.allocs == 1: ONLY the 600x64 output buffer (307200 bytes), zero input copies, zero closure snapshots!
+    // u1.allocs == 1: ONLY the 600x64 output buffer (307200 bytes), zero input copies, zero closure snapshots.
     IO.puts ($"{u0.allocs}:{u1.allocs}:{u1.bytes}:{out[15] == 166.0}")
     0
 "#;

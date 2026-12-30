@@ -666,6 +666,7 @@ fn copy_file(source: &Path, destination: &Path) -> io::Result<()> {
             0o644
         }))?;
     }
+    #[cfg(not(unix))]
     let _ = executable;
     Ok(())
 }

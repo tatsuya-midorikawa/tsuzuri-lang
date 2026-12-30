@@ -1566,7 +1566,7 @@ scan_positive [1, 20, 3] + diverging_and_closures false (Maybe.Some "ab") + tail
         .split("\n}\n")
         .find(|text| text.contains("@tz.fn.Main.bounded("))
         .expect("bounded emitted");
-    // Only 1 `ret i64` after `$ensures` check, because early `return -x` branches to the ensures join!
+    // Only 1 `ret i64` after `$ensures` check, because early `return -x` branches to the ensures join.
     assert_eq!(bounded_ir.matches("ret i64 ").count(), 1, "{bounded_ir}");
     assert!(bounded_ir.contains("builtin.$ensures"), "{bounded_ir}");
 
@@ -1653,7 +1653,7 @@ io def next :: i32 -> i32 = \n ->
     return
         n + 1
 "#;
-    let gd39_mod = analyze(gd39_ok).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    analyze(gd39_ok).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
     let next_report = tsuzuri::driver::run_tests(
         &analyze(&format!(
             "{gd39_ok}\ntest \"next\" = assert (next 1 == 2)\n"
@@ -1663,7 +1663,6 @@ io def next :: i32 -> i32 = \n ->
     )
     .unwrap();
     assert!(next_report.results[0].failure.is_none());
-    let _ = gd39_mod;
 
     // GD39: same-column operand after newline is treated as bare `return` (`E0002` or `E1003`).
     let same_col =
