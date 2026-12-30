@@ -51,7 +51,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 
 実装は Wave 単位で進めます。親チケットはその Wave の子チケットをすべて依存に持ち、次の Wave の子チケットは前の Wave の親チケットに依存します。
 Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了済みの `PW04` に依存します（`PW06` の D2）。Wave 8 の子チケットも、`PW07` ではなく完了済みの `PW04` に依存します。`PW07` に依存させると、Wave 7 の `PR71` が Wave 8 の `GA27` に依存しているので循環するためです（`PW08` の D2）。Wave 9 の子チケットは、`PW08` ではなく完了済みの `PW05` に依存します。Wave 5 の機能を直すか広げるチケットで、Wave 6〜8 の変更を前提にしないためです（`PW09` の D2）。Wave 10 の子チケットは、`PW09` ではなく完了済みの `PW08` に依存します。Wave 8 と同じコードの不具合の修正を、Wave 9 の完了まで待たないためです（`PW10` の D2）。Wave 11 の子チケットは、`PW10` ではなく完了済みの `PW06` に依存します。Wave 6 の統合で見つけた、無関係なコードの不具合の修正を、Wave 7 の完了まで待たないためです（`PW11` の D2）。Wave 12〜28 の子チケットは、どの Wave の親にも依存しません。「依存」に書いた子チケットどうしの順番のほかは、互いに独立した不具合・改善で、Wave ごとのバッチトレインでも 1 件ずつでも着地できるためです（`PW12` の D2。macOS CI 経過観察中で `blocked` の [G64](../_features/G64-macos-test-process-heap-corruption-abort.md) 1 件のみ Wave 外に置く）。
-子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、GA27〜GA35、GA36〜GA43、E33〜E38、GA44〜GA59、GA62〜GA99・GB01〜GB10・GB14〜GB99・GC01〜GC99・GD01〜GD99・GE01〜GE11、D33〜D34）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)、[第12フェーズ（Wave 9）](#第12フェーズwave-9wave-5-の実装とレビューで見つけた問題の修正の実装方針2026-12-17)、[第13フェーズ（Wave 10）](#第13フェーズwave-10wave-8-の実装とレビューで見つけた問題の修正の実装方針2026-12-18)、[第14フェーズ（Wave 11）](#第14フェーズwave-11wave-6-の実装とレビューで見つけた問題の修正の実装方針2026-12-19)、[第15フェーズ（Wave 12〜28）](#第15フェーズwave-1228lean-4-と-f-の形式モデル検証で見つけた欠陥の修正の実装方針2026-12-24)、[第16フェーズ（Wave 29）](#第16フェーズwave-29blood-横断ベンチマーク比較からの性能省メモリ単発増分検査の改善の実装方針2026-12-25)にあります。
+子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、GA27〜GA35、GA36〜GA43、E33〜E38、GA44〜GA59、GA62〜GA99・GB01〜GB10・GB14〜GB99・GC01〜GC99・GD01〜GD99・GE01〜GE20、C25〜C29、D33〜D34）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)、[第12フェーズ（Wave 9）](#第12フェーズwave-9wave-5-の実装とレビューで見つけた問題の修正の実装方針2026-12-17)、[第13フェーズ（Wave 10）](#第13フェーズwave-10wave-8-の実装とレビューで見つけた問題の修正の実装方針2026-12-18)、[第14フェーズ（Wave 11）](#第14フェーズwave-11wave-6-の実装とレビューで見つけた問題の修正の実装方針2026-12-19)、[第15フェーズ（Wave 12〜28）](#第15フェーズwave-1228lean-4-と-f-の形式モデル検証で見つけた欠陥の修正の実装方針2026-12-24)、[第16フェーズ（Wave 29）](#第16フェーズwave-29blood-横断ベンチマーク比較からの性能省メモリ単発増分検査の改善の実装方針2026-12-25)、[第17フェーズ（Wave 30）](#第17フェーズwave-30bloodrust-比較に基づく所有権コントラクト透明化opt-in-線形リソース検査付きゼロコピービューの実装方針2026-12-29)、[第18フェーズ（Wave 31）](#第18フェーズwave-31直接実行-io-def標準-osio-api-の共有借用化os-パス変換スタック小バッファ化の実装方針2026-12-29)、[第19フェーズ（Wave 32）](#第19フェーズwave-32ストリーム融合の要素インスタンスエフェクト検査の補完pr-408-標準ライブラリデグレ修正完了済み付録整理macos-ci-異常終了ログ監査の実装方針2026-12-30)、[第20フェーズ（Wave 33〜40）](#第20フェーズwave-3340関数型スタイルの性能改善計画全-238-提案の体系的実装の実装方針2026-12-30)にあります。
 
 | ID | チケット | 優先 | 規模 | 依存 | 状態 |
 | --- | --- | --- | --- | --- | --- |
@@ -89,6 +89,14 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PW30 | [Wave 30: Blood・Rust 比較に基づく所有権コントラクト透明化・opt-in 線形リソース・検査付きゼロコピービュー（7 件）](_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) | P1 | XL | PW29, E39, A61, A62, A63, B18, C25, C26 | done（2026-12-29） |
 | PW31 | [Wave 31: 直接実行 `io def`・標準 OS/IO API の共有借用化・OS パス変換スタック小バッファ化（4 件）](_completed/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) | P1 | L | PW30, PM35, A64, E40, E41 | done（2026-12-29） |
 | PW32 | [Wave 32: ストリーム融合の要素インスタンスエフェクト検査の補完・PR #408 標準ライブラリデグレ修正・完了済み付録整理・macOS CI 異常終了ログ監査（2 件＋条件付き調査 1 件）](_completed/PW32-wave32-stream-fusion-element-instance-effects-and-macos-ci-audit.md) | P2 | S | PW31, GE12, GE16 | done（2026-12-30。`GE12`・`GE16` を完了し、完了済みチケットの付録 3 件を `_completed/` へ収容。`G64` は 2026-12-22 run `#900` の `SIGSEGV` crash report を記録して経路 C で Wave から外した） |
+| PW33 | [Wave 33: 関数型スタイル計測基盤の 74 グループ拡張・融合／最適化上限レポート・2 乗累積警告・パイプライン `@no_alloc` 整合（フェーズ 0：5 件）](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) | P0 | L | PW32, PX09, PX10, GE18, GE19, GE20 | todo |
+| PW34 | [Wave 34: `wasm32` `datalayout` 正当性修正、10〜14,000 倍の 2 乗劣化・部分走査・読み取りキャプチャ解消、および再帰スタック安全性（フェーズ 1：7 件）](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) | P0 | XL | (PW33), GE17, PS01, PS02, PS03, PS04, PS05, PM36 | todo |
+| PW35 | [Wave 35: ビルド条件（`--trap-info`・`--overflow-report`・`--coverage`・`-g`・`-O0`・`-Os`/`-Oz`・自動 ThinLTO）での最適化共通化（フェーズ 2：2 件）](PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md) | P1 | L | (PW34), PB57, PB58 | todo |
+| PW36 | [Wave 36: クロージャ特殊化・スタック環境配置の拡張と大サイズ・共用体ラップ状態のインプレース引き渡し（フェーズ 3：5 件）](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) | P1 | XL | (PW34), (PW35), PS06, PS07, PM37, PM38, PM39 | todo |
+| PW37 | [Wave 37: 既定 `small` アロケータの動的ビルダ `noalias` 復元、ストリーム融合・SIMD 水平還元の全面拡大、および `Iter`/`String` 融合（フェーズ 4：5 件）](PW37-wave37-small-allocator-noalias-and-stream-fusion-expansion.md) | P0 | XL | (PW36), PM40, PS08, PS09, PS10, PS11 | todo |
+| PW38 | [Wave 38: 標準ライブラリ（`List`・`Array`・`Vec`・`HashMap`/`Map`/`Set`・`String`・`PriorityQueue`・計算式）の全面高速化と公開 API 拡充（フェーズ 5：11 件）](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) | P1 | XL | (PW37), PS12, PS13, PS14, PS15, PS16, PS17, PS18, PS19, C27, C28, C29 | todo |
+| PW39 | [Wave 39: `Seq` パイプライン静的脱仮想化、分割統治・2 段リスト再帰・決定木 `match`、再帰共用体セル再利用拡張、および `small` アロケータ解放高速化（フェーズ 6：5 件）](PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md) | P1 | XL | (PW38), PS20, PS21, PS22, PM41, PM42 | todo |
+| PW40 | [Wave 40: エスケープクロージャの即時パック・射影キャプチャ・`fastcc` ABI、複合型 `noundef`・ニッチ圧縮、および最終総合再計測（フェーズ 7：3 件）](PW40-wave40-closure-abi-aggregate-noundef-and-fast-backend-polish.md) | P2 | L | (PW39), PS23, PS24, PM43 | todo |
 
 ### PX. 計測基盤
 
@@ -102,6 +110,8 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PX06 | [性能計測の記録を是正する（main のコミットと生データの記録、ベンチ構成と VSIX 構成の差、`regex_dfa` の順位の再計測、台帳の最新実測サマリー）](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md) | P1 | S | PX01, PX05 | done（2026-12-15。`docs/benchmarks.md` に記録の規約 8 項目・VSIX 同梱構成差・非祖先スナップショット注記を追加し、`regex` 独立 3 試行・`hello` サイズとピーク RSS を再計測、台帳の最新実測サマリーを刷新） |
 | PX07 | [所有値の受け渡しと解放の計測を足す（最小プログラム `benchmarks/handoff`、実行命令数、`free(NULL)` の回数、出力 IR の解放呼び出し数、RSS の増分）](_completed/PX07-owned-handoff-and-drop-measurement.md) | P0 | S | PW04, PX01 | done（2026-12-19。`benchmarks/handoff` と `run-handoff.mjs` を足した。呼び出し 1 回あたりの命令数、1 サンプルあたりの命令数・`free(NULL)`・RSS の増分、出力 IR の解放の数を測る。`PW06` の before／after の基準） |
 | PX08 | [同じ計算の命令型と関数型の書き方を対で測るランナーを足し、コンパイラが std の名前で判定する箇所を台帳のテストで固定する（`benchmarks/styles`、`benchmarks/run-styles.mjs`、`tests/std_name_ledger.rs`）](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) | P0 | M | PW06, PX07, PX01 | done（2026-12-20。`benchmarks/styles` 8 プログラム・`run-styles.mjs`・`tests/std_name_ledger.rs` 132 件を追加し、`PW07-before` フル計測完了。S1 通過: 0.385% / 0.244%） |
+| PX09 | [スタイル比較ベンチマークの 48 グループ拡張、ビルド 6 条件プロファイル、中央値実行時間・チェックサム検証、および微小改善の命令数検証規約](PX09-expand-style-benchmarks-build-profiles-and-median-timing.md) | P0 | M | – | todo |
+| PX10 | [マルチプラットフォーム `styles` 比較、`algorithm` 関数型残差プロファイル、および融合ループ SIMD ベクトル化自動検査](PX10-multiplatform-styles-app-residual-profiling-and-fused-simd-check.md) | P1 | M | (PX09) | todo |
 
 ### PR. 実行速度
 
@@ -205,6 +215,30 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PR97 | [変数を束縛する OR パターンが重なるたびに `tsuzuri check` の時間が候補の数だけ掛け合わされ、`let A n \| B n \| C n \| D n = … else return` を 7 行続けた正しい関数が `E1017` で拒否される](_completed/PR97-nested-or-patterns-exponential-ownership-check.md) | P2 | M | GD65 | done |
 | PR98 | [範囲証明の拡張（長さエイリアス・`Bytes.find` 事後条件・4 分木ヒープ）、32-bit 除算縮小、および特化 `u64`/`i64` SWAR 整数解析](_completed/PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md) | P1 | M | – | done |
 | PR99 | [`tsuzuri_tz_scope_run` のスタック一括確保、呼び出しスレッド計算参加、およびバッチ投入・並列起床（`tzr_wakep_n`）](_completed/PR99-tzroutine-scope-inline-caller-and-batch-multi-wakeup.md) | P2 | M | (GC19) | done |
+| PS01 | [ループ・`fold`・末尾再帰における配列・文字列・リスト累積の容量倍増ビルダへの単一パス自動昇格](PS01-loop-accumulator-builder-promotion-for-array-string-and-list.md) | P0 | L | (PS12) | todo |
+| PS02 | [コンストラクタ法末尾再帰（TRMC）・結合的数値アキュムレータ変換・借用リスト残りビュー自己末尾ループ化](PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md) | P0 | L | – | todo |
+| PS03 | [最終使用所有配列の先頭分解パターン `[v, ..rest]` のゼロコピーオフセット転送](PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md) | P0 | M | – | todo |
+| PS04 | [ランダムアクセス入力の添字変換ビュー融合、早期終了時の残りプロデューサトラップ検証ループ、および `StringLength` 範囲証明](PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md) | P0 | L | – | todo |
+| PS05 | [クロージャ記述子の多引数直接エントリ、借用キャプチャの中間クローン除去、および読み取り専用コールバック引数の借用特殊化](PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md) | P0 | L | – | todo |
+| PS06 | [共用体・レコード・タプル格納クロージャ、関数合成、ローカル分岐関数束縛、および標準ライブラリへの関数値渡しの特殊化拡張](PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md) | P1 | L | (PS05) | todo |
+| PS07 | [AST コスト重み付き特殊化予算、簡約→末尾再帰→融合の再適用パイプライン、および大関数 `last_use` 分割スケーリング](PS07-ast-weighted-specialization-budget-simplify-fixpoint-and-rec-fusion.md) | P2 | M | – | todo |
+| PS08 | [無トラップ生成側のトラップ許容コンシューマ融合、多段ビルダ終端、非 `Copy` 要素融合、および `flat_map` 融合拡大](PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md) | P1 | L | – | todo |
+| PS09 | [融合簡約の SIMD 水平還元（整数 `min`/`max`/wrapping 和）、最終使用所有配列のバッファ再利用、および 2 パス `filter`](PS09-horizontal-reduction-two-pass-filter-owned-array-reuse-and-simd-max.md) | P1 | L | (PS08), (PM40) | todo |
+| PS10 | [`Iter` 終端の確実なインライン展開、Exact-size 事前確保、`zip`/`chain` 内部カーソル化、および `skip` の一括前進](PS10-iter-terminal-inlining-exact-size-reservation-zip-chain-and-advance.md) | P1 | M | – | todo |
+| PS11 | [`String.chars` のエンコーディング分岐ループ外移動、`String.split` 遅延・直接融合、および `String.join` プロデューサ直結](PS11-string-chars-encoding-hoist-split-fusion-simd-ranges-and-join-producers.md) | P1 | M | (PS04) | todo |
+| PS12 | [非 `Copy` 対応 `Vec`→単一チャンクリスト一括移動ビルトイン、組み込み `List` 関数のストリーム融合登録、および `List.rev \|> List.fold` 逆順チャンク走査融合](PS12-non-copy-vec-into-single-chunk-list-and-builtin-list-stream-fusion.md) | P1 | L | – | todo |
+| PS13 | [`std/List.tz` 全関数のチャンク連続スライス直接走査化、逆順走査による `rev` 排除、および所有・借用 `List.skip` 最適化](PS13-list-stdlib-direct-chunk-scanning-reverse-traversal-and-owned-skip.md) | P1 | L | (PS12) | todo |
+| PS14 | [`std/Array.tz` の Exact-size 構築、非負 `bool` 返す `HashSet.insert_mut` 活用、整数ゼロ確保イントロソート／基数ソート、および木構造保持ペアワイズ浮動小数点加算](PS14-array-stdlib-exact-builders-integer-introsort-radix-and-pairwise-sum.md) | P1 | L | – | todo |
+| PS15 | [`Vec` 構築ループの早期リターン融合、`Vec` スライス一括操作・`Copy` 限定インプレース `retain`、および `Vec`/`String` 長さ範囲証明の伝播](PS15-vec-early-return-fusion-bulk-slice-ops-and-vec-string-bounds-proofs.md) | P2 | M | – | todo |
+| PS16 | [`HashMap` の `Array.replace_in` 値更新・フィンガープリント照合・プローブ削減、および `Map`/`Set` のチャンク直接融合マージ](PS16-hashmap-replace-in-fingerprints-and-map-set-chunk-producer-merges.md) | P1 | M | – | todo |
+| PS17 | [`String`・`Utf8String` の一括スキャン変換・SIMD 文字数カウント・整数フォーマット直接書き込み、および `IO.puts` 非連結直接出力](PS17-string-utf8string-bulk-transforms-simd-char-count-and-direct-io-puts.md) | P2 | M | – | todo |
+| PS18 | [`PriorityQueue` 4 分ヒープの `Array.replace_in` 2 段階シフト、`SmallVec.extend_slice` の `Array.blit` 化、`Json` 逆順構築排除、および名前特別扱い台帳の一般化](PS18-priority-queue-four-ary-replace-sift-smallvec-blit-and-name-hook-cleanup.md) | P2 | M | – | todo |
+| PS19 | [`Maybe`/`Result` 計算式の `for .. in` ループ脱糖・多段 `Bind` 平坦化、および `io` 計算式の分岐・ループ直接展開拡大](PS19-maybe-result-ce-for-bind2-desugaring-and-io-branch-loop-direct-lowering.md) | P2 | M | – | todo |
+| PS20 | [`Seq` 遅延パイプラインの静的ステートマシン脱仮想化、`step` 出力スロット渡し、`List.to_seq` チャンク遅延走査、および `Seq.to_array` 容量予約](PS20-seq-pipeline-devirtualization-in-place-step-abi-and-lazy-list-to-seq.md) | P1 | L | (C27) | todo |
+| PS21 | [分割統治 2 分岐再帰の片側末尾ループ化・所有リストの 2 段アンロール末尾ループ・相互再帰 SCC ループ化と範囲伝播](PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md) | P1 | L | (PS02) | todo |
+| PS22 | [ネストパターンマッチの決定木 `switch` 統合と最終使用共用体ペイロード・リスト残余の直接ムーブ抽出](PS22-decision-tree-switch-lowering-and-last-use-payload-list-tail-moves.md) | P1 | M | – | todo |
+| PS23 | [1 ワードキャプチャの `env` ポインタ即時パック、レコード部分フィールド射影キャプチャ、環境アラインメント詰め、および内部クロージャ `fastcc` ABI](PS23-immediate-packed-captures-field-projection-and-fastcc-closure-abi.md) | P2 | M | (PS05) | todo |
+| PS24 | [非共用体複合型の `noundef` 付与、空配列ゼロ確保化、純粋ヘルパ属性強化、および `--fast-backend` 範囲事実連携の総仕上げ](PS24-aggregate-noundef-empty-array-zero-alloc-and-fast-backend-range-facts.md) | P2 | M | (GE17) | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -245,6 +279,14 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PM33 | [`Array.sort_with` / `sort_by` の最終使用バッファ引き継ぎと単一スクラッチ `sort_*_mut`](_completed/PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md) | P2 | S | (PR77), (GB53) | done |
 | PM34 | [純粋ヒープバッファの最終使用直後早期解放と添字複写 `new [T](n, \i -> src[i])` の `memcpy` 化](_completed/PM34-pure-heap-early-free-and-slice-copy-new-array.md) | P2 | M | – | done |
 | PM35 | [OS パス変換の 512 B スタック小バッファ化と Windows 直接 UTF-16 `WCHAR` 変換による一時ヒープ確保の除去](_completed/PM35-os-path-stack-small-buffer-and-win32-direct-utf16.md) | P1 | M | (PM32) | done（2026-12-29、Wave 31） |
+| PM36 | [メインスレッドおよび再帰 `tzroutine` の仮想スタック予約サイズ拡大とマニフェスト・CLI 上限設定](PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md) | P1 | M | – | todo |
+| PM37 | [非エスケープクロージャ環境の再帰関数・推移キャプチャ・Windows スタック配置拡張と一時小バッファのスタック昇格拡大](PM37-recursive-transitive-and-win64-stack-closure-and-buffer-promotion.md) | P1 | M | – | todo |
+| PM38 | [`fold`・共用体ラップ戻り値・複数引数・レコード再構築へのインプレース状態引き渡し拡張](PM38-in-place-state-handoff-for-fold-union-results-and-reconstructed-slots.md) | P1 | L | – | todo |
+| PM39 | [小複合型の分岐 SSA `phi` 化、共用体・タプルフィールド転送、一時値・早期リターンの静的ドロップ除去、およびエントリ `alloca` 集約](PM39-small-aggregate-phi-scalarization-union-forwarding-and-static-drops.md) | P1 | M | – | todo |
+| PM40 | [既定 `small` アロケータにおける動的サイズ配列ビルダの `noalias` 保証復元と SIMD ベクトル化](PM40-preserve-noalias-on-dynamic-small-allocator-array-builders.md) | P0 | M | – | todo |
+| PM41 | [再帰共用体セル再利用の分岐単位化・同サイズ異型再利用・ムーブ引数 `noalias`・遅延 null クリア](PM41-per-arm-cross-union-cell-reuse-noalias-and-lazy-null-clear.md) | P1 | M | – | todo |
+| PM42 | [`small` アロケータのサイズ指定インライン解放、バッチ解放、大バッファ TLS キャッシュ、および ThinLTO アロケータ属性統一](PM42-sized-inline-small-free-large-buffer-tls-cache-and-alloc-attributes.md) | P1 | M | – | todo |
+| PM43 | [値表現共用体の直接 SSA 構築、ポインタ provenance 維持キャスト、およびネスト共用体・`Result` ニッチ圧縮](PM43-direct-ssa-union-construction-pointer-provenance-and-niche-packing.md) | P2 | M | (PS24) | todo |
 
 ### PB. ビルド速度
 
@@ -306,6 +348,8 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PB54 | [要素が 1,024 個を超える固定長配列を持つ値を返すか、`Vec.push`・関数値・`dyn` のメソッドに渡すか、代入の右辺の `if` で選ぶか、その型に `Drop` を付けると、最適化ビルドの時間が数秒から 1 分以上になる](_completed/PB54-large-aggregates-compile-time.md) | P2 | L | GC32 | done（2026-12-27、PW21） |
 | PB55 | [単発 CLI `tsuzuri check` の無変更時・前段入力キー短絡キャッシュ](_completed/PB55-pre-analysis-warm-check-short-circuit.md) | P1 | S | – | done |
 | PB56 | [単発 CLI `tsuzuri check` のディスク永続ルート増分検査（関数本体編集）とルート KG 再利用](_completed/PB56-disk-persisted-root-incremental-check-and-kg-reuse.md) | P1 | L | PB55, GD18, GD19, (GC82) | done |
+| PB57 | [`LastUses` キーの展開インスタンス ID 拡張による `--trap-info`・`--coverage`・`--overflow-report`・`-g` での簡約・融合・インプレース更新の有効化](PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) | P1 | L | – | todo |
+| PB58 | [`-O0`・`tsuzuri test` での軽量簡約・融合、`-Os`/`-Oz` での非膨張融合、および自動 ThinLTO のホットヘルパ同一 CGU 配置](PB58-o0-test-lightweight-simplify-size-fusion-and-thinlto-cgu-colocation.md) | P1 | M | PB57 | todo |
 
 ## `_features` との関係
 
@@ -336,6 +380,23 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | [D10](../_features/_completed/D10-f16-hardware.md) f16 のハードウェア経路 | 数値型の演算経路は D10 |
 
 ## 推奨フェーズ
+
+### 第20フェーズ（Wave 33〜40：関数型スタイルの性能改善計画・全 238 提案の体系的実装）の実装方針（2026-12-30）
+
+[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（第 2 版）および [fp-perf-100x-improvement-plan-probes.md](../_reports/fp-perf-100x-improvement-plan-probes.md)（全 74 グループ・174 バリアント再計測）に基づき、取り下げた 2 件（`FP-L03`・`FP-J08`）を除く全 **238 件**の改善提案を、`_perfs/` の **36 件**（`PX09`〜`PX10`、`PB57`〜`PB58`、`PM36`〜`PM43`、`PS01`〜`PS24`）と `_features/` の **7 件**（`GE17`〜`GE20`、`C27`〜`C29`）の計 **43 子チケット**に分割し、報告書の実装フェーズ 0〜7 に対応する **8 つの Wave 親チケット（`PW33`〜`PW40`）** として編成しました。
+
+| Wave | 親 | 子チケット | 承認 |
+| --- | --- | --- | --- |
+| 33. 計測基盤の 74 グループ拡張・融合／上限レポート・2 乗累積警告・パイプライン `@no_alloc` 整合（フェーズ 0：5 件） | [PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) | [PX09](PX09-expand-style-benchmarks-build-profiles-and-median-timing.md)・[PX10](PX10-multiplatform-styles-app-residual-profiling-and-fused-simd-check.md)・[GE18](../_features/GE18-pipeline-function-call-no-alloc-effect-parity.md)・[GE19](../_features/GE19-fusion-and-optimization-budget-diagnostic-reports.md)・[GE20](../_features/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) | `GE19`・`GE20` のみ要承認 |
+| 34. `wasm32` `datalayout` 正当性修正、10〜14,000 倍の 2 乗劣化・部分走査・読み取りキャプチャ解消、および再帰スタック安全性（フェーズ 1：7 件） | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) | [GE17](../_features/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md)・[PS01](PS01-loop-accumulator-builder-promotion-for-array-string-and-list.md)・[PS02](PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)・[PS03](PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md)・[PS04](PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md)・[PS05](PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)・[PM36](PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md) | `PS01`（D-76）・`PM36` のみ要承認 |
+| 35. ビルド条件（`--trap-info`・`--overflow-report`・`--coverage`・`-g`・`-O0`・`-Os`/`-Oz`・自動 ThinLTO）での最適化共通化（フェーズ 2：2 件） | [PW35](PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md) | [PB57](PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md)・[PB58](PB58-o0-test-lightweight-simplify-size-fusion-and-thinlto-cgu-colocation.md) | `PB58` 一部要承認 |
+| 36. クロージャ特殊化・スタック環境配置の拡張と大サイズ・共用体ラップ状態のインプレース引き渡し（フェーズ 3：5 件） | [PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) | [PS06](PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md)・[PS07](PS07-ast-weighted-specialization-budget-simplify-fixpoint-and-rec-fusion.md)・[PM37](PM37-recursive-transitive-and-win64-stack-closure-and-buffer-promotion.md)・[PM38](PM38-in-place-state-handoff-for-fold-union-results-and-reconstructed-slots.md)・[PM39](PM39-small-aggregate-phi-scalarization-union-forwarding-and-static-drops.md) | `PM38`（FP-F05）のみ要承認 |
+| 37. 既定 `small` アロケータの動的ビルダ `noalias` 復元、ストリーム融合・SIMD 水平還元の全面拡大、および `Iter`/`String` 融合（フェーズ 4：5 件） | [PW37](PW37-wave37-small-allocator-noalias-and-stream-fusion-expansion.md) | [PM40](PM40-preserve-noalias-on-dynamic-small-allocator-array-builders.md)・[PS08](PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS09](PS09-horizontal-reduction-two-pass-filter-owned-array-reuse-and-simd-max.md)・[PS10](PS10-iter-terminal-inlining-exact-size-reservation-zip-chain-and-advance.md)・[PS11](PS11-string-chars-encoding-hoist-split-fusion-simd-ranges-and-join-producers.md) | `PS08`（FP-D01）等一部のみ要承認 |
+| 38. 標準ライブラリ（`List`・`Array`・`Vec`・`HashMap`/`Map`/`Set`・`String`・`PriorityQueue`・計算式）の全面高速化と公開 API 拡充（フェーズ 5：11 件） | [PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) | [PS12](PS12-non-copy-vec-into-single-chunk-list-and-builtin-list-stream-fusion.md)・[PS13](PS13-list-stdlib-direct-chunk-scanning-reverse-traversal-and-owned-skip.md)・[PS14](PS14-array-stdlib-exact-builders-integer-introsort-radix-and-pairwise-sum.md)・[PS15](PS15-vec-early-return-fusion-bulk-slice-ops-and-vec-string-bounds-proofs.md)・[PS16](PS16-hashmap-replace-in-fingerprints-and-map-set-chunk-producer-merges.md)・[PS17](PS17-string-utf8string-bulk-transforms-simd-char-count-and-direct-io-puts.md)・[PS18](PS18-priority-queue-four-ary-replace-sift-smallvec-blit-and-name-hook-cleanup.md)・[PS19](PS19-maybe-result-ce-for-bind2-desugaring-and-io-branch-loop-direct-lowering.md)・[C27](../_features/C27-seq-terminal-combinators-and-iter-reduction-window-views.md)・[C28](../_features/C28-associative-collection-change-borrowed-lookup-of-array-and-try-fold.md)・[C29](../_features/C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md) | `C27`〜`C29` のみ要承認 |
+| 39. `Seq` パイプライン静的脱仮想化、分割統治・2 段リスト再帰・決定木 `match`、再帰共用体セル再利用拡張、および `small` アロケータ解放高速化（フェーズ 6：5 件） | [PW39](PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md) | [PS20](PS20-seq-pipeline-devirtualization-in-place-step-abi-and-lazy-list-to-seq.md)・[PS21](PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)・[PS22](PS22-decision-tree-switch-lowering-and-last-use-payload-list-tail-moves.md)・[PM41](PM41-per-arm-cross-union-cell-reuse-noalias-and-lazy-null-clear.md)・[PM42](PM42-sized-inline-small-free-large-buffer-tls-cache-and-alloc-attributes.md) | `PM42`（キャッシュサイズ）のみ要承認 |
+| 40. エスケープクロージャの即時パック・射影キャプチャ・`fastcc` ABI、複合型 `noundef`・ニッチ圧縮、および最終総合再計測（フェーズ 7：3 件） | [PW40](PW40-wave40-closure-abi-aggregate-noundef-and-fast-backend-polish.md) | [PS23](PS23-immediate-packed-captures-field-projection-and-fastcc-closure-abi.md)・[PS24](PS24-aggregate-noundef-empty-array-zero-alloc-and-fast-backend-range-facts.md)・[PM43](PM43-direct-ssa-union-construction-pointer-provenance-and-niche-packing.md) | 不要 |
+
+- `PW12` の D2 に従い、子チケット自体は未完了 Wave 親への強依存を持たず、`node scripts/repo-kb.mjs train` によりファイル非重複レーンへ並列スケジューリングできます。特に P0 かつ承認不要の `GE17`・`PX09`・`PS02`〜`PS05`・`PM40` は最優先で並行着手できます。
 
 ### 第19フェーズ（Wave 32：ストリーム融合の要素インスタンスエフェクト検査の補完・PR #408 標準ライブラリデグレ修正・完了済み付録整理・macOS CI 異常終了ログ監査）の実装方針（2026-12-30）
 
