@@ -1573,6 +1573,12 @@ fn why(code: &'static str) -> Why {
     }
 }
 
+/// Whether the function value `callee` applied to `supplied` arguments is a partial application:
+/// its type takes more parameters, so the result is a closure.
+fn partially_applies(callee: &TypedExpr, supplied: usize) -> bool {
+    matches!(&callee.ty, Type::Function(parameters, _) if supplied < parameters.len())
+}
+
 /// Follows a value that may carry functions back to the functions it may hold: named functions,
 /// closures, partial applications, literals and immutable locals bound to them, or a parameter of
 /// the scanned function.
@@ -1620,7 +1626,7 @@ fn argument<'a>(
                 if matches!(
                     callee.kind,
                     TypedExprKind::Function(FunctionRef::User(_)) | TypedExprKind::Closure(..)
-                ) && matches!(&callee.ty, Type::Function(parameters, _) if arguments.len() < parameters.len()) =>
+                ) && partially_applies(callee, arguments.len()) =>
             {
                 pending.push(callee);
                 pending.extend(arguments);
@@ -1946,6 +1952,9 @@ struct Scan<'s, 'a> {
     environment_copies: BTreeSet<(usize, usize, usize)>,
     flag_locals: BTreeSet<usize>,
     ignored_flag_calls: BTreeSet<*const TypedExpr>,
+    /// GE18: the partial applications on the right of a pipe that supplies their last argument,
+    /// where the emitter calls the function with all the arguments and builds no closure.
+    piped_partials: BTreeSet<*const TypedExpr>,
 }
 
 impl<'s, 'a> Scan<'s, 'a> {
@@ -2101,7 +2110,7 @@ impl<'s, 'a> Scan<'s, 'a> {
                 {
                     pending.push(&bound[idx]);
                 }
-                K::Call(inner, bound) if matches!(&inner.ty, Type::Function(parameters, _) if bound.len() < parameters.len()) => {
+                K::Call(inner, bound) if partially_applies(inner, bound.len()) => {
                     match &inner.kind {
                         K::Function(FunctionRef::User(id)) => {
                             found.push((*id, bound.iter().collect()))
@@ -2232,6 +2241,44 @@ impl<'s, 'a> Scan<'s, 'a> {
         let supplied: Vec<&'a TypedExpr> =
             captures.iter().chain(arguments.iter().copied()).collect();
         self.record_call(callee, supplied, span);
+    }
+
+    /// The call of the function value `callee` with `values`, as a call expression makes it and as
+    /// a pipe makes it with the piped value last (GE18: `x |> f a` is the call `f a x`).
+    fn applied(&mut self, callee: &'a TypedExpr, values: &[&'a TypedExpr], span: Span) {
+        use TypedExprKind as K;
+        match &callee.kind {
+            K::Function(FunctionRef::User(id)) => {
+                self.host_call_here(*id, span);
+                self.call_site(*id, &[], values, span);
+            }
+            K::Closure(id, captures) => self.call_site(*id, captures, values, span),
+            K::Function(FunctionRef::Builtin(instance)) => {
+                if builtin_facts(instance.builtin).callbacks {
+                    self.value_call(None, values, span);
+                }
+            }
+            _ => self.value_call(Some(callee), values, span),
+        }
+    }
+
+    /// A call borrows the environment of the function value that it calls: reading the local
+    /// `callee` for the call copies no environment.
+    fn lend_environment(&mut self, callee: &TypedExpr) {
+        use TypedExprKind as K;
+        if self.environment_copies.is_empty() {
+            return;
+        }
+        let mut target = callee;
+        while let K::Dereference(inner) | K::BorrowOperand(inner) | K::Borrow(inner, false) =
+            &target.kind
+        {
+            target = inner;
+        }
+        if matches!(target.kind, K::Local(_)) {
+            self.environment_copies.remove(&position(target.span));
+            self.environment_copies.remove(&position(callee.span));
+        }
     }
 
     /// Records a call of `callee` with all the values it receives (captures first).
@@ -2773,38 +2820,37 @@ impl<'s, 'a> Scan<'s, 'a> {
                         stack.push(Item::Node(left, read(false)));
                         return true;
                     }
-                    match &right.kind {
-                        K::Function(FunctionRef::User(id)) | K::Closure(id, _) => {
-                            let captures: &'a [TypedExpr] = match &right.kind {
-                                K::Closure(_, captures) => captures,
-                                _ => &[],
-                            };
-                            self.host_call_here(*id, span);
-                            self.call_site(*id, captures, &[left.as_ref()], span);
+                    // GE18: the pipe is the call `head bound.. left` when `right` is the partial
+                    // application `head bound..`, and `right left` otherwise, so it has the effects
+                    // of that call expression.
+                    let (head, bound): (&'a TypedExpr, &'a [TypedExpr]) = match &right.kind {
+                        K::Call(head, bound) if partially_applies(head, bound.len()) => {
+                            (head, bound)
                         }
-                        K::Call(callee, arguments)
-                            if matches!(
-                                callee.kind,
-                                K::Function(FunctionRef::User(_)) | K::Closure(..)
-                            ) =>
-                        {
-                            let (K::Function(FunctionRef::User(id)) | K::Closure(id, _)) =
-                                &callee.kind
-                            else {
-                                unreachable!()
-                            };
-                            let captures: &'a [TypedExpr] = match &callee.kind {
-                                K::Closure(_, captures) => captures,
-                                _ => &[],
-                            };
-                            let supplied: Vec<&'a TypedExpr> = arguments
-                                .iter()
-                                .chain(std::iter::once(left.as_ref()))
-                                .collect();
-                            self.host_call_here(*id, span);
-                            self.call_site(*id, captures, &supplied, span);
-                        }
-                        _ => self.value_call(Some(right), &[left.as_ref()], span),
+                        _ => (right, &[]),
+                    };
+                    let supplied: Vec<&'a TypedExpr> =
+                        bound.iter().chain(std::iter::once(left.as_ref())).collect();
+                    self.applied(head, &supplied, span);
+                    self.lend_environment(right);
+                    let module = self.state.module;
+                    if partially_applies(head, supplied.len()) {
+                        self.source(Effect::Alloc, span, "partial-application");
+                    } else if !bound.is_empty()
+                        && crate::llvm::call_specialization::as_saturated_direct_call(
+                            expression, module,
+                        )
+                        .is_some_and(|call| {
+                            crate::llvm::call_specialization::can_emit_saturated_direct_call(
+                                module,
+                                call.function,
+                            )
+                        })
+                    {
+                        // The emitter writes one direct call of the named function with every
+                        // argument. Any other `right` is built as a closure and then applied.
+                        self.piped_partials
+                            .insert(right.as_ref() as *const TypedExpr);
                     }
                     let left_pinned = if pinning_argument_mask(self.state.module, right, 1) == 1 {
                         boundary_of(self.state.module, right)
@@ -2879,20 +2925,7 @@ impl<'s, 'a> Scan<'s, 'a> {
                     }
                     return true;
                 }
-                // A call borrows the environment of the function value that it calls.
-                if !self.environment_copies.is_empty() {
-                    let mut target = callee.as_ref();
-                    while let K::Dereference(inner)
-                    | K::BorrowOperand(inner)
-                    | K::Borrow(inner, false) = &target.kind
-                    {
-                        target = inner;
-                    }
-                    if matches!(target.kind, K::Local(_)) {
-                        self.environment_copies.remove(&position(target.span));
-                        self.environment_copies.remove(&position(callee.span));
-                    }
-                }
+                self.lend_environment(callee);
                 // F19: a `Simd.load`/`Simd.store` that the range facts prove in range cannot trap,
                 // as the emitter writes it without its check; the call does nothing else. PR15: nor
                 // can a `Bytes` word load or store.
@@ -2932,8 +2965,7 @@ impl<'s, 'a> Scan<'s, 'a> {
                         .is_some_and(|facts| facts.capacity_non_negative(&arguments[0]))
                 {
                     self.source_why(Effect::Alloc, span, builtin_why(builtin));
-                    if matches!(&callee.ty, Type::Function(parameters, _) if arguments.len() < parameters.len())
-                    {
+                    if partially_applies(callee, arguments.len()) {
                         self.source(Effect::Alloc, span, "partial-application");
                     }
                     self.exempt(Effect::Trap, span, "non-negative-length");
@@ -2998,20 +3030,11 @@ impl<'s, 'a> Scan<'s, 'a> {
                     return true;
                 }
                 let values: Vec<&'a TypedExpr> = arguments.iter().collect();
-                if let K::Function(FunctionRef::User(id)) = &callee.kind {
-                    self.host_call_here(*id, span);
-                }
-                match &callee.kind {
-                    K::Function(FunctionRef::User(id)) => self.call_site(*id, &[], &values, span),
-                    K::Closure(id, captures) => self.call_site(*id, captures, &values, span),
-                    K::Function(FunctionRef::Builtin(instance)) => {
-                        if builtin_facts(instance.builtin).callbacks {
-                            self.value_call(None, &values, span);
-                        }
-                    }
-                    _ => self.value_call(Some(callee), &values, span),
-                }
-                if matches!(&callee.ty, Type::Function(parameters, _) if arguments.len() < parameters.len())
+                self.applied(callee, &values, span);
+                if partially_applies(callee, arguments.len())
+                    && !self
+                        .piped_partials
+                        .contains(&(expression as *const TypedExpr))
                 {
                     self.source(Effect::Alloc, span, "partial-application");
                 }
@@ -3076,8 +3099,7 @@ impl<'s, 'a> Scan<'s, 'a> {
                 }
                 // The callee receives these arguments; a partial application is used as its
                 // result is, with these arguments already supplied.
-                let consumer = if matches!(&callee.ty, Type::Function(parameters, _) if arguments.len() < parameters.len())
-                {
+                let consumer = if partially_applies(callee, arguments.len()) {
                     Consumer {
                         supplied: ctx.consumer.supplied.saturating_add(arguments.len()),
                         alias: ctx.consumer.alias,
@@ -4244,6 +4266,7 @@ fn scan_function(state: &mut State<'_>, id: usize) -> Result<Local, Diagnostic> 
             .map(|parameter| parameter.id)
             .collect(),
         ignored_flag_calls: BTreeSet::new(),
+        piped_partials: BTreeSet::new(),
     };
     let copy_sites = std::mem::take(&mut scan.state.copy_sites[id]);
     let user = function.origin.module == ModuleOrigin::User;
@@ -5328,6 +5351,7 @@ pub(crate) fn impurities(
                     .map(|parameter| parameter.id)
                     .collect(),
                 ignored_flag_calls: BTreeSet::new(),
+                piped_partials: BTreeSet::new(),
             };
             scan.scan_root(condition)?;
             let local = scan.local;
@@ -5645,8 +5669,7 @@ impl FusionEffects {
                     }
                 }
                 K::Call(inner, bound)
-                    if !from_container
-                        && matches!(&inner.ty, Type::Function(params, _) if bound.len() < params.len()) =>
+                    if !from_container && partially_applies(inner, bound.len()) =>
                 {
                     match &inner.kind {
                         K::Function(FunctionRef::User(id)) => {

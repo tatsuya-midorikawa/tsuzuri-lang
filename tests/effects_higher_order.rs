@@ -210,6 +210,27 @@ fn attributed_functions_that_call_their_parameters_do_not_escape() {
     .unwrap();
 }
 
+/// GE18: a pipe into a function-typed parameter is a call of the parameter, as the call
+/// expression is, so the function that each caller passes is checked.
+#[test]
+fn piped_parameter_is_checked_like_its_call() {
+    for body in ["g 1 x", "x |> g 1", "x |> g 1 |> g 2"] {
+        let apply2 = format!(
+            "@no_trap\ndef apply2 :: (i64 -> i64 -> i64) -> i64 -> i64 = \\g x -> {body}\n"
+        );
+        check(&format!(
+            "{apply2}def user :: i64 -> i64 = \\n -> apply2 (\\a b -> a + b) n\n"
+        ))
+        .unwrap();
+        let (message, kind, at) = check(&format!(
+            "{apply2}def user :: i64 -> i64 = \\n -> apply2 (\\a b -> a / b) n\n"
+        ))
+        .unwrap_err();
+        assert_eq!(kind, Some("effect_trap_in_no_trap"), "{body}\n{message}");
+        assert!(at.starts_with("apply2"), "{body}\n{at}");
+    }
+}
+
 /// Review 3 of #63: aliases that use their source twice (`let b = if c then a else a`) are
 /// followed once each, so a chain of them is checked in time linear in its length.
 #[test]
