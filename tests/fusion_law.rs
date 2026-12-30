@@ -3738,3 +3738,349 @@ fn pr91_fuses_more_than_96_independent_pipelines_in_one_function() {
         run_all_modes(&source);
     }
 }
+
+#[test]
+fn ge12_fusion_checks_structural_and_interpolation_element_instances() {
+    // (a) Trap order preservation: element Eq/Ord/Hash traps must prevent fusion across early exit.
+    let trap_source = r#"
+record Boom { x: i64 }
+
+instance Eq<Boom> {
+    fn eq a b = (10 / (1 - a.x)) == b.x
+    fn ne a b = (10 / (1 - a.x)) != b.x
+}
+
+instance Ord<Boom> {
+    fn lt a b = (10 / (1 - a.x)) < b.x
+    fn le a b = (10 / (1 - a.x)) <= b.x
+    fn gt a b = (10 / (1 - a.x)) > b.x
+    fn ge a b = (10 / (1 - a.x)) >= b.x
+}
+
+instance Hash<Boom> {
+    fn hash a = Hash.hash (ref (10 / (1 - a.x)))
+}
+
+@inline(never)
+def boom_eq :: i64 -> i64 = \n ->
+    let flags = new [bool] (n, \i -> (Boom { x: i }, 0) == (Boom { x: 0 }, 0))
+    for f in flags do
+        if !f then return 99
+    0
+
+@inline(never)
+def boom_ord :: i64 -> i64 = \n ->
+    let flags = new [bool] (n, \i -> (Boom { x: i }, 0) < (Boom { x: 0 }, 0))
+    for f in flags do
+        if !f then return 99
+    0
+
+@inline(never)
+def boom_hash :: i64 -> i64 = \n ->
+    let hashes = new [i64u] (n, \i -> Hash.hash (ref (Boom { x: i }, 0)))
+    for h in hashes do
+        if h == h then return 99
+    0
+
+def expect_div_zero :: Result<i64, Domain.Failure> -> unit = \res ->
+    match res with
+    | Result.Ok _ -> assert false
+    | Result.Error err -> Test.equal (ref 1i64) (ref err.kind)
+
+test "GE12 trapping element instances preserve trap before early exit" =
+    Test.equal (ref 99i64) (ref (boom_eq 1))
+    Test.equal (ref 99i64) (ref (boom_ord 1))
+    Test.equal (ref 99i64) (ref (boom_hash 1))
+    expect_div_zero (Domain.run (\() -> boom_eq 3))
+    expect_div_zero (Domain.run (\() -> boom_ord 3))
+    expect_div_zero (Domain.run (\() -> boom_hash 3))
+"#;
+    for wasm in [false, true] {
+        let ir = emit_test_ir(trap_source, wasm, llvm::Allocator::System, false);
+        for name in ["boom_eq", "boom_ord", "boom_hash"] {
+            let body = fn_body(&ir, name);
+            assert!(
+                body.contains("@tz.alloc("),
+                "wasm={wasm} {name} must NOT fuse over trapping element instance:\n{body}"
+            );
+        }
+    }
+    run_native_modes(trap_source);
+
+    // (b) Side-effect order preservation: element Display/Format/Eq/Hash using Atomic must block fusion.
+    let side_effect_source = r#"
+def bump :: ref Atomic<i64> -> i64 = \counter -> Atomic.fetch_add counter 1i64
+
+record Logged {r} { counter: ref {r} Atomic<i64>, id: i64 }
+
+instance Display<Logged> {
+    fn display a = str (bump a.counter + a.id)
+}
+
+instance Format<Logged> {
+    fn format a _spec = str (bump a.counter + a.id)
+}
+
+instance Eq<Logged> {
+    fn eq a b = (bump a.counter + a.id) == b.id
+    fn ne a b = (bump a.counter + a.id) != b.id
+}
+
+instance Hash<Logged> {
+    fn hash a = Hash.hash (ref (bump a.counter + a.id))
+}
+
+@inline(never)
+def logged_interp_order :: ref Atomic<i64> -> i64 -> i64 = \counter n ->
+    let lens = new [i64] (n, \i -> ($"{Logged { counter: counter, id: i }}").length)
+    let snap = Atomic.load counter
+    let mut acc = 0
+    for len in lens do
+        acc = acc + len
+    snap * 1000 + acc
+
+@inline(never)
+def logged_format_order :: ref Atomic<i64> -> i64 -> i64 = \counter n ->
+    let lens = new [i64] (n, \i -> ($"{Logged { counter: counter, id: i }:>5}").length)
+    let snap = Atomic.load counter
+    let mut acc = 0
+    for len in lens do
+        acc = acc + len
+    snap * 1000 + acc
+
+@inline(never)
+def logged_display_order :: ref Atomic<i64> -> i64 -> i64 = \counter n ->
+    let lens = new [i64] (n, \i -> (Display.display (ref (Logged { counter: counter, id: i }, "tag"))).length)
+    let snap = Atomic.load counter
+    let mut acc = 0
+    for len in lens do
+        acc = acc + len
+    snap * 1000 + acc
+
+@inline(never)
+def logged_eq_order :: ref Atomic<i64> -> i64 -> i64 = \counter n ->
+    let flags = new [bool] (n, \i -> (Logged { counter: counter, id: i }, 0) == (Logged { counter: counter, id: 0 }, 0))
+    let snap = Atomic.load counter
+    let mut acc = 0
+    for f in flags do
+        if f then acc = acc + 1
+    snap * 1000 + acc
+
+@inline(never)
+def logged_hash_order :: ref Atomic<i64> -> i64 -> i64 = \counter n ->
+    let hashes = new [i64u] (n, \i -> Hash.hash (ref (Logged { counter: counter, id: i }, 0)))
+    let snap = Atomic.load counter
+    let mut acc = 0i64u
+    for h in hashes do
+        acc = acc + h
+    snap * 1000 + (if acc != 0i64u then 1 else 0)
+
+@inline(never)
+def logged_interp_no_fuse :: ref Atomic<i64> -> i64 -> i64 = \counter n ->
+    let lens = new [i64] (n, \i -> ($"{Logged { counter: counter, id: i }}").length)
+    let mut acc = 0
+    for len in lens do
+        acc = acc + len
+    acc
+
+@inline(never)
+def logged_format_no_fuse :: ref Atomic<i64> -> i64 -> i64 = \counter n ->
+    let lens = new [i64] (n, \i -> ($"{Logged { counter: counter, id: i }:>5}").length)
+    let mut acc = 0
+    for len in lens do
+        acc = acc + len
+    acc
+
+@inline(never)
+def logged_display_no_fuse :: ref Atomic<i64> -> i64 -> i64 = \counter n ->
+    let lens = new [i64] (n, \i -> (Display.display (ref (Logged { counter: counter, id: i }, "tag"))).length)
+    let mut acc = 0
+    for len in lens do
+        acc = acc + len
+    acc
+
+@inline(never)
+def logged_eq_no_fuse :: ref Atomic<i64> -> i64 -> i64 = \counter n ->
+    let flags = new [bool] (n, \i -> (Logged { counter: counter, id: i }, 0) == (Logged { counter: counter, id: 0 }, 0))
+    let mut acc = 0
+    for f in flags do
+        if f then acc = acc + 1
+    acc
+
+@inline(never)
+def logged_hash_no_fuse :: ref Atomic<i64> -> i64 -> i64u = \counter n ->
+    let hashes = new [i64u] (n, \i -> Hash.hash (ref (Logged { counter: counter, id: i }, 0)))
+    let mut acc = 0i64u
+    for h in hashes do
+        acc = acc + h
+    acc
+
+test "GE12 side-effecting element instances preserve producer completion before between_bindings" =
+    let c1 = Atomic.create 0i64
+    let r1 = logged_interp_order (ref c1) 4
+    Test.equal (ref 4i64) (ref (r1 / 1000))
+    Test.equal (ref 4i64) (ref (Atomic.load (ref c1)))
+
+    let c2 = Atomic.create 0i64
+    let r2 = logged_format_order (ref c2) 4
+    Test.equal (ref 4i64) (ref (r2 / 1000))
+    Test.equal (ref 4i64) (ref (Atomic.load (ref c2)))
+
+    let c3 = Atomic.create 0i64
+    let r3 = logged_display_order (ref c3) 4
+    Test.equal (ref 4i64) (ref (r3 / 1000))
+    Test.equal (ref 4i64) (ref (Atomic.load (ref c3)))
+
+    let c4 = Atomic.create 0i64
+    let r4 = logged_eq_order (ref c4) 4
+    Test.equal (ref 4i64) (ref (r4 / 1000))
+    Test.equal (ref 4i64) (ref (Atomic.load (ref c4)))
+
+    let c5 = Atomic.create 0i64
+    let r5 = logged_hash_order (ref c5) 4
+    Test.equal (ref 4i64) (ref (r5 / 1000))
+    Test.equal (ref 4i64) (ref (Atomic.load (ref c5)))
+
+    let c6 = Atomic.create 0i64
+    assert (logged_interp_no_fuse (ref c6) 3 > 0)
+    Test.equal (ref 3i64) (ref (Atomic.load (ref c6)))
+
+    let c7 = Atomic.create 0i64
+    assert (logged_format_no_fuse (ref c7) 3 > 0)
+    Test.equal (ref 3i64) (ref (Atomic.load (ref c7)))
+
+    let c8 = Atomic.create 0i64
+    assert (logged_display_no_fuse (ref c8) 3 > 0)
+    Test.equal (ref 3i64) (ref (Atomic.load (ref c8)))
+
+    let c9 = Atomic.create 0i64
+    Test.equal (ref 1i64) (ref (logged_eq_no_fuse (ref c9) 3))
+    Test.equal (ref 3i64) (ref (Atomic.load (ref c9)))
+
+    let c10 = Atomic.create 0i64
+    let _ = logged_hash_no_fuse (ref c10) 3
+    Test.equal (ref 3i64) (ref (Atomic.load (ref c10)))
+"#;
+    for wasm in [false, true] {
+        let ir = emit_test_ir(side_effect_source, wasm, llvm::Allocator::System, false);
+        for name in [
+            "logged_interp_no_fuse",
+            "logged_format_no_fuse",
+            "logged_display_no_fuse",
+            "logged_eq_no_fuse",
+            "logged_hash_no_fuse",
+        ] {
+            let body = fn_body(&ir, name);
+            assert!(
+                body.contains("@tz.alloc("),
+                "wasm={wasm} {name} must NOT fuse over Atomic element instance:\n{body}"
+            );
+        }
+    }
+    run_all_modes(side_effect_source);
+
+    // (c) Non-regression: pure, non-trapping element instances still fuse.
+    let pure_source = r#"
+record Clean { x: i64 }
+
+instance Eq<Clean> {
+    fn eq a b = a.x == b.x
+    fn ne a b = a.x != b.x
+}
+
+instance Ord<Clean> {
+    fn lt a b = a.x < b.x
+    fn le a b = a.x <= b.x
+    fn gt a b = a.x > b.x
+    fn ge a b = a.x >= b.x
+}
+
+instance Hash<Clean> {
+    fn hash a = Hash.hash (ref a.x)
+}
+
+instance Display<Clean> {
+    fn display a = str a.x
+}
+
+instance Format<Clean> {
+    fn format a _spec = str a.x
+}
+
+@inline(never)
+def clean_eq_fuse :: i64 -> i64 = \n ->
+    let flags = new [bool] (n, \i -> (Clean { x: i }, i) == (Clean { x: 0 }, 0))
+    let mut acc = 0
+    for f in flags do
+        if f then acc = acc + 1
+    acc
+
+@inline(never)
+def clean_ord_fuse :: i64 -> i64 = \n ->
+    let flags = new [bool] (n, \i -> (Clean { x: i }, i) < (Clean { x: 2 }, 0))
+    let mut acc = 0
+    for f in flags do
+        if f then acc = acc + 1
+    acc
+
+@inline(never)
+def clean_hash_fuse :: i64 -> i64u = \n ->
+    let hashes = new [i64u] (n, \i -> Hash.hash (ref (Clean { x: i }, i)))
+    let mut acc = 0i64u
+    for h in hashes do
+        acc = acc + h
+    acc
+
+@inline(never)
+def clean_interp_fuse :: i64 -> i64 = \n ->
+    let lens = new [i64] (n, \i -> ($"{Clean { x: i }}").length)
+    let mut acc = 0
+    for len in lens do
+        acc = acc + len
+    acc
+
+@inline(never)
+def clean_format_fuse :: i64 -> i64 = \n ->
+    let lens = new [i64] (n, \i -> ($"{Clean { x: i }:>5}").length)
+    let mut acc = 0
+    for len in lens do
+        acc = acc + len
+    acc
+
+@inline(never)
+def clean_display_fuse :: i64 -> i64 = \n ->
+    let lens = new [i64] (n, \i -> (Display.display (ref (Clean { x: i }, "ok"))).length)
+    let mut acc = 0
+    for len in lens do
+        acc = acc + len
+    acc
+
+test "GE12 pure element instances keep fusion" =
+    Test.equal (ref 1i64) (ref (clean_eq_fuse 4))
+    Test.equal (ref 2i64) (ref (clean_ord_fuse 4))
+    assert (clean_hash_fuse 4 != 0i64u)
+    Test.equal (ref 4i64) (ref (clean_interp_fuse 4))
+    Test.equal (ref 4i64) (ref (clean_format_fuse 4))
+    Test.equal (ref "(0, \"ok\")") (ref (Display.display (ref (Clean { x: 0 }, "ok"))))
+    Test.equal (ref 36i64) (ref (clean_display_fuse 4))
+"#;
+    for wasm in [false, true] {
+        let ir = emit_test_ir(pure_source, wasm, llvm::Allocator::System, false);
+        for name in [
+            "clean_eq_fuse",
+            "clean_ord_fuse",
+            "clean_hash_fuse",
+            "clean_interp_fuse",
+            "clean_format_fuse",
+            "clean_display_fuse",
+        ] {
+            let body = fn_body(&ir, name);
+            assert_eq!(
+                body.matches("@tz.alloc(").count(),
+                0,
+                "wasm={wasm} {name} should fuse without allocating intermediate array:\n{body}"
+            );
+        }
+    }
+    run_all_modes(pure_source);
+}

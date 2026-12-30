@@ -5847,6 +5847,13 @@ impl FusionEffects {
                 }
                 true
             };
+            let check_element_method = |method: &'a TypedExpr,
+                                        inner_aliases: &BTreeMap<usize, &'a TypedExpr>,
+                                        active_fns: &mut BTreeSet<usize>|
+             -> bool {
+                matches!(method.kind, K::Function(FunctionRef::Builtin(_)))
+                    || check_resolved_call(method, &[], inner_aliases, active_fns)
+            };
             match &expr.kind {
                 K::Int(_)
                 | K::Float(_)
@@ -6119,12 +6126,32 @@ impl FusionEffects {
                         stack.push(p);
                     }
                 }
-                K::StructuralCompare(_, args) | K::StructuralHash(args) => {
+                K::StructuralCompare(_, args) => {
+                    let method_start = if expr.ty == Type::I64 { 3 } else { 2 };
+                    for method in &args[method_start..] {
+                        if !check_element_method(method, &inner_aliases, active_fns) {
+                            return false;
+                        }
+                    }
+                    stack.extend(args.iter());
+                }
+                K::StructuralHash(args) => {
+                    for method in &args[1..] {
+                        if !check_element_method(method, &inner_aliases, active_fns) {
+                            return false;
+                        }
+                    }
                     stack.extend(args.iter());
                 }
                 K::StructuralDisplay(args) => {
                     if forbidden.contains(Effect::Alloc) {
                         return false;
+                    }
+                    let method_start = if expr.ty == Type::Unit { 2 } else { 1 };
+                    for method in &args[method_start..] {
+                        if !check_element_method(method, &inner_aliases, active_fns) {
+                            return false;
+                        }
                     }
                     stack.extend(args.iter());
                 }
@@ -6133,6 +6160,12 @@ impl FusionEffects {
                         return false;
                     }
                     for hole in &interp.holes {
+                        if let Some(method) = &hole.method {
+                            if !check_element_method(method, &inner_aliases, active_fns) {
+                                return false;
+                            }
+                            stack.push(method);
+                        }
                         stack.push(&hole.operand);
                     }
                 }
