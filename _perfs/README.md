@@ -88,6 +88,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PW29 | [Wave 29: Blood `v0.0.22` 横断ベンチマーク比較から導出した性能・省メモリ・単発増分検査の改善（11 件）](_completed/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) | P1 | XL | PB55, PB56, PM30, PM31, PM32, PM33, PM34, PR98, PR99, D33, D34 | done（2026-12-28） |
 | PW30 | [Wave 30: Blood・Rust 比較に基づく所有権コントラクト透明化・opt-in 線形リソース・検査付きゼロコピービュー（7 件）](_completed/PW30-wave30-ownership-transparency-linear-resources-and-safe-low-level-views.md) | P1 | XL | PW29, E39, A61, A62, A63, B18, C25, C26 | done（2026-12-29） |
 | PW31 | [Wave 31: 直接実行 `io def`・標準 OS/IO API の共有借用化・OS パス変換スタック小バッファ化（4 件）](_completed/PW31-wave31-direct-io-functions-borrowed-os-apis-and-stack-path-transcoding.md) | P1 | L | PW30, PM35, A64, E40, E41 | done（2026-12-29） |
+| PW32 | [Wave 32: ストリーム融合の要素インスタンスエフェクト検査の補完・PR #408 標準ライブラリデグレ修正・完了済み付録整理・macOS CI 異常終了ログ監査（2 件＋条件付き調査 1 件）](_completed/PW32-wave32-stream-fusion-element-instance-effects-and-macos-ci-audit.md) | P2 | S | PW31, GE12, GE16 | done（2026-12-30。`GE12`・`GE16` を完了し、完了済みチケットの付録 3 件を `_completed/` へ収容。`G64` は 2026-12-22 run `#900` の `SIGSEGV` crash report を記録して経路 C で Wave から外した） |
 
 ### PX. 計測基盤
 
@@ -335,6 +336,14 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | [D10](../_features/_completed/D10-f16-hardware.md) f16 のハードウェア経路 | 数値型の演算経路は D10 |
 
 ## 推奨フェーズ
+
+### 第19フェーズ（Wave 32：ストリーム融合の要素インスタンスエフェクト検査の補完・PR #408 標準ライブラリデグレ修正・完了済み付録整理・macOS CI 異常終了ログ監査）の実装方針（2026-12-30）
+
+`PW31` 完了時点で残存していた未着手チケット **1 件**（`_features/` の `GE12`）、ローカル T2 検証で検出した PR `#408` デグレ修正 **1 件**（`GE16`）、完了済みチケットの未移動付録 **3 件**（`GB53-appendix-model.md`・`GD04-appendix-model.md`・`PR77-appendix-model.md`）、および経過観察中の条件付き調査 **1 件**（`G64`）を Wave 32（[PW32](_completed/PW32-wave32-stream-fusion-element-instance-effects-and-macos-ci-audit.md)）として完了しました。
+
+| Wave | 親 | 子チケット | 承認 |
+| --- | --- | --- | --- |
+| 32. ストリーム融合の要素インスタンスエフェクト検査の補完・PR #408 標準ライブラリデグレ修正・完了済み付録整理・macOS CI 異常終了ログ監査（2 件＋条件付き調査 1 件） | [PW32](_completed/PW32-wave32-stream-fusion-element-instance-effects-and-macos-ci-audit.md) | [GE12](../_features/_completed/GE12-effects-expr-disjoint-skips-structural-and-interpolation-element-instances.md)・[GE16](../_features/_completed/GE16-stdlib-borrow-and-capability-ledger-regressions-after-slop-audit.md)・[G64](../_features/G64-macos-test-process-heap-corruption-abort.md)（条件付き。run `#900` crash report 解析記録後に経路 C で外した） | 不要 |
 
 ### 第18フェーズ（Wave 31：直接実行 `io def`・標準 OS/IO API の共有借用化・OS パス変換スタック小バッファ化）の実装方針（2026-12-29）
 
