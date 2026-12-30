@@ -3226,6 +3226,11 @@ impl Checker<'_> {
                 | Builtin::VecTryCapacity
                 | Builtin::VecCapMissing
                 | Builtin::VecCapFailed
+                | Builtin::AccumArrayPush
+                | Builtin::AccumArrayExtend
+                | Builtin::AccumArrayFit
+                | Builtin::AccumStringAppend
+                | Builtin::AccumStringFit
         ) {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,

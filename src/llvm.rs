@@ -16,6 +16,8 @@ mod traps;
 pub(crate) use traps::BACKTRACE_DECLARATION;
 pub use traps::{EmitOutput, TrapNumbering};
 
+#[path = "llvm_accumulate.rs"]
+pub(crate) mod accumulate;
 #[path = "call_specialization.rs"]
 pub(crate) mod call_specialization;
 #[path = "llvm_ce_inline.rs"]
@@ -3333,6 +3335,7 @@ fn lower_std_builders<'a>(
             }
         }
         current = fusion_law::recover_allocations(current);
+        current = accumulate::run(current, opts);
         return (current, Some(tail_groups));
     }
     (current, None)
@@ -11397,6 +11400,8 @@ fn emit_typed_builtin(
         emitter.rational_builtin(instance, ty)
     } else if instance.builtin.is_vec() || instance.builtin == Builtin::WasmHeapFits {
         emitter.vector_builtin(instance, ty)
+    } else if instance.builtin.is_accumulator() {
+        emitter.accumulator_builtin(instance)
     } else if instance.builtin.is_bump_arena() {
         emitter.bump_arena_builtin(instance, ty)
     } else if instance.builtin.shared_kind().is_some() {

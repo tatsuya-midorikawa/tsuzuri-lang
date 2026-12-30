@@ -1187,6 +1187,11 @@ impl Builtin {
             Self::VecTryCapacity => "Vec.__try_cap",
             Self::VecCapMissing => "Vec.__cap_missing",
             Self::VecCapFailed => "Vec.__cap_failed",
+            Self::AccumArrayPush => "$accum.__array_push",
+            Self::AccumArrayExtend => "$accum.__array_extend",
+            Self::AccumArrayFit => "$accum.__array_fit",
+            Self::AccumStringAppend => "$accum.__string_append",
+            Self::AccumStringFit => "$accum.__string_fit",
             Self::VecGrowOneMut => "Vec.__grow_one_mut",
             Self::VecPushUnchecked => "Vec.__push_unchecked",
             Self::VecAtUnchecked => "Vec.__at_unchecked",
@@ -2376,6 +2381,27 @@ impl Builtin {
                     Vec::new()
                 };
                 (parameters, result, constraints)
+            }
+            Self::AccumArrayPush
+            | Self::AccumArrayExtend
+            | Self::AccumArrayFit
+            | Self::AccumStringAppend
+            | Self::AccumStringFit => {
+                let capacity = || Reference(Box::new(Concrete(Type::I64)), true);
+                let array = || Reference(Box::new(Array(Box::new(a()))), true);
+                let text = |mutable| Reference(Box::new(Concrete(Type::String)), mutable);
+                let parameters = match self {
+                    Self::AccumArrayPush => vec![a(), capacity(), array()],
+                    Self::AccumArrayExtend => vec![
+                        Reference(Box::new(Array(Box::new(a()))), false),
+                        capacity(),
+                        array(),
+                    ],
+                    Self::AccumArrayFit => vec![capacity(), array()],
+                    Self::AccumStringAppend => vec![text(false), capacity(), text(true)],
+                    _ => vec![capacity(), text(true)],
+                };
+                (parameters, Concrete(Type::Unit), Vec::new())
             }
             Self::ArrayConcat
             | Self::ArrayAppend
@@ -5281,5 +5307,17 @@ impl Builtin {
 
     pub(crate) fn is_vec(self) -> bool {
         matches!(self, vec_builtin_pat!())
+    }
+
+    /// The primitives of the loop accumulator promotion (PS01).
+    pub(crate) fn is_accumulator(self) -> bool {
+        matches!(
+            self,
+            Self::AccumArrayPush
+                | Self::AccumArrayExtend
+                | Self::AccumArrayFit
+                | Self::AccumStringAppend
+                | Self::AccumStringFit
+        )
     }
 }

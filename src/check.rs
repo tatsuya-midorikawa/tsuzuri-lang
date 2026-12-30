@@ -2548,6 +2548,27 @@ pub enum Builtin {
     VecTryCapacity,
     VecCapMissing,
     VecCapFailed,
+    /// Internal compiler-only primitives emitted by the loop accumulator promotion (PS01,
+    /// `llvm::accumulate`). The accumulator keeps its `['a]` or `string` representation, and an
+    /// `i64` local beside it holds the capacity of its buffer: elements for an array, bytes for a
+    /// string, and 0 when the buffer is exactly as large as the value. Never callable from source
+    /// code.
+    ///
+    /// `$accum.__array_push :: 'a -> ref mut i64 -> ref mut ['a] -> unit` appends one element,
+    /// doubling the capacity when the buffer is full.
+    AccumArrayPush,
+    /// `$accum.__array_extend :: ref ['a] -> ref mut i64 -> ref mut ['a] -> unit` appends a copy
+    /// of every element of the first argument.
+    AccumArrayExtend,
+    /// `$accum.__array_fit :: ref mut i64 -> ref mut ['a] -> unit` shrinks the buffer to the
+    /// length and resets the capacity to 0.
+    AccumArrayFit,
+    /// `$accum.__string_append :: ref string -> ref mut i64 -> ref mut string -> unit` appends
+    /// the text of the first argument; the result is the string that `+` yields.
+    AccumStringAppend,
+    /// `$accum.__string_fit :: ref mut i64 -> ref mut string -> unit` shrinks the buffer to the
+    /// text and resets the capacity to 0.
+    AccumStringFit,
     /// C20 internal `Vec` primitives restricted to compiler-synthesized `<Name>Soa` methods.
     VecGrowOneMut,
     VecPushUnchecked,

@@ -876,7 +876,7 @@ pub(super) fn mentions_local(expression: &TypedExpr, local: usize) -> bool {
         || !all_children(expression, &mut |child| !mentions_local(child, local))
 }
 
-fn count_mentions(expression: &TypedExpr, local: usize) -> usize {
+pub(super) fn count_mentions(expression: &TypedExpr, local: usize) -> usize {
     let mut total = usize::from(matches!(expression.kind, TypedExprKind::Local(id) if id == local));
     for child in expression.children() {
         total += count_mentions(child, local);

@@ -787,6 +787,12 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         VecTryCapacity => facts(None, true, false, false, false, false, None),
         VecCapMissing => facts(None, false, false, false, false, false, None),
         VecCapFailed => facts(None, true, true, false, false, false, None),
+        // PS01: the appends reallocate the buffer and trap on a length past the limit; the fits
+        // only reallocate.
+        AccumArrayPush | AccumArrayExtend | AccumStringAppend => {
+            facts(None, true, true, false, false, false, None)
+        }
+        AccumArrayFit | AccumStringFit => facts(None, true, false, false, false, false, None),
         // NC11: the range of the bytes is checked, and the std module checks it first.
         TensorCodecOfBytes => facts(None, true, true, false, false, false, None),
         // D19: the range of the bytes is checked, and the std module checks it first.

@@ -1607,6 +1607,24 @@ F# にはない `cons`（式の `x :: xs` に当たります）と `copy` も提
 リストの添字は先行する chunk の数に比例するので、`List` の関数はリストを添字で回さず、`for` で走査するか、いったん配列へコピーして処理します。F# のリストと違ってリストどうしは末尾を共有しないため、`append` や `skip` は要素を複製します。
 なお、`Array.copy` および `List.copy` は、借用したコレクションの全要素を明示的に複製して新しい独立所有コレクションを構築する関数です（要素型に対して `Copy` 制約を要求します）。
 要素型が何も所有せず借用も持たない `Copy` 型（整数・浮動小数点数・`bool`・文字、それらだけからなるレコード・タプル・固定長配列など）のとき、共有スライスの値の `deref`（`Array.copy`・`Array.sub`・`Array.take`・`Array.skip`・`Array.tail`・`Array.split_at` などの本体）・`Array.append`・`Array.concat`・`Vec.clone` は、要素ごとの loop ではなく `llvm.memcpy` でコピーします（PR12）。最適化の水準（`-O0` を含む）に依らずこの経路を通り、WebAssembly では `memory.copy` になります。配列・関数などを含む要素型は、従来どおり要素を 1 つずつ複製します。結果、トラップ、計算量 $O(n)$ はどちらの経路でも同じです。
+ループの中で 1 つのローカル変数へ追記する次の形は、`-O1`〜`-O3`（既定の `-O3` を含みます）で、容量を倍に増やすバッファへの追記としてコンパイルされます（PS01）。$N$ 回の追記でコピーする量は $O(N^2)$ から償却 $O(N)$ になり、結果の値と評価順序は変わりません。
+
+- 配列への追記 `acc = Array.append (ref acc) (ref items)`。`Array.fold`・`Array.foldr` のコールバックが状態へ追記する形（`Array.fold (\acc x -> Array.append (ref acc) (ref [x])) seed xs`）も含みます。
+- 文字列への追記 `out = out + piece` と、先頭の穴がその変数自身である補間 `out = $"{out}..."`。`fold` のコールバックが状態へ追記する形も含みます。macOS で 1 MiB を超える文字列を 1 行ずつ連結するループも線形時間になります。
+- 空のリストから始めて `List.cons` で先頭へ追加するだけの変数を、その後に 1 回だけ `List.rev` へ渡す形。要素が関数値のリストは、`Drop` を実装した値や `Arc` などを使うプログラムでは、捕捉した値の解放順を保つために対象外です。
+
+ループの実行中、バッファは必要な大きさの最大 2 倍を確保します。配列と文字列はループを出るときにちょうどの大きさへ縮むので、ループの外へ出る値の表現はこれまでと同じです。
+次の場合は、これまでどおり追記のたびにちょうどの大きさで確保します。
+
+- 追記するオペランドがその変数自身を読む場合（`Array.append (ref acc) (ref acc)`、`$"{acc},{acc.length}"`）。
+- 追記するオペランドが、その変数またはその要素への参照を保持するローカル変数を読む場合（`let r = ref acc` に続く `acc = Array.append (ref acc) r`、`let first = ref acc[0]` に続く `ref [deref first]`、`match` のパターンで束縛した参照、参照を捕捉したクロージャ）。参照を束縛しても、追記するオペランドがその参照を読まなければ対象のままです。
+- ループがその変数をムーブする・クロージャに捕捉する・排他借用する・要素へ書き込む場合と、その変数への参照をほかの変数やコレクションへ格納する場合（`r = ref acc`、`Vec.push_mut (ref acc[0]) (ref mut held)`）。
+- 1 つの更新が複数のオペランドを追記し、2 番目以降のオペランドが `break` または `continue` で反復を抜ける場合（`out = $"{out}{i}" + { if done then break; "," }`）。反復を抜けると代入は実行されないので、先行するオペランドだけを追記した値を残さないためです。`return` で関数を抜ける形は対象のままです。
+- 更新のブロックがその変数の値を `let old = out` で別の名前へムーブした後、同じ変数へ別の値を代入する場合。
+- ループが `try` の中にある場合。
+- `-O0`・`-Os`・`-Oz`・`-g`・`--coverage`・`--overflow-report`・`TSUZURI_SIMPLIFY=off` のビルドと `tsuzuri test`、ヒープに上限のある WebAssembly（`--allocator host` 以外）。WebAssembly を対象外にするのは、倍に増やしたバッファだけがヒープの上限を超えてトラップする変化を避けるためです。
+
+`utf8string`、レコードのフィールドや `ref mut` の引数へ追記する形、再帰関数の引数として運ぶアキュムレータも対象外です。これらの形と、要素数が事前にわかる場合は、`Vec`（`Vec.with_cap`・`Vec.push_mut`）を明示的に使います。
 排他スライス `ref mut [T..]` を受け取るその場の更新として、`Array.write`（F# 互換の名前は `Array.set`）、`Array.fill`、`Array.blit`、`Array.copy_within`、`Array.swap_in`、`Array.split_at_mut`、および `Array.sort_mut`（`Ord` による安定整列。作業領域を確保せず、NaN を含まない配列では結果が `Array.sort` と一致します）が提供されます。
 `Array.copy_within source_index target_index count slice`（`Copy<'a> => i64 -> i64 -> i64 -> ref mut ['a..] -> unit`、C13）は、同じ排他スライスの中で `source_index` からの `count` 要素を `target_index` からの位置へコピーします。2 つの範囲は重なってもよく、結果は元の範囲を先にすべて読んでから書き込んだもの（C の `memmove`、Rust の `copy_within`、.NET の 1 つの配列での `Array.Copy`）と同じです。添字の順は `Array.blit` と同じで、`count >= 0`、両方の添字が 0 以上、`source_index <= length - count`、`target_index <= length - count` のどれかが偽なら、要素を書き換える前に範囲外（`index out of bounds`）でトラップします。`Array.blit` と `Array.fill` の範囲の違反は、従来どおり `assert` のトラップ（`assertion failed`）です。書き込みながらコピー元を繰り返す LZ77 の一致の展開（重なりを前から 1 要素ずつコピーした結果）は `memmove` と意味が異なるので、`copy_within` には含めません。
 要素型が何も所有せず借用も持たない `Copy` 型（整数・浮動小数点数・`bool`・文字、それらだけからなるレコード・タプル・固定長配列など）のとき、`Array.blit`・`Array.copy_within`・`Array.fill` は範囲を 1 回検査したあと、要素ごとの呼び出しや境界検査なしに、それぞれ `llvm.memcpy`・`llvm.memmove`・`llvm.memset`（1 バイトの要素と、ビットがすべて 0 の数値。浮動小数点数はビットで判定するので `-0.0` は含みません）で書き込み、ほかの値の `fill` は格納のループで書き込みます。最適化の水準（`-O0` を含む）に依らずこの経路を通り、WebAssembly では bulk-memory の命令（`memory.copy`・`memory.fill`）になります。配列・関数・借用などを含む要素型は、従来どおり要素を 1 つずつ複製して書き込み、置き換えた要素を drop します（`copy_within` は、コピー元を書き換える前に読む向きで進みます）。結果と計算量 $O(n)$ はどちらの経路でも同じです。
