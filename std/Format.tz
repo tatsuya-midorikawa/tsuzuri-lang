@@ -12,9 +12,9 @@ private def is_at :: ref string -> own i64 -> own char -> bool = \text index let
 
 private def is_align_at :: ref string -> own i64 -> bool = \text index -> is_at text index '<' || is_at text index '>' || is_at text index '^'
 
-private def is_high :: ref string -> own i64 -> bool = \text index -> index < text.length && text[index] >= 55296i16u && text[index] <= 56319i16u
+private def is_high :: ref string -> own i64 -> bool = \text index -> index < text.length && text[index] >= 55296 && text[index] <= 56319
 
-private def is_low :: ref string -> own i64 -> bool = \text index -> index < text.length && text[index] >= 56320i16u && text[index] <= 57343i16u
+private def is_low :: ref string -> own i64 -> bool = \text index -> index < text.length && text[index] >= 56320 && text[index] <= 57343
 
 private def fill_units :: ref string -> i64 = \text ->
     if is_high text 0 && is_low text 1 && is_align_at text 2 then 2 else (if is_align_at text 1 then 1 else 0)
@@ -99,10 +99,10 @@ private def scalars :: ref string -> i64 = \text ->
 /// Format.pad spec "abc"
 /// ```
 def pad :: ref Spec -> own string -> string = \spec text ->
-    let missing = spec.width - scalars (ref text)
+    let missing = spec.width - scalars text
     if missing <= 0 then text else
         let before = match spec.align with
             | AlignRight -> missing
             | AlignCenter -> missing / 2
             | _ -> 0
-        String.repeat before (ref spec.fill) + text + String.repeat (missing - before) (ref spec.fill)
+        String.repeat before spec.fill + text + String.repeat (missing - before) spec.fill

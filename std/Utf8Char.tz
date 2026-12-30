@@ -31,11 +31,11 @@ const def is_alpha :: own utf8char -> bool = \value -> is_lower value || is_uppe
 /// ```tsuzuri run=A%201%20é
 /// $"{Utf8Char.upper u8'a'} {Utf8Char.upper u8'1'} {Utf8Char.upper u8'é'}"
 /// ```
-const def upper :: own utf8char -> utf8char = \value -> if is_lower value then Utf8Char.of_u32_unchecked (Utf8Char.to_u32 value - 32i32u) else value
+const def upper :: own utf8char -> utf8char = \value -> if is_lower value then Utf8Char.of_u32_unchecked (Utf8Char.to_u32 value - 32) else value
 
 /// The lowercase form of an ASCII uppercase letter; any other `value` is returned unchanged.
 ///
 /// ```tsuzuri run=z%20?%20É
 /// $"{Utf8Char.lower u8'Z'} {Utf8Char.lower u8'?'} {Utf8Char.lower u8'É'}"
 /// ```
-const def lower :: own utf8char -> utf8char = \value -> if is_upper value then Utf8Char.of_u32_unchecked (Utf8Char.to_u32 value + 32i32u) else value
+const def lower :: own utf8char -> utf8char = \value -> if is_upper value then Utf8Char.of_u32_unchecked (Utf8Char.to_u32 value + 32) else value

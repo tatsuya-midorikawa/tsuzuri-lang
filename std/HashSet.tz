@@ -26,7 +26,7 @@ def with_cap :: own i64 -> HashSet<'key> = \count -> HashSet { map: HashMap.with
 /// ```tsuzuri run=2
 /// HashSet.empty() |> HashSet.insert "a" |> HashSet.insert "b" |> HashSet.insert "a" |> HashSet.len
 /// ```
-def len :: ref HashSet<'key> -> i64 = \set -> HashMap.len (ref set.map)
+def len :: ref HashSet<'key> -> i64 = \set -> HashMap.len set.map
 
 /// Whether the set has no keys.
 ///
@@ -35,14 +35,14 @@ def len :: ref HashSet<'key> -> i64 = \set -> HashMap.len (ref set.map)
 /// ```tsuzuri run=true
 /// HashSet.empty() |> HashSet.insert 1 |> HashSet.remove 1 |> HashSet.is_empty
 /// ```
-def is_empty :: ref HashSet<'key> -> bool = \set -> HashMap.is_empty (ref set.map)
+def is_empty :: ref HashSet<'key> -> bool = \set -> HashMap.is_empty set.map
 
 /// An empty set whose hashes are keyed by `seed`; see `HashMap.with_seed`.
 ///
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=true
-/// let set = HashSet.with_seed 2026i64u |> HashSet.insert "a" |> HashSet.insert "b"
+/// let set = HashSet.with_seed 2026 |> HashSet.insert "a" |> HashSet.insert "b"
 /// HashSet.contains "b" set
 /// ```
 def with_seed :: own i64u -> HashSet<'key> = \seed -> HashSet { map: HashMap.with_seed seed }
@@ -52,7 +52,7 @@ def with_seed :: own i64u -> HashSet<'key> = \seed -> HashSet { map: HashMap.wit
 /// @complexity O(k)
 ///
 /// ```tsuzuri run=2
-/// let set = HashSet.with_cap_seed 16 2026i64u |> HashSet.insert 1 |> HashSet.insert 2
+/// let set = HashSet.with_cap_seed 16 2026 |> HashSet.insert 1 |> HashSet.insert 2
 /// HashSet.len set
 /// ```
 def with_cap_seed :: own i64 -> own i64u -> HashSet<'key> = \count seed -> HashSet { map: HashMap.with_cap_seed count seed }
@@ -93,12 +93,12 @@ def randomized :: own unit -> IO<HashSet<'key>> = \_unit -> IO.map (\made -> Res
 ///
 /// ```tsuzuri run=true%20false%201
 /// let mut set: HashSet<string> = HashSet.empty()
-/// let first = HashSet.insert_mut "tea" (ref mut set)
-/// let second = HashSet.insert_mut "tea" (ref mut set)
-/// $"{first} {second} {HashSet.len (ref set)}"
+/// let first = HashSet.insert_mut "tea" set
+/// let second = HashSet.insert_mut "tea" set
+/// $"{first} {second} {HashSet.len set}"
 /// ```
 def insert_mut :: (Hash<'key>, Eq<'key>) => own 'key -> ref mut HashSet<'key> -> bool = \key set ->
-    match HashMap.insert_mut key () (ref mut set.map) with
+    match HashMap.insert_mut key () set.map with
     | Maybe.None -> true
     | Maybe.Some _ -> false
 
@@ -121,12 +121,12 @@ def insert :: (Hash<'key>, Eq<'key>) => own 'key -> own HashSet<'key> -> HashSet
 /// ```tsuzuri run=true%20false%200
 /// let mut set = HashSet.empty() |> HashSet.insert "tea"
 /// let key = "tea"
-/// let first = HashSet.remove_mut (ref key) (ref mut set)
-/// let second = HashSet.remove_mut (ref key) (ref mut set)
-/// $"{first} {second} {HashSet.len (ref set)}"
+/// let first = HashSet.remove_mut key set
+/// let second = HashSet.remove_mut key set
+/// $"{first} {second} {HashSet.len set}"
 /// ```
 def remove_mut :: (Hash<'key>, Eq<'key>) => ref 'key -> ref mut HashSet<'key> -> bool = \key set ->
-    match HashMap.remove_mut key (ref mut set.map) with
+    match HashMap.remove_mut key set.map with
     | Maybe.Some _ -> true
     | Maybe.None -> false
 
@@ -137,12 +137,12 @@ def remove_mut :: (Hash<'key>, Eq<'key>) => ref 'key -> ref mut HashSet<'key> ->
 ///
 /// ```tsuzuri run=0%201
 /// let mut set = HashSet.empty() |> HashSet.insert "a" |> HashSet.insert "b"
-/// HashSet.clear_mut (ref mut set)
-/// let before = HashSet.len (ref set)
-/// let _ = HashSet.insert_mut "c" (ref mut set)
-/// $"{before} {HashSet.len (ref set)}"
+/// HashSet.clear_mut set
+/// let before = HashSet.len set
+/// let _ = HashSet.insert_mut "c" set
+/// $"{before} {HashSet.len set}"
 /// ```
-def clear_mut :: ref mut HashSet<'key> -> unit = \set -> HashMap.clear_mut (ref mut set.map)
+def clear_mut :: ref mut HashSet<'key> -> unit = \set -> HashMap.clear_mut set.map
 
 /// Reserves room in place for at least `additional` more keys without further table growth.
 ///
@@ -152,12 +152,12 @@ def clear_mut :: ref mut HashSet<'key> -> unit = \set -> HashMap.clear_mut (ref 
 ///
 /// ```tsuzuri run=2
 /// let mut set: HashSet<i64> = HashSet.empty()
-/// HashSet.reserve_mut 32 (ref mut set)
-/// let _ = HashSet.insert_mut 1 (ref mut set)
-/// let _ = HashSet.insert_mut 2 (ref mut set)
-/// HashSet.len (ref set)
+/// HashSet.reserve_mut 32 set
+/// let _ = HashSet.insert_mut 1 set
+/// let _ = HashSet.insert_mut 2 set
+/// HashSet.len set
 /// ```
-def reserve_mut :: own i64 -> ref mut HashSet<'key> -> unit = \additional set -> HashMap.reserve_mut additional (ref mut set.map)
+def reserve_mut :: own i64 -> ref mut HashSet<'key> -> unit = \additional set -> HashMap.reserve_mut additional set.map
 
 /// Removes `key`, which is borrowed; a set without it comes back unchanged.
 ///
@@ -166,8 +166,8 @@ def reserve_mut :: own i64 -> ref mut HashSet<'key> -> unit = \additional set ->
 ///
 /// ```tsuzuri run=false
 /// let key = "tea"
-/// let set = HashSet.empty() |> HashSet.insert "tea" |> HashSet.remove_ref (ref key)
-/// HashSet.contains_ref (ref key) set
+/// let set = HashSet.empty() |> HashSet.insert "tea" |> HashSet.remove_ref key
+/// HashSet.contains_ref key set
 /// ```
 def remove_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> own HashSet<'key> -> HashSet<'key> = \key set -> HashSet { map: HashMap.remove_ref key set.map }
 
@@ -189,9 +189,9 @@ def remove :: (Hash<'key>, Eq<'key>) => own 'key -> own HashSet<'key> -> HashSet
 ///
 /// ```tsuzuri run=true
 /// let key = "tea"
-/// HashSet.empty() |> HashSet.insert "tea" |> HashSet.contains_ref (ref key)
+/// HashSet.empty() |> HashSet.insert "tea" |> HashSet.contains_ref key
 /// ```
-def contains_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> ref HashSet<'key> -> bool = \key set -> HashMap.has_ref key (ref set.map)
+def contains_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> ref HashSet<'key> -> bool = \key set -> HashMap.has_ref key set.map
 
 /// Whether the set has `key`.
 ///
@@ -202,7 +202,7 @@ def contains_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> ref HashSet<'key> -> b
 /// let set = HashSet.empty() |> HashSet.insert 1 |> HashSet.insert 3
 /// $"{HashSet.contains 3 set} {HashSet.contains 2 set}"
 /// ```
-def contains :: (Hash<'key>, Eq<'key>) => own 'key -> ref HashSet<'key> -> bool = \key set -> HashMap.has key (ref set.map)
+def contains :: (Hash<'key>, Eq<'key>) => own 'key -> ref HashSet<'key> -> bool = \key set -> HashMap.has key set.map
 
 /// The longest probe of the underlying table; see `HashMap.longest_probe`.
 /// Scans the whole table of the underlying map, whose size follows the largest number of entries it has held or the capacity it was made with. The cost is the size of that table (`k` in the tag), not the number of entries.
@@ -212,7 +212,7 @@ def contains :: (Hash<'key>, Eq<'key>) => own 'key -> ref HashSet<'key> -> bool 
 /// ```tsuzuri run=0
 /// HashSet.empty() |> HashSet.insert 7 |> HashSet.longest_probe
 /// ```
-def longest_probe :: ref HashSet<'key> -> i64 = \set -> HashMap.longest_probe (ref set.map)
+def longest_probe :: ref HashSet<'key> -> i64 = \set -> HashMap.longest_probe set.map
 
 /// The keys, in the order of the entries of the underlying map (see `HashMap.iter`).
 ///
@@ -222,7 +222,7 @@ def longest_probe :: ref HashSet<'key> -> i64 = \set -> HashMap.longest_probe (r
 /// let set = HashSet.empty() |> HashSet.insert 3 |> HashSet.insert 1 |> HashSet.insert 2
 /// HashSet.to_array set |> Array.sort
 /// ```
-def to_array :: Copy<'key> => ref HashSet<'key> -> ['key] = \set -> HashMap.keys (ref set.map)
+def to_array :: Copy<'key> => ref HashSet<'key> -> ['key] = \set -> HashMap.keys set.map
 
 /// Folds `folder` over the keys, in the order of the entries of the underlying map, starting from `initial`.
 ///
@@ -232,7 +232,7 @@ def to_array :: Copy<'key> => ref HashSet<'key> -> ['key] = \set -> HashMap.keys
 /// let set = HashSet.empty() |> HashSet.insert 1 |> HashSet.insert 2 |> HashSet.insert 3
 /// HashSet.fold (\total key -> total + deref key) 0 set
 /// ```
-def fold :: own ('state -> ref 'key -> 'state) -> own 'state -> ref HashSet<'key> -> 'state = \folder initial set -> HashMap.fold (\state key _unit -> folder state key) initial (ref set.map)
+def fold :: own ('state -> ref 'key -> 'state) -> own 'state -> ref HashSet<'key> -> 'state = \folder initial set -> HashMap.fold (\state key _unit -> folder state key) initial set.map
 
 record Iter<'key> { r } {
     inner: HashMap.Iter<'key, unit> { r }
@@ -240,7 +240,7 @@ record Iter<'key> { r } {
 
 instance Iterator<Iter<'key>, ref 'key> {
     fn next self =
-        match Iterator.next (ref mut self.inner) with
+        match Iterator.next self.inner with
         | Maybe.Some (key, _unit) -> Maybe.Some key
         | Maybe.None -> Maybe.None
 }
@@ -255,4 +255,4 @@ instance Iterator<Iter<'key>, ref 'key> {
 /// for key in HashSet.iter set do total = total + key.length
 /// total
 /// ```
-def iter { r } :: ref { r } HashSet<'key> -> Iter<'key> { r } = \set -> Iter { inner: HashMap.iter (ref set.map) }
+def iter { r } :: ref { r } HashSet<'key> -> Iter<'key> { r } = \set -> Iter { inner: HashMap.iter set.map }

@@ -78,22 +78,22 @@ private def too_large :: ref [i64] -> i64 = \shape ->
 private def workspace :: own i64 -> own i64 -> own i64 -> own i64 -> Result<i64, Error> = \square linear rest k ->
     let wide = (square as i128) * (k as i128) * (k as i128) + (linear as i128) * (k as i128) + (rest as i128)
     if wide <= (LIMIT as i128) then Result.Ok (wide as i64)
-    elif wide > 9223372036854775807i128 then Result.Error (Error.DimensionTooLarge 9223372036854775807)
+    elif wide > 9223372036854775807 then Result.Error (Error.DimensionTooLarge 9223372036854775807)
     else Result.Error (Error.DimensionTooLarge (wide as i64))
 
 // What a routine reported: 0 is success, a negative value names the argument that the library refused.
 private def status :: own i32 -> own Error -> Result<unit, Error> = \info failure ->
-    if info == 0i32 then Result.Ok ()
-    elif info < 0i32 then Result.Error (Error.IllegalArgument (0 - (info as i64)))
+    if info == 0 then Result.Ok ()
+    elif info < 0 then Result.Error (Error.IllegalArgument (0 - (info as i64)))
     else Result.Error failure
 
 // The transpose of a packed row-major `rows` x `cols` matrix, as a packed row-major `cols` x `rows` matrix:
 // the conversion between the row-major order of a tensor and the column-major order of LAPACK.
 private def flip :: own i64 -> own i64 -> own [f64] -> [f64] = \rows cols values ->
     let packed = Tensor.of_array [rows, cols] values
-    let window = Tensor.view (ref packed)
-    let turned = Tensor.transpose (ref window)
-    Tensor.to_array (Tensor.own (ref turned))
+    let window = Tensor.view packed
+    let turned = Tensor.transpose window
+    Tensor.to_array (Tensor.own turned)
 
 /// Solves the square system `A * X = B` of `f64` operands by the `dgesv` of the LAPACK library that the
 /// program links (LU decomposition with partial pivoting; the explicit backend of NC12, where `Linalg.solve`
@@ -112,7 +112,7 @@ private def flip :: own i64 -> own i64 -> own [f64] -> [f64] = \rows cols values
 /// let b = Tensor.of_array [2] [5.0, 5.0]
 /// let va = Tensor.view (ref a)
 /// let vb = Tensor.view (ref b)
-/// match Lapack.solve (ref va) (ref vb) with
+/// match Lapack.solve va vb with
 /// | Result.Ok x -> Tensor.to_array x
 /// | Result.Error _ -> []
 /// ```
@@ -132,15 +132,15 @@ def solve :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>,
         if n == 0 || count == 0 then Result.Ok (Tensor.of_array (Array.copy rhs_shape) (new [f64](n * count, \_ -> 0.0)))
         else
             let turned = Tensor.transpose coefficients
-            let mut a = Tensor.to_array (Tensor.own (ref turned))
+            let mut a = Tensor.to_array (Tensor.own turned)
             let mut b = flip n count (Tensor.to_array (Tensor.own rhs))
-            let mut pivots = new [i32](n, \_ -> 0i32)
+            let mut pivots = new [i32](n, \_ -> 0)
             let mut order = n as i32
             let mut columns = count as i32
             let mut lda = n as i32
             let mut ldb = n as i32
-            let mut info = 0i32
-            dgesv (ref mut order) (ref mut columns) (ref mut a) (ref mut lda) (ref mut pivots) (ref mut b) (ref mut ldb) (ref mut info)
+            let mut info = 0
+            dgesv order columns a lda pivots b ldb info
             match status info Error.SingularMatrix with
             | Result.Error error -> Result.Error error
             | Result.Ok () -> Result.Ok (Tensor.of_array (Array.copy rhs_shape) (flip count n b))
@@ -153,7 +153,7 @@ def solve :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>,
 /// ```tsuzuri
 /// let a = Tensor.of_array [2, 2] [4.0, 2.0, 2.0, 5.0]
 /// let va = Tensor.view (ref a)
-/// match Lapack.cholesky (ref va) with
+/// match Lapack.cholesky va with
 /// | Result.Ok l -> Tensor.to_array l
 /// | Result.Error _ -> []
 /// ```
@@ -172,8 +172,8 @@ def cholesky :: ref Tensor.View<f64> -> Result<Tensor<f64>, Error> = \view ->
             let upper: [ubyte] = [85 as ubyte]
             let mut order = n as i32
             let mut lda = n as i32
-            let mut info = 0i32
-            dpotrf (ref upper) (ref mut order) (ref mut a) (ref mut lda) (ref mut info) 1
+            let mut info = 0
+            dpotrf upper order a lda info 1
             match status info Error.NotPositiveDefinite with
             | Result.Error error -> Result.Error error
             | Result.Ok () ->
@@ -210,17 +210,17 @@ private def decompose :: own bool -> ref Tensor.View<f64> -> Result<(Tensor<f64>
                 let mut s = new [f64](k, \_ -> 0.0)
                 let mut u = new [f64](m * u_cols, \_ -> 0.0)
                 let mut vt = new [f64](vt_rows * n, \_ -> 0.0)
-                let mut pivots = new [i32](8 * k, \_ -> 0i32)
+                let mut pivots = new [i32](8 * k, \_ -> 0)
                 let job: [ubyte] = [(if full then 65 else 83) as ubyte]
                 let mut rows = n as i32
                 let mut cols = m as i32
                 let mut lda = n as i32
                 let mut ld_left = n as i32
                 let mut ld_right = u_cols as i32
-                let mut info = 0i32
+                let mut info = 0
                 let mut query = [0.0]
-                let mut asked = -1i32
-                dgesdd (ref job) (ref mut rows) (ref mut cols) (ref mut a) (ref mut lda) (ref mut s) (ref mut vt) (ref mut ld_left) (ref mut u) (ref mut ld_right) (ref mut query) (ref mut asked) (ref mut pivots) (ref mut info) 1
+                let mut asked = -1
+                dgesdd job rows cols a lda s vt ld_left u ld_right query asked pivots info 1
                 match status info Error.DidNotConverge with
                 | Result.Error error -> Result.Error error
                 | Result.Ok () ->
@@ -232,7 +232,7 @@ private def decompose :: own bool -> ref Tensor.View<f64> -> Result<(Tensor<f64>
                     else
                         let mut work = new [f64](size, \_ -> 0.0)
                         let mut lwork = size as i32
-                        dgesdd (ref job) (ref mut rows) (ref mut cols) (ref mut a) (ref mut lda) (ref mut s) (ref mut vt) (ref mut ld_left) (ref mut u) (ref mut ld_right) (ref mut work) (ref mut lwork) (ref mut pivots) (ref mut info) 1
+                        dgesdd job rows cols a lda s vt ld_left u ld_right work lwork pivots info 1
                         match status info Error.DidNotConverge with
                         | Result.Error error -> Result.Error error
                         | Result.Ok () -> Result.Ok (Tensor.of_array [m, u_cols] u, Tensor.of_array [k] s, Tensor.of_array [vt_rows, n] vt)
@@ -246,7 +246,7 @@ private def decompose :: own bool -> ref Tensor.View<f64> -> Result<(Tensor<f64>
 /// ```tsuzuri
 /// let a = Tensor.of_array [2, 2] [3.0, 0.0, 0.0, 4.0]
 /// let va = Tensor.view (ref a)
-/// match Lapack.svd (ref va) with
+/// match Lapack.svd va with
 /// | Result.Ok (_, s, _) -> Tensor.to_array s
 /// | Result.Error _ -> []
 /// ```
@@ -258,10 +258,10 @@ def svd :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f6
 /// ```tsuzuri
 /// let a = Tensor.of_array [1, 2] [3.0, 4.0]
 /// let va = Tensor.view (ref a)
-/// match Lapack.svd_full (ref va) with
+/// match Lapack.svd_full va with
 /// | Result.Ok (_, s, vt) ->
-///     let window = Tensor.view (ref vt)
-///     $"{Tensor.to_array s} {Tensor.shape (ref window)}"
+///     let window = Tensor.view vt
+///     $"{Tensor.to_array s} {Tensor.shape window}"
 /// | Result.Error _ -> ""
 /// ```
 def svd_full :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tensor<f64>), Error> = \view -> decompose true view
@@ -275,7 +275,7 @@ def svd_full :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64> * Tens
 /// ```tsuzuri
 /// let a = Tensor.of_array [2, 2] [2.0, 1.0, 1.0, 2.0]
 /// let va = Tensor.view (ref a)
-/// match Lapack.eigh (ref va) with
+/// match Lapack.eigh va with
 /// | Result.Ok (w, _) -> Tensor.to_array w
 /// | Result.Error _ -> []
 /// ```
@@ -301,12 +301,12 @@ def eigh :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64>), Error> =
                 let upper: [ubyte] = [85 as ubyte]
                 let mut order = n as i32
                 let mut lda = n as i32
-                let mut info = 0i32
+                let mut info = 0
                 let mut query = [0.0]
-                let mut asked = -1i32
-                let mut pivot_query = [0i32]
-                let mut pivots_asked = -1i32
-                dsyevd (ref vectors) (ref upper) (ref mut order) (ref mut a) (ref mut lda) (ref mut w) (ref mut query) (ref mut asked) (ref mut pivot_query) (ref mut pivots_asked) (ref mut info) 1 1
+                let mut asked = -1
+                let mut pivot_query = [0]
+                let mut pivots_asked = -1
+                dsyevd vectors upper order a lda w query asked pivot_query pivots_asked info 1 1
                 match status info Error.DidNotConverge with
                 | Result.Error error -> Result.Error error
                 | Result.Ok () ->
@@ -320,9 +320,9 @@ def eigh :: ref Tensor.View<f64> -> Result<(Tensor<f64> * Tensor<f64>), Error> =
                     else
                         let mut work = new [f64](size, \_ -> 0.0)
                         let mut lwork = size as i32
-                        let mut pivots = new [i32](pivot_size, \_ -> 0i32)
+                        let mut pivots = new [i32](pivot_size, \_ -> 0)
                         let mut liwork = pivot_size as i32
-                        dsyevd (ref vectors) (ref upper) (ref mut order) (ref mut a) (ref mut lda) (ref mut w) (ref mut work) (ref mut lwork) (ref mut pivots) (ref mut liwork) (ref mut info) 1 1
+                        dsyevd vectors upper order a lda w work lwork pivots liwork info 1 1
                         match status info Error.DidNotConverge with
                         | Result.Error error -> Result.Error error
                         | Result.Ok () -> Result.Ok (Tensor.of_array [n] w, Tensor.of_array [n, n] (flip n n a))

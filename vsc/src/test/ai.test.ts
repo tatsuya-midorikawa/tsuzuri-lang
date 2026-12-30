@@ -231,6 +231,12 @@ test('bundled chatInstructions manifest, .vscodeignore, and tsuzuri.instructions
 	]) {
 		assert.ok(instructions.includes(required), `tsuzuri.instructions.md missing: ${required}`);
 	}
+	const repoRoot = path.join(extRoot, '..');
+	assert.equal(readFileSync(path.join(repoRoot, '.github', 'instructions', 'tsuzuri.instructions.md'), 'utf8'), instructions);
+	assert.equal(readFileSync(path.join(repoRoot, '.agents', 'instructions', 'tsuzuri.instructions.md'), 'utf8'), instructions);
+	const stripFrontmatter = (md: string) => md.replace(/^---\n[\s\S]*?\n---\n+/, '');
+	assert.equal(stripFrontmatter(readFileSync(path.join(repoRoot, '.claude', 'rules', 'tsuzuri.md'), 'utf8')), stripFrontmatter(instructions));
+	assert.match(readFileSync(path.join(repoRoot, '.agents', 'rules', 'tsuzuri.md'), 'utf8'), /\.\.\/instructions\/tsuzuri\.instructions\.md/);
 });
 
 test('Claude Code, GitHub Copilot CLI, Gemini CLI, and Codex CLI MCP configs merge and remove cleanly', () => {

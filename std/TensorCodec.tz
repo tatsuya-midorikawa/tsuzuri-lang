@@ -129,8 +129,8 @@ private def dtype_descr :: ref Dtype -> utf8string = \dtype ->
 
 instance TensorElement<bool> {
     fn element_type _unit = ElementType { dtype: Bool }
-    fn to_le_bytes values = new [ubyte](values.length, \index -> if values[index] then 1uy else 0uy)
-    fn of_le_bytes offset count bytes = new [bool](count, \index -> bytes[offset + index] != 0uy)
+    fn to_le_bytes values = new [ubyte](values.length, \index -> if values[index] then 1 else 0)
+    fn of_le_bytes offset count bytes = new [bool](count, \index -> bytes[offset + index] != 0)
 }
 
 instance TensorElement<i8> {
@@ -204,7 +204,7 @@ instance TensorElement<Complex<f32>> {
     fn element_type _unit = ElementType { dtype: Complex64 }
     fn to_le_bytes values =
         let parts = new [f32](values.length * 2, \index -> if index % 2 == 0 then values[index / 2].re else values[index / 2].im)
-        TensorCodec.__to_bytes (ref parts)
+        TensorCodec.__to_bytes parts
     fn of_le_bytes offset count bytes =
         let parts: [f32] = TensorCodec.__of_bytes offset (count * 2) bytes
         new [Complex<f32>](count, \index -> Complex.of parts[index * 2] parts[index * 2 + 1])
@@ -214,7 +214,7 @@ instance TensorElement<Complex<f64>> {
     fn element_type _unit = ElementType { dtype: Complex128 }
     fn to_le_bytes values =
         let parts = new [f64](values.length * 2, \index -> if index % 2 == 0 then values[index / 2].re else values[index / 2].im)
-        TensorCodec.__to_bytes (ref parts)
+        TensorCodec.__to_bytes parts
     fn of_le_bytes offset count bytes =
         let parts: [f64] = TensorCodec.__of_bytes offset (count * 2) bytes
         new [Complex<f64>](count, \index -> Complex.of parts[index * 2] parts[index * 2 + 1])
@@ -231,7 +231,7 @@ private def checked_count :: ref [i64] -> i64 = \shape ->
         let mut count = 1
         let mut empty = false
         let mut bad = false
-        for axis in 0i64 ..< shape.length do
+        for axis in 0 ..< shape.length do
             let extent = shape[axis]
             if extent < 0 then bad = true
             elif extent == 0 then empty = true
@@ -247,8 +247,8 @@ private def checked_bytes :: own i64 -> ref Dtype -> i64 = \count dtype ->
 // Checks that the parts of a `Raw` agree and returns its number of elements.
 private def raw_count :: ref Raw -> Result<i64, Error> = \raw ->
     if raw.shape.length > 64 then Result.Error (InvalidHeader "a tensor has at most 64 axes") else
-        let count = checked_count (ref raw.shape)
-        let bytes = if count < 0 then -1 else checked_bytes count (ref raw.dtype)
+        let count = checked_count raw.shape
+        let bytes = if count < 0 then -1 else checked_bytes count raw.dtype
         if bytes < 0 then Result.Error ShapeOverflow
         elif bytes != raw.data.length then Result.Error (InvalidHeader "the data length is not the product of the shape times the element size")
         else Result.Ok count
@@ -257,7 +257,7 @@ private def raw_count :: ref Raw -> Result<i64, Error> = \raw ->
 ///
 /// ```tsuzuri run=float16
 /// let none: [f16] = []
-/// TensorCodec.dtype_name (TensorCodec.element_dtype (ref none))
+/// TensorCodec.dtype_name (TensorCodec.element_dtype none)
 /// ```
 def element_dtype :: TensorElement<'a> => ref ['a] -> Dtype = \_witness ->
     let proof: ElementType<'a> = TensorElement.element_type ()
@@ -266,18 +266,18 @@ def element_dtype :: TensorElement<'a> => ref ['a] -> Dtype = \_witness ->
 /// The dtype of the elements of a window.
 ///
 /// ```tsuzuri run=int32
-/// let t = Tensor.of_array [2] [1i32, 2i32]
+/// let t = Tensor.of_array [2] [1i, 2]
 /// TensorCodec.dtype_name (TensorCodec.dtype_of (Tensor.view t))
 /// ```
 def dtype_of :: TensorElement<'a> => ref Tensor.View<'a> -> Dtype = \_view ->
     let none: ['a] = []
-    element_dtype (ref none)
+    element_dtype none
 
 /// Copies a window into a `Raw`: its dtype, its shape, and its elements in row-major order as little-endian
 /// bytes. A contiguous window is one copy of its storage.
 ///
 /// ```tsuzuri run=int16%20[2]%20[1,%200,%202,%201]
-/// let t = Tensor.of_array [2] [1i16, 258i16]
+/// let t = Tensor.of_array [2] [1s, 258]
 /// let raw = TensorCodec.to_raw (Tensor.view t)
 /// $"{TensorCodec.dtype_name raw.dtype} {raw.shape} {raw.data}"
 /// ```
@@ -285,14 +285,14 @@ def to_raw :: (TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> Raw = \vie
     let none: ['a] = []
     let count = Tensor.count view
     let shape = Array.copy (Tensor.shape view)
-    if count == 0 then Raw { dtype: element_dtype (ref none), shape: shape, data: [] }
+    if count == 0 then Raw { dtype: element_dtype none, shape: shape, data: [] }
     elif Tensor.is_c_contiguous view then
         let data = Tensor.data view
         let start = Tensor.offset view
-        Raw { dtype: element_dtype (ref none), shape: shape, data: TensorElement.to_le_bytes (ref data[start ..< start + count]) }
+        Raw { dtype: element_dtype none, shape: shape, data: TensorElement.to_le_bytes (ref data[start ..< start + count]) }
     else
         let packed = Tensor.own view
-        Raw { dtype: element_dtype (ref none), shape: shape, data: TensorElement.to_le_bytes (Tensor.as_array (ref packed)) }
+        Raw { dtype: element_dtype none, shape: shape, data: TensorElement.to_le_bytes (Tensor.as_array packed) }
 
 /// Builds the tensor of a `Raw`. The element type must be the one of its dtype (`DtypeMismatch` otherwise),
 /// and its parts must agree.
@@ -306,11 +306,11 @@ def to_raw :: (TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> Raw = \vie
 /// ```
 def of_raw :: TensorElement<'a> => ref Raw -> Result<Tensor<'a>, Error> = \raw ->
     let none: ['a] = []
-    let expected = element_dtype (ref none)
-    if expected != raw.dtype then Result.Error (DtypeMismatch (dtype_name (ref expected), dtype_name (ref raw.dtype))) else
+    let expected = element_dtype none
+    if expected != raw.dtype then Result.Error (DtypeMismatch (dtype_name expected, dtype_name raw.dtype)) else
         match raw_count raw with
         | Result.Error error -> Result.Error error
-        | Result.Ok count -> Result.Ok (Tensor.of_array (Array.copy (ref raw.shape)) (TensorElement.of_le_bytes 0 count (ref raw.data)))
+        | Result.Ok count -> Result.Ok (Tensor.of_array (Array.copy raw.shape) (TensorElement.of_le_bytes 0 count raw.data))
 
 // ---- little-endian integers ----
 
@@ -329,24 +329,24 @@ private def push_u64 :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \value output 
 
 private def push_text :: ref utf8string -> own Vec<ubyte> -> Vec<ubyte> = \text output ->
     let mut bytes = output
-    for index in 0i64 ..< text.length do bytes = Vec.push_owned text[index] bytes
+    for index in 0 ..< text.length do bytes = Vec.push_owned text[index] bytes
     bytes
 
-private def push_number :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \value output -> push_text (ref (Utf8String.of_str (str value))) output
+private def push_number :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \value output -> push_text (Utf8String.of_str (str value)) output
 
 private def push_spaces :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \count output ->
     let mut bytes = output
-    for _step in 0i64 ..< count do bytes = Vec.push_owned 32uy bytes
+    for _step in 0 ..< count do bytes = Vec.push_owned 32 bytes
     bytes
 
 // The bytes `[start, start + count)` of `bytes` as text; the range is inside the bytes.
 private def ascii_text :: own i64 -> own i64 -> ref [ubyte] -> string = \start count bytes ->
-    let units = new [i16u](count, \index -> if bytes[start + index] < 128uy then bytes[start + index] as i16u else 63i16u)
+    let units = new [i16u](count, \index -> if bytes[start + index] < 128 then bytes[start + index] as i16u else 63)
     String.of_u16 units
 
 // ---- the .npy format ----
 
-private def is_space :: own ubyte -> bool = \byte -> byte == 32uy || byte == 9uy || byte == 10uy || byte == 13uy
+private def is_space :: own ubyte -> bool = \byte -> byte == 32 || byte == 9 || byte == 10 || byte == 13
 
 private def skip_space :: own i64 -> own i64 -> ref [ubyte] -> i64 = \start end bytes ->
     let mut index = start
@@ -362,7 +362,7 @@ private def string_end :: own i64 -> own i64 -> ref [ubyte] -> i64 = \start end 
     let mut found = -1
     while found < 0 && index < end do
         if bytes[index] == quote then found = index
-        elif bytes[index] == 92uy then index = end
+        elif bytes[index] == 92 then index = end
         else index = index + 1
     found
 
@@ -370,7 +370,7 @@ private def string_end :: own i64 -> own i64 -> ref [ubyte] -> i64 = \start end 
 private def word_at :: own i64 -> own i64 -> ref utf8string -> ref [ubyte] -> bool = \start end word bytes ->
     if start + word.length > end then false else
         let mut same = true
-        for index in 0i64 ..< word.length do
+        for index in 0 ..< word.length do
             if bytes[start + index] != word[index] then same = false
         same
 
@@ -411,29 +411,29 @@ private def parse_shape :: own i64 -> own i64 -> ref [ubyte] -> Result<([i64] * 
     let mut index = skip_space (start + 1) end bytes
     let mut problem: Maybe<Error> = Maybe.None
     let mut open = true
-    while open && Maybe.is_none (ref problem) do
+    while open && Maybe.is_none problem do
         if index >= end then problem = Maybe.Some (InvalidHeader "the shape is not closed")
-        elif bytes[index] == 41uy then
+        elif bytes[index] == 41 then
             index = index + 1
             open = false
         else
             let first = index
             let mut extent = 0
             let mut overflow = false
-            while index < end && bytes[index] >= 48uy && bytes[index] <= 57uy do
+            while index < end && bytes[index] >= 48 && bytes[index] <= 57 do
                 let digit = (bytes[index] as i64) - 48
                 if extent > (9223372036854775807 - digit) / 10 then overflow = true else extent = extent * 10 + digit
                 index = index + 1
             if index == first then problem = Maybe.Some (InvalidHeader "the shape holds something that is not a size")
             elif overflow then problem = Maybe.Some ShapeOverflow
-            elif Vec.len (ref extents) >= 64 then problem = Maybe.Some (InvalidHeader "a tensor has at most 64 axes")
+            elif Vec.len extents >= 64 then problem = Maybe.Some (InvalidHeader "a tensor has at most 64 axes")
             else
                 extents = Vec.push_owned extent extents
                 // Python 2 wrote a long as `3L`.
-                if index < end && bytes[index] == 76uy then index = index + 1
+                if index < end && bytes[index] == 76 then index = index + 1
                 index = skip_space index end bytes
-                if index < end && bytes[index] == 44uy then index = skip_space (index + 1) end bytes
-                elif index < end && bytes[index] != 41uy then problem = Maybe.Some (InvalidHeader "the sizes of the shape are not separated by commas")
+                if index < end && bytes[index] == 44 then index = skip_space (index + 1) end bytes
+                elif index < end && bytes[index] != 41 then problem = Maybe.Some (InvalidHeader "the sizes of the shape are not separated by commas")
     match problem with
     | Maybe.Some error -> Result.Error error
     | Maybe.None -> Result.Ok (Vec.to_array extents, index)
@@ -446,27 +446,27 @@ private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dty
     let mut descr: Maybe<(Dtype * bool)> = Maybe.None
     let mut fortran: Maybe<bool> = Maybe.None
     let mut shape: Maybe<[i64]> = Maybe.None
-    if index >= end || bytes[index] != 123uy then problem = Maybe.Some (InvalidHeader "the header is not a dictionary")
+    if index >= end || bytes[index] != 123 then problem = Maybe.Some (InvalidHeader "the header is not a dictionary")
     else index = skip_space (index + 1) end bytes
-    let mut open = Maybe.is_none (ref problem)
-    while open && Maybe.is_none (ref problem) do
+    let mut open = Maybe.is_none problem
+    while open && Maybe.is_none problem do
         if index >= end then problem = Maybe.Some (InvalidHeader "the dictionary is not closed")
-        elif bytes[index] == 125uy then
+        elif bytes[index] == 125 then
             index = index + 1
             open = false
-        elif bytes[index] != 39uy && bytes[index] != 34uy then problem = Maybe.Some (InvalidHeader "a key is not a string")
+        elif bytes[index] != 39 && bytes[index] != 34 then problem = Maybe.Some (InvalidHeader "a key is not a string")
         else
             let key_end = string_end index end bytes
             if key_end < 0 then problem = Maybe.Some (InvalidHeader "a key is not closed") else
                 let key = ascii_text (index + 1) (key_end - index - 1) bytes
                 index = skip_space (key_end + 1) end bytes
-                if index >= end || bytes[index] != 58uy then problem = Maybe.Some (InvalidHeader "a key has no value") else
+                if index >= end || bytes[index] != 58 then problem = Maybe.Some (InvalidHeader "a key has no value") else
                     index = skip_space (index + 1) end bytes
                     if index >= end then problem = Maybe.Some (InvalidHeader "a key has no value")
                     elif key == "descr" then
-                        if Maybe.is_some (ref descr) then problem = Maybe.Some (InvalidHeader "the key descr is repeated")
-                        elif bytes[index] == 91uy || bytes[index] == 40uy then problem = Maybe.Some (UnsupportedDtype "a structured dtype")
-                        elif bytes[index] != 39uy && bytes[index] != 34uy then problem = Maybe.Some (InvalidHeader "descr is not a string")
+                        if Maybe.is_some descr then problem = Maybe.Some (InvalidHeader "the key descr is repeated")
+                        elif bytes[index] == 91 || bytes[index] == 40 then problem = Maybe.Some (UnsupportedDtype "a structured dtype")
+                        elif bytes[index] != 39 && bytes[index] != 34 then problem = Maybe.Some (InvalidHeader "descr is not a string")
                         else
                             let value_end = string_end index end bytes
                             if value_end < 0 then problem = Maybe.Some (InvalidHeader "descr is not closed") else
@@ -475,7 +475,7 @@ private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dty
                                 | Result.Error error -> problem = Maybe.Some error
                                 index = value_end + 1
                     elif key == "fortran_order" then
-                        if Maybe.is_some (ref fortran) then problem = Maybe.Some (InvalidHeader "the key fortran_order is repeated")
+                        if Maybe.is_some fortran then problem = Maybe.Some (InvalidHeader "the key fortran_order is repeated")
                         elif word_at index end u8"True" bytes then
                             fortran = Maybe.Some true
                             index = index + 4
@@ -484,8 +484,8 @@ private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dty
                             index = index + 5
                         else problem = Maybe.Some (InvalidHeader "fortran_order is not True or False")
                     elif key == "shape" then
-                        if Maybe.is_some (ref shape) then problem = Maybe.Some (InvalidHeader "the key shape is repeated")
-                        elif bytes[index] != 40uy then problem = Maybe.Some (InvalidHeader "the shape is not a tuple")
+                        if Maybe.is_some shape then problem = Maybe.Some (InvalidHeader "the key shape is repeated")
+                        elif bytes[index] != 40 then problem = Maybe.Some (InvalidHeader "the shape is not a tuple")
                         else
                             match parse_shape index end bytes with
                             | Result.Ok (extents, after) ->
@@ -493,11 +493,11 @@ private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dty
                                 index = after
                             | Result.Error error -> problem = Maybe.Some error
                     else problem = Maybe.Some (InvalidHeader ("unexpected key " + key))
-                    if Maybe.is_none (ref problem) then
+                    if Maybe.is_none problem then
                         index = skip_space index end bytes
-                        if index < end && bytes[index] == 44uy then index = skip_space (index + 1) end bytes
-                        elif index < end && bytes[index] != 125uy then problem = Maybe.Some (InvalidHeader "the entries are not separated by commas")
-    if Maybe.is_none (ref problem) && skip_space index end bytes != end then problem = Maybe.Some (InvalidHeader "text follows the dictionary")
+                        if index < end && bytes[index] == 44 then index = skip_space (index + 1) end bytes
+                        elif index < end && bytes[index] != 125 then problem = Maybe.Some (InvalidHeader "the entries are not separated by commas")
+    if Maybe.is_none problem && skip_space index end bytes != end then problem = Maybe.Some (InvalidHeader "text follows the dictionary")
     match (problem, descr, fortran, shape) with
     | (Maybe.Some error, _, _, _) -> Result.Error error
     | (Maybe.None, Maybe.Some (dtype, big), Maybe.Some order, Maybe.Some extents) -> Result.Ok (dtype, big, order, extents)
@@ -515,7 +515,7 @@ private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dty
 /// | Result.Error error -> Display.display error
 /// ```
 def inspect :: ref [ubyte] -> Result<Header, Error> = \bytes ->
-    let magic = bytes.length >= 6 && bytes[0] == 147uy && bytes[1] == 78uy && bytes[2] == 85uy && bytes[3] == 77uy && bytes[4] == 80uy && bytes[5] == 89uy
+    let magic = bytes.length >= 6 && bytes[0] == 147 && bytes[1] == 78 && bytes[2] == 85 && bytes[3] == 77 && bytes[4] == 80 && bytes[5] == 89
     if !magic then Result.Error InvalidMagic
     elif bytes.length < 10 then Result.Error TruncatedData
     else
@@ -530,8 +530,8 @@ def inspect :: ref [ubyte] -> Result<Header, Error> = \bytes ->
                 match parse_dictionary start (start + length) bytes with
                 | Result.Error error -> Result.Error error
                 | Result.Ok (dtype, big, order, shape) ->
-                    let count = checked_count (ref shape)
-                    let needed = if count < 0 then -1 else checked_bytes count (ref dtype)
+                    let count = checked_count shape
+                    let needed = if count < 0 then -1 else checked_bytes count dtype
                     if needed < 0 then Result.Error ShapeOverflow
                     elif needed > bytes.length - start - length then Result.Error TruncatedData
                     else Result.Ok (Header { dtype: dtype, shape: shape, fortran_order: order, big_endian: big, data_offset: start + length })
@@ -540,15 +540,15 @@ def inspect :: ref [ubyte] -> Result<Header, Error> = \bytes ->
 private def fortran_strides :: ref [i64] -> [i64] = \shape ->
     let mut stride = 1
     let mut strides = new [i64](shape.length, \_ -> 1)
-    for axis in 0i64 ..< shape.length do
-        Array.write axis stride (ref mut strides)
+    for axis in 0 ..< shape.length do
+        Array.write axis stride strides
         stride = stride * shape[axis]
     strides
 
 private def fortran_position :: own i64 -> ref [i64] -> ref [i64] -> i64 = \element shape strides ->
     let mut rest = element
     let mut position = 0
-    for back in 0i64 ..< shape.length do
+    for back in 0 ..< shape.length do
         let axis = shape.length - 1 - back
         position = position + (rest % shape[axis]) * strides[axis]
         rest = rest / shape[axis]
@@ -556,21 +556,21 @@ private def fortran_position :: own i64 -> ref [i64] -> ref [i64] -> i64 = \elem
 
 // The elements of a checked header in row-major order as little-endian bytes.
 private def npy_data :: ref Header -> ref [ubyte] -> [ubyte] = \header bytes ->
-    let size = dtype_size (ref header.dtype)
-    let unit = dtype_unit (ref header.dtype)
-    let count = checked_count (ref header.shape)
+    let size = dtype_size header.dtype
+    let unit = dtype_unit header.dtype
+    let count = checked_count header.shape
     let start = header.data_offset
     let reorder = header.fortran_order && header.shape.length > 1
     if !reorder && !header.big_endian then Array.copy (ref bytes[start ..< start + count * size])
     elif !reorder then new [ubyte](count * size, \index -> bytes[start + (index / unit) * unit + (unit - 1 - index % unit)])
     else
-        let strides = fortran_strides (ref header.shape)
-        let mut output = new [ubyte](count * size, \_ -> 0uy)
-        for element in 0i64 ..< count do
-            let source = start + fortran_position element (ref header.shape) (ref strides) * size
-            for part in 0i64 ..< size do
+        let strides = fortran_strides header.shape
+        let mut output = new [ubyte](count * size, \_ -> 0)
+        for element in 0 ..< count do
+            let source = start + fortran_position element header.shape strides * size
+            for part in 0 ..< size do
                 let from = if header.big_endian then (part / unit) * unit + (unit - 1 - part % unit) else part
-                Array.write (element * size + part) bytes[source + from] (ref mut output)
+                Array.write (element * size + part) bytes[source + from] output
         output
 
 /// Decodes an `.npy` file whose dtype is only known from the file: little- or big-endian, row-major or
@@ -578,7 +578,7 @@ private def npy_data :: ref Header -> ref [ubyte] -> [ubyte] = \header bytes ->
 /// (pickle), string, date and structured dtypes are `UnsupportedDtype`; nothing is ever evaluated or unpickled.
 ///
 /// ```tsuzuri run=int16%20[2]
-/// let t = Tensor.of_array [2] [7i16, 9i16]
+/// let t = Tensor.of_array [2] [7s, 9]
 /// let bytes = Result.get (TensorCodec.encode (Tensor.view t))
 /// match TensorCodec.decode_raw bytes with
 /// | Result.Ok raw -> $"{TensorCodec.dtype_name raw.dtype} {raw.shape}"
@@ -588,8 +588,8 @@ def decode_raw :: ref [ubyte] -> Result<Raw, Error> = \bytes ->
     match inspect bytes with
     | Result.Error error -> Result.Error error
     | Result.Ok header ->
-        let data = npy_data (ref header) bytes
-        Result.Ok (Raw { dtype: header.dtype, shape: Array.copy (ref header.shape), data: data })
+        let data = npy_data header bytes
+        Result.Ok (Raw { dtype: header.dtype, shape: Array.copy header.shape, data: data })
 
 /// Decodes an `.npy` file into a tensor of the element type that the context asks for; a file of another
 /// dtype is `DtypeMismatch`. A little-endian row-major file is one copy of its elements.
@@ -604,43 +604,43 @@ def decode_raw :: ref [ubyte] -> Result<Raw, Error> = \bytes ->
 /// ```
 def decode :: TensorElement<'a> => ref [ubyte] -> Result<Tensor<'a>, Error> = \bytes ->
     let none: ['a] = []
-    let expected = element_dtype (ref none)
+    let expected = element_dtype none
     match inspect bytes with
     | Result.Error error -> Result.Error error
     | Result.Ok header ->
-        if expected != header.dtype then Result.Error (DtypeMismatch (dtype_name (ref expected), dtype_name (ref header.dtype)))
+        if expected != header.dtype then Result.Error (DtypeMismatch (dtype_name expected, dtype_name header.dtype))
         else
-            let count = checked_count (ref header.shape)
+            let count = checked_count header.shape
             if header.big_endian || (header.fortran_order && header.shape.length > 1) then
-                let data = npy_data (ref header) bytes
-                Result.Ok (Tensor.of_array (Array.copy (ref header.shape)) (TensorElement.of_le_bytes 0 count (ref data)))
-            else Result.Ok (Tensor.of_array (Array.copy (ref header.shape)) (TensorElement.of_le_bytes header.data_offset count bytes))
+                let data = npy_data header bytes
+                Result.Ok (Tensor.of_array (Array.copy header.shape) (TensorElement.of_le_bytes 0 count data))
+            else Result.Ok (Tensor.of_array (Array.copy header.shape) (TensorElement.of_le_bytes header.data_offset count bytes))
 
 // The header of an .npy file as NumPy writes it: the dictionary, spare room so that the first extent can
 // grow in place, spaces up to a multiple of 64 bytes, and a newline.
 private def npy_header :: ref Dtype -> ref [i64] -> Vec<ubyte> = \dtype shape ->
     let mut text = push_text u8"{'descr': '" (Vec.empty())
-    text = push_text (ref (dtype_descr dtype)) text
+    text = push_text (dtype_descr dtype) text
     text = push_text u8"', 'fortran_order': False, 'shape': (" text
-    for axis in 0i64 ..< shape.length do
+    for axis in 0 ..< shape.length do
         if axis > 0 then text = push_text u8", " text
         text = push_number shape[axis] text
     if shape.length == 1 then text = push_text u8"," text
     text = push_text u8"), }" text
     if shape.length > 0 then text = push_spaces (21 - (str shape[0]).length) text
-    let body = Vec.len (ref text) + 1
+    let body = Vec.len text + 1
     let wide = body + (64 - (10 + body) % 64) >= 65536
     let prefix = if wide then 12 else 10
     let padding = 64 - (prefix + body) % 64
     let mut output = Vec.with_cap (prefix + body + padding)
-    output = Vec.push_owned 147uy output
+    output = Vec.push_owned 147 output
     output = push_text u8"NUMPY" output
-    output = Vec.push_owned (if wide then 2uy else 1uy) output
-    output = Vec.push_owned 0uy output
+    output = Vec.push_owned (if wide then 2 else 1) output
+    output = Vec.push_owned 0 output
     output = if wide then push_u32 (body + padding) output else push_u16 (body + padding) output
-    for index in 0i64 ..< Vec.len (ref text) do output = Vec.push_owned text[index] output
+    for index in 0 ..< Vec.len text do output = Vec.push_owned text[index] output
     output = push_spaces padding output
-    Vec.push_owned 10uy output
+    Vec.push_owned 10 output
 
 /// Encodes a `Raw` as an `.npy` file, byte for byte what NumPy's `np.save` writes for the same array
 /// (format version 1.0, little-endian, row-major).
@@ -655,8 +655,8 @@ def encode_raw :: ref Raw -> Result<[ubyte], Error> = \raw ->
     match raw_count raw with
     | Result.Error error -> Result.Error error
     | Result.Ok _ ->
-        let header = npy_header (ref raw.dtype) (ref raw.shape)
-        Result.Ok (Vec.to_array (Vec.add_range (ref raw.data) (Vec.grow (Vec.len (ref header) + raw.data.length) header)))
+        let header = npy_header raw.dtype raw.shape
+        Result.Ok (Vec.to_array (Vec.add_range raw.data (Vec.grow (Vec.len header + raw.data.length) header)))
 
 /// Encodes a window as an `.npy` file, byte for byte what NumPy's `np.save` writes for the same array.
 ///
@@ -666,7 +666,7 @@ def encode_raw :: ref Raw -> Result<[ubyte], Error> = \raw ->
 /// | Result.Ok bytes -> $"{bytes.length} {bytes[0]}"
 /// | Result.Error error -> Display.display error
 /// ```
-def encode :: (TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> Result<[ubyte], Error> = \view -> encode_raw (ref (to_raw view))
+def encode :: (TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> Result<[ubyte], Error> = \view -> encode_raw (to_raw view)
 
 // ---- CRC-32, Inflate and Deflate (the compression of .npz) ----
 
@@ -696,22 +696,22 @@ private record Huffman { counts: [i64], symbols: [i64] }
 // number for an incomplete one, and -1 for more codes than the lengths allow.
 private def huffman :: own i64 -> own i64 -> ref [i64] -> (Huffman * i64) = \start count lengths ->
     let mut counts = new [i64](16, \_ -> 0)
-    for index in 0i64 ..< count do
+    for index in 0 ..< count do
         let length = lengths[start + index]
-        Array.write length (counts[length] + 1) (ref mut counts)
+        Array.write length (counts[length] + 1) counts
     let mut left = 1
     let mut over = false
-    for length in 1i64 ..= 15 do
+    for length in 1 ..= 15 do
         left = left * 2 - counts[length]
         if left < 0 then over = true
     let mut offsets = new [i64](16, \_ -> 0)
-    for length in 1i64 ..< 15 do Array.write (length + 1) (offsets[length] + counts[length]) (ref mut offsets)
+    for length in 1 ..< 15 do Array.write (length + 1) (offsets[length] + counts[length]) offsets
     let mut symbols = new [i64](count, \_ -> 0)
-    for symbol in 0i64 ..< count do
+    for symbol in 0 ..< count do
         let length = lengths[start + symbol]
         if length != 0 then
-            Array.write offsets[length] symbol (ref mut symbols)
-            Array.write length (offsets[length] + 1) (ref mut offsets)
+            Array.write offsets[length] symbol symbols
+            Array.write length (offsets[length] + 1) offsets
     (Huffman { counts: counts, symbols: symbols }, if over then -1 else left)
 
 // The next symbol of `code` at the bit `position` and the position after it, or -1 when no code matches.
@@ -778,7 +778,7 @@ private def inflate_codes :: own i64 -> own i64 -> ref Huffman -> ref Huffman ->
                 position = -3
                 running = false
             elif symbol < 256 then
-                if Vec.len (ref out) >= limit then
+                if Vec.len out >= limit then
                     position = -2
                     running = false
                 else
@@ -804,15 +804,15 @@ private def inflate_codes :: own i64 -> own i64 -> ref Huffman -> ref Huffman ->
                         if next > total then
                             position = -3
                             running = false
-                        elif distance > Vec.len (ref out) then
+                        elif distance > Vec.len out then
                             position = -1
                             running = false
-                        elif Vec.len (ref out) + length > limit then
+                        elif Vec.len out + length > limit then
                             position = -2
                             running = false
                         else
-                            for _step in 0i64 ..< length do
-                                let byte = out[Vec.len (ref out) - distance]
+                            for _step in 0 ..< length do
+                                let byte = out[Vec.len out - distance]
                                 out = Vec.push_owned byte out
                             position = next
     (position, out)
@@ -831,19 +831,19 @@ private def inflate_tables :: own i64 -> ref [ubyte] -> (i64 * Huffman * Huffman
     elif literal_count > 286 || distance_count > 30 then failure = -1
     let mut lengths = new [i64](19, \_ -> 0)
     if failure == 0 then
-        for index in 0i64 ..< order_count do Array.write order[index] (peek_bits (position + index * 3) 3 bytes) (ref mut lengths)
+        for index in 0 ..< order_count do Array.write order[index] (peek_bits (position + index * 3) 3 bytes) lengths
         position = position + order_count * 3
-    let (coder, coder_left) = huffman 0 19 (ref lengths)
+    let (coder, coder_left) = huffman 0 19 lengths
     if failure == 0 && coder_left != 0 then failure = -1
     let mut all = new [i64](320, \_ -> 0)
     let mut filled = 0
     while failure == 0 && filled < literal_count + distance_count do
-        match decode_symbol position (ref coder) bytes with
+        match decode_symbol position coder bytes with
         | (symbol, after) ->
             if after > total then failure = -3
             elif symbol < 0 then failure = -1
             elif symbol < 16 then
-                Array.write filled symbol (ref mut all)
+                Array.write filled symbol all
                 filled = filled + 1
                 position = after
             else
@@ -854,14 +854,14 @@ private def inflate_tables :: own i64 -> ref [ubyte] -> (i64 * Huffman * Huffman
                 if after + extra > total then failure = -3
                 elif (symbol == 16 && filled == 0) || filled + repeat > literal_count + distance_count then failure = -1
                 else
-                    for step in 0i64 ..< repeat do Array.write (filled + step) value (ref mut all)
+                    for step in 0 ..< repeat do Array.write (filled + step) value all
                     filled = filled + repeat
                     position = after + extra
     if failure == 0 && all[256] == 0 then failure = -1
     let literal_total = if failure == 0 then literal_count else 0
     let distance_total = if failure == 0 then distance_count else 0
-    let (literals, literal_left) = huffman 0 literal_total (ref all)
-    let (distances, distance_left) = huffman literal_total distance_total (ref all)
+    let (literals, literal_left) = huffman 0 literal_total all
+    let (distances, distance_left) = huffman literal_total distance_total all
     // An incomplete code is only valid when it has a single symbol of length 1 (or zero symbols for distances).
     let literal_used = literal_total - literals.counts[0]
     let distance_used = distance_total - distances.counts[0]
@@ -875,15 +875,15 @@ private def inflate_tables :: own i64 -> ref [ubyte] -> (i64 * Huffman * Huffman
 ///
 /// ```tsuzuri run=[97,%2097,%2097,%2097,%2097,%2097]
 /// // A block of the fixed codes: the literal `a`, then a match of length 5 at distance 1.
-/// match TensorCodec.inflate 100 [75uy, 76uy, 4uy, 1uy, 0uy] with
+/// match TensorCodec.inflate 100 [75, 76, 4, 1, 0] with
 /// | Result.Ok bytes -> bytes
 /// | Result.Error _ -> []
 /// ```
 def inflate :: own i64 -> ref [ubyte] -> Result<[ubyte], Error> = \limit bytes ->
     let total = bytes.length * 8
     let fixed = fixed_lengths ()
-    let (fixed_literals, _) = huffman 0 288 (ref fixed)
-    let (fixed_distances, _) = huffman 288 30 (ref fixed)
+    let (fixed_literals, _) = huffman 0 288 fixed
+    let (fixed_distances, _) = huffman 288 30 fixed
     let mut output: Vec<ubyte> = Vec.empty()
     let mut position = 0
     let mut last = false
@@ -898,12 +898,12 @@ def inflate :: own i64 -> ref [ubyte] -> Result<[ubyte], Error> = \limit bytes -
                     let length = u16_at start bytes
                     if u16_at (start + 2) bytes != (length ^ 65535) then position = -1
                     elif start + 4 + length > bytes.length then position = -3
-                    elif Vec.len (ref output) + length > limit then position = -2
+                    elif Vec.len output + length > limit then position = -2
                     else
                         output = Vec.add_range (ref bytes[start + 4 ..< start + 4 + length]) output
                         position = (start + 4 + length) * 8
             elif kind == 1 then
-                match inflate_codes position limit (ref fixed_literals) (ref fixed_distances) bytes output with
+                match inflate_codes position limit fixed_literals fixed_distances bytes output with
                 | (after, grown) ->
                     position = after
                     output = grown
@@ -911,7 +911,7 @@ def inflate :: own i64 -> ref [ubyte] -> Result<[ubyte], Error> = \limit bytes -
                 match inflate_tables position bytes with
                 | (after, literals, distances) ->
                     if after < 0 then position = after else
-                        match inflate_codes after limit (ref literals) (ref distances) bytes output with
+                        match inflate_codes after limit literals distances bytes output with
                         | (beyond, grown) ->
                             position = beyond
                             output = grown
@@ -944,34 +944,34 @@ private def huffman_depths :: ref [i64] -> [i64] = \weights ->
     let mut alive = new [bool](count * 2, \node -> node < count && weights[node] > 0)
     let mut next = count
     let mut remaining = 0
-    for node in 0i64 ..< count do
+    for node in 0 ..< count do
         if weights[node] > 0 then remaining = remaining + 1
     while remaining > 1 do
         let mut first = -1
         let mut second = -1
-        for node in 0i64 ..< next do
+        for node in 0 ..< next do
             if alive[node] then
                 if first < 0 || weight[node] < weight[first] then
                     second = first
                     first = node
                 elif second < 0 || weight[node] < weight[second] then second = node
-        Array.write first false (ref mut alive)
-        Array.write second false (ref mut alive)
-        Array.write first next (ref mut parent)
-        Array.write second next (ref mut parent)
-        Array.write next (weight[first] + weight[second]) (ref mut weight)
-        Array.write next true (ref mut alive)
+        Array.write first false alive
+        Array.write second false alive
+        Array.write first next parent
+        Array.write second next parent
+        Array.write next (weight[first] + weight[second]) weight
+        Array.write next true alive
         next = next + 1
         remaining = remaining - 1
     let mut depths = new [i64](count, \_ -> 0)
-    for leaf in 0i64 ..< count do
+    for leaf in 0 ..< count do
         if weights[leaf] > 0 then
             let mut depth = 0
             let mut node = leaf
             while parent[node] >= 0 do
                 node = parent[node]
                 depth = depth + 1
-            Array.write leaf depth (ref mut depths)
+            Array.write leaf depth depths
     depths
 
 // Code lengths of at most `limit` bits for the frequencies. A symbol that does not occur gets no code,
@@ -979,23 +979,23 @@ private def huffman_depths :: ref [i64] -> [i64] = \weights ->
 private def code_lengths :: own i64 -> ref [i64] -> [i64] = \limit frequencies ->
     let mut weights = Array.copy frequencies
     let mut used = 0
-    for symbol in 0i64 ..< weights.length do
+    for symbol in 0 ..< weights.length do
         if weights[symbol] > 0 then used = used + 1
     if used < 2 && weights[0] == 0 then
-        Array.write 0 1 (ref mut weights)
+        Array.write 0 1 weights
         used = used + 1
-    if used < 2 then Array.write 1 1 (ref mut weights)
-    let mut lengths = huffman_depths (ref weights)
+    if used < 2 then Array.write 1 1 weights
+    let mut lengths = huffman_depths weights
     let mut deepest = 0
-    for symbol in 0i64 ..< lengths.length do
+    for symbol in 0 ..< lengths.length do
         if lengths[symbol] > deepest then deepest = lengths[symbol]
     // Halving the weights flattens the tree; equal weights give a tree of the smallest depth.
     while deepest > limit do
-        for symbol in 0i64 ..< weights.length do
-            if weights[symbol] > 1 then Array.write symbol ((weights[symbol] + 1) / 2) (ref mut weights)
-        lengths = huffman_depths (ref weights)
+        for symbol in 0 ..< weights.length do
+            if weights[symbol] > 1 then Array.write symbol ((weights[symbol] + 1) / 2) weights
+        lengths = huffman_depths weights
         deepest = 0
-        for symbol in 0i64 ..< lengths.length do
+        for symbol in 0 ..< lengths.length do
             if lengths[symbol] > deepest then deepest = lengths[symbol]
     lengths
 
@@ -1003,24 +1003,24 @@ private def code_lengths :: own i64 -> ref [i64] -> [i64] = \limit frequencies -
 // first bit, and `put_bits` writes the lowest bit first.
 private def canonical_codes :: ref [i64] -> [i64] = \lengths ->
     let mut counts = new [i64](16, \_ -> 0)
-    for symbol in 0i64 ..< lengths.length do
+    for symbol in 0 ..< lengths.length do
         let length = lengths[symbol]
-        if length > 0 then Array.write length (counts[length] + 1) (ref mut counts)
+        if length > 0 then Array.write length (counts[length] + 1) counts
     let mut next = new [i64](16, \_ -> 0)
     let mut code = 0
-    for length in 1i64 ..= 15 do
+    for length in 1 ..= 15 do
         code = (code + counts[length - 1]) <<< 1
-        Array.write length code (ref mut next)
+        Array.write length code next
     let mut codes = new [i64](lengths.length, \_ -> 0)
-    for symbol in 0i64 ..< lengths.length do
+    for symbol in 0 ..< lengths.length do
         let length = lengths[symbol]
         if length > 0 then
             let straight = next[length]
-            Array.write length (straight + 1) (ref mut next)
+            Array.write length (straight + 1) next
             let mut reversed = 0
-            for bit in 0i64 ..< length do
+            for bit in 0 ..< length do
                 if ((straight >>> bit) &&& 1) == 1 then reversed = reversed ||| (1 <<< (length - 1 - bit))
-            Array.write symbol reversed (ref mut codes)
+            Array.write symbol reversed codes
     codes
 
 // The index of the last base that is not above `value`.
@@ -1039,14 +1039,14 @@ private def write_tokens :: ref [i64] -> ref [i64] -> ref [i64] -> ref [i64] -> 
     let far_bases = distance_base ()
     let far_extras = distance_extra ()
     let mut out = writer
-    for index in 0i64 ..< tokens.length do
+    for index in 0 ..< tokens.length do
         let token = tokens[index]
         if token < 256 then out = put_bits codes[token] lengths[token] out
         else
             let length = ((token - 256) &&& 255) + 3
             let distance = ((token - 256) >>> 8) + 1
-            let slot = slot_of length (ref bases)
-            let far = slot_of distance (ref far_bases)
+            let slot = slot_of length bases
+            let far = slot_of distance far_bases
             out = put_bits codes[257 + slot] lengths[257 + slot] out
             out = put_bits (length - bases[slot]) extras[slot] out
             out = put_bits far_codes[far] far_lengths[far] out
@@ -1095,19 +1095,19 @@ private def write_block :: own bool -> own i64 -> own i64 -> ref [i64] -> ref [u
     let far_extras = distance_extra ()
     let mut frequencies = new [i64](286, \_ -> 0)
     let mut far_frequencies = new [i64](30, \_ -> 0)
-    Array.write 256 1 (ref mut frequencies)
+    Array.write 256 1 frequencies
     let mut extra_bits = 0
-    for index in 0i64 ..< tokens.length do
+    for index in 0 ..< tokens.length do
         let token = tokens[index]
-        if token < 256 then Array.write token (frequencies[token] + 1) (ref mut frequencies)
+        if token < 256 then Array.write token (frequencies[token] + 1) frequencies
         else
-            let slot = slot_of (((token - 256) &&& 255) + 3) (ref bases)
-            let far = slot_of (((token - 256) >>> 8) + 1) (ref far_bases)
-            Array.write (257 + slot) (frequencies[257 + slot] + 1) (ref mut frequencies)
-            Array.write far (far_frequencies[far] + 1) (ref mut far_frequencies)
+            let slot = slot_of (((token - 256) &&& 255) + 3) bases
+            let far = slot_of (((token - 256) >>> 8) + 1) far_bases
+            Array.write (257 + slot) (frequencies[257 + slot] + 1) frequencies
+            Array.write far (far_frequencies[far] + 1) far_frequencies
             extra_bits = extra_bits + extras[slot] + far_extras[far]
-    let lengths = code_lengths 15 (ref frequencies)
-    let far_lengths = code_lengths 15 (ref far_frequencies)
+    let lengths = code_lengths 15 frequencies
+    let far_lengths = code_lengths 15 far_frequencies
     let mut literal_count = 286
     let mut trimming = true
     while trimming do
@@ -1117,12 +1117,12 @@ private def write_block :: own bool -> own i64 -> own i64 -> ref [i64] -> ref [u
     while trimming do
         if distance_count > 1 && far_lengths[distance_count - 1] == 0 then distance_count = distance_count - 1 else trimming = false
     let all = new [i64](literal_count + distance_count, \index -> if index < literal_count then lengths[index] else far_lengths[index - literal_count])
-    let runs = run_lengths all.length (ref all)
+    let runs = run_lengths all.length all
     let mut coder_frequencies = new [i64](19, \_ -> 0)
-    for index in 0i64 ..< runs.length do
+    for index in 0 ..< runs.length do
         let symbol = runs[index] &&& 255
-        Array.write symbol (coder_frequencies[symbol] + 1) (ref mut coder_frequencies)
-    let coder_lengths = code_lengths 7 (ref coder_frequencies)
+        Array.write symbol (coder_frequencies[symbol] + 1) coder_frequencies
+    let coder_lengths = code_lengths 7 coder_frequencies
     let order = length_order ()
     let mut order_count = 19
     trimming = true
@@ -1131,13 +1131,13 @@ private def write_block :: own bool -> own i64 -> own i64 -> ref [i64] -> ref [u
     let fixed = fixed_lengths ()
     let mut dynamic_cost = 17 + order_count * 3 + extra_bits
     let mut fixed_cost = 3 + extra_bits
-    for index in 0i64 ..< runs.length do
+    for index in 0 ..< runs.length do
         let symbol = runs[index] &&& 255
         dynamic_cost = dynamic_cost + coder_lengths[symbol] + (if symbol == 16 then 2 elif symbol == 17 then 3 elif symbol == 18 then 7 else 0)
-    for symbol in 0i64 ..< 286 do
+    for symbol in 0 ..< 286 do
         dynamic_cost = dynamic_cost + frequencies[symbol] * lengths[symbol]
         fixed_cost = fixed_cost + frequencies[symbol] * fixed[symbol]
-    for symbol in 0i64 ..< 30 do
+    for symbol in 0 ..< 30 do
         dynamic_cost = dynamic_cost + far_frequencies[symbol] * far_lengths[symbol]
         fixed_cost = fixed_cost + far_frequencies[symbol] * 5
     let size = end - start
@@ -1160,21 +1160,21 @@ private def write_block :: own bool -> own i64 -> own i64 -> ref [i64] -> ref [u
     elif fixed_cost <= dynamic_cost then
         let codes = canonical_codes (ref fixed[0 ..< 288])
         let far_codes = canonical_codes (ref fixed[288 ..< 318])
-        write_tokens (ref codes) (ref fixed[0 ..< 288]) (ref far_codes) (ref fixed[288 ..< 318]) tokens (put_bits (final ||| 2) 3 writer)
+        write_tokens codes (ref fixed[0 ..< 288]) far_codes (ref fixed[288 ..< 318]) tokens (put_bits (final ||| 2) 3 writer)
     else
-        let codes = canonical_codes (ref lengths)
-        let far_codes = canonical_codes (ref far_lengths)
-        let coder_codes = canonical_codes (ref coder_lengths)
+        let codes = canonical_codes lengths
+        let far_codes = canonical_codes far_lengths
+        let coder_codes = canonical_codes coder_lengths
         let mut out = put_bits (final ||| 4) 3 writer
         out = put_bits (literal_count - 257) 5 out
         out = put_bits (distance_count - 1) 5 out
         out = put_bits (order_count - 4) 4 out
-        for index in 0i64 ..< order_count do out = put_bits coder_lengths[order[index]] 3 out
-        for index in 0i64 ..< runs.length do
+        for index in 0 ..< order_count do out = put_bits coder_lengths[order[index]] 3 out
+        for index in 0 ..< runs.length do
             let symbol = runs[index] &&& 255
             out = put_bits coder_codes[symbol] coder_lengths[symbol] out
             if symbol >= 16 then out = put_bits (runs[index] >>> 8) (if symbol == 16 then 2 elif symbol == 17 then 3 else 7) out
-        write_tokens (ref codes) (ref lengths) (ref far_codes) (ref far_lengths) tokens out
+        write_tokens codes lengths far_codes far_lengths tokens out
 
 // The hash of the three bytes at `position`.
 private def hash_at :: own i64 -> ref [ubyte] -> i64 = \position bytes -> (((bytes[position] as i64) <<< 10) ^ ((bytes[position + 1] as i64) <<< 5) ^ (bytes[position + 2] as i64)) &&& 32767
@@ -1200,7 +1200,7 @@ def deflate :: ref [ubyte] -> [ubyte] = \bytes ->
     while position < size do
         let start = position
         let mut tokens: Vec<i64> = Vec.with_cap 16384
-        while position < size && Vec.len (ref tokens) < 16384 do
+        while position < size && Vec.len tokens < 16384 do
             let mut best = 0
             let mut distance = 0
             if position + 3 <= size then
@@ -1219,22 +1219,22 @@ def deflate :: ref [ubyte] -> [ubyte] = \bytes ->
                     let older = chain[candidate &&& 32767]
                     candidate = if older < candidate then older else -1
                     tries = tries + 1
-                Array.write (position &&& 32767) head[hash] (ref mut chain)
-                Array.write hash position (ref mut head)
+                Array.write (position &&& 32767) head[hash] chain
+                Array.write hash position head
             if best >= 3 then
                 tokens = Vec.push_owned (256 + ((distance - 1) <<< 8) + (best - 3)) tokens
-                for step in 1i64 ..< best do
+                for step in 1 ..< best do
                     let inside = position + step
                     if inside + 3 <= size then
                         let hash = hash_at inside bytes
-                        Array.write (inside &&& 32767) head[hash] (ref mut chain)
-                        Array.write hash inside (ref mut head)
+                        Array.write (inside &&& 32767) head[hash] chain
+                        Array.write hash inside head
                 position = position + best
             else
                 tokens = Vec.push_owned (bytes[position] as i64) tokens
                 position = position + 1
         let block = Vec.to_array tokens
-        writer = write_block (position >= size) start position (ref block) bytes writer
+        writer = write_block (position >= size) start position block bytes writer
     let done = align_bits writer
     Vec.to_array done.bytes
 
@@ -1309,10 +1309,10 @@ private def zip_entry :: own i64 -> own i64 -> own i64 -> ref [ubyte] -> Result<
             else
                 // NumPy stores the array `x` as the file `x.npy`.
                 let last = at + 46 + name_length
-                let suffixed = name_length > 4 && bytes[last - 4] == 46uy && bytes[last - 3] == 110uy && bytes[last - 2] == 112uy && bytes[last - 1] == 121uy
+                let suffixed = name_length > 4 && bytes[last - 4] == 46 && bytes[last - 3] == 110 && bytes[last - 2] == 112 && bytes[last - 1] == 121
                 match Utf8String.from_bytes (Array.copy (ref bytes[at + 46 ..< (if suffixed then last - 4 else last)])) with
                 | Maybe.None -> zip_error "a name is not UTF-8"
-                | Maybe.Some text -> Result.Ok (Entry { name: String.from_utf8 (ref text), method: method, crc: crc, packed: packed, size: size, offset: data, dtype: Maybe.None, kind: "", shape: [] }, local, next)
+                | Maybe.Some text -> Result.Ok (Entry { name: String.from_utf8 text, method: method, crc: crc, packed: packed, size: size, offset: data, dtype: Maybe.None, kind: "", shape: [] }, local, next)
 
 // The checked entries of a ZIP archive.
 private def zip_index :: ref [ubyte] -> Result<[Entry], Error> = \bytes ->
@@ -1322,7 +1322,7 @@ private def zip_index :: ref [ubyte] -> Result<[Entry], Error> = \bytes ->
     let mut at = size - 22
     while end < 0 && at >= lowest do
         if u32_at at bytes == 101010256 && at + 22 + u16_at (at + 20) bytes <= size then end = at else at = at - 1
-    if end < 0 then (if size >= 2 && bytes[0] == 80uy && bytes[1] == 75uy then zip_error "the end of the central directory is missing" else Result.Error InvalidMagic)
+    if end < 0 then (if size >= 2 && bytes[0] == 80 && bytes[1] == 75 then zip_error "the end of the central directory is missing" else Result.Error InvalidMagic)
     else
         let mut count = u16_at (end + 10) bytes
         let mut directory_size = u32_at (end + 12) bytes
@@ -1350,33 +1350,33 @@ private def zip_index :: ref [ubyte] -> Result<[Entry], Error> = \bytes ->
             let mut ordered = true
             let mut cursor = directory
             let mut index = 0
-            while index < count && Maybe.is_none (ref problem) do
+            while index < count && Maybe.is_none problem do
                 match zip_entry cursor (directory + directory_size) directory bytes with
                 | Result.Error error -> problem = Maybe.Some error
                 | Result.Ok (entry, local, next) ->
                     if local < previous_end then ordered = false
                     previous_end = entry.offset + entry.packed
                     locals = Vec.push_owned local locals
-                    names = Set.insert (Utf8String.of_str (ref entry.name)) names
+                    names = Set.insert (Utf8String.of_str entry.name) names
                     entries = Vec.push_owned entry entries
                     cursor = next
                 index = index + 1
             match problem with
             | Maybe.Some error -> Result.Error error
             | Maybe.None ->
-                if Set.len (ref names) != count then zip_error "two entries have the same name"
+                if Set.len names != count then zip_error "two entries have the same name"
                 else
                     let items = Vec.to_array entries
                     if ordered then Result.Ok items
                     else
                         let starts = Vec.to_array locals
                         let mut spans: Vec<(i64 * i64)> = Vec.with_cap count
-                        for position in 0i64 ..< count do
+                        for position in 0 ..< count do
                             spans = Vec.push_owned (starts[position], items[position].offset + items[position].packed) spans
-                        let order = Array.sort (ref (Vec.to_array spans))
+                        let order = Array.sort (Vec.to_array spans)
                         let mut overlap = false
                         let mut previous = 0
-                        for position in 0i64 ..< order.length do
+                        for position in 0 ..< order.length do
                             match order[position] with
                             | (begin, finish) ->
                                 if position > 0 && begin < previous then overlap = true
@@ -1384,7 +1384,7 @@ private def zip_index :: ref [ubyte] -> Result<[Entry], Error> = \bytes ->
                         if overlap then zip_error "two entries overlap" else Result.Ok items
 
 private def decode_npz_impl :: own [ubyte] -> Result<Archive, Error> = \bytes ->
-    match zip_index (ref bytes) with
+    match zip_index bytes with
     | Result.Error error -> Result.Error error
     | Result.Ok entries -> Result.Ok (Archive { bytes: bytes, entries: entries, metadata: [], zip: true })
 
@@ -1438,7 +1438,7 @@ private def safetensors_entry :: ref string -> own i64 -> own i64 -> ref [(strin
     let mut begin = -1
     let mut end = -1
     let mut valid = true
-    for index in 0i64 ..< members.length do
+    for index in 0 ..< members.length do
         match ref members[index] with
         | (key, value) ->
             if key == "dtype" then
@@ -1450,24 +1450,24 @@ private def safetensors_entry :: ref string -> own i64 -> own i64 -> ref [(strin
                 | Json.Items items ->
                     if items.length > 64 then valid = false else
                         let mut extents = new [i64](items.length, \_ -> 0)
-                        for axis in 0i64 ..< items.length do
-                            let extent = json_size (ref items[axis])
-                            if extent < 0 then valid = false else Array.write axis extent (ref mut extents)
+                        for axis in 0 ..< items.length do
+                            let extent = json_size items[axis]
+                            if extent < 0 then valid = false else Array.write axis extent extents
                         shape = Maybe.Some extents
                 | _ -> valid = false
             elif key == "data_offsets" then
                 match value with
                 | Json.Items items ->
                     if items.length != 2 then valid = false else
-                        begin = json_size (ref items[0])
-                        end = json_size (ref items[1])
+                        begin = json_size items[0]
+                        end = json_size items[1]
                 | _ -> valid = false
     match (kind, shape) with
     | (Maybe.Some text, Maybe.Some extents) ->
         if !valid || begin < 0 || end < begin || end > room then Result.Error (InvalidHeader $"the tensor {name} has no valid dtype, shape and data_offsets")
         else
-            let dtype = safetensors_dtype (ref text)
-            let count = checked_count (ref extents)
+            let dtype = safetensors_dtype text
+            let count = checked_count extents
             let needed =
                 match ref dtype with
                 | Maybe.Some found -> if count < 0 then -1 else checked_bytes count found
@@ -1484,12 +1484,12 @@ private def safetensors_index :: ref [ubyte] -> Result<([Entry] * [(string * str
     if bytes.length < 8 then Result.Error TruncatedData
     elif length < 0 || length > 100000000 then Result.Error (InvalidHeader "the header is larger than 100 MB")
     elif length > bytes.length - 8 then Result.Error TruncatedData
-    elif length == 0 || bytes[8] != 123uy then Result.Error (InvalidHeader "the header is not a JSON object")
+    elif length == 0 || bytes[8] != 123 then Result.Error (InvalidHeader "the header is not a JSON object")
     else
         let base = 8 + length
         let room = bytes.length - base
         let mut trimmed = base
-        while trimmed > 8 && bytes[trimmed - 1] == 32uy do trimmed = trimmed - 1
+        while trimmed > 8 && bytes[trimmed - 1] == 32 do trimmed = trimmed - 1
         match Utf8String.try_borrow (ref bytes[8 ..< trimmed]) with
         | Maybe.None -> Result.Error (InvalidHeader "the header is not UTF-8")
         | Maybe.Some text ->
@@ -1499,14 +1499,14 @@ private def safetensors_index :: ref [ubyte] -> Result<([Entry] * [(string * str
                 let mut places: Vec<(i64 * i64)> = Vec.empty()
                 let mut metadata: Vec<(string * string)> = Vec.empty()
                 let mut problem: Maybe<Error> = Maybe.None
-                for index in 0i64 ..< members.length do
-                    if Maybe.is_none (ref problem) then
+                for index in 0 ..< members.length do
+                    if Maybe.is_none problem then
                         match ref members[index] with
                         | (name, value) ->
                             if name == "__metadata__" then
                                 match value with
                                 | Json.Object pairs ->
-                                    for pair in 0i64 ..< pairs.length do
+                                    for pair in 0 ..< pairs.length do
                                         match ref pairs[pair] with
                                         | (key, Json.Text item) -> metadata = Vec.push_owned ($"{key}", $"{item}") metadata
                                         | _ -> problem = Maybe.Some (InvalidHeader "the metadata is not a map of text to text")
@@ -1521,14 +1521,14 @@ private def safetensors_index :: ref [ubyte] -> Result<([Entry] * [(string * str
                                     | Result.Error error -> problem = Maybe.Some error
                                 | _ -> problem = Maybe.Some (InvalidHeader $"the tensor {name} is not an object")
                 // In the order of their offsets the tensors follow each other from the start to the end.
-                let order = Array.sort (ref (Vec.to_array places))
+                let order = Array.sort (Vec.to_array places)
                 let mut expected = base
-                for position in 0i64 ..< order.length do
+                for position in 0 ..< order.length do
                     match order[position] with
                     | (offset, size) ->
-                        if offset != expected && Maybe.is_none (ref problem) then problem = Maybe.Some (InvalidHeader "the tensors overlap or leave a hole in the buffer")
+                        if offset != expected && Maybe.is_none problem then problem = Maybe.Some (InvalidHeader "the tensors overlap or leave a hole in the buffer")
                         expected = offset + size
-                if expected != bytes.length && Maybe.is_none (ref problem) then problem = Maybe.Some (InvalidHeader "the buffer has bytes that no tensor uses")
+                if expected != bytes.length && Maybe.is_none problem then problem = Maybe.Some (InvalidHeader "the buffer has bytes that no tensor uses")
                 match problem with
                 | Maybe.Some error -> Result.Error error
                 | Maybe.None -> Result.Ok (Vec.to_array entries, Vec.to_array metadata)
@@ -1536,7 +1536,7 @@ private def safetensors_index :: ref [ubyte] -> Result<([Entry] * [(string * str
             | Result.Error _ -> Result.Error (InvalidHeader "the header is not valid JSON")
 
 private def decode_safetensors_impl :: own [ubyte] -> Result<Archive, Error> = \bytes ->
-    match safetensors_index (ref bytes) with
+    match safetensors_index bytes with
     | Result.Error error -> Result.Error error
     | Result.Ok (entries, metadata) -> Result.Ok (Archive { bytes: bytes, entries: entries, metadata: metadata, zip: false })
 
@@ -1544,7 +1544,7 @@ private def decode_safetensors_impl :: own [ubyte] -> Result<Archive, Error> = \
 // `PK\x07\x08`) or holds a valid EOCD (`PK\x05\x06`) in its trailing 65,557 bytes.
 private def is_zip_archive :: ref [ubyte] -> bool = \bytes ->
     let size = bytes.length
-    if size >= 4 && bytes[0] == 80uy && bytes[1] == 75uy && ((bytes[2] == 3uy && bytes[3] == 4uy) || (bytes[2] == 5uy && bytes[3] == 6uy) || (bytes[2] == 7uy && bytes[3] == 8uy)) then true
+    if size >= 4 && bytes[0] == 80 && bytes[1] == 75 && ((bytes[2] == 3 && bytes[3] == 4) || (bytes[2] == 5 && bytes[3] == 6) || (bytes[2] == 7 && bytes[3] == 8)) then true
     elif size < 22 then false
     else
         let lowest = if size > 65557 then size - 65557 else 0
@@ -1560,7 +1560,7 @@ private def is_zip_archive :: ref [ubyte] -> bool = \bytes ->
 /// tensors themselves are decoded or decompressed when taken out with `archive_get` or `archive_raw`.
 ///
 /// ```tsuzuri run=["w"]%20[("format",%20"pt")]
-/// let t = Tensor.of_array [2] [1.0f32, 2.0f32]
+/// let t = Tensor.of_array [2] [1.0f, 2.0]
 /// let packed = Result.get (TensorCodec.encode_archive (TensorCodec.SafetensorsWith [("format", "pt")]) [("w", TensorCodec.to_raw (Tensor.view t))])
 /// match TensorCodec.decode_archive packed with
 /// | Result.Ok archive -> $"{TensorCodec.archive_names archive} {TensorCodec.archive_metadata archive}"
@@ -1568,20 +1568,20 @@ private def is_zip_archive :: ref [ubyte] -> bool = \bytes ->
 /// ```
 def decode_archive :: own [ubyte] -> Result<Archive, Error> = \bytes ->
     let size = bytes.length
-    let st_len = if size >= 9 then u64_at 0 (ref bytes) else -1
-    if size >= 9 && bytes[8] == 123uy && st_len > 0 && st_len <= 100000000 && st_len <= size - 8 then
-        match safetensors_index (ref bytes) with
+    let st_len = if size >= 9 then u64_at 0 bytes else -1
+    if size >= 9 && bytes[8] == 123 && st_len > 0 && st_len <= 100000000 && st_len <= size - 8 then
+        match safetensors_index bytes with
         | Result.Ok (entries, metadata) -> Result.Ok (Archive { bytes: bytes, entries: entries, metadata: metadata, zip: false })
         | Result.Error error ->
-            if is_zip_archive (ref bytes) then decode_npz_impl bytes
+            if is_zip_archive bytes then decode_npz_impl bytes
             else Result.Error error
-    elif is_zip_archive (ref bytes) then decode_npz_impl bytes
+    elif is_zip_archive bytes then decode_npz_impl bytes
     else decode_safetensors_impl bytes
 
 /// The names of the tensors of an archive, in the order of the file (an `.npz` name without its `.npy`).
 ///
 /// ```tsuzuri run=["x"]
-/// let t = Tensor.of_array [1] [1i64]
+/// let t = Tensor.of_array [1] [1il]
 /// let archive = Result.get (TensorCodec.decode_archive (Result.get (TensorCodec.encode_archive TensorCodec.Npz [("x", TensorCodec.to_raw (Tensor.view t))])))
 /// TensorCodec.archive_names archive
 /// ```
@@ -1591,7 +1591,7 @@ def archive_names :: ref Archive -> [string] = \archive -> new [string](archive.
 /// an `.npz` file.
 ///
 /// ```tsuzuri run=[("step",%20"3")]
-/// let t = Tensor.of_array [1] [1.0f32]
+/// let t = Tensor.of_array [1] [1.0f]
 /// let packed = Result.get (TensorCodec.encode_archive (TensorCodec.SafetensorsWith [("step", "3")]) [("w", TensorCodec.to_raw (Tensor.view t))])
 /// let archive = Result.get (TensorCodec.decode_archive packed)
 /// TensorCodec.archive_metadata archive
@@ -1603,7 +1603,7 @@ def archive_metadata :: ref Archive -> [(string * string)] = \archive -> new [(s
 // The index of the entry named `name`, or -1.
 private def find_entry :: ref string -> ref Archive -> i64 = \name archive ->
     let mut found = -1
-    for index in 0i64 ..< archive.entries.length do
+    for index in 0 ..< archive.entries.length do
         if found < 0 && archive.entries[index].name == deref name then found = index
     found
 
@@ -1614,7 +1614,7 @@ private def unpack_entry :: ref Entry -> ref [ubyte] -> Result<[ubyte], Error> =
         | Result.Error error -> Result.Error error
         | Result.Ok data ->
             if data.length != entry.size then Result.Error (CorruptData "an entry is shorter than the archive says")
-            elif crc_range 0 data.length (ref data) != entry.crc then Result.Error (CorruptData "the CRC-32 of an entry does not match")
+            elif crc_range 0 data.length data != entry.crc then Result.Error (CorruptData "the CRC-32 of an entry does not match")
             else Result.Ok data
 
 // The dtype of a Safetensors entry, or `UnsupportedDtype` with its name.
@@ -1628,7 +1628,7 @@ private def entry_dtype :: ref Entry -> Result<Dtype, Error> = \entry ->
 /// deflated `.npz` entry (which is decompressed to read its header).
 ///
 /// ```tsuzuri run=float32%20[2,%202]
-/// let t = Tensor.of_array [2, 2] [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+/// let t = Tensor.of_array [2, 2] [1.0f, 2.0, 3.0, 4.0]
 /// let archive = Result.get (TensorCodec.decode_archive (Result.get (TensorCodec.encode_archive TensorCodec.Safetensors [("w", TensorCodec.to_raw (Tensor.view t))])))
 /// match TensorCodec.archive_inspect "w" archive with
 /// | Result.Ok header -> $"{TensorCodec.dtype_name header.dtype} {header.shape}"
@@ -1641,24 +1641,24 @@ def archive_inspect :: ref string -> ref Archive -> Result<Header, Error> = \nam
         if !archive.zip then
             match entry_dtype entry with
             | Result.Error error -> Result.Error error
-            | Result.Ok dtype -> Result.Ok (Header { dtype: dtype, shape: Array.copy (ref entry.shape), fortran_order: false, big_endian: false, data_offset: entry.offset })
+            | Result.Ok dtype -> Result.Ok (Header { dtype: dtype, shape: Array.copy entry.shape, fortran_order: false, big_endian: false, data_offset: entry.offset })
         elif entry.method == 0 then
             match inspect (ref archive.bytes[entry.offset ..< entry.offset + entry.size]) with
             | Result.Error error -> Result.Error error
-            | Result.Ok header -> Result.Ok (Header { dtype: header.dtype, shape: Array.copy (ref header.shape), fortran_order: header.fortran_order, big_endian: header.big_endian, data_offset: entry.offset + header.data_offset })
+            | Result.Ok header -> Result.Ok (Header { dtype: header.dtype, shape: Array.copy header.shape, fortran_order: header.fortran_order, big_endian: header.big_endian, data_offset: entry.offset + header.data_offset })
         else
-            match unpack_entry entry (ref archive.bytes) with
+            match unpack_entry entry archive.bytes with
             | Result.Error error -> Result.Error error
             | Result.Ok data ->
-                match inspect (ref data) with
+                match inspect data with
                 | Result.Error error -> Result.Error error
-                | Result.Ok header -> Result.Ok (Header { dtype: header.dtype, shape: Array.copy (ref header.shape), fortran_order: header.fortran_order, big_endian: header.big_endian, data_offset: -1 })
+                | Result.Ok header -> Result.Ok (Header { dtype: header.dtype, shape: Array.copy header.shape, fortran_order: header.fortran_order, big_endian: header.big_endian, data_offset: -1 })
 
 /// Takes the tensor `name` out of an archive as a `Raw`, whatever its dtype: an `.npz` entry is decompressed
 /// and its CRC-32 checked, then decoded as `decode_raw` does.
 ///
 /// ```tsuzuri run=int32%20[3]
-/// let t = Tensor.of_array [3] [1i32, 2i32, 3i32]
+/// let t = Tensor.of_array [3] [1i, 2, 3]
 /// let archive = Result.get (TensorCodec.decode_archive (Result.get (TensorCodec.encode_archive TensorCodec.NpzCompressed [("x", TensorCodec.to_raw (Tensor.view t))])))
 /// match TensorCodec.archive_raw "x" archive with
 /// | Result.Ok raw -> $"{TensorCodec.dtype_name raw.dtype} {raw.shape}"
@@ -1671,14 +1671,14 @@ def archive_raw :: ref string -> ref Archive -> Result<Raw, Error> = \name archi
         if !archive.zip then
             match entry_dtype entry with
             | Result.Error error -> Result.Error error
-            | Result.Ok dtype -> Result.Ok (Raw { dtype: dtype, shape: Array.copy (ref entry.shape), data: Array.copy (ref archive.bytes[entry.offset ..< entry.offset + entry.size]) })
+            | Result.Ok dtype -> Result.Ok (Raw { dtype: dtype, shape: Array.copy entry.shape, data: Array.copy (ref archive.bytes[entry.offset ..< entry.offset + entry.size]) })
         elif entry.method == 0 then
-            if crc_range entry.offset entry.size (ref archive.bytes) != entry.crc then Result.Error (CorruptData "the CRC-32 of an entry does not match")
+            if crc_range entry.offset entry.size archive.bytes != entry.crc then Result.Error (CorruptData "the CRC-32 of an entry does not match")
             else decode_raw (ref archive.bytes[entry.offset ..< entry.offset + entry.size])
         else
-            match unpack_entry entry (ref archive.bytes) with
+            match unpack_entry entry archive.bytes with
             | Result.Error error -> Result.Error error
-            | Result.Ok data -> decode_raw (ref data)
+            | Result.Ok data -> decode_raw data
 
 /// Takes the tensor `name` out of an archive with the element type that the context asks for; a tensor of
 /// another dtype is `DtypeMismatch`, and a name that the archive does not have is `EntryNotFound`.
@@ -1693,7 +1693,7 @@ def archive_raw :: ref string -> ref Archive -> Result<Raw, Error> = \name archi
 /// ```
 def archive_get :: TensorElement<'a> => ref string -> ref Archive -> Result<Tensor<'a>, Error> = \name archive ->
     let none: ['a] = []
-    let expected = element_dtype (ref none)
+    let expected = element_dtype none
     let index = find_entry name archive
     if index < 0 then Result.Error (EntryNotFound $"{name}") else
         let entry = ref archive.entries[index]
@@ -1701,15 +1701,15 @@ def archive_get :: TensorElement<'a> => ref string -> ref Archive -> Result<Tens
             match entry_dtype entry with
             | Result.Error error -> Result.Error error
             | Result.Ok dtype ->
-                if dtype != expected then Result.Error (DtypeMismatch (dtype_name (ref expected), dtype_name (ref dtype)))
-                else Result.Ok (Tensor.of_array (Array.copy (ref entry.shape)) (TensorElement.of_le_bytes entry.offset (checked_count (ref entry.shape)) (ref archive.bytes)))
+                if dtype != expected then Result.Error (DtypeMismatch (dtype_name expected, dtype_name dtype))
+                else Result.Ok (Tensor.of_array (Array.copy entry.shape) (TensorElement.of_le_bytes entry.offset (checked_count entry.shape) archive.bytes))
         elif entry.method == 0 then
-            if crc_range entry.offset entry.size (ref archive.bytes) != entry.crc then Result.Error (CorruptData "the CRC-32 of an entry does not match")
+            if crc_range entry.offset entry.size archive.bytes != entry.crc then Result.Error (CorruptData "the CRC-32 of an entry does not match")
             else decode (ref archive.bytes[entry.offset ..< entry.offset + entry.size])
         else
-            match unpack_entry entry (ref archive.bytes) with
+            match unpack_entry entry archive.bytes with
             | Result.Error error -> Result.Error error
-            | Result.Ok data -> decode (ref data)
+            | Result.Ok data -> decode data
 
 /// Reads the header of a Safetensors file in `bytes` and returns what it says about the tensor `name`, with
 /// `data_offset` the offset of its first element in `bytes`. It checks the whole header as
@@ -1727,29 +1727,29 @@ def inspect_entry :: ref string -> ref [ubyte] -> Result<Header, Error> = \name 
     | Result.Error error -> Result.Error error
     | Result.Ok (entries, _) ->
         let mut found = -1
-        for index in 0i64 ..< entries.length do
+        for index in 0 ..< entries.length do
             if found < 0 && entries[index].name == deref name then found = index
         if found < 0 then Result.Error (EntryNotFound $"{name}") else
-            match entry_dtype (ref entries[found]) with
+            match entry_dtype entries[found] with
             | Result.Error error -> Result.Error error
-            | Result.Ok dtype -> Result.Ok (Header { dtype: dtype, shape: Array.copy (ref entries[found].shape), fortran_order: false, big_endian: false, data_offset: entries[found].offset })
+            | Result.Ok dtype -> Result.Ok (Header { dtype: dtype, shape: Array.copy entries[found].shape, fortran_order: false, big_endian: false, data_offset: entries[found].offset })
 
 // A JSON number of a size.
-private def json_number :: own i64 -> Json.Value = \value -> Json.Number (Maybe.get (Json.numeral (ref (Utf8String.of_str (str value)))))
+private def json_number :: own i64 -> Json.Value = \value -> Json.Number (Maybe.get (Json.numeral (Utf8String.of_str (str value))))
 
 private def encode_safetensors_impl :: ref [(string * string)] -> ref [(string * Raw)] -> Result<[ubyte], Error> = \metadata tensors ->
     let mut problem: Maybe<Error> = Maybe.None
     let mut ranks: Vec<i64> = Vec.with_cap tensors.length
     let mut keys: Vec<utf8string> = Vec.with_cap tensors.length
     let mut names: Set<utf8string> = Set.empty()
-    for index in 0i64 ..< tensors.length do
+    for index in 0 ..< tensors.length do
         match ref tensors[index] with
         | (name, raw) ->
-            match safetensors_name (ref raw.dtype) with
+            match safetensors_name raw.dtype with
             | (_, rank) ->
-                if Maybe.is_some (ref problem) then ()
+                if Maybe.is_some problem then ()
                 elif !(String.is_well_formed name) || name == "__metadata__" then problem = Maybe.Some (InvalidHeader "a tensor name is not well-formed text or is __metadata__")
-                elif rank < 0 then problem = Maybe.Some (UnsupportedDtype (dtype_name (ref raw.dtype)))
+                elif rank < 0 then problem = Maybe.Some (UnsupportedDtype (dtype_name raw.dtype))
                 else
                     match raw_count raw with
                     | Result.Error error -> problem = Maybe.Some error
@@ -1757,33 +1757,33 @@ private def encode_safetensors_impl :: ref [(string * string)] -> ref [(string *
                         ranks = Vec.push_owned rank ranks
                         keys = Vec.push_owned (Utf8String.of_str name) keys
                         names = Set.insert (Utf8String.of_str name) names
-    for index in 0i64 ..< metadata.length do
+    for index in 0 ..< metadata.length do
         match ref metadata[index] with
         | (key, value) ->
-            if Maybe.is_none (ref problem) && !(String.is_well_formed key && String.is_well_formed value) then problem = Maybe.Some (InvalidHeader "the metadata is not well-formed text")
-    if Maybe.is_none (ref problem) && metadata.length > 1 then
+            if Maybe.is_none problem && !(String.is_well_formed key && String.is_well_formed value) then problem = Maybe.Some (InvalidHeader "the metadata is not well-formed text")
+    if Maybe.is_none problem && metadata.length > 1 then
         if metadata.length <= 16 then
-            for index in 1i64 ..< metadata.length do
+            for index in 1 ..< metadata.length do
                 match ref metadata[index] with
                 | (key, _) ->
-                    for earlier in 0i64 ..< index do
+                    for earlier in 0 ..< index do
                         match ref metadata[earlier] with
                         | (prev, _) ->
-                            if Maybe.is_none (ref problem) && prev == key then problem = Maybe.Some (InvalidHeader "two metadata entries have the same key")
+                            if Maybe.is_none problem && prev == key then problem = Maybe.Some (InvalidHeader "two metadata entries have the same key")
         else
             let mut meta_names: Set<utf8string> = Set.empty()
-            for index in 0i64 ..< metadata.length do
+            for index in 0 ..< metadata.length do
                 match ref metadata[index] with
                 | (key, _) -> meta_names = Set.insert (Utf8String.of_str key) meta_names
-            if Set.len (ref meta_names) != metadata.length then problem = Maybe.Some (InvalidHeader "two metadata entries have the same key")
-    if Maybe.is_none (ref problem) && Set.len (ref names) != tensors.length then problem = Maybe.Some (InvalidHeader "two tensors have the same name")
+            if Set.len meta_names != metadata.length then problem = Maybe.Some (InvalidHeader "two metadata entries have the same key")
+    if Maybe.is_none problem && Set.len names != tensors.length then problem = Maybe.Some (InvalidHeader "two tensors have the same name")
     match problem with
     | Maybe.Some error -> Result.Error error
     | Maybe.None ->
         // The larger element classes first, and the names in the order of their UTF-8 bytes within a class.
         let rank_of = Vec.to_array ranks
         let key_of = Vec.to_array keys
-        let order = Array.sort_with (\left right -> if rank_of[left] != rank_of[right] then rank_of[right] - rank_of[left] else Utf8String.compare (ref key_of[left]) (ref key_of[right])) (ref (new [i64](tensors.length, \index -> index)))
+        let order = Array.sort_with (\left right -> if rank_of[left] != rank_of[right] then rank_of[right] - rank_of[left] else Utf8String.compare key_of[left] key_of[right]) (new [i64](tensors.length, \index -> index))
         let mut members: Vec<(string * Json.Value)> = Vec.with_cap (order.length + 1)
         if metadata.length > 0 then
             let pairs = new [(string * Json.Value)](metadata.length, \index ->
@@ -1791,25 +1791,25 @@ private def encode_safetensors_impl :: ref [(string * string)] -> ref [(string *
                 | (key, value) -> ($"{key}", Json.Text $"{value}"))
             members = Vec.push_owned ("__metadata__", Json.Object pairs) members
         let mut offset = 0
-        for position in 0i64 ..< order.length do
+        for position in 0 ..< order.length do
             match ref tensors[order[position]] with
             | (name, raw) ->
-                match safetensors_name (ref raw.dtype) with
+                match safetensors_name raw.dtype with
                 | (kind, _) ->
                     let shape = new [Json.Value](raw.shape.length, \axis -> json_number raw.shape[axis])
                     let place = [json_number offset, json_number (offset + raw.data.length)]
                     members = Vec.push_owned ($"{name}", Json.Object [("dtype", Json.Text kind), ("shape", Json.Items shape), ("data_offsets", Json.Items place)]) members
                     offset = offset + raw.data.length
-        let header = Json.to_utf8 (ref (Json.Object (Vec.to_array members)))
+        let header = Json.to_utf8 (Json.Object (Vec.to_array members))
         let padding = (8 - header.length % 8) % 8
         let header_size = header.length + padding
         if header_size > 100000000 then Result.Error (InvalidHeader "the header is larger than 100 MB")
         else
             let mut output = push_u64 header_size (Vec.with_cap (8 + header_size + offset))
-            output = push_spaces padding (push_text (ref header) output)
-            for position in 0i64 ..< order.length do
+            output = push_spaces padding (push_text header output)
+            for position in 0 ..< order.length do
                 match ref tensors[order[position]] with
-                | (_, raw) -> output = Vec.add_range (ref raw.data) output
+                | (_, raw) -> output = Vec.add_range raw.data output
             Result.Ok (Vec.to_array output)
 
 // The parts of one ZIP entry that are ready to be written.
@@ -1823,10 +1823,10 @@ private def encode_npz_impl :: own NpzOptions -> ref [(string * Raw)] -> Result<
     let mut packed: Vec<Packed> = Vec.with_cap tensors.length
     let mut names: Set<utf8string> = Set.empty()
     let mut total = 22
-    for index in 0i64 ..< tensors.length do
+    for index in 0 ..< tensors.length do
         match ref tensors[index] with
         | (name, raw) ->
-            if Maybe.is_some (ref problem) then ()
+            if Maybe.is_some problem then ()
             elif name.length == 0 || !(String.is_well_formed name) then problem = Maybe.Some (InvalidArchive "a tensor name is empty or not well-formed text")
             else
                 let file = Utf8String.to_bytes (Utf8String.of_str $"{name}.npy")
@@ -1834,13 +1834,13 @@ private def encode_npz_impl :: own NpzOptions -> ref [(string * Raw)] -> Result<
                     match encode_raw raw with
                     | Result.Error error -> problem = Maybe.Some error
                     | Result.Ok plain ->
-                        let crc = crc_range 0 plain.length (ref plain)
+                        let crc = crc_range 0 plain.length plain
                         let size = plain.length
-                        let data = if options.compress then deflate (ref plain) else plain
+                        let data = if options.compress then deflate plain else plain
                         total = total + 76 + 2 * file.length + data.length + 48
                         names = Set.insert (Utf8String.of_str name) names
                         packed = Vec.push_owned (Packed { name: file, crc: crc, size: size, data: data, method: if options.compress then 8 else 0, offset: 0 }) packed
-    if Maybe.is_none (ref problem) && Set.len (ref names) != tensors.length then problem = Maybe.Some (InvalidArchive "two tensors have the same name")
+    if Maybe.is_none problem && Set.len names != tensors.length then problem = Maybe.Some (InvalidArchive "two tensors have the same name")
     match problem with
     | Maybe.Some error -> Result.Error error
     | Maybe.None ->
@@ -1849,27 +1849,27 @@ private def encode_npz_impl :: own NpzOptions -> ref [(string * Raw)] -> Result<
         let version = if wide then 45 else 20
         let mut output: Vec<ubyte> = Vec.with_cap (if wide then total + 76 else total)
         let mut offsets = new [i64](files.length, \_ -> 0)
-        for index in 0i64 ..< files.length do
+        for index in 0 ..< files.length do
             let file = ref files[index]
             let mut plain = true
-            for position in 0i64 ..< file.name.length do
-                if file.name[position] >= 128uy then plain = false
-            Array.write index (Vec.len (ref output)) (ref mut offsets)
+            for position in 0 ..< file.name.length do
+                if file.name[position] >= 128 then plain = false
+            Array.write index (Vec.len output) offsets
             output = push_u16 version (push_u32 67324752 output)
             output = push_u16 file.method (push_u16 (if plain then 0 else 2048) output)
             output = push_u32 file.crc (push_u16 33 (push_u16 0 output))
             output = push_u32 (if wide then 4294967295 else file.data.length) output
             output = push_u32 (if wide then 4294967295 else file.size) output
             output = push_u16 (if wide then 20 else 0) (push_u16 file.name.length output)
-            output = Vec.add_range (ref file.name) output
+            output = Vec.add_range file.name output
             if wide then output = push_zip64_sizes file.size file.data.length output
-            output = Vec.add_range (ref file.data) output
-        let directory = Vec.len (ref output)
-        for index in 0i64 ..< files.length do
+            output = Vec.add_range file.data output
+        let directory = Vec.len output
+        for index in 0 ..< files.length do
             let file = ref files[index]
             let mut plain = true
-            for position in 0i64 ..< file.name.length do
-                if file.name[position] >= 128uy then plain = false
+            for position in 0 ..< file.name.length do
+                if file.name[position] >= 128 then plain = false
             output = push_u16 version (push_u16 version (push_u32 33639248 output))
             output = push_u16 file.method (push_u16 (if plain then 0 else 2048) output)
             output = push_u32 file.crc (push_u16 33 (push_u16 0 output))
@@ -1878,9 +1878,9 @@ private def encode_npz_impl :: own NpzOptions -> ref [(string * Raw)] -> Result<
             output = push_u16 (if wide then 28 else 0) (push_u16 file.name.length output)
             output = push_u32 0 (push_u16 0 (push_u16 0 (push_u16 0 output)))
             output = push_u32 (if wide then 4294967295 else offsets[index]) output
-            output = Vec.add_range (ref file.name) output
+            output = Vec.add_range file.name output
             if wide then output = push_u64 offsets[index] (push_u64 file.data.length (push_u64 file.size (push_u16 24 (push_u16 1 output))))
-        let end = Vec.len (ref output)
+        let end = Vec.len output
         if wide then
             output = push_u64 44 (push_u32 101075792 output)
             output = push_u32 0 (push_u32 0 (push_u16 45 (push_u16 45 output)))
@@ -1901,7 +1901,7 @@ private def encode_npz_impl :: own NpzOptions -> ref [(string * Raw)] -> Result<
 ///   overlong names are `InvalidArchive`.
 ///
 /// ```tsuzuri run=[7,%208]
-/// let t = Tensor.of_array [2] [7i64, 8i64]
+/// let t = Tensor.of_array [2] [7il, 8]
 /// let packed = Result.get (TensorCodec.encode_archive TensorCodec.Npz [("x", TensorCodec.to_raw (Tensor.view t))])
 /// let archive = Result.get (TensorCodec.decode_archive packed)
 /// let found: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.archive_get "x" archive
@@ -1911,8 +1911,8 @@ def encode_archive :: own ArchiveFormat -> ref [(string * Raw)] -> Result<[ubyte
     match format with
     | Safetensors ->
         let none: [(string * string)] = []
-        encode_safetensors_impl (ref none) tensors
-    | SafetensorsWith metadata -> encode_safetensors_impl (ref metadata) tensors
+        encode_safetensors_impl none tensors
+    | SafetensorsWith metadata -> encode_safetensors_impl metadata tensors
     | Npz -> encode_npz_impl (NpzOptions { compress: false, zip64: false }) tensors
     | NpzCompressed -> encode_npz_impl (NpzOptions { compress: true, zip64: false }) tensors
     | NpzWith options -> encode_npz_impl options tensors
@@ -1957,25 +1957,25 @@ def encode_text :: Display<'a> => own CsvOptions -> ref Tensor.View<'a> -> Resul
     if rank > 2 then Result.Error (UnsupportedRank rank) else
         let rows = if rank == 0 then 1 else shape[0]
         let columns = if rank == 2 then shape[1] else 1
-        let separator = if options.delimiter.length == 0 then u8" " else Utf8String.clone (ref options.delimiter)
+        let separator = if options.delimiter.length == 0 then u8" " else Utf8String.clone options.delimiter
         let mut output: Vec<ubyte> = Vec.empty()
-        for row in 0i64 ..< rows do
-            for column in 0i64 ..< columns do
-                if column > 0 then output = push_text (ref separator) output
+        for row in 0 ..< rows do
+            for column in 0 ..< columns do
+                if column > 0 then output = push_text separator output
                 let index: [i64] = if rank == 0 then [] elif rank == 1 then [row] else [row, column]
-                output = push_text (ref (Utf8String.of_str (ref (Display.display (Tensor.at index view))))) output
-            output = Vec.push_owned 10uy output
+                output = push_text (Utf8String.of_str (Display.display (Tensor.at index view))) output
+            output = Vec.push_owned 10 output
         Result.Ok (Maybe.get (Utf8String.from_bytes (Vec.to_array output)))
 
 // Whether `word` starts at `index` of `text`.
 private def starts_at :: own i64 -> own i64 -> ref utf8string -> ref utf8string -> bool = \index end word text ->
     if word.length == 0 || index + word.length > end then false else
         let mut same = true
-        for position in 0i64 ..< word.length do
+        for position in 0 ..< word.length do
             if text[index + position] != word[position] then same = false
         same
 
-private def is_blank :: own ubyte -> bool = \byte -> byte == 32uy || byte == 9uy || byte == 13uy
+private def is_blank :: own ubyte -> bool = \byte -> byte == 32 || byte == 9 || byte == 13
 
 // The field `[start, end)` of `text` without the blanks around it, read as a value. Letters are read without
 // regard to case, and `infinity` as `inf`, so that the spellings of other tools are understood.
@@ -1990,13 +1990,13 @@ private def parse_field :: Parse<'a> => own i64 -> own i64 -> ref utf8string -> 
         if last > first && is_blank text[last - 1] then last = last - 1 else trimming = false
     let units = new [i16u](last - first, \index ->
         let byte = text[first + index]
-        if byte >= 65uy && byte <= 90uy then (byte as i16u) + 32i16u
-        elif byte < 128uy then byte as i16u
-        else 63i16u)
+        if byte >= 65 && byte <= 90 then (byte as i16u) + 32
+        elif byte < 128 then byte as i16u
+        else 63)
     let word = String.of_u16 units
     if word == "infinity" || word == "+infinity" then Parse.parse "inf"
     elif word == "-infinity" then Parse.parse "-inf"
-    else Parse.parse (ref word)
+    else Parse.parse word
 
 /// Reads lines of text as a table of rank 2 (rows, columns) of the element type that the context asks for:
 /// any type that `Parse` reads (the integers, the floating-point types, `bool`). Lines end with a line feed,
@@ -2019,18 +2019,18 @@ def decode_text :: Parse<'a> => own CsvOptions -> ref utf8string -> Result<Tenso
     let mut columns = -1
     let mut line = 0
     let mut start = 0
-    while start < size && Maybe.is_none (ref problem) do
+    while start < size && Maybe.is_none problem do
         line = line + 1
         let mut end = start
         let mut scanning = true
         while scanning do
-            if end < size && text[end] != 10uy then end = end + 1 else scanning = false
+            if end < size && text[end] != 10 then end = end + 1 else scanning = false
         // The line without its comment.
         let mut stop = end
         if options.comment.length > 0 then
             let mut probe = start
             while probe < stop do
-                if starts_at probe end (ref options.comment) text then stop = probe else probe = probe + 1
+                if starts_at probe end options.comment text then stop = probe else probe = probe + 1
         let mut cursor = start
         scanning = true
         while scanning do
@@ -2038,12 +2038,12 @@ def decode_text :: Parse<'a> => own CsvOptions -> ref utf8string -> Result<Tenso
         if line > options.skip_rows && cursor < stop then
             if options.delimiter.length > 0 then cursor = start
             let mut fields = 0
-            while cursor <= stop && Maybe.is_none (ref problem) do
+            while cursor <= stop && Maybe.is_none problem do
                 // One field: up to the delimiter, or up to the next blank when blanks separate.
                 let mut close = cursor
                 scanning = true
                 while scanning do
-                    let more = close < stop && (if options.delimiter.length == 0 then !(is_blank text[close]) else !(starts_at close stop (ref options.delimiter) text))
+                    let more = close < stop && (if options.delimiter.length == 0 then !(is_blank text[close]) else !(starts_at close stop options.delimiter text))
                     if more then close = close + 1 else scanning = false
                 let parsed: Maybe<'a> = parse_field cursor close text
                 match parsed with
@@ -2058,7 +2058,7 @@ def decode_text :: Parse<'a> => own CsvOptions -> ref utf8string -> Result<Tenso
                         if cursor < stop && is_blank text[cursor] then cursor = cursor + 1 else scanning = false
                     if cursor >= stop then cursor = stop + 1
                 else cursor = if close < stop then close + options.delimiter.length else stop + 1
-            if Maybe.is_none (ref problem) then
+            if Maybe.is_none problem then
                 if columns < 0 then columns = fields
                 elif columns != fields then problem = Maybe.Some (CsvParseError (line, $"expected {columns} fields, found {fields}"))
                 rows = rows + 1

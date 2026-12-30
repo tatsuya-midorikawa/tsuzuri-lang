@@ -120,7 +120,7 @@ private def smooth_factors :: own i64 -> Maybe<[i64]> = \n ->
         factors[count] = 5
         count = count + 1
         rest = rest / 5
-    if rest == 1 then Maybe.Some (Array.sub 0 count (ref factors))
+    if rest == 1 then Maybe.Some (Array.sub 0 count factors)
     else Maybe.None
 
 // `value` doubled until it is at least `least`.
@@ -159,16 +159,16 @@ private def build_perm :: own i64 -> ref [i64] -> [i64] = \n factors ->
 
 private def stage2 :: Elementary<'a> => own i64 -> own i64 -> ref [Complex<'a>] -> ref mut [Complex<'a>..] -> unit = \fstride m tw data ->
     if m == 1 then
-        for block in 0il ..< fstride do
+        for block in 0 ..< fstride do
             let base = block * 2
             let a = data[base]
             let b = data[base + 1]
             data[base] = Complex { re: a.re + b.re, im: a.im + b.im }
             data[base + 1] = Complex { re: a.re - b.re, im: a.im - b.im }
     else
-        for block in 0il ..< fstride do
+        for block in 0 ..< fstride do
             let base = block * 2 * m
-            for j in 0il ..< m do
+            for j in 0 ..< m do
                 let w = tw[j * fstride]
                 let a = data[base + j]
                 let b = data[base + m + j]
@@ -179,7 +179,7 @@ private def stage2 :: Elementary<'a> => own i64 -> own i64 -> ref [Complex<'a>] 
 
 private def stage4 :: Elementary<'a> => own bool -> own i64 -> own i64 -> ref [Complex<'a>] -> ref mut [Complex<'a>..] -> unit = \inverse fstride m tw data ->
     if m == 1 then
-        for block in 0il ..< fstride do
+        for block in 0 ..< fstride do
             let base = block * 4
             let a0 = data[base]
             let a1 = data[base + 1]
@@ -202,9 +202,9 @@ private def stage4 :: Elementary<'a> => own bool -> own i64 -> own i64 -> ref [C
                 data[base + 1] = Complex { re: s5r + s4i, im: s5i - s4r }
                 data[base + 3] = Complex { re: s5r - s4i, im: s5i + s4r }
     else
-        for block in 0il ..< fstride do
+        for block in 0 ..< fstride do
             let base = block * 4 * m
-            for j in 0il ..< m do
+            for j in 0 ..< m do
                 let w1 = tw[j * fstride]
                 let w2 = tw[2 * j * fstride]
                 let w3 = tw[3 * j * fstride]
@@ -238,9 +238,9 @@ private def stage4 :: Elementary<'a> => own bool -> own i64 -> own i64 -> ref [C
 private def stage3 :: Elementary<'a> => own i64 -> own i64 -> ref [Complex<'a>] -> ref mut [Complex<'a>..] -> unit = \fstride m tw data ->
     let epi = tw[fstride * m].im
     let half = 0.5 as 'a
-    for block in 0il ..< fstride do
+    for block in 0 ..< fstride do
         let base = block * 3 * m
-        for j in 0il ..< m do
+        for j in 0 ..< m do
             let w1 = tw[j * fstride]
             let w2 = tw[2 * j * fstride]
             let a0 = data[base + j]
@@ -263,9 +263,9 @@ private def stage3 :: Elementary<'a> => own i64 -> own i64 -> ref [Complex<'a>] 
 private def stage5 :: Elementary<'a> => own i64 -> own i64 -> ref [Complex<'a>] -> ref mut [Complex<'a>..] -> unit = \fstride m tw data ->
     let ya = tw[fstride * m]
     let yb = tw[2 * fstride * m]
-    for block in 0il ..< fstride do
+    for block in 0 ..< fstride do
         let base = block * 5 * m
-        for j in 0il ..< m do
+        for j in 0 ..< m do
             let w1 = tw[j * fstride]
             let w2 = tw[2 * j * fstride]
             let w3 = tw[3 * j * fstride]
@@ -337,7 +337,7 @@ private def norm_scale :: Elementary<'a> => own Norm -> own bool -> own i64 -> (
 private def make_plan :: Elementary<'a> => own bool -> own 'a -> own bool -> own i64 -> Plan<'a> = \inverse scale unit_scale n ->
     match smooth_factors n with
     | Maybe.Some factors ->
-        let perm = build_perm n (ref factors)
+        let perm = build_perm n factors
         let twiddles = new [Complex<'a>](n, \k -> root inverse k n)
         Plan { n: n, inverse: inverse, scale: scale, unit_scale: unit_scale, factors: factors, perm: perm, twiddles: twiddles, chirp: [], filter: [] }
     | Maybe.None ->
@@ -346,7 +346,7 @@ private def make_plan :: Elementary<'a> => own bool -> own 'a -> own bool -> own
             match smooth_factors m with
             | Maybe.Some found -> found
             | Maybe.None -> new [i64](0, \_ -> 0)
-        let perm = build_perm m (ref factors)
+        let perm = build_perm m factors
         let twiddles = new [Complex<'a>](m, \k -> root false k m)
         // exp(-+ pi i k^2 / n): k^2 is reduced modulo 2n exactly, so the phase is as accurate for a large k as for a small one.
         let chirp = new [Complex<'a>](n, \k ->
@@ -354,12 +354,12 @@ private def make_plan :: Elementary<'a> => own bool -> own 'a -> own bool -> own
             root inverse (square as i64) (2 * n))
         let zero: Complex<'a> = Complex.zero ()
         let mut spectrum = new [Complex<'a>](m, \_ -> zero)
-        for j in 0il ..< n do
+        for j in 0 ..< n do
             let c = chirp[j]
             let conjugate = Complex { re: c.re, im: (0.0 as 'a) - c.im }
             spectrum[perm[j]] = conjugate
             if j > 0 then spectrum[perm[m - j]] = conjugate
-        butterflies false (ref factors) (ref twiddles) (ref mut spectrum)
+        butterflies false factors twiddles spectrum
         let inverse_m = (1.0 as 'a) / (m as 'a)
         let filter = new [Complex<'a>](m, \k -> Complex { re: spectrum[k].re * inverse_m, im: ((0.0 as 'a) - spectrum[k].im) * inverse_m })
         Plan { n: n, inverse: inverse, scale: scale, unit_scale: unit_scale, factors: factors, perm: perm, twiddles: twiddles, chirp: chirp, filter: filter }
@@ -372,11 +372,11 @@ private def work_length :: ref Plan<'a> -> i64 = \plan ->
 private def load :: Elementary<'a> => ref Plan<'a> -> ref [Complex<'a>] -> own i64 -> own i64 -> ref mut [Complex<'a>..] -> unit = \plan source offset stride work ->
     let n = plan.n
     if plan.chirp.length == 0 then
-        for i in 0il ..< n do
+        for i in 0 ..< n do
             work[plan.perm[i]] = source[offset + i * stride]
     else
         let m = plan.perm.length
-        for j in 0il ..< n do
+        for j in 0 ..< n do
             let x = source[offset + j * stride]
             let c = plan.chirp[j]
             work[j] = Complex { re: x.re * c.re - x.im * c.im, im: x.re * c.im + x.im * c.re }
@@ -388,36 +388,36 @@ private def load :: Elementary<'a> => ref Plan<'a> -> ref [Complex<'a>] -> own i
 // algorithm leaves the conjugate of the convolution in `work[m ..< 2 m]`.
 private def kernel :: Elementary<'a> => ref Plan<'a> -> ref mut [Complex<'a>..] -> unit = \plan work ->
     if plan.chirp.length == 0 then
-        butterflies plan.inverse (ref plan.factors) (ref plan.twiddles) (ref mut work[0 ..< plan.n])
+        butterflies plan.inverse plan.factors plan.twiddles (ref mut work[0 ..< plan.n])
     else
         let m = plan.perm.length
-        for i in 0il ..< m do
+        for i in 0 ..< m do
             work[m + plan.perm[i]] = work[i]
-        butterflies false (ref plan.factors) (ref plan.twiddles) (ref mut work[m ..< 2 * m])
-        for k in 0il ..< m do
+        butterflies false plan.factors plan.twiddles (ref mut work[m ..< 2 * m])
+        for k in 0 ..< m do
             let a = work[m + k]
             let g = plan.filter[k]
             work[k] = Complex { re: a.re * g.re + a.im * g.im, im: a.re * g.im - a.im * g.re }
-        for i in 0il ..< m do
+        for i in 0 ..< m do
             work[m + plan.perm[i]] = work[i]
-        butterflies false (ref plan.factors) (ref plan.twiddles) (ref mut work[m ..< 2 * m])
+        butterflies false plan.factors plan.twiddles (ref mut work[m ..< 2 * m])
 
 // Writes the scaled result of `kernel` to `target[offset + i * stride]`.
 private def store :: Elementary<'a> => ref Plan<'a> -> ref [Complex<'a>] -> own i64 -> own i64 -> ref mut [Complex<'a>..] -> unit = \plan work offset stride target ->
     let n = plan.n
     if plan.chirp.length == 0 then
         if plan.unit_scale then
-            for i in 0il ..< n do
+            for i in 0 ..< n do
                 target[offset + i * stride] = work[i]
         else
             let scale = plan.scale
-            for i in 0il ..< n do
+            for i in 0 ..< n do
                 let z = work[i]
                 target[offset + i * stride] = Complex { re: z.re * scale, im: z.im * scale }
     else
         let m = plan.perm.length
         let scale = plan.scale
-        for k in 0il ..< n do
+        for k in 0 ..< n do
             let r = work[m + k]
             let c = plan.chirp[k]
             let re = c.re * r.re + c.im * r.im
@@ -441,9 +441,9 @@ private def apply_axis :: Elementary<'a> => ref Plan<'a> -> ref [i64] -> own i64
         let outer = data.length / (n * stride)
         let zero: Complex<'a> = Complex.zero ()
         let mut work = new [Complex<'a>](work_length plan, \_ -> zero)
-        for block in 0il ..< outer do
-            for inner in 0il ..< stride do
-                line plan (block * n * stride + inner) stride (ref mut work) data
+        for block in 0 ..< outer do
+            for inner in 0 ..< stride do
+                line plan (block * n * stride + inner) stride work data
 
 // ============================================================================
 // Axes, shapes and dense copies
@@ -472,17 +472,17 @@ private def same_shape :: ref [i64] -> ref [i64] -> bool = \left right ->
     if left.length != right.length then false
     else
         let mut same = true
-        for axis in 0il ..< left.length do
+        for axis in 0 ..< left.length do
             if left[axis] != right[axis] then same = false
         same
 
 private def rec pack_axis :: Copy<'t> => ref ['t] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> ref [i64] -> ref [i64] -> own i64 -> ref mut ['t..] -> unit = \source source_shape source_strides axis source_offset target_shape target_strides target_offset target ->
     let count = if source_shape[axis] < target_shape[axis] then source_shape[axis] else target_shape[axis]
     if axis == source_shape.length - 1 then
-        for step in 0il ..< count do
+        for step in 0 ..< count do
             target[target_offset + step * target_strides[axis]] = source[source_offset + step * source_strides[axis]]
     else
-        for step in 0il ..< count do
+        for step in 0 ..< count do
             pack_axis source source_shape source_strides (axis + 1) (source_offset + step * source_strides[axis]) target_shape target_strides (target_offset + step * target_strides[axis]) target
 
 // The elements of `view` as a dense row-major buffer of `shape`: an axis longer than the view's is padded
@@ -495,7 +495,7 @@ private def pack :: Copy<'t> => own 't -> ref [i64] -> ref Tensor.View<'t> -> ['
         let mut out = new ['t](total, \_ -> zero)
         if total > 0 && element_count source_shape > 0 then
             let strides = dense_strides shape
-            pack_axis (Tensor.data view) source_shape (Tensor.strides view) 0 (Tensor.offset view) shape (ref strides) 0 (ref mut out)
+            pack_axis (Tensor.data view) source_shape (Tensor.strides view) 0 (Tensor.offset view) shape strides 0 out
         out
 
 // The axes of a multi-dimensional transform in the order they were listed, and the length of each.
@@ -506,10 +506,10 @@ private def resolve_nd :: ref NdOptions -> ref [i64] -> Result<([i64] * [i64]), 
         match (ref options.axes, ref options.shape) with
         | (Maybe.Some listed, _) ->
             let mut resolved = new [i64](listed.length, \_ -> 0)
-            for index in 0il ..< listed.length do
+            for index in 0 ..< listed.length do
                 match resolve_axis listed[index] rank with
                 | Result.Ok axis ->
-                    for earlier in 0il ..< index do
+                    for earlier in 0 ..< index do
                         if resolved[earlier] == axis then
                             match failure with
                             | Maybe.None -> failure = Maybe.Some (Error.RepeatedAxis listed[index])
@@ -537,7 +537,7 @@ private def resolve_nd :: ref NdOptions -> ref [i64] -> Result<([i64] * [i64]), 
                     new [i64](0, \_ -> 0)
                 else Array.copy given
             | Maybe.None -> new [i64](axes.length, \index -> shape[axes[index]])
-        for index in 0il ..< lengths.length do
+        for index in 0 ..< lengths.length do
             match failure with
             | Maybe.Some _ -> ()
             | Maybe.None ->
@@ -565,10 +565,10 @@ private def complex_1d :: Elementary<'a> => own bool -> ref Options -> ref Tenso
         else
             let target = new [i64](shape.length, \d -> if d == axis then n else shape[d])
             let zero: Complex<'a> = Complex.zero ()
-            let mut data = pack zero (ref target) view
+            let mut data = pack zero target view
             let (scale, unit_scale) = norm_scale options.norm inverse n
             let plan = make_plan inverse scale unit_scale n
-            apply_axis (ref plan) (ref target) axis (ref mut data)
+            apply_axis plan target axis data
             Result.Ok (Tensor.of_array target data)
 
 private def complex_nd :: Elementary<'a> => own bool -> ref NdOptions -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \inverse options view ->
@@ -577,10 +577,10 @@ private def complex_nd :: Elementary<'a> => own bool -> ref NdOptions -> ref Ten
     | Result.Error problem -> Result.Error problem
     | Result.Ok (axes, lengths) ->
         let mut target = Array.copy shape
-        for index in 0il ..< axes.length do
+        for index in 0 ..< axes.length do
             target[axes[index]] = lengths[index]
         let zero: Complex<'a> = Complex.zero ()
-        let mut data = pack zero (ref target) view
+        let mut data = pack zero target view
         // The last listed axis is transformed first, as in NumPy.
         let mut index = axes.length
         while index > 0 do
@@ -588,7 +588,7 @@ private def complex_nd :: Elementary<'a> => own bool -> ref NdOptions -> ref Ten
             let n = lengths[index]
             let (scale, unit_scale) = norm_scale options.norm inverse n
             let plan = make_plan inverse scale unit_scale n
-            apply_axis (ref plan) (ref target) axes[index] (ref mut data)
+            apply_axis plan target axes[index] data
         Result.Ok (Tensor.of_array target data)
 
 /// The default options of a one-dimensional transform: the last axis, its own length, `Norm.Backward`.
@@ -622,7 +622,7 @@ pure def nd_options :: NdOptions = NdOptions { axes: Maybe.None, shape: Maybe.No
 ///     s[0].re == 4.0 && s[1].re == 0.0 && s[2].re == 0.0 && s[3].re == 0.0
 /// | Result.Error _ -> false
 /// ```
-pure def fwd :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_1d false (ref (Options { axis: -1, n: Maybe.None, norm: Norm.Backward })) view
+pure def fwd :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_1d false (Options { axis: -1, n: Maybe.None, norm: Norm.Backward }) view
 
 /// `fwd` along `axis` (negative counts from the end).
 ///
@@ -634,7 +634,7 @@ pure def fwd :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<
 ///     s[0].re == 4.0 && s[1].re == 6.0 && s[2].re == -2.0 && s[3].re == -2.0
 /// | Result.Error _ -> false
 /// ```
-pure def fwd_axis :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \axis view -> complex_1d false (ref (Options { axis: axis, n: Maybe.None, norm: Norm.Backward })) view
+pure def fwd_axis :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \axis view -> complex_1d false (Options { axis: axis, n: Maybe.None, norm: Norm.Backward }) view
 
 /// `fwd` with an axis, a transform length and a scaling.
 ///
@@ -647,7 +647,7 @@ pure def fwd_axis :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -
 ///     s.length == 4 && s[0].re == 0.5 && s[2].re == 0.0
 /// | Result.Error _ -> false
 /// ```
-pure def fwd_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \options view -> complex_1d false (ref options) view
+pure def fwd_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \options view -> complex_1d false options view
 
 /// The inverse of `fwd` along the last axis: `x[j] = (1 / n) sum X[k] exp(2 pi i j k / n)`.
 ///
@@ -659,7 +659,7 @@ pure def fwd_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a
 ///     s[0].re == 1.0 && s[1].re == 1.0 && s[2].re == 1.0 && s[3].re == 1.0
 /// | Result.Error _ -> false
 /// ```
-pure def inv :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_1d true (ref (Options { axis: -1, n: Maybe.None, norm: Norm.Backward })) view
+pure def inv :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_1d true (Options { axis: -1, n: Maybe.None, norm: Norm.Backward }) view
 
 /// `inv` along `axis` (negative counts from the end).
 ///
@@ -671,7 +671,7 @@ pure def inv :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<
 ///     s[0].re == 3.0 && s[1].re == 1.0
 /// | Result.Error _ -> false
 /// ```
-pure def inv_axis :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \axis view -> complex_1d true (ref (Options { axis: axis, n: Maybe.None, norm: Norm.Backward })) view
+pure def inv_axis :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \axis view -> complex_1d true (Options { axis: axis, n: Maybe.None, norm: Norm.Backward }) view
 
 /// `inv` with an axis, a transform length and a scaling.
 ///
@@ -684,7 +684,7 @@ pure def inv_axis :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -
 ///     s[0].re == 2.0 && s[1].re == 2.0
 /// | Result.Error _ -> false
 /// ```
-pure def inv_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \options view -> complex_1d true (ref options) view
+pure def inv_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \options view -> complex_1d true options view
 
 /// The transform over the last two axes (the last axis first).
 ///
@@ -696,7 +696,7 @@ pure def inv_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a
 ///     s[0].re == 10.0 && s[1].re == -2.0 && s[2].re == -4.0 && s[3].re == 0.0
 /// | Result.Error _ -> false
 /// ```
-pure def fwd2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_nd false (ref (NdOptions { axes: Maybe.Some [-2, -1], shape: Maybe.None, norm: Norm.Backward })) view
+pure def fwd2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_nd false (NdOptions { axes: Maybe.Some [-2, -1], shape: Maybe.None, norm: Norm.Backward }) view
 
 /// The inverse of `fwd2`.
 ///
@@ -708,7 +708,7 @@ pure def fwd2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor
 ///     s[0].re == 1.0 && s[1].re == 2.0 && s[2].re == 3.0 && s[3].re == 4.0
 /// | Result.Error _ -> false
 /// ```
-pure def inv2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_nd true (ref (NdOptions { axes: Maybe.Some [-2, -1], shape: Maybe.None, norm: Norm.Backward })) view
+pure def inv2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_nd true (NdOptions { axes: Maybe.Some [-2, -1], shape: Maybe.None, norm: Norm.Backward }) view
 
 /// The transform over every axis (the last axis first).
 ///
@@ -720,7 +720,7 @@ pure def inv2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor
 ///     s[0].re == 10.0 && s[1].re == -2.0 && s[2].re == -4.0 && s[3].re == 0.0
 /// | Result.Error _ -> false
 /// ```
-pure def fwdn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_nd false (ref (NdOptions { axes: Maybe.None, shape: Maybe.None, norm: Norm.Backward })) view
+pure def fwdn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_nd false (NdOptions { axes: Maybe.None, shape: Maybe.None, norm: Norm.Backward }) view
 
 /// The inverse of `fwdn`.
 ///
@@ -732,7 +732,7 @@ pure def fwdn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor
 ///     s[0].re == 1.0 && s[3].re == 1.0
 /// | Result.Error _ -> false
 /// ```
-pure def invn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_nd true (ref (NdOptions { axes: Maybe.None, shape: Maybe.None, norm: Norm.Backward })) view
+pure def invn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_nd true (NdOptions { axes: Maybe.None, shape: Maybe.None, norm: Norm.Backward }) view
 
 /// `fwdn` over the listed axes with the given lengths and scaling; an axis may be listed once.
 ///
@@ -745,7 +745,7 @@ pure def invn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor
 ///     s[0].re == 4.0 && s[1].re == 6.0 && s[2].re == -2.0 && s[3].re == -2.0
 /// | Result.Error _ -> false
 /// ```
-pure def fwdn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \options view -> complex_nd false (ref options) view
+pure def fwdn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \options view -> complex_nd false options view
 
 /// `invn` over the listed axes with the given lengths and scaling; an axis may be listed once.
 ///
@@ -758,7 +758,7 @@ pure def fwdn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<Complex
 ///     s[0].re == 1.0 && s[1].re == 2.0 && s[2].re == 3.0 && s[3].re == 4.0
 /// | Result.Error _ -> false
 /// ```
-pure def invn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \options view -> complex_nd true (ref options) view
+pure def invn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \options view -> complex_nd true options view
 
 // ============================================================================
 // Real and Hermitian transforms
@@ -799,22 +799,22 @@ private def real_forward :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
     let zero: Complex<'a> = Complex.zero ()
     let mut out = new [Complex<'a>](outer * kept * stride, \_ -> zero)
     let mut packed = new [Complex<'a>](plan.inner.n, \_ -> zero)
-    let mut work = new [Complex<'a>](work_length (ref plan.inner), \_ -> zero)
+    let mut work = new [Complex<'a>](work_length plan.inner, \_ -> zero)
     let scale = plan.scale
     let half_scale = (0.5 as 'a) * scale
     let quarter = 0.25 as 'a
     let twice = (2.0 as 'a) * scale
-    for block in 0il ..< outer do
-        for inner in 0il ..< stride do
+    for block in 0 ..< outer do
+        for inner in 0 ..< stride do
             let origin = block * n * stride + inner
             let dest = block * kept * stride + inner
             if plan.even then
                 let half = n / 2
-                for j in 0il ..< half do
+                for j in 0 ..< half do
                     packed[j] = Complex { re: source[origin + 2 * j * stride], im: source[origin + (2 * j + 1) * stride] }
-                line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
+                line plan.inner 0 1 work packed
                 let mut overflowed = false
-                for k in 0il ..= half do
+                for k in 0 ..= half do
                     let zk = packed[if k == half then 0 else k]
                     let zc = packed[if k == 0 then 0 else half - k]
                     let er = zk.re + zc.re
@@ -843,13 +843,13 @@ private def real_forward :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                     if !(is_finite_float out_re) || !(is_finite_float out_im) then overflowed = true
                 if overflowed then
                     let mut all_finite = true
-                    for j in 0il ..< n do
+                    for j in 0 ..< n do
                         if !(is_finite_float source[origin + j * stride]) then all_finite = false
                     if all_finite then
-                        for j in 0il ..< half do
+                        for j in 0 ..< half do
                             packed[j] = Complex { re: quarter * source[origin + 2 * j * stride], im: quarter * source[origin + (2 * j + 1) * stride] }
-                        line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
-                        for k in 0il ..= half do
+                        line plan.inner 0 1 work packed
+                        for k in 0 ..= half do
                             let cur = out[dest + k * stride]
                             if !(is_finite_float cur.re) || !(is_finite_float cur.im) then
                                 let zk = packed[if k == half then 0 else k]
@@ -865,10 +865,10 @@ private def real_forward :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                                 let next_im = if is_finite_float cur.im then cur.im else (ei - pr) * twice
                                 out[dest + k * stride] = Complex { re: next_re, im: next_im }
             else
-                for j in 0il ..< n do
+                for j in 0 ..< n do
                     packed[j] = Complex { re: source[origin + j * stride], im: 0.0 as 'a }
-                line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
-                for k in 0il ..< kept do
+                line plan.inner 0 1 work packed
+                for k in 0 ..< kept do
                     let z = packed[k]
                     out[dest + k * stride] = Complex { re: z.re * scale, im: z.im * scale }
     out
@@ -886,12 +886,12 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
     let zero: Complex<'a> = Complex.zero ()
     let mut out = new ['a](outer * n * stride, \_ -> 0.0 as 'a)
     let mut packed = new [Complex<'a>](plan.inner.n, \_ -> zero)
-    let mut work = new [Complex<'a>](work_length (ref plan.inner), \_ -> zero)
+    let mut work = new [Complex<'a>](work_length plan.inner, \_ -> zero)
     let scale = plan.scale
     let half_one = 0.5 as 'a
     let twice = (2.0 as 'a) * scale
-    for block in 0il ..< outer do
-        for inner in 0il ..< stride do
+    for block in 0 ..< outer do
+        for inner in 0 ..< stride do
             let origin = block * kept * stride + inner
             let dest = block * n * stride + inner
             if plan.even then
@@ -899,7 +899,7 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                 let f0 = source[origin].re
                 let fl = source[origin + half * stride].re
                 packed[0] = Complex { re: f0 + fl, im: f0 - fl }
-                for k in 1il ..< half do
+                for k in 1 ..< half do
                     let a = source[origin + k * stride]
                     let b = source[origin + (half - k) * stride]
                     let sr = a.re + b.re
@@ -910,9 +910,9 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                     let odd_re = dr * w.re + di * w.im
                     let odd_im = di * w.re - dr * w.im
                     packed[k] = Complex { re: sr - odd_im, im: si + odd_re }
-                line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
+                line plan.inner 0 1 work packed
                 let mut overflowed = false
-                for j in 0il ..< half do
+                for j in 0 ..< half do
                     let z = packed[j]
                     let even_out = z.re * scale
                     let odd_out = z.im * scale
@@ -921,14 +921,14 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                     if !(is_finite_float even_out) || !(is_finite_float odd_out) then overflowed = true
                 if overflowed then
                     let mut all_finite = is_finite_float f0 && is_finite_float fl
-                    for k in 1il ..< half do
+                    for k in 1 ..< half do
                         let a = source[origin + k * stride]
                         if !(is_finite_float a.re) || !(is_finite_float a.im) then all_finite = false
                     if all_finite then
                         let first = half_one * f0
                         let last = half_one * fl
                         packed[0] = Complex { re: first + last, im: first - last }
-                        for k in 1il ..< half do
+                        for k in 1 ..< half do
                             let a = source[origin + k * stride]
                             let b = source[origin + (half - k) * stride]
                             let sr = half_one * a.re + half_one * b.re
@@ -939,8 +939,8 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                             let odd_re = dr * w.re + di * w.im
                             let odd_im = di * w.re - dr * w.im
                             packed[k] = Complex { re: sr - odd_im, im: si + odd_re }
-                        line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
-                        for j in 0il ..< half do
+                        line plan.inner 0 1 work packed
+                        for j in 0 ..< half do
                             let z = packed[j]
                             if !(is_finite_float out[dest + 2 * j * stride]) then
                                 out[dest + 2 * j * stride] = z.re * twice
@@ -948,17 +948,17 @@ private def real_inverse :: Elementary<'a> => ref RealPlan<'a> -> ref [i64] -> o
                                 out[dest + (2 * j + 1) * stride] = z.im * twice
             else
                 packed[0] = Complex { re: source[origin].re, im: 0.0 as 'a }
-                for k in 1il ..= (n - 1) / 2 do
+                for k in 1 ..= (n - 1) / 2 do
                     let a = source[origin + k * stride]
                     packed[k] = a
                     packed[n - k] = Complex { re: a.re, im: (0.0 as 'a) - a.im }
-                line (ref plan.inner) 0 1 (ref mut work) (ref mut packed)
-                for j in 0il ..< n do
+                line plan.inner 0 1 work packed
+                for j in 0 ..< n do
                     out[dest + j * stride] = packed[j].re * scale
     out
 
 private def conjugate_in_place :: Elementary<'a> => ref mut [Complex<'a>..] -> unit = \data ->
-    for index in 0il ..< data.length do
+    for index in 0 ..< data.length do
         let z = data[index]
         data[index] = Complex { re: z.re, im: (0.0 as 'a) - z.im }
 
@@ -982,10 +982,10 @@ private def real_forward_1d :: Elementary<'a> => own bool -> ref Options -> ref 
         else
             let source_shape = new [i64](shape.length, \d -> if d == axis then n else shape[d])
             let target = new [i64](shape.length, \d -> if d == axis then n / 2 + 1 else shape[d])
-            let data = pack (0.0 as 'a) (ref source_shape) view
+            let data = pack (0.0 as 'a) source_shape view
             let plan = make_real_plan false (if hermitian then swap_norm options.norm else options.norm) n
-            let mut out = real_forward (ref plan) (ref source_shape) axis (ref data)
-            if hermitian then conjugate_in_place (ref mut out)
+            let mut out = real_forward plan source_shape axis data
+            if hermitian then conjugate_in_place out
             Result.Ok (Tensor.of_array target out)
 
 private def real_inverse_1d :: Elementary<'a> => own bool -> ref Options -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \hermitian options view ->
@@ -1003,10 +1003,10 @@ private def real_inverse_1d :: Elementary<'a> => own bool -> ref Options -> ref 
             let source_shape = new [i64](shape.length, \d -> if d == axis then n / 2 + 1 else shape[d])
             let target = new [i64](shape.length, \d -> if d == axis then n else shape[d])
             let zero: Complex<'a> = Complex.zero ()
-            let mut data = pack zero (ref source_shape) view
-            if hermitian then conjugate_in_place (ref mut data)
+            let mut data = pack zero source_shape view
+            if hermitian then conjugate_in_place data
             let plan = make_real_plan true (if hermitian then swap_norm options.norm else options.norm) n
-            let out = real_inverse (ref plan) (ref source_shape) axis (ref data)
+            let out = real_inverse plan source_shape axis data
             Result.Ok (Tensor.of_array target out)
 
 private def copy_axes :: ref Maybe<[i64]> -> Maybe<[i64]> = \axes ->
@@ -1030,14 +1030,14 @@ private def resolve_real_nd :: own bool -> ref NdOptions -> ref [i64] -> Result<
     else
         match (inverse, ref options.shape) with
         | (true, Maybe.None) ->
-            let axes_only = NdOptions { axes: copy_axes (ref options.axes), shape: Maybe.None, norm: options.norm }
-            match resolve_nd (ref axes_only) (ref (non_empty shape)) with
+            let axes_only = NdOptions { axes: copy_axes options.axes, shape: Maybe.None, norm: options.norm }
+            match resolve_nd axes_only (non_empty shape) with
             | Result.Error problem -> Result.Error problem
             | Result.Ok (axes, _) ->
                 let last = axes[axes.length - 1]
                 let lengths = new [i64](axes.length, \index -> if index == axes.length - 1 then 2 * (shape[last] - 1) else shape[axes[index]])
                 let mut failure: Maybe<Error> = Maybe.None
-                for index in 0il ..< lengths.length do
+                for index in 0 ..< lengths.length do
                     match failure with
                     | Maybe.Some _ -> ()
                     | Maybe.None -> if lengths[index] <= 0 then failure = Maybe.Some (Error.EmptyAxis axes[index])
@@ -1052,13 +1052,13 @@ private def real_forward_nd :: Elementary<'a> => ref NdOptions -> ref Tensor.Vie
     | Result.Error problem -> Result.Error problem
     | Result.Ok (axes, lengths) ->
         let mut source_shape = Array.copy shape
-        for index in 0il ..< axes.length do
+        for index in 0 ..< axes.length do
             source_shape[axes[index]] = lengths[index]
         let last = axes.length - 1
-        let data = pack (0.0 as 'a) (ref source_shape) view
+        let data = pack (0.0 as 'a) source_shape view
         let plan = make_real_plan false options.norm lengths[last]
-        let mut out = real_forward (ref plan) (ref source_shape) axes[last] (ref data)
-        let mut target = Array.copy (ref source_shape)
+        let mut out = real_forward plan source_shape axes[last] data
+        let mut target = Array.copy source_shape
         target[axes[last]] = lengths[last] / 2 + 1
         let mut index = last
         while index > 0 do
@@ -1066,7 +1066,7 @@ private def real_forward_nd :: Elementary<'a> => ref NdOptions -> ref Tensor.Vie
             let n = lengths[index]
             let (scale, unit_scale) = norm_scale options.norm false n
             let complex_plan = make_plan false scale unit_scale n
-            apply_axis (ref complex_plan) (ref target) axes[index] (ref mut out)
+            apply_axis complex_plan target axes[index] out
         Result.Ok (Tensor.of_array target out)
 
 private def real_inverse_nd :: Elementary<'a> => ref NdOptions -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \options view ->
@@ -1076,18 +1076,18 @@ private def real_inverse_nd :: Elementary<'a> => ref NdOptions -> ref Tensor.Vie
     | Result.Ok (axes, lengths) ->
         let last = axes.length - 1
         let mut source_shape = Array.copy shape
-        for index in 0il ..< axes.length do
+        for index in 0 ..< axes.length do
             source_shape[axes[index]] = if index == last then lengths[index] / 2 + 1 else lengths[index]
         let zero: Complex<'a> = Complex.zero ()
-        let mut data = pack zero (ref source_shape) view
-        for index in 0il ..< last do
+        let mut data = pack zero source_shape view
+        for index in 0 ..< last do
             let n = lengths[index]
             let (scale, unit_scale) = norm_scale options.norm true n
             let complex_plan = make_plan true scale unit_scale n
-            apply_axis (ref complex_plan) (ref source_shape) axes[index] (ref mut data)
+            apply_axis complex_plan source_shape axes[index] data
         let plan = make_real_plan true options.norm lengths[last]
-        let out = real_inverse (ref plan) (ref source_shape) axes[last] (ref data)
-        let mut target = Array.copy (ref source_shape)
+        let out = real_inverse plan source_shape axes[last] data
+        let mut target = Array.copy source_shape
         target[axes[last]] = lengths[last]
         Result.Ok (Tensor.of_array target out)
 
@@ -1102,7 +1102,7 @@ private def real_inverse_nd :: Elementary<'a> => ref NdOptions -> ref Tensor.Vie
 ///     s.length == 3 && s[0].re == 10.0 && s[1].re == -2.0 && s[1].im == 2.0 && s[2].re == -2.0
 /// | Result.Error _ -> false
 /// ```
-pure def r2c :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view -> real_forward_1d false (ref (Options { axis: -1, n: Maybe.None, norm: Norm.Backward })) view
+pure def r2c :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view -> real_forward_1d false (Options { axis: -1, n: Maybe.None, norm: Norm.Backward }) view
 
 /// `r2c` along `axis` (negative counts from the end).
 ///
@@ -1114,7 +1114,7 @@ pure def r2c :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'
 ///     s[0].re == 4.0 && s[1].re == -2.0
 /// | Result.Error _ -> false
 /// ```
-pure def r2c_axis :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \axis view -> real_forward_1d false (ref (Options { axis: axis, n: Maybe.None, norm: Norm.Backward })) view
+pure def r2c_axis :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \axis view -> real_forward_1d false (Options { axis: axis, n: Maybe.None, norm: Norm.Backward }) view
 
 /// `r2c` with an axis, a number of real samples and a scaling.
 ///
@@ -1127,7 +1127,7 @@ pure def r2c_axis :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<
 ///     s.length == 2 && s[0].re == 3.0 && s[1].re == -1.0
 /// | Result.Error _ -> false
 /// ```
-pure def r2c_with :: Elementary<'a> => own Options -> ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \options view -> real_forward_1d false (ref options) view
+pure def r2c_with :: Elementary<'a> => own Options -> ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \options view -> real_forward_1d false options view
 
 /// The inverse of `r2c` along the last axis, for an even number `2 (m - 1)` of real samples.
 ///
@@ -1137,7 +1137,7 @@ pure def r2c_with :: Elementary<'a> => own Options -> ref Tensor.View<'a> -> Res
 /// | Result.Ok y -> Tensor.to_array y == [1.0, 2.0, 3.0, 4.0]
 /// | Result.Error _ -> false
 /// ```
-pure def c2r :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view -> real_inverse_1d false (ref (Options { axis: -1, n: Maybe.None, norm: Norm.Backward })) view
+pure def c2r :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view -> real_inverse_1d false (Options { axis: -1, n: Maybe.None, norm: Norm.Backward }) view
 
 /// `c2r` for `n` real samples, which an odd length needs: the input is cut or padded to `n / 2 + 1` terms.
 ///
@@ -1147,7 +1147,7 @@ pure def c2r :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<
 /// | Result.Ok y -> Tensor.to_array y == [2.0, 2.0, 2.0]
 /// | Result.Error _ -> false
 /// ```
-pure def c2r_len :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \n view -> real_inverse_1d false (ref (Options { axis: -1, n: Maybe.Some n, norm: Norm.Backward })) view
+pure def c2r_len :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \n view -> real_inverse_1d false (Options { axis: -1, n: Maybe.Some n, norm: Norm.Backward }) view
 
 /// `c2r` with an axis, a number of real samples and a scaling.
 ///
@@ -1158,7 +1158,7 @@ pure def c2r_len :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> ->
 /// | Result.Ok y -> Tensor.to_array y == [2.0, 4.0]
 /// | Result.Error _ -> false
 /// ```
-pure def c2r_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \options view -> real_inverse_1d false (ref options) view
+pure def c2r_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \options view -> real_inverse_1d false options view
 
 /// The transform of a signal with Hermitian symmetry, given by its first `m` terms: a real spectrum of
 /// `2 (m - 1)` values (`c2r` of the conjugate with the scaling of the other direction).
@@ -1169,7 +1169,7 @@ pure def c2r_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a
 /// | Result.Ok y -> Tensor.to_array y == [8.0, -2.0, 0.0, -2.0]
 /// | Result.Error _ -> false
 /// ```
-pure def h2r :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view -> real_inverse_1d true (ref (Options { axis: -1, n: Maybe.None, norm: Norm.Backward })) view
+pure def h2r :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view -> real_inverse_1d true (Options { axis: -1, n: Maybe.None, norm: Norm.Backward }) view
 
 /// `h2r` for a real spectrum of `n` values.
 ///
@@ -1181,7 +1181,7 @@ pure def h2r :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<
 ///     Math.abs (s[0] - 5.0) < 1e-12 && Math.abs (s[1] + 1.0) < 1e-12 && Math.abs (s[2] + 1.0) < 1e-12
 /// | Result.Error _ -> false
 /// ```
-pure def h2r_len :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \n view -> real_inverse_1d true (ref (Options { axis: -1, n: Maybe.Some n, norm: Norm.Backward })) view
+pure def h2r_len :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \n view -> real_inverse_1d true (Options { axis: -1, n: Maybe.Some n, norm: Norm.Backward }) view
 
 /// `h2r` with an axis, a number of real values and a scaling.
 ///
@@ -1192,7 +1192,7 @@ pure def h2r_len :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> ->
 /// | Result.Ok y -> Tensor.to_array y == [1.5, -0.5]
 /// | Result.Error _ -> false
 /// ```
-pure def h2r_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \options view -> real_inverse_1d true (ref options) view
+pure def h2r_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \options view -> real_inverse_1d true options view
 
 /// The inverse of `h2r`: the first `n / 2 + 1` terms of the Hermitian signal whose spectrum is the real input.
 ///
@@ -1204,7 +1204,7 @@ pure def h2r_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a
 ///     s.length == 3 && s[0].re == 1.0 && s[1].re == 2.0 && s[2].re == 3.0
 /// | Result.Error _ -> false
 /// ```
-pure def r2h :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view -> real_forward_1d true (ref (Options { axis: -1, n: Maybe.None, norm: Norm.Backward })) view
+pure def r2h :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view -> real_forward_1d true (Options { axis: -1, n: Maybe.None, norm: Norm.Backward }) view
 
 /// `r2h` with an axis, a number of real values and a scaling.
 ///
@@ -1217,7 +1217,7 @@ pure def r2h :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'
 ///     s[0].re == 1.0 && s[1].re == 2.0
 /// | Result.Error _ -> false
 /// ```
-pure def r2h_with :: Elementary<'a> => own Options -> ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \options view -> real_forward_1d true (ref options) view
+pure def r2h_with :: Elementary<'a> => own Options -> ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \options view -> real_forward_1d true options view
 
 /// The real transform over the last two axes: `r2c` along the last axis, then `fwd` along the one before.
 ///
@@ -1229,7 +1229,7 @@ pure def r2h_with :: Elementary<'a> => own Options -> ref Tensor.View<'a> -> Res
 ///     s[0].re == 10.0 && s[1].re == -2.0 && s[2].re == -4.0 && s[3].re == 0.0
 /// | Result.Error _ -> false
 /// ```
-pure def r2c2 :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view -> real_forward_nd (ref (NdOptions { axes: Maybe.Some [-2, -1], shape: Maybe.None, norm: Norm.Backward })) view
+pure def r2c2 :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view -> real_forward_nd (NdOptions { axes: Maybe.Some [-2, -1], shape: Maybe.None, norm: Norm.Backward }) view
 
 /// The inverse of `r2c2`, for an even number of real samples along the last axis.
 ///
@@ -1239,7 +1239,7 @@ pure def r2c2 :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<
 /// | Result.Ok y -> Tensor.to_array y == [1.0, 2.0, 3.0, 4.0]
 /// | Result.Error _ -> false
 /// ```
-pure def c2r2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view -> real_inverse_nd (ref (NdOptions { axes: Maybe.Some [-2, -1], shape: Maybe.None, norm: Norm.Backward })) view
+pure def c2r2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view -> real_inverse_nd (NdOptions { axes: Maybe.Some [-2, -1], shape: Maybe.None, norm: Norm.Backward }) view
 
 /// The real transform over every axis: `r2c` along the last axis, then `fwd` along the others.
 ///
@@ -1251,7 +1251,7 @@ pure def c2r2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor
 ///     s[0].re == 10.0 && s[1].re == -2.0 && s[2].re == -4.0 && s[3].re == 0.0
 /// | Result.Error _ -> false
 /// ```
-pure def r2cn :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view -> real_forward_nd (ref (NdOptions { axes: Maybe.None, shape: Maybe.None, norm: Norm.Backward })) view
+pure def r2cn :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view -> real_forward_nd (NdOptions { axes: Maybe.None, shape: Maybe.None, norm: Norm.Backward }) view
 
 /// The inverse of `r2cn`, for an even number of real samples along the last axis.
 ///
@@ -1261,7 +1261,7 @@ pure def r2cn :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<
 /// | Result.Ok y -> Tensor.to_array y == [1.0, 2.0, 3.0, 4.0]
 /// | Result.Error _ -> false
 /// ```
-pure def c2rn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view -> real_inverse_nd (ref (NdOptions { axes: Maybe.None, shape: Maybe.None, norm: Norm.Backward })) view
+pure def c2rn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view -> real_inverse_nd (NdOptions { axes: Maybe.None, shape: Maybe.None, norm: Norm.Backward }) view
 
 /// `r2cn` over the listed axes (the last listed one is the real transform) with the given numbers of real
 /// samples and scaling.
@@ -1275,7 +1275,7 @@ pure def c2rn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor
 ///     s[0].re == 3.0 && s[1].re == -1.0 && s[2].re == 7.0 && s[3].re == -1.0
 /// | Result.Error _ -> false
 /// ```
-pure def r2cn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \options view -> real_forward_nd (ref options) view
+pure def r2cn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \options view -> real_forward_nd options view
 
 /// `c2rn` over the listed axes with the given numbers of real samples (an odd last length needs them) and
 /// scaling.
@@ -1287,7 +1287,7 @@ pure def r2cn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<'a> -> 
 /// | Result.Ok y -> Tensor.to_array y == [2.0, 2.0, 2.0]
 /// | Result.Error _ -> false
 /// ```
-pure def c2rn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \options view -> real_inverse_nd (ref options) view
+pure def c2rn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \options view -> real_inverse_nd options view
 
 // ============================================================================
 // Frequencies and shifts
@@ -1326,12 +1326,12 @@ private def rotate_axis :: Copy<'t> => ref [i64] -> own i64 -> own i64 -> ref mu
         let outer = data.length / (n * stride)
         let first = data[0]
         let mut scratch = new ['t](n, \_ -> first)
-        for block in 0il ..< outer do
-            for inner in 0il ..< stride do
+        for block in 0 ..< outer do
+            for inner in 0 ..< stride do
                 let origin = block * n * stride + inner
-                for index in 0il ..< n do
+                for index in 0 ..< n do
                     scratch[index] = data[origin + index * stride]
-                for index in 0il ..< n do
+                for index in 0 ..< n do
                     data[origin + ((index + shift) % n) * stride] = scratch[index]
 
 private def shift_axes_impl :: Copy<'t> => own bool -> ref [i64] -> ref Tensor.View<'t> -> Tensor<'t> = \inverse axes view ->
@@ -1339,13 +1339,13 @@ private def shift_axes_impl :: Copy<'t> => own bool -> ref [i64] -> ref Tensor.V
     let mut data = Tensor.to_array (Tensor.own view)
     for axis in axes do
         let n = shape[axis]
-        rotate_axis (ref shape) axis (if inverse then n - n / 2 else n / 2) (ref mut data)
+        rotate_axis shape axis (if inverse then n - n / 2 else n / 2) data
     Tensor.of_array shape data
 
 private def resolve_shift_axes :: ref [i64] -> own i64 -> Result<[i64], Error> = \axes rank ->
     let mut failure: Maybe<Error> = Maybe.None
     let mut resolved = new [i64](axes.length, \_ -> 0)
-    for index in 0il ..< axes.length do
+    for index in 0 ..< axes.length do
         match resolve_axis axes[index] rank with
         | Result.Ok axis -> resolved[index] = axis
         | Result.Error problem ->
@@ -1364,7 +1364,7 @@ private def resolve_shift_axes :: ref [i64] -> own i64 -> Result<[i64], Error> =
 /// ```
 pure def shift :: Copy<'a> => ref Tensor.View<'a> -> Tensor<'a> = \view ->
     let rank = (Tensor.shape view).length
-    shift_axes_impl false (ref (new [i64](rank, \axis -> axis))) view
+    shift_axes_impl false (new [i64](rank, \axis -> axis)) view
 
 /// `shift` along the listed axes only (negative counts from the end).
 ///
@@ -1375,8 +1375,8 @@ pure def shift :: Copy<'a> => ref Tensor.View<'a> -> Tensor<'a> = \view ->
 /// | Result.Error _ -> []
 /// ```
 pure def shift_axes :: Copy<'a> => own [i64] -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \axes view ->
-    match resolve_shift_axes (ref axes) (Tensor.shape view).length with
-    | Result.Ok resolved -> Result.Ok (shift_axes_impl false (ref resolved) view)
+    match resolve_shift_axes axes (Tensor.shape view).length with
+    | Result.Ok resolved -> Result.Ok (shift_axes_impl false resolved view)
     | Result.Error problem -> Result.Error problem
 
 /// The inverse of `shift`: element `i` goes to `(i - n / 2) % n`, which differs for an odd length.
@@ -1387,7 +1387,7 @@ pure def shift_axes :: Copy<'a> => own [i64] -> ref Tensor.View<'a> -> Result<Te
 /// ```
 pure def ishift :: Copy<'a> => ref Tensor.View<'a> -> Tensor<'a> = \view ->
     let rank = (Tensor.shape view).length
-    shift_axes_impl true (ref (new [i64](rank, \axis -> axis))) view
+    shift_axes_impl true (new [i64](rank, \axis -> axis)) view
 
 /// `ishift` along the listed axes only (negative counts from the end).
 ///
@@ -1398,8 +1398,8 @@ pure def ishift :: Copy<'a> => ref Tensor.View<'a> -> Tensor<'a> = \view ->
 /// | Result.Error _ -> []
 /// ```
 pure def ishift_axes :: Copy<'a> => own [i64] -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \axes view ->
-    match resolve_shift_axes (ref axes) (Tensor.shape view).length with
-    | Result.Ok resolved -> Result.Ok (shift_axes_impl true (ref resolved) view)
+    match resolve_shift_axes axes (Tensor.shape view).length with
+    | Result.Ok resolved -> Result.Ok (shift_axes_impl true resolved view)
     | Result.Error problem -> Result.Error problem
 
 // ============================================================================
@@ -1476,7 +1476,7 @@ pure def exec :: Elementary<'a> => ref Plan<'a> -> ref Tensor.View<Complex<'a>> 
     elif shape[rank - 1] != plan.n then Result.Error (Error.LengthMismatch (plan.n, shape[rank - 1]))
     else
         let mut data = Tensor.to_array (Tensor.own view)
-        apply_axis plan shape (rank - 1) (ref mut data)
+        apply_axis plan shape (rank - 1) data
         Result.Ok (Tensor.of_array (Array.copy shape) data)
 
 /// Transforms the `n` values of `input` into `output` without allocating: `work` holds the intermediate
@@ -1490,7 +1490,7 @@ pure def exec :: Elementary<'a> => ref Plan<'a> -> ref Tensor.View<Complex<'a>> 
 /// let mut output = [Complex.of 0.0 0.0, Complex.of 0.0 0.0]
 /// match made with
 /// | Result.Ok p ->
-///     match Fft.exec_into p input (ref mut work) (ref mut output) with
+///     match Fft.exec_into p input work output with
 ///     | Result.Ok _ -> output[0].re == 3.0 && output[1].re == -1.0
 ///     | Result.Error _ -> false
 /// | Result.Error _ -> false
@@ -1515,7 +1515,7 @@ def exec_into :: Elementary<'a> => ref Plan<'a> -> ref [Complex<'a>] -> ref mut 
 /// let mut data = [Complex.of 1.0 0.0, Complex.of 2.0 0.0, Complex.of 3.0 0.0, Complex.of 5.0 0.0]
 /// match made with
 /// | Result.Ok p ->
-///     match Fft.exec_mut p (ref mut work) (ref mut data) with
+///     match Fft.exec_mut p work data with
 ///     | Result.Ok _ -> data[0].re == 3.0 && data[1].re == -1.0 && data[2].re == 8.0 && data[3].re == -2.0
 ///     | Result.Error _ -> false
 /// | Result.Error _ -> false
@@ -1525,7 +1525,7 @@ def exec_mut :: Elementary<'a> => ref Plan<'a> -> ref mut [Complex<'a>..] -> ref
     if data.length % plan.n != 0 then Result.Error (Error.LengthMismatch (plan.n, data.length))
     elif work.length < needed then Result.Error (Error.LengthMismatch (needed, work.length))
     else
-        for index in 0il ..< data.length / plan.n do
+        for index in 0 ..< data.length / plan.n do
             line plan (index * plan.n) 1 work data
         Result.Ok ()
 
@@ -1544,32 +1544,32 @@ private def parallel_lines :: Elementary<'a> => ref Plan<'a> -> ref mut [Complex
         let zero: Complex<'a> = Complex.zero ()
         Parallel.for_each_chunk_with (lines_per_chunk n * n) plan (\shared _start chunk ->
             let mut work = new [Complex<'a>](work_length shared, \_ -> zero)
-            for index in 0il ..< chunk.length / shared.n do
-                line shared (index * shared.n) 1 (ref mut work) chunk) data
+            for index in 0 ..< chunk.length / shared.n do
+                line shared (index * shared.n) 1 work chunk) data
 
 // turned[batch, col, row] = the transform over `row` of data[batch, row, col], one chunk of columns per job.
 private def turn_lines :: Elementary<'a> => ref Plan<'a> -> own i64 -> own i64 -> ref [Complex<'a>] -> ref mut [Complex<'a>..] -> unit = \plan rows cols data turned ->
     let zero: Complex<'a> = Complex.zero ()
     let shared = (data, plan)
-    Parallel.for_each_chunk_with (lines_per_chunk rows * rows) (ref shared) (\pair start chunk ->
+    Parallel.for_each_chunk_with (lines_per_chunk rows * rows) shared (\pair start chunk ->
         match pair with
         | (source, column_plan) ->
             let mut work = new [Complex<'a>](work_length column_plan, \_ -> zero)
             let first = start / rows
-            for index in 0il ..< chunk.length / rows do
+            for index in 0 ..< chunk.length / rows do
                 let column = first + index
-                load column_plan source ((column / cols) * rows * cols + column % cols) cols (ref mut work)
-                kernel column_plan (ref mut work)
-                store column_plan (ref work) (index * rows) 1 chunk) turned
+                load column_plan source ((column / cols) * rows * cols + column % cols) cols work
+                kernel column_plan work
+                store column_plan work (index * rows) 1 chunk) turned
 
 // data[batch, row, col] = turned[batch, col, row], one chunk of rows per job.
 private def turn_back :: Elementary<'a> => own i64 -> own i64 -> ref [Complex<'a>] -> ref mut [Complex<'a>..] -> unit = \rows cols turned data ->
     Parallel.for_each_chunk_with (lines_per_chunk cols * cols) turned (\source start chunk ->
         let first = start / cols
-        for index in 0il ..< chunk.length / cols do
+        for index in 0 ..< chunk.length / cols do
             let line_index = first + index
             let origin = (line_index / rows) * rows * cols + line_index % rows
-            for col in 0il ..< cols do
+            for col in 0 ..< cols do
                 chunk[index * cols + col] = source[origin + col * rows]) data
 
 private def parallel_1d :: Elementary<'a> => own bool -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \inverse view ->
@@ -1582,7 +1582,7 @@ private def parallel_1d :: Elementary<'a> => own bool -> ref Tensor.View<Complex
         let mut data = Tensor.to_array (Tensor.own view)
         let (scale, unit_scale) = norm_scale Norm.Backward inverse n
         let plan = make_plan inverse scale unit_scale n
-        parallel_lines (ref plan) (ref mut data)
+        parallel_lines plan data
         Result.Ok (Tensor.of_array (Array.copy shape) data)
 
 private def parallel_2d :: Elementary<'a> => own bool -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \inverse view ->
@@ -1597,14 +1597,14 @@ private def parallel_2d :: Elementary<'a> => own bool -> ref Tensor.View<Complex
         let mut data = Tensor.to_array (Tensor.own view)
         let (col_scale, col_unit) = norm_scale Norm.Backward inverse cols
         let col_plan = make_plan inverse col_scale col_unit cols
-        parallel_lines (ref col_plan) (ref mut data)
+        parallel_lines col_plan data
         if rows > 1 && data.length > 0 then
             let (row_scale, row_unit) = norm_scale Norm.Backward inverse rows
             let row_plan = make_plan inverse row_scale row_unit rows
             let zero: Complex<'a> = Complex.zero ()
             let mut turned = new [Complex<'a>](data.length, \_ -> zero)
-            turn_lines (ref row_plan) rows cols (ref data) (ref mut turned)
-            turn_back rows cols (ref turned) (ref mut data)
+            turn_lines row_plan rows cols data turned
+            turn_back rows cols turned data
         Result.Ok (Tensor.of_array (Array.copy shape) data)
 
 /// `fwd` along the last axis with the lines shared out over the CPU cores (`Parallel.for_each_chunk_with`).

@@ -6,7 +6,7 @@ private def same_shape :: ref [i64] -> ref [i64] -> bool = \left right ->
     if left.length != right.length then false
     else
         let mut eq = true
-        for i in 0i64 ..< left.length do
+        for i in 0 ..< left.length do
             if left[i] != right[i] then eq = false
         eq
 
@@ -15,7 +15,7 @@ private def can_broadcast_to :: ref [i64] -> ref [i64] -> bool = \src target ->
     else
         let pad = target.length - src.length
         let mut ok = true
-        for s in 0i64 ..< src.length do
+        for s in 0 ..< src.length do
             let d = src[s]
             let t = target[pad + s]
             if d != t && d != 1 then ok = false
@@ -26,7 +26,7 @@ private def broadcast_matches_target :: ref [i64] -> ref [i64] -> ref [i64] -> b
     if max_rank != target.length then false
     else
         let mut ok = true
-        for i in 0i64 ..< max_rank do
+        for i in 0 ..< max_rank do
             let l_idx = left.length - 1 - i
             let r_idx = right.length - 1 - i
             let t_idx = target.length - 1 - i
@@ -46,7 +46,7 @@ private def broadcast3_matches_target :: ref [i64] -> ref [i64] -> ref [i64] -> 
     if max_rank != target.length then false
     else
         let mut ok = true
-        for i in 0i64 ..< max_rank do
+        for i in 0 ..< max_rank do
             let ai = a.length - 1 - i
             let bi = b.length - 1 - i
             let ci = c.length - 1 - i
@@ -74,11 +74,11 @@ private def rec map_into_axis { s r } :: Copy<'a> => ('a -> 'b) -> ref View<'a> 
     let s_stride = src.strides[axis]
     let d_stride = target.strides[axis]
     if axis == rank - 1 then
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             let val = f src.data[src_off + step * s_stride]
             Array.write (dst_off + step * d_stride) val target.data
     else
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             map_into_axis f src target (axis + 1) (src_off + step * s_stride) (dst_off + step * d_stride)
 
 /// Applies `transform` to each element of `src` and writes into `target` with zero heap allocations;
@@ -87,22 +87,22 @@ private def rec map_into_axis { s r } :: Copy<'a> => ('a -> 'b) -> ref View<'a> 
 /// ```tsuzuri run=[10,%2020,%2030,%2040]
 /// let src = Tensor.of_array [2, 2] [1, 2, 3, 4]
 /// let mut buf = [0, 0, 0, 0]
-/// let mut dst = Tensor.borrow_mut [2, 2] (ref mut buf)
-/// let _ = Tensor.map_into (\x -> x * 10) (Tensor.view src) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2, 2] buf
+/// let _ = Tensor.map_into (\x -> x * 10) (Tensor.view src) dst
 /// $"{buf}"
 /// ```
 def map_into { s r } :: Copy<'a> => own ('a -> 'b) -> ref View<'a> { s } -> ref mut Mut<'b> { r } -> Result<unit, Error> = \transform src target ->
-    if not (same_shape (ref src.shape) (ref target.shape)) then
-        Result.Error (Error.ShapeMismatch (Array.copy (ref src.shape), Array.copy (ref target.shape)))
+    if not (same_shape src.shape target.shape) then
+        Result.Error (Error.ShapeMismatch (Array.copy src.shape, Array.copy target.shape))
     else
-        let total = volume (ref target.shape)
+        let total = volume target.shape
         if total > 0 then
             if is_contiguous src && is_contiguous_mut target then
                 let s_off = src.offset
                 let d_off = target.offset
                 let s_slice = ref src.data[s_off ..< s_off + total]
                 let d_slice = ref mut target.data[d_off ..< d_off + total]
-                for i in 0i64 ..< total do
+                for i in 0 ..< total do
                     Array.write i (transform s_slice[i]) d_slice
             elif target.shape.length == 0 then
                 let s_off = src.offset
@@ -124,15 +124,15 @@ private def rec map2_push_axis :: (Copy<'a>, Copy<'b>) => ('a -> 'b -> 'c) -> re
     let l_stride = if la < 0 then 0 elif left.shape[la] == 1 then 0 else left.strides[la]
     let r_stride = if ra < 0 then 0 elif right.shape[ra] == 1 then 0 else right.strides[ra]
     if axis == rank - 1 then
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             let v = f left.data[l_off + step * l_stride] right.data[r_off + step * r_stride]
             Vec.push_mut v out
     else
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             map2_push_axis f left right out_shape (axis + 1) (l_off + step * l_stride) (r_off + step * r_stride) out
 
 private def map2_kernel :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> own [i64] -> own bool -> ref View<'a> -> ref View<'b> -> Tensor<'c> = \f out_shape equal_shapes left right ->
-    let total = volume (ref out_shape)
+    let total = volume out_shape
     if total == 0 then
         Tensor { shape: out_shape, data: [] }
     elif equal_shapes && is_contiguous left && is_contiguous right then
@@ -143,7 +143,7 @@ private def map2_kernel :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> own [
         Tensor { shape: out_shape, data: [f left.data[left.offset] right.data[right.offset]] }
     else
         let mut out: Vec<'c> = Vec.with_cap total
-        map2_push_axis f left right (ref out_shape) 0 left.offset right.offset (ref mut out)
+        map2_push_axis f left right out_shape 0 left.offset right.offset out
         Tensor { shape: out_shape, data: Vec.to_array out }
 
 /// Broadcasts `left` and `right` and applies `f` element-wise, using a 1D contiguous fast path
@@ -157,18 +157,18 @@ private def map2_kernel :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> own [
 /// | Result.Error _ -> []
 /// ```
 def map2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> -> ref View<'b> -> Result<Tensor<'c>, Error> = \f left right ->
-    if same_shape (ref left.shape) (ref right.shape) then
-        Result.Ok (map2_kernel f (Array.copy (ref left.shape)) true left right)
+    if same_shape left.shape right.shape then
+        Result.Ok (map2_kernel f (Array.copy left.shape) true left right)
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok common -> Result.Ok (map2_kernel f common false left right)
 
 private def map2_or_trap :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> -> ref View<'b> -> Tensor<'c> = \f left right ->
-    if same_shape (ref left.shape) (ref right.shape) then
-        map2_kernel f (Array.copy (ref left.shape)) true left right
+    if same_shape left.shape right.shape then
+        map2_kernel f (Array.copy left.shape) true left right
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Ok common -> map2_kernel f common false left right
         | Result.Error _ ->
             assert false
@@ -185,11 +185,11 @@ private def rec map2_into_axis { a b r } :: (Copy<'a>, Copy<'b>) => ('a -> 'b ->
     let r_stride = if ra < 0 then 0 elif right.shape[ra] == 1 then 0 else right.strides[ra]
     let d_stride = target.strides[axis]
     if axis == rank - 1 then
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             let v = f left.data[l_off + step * l_stride] right.data[r_off + step * r_stride]
             Array.write (d_off + step * d_stride) v target.data
     else
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             map2_into_axis f left right target (axis + 1) (l_off + step * l_stride) (r_off + step * r_stride) (d_off + step * d_stride)
 
 /// Broadcasts `left` and `right` and writes `f l r` into `target` with zero heap allocations;
@@ -199,15 +199,15 @@ private def rec map2_into_axis { a b r } :: (Copy<'a>, Copy<'b>) => ('a -> 'b ->
 /// let a = Tensor.of_array [2, 1] [10, 20]
 /// let b = Tensor.of_array [1, 2] [1, 2]
 /// let mut buf = [0, 0, 0, 0]
-/// let mut dst = Tensor.borrow_mut [2, 2] (ref mut buf)
-/// let _ = Tensor.map2_into (\x y -> x + y) (Tensor.view a) (Tensor.view b) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2, 2] buf
+/// let _ = Tensor.map2_into (\x y -> x + y) (Tensor.view a) (Tensor.view b) dst
 /// $"{buf}"
 /// ```
 def map2_into { a b r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> { a } -> ref View<'b> { b } -> ref mut Mut<'c> { r } -> Result<unit, Error> = \f left right target ->
-    let eq_lr = same_shape (ref left.shape) (ref right.shape)
-    let eq_lt = same_shape (ref left.shape) (ref target.shape)
+    let eq_lr = same_shape left.shape right.shape
+    let eq_lt = same_shape left.shape target.shape
     if eq_lr && eq_lt then
-        let total = volume (ref target.shape)
+        let total = volume target.shape
         if total > 0 then
             if is_contiguous left && is_contiguous right && is_contiguous_mut target then
                 let l_off = left.offset
@@ -216,7 +216,7 @@ def map2_into { a b r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref V
                 let l_slice = ref left.data[l_off ..< l_off + total]
                 let r_slice = ref right.data[r_off ..< r_off + total]
                 let d_slice = ref mut target.data[d_off ..< d_off + total]
-                for i in 0i64 ..< total do
+                for i in 0 ..< total do
                     Array.write i (f l_slice[i] r_slice[i]) d_slice
             elif target.shape.length == 0 then
                 let d_off = target.offset
@@ -225,12 +225,12 @@ def map2_into { a b r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref V
                 let d_off = target.offset
                 map2_into_axis f left right target 0 left.offset right.offset d_off
         Result.Ok ()
-    elif not (broadcast_matches_target (ref left.shape) (ref right.shape) (ref target.shape)) then
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+    elif not (broadcast_matches_target left.shape right.shape target.shape) then
+        match broadcast_shape left.shape right.shape with
         | Result.Error err -> Result.Error err
-        | Result.Ok common -> Result.Error (Error.ShapeMismatch (common, Array.copy (ref target.shape)))
+        | Result.Ok common -> Result.Error (Error.ShapeMismatch (common, Array.copy target.shape))
     else
-        let total = volume (ref target.shape)
+        let total = volume target.shape
         if total > 0 then
             if target.shape.length == 0 then
                 let d_off = target.offset
@@ -250,11 +250,11 @@ private def rec map3_push_axis :: (Copy<'a>, Copy<'b>, Copy<'c>) => ('a -> 'b ->
     let b_stride = if ba < 0 then 0 elif b.shape[ba] == 1 then 0 else b.strides[ba]
     let c_stride = if ca < 0 then 0 elif c.shape[ca] == 1 then 0 else c.strides[ca]
     if axis == rank - 1 then
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             let v = f a.data[a_off + step * a_stride] b.data[b_off + step * b_stride] c.data[c_off + step * c_stride]
             Vec.push_mut v out
     else
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             map3_push_axis f a b c out_shape (axis + 1) (a_off + step * a_stride) (b_off + step * b_stride) (c_off + step * c_stride) out
 
 /// Broadcasts three views and applies `f` element-wise, using a 1D contiguous fast path when all
@@ -269,9 +269,9 @@ private def rec map3_push_axis :: (Copy<'a>, Copy<'b>, Copy<'c>) => ('a -> 'b ->
 /// | Result.Error _ -> []
 /// ```
 def map3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref View<'a> -> ref View<'b> -> ref View<'c> -> Result<Tensor<'d>, Error> = \f a b c ->
-    if same_shape (ref a.shape) (ref b.shape) && same_shape (ref a.shape) (ref c.shape) then
-        let out_shape = Array.copy (ref a.shape)
-        let total = volume (ref out_shape)
+    if same_shape a.shape b.shape && same_shape a.shape c.shape then
+        let out_shape = Array.copy a.shape
+        let total = volume out_shape
         if total == 0 then Result.Ok (Tensor { shape: out_shape, data: [] })
         elif is_contiguous a && is_contiguous b && is_contiguous c then
             let sa = ref a.data[a.offset ..< a.offset + total]
@@ -282,22 +282,22 @@ def map3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref 
             Result.Ok (Tensor { shape: out_shape, data: [f a.data[a.offset] b.data[b.offset] c.data[c.offset]] })
         else
             let mut out: Vec<'d> = Vec.with_cap total
-            map3_push_axis f a b c (ref out_shape) 0 a.offset b.offset c.offset (ref mut out)
+            map3_push_axis f a b c out_shape 0 a.offset b.offset c.offset out
             Result.Ok (Tensor { shape: out_shape, data: Vec.to_array out })
     else
-        match broadcast_shape (ref a.shape) (ref b.shape) with
+        match broadcast_shape a.shape b.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok ab ->
-            match broadcast_shape (ref ab) (ref c.shape) with
+            match broadcast_shape ab c.shape with
             | Result.Error err -> Result.Error err
             | Result.Ok common ->
-                let total = volume (ref common)
+                let total = volume common
                 if total == 0 then Result.Ok (Tensor { shape: common, data: [] })
                 elif common.length == 0 then
                     Result.Ok (Tensor { shape: common, data: [f a.data[a.offset] b.data[b.offset] c.data[c.offset]] })
                 else
                     let mut out: Vec<'d> = Vec.with_cap total
-                    map3_push_axis f a b c (ref common) 0 a.offset b.offset c.offset (ref mut out)
+                    map3_push_axis f a b c common 0 a.offset b.offset c.offset out
                     Result.Ok (Tensor { shape: common, data: Vec.to_array out })
 
 private def rec map3_into_axis { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => ('a -> 'b -> 'c -> 'd) -> ref View<'a> { a } -> ref View<'b> { b } -> ref View<'c> { c } -> ref mut Mut<'d> { r } -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> unit = \f va vb vc target axis a_off b_off c_off d_off ->
@@ -311,11 +311,11 @@ private def rec map3_into_axis { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => 
     let c_stride = if ca < 0 then 0 elif vc.shape[ca] == 1 then 0 else vc.strides[ca]
     let d_stride = target.strides[axis]
     if axis == rank - 1 then
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             let v = f va.data[a_off + step * a_stride] vb.data[b_off + step * b_stride] vc.data[c_off + step * c_stride]
             Array.write (d_off + step * d_stride) v target.data
     else
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             map3_into_axis f va vb vc target (axis + 1) (a_off + step * a_stride) (b_off + step * b_stride) (c_off + step * c_stride) (d_off + step * d_stride)
 
 /// Broadcasts three views and writes `f x y z` into `target` with zero heap allocations;
@@ -326,14 +326,14 @@ private def rec map3_into_axis { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => 
 /// let b = Tensor.of_array [2] [10, 10]
 /// let c = Tensor.of_array [2] [1, 2]
 /// let mut buf = [0, 0]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// let _ = Tensor.map3_into (\x y z -> x * y + z) (Tensor.view a) (Tensor.view b) (Tensor.view c) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// let _ = Tensor.map3_into (\x y z -> x * y + z) (Tensor.view a) (Tensor.view b) (Tensor.view c) dst
 /// $"{buf}"
 /// ```
 def map3_into { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref View<'a> { a } -> ref View<'b> { b } -> ref View<'c> { c } -> ref mut Mut<'d> { r } -> Result<unit, Error> = \f va vb vc target ->
-    let all_eq = same_shape (ref va.shape) (ref target.shape) && same_shape (ref vb.shape) (ref target.shape) && same_shape (ref vc.shape) (ref target.shape)
+    let all_eq = same_shape va.shape target.shape && same_shape vb.shape target.shape && same_shape vc.shape target.shape
     if all_eq then
-        let total = volume (ref target.shape)
+        let total = volume target.shape
         if total > 0 then
             if is_contiguous va && is_contiguous vb && is_contiguous vc && is_contiguous_mut target then
                 let ao = va.offset
@@ -344,7 +344,7 @@ def map3_into { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 
                 let sb = ref vb.data[bo ..< bo + total]
                 let sc = ref vc.data[co ..< co + total]
                 let sd = ref mut target.data[doff ..< doff + total]
-                for i in 0i64 ..< total do
+                for i in 0 ..< total do
                     Array.write i (f sa[i] sb[i] sc[i]) sd
             elif target.shape.length == 0 then
                 let doff = target.offset
@@ -353,15 +353,15 @@ def map3_into { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 
                 let doff = target.offset
                 map3_into_axis f va vb vc target 0 va.offset vb.offset vc.offset doff
         Result.Ok ()
-    elif not (broadcast3_matches_target (ref va.shape) (ref vb.shape) (ref vc.shape) (ref target.shape)) then
-        match broadcast_shape (ref va.shape) (ref vb.shape) with
+    elif not (broadcast3_matches_target va.shape vb.shape vc.shape target.shape) then
+        match broadcast_shape va.shape vb.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok ab ->
-            match broadcast_shape (ref ab) (ref vc.shape) with
+            match broadcast_shape ab vc.shape with
             | Result.Error err -> Result.Error err
-            | Result.Ok common -> Result.Error (Error.ShapeMismatch (common, Array.copy (ref target.shape)))
+            | Result.Ok common -> Result.Error (Error.ShapeMismatch (common, Array.copy target.shape))
     else
-        let total = volume (ref target.shape)
+        let total = volume target.shape
         if total > 0 then
             if target.shape.length == 0 then
                 let doff = target.offset
@@ -378,24 +378,24 @@ private def rec map2_in_place_axis { s r } :: (Copy<'a>, Copy<'b>) => ('a -> 'b 
     let r_stride = if ra < 0 then 0 elif rhs.shape[ra] == 1 then 0 else rhs.strides[ra]
     let d_stride = target.strides[axis]
     if axis == rank - 1 then
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             let d_slot = dst_off + step * d_stride
             let cur = target.data[d_slot]
             let val = f cur rhs.data[rhs_off + step * r_stride]
             Array.write d_slot val target.data
     else
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             map2_in_place_axis f rhs target (axis + 1) (rhs_off + step * r_stride) (dst_off + step * d_stride)
 
 private def map2_in_place_kernel { s r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'a) -> ref View<'b> { s } -> ref mut Mut<'a> { r } -> unit = \f rhs target ->
-    let total = volume (ref target.shape)
+    let total = volume target.shape
     if total > 0 then
-        if same_shape (ref rhs.shape) (ref target.shape) && is_contiguous rhs && is_contiguous_mut target then
+        if same_shape rhs.shape target.shape && is_contiguous rhs && is_contiguous_mut target then
             let ro = rhs.offset
             let doff = target.offset
             let rs = ref rhs.data[ro ..< ro + total]
             let ds = ref mut target.data[doff ..< doff + total]
-            for i in 0i64 ..< total do
+            for i in 0 ..< total do
                 let val = f ds[i] rs[i]
                 Array.write i val ds
         elif target.shape.length == 0 then
@@ -412,20 +412,20 @@ private def map2_in_place_kernel { s r } :: (Copy<'a>, Copy<'b>) => own ('a -> '
 ///
 /// ```tsuzuri run=[11,%2022,%2013,%2024]
 /// let mut buf = [1, 2, 3, 4]
-/// let mut dst = Tensor.borrow_mut [2, 2] (ref mut buf)
+/// let mut dst = Tensor.borrow_mut [2, 2] buf
 /// let rhs = Tensor.of_array [2] [10, 20]
-/// let _ = Tensor.map2_mut (\x y -> x + y) (Tensor.view rhs) (ref mut dst)
+/// let _ = Tensor.map2_mut (\x y -> x + y) (Tensor.view rhs) dst
 /// $"{buf}"
 /// ```
 def map2_mut { s r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'a) -> ref View<'b> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \f rhs target ->
-    if not (can_broadcast_to (ref rhs.shape) (ref target.shape)) then
-        Result.Error (Error.IncompatibleBroadcast (Array.copy (ref rhs.shape), Array.copy (ref target.shape)))
+    if not (can_broadcast_to rhs.shape target.shape) then
+        Result.Error (Error.IncompatibleBroadcast (Array.copy rhs.shape, Array.copy target.shape))
     else
         map2_in_place_kernel f rhs target
         Result.Ok ()
 
 private def map2_in_place_or_trap { r } :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'a) -> ref View<'b> -> ref mut Mut<'a> { r } -> unit = \f rhs target ->
-    assert (can_broadcast_to (ref rhs.shape) (ref target.shape))
+    assert (can_broadcast_to rhs.shape target.shape)
     map2_in_place_kernel f rhs target
 
 /// Element-wise integer floor division toward negative infinity (`Int.div_floor`, matching NumPy
@@ -507,62 +507,62 @@ def divmod_float :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -
 // and zero-copy shape-deterministic parallel APIs.
 @cpu ["avx2", "avx512"]
 private def rec add_slice_range :: (Add<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \ls rs dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (ls[i] + rs[i]) dst
 
 @cpu ["avx2", "avx512"]
 private def rec add_slice_scalar_range :: (Add<'a>, Copy<'a>) => ref ['a] -> own 'a -> ref mut ['a..] -> unit = \ls rv dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (ls[i] + rv) dst
 
 @cpu ["avx2", "avx512"]
 private def rec add_scalar_slice_range :: (Add<'a>, Copy<'a>) => own 'a -> ref ['a] -> ref mut ['a..] -> unit = \lv rs dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (lv + rs[i]) dst
 
 @cpu ["avx2", "avx512"]
 private def rec sub_slice_range :: (Sub<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \ls rs dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (ls[i] - rs[i]) dst
 
 @cpu ["avx2", "avx512"]
 private def rec sub_slice_scalar_range :: (Sub<'a>, Copy<'a>) => ref ['a] -> own 'a -> ref mut ['a..] -> unit = \ls rv dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (ls[i] - rv) dst
 
 @cpu ["avx2", "avx512"]
 private def rec sub_scalar_slice_range :: (Sub<'a>, Copy<'a>) => own 'a -> ref ['a] -> ref mut ['a..] -> unit = \lv rs dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (lv - rs[i]) dst
 
 @cpu ["avx2", "avx512"]
 private def rec mul_slice_range :: (Mul<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \ls rs dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (ls[i] * rs[i]) dst
 
 @cpu ["avx2", "avx512"]
 private def rec mul_slice_scalar_range :: (Mul<'a>, Copy<'a>) => ref ['a] -> own 'a -> ref mut ['a..] -> unit = \ls rv dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (ls[i] * rv) dst
 
 @cpu ["avx2", "avx512"]
 private def rec mul_scalar_slice_range :: (Mul<'a>, Copy<'a>) => own 'a -> ref ['a] -> ref mut ['a..] -> unit = \lv rs dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (lv * rs[i]) dst
 
 @cpu ["avx2", "avx512"]
 private def rec div_slice_range :: (Div<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \ls rs dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (ls[i] / rs[i]) dst
 
 @cpu ["avx2", "avx512"]
 private def rec div_slice_scalar_range :: (Div<'a>, Copy<'a>) => ref ['a] -> own 'a -> ref mut ['a..] -> unit = \ls rv dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (ls[i] / rv) dst
 
 @cpu ["avx2", "avx512"]
 private def rec div_scalar_slice_range :: (Div<'a>, Copy<'a>) => own 'a -> ref ['a] -> ref mut ['a..] -> unit = \lv rs dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (lv / rs[i]) dst
 
 private def collapse_broadcast2 :: ref [i64] -> ref View<'a> -> ref View<'a> -> ([i64] * [i64] * [i64]) = \out_shape left right ->
@@ -574,7 +574,7 @@ private def collapse_broadcast2 :: ref [i64] -> ref View<'a> -> ref View<'a> -> 
     let mut ls = new [i64](cap, \_ -> 0)
     let mut rs = new [i64](cap, \_ -> 0)
     let mut len = 0
-    for d in 0i64 ..< rank do
+    for d in 0 ..< rank do
         let dim = out_shape[d]
         if dim != 1 then
             let la = d - l_pad
@@ -582,17 +582,17 @@ private def collapse_broadcast2 :: ref [i64] -> ref View<'a> -> ref View<'a> -> 
             let l_st = if la < 0 || left.shape[la] == 1 then 0 else left.strides[la]
             let r_st = if ra < 0 || right.shape[ra] == 1 then 0 else right.strides[ra]
             if len > 0 && ls[len - 1] == l_st * dim && rs[len - 1] == r_st * dim then
-                Array.write (len - 1) (dims[len - 1] * dim) (ref mut dims)
-                Array.write (len - 1) l_st (ref mut ls)
-                Array.write (len - 1) r_st (ref mut rs)
+                Array.write (len - 1) (dims[len - 1] * dim) dims
+                Array.write (len - 1) l_st ls
+                Array.write (len - 1) r_st rs
             else
-                Array.write len dim (ref mut dims)
-                Array.write len l_st (ref mut ls)
-                Array.write len r_st (ref mut rs)
+                Array.write len dim dims
+                Array.write len l_st ls
+                Array.write len r_st rs
                 len = len + 1
     if len == 0 then ([1], [0], [0])
     elif len == cap then (dims, ls, rs)
-    else (Array.sub 0 len (ref dims), Array.sub 0 len (ref ls), Array.sub 0 len (ref rs))
+    else (Array.sub 0 len dims, Array.sub 0 len ls, Array.sub 0 len rs)
 
 private def rec add_row_segment :: (Add<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit = \ld rd l_off r_off ls_in rs_in dst ->
     let seg = dst.length
@@ -605,7 +605,7 @@ private def rec add_row_segment :: (Add<'a>, Copy<'a>) => ref ['a] -> ref ['a] -
     else
         let mut li = l_off
         let mut ri = r_off
-        for i in 0i64 ..< seg do
+        for i in 0 ..< seg do
             Array.write i (ld[li] + rd[ri]) dst
             li = li + ls_in
             ri = ri + rs_in
@@ -651,7 +651,7 @@ private def rec add_broadcast_range :: (Add<'a>, Copy<'a>) => ref [i64] -> ref [
             while init_d >= 0 do
                 let c = rem % shape[init_d]
                 rem = rem / shape[init_d]
-                Array.write init_d c (ref mut coords)
+                Array.write init_d c coords
                 l_row_off = l_row_off + c * l_st[init_d]
                 r_row_off = r_row_off + c * r_st[init_d]
                 init_d = init_d - 1
@@ -670,12 +670,12 @@ private def rec add_broadcast_range :: (Add<'a>, Copy<'a>) => ref [i64] -> ref [
                     while carrying && d >= 0 do
                         let next_c = coords[d] + 1
                         if next_c < shape[d] then
-                            Array.write d next_c (ref mut coords)
+                            Array.write d next_c coords
                             l_row_off = l_row_off + l_st[d]
                             r_row_off = r_row_off + r_st[d]
                             carrying = false
                         else
-                            Array.write d 0 (ref mut coords)
+                            Array.write d 0 coords
                             l_row_off = l_row_off - (shape[d] - 1) * l_st[d]
                             r_row_off = r_row_off - (shape[d] - 1) * r_st[d]
                             d = d - 1
@@ -691,7 +691,7 @@ private def rec sub_row_segment :: (Sub<'a>, Copy<'a>) => ref ['a] -> ref ['a] -
     else
         let mut li = l_off
         let mut ri = r_off
-        for i in 0i64 ..< seg do
+        for i in 0 ..< seg do
             Array.write i (ld[li] - rd[ri]) dst
             li = li + ls_in
             ri = ri + rs_in
@@ -737,7 +737,7 @@ private def rec sub_broadcast_range :: (Sub<'a>, Copy<'a>) => ref [i64] -> ref [
             while init_d >= 0 do
                 let c = rem % shape[init_d]
                 rem = rem / shape[init_d]
-                Array.write init_d c (ref mut coords)
+                Array.write init_d c coords
                 l_row_off = l_row_off + c * l_st[init_d]
                 r_row_off = r_row_off + c * r_st[init_d]
                 init_d = init_d - 1
@@ -756,12 +756,12 @@ private def rec sub_broadcast_range :: (Sub<'a>, Copy<'a>) => ref [i64] -> ref [
                     while carrying && d >= 0 do
                         let next_c = coords[d] + 1
                         if next_c < shape[d] then
-                            Array.write d next_c (ref mut coords)
+                            Array.write d next_c coords
                             l_row_off = l_row_off + l_st[d]
                             r_row_off = r_row_off + r_st[d]
                             carrying = false
                         else
-                            Array.write d 0 (ref mut coords)
+                            Array.write d 0 coords
                             l_row_off = l_row_off - (shape[d] - 1) * l_st[d]
                             r_row_off = r_row_off - (shape[d] - 1) * r_st[d]
                             d = d - 1
@@ -777,7 +777,7 @@ private def rec mul_row_segment :: (Mul<'a>, Copy<'a>) => ref ['a] -> ref ['a] -
     else
         let mut li = l_off
         let mut ri = r_off
-        for i in 0i64 ..< seg do
+        for i in 0 ..< seg do
             Array.write i (ld[li] * rd[ri]) dst
             li = li + ls_in
             ri = ri + rs_in
@@ -823,7 +823,7 @@ private def rec mul_broadcast_range :: (Mul<'a>, Copy<'a>) => ref [i64] -> ref [
             while init_d >= 0 do
                 let c = rem % shape[init_d]
                 rem = rem / shape[init_d]
-                Array.write init_d c (ref mut coords)
+                Array.write init_d c coords
                 l_row_off = l_row_off + c * l_st[init_d]
                 r_row_off = r_row_off + c * r_st[init_d]
                 init_d = init_d - 1
@@ -842,12 +842,12 @@ private def rec mul_broadcast_range :: (Mul<'a>, Copy<'a>) => ref [i64] -> ref [
                     while carrying && d >= 0 do
                         let next_c = coords[d] + 1
                         if next_c < shape[d] then
-                            Array.write d next_c (ref mut coords)
+                            Array.write d next_c coords
                             l_row_off = l_row_off + l_st[d]
                             r_row_off = r_row_off + r_st[d]
                             carrying = false
                         else
-                            Array.write d 0 (ref mut coords)
+                            Array.write d 0 coords
                             l_row_off = l_row_off - (shape[d] - 1) * l_st[d]
                             r_row_off = r_row_off - (shape[d] - 1) * r_st[d]
                             d = d - 1
@@ -863,7 +863,7 @@ private def rec div_row_segment :: (Div<'a>, Copy<'a>) => ref ['a] -> ref ['a] -
     else
         let mut li = l_off
         let mut ri = r_off
-        for i in 0i64 ..< seg do
+        for i in 0 ..< seg do
             Array.write i (ld[li] / rd[ri]) dst
             li = li + ls_in
             ri = ri + rs_in
@@ -909,7 +909,7 @@ private def rec div_broadcast_range :: (Div<'a>, Copy<'a>) => ref [i64] -> ref [
             while init_d >= 0 do
                 let c = rem % shape[init_d]
                 rem = rem / shape[init_d]
-                Array.write init_d c (ref mut coords)
+                Array.write init_d c coords
                 l_row_off = l_row_off + c * l_st[init_d]
                 r_row_off = r_row_off + c * r_st[init_d]
                 init_d = init_d - 1
@@ -928,12 +928,12 @@ private def rec div_broadcast_range :: (Div<'a>, Copy<'a>) => ref [i64] -> ref [
                     while carrying && d >= 0 do
                         let next_c = coords[d] + 1
                         if next_c < shape[d] then
-                            Array.write d next_c (ref mut coords)
+                            Array.write d next_c coords
                             l_row_off = l_row_off + l_st[d]
                             r_row_off = r_row_off + r_st[d]
                             carrying = false
                         else
-                            Array.write d 0 (ref mut coords)
+                            Array.write d 0 coords
                             l_row_off = l_row_off - (shape[d] - 1) * l_st[d]
                             r_row_off = r_row_off - (shape[d] - 1) * r_st[d]
                             d = d - 1
@@ -944,25 +944,25 @@ private def rec div_broadcast_range :: (Div<'a>, Copy<'a>) => ref [i64] -> ref [
 /// match Tensor.add (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def add :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
-    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
-        let total = volume (ref left.shape)
-        if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: [] })
+    if same_shape left.shape right.shape && is_contiguous left && is_contiguous right then
+        let total = volume left.shape
+        if total == 0 then Result.Ok (Tensor { shape: Array.copy left.shape, data: [] })
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
             let mut out = new ['a](total, \_ -> ls[0])
-            add_slice_range ls rs (ref mut out)
-            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+            add_slice_range ls rs out
+            Result.Ok (Tensor { shape: Array.copy left.shape, data: out })
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok out_shape ->
-            let total = volume (ref out_shape)
+            let total = volume out_shape
             if total == 0 then Result.Ok (Tensor { shape: out_shape, data: [] })
             else
-                let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref out_shape) left right
+                let (p_shape, p_ls, p_rs) = collapse_broadcast2 out_shape left right
                 let mut out = new ['a](total, \_ -> left.data[left.offset])
-                add_broadcast_range (ref p_shape) (ref p_ls) (ref p_rs) (ref left.data) left.offset (ref right.data) right.offset 0 (ref mut out)
+                add_broadcast_range p_shape p_ls p_rs left.data left.offset right.data right.offset 0 out
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
 /// Multi-threaded element-wise sum (`left + right`) with broadcasting, zero input copies, and
@@ -974,59 +974,59 @@ def add :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<
 /// match Tensor.add_parallel (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def add_parallel :: (Add<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
-    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
-        let total = volume (ref left.shape)
+    if same_shape left.shape right.shape && is_contiguous left && is_contiguous right then
+        let total = volume left.shape
         if total < 65536 then add left right
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
             let mut out = new ['a](total, \_ -> ls[0])
             let shared = (ls, rs)
-            Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+            Parallel.for_each_chunk_with 65536 shared (\ctx start chunk ->
                 match ctx with
                 | (la, rb) ->
                     let n = chunk.length
-                    add_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) (ref mut out)
-            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+                    add_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) out
+            Result.Ok (Tensor { shape: Array.copy left.shape, data: out })
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok out_shape ->
-            let total = volume (ref out_shape)
+            let total = volume out_shape
             if total < 65536 then add left right
             else
-                let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref out_shape) left right
+                let (p_shape, p_ls, p_rs) = collapse_broadcast2 out_shape left right
                 let mut out = new ['a](total, \_ -> left.data[left.offset])
                 let shared = ((ref p_shape, ref p_ls, ref p_rs), (left, right))
-                Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                Parallel.for_each_chunk_with 65536 shared (\ctx start chunk ->
                     match ctx with
                     | ((psh, pls, prs), (lv, rv)) ->
-                        add_broadcast_range psh pls prs (ref lv.data) lv.offset (ref rv.data) rv.offset start chunk) (ref mut out)
+                        add_broadcast_range psh pls prs lv.data lv.offset rv.data rv.offset start chunk) out
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
 private def rec add_or_trap :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a> = \left right ->
-    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
-        let total = volume (ref left.shape)
-        if total == 0 then Tensor { shape: Array.copy (ref left.shape), data: [] }
+    if same_shape left.shape right.shape && is_contiguous left && is_contiguous right then
+        let total = volume left.shape
+        if total == 0 then Tensor { shape: Array.copy left.shape, data: [] }
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
             let mut out = new ['a](total, \_ -> ls[0])
-            for i in 0i64 ..< total do
-                Array.write i (ls[i] + rs[i]) (ref mut out)
-            Tensor { shape: Array.copy (ref left.shape), data: out }
+            for i in 0 ..< total do
+                Array.write i (ls[i] + rs[i]) out
+            Tensor { shape: Array.copy left.shape, data: out }
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error _ ->
             assert false
             Tensor { shape: [], data: [] }
         | Result.Ok out_shape ->
-            let total = volume (ref out_shape)
+            let total = volume out_shape
             if total == 0 then Tensor { shape: out_shape, data: [] }
             else
-                let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref out_shape) left right
+                let (p_shape, p_ls, p_rs) = collapse_broadcast2 out_shape left right
                 let mut out = new ['a](total, \_ -> left.data[left.offset])
-                add_broadcast_range (ref p_shape) (ref p_ls) (ref p_rs) (ref left.data) left.offset (ref right.data) right.offset 0 (ref mut out)
+                add_broadcast_range p_shape p_ls p_rs left.data left.offset right.data right.offset 0 out
                 Tensor { shape: out_shape, data: out }
 
 /// Element-wise difference (`left - right`) with broadcasting.
@@ -1037,25 +1037,25 @@ private def rec add_or_trap :: (Add<'a>, Copy<'a>) => ref View<'a> -> ref View<'
 /// match Tensor.sub (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def sub :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
-    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
-        let total = volume (ref left.shape)
-        if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: [] })
+    if same_shape left.shape right.shape && is_contiguous left && is_contiguous right then
+        let total = volume left.shape
+        if total == 0 then Result.Ok (Tensor { shape: Array.copy left.shape, data: [] })
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
             let mut out = new ['a](total, \_ -> ls[0])
-            sub_slice_range ls rs (ref mut out)
-            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+            sub_slice_range ls rs out
+            Result.Ok (Tensor { shape: Array.copy left.shape, data: out })
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok out_shape ->
-            let total = volume (ref out_shape)
+            let total = volume out_shape
             if total == 0 then Result.Ok (Tensor { shape: out_shape, data: [] })
             else
-                let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref out_shape) left right
+                let (p_shape, p_ls, p_rs) = collapse_broadcast2 out_shape left right
                 let mut out = new ['a](total, \_ -> left.data[left.offset])
-                sub_broadcast_range (ref p_shape) (ref p_ls) (ref p_rs) (ref left.data) left.offset (ref right.data) right.offset 0 (ref mut out)
+                sub_broadcast_range p_shape p_ls p_rs left.data left.offset right.data right.offset 0 out
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
 /// Multi-threaded element-wise difference (`left - right`) with broadcasting and zero input copies.
@@ -1066,59 +1066,59 @@ def sub :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<
 /// match Tensor.sub_parallel (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def sub_parallel :: (Sub<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
-    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
-        let total = volume (ref left.shape)
+    if same_shape left.shape right.shape && is_contiguous left && is_contiguous right then
+        let total = volume left.shape
         if total < 65536 then sub left right
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
             let mut out = new ['a](total, \_ -> ls[0])
             let shared = (ls, rs)
-            Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+            Parallel.for_each_chunk_with 65536 shared (\ctx start chunk ->
                 match ctx with
                 | (la, rb) ->
                     let n = chunk.length
-                    sub_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) (ref mut out)
-            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+                    sub_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) out
+            Result.Ok (Tensor { shape: Array.copy left.shape, data: out })
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok out_shape ->
-            let total = volume (ref out_shape)
+            let total = volume out_shape
             if total < 65536 then sub left right
             else
-                let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref out_shape) left right
+                let (p_shape, p_ls, p_rs) = collapse_broadcast2 out_shape left right
                 let mut out = new ['a](total, \_ -> left.data[left.offset])
                 let shared = ((ref p_shape, ref p_ls, ref p_rs), (left, right))
-                Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                Parallel.for_each_chunk_with 65536 shared (\ctx start chunk ->
                     match ctx with
                     | ((psh, pls, prs), (lv, rv)) ->
-                        sub_broadcast_range psh pls prs (ref lv.data) lv.offset (ref rv.data) rv.offset start chunk) (ref mut out)
+                        sub_broadcast_range psh pls prs lv.data lv.offset rv.data rv.offset start chunk) out
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
 private def rec sub_or_trap :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a> = \left right ->
-    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
-        let total = volume (ref left.shape)
-        if total == 0 then Tensor { shape: Array.copy (ref left.shape), data: [] }
+    if same_shape left.shape right.shape && is_contiguous left && is_contiguous right then
+        let total = volume left.shape
+        if total == 0 then Tensor { shape: Array.copy left.shape, data: [] }
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
             let mut out = new ['a](total, \_ -> ls[0])
-            for i in 0i64 ..< total do
-                Array.write i (ls[i] - rs[i]) (ref mut out)
-            Tensor { shape: Array.copy (ref left.shape), data: out }
+            for i in 0 ..< total do
+                Array.write i (ls[i] - rs[i]) out
+            Tensor { shape: Array.copy left.shape, data: out }
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error _ ->
             assert false
             Tensor { shape: [], data: [] }
         | Result.Ok out_shape ->
-            let total = volume (ref out_shape)
+            let total = volume out_shape
             if total == 0 then Tensor { shape: out_shape, data: [] }
             else
-                let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref out_shape) left right
+                let (p_shape, p_ls, p_rs) = collapse_broadcast2 out_shape left right
                 let mut out = new ['a](total, \_ -> left.data[left.offset])
-                sub_broadcast_range (ref p_shape) (ref p_ls) (ref p_rs) (ref left.data) left.offset (ref right.data) right.offset 0 (ref mut out)
+                sub_broadcast_range p_shape p_ls p_rs left.data left.offset right.data right.offset 0 out
                 Tensor { shape: out_shape, data: out }
 
 /// Element-wise product (`left * right`) with broadcasting.
@@ -1129,25 +1129,25 @@ private def rec sub_or_trap :: (Sub<'a>, Copy<'a>) => ref View<'a> -> ref View<'
 /// match Tensor.mul (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def mul :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
-    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
-        let total = volume (ref left.shape)
-        if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: [] })
+    if same_shape left.shape right.shape && is_contiguous left && is_contiguous right then
+        let total = volume left.shape
+        if total == 0 then Result.Ok (Tensor { shape: Array.copy left.shape, data: [] })
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
             let mut out = new ['a](total, \_ -> ls[0])
-            mul_slice_range ls rs (ref mut out)
-            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+            mul_slice_range ls rs out
+            Result.Ok (Tensor { shape: Array.copy left.shape, data: out })
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok out_shape ->
-            let total = volume (ref out_shape)
+            let total = volume out_shape
             if total == 0 then Result.Ok (Tensor { shape: out_shape, data: [] })
             else
-                let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref out_shape) left right
+                let (p_shape, p_ls, p_rs) = collapse_broadcast2 out_shape left right
                 let mut out = new ['a](total, \_ -> left.data[left.offset])
-                mul_broadcast_range (ref p_shape) (ref p_ls) (ref p_rs) (ref left.data) left.offset (ref right.data) right.offset 0 (ref mut out)
+                mul_broadcast_range p_shape p_ls p_rs left.data left.offset right.data right.offset 0 out
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
 /// Multi-threaded element-wise product (`left * right`) with broadcasting and zero input copies.
@@ -1158,59 +1158,59 @@ def mul :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<
 /// match Tensor.mul_parallel (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def mul_parallel :: (Mul<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
-    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
-        let total = volume (ref left.shape)
+    if same_shape left.shape right.shape && is_contiguous left && is_contiguous right then
+        let total = volume left.shape
         if total < 65536 then mul left right
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
             let mut out = new ['a](total, \_ -> ls[0])
             let shared = (ls, rs)
-            Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+            Parallel.for_each_chunk_with 65536 shared (\ctx start chunk ->
                 match ctx with
                 | (la, rb) ->
                     let n = chunk.length
-                    mul_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) (ref mut out)
-            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+                    mul_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) out
+            Result.Ok (Tensor { shape: Array.copy left.shape, data: out })
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok out_shape ->
-            let total = volume (ref out_shape)
+            let total = volume out_shape
             if total < 65536 then mul left right
             else
-                let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref out_shape) left right
+                let (p_shape, p_ls, p_rs) = collapse_broadcast2 out_shape left right
                 let mut out = new ['a](total, \_ -> left.data[left.offset])
                 let shared = ((ref p_shape, ref p_ls, ref p_rs), (left, right))
-                Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                Parallel.for_each_chunk_with 65536 shared (\ctx start chunk ->
                     match ctx with
                     | ((psh, pls, prs), (lv, rv)) ->
-                        mul_broadcast_range psh pls prs (ref lv.data) lv.offset (ref rv.data) rv.offset start chunk) (ref mut out)
+                        mul_broadcast_range psh pls prs lv.data lv.offset rv.data rv.offset start chunk) out
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
 private def rec mul_or_trap :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a> = \left right ->
-    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
-        let total = volume (ref left.shape)
-        if total == 0 then Tensor { shape: Array.copy (ref left.shape), data: [] }
+    if same_shape left.shape right.shape && is_contiguous left && is_contiguous right then
+        let total = volume left.shape
+        if total == 0 then Tensor { shape: Array.copy left.shape, data: [] }
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
             let mut out = new ['a](total, \_ -> ls[0])
-            for i in 0i64 ..< total do
-                Array.write i (ls[i] * rs[i]) (ref mut out)
-            Tensor { shape: Array.copy (ref left.shape), data: out }
+            for i in 0 ..< total do
+                Array.write i (ls[i] * rs[i]) out
+            Tensor { shape: Array.copy left.shape, data: out }
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error _ ->
             assert false
             Tensor { shape: [], data: [] }
         | Result.Ok out_shape ->
-            let total = volume (ref out_shape)
+            let total = volume out_shape
             if total == 0 then Tensor { shape: out_shape, data: [] }
             else
-                let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref out_shape) left right
+                let (p_shape, p_ls, p_rs) = collapse_broadcast2 out_shape left right
                 let mut out = new ['a](total, \_ -> left.data[left.offset])
-                mul_broadcast_range (ref p_shape) (ref p_ls) (ref p_rs) (ref left.data) left.offset (ref right.data) right.offset 0 (ref mut out)
+                mul_broadcast_range p_shape p_ls p_rs left.data left.offset right.data right.offset 0 out
                 Tensor { shape: out_shape, data: out }
 
 /// Element-wise quotient (`left / right`) with broadcasting.
@@ -1221,25 +1221,25 @@ private def rec mul_or_trap :: (Mul<'a>, Copy<'a>) => ref View<'a> -> ref View<'
 /// match Tensor.div (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def div :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
-    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
-        let total = volume (ref left.shape)
-        if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: [] })
+    if same_shape left.shape right.shape && is_contiguous left && is_contiguous right then
+        let total = volume left.shape
+        if total == 0 then Result.Ok (Tensor { shape: Array.copy left.shape, data: [] })
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
             let mut out = new ['a](total, \_ -> ls[0])
-            div_slice_range ls rs (ref mut out)
-            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+            div_slice_range ls rs out
+            Result.Ok (Tensor { shape: Array.copy left.shape, data: out })
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok out_shape ->
-            let total = volume (ref out_shape)
+            let total = volume out_shape
             if total == 0 then Result.Ok (Tensor { shape: out_shape, data: [] })
             else
-                let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref out_shape) left right
+                let (p_shape, p_ls, p_rs) = collapse_broadcast2 out_shape left right
                 let mut out = new ['a](total, \_ -> left.data[left.offset])
-                div_broadcast_range (ref p_shape) (ref p_ls) (ref p_rs) (ref left.data) left.offset (ref right.data) right.offset 0 (ref mut out)
+                div_broadcast_range p_shape p_ls p_rs left.data left.offset right.data right.offset 0 out
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
 /// Multi-threaded element-wise quotient (`left / right`) with broadcasting and zero input copies.
@@ -1250,59 +1250,59 @@ def div :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<
 /// match Tensor.div_parallel (Tensor.view a) (Tensor.view b) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def div_parallel :: (Div<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right ->
-    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
-        let total = volume (ref left.shape)
+    if same_shape left.shape right.shape && is_contiguous left && is_contiguous right then
+        let total = volume left.shape
         if total < 65536 then div left right
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
             let mut out = new ['a](total, \_ -> ls[0])
             let shared = (ls, rs)
-            Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+            Parallel.for_each_chunk_with 65536 shared (\ctx start chunk ->
                 match ctx with
                 | (la, rb) ->
                     let n = chunk.length
-                    div_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) (ref mut out)
-            Result.Ok (Tensor { shape: Array.copy (ref left.shape), data: out })
+                    div_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) out
+            Result.Ok (Tensor { shape: Array.copy left.shape, data: out })
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok out_shape ->
-            let total = volume (ref out_shape)
+            let total = volume out_shape
             if total < 65536 then div left right
             else
-                let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref out_shape) left right
+                let (p_shape, p_ls, p_rs) = collapse_broadcast2 out_shape left right
                 let mut out = new ['a](total, \_ -> left.data[left.offset])
                 let shared = ((ref p_shape, ref p_ls, ref p_rs), (left, right))
-                Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                Parallel.for_each_chunk_with 65536 shared (\ctx start chunk ->
                     match ctx with
                     | ((psh, pls, prs), (lv, rv)) ->
-                        div_broadcast_range psh pls prs (ref lv.data) lv.offset (ref rv.data) rv.offset start chunk) (ref mut out)
+                        div_broadcast_range psh pls prs lv.data lv.offset rv.data rv.offset start chunk) out
                 Result.Ok (Tensor { shape: out_shape, data: out })
 
 private def rec div_or_trap :: (Div<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a> = \left right ->
-    if same_shape (ref left.shape) (ref right.shape) && is_contiguous left && is_contiguous right then
-        let total = volume (ref left.shape)
-        if total == 0 then Tensor { shape: Array.copy (ref left.shape), data: [] }
+    if same_shape left.shape right.shape && is_contiguous left && is_contiguous right then
+        let total = volume left.shape
+        if total == 0 then Tensor { shape: Array.copy left.shape, data: [] }
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
             let mut out = new ['a](total, \_ -> ls[0])
-            for i in 0i64 ..< total do
-                Array.write i (ls[i] / rs[i]) (ref mut out)
-            Tensor { shape: Array.copy (ref left.shape), data: out }
+            for i in 0 ..< total do
+                Array.write i (ls[i] / rs[i]) out
+            Tensor { shape: Array.copy left.shape, data: out }
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error _ ->
             assert false
             Tensor { shape: [], data: [] }
         | Result.Ok out_shape ->
-            let total = volume (ref out_shape)
+            let total = volume out_shape
             if total == 0 then Tensor { shape: out_shape, data: [] }
             else
-                let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref out_shape) left right
+                let (p_shape, p_ls, p_rs) = collapse_broadcast2 out_shape left right
                 let mut out = new ['a](total, \_ -> left.data[left.offset])
-                div_broadcast_range (ref p_shape) (ref p_ls) (ref p_rs) (ref left.data) left.offset (ref right.data) right.offset 0 (ref mut out)
+                div_broadcast_range p_shape p_ls p_rs left.data left.offset right.data right.offset 0 out
                 Tensor { shape: out_shape, data: out }
 
 /// Element-wise truncating remainder (`left % right`) with broadcasting.
@@ -1348,7 +1348,7 @@ def fmod :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result
 def ieee_remainder :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \left right -> map2 Math.ieee_remainder left right
 
 private def max_elem :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> 'a = \x y ->
-    let zero: 'a = 0i64 as 'a
+    let zero: 'a = 0 as 'a
     if x != x then x
     elif y != y then y
     elif x > y then x
@@ -1357,9 +1357,9 @@ private def max_elem :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => own 'a -> o
     else x
 
 private def min_elem :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> 'a = \x y ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
-    let two: 'a = 2i64 as 'a
+    let zero: 'a = 0 as 'a
+    let one: 'a = 1 as 'a
+    let two: 'a = 2 as 'a
     if x != x then x
     elif y != y then y
     elif x < y then x
@@ -1452,37 +1452,37 @@ def logaddexp2 :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> 
 
 @cpu ["avx2", "avx512"]
 private def fma_slice_range :: (Float<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \sa sb sc dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (Math.fma sa[i] sb[i] sc[i]) dst
 
 @cpu ["avx2", "avx512"]
 private def fma_slice_scalar_slice_range :: (Float<'a>, Copy<'a>) => ref ['a] -> own 'a -> ref ['a] -> ref mut ['a..] -> unit = \sa bv sc dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (Math.fma sa[i] bv sc[i]) dst
 
 @cpu ["avx2", "avx512"]
 private def fma_scalar_slice_slice_range :: (Float<'a>, Copy<'a>) => own 'a -> ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \av sb sc dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (Math.fma av sb[i] sc[i]) dst
 
 @cpu ["avx2", "avx512"]
 private def fma_slice_slice_scalar_range :: (Float<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> own 'a -> ref mut ['a..] -> unit = \sa sb cv dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (Math.fma sa[i] sb[i] cv) dst
 
 @cpu ["avx2", "avx512"]
 private def fma_slice_scalar_scalar_range :: (Float<'a>, Copy<'a>) => ref ['a] -> own 'a -> own 'a -> ref mut ['a..] -> unit = \sa bv cv dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (Math.fma sa[i] bv cv) dst
 
 @cpu ["avx2", "avx512"]
 private def fma_scalar_slice_scalar_range :: (Float<'a>, Copy<'a>) => own 'a -> ref ['a] -> own 'a -> ref mut ['a..] -> unit = \av sb cv dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (Math.fma av sb[i] cv) dst
 
 @cpu ["avx2", "avx512"]
 private def fma_scalar_scalar_slice_range :: (Float<'a>, Copy<'a>) => own 'a -> own 'a -> ref ['a] -> ref mut ['a..] -> unit = \av bv sc dst ->
-    for i in 0i64 ..< dst.length do
+    for i in 0 ..< dst.length do
         Array.write i (Math.fma av bv sc[i]) dst
 
 private def collapse_broadcast3 :: ref [i64] -> ref View<'a> -> ref View<'a> -> ref View<'a> -> ([i64] * [i64] * [i64] * [i64]) = \out_shape a b c ->
@@ -1496,7 +1496,7 @@ private def collapse_broadcast3 :: ref [i64] -> ref View<'a> -> ref View<'a> -> 
     let mut sb = new [i64](cap, \_ -> 0)
     let mut sc = new [i64](cap, \_ -> 0)
     let mut len = 0
-    for d in 0i64 ..< rank do
+    for d in 0 ..< rank do
         let dim = out_shape[d]
         if dim != 1 then
             let aa = d - a_pad
@@ -1506,19 +1506,19 @@ private def collapse_broadcast3 :: ref [i64] -> ref View<'a> -> ref View<'a> -> 
             let b_st = if ba < 0 || b.shape[ba] == 1 then 0 else b.strides[ba]
             let c_st = if ca < 0 || c.shape[ca] == 1 then 0 else c.strides[ca]
             if len > 0 && sa[len - 1] == a_st * dim && sb[len - 1] == b_st * dim && sc[len - 1] == c_st * dim then
-                Array.write (len - 1) (dims[len - 1] * dim) (ref mut dims)
-                Array.write (len - 1) a_st (ref mut sa)
-                Array.write (len - 1) b_st (ref mut sb)
-                Array.write (len - 1) c_st (ref mut sc)
+                Array.write (len - 1) (dims[len - 1] * dim) dims
+                Array.write (len - 1) a_st sa
+                Array.write (len - 1) b_st sb
+                Array.write (len - 1) c_st sc
             else
-                Array.write len dim (ref mut dims)
-                Array.write len a_st (ref mut sa)
-                Array.write len b_st (ref mut sb)
-                Array.write len c_st (ref mut sc)
+                Array.write len dim dims
+                Array.write len a_st sa
+                Array.write len b_st sb
+                Array.write len c_st sc
                 len = len + 1
     if len == 0 then ([1], [0], [0], [0])
     elif len == cap then (dims, sa, sb, sc)
-    else (Array.sub 0 len (ref dims), Array.sub 0 len (ref sa), Array.sub 0 len (ref sb), Array.sub 0 len (ref sc))
+    else (Array.sub 0 len dims, Array.sub 0 len sa, Array.sub 0 len sb, Array.sub 0 len sc)
 
 private def fma_row_segment :: (Float<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit = \ad bd cd a_off b_off c_off as_in bs_in cs_in dst ->
     let seg = dst.length
@@ -1540,7 +1540,7 @@ private def fma_row_segment :: (Float<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> 
         let mut ai = a_off
         let mut bi = b_off
         let mut ci = c_off
-        for i in 0i64 ..< seg do
+        for i in 0 ..< seg do
             Array.write i (Math.fma ad[ai] bd[bi] cd[ci]) dst
             ai = ai + as_in
             bi = bi + bs_in
@@ -1592,7 +1592,7 @@ private def fma_broadcast_range :: (Float<'a>, Copy<'a>) => ref [i64] -> ref [i6
             while init_d >= 0 do
                 let c = rem % shape[init_d]
                 rem = rem / shape[init_d]
-                Array.write init_d c (ref mut coords)
+                Array.write init_d c coords
                 a_row_off = a_row_off + c * a_st[init_d]
                 b_row_off = b_row_off + c * b_st[init_d]
                 c_row_off = c_row_off + c * c_st[init_d]
@@ -1612,13 +1612,13 @@ private def fma_broadcast_range :: (Float<'a>, Copy<'a>) => ref [i64] -> ref [i6
                     while carrying && d >= 0 do
                         let next_c = coords[d] + 1
                         if next_c < shape[d] then
-                            Array.write d next_c (ref mut coords)
+                            Array.write d next_c coords
                             a_row_off = a_row_off + a_st[d]
                             b_row_off = b_row_off + b_st[d]
                             c_row_off = c_row_off + c_st[d]
                             carrying = false
                         else
-                            Array.write d 0 (ref mut coords)
+                            Array.write d 0 coords
                             a_row_off = a_row_off - (shape[d] - 1) * a_st[d]
                             b_row_off = b_row_off - (shape[d] - 1) * b_st[d]
                             c_row_off = c_row_off - (shape[d] - 1) * c_st[d]
@@ -1633,29 +1633,29 @@ private def fma_broadcast_range :: (Float<'a>, Copy<'a>) => ref [i64] -> ref [i6
 /// match Tensor.fma (Tensor.view a) (Tensor.view b) (Tensor.view c) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def fma :: (Float<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \a b c ->
-    if same_shape (ref a.shape) (ref b.shape) && same_shape (ref a.shape) (ref c.shape) && is_contiguous a && is_contiguous b && is_contiguous c then
-        let total = volume (ref a.shape)
-        if total == 0 then Result.Ok (Tensor { shape: Array.copy (ref a.shape), data: [] })
+    if same_shape a.shape b.shape && same_shape a.shape c.shape && is_contiguous a && is_contiguous b && is_contiguous c then
+        let total = volume a.shape
+        if total == 0 then Result.Ok (Tensor { shape: Array.copy a.shape, data: [] })
         else
             let sa = ref a.data[a.offset ..< a.offset + total]
             let sb = ref b.data[b.offset ..< b.offset + total]
             let sc = ref c.data[c.offset ..< c.offset + total]
             let mut out = new ['a](total, \_ -> sa[0])
-            fma_slice_range sa sb sc (ref mut out)
-            Result.Ok (Tensor { shape: Array.copy (ref a.shape), data: out })
+            fma_slice_range sa sb sc out
+            Result.Ok (Tensor { shape: Array.copy a.shape, data: out })
     else
-        match broadcast_shape (ref a.shape) (ref b.shape) with
+        match broadcast_shape a.shape b.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok ab ->
-            match broadcast_shape (ref ab) (ref c.shape) with
+            match broadcast_shape ab c.shape with
             | Result.Error err -> Result.Error err
             | Result.Ok out_shape ->
-                let total = volume (ref out_shape)
+                let total = volume out_shape
                 if total == 0 then Result.Ok (Tensor { shape: out_shape, data: [] })
                 else
-                    let (p_shape, p_sa, p_sb, p_sc) = collapse_broadcast3 (ref out_shape) a b c
+                    let (p_shape, p_sa, p_sb, p_sc) = collapse_broadcast3 out_shape a b c
                     let mut out = new ['a](total, \_ -> a.data[a.offset])
-                    fma_broadcast_range (ref p_shape) (ref p_sa) (ref p_sb) (ref p_sc) (ref a.data) a.offset (ref b.data) b.offset (ref c.data) c.offset 0 (ref mut out)
+                    fma_broadcast_range p_shape p_sa p_sb p_sc a.data a.offset b.data b.offset c.data c.offset 0 out
                     Result.Ok (Tensor { shape: out_shape, data: out })
 
 /// Multi-threaded element-wise fused multiply-add `Math.fma a b c` with zero input copies.
@@ -1667,8 +1667,8 @@ def fma :: (Float<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> ref View<'a>
 /// match Tensor.fma_parallel (Tensor.view a) (Tensor.view b) (Tensor.view c) with | Result.Ok t -> Tensor.to_array t | Result.Error _ -> []
 /// ```
 def fma_parallel :: (Float<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<'a> -> ref View<'a> -> Result<Tensor<'a>, Error> = \a b c ->
-    if same_shape (ref a.shape) (ref b.shape) && same_shape (ref a.shape) (ref c.shape) && is_contiguous a && is_contiguous b && is_contiguous c then
-        let total = volume (ref a.shape)
+    if same_shape a.shape b.shape && same_shape a.shape c.shape && is_contiguous a && is_contiguous b && is_contiguous c then
+        let total = volume a.shape
         if total < 65536 then fma a b c
         else
             let sa = ref a.data[a.offset ..< a.offset + total]
@@ -1676,29 +1676,29 @@ def fma_parallel :: (Float<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> ref View<
             let sc = ref c.data[c.offset ..< c.offset + total]
             let mut out = new ['a](total, \_ -> sa[0])
             let shared = (sa, sb, sc)
-            Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+            Parallel.for_each_chunk_with 65536 shared (\ctx start chunk ->
                 match ctx with
                 | (xa, xb, xc) ->
                     let n = chunk.length
-                    fma_slice_range (ref xa[start ..< start + n]) (ref xb[start ..< start + n]) (ref xc[start ..< start + n]) chunk) (ref mut out)
-            Result.Ok (Tensor { shape: Array.copy (ref a.shape), data: out })
+                    fma_slice_range (ref xa[start ..< start + n]) (ref xb[start ..< start + n]) (ref xc[start ..< start + n]) chunk) out
+            Result.Ok (Tensor { shape: Array.copy a.shape, data: out })
     else
-        match broadcast_shape (ref a.shape) (ref b.shape) with
+        match broadcast_shape a.shape b.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok ab ->
-            match broadcast_shape (ref ab) (ref c.shape) with
+            match broadcast_shape ab c.shape with
             | Result.Error err -> Result.Error err
             | Result.Ok out_shape ->
-                let total = volume (ref out_shape)
+                let total = volume out_shape
                 if total < 65536 then fma a b c
                 else
-                    let (p_shape, p_sa, p_sb, p_sc) = collapse_broadcast3 (ref out_shape) a b c
+                    let (p_shape, p_sa, p_sb, p_sc) = collapse_broadcast3 out_shape a b c
                     let mut out = new ['a](total, \_ -> a.data[a.offset])
                     let shared = ((ref p_shape, ref p_sa, ref p_sb, ref p_sc), (a, b, c))
-                    Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                    Parallel.for_each_chunk_with 65536 shared (\ctx start chunk ->
                         match ctx with
                         | ((psh, psa, psb, psc), (va, vb, vc)) ->
-                            fma_broadcast_range psh psa psb psc (ref va.data) va.offset (ref vb.data) vb.offset (ref vc.data) vc.offset start chunk) (ref mut out)
+                            fma_broadcast_range psh psa psb psc va.data va.offset vb.data vb.offset vc.data vc.offset start chunk) out
                     Result.Ok (Tensor { shape: out_shape, data: out })
 
 // Bitwise & Logical ufuncs
@@ -1896,18 +1896,18 @@ private def rec map2_into_pair_axis { a b r } :: (Copy<'a>, Copy<'b>) => (('a * 
     let r_stride = if ra < 0 then 0 elif right.shape[ra] == 1 then 0 else right.strides[ra]
     let d_stride = target.strides[axis]
     if axis == rank - 1 then
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             let v = f (left.data[l_off + step * l_stride], right.data[r_off + step * r_stride])
             Array.write (d_off + step * d_stride) v target.data
     else
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             map2_into_pair_axis f left right target (axis + 1) (l_off + step * l_stride) (r_off + step * r_stride) (d_off + step * d_stride)
 
 private def map2_into_pair { a b r } :: (Copy<'a>, Copy<'b>) => own (('a * 'b) -> 'c) -> ref View<'a> { a } -> ref View<'b> { b } -> ref mut Mut<'c> { r } -> Result<unit, Error> = \f left right target ->
-    let eq_lr = same_shape (ref left.shape) (ref right.shape)
-    let eq_lt = same_shape (ref left.shape) (ref target.shape)
+    let eq_lr = same_shape left.shape right.shape
+    let eq_lt = same_shape left.shape target.shape
     if eq_lr && eq_lt then
-        let total = volume (ref target.shape)
+        let total = volume target.shape
         if total > 0 then
             if is_contiguous left && is_contiguous right && is_contiguous_mut target then
                 let l_off = left.offset
@@ -1916,7 +1916,7 @@ private def map2_into_pair { a b r } :: (Copy<'a>, Copy<'b>) => own (('a * 'b) -
                 let l_slice = ref left.data[l_off ..< l_off + total]
                 let r_slice = ref right.data[r_off ..< r_off + total]
                 let d_slice = ref mut target.data[d_off ..< d_off + total]
-                for i in 0i64 ..< total do
+                for i in 0 ..< total do
                     Array.write i (f (l_slice[i], r_slice[i])) d_slice
             elif target.shape.length == 0 then
                 let d_off = target.offset
@@ -1925,12 +1925,12 @@ private def map2_into_pair { a b r } :: (Copy<'a>, Copy<'b>) => own (('a * 'b) -
                 let d_off = target.offset
                 map2_into_pair_axis f left right target 0 left.offset right.offset d_off
         Result.Ok ()
-    elif not (broadcast_matches_target (ref left.shape) (ref right.shape) (ref target.shape)) then
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+    elif not (broadcast_matches_target left.shape right.shape target.shape) then
+        match broadcast_shape left.shape right.shape with
         | Result.Error err -> Result.Error err
-        | Result.Ok common -> Result.Error (Error.ShapeMismatch (common, Array.copy (ref target.shape)))
+        | Result.Ok common -> Result.Error (Error.ShapeMismatch (common, Array.copy target.shape))
     else
-        let total = volume (ref target.shape)
+        let total = volume target.shape
         if total > 0 then
             if target.shape.length == 0 then
                 let d_off = target.offset
@@ -1951,17 +1951,17 @@ private def rec map3_into_triple_axis { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'
     let c_stride = if ca < 0 then 0 elif vc.shape[ca] == 1 then 0 else vc.strides[ca]
     let d_stride = target.strides[axis]
     if axis == rank - 1 then
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             let v = f (va.data[a_off + step * a_stride], vb.data[b_off + step * b_stride], vc.data[c_off + step * c_stride])
             Array.write (d_off + step * d_stride) v target.data
     else
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             map3_into_triple_axis f va vb vc target (axis + 1) (a_off + step * a_stride) (b_off + step * b_stride) (c_off + step * c_stride) (d_off + step * d_stride)
 
 private def map3_into_triple { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => own (('a * 'b * 'c) -> 'd) -> ref View<'a> { a } -> ref View<'b> { b } -> ref View<'c> { c } -> ref mut Mut<'d> { r } -> Result<unit, Error> = \f va vb vc target ->
-    let all_eq = same_shape (ref va.shape) (ref target.shape) && same_shape (ref vb.shape) (ref target.shape) && same_shape (ref vc.shape) (ref target.shape)
+    let all_eq = same_shape va.shape target.shape && same_shape vb.shape target.shape && same_shape vc.shape target.shape
     if all_eq then
-        let total = volume (ref target.shape)
+        let total = volume target.shape
         if total > 0 then
             if is_contiguous va && is_contiguous vb && is_contiguous vc && is_contiguous_mut target then
                 let ao = va.offset
@@ -1972,7 +1972,7 @@ private def map3_into_triple { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => ow
                 let sb = ref vb.data[bo ..< bo + total]
                 let sc = ref vc.data[co ..< co + total]
                 let sd = ref mut target.data[doff ..< doff + total]
-                for i in 0i64 ..< total do
+                for i in 0 ..< total do
                     Array.write i (f (sa[i], sb[i], sc[i])) sd
             elif target.shape.length == 0 then
                 let doff = target.offset
@@ -1981,15 +1981,15 @@ private def map3_into_triple { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => ow
                 let doff = target.offset
                 map3_into_triple_axis f va vb vc target 0 va.offset vb.offset vc.offset doff
         Result.Ok ()
-    elif not (broadcast3_matches_target (ref va.shape) (ref vb.shape) (ref vc.shape) (ref target.shape)) then
-        match broadcast_shape (ref va.shape) (ref vb.shape) with
+    elif not (broadcast3_matches_target va.shape vb.shape vc.shape target.shape) then
+        match broadcast_shape va.shape vb.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok ab ->
-            match broadcast_shape (ref ab) (ref vc.shape) with
+            match broadcast_shape ab vc.shape with
             | Result.Error err -> Result.Error err
-            | Result.Ok common -> Result.Error (Error.ShapeMismatch (common, Array.copy (ref target.shape)))
+            | Result.Ok common -> Result.Error (Error.ShapeMismatch (common, Array.copy target.shape))
     else
-        let total = volume (ref target.shape)
+        let total = volume target.shape
         if total > 0 then
             if target.shape.length == 0 then
                 let doff = target.offset
@@ -2006,13 +2006,13 @@ private def map3_into_triple { a b c r } :: (Copy<'a>, Copy<'b>, Copy<'c>) => ow
 /// let a = Tensor.of_array [2] [1, 2]
 /// let b = Tensor.of_array [2] [10, 20]
 /// let mut buf = [0, 0]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// let _ = Tensor.add_into (Tensor.view a) (Tensor.view b) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// let _ = Tensor.add_into (Tensor.view a) (Tensor.view b) dst
 /// $"{buf}"
 /// ```
 def add_into { a b r } :: (Add<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \left right target ->
-    if same_shape (ref left.shape) (ref right.shape) && same_shape (ref left.shape) (ref target.shape) && is_contiguous left && is_contiguous right && is_contiguous_mut target then
-        let total = volume (ref target.shape)
+    if same_shape left.shape right.shape && same_shape left.shape target.shape && is_contiguous left && is_contiguous right && is_contiguous_mut target then
+        let total = volume target.shape
         if total > 0 then
             let ls = ref left.data[left.offset ..< left.offset + total]
             let rs = ref right.data[right.offset ..< right.offset + total]
@@ -2029,13 +2029,13 @@ def add_into { a b r } :: (Add<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<
 /// let a = Tensor.of_array [2] [1, 2]
 /// let b = Tensor.of_array [2] [10, 20]
 /// let mut buf = [0, 0]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// let _ = Tensor.add_into_parallel (Tensor.view a) (Tensor.view b) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// let _ = Tensor.add_into_parallel (Tensor.view a) (Tensor.view b) dst
 /// $"{buf}"
 /// ```
 def add_into_parallel { a b r } :: (Add<'a>, Copy<'a>, Send<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \left right target ->
-    if same_shape (ref left.shape) (ref right.shape) && same_shape (ref left.shape) (ref target.shape) && is_contiguous left && is_contiguous right && is_contiguous_mut target then
-        let total = volume (ref target.shape)
+    if same_shape left.shape right.shape && same_shape left.shape target.shape && is_contiguous left && is_contiguous right && is_contiguous_mut target then
+        let total = volume target.shape
         if total < 65536 then add_into left right target
         else
             let ls = ref left.data[left.offset ..< left.offset + total]
@@ -2043,30 +2043,30 @@ def add_into_parallel { a b r } :: (Add<'a>, Copy<'a>, Send<'a>) => ref View<'a>
             let d_off = target.offset
             let ds = ref mut target.data[d_off ..< d_off + total]
             let shared = (ls, rs)
-            Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+            Parallel.for_each_chunk_with 65536 shared (\ctx start chunk ->
                 match ctx with
                 | (la, rb) ->
                     let n = chunk.length
                     add_slice_range (ref la[start ..< start + n]) (ref rb[start ..< start + n]) chunk) ds
             Result.Ok ()
     else
-        match broadcast_shape (ref left.shape) (ref right.shape) with
+        match broadcast_shape left.shape right.shape with
         | Result.Error err -> Result.Error err
         | Result.Ok common ->
-            if !(same_shape (ref common) (ref target.shape)) then
-                Result.Error (Error.ShapeMismatch (common, Array.copy (ref target.shape)))
+            if !(same_shape common target.shape) then
+                Result.Error (Error.ShapeMismatch (common, Array.copy target.shape))
             else
-                let total = volume (ref target.shape)
+                let total = volume target.shape
                 if total < 65536 || !(is_contiguous_mut target) then add_into left right target
                 else
-                    let (p_shape, p_ls, p_rs) = collapse_broadcast2 (ref common) left right
+                    let (p_shape, p_ls, p_rs) = collapse_broadcast2 common left right
                     let d_off = target.offset
                     let ds = ref mut target.data[d_off ..< d_off + total]
                     let shared = ((ref p_shape, ref p_ls, ref p_rs), (left, right))
-                    Parallel.for_each_chunk_with 65536 (ref shared) (\ctx start chunk ->
+                    Parallel.for_each_chunk_with 65536 shared (\ctx start chunk ->
                         match ctx with
                         | ((psh, pls, prs), (lv, rv)) ->
-                            add_broadcast_range psh pls prs (ref lv.data) lv.offset (ref rv.data) rv.offset start chunk) ds
+                            add_broadcast_range psh pls prs lv.data lv.offset rv.data rv.offset start chunk) ds
                     Result.Ok ()
 
 /// Writes `left - right` into `target` with zero heap allocations.
@@ -2075,8 +2075,8 @@ def add_into_parallel { a b r } :: (Add<'a>, Copy<'a>, Send<'a>) => ref View<'a>
 /// let a = Tensor.of_array [2] [10, 20]
 /// let b = Tensor.of_array [2] [1, 2]
 /// let mut buf = [0, 0]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// let _ = Tensor.sub_into (Tensor.view a) (Tensor.view b) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// let _ = Tensor.sub_into (Tensor.view a) (Tensor.view b) dst
 /// $"{buf}"
 /// ```
 def sub_into { a b r } :: (Sub<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \left right target -> map2_into_pair (\p -> match p with | (x, y) -> x - y) left right target
@@ -2087,8 +2087,8 @@ def sub_into { a b r } :: (Sub<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<
 /// let a = Tensor.of_array [2] [1, 2]
 /// let b = Tensor.of_array [2] [10, 20]
 /// let mut buf = [0, 0]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// let _ = Tensor.mul_into (Tensor.view a) (Tensor.view b) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// let _ = Tensor.mul_into (Tensor.view a) (Tensor.view b) dst
 /// $"{buf}"
 /// ```
 def mul_into { a b r } :: (Mul<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \left right target -> map2_into_pair (\p -> match p with | (x, y) -> x * y) left right target
@@ -2099,8 +2099,8 @@ def mul_into { a b r } :: (Mul<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<
 /// let a = Tensor.of_array [2] [10, 20]
 /// let b = Tensor.of_array [2] [2, 5]
 /// let mut buf = [0, 0]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// let _ = Tensor.div_into (Tensor.view a) (Tensor.view b) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// let _ = Tensor.div_into (Tensor.view a) (Tensor.view b) dst
 /// $"{buf}"
 /// ```
 def div_into { a b r } :: (Div<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \left right target -> map2_into_pair (\p -> match p with | (x, y) -> x / y) left right target
@@ -2111,11 +2111,11 @@ private def rec scale_into_axis { s r } :: (Mul<'a>, Copy<'a>) => own 'a -> ref 
     let s_stride = src.strides[axis]
     let d_stride = target.strides[axis]
     if axis == rank - 1 then
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             let val = factor * src.data[src_off + step * s_stride]
             Array.write (dst_off + step * d_stride) val target.data
     else
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             scale_into_axis factor src target (axis + 1) (src_off + step * s_stride) (dst_off + step * d_stride)
 
 /// Writes `s * x` into `target` with zero heap allocations.
@@ -2123,22 +2123,22 @@ private def rec scale_into_axis { s r } :: (Mul<'a>, Copy<'a>) => own 'a -> ref 
 /// ```tsuzuri run=[3,%206]
 /// let a = Tensor.of_array [2] [1, 2]
 /// let mut buf = [0, 0]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// let _ = Tensor.scale_into 3 (Tensor.view a) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// let _ = Tensor.scale_into 3 (Tensor.view a) dst
 /// $"{buf}"
 /// ```
 def scale_into { s r } :: (Mul<'a>, Copy<'a>) => own 'a -> ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \factor src target ->
-    if not (same_shape (ref src.shape) (ref target.shape)) then
-        Result.Error (Error.ShapeMismatch (Array.copy (ref src.shape), Array.copy (ref target.shape)))
+    if not (same_shape src.shape target.shape) then
+        Result.Error (Error.ShapeMismatch (Array.copy src.shape, Array.copy target.shape))
     else
-        let total = volume (ref target.shape)
+        let total = volume target.shape
         if total > 0 then
             if is_contiguous src && is_contiguous_mut target then
                 let s_off = src.offset
                 let d_off = target.offset
                 let s_slice = ref src.data[s_off ..< s_off + total]
                 let d_slice = ref mut target.data[d_off ..< d_off + total]
-                for i in 0i64 ..< total do
+                for i in 0 ..< total do
                     Array.write i (factor * s_slice[i]) d_slice
             elif target.shape.length == 0 then
                 let s_off = src.offset
@@ -2157,8 +2157,8 @@ def scale_into { s r } :: (Mul<'a>, Copy<'a>) => own 'a -> ref View<'a> { s } ->
 /// let b = Tensor.of_array [2] [3, 5]
 /// let c = Tensor.of_array [2] [1, 2]
 /// let mut buf = [0, 0]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// let _ = Tensor.mul_add_into (Tensor.view a) (Tensor.view b) (Tensor.view c) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// let _ = Tensor.mul_add_into (Tensor.view a) (Tensor.view b) (Tensor.view c) dst
 /// $"{buf}"
 /// ```
 def mul_add_into { a b c r } :: (Add<'a>, Mul<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref View<'a> { c } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \va vb vc target -> map3_into_triple (\t -> match t with | (x, y, z) -> x * y + z) va vb vc target
@@ -2170,8 +2170,8 @@ def mul_add_into { a b c r } :: (Add<'a>, Mul<'a>, Copy<'a>) => ref View<'a> { a
 /// let b = Tensor.of_array [2] [3.0, 5.0]
 /// let c = Tensor.of_array [2] [1.0, 2.0]
 /// let mut buf = [0.0, 0.0]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// let _ = Tensor.fma_into (Tensor.view a) (Tensor.view b) (Tensor.view c) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// let _ = Tensor.fma_into (Tensor.view a) (Tensor.view b) (Tensor.view c) dst
 /// $"{buf}"
 /// ```
 def fma_into { a b c r } :: (Float<'a>, Copy<'a>) => ref View<'a> { a } -> ref View<'a> { b } -> ref View<'a> { c } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \va vb vc target -> map3_into_triple (\t -> match t with | (x, y, z) -> Math.fma x y z) va vb vc target
@@ -2181,9 +2181,9 @@ def fma_into { a b c r } :: (Float<'a>, Copy<'a>) => ref View<'a> { a } -> ref V
 ///
 /// ```tsuzuri run=[11,%2022]
 /// let mut buf = [1, 2]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
+/// let mut dst = Tensor.borrow_mut [2] buf
 /// let rhs = Tensor.of_array [2] [10, 20]
-/// let _ = Tensor.add_in_place (Tensor.view rhs) (ref mut dst)
+/// let _ = Tensor.add_in_place (Tensor.view rhs) dst
 /// $"{buf}"
 /// ```
 def add_in_place { s r } :: (Add<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_mut (\x y -> x + y) rhs target
@@ -2194,9 +2194,9 @@ private def add_in_place_or_trap { r } :: (Add<'a>, Copy<'a>) => ref View<'a> ->
 ///
 /// ```tsuzuri run=[9,%2018]
 /// let mut buf = [10, 20]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
+/// let mut dst = Tensor.borrow_mut [2] buf
 /// let rhs = Tensor.of_array [2] [1, 2]
-/// let _ = Tensor.sub_in_place (Tensor.view rhs) (ref mut dst)
+/// let _ = Tensor.sub_in_place (Tensor.view rhs) dst
 /// $"{buf}"
 /// ```
 def sub_in_place { s r } :: (Sub<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_mut (\x y -> x - y) rhs target
@@ -2207,9 +2207,9 @@ private def sub_in_place_or_trap { r } :: (Sub<'a>, Copy<'a>) => ref View<'a> ->
 ///
 /// ```tsuzuri run=[10,%2040]
 /// let mut buf = [1, 2]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
+/// let mut dst = Tensor.borrow_mut [2] buf
 /// let rhs = Tensor.of_array [2] [10, 20]
-/// let _ = Tensor.mul_in_place (Tensor.view rhs) (ref mut dst)
+/// let _ = Tensor.mul_in_place (Tensor.view rhs) dst
 /// $"{buf}"
 /// ```
 def mul_in_place { s r } :: (Mul<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_mut (\x y -> x * y) rhs target
@@ -2220,9 +2220,9 @@ private def mul_in_place_or_trap { r } :: (Mul<'a>, Copy<'a>) => ref View<'a> ->
 ///
 /// ```tsuzuri run=[5,%204]
 /// let mut buf = [10, 20]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
+/// let mut dst = Tensor.borrow_mut [2] buf
 /// let rhs = Tensor.of_array [2] [2, 5]
-/// let _ = Tensor.div_in_place (Tensor.view rhs) (ref mut dst)
+/// let _ = Tensor.div_in_place (Tensor.view rhs) dst
 /// $"{buf}"
 /// ```
 def div_in_place { s r } :: (Div<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_mut (\x y -> x / y) rhs target
@@ -2233,9 +2233,9 @@ private def div_in_place_or_trap { r } :: (Div<'a>, Copy<'a>) => ref View<'a> ->
 ///
 /// ```tsuzuri run=[1,%202]
 /// let mut buf = [7, 8]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
+/// let mut dst = Tensor.borrow_mut [2] buf
 /// let rhs = Tensor.of_array [2] [3, 3]
-/// let _ = Tensor.rem_in_place (Tensor.view rhs) (ref mut dst)
+/// let _ = Tensor.rem_in_place (Tensor.view rhs) dst
 /// $"{buf}"
 /// ```
 def rem_in_place { s r } :: (Rem<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \rhs target -> map2_mut (\x y -> x % y) rhs target
@@ -2247,22 +2247,22 @@ private def rec map_scalar_in_place_axis { r } :: Copy<'a> => own ('a -> 'a -> '
     let dim = target.shape[axis]
     let d_stride = target.strides[axis]
     if axis == rank - 1 then
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             let d_slot = dst_off + step * d_stride
             let cur = target.data[d_slot]
             let val = f cur scalar
             Array.write d_slot val target.data
     else
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             map_scalar_in_place_axis f scalar target (axis + 1) (dst_off + step * d_stride)
 
 private def map_scalar_in_place_kernel { r } :: Copy<'a> => own ('a -> 'a -> 'a) -> own 'a -> ref mut Mut<'a> { r } -> unit = \f scalar target ->
-    let total = volume (ref target.shape)
+    let total = volume target.shape
     if total > 0 then
         if is_contiguous_mut target then
             let doff = target.offset
             let ds = ref mut target.data[doff ..< doff + total]
-            for i in 0i64 ..< total do
+            for i in 0 ..< total do
                 let val = f ds[i] scalar
                 Array.write i val ds
         elif target.shape.length == 0 then
@@ -2277,8 +2277,8 @@ private def map_scalar_in_place_kernel { r } :: Copy<'a> => own ('a -> 'a -> 'a)
 ///
 /// ```tsuzuri run=[11,%2012]
 /// let mut buf = [1, 2]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// Tensor.add_scalar_in_place 10 (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// Tensor.add_scalar_in_place 10 dst
 /// $"{buf}"
 /// ```
 def add_scalar_in_place { r } :: (Add<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit = \scalar target -> map_scalar_in_place_kernel (\x s -> x + s) scalar target
@@ -2287,8 +2287,8 @@ def add_scalar_in_place { r } :: (Add<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a
 ///
 /// ```tsuzuri run=[9,%2019]
 /// let mut buf = [10, 20]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// Tensor.sub_scalar_in_place 1 (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// Tensor.sub_scalar_in_place 1 dst
 /// $"{buf}"
 /// ```
 def sub_scalar_in_place { r } :: (Sub<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit = \scalar target -> map_scalar_in_place_kernel (\x s -> x - s) scalar target
@@ -2297,8 +2297,8 @@ def sub_scalar_in_place { r } :: (Sub<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a
 ///
 /// ```tsuzuri run=[3,%206]
 /// let mut buf = [1, 2]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// Tensor.mul_scalar_in_place 3 (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// Tensor.mul_scalar_in_place 3 dst
 /// $"{buf}"
 /// ```
 def mul_scalar_in_place { r } :: (Mul<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit = \scalar target -> map_scalar_in_place_kernel (\x s -> x * s) scalar target
@@ -2307,8 +2307,8 @@ def mul_scalar_in_place { r } :: (Mul<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a
 ///
 /// ```tsuzuri run=[5,%2010]
 /// let mut buf = [10, 20]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// Tensor.div_scalar_in_place 2 (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// Tensor.div_scalar_in_place 2 dst
 /// $"{buf}"
 /// ```
 def div_scalar_in_place { r } :: (Div<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit = \scalar target -> map_scalar_in_place_kernel (\x s -> x / s) scalar target
@@ -2317,8 +2317,8 @@ def div_scalar_in_place { r } :: (Div<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a
 ///
 /// ```tsuzuri run=[1,%202]
 /// let mut buf = [7, 8]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// Tensor.rem_scalar_in_place 3 (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// Tensor.rem_scalar_in_place 3 dst
 /// $"{buf}"
 /// ```
 def rem_scalar_in_place { r } :: (Rem<'a>, Copy<'a>) => own 'a -> ref mut Mut<'a> { r } -> unit = \scalar target -> map_scalar_in_place_kernel (\x s -> x % s) scalar target
@@ -2327,67 +2327,67 @@ private def tensor_scalar_in_place :: Copy<'a> => own ('a -> 'a -> 'a) -> own 'a
     let n = target.data.length
     if n > 0 then
         let ds = ref mut target.data[0 ..< n]
-        for i in 0i64 ..< n do
+        for i in 0 ..< n do
             let val = f ds[i] scalar
             Array.write i val ds
 
 private def tensor_tensor_in_place :: Copy<'a> => own ('a -> 'a -> 'a) -> ref Tensor<'a> -> ref mut Tensor<'a> -> unit = \f rhs target ->
-    if same_shape (ref rhs.shape) (ref target.shape) then
+    if same_shape rhs.shape target.shape then
         let n = target.data.length
         if n > 0 then
             let rs = ref rhs.data[0 ..< n]
             let ds = ref mut target.data[0 ..< n]
-            for i in 0i64 ..< n do
+            for i in 0 ..< n do
                 let val = f ds[i] rs[i]
                 Array.write i val ds
     else
-        assert (can_broadcast_to (ref rhs.shape) (ref target.shape))
-        let t_shape = Array.copy (ref target.shape)
-        let t_strides = dense_strides (ref t_shape)
+        assert (can_broadcast_to rhs.shape target.shape)
+        let t_shape = Array.copy target.shape
+        let t_strides = dense_strides t_shape
         let mut dst = Mut { data: ref mut target.data[0 ..< target.data.length], offset: 0, shape: t_shape, strides: t_strides }
         let rv = view rhs
-        map2_in_place_kernel f (ref rv) (ref mut dst)
+        map2_in_place_kernel f rv dst
 
 private def tensor_view_in_place :: Copy<'a> => own ('a -> 'a -> 'a) -> ref View<'a> -> ref mut Tensor<'a> -> unit = \f rhs target ->
-    if same_shape (ref rhs.shape) (ref target.shape) && is_contiguous rhs then
+    if same_shape rhs.shape target.shape && is_contiguous rhs then
         let n = target.data.length
         if n > 0 then
             let ro = rhs.offset
             let rs = ref rhs.data[ro ..< ro + n]
             let ds = ref mut target.data[0 ..< n]
-            for i in 0i64 ..< n do
+            for i in 0 ..< n do
                 let val = f ds[i] rs[i]
                 Array.write i val ds
     else
-        assert (can_broadcast_to (ref rhs.shape) (ref target.shape))
-        let t_shape = Array.copy (ref target.shape)
-        let t_strides = dense_strides (ref t_shape)
+        assert (can_broadcast_to rhs.shape target.shape)
+        let t_shape = Array.copy target.shape
+        let t_strides = dense_strides t_shape
         let mut dst = Mut { data: ref mut target.data[0 ..< target.data.length], offset: 0, shape: t_shape, strides: t_strides }
-        map2_in_place_kernel f rhs (ref mut dst)
+        map2_in_place_kernel f rhs dst
 
 private def mut_tensor_in_place { r } :: Copy<'a> => own ('a -> 'a -> 'a) -> ref Tensor<'a> -> ref mut Mut<'a> { r } -> unit = \f rhs target ->
-    if same_shape (ref rhs.shape) (ref target.shape) && is_contiguous_mut target then
+    if same_shape rhs.shape target.shape && is_contiguous_mut target then
         let n = rhs.data.length
         if n > 0 then
             let doff = target.offset
             let rs = ref rhs.data[0 ..< n]
             let ds = ref mut target.data[doff ..< doff + n]
-            for i in 0i64 ..< n do
+            for i in 0 ..< n do
                 let val = f ds[i] rs[i]
                 Array.write i val ds
     else
-        assert (can_broadcast_to (ref rhs.shape) (ref target.shape))
+        assert (can_broadcast_to rhs.shape target.shape)
         let rv = view rhs
-        map2_in_place_kernel f (ref rv) target
+        map2_in_place_kernel f rv target
 
 // Unary mathematical, Complex, & special-value ufuncs (plus `*_into` zero-alloc variants)
 private def abs_elem :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => own 'a -> 'a = \x ->
-    let zero: 'a = 0i64 as 'a
+    let zero: 'a = 0 as 'a
     if x < zero then zero - x elif x == zero then zero else x
 
 private def sign_elem :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => own 'a -> 'a = \x ->
-    let zero: 'a = 0i64 as 'a
-    let one: 'a = 1i64 as 'a
+    let zero: 'a = 0 as 'a
+    let one: 'a = 1 as 'a
     if x > zero then one elif x < zero then zero - one else x
 
 /// Element-wise negation (`-x`).
@@ -2403,8 +2403,8 @@ def rec neg :: (Neg<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map 
 /// ```tsuzuri run=[-1,%202]
 /// let t = Tensor.of_array [2] [1, -2]
 /// let mut buf = [0, 0]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// let _ = Tensor.neg_into (Tensor.view t) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// let _ = Tensor.neg_into (Tensor.view t) dst
 /// $"{buf}"
 /// ```
 def neg_into { s r } :: (Neg<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \src target -> map_into (\x -> -x) src target
@@ -2422,8 +2422,8 @@ def abs :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<'
 /// ```tsuzuri run=[3,%204]
 /// let t = Tensor.of_array [2] [-3, 4]
 /// let mut buf = [0, 0]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// let _ = Tensor.abs_into (Tensor.view t) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// let _ = Tensor.abs_into (Tensor.view t) dst
 /// $"{buf}"
 /// ```
 def abs_into { s r } :: (Numeric<'a>, Sub<'a>, Ord<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \src target -> map_into abs_elem src target
@@ -2443,22 +2443,22 @@ def sqrt :: (Float<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map M
 /// Tensor.to_array (Tensor.sqrt_parallel (Tensor.view t))
 /// ```
 def sqrt_parallel :: (Float<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a> = \view ->
-    let total = volume (ref view.shape)
+    let total = volume view.shape
     if total < 16384 then sqrt view
     elif is_contiguous view then
         let slice = ref view.data[view.offset ..< view.offset + total]
-        Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.sqrt slice }
+        Tensor { shape: Array.copy view.shape, data: Parallel.map Math.sqrt slice }
     else
         let packed = own view
-        Tensor { shape: packed.shape, data: Parallel.map Math.sqrt (ref packed.data) }
+        Tensor { shape: packed.shape, data: Parallel.map Math.sqrt packed.data }
 
 /// Writes `Math.sqrt` into `target` with zero heap allocations.
 ///
 /// ```tsuzuri run=[2,%203]
 /// let t = Tensor.of_array [2] [4.0, 9.0]
 /// let mut buf = [0.0, 0.0]
-/// let mut dst = Tensor.borrow_mut [2] (ref mut buf)
-/// let _ = Tensor.sqrt_into (Tensor.view t) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [2] buf
+/// let _ = Tensor.sqrt_into (Tensor.view t) dst
 /// $"{buf}"
 /// ```
 def sqrt_into { s r } :: (Float<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \src target -> map_into Math.sqrt src target
@@ -2485,7 +2485,7 @@ def square :: (Mul<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map (
 /// let t = Tensor.of_array [2] [2.0, 4.0]
 /// Tensor.to_array (Tensor.reciprocal (Tensor.view t))
 /// ```
-def reciprocal :: (Numeric<'a>, Div<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map (\x -> (1i64 as 'a) / x) view
+def reciprocal :: (Numeric<'a>, Div<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> map (\x -> (1 as 'a) / x) view
 
 /// Element-wise `Math.floor`.
 ///
@@ -2550,14 +2550,14 @@ def sin :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> m
 /// Tensor.to_array (Tensor.sin_parallel (Tensor.view t))
 /// ```
 def sin_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a> = \view ->
-    let total = volume (ref view.shape)
+    let total = volume view.shape
     if total < 16384 then sin view
     elif is_contiguous view then
         let slice = ref view.data[view.offset ..< view.offset + total]
-        Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.sin slice }
+        Tensor { shape: Array.copy view.shape, data: Parallel.map Math.sin slice }
     else
         let packed = own view
-        Tensor { shape: packed.shape, data: Parallel.map Math.sin (ref packed.data) }
+        Tensor { shape: packed.shape, data: Parallel.map Math.sin packed.data }
 
 /// Element-wise `Math.cos`.
 ///
@@ -2574,14 +2574,14 @@ def cos :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> m
 /// Tensor.to_array (Tensor.cos_parallel (Tensor.view t))
 /// ```
 def cos_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a> = \view ->
-    let total = volume (ref view.shape)
+    let total = volume view.shape
     if total < 16384 then cos view
     elif is_contiguous view then
         let slice = ref view.data[view.offset ..< view.offset + total]
-        Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.cos slice }
+        Tensor { shape: Array.copy view.shape, data: Parallel.map Math.cos slice }
     else
         let packed = own view
-        Tensor { shape: packed.shape, data: Parallel.map Math.cos (ref packed.data) }
+        Tensor { shape: packed.shape, data: Parallel.map Math.cos packed.data }
 
 /// Element-wise `Math.tan`.
 ///
@@ -2679,22 +2679,22 @@ def exp :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> m
 /// Tensor.to_array (Tensor.exp_parallel (Tensor.view t))
 /// ```
 def exp_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a> = \view ->
-    let total = volume (ref view.shape)
+    let total = volume view.shape
     if total < 16384 then exp view
     elif is_contiguous view then
         let slice = ref view.data[view.offset ..< view.offset + total]
-        Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.exp slice }
+        Tensor { shape: Array.copy view.shape, data: Parallel.map Math.exp slice }
     else
         let packed = own view
-        Tensor { shape: packed.shape, data: Parallel.map Math.exp (ref packed.data) }
+        Tensor { shape: packed.shape, data: Parallel.map Math.exp packed.data }
 
 /// Writes `Math.exp` into `target` with zero heap allocations.
 ///
 /// ```tsuzuri run=[1]
 /// let t = Tensor.of_array [1] [0.0]
 /// let mut buf = [0.0]
-/// let mut dst = Tensor.borrow_mut [1] (ref mut buf)
-/// let _ = Tensor.exp_into (Tensor.view t) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [1] buf
+/// let _ = Tensor.exp_into (Tensor.view t) dst
 /// $"{buf}"
 /// ```
 def exp_into { s r } :: (Elementary<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \src target -> map_into Math.exp src target
@@ -2730,22 +2730,22 @@ def log :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view -> m
 /// Tensor.to_array (Tensor.log_parallel (Tensor.view t))
 /// ```
 def log_parallel :: (Elementary<'a>, Copy<'a>, Send<'a>) => ref View<'a> -> Tensor<'a> = \view ->
-    let total = volume (ref view.shape)
+    let total = volume view.shape
     if total < 16384 then log view
     elif is_contiguous view then
         let slice = ref view.data[view.offset ..< view.offset + total]
-        Tensor { shape: Array.copy (ref view.shape), data: Parallel.map Math.log slice }
+        Tensor { shape: Array.copy view.shape, data: Parallel.map Math.log slice }
     else
         let packed = own view
-        Tensor { shape: packed.shape, data: Parallel.map Math.log (ref packed.data) }
+        Tensor { shape: packed.shape, data: Parallel.map Math.log packed.data }
 
 /// Writes `Math.log` into `target` with zero heap allocations.
 ///
 /// ```tsuzuri run=[0]
 /// let t = Tensor.of_array [1] [1.0]
 /// let mut buf = [9.0]
-/// let mut dst = Tensor.borrow_mut [1] (ref mut buf)
-/// let _ = Tensor.log_into (Tensor.view t) (ref mut dst)
+/// let mut dst = Tensor.borrow_mut [1] buf
+/// let _ = Tensor.log_into (Tensor.view t) dst
 /// $"{buf}"
 /// ```
 def log_into { s r } :: (Elementary<'a>, Copy<'a>) => ref View<'a> { s } -> ref mut Mut<'a> { r } -> Result<unit, Error> = \src target -> map_into Math.log src target
@@ -2805,7 +2805,7 @@ def radians :: (Elementary<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view 
 /// let t = Tensor.of_array [2] [Complex.of 3.0 4.0, Complex.of 5.0 (-1.0)]
 /// Tensor.to_array (Tensor.real (Tensor.view t))
 /// ```
-def real :: Copy<'a> => ref View<Complex<'a>> -> Tensor<'a> = \view -> map (\z -> Complex.real (ref z)) view
+def real :: Copy<'a> => ref View<Complex<'a>> -> Tensor<'a> = \view -> map (\z -> Complex.real z) view
 
 /// Extracts the imaginary part of every complex element (`Complex.imag`).
 ///
@@ -2813,7 +2813,7 @@ def real :: Copy<'a> => ref View<Complex<'a>> -> Tensor<'a> = \view -> map (\z -
 /// let t = Tensor.of_array [2] [Complex.of 3.0 4.0, Complex.of 5.0 (-1.0)]
 /// Tensor.to_array (Tensor.imag (Tensor.view t))
 /// ```
-def imag :: Copy<'a> => ref View<Complex<'a>> -> Tensor<'a> = \view -> map (\z -> Complex.imag (ref z)) view
+def imag :: Copy<'a> => ref View<Complex<'a>> -> Tensor<'a> = \view -> map (\z -> Complex.imag z) view
 
 /// Computes the complex conjugate of every element (`Complex.conj`).
 ///
@@ -2822,7 +2822,7 @@ def imag :: Copy<'a> => ref View<Complex<'a>> -> Tensor<'a> = \view -> map (\z -
 /// let c = Tensor.conj (Tensor.view t)
 /// Tensor.to_array (Tensor.imag (Tensor.view c))
 /// ```
-def conj :: (Float<'a>, Neg<'a>, Copy<'a>) => ref View<Complex<'a>> -> Tensor<Complex<'a>> = \view -> map (\z -> Complex.conj (ref z)) view
+def conj :: (Float<'a>, Neg<'a>, Copy<'a>) => ref View<Complex<'a>> -> Tensor<Complex<'a>> = \view -> map (\z -> Complex.conj z) view
 
 /// Computes the phase angle in radians of every complex element (`Complex.arg`).
 ///
@@ -2830,7 +2830,7 @@ def conj :: (Float<'a>, Neg<'a>, Copy<'a>) => ref View<Complex<'a>> -> Tensor<Co
 /// let t = Tensor.of_array [1] [Complex.of 2.0 0.0]
 /// Tensor.to_array (Tensor.angle (Tensor.view t))
 /// ```
-def angle :: (Elementary<'a>, Copy<'a>) => ref View<Complex<'a>> -> Tensor<'a> = \view -> map (\z -> Complex.arg (ref z)) view
+def angle :: (Elementary<'a>, Copy<'a>) => ref View<Complex<'a>> -> Tensor<'a> = \view -> map (\z -> Complex.arg z) view
 
 /// Tests each element for `NaN` (`Math.is_nan`).
 ///
@@ -3010,7 +3010,7 @@ def isclose :: (Float<'a>, Add<'a>, Sub<'a>, Mul<'a>, Ord<'a>, Copy<'a>) => own 
 def allclose :: (Float<'a>, Add<'a>, Sub<'a>, Mul<'a>, Ord<'a>, Copy<'a>) => own 'a -> own 'a -> own bool -> ref View<'a> -> ref View<'a> -> bool = \rtol atol equal_nan left right ->
     match isclose rtol atol equal_nan left right with
     | Result.Error _ -> false
-    | Result.Ok m -> Array.forall (\b -> b) (ref m.data)
+    | Result.Ok m -> Array.forall (\b -> b) m.data
 
 private def rec equal_axis :: Eq<'a> => ref View<'a> -> ref View<'a> -> own i64 -> own i64 -> own i64 -> bool = \left right axis l_off r_off ->
     let rank = left.shape.length
@@ -3019,12 +3019,12 @@ private def rec equal_axis :: Eq<'a> => ref View<'a> -> ref View<'a> -> own i64 
     let rs = right.strides[axis]
     if axis == rank - 1 then
         let mut ok = true
-        for step in 0i64 ..< dim do
-            if ok && not (Eq.eq (ref left.data[l_off + step * ls]) (ref right.data[r_off + step * rs])) then ok = false
+        for step in 0 ..< dim do
+            if ok && not (Eq.eq left.data[l_off + step * ls] right.data[r_off + step * rs]) then ok = false
         ok
     else
         let mut ok = true
-        for step in 0i64 ..< dim do
+        for step in 0 ..< dim do
             if ok && not (equal_axis left right (axis + 1) (l_off + step * ls) (r_off + step * rs)) then ok = false
         ok
 
@@ -3036,11 +3036,11 @@ private def rec equal_axis :: Eq<'a> => ref View<'a> -> ref View<'a> -> own i64 
 /// $"{Tensor.array_equal (Tensor.view a) (Tensor.view a)} {Tensor.array_equal (Tensor.view a) (Tensor.view b)}"
 /// ```
 def array_equal :: Eq<'a> => ref View<'a> -> ref View<'a> -> bool = \left right ->
-    if not (same_shape (ref left.shape) (ref right.shape)) then false
+    if not (same_shape left.shape right.shape) then false
     else
-        let total = volume (ref left.shape)
+        let total = volume left.shape
         if total == 0 then true
-        elif left.shape.length == 0 then Eq.eq (ref left.data[left.offset]) (ref right.data[right.offset])
+        elif left.shape.length == 0 then Eq.eq left.data[left.offset] right.data[right.offset]
         else equal_axis left right 0 left.offset right.offset
 
 /// Returns `true` when `left` and `right` are broadcast-compatible and equal at all broadcast positions.
@@ -3053,7 +3053,7 @@ def array_equal :: Eq<'a> => ref View<'a> -> ref View<'a> -> bool = \left right 
 def array_equiv :: (Eq<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> bool = \left right ->
     match elem_eq left right with
     | Result.Error _ -> false
-    | Result.Ok m -> Array.forall (\b -> b) (ref m.data)
+    | Result.Ok m -> Array.forall (\b -> b) m.data
 
 // Outer product & axis accumulation (§1 & §4)
 /// Computes the outer-table tensor of shape `left.shape ++ right.shape` where each entry is `f x y`.
@@ -3070,7 +3070,7 @@ def outer_with :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> -
     let rr = right.shape.length
     assert (lr + rr <= 64)
     let out_shape = new [i64](lr + rr, \d -> if d < lr then left.shape[d] else right.shape[d - lr])
-    let total = volume (ref out_shape)
+    let total = volume out_shape
     if total == 0 then Tensor { shape: out_shape, data: [] }
     else
         let lp = own left
@@ -3089,26 +3089,26 @@ def outer_with :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref View<'a> -
 def accumulate :: Copy<'a> => own ('a -> 'a -> 'a) -> own i64 -> ref View<'a> -> Tensor<'a> = \f axis view ->
     let rank = view.shape.length
     let norm = normalize_axis axis rank
-    let out_shape = Array.copy (ref view.shape)
-    let total = volume (ref out_shape)
+    let out_shape = Array.copy view.shape
+    let total = volume out_shape
     if total == 0 then Tensor { shape: out_shape, data: [] }
     else
         let packed = own view
-        let mut out = Array.copy (ref packed.data)
+        let mut out = Array.copy packed.data
         let dim = out_shape[norm]
         if dim > 1 then
             let mut inner_step = 1
             for d in (norm + 1) ..< rank do inner_step = inner_step * out_shape[d]
             let outer_span = inner_step * dim
             let outer_count = total / outer_span
-            for o in 0i64 ..< outer_count do
+            for o in 0 ..< outer_count do
                 let base = o * outer_span
-                for k in 0i64 ..< inner_step do
+                for k in 0 ..< inner_step do
                     let mut acc = out[base + k]
-                    for step in 1i64 ..< dim do
+                    for step in 1 ..< dim do
                         let slot = base + step * inner_step + k
                         acc = f acc out[slot]
-                        Array.write slot acc (ref mut out)
+                        Array.write slot acc out
         Tensor { shape: out_shape, data: out }
 
 // ============================================================================
@@ -3131,14 +3131,14 @@ private def normalize_axes_sorted :: ref [i64] -> own i64 -> [i64] = \axes rank 
     if k == 0 then []
     else
         let norm = new [i64](k, \i -> normalize_axis axes[i] rank)
-        let sorted = Array.sort (ref norm)
-        for i in 1i64 ..< k do
+        let sorted = Array.sort norm
+        for i in 1 ..< k do
             assert (sorted[i] != sorted[i - 1])
         sorted
 
 private def axis_in_sorted :: ref [i64] -> own i64 -> bool = \sorted target ->
     let mut found = false
-    for i in 0i64 ..< sorted.length do
+    for i in 0 ..< sorted.length do
         if sorted[i] == target then found = true
     found
 
@@ -3151,30 +3151,30 @@ private def reduce_axes_core :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> 
     let rem_rank = rank - red_rank
     let mut rem_axes = new [i64](rem_rank, \_ -> 0)
     let mut rp = 0
-    for d in 0i64 ..< rank do
-        if !(axis_in_sorted (ref red_axes) d) then
-            Array.write rp d (ref mut rem_axes)
+    for d in 0 ..< rank do
+        if !(axis_in_sorted red_axes d) then
+            Array.write rp d rem_axes
             rp = rp + 1
     let red_shape = new [i64](red_rank, \i -> view.shape[red_axes[i]])
     let rem_shape = new [i64](rem_rank, \i -> view.shape[rem_axes[i]])
     let out_shape =
         if keepdims then
-            new [i64](rank, \d -> if axis_in_sorted (ref red_axes) d then 1 else view.shape[d])
+            new [i64](rank, \d -> if axis_in_sorted red_axes d then 1 else view.shape[d])
         else
-            Array.copy (ref rem_shape)
-    let red_len = volume (ref red_shape)
+            Array.copy rem_shape
+    let red_len = volume red_shape
     if !allow_empty then assert (red_len > 0)
-    let out_len = volume (ref out_shape)
+    let out_len = volume out_shape
     if out_len == 0 then Tensor { shape: out_shape, data: [] }
     else
-        let rem_strides = dense_strides (ref rem_shape)
-        let red_strides = dense_strides (ref red_shape)
+        let rem_strides = dense_strides rem_shape
+        let red_strides = dense_strides red_shape
         let v_strides = ref view.strides
         let v_data = view.data
         let v_offset = view.offset
         let out_data = new ['b](out_len, \out_idx ->
             let mut base_off = v_offset
-            for i in 0i64 ..< rem_rank do
+            for i in 0 ..< rem_rank do
                 let coord = (out_idx / rem_strides[i]) % rem_shape[i]
                 base_off = base_off + coord * v_strides[rem_axes[i]]
             let fiber: ['a] =
@@ -3186,7 +3186,7 @@ private def reduce_axes_core :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> 
                 else
                     new ['a](red_len, \r_idx ->
                         let mut off = base_off
-                        for j in 0i64 ..< red_rank do
+                        for j in 0 ..< red_rank do
                             let rc = (r_idx / red_strides[j]) % red_shape[j]
                             off = off + rc * v_strides[red_axes[j]]
                         v_data[off])
@@ -3195,7 +3195,7 @@ private def reduce_axes_core :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> 
 
 private def reduce_axis_core :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> own i64 -> own bool -> ref View<'a> -> Tensor<'b> = \allow_empty reducer axis keepdims view ->
     let axes = [axis]
-    reduce_axes_core allow_empty reducer (ref axes) keepdims view
+    reduce_axes_core allow_empty reducer axes keepdims view
 
 private def reduce_full_slice :: Copy<'a> => own bool -> own (ref ['a] -> 'b) -> ref View<'a> -> 'b = \allow_empty reducer view ->
     let packed = own view
@@ -3207,39 +3207,38 @@ private def apply_along_axis_1d :: Copy<'a> => own (ref ['a] -> ['b]) -> own i64
     let rank = view.shape.length
     let norm = normalize_axis axis rank
     assert (new_dim >= 0)
-    let mut out_shape = Array.copy (ref view.shape)
-    Array.write norm new_dim (ref mut out_shape)
-    let total_out = volume (ref out_shape)
+    let mut out_shape = Array.copy view.shape
+    Array.write norm new_dim out_shape
+    let total_out = volume out_shape
     if total_out == 0 then Tensor { shape: out_shape, data: [] }
     else
         let dim = view.shape[norm]
-        let out_strides = dense_strides (ref out_shape)
+        let out_strides = dense_strides out_shape
         let axis_out_stride = out_strides[norm]
         let outer_span = axis_out_stride * new_dim
         let outer_count = total_out / outer_span
         let rem_rank = rank - 1
         let rem_axes = new [i64](rem_rank, \i -> if i < norm then i else i + 1)
         let rem_shape = new [i64](rem_rank, \i -> view.shape[rem_axes[i]])
-        let rem_strides = dense_strides (ref rem_shape)
+        let rem_strides = dense_strides rem_shape
         let sample = new ['a](dim, \k -> view.data[view.offset + k * view.strides[norm]])
         let first_lane = lane_fn (ref sample)
         assert (first_lane.length == new_dim)
         let mut out = new ['b](total_out, \_ -> first_lane[0])
-        for o in 0i64 ..< outer_count do
-            for inner in 0i64 ..< axis_out_stride do
+        for o in 0 ..< outer_count do
+            for inner in 0 ..< axis_out_stride do
                 let lane_idx = o * axis_out_stride + inner
                 let mut base_in = view.offset
-                for r in 0i64 ..< rem_rank do
+                for r in 0 ..< rem_rank do
                     let c = (lane_idx / rem_strides[r]) % rem_shape[r]
                     base_in = base_in + c * view.strides[rem_axes[r]]
                 let lane_out =
-                    if lane_idx == 0 then Array.copy (ref first_lane)
+                    if lane_idx == 0 then Array.copy first_lane
                     else
                         let lane_in = new ['a](dim, \k -> view.data[base_in + k * view.strides[norm]])
                         lane_fn (ref lane_in)
                 assert (lane_out.length == new_dim)
                 let base_out = o * outer_span + inner
-                for k in 0i64 ..< new_dim do
-                    Array.write (base_out + k * axis_out_stride) lane_out[k] (ref mut out)
+                for k in 0 ..< new_dim do
+                    Array.write (base_out + k * axis_out_stride) lane_out[k] out
         Tensor { shape: out_shape, data: out }
-

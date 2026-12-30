@@ -62,11 +62,11 @@ private def list_of :: Copy<'a> => own ['a] -> [|'a|] = \items ->
 /// Converts an owned list to an array without borrowing a local binding.
 private def array_of :: Copy<'a> => own [|'a|] -> ['a] = \values ->
     let mut items = Vec.with_cap values.length
-    for value in values do Vec.push_mut value (ref mut items)
+    for value in values do Vec.push_mut value items
     Vec.to_array items
 
 /// A list of the arrays of `arrays`, in order.
-private def lists_of :: Copy<'a> => ref [['a]] -> [|[|'a|]|] = \arrays -> new [|[|'a|]|](arrays.length, \index -> Array.to_list (ref arrays[index]))
+private def lists_of :: Copy<'a> => ref [['a]] -> [|[|'a|]|] = \arrays -> new [|[|'a|]|](arrays.length, \index -> Array.to_list arrays[index])
 
 /// The number of elements that two lists share. The functions that take two lists visit the shared prefix before they
 /// trap on lists of different lengths, as F# does.
@@ -202,7 +202,7 @@ private def prefix :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \count value
     let mut index = 0
     for value in values do
         if index == count then break
-        Vec.push_mut value (ref mut taken)
+        Vec.push_mut value taken
         index = index + 1
     Array.to_list (Vec.to_array taken)
 
@@ -286,7 +286,7 @@ def skip_while :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> [|'a|] = \predic
 def where :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> [|'a|] = \predicate values ->
     let mut selected = Vec.empty()
     for value in values do
-        if predicate value then Vec.push_mut value (ref mut selected)
+        if predicate value then Vec.push_mut value selected
     Array.to_list (Vec.to_array selected)
 
 /// The elements of `values` for which `predicate` is true, in order; the same as `where`.
@@ -413,7 +413,7 @@ def mapi :: Copy<'a> => own (i64 -> 'a -> 'b) -> ref [|'a|] -> [|'b|] = \transfo
     let mut mapped = Vec.with_cap values.length
     let mut index = 0
     for value in values do
-        Vec.__push_within (transform index value) (ref mut mapped)
+        Vec.__push_within (transform index value) mapped
         index = index + 1
     of_vec mapped
 
@@ -429,7 +429,7 @@ def mapir :: own (i64 -> ref 'a -> 'b) -> ref [|'a|] -> [|'b|] = \transform valu
     let mut mapped = Vec.with_cap values.length
     let mut index = 0
     for value in values do
-        Vec.__push_within (transform index (ref value)) (ref mut mapped)
+        Vec.__push_within (transform index (ref value)) mapped
         index = index + 1
     of_vec mapped
 
@@ -505,7 +505,7 @@ def map_fold :: Copy<'a> => own ('state -> 'a -> ('b * 'state)) -> own 'state ->
     for value in values do
         match mapping state value with
         | (item, next) ->
-            Vec.push_mut item (ref mut mapped)
+            Vec.push_mut item mapped
             state = next
     (of_vec mapped, state)
 
@@ -540,7 +540,7 @@ def collect :: (Copy<'a>, Copy<'b>) => own ('a -> [|'b|]) -> ref [|'a|] -> [|'b|
     let mut items = Vec.empty()
     for value in values do
         let part = mapping value
-        for item in part do Vec.push_mut item (ref mut items)
+        for item in part do Vec.push_mut item items
     Array.to_list (Vec.to_array items)
 
 /// The values of the `Some` results of `chooser` on the elements, in order.
@@ -554,7 +554,7 @@ def choose :: Copy<'a> => own ('a -> Maybe<'b>) -> ref [|'a|] -> [|'b|] = \choos
     let mut chosen = Vec.empty()
     for value in values do
         match chooser value with
-        | Maybe.Some item -> Vec.push_mut item (ref mut chosen)
+        | Maybe.Some item -> Vec.push_mut item chosen
         | Maybe.None -> ()
     of_vec chosen
 
@@ -615,7 +615,7 @@ private def references :: ref [|'a|] -> Vec<ref 'a> = \values -> List.foldr (\co
 def foldr_back :: own (ref 'a -> 'state -> 'state) -> own 'state -> ref [|'a|] -> 'state = \folder initial values ->
     let elements = references values
     let mut state = initial
-    let mut index = Vec.len (ref elements)
+    let mut index = Vec.len elements
     while index > 0 do
         index = index - 1
         state = folder elements[index] state
@@ -667,10 +667,10 @@ def reduce_back :: Copy<'a> => own ('a -> 'a -> 'a) -> ref [|'a|] -> 'a = \folde
 def scan :: (Copy<'a>, Copy<'state>) => own ('state -> 'a -> 'state) -> own 'state -> ref [|'a|] -> [|'state|] = \folder initial values ->
     let mut state = initial
     let mut states = Vec.with_cap (values.length + 1)
-    Vec.__push_within state (ref mut states)
+    Vec.__push_within state states
     for value in values do
         state = folder state value
-        Vec.__push_within state (ref mut states)
+        Vec.__push_within state states
     Array.to_list (Vec.__into_array states)
 
 /// The states of `fold_back`, in the order of the elements and ending with `initial`.
@@ -925,7 +925,7 @@ def try_pick :: Copy<'a> => own ('a -> Maybe<'b>) -> ref [|'a|] -> Maybe<'b> = \
     let mut found: Maybe<'b> = Maybe.None
     for value in values do
         found = chooser value
-        if Maybe.is_some (ref found) then break
+        if Maybe.is_some found then break
     found
 
 /// The first `Some` result of `chooser` on the elements; it traps when every result is `None`.
@@ -937,7 +937,7 @@ def try_pick :: Copy<'a> => own ('a -> Maybe<'b>) -> ref [|'a|] -> Maybe<'b> = \
 /// ```
 def pick :: Copy<'a> => own ('a -> Maybe<'b>) -> ref [|'a|] -> 'b = \chooser values ->
     let found = try_pick chooser values
-    assert (Maybe.is_some (ref found))
+    assert (Maybe.is_some found)
     Maybe.get found
 
 /// The elements for which `predicate` is true and those for which it is false, each in order.
@@ -951,8 +951,8 @@ def partition :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> ([|'a|] * [|'a|])
     let mut accepted = Vec.empty()
     let mut rejected = Vec.empty()
     for value in values do
-        if predicate value then Vec.push_mut value (ref mut accepted)
-        else Vec.push_mut value (ref mut rejected)
+        if predicate value then Vec.push_mut value accepted
+        else Vec.push_mut value rejected
     (Array.to_list (Vec.to_array accepted), Array.to_list (Vec.to_array rejected))
 
 /// The `Ok` values and the `Error` values of `partitioner` on the elements, each in order.
@@ -967,8 +967,8 @@ def partition_with :: Copy<'a> => own ('a -> Result<'b, 'c>) -> ref [|'a|] -> ([
     let mut right = Vec.empty()
     for value in values do
         match partitioner value with
-        | Result.Ok item -> Vec.push_mut item (ref mut left)
-        | Result.Error item -> Vec.push_mut item (ref mut right)
+        | Result.Ok item -> Vec.push_mut item left
+        | Result.Error item -> Vec.push_mut item right
     (of_vec left, of_vec right)
 
 // ---- Aggregates ----
@@ -981,7 +981,7 @@ def partition_with :: Copy<'a> => own ('a -> Result<'b, 'c>) -> ref [|'a|] -> ([
 /// List.sum [|1, 2, 3|]
 /// ```
 def sum :: Numeric<'a> => ref [|'a|] -> 'a = \values ->
-    let mut total = 0i64 as 'a
+    let mut total = 0 as 'a
     for value in values do total = total + value
     total
 
@@ -993,7 +993,7 @@ def sum :: Numeric<'a> => ref [|'a|] -> 'a = \values ->
 /// List.sum_by (\x -> x * x) [|1, 2, 3|]
 /// ```
 def sum_by :: (Copy<'a>, Numeric<'b>) => own ('a -> 'b) -> ref [|'a|] -> 'b = \projection values ->
-    let mut total = 0i64 as 'b
+    let mut total = 0 as 'b
     for value in values do total = total + projection value
     total
 
@@ -1006,7 +1006,7 @@ def sum_by :: (Copy<'a>, Numeric<'b>) => own ('a -> 'b) -> ref [|'a|] -> 'b = \p
 /// ```
 def average :: Float<'a> => ref [|'a|] -> 'a = \values ->
     assert (values.length > 0)
-    if Math.is_infinite (65520i64 as 'a) then
+    if Math.is_infinite (65520 as 'a) then
         let mut total = 0.0
         for value in values do total = total + (value as f64)
         (total / (values.length as f64)) as 'a
@@ -1021,7 +1021,7 @@ def average :: Float<'a> => ref [|'a|] -> 'a = \values ->
 /// ```
 def average_by :: (Copy<'a>, Float<'b>) => own ('a -> 'b) -> ref [|'a|] -> 'b = \projection values ->
     assert (values.length > 0)
-    if Math.is_infinite (65520i64 as 'b) then
+    if Math.is_infinite (65520 as 'b) then
         let mut total = 0.0
         for value in values do total = total + ((projection value) as f64)
         (total / (values.length as f64)) as 'b
@@ -1114,7 +1114,7 @@ def min_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref [|'a|] -> 'a = \p
         if first then first = false
         else
             let key = projection value
-            if Ord.lt (ref key) (ref best_key) then
+            if Ord.lt key best_key then
                 best = value
                 best_key = key
     best
@@ -1135,7 +1135,7 @@ def max_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref [|'a|] -> 'a = \p
         if first then first = false
         else
             let key = projection value
-            if Ord.lt (ref best_key) (ref key) then
+            if Ord.lt best_key key then
                 best = value
                 best_key = key
     best
@@ -1163,7 +1163,7 @@ def compare_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref [|'a|] -> ref [|'a|
 def containsr :: Eq<'a> => ref 'a -> ref [|'a|] -> bool = \target values ->
     let mut found = false
     for value in values do
-        if Eq.eq (ref value) target then
+        if Eq.eq value target then
             found = true
             break
     found
@@ -1176,7 +1176,7 @@ def containsr :: Eq<'a> => ref 'a -> ref [|'a|] -> bool = \target values ->
 /// ```tsuzuri run=true
 /// List.contains 2 [|1, 2, 3|]
 /// ```
-def contains :: Eq<'a> => own 'a -> ref [|'a|] -> bool = \target values -> containsr (ref target) values
+def contains :: Eq<'a> => own 'a -> ref [|'a|] -> bool = \target values -> containsr target values
 
 // ---- Combining and reshaping ----
 
@@ -1334,7 +1334,7 @@ def split_into :: Copy<'a> => own i64 -> ref [|'a|] -> [|[|'a|]|] = \count value
 def unfold :: own ('state -> Maybe<('a * 'state)>) -> own 'state -> [|'a|] = \generator initial ->
     let mut current = Maybe.Some initial
     let mut items = Vec.empty()
-    while Maybe.is_some (ref current) do
+    while Maybe.is_some current do
         match current with
         | Maybe.Some state ->
             match generator state with
@@ -1443,7 +1443,7 @@ def to_seqr :: ref [|'a|] -> Seq<ref 'a> = \values ->
     Seq.unfold (\state ->
         match state with
         | (elements, index) ->
-            if index < Vec.len (ref elements) then Maybe.Some (elements[index], (elements, index + 1))
+            if index < Vec.len elements then Maybe.Some (elements[index], (elements, index + 1))
             else Maybe.None) (references values, 0)
 
 /// A sequence of the elements of `values`, in order.
@@ -1460,7 +1460,7 @@ def to_seq :: Copy<'a> => ref [|'a|] -> Seq<'a> = \values ->
     Seq.unfold (\state ->
         match state with
         | (elements, index) ->
-            if index < Vec.len (ref elements) then Maybe.Some (deref elements[index], (elements, index + 1))
+            if index < Vec.len elements then Maybe.Some (deref elements[index], (elements, index + 1))
             else Maybe.None) (references values, 0)
 
 // ---- Duplicates and groups ----
@@ -1580,7 +1580,7 @@ def random_shuffle_by :: Copy<'a> => own (unit -> f64) -> ref [|'a|] -> [|'a|] =
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=[|1,%202,%203|]
-/// let generator = Random.pcg 42i64u 54i64u
+/// let generator = Random.pcg 42 54
 /// match List.random_shuffle_with generator [|1, 2, 3|] with
 /// | (shuffled, _) -> List.sort shuffled
 /// ```
@@ -1602,7 +1602,7 @@ def random_choice_by :: Copy<'a> => own (unit -> f64) -> ref [|'a|] -> 'a = \ran
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=true
-/// let generator = Random.pcg 42i64u 54i64u
+/// let generator = Random.pcg 42 54
 /// match List.random_choice_with generator [|10, 20, 30|] with
 /// | (choice, _) -> List.contains choice [|10, 20, 30|]
 /// ```
@@ -1624,7 +1624,7 @@ def random_choices_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref [|'a|] 
 /// @complexity O(n + k)
 ///
 /// ```tsuzuri run=5
-/// let generator = Random.pcg 42i64u 54i64u
+/// let generator = Random.pcg 42 54
 /// match List.random_choices_with generator 5 [|10, 20, 30|] with
 /// | (chosen, _) -> List.len chosen
 /// ```
@@ -1647,7 +1647,7 @@ def random_sample_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref [|'a|] -
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=3
-/// let generator = Random.pcg 42i64u 54i64u
+/// let generator = Random.pcg 42 54
 /// match List.random_sample_with generator 3 [|10, 20, 30, 40, 50|] with
 /// | (sampled, _) -> List.len (List.distinct sampled)
 /// ```

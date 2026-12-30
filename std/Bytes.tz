@@ -6,13 +6,13 @@
 // reads or writes a byte slice or vector takes that subject as its last parameter (D-59).
 
 private pure def hex_nibble :: own ubyte -> i64u = \byte ->
-    let dec = Int.wrapping_sub byte 48uy
-    if dec < 10uy then dec as i64u
+    let dec = Int.wrapping_sub byte 48
+    if dec < 10 then dec as i64u
     else
-        let folded = byte ||| 32uy
-        let hex = Int.wrapping_sub folded 97uy
-        if hex < 6uy then (hex as i64u) + 10i64u
-        else 255i64u
+        let folded = byte ||| 32
+        let hex = Int.wrapping_sub folded 97
+        if hex < 6 then (hex as i64u) + 10
+        else 255
 
 /// Reads a signed ASCII decimal `i64` starting at `start` in `bytes` (optional `+` or `-` followed
 /// by one or more ASCII digits `0`-`9`; no whitespace, underscores, or base prefixes). Returns
@@ -21,32 +21,32 @@ private pure def hex_nibble :: own ubyte -> i64u = \byte ->
 ///
 /// ```tsuzuri run=-42%203
 /// let text = u8"-42ms"
-/// match Bytes.read_i64 0 (Utf8String.as_bytes (ref text)) with
+/// match Bytes.read_i64 0 (Utf8String.as_bytes text) with
 /// | Maybe.Some (value, next) -> $"{value} {next}"
 /// | Maybe.None -> "none"
 /// ```
 pure def read_i64 :: own i64 -> ref [ubyte] -> Maybe<(i64 * i64)> = \start bytes ->
     if start >= 0 && start < bytes.length then
         let first = bytes[start]
-        let negative = first == 45uy
-        let digit_start = if negative || first == 43uy then start + 1 else start
-        let max_last = if negative then 8i64u else 7i64u
-        let mut magnitude = 0i64u
+        let negative = first == 45
+        let digit_start = if negative || first == 43 then start + 1 else start
+        let max_last = if negative then 8 else 7
+        let mut magnitude = 0
         let mut next = digit_start
         let mut overflow = false
         for index in digit_start ..< bytes.length do
             if index >= 0 && index < bytes.length then
                 let byte = bytes[index]
-                if byte < 48uy || byte > 57uy then break
-                let digit = (byte - 48uy) as i64u
-                if magnitude > 922337203685477580i64u || (magnitude == 922337203685477580i64u && digit > max_last) then
+                if byte < 48 || byte > 57 then break
+                let digit = (byte - 48) as i64u
+                if magnitude > 922337203685477580 || (magnitude == 922337203685477580 && digit > max_last) then
                     overflow = true
                     break
-                magnitude = magnitude * 10i64u + digit
+                magnitude = magnitude * 10 + digit
                 next = index + 1
         if overflow || next == digit_start then Maybe.None
         else
-            let value = if negative then (Int.wrapping_sub 0i64u magnitude) as i64 else magnitude as i64
+            let value = if negative then (Int.wrapping_sub 0 magnitude) as i64 else magnitude as i64
             Maybe.Some (value, next)
     else Maybe.None
 
@@ -57,26 +57,26 @@ pure def read_i64 :: own i64 -> ref [ubyte] -> Maybe<(i64 * i64)> = \start bytes
 ///
 /// ```tsuzuri run=1024%204
 /// let text = u8"1024B"
-/// match Bytes.read_u64 0 (Utf8String.as_bytes (ref text)) with
+/// match Bytes.read_u64 0 (Utf8String.as_bytes text) with
 /// | Maybe.Some (value, next) -> $"{value} {next}"
 /// | Maybe.None -> "none"
 /// ```
 pure def read_u64 :: own i64 -> ref [ubyte] -> Maybe<(i64u * i64)> = \start bytes ->
     if start >= 0 && start < bytes.length then
         let first = bytes[start]
-        let digit_start = if first == 43uy then start + 1 else start
-        let mut value = 0i64u
+        let digit_start = if first == 43 then start + 1 else start
+        let mut value = 0
         let mut next = digit_start
         let mut overflow = false
         for index in digit_start ..< bytes.length do
             if index >= 0 && index < bytes.length then
                 let byte = bytes[index]
-                if byte < 48uy || byte > 57uy then break
-                let digit = (byte - 48uy) as i64u
-                if value > 1844674407370955161i64u || (value == 1844674407370955161i64u && digit > 5i64u) then
+                if byte < 48 || byte > 57 then break
+                let digit = (byte - 48) as i64u
+                if value > 1844674407370955161 || (value == 1844674407370955161 && digit > 5) then
                     overflow = true
                     break
-                value = value * 10i64u + digit
+                value = value * 10 + digit
                 next = index + 1
         if overflow || next == digit_start then Maybe.None
         else Maybe.Some (value, next)
@@ -89,23 +89,23 @@ pure def read_u64 :: own i64 -> ref [ubyte] -> Maybe<(i64u * i64)> = \start byte
 ///
 /// ```tsuzuri run=4095%203
 /// let text = u8"fFf\r\n"
-/// match Bytes.read_hex 0 (Utf8String.as_bytes (ref text)) with
+/// match Bytes.read_hex 0 (Utf8String.as_bytes text) with
 /// | Maybe.Some (value, next) -> $"{value} {next}"
 /// | Maybe.None -> "none"
 /// ```
 pure def read_hex :: own i64 -> ref [ubyte] -> Maybe<(i64u * i64)> = \start bytes ->
     if start >= 0 && start < bytes.length then
-        let mut value = 0i64u
+        let mut value = 0
         let mut next = start
         let mut overflow = false
         for index in start ..< bytes.length do
             if index >= 0 && index < bytes.length then
                 let digit = hex_nibble bytes[index]
-                if digit >= 16i64u then break
-                if value > 1152921504606846975i64u then
+                if digit >= 16 then break
+                if value > 1152921504606846975 then
                     overflow = true
                     break
-                value = (value <<< 4i64u) ||| digit
+                value = (value <<< 4) ||| digit
                 next = index + 1
         if overflow || next == start then Maybe.None
         else Maybe.Some (value, next)
@@ -118,7 +118,7 @@ pure def read_hex :: own i64 -> ref [ubyte] -> Maybe<(i64u * i64)> = \start byte
 ///
 /// ```tsuzuri run=-9223372036854775808
 /// let text = u8"-9223372036854775808"
-/// Bytes.parse_i64 (Utf8String.as_bytes (ref text)) |> Maybe.or 0
+/// Bytes.parse_i64 (Utf8String.as_bytes text) |> Maybe.or 0
 /// ```
 pure def parse_i64 :: ref [ubyte] -> Maybe<i64> = \bytes ->
     match read_i64 0 bytes with
@@ -130,7 +130,7 @@ pure def parse_i64 :: ref [ubyte] -> Maybe<i64> = \bytes ->
 ///
 /// ```tsuzuri run=18446744073709551615
 /// let text = u8"18446744073709551615"
-/// Bytes.parse_u64 (Utf8String.as_bytes (ref text)) |> Maybe.or 0i64u
+/// Bytes.parse_u64 (Utf8String.as_bytes text) |> Maybe.or 0
 /// ```
 pure def parse_u64 :: ref [ubyte] -> Maybe<i64u> = \bytes ->
     match read_u64 0 bytes with
@@ -142,7 +142,7 @@ pure def parse_u64 :: ref [ubyte] -> Maybe<i64u> = \bytes ->
 ///
 /// ```tsuzuri run=3735928559
 /// let text = u8"deadBEEF"
-/// Bytes.parse_hex (Utf8String.as_bytes (ref text)) |> Maybe.or 0i64u
+/// Bytes.parse_hex (Utf8String.as_bytes text) |> Maybe.or 0
 /// ```
 pure def parse_hex :: ref [ubyte] -> Maybe<i64u> = \bytes ->
     match read_hex 0 bytes with
@@ -152,27 +152,27 @@ pure def parse_hex :: ref [ubyte] -> Maybe<i64u> = \bytes ->
 /// Exact number of ASCII decimal digits (`1` to `20`) required to format `value`.
 ///
 /// ```tsuzuri run=1%2020
-/// $"{Bytes.digits_u64 0i64u} {Bytes.digits_u64 18446744073709551615i64u}"
+/// $"{Bytes.digits_u64 0} {Bytes.digits_u64 18446744073709551615}"
 /// ```
 pure def digits_u64 :: own i64u -> i64 = \value ->
-    if value < 10000000000i64u then
-        if value < 100000i64u then
-            if value < 100i64u then (if value < 10i64u then 1 else 2)
-            elif value < 1000i64u then 3
-            elif value < 10000i64u then 4
+    if value < 10000000000 then
+        if value < 100000 then
+            if value < 100 then (if value < 10 then 1 else 2)
+            elif value < 1000 then 3
+            elif value < 10000 then 4
             else 5
-        elif value < 10000000i64u then (if value < 1000000i64u then 6 else 7)
-        elif value < 100000000i64u then 8
-        elif value < 1000000000i64u then 9
+        elif value < 10000000 then (if value < 1000000 then 6 else 7)
+        elif value < 100000000 then 8
+        elif value < 1000000000 then 9
         else 10
-    elif value < 1000000000000000i64u then
-        if value < 1000000000000i64u then (if value < 100000000000i64u then 11 else 12)
-        elif value < 10000000000000i64u then 13
-        elif value < 100000000000000i64u then 14
+    elif value < 1000000000000000 then
+        if value < 1000000000000 then (if value < 100000000000 then 11 else 12)
+        elif value < 10000000000000 then 13
+        elif value < 100000000000000 then 14
         else 15
-    elif value < 100000000000000000i64u then (if value < 10000000000000000i64u then 16 else 17)
-    elif value < 1000000000000000000i64u then 18
-    elif value < 10000000000000000000i64u then 19
+    elif value < 100000000000000000 then (if value < 10000000000000000 then 16 else 17)
+    elif value < 1000000000000000000 then 18
+    elif value < 10000000000000000000 then 19
     else 20
 
 /// Exact number of ASCII bytes (`1` to `20`, including a leading `-` when negative) required to
@@ -188,10 +188,10 @@ pure def digits_i64 :: own i64 -> i64 = \value ->
 /// format `value`.
 ///
 /// ```tsuzuri run=1%202%2016
-/// $"{Bytes.hex_digits 0i64u} {Bytes.hex_digits 255i64u} {Bytes.hex_digits 18446744073709551615i64u}"
+/// $"{Bytes.hex_digits 0} {Bytes.hex_digits 255} {Bytes.hex_digits 18446744073709551615}"
 /// ```
 pure def hex_digits :: own i64u -> i64 = \value ->
-    if value == 0i64u then 1 else (67 - Int.leading_zeros value) >>> 2
+    if value == 0 then 1 else (67 - Int.leading_zeros value) >>> 2
 
 /// Writes the signed ASCII decimal representation of `value` into `bytes` starting at `position`,
 /// returning `position + written`. Traps with `BoundsCheck` without modifying any byte when
@@ -199,7 +199,7 @@ pure def hex_digits :: own i64u -> i64 = \value ->
 ///
 /// ```tsuzuri run=-42%203
 /// let mut buf: [ubyte] = [0, 0, 0, 0]
-/// let next = Bytes.put_i64 0 (-42) (ref mut buf)
+/// let next = Bytes.put_i64 0 (-42) buf
 /// let text = Maybe.get (Utf8String.from_slice (ref buf[0 ..< next]))
 /// $"{text} {next}"
 /// ```
@@ -211,7 +211,7 @@ def put_i64 :: own i64 -> own i64 -> ref mut [ubyte..] -> i64 = \position value 
 ///
 /// ```tsuzuri run=12345%205
 /// let mut buf: [ubyte] = [0, 0, 0, 0, 0]
-/// let next = Bytes.put_u64 0 12345i64u (ref mut buf)
+/// let next = Bytes.put_u64 0 12345 buf
 /// let text = Maybe.get (Utf8String.from_slice (ref buf[0 ..< next]))
 /// $"{text} {next}"
 /// ```
@@ -223,7 +223,7 @@ def put_u64 :: own i64 -> own i64u -> ref mut [ubyte..] -> i64 = \position value
 ///
 /// ```tsuzuri run=deadbeef%208
 /// let mut buf: [ubyte] = [0, 0, 0, 0, 0, 0, 0, 0]
-/// let next = Bytes.put_hex 0 3735928559i64u (ref mut buf)
+/// let next = Bytes.put_hex 0 3735928559 buf
 /// let text = Maybe.get (Utf8String.from_slice (ref buf[0 ..< next]))
 /// $"{text} {next}"
 /// ```
@@ -235,15 +235,15 @@ def put_hex :: own i64 -> own i64u -> ref mut [ubyte..] -> i64 = \position value
 ///
 /// ```tsuzuri run=DEADBEEF%208
 /// let mut buf: [ubyte] = [0, 0, 0, 0, 0, 0, 0, 0]
-/// let next = Bytes.put_hex_up 0 3735928559i64u (ref mut buf)
+/// let next = Bytes.put_hex_up 0 3735928559 buf
 /// let text = Maybe.get (Utf8String.from_slice (ref buf[0 ..< next]))
 /// $"{text} {next}"
 /// ```
 def put_hex_up :: own i64 -> own i64u -> ref mut [ubyte..] -> i64 = \position value bytes -> Bytes.__write_u64_hex_ascii position value true bytes
 
-private pure def is_ascii_whitespace :: own ubyte -> bool = \byte -> byte == 32uy || (byte >= 9uy && byte <= 13uy)
+private pure def is_ascii_whitespace :: own ubyte -> bool = \byte -> byte == 32 || (byte >= 9 && byte <= 13)
 
-private pure def ascii_lower_byte :: own ubyte -> ubyte = \byte -> if byte >= 65uy && byte <= 90uy then byte + 32uy else byte
+private pure def ascii_lower_byte :: own ubyte -> ubyte = \byte -> if byte >= 65 && byte <= 90 then byte + 32 else byte
 
 /// Splits `bytes` at the first occurrence of `delimiter`, returning zero-copy slices before and
 /// after the delimiter (excluding `delimiter` itself), or `None` when `delimiter` does not appear.
@@ -252,7 +252,7 @@ private pure def ascii_lower_byte :: own ubyte -> ubyte = \byte -> if byte >= 65
 ///
 /// ```tsuzuri run=host|8080
 /// let addr = "host:8080"B
-/// match Bytes.split_byte ':'B (ref addr) with
+/// match Bytes.split_byte ':'B addr with
 /// | Maybe.Some (host, port) ->
 ///     $"{Maybe.get (Utf8String.from_slice host)}|{Maybe.get (Utf8String.from_slice port)}"
 /// | Maybe.None -> "none"
@@ -272,7 +272,7 @@ pure def split_byte :: own ubyte -> ref [ubyte] -> Maybe<(ref [ubyte] * ref [uby
 ///
 /// ```tsuzuri run=a/b|c.tz
 /// let path = "a/b/c.tz"B
-/// match Bytes.rsplit_byte '/'B (ref path) with
+/// match Bytes.rsplit_byte '/'B path with
 /// | Maybe.Some (dir, file) ->
 ///     $"{Maybe.get (Utf8String.from_slice dir)}|{Maybe.get (Utf8String.from_slice file)}"
 /// | Maybe.None -> "none"
@@ -293,7 +293,7 @@ pure def rsplit_byte :: own ubyte -> ref [ubyte] -> Maybe<(ref [ubyte] * ref [ub
 ///
 /// ```tsuzuri run=Host|example.com
 /// let header = "Host: example.com"B
-/// match Bytes.split_once ": "B (ref header) with
+/// match Bytes.split_once ": "B header with
 /// | Maybe.Some (name, value) ->
 ///     $"{Maybe.get (Utf8String.from_slice name)}|{Maybe.get (Utf8String.from_slice value)}"
 /// | Maybe.None -> "none"
@@ -313,7 +313,7 @@ pure def split_once { r } :: ref [ubyte] -> ref { r } [ubyte] -> Maybe<(ref [uby
 ///
 /// ```tsuzuri run=true%20false
 /// let line = "GET / HTTP/1.1"B
-/// $"{Bytes.has_pfx "GET "B (ref line)} {Bytes.has_pfx "POST "B (ref line)}"
+/// $"{Bytes.has_pfx "GET "B line} {Bytes.has_pfx "POST "B line}"
 /// ```
 pure def has_pfx :: ref [ubyte] -> ref [ubyte] -> bool = \prefix bytes ->
     let n = prefix.length
@@ -326,7 +326,7 @@ pure def has_pfx :: ref [ubyte] -> ref [ubyte] -> bool = \prefix bytes ->
 ///
 /// ```tsuzuri run=true%20false
 /// let line = "GET / HTTP/1.1"B
-/// $"{Bytes.has_sfx "HTTP/1.1"B (ref line)} {Bytes.has_sfx "HTTP/2"B (ref line)}"
+/// $"{Bytes.has_sfx "HTTP/1.1"B line} {Bytes.has_sfx "HTTP/2"B line}"
 /// ```
 pure def has_sfx :: ref [ubyte] -> ref [ubyte] -> bool = \suffix bytes ->
     let n = suffix.length
@@ -343,7 +343,7 @@ pure def has_sfx :: ref [ubyte] -> ref [ubyte] -> bool = \suffix bytes ->
 ///
 /// ```tsuzuri run=/index
 /// let line = "GET /index"B
-/// match Bytes.strip_prefix "GET "B (ref line) with
+/// match Bytes.strip_prefix "GET "B line with
 /// | Maybe.Some rest -> Maybe.get (Utf8String.from_slice rest)
 /// | Maybe.None -> u8"none"
 /// ```
@@ -361,7 +361,7 @@ pure def strip_prefix { r } :: ref [ubyte] -> ref { r } [ubyte] -> Maybe<ref [ub
 ///
 /// ```tsuzuri run=GET%20/
 /// let line = "GET / HTTP/1.1"B
-/// match Bytes.strip_suffix " HTTP/1.1"B (ref line) with
+/// match Bytes.strip_suffix " HTTP/1.1"B line with
 /// | Maybe.Some head -> Maybe.get (Utf8String.from_slice head)
 /// | Maybe.None -> u8"none"
 /// ```
@@ -381,7 +381,7 @@ pure def strip_suffix { r } :: ref [ubyte] -> ref { r } [ubyte] -> Maybe<ref [ub
 ///
 /// ```tsuzuri run=[hi%20]
 /// let raw = " \t\r\nhi "B
-/// let trimmed = Bytes.trim_start (ref raw)
+/// let trimmed = Bytes.trim_start raw
 /// $"[{Maybe.get (Utf8String.from_slice trimmed)}]"
 /// ```
 pure def trim_start :: ref [ubyte] -> ref [ubyte] = \bytes ->
@@ -400,7 +400,7 @@ pure def trim_start :: ref [ubyte] -> ref [ubyte] = \bytes ->
 ///
 /// ```tsuzuri run=[%20hi]
 /// let raw = " hi\t\r\n"B
-/// let trimmed = Bytes.trim_end (ref raw)
+/// let trimmed = Bytes.trim_end raw
 /// $"[{Maybe.get (Utf8String.from_slice trimmed)}]"
 /// ```
 pure def trim_end :: ref [ubyte] -> ref [ubyte] = \bytes ->
@@ -420,7 +420,7 @@ pure def trim_end :: ref [ubyte] -> ref [ubyte] = \bytes ->
 ///
 /// ```tsuzuri run=[close]
 /// let raw = " \tclose\r\n"B
-/// let trimmed = Bytes.trim (ref raw)
+/// let trimmed = Bytes.trim raw
 /// $"[{Maybe.get (Utf8String.from_slice trimmed)}]"
 /// ```
 pure def trim :: ref [ubyte] -> ref [ubyte] = \bytes -> trim_end (trim_start bytes)
@@ -434,16 +434,16 @@ pure def trim :: ref [ubyte] -> ref [ubyte] = \bytes -> trim_end (trim_start byt
 ///
 /// ```tsuzuri run=true%20false
 /// let header = "Content-Length"B
-/// $"{Bytes.eq_fold "content-length"B (ref header)} {Bytes.eq_fold "content-type"B (ref header)}"
+/// $"{Bytes.eq_fold "content-length"B header} {Bytes.eq_fold "content-type"B header}"
 /// ```
 pure def eq_fold :: ref [ubyte] -> ref [ubyte] -> bool = \other bytes ->
     if other.length != bytes.length then false
     else
         let chunks = bytes.length >>> 4
-        let v_0: i8ux16 = Simd.splat 0uy
-        let v_32: i8ux16 = Simd.splat 32uy
-        let v_a: i8ux16 = Simd.splat 97uy
-        let v_25: i8ux16 = Simd.splat 25uy
+        let v_0: i8ux16 = Simd.splat 0
+        let v_32: i8ux16 = Simd.splat 32
+        let v_a: i8ux16 = Simd.splat 97
+        let v_25: i8ux16 = Simd.splat 25
         let mut equal = true
         for block in 0 ..< chunks do
             let offset = block <<< 4
@@ -474,7 +474,7 @@ pure def eq_fold :: ref [ubyte] -> ref [ubyte] -> bool = \other bytes ->
 ///
 /// ```tsuzuri run=true%20false
 /// let auth = "Bearer token123"B
-/// $"{Bytes.has_pfx_fold "bearer "B (ref auth)} {Bytes.has_pfx_fold "basic "B (ref auth)}"
+/// $"{Bytes.has_pfx_fold "bearer "B auth} {Bytes.has_pfx_fold "basic "B auth}"
 /// ```
 pure def has_pfx_fold :: ref [ubyte] -> ref [ubyte] -> bool = \prefix bytes ->
     let n = prefix.length
@@ -491,11 +491,11 @@ pure def has_pfx_fold :: ref [ubyte] -> ref [ubyte] -> bool = \prefix bytes ->
 /// @see Bytes.append_u32_le
 ///
 /// ```tsuzuri run=[2,%201]
-/// Vec.with_cap 4 |> Bytes.append_u16_le 0x0102i16u |> Vec.to_array
+/// Vec.with_cap 4 |> Bytes.append_u16_le 0x0102 |> Vec.to_array
 /// ```
 def append_u16_le :: own i16u -> own Vec<ubyte> -> Vec<ubyte> = \value output ->
     let mut owned = output
-    Bytes.push_u16_le value (ref mut owned)
+    Bytes.push_u16_le value owned
     owned
 
 /// Appends the 4 little-endian bytes of `value` to `output` via a single capacity check and
@@ -506,11 +506,11 @@ def append_u16_le :: own i16u -> own Vec<ubyte> -> Vec<ubyte> = \value output ->
 /// @see Bytes.append_u64_le
 ///
 /// ```tsuzuri run=[4,%203,%202,%201]
-/// Vec.with_cap 8 |> Bytes.append_u32_le 0x01020304i32u |> Vec.to_array
+/// Vec.with_cap 8 |> Bytes.append_u32_le 0x01020304 |> Vec.to_array
 /// ```
 def append_u32_le :: own i32u -> own Vec<ubyte> -> Vec<ubyte> = \value output ->
     let mut owned = output
-    Bytes.push_u32_le value (ref mut owned)
+    Bytes.push_u32_le value owned
     owned
 
 /// Appends the 8 little-endian bytes of `value` to `output` via a single capacity check and
@@ -521,11 +521,11 @@ def append_u32_le :: own i32u -> own Vec<ubyte> -> Vec<ubyte> = \value output ->
 /// @see Bytes.append_u32_le
 ///
 /// ```tsuzuri run=[8,%207,%206,%205,%204,%203,%202,%201]
-/// Vec.with_cap 16 |> Bytes.append_u64_le 0x0102030405060708i64u |> Vec.to_array
+/// Vec.with_cap 16 |> Bytes.append_u64_le 0x0102030405060708 |> Vec.to_array
 /// ```
 def append_u64_le :: own i64u -> own Vec<ubyte> -> Vec<ubyte> = \value output ->
     let mut owned = output
-    Bytes.push_u64_le value (ref mut owned)
+    Bytes.push_u64_le value owned
     owned
 
 /// Owned form of `Bytes.extend_repeat_within` (D24): appends `count` bytes from `len - distance`
@@ -537,11 +537,11 @@ def append_u64_le :: own i64u -> own Vec<ubyte> -> Vec<ubyte> = \value output ->
 /// @see Vec.extend_within
 ///
 /// ```tsuzuri run=[1,%202,%201,%202,%201,%202,%201]
-/// Vec.of_array [1uy, 2uy] |> Bytes.repeat_within 2 5 |> Vec.to_array
+/// Vec.of_array [1, 2] |> Bytes.repeat_within 2 5 |> Vec.to_array
 /// ```
 def repeat_within :: own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \distance count output ->
     let mut owned = output
-    Bytes.extend_repeat_within distance count (ref mut owned)
+    Bytes.extend_repeat_within distance count owned
     owned
 
 /// Reinterprets `bytes` as a shared slice of `PlainBytes` elements with zero copies and zero
@@ -555,7 +555,7 @@ def repeat_within :: own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \dista
 ///
 /// ```tsuzuri run=2
 /// let raw = [1uy, 0uy, 2uy, 0uy]
-/// match Bytes.cast_slice (ref raw) with
+/// match Bytes.cast_slice raw with
 /// | Maybe.Some (xs: ref [i16u]) -> xs.length
 /// | Maybe.None -> 0
 /// ```
@@ -573,8 +573,8 @@ pure def cast_slice { r } :: PlainBytes<'a> => ref { r } [ubyte] -> Maybe<ref { 
 ///
 /// ```tsuzuri run=5
 /// let mut raw = [0uy, 0uy, 0uy, 0uy]
-/// match Bytes.cast_slice_mut (ref mut raw) with
-/// | Maybe.Some (xs: ref mut [i16u..]) -> xs[0] = 5i16u
+/// match Bytes.cast_slice_mut raw with
+/// | Maybe.Some (xs: ref mut [i16u..]) -> xs[0] = 5
 /// | Maybe.None -> ()
 /// raw[0] as i64
 /// ```
@@ -589,8 +589,8 @@ def cast_slice_mut { r } :: PlainBytes<'a> => ref mut { r } [ubyte..] -> Maybe<r
 /// @see Bytes.cast_slice
 ///
 /// ```tsuzuri run=4
-/// let xs = [1i16u, 2i16u]
-/// (Bytes.as_bytes (ref xs)).length
+/// let xs = [1us, 2]
+/// (Bytes.as_bytes xs).length
 /// ```
 pure def as_bytes { r } :: PlainBytes<'a> => ref { r } ['a] -> ref { r } [ubyte] = \values ->
     Bytes.__as_bytes values
@@ -603,9 +603,9 @@ pure def as_bytes { r } :: PlainBytes<'a> => ref { r } ['a] -> ref { r } [ubyte]
 /// @see Bytes.cast_slice_mut
 ///
 /// ```tsuzuri run=7
-/// let mut xs = [0i16u]
-/// let raw = Bytes.as_bytes_mut (ref mut xs)
-/// raw[0] = 7uy
+/// let mut xs = [0us]
+/// let raw = Bytes.as_bytes_mut xs
+/// raw[0] = 7
 /// xs[0] as i64
 /// ```
 def as_bytes_mut { r } :: PlainBytes<'a> => ref mut { r } ['a..] -> ref mut { r } [ubyte..] = \values ->

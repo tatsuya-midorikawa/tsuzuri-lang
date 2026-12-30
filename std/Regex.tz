@@ -192,12 +192,12 @@ private const DFA_MATCH_DEAD: i64 = -3
 private const FLAT_DFA_MAX_STATES: i64 = 256
 private const FLAT_LAZY_SIZE: i64 = 65536
 private const FLAT_LAZY_MASK: i64 = 65535
-private const FLAT_UNCOMPILED: i32 = -1i32
-private const FLAT_DEAD: i32 = -2i32
-private const FLAT_MATCH_DEAD: i32 = -3i32
-private const FLAT_QUIT: i32 = -4i32
-private const FLAT_START_SKIP: i32 = -5i32
-private const FLAT_MATCH_BASE: i32 = 65536i32
+private const FLAT_UNCOMPILED: i32 = -1i
+private const FLAT_DEAD: i32 = -2i
+private const FLAT_MATCH_DEAD: i32 = -3i
+private const FLAT_QUIT: i32 = -4i
+private const FLAT_START_SKIP: i32 = -5i
+private const FLAT_MATCH_BASE: i32 = 65536i
 
 // D34 anchored One-Pass capture DFA constants.
 private const OP_NFA_MATCH: i64 = 0
@@ -3119,13 +3119,13 @@ private def build_onepass_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64]
                     i = i + 1
                 if !ok then empty_onepass_plan ()
                 else
-                    let mut table = new [i64u](num_states * 128, \_ -> 65535i64u)
+                    let mut table = new [i64u](num_states * 128, \_ -> 65535ul)
                     let mut has_match = new [ubyte](num_states, \_ -> 0uy)
                     let mut match_wins = new [ubyte](num_states, \_ -> 0uy)
-                    let mut match_saves = new [i64u](num_states, \_ -> 0i64u)
+                    let mut match_saves = new [i64u](num_states, \_ -> 0ul)
                     let mut stk_pc = new [i64](MAX_ONEPASS_INSTS, \_ -> 0)
                     let mut stk_cnt = new [i64](MAX_ONEPASS_INSTS, \_ -> 0)
-                    let mut stk_sv = new [i64u](MAX_ONEPASS_INSTS, \_ -> 0i64u)
+                    let mut stk_sv = new [i64u](MAX_ONEPASS_INSTS, \_ -> 0ul)
                     let mut visited = new [ubyte](n_insts, \_ -> 0uy)
                     let mut sid = 0
                     while ok && sid < num_states do
@@ -3136,7 +3136,7 @@ private def build_onepass_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64]
                         let mut sp = 1
                         stk_pc[0] = entry_pcs[sid]
                         stk_cnt[0] = 0
-                        stk_sv[0] = 0i64u
+                        stk_sv[0] = 0ul
                         let mut saw_consuming = false
                         let base = sid * 128
                         while ok && sp > 0 do
@@ -3166,7 +3166,7 @@ private def build_onepass_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64]
                                 elif op == OP_NFA_SAVE then
                                     if scnt >= 6 then ok = false
                                     else
-                                        let slot_code = ((insts[4 * pc + 1] + 1) as i64u) &&& 255i64u
+                                        let slot_code = ((insts[4 * pc + 1] + 1) as i64u) &&& 255ul
                                         let nbits = sbits ||| (slot_code <<< (scnt * 8))
                                         stk_pc[sp] = insts[4 * pc + 2]
                                         stk_cnt[sp] = scnt + 1
@@ -3180,7 +3180,7 @@ private def build_onepass_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64]
                                 elif op == OP_NFA_BYTE then
                                     saw_consuming = true
                                     let c = insts[4 * pc + 1]
-                                    if (table[base + c] &&& 65535i64u) != 65535i64u then ok = false
+                                    if (table[base + c] &&& 65535ul) != 65535ul then ok = false
                                     else
                                         let nsid = pc_to_sid[insts[4 * pc + 2]] as i64u
                                         table[base + c] = nsid ||| (sbits <<< 16)
@@ -3195,7 +3195,7 @@ private def build_onepass_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64]
                                     while ok && c < 128 do
                                         let word = if c < 64 then w0 else w1
                                         if (word &&& (1 <<< (c &&& 63))) != 0 then
-                                            if (table[base + c] &&& 65535i64u) != 65535i64u then ok = false
+                                            if (table[base + c] &&& 65535ul) != 65535ul then ok = false
                                             else table[base + c] = entry
                                         c = c + 1
                         sid = sid + 1
@@ -3283,36 +3283,36 @@ def compile :: ref string -> Result<Regex, Error> = \pattern ->
         }
     ) ->
         Result.Ok (Regex {
-                                                code: code, classes: classes, ranges: ranges, groups: groups, anchored: anchored,
-                                                fast_kind: fast_kind, fast_min: fast_min, fast_word_class: fast_word_class,
-                                                fast_lit_utf8: lit_utf8, fast_lit_utf16: lit_utf16,
-                                                fast_a1_off: a1_off, fast_a1_byte: a1_byte, fast_a2_off: a2_off, fast_a2_byte: a2_byte,
-                                                mlit_bytes: mlit_bytes, mlit_off: mlit_off, mlit_len: mlit_len, mlit_u16: mlit_u16,
-                                                mlit_anchor_off: mlit_anchor_off, mlit_min_len: mlit_min_len, mlit_two_byte: mlit_two_byte, mlit_anchors: mlit_anchors,
-                                                mlit_lo0: mlit_lo0, mlit_hi0: mlit_hi0, mlit_lo1: mlit_lo1, mlit_hi1: mlit_hi1,
-                                                mlit_bucket_off: mlit_bucket_off, mlit_bucket_len: mlit_bucket_len, mlit_bucket_ids: mlit_bucket_ids,
-                                                mlit_word_left: mlit_word_left, mlit_word_right: mlit_word_right, mlit_line_start: mlit_line_start, mlit_start_anchored: mlit_start_anchored,
-                                                mlit_first_w: mlit_first_w, mlit_last_w: mlit_last_w,
-                                                mlit_u16_min_len: mlit_u16_min_len, mlit_u16_anchors: mlit_u16_anchors,
-                                                mlit_u16_lo0: mlit_u16_lo0, mlit_u16_hi0: mlit_u16_hi0, mlit_u16_lo1: mlit_u16_lo1, mlit_u16_hi1: mlit_u16_hi1,
-                                                cls_table: cls_table, cls_simd_kind: cls_simd_kind, cls_simd_count: cls_simd_count, cls_simd_p: cls_simd_p,
-                                                pre_kind: pre_kind,
-                                                sr_count: sr_count,
-                                                sr_lo0: sr_lo0, sr_hi0: sr_hi0, sr_span0: sr_span0,
-                                                sr_lo1: sr_lo1, sr_hi1: sr_hi1, sr_span1: sr_span1,
-                                                sr_lo2: sr_lo2, sr_hi2: sr_hi2, sr_span2: sr_span2,
-                                                dfa_mode: dfa_mode, dfa_quit_non_ascii: dfa_quit_non_ascii, dfa_anchored: dfa_anchored,
-                                                dfa_stride: dfa_stride, dfa_byte_class: dfa_byte_class, dfa_class_rep: dfa_class_rep,
-                                                fwd_bnfa: fwd_bnfa, fwd_bclasses: fwd_bclasses, rev_bnfa: rev_bnfa, rev_bclasses: rev_bclasses,
-                                                dfa_eager: dfa_eager, fwd_trans: fwd_trans, fwd_start_unanchored: fwd_start_unanchored,
-                                                fwd_start_anchored: fwd_start_anchored, fwd_start_match: fwd_start_match, fwd_eoi_match: fwd_eoi_match,
-                                                flat_fwd_trans: flat_fwd_trans, flat_fwd_start_u: flat_fwd_start_u, flat_fwd_start_a: flat_fwd_start_a,
-                                                rev_eager: rev_eager, rev_trans: rev_trans, rev_start: rev_start,
-                                                rev_start_match: rev_start_match, rev_eoi_match: rev_eoi_match,
-                                                flat_rev_trans: flat_rev_trans, flat_rev_start: flat_rev_start,
-                                                op_ok: op_ok, op_table: op_table, op_has_match: op_has_match,
-                                                op_match_wins: op_match_wins, op_match_saves: op_match_saves
-                                            })
+            code: code, classes: classes, ranges: ranges, groups: groups, anchored: anchored,
+            fast_kind: fast_kind, fast_min: fast_min, fast_word_class: fast_word_class,
+            fast_lit_utf8: lit_utf8, fast_lit_utf16: lit_utf16,
+            fast_a1_off: a1_off, fast_a1_byte: a1_byte, fast_a2_off: a2_off, fast_a2_byte: a2_byte,
+            mlit_bytes: mlit_bytes, mlit_off: mlit_off, mlit_len: mlit_len, mlit_u16: mlit_u16,
+            mlit_anchor_off: mlit_anchor_off, mlit_min_len: mlit_min_len, mlit_two_byte: mlit_two_byte, mlit_anchors: mlit_anchors,
+            mlit_lo0: mlit_lo0, mlit_hi0: mlit_hi0, mlit_lo1: mlit_lo1, mlit_hi1: mlit_hi1,
+            mlit_bucket_off: mlit_bucket_off, mlit_bucket_len: mlit_bucket_len, mlit_bucket_ids: mlit_bucket_ids,
+            mlit_word_left: mlit_word_left, mlit_word_right: mlit_word_right, mlit_line_start: mlit_line_start, mlit_start_anchored: mlit_start_anchored,
+            mlit_first_w: mlit_first_w, mlit_last_w: mlit_last_w,
+            mlit_u16_min_len: mlit_u16_min_len, mlit_u16_anchors: mlit_u16_anchors,
+            mlit_u16_lo0: mlit_u16_lo0, mlit_u16_hi0: mlit_u16_hi0, mlit_u16_lo1: mlit_u16_lo1, mlit_u16_hi1: mlit_u16_hi1,
+            cls_table: cls_table, cls_simd_kind: cls_simd_kind, cls_simd_count: cls_simd_count, cls_simd_p: cls_simd_p,
+            pre_kind: pre_kind,
+            sr_count: sr_count,
+            sr_lo0: sr_lo0, sr_hi0: sr_hi0, sr_span0: sr_span0,
+            sr_lo1: sr_lo1, sr_hi1: sr_hi1, sr_span1: sr_span1,
+            sr_lo2: sr_lo2, sr_hi2: sr_hi2, sr_span2: sr_span2,
+            dfa_mode: dfa_mode, dfa_quit_non_ascii: dfa_quit_non_ascii, dfa_anchored: dfa_anchored,
+            dfa_stride: dfa_stride, dfa_byte_class: dfa_byte_class, dfa_class_rep: dfa_class_rep,
+            fwd_bnfa: fwd_bnfa, fwd_bclasses: fwd_bclasses, rev_bnfa: rev_bnfa, rev_bclasses: rev_bclasses,
+            dfa_eager: dfa_eager, fwd_trans: fwd_trans, fwd_start_unanchored: fwd_start_unanchored,
+            fwd_start_anchored: fwd_start_anchored, fwd_start_match: fwd_start_match, fwd_eoi_match: fwd_eoi_match,
+            flat_fwd_trans: flat_fwd_trans, flat_fwd_start_u: flat_fwd_start_u, flat_fwd_start_a: flat_fwd_start_a,
+            rev_eager: rev_eager, rev_trans: rev_trans, rev_start: rev_start,
+            rev_start_match: rev_start_match, rev_eoi_match: rev_eoi_match,
+            flat_rev_trans: flat_rev_trans, flat_rev_start: flat_rev_start,
+            op_ok: op_ok, op_table: op_table, op_has_match: op_has_match,
+            op_match_wins: op_match_wins, op_match_saves: op_match_saves
+        })
 
 /// `text` with a `\` before each of the 14 syntax characters `^ $ \ . * + ? ( ) [ ] { } |`, so that the
 /// pattern matches `text` literally.
@@ -3922,7 +3922,7 @@ private def skip_start_ranges_32 :: own i64 -> own ubyte -> own ubyte -> own uby
                     while p >= 0 && p + 32 <= bytes.length do
                         let chunk: i8ux32 = Simd.load bytes p
                         let bits = Simd.to_bitmask (Simd.le (chunk - vlo0) vsp0)
-                        if bits != 0i32u then
+                        if bits != 0u then
                             hit = p + Int.trailing_zeros bits
                             break
                         p = p + 32
@@ -3933,7 +3933,7 @@ private def skip_start_ranges_32 :: own i64 -> own ubyte -> own ubyte -> own uby
                         let chunk: i8ux32 = Simd.load bytes p
                         let m = Simd.le (chunk - vlo0) vsp0 ||| Simd.le (chunk - vlo1) vsp1
                         let bits = Simd.to_bitmask m
-                        if bits != 0i32u then
+                        if bits != 0u then
                             hit = p + Int.trailing_zeros bits
                             break
                         p = p + 32
@@ -3946,7 +3946,7 @@ private def skip_start_ranges_32 :: own i64 -> own ubyte -> own ubyte -> own uby
                         let chunk: i8ux32 = Simd.load bytes p
                         let m = Simd.le (chunk - vlo0) vsp0 ||| Simd.le (chunk - vlo1) vsp1 ||| Simd.le (chunk - vlo2) vsp2
                         let bits = Simd.to_bitmask m
-                        if bits != 0i32u then
+                        if bits != 0u then
                             hit = p + Int.trailing_zeros bits
                             break
                         p = p + 32
@@ -3957,7 +3957,7 @@ private def skip_start_ranges_32 :: own i64 -> own ubyte -> own ubyte -> own uby
                     while p >= 0 && p + 16 <= bytes.length do
                         let chunk: i8ux16 = Simd.load bytes p
                         let bits = Simd.to_bitmask (Simd.le (chunk - vlo0) vsp0)
-                        if bits != 0i32u then
+                        if bits != 0u then
                             hit = p + Int.trailing_zeros bits
                             break
                         p = p + 16
@@ -3968,7 +3968,7 @@ private def skip_start_ranges_32 :: own i64 -> own ubyte -> own ubyte -> own uby
                         let chunk: i8ux16 = Simd.load bytes p
                         let m = Simd.le (chunk - vlo0) vsp0 ||| Simd.le (chunk - vlo1) vsp1
                         let bits = Simd.to_bitmask m
-                        if bits != 0i32u then
+                        if bits != 0u then
                             hit = p + Int.trailing_zeros bits
                             break
                         p = p + 16
@@ -3981,7 +3981,7 @@ private def skip_start_ranges_32 :: own i64 -> own ubyte -> own ubyte -> own uby
                         let chunk: i8ux16 = Simd.load bytes p
                         let m = Simd.le (chunk - vlo0) vsp0 ||| Simd.le (chunk - vlo1) vsp1 ||| Simd.le (chunk - vlo2) vsp2
                         let bits = Simd.to_bitmask m
-                        if bits != 0i32u then
+                        if bits != 0u then
                             hit = p + Int.trailing_zeros bits
                             break
                         p = p + 16
@@ -4051,7 +4051,7 @@ private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
                         let m0 = Simd.le (c - vlo0) vsp0 ||| Simd.le (c - vlo1) vsp1
                         let m1 = Simd.le (c - vlo2) vsp2 ||| Simd.le (c - vlo3) vsp3
                         let bits = Simd.to_bitmask (m0 ||| m1)
-                        if bits != 0i32u then
+                        if bits != 0u then
                             hit = pos + Int.trailing_zeros bits
                             break
                         pos = pos + 32
@@ -4069,7 +4069,7 @@ private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
                         let m0 = Simd.le (c - vlo0) vsp0 ||| Simd.le (c - vlo1) vsp1
                         let m1 = Simd.le (c - vlo2) vsp2 ||| Simd.le (c - vlo3) vsp3
                         let bits = Simd.to_bitmask (m0 ||| m1)
-                        if bits != 0i32u then
+                        if bits != 0u then
                             hit = pos + Int.trailing_zeros bits
                             break
                         pos = pos + 16
@@ -4114,7 +4114,7 @@ private def u16_is_word_before :: ref Regex -> own i64 -> ref string -> own i64 
     if pos <= 0 then false
     else
         let u = text[pos - 1]
-        if u < 128i16u then is_ascii_word (u as ubyte)
+        if u < 128us then is_ascii_word (u as ubyte)
         else
             let sc = before16 text pos
             sc >= 0 && in_class re wcls sc
@@ -4123,7 +4123,7 @@ private def u16_is_word_at :: ref Regex -> own i64 -> ref string -> own i64 -> b
     if pos >= text.length then false
     else
         let u = text[pos]
-        if u < 128i16u then is_ascii_word (u as ubyte)
+        if u < 128us then is_ascii_word (u as ubyte)
         else
             let h = scalar16 text pos
             h >= 0 && in_class re wcls (h / 8)
@@ -4144,7 +4144,7 @@ private def verify_multi_at_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own 
         let mut matched_len = -1
         if count <= 8 then
             let mut bits: i32u = bmask as i32u
-            while bits != 0i32u do
+            while bits != 0u do
                 let lid = Int.trailing_zeros bits
                 if lid < count then
                     let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0uy))
@@ -4155,7 +4155,7 @@ private def verify_multi_at_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own 
                             if r_ok then
                                 matched_len = l
                                 break
-                bits = bits &&& (bits - 1i32u)
+                bits = bits &&& (bits - 1u)
         elif (bmask &&& (bmask - 1uy)) == 0uy then
             let bk = Int.trailing_zeros (bmask as i32u)
             let boff = re.mlit_bucket_off[bk]
@@ -4227,8 +4227,8 @@ private def find_multi_lit_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 
                     let r0 = Simd.swizzle_lanes16 vlo0 (c0 &&& mask0f) &&& Simd.swizzle_lanes16 vhi0 (c0 >>> 4)
                     let r1 = Simd.swizzle_lanes16 vlo1 (c1 &&& mask0f) &&& Simd.swizzle_lanes16 vhi1 (c1 >>> 4)
                     let mut bits: i32u = Simd.to_bitmask (Simd.ne (r0 &&& r1) zero)
-                    if Bool.unlikely (bits != 0i32u) then
-                        while bits != 0i32u do
+                    if Bool.unlikely (bits != 0u) then
+                        while bits != 0u do
                             let k = Int.trailing_zeros bits
                             let hit = pos + k
                             let bmask = teddy_mask_at re bytes hit
@@ -4238,7 +4238,7 @@ private def find_multi_lit_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 
                                 res_s = cand
                                 res_e = cand + mlen
                                 break
-                            bits = bits &&& (bits - 1i32u)
+                            bits = bits &&& (bits - 1u)
                         if res_s >= 0 then break
                     pos = pos + 32
             if res_s < 0 && pos + 16 <= scan_end && pos + 17 <= n then
@@ -4254,8 +4254,8 @@ private def find_multi_lit_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 
                     let r0 = Simd.swizzle vlo0 (c0 &&& mask0f) &&& Simd.swizzle vhi0 (c0 >>> 4)
                     let r1 = Simd.swizzle vlo1 (c1 &&& mask0f) &&& Simd.swizzle vhi1 (c1 >>> 4)
                     let mut bits: i32u = Simd.to_bitmask (Simd.ne (r0 &&& r1) zero)
-                    if Bool.unlikely (bits != 0i32u) then
-                        while bits != 0i32u do
+                    if Bool.unlikely (bits != 0u) then
+                        while bits != 0u do
                             let k = Int.trailing_zeros bits
                             let hit = pos + k
                             let bmask = teddy_mask_at re bytes hit
@@ -4265,7 +4265,7 @@ private def find_multi_lit_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 
                                 res_s = cand
                                 res_e = cand + mlen
                                 break
-                            bits = bits &&& (bits - 1i32u)
+                            bits = bits &&& (bits - 1u)
                         if res_s >= 0 then break
                     pos = pos + 16
             while res_s < 0 && pos < scan_end do
@@ -4301,8 +4301,8 @@ private def find_multi_lit_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 
                         let c0: i8ux32 = Simd.load bytes pos
                         let r0 = Simd.swizzle_lanes16 vlo0 (c0 &&& mask0f) &&& Simd.swizzle_lanes16 vhi0 (c0 >>> 4)
                         let mut bits: i32u = Simd.to_bitmask (Simd.ne r0 zero)
-                        if Bool.unlikely (bits != 0i32u) then
-                            while bits != 0i32u do
+                        if Bool.unlikely (bits != 0u) then
+                            while bits != 0u do
                                 let k = Int.trailing_zeros bits
                                 let hit = pos + k
                                 let bmask = teddy_mask_at re bytes hit
@@ -4312,7 +4312,7 @@ private def find_multi_lit_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 
                                     res_s = cand
                                     res_e = cand + mlen
                                     break
-                                bits = bits &&& (bits - 1i32u)
+                                bits = bits &&& (bits - 1u)
                             if res_s >= 0 then break
                         pos = pos + 32
                 if res_s < 0 && pos + 16 <= scan_end then
@@ -4324,8 +4324,8 @@ private def find_multi_lit_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 
                         let c0: i8ux16 = Simd.load bytes pos
                         let r0 = Simd.swizzle vlo0 (c0 &&& mask0f) &&& Simd.swizzle vhi0 (c0 >>> 4)
                         let mut bits: i32u = Simd.to_bitmask (Simd.ne r0 zero)
-                        if Bool.unlikely (bits != 0i32u) then
-                            while bits != 0i32u do
+                        if Bool.unlikely (bits != 0u) then
+                            while bits != 0u do
                                 let k = Int.trailing_zeros bits
                                 let hit = pos + k
                                 let bmask = teddy_mask_at re bytes hit
@@ -4335,7 +4335,7 @@ private def find_multi_lit_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 
                                     res_s = cand
                                     res_e = cand + mlen
                                     break
-                                bits = bits &&& (bits - 1i32u)
+                                bits = bits &&& (bits - 1u)
                             if res_s >= 0 then break
                         pos = pos + 16
             while res_s < 0 && pos < scan_end do
@@ -4393,7 +4393,7 @@ private def eager_fwd_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own bool -
                     while pos < bytes.length do
                         while pos >= 0 && pos < bytes.length do
                             let next = ftrans[(state ||| (bytes[pos] as i64)) &&& mask]
-                            if Bool.unlikely (next < 0i32) then break
+                            if Bool.unlikely (next < 0i) then break
                             state = next as i64
                             pos = pos + 1
                         if pos >= bytes.length then break
@@ -4431,7 +4431,7 @@ private def eager_fwd_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own bool -
                     while alive && pos < bytes.length do
                         while pos >= 0 && pos < bytes.length do
                             let next = ftrans[(state ||| (bytes[pos] as i64)) &&& mask]
-                            if Bool.unlikely (next < 0i32) then break
+                            if Bool.unlikely (next < 0i) then break
                             state = next as i64
                             pos = pos + 1
                         if pos >= bytes.length then break
@@ -4555,7 +4555,7 @@ private def eager_rev_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own i64 ->
                     while pos > search_start do
                         while pos > search_start && pos <= bytes.length do
                             let next = rtrans[(state ||| (bytes[pos - 1] as i64)) &&& mask]
-                            if Bool.unlikely (next < 0i32) then break
+                            if Bool.unlikely (next < 0i) then break
                             state = next as i64
                             pos = pos - 1
                         if pos <= search_start then break
@@ -4585,7 +4585,7 @@ private def eager_rev_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own i64 ->
                     while alive && pos > search_start do
                         while pos > search_start && pos <= bytes.length do
                             let next = rtrans[(state ||| (bytes[pos - 1] as i64)) &&& mask]
-                            if Bool.unlikely (next < 0i32) then break
+                            if Bool.unlikely (next < 0i) then break
                             state = next as i64
                             pos = pos - 1
                         if pos <= search_start then break
@@ -4697,7 +4697,7 @@ private def lazy_fwd_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own
                     if ftrans.length >= FLAT_LAZY_SIZE then
                         while pos >= 0 && pos < bytes.length do
                             let next = ftrans[(fstate ||| (bytes[pos] as i64)) &&& FLAT_LAZY_MASK]
-                            if Bool.unlikely (next < 0i32) then break
+                            if Bool.unlikely (next < 0i) then break
                             fstate = next as i64
                             pos = pos + 1
                     if pos >= n then
@@ -4713,7 +4713,7 @@ private def lazy_fwd_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own
                             state = srow
                             break
                         next = dfa.flat_trans[(fstate ||| b) &&& FLAT_LAZY_MASK]
-                    if next >= 0i32 then
+                    if next >= 0i then
                         fstate = next as i64
                         pos = pos + 1
                     elif next == FLAT_START_SKIP then
@@ -4788,7 +4788,7 @@ private def lazy_fwd_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own
                     if ftrans.length >= FLAT_LAZY_SIZE then
                         while pos >= 0 && pos < bytes.length do
                             let next = ftrans[(fstate ||| (bytes[pos] as i64)) &&& FLAT_LAZY_MASK]
-                            if Bool.unlikely (next < 0i32) then break
+                            if Bool.unlikely (next < 0i) then break
                             fstate = next as i64
                             pos = pos + 1
                     if pos >= n then
@@ -4804,7 +4804,7 @@ private def lazy_fwd_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own
                             state = srow
                             break
                         next = dfa.flat_trans[(fstate ||| b) &&& FLAT_LAZY_MASK]
-                    if next >= 0i32 then
+                    if next >= 0i then
                         fstate = next as i64
                         pos = pos + 1
                     elif next == FLAT_MATCH_DEAD then
@@ -4877,7 +4877,7 @@ private def lazy_rev_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own
                     if rtrans.length >= FLAT_LAZY_SIZE then
                         while pos > search_start && pos <= bytes.length do
                             let next = rtrans[(fstate ||| (bytes[pos - 1] as i64)) &&& FLAT_LAZY_MASK]
-                            if Bool.unlikely (next < 0i32) then break
+                            if Bool.unlikely (next < 0i) then break
                             fstate = next as i64
                             pos = pos - 1
                     if pos <= search_start then
@@ -4894,7 +4894,7 @@ private def lazy_rev_bytes :: ref Regex -> ref mut LazyDfa -> ref [ubyte] -> own
                             break
                         next = dfa.flat_trans[(fstate ||| b) &&& FLAT_LAZY_MASK]
                     pos = pos - 1
-                    if next >= 0i32 then fstate = next as i64
+                    if next >= 0i then fstate = next as i64
                     elif next == FLAT_MATCH_DEAD then
                         best = pos
                         done = true
@@ -5000,7 +5000,7 @@ private def ensure_fwd_lazy :: ref Regex -> ref mut SearchCache -> own bool -> o
     else
         let mark_skip = re.dfa_mode == 1 && need_unanchored && (re.sr_count > 0 || re.pre_kind == PRE_ASCII_FIRST_CLASS)
         let mut d = lazy_dfa_new re.dfa_mode re.dfa_stride false re.dfa_quit_non_ascii (re.fwd_bnfa.length / 4) LAZY_DFA_MAX_STATES (LAZY_DFA_MAX_STATES * re.dfa_stride + re.dfa_stride) true mark_skip
-        let ok = dfa_init_starts (ref re.fwd_bnfa) (ref mut d) need_unanchored need_anchored
+        let ok = dfa_init_starts re.fwd_bnfa d need_unanchored need_anchored
         cache.fwd = d
         cache.has_fwd = ok
         ok
@@ -5009,7 +5009,7 @@ private def ensure_rev_lazy :: ref Regex -> ref mut SearchCache -> bool = \re ca
     if cache.has_rev then true
     else
         let mut d = lazy_dfa_new re.dfa_mode re.dfa_stride true re.dfa_quit_non_ascii (re.rev_bnfa.length / 4) LAZY_DFA_MAX_STATES (LAZY_DFA_MAX_STATES * re.dfa_stride + re.dfa_stride) true false
-        let ok = dfa_init_starts (ref re.rev_bnfa) (ref mut d) false true
+        let ok = dfa_init_starts re.rev_bnfa d false true
         cache.rev = d
         cache.has_rev = ok
         ok
@@ -5021,7 +5021,7 @@ private def run_fwd_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -> 
             cache.last_scanned = scanned
             res
     elif ensure_fwd_lazy re cache (!re.dfa_anchored) (re.dfa_anchored || anchored) then
-        match lazy_fwd_bytes re (ref mut cache.fwd) bytes start anchored stop_first with
+        match lazy_fwd_bytes re cache.fwd bytes start anchored stop_first with
         | (res, scanned) ->
             cache.last_scanned = scanned
             res
@@ -5031,15 +5031,15 @@ private def run_fwd_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -> 
 
 private def run_rev_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -> own i64 -> own i64 -> i64 = \re cache bytes search_start end_pos ->
     if re.rev_eager then eager_rev_bytes re bytes search_start end_pos
-    elif ensure_rev_lazy re cache then lazy_rev_bytes re (ref mut cache.rev) bytes search_start end_pos
+    elif ensure_rev_lazy re cache then lazy_rev_bytes re cache.rev bytes search_start end_pos
     else DFA_QUIT
 
 // ---- D34 Phase 4: Anchored One-Pass Capture DFA Execution ----
 
 private def apply_op_saves :: own i64u -> own i64 -> ref mut [i64..] -> unit = \packed pos slots ->
     let mut p = packed
-    while p != 0i64u do
-        let s = ((p &&& 255i64u) as i64) - 1
+    while p != 0 do
+        let s = ((p &&& 255) as i64) - 1
         Array.write s pos slots
         p = p >>> 8
 
@@ -5061,43 +5061,43 @@ private def onepass_exec_bytes :: ref Regex -> ref [ubyte] -> own i64 -> own i64
     let mut status = 0
     let mut running = true
     while running && pos < limit_end do
-        if re.op_has_match[sid] != 0uy then
+        if re.op_has_match[sid] != 0 then
             let mut k = 0
             while k < nslots do
                 Array.write k work[k] out_slots
                 k = k + 1
             Array.write 1 pos out_slots
             let ms = re.op_match_saves[sid]
-            if ms != 0i64u then apply_op_saves ms pos out_slots
+            if ms != 0 then apply_op_saves ms pos out_slots
             matched = true
-            if re.op_match_wins[sid] != 0uy then
+            if re.op_match_wins[sid] != 0 then
                 status = 1
                 running = false
                 break
         let b = bytes[pos]
-        if b >= 128uy then
+        if b >= 128 then
             status = -1
             running = false
             break
         let entry = re.op_table[(sid <<< 7) ||| (b as i64)]
-        let next_sid = (entry &&& 65535i64u) as i64
+        let next_sid = (entry &&& 65535) as i64
         if next_sid == ONEPASS_DEAD then
             status = if matched then 1 else 0
             running = false
             break
         let saves = entry >>> 16
-        if saves != 0i64u then apply_op_saves saves pos (ref mut work[0 ..< nslots])
+        if saves != 0 then apply_op_saves saves pos (ref mut work[0 ..< nslots])
         sid = next_sid
         pos = pos + 1
     if running then
-        if re.op_has_match[sid] != 0uy then
+        if re.op_has_match[sid] != 0 then
             let mut k = 0
             while k < nslots do
                 Array.write k work[k] out_slots
                 k = k + 1
             Array.write 1 pos out_slots
             let ms = re.op_match_saves[sid]
-            if ms != 0i64u then apply_op_saves ms pos out_slots
+            if ms != 0 then apply_op_saves ms pos out_slots
             matched = true
         status = if matched then 1 else 0
     (status, pos - start_pos)
@@ -5118,16 +5118,16 @@ private def onepass_exec_utf16 :: ref Regex -> ref string -> own i64 -> own i64 
     let mut status = 0
     let mut running = true
     while running && pos < limit_end do
-        if re.op_has_match[sid] != 0uy then
+        if re.op_has_match[sid] != 0 then
             let mut k = 0
             while k < nslots do
                 Array.write k work[k] out_slots
                 k = k + 1
             Array.write 1 pos out_slots
             let ms = re.op_match_saves[sid]
-            if ms != 0i64u then apply_op_saves ms pos out_slots
+            if ms != 0 then apply_op_saves ms pos out_slots
             matched = true
-            if re.op_match_wins[sid] != 0uy then
+            if re.op_match_wins[sid] != 0 then
                 status = 1
                 running = false
                 break
@@ -5137,24 +5137,24 @@ private def onepass_exec_utf16 :: ref Regex -> ref string -> own i64 -> own i64 
             running = false
             break
         let entry = re.op_table[(sid <<< 7) ||| u]
-        let next_sid = (entry &&& 65535i64u) as i64
+        let next_sid = (entry &&& 65535) as i64
         if next_sid == ONEPASS_DEAD then
             status = if matched then 1 else 0
             running = false
             break
         let saves = entry >>> 16
-        if saves != 0i64u then apply_op_saves saves pos (ref mut work[0 ..< nslots])
+        if saves != 0 then apply_op_saves saves pos (ref mut work[0 ..< nslots])
         sid = next_sid
         pos = pos + 1
     if running then
-        if re.op_has_match[sid] != 0uy then
+        if re.op_has_match[sid] != 0 then
             let mut k = 0
             while k < nslots do
                 Array.write k work[k] out_slots
                 k = k + 1
             Array.write 1 pos out_slots
             let ms = re.op_match_saves[sid]
-            if ms != 0i64u then apply_op_saves ms pos out_slots
+            if ms != 0 then apply_op_saves ms pos out_slots
             matched = true
         status = if matched then 1 else 0
     (status, pos - start_pos)
@@ -5164,33 +5164,33 @@ private def onepass_exec_utf16 :: ref Regex -> ref string -> own i64 -> own i64 
 private def pike_find_bytes :: ref Regex -> ref [ubyte] -> own i64 -> (i64 * i64) = \re bytes start ->
     let empty_u16 = ""
     let mut ws = workspace re
-    if search re (ref empty_u16) bytes true (ref mut ws) start false false then (ws[1], ws[2])
+    if search re empty_u16 bytes true ws start false false then (ws[1], ws[2])
     else (-1, -1)
 
 private def pike_is_match_bytes :: ref Regex -> ref [ubyte] -> bool = \re bytes ->
     let empty_u16 = ""
     let mut ws = workspace re
-    search re (ref empty_u16) bytes true (ref mut ws) 0 true false
+    search re empty_u16 bytes true ws 0 true false
 
 /// Finds the leftmost-first match in `bytes[start..]` (assuming `start` is already a valid boundary).
 /// Returns `(match_start, match_end)` or `(-1, -1)`.
 private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -> own i64 -> (i64 * i64) = \re cache bytes start ->
     let n = bytes.length
     if re.fast_kind == FAST_LITERAL then
-        let pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes start
+        let pos = find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes start
         if pos < 0 then (-1, -1) else (pos, pos + re.fast_lit_utf8.length)
     elif re.fast_kind == FAST_WORD_LITERAL then
         let m = re.fast_lit_utf8.length
         let wcls = re.fast_word_class
-        let first_sc = scalar_bytes (ref re.fast_lit_utf8) 0 / 8
-        let last_sc = before_bytes (ref re.fast_lit_utf8) m
+        let first_sc = scalar_bytes re.fast_lit_utf8 0 / 8
+        let last_sc = before_bytes re.fast_lit_utf8 m
         let first_is_w = in_class re wcls first_sc
         let last_is_w = in_class re wcls last_sc
         let mut scan = start
         let mut res_s = -1
         let mut res_e = -1
         while scan <= n - m do
-            let pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
+            let pos = find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
             if pos < 0 then break
             let left_ok = byte_is_word_before re wcls bytes pos != first_is_w
             let right_ok = byte_is_word_at re wcls bytes (pos + m) != last_is_w
@@ -5210,7 +5210,7 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
             let hit = find_ascii_class_bytes re bytes scan
             if hit < 0 then break
             let mut end_p = hit + 1
-            while end_p < n && re.cls_table[bytes[end_p] as i64] != 0uy do end_p = end_p + 1
+            while end_p < n && re.cls_table[bytes[end_p] as i64] != 0 do end_p = end_p + 1
             if end_p - hit >= min_c then
                 res_s = hit
                 res_e = end_p
@@ -5225,21 +5225,21 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
         let mut res_s = -1
         let mut res_e = -1
         while lit_scan <= max_lit_start do
-            let lit_pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes lit_scan
+            let lit_pos = find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes lit_scan
             if lit_pos < 0 then break
             let mut run_start = lit_pos
-            while run_start > start && re.cls_table[bytes[run_start - 1] as i64] != 0uy do
+            while run_start > start && re.cls_table[bytes[run_start - 1] as i64] != 0 do
                 run_start = run_start - 1
             if lit_pos - run_start < min_c then lit_scan = lit_pos + 1
             else
                 // Greedy extension: find furthest occurrence of `lit` reachable through `C`.
                 let mut c_end = lit_pos
-                while c_end < max_lit_start && re.cls_table[bytes[c_end] as i64] != 0uy do
+                while c_end < max_lit_start && re.cls_table[bytes[c_end] as i64] != 0 do
                     c_end = c_end + 1
                 let mut best_lit = lit_pos
                 let mut probe = c_end
                 while probe > lit_pos do
-                    if bytes_match_at (ref re.fast_lit_utf8) 0 m bytes probe then
+                    if bytes_match_at re.fast_lit_utf8 0 m bytes probe then
                         best_lit = probe
                         break
                     probe = probe - 1
@@ -5253,9 +5253,9 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
         let mut res_s = -1
         let mut res_e = -1
         while scan <= n - m do
-            let pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
+            let pos = find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
             if pos < 0 then break
-            if pos == 0 || bytes[pos - 1] == 10uy then
+            if pos == 0 || bytes[pos - 1] == 10 then
                 res_s = pos
                 res_e = pos + m
                 break
@@ -5276,7 +5276,7 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
         let mut scanned = 0
         let mut need_pike = false
         while lit_scan <= n - m do
-            let lit_pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes lit_scan
+            let lit_pos = find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes lit_scan
             if lit_pos < 0 then break
             let mut run_start = lit_pos
             let mut run_count = 0
@@ -5296,7 +5296,7 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
                     elif end_p == DFA_QUIT then
                         if ws.length == 0 then ws = workspace re
                         let prev_steps = ws[0]
-                        if search re (ref empty_u16) bytes true (ref mut ws) run_start false true then
+                        if search re empty_u16 bytes true ws run_start false true then
                             res_s = ws[1]
                             res_e = ws[2]
                             break
@@ -5305,7 +5305,7 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
                 else
                     if ws.length == 0 then ws = workspace re
                     let prev_steps = ws[0]
-                    if search re (ref empty_u16) bytes true (ref mut ws) run_start false true then
+                    if search re empty_u16 bytes true ws run_start false true then
                         res_s = ws[1]
                         res_e = ws[2]
                         break
@@ -5326,7 +5326,7 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
             let mut scanned = 0
             let mut need_pike = false
             while scan <= n - re.fast_lit_utf8.length do
-                let cand = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
+                let cand = find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
                 if cand < 0 then break
                 match onepass_exec_bytes re bytes cand n (ref mut slots[0 ..< 2 * (re.groups + 1)]) with
                 | (st, rd) ->
@@ -5346,7 +5346,7 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
                         break
             if need_pike then pike_find_bytes re bytes scan else (res_s, res_e)
         elif re.pre_kind == PRE_INNER_LITERAL || re.pre_kind == PRE_LITERAL_PREFIX then
-            let hit = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes start
+            let hit = find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes start
             if hit < 0 then (-1, -1)
             elif re.pre_kind == PRE_LITERAL_PREFIX then pike_find_bytes re bytes hit
             else pike_find_bytes re bytes start
@@ -5380,7 +5380,7 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
             let mut scanned = 0
             let mut need_pike = false
             while scan <= n - re.fast_lit_utf8.length do
-                let cand = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
+                let cand = find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
                 if cand < 0 then break
                 let end_p = run_fwd_bytes re cache bytes cand true false
                 if end_p == DFA_QUIT then
@@ -5439,7 +5439,7 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
             else (res_s, res_e)
         else
             if re.pre_kind == PRE_INNER_LITERAL then
-                let check_hit = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes start
+                let check_hit = find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes start
                 if check_hit < 0 then (-1, -1)
                 else
                     let end_p = run_fwd_bytes re cache bytes start false false
@@ -5462,18 +5462,18 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
 
 private def fast_is_match_bytes :: ref Regex -> ref [ubyte] -> bool = \re bytes ->
     if re.fast_kind == FAST_LITERAL then
-        find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes 0 >= 0
+        find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes 0 >= 0
     elif re.fast_kind == FAST_ASCII_CLASS_PLUS && re.fast_min == 1 then
         find_ascii_class_bytes re bytes 0 >= 0
     elif re.fast_kind != FAST_NONE || re.pre_kind == PRE_CLASS_DISJOINT_INNER then
         let mut cache = empty_search_cache ()
-        match fast_find_bytes re (ref mut cache) bytes 0 with | (s, _) -> s >= 0
+        match fast_find_bytes re cache bytes 0 with | (s, _) -> s >= 0
     elif re.dfa_mode == 0 then
         if re.pre_kind == PRE_LITERAL_PREFIX && re.op_ok then
             let mut cache = empty_search_cache ()
-            match fast_find_bytes re (ref mut cache) bytes 0 with | (s, _) -> s >= 0
+            match fast_find_bytes re cache bytes 0 with | (s, _) -> s >= 0
         elif re.pre_kind == PRE_INNER_LITERAL || re.pre_kind == PRE_LITERAL_PREFIX then
-            if find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes 0 < 0 then false
+            if find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes 0 < 0 then false
             else pike_is_match_bytes re bytes
         elif re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
             if find_multi_prefix_cand_bytes re bytes 0 < 0 then false
@@ -5481,17 +5481,17 @@ private def fast_is_match_bytes :: ref Regex -> ref [ubyte] -> bool = \re bytes 
         else pike_is_match_bytes re bytes
     else
         if re.pre_kind == PRE_INNER_LITERAL then
-            if find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes 0 < 0 then false
+            if find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes 0 < 0 then false
             else
                 let mut cache = empty_search_cache ()
-                let res = run_fwd_bytes re (ref mut cache) bytes 0 re.dfa_anchored true
+                let res = run_fwd_bytes re cache bytes 0 re.dfa_anchored true
                 if res == DFA_QUIT then pike_is_match_bytes re bytes else res >= 0
         elif re.pre_kind == PRE_LITERAL_PREFIX || re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
             let mut cache = empty_search_cache ()
-            match fast_find_bytes re (ref mut cache) bytes 0 with | (s, _) -> s >= 0
+            match fast_find_bytes re cache bytes 0 with | (s, _) -> s >= 0
         else
             let mut cache = empty_search_cache ()
-            let res = run_fwd_bytes re (ref mut cache) bytes 0 re.dfa_anchored true
+            let res = run_fwd_bytes re cache bytes 0 re.dfa_anchored true
             if res == DFA_QUIT then pike_is_match_bytes re bytes else res >= 0
 
 /// Appends every non-overlapping `(start, end)` byte span in `bytes` to `output`.
@@ -5501,7 +5501,7 @@ private def fast_find_all_bytes_into :: ref Regex -> ref [ubyte] -> ref mut Vec<
     let mut start = 0
     let mut more = true
     while more do
-        match fast_find_bytes re (ref mut cache) bytes start with
+        match fast_find_bytes re cache bytes start with
         | (first, last) ->
             if first < 0 then more = false
             else
@@ -5516,7 +5516,7 @@ private def slots_to_pairs :: ref [i64] -> own i64 -> [(i64 * i64)] = \slots gro
     while g <= groups do
         let a = slots[2 * g]
         let b = slots[2 * g + 1]
-        Vec.push_mut (if a < 0 || b < 0 then (-1, -1) else (a, b)) (ref mut out)
+        Vec.push_mut (if a < 0 || b < 0 then (-1, -1) else (a, b)) out
         g = g + 1
     Vec.to_array out
 
@@ -5532,7 +5532,7 @@ private def fast_captures_bytes :: ref Regex -> ref [ubyte] -> Maybe<[(i64 * i64
         let mut fallback_from = -1
         let mut found = false
         while scan <= n - re.fast_lit_utf8.length do
-            let cand = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
+            let cand = find_literal_bytes re.fast_lit_utf8 re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
             if cand < 0 then break
             match onepass_exec_bytes re bytes cand n (ref mut slots[0 ..< nslots]) with
             | (st, rd) ->
@@ -5552,7 +5552,7 @@ private def fast_captures_bytes :: ref Regex -> ref [ubyte] -> Maybe<[(i64 * i64
         elif fallback_from < 0 then Maybe.None
         else
             let mut cache = empty_search_cache ()
-            match fast_find_bytes re (ref mut cache) bytes fallback_from with
+            match fast_find_bytes re cache bytes fallback_from with
             | (first, last) ->
                 if first < 0 then Maybe.None
                 else
@@ -5560,13 +5560,13 @@ private def fast_captures_bytes :: ref Regex -> ref [ubyte] -> Maybe<[(i64 * i64
                     let mut ws = capture_workspace re
                     let mut log: Vec<i64> = Vec.empty()
                     let mut scratch: Vec<i64> = Vec.empty()
-                    if capture re (ref empty_u16) bytes true (ref mut ws) (ref mut log) (ref mut scratch) first last then
+                    if capture re empty_u16 bytes true ws log scratch first last then
                         let out_base = 1 + 7 * (re.code.length / 3)
                         Maybe.Some (slots_to_pairs (ref ws[out_base ..< out_base + nslots]) re.groups)
                     else Maybe.None
     else
         let mut cache = empty_search_cache ()
-        match fast_find_bytes re (ref mut cache) bytes 0 with
+        match fast_find_bytes re cache bytes 0 with
         | (first, last) ->
             if first < 0 then Maybe.None
             elif re.groups == 0 then Maybe.Some [(first, last)]
@@ -5582,7 +5582,7 @@ private def fast_captures_bytes :: ref Regex -> ref [ubyte] -> Maybe<[(i64 * i64
                 let mut ws = capture_workspace re
                 let mut log: Vec<i64> = Vec.empty()
                 let mut scratch: Vec<i64> = Vec.empty()
-                if capture re (ref empty_u16) bytes true (ref mut ws) (ref mut log) (ref mut scratch) first last then
+                if capture re empty_u16 bytes true ws log scratch first last then
                     let out_base = 1 + 7 * (re.code.length / 3)
                     Maybe.Some (slots_to_pairs (ref ws[out_base ..< out_base + nslots]) re.groups)
                 else Maybe.None
@@ -5600,9 +5600,9 @@ private def utf16_match_at :: ref string -> ref string -> own i64 -> bool = \nee
 /// alternation order, checking optional `\b` / `(?m)^` / `\A` boundaries. Returns matched UTF-16 length or `-1`.
 private def verify_multi_at_utf16 :: ref Regex -> ref string -> own i64 -> own ubyte -> i64 = \re text cand bmask ->
     let n = text.length
-    if cand < 0 || cand >= n || bmask == 0uy then -1
+    if cand < 0 || cand >= n || bmask == 0 then -1
     elif re.mlit_start_anchored && cand != 0 then -1
-    elif re.mlit_line_start && cand > 0 && text[cand - 1] != 10i16u then -1
+    elif re.mlit_line_start && cand > 0 && text[cand - 1] != 10 then -1
     elif is_low (text[cand] as i64) && cand > 0 && is_high (text[cand - 1] as i64) then -1
     else
         let check_wl = re.mlit_word_left
@@ -5613,28 +5613,28 @@ private def verify_multi_at_utf16 :: ref Regex -> ref string -> own i64 -> own u
         let mut matched_len = -1
         if count <= 8 then
             let mut bits: i32u = bmask as i32u
-            while bits != 0i32u do
+            while bits != 0 do
                 let lid = Int.trailing_zeros bits
                 if lid < count then
-                    let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0uy))
-                    if l_ok && utf16_match_at (ref re.mlit_u16[lid]) text cand then
+                    let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0))
+                    if l_ok && utf16_match_at re.mlit_u16[lid] text cand then
                         let l = re.mlit_u16[lid].length
-                        let r_ok = !check_wr || (u16_is_word_at re wcls text (cand + l) != (re.mlit_last_w[lid] != 0uy))
+                        let r_ok = !check_wr || (u16_is_word_at re wcls text (cand + l) != (re.mlit_last_w[lid] != 0))
                         if r_ok then
                             matched_len = l
                             break
-                bits = bits &&& (bits - 1i32u)
-        elif (bmask &&& (bmask - 1uy)) == 0uy then
+                bits = bits &&& (bits - 1)
+        elif (bmask &&& (bmask - 1)) == 0 then
             let bk = Int.trailing_zeros (bmask as i32u)
             let boff = re.mlit_bucket_off[bk]
             let blen = re.mlit_bucket_len[bk]
             let mut idx = 0
             while idx < blen do
                 let lid = re.mlit_bucket_ids[boff + idx]
-                let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0uy))
-                if l_ok && utf16_match_at (ref re.mlit_u16[lid]) text cand then
+                let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0))
+                if l_ok && utf16_match_at re.mlit_u16[lid] text cand then
                     let l = re.mlit_u16[lid].length
-                    let r_ok = !check_wr || (u16_is_word_at re wcls text (cand + l) != (re.mlit_last_w[lid] != 0uy))
+                    let r_ok = !check_wr || (u16_is_word_at re wcls text (cand + l) != (re.mlit_last_w[lid] != 0))
                     if r_ok then
                         matched_len = l
                         break
@@ -5642,11 +5642,11 @@ private def verify_multi_at_utf16 :: ref Regex -> ref string -> own i64 -> own u
         else
             let mut lid = 0
             while lid < count do
-                if (bmask &&& ((1 <<< (lid &&& 7)) as ubyte)) != 0uy then
-                    let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0uy))
-                    if l_ok && utf16_match_at (ref re.mlit_u16[lid]) text cand then
+                if (bmask &&& ((1 <<< (lid &&& 7)) as ubyte)) != 0 then
+                    let l_ok = !check_wl || (prev_w != (re.mlit_first_w[lid] != 0))
+                    if l_ok && utf16_match_at re.mlit_u16[lid] text cand then
                         let l = re.mlit_u16[lid].length
-                        let r_ok = !check_wr || (u16_is_word_at re wcls text (cand + l) != (re.mlit_last_w[lid] != 0uy))
+                        let r_ok = !check_wr || (u16_is_word_at re wcls text (cand + l) != (re.mlit_last_w[lid] != 0))
                         if r_ok then
                             matched_len = l
                             break
@@ -5658,8 +5658,8 @@ private def u16_teddy_mask_at :: ref Regex -> ref string -> own i64 -> ubyte = \
     let lo = u &&& 255
     let hi = (u >>> 8) &&& 255
     let m0 = re.mlit_u16_lo0[lo &&& 15] &&& re.mlit_u16_hi0[lo >>> 4]
-    if m0 != 0uy then m0 &&& re.mlit_u16_lo1[hi &&& 15] &&& re.mlit_u16_hi1[hi >>> 4]
-    else 0uy
+    if m0 != 0 then m0 &&& re.mlit_u16_lo1[hi &&& 15] &&& re.mlit_u16_hi1[hi >>> 4]
+    else 0
 
 /// D34 Phase 1: 16-bit SIMD prefilter for UTF-16 `FAST_MULTI_LITERAL` and `PRE_MULTI_LITERAL_PREFIX`.
 /// Uses `i16ux8` direct equality for <= 8 distinct first code units and `i8ux16` 16-bit nibble Teddy
@@ -5697,8 +5697,8 @@ private def find_multi_lit_utf16 :: ref Regex -> ref string -> own i64 -> (i64 *
                     let c: i16ux8 = Simd.of_lanes8 text[pos] text[pos + 1] text[pos + 2] text[pos + 3] text[pos + 4] text[pos + 5] text[pos + 6] text[pos + 7]
                     let m: mask16x8 = Simd.eq c v0 ||| Simd.eq c v1 ||| Simd.eq c v2 ||| Simd.eq c v3
                     let mut bits: i32u = Simd.to_bitmask m
-                    if Bool.unlikely (bits != 0i32u) then
-                        while bits != 0i32u do
+                    if Bool.unlikely (bits != 0) then
+                        while bits != 0 do
                             let lane = Int.trailing_zeros bits
                             let cand = pos + lane
                             let bmask = u16_teddy_mask_at re text cand
@@ -5707,7 +5707,7 @@ private def find_multi_lit_utf16 :: ref Regex -> ref string -> own i64 -> (i64 *
                                 res_s = cand
                                 res_e = cand + mlen
                                 break
-                            bits = bits &&& (bits - 1i32u)
+                            bits = bits &&& (bits - 1)
                         if res_s >= 0 then break
                     pos = pos + 8
             else
@@ -5720,8 +5720,8 @@ private def find_multi_lit_utf16 :: ref Regex -> ref string -> own i64 -> (i64 *
                     let m0: mask16x8 = Simd.eq c v0 ||| Simd.eq c v1 ||| Simd.eq c v2 ||| Simd.eq c v3
                     let m1: mask16x8 = Simd.eq c v4 ||| Simd.eq c v5 ||| Simd.eq c v6 ||| Simd.eq c v7
                     let mut bits: i32u = Simd.to_bitmask (m0 ||| m1)
-                    if Bool.unlikely (bits != 0i32u) then
-                        while bits != 0i32u do
+                    if Bool.unlikely (bits != 0) then
+                        while bits != 0 do
                             let lane = Int.trailing_zeros bits
                             let cand = pos + lane
                             let bmask = u16_teddy_mask_at re text cand
@@ -5730,24 +5730,24 @@ private def find_multi_lit_utf16 :: ref Regex -> ref string -> own i64 -> (i64 *
                                 res_s = cand
                                 res_e = cand + mlen
                                 break
-                            bits = bits &&& (bits - 1i32u)
+                            bits = bits &&& (bits - 1)
                         if res_s >= 0 then break
                     pos = pos + 8
         elif pos + 16 <= scan_end && re.mlit_u16_lo0.length >= 16 && re.mlit_u16_hi0.length >= 16 && re.mlit_u16_lo1.length >= 16 && re.mlit_u16_hi1.length >= 16 then
-            let vlo0: i8ux16 = Simd.load (ref re.mlit_u16_lo0) 0
-            let vhi0: i8ux16 = Simd.load (ref re.mlit_u16_hi0) 0
-            let vlo1: i8ux16 = Simd.load (ref re.mlit_u16_lo1) 0
-            let vhi1: i8ux16 = Simd.load (ref re.mlit_u16_hi1) 0
-            let mask0f: i8ux16 = Simd.splat 15uy
-            let zero: i8ux16 = Simd.splat 0uy
+            let vlo0: i8ux16 = Simd.load re.mlit_u16_lo0 0
+            let vhi0: i8ux16 = Simd.load re.mlit_u16_hi0 0
+            let vlo1: i8ux16 = Simd.load re.mlit_u16_lo1 0
+            let vhi1: i8ux16 = Simd.load re.mlit_u16_hi1 0
+            let mask0f: i8ux16 = Simd.splat 15
+            let zero: i8ux16 = Simd.splat 0
             while pos >= 0 && pos + 16 <= scan_end do
                 let c_lo: i8ux16 = Simd.of_lanes16 (text[pos] as ubyte) (text[pos + 1] as ubyte) (text[pos + 2] as ubyte) (text[pos + 3] as ubyte) (text[pos + 4] as ubyte) (text[pos + 5] as ubyte) (text[pos + 6] as ubyte) (text[pos + 7] as ubyte) (text[pos + 8] as ubyte) (text[pos + 9] as ubyte) (text[pos + 10] as ubyte) (text[pos + 11] as ubyte) (text[pos + 12] as ubyte) (text[pos + 13] as ubyte) (text[pos + 14] as ubyte) (text[pos + 15] as ubyte)
-                let c_hi: i8ux16 = Simd.of_lanes16 ((text[pos] >>> 8i16u) as ubyte) ((text[pos + 1] >>> 8i16u) as ubyte) ((text[pos + 2] >>> 8i16u) as ubyte) ((text[pos + 3] >>> 8i16u) as ubyte) ((text[pos + 4] >>> 8i16u) as ubyte) ((text[pos + 5] >>> 8i16u) as ubyte) ((text[pos + 6] >>> 8i16u) as ubyte) ((text[pos + 7] >>> 8i16u) as ubyte) ((text[pos + 8] >>> 8i16u) as ubyte) ((text[pos + 9] >>> 8i16u) as ubyte) ((text[pos + 10] >>> 8i16u) as ubyte) ((text[pos + 11] >>> 8i16u) as ubyte) ((text[pos + 12] >>> 8i16u) as ubyte) ((text[pos + 13] >>> 8i16u) as ubyte) ((text[pos + 14] >>> 8i16u) as ubyte) ((text[pos + 15] >>> 8i16u) as ubyte)
+                let c_hi: i8ux16 = Simd.of_lanes16 ((text[pos] >>> 8) as ubyte) ((text[pos + 1] >>> 8) as ubyte) ((text[pos + 2] >>> 8) as ubyte) ((text[pos + 3] >>> 8) as ubyte) ((text[pos + 4] >>> 8) as ubyte) ((text[pos + 5] >>> 8) as ubyte) ((text[pos + 6] >>> 8) as ubyte) ((text[pos + 7] >>> 8) as ubyte) ((text[pos + 8] >>> 8) as ubyte) ((text[pos + 9] >>> 8) as ubyte) ((text[pos + 10] >>> 8) as ubyte) ((text[pos + 11] >>> 8) as ubyte) ((text[pos + 12] >>> 8) as ubyte) ((text[pos + 13] >>> 8) as ubyte) ((text[pos + 14] >>> 8) as ubyte) ((text[pos + 15] >>> 8) as ubyte)
                 let r0 = Simd.swizzle vlo0 (c_lo &&& mask0f) &&& Simd.swizzle vhi0 (c_lo >>> 4)
                 let r1 = Simd.swizzle vlo1 (c_hi &&& mask0f) &&& Simd.swizzle vhi1 (c_hi >>> 4)
                 let mut bits: i32u = Simd.to_bitmask (Simd.ne (r0 &&& r1) zero)
-                if Bool.unlikely (bits != 0i32u) then
-                    while bits != 0i32u do
+                if Bool.unlikely (bits != 0) then
+                    while bits != 0 do
                         let lane = Int.trailing_zeros bits
                         let cand = pos + lane
                         let bmask = u16_teddy_mask_at re text cand
@@ -5756,12 +5756,12 @@ private def find_multi_lit_utf16 :: ref Regex -> ref string -> own i64 -> (i64 *
                             res_s = cand
                             res_e = cand + mlen
                             break
-                        bits = bits &&& (bits - 1i32u)
+                        bits = bits &&& (bits - 1)
                     if res_s >= 0 then break
                 pos = pos + 16
         while res_s < 0 && pos < scan_end do
             let bmask = u16_teddy_mask_at re text pos
-            if bmask != 0uy then
+            if bmask != 0 then
                 let mlen = verify_multi_at_utf16 re text pos bmask
                 if mlen > 0 then
                     res_s = pos
@@ -5795,14 +5795,14 @@ private def step_dfa_byte :: ref Regex -> ref mut SearchCache -> own bool -> own
         else
             let mut entry = cache.fwd.trans[state + cls]
             if entry == DFA_UNKNOWN then
-                entry = dfa_compute_trans (ref re.fwd_bnfa) (ref re.fwd_bclasses) (ref re.dfa_byte_class) (ref mut cache.fwd) state cls re.dfa_class_rep[cls]
+                entry = dfa_compute_trans re.fwd_bnfa re.fwd_bclasses re.dfa_byte_class cache.fwd state cls re.dfa_class_rep[cls]
             entry
     else
         if re.rev_eager then re.rev_trans[state + cls]
         else
             let mut entry = cache.rev.trans[state + cls]
             if entry == DFA_UNKNOWN then
-                entry = dfa_compute_trans (ref re.rev_bnfa) (ref re.rev_bclasses) (ref re.dfa_byte_class) (ref mut cache.rev) state cls re.dfa_class_rep[cls]
+                entry = dfa_compute_trans re.rev_bnfa re.rev_bclasses re.dfa_byte_class cache.rev state cls re.dfa_class_rep[cls]
             entry
 
 /// Feeds UTF-16 scalars of `text[start..]` as UTF-8 bytes directly through the forward Byte DFA.
@@ -5991,32 +5991,32 @@ private def run_rev_utf16 :: ref Regex -> ref mut SearchCache -> ref string -> o
 private def pike_find_utf16 :: ref Regex -> ref string -> own i64 -> (i64 * i64) = \re text start ->
     let empty_b: [ubyte] = []
     let mut ws = workspace re
-    if search re text (ref empty_b) false (ref mut ws) start false false then (ws[1], ws[2])
+    if search re text empty_b false ws start false false then (ws[1], ws[2])
     else (-1, -1)
 
 private def pike_is_match_utf16 :: ref Regex -> ref string -> bool = \re text ->
     let empty_b: [ubyte] = []
     let mut ws = workspace re
-    search re text (ref empty_b) false (ref mut ws) 0 true false
+    search re text empty_b false ws 0 true false
 
 private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string -> own i64 -> (i64 * i64) = \re cache text start ->
     let n = text.length
     if re.fast_kind == FAST_LITERAL then
-        match String.__find_from start (ref re.fast_lit_utf16) text with
+        match String.__find_from start re.fast_lit_utf16 text with
         | Maybe.Some pos -> (pos, pos + re.fast_lit_utf16.length)
         | Maybe.None -> (-1, -1)
     elif re.fast_kind == FAST_WORD_LITERAL then
         let m = re.fast_lit_utf16.length
         let wcls = re.fast_word_class
-        let first_sc = scalar16 (ref re.fast_lit_utf16) 0 / 8
-        let last_sc = before16 (ref re.fast_lit_utf16) m
+        let first_sc = scalar16 re.fast_lit_utf16 0 / 8
+        let last_sc = before16 re.fast_lit_utf16 m
         let first_is_w = in_class re wcls first_sc
         let last_is_w = in_class re wcls last_sc
         let mut scan = start
         let mut res_s = -1
         let mut res_e = -1
         while scan <= n - m do
-            match String.__find_from scan (ref re.fast_lit_utf16) text with
+            match String.__find_from scan re.fast_lit_utf16 text with
             | Maybe.None -> break
             | Maybe.Some pos ->
                 let left_ok = u16_is_word_before re wcls text pos != first_is_w
@@ -6035,9 +6035,9 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
         let mut res_e = -1
         while scan <= n - min_c do
             let u = text[scan] as i64
-            if u < 128 && re.cls_table[u] != 0uy then
+            if u < 128 && re.cls_table[u] != 0 then
                 let mut end_p = scan + 1
-                while end_p < n && (text[end_p] as i64) < 128 && re.cls_table[text[end_p] as i64] != 0uy do
+                while end_p < n && (text[end_p] as i64) < 128 && re.cls_table[text[end_p] as i64] != 0 do
                     end_p = end_p + 1
                 if end_p - scan >= min_c then
                     res_s = scan
@@ -6054,21 +6054,21 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
         let mut res_s = -1
         let mut res_e = -1
         while lit_scan <= max_lit_start do
-            match String.__find_from lit_scan (ref re.fast_lit_utf16) text with
+            match String.__find_from lit_scan re.fast_lit_utf16 text with
             | Maybe.None -> break
             | Maybe.Some lit_pos ->
                 let mut run_start = lit_pos
-                while run_start > start && (text[run_start - 1] as i64) < 128 && re.cls_table[text[run_start - 1] as i64] != 0uy do
+                while run_start > start && (text[run_start - 1] as i64) < 128 && re.cls_table[text[run_start - 1] as i64] != 0 do
                     run_start = run_start - 1
                 if lit_pos - run_start < min_c then lit_scan = lit_pos + 1
                 else
                     let mut c_end = lit_pos
-                    while c_end < max_lit_start && (text[c_end] as i64) < 128 && re.cls_table[text[c_end] as i64] != 0uy do
+                    while c_end < max_lit_start && (text[c_end] as i64) < 128 && re.cls_table[text[c_end] as i64] != 0 do
                         c_end = c_end + 1
                     let mut best_lit = lit_pos
                     let mut probe = c_end
                     while probe > lit_pos do
-                        if utf16_match_at (ref re.fast_lit_utf16) text probe then
+                        if utf16_match_at re.fast_lit_utf16 text probe then
                             best_lit = probe
                             break
                         probe = probe - 1
@@ -6082,10 +6082,10 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
         let mut res_s = -1
         let mut res_e = -1
         while scan <= n - m do
-            match String.__find_from scan (ref re.fast_lit_utf16) text with
+            match String.__find_from scan re.fast_lit_utf16 text with
             | Maybe.None -> break
             | Maybe.Some pos ->
-                if pos == 0 || text[pos - 1] == 10us then
+                if pos == 0 || text[pos - 1] == 10 then
                     res_s = pos
                     res_e = pos + m
                     break
@@ -6103,7 +6103,7 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
         let mut scanned = 0
         let mut need_pike = false
         while lit_scan <= n - m do
-            match String.__find_from lit_scan (ref re.fast_lit_utf16) text with
+            match String.__find_from lit_scan re.fast_lit_utf16 text with
             | Maybe.None -> break
             | Maybe.Some lit_pos ->
                 let mut run_start = lit_pos
@@ -6117,7 +6117,7 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
                 if run_count >= min_c then
                     if ws.length == 0 then ws = workspace re
                     let prev_steps = ws[0]
-                    if search re text (ref empty_b) false (ref mut ws) run_start false true then
+                    if search re text empty_b false ws run_start false true then
                         res_s = ws[1]
                         res_e = ws[2]
                         break
@@ -6130,7 +6130,7 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
         if need_pike then pike_find_utf16 re text lit_scan else (res_s, res_e)
     elif re.dfa_mode == 0 then
         if re.pre_kind == PRE_INNER_LITERAL || re.pre_kind == PRE_LITERAL_PREFIX then
-            match String.__find_from start (ref re.fast_lit_utf16) text with
+            match String.__find_from start re.fast_lit_utf16 text with
             | Maybe.None -> (-1, -1)
             | Maybe.Some hit ->
                 if re.pre_kind == PRE_LITERAL_PREFIX then pike_find_utf16 re text hit
@@ -6164,7 +6164,7 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
             let mut scanned = 0
             let mut need_pike = false
             while scan <= n - re.fast_lit_utf16.length do
-                match String.__find_from scan (ref re.fast_lit_utf16) text with
+                match String.__find_from scan re.fast_lit_utf16 text with
                 | Maybe.None -> break
                 | Maybe.Some cand ->
                     let end_p = run_fwd_utf16 re cache text cand true false
@@ -6224,7 +6224,7 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
             else (res_s, res_e)
         else
             if re.pre_kind == PRE_INNER_LITERAL then
-                match String.__find_from start (ref re.fast_lit_utf16) text with
+                match String.__find_from start re.fast_lit_utf16 text with
                 | Maybe.None -> (-1, -1)
                 | Maybe.Some _ ->
                     let end_p = run_fwd_utf16 re cache text start false false
@@ -6247,13 +6247,13 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
 
 private def fast_is_match_utf16 :: ref Regex -> ref string -> bool = \re text ->
     if re.fast_kind == FAST_LITERAL then
-        Maybe.is_some (ref (String.__find_from 0 (ref re.fast_lit_utf16) text))
+        Maybe.is_some (String.__find_from 0 re.fast_lit_utf16 text)
     elif re.fast_kind != FAST_NONE || re.pre_kind == PRE_CLASS_DISJOINT_INNER then
         let mut cache = empty_search_cache ()
-        match fast_find_utf16 re (ref mut cache) text 0 with | (s, _) -> s >= 0
+        match fast_find_utf16 re cache text 0 with | (s, _) -> s >= 0
     elif re.dfa_mode == 0 then
         if re.pre_kind == PRE_INNER_LITERAL || re.pre_kind == PRE_LITERAL_PREFIX then
-            if Maybe.is_none (ref (String.__find_from 0 (ref re.fast_lit_utf16) text)) then false
+            if Maybe.is_none (String.__find_from 0 re.fast_lit_utf16 text) then false
             else pike_is_match_utf16 re text
         elif re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
             match find_multi_lit_utf16 re text 0 with
@@ -6261,17 +6261,17 @@ private def fast_is_match_utf16 :: ref Regex -> ref string -> bool = \re text ->
         else pike_is_match_utf16 re text
     else
         if re.pre_kind == PRE_INNER_LITERAL then
-            if Maybe.is_none (ref (String.__find_from 0 (ref re.fast_lit_utf16) text)) then false
+            if Maybe.is_none (String.__find_from 0 re.fast_lit_utf16 text) then false
             else
                 let mut cache = empty_search_cache ()
-                let res = run_fwd_utf16 re (ref mut cache) text 0 re.dfa_anchored true
+                let res = run_fwd_utf16 re cache text 0 re.dfa_anchored true
                 if res == DFA_QUIT then pike_is_match_utf16 re text else res >= 0
         elif re.pre_kind == PRE_LITERAL_PREFIX || re.pre_kind == PRE_MULTI_LITERAL_PREFIX then
             let mut cache = empty_search_cache ()
-            match fast_find_utf16 re (ref mut cache) text 0 with | (s, _) -> s >= 0
+            match fast_find_utf16 re cache text 0 with | (s, _) -> s >= 0
         else
             let mut cache = empty_search_cache ()
-            let res = run_fwd_utf16 re (ref mut cache) text 0 re.dfa_anchored true
+            let res = run_fwd_utf16 re cache text 0 re.dfa_anchored true
             if res == DFA_QUIT then pike_is_match_utf16 re text else res >= 0
 
 private def fast_find_all_utf16_into :: ref Regex -> ref string -> ref mut Vec<(i64 * i64)> -> unit = \re text output ->
@@ -6280,7 +6280,7 @@ private def fast_find_all_utf16_into :: ref Regex -> ref string -> ref mut Vec<(
     let mut start = 0
     let mut more = true
     while more do
-        match fast_find_utf16 re (ref mut cache) text start with
+        match fast_find_utf16 re cache text start with
         | (first, last) ->
             if first < 0 then more = false
             else
@@ -6291,7 +6291,7 @@ private def fast_find_all_utf16_into :: ref Regex -> ref string -> ref mut Vec<(
 
 private def fast_captures_utf16 :: ref Regex -> ref string -> Maybe<[(i64 * i64)]> = \re text ->
     let mut cache = empty_search_cache ()
-    match fast_find_utf16 re (ref mut cache) text 0 with
+    match fast_find_utf16 re cache text 0 with
     | (first, last) ->
         if first < 0 then Maybe.None
         elif re.groups == 0 then Maybe.Some [(first, last)]
@@ -6307,7 +6307,7 @@ private def fast_captures_utf16 :: ref Regex -> ref string -> Maybe<[(i64 * i64)
             let mut ws = capture_workspace re
             let mut log: Vec<i64> = Vec.empty()
             let mut scratch: Vec<i64> = Vec.empty()
-            if capture re text (ref empty_b) false (ref mut ws) (ref mut log) (ref mut scratch) first last then
+            if capture re text empty_b false ws log scratch first last then
                 let out_base = 1 + 7 * (re.code.length / 3)
                 Maybe.Some (slots_to_pairs (ref ws[out_base ..< out_base + nslots]) re.groups)
             else Maybe.None
@@ -6379,7 +6379,7 @@ def is_match :: ref Regex -> ref string -> bool = \re text -> fast_is_match_utf1
 /// ```
 def find :: ref Regex -> ref string -> Maybe<(i64 * i64)> = \re text ->
     let mut cache = empty_search_cache ()
-    match fast_find_utf16 re (ref mut cache) text 0 with
+    match fast_find_utf16 re cache text 0 with
     | (first, last) -> if first < 0 then Maybe.None else Maybe.Some (first, last)
 
 /// `find` from `start`; the scalars before `start` still decide `^`, `\b` and `\B`. `None` when `start` is
@@ -6393,7 +6393,7 @@ def find_at :: ref Regex -> own i64 -> ref string -> Maybe<(i64 * i64)> = \re st
     if !(boundary_utf16 text start) then Maybe.None
     else
         let mut cache = empty_search_cache ()
-        match fast_find_utf16 re (ref mut cache) text start with
+        match fast_find_utf16 re cache text start with
         | (first, last) -> if first < 0 then Maybe.None else Maybe.Some (first, last)
 
 /// The ranges of all successive matches. After an empty match the next search starts one scalar later.
@@ -6404,7 +6404,7 @@ def find_at :: ref Regex -> own i64 -> ref string -> Maybe<(i64 * i64)> = \re st
 /// ```
 def find_all :: ref Regex -> ref string -> [(i64 * i64)] = \re text ->
     let mut output: Vec<(i64 * i64)> = Vec.empty()
-    fast_find_all_utf16_into re text (ref mut output)
+    fast_find_all_utf16_into re text output
     Vec.to_array output
 
 /// Appends the UTF-16 code-unit ranges of all successive matches in `text` into `output`, reusing its capacity.
@@ -6412,7 +6412,7 @@ def find_all :: ref Regex -> ref string -> [(i64 * i64)] = \re text ->
 /// ```tsuzuri run=[(0,%201),%20(3,%205)]
 /// let re = Regex.compile "\\d+" |> Result.get
 /// let mut out: Vec<(i64 * i64)> = Vec.with_cap 4
-/// Regex.find_all_into re "1, 22" (ref mut out)
+/// Regex.find_all_into re "1, 22" out
 /// Vec.to_array out
 /// ```
 def find_all_into :: ref Regex -> ref string -> ref mut Vec<(i64 * i64)> -> unit = \re text output -> fast_find_all_utf16_into re text output
@@ -6435,13 +6435,13 @@ def captures :: ref Regex -> ref string -> Maybe<[(i64 * i64)]> = \re text -> fa
 /// ```
 def replace_all :: ref Regex -> ref string -> ref string -> string = \re replacement text ->
     let bytes = u8""
-    let parts = template replacement (ref bytes) false re.groups
+    let parts = template replacement bytes false re.groups
     let mut matches: Vec<(i64 * i64)> = Vec.empty()
-    fast_find_all_utf16_into re text (ref mut matches)
-    let mcount = Vec.len (ref matches)
+    fast_find_all_utf16_into re text matches
+    let mcount = Vec.len matches
     if mcount == 0 then strdup text
     else
-        let needs_sub = template_needs_groups (ref parts) re.groups
+        let needs_sub = template_needs_groups parts re.groups
         let nslots = 2 * (re.groups + 1)
         let out_base = 1 + 7 * (re.code.length / 3)
         let mut op_slots: [i64; 32] = FixedArray.init (\_ -> -1)
@@ -6464,9 +6464,9 @@ def replace_all :: ref Regex -> ref string -> ref string -> string = \re replace
                             if st == 1 && op_slots[0] == m_first && op_slots[1] == m_last then used_op = true
                     if !used_op then
                         if ws.length == 0 then ws = capture_workspace re
-                        let _ok = capture re text (ref empty_b) false (ref mut ws) (ref mut log) (ref mut scratch) m_first m_last
+                        let _ok = capture re text empty_b false ws log scratch m_first m_last
                     let mut part = 0
-                    while part < Vec.len (ref parts) do
+                    while part < Vec.len parts do
                         if parts[part] == 0 then output = units output replacement parts[part + 1] parts[part + 2]
                         else
                             let g = parts[part + 1]
@@ -6478,7 +6478,7 @@ def replace_all :: ref Regex -> ref string -> ref string -> string = \re replace
                         part = part + 3
                 else
                     let mut part = 0
-                    while part < Vec.len (ref parts) do
+                    while part < Vec.len parts do
                         if parts[part] == 0 then output = units output replacement parts[part + 1] parts[part + 2]
                         elif parts[part + 1] == 0 then output = units output text m_first m_last
                         part = part + 3
@@ -6496,8 +6496,8 @@ def replace_all :: ref Regex -> ref string -> ref string -> string = \re replace
 /// ```
 def split :: ref Regex -> ref string -> [string] = \re text ->
     let mut matches: Vec<(i64 * i64)> = Vec.empty()
-    fast_find_all_utf16_into re text (ref mut matches)
-    let count = Vec.len (ref matches)
+    fast_find_all_utf16_into re text matches
+    let count = Vec.len matches
     let mut output: Vec<string> = Vec.with_cap (count + 1)
     let mut start = 0
     let mut index = 0
@@ -6520,7 +6520,7 @@ def split :: ref Regex -> ref string -> [string] = \re text ->
 def search_steps :: ref Regex -> ref string -> i64 = \re text ->
     let bytes: [ubyte] = []
     let mut ws = workspace re
-    let _found = search re text (ref bytes) false (ref mut ws) 0 false false
+    let _found = search re text bytes false ws 0 false false
     ws[0]
 
 /// `is_match` on a `utf8string`.
@@ -6539,7 +6539,7 @@ def is_match_utf8 :: ref Regex -> ref utf8string -> bool = \re text -> fast_is_m
 /// ```
 def find_utf8 :: ref Regex -> ref utf8string -> Maybe<(i64 * i64)> = \re text ->
     let mut cache = empty_search_cache ()
-    match fast_find_bytes re (ref mut cache) (Utf8String.as_bytes text) 0 with
+    match fast_find_bytes re cache (Utf8String.as_bytes text) 0 with
     | (first, last) -> if first < 0 then Maybe.None else Maybe.Some (first, last)
 
 /// `find_at` on a `utf8string`; `None` when `start` is outside the text or a continuation byte.
@@ -6555,7 +6555,7 @@ def find_at_utf8 :: ref Regex -> own i64 -> ref utf8string -> Maybe<(i64 * i64)>
     if !(boundary_utf8 bytes start) then Maybe.None
     else
         let mut cache = empty_search_cache ()
-        match fast_find_bytes re (ref mut cache) bytes start with
+        match fast_find_bytes re cache bytes start with
         | (first, last) -> if first < 0 then Maybe.None else Maybe.Some (first, last)
 
 /// `find_all` on a `utf8string`; the ranges are in bytes.
@@ -6566,7 +6566,7 @@ def find_at_utf8 :: ref Regex -> own i64 -> ref utf8string -> Maybe<(i64 * i64)>
 /// ```
 def find_all_utf8 :: ref Regex -> ref utf8string -> [(i64 * i64)] = \re text ->
     let mut output: Vec<(i64 * i64)> = Vec.empty()
-    fast_find_all_bytes_into re (Utf8String.as_bytes text) (ref mut output)
+    fast_find_all_bytes_into re (Utf8String.as_bytes text) output
     Vec.to_array output
 
 /// Appends the UTF-8 byte ranges of all successive matches in `text` into `output`, reusing its capacity.
@@ -6574,7 +6574,7 @@ def find_all_utf8 :: ref Regex -> ref utf8string -> [(i64 * i64)] = \re text ->
 /// ```tsuzuri run=[(2,%203),%20(4,%206)]
 /// let re = Regex.compile "\\d+" |> Result.get
 /// let mut out: Vec<(i64 * i64)> = Vec.with_cap 4
-/// Regex.find_all_utf8_into re u8"é1 22" (ref mut out)
+/// Regex.find_all_utf8_into re u8"é1 22" out
 /// Vec.to_array out
 /// ```
 def find_all_utf8_into :: ref Regex -> ref utf8string -> ref mut Vec<(i64 * i64)> -> unit = \re text output -> fast_find_all_bytes_into re (Utf8String.as_bytes text) output
@@ -6597,13 +6597,13 @@ def replace_all_utf8 :: ref Regex -> ref utf8string -> ref utf8string -> utf8str
     let empty_u16 = ""
     let text_bytes = Utf8String.as_bytes text
     let rep_bytes = Utf8String.as_bytes replacement
-    let parts = template (ref empty_u16) replacement true re.groups
+    let parts = template empty_u16 replacement true re.groups
     let mut matches: Vec<(i64 * i64)> = Vec.empty()
-    fast_find_all_bytes_into re text_bytes (ref mut matches)
-    let mcount = Vec.len (ref matches)
+    fast_find_all_bytes_into re text_bytes matches
+    let mcount = Vec.len matches
     if mcount == 0 then Utf8String.clone text
     else
-        let needs_sub = template_needs_groups (ref parts) re.groups
+        let needs_sub = template_needs_groups parts re.groups
         let nslots = 2 * (re.groups + 1)
         let out_base = 1 + 7 * (re.code.length / 3)
         let mut op_slots: [i64; 32] = FixedArray.init (\_ -> -1)
@@ -6616,7 +6616,7 @@ def replace_all_utf8 :: ref Regex -> ref utf8string -> ref utf8string -> utf8str
         while mi < mcount do
             match matches[mi] with
             | (m_first, m_last) ->
-                Vec.extend_slice (ref text_bytes[start ..< m_first]) (ref mut output)
+                Vec.extend_slice (ref text_bytes[start ..< m_first]) output
                 if needs_sub then
                     let mut used_op = false
                     if re.op_ok then
@@ -6625,32 +6625,32 @@ def replace_all_utf8 :: ref Regex -> ref utf8string -> ref utf8string -> utf8str
                             if st == 1 && op_slots[0] == m_first && op_slots[1] == m_last then used_op = true
                     if !used_op then
                         if ws.length == 0 then ws = capture_workspace re
-                        let _ok = capture re (ref empty_u16) text_bytes true (ref mut ws) (ref mut log) (ref mut scratch) m_first m_last
+                        let _ok = capture re empty_u16 text_bytes true ws log scratch m_first m_last
                     let mut part = 0
-                    while part < Vec.len (ref parts) do
+                    while part < Vec.len parts do
                         if parts[part] == 0 then
-                            Vec.extend_slice (ref rep_bytes[parts[part + 1] ..< parts[part + 2]]) (ref mut output)
+                            Vec.extend_slice (ref rep_bytes[parts[part + 1] ..< parts[part + 2]]) output
                         else
                             let g = parts[part + 1]
                             if g == 0 then
-                                Vec.extend_slice (ref text_bytes[m_first ..< m_last]) (ref mut output)
+                                Vec.extend_slice (ref text_bytes[m_first ..< m_last]) output
                             elif g <= re.groups then
                                 let gs = if used_op then op_slots[2 * g] else ws[out_base + 2 * g]
                                 let ge = if used_op then op_slots[2 * g + 1] else ws[out_base + 2 * g + 1]
                                 if gs >= 0 && ge >= 0 then
-                                    Vec.extend_slice (ref text_bytes[gs ..< ge]) (ref mut output)
+                                    Vec.extend_slice (ref text_bytes[gs ..< ge]) output
                         part = part + 3
                 else
                     let mut part = 0
-                    while part < Vec.len (ref parts) do
+                    while part < Vec.len parts do
                         if parts[part] == 0 then
-                            Vec.extend_slice (ref rep_bytes[parts[part + 1] ..< parts[part + 2]]) (ref mut output)
+                            Vec.extend_slice (ref rep_bytes[parts[part + 1] ..< parts[part + 2]]) output
                         elif parts[part + 1] == 0 then
-                            Vec.extend_slice (ref text_bytes[m_first ..< m_last]) (ref mut output)
+                            Vec.extend_slice (ref text_bytes[m_first ..< m_last]) output
                         part = part + 3
                 start = m_last
             mi = mi + 1
-        Vec.extend_slice (ref text_bytes[start ..< text_bytes.length]) (ref mut output)
+        Vec.extend_slice (ref text_bytes[start ..< text_bytes.length]) output
         Maybe.get (Utf8String.from_bytes (Vec.to_array output))
 
 /// `split` on a `utf8string`.
@@ -6661,8 +6661,8 @@ def replace_all_utf8 :: ref Regex -> ref utf8string -> ref utf8string -> utf8str
 /// ```
 def split_utf8 :: ref Regex -> ref utf8string -> [utf8string] = \re text ->
     let mut matches: Vec<(i64 * i64)> = Vec.empty()
-    fast_find_all_bytes_into re (Utf8String.as_bytes text) (ref mut matches)
-    let count = Vec.len (ref matches)
+    fast_find_all_bytes_into re (Utf8String.as_bytes text) matches
+    let count = Vec.len matches
     let mut output: Vec<utf8string> = Vec.with_cap (count + 1)
     let mut start = 0
     let mut index = 0
@@ -6682,7 +6682,7 @@ def split_utf8 :: ref Regex -> ref utf8string -> [utf8string] = \re text ->
 /// let re = Regex.compile "Holmes" |> Result.get
 /// let hit = u8"Sherlock Holmes"
 /// let miss = u8"Watson"
-/// $"{Regex.is_match_bytes re (Utf8String.as_bytes (ref hit))} {Regex.is_match_bytes re (Utf8String.as_bytes (ref miss))}"
+/// $"{Regex.is_match_bytes re (Utf8String.as_bytes hit)} {Regex.is_match_bytes re (Utf8String.as_bytes miss)}"
 /// ```
 def is_match_bytes :: ref Regex -> ref [ubyte] -> bool = \re bytes -> fast_is_match_bytes re bytes
 
@@ -6691,11 +6691,11 @@ def is_match_bytes :: ref Regex -> ref [ubyte] -> bool = \re bytes -> fast_is_ma
 /// ```tsuzuri run=(7,%2010)
 /// let re = Regex.compile "[a-z]+" |> Result.get
 /// let raw = u8"日本 abc"
-/// Regex.find_bytes re (Utf8String.as_bytes (ref raw)) |> Maybe.or (-1, -1)
+/// Regex.find_bytes re (Utf8String.as_bytes raw) |> Maybe.or (-1, -1)
 /// ```
 def find_bytes :: ref Regex -> ref [ubyte] -> Maybe<(i64 * i64)> = \re bytes ->
     let mut cache = empty_search_cache ()
-    match fast_find_bytes re (ref mut cache) bytes 0 with
+    match fast_find_bytes re cache bytes 0 with
     | (first, last) -> if first < 0 then Maybe.None else Maybe.Some (first, last)
 
 /// Zero-copy `find_at` directly on a byte slice `[ubyte]`; `None` when `start` is outside `bytes` or
@@ -6704,13 +6704,13 @@ def find_bytes :: ref Regex -> ref [ubyte] -> Maybe<(i64 * i64)> = \re bytes ->
 /// ```tsuzuri run=(7,%209)
 /// let re = Regex.compile "\\b\\d+" |> Result.get
 /// let raw = u8"66 and 77"
-/// Regex.find_at_bytes re 1 (Utf8String.as_bytes (ref raw)) |> Maybe.or (-1, -1)
+/// Regex.find_at_bytes re 1 (Utf8String.as_bytes raw) |> Maybe.or (-1, -1)
 /// ```
 def find_at_bytes :: ref Regex -> own i64 -> ref [ubyte] -> Maybe<(i64 * i64)> = \re start bytes ->
     if !(boundary_bytes bytes start) then Maybe.None
     else
         let mut cache = empty_search_cache ()
-        match fast_find_bytes re (ref mut cache) bytes start with
+        match fast_find_bytes re cache bytes start with
         | (first, last) -> if first < 0 then Maybe.None else Maybe.Some (first, last)
 
 /// Zero-copy `find_all` directly on a byte slice `[ubyte]`; the ranges are in byte offsets.
@@ -6718,11 +6718,11 @@ def find_at_bytes :: ref Regex -> own i64 -> ref [ubyte] -> Maybe<(i64 * i64)> =
 /// ```tsuzuri run=[(2,%203),%20(4,%206)]
 /// let re = Regex.compile "\\d+" |> Result.get
 /// let raw = u8"é1 22"
-/// Regex.find_all_bytes re (Utf8String.as_bytes (ref raw))
+/// Regex.find_all_bytes re (Utf8String.as_bytes raw)
 /// ```
 def find_all_bytes :: ref Regex -> ref [ubyte] -> [(i64 * i64)] = \re bytes ->
     let mut output: Vec<(i64 * i64)> = Vec.empty()
-    fast_find_all_bytes_into re bytes (ref mut output)
+    fast_find_all_bytes_into re bytes output
     Vec.to_array output
 
 /// Zero-copy `find_all` appending byte ranges of all successive matches in `bytes` into `output`,
@@ -6732,7 +6732,7 @@ def find_all_bytes :: ref Regex -> ref [ubyte] -> [(i64 * i64)] = \re bytes ->
 /// let re = Regex.compile "\\d+" |> Result.get
 /// let raw = u8"é1 22"
 /// let mut out: Vec<(i64 * i64)> = Vec.with_cap 4
-/// Regex.find_all_bytes_into re (Utf8String.as_bytes (ref raw)) (ref mut out)
+/// Regex.find_all_bytes_into re (Utf8String.as_bytes raw) out
 /// Vec.to_array out
 /// ```
 def find_all_bytes_into :: ref Regex -> ref [ubyte] -> ref mut Vec<(i64 * i64)> -> unit = \re bytes output -> fast_find_all_bytes_into re bytes output
@@ -6742,7 +6742,7 @@ def find_all_bytes_into :: ref Regex -> ref [ubyte] -> ref mut Vec<(i64 * i64)> 
 /// ```tsuzuri run=[(8,%2012),%20(8,%209),%20(10,%2012)]
 /// let re = Regex.compile "(\\w+)=(\\d+)" |> Result.get
 /// let raw = u8"größe x=42"
-/// Regex.captures_bytes re (Utf8String.as_bytes (ref raw)) |> Maybe.or []
+/// Regex.captures_bytes re (Utf8String.as_bytes raw) |> Maybe.or []
 /// ```
 def captures_bytes :: ref Regex -> ref [ubyte] -> Maybe<[(i64 * i64)]> = \re bytes -> fast_captures_bytes re bytes
 
@@ -6771,7 +6771,7 @@ instance Iterator<Matches, (i64 * i64)> {
             let re = self.re
             let text = self.text
             let start = self.start
-            match fast_find_utf16 re (ref mut self.cache) text start with
+            match fast_find_utf16 re self.cache text start with
             | (first, last) ->
                 if first < 0 then
                     self.done = true
@@ -6791,7 +6791,7 @@ instance Iterator<ByteMatches, (i64 * i64)> {
             let re = self.re
             let bytes = self.bytes
             let start = self.start
-            match fast_find_bytes re (ref mut self.cache) bytes start with
+            match fast_find_bytes re self.cache bytes start with
             | (first, last) ->
                 if first < 0 then
                     self.done = true
@@ -6810,7 +6810,7 @@ instance Iterator<ByteMatches, (i64 * i64)> {
 /// let re = Regex.compile "\\d+" |> Result.get
 /// let text = "1, 22, 333"
 /// let mut width = 0
-/// for (a, b) in Regex.find_iter (ref re) (ref text) do width += b - a
+/// for (a, b) in Regex.find_iter re text do width += b - a
 /// width
 /// ```
 def find_iter { r } :: ref { r } Regex -> ref { r } string -> Matches { r } = \re text -> Matches { re, text, start: 0, done: false, cache: empty_search_cache () }
@@ -6821,7 +6821,7 @@ def find_iter { r } :: ref { r } Regex -> ref { r } string -> Matches { r } = \r
 /// let re = Regex.compile "\\d+" |> Result.get
 /// let text = u8"é1 22"
 /// let mut width = 0
-/// for (a, b) in Regex.find_utf8_iter (ref re) (ref text) do width += b - a
+/// for (a, b) in Regex.find_utf8_iter re text do width += b - a
 /// width
 /// ```
 def find_utf8_iter { r } :: ref { r } Regex -> ref { r } utf8string -> ByteMatches { r } = \re text -> ByteMatches { re, bytes: Utf8String.as_bytes text, start: 0, done: false, cache: empty_search_cache () }
@@ -6832,7 +6832,7 @@ def find_utf8_iter { r } :: ref { r } Regex -> ref { r } utf8string -> ByteMatch
 /// let re = Regex.compile "\\bHolmes\\b" |> Result.get
 /// let hay = "Holmes met Holmes and Holmes"B
 /// let mut hits = 0
-/// for _ in Regex.find_bytes_iter (ref re) (ref hay) do hits += 1
+/// for _ in Regex.find_bytes_iter re hay do hits += 1
 /// hits
 /// ```
 def find_bytes_iter { r } :: ref { r } Regex -> ref { r } [ubyte] -> ByteMatches { r } = \re bytes -> ByteMatches { re, bytes, start: 0, done: false, cache: empty_search_cache () }

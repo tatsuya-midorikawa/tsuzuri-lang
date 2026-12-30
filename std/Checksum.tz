@@ -3,11 +3,11 @@
 // Every function that reads a byte slice takes `data: ref [ubyte]` as its last parameter (D-59).
 
 private pure def gf2_mul_mod :: own i32u -> own i32u -> i32u = \a b ->
-    let mut res = 0i32u
+    let mut res = 0
     for k in 0 ..< 32 do
-        let low = res &&& 1i32u
-        res = (res >>> 1i32u) ^^^ (if low != 0i32u then 0xEDB88320i32u else 0i32u)
-        if ((b >>> (k as i32u)) &&& 1i32u) != 0i32u then
+        let low = res &&& 1
+        res = (res >>> 1) ^^^ (if low != 0 then 0xEDB88320 else 0)
+        if ((b >>> (k as i32u)) &&& 1) != 0 then
             res = res ^^^ a
     res
 
@@ -16,16 +16,16 @@ private pure def gf2_mul_mod :: own i32u -> own i32u -> i32u = \a b ->
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=true
-/// Checksum.crc32 "123456789"B == 0xCBF43926i32u && Checksum.crc32 ""B == 0i32u
+/// Checksum.crc32 "123456789"B == 0xCBF43926 && Checksum.crc32 ""B == 0
 /// ```
-pure def crc32 :: ref [ubyte] -> i32u = \data -> Checksum.__crc32_update 0i32u data
+pure def crc32 :: ref [ubyte] -> i32u = \data -> Checksum.__crc32_update 0 data
 
-/// Updates a running IEEE 802.3 CRC-32 checksum `crc` (start with `0i32u`) with `data`.
+/// Updates a running IEEE 802.3 CRC-32 checksum `crc` (start with `0`) with `data`.
 ///
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=true
-/// ("56789"B |> Checksum.crc32_update (Checksum.crc32 "1234"B)) == 0xCBF43926i32u
+/// ("56789"B |> Checksum.crc32_update (Checksum.crc32 "1234"B)) == 0xCBF43926
 /// ```
 pure def crc32_update :: own i32u -> ref [ubyte] -> i32u = \crc data -> Checksum.__crc32_update crc data
 
@@ -37,13 +37,13 @@ pure def crc32_update :: own i32u -> ref [ubyte] -> i32u = \crc data -> Checksum
 /// ```tsuzuri run=true
 /// let c1 = Checksum.crc32 "1234"B
 /// let c2 = Checksum.crc32 "56789"B
-/// Checksum.crc32_combine c1 c2 5 == 0xCBF43926i32u
+/// Checksum.crc32_combine c1 c2 5 == 0xCBF43926
 /// ```
 pure def crc32_combine :: own i32u -> own i32u -> own i64 -> i32u = \crc1 crc2 len2 ->
     if len2 <= 0 then crc1
     else
-        let mut acc = 0x80000000i32u
-        let mut base = 0x00800000i32u
+        let mut acc = 0x80000000
+        let mut base = 0x00800000
         let mut rem = len2
         for _bit in 0 ..< 63 do
             if (rem &&& 1) != 0 then
@@ -59,17 +59,17 @@ pure def crc32_combine :: own i32u -> own i32u -> own i64 -> i32u = \crc1 crc2 l
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=true
-/// Checksum.crc32c "123456789"B == 0xE3069283i32u && Checksum.crc32c ""B == 0i32u
+/// Checksum.crc32c "123456789"B == 0xE3069283 && Checksum.crc32c ""B == 0
 /// ```
-pure def crc32c :: ref [ubyte] -> i32u = \data -> Checksum.__crc32c_update 0i32u data
+pure def crc32c :: ref [ubyte] -> i32u = \data -> Checksum.__crc32c_update 0 data
 
-/// Updates a running Castagnoli CRC-32C checksum `crc` (start with `0i32u`) with `data`.
+/// Updates a running Castagnoli CRC-32C checksum `crc` (start with `0`) with `data`.
 ///
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=true
-/// let c1 = Checksum.crc32c_update 0i32u "1234"B
-/// Checksum.crc32c_update c1 "56789"B == 0xE3069283i32u
+/// let c1 = Checksum.crc32c_update 0 "1234"B
+/// Checksum.crc32c_update c1 "56789"B == 0xE3069283
 /// ```
 pure def crc32c_update :: own i32u -> ref [ubyte] -> i32u = \crc data -> Checksum.__crc32c_update crc data
 
@@ -78,16 +78,16 @@ pure def crc32c_update :: own i32u -> ref [ubyte] -> i32u = \crc data -> Checksu
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=true
-/// Checksum.adler32 "123456789"B == 0x091E01DEi32u && Checksum.adler32 ""B == 1i32u
+/// Checksum.adler32 "123456789"B == 0x091E01DE && Checksum.adler32 ""B == 1
 /// ```
-pure def adler32 :: ref [ubyte] -> i32u = \data -> Checksum.__adler32_update 1i32u data
+pure def adler32 :: ref [ubyte] -> i32u = \data -> Checksum.__adler32_update 1 data
 
-/// Updates a running RFC 1950 Adler-32 checksum `adler` (start with `1i32u`) with `data`.
+/// Updates a running RFC 1950 Adler-32 checksum `adler` (start with `1`) with `data`.
 ///
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=true
-/// let a1 = Checksum.adler32_update 1i32u "1234"B
-/// Checksum.adler32_update a1 "56789"B == 0x091E01DEi32u
+/// let a1 = Checksum.adler32_update 1 "1234"B
+/// Checksum.adler32_update a1 "56789"B == 0x091E01DE
 /// ```
 pure def adler32_update :: own i32u -> ref [ubyte] -> i32u = \adler data -> Checksum.__adler32_update adler data

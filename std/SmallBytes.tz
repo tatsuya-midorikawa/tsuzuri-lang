@@ -8,7 +8,7 @@ private const INLINE_CAPACITY: i64 = 30
 
 record SmallBytes { heap: Vec<ubyte>, len: i64, inline: [ubyte; INLINE_CAPACITY], spilled: bool }
 
-private def zero_inline :: unit -> [ubyte; INLINE_CAPACITY] = \_unit -> FixedArray.init (\_i -> 0uy)
+private def zero_inline :: unit -> [ubyte; INLINE_CAPACITY] = \_unit -> FixedArray.init (\_i -> 0)
 
 private def spill_capacity :: own i64 -> i64 = \needed ->
     let minimum = INLINE_CAPACITY * 2
@@ -17,15 +17,15 @@ private def spill_capacity :: own i64 -> i64 = \needed ->
 private def append_spilled :: ref [ubyte] -> ref mut SmallBytes -> unit = \items bytes ->
     let count = items.length
     if count > 0 then
-        let existing = Vec.len (ref bytes.heap)
+        let existing = Vec.len bytes.heap
         let current = bytes.len
         let reusable = if existing > current then existing - current else 0
         let overwrite = if count < reusable then count else reusable
         if overwrite > 0 then
-            let view = Vec.as_mut_slice (ref mut bytes.heap)
+            let view = Vec.as_mut_slice bytes.heap
             Array.blit 0 current overwrite items view
         if overwrite < count then
-            Vec.extend_slice (ref items[overwrite ..< count]) (ref mut bytes.heap)
+            Vec.extend_slice (ref items[overwrite ..< count]) bytes.heap
         bytes.len = current + count
 
 // ---- Construction ----
@@ -54,8 +54,8 @@ def inline_cap :: i64 = INLINE_CAPACITY
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=3%20true
-/// let raw = [43uy, 79uy, 75uy]
-/// let b = SmallBytes.of_slice (ref raw)
+/// let raw = [43, 79, 75]
+/// let b = SmallBytes.of_slice raw
 /// $"{SmallBytes.len b} {SmallBytes.is_inline b}"
 /// ```
 def of_slice :: ref [ubyte] -> SmallBytes = \slice ->
@@ -66,7 +66,7 @@ def of_slice :: ref [ubyte] -> SmallBytes = \slice ->
         SmallBytes { heap: Vec.empty(), len: count, inline: inline, spilled: false }
     else
         let mut heap: Vec<ubyte> = Vec.with_cap count
-        Vec.extend_slice slice (ref mut heap)
+        Vec.extend_slice slice heap
         SmallBytes { heap: heap, len: count, inline: zero_inline (), spilled: true }
 
 /// Takes ownership of `bytes`: inlines up to 30 bytes, or moves larger arrays directly onto the heap without copying.
@@ -74,7 +74,7 @@ def of_slice :: ref [ubyte] -> SmallBytes = \slice ->
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=2%20true
-/// let b = SmallBytes.of [10uy, 20uy]
+/// let b = SmallBytes.of [10, 20]
 /// $"{SmallBytes.len b} {SmallBytes.is_inline b}"
 /// ```
 def of :: own [ubyte] -> SmallBytes = \bytes ->
@@ -114,7 +114,7 @@ def len :: ref SmallBytes -> i64 = \bytes -> bytes.len
 /// ```tsuzuri run=30
 /// SmallBytes.empty() |> SmallBytes.cap
 /// ```
-def cap :: ref SmallBytes -> i64 = \bytes -> if bytes.spilled then Vec.cap (ref bytes.heap) else INLINE_CAPACITY
+def cap :: ref SmallBytes -> i64 = \bytes -> if bytes.spilled then Vec.cap bytes.heap else INLINE_CAPACITY
 
 /// Whether no bytes are held.
 ///
@@ -144,7 +144,7 @@ def is_inline :: ref SmallBytes -> bool = \bytes -> !bytes.spilled
 /// s[0] as i64
 /// ```
 def as_slice :: ref SmallBytes -> ref [ubyte] = \bytes ->
-    if bytes.spilled then ref (Vec.as_slice (ref bytes.heap))[0 ..< bytes.len]
+    if bytes.spilled then ref (Vec.as_slice bytes.heap)[0 ..< bytes.len]
     else ref bytes.inline[0 ..< bytes.len]
 
 /// Returns the byte at `index`, or `None` when out of bounds.
@@ -216,25 +216,25 @@ def to_utf8 :: ref SmallBytes -> Maybe<utf8string> = \bytes -> Utf8String.from_s
 ///
 /// ```tsuzuri run=2
 /// let mut b = SmallBytes.empty()
-/// SmallBytes.push_mut 65uy (ref mut b)
-/// SmallBytes.push_mut 66uy (ref mut b)
-/// SmallBytes.len (ref b)
+/// SmallBytes.push_mut 65 b
+/// SmallBytes.push_mut 66 b
+/// SmallBytes.len b
 /// ```
 def push_mut :: own ubyte -> ref mut SmallBytes -> unit = \byte bytes ->
     let count = bytes.len
     if bytes.spilled then
-        if count < Vec.len (ref bytes.heap) then
-            Array.write count byte (Vec.as_mut_slice (ref mut bytes.heap))
+        if count < Vec.len bytes.heap then
+            Array.write count byte (Vec.as_mut_slice bytes.heap)
         else
-            Vec.push_mut byte (ref mut bytes.heap)
+            Vec.push_mut byte bytes.heap
         bytes.len = count + 1
     elif count < INLINE_CAPACITY then
         bytes.inline[count] = byte
         bytes.len = count + 1
     else
         let mut heap: Vec<ubyte> = Vec.with_cap (spill_capacity (count + 1))
-        Vec.extend_slice (ref bytes.inline[0 ..< count]) (ref mut heap)
-        Vec.push_mut byte (ref mut heap)
+        Vec.extend_slice (ref bytes.inline[0 ..< count]) heap
+        Vec.push_mut byte heap
         bytes.heap = heap
         bytes.len = count + 1
         bytes.spilled = true
@@ -245,11 +245,11 @@ def push_mut :: own ubyte -> ref mut SmallBytes -> unit = \byte bytes ->
 /// @see SmallBytes.push_mut
 ///
 /// ```tsuzuri run=[1,%202]
-/// SmallBytes.empty() |> SmallBytes.push 1uy |> SmallBytes.push 2uy |> SmallBytes.to_array
+/// SmallBytes.empty() |> SmallBytes.push 1 |> SmallBytes.push 2 |> SmallBytes.to_array
 /// ```
 def push :: own ubyte -> own SmallBytes -> SmallBytes = \byte bytes ->
     let mut owned = bytes
-    push_mut byte (ref mut owned)
+    push_mut byte owned
     owned
 
 /// Appends all bytes of `items` in place, spilling once if the combined length exceeds 30.
@@ -258,9 +258,9 @@ def push :: own ubyte -> own SmallBytes -> SmallBytes = \byte bytes ->
 ///
 /// ```tsuzuri run=5
 /// let mut b = SmallBytes.of_utf8 u8"hi"
-/// let more = [33uy, 33uy, 33uy]
-/// SmallBytes.extend_slice (ref more) (ref mut b)
-/// SmallBytes.len (ref b)
+/// let more = [33, 33, 33]
+/// SmallBytes.extend_slice more b
+/// SmallBytes.len b
 /// ```
 def extend_slice :: ref [ubyte] -> ref mut SmallBytes -> unit = \items bytes ->
     let extra = items.length
@@ -274,8 +274,8 @@ def extend_slice :: ref [ubyte] -> ref mut SmallBytes -> unit = \items bytes ->
                 bytes.len = count + extra
             else
                 let mut heap: Vec<ubyte> = Vec.with_cap (spill_capacity (count + extra))
-                if count > 0 then Vec.extend_slice (ref bytes.inline[0 ..< count]) (ref mut heap)
-                Vec.extend_slice items (ref mut heap)
+                if count > 0 then Vec.extend_slice (ref bytes.inline[0 ..< count]) heap
+                Vec.extend_slice items heap
                 bytes.heap = heap
                 bytes.len = count + extra
                 bytes.spilled = true
@@ -287,8 +287,8 @@ def extend_slice :: ref [ubyte] -> ref mut SmallBytes -> unit = \items bytes ->
 ///
 /// ```tsuzuri run=2%201
 /// let mut b = SmallBytes.of [1uy, 2uy]
-/// let last = match SmallBytes.pop_mut (ref mut b) with | Maybe.Some v -> v as i64 | Maybe.None -> -1
-/// $"{last} {SmallBytes.len (ref b)}"
+/// let last = match SmallBytes.pop_mut b with | Maybe.Some v -> v as i64 | Maybe.None -> -1
+/// $"{last} {SmallBytes.len b}"
 /// ```
 def pop_mut :: ref mut SmallBytes -> Maybe<ubyte> = \bytes ->
     if bytes.len == 0 then Maybe.None
@@ -311,7 +311,7 @@ def pop_mut :: ref mut SmallBytes -> Maybe<ubyte> = \bytes ->
 /// ```
 def pop :: own SmallBytes -> (SmallBytes * Maybe<ubyte>) = \bytes ->
     let mut owned = bytes
-    let popped = pop_mut (ref mut owned)
+    let popped = pop_mut owned
     (owned, popped)
 
 /// Overwrites the byte at `index` in place; traps when out of bounds.
@@ -320,13 +320,13 @@ def pop :: own SmallBytes -> (SmallBytes * Maybe<ubyte>) = \bytes ->
 /// @see SmallBytes.set
 ///
 /// ```tsuzuri run=99
-/// let mut b = SmallBytes.of [1uy, 2uy]
-/// SmallBytes.set_mut 1 99uy (ref mut b)
-/// SmallBytes.at 1 (ref b)
+/// let mut b = SmallBytes.of [1, 2]
+/// SmallBytes.set_mut 1 99 b
+/// SmallBytes.at 1 b
 /// ```
 def set_mut :: own i64 -> own ubyte -> ref mut SmallBytes -> unit = \index value bytes ->
     assert (index >= 0 && index < bytes.len)
-    if bytes.spilled then Array.write index value (Vec.as_mut_slice (ref mut bytes.heap))
+    if bytes.spilled then Array.write index value (Vec.as_mut_slice bytes.heap)
     else bytes.inline[index] = value
 
 /// Overwrites the byte at `index` and returns the updated `SmallBytes`; traps when out of bounds.
@@ -335,11 +335,11 @@ def set_mut :: own i64 -> own ubyte -> ref mut SmallBytes -> unit = \index value
 /// @see SmallBytes.set_mut
 ///
 /// ```tsuzuri run=[1,%2099]
-/// SmallBytes.of [1uy, 2uy] |> SmallBytes.set 1 99uy |> SmallBytes.to_array
+/// SmallBytes.of [1, 2] |> SmallBytes.set 1 99 |> SmallBytes.to_array
 /// ```
 def set :: own i64 -> own ubyte -> own SmallBytes -> SmallBytes = \index value bytes ->
     let mut owned = bytes
-    set_mut index value (ref mut owned)
+    set_mut index value owned
     owned
 
 /// Clears all bytes in place while keeping any already-allocated capacity.
@@ -349,8 +349,8 @@ def set :: own i64 -> own ubyte -> own SmallBytes -> SmallBytes = \index value b
 ///
 /// ```tsuzuri run=0
 /// let mut b = SmallBytes.of_utf8 u8"hello"
-/// SmallBytes.clear_mut (ref mut b)
-/// SmallBytes.len (ref b)
+/// SmallBytes.clear_mut b
+/// SmallBytes.len b
 /// ```
 def clear_mut :: ref mut SmallBytes -> unit = \bytes -> bytes.len = 0
 
@@ -364,7 +364,7 @@ def clear_mut :: ref mut SmallBytes -> unit = \bytes -> bytes.len = 0
 /// ```
 def clear :: own SmallBytes -> SmallBytes = \bytes ->
     let mut owned = bytes
-    clear_mut (ref mut owned)
+    clear_mut owned
     owned
 
 // ---- Standard instances ----

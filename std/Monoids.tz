@@ -26,12 +26,12 @@ record All { value: bool }
 record Any { value: bool }
 
 instance (Numeric<'a>, Add<'a>, Copy<'a>) => Monoid<Sum<'a>> {
-    let empty = \() -> Sum { value: 0i64 as 'a }
+    let empty = \() -> Sum { value: 0il as 'a }
     fn combine left right = Sum { value: left.value + right.value }
 }
 
 instance (Numeric<'a>, Mul<'a>, Copy<'a>) => Monoid<Product<'a>> {
-    let empty = \() -> Product { value: 1i64 as 'a }
+    let empty = \() -> Product { value: 1il as 'a }
     fn combine left right = Product { value: left.value * right.value }
 }
 
@@ -41,7 +41,7 @@ instance (Numeric<'a>, Ord<'a>, Copy<'a>) => Monoid<MaxOf<'a>> {
         match (left.value, right.value) with
         | (Maybe.None, _) -> right
         | (_, Maybe.None) -> left
-        | (Maybe.Some a, Maybe.Some b) -> if Ord.lt (ref a) (ref b) then right else left
+        | (Maybe.Some a, Maybe.Some b) -> if Ord.lt a b then right else left
 }
 
 instance (Numeric<'a>, Ord<'a>, Copy<'a>) => Monoid<MinOf<'a>> {
@@ -50,21 +50,21 @@ instance (Numeric<'a>, Ord<'a>, Copy<'a>) => Monoid<MinOf<'a>> {
         match (left.value, right.value) with
         | (Maybe.None, _) -> right
         | (_, Maybe.None) -> left
-        | (Maybe.Some a, Maybe.Some b) -> if Ord.lt (ref b) (ref a) then right else left
+        | (Maybe.Some a, Maybe.Some b) -> if Ord.lt b a then right else left
 }
 
 instance (Integer<'a>, Numeric<'a>, Bits<'a>, Copy<'a>) => Monoid<BitAnd<'a>> {
-    let empty = \() -> BitAnd { value: Bits.bit_not (0i64 as 'a) }
+    let empty = \() -> BitAnd { value: Bits.bit_not (0il as 'a) }
     fn combine left right = BitAnd { value: Bits.bit_and left.value right.value }
 }
 
 instance (Integer<'a>, Numeric<'a>, Bits<'a>, Copy<'a>) => Monoid<BitOr<'a>> {
-    let empty = \() -> BitOr { value: 0i64 as 'a }
+    let empty = \() -> BitOr { value: 0il as 'a }
     fn combine left right = BitOr { value: Bits.bit_or left.value right.value }
 }
 
 instance (Integer<'a>, Numeric<'a>, Bits<'a>, Copy<'a>) => Monoid<BitXor<'a>> {
-    let empty = \() -> BitXor { value: 0i64 as 'a }
+    let empty = \() -> BitXor { value: 0il as 'a }
     fn combine left right = BitXor { value: Bits.bit_xor left.value right.value }
 }
 

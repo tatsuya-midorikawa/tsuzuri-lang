@@ -1,7 +1,7 @@
 /// Passes when `expected` equals `actual`, and traps like `assert` otherwise.
 ///
 /// ```tsuzuri test
-/// test "three times four" = Test.equal (ref 12) (ref (3 * 4))
+/// test "three times four" = Test.equal 12 (3 * 4)
 /// ```
 def equal :: Eq<'a> => ref 'a -> ref 'a -> unit = \expected actual -> assert (Eq.eq expected actual)
 

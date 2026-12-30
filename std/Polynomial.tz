@@ -95,7 +95,7 @@ pure def eval_complex :: Elementary<'a> => own Complex<'a> -> ref ['a] -> Comple
 /// ```
 pure def eval_tensor :: Elementary<'a> => ref ['a] -> ref Tensor.View<'a> -> Tensor<'a> = \coefficients points ->
     let packed = Tensor.own points
-    let values = Tensor.as_array (ref packed)
+    let values = Tensor.as_array packed
     let out = new ['a](values.length, \index -> eval values[index] coefficients)
     Tensor.of_array (Array.copy (Tensor.shape points)) out
 
@@ -131,9 +131,9 @@ pure def mul :: Elementary<'a> => ref ['a] -> ref ['a] -> ['a] = \left right ->
     if left.length == 0 || right.length == 0 then [zero]
     else
         let mut out = new ['a](left.length + right.length - 1, \_ -> zero)
-        for i in 0i64 ..< left.length do
+        for i in 0 ..< left.length do
             let factor = left[i]
-            for j in 0i64 ..< right.length do
+            for j in 0 ..< right.length do
                 out[i + j] = out[i + j] + factor * right[j]
         out
 
@@ -161,7 +161,7 @@ pure def divmod :: Elementary<'a> => ref ['a] -> ref ['a] -> Result<(['a] * ['a]
             top = top - 1
             let factor = rest[top]
             let start = top - (denominator - 1)
-            for index in 0i64 ..< low.length do
+            for index in 0 ..< low.length do
                 rest[start + index] = rest[start + index] - low[index] * factor
         let quotient = new ['a](numerator - denominator + 1, \index -> rest[denominator - 1 + index] / lead)
         let mut kept = denominator - 1
@@ -169,7 +169,7 @@ pure def divmod :: Elementary<'a> => ref ['a] -> ref ['a] -> Result<(['a] * ['a]
         while kept > 0 && !found do
             if rest[kept - 1] == zero then kept = kept - 1
             else found = true
-        Result.Ok (quotient, (if kept == 0 then [zero] else Array.sub 0 kept (ref rest)))
+        Result.Ok (quotient, (if kept == 0 then [zero] else Array.sub 0 kept rest))
 
 /// The `power`-th power by repeated multiplication; traps unless `power >= 0`.
 ///
@@ -179,8 +179,8 @@ pure def divmod :: Elementary<'a> => ref ['a] -> ref ['a] -> Result<(['a] * ['a]
 pure def pow :: Elementary<'a> => own i64 -> ref ['a] -> ['a] = \power coefficients ->
     assert (power >= 0)
     let mut result = [1.0 as 'a]
-    for _step in 0i64 ..< power do
-        result = mul (ref result) coefficients
+    for _step in 0 ..< power do
+        result = mul result coefficients
     result
 
 /// The derivative: `c[1] + 2 c[2] x + 3 c[3] x^2 + ...` (the zero polynomial for a constant).
@@ -200,8 +200,8 @@ pure def deriv :: Elementary<'a> => ref ['a] -> ['a] = \coefficients ->
 pure def deriv_n :: Elementary<'a> => own i64 -> ref ['a] -> ['a] = \order coefficients ->
     assert (order >= 0)
     let mut result = if coefficients.length == 0 then [0.0 as 'a] else Array.copy coefficients
-    for _step in 0i64 ..< order do
-        result = deriv (ref result)
+    for _step in 0 ..< order do
+        result = deriv result
     result
 
 /// The antiderivative that is 0 at 0: `c[0] x + c[1] x^2 / 2 + c[2] x^3 / 3 + ...`.
@@ -227,7 +227,7 @@ pure def integ_const :: Elementary<'a> => own 'a -> ref ['a] -> ['a] = \constant
 pure def from_roots :: Elementary<'a> => ref ['a] -> ['a] = \roots ->
     let zero = 0.0 as 'a
     let mut result = [1.0 as 'a]
-    for index in 0i64 ..< roots.length do
+    for index in 0 ..< roots.length do
         let current = result
         let root = roots[index]
         result = new ['a](current.length + 1, \power ->
@@ -244,7 +244,7 @@ pure def from_roots :: Elementary<'a> => ref ['a] -> ['a] = \roots ->
 pure def from_roots_complex :: Elementary<'a> => ref [Complex<'a>] -> [Complex<'a>] = \roots ->
     let zero = 0.0 as 'a
     let mut result = [Complex { re: 1.0 as 'a, im: zero }]
-    for index in 0i64 ..< roots.length do
+    for index in 0 ..< roots.length do
         let current = result
         let root = roots[index]
         result = new [Complex<'a>](current.length + 1, \power ->
@@ -270,11 +270,11 @@ private def vector :: Elementary<'a> => ref Tensor.View<'a> -> Result<['a], Erro
 private def design :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -> ['a] = \basis terms points ->
     let one = 1.0 as 'a
     let mut out = new ['a](points.length * terms, \_ -> one)
-    for row in 0i64 ..< points.length do
+    for row in 0 ..< points.length do
         let x = points[row]
         let start = row * terms
         if terms > 1 then out[start + 1] = x
-        for term in 2i64 ..< terms do
+        for term in 2 ..< terms do
             let previous = out[start + term - 1]
             let before = out[start + term - 2]
             if basis == 0 then out[start + term] = previous * x
@@ -300,14 +300,14 @@ private def fit_basis :: Elementary<'a> => own i64 -> own i64 -> own Result<Mayb
                     | Maybe.Some listed -> listed
                     | Maybe.None -> new ['a](xs.length, \_ -> 1.0 as 'a)
                 if ws.length != xs.length then Result.Error (Error.ShapeMismatch ([xs.length], [ws.length]))
-                else solve_weighted basis (degree + 1) (ref xs) (ref ys) (ref ws)
+                else solve_weighted basis (degree + 1) xs ys ws
 
 private def solve_weighted :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -> ref ['a] -> ref ['a] -> Result<['a], Error> = \basis terms xs ys ws ->
     let zero = 0.0 as 'a
     let rows = xs.length
     let mut matrix = design basis terms xs
-    for row in 0i64 ..< rows do
-        for term in 0i64 ..< terms do
+    for row in 0 ..< rows do
+        for term in 0 ..< terms do
             matrix[row * terms + term] = matrix[row * terms + term] * ws[row]
     let right = new ['a](rows, \row -> ys[row] * ws[row])
     let one = 1.0 as 'a
@@ -315,26 +315,26 @@ private def solve_weighted :: Elementary<'a> => own i64 -> own i64 -> ref ['a] -
     let low = Math.nextafter zero one / eps / eps
     let lengths = new ['a](terms, \term ->
         let mut total = zero
-        for row in 0i64 ..< rows do
+        for row in 0 ..< rows do
             total = total + matrix[row * terms + term] * matrix[row * terms + term]
         let mut length = Math.sqrt total
         // The squares leave the range long before the entries do.
         if Math.is_infinite total || total < low then
             length = zero
-            for row in 0i64 ..< rows do
+            for row in 0 ..< rows do
                 length = Math.hypot length matrix[row * terms + term]
         if length == zero then one else length)
-    for row in 0i64 ..< rows do
-        for term in 0i64 ..< terms do
+    for row in 0 ..< rows do
+        for term in 0 ..< terms do
             matrix[row * terms + term] = matrix[row * terms + term] / lengths[term]
     let left = Tensor.of_array [rows, terms] matrix
     let target = Tensor.of_array [rows] right
-    let left_view = Tensor.view (ref left)
-    let target_view = Tensor.view (ref target)
-    match Linalg.lstsq (ref left_view) (ref target_view) with
+    let left_view = Tensor.view left
+    let target_view = Tensor.view target
+    match Linalg.lstsq left_view target_view with
     | Result.Error cause -> Result.Error (Error.Solver cause)
     | Result.Ok solved ->
-        let solution = Tensor.as_array (ref solved.solution)
+        let solution = Tensor.as_array solved.solution
         Result.Ok (new ['a](terms, \term -> solution[term] / lengths[term]))
 
 /// The matrix of powers of the vector `points`: row `i` is `1, x_i, x_i^2, .., x_i^degree`.
@@ -350,7 +350,7 @@ pure def vander :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<Te
     else
         match vector points with
         | Result.Error problem -> Result.Error problem
-        | Result.Ok xs -> Result.Ok (Tensor.of_array [xs.length, degree + 1] (design 0 (degree + 1) (ref xs)))
+        | Result.Ok xs -> Result.Ok (Tensor.of_array [xs.length, degree + 1] (design 0 (degree + 1) xs))
 
 /// The coefficients of the polynomial of `degree` that is closest to the values at the points in the sense of
 /// least squares (the SVD of the scaled matrix of powers); with fewer points than coefficients, the solution
@@ -409,12 +409,12 @@ pure def roots :: (Elementary<'a>, Neg<'a>) => ref ['a] -> Result<[Complex<'a>],
             elif column == row + 1 then 1.0 as 'a
             else zero)
         let companion = Tensor.of_array [size, size] matrix
-        let view = Tensor.view (ref companion)
-        match Linalg.eigvals (ref view) with
+        let view = Tensor.view companion
+        match Linalg.eigvals view with
         | Result.Error cause -> Result.Error (Error.Solver cause)
         | Result.Ok values ->
-            let mut sorted = Array.copy (Tensor.as_array (ref values))
-            for index in 1i64 ..< sorted.length do
+            let mut sorted = Array.copy (Tensor.as_array values)
+            for index in 1 ..< sorted.length do
                 let value = sorted[index]
                 let mut slot = index
                 let mut placed = false

@@ -12,9 +12,9 @@ record Error { kind: ErrorKind, offset: i64 } deriving (Eq)
 
 private def failure :: own ErrorKind -> own i64 -> Error = \kind offset -> Error { kind: kind, offset: offset }
 
-private def is_space :: own ubyte -> bool = \byte -> byte == 32uy || byte == 10uy || byte == 13uy || byte == 9uy
+private def is_space :: own ubyte -> bool = \byte -> byte == 32 || byte == 10 || byte == 13 || byte == 9
 
-private def is_digit :: own ubyte -> bool = \byte -> byte >= 48uy && byte <= 57uy
+private def is_digit :: own ubyte -> bool = \byte -> byte >= 48 && byte <= 57
 
 private def skip_space :: ref [ubyte] -> own i64 -> i64 = \input start ->
     let mut index = start
@@ -31,17 +31,17 @@ private def scan_number :: ref [ubyte] -> own i64 -> Result<i64, Error> = \input
     let length = input.length
     let mut index = start
     let mut bad = -1
-    if index < length && input[index] == 45uy then index = index + 1
-    if index < length && input[index] == 48uy then index = index + 1
+    if index < length && input[index] == 45 then index = index + 1
+    if index < length && input[index] == 48 then index = index + 1
     elif index < length && is_digit input[index] then index = digits_end input index
     else bad = index
-    if bad < 0 && index < length && input[index] == 46uy then
+    if bad < 0 && index < length && input[index] == 46 then
         let first = index + 1
         index = digits_end input first
         if index == first then bad = first
-    if bad < 0 && index < length && (input[index] == 101uy || input[index] == 69uy) then
+    if bad < 0 && index < length && (input[index] == 101 || input[index] == 69) then
         let mut first = index + 1
-        if first < length && (input[first] == 43uy || input[first] == 45uy) then first = first + 1
+        if first < length && (input[first] == 43 || input[first] == 45) then first = first + 1
         index = digits_end input first
         if index == first then bad = first
     if bad < 0 then Result.Ok index
@@ -49,18 +49,18 @@ private def scan_number :: ref [ubyte] -> own i64 -> Result<i64, Error> = \input
     else Result.Error (failure Syntax bad)
 
 private def hex_value :: own ubyte -> i64 = \byte ->
-    if byte >= 48uy && byte <= 57uy then (byte as i64) - 48
-    elif byte >= 97uy && byte <= 102uy then (byte as i64) - 87
-    elif byte >= 65uy && byte <= 70uy then (byte as i64) - 55
+    if byte >= 48 && byte <= 57 then (byte as i64) - 48
+    elif byte >= 97 && byte <= 102 then (byte as i64) - 87
+    elif byte >= 65 && byte <= 70 then (byte as i64) - 55
     else -1
 
 private def escape_unit :: own ubyte -> i64 = \byte ->
-    if byte == 34uy || byte == 92uy || byte == 47uy then byte as i64
-    elif byte == 98uy then 8
-    elif byte == 102uy then 12
-    elif byte == 110uy then 10
-    elif byte == 114uy then 13
-    elif byte == 116uy then 9
+    if byte == 34 || byte == 92 || byte == 47 then byte as i64
+    elif byte == 98 then 8
+    elif byte == 102 then 12
+    elif byte == 110 then 10
+    elif byte == 114 then 13
+    elif byte == 116 then 9
     else -1
 
 /// The string whose opening quote is at `start` with its escapes resolved, and the offset after its closing quote.
@@ -77,14 +77,14 @@ private def parse_string :: ref [ubyte] -> own i64 -> Result<(string * i64), Err
             open = false
         else
             let byte = input[index]
-            if byte == 34uy then
+            if byte == 34 then
                 index = index + 1
                 open = false
-            elif byte == 92uy then
+            elif byte == 92 then
                 if index + 1 >= length then
                     problem = Maybe.Some (failure UnexpectedEnd length)
                     open = false
-                elif input[index + 1] == 117uy then
+                elif input[index + 1] == 117 then
                     let mut unit = 0
                     let mut digit = index + 2
                     while digit < index + 6 && digit < length && hex_value input[digit] >= 0 do
@@ -107,17 +107,17 @@ private def parse_string :: ref [ubyte] -> own i64 -> Result<(string * i64), Err
                     else
                         units = Vec.push_owned (unit as i16u) units
                         index = index + 2
-            elif byte < 32uy then
+            elif byte < 32 then
                 problem = Maybe.Some (failure ControlCharacter index)
                 open = false
-            elif byte < 128uy then
+            elif byte < 128 then
                 units = Vec.push_owned (byte as i16u) units
                 index = index + 1
-            elif byte < 224uy then
+            elif byte < 224 then
                 let point = ((byte as i64) &&& 31) <<< 6 ||| ((input[index + 1] as i64) &&& 63)
                 units = Vec.push_owned (point as i16u) units
                 index = index + 2
-            elif byte < 240uy then
+            elif byte < 240 then
                 let point = ((byte as i64) &&& 15) <<< 12 ||| ((input[index + 1] as i64) &&& 63) <<< 6 ||| ((input[index + 2] as i64) &&& 63)
                 units = Vec.push_owned (point as i16u) units
                 index = index + 3
@@ -221,16 +221,16 @@ private def repeated :: ref Vec<(string * Value)> -> own i64 -> own i64 -> Maybe
 /// The offset of the opening quote of the key of member `member` of the object whose `{` is at `start`. The members
 /// before it parsed, so reading them again cannot fail; only an object with a repeated key reads them again.
 private def key_offset :: ref [ubyte] -> own i64 -> own i64 -> i64 = \input start member ->
-    let mut reader = SliceReader { position: start + 1, depth: 1, objects: 1ul, deeper: 0ul, state: 4 }
+    let mut reader = SliceReader { position: start + 1, depth: 1, objects: 1, deeper: 0, state: 4 }
     let mut seen = 0
     let mut offset = -1
     while offset < 0 do
-        match step input (ref mut reader) with
+        match step input reader with
         | Result.Ok (KeyToken token) ->
             if seen == member then offset = token.start - 1
             else
-                ignore (colon input (ref mut reader))
-                ignore (skip_value input (ref mut reader))
+                ignore (colon input reader)
+                ignore (skip_value input reader)
                 seen = seen + 1
         | _ -> unreachable ()
     offset
@@ -252,16 +252,16 @@ private def replace_last :: own Vec<(string * Value)> -> own Value -> Vec<(strin
 private def rec parse_value :: ref [ubyte] -> own i64 -> own i64 -> Result<(Value * i64), Error> = \input start depth ->
     if start >= input.length then Result.Error (failure UnexpectedEnd input.length) else
         let byte = input[start]
-        if byte == 123uy then parse_object input start depth
-        elif byte == 91uy then parse_items input start depth
-        elif byte == 34uy then
+        if byte == 123 then parse_object input start depth
+        elif byte == 91 then parse_items input start depth
+        elif byte == 34 then
             match parse_string input start with
             | Result.Ok (content, next) -> Result.Ok (Text content, next)
             | Result.Error error -> Result.Error error
-        elif byte == 116uy then literal_value (keyword input start (ref u8"true")) (Bool true)
-        elif byte == 102uy then literal_value (keyword input start (ref u8"false")) (Bool false)
-        elif byte == 110uy then literal_value (keyword input start (ref u8"null")) Null
-        elif byte == 45uy || is_digit byte then
+        elif byte == 116 then literal_value (keyword input start u8"true") (Bool true)
+        elif byte == 102 then literal_value (keyword input start u8"false") (Bool false)
+        elif byte == 110 then literal_value (keyword input start u8"null") Null
+        elif byte == 45 || is_digit byte then
             match scan_number input start with
             | Result.Ok finish -> Result.Ok (Number (Numeral { text: Maybe.get (Utf8String.from_slice (ref input[start ..< finish])) }), finish)
             | Result.Error error -> Result.Error error
@@ -273,7 +273,7 @@ private def and parse_items :: ref [ubyte] -> own i64 -> own i64 -> Result<(Valu
         let mut index = skip_space input (start + 1)
         let mut problem = Maybe.None
         let mut open = true
-        if index < length && input[index] == 93uy then
+        if index < length && input[index] == 93 then
             index = index + 1
             open = false
         while open do
@@ -287,8 +287,8 @@ private def and parse_items :: ref [ubyte] -> own i64 -> own i64 -> Result<(Valu
                 if separator >= length then
                     problem = Maybe.Some (failure UnexpectedEnd length)
                     open = false
-                elif input[separator] == 44uy then index = skip_space input (separator + 1)
-                elif input[separator] == 93uy then
+                elif input[separator] == 44 then index = skip_space input (separator + 1)
+                elif input[separator] == 93 then
                     index = separator + 1
                     open = false
                 else
@@ -304,14 +304,14 @@ private def and parse_object :: ref [ubyte] -> own i64 -> own i64 -> Result<(Val
         let mut index = skip_space input (start + 1)
         let mut problem = Maybe.None
         let mut open = true
-        if index < length && input[index] == 125uy then
+        if index < length && input[index] == 125 then
             index = index + 1
             open = false
         while open do
             if index >= length then
                 problem = Maybe.Some (failure UnexpectedEnd length)
                 open = false
-            elif input[index] != 34uy then
+            elif input[index] != 34 then
                 problem = Maybe.Some (failure Syntax index)
                 open = false
             else
@@ -325,7 +325,7 @@ private def and parse_object :: ref [ubyte] -> own i64 -> own i64 -> Result<(Val
                     if colon >= length then
                         problem = Maybe.Some (failure UnexpectedEnd length)
                         open = false
-                    elif input[colon] != 58uy then
+                    elif input[colon] != 58 then
                         problem = Maybe.Some (failure Syntax colon)
                         open = false
                     else
@@ -339,14 +339,14 @@ private def and parse_object :: ref [ubyte] -> own i64 -> own i64 -> Result<(Val
                             if separator >= length then
                                 problem = Maybe.Some (failure UnexpectedEnd length)
                                 open = false
-                            elif input[separator] == 44uy then index = skip_space input (separator + 1)
-                            elif input[separator] == 125uy then
+                            elif input[separator] == 44 then index = skip_space input (separator + 1)
+                            elif input[separator] == 125 then
                                 index = separator + 1
                                 open = false
                             else
                                 problem = Maybe.Some (failure Syntax separator)
                                 open = false
-        match object_failure input start (ref members) problem with
+        match object_failure input start members problem with
         | Maybe.Some error -> Result.Error error
         | Maybe.None -> Result.Ok (Object (Vec.to_array members), index)
 
@@ -397,23 +397,23 @@ private def has_fraction :: ref utf8string -> bool = \text ->
     let mut found = false
     while !found && index < text.length do
         let byte = text[index]
-        if byte == 46uy || byte == 101uy || byte == 69uy then found = true
+        if byte == 46 || byte == 101 || byte == 69 then found = true
         index = index + 1
     found
 
 private def rec integer_of :: Parse<'a> => ref Numeral -> Result<'a, Error> = \numeral ->
-    if has_fraction (ref numeral.text) then Result.Error (failure (ExpectedType "integer") (-1))
+    if has_fraction numeral.text then Result.Error (failure (ExpectedType "integer") (-1))
     elif numeral.text.length > 4096 then Result.Error (failure NumberRange (-1))
     else
-        let digits = if numeral.text == u8"-0" then "0" else String.from_utf8 (ref numeral.text)
-        match Parse.parse (ref digits) with
+        let digits = if numeral.text == u8"-0" then "0" else String.from_utf8 numeral.text
+        match Parse.parse digits with
         | Maybe.Some value -> Result.Ok value
         | Maybe.None -> Result.Error (failure NumberRange (-1))
 
 private def rec float_of :: Parse<'a> => ref Numeral -> Result<'a, Error> = \numeral ->
     if numeral.text.length > 4096 then Result.Error (failure NumberRange (-1)) else
-        let digits = String.from_utf8 (ref numeral.text)
-        match Parse.parse (ref digits) with
+        let digits = String.from_utf8 numeral.text
+        match Parse.parse digits with
         | Maybe.Some value -> Result.Ok value
         | Maybe.None -> Result.Error (failure NumberRange (-1))
 
@@ -448,24 +448,24 @@ private def push_bytes :: own Vec<ubyte> -> ref utf8string -> Vec<ubyte> = \outp
 private def hex_digit :: own i64 -> ubyte = \value -> if value < 10 then (48 + value) as ubyte else (87 + value) as ubyte
 
 private def emit_escape :: own Vec<ubyte> -> own i64 -> Vec<ubyte> = \output unit ->
-    let bytes = Vec.push_owned 117uy (Vec.push_owned 92uy output)
+    let bytes = Vec.push_owned 117 (Vec.push_owned 92 output)
     Vec.push_owned (hex_digit (unit &&& 15)) (Vec.push_owned (hex_digit ((unit >>> 4) &&& 15)) (Vec.push_owned (hex_digit ((unit >>> 8) &&& 15)) (Vec.push_owned (hex_digit (unit >>> 12)) bytes)))
 
 private def emit_control :: own Vec<ubyte> -> own i64 -> Vec<ubyte> = \output unit ->
-    if unit == 8 then Vec.push_owned 98uy (Vec.push_owned 92uy output)
-    elif unit == 12 then Vec.push_owned 102uy (Vec.push_owned 92uy output)
-    elif unit == 10 then Vec.push_owned 110uy (Vec.push_owned 92uy output)
-    elif unit == 13 then Vec.push_owned 114uy (Vec.push_owned 92uy output)
-    elif unit == 9 then Vec.push_owned 116uy (Vec.push_owned 92uy output)
+    if unit == 8 then Vec.push_owned 98 (Vec.push_owned 92 output)
+    elif unit == 12 then Vec.push_owned 102 (Vec.push_owned 92 output)
+    elif unit == 10 then Vec.push_owned 110 (Vec.push_owned 92 output)
+    elif unit == 13 then Vec.push_owned 114 (Vec.push_owned 92 output)
+    elif unit == 9 then Vec.push_owned 116 (Vec.push_owned 92 output)
     else emit_escape output unit
 
 /// `text` as a JSON string: the escapes of `JSON.stringify`, other characters as UTF-8.
 private def emit_string :: own Vec<ubyte> -> ref string -> Vec<ubyte> = \output text ->
-    let mut bytes = Vec.push_owned 34uy output
+    let mut bytes = Vec.push_owned 34 output
     let mut index = 0
     while index < text.length do
         let unit = text[index] as i64
-        if unit == 34 || unit == 92 then bytes = Vec.push_owned (unit as ubyte) (Vec.push_owned 92uy bytes)
+        if unit == 34 || unit == 92 then bytes = Vec.push_owned (unit as ubyte) (Vec.push_owned 92 bytes)
         elif unit < 32 then bytes = emit_control bytes unit
         elif unit < 128 then bytes = Vec.push_owned (unit as ubyte) bytes
         elif unit < 2048 then bytes = Vec.push_owned ((128 ||| (unit &&& 63)) as ubyte) (Vec.push_owned ((192 ||| (unit >>> 6)) as ubyte) bytes)
@@ -479,31 +479,31 @@ private def emit_string :: own Vec<ubyte> -> ref string -> Vec<ubyte> = \output 
             let lead = Vec.push_owned ((224 ||| (unit >>> 12)) as ubyte) bytes
             bytes = Vec.push_owned ((128 ||| (unit &&& 63)) as ubyte) (Vec.push_owned ((128 ||| ((unit >>> 6) &&& 63)) as ubyte) lead)
         index = index + 1
-    Vec.push_owned 34uy bytes
+    Vec.push_owned 34 bytes
 
 private def rec emit_value :: own Vec<ubyte> -> ref Value -> Vec<ubyte> = \output value ->
     match value with
     | Null -> push_word output u8"null"
     | Bool flag -> if flag then push_word output u8"true" else push_word output u8"false"
     | Number numeral ->
-        assert (is_numeral (ref numeral.text))
-        push_bytes output (ref numeral.text)
+        assert (is_numeral numeral.text)
+        push_bytes output numeral.text
     | Text text -> emit_string output text
     | Items items ->
-        let mut bytes = Vec.push_owned 91uy output
+        let mut bytes = Vec.push_owned 91 output
         for index in 0 ..= (items.length - 1) do
-            if index > 0 then bytes = Vec.push_owned 44uy bytes
-            bytes = emit_value bytes (ref items[index])
-        Vec.push_owned 93uy bytes
+            if index > 0 then bytes = Vec.push_owned 44 bytes
+            bytes = emit_value bytes items[index]
+        Vec.push_owned 93 bytes
     | Object members ->
-        let mut bytes = Vec.push_owned 123uy output
+        let mut bytes = Vec.push_owned 123 output
         for index in 0 ..= (members.length - 1) do
-            if index > 0 then bytes = Vec.push_owned 44uy bytes
+            if index > 0 then bytes = Vec.push_owned 44 bytes
             match members[index] with
             | (key, item) ->
-                bytes = Vec.push_owned 58uy (emit_string bytes key)
+                bytes = Vec.push_owned 58 (emit_string bytes key)
                 bytes = emit_value bytes item
-        Vec.push_owned 125uy bytes
+        Vec.push_owned 125 bytes
 
 private def text_of :: own Vec<ubyte> -> utf8string = \bytes -> Maybe.get (Utf8String.from_bytes (Vec.to_array bytes))
 
@@ -517,29 +517,29 @@ def to_utf8 :: ref Value -> utf8string = \value -> text_of (emit_value (Vec.empt
 
 private def push_spaces :: own Vec<ubyte> -> own i64 -> Vec<ubyte> = \output count ->
     let mut bytes = output
-    for _index in 1 ..= count do bytes = Vec.push_owned 32uy bytes
+    for _index in 1 ..= count do bytes = Vec.push_owned 32 bytes
     bytes
 
 /// `value` as `JSON.stringify(value, null, indent)` writes it for `indent` from 1 to 10.
 private def rec emit_pretty :: own Vec<ubyte> -> ref Value -> own i64 -> own i64 -> Vec<ubyte> = \output value indent level ->
     match value with
     | Items items ->
-        if items.length == 0 then Vec.push_owned 93uy (Vec.push_owned 91uy output) else
-            let mut bytes = Vec.push_owned 91uy output
+        if items.length == 0 then Vec.push_owned 93 (Vec.push_owned 91 output) else
+            let mut bytes = Vec.push_owned 91 output
             for index in 0 ..= (items.length - 1) do
-                if index > 0 then bytes = Vec.push_owned 44uy bytes
-                bytes = emit_pretty (push_spaces (Vec.push_owned 10uy bytes) (indent * (level + 1))) (ref items[index]) indent (level + 1)
-            Vec.push_owned 93uy (push_spaces (Vec.push_owned 10uy bytes) (indent * level))
+                if index > 0 then bytes = Vec.push_owned 44 bytes
+                bytes = emit_pretty (push_spaces (Vec.push_owned 10 bytes) (indent * (level + 1))) items[index] indent (level + 1)
+            Vec.push_owned 93 (push_spaces (Vec.push_owned 10 bytes) (indent * level))
     | Object members ->
-        if members.length == 0 then Vec.push_owned 125uy (Vec.push_owned 123uy output) else
-            let mut bytes = Vec.push_owned 123uy output
+        if members.length == 0 then Vec.push_owned 125 (Vec.push_owned 123 output) else
+            let mut bytes = Vec.push_owned 123 output
             for index in 0 ..= (members.length - 1) do
-                if index > 0 then bytes = Vec.push_owned 44uy bytes
+                if index > 0 then bytes = Vec.push_owned 44 bytes
                 match members[index] with
                 | (key, item) ->
-                    let start = push_spaces (Vec.push_owned 10uy bytes) (indent * (level + 1))
-                    bytes = emit_pretty (Vec.push_owned 32uy (Vec.push_owned 58uy (emit_string start (ref key)))) (ref item) indent (level + 1)
-            Vec.push_owned 125uy (push_spaces (Vec.push_owned 10uy bytes) (indent * level))
+                    let start = push_spaces (Vec.push_owned 10 bytes) (indent * (level + 1))
+                    bytes = emit_pretty (Vec.push_owned 32 (Vec.push_owned 58 (emit_string start key))) item indent (level + 1)
+            Vec.push_owned 125 (push_spaces (Vec.push_owned 10 bytes) (indent * level))
     | _ -> emit_value output value
 
 /// The JSON text of `value` indented as `JSON.stringify(value, null, indent)` indents it: each
@@ -555,7 +555,7 @@ def to_utf8_pretty :: own i64 -> ref Value -> utf8string = \indent value ->
 
 private def quoted :: ref string -> string = \text ->
     let bytes = text_of (emit_string (Vec.empty()) text)
-    String.from_utf8 (ref bytes)
+    String.from_utf8 bytes
 
 instance Display<Error> {
     fn display error =
@@ -583,8 +583,8 @@ private def expected :: own string -> Error = \name -> failure (ExpectedType nam
 
 /// The number that `value` displays, or `NonFinite` when its text is `nan`, `inf`, or `-inf`.
 private def rec encode_number :: Display<'a> => ref 'a -> Result<Value, Error> = \value ->
-    let text = Utf8String.of_str (ref (Display.display value))
-    if is_numeral (ref text) then Result.Ok (Number (Numeral { text: text })) else Result.Error (failure NonFinite (-1))
+    let text = Utf8String.of_str (Display.display value)
+    if is_numeral text then Result.Ok (Number (Numeral { text: text })) else Result.Error (failure NonFinite (-1))
 
 private def rec decode_integer :: Parse<'a> => ref Value -> Result<'a, Error> = \value ->
     match value with
@@ -598,8 +598,8 @@ private def rec decode_float :: Parse<'a> => ref Value -> Result<'a, Error> = \v
 
 private def rec encode_rational :: Display<'a> => ref 'a -> Result<Value, Error> = \value ->
     let s = Display.display value
-    let utf8 = Utf8String.of_str (ref s)
-    if is_numeral (ref utf8) then Result.Ok (Number (Numeral { text: utf8 })) else Result.Ok (Text s)
+    let utf8 = Utf8String.of_str s
+    if is_numeral utf8 then Result.Ok (Number (Numeral { text: utf8 })) else Result.Ok (Text s)
 
 private def rec decode_rational :: Parse<'a> => ref Value -> Result<'a, Error> = \value ->
     match value with
@@ -617,28 +617,28 @@ private def rec decode_rational :: Parse<'a> => ref Value -> Result<'a, Error> =
 private def push_utf8_into :: ref utf8string -> ref mut Vec<ubyte> -> unit = \text output -> Vec.extend_slice (Utf8String.as_bytes text) output
 
 private def emit_escape_into :: own i64 -> ref mut Vec<ubyte> -> unit = \unit output ->
-    Vec.push_mut 92uy output
-    Vec.push_mut 117uy output
+    Vec.push_mut 92 output
+    Vec.push_mut 117 output
     Vec.push_mut (hex_digit (unit >>> 12)) output
     Vec.push_mut (hex_digit ((unit >>> 8) &&& 15)) output
     Vec.push_mut (hex_digit ((unit >>> 4) &&& 15)) output
     Vec.push_mut (hex_digit (unit &&& 15)) output
 
 private def emit_control_into :: own i64 -> ref mut Vec<ubyte> -> unit = \unit output ->
-    if unit == 8 then push_utf8_into (ref u8"\\b") output
-    elif unit == 12 then push_utf8_into (ref u8"\\f") output
-    elif unit == 10 then push_utf8_into (ref u8"\\n") output
-    elif unit == 13 then push_utf8_into (ref u8"\\r") output
-    elif unit == 9 then push_utf8_into (ref u8"\\t") output
+    if unit == 8 then push_utf8_into u8"\\b" output
+    elif unit == 12 then push_utf8_into u8"\\f" output
+    elif unit == 10 then push_utf8_into u8"\\n" output
+    elif unit == 13 then push_utf8_into u8"\\r" output
+    elif unit == 9 then push_utf8_into u8"\\t" output
     else emit_escape_into unit output
 
 private def emit_string_into :: ref string -> ref mut Vec<ubyte> -> unit = \text output ->
-    Vec.push_mut 34uy output
+    Vec.push_mut 34 output
     let mut index = 0
     while index < text.length do
         let unit = text[index] as i64
         if unit == 34 || unit == 92 then
-            Vec.push_mut 92uy output
+            Vec.push_mut 92 output
             Vec.push_mut (unit as ubyte) output
         elif unit < 32 then emit_control_into unit output
         elif unit < 128 then Vec.push_mut (unit as ubyte) output
@@ -658,65 +658,65 @@ private def emit_string_into :: ref string -> ref mut Vec<ubyte> -> unit = \text
             Vec.push_mut ((128 ||| ((unit >>> 6) &&& 63)) as ubyte) output
             Vec.push_mut ((128 ||| (unit &&& 63)) as ubyte) output
         index = index + 1
-    Vec.push_mut 34uy output
+    Vec.push_mut 34 output
 
 private def emit_utf8string_into :: ref utf8string -> ref mut Vec<ubyte> -> unit = \text output ->
     let bytes = Utf8String.as_bytes text
-    Vec.push_mut 34uy output
+    Vec.push_mut 34 output
     let mut index = 0
     let length = bytes.length
     while index < length do
         let start = index
-        while index < length && bytes[index] >= 32uy && bytes[index] != 34uy && bytes[index] != 92uy do index = index + 1
+        while index < length && bytes[index] >= 32 && bytes[index] != 34 && bytes[index] != 92 do index = index + 1
         if index > start then Vec.extend_slice (ref bytes[start ..< index]) output
         if index < length then
             let byte = bytes[index]
-            if byte == 34uy || byte == 92uy then
-                Vec.push_mut 92uy output
+            if byte == 34 || byte == 92 then
+                Vec.push_mut 92 output
                 Vec.push_mut byte output
             else emit_control_into (byte as i64) output
             index = index + 1
-    Vec.push_mut 34uy output
+    Vec.push_mut 34 output
 
 private def rec emit_value_into :: ref Value -> ref mut Vec<ubyte> -> unit = \value output ->
     match value with
-    | Null -> push_utf8_into (ref u8"null") output
+    | Null -> push_utf8_into u8"null" output
     | Bool flag ->
-        if flag then push_utf8_into (ref u8"true") output
-        else push_utf8_into (ref u8"false") output
+        if flag then push_utf8_into u8"true" output
+        else push_utf8_into u8"false" output
     | Number numeral ->
-        assert (is_numeral (ref numeral.text))
-        Vec.extend_slice (Utf8String.as_bytes (ref numeral.text)) output
+        assert (is_numeral numeral.text)
+        Vec.extend_slice (Utf8String.as_bytes numeral.text) output
     | Text text -> emit_string_into text output
     | Items items ->
-        Vec.push_mut 91uy output
+        Vec.push_mut 91 output
         for index in 0 ..= (items.length - 1) do
-            if index > 0 then Vec.push_mut 44uy output
-            emit_value_into (ref items[index]) output
-        Vec.push_mut 93uy output
+            if index > 0 then Vec.push_mut 44 output
+            emit_value_into items[index] output
+        Vec.push_mut 93 output
     | Object members ->
-        Vec.push_mut 123uy output
+        Vec.push_mut 123 output
         for index in 0 ..= (members.length - 1) do
-            if index > 0 then Vec.push_mut 44uy output
+            if index > 0 then Vec.push_mut 44 output
             match members[index] with
             | (key, item) ->
                 emit_string_into key output
-                Vec.push_mut 58uy output
+                Vec.push_mut 58 output
                 emit_value_into item output
-        Vec.push_mut 125uy output
+        Vec.push_mut 125 output
 
 private def write_u64_with_digits :: ref utf8string -> own i64u -> ref mut Vec<ubyte> -> unit = \digits_text value output ->
     let digits = Utf8String.as_bytes digits_text
     let mut buf: [ubyte; 20] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let mut pos = 20
     let mut n = value
-    while n >= 100ul do
-        let rem = ((n % 100ul) as i64) * 2
-        n = n / 100ul
+    while n >= 100 do
+        let rem = ((n % 100) as i64) * 2
+        n = n / 100
         pos = pos - 2
         buf[pos] = digits[rem]
         buf[pos + 1] = digits[rem + 1]
-    if n >= 10ul then
+    if n >= 10 then
         let rem = (n as i64) * 2
         pos = pos - 2
         buf[pos] = digits[rem]
@@ -726,12 +726,12 @@ private def write_u64_with_digits :: ref utf8string -> own i64u -> ref mut Vec<u
         buf[pos] = ((n as i64) + 48) as ubyte
     Vec.extend_slice (ref buf[pos ..< 20]) output
 
-private def write_u64_ascii :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> write_u64_with_digits (ref u8"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899") value output
+private def write_u64_ascii :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> write_u64_with_digits u8"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899" value output
 
 private def write_i64_ascii :: own i64 -> ref mut Vec<ubyte> -> unit = \value output ->
     if value < 0 then
-        Vec.push_mut 45uy output
-        write_u64_ascii (0ul - (value as i64u)) output
+        Vec.push_mut 45 output
+        write_u64_ascii (0 - (value as i64u)) output
     else write_u64_ascii (value as i64u) output
 
 private def write_u128_with_digits :: ref utf8string -> own i128u -> ref mut Vec<ubyte> -> unit = \digits_text value output ->
@@ -739,13 +739,13 @@ private def write_u128_with_digits :: ref utf8string -> own i128u -> ref mut Vec
     let mut buf: [ubyte; 40] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let mut pos = 40
     let mut n = value
-    while n >= 100uq do
-        let rem = ((n % 100uq) as i64) * 2
-        n = n / 100uq
+    while n >= 100 do
+        let rem = ((n % 100) as i64) * 2
+        n = n / 100
         pos = pos - 2
         buf[pos] = digits[rem]
         buf[pos + 1] = digits[rem + 1]
-    if n >= 10uq then
+    if n >= 10 then
         let rem = (n as i64) * 2
         pos = pos - 2
         buf[pos] = digits[rem]
@@ -755,34 +755,34 @@ private def write_u128_with_digits :: ref utf8string -> own i128u -> ref mut Vec
         buf[pos] = ((n as i64) + 48) as ubyte
     Vec.extend_slice (ref buf[pos ..< 40]) output
 
-private def write_u128_ascii :: own i128u -> ref mut Vec<ubyte> -> unit = \value output -> write_u128_with_digits (ref u8"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899") value output
+private def write_u128_ascii :: own i128u -> ref mut Vec<ubyte> -> unit = \value output -> write_u128_with_digits u8"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899" value output
 
 private def write_i128_ascii :: own i128 -> ref mut Vec<ubyte> -> unit = \value output ->
-    if value < 0q then
-        Vec.push_mut 45uy output
-        write_u128_ascii (0uq - (value as i128u)) output
+    if value < 0 then
+        Vec.push_mut 45 output
+        write_u128_ascii (0 - (value as i128u)) output
     else write_u128_ascii (value as i128u) output
 
-private def is_digit_u16 :: own i16u -> bool = \unit -> unit >= 48us && unit <= 57us
+private def is_digit_u16 :: own i16u -> bool = \unit -> unit >= 48 && unit <= 57
 
 private def is_numeral_string :: ref string -> bool = \text ->
     let len = text.length
     if len == 0 then false else
         let mut index = 0
         let mut ok = true
-        if index < len && text[index] == 45us then index = index + 1
-        if index < len && text[index] == 48us then index = index + 1
+        if index < len && text[index] == 45 then index = index + 1
+        if index < len && text[index] == 48 then index = index + 1
         elif index < len && is_digit_u16 text[index] then
             while index < len && is_digit_u16 text[index] do index = index + 1
         else ok = false
-        if ok && index < len && text[index] == 46us then
+        if ok && index < len && text[index] == 46 then
             index = index + 1
             let first = index
             while index < len && is_digit_u16 text[index] do index = index + 1
             if index == first then ok = false
-        if ok && index < len && (text[index] == 101us || text[index] == 69us) then
+        if ok && index < len && (text[index] == 101 || text[index] == 69) then
             index = index + 1
-            if index < len && (text[index] == 43us || text[index] == 45us) then index = index + 1
+            if index < len && (text[index] == 43 || text[index] == 45) then index = index + 1
             let first = index
             while index < len && is_digit_u16 text[index] do index = index + 1
             if index == first then ok = false
@@ -793,53 +793,53 @@ private def push_ascii_string_into :: ref string -> ref mut Vec<ubyte> -> unit =
 
 private def rec encode_number_into :: Display<'a> => ref 'a -> ref mut Vec<ubyte> -> Result<unit, Error> = \value output ->
     let text = Display.display value
-    if is_numeral_string (ref text) then
-        push_ascii_string_into (ref text) output
+    if is_numeral_string text then
+        push_ascii_string_into text output
         Result.Ok ()
     else Result.Error (failure NonFinite (-1))
 
 /// Whether `text`, the shortest text of a finite float, has a point or an exponent.
 private def has_point :: ref string -> bool = \text ->
     let mut index = 0
-    while index < text.length && text[index] != 46us && text[index] != 101us do index = index + 1
+    while index < text.length && text[index] != 46 && text[index] != 101 do index = index + 1
     index < text.length
 
 /// Writes every digit of `value`, an integer whose magnitude is below 1e23, with 64-bit arithmetic.
 private def write_whole :: own f64 -> ref mut Vec<ubyte> -> unit = \value output ->
     let magnitude = if value < 0.0 then - value else value
-    if value < 0.0 then Vec.push_mut 45uy output
+    if value < 0.0 then Vec.push_mut 45 output
     if magnitude < 18446744073709551616.0 then write_u64_ascii (magnitude as i64u) output
     else
         let high = (magnitude / 18446744073709551616.0) as i64u
         let low = (magnitude - (high as f64) * 18446744073709551616.0) as i64u
         // 2^64 = 18446744073 * 10^9 + 709551616
-        let rest = high * 709551616ul + low % 1000000000ul
-        write_u64_ascii (high * 18446744073ul + low / 1000000000ul + rest / 1000000000ul) output
-        let mut part = rest % 1000000000ul
-        let mut place = 100000000ul
-        while place > 0ul do
-            Vec.push_mut ((part / place) as ubyte + 48uy) output
+        let rest = high * 709551616 + low % 1000000000
+        write_u64_ascii (high * 18446744073 + low / 1000000000 + rest / 1000000000) output
+        let mut part = rest % 1000000000
+        let mut place = 100000000
+        while place > 0 do
+            Vec.push_mut ((part / place) as ubyte + 48) output
             part = part % place
-            place = place / 10ul
+            place = place / 10
 
 /// The value of `magnitude` when it is an integer whose shortest text has no exponent, and 0 when that is not certain.
 /// A float is shown with an exponent when its shortest text would end in seven zeros. `precision` is the number of
 /// significand bits, so `whole >>> precision` is at least half the distance to the next value: without a multiple of
 /// 10^7 that near, the shortest text cannot end in seven zeros.
 private def plain_whole :: own i64u -> own f64 -> i64u = \precision magnitude ->
-    if !(magnitude < 18446744073709551616.0) then 0ul
+    if !(magnitude < 18446744073709551616.0) then 0
     else
         let whole = magnitude as i64u
-        let rest = whole % 10000000ul
+        let rest = whole % 10000000
         let near = whole >>> precision
-        if whole as f64 == magnitude && rest > near && 10000000ul - rest > near then whole else 0ul
+        if whole as f64 == magnitude && rest > near && 10000000 - rest > near then whole else 0
 
 /// Whether every digit of a value that `plain_whole` left open has to be written: it is an integer above the exact
 /// range, and its shortest text has no exponent.
 private def needs_digits :: own i64u -> own f64 -> ref string -> bool = \precision magnitude text ->
     if magnitude < 18446744073709551616.0 then
         let whole = magnitude as i64u
-        whole >>> precision != 0ul && whole as f64 == magnitude && !(has_point text)
+        whole >>> precision != 0 && whole as f64 == magnitude && !(has_point text)
     else magnitude < 1e23 && !(has_point text)
 
 /// Whether `number` has a fraction. Every float of at least 2^53 is an integer, so 2^64 bounds the conversion.
@@ -850,47 +850,47 @@ private def fractional :: own f64 -> bool = \number ->
 private def rec encode_whole :: Display<'a> => ref 'a -> own f64 -> own i64u -> Result<Value, Error> = \value number precision ->
     let magnitude = if number < 0.0 then - number else number
     let whole = plain_whole precision magnitude
-    if whole != 0ul then
+    if whole != 0 then
         let mut digits: Vec<ubyte> = Vec.with_cap 24
-        if number < 0.0 then Vec.push_mut 45uy (ref mut digits)
-        write_u64_ascii whole (ref mut digits)
+        if number < 0.0 then Vec.push_mut 45 digits
+        write_u64_ascii whole digits
         Result.Ok (Number (Numeral { text: text_of digits }))
     elif !(magnitude < 1.0 / 0.0) then Result.Error (failure NonFinite (-1))
     else
         let text = Display.display value
-        if needs_digits precision magnitude (ref text) then
+        if needs_digits precision magnitude text then
             let mut digits: Vec<ubyte> = Vec.with_cap 24
-            write_whole number (ref mut digits)
+            write_whole number digits
             Result.Ok (Number (Numeral { text: text_of digits }))
-        else Result.Ok (Number (Numeral { text: Utf8String.of_str (ref text) }))
+        else Result.Ok (Number (Numeral { text: Utf8String.of_str text }))
 
 private def rec encode_float :: Display<'a> => ref 'a -> own f64 -> own i64u -> Result<Value, Error> = \value number precision ->
-    if fractional number then Result.Ok (Number (Numeral { text: Utf8String.of_str (ref (Display.display value)) }))
+    if fractional number then Result.Ok (Number (Numeral { text: Utf8String.of_str (Display.display value) }))
     else encode_whole value number precision
 
 private def rec encode_whole_into :: Display<'a> => ref 'a -> own f64 -> own i64u -> ref mut Vec<ubyte> -> Result<unit, Error> = \value number precision output ->
     let magnitude = if number < 0.0 then - number else number
     let whole = plain_whole precision magnitude
-    if whole != 0ul then
-        if number < 0.0 then Vec.push_mut 45uy output
+    if whole != 0 then
+        if number < 0.0 then Vec.push_mut 45 output
         write_u64_ascii whole output
         Result.Ok ()
     elif !(magnitude < 1.0 / 0.0) then Result.Error (failure NonFinite (-1))
     else
         let text = Display.display value
-        if needs_digits precision magnitude (ref text) then write_whole number output
-        else push_ascii_string_into (ref text) output
+        if needs_digits precision magnitude text then write_whole number output
+        else push_ascii_string_into text output
         Result.Ok ()
 
 private def rec encode_float_into :: Display<'a> => ref 'a -> own f64 -> own i64u -> ref mut Vec<ubyte> -> Result<unit, Error> = \value number precision output ->
     if fractional number then
-        push_ascii_string_into (ref (Display.display value)) output
+        push_ascii_string_into (Display.display value) output
         Result.Ok ()
     else encode_whole_into value number precision output
 
 private def digits_value :: own i64 -> own i64 -> ref Vec<ubyte> -> i64u = \start finish digits ->
-    let mut value = 0ul
-    for index in start ..< finish do value = value * 10ul + ((digits[index] - 48uy) as i64u)
+    let mut value = 0
+    for index in start ..< finish do value = value * 10 + ((digits[index] - 48) as i64u)
     value
 
 /// Turns `digits[start ..]`, the shortest text of an integer `f128` with 35 to 42 digits, into every digit of the
@@ -899,20 +899,20 @@ private def digits_value :: own i64 -> own i64 -> ref Vec<ubyte> -> i64u = \star
 private def exact_f128 :: own i64 -> ref mut Vec<ubyte> -> unit = \start digits ->
     let split = digits.length - 19
     let first = Int.max start (split - 19)
-    let tail = (digits_value first split digits as i128u) * 10000000000000000000uq + (digits_value split digits.length digits as i128u)
+    let tail = (digits_value first split digits as i128u) * 10000000000000000000 + (digits_value split digits.length digits as i128u)
     let upper = digits_value start first digits
     // 10^38 modulo 2^64, and 10^38 / 2^38 = 5^38.
-    let low = tail as i64u + upper * 687399551400673280ul
-    let mut head = (((upper as i128u) * 363797880709171295166015625uq + (tail >>> 38)) >>> 75) as i64u
+    let low = tail as i64u + upper * 687399551400673280
+    let mut head = (((upper as i128u) * 363797880709171295166015625 + (tail >>> 38)) >>> 75) as i64u
     let mut shift = 0
-    while head != 0ul do
+    while head != 0 do
         shift = shift + 1
         head = head >>> 1
     if shift > 0 then
-        let size = 1ul <<< shift
-        let below = low &&& (size - 1ul)
+        let size = 1 <<< shift
+        let below = low &&& (size - 1)
         let half = size >>> 1
-        let up = below > half || (below == half && ((low >>> shift) &&& 1ul) == 1ul)
+        let up = below > half || (below == half && ((low >>> shift) &&& 1) == 1)
         let mut rest = if up then (size - below) as i64 else 0 - (below as i64)
         let mut index = digits.length - 1
         while rest != 0 && index >= start do
@@ -926,19 +926,19 @@ private def exact_f128 :: own i64 -> ref mut Vec<ubyte> -> unit = \start digits 
 private def write_f128 :: own f128 -> ref mut Vec<ubyte> -> Result<unit, Error> = \number output ->
     let text = str number
     // `nan`, `inf` and `-inf` are the texts that do not end in a digit.
-    if text[text.length - 1] > 57us then Result.Error (failure NonFinite (-1))
+    if text[text.length - 1] > 57 then Result.Error (failure NonFinite (-1))
     else
-        let sign = if text[0] == 45us then 1 else 0
+        let sign = if text[0] == 45 then 1 else 0
         let start = output.length + sign
-        push_ascii_string_into (ref text) output
+        push_ascii_string_into text output
         // Integers of at most 34 digits are below 2^113 and exact.
-        if text.length - sign > 34 && !(has_point (ref text)) then exact_f128 start output
+        if text.length - sign > 34 && !(has_point text) then exact_f128 start output
         Result.Ok ()
 
 private def rec encode_rational_into :: Display<'a> => ref 'a -> ref mut Vec<ubyte> -> Result<unit, Error> = \value output ->
     let text = Display.display value
-    if is_numeral_string (ref text) then push_ascii_string_into (ref text) output
-    else emit_string_into (ref text) output
+    if is_numeral_string text then push_ascii_string_into text output
+    else emit_string_into text output
     Result.Ok ()
 
 private def has_fraction_slice :: ref [ubyte] -> own i64 -> own i64 -> bool = \input start finish ->
@@ -946,38 +946,38 @@ private def has_fraction_slice :: ref [ubyte] -> own i64 -> own i64 -> bool = \i
     let mut found = false
     while !found && index < finish do
         let byte = input[index]
-        if byte == 46uy || byte == 101uy || byte == 69uy then found = true
+        if byte == 46 || byte == 101 || byte == 69 then found = true
         index = index + 1
     found
 
 private def parse_u64_digits :: ref [ubyte] -> own i64 -> own i64 -> own i64u -> Result<i64u, Error> = \input start finish limit ->
-    let mut acc = 0ul
+    let mut acc = 0
     let mut index = start
     let mut overflow = false
-    let max_div = limit / 10ul
-    let max_rem = limit % 10ul
+    let max_div = limit / 10
+    let max_rem = limit % 10
     while !overflow && index < finish do
         let digit = ((input[index] as i64) - 48) as i64u
         if acc > max_div || (acc == max_div && digit > max_rem) then overflow = true
-        else acc = acc * 10ul + digit
+        else acc = acc * 10 + digit
         index = index + 1
     if overflow then Result.Error (failure NumberRange (-1)) else Result.Ok acc
 
 private def parse_u128_digits :: ref [ubyte] -> own i64 -> own i64 -> own i128u -> Result<i128u, Error> = \input start finish limit ->
-    let mut acc = 0uq
+    let mut acc = 0
     let mut index = start
     let mut overflow = false
-    let max_div = limit / 10uq
-    let max_rem = limit % 10uq
+    let max_div = limit / 10
+    let max_rem = limit % 10
     while !overflow && index < finish do
         let digit = ((input[index] as i64) - 48) as i128u
         if acc > max_div || (acc == max_div && digit > max_rem) then overflow = true
-        else acc = acc * 10uq + digit
+        else acc = acc * 10 + digit
         index = index + 1
     if overflow then Result.Error (failure NumberRange (-1)) else Result.Ok acc
 
 private def integer_within :: ref [ubyte] -> own i64 -> own i64 -> own i64u -> own i64u -> Result<i64, Error> = \input start finish negative positive ->
-    let neg = start < finish && input[start] == 45uy
+    let neg = start < finish && input[start] == 45
     let pos = if neg then start + 1 else start
     let digits = finish - pos
     if digits <= 0 then Result.Error (expected "integer")
@@ -985,21 +985,21 @@ private def integer_within :: ref [ubyte] -> own i64 -> own i64 -> own i64u -> o
         if has_fraction_slice input pos finish then Result.Error (expected "integer")
         else Result.Error (failure NumberRange (-1))
     else
-        let mut acc = 0ul
+        let mut acc = 0
         let mut index = pos
         let mut bad = false
         while index < finish do
             let byte = input[index]
-            if byte < 48uy || byte > 57uy then
+            if byte < 48 || byte > 57 then
                 bad = true
                 break
-            acc = acc * 10ul + ((byte - 48uy) as i64u)
+            acc = acc * 10 + ((byte - 48) as i64u)
             index = index + 1
         if bad then Result.Error (expected "integer")
         elif neg then
-            if acc == 0ul then Result.Ok 0
+            if acc == 0 then Result.Ok 0
             elif acc > negative then Result.Error (failure NumberRange (-1))
-            else Result.Ok ((0ul - acc) as i64)
+            else Result.Ok ((0 - acc) as i64)
         elif acc > positive then Result.Error (failure NumberRange (-1))
         else Result.Ok (acc as i64)
 
@@ -1007,12 +1007,12 @@ private def integer_within_wide :: ref [ubyte] -> own i64 -> own i64 -> own i128
     if has_fraction_slice input start finish then Result.Error (expected "integer")
     elif finish - start > 4096 then Result.Error (failure NumberRange (-1))
     elif start >= finish then Result.Error (expected "integer")
-    elif input[start] == 45uy then
-        if finish - start == 2 && input[start + 1] == 48uy then Result.Ok 0q
-        elif negative == 0uq then Result.Error (failure NumberRange (-1))
+    elif input[start] == 45 then
+        if finish - start == 2 && input[start + 1] == 48 then Result.Ok 0
+        elif negative == 0 then Result.Error (failure NumberRange (-1))
         else
             match parse_u128_digits input (start + 1) finish negative with
-            | Result.Ok mag -> Result.Ok ((0uq - mag) as i128)
+            | Result.Ok mag -> Result.Ok ((0 - mag) as i128)
             | Result.Error error -> Result.Error error
     else
         match parse_u128_digits input start finish positive with
@@ -1025,11 +1025,11 @@ private def decode_signed_u64_from :: ref [ubyte] -> ref mut SliceReader -> own 
     | Result.Ok (NumberToken token) ->
         if has_fraction_slice input token.start token.finish then Result.Error (expected "integer")
         elif token.finish - token.start > 4096 then Result.Error (failure NumberRange (-1))
-        elif input[token.start] == 45uy then
-            if token.finish - token.start == 2 && input[token.start + 1] == 48uy then Result.Ok 0
+        elif input[token.start] == 45 then
+            if token.finish - token.start == 2 && input[token.start + 1] == 48 then Result.Ok 0
             else
                 match parse_u64_digits input (token.start + 1) token.finish max_neg with
-                | Result.Ok mag -> Result.Ok ((0ul - mag) as i64)
+                | Result.Ok mag -> Result.Ok ((0 - mag) as i64)
                 | Result.Error error -> Result.Error error
         else
             match parse_u64_digits input token.start token.finish max_pos with
@@ -1043,8 +1043,8 @@ private def decode_unsigned_u64_from :: ref [ubyte] -> ref mut SliceReader -> ow
     | Result.Ok (NumberToken token) ->
         if has_fraction_slice input token.start token.finish then Result.Error (expected "integer")
         elif token.finish - token.start > 4096 then Result.Error (failure NumberRange (-1))
-        elif input[token.start] == 45uy then
-            if token.finish - token.start == 2 && input[token.start + 1] == 48uy then Result.Ok 0ul
+        elif input[token.start] == 45 then
+            if token.finish - token.start == 2 && input[token.start + 1] == 48 then Result.Ok 0
             else Result.Error (failure NumberRange (-1))
         else parse_u64_digits input token.start token.finish max_val
     | Result.Ok _ -> Result.Error (expected "integer")
@@ -1055,15 +1055,15 @@ private def decode_i128_from :: ref [ubyte] -> ref mut SliceReader -> Result<i12
     | Result.Ok (NumberToken token) ->
         if has_fraction_slice input token.start token.finish then Result.Error (expected "integer")
         elif token.finish - token.start > 4096 then Result.Error (failure NumberRange (-1))
-        elif input[token.start] == 45uy then
-            if token.finish - token.start == 2 && input[token.start + 1] == 48uy then Result.Ok 0q
+        elif input[token.start] == 45 then
+            if token.finish - token.start == 2 && input[token.start + 1] == 48 then Result.Ok 0
             else
-                let max_neg = 1uq <<< 127uq
+                let max_neg = 1 <<< 127
                 match parse_u128_digits input (token.start + 1) token.finish max_neg with
-                | Result.Ok mag -> Result.Ok ((0uq - mag) as i128)
+                | Result.Ok mag -> Result.Ok ((0 - mag) as i128)
                 | Result.Error error -> Result.Error error
         else
-            let max_pos = (1uq <<< 127uq) - 1uq
+            let max_pos = (1 <<< 127) - 1
             match parse_u128_digits input token.start token.finish max_pos with
             | Result.Ok mag -> Result.Ok (mag as i128)
             | Result.Error error -> Result.Error error
@@ -1075,10 +1075,10 @@ private def decode_i128u_from :: ref [ubyte] -> ref mut SliceReader -> Result<i1
     | Result.Ok (NumberToken token) ->
         if has_fraction_slice input token.start token.finish then Result.Error (expected "integer")
         elif token.finish - token.start > 4096 then Result.Error (failure NumberRange (-1))
-        elif input[token.start] == 45uy then
-            if token.finish - token.start == 2 && input[token.start + 1] == 48uy then Result.Ok 0uq
+        elif input[token.start] == 45 then
+            if token.finish - token.start == 2 && input[token.start + 1] == 48 then Result.Ok 0
             else Result.Error (failure NumberRange (-1))
-        else parse_u128_digits input token.start token.finish (0uq - 1uq)
+        else parse_u128_digits input token.start token.finish (0 - 1)
     | Result.Ok _ -> Result.Error (expected "integer")
 
 private def ascii_string_of :: ref [ubyte] -> own i64 -> own i64 -> string = \input start finish ->
@@ -1091,7 +1091,7 @@ private def rec decode_float_from :: Parse<'a> => ref [ubyte] -> ref mut SliceRe
     | Result.Ok (NumberToken token) ->
         if token.finish - token.start > 4096 then Result.Error (failure NumberRange (-1)) else
             let digits = ascii_string_of input token.start token.finish
-            match Parse.parse (ref digits) with
+            match Parse.parse digits with
             | Maybe.Some value -> Result.Ok value
             | Maybe.None -> Result.Error (failure NumberRange (-1))
     | Result.Ok _ -> Result.Error (expected "number")
@@ -1102,7 +1102,7 @@ private def rec decode_rational_from :: Parse<'a> => ref [ubyte] -> ref mut Slic
     | Result.Ok (NumberToken token) ->
         if token.finish - token.start > 4096 then Result.Error (failure NumberRange (-1)) else
             let digits = ascii_string_of input token.start token.finish
-            match Parse.parse (ref digits) with
+            match Parse.parse digits with
             | Maybe.Some value -> Result.Ok value
             | Maybe.None -> Result.Error (failure NumberRange (-1))
     | Result.Ok (TextToken token) ->
@@ -1110,7 +1110,7 @@ private def rec decode_rational_from :: Parse<'a> => ref [ubyte] -> ref mut Slic
         | Result.Error error -> Result.Error error
         | Result.Ok (text, _) ->
             if text.length > 4096 then Result.Error (failure NumberRange (-1)) else
-                match Parse.parse (ref text) with
+                match Parse.parse text with
                 | Maybe.Some value -> Result.Ok value
                 | Maybe.None -> Result.Error (failure NumberRange (-1))
     | Result.Ok _ -> Result.Error (expected "rational")
@@ -1122,7 +1122,7 @@ private def next_value_pos :: ref [ubyte] -> ref SliceReader -> i64 = \input rea
     if state == 0 || state == 2 || state == 6 then
         if index < input.length then index else -1
     elif state == 1 && !(in_object reader) then
-        if index < input.length && input[index] == 44uy then
+        if index < input.length && input[index] == 44 then
             let after = skip_space input (index + 1)
             if after < input.length then after else -1
         else -1
@@ -1131,7 +1131,7 @@ private def next_value_pos :: ref [ubyte] -> ref SliceReader -> i64 = \input rea
 /// Whether `reader` is positioned right before `]` closing the current array.
 private def peek_array_end :: ref [ubyte] -> ref SliceReader -> bool = \input reader ->
     let index = skip_space input reader.position
-    index < input.length && input[index] == 93uy
+    index < input.length && input[index] == 93
 
 /// Peeks the kind of the next JSON value for anonymous-union dispatch:
 /// 0 = Null, 1 = Bool, 2 = Number, 3 = Text, 4 = Array, 5 = Object, or parse error.
@@ -1143,12 +1143,12 @@ private def peek_kind :: ref [ubyte] -> ref mut SliceReader -> Result<i64, Error
         | Result.Ok _ -> Result.Error (failure Syntax reader.position)
     else
         let byte = input[pos]
-        if byte == 110uy then Result.Ok 0
-        elif byte == 116uy || byte == 102uy then Result.Ok 1
-        elif byte == 45uy || is_digit byte then Result.Ok 2
-        elif byte == 34uy then Result.Ok 3
-        elif byte == 91uy then Result.Ok 4
-        elif byte == 123uy then Result.Ok 5
+        if byte == 110 then Result.Ok 0
+        elif byte == 116 || byte == 102 then Result.Ok 1
+        elif byte == 45 || is_digit byte then Result.Ok 2
+        elif byte == 34 then Result.Ok 3
+        elif byte == 91 then Result.Ok 4
+        elif byte == 123 then Result.Ok 5
         else Result.Error (failure Syntax pos)
 
 private def reject_kind :: ref string -> ref [ubyte] -> ref mut SliceReader -> Error = \expected_name input reader ->
@@ -1161,14 +1161,14 @@ private def next_string_unit :: ref [ubyte] -> own i64 -> own i64 -> (i64 * i64 
     if pending >= 0 then (pending, pos, -1)
     else
         let byte = input[pos]
-        if byte == 92uy then
-            if input[pos + 1] == 117uy then (hex_unit input (pos + 2), pos + 6, -1)
+        if byte == 92 then
+            if input[pos + 1] == 117 then (hex_unit input (pos + 2), pos + 6, -1)
             else (escape_unit input[pos + 1], pos + 2, -1)
-        elif byte < 128uy then (byte as i64, pos + 1, -1)
-        elif byte < 224uy then
+        elif byte < 128 then (byte as i64, pos + 1, -1)
+        elif byte < 224 then
             let point = ((byte as i64) &&& 31) <<< 6 ||| ((input[pos + 1] as i64) &&& 63)
             (point, pos + 2, -1)
-        elif byte < 240uy then
+        elif byte < 240 then
             let point = ((byte as i64) &&& 15) <<< 12 ||| ((input[pos + 1] as i64) &&& 63) <<< 6 ||| ((input[pos + 2] as i64) &&& 63)
             (point, pos + 3, -1)
         else
@@ -1252,7 +1252,7 @@ private def first_duplicate_lexemes :: ref [ubyte] -> own i64 -> ref Lexeme -> r
             let mut earlier = 0
             while found < 0 && earlier < index do
                 let prev = key_at_of earlier u0 u1 u2 u3 more
-                if lexemes_equal input (ref prev) (ref current) then found = index
+                if lexemes_equal input prev current then found = index
                 earlier = earlier + 1
             index = index + 1
     else
@@ -1268,7 +1268,7 @@ private def first_duplicate_lexemes :: ref [ubyte] -> own i64 -> ref Lexeme -> r
                 let mut second = middle
                 let mut idx = left
                 while idx < right do
-                    if second < right && (first >= middle || lexeme_less input (ref (key_at_of source[second] u0 u1 u2 u3 more)) (ref (key_at_of source[first] u0 u1 u2 u3 more))) then
+                    if second < right && (first >= middle || lexeme_less input (key_at_of source[second] u0 u1 u2 u3 more) (key_at_of source[first] u0 u1 u2 u3 more)) then
                         target[idx] = source[second]
                         second = second + 1
                     else
@@ -1283,7 +1283,7 @@ private def first_duplicate_lexemes :: ref [ubyte] -> own i64 -> ref Lexeme -> r
         for idx in 1 ..< count do
             let prev = key_at_of source[idx - 1] u0 u1 u2 u3 more
             let curr = key_at_of source[idx] u0 u1 u2 u3 more
-            if (found < 0 || source[idx] < found) && lexemes_equal input (ref prev) (ref curr) then found = source[idx]
+            if (found < 0 || source[idx] < found) && lexemes_equal input prev curr then found = source[idx]
     found
 
 private def dup_error_of :: ref [ubyte] -> ref Lexeme -> Error = \input token ->
@@ -1340,18 +1340,18 @@ private def and skip_object_checked :: ref [ubyte] -> ref mut SliceReader -> Res
                 let mut dup = false
                 let mut idx = 0
                 while !dup && idx < count do
-                    let prev = key_at_of idx (ref u0) (ref u1) (ref u2) (ref u3) (ref more)
-                    if lexemes_equal input (ref prev) (ref key) then dup = true
+                    let prev = key_at_of idx u0 u1 u2 u3 more
+                    if lexemes_equal input prev key then dup = true
                     idx = idx + 1
                 if dup then
-                    problem = Maybe.Some (dup_error_of input (ref key))
+                    problem = Maybe.Some (dup_error_of input key)
                     open = false
             if open then
                 if count == 0 then u0 = key
                 elif count == 1 then u1 = key
                 elif count == 2 then u2 = key
                 elif count == 3 then u3 = key
-                else Vec.push_mut key (ref mut more)
+                else Vec.push_mut key more
                 count = count + 1
                 match colon input reader with
                 | Result.Error error ->
@@ -1367,10 +1367,10 @@ private def and skip_object_checked :: ref [ubyte] -> ref mut SliceReader -> Res
             problem = Maybe.Some (failure Syntax reader.position)
             open = false
     if count > 16 then
-        let dup_idx = first_duplicate_lexemes input count (ref u0) (ref u1) (ref u2) (ref u3) (ref more)
+        let dup_idx = first_duplicate_lexemes input count u0 u1 u2 u3 more
         if dup_idx >= 0 then
-            let dup_tok = key_at_of dup_idx (ref u0) (ref u1) (ref u2) (ref u3) (ref more)
-            let dup_err = dup_error_of input (ref dup_tok)
+            let dup_tok = key_at_of dup_idx u0 u1 u2 u3 more
+            let dup_err = dup_error_of input dup_tok
             problem = match problem with
                 | Maybe.Some err -> if dup_err.offset < err.offset then Maybe.Some dup_err else Maybe.Some err
                 | Maybe.None -> Maybe.Some dup_err
@@ -1384,10 +1384,10 @@ private def validate_json_bytes :: ref [ubyte] -> Result<unit, Error> = \input -
     | Result.Error error -> Result.Error error
     | Result.Ok start ->
         let mut reader = start
-        match skip_value_checked input (ref mut reader) with
+        match skip_value_checked input reader with
         | Result.Error error -> Result.Error error
         | Result.Ok _ ->
-            match next_token input (ref mut reader) with
+            match next_token input reader with
             | Result.Ok EndOfInput -> Result.Ok ()
             | Result.Error error -> Result.Error error
             | Result.Ok _ -> Result.Error (failure Syntax reader.position)
@@ -1460,7 +1460,7 @@ private def and parse_object_from :: ref [ubyte] -> ref mut SliceReader -> own i
         | Result.Ok _ ->
             problem = Maybe.Some (failure Syntax reader.position)
             open = false
-    match object_failure input start (ref members) problem with
+    match object_failure input start members problem with
     | Maybe.Some error -> Result.Error error
     | Maybe.None -> Result.Ok (Object (Vec.to_array members))
 
@@ -1468,30 +1468,30 @@ private def and parse_object_from :: ref [ubyte] -> ref mut SliceReader -> own i
 private def rec __encode_into_default :: Encode<'a> => ref 'a -> ref mut Vec<ubyte> -> Result<unit, Error> = \value output ->
     match Encode.encode value with
     | Result.Ok json ->
-        emit_value_into (ref json) output
+        emit_value_into json output
         Result.Ok ()
     | Result.Error error -> Result.Error error
 
 /// Default fallback for hand-written `Decode` instances that only implement `decode`.
 private def rec __decode_from_default :: Decode<'a> => ref [ubyte] -> ref mut SliceReader -> Result<'a, Error> = \input reader ->
     match parse_value_from input reader with
-    | Result.Ok json -> Decode.decode (ref json)
+    | Result.Ok json -> Decode.decode json
     | Result.Error error -> Result.Error error
 
 private def rec encode_items_into :: Encode<'a> => ref ['a] -> ref mut Vec<ubyte> -> Result<unit, Error> = \values output ->
-    Vec.push_mut 91uy output
+    Vec.push_mut 91 output
     let mut problem = Maybe.None
     let mut index = 0
-    while Maybe.is_none (ref problem) && index < values.length do
-        if index > 0 then Vec.push_mut 44uy output
-        match Encode.encode_into (ref values[index]) output with
+    while Maybe.is_none problem && index < values.length do
+        if index > 0 then Vec.push_mut 44 output
+        match Encode.encode_into values[index] output with
         | Result.Ok _ -> ()
         | Result.Error error -> problem = Maybe.Some error
         index = index + 1
     match problem with
     | Maybe.Some error -> Result.Error error
     | Maybe.None ->
-        Vec.push_mut 93uy output
+        Vec.push_mut 93 output
         Result.Ok ()
 
 private def rec decode_items_from :: Decode<'a> => ref [ubyte] -> ref mut SliceReader -> Result<Vec<'a>, Error> = \input reader ->
@@ -1569,11 +1569,11 @@ private def finish_tuple_from :: ref [ubyte] -> ref mut SliceReader -> own i64 -
             | Maybe.None -> deref problem = Maybe.Some (expected ("array of " + str count))
 
 private def value_text_at :: ref [ubyte] -> own i64 -> string = \input offset ->
-    let mut reader = SliceReader { position: offset, depth: 0, objects: 0ul, deeper: 0ul, state: 0 }
-    match parse_value_from input (ref mut reader) with
+    let mut reader = SliceReader { position: offset, depth: 0, objects: 0, deeper: 0, state: 0 }
+    match parse_value_from input reader with
     | Result.Ok value ->
-        let utf8 = to_utf8 (ref value)
-        String.from_utf8 (ref utf8)
+        let utf8 = to_utf8 value
+        String.from_utf8 utf8
     | Result.Error _ -> ""
 
 private def key_text_at :: ref [ubyte] -> own i64 -> string = \input offset ->
@@ -1607,18 +1607,18 @@ private def rec decode_entries_from :: (Decode<'k>, Decode<'v>) => ref [ubyte] -
                     let mut dup = false
                     let mut idx = 0
                     while !dup && idx < count do
-                        let prev = key_at_of idx (ref u0) (ref u1) (ref u2) (ref u3) (ref more)
-                        if lexemes_equal input (ref prev) (ref key) then dup = true
+                        let prev = key_at_of idx u0 u1 u2 u3 more
+                        if lexemes_equal input prev key then dup = true
                         idx = idx + 1
                     if dup then
-                        fatal = Maybe.Some (dup_error_of input (ref key))
+                        fatal = Maybe.Some (dup_error_of input key)
                         open = false
                 if open then
                     if count == 0 then u0 = key
                     elif count == 1 then u1 = key
                     elif count == 2 then u2 = key
                     elif count == 3 then u3 = key
-                    else Vec.push_mut key (ref mut more)
+                    else Vec.push_mut key more
                     let index = count
                     count = count + 1
                     match colon input reader with
@@ -1626,7 +1626,7 @@ private def rec decode_entries_from :: (Decode<'k>, Decode<'v>) => ref [ubyte] -
                         fatal = Maybe.Some error
                         open = false
                     | Result.Ok _ ->
-                        if Maybe.is_some (ref schema_err) then
+                        if Maybe.is_some schema_err then
                             match skip_value_checked input reader with
                             | Result.Ok _ -> ()
                             | Result.Error error ->
@@ -1634,8 +1634,8 @@ private def rec decode_entries_from :: (Decode<'k>, Decode<'v>) => ref [ubyte] -
                                 open = false
                         else
                             let key_slice = ref input[key.start - 1 ..< key.finish + 1]
-                            let mut kr = SliceReader { position: 0, depth: 0, objects: 0ul, deeper: 0ul, state: 0 }
-                            let decoded_k = Decode.decode_from key_slice (ref mut kr)
+                            let mut kr = SliceReader { position: 0, depth: 0, objects: 0, deeper: 0, state: 0 }
+                            let decoded_k = Decode.decode_from key_slice kr
                             let before = deref reader
                             let decoded_v = Decode.decode_from input reader
                             match decoded_v with
@@ -1653,16 +1653,16 @@ private def rec decode_entries_from :: (Decode<'k>, Decode<'v>) => ref [ubyte] -
                                 match decoded_k with
                                 | Result.Ok decoded ->
                                     entries = Vec.push_owned (Keyed { key: decoded, index: index, value: item }) entries
-                                    Vec.push_mut (key.start - 1) (ref mut offsets)
+                                    Vec.push_mut (key.start - 1) offsets
                                 | Result.Error kerr -> schema_err = Maybe.Some kerr
             | Result.Ok _ ->
                 fatal = Maybe.Some (failure Syntax reader.position)
                 open = false
         if count > 16 then
-            let dup_idx = first_duplicate_lexemes input count (ref u0) (ref u1) (ref u2) (ref u3) (ref more)
+            let dup_idx = first_duplicate_lexemes input count u0 u1 u2 u3 more
             if dup_idx >= 0 then
-                let dup_tok = key_at_of dup_idx (ref u0) (ref u1) (ref u2) (ref u3) (ref more)
-                let dup_err = dup_error_of input (ref dup_tok)
+                let dup_tok = key_at_of dup_idx u0 u1 u2 u3 more
+                let dup_err = dup_error_of input dup_tok
                 fatal = match fatal with
                     | Maybe.Some err -> if dup_err.offset < err.offset then Maybe.Some dup_err else Maybe.Some err
                     | Maybe.None -> Maybe.Some dup_err
@@ -1694,16 +1694,16 @@ private def rec decode_entries_from :: (Decode<'k>, Decode<'v>) => ref [ubyte] -
                     let key_pos = next_value_pos input reader
                     let mut pair_problem = Maybe.None
                     let mut pair_ended = false
-                    let first = decode_tuple_slot input reader 2 (ref mut pair_problem) (ref mut pair_ended)
-                    let second = decode_tuple_slot input reader 2 (ref mut pair_problem) (ref mut pair_ended)
-                    finish_tuple_from input reader 2 (ref mut pair_problem) (ref mut pair_ended)
+                    let first = decode_tuple_slot input reader 2 pair_problem pair_ended
+                    let second = decode_tuple_slot input reader 2 pair_problem pair_ended
+                    finish_tuple_from input reader 2 pair_problem pair_ended
                     match pair_problem with
                     | Maybe.Some error ->
                         problem = Maybe.Some error
                         open = false
                     | Maybe.None ->
                         entries = Vec.push_owned (Keyed { key: Maybe.get first, index: index, value: Maybe.get second }) entries
-                        Vec.push_mut key_pos (ref mut offsets)
+                        Vec.push_mut key_pos offsets
                         index = index + 1
                 | Result.Ok _ ->
                     problem = Maybe.Some (expected "array of 2")
@@ -1734,7 +1734,7 @@ private def rec decode_elements_from :: Decode<'k> => ref [ubyte] -> ref mut Sli
                 match Decode.decode_from input reader with
                 | Result.Ok key ->
                     elements = Vec.push_owned (Keyed { key: key, index: index, value: () }) elements
-                    Vec.push_mut pos (ref mut starts)
+                    Vec.push_mut pos starts
                     index = index + 1
                 | Result.Error error ->
                     problem = Maybe.Some error
@@ -1747,8 +1747,8 @@ private def rec decode_elements_from :: Decode<'k> => ref [ubyte] -> ref mut Sli
 instance Encode<bool> {
     fn rec encode value = Result.Ok (Bool (deref value))
     fn rec encode_into value output =
-        if deref value then push_utf8_into (ref u8"true") output
-        else push_utf8_into (ref u8"false") output
+        if deref value then push_utf8_into u8"true" output
+        else push_utf8_into u8"false" output
         Result.Ok ()
 }
 
@@ -1825,21 +1825,21 @@ instance Encode<i128u> {
         Result.Ok ()
 }
 instance Encode<f16> {
-    fn rec encode value = encode_float value ((deref value) as f64) 11ul
-    fn rec encode_into value output = encode_float_into value ((deref value) as f64) 11ul output
+    fn rec encode value = encode_float value ((deref value) as f64) 11
+    fn rec encode_into value output = encode_float_into value ((deref value) as f64) 11 output
 }
 instance Encode<f32> {
-    fn rec encode value = encode_float value ((deref value) as f64) 24ul
-    fn rec encode_into value output = encode_float_into value ((deref value) as f64) 24ul output
+    fn rec encode value = encode_float value ((deref value) as f64) 24
+    fn rec encode_into value output = encode_float_into value ((deref value) as f64) 24 output
 }
 instance Encode<f64> {
-    fn rec encode value = encode_float value (deref value) 53ul
-    fn rec encode_into value output = encode_float_into value (deref value) 53ul output
+    fn rec encode value = encode_float value (deref value) 53
+    fn rec encode_into value output = encode_float_into value (deref value) 53 output
 }
 instance Encode<f128> {
     fn rec encode value =
         let mut digits: Vec<ubyte> = Vec.with_cap 48
-        match write_f128 (deref value) (ref mut digits) with
+        match write_f128 (deref value) digits with
         | Result.Ok () -> Result.Ok (Number (Numeral { text: text_of digits }))
         | Result.Error error -> Result.Error error
     fn rec encode_into value output = write_f128 (deref value) output
@@ -1875,19 +1875,19 @@ instance Encode<r128> {
 
 instance Decode<i8> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = Result.map (\v -> v as i8) (decode_signed_u64_from input reader 127ul 128ul)
+    fn rec decode_from input reader = Result.map (\v -> v as i8) (decode_signed_u64_from input reader 127 128)
 }
 instance Decode<i16> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = Result.map (\v -> v as i16) (decode_signed_u64_from input reader 32767ul 32768ul)
+    fn rec decode_from input reader = Result.map (\v -> v as i16) (decode_signed_u64_from input reader 32767 32768)
 }
 instance Decode<i32> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = Result.map (\v -> v as i32) (decode_signed_u64_from input reader 2147483647ul 2147483648ul)
+    fn rec decode_from input reader = Result.map (\v -> v as i32) (decode_signed_u64_from input reader 2147483647 2147483648)
 }
 instance Decode<i64> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = decode_signed_u64_from input reader 9223372036854775807ul 9223372036854775808ul
+    fn rec decode_from input reader = decode_signed_u64_from input reader 9223372036854775807 9223372036854775808
 }
 instance Decode<i128> {
     fn rec decode value = decode_integer value
@@ -1895,19 +1895,19 @@ instance Decode<i128> {
 }
 instance Decode<i8u> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = Result.map (\v -> v as i8u) (decode_unsigned_u64_from input reader 255ul)
+    fn rec decode_from input reader = Result.map (\v -> v as i8u) (decode_unsigned_u64_from input reader 255)
 }
 instance Decode<i16u> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = Result.map (\v -> v as i16u) (decode_unsigned_u64_from input reader 65535ul)
+    fn rec decode_from input reader = Result.map (\v -> v as i16u) (decode_unsigned_u64_from input reader 65535)
 }
 instance Decode<i32u> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = Result.map (\v -> v as i32u) (decode_unsigned_u64_from input reader 4294967295ul)
+    fn rec decode_from input reader = Result.map (\v -> v as i32u) (decode_unsigned_u64_from input reader 4294967295)
 }
 instance Decode<i64u> {
     fn rec decode value = decode_integer value
-    fn rec decode_from input reader = decode_unsigned_u64_from input reader 18446744073709551615ul
+    fn rec decode_from input reader = decode_unsigned_u64_from input reader 18446744073709551615
 }
 instance Decode<i128u> {
     fn rec decode value = decode_integer value
@@ -1999,7 +1999,7 @@ instance Decode<utf8string> {
             if !(token.escaped) then Result.Ok (Maybe.get (Utf8String.from_slice (ref input[token.start ..< token.finish])))
             else
                 let mut buf: Vec<ubyte> = Vec.with_cap (token.finish - token.start)
-                match unescape_into input (ref token) (ref mut buf) with
+                match unescape_into input token buf with
                 | Result.Ok _ -> Result.Ok (Maybe.get (Utf8String.from_bytes (Vec.to_array buf)))
                 | Result.Error error ->
                     if error.kind == LoneSurrogate then Result.Error (failure LoneSurrogate (-1))
@@ -2016,7 +2016,7 @@ instance Encode<'a> => Encode<Maybe<'a>> {
         match value with
         | Maybe.Some item -> Encode.encode_into item output
         | Maybe.None ->
-            push_utf8_into (ref u8"null") output
+            push_utf8_into u8"null" output
             Result.Ok ()
 }
 
@@ -2027,7 +2027,7 @@ instance Decode<'a> => Decode<Maybe<'a>> {
         | _ -> Result.map Maybe.Some (Decode.decode value)
     fn rec decode_from input reader =
         let pos = next_value_pos input reader
-        if pos >= 0 && input[pos] == 110uy then
+        if pos >= 0 && input[pos] == 110 then
             match next_token input reader with
             | Result.Ok NullToken -> Result.Ok Maybe.None
             | Result.Error error -> Result.Error error
@@ -2040,8 +2040,8 @@ private def rec encode_items :: Encode<'a> => ref ['a] -> Result<Value, Error> =
     let mut items = Vec.with_cap values.length
     let mut problem = Maybe.None
     let mut index = 0
-    while Maybe.is_none (ref problem) && index < values.length do
-        match Encode.encode (ref values[index]) with
+    while Maybe.is_none problem && index < values.length do
+        match Encode.encode values[index] with
         | Result.Ok item -> items = Vec.push_owned item items
         | Result.Error error -> problem = Maybe.Some error
         index = index + 1
@@ -2055,8 +2055,8 @@ private def rec decode_items :: Decode<'a> => ref Value -> Result<Vec<'a>, Error
         let mut decoded = Vec.with_cap items.length
         let mut problem = Maybe.None
         let mut index = 0
-        while Maybe.is_none (ref problem) && index < items.length do
-            match Decode.decode (ref items[index]) with
+        while Maybe.is_none problem && index < items.length do
+            match Decode.decode items[index] with
             | Result.Ok item -> decoded = Vec.push_owned item decoded
             | Result.Error error -> problem = Maybe.Some error
             index = index + 1
@@ -2080,7 +2080,7 @@ instance Encode<'a> => Encode<Vec<'a>> {
         let mut items = Vec.with_cap (Vec.len value)
         let mut problem = Maybe.None
         let mut index = 0
-        while Maybe.is_none (ref problem) && index < Vec.len value do
+        while Maybe.is_none problem && index < Vec.len value do
             match Encode.encode (Vec.at index value) with
             | Result.Ok item -> items = Vec.push_owned item items
             | Result.Error error -> problem = Maybe.Some error
@@ -2089,11 +2089,11 @@ instance Encode<'a> => Encode<Vec<'a>> {
         | Maybe.Some error -> Result.Error error
         | Maybe.None -> Result.Ok (Items (Vec.to_array items))
     fn rec encode_into value output =
-        Vec.push_mut 91uy output
+        Vec.push_mut 91 output
         let mut problem = Maybe.None
         let mut index = 0
-        while Maybe.is_none (ref problem) && index < Vec.len value do
-            if index > 0 then Vec.push_mut 44uy output
+        while Maybe.is_none problem && index < Vec.len value do
+            if index > 0 then Vec.push_mut 44 output
             match Encode.encode_into (Vec.at index value) output with
             | Result.Ok _ -> ()
             | Result.Error error -> problem = Maybe.Some error
@@ -2101,7 +2101,7 @@ instance Encode<'a> => Encode<Vec<'a>> {
         match problem with
         | Maybe.Some error -> Result.Error error
         | Maybe.None ->
-            Vec.push_mut 93uy output
+            Vec.push_mut 93 output
             Result.Ok ()
 }
 
@@ -2115,7 +2115,7 @@ instance Encode<'a> => Encode<[|'a|]> {
         let mut items = Vec.with_cap value.length
         let mut problem = Maybe.None
         for item in value do
-            if Maybe.is_none (ref problem) then
+            if Maybe.is_none problem then
                 match Encode.encode item with
                 | Result.Ok encoded -> items = Vec.push_owned encoded items
                 | Result.Error error -> problem = Maybe.Some error
@@ -2123,12 +2123,12 @@ instance Encode<'a> => Encode<[|'a|]> {
         | Maybe.Some error -> Result.Error error
         | Maybe.None -> Result.Ok (Items (Vec.to_array items))
     fn rec encode_into value output =
-        Vec.push_mut 91uy output
+        Vec.push_mut 91 output
         let mut problem = Maybe.None
         let mut first = true
         for item in value do
-            if Maybe.is_none (ref problem) then
-                if !first then Vec.push_mut 44uy output
+            if Maybe.is_none problem then
+                if !first then Vec.push_mut 44 output
                 first = false
                 match Encode.encode_into item output with
                 | Result.Ok _ -> ()
@@ -2136,7 +2136,7 @@ instance Encode<'a> => Encode<[|'a|]> {
         match problem with
         | Maybe.Some error -> Result.Error error
         | Maybe.None ->
-            Vec.push_mut 93uy output
+            Vec.push_mut 93 output
             Result.Ok ()
 }
 
@@ -2144,7 +2144,7 @@ instance Encode<'a> => Encode<[|'a|]> {
 private def list_of :: own Vec<'a> -> [|'a|] = \items ->
     let mut rest = items
     let mut list: [|'a|] = [||]
-    while Vec.len (ref rest) > 0 do
+    while Vec.len rest > 0 do
         match Vec.pop rest with
         | (remaining, Maybe.Some item) ->
             rest = remaining
@@ -2178,21 +2178,21 @@ private def end_items :: own Result<Vec<Value>, Error> -> Result<Value, Error> =
 /// The element `index` of the array `value` decoded; `tuple_shape` has checked the length.
 private def rec decode_at :: Decode<'a> => ref Value -> own i64 -> Result<'a, Error> = \value index ->
     match value with
-    | Items items -> Decode.decode (ref items[index])
+    | Items items -> Decode.decode items[index]
     | _ -> unreachable ()
 
 private def rec write_comma_item :: Encode<'a> => own Result<unit, Error> -> ref 'a -> ref mut Vec<ubyte> -> Result<unit, Error> = \previous value output ->
     match previous with
     | Result.Error error -> Result.Error error
     | Result.Ok _ ->
-        Vec.push_mut 44uy output
+        Vec.push_mut 44 output
         Encode.encode_into value output
 
 private def close_array_into :: own Result<unit, Error> -> ref mut Vec<ubyte> -> Result<unit, Error> = \previous output ->
     match previous with
     | Result.Error error -> Result.Error error
     | Result.Ok _ ->
-        Vec.push_mut 93uy output
+        Vec.push_mut 93 output
         Result.Ok ()
 
 instance (Encode<'a>, Encode<'b>) => Encode<('a * 'b)> {
@@ -2202,7 +2202,7 @@ instance (Encode<'a>, Encode<'b>) => Encode<('a * 'b)> {
     fn rec encode_into value output =
         match value with
         | (first, second) ->
-            Vec.push_mut 91uy output
+            Vec.push_mut 91 output
             let r1 = Encode.encode_into first output
             let r2 = write_comma_item r1 second output
             close_array_into r2 output
@@ -2215,7 +2215,7 @@ instance (Encode<'a>, Encode<'b>, Encode<'c>) => Encode<('a * 'b * 'c)> {
     fn rec encode_into value output =
         match value with
         | (first, second, third) ->
-            Vec.push_mut 91uy output
+            Vec.push_mut 91 output
             let r1 = Encode.encode_into first output
             let r2 = write_comma_item r1 second output
             let r3 = write_comma_item r2 third output
@@ -2229,7 +2229,7 @@ instance (Encode<'a>, Encode<'b>, Encode<'c>, Encode<'d>) => Encode<('a * 'b * '
     fn rec encode_into value output =
         match value with
         | (first, second, third, fourth) ->
-            Vec.push_mut 91uy output
+            Vec.push_mut 91 output
             let r1 = Encode.encode_into first output
             let r2 = write_comma_item r1 second output
             let r3 = write_comma_item r2 third output
@@ -2252,9 +2252,9 @@ instance (Decode<'a>, Decode<'b>) => Decode<('a * 'b)> {
         | Result.Ok ArrayStart ->
             let mut problem = Maybe.None
             let mut ended = false
-            let first = decode_tuple_slot input reader 2 (ref mut problem) (ref mut ended)
-            let second = decode_tuple_slot input reader 2 (ref mut problem) (ref mut ended)
-            finish_tuple_from input reader 2 (ref mut problem) (ref mut ended)
+            let first = decode_tuple_slot input reader 2 problem ended
+            let second = decode_tuple_slot input reader 2 problem ended
+            finish_tuple_from input reader 2 problem ended
             match problem with
             | Maybe.Some error -> Result.Error error
             | Maybe.None -> Result.Ok (Maybe.get first, Maybe.get second)
@@ -2277,10 +2277,10 @@ instance (Decode<'a>, Decode<'b>, Decode<'c>) => Decode<('a * 'b * 'c)> {
         | Result.Ok ArrayStart ->
             let mut problem = Maybe.None
             let mut ended = false
-            let first = decode_tuple_slot input reader 3 (ref mut problem) (ref mut ended)
-            let second = decode_tuple_slot input reader 3 (ref mut problem) (ref mut ended)
-            let third = decode_tuple_slot input reader 3 (ref mut problem) (ref mut ended)
-            finish_tuple_from input reader 3 (ref mut problem) (ref mut ended)
+            let first = decode_tuple_slot input reader 3 problem ended
+            let second = decode_tuple_slot input reader 3 problem ended
+            let third = decode_tuple_slot input reader 3 problem ended
+            finish_tuple_from input reader 3 problem ended
             match problem with
             | Maybe.Some error -> Result.Error error
             | Maybe.None -> Result.Ok (Maybe.get first, Maybe.get second, Maybe.get third)
@@ -2304,11 +2304,11 @@ instance (Decode<'a>, Decode<'b>, Decode<'c>, Decode<'d>) => Decode<('a * 'b * '
         | Result.Ok ArrayStart ->
             let mut problem = Maybe.None
             let mut ended = false
-            let first = decode_tuple_slot input reader 4 (ref mut problem) (ref mut ended)
-            let second = decode_tuple_slot input reader 4 (ref mut problem) (ref mut ended)
-            let third = decode_tuple_slot input reader 4 (ref mut problem) (ref mut ended)
-            let fourth = decode_tuple_slot input reader 4 (ref mut problem) (ref mut ended)
-            finish_tuple_from input reader 4 (ref mut problem) (ref mut ended)
+            let first = decode_tuple_slot input reader 4 problem ended
+            let second = decode_tuple_slot input reader 4 problem ended
+            let third = decode_tuple_slot input reader 4 problem ended
+            let fourth = decode_tuple_slot input reader 4 problem ended
+            finish_tuple_from input reader 4 problem ended
             match problem with
             | Maybe.Some error -> Result.Error error
             | Maybe.None -> Result.Ok (Maybe.get first, Maybe.get second, Maybe.get third, Maybe.get fourth)
@@ -2318,8 +2318,8 @@ instance (Decode<'a>, Decode<'b>, Decode<'c>, Decode<'d>) => Decode<('a * 'b * '
 /// The elements of `items` in reverse order, moved without copying.
 private def reversed :: own Vec<'a> -> Vec<'a> = \items ->
     let mut rest = items
-    let mut output = Vec.with_cap (Vec.len (ref rest))
-    while Vec.len (ref rest) > 0 do
+    let mut output = Vec.with_cap (Vec.len rest)
+    while Vec.len rest > 0 do
         match Vec.pop rest with
         | (remaining, Maybe.Some item) ->
             rest = remaining
@@ -2346,14 +2346,14 @@ private def end_entries :: own Result<Vec<(Value * Value)>, Error> -> Result<Val
     | Result.Error error -> Result.Error error
     | Result.Ok pairs ->
         let mut textual = true
-        for index in 0 ..= (Vec.len (ref pairs) - 1) do
+        for index in 0 ..= (Vec.len pairs - 1) do
             match pairs[index] with
             | (Text _, _) -> ()
             | _ -> textual = false
         let mut rest = reversed pairs
         if textual then
-            let mut members = Vec.with_cap (Vec.len (ref rest))
-            while Vec.len (ref rest) > 0 do
+            let mut members = Vec.with_cap (Vec.len rest)
+            while Vec.len rest > 0 do
                 match Vec.pop rest with
                 | (remaining, Maybe.Some (Text key, item)) ->
                     rest = remaining
@@ -2361,8 +2361,8 @@ private def end_entries :: own Result<Vec<(Value * Value)>, Error> -> Result<Val
                 | (remaining, _) -> rest = remaining
             Result.Ok (Object (Vec.to_array members))
         else
-            let mut items = Vec.with_cap (Vec.len (ref rest))
-            while Vec.len (ref rest) > 0 do
+            let mut items = Vec.with_cap (Vec.len rest)
+            while Vec.len rest > 0 do
                 match Vec.pop rest with
                 | (remaining, Maybe.Some (key, item)) ->
                     rest = remaining
@@ -2398,7 +2398,7 @@ private def rec decode_entries :: (Decode<'k>, Decode<'v>) => ref Value -> Resul
         | Items _ -> Maybe.None
         | _ -> Maybe.Some (expected "object or array")
     let mut index = 0
-    while Maybe.is_none (ref problem) && index < count do
+    while Maybe.is_none problem && index < count do
         match decode_entry value index with
         | Result.Ok (key, item) -> entries = Vec.push_owned (Keyed { key: key, index: index, value: item }) entries
         | Result.Error error -> problem = Maybe.Some error
@@ -2414,8 +2414,8 @@ private def rec decode_elements :: Decode<'k> => ref Value -> Result<Vec<Keyed<'
         let mut elements = Vec.with_cap items.length
         let mut problem = Maybe.None
         let mut index = 0
-        while Maybe.is_none (ref problem) && index < items.length do
-            match Decode.decode (ref items[index]) with
+        while Maybe.is_none problem && index < items.length do
+            match Decode.decode items[index] with
             | Result.Ok key -> elements = Vec.push_owned (Keyed { key: key, index: index, value: () }) elements
             | Result.Error error -> problem = Maybe.Some error
             index = index + 1
@@ -2431,14 +2431,14 @@ private def rec decode_elements :: Decode<'k> => ref Value -> Result<Vec<Keyed<'
 /// inserting in document order would move up to 511 entries of the first chunk for each smaller key.
 private def by_key :: Ord<'k> => own Vec<Keyed<'k, 'v>> -> (Vec<Keyed<'k, 'v>> * i64) = \entries ->
     let mut sorted = Vec.to_array entries
-    Array.sort_mut (ref mut sorted)
+    Array.sort_mut sorted
     let mut found = -1
     for index in 1 ..= (sorted.length - 1) do
-        if !(Ord.lt (ref sorted[index - 1].key) (ref sorted[index].key)) && (found < 0 || sorted[index].index < found) then found = sorted[index].index
+        if !(Ord.lt sorted[index - 1].key sorted[index].key) && (found < 0 || sorted[index].index < found) then found = sorted[index].index
     let mut low = 0
     let mut high = sorted.length - 1
     while low < high do
-        Array.swap_in low high (ref mut sorted)
+        Array.swap_in low high sorted
         low = low + 1
         high = high - 1
     (Vec.of_array sorted, found)
@@ -2448,8 +2448,8 @@ private def rec decode_entry :: (Decode<'k>, Decode<'v>) => ref Value -> own i64
     | Object members ->
         match members[index] with
         | (key, item) ->
-            let name = Text (strdup (ref key))
-            match (Decode.decode (ref name), Decode.decode (ref item)) with
+            let name = Text (strdup key)
+            match (Decode.decode name, Decode.decode item) with
             | (Result.Ok decoded, Result.Ok element) -> Result.Ok (decoded, element)
             | (Result.Error error, _) -> Result.Error error
             | (_, Result.Error error) -> Result.Error error
@@ -2457,7 +2457,7 @@ private def rec decode_entry :: (Decode<'k>, Decode<'v>) => ref Value -> own i64
         match pairs[index] with
         | Items pair ->
             if pair.length != 2 then Result.Error (expected "array of 2") else
-                match (Decode.decode (ref pair[0]), Decode.decode (ref pair[1])) with
+                match (Decode.decode pair[0], Decode.decode pair[1]) with
                 | (Result.Ok decoded, Result.Ok element) -> Result.Ok (decoded, element)
                 | (Result.Error error, _) -> Result.Error error
                 | (_, Result.Error error) -> Result.Error error
@@ -2470,12 +2470,12 @@ private def entry_name :: ref Value -> own i64 -> string = \value index ->
     match value with
     | Object members ->
         match members[index] with
-        | (key, _) -> strdup (ref key)
+        | (key, _) -> strdup key
     | Items items ->
         let element = match items[index] with
-            | Items pair -> if pair.length == 2 then to_utf8 (ref pair[0]) else to_utf8 (ref items[index])
-            | _ -> to_utf8 (ref items[index])
-        String.from_utf8 (ref element)
+            | Items pair -> if pair.length == 2 then to_utf8 pair[0] else to_utf8 items[index]
+            | _ -> to_utf8 items[index]
+        String.from_utf8 element
     | _ -> ""
 
 private def duplicate_entry :: ref Value -> own i64 -> Error = \value index -> failure (DuplicateKey (entry_name value index)) (-1)
@@ -2484,27 +2484,27 @@ instance (Encode<'k>, Encode<'v>) => Encode<Map<'k, 'v>> {
     fn rec encode map = end_entries (Map.fold (\entries key item -> push_entry entries key item) (Result.Ok (Vec.with_cap (Map.len map))) map)
     fn rec encode_into map output =
         if Map.len map == 0 then
-            push_utf8_into (ref u8"{}") output
+            push_utf8_into u8"{}" output
             Result.Ok ()
         else
             let saved = Vec.len output
-            Vec.push_mut 123uy output
+            Vec.push_mut 123 output
             let mut textual = true
             let mut problem = Maybe.None
             let mut index = 0
             for (key, item) in Map.iter map do
-                if index > 0 then Vec.push_mut 44uy output
+                if index > 0 then Vec.push_mut 44 output
                 let key_start = Vec.len output
                 match Encode.encode_into key output with
                 | Result.Error error ->
                     problem = Maybe.Some error
                     break
                 | Result.Ok _ ->
-                    if Vec.len output <= key_start || deref (Vec.at key_start output) != 34uy then
+                    if Vec.len output <= key_start || deref (Vec.at key_start output) != 34 then
                         textual = false
                         break
                     else
-                        Vec.push_mut 58uy output
+                        Vec.push_mut 58 output
                         match Encode.encode_into item output with
                         | Result.Ok _ -> index = index + 1
                         | Result.Error error ->
@@ -2514,32 +2514,32 @@ instance (Encode<'k>, Encode<'v>) => Encode<Map<'k, 'v>> {
             | Maybe.Some error -> Result.Error error
             | Maybe.None ->
                 if textual then
-                    Vec.push_mut 125uy output
+                    Vec.push_mut 125 output
                     Result.Ok ()
                 else
                     Vec.__truncate_mut saved output
-                    Vec.push_mut 91uy output
+                    Vec.push_mut 91 output
                     let mut arr_index = 0
                     for (key, item) in Map.iter map do
-                        if arr_index > 0 then Vec.push_mut 44uy output
-                        Vec.push_mut 91uy output
+                        if arr_index > 0 then Vec.push_mut 44 output
+                        Vec.push_mut 91 output
                         match Encode.encode_into key output with
                         | Result.Error error ->
                             problem = Maybe.Some error
                             break
                         | Result.Ok _ ->
-                            Vec.push_mut 44uy output
+                            Vec.push_mut 44 output
                             match Encode.encode_into item output with
                             | Result.Error error ->
                                 problem = Maybe.Some error
                                 break
                             | Result.Ok _ ->
-                                Vec.push_mut 93uy output
+                                Vec.push_mut 93 output
                                 arr_index = arr_index + 1
                     match problem with
                     | Maybe.Some error -> Result.Error error
                     | Maybe.None ->
-                        Vec.push_mut 93uy output
+                        Vec.push_mut 93 output
                         Result.Ok ()
 }
 
@@ -2552,7 +2552,7 @@ instance (Decode<'k>, Decode<'v>, Ord<'k>) => Decode<Map<'k, 'v>> {
             | (sorted, duplicate) ->
                 let mut rest = sorted
                 let mut map = Map.empty()
-                while duplicate < 0 && Vec.len (ref rest) > 0 do
+                while duplicate < 0 && Vec.len rest > 0 do
                     match Vec.pop rest with
                     | (remaining, Maybe.Some entry) ->
                         rest = remaining
@@ -2567,7 +2567,7 @@ instance (Decode<'k>, Decode<'v>, Ord<'k>) => Decode<Map<'k, 'v>> {
             | (sorted, duplicate) ->
                 let mut rest = sorted
                 let mut map = Map.empty()
-                while duplicate < 0 && Vec.len (ref rest) > 0 do
+                while duplicate < 0 && Vec.len rest > 0 do
                     match Vec.pop rest with
                     | (remaining, Maybe.Some entry) ->
                         rest = remaining
@@ -2583,27 +2583,27 @@ instance (Encode<'k>, Encode<'v>) => Encode<HashMap<'k, 'v>> {
     fn rec encode map = end_entries (HashMap.fold (\entries key item -> push_entry entries key item) (Result.Ok (Vec.with_cap (HashMap.len map))) map)
     fn rec encode_into map output =
         if HashMap.len map == 0 then
-            push_utf8_into (ref u8"{}") output
+            push_utf8_into u8"{}" output
             Result.Ok ()
         else
             let saved = Vec.len output
-            Vec.push_mut 123uy output
+            Vec.push_mut 123 output
             let mut textual = true
             let mut problem = Maybe.None
             let mut index = 0
             for (key, item) in HashMap.iter map do
-                if index > 0 then Vec.push_mut 44uy output
+                if index > 0 then Vec.push_mut 44 output
                 let key_start = Vec.len output
                 match Encode.encode_into key output with
                 | Result.Error error ->
                     problem = Maybe.Some error
                     break
                 | Result.Ok _ ->
-                    if Vec.len output <= key_start || deref (Vec.at key_start output) != 34uy then
+                    if Vec.len output <= key_start || deref (Vec.at key_start output) != 34 then
                         textual = false
                         break
                     else
-                        Vec.push_mut 58uy output
+                        Vec.push_mut 58 output
                         match Encode.encode_into item output with
                         | Result.Ok _ -> index = index + 1
                         | Result.Error error ->
@@ -2613,32 +2613,32 @@ instance (Encode<'k>, Encode<'v>) => Encode<HashMap<'k, 'v>> {
             | Maybe.Some error -> Result.Error error
             | Maybe.None ->
                 if textual then
-                    Vec.push_mut 125uy output
+                    Vec.push_mut 125 output
                     Result.Ok ()
                 else
                     Vec.__truncate_mut saved output
-                    Vec.push_mut 91uy output
+                    Vec.push_mut 91 output
                     let mut arr_index = 0
                     for (key, item) in HashMap.iter map do
-                        if arr_index > 0 then Vec.push_mut 44uy output
-                        Vec.push_mut 91uy output
+                        if arr_index > 0 then Vec.push_mut 44 output
+                        Vec.push_mut 91 output
                         match Encode.encode_into key output with
                         | Result.Error error ->
                             problem = Maybe.Some error
                             break
                         | Result.Ok _ ->
-                            Vec.push_mut 44uy output
+                            Vec.push_mut 44 output
                             match Encode.encode_into item output with
                             | Result.Error error ->
                                 problem = Maybe.Some error
                                 break
                             | Result.Ok _ ->
-                                Vec.push_mut 93uy output
+                                Vec.push_mut 93 output
                                 arr_index = arr_index + 1
                     match problem with
                     | Maybe.Some error -> Result.Error error
                     | Maybe.None ->
-                        Vec.push_mut 93uy output
+                        Vec.push_mut 93 output
                         Result.Ok ()
 }
 
@@ -2648,16 +2648,16 @@ instance (Decode<'k>, Decode<'v>, Hash<'k>, Eq<'k>) => Decode<HashMap<'k, 'v>> {
         | Result.Error error -> Result.Error error
         | Result.Ok entries ->
             let mut rest = reversed entries
-            let mut map = HashMap.with_cap (Vec.len (ref rest))
+            let mut map = HashMap.with_cap (Vec.len rest)
             let mut problem = Maybe.None
-            while Maybe.is_none (ref problem) && Vec.len (ref rest) > 0 do
+            while Maybe.is_none problem && Vec.len rest > 0 do
                 match Vec.pop rest with
                 | (remaining, Maybe.Some entry) ->
                     rest = remaining
-                    let before = HashMap.len (ref map)
+                    let before = HashMap.len map
                     let index = entry.index
                     map = HashMap.insert entry.key entry.value map
-                    if HashMap.len (ref map) == before then problem = Maybe.Some (duplicate_entry value index)
+                    if HashMap.len map == before then problem = Maybe.Some (duplicate_entry value index)
                 | (remaining, Maybe.None) -> rest = remaining
             match problem with
             | Maybe.Some error -> Result.Error error
@@ -2667,16 +2667,16 @@ instance (Decode<'k>, Decode<'v>, Hash<'k>, Eq<'k>) => Decode<HashMap<'k, 'v>> {
         | Result.Error error -> Result.Error error
         | Result.Ok (entries, offsets, is_object) ->
             let mut rest = reversed entries
-            let mut map = HashMap.with_cap (Vec.len (ref rest))
+            let mut map = HashMap.with_cap (Vec.len rest)
             let mut problem = Maybe.None
-            while Maybe.is_none (ref problem) && Vec.len (ref rest) > 0 do
+            while Maybe.is_none problem && Vec.len rest > 0 do
                 match Vec.pop rest with
                 | (remaining, Maybe.Some entry) ->
                     rest = remaining
-                    let before = HashMap.len (ref map)
+                    let before = HashMap.len map
                     let index = entry.index
                     map = HashMap.insert entry.key entry.value map
-                    if HashMap.len (ref map) == before then
+                    if HashMap.len map == before then
                         let name = if is_object then key_text_at input offsets[index] else value_text_at input offsets[index]
                         problem = Maybe.Some (failure (DuplicateKey name) (-1))
                 | (remaining, Maybe.None) -> rest = remaining
@@ -2688,11 +2688,11 @@ instance (Decode<'k>, Decode<'v>, Hash<'k>, Eq<'k>) => Decode<HashMap<'k, 'v>> {
 instance Encode<'k> => Encode<Set<'k>> {
     fn rec encode set = end_items (Set.fold (\items key -> push_encoded items key) (Result.Ok (Vec.with_cap (Set.len set))) set)
     fn rec encode_into set output =
-        Vec.push_mut 91uy output
+        Vec.push_mut 91 output
         let mut problem = Maybe.None
         let mut first = true
         for key in Set.iter set do
-            if !first then Vec.push_mut 44uy output
+            if !first then Vec.push_mut 44 output
             first = false
             match Encode.encode_into key output with
             | Result.Ok _ -> ()
@@ -2702,7 +2702,7 @@ instance Encode<'k> => Encode<Set<'k>> {
         match problem with
         | Maybe.Some error -> Result.Error error
         | Maybe.None ->
-            Vec.push_mut 93uy output
+            Vec.push_mut 93 output
             Result.Ok ()
 }
 
@@ -2715,7 +2715,7 @@ instance (Decode<'k>, Ord<'k>) => Decode<Set<'k>> {
             | (sorted, duplicate) ->
                 let mut rest = sorted
                 let mut set = Set.empty()
-                while duplicate < 0 && Vec.len (ref rest) > 0 do
+                while duplicate < 0 && Vec.len rest > 0 do
                     match Vec.pop rest with
                     | (remaining, Maybe.Some element) ->
                         rest = remaining
@@ -2730,7 +2730,7 @@ instance (Decode<'k>, Ord<'k>) => Decode<Set<'k>> {
             | (sorted, duplicate) ->
                 let mut rest = sorted
                 let mut set = Set.empty()
-                while duplicate < 0 && Vec.len (ref rest) > 0 do
+                while duplicate < 0 && Vec.len rest > 0 do
                     match Vec.pop rest with
                     | (remaining, Maybe.Some element) ->
                         rest = remaining
@@ -2742,11 +2742,11 @@ instance (Decode<'k>, Ord<'k>) => Decode<Set<'k>> {
 instance Encode<'k> => Encode<HashSet<'k>> {
     fn rec encode set = end_items (HashSet.fold (\items key -> push_encoded items key) (Result.Ok (Vec.with_cap (HashSet.len set))) set)
     fn rec encode_into set output =
-        Vec.push_mut 91uy output
+        Vec.push_mut 91 output
         let mut problem = Maybe.None
         let mut first = true
         for key in HashSet.iter set do
-            if !first then Vec.push_mut 44uy output
+            if !first then Vec.push_mut 44 output
             first = false
             match Encode.encode_into key output with
             | Result.Ok _ -> ()
@@ -2756,7 +2756,7 @@ instance Encode<'k> => Encode<HashSet<'k>> {
         match problem with
         | Maybe.Some error -> Result.Error error
         | Maybe.None ->
-            Vec.push_mut 93uy output
+            Vec.push_mut 93 output
             Result.Ok ()
 }
 
@@ -2766,16 +2766,16 @@ instance (Decode<'k>, Hash<'k>, Eq<'k>) => Decode<HashSet<'k>> {
         | Result.Error error -> Result.Error error
         | Result.Ok keys ->
             let mut rest = reversed keys
-            let mut set = HashSet.with_cap (Vec.len (ref rest))
+            let mut set = HashSet.with_cap (Vec.len rest)
             let mut problem = Maybe.None
             let mut index = 0
-            while Maybe.is_none (ref problem) && Vec.len (ref rest) > 0 do
+            while Maybe.is_none problem && Vec.len rest > 0 do
                 match Vec.pop rest with
                 | (remaining, Maybe.Some key) ->
                     rest = remaining
-                    let before = HashSet.len (ref set)
+                    let before = HashSet.len set
                     set = HashSet.insert key set
-                    if HashSet.len (ref set) == before then problem = Maybe.Some (failure (DuplicateKey (element_name value index)) (-1))
+                    if HashSet.len set == before then problem = Maybe.Some (failure (DuplicateKey (element_name value index)) (-1))
                 | (remaining, Maybe.None) -> rest = remaining
                 index = index + 1
             match problem with
@@ -2786,16 +2786,16 @@ instance (Decode<'k>, Hash<'k>, Eq<'k>) => Decode<HashSet<'k>> {
         | Result.Error error -> Result.Error error
         | Result.Ok (elements, starts) ->
             let mut rest = reversed elements
-            let mut set = HashSet.with_cap (Vec.len (ref rest))
+            let mut set = HashSet.with_cap (Vec.len rest)
             let mut problem = Maybe.None
-            while Maybe.is_none (ref problem) && Vec.len (ref rest) > 0 do
+            while Maybe.is_none problem && Vec.len rest > 0 do
                 match Vec.pop rest with
                 | (remaining, Maybe.Some element) ->
                     rest = remaining
-                    let before = HashSet.len (ref set)
+                    let before = HashSet.len set
                     let index = element.index
                     set = HashSet.insert element.key set
-                    if HashSet.len (ref set) == before then problem = Maybe.Some (failure (DuplicateKey (value_text_at input starts[index])) (-1))
+                    if HashSet.len set == before then problem = Maybe.Some (failure (DuplicateKey (value_text_at input starts[index])) (-1))
                 | (remaining, Maybe.None) -> rest = remaining
             match problem with
             | Maybe.Some error -> Result.Error error
@@ -2806,8 +2806,8 @@ instance (Decode<'k>, Hash<'k>, Eq<'k>) => Decode<HashSet<'k>> {
 private def element_name :: ref Value -> own i64 -> string = \value index ->
     match value with
     | Items items ->
-        let text = to_utf8 (ref items[index])
-        String.from_utf8 (ref text)
+        let text = to_utf8 items[index]
+        String.from_utf8 text
     | _ -> ""
 
 /// An independent copy of `value`.
@@ -2815,17 +2815,17 @@ private def rec copy_value :: ref Value -> Value = \value ->
     match value with
     | Null -> Null
     | Bool flag -> Bool flag
-    | Number numeral -> Number (Numeral { text: Utf8String.clone (ref numeral.text) })
+    | Number numeral -> Number (Numeral { text: Utf8String.clone numeral.text })
     | Text text -> Text (strdup text)
     | Items items ->
         let mut copies = Vec.with_cap items.length
-        for index in 0 ..= (items.length - 1) do copies = Vec.push_owned (copy_value (ref items[index])) copies
+        for index in 0 ..= (items.length - 1) do copies = Vec.push_owned (copy_value items[index]) copies
         Items (Vec.to_array copies)
     | Object members ->
         let mut copies = Vec.with_cap members.length
         for index in 0 ..= (members.length - 1) do
             match members[index] with
-            | (key, item) -> copies = Vec.push_owned (strdup (ref key), copy_value (ref item)) copies
+            | (key, item) -> copies = Vec.push_owned (strdup key, copy_value item) copies
         Object (Vec.to_array copies)
 
 instance Encode<Value> {
@@ -2867,7 +2867,7 @@ def rec decode :: Decode<'a> => ref Value -> Result<'a, Error> = \json -> Decode
 /// ```
 def rec serialize :: Encode<'a> => ref 'a -> Result<utf8string, Error> = \value ->
     match Encode.encode value with
-    | Result.Ok json -> Result.Ok (to_utf8 (ref json))
+    | Result.Ok json -> Result.Ok (to_utf8 json)
     | Result.Error error -> Result.Error error
 
 /// `value` encoded and written as indented JSON text, as `to_utf8_pretty` writes it.
@@ -2877,7 +2877,7 @@ def rec serialize :: Encode<'a> => ref 'a -> Result<utf8string, Error> = \value 
 /// ```
 def rec encode_pretty :: Encode<'a> => own i64 -> ref 'a -> Result<utf8string, Error> = \indent value ->
     match Encode.encode value with
-    | Result.Ok json -> Result.Ok (to_utf8_pretty indent (ref json))
+    | Result.Ok json -> Result.Ok (to_utf8_pretty indent json)
     | Result.Error error -> Result.Error error
 
 /// The value that the JSON text `text` describes: `parse`, then `Decode`.
@@ -2891,7 +2891,7 @@ def rec encode_pretty :: Encode<'a> => own i64 -> ref 'a -> Result<utf8string, E
 /// ```
 def rec deserialize :: Decode<'a> => ref utf8string -> Result<'a, Error> = \text ->
     match parse text with
-    | Result.Ok json -> Decode.decode (ref json)
+    | Result.Ok json -> Decode.decode json
     | Result.Error error -> Result.Error error
 
 /// Encodes `value` directly into `output` as compact UTF-8 JSON bytes without building an
@@ -2901,7 +2901,7 @@ def rec deserialize :: Decode<'a> => ref utf8string -> Result<'a, Error> = \text
 /// ```tsuzuri run={"x":1,"y":true}
 /// record Item { x: i64, y: bool } deriving (Encode)
 /// let mut buf: Vec<ubyte> = Vec.with_cap 32
-/// ignore (Json.encode_into (Item { x: 1, y: true }) (ref mut buf))
+/// ignore (Json.encode_into (Item { x: 1, y: true }) buf)
 /// Utf8String.from_bytes (Vec.to_array buf) |> Maybe.get
 /// ```
 def rec encode_into :: Encode<'a> => ref 'a -> ref mut Vec<ubyte> -> Result<unit, Error> = \value output ->
@@ -2920,7 +2920,7 @@ def rec encode_into :: Encode<'a> => ref 'a -> ref mut Vec<ubyte> -> Result<unit
 /// ```
 def rec encode_utf8 :: Encode<'a> => ref 'a -> Result<utf8string, Error> = \value ->
     let mut output: Vec<ubyte> = Vec.with_cap 64
-    match Encode.encode_into value (ref mut output) with
+    match Encode.encode_into value output with
     | Result.Ok _ ->
         match Utf8String.from_bytes (Vec.to_array output) with
         | Maybe.Some text -> Result.Ok text
@@ -2942,15 +2942,15 @@ def rec decode_bytes :: Decode<'a> => ref [ubyte] -> Result<'a, Error> = \input 
     | Result.Error error -> Result.Error error
     | Result.Ok start ->
         let mut reader = start
-        match Decode.decode_from input (ref mut reader) with
+        match Decode.decode_from input reader with
         | Result.Ok value ->
-            match next_token input (ref mut reader) with
+            match next_token input reader with
             | Result.Ok EndOfInput -> Result.Ok value
             | Result.Error error -> Result.Error error
             | Result.Ok _ -> Result.Error (failure Syntax reader.position)
         | Result.Error error ->
             if error.offset < 0 && reader.state == 7 then
-                match next_token input (ref mut reader) with
+                match next_token input reader with
                 | Result.Error parse_err -> Result.Error parse_err
                 | Result.Ok _ -> Result.Error error
             else
@@ -2973,7 +2973,7 @@ def rec decode_utf8 :: Decode<'a> => ref utf8string -> Result<'a, Error> = \text
 
 /// Appends `{}` to `output` for a derived empty record.
 def empty_object_into :: ref mut Vec<ubyte> -> Result<unit, Error> = \output ->
-    push_utf8_into (ref u8"{}") output
+    push_utf8_into u8"{}" output
     Result.Ok ()
 
 /// Appends raw pre-escaped UTF-8 JSON bytes to `output` (used for derived union unit tags).
@@ -2994,7 +2994,7 @@ def close_object_into :: own Result<unit, Error> -> ref mut Vec<ubyte> -> Result
     match previous with
     | Result.Error error -> Result.Error error
     | Result.Ok _ ->
-        Vec.push_mut 125uy output
+        Vec.push_mut 125 output
         Result.Ok ()
 
 /// Appends pre-escaped union case prefix `{"Case":`, streams `payload`, and closes `}`.
@@ -3002,7 +3002,7 @@ def rec write_case_into :: Encode<'a> => ref utf8string -> ref 'a -> ref mut Vec
     Vec.extend_slice (Utf8String.as_bytes prefix) output
     match Encode.encode_into payload output with
     | Result.Ok _ ->
-        Vec.push_mut 125uy output
+        Vec.push_mut 125 output
         Result.Ok ()
     | Result.Error error -> Result.Error error
 
@@ -3029,7 +3029,7 @@ def begin_decode_object :: own i64 -> ref [ubyte] -> ref mut SliceReader -> Deco
     let mut seen_more: Vec<bool> = Vec.empty()
     if field_count > 128 then
         seen_more = Vec.with_cap (field_count - 128)
-        for _i in 128 ..< field_count do Vec.push_mut false (ref mut seen_more)
+        for _i in 128 ..< field_count do Vec.push_mut false seen_more
     let (active, fatal) = match next_token input reader with
         | Result.Ok ObjectStart -> (true, Maybe.None)
         | Result.Ok _ -> (false, Maybe.Some (expected "object"))
@@ -3037,8 +3037,8 @@ def begin_decode_object :: own i64 -> ref [ubyte] -> ref mut SliceReader -> Deco
     DecodeObjectState {
         active: active,
         key: empty_lexeme (),
-        seen0: 0ul,
-        seen1: 0ul,
+        seen0: 0,
+        seen1: 0,
         seen_more: seen_more,
         unknown_count: 0,
         u0: empty_lexeme (),
@@ -3053,10 +3053,10 @@ def begin_decode_object :: own i64 -> ref [ubyte] -> ref mut SliceReader -> Deco
 
 private def finalize_unknown_duplicates :: ref [ubyte] -> ref mut DecodeObjectState -> unit = \input state ->
     if state.unknown_count > 16 then
-        let dup_idx = first_duplicate_lexemes input state.unknown_count (ref state.u0) (ref state.u1) (ref state.u2) (ref state.u3) (ref state.unknown_more)
+        let dup_idx = first_duplicate_lexemes input state.unknown_count state.u0 state.u1 state.u2 state.u3 state.unknown_more
         if dup_idx >= 0 then
-            let dup_tok = key_at_of dup_idx (ref state.u0) (ref state.u1) (ref state.u2) (ref state.u3) (ref state.unknown_more)
-            let dup_err = dup_error_of input (ref dup_tok)
+            let dup_tok = key_at_of dup_idx state.u0 state.u1 state.u2 state.u3 state.unknown_more
+            let dup_err = dup_error_of input dup_tok
             let replace = match ref state.fatal with
                 | Maybe.Some existing -> dup_err.offset < existing.offset
                 | Maybe.None -> true
@@ -3064,7 +3064,7 @@ private def finalize_unknown_duplicates :: ref [ubyte] -> ref mut DecodeObjectSt
 
 /// Advances to the next object key in `state`; returns `false` on `}` or error.
 def next_object_key :: ref [ubyte] -> ref mut SliceReader -> ref mut DecodeObjectState -> bool = \input reader state ->
-    if !(state.active) || Maybe.is_some (ref state.fatal) then
+    if !(state.active) || Maybe.is_some state.fatal then
         finalize_unknown_duplicates input state
         false
     else
@@ -3117,7 +3117,7 @@ private def find_in_packed_table :: ref utf8string -> ref [ubyte] -> ref Lexeme 
     let mut found = -1
     while found < 0 && pos < tlen do
         let mut klen = 0
-        while pos < tlen && bytes[pos] != 58uy do
+        while pos < tlen && bytes[pos] != 58 do
             klen = klen * 10 + ((bytes[pos] as i64) - 48)
             pos = pos + 1
         pos = pos + 1
@@ -3135,37 +3135,37 @@ private def find_in_utf16_keys :: ref [string] -> ref [ubyte] -> ref Lexeme -> i
     let mut found = -1
     let mut index = 0
     while found < 0 && index < keys.length do
-        if lexeme_matches_utf16 (ref keys[index]) input token then found = index
+        if lexeme_matches_utf16 keys[index] input token then found = index
         index = index + 1
     found
 
 /// Whether the current key of `state` equals UTF-8 `expected` (zero allocations).
-def key_equals :: ref utf8string -> ref [ubyte] -> ref DecodeObjectState -> bool = \expected input state -> lexeme_matches_utf8 (Utf8String.as_bytes expected) input (ref state.key)
+def key_equals :: ref utf8string -> ref [ubyte] -> ref DecodeObjectState -> bool = \expected input state -> lexeme_matches_utf8 (Utf8String.as_bytes expected) input state.key
 
 /// Whether the current key of `state` equals UTF-16 `expected` (zero allocations; for lone-surrogate `@json` names).
-def key_equals_utf16 :: ref string -> ref [ubyte] -> ref DecodeObjectState -> bool = \expected input state -> lexeme_matches_utf16 expected input (ref state.key)
+def key_equals_utf16 :: ref string -> ref [ubyte] -> ref DecodeObjectState -> bool = \expected input state -> lexeme_matches_utf16 expected input state.key
 
 /// Matches the current key of `state` against a packed `<len>:<bytes>...` UTF-8 key table.
-def find_key_in_table :: ref utf8string -> ref [ubyte] -> ref DecodeObjectState -> i64 = \table input state -> find_in_packed_table table input (ref state.key)
+def find_key_in_table :: ref utf8string -> ref [ubyte] -> ref DecodeObjectState -> i64 = \table input state -> find_in_packed_table table input state.key
 
 /// Matches the current key of `state` against an array of UTF-16 keys.
-def find_key_utf16 :: ref [string] -> ref [ubyte] -> ref DecodeObjectState -> i64 = \keys input state -> find_in_utf16_keys keys input (ref state.key)
+def find_key_utf16 :: ref [string] -> ref [ubyte] -> ref DecodeObjectState -> i64 = \keys input state -> find_in_utf16_keys keys input state.key
 
 private def is_field_seen :: own i64 -> ref DecodeObjectState -> bool = \index state ->
-    if index < 64 then ((state.seen0 >>> (index as i64u)) &&& 1ul) == 1ul
-    elif index < 128 then ((state.seen1 >>> ((index - 64) as i64u)) &&& 1ul) == 1ul
-    else deref (Vec.at (index - 128) (ref state.seen_more))
+    if index < 64 then ((state.seen0 >>> (index as i64u)) &&& 1) == 1
+    elif index < 128 then ((state.seen1 >>> ((index - 64) as i64u)) &&& 1) == 1
+    else deref (Vec.at (index - 128) state.seen_more)
 
 private def mark_field_seen :: own i64 -> ref mut DecodeObjectState -> unit = \index state ->
-    if index < 64 then state.seen0 = state.seen0 ||| (1ul <<< (index as i64u))
-    elif index < 128 then state.seen1 = state.seen1 ||| (1ul <<< ((index - 64) as i64u))
-    else deref (Vec.at_mut (index - 128) (ref mut state.seen_more)) = true
+    if index < 64 then state.seen0 = state.seen0 ||| (1 <<< (index as i64u))
+    elif index < 128 then state.seen1 = state.seen1 ||| (1 <<< ((index - 64) as i64u))
+    else deref (Vec.at_mut (index - 128) state.seen_more) = true
 
 /// Decodes field `index` into `slot`, rejecting duplicate keys via `state`'s bitmask and recording
 /// the earliest declaration-order schema error while continuing to check syntax and duplicate keys.
 def rec decode_slot :: Decode<'a> => own i64 -> ref [ubyte] -> ref mut SliceReader -> ref mut Maybe<'a> -> ref mut DecodeObjectState -> unit = \index input reader slot state ->
     if is_field_seen index state then
-        state.fatal = Maybe.Some (dup_error_of input (ref state.key))
+        state.fatal = Maybe.Some (dup_error_of input state.key)
     else
         mark_field_seen index state
         match colon input reader with
@@ -3186,7 +3186,7 @@ def rec decode_slot :: Decode<'a> => own i64 -> ref [ubyte] -> ref mut SliceRead
 /// Decodes a packed integer field `index` into `slot`, rejecting values outside `[-negative, positive]` with `NumberRange`.
 def decode_slot_in :: own i64 -> own i64u -> own i64u -> ref [ubyte] -> ref mut SliceReader -> ref mut Maybe<i64> -> ref mut DecodeObjectState -> unit = \index negative positive input reader slot state ->
     if is_field_seen index state then
-        state.fatal = Maybe.Some (dup_error_of input (ref state.key))
+        state.fatal = Maybe.Some (dup_error_of input state.key)
     else
         mark_field_seen index state
         match colon input reader with
@@ -3212,7 +3212,7 @@ def decode_slot_in :: own i64 -> own i64u -> own i64u -> ref [ubyte] -> ref mut 
 /// Decodes a wide (`>= 64`-bit) packed integer field `index` into `slot`, rejecting values outside `[-negative, positive]` with `NumberRange`.
 def decode_slot_in_wide :: own i64 -> own i128u -> own i128u -> ref [ubyte] -> ref mut SliceReader -> ref mut Maybe<i128> -> ref mut DecodeObjectState -> unit = \index negative positive input reader slot state ->
     if is_field_seen index state then
-        state.fatal = Maybe.Some (dup_error_of input (ref state.key))
+        state.fatal = Maybe.Some (dup_error_of input state.key)
     else
         mark_field_seen index state
         match colon input reader with
@@ -3243,16 +3243,16 @@ def skip_unknown_field :: ref [ubyte] -> ref mut SliceReader -> ref mut DecodeOb
     if count < 16 then
         let mut idx = 0
         while !dup && idx < count do
-            let prev = key_at_of idx (ref state.u0) (ref state.u1) (ref state.u2) (ref state.u3) (ref state.unknown_more)
-            if lexemes_equal input (ref prev) (ref key) then dup = true
+            let prev = key_at_of idx state.u0 state.u1 state.u2 state.u3 state.unknown_more
+            if lexemes_equal input prev key then dup = true
             idx = idx + 1
-    if dup then state.fatal = Maybe.Some (dup_error_of input (ref key))
+    if dup then state.fatal = Maybe.Some (dup_error_of input key)
     else
         if count == 0 then state.u0 = key
         elif count == 1 then state.u1 = key
         elif count == 2 then state.u2 = key
         elif count == 3 then state.u3 = key
-        else Vec.push_mut key (ref mut state.unknown_more)
+        else Vec.push_mut key state.unknown_more
         state.unknown_count = count + 1
         match colon input reader with
         | Result.Error error -> state.fatal = Maybe.Some error
@@ -3263,14 +3263,14 @@ def skip_unknown_field :: ref [ubyte] -> ref mut SliceReader -> ref mut DecodeOb
 
 private def rec decode_null_with :: Decode<'a> => ref utf8string -> Result<'a, Error> = \text ->
     let bytes = Utf8String.as_bytes text
-    let mut r = SliceReader { position: 0, depth: 0, objects: 0ul, deeper: 0ul, state: 0 }
-    Decode.decode_from bytes (ref mut r)
+    let mut r = SliceReader { position: 0, depth: 0, objects: 0, deeper: 0, state: 0 }
+    Decode.decode_from bytes r
 
 /// Fills an absent field `index` by decoding `null` (0 allocations for `Maybe<T>`), or records
 /// `MissingField name` when `index` precedes any earlier field error.
 def rec finish_slot :: Decode<'a> => own i64 -> ref utf8string -> ref mut Maybe<'a> -> ref mut DecodeObjectState -> unit = \index name slot state ->
-    if Maybe.is_none slot && Maybe.is_none (ref state.fatal) && index < state.err_field then
-        match decode_null_with (ref u8"null") with
+    if Maybe.is_none slot && Maybe.is_none state.fatal && index < state.err_field then
+        match decode_null_with u8"null" with
         | Result.Ok value -> deref slot = Maybe.Some value
         | Result.Error _ ->
             state.err_field = index
@@ -3278,15 +3278,15 @@ def rec finish_slot :: Decode<'a> => own i64 -> ref utf8string -> ref mut Maybe<
 
 /// UTF-16 counterpart of `finish_slot` for `@json` names containing lone surrogates.
 def rec finish_slot_utf16 :: Decode<'a> => own i64 -> ref string -> ref mut Maybe<'a> -> ref mut DecodeObjectState -> unit = \index name slot state ->
-    if Maybe.is_none slot && Maybe.is_none (ref state.fatal) && index < state.err_field then
-        match decode_null_with (ref u8"null") with
+    if Maybe.is_none slot && Maybe.is_none state.fatal && index < state.err_field then
+        match decode_null_with u8"null" with
         | Result.Ok value -> deref slot = Maybe.Some value
         | Result.Error _ ->
             state.err_field = index
             state.err = Maybe.Some (failure (MissingField (strdup name)) (-1))
 
 /// Whether streaming record decoding recorded a fatal parse error or field error.
-def object_failed :: ref DecodeObjectState -> bool = \state -> Maybe.is_some (ref state.fatal) || Maybe.is_some (ref state.err)
+def object_failed :: ref DecodeObjectState -> bool = \state -> Maybe.is_some state.fatal || Maybe.is_some state.err
 
 /// Consumes `state` and returns its winning error (`fatal` parse error takes precedence over field errors).
 def object_error :: own DecodeObjectState -> Error = \state ->
@@ -3318,21 +3318,21 @@ def union_failed :: ref DecodeUnionState -> bool = \state -> state.kind == 0
 def union_error :: own DecodeUnionState -> Error = \state -> Maybe.get state.problem
 
 /// Whether the union case key of `state` equals UTF-8 `expected`.
-def union_key_equals :: ref utf8string -> ref [ubyte] -> ref DecodeUnionState -> bool = \expected input state -> lexeme_matches_utf8 (Utf8String.as_bytes expected) input (ref state.key)
+def union_key_equals :: ref utf8string -> ref [ubyte] -> ref DecodeUnionState -> bool = \expected input state -> lexeme_matches_utf8 (Utf8String.as_bytes expected) input state.key
 
 /// Whether the union case key of `state` equals UTF-16 `expected`.
-def union_key_equals_utf16 :: ref string -> ref [ubyte] -> ref DecodeUnionState -> bool = \expected input state -> lexeme_matches_utf16 expected input (ref state.key)
+def union_key_equals_utf16 :: ref string -> ref [ubyte] -> ref DecodeUnionState -> bool = \expected input state -> lexeme_matches_utf16 expected input state.key
 
 /// Matches the union case key of `state` against a packed `<len>:<bytes>...` UTF-8 table.
-def find_union_key_in_table :: ref utf8string -> ref [ubyte] -> ref DecodeUnionState -> i64 = \table input state -> find_in_packed_table table input (ref state.key)
+def find_union_key_in_table :: ref utf8string -> ref [ubyte] -> ref DecodeUnionState -> i64 = \table input state -> find_in_packed_table table input state.key
 
 /// Matches the union case key of `state` against an array of UTF-16 case names.
-def find_union_key_utf16 :: ref [string] -> ref [ubyte] -> ref DecodeUnionState -> i64 = \keys input state -> find_in_utf16_keys keys input (ref state.key)
+def find_union_key_utf16 :: ref [string] -> ref [ubyte] -> ref DecodeUnionState -> i64 = \keys input state -> find_in_utf16_keys keys input state.key
 
 /// Finishes skipping the remaining members of a multi-member union object after `first_key` and
 /// `second_key` (checking syntax and duplicate keys), returning the parse error or `expected "object with one member"`.
 private def finish_extra_union_members :: ref [ubyte] -> ref mut SliceReader -> own Lexeme -> own Lexeme -> Error = \input reader first_key second_key ->
-    if lexemes_equal input (ref first_key) (ref second_key) then dup_error_of input (ref second_key)
+    if lexemes_equal input first_key second_key then dup_error_of input second_key
     else
         let mut count = 2
         let mut u0 = first_key
@@ -3346,7 +3346,7 @@ private def finish_extra_union_members :: ref [ubyte] -> ref mut SliceReader -> 
                 match skip_value_checked input reader with
                 | Result.Ok _ -> Maybe.None
                 | Result.Error error -> Maybe.Some error
-        let mut open = Maybe.is_none (ref fatal)
+        let mut open = Maybe.is_none fatal
         while open do
             match step input reader with
             | Result.Error error ->
@@ -3358,16 +3358,16 @@ private def finish_extra_union_members :: ref [ubyte] -> ref mut SliceReader -> 
                     let mut dup = false
                     let mut idx = 0
                     while !dup && idx < count do
-                        let prev = key_at_of idx (ref u0) (ref u1) (ref u2) (ref u3) (ref more)
-                        if lexemes_equal input (ref prev) (ref key) then dup = true
+                        let prev = key_at_of idx u0 u1 u2 u3 more
+                        if lexemes_equal input prev key then dup = true
                         idx = idx + 1
                     if dup then
-                        fatal = Maybe.Some (dup_error_of input (ref key))
+                        fatal = Maybe.Some (dup_error_of input key)
                         open = false
                 if open then
                     if count == 2 then u2 = key
                     elif count == 3 then u3 = key
-                    else Vec.push_mut key (ref mut more)
+                    else Vec.push_mut key more
                     count = count + 1
                     match colon input reader with
                     | Result.Error error ->
@@ -3383,10 +3383,10 @@ private def finish_extra_union_members :: ref [ubyte] -> ref mut SliceReader -> 
                 fatal = Maybe.Some (failure Syntax reader.position)
                 open = false
         if count > 16 then
-            let dup_idx = first_duplicate_lexemes input count (ref u0) (ref u1) (ref u2) (ref u3) (ref more)
+            let dup_idx = first_duplicate_lexemes input count u0 u1 u2 u3 more
             if dup_idx >= 0 then
-                let dup_tok = key_at_of dup_idx (ref u0) (ref u1) (ref u2) (ref u3) (ref more)
-                let dup_err = dup_error_of input (ref dup_tok)
+                let dup_tok = key_at_of dup_idx u0 u1 u2 u3 more
+                let dup_err = dup_error_of input dup_tok
                 fatal = match fatal with
                     | Maybe.Some err -> if dup_err.offset < err.offset then Maybe.Some dup_err else Maybe.Some err
                     | Maybe.None -> Maybe.Some dup_err
@@ -3495,7 +3495,7 @@ private def member_index :: ref Value -> ref string -> i64 = \value key ->
 /// The member `key` of the object `value` decoded. A missing member decodes as `null`, and
 /// `MissingField key` replaces the error when that fails.
 def rec decode_field :: Decode<'a> => ref Value -> own string -> Result<'a, Error> = \value key ->
-    let index = member_index value (ref key)
+    let index = member_index value key
     if index >= 0 then
         match value with
         | Object members ->
@@ -3504,19 +3504,19 @@ def rec decode_field :: Decode<'a> => ref Value -> own string -> Result<'a, Erro
         | _ -> unreachable ()
     else
         let null = Null
-        match Decode.decode (ref null) with
+        match Decode.decode null with
         | Result.Ok decoded -> Result.Ok decoded
         | Result.Error _ -> Result.Error (failure (MissingField key) (-1))
 
 /// Decodes a packed integer member `key` of `value`, rejecting values outside `[-negative, positive]` with `NumberRange`.
 def decode_field_in :: own i64u -> own i64u -> ref Value -> own string -> Result<i64, Error> = \negative positive value key ->
-    let index = member_index value (ref key)
+    let index = member_index value key
     if index >= 0 then
         match value with
         | Object members ->
             match members[index] with
             | (_, Number numeral) ->
-                let bytes = Utf8String.as_bytes (ref numeral.text)
+                let bytes = Utf8String.as_bytes numeral.text
                 integer_within bytes 0 bytes.length negative positive
             | _ -> Result.Error (expected "integer")
         | _ -> unreachable ()
@@ -3524,13 +3524,13 @@ def decode_field_in :: own i64u -> own i64u -> ref Value -> own string -> Result
 
 /// Decodes a wide (`>= 64`-bit) packed integer member `key` of `value`, rejecting values outside `[-negative, positive]` with `NumberRange`.
 def decode_field_in_wide :: own i128u -> own i128u -> ref Value -> own string -> Result<i128, Error> = \negative positive value key ->
-    let index = member_index value (ref key)
+    let index = member_index value key
     if index >= 0 then
         match value with
         | Object members ->
             match members[index] with
             | (_, Number numeral) ->
-                let bytes = Utf8String.as_bytes (ref numeral.text)
+                let bytes = Utf8String.as_bytes numeral.text
                 integer_within_wide bytes 0 bytes.length negative positive
             | _ -> Result.Error (expected "integer")
         | _ -> unreachable ()
@@ -3577,7 +3577,7 @@ def rec decode_payload :: Decode<'a> => ref Value -> Result<'a, Error> = \value 
     match value with
     | Object members ->
         match members[0] with
-        | (_, item) -> Decode.decode (ref item)
+        | (_, item) -> Decode.decode item
     | _ -> unreachable ()
 
 /// The bytes of one token in the input of a pull parse, from `start` to `finish` (exclusive). For a
@@ -3607,7 +3607,7 @@ record Reader { cursor: SliceReader, keys: Vec<Lexeme>, marks: Vec<i64> }
 /// ```
 def reader :: ref utf8string -> Result<Reader, Error> = \text ->
     if text.length > 67108864 then Result.Error (failure TooLarge 0)
-    else Result.Ok (Reader { cursor: SliceReader { position: 0, depth: 0, objects: 0ul, deeper: 0ul, state: 0 }, keys: Vec.empty(), marks: Vec.empty() })
+    else Result.Ok (Reader { cursor: SliceReader { position: 0, depth: 0, objects: 0, deeper: 0, state: 0 }, keys: Vec.empty(), marks: Vec.empty() })
 
 /// A pull parse of the bytes `input`, which need not be a `utf8string`: `TooLarge` above 64 MiB, otherwise a reader
 /// before the first token. `next_token` and `skip_value` move it in place.
@@ -3616,21 +3616,21 @@ def reader :: ref utf8string -> Result<Reader, Error> = \text ->
 /// let text = u8"[true]"
 /// let input = Utf8String.as_bytes text
 /// let mut reader = Json.slice_reader input |> Result.get
-/// match Json.next_token input (ref mut reader) with
+/// match Json.next_token input reader with
 /// | Ok event -> event == Json.ArrayStart
 /// | Error _ -> false
 /// ```
 def slice_reader :: ref [ubyte] -> Result<SliceReader, Error> = \input ->
     if input.length > 67108864 then Result.Error (failure TooLarge 0)
-    else Result.Ok (SliceReader { position: 0, depth: 0, objects: 0ul, deeper: 0ul, state: 0 })
+    else Result.Ok (SliceReader { position: 0, depth: 0, objects: 0, deeper: 0, state: 0 })
 
 /// The end of the UTF-8 sequence whose lead byte (from 0x80) is at `index`, or `-1 - bad` for the first byte `bad`
 /// that no well-formed sequence (RFC 3629) allows there: the length of the input when the input ends inside it.
 private def utf8_end :: ref [ubyte] -> own i64 -> i64 = \input index ->
     let lead = input[index]
-    let count = if lead >= 0xC2uy && lead <= 0xDFuy then 1 elif lead >= 0xE0uy && lead <= 0xEFuy then 2 elif lead >= 0xF0uy && lead <= 0xF4uy then 3 else 0
-    let low = if lead == 0xE0uy then 0xA0uy elif lead == 0xF0uy then 0x90uy else 0x80uy
-    let high = if lead == 0xEDuy then 0x9Fuy elif lead == 0xF4uy then 0x8Fuy else 0xBFuy
+    let count = if lead >= 0xC2 && lead <= 0xDF then 1 elif lead >= 0xE0 && lead <= 0xEF then 2 elif lead >= 0xF0 && lead <= 0xF4 then 3 else 0
+    let low = if lead == 0xE0 then 0xA0 elif lead == 0xF0 then 0x90 else 0x80
+    let high = if lead == 0xED then 0x9F elif lead == 0xF4 then 0x8F else 0xBF
     let mut position = index + 1
     let mut bad = if count == 0 then index else -1
     while bad < 0 && position <= index + count do
@@ -3638,7 +3638,7 @@ private def utf8_end :: ref [ubyte] -> own i64 -> i64 = \input index ->
         else
             let byte = input[position]
             let first = position == index + 1
-            if byte < (if first then low else 0x80uy) || byte > (if first then high else 0xBFuy) then bad = position else position = position + 1
+            if byte < (if first then low else 0x80) || byte > (if first then high else 0xBF) then bad = position else position = position + 1
     if bad < 0 then position else -1 - bad
 
 /// The end and the escapes of the string whose opening quote is at `start`, checked as `parse`
@@ -3655,13 +3655,13 @@ private def scan_string :: ref [ubyte] -> own i64 -> Result<(Lexeme * i64), Erro
             open = false
         else
             let byte = input[index]
-            if byte == 34uy then open = false
-            elif byte == 92uy then
+            if byte == 34 then open = false
+            elif byte == 92 then
                 escaped = true
                 if index + 1 >= length then
                     problem = Maybe.Some (failure UnexpectedEnd length)
                     open = false
-                elif input[index + 1] == 117uy then
+                elif input[index + 1] == 117 then
                     let mut digit = index + 2
                     while digit < index + 6 && digit < length && hex_value input[digit] >= 0 do digit = digit + 1
                     if digit == index + 6 then index = digit
@@ -3675,10 +3675,10 @@ private def scan_string :: ref [ubyte] -> own i64 -> Result<(Lexeme * i64), Erro
                     problem = Maybe.Some (failure InvalidEscape (index + 1))
                     open = false
                 else index = index + 2
-            elif byte < 32uy then
+            elif byte < 32 then
                 problem = Maybe.Some (failure ControlCharacter index)
                 open = false
-            elif byte < 128uy then index = index + 1
+            elif byte < 128 then index = index + 1
             else
                 let finish = utf8_end input index
                 if finish >= 0 then index = finish
@@ -3698,7 +3698,7 @@ private def repeated_key :: ref utf8string -> ref Vec<Lexeme> -> own i64 -> own 
         match parse_string (Utf8String.as_bytes text) (token.start - 1) with
         | Result.Ok (key, _) -> members = Vec.push_owned (key, Null) members
         | Result.Error _ -> members = Vec.push_owned ("", Null) members
-    let duplicate = first_duplicate (ref members)
+    let duplicate = first_duplicate members
     if duplicate < 0 then Maybe.None else
         let offset = keys[first + duplicate].start - 1
         match Vec.pop (Vec.truncate (duplicate + 1) members) with
@@ -3708,10 +3708,10 @@ private def repeated_key :: ref utf8string -> ref Vec<Lexeme> -> own i64 -> own 
 /// `error`, or the earliest repeated key of an open object when that comes first (as `parse` reports it).
 private def reader_failure :: ref utf8string -> ref Reader -> own Error -> Result<(Event * Reader), Error> = \text reader error ->
     let mut best = error
-    let count = Vec.len (ref reader.marks)
+    let count = Vec.len reader.marks
     for object in 0 ..= (count - 1) do
-        let last = if object + 1 < count then reader.marks[object + 1] else Vec.len (ref reader.keys)
-        match repeated_key text (ref reader.keys) reader.marks[object] last with
+        let last = if object + 1 < count then reader.marks[object + 1] else Vec.len reader.keys
+        match repeated_key text reader.keys reader.marks[object] last with
         | Maybe.Some repeated -> if repeated.offset < best.offset then best = repeated
         | Maybe.None -> ()
     Result.Error best
@@ -3719,8 +3719,8 @@ private def reader_failure :: ref utf8string -> ref Reader -> own Error -> Resul
 /// Whether the innermost open container is an object.
 private def in_object :: ref SliceReader -> bool = \reader ->
     let level = reader.depth - 1
-    if level < 64 then ((reader.objects >>> (level as i64u)) &&& 1ul) == 1ul
-    else ((reader.deeper >>> ((level - 64) as i64u)) &&& 1ul) == 1ul
+    if level < 64 then ((reader.objects >>> (level as i64u)) &&& 1) == 1
+    else ((reader.deeper >>> ((level - 64) as i64u)) &&& 1) == 1
 
 private def after_value :: ref mut SliceReader -> own i64 -> unit = \reader position ->
     reader.position = position
@@ -3730,10 +3730,10 @@ private def open_container :: ref mut SliceReader -> own i64 -> own bool -> Resu
     let level = reader.depth
     if level >= 128 then Result.Error (failure TooDeep index) else
         if level < 64 then
-            let bit = 1ul <<< (level as i64u)
+            let bit = 1 <<< (level as i64u)
             reader.objects = if object then reader.objects ||| bit else reader.objects &&& ~~~bit
         else
-            let bit = 1ul <<< ((level - 64) as i64u)
+            let bit = 1 <<< ((level - 64) as i64u)
             reader.deeper = if object then reader.deeper ||| bit else reader.deeper &&& ~~~bit
         reader.depth = level + 1
         reader.position = index + 1
@@ -3758,29 +3758,29 @@ private def literal :: ref mut SliceReader -> own Result<i64, Error> -> own Even
 private def read_value :: ref [ubyte] -> ref mut SliceReader -> own i64 -> Result<Event, Error> = \input reader index ->
     if index >= input.length then Result.Error (failure UnexpectedEnd input.length) else
         let byte = input[index]
-        if byte == 123uy then open_container reader index true
-        elif byte == 91uy then open_container reader index false
-        elif byte == 34uy then
+        if byte == 123 then open_container reader index true
+        elif byte == 91 then open_container reader index false
+        elif byte == 34 then
             match scan_string input index with
             | Result.Ok (token, next) ->
                 after_value reader next
                 Result.Ok (TextToken token)
             | Result.Error error -> Result.Error error
-        elif byte == 45uy || is_digit byte then
+        elif byte == 45 || is_digit byte then
             match scan_number input index with
             | Result.Ok finish ->
                 after_value reader finish
                 Result.Ok (NumberToken (Lexeme { start: index, finish: finish, escaped: false }))
             | Result.Error error -> Result.Error error
-        elif byte == 116uy then literal reader (keyword input index (ref u8"true")) (BoolToken true)
-        elif byte == 102uy then literal reader (keyword input index (ref u8"false")) (BoolToken false)
-        elif byte == 110uy then literal reader (keyword input index (ref u8"null")) NullToken
+        elif byte == 116 then literal reader (keyword input index u8"true") (BoolToken true)
+        elif byte == 102 then literal reader (keyword input index u8"false") (BoolToken false)
+        elif byte == 110 then literal reader (keyword input index u8"null") NullToken
         else Result.Error (failure Syntax index)
 
 /// A key; the reader stays before its colon.
 private def read_key :: ref [ubyte] -> ref mut SliceReader -> own i64 -> Result<Event, Error> = \input reader index ->
     if index >= input.length then Result.Error (failure UnexpectedEnd input.length)
-    elif input[index] != 34uy then Result.Error (failure Syntax index)
+    elif input[index] != 34 then Result.Error (failure Syntax index)
     else
         match scan_string input index with
         | Result.Ok (token, after) ->
@@ -3793,7 +3793,7 @@ private def read_key :: ref [ubyte] -> ref mut SliceReader -> own i64 -> Result<
 private def colon :: ref [ubyte] -> ref mut SliceReader -> Result<unit, Error> = \input reader ->
     let index = skip_space input reader.position
     if index >= input.length then Result.Error (failure UnexpectedEnd input.length)
-    elif input[index] != 58uy then Result.Error (failure Syntax index)
+    elif input[index] != 58 then Result.Error (failure Syntax index)
     else
         reader.position = index + 1
         reader.state = 6
@@ -3812,15 +3812,15 @@ private def step :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error> =
     elif state == 1 then
         let object = in_object reader
         if index >= input.length then Result.Error (failure UnexpectedEnd input.length)
-        elif input[index] == 44uy then
+        elif input[index] == 44 then
             let after = skip_space input (index + 1)
             if object then read_key input reader after else read_value input reader after
-        elif (input[index] == 93uy && !object) || (input[index] == 125uy && object) then close_container reader index
+        elif (input[index] == 93 && !object) || (input[index] == 125 && object) then close_container reader index
         else Result.Error (failure Syntax index)
     elif state == 4 then
-        if index < input.length && input[index] == 125uy then close_container reader index else read_key input reader index
+        if index < input.length && input[index] == 125 then close_container reader index else read_key input reader index
     elif state == 2 then
-        if index < input.length && input[index] == 93uy then close_container reader index else read_value input reader index
+        if index < input.length && input[index] == 93 then close_container reader index else read_value input reader index
     else read_value input reader index
 
 /// The next token of `text`. The reader checks the text as `parse` does and fails with the same
@@ -3836,22 +3836,22 @@ private def step :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error> =
 def next :: ref utf8string -> own Reader -> Result<(Event * Reader), Error> = \text reader ->
     let input = Utf8String.as_bytes text
     let mut cursor = reader.cursor
-    match step input (ref mut cursor) with
-    | Result.Error error -> reader_failure text (ref reader) error
+    match step input cursor with
+    | Result.Error error -> reader_failure text reader error
     | Result.Ok event ->
         match event with
         | KeyToken token ->
             let keyed = Reader { cursor: cursor, keys: Vec.push_owned token reader.keys, marks: reader.marks }
-            match colon input (ref mut cursor) with
+            match colon input cursor with
             | Result.Ok _ -> Result.Ok (event, Reader { cursor: cursor, keys: keyed.keys, marks: keyed.marks })
-            | Result.Error error -> reader_failure text (ref keyed) error
+            | Result.Error error -> reader_failure text keyed error
         | ObjectStart ->
-            let marks = Vec.push_owned (Vec.len (ref reader.keys)) reader.marks
+            let marks = Vec.push_owned (Vec.len reader.keys) reader.marks
             Result.Ok (event, Reader { cursor: cursor, keys: reader.keys, marks: marks })
         | ObjectEnd ->
-            let first = reader.marks[Vec.len (ref reader.marks) - 1]
-            match repeated_key text (ref reader.keys) first (Vec.len (ref reader.keys)) with
-            | Maybe.Some error -> reader_failure text (ref reader) error
+            let first = reader.marks[Vec.len reader.marks - 1]
+            match repeated_key text reader.keys first (Vec.len reader.keys) with
+            | Maybe.Some error -> reader_failure text reader error
             | Maybe.None ->
                 let marks = match Vec.pop reader.marks with
                     | (rest, _) -> rest
@@ -3870,7 +3870,7 @@ def next :: ref utf8string -> own Reader -> Result<(Event * Reader), Error> = \t
 /// let mut number = u8"?"
 /// let mut going = true
 /// while going do
-///     match Json.next_token input (ref mut reader) with
+///     match Json.next_token input reader with
 ///     | Ok (Json.NumberToken token) -> number = Utf8String.from_slice (ref input[token.start ..< token.finish]) |> Maybe.get
 ///     | Ok Json.EndOfInput -> going = false
 ///     | Ok _ -> ()
@@ -3885,7 +3885,7 @@ def next_token :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error> = \
             | Result.Ok _ -> Result.Ok (KeyToken token)
             | Result.Error error -> Result.Error error
         | other -> other
-    if Result.is_err (ref result) then deref reader = saved
+    if Result.is_err result then deref reader = saved
     result
 
 /// Skips the next value of the bytes `input` (an array or an object with everything in it) and returns its first
@@ -3899,7 +3899,7 @@ def next_token :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error> = \
 /// ignore (Json.next_token input (ref mut reader))
 /// ignore (Json.next_token input (ref mut reader))
 /// ignore (Json.skip_value input (ref mut reader))
-/// match Json.next_token input (ref mut reader) with
+/// match Json.next_token input reader with
 /// | Ok (Json.KeyToken token) -> Json.token_equals u8"id" input token
 /// | _ -> false
 /// ```
@@ -3913,7 +3913,7 @@ def skip_value :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error> = \
     let target = reader.depth - 1
     let mut problem = Maybe.None
     if nested then
-        while Maybe.is_none (ref problem) && reader.depth > target do
+        while Maybe.is_none problem && reader.depth > target do
             match next_token input reader with
             | Result.Ok _ -> ()
             | Result.Error error -> problem = Maybe.Some error
@@ -3934,7 +3934,7 @@ def skip_value :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error> = \
 /// | _ -> "not a key"
 /// ```
 def token_text :: ref utf8string -> ref Lexeme -> Result<string, Error> = \text token ->
-    if token.start < 1 || token.finish < token.start || token.finish >= text.length || text[token.start - 1] != 34uy then
+    if token.start < 1 || token.finish < token.start || token.finish >= text.length || text[token.start - 1] != 34 then
         Result.Error (failure Syntax token.start)
     else
         match parse_string (Utf8String.as_bytes text) (token.start - 1) with
@@ -3995,7 +3995,7 @@ def token_matches :: ref string -> ref utf8string -> ref Lexeme -> bool = \expec
 def token_numeral :: ref utf8string -> ref Lexeme -> Result<Numeral, Error> = \text token ->
     if token.start < 0 || token.finish <= token.start || token.finish > text.length then Result.Error (failure Syntax token.start) else
         match Utf8String.slice token.start token.finish text with
-        | Maybe.Some candidate -> if is_numeral (ref candidate) then Result.Ok (Numeral { text: candidate }) else Result.Error (failure Syntax token.start)
+        | Maybe.Some candidate -> if is_numeral candidate then Result.Ok (Numeral { text: candidate }) else Result.Error (failure Syntax token.start)
         | Maybe.None -> Result.Error (failure Syntax token.start)
 
 /// The value of the four hexadecimal digits at `index`.
@@ -4004,9 +4004,9 @@ private def hex_unit :: ref [ubyte] -> own i64 -> i64 = \input index -> hex_valu
 /// The code point of the escape whose `\` is at `index` in a checked string, and the index after it: a surrogate pair
 /// is one code point, and a surrogate without its pair is -1.
 private def escape_point :: ref [ubyte] -> own i64 -> (i64 * i64) = \input index ->
-    if input[index + 1] != 117uy then (escape_unit input[index + 1], index + 2) else
+    if input[index + 1] != 117 then (escape_unit input[index + 1], index + 2) else
         let unit = hex_unit input (index + 2)
-        if unit >= 55296 && unit <= 56319 && input[index + 6] == 92uy && input[index + 7] == 117uy then
+        if unit >= 55296 && unit <= 56319 && input[index + 6] == 92 && input[index + 7] == 117 then
             let low = hex_unit input (index + 8)
             if low >= 56320 && low <= 57343 then (65536 + ((unit - 55296) <<< 10) + (low - 56320), index + 12) else (-1, index + 6)
         elif unit >= 55296 && unit <= 57343 then (-1, index + 6)
@@ -4028,7 +4028,7 @@ private def lone_surrogate :: ref [ubyte] -> own i64 -> own i64 -> i64 = \input 
     let mut index = start
     let mut found = -1
     while found < 0 && index < finish do
-        if input[index] == 92uy then
+        if input[index] == 92 then
             match escape_point input index with
             | (point, next) ->
                 if point < 0 then found = index
@@ -4042,7 +4042,7 @@ private def decoded_equals :: ref [ubyte] -> ref [ubyte] -> own i64 -> own i64 -
     let mut at = 0
     let mut same = true
     while same && index < finish do
-        if input[index] == 92uy then
+        if input[index] == 92 then
             match escape_point input index with
             | (point, next) ->
                 let count = utf8_length point
@@ -4062,7 +4062,7 @@ private def decoded_equals :: ref [ubyte] -> ref [ubyte] -> own i64 -> own i64 -
 /// Whether `bytes` hold no `"`, `\` or control byte, so that they are the text of a string without escapes.
 private def plain_text :: ref [ubyte] -> bool = \bytes ->
     let mut index = 0
-    while index < bytes.length && bytes[index] != 34uy && bytes[index] != 92uy && bytes[index] >= 32uy do index = index + 1
+    while index < bytes.length && bytes[index] != 34 && bytes[index] != 92 && bytes[index] >= 32 do index = index + 1
     index == bytes.length
 
 /// Whether the string token `token` of the bytes `input` (a `KeyToken` or `TextToken` of `next_token`) spells
@@ -4076,7 +4076,7 @@ private def plain_text :: ref [ubyte] -> bool = \bytes ->
 /// let input = Utf8String.as_bytes text
 /// let mut reader = Json.slice_reader input |> Result.get
 /// ignore (Json.next_token input (ref mut reader))
-/// match Json.next_token input (ref mut reader) with
+/// match Json.next_token input reader with
 /// | Ok (Json.KeyToken token) -> $"{Json.token_equals u8"café" input token} {Json.token_equals u8"cafe" input token}"
 /// | _ -> "not a key"
 /// ```
@@ -4084,12 +4084,12 @@ def token_equals :: ref utf8string -> ref [ubyte] -> ref Lexeme -> bool = \expec
     let bytes = Utf8String.as_bytes expected
     // Resolving escapes never makes a text longer, so a token shorter than `expected` cannot spell it. The length is
     // taken only after `finish >= start >= 1`, so the subtraction cannot overflow.
-    if token.start < 1 || token.finish < token.start || token.finish - token.start < bytes.length || token.finish >= input.length || input[token.start - 1] != 34uy then false
+    if token.start < 1 || token.finish < token.start || token.finish - token.start < bytes.length || token.finish >= input.length || input[token.start - 1] != 34 then false
     // Of the same length only the same bytes without escapes can; with no `"`, `\` or control byte and `"` after them,
     // they are a whole string literal.
-    elif token.finish - token.start == bytes.length then input[token.finish] == 34uy && ref input[token.start ..< token.finish] == bytes && plain_text bytes
+    elif token.finish - token.start == bytes.length then input[token.finish] == 34 && ref input[token.start ..< token.finish] == bytes && plain_text bytes
     // A longer token needs escapes, and up to its first escape a string is its own bytes.
-    elif bytes.length > 0 && input[token.start] != 92uy && input[token.start] != bytes[0] then false
+    elif bytes.length > 0 && input[token.start] != 92 && input[token.start] != bytes[0] then false
     else
         match scan_string input (token.start - 1) with
         | Result.Ok (checked, _) -> checked.finish == token.finish && checked.escaped && decoded_equals bytes input token.start token.finish
@@ -4106,13 +4106,13 @@ def token_equals :: ref utf8string -> ref [ubyte] -> ref Lexeme -> bool = \expec
 /// let mut reader = Json.slice_reader input |> Result.get
 /// let mut text = Vec.with_cap 16
 /// ignore (Json.next_token input (ref mut reader))
-/// match Json.next_token input (ref mut reader) with
-/// | Ok (Json.TextToken token) -> ignore (Json.unescape_into input token (ref mut text))
+/// match Json.next_token input reader with
+/// | Ok (Json.TextToken token) -> ignore (Json.unescape_into input token text)
 /// | _ -> ()
 /// Utf8String.from_bytes (Vec.to_array text) |> Maybe.get
 /// ```
 def unescape_into :: ref [ubyte] -> ref Lexeme -> ref mut Vec<ubyte> -> Result<unit, Error> = \input token output ->
-    if token.start < 1 || token.finish < token.start || token.finish >= input.length || input[token.start - 1] != 34uy then
+    if token.start < 1 || token.finish < token.start || token.finish >= input.length || input[token.start - 1] != 34 then
         Result.Error (failure Syntax token.start)
     else
         match scan_string input (token.start - 1) with
@@ -4123,7 +4123,7 @@ def unescape_into :: ref [ubyte] -> ref Lexeme -> ref mut Vec<ubyte> -> Result<u
                 if lone >= 0 then Result.Error (failure LoneSurrogate lone) else
                     let mut index = token.start
                     while index < token.finish do
-                        if input[index] == 92uy then
+                        if input[index] == 92 then
                             match escape_point input index with
                             | (point, next) ->
                                 let count = utf8_length point
@@ -4131,7 +4131,7 @@ def unescape_into :: ref [ubyte] -> ref Lexeme -> ref mut Vec<ubyte> -> Result<u
                                 index = next
                         else
                             let mut run = index + 1
-                            while run < token.finish && input[run] != 92uy do run = run + 1
+                            while run < token.finish && input[run] != 92 do run = run + 1
                             Vec.extend_slice (ref input[index ..< run]) output
                             index = run
                     Result.Ok ()
@@ -4150,15 +4150,15 @@ def writer :: own unit -> Writer = \_unit -> Writer { bytes: Vec.empty(), contai
 /// The writer ready for a value: `,` goes before a value that follows another in an array.
 private def value_slot :: own Writer -> Result<Writer, Error> = \writer ->
     let state = writer.state
-    let count = Vec.len (ref writer.containers)
+    let count = Vec.len writer.containers
     let in_array = count > 0 && !writer.containers[count - 1]
     if state == 0 || state == 2 || state == 6 then Result.Ok writer
-    elif state == 1 && in_array then Result.Ok (Writer { bytes: Vec.push_owned 44uy writer.bytes, containers: writer.containers, state: state })
-    else Result.Error (failure Syntax (Vec.len (ref writer.bytes)))
+    elif state == 1 && in_array then Result.Ok (Writer { bytes: Vec.push_owned 44 writer.bytes, containers: writer.containers, state: state })
+    else Result.Error (failure Syntax (Vec.len writer.bytes))
 
 /// The writer after a complete value.
 private def wrote :: own Vec<bool> -> own Vec<ubyte> -> Writer = \containers bytes ->
-    let state = if Vec.is_empty (ref containers) then 7 else 1
+    let state = if Vec.is_empty containers then 7 else 1
     Writer { bytes: bytes, containers: containers, state: state }
 
 /// Writes `null`.
@@ -4192,10 +4192,10 @@ def write_bool :: own bool -> own Writer -> Result<Writer, Error> = \flag writer
 /// Json.writer () |> Json.write_number number |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def write_number :: ref Numeral -> own Writer -> Result<Writer, Error> = \numeral writer ->
-    if !(is_numeral (ref numeral.text)) then Result.Error (failure Syntax (Vec.len (ref writer.bytes))) else
+    if !(is_numeral numeral.text) then Result.Error (failure Syntax (Vec.len writer.bytes)) else
         match value_slot writer with
         | Result.Ok ready ->
-            let bytes = push_bytes ready.bytes (ref numeral.text)
+            let bytes = push_bytes ready.bytes numeral.text
             Result.Ok (wrote ready.containers bytes)
         | Result.Error error -> Result.Error error
 
@@ -4220,7 +4220,7 @@ private def rec deeper_than :: own i64 -> ref Value -> bool = \room value ->
             let mut deep = false
             let mut index = 0
             while !deep && index < items.length do
-                if deeper_than (room - 1) (ref items[index]) then deep = true
+                if deeper_than (room - 1) items[index] then deep = true
                 index = index + 1
             deep
     | Object members ->
@@ -4243,7 +4243,7 @@ private def rec deeper_than :: own i64 -> ref Value -> bool = \room value ->
 /// Json.writer () |> Json.put_raw value |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def put_raw :: ref Value -> own Writer -> Result<Writer, Error> = \value writer ->
-    if deeper_than (128 - Vec.len (ref writer.containers)) value then Result.Error (failure TooDeep (Vec.len (ref writer.bytes))) else
+    if deeper_than (128 - Vec.len writer.containers) value then Result.Error (failure TooDeep (Vec.len writer.bytes)) else
         match value_slot writer with
         | Result.Ok ready ->
             let bytes = emit_value ready.bytes value
@@ -4259,31 +4259,31 @@ def put_raw :: ref Value -> own Writer -> Result<Writer, Error> = \value writer 
 /// built |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def write_key :: ref string -> own Writer -> Result<Writer, Error> = \key writer ->
-    let count = Vec.len (ref writer.containers)
+    let count = Vec.len writer.containers
     let in_object = count > 0 && writer.containers[count - 1]
     let state = writer.state
-    if !in_object || (state != 4 && state != 1) then Result.Error (failure Syntax (Vec.len (ref writer.bytes))) else
-        let separated = if state == 1 then Vec.push_owned 44uy writer.bytes else writer.bytes
-        Result.Ok (Writer { bytes: Vec.push_owned 58uy (emit_string separated key), containers: writer.containers, state: 6 })
+    if !in_object || (state != 4 && state != 1) then Result.Error (failure Syntax (Vec.len writer.bytes)) else
+        let separated = if state == 1 then Vec.push_owned 44 writer.bytes else writer.bytes
+        Result.Ok (Writer { bytes: Vec.push_owned 58 (emit_string separated key), containers: writer.containers, state: 6 })
 
 private def open_writer :: own Writer -> own bool -> Result<Writer, Error> = \writer object ->
-    if Vec.len (ref writer.containers) >= 128 then Result.Error (failure TooDeep (Vec.len (ref writer.bytes))) else
+    if Vec.len writer.containers >= 128 then Result.Error (failure TooDeep (Vec.len writer.bytes)) else
         match value_slot writer with
         | Result.Ok ready ->
-            let bytes = Vec.push_owned (if object then 123uy else 91uy) ready.bytes
+            let bytes = Vec.push_owned (if object then 123 else 91) ready.bytes
             Result.Ok (Writer { bytes: bytes, containers: Vec.push_owned object ready.containers, state: if object then 4 else 2 })
         | Result.Error error -> Result.Error error
 
 private def close_writer :: own Writer -> own bool -> Result<Writer, Error> = \writer object ->
-    let count = Vec.len (ref writer.containers)
+    let count = Vec.len writer.containers
     let state = writer.state
     let matches = count > 0 && writer.containers[count - 1] == object
     let ready = state == 1 || (object && state == 4) || (!object && state == 2)
-    if !matches || !ready then Result.Error (failure Syntax (Vec.len (ref writer.bytes))) else
+    if !matches || !ready then Result.Error (failure Syntax (Vec.len writer.bytes)) else
         let containers = match Vec.pop writer.containers with
             | (rest, _) -> rest
-        let bytes = Vec.push_owned (if object then 125uy else 93uy) writer.bytes
-        let state = if Vec.is_empty (ref containers) then 7 else 1
+        let bytes = Vec.push_owned (if object then 125 else 93) writer.bytes
+        let state = if Vec.is_empty containers then 7 else 1
         Result.Ok (Writer { bytes: bytes, containers: containers, state: state })
 
 /// Starts an array.
@@ -4332,4 +4332,4 @@ def close_object :: own Writer -> Result<Writer, Error> = \writer -> close_write
 /// $"{complete} | {message}"
 /// ```
 def finish :: own Writer -> Result<utf8string, Error> = \writer ->
-    if writer.state != 7 then Result.Error (failure UnexpectedEnd (Vec.len (ref writer.bytes))) else Result.Ok (text_of writer.bytes)
+    if writer.state != 7 then Result.Error (failure UnexpectedEnd (Vec.len writer.bytes)) else Result.Ok (text_of writer.bytes)

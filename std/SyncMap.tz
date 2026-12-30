@@ -8,7 +8,7 @@ record SyncMap<'k, 'v> { inner: RwMutex<HashMap<'k, 'v>> }
 ///
 /// ```tsuzuri run=0
 /// let map: SyncMap<i64, string> = SyncMap.create ()
-/// SyncMap.len (ref map)
+/// SyncMap.len map
 /// ```
 def create :: (Send<'k>, Send<'v>) => own unit -> SyncMap<'k, 'v> = \_unit -> SyncMap { inner: RwMutex.create (HashMap.empty()) }
 
@@ -17,22 +17,22 @@ def create :: (Send<'k>, Send<'v>) => own unit -> SyncMap<'k, 'v> = \_unit -> Sy
 /// ```tsuzuri run=20
 /// let map: SyncMap<i64, i64> = SyncMap.create ()
 /// SyncMap.store (ref map) 2 20
-/// match SyncMap.load (ref map) (ref 2) with
+/// match SyncMap.load map 2 with
 /// | Maybe.Some value -> value
 /// | Maybe.None -> 0
 /// ```
-def load :: (Hash<'k>, Eq<'k>, Copy<'v>, Send<'v>) => ref SyncMap<'k, 'v> -> ref 'k -> Maybe<'v> = \map key -> RwMutex.with_read (ref map.inner) (\table -> HashMap.get_ref key table)
+def load :: (Hash<'k>, Eq<'k>, Copy<'v>, Send<'v>) => ref SyncMap<'k, 'v> -> ref 'k -> Maybe<'v> = \map key -> RwMutex.with_read map.inner (\table -> HashMap.get_ref key table)
 
 /// The function's result for the value of the key, called under the read lock.
 ///
 /// ```tsuzuri run=5
 /// let map: SyncMap<i64, string> = SyncMap.create ()
 /// SyncMap.store (ref map) 1 "hello"
-/// match SyncMap.with_value (ref map) (ref 1) (\text -> String.len text) with
+/// match SyncMap.with_value map 1 (\text -> String.len text) with
 /// | Maybe.Some length -> length
 /// | Maybe.None -> 0
 /// ```
-def with_value :: (Hash<'k>, Eq<'k>, Send<'b>) => ref SyncMap<'k, 'v> -> ref 'k -> own (ref 'v -> 'b) -> Maybe<'b> = \map key reader -> RwMutex.with_read (ref map.inner) (\table ->
+def with_value :: (Hash<'k>, Eq<'k>, Send<'b>) => ref SyncMap<'k, 'v> -> ref 'k -> own (ref 'v -> 'b) -> Maybe<'b> = \map key reader -> RwMutex.with_read map.inner (\table ->
     match HashMap.try_at_ref key table with
     | Maybe.Some value -> Maybe.Some (reader value)
     | Maybe.None -> Maybe.None)
@@ -41,17 +41,17 @@ def with_value :: (Hash<'k>, Eq<'k>, Send<'b>) => ref SyncMap<'k, 'v> -> ref 'k 
 ///
 /// ```tsuzuri run=2
 /// let map: SyncMap<string, i64> = SyncMap.create ()
-/// SyncMap.store (ref map) "a" 1
-/// SyncMap.store (ref map) "b" 2
-/// SyncMap.store (ref map) "a" 3
-/// SyncMap.len (ref map)
+/// SyncMap.store map "a" 1
+/// SyncMap.store map "b" 2
+/// SyncMap.store map "a" 3
+/// SyncMap.len map
 /// ```
 def store :: (Hash<'k>, Eq<'k>, Send<'k>, Send<'v>) => ref SyncMap<'k, 'v> -> own 'k -> own 'v -> unit = \map key value ->
     // The callback can run more than once as far as its type says, so it borrows the pair in a
     // cell and takes it out once, instead of capturing values that a function cannot hold.
     let pending = Mutex.create (Maybe.Some (key, value))
     let slot = ref pending
-    RwMutex.with_write (ref map.inner) (\table ->
+    RwMutex.with_write map.inner (\table ->
         match take slot with
         | Maybe.Some (key, value) -> {
             let old = SyncMap.__replace (HashMap.empty()) table;
@@ -74,10 +74,10 @@ def load_or_store :: (Hash<'k>, Eq<'k>, Copy<'v>, Send<'k>, Send<'v>) => ref Syn
     let fallback = value
     let pending = Mutex.create (Maybe.Some (key, value))
     let slot = ref pending
-    RwMutex.with_write (ref map.inner) (\table ->
+    RwMutex.with_write map.inner (\table ->
         match take slot with
         | Maybe.Some (key, value) ->
-            match HashMap.get_ref (ref key) (deref table) with
+            match HashMap.get_ref key (deref table) with
             | Maybe.Some found -> (found, true)
             | Maybe.None -> {
                 let old = SyncMap.__replace (HashMap.empty()) table;
@@ -90,15 +90,15 @@ def load_or_store :: (Hash<'k>, Eq<'k>, Copy<'v>, Send<'k>, Send<'v>) => ref Syn
 ///
 /// ```tsuzuri run=true%0A0
 /// let map: SyncMap<i64, i64> = SyncMap.create ()
-/// SyncMap.store (ref map) 1 10
-/// let removed = SyncMap.delete (ref map) (ref 1)
-/// $"{removed}\n{SyncMap.len (ref map)}"
+/// SyncMap.store map 1 10
+/// let removed = SyncMap.delete map 1
+/// $"{removed}\n{SyncMap.len map}"
 /// ```
-def delete :: (Hash<'k>, Eq<'k>) => ref SyncMap<'k, 'v> -> ref 'k -> bool = \map key -> RwMutex.with_write (ref map.inner) (\table -> {
+def delete :: (Hash<'k>, Eq<'k>) => ref SyncMap<'k, 'v> -> ref 'k -> bool = \map key -> RwMutex.with_write map.inner (\table -> {
     let old = SyncMap.__replace (HashMap.empty()) table;
-    let before = HashMap.len (ref old);
+    let before = HashMap.len old;
     let left = HashMap.remove_ref key old;
-    let removed = HashMap.len (ref left) < before;
+    let removed = HashMap.len left < before;
     deref table = left;
     removed
 })
@@ -107,27 +107,27 @@ def delete :: (Hash<'k>, Eq<'k>) => ref SyncMap<'k, 'v> -> ref 'k -> bool = \map
 ///
 /// ```tsuzuri run=1
 /// let map: SyncMap<i64, i64> = SyncMap.create ()
-/// SyncMap.store (ref map) 1 10
-/// SyncMap.len (ref map)
+/// SyncMap.store map 1 10
+/// SyncMap.len map
 /// ```
-def len :: ref SyncMap<'k, 'v> -> i64 = \map -> RwMutex.with_read (ref map.inner) (\table -> HashMap.len table)
+def len :: ref SyncMap<'k, 'v> -> i64 = \map -> RwMutex.with_read map.inner (\table -> HashMap.len table)
 
 /// Calls the function for each key and value under the read lock (Go's `m.Range(f)`, in no
 /// particular order). A write to the same map from inside it traps: the tzroutine holds its lock.
 ///
 /// ```tsuzuri run=30
 /// let map: SyncMap<i64, i64> = SyncMap.create ()
-/// SyncMap.store (ref map) 1 10
-/// SyncMap.store (ref map) 2 20
-/// let total = Arc.new (Atomic.create 0i64)
-/// let mine = Arc.get (ref total)
-/// SyncMap.each (ref map) (\_key value -> {
+/// SyncMap.store map 1 10
+/// SyncMap.store map 2 20
+/// let total = Arc.new (Atomic.create 0)
+/// let mine = Arc.get total
+/// SyncMap.each map (\_key value -> {
 ///     let _old = Atomic.fetch_add mine (deref value);
 ///     ()
 /// })
 /// Atomic.load mine
 /// ```
-def each :: ref SyncMap<'k, 'v> -> own (ref 'k -> ref 'v -> unit) -> unit = \map visit -> RwMutex.with_read (ref map.inner) (\table -> HashMap.fold (\_state key value -> visit key value) () table)
+def each :: ref SyncMap<'k, 'v> -> own (ref 'k -> ref 'v -> unit) -> unit = \map visit -> RwMutex.with_read map.inner (\table -> HashMap.fold (\_state key value -> visit key value) () table)
 
 /// Takes the pair out of its cell, once: `store` and `load_or_store` lend it to their callback.
 private def take :: Send<'a> => ref Mutex<Maybe<'a>> -> Maybe<'a> = \pending -> Mutex.with_lock pending (\slot -> SyncMap.__replace Maybe.None slot)

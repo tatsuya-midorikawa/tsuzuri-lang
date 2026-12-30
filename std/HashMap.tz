@@ -12,7 +12,7 @@ record HashMap<'key, 'value> { entries: Vec<Entry<'key, 'value>>, slots: Slots, 
 /// let map: HashMap<string, i64> = HashMap.empty()
 /// HashMap.len map
 /// ```
-def empty :: HashMap<'key, 'value> = HashMap { entries: Vec.empty(), slots: Empty, key0: 0ul, key1: 0ul, keyed: false }
+def empty :: HashMap<'key, 'value> = HashMap { entries: Vec.empty(), slots: Empty, key0: 0, key1: 0, keyed: false }
 
 /// The number of entries.
 ///
@@ -21,7 +21,7 @@ def empty :: HashMap<'key, 'value> = HashMap { entries: Vec.empty(), slots: Empt
 /// ```tsuzuri run=2
 /// HashMap.empty() |> HashMap.insert "a" 1 |> HashMap.insert "b" 2 |> HashMap.insert "a" 3 |> HashMap.len
 /// ```
-def len :: ref HashMap<'key, 'value> -> i64 = \map -> Vec.len (ref map.entries)
+def len :: ref HashMap<'key, 'value> -> i64 = \map -> Vec.len map.entries
 
 /// Whether the map has no entries.
 ///
@@ -57,19 +57,19 @@ private def sip_round :: own (i64u * i64u * i64u * i64u) -> (i64u * i64u * i64u 
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=3931806377309739662
-/// HashMap.sip13 0x0706050403020100i64u 0x0f0e0d0c0b0a0908i64u 0x0706050403020100i64u
+/// HashMap.sip13 0x0706050403020100 0x0f0e0d0c0b0a0908 0x0706050403020100
 /// ```
 def sip13 :: own i64u -> own i64u -> own i64u -> i64u = \key0 key1 message ->
-    let start = (key0 ^ 0x736f6d6570736575ul, key1 ^ 0x646f72616e646f6dul, key0 ^ 0x6c7967656e657261ul, key1 ^ 0x7465646279746573ul)
+    let start = (key0 ^ 0x736f6d6570736575, key1 ^ 0x646f72616e646f6d, key0 ^ 0x6c7967656e657261, key1 ^ 0x7465646279746573)
     let first =
         match start with
         | (v0, v1, v2, v3) -> sip_round (v0, v1, v2, v3 ^ message)
     let second =
         match first with
-        | (v0, v1, v2, v3) -> sip_round (v0 ^ message, v1, v2, v3 ^ 0x0800000000000000ul)
+        | (v0, v1, v2, v3) -> sip_round (v0 ^ message, v1, v2, v3 ^ 0x0800000000000000)
     let mut state =
         match second with
-        | (v0, v1, v2, v3) -> (v0 ^ 0x0800000000000000ul, v1, v2 ^ 0xfful, v3)
+        | (v0, v1, v2, v3) -> (v0 ^ 0x0800000000000000, v1, v2 ^ 0xff, v3)
     let mut round = 0
     while round < 3 do
         state = sip_round state
@@ -78,9 +78,9 @@ def sip13 :: own i64u -> own i64u -> own i64u -> i64u = \key0 key1 message ->
     | (v0, v1, v2, v3) -> v0 ^ v1 ^ v2 ^ v3
 
 private def split_mix :: own i64u -> i64u = \seed ->
-    let state = seed + 0x9e3779b97f4a7c15ul
-    let first = (state ^ (state >>> 30)) * 0xbf58476d1ce4e5b9ul
-    let second = (first ^ (first >>> 27)) * 0x94d049bb133111ebul
+    let state = seed + 0x9e3779b97f4a7c15
+    let first = (state ^ (state >>> 30)) * 0xbf58476d1ce4e5b9
+    let second = (first ^ (first >>> 27)) * 0x94d049bb133111eb
     second ^ (second >>> 31)
 
 private def hash_of_parts :: (Hash<'key>, Eq<'key>) => own bool -> own i64u -> own i64u -> ref 'key -> i64 = \keyed key0 key1 key ->
@@ -96,25 +96,25 @@ private def table_size :: own i64 -> i64 = \count ->
     size
 
 private def empty_slots :: own i64 -> Slots = \size ->
-    if size <= 128 then B1 (Vec.of_array (new [i8](size, \_index -> -1y)))
-    elif size <= 32768 then B2 (Vec.of_array (new [i16](size, \_index -> -1s)))
-    elif size <= 2147483648 then B4 (Vec.of_array (new [i32](size, \_index -> -1i)))
-    else B8 (Vec.of_array (new [i64](size, \_index -> -1il)))
+    if size <= 128 then B1 (Vec.of_array (new [i8](size, \_index -> -1)))
+    elif size <= 32768 then B2 (Vec.of_array (new [i16](size, \_index -> -1)))
+    elif size <= 2147483648 then B4 (Vec.of_array (new [i32](size, \_index -> -1)))
+    else B8 (Vec.of_array (new [i64](size, \_index -> -1)))
 
 private def slots_len :: ref Slots -> i64 = \slots ->
     match slots with
     | Empty -> 0
-    | B1 table -> Vec.len (ref table)
-    | B2 table -> Vec.len (ref table)
-    | B4 table -> Vec.len (ref table)
-    | B8 table -> Vec.len (ref table)
+    | B1 table -> Vec.len table
+    | B2 table -> Vec.len table
+    | B4 table -> Vec.len table
+    | B8 table -> Vec.len table
 
 private def probe_i8 :: (Hash<'key>, Eq<'key>) => ref Vec<Entry<'key, 'value>> -> ref [i8] -> ref 'key -> own i64 -> (i64 * i64) = \entries table key hash ->
     let mask = table.length - 1
     assert (mask >= 0 && mask < table.length)
     let mut position = hash & mask
     let mut index = table[position] as i64
-    while index >= 0 && !(entries[index].hash == hash && Eq.eq (ref entries[index].key) key) do
+    while index >= 0 && !(entries[index].hash == hash && Eq.eq entries[index].key key) do
         position = (position + 1) & mask
         index = table[position] as i64
     (position, index)
@@ -124,7 +124,7 @@ private def probe_i16 :: (Hash<'key>, Eq<'key>) => ref Vec<Entry<'key, 'value>> 
     assert (mask >= 0 && mask < table.length)
     let mut position = hash & mask
     let mut index = table[position] as i64
-    while index >= 0 && !(entries[index].hash == hash && Eq.eq (ref entries[index].key) key) do
+    while index >= 0 && !(entries[index].hash == hash && Eq.eq entries[index].key key) do
         position = (position + 1) & mask
         index = table[position] as i64
     (position, index)
@@ -134,7 +134,7 @@ private def probe_i32 :: (Hash<'key>, Eq<'key>) => ref Vec<Entry<'key, 'value>> 
     assert (mask >= 0 && mask < table.length)
     let mut position = hash & mask
     let mut index = table[position] as i64
-    while index >= 0 && !(entries[index].hash == hash && Eq.eq (ref entries[index].key) key) do
+    while index >= 0 && !(entries[index].hash == hash && Eq.eq entries[index].key key) do
         position = (position + 1) & mask
         index = table[position] as i64
     (position, index)
@@ -144,7 +144,7 @@ private def probe_i64 :: (Hash<'key>, Eq<'key>) => ref Vec<Entry<'key, 'value>> 
     assert (mask >= 0 && mask < table.length)
     let mut position = hash & mask
     let mut index = table[position]
-    while index >= 0 && !(entries[index].hash == hash && Eq.eq (ref entries[index].key) key) do
+    while index >= 0 && !(entries[index].hash == hash && Eq.eq entries[index].key key) do
         position = (position + 1) & mask
         index = table[position]
     (position, index)
@@ -152,12 +152,12 @@ private def probe_i64 :: (Hash<'key>, Eq<'key>) => ref Vec<Entry<'key, 'value>> 
 private def probe_parts :: (Hash<'key>, Eq<'key>) => ref Vec<Entry<'key, 'value>> -> ref Slots -> ref 'key -> own i64 -> (i64 * i64) = \entries slots key hash ->
     match slots with
     | Empty -> (-1, -1)
-    | B1 table -> probe_i8 entries (Vec.as_slice (ref table)) key hash
-    | B2 table -> probe_i16 entries (Vec.as_slice (ref table)) key hash
-    | B4 table -> probe_i32 entries (Vec.as_slice (ref table)) key hash
-    | B8 table -> probe_i64 entries (Vec.as_slice (ref table)) key hash
+    | B1 table -> probe_i8 entries (Vec.as_slice table) key hash
+    | B2 table -> probe_i16 entries (Vec.as_slice table) key hash
+    | B4 table -> probe_i32 entries (Vec.as_slice table) key hash
+    | B8 table -> probe_i64 entries (Vec.as_slice table) key hash
 
-private def probe :: (Hash<'key>, Eq<'key>) => ref HashMap<'key, 'value> -> ref 'key -> own i64 -> (i64 * i64) = \map key hash -> probe_parts (ref map.entries) (ref map.slots) key hash
+private def probe :: (Hash<'key>, Eq<'key>) => ref HashMap<'key, 'value> -> ref 'key -> own i64 -> (i64 * i64) = \map key hash -> probe_parts map.entries map.slots key hash
 
 private def find :: (Hash<'key>, Eq<'key>) => ref HashMap<'key, 'value> -> ref 'key -> i64 = \map key ->
     let hash = hash_of map key
@@ -165,54 +165,54 @@ private def find :: (Hash<'key>, Eq<'key>) => ref HashMap<'key, 'value> -> ref '
     | (_, index) -> index
 
 private def rebuild_i8 :: ref Vec<Entry<'key, 'value>> -> own i64 -> Vec<i8> = \entries size ->
-    let mut table = new [i8](size, \_index -> -1y)
+    let mut table = new [i8](size, \_index -> -1)
     let mask = size - 1
     assert (mask >= 0 && mask < table.length)
     let count = Vec.len entries
     let mut index = 0
     while index < count do
         let mut position = entries[index].hash & mask
-        while table[position] >= 0y do position = (position + 1) & mask
-        Array.write position (index as i8) (ref mut table)
+        while table[position] >= 0 do position = (position + 1) & mask
+        Array.write position (index as i8) table
         index = index + 1
     Vec.of_array table
 
 private def rebuild_i16 :: ref Vec<Entry<'key, 'value>> -> own i64 -> Vec<i16> = \entries size ->
-    let mut table = new [i16](size, \_index -> -1s)
+    let mut table = new [i16](size, \_index -> -1)
     let mask = size - 1
     assert (mask >= 0 && mask < table.length)
     let count = Vec.len entries
     let mut index = 0
     while index < count do
         let mut position = entries[index].hash & mask
-        while table[position] >= 0s do position = (position + 1) & mask
-        Array.write position (index as i16) (ref mut table)
+        while table[position] >= 0 do position = (position + 1) & mask
+        Array.write position (index as i16) table
         index = index + 1
     Vec.of_array table
 
 private def rebuild_i32 :: ref Vec<Entry<'key, 'value>> -> own i64 -> Vec<i32> = \entries size ->
-    let mut table = new [i32](size, \_index -> -1i)
+    let mut table = new [i32](size, \_index -> -1)
     let mask = size - 1
     assert (mask >= 0 && mask < table.length)
     let count = Vec.len entries
     let mut index = 0
     while index < count do
         let mut position = entries[index].hash & mask
-        while table[position] >= 0i do position = (position + 1) & mask
-        Array.write position (index as i32) (ref mut table)
+        while table[position] >= 0 do position = (position + 1) & mask
+        Array.write position (index as i32) table
         index = index + 1
     Vec.of_array table
 
 private def rebuild_i64 :: ref Vec<Entry<'key, 'value>> -> own i64 -> Vec<i64> = \entries size ->
-    let mut table = new [i64](size, \_index -> -1il)
+    let mut table = new [i64](size, \_index -> -1)
     let mask = size - 1
     assert (mask >= 0 && mask < table.length)
     let count = Vec.len entries
     let mut index = 0
     while index < count do
         let mut position = entries[index].hash & mask
-        while table[position] >= 0il do position = (position + 1) & mask
-        Array.write position index (ref mut table)
+        while table[position] >= 0 do position = (position + 1) & mask
+        Array.write position index table
         index = index + 1
     Vec.of_array table
 
@@ -226,28 +226,28 @@ private def insert_slot_i8 :: ref mut [i8..] -> own i64 -> own i64 -> unit = \vi
     let mask = view.length - 1
     assert (mask >= 0 && mask < view.length)
     let mut position = hash & mask
-    while view[position] >= 0y do position = (position + 1) & mask
+    while view[position] >= 0 do position = (position + 1) & mask
     Array.write position (index as i8) view
 
 private def insert_slot_i16 :: ref mut [i16..] -> own i64 -> own i64 -> unit = \view hash index ->
     let mask = view.length - 1
     assert (mask >= 0 && mask < view.length)
     let mut position = hash & mask
-    while view[position] >= 0s do position = (position + 1) & mask
+    while view[position] >= 0 do position = (position + 1) & mask
     Array.write position (index as i16) view
 
 private def insert_slot_i32 :: ref mut [i32..] -> own i64 -> own i64 -> unit = \view hash index ->
     let mask = view.length - 1
     assert (mask >= 0 && mask < view.length)
     let mut position = hash & mask
-    while view[position] >= 0i do position = (position + 1) & mask
+    while view[position] >= 0 do position = (position + 1) & mask
     Array.write position (index as i32) view
 
 private def insert_slot_i64 :: ref mut [i64..] -> own i64 -> own i64 -> unit = \view hash index ->
     let mask = view.length - 1
     assert (mask >= 0 && mask < view.length)
     let mut position = hash & mask
-    while view[position] >= 0il do position = (position + 1) & mask
+    while view[position] >= 0 do position = (position + 1) & mask
     Array.write position index view
 
 /// An empty map with room for `count` entries before its table grows.
@@ -259,7 +259,7 @@ private def insert_slot_i64 :: ref mut [i64..] -> own i64 -> own i64 -> unit = \
 /// ```
 def with_cap :: own i64 -> HashMap<'key, 'value> = \count ->
     let size = table_size count
-    if count == 0 then empty() else HashMap { entries: Vec.with_cap count, slots: empty_slots size, key0: 0ul, key1: 0ul, keyed: false }
+    if count == 0 then empty() else HashMap { entries: Vec.with_cap count, slots: empty_slots size, key0: 0, key1: 0, keyed: false }
 
 /// An empty map whose hashes are keyed by `seed`, so keys chosen to share table positions under the
 /// fixed mixing of `empty` spread out. The 128-bit key is two SplitMix64 outputs of the seed, and the
@@ -268,22 +268,22 @@ def with_cap :: own i64 -> HashMap<'key, 'value> = \count ->
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=2
-/// let map = HashMap.with_seed 2026i64u |> HashMap.insert "a" 1 |> HashMap.insert "b" 2
+/// let map = HashMap.with_seed 2026 |> HashMap.insert "a" 1 |> HashMap.insert "b" 2
 /// HashMap.get "b" map |> Maybe.or 0
 /// ```
-def with_seed :: own i64u -> HashMap<'key, 'value> = \seed -> HashMap { entries: Vec.empty(), slots: Empty, key0: split_mix seed, key1: split_mix (seed + 0x9e3779b97f4a7c15ul), keyed: true }
+def with_seed :: own i64u -> HashMap<'key, 'value> = \seed -> HashMap { entries: Vec.empty(), slots: Empty, key0: split_mix seed, key1: split_mix (seed + 0x9e3779b97f4a7c15), keyed: true }
 
 /// `with_seed` with room for `count` entries that needs no growth.
 ///
 /// @complexity O(k)
 ///
 /// ```tsuzuri run=20
-/// let map = HashMap.with_cap_seed 16 2026i64u |> HashMap.insert 1 10 |> HashMap.insert 2 20
+/// let map = HashMap.with_cap_seed 16 2026 |> HashMap.insert 1 10 |> HashMap.insert 2 20
 /// HashMap.get 2 map |> Maybe.or 0
 /// ```
 def with_cap_seed :: own i64 -> own i64u -> HashMap<'key, 'value> = \count seed ->
     let size = table_size count
-    if count == 0 then with_seed seed else HashMap { entries: Vec.with_cap count, slots: empty_slots size, key0: split_mix seed, key1: split_mix (seed + 0x9e3779b97f4a7c15ul), keyed: true }
+    if count == 0 then with_seed seed else HashMap { entries: Vec.with_cap count, slots: empty_slots size, key0: split_mix seed, key1: split_mix (seed + 0x9e3779b97f4a7c15), keyed: true }
 
 /// An empty map keyed by a seed from the operating system (`Random.next_u64`). A failure to get one is
 /// reported, never replaced by a fixed seed. Not available on the default wasm32 target, which has no
@@ -323,7 +323,7 @@ def randomized :: own unit -> IO<HashMap<'key, 'value>> = \_unit -> IO.map (\mad
 ///
 /// ```tsuzuri run=true
 /// let key = "tea"
-/// HashMap.empty() |> HashMap.insert "tea" 3 |> HashMap.has_ref (ref key)
+/// HashMap.empty() |> HashMap.insert "tea" 3 |> HashMap.has_ref key
 /// ```
 def has_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> ref HashMap<'key, 'value> -> bool = \key map -> find map key >= 0
 
@@ -336,7 +336,7 @@ def has_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> ref HashMap<'key, 'value> -
 /// let map = HashMap.empty() |> HashMap.insert 1 "one"
 /// $"{HashMap.has 1 map} {HashMap.has 2 map}"
 /// ```
-def has :: (Hash<'key>, Eq<'key>) => own 'key -> ref HashMap<'key, 'value> -> bool = \key map -> has_ref (ref key) map
+def has :: (Hash<'key>, Eq<'key>) => own 'key -> ref HashMap<'key, 'value> -> bool = \key map -> has_ref key map
 
 /// The value for `key`, which is borrowed, or `None`.
 ///
@@ -346,7 +346,7 @@ def has :: (Hash<'key>, Eq<'key>) => own 'key -> ref HashMap<'key, 'value> -> bo
 /// ```tsuzuri run=5
 /// let key = "cake"
 /// let prices = HashMap.empty() |> HashMap.insert "tea" 3 |> HashMap.insert "cake" 5
-/// HashMap.get_ref (ref key) prices |> Maybe.or 0
+/// HashMap.get_ref key prices |> Maybe.or 0
 /// ```
 def get_ref :: (Hash<'key>, Eq<'key>, Copy<'value>) => ref 'key -> ref HashMap<'key, 'value> -> Maybe<'value> = \key map ->
     let index = find map key
@@ -364,7 +364,7 @@ def get_ref :: (Hash<'key>, Eq<'key>, Copy<'value>) => ref 'key -> ref HashMap<'
 /// $"{tea} {cake}"
 /// ```
 def get :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> ref HashMap<'key, 'value> -> Maybe<'value> = \key map ->
-    let index = find map (ref key)
+    let index = find map key
     if index >= 0 then Maybe.Some map.entries[index].value else Maybe.None
 
 /// A reference to the value for `key`, which is borrowed; traps when no entry has it.
@@ -375,7 +375,7 @@ def get :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> ref HashMap<'key,
 /// ```tsuzuri run=one
 /// let key = 1
 /// let names = HashMap.empty() |> HashMap.insert 1 "one" |> HashMap.insert 2 "two"
-/// $"{HashMap.at_ref (ref key) names}"
+/// $"{HashMap.at_ref key names}"
 /// ```
 def at_ref { r s } :: (Hash<'key>, Eq<'key>) => ref { s } 'key -> ref { r } HashMap<'key, 'value> -> ref { r } 'value = \key map ->
     let index = find map key
@@ -396,7 +396,7 @@ def at_ref { r s } :: (Hash<'key>, Eq<'key>) => ref { s } 'key -> ref { r } Hash
 /// let first = match HashMap.try_at_ref (ref one) names with
 ///     | Maybe.Some name -> $"{name}"
 ///     | Maybe.None -> "none"
-/// let second = match HashMap.try_at_ref (ref two) names with
+/// let second = match HashMap.try_at_ref two names with
 ///     | Maybe.Some name -> $"{name}"
 ///     | Maybe.None -> "none"
 /// $"{first} {second}"
@@ -418,7 +418,7 @@ private def __try_at { r s } :: (Hash<'key>, Eq<'key>) => ref { s } 'key -> ref 
 /// let names = HashMap.empty() |> HashMap.insert 1 "one" |> HashMap.insert 2 "two"
 /// $"{HashMap.at 2 names}"
 /// ```
-def at :: (Hash<'key>, Eq<'key>) => own 'key -> ref HashMap<'key, 'value> -> ref 'value = \key map -> at_ref (ref key) map
+def at :: (Hash<'key>, Eq<'key>) => own 'key -> ref HashMap<'key, 'value> -> ref 'value = \key map -> at_ref key map
 
 private def set_slot_mut :: ref mut Slots -> own i64 -> own i64 -> unit = \slots position index ->
     match slots with
@@ -441,16 +441,16 @@ private def clear_slots_mut :: ref mut Slots -> unit = \slots ->
     | Empty -> ()
     | B1 table ->
         let view = Vec.as_mut_slice table
-        Array.fill 0 view.length (-1y) view
+        Array.fill 0 view.length (-1) view
     | B2 table ->
         let view = Vec.as_mut_slice table
-        Array.fill 0 view.length (-1s) view
+        Array.fill 0 view.length (-1) view
     | B4 table ->
         let view = Vec.as_mut_slice table
-        Array.fill 0 view.length (-1i) view
+        Array.fill 0 view.length (-1) view
     | B8 table ->
         let view = Vec.as_mut_slice table
-        Array.fill 0 view.length (-1il) view
+        Array.fill 0 view.length (-1) view
 
 /// Adds an entry for `key` with `value` in place, or replaces the value of an existing entry and returns the
 /// previous value (`Maybe.None` when `key` was not present).
@@ -461,33 +461,33 @@ private def clear_slots_mut :: ref mut Slots -> unit = \slots ->
 ///
 /// ```tsuzuri run=none%2010%2030
 /// let mut map: HashMap<string, i64> = HashMap.empty()
-/// let first = match HashMap.insert_mut "a" 10 (ref mut map) with | Maybe.None -> "none" | Maybe.Some v -> $"{v}"
-/// let second = HashMap.insert_mut "a" 30 (ref mut map) |> Maybe.or 0
-/// $"{first} {second} {deref (HashMap.at "a" (ref map))}"
+/// let first = match HashMap.insert_mut "a" 10 map with | Maybe.None -> "none" | Maybe.Some v -> $"{v}"
+/// let second = HashMap.insert_mut "a" 30 map |> Maybe.or 0
+/// $"{first} {second} {deref (HashMap.at "a" map)}"
 /// ```
 def insert_mut :: (Hash<'key>, Eq<'key>) => own 'key -> own 'value -> ref mut HashMap<'key, 'value> -> Maybe<'value> = \key value map ->
-    let hash = hash_of_parts map.keyed map.key0 map.key1 (ref key)
-    let count = Vec.len (ref map.entries)
-    let size = slots_len (ref map.slots)
-    let found_pair = probe_parts (ref map.entries) (ref map.slots) (ref key) hash
+    let hash = hash_of_parts map.keyed map.key0 map.key1 key
+    let count = Vec.len map.entries
+    let size = slots_len map.slots
+    let found_pair = probe_parts map.entries map.slots key hash
     let slot = match found_pair with | (pos, _) -> pos
     let found = match found_pair with | (_, idx) -> idx
     if found >= 0 then
         let last = count - 1
-        if found != last then Array.swap_in found last (Vec.as_mut_slice (ref mut map.entries))
-        match Vec.pop_mut (ref mut map.entries) with
+        if found != last then Array.swap_in found last (Vec.as_mut_slice map.entries)
+        match Vec.pop_mut map.entries with
         | Maybe.Some (Entry { hash = old_hash, key = old_key, value = old_value }) ->
-            Vec.__push_mut (Entry { hash: old_hash, key: old_key, value: value }) (ref mut map.entries)
-            if found != last then Array.swap_in found last (Vec.as_mut_slice (ref mut map.entries))
+            Vec.__push_mut (Entry { hash: old_hash, key: old_key, value: value }) map.entries
+            if found != last then Array.swap_in found last (Vec.as_mut_slice map.entries)
             Maybe.Some old_value
         | Maybe.None -> unreachable ()
     else
         if 2 * (count + 1) > size then
-            map.slots = rebuild (ref map.entries) (if size == 0 then 8 else size * 2)
-            insert_slot_mut (ref mut map.slots) hash count
+            map.slots = rebuild map.entries (if size == 0 then 8 else size * 2)
+            insert_slot_mut map.slots hash count
         else
-            set_slot_mut (ref mut map.slots) slot count
-        Vec.__push_mut (Entry { hash: hash, key: key, value: value }) (ref mut map.entries)
+            set_slot_mut map.slots slot count
+        Vec.__push_mut (Entry { hash: hash, key: key, value: value }) map.entries
         Maybe.None
 
 /// Adds an entry for `key` with `value`, or replaces the value of the entry that has `key`.
@@ -499,10 +499,10 @@ def insert_mut :: (Hash<'key>, Eq<'key>) => own 'key -> own 'value -> ref mut Ha
 /// $"{HashMap.len map} {deref (HashMap.at "a" map)}"
 /// ```
 def insert :: (Hash<'key>, Eq<'key>) => own 'key -> own 'value -> own HashMap<'key, 'value> -> HashMap<'key, 'value> = \key value map ->
-    let hash = hash_of (ref map) (ref key)
-    let count = len (ref map)
-    let size = slots_len (ref map.slots)
-    let found = probe (ref map) (ref key) hash
+    let hash = hash_of map key
+    let count = len map
+    let size = slots_len map.slots
+    let found = probe map key hash
     let slot_pos = match found with | (pos, _) -> pos
     let existing = match found with | (_, idx) -> idx
     match map with
@@ -514,12 +514,12 @@ def insert :: (Hash<'key>, Eq<'key>) => own 'key -> own 'value -> own HashMap<'k
                 HashMap { entries: Vec.swap existing (count - 1) (Vec.push_owned replacement remaining), slots: slots, key0: key0, key1: key1, keyed: keyed }
             | (_, Maybe.None) -> unreachable ()
         elif 2 * (count + 1) > size then
-            let mut grown = rebuild (ref entries) (if size == 0 then 8 else size * 2)
-            insert_slot_mut (ref mut grown) hash count
+            let mut grown = rebuild entries (if size == 0 then 8 else size * 2)
+            insert_slot_mut grown hash count
             HashMap { entries: Vec.push_owned (Entry { hash: hash, key: key, value: value }) entries, slots: grown, key0: key0, key1: key1, keyed: keyed }
         else
             let mut updated = slots
-            set_slot_mut (ref mut updated) slot_pos count
+            set_slot_mut updated slot_pos count
             HashMap { entries: Vec.push_owned (Entry { hash: hash, key: key, value: value }) entries, slots: updated, key0: key0, key1: key1, keyed: keyed }
 
 private def unlink_and_relink_i8 :: ref Vec<Entry<'key, 'value>> -> ref mut [i8..] -> own i64 -> own i64 -> own i64 -> unit = \entries current start index last ->
@@ -527,14 +527,14 @@ private def unlink_and_relink_i8 :: ref Vec<Entry<'key, 'value>> -> ref mut [i8.
     assert (mask >= 0 && mask < current.length)
     let mut hole = start
     let mut position = (start + 1) & mask
-    while current[position] >= 0y do
+    while current[position] >= 0 do
         let moved = current[position]
         let ideal = entries[moved as i64].hash & mask
         if ((position - ideal) & mask) >= ((position - hole) & mask) then
             Array.write hole moved current
             hole = position
         position = (position + 1) & mask
-    Array.write hole (-1y) current
+    Array.write hole (-1) current
     if index != last then
         let target = last as i8
         let mut scan = entries[last].hash & mask
@@ -546,14 +546,14 @@ private def unlink_and_relink_i16 :: ref Vec<Entry<'key, 'value>> -> ref mut [i1
     assert (mask >= 0 && mask < current.length)
     let mut hole = start
     let mut position = (start + 1) & mask
-    while current[position] >= 0s do
+    while current[position] >= 0 do
         let moved = current[position]
         let ideal = entries[moved as i64].hash & mask
         if ((position - ideal) & mask) >= ((position - hole) & mask) then
             Array.write hole moved current
             hole = position
         position = (position + 1) & mask
-    Array.write hole (-1s) current
+    Array.write hole (-1) current
     if index != last then
         let target = last as i16
         let mut scan = entries[last].hash & mask
@@ -565,14 +565,14 @@ private def unlink_and_relink_i32 :: ref Vec<Entry<'key, 'value>> -> ref mut [i3
     assert (mask >= 0 && mask < current.length)
     let mut hole = start
     let mut position = (start + 1) & mask
-    while current[position] >= 0i do
+    while current[position] >= 0 do
         let moved = current[position]
         let ideal = entries[moved as i64].hash & mask
         if ((position - ideal) & mask) >= ((position - hole) & mask) then
             Array.write hole moved current
             hole = position
         position = (position + 1) & mask
-    Array.write hole (-1i) current
+    Array.write hole (-1) current
     if index != last then
         let target = last as i32
         let mut scan = entries[last].hash & mask
@@ -584,14 +584,14 @@ private def unlink_and_relink_i64 :: ref Vec<Entry<'key, 'value>> -> ref mut [i6
     assert (mask >= 0 && mask < current.length)
     let mut hole = start
     let mut position = (start + 1) & mask
-    while current[position] >= 0il do
+    while current[position] >= 0 do
         let moved = current[position]
         let ideal = entries[moved].hash & mask
         if ((position - ideal) & mask) >= ((position - hole) & mask) then
             Array.write hole moved current
             hole = position
         position = (position + 1) & mask
-    Array.write hole (-1il) current
+    Array.write hole (-1) current
     if index != last then
         let mut scan = entries[last].hash & mask
         while current[scan] != last do scan = (scan + 1) & mask
@@ -606,10 +606,10 @@ private def unlink_and_relink_mut :: ref Vec<Entry<'key, 'value>> -> ref mut Slo
     | B8 table -> unlink_and_relink_i64 entries (Vec.as_mut_slice table) start index last
 
 private def remove_at_slot_mut :: own i64 -> own i64 -> ref mut HashMap<'key, 'value> -> Maybe<'value> = \slot index map ->
-    let last = Vec.len (ref map.entries) - 1
-    unlink_and_relink_mut (ref map.entries) (ref mut map.slots) slot index last
-    if index != last then Array.swap_in index last (Vec.as_mut_slice (ref mut map.entries))
-    match Vec.pop_mut (ref mut map.entries) with
+    let last = Vec.len map.entries - 1
+    unlink_and_relink_mut map.entries map.slots slot index last
+    if index != last then Array.swap_in index last (Vec.as_mut_slice map.entries)
+    match Vec.pop_mut map.entries with
     | Maybe.Some (Entry { hash = _, key = _, value = removed }) -> Maybe.Some removed
     | Maybe.None -> unreachable ()
 
@@ -622,14 +622,14 @@ private def remove_at_slot_mut :: own i64 -> own i64 -> ref mut HashMap<'key, 'v
 /// ```tsuzuri run=3%201
 /// let mut map = HashMap.empty() |> HashMap.insert "tea" 3 |> HashMap.insert "cake" 5
 /// let key = "tea"
-/// let removed = HashMap.remove_mut (ref key) (ref mut map) |> Maybe.or 0
-/// $"{removed} {HashMap.len (ref map)}"
+/// let removed = HashMap.remove_mut key map |> Maybe.or 0
+/// $"{removed} {HashMap.len map}"
 /// ```
 def remove_mut :: (Hash<'key>, Eq<'key>) => ref 'key -> ref mut HashMap<'key, 'value> -> Maybe<'value> = \key map ->
     let hash = hash_of_parts map.keyed map.key0 map.key1 key
-    let count = Vec.len (ref map.entries)
+    let count = Vec.len map.entries
     if count == 0 then Maybe.None else
-        let found_pair = probe_parts (ref map.entries) (ref map.slots) key hash
+        let found_pair = probe_parts map.entries map.slots key hash
         let slot = match found_pair with | (pos, _) -> pos
         let index = match found_pair with | (_, idx) -> idx
         if index < 0 then Maybe.None else remove_at_slot_mut slot index map
@@ -641,15 +641,15 @@ def remove_mut :: (Hash<'key>, Eq<'key>) => ref 'key -> ref mut HashMap<'key, 'v
 ///
 /// ```tsuzuri run=0%201
 /// let mut map = HashMap.empty() |> HashMap.insert "a" 1 |> HashMap.insert "b" 2
-/// HashMap.clear_mut (ref mut map)
-/// let before = HashMap.len (ref map)
-/// let _ = HashMap.insert_mut "c" 3 (ref mut map)
-/// $"{before} {HashMap.len (ref map)}"
+/// HashMap.clear_mut map
+/// let before = HashMap.len map
+/// let _ = HashMap.insert_mut "c" 3 map
+/// $"{before} {HashMap.len map}"
 /// ```
 def clear_mut :: ref mut HashMap<'key, 'value> -> unit = \map ->
-    if Vec.len (ref map.entries) > 0 then
-        Vec.clear_mut (ref mut map.entries)
-        clear_slots_mut (ref mut map.slots)
+    if Vec.len map.entries > 0 then
+        Vec.clear_mut map.entries
+        clear_slots_mut map.slots
 
 /// Reserves room in place for at least `additional` more entries without further table growth.
 ///
@@ -659,21 +659,21 @@ def clear_mut :: ref mut HashMap<'key, 'value> -> unit = \map ->
 ///
 /// ```tsuzuri run=2
 /// let mut map: HashMap<i64, i64> = HashMap.empty()
-/// HashMap.reserve_mut 32 (ref mut map)
-/// let _ = HashMap.insert_mut 1 10 (ref mut map)
-/// let _ = HashMap.insert_mut 2 20 (ref mut map)
-/// HashMap.len (ref map)
+/// HashMap.reserve_mut 32 map
+/// let _ = HashMap.insert_mut 1 10 map
+/// let _ = HashMap.insert_mut 2 20 map
+/// HashMap.len map
 /// ```
 def reserve_mut :: own i64 -> ref mut HashMap<'key, 'value> -> unit = \additional map ->
     assert (additional >= 0)
-    let count = Vec.len (ref map.entries)
+    let count = Vec.len map.entries
     assert (additional <= 1152921504606846976 - count)
     let needed = count + additional
     if needed > 0 then
-        Vec.grow_mut needed (ref mut map.entries)
+        Vec.grow_mut needed map.entries
         let required_slots = table_size needed
-        if slots_len (ref map.slots) < required_slots then
-            map.slots = rebuild (ref map.entries) required_slots
+        if slots_len map.slots < required_slots then
+            map.slots = rebuild map.entries required_slots
 
 /// Returns the value for `key`, or inserts `default_value` in place on a single hash and probe and returns it.
 ///
@@ -683,26 +683,26 @@ def reserve_mut :: own i64 -> ref mut HashMap<'key, 'value> -> unit = \additiona
 ///
 /// ```tsuzuri run=10%2010%201
 /// let mut map: HashMap<string, i64> = HashMap.empty()
-/// let first = HashMap.get_or_insert_mut "a" 10 (ref mut map)
-/// let second = HashMap.get_or_insert_mut "a" 99 (ref mut map)
-/// $"{first} {second} {HashMap.len (ref map)}"
+/// let first = HashMap.get_or_insert_mut "a" 10 map
+/// let second = HashMap.get_or_insert_mut "a" 99 map
+/// $"{first} {second} {HashMap.len map}"
 /// ```
 def get_or_insert_mut :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own 'value -> ref mut HashMap<'key, 'value> -> 'value = \key default_value map ->
-    let hash = hash_of_parts map.keyed map.key0 map.key1 (ref key)
-    let count = Vec.len (ref map.entries)
-    let size = slots_len (ref map.slots)
-    let found_pair = probe_parts (ref map.entries) (ref map.slots) (ref key) hash
+    let hash = hash_of_parts map.keyed map.key0 map.key1 key
+    let count = Vec.len map.entries
+    let size = slots_len map.slots
+    let found_pair = probe_parts map.entries map.slots key hash
     let slot = match found_pair with | (pos, _) -> pos
     let found = match found_pair with | (_, idx) -> idx
     if found >= 0 then
         map.entries[found].value
     else
         if 2 * (count + 1) > size then
-            map.slots = rebuild (ref map.entries) (if size == 0 then 8 else size * 2)
-            insert_slot_mut (ref mut map.slots) hash count
+            map.slots = rebuild map.entries (if size == 0 then 8 else size * 2)
+            insert_slot_mut map.slots hash count
         else
-            set_slot_mut (ref mut map.slots) slot count
-        Vec.__push_mut (Entry { hash: hash, key: key, value: default_value }) (ref mut map.entries)
+            set_slot_mut map.slots slot count
+        Vec.__push_mut (Entry { hash: hash, key: key, value: default_value }) map.entries
         default_value
 
 /// Returns the value for `key`, or evaluates `make ()` once and inserts the result in place on a single hash and
@@ -714,16 +714,16 @@ def get_or_insert_mut :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own
 ///
 /// ```tsuzuri run=10%2010%2020%202
 /// let mut map: HashMap<string, i64> = HashMap.empty()
-/// let a = HashMap.get_or_insert_with_mut "a" (\() -> 10) (ref mut map)
-/// let a2 = HashMap.get_or_insert_with_mut "a" (\() -> 99) (ref mut map)
-/// let b = HashMap.get_or_insert_with_mut "b" (\() -> 20) (ref mut map)
-/// $"{a} {a2} {b} {HashMap.len (ref map)}"
+/// let a = HashMap.get_or_insert_with_mut "a" (\() -> 10) map
+/// let a2 = HashMap.get_or_insert_with_mut "a" (\() -> 99) map
+/// let b = HashMap.get_or_insert_with_mut "b" (\() -> 20) map
+/// $"{a} {a2} {b} {HashMap.len map}"
 /// ```
 def get_or_insert_with_mut :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own (unit -> 'value) -> ref mut HashMap<'key, 'value> -> 'value = \key make map ->
-    let hash = hash_of_parts map.keyed map.key0 map.key1 (ref key)
-    let count = Vec.len (ref map.entries)
-    let size = slots_len (ref map.slots)
-    let found_pair = probe_parts (ref map.entries) (ref map.slots) (ref key) hash
+    let hash = hash_of_parts map.keyed map.key0 map.key1 key
+    let count = Vec.len map.entries
+    let size = slots_len map.slots
+    let found_pair = probe_parts map.entries map.slots key hash
     let slot = match found_pair with | (pos, _) -> pos
     let found = match found_pair with | (_, idx) -> idx
     if found >= 0 then
@@ -731,11 +731,11 @@ def get_or_insert_with_mut :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -
     else
         let value = make ()
         if 2 * (count + 1) > size then
-            map.slots = rebuild (ref map.entries) (if size == 0 then 8 else size * 2)
-            insert_slot_mut (ref mut map.slots) hash count
+            map.slots = rebuild map.entries (if size == 0 then 8 else size * 2)
+            insert_slot_mut map.slots hash count
         else
-            set_slot_mut (ref mut map.slots) slot count
-        Vec.__push_mut (Entry { hash: hash, key: key, value: value }) (ref mut map.entries)
+            set_slot_mut map.slots slot count
+        Vec.__push_mut (Entry { hash: hash, key: key, value: value }) map.entries
         value
 
 /// Returns a reference to the value for `key`, or evaluates `make ()` once and inserts the result in place on a
@@ -747,15 +747,15 @@ def get_or_insert_with_mut :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -
 ///
 /// ```tsuzuri run=3%203
 /// let mut map: HashMap<i64, string> = HashMap.empty()
-/// let first = (HashMap.get_or_insert_with_ref_mut 1 (\() -> "tea") (ref mut map)).length
-/// let second = (HashMap.get_or_insert_with_ref_mut 1 (\() -> "coffee") (ref mut map)).length
+/// let first = (HashMap.get_or_insert_with_ref_mut 1 (\() -> "tea") map).length
+/// let second = (HashMap.get_or_insert_with_ref_mut 1 (\() -> "coffee") map).length
 /// $"{first} {second}"
 /// ```
 def get_or_insert_with_ref_mut { r } :: (Hash<'key>, Eq<'key>) => own 'key -> own (unit -> 'value) -> ref mut { r } HashMap<'key, 'value> -> ref { r } 'value = \key make map ->
-    let hash = hash_of_parts map.keyed map.key0 map.key1 (ref key)
-    let count = Vec.len (ref map.entries)
-    let size = slots_len (ref map.slots)
-    let found_pair = probe_parts (ref map.entries) (ref map.slots) (ref key) hash
+    let hash = hash_of_parts map.keyed map.key0 map.key1 key
+    let count = Vec.len map.entries
+    let size = slots_len map.slots
+    let found_pair = probe_parts map.entries map.slots key hash
     let slot = match found_pair with | (pos, _) -> pos
     let found = match found_pair with | (_, idx) -> idx
     if found >= 0 then
@@ -763,11 +763,11 @@ def get_or_insert_with_ref_mut { r } :: (Hash<'key>, Eq<'key>) => own 'key -> ow
     else
         let value = make ()
         if 2 * (count + 1) > size then
-            map.slots = rebuild (ref map.entries) (if size == 0 then 8 else size * 2)
-            insert_slot_mut (ref mut map.slots) hash count
+            map.slots = rebuild map.entries (if size == 0 then 8 else size * 2)
+            insert_slot_mut map.slots hash count
         else
-            set_slot_mut (ref mut map.slots) slot count
-        Vec.__push_mut (Entry { hash: hash, key: key, value: value }) (ref mut map.entries)
+            set_slot_mut map.slots slot count
+        Vec.__push_mut (Entry { hash: hash, key: key, value: value }) map.entries
         ref map.entries[count].value
 
 /// Owned form of `get_or_insert_mut`: returns `(map, value)`.
@@ -784,7 +784,7 @@ def get_or_insert_with_ref_mut { r } :: (Hash<'key>, Eq<'key>) => own 'key -> ow
 /// ```
 def get_or_insert :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own 'value -> own HashMap<'key, 'value> -> (HashMap<'key, 'value> * 'value) = \key default_value map ->
     let mut current = map
-    let value = get_or_insert_mut key default_value (ref mut current)
+    let value = get_or_insert_mut key default_value current
     (current, value)
 
 /// Inserts `(key, value)` on a single hash and probe when `key` is absent, returning `(map, value, true)`.
@@ -797,14 +797,14 @@ def get_or_insert :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own 'va
 /// ```tsuzuri run=10%20true%2010%20false%201
 /// let (map, first, added1) = HashMap.empty() |> HashMap.try_insert "a" 10
 /// let (map, second, added2) = HashMap.try_insert "a" 99 map
-/// $"{first} {added1} {second} {added2} {HashMap.len (ref map)}"
+/// $"{first} {added1} {second} {added2} {HashMap.len map}"
 /// ```
 def try_insert :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own 'value -> own HashMap<'key, 'value> -> (HashMap<'key, 'value> * 'value * bool) = \key value map ->
     let mut current = map
-    let hash = hash_of_parts current.keyed current.key0 current.key1 (ref key)
-    let count = Vec.len (ref current.entries)
-    let size = slots_len (ref current.slots)
-    let found_pair = probe_parts (ref current.entries) (ref current.slots) (ref key) hash
+    let hash = hash_of_parts current.keyed current.key0 current.key1 key
+    let count = Vec.len current.entries
+    let size = slots_len current.slots
+    let found_pair = probe_parts current.entries current.slots key hash
     let slot = match found_pair with | (pos, _) -> pos
     let found = match found_pair with | (_, idx) -> idx
     if found >= 0 then
@@ -812,11 +812,11 @@ def try_insert :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own 'value
         (current, existing, false)
     else
         if 2 * (count + 1) > size then
-            current.slots = rebuild (ref current.entries) (if size == 0 then 8 else size * 2)
-            insert_slot_mut (ref mut current.slots) hash count
+            current.slots = rebuild current.entries (if size == 0 then 8 else size * 2)
+            insert_slot_mut current.slots hash count
         else
-            set_slot_mut (ref mut current.slots) slot count
-        Vec.__push_mut (Entry { hash: hash, key: key, value: value }) (ref mut current.entries)
+            set_slot_mut current.slots slot count
+        Vec.__push_mut (Entry { hash: hash, key: key, value: value }) current.entries
         (current, value, true)
 
 /// Owned form of `get_or_insert_with_mut`: returns `(map, value)`.
@@ -832,12 +832,12 @@ def try_insert :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own 'value
 /// ```
 def get_or_insert_with :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own (unit -> 'value) -> own HashMap<'key, 'value> -> (HashMap<'key, 'value> * 'value) = \key make map ->
     let mut current = map
-    let value = get_or_insert_with_mut key make (ref mut current)
+    let value = get_or_insert_with_mut key make current
     (current, value)
 
 private def remove_at_slot_owned :: own i64 -> own i64 -> own HashMap<'key, 'value> -> HashMap<'key, 'value> = \slot index map ->
     let mut current = map
-    ignore (remove_at_slot_mut slot index (ref mut current))
+    ignore (remove_at_slot_mut slot index current)
     current
 
 private def find_slot :: (Hash<'key>, Eq<'key>) => ref HashMap<'key, 'value> -> ref 'key -> (i64 * i64) = \map key ->
@@ -851,11 +851,11 @@ private def find_slot :: (Hash<'key>, Eq<'key>) => ref HashMap<'key, 'value> -> 
 ///
 /// ```tsuzuri run=false%201
 /// let key = "tea"
-/// let map = HashMap.empty() |> HashMap.insert "tea" 3 |> HashMap.insert "cake" 5 |> HashMap.remove_ref (ref key)
-/// $"{HashMap.has_ref (ref key) map} {HashMap.len map}"
+/// let map = HashMap.empty() |> HashMap.insert "tea" 3 |> HashMap.insert "cake" 5 |> HashMap.remove_ref key
+/// $"{HashMap.has_ref key map} {HashMap.len map}"
 /// ```
 def remove_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> own HashMap<'key, 'value> -> HashMap<'key, 'value> = \key map ->
-    let (slot, index) = find_slot (ref map) key
+    let (slot, index) = find_slot map key
     if index < 0 then map else remove_at_slot_owned slot index map
 
 /// Removes the entry that has `key`; a map without one comes back unchanged.
@@ -868,7 +868,7 @@ def remove_ref :: (Hash<'key>, Eq<'key>) => ref 'key -> own HashMap<'key, 'value
 /// map |> HashMap.remove 1 |> HashMap.remove 2 |> HashMap.to_array
 /// ```
 def remove :: (Hash<'key>, Eq<'key>) => own 'key -> own HashMap<'key, 'value> -> HashMap<'key, 'value> = \key map ->
-    let (slot, index) = find_slot (ref map) (ref key)
+    let (slot, index) = find_slot map key
     if index < 0 then map else remove_at_slot_owned slot index map
 
 private def longest_probe_i8 :: ref Vec<Entry<'key, 'value>> -> ref [i8] -> i64 = \entries table ->
@@ -939,10 +939,10 @@ private def longest_probe_i64 :: ref Vec<Entry<'key, 'value>> -> ref [i64] -> i6
 def longest_probe :: ref HashMap<'key, 'value> -> i64 = \map ->
     match map.slots with
     | Empty -> 0
-    | B1 table -> longest_probe_i8 (ref map.entries) (Vec.as_slice (ref table))
-    | B2 table -> longest_probe_i16 (ref map.entries) (Vec.as_slice (ref table))
-    | B4 table -> longest_probe_i32 (ref map.entries) (Vec.as_slice (ref table))
-    | B8 table -> longest_probe_i64 (ref map.entries) (Vec.as_slice (ref table))
+    | B1 table -> longest_probe_i8 map.entries (Vec.as_slice table)
+    | B2 table -> longest_probe_i16 map.entries (Vec.as_slice table)
+    | B4 table -> longest_probe_i32 map.entries (Vec.as_slice table)
+    | B8 table -> longest_probe_i64 map.entries (Vec.as_slice table)
 
 /// The entries as `(key, value)` pairs, in the order of the entries (see `iter`).
 ///

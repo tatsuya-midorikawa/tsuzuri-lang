@@ -110,7 +110,7 @@ def set :: own i64 -> own i64 -> own 'a -> own Matrix<'a> -> Matrix<'a> = \row c
 /// let m = Matrix.of_array 2 2 [1, 2, 3, 4]
 /// Matrix.to_array (Matrix.map (\x -> x * 10) m)
 /// ```
-def map :: Copy<'a> => own ('a -> 'b) -> ref Matrix<'a> -> Matrix<'b> = \transform matrix -> Matrix { rows: matrix.rows, cols: matrix.cols, data: Array.map_owned transform (ref matrix.data) }
+def map :: Copy<'a> => own ('a -> 'b) -> ref Matrix<'a> -> Matrix<'b> = \transform matrix -> Matrix { rows: matrix.rows, cols: matrix.cols, data: Array.map_owned transform matrix.data }
 
 /// Folds the elements left to right in row-major order.
 ///
@@ -118,7 +118,7 @@ def map :: Copy<'a> => own ('a -> 'b) -> ref Matrix<'a> -> Matrix<'b> = \transfo
 /// let m = Matrix.of_array 2 2 [1, 2, 3, 4]
 /// Matrix.fold (\text x -> text + str x) "" m
 /// ```
-def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref Matrix<'a> -> 'state = \folder initial matrix -> Array.fold_owned folder initial (ref matrix.data)
+def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref Matrix<'a> -> 'state = \folder initial matrix -> Array.fold_owned folder initial matrix.data
 
 /// Returns a new cols x rows matrix whose element (j, i) is the input element (i, j).
 ///
@@ -204,13 +204,13 @@ private def multiply_rows :: Numeric<'a> => ref ['a] -> ref ['a] -> own i64 -> o
                 let line1 = ref left[(first + r + 1) * inner + kc ..< (first + r + 1) * inner + kc + kb]
                 let line2 = ref left[(first + r + 2) * inner + kc ..< (first + r + 2) * inner + kc + kb]
                 let line3 = ref left[(first + r + 3) * inner + kc ..< (first + r + 3) * inner + kc + kb]
-                for k in 0i64 ..< kb do
+                for k in 0 ..< kb do
                     let a0 = line0[k]
                     let a1 = line1[k]
                     let a2 = line2[k]
                     let a3 = line3[k]
                     let b_row = ref right[(kc + k) * cols + jc ..< (kc + k) * cols + jc + jb]
-                    for j in 0i64 ..< jb do
+                    for j in 0 ..< jb do
                         let bj = b_row[j]
                         Array.write (o0 + j) (block4[o0 + j] + a0 * bj) block4
                         Array.write (o1 + j) (block4[o1 + j] + a1 * bj) block4
@@ -220,10 +220,10 @@ private def multiply_rows :: Numeric<'a> => ref ['a] -> ref ['a] -> own i64 -> o
             while r < rows do
                 let row = ref mut out[r * cols + jc ..< r * cols + jc + jb]
                 let line = ref left[(first + r) * inner + kc ..< (first + r) * inner + kc + kb]
-                for k in 0i64 ..< kb do
+                for k in 0 ..< kb do
                     let a = line[k]
                     let b_row = ref right[(kc + k) * cols + jc ..< (kc + k) * cols + jc + jb]
-                    for j in 0i64 ..< jb do
+                    for j in 0 ..< jb do
                         Array.write j (row[j] + a * b_row[j]) row
                 r = r + 1
             kc = kc + kb
@@ -250,13 +250,13 @@ private def fma_rows :: Float<'a> => ref ['a] -> ref ['a] -> own i64 -> own i64 
                 let line1 = ref left[(first + r + 1) * inner + kc ..< (first + r + 1) * inner + kc + kb]
                 let line2 = ref left[(first + r + 2) * inner + kc ..< (first + r + 2) * inner + kc + kb]
                 let line3 = ref left[(first + r + 3) * inner + kc ..< (first + r + 3) * inner + kc + kb]
-                for k in 0i64 ..< kb do
+                for k in 0 ..< kb do
                     let a0 = line0[k]
                     let a1 = line1[k]
                     let a2 = line2[k]
                     let a3 = line3[k]
                     let b_row = ref right[(kc + k) * cols + jc ..< (kc + k) * cols + jc + jb]
-                    for j in 0i64 ..< jb do
+                    for j in 0 ..< jb do
                         let bj = b_row[j]
                         Array.write (o0 + j) (Math.fma a0 bj block4[o0 + j]) block4
                         Array.write (o1 + j) (Math.fma a1 bj block4[o1 + j]) block4
@@ -266,10 +266,10 @@ private def fma_rows :: Float<'a> => ref ['a] -> ref ['a] -> own i64 -> own i64 
             while r < rows do
                 let row = ref mut out[r * cols + jc ..< r * cols + jc + jb]
                 let line = ref left[(first + r) * inner + kc ..< (first + r) * inner + kc + kb]
-                for k in 0i64 ..< kb do
+                for k in 0 ..< kb do
                     let a = line[k]
                     let b_row = ref right[(kc + k) * cols + jc ..< (kc + k) * cols + jc + jb]
-                    for j in 0i64 ..< jb do
+                    for j in 0 ..< jb do
                         Array.write j (Math.fma a b_row[j] row[j]) row
                 r = r + 1
             kc = kc + kb
@@ -294,8 +294,8 @@ private def rows_per_chunk :: own i64 -> own i64 -> i64 = \inner cols ->
 def mul :: Numeric<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a> = \left right ->
     assert (left.cols == right.rows)
     let count = checked_count left.rows right.cols
-    let mut out = new ['a](count, \_ -> 0i64 as 'a)
-    if count > 0 then multiply_rows (ref left.data) (ref right.data) left.cols right.cols 0 (ref mut out)
+    let mut out = new ['a](count, \_ -> 0 as 'a)
+    if count > 0 then multiply_rows left.data right.data left.cols right.cols 0 out
     Matrix { rows: left.rows, cols: right.cols, data: out }
 
 /// Product with one explicit fused multiply-add per step: each element is fma(a, b, total) with k
@@ -310,8 +310,8 @@ def mul :: Numeric<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a> = \left
 def mul_fma :: Float<'a> => ref Matrix<'a> -> ref Matrix<'a> -> Matrix<'a> = \left right ->
     assert (left.cols == right.rows)
     let count = checked_count left.rows right.cols
-    let mut out = new ['a](count, \_ -> 0i64 as 'a)
-    if count > 0 then fma_rows (ref left.data) (ref right.data) left.cols right.cols 0 (ref mut out)
+    let mut out = new ['a](count, \_ -> 0 as 'a)
+    if count > 0 then fma_rows left.data right.data left.cols right.cols 0 out
     Matrix { rows: left.rows, cols: right.cols, data: out }
 
 /// `mul` computed by several threads: disjoint row chunks of the output are written in parallel,
@@ -329,12 +329,12 @@ def mul_parallel :: (Numeric<'a>, Send<'a>) => ref Matrix<'a> -> ref Matrix<'a> 
     let count = checked_count left.rows right.cols
     let inner = left.cols
     let cols = right.cols
-    let mut out = new ['a](count, \_ -> 0i64 as 'a)
+    let mut out = new ['a](count, \_ -> 0 as 'a)
     if count > 0 && inner > 0 then
-        if left.rows <= rows_per_chunk inner cols then multiply_rows (ref left.data) (ref right.data) inner cols 0 (ref mut out)
+        if left.rows <= rows_per_chunk inner cols then multiply_rows left.data right.data inner cols 0 out
         else
             let inputs = (ref left.data, ref right.data, inner, cols)
-            Parallel.for_each_chunk_with (rows_per_chunk inner cols * cols) (ref inputs) (\shared start chunk -> match shared with | (la, rb, k, c) -> multiply_rows la rb k c (start / c) chunk) (ref mut out)
+            Parallel.for_each_chunk_with (rows_per_chunk inner cols * cols) inputs (\shared start chunk -> match shared with | (la, rb, k, c) -> multiply_rows la rb k c (start / c) chunk) out
     Matrix { rows: left.rows, cols: cols, data: out }
 
 /// `mul_fma` computed by several threads, with the chunking and the zero-copy sharing of `mul_parallel`.
@@ -349,12 +349,12 @@ def mul_fma_parallel :: (Float<'a>, Send<'a>) => ref Matrix<'a> -> ref Matrix<'a
     let count = checked_count left.rows right.cols
     let inner = left.cols
     let cols = right.cols
-    let mut out = new ['a](count, \_ -> 0i64 as 'a)
+    let mut out = new ['a](count, \_ -> 0 as 'a)
     if count > 0 && inner > 0 then
-        if left.rows <= rows_per_chunk inner cols then fma_rows (ref left.data) (ref right.data) inner cols 0 (ref mut out)
+        if left.rows <= rows_per_chunk inner cols then fma_rows left.data right.data inner cols 0 out
         else
             let inputs = (ref left.data, ref right.data, inner, cols)
-            Parallel.for_each_chunk_with (rows_per_chunk inner cols * cols) (ref inputs) (\shared start chunk -> match shared with | (la, rb, k, c) -> fma_rows la rb k c (start / c) chunk) (ref mut out)
+            Parallel.for_each_chunk_with (rows_per_chunk inner cols * cols) inputs (\shared start chunk -> match shared with | (la, rb, k, c) -> fma_rows la rb k c (start / c) chunk) out
     Matrix { rows: left.rows, cols: cols, data: out }
 
 instance Copy<'a> => Index<Matrix<'a>, (i64 * i64), 'a> {

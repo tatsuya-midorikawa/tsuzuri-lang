@@ -12,7 +12,7 @@ private pure def volume :: ref [i64] -> i64 = \shape ->
     total
 
 private pure def fill :: Default<'a> => pure (Random.Pcg64 -> ('a * Random.Pcg64)) -> own [i64] -> own Random.Pcg64 -> (Tensor<'a> * Random.Pcg64) = \draw shape generator ->
-    let count = volume (ref shape)
+    let count = volume shape
     let mut data: ['a] = Array.zero_create count
     let mut state = generator
     for index in 0 ..< count do
@@ -26,9 +26,9 @@ private pure def fill :: Default<'a> => pure (Random.Pcg64 -> ('a * Random.Pcg64
 /// probability about `ulp(high) / (2 * (high - low))`).
 ///
 /// ```tsuzuri run=[2,%203]%20true
-/// let (t, _) = RandomTensor.uniform (-1.0) 1.0 [2, 3] (Random.pcg64 42i64u)
-/// let v = Tensor.view (ref t)
-/// $"{Tensor.shape (ref v)} {Tensor.fold (\ok x -> ok && x >= -1.0 && x < 1.0) true (ref v)}"
+/// let (t, _) = RandomTensor.uniform (-1.0) 1.0 [2, 3] (Random.pcg64 42)
+/// let v = Tensor.view t
+/// $"{Tensor.shape v} {Tensor.fold (\ok x -> ok && x >= -1.0 && x < 1.0) true v}"
 /// ```
 pure def uniform :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \low high shape generator ->
     assert (low < high && Math.is_finite (high - low))
@@ -37,9 +37,9 @@ pure def uniform :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tens
 /// Standard normal numbers (`Random.pcg64_standard_normal`).
 ///
 /// ```tsuzuri run=[100,%2010]
-/// let (samples, _) = RandomTensor.standard_normal [100, 10] (Random.pcg64 42i64u)
-/// let v = Tensor.view (ref samples)
-/// Array.copy (Tensor.shape (ref v))
+/// let (samples, _) = RandomTensor.standard_normal [100, 10] (Random.pcg64 42)
+/// let v = Tensor.view samples
+/// Array.copy (Tensor.shape v)
 /// ```
 pure def standard_normal :: own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \shape generator -> fill (\state -> Random.pcg64_standard_normal state) shape generator
 
@@ -47,7 +47,7 @@ pure def standard_normal :: own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Rand
 /// `scale`, and a `loc` that is not finite, trap.
 ///
 /// ```tsuzuri run=[5,%205,%205]
-/// let (t, _) = RandomTensor.normal 5.0 0.0 [3] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.normal 5.0 0.0 [3] (Random.pcg64 42)
 /// Tensor.to_array t
 /// ```
 pure def normal :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \loc scale shape generator ->
@@ -57,7 +57,7 @@ pure def normal :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tenso
 /// Integers in `[low, high)`, every value equally likely (`Random.pcg64_next_i64_range`). `low >= high` traps.
 ///
 /// ```tsuzuri run=true
-/// let (t, _) = RandomTensor.integers 0 6 [4, 4] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.integers 0 6 [4, 4] (Random.pcg64 42)
 /// Tensor.fold (\ok x -> ok && x >= 0 && x < 6) true (Tensor.view t)
 /// ```
 pure def integers :: own i64 -> own i64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64) = \low high shape generator ->
@@ -67,7 +67,7 @@ pure def integers :: own i64 -> own i64 -> own [i64] -> own Random.Pcg64 -> (Ten
 /// Exponential numbers with mean `scale` (`Random.pcg64_exponential`). A negative, NaN or infinite `scale` traps.
 ///
 /// ```tsuzuri run=true
-/// let (t, _) = RandomTensor.exponential 2.0 [8] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.exponential 2.0 [8] (Random.pcg64 42)
 /// Tensor.fold (\ok x -> ok && x >= 0.0) true (Tensor.view t)
 /// ```
 pure def exponential :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \scale shape generator ->
@@ -78,7 +78,7 @@ pure def exponential :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64>
 /// a NaN or an infinity in either, trap.
 ///
 /// ```tsuzuri run=true
-/// let (t, _) = RandomTensor.gamma 2.5 1.5 [8] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.gamma 2.5 1.5 [8] (Random.pcg64 42)
 /// Tensor.fold (\ok x -> ok && x > 0.0) true (Tensor.view t)
 /// ```
 pure def gamma :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \k scale shape generator ->
@@ -89,7 +89,7 @@ pure def gamma :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor
 /// infinity trap.
 ///
 /// ```tsuzuri run=true
-/// let (t, _) = RandomTensor.beta 2.0 5.0 [8] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.beta 2.0 5.0 [8] (Random.pcg64 42)
 /// Tensor.fold (\ok x -> ok && x >= 0.0 && x <= 1.0) true (Tensor.view t)
 /// ```
 pure def beta :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \a b shape generator ->
@@ -99,7 +99,7 @@ pure def beta :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<
 /// Chi-square numbers with `df` degrees of freedom (`Random.pcg64_chisquare`). `df <= 0`, a NaN and an infinity trap.
 ///
 /// ```tsuzuri run=true
-/// let (t, _) = RandomTensor.chisquare 3.0 [8] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.chisquare 3.0 [8] (Random.pcg64 42)
 /// Tensor.fold (\ok x -> ok && x > 0.0) true (Tensor.view t)
 /// ```
 pure def chisquare :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \df shape generator ->
@@ -110,7 +110,7 @@ pure def chisquare :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> *
 /// and a `loc` that is not finite, trap.
 ///
 /// ```tsuzuri run=[-3,%20-3]
-/// let (t, _) = RandomTensor.laplace (-3.0) 0.0 [2] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.laplace (-3.0) 0.0 [2] (Random.pcg64 42)
 /// Tensor.to_array t
 /// ```
 pure def laplace :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \loc scale shape generator ->
@@ -121,7 +121,7 @@ pure def laplace :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tens
 /// (`Random.pcg64_lognormal`). A negative, NaN or infinite `sigma`, and a `mean` that is not finite, trap.
 ///
 /// ```tsuzuri run=[1,%201]
-/// let (t, _) = RandomTensor.lognormal 0.0 0.0 [2] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.lognormal 0.0 0.0 [2] (Random.pcg64 42)
 /// Tensor.to_array t
 /// ```
 pure def lognormal :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \mean sigma shape generator ->
@@ -132,7 +132,7 @@ pure def lognormal :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Te
 /// trap.
 ///
 /// ```tsuzuri run=4
-/// let (t, _) = RandomTensor.standard_t 5.0 [2, 2] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.standard_t 5.0 [2, 2] (Random.pcg64 42)
 /// Tensor.count (Tensor.view t)
 /// ```
 pure def standard_t :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \df shape generator ->
@@ -143,7 +143,7 @@ pure def standard_t :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> 
 /// and an infinity trap.
 ///
 /// ```tsuzuri run=true
-/// let (t, _) = RandomTensor.f_dist 4.0 12.0 [8] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.f_dist 4.0 12.0 [8] (Random.pcg64 42)
 /// Tensor.fold (\ok x -> ok && x > 0.0) true (Tensor.view t)
 /// ```
 pure def f_dist :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \dfnum dfden shape generator ->
@@ -153,7 +153,7 @@ pure def f_dist :: own f64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tenso
 /// `true` with probability `p` (`Random.pcg64_bernoulli`). A `p` outside `[0, 1]` and a NaN trap.
 ///
 /// ```tsuzuri run=[true,%20true,%20true]
-/// let (t, _) = RandomTensor.bernoulli 1.0 [3] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.bernoulli 1.0 [3] (Random.pcg64 42)
 /// Tensor.to_array t
 /// ```
 pure def bernoulli :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<bool> * Random.Pcg64) = \p shape generator ->
@@ -164,7 +164,7 @@ pure def bernoulli :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<bool> 
 /// `n`, a `p` outside `[0, 1]` and a NaN trap.
 ///
 /// ```tsuzuri run=[20,%2020]
-/// let (t, _) = RandomTensor.binomial 20 1.0 [2] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.binomial 20 1.0 [2] (Random.pcg64 42)
 /// Tensor.to_array t
 /// ```
 pure def binomial :: own i64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64) = \n p shape generator ->
@@ -175,7 +175,7 @@ pure def binomial :: own i64 -> own f64 -> own [i64] -> own Random.Pcg64 -> (Ten
 /// 9.223372006484771e18, trap.
 ///
 /// ```tsuzuri run=[0,%200]
-/// let (t, _) = RandomTensor.poisson 0.0 [2] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.poisson 0.0 [2] (Random.pcg64 42)
 /// Tensor.to_array t
 /// ```
 pure def poisson :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64) = \lam shape generator ->
@@ -185,7 +185,7 @@ pure def poisson :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * R
 /// Numbers of the trial with the first success (`Random.pcg64_geometric`). `p <= 0`, `p > 1` and a NaN trap.
 ///
 /// ```tsuzuri run=[1,%201]
-/// let (t, _) = RandomTensor.geometric 1.0 [2] (Random.pcg64 42i64u)
+/// let (t, _) = RandomTensor.geometric 1.0 [2] (Random.pcg64 42)
 /// Tensor.to_array t
 /// ```
 pure def geometric :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64) = \p shape generator ->
@@ -199,10 +199,10 @@ pure def geometric :: own f64 -> own [i64] -> own Random.Pcg64 -> (Tensor<i64> *
 ///
 /// ```tsuzuri run=[2,%203]%20true
 /// let alpha = Tensor.of_array [3] [1.0, 2.0, 3.0]
-/// let (t, _) = RandomTensor.dirichlet (Tensor.view alpha) [2] (Random.pcg64 42i64u)
-/// let v = Tensor.view (ref t)
+/// let (t, _) = RandomTensor.dirichlet (Tensor.view alpha) [2] (Random.pcg64 42)
+/// let v = Tensor.view t
 /// let first_row = v[[0, 0]] + v[[0, 1]] + v[[0, 2]]
-/// $"{Tensor.shape (ref v)} {Math.abs (first_row - 1.0) < 1e-12}"
+/// $"{Tensor.shape v} {Math.abs (first_row - 1.0) < 1e-12}"
 /// ```
 pure def dirichlet :: ref Tensor.View<f64> -> own [i64] -> own Random.Pcg64 -> (Tensor<f64> * Random.Pcg64) = \alpha shape generator ->
     assert (Tensor.rank alpha == 1)
@@ -213,7 +213,7 @@ pure def dirichlet :: ref Tensor.View<f64> -> own [i64] -> own Random.Pcg64 -> (
     for index in 0 ..< k do
         assert (parameters[index] > 0.0 && Math.is_finite parameters[index])
         largest = Math.max largest parameters[index]
-    let rows = volume (ref shape)
+    let rows = volume shape
     let mut out_shape = Vec.empty()
     for axis in 0 ..< shape.length do out_shape = Vec.push_owned shape[axis] out_shape
     out_shape = Vec.push_owned k out_shape
@@ -261,10 +261,10 @@ pure def dirichlet :: ref Tensor.View<f64> -> own [i64] -> own Random.Pcg64 -> (
 /// ```tsuzuri run=[4,%202]
 /// let mean = Tensor.of_array [2] [1.0, -1.0]
 /// let cov = Tensor.of_array [2, 2] [2.0, 0.5, 0.5, 1.0]
-/// match RandomTensor.multivariate_normal (Tensor.view mean) (Tensor.view cov) [4] (Random.pcg64 42i64u) with
+/// match RandomTensor.multivariate_normal (Tensor.view mean) (Tensor.view cov) [4] (Random.pcg64 42) with
 /// | Result.Ok (samples, _) ->
-///     let v = Tensor.view (ref samples)
-///     Array.copy (Tensor.shape (ref v))
+///     let v = Tensor.view samples
+///     Array.copy (Tensor.shape v)
 /// | Result.Error _ -> []
 /// ```
 pure def multivariate_normal :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> own [i64] -> own Random.Pcg64 -> Result<(Tensor<f64> * Random.Pcg64), Linalg.Error> = \mean cov shape generator ->
@@ -278,8 +278,8 @@ pure def multivariate_normal :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> 
         | Result.Ok factor ->
             let n = mean_shape[0]
             let center = Tensor.to_array (Tensor.own mean)
-            let lower = Tensor.as_array (ref factor)
-            let rows = volume (ref shape)
+            let lower = Tensor.as_array factor
+            let rows = volume shape
             let mut out_shape = Vec.empty()
             for axis in 0 ..< shape.length do out_shape = Vec.push_owned shape[axis] out_shape
             out_shape = Vec.push_owned n out_shape
@@ -304,13 +304,13 @@ private pure def shuffled_indices :: own i64 -> own Random.Pcg64 -> ([i64] * Ran
     for index in 0 ..< (count - 1) do
         let (other, next) = Random.pcg64_next_i64_range index count state
         state = next
-        Array.swap_in index other (ref mut order)
+        Array.swap_in index other order
     (order, state)
 
 /// A random order of the integers `0 ..< count`, every order equally likely. A negative `count` traps.
 ///
 /// ```tsuzuri run=[0,%201,%202,%203,%204]
-/// let (order, _) = RandomTensor.permutation 5 (Random.pcg64 42i64u)
+/// let (order, _) = RandomTensor.permutation 5 (Random.pcg64 42)
 /// Array.sort (Tensor.to_array order)
 /// ```
 pure def permutation :: own i64 -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg64) = \count generator ->
@@ -321,11 +321,11 @@ pure def permutation :: own i64 -> own Random.Pcg64 -> (Tensor<i64> * Random.Pcg
 // A copy of the window with its slices along `axis` in a random order.
 private def reordered_copy :: Copy<'a> => own i64 -> own Random.Pcg64 -> ref Tensor.Mut<'a> -> (Tensor<'a> * Random.Pcg64) = \axis generator window ->
     let before = Tensor.freeze window
-    let extents = Tensor.shape (ref before)
+    let extents = Tensor.shape before
     let count = extents[Tensor.normalize_axis axis extents.length]
     let (order, next) = shuffled_indices count generator
     let positions = Tensor.of_array [count] order
-    (Tensor.take axis (Tensor.view positions) (ref before), next)
+    (Tensor.take axis (Tensor.view positions) before, next)
 
 /// Reorders the slices of `target` along `axis` in place, every order equally likely, and returns the generator to
 /// use next. The slices move whole: with axis 0 of a matrix the rows change places and each row keeps its elements.
@@ -334,8 +334,8 @@ private def reordered_copy :: Copy<'a> => own i64 -> own Random.Pcg64 -> ref Ten
 ///
 /// ```tsuzuri run=[5,%206,%203,%204,%201,%202]
 /// let mut data = [1, 2, 3, 4, 5, 6]
-/// let mut rows = Tensor.borrow_mut [3, 2] (ref mut data)
-/// let _next = RandomTensor.shuffle_axis 0 (Random.pcg64 42i64u) (ref mut rows)
+/// let mut rows = Tensor.borrow_mut [3, 2] data
+/// let _next = RandomTensor.shuffle_axis 0 (Random.pcg64 42) rows
 /// $"{data}"
 /// ```
 def shuffle_axis :: Copy<'a> => own i64 -> own Random.Pcg64 -> ref mut Tensor.Mut<'a> -> Random.Pcg64 = \axis generator target ->
@@ -354,7 +354,7 @@ def shuffle_axis :: Copy<'a> => own i64 -> own Random.Pcg64 -> ref mut Tensor.Mu
 /// ```tsuzuri run=[20,%2020,%2020]
 /// let values = Tensor.of_array [3] [10, 20, 30]
 /// let weights = Tensor.of_array [3] [0.0, 1.0, 0.0]
-/// let (picked, _) = RandomTensor.choice_weighted 3 true (Tensor.view weights) (Random.pcg64 42i64u) (Tensor.view values)
+/// let (picked, _) = RandomTensor.choice_weighted 3 true (Tensor.view weights) (Random.pcg64 42) (Tensor.view values)
 /// Tensor.to_array picked
 /// ```
 pure def choice_weighted :: Copy<'a> => own i64 -> own bool -> ref Tensor.View<f64> -> own Random.Pcg64 -> ref Tensor.View<'a> -> (Tensor<'a> * Random.Pcg64) = \count replace weights generator source ->

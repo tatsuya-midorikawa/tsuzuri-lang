@@ -8,10 +8,10 @@
 /// def describe :: (TensorElement.TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> string
 /// fn describe view =
 ///     let raw = TensorCodec.to_raw view
-///     $"{TensorCodec.dtype_name (ref raw.dtype)} {raw.data.length}"
+///     $"{TensorCodec.dtype_name raw.dtype} {raw.data.length}"
 ///
-/// let t = Tensor.of_array [3] [1.0f32, 2.0f32, 3.0f32]
-/// describe (Tensor.view (ref t))
+/// let t = Tensor.of_array [3] [1.0f, 2.0, 3.0]
+/// describe (Tensor.view t)
 /// ```
 class TensorElement<'a> {
     /// The proof that the type is an element type, with its dtype. Only `TensorCodec` can make the value, so no

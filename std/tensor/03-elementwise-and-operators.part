@@ -27,7 +27,7 @@ private def resolve_infer_shape :: ref [i64] -> own i64 -> Maybe<[i64]> = \spec 
         let mut known = 1
         let mut has_zero = false
         let mut ok = true
-        for i in 0i64 ..= (spec.length - 1) do
+        for i in 0 ..= (spec.length - 1) do
             let d = spec[i]
             if d == (-1) then
                 if infer_pos >= 0 then ok = false
@@ -44,15 +44,15 @@ private def resolve_infer_shape :: ref [i64] -> own i64 -> Maybe<[i64]> = \spec 
         elif has_zero then
             if total == 0 then
                 let mut out = Array.copy spec
-                Array.write infer_pos 0 (ref mut out)
+                Array.write infer_pos 0 out
                 Maybe.Some out
             else Maybe.None
         elif total % known != 0 then Maybe.None
         else
             let inferred = total / known
             let mut out = Array.copy spec
-            Array.write infer_pos inferred (ref mut out)
-            match try_volume (ref out) with
+            Array.write infer_pos inferred out
+            match try_volume out with
             | Maybe.Some v -> if v == total then Maybe.Some out else Maybe.None
             | Maybe.None -> Maybe.None
 
@@ -61,15 +61,15 @@ private def resolve_infer_shape :: ref [i64] -> own i64 -> Maybe<[i64]> = \spec 
 ///
 /// ```tsuzuri run=[3,%202]
 /// let t = Tensor.reshape_infer [-1, 2] (Tensor.init [2, 3] (\i -> i))
-/// let v = Tensor.view (ref t)
-/// Array.copy (Tensor.shape (ref v))
+/// let v = Tensor.view t
+/// Array.copy (Tensor.shape v)
 /// ```
 def reshape_infer :: own [i64] -> own Tensor<'a> -> Tensor<'a> = \spec tensor ->
     match tensor with
     | Tensor { shape: raw_shape, data: raw_data } ->
         let old_shape = raw_shape
         let elements = raw_data
-        match resolve_infer_shape (ref spec) elements.length with
+        match resolve_infer_shape spec elements.length with
         | Maybe.Some resolved -> Tensor { shape: resolved, data: elements }
         | Maybe.None ->
             assert false
@@ -91,7 +91,7 @@ def try_reshape :: own [i64] -> own Tensor<'a> -> Result<Tensor<'a>, Error> = \s
     match tensor with
     | Tensor { shape: _, data: raw_data } ->
         let elements = raw_data
-        match resolve_infer_shape (ref spec) elements.length with
+        match resolve_infer_shape spec elements.length with
         | Maybe.Some resolved -> Result.Ok (Tensor { shape: resolved, data: elements })
         | Maybe.None -> Result.Error (Error.InvalidShape spec)
 
@@ -99,9 +99,9 @@ def try_reshape :: own [i64] -> own Tensor<'a> -> Result<Tensor<'a>, Error> = \s
 ///
 /// ```tsuzuri run=[3,%202]%205
 /// let t = Tensor.init [2, 3] (\i -> i)
-/// let v = Tensor.view (ref t)
-/// let tr = Tensor.transpose (ref v)
-/// $"{Tensor.shape (ref tr)} {deref (Tensor.at [2, 1] (ref tr))}"
+/// let v = Tensor.view t
+/// let tr = Tensor.transpose v
+/// $"{Tensor.shape tr} {deref (Tensor.at [2, 1] tr)}"
 /// ```
 def transpose { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     let rank = view.shape.length
@@ -112,9 +112,9 @@ def transpose { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
 ///
 /// ```tsuzuri run=[4,%203,%202]
 /// let t = Tensor.init [2, 3, 4] (\i -> i)
-/// let v = Tensor.view (ref t)
-/// let s = Tensor.swapaxes 0 (-1) (ref v)
-/// Array.copy (Tensor.shape (ref s))
+/// let v = Tensor.view t
+/// let s = Tensor.swapaxes 0 (-1) v
+/// Array.copy (Tensor.shape s)
 /// ```
 def swapaxes { r } :: own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis1 axis2 view ->
     let rank = view.shape.length
@@ -127,17 +127,17 @@ def swapaxes { r } :: own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r }
 ///
 /// ```tsuzuri run=[3,%204,%202]
 /// let t = Tensor.init [2, 3, 4] (\i -> i)
-/// let v = Tensor.view (ref t)
-/// let m = Tensor.moveaxis 0 (-1) (ref v)
-/// Array.copy (Tensor.shape (ref m))
+/// let v = Tensor.view t
+/// let m = Tensor.moveaxis 0 (-1) v
+/// Array.copy (Tensor.shape m)
 /// ```
 def moveaxis { r } :: own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r } = \source destination view ->
     let rank = view.shape.length
     let src = normalize_axis source rank
     let dst = normalize_axis destination rank
     let mut order = Vec.empty()
-    for i in 0i64 ..= (rank - 1) do
-        if i != src then Vec.push_mut i (ref mut order)
+    for i in 0 ..= (rank - 1) do
+        if i != src then Vec.push_mut i order
     let rest = Vec.to_array order
     let axes = new [i64](rank, \i ->
         if i < dst then rest[i]
@@ -149,26 +149,26 @@ def moveaxis { r } :: own i64 -> own i64 -> ref View<'a> { r } -> View<'a> { r }
 ///
 /// ```tsuzuri run=[2,%203]
 /// let t = Tensor.init [1, 2, 1, 3, 1] (\i -> i)
-/// let v = Tensor.view (ref t)
-/// let s = Tensor.squeeze (ref v)
-/// Array.copy (Tensor.shape (ref s))
+/// let v = Tensor.view t
+/// let s = Tensor.squeeze v
+/// Array.copy (Tensor.shape s)
 /// ```
 def squeeze { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     let mut out_shape = Vec.empty()
     let mut out_strides = Vec.empty()
-    for i in 0i64 ..= (view.shape.length - 1) do
+    for i in 0 ..= (view.shape.length - 1) do
         if view.shape[i] != 1 then
-            Vec.push_mut view.shape[i] (ref mut out_shape)
-            Vec.push_mut view.strides[i] (ref mut out_strides)
+            Vec.push_mut view.shape[i] out_shape
+            Vec.push_mut view.strides[i] out_strides
     View { data: view.data, offset: view.offset, shape: Vec.to_array out_shape, strides: Vec.to_array out_strides }
 
 /// Removes one axis of extent 1 (negative axis supported) without copying; traps if its extent is not 1.
 ///
 /// ```tsuzuri run=[2,%203]
 /// let t = Tensor.init [2, 1, 3] (\i -> i)
-/// let v = Tensor.view (ref t)
-/// let s = Tensor.squeeze_axis 1 (ref v)
-/// Array.copy (Tensor.shape (ref s))
+/// let v = Tensor.view t
+/// let s = Tensor.squeeze_axis 1 v
+/// Array.copy (Tensor.shape s)
 /// ```
 def squeeze_axis { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis view ->
     let rank = view.shape.length
@@ -180,9 +180,9 @@ def squeeze_axis { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \axi
 ///
 /// ```tsuzuri run=[2,%201,%203]
 /// let t = Tensor.init [2, 3] (\i -> i)
-/// let v = Tensor.view (ref t)
-/// let e = Tensor.expand_dims 1 (ref v)
-/// Array.copy (Tensor.shape (ref e))
+/// let v = Tensor.view t
+/// let e = Tensor.expand_dims 1 v
+/// Array.copy (Tensor.shape e)
 /// ```
 def expand_dims { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis view ->
     let rank = view.shape.length
@@ -205,23 +205,23 @@ def expand_dims { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis
 ///
 /// ```tsuzuri run=[1]
 /// let s = Tensor.scalar 5
-/// let v = Tensor.view (ref s)
-/// let w = Tensor.atleast_1d (ref v)
-/// Array.copy (Tensor.shape (ref w))
+/// let v = Tensor.view s
+/// let w = Tensor.atleast_1d v
+/// Array.copy (Tensor.shape w)
 /// ```
 def atleast_1d { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     if view.shape.length == 0 then
         View { data: view.data, offset: view.offset, shape: [1], strides: [0] }
     else
-        View { data: view.data, offset: view.offset, shape: Array.copy (ref view.shape), strides: Array.copy (ref view.strides) }
+        View { data: view.data, offset: view.offset, shape: Array.copy view.shape, strides: Array.copy view.strides }
 
 /// Ensures a view has at least 2 axes (`[] -> [1, 1]`, `[n] -> [1, n]`) without copying.
 ///
 /// ```tsuzuri run=[1,%203]
 /// let a = Tensor.of_array [3] [1, 2, 3]
-/// let v = Tensor.view (ref a)
-/// let w = Tensor.atleast_2d (ref v)
-/// Array.copy (Tensor.shape (ref w))
+/// let v = Tensor.view a
+/// let w = Tensor.atleast_2d v
+/// Array.copy (Tensor.shape w)
 /// ```
 def atleast_2d { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     if view.shape.length == 0 then
@@ -229,15 +229,15 @@ def atleast_2d { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     elif view.shape.length == 1 then
         View { data: view.data, offset: view.offset, shape: [1, view.shape[0]], strides: [0, view.strides[0]] }
     else
-        View { data: view.data, offset: view.offset, shape: Array.copy (ref view.shape), strides: Array.copy (ref view.strides) }
+        View { data: view.data, offset: view.offset, shape: Array.copy view.shape, strides: Array.copy view.strides }
 
 /// Ensures a view has at least 3 axes (`[] -> [1, 1, 1]`, `[n] -> [1, n, 1]`, `[m, n] -> [m, n, 1]`) without copying.
 ///
 /// ```tsuzuri run=[2,%203,%201]
 /// let a = Tensor.init [2, 3] (\i -> i)
-/// let v = Tensor.view (ref a)
-/// let w = Tensor.atleast_3d (ref v)
-/// Array.copy (Tensor.shape (ref w))
+/// let v = Tensor.view a
+/// let w = Tensor.atleast_3d v
+/// Array.copy (Tensor.shape w)
 /// ```
 def atleast_3d { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     if view.shape.length == 0 then
@@ -247,14 +247,14 @@ def atleast_3d { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     elif view.shape.length == 2 then
         View { data: view.data, offset: view.offset, shape: [view.shape[0], view.shape[1], 1], strides: [view.strides[0], view.strides[1], 0] }
     else
-        View { data: view.data, offset: view.offset, shape: Array.copy (ref view.shape), strides: Array.copy (ref view.strides) }
+        View { data: view.data, offset: view.offset, shape: Array.copy view.shape, strides: Array.copy view.strides }
 
 /// Reverses one axis (negative axis supported) in O(rank) without copying.
 ///
 /// ```tsuzuri run=[3,%204,%201,%202]
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
-/// let v = Tensor.view (ref t)
-/// Tensor.to_array (Tensor.own (ref (Tensor.flip_axis 0 (ref v))))
+/// let v = Tensor.view t
+/// Tensor.to_array (Tensor.own (Tensor.flip_axis 0 v))
 /// ```
 def flip_axis { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis view ->
     let rank = view.shape.length
@@ -265,32 +265,32 @@ def flip_axis { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \axis v
     let new_stride = if dim <= 1 then old_stride else -old_stride
     let old_strides = ref view.strides
     let new_strides = new [i64](rank, \d -> if d == norm then new_stride else old_strides[d])
-    View { data: view.data, offset: new_offset, shape: Array.copy (ref view.shape), strides: new_strides }
+    View { data: view.data, offset: new_offset, shape: Array.copy view.shape, strides: new_strides }
 
 /// Reverses every axis of a view in O(rank) without copying.
 ///
 /// ```tsuzuri run=[4,%203,%202,%201]
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
-/// let v = Tensor.view (ref t)
-/// Tensor.to_array (Tensor.own (ref (Tensor.flip (ref v))))
+/// let v = Tensor.view t
+/// Tensor.to_array (Tensor.own (Tensor.flip v))
 /// ```
 def flip { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     let rank = view.shape.length
     let mut new_offset = view.offset
-    let mut new_strides = Array.copy (ref view.strides)
-    for d in 0i64 ..= (rank - 1) do
+    let mut new_strides = Array.copy view.strides
+    for d in 0 ..= (rank - 1) do
         let dim = view.shape[d]
         if dim > 1 then
             new_offset = new_offset + (dim - 1) * view.strides[d]
-            Array.write d (-view.strides[d]) (ref mut new_strides)
-    View { data: view.data, offset: new_offset, shape: Array.copy (ref view.shape), strides: new_strides }
+            Array.write d (-view.strides[d]) new_strides
+    View { data: view.data, offset: new_offset, shape: Array.copy view.shape, strides: new_strides }
 
 /// Reverses axis 1 (left-right flip); traps if `rank < 2`.
 ///
 /// ```tsuzuri run=[2,%201,%204,%203]
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
-/// let v = Tensor.view (ref t)
-/// Tensor.to_array (Tensor.own (ref (Tensor.fliplr (ref v))))
+/// let v = Tensor.view t
+/// Tensor.to_array (Tensor.own (Tensor.fliplr v))
 /// ```
 def fliplr { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     assert (view.shape.length >= 2)
@@ -300,8 +300,8 @@ def fliplr { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
 ///
 /// ```tsuzuri run=[3,%204,%201,%202]
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
-/// let v = Tensor.view (ref t)
-/// Tensor.to_array (Tensor.own (ref (Tensor.flipud (ref v))))
+/// let v = Tensor.view t
+/// Tensor.to_array (Tensor.own (Tensor.flipud v))
 /// ```
 def flipud { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
     assert (view.shape.length >= 1)
@@ -312,39 +312,39 @@ def flipud { r } :: ref View<'a> { r } -> View<'a> { r } = \view ->
 ///
 /// ```tsuzuri run=[2,%204,%201,%203]
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
-/// let v = Tensor.view (ref t)
-/// Tensor.to_array (Tensor.own (ref (Tensor.rot90 1 (ref v))))
+/// let v = Tensor.view t
+/// Tensor.to_array (Tensor.own (Tensor.rot90 1 v))
 /// ```
 def rot90 { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \k view ->
     let rank = view.shape.length
     assert (rank >= 2)
     let turns = Int.rem_floor k 4
     let mut new_offset = view.offset
-    let mut new_shape = Array.copy (ref view.shape)
-    let mut new_strides = Array.copy (ref view.strides)
+    let mut new_shape = Array.copy view.shape
+    let mut new_strides = Array.copy view.strides
     match turns with
     | 1 ->
         // fliplr then swapaxes 0 1
         if new_shape[1] > 1 then
             new_offset = new_offset + (new_shape[1] - 1) * new_strides[1]
-            Array.write 1 (-new_strides[1]) (ref mut new_strides)
+            Array.write 1 (-new_strides[1]) new_strides
         else ()
         let s0 = new_shape[0]
         let s1 = new_shape[1]
         let st0 = new_strides[0]
         let st1 = new_strides[1]
-        Array.write 0 s1 (ref mut new_shape)
-        Array.write 1 s0 (ref mut new_shape)
-        Array.write 0 st1 (ref mut new_strides)
-        Array.write 1 st0 (ref mut new_strides)
+        Array.write 0 s1 new_shape
+        Array.write 1 s0 new_shape
+        Array.write 0 st1 new_strides
+        Array.write 1 st0 new_strides
     | 2 ->
         if new_shape[0] > 1 then
             new_offset = new_offset + (new_shape[0] - 1) * new_strides[0]
-            Array.write 0 (-new_strides[0]) (ref mut new_strides)
+            Array.write 0 (-new_strides[0]) new_strides
         else ()
         if new_shape[1] > 1 then
             new_offset = new_offset + (new_shape[1] - 1) * new_strides[1]
-            Array.write 1 (-new_strides[1]) (ref mut new_strides)
+            Array.write 1 (-new_strides[1]) new_strides
         else ()
     | 3 ->
         // swapaxes 0 1 then fliplr
@@ -352,13 +352,13 @@ def rot90 { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \k view ->
         let s1 = new_shape[1]
         let st0 = new_strides[0]
         let st1 = new_strides[1]
-        Array.write 0 s1 (ref mut new_shape)
-        Array.write 1 s0 (ref mut new_shape)
-        Array.write 0 st1 (ref mut new_strides)
-        Array.write 1 st0 (ref mut new_strides)
+        Array.write 0 s1 new_shape
+        Array.write 1 s0 new_shape
+        Array.write 0 st1 new_strides
+        Array.write 1 st0 new_strides
         if new_shape[1] > 1 then
             new_offset = new_offset + (new_shape[1] - 1) * new_strides[1]
-            Array.write 1 (-new_strides[1]) (ref mut new_strides)
+            Array.write 1 (-new_strides[1]) new_strides
         else ()
     | _ -> ()
     View { data: view.data, offset: new_offset, shape: new_shape, strides: new_strides }
@@ -367,17 +367,17 @@ def rot90 { r } :: own i64 -> ref View<'a> { r } -> View<'a> { r } = \k view ->
 ///
 /// ```tsuzuri run=[0,%201,%202,%203]
 /// let t = Tensor.init [2, 2] (\i -> i)
-/// let v = Tensor.view (ref t)
-/// Tensor.to_array (Tensor.own (ref (Tensor.ravel_view (ref v))))
+/// let v = Tensor.view t
+/// Tensor.to_array (Tensor.own (Tensor.ravel_view v))
 /// ```
-def ravel_view { r } :: ref View<'a> { r } -> View<'a> { r } = \view -> reshape_view [volume (ref view.shape)] view
+def ravel_view { r } :: ref View<'a> { r } -> View<'a> { r } = \view -> reshape_view [volume view.shape] view
 
 /// Copies the elements into a new 1D contiguous tensor.
 ///
 /// ```tsuzuri run=[0,%202,%201,%203]
 /// let t = Tensor.init [2, 2] (\i -> i)
-/// let v = Tensor.view (ref t)
-/// Tensor.to_array (Tensor.flatten (ref (Tensor.transpose (ref v))))
+/// let v = Tensor.view t
+/// Tensor.to_array (Tensor.flatten (Tensor.transpose v))
 /// ```
 def flatten :: Copy<'a> => ref View<'a> -> Tensor<'a> = \view ->
     let packed = own view
@@ -385,7 +385,7 @@ def flatten :: Copy<'a> => ref View<'a> -> Tensor<'a> = \view ->
 
 private def read_at_coords :: Copy<'a> => ref View<'a> -> ref [i64] -> 'a = \view coords ->
     let mut slot = view.offset
-    for d in 0i64 ..= (coords.length - 1) do
+    for d in 0 ..= (coords.length - 1) do
         slot = slot + coords[d] * view.strides[d]
     view.data[slot]
 
@@ -407,36 +407,36 @@ private def unflatten_into :: own i64 -> ref [i64] -> ref mut [i64..] -> unit = 
 def roll :: Copy<'a> => own i64 -> own i64 -> ref View<'a> -> Tensor<'a> = \axis shift view ->
     let rank = view.shape.length
     let norm = normalize_axis axis rank
-    let total = volume (ref view.shape)
+    let total = volume view.shape
     if total == 0 then own view
     else
         let dim = view.shape[norm]
         let s = Int.rem_floor shift dim
         let mut out = new ['a](total, \_ -> view.data[view.offset])
         let mut coords = new [i64](rank, \_ -> 0)
-        for flat in 0i64 ..= (total - 1) do
-            unflatten_into flat (ref view.shape) (ref mut coords)
+        for flat in 0 ..= (total - 1) do
+            unflatten_into flat view.shape coords
             let src_pos = Int.rem_floor (coords[norm] - s) dim
-            Array.write norm src_pos (ref mut coords)
-            Array.write flat (read_at_coords view (ref coords)) (ref mut out)
-        Tensor { shape: Array.copy (ref view.shape), data: out }
+            Array.write norm src_pos coords
+            Array.write flat (read_at_coords view coords) out
+        Tensor { shape: Array.copy view.shape, data: out }
 
 /// Constructs a tensor by repeating `view` the number of times given by `reps` along each axis.
 ///
 /// ```tsuzuri run=[2,%204]%20[1,%202,%201,%202,%201,%202,%201,%202]
 /// let t = Tensor.of_array [2] [1, 2]
 /// let tiled = Tensor.tile [2, 2] (Tensor.view t)
-/// let tv = Tensor.view (ref tiled)
-/// $"{Tensor.shape (ref tv)} {Tensor.as_array (ref tiled)}"
+/// let tv = Tensor.view tiled
+/// $"{Tensor.shape tv} {Tensor.as_array tiled}"
 /// ```
 def tile :: Copy<'a> => own [i64] -> ref View<'a> -> Tensor<'a> = \reps view ->
-    for i in 0i64 ..= (reps.length - 1) do assert (reps[i] >= 0)
+    for i in 0 ..= (reps.length - 1) do assert (reps[i] >= 0)
     let rank = if reps.length >= view.shape.length then reps.length else view.shape.length
     assert (rank <= 64)
     let pad_v = rank - view.shape.length
     let pad_r = rank - reps.length
     let mut out_shape = new [i64](rank, \_ -> 1)
-    for d in 0i64 ..= (rank - 1) do
+    for d in 0 ..= (rank - 1) do
         let vd = if d >= pad_v then view.shape[d - pad_v] else 1
         let rd = if d >= pad_r then reps[d - pad_r] else 1
         let prod =
@@ -445,18 +445,18 @@ def tile :: Copy<'a> => own [i64] -> ref View<'a> -> Tensor<'a> = \reps view ->
             | Maybe.None ->
                 assert false
                 0
-        Array.write d prod (ref mut out_shape)
-    let total = volume (ref out_shape)
+        Array.write d prod out_shape
+    let total = volume out_shape
     if total == 0 then Tensor { shape: out_shape, data: Array.init 0 (\_ -> view.data[0]) }
     else
         let mut out = new ['a](total, \_ -> view.data[view.offset])
         let mut out_coords = new [i64](rank, \_ -> 0)
         let mut src_coords = new [i64](view.shape.length, \_ -> 0)
-        for flat in 0i64 ..= (total - 1) do
-            unflatten_into flat (ref out_shape) (ref mut out_coords)
-            for s in 0i64 ..= (view.shape.length - 1) do
-                Array.write s (out_coords[pad_v + s] % view.shape[s]) (ref mut src_coords)
-            Array.write flat (read_at_coords view (ref src_coords)) (ref mut out)
+        for flat in 0 ..= (total - 1) do
+            unflatten_into flat out_shape out_coords
+            for s in 0 ..= (view.shape.length - 1) do
+                Array.write s (out_coords[pad_v + s] % view.shape[s]) src_coords
+            Array.write flat (read_at_coords view src_coords) out
         Tensor { shape: out_shape, data: out }
 
 /// Repeats each element along `axis` `repeats` times (traps if `repeats < 0`).
@@ -475,17 +475,17 @@ def repeat :: Copy<'a> => own i64 -> own i64 -> ref View<'a> -> Tensor<'a> = \ax
         | Maybe.None ->
             assert false
             0
-    let mut out_shape = Array.copy (ref view.shape)
-    Array.write norm new_dim (ref mut out_shape)
-    let total = volume (ref out_shape)
+    let mut out_shape = Array.copy view.shape
+    Array.write norm new_dim out_shape
+    let total = volume out_shape
     if total == 0 then Tensor { shape: out_shape, data: Array.init 0 (\_ -> view.data[0]) }
     else
         let mut out = new ['a](total, \_ -> view.data[view.offset])
         let mut coords = new [i64](rank, \_ -> 0)
-        for flat in 0i64 ..= (total - 1) do
-            unflatten_into flat (ref out_shape) (ref mut coords)
-            Array.write norm (coords[norm] / repeats) (ref mut coords)
-            Array.write flat (read_at_coords view (ref coords)) (ref mut out)
+        for flat in 0 ..= (total - 1) do
+            unflatten_into flat out_shape coords
+            Array.write norm (coords[norm] / repeats) coords
+            Array.write flat (read_at_coords view coords) out
         Tensor { shape: out_shape, data: out }
 
 private def pad_coord :: own i64 -> own i64 -> own i64 -> i64 = \idx dim kind ->
@@ -516,7 +516,7 @@ def pad :: Copy<'a> => own [(i64 * i64)] -> own PadMode<'a> -> ref View<'a> -> T
     let rank = view.shape.length
     assert (widths.length == rank)
     let mut out_shape = new [i64](rank, \_ -> 0)
-    for d in 0i64 ..= (rank - 1) do
+    for d in 0 ..= (rank - 1) do
         let (before, after) = widths[d]
         assert (before >= 0 && after >= 0)
         let s1 =
@@ -531,8 +531,8 @@ def pad :: Copy<'a> => own [(i64 * i64)] -> own PadMode<'a> -> ref View<'a> -> T
             | Maybe.None ->
                 assert false
                 0
-        Array.write d s2 (ref mut out_shape)
-    let total = volume (ref out_shape)
+        Array.write d s2 out_shape
+    let total = volume out_shape
     if total == 0 then
         Tensor { shape: out_shape, data: Array.init 0 (\_ -> view.data[0]) }
     else
@@ -540,7 +540,7 @@ def pad :: Copy<'a> => own [(i64 * i64)] -> own PadMode<'a> -> ref View<'a> -> T
             match mode with
             | PadMode.Constant fill_val -> fill_val
             | _ ->
-                assert (volume (ref view.shape) > 0)
+                assert (volume view.shape > 0)
                 view.data[view.offset]
         let kind =
             match mode with
@@ -552,18 +552,18 @@ def pad :: Copy<'a> => own [(i64 * i64)] -> own PadMode<'a> -> ref View<'a> -> T
         let mut out = new ['a](total, \_ -> seed)
         let mut out_coords = new [i64](rank, \_ -> 0)
         let mut src_coords = new [i64](rank, \_ -> 0)
-        for flat in 0i64 ..= (total - 1) do
-            unflatten_into flat (ref out_shape) (ref mut out_coords)
+        for flat in 0 ..= (total - 1) do
+            unflatten_into flat out_shape out_coords
             let mut inside = true
-            for d in 0i64 ..= (rank - 1) do
+            for d in 0 ..= (rank - 1) do
                 let (before, _after) = widths[d]
                 let rel = out_coords[d] - before
                 if kind == 0 then
                     if rel < 0 || rel >= view.shape[d] then inside = false
-                    else Array.write d rel (ref mut src_coords)
+                    else Array.write d rel src_coords
                 else
-                    Array.write d (pad_coord rel view.shape[d] kind) (ref mut src_coords)
-            if inside then Array.write flat (read_at_coords view (ref src_coords)) (ref mut out)
+                    Array.write d (pad_coord rel view.shape[d] kind) src_coords
+            if inside then Array.write flat (read_at_coords view src_coords) out
         Tensor { shape: out_shape, data: out }
 
 // ---------------------------------------------------------------------------
@@ -577,7 +577,7 @@ def pad :: Copy<'a> => own [(i64 * i64)] -> own PadMode<'a> -> ref View<'a> -> T
 /// let a = Tensor.of_array [1, 3] [1, 2, 3]
 /// let b = Tensor.of_array [1, 3] [4, 5, 6]
 /// let vs = [Tensor.view (ref a), Tensor.view (ref b)]
-/// match Tensor.concatenate 0 (ref vs) with
+/// match Tensor.concatenate 0 vs with
 /// | Result.Ok t -> Tensor.to_array t
 /// | Result.Error _ -> []
 /// ```
@@ -591,13 +591,13 @@ def concatenate :: Copy<'a> => own i64 -> ref [View<'a>] -> Result<Tensor<'a>, E
             let mut ok = true
             let mut mismatch_idx = 0
             let mut concat_dim = 0
-            for i in 0i64 ..= (views.length - 1) do
+            for i in 0 ..= (views.length - 1) do
                 if ok then
                     if views[i].shape.length != rank then
                         ok = false
                         mismatch_idx = i
                     else
-                        for d in 0i64 ..= (rank - 1) do
+                        for d in 0 ..= (rank - 1) do
                             if d != norm && views[i].shape[d] != views[0].shape[d] then
                                 ok = false
                                 mismatch_idx = i
@@ -606,34 +606,34 @@ def concatenate :: Copy<'a> => own i64 -> ref [View<'a>] -> Result<Tensor<'a>, E
                             | Maybe.Some next -> concat_dim = next
                             | Maybe.None -> ok = false
             if not ok then
-                Result.Error (Error.ShapeMismatch (Array.copy (ref views[0].shape), Array.copy (ref views[mismatch_idx].shape)))
+                Result.Error (Error.ShapeMismatch (Array.copy views[0].shape, Array.copy views[mismatch_idx].shape))
             else
-                let mut out_shape = Array.copy (ref views[0].shape)
-                Array.write norm concat_dim (ref mut out_shape)
-                match try_volume (ref out_shape) with
+                let mut out_shape = Array.copy views[0].shape
+                Array.write norm concat_dim out_shape
+                match try_volume out_shape with
                 | Maybe.None -> Result.Error (Error.InvalidShape out_shape)
                 | Maybe.Some total ->
                     if total == 0 then
                         Result.Ok (Tensor { shape: out_shape, data: Array.init 0 (\_ -> views[0].data[0]) })
                     else
                         let mut first_nonempty = 0
-                        while first_nonempty < views.length && volume (ref views[first_nonempty].shape) == 0 do
+                        while first_nonempty < views.length && volume views[first_nonempty].shape == 0 do
                             first_nonempty = first_nonempty + 1
                         let seed = views[first_nonempty].data[views[first_nonempty].offset]
                         let mut out = new ['a](total, \_ -> seed)
-                        let out_strides = dense_strides (ref out_shape)
+                        let out_strides = dense_strides out_shape
                         let mut axis_offset = 0
                         let mut coords = new [i64](rank, \_ -> 0)
-                        for idx in 0i64 ..= (views.length - 1) do
-                            let v_total = volume (ref views[idx].shape)
-                            for flat in 0i64 ..= (v_total - 1) do
-                                unflatten_into flat (ref views[idx].shape) (ref mut coords)
-                                let value = read_at_coords (ref views[idx]) (ref coords)
+                        for idx in 0 ..= (views.length - 1) do
+                            let v_total = volume views[idx].shape
+                            for flat in 0 ..= (v_total - 1) do
+                                unflatten_into flat views[idx].shape coords
+                                let value = read_at_coords views[idx] coords
                                 let mut dst_slot = 0
-                                for d in 0i64 ..= (rank - 1) do
+                                for d in 0 ..= (rank - 1) do
                                     let pos = if d == norm then coords[d] + axis_offset else coords[d]
                                     dst_slot = dst_slot + pos * out_strides[d]
-                                Array.write dst_slot value (ref mut out)
+                                Array.write dst_slot value out
                             axis_offset = axis_offset + views[idx].shape[norm]
                         Result.Ok (Tensor { shape: out_shape, data: out })
 
@@ -643,10 +643,10 @@ def concatenate :: Copy<'a> => own i64 -> ref [View<'a>] -> Result<Tensor<'a>, E
 /// let a = Tensor.of_array [3] [1, 2, 3]
 /// let b = Tensor.of_array [3] [4, 5, 6]
 /// let vs = [Tensor.view (ref a), Tensor.view (ref b)]
-/// match Tensor.stack 0 (ref vs) with
+/// match Tensor.stack 0 vs with
 /// | Result.Ok t ->
-///     let tv = Tensor.view (ref t)
-///     $"{Tensor.shape (ref tv)} {Tensor.as_array (ref t)}"
+///     let tv = Tensor.view t
+///     $"{Tensor.shape tv} {Tensor.as_array t}"
 /// | Result.Error _ -> "err"
 /// ```
 def stack :: Copy<'a> => own i64 -> ref [View<'a>] -> Result<Tensor<'a>, Error> = \axis views ->
@@ -655,18 +655,18 @@ def stack :: Copy<'a> => own i64 -> ref [View<'a>] -> Result<Tensor<'a>, Error> 
         let rank = views[0].shape.length
         let new_rank = rank + 1
         let norm = if axis < 0 then new_rank + axis else axis
-        if new_rank > 64 then Result.Error (Error.InvalidShape (Array.copy (ref views[0].shape)))
+        if new_rank > 64 then Result.Error (Error.InvalidShape (Array.copy views[0].shape))
         elif norm < 0 || norm >= new_rank then Result.Error (Error.InvalidAxis (axis, new_rank))
         else
             let mut mismatch = -1
-            for i in 1i64 ..< views.length do
-                if mismatch < 0 && !(same_shape (ref views[0].shape) (ref views[i].shape)) then
+            for i in 1 ..< views.length do
+                if mismatch < 0 && !(same_shape views[0].shape views[i].shape) then
                     mismatch = i
             if mismatch >= 0 then
-                Result.Error (Error.ShapeMismatch (Array.copy (ref views[0].shape), Array.copy (ref views[mismatch].shape)))
+                Result.Error (Error.ShapeMismatch (Array.copy views[0].shape, Array.copy views[mismatch].shape))
             else
-                let expanded = new [View<'a>](views.length, \i -> expand_dims norm (ref views[i]))
-                concatenate norm (ref expanded)
+                let expanded = new [View<'a>](views.length, \i -> expand_dims norm views[i])
+                concatenate norm expanded
 
 /// Stacks views vertically (row-wise, promoting 0D/1D inputs via `atleast_2d`).
 ///
@@ -675,17 +675,17 @@ def stack :: Copy<'a> => own i64 -> ref [View<'a>] -> Result<Tensor<'a>, Error> 
 /// let b = Tensor.of_array [2] [3, 4]
 /// let vs = [Tensor.view (ref a), Tensor.view (ref b)]
 /// let empty: [i64] = []
-/// match Tensor.vstack (ref vs) with
+/// match Tensor.vstack vs with
 /// | Result.Ok t ->
-///     let tv = Tensor.view (ref t)
-///     Array.copy (Tensor.shape (ref tv))
+///     let tv = Tensor.view t
+///     Array.copy (Tensor.shape tv)
 /// | Result.Error _ -> empty
 /// ```
 def vstack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error> = \views ->
     if views.length == 0 then Result.Error (Error.InvalidShape [])
     else
-        let promoted = new [View<'a>](views.length, \i -> atleast_2d (ref views[i]))
-        concatenate 0 (ref promoted)
+        let promoted = new [View<'a>](views.length, \i -> atleast_2d views[i])
+        concatenate 0 promoted
 
 /// Stacks views horizontally (column-wise: axis 0 for 1D inputs, axis 1 for >= 2D inputs).
 ///
@@ -693,16 +693,16 @@ def vstack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error> = \views -
 /// let a = Tensor.of_array [2] [1, 2]
 /// let b = Tensor.of_array [2] [3, 4]
 /// let vs = [Tensor.view (ref a), Tensor.view (ref b)]
-/// match Tensor.hstack (ref vs) with
+/// match Tensor.hstack vs with
 /// | Result.Ok t -> Tensor.to_array t
 /// | Result.Error _ -> []
 /// ```
 def hstack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error> = \views ->
     if views.length == 0 then Result.Error (Error.InvalidShape [])
     else
-        let promoted = new [View<'a>](views.length, \i -> atleast_1d (ref views[i]))
+        let promoted = new [View<'a>](views.length, \i -> atleast_1d views[i])
         let axis = if promoted[0].shape.length == 1 then 0 else 1
-        concatenate axis (ref promoted)
+        concatenate axis promoted
 
 /// Stacks views depth-wise along axis 2 (promoting inputs via `atleast_3d`).
 ///
@@ -711,17 +711,17 @@ def hstack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error> = \views -
 /// let b = Tensor.init [2, 2] (\i -> i + 10)
 /// let vs = [Tensor.view (ref a), Tensor.view (ref b)]
 /// let empty: [i64] = []
-/// match Tensor.dstack (ref vs) with
+/// match Tensor.dstack vs with
 /// | Result.Ok t ->
-///     let tv = Tensor.view (ref t)
-///     Array.copy (Tensor.shape (ref tv))
+///     let tv = Tensor.view t
+///     Array.copy (Tensor.shape tv)
 /// | Result.Error _ -> empty
 /// ```
 def dstack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error> = \views ->
     if views.length == 0 then Result.Error (Error.InvalidShape [])
     else
-        let promoted = new [View<'a>](views.length, \i -> atleast_3d (ref views[i]))
-        concatenate 2 (ref promoted)
+        let promoted = new [View<'a>](views.length, \i -> atleast_3d views[i])
+        concatenate 2 promoted
 
 /// Stacks 1D views as columns into a 2D tensor (and joins >= 2D views along axis 1).
 ///
@@ -729,7 +729,7 @@ def dstack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error> = \views -
 /// let a = Tensor.of_array [2] [1, 2]
 /// let b = Tensor.of_array [2] [3, 4]
 /// let vs = [Tensor.view (ref a), Tensor.view (ref b)]
-/// match Tensor.column_stack (ref vs) with
+/// match Tensor.column_stack vs with
 /// | Result.Ok t -> Tensor.to_array t
 /// | Result.Error _ -> []
 /// ```
@@ -742,17 +742,17 @@ def column_stack :: Copy<'a> => ref [View<'a>] -> Result<Tensor<'a>, Error> = \v
             elif views[i].shape.length == 1 then
                 View { data: views[i].data, offset: views[i].offset, shape: [views[i].shape[0], 1], strides: [views[i].strides[0], 0] }
             else
-                View { data: views[i].data, offset: views[i].offset, shape: Array.copy (ref views[i].shape), strides: Array.copy (ref views[i].strides) })
-        concatenate 1 (ref promoted)
+                View { data: views[i].data, offset: views[i].offset, shape: Array.copy views[i].shape, strides: Array.copy views[i].strides })
+        concatenate 1 promoted
 
 /// Splits `view` into `sections` equal zero-copy views along `axis`; traps unless `sections >= 1`
 /// and `shape[axis]` is divisible by `sections`.
 ///
 /// ```tsuzuri run=2%20[3,%204]
 /// let t = Tensor.of_array [4] [1, 2, 3, 4]
-/// let v = Tensor.view (ref t)
-/// let parts = Tensor.split 0 2 (ref v)
-/// $"{parts.length} {Tensor.to_array (Tensor.own (ref parts[1]))}"
+/// let v = Tensor.view t
+/// let parts = Tensor.split 0 2 v
+/// $"{parts.length} {Tensor.to_array (Tensor.own parts[1])}"
 /// ```
 def split :: own i64 -> own i64 -> ref View<'a> -> [View<'a>] = \axis sections view ->
     let norm = normalize_axis axis view.shape.length
@@ -765,9 +765,9 @@ def split :: own i64 -> own i64 -> ref View<'a> -> [View<'a>] = \axis sections v
 ///
 /// ```tsuzuri run=3%20[2,%203]
 /// let t = Tensor.of_array [5] [1, 2, 3, 4, 5]
-/// let v = Tensor.view (ref t)
-/// let parts = Tensor.split_at 0 [1, 3] (ref v)
-/// $"{parts.length} {Tensor.to_array (Tensor.own (ref parts[1]))}"
+/// let v = Tensor.view t
+/// let parts = Tensor.split_at 0 [1, 3] v
+/// $"{parts.length} {Tensor.to_array (Tensor.own parts[1])}"
 /// ```
 def split_at :: own i64 -> own [i64] -> ref View<'a> -> [View<'a>] = \axis indices view ->
     let norm = normalize_axis axis view.shape.length
@@ -787,9 +787,9 @@ def split_at :: own i64 -> own [i64] -> ref View<'a> -> [View<'a>] = \axis indic
 ///
 /// ```tsuzuri run=3%20[1,%202]%20[5]
 /// let t = Tensor.of_array [5] [1, 2, 3, 4, 5]
-/// let v = Tensor.view (ref t)
-/// let parts = Tensor.array_split 0 3 (ref v)
-/// $"{parts.length} {Tensor.to_array (Tensor.own (ref parts[0]))} {Tensor.to_array (Tensor.own (ref parts[2]))}"
+/// let v = Tensor.view t
+/// let parts = Tensor.array_split 0 3 v
+/// $"{parts.length} {Tensor.to_array (Tensor.own parts[0])} {Tensor.to_array (Tensor.own parts[2])}"
 /// ```
 def array_split :: own i64 -> own i64 -> ref View<'a> -> [View<'a>] = \axis sections view ->
     let norm = normalize_axis axis view.shape.length
@@ -806,9 +806,9 @@ def array_split :: own i64 -> own i64 -> ref View<'a> -> [View<'a>] = \axis sect
 ///
 /// ```tsuzuri run=2%20[2,%204]
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
-/// let v = Tensor.view (ref t)
-/// let parts = Tensor.hsplit 2 (ref v)
-/// $"{parts.length} {Tensor.to_array (Tensor.own (ref parts[1]))}"
+/// let v = Tensor.view t
+/// let parts = Tensor.hsplit 2 v
+/// $"{parts.length} {Tensor.to_array (Tensor.own parts[1])}"
 /// ```
 def hsplit :: own i64 -> ref View<'a> -> [View<'a>] = \sections view ->
     assert (view.shape.length >= 1)
@@ -819,9 +819,9 @@ def hsplit :: own i64 -> ref View<'a> -> [View<'a>] = \sections view ->
 ///
 /// ```tsuzuri run=2%20[3,%204]
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
-/// let v = Tensor.view (ref t)
-/// let parts = Tensor.vsplit 2 (ref v)
-/// $"{parts.length} {Tensor.to_array (Tensor.own (ref parts[1]))}"
+/// let v = Tensor.view t
+/// let parts = Tensor.vsplit 2 v
+/// $"{parts.length} {Tensor.to_array (Tensor.own parts[1])}"
 /// ```
 def vsplit :: own i64 -> ref View<'a> -> [View<'a>] = \sections view ->
     assert (view.shape.length >= 2)
@@ -831,9 +831,9 @@ def vsplit :: own i64 -> ref View<'a> -> [View<'a>] = \sections view ->
 ///
 /// ```tsuzuri run=2%20[1,%203]
 /// let t = Tensor.init [1, 2, 2] (\i -> i)
-/// let v = Tensor.view (ref t)
-/// let parts = Tensor.dsplit 2 (ref v)
-/// $"{parts.length} {Tensor.to_array (Tensor.own (ref parts[1]))}"
+/// let v = Tensor.view t
+/// let parts = Tensor.dsplit 2 v
+/// $"{parts.length} {Tensor.to_array (Tensor.own parts[1])}"
 /// ```
 def dsplit :: own i64 -> ref View<'a> -> [View<'a>] = \sections view ->
     assert (view.shape.length >= 3)
@@ -845,7 +845,7 @@ def dsplit :: own i64 -> ref View<'a> -> [View<'a>] = \sections view ->
 
 private def assert_same_shape :: ref [i64] -> ref [i64] -> unit = \left right ->
     assert (left.length == right.length)
-    for d in 0i64 ..= (left.length - 1) do assert (left[d] == right[d])
+    for d in 0 ..= (left.length - 1) do assert (left[d] == right[d])
 
 /// Extracts elements where `cond` is `true` into a 1D tensor in row-major order; traps unless
 /// `cond` and `view` have identical shapes.
@@ -856,18 +856,18 @@ private def assert_same_shape :: ref [i64] -> ref [i64] -> unit = \left right ->
 /// Tensor.to_array (Tensor.mask (Tensor.view m) (Tensor.view t))
 /// ```
 def mask :: Copy<'a> => ref View<bool> -> ref View<'a> -> Tensor<'a> = \cond view ->
-    assert_same_shape (ref cond.shape) (ref view.shape)
-    let total = volume (ref view.shape)
+    assert_same_shape cond.shape view.shape
+    let total = volume view.shape
     let mut out = Vec.empty()
     if total > 0 then
         if view.shape.length == 0 then
-            if cond.data[cond.offset] then Vec.push_mut view.data[view.offset] (ref mut out)
+            if cond.data[cond.offset] then Vec.push_mut view.data[view.offset] out
         else
             let mut coords = new [i64](view.shape.length, \_ -> 0)
-            for flat in 0i64 ..= (total - 1) do
-                unflatten_into flat (ref view.shape) (ref mut coords)
-                if read_at_coords cond (ref coords) then
-                    Vec.push_mut (read_at_coords view (ref coords)) (ref mut out)
+            for flat in 0 ..= (total - 1) do
+                unflatten_into flat view.shape coords
+                if read_at_coords cond coords then
+                    Vec.push_mut (read_at_coords view coords) out
     let arr = Vec.to_array out
     Tensor { shape: [arr.length], data: arr }
 
@@ -883,20 +883,20 @@ def compress :: Copy<'a> => own i64 -> ref [bool] -> ref View<'a> -> Tensor<'a> 
     let dim = view.shape[norm]
     let limit = if condition.length < dim then condition.length else dim
     let mut keep = Vec.empty()
-    for i in 0i64 ..= (limit - 1) do
-        if condition[i] then Vec.push_mut i (ref mut keep)
+    for i in 0 ..= (limit - 1) do
+        if condition[i] then Vec.push_mut i keep
     let kept = Vec.to_array keep
-    let mut out_shape = Array.copy (ref view.shape)
-    Array.write norm kept.length (ref mut out_shape)
-    let total = volume (ref out_shape)
+    let mut out_shape = Array.copy view.shape
+    Array.write norm kept.length out_shape
+    let total = volume out_shape
     if total == 0 then Tensor { shape: out_shape, data: Array.init 0 (\_ -> view.data[0]) }
     else
         let mut out = new ['a](total, \_ -> view.data[view.offset])
         let mut coords = new [i64](rank, \_ -> 0)
-        for flat in 0i64 ..= (total - 1) do
-            unflatten_into flat (ref out_shape) (ref mut coords)
-            Array.write norm kept[coords[norm]] (ref mut coords)
-            Array.write flat (read_at_coords view (ref coords)) (ref mut out)
+        for flat in 0 ..= (total - 1) do
+            unflatten_into flat out_shape coords
+            Array.write norm kept[coords[norm]] coords
+            Array.write flat (read_at_coords view coords) out
         Tensor { shape: out_shape, data: out }
 
 /// Returns flat row-major indices of elements not equal to `Default.default()`.
@@ -907,18 +907,18 @@ def compress :: Copy<'a> => own i64 -> ref [bool] -> ref View<'a> -> Tensor<'a> 
 /// ```
 def flatnonzero :: (Eq<'a>, Default<'a>) => ref View<'a> -> [i64] = \view ->
     let zero_v: 'a = Default.default()
-    let total = volume (ref view.shape)
+    let total = volume view.shape
     let mut out = Vec.empty()
     if total > 0 then
         if view.shape.length == 0 then
-            if not (Eq.eq (ref view.data[view.offset]) (ref zero_v)) then Vec.push_mut 0 (ref mut out)
+            if not (Eq.eq view.data[view.offset] zero_v) then Vec.push_mut 0 out
         else
             let mut coords = new [i64](view.shape.length, \_ -> 0)
-            for flat in 0i64 ..= (total - 1) do
-                unflatten_into flat (ref view.shape) (ref mut coords)
+            for flat in 0 ..= (total - 1) do
+                unflatten_into flat view.shape coords
                 let mut slot = view.offset
-                for d in 0i64 ..= (coords.length - 1) do slot = slot + coords[d] * view.strides[d]
-                if not (Eq.eq (ref view.data[slot]) (ref zero_v)) then Vec.push_mut flat (ref mut out)
+                for d in 0 ..= (coords.length - 1) do slot = slot + coords[d] * view.strides[d]
+                if not (Eq.eq view.data[slot] zero_v) then Vec.push_mut flat out
     Vec.to_array out
 
 /// Returns one coordinate array per axis listing the indices of non-zero elements.
@@ -950,8 +950,8 @@ def nonzero :: (Eq<'a>, Default<'a>) => ref View<'a> -> [[i64]] = \view ->
 /// ```tsuzuri run=[2,%202]%20[0,%201,%201,%201]
 /// let t = Tensor.of_array [2, 2] [0, 5, 0, 9]
 /// let idx = Tensor.argwhere (Tensor.view t)
-/// let iv = Tensor.view (ref idx)
-/// $"{Tensor.shape (ref iv)} {Tensor.as_array (ref idx)}"
+/// let iv = Tensor.view idx
+/// $"{Tensor.shape iv} {Tensor.as_array idx}"
 /// ```
 def argwhere :: (Eq<'a>, Default<'a>) => ref View<'a> -> Tensor<i64> = \view ->
     let rank = view.shape.length
@@ -962,10 +962,10 @@ def argwhere :: (Eq<'a>, Default<'a>) => ref View<'a> -> Tensor<i64> = \view ->
     else
         let mut out = new [i64](total, \_ -> 0)
         let mut coords = new [i64](rank, \_ -> 0)
-        for i in 0i64 ..= (n - 1) do
-            unflatten_into flats[i] (ref view.shape) (ref mut coords)
-            for d in 0i64 ..= (rank - 1) do
-                Array.write (i * rank + d) coords[d] (ref mut out)
+        for i in 0 ..= (n - 1) do
+            unflatten_into flats[i] view.shape coords
+            for d in 0 ..= (rank - 1) do
+                Array.write (i * rank + d) coords[d] out
         Tensor { shape: [n, rank], data: out }
 
 /// Overwrites every element of `target` where `cond` is `true` with `value`; traps if shapes differ.
@@ -973,26 +973,26 @@ def argwhere :: (Eq<'a>, Default<'a>) => ref View<'a> -> Tensor<i64> = \view ->
 /// ```tsuzuri run=[1,%200,%203,%200]
 /// let mut data = [1, 2, 3, 4]
 /// let cond = Tensor.of_array [2, 2] [false, true, false, true]
-/// let mut m = Tensor.borrow_mut [2, 2] (ref mut data)
-/// Tensor.put_mask (Tensor.view cond) 0 (ref mut m)
+/// let mut m = Tensor.borrow_mut [2, 2] data
+/// Tensor.put_mask (Tensor.view cond) 0 m
 /// $"{data}"
 /// ```
 def put_mask { r } :: Copy<'a> => ref View<bool> -> own 'a -> ref mut Mut<'a> { r } -> unit = \cond value target ->
-    assert_same_shape (ref cond.shape) (ref target.shape)
-    let total = volume (ref target.shape)
+    assert_same_shape cond.shape target.shape
+    let total = volume target.shape
     if total > 0 then
         if target.shape.length == 0 then
             if cond.data[cond.offset] then Array.write target.offset value target.data
         else
-            let shape = Array.copy (ref target.shape)
-            let dst_strides = Array.copy (ref target.strides)
+            let shape = Array.copy target.shape
+            let dst_strides = Array.copy target.strides
             let dst_offset = target.offset
             let mut coords = new [i64](shape.length, \_ -> 0)
-            for flat in 0i64 ..= (total - 1) do
-                unflatten_into flat (ref shape) (ref mut coords)
-                if read_at_coords cond (ref coords) then
+            for flat in 0 ..= (total - 1) do
+                unflatten_into flat shape coords
+                if read_at_coords cond coords then
                     let mut slot = dst_offset
-                    for d in 0i64 ..= (shape.length - 1) do slot = slot + coords[d] * dst_strides[d]
+                    for d in 0 ..= (shape.length - 1) do slot = slot + coords[d] * dst_strides[d]
                     Array.write slot value target.data
 
 /// Selects elements from `on_true` or `on_false` according to `cond`, broadcasting all three inputs.
@@ -1034,8 +1034,8 @@ def clip :: (Ord<'a>, Copy<'a>) => own 'a -> own 'a -> ref View<'a> -> Tensor<'a
 /// let t = Tensor.of_array [2, 2] [10, 20, 30, 40]
 /// let idx = Tensor.of_array [2] [-1, 0]
 /// let r = Tensor.take 0 (Tensor.view idx) (Tensor.view t)
-/// let rv = Tensor.view (ref r)
-/// $"{Tensor.shape (ref rv)} {Tensor.as_array (ref r)}"
+/// let rv = Tensor.view r
+/// $"{Tensor.shape rv} {Tensor.as_array r}"
 /// ```
 def take :: Copy<'a> => own i64 -> ref View<i64> -> ref View<'a> -> Tensor<'a> = \axis indices view ->
     let v_rank = view.shape.length
@@ -1044,10 +1044,10 @@ def take :: Copy<'a> => own i64 -> ref View<i64> -> ref View<'a> -> Tensor<'a> =
     let out_rank = v_rank - 1 + i_rank
     assert (out_rank <= 64)
     let mut out_shape = new [i64](out_rank, \_ -> 0)
-    for d in 0i64 ..= (norm - 1) do Array.write d view.shape[d] (ref mut out_shape)
-    for d in 0i64 ..= (i_rank - 1) do Array.write (norm + d) indices.shape[d] (ref mut out_shape)
-    for d in (norm + 1) ..= (v_rank - 1) do Array.write (d - 1 + i_rank) view.shape[d] (ref mut out_shape)
-    let total = volume (ref out_shape)
+    for d in 0 ..= (norm - 1) do Array.write d view.shape[d] out_shape
+    for d in 0 ..= (i_rank - 1) do Array.write (norm + d) indices.shape[d] out_shape
+    for d in (norm + 1) ..= (v_rank - 1) do Array.write (d - 1 + i_rank) view.shape[d] out_shape
+    let total = volume out_shape
     let dim = view.shape[norm]
     if total == 0 then Tensor { shape: out_shape, data: Array.init 0 (\_ -> view.data[0]) }
     else
@@ -1055,15 +1055,15 @@ def take :: Copy<'a> => own i64 -> ref View<i64> -> ref View<'a> -> Tensor<'a> =
         let mut out_coords = new [i64](out_rank, \_ -> 0)
         let mut idx_coords = new [i64](i_rank, \_ -> 0)
         let mut src_coords = new [i64](v_rank, \_ -> 0)
-        for flat in 0i64 ..= (total - 1) do
-            unflatten_into flat (ref out_shape) (ref mut out_coords)
-            for d in 0i64 ..= (i_rank - 1) do Array.write d out_coords[norm + d] (ref mut idx_coords)
-            let raw_pos = if i_rank == 0 then indices.data[indices.offset] else read_at_coords indices (ref idx_coords)
+        for flat in 0 ..= (total - 1) do
+            unflatten_into flat out_shape out_coords
+            for d in 0 ..= (i_rank - 1) do Array.write d out_coords[norm + d] idx_coords
+            let raw_pos = if i_rank == 0 then indices.data[indices.offset] else read_at_coords indices idx_coords
             let pos = normalize_axis raw_pos dim
-            for d in 0i64 ..= (norm - 1) do Array.write d out_coords[d] (ref mut src_coords)
-            Array.write norm pos (ref mut src_coords)
-            for d in (norm + 1) ..= (v_rank - 1) do Array.write d out_coords[d - 1 + i_rank] (ref mut src_coords)
-            Array.write flat (read_at_coords view (ref src_coords)) (ref mut out)
+            for d in 0 ..= (norm - 1) do Array.write d out_coords[d] src_coords
+            Array.write norm pos src_coords
+            for d in (norm + 1) ..= (v_rank - 1) do Array.write d out_coords[d - 1 + i_rank] src_coords
+            Array.write flat (read_at_coords view src_coords) out
         Tensor { shape: out_shape, data: out }
 
 /// Gathers values from `view` along `axis` using 1-to-1 coordinate indices of the same rank
@@ -1078,21 +1078,21 @@ def take_along_axis :: Copy<'a> => own i64 -> ref View<i64> -> ref View<'a> -> T
     let rank = view.shape.length
     assert (indices.shape.length == rank)
     let norm = normalize_axis axis rank
-    for d in 0i64 ..= (rank - 1) do
+    for d in 0 ..= (rank - 1) do
         if d != norm then assert (indices.shape[d] == view.shape[d])
-    let out_shape = Array.copy (ref indices.shape)
-    let total = volume (ref out_shape)
+    let out_shape = Array.copy indices.shape
+    let total = volume out_shape
     let dim = view.shape[norm]
     if total == 0 then Tensor { shape: out_shape, data: Array.init 0 (\_ -> view.data[0]) }
     else
         let mut out = new ['a](total, \_ -> view.data[view.offset])
         let mut coords = new [i64](rank, \_ -> 0)
-        for flat in 0i64 ..= (total - 1) do
-            unflatten_into flat (ref out_shape) (ref mut coords)
-            let raw_pos = read_at_coords indices (ref coords)
+        for flat in 0 ..= (total - 1) do
+            unflatten_into flat out_shape coords
+            let raw_pos = read_at_coords indices coords
             let pos = normalize_axis raw_pos dim
-            Array.write norm pos (ref mut coords)
-            Array.write flat (read_at_coords view (ref coords)) (ref mut out)
+            Array.write norm pos coords
+            Array.write flat (read_at_coords view coords) out
         Tensor { shape: out_shape, data: out }
 
 /// Scatters `values` into `target` along `axis` at positions specified by `indices` (same shape as
@@ -1100,32 +1100,32 @@ def take_along_axis :: Copy<'a> => own i64 -> ref View<i64> -> ref View<'a> -> T
 ///
 /// ```tsuzuri run=[1,%209,%208,%204]
 /// let mut data = [1, 2, 3, 4]
-/// let mut m = Tensor.borrow_mut [2, 2] (ref mut data)
+/// let mut m = Tensor.borrow_mut [2, 2] data
 /// let idx = Tensor.of_array [2, 1] [1, 0]
 /// let vals = Tensor.of_array [2, 1] [9, 8]
-/// Tensor.put_along_axis 1 (Tensor.view idx) (Tensor.view vals) (ref mut m)
+/// Tensor.put_along_axis 1 (Tensor.view idx) (Tensor.view vals) m
 /// $"{data}"
 /// ```
 def put_along_axis { r } :: Copy<'a> => own i64 -> ref View<i64> -> ref View<'a> -> ref mut Mut<'a> { r } -> unit = \axis indices values target ->
     let rank = target.shape.length
     assert (indices.shape.length == rank && values.shape.length == rank)
-    assert_same_shape (ref indices.shape) (ref values.shape)
+    assert_same_shape indices.shape values.shape
     let norm = normalize_axis axis rank
-    for d in 0i64 ..= (rank - 1) do
+    for d in 0 ..= (rank - 1) do
         if d != norm then assert (indices.shape[d] == target.shape[d])
-    let total = volume (ref indices.shape)
+    let total = volume indices.shape
     let dim = target.shape[norm]
     if total > 0 then
-        let dst_strides = Array.copy (ref target.strides)
+        let dst_strides = Array.copy target.strides
         let dst_offset = target.offset
         let mut coords = new [i64](rank, \_ -> 0)
-        for flat in 0i64 ..= (total - 1) do
-            unflatten_into flat (ref indices.shape) (ref mut coords)
-            let raw_pos = read_at_coords indices (ref coords)
+        for flat in 0 ..= (total - 1) do
+            unflatten_into flat indices.shape coords
+            let raw_pos = read_at_coords indices coords
             let pos = normalize_axis raw_pos dim
-            let val = read_at_coords values (ref coords)
+            let val = read_at_coords values coords
             let mut slot = dst_offset
-            for d in 0i64 ..= (rank - 1) do
+            for d in 0 ..= (rank - 1) do
                 let p = if d == norm then pos else coords[d]
                 slot = slot + p * dst_strides[d]
             Array.write slot val target.data
@@ -1134,18 +1134,17 @@ instance Copy<'a> => Index<Tensor<'a>, Tensor<bool>, Tensor<'a>> {
     fn index cond self =
         let cv = view cond
         let sv = view self
-        mask (ref cv) (ref sv)
+        mask cv sv
 }
 
 instance Copy<'a> => Index<View<'a>, Tensor<bool>, Tensor<'a>> {
     fn index cond self =
         let cv = view cond
-        mask (ref cv) self
+        mask cv self
 }
 
 instance Copy<'a> => IndexMut<Mut<'a>, Tensor<bool>, 'a> {
     fn index_mut cond value self =
         let cv = view cond
-        put_mask (ref cv) value self
+        put_mask cv value self
 }
-

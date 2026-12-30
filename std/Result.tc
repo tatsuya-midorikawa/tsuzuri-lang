@@ -211,13 +211,13 @@ def Combine :: own Result<unit, 'e> -> own (unit -> Result<'a, 'e>) -> Result<'a
 def For :: Copy<'a> => own ['a] -> own ('a -> Result<unit, 'e>) -> Result<unit, 'e> = \values body ->
     let mut result = Ok ()
     let mut index = 0
-    while index < values.length && is_ok (ref result) do
+    while index < values.length && is_ok result do
         result = body values[index]
         index = index + 1
     result
 
 def While :: own (unit -> bool) -> own (unit -> Result<unit, 'e>) -> Result<unit, 'e> = \guard body ->
     let mut result = Ok ()
-    while is_ok (ref result) && guard () do
+    while is_ok result && guard () do
         result = body ()
     result

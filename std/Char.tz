@@ -31,11 +31,11 @@ const def is_alpha :: own char -> bool = \value -> is_lower value || is_upper va
 /// ```tsuzuri run=A%201%20é
 /// $"{Char.upper 'a'} {Char.upper '1'} {Char.upper 'é'}"
 /// ```
-const def upper :: own char -> char = \value -> if is_lower value then Char.of_u16 (Char.to_u16 value - 32i16u) else value
+const def upper :: own char -> char = \value -> if is_lower value then Char.of_u16 (Char.to_u16 value - 32) else value
 
 /// The lowercase form of an ASCII uppercase letter; any other `value` is returned unchanged.
 ///
 /// ```tsuzuri run=z%20?%20É
 /// $"{Char.lower 'Z'} {Char.lower '?'} {Char.lower 'É'}"
 /// ```
-const def lower :: own char -> char = \value -> if is_upper value then Char.of_u16 (Char.to_u16 value + 32i16u) else value
+const def lower :: own char -> char = \value -> if is_upper value then Char.of_u16 (Char.to_u16 value + 32) else value

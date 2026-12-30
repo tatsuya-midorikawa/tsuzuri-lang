@@ -82,7 +82,7 @@ def BindReturn :: own IO<'a> -> own ('a -> 'b) -> IO<'b> = \action transform -> 
 io def try_gets :: own unit -> Result<Maybe<string>, Error> = \_unit ->
     match IO.__read_line () with
     | (0, bytes) ->
-        match String.__try_from_utf8_slice (ref bytes) with
+        match String.__try_from_utf8_slice bytes with
         | Maybe.Some text -> Result.Ok (Maybe.Some text)
         | Maybe.None -> Result.Error InvalidEncoding
     | (1, _) -> Result.Ok Maybe.None
@@ -100,10 +100,10 @@ io def gets :: own unit -> Maybe<string> = \_unit -> Result.get (try_gets ())
 
 private io def try_output :: Display<'a> => own i32 -> own bool -> 'a -> Result<unit, Error> = \destination newline value ->
     let text = Display.display value
-    if String.is_well_formed (ref text) then
+    if String.is_well_formed text then
         let output = if newline then text + "\n" else text
-        let bytes = Utf8String.of_str (ref output)
-        match IO.__write destination (ref bytes) with
+        let bytes = Utf8String.of_str output
+        match IO.__write destination bytes with
         | 0 -> Result.Ok ()
         | 2 -> Result.Error Unavailable
         | _ -> Result.Error WriteFailed
@@ -117,7 +117,7 @@ private io def try_output :: Display<'a> => own i32 -> own bool -> 'a -> Result<
 /// let written = IO.try_print "hi"
 /// IO.puts (if Result.is_ok written then "!" else "?")
 /// ```
-io def try_print :: Display<'a> => 'a -> Result<unit, Error> = \value -> try_output 1i32 false value
+io def try_print :: Display<'a> => 'a -> Result<unit, Error> = \value -> try_output 1 false value
 
 /// Writes the display form of `value` and an LF to standard output, with the errors
 /// of `try_print`.
@@ -126,7 +126,7 @@ io def try_print :: Display<'a> => 'a -> Result<unit, Error> = \value -> try_out
 /// let written = IO.try_puts "hello"
 /// IO.puts (Result.is_ok written)
 /// ```
-io def try_puts :: Display<'a> => 'a -> Result<unit, Error> = \value -> try_output 1i32 true value
+io def try_puts :: Display<'a> => 'a -> Result<unit, Error> = \value -> try_output 1 true value
 
 /// Writes the display form of `value` to standard error without a newline, with the
 /// errors of `try_print`.
@@ -135,7 +135,7 @@ io def try_puts :: Display<'a> => 'a -> Result<unit, Error> = \value -> try_outp
 /// let written = IO.try_eprint "note: "
 /// IO.puts (Result.is_ok written)
 /// ```
-io def try_eprint :: Display<'a> => 'a -> Result<unit, Error> = \value -> try_output 2i32 false value
+io def try_eprint :: Display<'a> => 'a -> Result<unit, Error> = \value -> try_output 2 false value
 
 /// Writes the display form of `value` and an LF to standard error, with the errors
 /// of `try_print`.
@@ -144,7 +144,7 @@ io def try_eprint :: Display<'a> => 'a -> Result<unit, Error> = \value -> try_ou
 /// let written = IO.try_eputs "note"
 /// IO.puts (Result.is_ok written)
 /// ```
-io def try_eputs :: Display<'a> => 'a -> Result<unit, Error> = \value -> try_output 2i32 true value
+io def try_eputs :: Display<'a> => 'a -> Result<unit, Error> = \value -> try_output 2 true value
 
 /// Writes the display form of `value` to standard output without a newline; it traps
 /// where `try_print` gives an `Error`.

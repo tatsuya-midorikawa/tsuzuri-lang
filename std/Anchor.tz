@@ -22,7 +22,7 @@ instance Display<Error> {
 ///
 /// ```tsuzuri run=true
 /// let state = Anchor.create 42
-/// let key = Anchor.token (ref state)
+/// let key = Anchor.token state
 /// key > 0
 /// ```
 def token :: ref Anchor<'a> -> i64 = \anchor -> anchor.token
@@ -42,7 +42,7 @@ instance Drop<Shared<'a>> {
 ///
 /// ```tsuzuri run=true
 /// let state = Anchor.create_shared 42
-/// let key = Anchor.shared_token (ref state)
+/// let key = Anchor.shared_token state
 /// key > 0
 /// ```
 def shared_token :: ref Shared<'a> -> i64 = \shared -> shared.token

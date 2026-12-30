@@ -193,7 +193,7 @@ def Combine :: own Maybe<unit> -> own (unit -> Maybe<'a>) -> Maybe<'a> = \first 
 def For :: Copy<'a> => own ['a] -> own ('a -> Maybe<unit>) -> Maybe<unit> = \values body ->
     let mut result = Some ()
     let mut index = 0
-    while index < values.length && is_some (ref result) do
+    while index < values.length && is_some result do
         result = body values[index]
         index = index + 1
     result

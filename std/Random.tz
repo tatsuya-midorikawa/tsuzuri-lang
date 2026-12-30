@@ -7,7 +7,7 @@ private io def gather :: own i64 -> Result<[ubyte], Os.Error> = \count ->
     | (status, _) -> Result.Error (Os.error_of_status status)
 
 private def little_endian :: own [ubyte] -> i64u = \bytes ->
-    let mut value = 0ul
+    let mut value = 0
     let mut index = 7
     while index >= 0 do
         value = (value <<< 8) | (bytes[index] as i64u)
@@ -33,28 +33,28 @@ io def bytes :: own i64 -> Result<[ubyte], Os.Error> = \count -> gather count
 ///
 /// ```tsuzuri
 /// let word = Random.next_u64 ()
-/// IO.puts (Result.or 0i64u word)
+/// IO.puts (Result.or 0 word)
 /// ```
 io def next_u64 :: own unit -> Result<i64u, Os.Error> = \_unit -> word (gather 8)
 
-private pure def advance :: own i64u -> own i64u -> i64u = \state increment -> state * 6364136223846793005ul + increment
+private pure def advance :: own i64u -> own i64u -> i64u = \state increment -> state * 6364136223846793005 + increment
 
 /// A generator from a seed and a stream number (pcg32_srandom_r of pcg-c-basic).
 ///
 /// ```tsuzuri run=2707161783
-/// let generator = Random.pcg 42i64u 54i64u
+/// let generator = Random.pcg 42 54
 /// match Random.pcg_next_u32 generator with
 /// | (first, _) -> first
 /// ```
 pure def pcg :: own i64u -> own i64u -> Pcg = \seed sequence ->
-    let increment = (sequence <<< 1) | 1ul
-    let started = advance 0ul increment
+    let increment = (sequence <<< 1) | 1
+    let started = advance 0 increment
     Pcg { state: advance (started + seed) increment, increment: increment }
 
 /// The next 32 bits and the following generator (pcg32_random_r).
 ///
 /// ```tsuzuri run=2707161783%202068313097
-/// match Random.pcg_next_u32 (Random.pcg 42i64u 54i64u) with
+/// match Random.pcg_next_u32 (Random.pcg 42 54) with
 /// | (first, next) ->
 ///     match Random.pcg_next_u32 next with
 ///     | (second, _) -> $"{first} {second}"
@@ -68,7 +68,7 @@ pure def pcg_next_u32 :: own Pcg -> (i32u * Pcg) = \generator ->
 /// 64 bits from two outputs, the first as the high half, and the following generator.
 ///
 /// ```tsuzuri run=11627171325034361865
-/// match Random.pcg_next_u64 (Random.pcg 42i64u 54i64u) with
+/// match Random.pcg_next_u64 (Random.pcg 42 54) with
 /// | (value, _) -> value
 /// ```
 pure def pcg_next_u64 :: own Pcg -> (i64u * Pcg) = \generator ->
@@ -89,15 +89,15 @@ record SeedSequence { entropy: [i32u], spawn_key: [i32u], pool: [i32u], spawned:
 // The 32-bit words of a seed, low word first: one word below 2^32, two above.
 private pure def seed_words :: own i64u -> own Vec<i32u> -> Vec<i32u> = \value words ->
     let low = Vec.push_owned (value as i32u) words
-    if value >>> 32 == 0ul then low else Vec.push_owned ((value >>> 32) as i32u) low
+    if value >>> 32 == 0 then low else Vec.push_owned ((value >>> 32) as i32u) low
 
 private pure def hash_mix :: own i32u -> own i32u -> (i32u * i32u) = \value constant ->
-    let next = constant * 0x931e8875u
+    let next = constant * 0x931e8875
     let mixed = (value ^ constant) * next
     (mixed ^ (mixed >>> 16), next)
 
 private pure def mix_words :: own i32u -> own i32u -> i32u = \left right ->
-    let mixed = 0xca01f9ddu * left - 0x4973f715u * right
+    let mixed = 0xca01f9dd * left - 0x4973f715 * right
     mixed ^ (mixed >>> 16)
 
 // The pool of a seed sequence: four words that every word of the entropy and of the spawn key is mixed into. A
@@ -106,13 +106,13 @@ private pure def seed_pool :: ref [i32u] -> ref [i32u] -> [i32u] = \entropy spaw
     let mut gathered = Vec.empty()
     for index in 0 ..< entropy.length do gathered = Vec.push_owned entropy[index] gathered
     if spawn_key.length > 0 then
-        for _ in entropy.length ..< 4 do gathered = Vec.push_owned 0u gathered
+        for _ in entropy.length ..< 4 do gathered = Vec.push_owned 0 gathered
     for index in 0 ..< spawn_key.length do gathered = Vec.push_owned spawn_key[index] gathered
     let words = Vec.to_array gathered
-    let mut pool = [0u, 0u, 0u, 0u]
-    let mut constant = 0x43b0d7e5u
+    let mut pool = [0, 0, 0, 0]
+    let mut constant = 0x43b0d7e5
     for index in 0 ..< 4 do
-        let (mixed, next) = hash_mix (if index < words.length then words[index] else 0u) constant
+        let (mixed, next) = hash_mix (if index < words.length then words[index] else 0) constant
         constant = next
         pool[index] = mixed
     for source in 0 ..< 4 do
@@ -130,11 +130,11 @@ private pure def seed_pool :: ref [i32u] -> ref [i32u] -> [i32u] = \entropy spaw
 
 // The four 64-bit words that a pool expands to: each from two 32-bit outputs, the first as the low half.
 private pure def seed_state :: ref [i32u] -> [i64u] = \pool ->
-    let mut constant = 0x8b51f9ddu
-    let mut state = [0ul, 0ul, 0ul, 0ul]
+    let mut constant = 0x8b51f9dd
+    let mut state = [0, 0, 0, 0]
     for index in 0 ..< 8 do
         let masked = pool[index % 4] ^ constant
-        constant = constant * 0x58f38dedu
+        constant = constant * 0x58f38ded
         let scaled = masked * constant
         let word = (scaled ^ (scaled >>> 16)) as i64u
         state[index / 2] = if index % 2 == 0 then word else state[index / 2] | (word <<< 32)
@@ -145,8 +145,8 @@ private pure def seed_state :: ref [i32u] -> [i64u] = \pool ->
 /// `numpy.random.SeedSequence([a, b])` seed the same `pcg64` stream.
 ///
 /// ```tsuzuri run=12368030237656201616
-/// let seed = Random.seed_sequence [1i64u, 2i64u, 3i64u]
-/// let (first, _) = Random.pcg64_next_u64 (Random.pcg64_from_seed (ref seed))
+/// let seed = Random.seed_sequence [1, 2, 3]
+/// let (first, _) = Random.pcg64_next_u64 (Random.pcg64_from_seed seed)
 /// first
 /// ```
 pure def seed_sequence :: own [i64u] -> SeedSequence = \entropy ->
@@ -154,7 +154,7 @@ pure def seed_sequence :: own [i64u] -> SeedSequence = \entropy ->
     for index in 0 ..< entropy.length do words = seed_words entropy[index] words
     let run = Vec.to_array words
     let key: [i32u] = []
-    let pool = seed_pool (ref run) (ref key)
+    let pool = seed_pool run key
     SeedSequence { entropy: run, spawn_key: key, pool: pool, spawned: 0 }
 
 /// `count` child sequences for independent streams (one for each task or worker), and the parent to spawn from
@@ -162,10 +162,10 @@ pure def seed_sequence :: own [i64u] -> SeedSequence = \entropy ->
 /// parent gives new children. A negative `count` traps.
 ///
 /// ```tsuzuri run=3%20true
-/// let (children, parent) = Random.seed_sequence_spawn 3 (Random.seed_sequence [7i64u])
+/// let (children, parent) = Random.seed_sequence_spawn 3 (Random.seed_sequence [7])
 /// let (first, _) = Random.pcg64_next_u64 (Random.pcg64_from_seed (ref children[0]))
 /// let (second, _) = Random.pcg64_next_u64 (Random.pcg64_from_seed (ref children[1]))
-/// let (own_first, _) = Random.pcg64_next_u64 (Random.pcg64_from_seed (ref parent))
+/// let (own_first, _) = Random.pcg64_next_u64 (Random.pcg64_from_seed parent)
 /// $"{children.length} {first != second && first != own_first}"
 /// ```
 pure def seed_sequence_spawn :: own i64 -> own SeedSequence -> ([SeedSequence] * SeedSequence) = \count parent ->
@@ -175,51 +175,51 @@ pure def seed_sequence_spawn :: own i64 -> own SeedSequence -> ([SeedSequence] *
         let mut key = Vec.empty()
         for index in 0 ..< parent.spawn_key.length do key = Vec.push_owned parent.spawn_key[index] key
         let child_key = Vec.to_array (seed_words ((parent.spawned + offset) as i64u) key)
-        let pool = seed_pool (ref parent.entropy) (ref child_key)
-        let child = SeedSequence { entropy: Array.copy (ref parent.entropy), spawn_key: child_key, pool: pool, spawned: 0 }
+        let pool = seed_pool parent.entropy child_key
+        let child = SeedSequence { entropy: Array.copy parent.entropy, spawn_key: child_key, pool: pool, spawned: 0 }
         children = Vec.push_owned child children
     match parent with
     | SeedSequence { entropy: entropy, spawn_key: spawn_key, pool: pool, spawned: spawned } ->
         (Vec.to_array children, SeedSequence { entropy: entropy, spawn_key: spawn_key, pool: pool, spawned: spawned + count })
 
-private pure def pcg64_advance :: own i128u -> own i128u -> i128u = \state increment -> state * 47026247687942121848144207491837523525uq + increment
+private pure def pcg64_advance :: own i128u -> own i128u -> i128u = \state increment -> state * 47026247687942121848144207491837523525 + increment
 
 /// A generator from seed material: 256 bits of the sequence become the state and the stream
 /// (pcg_setseq_128_srandom_r). `numpy.random.PCG64(numpy.random.SeedSequence(...))` gives the same stream.
 ///
 /// ```tsuzuri run=12368030237656201616%202047858591075935483
-/// let seed = Random.seed_sequence [1i64u, 2i64u, 3i64u]
-/// let (first, next) = Random.pcg64_next_u64 (Random.pcg64_from_seed (ref seed))
+/// let seed = Random.seed_sequence [1, 2, 3]
+/// let (first, next) = Random.pcg64_next_u64 (Random.pcg64_from_seed seed)
 /// let (second, _) = Random.pcg64_next_u64 next
 /// $"{first} {second}"
 /// ```
 pure def pcg64_from_seed :: ref SeedSequence -> Pcg64 = \seed ->
-    let words = seed_state (ref seed.pool)
+    let words = seed_state seed.pool
     let initial = ((words[0] as i128u) <<< 64) | (words[1] as i128u)
     let stream = ((words[2] as i128u) <<< 64) | (words[3] as i128u)
-    let increment = (stream <<< 1) | 1uq
-    Pcg64 { state: pcg64_advance (pcg64_advance 0uq increment + initial) increment, increment: increment }
+    let increment = (stream <<< 1) | 1
+    Pcg64 { state: pcg64_advance (pcg64_advance 0 increment + initial) increment, increment: increment }
 
 /// A generator from one seed: `pcg64_from_seed (seed_sequence [seed])`. The same seed gives the same stream on every
 /// target and at every optimization level, and it is the stream of `numpy.random.PCG64(seed)`.
 ///
 /// ```tsuzuri run=14276969152011380360
-/// let (first, _) = Random.pcg64_next_u64 (Random.pcg64 42i64u)
+/// let (first, _) = Random.pcg64_next_u64 (Random.pcg64 42)
 /// first
 /// ```
 pure def pcg64 :: own i64u -> Pcg64 = \seed ->
     let sequence = seed_sequence [seed]
-    pcg64_from_seed (ref sequence)
+    pcg64_from_seed sequence
 
 private def pcg64_of_entropy :: own Result<[ubyte], Os.Error> -> Result<Pcg64, Os.Error> = \gathered ->
     match gathered with
     | Result.Error error -> Result.Error error
     | Result.Ok data ->
-        let mut entropy = [0ul, 0ul, 0ul, 0ul]
+        let mut entropy = [0, 0, 0, 0]
         for index in 0 ..< 32 do
             entropy[index / 8] = (entropy[index / 8] | ((data[index] as i64u) <<< (((index % 8) * 8) as i64u)))
         let sequence = seed_sequence entropy
-        Result.Ok (pcg64_from_seed (ref sequence))
+        Result.Ok (pcg64_from_seed sequence)
 
 /// A generator seeded with 256 bits from the operating system (`Random.bytes`).
 ///
@@ -236,7 +236,7 @@ io def pcg64_from_os :: own unit -> Result<Pcg64, Os.Error> = \_unit -> pcg64_of
 /// The next 64 bits and the following generator (pcg_setseq_128_xsl_rr_64_random_r).
 ///
 /// ```tsuzuri run=14276969152011380360%208095878257575067585
-/// let (first, next) = Random.pcg64_next_u64 (Random.pcg64 42i64u)
+/// let (first, next) = Random.pcg64_next_u64 (Random.pcg64 42)
 /// let (second, _) = Random.pcg64_next_u64 next
 /// $"{first} {second}"
 /// ```
@@ -249,7 +249,7 @@ pure def pcg64_next_u64 :: own Pcg64 -> (i64u * Pcg64) = \generator ->
 /// is a multiple of 2^-53 and 1.0 never comes out.
 ///
 /// ```tsuzuri run=true
-/// let (value, _) = Random.pcg64_next_f64 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_next_f64 (Random.pcg64 42)
 /// value == 0.7739560485559633
 /// ```
 pure def pcg64_next_f64 :: own Pcg64 -> (f64 * Pcg64) = \generator ->
@@ -260,7 +260,7 @@ pure def pcg64_next_f64 :: own Pcg64 -> (f64 * Pcg64) = \generator ->
 /// following generator. `low >= high` traps; the span may be as wide as `i64` (2^64 - 1 values).
 ///
 /// ```tsuzuri run=true
-/// let (value, _) = Random.pcg64_next_i64_range 10 20 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_next_i64_range 10 20 (Random.pcg64 42)
 /// value >= 10 && value < 20
 /// ```
 pure def pcg64_next_i64_range :: own i64 -> own i64 -> own Pcg64 -> (i64 * Pcg64) = \low high generator ->
@@ -270,7 +270,7 @@ pure def pcg64_next_i64_range :: own i64 -> own i64 -> own Pcg64 -> (i64 * Pcg64
     let mut state = after
     let mut product = (first as i128u) * (span as i128u)
     if (product as i64u) < span then
-        let threshold = (Int.wrapping_sub 0ul span) % span
+        let threshold = (Int.wrapping_sub 0 span) % span
         while (product as i64u) < threshold do
             let (bits, next) = pcg64_next_u64 state
             state = next
@@ -282,7 +282,7 @@ pure def pcg64_next_i64_range :: own i64 -> own i64 -> own Pcg64 -> (i64 * Pcg64
 /// near `high` (with probability about `ulp(high) / (2 * (high - low))`).
 ///
 /// ```tsuzuri run=true
-/// let (value, _) = Random.pcg64_uniform (-1.0) 3.0 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_uniform (-1.0) 3.0 (Random.pcg64 42)
 /// value >= -1.0 && value < 3.0
 /// ```
 pure def pcg64_uniform :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \low high generator ->
@@ -294,7 +294,7 @@ pure def pcg64_uniform :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \lo
 /// for about 1 sample in 80.
 ///
 /// ```tsuzuri run=true
-/// let (value, _) = Random.pcg64_standard_normal (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_standard_normal (Random.pcg64 42)
 /// Math.is_finite value
 /// ```
 pure def pcg64_standard_normal :: own Pcg64 -> (f64 * Pcg64) = \generator ->
@@ -317,7 +317,7 @@ pure def pcg64_standard_normal :: own Pcg64 -> (f64 * Pcg64) = \generator ->
 /// `scale`, and a `loc` that is not finite, trap.
 ///
 /// ```tsuzuri run=10
-/// let (value, _) = Random.pcg64_normal 10.0 0.0 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_normal 10.0 0.0 (Random.pcg64 42)
 /// value
 /// ```
 pure def pcg64_normal :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \loc scale generator ->
@@ -329,7 +329,7 @@ pure def pcg64_normal :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \loc
 /// NaN or infinite `scale` traps.
 ///
 /// ```tsuzuri run=true
-/// let (value, _) = Random.pcg64_exponential 2.0 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_exponential 2.0 (Random.pcg64 42)
 /// value >= 0.0
 /// ```
 pure def pcg64_exponential :: own f64 -> own Pcg64 -> (f64 * Pcg64) = \scale generator ->
@@ -381,7 +381,7 @@ private pure def gamma_unit_log :: own f64 -> own Pcg64 -> (f64 * f64 * Pcg64) =
 /// `shape <= 0`, a negative `scale`, and a NaN or an infinity in either, trap.
 ///
 /// ```tsuzuri run=true
-/// let (value, _) = Random.pcg64_gamma 2.5 1.5 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_gamma 2.5 1.5 (Random.pcg64 42)
 /// value > 0.0
 /// ```
 pure def pcg64_gamma :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \shape scale generator ->
@@ -393,7 +393,7 @@ pure def pcg64_gamma :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \shap
 /// 1, otherwise `x / (x + y)` for two gamma numbers. `a <= 0`, `b <= 0`, a NaN and an infinity trap.
 ///
 /// ```tsuzuri run=true
-/// let (value, _) = Random.pcg64_beta 2.0 5.0 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_beta 2.0 5.0 (Random.pcg64 42)
 /// value >= 0.0 && value <= 1.0
 /// ```
 pure def pcg64_beta :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \a b generator ->
@@ -440,7 +440,7 @@ pure def pcg64_beta :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \a b g
 /// `df <= 0`, a NaN and an infinity trap.
 ///
 /// ```tsuzuri run=true
-/// let (value, _) = Random.pcg64_chisquare 3.0 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_chisquare 3.0 (Random.pcg64 42)
 /// value > 0.0
 /// ```
 pure def pcg64_chisquare :: own f64 -> own Pcg64 -> (f64 * Pcg64) = \df generator ->
@@ -452,7 +452,7 @@ pure def pcg64_chisquare :: own f64 -> own Pcg64 -> (f64 * Pcg64) = \df generato
 /// inversion. A negative, NaN or infinite `scale`, and a `loc` that is not finite, trap.
 ///
 /// ```tsuzuri run=-3
-/// let (value, _) = Random.pcg64_laplace (-3.0) 0.0 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_laplace (-3.0) 0.0 (Random.pcg64 42)
 /// value
 /// ```
 pure def pcg64_laplace :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \loc scale generator ->
@@ -474,7 +474,7 @@ pure def pcg64_laplace :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \lo
 /// or infinite `sigma`, and a `mean` that is not finite, trap.
 ///
 /// ```tsuzuri run=1
-/// let (value, _) = Random.pcg64_lognormal 0.0 0.0 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_lognormal 0.0 0.0 (Random.pcg64 42)
 /// value
 /// ```
 pure def pcg64_lognormal :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \mean sigma generator ->
@@ -485,7 +485,7 @@ pure def pcg64_lognormal :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \
 /// of shape `df / 2`. `df <= 0`, a NaN and an infinity trap.
 ///
 /// ```tsuzuri run=true
-/// let (value, _) = Random.pcg64_standard_t 5.0 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_standard_t 5.0 (Random.pcg64 42)
 /// Math.is_finite value
 /// ```
 pure def pcg64_standard_t :: own f64 -> own Pcg64 -> (f64 * Pcg64) = \df generator ->
@@ -498,7 +498,7 @@ pure def pcg64_standard_t :: own f64 -> own Pcg64 -> (f64 * Pcg64) = \df generat
 /// its degrees of freedom. A value that is not above 0, a NaN and an infinity trap.
 ///
 /// ```tsuzuri run=true
-/// let (value, _) = Random.pcg64_f_dist 4.0 12.0 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_f_dist 4.0 12.0 (Random.pcg64 42)
 /// value > 0.0
 /// ```
 pure def pcg64_f_dist :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \dfnum dfden generator ->
@@ -524,7 +524,7 @@ pure def pcg64_f_dist :: own f64 -> own f64 -> own Pcg64 -> (f64 * Pcg64) = \dfn
 /// `true` with probability `p`: one `pcg64_next_f64` below `p`. A `p` outside `[0, 1]` and a NaN trap.
 ///
 /// ```tsuzuri run=true%20false
-/// let (always, next) = Random.pcg64_bernoulli 1.0 (Random.pcg64 42i64u)
+/// let (always, next) = Random.pcg64_bernoulli 1.0 (Random.pcg64 42)
 /// let (never, _) = Random.pcg64_bernoulli 0.0 next
 /// $"{always} {never}"
 /// ```
@@ -646,7 +646,7 @@ private pure def binomial_btpe :: own i64 -> own f64 -> own Pcg64 -> (i64 * Pcg6
 /// outside `[0, 1]` and a NaN trap.
 ///
 /// ```tsuzuri run=20%200
-/// let (all, next) = Random.pcg64_binomial 20 1.0 (Random.pcg64 42i64u)
+/// let (all, next) = Random.pcg64_binomial 20 1.0 (Random.pcg64 42)
 /// let (none, _) = Random.pcg64_binomial 20 0.0 next
 /// $"{all} {none}"
 /// ```
@@ -688,7 +688,7 @@ private pure def log_gamma :: own f64 -> f64 = \value ->
 /// above 9.223372006484771e18 (the result would not fit `i64`), trap.
 ///
 /// ```tsuzuri run=0
-/// let (value, _) = Random.pcg64_poisson 0.0 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_poisson 0.0 (Random.pcg64 42)
 /// value
 /// ```
 pure def pcg64_poisson :: own f64 -> own Pcg64 -> (i64 * Pcg64) = \lam generator ->
@@ -735,7 +735,7 @@ pure def pcg64_poisson :: own f64 -> own Pcg64 -> (i64 * Pcg64) = \lam generator
 /// above the range of `i64` (a `p` below about 1e-17) is the largest `i64`.
 ///
 /// ```tsuzuri run=1
-/// let (value, _) = Random.pcg64_geometric 1.0 (Random.pcg64 42i64u)
+/// let (value, _) = Random.pcg64_geometric 1.0 (Random.pcg64 42)
 /// value
 /// ```
 pure def pcg64_geometric :: own f64 -> own Pcg64 -> (i64 * Pcg64) = \p generator ->

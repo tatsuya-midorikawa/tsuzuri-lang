@@ -51,7 +51,7 @@ def rfind :: ref string -> ref string -> Maybe<i64> = \needle text -> String.__r
 /// ```
 def contains :: ref string -> ref string -> bool = \needle text ->
     let result = String.__find_from 0 needle text
-    Maybe.is_some (ref result)
+    Maybe.is_some result
 
 /// Whether `text` begins with `prefix`.
 ///
@@ -136,7 +136,7 @@ def join :: ref string -> ref [string] -> string = \separator parts ->
 /// ```
 def concat :: ref [string] -> string = \parts ->
     let empty = ""
-    join (ref empty) parts
+    join empty parts
 
 @cold
 private def split_multi :: ref string -> ref string -> [string] = \separator text ->
@@ -177,7 +177,7 @@ def split :: ref string -> ref string -> [string] = \separator text ->
     else
         split_multi separator text
 
-private def whitespace :: own i16u -> bool = \value -> value == 32i16u || (value >= 9i16u && value <= 13i16u)
+private def whitespace :: own i16u -> bool = \value -> value == 32 || (value >= 9 && value <= 13)
 
 /// `text` without its leading ASCII whitespace (code units 9 to 13 and 32).
 ///

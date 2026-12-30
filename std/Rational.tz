@@ -2,65 +2,65 @@
 // with integer scalars (`i64` / `i128`). All `Rational.*` functions are compiler builtins.
 
 instance Add<r64, i64, r64> {
-    fn add left right = Rational.__scalar_op (deref left) (deref right) 0i32
+    fn add left right = Rational.__scalar_op (deref left) (deref right) 0
 }
 
 instance Add<i64, r64, r64> {
-    fn add left right = Rational.__scalar_op (deref right) (deref left) 0i32
+    fn add left right = Rational.__scalar_op (deref right) (deref left) 0
 }
 
 instance Sub<r64, i64, r64> {
-    fn sub left right = Rational.__scalar_op (deref left) (deref right) 1i32
+    fn sub left right = Rational.__scalar_op (deref left) (deref right) 1
 }
 
 instance Sub<i64, r64, r64> {
-    fn sub left right = Rational.__scalar_op (deref right) (deref left) 2i32
+    fn sub left right = Rational.__scalar_op (deref right) (deref left) 2
 }
 
 instance Mul<r64, i64, r64> {
-    fn mul left right = Rational.__scalar_op (deref left) (deref right) 3i32
+    fn mul left right = Rational.__scalar_op (deref left) (deref right) 3
 }
 
 instance Mul<i64, r64, r64> {
-    fn mul left right = Rational.__scalar_op (deref right) (deref left) 3i32
+    fn mul left right = Rational.__scalar_op (deref right) (deref left) 3
 }
 
 instance Div<r64, i64, r64> {
-    fn div left right = Rational.__scalar_op (deref left) (deref right) 4i32
+    fn div left right = Rational.__scalar_op (deref left) (deref right) 4
 }
 
 instance Div<i64, r64, r64> {
-    fn div left right = Rational.__scalar_op (deref right) (deref left) 5i32
+    fn div left right = Rational.__scalar_op (deref right) (deref left) 5
 }
 
 instance Add<r128, i128, r128> {
-    fn add left right = Rational.__scalar_op (deref left) (deref right) 0i32
+    fn add left right = Rational.__scalar_op (deref left) (deref right) 0
 }
 
 instance Add<i128, r128, r128> {
-    fn add left right = Rational.__scalar_op (deref right) (deref left) 0i32
+    fn add left right = Rational.__scalar_op (deref right) (deref left) 0
 }
 
 instance Sub<r128, i128, r128> {
-    fn sub left right = Rational.__scalar_op (deref left) (deref right) 1i32
+    fn sub left right = Rational.__scalar_op (deref left) (deref right) 1
 }
 
 instance Sub<i128, r128, r128> {
-    fn sub left right = Rational.__scalar_op (deref right) (deref left) 2i32
+    fn sub left right = Rational.__scalar_op (deref right) (deref left) 2
 }
 
 instance Mul<r128, i128, r128> {
-    fn mul left right = Rational.__scalar_op (deref left) (deref right) 3i32
+    fn mul left right = Rational.__scalar_op (deref left) (deref right) 3
 }
 
 instance Mul<i128, r128, r128> {
-    fn mul left right = Rational.__scalar_op (deref right) (deref left) 3i32
+    fn mul left right = Rational.__scalar_op (deref right) (deref left) 3
 }
 
 instance Div<r128, i128, r128> {
-    fn div left right = Rational.__scalar_op (deref left) (deref right) 4i32
+    fn div left right = Rational.__scalar_op (deref left) (deref right) 4
 }
 
 instance Div<i128, r128, r128> {
-    fn div left right = Rational.__scalar_op (deref right) (deref left) 5i32
+    fn div left right = Rational.__scalar_op (deref right) (deref left) 5
 }

@@ -1,6 +1,6 @@
 private io def reading :: own i32 -> Result<i64, Os.Error> = \clock ->
     let nanoseconds = Os.__clock clock
-    if nanoseconds == -9223372036854775808 then Result.Error (Os.Error { kind: Os.Other, code: 0i32 })
+    if nanoseconds == -9223372036854775808 then Result.Error (Os.Error { kind: Os.Other, code: 0 })
     else Result.Ok nanoseconds
 
 private io def pause :: own i64 -> Result<unit, Os.Error> = \milliseconds ->
@@ -17,7 +17,7 @@ private io def pause :: own i64 -> Result<unit, Os.Error> = \milliseconds ->
 /// | (Result.Ok first, Result.Ok last) -> IO.puts (str ((last - first) / 1000000) + " ms")
 /// | _ -> IO.puts "no clock"
 /// ```
-io def mono :: own unit -> Result<i64, Os.Error> = \_unit -> reading 0i32
+io def mono :: own unit -> Result<i64, Os.Error> = \_unit -> reading 0
 
 /// Nanoseconds since 1970-01-01 UTC. A time that does not fit an `i64`, or equals `-9223372036854775808`
 /// nanoseconds (1677-09-21T00:12:43.145224192Z), is `Other`.
@@ -27,7 +27,7 @@ io def mono :: own unit -> Result<i64, Os.Error> = \_unit -> reading 0i32
 /// | Result.Ok nanoseconds -> IO.puts (str (nanoseconds / 1000000000) + " s since 1970")
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
-io def unix :: own unit -> Result<i64, Os.Error> = \_unit -> reading 1i32
+io def unix :: own unit -> Result<i64, Os.Error> = \_unit -> reading 1
 
 /// Waits at least the given milliseconds; a negative count is `InvalidInput`, and 0 returns at once.
 ///

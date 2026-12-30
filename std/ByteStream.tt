@@ -6,11 +6,11 @@
 /// ```tsuzuri run=5
 /// def pull_len :: ByteStream.ByteRead<'r> => ref mut 'r -> i64
 /// fn pull_len source =
-///     let mut buf = [0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy]
+///     let mut buf = [0, 0, 0, 0, 0, 0, 0, 0]
 ///     ByteStream.ByteRead.read_into (ref mut buf[0 ..< buf.length]) source |> Result.or (-1)
 ///
 /// let mut cur = BufIo.cursor (Utf8String.to_bytes u8"hello")
-/// pull_len (ref mut cur)
+/// pull_len cur
 /// ```
 class ByteRead<'r> {
     /// Reads up to `buffer.length` bytes into `buffer[0 ..< n]` and returns `Ok n`
@@ -27,11 +27,11 @@ class ByteRead<'r> {
 /// ```tsuzuri run=2
 /// def emit_ok :: ByteStream.ByteWrite<'w> => ref mut 'w -> i64
 /// fn emit_ok sink =
-///     let data = [79uy, 75uy]
+///     let data = [79, 75]
 ///     ByteStream.ByteWrite.write_some (ref data) sink |> Result.or (-1)
 ///
 /// let mut out: Vec<ubyte> = Vec.empty()
-/// emit_ok (ref mut out)
+/// emit_ok out
 /// ```
 class ByteWrite<'w> {
     /// Writes up to `data.length` bytes from the start of `data` and returns `Ok n`

@@ -49,14 +49,14 @@ def init :: ref Device -> own i64 -> own (i32 -> 'a) -> Buffer<'a> = \_device co
 /// ```
 def map :: Copy<'a> => ref Device -> own ('a -> 'b) -> own Buffer<'a> -> Buffer<'b> = \_device transform buffer ->
     let values = buffer.values
-    Buffer { values: Array.map_owned transform (ref values) }
+    Buffer { values: Array.map_owned transform values }
 
 /// Makes a buffer as `init` does, but a GPU device may compute `f32` and `f16` lanes with relaxed precision;
 /// the CPU reference gives the exact result of `init`.
 ///
 /// ```tsuzuri run=[0,%200.5,%201,%201.5]
 /// let device = Result.get (Gpu.request Gpu.CpuReference)
-/// Gpu.to_array (Gpu.init_relaxed device 4 (\index -> (index as f32) * 0.5f32))
+/// Gpu.to_array (Gpu.init_relaxed device 4 (\index -> (index as f32) * 0.5))
 /// ```
 def init_relaxed :: ref Device -> own i64 -> own (i32 -> 'a) -> Buffer<'a> = \device count initializer -> init device count initializer
 
@@ -65,8 +65,8 @@ def init_relaxed :: ref Device -> own i64 -> own (i32 -> 'a) -> Buffer<'a> = \de
 ///
 /// ```tsuzuri run=[0.25,%200.5,%201]
 /// let device = Result.get (Gpu.request Gpu.CpuReference)
-/// let buffer = Gpu.from_array device [1.0f32, 2.0f32, 4.0f32]
-/// Gpu.to_array (Gpu.map_relaxed device (\value -> value * 0.25f32) buffer)
+/// let buffer = Gpu.from_array device [1.0f, 2.0, 4.0]
+/// Gpu.to_array (Gpu.map_relaxed device (\value -> value * 0.25) buffer)
 /// ```
 def map_relaxed :: Copy<'a> => ref Device -> own ('a -> 'b) -> own Buffer<'a> -> Buffer<'b> = \device transform buffer -> map device transform buffer
 
@@ -93,18 +93,18 @@ private def map2_cpu :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref ['a]
 /// let device = Result.get (Gpu.request Gpu.CpuReference)
 /// let a = Gpu.from_array device [1, 2, 3]
 /// let b = Gpu.from_array device [10, 20, 30]
-/// Gpu.to_array (Gpu.map2 device (\x y -> x + y) (ref a) (ref b))
+/// Gpu.to_array (Gpu.map2 device (\x y -> x + y) a b)
 /// ```
 def map2 :: (Copy<'a>, Copy<'b>) => ref Device -> own ('a -> 'b -> 'c) -> ref Buffer<'a> -> ref Buffer<'b> -> Buffer<'c> = \_device combine left right ->
-    Buffer { values: map2_cpu combine (ref left.values) (ref right.values) }
+    Buffer { values: map2_cpu combine left.values right.values }
 
 /// Combines `left` and `right` as `map2` does, allowing relaxed `f32`/`f16` precision on a GPU device.
 ///
 /// ```tsuzuri run=[2.5,%204.5]
 /// let device = Result.get (Gpu.request Gpu.CpuReference)
-/// let a = Gpu.from_array device [1.0f32, 2.0f32]
-/// let b = Gpu.from_array device [1.5f32, 2.5f32]
-/// Gpu.to_array (Gpu.map2_relaxed device (\x y -> x + y) (ref a) (ref b))
+/// let a = Gpu.from_array device [1.0f, 2.0]
+/// let b = Gpu.from_array device [1.5, 2.5]
+/// Gpu.to_array (Gpu.map2_relaxed device (\x y -> x + y) a b)
 /// ```
 def map2_relaxed :: (Copy<'a>, Copy<'b>) => ref Device -> own ('a -> 'b -> 'c) -> ref Buffer<'a> -> ref Buffer<'b> -> Buffer<'c> = \device combine left right -> map2 device combine left right
 
@@ -114,19 +114,19 @@ private def reduce_pass_256 :: Copy<'a> => ('a -> 'a -> 'a) -> ref ['a] -> ['a] 
     let groups = (n + 255) / 256
     let mut out = new ['a](groups, \_ -> values[0])
     let mut scratch = new ['a](256, \_ -> values[0])
-    for g in 0i64 ..< groups do
+    for g in 0 ..< groups do
         let base = g * 256
         let rem = n - base
         let valid = if rem < 256 then rem else 256
-        for t in 0i64 ..< valid do
-            Array.write t values[base + t] (ref mut scratch)
+        for t in 0 ..< valid do
+            Array.write t values[base + t] scratch
         let mut stride = 128
         while stride >= 1 do
-            for tid in 0i64 ..< stride do
+            for tid in 0 ..< stride do
                 if tid + stride < valid then
-                    Array.write tid (combine scratch[tid] scratch[tid + stride]) (ref mut scratch)
+                    Array.write tid (combine scratch[tid] scratch[tid + stride]) scratch
             stride = stride / 2
-        Array.write g scratch[0] (ref mut out)
+        Array.write g scratch[0] out
     out
 
 private def reduce_tree_cpu :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> ref ['a] -> 'a = \identity combine values ->
@@ -135,7 +135,7 @@ private def reduce_tree_cpu :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> ref
     else
         let mut cur = reduce_pass_256 combine values
         while cur.length > 1 do
-            cur = reduce_pass_256 combine (ref cur)
+            cur = reduce_pass_256 combine cur
         combine identity cur[0]
 
 /// Reduces `buffer` on `device` in deterministic 256-lane binary trees and combines `identity` with
@@ -147,10 +147,10 @@ private def reduce_tree_cpu :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> ref
 /// ```tsuzuri run=10
 /// let device = Result.get (Gpu.request Gpu.CpuReference)
 /// let buf = Gpu.from_array device [1, 2, 3, 4]
-/// Gpu.reduce device 0 (\a b -> a + b) (ref buf)
+/// Gpu.reduce device 0 (\a b -> a + b) buf
 /// ```
 def reduce :: Copy<'a> => ref Device -> own 'a -> own ('a -> 'a -> 'a) -> ref Buffer<'a> -> 'a = \_device identity combine buffer ->
-    reduce_tree_cpu identity combine (ref buffer.values)
+    reduce_tree_cpu identity combine buffer.values
 
 /// Reduces `buffer` as `reduce` does, allowing relaxed `f32`/`f16` precision on a GPU device.
 /// `combine` must be associative and commutative for the result to equal a sequential fold; the
@@ -158,8 +158,8 @@ def reduce :: Copy<'a> => ref Device -> own 'a -> own ('a -> 'a -> 'a) -> ref Bu
 ///
 /// ```tsuzuri run=6
 /// let device = Result.get (Gpu.request Gpu.CpuReference)
-/// let buf = Gpu.from_array device [1.0f32, 2.0f32, 3.0f32]
-/// Gpu.reduce_relaxed device 0.0f32 (\a b -> a + b) (ref buf)
+/// let buf = Gpu.from_array device [1.0f, 2.0, 3.0]
+/// Gpu.reduce_relaxed device 0.0 (\a b -> a + b) buf
 /// ```
 def reduce_relaxed :: Copy<'a> => ref Device -> own 'a -> own ('a -> 'a -> 'a) -> ref Buffer<'a> -> 'a = \device identity combine buffer ->
     reduce device identity combine buffer
@@ -176,12 +176,12 @@ private def matmul_cpu :: Numeric<'a> => own i64 -> own i64 -> own i64 -> ref ['
     let out_len = check_matmul_dims m k n left.length right.length
     if out_len == 0 then []
     else
-        let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
-        let tile = 32i64
-        let mut ii = 0i64
+        let mut out = new ['a](out_len, \_ -> 0 as 'a)
+        let tile = 32
+        let mut ii = 0
         while ii < m do
             let i_end = if ii + tile < m then ii + tile else m
-            let mut pp = 0i64
+            let mut pp = 0
             while pp < k do
                 let p_end = if pp + tile < k then pp + tile else k
                 let mut i = ii
@@ -192,13 +192,13 @@ private def matmul_cpu :: Numeric<'a> => own i64 -> own i64 -> own i64 -> ref ['
                     while p < p_end do
                         let a_ip = left[a_row + p]
                         let b_row = p * n
-                        let mut j = 0i64
+                        let mut j = 0
                         while j < n do
                             let cur = out[c_row + j]
-                            Array.write (c_row + j) (cur + a_ip * right[b_row + j]) (ref mut out)
-                            j = j + 1i64
-                        p = p + 1i64
-                    i = i + 1i64
+                            Array.write (c_row + j) (cur + a_ip * right[b_row + j]) out
+                            j = j + 1
+                        p = p + 1
+                    i = i + 1
                 pp = pp + tile
             ii = ii + tile
         out
@@ -210,18 +210,18 @@ private def matmul_cpu :: Numeric<'a> => own i64 -> own i64 -> own i64 -> ref ['
 /// let device = Result.get (Gpu.request Gpu.CpuReference)
 /// let a = Gpu.from_array device [1, 2, 3, 4]
 /// let b = Gpu.from_array device [5, 6, 7, 8]
-/// Gpu.to_array (Gpu.matmul device 2 2 2 (ref a) (ref b))
+/// Gpu.to_array (Gpu.matmul device 2 2 2 a b)
 /// ```
 def matmul :: Numeric<'a> => ref Device -> own i64 -> own i64 -> own i64 -> ref Buffer<'a> -> ref Buffer<'a> -> Buffer<'a> = \_device m k n left right ->
-    Buffer { values: matmul_cpu m k n (ref left.values) (ref right.values) }
+    Buffer { values: matmul_cpu m k n left.values right.values }
 
 /// Row-major 2D matrix product as `matmul` does, allowing relaxed `f32`/`f16` precision on a GPU device.
 ///
 /// ```tsuzuri run=[19,%2022,%2043,%2050]
 /// let device = Result.get (Gpu.request Gpu.CpuReference)
-/// let a = Gpu.from_array device [1.0f32, 2.0f32, 3.0f32, 4.0f32]
-/// let b = Gpu.from_array device [5.0f32, 6.0f32, 7.0f32, 8.0f32]
-/// Gpu.to_array (Gpu.matmul_relaxed device 2 2 2 (ref a) (ref b))
+/// let a = Gpu.from_array device [1.0f, 2.0, 3.0, 4.0]
+/// let b = Gpu.from_array device [5.0, 6.0, 7.0, 8.0]
+/// Gpu.to_array (Gpu.matmul_relaxed device 2 2 2 a b)
 /// ```
 def matmul_relaxed :: Numeric<'a> => ref Device -> own i64 -> own i64 -> own i64 -> ref Buffer<'a> -> ref Buffer<'a> -> Buffer<'a> = \device m k n left right ->
     matmul device m k n left right
@@ -259,15 +259,15 @@ private def init_on :: ref Device -> own i64 -> own (i32 -> 'a) -> own i64 -> Bu
     | 0 -> Buffer { values: Array.init count (\index -> initializer (index as i32)) }
     | _ -> {
         let none: [i32] = [];
-        Buffer { values: Gpu.__run backend kernel 1 (ref none) count }
+        Buffer { values: Gpu.__run backend kernel 1 none count }
     }
 
 private def map_on :: Copy<'a> => ref Device -> own ('a -> 'b) -> own Buffer<'a> -> own i64 -> Buffer<'b> = \device transform buffer kernel ->
     let values = buffer.values
     let backend = Gpu.__select (backend_code device.backend) kernel 0 values.length
     match backend with
-    | 0 -> Buffer { values: Array.map_owned transform (ref values) }
-    | _ -> Buffer { values: Gpu.__run backend kernel 0 (ref values) values.length }
+    | 0 -> Buffer { values: Array.map_owned transform values }
+    | _ -> Buffer { values: Gpu.__run backend kernel 0 values values.length }
 
 private def map2_on :: (Copy<'a>, Copy<'b>) => ref Device -> own ('a -> 'b -> 'c) -> ref Buffer<'a> -> ref Buffer<'b> -> own i64 -> Buffer<'c> = \device combine left right kernel ->
     let l_len = left.values.length
@@ -282,17 +282,17 @@ private def map2_on :: (Copy<'a>, Copy<'b>) => ref Device -> own ('a -> 'b -> 'c
     assert (out_len <= 2147483647)
     let backend = Gpu.__select_op (backend_code device.backend) kernel 2 out_len (l_len + r_len + out_len)
     match backend with
-    | 0 -> Buffer { values: map2_cpu combine (ref left.values) (ref right.values) }
-    | _ -> Buffer { values: Gpu.__run_map2 backend kernel (ref left.values) (ref right.values) out_len }
+    | 0 -> Buffer { values: map2_cpu combine left.values right.values }
+    | _ -> Buffer { values: Gpu.__run_map2 backend kernel left.values right.values out_len }
 
 private def reduce_on :: Copy<'a> => ref Device -> own 'a -> own ('a -> 'a -> 'a) -> ref Buffer<'a> -> own i64 -> 'a = \device identity combine buffer kernel ->
     let n = buffer.values.length
     assert (n <= 2147483647)
     let backend = Gpu.__select_op (backend_code device.backend) kernel 3 n n
     match backend with
-    | 0 -> reduce_tree_cpu identity combine (ref buffer.values)
+    | 0 -> reduce_tree_cpu identity combine buffer.values
     | _ ->
-        let reduced = Gpu.__run_reduce backend kernel (ref buffer.values)
+        let reduced = Gpu.__run_reduce backend kernel buffer.values
         if n == 0 then identity else combine identity reduced
 
 private def matmul_on :: Numeric<'a> => ref Device -> own i64 -> own i64 -> own i64 -> ref Buffer<'a> -> ref Buffer<'a> -> own i64 -> Buffer<'a> = \device m k n left right kernel ->
@@ -300,8 +300,8 @@ private def matmul_on :: Numeric<'a> => ref Device -> own i64 -> own i64 -> own 
     let work_ops = if out_len == 0 || k == 0 then 0 elif out_len <= 9223372036854775807 / k then out_len * k else 9223372036854775807
     let backend = Gpu.__select_op (backend_code device.backend) kernel 4 work_ops (left.values.length + right.values.length + out_len)
     match backend with
-    | 0 -> Buffer { values: matmul_cpu m k n (ref left.values) (ref right.values) }
-    | _ -> Buffer { values: Gpu.__run_matmul backend kernel m k n (ref left.values) (ref right.values) }
+    | 0 -> Buffer { values: matmul_cpu m k n left.values right.values }
+    | _ -> Buffer { values: Gpu.__run_matmul backend kernel m k n left.values right.values }
 
 /// The backend that served the most recent `Gpu.init`, `Gpu.map`, `Gpu.map2`, `Gpu.reduce`, or
 /// `Gpu.matmul` call (relaxed or not) of a program that names a non-CPU backend: `CpuReference`
@@ -357,8 +357,8 @@ record Surface { id: i64 }
 /// fn show device layer = match Gpu.surface device 2 1 layer with
 ///     | Result.Ok surface -> {
 ///         let mut target = surface;
-///         let pixels = Gpu.from_array device [0xFFFF0000i32u, 0xFF0000FFi32u];
-///         match Gpu.present (ref pixels) (ref mut target) with
+///         let pixels = Gpu.from_array device [0xFFFF0000u, 0xFF0000FFu];
+///         match Gpu.present pixels target with
 ///         | Result.Ok _ -> 0
 ///         | Result.Error Gpu.Unavailable -> 1
 ///     }
@@ -378,7 +378,7 @@ def surface :: ref Device -> own i64 -> own i64 -> ref ObjC.Object -> Result<Sur
 ///
 /// ```tsuzuri
 /// def grow :: ref mut Gpu.Surface -> bool
-/// fn grow surface = Result.is_ok (ref (Gpu.resize 640 480 surface))
+/// fn grow surface = Result.is_ok (Gpu.resize 640 480 surface)
 /// ```
 def resize :: own i64 -> own i64 -> ref mut Surface -> Result<unit, Error> = \width height surface ->
     assert (width >= 1 && height >= 1)
@@ -393,8 +393,8 @@ def resize :: own i64 -> own i64 -> ref mut Surface -> Result<unit, Error> = \wi
 /// ```tsuzuri
 /// def clear :: ref Gpu.Device -> own i64 -> own i64 -> ref mut Gpu.Surface -> bool
 /// fn clear device width height surface =
-///     let black = Gpu.init device (width * height) (\_index -> 0xFF000000i32u)
-///     Result.is_ok (ref (Gpu.present (ref black) surface))
+///     let black = Gpu.init device (width * height) (\_index -> 0xFF000000)
+///     Result.is_ok (Gpu.present black surface)
 /// ```
 def present :: ref Buffer<i32u> -> ref mut Surface -> Result<unit, Error> = \pixels surface ->
-    if Gpu.__present (ref pixels.values) surface.id == 0 then Result.Ok () else Result.Error Unavailable
+    if Gpu.__present pixels.values surface.id == 0 then Result.Ok () else Result.Error Unavailable

@@ -44,7 +44,7 @@ def unfold :: Capture<'state> => own ('state -> Maybe<('a * 'state)>) -> own 'st
 ///
 /// ```tsuzuri run=[10,%2020,%2030]
 /// let numbers = [1, 2, 3]
-/// Array.to_seq (ref numbers) |> Seq.map (\n -> n * 10) |> Seq.to_array
+/// Array.to_seq numbers |> Seq.map (\n -> n * 10) |> Seq.to_array
 /// ```
 def map :: Capture<'a> => own ('a -> 'b) -> own Seq<'a> -> Seq<'b> = \transform sequence ->
     Seq.__state (\pair ->
@@ -58,7 +58,7 @@ def map :: Capture<'a> => own ('a -> 'b) -> own Seq<'a> -> Seq<'b> = \transform 
 ///
 /// ```tsuzuri run=[2,%204,%206]
 /// let numbers = [1, 2, 3, 4, 5, 6]
-/// Array.to_seq (ref numbers) |> Seq.filter (\n -> (deref n) % 2 == 0) |> Seq.to_array
+/// Array.to_seq numbers |> Seq.filter (\n -> (deref n) % 2 == 0) |> Seq.to_array
 /// ```
 def filter :: Capture<'a> => own (ref 'a -> bool) -> own Seq<'a> -> Seq<'a> = \predicate sequence ->
     Seq.__state (\pair ->
@@ -91,7 +91,7 @@ def of_iter :: (Iterator<'it, 'a>, Capture<'it>) => own 'it -> Seq<'a> = \iterat
         match pair with
         | (_env, it) ->
             let mut current = it
-            match Iterator.next (ref mut current) with
+            match Iterator.next current with
             | Maybe.Some value -> Maybe.Some (current, value)
             | Maybe.None -> Maybe.None) () iterator
 

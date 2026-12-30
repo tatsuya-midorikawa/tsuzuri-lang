@@ -687,7 +687,7 @@ def two :: Iterator<'it, 'a> => ref mut 'it -> Maybe<('a * 'a)> = \\it ->
     );
     let std = include_str!("../std/Iter.tz");
     let kept = std
-        .find("\n    while true do\n        match Iterator.__step (ref mut it) with\n        | Step.Yield item -> result = Maybe.Some item")
+        .find("\n    while true do\n        match Iterator.__step it with\n        | Step.Yield item -> result = Maybe.Some item")
         .map(|at| at + "\n    while true do\n".len())
         .unwrap();
     assert_eq!(
