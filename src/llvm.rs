@@ -3259,16 +3259,21 @@ fn apply_derived_ord_fast<'a>(module: &'a CheckedModule) -> std::borrow::Cow<'a,
     std::borrow::Cow::Owned(owned)
 }
 
+/// The rounds of simplification and fusion that `lower_std_builders` runs over a module.
+const FUSION_ROUNDS: usize = 12;
+
 /// `module` with the standard builders lowered before code generation, after the type, ownership and
 /// effect checks: the continuations of resolved `std::Maybe` / `std::Result` CEs are inlined into
 /// `match` control flow (PM29), and an `IO` value that is made and run at once is run without being
 /// made (PR66). A coverage build preserves `ce_inline` so `Maybe`/`Result` CE ownership matches the
 /// language contract (GB45), carries each inlined continuation's body counter through inlining
-/// (GB24), and skips `io_direct` and `simplify`.
+/// (GB24), and skips `io_direct` and `simplify`. Simplification and fusion alternate for at most
+/// `rounds` rounds (`FUSION_ROUNDS`).
 fn lower_std_builders<'a>(
     module: &'a CheckedModule,
     instrumentation: Instrumentation<'_>,
     wasm: bool,
+    rounds: usize,
 ) -> (std::borrow::Cow<'a, CheckedModule>, Option<Vec<usize>>) {
     let module = apply_derived_ord_fast(module);
     let cover = instrumentation.coverage.is_some();
@@ -3296,7 +3301,7 @@ fn lower_std_builders<'a>(
             wasm_limited_heap: wasm && instrumentation.allocator != Allocator::Host,
             memory64: instrumentation.memory64,
         };
-        for _ in 0..12 {
+        for round in 0..rounds {
             let simplified = match current {
                 std::borrow::Cow::Borrowed(m) => simplify::run(m, opts, &tail_groups),
                 std::borrow::Cow::Owned(m) => match simplify::run(&m, opts, &tail_groups) {
@@ -3319,6 +3324,12 @@ fn lower_std_builders<'a>(
             current = next;
             if !fused {
                 break;
+            }
+            if round + 1 == rounds {
+                crate::optimization_report::module_budget(
+                    crate::optimization_report::Budget::FusionRounds,
+                    rounds,
+                );
             }
         }
         current = fusion_law::recover_allocations(current);
@@ -3381,7 +3392,8 @@ fn emit_program_tracked_with_reachability_stats(
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
 ) -> Result<(EmittedWithReachability, SpecializationStats), Diagnostic> {
-    let (inlined_module, tail_groups) = lower_std_builders(module, instrumentation, wasm);
+    let (inlined_module, tail_groups) =
+        lower_std_builders(module, instrumentation, wasm, FUSION_ROUNDS);
     let module = inlined_module.as_ref();
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.
@@ -6243,7 +6255,8 @@ fn emit_program_sections_direct(
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
     // Apply the same builder lowering to structured-section codegen-unit emission as
     // `emit_program_tracked_with_reachability`.
-    let (inlined_module, tail_groups) = lower_std_builders(module, instrumentation, wasm);
+    let (inlined_module, tail_groups) =
+        lower_std_builders(module, instrumentation, wasm, FUSION_ROUNDS);
     let module = inlined_module.as_ref();
     let mut sections = Vec::new();
     let (_, _, syms, _, _) = emit_program_in_sections(

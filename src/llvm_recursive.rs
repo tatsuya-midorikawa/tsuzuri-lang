@@ -1950,16 +1950,35 @@ impl FunctionEmitter<'_, '_> {
         let Type::Union(id, _) = ty else {
             return false;
         };
-        if self.module.unions[*id].user_drop || self.lines.len() > MAX_REUSE_IR_LINES {
+        if self.module.unions[*id].user_drop {
             return false;
         }
-        if !matches!(
+        if self.lines.len() > MAX_REUSE_IR_LINES {
+            // `--report budgets` (GE19): the limit is the reason only where every other condition
+            // holds and a matched value could give its cell.
+            if crate::optimization_report::collecting()
+                && self.reuses_cells_of(ty)
+                && !self.eligible_scrutinees(&codegen_identity(ty)).is_empty()
+            {
+                crate::optimization_report::budget(
+                    self.module,
+                    self.function,
+                    crate::optimization_report::Budget::CellReuse,
+                    MAX_REUSE_IR_LINES,
+                    Some(self.lines.len()),
+                );
+            }
+            return false;
+        }
+        self.reuses_cells_of(ty)
+    }
+
+    /// The conditions of `can_reuse_cell` that do not depend on the size of the function.
+    fn reuses_cells_of(&self, ty: &Type) -> bool {
+        matches!(
             node_layout(ty, self.module),
             NodeLayout::HeaderlessTagged { .. } | NodeLayout::HeaderlessTagless { .. }
-        ) {
-            return false;
-        }
-        self.drop_pending.is_none()
+        ) && self.drop_pending.is_none()
             && self.clone_pending.is_none()
             && (self.symbol.starts_with("@tz.fn.") || self.symbol.starts_with("@tz.specialized."))
             && self.try_targets.is_empty()

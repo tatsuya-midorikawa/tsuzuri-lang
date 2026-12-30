@@ -7,6 +7,7 @@ use crate::check::{
     TypedExpr, TypedExprKind,
 };
 use crate::interval::Interval;
+use crate::optimization_report::{self, Budget};
 use crate::syntax::{BinaryOp, UnaryOp};
 
 #[path = "ranges_entry.rs"]
@@ -301,6 +302,7 @@ fn analyze_within_entry(
     while let Some(expression) = work.pop() {
         nodes += 1;
         if nodes > budget {
+            optimization_report::budget(module, function, Budget::Ranges, budget, None);
             return RangeFacts::default();
         }
         scan.visit(module, expression);
@@ -3360,6 +3362,21 @@ mod tests {
                 analyze_within(&module, function, 8, true)
             ),
             [false]
+        );
+        // GE19: a collected report names the limit that each analysis reached. Another test of
+        // this process may record a limit of its own meanwhile.
+        let (_, records) =
+            optimization_report::collect(|| analyze_within(&module, function, 8, true));
+        assert!(
+            records
+                .limits()
+                .contains(&String::from("ranges nodes 8 Main.forward"))
+        );
+        let (_, records) = optimization_report::collect(|| entry::entry_table_within(&module, 1));
+        assert!(
+            records
+                .limits()
+                .contains(&String::from("ranges-entry module-nodes 1"))
         );
     }
 

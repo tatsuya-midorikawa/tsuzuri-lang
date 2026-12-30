@@ -16,6 +16,7 @@ use super::{
 };
 use crate::interval::{Int, Interval};
 use crate::llvm::call_specialization;
+use crate::optimization_report::{self, Budget};
 use crate::self_tail::{ParamRole, Plan as SelfTailPlan};
 use crate::syntax::BinaryOp;
 
@@ -504,6 +505,14 @@ pub(super) fn entry_table_within(module: &CheckedModule, total_budget: usize) ->
     // Drop functions whose total site count exceeds `MAX_SITES` or that have no usable positions.
     sites_by_target.retain(|&target_id, sites| {
         if sites.len() > MAX_SITES {
+            let target = &module.functions[target_id];
+            optimization_report::budget(
+                module,
+                target,
+                Budget::EntrySites,
+                MAX_SITES,
+                Some(sites.len()),
+            );
             captures_ok[target_id] = false;
             own_ok[target_id] = false;
             return false;
@@ -737,6 +746,15 @@ pub(super) fn entry_table_within(module: &CheckedModule, total_budget: usize) ->
                     if !finalized.is_empty() {
                         table.facts.insert(func_id, finalized);
                     }
+                } else {
+                    let function = &module.functions[func_id];
+                    optimization_report::budget(
+                        module,
+                        function,
+                        Budget::EntrySites,
+                        MAX_SITES,
+                        None,
+                    );
                 }
             }
 
@@ -751,12 +769,14 @@ pub(super) fn entry_table_within(module: &CheckedModule, total_budget: usize) ->
             let limit = super::NODE_BUDGET.min(remaining);
             let Some(nodes) = super::count_nodes_within(&function.body, limit) else {
                 if remaining < super::NODE_BUDGET {
+                    optimization_report::module_budget(Budget::EntryNodes, total_budget);
                     return table;
                 }
                 continue;
             };
             total_nodes += nodes;
             if total_nodes > total_budget {
+                optimization_report::module_budget(Budget::EntryNodes, total_budget);
                 return table;
             }
             let _ = super::analyze_within_entry(
@@ -1116,6 +1136,7 @@ fn scan_function_body(
     while let Some(expr) = stack.pop() {
         *total_nodes += 1;
         if *total_nodes > total_budget {
+            optimization_report::module_budget(Budget::EntryNodes, total_budget);
             return false;
         }
         match &expr.kind {
@@ -1293,6 +1314,7 @@ fn scan_local_uses(
     while let Some(expr) = stack.pop() {
         *total_nodes += 1;
         if *total_nodes > total_budget {
+            optimization_report::module_budget(Budget::EntryNodes, total_budget);
             return false;
         }
         if let Some(local_id) = head_local_of_call(expr)

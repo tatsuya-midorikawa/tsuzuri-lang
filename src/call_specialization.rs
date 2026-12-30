@@ -224,6 +224,7 @@ impl Specializations {
                 break;
             }
             for (id, slot) in rejected {
+                crate::optimization_report::escaping_callback(module, id, slot.param);
                 eligible[id].remove(&slot);
             }
         }

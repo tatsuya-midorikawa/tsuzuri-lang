@@ -3072,6 +3072,33 @@ def unused :: i64 -> i64 = \\x ->\n\
         );
     }
 
+    /// GE19: `--report budgets` names the round limit when the last round still fused; the
+    /// pipeline of `total` is fused in the first round and leaves nothing for a second one.
+    #[test]
+    fn ge19_the_last_fusion_round_records_its_limit() {
+        let module = analyze(
+            "def total :: ref [i64] -> i64\n\
+             fn total xs = Array.map (\\x -> x * 2) xs |> Array.sum\n",
+        )
+        .unwrap();
+        let instrumentation = Instrumentation {
+            simplify: true,
+            ..Instrumentation::default()
+        };
+        let round_limits = |rounds| {
+            let ((), records) = crate::optimization_report::collect(|| {
+                lower_std_builders(&module, instrumentation, false, rounds);
+            });
+            records
+                .limits()
+                .into_iter()
+                .filter(|limit| limit.starts_with("fusion rounds"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(round_limits(1), ["fusion rounds 1"]);
+        assert!(round_limits(FUSION_ROUNDS).is_empty());
+    }
+
     #[test]
     fn gd66_all_parse_buffers_match_to_ascii_limit() {
         let source = r#"
