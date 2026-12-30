@@ -17,14 +17,14 @@ private const MERGE_LIMIT: i64 = 256
 
 /// Takes the item at `index` out of `items` in constant time, which moves the last item to `index`; `put` with the same `index` undoes that.
 private def take :: own Vec<'a> -> i64 -> (Vec<'a> * 'a) = \items index ->
-    let last = Vec.len (ref items) - 1
+    let last = Vec.len items - 1
     match Vec.pop (Vec.swap index last items) with
     | (rest, Maybe.Some item) -> (rest, item)
     | (_, Maybe.None) -> unreachable ()
 
 private def put :: own Vec<'a> -> i64 -> own 'a -> Vec<'a> = \items index item ->
     let pushed = Vec.push_owned item items
-    let last = Vec.len (ref pushed) - 1
+    let last = Vec.len pushed - 1
     Vec.swap index last pushed
 
 private def insert_at :: own Vec<'a> -> i64 -> own 'a -> Vec<'a> = \items index item ->
@@ -79,7 +79,7 @@ def len :: ref Map<'key, 'value> -> i64 = \map -> map.length
 /// ```
 def is_empty :: ref Map<'key, 'value> -> bool = \map -> map.length == 0
 
-private def chunk_total :: ref Map<'key, 'value> -> i64 = \map -> if map.length == 0 then 0 else 1 + Vec.len (ref map.rest)
+private def chunk_total :: ref Map<'key, 'value> -> i64 = \map -> if map.length == 0 then 0 else 1 + Vec.len map.rest
 
 /// The number of chunks that hold the entries (0 for an empty map). A diagnostic for tests, like `HashMap.longest_probe`.
 /// The exact count is an implementation detail that may change in future versions.
@@ -88,10 +88,10 @@ private def chunk_total :: ref Map<'key, 'value> -> i64 = \map -> if map.length 
 ///
 /// ```tsuzuri run=1%203
 /// let mut map: Map<i64, i64> = Map.empty()
-/// for key in 1i64 ..= 1024 do map = Map.insert key (key * key) map
-/// let single = Map.chunk_count (ref map)
+/// for key in 1 ..= 1024 do map = Map.insert key (key * key) map
+/// let single = Map.chunk_count map
 /// map = Map.insert 1025 (1025 * 1025) map
-/// $"{single} {Map.chunk_count (ref map)}"
+/// $"{single} {Map.chunk_count map}"
 /// ```
 def chunk_count :: ref Map<'key, 'value> -> i64 = \map -> chunk_total map
 
@@ -108,10 +108,10 @@ private def search_slice :: Ord<'key> => i64 -> ref [Entry<'key, 'value>] -> ref
         while rem > 1 do
             let half = rem >>> 1
             let mid = base + half
-            if !(Ord.lt key (ref slice[mid].key)) then base = mid
+            if !(Ord.lt key slice[mid].key) then base = mid
             rem = rem - half
-        if Ord.lt (ref slice[base].key) key then (chunk, -1 - (base + 1))
-        elif base == 0 && Ord.lt key (ref slice[0].key) then (chunk, -1)
+        if Ord.lt slice[base].key key then (chunk, -1 - (base + 1))
+        elif base == 0 && Ord.lt key slice[0].key then (chunk, -1)
         else (chunk, base)
 
 private def locate_slices :: Ord<'key> => ref [Entry<'key, 'value>] -> ref [Vec<Entry<'key, 'value>>] -> ref 'key -> (i64 * i64) = \head rest key ->
@@ -121,9 +121,9 @@ private def locate_slices :: Ord<'key> => ref [Entry<'key, 'value>] -> ref [Vec<
         let mut high = rest_len
         while low < high do
             let middle = low + ((high - low) >>> 1)
-            let chunk = if middle == 0 then head else Vec.as_slice (ref rest[middle - 1])
-            if Ord.lt (ref chunk[chunk.length - 1].key) key then low = middle + 1 else high = middle
-    let target = if low == 0 then head else Vec.as_slice (ref rest[low - 1])
+            let chunk = if middle == 0 then head else Vec.as_slice rest[middle - 1]
+            if Ord.lt chunk[chunk.length - 1].key key then low = middle + 1 else high = middle
+    let target = if low == 0 then head else Vec.as_slice rest[low - 1]
     search_slice low target key
 
 /// Where `key` is (caller already verified `Eq.eq key key` and any singleton stored key): `(chunk, offset)` when
@@ -132,7 +132,7 @@ private def locate_slices :: Ord<'key> => ref [Entry<'key, 'value>] -> ref [Vec<
 @inline
 private def locate_checked :: Ord<'key> => ref Map<'key, 'value> -> ref 'key -> (i64 * i64) = \map key ->
     if map.length == 0 then (0, -1)
-    else locate_slices (Vec.as_slice (ref map.head)) (Vec.as_slice (ref map.rest)) key
+    else locate_slices (Vec.as_slice map.head) (Vec.as_slice map.rest) key
 
 /// Where `key` is: `(chunk, offset)` when an entry has it, and `(chunk, -1 - offset)` when none has, where `offset` is the place in `chunk`
 /// where an entry for it would go. The chunk is the first one whose last key is not less than `key`, or the last chunk. An empty map gives `(0, -1)`.
@@ -142,8 +142,8 @@ private def locate :: Ord<'key> => ref Map<'key, 'value> -> ref 'key -> (i64 * i
     assert (Eq.eq key key)
     if map.length == 0 then (0, -1)
     else
-        if map.length == 1 then assert (Eq.eq (ref map.head[0].key) (ref map.head[0].key))
-        locate_slices (Vec.as_slice (ref map.head)) (Vec.as_slice (ref map.rest)) key
+        if map.length == 1 then assert (Eq.eq map.head[0].key map.head[0].key)
+        locate_slices (Vec.as_slice map.head) (Vec.as_slice map.rest) key
 
 /// Whether an entry has `key`.
 ///
@@ -154,7 +154,7 @@ private def locate :: Ord<'key> => ref Map<'key, 'value> -> ref 'key -> (i64 * i
 /// $"{Map.has "tea" map} {Map.has "cake" map}"
 /// ```
 def has :: Ord<'key> => own 'key -> ref Map<'key, 'value> -> bool = \key map ->
-    match locate map (ref key) with
+    match locate map key with
     | (_chunk, offset) -> offset >= 0
 
 /// The value for `key`, or `None`.
@@ -169,7 +169,7 @@ def has :: Ord<'key> => own 'key -> ref Map<'key, 'value> -> bool = \key map ->
 /// ```
 @inline
 def get :: (Ord<'key>, Copy<'value>) => own 'key -> ref Map<'key, 'value> -> Maybe<'value> = \key map ->
-    match locate map (ref key) with
+    match locate map key with
     | (chunk, offset) ->
         if offset >= 0 then Maybe.Some (value_at map chunk offset) else Maybe.None
 
@@ -182,7 +182,7 @@ def get :: (Ord<'key>, Copy<'value>) => own 'key -> ref Map<'key, 'value> -> May
 /// $"{Map.at 2 names}"
 /// ```
 def at :: Ord<'key> => own 'key -> ref Map<'key, 'value> -> ref 'value = \key map ->
-    match locate map (ref key) with
+    match locate map key with
     | (chunk, offset) ->
         assert (offset >= 0)
         let entries = chunk_of map chunk
@@ -212,10 +212,10 @@ private def put_chunk :: own Map<'key, 'value> -> i64 -> own Vec<Entry<'key, 'va
 private def replace_value :: own Map<'key, 'value> -> i64 -> i64 -> own 'value -> Map<'key, 'value> = \map chunk offset value ->
     let mut owned = map
     if chunk == 0 then
-        let entry = Vec.at_mut offset (ref mut owned.head)
+        let entry = Vec.at_mut offset owned.head
         entry.value = value
     else
-        let entries = Vec.at_mut (chunk - 1) (ref mut owned.rest)
+        let entries = Vec.at_mut (chunk - 1) owned.rest
         let entry = Vec.at_mut offset entries
         entry.value = value
     owned
@@ -234,7 +234,7 @@ private def split_single_and_add :: own Vec<Entry<'key, 'value>> -> i64 -> i64 -
             tail_rev = Vec.push_owned right tail_rev
         idx = idx - 1
     let mut rev_idx = 0
-    let rev_len = Vec.len (ref tail_rev)
+    let rev_len = Vec.len tail_rev
     while rev_idx < rev_len / 2 do
         tail_rev = Vec.swap rev_idx (rev_len - 1 - rev_idx) tail_rev
         rev_idx = rev_idx + 1
@@ -263,13 +263,13 @@ private def split_single_and_add :: own Vec<Entry<'key, 'value>> -> i64 -> i64 -
 private def add_entry :: own Map<'key, 'value> -> i64 -> i64 -> own Entry<'key, 'value> -> Map<'key, 'value> = \map chunk offset entry ->
     let count = map.length
     if count == 0 then Map { head: Vec.push_owned entry (Vec.empty()), rest: Vec.empty(), length: 1 }
-    elif Vec.len (ref map.rest) == 0 then
-        if Vec.len (ref map.head) < SINGLE_LIMIT then
+    elif Vec.len map.rest == 0 then
+        if Vec.len map.head < SINGLE_LIMIT then
             Map { head: insert_at map.head offset entry, rest: map.rest, length: count + 1 }
         else split_single_and_add map.head count offset entry
     else
-        let total = 1 + Vec.len (ref map.rest)
-        let size = Vec.len (chunk_of (ref map) chunk)
+        let total = 1 + Vec.len map.rest
+        let size = Vec.len (chunk_of map chunk)
         if size < MAX_CHUNK then
             match take_chunk map chunk with
             | (hole, entries) -> put_chunk hole chunk (insert_at entries offset entry) (count + 1)
@@ -293,12 +293,12 @@ private def beyond_last :: Ord<'key> => ref Map<'key, 'value> -> ref 'key -> boo
     assert (Eq.eq key key)
     if map.length == 0 then false
     else
-        let head = Vec.as_slice (ref map.head)
-        let rest = Vec.as_slice (ref map.rest)
-        let entries = if rest.length == 0 then head else Vec.as_slice (ref rest[rest.length - 1])
+        let head = Vec.as_slice map.head
+        let rest = Vec.as_slice map.rest
+        let entries = if rest.length == 0 then head else Vec.as_slice rest[rest.length - 1]
         let last = entries.length - 1
-        if map.length == 1 then assert (Eq.eq (ref entries[last].key) (ref entries[last].key))
-        Ord.lt (ref entries[last].key) key
+        if map.length == 1 then assert (Eq.eq entries[last].key entries[last].key)
+        Ord.lt entries[last].key key
 
 /// Adds an entry for `key` with `value`, or replaces the value of the entry that has `key`.
 /// Replacing the value of an existing key takes O(log n); a new key shifts the entries after it in its chunk, and a full chunk that splits also shifts the chunks after it.
@@ -309,12 +309,12 @@ private def beyond_last :: Ord<'key> => ref Map<'key, 'value> -> ref 'key -> boo
 /// Map.empty() |> Map.insert 2 20 |> Map.insert 1 10 |> Map.insert 2 30 |> Map.to_array
 /// ```
 def insert :: Ord<'key> => own 'key -> own 'value -> own Map<'key, 'value> -> Map<'key, 'value> = \key value map ->
-    if beyond_last (ref map) (ref key) then
-        let chunk = chunk_total (ref map) - 1
-        let size = Vec.len (chunk_of (ref map) chunk)
+    if beyond_last map key then
+        let chunk = chunk_total map - 1
+        let size = Vec.len (chunk_of map chunk)
         add_entry map chunk size (Entry { key: key, value: value })
     else
-        match locate_checked (ref map) (ref key) with
+        match locate_checked map key with
         | (chunk, offset) ->
             if offset >= 0 then replace_value map chunk offset value
             else add_entry map chunk (-1 - offset) (Entry { key: key, value: value })
@@ -329,16 +329,16 @@ private def merge_next :: own Map<'key, 'value> -> i64 -> Map<'key, 'value> = \m
 
 /// Restores the rule for neighbouring chunks after chunk `index` lost an entry: it merges with the chunk before it or, failing that, after it.
 private def shrink :: own Map<'key, 'value> -> i64 -> Map<'key, 'value> = \map index ->
-    let size = Vec.len (chunk_of (ref map) index)
-    if index > 0 && Vec.len (chunk_of (ref map) (index - 1)) + size <= MERGE_LIMIT then merge_next map (index - 1)
-    elif index + 1 < chunk_total (ref map) && size + Vec.len (chunk_of (ref map) (index + 1)) <= MERGE_LIMIT then merge_next map index
+    let size = Vec.len (chunk_of map index)
+    if index > 0 && Vec.len (chunk_of map (index - 1)) + size <= MERGE_LIMIT then merge_next map (index - 1)
+    elif index + 1 < chunk_total map && size + Vec.len (chunk_of map (index + 1)) <= MERGE_LIMIT then merge_next map index
     else map
 
 /// Removes chunk `index`, which holds one entry; the next chunk becomes `head` when that is chunk 0.
 private def delete_chunk :: own Map<'key, 'value> -> i64 -> Map<'key, 'value> = \map index ->
     let count = map.length - 1
     if index == 0 then
-        if Vec.len (ref map.rest) == 0 then Map { head: Vec.empty(), rest: Vec.empty(), length: 0 }
+        if Vec.len map.rest == 0 then Map { head: Vec.empty(), rest: Vec.empty(), length: 0 }
         else
             match remove_at map.rest 0 with
             | (others, first) -> Map { head: first, rest: others, length: count }
@@ -348,12 +348,12 @@ private def delete_chunk :: own Map<'key, 'value> -> i64 -> Map<'key, 'value> = 
 
 private def delete_at :: own Map<'key, 'value> -> i64 -> i64 -> Map<'key, 'value> = \map chunk offset ->
     let count = map.length
-    if Vec.len (ref map.rest) == 0 then
+    if Vec.len map.rest == 0 then
         if count == 1 then Map { head: Vec.empty(), rest: Vec.empty(), length: 0 }
         else
             match remove_at map.head offset with
             | (remaining, _removed) -> Map { head: remaining, rest: map.rest, length: count - 1 }
-    elif Vec.len (chunk_of (ref map) chunk) == 1 then delete_chunk map chunk
+    elif Vec.len (chunk_of map chunk) == 1 then delete_chunk map chunk
     else
         match take_chunk map chunk with
         | (hole, entries) ->
@@ -374,7 +374,7 @@ private def value_at { r } :: Copy<'value> => ref { r } Map<'key, 'value> -> i64
 /// map |> Map.remove 1 |> Map.remove 2 |> Map.keys
 /// ```
 def remove :: Ord<'key> => own 'key -> own Map<'key, 'value> -> Map<'key, 'value> = \key map ->
-    match locate (ref map) (ref key) with
+    match locate map key with
     | (chunk, offset) -> if offset >= 0 then delete_at map chunk offset else map
 
 /// Updates the entry for `key` with `f`: calls `f (Some value)` when `key` has `value` and `f None` when it has none,
@@ -389,15 +389,15 @@ def remove :: Ord<'key> => own 'key -> own Map<'key, 'value> -> Map<'key, 'value
 /// ```
 @inline
 def change :: (Ord<'key>, Copy<'value>) => own 'key -> own (Maybe<'value> -> Maybe<'value>) -> own Map<'key, 'value> -> Map<'key, 'value> = \key f map ->
-    if beyond_last (ref map) (ref key) then
+    if beyond_last map key then
         match f Maybe.None with
         | Maybe.Some value ->
-            let chunk = chunk_total (ref map) - 1
-            let size = Vec.len (chunk_of (ref map) chunk)
+            let chunk = chunk_total map - 1
+            let size = Vec.len (chunk_of map chunk)
             add_entry map chunk size (Entry { key: key, value: value })
         | Maybe.None -> map
     else
-        let (chunk, offset) = locate_checked (ref map) (ref key)
+        let (chunk, offset) = locate_checked map key
         if offset >= 0 then
             let current = if chunk == 0 then map.head[offset].value else map.rest[chunk - 1][offset].value
             match f (Maybe.Some current) with
@@ -442,10 +442,10 @@ private def append_values :: Copy<'value> => own Vec<'value> -> ref Vec<Entry<'k
 /// Map.empty() |> Map.insert 2 20 |> Map.insert 1 10 |> Map.to_array
 /// ```
 def to_array :: (Copy<'key>, Copy<'value>) => ref Map<'key, 'value> -> [('key * 'value)] = \map ->
-    let mut output = append_pairs (Vec.with_cap map.length) (ref map.head)
+    let mut output = append_pairs (Vec.with_cap map.length) map.head
     let mut chunk = 0
-    while chunk < Vec.len (ref map.rest) do
-        output = append_pairs output (ref map.rest[chunk])
+    while chunk < Vec.len map.rest do
+        output = append_pairs output map.rest[chunk]
         chunk = chunk + 1
     Vec.__into_array output
 
@@ -457,10 +457,10 @@ def to_array :: (Copy<'key>, Copy<'value>) => ref Map<'key, 'value> -> [('key * 
 /// Map.empty() |> Map.insert 3 "c" |> Map.insert 1 "a" |> Map.insert 2 "b" |> Map.keys
 /// ```
 def keys :: Copy<'key> => ref Map<'key, 'value> -> ['key] = \map ->
-    let mut output = append_keys (Vec.with_cap map.length) (ref map.head)
+    let mut output = append_keys (Vec.with_cap map.length) map.head
     let mut chunk = 0
-    while chunk < Vec.len (ref map.rest) do
-        output = append_keys output (ref map.rest[chunk])
+    while chunk < Vec.len map.rest do
+        output = append_keys output map.rest[chunk]
         chunk = chunk + 1
     Vec.__into_array output
 
@@ -472,10 +472,10 @@ def keys :: Copy<'key> => ref Map<'key, 'value> -> ['key] = \map ->
 /// Map.empty() |> Map.insert "c" 30 |> Map.insert "a" 10 |> Map.insert "b" 20 |> Map.values
 /// ```
 def values :: Copy<'value> => ref Map<'key, 'value> -> ['value] = \map ->
-    let mut output = append_values (Vec.with_cap map.length) (ref map.head)
+    let mut output = append_values (Vec.with_cap map.length) map.head
     let mut chunk = 0
-    while chunk < Vec.len (ref map.rest) do
-        output = append_values output (ref map.rest[chunk])
+    while chunk < Vec.len map.rest do
+        output = append_values output map.rest[chunk]
         chunk = chunk + 1
     Vec.__into_array output
 
@@ -543,13 +543,13 @@ def iter { r } :: ref { r } Map<'key, 'value> -> Iter<'key, 'value> { r } = \map
 ///
 /// ```tsuzuri run=true
 /// let mut map: Map<i64, i64> = Map.empty()
-/// for key in 1i64 ..= 1200 do map = Map.insert (key * 7 % 1200) key map
+/// for key in 1 ..= 1200 do map = Map.insert (key * 7 % 1200) key map
 /// Map.invariants_hold map
 /// ```
 def invariants_hold :: Ord<'key> => ref Map<'key, 'value> -> bool = \map ->
     let total = chunk_total map
-    let max_size = if Vec.len (ref map.rest) == 0 then SINGLE_LIMIT else MAX_CHUNK
-    let mut valid = map.length > 0 || (Vec.len (ref map.head) == 0 && Vec.len (ref map.rest) == 0)
+    let max_size = if Vec.len map.rest == 0 then SINGLE_LIMIT else MAX_CHUNK
+    let mut valid = map.length > 0 || (Vec.len map.head == 0 && Vec.len map.rest == 0)
     let mut sum = 0
     let mut chunk = 0
     while chunk < total do
@@ -560,10 +560,10 @@ def invariants_hold :: Ord<'key> => ref Map<'key, 'value> -> bool = \map ->
         if size > 0 then
             if chunk > 0 then
                 let before = chunk_of map (chunk - 1)
-                if !(Ord.lt (ref before[Vec.len before - 1].key) (ref entries[0].key)) then valid = false
+                if !(Ord.lt before[Vec.len before - 1].key entries[0].key) then valid = false
             let mut offset = 1
             while offset < size do
-                if !(Ord.lt (ref entries[offset - 1].key) (ref entries[offset].key)) then valid = false
+                if !(Ord.lt entries[offset - 1].key entries[offset].key) then valid = false
                 offset = offset + 1
         sum = sum + size
         chunk = chunk + 1

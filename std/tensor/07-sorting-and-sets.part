@@ -2,7 +2,7 @@
 
 private def stable_argsort_slice :: (Ord<'a>, Copy<'a>) => ref ['a] -> [i64] = \values ->
     let idx = new [i64](values.length, \i -> i)
-    Array.sort_with (\i j -> total_cmp values[i] values[j]) (ref idx)
+    Array.sort_with (\i j -> total_cmp values[i] values[j]) idx
 
 /// Stable ascending sort along `axis`, placing `NaN` values after `+Inf`.
 ///
@@ -23,7 +23,7 @@ def sort :: (Ord<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<'a> = \axis
 /// ```
 def sort_flat :: (Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<'a> = \view ->
     let packed = own view
-    let sorted = Array.sort_with total_cmp (ref packed.data)
+    let sorted = Array.sort_with total_cmp packed.data
     Tensor { shape: [sorted.length], data: sorted }
 
 /// Stable index sort along `axis` (`NaN` indices placed at the end in original order).
@@ -45,7 +45,7 @@ def argsort :: (Ord<'a>, Copy<'a>) => own i64 -> ref View<'a> -> Tensor<i64> = \
 /// ```
 def argsort_flat :: (Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<i64> = \view ->
     let packed = own view
-    let idx = stable_argsort_slice (ref packed.data)
+    let idx = stable_argsort_slice packed.data
     Tensor { shape: [idx.length], data: idx }
 
 /// Indirect stable multi-key lexicographical sort of 2-D `keys` (`[num_keys, n]`), where the last row
@@ -73,7 +73,7 @@ def lexsort :: (Ord<'a>, Copy<'a>) => ref View<'a> -> Tensor<i64> = \keys ->
             if cmp != 0 then cmp
             elif i < j then -1
             elif i > j then 1
-            else 0) (ref idx)
+            else 0) idx
         Tensor { shape: [n], data: sorted }
 
 private def idx_pair_lt :: Ord<'a> => ref ['a] -> own i64 -> own i64 -> bool = \values i j ->
@@ -101,24 +101,24 @@ private def introselect_indices :: (Ord<'a>, Copy<'a>) => own i64 -> ref ['a] ->
         steps = steps + 1
         if steps > 48 then
             let len = hi - lo + 1
-            let sub = Array.sub lo len (ref idx)
-            let sorted_sub = Array.sort_with (\i j -> if idx_pair_lt values i j then -1 elif i == j then 0 else 1) (ref sub)
-            for p in 0i64 ..< len do
-                Array.write (lo + p) sorted_sub[p] (ref mut idx)
+            let sub = Array.sub lo len idx
+            let sorted_sub = Array.sort_with (\i j -> if idx_pair_lt values i j then -1 elif i == j then 0 else 1) sub
+            for p in 0 ..< len do
+                Array.write (lo + p) sorted_sub[p] idx
             lo = hi
         else
             let mid = lo + (hi - lo) / 2
-            if idx_pair_lt values idx[mid] idx[lo] then swap_i64 lo mid (ref mut idx)
-            if idx_pair_lt values idx[hi] idx[lo] then swap_i64 lo hi (ref mut idx)
-            if idx_pair_lt values idx[hi] idx[mid] then swap_i64 mid hi (ref mut idx)
-            swap_i64 mid hi (ref mut idx)
+            if idx_pair_lt values idx[mid] idx[lo] then swap_i64 lo mid idx
+            if idx_pair_lt values idx[hi] idx[lo] then swap_i64 lo hi idx
+            if idx_pair_lt values idx[hi] idx[mid] then swap_i64 mid hi idx
+            swap_i64 mid hi idx
             let pivot = idx[hi]
             let mut store = lo
             for j in lo ..< hi do
                 if idx_pair_lt values idx[j] pivot then
-                    swap_i64 store j (ref mut idx)
+                    swap_i64 store j idx
                     store = store + 1
-            swap_i64 store hi (ref mut idx)
+            swap_i64 store hi idx
             if store == norm_k then lo = hi
             elif norm_k < store then hi = store - 1
             else lo = store + 1
@@ -207,13 +207,13 @@ private def split_nans :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref ['a] -> (['a] * [
         if split == 0 then []
         else
             let mut cnt = 1
-            for i in 1i64 ..< split do
+            for i in 1 ..< split do
                 if sorted[i - 1] < sorted[i] then cnt = cnt + 1
             let mut out = new ['a](cnt, \_ -> sorted[0])
             let mut pos = 1
-            for i in 1i64 ..< split do
+            for i in 1 ..< split do
                 if sorted[i - 1] < sorted[i] then
-                    Array.write pos sorted[i] (ref mut out)
+                    Array.write pos sorted[i] out
                     pos = pos + 1
             out
     let mut seen: HashSet<i64u> = HashSet.empty()
@@ -221,7 +221,7 @@ private def split_nans :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref ['a] -> (['a] * [
     for i in split ..< n do
         let v = sorted[i]
         let code = Hash.hash (ref v)
-        if HashSet.insert_mut code (ref mut seen) then
+        if HashSet.insert_mut code seen then
             nans = Vec.push_owned v nans
     (ordinary, Vec.to_array nans)
 
@@ -231,37 +231,37 @@ private def elements_of_array :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref ['a] -> ([
     else
         let sorted = Array.sort_with total_cmp values
         if !(sorted[n - 1] == sorted[n - 1]) then
-            split_nans (ref sorted)
+            split_nans sorted
         else
             let mut cnt = 1
-            for i in 1i64 ..< n do
+            for i in 1 ..< n do
                 if sorted[i - 1] < sorted[i] then cnt = cnt + 1
             let mut out = new ['a](cnt, \_ -> sorted[0])
             let mut pos = 1
-            for i in 1i64 ..< n do
+            for i in 1 ..< n do
                 if sorted[i - 1] < sorted[i] then
-                    Array.write pos sorted[i] (ref mut out)
+                    Array.write pos sorted[i] out
                     pos = pos + 1
             (out, [])
 
 private def elements_of :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref View<'a> -> (['a] * ['a]) = \view ->
     let packed = own view
-    elements_of_array (ref packed.data)
+    elements_of_array packed.data
 
 @inline(never)
 private def nans_codes :: Hash<'a> => ref ['a] -> HashSet<i64u> = \items ->
     let mut codes: HashSet<i64u> = HashSet.with_cap items.length
-    for i in 0i64 ..< items.length do
-        let _ = HashSet.insert_mut (Hash.hash (ref items[i])) (ref mut codes)
+    for i in 0 ..< items.length do
+        let _ = HashSet.insert_mut (Hash.hash (ref items[i])) codes
     codes
 
 @inline(never)
 private def nans_filter :: (Hash<'a>, Copy<'a>) => own bool -> ref ['a] -> ref ['a] -> ['a] = \keep_in other items ->
     let codes = nans_codes other
     let mut out = Vec.empty()
-    for i in 0i64 ..< items.length do
+    for i in 0 ..< items.length do
         let v = items[i]
-        let present = HashSet.contains (Hash.hash (ref v)) (ref codes)
+        let present = HashSet.contains (Hash.hash (ref v)) codes
         if present == keep_in then
             out = Vec.push_owned v out
     Vec.to_array out
@@ -279,29 +279,29 @@ private def concat_nans :: Copy<'a> => own ['a] -> own ['a] -> Tensor<'a> = \ord
     if nans.length == 0 then Tensor { shape: [ordinary.length], data: ordinary }
     elif ordinary.length == 0 then Tensor { shape: [nans.length], data: nans }
     else
-        let merged = Array.append (ref ordinary) (ref nans)
+        let merged = Array.append ordinary nans
         Tensor { shape: [merged.length], data: merged }
 
 private def unique_groups :: Copy<'a> => own (i64 -> bool) -> ref ['a] -> ref [i64] -> UniqueResult<'a> = \is_new pd perm ->
     let n = pd.length
     let mut u_cnt = 1
-    for i in 1i64 ..< n do
+    for i in 1 ..< n do
         if is_new i then u_cnt = u_cnt + 1
     let mut vals = new ['a](u_cnt, \_ -> pd[perm[0]])
     let mut first_idx = new [i64](u_cnt, \_ -> perm[0])
     let mut counts = new [i64](u_cnt, \_ -> 0)
     let mut inverse = new [i64](n, \_ -> 0)
     let mut group = 0
-    Array.write perm[0] 0 (ref mut inverse)
-    Array.write 0 1 (ref mut counts)
-    for i in 1i64 ..< n do
+    Array.write perm[0] 0 inverse
+    Array.write 0 1 counts
+    for i in 1 ..< n do
         let orig = perm[i]
         if is_new i then
             group = group + 1
-            Array.write group pd[orig] (ref mut vals)
-            Array.write group orig (ref mut first_idx)
-        Array.write orig group (ref mut inverse)
-        Array.write group (counts[group] + 1) (ref mut counts)
+            Array.write group pd[orig] vals
+            Array.write group orig first_idx
+        Array.write orig group inverse
+        Array.write group (counts[group] + 1) counts
     UniqueResult {
         values: Tensor { shape: [u_cnt], data: vals },
         indices: Tensor { shape: [u_cnt], data: first_idx },
@@ -324,19 +324,19 @@ private def unique_full_nans :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref ['a] -> ref
     let tail_ord = Array.sort_with (\a b ->
         if codes[a] < codes[b] then -1
         elif codes[a] > codes[b] then 1
-        else 0) (ref tail_idx)
+        else 0) tail_idx
     let reordered = new [i64](n, \i -> if i < split then perm[i] else perm[split + tail_ord[i - split]])
     let sorted_codes = new [i64u](tail_len, \k -> codes[tail_ord[k]])
     unique_groups (\i ->
         if i < split then pd[reordered[i - 1]] < pd[reordered[i]]
         elif i == split then true
-        else sorted_codes[i - split - 1] != sorted_codes[i - split]) pd (ref reordered)
+        else sorted_codes[i - split - 1] != sorted_codes[i - split]) pd reordered
 
 @inline(never)
 private def isin_with_nans :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ref View<'a> -> Tensor<bool> = \ordinary nans elements ->
     let nan_codes = nans_codes nans
-    let total = volume (ref elements.shape)
-    if total == 0 then Tensor { shape: Array.copy (ref elements.shape), data: [] }
+    let total = volume elements.shape
+    if total == 0 then Tensor { shape: Array.copy elements.shape, data: [] }
     else
         let packed = own elements
         let pd = ref packed.data
@@ -345,7 +345,7 @@ private def isin_with_nans :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref ['a] -> ref [
             data: new [bool](total, \i ->
                 let v = pd[i]
                 if v == v then bsearch_contains ordinary v
-                else HashSet.contains (Hash.hash (ref v)) (ref nan_codes))
+                else HashSet.contains (Hash.hash (ref v)) nan_codes)
         }
 
 /// Returns the sorted unique 1-D elements of flattened `view`. Elements containing `NaN` are
@@ -382,9 +382,9 @@ def unique_full :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref View<'a> -> UniqueResult
     else
         let perm = stable_argsort_slice pd
         if !(pd[perm[n - 1]] == pd[perm[n - 1]]) then
-            unique_full_nans pd (ref perm)
+            unique_full_nans pd perm
         else
-            unique_groups (\i -> pd[perm[i - 1]] < pd[perm[i]]) pd (ref perm)
+            unique_groups (\i -> pd[perm[i - 1]] < pd[perm[i]]) pd perm
 
 /// Element-wise membership test: `true` where an element of `elements` appears in `test_elements`, preserving `elements.shape`.
 ///
@@ -399,7 +399,7 @@ def isin :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Ten
         let od = ref ordinary
         map (\v -> bsearch_contains od v) elements
     else
-        isin_with_nans (ref ordinary) (ref nans) elements
+        isin_with_nans ordinary nans elements
 
 /// Sorted unique 1-D intersection of `left` and `right` (`np.intersect1d`).
 ///
@@ -432,14 +432,14 @@ def intersect1d :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref View<'a> -> ref View<'a>
             while i < ad.length && j < bd.length do
                 let c = element_cmp ad[i] bd[j]
                 if c == 0 then
-                    Array.write pos ad[i] (ref mut out)
+                    Array.write pos ad[i] out
                     pos = pos + 1
                     i = i + 1
                     j = j + 1
                 elif c < 0 then i = i + 1
                 else j = j + 1
             out
-    let nans = nans_common (ref b_nans) (ref a_nans)
+    let nans = nans_common b_nans a_nans
     concat_nans ordinary nans
 
 /// Sorted unique 1-D union of `left` and `right` (`np.union1d`).
@@ -452,8 +452,8 @@ def intersect1d :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref View<'a> -> ref View<'a>
 def union1d :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -> Tensor<'a> = \left right ->
     let lp = own left
     let rp = own right
-    let combined = Array.append (ref lp.data) (ref rp.data)
-    let (ordinary, nans) = elements_of_array (ref combined)
+    let combined = Array.append lp.data rp.data
+    let (ordinary, nans) = elements_of_array combined
     concat_nans ordinary nans
 
 /// Sorted unique 1-D set difference: elements in `left` that are not in `right` (`np.setdiff1d`).
@@ -492,13 +492,13 @@ def setdiff1d :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -
             let mut pos = 0
             while i < ad.length do
                 if j >= bd.length then
-                    Array.write pos ad[i] (ref mut out)
+                    Array.write pos ad[i] out
                     pos = pos + 1
                     i = i + 1
                 else
                     let c = element_cmp ad[i] bd[j]
                     if c < 0 then
-                        Array.write pos ad[i] (ref mut out)
+                        Array.write pos ad[i] out
                         pos = pos + 1
                         i = i + 1
                     elif c == 0 then
@@ -507,7 +507,7 @@ def setdiff1d :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> -
                     else
                         j = j + 1
             out
-    let nans = nans_except (ref b_nans) (ref a_nans)
+    let nans = nans_except b_nans a_nans
     concat_nans ordinary nans
 
 /// Sorted unique 1-D symmetric set difference: elements in exactly one of `left` or `right` (`np.setxor1d`).
@@ -551,11 +551,11 @@ def setxor1d :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> ->
             let mut pos = 0
             while i < ad.length || j < bd.length do
                 if i >= ad.length then
-                    Array.write pos bd[j] (ref mut out)
+                    Array.write pos bd[j] out
                     pos = pos + 1
                     j = j + 1
                 elif j >= bd.length then
-                    Array.write pos ad[i] (ref mut out)
+                    Array.write pos ad[i] out
                     pos = pos + 1
                     i = i + 1
                 else
@@ -564,49 +564,49 @@ def setxor1d :: (Ord<'a>, Hash<'a>, Copy<'a>) => ref View<'a> -> ref View<'a> ->
                         i = i + 1
                         j = j + 1
                     elif c < 0 then
-                        Array.write pos ad[i] (ref mut out)
+                        Array.write pos ad[i] out
                         pos = pos + 1
                         i = i + 1
                     else
-                        Array.write pos bd[j] (ref mut out)
+                        Array.write pos bd[j] out
                         pos = pos + 1
                         j = j + 1
             out
-    let nans_a = nans_except (ref b_nans) (ref a_nans)
-    let nans_b = nans_except (ref a_nans) (ref b_nans)
+    let nans_a = nans_except b_nans a_nans
+    let nans_b = nans_except a_nans b_nans
     let nans =
         if nans_a.length == 0 then nans_b
         elif nans_b.length == 0 then nans_a
-        else Array.append (ref nans_a) (ref nans_b)
+        else Array.append nans_a nans_b
     concat_nans ordinary nans
 
 // Same-type `Tensor<'a>` arithmetic operator instances (§4, NC03 D1-A borrowed operands)
 instance (Add<'a>, Copy<'a>) => Add<Tensor<'a>> {
-    fn rec add left right = add_or_trap (ref (view left)) (ref (view right))
+    fn rec add left right = add_or_trap (view left) (view right)
 }
 
 instance (Sub<'a>, Copy<'a>) => Sub<Tensor<'a>> {
-    fn rec sub left right = sub_or_trap (ref (view left)) (ref (view right))
+    fn rec sub left right = sub_or_trap (view left) (view right)
 }
 
 instance (Mul<'a>, Copy<'a>) => Mul<Tensor<'a>> {
-    fn rec mul left right = mul_or_trap (ref (view left)) (ref (view right))
+    fn rec mul left right = mul_or_trap (view left) (view right)
 }
 
 instance (Div<'a>, Copy<'a>) => Div<Tensor<'a>> {
-    fn rec div left right = div_or_trap (ref (view left)) (ref (view right))
+    fn rec div left right = div_or_trap (view left) (view right)
 }
 
 instance (Rem<'a>, Copy<'a>) => Rem<Tensor<'a>> {
-    fn rec rem left right = rem_or_trap (ref (view left)) (ref (view right))
+    fn rec rem left right = rem_or_trap (view left) (view right)
 }
 
 instance (Pow<'a>, Copy<'a>) => Pow<Tensor<'a>> {
-    fn rec pow left right = pow_or_trap (ref (view left)) (ref (view right))
+    fn rec pow left right = pow_or_trap (view left) (view right)
 }
 
 instance (Neg<'a>, Copy<'a>) => Neg<Tensor<'a>> {
-    fn rec neg value = Tensor.neg (ref (view value))
+    fn rec neg value = Tensor.neg (view value)
 }
 
 // generated:tensor-operators
@@ -615,19 +615,19 @@ instance (Add<'a>, Copy<'a>) => Add<View<'a>, View<'a>, Tensor<'a>> {
 }
 
 instance (Add<'a>, Copy<'a>) => Add<Tensor<'a>, View<'a>, Tensor<'a>> {
-    fn add left right = add_or_trap (ref (view left)) right
+    fn add left right = add_or_trap (view left) right
 }
 
 instance (Add<'a>, Copy<'a>) => Add<View<'a>, Tensor<'a>, Tensor<'a>> {
-    fn add left right = add_or_trap left (ref (view right))
+    fn add left right = add_or_trap left (view right)
 }
 
 instance (Add<'a>, Copy<'a>) => Add<'a, Tensor<'a>, Tensor<'a>> {
-    fn add left right = radd_scalar (deref left) (ref (view right))
+    fn add left right = radd_scalar (deref left) (view right)
 }
 
 instance (Add<'a>, Copy<'a>) => Add<Tensor<'a>, 'a, Tensor<'a>> {
-    fn add left right = add_scalar (deref right) (ref (view left))
+    fn add left right = add_scalar (deref right) (view left)
 }
 
 instance (Add<'a>, Copy<'a>) => Add<'a, View<'a>, Tensor<'a>> {
@@ -643,19 +643,19 @@ instance (Sub<'a>, Copy<'a>) => Sub<View<'a>, View<'a>, Tensor<'a>> {
 }
 
 instance (Sub<'a>, Copy<'a>) => Sub<Tensor<'a>, View<'a>, Tensor<'a>> {
-    fn sub left right = sub_or_trap (ref (view left)) right
+    fn sub left right = sub_or_trap (view left) right
 }
 
 instance (Sub<'a>, Copy<'a>) => Sub<View<'a>, Tensor<'a>, Tensor<'a>> {
-    fn sub left right = sub_or_trap left (ref (view right))
+    fn sub left right = sub_or_trap left (view right)
 }
 
 instance (Sub<'a>, Copy<'a>) => Sub<'a, Tensor<'a>, Tensor<'a>> {
-    fn sub left right = rsub_scalar (deref left) (ref (view right))
+    fn sub left right = rsub_scalar (deref left) (view right)
 }
 
 instance (Sub<'a>, Copy<'a>) => Sub<Tensor<'a>, 'a, Tensor<'a>> {
-    fn sub left right = sub_scalar (deref right) (ref (view left))
+    fn sub left right = sub_scalar (deref right) (view left)
 }
 
 instance (Sub<'a>, Copy<'a>) => Sub<'a, View<'a>, Tensor<'a>> {
@@ -671,19 +671,19 @@ instance (Mul<'a>, Copy<'a>) => Mul<View<'a>, View<'a>, Tensor<'a>> {
 }
 
 instance (Mul<'a>, Copy<'a>) => Mul<Tensor<'a>, View<'a>, Tensor<'a>> {
-    fn mul left right = mul_or_trap (ref (view left)) right
+    fn mul left right = mul_or_trap (view left) right
 }
 
 instance (Mul<'a>, Copy<'a>) => Mul<View<'a>, Tensor<'a>, Tensor<'a>> {
-    fn mul left right = mul_or_trap left (ref (view right))
+    fn mul left right = mul_or_trap left (view right)
 }
 
 instance (Mul<'a>, Copy<'a>) => Mul<'a, Tensor<'a>, Tensor<'a>> {
-    fn mul left right = scale (deref left) (ref (view right))
+    fn mul left right = scale (deref left) (view right)
 }
 
 instance (Mul<'a>, Copy<'a>) => Mul<Tensor<'a>, 'a, Tensor<'a>> {
-    fn mul left right = mul_scalar (deref right) (ref (view left))
+    fn mul left right = mul_scalar (deref right) (view left)
 }
 
 instance (Mul<'a>, Copy<'a>) => Mul<'a, View<'a>, Tensor<'a>> {
@@ -699,19 +699,19 @@ instance (Div<'a>, Copy<'a>) => Div<View<'a>, View<'a>, Tensor<'a>> {
 }
 
 instance (Div<'a>, Copy<'a>) => Div<Tensor<'a>, View<'a>, Tensor<'a>> {
-    fn div left right = div_or_trap (ref (view left)) right
+    fn div left right = div_or_trap (view left) right
 }
 
 instance (Div<'a>, Copy<'a>) => Div<View<'a>, Tensor<'a>, Tensor<'a>> {
-    fn div left right = div_or_trap left (ref (view right))
+    fn div left right = div_or_trap left (view right)
 }
 
 instance (Div<'a>, Copy<'a>) => Div<'a, Tensor<'a>, Tensor<'a>> {
-    fn div left right = rdiv_scalar (deref left) (ref (view right))
+    fn div left right = rdiv_scalar (deref left) (view right)
 }
 
 instance (Div<'a>, Copy<'a>) => Div<Tensor<'a>, 'a, Tensor<'a>> {
-    fn div left right = div_scalar (deref right) (ref (view left))
+    fn div left right = div_scalar (deref right) (view left)
 }
 
 instance (Div<'a>, Copy<'a>) => Div<'a, View<'a>, Tensor<'a>> {
@@ -727,19 +727,19 @@ instance (Rem<'a>, Copy<'a>) => Rem<View<'a>, View<'a>, Tensor<'a>> {
 }
 
 instance (Rem<'a>, Copy<'a>) => Rem<Tensor<'a>, View<'a>, Tensor<'a>> {
-    fn rem left right = rem_or_trap (ref (view left)) right
+    fn rem left right = rem_or_trap (view left) right
 }
 
 instance (Rem<'a>, Copy<'a>) => Rem<View<'a>, Tensor<'a>, Tensor<'a>> {
-    fn rem left right = rem_or_trap left (ref (view right))
+    fn rem left right = rem_or_trap left (view right)
 }
 
 instance (Rem<'a>, Copy<'a>) => Rem<'a, Tensor<'a>, Tensor<'a>> {
-    fn rem left right = rrem_scalar (deref left) (ref (view right))
+    fn rem left right = rrem_scalar (deref left) (view right)
 }
 
 instance (Rem<'a>, Copy<'a>) => Rem<Tensor<'a>, 'a, Tensor<'a>> {
-    fn rem left right = rem_scalar (deref right) (ref (view left))
+    fn rem left right = rem_scalar (deref right) (view left)
 }
 
 instance (Rem<'a>, Copy<'a>) => Rem<'a, View<'a>, Tensor<'a>> {
@@ -755,19 +755,19 @@ instance (Pow<'a>, Copy<'a>) => Pow<View<'a>, View<'a>, Tensor<'a>> {
 }
 
 instance (Pow<'a>, Copy<'a>) => Pow<Tensor<'a>, View<'a>, Tensor<'a>> {
-    fn pow left right = pow_or_trap (ref (view left)) right
+    fn pow left right = pow_or_trap (view left) right
 }
 
 instance (Pow<'a>, Copy<'a>) => Pow<View<'a>, Tensor<'a>, Tensor<'a>> {
-    fn pow left right = pow_or_trap left (ref (view right))
+    fn pow left right = pow_or_trap left (view right)
 }
 
 instance (Pow<'a>, Copy<'a>) => Pow<'a, Tensor<'a>, Tensor<'a>> {
-    fn pow left right = rpow_scalar (deref left) (ref (view right))
+    fn pow left right = rpow_scalar (deref left) (view right)
 }
 
 instance (Pow<'a>, Copy<'a>) => Pow<Tensor<'a>, 'a, Tensor<'a>> {
-    fn pow left right = pow_scalar (deref right) (ref (view left))
+    fn pow left right = pow_scalar (deref right) (view left)
 }
 
 instance (Pow<'a>, Copy<'a>) => Pow<'a, View<'a>, Tensor<'a>> {

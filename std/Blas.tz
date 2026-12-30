@@ -17,9 +17,9 @@ instance Display<Error> {
 }
 
 // `CBLAS_ORDER` and `CBLAS_TRANSPOSE` of cblas.h.
-private const ROW_MAJOR: i32 = 101i32
-private const NO_TRANS: i32 = 111i32
-private const TRANS: i32 = 112i32
+private const ROW_MAJOR: i32 = 101
+private const NO_TRANS: i32 = 111
+private const TRANS: i32 = 112
 
 // The largest dimension of the 32-bit integer interface.
 private const LIMIT: i64 = 2147483647
@@ -123,9 +123,9 @@ private def operands :: ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Ope
 /// ```tsuzuri
 /// let a = Tensor.of_array [2, 3] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
 /// let b = Tensor.of_array [3, 2] [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
-/// let va = Tensor.view (ref a)
-/// let vb = Tensor.view (ref b)
-/// match Blas.matmul (ref va) (ref vb) with
+/// let va = Tensor.view a
+/// let vb = Tensor.view b
+/// match Blas.matmul va vb with
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
@@ -140,17 +140,17 @@ def matmul :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> Result<Tensor<f64>
         if m > 0 && n > 0 && k > 0 then
             let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.own left
             let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.own right
-            let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
-            let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
-            cblas_dgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) 1.0 a plan.left.lead b plan.right.lead 0.0 (ref mut out) (n as i32)
+            let a = if plan.left.direct then Tensor.data left else Tensor.as_array left_copy
+            let b = if plan.right.direct then Tensor.data right else Tensor.as_array right_copy
+            cblas_dgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) 1.0 a plan.left.lead b plan.right.lead 0.0 out (n as i32)
         Result.Ok (Tensor.of_array plan.shape out)
 
 /// Matrix product of `f32` operands by `cblas_sgemm`; the contract is that of `Blas.matmul`.
 ///
 /// ```tsuzuri
-/// let a = Tensor.of_array [2, 2] [1.0f32, 2.0f32, 3.0f32, 4.0f32]
-/// let va = Tensor.view (ref a)
-/// match Blas.matmul_f32 (ref va) (ref va) with
+/// let a = Tensor.of_array [2, 2] [1.0, 2.0, 3.0, 4.0]
+/// let va = Tensor.view a
+/// match Blas.matmul_f32 va va with
 /// | Result.Ok c -> Tensor.to_array c
 /// | Result.Error _ -> []
 /// ```
@@ -161,13 +161,13 @@ def matmul_f32 :: ref Tensor.View<f32> -> ref Tensor.View<f32> -> Result<Tensor<
         let m = plan.left.rows
         let k = plan.left.cols
         let n = plan.right.cols
-        let mut out = new [f32](m * n, \_ -> 0.0f32)
+        let mut out = new [f32](m * n, \_ -> 0.0)
         if m > 0 && n > 0 && k > 0 then
             let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.own left
             let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.own right
-            let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
-            let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
-            cblas_sgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) 1.0f32 a plan.left.lead b plan.right.lead 0.0f32 (ref mut out) (n as i32)
+            let a = if plan.left.direct then Tensor.data left else Tensor.as_array left_copy
+            let b = if plan.right.direct then Tensor.data right else Tensor.as_array right_copy
+            cblas_sgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) 1.0 a plan.left.lead b plan.right.lead 0.0 out (n as i32)
         Result.Ok (Tensor.of_array plan.shape out)
 
 /// Matrix product of `Complex<f64>` operands by `cblas_zgemm` (no conjugation, as `Linalg.matmul_complex`);
@@ -177,10 +177,10 @@ def matmul_f32 :: ref Tensor.View<f32> -> ref Tensor.View<f32> -> Result<Tensor<
 /// ```tsuzuri
 /// let a = Tensor.of_array [1, 1] [Complex.of 1.0 2.0]
 /// let b = Tensor.of_array [1, 1] [Complex.of 3.0 4.0]
-/// let va = Tensor.view (ref a)
-/// let vb = Tensor.view (ref b)
-/// match Blas.matmul_complex (ref va) (ref vb) with
-/// | Result.Ok c -> $"{(Tensor.as_array (ref c))[0]}"
+/// let va = Tensor.view a
+/// let vb = Tensor.view b
+/// match Blas.matmul_complex va vb with
+/// | Result.Ok c -> $"{(Tensor.as_array c)[0]}"
 /// | Result.Error _ -> ""
 /// ```
 def matmul_complex :: ref Tensor.View<Complex<f64>> -> ref Tensor.View<Complex<f64>> -> Result<Tensor<Complex<f64>>, Error> = \left right ->
@@ -196,19 +196,19 @@ def matmul_complex :: ref Tensor.View<Complex<f64>> -> ref Tensor.View<Complex<f
         if m > 0 && n > 0 && k > 0 then
             let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.own left
             let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.own right
-            let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
-            let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
-            cblas_zgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) (ref one) a plan.left.lead b plan.right.lead (ref zero) (ref mut out) (n as i32)
+            let a = if plan.left.direct then Tensor.data left else Tensor.as_array left_copy
+            let b = if plan.right.direct then Tensor.data right else Tensor.as_array right_copy
+            cblas_zgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) one a plan.left.lead b plan.right.lead zero out (n as i32)
         Result.Ok (Tensor.of_array plan.shape out)
 
 /// Matrix product of `Complex<f32>` operands by `cblas_cgemm`; the contract is that of
 /// `Blas.matmul_complex`.
 ///
 /// ```tsuzuri
-/// let a = Tensor.of_array [1, 1] [Complex.of 1.0f32 2.0f32]
-/// let va = Tensor.view (ref a)
-/// match Blas.matmul_complex_f32 (ref va) (ref va) with
-/// | Result.Ok c -> $"{(Tensor.as_array (ref c))[0]}"
+/// let a = Tensor.of_array [1, 1] [Complex.of 1.0 2.0]
+/// let va = Tensor.view a
+/// match Blas.matmul_complex_f32 va va with
+/// | Result.Ok c -> $"{(Tensor.as_array c)[0]}"
 /// | Result.Error _ -> ""
 /// ```
 def matmul_complex_f32 :: ref Tensor.View<Complex<f32>> -> ref Tensor.View<Complex<f32>> -> Result<Tensor<Complex<f32>>, Error> = \left right ->
@@ -218,13 +218,13 @@ def matmul_complex_f32 :: ref Tensor.View<Complex<f32>> -> ref Tensor.View<Compl
         let m = plan.left.rows
         let k = plan.left.cols
         let n = plan.right.cols
-        let zero = Complex { re: 0.0f32, im: 0.0f32 }
-        let one = Complex { re: 1.0f32, im: 0.0f32 }
-        let mut out = new [Complex<f32>](m * n, \_ -> Complex { re: 0.0f32, im: 0.0f32 })
+        let zero = Complex { re: 0.0, im: 0.0 }
+        let one = Complex { re: 1.0, im: 0.0 }
+        let mut out = new [Complex<f32>](m * n, \_ -> Complex { re: 0.0, im: 0.0 })
         if m > 0 && n > 0 && k > 0 then
             let left_copy = if plan.left.direct then Tensor.of_array [0] [] else Tensor.own left
             let right_copy = if plan.right.direct then Tensor.of_array [0] [] else Tensor.own right
-            let a = if plan.left.direct then Tensor.data left else Tensor.as_array (ref left_copy)
-            let b = if plan.right.direct then Tensor.data right else Tensor.as_array (ref right_copy)
-            cblas_cgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) (ref one) a plan.left.lead b plan.right.lead (ref zero) (ref mut out) (n as i32)
+            let a = if plan.left.direct then Tensor.data left else Tensor.as_array left_copy
+            let b = if plan.right.direct then Tensor.data right else Tensor.as_array right_copy
+            cblas_cgemm ROW_MAJOR plan.left.trans plan.right.trans (m as i32) (n as i32) (k as i32) one a plan.left.lead b plan.right.lead zero out (n as i32)
         Result.Ok (Tensor.of_array plan.shape out)

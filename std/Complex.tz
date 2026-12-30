@@ -152,14 +152,14 @@ private pure def scale_exp_trig :: (Elementary<'a>, Mul<'a>, Copy<'a>) => own 'a
         if Math.is_nan prod then
             Math.sign r * t
         else
-            let h = Math.exp (Math.ldexp (Math.abs x) (-1i32))
+            let h = Math.exp (Math.ldexp (Math.abs x) (-1))
             if Math.is_finite h then
                 let first = Math.sign r * t * h
-                if halved then Math.ldexp first (-1i32) * h else first * h
+                if halved then Math.ldexp first (-1) * h else first * h
             else
-                let q = Math.exp (Math.ldexp (Math.abs x) (-2i32))
+                let q = Math.exp (Math.ldexp (Math.abs x) (-2))
                 let step1 = Math.sign r * t * q
-                let step2 = (if halved then Math.ldexp step1 (-1i32) else step1) * q
+                let step2 = (if halved then Math.ldexp step1 (-1) else step1) * q
                 step2 * q * q
     else
         r * t
@@ -179,12 +179,12 @@ pure def sqrt :: (Elementary<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a
         let s = r0 + Math.abs z.re
         let finite = Math.is_finite z.re && Math.is_finite z.im
         let out_shift =
-            if finite && Math.is_infinite s then 2i32
-            elif finite && s * s == zero_v then -54i32
-            else 0i32
-        let re = if out_shift == 0i32 then z.re else Math.ldexp z.re (-2i32 * out_shift)
-        let im = if out_shift == 0i32 then z.im else Math.ldexp z.im (-2i32 * out_shift)
-        let r = if out_shift == 0i32 then r0 else Math.hypot re im
+            if finite && Math.is_infinite s then 2
+            elif finite && s * s == zero_v then -54
+            else 0
+        let re = if out_shift == 0 then z.re else Math.ldexp z.re (-2 * out_shift)
+        let im = if out_shift == 0 then z.im else Math.ldexp z.im (-2 * out_shift)
+        let r = if out_shift == 0 then r0 else Math.hypot re im
         let w =
             if re >= zero_v then
                 let u = Math.sqrt ((r + re) * half)
@@ -195,7 +195,7 @@ pure def sqrt :: (Elementary<'a>, Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a
                 let v = if Math.signbit im then -v_mag else v_mag
                 let u = im / (v + v)
                 Complex { re: Math.abs u, im: v }
-        if out_shift == 0i32 then w
+        if out_shift == 0 then w
         else Complex { re: Math.ldexp w.re out_shift, im: Math.ldexp w.im out_shift }
 
 /// Complex exponential `exp(re) * (cos(im) + i * sin(im))`.
@@ -221,11 +221,11 @@ pure def log :: (Elementary<'a>, Copy<'a>) => Complex<'a> -> Complex<'a> = \z ->
     let finite = Math.is_finite z.re && Math.is_finite z.im
     let (_, exp_r) = Math.frexp r
     let k =
-        if finite && Math.is_infinite r then 2i32
-        elif finite && exp_r < -125i32 then -120i32
-        else 0i32
+        if finite && Math.is_infinite r then 2
+        elif finite && exp_r < -125 then -120
+        else 0
     let re =
-        if k == 0i32 then Math.log r
+        if k == 0 then Math.log r
         else
             let one: 'a = Math.sign (Math.e())
             let sr = Math.ldexp z.re (-k)

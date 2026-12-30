@@ -1,31 +1,31 @@
 // ---- Slice reducers ----
 
 private def slice_sum :: Numeric<'a> => ref ['a] -> 'a = \values ->
-    let mut total = 0i64 as 'a
+    let mut total = 0 as 'a
     for x in values do total = total + x
     total
 
 private def slice_sum_kahan :: Float<'a> => ref ['a] -> 'a = \values -> Array.sum_kahan values
 
 private def slice_prod :: Numeric<'a> => ref ['a] -> 'a = \values ->
-    let mut total = 1i64 as 'a
+    let mut total = 1 as 'a
     for x in values do total = total * x
     total
 
 private def slice_mean :: Float<'a> => ref ['a] -> 'a = \values ->
-    if Math.is_infinite (65520i64 as 'a) then
+    if Math.is_infinite (65520 as 'a) then
         if values.length == 0 then (0.0 / 0.0) as 'a
         else
             let mut total = 0.0
             for x in values do total = total + (x as f64)
             (total / (values.length as f64)) as 'a
     else
-        let zero: 'a = 0i64 as 'a
+        let zero: 'a = 0 as 'a
         if values.length == 0 then zero / zero
         else slice_sum values / (values.length as 'a)
 
 private def slice_var :: Float<'a> => own i64 -> ref ['a] -> 'a = \ddof values ->
-    if Math.is_infinite (65520i64 as 'a) then
+    if Math.is_infinite (65520 as 'a) then
         let n = values.length
         if n == 0 || n - ddof <= 0 then (0.0 / 0.0) as 'a
         else
@@ -38,7 +38,7 @@ private def slice_var :: Float<'a> => own i64 -> ref ['a] -> 'a = \ddof values -
                 acc = acc + d * d
             (acc / ((n - ddof) as f64)) as 'a
     else
-        let zero: 'a = 0i64 as 'a
+        let zero: 'a = 0 as 'a
         let n = values.length
         if n == 0 || n - ddof <= 0 then zero / zero
         else
@@ -52,14 +52,14 @@ private def slice_var :: Float<'a> => own i64 -> ref ['a] -> 'a = \ddof values -
 private def slice_min :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => ref ['a] -> 'a = \values ->
     assert (values.length > 0)
     let mut best = values[0]
-    for i in 1i64 ..< values.length do
+    for i in 1 ..< values.length do
         best = min_elem best values[i]
     best
 
 private def slice_max :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => ref ['a] -> 'a = \values ->
     assert (values.length > 0)
     let mut best = values[0]
-    for i in 1i64 ..< values.length do
+    for i in 1 ..< values.length do
         best = max_elem best values[i]
     best
 
@@ -70,7 +70,7 @@ private def slice_argmin :: (Ord<'a>, Copy<'a>) => ref ['a] -> i64 = \values ->
     if !(best_val == best_val) then 0
     else
         let mut nan_idx = -1
-        for i in 1i64 ..< values.length do
+        for i in 1 ..< values.length do
             if nan_idx < 0 then
                 let x = values[i]
                 if !(x == x) then nan_idx = i
@@ -86,7 +86,7 @@ private def slice_argmax :: (Ord<'a>, Copy<'a>) => ref ['a] -> i64 = \values ->
     if !(best_val == best_val) then 0
     else
         let mut nan_idx = -1
-        for i in 1i64 ..< values.length do
+        for i in 1 ..< values.length do
             if nan_idx < 0 then
                 let x = values[i]
                 if !(x == x) then nan_idx = i
@@ -108,26 +108,26 @@ private def slice_any :: ref [bool] -> bool = \values ->
     found
 
 private def slice_count_nonzero :: Numeric<'a> => ref ['a] -> i64 = \values ->
-    let zero: 'a = 0i64 as 'a
+    let zero: 'a = 0 as 'a
     let mut cnt = 0
     for x in values do
         if !(x == zero) then cnt = cnt + 1
     cnt
 
 private def slice_nansum :: Float<'a> => ref ['a] -> 'a = \values ->
-    let mut total = 0i64 as 'a
+    let mut total = 0 as 'a
     for x in values do
         if !(Math.is_nan x) then total = total + x
     total
 
 private def slice_nanprod :: Float<'a> => ref ['a] -> 'a = \values ->
-    let mut total = 1i64 as 'a
+    let mut total = 1 as 'a
     for x in values do
         if !(Math.is_nan x) then total = total * x
     total
 
 private def slice_nanmean :: Float<'a> => ref ['a] -> 'a = \values ->
-    if Math.is_infinite (65520i64 as 'a) then
+    if Math.is_infinite (65520 as 'a) then
         let mut total = 0.0
         let mut cnt = 0
         for x in values do
@@ -136,7 +136,7 @@ private def slice_nanmean :: Float<'a> => ref ['a] -> 'a = \values ->
                 cnt = cnt + 1
         if cnt == 0 then (0.0 / 0.0) as 'a else (total / (cnt as f64)) as 'a
     else
-        let zero: 'a = 0i64 as 'a
+        let zero: 'a = 0 as 'a
         let mut total = zero
         let mut cnt = 0
         for x in values do
@@ -146,7 +146,7 @@ private def slice_nanmean :: Float<'a> => ref ['a] -> 'a = \values ->
         if cnt == 0 then zero / zero else total / (cnt as 'a)
 
 private def slice_nanvar :: Float<'a> => own i64 -> ref ['a] -> 'a = \ddof values ->
-    if Math.is_infinite (65520i64 as 'a) then
+    if Math.is_infinite (65520 as 'a) then
         let mut total = 0.0
         let mut cnt = 0
         for x in values do
@@ -163,7 +163,7 @@ private def slice_nanvar :: Float<'a> => own i64 -> ref ['a] -> 'a = \ddof value
                     acc = acc + d * d
             (acc / ((cnt - ddof) as f64)) as 'a
     else
-        let zero: 'a = 0i64 as 'a
+        let zero: 'a = 0 as 'a
         let mut total = zero
         let mut cnt = 0
         for x in values do
@@ -182,7 +182,7 @@ private def slice_nanvar :: Float<'a> => own i64 -> ref ['a] -> 'a = \ddof value
 
 private def slice_nanmin :: Float<'a> => ref ['a] -> 'a = \values ->
     assert (values.length > 0)
-    let zero: 'a = 0i64 as 'a
+    let zero: 'a = 0 as 'a
     let mut has_val = false
     let mut best = zero / zero
     for x in values do
@@ -196,7 +196,7 @@ private def slice_nanmin :: Float<'a> => ref ['a] -> 'a = \values ->
 
 private def slice_nanmax :: Float<'a> => ref ['a] -> 'a = \values ->
     assert (values.length > 0)
-    let zero: 'a = 0i64 as 'a
+    let zero: 'a = 0 as 'a
     let mut has_val = false
     let mut best = zero / zero
     for x in values do
@@ -212,7 +212,7 @@ private def slice_nanargmin :: Float<'a> => ref ['a] -> i64 = \values ->
     assert (values.length > 0)
     let mut best_idx = -1
     let mut best_val = values[0]
-    for i in 0i64 ..< values.length do
+    for i in 0 ..< values.length do
         let x = values[i]
         if !(Math.is_nan x) then
             if best_idx < 0 || x < best_val then
@@ -225,7 +225,7 @@ private def slice_nanargmax :: Float<'a> => ref ['a] -> i64 = \values ->
     assert (values.length > 0)
     let mut best_idx = -1
     let mut best_val = values[0]
-    for i in 0i64 ..< values.length do
+    for i in 0 ..< values.length do
         let x = values[i]
         if !(Math.is_nan x) then
             if best_idx < 0 || best_val < x then
@@ -239,23 +239,23 @@ private def slice_nanargmax :: Float<'a> => ref ['a] -> i64 = \values ->
 @cpu ["avx2", "avx512"]
 private def sum_contiguous_axis :: Numeric<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit = \data base_off red_len inner col_start col_len dst ->
     if inner == 1 then
-        for r in 0i64 ..< dst.length do
+        for r in 0 ..< dst.length do
             let start = base_off + (col_start + r) * red_len
             let row = ref data[start ..< start + red_len]
-            let mut acc = 0i64 as 'a
-            for k in 0i64 ..< red_len do
+            let mut acc = 0 as 'a
+            for k in 0 ..< red_len do
                 acc = acc + row[k]
             Array.write r acc dst
     else
         // Each `dst` chunk covers either a range of outer rows (when col_len == inner) or a column
         // sub-strip `[col_start ..< col_start + col_len]` of a single outer slab (when outer == 1).
         let outer_count = dst.length / col_len
-        for o in 0i64 ..< outer_count do
+        for o in 0 ..< outer_count do
             let out_row = ref mut dst[o * col_len ..< (o + 1) * col_len]
-            for k in 0i64 ..< red_len do
+            for k in 0 ..< red_len do
                 let src_base = base_off + (o * red_len + k) * inner + col_start
                 let src_row = ref data[src_base ..< src_base + col_len]
-                for j in 0i64 ..< col_len do
+                for j in 0 ..< col_len do
                     Array.write j (out_row[j] + src_row[j]) out_row
 
 private def sum_axis_fast :: Numeric<'a> => own i64 -> own bool -> ref View<'a> -> Tensor<'a> = \axis keepdims view ->
@@ -269,16 +269,16 @@ private def sum_axis_fast :: Numeric<'a> => own i64 -> own bool -> ref View<'a> 
                 new [i64](rank, \d -> if d == norm then 1 else view.shape[d])
             else
                 new [i64](rank - 1, \i -> if i < norm then view.shape[i] else view.shape[i + 1])
-        let out_len = volume (ref out_shape)
+        let out_len = volume out_shape
         if out_len == 0 then Tensor { shape: out_shape, data: [] }
         else
             let red_len = view.shape[norm]
             let mut inner = 1
             for d in (norm + 1) ..< rank do
                 inner = inner * view.shape[d]
-            let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
+            let mut out = new ['a](out_len, \_ -> 0 as 'a)
             if red_len > 0 then
-                sum_contiguous_axis view.data view.offset red_len inner 0 inner (ref mut out)
+                sum_contiguous_axis view.data view.offset red_len inner 0 inner out
             Tensor { shape: out_shape, data: out }
 
 /// Sums all elements of `view` (`0` when empty).
@@ -289,11 +289,11 @@ private def sum_axis_fast :: Numeric<'a> => own i64 -> own bool -> ref View<'a> 
 /// ```
 def sum :: Numeric<'a> => ref View<'a> -> 'a = \view ->
     if is_contiguous view then
-        let total = volume (ref view.shape)
-        if total == 0 then 0i64 as 'a
+        let total = volume view.shape
+        if total == 0 then 0 as 'a
         else
-            let mut out = [0i64 as 'a]
-            sum_contiguous_axis view.data view.offset total 1 0 1 (ref mut out)
+            let mut out = [0 as 'a]
+            sum_contiguous_axis view.data view.offset total 1 0 1 out
             out[0]
     else
         reduce_full_slice true slice_sum view
@@ -316,68 +316,68 @@ def sum_axis :: Numeric<'a> => own i64 -> ref View<'a> -> Tensor<'a> = \axis vie
 def sum_axis_parallel :: (Numeric<'a>, Send<'a>) => own i64 -> ref View<'a> -> Tensor<'a> = \axis view ->
     let rank = view.shape.length
     let norm = normalize_axis axis rank
-    let total_in = volume (ref view.shape)
+    let total_in = volume view.shape
     if total_in < 65536 then
         sum_axis_fast axis false view
     elif is_contiguous view then
         let out_shape = new [i64](rank - 1, \i -> if i < norm then view.shape[i] else view.shape[i + 1])
-        let out_len = volume (ref out_shape)
+        let out_len = volume out_shape
         let red_len = view.shape[norm]
         let mut inner = 1
         for d in (norm + 1) ..< rank do
             inner = inner * view.shape[d]
         let outer = out_len / inner
-        let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
+        let mut out = new ['a](out_len, \_ -> 0 as 'a)
         if red_len == 0 then
             Tensor { shape: out_shape, data: out }
         elif inner == 1 then
             let rows_chunk = if 65536 / red_len < 1 then 1 else 65536 / red_len
             let shared = (view.data, view.offset, red_len)
-            Parallel.for_each_chunk_with rows_chunk (ref shared) (\ctx start chunk ->
+            Parallel.for_each_chunk_with rows_chunk shared (\ctx start chunk ->
                 match ctx with
-                | (d, off, rl) -> sum_contiguous_axis d off rl 1 start 1 chunk) (ref mut out)
+                | (d, off, rl) -> sum_contiguous_axis d off rl 1 start 1 chunk) out
             Tensor { shape: out_shape, data: out }
         elif outer == 1 then
             let col_chunk = if 65536 / red_len < 64 then 64 else ((65536 / red_len + 63) / 64) * 64
             let shared = (view.data, view.offset, red_len, inner)
-            Parallel.for_each_chunk_with col_chunk (ref shared) (\ctx start chunk ->
+            Parallel.for_each_chunk_with col_chunk shared (\ctx start chunk ->
                 match ctx with
-                | (d, off, rl, inn) -> sum_contiguous_axis d off rl inn start chunk.length chunk) (ref mut out)
+                | (d, off, rl, inn) -> sum_contiguous_axis d off rl inn start chunk.length chunk) out
             Tensor { shape: out_shape, data: out }
         else
             let outer_chunk = if 65536 / (red_len * inner) < 1 then 1 else 65536 / (red_len * inner)
             let shared = (view.data, view.offset, red_len, inner)
-            Parallel.for_each_chunk_with (outer_chunk * inner) (ref shared) (\ctx start chunk ->
+            Parallel.for_each_chunk_with (outer_chunk * inner) shared (\ctx start chunk ->
                 match ctx with
                 | (d, off, rl, inn) ->
                     let o0 = start / inn
-                    sum_contiguous_axis d (off + o0 * rl * inn) rl inn 0 inn chunk) (ref mut out)
+                    sum_contiguous_axis d (off + o0 * rl * inn) rl inn 0 inn chunk) out
             Tensor { shape: out_shape, data: out }
     else
         let out_shape = new [i64](rank - 1, \i -> if i < norm then view.shape[i] else view.shape[i + 1])
-        let out_len = volume (ref out_shape)
+        let out_len = volume out_shape
         if out_len == 0 then Tensor { shape: out_shape, data: [] }
         else
-            let rem_strides = dense_strides (ref out_shape)
+            let rem_strides = dense_strides out_shape
             let rem_axes = new [i64](rank - 1, \i -> if i < norm then i else i + 1)
             let red_len = view.shape[norm]
             let red_stride = view.strides[norm]
-            let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
+            let mut out = new ['a](out_len, \_ -> 0 as 'a)
             let chunk_elems = if 65536 / (if red_len < 1 then 1 else red_len) < 1 then 1 else 65536 / (if red_len < 1 then 1 else red_len)
             let shared = (view, ref out_shape, ref rem_strides, ref rem_axes, red_len, red_stride)
-            Parallel.for_each_chunk_with chunk_elems (ref shared) (\ctx start chunk ->
+            Parallel.for_each_chunk_with chunk_elems shared (\ctx start chunk ->
                 match ctx with
                 | (v, osh, ost, rax, rl, rst) ->
-                    for i in 0i64 ..< chunk.length do
+                    for i in 0 ..< chunk.length do
                         let out_idx = start + i
                         let mut base_off = v.offset
-                        for d in 0i64 ..< osh.length do
+                        for d in 0 ..< osh.length do
                             let coord = (out_idx / ost[d]) % osh[d]
                             base_off = base_off + coord * v.strides[rax[d]]
-                        let mut acc = 0i64 as 'a
-                        for k in 0i64 ..< rl do
+                        let mut acc = 0 as 'a
+                        for k in 0 ..< rl do
                             acc = acc + v.data[base_off + k * rst]
-                        Array.write i acc chunk) (ref mut out)
+                        Array.write i acc chunk) out
             Tensor { shape: out_shape, data: out }
 
 /// Sums elements of `view` along `opts.axis`, optionally retaining reduced axis extent `1`.
@@ -396,7 +396,7 @@ def sum_with :: Numeric<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a> = \
 /// let t = Tensor.of_array [2, 2, 2] [1, 2, 3, 4, 5, 6, 7, 8]
 /// Tensor.to_array (Tensor.sum_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
 /// ```
-def sum_axes :: Numeric<'a> => own AxesOptions -> ref View<'a> -> Tensor<'a> = \opts view -> reduce_axes_core true slice_sum (ref opts.axes) opts.keepdims view
+def sum_axes :: Numeric<'a> => own AxesOptions -> ref View<'a> -> Tensor<'a> = \opts view -> reduce_axes_core true slice_sum opts.axes opts.keepdims view
 
 /// Sums all elements using Kahan-Babuška-Neumaier compensated summation.
 ///
@@ -456,7 +456,7 @@ def prod_with :: Numeric<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a> = 
 /// let t = Tensor.of_array [1, 2, 2] [1, 2, 3, 4]
 /// Tensor.to_array (Tensor.prod_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
 /// ```
-def prod_axes :: Numeric<'a> => own AxesOptions -> ref View<'a> -> Tensor<'a> = \opts view -> reduce_axes_core true slice_prod (ref opts.axes) opts.keepdims view
+def prod_axes :: Numeric<'a> => own AxesOptions -> ref View<'a> -> Tensor<'a> = \opts view -> reduce_axes_core true slice_prod opts.axes opts.keepdims view
 
 /// Arithmetic mean of all elements (`NaN` when empty).
 ///
@@ -490,14 +490,14 @@ def mean_with :: Float<'a> => own AxisOptions -> ref View<'a> -> Tensor<'a> = \o
 /// let t = Tensor.of_array [2, 2, 2] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
 /// Tensor.to_array (Tensor.mean_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
 /// ```
-def mean_axes :: Float<'a> => own AxesOptions -> ref View<'a> -> Tensor<'a> = \opts view -> reduce_axes_core true slice_mean (ref opts.axes) opts.keepdims view
+def mean_axes :: Float<'a> => own AxesOptions -> ref View<'a> -> Tensor<'a> = \opts view -> reduce_axes_core true slice_mean opts.axes opts.keepdims view
 
 private def f16_weighted_mean_slices :: Float<'a> => ref ['a] -> ref ['a] -> 'a = \ws xs ->
     let n = xs.length
-    let w_slice = ref ws[0i64 ..< n]
+    let w_slice = ref ws[0 ..< n]
     let mut w_sum = 0.0
     let mut num = 0.0
-    for i in 0i64 ..< n do
+    for i in 0 ..< n do
         let wf = w_slice[i] as f32
         let xf = xs[i] as f32
         w_sum = w_sum + (wf as f64)
@@ -506,22 +506,22 @@ private def f16_weighted_mean_slices :: Float<'a> => ref ['a] -> ref ['a] -> 'a 
     (num / w_sum) as 'a
 
 private def f16_average_axis_1d_slices :: Float<'a> => own i64 -> own i64 -> own i64 -> own f64 -> ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \outer red_len inner w_sum ws xs out ->
-    let w_slice = ref ws[0i64 ..< red_len]
+    let w_slice = ref ws[0 ..< red_len]
     if inner == 1 then
-        for o in 0i64 ..< outer do
+        for o in 0 ..< outer do
             let base = o * red_len
             let x_row = ref xs[base ..< base + red_len]
             let mut num = 0.0
-            for k in 0i64 ..< red_len do
+            for k in 0 ..< red_len do
                 num = num + (((x_row[k] as f32) * (w_slice[k] as f32)) as f64)
             Array.write o ((num / w_sum) as 'a) out
     else
         let mut num_buf = new [f64](256, \_ -> 0.0)
-        for o in 0i64 ..< outer do
+        for o in 0 ..< outer do
             let mut col_start = 0
             while col_start < inner do
                 let tile = if inner - col_start < 256 then inner - col_start else 256
-                let num_tile = ref mut num_buf[0i64 ..< tile]
+                let num_tile = ref mut num_buf[0 ..< tile]
                 let wf0 = w_slice[0] as f32
                 let base0 = o * red_len * inner + col_start
                 let x_row0 = ref xs[base0 ..< base0 + tile]
@@ -529,7 +529,7 @@ private def f16_average_axis_1d_slices :: Float<'a> => own i64 -> own i64 -> own
                 while j0 < tile do
                     Array.write j0 (((x_row0[j0] as f32) * wf0) as f64) num_tile
                     j0 = j0 + 1
-                for k in 1i64 ..< red_len do
+                for k in 1 ..< red_len do
                     let wf = w_slice[k] as f32
                     let src_base = (o * red_len + k) * inner + col_start
                     let x_row = ref xs[src_base ..< src_base + tile]
@@ -547,13 +547,13 @@ private def f16_average_axis_1d_slices :: Float<'a> => own i64 -> own i64 -> own
 
 private def f16_average_axis_slices :: Float<'a> => own i64 -> own i64 -> own i64 -> ref ['a] -> ref ['a] -> ref mut ['a..] -> unit = \outer red_len inner ws xs out ->
     if inner == 1 then
-        for o in 0i64 ..< outer do
+        for o in 0 ..< outer do
             let base = o * red_len
             let x_row = ref xs[base ..< base + red_len]
             let w_row = ref ws[base ..< base + red_len]
             let mut w_sum = 0.0
             let mut num = 0.0
-            for k in 0i64 ..< red_len do
+            for k in 0 ..< red_len do
                 let wf = w_row[k] as f32
                 let xf = x_row[k] as f32
                 w_sum = w_sum + (wf as f64)
@@ -563,12 +563,12 @@ private def f16_average_axis_slices :: Float<'a> => own i64 -> own i64 -> own i6
     else
         let mut num_buf = new [f64](256, \_ -> 0.0)
         let mut den_buf = new [f64](256, \_ -> 0.0)
-        for o in 0i64 ..< outer do
+        for o in 0 ..< outer do
             let mut col_start = 0
             while col_start < inner do
                 let tile = if inner - col_start < 256 then inner - col_start else 256
-                let num_tile = ref mut num_buf[0i64 ..< tile]
-                let den_tile = ref mut den_buf[0i64 ..< tile]
+                let num_tile = ref mut num_buf[0 ..< tile]
+                let den_tile = ref mut den_buf[0 ..< tile]
                 let base0 = o * red_len * inner + col_start
                 let x_row0 = ref xs[base0 ..< base0 + tile]
                 let w_row0 = ref ws[base0 ..< base0 + tile]
@@ -579,7 +579,7 @@ private def f16_average_axis_slices :: Float<'a> => own i64 -> own i64 -> own i6
                     Array.write j0 (wf as f64) den_tile
                     Array.write j0 ((xf * wf) as f64) num_tile
                     j0 = j0 + 1
-                for k in 1i64 ..< red_len do
+                for k in 1 ..< red_len do
                     let src_base = (o * red_len + k) * inner + col_start
                     let x_row = ref xs[src_base ..< src_base + tile]
                     let w_row = ref ws[src_base ..< src_base + tile]
@@ -610,37 +610,37 @@ private def f16_average_axis_slices :: Float<'a> => own i64 -> own i64 -> own i6
 /// Tensor.average (Tensor.view w) (Tensor.view x)
 /// ```
 def average :: Float<'a> => ref View<'a> -> ref View<'a> -> 'a = \weights view ->
-    if Math.is_infinite (65520i64 as 'a) then
-        match broadcast_to (Array.copy (ref view.shape)) weights with
+    if Math.is_infinite (65520 as 'a) then
+        match broadcast_to (Array.copy view.shape) weights with
         | Result.Error _ ->
             assert false
             (0.0 / 0.0) as 'a
         | Result.Ok w_view ->
-            let n = volume (ref view.shape)
+            let n = volume view.shape
             if is_contiguous view then
                 let xs = ref view.data[view.offset ..< view.offset + n]
-                if is_contiguous (ref w_view) then
+                if is_contiguous w_view then
                     f16_weighted_mean_slices (ref w_view.data[w_view.offset ..< w_view.offset + n]) xs
                 else
-                    let w_owned = own (ref w_view)
-                    f16_weighted_mean_slices (ref w_owned.data) xs
+                    let w_owned = own w_view
+                    f16_weighted_mean_slices w_owned.data xs
             else
                 let x_owned = own view
-                if is_contiguous (ref w_view) then
-                    f16_weighted_mean_slices (ref w_view.data[w_view.offset ..< w_view.offset + n]) (ref x_owned.data)
+                if is_contiguous w_view then
+                    f16_weighted_mean_slices (ref w_view.data[w_view.offset ..< w_view.offset + n]) x_owned.data
                 else
-                    let w_owned = own (ref w_view)
-                    f16_weighted_mean_slices (ref w_owned.data) (ref x_owned.data)
+                    let w_owned = own w_view
+                    f16_weighted_mean_slices w_owned.data x_owned.data
     else
-        let zero: 'a = 0i64 as 'a
-        let one: 'a = 1i64 as 'a
-        let ones = full one (Array.copy (ref view.shape))
-        let w_bcast = mul_or_trap weights (ref (Tensor.view ones))
+        let zero: 'a = 0 as 'a
+        let one: 'a = 1 as 'a
+        let ones = full one (Array.copy view.shape)
+        let w_bcast = mul_or_trap weights (Tensor.view ones)
         assert (w_bcast.shape == view.shape)
-        let w_sum = sum (ref (Tensor.view w_bcast))
+        let w_sum = sum (Tensor.view w_bcast)
         assert (w_sum != zero)
-        let prod_t = mul_or_trap (ref (Tensor.view w_bcast)) view
-        sum (ref (Tensor.view prod_t)) / w_sum
+        let prod_t = mul_or_trap (Tensor.view w_bcast) view
+        sum (Tensor.view prod_t) / w_sum
 
 /// Weighted arithmetic mean along `axis` with 1-D axis weights or broadcastable `weights`.
 ///
@@ -650,11 +650,11 @@ def average :: Float<'a> => ref View<'a> -> ref View<'a> -> 'a = \weights view -
 /// Tensor.to_array (Tensor.average_axis 1 (Tensor.view w) (Tensor.view x))
 /// ```
 def average_axis :: Float<'a> => own i64 -> ref View<'a> -> ref View<'a> -> Tensor<'a> = \axis weights view ->
-    if Math.is_infinite (65520i64 as 'a) then
+    if Math.is_infinite (65520 as 'a) then
         let rank = view.shape.length
         let norm = normalize_axis axis rank
         let out_shape = new [i64](rank - 1, \i -> if i < norm then view.shape[i] else view.shape[i + 1])
-        let out_len = volume (ref out_shape)
+        let out_len = volume out_shape
         let red_len = view.shape[norm]
         let mut inner = 1
         for d in (norm + 1) ..< rank do
@@ -664,22 +664,22 @@ def average_axis :: Float<'a> => own i64 -> ref View<'a> -> ref View<'a> -> Tens
             let w_owned = own weights
             let w_arr = ref w_owned.data
             let mut w_sum = 0.0
-            for k in 0i64 ..< red_len do
+            for k in 0 ..< red_len do
                 w_sum = w_sum + (w_arr[k] as f64)
             assert (w_sum != 0.0)
             if out_len == 0 then Tensor { shape: out_shape, data: [] }
             else
                 let outer = out_len / inner
                 let total = out_len * red_len
-                let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
+                let mut out = new ['a](out_len, \_ -> 0 as 'a)
                 if is_contiguous view then
-                    f16_average_axis_1d_slices outer red_len inner w_sum w_arr (ref view.data[view.offset ..< view.offset + total]) (ref mut out)
+                    f16_average_axis_1d_slices outer red_len inner w_sum w_arr (ref view.data[view.offset ..< view.offset + total]) out
                 else
                     let x_owned = own view
-                    f16_average_axis_1d_slices outer red_len inner w_sum w_arr (ref x_owned.data) (ref mut out)
+                    f16_average_axis_1d_slices outer red_len inner w_sum w_arr x_owned.data out
                 Tensor { shape: out_shape, data: out }
         else
-            match broadcast_to (Array.copy (ref view.shape)) weights with
+            match broadcast_to (Array.copy view.shape) weights with
             | Result.Error _ ->
                 assert false
                 Tensor { shape: out_shape, data: [] }
@@ -689,48 +689,48 @@ def average_axis :: Float<'a> => own i64 -> ref View<'a> -> ref View<'a> -> Tens
                     assert (red_len > 0)
                     let outer = out_len / inner
                     let total = out_len * red_len
-                    let mut out = new ['a](out_len, \_ -> 0i64 as 'a)
+                    let mut out = new ['a](out_len, \_ -> 0 as 'a)
                     if is_contiguous view then
                         let xs = ref view.data[view.offset ..< view.offset + total]
-                        if is_contiguous (ref w_view) then
-                            f16_average_axis_slices outer red_len inner (ref w_view.data[w_view.offset ..< w_view.offset + total]) xs (ref mut out)
+                        if is_contiguous w_view then
+                            f16_average_axis_slices outer red_len inner (ref w_view.data[w_view.offset ..< w_view.offset + total]) xs out
                         else
-                            let w_owned = own (ref w_view)
-                            f16_average_axis_slices outer red_len inner (ref w_owned.data) xs (ref mut out)
+                            let w_owned = own w_view
+                            f16_average_axis_slices outer red_len inner w_owned.data xs out
                     else
                         let x_owned = own view
-                        if is_contiguous (ref w_view) then
-                            f16_average_axis_slices outer red_len inner (ref w_view.data[w_view.offset ..< w_view.offset + total]) (ref x_owned.data) (ref mut out)
+                        if is_contiguous w_view then
+                            f16_average_axis_slices outer red_len inner (ref w_view.data[w_view.offset ..< w_view.offset + total]) x_owned.data out
                         else
-                            let w_owned = own (ref w_view)
-                            f16_average_axis_slices outer red_len inner (ref w_owned.data) (ref x_owned.data) (ref mut out)
+                            let w_owned = own w_view
+                            f16_average_axis_slices outer red_len inner w_owned.data x_owned.data out
                     Tensor { shape: out_shape, data: out }
     else
         let rank = view.shape.length
         let norm = normalize_axis axis rank
-        let zero: 'a = 0i64 as 'a
+        let zero: 'a = 0 as 'a
         if weights.shape.length == 1 && rank != 1 then
             assert (weights.shape[0] == view.shape[norm])
             let w_packed = own weights
-            let w_sum = slice_sum (ref w_packed.data)
+            let w_sum = slice_sum w_packed.data
             assert (w_sum != zero)
             let w_arr = ref w_packed.data
             reduce_axis_core false (\line ->
                 let mut num = zero
-                for i in 0i64 ..< line.length do
+                for i in 0 ..< line.length do
                     num = num + line[i] * w_arr[i]
                 num / w_sum) norm false view
         else
-            let one: 'a = 1i64 as 'a
-            let ones = full one (Array.copy (ref view.shape))
-            let w_bcast = mul_or_trap weights (ref (Tensor.view ones))
+            let one: 'a = 1 as 'a
+            let ones = full one (Array.copy view.shape)
+            let w_bcast = mul_or_trap weights (Tensor.view ones)
             assert (w_bcast.shape == view.shape)
-            let w_sum_t = sum_axis norm (ref (Tensor.view w_bcast))
-            for i in 0i64 ..< w_sum_t.data.length do
+            let w_sum_t = sum_axis norm (Tensor.view w_bcast)
+            for i in 0 ..< w_sum_t.data.length do
                 assert (w_sum_t.data[i] != zero)
-            let weighted = mul_or_trap (ref (Tensor.view w_bcast)) view
-            let num_t = sum_axis norm (ref (Tensor.view weighted))
-            div_or_trap (ref (Tensor.view num_t)) (ref (Tensor.view w_sum_t))
+            let weighted = mul_or_trap (Tensor.view w_bcast) view
+            let num_t = sum_axis norm (Tensor.view weighted)
+            div_or_trap (Tensor.view num_t) (Tensor.view w_sum_t)
 
 /// Population variance (`ddof = 0`) of all elements (`NaN` when empty).
 ///
@@ -780,7 +780,7 @@ def std :: Float<'a> => ref View<'a> -> 'a = \view -> Math.sqrt (var view)
 /// ```
 def std_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a> = \axis view ->
     let vt = var_axis axis view
-    map Math.sqrt (ref (Tensor.view vt))
+    map Math.sqrt (Tensor.view vt)
 
 /// Standard deviation with `VarianceOptions`.
 ///
@@ -791,7 +791,7 @@ def std_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a> = \axis view 
 /// ```
 def std_with :: Float<'a> => own VarianceOptions -> ref View<'a> -> Tensor<'a> = \opts view ->
     let vt = var_with opts view
-    map Math.sqrt (ref (Tensor.view vt))
+    map Math.sqrt (Tensor.view vt)
 
 /// Minimum element across `view`; traps when empty and propagates `NaN`.
 ///
@@ -825,7 +825,7 @@ def min_with :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<
 /// let t = Tensor.of_array [1, 2, 2] [4, 1, 3, 2]
 /// Tensor.to_array (Tensor.min_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
 /// ```
-def min_axes :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => own AxesOptions -> ref View<'a> -> Tensor<'a> = \opts view -> reduce_axes_core false slice_min (ref opts.axes) opts.keepdims view
+def min_axes :: (Numeric<'a>, Add<'a>, Sub<'a>, Mul<'a>, Div<'a>, Ord<'a>, Copy<'a>) => own AxesOptions -> ref View<'a> -> Tensor<'a> = \opts view -> reduce_axes_core false slice_min opts.axes opts.keepdims view
 
 /// Maximum element across `view`; traps when empty and propagates `NaN`.
 ///
@@ -859,7 +859,7 @@ def max_with :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => own AxisOptions -> 
 /// let t = Tensor.of_array [1, 2, 2] [4, 1, 3, 2]
 /// Tensor.to_array (Tensor.max_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
 /// ```
-def max_axes :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => own AxesOptions -> ref View<'a> -> Tensor<'a> = \opts view -> reduce_axes_core false slice_max (ref opts.axes) opts.keepdims view
+def max_axes :: (Numeric<'a>, Add<'a>, Ord<'a>, Copy<'a>) => own AxesOptions -> ref View<'a> -> Tensor<'a> = \opts view -> reduce_axes_core false slice_max opts.axes opts.keepdims view
 
 /// Row-major flat index of the minimum element (first occurrence on ties, or first `NaN` if present); traps when empty.
 ///
@@ -971,7 +971,7 @@ def all_with :: own AxisOptions -> ref View<bool> -> Tensor<bool> = \opts view -
 /// let t = Tensor.of_array [1, 2, 2] [true, true, true, false]
 /// Tensor.to_array (Tensor.all_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
 /// ```
-def all_axes :: own AxesOptions -> ref View<bool> -> Tensor<bool> = \opts view -> reduce_axes_core true slice_all (ref opts.axes) opts.keepdims view
+def all_axes :: own AxesOptions -> ref View<bool> -> Tensor<bool> = \opts view -> reduce_axes_core true slice_all opts.axes opts.keepdims view
 
 /// Returns `true` when at least one element of `view` is `true` (`false` when empty).
 ///
@@ -1005,7 +1005,7 @@ def any_with :: own AxisOptions -> ref View<bool> -> Tensor<bool> = \opts view -
 /// let t = Tensor.of_array [1, 2, 2] [false, false, false, true]
 /// Tensor.to_array (Tensor.any_axes (Tensor.AxesOptions { axes: [1, 2], keepdims: false }) (Tensor.view t))
 /// ```
-def any_axes :: own AxesOptions -> ref View<bool> -> Tensor<bool> = \opts view -> reduce_axes_core true slice_any (ref opts.axes) opts.keepdims view
+def any_axes :: own AxesOptions -> ref View<bool> -> Tensor<bool> = \opts view -> reduce_axes_core true slice_any opts.axes opts.keepdims view
 
 /// Counts non-zero elements in `view` (`NaN` counts as non-zero; `-0.0` counts as zero).
 ///
@@ -1159,7 +1159,7 @@ def nanstd :: Float<'a> => ref View<'a> -> 'a = \view -> Math.sqrt (nanvar view)
 /// ```
 def nanstd_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a> = \axis view ->
     let vt = nanvar_axis axis view
-    map Math.sqrt (ref (Tensor.view vt))
+    map Math.sqrt (Tensor.view vt)
 
 /// Standard deviation ignoring `NaN` with `VarianceOptions`.
 ///
@@ -1170,7 +1170,7 @@ def nanstd_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<'a> = \axis vi
 /// ```
 def nanstd_with :: Float<'a> => own VarianceOptions -> ref View<'a> -> Tensor<'a> = \opts view ->
     let vt = nanvar_with opts view
-    map Math.sqrt (ref (Tensor.view vt))
+    map Math.sqrt (Tensor.view vt)
 
 /// Minimum element ignoring `NaN` (`NaN` if all elements are `NaN`; traps when empty).
 ///
@@ -1255,4 +1255,3 @@ def nanargmax :: Float<'a> => ref View<'a> -> i64 = \view -> reduce_full_slice f
 /// Tensor.to_array (Tensor.nanargmax_axis 1 (Tensor.view t))
 /// ```
 def nanargmax_axis :: Float<'a> => own i64 -> ref View<'a> -> Tensor<i64> = \axis view -> reduce_axis_core false slice_nanargmax axis false view
-

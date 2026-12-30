@@ -16,7 +16,7 @@ private def first_nul :: ref string -> Maybe<i64> = \text ->
     let mut index = 0
     let mut at = -1
     while index < n && at < 0 do
-        if text[index] == 0i16u then
+        if text[index] == 0 then
             at = index
         else
             index = index + 1
@@ -41,7 +41,7 @@ def of :: ref string -> Result<ZString, Error> = \text ->
     | Maybe.Some index -> Result.Error (InteriorNul index)
     | Maybe.None ->
         let n = text.length
-        let units = new [i16u](n + 1, \index -> if index < n then text[index] else 0i16u)
+        let units = new [i16u](n + 1, \index -> if index < n then text[index] else 0)
         Result.Ok (ZString { units: units })
 
 /// Copies the UTF-16 code units of `zstring` before its trailing NUL into an owned `string`.
@@ -53,4 +53,4 @@ def of :: ref string -> Result<ZString, Error> = \text ->
 /// ```
 def str :: ref ZString -> string = \zstring ->
     let count = zstring.units.length - 1
-    String.of_u16 (Array.truncate count (ref zstring.units))
+    String.of_u16 (Array.truncate count zstring.units)

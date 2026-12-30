@@ -12,14 +12,14 @@ private def join_arguments :: ref [string] -> Result<[ubyte], Os.Error> = \args 
         let mut joined: Vec<ubyte> = Vec.empty()
         let mut index = 0
         while index < args.length do
-            match Os.encode (ref args[index]) with
-            | Result.Error _ -> return Result.Error (Os.Error { kind: Os.InvalidEncoding, code: 0i32 })
+            match Os.encode args[index] with
+            | Result.Error _ -> return Result.Error (Os.Error { kind: Os.InvalidEncoding, code: 0 })
             | Result.Ok text ->
-                let bytes = Utf8String.as_bytes (ref text)
-                if Maybe.is_some (ref (Bytes.find 0uy bytes)) then
-                    return Result.Error (Os.Error { kind: Os.InvalidInput, code: 0i32 })
-                Vec.extend_slice bytes (ref mut joined)
-                Vec.push_mut 0uy (ref mut joined)
+                let bytes = Utf8String.as_bytes text
+                if Maybe.is_some (Bytes.find 0 bytes) then
+                    return Result.Error (Os.Error { kind: Os.InvalidInput, code: 0 })
+                Vec.extend_slice bytes joined
+                Vec.push_mut 0 joined
             index = index + 1
         Result.Ok (Vec.to_array joined)
 
@@ -44,11 +44,11 @@ private def output_of :: ref [ubyte] -> Output = \bytes ->
 /// | Result.Error error -> IO.puts (Os.message error)
 /// ```
 io def run :: string -> [string] -> [ubyte] -> Result<Output, Os.Error> = \program args input ->
-    if !(String.is_well_formed program) then Result.Error (Os.Error { kind: Os.InvalidEncoding, code: 0i32 })
+    if !(String.is_well_formed program) then Result.Error (Os.Error { kind: Os.InvalidEncoding, code: 0 })
     else
         match join_arguments args with
         | Result.Error error -> Result.Error error
         | Result.Ok joined ->
-            match Os.__spawn program (ref joined) input with
-            | (0, bytes) -> Result.Ok (output_of (ref bytes))
+            match Os.__spawn program joined input with
+            | (0, bytes) -> Result.Ok (output_of bytes)
             | (status, _) -> Result.Error (Os.error_of_status status)

@@ -26,7 +26,7 @@ private def sift_up<const NAN: bool> :: Ord<'priority> => ref mut [Entry<'elemen
         let mut index = start
         while index > 0 do
             let parent = (index - 1) >>> 2
-            if precedes::<NAN> (ref view[index].priority) (ref view[parent].priority) then
+            if precedes::<NAN> view[index].priority view[parent].priority then
                 Array.swap_in index parent view
                 index = parent
             else
@@ -51,18 +51,18 @@ private def sift_down<const NAN: bool> :: Ord<'priority> => ref mut [Entry<'elem
                     let c1 = c3 - 2
                     let c2 = c3 - 1
                     let best01 =
-                        if precedes::<NAN> (ref view[c1].priority) (ref view[first].priority) then c1
+                        if precedes::<NAN> view[c1].priority view[first].priority then c1
                         else first
                     let best23 =
-                        if precedes::<NAN> (ref view[c3].priority) (ref view[c2].priority) then c3
+                        if precedes::<NAN> view[c3].priority view[c2].priority then c3
                         else c2
                     best =
-                        if precedes::<NAN> (ref view[best23].priority) (ref view[best01].priority) then best23
+                        if precedes::<NAN> view[best23].priority view[best01].priority then best23
                         else best01
                 else
                     for child in first + 1 ..< count do
-                        if precedes::<NAN> (ref view[child].priority) (ref view[best].priority) then best = child
-                if precedes::<NAN> (ref view[best].priority) (ref view[index].priority) then
+                        if precedes::<NAN> view[child].priority view[best].priority then best = child
+                if precedes::<NAN> view[best].priority view[index].priority then
                     Array.swap_in index best view
                     index = best
                 else
@@ -89,18 +89,18 @@ private def sift_down_hole<const NAN: bool> :: (Ord<'priority>, Copy<'element>, 
                     let c1 = c3 - 2
                     let c2 = c3 - 1
                     let best01 =
-                        if precedes::<NAN> (ref view[c1].priority) (ref view[first].priority) then c1
+                        if precedes::<NAN> view[c1].priority view[first].priority then c1
                         else first
                     let best23 =
-                        if precedes::<NAN> (ref view[c3].priority) (ref view[c2].priority) then c3
+                        if precedes::<NAN> view[c3].priority view[c2].priority then c3
                         else c2
                     best =
-                        if precedes::<NAN> (ref view[best23].priority) (ref view[best01].priority) then best23
+                        if precedes::<NAN> view[best23].priority view[best01].priority then best23
                         else best01
                 else
                     for child in first + 1 ..< count do
-                        if precedes::<NAN> (ref view[child].priority) (ref view[best].priority) then best = child
-                if precedes::<NAN> (ref view[best].priority) (ref moved.priority) then
+                        if precedes::<NAN> view[child].priority view[best].priority then best = child
+                if precedes::<NAN> view[best].priority moved.priority then
                     let promoted = view[best]
                     Array.write hole promoted view
                     hole = best
@@ -117,9 +117,9 @@ private def sift_down_hole_nan :: (Ord<'priority>, Copy<'element>, Copy<'priorit
 /// Floyd's O(n) bottom-up 4-ary heap construction.
 private def heapify :: Ord<'priority> => own Vec<Entry<'element, 'priority>> -> PriorityQueue<'element, 'priority> = \items ->
     let mut owned = items
-    let count = Vec.len (ref owned)
+    let count = Vec.len owned
     if count > 1 then
-        let view = Vec.as_mut_slice (ref mut owned)
+        let view = Vec.as_mut_slice owned
         let mut start = (count - 2) >>> 2
         while start >= 0 do
             sift_down::<true> view start count
@@ -160,9 +160,9 @@ def with_cap :: own i64 -> PriorityQueue<'element, 'priority> = \capacity -> Pri
 /// ```
 def of_array :: Ord<'priority> => own [('element * 'priority)] -> PriorityQueue<'element, 'priority> = \pairs ->
     let mut source = Vec.of_array pairs
-    let count = Vec.len (ref source)
+    let count = Vec.len source
     let mut items: Vec<Entry<'element, 'priority>> = Vec.with_cap count
-    while Vec.len (ref source) > 0 do
+    while Vec.len source > 0 do
         match Vec.pop source with
         | (rest, Maybe.Some (element, priority)) ->
             source = rest
@@ -208,7 +208,7 @@ def len :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> queue.count
 /// let queue: PriorityQueue<i64, i64> = PriorityQueue.with_cap 8
 /// PriorityQueue.cap queue
 /// ```
-def cap :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> Vec.cap (ref queue.items)
+def cap :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> Vec.cap queue.items
 
 /// Whether the queue holds no elements.
 ///
@@ -271,24 +271,24 @@ def iter { r } :: ref { r } PriorityQueue<'element, 'priority> -> Iter<'element,
 /// let mut queue: PriorityQueue<string, i64> = PriorityQueue.empty()
 /// PriorityQueue.push_mut "a" 3 (ref mut queue)
 /// PriorityQueue.push_mut "b" 1 (ref mut queue)
-/// match PriorityQueue.peek (ref queue) with
+/// match PriorityQueue.peek queue with
 /// | Maybe.Some (element, _) -> $"{element}"
 /// | Maybe.None -> ""
 /// ```
 def push_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> unit = \element priority queue ->
     let index = queue.count
-    let not_nan = Eq.eq (ref priority) (ref priority)
+    let not_nan = Eq.eq priority priority
     let entry = Entry { element: element, priority: priority }
-    if index < Vec.len (ref queue.items) then
-        Array.write index entry (Vec.as_mut_slice (ref mut queue.items))
+    if index < Vec.len queue.items then
+        Array.write index entry (Vec.as_mut_slice queue.items)
     else
-        Vec.__push_mut entry (ref mut queue.items)
+        Vec.__push_mut entry queue.items
     queue.count = index + 1
     if index > 0 then
-        if not_nan && Eq.eq (ref queue.items[0].priority) (ref queue.items[0].priority) then
-            sift_up::<false> (Vec.as_mut_slice (ref mut queue.items)) index
+        if not_nan && Eq.eq queue.items[0].priority queue.items[0].priority then
+            sift_up::<false> (Vec.as_mut_slice queue.items) index
         else
-            sift_up_nan (Vec.as_mut_slice (ref mut queue.items)) index
+            sift_up_nan (Vec.as_mut_slice queue.items) index
 
 /// Inserts `element` with `priority` and returns the updated queue.
 ///
@@ -303,18 +303,18 @@ def push_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut Prior
 /// ```
 def push :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \element priority queue ->
     let index = queue.count
-    let not_nan = Eq.eq (ref priority) (ref priority)
+    let not_nan = Eq.eq priority priority
     let entry = Entry { element: element, priority: priority }
     let mut items = queue.items
-    if index < Vec.len (ref items) then
-        Array.write index entry (Vec.as_mut_slice (ref mut items))
+    if index < Vec.len items then
+        Array.write index entry (Vec.as_mut_slice items)
     else
         items = Vec.push_owned entry items
     if index > 0 then
-        if not_nan && Eq.eq (ref items[0].priority) (ref items[0].priority) then
-            sift_up::<false> (Vec.as_mut_slice (ref mut items)) index
+        if not_nan && Eq.eq items[0].priority items[0].priority then
+            sift_up::<false> (Vec.as_mut_slice items) index
         else
-            sift_up_nan (Vec.as_mut_slice (ref mut items)) index
+            sift_up_nan (Vec.as_mut_slice items) index
     PriorityQueue { items: items, count: index + 1 }
 
 /// Removes and returns the minimal `(element, priority)` pair, or `None` when empty.
@@ -333,20 +333,20 @@ def pop :: Ord<'priority> => own PriorityQueue<'element, 'priority> -> (Priority
     if count == 0 then (queue, Maybe.None)
     else
         let mut items = queue.items
-        if Vec.len (ref items) > count then Vec.truncate_mut count (ref mut items)
+        if Vec.len items > count then Vec.truncate_mut count items
         if count == 1 then
-            match Vec.pop_mut (ref mut items) with
+            match Vec.pop_mut items with
             | Maybe.Some top ->
                 (PriorityQueue { items: items, count: 0 }, Maybe.Some (top.element, top.priority))
             | Maybe.None -> unreachable ()
         else
-            Array.swap_in 0 (count - 1) (Vec.as_mut_slice (ref mut items))
-            match Vec.pop_mut (ref mut items) with
+            Array.swap_in 0 (count - 1) (Vec.as_mut_slice items)
+            match Vec.pop_mut items with
             | Maybe.Some top ->
-                if Eq.eq (ref top.priority) (ref top.priority) then
-                    sift_down::<false> (Vec.as_mut_slice (ref mut items)) 0 (count - 1)
+                if Eq.eq top.priority top.priority then
+                    sift_down::<false> (Vec.as_mut_slice items) 0 (count - 1)
                 else
-                    sift_down_nan (Vec.as_mut_slice (ref mut items)) 0 (count - 1)
+                    sift_down_nan (Vec.as_mut_slice items) 0 (count - 1)
                 (PriorityQueue { items: items, count: count - 1 }, Maybe.Some (top.element, top.priority))
             | Maybe.None -> unreachable ()
 
@@ -359,7 +359,7 @@ def pop :: Ord<'priority> => own PriorityQueue<'element, 'priority> -> (Priority
 /// ```tsuzuri run=10%2020
 /// let mut queue = PriorityQueue.of_array [(1, 20), (2, 10)]
 /// let first = match PriorityQueue.pop_mut (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
-/// let second = match PriorityQueue.pop_mut (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
+/// let second = match PriorityQueue.pop_mut queue with | Maybe.Some (_, p) -> p | Maybe.None -> -1
 /// $"{first} {second}"
 /// ```
 def pop_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => ref mut PriorityQueue<'element, 'priority> -> Maybe<('element * 'priority)> = \queue ->
@@ -371,10 +371,10 @@ def pop_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => ref mut Prio
         queue.count = last
         if last > 0 then
             let moved = queue.items[last]
-            if Eq.eq (ref top.priority) (ref top.priority) then
-                sift_down_hole::<false> (Vec.as_mut_slice (ref mut queue.items)) 0 last moved
+            if Eq.eq top.priority top.priority then
+                sift_down_hole::<false> (Vec.as_mut_slice queue.items) 0 last moved
             else
-                sift_down_hole_nan (Vec.as_mut_slice (ref mut queue.items)) 0 last moved
+                sift_down_hole_nan (Vec.as_mut_slice queue.items) 0 last moved
         Maybe.Some (top.element, top.priority)
 
 /// Removes the minimal pair and inserts `(element, priority)` with a single `sift_down` and no reallocation.
@@ -397,27 +397,27 @@ def pop_push :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQ
     if count == 0 then (push element priority queue, Maybe.None)
     else
         let mut items = queue.items
-        if Vec.len (ref items) > count then Vec.truncate_mut count (ref mut items)
+        if Vec.len items > count then Vec.truncate_mut count items
         let entry = Entry { element: element, priority: priority }
         if count == 1 then
-            match Vec.pop_mut (ref mut items) with
+            match Vec.pop_mut items with
             | Maybe.Some top ->
-                Vec.push_mut entry (ref mut items)
+                Vec.push_mut entry items
                 (PriorityQueue { items: items, count: 1 }, Maybe.Some (top.element, top.priority))
             | Maybe.None -> unreachable ()
         else
             let last = count - 1
-            Array.swap_in 0 last (Vec.as_mut_slice (ref mut items))
-            match Vec.pop_mut (ref mut items) with
+            Array.swap_in 0 last (Vec.as_mut_slice items)
+            match Vec.pop_mut items with
             | Maybe.Some top ->
-                if Eq.eq (ref top.priority) (ref top.priority) && Eq.eq (ref entry.priority) (ref entry.priority) then
-                    Vec.push_mut entry (ref mut items)
-                    Array.swap_in 0 last (Vec.as_mut_slice (ref mut items))
-                    sift_down::<false> (Vec.as_mut_slice (ref mut items)) 0 count
+                if Eq.eq top.priority top.priority && Eq.eq entry.priority entry.priority then
+                    Vec.push_mut entry items
+                    Array.swap_in 0 last (Vec.as_mut_slice items)
+                    sift_down::<false> (Vec.as_mut_slice items) 0 count
                 else
-                    Vec.push_mut entry (ref mut items)
-                    Array.swap_in 0 last (Vec.as_mut_slice (ref mut items))
-                    sift_down_nan (Vec.as_mut_slice (ref mut items)) 0 count
+                    Vec.push_mut entry items
+                    Array.swap_in 0 last (Vec.as_mut_slice items)
+                    sift_down_nan (Vec.as_mut_slice items) 0 count
                 (PriorityQueue { items: items, count: count }, Maybe.Some (top.element, top.priority))
             | Maybe.None -> unreachable ()
 
@@ -429,7 +429,7 @@ def pop_push :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQ
 /// ```tsuzuri run=10%2020
 /// let mut queue = PriorityQueue.of_array [(1, 20), (2, 10)]
 /// let first = match PriorityQueue.pop_push_mut 3 30 (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
-/// let second = match PriorityQueue.pop_mut (ref mut queue) with | Maybe.Some (_, p) -> p | Maybe.None -> -1
+/// let second = match PriorityQueue.pop_mut queue with | Maybe.Some (_, p) -> p | Maybe.None -> -1
 /// $"{first} {second}"
 /// ```
 def pop_push_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> Maybe<('element * 'priority)> = \element priority queue ->
@@ -440,9 +440,9 @@ def pop_push_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => own 'el
     else
         let top = queue.items[0]
         let moved = Entry { element: element, priority: priority }
-        let view = Vec.as_mut_slice (ref mut queue.items)
+        let view = Vec.as_mut_slice queue.items
         if count == 1 then Array.write 0 moved view
-        elif Eq.eq (ref top.priority) (ref top.priority) && Eq.eq (ref moved.priority) (ref moved.priority) then
+        elif Eq.eq top.priority top.priority && Eq.eq moved.priority moved.priority then
             sift_down_hole::<false> view 0 count moved
         else
             sift_down_hole_nan view 0 count moved
@@ -463,7 +463,7 @@ def pop_push_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => own 'el
 ///     | (_, (second, _)) -> $"{first} {second}"
 /// ```
 def push_pop :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> (PriorityQueue<'element, 'priority> * ('element * 'priority)) = \element priority queue ->
-    if queue.count == 0 || !(precedes::<true> (ref queue.items[0].priority) (ref priority)) then
+    if queue.count == 0 || !(precedes::<true> queue.items[0].priority priority) then
         (queue, (element, priority))
     else
         match pop_push element priority queue with
@@ -479,19 +479,19 @@ def push_pop :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQ
 /// ```tsuzuri run=5%2010
 /// let mut queue = PriorityQueue.of_array [(1, 10)]
 /// let first = match PriorityQueue.push_pop_mut 2 5 (ref mut queue) with | (_, p) -> p
-/// let second = match PriorityQueue.push_pop_mut 3 20 (ref mut queue) with | (_, p) -> p
+/// let second = match PriorityQueue.push_pop_mut 3 20 queue with | (_, p) -> p
 /// $"{first} {second}"
 /// ```
 def push_pop_mut :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => own 'element -> own 'priority -> ref mut PriorityQueue<'element, 'priority> -> ('element * 'priority) = \element priority queue ->
     let count = queue.count
-    if count == 0 || !(precedes::<true> (ref queue.items[0].priority) (ref priority)) then
+    if count == 0 || !(precedes::<true> queue.items[0].priority priority) then
         (element, priority)
     else
         let top = queue.items[0]
         let moved = Entry { element: element, priority: priority }
-        let view = Vec.as_mut_slice (ref mut queue.items)
+        let view = Vec.as_mut_slice queue.items
         if count == 1 then Array.write 0 moved view
-        elif Eq.eq (ref top.priority) (ref top.priority) && Eq.eq (ref moved.priority) (ref moved.priority) then
+        elif Eq.eq top.priority top.priority && Eq.eq moved.priority moved.priority then
             sift_down_hole::<false> view 0 count moved
         else
             sift_down_hole_nan view 0 count moved
@@ -517,12 +517,12 @@ def clear :: own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, '
 ///
 /// ```tsuzuri run=0
 /// let mut queue: PriorityQueue<string, i64> = PriorityQueue.with_cap 16
-/// PriorityQueue.push_mut "a" 1 (ref mut queue)
-/// PriorityQueue.clear_mut (ref mut queue)
-/// PriorityQueue.len (ref queue)
+/// PriorityQueue.push_mut "a" 1 queue
+/// PriorityQueue.clear_mut queue
+/// PriorityQueue.len queue
 /// ```
 def clear_mut :: ref mut PriorityQueue<'element, 'priority> -> unit = \queue ->
-    Vec.clear_mut (ref mut queue.items)
+    Vec.clear_mut queue.items
     queue.count = 0
 
 /// Ensures the backing buffer can hold at least `capacity` elements; traps when `capacity` is negative.
@@ -535,7 +535,7 @@ def clear_mut :: ref mut PriorityQueue<'element, 'priority> -> unit = \queue ->
 /// PriorityQueue.cap queue >= 32
 /// ```
 def grow :: own i64 -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \capacity queue ->
-    let compact = if Vec.len (ref queue.items) > queue.count then Vec.truncate queue.count queue.items else queue.items
+    let compact = if Vec.len queue.items > queue.count then Vec.truncate queue.count queue.items else queue.items
     PriorityQueue { items: Vec.grow capacity compact, count: queue.count }
 
 /// Ensures the backing buffer can hold at least `capacity` elements in place; traps when `capacity` is negative.
@@ -545,15 +545,15 @@ def grow :: own i64 -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'
 ///
 /// ```tsuzuri run=true
 /// let mut queue: PriorityQueue<i64, i64> = PriorityQueue.empty()
-/// PriorityQueue.grow_mut 32 (ref mut queue)
-/// PriorityQueue.cap (ref queue) >= 32
+/// PriorityQueue.grow_mut 32 queue
+/// PriorityQueue.cap queue >= 32
 /// ```
 def grow_mut :: (Copy<'element>, Copy<'priority>) => own i64 -> ref mut PriorityQueue<'element, 'priority> -> unit = \capacity queue ->
     assert (capacity >= 0)
-    let current = Vec.cap (ref queue.items)
+    let current = Vec.cap queue.items
     if current < capacity then
-        if Vec.len (ref queue.items) > queue.count then Vec.truncate_mut queue.count (ref mut queue.items)
-        Vec.grow_mut capacity (ref mut queue.items)
+        if Vec.len queue.items > queue.count then Vec.truncate_mut queue.count queue.items
+        Vec.grow_mut capacity queue.items
 
 /// Shrinks the backing capacity to the current length when below 90% occupancy, matching .NET `TrimExcess`.
 ///
@@ -564,5 +564,5 @@ def grow_mut :: (Copy<'element>, Copy<'priority>) => own i64 -> ref mut Priority
 /// PriorityQueue.cap queue
 /// ```
 def shrink :: own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \queue ->
-    let compact = if Vec.len (ref queue.items) > queue.count then Vec.truncate queue.count queue.items else queue.items
+    let compact = if Vec.len queue.items > queue.count then Vec.truncate queue.count queue.items else queue.items
     PriorityQueue { items: Vec.shrink compact, count: queue.count }

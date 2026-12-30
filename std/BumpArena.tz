@@ -22,7 +22,7 @@ instance Drop<BumpArena> {
 ///
 /// ```tsuzuri run=0
 /// let pool = BumpArena.empty()
-/// BumpArena.used (ref pool)
+/// BumpArena.used pool
 /// ```
 def empty :: BumpArena = BumpArena { state: BumpArena.__new 0 }
 
@@ -32,7 +32,7 @@ def empty :: BumpArena = BumpArena { state: BumpArena.__new 0 }
 ///
 /// ```tsuzuri run=1024
 /// let pool = BumpArena.with_cap 1024
-/// BumpArena.cap (ref pool)
+/// BumpArena.cap pool
 /// ```
 def with_cap :: own i64 -> BumpArena = \capacity -> BumpArena { state: BumpArena.__new capacity }
 
@@ -42,7 +42,7 @@ def with_cap :: own i64 -> BumpArena = \capacity -> BumpArena { state: BumpArena
 ///
 /// ```tsuzuri run=4%200
 /// let pool = BumpArena.empty()
-/// let buf = BumpArena.alloc_bytes 4 (ref pool)
+/// let buf = BumpArena.alloc_bytes 4 pool
 /// $"{buf.length} {buf[0]}"
 /// ```
 def alloc_bytes { r } :: own i64 -> ref { r } BumpArena -> ref { r } [ubyte] = \count arena -> BumpArena.__alloc_bytes count arena
@@ -59,9 +59,9 @@ def alloc_bytes { r } :: own i64 -> ref { r } BumpArena -> ref { r } [ubyte] = \
 ///
 /// ```tsuzuri run=12
 /// let pool = BumpArena.empty()
-/// let xs: ref mut [i32..] = BumpArena.alloc_records 3 (ref pool)
-/// xs[0] = 5i32
-/// xs[2] = 7i32
+/// let xs: ref mut [i32..] = BumpArena.alloc_records 3 pool
+/// xs[0] = 5
+/// xs[2] = 7
 /// (xs[0] + xs[1] + xs[2]) as i64
 /// ```
 def alloc_records { r } :: PlainBytes<'a> => own i64 -> ref { r } BumpArena -> ref mut { r } ['a..] = \count arena -> BumpArena.__alloc_records count arena
@@ -74,8 +74,8 @@ def alloc_records { r } :: PlainBytes<'a> => own i64 -> ref { r } BumpArena -> r
 /// ```tsuzuri run=6
 /// let pool = BumpArena.empty()
 /// let copied = {
-///     let tmp = [1i64, 2i64, 3i64];
-///     BumpArena.copy_slice (ref tmp) (ref pool)
+///     let tmp = [1il, 2, 3];
+///     BumpArena.copy_slice tmp pool
 /// }
 /// copied[0] + copied[1] + copied[2]
 /// ```
@@ -89,7 +89,7 @@ def copy_slice { r } :: Copy<'a> => ref ['a] -> ref { r } BumpArena -> ref { r }
 ///
 /// ```tsuzuri run=10
 /// let pool = BumpArena.empty()
-/// let nums = BumpArena.init_slice 4 (\i -> i + 1) (ref pool)
+/// let nums = BumpArena.init_slice 4 (\i -> i + 1) pool
 /// nums[0] + nums[1] + nums[2] + nums[3]
 /// ```
 def init_slice { r } :: Copy<'a> => own i64 -> own (i64 -> 'a) -> ref { r } BumpArena -> ref { r } ['a] = \count init arena -> BumpArena.__init_slice count init arena
@@ -101,7 +101,7 @@ def init_slice { r } :: Copy<'a> => own i64 -> own (i64 -> 'a) -> ref { r } Bump
 ///
 /// ```tsuzuri run=15
 /// let pool = BumpArena.empty()
-/// let fives = BumpArena.fill_slice 3 5i64 (ref pool)
+/// let fives = BumpArena.fill_slice 3 5il pool
 /// fives[0] + fives[1] + fives[2]
 /// ```
 def fill_slice { r } :: Copy<'a> => own i64 -> own 'a -> ref { r } BumpArena -> ref { r } ['a] = \count value arena -> BumpArena.__fill_slice count value arena
@@ -113,7 +113,7 @@ def fill_slice { r } :: Copy<'a> => own i64 -> own 'a -> ref { r } BumpArena -> 
 ///
 /// ```tsuzuri run=42
 /// let pool = BumpArena.empty()
-/// let slot = BumpArena.alloc 42i64 (ref pool)
+/// let slot = BumpArena.alloc 42il pool
 /// deref slot
 /// ```
 def alloc { r } :: Copy<'a> => own 'a -> ref { r } BumpArena -> ref { r } 'a = \value arena -> BumpArena.__alloc value arena
@@ -126,9 +126,9 @@ def alloc { r } :: Copy<'a> => own 'a -> ref { r } BumpArena -> ref { r } 'a = \
 ///
 /// ```tsuzuri run=0
 /// let mut pool = BumpArena.with_cap 64
-/// let _first = BumpArena.alloc_bytes 16 (ref pool)
-/// BumpArena.reset (ref mut pool)
-/// BumpArena.used (ref pool)
+/// let _first = BumpArena.alloc_bytes 16 pool
+/// BumpArena.reset pool
+/// BumpArena.used pool
 /// ```
 def reset :: ref mut BumpArena -> unit = \arena -> BumpArena.__reset arena
 
@@ -138,9 +138,9 @@ def reset :: ref mut BumpArena -> unit = \arena -> BumpArena.__reset arena
 ///
 /// ```tsuzuri run=24
 /// let pool = BumpArena.empty()
-/// let _a = BumpArena.alloc_bytes 8 (ref pool)
-/// let _b = BumpArena.fill_slice 2 0i64 (ref pool)
-/// BumpArena.used (ref pool)
+/// let _a = BumpArena.alloc_bytes 8 pool
+/// let _b = BumpArena.fill_slice 2 0il pool
+/// BumpArena.used pool
 /// ```
 def used :: ref BumpArena -> i64 = \arena -> BumpArena.__allocated_bytes arena
 
@@ -150,6 +150,6 @@ def used :: ref BumpArena -> i64 = \arena -> BumpArena.__allocated_bytes arena
 ///
 /// ```tsuzuri run=true
 /// let pool = BumpArena.with_cap 256
-/// BumpArena.cap (ref pool) >= 256
+/// BumpArena.cap pool >= 256
 /// ```
 def cap :: ref BumpArena -> i64 = \arena -> BumpArena.__capacity arena

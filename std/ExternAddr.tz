@@ -17,17 +17,17 @@ pure def of_i64 :: i64 -> Maybe<ExternAddr> = \raw ->
     else
         Maybe.Some (ExternAddr { raw: raw })
 
-/// Wraps a non-zero unsigned 64-bit address in `Some`, or returns `None` when `raw == 0i64u`.
+/// Wraps a non-zero unsigned 64-bit address in `Some`, or returns `None` when `raw == 0`.
 ///
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=0%208192
-/// let zero = match ExternAddr.of_i64u 0i64u with | Maybe.Some _ -> 1i64u | Maybe.None -> 0i64u
-/// let ok = match ExternAddr.of_i64u 8192i64u with | Maybe.Some a -> ExternAddr.to_i64u a | Maybe.None -> 0i64u
+/// let zero = match ExternAddr.of_i64u 0 with | Maybe.Some _ -> 1 | Maybe.None -> 0
+/// let ok = match ExternAddr.of_i64u 8192 with | Maybe.Some a -> ExternAddr.to_i64u a | Maybe.None -> 0
 /// $"{zero} {ok}"
 /// ```
 pure def of_i64u :: i64u -> Maybe<ExternAddr> = \raw ->
-    if raw == 0i64u then
+    if raw == 0 then
         Maybe.None
     else
         Maybe.Some (ExternAddr { raw: raw as i64 })
@@ -48,9 +48,9 @@ pure def to_i64 :: ExternAddr -> i64 = \addr -> addr.raw
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=4096
-/// match ExternAddr.of_i64u 4096i64u with
+/// match ExternAddr.of_i64u 4096 with
 /// | Maybe.Some addr -> ExternAddr.to_i64u addr
-/// | Maybe.None -> 0i64u
+/// | Maybe.None -> 0
 /// ```
 pure def to_i64u :: ExternAddr -> i64u = \addr -> addr.raw as i64u
 
@@ -70,12 +70,12 @@ pure def offset :: i64 -> ExternAddr -> Maybe<ExternAddr> = \delta addr ->
     if delta >= 0 then
         let step = delta as i64u
         let moved = Int.wrapping_add base step
-        if moved < base || moved == 0i64u then
+        if moved < base || moved == 0 then
             Maybe.None
         else
             Maybe.Some (ExternAddr { raw: moved as i64 })
     else
-        let mag = Int.wrapping_sub 0i64u (delta as i64u)
+        let mag = Int.wrapping_sub 0 (delta as i64u)
         if base <= mag then
             Maybe.None
         else

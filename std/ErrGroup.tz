@@ -43,7 +43,7 @@ def with_context :: Send<'e> => ref Context -> ErrGroup<'e> = \parent -> ErrGrou
 /// let ctx = ErrGroup.context group
 /// Context.is_done ctx
 /// ```
-def context :: ref ErrGroup<'e> -> Context = \group -> Context.share (ref group.context)
+def context :: ref ErrGroup<'e> -> Context = \group -> Context.share group.context
 
 /// Calls the function on a new tzroutine (Go's `g.Go(f)`). With a limit, it first waits until fewer
 /// than the limit run. An `Error` of the function cancels the group's context; the first one is
@@ -58,7 +58,7 @@ def context :: ref ErrGroup<'e> -> Context = \group -> Context.share (ref group.
 /// | Result.Error i -> $"Error {i}"
 /// ```
 def go :: Send<'e> => ref ErrGroup<'e> -> own Owned.Function<unit, Result<unit, 'e>> -> unit = \group f ->
-    Cond.wait_with (ref group.room) (Arc.get (ref group.slots)) (\slots -> has_room (deref slots)) (\slots -> deref slots = taken (deref slots))
+    Cond.wait_with group.room (Arc.get group.slots) (\slots -> has_room (deref slots)) (\slots -> deref slots = taken (deref slots))
     start group f
 
 /// Calls the function on a new tzroutine as `ErrGroup.go` does when fewer than the limit run (Go's
@@ -72,7 +72,7 @@ def go :: Send<'e> => ref ErrGroup<'e> -> own Owned.Function<unit, Result<unit, 
 /// | Result.Error _ -> "given back"
 /// ```
 def try_go :: Send<'e> => ref ErrGroup<'e> -> own Owned.Function<unit, Result<unit, 'e>> -> Result<unit, Owned.Function<unit, Result<unit, 'e>>> = \group f ->
-    let room = Mutex.with_lock (Arc.get (ref group.slots)) (\slots ->
+    let room = Mutex.with_lock (Arc.get group.slots) (\slots ->
         if has_room (deref slots) then {
             deref slots = taken (deref slots);
             true
@@ -90,26 +90,26 @@ def try_go :: Send<'e> => ref ErrGroup<'e> -> own Owned.Function<unit, Result<un
 /// ErrGroup.set_limit group 2
 /// let counts = Arc.new (Mutex.create (0, 0))
 /// for _ in 1 ..= 6 do
-///     let mine = Arc.share (ref counts)
+///     let mine = Arc.share counts
 ///     ErrGroup.go group (Owned.function (\() -> {
-///         Mutex.with_lock (Arc.get (ref mine)) (\c -> deref c = match deref c with
+///         Mutex.with_lock (Arc.get mine) (\c -> deref c = match deref c with
 ///             | (now, most) -> (now + 1, Int.max most (now + 1)));
 ///         Time.sleep Time.millisecond();
-///         Mutex.with_lock (Arc.get (ref mine)) (\c -> deref c = match deref c with
+///         Mutex.with_lock (Arc.get mine) (\c -> deref c = match deref c with
 ///             | (now, most) -> (now - 1, most));
 ///         Result.Ok ()
 ///     }))
 /// let _done = ErrGroup.wait group
-/// Mutex.with_lock (Arc.get (ref counts)) (\c -> match deref c with
+/// Mutex.with_lock (Arc.get counts) (\c -> match deref c with
 ///     | (_now, most) -> most <= 2)
 /// ```
 def set_limit :: ref ErrGroup<'e> -> own i64 -> unit = \group limit ->
-    Mutex.with_lock (Arc.get (ref group.slots)) (\slots -> {
+    Mutex.with_lock (Arc.get group.slots) (\slots -> {
         assert (running (deref slots) == 0);
         deref slots = (0, limit)
     })
     // A go that waits for room (a limit of 0 before) looks again.
-    Cond.broadcast (ref group.room)
+    Cond.broadcast group.room
 
 /// Waits until every function of the group has returned, cancels the group's context, and returns
 /// the first error, or `Ok` (Go's `g.Wait()`). A second wait returns `Ok` unless another function
@@ -124,9 +124,9 @@ def set_limit :: ref ErrGroup<'e> -> own i64 -> unit = \group limit ->
 /// | Result.Error message -> message
 /// ```
 def wait :: ref ErrGroup<'e> -> Result<unit, 'e> = \group ->
-    WaitGroup.wait (ref group.group)
-    Context.cancel (ref group.context)
-    match Channel.try_recv (ref group.first) with
+    WaitGroup.wait group.group
+    Context.cancel group.context
+    match Channel.try_recv group.first with
     | Channel.Item error -> Result.Error error
     | _ -> Result.Ok ()
 
@@ -141,11 +141,11 @@ def wait :: ref ErrGroup<'e> -> Result<unit, 'e> = \group ->
 /// | Result.Error message -> message
 /// ```
 def share :: ref ErrGroup<'e> -> ErrGroup<'e> = \group -> ErrGroup {
-    group: WaitGroup.share (ref group.group),
-    first: Channel.share (ref group.first),
-    slots: Arc.share (ref group.slots),
-    room: Cond.share (ref group.room),
-    context: Context.share (ref group.context)
+    group: WaitGroup.share group.group,
+    first: Channel.share group.first,
+    slots: Arc.share group.slots,
+    room: Cond.share group.room,
+    context: Context.share group.context
 }
 
 /// Whether one more function may start: fewer than the limit run, or there is no limit.
@@ -165,14 +165,14 @@ private def running :: own (i64 * i64) -> i64 = \slots ->
 
 /// Starts the function, which has a slot, on a new tzroutine that counts in the group.
 private def start :: Send<'e> => ref ErrGroup<'e> -> own Owned.Function<unit, Result<unit, 'e>> -> unit = \group f ->
-    let first = Channel.share (ref group.first)
-    let slots = Arc.share (ref group.slots)
-    let room = Cond.share (ref group.room)
-    let context = Context.share (ref group.context)
-    WaitGroup.go (ref group.group) (Owned.function (\() -> {
-        finish (ref first) (ref context) (Owned.call (ref f) ());
-        Mutex.with_lock (Arc.get (ref slots)) (\count -> deref count = released (deref count));
-        Cond.broadcast (ref room)
+    let first = Channel.share group.first
+    let slots = Arc.share group.slots
+    let room = Cond.share group.room
+    let context = Context.share group.context
+    WaitGroup.go group.group (Owned.function (\() -> {
+        finish first context (Owned.call f ());
+        Mutex.with_lock (Arc.get slots) (\count -> deref count = released (deref count));
+        Cond.broadcast room
     }))
 
 /// Keeps the first error of the group and cancels its context; a later error is dropped.

@@ -192,10 +192,10 @@ def own { r } :: Copy<'a> => MatrixView<'a> { r } -> Matrix<'a> = \view ->
     elif is_contiguous view then Matrix.of_array view.rows view.cols (Array.sub view.offset count view.data)
     else
         let mut out = new ['a](count, \_ -> view.data[view.offset])
-        for i in 0i64 ..= (view.rows - 1) do
+        for i in 0 ..= (view.rows - 1) do
             let target = ref mut out[i * view.cols ..< i * view.cols + view.cols]
             let base = view.offset + i * view.row_stride
-            for j in 0i64 ..= (view.cols - 1) do
+            for j in 0 ..= (view.cols - 1) do
                 let value = view.data[base + j * view.col_stride]
                 Array.write j value target
         Matrix.of_array view.rows view.cols out
@@ -210,9 +210,9 @@ def own { r } :: Copy<'a> => MatrixView<'a> { r } -> Matrix<'a> = \view ->
 def fold { r } :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> MatrixView<'a> { r } -> 'state = \folder initial view ->
     if view.rows == 0 || view.cols == 0 then initial else
         let mut state = initial
-        for i in 0i64 ..= (view.rows - 1) do
+        for i in 0 ..= (view.rows - 1) do
             let base = view.offset + i * view.row_stride
-            for j in 0i64 ..= (view.cols - 1) do
+            for j in 0 ..= (view.cols - 1) do
                 state = folder state view.data[base + j * view.col_stride]
         state
 
@@ -241,14 +241,14 @@ def mul { r s } :: Numeric<'a> => MatrixView<'a> { r } -> MatrixView<'a> { s } -
     assert (left.cols == right.rows)
     let packed_left = own left
     let packed_right = own right
-    Matrix.mul (ref packed_left) (ref packed_right)
+    Matrix.mul packed_left packed_right
 
 /// Takes an exclusive row-major array of rows * cols elements as a writable window.
 ///
 /// ```tsuzuri run=[0,%200,%207,%200]
 /// let mut data = [0, 0, 0, 0]
-/// let mut grid = MatrixView.of_array_mut 2 2 (ref mut data)
-/// MatrixView.write 1 0 7 (ref mut grid)
+/// let mut grid = MatrixView.of_array_mut 2 2 data
+/// MatrixView.write 1 0 7 grid
 /// $"{data}"
 /// ```
 def of_array_mut { r } :: own i64 -> own i64 -> ref mut { r } ['a..] -> Mut<'a> { r } = \rows cols data ->
@@ -259,8 +259,8 @@ def of_array_mut { r } :: own i64 -> own i64 -> ref mut { r } ['a..] -> Mut<'a> 
 ///
 /// ```tsuzuri run=18
 /// let mut data = [1, 2, 3, 4]
-/// let mut grid = MatrixView.of_array_mut 2 2 (ref mut data)
-/// MatrixView.write 0 0 9 (ref mut grid)
+/// let mut grid = MatrixView.of_array_mut 2 2 data
+/// MatrixView.write 0 0 9 grid
 /// let view = MatrixView.freeze grid
 /// MatrixView.fold (\total x -> total + x) 0 view
 /// ```
@@ -270,8 +270,8 @@ def freeze { r } :: ref { r } Mut<'a> { r } -> MatrixView<'a> { r } = \view -> M
 ///
 /// ```tsuzuri run=[0,%200,%200,%200,%200,%205]
 /// let mut data = [0, 0, 0, 0, 0, 0]
-/// let mut grid = MatrixView.of_array_mut 2 3 (ref mut data)
-/// MatrixView.write 1 2 5 (ref mut grid)
+/// let mut grid = MatrixView.of_array_mut 2 3 data
+/// MatrixView.write 1 2 5 grid
 /// $"{data}"
 /// ```
 def write { r } :: own i64 -> own i64 -> own 'a -> ref mut Mut<'a> { r } -> unit = \row col value view ->
@@ -283,8 +283,8 @@ def write { r } :: own i64 -> own i64 -> own 'a -> ref mut Mut<'a> { r } -> unit
 ///
 /// ```tsuzuri run=[0,%200,%200,%208,%200,%200]
 /// let mut data = [0, 0, 0, 0, 0, 0]
-/// let mut grid = MatrixView.of_array_mut 2 3 (ref mut data)
-/// let line = MatrixView.row_mut 1 (ref mut grid)
+/// let mut grid = MatrixView.of_array_mut 2 3 data
+/// let line = MatrixView.row_mut 1 grid
 /// Array.write 0 8 line
 /// $"{data}"
 /// ```
@@ -297,9 +297,9 @@ def row_mut { r } :: own i64 -> ref mut { r } Mut<'a> { r } -> ref mut { r } ['a
 ///
 /// ```tsuzuri run=[0,%200,%200,%200,%201,%201,%200,%201,%201]
 /// let mut data = new [i64](9, \_ -> 0)
-/// let mut grid = MatrixView.of_array_mut 3 3 (ref mut data)
-/// let mut corner = MatrixView.sub_mut 1 1 2 2 (ref mut grid)
-/// MatrixView.fill 1 (ref mut corner)
+/// let mut grid = MatrixView.of_array_mut 3 3 data
+/// let mut corner = MatrixView.sub_mut 1 1 2 2 grid
+/// MatrixView.fill 1 corner
 /// $"{data}"
 /// ```
 def sub_mut { r } :: own i64 -> own i64 -> own i64 -> own i64 -> ref mut { r } Mut<'a> { r } -> Mut<'a> { r } = \row col rows cols view ->
@@ -313,8 +313,8 @@ def sub_mut { r } :: own i64 -> own i64 -> own i64 -> own i64 -> ref mut { r } M
 ///
 /// ```tsuzuri run=[0,%200,%207,%200,%200,%200]
 /// let mut data = new [i64](6, \_ -> 0)
-/// let mut grid = MatrixView.transpose_mut (MatrixView.of_array_mut 2 3 (ref mut data))
-/// MatrixView.write 2 0 7 (ref mut grid)
+/// let mut grid = MatrixView.transpose_mut (MatrixView.of_array_mut 2 3 data)
+/// MatrixView.write 2 0 7 grid
 /// $"{data}"
 /// ```
 def transpose_mut { r } :: Mut<'a> { r } -> Mut<'a> { r } = \view -> Mut { data: view.data, offset: view.offset, rows: view.cols, cols: view.rows, row_stride: view.col_stride, col_stride: view.row_stride }
@@ -323,15 +323,15 @@ def transpose_mut { r } :: Mut<'a> { r } -> Mut<'a> { r } = \view -> Mut { data:
 ///
 /// ```tsuzuri run=[3,%203,%203,%203]
 /// let mut data = new [i64](4, \_ -> 0)
-/// let mut grid = MatrixView.of_array_mut 2 2 (ref mut data)
-/// MatrixView.fill 3 (ref mut grid)
+/// let mut grid = MatrixView.of_array_mut 2 2 data
+/// MatrixView.fill 3 grid
 /// $"{data}"
 /// ```
 def fill { r } :: Copy<'a> => own 'a -> ref mut Mut<'a> { r } -> unit = \value view ->
     if view.rows > 0 && view.cols > 0 then
-        for i in 0i64 ..= (view.rows - 1) do
+        for i in 0 ..= (view.rows - 1) do
             let base = view.offset + i * view.row_stride
-            for j in 0i64 ..= (view.cols - 1) do
+            for j in 0 ..= (view.cols - 1) do
                 let index = base + j * view.col_stride
                 Array.write index value view.data
 
@@ -340,17 +340,17 @@ def fill { r } :: Copy<'a> => own 'a -> ref mut Mut<'a> { r } -> unit = \value v
 /// ```tsuzuri run=[1,%203,%202,%204]
 /// let source = [1, 2, 3, 4]
 /// let mut data = [0, 0, 0, 0]
-/// let mut grid = MatrixView.of_array_mut 2 2 (ref mut data)
-/// MatrixView.copy_from (MatrixView.transpose (MatrixView.of_array 2 2 source)) (ref mut grid)
+/// let mut grid = MatrixView.of_array_mut 2 2 data
+/// MatrixView.copy_from (MatrixView.transpose (MatrixView.of_array 2 2 source)) grid
 /// $"{data}"
 /// ```
 def copy_from { s r } :: Copy<'a> => MatrixView<'a> { s } -> ref mut Mut<'a> { r } -> unit = \source target ->
     assert (target.rows == source.rows && target.cols == source.cols)
     if target.rows > 0 && target.cols > 0 then
-        for i in 0i64 ..= (target.rows - 1) do
+        for i in 0 ..= (target.rows - 1) do
             let source_base = source.offset + i * source.row_stride
             let target_base = target.offset + i * target.row_stride
-            for j in 0i64 ..= (target.cols - 1) do
+            for j in 0 ..= (target.cols - 1) do
                 let value = source.data[source_base + j * source.col_stride]
                 let index = target_base + j * target.col_stride
                 Array.write index value target.data
@@ -359,15 +359,15 @@ def copy_from { s r } :: Copy<'a> => MatrixView<'a> { s } -> ref mut Mut<'a> { r
 ///
 /// ```tsuzuri run=[1,%204,%209,%2016]
 /// let mut data = [1, 2, 3, 4]
-/// let mut grid = MatrixView.of_array_mut 2 2 (ref mut data)
-/// MatrixView.map_mut (\x -> x * x) (ref mut grid)
+/// let mut grid = MatrixView.of_array_mut 2 2 data
+/// MatrixView.map_mut (\x -> x * x) grid
 /// $"{data}"
 /// ```
 def map_mut { r } :: Copy<'a> => own ('a -> 'a) -> ref mut Mut<'a> { r } -> unit = \transform view ->
     if view.rows > 0 && view.cols > 0 then
-        for i in 0i64 ..= (view.rows - 1) do
+        for i in 0 ..= (view.rows - 1) do
             let base = view.offset + i * view.row_stride
-            for j in 0i64 ..= (view.cols - 1) do
+            for j in 0 ..= (view.cols - 1) do
                 let index = base + j * view.col_stride
                 let value = transform view.data[index]
                 Array.write index value view.data
@@ -390,7 +390,7 @@ private def validate_2d_axis :: own i64 -> ref Slice.Axis -> (i64 * i64 * i64) =
 /// let v = MatrixView.of m
 /// let r = Slice.at 1
 /// let c = Slice.every 2
-/// let sub = MatrixView.slice (ref r) (ref c) v
+/// let sub = MatrixView.slice r c v
 /// Matrix.to_array (MatrixView.own sub)
 /// ```
 def slice { r } :: ref Slice.Axis -> ref Slice.Axis -> MatrixView<'a> { r } -> MatrixView<'a> { r } = \row_axis col_axis view ->
@@ -429,13 +429,13 @@ instance Index<Matrix<'a>, (Slice.Axis * Slice.Axis), MatrixView<'a>> {
     fn index axes self =
         let mv = of self
         match axes with
-        | (r_axis, c_axis) -> slice (ref r_axis) (ref c_axis) mv
+        | (r_axis, c_axis) -> slice r_axis c_axis mv
 }
 
 instance Index<MatrixView<'a>, (Slice.Axis * Slice.Axis), MatrixView<'a>> {
     fn index axes self =
         match axes with
-        | (r_axis, c_axis) -> slice (ref r_axis) (ref c_axis) (deref self)
+        | (r_axis, c_axis) -> slice r_axis c_axis (deref self)
 }
 
 instance IndexMut<Mut<'a>, (i64 * i64), 'a> {
@@ -492,8 +492,8 @@ private pure def resolve_2d_pos :: own i64 -> ref Slice.Pos -> i64 = \dim pos ->
     let idx: i128 =
         match pos with
         | Slice.Pos.Front i -> i as i128
-        | Slice.Pos.Back k -> (dim as i128) - 1i128 - (k as i128)
-    assert (idx >= 0i128 && idx < (dim as i128))
+        | Slice.Pos.Back k -> (dim as i128) - 1 - (k as i128)
+    assert (idx >= 0 && idx < (dim as i128))
     idx as i64
 
 instance Index<Matrix<'a>, (Slice.Sel * Slice.Sel), MatrixView<'a>> {
@@ -501,7 +501,7 @@ instance Index<Matrix<'a>, (Slice.Sel * Slice.Sel), MatrixView<'a>> {
         let mv = of self
         match sels with
         | (r_sel, c_sel) ->
-            match sel_layout_2d (ref r_sel) (ref c_sel) mv.offset mv.rows mv.cols mv.row_stride mv.col_stride with
+            match sel_layout_2d r_sel c_sel mv.offset mv.rows mv.cols mv.row_stride mv.col_stride with
             | (off, nr, nc, rs, cs) -> strided off nr nc rs cs mv.data
 }
 
@@ -509,7 +509,7 @@ instance Index<MatrixView<'a>, (Slice.Sel * Slice.Sel), MatrixView<'a>> {
     fn index sels self =
         match sels with
         | (r_sel, c_sel) ->
-            match sel_layout_2d (ref r_sel) (ref c_sel) self.offset self.rows self.cols self.row_stride self.col_stride with
+            match sel_layout_2d r_sel c_sel self.offset self.rows self.cols self.row_stride self.col_stride with
             | (off, nr, nc, rs, cs) -> strided off nr nc rs cs self.data
 }
 
@@ -517,7 +517,7 @@ instance Index<Mut<'a>, (Slice.Sel * Slice.Sel), MatrixView<'a>> {
     fn index sels self =
         match sels with
         | (r_sel, c_sel) ->
-            match sel_layout_2d (ref r_sel) (ref c_sel) self.offset self.rows self.cols self.row_stride self.col_stride with
+            match sel_layout_2d r_sel c_sel self.offset self.rows self.cols self.row_stride self.col_stride with
             | (off, nr, nc, rs, cs) -> strided off nr nc rs cs (ref self.data[0 ..])
 }
 
@@ -525,8 +525,8 @@ instance Copy<'a> => Index<Matrix<'a>, (Slice.Pos * Slice.Pos), 'a> {
     fn index coords self =
         match coords with
         | (r_pos, c_pos) ->
-            let r = resolve_2d_pos (Matrix.rows self) (ref r_pos)
-            let c = resolve_2d_pos (Matrix.cols self) (ref c_pos)
+            let r = resolve_2d_pos (Matrix.rows self) r_pos
+            let c = resolve_2d_pos (Matrix.cols self) c_pos
             deref (Matrix.at r c self)
 }
 
@@ -534,8 +534,8 @@ instance Copy<'a> => Index<MatrixView<'a>, (Slice.Pos * Slice.Pos), 'a> {
     fn index coords self =
         match coords with
         | (r_pos, c_pos) ->
-            let r = resolve_2d_pos self.rows (ref r_pos)
-            let c = resolve_2d_pos self.cols (ref c_pos)
+            let r = resolve_2d_pos self.rows r_pos
+            let c = resolve_2d_pos self.cols c_pos
             deref (at r c (deref self))
 }
 
@@ -543,7 +543,7 @@ instance IndexMut<Mut<'a>, (Slice.Pos * Slice.Pos), 'a> {
     fn index_mut coords value self =
         match coords with
         | (r_pos, c_pos) ->
-            let r = resolve_2d_pos self.rows (ref r_pos)
-            let c = resolve_2d_pos self.cols (ref c_pos)
+            let r = resolve_2d_pos self.rows r_pos
+            let c = resolve_2d_pos self.cols c_pos
             write r c value self
 }

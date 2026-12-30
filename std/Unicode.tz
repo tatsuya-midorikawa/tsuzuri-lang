@@ -38,7 +38,7 @@ private def category_mask :: ref string -> i64 = \name ->
         mask
     else 0
 
-private def named :: ref string -> own string -> bool = \name expected -> Eq.eq name (ref expected)
+private def named :: ref string -> own string -> bool = \name expected -> Eq.eq name expected
 
 /// The ranges of the scalars whose general category is in `mask`, ascending and merged.
 private const def category_ranges :: own i64 -> [(i64 * i64)] = \mask ->
@@ -257,16 +257,16 @@ private def decode :: ref string -> ref utf8string -> own bool -> ([i64] * [i64]
     (Vec.to_array codes, Vec.to_array (Vec.push_owned length offsets))
 
 private def encode16 :: own Vec<i64> -> string = \codes ->
-    let mut units: Vec<i16u> = Vec.with_cap (Vec.len (ref codes))
-    for index in 0 ..= Vec.len (ref codes) - 1 do
+    let mut units: Vec<i16u> = Vec.with_cap (Vec.len codes)
+    for index in 0 ..= Vec.len codes - 1 do
         let code = codes[index]
         if code >= 65536 then units = Vec.push_owned ((56320 + code % 1024) as i16u) (Vec.push_owned ((55296 + (code - 65536) / 1024) as i16u) units)
         else units = Vec.push_owned (code as i16u) units
     String.of_u16 (Vec.to_array units)
 
 private def encode8 :: own Vec<i64> -> utf8string = \codes ->
-    let mut bytes: Vec<ubyte> = Vec.with_cap (Vec.len (ref codes))
-    for index in 0 ..= Vec.len (ref codes) - 1 do
+    let mut bytes: Vec<ubyte> = Vec.with_cap (Vec.len codes)
+    for index in 0 ..= Vec.len codes - 1 do
         let code = codes[index]
         if code < 128 then bytes = Vec.push_owned (code as ubyte) bytes
         else
@@ -298,18 +298,18 @@ private def rec append_decomposed :: own Vec<i64> -> own i64 -> own bool -> Vec<
 private def reorder :: own Vec<i64> -> Vec<i64> = \codes ->
     let mut output = codes
     let mut start = 0
-    while start < Vec.len (ref output) do
+    while start < Vec.len output do
         let mut stop = start
         let mut scanning = true
         while scanning do
-            if stop < Vec.len (ref output) && combining_class output[stop] > 0 then stop = stop + 1 else scanning = false
+            if stop < Vec.len output && combining_class output[stop] > 0 then stop = stop + 1 else scanning = false
         if stop - start > 1 then
             let mut keys: [i64] = new [i64](stop - start, \_index -> 0)
             let mut run: [i64] = new [i64](stop - start, \_index -> 0)
             for index in 0 ..= stop - start - 1 do
-                Array.write index (combining_class output[start + index] * 4398046511104 + index) (ref mut keys)
-                Array.write index output[start + index] (ref mut run)
-            Array.sort_mut (ref mut keys)
+                Array.write index (combining_class output[start + index] * 4398046511104 + index) keys
+                Array.write index output[start + index] run
+            Array.sort_mut keys
             for index in 0 ..= stop - start - 1 do output = Vec.set (start + index) run[keys[index] % 4398046511104] output
         start = stop + 1
     output
@@ -325,7 +325,7 @@ private def compose_pair :: own i64 -> own i64 -> i64 = \first second ->
 
 /// Canonical composition of decomposed, canonically ordered scalars (UAX #15).
 private def compose :: own Vec<i64> -> Vec<i64> = \codes ->
-    let length = Vec.len (ref codes)
+    let length = Vec.len codes
     if length == 0 then codes else
         let mut output = codes
         let mut starter = 0
@@ -359,8 +359,8 @@ private def normalized :: own NormalizationForm -> ref [i64] -> Vec<i64> = \form
 /// ```
 def normalize :: own NormalizationForm -> ref string -> string = \form text ->
     let none = u8""
-    match decode text (ref none) false with
-    | (codes, _) -> encode16 (normalized form (ref codes))
+    match decode text none false with
+    | (codes, _) -> encode16 (normalized form codes)
 
 /// `normalize` on a `utf8string`.
 ///
@@ -369,8 +369,8 @@ def normalize :: own NormalizationForm -> ref string -> string = \form text ->
 /// ```
 def normalize_utf8 :: own NormalizationForm -> ref utf8string -> utf8string = \form text ->
     let none = ""
-    match decode (ref none) text true with
-    | (codes, _) -> encode8 (normalized form (ref codes))
+    match decode none text true with
+    | (codes, _) -> encode8 (normalized form codes)
 
 /// Whether `text` is already in normalization form `form`.
 ///
@@ -379,7 +379,7 @@ def normalize_utf8 :: own NormalizationForm -> ref utf8string -> utf8string = \f
 /// ```
 def is_normalized :: own NormalizationForm -> ref string -> bool = \form text ->
     let result = normalize form text
-    Eq.eq (ref result) text
+    Eq.eq result text
 
 /// `is_normalized` on a `utf8string`.
 ///
@@ -388,7 +388,7 @@ def is_normalized :: own NormalizationForm -> ref string -> bool = \form text ->
 /// ```
 def is_normalized_utf8 :: own NormalizationForm -> ref utf8string -> bool = \form text ->
     let result = normalize_utf8 form text
-    Eq.eq (ref result) text
+    Eq.eq result text
 
 /// Whether an extended grapheme cluster starts at each scalar (UAX #29).
 private def grapheme_breaks :: ref [i64] -> [bool] = \codes ->
@@ -446,7 +446,7 @@ private def word_breaks :: ref [i64] -> [bool] = \codes ->
         let index = count - step
         let group = classes[index] % 32
         let value = if group == 4 || group == 5 || group == 7 then following[index + 1] else index
-        Array.write index value (ref mut following)
+        Array.write index value following
     for index in 0 ..= count - 1 do
         let previous = if index > 0 then classes[index - 1] % 32 else -1
         let current = classes[index] % 32
@@ -489,8 +489,8 @@ private def boundaries :: ref [i64] -> ref [bool] -> [i64] = \offsets breaks ->
 private def segment_offsets :: ref string -> ref utf8string -> own bool -> own bool -> [i64] = \text bytes utf8 words ->
     match decode text bytes utf8 with
     | (codes, offsets) ->
-        let breaks = if words then word_breaks (ref codes) else grapheme_breaks (ref codes)
-        boundaries (ref offsets) (ref breaks)
+        let breaks = if words then word_breaks codes else grapheme_breaks codes
+        boundaries offsets breaks
 
 /// The offsets of the extended grapheme cluster boundaries of `text` (UAX #29) in code units: 0, every
 /// boundary inside the text, and the length (`[0]` for an empty text).
@@ -500,7 +500,7 @@ private def segment_offsets :: ref string -> ref utf8string -> own bool -> own b
 /// ```
 def grapheme_boundaries :: ref string -> [i64] = \text ->
     let none = u8""
-    segment_offsets text (ref none) false false
+    segment_offsets text none false false
 
 /// `grapheme_boundaries` on a `utf8string`, in bytes.
 ///
@@ -509,7 +509,7 @@ def grapheme_boundaries :: ref string -> [i64] = \text ->
 /// ```
 def grapheme_boundaries_utf8 :: ref utf8string -> [i64] = \text ->
     let none = ""
-    segment_offsets (ref none) text true false
+    segment_offsets none text true false
 
 /// The offsets of the default word boundaries of `text` (UAX #29) in code units, like `grapheme_boundaries`.
 ///
@@ -518,7 +518,7 @@ def grapheme_boundaries_utf8 :: ref utf8string -> [i64] = \text ->
 /// ```
 def word_boundaries :: ref string -> [i64] = \text ->
     let none = u8""
-    segment_offsets text (ref none) false true
+    segment_offsets text none false true
 
 /// `word_boundaries` on a `utf8string`, in bytes.
 ///
@@ -527,7 +527,7 @@ def word_boundaries :: ref string -> [i64] = \text ->
 /// ```
 def word_boundaries_utf8 :: ref utf8string -> [i64] = \text ->
     let none = ""
-    segment_offsets (ref none) text true true
+    segment_offsets none text true true
 
 private def pieces :: ref string -> ref [i64] -> [string] = \text offsets -> new [string](offsets.length - 1, \index -> Maybe.get (String.slice offsets[index] offsets[index + 1] text))
 
@@ -540,7 +540,7 @@ private def pieces_utf8 :: ref utf8string -> ref [i64] -> [utf8string] = \text o
 /// ```
 def graphemes :: ref string -> [string] = \text ->
     let offsets = grapheme_boundaries text
-    pieces text (ref offsets)
+    pieces text offsets
 
 /// `graphemes` on a `utf8string`.
 ///
@@ -549,7 +549,7 @@ def graphemes :: ref string -> [string] = \text ->
 /// ```
 def graphemes_utf8 :: ref utf8string -> [utf8string] = \text ->
     let offsets = grapheme_boundaries_utf8 text
-    pieces_utf8 text (ref offsets)
+    pieces_utf8 text offsets
 
 /// The segments of `text` between its word boundaries: words, and the spaces and punctuation between them.
 ///
@@ -558,7 +558,7 @@ def graphemes_utf8 :: ref utf8string -> [utf8string] = \text ->
 /// ```
 def words :: ref string -> [string] = \text ->
     let offsets = word_boundaries text
-    pieces text (ref offsets)
+    pieces text offsets
 
 /// `words` on a `utf8string`.
 ///
@@ -567,7 +567,7 @@ def words :: ref string -> [string] = \text ->
 /// ```
 def words_utf8 :: ref utf8string -> [utf8string] = \text ->
     let offsets = word_boundaries_utf8 text
-    pieces_utf8 text (ref offsets)
+    pieces_utf8 text offsets
 
 /// The first scalar from `start` in direction `step` that is not Case_Ignorable, or -1.
 private def uncased_neighbor :: ref [i64] -> own i64 -> own i64 -> i64 = \codes start step ->
@@ -615,13 +615,13 @@ private def converted :: ref [i64] -> own i64 -> Vec<i64> = \codes kind ->
 
 private def convert :: ref string -> own i64 -> string = \text kind ->
     let none = u8""
-    match decode text (ref none) false with
-    | (codes, _) -> encode16 (converted (ref codes) kind)
+    match decode text none false with
+    | (codes, _) -> encode16 (converted codes kind)
 
 private def convert_utf8 :: ref utf8string -> own i64 -> utf8string = \text kind ->
     let none = ""
-    match decode (ref none) text true with
-    | (codes, _) -> encode8 (converted (ref codes) kind)
+    match decode none text true with
+    | (codes, _) -> encode8 (converted codes kind)
 
 /// The full lowercase of `text` (SpecialCasing.txt without locale tailoring, with final sigma).
 ///

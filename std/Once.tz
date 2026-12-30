@@ -11,14 +11,14 @@ instance Drop<Once> {
 ///
 /// ```tsuzuri run=1
 /// let once = Once.create ()
-/// let count = Arc.new (Atomic.create 0i64)
+/// let count = Arc.new (Atomic.create 0il)
 /// for _ in 1 ..= 3 do
-///     let mine = Arc.share (ref count)
+///     let mine = Arc.share count
 ///     Once.call once (\() -> {
-///         let _old = Atomic.fetch_add (Arc.get (ref mine)) 1i64;
+///         let _old = Atomic.fetch_add (Arc.get mine) 1;
 ///         ()
 ///     })
-/// Atomic.load (Arc.get (ref count))
+/// Atomic.load (Arc.get count)
 /// ```
 def call :: ref Once -> own (unit -> unit) -> unit = \once function ->
     if Once.__begin once then {

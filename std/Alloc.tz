@@ -19,7 +19,7 @@ def snapshot :: unit -> Stats = \_unit ->
 ///
 /// ```tsuzuri test
 /// test "copying an array allocates one block" =
-///     let values = [1i64, 2i64, 3i64]
+///     let values = [1il, 2, 3]
 ///     let start = Alloc.snapshot ()
 ///     let copy = Array.copy values
 ///     let used = start |> Alloc.since

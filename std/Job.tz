@@ -16,7 +16,7 @@ def spawn :: Send<'a> => own Owned.Function<unit, 'a> -> Job<'a> = \work ->
     let tx = Channel.send_only ch
     let rx = Channel.receive_only ch
     tzroutine {
-        SendOnly.send tx (Owned.call (ref work) ())
+        SendOnly.send tx (Owned.call work ())
         SendOnly.close tx
     }
     Job { rx: rx }
@@ -30,7 +30,7 @@ def spawn :: Send<'a> => own Owned.Function<unit, 'a> -> Job<'a> = \work ->
 /// $"{Job.wait left} {Job.wait right}"
 /// ```
 def wait :: own Job<'a> -> 'a = \job ->
-    match ReceiveOnly.recv (ref job.rx) with
+    match ReceiveOnly.recv job.rx with
     | Maybe.Some value -> value
     | Maybe.None -> unreachable ()
 
@@ -48,7 +48,7 @@ def wait :: own Job<'a> -> 'a = \job ->
 ///     Job.wait pending
 /// ```
 def try_wait :: own Job<'a> -> Result<'a, Job<'a>> = \job ->
-    match ReceiveOnly.try_recv (ref job.rx) with
+    match ReceiveOnly.try_recv job.rx with
     | Channel.Item value -> Result.Ok value
     | _ -> Result.Error job
 

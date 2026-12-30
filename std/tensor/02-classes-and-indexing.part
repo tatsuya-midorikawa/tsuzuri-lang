@@ -6,12 +6,12 @@ private def rec tensor_eq :: Eq<'a> => ref Tensor<'a> -> ref Tensor<'a> -> bool 
     if left.shape.length != right.shape.length then false
     else
         let mut same = true
-        for axis in 0i64 ..= (left.shape.length - 1) do
+        for axis in 0 ..= (left.shape.length - 1) do
             if left.shape[axis] != right.shape[axis] then same = false
         if not same then false
         else
-            for i in 0i64 ..= (left.data.length - 1) do
-                if not (Eq.eq (ref left.data[i]) (ref right.data[i])) then same = false
+            for i in 0 ..= (left.data.length - 1) do
+                if not (Eq.eq left.data[i] right.data[i]) then same = false
             same
 
 instance Eq<'a> => Eq<Tensor<'a>> {
@@ -21,7 +21,7 @@ instance Eq<'a> => Eq<Tensor<'a>> {
 
 private def spaces :: own i64 -> string = \count ->
     let mut out = ""
-    for _ in 0i64 ..= (count - 1) do out = out + " "
+    for _ in 0 ..= (count - 1) do out = out + " "
     out
 
 private def rec format_axis :: Display<'a> => ref ['a] -> ref [i64] -> ref [i64] -> own i64 -> own i64 -> own bool -> string = \data shape strides axis offset summarize ->
@@ -31,7 +31,7 @@ private def rec format_axis :: Display<'a> => ref ['a] -> ref [i64] -> ref [i64]
     elif axis == rank - 1 then
         let mut out = "["
         if summarize && len > 6 then
-            for i in 0i64 ..= 2 do
+            for i in 0 ..= 2 do
                 if i > 0 then out = out + ", "
                 out = out + Display.display (ref data[offset + i * strides[axis]])
             out = out + ", ..., "
@@ -39,7 +39,7 @@ private def rec format_axis :: Display<'a> => ref ['a] -> ref [i64] -> ref [i64]
                 if i > len - 3 then out = out + ", "
                 out = out + Display.display (ref data[offset + i * strides[axis]])
         else
-            for i in 0i64 ..= (len - 1) do
+            for i in 0 ..= (len - 1) do
                 if i > 0 then out = out + ", "
                 out = out + Display.display (ref data[offset + i * strides[axis]])
         out + "]"
@@ -48,7 +48,7 @@ private def rec format_axis :: Display<'a> => ref ['a] -> ref [i64] -> ref [i64]
         let indent = spaces (axis + 1)
         let sep = if rank - axis >= 3 then ",\n\n" + indent else ",\n" + indent
         if summarize && len > 6 then
-            for i in 0i64 ..= 2 do
+            for i in 0 ..= 2 do
                 if i > 0 then out = $"{out}{sep}"
                 out = out + format_axis data shape strides (axis + 1) (offset + i * strides[axis]) summarize
             out = $"{out}{sep}..."
@@ -56,7 +56,7 @@ private def rec format_axis :: Display<'a> => ref ['a] -> ref [i64] -> ref [i64]
                 let part = format_axis data shape strides (axis + 1) (offset + i * strides[axis]) summarize
                 out = $"{out}{sep}{part}"
         else
-            for i in 0i64 ..= (len - 1) do
+            for i in 0 ..= (len - 1) do
                 if i > 0 then out = $"{out}{sep}"
                 out = out + format_axis data shape strides (axis + 1) (offset + i * strides[axis]) summarize
         out + "]"
@@ -72,38 +72,38 @@ private def rec format_strided :: Display<'a> => ref ['a] -> ref [i64] -> ref [i
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
 /// Tensor.format_view (Tensor.view t)
 /// ```
-def format_view :: Display<'a> => ref View<'a> -> string = \view -> format_strided view.data (ref view.shape) (ref view.strides) view.offset
+def format_view :: Display<'a> => ref View<'a> -> string = \view -> format_strided view.data view.shape view.strides view.offset
 
 instance Display<'a> => Display<Tensor<'a>> {
     fn rec display tensor =
-        let strides = dense_strides (ref tensor.shape)
-        format_strided (ref tensor.data) (ref tensor.shape) (ref strides) 0
+        let strides = dense_strides tensor.shape
+        format_strided tensor.data tensor.shape strides 0
 }
 
 instance Display<'a> => Display<View<'a>> {
-    fn rec display view = format_strided view.data (ref view.shape) (ref view.strides) view.offset
+    fn rec display view = format_strided view.data view.shape view.strides view.offset
 }
 
 private def slice_raw { r } :: ref [Slice.Axis] -> ref { r } ['a] -> own i64 -> ref [i64] -> ref [i64] -> own bool -> View<'a> { r } = \axes data offset shape strides row_major ->
     let in_rank = shape.length
     let mut input_empty = false
-    for d in 0i64 ..= (in_rank - 1) do
+    for d in 0 ..= (in_rank - 1) do
         if shape[d] == 0 then input_empty = true else ()
     let mut new_offset = if input_empty then 0 else offset
     let mut out_empty = input_empty
     let mut out_shape = Vec.empty()
     let mut out_strides = Vec.empty()
     let mut in_axis = 0
-    for i in 0i64 ..= (axes.length - 1) do
+    for i in 0 ..= (axes.length - 1) do
         match axes[i] with
         | Slice.Axis.NewAxis ->
-            Vec.push_mut 1 (ref mut out_shape)
-            Vec.push_mut 0 (ref mut out_strides)
+            Vec.push_mut 1 out_shape
+            Vec.push_mut 0 out_strides
         | _ ->
             assert (in_axis < in_rank)
             let dim = shape[in_axis]
             let stride = if row_major then stride_of shape in_axis else strides[in_axis]
-            match Slice.resolve dim (ref axes[i]) with
+            match Slice.resolve dim axes[i] with
             | Slice.Resolved.Index pos ->
                 if !input_empty then
                     new_offset = new_offset + pos * stride
@@ -123,19 +123,19 @@ private def slice_raw { r } :: ref [Slice.Axis] -> ref { r } ['a] -> own i64 -> 
                         | Maybe.None ->
                             assert false
                             0
-                Vec.push_mut len (ref mut out_shape)
-                Vec.push_mut new_stride (ref mut out_strides)
+                Vec.push_mut len out_shape
+                Vec.push_mut new_stride out_strides
             | Slice.Resolved.InsertAxis ->
-                Vec.push_mut 1 (ref mut out_shape)
-                Vec.push_mut 0 (ref mut out_strides)
+                Vec.push_mut 1 out_shape
+                Vec.push_mut 0 out_strides
             in_axis = in_axis + 1
     while in_axis < in_rank do
-        Vec.push_mut shape[in_axis] (ref mut out_shape)
+        Vec.push_mut shape[in_axis] out_shape
         let tail_stride =
             if input_empty then 0
             elif row_major then stride_of shape in_axis
             else strides[in_axis]
-        Vec.push_mut tail_stride (ref mut out_strides)
+        Vec.push_mut tail_stride out_strides
         in_axis = in_axis + 1
     let shape_arr = Vec.to_array out_shape
     assert (shape_arr.length <= 64)
@@ -152,16 +152,16 @@ private def slice_raw { r } :: ref [Slice.Axis] -> ref { r } ['a] -> own i64 -> 
 ///
 /// ```tsuzuri run=[8,%207,%205,%204]
 /// let t = Tensor.init [3, 3] (\i -> i)
-/// let v = Tensor.view (ref t)
-/// let sub = Tensor.slice [Slice.step 2 0 (-1), Slice.step 2 0 (-1)] (ref v)
-/// Tensor.to_array (Tensor.own (ref sub))
+/// let v = Tensor.view t
+/// let sub = Tensor.slice [Slice.step 2 0 (-1), Slice.step 2 0 (-1)] v
+/// Tensor.to_array (Tensor.own sub)
 /// ```
-def slice { r } :: own [Slice.Axis] -> ref View<'a> { r } -> View<'a> { r } = \axes view -> slice_raw (ref axes) view.data view.offset (ref view.shape) (ref view.strides) false
+def slice { r } :: own [Slice.Axis] -> ref View<'a> { r } -> View<'a> { r } = \axes view -> slice_raw axes view.data view.offset view.shape view.strides false
 
 private def dense_offset :: ref [i64] -> ref [i64] -> i64 = \shape coords ->
     assert (coords.length == shape.length)
     let mut offset = 0
-    for axis in 0i64 ..= (coords.length - 1) do
+    for axis in 0 ..= (coords.length - 1) do
         let c = coords[axis]
         let dim = shape[axis]
         assert (c >= 0 && c < dim)
@@ -218,29 +218,29 @@ private def strided_offset_4 :: own i64 -> ref [i64] -> ref [i64] -> own i64 -> 
     offset + c0 * strides[0] + c1 * strides[1] + c2 * strides[2] + c3 * strides[3]
 
 instance Copy<'a> => Index<Tensor<'a>, [i64], 'a> {
-    fn index coords self = self.data[dense_offset (ref self.shape) coords]
+    fn index coords self = self.data[dense_offset self.shape coords]
 }
 
 instance Copy<'a> => Index<Tensor<'a>, i64, 'a> {
-    fn index c0 self = self.data[dense_offset_1 (ref self.shape) (deref c0)]
+    fn index c0 self = self.data[dense_offset_1 self.shape (deref c0)]
 }
 
 instance Copy<'a> => Index<Tensor<'a>, (i64 * i64), 'a> {
     fn index coords self =
         match coords with
-        | (c0, c1) -> self.data[dense_offset_2 (ref self.shape) c0 c1]
+        | (c0, c1) -> self.data[dense_offset_2 self.shape c0 c1]
 }
 
 instance Copy<'a> => Index<Tensor<'a>, (i64 * i64 * i64), 'a> {
     fn index coords self =
         match coords with
-        | (c0, c1, c2) -> self.data[dense_offset_3 (ref self.shape) c0 c1 c2]
+        | (c0, c1, c2) -> self.data[dense_offset_3 self.shape c0 c1 c2]
 }
 
 instance Copy<'a> => Index<Tensor<'a>, (i64 * i64 * i64 * i64), 'a> {
     fn index coords self =
         match coords with
-        | (c0, c1, c2, c3) -> self.data[dense_offset_4 (ref self.shape) c0 c1 c2 c3]
+        | (c0, c1, c2, c3) -> self.data[dense_offset_4 self.shape c0 c1 c2 c3]
 }
 
 instance Copy<'a> => Index<View<'a>, [i64], 'a> {
@@ -248,25 +248,25 @@ instance Copy<'a> => Index<View<'a>, [i64], 'a> {
 }
 
 instance Copy<'a> => Index<View<'a>, i64, 'a> {
-    fn index c0 self = self.data[strided_offset_1 self.offset (ref self.shape) (ref self.strides) (deref c0)]
+    fn index c0 self = self.data[strided_offset_1 self.offset self.shape self.strides (deref c0)]
 }
 
 instance Copy<'a> => Index<View<'a>, (i64 * i64), 'a> {
     fn index coords self =
         match coords with
-        | (c0, c1) -> self.data[strided_offset_2 self.offset (ref self.shape) (ref self.strides) c0 c1]
+        | (c0, c1) -> self.data[strided_offset_2 self.offset self.shape self.strides c0 c1]
 }
 
 instance Copy<'a> => Index<View<'a>, (i64 * i64 * i64), 'a> {
     fn index coords self =
         match coords with
-        | (c0, c1, c2) -> self.data[strided_offset_3 self.offset (ref self.shape) (ref self.strides) c0 c1 c2]
+        | (c0, c1, c2) -> self.data[strided_offset_3 self.offset self.shape self.strides c0 c1 c2]
 }
 
 instance Copy<'a> => Index<View<'a>, (i64 * i64 * i64 * i64), 'a> {
     fn index coords self =
         match coords with
-        | (c0, c1, c2, c3) -> self.data[strided_offset_4 self.offset (ref self.shape) (ref self.strides) c0 c1 c2 c3]
+        | (c0, c1, c2, c3) -> self.data[strided_offset_4 self.offset self.shape self.strides c0 c1 c2 c3]
 }
 
 private pure def sel_out_rank :: ref [Slice.Sel] -> own i64 -> i64 = \sels in_rank ->
@@ -274,7 +274,7 @@ private pure def sel_out_rank :: ref [Slice.Sel] -> own i64 -> i64 = \sels in_ra
     let mut consumed = 0
     let mut kept_spans = 0
     let mut added_axes = 0
-    for i in 0i64 ..< sels.length do
+    for i in 0 ..< sels.length do
         match sels[i] with
         | Slice.Sel.Rest -> rest_count = rest_count + 1
         | Slice.Sel.AddAxis -> added_axes = added_axes + 1
@@ -295,39 +295,39 @@ private def sel_layout :: ref [Slice.Sel] -> own i64 -> ref [i64] -> ref [i64] -
     let out_rank = sel_out_rank sels in_rank
     let mut rest_count = 0
     let mut consumed = 0
-    for i in 0i64 ..< sels.length do
+    for i in 0 ..< sels.length do
         match sels[i] with
         | Slice.Sel.Rest -> rest_count = rest_count + 1
         | Slice.Sel.AddAxis -> ()
         | _ -> consumed = consumed + 1
     let fill_axes = in_rank - consumed
     let mut input_empty = false
-    for d in 0i64 ..< in_rank do
+    for d in 0 ..< in_rank do
         if shape[d] == 0 then input_empty = true else ()
     let mut new_offset = if input_empty then 0 else offset
     let mut out_empty = input_empty
     let mut out_shape = Vec.with_cap out_rank
     let mut out_strides = Vec.with_cap out_rank
     let mut in_axis = 0
-    for i in 0i64 ..< sels.length do
+    for i in 0 ..< sels.length do
         match sels[i] with
         | Slice.Sel.Rest ->
-            for _k in 0i64 ..< fill_axes do
+            for _k in 0 ..< fill_axes do
                 let dim = shape[in_axis]
                 let stride =
                     if input_empty then 0
                     elif row_major then stride_of shape in_axis
                     else strides[in_axis]
-                Vec.push_mut dim (ref mut out_shape)
-                Vec.push_mut stride (ref mut out_strides)
+                Vec.push_mut dim out_shape
+                Vec.push_mut stride out_strides
                 in_axis = in_axis + 1
         | Slice.Sel.AddAxis ->
-            Vec.push_mut 1 (ref mut out_shape)
-            Vec.push_mut 0 (ref mut out_strides)
+            Vec.push_mut 1 out_shape
+            Vec.push_mut 0 out_strides
         | _ ->
             let dim = shape[in_axis]
             let stride = if row_major then stride_of shape in_axis else strides[in_axis]
-            match Slice.resolve_sel dim (ref sels[i]) with
+            match Slice.resolve_sel dim sels[i] with
             | Slice.Resolved.Index pos ->
                 if !input_empty then
                     new_offset = new_offset + pos * stride
@@ -347,26 +347,26 @@ private def sel_layout :: ref [Slice.Sel] -> own i64 -> ref [i64] -> ref [i64] -
                         | Maybe.None ->
                             assert false
                             0
-                Vec.push_mut len (ref mut out_shape)
-                Vec.push_mut new_stride (ref mut out_strides)
+                Vec.push_mut len out_shape
+                Vec.push_mut new_stride out_strides
             | Slice.Resolved.InsertAxis ->
-                Vec.push_mut 1 (ref mut out_shape)
-                Vec.push_mut 0 (ref mut out_strides)
+                Vec.push_mut 1 out_shape
+                Vec.push_mut 0 out_strides
             in_axis = in_axis + 1
     if rest_count == 0 then
         while in_axis < in_rank do
-            Vec.push_mut shape[in_axis] (ref mut out_shape)
+            Vec.push_mut shape[in_axis] out_shape
             let tail_stride =
                 if input_empty then 0
                 elif row_major then stride_of shape in_axis
                 else strides[in_axis]
-            Vec.push_mut tail_stride (ref mut out_strides)
+            Vec.push_mut tail_stride out_strides
             in_axis = in_axis + 1
     else ()
     if out_empty then
         let mut zero_strides = Vec.with_cap out_rank
-        for _d in 0i64 ..< out_rank do
-            Vec.push_mut 0 (ref mut zero_strides)
+        for _d in 0 ..< out_rank do
+            Vec.push_mut 0 zero_strides
         (0, out_shape, zero_strides)
     else
         (new_offset, out_shape, out_strides)
@@ -375,41 +375,41 @@ private pure def resolve_pos_axis :: own i64 -> ref Slice.Pos -> i64 = \dim pos 
     let idx: i128 =
         match pos with
         | Slice.Pos.Front i -> i as i128
-        | Slice.Pos.Back k -> (dim as i128) - 1i128 - (k as i128)
-    assert (idx >= 0i128 && idx < (dim as i128))
+        | Slice.Pos.Back k -> (dim as i128) - 1 - (k as i128)
+    assert (idx >= 0 && idx < (dim as i128))
     idx as i64
 
 private def dense_pos_offset :: ref [i64] -> ref [Slice.Pos] -> i64 = \shape coords ->
     assert (coords.length == shape.length)
     let mut offset = 0
-    for axis in 0i64 ..< coords.length do
+    for axis in 0 ..< coords.length do
         let dim = shape[axis]
-        let c = resolve_pos_axis dim (ref coords[axis])
+        let c = resolve_pos_axis dim coords[axis]
         offset = offset * dim + c
     offset
 
 private def strided_pos_offset :: own i64 -> ref [i64] -> ref [i64] -> ref [Slice.Pos] -> i64 = \base_offset shape strides coords ->
     assert (coords.length == shape.length)
     let mut offset = base_offset
-    for axis in 0i64 ..< coords.length do
-        let c = resolve_pos_axis shape[axis] (ref coords[axis])
+    for axis in 0 ..< coords.length do
+        let c = resolve_pos_axis shape[axis] coords[axis]
         offset = offset + c * strides[axis]
     offset
 
 instance Index<Tensor<'a>, [Slice.Axis], View<'a>> {
     fn index axes self =
         let no_strides: [i64] = []
-        slice_raw axes (ref self.data) 0 (ref self.shape) (ref no_strides) true
+        slice_raw axes self.data 0 self.shape no_strides true
 }
 
 instance Index<View<'a>, [Slice.Axis], View<'a>> {
     fn index axes self =
-        slice_raw axes self.data self.offset (ref self.shape) (ref self.strides) false
+        slice_raw axes self.data self.offset self.shape self.strides false
 }
 
 instance Index<Tensor<'a>, [Slice.Sel], View<'a>> {
     fn index sels self =
-        match sel_layout sels 0 (ref self.shape) (ref self.shape) true with
+        match sel_layout sels 0 self.shape self.shape true with
         | (off, sh_v, st_v) ->
             let sh = Vec.to_array sh_v
             let st = Vec.to_array st_v
@@ -418,7 +418,7 @@ instance Index<Tensor<'a>, [Slice.Sel], View<'a>> {
 
 instance Index<View<'a>, [Slice.Sel], View<'a>> {
     fn index sels self =
-        match sel_layout sels self.offset (ref self.shape) (ref self.strides) false with
+        match sel_layout sels self.offset self.shape self.strides false with
         | (off, sh_v, st_v) ->
             let sh = Vec.to_array sh_v
             let st = Vec.to_array st_v
@@ -427,7 +427,7 @@ instance Index<View<'a>, [Slice.Sel], View<'a>> {
 
 instance Index<Mut<'a>, [Slice.Sel], View<'a>> {
     fn index sels self =
-        match sel_layout sels self.offset (ref self.shape) (ref self.strides) false with
+        match sel_layout sels self.offset self.shape self.strides false with
         | (off, sh_v, st_v) ->
             let sh = Vec.to_array sh_v
             let st = Vec.to_array st_v
@@ -444,8 +444,8 @@ instance Copy<'a> => Index<Tensor<'a>, (Slice.Pos * Slice.Pos), 'a> {
     fn index coords self =
         match coords with
         | (p0, p1) ->
-            let c0 = { assert (self.shape.length == 2); resolve_pos_axis self.shape[0] (ref p0) }
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
+            let c0 = { assert (self.shape.length == 2); resolve_pos_axis self.shape[0] p0 }
+            let c1 = resolve_pos_axis self.shape[1] p1
             self.data[c0 * self.shape[1] + c1]
 }
 
@@ -454,9 +454,9 @@ instance Copy<'a> => Index<Tensor<'a>, (Slice.Pos * Slice.Pos * Slice.Pos), 'a> 
         match coords with
         | (p0, p1, p2) ->
             assert (self.shape.length == 3)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
-            let c2 = resolve_pos_axis self.shape[2] (ref p2)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
+            let c2 = resolve_pos_axis self.shape[2] p2
             self.data[(c0 * self.shape[1] + c1) * self.shape[2] + c2]
 }
 
@@ -465,15 +465,15 @@ instance Copy<'a> => Index<Tensor<'a>, (Slice.Pos * Slice.Pos * Slice.Pos * Slic
         match coords with
         | (p0, p1, p2, p3) ->
             assert (self.shape.length == 4)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
-            let c2 = resolve_pos_axis self.shape[2] (ref p2)
-            let c3 = resolve_pos_axis self.shape[3] (ref p3)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
+            let c2 = resolve_pos_axis self.shape[2] p2
+            let c3 = resolve_pos_axis self.shape[3] p3
             self.data[((c0 * self.shape[1] + c1) * self.shape[2] + c2) * self.shape[3] + c3]
 }
 
 instance Copy<'a> => Index<Tensor<'a>, [Slice.Pos], 'a> {
-    fn index coords self = self.data[dense_pos_offset (ref self.shape) coords]
+    fn index coords self = self.data[dense_pos_offset self.shape coords]
 }
 
 instance Copy<'a> => Index<View<'a>, Slice.Pos, 'a> {
@@ -488,8 +488,8 @@ instance Copy<'a> => Index<View<'a>, (Slice.Pos * Slice.Pos), 'a> {
         match coords with
         | (p0, p1) ->
             assert (self.shape.length == 2)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
             self.data[self.offset + c0 * self.strides[0] + c1 * self.strides[1]]
 }
 
@@ -498,9 +498,9 @@ instance Copy<'a> => Index<View<'a>, (Slice.Pos * Slice.Pos * Slice.Pos), 'a> {
         match coords with
         | (p0, p1, p2) ->
             assert (self.shape.length == 3)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
-            let c2 = resolve_pos_axis self.shape[2] (ref p2)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
+            let c2 = resolve_pos_axis self.shape[2] p2
             self.data[self.offset + c0 * self.strides[0] + c1 * self.strides[1] + c2 * self.strides[2]]
 }
 
@@ -509,27 +509,27 @@ instance Copy<'a> => Index<View<'a>, (Slice.Pos * Slice.Pos * Slice.Pos * Slice.
         match coords with
         | (p0, p1, p2, p3) ->
             assert (self.shape.length == 4)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
-            let c2 = resolve_pos_axis self.shape[2] (ref p2)
-            let c3 = resolve_pos_axis self.shape[3] (ref p3)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
+            let c2 = resolve_pos_axis self.shape[2] p2
+            let c3 = resolve_pos_axis self.shape[3] p3
             self.data[self.offset + c0 * self.strides[0] + c1 * self.strides[1] + c2 * self.strides[2] + c3 * self.strides[3]]
 }
 
 instance Copy<'a> => Index<View<'a>, [Slice.Pos], 'a> {
     fn index coords self =
-        self.data[strided_pos_offset self.offset (ref self.shape) (ref self.strides) coords]
+        self.data[strided_pos_offset self.offset self.shape self.strides coords]
 }
 
 instance IndexMut<Mut<'a>, [i64], 'a> {
     fn index_mut coords value self =
-        let slot = offset_of_mut (ref self) coords
+        let slot = offset_of_mut self coords
         Array.write slot value self.data
 }
 
 instance IndexMut<Mut<'a>, i64, 'a> {
     fn index_mut c0 value self =
-        let slot = strided_offset_1 self.offset (ref self.shape) (ref self.strides) (deref c0)
+        let slot = strided_offset_1 self.offset self.shape self.strides (deref c0)
         Array.write slot value self.data
 }
 
@@ -537,7 +537,7 @@ instance IndexMut<Mut<'a>, (i64 * i64), 'a> {
     fn index_mut coords value self =
         match coords with
         | (c0, c1) ->
-            let slot = strided_offset_2 self.offset (ref self.shape) (ref self.strides) c0 c1
+            let slot = strided_offset_2 self.offset self.shape self.strides c0 c1
             Array.write slot value self.data
 }
 
@@ -545,7 +545,7 @@ instance IndexMut<Mut<'a>, (i64 * i64 * i64), 'a> {
     fn index_mut coords value self =
         match coords with
         | (c0, c1, c2) ->
-            let slot = strided_offset_3 self.offset (ref self.shape) (ref self.strides) c0 c1 c2
+            let slot = strided_offset_3 self.offset self.shape self.strides c0 c1 c2
             Array.write slot value self.data
 }
 
@@ -553,7 +553,7 @@ instance IndexMut<Mut<'a>, (i64 * i64 * i64 * i64), 'a> {
     fn index_mut coords value self =
         match coords with
         | (c0, c1, c2, c3) ->
-            let slot = strided_offset_4 self.offset (ref self.shape) (ref self.strides) c0 c1 c2 c3
+            let slot = strided_offset_4 self.offset self.shape self.strides c0 c1 c2 c3
             Array.write slot value self.data
 }
 
@@ -569,8 +569,8 @@ instance IndexMut<Mut<'a>, (Slice.Pos * Slice.Pos), 'a> {
         match coords with
         | (p0, p1) ->
             assert (self.shape.length == 2)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
             Array.write (self.offset + c0 * self.strides[0] + c1 * self.strides[1]) value self.data
 }
 
@@ -579,9 +579,9 @@ instance IndexMut<Mut<'a>, (Slice.Pos * Slice.Pos * Slice.Pos), 'a> {
         match coords with
         | (p0, p1, p2) ->
             assert (self.shape.length == 3)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
-            let c2 = resolve_pos_axis self.shape[2] (ref p2)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
+            let c2 = resolve_pos_axis self.shape[2] p2
             Array.write (self.offset + c0 * self.strides[0] + c1 * self.strides[1] + c2 * self.strides[2]) value self.data
 }
 
@@ -590,22 +590,22 @@ instance IndexMut<Mut<'a>, (Slice.Pos * Slice.Pos * Slice.Pos * Slice.Pos), 'a> 
         match coords with
         | (p0, p1, p2, p3) ->
             assert (self.shape.length == 4)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
-            let c2 = resolve_pos_axis self.shape[2] (ref p2)
-            let c3 = resolve_pos_axis self.shape[3] (ref p3)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
+            let c2 = resolve_pos_axis self.shape[2] p2
+            let c3 = resolve_pos_axis self.shape[3] p3
             Array.write (self.offset + c0 * self.strides[0] + c1 * self.strides[1] + c2 * self.strides[2] + c3 * self.strides[3]) value self.data
 }
 
 instance IndexMut<Mut<'a>, [Slice.Pos], 'a> {
     fn index_mut coords value self =
-        let slot = strided_pos_offset self.offset (ref self.shape) (ref self.strides) coords
+        let slot = strided_pos_offset self.offset self.shape self.strides coords
         Array.write slot value self.data
 }
 
 instance IndexBorrowMut<Tensor<'a>, [Slice.Sel], Mut<'a>> {
     fn index_borrow_mut sels self =
-        match sel_layout sels 0 (ref self.shape) (ref self.shape) true with
+        match sel_layout sels 0 self.shape self.shape true with
         | (off, sh_v, st_v) ->
             let sh = Vec.to_array sh_v
             let st = Vec.to_array st_v
@@ -614,7 +614,7 @@ instance IndexBorrowMut<Tensor<'a>, [Slice.Sel], Mut<'a>> {
 
 instance IndexBorrowMut<Mut<'a>, [Slice.Sel], Mut<'a>> {
     fn index_borrow_mut sels self =
-        match sel_layout sels self.offset (ref self.shape) (ref self.strides) false with
+        match sel_layout sels self.offset self.shape self.strides false with
         | (off, sh_v, st_v) ->
             let sh = Vec.to_array sh_v
             let st = Vec.to_array st_v
@@ -626,25 +626,25 @@ instance Copy<'a> => Index<Mut<'a>, [i64], 'a> {
 }
 
 instance Copy<'a> => Index<Mut<'a>, i64, 'a> {
-    fn index c0 self = self.data[strided_offset_1 self.offset (ref self.shape) (ref self.strides) (deref c0)]
+    fn index c0 self = self.data[strided_offset_1 self.offset self.shape self.strides (deref c0)]
 }
 
 instance Copy<'a> => Index<Mut<'a>, (i64 * i64), 'a> {
     fn index coords self =
         match coords with
-        | (c0, c1) -> self.data[strided_offset_2 self.offset (ref self.shape) (ref self.strides) c0 c1]
+        | (c0, c1) -> self.data[strided_offset_2 self.offset self.shape self.strides c0 c1]
 }
 
 instance Copy<'a> => Index<Mut<'a>, (i64 * i64 * i64), 'a> {
     fn index coords self =
         match coords with
-        | (c0, c1, c2) -> self.data[strided_offset_3 self.offset (ref self.shape) (ref self.strides) c0 c1 c2]
+        | (c0, c1, c2) -> self.data[strided_offset_3 self.offset self.shape self.strides c0 c1 c2]
 }
 
 instance Copy<'a> => Index<Mut<'a>, (i64 * i64 * i64 * i64), 'a> {
     fn index coords self =
         match coords with
-        | (c0, c1, c2, c3) -> self.data[strided_offset_4 self.offset (ref self.shape) (ref self.strides) c0 c1 c2 c3]
+        | (c0, c1, c2, c3) -> self.data[strided_offset_4 self.offset self.shape self.strides c0 c1 c2 c3]
 }
 
 instance Copy<'a> => Index<Mut<'a>, Slice.Pos, 'a> {
@@ -659,8 +659,8 @@ instance Copy<'a> => Index<Mut<'a>, (Slice.Pos * Slice.Pos), 'a> {
         match coords with
         | (p0, p1) ->
             assert (self.shape.length == 2)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
             self.data[self.offset + c0 * self.strides[0] + c1 * self.strides[1]]
 }
 
@@ -669,9 +669,9 @@ instance Copy<'a> => Index<Mut<'a>, (Slice.Pos * Slice.Pos * Slice.Pos), 'a> {
         match coords with
         | (p0, p1, p2) ->
             assert (self.shape.length == 3)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
-            let c2 = resolve_pos_axis self.shape[2] (ref p2)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
+            let c2 = resolve_pos_axis self.shape[2] p2
             self.data[self.offset + c0 * self.strides[0] + c1 * self.strides[1] + c2 * self.strides[2]]
 }
 
@@ -680,27 +680,27 @@ instance Copy<'a> => Index<Mut<'a>, (Slice.Pos * Slice.Pos * Slice.Pos * Slice.P
         match coords with
         | (p0, p1, p2, p3) ->
             assert (self.shape.length == 4)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
-            let c2 = resolve_pos_axis self.shape[2] (ref p2)
-            let c3 = resolve_pos_axis self.shape[3] (ref p3)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
+            let c2 = resolve_pos_axis self.shape[2] p2
+            let c3 = resolve_pos_axis self.shape[3] p3
             self.data[self.offset + c0 * self.strides[0] + c1 * self.strides[1] + c2 * self.strides[2] + c3 * self.strides[3]]
 }
 
 instance Copy<'a> => Index<Mut<'a>, [Slice.Pos], 'a> {
     fn index coords self =
-        self.data[strided_pos_offset self.offset (ref self.shape) (ref self.strides) coords]
+        self.data[strided_pos_offset self.offset self.shape self.strides coords]
 }
 
 instance IndexMut<Tensor<'a>, [i64], 'a> {
     fn index_mut coords value self =
-        let slot = dense_offset (ref self.shape) coords
+        let slot = dense_offset self.shape coords
         Array.write slot value (ref mut self.data[0 ..< self.data.length])
 }
 
 instance IndexMut<Tensor<'a>, i64, 'a> {
     fn index_mut c0 value self =
-        let slot = dense_offset_1 (ref self.shape) (deref c0)
+        let slot = dense_offset_1 self.shape (deref c0)
         Array.write slot value (ref mut self.data[0 ..< self.data.length])
 }
 
@@ -708,7 +708,7 @@ instance IndexMut<Tensor<'a>, (i64 * i64), 'a> {
     fn index_mut coords value self =
         match coords with
         | (c0, c1) ->
-            let slot = dense_offset_2 (ref self.shape) c0 c1
+            let slot = dense_offset_2 self.shape c0 c1
             Array.write slot value (ref mut self.data[0 ..< self.data.length])
 }
 
@@ -716,7 +716,7 @@ instance IndexMut<Tensor<'a>, (i64 * i64 * i64), 'a> {
     fn index_mut coords value self =
         match coords with
         | (c0, c1, c2) ->
-            let slot = dense_offset_3 (ref self.shape) c0 c1 c2
+            let slot = dense_offset_3 self.shape c0 c1 c2
             Array.write slot value (ref mut self.data[0 ..< self.data.length])
 }
 
@@ -724,7 +724,7 @@ instance IndexMut<Tensor<'a>, (i64 * i64 * i64 * i64), 'a> {
     fn index_mut coords value self =
         match coords with
         | (c0, c1, c2, c3) ->
-            let slot = dense_offset_4 (ref self.shape) c0 c1 c2 c3
+            let slot = dense_offset_4 self.shape c0 c1 c2 c3
             Array.write slot value (ref mut self.data[0 ..< self.data.length])
 }
 
@@ -740,8 +740,8 @@ instance IndexMut<Tensor<'a>, (Slice.Pos * Slice.Pos), 'a> {
         match coords with
         | (p0, p1) ->
             assert (self.shape.length == 2)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
             let slot = c0 * self.shape[1] + c1
             Array.write slot value (ref mut self.data[0 ..< self.data.length])
 }
@@ -751,9 +751,9 @@ instance IndexMut<Tensor<'a>, (Slice.Pos * Slice.Pos * Slice.Pos), 'a> {
         match coords with
         | (p0, p1, p2) ->
             assert (self.shape.length == 3)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
-            let c2 = resolve_pos_axis self.shape[2] (ref p2)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
+            let c2 = resolve_pos_axis self.shape[2] p2
             let slot = (c0 * self.shape[1] + c1) * self.shape[2] + c2
             Array.write slot value (ref mut self.data[0 ..< self.data.length])
 }
@@ -763,17 +763,16 @@ instance IndexMut<Tensor<'a>, (Slice.Pos * Slice.Pos * Slice.Pos * Slice.Pos), '
         match coords with
         | (p0, p1, p2, p3) ->
             assert (self.shape.length == 4)
-            let c0 = resolve_pos_axis self.shape[0] (ref p0)
-            let c1 = resolve_pos_axis self.shape[1] (ref p1)
-            let c2 = resolve_pos_axis self.shape[2] (ref p2)
-            let c3 = resolve_pos_axis self.shape[3] (ref p3)
+            let c0 = resolve_pos_axis self.shape[0] p0
+            let c1 = resolve_pos_axis self.shape[1] p1
+            let c2 = resolve_pos_axis self.shape[2] p2
+            let c3 = resolve_pos_axis self.shape[3] p3
             let slot = ((c0 * self.shape[1] + c1) * self.shape[2] + c2) * self.shape[3] + c3
             Array.write slot value (ref mut self.data[0 ..< self.data.length])
 }
 
 instance IndexMut<Tensor<'a>, [Slice.Pos], 'a> {
     fn index_mut coords value self =
-        let slot = dense_pos_offset (ref self.shape) coords
+        let slot = dense_pos_offset self.shape coords
         Array.write slot value (ref mut self.data[0 ..< self.data.length])
 }
-

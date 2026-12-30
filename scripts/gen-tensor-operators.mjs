@@ -30,10 +30,10 @@ function generateBody() {
     const ctx = `(${op.cls}<'a>, Copy<'a>)`;
     const shapes = [
       [`View<'a>, View<'a>, Tensor<'a>`, `${op.pair} left right`],
-      [`Tensor<'a>, View<'a>, Tensor<'a>`, `${op.pair} (ref (view left)) right`],
-      [`View<'a>, Tensor<'a>, Tensor<'a>`, `${op.pair} left (ref (view right))`],
-      [`'a, Tensor<'a>, Tensor<'a>`, `${op.lhsScalar} (deref left) (ref (view right))`],
-      [`Tensor<'a>, 'a, Tensor<'a>`, `${op.rhsScalar} (deref right) (ref (view left))`],
+      [`Tensor<'a>, View<'a>, Tensor<'a>`, `${op.pair} (view left) right`],
+      [`View<'a>, Tensor<'a>, Tensor<'a>`, `${op.pair} left (view right)`],
+      [`'a, Tensor<'a>, Tensor<'a>`, `${op.lhsScalar} (deref left) (view right)`],
+      [`Tensor<'a>, 'a, Tensor<'a>`, `${op.rhsScalar} (deref right) (view left)`],
       [`'a, View<'a>, Tensor<'a>`, `${op.lhsScalar} (deref left) right`],
       [`View<'a>, 'a, Tensor<'a>`, `${op.rhsScalar} (deref right) left`],
     ];

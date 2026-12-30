@@ -17,14 +17,14 @@ private def search :: own i64u -> own i64u -> Source = \seed stream ->
     let replay: [i64u] = []
     (Random.pcg seed stream, replay, false, Vec.empty())
 
-private def replay :: own [i64u] -> Source = \choices -> (Random.pcg 0ul 0ul, choices, true, Vec.empty())
+private def replay :: own [i64u] -> Source = \choices -> (Random.pcg 0 0, choices, true, Vec.empty())
 
 /// The next random number while searching; 0 while replaying. It records nothing.
 private def random_bits :: own Source -> (i64u * Source) = \source ->
     match source with
     | (random, recorded, replaying, choices) ->
         if replaying then
-            (0ul, (random, recorded, replaying, choices))
+            (0, (random, recorded, replaying, choices))
         else
             match Random.pcg_next_u64 random with
             | (bits, next) -> (bits, (next, recorded, replaying, choices))
@@ -33,27 +33,27 @@ private def random_bits :: own Source -> (i64u * Source) = \source ->
 /// recorded choice while replaying (0 past the end). Larger values become `bound`. A choice
 /// with bound 0 has one value and is not recorded.
 private def choose :: own Source -> own i64u -> own i64u -> (i64u * Source) = \source bound proposal ->
-    if bound == 0ul then
-        (0ul, source)
+    if bound == 0 then
+        (0, source)
     else
         record_choice source bound proposal
 
 private def record_choice :: own Source -> own i64u -> own i64u -> (i64u * Source) = \source bound proposal ->
     match source with
     | (random, recorded, replaying, choices) ->
-        let position = Vec.len (ref choices)
+        let position = Vec.len choices
         let wanted =
             if !replaying then
                 proposal
             elif position < recorded.length then
                 recorded[position]
             else
-                0ul
+                0
         let value = if wanted > bound then bound else wanted
         (value, (random, recorded, replaying, Vec.push_owned value choices))
 
 /// `bits` reduced to [0, bound].
-private def below :: own i64u -> own i64u -> i64u = \bits bound -> if bound == 18446744073709551615ul then bits else bits % (bound + 1ul)
+private def below :: own i64u -> own i64u -> i64u = \bits bound -> if bound == 18446744073709551615 then bits else bits % (bound + 1)
 
 /// A choice in [0, bound] whose random proposal is nearly uniform.
 private def uniform :: own Source -> own i64u -> (i64u * Source) = \source bound ->
@@ -76,19 +76,19 @@ private def integer :: own i64 -> own i64 -> own bool -> own bool -> own Source 
         | (second, next) ->
             let uniform_value = low + ((below first ((high - low) as i64u)) as i64)
             let proposal_lower =
-                if up == 0ul then
+                if up == 0 then
                     true
-                elif down == 0ul then
+                elif down == 0 then
                     false
                 elif scaled then
-                    first % 2ul == 1ul
+                    first % 2 == 1
                 else
                     uniform_value < origin
             let limit = if proposal_lower then down else up
-            let width = below second 64ul
-            let widest = if width >= 64ul then 18446744073709551615ul else (1ul <<< width) - 1ul
+            let width = below second 64
+            let widest = if width >= 64 then 18446744073709551615 else (1 <<< width) - 1
             let proposal_distance =
-                if bounds && (second >>> 60) == 0ul then
+                if bounds && (second >>> 60) == 0 then
                     limit
                 elif scaled then
                     below (first >>> 1) (Int.min limit widest)
@@ -96,10 +96,10 @@ private def integer :: own i64 -> own i64 -> own bool -> own bool -> own Source 
                     (origin - uniform_value) as i64u
                 else
                     (uniform_value - origin) as i64u
-            let side_bound = if up > 0ul && down > 0ul then 1ul else 0ul
-            match choose next side_bound (if proposal_lower && up > 0ul then 1ul else 0ul) with
+            let side_bound = if up > 0 && down > 0 then 1 else 0
+            match choose next side_bound (if proposal_lower && up > 0 then 1 else 0) with
             | (side, after) ->
-                let lower = side == 1ul || up == 0ul
+                let lower = side == 1 || up == 0
                 match choose after (if lower then down else up) proposal_distance with
                 | (taken, last) ->
                     (if lower then origin - (taken as i64) else origin + (taken as i64), last)
@@ -139,8 +139,8 @@ def i32 :: Gen<i32> = Gen { run: \source ->
 /// test "double negation" = Gen.for_all (Gen.bool()) (\b -> !(!b) == b)
 /// ```
 def bool :: Gen<bool> = Gen { run: \source ->
-    match uniform source 1ul with
-    | (value, rest) -> (value == 1ul, rest) }
+    match uniform source 1 with
+    | (value, rest) -> (value == 1, rest) }
 
 /// Finite f64 values with up to 52 integral bits and 20 fractional bits, shrinking toward 0.0,
 /// integers, and simple fractions. They never are NaN, infinite, or -0.0.
@@ -149,14 +149,14 @@ def bool :: Gen<bool> = Gen { run: \source ->
 /// test "values are finite" = Gen.for_all (Gen.f64()) (\x -> x - x == 0.0)
 /// ```
 def f64 :: Gen<f64> = Gen { run: \source ->
-    match uniform source 1ul with
+    match uniform source 1 with
     | (sign, rest) ->
         match integer 0 4503599627370496 true false rest with
         | (whole, next) ->
-            match uniform next 1048575ul with
+            match uniform next 1048575 with
             | (fraction, last) ->
                 let magnitude = (whole as f64) + (fraction as f64) / 1048576.0
-                (if sign == 1ul && magnitude != 0.0 then -magnitude else magnitude, last) }
+                (if sign == 1 && magnitude != 0.0 then -magnitude else magnitude, last) }
 
 /// The character `offset` places after 'a' in a cycle of `count` code units from `first`.
 private def cycled :: own i64 -> own i64 -> own i64 -> char = \first count offset ->
@@ -167,10 +167,10 @@ private def cycled :: own i64 -> own i64 -> own i64 -> char = \first count offse
 ///
 /// ```tsuzuri test
 /// test "printable ASCII" =
-///     Gen.for_all (Gen.char()) (\c -> Char.to_u16 c >= 32i16u && Char.to_u16 c <= 126i16u)
+///     Gen.for_all (Gen.char()) (\c -> Char.to_u16 c >= 32 && Char.to_u16 c <= 126)
 /// ```
 def char :: Gen<char> = Gen { run: \source ->
-    match uniform source 94ul with
+    match uniform source 94 with
     | (offset, rest) -> (cycled 32 95 (offset as i64), rest) }
 
 /// UTF-16 code units that are not surrogates, shrinking toward 'a'.
@@ -179,10 +179,10 @@ def char :: Gen<char> = Gen { run: \source ->
 /// test "never a surrogate" =
 ///     Gen.for_all (Gen.unicode_char()) (\c ->
 ///         let unit = Char.to_u16 c
-///         unit < 55296i16u || unit > 57343i16u)
+///         unit < 55296 || unit > 57343)
 /// ```
 def unicode_char :: Gen<char> = Gen { run: \source ->
-    match uniform source 63487ul with
+    match uniform source 63487 with
     | (offset, rest) ->
         let index = (97 + (offset as i64)) % 63488
         let unit = if index < 55296 then index else index + 2048
@@ -203,14 +203,14 @@ def array_up_to :: own i64 -> own Gen<'a> -> Gen<['a]> = \limit element ->
         let mut current = source
         let mut going = true
         while going do
-            if Vec.len (ref values) >= limit then
+            if Vec.len values >= limit then
                 going = false
             else
                 match random_bits current with
                 | (bits, rest) ->
-                    match choose rest 1ul (if bits % 8ul == 0ul then 0ul else 1ul) with
+                    match choose rest 1 (if bits % 8 == 0 then 0 else 1) with
                     | (more, next) ->
-                        if more == 0ul then
+                        if more == 0 then
                             current = next
                             going = false
                         else
@@ -238,7 +238,7 @@ def array :: own Gen<'a> -> Gen<['a]> = \element -> array_up_to 32 element
 /// ```
 def string_of :: own Gen<char> -> Gen<string> = \character -> Gen { run: \source ->
     match (array_up_to 32 character).run source with
-    | (characters, rest) -> (String.of_u16 (Array.map_owned Char.to_u16 (ref characters)), rest) }
+    | (characters, rest) -> (String.of_u16 (Array.map_owned Char.to_u16 characters), rest) }
 
 /// Strings of printable ASCII characters, at most 32 long, shrinking toward "".
 ///
@@ -257,8 +257,8 @@ def string :: Gen<string> = string_of (Gen.char())
 def maybe :: own Gen<'a> -> Gen<Maybe<'a>> = \value -> Gen { run: \source ->
     match random_bits source with
     | (bits, rest) ->
-        match choose rest 1ul (if bits % 4ul == 0ul then 0ul else 1ul) with
-        | (0ul, next) -> (Maybe.None, next)
+        match choose rest 1 (if bits % 4 == 0 then 0 else 1) with
+        | (0, next) -> (Maybe.None, next)
         | (_, next) ->
             match value.run next with
             | (inner, last) -> (Maybe.Some inner, last) }
@@ -273,8 +273,8 @@ def maybe :: own Gen<'a> -> Gen<Maybe<'a>> = \value -> Gen { run: \source ->
 ///         | Result.Error text -> text.length <= 32)
 /// ```
 def result :: own Gen<'a> -> own Gen<'e> -> Gen<Result<'a, 'e>> = \ok error -> Gen { run: \source ->
-    match uniform source 1ul with
-    | (0ul, rest) ->
+    match uniform source 1 with
+    | (0, rest) ->
         match ok.run rest with
         | (value, last) -> (Result.Ok value, last)
     | (_, rest) ->
@@ -391,8 +391,8 @@ private def shrink :: own Gen<'a> -> own ('a -> bool) -> own [i64u] -> ([i64u] *
             let mut index = 0
             while index + size <= current.length && attempts < shrink_budget() do
                 attempts = attempts + 1
-                match attempt generator property (replay (without (ref current) index size)) with
-                | (false, found) when simpler (ref found) (ref current) ->
+                match attempt generator property (replay (without current index size)) with
+                | (false, found) when simpler found current ->
                     current = found
                     shrinks = shrinks + 1
                     changed = true
@@ -400,20 +400,20 @@ private def shrink :: own Gen<'a> -> own ('a -> bool) -> own [i64u] -> ([i64u] *
             size = size - 1
         let mut position = 0
         while position < current.length && attempts < shrink_budget() do
-            let mut low = 0ul
+            let mut low = 0
             let mut high = current[position]
             let mut first = true
             while high > low && attempts < shrink_budget() do
-                let middle = if first then 0ul else low + (high - low) / 2ul
+                let middle = if first then 0 else low + (high - low) / 2
                 first = false
                 attempts = attempts + 1
                 match attempt generator property (replay (Array.__set position middle current)) with
-                | (false, found) when simpler (ref found) (ref current) ->
+                | (false, found) when simpler found current ->
                     current = found
                     shrinks = shrinks + 1
                     changed = true
-                    high = if position < current.length then current[position] else 0ul
-                | _ -> low = middle + 1ul
+                    high = if position < current.length then current[position] else 0
+                | _ -> low = middle + 1
             position = position + 1
     (current, shrinks)
 
@@ -448,14 +448,14 @@ def check :: own (ref 'a -> string) -> own i64 -> own Gen<'a> -> own ('a -> bool
     if failed then
         let header = "property failed at case " + str (case + 1) + " of " + str cases + " (seed " + str seed + ")"
         let failing_line = "failing value: " + describe show generator failing
-        Debug.print (ref header)
-        Debug.print (ref failing_line)
+        Debug.print header
+        Debug.print failing_line
         match shrink generator property failing with
         | (smallest, shrinks) ->
             let found = "counterexample: " + describe show generator smallest
             let original = "shrunk " + str shrinks + " times from " + describe show generator failing
-            Debug.print (ref found)
-            Debug.print (ref original)
+            Debug.print found
+            Debug.print original
             assert false
 
 /// Checks `property` on 100 values of `generator`, as `check` with `Display.display`.
@@ -510,8 +510,8 @@ def check_where :: own (ref 'a -> string) -> own i64 -> own Gen<'a> -> own ('a -
     if failed then
         let header = "property failed after " + str (tried + 1) + " tries (seed " + str seed + ")"
         let failing_line = "failing value: " + describe show generator failing
-        Debug.print (ref header)
-        Debug.print (ref failing_line)
+        Debug.print header
+        Debug.print failing_line
         // A discarded value counts as holding, so that shrinking does not escape to one.
         let holds = \value ->
             match property value with
@@ -521,11 +521,11 @@ def check_where :: own (ref 'a -> string) -> own i64 -> own Gen<'a> -> own ('a -
         | (smallest, shrinks) ->
             let found = "counterexample: " + describe show generator smallest
             let original = "shrunk " + str shrinks + " times from " + describe show generator failing
-            Debug.print (ref found)
-            Debug.print (ref original)
+            Debug.print found
+            Debug.print original
             assert false
     elif valid < cases then
-        Debug.print (ref ("property gave up: " + str valid + " of " + str cases + " values were valid after " + str tried + " tries (seed " + str seed + ")"))
+        Debug.print ("property gave up: " + str valid + " of " + str cases + " values were valid after " + str tried + " tries (seed " + str seed + ")")
         assert false
 
 /// Checks `property` on 100 valid values of `generator`, as `check_where` with `Display.display`.
