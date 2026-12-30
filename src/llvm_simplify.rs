@@ -28,6 +28,7 @@ use crate::check::{
     PatternStep, Signature, Type, TypeContext, TypedExpr, TypedExprKind, TypedMatch, TypedMatchArm,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
+use crate::optimization_report::{self, Budget};
 use crate::syntax::{BinaryOp, InlineHint, Provenance, Visibility};
 
 use super::{FunctionEmitter, call_specialization, ce_inline, cpu_kernel, escape};
@@ -230,6 +231,9 @@ pub(super) fn run<'a>(
         let rewritten = simplifier.simplify_function(id);
         new_bodies.push(rewritten);
     }
+    if simplifier.new_lambdas.len() >= MAX_NEW_LAMBDAS {
+        optimization_report::module_budget(Budget::SimplifyLambdas, MAX_NEW_LAMBDAS);
+    }
     if !simplifier.changed && simplifier.new_lambdas.is_empty() {
         return Cow::Borrowed(module);
     }
@@ -390,6 +394,10 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let base_mutated = call_specialization::mutated_locals(func);
         let mut state = FnState::new(base_mutated.clone(), base_nodes, false);
         let body = self.rewrite(func.body.clone(), &mut state);
+        if state.budget_exhausted {
+            let limit = state.max_added_nodes;
+            optimization_report::budget(self.module, func, Budget::SimplifyNodes, limit, None);
+        }
         if !state.used_fields.is_empty() && has_field_violation(&body, &state.used_fields) {
             // Discard this function's rewrite and retry once without field path tracking.
             self.new_lambdas.truncate(saved_lambdas);

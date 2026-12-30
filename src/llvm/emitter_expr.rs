@@ -2,6 +2,7 @@ use super::control::Arms;
 use super::drop_plan::{Exit, Owned};
 use super::inplace::{Convention, PreparedCall};
 use super::*;
+use crate::optimization_report::{self, Exclusion};
 
 /// Where a function whose wrapped self calls jump (PS02) keeps what its rounds set aside. No
 /// `return` leaves such a function and a trap runs no drop, so nothing else owns the values here.
@@ -8431,6 +8432,28 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         value
     }
 
+    /// `--report specialization` (GE19): the closure `callback`, which this call of `callee` knows,
+    /// keeps its closure call for `reason`.
+    fn report_excluded_callback(&self, callee: usize, callback: &TypedExpr, reason: Exclusion) {
+        if optimization_report::collecting()
+            && call_specialization::target_with_fields(
+                callback,
+                &self.known_closures,
+                &self.known_field_closures,
+                self.module,
+            )
+            .is_some()
+        {
+            optimization_report::excluded_callback(
+                self.module,
+                self.function,
+                callee,
+                callback.span,
+                reason,
+            );
+        }
+    }
+
     pub(in crate::llvm) fn collect_specialized_callbacks(
         &mut self,
         sat: &call_specialization::SaturatedDirectCall<'_>,
@@ -8457,6 +8480,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if !self.closure_unmutated_by(callback, &later)
                     || self.frees_closure(callback, &later)
                 {
+                    self.report_excluded_callback(sat.function, callback, Exclusion::Mutated);
                     continue;
                 }
                 if let Some(target) = call_specialization::target_with_fields(
@@ -8473,6 +8497,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                             .any(|ty| ty.drop_runs_code(&self.module.types())))
                 {
                     callbacks.push((slot, target));
+                } else {
+                    self.report_excluded_callback(sat.function, callback, Exclusion::Captures);
                 }
             } else {
                 let (inner_place, is_borrow) = match &argument.kind {
@@ -8517,6 +8543,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     if !self.closure_unmutated_by(cb_expr, &later)
                         || self.frees_closure(cb_expr, &later)
                     {
+                        self.report_excluded_callback(sat.function, cb_expr, Exclusion::Mutated);
                         continue;
                     }
                     if let Some(target) = call_specialization::target_with_fields(
@@ -8527,6 +8554,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     ) && self.specializations.can_borrow(target, self.module)
                     {
                         callbacks.push((slot, target));
+                    } else {
+                        self.report_excluded_callback(sat.function, cb_expr, Exclusion::Captures);
                     }
                 }
             }

@@ -45,7 +45,7 @@ Tsuzuri - a statically typed language with ownership, powered by LLVM
 Usage:
     tsuzuri lsp
     tsuzuri mcp [--root DIR] [--kg-dir DIR]
-  tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel|specialization]
+  tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel|specialization|fusion|budgets]
                              [--target native|wasm32|wasm64|TRIPLE]
     tsuzuri doc source.tz|source.tt|source.tc|directory|package.tzlib -o outdir [--target native|wasm32|wasm64|TRIPLE] [--json]
     tsuzuri fmt [--check] source.tz|source.tt|source.tc|directory [--json]
@@ -351,11 +351,14 @@ Build options:
     --warn untrusted-extern
                          Report W1010 at extern functions that are used but not marked '@trusted'
     --warn unwrap          Report W1011 at Maybe.get, Result.get, and Result.err in root code
-    --report parallel|specialization
+    --report parallel|specialization|fusion|budgets
                          check only: print a report on stdout after a successful check.
                          parallel: Array calls that Parallel can replace and whether Parallel
                          callbacks are pure; specialization: callback specializations refused
-                         by the per-function or program budget
+                         by the per-function or program budget, and callbacks excluded for
+                         another reason; fusion: producers whose collection stays, with the
+                         condition that failed; budgets: fixed limits that an optimization
+                         pass reached
     --contracts off|check|test|prove
                          How build, run, test, and check use @requires and @ensures lines: off emits
                          no checks (build default), check traps when one is false (run and test
@@ -509,6 +512,8 @@ enum Action {
 enum Report {
     Parallel,
     Specialization,
+    Fusion,
+    Budgets,
 }
 
 impl Report {
@@ -516,6 +521,8 @@ impl Report {
         match self {
             Self::Parallel => "parallel",
             Self::Specialization => "specialization",
+            Self::Fusion => "fusion",
+            Self::Budgets => "budgets",
         }
     }
 }
@@ -540,7 +547,7 @@ struct Arguments {
     warn_untrusted_extern: bool,
     /// NS05: report W1011 at root-package uses of `Maybe.get`, `Result.get`, and `Result.err`.
     warn_unwrap: bool,
-    /// F15 / PR73 `check --report parallel|specialization`: print the report on stdout after check.
+    /// F15 / PR73 / GE19 `check --report parallel|specialization|fusion|budgets`: print the report on stdout after check.
     report: Option<Report>,
     format_check: bool,
     test_filter: Option<String>,
@@ -842,18 +849,20 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                     let Some(name) = arguments.get(position) else {
                         return Err(command_line_error(
                             DiagnosticKind::OptionMissingValue,
-                            "--report requires a report name; supported: parallel, specialization",
+                            "--report requires a report name; supported: parallel, specialization, fusion, budgets",
                         ));
                     };
                     position += 1;
                     let parsed = match name.to_str() {
                         Some("parallel") => Report::Parallel,
                         Some("specialization") => Report::Specialization,
+                        Some("fusion") => Report::Fusion,
+                        Some("budgets") => Report::Budgets,
                         _ => {
                             return Err(command_line_error(
                                 DiagnosticKind::OptionInvalidValue,
                                 format!(
-                                    "unknown report '{}' for --report; supported: parallel, specialization",
+                                    "unknown report '{}' for --report; supported: parallel, specialization, fusion, budgets",
                                     name.to_string_lossy()
                                 ),
                             ));
@@ -2382,6 +2391,64 @@ fn write_diagnostic(
     json: bool,
 ) {
     write_with_severity(err, error.severity.as_str(), error, input, source, json);
+}
+
+/// The text of a `check --report`. Every report but `parallel` reads what the optimization passes
+/// record while the module is lowered once (PR73, GE19).
+fn report_text(
+    report: Report,
+    module: &tsuzuri::check::CheckedModule,
+    project: &Project,
+    json: bool,
+) -> Result<String, Diagnostic> {
+    use tsuzuri::optimization_report as passes;
+    let lower = || {
+        let (stats, records) = passes::collect(|| tsuzuri::llvm::specialization_report(module));
+        stats.map(|stats| (stats, records))
+    };
+    Ok(match report {
+        Report::Parallel => {
+            let report = tsuzuri::parallel_report::build(module, project);
+            if json {
+                tsuzuri::parallel_report::render_json(&report, project)
+            } else {
+                tsuzuri::parallel_report::render_text(&report, project)
+            }
+        }
+        Report::Specialization => {
+            let (stats, records) = lower()?;
+            let report = tsuzuri::specialization_report::build(
+                module,
+                &stats,
+                tsuzuri::llvm::Limits::default(),
+                &records,
+                project,
+            );
+            if json {
+                tsuzuri::specialization_report::render_json(&report, project)
+            } else {
+                tsuzuri::specialization_report::render_text(&report, project)
+            }
+        }
+        Report::Fusion => {
+            let (_, records) = lower()?;
+            let entries = passes::unfused(module, &records, project);
+            if json {
+                passes::render_fusion_json(&entries, project)
+            } else {
+                passes::render_fusion_text(&entries, project)
+            }
+        }
+        Report::Budgets => {
+            let (_, records) = lower()?;
+            let entries = passes::reached(module, &records, project);
+            if json {
+                passes::render_budgets_json(&entries, project)
+            } else {
+                passes::render_budgets_text(&entries, project)
+            }
+        }
+    })
 }
 
 fn write_diagnostics(
@@ -5436,35 +5503,12 @@ fn cli(
     };
     // F15 / PR73: the report of a check that passed goes to stdout; diagnostics stay on stderr.
     if let Some(report) = arguments.report {
-        let text = match report {
-            Report::Parallel => {
-                let report = tsuzuri::parallel_report::build(&module, &*project);
-                if arguments.json {
-                    tsuzuri::parallel_report::render_json(&report, &*project)
-                } else {
-                    tsuzuri::parallel_report::render_text(&report, &*project)
-                }
-            }
-            Report::Specialization => {
-                let stats = match tsuzuri::llvm::specialization_report(&module) {
-                    Ok(stats) => stats,
-                    Err(error) => {
-                        let errors =
-                            tsuzuri::diagnostic::DiagnosticSet::from_diagnostics(vec![error], 0);
-                        write_diagnostics(err, &errors, &project, arguments.json);
-                        return EXIT_FAILURE;
-                    }
-                };
-                let report = tsuzuri::specialization_report::build(
-                    &module,
-                    &stats,
-                    tsuzuri::llvm::Limits::default(),
-                );
-                if arguments.json {
-                    tsuzuri::specialization_report::render_json(&report, &*project)
-                } else {
-                    tsuzuri::specialization_report::render_text(&report, &*project)
-                }
+        let text = match report_text(report, &module, &project, arguments.json) {
+            Ok(text) => text,
+            Err(error) => {
+                let errors = tsuzuri::diagnostic::DiagnosticSet::from_diagnostics(vec![error], 0);
+                write_diagnostics(err, &errors, &project, arguments.json);
+                return EXIT_FAILURE;
             }
         };
         let _ = out.write_all(text.as_bytes());
@@ -8376,15 +8420,19 @@ mod tests {
         assert_eq!(arguments.report, Some(Report::Parallel));
         let specialization = parse(&["check", "Main.tz", "--report", "specialization"]).unwrap();
         assert_eq!(specialization.report, Some(Report::Specialization));
+        let fusion = parse(&["check", "Main.tz", "--report", "fusion"]).unwrap();
+        assert_eq!(fusion.report, Some(Report::Fusion));
+        let budgets = parse(&["check", "Main.tz", "--report", "budgets"]).unwrap();
+        assert_eq!(budgets.report, Some(Report::Budgets));
         assert_eq!(parse(&["check", "Main.tz"]).unwrap().report, None);
         for (values, message) in [
             (
                 vec!["check", "Main.tz", "--report"],
-                "--report requires a report name; supported: parallel, specialization",
+                "--report requires a report name; supported: parallel, specialization, fusion, budgets",
             ),
             (
                 vec!["check", "Main.tz", "--report", "copies"],
-                "unknown report 'copies' for --report; supported: parallel, specialization",
+                "unknown report 'copies' for --report; supported: parallel, specialization, fusion, budgets",
             ),
             (
                 vec![
@@ -8413,6 +8461,16 @@ mod tests {
                     "specialization",
                 ],
                 "only one --report may be specified",
+            ),
+            (
+                vec![
+                    "check", "Main.tz", "--report", "fusion", "--report", "budgets",
+                ],
+                "only one --report may be specified",
+            ),
+            (
+                vec!["build", "Main.tz", "--report", "fusion"],
+                "--report is only valid with check",
             ),
             (
                 vec!["build", "Main.tz", "--report", "parallel"],

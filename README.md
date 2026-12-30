@@ -957,7 +957,7 @@ target の一覧、CI が確かめている範囲（tier）、制限は [対応�
 ### コマンド書式
 
 ```text
-tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel|specialization] [--target native|wasm32|wasm64|TRIPLE]
+tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel|specialization|fusion|budgets] [--target native|wasm32|wasm64|TRIPLE]
 tsuzuri [build] source.tz|source.tt|source.tc|directory [options]
 tsuzuri run Main.tz|directory [-O0|-O1|-O2|-O3|-Os|-Oz] [--cpu generic|native] [--target native|TRIPLE] [--json]
 tsuzuri repl [-O0|-O1|-O2|-O3] [--cpu generic|native] [--no-cache] [--timeout SECONDS]
@@ -1020,7 +1020,7 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | `--warn stack-escape` | `new` なしで局所束縛した配列・リストリテラルの暗黙のヒープ昇格に `W1015` を報告します。 |
 | `--warn untrusted-extern` | ルートのパッケージで宣言して使っている、`@trusted` のない `extern` の関数に `W1010` を出します。 |
 | `--warn unwrap` | ルートのパッケージの利用者コード（`test`・`bench` の本体を除く）で標準ライブラリの `Maybe.get`・`Result.get`・`Result.err` を参照している箇所に `W1011` を出します。 |
-| `--report parallel\|specialization` | `check` だけ。検査が通ったあと、`parallel` は `Parallel` に置き換えられる `Array` の呼び出しの提案と `Parallel` 呼び出しのコールバックの純粋性（`parallel_safe`）を、`specialization` はコールバック特殊化の予算（関数本体ごと 256 件、プログラム全体 16,384 件）で打ち切られた呼び出しを標準出力に出します（`--json` で JSON Lines。自動では書き換えません）。 |
+| `--report parallel\|specialization\|fusion\|budgets` | `check` だけ。検査が通ったあと、`parallel` は `Parallel` に置き換えられる `Array` の呼び出しの提案と `Parallel` 呼び出しのコールバックの純粋性（`parallel_safe`）を、`specialization` はコールバック特殊化の予算（関数本体ごと 256 件、プログラム全体 16,384 件）で打ち切られた呼び出しと、予算以外の理由でクロージャ呼び出しのまま残るコールバックを、`fusion` はストリーム融合されず中間のコレクションが残ったプロデューサと成立しなかった条件を、`budgets` は最適化パスが固定の上限に達した箇所を標準出力に出します（`--json` で JSON Lines。自動では書き換えません）。 |
 | `--trap-info` | 配布用ビルドにおいて、実行時トラップの正確なソース位置情報を保持します。macOS・Linux の実行ファイルは、`TSUZURI_TRAP_REPORT` があればトラップの呼び出しの連鎖も書きます。 |
 | `--overflow-report` | `build`・`run`（`test` は既定）で、範囲の証明で溢れないと示せない整数の `+ - * ** -x` に検査を足し、折り返した地点を報告します（native は標準エラー、WASM は `tsuzuri_overflow_count`・`tsuzuri_overflow_hit` と `<出力>.overflow.json`）。値は変わりません。診断用で、配布ビルドには使いません。 |
 | `--allow-overflow` | `tsuzuri test` で、整数の演算が折り返したテストを失敗にせず、報告だけを出します。 |

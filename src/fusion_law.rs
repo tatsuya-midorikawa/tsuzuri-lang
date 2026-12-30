@@ -33,6 +33,7 @@ use crate::check::{
     Type, TypeContext, TypedExpr, TypedExprKind, TypedForRange,
 };
 use crate::diagnostic::Span;
+use crate::optimization_report::{self, Budget, FusionCheck, FusionTrace};
 use crate::syntax::{BinaryOp, InlineHint, Provenance};
 
 use super::{call_specialization, ce_inline, escape, simplify};
@@ -170,17 +171,27 @@ pub(super) fn run(module: &CheckedModule, options: simplify::Options) -> Cow<'_,
             next_local: next_id,
             fn_params: func.parameters.iter().map(|p| p.id).collect(),
             fn_mutated: call_specialization::mutated_locals(func),
+            trace: FusionTrace::of(module, func),
         };
         let mut body: Cow<'_, TypedExpr> = Cow::Borrowed(&func.body);
         let mut fn_changed = false;
         let root_aliases = AliasEnv::empty();
-        for _ in 0..MAX_PASSES_PER_FN {
+        for pass in 0..MAX_PASSES_PER_FN {
             let Some(next) = ctx.rewrite_expr(body.as_ref(), &root_aliases, false) else {
                 break;
             };
             body = Cow::Owned(next);
             fn_changed = true;
             ctx.fn_mutated = collect_mutated(body.as_ref());
+            if pass + 1 == MAX_PASSES_PER_FN {
+                optimization_report::budget(
+                    module,
+                    func,
+                    Budget::FusionPasses,
+                    MAX_PASSES_PER_FN,
+                    None,
+                );
+            }
         }
         if fn_changed {
             changed = true;
@@ -210,6 +221,8 @@ struct FusionCtx<'a> {
     next_local: &'a mut usize,
     fn_params: BTreeSet<usize>,
     fn_mutated: BTreeSet<usize>,
+    /// The attempts of this function for `--report fusion` (GE19).
+    trace: FusionTrace,
 }
 
 impl<'a> FusionCtx<'a> {
@@ -376,6 +389,37 @@ impl<'a> FusionCtx<'a> {
                     alias_refs,
                 )
             }
+        }
+    }
+
+    /// `--report fusion` (GE19): E2 keeps the producer `expr`, whose elements have a destructor.
+    fn report_drop_elements(&mut self, expr: &TypedExpr, elem_ty: &Type, aliases: &AliasEnv<'_>) {
+        if self.trace.enabled() && self.match_producer(expr, elem_ty, aliases).is_some() {
+            self.trace.refuse(expr.span, FusionCheck::DropElement);
+        }
+    }
+
+    /// `--report fusion` (GE19): the producer at `producer`, bound to `t_id`, has no consumer in
+    /// the code after it: that code reads it more than once (E1), or in a way that is no consumer.
+    fn report_unconsumed(
+        &self,
+        producer: Span,
+        t_id: usize,
+        after: &[(Local, TypedExpr)],
+        result: &TypedExpr,
+    ) {
+        if self.trace.enabled() {
+            let reads = after
+                .iter()
+                .map(|(_, init)| count_mentions(init, t_id))
+                .sum::<usize>()
+                + count_mentions(result, t_id);
+            let check = if reads > 1 {
+                FusionCheck::SingleUse
+            } else {
+                FusionCheck::Consumer
+            };
+            self.trace.refuse(producer, check);
         }
     }
 
@@ -794,6 +838,7 @@ impl<'a> FusionCtx<'a> {
         }
         let elem_ty = collection_elem_type(&base.ty)?;
         if elem_ty.needs_drop(&self.types()) {
+            self.report_drop_elements(base, &elem_ty, aliases);
             return None;
         }
         let producer = self.match_producer(base, &elem_ty, aliases)?;
@@ -811,7 +856,10 @@ impl<'a> FusionCtx<'a> {
             span,
         };
         let plan = self.find_view_consumer(&t_local, &producer, &[], &read)?;
-        self.try_execute_fusion(&[], &t_local, producer, plan, result_ty, span, aliases)
+        let fused =
+            self.try_execute_fusion(&[], &t_local, producer, plan, result_ty, span, aliases);
+        self.trace.finish(base.span, fused.is_some());
+        fused
     }
 
     /// Form 1: in a `Block`, fuse all eligible `let t = P` + consumer `C` pairs in one pass
@@ -886,6 +934,7 @@ impl<'a> FusionCtx<'a> {
                 continue;
             };
             if elem_ty.needs_drop(&self.types()) {
+                self.report_drop_elements(p_init, &elem_ty, outer_aliases);
                 continue;
             }
 
@@ -989,11 +1038,12 @@ impl<'a> FusionCtx<'a> {
                     self.find_view_consumer(t_local, &producer, after_bindings, &after_res)
                 })
             else {
+                self.report_unconsumed(p_init.span, t_local.id, after_bindings, &after_res);
                 continue;
             };
 
             // Apply E1-E7 and build the fused block.
-            if let Some(fused) = self.try_execute_fusion(
+            let fused = self.try_execute_fusion(
                 outer_prefix,
                 t_local,
                 producer,
@@ -1001,8 +1051,10 @@ impl<'a> FusionCtx<'a> {
                 block_ty,
                 block_span,
                 &local_aliases,
-            ) {
-                return Some(fused);
+            );
+            self.trace.finish(p_init.span, fused.is_some());
+            if fused.is_some() {
+                return fused;
             }
         }
         None
@@ -1035,6 +1087,7 @@ impl<'a> FusionCtx<'a> {
                 continue;
             };
             if elem_ty.needs_drop(&self.types()) {
+                self.report_drop_elements(arg_expr, &elem_ty, aliases);
                 continue;
             }
             let Some(producer) = self.match_producer(arg_expr, &elem_ty, aliases) else {
@@ -1194,9 +1247,10 @@ impl<'a> FusionCtx<'a> {
                     .find_single_consumer(prod_local_id, &producer, &after, &c_res, &local_aliases)
                     .or_else(|| self.find_view_consumer(prod_local, &producer, &after, &c_res))
                 else {
+                    self.report_unconsumed(arg_expr.span, prod_local_id, &after, &c_res);
                     continue;
                 };
-                if let Some(fused) = self.try_execute_fusion(
+                let fused = self.try_execute_fusion(
                     prefix,
                     prod_local,
                     producer,
@@ -1204,8 +1258,10 @@ impl<'a> FusionCtx<'a> {
                     result_ty,
                     call_span,
                     &local_aliases,
-                ) {
-                    return Some(fused);
+                );
+                self.trace.finish(arg_expr.span, fused.is_some());
+                if fused.is_some() {
+                    return fused;
                 }
             } else {
                 let prefix = &setup_bindings[..t_setup_idx];
@@ -1222,9 +1278,10 @@ impl<'a> FusionCtx<'a> {
                     )
                     .or_else(|| self.find_view_consumer(prod_local, &producer, &after, &c_result))
                 else {
+                    self.report_unconsumed(arg_expr.span, prod_local_id, &after, &c_result);
                     continue;
                 };
-                if let Some(fused) = self.try_execute_fusion(
+                let fused = self.try_execute_fusion(
                     prefix,
                     prod_local,
                     producer,
@@ -1232,8 +1289,10 @@ impl<'a> FusionCtx<'a> {
                     result_ty,
                     call_span,
                     &local_aliases,
-                ) {
-                    return Some(fused);
+                );
+                self.trace.finish(arg_expr.span, fused.is_some());
+                if fused.is_some() {
+                    return fused;
                 }
             }
         }
@@ -2551,14 +2610,17 @@ impl<'a> FusionCtx<'a> {
         aliases: &AliasEnv<'_>,
     ) -> Option<TypedExpr> {
         let t_id = t_local.id;
+        self.trace.begin(plan.consumer.body_expr().span);
 
-        // E7: WASM limited heap refuses to eliminate growing builders.
+        // E7: WASM limited heap refuses to eliminate growing builders. `--report fusion` collects
+        // on the native configuration, where this heap is not limited, so E7 has no `FusionCheck`.
         if self.options.wasm_limited_heap
             && matches!(&producer, Producer::Builder { cap: None, .. })
         {
             return None;
         }
 
+        self.trace.checking(FusionCheck::EarlyExit);
         // E5 duplication limit for multi-push builders.
         let k_body_nodes = plan.consumer.body_nodes();
         if let Producer::Builder { push_count, .. } = &producer
@@ -2608,6 +2670,7 @@ impl<'a> FusionCtx<'a> {
                 }
             }
         }
+        self.trace.checking(FusionCheck::DropTiming);
         // E4 (drop timing): locals lifted out of a producer call/block must not delay observable
         // drops (or memory-only drops before an allocation under wasm_limited_heap) past
         // `plan.tail_bindings`, `plan.result`, or `C3`'s output array allocation.
@@ -2628,6 +2691,7 @@ impl<'a> FusionCtx<'a> {
         let has_early_exit = plan.consumer.has_outer_break_or_return();
         let has_continue = plan.consumer.has_outer_continue();
 
+        self.trace.checking(FusionCheck::EarlyExit);
         // E5 (GA73): intervening statements must not exit early before P finishes running.
         let has_outer_exit = |e: &TypedExpr| {
             expr_has_outer_break_or_return(e, false) || expr_has_outer_continue(e, false)
@@ -2678,6 +2742,7 @@ impl<'a> FusionCtx<'a> {
             return None;
         }
 
+        self.trace.checking(FusionCheck::Aliasing);
         // E6 (structural): K and between_bindings must not write through `ref mut`, and must not
         // assign any local read by P.
         let p_reads = producer.read_locals();
@@ -2787,6 +2852,7 @@ impl<'a> FusionCtx<'a> {
             return None;
         }
 
+        self.trace.checking(FusionCheck::Effects);
         // E3 & E4 & E5 (effects). Check producer silence first (GB89): pre-push `WasmHeapFits`
         // checks run once before any push or consumer statement and are stripped for the silence
         // test, while checks in/after the first push remain active.
@@ -2963,6 +3029,10 @@ impl<'a> FusionCtx<'a> {
                 FUSION_FORBIDDEN_RESIDUAL,
                 &alias_refs,
             );
+        // The rules below refuse a P with another effect (E3), or a second evaluation (E5).
+        if p_is_silent || p_trap_only {
+            self.trace.checking(FusionCheck::EarlyExit);
+        }
         if let (
             Consumer::View {
                 sites,
@@ -3008,6 +3078,7 @@ impl<'a> FusionCtx<'a> {
             }
         }
 
+        self.trace.checking(FusionCheck::Effects);
         // E3: wrap `between_bindings` + `K` (and `cap_bindings`) into a single `Block` so
         // `FusionEffects` sees `local_decls` for consumer-owned accumulators (e.g.
         // `let mut total = 0; total = total + v`). Replace `t[i]` in C2/C3 with a dummy local
@@ -3082,6 +3153,7 @@ impl<'a> FusionCtx<'a> {
             Producer::Comprehension { .. } | Producer::Builder { .. } => false,
         };
 
+        self.trace.checking(FusionCheck::DropTiming);
         // GC35 D2: when P may trap and the program has user `Drop` implementations, ensure
         // intervening statements cannot run a `Drop` before P's trap by rescuing movable drops
         // to just after the fused loop (or aborting fusion when unmovable).

@@ -7,6 +7,7 @@ use crate::check::{
 };
 use crate::diagnostic::Span;
 use crate::llvm::call_specialization::{field_root, may_change};
+use crate::optimization_report::{self, Budget};
 use crate::syntax::BinaryOp;
 
 /// A position of the typed body, the key of the analyses that the emitter asks while it writes.
@@ -47,7 +48,10 @@ impl LastUses {
         module: &CheckedModule,
         consuming_calls: bool,
     ) -> Self {
-        Self::with_budget(function, module, consuming_calls, BUDGET).unwrap_or_default()
+        Self::with_budget(function, module, consuming_calls, BUDGET).unwrap_or_else(|| {
+            optimization_report::budget(module, function, Budget::LastUse, BUDGET, None);
+            Self::default()
+        })
     }
 
     /// `None` where the analysis gives up: it needs more than `budget` visits, or the body is nested too deeply.
