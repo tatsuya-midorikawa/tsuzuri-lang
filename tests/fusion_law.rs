@@ -1135,25 +1135,29 @@ fn run_native_modes(source: &str) {
         panic!("line {line} {}: {}", e.code, e.message);
     });
     for optimization in [0, 3] {
-        let report = run_tests(
-            &module,
-            &TestOptions {
-                target: Target::Native,
-                optimization,
-                ..Default::default()
-            },
-        )
-        .unwrap_or_else(|e| panic!("Native -O{optimization}: {}", e.message));
-        assert!(!report.results.is_empty(), "expected at least one test");
-        for result in &report.results {
-            assert!(
-                result.failure.is_none(),
-                "Native -O{optimization} {}: {:?}\n{}",
-                result.case.name,
-                result.failure,
-                result.output
-            );
-        }
+        run_native_at(&module, optimization);
+    }
+}
+
+fn run_native_at(module: &tsuzuri::check::CheckedModule, optimization: u8) {
+    let report = run_tests(
+        module,
+        &TestOptions {
+            target: Target::Native,
+            optimization,
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("Native -O{optimization}: {}", e.message));
+    assert!(!report.results.is_empty(), "expected at least one test");
+    for result in &report.results {
+        assert!(
+            result.failure.is_none(),
+            "Native -O{optimization} {}: {:?}\n{}",
+            result.case.name,
+            result.failure,
+            result.output
+        );
     }
 }
 
@@ -4068,6 +4072,665 @@ test "GD14 widen_ref" =
         "wasm32 widen_ref must emit @tz.alloc.try:\n{}",
         fn_body(&wasm_ir, "widen_ref_with")
     );
+}
+
+/// Whether the body of `name` calls a builtin whose name starts with `prefix`.
+fn calls_builtin(ir: &str, name: &str, prefix: &str) -> bool {
+    fn_body(ir, name).contains(&format!("@tz.builtin.{prefix}"))
+}
+
+#[test]
+fn ps01_array_and_string_accumulators_append_into_spare_capacity() {
+    // The expected values are written out by hand; `wide` is 30 Latin-1 units, one unit that needs
+    // UTF-16, and 9 Latin-1 units after the five units of the seed.
+    let wide = format!("ascii{}あ{}", "é".repeat(30), "é".repeat(9));
+    let source = r#"
+def fold_append :: ref [i64] -> [i64] = \xs ->
+    let seed: [i64] = []
+    Array.fold (\acc v -> if (v & 1) == 0 then Array.append (ref acc) (ref [v * 3 + 1]) else acc) seed xs
+
+def loop_append :: own i64 -> [i64] = \n ->
+    let mut out = [7]
+    for i in 0 ..< n do
+        out = Array.append (ref out) (ref [i])
+        if i % 2 == 1 then out = Array.append (ref out) (ref [i * 10, i * 100])
+    out
+
+def nested_append :: own i64 -> [[i64]] = \n ->
+    let mut rows: [[i64]] = []
+    for i in 0 ..< n do rows = Array.append (ref rows) (ref [[i, i * i]])
+    rows
+
+def fold_interp :: ref [i64] -> string = \xs ->
+    Array.fold (\acc v -> $"{acc}{v};") "" xs
+
+def loop_concat :: own i64 -> string = \n ->
+    let mut out = ""
+    for i in 0 ..< n do out = out + str i + ","
+    out
+
+def widen :: own i64 -> string = \n ->
+    let mut out = "ascii"
+    for i in 0 ..< n do
+        if i == 30 then out = out + "あ" else out = out + "é"
+    out
+
+def stops_early :: own i64 -> string = \n ->
+    let mut out = ""
+    for i in 0 ..< n do
+        if i == 4 then break
+        out = out + str i
+    out
+
+def returns_early :: own i64 -> string = \n ->
+    let mut out = "kept"
+    for i in 0 ..< n do
+        if i == 2 then return "left"
+        out = out + str i
+    out
+
+def reset :: own i64 -> string = \n ->
+    let mut out = ""
+    for i in 0 ..< n do
+        if i == 3 then out = "again:" else out = out + str i
+    out
+
+def self_interp :: own i64 -> string = \n ->
+    let mut acc = ""
+    for _ in 0 ..< n do acc = $"{acc},{acc.length}"
+    acc
+
+def self_append :: own i64 -> [i64] = \n ->
+    let mut acc = [1]
+    for _ in 0 ..< n do acc = Array.append (ref acc) (ref acc)
+    acc
+
+def moved_out :: own i64 -> [string] = \n ->
+    let mut lines: Vec<string> = Vec.empty()
+    let mut line = ""
+    for i in 0 ..< n do
+        line = line + str i
+        if i % 2 == 1 then
+            Vec.push_mut line (ref mut lines)
+            line = ""
+    Vec.to_array lines
+
+test "PS01 accumulators keep their values" =
+    let xs = [4, 7, 10, 3, 8]
+    Test.equal (ref [13, 31, 25]) (ref (fold_append (ref xs)))
+    Test.equal (ref [7, 0, 1, 10, 100, 2, 3, 30, 300]) (ref (loop_append 4))
+    Test.equal (ref [7]) (ref (loop_append 0))
+    Test.equal (ref [[0, 0], [1, 1], [2, 4]]) (ref (nested_append 3))
+    Test.equal (ref "4;7;10;3;8;") (ref (fold_interp (ref xs)))
+    Test.equal (ref "0,1,2,3,") (ref (loop_concat 4))
+    Test.equal (ref "") (ref (loop_concat 0))
+    let wide = widen 40
+    Test.equal (ref "WIDE") (ref wide)
+    Test.equal (ref 45i64) (ref wide.length)
+    Test.equal (ref "0123") (ref (stops_early 10))
+    Test.equal (ref "left") (ref (returns_early 10))
+    Test.equal (ref "kept01") (ref (returns_early 2))
+    Test.equal (ref "again:456") (ref (reset 7))
+    Test.equal (ref ",0,2,4") (ref (self_interp 3))
+    Test.equal (ref [1, 1, 1, 1, 1, 1, 1, 1]) (ref (self_append 3))
+    Test.equal (ref ["01", "23"]) (ref (moved_out 5))
+"#
+    .replace("WIDE", &wide);
+    let ir = emit_test_ir(&source, false, llvm::Allocator::Counting, false);
+    for (name, append) in [
+        ("fold_append", "$accum.__array_push.i64"),
+        ("loop_append", "$accum.__array_push.i64"),
+        ("loop_append", "$accum.__array_extend.i64"),
+        ("nested_append", "$accum.__array_push.array"),
+    ] {
+        assert!(
+            calls_builtin(&ir, name, append) && calls_builtin(&ir, name, "$accum.__array_fit"),
+            "{name} must append through {append} and give the capacity back:\n{}",
+            fn_body(&ir, name)
+        );
+        assert!(
+            !fn_body(&ir, name).contains("Array.append"),
+            "{name} must not build a new array per append:\n{}",
+            fn_body(&ir, name)
+        );
+    }
+    for name in [
+        "fold_interp",
+        "loop_concat",
+        "widen",
+        "stops_early",
+        "returns_early",
+        "reset",
+    ] {
+        assert!(
+            calls_builtin(&ir, name, "$accum.__string_append")
+                && calls_builtin(&ir, name, "$accum.__string_fit"),
+            "{name} must append into the capacity of the string:\n{}",
+            fn_body(&ir, name)
+        );
+    }
+    // An operand that reads the accumulator and an accumulator that moves out keep the exact-size
+    // update.
+    for name in ["self_interp", "self_append", "moved_out"] {
+        assert!(
+            !calls_builtin(&ir, name, "$accum."),
+            "{name} must keep the exact-size update:\n{}",
+            fn_body(&ir, name)
+        );
+    }
+    // A WebAssembly heap with a limit and a build with debug information keep the exact-size
+    // updates; a host allocator on WebAssembly has no limit that the module knows.
+    for (label, kept) in [
+        (
+            "wasm32",
+            emit_test_ir(&source, true, llvm::Allocator::System, false),
+        ),
+        (
+            "wasm32 counting",
+            emit_test_ir(&source, true, llvm::Allocator::Counting, false),
+        ),
+        (
+            "debug information",
+            emit_test_ir(&source, false, llvm::Allocator::System, true),
+        ),
+    ] {
+        assert!(
+            !kept.contains("$accum."),
+            "{label} must not promote an accumulator"
+        );
+    }
+    let hosted = emit_test_ir(&source, true, llvm::Allocator::Host, false);
+    assert!(
+        calls_builtin(&hosted, "loop_concat", "$accum.__string_append")
+            && calls_builtin(&hosted, "fold_append", "$accum.__array_push.i64"),
+        "wasm32 with a host allocator must promote"
+    );
+    run_all_modes(&source);
+}
+
+#[test]
+fn ps01_borrows_jumps_and_renamed_accumulators_keep_the_exact_size_update() {
+    // An append in place runs before the operands after it are evaluated and may move the buffer;
+    // the update that it replaces read every operand first. These loops read the accumulator
+    // through a borrow that a local holds, leave the iteration between two operands, or give the
+    // accumulator another value beside the local that holds the old one. The expected values are
+    // written out by hand. Each of the 300 rounds of an `element_*` loop appends `i`, `i` and the
+    // first element read through a borrow taken before the update: a borrow that the appends
+    // left behind shows as a third element that differs from the first one.
+    let source = r#"
+def strays :: ref [i64] -> i64 = \xs ->
+    let mut wrong = 0
+    for k in 1 ..< (xs.length + 2) / 3 do
+        if xs[3 * k] != 5 then wrong = wrong + 1
+    wrong * 1000000 + xs.length
+
+def alias_append :: own i64 -> [i64] = \n ->
+    let mut acc = [1, 2, 3]
+    for _ in 0 ..< n do
+        let r = ref acc
+        acc = Array.append (ref acc) r
+    acc
+
+def alias_rows :: own i64 -> [[i64]] = \n ->
+    let mut acc: [[i64]] = [[1, 2], [3]]
+    for _ in 0 ..< n do
+        let r = ref acc
+        acc = Array.append (ref acc) r
+    acc
+
+def alias_slice :: own i64 -> [i64] = \n ->
+    let mut acc = [1, 2, 3]
+    for i in 0 ..< n do
+        let r = ref acc
+        acc = Array.append (ref acc) (ref r[i ..])
+    acc
+
+def alias_fold :: ref [i64] -> [i64] = \xs ->
+    Array.fold (\acc _ ->
+        let r = ref acc
+        Array.append (ref acc) r) [1, 2] xs
+
+def alias_match :: own i64 -> [i64] = \n ->
+    let mut acc = [1, 2]
+    for _ in 0 ..< n do
+        match ref acc with
+        | whole -> acc = Array.append (ref acc) whole
+    acc
+
+def alias_tuple :: own i64 -> [i64] = \n ->
+    let mut acc = [1, 2]
+    for i in 0 ..< n do
+        let pair = (ref acc, i)
+        match pair with
+        | (view, _) -> acc = Array.append (ref acc) view
+    acc
+
+def alias_assigned :: own i64 -> [i64] = \n ->
+    let seed = [0]
+    let mut acc = [1, 2]
+    for _ in 0 ..< n do
+        let mut r = ref seed
+        r = ref acc
+        acc = Array.append (ref acc) r
+    acc
+
+def alias_text :: own i64 -> string = \n ->
+    let mut out = "ab"
+    for i in 0 ..< n do
+        let r = ref out
+        out = $"{out}{i}" + r
+    out
+
+def element_alias :: own i64 -> i64 = \n ->
+    let mut acc: [(i64 * i64)] = [(1, 2)]
+    for i in 0 ..< n do
+        let first = ref acc[0]
+        acc = Array.append (Array.append (Array.append (ref acc) (ref [(i, i)])) (ref [(i, i)])) (ref [deref first])
+    let mut wrong = 0
+    for k in 1 ..< n + 1 do
+        match acc[3 * k] with
+        | (a, b) -> if a != 1 || b != 2 then wrong = wrong + 1
+    wrong * 1000000 + acc.length
+
+def first_of :: ref [i64] -> ref i64 = \xs -> ref xs[0]
+
+def element_returned :: own i64 -> i64 = \n ->
+    let mut acc = [5]
+    for i in 0 ..< n do
+        let first = first_of (ref acc)
+        acc = Array.append (Array.append (Array.append (ref acc) (ref [i])) (ref [i])) (ref [deref first])
+    strays (ref acc)
+
+def element_found :: own i64 -> i64 = \n ->
+    let mut acc = [5]
+    for i in 0 ..< n do
+        match Array.try_findr (\v -> deref v > 0) (ref acc) with
+        | Maybe.Some first -> acc = Array.append (Array.append (Array.append (ref acc) (ref [i])) (ref [i])) (ref [deref first])
+        | Maybe.None -> ()
+    strays (ref acc)
+
+def element_stored :: own i64 -> i64 = \n ->
+    let mut acc = [5]
+    for i in 0 ..< n do
+        let mut held: Vec<ref i64> = Vec.empty()
+        Vec.push_mut (ref acc[0]) (ref mut held)
+        acc = Array.append (Array.append (Array.append (ref acc) (ref [i])) (ref [i])) (ref [deref held[0]])
+    strays (ref acc)
+
+def element_sliced :: own i64 -> i64 = \n ->
+    let seed = 0
+    let mut acc = [5]
+    for i in 0 ..< n do
+        let mut held: [ref i64] = [ref seed]
+        Array.write 0 (ref acc[0]) (ref mut held[0 ..< 1])
+        acc = Array.append (Array.append (Array.append (ref acc) (ref [i])) (ref [i])) (ref [deref held[0]])
+    strays (ref acc)
+
+def element_captured :: own i64 -> i64 = \n ->
+    let mut acc = [5]
+    for i in 0 ..< n do
+        let first = ref acc[0]
+        let pick = \k -> deref first + k
+        acc = Array.append (Array.append (Array.append (ref acc) (ref [i])) (ref [i])) (ref [pick 0])
+    strays (ref acc)
+
+def continue_items :: own i64 -> [i64] = \n ->
+    let mut acc = [7]
+    for i in 0 ..< n do
+        acc = Array.append (Array.append (ref acc) (ref [i])) (ref { if i % 2 == 1 then continue; [0 - i] })
+    acc
+
+def break_text :: own i64 -> string = \n ->
+    let mut out = "seed"
+    for i in 0 ..< n do
+        out = $"{out}<{i}>" + { if i == 3 then break; "b" }
+    out
+
+def continue_text :: own i64 -> string = \n ->
+    let mut out = ""
+    for i in 0 ..< n do
+        out = $"{out}{i}" + { if i % 2 == 1 then continue; "," }
+    out
+
+def swap_text :: own i64 -> string = \n ->
+    let mut out = "seed"
+    for i in 0 ..< n do
+        out =
+            let old = out
+            out = "tmp"
+            old + str i
+    out
+
+def swap_items :: own i64 -> [i64] = \n ->
+    let mut acc = [7]
+    for i in 0 ..< n do
+        acc =
+            let old = acc
+            acc = [0 - 1]
+            Array.append (ref old) (ref [i])
+    acc
+
+def other_view :: own i64 -> [i64] = \n ->
+    let other = [8, 9]
+    let mut acc = [1]
+    for _ in 0 ..< n do
+        let r = ref other
+        acc = Array.append (ref acc) r
+    acc
+
+def read_view :: own i64 -> [i64] = \n ->
+    let mut acc = [5]
+    for i in 0 ..< n do
+        let last = ref acc[acc.length - 1]
+        if deref last != i % 3 then acc = Array.append (ref acc) (ref [i % 3])
+    acc
+
+def distinct :: ref [i64] -> [i64] = \xs ->
+    let mut acc: [i64] = []
+    for x in xs do
+        if Array.contains x (ref acc) then () else acc = Array.append (ref acc) (ref [x])
+    acc
+
+def returns_between :: own i64 -> own i64 -> string = \n stop ->
+    let mut out = "seed"
+    for i in 0 ..< n do
+        out = out + "a" + (if i == stop then return "early:" + str i else "b")
+    out
+
+test "PS01 borrows, jumps and renamed accumulators keep their values" =
+    Test.equal (ref [1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3]) (ref (alias_append 2))
+    Test.equal (ref [[1, 2], [3], [1, 2], [3]]) (ref (alias_rows 1))
+    Test.equal (ref [1, 2, 3, 1, 2, 3, 2, 3, 1, 2, 3]) (ref (alias_slice 2))
+    Test.equal (ref [1, 2, 1, 2, 1, 2, 1, 2]) (ref (alias_fold (ref [0, 0])))
+    Test.equal (ref [1, 2, 1, 2, 1, 2, 1, 2]) (ref (alias_match 2))
+    Test.equal (ref [1, 2, 1, 2, 1, 2, 1, 2]) (ref (alias_tuple 2))
+    Test.equal (ref [1, 2, 1, 2, 1, 2, 1, 2]) (ref (alias_assigned 2))
+    Test.equal (ref "ab0ab1ab0ab2ab0ab1ab0ab") (ref (alias_text 3))
+    Test.equal (ref 901i64) (ref (element_alias 300))
+    Test.equal (ref 901i64) (ref (element_returned 300))
+    Test.equal (ref 901i64) (ref (element_found 300))
+    Test.equal (ref 901i64) (ref (element_stored 300))
+    Test.equal (ref 901i64) (ref (element_sliced 300))
+    Test.equal (ref 901i64) (ref (element_captured 300))
+    Test.equal (ref [7, 0, 0, 2, 0 - 2, 4, 0 - 4]) (ref (continue_items 6))
+    Test.equal (ref "seed<0>b<1>b<2>b") (ref (break_text 10))
+    Test.equal (ref "0,2,4,") (ref (continue_text 6))
+    Test.equal (ref "seed0123") (ref (swap_text 4))
+    Test.equal (ref [7, 0, 1, 2, 3]) (ref (swap_items 4))
+    Test.equal (ref [1, 8, 9, 8, 9]) (ref (other_view 2))
+    Test.equal (ref [5, 0, 1, 2, 0, 1]) (ref (read_view 5))
+    Test.equal (ref [3, 1, 2]) (ref (distinct (ref [3, 1, 3, 2, 1])))
+    Test.equal (ref "seedababab") (ref (returns_between 3 9))
+    Test.equal (ref "early:1") (ref (returns_between 3 1))
+"#;
+    // The two builds that promote: native, and wasm32 with a host allocator.
+    for (target, ir) in [
+        (
+            "native",
+            emit_test_ir(source, false, llvm::Allocator::Counting, false),
+        ),
+        (
+            "wasm32",
+            emit_test_ir(source, true, llvm::Allocator::Host, false),
+        ),
+    ] {
+        for name in [
+            "alias_append",
+            "alias_rows",
+            "alias_slice",
+            "alias_fold",
+            "alias_match",
+            "alias_tuple",
+            "alias_assigned",
+            "alias_text",
+            "element_alias",
+            "element_returned",
+            "element_found",
+            "element_stored",
+            "element_sliced",
+            "element_captured",
+            "continue_items",
+            "break_text",
+            "continue_text",
+            "swap_text",
+            "swap_items",
+        ] {
+            assert!(
+                !calls_builtin(&ir, name, "$accum."),
+                "{target}: {name} must keep the exact-size update:\n{}",
+                fn_body(&ir, name)
+            );
+        }
+        // A borrow of another value, a borrow that no operand reads and a `return` between two
+        // operands leave the promotion as it is.
+        for (name, append) in [
+            ("other_view", "$accum.__array_extend.i64"),
+            ("read_view", "$accum.__array_push.i64"),
+            ("distinct", "$accum.__array_push.i64"),
+            ("returns_between", "$accum.__string_append"),
+        ] {
+            assert!(
+                calls_builtin(&ir, name, append),
+                "{target}: {name} must append through {append}:\n{}",
+                fn_body(&ir, name)
+            );
+        }
+    }
+    run_all_modes(source);
+}
+
+#[test]
+fn ps01_string_accumulator_grows_past_a_mebibyte_line_by_line() {
+    // GA28: Mach-O moves a block of 1 MiB or more whenever it is resized, so the appends past that
+    // size and the last resize to the exact size copy the buffer by its capacity. The length and
+    // the digest come from the same lines built here. Only -O3 runs: without the promotion the
+    // loop copies the text once per line on macOS.
+    let tail = ": 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR\n";
+    let mut expected = String::new();
+    let mut index = 0;
+    while expected.len() < 4 * 1024 * 1024 {
+        expected.push_str(&format!("line {index}{tail}"));
+        index += 1;
+    }
+    let digest = expected.bytes().fold(7i64, |hash, unit| {
+        (hash * 131 + i64::from(unit)) % 1_000_000_007
+    });
+    let source = r#"
+def lines :: own i64 -> string = \total ->
+    let mut out = ""
+    let mut index = 0
+    while out.length < total do
+        out = out + "line " + str index + ": 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR\n"
+        index = index + 1
+    out
+
+def digest :: ref string -> i64 = \text ->
+    let mut hash = 7
+    for unit in text do hash = (hash * 131 + (unit as i64)) % 1000000007
+    hash
+
+test "PS01 four mebibytes line by line" =
+    let text = lines 4194304
+    Test.equal (ref LENGTHi64) (ref text.length)
+    Test.equal (ref DIGESTi64) (ref (digest (ref text)))
+"#
+    .replace("LENGTH", &expected.len().to_string())
+    .replace("DIGEST", &digest.to_string());
+    let ir = emit_test_ir(&source, false, llvm::Allocator::System, false);
+    assert!(
+        calls_builtin(&ir, "lines", "$accum.__string_append"),
+        "lines must append into the capacity of the string:\n{}",
+        fn_body(&ir, "lines")
+    );
+    let module =
+        tsuzuri::analyze_current(&source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    run_native_at(&module, 3);
+}
+
+#[test]
+fn ps01_cons_then_rev_builds_the_list_through_a_vec() {
+    let source = r#"
+def fold_cons_rev :: ref [i64] -> [i64] = \xs ->
+    let seed: [|i64|] = [||]
+    let kept = Array.fold (\acc v -> if (v & 1) == 0 then List.cons (v * 3 + 1) acc else acc) seed xs
+    List.to_array (List.rev kept)
+
+def pipe_cons_rev :: ref [i64] -> [i64] = \xs ->
+    let seed: [|i64|] = [||]
+    xs |> Array.fold (\acc v -> List.cons v acc) seed |> List.rev |> List.to_array
+
+def loop_cons_rev :: ref [i64] -> [i64] = \xs ->
+    let mut acc: [|i64|] = [||]
+    for v in xs do
+        if v > 3 then acc = List.cons (v + 1) acc
+    List.to_array (List.rev acc)
+
+def rows_cons_rev :: own i64 -> [[i64]] = \n ->
+    let mut acc: [|[i64]|] = [||]
+    for i in 0 ..< n do acc = List.cons [i, i * i] acc
+    List.to_array (List.rev acc)
+
+def stops_early :: ref [i64] -> [i64] = \xs ->
+    let mut acc: [|i64|] = [||]
+    for v in xs do
+        if v == 10 then break
+        acc = List.cons v acc
+    List.to_array (List.rev acc)
+
+def returns_early :: ref [i64] -> [i64] = \xs ->
+    let mut acc: [|i64|] = [||]
+    for v in xs do
+        if v == 3 then return [0 - 1]
+        acc = List.cons v acc
+    List.to_array (List.rev acc)
+
+def thunks_cons_rev :: own i64 -> i64 = \n ->
+    let mut acc: [|unit -> i64|] = [||]
+    for i in 0 ..< n do acc = List.cons (\() -> i + 1) acc
+    let ordered = List.rev acc
+    let mut digits = 0
+    for thunk in ordered do digits = digits * 10 + thunk ()
+    digits
+
+def cons_kept :: ref [i64] -> [i64] = \xs ->
+    let mut acc: [|i64|] = [||]
+    for v in xs do acc = List.cons v acc
+    List.to_array acc
+
+def cons_read :: ref [i64] -> [i64] = \xs ->
+    let mut acc: [|i64|] = [||]
+    for v in xs do acc = List.cons (v + List.len acc) acc
+    List.to_array (List.rev acc)
+
+def cons_seeded :: ref [i64] -> [i64] = \xs ->
+    let mut acc: [|i64|] = [|100, 200|]
+    for v in xs do acc = List.cons v acc
+    List.to_array (List.rev acc)
+
+def reversed_twice :: ref [i64] -> i64 = \xs ->
+    let mut acc: [|i64|] = [||]
+    for v in xs do acc = List.cons v acc
+    let first = List.to_array (List.rev acc)
+    let second = List.to_array (List.rev acc)
+    first[0] * 100 + second[4]
+
+test "PS01 reversed lists keep their order" =
+    let xs = [4, 7, 10, 3, 8]
+    let none: [i64] = []
+    Test.equal (ref [13, 31, 25]) (ref (fold_cons_rev (ref xs)))
+    Test.equal (ref none) (ref (fold_cons_rev (ref none)))
+    Test.equal (ref [4, 7, 10, 3, 8]) (ref (pipe_cons_rev (ref xs)))
+    Test.equal (ref [5, 8, 11, 9]) (ref (loop_cons_rev (ref xs)))
+    Test.equal (ref none) (ref (loop_cons_rev (ref none)))
+    Test.equal (ref [[0, 0], [1, 1], [2, 4]]) (ref (rows_cons_rev 3))
+    Test.equal (ref [4, 7]) (ref (stops_early (ref xs)))
+    Test.equal (ref [0 - 1]) (ref (returns_early (ref xs)))
+    Test.equal (ref 123i64) (ref (thunks_cons_rev 3))
+    Test.equal (ref [8, 3, 10, 7, 4]) (ref (cons_kept (ref xs)))
+    Test.equal (ref [4, 8, 12, 6, 12]) (ref (cons_read (ref xs)))
+    Test.equal (ref [200, 100, 4, 7, 10, 3, 8]) (ref (cons_seeded (ref xs)))
+    Test.equal (ref 408i64) (ref (reversed_twice (ref xs)))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    for name in [
+        "fold_cons_rev",
+        "pipe_cons_rev",
+        "loop_cons_rev",
+        "rows_cons_rev",
+        "stops_early",
+        "returns_early",
+        "thunks_cons_rev",
+    ] {
+        let body = fn_body(&ir, name);
+        assert!(
+            calls_builtin(&ir, name, "Vec.push_mut")
+                && calls_builtin(&ir, name, "Array.to_list")
+                && !body.contains("List.cons")
+                && !body.contains("List.rev"),
+            "{name} must push on a Vec and build the list once:\n{body}"
+        );
+    }
+    // A list that is read as it is, an element that reads the list, a list that does not start
+    // empty and a list that is reversed twice stay lists.
+    for name in ["cons_kept", "cons_read", "cons_seeded", "reversed_twice"] {
+        let body = fn_body(&ir, name);
+        assert!(
+            body.contains("List.cons") && !calls_builtin(&ir, name, "Vec.push_mut"),
+            "{name} must keep List.cons:\n{body}"
+        );
+    }
+    let limited = emit_test_ir(source, true, llvm::Allocator::System, false);
+    assert!(
+        !calls_builtin(&limited, "loop_cons_rev", "Vec.push_mut"),
+        "wasm32 with a heap limit must keep List.cons:\n{}",
+        fn_body(&limited, "loop_cons_rev")
+    );
+    run_all_modes(source);
+}
+
+#[test]
+fn ps01_a_list_of_function_values_stays_where_the_program_sees_its_drops() {
+    // The list drops its elements from the last prepended one, a `Vec` from the first pushed one:
+    // the log of the `Drop` instance would read 123 after the promotion.
+    let source = r#"
+record Token {
+    id: i64,
+    log: Arc<Atomic<i64>>,
+}
+
+instance Drop<Token> {
+    fn drop token =
+        let log = Arc.get (ref token.log)
+        Atomic.store log (Atomic.load log * 10 + token.id)
+}
+
+def build :: ref Arc<Atomic<i64>> -> own i64 -> own i64 -> i64 = \log n stop ->
+    let mut acc: [|unit -> i64|] = [||]
+    for i in 0 ..< n do
+        let token = Arc.new (Token { id: i + 1, log: Arc.share log })
+        acc = List.cons (\() -> (Arc.get token).id) acc
+        if i == stop then return 0 - 1
+    let ordered = List.rev acc
+    let mut digits = 0
+    for thunk in ordered do digits = digits * 10 + thunk ()
+    digits
+
+def logged :: own i64 -> own i64 -> [i64] = \n stop ->
+    let log = Arc.new (Atomic.create 0i64)
+    let digits = build (ref log) n stop
+    [digits, Atomic.load (Arc.get (ref log))]
+
+test "PS01 a list keeps the order in which its function values drop" =
+    Test.equal (ref [0 - 1, 321]) (ref (logged 4 2))
+    Test.equal (ref [123, 321]) (ref (logged 3 9))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::System, false);
+    let body = fn_body(&ir, "build");
+    assert!(
+        body.contains("List.cons") && !calls_builtin(&ir, "build", "Vec.push_mut"),
+        "build must keep List.cons:\n{body}"
+    );
+    run_all_modes(source);
 }
 
 #[test]

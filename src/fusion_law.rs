@@ -6153,7 +6153,7 @@ fn writes_through_ref_mut_except(expr: &TypedExpr, allowed_local: Option<usize>)
     }
 }
 
-fn collect_inner_decls(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
+pub(super) fn collect_inner_decls(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
     match &expr.kind {
         TypedExprKind::Block { bindings, result } => {
             for (l, e) in bindings {
@@ -6330,7 +6330,7 @@ fn expr_has_outer_break_or_return(expr: &TypedExpr, in_nested_loop: bool) -> boo
 
 /// The number of `return` expressions and of `break` expressions of the enclosing loop in `expr`:
 /// the edges on which a loop body `expr` leaves its loop early.
-fn outer_exits(expr: &TypedExpr, in_nested_loop: bool) -> usize {
+pub(super) fn outer_exits(expr: &TypedExpr, in_nested_loop: bool) -> usize {
     match &expr.kind {
         TypedExprKind::Return(value) => 1 + outer_exits(value, in_nested_loop),
         TypedExprKind::Break => usize::from(!in_nested_loop),
@@ -6355,7 +6355,7 @@ fn outer_exits(expr: &TypedExpr, in_nested_loop: bool) -> usize {
     }
 }
 
-fn expr_has_outer_continue(expr: &TypedExpr, in_nested_loop: bool) -> bool {
+pub(super) fn expr_has_outer_continue(expr: &TypedExpr, in_nested_loop: bool) -> bool {
     match &expr.kind {
         TypedExprKind::Continue => !in_nested_loop,
         TypedExprKind::ForEach(fe) => {
@@ -6429,7 +6429,8 @@ fn int_lit(val: u128, span: Span) -> TypedExpr {
     }
 }
 
-/// Builtins synthesized directly by `fusion_law` (covered by `emit_typed_builtin`'s fallback).
+/// Builtins synthesized directly by `fusion_law` and `accumulate` (covered by `emit_typed_builtin`'s
+/// fallback).
 pub(super) const SYNTHESIZED_BUILTINS: &[Builtin] = &[
     Builtin::VecWithCapacity,
     Builtin::VecTryCapacity,
@@ -6440,9 +6441,15 @@ pub(super) const SYNTHESIZED_BUILTINS: &[Builtin] = &[
     Builtin::VecEmpty,
     Builtin::VecPushMut,
     Builtin::VecToArray,
+    Builtin::AccumArrayPush,
+    Builtin::AccumArrayExtend,
+    Builtin::AccumArrayFit,
+    Builtin::AccumStringAppend,
+    Builtin::AccumStringFit,
+    Builtin::ArrayToList,
 ];
 
-fn make_builtin_call(
+pub(super) fn make_builtin_call(
     builtin: Builtin,
     types: Vec<Type>,
     params: Vec<Type>,
@@ -6452,7 +6459,7 @@ fn make_builtin_call(
 ) -> TypedExpr {
     debug_assert!(
         builtin == Builtin::WasmHeapFits || SYNTHESIZED_BUILTINS.contains(&builtin),
-        "fusion_law synthesized builtin {builtin:?} missing from SYNTHESIZED_BUILTINS"
+        "synthesized builtin {builtin:?} missing from SYNTHESIZED_BUILTINS"
     );
     let fn_ty = Type::function(params, result.clone());
     TypedExpr {
@@ -6940,7 +6947,7 @@ fn freshen_expr(expr: &mut TypedExpr, remap: &mut BTreeMap<usize, usize>, next_l
     }
 }
 
-fn make_vec_empty(elem_ty: Type, span: Span) -> TypedExpr {
+pub(super) fn make_vec_empty(elem_ty: Type, span: Span) -> TypedExpr {
     let vec_ty = Type::Vec(Box::new(elem_ty.clone()));
     make_builtin_call(
         Builtin::VecEmpty,
@@ -6982,7 +6989,12 @@ fn make_vec_push_within(
     )
 }
 
-fn make_vec_push_mut(elem_ty: Type, value: TypedExpr, vec_local: &Local, span: Span) -> TypedExpr {
+pub(super) fn make_vec_push_mut(
+    elem_ty: Type,
+    value: TypedExpr,
+    vec_local: &Local,
+    span: Span,
+) -> TypedExpr {
     let vec_ty = Type::Vec(Box::new(elem_ty.clone()));
     let ref_ty = Type::Reference(Box::new(vec_ty.clone()), true);
     let ref_arg = TypedExpr {
@@ -7007,7 +7019,7 @@ fn make_vec_push_mut(elem_ty: Type, value: TypedExpr, vec_local: &Local, span: S
     )
 }
 
-fn make_vec_into_array(elem_ty: Type, vec_local: &Local, span: Span) -> TypedExpr {
+pub(super) fn make_vec_into_array(elem_ty: Type, vec_local: &Local, span: Span) -> TypedExpr {
     let vec_ty = Type::Vec(Box::new(elem_ty.clone()));
     let arr_ty = Type::Array(Box::new(elem_ty.clone()));
     make_builtin_call(

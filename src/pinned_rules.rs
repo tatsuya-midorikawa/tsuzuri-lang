@@ -385,6 +385,11 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::VecTryCapacity
         | Builtin::VecCapMissing
         | Builtin::VecCapFailed
+        | Builtin::AccumArrayPush
+        | Builtin::AccumArrayExtend
+        | Builtin::AccumArrayFit
+        | Builtin::AccumStringAppend
+        | Builtin::AccumStringFit
         | Builtin::VecGrowOneMut
         | Builtin::VecPushUnchecked
         | Builtin::VecAtUnchecked

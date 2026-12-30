@@ -522,6 +522,48 @@ PS04 では、`src/fusion_law.rs` の単一則融合へ次の 5 点を追加し�
 リストのリテラルのスタック上の形は、header を持つ 1 つの `alloca { ptr, i64, i64, [n x T] }`（`align 16`。header は `next = null`、`rest = 0`、`capacity = n`）で、エントリーブロックに置かれるので、非常に長いリストの生成や末尾再帰の実行時にもコールスタックを累積消費しません。
 配列と同様の多相化、所有権、借用追跡、および ABI の制限が適用されます。
 
+### ループ内の追記を容量付きバッファへ昇格する（PS01）
+
+ループの中で 1 つのローカル変数へ追記する更新は、反復ごとに値をちょうどの大きさへ再確保します。`Array.append` は毎回新しい配列を確保して全要素をコピーし、文字列の連結は Mach-O で 1 MiB 以上のブロックを毎回移動するため（GA28）、どちらも $N$ 回の追記で $\Theta(N^2)$ のコピーになります。
+`src/llvm_accumulate.rs` の `accumulate::run` は、`src/llvm.rs::lower_std_builders` の簡約と融合が終わった後（`fusion_law::recover_allocations` の直後）に型付き AST を 1 回走査し、次の 3 つの形を、容量を倍に増やすバッファへの追記に置き換えます。
+
+- **配列**: `acc = Array.append (ref acc) (ref items)`。`Array.fold`・`Array.foldr` のコールバックがインライン展開された後の `state = { let acc = state; ... }` も同じ形として扱います。
+- **文字列**: `out = out + piece`（`+` の連鎖を含みます）と、先頭の穴がアキュムレータ自身である補間 `out = $"{out}..."`。
+- **リスト**: 空のリストから始めて `List.cons` で先頭へ追加するだけの変数を、その後に 1 回だけ `List.rev` へ渡す形。
+
+このパスは簡約と同じ条件（`-O1`〜`-O3`、`TSUZURI_SIMPLIFY=on`、デバッグ情報・カバレッジ・オーバーフローレポートなし）で動作します。上限付きヒープの WebAssembly（`--allocator host` 以外の wasm32・wasm64）では動作しません。倍に増やしたバッファだけが上限を超え、ちょうどの大きさなら収まるプログラムがトラップする境界の変化を避けるためです。
+
+配列と文字列は、アキュムレータの型と表現（`%tz.array`・`%tz.string`）を変えません。ループを `{ let mut $accum_cap = 0; <ループ>; $accum.__array_fit (ref mut $accum_cap) (ref mut acc) }` で包み、バッファの容量（配列は要素数、文字列はバイト数。0 はちょうどの大きさを表します）を `i64` のローカル `$accum_cap` が保持します。
+追記は組み込み関数 `$accum.__array_push`（1 要素のリテラル）・`$accum.__array_extend`（そのほかの配列）・`$accum.__string_append` の呼び出しになります。空きが足りなければ容量を 2 倍（必要量のほうが大きければ必要量）にして `@tz.realloc` を呼び、空きがあれば要素やコードユニットを書き込んで長さだけを更新します。`$accum.__array_push` の伸長は `Vec.push` と同じ `cold noinline` の `@tz.vec.grow_one`（空なら 4 要素、以後 2 倍）を呼びます。伸長をラッパの外に置くことで、Clang がラッパをループへインライン展開し、空きがある経路は長さの比較 1 回と格納だけになります。`$accum.__array_extend` の伸長は `Vec` と同じ `grow_vector` を使い、文字列は `src/runtime/string_compact.ll` の `@tz.string.cap.append` が処理します。`@tz.string.cap.append` は、インライン形式（SSO）と空の文字列を従来の `@tz.string.append` へ渡し、Latin-1 のバッファに UTF-16 の文字列を追記するときは `widen_in_place` で容量ごと 2 バイト幅へ広げます。
+ループの出口では `$accum.__array_fit`・`$accum.__string_fit` が `@tz.realloc` でバッファをちょうどの大きさへ縮め、容量を 0 に戻します。そのため、ループの外から見える配列と文字列はこれまでと同じちょうどの大きさで、容量を保持するのはループの実行中だけです。
+アキュムレータはループのどの時点でも正しい値です。ループの中の読み取り（`acc.length`・`acc[i]`・`ref acc`）と `continue` は追加の処理を必要とせず、`break` はループの直後の縮小を通ります。`return` とトラップではローカルの通常の解放がバッファを解放します（`@tz.free` は大きさを受け取りません）。追記でない代入（`out = ""` など）は、代入の後で容量を 0 に戻します。
+
+リストは、アキュムレータの宣言を空の `Vec` のローカル（`$accum_list`）に置き換え、`List.cons x acc` を `Vec.push_mut x (ref mut $accum_list)` にします。`List.rev (ref acc)` は `{ let $accum_items = Vec.__into_array $accum_list; Array.to_list (ref $accum_items) }` になり、逆順にする前のリストを作りません。結果のリストは、要素数ちょうどの 1 つの chunk です。`Array.fold` の結果を `List.rev` へ渡す形（`let kept = Array.fold ... ; List.rev kept` と `... |> List.rev`）は、畳み込みのブロックが逆順のリストを直接返すように書き換えます。
+
+昇格するかどうかは `accumulate::candidates`（ループが代入し、ループの中で宣言していない `string`・`['a]` のローカル）と `accumulate::judge` が決め、昇格しない理由を `accumulate::Refusal` が表します。リストは同じ判定器（`Judge`）を、先頭への追加だけを許すモードで使います。昇格しない形は次のとおりです。
+
+| `Refusal` | 昇格しない形 |
+| --- | --- |
+| `NoAppend` | ループに追記の更新が 1 つもない |
+| `SelfReference` | 追記するオペランドがアキュムレータを読む（`Array.append (ref acc) (ref acc)`、`$"{acc},{acc.length}"`、`List.cons (List.len acc) acc`）。アキュムレータまたはその要素への借用を保持するローカルを読む形も含みます（`let r = ref acc` に続く `Array.append (ref acc) r`、`let first = ref acc[0]` に続く `ref [deref first]`、パターンが束縛した参照、参照を捕捉したクロージャ） |
+| `Escapes` | ループがアキュムレータをムーブする、クロージャに捕捉する、排他借用する、要素へ書き込む（`Vec.push_mut line (ref mut lines)` で行バッファを渡す形を含みます）。アキュムレータの借用をほかの場所へ格納する形（参照型のローカルへの代入 `r = ref acc`、`Vec.push_mut (ref acc[0]) (ref mut held)`）と、更新のブロックが `let old = acc` で値を別のローカルへムーブした後にアキュムレータ自身へ代入する形も含みます |
+| `Interrupted` | 1 つの更新が追記する 2 番目以降のオペランドが、`break` または `continue` で反復を抜ける（`out = $"{out}{i}" + { if done then break; "," }`） |
+| `InsideTry` | ループが `try` の本体・ハンドラ・`finally` の中にある、またはループの中の `try` がアキュムレータを使う |
+| `ZeroSizedElement` | 配列の要素の大きさが 0（`Array.append` の長さの検査が失敗しうる唯一の場合） |
+
+`SelfReference` の借用の条件と `Interrupted` は、元の更新と昇格後の追記で評価の順序が異なるために必要です。元の更新 `acc = Array.append (Array.append (ref acc) a) b` は、`a` と `b` を評価し終えてからアキュムレータを置き換えます。そのため借用検査は、最後の使用が代入の右辺にある借用（`let r = ref acc` の `r`）を、右辺のオペランドで読むことを許可します。昇格後は、オペランドを 1 つ評価するたびにインプレースで追記し、追記は `@tz.realloc` でバッファを移動することがあります。後続のオペランドが借用を経由して読むと、解放済みのバッファを読みます。`$accum.__array_extend` と `@tz.string.cap.append` も、追記元がアキュムレータのバッファと重ならない前提でコピーします。後続のオペランドが `break`・`continue` で反復を抜けると、元の更新では代入が実行されませんが、昇格後は先行するオペランドが追記済みです。`return` で関数を抜ける形は、アキュムレータが関数の終了時に解放され、追記済みの値を読む処理がないので昇格します。
+
+`Judge` はループを走査しながら、アキュムレータの借用を保持し得るローカルを `Judge::views` に記録します（`Judge::bind`）。記録するのは、値を与える式がアキュムレータまたは `views` のローカルを使う次のローカルです。
+
+- 型が借用を保持できる（`Type::carries_loans`）`let` の束縛。参照、参照を含むタプル・レコード・`Maybe`・配列・`Vec`、クロージャが該当します。
+- `match` の一時ローカル、パターンの途中で作られるローカル、およびパターンの束縛のうち、型が借用を保持できるものと、`TypedMatchArm::views` が照合対象の値を複製せずに参照するビューと判定するもの。
+- `for` のループ変数と、走査対象を保持するローカル。
+
+追記するオペランドが `views` のローカルを使うと `SelfReference` になり、使わなければ昇格します（`let last = ref acc[acc.length - 1]` を条件式だけが読む形や、インライン展開された `Array.contains x (ref acc)` の仮引数）。借用をループの前で束縛してループの中の更新で読む形は、借用がループ全体で生存するので借用検査が `E1014` で拒否します。そのため、ループの走査だけで `views` は完成します。
+借用を保持できる値の代入（`Judge::lends` が真になる値を、アキュムレータ以外の左辺値へ代入する形）と、借用を保持できる値を、借用を格納できる場所（`Judge::keeps`）と同じ式へ渡す形は、格納先を追跡せずに `Escapes` とします。`Judge::keeps` が真になるのは、借用を保持できる型への排他参照（`ref mut Vec<ref i64>`、排他スライス `ref mut [ref i64..]`）、または借用を保持できる可変セル（`Type::is_mutable_cell`）へ、格納された値と参照の先をたどって到達する型の値です。排他借用を保持する関数値は `E1005` で拒否されるので、関数値は適用される引数だけで判定します。
+
+リストは、初期値が空のリスト（リテラル、または空のリストだけを保持する不変のローカル）でない場合、`List.rev` の前後でリストをほかの用途に読む場合、`List.rev` が 2 回以上ある場合、`List.rev` がループやクロージャの中にある場合も昇格しません。要素が関数値で、プログラムに `Drop` の実装や `Arc` などの解放を観測できる値がある場合（`io_direct::watches`）も昇格しません。リストは最後に追加した要素から、`Vec` は最初に追加した要素から解放するので、関数値が捕捉した値の解放順が変わるためです。`utf8string`、フィールドや `ref mut` 経由のアキュムレータ、自己末尾再帰の引数として運ぶアキュムレータ（`src/self_tail.rs` のループ化はコード生成時の計画で、型付き AST にループを作りません）は対象外です。
+
 ### メモリ領域（スタックとヒープ）
 
 `new [...]` や `new [|...|]` は構文 AST および型付き IR において `NewLiteral` でラップされますが、型および所有権の規則は内側のリテラルと完全に同一です。

@@ -235,6 +235,125 @@ append:
   ret %tz.string %result
 }
 
+; PS01: appends `%right` to the string in the slot `%out`, as `@tz.string.append` does, in a buffer
+; with spare capacity. `%capacity` holds the bytes of the heap buffer of `%out`, or 0 when the buffer
+; is exactly as large as the text (2 bytes a unit, 1 for Latin-1) and when there is none (an empty
+; or inline SSO string, which the append leaves as `@tz.string.append` does). A buffer that is too
+; small doubles, or takes the size that the text needs when that is more.
+define internal void @tz.string.cap.append(ptr %out, ptr %capacity, %tz.string %right) nounwind {
+entry:
+  %right_slot = alloca %tz.string, align 8
+  %left = load %tz.string, ptr %out, align 8
+  %a = extractvalue %tz.string %left, 0
+  %aw = extractvalue %tz.string %left, 1
+  %b_raw = extractvalue %tz.string %right, 0
+  %bw = extractvalue %tz.string %right, 1
+  %a_inl_bit = and i64 %aw, 2305843009213693952
+  %a_inl = icmp ne i64 %a_inl_bit, 0
+  %a_empty = icmp eq i64 %aw, 0
+  %no_buffer = or i1 %a_inl, %a_empty
+  br i1 %no_buffer, label %exact, label %buffered
+exact:
+  %appended = call %tz.string @tz.string.append(%tz.string %left, %tz.string %right)
+  store %tz.string %appended, ptr %out, align 8
+  store i64 0, ptr %capacity, align 8
+  ret void
+buffered:
+  %bn = call i64 @tz.string.word_count(i64 %bw)
+  %b_none = icmp eq i64 %bn, 0
+  br i1 %b_none, label %done, label %sized
+sized:
+  %a_marked = and i64 %aw, 4611686018427387904
+  %a_latin1 = icmp ne i64 %a_marked, 0
+  %an = and i64 %aw, 2305843009213693951
+  %length = add i64 %an, %bn
+  %overflow = icmp ult i64 %length, %an
+  br i1 %overflow, label %fail, label %form
+fail:
+  call void @llvm.trap()
+  unreachable
+form:
+  call void @tz.string.allocate.check(i64 %length)
+  store %tz.string %right, ptr %right_slot, align 8
+  %b_inl_bit = and i64 %bw, 2305843009213693952
+  %b_inl = icmp ne i64 %b_inl_bit, 0
+  %b = select i1 %b_inl, ptr %right_slot, ptr %b_raw
+  %b_marked = and i64 %bw, 4611686018427387904
+  %b_latin1 = icmp ne i64 %b_marked, 0
+  %narrow = and i1 %a_latin1, %b_latin1
+  %a_units = mul i64 %an, 2
+  %used = select i1 %a_latin1, i64 %an, i64 %a_units
+  %stored = load i64, ptr %capacity, align 8
+  %is_exact = icmp eq i64 %stored, 0
+  %held = select i1 %is_exact, i64 %used, i64 %stored
+  %wide = mul i64 %length, 2
+  %needed = select i1 %narrow, i64 %length, i64 %wide
+  br i1 %narrow, label %narrow_fits, label %room
+narrow_fits:
+  call void @tz.string.latin1_fits(i64 %length)
+  br label %room
+room:
+  %fits = icmp ule i64 %needed, %held
+  br i1 %fits, label %write, label %grow
+grow:
+  %doubled = mul i64 %held, 2
+  %more = icmp ugt i64 %needed, %doubled
+  %next = select i1 %more, i64 %needed, i64 %doubled
+  %moved = call ptr @tz.realloc(ptr %a, i64 %held, i64 %next)
+  store i64 %next, ptr %capacity, align 8
+  br label %write
+write:
+  %data = phi ptr [ %a, %room ], [ %moved, %grow ]
+  br i1 %narrow, label %bytes, label %units
+bytes:
+  %byte_second = getelementptr i8, ptr %data, i64 %an
+  call void @tz.string.copy_bytes(ptr %byte_second, ptr %b, i64 %bn)
+  %byte_word = or i64 %length, 4611686018427387904
+  br label %finish
+units:
+  br i1 %a_latin1, label %widen_left, label %unit_copy
+widen_left:
+  call void @tz.string.widen_in_place(ptr %data, i64 %an)
+  br label %unit_copy
+unit_copy:
+  %unit_second = getelementptr i16, ptr %data, i64 %an
+  call void @tz.string.copy_as_utf16(ptr %unit_second, ptr %b, i64 %bw)
+  br label %finish
+finish:
+  %word = phi i64 [ %byte_word, %bytes ], [ %length, %unit_copy ]
+  %result_a = insertvalue %tz.string zeroinitializer, ptr %data, 0
+  %result = insertvalue %tz.string %result_a, i64 %word, 1
+  store %tz.string %result, ptr %out, align 8
+  br label %done
+done:
+  ret void
+}
+
+; PS01: gives the spare capacity of the string in the slot `%out` back, where the loop that appended
+; to it ends; `%capacity` becomes 0. A capacity other than 0 is that of a heap buffer.
+define internal void @tz.string.cap.fit(ptr %out, ptr %capacity) nounwind {
+entry:
+  %stored = load i64, ptr %capacity, align 8
+  store i64 0, ptr %capacity, align 8
+  %text = load %tz.string, ptr %out, align 8
+  %a = extractvalue %tz.string %text, 0
+  %aw = extractvalue %tz.string %text, 1
+  %a_marked = and i64 %aw, 4611686018427387904
+  %a_latin1 = icmp ne i64 %a_marked, 0
+  %an = and i64 %aw, 2305843009213693951
+  %a_units = mul i64 %an, 2
+  %used = select i1 %a_latin1, i64 %an, i64 %a_units
+  %spare = icmp ugt i64 %stored, %used
+  br i1 %spare, label %shrink, label %done
+shrink:
+  %fitted = call ptr @tz.realloc(ptr %a, i64 %stored, i64 %used)
+  %result = insertvalue %tz.string %text, ptr %fitted, 0
+  store %tz.string %result, ptr %out, align 8
+  br label %done
+done:
+  ret void
+}
+
 ; The result is written into `%buffer`, which holds `%capacity` UTF-16 units (or twice as many
 ; Latin-1 bytes), when it fits, and is allocated otherwise.
 define internal %tz.string @tz.string.concat_into(ptr %buffer, i64 %capacity, %tz.string %left, %tz.string %right) nounwind {

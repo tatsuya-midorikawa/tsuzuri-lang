@@ -57,6 +57,25 @@ fn probe_concat a b =
     while long.length < 300 do long = long + variant b 2 + "-"
     digest (ref pair) * 3 + digest (ref triple) * 5 + digest (ref grown) * 7 + digest (ref long)
 
+// PS01: a loop that extends a string keeps spare capacity in its buffer at -O1 to -O3. `+`, a leading
+// interpolation hole and a fold append texts of every form to a string that starts inline, as Latin-1 or as
+// UTF-16, so the buffer widens at every position; the last loop leaves early with capacity to give back.
+export def probe_accumulate :: own i64 -> own i64 -> i64
+fn probe_accumulate a b =
+    let mut joined = variant a 0
+    let mut step = 0
+    while step < 24 do
+        joined = $"{joined}{variant (a + step / 6) step}:{step}"
+        if step == b % 24 then joined = joined + variant b 1
+        step = step + 1
+    let texts = new [string](12, \index -> variant (a + index) (b + index))
+    let folded = Array.foldr (\acc text -> acc + text + "/") (variant b 0) (ref texts)
+    let mut partial = variant b 1
+    for round in 0 ..< 40 do
+        if round == 3 + a % 7 then break
+        partial = partial + variant a round + variant b 3
+    digest (ref joined) * 3 + digest (ref folded) * 5 + digest (ref partial)
+
 export def probe_compare :: own i64 -> own i64 -> i64
 fn probe_compare a b =
     let mut total = 0

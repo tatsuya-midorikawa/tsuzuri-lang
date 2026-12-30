@@ -41,8 +41,49 @@ fn grow count =
     for index in 1i64 ..= count do values = Vec.push_owned index values
     let result = Vec.to_array values
     Array.sum ref result
+
+export def accumulate :: i64 -> i64
+fn accumulate count =
+    let mut rows: [[i64]] = []
+    let mut text = ""
+    let mut squares: [|i64|] = [||]
+    for index in 0i64 ..< count do
+        rows = Array.append (ref rows) (ref [[index, index + 1]])
+        text = text + str index + (if index % 7 == 6 then "あ" else ",")
+        squares = List.cons (index * index) squares
+        if index == 500 then break
+    let ordered = List.to_array (List.rev squares)
+    let mut total = text.length
+    for row in rows do total = total + row[0] + row[1]
+    for square in ordered do total = total + square
+    total
 `);
   const library = join(grow, "Grow.tz");
+  // PS01: `accumulate` appends to an array of arrays, a string that widens to UTF-16 and a list that is reversed
+  // once, and leaves the loop at index 500. The sum of the rows and the squares and the UTF-16 length of the text:
+  const accumulated = (count) => {
+    let total = 0n;
+    for (let index = 0n; index < count; index++) {
+      total += index + index + 1n + index * index + BigInt(String(index).length) + 1n;
+      if (index === 500n) break;
+    }
+    return total;
+  };
+  // The loops keep spare capacity at -O1 to -O3, except on a WebAssembly heap with a limit, where a doubled buffer
+  // could fail where the exact one fits; -O0 keeps the exact-size updates.
+  const promotes = (args) => {
+    const ir = join(work, "accumulate.ll");
+    cli(["build", library, "--emit", "llvm", ...args, "--no-cache", "-o", ir]);
+    const text = readFileSync(ir, "utf8");
+    const all = ["$accum.__array_push", "$accum.__string_append", "Vec.push_mut"].map((name) => text.includes(`@tz.builtin.${name}`));
+    assert.ok(all.every((found) => found === all[0]), `${args.join(" ")}: ${all}`);
+    return all[0];
+  };
+  assert.equal(promotes(["--allocator", "counting", "-O3"]), true);
+  assert.equal(promotes(["--allocator", "counting", "-O0"]), false);
+  assert.equal(promotes(["--target", "wasm32", "--allocator", "host", "-O3"]), true);
+  assert.equal(promotes(["--target", "wasm32", "--allocator", "counting", "-O3"]), false);
+  assert.equal(promotes(["--target", "wasm32", "-O3"]), false);
 
   // A. Rejected combinations.
   const hostOutput = "--allocator host requires object, LLVM IR, header, or WebAssembly output";
@@ -143,6 +184,10 @@ int main(void) {
     assert(tz_grow(10) == 55);
     tsuzuri_alloc_stats(&stats);
     assert(stats.peak_bytes == peak && stats.live_bytes == 0);
+    assert(tz_accumulate(40) == ${accumulated(40n)});
+    assert(tz_accumulate(2000) == ${accumulated(2000n)});
+    tsuzuri_alloc_stats(&stats);
+    assert(stats.allocations == stats.frees && stats.live_bytes == 0);
     printf("allocations=%llu peak=%llu\\n", (unsigned long long)stats.allocations, (unsigned long long)stats.peak_bytes);
     return 0;
 }
@@ -185,6 +230,9 @@ int main(void) {
     assert.equal(api.tz_grow(100n), 5050n);
     const [after, freed, still, peak] = read();
     assert.ok(after > allocations && after - allocations === freed - frees && still === 32n && peak >= 832n, `${after} ${freed} ${still} ${peak}`);
+    assert.equal(api.tz_accumulate(2000n), accumulated(2000n));
+    const [later, released, kept] = read();
+    assert.ok(later - allocations === released - frees && kept === 32n, `accumulate: ${later} ${released} ${kept}`);
     api.tsuzuri_free(scratch);
 
     const hosted = join(work, `host${optimization}.wasm`);
@@ -225,6 +273,9 @@ int main(void) {
     } });
     assert.equal(instance.exports.tz_grow(100n), 5050n);
     assert.ok(calls.alloc > 0 && calls.realloc > 0 && calls.alloc === calls.free && live2 === 0n, JSON.stringify(calls));
+    // PS01: the host checks the size of every block that the promoted appends resize and give back.
+    for (const count of [0n, 1n, 40n, 2000n]) assert.equal(instance.exports.tz_accumulate(count), accumulated(count));
+    assert.ok(calls.alloc === calls.free && live2 === 0n, `accumulate: ${JSON.stringify(calls)} ${live2}`);
   }
 
   // Phase 3: --freestanding objects reference no C library function.
