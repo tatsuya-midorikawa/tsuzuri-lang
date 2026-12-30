@@ -819,6 +819,124 @@ test("C11 wasm32", () => {
   assert.ok(readFileSync(cold.out).length > 0);
 });
 
+// A record whose pointer field is at offset 4 on wasm32 (`{ i32, ptr }`) and a record with an `i128` after a byte, in a
+// module of their own.
+const SLOT_FILES = {
+  "Main.tz": "export def run :: i64 -> i64\nfn run n = Slots.weigh n\n",
+  "Slots.tz": `union Tree = Leaf | Node of Tree * i64 * Tree
+record Slot { tag: i32, tree: Tree }
+record Wide { tag: i8, value: i128 }
+
+def rec size :: ref Tree -> i64
+fn rec size tree =
+    match tree with
+    | Leaf -> 0
+    | Node (left, _, right) -> size left + 1 + size right
+
+@inline(never)
+def pick :: ref [Wide] -> own i64 -> Wide
+fn pick wides index = wides[index]
+
+@inline(never)
+def value_at :: ref [Wide] -> own i64 -> i128
+fn value_at wides index = wides[index].value
+
+def widen :: i64 -> i64
+fn widen n =
+    let wides = Array.init 4 (\\i -> Wide { tag: 1y, value: (i as i128) + (n as i128) })
+    let wide = pick (ref wides) 3
+    (wide.value - 3q + value_at (ref wides) 2 - 2q - (n as i128)) as i64
+
+def weigh :: i64 -> i64
+fn weigh n =
+    let slot = Slot { tag: n as i32, tree: Node (Leaf, n, Leaf) }
+    size (ref slot.tree) + 1 + (slot.tag as i64) + widen n - n
+`,
+};
+// The same with an entry: the tree of 7 has one node and `widen 7` is 7, so the program exits with 0.
+const SLOT_PROGRAM = { ...SLOT_FILES, "Main.tz": `${SLOT_FILES["Main.tz"]}\ndef main :: unit -> i32 = \\() -> (run 7) as i32 - 9\n` };
+// The data layout that Clang itself gives an empty C function for the target of `targetArgs`.
+const clangDatalayout = (targetArgs) => {
+  const result = execute(realClang, [...targetArgs, "-x", "c", "-S", "-emit-llvm", "-o", "-", "-"], { input: "void tsuzuri_probe(void) {}\n" });
+  const layout = /^target datalayout = "([^"]+)"/m.exec(result.stdout);
+  assert.ok(layout, `${targetArgs.join(" ")}: no data layout in\n${result.stdout}`);
+  return layout[1];
+};
+const targetLines = (text) => text.split(/\r?\n/).filter((line) => line.startsWith("target "));
+// The alignments that Clang gives the loads and stores of `type` when it parses `unit` for the target of `targetArgs`. The
+// libcalls that take an `i128` by pointer (`i128-windows-x64.ll`, `@tz.weak.__divti3` in a unit) are left out: the C ABI of
+// x86-64 Windows, not the data layout, aligns those arguments to 16 bytes.
+const parsedAlignments = (unit, targetArgs, type) => {
+  const parsed = execute(realClang, [...targetArgs, "-x", "ir", "-Wno-override-module", "-O0", "-Xclang", "-disable-llvm-passes", "-S", "-emit-llvm", "-o", "-", "-"], { input: unit }).stdout;
+  const access = new RegExp(`^\\s*(?:%\\S+ = load ${type}, ptr \\S+|store ${type} \\S+, ptr \\S+), align (\\d+)`, "gm");
+  const ownCode = parsed.replace(/^define [^\n]* @(?:tz\.weak\.)?__\w+\(ptr [^]*?^\}/gm, "");
+  return [...ownCode.matchAll(access)].map((match) => Number(match[1]));
+};
+
+// GE17: every unit states the data layout of its target and no triple. Clang fixes the alignment of a `load`, `store` or
+// `alloca` that has none while it parses the text, before `--target` applies: without the line a wasm32 pointer at offset 4
+// was read with `align 8` (LLVM's default layout has 8-byte pointers), and an `i64` of a 64-bit target with `align 4`.
+test("GE17 target datalayout in every unit", () => {
+  const space = workspace(0, SLOT_PROGRAM);
+  const quiet = (result, label) => assert.doesNotMatch(result.stderr, /warning/, label);
+  const expectUnits = (units, layout, label) => {
+    assert.ok(units.length > 3, `${label} is cut into ${units.length} units`);
+    for (const unit of units) assert.deepEqual(targetLines(unit), [`target datalayout = "${layout}"`], label);
+  };
+  // The layout of the line aligns an `i128` to 16 bytes; a Clang before LLVM 18 lays one out at 8 bytes on x86-64 and
+  // WebAssembly and keeps the alignment that the parser fixed. So the units state at most 8 for an `i128` and for the
+  // record that holds one, and Clang reads no larger alignment from them.
+  const expectWideIntegers = (units, targetArgs, label) => {
+    for (const type of ["i128", "%tz\\.record\\.Slots\\.Wide"]) {
+      const alignments = units.flatMap((unit) => parsedAlignments(unit, targetArgs, type));
+      assert.ok(alignments.length > 0 && alignments.every((alignment) => alignment <= 8), `${label}: alignments of ${type}: ${[...new Set(alignments)]}`);
+    }
+  };
+  const emitted = (project, args) => {
+    const out = join(space.directory, "module.ll");
+    quiet(execute(compiler, ["build", project, "--emit", "llvm", ...args, "-o", out], { env: space.env }), args.join(" "));
+    return readFileSync(out, "utf8");
+  };
+
+  // The machine the compiler runs on: the units of -O0, the units of ThinLTO, and the one module of --emit llvm. The
+  // expected layout is the one of the target that the driver names to Clang for a unit (none on a POSIX host).
+  const native = space.captured((capture) => space.build(["--no-cache"], { output: "split", env: { TSUZURI_TEST_CAPTURE: capture } }));
+  quiet(native.result.result, "native -O0");
+  const unitRun = space.calls().find((args) => args.some((argument) => /^u\d{5}\.ll$/.test(argument)));
+  const hostArgs = unitRun.filter((argument) => argument.startsWith("--target="));
+  const host = clangDatalayout(hostArgs);
+  expectUnits(native.units, host, "native -O0");
+  assert.equal(execute(native.result.out, []).status, 0);
+  const wide = native.units.flatMap((unit) => parsedAlignments(unit, hostArgs, "i64"));
+  assert.ok(wide.includes(8) && !wide.includes(4), `an i64 of a 64-bit target is aligned to 8: ${[...new Set(wide)]}`);
+  expectWideIntegers(native.units, hostArgs, "native -O0");
+  const thinOut = join(space.directory, `thin${exeExt}`);
+  const thin = space.captured((capture) => execute(compiler, ["build", space.project, "-O3", "--lto", "thin", "--no-cache", "-o", thinOut], { env: { ...space.env, TSUZURI_TEST_CAPTURE: capture } }));
+  quiet(thin.result, "--lto thin");
+  expectUnits(thin.units, host, "--lto thin");
+  assert.equal(execute(thinOut, []).status, 0);
+  assert.deepEqual(targetLines(emitted(space.project, [])), [`target datalayout = "${host}"`]);
+
+  // WebAssembly: the one module of either pointer width, then the units of wasm32.
+  const library = workspace(0, SLOT_FILES);
+  for (const target of ["wasm32", "wasm64"]) {
+    assert.deepEqual(targetLines(emitted(library.project, ["--target", target])), [`target datalayout = "${clangDatalayout([`--target=${target}-unknown-unknown`])}"`], target);
+  }
+  if (!available(wasmLd)) return skip("wasm32 units", wasmLd);
+  const wasmArgs = ["--target=wasm32-unknown-unknown"];
+  const wasm = library.captured((capture) => library.build(["--target", "wasm32", "--no-cache"], { output: "split.wasm", env: { TSUZURI_TEST_CAPTURE: capture } }));
+  quiet(wasm.result.result, "wasm32 -O0");
+  expectUnits(wasm.units, clangDatalayout(wasmArgs), "wasm32 -O0");
+  assert.equal(instantiate(wasm.result.out).tz_run(7n), 9n);
+  // A pointer of wasm32 is 4 bytes at a multiple of 4: no unit reads or writes one with a larger alignment, and the unit
+  // of the record reads its pointer field.
+  const pointers = wasm.units.flatMap((unit) => parsedAlignments(unit, wasmArgs, "ptr"));
+  assert.ok(pointers.length > 0 && pointers.every((alignment) => alignment <= 4), `wasm32 pointer alignments: ${[...new Set(pointers)]}`);
+  const slots = wasm.units.filter((unit) => unit.includes("%tz.record.Slots.Slot = type { i32, ptr }"));
+  assert.ok(slots.length > 0 && slots.some((unit) => parsedAlignments(unit, wasmArgs, "ptr").includes(4)), "a unit reads the pointer of { i32, ptr } with align 4");
+  expectWideIntegers(wasm.units, wasmArgs, "wasm32 -O0");
+});
+
 // Two programs that each have a `Main.helper` and a `Mod.bump` that no host may see, and one export.
 const OBJECT_PROGRAMS = {
   p1: { "Main.tz": "def helper :: i64 -> i64\nfn helper x = x + Mod.bump x\n\nexport def f1 :: i64 -> i64\nfn f1 x = helper x * 2\n", "Mod.tz": "def bump :: i64 -> i64\nfn bump x = x + 1\n" },

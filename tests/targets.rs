@@ -162,6 +162,312 @@ fn the_host_platform_and_its_named_triple_emit_the_same_ir() {
     );
 }
 
+/// The `target` lines of `ir`, which the header states before the first type.
+fn target_lines(ir: &str) -> Vec<&str> {
+    let header = ir.split("\n%tz.string = type").next().unwrap();
+    assert!(
+        !ir[header.len()..]
+            .lines()
+            .any(|line| line.starts_with("target ")),
+        "a target line after the header"
+    );
+    header
+        .lines()
+        .filter(|line| line.starts_with("target "))
+        .collect()
+}
+
+/// GE17: the header of every module names the data layout of its target and no triple, so Clang
+/// reads a `load`, `store` or `alloca` without `align` with the alignment of that target.
+#[test]
+fn every_target_states_its_datalayout_and_no_triple() {
+    let module = analyze(ANSWER).unwrap_or_else(|error| panic!("{error:?}"));
+    for triple in Triple::ALL {
+        let platform = Platform::new(Some(triple));
+        let layout = llvm::target_datalayout(false, false, platform).unwrap();
+        // 64-bit pointers and 8-byte `i64` on every native target; the mangling follows the
+        // object format (Mach-O `o`, COFF `w`, ELF `e`).
+        let mangling = match triple.os() {
+            Os::MacOs => "-m:o-",
+            Os::Windows => "-m:w-",
+            Os::Linux => "-m:e-",
+        };
+        assert!(layout.starts_with("e-m:"), "{}", triple.name());
+        assert!(layout.contains(mangling), "{}: {layout}", triple.name());
+        assert!(layout.contains("-i64:64-"), "{}: {layout}", triple.name());
+        assert!(!layout.contains("-p:32:32"), "{}: {layout}", triple.name());
+        assert_eq!(
+            target_lines(&native_ir(ANSWER, platform)),
+            [format!("target datalayout = \"{layout}\"")],
+            "{}",
+            triple.name()
+        );
+    }
+    // The library entry points without a platform scope describe the host.
+    let host = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    match llvm::target_datalayout(false, false, Platform::HOST) {
+        Some(layout) => assert_eq!(
+            target_lines(&host),
+            [format!("target datalayout = \"{layout}\"")]
+        ),
+        None => assert!(target_lines(&host).is_empty()),
+    }
+    // wasm32 has 4-byte pointers whatever the host is.
+    let wasm32 = llvm::target_datalayout(true, false, Platform::HOST).unwrap();
+    assert!(wasm32.contains("-p:32:32-"), "{wasm32}");
+    assert!(wasm32.contains("-i64:64-"), "{wasm32}");
+    assert_eq!(
+        target_lines(&llvm::emit_target(&module, llvm::Entry::Library, true).unwrap()),
+        [format!("target datalayout = \"{wasm32}\"")]
+    );
+    let wasm64 = llvm::target_datalayout(true, true, Platform::HOST).unwrap();
+    assert!(wasm64.contains("-p:64:64-"), "{wasm64}");
+}
+
+/// Functions that read and write an `i128` in a record, a tuple and a union payload of an array.
+const WIDE: &str = "record Wide { tag: i8, value: i128 }
+union Amount = Small of i8 | Large of i128
+
+@inline(never)
+def pick :: ref [Wide] -> own i64 -> i128
+fn pick wides index = wides[index].value
+
+@inline(never)
+def whole :: ref [Wide] -> own i64 -> Wide
+fn whole wides index = wides[index]
+
+@inline(never)
+def put :: own i64 -> own i128 -> ref mut [Wide] -> unit
+fn put index value wides = Array.write index (Wide { tag: 2y, value: value }) wides
+
+@inline(never)
+def second :: ref [(i8 * i128)] -> own i64 -> i128
+fn second pairs index =
+    let (_, value) = pairs[index]
+    value
+
+@inline(never)
+def amount :: ref [Amount] -> own i64 -> i128
+fn amount amounts index =
+    match amounts[index] with
+    | Small small -> small as i128
+    | Large large -> large
+";
+
+/// GE17: the layout of the header aligns `i128` to 16 bytes, and LLVM's parser gives an access
+/// without `align` the alignment of its type under that layout. A Clang before LLVM 18 lays an
+/// `i128` out at 8 bytes on x86-64 and WebAssembly and keeps what the parser fixed, so every
+/// `load` and `store` of a type that holds an `i128` states an alignment of at most 8, on every
+/// target: the `i128` itself, the record, the tuple and the union.
+#[test]
+fn accesses_of_an_i128_state_the_alignment_of_every_layout() {
+    let source = format!(
+        "{WIDE}
+export def run :: i64 -> i64
+fn run n =
+    let mut wides = Array.init 4 (\\i -> Wide {{ tag: 1y, value: (i as i128) + 5q }})
+    put 1 ((n as i128) * 3q) (ref mut wides)
+    let pairs = Array.init 4 (\\i -> (1y, (i as i128) + 7q))
+    let amounts = [Small 3y, Large ((n as i128) + 9q)]
+    let copy = whole (ref wides) 2
+    ((pick (ref wides) 1) + copy.value + second (ref pairs) 3 + amount (ref amounts) 1 + amount (ref amounts) 0) as i64
+"
+    );
+    let module = analyze(&source).unwrap_or_else(|error| panic!("{error:?}"));
+    let mut texts: Vec<(&str, String)> = Triple::ALL
+        .into_iter()
+        .map(|triple| {
+            (
+                triple.name(),
+                native_ir(&source, Platform::new(Some(triple))),
+            )
+        })
+        .collect();
+    texts.push((
+        "wasm32",
+        llvm::emit_target(&module, llvm::Entry::Library, true).unwrap(),
+    ));
+    for (target, ir) in &texts {
+        for holder in [
+            "i128",
+            "%tz.record.Main.Wide",
+            "{ i8, i128 }",
+            "%\"tz.union.Main.Amount\"",
+        ] {
+            let accesses: Vec<&str> = ir
+                .lines()
+                .filter(|line| {
+                    let line = line.trim_start();
+                    line.strip_prefix("store ")
+                        .is_some_and(|stored| stored.starts_with(&format!("{holder} ")))
+                        || line
+                            .split_once(" = load ")
+                            .is_some_and(|(_, loaded)| loaded.starts_with(&format!("{holder},")))
+                })
+                .collect();
+            assert!(!accesses.is_empty(), "{target}: no access of {holder}");
+            for access in accesses {
+                let stated = access.split_once(", align ").map(|(_, stated)| {
+                    stated
+                        .split(',')
+                        .next()
+                        .unwrap()
+                        .trim()
+                        .parse::<u32>()
+                        .unwrap()
+                });
+                assert!(
+                    stated.is_some_and(|stated| stated <= 8),
+                    "{target}: {access}"
+                );
+            }
+        }
+    }
+}
+
+/// GE17: what the accesses above read and write, on the host and on wasm32 at `-O0` and `-O3`.
+/// The values need both halves of the `i128`, and the odd elements are the ones that a layout
+/// with an 8-byte `i128` puts 8 bytes off a multiple of 16.
+#[test]
+fn records_tuples_and_unions_with_an_i128_keep_their_values() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = format!(
+        "{WIDE}
+test \"an array of records with an i128 field is read and written\" =
+    let base = 18446744073709551616q
+    let mut wides = Array.init 5 (\\i -> Wide {{ tag: (i as i8), value: base * ((i as i128) + 1q) + (i as i128) }})
+    assert (pick (ref wides) 0 == base)
+    assert (pick (ref wides) 3 == base * 4q + 3q)
+    put 3 (0q - base - 7q) (ref mut wides)
+    assert (pick (ref wides) 3 == 0q - base - 7q)
+    assert (pick (ref wides) 2 == base * 3q + 2q)
+    assert (pick (ref wides) 4 == base * 5q + 4q)
+    let copy = whole (ref wides) 3
+    assert (copy.tag == 2y)
+    assert (copy.value == 0q - base - 7q)
+
+test \"tuples and union payloads with an i128 keep both halves\" =
+    let base = 18446744073709551616q
+    let pairs = Array.init 5 (\\i -> ((i as i8), base * 9q - (i as i128)))
+    assert (second (ref pairs) 0 == base * 9q)
+    assert (second (ref pairs) 3 == base * 9q - 3q)
+    let amounts = [Small 3y, Large (base * 2q + 1q), Small (0y - 5y), Large (0q - base)]
+    assert (amount (ref amounts) 0 == 3q)
+    assert (amount (ref amounts) 1 == base * 2q + 1q)
+    assert (amount (ref amounts) 2 == 0q - 5q)
+    assert (amount (ref amounts) 3 == 0q - base)
+"
+    );
+    let module = analyze(&source).unwrap_or_else(|error| panic!("{error:?}"));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 2, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+/// The `target datalayout` that `clang` gives an empty C function compiled with `arguments`.
+fn clang_datalayout(clang: &str, arguments: &[&str], directory: &Path) -> String {
+    let source = directory.join("probe.c");
+    fs::write(&source, "void tsuzuri_probe(void) {}\n").unwrap();
+    let output = Command::new(clang)
+        .args(arguments)
+        .args(["-S", "-emit-llvm", "-o", "-"])
+        .arg(&source)
+        .output()
+        .unwrap_or_else(|error| panic!("{clang}: {error}"));
+    assert!(
+        output.status.success(),
+        "{clang} {arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let ir = String::from_utf8(output.stdout).unwrap();
+    let line = ir
+        .lines()
+        .find_map(|line| line.strip_prefix("target datalayout = \""))
+        .unwrap_or_else(|| panic!("{clang} {arguments:?} printed no data layout"));
+    line.trim_end().trim_end_matches('"').to_owned()
+}
+
+/// GE17: the table in `llvm::target_datalayout` is the data layout of the Clang that compiles the
+/// IR, for every target that Clang has a code generator for. A Clang whose layout differs makes
+/// this test fail: the table follows the bundled toolchain (LLVM 21).
+#[test]
+fn the_datalayout_table_matches_clang() {
+    let clang = std::env::var("TSUZURI_CLANG").unwrap_or_else(|_| "clang".to_owned());
+    let directory = scratch("datalayout");
+    let mut checked = Vec::new();
+    for triple in Triple::ALL {
+        let backend = match triple.arch() {
+            Arch::Aarch64 => "aarch64",
+            Arch::X86_64 => "x86-64",
+        };
+        if !has_backend(&clang, backend) {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "{clang} cannot generate code for {backend}"
+            );
+            eprintln!(
+                "skipping {}: {clang} has no {backend} backend",
+                triple.name()
+            );
+            continue;
+        }
+        let target = format!("--target={}", triple.clang_target());
+        assert_eq!(
+            llvm::target_datalayout(false, false, Platform::new(Some(triple))),
+            Some(clang_datalayout(&clang, &[&target], &directory).as_str()),
+            "{}",
+            triple.name()
+        );
+        checked.push(triple.name());
+    }
+    for (memory64, target) in [
+        (false, "wasm32-unknown-unknown"),
+        (true, "wasm64-unknown-unknown"),
+    ] {
+        if !has_backend(&clang, &target[..6]) {
+            eprintln!("skipping {target}: {clang} has no WebAssembly backend");
+            continue;
+        }
+        assert_eq!(
+            llvm::target_datalayout(true, memory64, Platform::HOST),
+            Some(clang_datalayout(&clang, &[&format!("--target={target}")], &directory).as_str()),
+            "{target}"
+        );
+        checked.push(target);
+    }
+    // A build without `--target` leaves the target to Clang on a POSIX host; on Windows the driver
+    // names the MSVC target, which the loop above covers.
+    if !cfg!(windows)
+        && let Some(layout) = llvm::target_datalayout(false, false, Platform::HOST)
+    {
+        assert_eq!(layout, clang_datalayout(&clang, &[], &directory), "host");
+        checked.push("host");
+    }
+    assert!(!checked.is_empty());
+    fs::remove_dir_all(directory).unwrap();
+}
+
 fn load(directory: &Path, text: &str) -> (Project, tsuzuri::check::CheckedModule) {
     let path = directory.join("Answer.tz");
     fs::write(&path, text).unwrap();

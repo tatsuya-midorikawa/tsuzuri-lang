@@ -39,9 +39,33 @@ pub(super) fn with_vector_alignment(ir: String) -> String {
     if !ir.contains(" x ") {
         return ir;
     }
-    let mut hits: Vec<usize> = WIDE_VECTORS
+    with_access_alignment(ir, &WIDE_VECTORS, wide_types, aligned_access)
+}
+
+/// The spelling of the integer that `with_wide_integer_alignment` looks for.
+const WIDE_INTEGER: &str = "i128";
+
+/// GE17: the `target datalayout` of the module aligns `i128` to 16 bytes, and LLVM's parser gives a `load` or
+/// `store` that states no alignment the one that this layout gives its type. The Clang that builds the module
+/// replaces the layout with its own afterwards and keeps those alignments, and before LLVM 18 its layout for x86-64
+/// and WebAssembly aligns `i128` to 8 bytes (the layout that `layout_bound(.., true)` models). So every load and
+/// store of a type that holds an `i128` states `align 8` or less, which the storage has under every one of those
+/// layouts. The lines are found as `with_vector_alignment` finds them.
+pub(super) fn with_wide_integer_alignment(ir: String) -> String {
+    with_access_alignment(ir, &[WIDE_INTEGER], wide_integer_types, wide_integer_access)
+}
+
+/// `ir` with the lines that `aligned` changes: it gets a line and the named types of `named` whose accesses are
+/// candidates. Only the lines that spell one of `needles` are read, unless one of them defines a type.
+fn with_access_alignment(
+    ir: String,
+    needles: &[&str],
+    named: for<'a> fn(&'a str) -> BTreeSet<&'a str>,
+    aligned: fn(&str, &BTreeSet<&str>) -> Option<String>,
+) -> String {
+    let mut hits: Vec<usize> = needles
         .iter()
-        .flat_map(|vector| ir.match_indices(vector).map(|(at, _)| at))
+        .flat_map(|needle| ir.match_indices(needle).map(|(at, _)| at))
         .collect();
     if hits.is_empty() {
         return ir;
@@ -59,9 +83,9 @@ pub(super) fn with_vector_alignment(ir: String) -> String {
         read = end;
         let line = &ir[start..end];
         if line.starts_with('%') && line.contains(" = type ") {
-            return with_vector_alignment_by_lines(ir);
+            return with_access_alignment_by_lines(ir, named, aligned);
         }
-        if let Some(aligned) = aligned_access(line, &BTreeSet::new()) {
+        if let Some(aligned) = aligned(line, &BTreeSet::new()) {
             edits.push((start..end, aligned));
         }
     }
@@ -79,12 +103,16 @@ pub(super) fn with_vector_alignment(ir: String) -> String {
     output
 }
 
-/// [`with_vector_alignment`] over every line, for a text that names a type holding a wide vector.
-fn with_vector_alignment_by_lines(ir: String) -> String {
-    let wide = wide_types(&ir);
+/// [`with_access_alignment`] over every line, for a text that defines a type whose accesses are candidates.
+fn with_access_alignment_by_lines(
+    ir: String,
+    named: for<'a> fn(&'a str) -> BTreeSet<&'a str>,
+    aligned: fn(&str, &BTreeSet<&str>) -> Option<String>,
+) -> String {
+    let named = named(&ir);
     let mut output = String::with_capacity(ir.len());
     for line in ir.split_inclusive('\n') {
-        match aligned_access(line, &wide) {
+        match aligned(line, &named) {
             Some(aligned) => output.push_str(&aligned),
             None => output.push_str(line),
         }
@@ -98,24 +126,41 @@ pub(super) fn wide_types(ir: &str) -> BTreeSet<&str> {
 }
 
 pub(super) fn wide_types_for<'a>(ir: &'a str, vectors: &[&str]) -> BTreeSet<&'a str> {
-    let mut wide = BTreeSet::new();
     if !ir.contains(" x ") || !vectors.iter().any(|vector| ir.contains(vector)) {
-        return wide;
+        return BTreeSet::new();
     }
+    types_holding(ir, |body, wide| holds_wide_vector_for(body, wide, vectors))
+}
+
+/// The named types of `ir` that hold an `i128` which the layout aligns (`holds_wide_integer`).
+pub(super) fn wide_integer_types(ir: &str) -> BTreeSet<&str> {
+    if !ir.contains(WIDE_INTEGER) {
+        return BTreeSet::new();
+    }
+    types_holding(ir, holds_wide_integer)
+}
+
+/// The named types of `ir` whose definition `holds` what a pass looks for, directly or through the named types
+/// found so far.
+fn types_holding<'a>(
+    ir: &'a str,
+    holds: impl Fn(&str, &BTreeSet<&'a str>) -> bool,
+) -> BTreeSet<&'a str> {
     let definitions: Vec<(&str, &str)> = ir
         .lines()
         .filter(|line| line.starts_with('%'))
         .filter_map(|line| line.split_once(" = type "))
         .collect();
+    let mut found = BTreeSet::new();
     loop {
-        let before = wide.len();
+        let before = found.len();
         for (name, body) in &definitions {
-            if !wide.contains(name) && holds_wide_vector_for(body, &wide, vectors) {
-                wide.insert(*name);
+            if !found.contains(name) && holds(body, &found) {
+                found.insert(*name);
             }
         }
-        if wide.len() == before {
-            return wide;
+        if found.len() == before {
+            return found;
         }
     }
 }
@@ -135,17 +180,53 @@ pub(super) fn holds_wide_vector_for(ty: &str, wide: &BTreeSet<&str>, vectors: &[
         })
 }
 
+/// Whether the type `ty` is aligned as an `i128` is: it is one, or a struct or an array that holds one, directly or
+/// through the `wide` named types. A packed struct is aligned to 1 byte and a vector to its own size, whatever they
+/// hold, and a type whose name alone spells `i128` (`Maybe[ref i128]`) holds none.
+fn holds_wide_integer(ty: &str, wide: &BTreeSet<&str>) -> bool {
+    let ty = ty.trim();
+    if let Some(array) = ty.strip_prefix('[').and_then(|ty| ty.strip_suffix(']')) {
+        return array
+            .split_once(" x ")
+            .is_some_and(|(_, element)| holds_wide_integer(element, wide));
+    }
+    if let Some(fields) = ty.strip_prefix('{').and_then(|ty| ty.strip_suffix('}')) {
+        return cpu::split_top_level_args(fields)
+            .is_some_and(|fields| fields.iter().any(|field| holds_wide_integer(field, wide)));
+    }
+    ty == WIDE_INTEGER || wide.contains(ty)
+}
+
 /// The line with `align 16` when it loads or stores a type that holds a wide vector without
 /// already stating an alignment of at most 16.
 fn aligned_access(line: &str, wide: &BTreeSet<&str>) -> Option<String> {
+    if !holds_wide_vector(accessed_type(line)?, wide) {
+        return None;
+    }
+    restated(line, 16)
+}
+
+/// The line with `align 8` when it loads or stores a type that holds an aligned `i128` without already stating
+/// an alignment of at most 8.
+fn wide_integer_access(line: &str, wide: &BTreeSet<&str>) -> Option<String> {
+    if !holds_wide_integer(accessed_type(line)?, wide) {
+        return None;
+    }
+    restated(line, 8)
+}
+
+/// The type that the line loads or stores, when it is a `load` or a `store`.
+fn accessed_type(line: &str) -> Option<&str> {
     let trimmed = line.trim_start();
     let accessed = match trimmed.strip_prefix("store ") {
         Some(rest) => rest,
         None => trimmed.split_once(" = load ")?.1,
     };
-    if !holds_wide_vector(leading_type(accessed)?, wide) {
-        return None;
-    }
+    leading_type(accessed)
+}
+
+/// The access `line` with `align <alignment>`, unless it states an alignment of at most that already.
+fn restated(line: &str, alignment: u64) -> Option<String> {
     let (body, newline) = if let Some(body) = line.strip_suffix("\r\n") {
         (body, "\r\n")
     } else if let Some(body) = line.strip_suffix('\n') {
@@ -155,13 +236,18 @@ fn aligned_access(line: &str, wide: &BTreeSet<&str>) -> Option<String> {
     };
     let (code, metadata) = body.split_at(body.find(", !").unwrap_or(body.len()));
     let code = match code.rsplit_once(", align ") {
-        Some((_, align)) if align.trim().parse::<u64>().is_ok_and(|align| align <= 16) => {
+        Some((_, stated))
+            if stated
+                .trim()
+                .parse::<u64>()
+                .is_ok_and(|stated| stated <= alignment) =>
+        {
             return None;
         }
         Some((head, _)) => head,
         None => code,
     };
-    Some(format!("{code}, align 16{metadata}{newline}"))
+    Some(format!("{code}, align {alignment}{metadata}{newline}"))
 }
 
 /// The type at the start of a load or store operand list.
@@ -1061,6 +1147,7 @@ mod tests {
 
     #[test]
     fn only_the_lines_of_wide_vectors_are_read() {
+        let by_lines = |ir: String| with_access_alignment_by_lines(ir, wide_types, aligned_access);
         // PB22: the search for the vector types gives the text that the pass over every line gives.
         for ir in [
             "define void @f(ptr %p) {\n  %v = load <16 x i16>, ptr %p, align 2\n  store <16 x i16> %v, ptr %p, align 2\n  ret void\n}\n",
@@ -1073,7 +1160,7 @@ mod tests {
         ] {
             assert_eq!(
                 with_vector_alignment(ir.to_owned()),
-                with_vector_alignment_by_lines(ir.to_owned()),
+                by_lines(ir.to_owned()),
                 "{ir}"
             );
         }
@@ -1085,10 +1172,7 @@ mod tests {
             "@c = constant [9000 x i8] c\"{}\"\n  %v = load <8 x i32>, ptr @c\n",
             "<8 x i32>".repeat(1000)
         );
-        assert_eq!(
-            with_vector_alignment(constant.clone()),
-            with_vector_alignment_by_lines(constant)
-        );
+        assert_eq!(with_vector_alignment(constant.clone()), by_lines(constant));
         let runtime = include_str!("runtime/string_v128.ll");
         assert!(has_wide_vectors(runtime));
         assert_eq!(with_vector_alignment(runtime.to_owned()), runtime);
@@ -1100,9 +1184,34 @@ mod tests {
         let crlf_cases = "  %v = load <16 x i16>, ptr %p, align 2\r\n  store <16 x i16> %v, ptr %p, align 2\r\n  store <4 x double> %w, ptr %q, align 32\r\n  %u = load <8 x i32>, ptr %r\r\n";
         let expected = "  %v = load <16 x i16>, ptr %p, align 2\r\n  store <16 x i16> %v, ptr %p, align 2\r\n  store <4 x double> %w, ptr %q, align 16\r\n  %u = load <8 x i32>, ptr %r, align 16\r\n";
         assert_eq!(with_vector_alignment(crlf_cases.to_owned()), expected);
+        assert_eq!(by_lines(crlf_cases.to_owned()), expected);
+    }
+
+    #[test]
+    fn accesses_that_hold_an_i128_state_at_most_8() {
+        let by_lines = |ir: String| {
+            with_access_alignment_by_lines(ir, wide_integer_types, wide_integer_access)
+        };
+        // GE17: an `i128`, and a struct or an array that holds one; an alignment of at most 8 stays, and
+        // the metadata of the line and its line ending stay behind the alignment.
+        let literal = "  %a = load i128, ptr %p\n  store i128 %a, ptr %q, align 16, !tz.site !3\r\n  store { i8, [1 x i128] } %c, ptr %q, align 4\n  %d = load { i64, { i8, i128 } }, ptr %p";
+        let expected = "  %a = load i128, ptr %p, align 8\n  store i128 %a, ptr %q, align 8, !tz.site !3\r\n  store { i8, [1 x i128] } %c, ptr %q, align 4\n  %d = load { i64, { i8, i128 } }, ptr %p, align 8";
+        assert_eq!(with_wide_integer_alignment(literal.to_owned()), expected);
+        assert_eq!(by_lines(literal.to_owned()), expected);
+        // A named type holds one through other named types.
+        let named = "%T = type { i8, i128 }\n%\"tz.union.M.U\" = type { i64, [2 x %T] }\n%V = type { ptr, i64 }\n  %b = load %\"tz.union.M.U\", ptr %p\n  store %T %t, ptr %q\n  %v = load %V, ptr %p\n";
+        let expected = "%T = type { i8, i128 }\n%\"tz.union.M.U\" = type { i64, [2 x %T] }\n%V = type { ptr, i64 }\n  %b = load %\"tz.union.M.U\", ptr %p, align 8\n  store %T %t, ptr %q, align 8\n  %v = load %V, ptr %p\n";
+        assert_eq!(with_wide_integer_alignment(named.to_owned()), expected);
+        assert_eq!(by_lines(named.to_owned()), expected);
+        // What the layout does not align as an `i128`: a packed struct, a vector, a type whose name alone
+        // spells it, an access that is not a plain `load` or `store`, and the other integers.
+        let others = "%P = type <{ i8, i128 }>\n%\"tz.union.Maybe[ref i128]\" = type { i8, ptr }\n  %d = load %P, ptr %p\n  %e = load %\"tz.union.Maybe[ref i128]\", ptr %p\n  %f = load <2 x i128>, ptr %p\n  store <{ i8, i128 }> %g, ptr %p\n  %h = load atomic i128, ptr %p seq_cst, align 16\n  %i = load i64, ptr %p\n  %j = add i128 %a, 1\n";
+        assert_eq!(with_wide_integer_alignment(others.to_owned()), others);
+        assert_eq!(by_lines(others.to_owned()), others);
+        assert!(wide_integer_types(others).is_empty());
         assert_eq!(
-            with_vector_alignment_by_lines(crlf_cases.to_owned()),
-            expected
+            wide_integer_types(named),
+            BTreeSet::from(["%T", "%\"tz.union.M.U\""])
         );
     }
 }

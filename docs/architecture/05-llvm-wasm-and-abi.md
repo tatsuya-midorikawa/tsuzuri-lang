@@ -13,6 +13,18 @@ intrinsic の外部宣言は組み込み関数と通常の式で共通化され�
 借用可能な値のメモリ領域は関数のエントリーブロックに集約して配置されます。所有値を move すると移動元のメモリ領域は即座にゼロクリアされ、スコープ終了時に残存する文字列、配列、リスト、およびクロージャ環境が確実に解放されます（レコードの部分 move も同一の機構に従います）。どの経路でもムーブ済みか生存かが決まるローカルでは、このゼロクリアとムーブ済みの値の解放を出力しません（「解放計画（PR62）」）。パディングを含むタプルおよび非パックなユーザーレコードへの代入・ムーブ元ゼロクリア・`clone_value` は `llvm_layout::store_preserving_padding` によりフィールド単位ストアへ分解され、`UnionLayout::TagInPadding` がパディング内に格納したタグバイトを LLVM の `MemcpyOpt` 等が上書きしないことを保証します（PM28）。また `UnionLayout::Niche` の `ByteRange` ニッチが `bool` 葉を再利用する場合は、LLVM IR の当該葉のみを `i8` へ拡張（`Maybe<bool>` は `i8`、集成体は同オフセット構造体）することで LLVM および `--backend fast` における `i1` ビット切り詰めを防止し、タグ判定は `icmp ult i8` と `O(1)` 分岐なし `select` 命令列で出力します。`llvm_debug.rs`・`src/runtime/tsuzuri.natvis`・`src/kg/layout.rs`・`llvm/constants.rs`・`llvm_return_slot.rs` のすべてが単一の `UnionLayout` 記述子を参照します。
 スタックフレームの領域を指している可能性のあるスロットの解放や、再代入前の解放処理においては、前述のアドレス判定ロジックによりフレーム領域を誤って `free` しないよう保護されています。
 
+#### モジュール先頭の `target datalayout`（GE17）
+
+`emit_program` は、`source_filename` の次の行に `target datalayout = "..."` を出力します。値は `llvm::target_datalayout` の固定表から取ります。表のキーは、WebAssembly ではポインタ幅（`wasm32`・`wasm64`）、native では `current_platform()` のアーキテクチャ（`aarch64`・`x86_64`）とオブジェクト形式（Mach-O・ELF・COFF）です。表にないホストアーキテクチャでは、この行は出力されません。
+Clang は、テキスト IR の `load`・`store`・`alloca` に書かれていないアラインメントを、`--target` を適用する前の構文解析の時点で確定します。行がないモジュールには LLVM の既定レイアウト（ポインタ 8 バイト、`i64` の ABI アラインメント 4 バイト）が使われるため、`wasm32` ではオフセット 4 のポインタ（`{ i32, ptr }` の第 2 フィールド）の読み書きに `align 8` が付き、64-bit ターゲットでは `i64` の読み書きが `align 4` に下がっていました。
+コード生成単位への分割（`llvm_split.rs`）は、ヘッダの `target` で始まる行を全単位へ複写します。`-O0` の単位、ThinLTO の単位、`--emit llvm`・`bitcode` の単一モジュールは、同じ行を持ちます。
+`target triple` は出力されません。macOS のバージョンを含む表記が `--target` と一致せず、Clang が `-Woverride-module` を報告するためです。
+表の値は、同梱ツールチェーンの Clang（LLVM 21）が各ターゲットに出力する文字列です。`tests/targets.rs` の `the_datalayout_table_matches_clang` が、空の C 関数を `clang -S -emit-llvm` でコンパイルした結果と表を全ターゲットで照合し、`tests/codegen_units.mjs` の `GE17` が、全単位の行と `wasm32` のポインタのアラインメント（4 以下）を検査します。LLVM の更新で文字列が変わったときは、照合テストが失敗するので、表を更新します。
+表の値は、全ターゲットで `i128` を 16 バイト境界に揃えます（`i128:128`）。x86-64 の `i128` の ABI アラインメントは LLVM 17 まで 8 バイトで（LLVM 18 から 16 バイト）、WebAssembly も古い LLVM では 8 バイトです。そのような Clang は、構文解析の後でモジュールのレイアウトを自身の値に置き換えますが、構文解析の時点で確定した `align 16` は書き換えません。`{ i8, i128 }` の `i128` はオフセット 8 に配置されるので、`align` のない `load`・`store` は、16 バイト境界にないアドレスを `align 16` で読み書きする未定義動作になります。
+このため、`target datalayout` を出力するモジュールでは、`emit_program` の最後のパス `simd::with_wide_integer_alignment` が、`i128` を持つ型の `load` と `store` に `align 8` を明示します。対象は、`i128` 自体、`i128` をフィールドまたは要素に持つ構造体と配列、それらを含む名前付き型です。パック構造体（`<{ ... }>`。アラインメントは 1 バイト）、ベクトル、名前に `i128` を含むだけの型（`Maybe[ref i128]` など）は対象外です。8 は、レイアウトの下限モデル（`layout_bound(.., true)`）が `i128` に使うアラインメントと同じ値で、どのバージョンの Clang のレイアウトでも実際のアラインメント以下です。8 より大きいアラインメントを明示した行は 8 に下げられ、8 以下を明示した行は変更されません。この規則は全ターゲットに共通なので、生成される IR は Clang のバージョンに依存しません。`alloca` は対象外です。`alloca` のアラインメントは確保する領域の境界を決める値で、実際のレイアウトより大きくても未定義動作になりません。
+コード生成単位のセクションを直接組み立てる経路（`emit_program_sections_direct`）では、セクションごとに同じパスが適用されます。名前付き型の定義と、その型を読み書きする関数は別のセクションにあるので、`i128` を持つ名前付き型があるプログラムは、256-bit ベクトルを使うプログラムと同じく、全体を 1 つのテキストにしてから分割する経路でビルドされます。
+`tests/targets.rs` の `accesses_of_an_i128_state_the_alignment_of_every_layout` が全 9 トリプルと `wasm32` の IR を、`records_tuples_and_unions_with_an_i128_keep_their_values` が native と `wasm32` の `-O0`・`-O3` の実行結果を、`tests/codegen_units.mjs` の `GE17` が Clang の確定したアラインメント（8 以下）を検査します。
+
 #### 局所変数の配置先（PB16）
 
 局所変数は、エントリーブロックのスロット（`alloca`）か、スロットを持たない SSA の値かのどちらかです（`FunctionEmitter` の `locals` と `ssa_locals`。1 つの局所変数はどちらか一方にだけ入ります）。
