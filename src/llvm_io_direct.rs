@@ -63,7 +63,9 @@ pub(super) fn run_direct_io(module: Cow<'_, CheckedModule>) -> Cow<'_, CheckedMo
     for (id, function) in functions.iter_mut().enumerate() {
         let jumps = !plan.watches
             || !plan.ends_in_run(&function.body, &types)
-            || plan.drops_unseen(function, &types);
+            || drops_unseen(function, &types, &|expression| {
+                plan.unmade(expression, &types)
+            });
         plan.rewrite(&mut function.body, id, true, jumps, &types);
     }
     Cow::Owned(module)
@@ -149,41 +151,18 @@ impl Plan {
         }
     }
 
-    /// Whether the program cannot see when anything that `function` owns is dropped, so that a tail
-    /// call may drop it before the callee runs instead of after the callee has returned.
-    fn drops_unseen(&self, function: &CheckedFunction, types: &TypeContext<'_>) -> bool {
-        !function
-            .parameters
-            .iter()
-            .any(|parameter| seen_to_drop(&parameter.ty, types))
-            && self.unseen(&function.body, types)
-    }
-
-    fn unseen(&self, expression: &TypedExpr, types: &TypeContext<'_>) -> bool {
-        let seen = |ty: &Type| seen_to_drop(ty, types);
-        // The `IO` value that the rewrite does not make is no value of the function. What the run
-        // gives is, also where the function does not name it again.
-        if self.run(expression, types).is_some()
-            && let Some((_, [action])) = user_call(expression)
-            && let Some((_, arguments)) = user_call(action)
-        {
-            return !seen(&expression.ty)
-                && arguments
-                    .iter()
-                    .all(|argument| self.unseen(argument, types));
-        }
-        let own = match &expression.kind {
-            // A function has no environment, and what a closure captures is a child.
-            TypedExprKind::Function(_) | TypedExprKind::Closure(..) => false,
-            TypedExprKind::ForEach(each) => {
-                seen(&each.local.ty) || seen(&each.owner.ty) || seen(&expression.ty)
-            }
-            _ => seen(&expression.ty),
+    /// The arguments of `f` in `IO.run (f a1 ... an)`, a call that `run` replaces: the `IO` value
+    /// that the rewrite does not make is no value of the function that runs it.
+    fn unmade<'a>(
+        &self,
+        expression: &'a TypedExpr,
+        types: &TypeContext<'_>,
+    ) -> Option<&'a [TypedExpr]> {
+        self.run(expression, types)?;
+        let (_, [action]) = user_call(expression)? else {
+            return None;
         };
-        !own && expression
-            .children()
-            .into_iter()
-            .all(|child| self.unseen(child, types))
+        Some(user_call(action)?.1)
     }
 
     /// Replaces the calls in `expression`, part of the body of `function`. A call at the end of the
@@ -279,6 +258,49 @@ impl Plan {
             passed,
         );
     }
+}
+
+/// Whether the program cannot see when anything that `function` owns is dropped, so that a call
+/// which becomes a jump may drop it before the callee runs instead of after the callee has
+/// returned. `unmade` gives the arguments of a call whose own value the function never makes.
+pub(super) fn drops_unseen<'a>(
+    function: &'a CheckedFunction,
+    types: &TypeContext<'_>,
+    unmade: &dyn Fn(&'a TypedExpr) -> Option<&'a [TypedExpr]>,
+) -> bool {
+    !function
+        .parameters
+        .iter()
+        .any(|parameter| seen_to_drop(&parameter.ty, types))
+        && unseen(&function.body, types, unmade)
+}
+
+fn unseen<'a>(
+    expression: &'a TypedExpr,
+    types: &TypeContext<'_>,
+    unmade: &dyn Fn(&'a TypedExpr) -> Option<&'a [TypedExpr]>,
+) -> bool {
+    let seen = |ty: &Type| seen_to_drop(ty, types);
+    // What the call gives is a value of the function, also where the function does not name it
+    // again.
+    if let Some(arguments) = unmade(expression) {
+        return !seen(&expression.ty)
+            && arguments
+                .iter()
+                .all(|argument| unseen(argument, types, unmade));
+    }
+    let own = match &expression.kind {
+        // A function has no environment, and what a closure captures is a child.
+        TypedExprKind::Function(_) | TypedExprKind::Closure(..) => false,
+        TypedExprKind::ForEach(each) => {
+            seen(&each.local.ty) || seen(&each.owner.ty) || seen(&expression.ty)
+        }
+        _ => seen(&expression.ty),
+    };
+    !own && expression
+        .children()
+        .into_iter()
+        .all(|child| unseen(child, types, unmade))
 }
 
 /// The instances of `name` in the standard library's `IO`, whatever the program calls `IO`.

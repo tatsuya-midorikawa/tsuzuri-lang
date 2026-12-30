@@ -10344,6 +10344,8 @@ struct FunctionEmitter<'a, 'b> {
     vec_max_pushes: Option<usize>,
     ranges: crate::ranges::RangeFacts,
     self_tail: Option<crate::self_tail::Plan>,
+    /// PS02: where the rounds of the wrapped self calls of `self_tail` keep what they set aside.
+    wrap: Option<emitter_expr::WrapSlots>,
     borrowed_worker: bool,
     /// PM30: when true, this emitter generates a `void` streaming join worker that appends its
     /// returned `string` directly into `%tz.join.sink` (`{ %tz.array, i64, i8 }`).

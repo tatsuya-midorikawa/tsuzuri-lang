@@ -1339,12 +1339,17 @@ int64_t pm13_big_c_frame(int64_t seed) {
       : ["-fPIC"];
     execute(clangCmd, ["-c", "-O0", ...cTarget, cSource, "-o", cObj]);
 
+    // `deep_sum` binds the result of its self-call first: `pad[..] + deep_sum (n - 1)` runs as a loop
+    // (PS02), which is not the recursion this case sends to the default stack.
     writeFileSync(join(fallbackDir, "Main.tz"), `extern "pm13_big_c_frame" def pm13_big_c_frame :: i64 -> i64
 
 def rec deep_sum :: i64 -> i64
 fn rec deep_sum n =
     let pad: [i64; 64] = FixedArray.init (\\k -> k + n)
-    if n <= 0 then pad[0] else pad[(n % 64)] + deep_sum (n - 1)
+    if n <= 0 then pad[0]
+    else
+        let below = deep_sum (n - 1)
+        pad[(n % 64)] + below
 
 def run_indirect :: own Owned.Function<unit, i64> -> ref Channel<i64> -> unit
 fn run_indirect work out =

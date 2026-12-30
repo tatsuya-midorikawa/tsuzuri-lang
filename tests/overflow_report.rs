@@ -170,6 +170,65 @@ fn tail_call_arguments_are_sites_at_their_own_span() {
     }
 }
 
+/// PS02: the report names the `+` and the `*` that wrap, so a self call that one of them takes
+/// stays a call with its site. The bitwise operators are no sites and still loop.
+#[test]
+fn wrapped_self_calls_stay_sites_under_the_report() {
+    let source = "def rec count :: i64 -> i64 = \\n -> if n == 0 then 0 else 1 + count (n - 1)\n\
+                  def rec scale :: i64 -> i64 = \\n -> if n == 0 then 1 else 3 * scale (n - 1)\n\
+                  def rec bits :: i64 -> i64 = \\n -> if n == 0 then 0 else n ^ bits (n - 1)\n";
+    let function = |ir: &str, name: &str| {
+        let symbol = format!("@tz.fn.Main.{name}(");
+        ir.split("\n\n")
+            .find(|block| block.starts_with("define ") && block.contains(&symbol))
+            .unwrap_or_else(|| panic!("{name}\n{ir}"))
+            .to_owned()
+    };
+    for wasm in [false, true] {
+        let (ir, sites) = emit(source, wasm);
+        for (name, text, operation) in [
+            ("count", "1 + count (n - 1)", Operation::Add),
+            ("scale", "3 * scale (n - 1)", Operation::Multiply),
+        ] {
+            let body = function(&ir, name);
+            assert_eq!(
+                body.matches(&format!("@tz.fn.Main.{name}(")).count(),
+                2,
+                "wasm: {wasm}\n{body}"
+            );
+            assert!(!body.contains("br label %loop"), "wasm: {wasm}\n{body}");
+            assert!(
+                sites.iter().any(
+                    |site| &source[site.start..site.end] == text && site.operation == operation
+                ),
+                "wasm: {wasm} {name}: {sites:?}"
+            );
+        }
+        let body = function(&ir, "bits");
+        assert_eq!(
+            body.matches("@tz.fn.Main.bits(").count(),
+            1,
+            "wasm: {wasm}\n{body}"
+        );
+        assert!(body.contains("br label %loop"), "wasm: {wasm}\n{body}");
+    }
+
+    // Without the report the three functions are loops.
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        for name in ["count", "scale", "bits"] {
+            let body = function(&ir, name);
+            assert_eq!(
+                body.matches(&format!("@tz.fn.Main.{name}(")).count(),
+                1,
+                "wasm: {wasm}\n{body}"
+            );
+            assert!(body.contains("br label %loop"), "wasm: {wasm}\n{body}");
+        }
+    }
+}
+
 #[test]
 fn checked_wrapping_saturating_and_shift_forms_are_not_sites() {
     let source = "def safe :: i32 -> i32 -> Result<i32, 'E> = \\x y ->\n\
