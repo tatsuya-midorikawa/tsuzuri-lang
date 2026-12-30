@@ -240,6 +240,9 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C24 | [`Arena` のインプレース更新・スロット先行予約循環構築・プレース添字と多成分排他借用添字](_completed/C24-arena-inplace-cyclic-and-place-indexing.md) | P1 | L | C10, NC18, NC20 | done（2026-12-10。正準 `Arena.insert`・`remove`・`update` の `ref mut` インプレース化と `*_owned` 併設、`at_mut`・`get_mut`・`reserve`・`put`、単一ハンドルプレース添字 `g[h]` および 1〜4 要素ハンドル組の `Index`・`IndexBorrowMut` を実装） |
 | C25 | [排他スライス上の非 `Copy` 要素置換（`Array.replace_in`・`Array.try_replace_in`）の追加](_completed/C25-array-slice-in-place-element-replace.md) | P1 | S | PM33, PM34 | done（2026-12-29、Wave 30） |
 | C26 | [平坦 `@c_layout` レコードに対するバイトスライスおよび `BumpArena` からのゼロコピー型付きビュー投影](_completed/C26-safe-zero-copy-pod-slice-views.md) | P2 | L | C25 | done（2026-12-29、Wave 30） |
+| C27 | [`Seq` の終端集計・`take` API（`fold`・`each`・`take`・`any`・`find`）および `Iter` の遅延アダプタ・数値 SIMD 集計・スライスウィンドウビュー API の追加](C27-seq-terminal-combinators-and-iter-reduction-window-views.md) | P2 | M | – | todo |
+| C28 | [`Map`・`HashMap` の単一検索更新 `change`、借用スライス検索、一括構築 `of_array`/`of_list`、および連想コレクションの短絡走査 `try_fold` の追加](C28-associative-collection-change-borrowed-lookup-of-array-and-try-fold.md) | P2 | M | – | todo |
+| C29 | [`Vec` の所有消費イテレータ・`fold`、`Array.fold_map`、および `List`/`Map`/`Set` のゼロ確保条件集計 `count` の追加](C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md) | P2 | M | – | todo |
 
 ### D. 文字列・数値・組み込み関数
 
@@ -888,6 +891,10 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GE14 | [Windows の CI の最長ジョブを、単体テスト・同梱ツールチェーンの検査・検査の後半に分けて短縮する](_completed/GE14-split-windows-ci-jobs.md) | P1 | M | GE13 | done（2026-12-28。`windows-host.yml` が単体テスト・統合テストのスライス・検査の後半・同梱ツールチェーンの検査を別ジョブで実行し、PR の `vscode.yml` は `windows.yml` と重複する Windows の検査を持たない） |
 | GE15 | [Windows の `Net.send_file` が、短い送信でも相手が読むまで戻らず、相手が読まなければ 1 回に 1 秒かかる](_completed/GE15-windows-send-file-waits-for-the-reader.md) | P1 | S | – | done（2026-12-28。Windows の 64 KiB 以下の送信は、`TransmitFile` ではなくスタックのバッファと `send` で送る） |
 | GE16 | [PR #408 の標準ライブラリ整理で生じた `Iter.to_vec`・`SmallVec.to_array`・`List.list_of` の借用デグレと `Dir.tz` ホスト参照数台帳の不一致を解消する](_completed/GE16-stdlib-borrow-and-capability-ledger-regressions-after-slop-audit.md) | P1 | S | – | done（2026-12-30、Wave 32） |
+| GE17 | [単一 LLVM IR および全分割 CGU 先頭への `target datalayout` 出力による `wasm32` ポインタ整列 UB の修正と全ターゲット整列情報の適正化](GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md) | P0 | S | – | todo |
+| GE18 | [パイプライン適用 `x \|> f a` と通常の関数呼び出し `f a x` における `@no_alloc` エフェクト判定の完全一致化](GE18-pipeline-function-call-no-alloc-effect-parity.md) | P2 | S | – | todo |
+| GE19 | [`tsuzuri check --report fusion` によるストリーム融合成立・不成立理由レポートと大関数最適化上限到達レポートの追加](GE19-fusion-and-optimization-budget-diagnostic-reports.md) | P1 | M | – | todo |
+| GE20 | [ループ内 2 乗時間累積パターンのコンパイラ警告と関数型スタイル性能ガイド・標準ライブラリ計算量注記の整備](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) | P2 | M | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -2223,14 +2230,6 @@ graph LR
 
 Wave 5（親 [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の E28〜E31 の実装と、独立したレビュー・GitHub Copilot のレビューの中で、直さずに残した問題を 12 件起票しました。2026-12-18 に、E32 の統合で残した `@cfg` の項目を E37 として足し、知識グラフの 2 項目を GA43 に足しました。同じ日に、トレインの統合のレビューで見つけた `api-diff`・`doc` のターゲットの問題を E38 として足しました。どれも `main` の release のコンパイラ（HEAD `f934cba6` とコンパイラのソースが同じ）か、Wave 5 のトレインの dev ビルドで再現するか、そのコードを読んで確かめています。GA36・GA37 は Wave 5 より前からある問題で、ほかは Wave 5 の残りです。同じ調べで見つけたビルド速度の問題 1 件は、[_perfs/README.md](../_perfs/README.md) の PB52 にあります。13 件と、2026-12-18 に足した E37・E38 を、Wave 9（親 [PW09](../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）の子チケットにしました（利用者の指示）。
 
-| チケット | 種別 | 概要 | 承認 |
-| --- | --- | --- | --- |
-| [GA36](_completed/GA36-watch-runs-twice-for-a-manifest-project-given-by-a-relative-path.md) | 不具合（`watch`） | マニフェストのあるプロジェクトを相対パス（Windows では `\\?\` のない絶対パスでも）で `tsuzuri watch` に渡すと、起動の約 1 秒後に変更のない 2 回目の実行が始まる | 不要 |
-| [GA37](_completed/GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md) | 不具合（CLI） | `Main.tz` のないライブラリのディレクトリの `check`・`audit`・`fix` が `E2001` になる | 不要 |
-| [GA38](_completed/GA38-fmt-and-package-hash-walks-ignore-nested-package-roots.md) | 不具合（`fmt`） | `[sources]` のあるパッケージの `fmt` が、中の「path 依存の path 依存」のファイルを整形する。内容のハッシュの走査も同じ規則から外れている（今の規則では違いが見えない） | 不要 |
-| [GA39](_completed/GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md) | 不具合（`watch`） | `.tzlib` の入力と依存を監視しない。1 秒ごとの走査が、すべてのマニフェストを開いて解析する | 不要 |
-| [GA40](_completed/GA40-standalone-tzlib-cannot-get-a-lockfile-and-input-messages.md) | 不具合（CLI） | 版の要求を持つ `.tzlib` の lockfile を作る手段がない。`lockfile_missing` と `.tzlib` の入力の `E2000` の文が誤り | 不要 |
-| [GA41](_completed/GA41-tzlib-download-limit-depends-on-curl-and-fetch-has-no-time-limit.md) | 不具合（取得） | `.tzlib` の取得の 64 MiB の上限が、curl 8.4.0 より前では `Content-Length` のない応答に効かない。取得に時間の上限がない | 不要 |
 | [GA42](_completed/GA42-tool-outputs-show-instance-segments-of-coexisting-series.md) | 不具合（ツールの出力） | 系列のセグメントが知識グラフ・`tsuzuri doc`・`-g`・MCP に出て、知識グラフの brief が 2 つの系列をまとめる。依存パッケージの `export def` が `"export": true` | 不要 |
 | [GA43](_completed/GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md) | 不具合（知識グラフ） | ホストと違うターゲットの `build`・`test` が、知識グラフをそのターゲットのソースで書き換える。そのグラフの `E2009` の理由が「sources changed」になり、`test --affected` の BASE にするとターゲットの違いを変更として数える | 不要 |
 | [E36](_completed/E36-diagnostics-and-editor-for-names-out-of-package-scope.md) | 機能の追補 | パッケージの範囲の外の名前の候補と修正案をなくし、`[dependencies]` の案内を足し、言語サーバーの解決を型検査にそろえる | 不要 |
@@ -2713,3 +2712,17 @@ GE13 の後に残った最長の経路（win32-x64 の Rust テストと VS Code
 | [A64](_completed/A64-direct-style-io-def-and-io-effect-boundaries.md) | 機能（関数宣言・エフェクト境界） | `pure def` と対称なサンク確保 0 回の直接実行 `io def` と `io (...)` 関数型・呼び出し境界検査・暗黙 `Result`/`Maybe` 期待型伝播を導入する | 承認済み（2026-12-29） |
 | [E40](_completed/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md) | 機能（標準ライブラリ・自動移行） | 標準 OS・ソケット・入出力 API を直接実行 `io def` と共有借用引数へ統一し、旧記述への `E1040` + `tsuzuri fix` 自動書き換えを追加する | 承認済み（2026-12-29） |
 | [E41](_completed/E41-tooling-doc-api-diff-kg-lsp-for-io-def.md) | 機能（開発ツール連携） | `doc`・`api-diff`・`kg`・`find`・LSP・`guide`・VS Code 拡張を `io def` / `io (...)` に対応させる | 承認済み（2026-12-29） |
+
+## 追加チケット（2026-12-30。関数型スタイル性能改善計画に基づく正当性修正・診断レポート・標準ライブラリ遅延／連想 API 拡充：Wave 33・34・38 / GE17〜GE20・C27〜C29）
+
+[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（第 2 版）の 238 提案のうち、コード生成の正当性修正（`GE17`）、エフェクト検査の一貫性修正（`GE18`）、開発者向け融合／予算レポートと 2 乗累積警告（`GE19`・`GE20`）、および標準ライブラリ公開 API の拡充（`C27`〜`C29`）の **7 件**を機能チケットとして起票し、`_perfs/` 側の性能改善チケット 36 件とともに Wave 33（[PW33](../_perfs/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md)）・Wave 34（[PW34](../_perfs/PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)）・Wave 38（[PW38](../_perfs/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md)）へ組み込みました。
+
+| チケット | 分類 | 要旨 | 承認 |
+| --- | --- | --- | --- |
+| [GE17](GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md) | 不具合（コード生成正当性・整列） | 単一 IR と全分割 CGU 先頭へ `target datalayout` を出力し、`wasm32` のオフセット 4 ポインタ `align 8` UB と 64 bit 環境の `align 4` 低下を解消する | 不要 |
+| [GE18](GE18-pipeline-function-call-no-alloc-effect-parity.md) | 不具合（エフェクト検査） | パイプライン適用 `x \|> f a` と直接呼び出し `f a x` の `@no_alloc` エフェクト判定不一致を解消する | 不要 |
+| [GE19](GE19-fusion-and-optimization-budget-diagnostic-reports.md) | 機能（診断レポート） | `tsuzuri check --report fusion` でストリーム融合の成立・不成立理由を出力し、大関数での最適化上限スキップを可視化する | 要承認 |
+| [GE20](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) | 機能（警告・ドキュメント） | 自動ビルダ昇格対象外のループ内 2 乗累積に対する警告と、関数型パフォーマンスガイド・計算量注記を追加する | 要承認 |
+| [C27](C27-seq-terminal-combinators-and-iter-reduction-window-views.md) | 機能（`Seq`・`Iter` API） | `Seq` 終端関数（`fold`・`each`・`take`・`any`・`find`）と `Iter` の遅延アダプタ・数値集計・ウィンドウ／チャンクビューを追加する | 要承認 |
+| [C28](C28-associative-collection-change-borrowed-lookup-of-array-and-try-fold.md) | 機能（連想コレクション API） | `Map`/`HashMap.change`、借用スライスキー検索、一括構築 `of_array`/`of_list`、短絡走査 `try_fold` を追加する | 要承認 |
+| [C29](C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md) | 機能（`Vec`/`Array`/`List` API） | `Vec` の所有消費イテレータ／`fold`、`Array.fold_map`、および `List`/`Map`/`Set` の `count` を追加する | 要承認 |
