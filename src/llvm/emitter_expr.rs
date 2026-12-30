@@ -3718,7 +3718,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     ) -> bool {
         let id = sat.function;
         let function = &self.module.functions[id];
-        if !self.can_emit_saturated_direct_call(id) {
+        if !call_specialization::can_emit_saturated_direct_call(self.module, id) {
             return false;
         }
         if call_specialization::is_identity(function)
@@ -4800,7 +4800,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
                 if let Some(sat) =
                     call_specialization::as_saturated_direct_call(expression, self.module)
-                    && self.can_emit_saturated_direct_call(sat.function)
+                    && call_specialization::can_emit_saturated_direct_call(
+                        self.module,
+                        sat.function,
+                    )
                 {
                     if !self.globals.wasm
                         && sat.arguments.len() == 2
@@ -7679,7 +7682,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         };
         if let Some(id) = direct
             && arguments.len() == self.module.functions[id].parameters.len()
-            && self.can_emit_saturated_direct_call(id)
+            && call_specialization::can_emit_saturated_direct_call(self.module, id)
         {
             let sat = call_specialization::SaturatedDirectCall {
                 function: id,
@@ -8116,7 +8119,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if matches!(callee.kind, TypedExprKind::Call(..))
             && let Some(sat) =
                 call_specialization::as_saturated_call_parts(callee, arguments, self.module)
-            && self.can_emit_saturated_direct_call(sat.function)
+            && call_specialization::can_emit_saturated_direct_call(self.module, sat.function)
         {
             return self.emit_saturated_direct_call(&sat);
         }
@@ -8148,7 +8151,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 return self.make_closure(id, &values);
             }
             if arguments.len() == function.parameters.len()
-                && self.can_emit_saturated_direct_call(id)
+                && call_specialization::can_emit_saturated_direct_call(self.module, id)
             {
                 let sat = call_specialization::SaturatedDirectCall {
                     function: id,
@@ -8266,18 +8269,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             borrowed = false;
         }
         value
-    }
-
-    fn can_emit_saturated_direct_call(&self, id: usize) -> bool {
-        !matches!(
-            &self.module.functions[id].body.kind,
-            TypedExprKind::HostCall(import, _)
-                if import.data.is_some()
-                    || import.view.is_some()
-                    || import.callbacks
-                    || import.objc.is_some()
-                    || import.com.is_some()
-        )
     }
 
     pub(in crate::llvm) fn collect_specialized_callbacks(
@@ -8820,7 +8811,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             return self.mark_live(&expression.ty, record);
         }
         if let Some(sat) = call_specialization::as_saturated_direct_call(expression, self.module)
-            && self.can_emit_saturated_direct_call(sat.function)
+            && call_specialization::can_emit_saturated_direct_call(self.module, sat.function)
         {
             let mut sub_by_param: BTreeMap<usize, Vec<(Vec<usize>, Vec<usize>, ClosureTarget)>> =
                 BTreeMap::new();

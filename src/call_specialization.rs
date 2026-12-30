@@ -1018,6 +1018,22 @@ pub(crate) fn as_saturated_direct_call<'a>(
     }
 }
 
+/// Whether a saturated call of the user function `id` is written as a direct call of its symbol:
+/// every function but a host import that is lowered at each call site. The effect analysis reads
+/// it too (GE18): a pipe into a partial application builds no closure where the emitter writes
+/// this direct call.
+pub(crate) fn can_emit_saturated_direct_call(module: &CheckedModule, id: usize) -> bool {
+    !matches!(
+        &module.functions[id].body.kind,
+        TypedExprKind::HostCall(import, _)
+            if import.data.is_some()
+                || import.view.is_some()
+                || import.callbacks
+                || import.objc.is_some()
+                || import.com.is_some()
+    )
+}
+
 /// Normalizes saturated direct calls from separate `(callee, arguments)` slices (used by
 /// `FunctionEmitter::call` without reconstructing an enclosing `TypedExpr`).
 pub(super) fn as_saturated_call_parts<'a>(

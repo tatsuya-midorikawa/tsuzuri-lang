@@ -188,6 +188,98 @@ fn giving_a_function_to_its_own_first_argument_is_alloc() {
     );
 }
 
+/// GE18: a pipe has the verdict of the call that it is (`n |> f` of `f n`, `n |> g a` of `g a n`),
+/// and the partial application on its right counts where the emitter builds its closure.
+#[test]
+fn pipe_has_the_verdict_of_its_call() {
+    let add3 = "\ndef add3 :: i64 -> i64 -> i64 -> i64 = \\a b c -> a + b + c";
+    // The call borrows the function value in both forms.
+    for body in ["f n", "n |> f", "f (f n)", "n |> f |> f"] {
+        no_alloc(&format!(
+            "def apply :: (i64 -> i64) -> i64 -> i64 = \\f n -> {body}"
+        ));
+    }
+    no_alloc("def apply :: ref (i64 -> i64) -> i64 -> i64 = \\f n -> n |> (deref f)");
+    // A named function that receives every argument is one direct call.
+    for body in [
+        "curry_add 1 n",
+        "n |> curry_add 1",
+        "n |> curry_add 1 |> add3 1 2",
+    ] {
+        no_alloc(&format!("def f :: i64 -> i64 = \\n -> {body}{add3}"));
+    }
+    // A pipe whose result still takes arguments is a partial application, as the call is.
+    for body in ["curry_add n", "n |> curry_add", "add3 1 n", "n |> add3 1"] {
+        alloc(
+            &format!("def f :: i64 -> (i64 -> i64) = \\n -> {body}{add3}"),
+            "needs a closure environment",
+        );
+    }
+    // The partial application of a function value is built, and then applied to the piped value.
+    alloc(
+        "def apply :: (i64 -> i64 -> i64) -> i64 -> i64 = \\g n -> n |> g 1",
+        "needs a closure environment",
+    );
+    alloc(
+        "def f :: i64 -> i64 = \\n ->\n    let g = curry_add\n    n |> g 1",
+        "needs a closure environment",
+    );
+}
+
+/// GE18: the pipes that `@no_alloc` accepts allocate nothing when they run. The function value
+/// is chosen at run time, so the calls go through the closure and not through a specialization.
+#[test]
+fn accepted_pipes_allocate_nothing_at_run_time() {
+    let source = r#"def inc :: i64 -> i64 = \x -> x + 1
+def dec :: i64 -> i64 = \x -> x - 1
+def add :: i64 -> i64 -> i64 = \a b -> a + b
+def add3 :: i64 -> i64 -> i64 -> i64 = \a b c -> a + b + c
+
+@no_alloc
+def direct :: (i64 -> i64) -> i64 -> i64 = \f n -> f n
+
+@no_alloc
+def piped :: (i64 -> i64) -> i64 -> i64 = \f n -> n |> f
+
+@no_alloc
+def twice :: (i64 -> i64) -> i64 -> i64 = \f n -> n |> f |> f
+
+@no_alloc
+def through :: ref (i64 -> i64) -> i64 -> i64 = \f n -> n |> (deref f)
+
+@no_alloc
+def named :: i64 -> i64 = \n -> n |> add 1 |> add3 1 2
+
+test "accepted pipes" =
+    let f = if Array.len (ref [1, 2, 3]) > 2 then inc else dec
+    let start = Alloc.snapshot ()
+    let total = direct f 1 + piped f 1 + twice f 1 + through (ref f) 1 + named 1
+    let used = Alloc.since start
+    assert (used.allocs == 0)
+    assert (total == 14)
+"#;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/scratch")
+        .join(format!("ge18-pipes-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("Main.tz"), source).unwrap();
+    for target in ["native", "wasm32"] {
+        for opt in ["-O0", "-O3"] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["test", root.to_str().unwrap(), "--target", target, opt])
+                .env("TSUZURI_CACHE_DIR", root.join("cache"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{target} {opt}: {output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed; 0 ignored"),
+                "{target} {opt}: {output:?}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn matched_tuple_of_arrays_is_alloc() {
     alloc(
