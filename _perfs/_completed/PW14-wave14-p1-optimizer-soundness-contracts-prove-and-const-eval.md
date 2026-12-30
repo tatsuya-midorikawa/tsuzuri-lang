@@ -104,5 +104,5 @@
 
 - 連結成分レーン並列・バッチトレイン（G70）手順により、PW13 完了後の `main`（`df10c90e`）上で Stage 1（14 件: `GA64`, `GC78`, `GA65`, `GC24`, `GA66`, `GB05`, `GA91`, `GB85`, `GB87`, `GA93`, `GA94`, `GA76`, `GA73`, `GD68`）と Stage 2（7 件: `GB34`, `GC97`, `GB88`, `GA77`, `GB89`, `GD14`, `GB06`）の全 21 チケットを 1 チケット = 1 自己完結コミットとして統合。
 - PR #373 レビュー（Round 1〜3）で検出された実害指摘（`src/llvm_simplify.rs` の `inspect_rule_h_tails` 内側 `Match` の `lends_temporary` 検査、`tests/prove.rs` の Windows `#[cfg]` 分割、`src/pure_rules.rs` の `closed_callable` エイリアス・遅延コールバック判定、`src/prove_smt.rs` の集約フィールド `Drop` 宣言順・条件付き `DropId::Choice` 保持・非 `Drop` グルーピング保持・`own` 引数の callee スコープ移譲）をすべて修正済み。
-- `docs/architecture/04-ownership-and-lowering.md` の `GC78` 旧記述（`StructuralCompare` のタプル比較が要素インスタンスを辿らない旨）を更新し、範囲外で発見した `Effects::expr_disjoint_with_env` の要素インスタンス未走査を [GE12](../../_features/GE12-effects-expr-disjoint-skips-structural-and-interpolation-element-instances.md) として別起票。
+- `docs/architecture/04-ownership-and-lowering.md` の `GC78` 旧記述（`StructuralCompare` のタプル比較が要素インスタンスを辿らない旨）を更新し、範囲外で発見した `Effects::expr_disjoint_with_env` の要素インスタンス未走査を [GE12](../../_features/_completed/GE12-effects-expr-disjoint-skips-structural-and-interpolation-element-instances.md) として別起票。
 - `GD14` による `benchmarks/apps/Main.tz -O3 --emit llvm` 差分は 0 バイト（`@tz.alloc(` 55 行不変）、macOS arm64 `-O3` 命令数増分は `+0.036%`（`100,000 × 2,000`）・`+0.0056%`（`8 × 5,000,000`）。

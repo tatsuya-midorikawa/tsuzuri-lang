@@ -8,7 +8,7 @@
 | 依存 | [G57](_completed/G57-analysis-determinism-test-aborts-without-stderr.md)（理由を CI に残す手順） |
 | 後続 | – |
 | 関連 | [PB04](../_perfs/_completed/PB04-parallel-frontend.md)（`tsuzuri-frontend` のスレッド）, [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md)（2 回目と 3 回目の実行が含む、共通の解析の経路の計数の記録） |
-| 状態 | blocked（手順 2 は 2026-12-06 に実施し、手元では再現しなかった。今回の条件の sanitizer も誤りを報告しなかった。手順 1 の次の発生の crash report か、手順 4 の 150 回の完了を待つ。「調査の記録（2026-12-06）」。2026-12-11 に、コンパイラの子プロセスが標準エラーに何も書かずに失敗した候補が 1 回あり、150 回は記録の手順を広げた `main` の run #863 から数え直す。2026-12-23 の時点で 26 回。「判断」の 2026-12-17・2026-12-18・2026-12-23 の項） |
+| 状態 | blocked（手順 2 は 2026-12-06 に実施し、手元では再現しなかった。今回の条件の sanitizer も誤りを報告しなかった。手順 1 の次の発生の crash report か、手順 4 の 150 回の完了を待つ。「調査の記録（2026-12-06）」。2026-12-11 の子プロセス失敗を受けて `main` の run #863 から数え直したが、2026-12-22 の `main` run #900 で `SIGSEGV` と crash report を 1 件観測し解析を記録した。クラッシュ時点では `tsuzuri-frontend` 作業スレッドが存在せず外部クレートのフレームも観測されなかったが、原因は未確定のままで、#901〜#975 の連続 63 run（95 スライス job）は signal 0 件で 150 回まで残り 87 run。「判断」の 2026-12-30 の項） |
 | 起票 | 2026-12-05（G57 の実装で、原因を確定できなかった部分を分けて起票。HEAD `5b98b898`） |
 | 承認 | 不要（調査。修正がコンパイラの振る舞いを変える場合は、その内容で判断する） |
 | 主な影響ファイル | 未定（原因による。候補は `crates/tsuzuri-diagnostics/src/parallel.rs` と、解析の各段） |
@@ -24,6 +24,7 @@
 | 2026-12-03 | PR #193 | `tsuzuri tests::examples_and_fixtures_analyze_identically_on_every_thread_count_2_of_2` | 3.9 秒で SIGABRT | なし |
 | 2026-12-05 | `main` の `083ef0cd` | `tsuzuri tests::editor_diagnostics_with_the_named_std_modules_are_those_with_every_std_module` | 146.3 秒で SIGABRT | なし |
 | 2026-12-11（候補。原因が同じかは確かめていない） | `main` の `cce17115`（run 48888790366 の attempt 1） | `tsuzuri::suite_types effects_trap::ir_trap_sites_are_covered_by_the_rule_6_of_6` が起動した `tsuzuri` の子プロセス（`tests/fixtures/alloc_contracts` の LLVM IR の出力） | 子プロセスが失敗した。終了ステータスは残っていない | なし（子プロセスの標準エラーが空） |
+| 2026-12-22 | `main` の `bcec3845`（run #900 / `51120463604`、job `157864392447`） | `tsuzuri tests::editor_diagnostics_with_the_named_std_modules_are_those_with_every_std_module` | 88.021 秒で SIGSEGV（signal 11） | なし（G57 の crash report `tsuzuri-b04e46b2e875ae61-2026-12-22-173411.ips` を artifact `crash-reports-darwin-arm64-tests-1` で取得・解析済み） |
 
 - workspace の crate は `unsafe_code = "forbid"` を継承するが、この lint は外部の依存には及ばない。`tsuzuri` のテストに入る外部の crate は、`rustc_apfloat`・`serde_json` と、その依存の `bitflags`・`smallvec`・`itoa`・`memchr`・`serde_core`・`zmij` である（HEAD `5b98b898` の `cargo tree --locked -p tsuzuri -e normal,dev`）。workspace の安全な Rust のコードでスライスの反復子の前提が崩れるのは、std、外部の依存、ツールチェーン、実行環境のいずれかの不具合によるメモリーの破損と見るのが自然である。
 - GitHub の macOS 15.8.2 の runner で確かめたとおり、libmalloc はヒープの誤り（二重解放など）を検出すると、標準エラーが端末でなければ何も書かずに SIGABRT で終了する（G57）。標準エラーのない 3 回（2026-10-22 を含む）は、この形と一致する。確かめてはいない。
@@ -110,6 +111,18 @@ nightly の `rustc 1.102.0-nightly (61893d563 2026-12-04)` で、`-Zbuild-std --
   - `#880`（`50649731821`、job `156288476915`、`train/pw07-2`、2026-12-20）: `llvm::unit_tests::tests::list_cons_tail_handoff_survives_last_use_budget_exhaustion`（`src/llvm/tests.rs:2858:9` で panic）。
   - `#887`（`50717279585`、job `156501217812`、`train/pw09-all`、2026-12-21）: `tests::accepts_named_targets_and_rejects_unknown_ones`（`src/main.rs:8606:9` で panic）と `tests::docs_requires_output_and_rejects_build_options`（`src/main.rs:7372:13` で panic）。
   signal による終了（`SIGABRT`・`SIGSEGV`・`SIGBUS`・`signal:`）、`tsuzuri` 子プロセスの理由不明な失敗、crash report artifact はいずれも 0 件である。150 回まで残り 124 回。手順 1〜3 および手順 4 のトリガーを満たさないため、状態は `blocked` のまま維持する（注: バッチトレイン依頼時の「GA64」表記は本チケット `G64` を指す）。
+- 2026-12-30 の再集計と run `#900` crash report 解析（Wave 32 / [PW32](../_perfs/_completed/PW32-wave32-stream-fusion-element-instance-effects-and-macos-ci-audit.md)）: `#863`〜`#975` の `targets.yml` を全件確認したところ、前回集計（`#898` まで）の直後にあたる `main` の run `#900`（`51120463604`、HEAD `bcec38456a068f2f7048acd57c2f6b72c4e917ac`、2026-12-22 17:34:02 UTC、job `157864392447` `targets (darwin-arm64, tests-1)`）で、手順 1 が待っていた signal 異常終了と G57 crash report（artifact `crash-reports-darwin-arm64-tests-1` 内 `tsuzuri-b04e46b2e875ae61-2026-12-22-173411.ips`）が記録されていた。
+  - 環境と終了状況: `VirtualMac2,1`（`ARM-64`）、`macOS 15.8.3 (24H241)`、runner image `macos-15-arm64` `20261215.0602.1`、`rustc 1.100.1 (20ddd0171 2026-11-25)`。`cargo nextest` の単一テストプロセス（`running 1 test`）で `tsuzuri tests::editor_diagnostics_with_the_named_std_modules_are_those_with_every_std_module` が 88.021 秒後に `EXC_BAD_ACCESS` / `SIGSEGV`（`KERN_INVALID_ADDRESS at 0x0000501d8f689598`、`(Data Abort) byte read Translation fault`、`termination.byProc: "exc handler"`、`asi: null`、nextest 標準エラーは空）で終了した。
+  - 全 5 スレッドの構成と実行段:
+    - `Thread 0`（`main`）: `libtest::run_tests_console` の `CompletedTest` チャネル受信待ち。
+    - `Thread 1`（テスト本体）: `src/lib.rs` の `ScopedJoinHandle::join`（`_pthread_join`）で待機中。
+    - `Thread 2`（テスト側 `std::thread::scope` 作業スレッド 1）: `analyze_inputs_for_editor(..., Parallelism::fixed(1))` → `ownership::Checker::eval_match` の `State` 解放中に `BTreeMap::IntoIter::dying_next` から `libsystem_malloc.dylib` の `_szone_free + 148` を実行中。
+    - `Thread 3`（同 作業スレッド 2）: `ownership::uses` で `BTreeSet<usize>::insert`（`search_tree`）を実行中。
+    - `Thread 4`（同 作業スレッド 3、`faultingThread`）: `analyze_inputs_for_editor(..., Parallelism::fixed(1))` → `check_modules_collect` → `ordered_for_each_owned`（逐次経路）→ `BodyCheckContext::check_one` → `tsuzuri::check::regions::contract_parts` 終了時のローカル変数 `inputs: Vec<Vec<BTreeSet<String>>>` 解放（`drop_glue::<Vec<BTreeSet<String>>>` → `alloc::collections::btree::map::IntoIter<String, SetValZST>::dying_next + 420`）でクラッシュ。レジスタは `x3 = 0x000060002d179480`・`x7 = 0x000060002d1794e0`（`MALLOC_NANO` 上の 4 要素 `Vec<BTreeSet<String>>` バッファ、96 B）、`x0 = 0x0000501d8f689480`（`x3` と下位 16 bit `0x9480` が一致する非マップアドレス。NanoZone v2 フリーリスト XOR 値またはヒープメタデータ破損と整合）、`far = 0x0000501d8f689598`（`x0 + 0x118`）。
+  - 観測事実と原因の評価:
+    - 観測事実: ワークスペース全体が `unsafe_code = "forbid"` を指定している。当該テストは `Parallelism::fixed(1)` で実行されており、クラッシュ時点で `crates/tsuzuri-diagnostics/src/parallel.rs` の作業スレッド（`tsuzuri-frontend`）は存在しなかった。また、クラッシュ時の全 5 スレッドのスタックトレース上には外部クレートのフレームは含まれていなかった。
+    - 推定と未確定事項: クラッシュ時のスタックトレースはそれ以前の実行履歴を示さないため、クラッシュ前に実行された外部依存クレート・コンパイラ処理・`rustc 1.100.1` の `alloc`・macOS 15.8.3 の `libsystem_malloc`（NanoZone）・`VirtualMac2,1` VM 環境のいずれによる先行ヒープ破損も除外できない。原因は未確定のままのため、投機的な回避コードは追加しない。
+  - `#899`〜`#975` の集計: `#899`（成功 1 回）と `#900`（上記 `SIGSEGV` 1 回）の後、`#901`〜`#935` で `targets (darwin-arm64, tests-1)` が 31 run 完了（すべて成功）、`#936` の 2 スライス分割後は `#936`〜`#975` で 32 run（計 64 スライス job）が完了した（成功 59 job、失敗 5 job：`#949` `train/pw25-all`、`#956` `train/pw27-all`、`#961` `train/pw29-all` 2 スライス、`#965` `train/pw30-all` はすべて PR ブランチの通常アサーション panic で crash report 0 件・signal 0 件）。`#863` 通算は 90 run 完了・signal 1 件（`#900`）、`#900` 以降の連続無再発は **63 run（95 スライス job）** である。150 回まで残り **87 run** のため、経路 C により `PW32` から外して状態は `blocked` を維持する。
 
 ## 受け入れ条件
 
