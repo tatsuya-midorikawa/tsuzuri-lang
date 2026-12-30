@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.1230.2 - 2026-12-30
+
+- Bundled compiler: `2026.12.30+stable.2`.
+
+- Refresh the bundled compiler, standard library, completions, and offline handbook with Wave 32 (`PW32`) and extension/compiler refinements since `2026.1230.1`:
+  - Check element instance methods in `StructuralCompare`, `StructuralHash`, `StructuralDisplay`, and `Interpolated` during stream-fusion effect analysis so custom `Eq`, `Ord`, `Hash`, `Display`, and `Format` instances preserve trap and side-effect ordering while keeping zero-allocation fusion for pure element instances (`GE12`).
+  - Restore borrow contracts in `Iter.to_vec`, `SmallVec.to_array`, and `List` array-to-list conversion for lending iterators and loan-carrying `Copy` elements (`GE16`).
+  - Cache grouped standard-library fallback completions in memory and tighten test-discovery payload validation in the VS Code extension.
+
 ## 2026.1230.1 - 2026-12-30
 
 - Bundled compiler: `2026.12.30+stable.1`.
