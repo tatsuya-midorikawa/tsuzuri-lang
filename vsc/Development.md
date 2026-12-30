@@ -58,7 +58,8 @@ OS の最小版は VS Code、同梱 LLVM バイナリ、CodeLLDB の要件をす
 - **常駐 MCP セッションプール（`McpPool` / `McpSession`）**: プロジェクトルートごとに読み取り専用の `tsuzuri mcp --root <root>` を 1 プロセス常駐させ（作業ディレクトリは `os.tmpdir()`、最大 8 ルート LRU）、標準ライブラリナレッジグラフと事前索引済み型検索テーブル（`StdFindIndex` / `ViewFindIndex`）をメモリ上に保持します。初回は `TSUZURI_CACHE_DIR` の `kg-std` キャッシュもバックグラウンドで温めます。
 - **MCP Server Definition Provider**: `contributes.mcpServerDefinitionProviders`（ID: `tsuzuri.mcp`）と `vscode.lm.registerMcpServerDefinitionProvider` で、開いている各 Tsuzuri プロジェクトの `McpStdioServerDefinition` を自動提供します。
 - **Language Model Tools**: `contributes.languageModelTools` と `vscode.lm.registerTool` で 9 種の読み取り専用ツール（`tsuzuri_guide`、`tsuzuri_check`、`tsuzuri_explain`、`tsuzuri_find`、`tsuzuri_symbol`、`tsuzuri_brief`、`tsuzuri_search`、`tsuzuri_callers`、`tsuzuri_fix_plan`）を登録し、常駐 `McpPool` へ直接ルーティングします。
-- **設定支援コマンド**: `Tsuzuri: Configure AI Agents`（`tsuzuri.configureAi`）で外部クライアント向け MCP JSON のコピー、`.vscode/mcp.json` の出力、`AGENTS.md`・`llms.txt` の最新化を行います。
+- **ターミナル・CLI AI ツール連携**: 起動時（`onStartupFinished` を含む）に `<globalStorage>/bin` へ `tsuzuri` だけのシム（macOS / Linux はシンボリックリンク、Windows は `tsuzuri.cmd` と POSIX シェルラッパ）を生成し、`context.environmentVariableCollection` で統合ターミナルの `PATH` と `TSUZURI_CACHE_DIR` を自動設定します（同梱の `clang` や `lld` は `PATH` へ公開しません）。
+- **設定支援コマンド**: `Tsuzuri: Configure AI Agents`（`tsuzuri.configureAi`）で、外部シェルの `PATH` と 4 種の CLI AI ツール（Claude Code `~/.claude.json`、GitHub Copilot CLI `~/.copilot/mcp-config.json`、Gemini CLI `~/.gemini/settings.json`、Codex CLI `~/.codex/config.toml`）への一括登録・解除（登録後は拡張機能更新時に起動時自動追従）、外部クライアント向け MCP JSON のコピー、`.vscode/mcp.json` の出力、`AGENTS.md`・`llms.txt` の最新化を行います。
 
 ## ビルド・実行・テスト
 
