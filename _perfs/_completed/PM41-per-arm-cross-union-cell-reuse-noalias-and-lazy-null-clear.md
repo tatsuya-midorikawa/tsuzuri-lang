@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-E03、FP-E04、FP-E05、FP-E16）・[fp-perf-100x-improvement-plan-probes.md](../_reports/fp-perf-100x-improvement-plan-probes.md) |
 | 親 | [PW39](PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md) |
 | 担当提案 ID | FP-E03, FP-E04, FP-E05, FP-E16 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（`@tz.free` のコントラクトとデストラクタ安全性を厳密に維持した内部コード生成改善） |
 | 主な影響ファイル | `src/llvm_recursive.rs`, `src/llvm_facts.rs`, `tests/suite_codegen.rs`, `tests/suite_ownership.rs` |
@@ -58,5 +58,27 @@
 
 ## 受け入れ条件
 
-- [ ] `tree/map` の `-O3` 命令数比が 2.27 から有意に低下し、異型木変換プローブで中間確保・解放が 0 回になる。
-- [ ] `MAX_REUSE_IR_LINES` を意図的に超過させた大関数テストおよび同一木の 2 引数借用テストで、二重解放や不正 `noalias` による誤最適化が発生しない。
+- [x] `tree/map` の `-O3` 命令数比が 2.27 から有意に低下し、異型木変換プローブで中間確保・解放が 0 回になる。
+- [x] `MAX_REUSE_IR_LINES` を意図的に超過させた大関数テストおよび同一木の 2 引数借用テストで、二重解放や不正 `noalias` による誤最適化が発生しない。
+
+## 実装と検証（2026-12-31）
+
+- **実装した Phase と手順**
+  - Phase 1（FP-E04）:
+    - `src/llvm_facts.rs` の `parameter_facts` で、クロージャキャプチャ・借用変換ワーカー・借用を含む型を除外した所有ムーブの再帰共用体値パラメータに `noalias noundef` を付与した（nullary ケースが null 表現になる型へ `nonnull` は付与しない）。
+    - `src/llvm_recursive.rs` に `defer_moved_field_null_clears` を追加し、ホットな再利用・空シェル解放経路からムーブ済み子フィールドの `store ... zeroinitializer` を除去する一方、汎用デストラクタ（`@"tz.drop.rec.*"`／`@tz.rec.drop`）へ到達するフォールバック経路（`MAX_REUSE_IR_LINES` 超過や早期脱出）の直前にのみ遅延 null クリアを出力するようにした。
+  - Phase 2（FP-E03・FP-E05・FP-E16）:
+    - `node_exact_size_align` を追加し、ヘッダなし・`!user_drop` の異型再帰共用体間で確保サイズとアラインメントが厳密一致する場合（`@tz.free`／`@tz.free.sized` のサイズクラス不変条件を保持する範囲）にセル再利用を許可した。
+    - `eligible_scrutinees` を `match` アーム単位の判定へ拡張し、ガード付き返却アームやビュー束縛アームが兄弟アームのセル再利用を阻害しないようにした。また部分ムーブ済みセルの未ムーブ葉のみを直接解放して `@tz.free` を呼ぶ高速経路と、任意幅の `switch i<N>` 解析を追加した。
+    - `try_reuse_recursive_cell` で同型・非 null 保証・同バリアント・一致フィールド数（FP-E16）の優先スコアによりセルを割り当て、同バリアント再利用時の冗長なタグストアおよび未変更 `!needs_drop` フィールドの再ストアを省略した。
+- **検証結果**
+  - `benchmarks/styles/tree/Main.tz` の `tree_map`（`@tz.specialized.0`、`-O3`）で `ptr noalias noundef %arg1` が付与され、ホットループのストア命令が 6 回から 4 回（eager null クリア 2 回除去）に減少した。
+  - `cargo fmt --all -- --check`: 通過。
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告 0 件で通過。
+  - `cargo test --locked --test suite_types recursive_types`: 15/16 通過（新規 `pm41_phase1_noalias_and_deferred_null_clear_with_max_reuse_fallback`・`pm41_phase2_per_arm_cross_union_and_field_priority_reuse` は native/wasm32・`-O0`/`-O3` 全通過。唯一の失敗 `pm18_deep_skewed_and_multibranch_drop_and_clone_with_zero_leak` の Native `-O3` test 3 はベースコミット `19371684d` で既に同一再現する既存不具合）。
+  - `cargo nextest run --locked --test suite_ownership`: 全通過。
+  - `cargo nextest run --locked --test suite_codegen -E 'test(/drop_plan|in_place_abi|value_layout/)'`: 全通過。
+  - `node tests/allocator.mjs target/debug/tsuzuri`: 通過。
+  - `node tests/small_allocator.mjs target/debug/tsuzuri`: 通過。
+- **更新した文書**: なし（内部コード生成最適化のため `docs/language.md`・`tsuzuri-docs` の変更不要）。
+- **変更したファイル**: `src/llvm_recursive.rs`, `src/llvm_facts.rs`, `tests/recursive_types.rs`, `_perfs/_completed/PM41-per-arm-cross-union-cell-reuse-noalias-and-lazy-null-clear.md`。

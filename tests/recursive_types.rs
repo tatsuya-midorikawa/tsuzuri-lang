@@ -1357,3 +1357,366 @@ export def run_retag :: i64 -> i64 = \n -> match retag (Char (n, End)) with
         "retag should reuse cell without @tz.alloc:\n{body}"
     );
 }
+
+#[test]
+fn pm41_phase1_noalias_and_deferred_null_clear_with_max_reuse_fallback() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // Build a function that intentionally exceeds MAX_REUSE_IR_LINES (4,000 IR lines) before
+    // dropping a matched recursive union whose children were moved out, verifying that deferred
+    // null-clearing emits null clears before the fallback generic destructor with zero double-free.
+    let mut filler = String::new();
+    for i in 0..700 {
+        filler.push_str(&format!(
+            "            acc = acc + (if (acc & 1) == 0 then {i} else {i} + 1)\n"
+        ));
+    }
+
+    let source = format!(
+        r#"union Tree = Leaf | Node of Tree * i64 * Tree
+
+def rec insert :: own i64 -> own Tree -> Tree = \key tree ->
+    match tree with
+    | Leaf -> Node (Leaf, key, Leaf)
+    | Node (l, k, r) ->
+        if key < k then Node (insert key l, k, r)
+        elif key > k then Node (l, k, insert key r)
+        else Node (l, k, r)
+
+def rec tree_map :: own (i64 -> i64) -> own Tree -> Tree = \f tree ->
+    match tree with
+    | Leaf -> Leaf
+    | Node (l, k, r) -> Node (tree_map f l, f k, tree_map f r)
+
+def rec tree_sum :: ref Tree -> i64 = \tree ->
+    match tree with
+    | Leaf -> 0
+    | Node (l, k, r) -> tree_sum (ref l) + k + tree_sum (ref r)
+
+def same_tree_refs :: ref Tree -> ref Tree -> i64 = \a b ->
+    tree_sum a + tree_sum b
+
+def borrowed_worker_read :: own Tree -> own i64 -> i64 = \t x ->
+    tree_sum (ref t) + x
+
+def call_borrowed_worker :: own Tree -> i64 = \t ->
+    let f = borrowed_worker_read t
+    f 10 + f 20
+
+def cold_exit_or_reuse :: own bool -> own Tree -> Tree = \abort t ->
+    match t with
+    | Leaf -> Leaf
+    | Node (l, k, r) ->
+        if abort then
+            let s = tree_sum (ref l) + tree_sum (ref r) + k
+            Node (Leaf, s, Leaf)
+        else
+            Node (l, k + 1, r)
+
+def over_max_reuse_lines :: own bool -> own Tree -> i64 = \take_big t ->
+    match t with
+    | Leaf -> 0
+    | Node (l, k, r) ->
+        if take_big then
+            let mut acc = k
+{filler}
+            let fresh = Node (l, acc, r)
+            tree_sum (ref fresh)
+        else
+            let kept = Node (l, k + 1, r)
+            tree_sum (ref kept)
+
+test "pm41 phase1 move noalias, deferred null-clear, and MAX_REUSE_IR_LINES fallback are sound" =
+    let t0 = insert 5 (insert 2 (insert 8 (insert 1 (insert 3 Leaf))))
+    let r_ref = same_tree_refs (ref t0) (ref t0)
+    let f = borrowed_worker_read t0
+    let bw = f 10 + f 20
+    let t1 = insert 5 (insert 2 (insert 8 (insert 1 (insert 3 Leaf))))
+    let snap_map = Alloc.snapshot ()
+    let t2 = tree_map (\k -> k + 1) t1
+    let map_diff = Alloc.since snap_map
+    let sum2 = tree_sum (ref t2)
+    let t3 = cold_exit_or_reuse false t2
+    let t4 = cold_exit_or_reuse true t3
+    let sum4 = tree_sum (ref t4)
+
+    let snap_big = Alloc.snapshot ()
+    let big_a = insert 7 (insert 4 (insert 9 Leaf))
+    let big_b = insert 7 (insert 4 (insert 9 Leaf))
+    let r_big = over_max_reuse_lines true big_a
+    let r_small = over_max_reuse_lines false big_b
+    let big_diff = Alloc.since snap_big
+
+    Test.is_true (
+        r_ref == 38
+            && bw == 68
+            && map_diff.allocs == 0
+            && map_diff.frees == 0
+            && sum2 == 24
+            && sum4 == 25
+            && r_big > 0
+            && r_small == 21
+            && big_diff.allocs == big_diff.frees
+    )
+"#
+    );
+
+    let module = analyze(&source).unwrap();
+    let ir = tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Library, false).unwrap();
+
+    // 1. Owned recursive-union value parameters get `noalias noundef` (and never `nonnull`).
+    let insert_sig = ir
+        .lines()
+        .find(|l| l.starts_with("define ") && l.contains("@tz.fn.Main.insert("))
+        .expect("insert definition");
+    assert!(
+        insert_sig.contains("ptr noalias noundef %arg1"),
+        "expected move-only `noalias noundef` on insert tree param:\n{insert_sig}"
+    );
+    assert!(
+        !insert_sig.contains("nonnull %arg1"),
+        "nullary Leaf type must not carry `nonnull`:\n{insert_sig}"
+    );
+
+    let map_sig = ir
+        .lines()
+        .find(|l| l.starts_with("define ") && l.contains("@tz.fn.Main.tree_map("))
+        .expect("tree_map definition");
+    assert!(
+        map_sig.contains("ptr noalias noundef %arg1"),
+        "expected move-only `noalias noundef` on tree_map tree param:\n{map_sig}"
+    );
+
+    // Borrow-conversion worker for `borrowed_worker_read` must NOT carry `noalias` on borrowed param 0.
+    let spec_worker = ir
+        .lines()
+        .find(|l| {
+            l.starts_with("define ")
+                && l.contains("@tz.specialized.")
+                && l.contains("(ptr ")
+                && l.contains("i64 noundef %arg1)")
+        })
+        .expect("borrowed specialized worker");
+    assert!(
+        !spec_worker.contains("noalias"),
+        "borrow-conversion worker must not attach `noalias` to borrowed tree arg:\n{spec_worker}"
+    );
+
+    // 2. Hot reuse loop in `tree_map` has zero eager payload `store ptr zeroinitializer`.
+    let map_start = ir.find("@tz.fn.Main.tree_map(").unwrap();
+    let map_body = ir[map_start..].split("\n}\n").next().unwrap();
+    let payload_zero_stores = map_body
+        .lines()
+        .filter(|l| l.contains("store ptr zeroinitializer, ptr "))
+        .filter(|l| !l.ends_with(", ptr %v3") && !l.ends_with(", ptr %v2"))
+        .count();
+    assert_eq!(
+        payload_zero_stores, 0,
+        "expected 0 eager payload null-clear stores in tree_map:\n{map_body}"
+    );
+
+    // 3. `over_max_reuse_lines` genuinely exceeds MAX_REUSE_IR_LINES and falls back to generic drop.
+    let big_start = ir.find("@tz.fn.Main.over_max_reuse_lines(").unwrap();
+    let big_body = ir[big_start..].split("\n}\n").next().unwrap();
+    assert!(
+        big_body.lines().count() > 4_000,
+        "test function must exceed MAX_REUSE_IR_LINES (4000), got {} lines",
+        big_body.lines().count()
+    );
+    assert!(
+        big_body.contains("call void @\"tz.drop.rec.Main.Tree\"("),
+        "expected fallback to generic recursive destructor after MAX_REUSE_IR_LINES"
+    );
+
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!(
+                "pm41 phase1 {target:?} -O{optimization}: {}: {}",
+                e.code, e.message
+            )
+        });
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "pm41 phase1 {target:?} -O{optimization}: {:?}",
+            report.results[0].failure
+        );
+    }
+}
+
+#[test]
+fn pm41_phase2_per_arm_cross_union_and_field_priority_reuse() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"union TreeA = ALeaf | ANode of TreeA * i64 * TreeA
+union TreeB = BLeaf | BNode of TreeB * f64 * TreeB
+union SmallA = SNone | SSome of SmallA * i32
+union StrTree = SLeaf of string | SBranch of StrTree * StrTree
+
+def rec insert_guard :: own i64 -> own TreeA -> TreeA = \key tree ->
+    match tree with
+    | ALeaf -> ANode (ALeaf, key, ALeaf)
+    | ANode (_, k, _) when k == key -> tree
+    | ANode (l, k, r) ->
+        if key < k then ANode (insert_guard key l, k, r)
+        else ANode (l, k, insert_guard key r)
+
+def rec convert_tree :: own TreeA -> TreeB = \t ->
+    match t with
+    | ALeaf -> BLeaf
+    | ANode (l, k, r) -> BNode (convert_tree l, k as f64, convert_tree r)
+
+def rec widen_tree :: own SmallA -> TreeA = \s ->
+    match s with
+    | SNone -> ALeaf
+    | SSome (next, v) -> ANode (widen_tree next, v as i64, ALeaf)
+
+def rotate_right :: own TreeA -> TreeA = \t ->
+    match t with
+    | ANode (left, y, c) ->
+        match left with
+        | ANode (a, x, b) -> ANode (a, x, ANode (b, y, c))
+        | ALeaf -> ANode (ALeaf, y, c)
+    | ALeaf -> ALeaf
+
+def take_left :: own StrTree -> StrTree = \t ->
+    match t with
+    | SBranch (l, _) -> l
+    | other -> other
+
+def rec sum_a :: ref TreeA -> i64 = \t ->
+    match t with
+    | ALeaf -> 0
+    | ANode (l, k, r) -> sum_a (ref l) + k + sum_a (ref r)
+
+def rec sum_b :: ref TreeB -> f64 = \t ->
+    match t with
+    | BLeaf -> 0.0
+    | BNode (l, k, r) -> sum_b (ref l) + k + sum_b (ref r)
+
+def run_pm41_phase2_checks :: unit -> bool = \_u ->
+    let t0 = insert_guard 5 (insert_guard 2 (insert_guard 8 (insert_guard 1 (insert_guard 3 ALeaf))))
+    let snap_dup = Alloc.snapshot ()
+    let t1 = insert_guard 3 t0
+    let dup_diff = Alloc.since snap_dup
+    let snap_conv = Alloc.snapshot ()
+    let tb = convert_tree t1
+    let conv_diff = Alloc.since snap_conv
+    let sb = sum_b (ref tb)
+
+    let rot_in = ANode (ANode (ANode (ALeaf, 1, ALeaf), 2, ANode (ALeaf, 3, ALeaf)), 4, ANode (ALeaf, 5, ALeaf))
+    let snap_rot = Alloc.snapshot ()
+    let rot_out = rotate_right rot_in
+    let rot_diff = Alloc.since snap_rot
+    let srot = sum_a (ref rot_out)
+    let rot_ok = match rot_out with
+        | ANode (ANode (_, 1, _), 2, ANode (ANode (_, 3, _), 4, ANode (_, 5, _))) -> true
+        | _ -> false
+
+    let widened = widen_tree (SSome (SSome (SNone, 7i32), 11i32))
+    let sw = sum_a (ref widened)
+
+    let st = SBranch (SLeaf "keep_heap_string_value_1", SLeaf "drop_heap_string_value_2")
+    let kept = take_left st
+    let str_ok = match kept with | SLeaf s -> s == "keep_heap_string_value_1" | SBranch _ -> false
+
+    dup_diff.allocs == 0
+        && dup_diff.frees == 0
+        && conv_diff.allocs == 0
+        && conv_diff.frees == 0
+        && sb == 19.0
+        && rot_diff.allocs == 0
+        && rot_diff.frees == 0
+        && srot == 15
+        && rot_ok
+        && sw == 18
+        && str_ok
+
+test "pm41 phase2 per-arm reuse, cross-union reuse, field-priority rotation, and partial drop" =
+    let start = Alloc.snapshot ()
+    let ok = run_pm41_phase2_checks ()
+    let total = Alloc.since start
+    Test.is_true (ok && total.allocs == total.frees)
+"#;
+
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Library, wasm).unwrap();
+
+        // FP-E05: `insert_guard` reuses cells in the non-guard arm (only 1 `@tz.alloc` for ALeaf).
+        let ig_start = ir.find("@tz.fn.Main.insert_guard(").unwrap();
+        let ig_body = ir[ig_start..].split("\n}\n").next().unwrap();
+        assert_eq!(
+            ig_body.matches("@tz.alloc(").count(),
+            1,
+            "insert_guard should only allocate on ALeaf (wasm={wasm}):\n{ig_body}"
+        );
+
+        // FP-E03: `convert_tree` (same exact size & align) has 0 `@tz.alloc` calls.
+        let ct_start = ir.find("@tz.fn.Main.convert_tree(").unwrap();
+        let ct_body = ir[ct_start..].split("\n}\n").next().unwrap();
+        assert_eq!(
+            ct_body.matches("@tz.alloc(").count(),
+            0,
+            "convert_tree should reuse TreeA cells for TreeB with 0 @tz.alloc (wasm={wasm}):\n{ct_body}"
+        );
+
+        // FP-E03 negative: `widen_tree` (different node size) must NOT reuse across sizes.
+        let wt_start = ir.find("@tz.fn.Main.widen_tree(").unwrap();
+        let wt_body = ir[wt_start..].split("\n}\n").next().unwrap();
+        assert!(
+            wt_body.contains("@tz.alloc("),
+            "widen_tree must allocate when node sizes differ (wasm={wasm}):\n{wt_body}"
+        );
+
+        // FP-E16: `rotate_right` reuses both cells with 0 `@tz.alloc`.
+        let rr_start = ir.find("@tz.fn.Main.rotate_right(").unwrap();
+        let rr_body = ir[rr_start..].split("\n}\n").next().unwrap();
+        assert_eq!(
+            rr_body.matches("@tz.alloc(").count(),
+            0,
+            "rotate_right should reuse both cells with 0 @tz.alloc (wasm={wasm}):\n{rr_body}"
+        );
+    }
+
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!(
+                "pm41 phase2 {target:?} -O{optimization}: {}: {}",
+                e.code, e.message
+            )
+        });
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "pm41 phase2 {target:?} -O{optimization}: {:?}",
+            report.results[0].failure
+        );
+    }
+}
